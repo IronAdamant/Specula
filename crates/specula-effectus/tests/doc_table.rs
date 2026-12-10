@@ -282,3 +282,53 @@ fn the_grammars_rows_resolve_and_its_refusals_name_the_part() {
     }
     assert!(fontes::resolve_tag(&lib, "J11-9").is_err());
 }
+
+/// The citations of review rev-fxnum/3's probe, each accepted or refused as the grammar of 1(a)
+/// now says: a file's title and a heading that is no id are no sections, and a row that opens two
+/// heads is refused naming both. A refusal whose part depends on which files the library holds
+/// (this branch's or the working line's) accepts any part.
+#[test]
+fn the_reviews_probe_is_answered_as_the_grammar_says() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = Library { names: &names, read: &read };
+    const ANY: &[&str] = &["file", "verify", "section", "row"];
+    let cases: &[(&str, &str, Option<&str>, Option<&[&str]>)] = &[
+        ("J11", "C3-1", Some("Table C3-1a"), Some(&["section"])),
+        ("R8-C", "C3-1", None, Some(&["file"])),
+        ("R7-2", "Q1", None, Some(&["file"])),
+        ("J1", "J11-4", Some("Same, simplified"), Some(ANY)),
+        ("R8-C3", "R8-C3", Some("Cetegen-Ahmed 1.5/√D"), Some(&["section"])),
+        ("J11", "J11", None, Some(&["section"])),
+        ("R8-C3", "Sources", None, Some(&["section"])),
+        ("R8-C5", "Sources", None, Some(&["section"])),
+        ("R8-C5", "C5-2", Some("General flash"), Some(&["row"])),
+        ("J11", "J11-4", Some("1 MW pool"), None),
+        ("R8-C5", "C5-3", Some("L = 0.2126"), None),
+        ("R8-C5", "C5-3", Some("**(mine)** The Y row"), None),
+        ("R8-C5", "C5-3", Some("(mine) The Y row"), Some(&["row"])),
+        ("J11", "J11-4", Some("Correlation"), Some(&["row"])),
+        ("R8-C3", "C3-1", Some("D (m)"), Some(&["row"])),
+        ("R8-C3", "C3-1", Some("The coefficient 1.5"), None),
+        ("J11", "", None, Some(&["section"])),
+        ("j11", "J11-4", None, Some(&["file"])),
+        ("J11", "J11-4", Some("Heskestad mean flame"), None),
+        ("J11", "J11-4", Some("Heskestad mean flame height | L"), Some(&["row"])),
+        ("R7-3", "R7-3-1", None, Some(ANY)),
+        ("R7", "x", None, Some(ANY)),
+        ("R7-CHECK", "x", None, Some(ANY)),
+        ("R10-A", "x", None, Some(ANY)),
+    ];
+    for &(file, section, row, refused) in cases {
+        let r = fontes::resolve(&lib, file, section, row);
+        match (refused, r) {
+            (None, Ok(_)) => {}
+            (None, Err(e)) => panic!("{file} / {section} / {row:?} should be accepted: {e}"),
+            (Some(parts), Err(e)) => assert!(parts.contains(&e.part), "{file} / {section} / {row:?}: refused at {}, not one of {parts:?}: {e}", e.part),
+            (Some(_), Ok(ok)) => panic!("{file} / {section} / {row:?} should be refused, and resolved to {}", ok.file_name),
+        }
+    }
+    // The row that opens two heads names both.
+    let two = fontes::resolve(&lib, "R8-C5", "C5-2", Some("General flash")).unwrap_err();
+    assert_eq!(two.heads, ["General flash and red flash thresholds:", "General flash:"], "{two}");
+}

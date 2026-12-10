@@ -738,8 +738,13 @@ pub enum Source {
   its checker marked unverifiable is never a `Filed` source: **this is held by review only**, by no
   test (the verify files' verdicts are prose, not a form a test reads).
 - **The section id** is the id that follows a heading's `#`s and an optional `Table`: `## J11-4.`
-  gives `J11-4`, `### Table J11-4a.` gives `J11-4a`, and `## C3-1.` in R8-C3 gives `C3-1`. A
-  section's text runs from its heading to the next heading of the same or a higher level. A table
+  gives `J11-4`, `### Table J11-4a.` gives `J11-4a`, and `## C3-1.` in R8-C3 gives `C3-1`. **A
+  section id has the id form**, the file id's, its last part perhaps ending in one lower-case letter
+  (`J11-4a`), **and is not the file's level-1 title** (`# R8-C3.` is R8-C3's title, no section of
+  it). **A heading that is not an id is not a section** (`## Sources`), though it ends the section
+  before it. A section's text runs from its heading to the next heading of the same or a higher
+  level. **A section heading that appears twice in one file is refused**, naming the lines of both.
+  A table
   that is not a heading (R8-C3's bold "Table C3-1a") is cited by the section it sits in, with its
   name as the row.
 - **The row** is **the opening words of a table row's first cell, of a list item, or of a bold
@@ -748,7 +753,9 @@ pub enum Source {
   and six characters** (so `the` and `0.2` cannot pass); words in the middle of a sentence or of a
   cell are not a row: `Same, simplified` (J11-4, a table's first cell), `Table C3-1a` (R8-C3, C3-1,
   a bold phrase), `L = 0.2126 R + 0.7152 G + 0.0722 B` (R8-C5, C5-3, a list item), `Note 3` (R8-C5,
-  C5-2, a list item's bold phrase). Every row this section cites was checked so against the files
+  C5-2, a list item's bold phrase). **A row that opens two row heads is refused, naming both**, as an
+  id that names two files is (`General flash` opens both of C5-2's `General flash:` and `General
+  flash and red flash thresholds:`). Every row this section cites was checked so against the files
   (J11 on this branch, R8-C3 and R8-C5 on the working line). Nothing is cited from the note under
   C5-3's matrix.
 - **The printed tag** is the section id where it begins with the file id and a dash (`J11-4`), and

@@ -9,10 +9,14 @@
 //!   (`<name>.md.verify.md` or `<name>.verify.md`) beside it; an id of two files is refused naming
 //!   both.
 //! - **A section id** is the id that follows a heading's `#`s and an optional `Table`
-//!   (`## J11-4.` gives `J11-4`). A section's text runs from its heading to the next heading of the
-//!   same or a higher level.
+//!   (`## J11-4.` gives `J11-4`). It has the id form, its last part perhaps ending in one
+//!   lower-case letter (`J11-4a`, [`is_section_id`]); a heading whose first word is not of that form
+//!   (`## Sources`) is no section, and nor is the file's level-1 title. A section's text runs from
+//!   its heading to the next heading of the same or a higher level. A section id with two headings
+//!   in one file is refused, naming the lines of both.
 //! - **A row** is the opening words, at least two words and six characters, of a table row's first
-//!   cell, of a list item or of a bold phrase in the section's text, as written.
+//!   cell, of a list item or of a bold phrase in the section's text, as written. A row that opens
+//!   two of them is refused, naming both.
 //! - **A tag** is how a citation prints: the section id where it begins with the file id and a dash
 //!   (`J11-4`), `<file id>/<section id>` otherwise (`R8-C3/C3-1`). A calculation names what it was
 //!   calculated from by tags ([`tags_in`]).
@@ -37,7 +41,9 @@ pub struct Resolved {
 }
 
 /// A citation refused, as data: the citation's three parts, which of them failed (`file`,
-/// `verify`, `section` or `row`), the files it named when there were two or more, and why.
+/// `verify`, `section` or `row`), the files it named when there were two or more, the lines of a
+/// section's headings when there were two or more, the heads a row opens when it opens two or more,
+/// and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub file: String,
@@ -47,6 +53,12 @@ pub struct Refusal {
     pub part: &'static str,
     /// The files an id of more than one file names (empty otherwise).
     pub files: Vec<String>,
+    /// The lines (from 1) of a section's headings, when the section id has more than one (empty
+    /// otherwise).
+    pub lines: Vec<usize>,
+    /// The heads (first cells, list items, bold phrases) a row opens, when it opens more than one
+    /// (empty otherwise).
+    pub heads: Vec<String>,
     pub message: String,
 }
 
@@ -71,16 +83,10 @@ fn more_part(p: &str) -> bool {
     !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
 }
 
-/// How many further parts a file id may have (`None`: any number).
-const MORE_PARTS: Option<usize> = None;
-
 /// Whether `s` is a file id by its form, `[A-Z][0-9]+(-[0-9A-Z]+)*`.
 pub fn is_file_id(s: &str) -> bool {
     let mut parts = s.split('-');
-    parts.next().is_some_and(first_part) && {
-        let rest: Vec<&str> = parts.collect();
-        MORE_PARTS.is_none_or(|m| rest.len() <= m) && rest.iter().all(|p| more_part(p))
-    }
+    parts.next().is_some_and(first_part) && parts.all(more_part)
 }
 
 /// The id of a library file by its name: the longest id of the form, read from the start of the
@@ -97,7 +103,7 @@ pub fn file_id(name: &str) -> Option<&str> {
     }
     // The leading parts that can belong to an id.
     let mut k = 0;
-    while MORE_PARTS.is_none_or(|m| k < m) && k + 1 < parts.len() && more_part(parts[k + 1]) {
+    while k + 1 < parts.len() && more_part(parts[k + 1]) {
         k += 1;
     }
     // The longest of those ids that is followed by `-` and a lower-case letter.
@@ -117,6 +123,16 @@ pub fn verify_of(names: &[String], file_name: &str) -> Option<String> {
     [format!("{stem}.md.verify.md"), format!("{stem}.verify.md")].into_iter().find(|v| names.iter().any(|n| n == v))
 }
 
+/// Whether `s` is a section id by its form: a file id's form, its last part perhaps ending in one
+/// lower-case letter (`J11-4`, `J11-4a`, `C3-1`).
+pub fn is_section_id(s: &str) -> bool {
+    let stem = match s.as_bytes().last() {
+        Some(c) if c.is_ascii_lowercase() => &s[..s.len() - 1],
+        _ => s,
+    };
+    is_file_id(stem)
+}
+
 /// A heading's level and the id after its `#`s and an optional `Table` (a trailing `.` dropped).
 fn heading(line: &str) -> Option<(usize, &str)> {
     let level = line.bytes().take_while(|&c| c == b'#').count();
@@ -130,27 +146,34 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 }
 
 /// The text of section `id` in `text` (its heading's line included): from its heading to the next
-/// heading of the same or a higher level. Every section of that id, in order.
+/// heading of the same or a higher level. Every section of that id, in order. Only a heading of
+/// level 2 or more whose id has the section id's form ([`is_section_id`]) opens a section; any
+/// heading closes one.
 pub fn sections<'t>(text: &'t str, id: &str) -> Vec<&'t str> {
+    sections_at(text, id).into_iter().map(|(_, s)| s).collect()
+}
+
+/// [`sections`], each with the line (from 1) of its heading.
+pub fn sections_at<'t>(text: &'t str, id: &str) -> Vec<(usize, &'t str)> {
     let mut out = Vec::new();
-    let mut open: Option<(usize, usize)> = None; // (level, start byte)
+    let mut open: Option<(usize, usize, usize)> = None; // (level, start byte, line)
     let mut at = 0;
-    for line in text.split_inclusive('\n') {
+    for (n, line) in text.split_inclusive('\n').enumerate() {
         if let Some((level, hid)) = heading(line.trim_end()) {
-            if let Some((l, start)) = open {
+            if let Some((l, start, ln)) = open {
                 if level <= l {
-                    out.push(&text[start..at]);
+                    out.push((ln, &text[start..at]));
                     open = None;
                 }
             }
-            if open.is_none() && hid == id {
-                open = Some((level, at));
+            if open.is_none() && level >= 2 && is_section_id(hid) && hid == id {
+                open = Some((level, at, n + 1));
             }
         }
         at += line.len();
     }
-    if let Some((_, start)) = open {
-        out.push(&text[start..]);
+    if let Some((_, start, ln)) = open {
+        out.push((ln, &text[start..]));
     }
     out
 }
@@ -207,12 +230,12 @@ pub fn row_long_enough(row: &str) -> bool {
 }
 
 fn refuse(file: &str, section: &str, row: &str, part: &'static str, files: Vec<String>, message: String) -> Box<Refusal> {
-    Box::new(Refusal { file: file.into(), section: section.into(), row: row.into(), part, files, message })
+    Box::new(Refusal { file: file.into(), section: section.into(), row: row.into(), part, files, lines: Vec::new(), heads: Vec::new(), message })
 }
 
 /// Resolves a citation: `file`'s id names exactly one file of the library, which has its verify
 /// file beside it and a section `section`, in whose text `row` (when given) is the opening words of
-/// a table row's first cell, a list item or a bold phrase.
+/// a table row's first cell, a list item or a bold phrase, and of only one of them.
 pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> Result<Resolved, Box<Refusal>> {
     let r = row.unwrap_or("");
     if !is_file_id(file) {
@@ -235,18 +258,35 @@ pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> R
         return Err(refuse(file, section, r, "file", Vec::new(), format!("{name} could not be read")));
     };
     let text = text.replace("\r\n", "\n");
-    let found = sections(&text, section);
+    if !is_section_id(section) {
+        return Err(refuse(file, section, r, "section", Vec::new(), format!("'{section}' is not a section id (a file id's form, its last part perhaps ending in one lower-case letter)")));
+    }
+    let found = sections_at(&text, section);
     let body = match found.as_slice() {
+        [] if text.lines().any(|l| heading(l.trim_end()).is_some_and(|(level, hid)| level == 1 && hid == section)) => {
+            return Err(refuse(file, section, r, "section", Vec::new(), format!("{section} is the title of {name}, not a section")));
+        }
         [] => return Err(refuse(file, section, r, "section", Vec::new(), format!("{name} has no heading of the section {section}"))),
-        [one] => *one,
-        many => return Err(refuse(file, section, r, "section", Vec::new(), format!("{name} has {} headings of the section {section}", many.len()))),
+        [(_, one)] => *one,
+        many => {
+            let lines: Vec<usize> = many.iter().map(|(l, _)| *l).collect();
+            let listed: Vec<String> = lines.iter().map(usize::to_string).collect();
+            let message = format!("{name} has {} headings of the section {section}, at lines {}", many.len(), listed.join(", "));
+            return Err(Box::new(Refusal { lines, ..*refuse(file, section, r, "section", Vec::new(), message) }));
+        }
     };
     if let Some(row) = row {
         if !row_long_enough(row) {
             return Err(refuse(file, section, row, "row", Vec::new(), format!("a row is at least {ROW_MIN_WORDS} words and {ROW_MIN_CHARS} characters")));
         }
-        if !row_heads(body).iter().any(|h| opens(h, row)) {
-            return Err(refuse(file, section, row, "row", Vec::new(), format!("no table row's first cell, list item or bold phrase of {section} in {name} opens with it")));
+        let opened: Vec<String> = row_heads(body).into_iter().filter(|h| opens(h, row)).map(str::to_string).collect();
+        match opened.len() {
+            0 => return Err(refuse(file, section, row, "row", Vec::new(), format!("no table row's first cell, list item or bold phrase of {section} in {name} opens with it"))),
+            1 => {}
+            n => {
+                let message = format!("it opens {n} rows of {section} in {name}, so it cannot say which: '{}'", opened.join("', '"));
+                return Err(Box::new(Refusal { heads: opened, ..*refuse(file, section, row, "row", Vec::new(), message) }));
+            }
         }
     }
     let title = text.lines().find(|l| l.starts_with("# ")).map_or(String::new(), |l| l[2..].trim().to_string());
@@ -313,53 +353,46 @@ mod tests {
 
     /// Real file names of the research library on the working line (`m6-una`), those 1(a) of
     /// EFFECTUS.md's "Each number's source" prints and their neighbours (R10's and most of R8's are
-    /// not on this branch, so the list is the test's own). Each name is its stem and its ending: the
-    /// test reads none of these files.
-    const NAMES: &[(&str, &str)] = &[
-        ("J11-fireballs-and-flames", ""),
-        ("J11-fireballs-and-flames", ".md.verify"),
-        ("R10-A-angles-at-rest", ""),
-        ("R10-A-angles-at-rest", ".verify"),
-        ("R10-MATH-procedural-generation", ""),
-        ("R10-MATH-procedural-generation", ".verify"),
-        ("R10-README-as-delivered", ""),
-        ("R10-blocked-downloads-ALTERNATIVES", ""),
-        ("R7-00-dryad-DS1-DS3", ""),
-        ("R7-00-dryad-DS1-DS3", ".md.verify"),
-        ("R7-2A-Q8-footfalls", ""),
-        ("R7-2A-Q8-footfalls", ".md.verify"),
-        ("R7-2A-quadruped-body-bulk-Q1-Q8", ""),
-        ("R7-2A-quadruped-body-bulk-Q1-Q8", ".md.verify"),
-        ("R7-3b-primary-sources", ""),
-        ("R7-3b-primary-sources", ".md.verify"),
-        ("R7-4b-unverified-rows", ""),
-        ("R7-4b-unverified-rows", ".md.verify"),
-        ("R7-5b-README-as-delivered", ""),
-        ("R7-5b-browser-downloads", ""),
-        ("R7-5b-browser-downloads", ".md.verify"),
-        ("R7-CHECK-animals", ""),
-        ("R7-CHECK-rest", ""),
-        ("R7-blocked-downloads-ALL", ""),
-        ("R7-blocked-downloads-ALTERNATIVES", ""),
-        ("R8-C3-flame-puffing-and-height-addendum", ""),
-        ("R8-C3-flame-puffing-and-height-addendum", ".md.verify"),
-        ("R8-D3-drinking-vessel-proportions", ""),
-        ("R8-D3-drinking-vessel-proportions", ".md.verify"),
-        ("R8-D3-met-drinking-vessels-data", ".csv"),
-        ("R8-D3-vessel-forms-MPRG-1998", ""),
-        ("R8-README-as-delivered", ""),
-        ("R8-blocked-downloads-ALTERNATIVES", ""),
+    /// not on this branch, so the list is the test's own). The test reads none of these files: each
+    /// is listed in tools/examen's `changed.rs` as `NOT_READ`.
+    const NAMES: &[&str] = &[
+        "J11-fireballs-and-flames.md",
+        "J11-fireballs-and-flames.md.verify.md",
+        "R10-A-angles-at-rest.md",
+        "R10-A-angles-at-rest.verify.md",
+        "R10-MATH-procedural-generation.md",
+        "R10-MATH-procedural-generation.verify.md",
+        "R10-README-as-delivered.md",
+        "R10-blocked-downloads-ALTERNATIVES.md",
+        "R7-00-dryad-DS1-DS3.md",
+        "R7-00-dryad-DS1-DS3.md.verify.md",
+        "R7-2A-Q8-footfalls.md",
+        "R7-2A-Q8-footfalls.md.verify.md",
+        "R7-2A-quadruped-body-bulk-Q1-Q8.md",
+        "R7-2A-quadruped-body-bulk-Q1-Q8.md.verify.md",
+        "R7-3b-primary-sources.md",
+        "R7-3b-primary-sources.md.verify.md",
+        "R7-4b-unverified-rows.md",
+        "R7-4b-unverified-rows.md.verify.md",
+        "R7-5b-README-as-delivered.md",
+        "R7-5b-browser-downloads.md",
+        "R7-5b-browser-downloads.md.verify.md",
+        "R7-CHECK-animals.md",
+        "R7-CHECK-rest.md",
+        "R7-blocked-downloads-ALL.md",
+        "R7-blocked-downloads-ALTERNATIVES.md",
+        "R8-C3-flame-puffing-and-height-addendum.md",
+        "R8-C3-flame-puffing-and-height-addendum.md.verify.md",
+        "R8-D3-drinking-vessel-proportions.md",
+        "R8-D3-drinking-vessel-proportions.md.verify.md",
+        "R8-D3-met-drinking-vessels-data.csv",
+        "R8-D3-vessel-forms-MPRG-1998.md",
+        "R8-README-as-delivered.md",
+        "R8-blocked-downloads-ALTERNATIVES.md",
     ];
 
-    /// A file name from its stem and what comes before its `.md` (`.md.verify` or `.verify` for a
-    /// verify file) (the names are written so because the test reads
-    /// none of them: tools/examen's `changed.rs` reads a quoted `.md` name as a document a test reads).
-    fn md(stem: &str, mid: &str) -> String {
-        format!("{stem}{mid}.md")
-    }
-
     fn names() -> Vec<String> {
-        NAMES.iter().map(|(stem, mid)| if *mid == ".csv" { format!("{stem}.csv") } else { md(stem, mid) }).collect()
+        NAMES.iter().map(|n| n.to_string()).collect()
     }
 
     #[test]
@@ -369,33 +402,33 @@ mod tests {
         let lib = Library { names: &names, read: &read };
         // Ids of two files are refused by name, listing both.
         for (id, both) in [
-            ("R8-D3", [md("R8-D3-drinking-vessel-proportions", ""), md("R8-D3-vessel-forms-MPRG-1998", "")]),
-            ("R7", [md("R7-blocked-downloads-ALL", ""), md("R7-blocked-downloads-ALTERNATIVES", "")]),
-            ("R7-CHECK", [md("R7-CHECK-animals", ""), md("R7-CHECK-rest", "")]),
+            ("R8-D3", ["R8-D3-drinking-vessel-proportions.md", "R8-D3-vessel-forms-MPRG-1998.md"]),
+            ("R7", ["R7-blocked-downloads-ALL.md", "R7-blocked-downloads-ALTERNATIVES.md"]),
+            ("R7-CHECK", ["R7-CHECK-animals.md", "R7-CHECK-rest.md"]),
         ] {
             let r = resolve(&lib, id, "X1", None).unwrap_err();
-            assert_eq!((r.part, r.files.clone()), ("file", both.to_vec()), "{id}: {r}");
+            assert_eq!((r.part, r.files.clone()), ("file", both.iter().map(|f| f.to_string()).collect::<Vec<_>>()), "{id}: {r}");
             assert!(both.iter().all(|f| r.message.contains(f)), "{r}");
         }
         // Each the id of one file, with its verify file beside it.
         for (id, file) in [
-            ("R10-A", md("R10-A-angles-at-rest", "")),
-            ("R10-MATH", md("R10-MATH-procedural-generation", "")),
-            ("R7-2A", md("R7-2A-quadruped-body-bulk-Q1-Q8", "")),
-            ("R7-00", md("R7-00-dryad-DS1-DS3", "")),
-            ("R7-2A-Q8", md("R7-2A-Q8-footfalls", "")),
-            ("J11", md("J11-fireballs-and-flames", "")),
+            ("R10-A", "R10-A-angles-at-rest.md"),
+            ("R10-MATH", "R10-MATH-procedural-generation.md"),
+            ("R7-2A", "R7-2A-quadruped-body-bulk-Q1-Q8.md"),
+            ("R7-00", "R7-00-dryad-DS1-DS3.md"),
+            ("R7-2A-Q8", "R7-2A-Q8-footfalls.md"),
+            ("J11", "J11-fireballs-and-flames.md"),
         ] {
-            assert_eq!(files_of(&names, id), vec![file.as_str()], "{id}");
-            assert!(verify_of(&names, &file).is_some(), "{file}'s verify file");
+            assert_eq!(files_of(&names, id), vec![file], "{id}");
+            assert!(verify_of(&names, file).is_some(), "{file}'s verify file");
         }
         // Names whose id would end in a lower-case letter have none; verify files and other
         // formats have none.
-        for n in [md("R7-3b-primary-sources", ""), md("R7-4b-unverified-rows", ""), md("R7-5b-README-as-delivered", ""), md("R7-5b-browser-downloads", ""), md("J11-fireballs-and-flames", ".md.verify"), md("R10-A-angles-at-rest", ".verify"), "R8-D3-met-drinking-vessels-data.csv".to_string()] {
-            assert_eq!(file_id(&n), None, "{n}");
+        for n in ["R7-3b-primary-sources.md", "R7-4b-unverified-rows.md", "R7-5b-README-as-delivered.md", "R7-5b-browser-downloads.md", "J11-fireballs-and-flames.md.verify.md", "R10-A-angles-at-rest.verify.md", "R8-D3-met-drinking-vessels-data.csv"] {
+            assert_eq!(file_id(n), None, "{n}");
         }
-        assert_eq!(file_id(&md("R8-blocked-downloads-ALTERNATIVES", "")), Some("R8"));
-        assert_eq!(file_id(&md("R10-README-as-delivered", "")), Some("R10-README"));
+        assert_eq!(file_id("R8-blocked-downloads-ALTERNATIVES.md"), Some("R8"));
+        assert_eq!(file_id("R10-README-as-delivered.md"), Some("R10-README"));
         // No file: an id nobody has; a verify file missing.
         assert_eq!(resolve(&lib, "J11", "J11-4", None).unwrap_err().part, "file", "J11 resolves to a file the test cannot read");
         assert_eq!(resolve(&lib, "R8-D3-x", "X1", None).unwrap_err().part, "file");
@@ -429,5 +462,67 @@ mod tests {
             assert!(!heads.iter().any(|h| opens(h, row)), "{row} is no row");
         }
         assert!(!row_long_enough("0.2") && !row_long_enough("Same,") && !row_long_enough("ab cd") && row_long_enough("Note 3"));
+    }
+
+    /// A made-up file of the library for the grammar's own rules (the test reads no file: its text
+    /// is here), with its verify file beside it.
+    const GRAMMAR_FILE: &str = "X1-grammar-test.md";
+    const GRAMMAR_VERIFY: &str = "X1-grammar-test.md.verify.md";
+    const GRAMMAR_TEXT: &str = "# X1-9. The file's title\n\n## X1-1. A\n\n- **General flash:** a\n- **General flash and red:** b\n- Only one row here\n\n## Sources\n\n- Source row text\n\n## X1-2. B\n\n| Cell one | x |\n\n## X1-2. Again\n\n| Cell two | y |\n";
+
+    fn with_grammar_file<T>(f: impl FnOnce(&Library) -> T) -> T {
+        let names = vec![GRAMMAR_FILE.to_string(), GRAMMAR_VERIFY.to_string()];
+        let read = |n: &str| -> Option<String> { (n == GRAMMAR_FILE).then(|| GRAMMAR_TEXT.to_string()) };
+        f(&Library { names: &names, read: &read })
+    }
+
+    #[test]
+    fn a_files_level_1_title_is_no_section() {
+        with_grammar_file(|lib| {
+            let r = resolve(lib, "X1", "X1-9", None).unwrap_err();
+            assert_eq!(r.part, "section", "{r}");
+            assert!(r.message.contains("title"), "the refusal says it is the title: {r}");
+            assert!(sections(GRAMMAR_TEXT, "X1-9").is_empty());
+            // The id of a section and of the title at once: the section alone is it (one heading).
+            assert!(resolve(lib, "X1", "X1-1", Some("Only one row")).is_ok());
+        });
+    }
+
+    #[test]
+    fn a_heading_that_is_no_id_is_no_section() {
+        with_grammar_file(|lib| {
+            let r = resolve(lib, "X1", "Sources", None).unwrap_err();
+            assert_eq!(r.part, "section", "{r}");
+            assert!(r.message.contains("not a section id"), "{r}");
+            assert!(sections(GRAMMAR_TEXT, "Sources").is_empty());
+            // It still ends the section before it: its rows are no rows of X1-1.
+            assert_eq!(resolve(lib, "X1", "X1-1", Some("Source row text")).unwrap_err().part, "row");
+            for (id, is) in [("J11-4", true), ("J11-4a", true), ("C3-1", true), ("X1-1b", true), ("Sources", false), ("J11-", false), ("1", false), ("J11-4ab", false), ("", false)] {
+                assert_eq!(is_section_id(id), is, "{id}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_row_that_opens_two_heads_is_refused_naming_both() {
+        with_grammar_file(|lib| {
+            let r = resolve(lib, "X1", "X1-1", Some("General flash")).unwrap_err();
+            assert_eq!(r.part, "row", "{r}");
+            assert_eq!(r.heads, ["General flash:", "General flash and red:"], "{r}");
+            assert!(r.message.contains("General flash:") && r.message.contains("General flash and red:"), "{r}");
+            assert!(resolve(lib, "X1", "X1-1", Some("General flash and")).is_ok(), "a longer row opens one");
+        });
+    }
+
+    #[test]
+    fn a_section_with_two_headings_is_refused_naming_both_lines() {
+        with_grammar_file(|lib| {
+            let r = resolve(lib, "X1", "X1-2", None).unwrap_err();
+            assert_eq!(r.part, "section", "{r}");
+            let at: Vec<usize> = GRAMMAR_TEXT.lines().enumerate().filter(|(_, l)| l.starts_with("## X1-2.")).map(|(i, _)| i + 1).collect();
+            assert_eq!(at.len(), 2);
+            assert_eq!(r.lines, at, "{r}");
+            assert!(r.message.contains(&format!("at lines {}, {}", at[0], at[1])), "{r}");
+        });
     }
 }
