@@ -48,6 +48,7 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     parts: Parts { particles: true, light: false, decal: true, sound: true, behaviour: false },
     behaviour: None,
     builtin: false,
+    flashes_by_design: false,
     make,
 }];
 

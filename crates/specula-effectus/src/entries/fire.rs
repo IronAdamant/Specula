@@ -95,6 +95,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         parts: Parts { particles: true, light: true, decal: false, sound: true, behaviour: true },
         behaviour: Some(Behaviour { name: "ignite", arg: "spread" }),
         builtin: true,
+        flashes_by_design: false,
         make,
     },
 ];

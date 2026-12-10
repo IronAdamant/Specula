@@ -319,7 +319,22 @@ pub struct Entry {
     /// One of the eight effects Scintilla had built in before the table (its name stays an
     /// entry; its look is the table's to change).
     pub builtin: bool,
+    /// It flashes by design (lightning, arc): every public path refuses it with
+    /// `governor_missing` until the flash governor (stage 1c) exists, and its numbers are still
+    /// answered ([`crate::refused_until_governor`]; EFFECTUS.md, "Not shown before the governor,
+    /// enforced (L2)"). Read it only through that predicate, so that [`crate::GOVERNOR`] lifts
+    /// the refusal everywhere at once. Crate-private, so that no caller can clear it on a copy
+    /// of an entry and compose the copy; read from outside by [`Entry::flashes_by_design()`].
+    pub(crate) flashes_by_design: bool,
     pub(crate) make: fn(&Ctx) -> Made,
+}
+
+impl Entry {
+    /// Whether the entry flashes by design (read-only: the field is the crate's own). A refusal
+    /// asks [`crate::refused_until_governor`], never this alone.
+    pub fn flashes_by_design(&self) -> bool {
+        self.flashes_by_design
+    }
 }
 
 impl std::fmt::Debug for Entry {

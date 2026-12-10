@@ -2,7 +2,10 @@
 //! tested by being in the table.
 
 use crate::catalogue::{self, MAX_ANSWER_BYTES, MAX_INDEX_BYTES, MAX_ROWS_BYTES, MAX_SHORT_BYTES};
-use crate::compose::{compose, Cost, Palette, SoundPart};
+// The whole-table tests compose without the governor's refusal, so an entry that flashes by
+// design is still composed at every corner (EFFECTUS.md, "Not shown before the governor,
+// enforced (L2)"); the refusal itself is tested through `crate::compose::compose` by its path.
+use crate::compose::{compose_unguarded as compose, Cost, Palette, SoundPart};
 use crate::table::{aliases, args_of, entries, find, nearest, Default, Entry, Found, Kind, Unit};
 use crate::{Args, ProjectEffect};
 use specula_core::rng::Rng;
@@ -1984,4 +1987,138 @@ fn the_unsourced_list_is_exactly_what_the_table_leaves_unsourced() {
     for n in listed {
         assert!(crate::table::entry(n).is_some(), "the unsourced list names {n}, which is no entry");
     }
+}
+
+/// L2's test entry (EFFECTUS.md, "Not shown before the governor, enforced (L2)"): `fire`'s fields
+/// with `flashes_by_design` true, under a name of its own. Never in the table: no flagged name is
+/// until L5a. `Entry::make` is `pub(crate)`, so only this crate can build an entry at all.
+static FLASHING: Entry = Entry { name: "flashing_fire", flashes_by_design: true, ..crate::entries::fire::ENTRIES[0] };
+
+/// An alias of the test entry, for the refusal's words.
+static FLASHING_ALIAS: crate::Alias = crate::Alias { name: "flashing_torch", of: "flashing_fire", sets: &[] };
+
+/// The sentence every refusal of the test entry carries.
+const GOVERNOR_WORDS: &str = "it flashes by design; it is not drawn before the flash governor holds the frame";
+
+fn assert_governor_missing(err: &crate::ComposeError, word: &str, by: &str) {
+    assert_eq!((err.code.as_str(), err.field.as_str()), ("governor_missing", "effect"), "{by}: {err}");
+    for part in [format!("'{word}'"), "stage 1c".into(), GOVERNOR_WORDS.into()] {
+        assert!(err.message.contains(&part), "{by}: the refusal names {part}: {}", err.message);
+    }
+    // The code is carried in `code` only: `Display` appends it, once.
+    assert!(!err.message.contains("governor_missing"), "{by}: the code is in the message: {}", err.message);
+    assert!(!err.message.contains("lightning"), "{by}: the refusal names lightning for another entry: {}", err.message);
+    assert_eq!(err.to_string().matches("governor_missing").count(), 1, "{by}: {err}");
+}
+
+#[test]
+fn the_public_compose_refuses_an_entry_that_flashes_by_design() {
+    let f = found(&FLASHING);
+    let err = crate::compose::compose(&f, &Args::defaults(&f), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "compose");
+    let al = Found { entry: &FLASHING, alias: Some(&FLASHING_ALIAS) };
+    let err = crate::compose::compose(&al, &Args::defaults(&al), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_torch", "compose by an alias");
+    assert!(err.message.contains("an alias of 'flashing_fire'"), "{}", err.message);
+    // Every table entry still composes through it.
+    for e in entries() {
+        assert!(crate::compose::compose(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
+    }
+}
+
+#[test]
+fn compose_unrepaired_refuses_an_entry_that_flashes_by_design() {
+    let f = found(&FLASHING);
+    let err = crate::compose_unrepaired(&f, &Args::defaults(&f), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "compose_unrepaired");
+    for e in entries() {
+        assert!(crate::compose_unrepaired(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
+    }
+}
+
+#[test]
+fn the_public_cost_refuses_an_entry_that_flashes_by_design() {
+    let f = found(&FLASHING);
+    let err = crate::cost(&f, &Args::defaults(&f), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "cost");
+    for e in entries() {
+        assert!(crate::cost(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
+    }
+}
+
+/// A project file `from` a flagged entry is refused by its `compose` (`project.rs`, through the
+/// public `compose`), with and without arguments over the file's (review 1 of L2, finding 2).
+#[test]
+fn a_project_file_from_an_entry_that_flashes_by_design_is_refused() {
+    let p = ProjectEffect::From { found: Found { entry: &FLASHING, alias: None }, args: Json::Null, sound: None };
+    let err = p.compose(None, None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "a project file");
+    let over = Json::parse(r#"{"radius": 0.3}"#).unwrap();
+    let err = p.compose(Some(&over), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "a project file with arguments over the file's");
+}
+
+/// `describe` answers a refused entry's numbers (arguments, sources, cost, the paste) and its
+/// refusal as `refused`, with and without `full`; what was composed is never handed back for it;
+/// every other entry has no `refused`, and `full` hands back its effect.
+#[test]
+fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
+    let f = found(&FLASHING);
+    let a = Args::defaults(&f);
+    let words = crate::compose::compose(&f, &a, None).unwrap_err().message;
+    let cost = Cost::of(&compose(&f, &a, None).unwrap()).to_json();
+    for full in [false, true] {
+        let d = catalogue::describe(&f, &a, None, full).unwrap();
+        let s = d.to_string();
+        assert!(s.len() <= if full { MAX_ANSWER_BYTES } else { MAX_SHORT_BYTES }, "full {full}: {} bytes", s.len());
+        assert_eq!(d.get("refused").and_then(Json::as_str), Some(words.as_str()), "full {full}: {s}");
+        assert_eq!(d.get("composed").and_then(Json::as_str), full.then_some("governor_missing"), "full {full}: the code in the effect's place: {s}");
+        assert_eq!(d.get("cost"), Some(&cost), "full {full}: the cost is answered");
+        for k in ["args", "component", "file"] {
+            assert!(d.get(k).is_some(), "full {full}: {k} is answered");
+        }
+        for k in ["effect", "decal", "sound", "sound_gain_db"] {
+            assert!(d.get(k).is_none(), "full {full}: {k} is handed back for a refused entry");
+        }
+        assert_eq!(d.get("arg_sources").is_some(), full, "full {full}: the sources");
+        // The answer's exact keys, in order (review 1 of L2, finding 3): nothing else is handed
+        // back, under any name.
+        let keys: Vec<&str> = d.as_object().unwrap().iter().map(|(k, _)| k.as_str()).collect();
+        let mut want = vec!["name", "family", "kind", "parts", "about", "args", "cost", "component", "file", "refused"];
+        if full {
+            want.extend(["arg_sources", "composed"]);
+        }
+        assert_eq!(keys, want, "full {full}: the flagged answer's keys");
+    }
+    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
+        let f = find(w).unwrap();
+        for full in [false, true] {
+            let d = catalogue::describe(&f, &Args::defaults(&f), None, full).unwrap();
+            assert!(d.get("refused").is_none(), "{w} full {full}: said to be refused");
+            assert!(d.get("composed").is_none(), "{w} full {full}: said to be refused as composed");
+            assert_eq!(d.get("effect").is_some(), full, "{w} full {full}: the effect");
+        }
+    }
+}
+
+#[test]
+fn only_the_test_entry_is_refused_until_the_governor() {
+    assert!(crate::refused_until_governor(&FLASHING), "the test entry flashes by design and there is no governor");
+    assert!(find(FLASHING.name).is_err(), "the test entry is not in the table");
+    for e in entries() {
+        assert!(!crate::refused_until_governor(e), "{} is refused", e.name);
+    }
+}
+
+/// The whole-table tests compose a flagged entry at every corner (they import the unguarded
+/// compose): the test entry holds there as `fire` does.
+#[test]
+fn the_flagged_test_entry_holds_at_its_defaults_and_every_corner() {
+    holds(&FLASHING, &Args::defaults(&found(&FLASHING)), "defaults");
+    let mut n = 0;
+    for a in corners(&FLASHING) {
+        holds(&FLASHING, &a, "corner");
+        n += 1;
+    }
+    assert!(n > 100, "{n} corners");
 }
