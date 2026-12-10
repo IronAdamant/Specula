@@ -124,7 +124,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 "The library of effects: fire, smoke, explosions, sparks and more, each started by name and changed by numbers, cheaper than \
                  writing an effect. With nothing asked: every name by family (aliases in brackets) in under {MAX_INDEX_BYTES} bytes, and how to \
                  ask for more. With family, word (in a name, alias, family or line) or rows: true: rows with every argument as `name unit \
-                 default (least..greatest)`, at most {MAX_ROWS} rows and {MAX_ROWS_BYTES} bytes a page, next_cursor for the next. Read-only."
+                 default (least..greatest) nature source` (nature physical, look or choice; source the default's: a filed tag, calc, own, \
+                 limit or unsourced), at most {MAX_ROWS} rows and {MAX_ROWS_BYTES} bytes a page, next_cursor for the next. Read-only."
             ),
             input_schema: schema(
                 vec![
@@ -145,14 +146,14 @@ pub fn definitions() -> Vec<ToolDef> {
                  numbers before anything is spawned (particles at peak, CPU work, fill in screens at a reference view, lights, decals, draw \
                  calls added, seconds of sound, flashes a second, when it ends), the world_spawn call to paste (a vfx component with \
                  {{effect, args}}), and the project file that keeps it. Under {MAX_SHORT_BYTES} bytes; full: true adds the composed Scintilla \
-                 effect, decal and sound recipe. In a project, a component's colours follow the project's palette (<family>_<role> in \
-                 assets/style.json) unless args give them. Read-only."
+                 effect, decal and sound recipe, and arg_sources: where each argument's means, default and range come from. In a project, \
+                 a component's colours follow the project's palette (<family>_<role> in assets/style.json) unless args give them. Read-only."
             ),
             input_schema: schema(
                 vec![
                     ("name", s(MAX_WORD, "An entry's name or alias (effectus_list names them).")),
                     ("args", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(fx::args::MAX_ARGS)), ("description", Json::from("The entry's arguments, {name: value}: numbers, true/false, colours \"#rrggbb\"."))])),
-                    ("full", boolean("Add the composed effect, decal and sound recipe.")),
+                    ("full", boolean("Add the composed effect, decal and sound recipe, and arg_sources (where each argument's means, default and range come from).")),
                 ],
                 &["name"],
             ),
