@@ -737,7 +737,7 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
 - **Not in S0**: the `footfalls` and `stride` checks (stage Q), and the checks of form and motion
   a copy's `taken` will carry (the stages that make them).
 
-**Stage T, the first four slices (branch `m6-arbor`): what exists.** Whole: every kind the plan accepts builds with no open edge (the soundness search from seed 17 and ten more, 100 accepted kinds each, 40 built); looked at once in the engine before the fourth slice (`C:/lv/lanes/arbor/4/picture-check-1.md`: the spruce "a telegraph pole with crossarms" from the side), the fourth slice not yet looked at; not yet reviewed.
+**Stage T, the first four slices (branch `m6-arbor`): what exists.** Whole: every kind the plan accepts builds with no open edge (the soundness search, 100 accepted kinds each, 40 built: from seed 17 in every test run, and from ten more seeds in an ignored test run by hand, `the_search_holds_from_ten_more_seeds`, which passed at `39867054` on 2026-12-11 in 117 s with the bend rule in); looked at once in the engine before the fourth slice (`C:/lv/lanes/arbor/4/picture-check-1.md`: the spruce "a telegraph pole with crossarms" from the side), the fourth slice not yet looked at; not yet reviewed.
 
 - **The generator** `generate: {"op": "tree", ...}` (`specula_model::tree`, its recipe glue in
   `recipe/procgen/arbor.rs`): height, `dbh` (the trunk's diameter at 1.3 m, or a third of the
