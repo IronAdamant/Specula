@@ -475,7 +475,8 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   cut level at the floor and at the rim (cut square across the wall where the inside ends under
   the rim's height). **An end a profile makes the greatest is the greatest by construction**, its
   ratio not read (a cylindrical wall's rim and base, a conical one's base, a flared or
-  hemispherical one's rim, a waisted one's wider end): numbers drawn inside the ranges never meet
+  hemispherical one's rim, a waisted one's wider end; a tall hemispherical wall swells past its
+  rim below it, the round base's paragraph below): numbers drawn inside the ranges never meet
   a rule that asks for a ratio of exactly 1. A profile whose numbers contradict it is refused by
   name with the number to change (`girth_not_widest`, `turns_past_level`,
   `barrel_rim_and_base_unequal`, `barrel_too_squat`, `waisted_with_no_waist`), as is a wall that
@@ -501,7 +502,9 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   in), `rim_closes_the_mouth` (an inturned rim past the axis). A **round
   base** leaves the base level, with no basal angle, on one curve: a biarc from the small flat
   `(b, y0)` up to the girth (globular, then the shoulder) or to the rim (hemispherical: the rim
-  the greatest); its floor is at least its wall by construction (a thinner floor given is the
+  laid out on the greatest diameter given, but a tall wall's biarc swells past it below the rim:
+  a bowl's greatest breadth is 1.034 of its rim at a `height_ratio` of 1 and 1.127 at 1.25, the
+  rim the greatest at 0.75 and under); its floor is at least its wall by construction (a thinner floor given is the
   wall's). Any new form stands on its base or on a **foot-ring**
   (`stand` 2: a band one wall wide and one wall high round the base's edge, the underside
   recessed above it; `foot_ring_past_the_axis` where the base is no wider than the band). Still
@@ -536,7 +539,15 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   gives a jug's slender (at least twice its girth tall), medium or squat (under it; a height
   equal to it, which the guide puts in no class, is medium), a jar's narrow, medium (within a
   tenth, the engine's own: the guide gives no tolerance) or wide, a bowl's shallow (under two
-  thirds of its rim's diameter), medium or deep (at least its rim's diameter). **The bowl's
+  thirds of its rim's diameter), medium or deep (at least its rim's diameter). **A jug's and a
+  jar's class is the built shape's** (review 1 of stage 5, finding 6): its height over the
+  greatest breadth of the profile as laid out, not over the `diameter` given, which is the
+  girth the profile is laid out on: a globular profile's round base swells past it (a jug at a
+  `height_ratio` of 2 is built 0.154 m wide on a `diameter` of 0.14, 1.82 times as tall as wide:
+  medium), and a shouldered one's round at the girth falls short of it (a jar's reaches 0.188 of
+  0.2). At a boundary exactly, the built ratio is the layout's to its rounding (a rounded jug at
+  a `height_ratio` of 2 reads 1.9999…, medium). A bowl's class is read on its rim, as the
+  guide's rule is. **The bowl's
   depth sheet is garbled as printed** (MPRG p. 58: "maximum diameter between one-third and
   two-thirds of height"): the research's reading, the two quantities swapped, is taken, as an
   inference.

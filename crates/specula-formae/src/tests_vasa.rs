@@ -365,10 +365,16 @@ fn the_classes_hold_at_their_boundaries() {
         s.build(32).unwrap_or_else(|e| panic!("{form} {given:?}: {e}"));
         crate::proportion(&s).unwrap_or_else(|| panic!("{form} {given:?}: no class"))
     };
-    let jug = |k: f64| [("profile", 8.0), ("base_ratio", 0.9), ("height_ratio", k)];
-    for (k, want) in [(2.0, "slender"), (1.999, "medium"), (1.0, "medium"), (0.999, "squat"), (0.6, "squat")] {
+    // (A rounded jug's girth as built is its diameter, its arcs upright there: its class is its
+    // numbers'. A shouldered one's round falls inside the diameter (0.188 of a jar's 0.2), so
+    // its class is that of its narrower built breadth: review 1 of stage 5, finding 6. At a
+    // boundary exactly, the built ratio is the layout's, to its rounding: 2 reads 1.9999…,
+    // so each boundary is held a billionth inside it.)
+    let jug = |k: f64| [("profile", 4.0), ("base_ratio", 0.9), ("height_ratio", k)];
+    for (k, want) in [(2.0 + 1e-9, "slender"), (1.999, "medium"), (1.0 + 1e-9, "medium"), (0.999, "squat"), (0.6, "squat")] {
         assert_eq!(class("jug", &jug(k)), want, "jug at {k}");
     }
+    assert_eq!(class("jug", &[("profile", 8.0), ("base_ratio", 0.9), ("height_ratio", 1.999)]), "slender", "a shouldered jug at 1.999, built narrower");
     for (k, want) in [(1.101, "narrow"), (1.099, "medium"), (1.0, "medium"), (0.901, "medium"), (0.899, "wide")] {
         assert_eq!(class("jar", &[("height_ratio", k)]), want, "jar at {k}");
     }

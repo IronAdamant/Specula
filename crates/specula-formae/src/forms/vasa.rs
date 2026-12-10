@@ -582,6 +582,29 @@ pub(super) fn body(v: &Wall, under: Vec<(El, &'static str)>, nums: &Nums) -> Res
     Ok(Body { els, outer: out, inner, yf, r: v.r, h: v.h, rim_in })
 }
 
+/// The greatest x a chain of pieces reaches: an end's, or an arc's rightmost point where the arc
+/// passes it (exact: no sampling).
+fn widest(chain: &[El]) -> f64 {
+    chain
+        .iter()
+        .map(|e| {
+            let ends = start(*e)[0].max(e.end()[0]);
+            match e.seg() {
+                Seg::Arc { c, r, a0, sweep, .. } => {
+                    let (lo, hi) = if sweep >= 0.0 { (a0, a0 + sweep) } else { (a0 + sweep, a0) };
+                    // (The rightmost point is at the angle 0 and every whole turn from it.)
+                    if ceil(lo / TAU) * TAU <= hi {
+                        ends.max(c[0] + r)
+                    } else {
+                        ends
+                    }
+                }
+                _ => ends,
+            }
+        })
+        .fold(0.0, f64::max)
+}
+
 /// The x of a rising chain at the height `y`, if it reaches it.
 fn x_at(chain: &[El], y: f64) -> Option<f64> {
     chain.iter().find(|e| start(**e)[1] <= y && e.end()[1] >= y).and_then(|e| at_height(*e, y, false)).map(|p| p[0])
@@ -932,7 +955,9 @@ fn wall_of(a: &Args, p: Profile, (r, b): (f64, f64), h: f64, y0: f64, necked: bo
 
 /// The rim's and the base's radii. An end the profile makes the greatest diameter is the greatest
 /// by construction, its ratio not read: a cylindrical wall's rim and base, a conical one's base,
-/// a flared or hemispherical one's rim, a waisted one's wider end (MPRG section 4). An open
+/// a flared or hemispherical one's rim, a waisted one's wider end (MPRG section 4; a tall
+/// hemispherical wall's biarc swells past its rim below it: 1.034 of it at a bowl's height_ratio
+/// of 1, so its rim is the greatest diameter laid out, not the greatest built). An open
 /// form's base is a share of its rim's diameter (its rule: the rim wider than the base).
 fn ends(a: &Args, p: Profile, m: f64, open: bool) -> (f64, f64) {
     let opt = |n: &str| if a.has(n) { a.f(n) } else { 1.0 };
@@ -1129,13 +1154,17 @@ fn vessel_anchors(a: &Args, form: &'static str) -> Vec<Anchor> {
     out
 }
 
-/// The proportion class a vessel's numbers make, by the guide's sheets (MPRG section 3): a jug
-/// slender (at least twice as tall as its greatest diameter), medium or squat (lower than it;
+/// The proportion class of a vessel **as it is built**, by the guide's sheets (MPRG section 3): a
+/// jug slender (at least twice as tall as its greatest diameter), medium or squat (lower than it;
 /// the guide puts a height equal to it in neither, the engine in medium); a jar narrow, medium
 /// (within a tenth, the engine's own) or wide; a bowl shallow (under two thirds of its rim's
 /// diameter tall), medium or deep (at least its rim's diameter: the guide's depth sheet as the
-/// research reads it, its printed wording being garbled). `None` for every other form, and for
-/// numbers the form refuses.
+/// research reads it, its printed wording being garbled). A jug's and a jar's class is read from
+/// the profile laid out (its height over its greatest breadth), not from the numbers given: a
+/// globular profile's round base swells past the `diameter` given (a jug at a height_ratio of 2
+/// is built 1.82 times as tall as wide, a medium one), and a shouldered one's round at the girth
+/// falls short of it. A bowl's rule is on its rim, which the numbers give. `None` for every
+/// other form, and for numbers the form refuses.
 pub fn proportion(s: &crate::Spec) -> Option<&'static str> {
     let a = &s.args;
     let form = s.form.name;
@@ -1143,7 +1172,13 @@ pub fn proportion(s: &crate::Spec) -> Option<&'static str> {
         return None;
     }
     let v = vessel(a, form).ok()?;
-    let k = a.f("height_ratio");
+    let k = if form == "bowl" {
+        // (Not read: the bowl's rule is on its rim, below.)
+        0.0
+    } else {
+        let bd = body(&v.wall, v.under.clone(), &v.nums).ok()?;
+        bd.h / (2.0 * widest(&bd.outer))
+    };
     Some(match form {
         "jug" if k >= 2.0 => "slender",
         "jug" if k >= 1.0 => "medium",
@@ -1309,7 +1344,14 @@ macro_rules! open_params {
 /// The bowl (MPRG 5.1): its height at least a third of its rim's diameter (half here, the middle
 /// of the guide's shallow band, its first), its base 0.4 of its rim, hemispherical; its size the
 /// engine's own.
-const P_BOWL: [Param; 9] = open_params!(0.16, height("the height over the rim's diameter: from a third (MPRG 5.1; lower, a dish) to 1.25 (the engine's reading of the deep bowl; taller, a beaker)", 0.5, 1.0 / 3.0, DEEP_BOWL), 0.4, 0.005, 11.0);
+const P_BOWL: [Param; 9] = {
+    let mut p = open_params!(0.16, height("the height over the rim's diameter: from a third (MPRG 5.1; lower, a dish) to 1.25 (the engine's reading of the deep bowl; taller, a beaker)", 0.5, 1.0 / 3.0, DEEP_BOWL), 0.4, 0.005, 11.0);
+    // (A tall hemispherical wall swells past its rim: the probe of 2026-12-11 read its greatest
+    // breadth 1.034 of its rim at a height_ratio of 1 and 1.127 at 1.25, the rim the greatest
+    // at 0.75 and under.)
+    p[0] = len("diameter", "the greatest outside diameter as laid out, the rim's unless a profile turns it in (a tall hemispherical wall swells past it: 3.4% at a height_ratio of 1; the engine's own size)", p[0].default);
+    p
+};
 /// The dish (MPRG 5.3): its height between a seventh and a third of its rim's diameter (0.24, the
 /// band's middle), its base 0.6 of its rim, flared; its size the engine's own.
 const P_DISH: [Param; 9] = open_params!(0.24, height("the height over the rim's diameter: from a seventh to a third (MPRG 5.3; taller, a bowl)", 0.24, 1.0 / 7.0, 1.0 / 3.0), 0.6, 0.006, 3.0);
@@ -1318,7 +1360,7 @@ const P_DISH: [Param; 9] = open_params!(0.24, height("the height over the rim's 
 macro_rules! closed_params {
     ($d:expr, ($hr:expr, $hlo:expr, $hhi:expr), $base:expr, $wall:expr, $floor:expr, ($profile:expr, $plo:expr, $phi:expr), ($turn:expr, $tlo:expr, $thi:expr)) => {
         [
-            len("diameter", "the greatest outside diameter, the girth (the engine's own size: the guide gives none)", $d),
+            len("diameter", "the girth's outside diameter as the profile is laid out (a globular base swells past it, a shouldered round falls short: the class reads the built; the engine's own size)", $d),
             ratio("height_ratio", "the height over the greatest diameter", $hr, $hlo, $hhi),
             ratio("base_ratio", "the base's outside diameter over the greatest", $base, 0.05, 1.0),
             len("wall", "the wall's thickness, measured across the wall", $wall),
