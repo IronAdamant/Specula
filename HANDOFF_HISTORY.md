@@ -3814,3 +3814,157 @@ Seen in pictures and not looked into: red slivers in clay under `grave_rock`, a 
 `statue_mourner`'s head, one loose piece of the fidelity skeleton
 (`gallery-full/part4/mesher/NOTES.md`).
 
+
+# The first bullet of "Right now" as it stood at the pause of 2026-12-09
+
+Replaced on 2026-12-10, when the owner resumed the work; the rest of that section stayed on the page.
+
+## Right now (2026-12-09: paused at the owner's word)
+
+- **Nothing is running:** no agent, no build, no engine. **To resume: the owner says when, and how
+  many agents** (it was two; three before that). The owner watches the usage meter and advises:
+  the lead does not ask for readings, and no agent is shown a count of what it has left (models
+  shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
+  Then start at "Next, in order" below.
+
+# The mesher's bullet of "Right now" as it stood until 2026-12-10, when the owner reopened it
+
+  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
+    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
+    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
+    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
+    with today's mesher is a number to report, never a reason to build a replacement.
+
+# What the page of 2026-12-10 dropped that evening, word for word
+
+The first wave's list of "Right now", the machine's line of that morning, and the decided notes that closed "Open owner decisions":
+
+What still limits
+  a wave: the machine's memory (the page file), drive C: (49 GB free that morning, so new
+  worktrees go on D:), one builder a worktree, and the gate, which runs one at a time on the
+  working line. **The first wave, from `1f7be6d1`** (each agent's report is in its scratch
+  folder under `C:/lv/lanes/`; none is merged until a model that wrote none of it says so):
+  - the lips coded, item 1 below (`C:/sl-homo`, `m6-homo`; `homo/58`);
+  - the skin's build item 2, the widths and the map read on the field (`C:/sl-nerv3`, a new
+    branch `m6-cutis`; `cutis/1`);
+  - the brow's own rule as text (`D:/sl-brow`, `m6-supercilium`; `brow/1`) and the toes' joints
+    as text (`D:/sl-toes`, `m6-digiti`; `digiti/1`), each to be reviewed before it is coded;
+  - two reviews owed: section 11's lips, chin, B12 and grid parts as text (`rev-nerv4/22`), and
+    the head gauge's fix round with the fingers' depths as code (`rev-nerv4/23`), in the
+    detached worktrees `D:/sl-rev` and `D:/sl-rev2`;
+  - a read-only survey of the six unmerged lanes and the hardening slice's list
+    (`survey/1/REPORT.md`), from which the fix rounds of item 6 are briefed.
+  The lead's reading of "resume everything" (the lead's, not the owner's words): the order
+  below, with item 6's independent lanes run beside the person's work; the mesher stays parked.
+
+- Since 2026-12-10: `C:/sl-nerv3` holds the skin's lane (`m6-cutis`; its old branch
+  `m6-nervus3` is merged), and on D: are `D:/sl-brow` (`m6-supercilium`), `D:/sl-toes`
+  (`m6-digiti`) and the reviewers' detached `D:/sl-rev` and `D:/sl-rev2`. `C:/sf-una/target`
+  alone is 146 GB; removing it is the owner's to say.
+
+(Whether the sculpt mesher may be mended where a sheet is thinner than a cell, though it
+moves the meshes of three approved props (`grave_rock`, `statue_angel`, `statue_mourner`)
+and three of the fidelity set by a few triangles each, was decided on 2026-11-20: "You can
+mend the mesher. Yes it'll take long but the fix needs to be now." A fresh agent is making
+the mend (`.swarmwork/m6/part4/mesher/brief.md`), with the six shown before and after in
+the engine and checked by a model that did not take the pictures.)
+
+(An empty folder a reviewer made by mistake, `C:\sr-k2t`, was removed on 2026-11-20 at the
+owner's word. The reviewer had been refused the permission and asked the lead to do it; the
+lead does not do for an agent what the agent was refused, so it waited for the owner.)
+
+(How long the silhouette measure of shape language is chased was decided on 2026-11-20: the
+rounds go on, recorded at the top of this page.)
+(Whether the two reviews an interrupt stopped are run again was decided on 2026-11-20: they
+are, recorded at the top of this page with the owner's word on removals.)
+(What shape language should become was decided on 2026-11-19: both a fourth silhouette
+measure and the measure from the recipe, recorded at the top of this page.)
+(The reference pictures' place was decided on 2026-11-17: a public repository of
+their own, [specula-imagines](https://github.com/IronAdamant/specula-imagines); the three before it were answered on 2026-11-16. Both are
+recorded at the top of this page.)
+
+# The first bullet of "Right now" as it stood at 23:00 on 2026-12-10, word for word
+
+## Right now (2026-12-10: resumed at the owner's word)
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 23:00 on 2026-12-10** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so):
+  - *merged, not gated:* the fingers' cost fix (`m6-manus-celer`, `b9165cf0`: the depths from a
+    typed table, the grid test 915 s where it took 3,537; review 23's second-round texts owed);
+  - *the person:* the lips in review (`rev-homo/58`; clippy fails on three test lines); the
+    toes' joints, item 24b, coded (`m6-digiti`, `D:/sl-toes`, `61bcac24`) and in review
+    (`rev-digiti/2`; the text's `R` has a sign error); the brow's rule, BR7, being coded
+    (`m6-supercilium`, `D:/sl-brow`); the skin's widths (`homo/junctura.rs`): the code's fix
+    round (`m6-cutis`, `C:/sl-nerv3`, `ac021bc0`) reviewed (`rev-cutis/3`), and J1 to J9's text
+    after three reviews (`m6-cutis-textus`, `C:/sl-cutx`, `a38e46c7`; the last ten fixes read by
+    the lead only): 2c-1 (the whole line, no labels) being coded, then 2b and 2c-2 (labels);
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the three reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`, `42798a71`), in review; item 6, distances at the nodes
+    (`m6-vinculum`, `C:/sl-vinc`, `bc137b7d`), in its last batch; 8a.1, the nearest point
+    (`m6-proximus`, `C:/sl-prox`, `5aa3f594`), in review (`rev-prox/1`);
+  - *effects as numbers* (EFFECTUS.md; branches cut from `m6-fx`): the schema's items A and D
+    (`m6-fx-numeri`, `C:/sl-fxnum`, `4b06e508`) reviewed "merge after these fixes"
+    (`rev-fxnum/3`), the eleven with a finisher; lightning's text (`m6-fx-fulgur`,
+    `C:/sl-fxnum2`, `34f0e871`) after five reviews: L1 and L2 "build from it", L3a and L5a
+    after round 6's eight minor fixes (read by the lead only), L3b and L5b after those; L2
+    coded (`m6-fx-l2`, `C:/sl-fxl2`, `fe64aced`), in review. **Both lightning entries stay
+    refused until the flash governor exists and a line's drawn width follows its live
+    length** (review 5: 1.5 to 96 screens of overdraw otherwise). Wind's fix round is owed;
+  - *fix rounds:* machines (`m6-machina`: the review's four fixes and the slip limit made, the
+    last batch running); trees (`m6-arbor`: the last batch, one model test failing, not yet
+    named); the shape library (`m6-formae5`: findings 1, 2, 3 and 7 with a builder; 4, 5, 6, 8
+    and 10 next); Elementa in the engine (`m6-elementa-engine`: slice 9 not committed); `m6-fx`
+    and `m6-margo` not started (builds in `C:/tg/` and `D:/tg/`);
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# The first bullet of "Right now" as it stood at 00:50 on 2026-12-11, word for word
+
+## Right now (2026-12-11: the wave of 2026-12-10 goes on)
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 00:50 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
+  of 23:00 the night before is at the end of the history file):
+  - *merged, not gated:* the fingers' cost fix (`b9165cf0`; review 23's second-round texts
+    owed) and the lips in depth (`m6-homo`, `7556a1c1`: M1 to M3 with P18 a reported reading;
+    review 58's fix round read by the lead only);
+  - *the person:* the brow's rule, BR7, coded (`m6-supercilium`, `D:/sl-brow`, `fe92524d`: two
+    new nodes, 491 a person) and in review (`rev-brow/2`); it fails one engine test it could
+    not touch (`nodes_view/tests.rs:1561` pins a head at 67 nodes, now 69), and its merge
+    meets the lips in `facies/tests.rs`; the toes' joints, item 24b (`m6-digiti`, `D:/sl-toes`,
+    `61bcac24`), in review (`rev-digiti/2`); the skin's widths: 2c-1 (the whole line, no
+    labels) coded (`m6-cutis`, `C:/sl-nerv3`, `304ab05f`: 31 tests, 14 seeds caught), a
+    finisher on its batch and three text corrections (`cutis/4`), then its review, 2b and 2c-2;
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`), review "merge after fixes", the six fixes made (`f2c5fcc3`),
+    seeds running; item 6, distances at the nodes (`m6-vinculum`, `C:/sl-vinc`, `a8f14e0b`),
+    in review (`rev-vinc/1`); 8a.1, the nearest point (`m6-proximus`, `C:/sl-prox`), in review;
+  - *effects as numbers* (EFFECTUS.md): `m6-fx-numeri` (`C:/sl-fxnum`) is the effects' joined
+    branch: the schema's fix round, lightning's text (L3a and L5a after its sixth round), L2
+    (an entry that flashes by design is refused) and L1 (`06be23a4`, in review, `rev-fxl1/1`).
+    **Both lightning entries stay refused until the flash governor exists and a line's drawn
+    width follows its live length.** Wind's text (`m6-fx-fulgur`, `C:/sl-fxnum2`, `15f5774c`):
+    its second review lets W0, W1a, W1b, W1c and W2 be built after small fixes; the entries'
+    rows are in a third round (emitters tabled with colour roles, the count cut past size 1);
+  - *fix rounds:* machines (`m6-machina`, `53bc88ee`, the last batch running); trees
+    (`m6-arbor`: the batch fails only the lane's own new test, the first schema answer 7,945
+    bytes against 7,680); the shape library (`m6-formae5`, `42f8a2f4`: findings 1, 2, 3 and 7
+    fixed; 4, 6, 8, 9 and 10 with a builder; 5 after, with the owed engine test); Elementa in
+    the engine (`m6-elementa-engine`, `9cf71d0d`: slice 9's two items committed, its batch
+    running); its start (the clock held until the start mount lands, WORKERS.md) is a text on
+    `m6-elementa-textus` (`C:/sl-elemtx`): first review three majors, in its fix round;
+    `m6-fx` and `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
