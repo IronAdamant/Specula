@@ -590,8 +590,9 @@ pub struct Alias {
     pub sets: &'static [(&'static str, f64)],
 }
 
-/// The common arguments' sources where docs/design/EFFECTUS.md (2.1) gives "own" and no reason.
-pub const OWN_UNWRITTEN: Source = Source::Own("the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1)");
+/// The sources where docs/design/EFFECTUS.md gives "own" and no reason: the common arguments'
+/// (2.1) and a constant's (2.4: `fire.light.min_range`).
+pub const OWN_UNWRITTEN: Source = Source::Own("the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant)");
 
 /// Common to every entry: a multiplier on its natural size.
 pub const SIZE: Arg = num(Nature::Look, "size", "multiplier on its natural size (a uniform scale, with time as the square root)", Unit::Ratio, 1.0, 0.1, 10.0)

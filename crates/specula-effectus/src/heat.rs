@@ -22,7 +22,11 @@ use specula_core::Json;
 
 // The cooling model's own numbers, named (EFFECTUS.md 2.4, "And in heat.rs"; build item B): the
 // code reads each from its constant. They are listed among fire's constants, the entry this model
-// was first named for (the explosion and the old built-ins draw with it too).
+// was first named for, and are read by more than fire: `curve_of` (the floor's exponent, the
+// luminance weights and the most keys) also draws `explosion`'s fireball, shell, sparks, debris
+// and glow, `sparks`' colours and the old built-ins' fire (`entries/legacy.rs`); `hold_gradient`
+// and `hold_red` (the red share and the held share) hold every large emitter of every entry out
+// of saturated red (`compose.rs`, the flash rule's hold).
 
 /// Radiance never falls below the first key's × θ to this power.
 pub(crate) const RADIANCE_FLOOR_EXP: Constant = Constant {

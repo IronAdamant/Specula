@@ -1132,23 +1132,23 @@ naming the first line that differs, when the document and the code part.
 |---|---|---|---|---|---|---|---|
 | `radius` | m | 0.16 | 0.03..5 | physical | calculated: D / 2, D the base's diameter in J11-4's Heskestad mean flame height | own: a brazier's bowl (fire.rs, RADIUS) | own: the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, "Left out"); the foot: no reason in the code |
 | `height` | ratio | 1 | 0.3..3 | look |  | own: 1: the flame's natural height, its length as Heskestad's L ~ Q^(2/5) with Q ~ area (fire.rs, make) | unsourced |
-| `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
-| `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
 | `flicker` | ratio | 0.22 | 0..0.6 | look |  | own: the default the sway is scaled from (fl = flicker / 0.22, fire.rs, make) | own: no reason in the code |
-| `carried` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `carried` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
 | `spread` | bool | false |  | choice |  | own: an entry never starts a behaviour unless asked | limit: a switch: true or false |
 | `core` | colour | #ffe6b0 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `flame` | colour | #ff902a |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `ember` | colour | #a05b08 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
 | `soot` | colour | #2e2a28 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
-| `size` | ratio | 1 | 0.1..10; 0.1..6 when light is false | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1); when light is false: own: measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius |
-| `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
-| `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
-| `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
-| `volume` | db | 0 | -40..6 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
-| `duration` | s | none | 0.1..3600 | look |  | own: the caller's (until removed) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
-| `plane` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
-| `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a 32-bit word |
+| `size` | ratio | 1 | 0.1..10; 0.1..6 when light is false | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant); when light is false: own: measured: with no light, size past 6 draws few, large, slow tongues that flash at up to 8 Hz (radius 0.03; the worst over the fire's other arguments, three grids, is 1 Hz up to size 6 and 4 Hz at 6.5); for a larger fire give radius |
+| `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
+| `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
+| `volume` | db | 0 | -40..6 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `duration` | s | none | 0.1..3600 | look |  | own: the caller's (until removed) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `plane` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a switch: true or false |
+| `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) | limit: a 32-bit word |
 <!-- effectus-numbers: fire end -->
 
 **The fire's mend, as built** (F1, 2026-12-11; built `5de98cf6`, not reviewed). **The cause, in
@@ -1390,8 +1390,13 @@ composer's `pw` (`fire.rs:450-452`: `dmath::exp_f64(y × dmath::ln_f64(x))`), sq
 
 #### 2.4 Its named constants
 
-Every number `fire.rs`'s composer uses, by the name it would take, with its value read from the code
-and its line. The letters in "times" are the code's own laws: s = `radius` / 0.16; h = s^0.8 ×
+Every number `fire.rs`'s composer uses, by its name. As built (item B), the table below is the
+crate's: `tests/doc_table.rs` writes it from fire's `constants` and `owed` between its two markers
+and fails when they differ. A row this section once gave several kinds of number in is split by a
+suffix (`fire.cooling.flames.k`, `fire.bed.size.cap`), and a curve's constant holds every key as
+(place, value) pairs, one after the other, named as the table shows. The line numbers in this
+section are `fire.rs`'s and `heat.rs`'s before B (138e643c). The letters in "times" are the code's
+own laws: s = `radius` / 0.16; h = s^0.8 ×
 `height_ratio` (the flame length in L₀, `fire.rs:103`); √L is the code's `v` and `tm`, both √h
 (`fire.rs:104-105`); ts = h^0.48, hs = h^0.3 (`:106-107`); n = √max(s, 0.25), nf = max(s, 0.25)^0.12
 (`:108-109`); big = min(max(s, 1)^0.25, 2) (`:110`); fl = `flicker` / 0.22 (`:111`); b the blend from
@@ -1406,104 +1411,213 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 - **E3**: counts held under one instance's fill at 8 m (`fire.rs:7-8`, `:108`).
 - **Lim**: Scintilla's limit or the effect format's.
 
-| Name | Value | Times | Line | Source |
+<!-- effectus-numbers: fire constants begin -->
+| Name | Values | Unit | Times | Source |
 |---|---|---|---|---|
-| `fire.law.radius_ref` | 0.16 m | | 89 | own: a brazier's bowl |
-| `fire.law.flame_length_exp` | 0.8 | s | 103 | law: Heskestad's L ~ Q^(2/5) with Q ~ area (J11-4), a larger bed of the same fuel; with `heat_release` it serves only `height_ratio`'s natural flame (2.2) |
-| `fire.law.buoyant_exp` | 0.5 | h | 104-105 | law: speeds and times as √L (Froude) |
-| `fire.law.tongue_exp` | 0.48 | h | 106 | own: "an exponent fitted by eye, not a law" (`:6-7`) |
-| `fire.law.puff_exp` | 0.3 | h | 107 | own, E1 (no reason in the code) |
-| `fire.law.count_floor`, `count_exp` | 0.25, 0.5 | s | 108 | own, E3 |
-| `fire.law.flames_count_exp` | 0.12 | s | 109 | own, E3 |
-| `fire.law.big_exp`, `big_max` | 0.25, 2 | s | 110 | own, E1 |
-| `fire.law.flicker_ref` | 0.22 | | 111 | own: the default `flicker` |
-| `fire.law.sheets_from`, `sheets_to` | 2.5, 6.25 (radius 0.4 m, 1 m) | s | 93-94 | own: the blend from tongues to sheets ("The look, round 4") |
-| `fire.law.flame_length_ref` (L₀) | **owed** | | | an `Owed`, written by B (`by`: item L; `replaces`: none) and delivered by item L: the drawn default flame's 50% height in metres (2.2); round 1's 1 m, read from the light's place (`:22`, `:199`), is not a source |
-| `fire.law.puffing` | 1.5 hz·√m | 1/√D | 401 | R8-C3/C3-1 |
-| `fire.law.eddies_slow` | 0.7 | b | 412 | own: Taylor's frozen turbulence in kind, "the engine's own estimate of the factor, held by the measured flash check" (`:404-410`) |
-| `fire.bed.radius` | 0.75 | radius | 117 | own, E1 |
-| `fire.dark.mix`, `fire.sheets.dark.mix` | 0.55, 0.5 | ember to soot | 122, 335 | own, E1 |
-| `fire.carried.sway` | 1.6, 0.6 (strength, frequency) | | 131 | own: "a slower, wider curl" for a torch held |
-| `fire.cooling.bed` | stops θ 1, 0.6; k 1.0, ambient 0.75, power 1.5; 3 keys | | 125 | own: "the bed is the hottest and cools little" (`:119-121`) |
-| `fire.cooling.flames` | stops θ 1, 0.75, 0.5, 0.25; k 2.4, ambient 0.12, power 1.4; 7 keys | | 126 | own (the cooling law's form is Newton's, `heat.rs:3-9`; its numbers by eye) |
-| `fire.cooling.licks` | stops θ 1, 0.55, 0.3; k 2.0, ambient 0.15, power 1.4; 5 keys | | 127 | own: "a lick or an ember starts cooler" |
-| `fire.cooling.embers` | stops θ 1, 0.6, 0.35; k 1.4, ambient 0.3, power 1.2; 4 keys | | 128 | own |
-| `fire.cooling.sheets` | stops θ 1, 0.8, 0.5, 0.25; k 1.8, ambient 0.2, power 1.2; 6 keys | | 337 | own |
-| `fire.bed.rate` | 30 /s | n | 152 | own, E3 |
-| `fire.bed.lifetime` | 0.25, 0.45 s | √L | 153-154 | own, E1 |
-| `fire.bed.speed` | 0.05, 0.15 m/s | √L | 156-157 | own, E1 |
-| `fire.bed.size` | 0.2 ts at most 1.25 radius; 0.16 ts at most radius | | 161-162 | own: no glow wider than the bowl, whose blobs flash at a large `size` (`:158-160`), E2 |
-| `fire.bed.size_random`, `alpha` | 0.8..1.2; keys (0, 0), (0.25, 0.6 / √max(n, 1)), (1, 0) | | 136, 163 | own, E1 |
-| `fire.bed.emissive` | 2.2 / max(n, 1)^0.35; to 1.6 as sheets take over | | 164, 385-386 | own, E1 |
-| `fire.bed.blend`, `soft`, `priority` | 0.6; 0.08 h m; 3 | | 137, 165 | own, E1 |
-| `fire.flames.rate` | 26 /s | nf / √max(√L, 1) × (1 − b) | 166 | own, E3 |
-| `fire.flames.lifetime` | 0.5, 0.9 s | √L | 167-168 | own, E1 |
-| `fire.flames.speed`, `spread_deg` | 2, 3 m/s; 6° | √L | 169-170, 139 | own, E1 |
-| `fire.flames.gravity` | 0.9 m/s² up | `height_ratio` | 174 | own: buoyancy, by eye |
-| `fire.flames.drag` | 9 /s | 1/√L | 171 | own: "held near [the bed] by drag (so the base stays put)" (`:10-11`) |
-| `fire.flames.noise` | strength 0.25 × sway × fl^1.5 × √L; frequency 2 × sway / h; speed 1.6 / √L | | 172, 175-176 | own, E1 |
-| `fire.flames.size` | 0.22, 0.42 × big, 0.3 at keys 0, 0.35, 1 | ts × √`height_ratio` | 177-179, 141 | own, E1 |
-| `fire.flames.size_random`, `alpha` | 0.6..1.4; keys (0, 0), (0.12, 1), (0.5, 0.85), (0.8, 0.35), (1, 0) | | 141-142 | own, E1 |
-| `fire.flames.emissive`, `rotation_deg`, `fps` | 3.4; ±16°; 2.5 × fl | | 142, 173 | own, E1 |
-| `fire.flames.blend` | 0.55 | | 143 | own: "the opacity of a flame as its emissivity", e = 1 − exp(−k w), "more cover than glow" (`:16-21`); the blend's number by eye |
-| `fire.flames.flipbook` | 4 × 4 | | 143 | Lim: the `flames` texture's atlas (`specula-scintilla` `textures.rs:96`) |
-| `fire.flames.soft`, `priority` | 0.12 h m; 3 | | 143, 180 | own, E1 |
-| `fire.licks.rate` | 9 /s | n × (1 − b) | 181 | own, E3 |
-| `fire.licks.lifetime`, `speed`, `spread_deg` | 0.3, 0.5 s × √L; 1.2, 1.8 m/s × √L; 12° | | 182-186, 145 | own, E1 |
-| `fire.licks.disc`, `gravity`, `drag` | 0.5 radius; 1.2 m/s² up; 1.5 / √L /s | | 184, 145, 187 | own, E1 |
-| `fire.licks.noise` | strength 0.3 × clamp(fl, 0.001, 1.8)^1.2 × √L; frequency 2.2 / h; speed: the flames' own 1.6 / √L (`f_nv`, `:146`), no constant of its own [17] | | 190-191, 146 | own: held under the tongues' own curl so pieces do not drift off (`:188-189`) |
-| `fire.licks.size` | 0.07, 0.1 × big, 0.03 at keys 0, 0.3, 1 | h | 192-194, 147 | own, E1 |
-| `fire.licks.size_random`, `alpha`, `emissive`, `blend`, `soft`, `priority` | 0.7..1.3; keys (0, 0), (0.2, 0.8), (0.7, 0.4), (1, 0); 3.0; 0.8; 0.1 h m; 2 | | 147-149, 195 | own, E1 |
-| `fire.licks.flipbook` | 4 × 4, at `fps` 0 and `rotation_deg` [0, 360] (both structural, 1(b)) [17] | | 148 | Lim: the `billow` texture's atlas (`textures.rs:98`) |
-| `fire.light.brazier` | 0.6 | A(S) × `height_ratio` | 294 | own: "the most that leaves the ground under it orange, not washed to cream, by day" (`:27-29`) |
-| `fire.light.area_exp` | 1.8 to a brazier, 1.2 above | S = `radius` / 0.16 × `size` | 319, 321 | 1.8: law, the flame's projected area (radius × length, S × S^0.8); 1.2: own, "a compromise, said" (`:24-27`) |
-| `fire.light.max` | 1,000 | | 306 | Lim: the effect format's ceiling |
-| `fire.light.fall` | 0.05 (the reach where it falls to a twentieth) | | 312 | own ("The look, round 4") |
-| `fire.light.min_range` | 0.3 m | | 312 | own, no reason in the code |
-| `fire.light.offset` | 0.6 h, at least 0.03 m | | 199 | own: the flame's centre of brightness (`:22`) |
-| `fire.light.breath_max` | 2.6 /s | | 203 | own: under the flash rule's 3 (`:201-202`) |
-| `fire.head.*` (carried) | rate 24 n /s; lifetime 0.25..0.4 s; sphere 0.55 radius; speed 0.02..0.08 m/s; size 1.5, 1.1 radius; size_random 0.8..1.2; alpha keys (0, 0), (0.3, 0.9), (1, 0); emissive 2.6; blend 0.35; soft 0.5 radius; priority 3 | | 215-222 | own: "a compact knot of the hottest flame, so the fire has a source" (`:212-213`) |
-| `fire.embers.caps` | √L at most 3; h at most 3 | | 227-228 | own, E1 |
-| `fire.embers.rate` | 9 /s | `embers` × n | 236 | own, E3 |
-| `fire.embers.lifetime`, `speed`, `spread_deg` | 1.2, 2.4 s × capped √L; 1.0, 2.2 m/s × √L; 20° | | 237-241, 232 | own, E1 |
-| `fire.embers.gravity`, `drag` | 0.3 m/s² up; 0.8 / √L /s | | 233, 242 | own, E1 |
-| `fire.embers.noise` | strength 0.5 √L; frequency 0.9 / h; speed 0.7 × eddies | | 243-245 | own, E2 (the eddies) |
-| `fire.embers.size` | 0.035, 0.018 m | capped h | 246-247 | own, E1 |
-| `fire.embers.size_random`, `alpha`, `emissive`, `stretch` | 0.4..1.8; keys (0, 0), (0.05, 1), (0.7, 0.8), (1, 0); 2.2; 0.025 | | 234-235 | own: "a coal's glow, not a spark's white" (`:229-230`) |
-| `fire.smoke.cap` | √L at most 2 | | 252 | own, E1 |
-| `fire.smoke.tail_gain` | 1.6 (and, for a soot colour that does not read, the fallback 0.18, 0.16, 0.16) | `soot` | 253 | own; already listed in `DERIVED_BY_A_GAIN` (`table.rs:113`) |
-| `fire.smoke.rate` | (2 + 5 `smoke`) × min(`smoke` / 0.25, 1) /s | nf / (1 + 0.6 b) | 263 | own: "from none at `smoke` 0, full by a quarter" (`:262`) |
-| `fire.smoke.lifetime`, `speed`, `spread_deg` | 3, 4.5 s × capped √L; 1.4, 2.0 m/s × √L; 10° | | 264-268, 257 | own, E1 |
-| `fire.smoke.disc`, `drag`, `gravity` | 0.6 radius; 1.0 / √L /s; 0.15 m/s² up | | 266, 269, 258 | own, E1 |
-| `fire.smoke.noise` | strength 0.2 √L; frequency 0.5 / h; speed 0.25 × eddies | | 270-272 | own, E2 (the eddies) |
-| `fire.smoke.size` | 0.3, 0.9, 1.8 at keys 0, 0.4, 1 | hs | 273-275, 259 | own: the plume widens as it entrains (smoke's model, `smoke.rs:3-5`), by eye |
-| `fire.smoke.alpha` | (0.3 + 0.3 `smoke`) at 0.3, (0.2 + 0.15 `smoke`) at 0.55 | 1 / max(hs, 1) | 276-277, 260 | own: "fades in slowly, so it is thin while it rises through the fire's own light" (`:254-255`) |
-| `fire.smoke.size_random`, `spin_deg`, `emissive`, `soft`, `priority` | 0.7..1.35; ±12°; 1; 0.5 h m; 0.5 | | 259-261, 278 | own, E1 |
-| `fire.smoke.flipbook` | 4 × 4, at `fps` 0 and `rotation_deg` [0, 360] (both structural, 1(b)) [17] | | 260-261 | Lim: the `billow` texture's atlas (`textures.rs:98`) |
-| `fire.sheets.rate` | 14 /s | (s / 10)^0.5 × b / √`height_ratio` × puffs | 365 | own: as many alive at any height (`:363-364`), E2 |
-| `fire.sheets.puffs` | puffing at the radius over puffing at 0.4 m | | 355 | law: R8-C3/C3-1 (sheets come as often as the flame puffs, `:349-354`) |
-| `fire.sheets.lifetime` | 0.52, 0.8 s | √L / puffs | 366-367 | own, E2 |
-| `fire.sheets.disc`, `speed`, `spread_deg` | 0.56 radius; 0.64, 1.04 m/s × √L; 6° | | 368-370, 358 | own, E1 |
-| `fire.sheets.gravity`, `drag` | 0.9 m/s² up × `height_ratio`; 5 / √L /s | | 371-372 | own, E1 |
-| `fire.sheets.noise` | strength 0.12 × fl^1.5 × √L; frequency 1.2 / h; speed 1.6 / √L × eddies | | 373-375 | own, E2 |
-| `fire.sheets.size` | 0.3, 0.5, 0.44 at keys 0, 0.3, 1 | h / √`height_ratio` | 376-378, 360 | own: "a sheet grows as its square root of [height]" (`:347-348`) |
-| `fire.sheets.size_random`, `alpha`, `emissive`, `rotation_deg`, `blend`, `soft`, `priority` | 0.8..1.25; keys (0, 0), (0.35, 0.5), (0.6, 0.44), (0.85, 0.18), (1, 0); 2.6; ±8°; 0.6; 0.12 h m; 3 | | 360-362, 379 | own, E1 |
-| `fire.sheets.bed_colour` | flame and ember mixed at 0.4 b and 0.7 b, darkened by 0.3 b | | 341-343 | own: "a bed of embers glowing orange to deep red with dark between" (`:45-46`) |
-| `fire.hold.*` | Scintilla's `MAX_LIFETIME`, `MAX_SPEED`, `MAX_SIZE`, `MAX_DRAG`, `MAX_RATE`, `MAX_EXTENT`; the least lifetime 0.01 s (the format's own floor, `specula-scintilla` `effect.rs:636`); noise strength 50, frequency 0.001..20, speed 20; soft 10 m | | 418-430 | Lim |
+| `fire.law.radius_ref` | 0.16 | m |  | own: a brazier's bowl |
+| `fire.law.flame_length_exp` | 0.8 | ratio | s | calculated: Heskestad's L ~ Q^(2/5) (J11-4) with Q ~ area, a larger bed of the same fuel: L ~ s^0.8; with heat_release it serves only height_ratio's natural flame (EFFECTUS.md 2.2) |
+| `fire.law.buoyant_exp` | 0.5 | ratio | h | own: the law of buoyancy (Froude): speeds and times as √L |
+| `fire.law.tongue_exp` | 0.48 | ratio | h | own: an exponent fitted by eye, not a law |
+| `fire.law.puff_exp` | 0.3 | ratio | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.law.count_floor` | 0.25 | ratio | s | own: E3: a count held under one instance's fill at 8 m |
+| `fire.law.count_exp` | 0.5 | ratio | max(s, count_floor) | own: E3: a count held under one instance's fill at 8 m |
+| `fire.law.flames_count_exp` | 0.12 | ratio | max(s, count_floor) | own: E3: a count held under one instance's fill at 8 m |
+| `fire.law.big_exp` | 0.25 | ratio | max(s, 1) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.law.big_max` | 2 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.law.flicker_ref` | 0.22 | ratio |  | own: the default flicker |
+| `fire.law.sheets_from` | 2.5 | ratio | s (radius 0.4 m) | own: where the tongues begin to give way to sheets (EFFECTUS.md, "The look, round 4") |
+| `fire.law.sheets_to` | 6.25 | ratio | s (radius 1 m) | own: where the flame is all sheets (EFFECTUS.md, "The look, round 4") |
+| `fire.law.puffing` | 1.5 | hz | 1/√D, D = 2 radius in metres | R8-C3/C3-1, row 'The coefficient 1.5' |
+| `fire.law.eddies_slow` | 0.7 | ratio | b | own: Taylor's frozen turbulence in kind: the engine's own estimate of the factor, held by the measured flash check |
+| `fire.bed.radius` | 0.75 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.dark.mix` | 0.55 | ratio | ember to soot | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.dark.mix` | 0.5 | ratio | ember to soot | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.carried.sway` | 1.6, 0.6 | ratio | the tongues' curl: strength, frequency | own: a slower, wider curl for a torch held |
+| `fire.cooling.bed.stops` | 1, 0.6 | ratio | θ of core, flame | own: the bed is the hottest and cools little |
+| `fire.cooling.bed.k` | 1 | ratio | u | own: the bed is the hottest and cools little |
+| `fire.cooling.bed.ambient` | 0.75 | ratio |  | own: the bed is the hottest and cools little |
+| `fire.cooling.bed.power` | 1.5 | ratio | θ | own: the bed is the hottest and cools little |
+| `fire.cooling.bed.keys` | 3 | count |  | own: the bed is the hottest and cools little |
+| `fire.cooling.flames.stops` | 1, 0.75, 0.5, 0.25 | ratio | θ of core, flame, ember, dark | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.flames.k` | 2.4 | ratio | u | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.flames.ambient` | 0.12 | ratio |  | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.flames.power` | 1.4 | ratio | θ | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.flames.keys` | 7 | count |  | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.licks.stops` | 1, 0.55, 0.3 | ratio | θ of flame, ember, dark | own: a lick or an ember starts cooler |
+| `fire.cooling.licks.k` | 2 | ratio | u | own: a lick or an ember starts cooler |
+| `fire.cooling.licks.ambient` | 0.15 | ratio |  | own: a lick or an ember starts cooler |
+| `fire.cooling.licks.power` | 1.4 | ratio | θ | own: a lick or an ember starts cooler |
+| `fire.cooling.licks.keys` | 5 | count |  | own: a lick or an ember starts cooler |
+| `fire.cooling.embers.stops` | 1, 0.6, 0.35 | ratio | θ of flame, ember, dark | own: a lick or an ember starts cooler |
+| `fire.cooling.embers.k` | 1.4 | ratio | u | own: a lick or an ember starts cooler |
+| `fire.cooling.embers.ambient` | 0.3 | ratio |  | own: a lick or an ember starts cooler |
+| `fire.cooling.embers.power` | 1.2 | ratio | θ | own: a lick or an ember starts cooler |
+| `fire.cooling.embers.keys` | 4 | count |  | own: a lick or an ember starts cooler |
+| `fire.cooling.sheets.stops` | 1, 0.8, 0.5, 0.25 | ratio | θ of core, flame, ember, dark | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.sheets.k` | 1.8 | ratio | u | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.sheets.ambient` | 0.2 | ratio |  | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.sheets.power` | 1.2 | ratio | θ | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.cooling.sheets.keys` | 6 | count |  | own: the cooling law's form is Newton's (heat.rs); its numbers by eye |
+| `fire.bed.rate` | 30 | /s | n | own: E3: a count held under one instance's fill at 8 m |
+| `fire.bed.lifetime` | 0.25, 0.45 | s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.speed` | 0.05, 0.15 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.size` | 0, 0.2, 1, 0.16 | m | ts, at most fire.bed.size.cap × radius | own: no glow wider than the bowl, whose few large blobs would each flash at a large size (E2) |
+| `fire.bed.size.cap` | 1.25, 1 | ratio | radius | own: no glow wider than the bowl, whose few large blobs would each flash at a large size (E2) |
+| `fire.bed.size_random` | 0.8, 1.2 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.alpha` | 0, 0, 0.25, 0.6, 1, 0 | ratio | 1 / √max(n, 1) (the middle key's value) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.emissive` | 2.2 | ratio | 1 / max(n, 1)^fire.bed.emissive.exp | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.emissive.exp` | 0.35 | ratio | max(n, 1) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.emissive.sheets` | 1.6 | ratio | b (the glow the sheets' bed is drawn at) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.blend` | 0.6 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.soft` | 0.08 | m | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.bed.priority` | 3 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.rate` | 26 | /s | nf / √max(√L, 1) × (1 − b) | own: E3: a count held under one instance's fill at 8 m |
+| `fire.flames.lifetime` | 0.5, 0.9 | s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.speed` | 2, 3 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.spread_deg` | 6 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.gravity` | 0.9 | m/s2 | height (up) | own: buoyancy, by eye |
+| `fire.flames.drag` | 9 | /s | 1/√L | own: held near the bed by drag, so the base stays put |
+| `fire.flames.noise.strength` | 0.25 | m/s | sway × fl^exp × √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.noise.strength_exp` | 1.5 | ratio | fl | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.noise.frequency` | 2 | /m | sway / h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.noise.speed` | 1.6 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.size` | 0, 0.22, 0.35, 0.42, 1, 0.3 | m | ts × √height (× big at the middle key) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.size_random` | 0.6, 1.4 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.alpha` | 0, 0, 0.12, 1, 0.5, 0.85, 0.8, 0.35, 1, 0 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.emissive` | 3.4 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.rotation_deg` | -16, 16 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.fps` | 2.5 | /s | fl | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.blend` | 0.55 | ratio |  | own: the opacity of a flame as its emissivity, e = 1 - exp(-k w): more cover than glow; the blend's number by eye |
+| `fire.flames.flipbook` | 4, 4 | count | cols, rows | limit: the flames texture's atlas (specula-scintilla textures.rs) |
+| `fire.flames.soft` | 0.12 | m | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.flames.priority` | 3 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.rate` | 9 | /s | n × (1 − b) | own: E3: a count held under one instance's fill at 8 m |
+| `fire.licks.lifetime` | 0.3, 0.5 | s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.speed` | 1.2, 1.8 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.spread_deg` | 12 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.disc` | 0.5 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.gravity` | 1.2 | m/s2 | (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.drag` | 1.5 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.noise.strength` | 0.3 | m/s | min(fl, cap)^exp × √L | own: held under the tongues' own curl, so a high flicker does not set pieces drifting off on their own |
+| `fire.licks.noise.strength_cap` | 1.8 | ratio | fl | own: held under the tongues' own curl, so a high flicker does not set pieces drifting off on their own |
+| `fire.licks.noise.strength_exp` | 1.2 | ratio | fl | own: held under the tongues' own curl, so a high flicker does not set pieces drifting off on their own |
+| `fire.licks.noise.frequency` | 2.2 | /m | 1/h | own: held under the tongues' own curl, so a high flicker does not set pieces drifting off on their own |
+| `fire.licks.size` | 0, 0.07, 0.3, 0.1, 1, 0.03 | m | h (× big at the middle key) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.size_random` | 0.7, 1.3 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.alpha` | 0, 0, 0.2, 0.8, 0.7, 0.4, 1, 0 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.emissive` | 3 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.flipbook` | 4, 4 | count | cols, rows | limit: the billow texture's atlas (specula-scintilla textures.rs) |
+| `fire.licks.blend` | 0.8 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.soft` | 0.1 | m | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.licks.priority` | 2 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.light.brazier` | 0.6 | ratio | A(S) × height | own: the most that leaves the ground under it orange, not washed to cream, by day |
+| `fire.light.area_exp` | 1.8, 1.2 | ratio | S = radius / radius_ref × size: to a brazier, above it | own: 1.8: the flame's projected area as drawn (radius × length, S × S^0.8); 1.2: a compromise, said (the engine's lights are not in the units of real daylight) |
+| `fire.light.max` | 1000 | ratio |  | limit: the effect format's ceiling of a light's intensity |
+| `fire.light.fall` | 0.05 | ratio |  | own: the reach where the light falls to a twentieth (EFFECTUS.md, "The look, round 4") |
+| `fire.light.min_range` | 0.3 | m |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1; 2.4 for a constant) |
+| `fire.light.offset` | 0.6, 0.03 | m | h, at least the second | own: the flame's centre of brightness |
+| `fire.light.breath_max` | 2.6 | hz |  | own: under the flash rule's 3 a second |
+| `fire.head.rate` | 24 | /s | n | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.lifetime` | 0.25, 0.4 | s |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.sphere` | 0.55 | ratio | radius | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.speed` | 0.02, 0.08 | m/s |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.size` | 0, 1.5, 1, 1.1 | ratio | radius (the values) | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.size_random` | 0.8, 1.2 | ratio |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.alpha` | 0, 0, 0.3, 0.9, 1, 0 | ratio |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.emissive` | 2.6 | ratio |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.blend` | 0.35 | ratio |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.soft` | 0.5 | ratio | radius | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.head.priority` | 3 | ratio |  | own: a compact knot of the hottest flame, so the fire has a source |
+| `fire.embers.caps` | 3, 3 | ratio | √L, h: each at most | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.rate` | 9 | /s | embers × n | own: E3: a count held under one instance's fill at 8 m |
+| `fire.embers.lifetime` | 1.2, 2.4 | s | capped √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.spread_deg` | 20 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.speed` | 1, 2.2 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.gravity` | 0.3 | m/s2 | (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.drag` | 0.8 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.noise.strength` | 0.5 | m/s | √L | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.embers.noise.frequency` | 0.9 | /m | 1/h | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.embers.noise.speed` | 0.7 | /s | eddies | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.embers.size` | 0, 0.035, 1, 0.018 | m | capped h (the values) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.embers.size_random` | 0.4, 1.8 | ratio |  | own: a coal's glow, not a spark's white |
+| `fire.embers.alpha` | 0, 0, 0.05, 1, 0.7, 0.8, 1, 0 | ratio |  | own: a coal's glow, not a spark's white |
+| `fire.embers.emissive` | 2.2 | ratio |  | own: a coal's glow, not a spark's white |
+| `fire.embers.stretch` | 0.025 | s |  | own: a coal's glow, not a spark's white |
+| `fire.embers.priority` | 2 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.cap` | 2 | ratio | √L: at most | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.tail_gain` | 1.6 | ratio | soot | own: the smoke's tail, the soot's colour brightened (DERIVED_BY_A_GAIN) |
+| `fire.smoke.tail_gain.fallback` | 0.18, 0.16, 0.16 | colour | a soot colour that does not read | own: a dark grey for a soot colour that does not read |
+| `fire.smoke.rate` | 2, 5 | /s | (the first + the second × smoke) × min(smoke / full_at, 1) × nf / (1 + sheets × b) | own: from none at smoke 0 (no base rate that would appear at once), full by a quarter |
+| `fire.smoke.rate.full_at` | 0.25 | ratio | smoke | own: from none at smoke 0 (no base rate that would appear at once), full by a quarter |
+| `fire.smoke.rate.sheets` | 0.6 | ratio | b | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.lifetime` | 3, 4.5 | s | capped √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.spread_deg` | 10 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.disc` | 0.6 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.speed` | 1.4, 2 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.drag` | 1 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.gravity` | 0.15 | m/s2 | (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.noise.strength` | 0.2 | m/s | √L | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.smoke.noise.frequency` | 0.5 | /m | 1/h | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.smoke.noise.speed` | 0.25 | /s | eddies | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.smoke.size` | 0, 0.3, 0.4, 0.9, 1, 1.8 | m | hs (the values) | own: the plume widens as it entrains (smoke's model, smoke.rs), by eye |
+| `fire.smoke.alpha` | 0, 0, 0.3, 0.3, 0.55, 0.2, 1, 0 | ratio | (the middle keys' values + fire.smoke.alpha.smoke × smoke) / max(hs, 1) | own: fades in slowly, so it is thin while it rises through the fire's own light |
+| `fire.smoke.alpha.smoke` | 0.3, 0.15 | ratio | smoke (the middle keys) | own: fades in slowly, so it is thin while it rises through the fire's own light |
+| `fire.smoke.size_random` | 0.7, 1.35 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.spin_deg` | -12, 12 | deg/s |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.emissive` | 1 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.flipbook` | 4, 4 | count | cols, rows | limit: the billow texture's atlas (specula-scintilla textures.rs) |
+| `fire.smoke.soft` | 0.5 | m | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.smoke.priority` | 0.5 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.rate` | 14 | /s | (s / scale)^exp × b / √height × puffs | own: as many alive at any height (E2) |
+| `fire.sheets.rate.scale` | 10 | ratio | s | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.rate.exp` | 0.5 | ratio | s / scale | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.lifetime` | 0.52, 0.8 | s | √L / puffs | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.disc` | 0.56 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.speed` | 0.64, 1.04 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.spread_deg` | 6 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.gravity` | 0.9 | m/s2 | height (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.drag` | 5 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.noise.strength` | 0.12 | m/s | fl^exp × √L | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.noise.strength_exp` | 1.5 | ratio | fl | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.noise.frequency` | 1.2 | /m | 1/h | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.noise.speed` | 1.6 | /s | 1/√L × eddies | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.size` | 0, 0.3, 0.3, 0.5, 1, 0.44 | m | h / √height (the values) | own: a sheet grows as the square root of the flame's height |
+| `fire.sheets.size_random` | 0.8, 1.25 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.alpha` | 0, 0, 0.35, 0.5, 0.6, 0.44, 0.85, 0.18, 1, 0 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.emissive` | 2.6 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.rotation_deg` | -8, 8 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.flipbook` | 4, 4 | count | cols, rows, over each sheet's life | limit: the blaze texture's atlas (specula-scintilla textures.rs) |
+| `fire.sheets.blend` | 0.6 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.soft` | 0.12 | m | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.priority` | 3 | ratio |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.bed_colour` | 0.4, 0.7, 0.3 | ratio | b: flame to ember at the middle key, at the last, and the last darkened | own: a bed of embers glowing orange to deep red with dark between |
+| `fire.sheets.bed_colour.at` | 0, 0.4, 1 | ratio | the keys' places | own: a bed of embers glowing orange to deep red with dark between |
+| `fire.hold.lifetime` | 0.01 | s | the least, to Scintilla's MAX_LIFETIME | limit: Scintilla's limits and the effect format's (specula-scintilla effect.rs): held, and said |
+| `fire.hold.noise.strength` | 50 | m/s | the most | limit: Scintilla's limits and the effect format's (specula-scintilla effect.rs): held, and said |
+| `fire.hold.noise.frequency` | 0.001, 20 | /m | the least, the most | limit: Scintilla's limits and the effect format's (specula-scintilla effect.rs): held, and said |
+| `fire.hold.noise.speed` | 20 | /s | the most | limit: Scintilla's limits and the effect format's (specula-scintilla effect.rs): held, and said |
+| `fire.hold.soft` | 10 | m | the most | limit: Scintilla's limits and the effect format's (specula-scintilla effect.rs): held, and said |
+
+The cooling model's own (`heat.rs`), listed under fire, the entry it was first named for; `explosion`, `sparks`, the old built-ins and the flash rule's hold of every entry read them too:
+
+| Name | Values | Unit | Times | Source |
+|---|---|---|---|---|
+| `heat.radiance_floor_exp` | 4 | ratio | θ (no key dimmer than the first × θ to it) | calculated: radiant exitance as T^4 (J12-2's note), applied to θ, the model's coordinate, not T over its first value (EFFECTUS.md 2.2) |
+| `heat.luminance` | 0.2126, 0.7152, 0.0722 | ratio | linear R, G, B | R8-C5/C5-3, row 'L = 0.2126 R + 0.7152 G + 0.0722 B' |
+| `heat.red_share` | 0.8 | ratio | linear R + G + B | R8-C5/C5-2, row 'Note 3' |
+| `heat.held_share` | 0.78 | ratio | linear R + G + B | own: under the rule's 0.8, with room for rounding |
+| `heat.max_keys` | 16 | count |  | limit: Scintilla's most keys a gradient may have |
+
+Owed (1(b): a number nobody has worked out; no composer reads it):
+
+| Name | Unit | What | By | Replaces |
+|---|---|---|---|---|
+| `fire.law.flame_length_ref` | m | L0, the drawn default flame's 50% height in metres (EFFECTUS.md 2.2): the height the flame's top passes half the time, worked out from the emitters' closed form and measured over seeds; 1 m read from the light's place is not a source | item L | none |
+<!-- effectus-numbers: fire constants end -->
 
 The sheets' own template (`sheets_of`, from `:329`) is read by B's guard as the others are; its
 flipbook, 4 × 4 over each sheet's life (`:362`), is `fire.sheets.flipbook`, Lim: the `blaze` texture's
 atlas (`textures.rs:105`).
-
-**And in `heat.rs`** (the cooling model `fire` draws its colours with):
-
-| Name | Value | Line | Source |
-|---|---|---|---|
-| `heat.radiance_floor_exp` | 4 (no key dimmer than the first × θ⁴) | 177 | law in form: radiant exitance as T⁴ (J12-2's note); applied to θ, which is the model's coordinate, not T/T₀ (2.2) |
-| `heat.luminance` | 0.2126, 0.7152, 0.0722 | 199 | R8-C5/C5-3 (`L = 0.2126 R + 0.7152 G + 0.0722 B`: WCAG's relative luminance, word for word) [13] |
-| `heat.red_share` | 0.8 | 209 | R8-C5/C5-2 (`Note 3`: WCAG 2.2's working definition of a saturated red). The note's second test, the two states more than 0.2 apart in (u′, v′), is not in `saturated_red`, which asks `R − G − B > 0` in its place: a difference, already sent to the governor's lane (the lead, 2026-11-28) |
-| `heat.held_share` | 0.78 (`HELD_SHARE`) | 213 | own: "under the rule's 0.8, with room for rounding" |
-| `heat.max_keys` | 16 (`MAX_KEYS`) | 242 | Lim: Scintilla's most keys a gradient may have |
 
 **The guards, looked at and not named** (each a row of the literal guard's list, 1(b)): in `fire.rs`,
 the floors 1e-3 (`:172`, `:190`, `:319`, `:373`, `:401`), the scale's clamp at 400 (`:321`), the
