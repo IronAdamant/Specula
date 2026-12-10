@@ -571,7 +571,7 @@ impl<'m> Proximus<'m> {
     /// As [`Proximus::new`], with the grid's cell asked for (a test's; it is still doubled until
     /// the grid fits).
     pub(crate) fn with_cell(positions: &'m [V3], indices: &'m [u32], asked: Option<f64>) -> Result<Proximus<'m>, Refused> {
-        if indices.len() % 3 != 0 {
+        if !indices.len().is_multiple_of(3) {
             return Err(Refused::NotTriangles { indices: indices.len() });
         }
         let tris = indices.as_chunks::<3>().0;

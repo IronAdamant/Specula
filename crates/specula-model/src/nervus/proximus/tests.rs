@@ -395,10 +395,10 @@ fn soup(seed: u64, count: usize) -> (Vec<V3>, Vec<u32>) {
     let mut pos = Vec::new();
     for f in 0..count {
         let a = [0, 1, 2].map(|_| g.range_f32(0.0, 1.0));
-        let spread = if f % 7 == 0 { 0.8 } else { 0.08 };
+        let spread = if f.is_multiple_of(7) { 0.8 } else { 0.08 };
         let b = a.map(|x| x + g.range_f32(-spread, spread));
-        let c = if f % 11 == 0 { a.map(|x| x + g.range_f32(-0.001, 0.001)) } else { a.map(|x| x + g.range_f32(-0.08, 0.08)) };
-        let c = if f % 13 == 0 { b } else { c };
+        let c = if f.is_multiple_of(11) { a.map(|x| x + g.range_f32(-0.001, 0.001)) } else { a.map(|x| x + g.range_f32(-0.08, 0.08)) };
+        let c = if f.is_multiple_of(13) { b } else { c };
         pos.extend([a, b, c]);
     }
     let idx = (0..pos.len() as u32).collect();
@@ -688,7 +688,7 @@ fn a_long_diagonal_ray_on_a_full_person_finishes_within_its_ceiling() {
     let dir = [0, 1, 2].map(|i| hi[i] - lo[i] + 0.2);
     let h = p.hits(origin, dir, 1.0).unwrap();
     assert!(h.steps > 0 && h.steps <= MOST_STEPS, "{} steps", h.steps);
-    assert_eq!(h.count % 2, 0, "a closed mesh crossed {} times from outside to outside", h.count);
+    assert!(h.count.is_multiple_of(2), "a closed mesh crossed {} times from outside to outside", h.count);
     assert_eq!(p.hits_within(origin, dir, 1.0, h.steps - 1).err(), Some(Refused::TooMuchWork { steps: h.steps, most: h.steps - 1 }));
     let s = p.side(origin).unwrap();
     assert_eq!(s.judged, Judged::Outside, "{s:?}");
