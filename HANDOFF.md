@@ -51,15 +51,18 @@ written, the day before goes to the history file, word for word.**
     (about two to three times a plain build on jobs of that size, cheaper on one:
     [LEVERAGE.md](docs/design/LEVERAGE.md)).
   - *The mesher is reopened, on a condition* (2026-12-10, evening: "Feel free to also work on
-    mesh again, so long as you have nodes and numbers in place"). It was parked from 2026-12-05
-    (the bullet as it stood is in the history file). The lead's reading, not the owner's words:
-    mesh work starts from faults the instruments locate and size, as text first, and does not
-    displace the person; a survey of where the mesh stands is `C:/lv/lanes/survey/2/REPORT.md`.
+    mesh again, so long as you have nodes and numbers in place"; then: "Proceed. The point is
+    both animation skeleton and nodes need to be one with the mesh, as well as with each other,
+    and using numbers to easily generate models and then animate them"). It was parked from
+    2026-12-05 (that bullet is in the history file). The lead's reading: mesh work starts from
+    faults the instruments locate and size, as text first; the skin's binding and the rig are
+    the same line of work. The survey: `C:/lv/lanes/survey/2/REPORT.md`.
   - *Effects as numbers* (2026-12-10: "Good to see it in code but also. I'd like you to use
     numbers as well so you have something to generate them in the near future as well for any
-    games, not just for me but for other people too"). The lead's reading: each effect a named
-    thing with a table of named numbers (unit, range, default, source), reached by name as the
-    shapes are; it is part of `m6-fx`'s rounds. A survey: `C:/lv/lanes/survey/3/REPORT.md`.
+    games, not just for me but for other people too"). Each effect is a named thing with a
+    table of named numbers (unit, range, default, source), reached by name as the shapes are
+    (the lead's reading, confirmed by the owner; the physical values are worked out and
+    labelled). Part of `m6-fx`'s rounds. A survey: `C:/lv/lanes/survey/3/REPORT.md`.
   - *The mesh tied to the numbers* (2026-12-06: "link the mesh with the numbers and make sure
     they're accurate and in one"): named nodes carry the numbers, a style is a change of numbers
     at the same nodes, and it is an instrument that changes nothing about how a mesh is made. The
