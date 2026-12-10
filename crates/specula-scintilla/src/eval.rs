@@ -1514,6 +1514,25 @@ mod tests {
         assert_eq!(gusty.changes().len(), WIND_CHANGES);
     }
 
+    /// W1b (EFFECTUS.md, "Wind, as numbers"): Scintilla's wind unit is the core's. A `wind` 1
+    /// particle in a steady world wind of strength `8 / specula_core::math::WIND_M_PER_S`, no
+    /// gust, drifts at 8 m/s × its age. The strength is taken from the core's constant by its
+    /// own path, so a unit of Scintilla's own that differs from it fails here.
+    #[test]
+    fn a_strength_of_8_over_the_cores_unit_drifts_at_8_m_per_s() {
+        let e = effect(r#"{"emitters": [{"bursts": [{"count": 1}], "lifetime": 10, "speed": 0, "wind": 1}]}"#);
+        let wind = Wind::steady([1.0, 0.0, 0.0], 8.0 / specula_core::math::WIND_M_PER_S, 0.0);
+        for age in [0.5f64, 1.5, 4.0, 9.0] {
+            let inst = Instance { wind, ..Instance::new(&e, Params::default(), 1, 0.0, Placement::at([0.0; 3])) };
+            let mut out = Vec::new();
+            evaluate(&inst, age, &[], 10, u64::MAX, &mut out, &mut EvalStats::default());
+            assert_eq!(out.len(), 1);
+            let want = 8.0 * age as f32;
+            let x = out[0].position[0];
+            assert!(((x - want) / want).abs() <= 1e-4, "at {age} s the drift is {x} m, not {want} m (8 m/s × its age)");
+        }
+    }
+
     const ARC: &str = r##""lifetime": 0.5, "size": 0.04, "color": "#bfe6ff", "emissive": 3, "alpha": [[0, 1], [1, 1]], "texture": "soft""##;
 
     /// Beam emitters born on the same schedule with the same segments, jag and reshape take the

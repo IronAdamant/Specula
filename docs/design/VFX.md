@@ -211,7 +211,8 @@ form of time, and every particle still joins the one instanced draw.
   200 m tall one thins as a far 3D view does. Test: `vfx::tests::an_orthographic_view_thins_by_its_scale_not_its_eye`.
 - **Wind drift** (`"wind": factor`, 0..2): the world's wind **integrated over the particle's own age** × the factor is
   added to its position (and the wind now to its velocity, for streaks). The wind is `world_env.wind`: its direction's
-  horizontal part × `strength` × 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md) × the foliage's slow gust envelope
+  horizontal part × `strength` × `specula_core::math::WIND_M_PER_S`, 4 m/s (strength 1 is a 4 m/s breeze: FOLIAGE.md;
+  Scintilla's `effect::WIND_M_PER_S` is that constant, re-exported) × the foliage's slow gust envelope
   (`eval::wind_at`). The engine keeps its last 8 changes as frames saw them (`eval::Wind`, `Vfx::wind`), and the
   drift is the integral change by change, the gust envelope in closed form, so a change acts on a particle only from
   when it changed: no particle jumps (review 1, finding 9: the wind now × the whole age moved a 3 s old particle 24 m

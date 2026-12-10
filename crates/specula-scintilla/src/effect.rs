@@ -386,8 +386,10 @@ pub struct Emitter {
 /// How far in front of its own plane (metres along the emitter's local +Z) the plane variant
 /// draws: an effect at a sprite's depth is drawn over that sprite, never cut by it.
 pub const PLANE_LIFT: f32 = 0.01;
-/// What `world_env.wind.strength` 1 is, in metres a second (FOLIAGE.md: a gentle breeze).
-pub const WIND_M_PER_S: f32 = 4.0;
+/// What `world_env.wind.strength` 1 is, in metres a second (FOLIAGE.md: a gentle breeze): the
+/// core's one constant, re-exported here so that its readers by this path are unchanged
+/// (EFFECTUS.md, "Wind, as numbers", W1b).
+pub use specula_core::math::WIND_M_PER_S;
 
 /// An effect's light: a point light at the emitter, optionally flickering.
 #[derive(Clone, Copy, Debug, PartialEq)]
