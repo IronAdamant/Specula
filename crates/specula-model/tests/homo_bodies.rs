@@ -882,7 +882,7 @@ fn the_lips_and_p18_over_review_4s_grid() {
         if !((ls.min(li) - sto - 1.2).abs() < 1e-3 && sto <= ls && sto <= li) {
             refused.push(format!("{name}: the stomion {sto} not 1.2 behind the rearmost of the lips {ls} {li}"));
         }
-        if !(sl < li) {
+        if sl.partial_cmp(&li) != Some(std::cmp::Ordering::Less) {
             refused.push(format!("{name}: the sublabiale {sl} not behind the lower lip {li}"));
         }
         sulcus_ahead[row] += usize::from(sl > pg);

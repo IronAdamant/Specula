@@ -1540,7 +1540,7 @@ fn lips_hold(sex: Sex) -> Result<(), String> {
     let mut off = Vec::new();
     for (k, (name, a, b)) in LIPS.iter().enumerate() {
         let want = if m { a } else { b };
-        if !((got[k] - want).abs() < 1e-3) {
+        if (got[k] - want).abs() >= 1e-3 || got[k].is_nan() {
             off.push(format!("{name}: {:.6} against {want}", got[k]));
         }
     }
@@ -1584,7 +1584,7 @@ fn lips_by_construction(man: &Homo) -> Result<(), String> {
     for (name, got, want) in readings {
         // To 1e-3 mm (1e-6 m), as [`SECTION4`]: the asked points pass through the skeleton's f32
         // frames.
-        if !((got - want).abs() < 1e-3) {
+        if (got - want).abs() >= 1e-3 || got.is_nan() {
             return Err(format!("{name}: {got} against {want}"));
         }
     }
