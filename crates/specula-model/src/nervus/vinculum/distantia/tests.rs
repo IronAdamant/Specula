@@ -363,6 +363,20 @@ fn under_a_transform_that_is_no_similarity_the_interval_holds() {
     assert!(eps - o.near < 1.0e-3, "short axis: d_lo {} against {eps}", o.near);
 }
 
+/// `off` takes any direction and makes it unit: `[0, 0, 2]` reads as `[0, 0, 1]` does, to the bit.
+/// Left unnormalised, the bracket's steps would be walked twice as far as `d_hi` says (review
+/// rev-vinc/1, finding 4, seed R10).
+#[test]
+fn a_direction_not_unit_reads_as_its_unit() {
+    let ball = ball(CENTRE);
+    let a = ToModel::of(&affine([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]], [0.01, -0.02, 0.5])).unwrap();
+    let p = [f64::from(CENTRE[0]), f64::from(CENTRE[1]), f64::from(CENTRE[2]) + f64::from(R) + 2.0e-3];
+    let y = f32s(a.apply(p));
+    let unit = off(&ball, &a, y, [0.0, 0.0, 1.0], FAR_CAP).unwrap();
+    assert!(unit.far.is_some(), "{unit:?}");
+    assert_eq!(off(&ball, &a, y, [0.0, 0.0, 2.0], FAR_CAP).unwrap(), unit);
+}
+
 /// The bisection stops at its ceiling or where the midpoint rounds to an end: a reading with no
 /// slack never finds an unknown midpoint.
 #[test]
