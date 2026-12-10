@@ -3548,15 +3548,18 @@ bool = false` and the named predicate `pub fn refused_until_governor(e: &Entry) 
 
 - **`specula-effectus`:** `compose` and `compose_unrepaired` (`compose.rs:293`, `:308`, both public)
   answer `ComposeError { code: "governor_missing", field: "effect", message }`, the message naming
-  the entry, stage 1c, and "lightning flashes by design; it is not drawn before the flash governor
-  holds the frame"; a crate-private `compose_unguarded` composes without the check. **The public
+  the entry or alias as given, stage 1c, and "it flashes by design; it is not drawn before the
+  flash governor holds the frame" (the code is in `code` only, so `Display` shows it once; review
+  `rev-fxl2/1`, finding 4); `Entry::flashes_by_design` is private to the crate, read through a
+  getter, so no caller outside can clear the flag on a copy (finding 1); a crate-private `compose_unguarded` composes without the check. **The public
   `cost()`** (`compose.rs:835`, `compose` then `Cost::of`) is therefore refused for a flagged entry
   too, with the same error; the entry's cost is answered only through `describe`.
   `catalogue::describe` (`catalogue.rs:135-136`, `effectus_get`) composes through
   `compose_unguarded` for the `cost` and answers the entry's numbers (arguments, sources, measures,
   cost, the paste, which it says is refused until stage 1c) as for any entry; for a flagged entry it
-  **never hands back the composed effect, decal or sound, `full` included**: in their place
-  `"composed": "governor_missing"`; and its answer carries the key **`refused`**, holding the
+  **never hands back the composed effect, decal or sound, `full` included**: in their place,
+  with `full` (the only answer that carries them), `"composed": "governor_missing"`; a test holds
+  the flagged answer's exact keys; and its answer carries the key **`refused`**, holding the
   sentence, **with and without `full`** (review 4, finding 10), so an agent that asks for the short
   answer reads the refusal too. A project file `from` a flagged entry composes
   through `compose` (`project.rs:175`) and is refused by it.
