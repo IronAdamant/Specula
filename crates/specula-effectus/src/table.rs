@@ -219,6 +219,10 @@ pub struct Arg {
     pub source: Source,
     /// Where its range comes from (a boolean's and a colour's: the format's limit).
     pub range_from: Source,
+    /// A narrower range that holds while a boolean choice has a given value (`turn` under
+    /// `plane`): a value outside it is refused then, naming the choice (EFFECTUS.md, "Each
+    /// number's source", 1(g)). `None` for every argument of the table until lightning (L5a).
+    pub narrowed: Option<Narrowed>,
 }
 
 impl Arg {
@@ -230,6 +234,139 @@ impl Arg {
     pub(crate) const fn src(self, source: Source, range_from: Source) -> Arg {
         Arg { source, range_from, ..self }
     }
+    /// The same argument with a range a choice narrows.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no table entry is narrowed until lightning (L5a); L1's test entry uses it"))]
+    pub(crate) const fn narrow(self, narrowed: Narrowed) -> Arg {
+        Arg { narrowed: Some(narrowed), ..self }
+    }
+    /// The range that holds while the choice `by` is `on`: the narrowed one when `on` is its
+    /// `when`, else the static one.
+    pub fn range_when(&self, on: bool) -> (f64, f64) {
+        match self.narrowed {
+            Some(n) if n.when == on => (n.min, n.max),
+            _ => (self.min, self.max),
+        }
+    }
+}
+
+/// A range a boolean choice narrows (EFFECTUS.md, "Each number's source", 1(g)): while the
+/// argument `by` is `when`, the argument's value must lie in `min..=max`, inside its static range.
+/// A choice may narrow a range, never widen it; a number never narrows another number's range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Narrowed {
+    /// The boolean choice that narrows it (`plane`).
+    pub by: &'static str,
+    /// The choice's value at which the narrower range holds.
+    pub when: bool,
+    pub min: f64,
+    pub max: f64,
+    /// Where the narrower range comes from.
+    pub source: Source,
+}
+
+/// A measure's most points at a parameter that is not an argument (EFFECTUS.md, "Each number's
+/// source", 1(c) and 1(h)).
+pub const MAX_MEASURE_POINTS: usize = 8;
+
+/// A measure's value of a kind that is not one number (EFFECTUS.md, "Each number's source", 1(c),
+/// where the type is written `Value`; named `MeasureValue` here because [`crate::args::Value`] is
+/// an argument's). Lightning's first build item (L1) builds these three kinds; the plain number
+/// and the range arrive with the measures themselves (the schema's item C).
+///
+/// Make an `At` with [`MeasureValue::at`] and a `Class` with [`MeasureValue::class`], which refuse
+/// what [`MeasureValue::check`] refuses; a value written as a literal is checked by `check`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MeasureValue {
+    /// An sRGB colour, printed `#rrggbb` (unit `colour`).
+    Colour([u8; 3]),
+    /// One word of a closed list the measure names (unit `class`, which no argument may take).
+    Class { is: &'static str, of: &'static [&'static str] },
+    /// A function of a parameter that is not an argument, at the measure's own listed points (at
+    /// most [`MAX_MEASURE_POINTS`]): (the parameter's value, the measure's value). `param_unit` is
+    /// the parameter's unit (`m` for a distance d); the value's unit is the measure's own.
+    At { param: &'static str, param_unit: Unit, points: Vec<(f64, f64)> },
+}
+
+/// Why a measure's value was refused: structured, with the part it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasureError {
+    /// `too_many_points`, `no_points`, `not_finite`, `not_in_class`, `empty_class`.
+    pub code: &'static str,
+    /// `points`, `points[i]`, `is` or `of`.
+    pub field: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for MeasureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "'{}': {} ({})", self.field, self.message, self.code)
+    }
+}
+
+impl MeasureValue {
+    /// A measure at a parameter's points, refused past [`MAX_MEASURE_POINTS`], with none, or with
+    /// a point that is not finite.
+    pub fn at(param: &'static str, param_unit: Unit, points: &[(f64, f64)]) -> Result<MeasureValue, MeasureError> {
+        let v = MeasureValue::At { param, param_unit, points: points.to_vec() };
+        v.check()?;
+        Ok(v)
+    }
+
+    /// One word of a closed list, refused when the word is not in the list.
+    pub fn class(is: &'static str, of: &'static [&'static str]) -> Result<MeasureValue, MeasureError> {
+        let v = MeasureValue::Class { is, of };
+        v.check()?;
+        Ok(v)
+    }
+
+    /// What the constructors refuse, for a value however it was made.
+    pub fn check(&self) -> Result<(), MeasureError> {
+        match self {
+            MeasureValue::Colour(_) => Ok(()),
+            MeasureValue::Class { is, of } => {
+                if of.is_empty() {
+                    return Err(MeasureError { code: "empty_class", field: "of".into(), message: "a class names its closed list, and it is empty".into() });
+                }
+                if !of.contains(is) {
+                    return Err(MeasureError { code: "not_in_class", field: "is".into(), message: format!("'{is}' is not one of {}", of.join(", ")) });
+                }
+                Ok(())
+            }
+            MeasureValue::At { param, points, .. } => {
+                if points.len() > MAX_MEASURE_POINTS {
+                    return Err(MeasureError { code: "too_many_points", field: "points".into(), message: format!("{} points at {param}; at most {MAX_MEASURE_POINTS}", points.len()) });
+                }
+                if points.is_empty() {
+                    return Err(MeasureError { code: "no_points", field: "points".into(), message: format!("a measure at {param} has at least one point") });
+                }
+                if let Some(i) = points.iter().position(|(x, y)| !x.is_finite() || !y.is_finite()) {
+                    return Err(MeasureError { code: "not_finite", field: format!("points[{i}]"), message: format!("the point {:?} is not finite", points[i]) });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The value as an answer prints it; `unit` is the measure's own (the value's, at each point
+    /// of an `At`): a colour `"#rrggbb"`; a class `{"is": word, "of": [words]}`; an `At`
+    /// `{"at": param, "points": [{"param": x, "param_unit": u, "value": y, "unit": v}, ...]}`,
+    /// each point with both units.
+    pub fn to_json(&self, unit: Unit) -> specula_core::Json {
+        use specula_core::Json;
+        match self {
+            MeasureValue::Colour([r, g, b]) => Json::from(format!("#{r:02x}{g:02x}{b:02x}")),
+            MeasureValue::Class { is, of } => Json::obj([("is", Json::from(*is)), ("of", Json::arr(of.iter().map(|w| Json::from(*w))))]),
+            MeasureValue::At { param, param_unit, points } => Json::obj([
+                ("at", Json::from(*param)),
+                (
+                    "points",
+                    Json::arr(points.iter().map(|(x, y)| {
+                        Json::obj([("param", Json::from(*x)), ("param_unit", Json::from(param_unit.name())), ("value", Json::from(*y)), ("unit", Json::from(unit.name()))])
+                    })),
+                ),
+            ]),
+        }
+    }
 }
 
 /// A boolean's range, as a source: the format's two values.
@@ -239,15 +376,15 @@ pub const COLOUR_RANGE: Source = Source::Limit("sRGB #rrggbb, each channel 0 to 
 
 /// A number of `nature` (its sources [`Source::Unsourced`] until given by [`Arg::src`]).
 pub(crate) const fn num(nature: Nature, name: &'static str, about: &'static str, unit: Unit, default: f64, min: f64, max: f64) -> Arg {
-    Arg { name, about, unit, default: Default::Num(default), min, max, integer: false, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced }
+    Arg { name, about, unit, default: Default::Num(default), min, max, integer: false, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced, narrowed: None }
 }
 /// A whole number of `nature`.
 pub(crate) const fn count(nature: Nature, name: &'static str, about: &'static str, default: f64, min: f64, max: f64) -> Arg {
-    Arg { name, about, unit: Unit::Count, default: Default::Num(default), min, max, integer: true, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced }
+    Arg { name, about, unit: Unit::Count, default: Default::Num(default), min, max, integer: true, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced, narrowed: None }
 }
 /// A boolean of `nature` (its range is the format's).
 pub(crate) const fn flag(nature: Nature, name: &'static str, about: &'static str, default: bool) -> Arg {
-    Arg { name, about, unit: Unit::Bool, default: Default::Bool(default), min: 0.0, max: 1.0, integer: false, nature, means: None, source: Source::Unsourced, range_from: BOOL_RANGE }
+    Arg { name, about, unit: Unit::Bool, default: Default::Bool(default), min: 0.0, max: 1.0, integer: false, nature, means: None, source: Source::Unsourced, range_from: BOOL_RANGE, narrowed: None }
 }
 
 /// A colour an entry is drawn in, by role (`core`, `flame`, `ember`, `smoke`): the default is
@@ -391,6 +528,7 @@ pub fn args_of(entry: &Entry) -> Vec<Arg> {
             means: None,
             source: r.source,
             range_from: COLOUR_RANGE,
+            narrowed: None,
         });
     }
     out.push(SIZE);

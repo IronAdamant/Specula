@@ -39,7 +39,7 @@ pub use args::{ArgError, Args, Value};
 pub use compose::{compose, compose_unrepaired, cost, BehaviourStart, ComposeError, Composite, Cost, DecalVariants, Gore, Palette, Sound, SoundPart, FLASH_GIVEN, GORE_SET_CALL, GORE_UNSET, RED_GIVEN};
 pub use edit::{GoreEdit, GORE_KEEPER};
 pub use project::ProjectEffect;
-pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Entry, Found, Kind, Nature, Parts, Role, Source, Unit};
+pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Entry, Found, Kind, MeasureError, MeasureValue, Narrowed, Nature, Parts, Role, Source, Unit};
 
 /// Whether the flash governor (stage 1c) exists. Until it does, an entry that flashes by design
 /// (lightning, arc) is refused by every public path with `governor_missing` and only its numbers

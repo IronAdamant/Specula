@@ -81,14 +81,57 @@ impl Args {
         if o.len() > MAX_ARGS {
             return Err(ArgError { code: "too_many", field: "args".into(), message: format!("{} arguments; at most {MAX_ARGS}", o.len()), allowed: None });
         }
-        for (k, x) in o {
-            args.set(found, k, x)?;
-        }
+        args.set_all(found, o)?;
         Ok(args)
     }
 
-    /// Sets one argument from JSON (checked).
+    /// Sets one argument from JSON (checked), and then judges every narrowed range
+    /// ([`crate::table::Narrowed`]) as the arguments now stand: setting a narrowed argument checks
+    /// it against its choice, and turning a choice on checks what it narrows, so whichever of the
+    /// pair is set last is refused, naming the choice. A refusal leaves the arguments as they were.
     pub fn set(&mut self, found: &Found, name: &str, x: &Json) -> Result<(), ArgError> {
+        let before = self.values.clone();
+        let judged = self.put(found, name, x).and_then(|()| self.judge_narrowed());
+        if judged.is_err() {
+            self.values = before;
+        }
+        judged
+    }
+
+    /// Sets every `(name, value)` (an object's pairs) and then judges the narrowed ranges once, so
+    /// that the order of an object's keys never decides: a choice turned on and the argument it
+    /// narrows brought inside the narrower range are accepted in either order. Each value is
+    /// checked against its static range as it is set. A refusal leaves the arguments as they were.
+    pub fn set_all(&mut self, found: &Found, pairs: &[(String, Json)]) -> Result<(), ArgError> {
+        let before = self.values.clone();
+        let judged = pairs.iter().try_for_each(|(k, x)| self.put(found, k, x)).and_then(|()| self.judge_narrowed());
+        if judged.is_err() {
+            self.values = before;
+        }
+        judged
+    }
+
+    /// Every narrowed range as the arguments stand, in the catalogue's order: the first argument
+    /// whose choice is at its `when` and whose number lies outside the narrower range is refused,
+    /// `out_of_range` as a value outside the static range is, naming the choice.
+    fn judge_narrowed(&self) -> Result<(), ArgError> {
+        for (a, v, _) in &self.values {
+            let (Some(n), Value::Num(x)) = (a.narrowed, *v) else { continue };
+            let Some(Value::Bool(on)) = self.get(n.by) else { continue };
+            if on == n.when && !(n.min..=n.max).contains(&x) {
+                return Err(ArgError {
+                    code: "out_of_range",
+                    field: format!("args.{}", a.name),
+                    message: format!("{x} is outside {}..{} {} when {} is {} ({}..{} otherwise)", n.min, n.max, a.unit.name(), n.by, n.when, a.min, a.max),
+                    allowed: Some(format!("{}..={} when {} is {}", n.min, n.max, n.by, n.when)),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets one argument from JSON, checked against its name, type and static range only.
+    fn put(&mut self, found: &Found, name: &str, x: &Json) -> Result<(), ArgError> {
         let field = format!("args.{}", crate::project::words(name));
         let Some(slot) = self.values.iter_mut().find(|s| s.0.name == name) else {
             let names: Vec<&str> = self.values.iter().map(|s| s.0.name).collect();

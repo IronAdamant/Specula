@@ -117,9 +117,8 @@ impl ProjectEffect {
             ProjectEffect::From { found, args, .. } => {
                 let mut a = Args::parse(found, Some(args)).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
                 if let Some(o) = over.and_then(Json::as_object) {
-                    for (k, x) in o {
-                        a.set(found, k, x).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
-                    }
+                    // All set, then the narrowed ranges judged once: the keys' order never decides.
+                    a.set_all(found, o).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
                 }
                 Ok(())
             }
@@ -168,9 +167,8 @@ impl ProjectEffect {
             ProjectEffect::From { found, args, sound } => {
                 let mut a = Args::parse(found, Some(args)).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
                 if let Some(o) = over.and_then(Json::as_object) {
-                    for (k, x) in o {
-                        a.set(found, k, x).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
-                    }
+                    // All set, then the narrowed ranges judged once: the keys' order never decides.
+                    a.set_all(found, o).map_err(|e| ComposeError { code: e.code.into(), field: e.field.clone(), message: e.to_string() })?;
                 }
                 let mut c = compose(found, &a, palette)?;
                 if let (Some(n), Some(s)) = (sound, c.sound.as_mut()) {
