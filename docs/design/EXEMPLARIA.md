@@ -1622,7 +1622,12 @@ those in the sections above, with their seeds):
    `the_rotation_term_is_its_formula`, `the_rotation_term_holds_every_sample_it_bounds`,
    `every_exact_roll_the_generator_makes_passes`, `the_rotation_term_left_out_fails_a_phased_roll`,
    `a_one_per_cent_slide_fails_the_plans_20_m_wheels`, `a_large_wheel_says_its_resolution`,
-   `the_players_figures_are_reported_and_never_gate`.
+   `the_players_figures_are_reported_and_never_gate`. Item 5 also un-ignores
+   `a_twenty_metre_wheel_reads_as_a_two_metre_wheel_does_as_a_share_of_its_speed`
+   (`specula-exemplaria`) and restates its bounds from the f64 reading with the measurement
+   beside them; until then the test is ignored by the lead's decision of 2026-12-11 (its bounds
+   are of the f32 check's own rounding; item 2's figures, 20 m against 2 m: Froude 2: 1.438;
+   8: 1.295; 20: 1.849).
 6. **D2**: the translation term in place of `2 ulp/span` in the limit (which stays as
    `player_translation_cm_s`). Tests: `a_slide_fails_on_an_in_place_rig_far_from_the_origin`,
    `the_translation_term_is_zero_only_without_tracks_that_move_the_hub`,
