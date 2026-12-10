@@ -5065,12 +5065,12 @@ below is the head trait at +3 or −3 on the shortest lightest or the tallest he
   end lies outside; not counted.
 - *M1 over the grid:* the upper lip's middle 0.79 to 4.00; −0.04 to 2.70 in front of the
   subnasale (on the tallest heaviest woman with the head at −3 it stands 0.04 behind it); the
-  lower lip's 4.23 behind to 2.63 in front; 4.28 behind to 1.85 in front.
+  lower lip's 4.22 behind to 2.63 in front; 4.28 behind to 1.85 in front.
 - *M2 over the grid:* the sublabiale 6.18 to 8.61; 6.68 to 8.75 behind the placed lower lip,
   always; against the pogonion's depth 3.97 behind to 1.52 in front; 4.39 behind to 0.43 in
   front. Where the chin recedes the sulcus point is in front of the pogonion's depth and still
   behind the line to it: **no relation "the sublabiale behind the pogonion" may be written.**
-- *M3 over the grid:* the stomion moves from where it is built by 3.43 back to 3.43 forward;
+- *M3 over the grid:* the stomion moves from where it is built by 3.42 back to 3.43 forward;
   3.48 back to 2.65 forward, the mouth's corners with it.
 - *Built today, for the comparison:* the upper lip's middle 2.10 behind to 1.17 in front of
   the line; 1.90 behind to 0.88 in front (his 3.9; 2.8 in front); the lower 2.23 behind to
