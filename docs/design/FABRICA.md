@@ -2266,7 +2266,17 @@ plumbing, but its tests pin weights, so it lands after 2).
      counts above) for the whole person and for one read joint (`knee_l`), and the work units
      they come to at the build's ns a unit, for the person and for that joint (the joint's time
      taken as the person's in proportion to its field readings). Nothing about time is asserted.
-     Run as "What item 3 needs" (b) says. No seed (a measurement);
+     Run as "What item 3 needs" (b) says. No seed (a measurement).
+     **Measured** (2026-12-11, `m6-cutis` at `ed88ad24`, `cargo run --release -p specula-model
+     --example work_calibration`; **not with nothing else building**: 9 `rustc` and 8 `cargo`
+     processes of other lanes ran beside it, so both times are high by an unknown factor, and
+     the ratio of the two is the steadier figure): the build, **1,198 ms, 1,337,319,299 units,
+     0.90 ns a unit**; the reading alone, **10,687 ms**, field readings for the person
+     **2,497,144 whole + 38,064 undivided** (against the bounds of 9,265,968 and 38,448: J9),
+     for `knee_l` **476,334 + 6,408**; at the build's 0.90 ns a unit, **11,929,349,518 units
+     for the person and 2,271,528,823 for `knee_l`**. So the reading takes about nine times the
+     median man's whole build at his grid, in time and so in units: a figure for item 3's
+     charge (T6) and for the lead, not judged here;
      (xiii) **the order** (the review `rev-cutx/3`, finding 8), on hand-made lists of eight
      directions: C1 fails at `κ_j` in direction 1 and the gap test in direction 0: refused
      `RunEnds { k: 0, why: dropped }`; the same joint with both failures in direction 0:
