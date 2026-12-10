@@ -1858,6 +1858,9 @@ fn the_declaration_check_refuses_each_fault() {
         crate::table::Arg { means: None, ..radius },
         crate::table::Arg { nature: Nature::Choice, means: None, ..radius },
         crate::table::Arg { unit: Unit::Class, ..radius },
+        // A look argument in `class`: only the refusal of `class` itself catches it (a physical
+        // one is caught first by the physical units, a choice by bool or count).
+        crate::table::Arg { nature: Nature::Look, means: None, unit: Unit::Class, ..radius },
     ];
     for a in faulty {
         assert!(!declaration_faults("fire", &a, &lib).is_empty(), "{a:?} passed");
