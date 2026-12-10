@@ -72,7 +72,9 @@
 //! kept and the pipe rule counts only them; a thin twig's or a bent branch's pipes stay in its
 //! parent. A ring further along a kept branch thinner than [`MIN_RADIUS`] is built at it
 //! (`floored`). The trunk is never pruned: a tree whose trunk the mesh could not hold is refused
-//! by name (`dbh`), and no trunk can break the bend's bound (its axis is straight).
+//! by name (`dbh`), and no trunk can break the bend's bound (its axis is straight). Branches asked
+//! of an order whose every parent was left off have nothing to grow on and are counted too
+//! (`orphaned`), so every branch asked for is built or counted.
 //!
 //! **Bounded**: [`TreeSpec::count`] says the branches, vertices, triangles, cards and work
 //! before anything is built, as ceilings (exact where nothing is pruned), and
@@ -323,8 +325,9 @@ pub struct Stats {
     /// The branches built, by order (the trunk first).
     pub branches: [u32; MAX_ORDERS + 1],
     /// Branches left off, with all they would have carried, by rule: short, crowded, thin, bent
-    /// (the module's notes, "Pruned where the mesh is too fine").
-    pub pruned: [u32; 4],
+    /// (the module's notes, "Pruned where the mesh is too fine"); and orphaned, those asked of an
+    /// order whose every parent was left off, so had nothing to grow on.
+    pub pruned: [u32; 5],
     /// Branches the envelope shortened.
     pub trimmed: u32,
     /// Branches the pipe rule made too thick to start inside their parent, thinned.
@@ -585,7 +588,7 @@ pub(crate) struct Skeleton {
     pub trimmed: u32,
     pub clamped: u32,
     pub floored: u32,
-    pub pruned: [u32; 4],
+    pub pruned: [u32; 5],
     pub probes: u64,
 }
 
@@ -853,8 +856,9 @@ impl TreeSpec {
         let trunk_sides = self.trunk_sides();
         let (mut trimmed, mut probes) = (0u32, 0u64);
         let least = (LEAST_LENGTH[1] * h).max(LEAST_LENGTH[0]);
-        // Left off by rule: short, crowded, thin, bent (the module's notes).
-        let mut pruned = [0u32; 4];
+        // Left off by rule: short, crowded, thin, bent; and those of an order with no branch below
+        // it to grow on (orphaned).
+        let mut pruned = [0u32; 5];
         // The first order on the trunk, whorl by whorl from the crown's base to a spacing below
         // the top ([`TreeSpec::whorls`]); its angle from the trunk and its aim each run from
         // the order's at the crown's base to its `_top` at the top, by the share of the way.
@@ -906,6 +910,11 @@ impl TreeSpec {
             }
             let o = &self.orders[k - 1];
             let parents: Vec<usize> = (0..b.len()).filter(|i| b[*i].order == k - 1).collect();
+            if parents.is_empty() {
+                // Orphaned: every branch of the order below was left off.
+                pruned[4] += counts[k];
+                continue;
+            }
             let lengths: Vec<f64> = parents.iter().map(|i| b[*i].length).collect();
             let shares = share_out(counts[k], &lengths);
             for (pi, m) in parents.iter().zip(shares) {

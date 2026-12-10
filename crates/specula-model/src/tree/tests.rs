@@ -88,18 +88,14 @@ fn every_tube_is_closed_by_itself_and_shares_no_point() {
     }
 }
 
-/// Every branch the count placed is built or counted as pruned (each order had a branch to grow
-/// on), and what was built is what its branches make.
+/// Every branch the count asked for is built or counted as left off (by a rule, or orphaned), and
+/// what was built is what its branches make.
 fn accounted(spec: &TreeSpec, t: &Built) {
     let c = spec.count();
     let kept: u32 = t.stats.branches[1..].iter().sum();
     let (placed, counted) = (kept + t.stats.pruned.iter().sum::<u32>(), c.branches[1..].iter().sum::<u32>());
-    // (An order with nothing kept below it may have had nothing to grow on.)
-    if (1..=MAX_ORDERS).all(|k| c.branches[k] == 0 || t.stats.branches[k] > 0) {
-        assert_eq!(placed, counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
-    } else {
-        assert!(placed <= counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
-    }
+    // (An order with nothing kept below it had nothing to grow on: counted as orphaned.)
+    assert_eq!(placed, counted, "kept {:?}, pruned {:?}, counted {:?}", t.stats.branches, t.stats.pruned, c.branches);
     assert_eq!(t.wood.triangle_count(), wood_of(t.stats.branches, spec.trunk()).1, "what was built is what its branches make");
     assert!(t.wood.triangle_count() <= c.wood_triangles && t.stats.work <= c.work);
 }
@@ -780,4 +776,24 @@ fn a_leaning_trees_foot_stands_on_the_ground() {
         let room = r * sl * sag + (r - narrowest) * sl + 1e-6;
         assert!(highest >= -room, "{name}: the foot's highest point at {highest}, more than {room} below the ground");
     }
+}
+
+/// Branches asked of an order whose every parent was left off (review rev-arbor/1, finding 11)
+/// are counted, as orphaned, by the generator and in the recipe's stat line: a first order too
+/// short to keep (a hundredth of the way to a crown a millimetre wide) leaves the second and third
+/// with nothing to grow on.
+#[test]
+fn branches_with_no_parent_left_are_counted_as_orphaned() {
+    let style = Style::parse(STYLE).unwrap();
+    let text = r#"{ "recipe": 1, "name": "orphans", "seed": 4, "parts": [ { "name": "tree", "material": "bark",
+        "generate": { "op": "tree", "height": 2, "dbh": 0.03, "crown_depth": 1, "crown_radius": 0.001,
+          "orders": [ { "count": 10, "length": 0.01 }, { "count": 50 }, { "count": 100 } ] } } ] }"#;
+    let m = build(text, &BuildParams::new(&style)).unwrap();
+    let pruned = m.extras.stats.iter().find_map(|(_, j)| j.get("pruned")).unwrap();
+    let said = |k: &str| pruned.get(k).and_then(|n| n.as_u64()).unwrap();
+    assert_eq!((said("short"), said("orphaned")), (10, 150), "{pruned:?}");
+    let spec = TreeSpec { orders: vec![order(10, 45.0, 0.01, 90.0, 0.0, 137.5, 1), order(50, 45.0, 0.5, 90.0, 0.0, 137.5, 1), order(100, 45.0, 0.5, 90.0, 0.0, 137.5, 1)], crown_depth: 1.0, crown_radius: 0.001, lean: 0.0, spread: 0.0, ..broadleaf(2.0, 0.03, 4) };
+    let t = spec.build(u64::MAX).unwrap();
+    assert_eq!((t.stats.branches, t.stats.pruned), ([1, 0, 0, 0], [10, 0, 0, 0, 150]));
+    accounted(&spec, &t);
 }

@@ -173,7 +173,7 @@ fn each_kind_at_its_mean_prunes_nothing() {
         let m = whole(&r, None, &style).unwrap();
         let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
         let pruned = j.get("pruned").unwrap();
-        for rule in ["short", "crowded", "thin", "bent"] {
+        for rule in ["short", "crowded", "thin", "bent", "orphaned"] {
             assert_eq!(pruned.get(rule).and_then(|v| v.as_u64()), Some(0), "{}: pruned {rule}", r.kind.name);
         }
     }

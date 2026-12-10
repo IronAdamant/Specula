@@ -111,7 +111,7 @@ impl Gen<'_, '_> {
             Json::obj([
                 ("op", Json::from("tree")),
                 ("branches", Json::arr(st.branches.map(Json::from))),
-                ("pruned", Json::obj([("short", Json::from(st.pruned[0])), ("crowded", Json::from(st.pruned[1])), ("thin", Json::from(st.pruned[2])), ("bent", Json::from(st.pruned[3]))])),
+                ("pruned", Json::obj([("short", Json::from(st.pruned[0])), ("crowded", Json::from(st.pruned[1])), ("thin", Json::from(st.pruned[2])), ("bent", Json::from(st.pruned[3])), ("orphaned", Json::from(st.pruned[4]))])),
                 ("trimmed", Json::from(st.trimmed)),
                 ("clamped", Json::from(st.clamped)),
                 ("floored", Json::from(st.floored)),
