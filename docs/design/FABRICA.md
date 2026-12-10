@@ -1009,10 +1009,11 @@ after it.
 reviewed; `C:/lv/lanes/rev-cutis/2/review.md`, the review of build item 2 as coded at `1577e864`
 on `m6-cutis`). Its corrections J1 to J9 are in section 2, "The width where C1 is not monotone,
 and a line that leaves the joint", and the build list's items 2, 2b and 2c and what item 3 needs
-are in section 5. Of substance: **each direction's width is the least at which C1 holds, found
-exactly** (J1: the test is a piecewise quadratic in `1/(2κ)`, so no bisection, and no dependence
-on the cap but a named refusal); **a direction is read on its run of samples that are the
-joint's own surface** (J2: `nervus::cujus`, not a step's length); the five places the text was
+are in section 5. Of substance: **each direction's width is the infimum of the widths at which
+C1 holds, from a set computed exact up to the rounding of each root** (J1: the test is a
+piecewise quadratic in `1/(2κ)`, so no bisection, and no dependence on the cap but a named
+refusal); **a direction is read on its line up to the first sample of another's surface on
+each side** (J2: `nervus::cujus`, not a step's length); the five places the text was
 silent are now the rule (J3 to J7); C9's spread of the eight is corrected (J8) and the reading's
 cost placed (J9). The numbers are from a throwaway probe, `C:/lv/lanes/cutx/1/cutx_probe.rs`
 (not in the repository; its output `probe_summary.txt` and `probe_detail.txt` beside it), which
@@ -1214,8 +1215,9 @@ procedure (deterministic: fixed samples, `f64`, the parts' order; bounded: the c
    `[y_p, y_c]` or the ramp makes the direction **not read** (C5; the probe's C1 silently skipped
    pairs farther apart than 1.5 Δ, which the build does not). (The model's hinge is on the axis
    through `p`, square to `d` and `n_k`.) **Superseded by J2 (below):** the direction is read
-   on its run, which ends at a dropped sample or at a sample of another part's surface; C5's
-   gap rule is the run's containment.
+   on its line `L`, which ends at the first sample of another part's surface on each side; a
+   pair across a gap is skipped by every reading, and every gap of `L` is judged by C5's test at
+   the final width.
 2. *The crossing (C2's geometry, from the actual sections).* In the bend plane `(y, a)`, the
    parent's outline is the polyline of `(y, a(y))` for `y ≤ 0`; the child's is that of `y ≥ 0`
    turned rigidly by `θ_j` toward `n_k` (`(y, a) ↦ (y cos θ − a sin θ, y sin θ + a cos θ)`). Their
@@ -1240,8 +1242,9 @@ procedure (deterministic: fixed samples, `f64`, the parts' order; bounded: the c
    neck it asks 31 to 125 mm for 30 degrees, a sign that it is not well behaved). This applies the
    model's formula to the read line (`w` a function of `y` on it): **a check, not a proof** for
    the person's surface. **Superseded by J1 (below):** the bisection's width depended on the cap
-   where the test is not monotone (body 18's elbows); the width is now the least at which C1
-   holds, from the set of such widths computed exactly. (The neck's 31 to 125 mm is a spread
+   where the test is not monotone (body 18's elbows); the width is now the infimum of the widths
+   at which C1 holds, from the set of such widths computed exact up to the rounding of each root.
+   (The neck's 31 to 125 mm is a spread
    across the eight directions, not a sign of a test that is not monotone: on each of its
    directions C1 holds on one interval, J1's table.)
 5. *The width.* `κ_j` is the greatest over the eight directions, **raised by the chord margin**
@@ -1287,7 +1290,9 @@ elbow the divisors 1.1 to 1.8 move C2 by 1 to 6 mm.
 
 **The width where C1 is not monotone, and a line that leaves the joint (J1 to J9; written
 2026-12-10 after review `rev-cutis/2`; reviewed (`C:/lv/lanes/rev-cutx/1/REPORT.md`: fix first);
-fixed by a finisher on the lead's decisions; the fixes not re-reviewed).** Build item 2 was coded to steps 1 to 5
+fixed by a finisher on the lead's decisions; second review (`C:/lv/lanes/rev-cutx/2/REPORT.md`):
+build 2b from it; 2c after eleven fixes; those fixes made by a finisher on the lead's decision
+that there is one stretch `L`; not re-reviewed).** Build item 2 was coded to steps 1 to 5
 (`homo::junctura`, `1577e864` on `m6-cutis`) and reviewed: the median two's widths are right to
 the micrometre, and the review found where the steps themselves are weak. Body 18 of the forty (a
 woman of 1.479 m, build +2.20, shoulders −3) reads both elbows at 401.562 mm, past the reading's
@@ -1328,10 +1333,16 @@ set but the check of C1 by the code's own test at `κ_j`, on every pair (the rul
 degenerate cases, each written so the coder handles it: a **zero leading coefficient** (the
 quadratic term vanishes: on the piece where both shares are in the ramp it is `2k t̄ (t̄ + ȳ t′)`,
 `t′` the pair's slope of `t`, zero at `t̄ = 0` among others): the piece is linear, or
-constant, and is solved as such; a **discriminant at or below zero**: no root inside the piece,
-whose one sign is read at its middle; a **double root**: a failing set of one point (or a holding
-one), kept as an interval of length zero, never dropped. Cost: arithmetic on samples already
-read; no evaluation of the field.
+constant, and is solved as such; a **discriminant below zero** (`< 0`): no root inside the piece,
+whose one sign is read at its middle; a **discriminant of exactly zero**: the double root, a
+failing set of one point (or a holding one), kept as an interval of length zero, never dropped.
+The code's own test can disagree with the computed set beside a double root (the review
+`rev-cutx/2`'s `lead_term.py`: 90 degrees, `ā` 40 mm, `t′` 1, the pair at `j` = 60 and 61,
+`t̄` 9.950 mm, where `B² = 4AC`: the computed discriminant is 0, the double root
+`κ*` = 20.000 mm, and the code's `D` is +2.1e−15 at `κ*` and −3.1e−15 at `κ*(1 + 1e−9)`, so the
+code's test fails just above a width the computed set holds); the check of C1 at `κ_j` by the
+code's own test (the rule, below) is what refuses such a width, as `C1AtFinal` with no band to
+name. Cost: arithmetic on samples already read; no evaluation of the field.
 
 *What C1 at a width is about: PROVED.* A pair with both shares 0, or both 1, has `w′ = 0` and
 `c = 1`, so `D = 1 > 0`. C1 at `κ` therefore tests only the pairs with a sample in the ramp at
@@ -1353,12 +1364,16 @@ C1 holds**, `inf (H_k ∩ [κ_C2,k, ∞))`: `κ_C2,k` where C1 holds there, else
 failing band that contains it (a computed root, at which C1 itself is not required: `H_k` is
 open). The joint's width is `κ_j = max_k κ_k + (L_U + L_V) δ`, as in step 5 (`δ` as J5 states);
 the chord margin `(L_U + L_V) δ` is positive, so `κ_j` lies strictly above every `κ_k`, and C1 is
-required at `κ_j` only. The checks at `κ_j`, **in this order** (the probe's, from which the
-numbers below were printed), the refusal named by the first that fails: (1) `κ_j` is at most the
-cap, else `PastCap`; (2) in every direction **C1 holds** at `κ_j` (`κ_j` lies in no failing band
-of that direction, and the code's own test at `κ_j` passes on every pair), else the joint is
-**not read**, named `C1AtFinal { k, band }`; (3) the run holds the window in every direction (J2),
-else `RunEnds`. C2 at `κ_j` holds by construction (`κ_j > κ_k ≥ κ_C2,k`; the review's finding 6):
+required at `κ_j` only. (A direction of fewer than two samples on `L`, or with no crossing on
+`L`, is refused before any width, `NoCrossing`, as built: J2.) The checks at `κ_j`, **in this
+order**, the refusal named by the first that fails, and the joint **not read**: (1) `κ_j` is at
+most the cap, else `PastCap`; then **for each direction in turn, k = 0 to 7**: (2) **C1 holds**
+at `κ_j` on `L` (`κ_j` lies in no failing band of that direction, and the code's own test at
+`κ_j` passes on every pair of `L`), else `C1AtFinal { k, band }`, `band` the failing band of
+that direction's set that holds `κ_j`, **`None` when only the code's own test fails** and no
+band of the set holds `κ_j` (the double root above); (3) **the gap test**: every gap of `L`
+passes C5's test at `κ_j` (J2), else `RunEnds { k, y, why: dropped }`; (4) **the window lies
+inside `L`** (J2), else `RunEnds { k, y, why }`. C2 at `κ_j` holds by construction (`κ_j > κ_k ≥ κ_C2,k`; the review's finding 6):
 a refusal named for it (`C2AtFinal`) is unreachable, kept so that a fault shows as a named
 refusal, never as a panic in a build.
 
@@ -1381,8 +1396,9 @@ nothing bounds how far up it lies. A refused joint falls back to its named estim
 the bend check measures it.
 
 *Recomputed* (mm; `cutx_probe.rs`). **Joint-directions with more than one interval of `H_k`
-above `κ_C2`: 4 of 2,352**, all body 18's elbows (the same 4 over `(0, cap]`; on the run of J2,
-none):
+above `κ_C2`: 4 of 2,352**, all body 18's elbows (the same 4 over `(0, cap]`; on the stretch the
+probe read for J2, which is `L` in every direction but body 18's elbow_l k0 and elbow_r k4 (J2,
+*Recomputed*), none):
 
 | body, joint, directions | `κ_C2` | C1 holds over `(0, cap]` | as built | J1 |
 |---|---|---|---|---|
@@ -1421,48 +1437,68 @@ certified test is known; the Lipschitz argument shows that no threshold on a ste
 be one**: a threshold on the step would be fitted to these bodies. Only the
 label says whose surface a point is on.
 
-*The rule: the line to another's surface, and the run.* Two stretches of a direction's line,
-each containing the joint's own sample (`y = 0`): **the line `L`**, from the first sample of
-another's surface on one side to the first on the other (or the line's end at ±0.2 m), dropped
-samples included as gaps; and **the run `R`**, the longest stretch of `L` of consecutive samples
-(none dropped between them). **The crossing `[y_p, y_c]` is found on `L`** (as built, across a
-gap), and C2, `H_k` and `δ` are read on `R` alone. At `κ_j` (the third check of J1's rule), in
-every direction:
+*The rule: the line to another's surface.* One stretch of a direction's line, about the joint
+(`y = 0`): **the line `L`**, the samples from `y = 0` outward up to the first sample of another's
+surface on each side, that sample left out (or to the line's end at ±0.2 m, or to where the
+samples stop), dropped samples included as gaps: a dropped sample at `y = 0` is a gap of `L` like
+any other (inside `[y_p, y_c]`, so (a) refuses it), and a sample of another's surface at `y = 0`
+leaves `L` empty. **Everything is read on `L`:** the crossing `[y_p, y_c]` (as built,
+across a gap); C2; `H_k`; C1 at `κ_j`; and `δ` (over the pairs in the window, J5). **A pair
+across a gap (a dropped sample between its two samples) is skipped by every reading, as the code
+does today.** A direction with fewer than two samples on `L`, or with no crossing on `L`, is
+refused by name, `NoCrossing`, as built. At
+`κ_j` (the checks (3) and (4) of J1's rule, after C1 in the same direction):
 - (a) **every gap of `L` is judged by C5's test as built** (`gap_in`, junctura.rs:543): a gap is
   refused when it lies inside `[y_p, y_c]`, when the sample on either side of it is in the ramp,
-  or when the shares at `κ_j` differ across it; refused as `RunEnds { k, y, why: dropped }`;
-- (b) **the crossing's interval and the ramp at `κ_j` lie inside `R`**: `[y_p, y_c]` within its
-  ends, and its two end samples with `w` equal to 0 or 1 at `κ_j`; otherwise `RunEnds { k, y,
-  why }`, `why` what ends `R` on that side: `another`, `dropped`, or the line's end.
+  or when the shares at `κ_j` differ across it; refused as `RunEnds { k, y, why: dropped }`,
+  `y` the gap's lower sample (`gap_in` reports `p[0]`: on the parent's side the sample beyond the
+  gap, on the child's the one before it);
+- (b) **the window lies inside `L`**: `[y_p, y_c]` within `L`'s ends, and `L`'s two end samples
+  with `w` equal to 0 or 1 at `κ_j`; otherwise `RunEnds { k, y, why }`, `y` that end sample and
+  `why` what ends `L` on that side: **`another`** (the next sample is of another's surface),
+  **`line_end`** (the end sample is the line's own at ±0.2 m), or **`samples_end`** (the samples
+  stop before ±0.2 m and `L` simply ends: a wrist's line past the fingertip, where the march's
+  start falls outside; 592 of the 672 wrist lines of the 42 bodies end so, at +175.5 to +188 mm).
 
-  Where (b) fails at a dropped sample, (a) has already refused it (a gap inside the crossing, or
-  a near sample in the ramp); (b)'s own refusals are another's surface and the line's end. A joint
-  whose own sample is dropped or another's is not read either. *Why cut and not skip:* past a
-  sample of another's surface the line is no longer the joint's outline (it may come back to the
-  arm beyond the chest, or not), and skipping it would join two outlines that do not meet. *Why
-  cut and not refuse the direction:* a sample of the chest 199 mm up the upper arm, outside every
-  ramp the joint has, says nothing about the elbow. *Why a dropped sample is judged by C5 and not
-  only by where the run ends:* a dropped sample is not another's surface (the march found no
-  exit, or its axis point fell outside), so the line beyond it may still be the joint's; C5's test
-  looks across it, which the run's end samples alone do not (the review's `c5_vs_run.py`: a far
-  sample in the ramp, or shares 0 and 1 across the gap, both passed by end samples alone).
+  *Why cut and not skip:* past a sample of another's surface the line is no longer the joint's
+  outline (it may come back to the arm beyond the chest, or not), and skipping it would join two
+  outlines that do not meet. *Why cut and not refuse the direction:* a sample of the chest 199 mm
+  up the upper arm, outside every ramp the joint has, says nothing about the elbow. *Why a
+  dropped sample is judged by C5 and the line read on past it:* a dropped sample is not another's
+  surface (the march found no exit, or its axis point fell outside), so the line beyond it may
+  still be the joint's; C1 and `δ` read the pairs beyond it as they read every pair of `L`, and
+  C5's test looks across it (the review `rev-cutx/1`'s `c5_vs_run.py`: a far sample in the ramp,
+  or shares 0 and 1 across the gap). (An earlier wording read C1, `H_k` and `δ` on the run of
+  consecutive samples about the joint alone; the review `rev-cutx/2` found that one dropped sample
+  then turned a refusal into a read: its finding 1, below.)
 
 *What is kept of C5, and what is added: by construction.* Clause (a) is C5's test unchanged,
-applied once at `κ_j`. On a line with no sample of another's surface `L` is the whole line and
-its crossing is the one C5 read, so **every case C5 refused is still refused**, by (a). On a line
-with one, C5 as built read the crossing and the gaps past that sample, which the rule does not
-read: there the rule is not compared with C5. **What the run adds is the refusal of another's
-surface in the window** (b). Judged once: the ramp grows with the width (`|U − V| < κ` holds at
-every larger `κ`), and a pair's shares alike at `κ_j` (both 0, or both 1) are alike at every
-smaller width, so a check at `κ_j` implies the same check at each direction's own width (as
-built, beside the final one). The review's two cases against this wording (fix round 2's
-`C:/lv/lanes/cutx/2/new_rule.py`, `python -I`): case A (a dropped sample at −10.5 mm, the sample
-beyond it at `t` = −5 mm, in the ramp at 20 mm) and case B (shares 0 and 1 across the same gap)
-are both refused `RunEnds { why: dropped }` by (a), at `y` = −11.0 mm (`gap_in`'s report: the
-sample beyond the gap); the same
-gap with the shares alike and nothing in the ramp is read on `R` = [−10.0, 200.0] mm. What
-changes from as built: samples beyond a gap that C5 passed still entered C1 (only the pair across
-the gap was skipped) and `δ`; on `R` they are not read.
+applied once at `κ_j`, and C1 skips the pair across a gap as the code does. On a line with no
+sample of another's surface `L` is the whole line and its crossing is the one C5 read, so
+**every case C5 refused at `κ_j` is still refused**, by (a); where `κ_j` falls below the width as
+built (body 18: 401.562 to 21.930 mm) a gap C5 refused for the larger ramp may pass, which is
+sound, as that ramp is not used. On a line with one, C5 as built read the crossing and the gaps
+past that sample, which the rule does not read: there the rule is not compared with C5. **What
+the line adds is the refusal of another's surface in the window** (b). Judged once: the ramp
+grows with the width (`|U − V| < κ` holds at every larger `κ`), and a pair's shares alike at
+`κ_j` (both 0, or both 1) are alike at every smaller width, so a check at `κ_j` implies the same
+check at each direction's own width (as built, beside the final one). The review's cases against
+this wording (`C:/lv/lanes/cutx/3/one_stretch.py`, `python -I`, its output `one_stretch.out`;
+the code's helpers transcribed by the review `rev-cutx/2`'s `rule2.py`, the rule the script's
+own): case A (a limb of 4 mm at 90 degrees, a dropped sample at −10.5 mm, the far samples at
+`t` = −5 mm, in the ramp) and case B (shares 0 and 1 across the same gap) are both refused
+`RunEnds { why: dropped }` by (a), at `y` = −11.0 mm; the control (the far side at `t` = −50 mm,
+shares alike, nothing in the ramp) reads 17.000 mm, as built. The round limb of 40 mm
+(`t` = 0.5 `y`) with one sample dropped at −30.0, −40.0 or −39.5 mm is refused
+`RunEnds { why: dropped }` by (a), at `y` = −30.5, −40.5 and −40.0 mm, and read whole it reads
+21.000 mm, as built. The review's case of its finding 1 (the same limb, `t = clamp(0.5 y, −30 mm)`
+with `t` = −8 and +8 mm at `y` = −95.0 and −94.5 mm, one sample dropped at −60 mm), which the
+earlier wording, reading on the run, read at 21.000 mm: on `L` C1 fails at every width the script tried from `κ_C2` up past the cap (in
+steps of 0.1 mm to the cap and 1 mm beyond; at 21 mm at the pair at `y` = −94.75 mm alone), so
+its `κ_k`, the infimum of `H_k` above `κ_C2`, is 1,713.3 mm and the direction is
+refused **`PastCap`**, the first check of J1's rule; the same line with nothing dropped is refused
+alike (as built both are `C1AtCap`). What changes from as built: the line is cut at another's
+surface, the gaps are judged once at `κ_j`, and the window is held inside `L`.
 
 *Cost.* At most `|S|` labels a sample (4 at the knee), stopped at the first bone of `S` whose label
 is not `Another`; each label reads the parts `caro::Flesh::meets` names and the bone's own, one
@@ -1471,25 +1507,34 @@ evaluations of the whole field (a count, not a time).
 
 *Recomputed.* Samples certainly another's, over the 42 bodies: among the knees, elbows and wrists
 **only body 18's four elbow directions**, two samples each at `y` = −200.0 and −199.5 mm (the
-upper arm's end, on the chest), so each run is [−199.0, 200.0] mm, ending at another's surface
+upper arm's end, on the chest), so each `L` is [−199.0, 200.0] mm, ending at another's surface
 and at the line's end. Inside the window at the built 401.562 mm: 2 a direction; **at J1's 21.930
 mm: none. So with J1 the jump no longer enters the window, and J2 changes no read width of the
 42** (J1 and J2 together equal J1 to the micrometre, `δ` included). These figures are the probe's
-under J2 as first written (crossing on the run, no test across a gap); for the wording above they
-are reasoned, not run again: `L` is the whole line wherever no sample is another's, so the
-crossing is as built; on body 18's four directions the probe's crossing on the run gave the
-whole line's widths, and a first crossing found on the run, a stretch of `L` about the joint, is
-also `L`'s first (the search runs outward from the joint); and every read joint passed C5 as built at its width, which at
-body 18's elbows (401.562 mm) implies (a) at 21.930. At the neck to the head (not read by the
-build): samples another's in 296 of its 336 directions, from `y` = −200 mm up to as little as
-−117 mm below the joint (the line descends into the trunk), all inside the ramp at J1's width.
-With the checks in J1's order (the cap, C1, the run) the probe (`probe_detail.txt`) refuses the
-neck on all 42 bodies: **38 by the run in direction 0** (toward the side) and **1 in direction
-1**, and **3 past the cap** (bodies 6, 18 and 24, with `δ` 70.0, 111.2 and 60.7 mm: steps inside
-the run, jumps onto the head, which is a part of the joint's own set `S`, so the run cannot cut
-them). **The run does not catch a jump within the joint's own set**; there the chord margin
-carries it, and the cap refuses. That is the lead's decision to leave the neck unread (option
-(a), below), now given by the reading's own rule.
+under J2 as first written (everything on the run of consecutive samples about the joint, no test
+across a gap). **For the wording above they are reasoned, not run:** no read width of the 42
+bodies moves, because `L` differs from the probe's run only where the run ended at a gap
+(on the parent's side only at body 18's elbow_l k0 and elbow_r k4, a gap at −166.5 mm whose
+parent segments beyond lie more than 140 mm from the child's, and on the child's side only at
+the wrists' fingertips, with trailing drops and no sample beyond), and there either the gap test
+or C1 on `L` refuses or the extra samples are outside every window (the gap test at `κ_j` passes
+where `gap_in` passed as built at a width at or above `κ_j`). The run that settles it (the review
+`rev-cutx/2`): `cutx_probe.rs` again with the crossing, C2, `H_k`, C1, `δ` and the gap test on `L`
+at `κ_j`, printing per direction `(y_p, y_c)` on `L` and on the run, and the count of `L`'s
+samples outside the run in the ramp at `κ_j`; it goes to 2c's coder as part of test (x). At the
+neck to the head (not read by the build): samples another's in 296 of its 336 directions, from
+`y` = −200 mm up to as little as −117 mm below the joint (the line descends into the trunk), all
+inside the ramp at J1's width. The probe (`probe_detail.txt`) refuses the neck on all 42 bodies:
+**38 at the run's end in direction 0** (toward the side), **1 in direction 1**, and **3 past the
+cap** (bodies 6, 18 and 24, with `δ` 70.0, 111.2 and 60.7 mm: steps inside the run, jumps onto
+the head, which is a part of the joint's own set `S`, so no sample there is another's and the
+line is not cut). Those counts were printed by **the probe's own order** (`cutx_probe.rs`,
+`rule_joint`): the cap; then for each direction in turn, k = 0 to 7, C2 at the final width, C1
+(a failing band of the set, then the code's own test), the gap test, and the ramp at the run's
+ends; it is J1's order with C2's unreachable check in it, read on the run, not on `L`. **The line
+does not catch a jump within the joint's own set**; there the chord margin carries it, and the
+cap refuses. That is the lead's decision to leave the neck unread (option (a), below), now given
+by the reading's own rule.
 
 J3 to J7. **The five places the text was silent, which the coder chose** (the review judged each);
 each is now the rule.
@@ -1514,17 +1559,20 @@ against the "about 2,400" written there, and its conclusion holds (a larger `κ`
 
 J4. *A read joint that fails its reading* falls back to an estimate named with the reading's
 refusal (`NotRead`), never a read width: **the greater of `ρ(θ) r` (J3's `r`) and the greatest
-of the eight directions' `κ_C2,k`**, where those were read. They are read before any
-`C1AtFinal`, `RunEnds` or `PastCap` refusal (each is a check at `κ_j`, after every direction's
-crossing and C2), so after those refusals the fallback meets C2 in every direction, which
-`ρ(θ) r` alone need not (review 8: the first widths `ρ(θ) r` missed C2 at 90 degrees at three of
-the four knees and elbows of the median two; J3: a larger width never breaks C2). Where they
-were not read (the reading itself failed in some direction before its C2: no crossing, the
-joint's own sample dropped or another's), the fallback is `ρ(θ) r` alone, **a known possible C2 miss**,
-which item 4 reports. Item 4 treats every fallback as it treats the other estimates: measured,
+of the eight directions' `κ_C2,k`**, used **only when all eight directions' `κ_C2,k` were read
+and the greatest of them is at most the cap**. They are read before any `C1AtFinal`, `RunEnds`
+or `PastCap` refusal (each is a check at `κ_j`, after every direction's crossing and C2), so
+after those refusals the fallback meets C2 in every direction, which `ρ(θ) r` alone need not
+(review 8: the first widths `ρ(θ) r` missed C2 at 90 degrees at three of the four knees and
+elbows of the median two; J3: a larger width never breaks C2). Otherwise (the reading stopped
+in some direction before its C2, as the code stops at the first direction's error: no crossing
+on `L`, fewer than two samples on it among them; or the greatest `κ_C2,k` passes the cap, which
+would make the fallback a width past the cap, body 18's old defect by another road) the
+fallback is `ρ(θ) r` alone, **reported as a possible C2 miss**, which item 4 reports. Item 4 treats every fallback as it treats the other estimates: measured,
 not predicted. No read joint of the 42 bodies is refused under J1 and J2, so no pin moves.
 
-J5. *Over which samples `δ` is taken:* the pairs of consecutive samples of the run of which either
+J5. *Over which samples `δ` is taken:* the pairs of consecutive samples of `L` (none across a
+gap) of which either
 lies in `[y_p, y_c]` or in the ramp at the greatest of the eight (before the chord margin), the
 greatest over the eight directions. Why there: the margin covers the values between samples
 where the width is decided (C2's window and the ramp); a step elsewhere on the line moves nothing
@@ -1535,7 +1583,7 @@ steps, which have nothing to do with the joint.
 
 J6. *Gaps judged twice, and C1 skipping pairs across a gap:* subsumed by J2: a gap is judged
 once, by C5's test at `κ_j` (clause (a), which implies the checks at smaller widths), and C1 is
-read on the run, which has no gap.
+read on `L` with every pair across a gap skipped, as the code does.
 
 J7. *Both sides read:* each side is read on its own lines, not mirrored; on all 42 bodies the two
 sides are identical to the micrometre (the review, and this probe). Mirror symmetry is therefore
@@ -1991,7 +2039,9 @@ plumbing, but its tests pin weights, so it lands after 2).
    holds only on plain values. (**Split off as item 2b**, below: item 2 as built did not do it.)
 
    **As built and reviewed (written 2026-12-10 after review `rev-cutis/2`; reviewed,
-   `rev-cutx/1`: fix first; fixed by a finisher, the fixes not re-reviewed).** Built as `homo::junctura` (`crates/specula-model/src/homo/junctura.rs` and `junctura/tests.rs`;
+   `rev-cutx/1`: fix first; fixed by a finisher; second review (`C:/lv/lanes/rev-cutx/2/REPORT.md`):
+   build 2b from it; 2c after eleven fixes; those fixes made by a finisher on the lead's decision
+   that there is one stretch `L`; not re-reviewed).** Built as `homo::junctura` (`crates/specula-model/src/homo/junctura.rs` and `junctura/tests.rs`;
    `1577e864` on `m6-cutis`), 16 tests, and reviewed: the median two's knee, elbow and wrist
    widths equal an independent probe's to the micrometre (as built, with the chord margin: the man
    31.307, 23.382, 9.029 mm; the woman 31.984, 19.874, 8.080); the map, the estimates, the forty's
@@ -2034,29 +2084,50 @@ plumbing, but its tests pin weights, so it lands after 2).
    held on the hand-made bodies only. Item 4 reports the person's share of 255 per bone, ungated.
 2c. **The change of rule: J1 and J2, with J3 to J7 as written** (one coder; `homo/junctura.rs`
    and `junctura/tests.rs`, and `tests/homo_bodies.rs` for the grid test (x); no other file).
-   **Its base is item 2's fix round** (`m6-cutis` after
-   its review, `1c868127` when this was written), not `1577e864`: the fix round's flags, its
-   suspect marks and the tests that hold them are what 2c replaces. The fix round's tests that 2c
-   deletes or rewrites, as read from `1c868127` (to be confirmed by 2c's coder from the fix
-   round's report, as the fix round may move after its review):
-   `body_18s_elbows_are_marked_suspect_and_take_the_estimate` (replaced by (vii)),
-   `a_width_that_is_not_the_least_or_past_the_cap_is_marked` (replaced by (ii) and (iv)),
-   `c1_failing_at_the_final_width_makes_the_joint_not_read` (rewritten as (iii)),
-   `a_gap_inside_the_crossing_makes_the_direction_not_read` and
-   `a_gap_in_the_ramp_at_the_final_width_makes_the_joint_not_read` (rewritten to the refusal
-   `RunEnds { why: dropped }` of J2 (a)), and the helpers `forty_flagged` and `jumps`; the
-   others stay.
+   **Its base is item 2's fix round, `1c868127` on `m6-cutis`** (its newest commit when this was
+   written, none after it marked WIP), not `1577e864`: the fix round's flags, its suspect marks
+   and the tests that hold them are what 2c replaces. Every pin and line named below is read
+   from `1c868127`'s `junctura/tests.rs` (803 lines, 25 tests); if `m6-cutis` has moved when 2c
+   starts, its coder reads them again there and says so.
+   - **First: the prints go.** `junctura/tests.rs` prints (14 `println!` at `1577e864`, 25 at
+     `1c868127`) and has no allowance in `print_guard` (`crates/specula/tests/print_guard.rs`,
+     `engine_sources_gain_no_prints`), so the workspace's `print_guard` test fails on item 2's
+     code as it stands: 2c removes every print, and a figure a test wants seen goes in the
+     message of an assertion. `print_widths` (used only to print) goes with them.
+   - *What goes, from `1c868127`* (with the suspect marks and the `JUMP` instrument; the code's
+     `Suspect`, `Suspected`, `suspects`, `least_c1`, `c1_width`, `LEAST_STEP` and `LEAST_SLACK`
+     go from `junctura.rs` with the bisection): the helpers `flagged`, `assert_named` (it reads
+     `Status::Estimate { suspect: Some(..) }`), `forty_flagged`, `jumps`, `print_jumps`, `JUMP`,
+     `FORTY_JUMPS` and `BODY_18_FLAGS`; the tests
+     `the_wrists_longest_steps_have_no_break_at_the_jump_threshold` (it reads `JUMP`; the wrists'
+     longest steps stay pinned as values in `FORTY_WRIST_STEP` and `MEDIAN_WRIST_STEP`, read by
+     `wrist_step`), `body_18s_elbows_are_marked_suspect_and_take_the_estimate` (replaced by
+     (vii)), `a_width_that_is_not_the_least_or_past_the_cap_is_marked` (replaced by (ii) and
+     (iv)), `c1_failing_at_the_final_width_makes_the_joint_not_read` (rewritten as (iii)),
+     `a_gap_inside_the_crossing_makes_the_direction_not_read` and
+     `a_gap_in_the_ramp_at_the_final_width_makes_the_joint_not_read` (rewritten to the refusal
+     `RunEnds { why: dropped }` of J2 (a)). **Rewritten without them:** `median_pins` (it
+     prints, calls `flagged`, `assert_named` and `print_jumps`, and asserts `jumps` at
+     tests.rs:176-208) and `forty_from` (it calls `flagged`, `forty_flagged` and
+     `assert_named`, compares `jumps` with `FORTY_JUMPS`, and asserts `δ` above `JUMP` only on
+     body 18's elbows at tests.rs:498), each keeping its pins of widths, estimates, influences
+     and the wrists' longest step, and asserting every read joint read (none of the 42 bodies
+     is refused under J1 and J2: J4) and every estimate named with its reason.
+     The other tests stay as they are, their prints removed.
    - *The reading:* each direction's `H_k` exact up to the rounding of each root (J1's pieces
      and quadratics, each sub-interval's sign read by the code's test, the degenerate cases as
      J1 names them), `κ_k` the infimum at or above `κ_C2,k`; the bisection and its cap test
-     removed; the line `L` and the run `R` (J2) with labels from `nervus::cujus` (the labels a
-     function the reading is given per sample, so the unit tests give them by hand), the
-     crossing on `L`; `κ_j` checked at the end in J1's order (at most the cap; C1 in no failing
-     band of any direction and by the code's test on every pair; J2's (a) and (b)), the refusal
-     named by the first that fails; new refusals `PastCap`, `C1AtFinal { k, band }`, `RunEnds {
-     k, y, why }`, replacing `C1AtCap`, `Gap`, `GapAtFinal`; C2 at `κ_j` an unreachable named
-     refusal (`C2AtFinal`), never a panic (the reading runs in a build from a recipe).
-     `Status::Read` carries per direction the run's ends with why, the clearance at `κ_j`, and
+     removed; the line `L` (J2) with labels from `nervus::cujus` (the labels a function the
+     reading is given per sample, so the unit tests give them by hand), and everything read on
+     `L`, pairs across a gap skipped; `κ_j` checked at the end in J1's order (the cap; then for
+     each direction, k = 0 to 7: C1 in no failing band and by the code's test on every pair of
+     `L`; J2's (a); J2's (b)), the refusal named by the first that fails; new refusals `PastCap`,
+     `C1AtFinal { k, band: Option<(f64, f64)> }` (`None` when only the code's own test fails),
+     `RunEnds { k, y, why }` with `why` one of `another`, `dropped`, `line_end`, `samples_end`,
+     replacing `C1AtCap`, `Gap`, `GapAtFinal`; `NoCrossing` as built for a direction with no
+     crossing on `L` or fewer than two samples on it; C2 at `κ_j` an unreachable named refusal (`C2AtFinal`), never a panic (the
+     reading runs in a build from a recipe).
+     `Status::Read` carries per direction `L`'s ends with why, the clearance at `κ_j`, and
      `H_k` above `κ_C2,k`: in the answer **at most its first 4 intervals a direction and a count
      of the rest** (rule 15: the answer's ceiling; `H_k` can hold up to 4,800 intervals). The
      `JUMP` instrument and its counts go (review `rev-cutis/2`, finding 4); each line's longest
@@ -2080,33 +2151,69 @@ plumbing, but its tests pin weights, so it lands after 2).
      (−40, 40) mm, and the direction is refused `RunEnds { why: dropped }` by J2 (a), the gap
      inside `[y_p, y_c]`; the same with the far sample beside an outside gap in the ramp, and
      with the shares 0 and 1 across it (the review's `c5_vs_run.py`, cases A and B): refused by
-     (a); the same gap with the shares alike and nothing in the ramp: read, on the run (seed:
-     the crossing read on the run, as J2 was first written: the round limb then gives no
-     crossing, not `RunEnds`, and the test fails);
+     (a); the same gap with the shares alike and nothing in the ramp: read, on `L`, 17.000 mm
+     (seed: the crossing read on the run of consecutive samples, as J2 was first written: the
+     round limb then gives no crossing, not `RunEnds`, and the test fails);
      (vii) body 18: both elbows read **21.930 mm** (greatest 20.636, chord margin 1.294), C1
-     holding there in every direction, the runs of k1 and k7 (left) and k3 and k5 (right) ending at
+     holding there in every direction, `L` of k1 and k7 (left) and k3 and k5 (right) ending at
      another's surface at `y` = −199.0 mm (seed: the bisection: 401.562);
      (viii) the neck to the head, read by J1 and J2 in the test only (the build does not read it):
      not read on the median two, `RunEnds` at another's surface, direction 0 (a pin of the lead's
      decision; seed: J2 off: the median man reads 218.176 mm by J1);
      (ix) J4: a read joint whose reading refuses at `κ_j` is an estimate named with its refusal,
      the greater of `ρ(θ) r` and the greatest `κ_C2,k`, on a hand-made list where the second is
-     the greater; one whose reading failed before C2 is `ρ(θ) r` alone (seed: `ρ(θ) r` alone in
-     both: the first fails);
+     the greater; one whose reading failed before C2, and one whose greatest `κ_C2,k` passes the
+     cap, are `ρ(θ) r` alone, reported as a possible C2 miss (seed: `ρ(θ) r` alone in all three:
+     the first fails);
      (x) **an ignored grid test** over the 4,476 bodies of `tests/homo_bodies.rs` (the bodies of
      `the_face_emits_over_review_4s_grid`), counting per joint and direction: more than one
-     interval of `H_k` on the run; `C1AtFinal`, `RunEnds` and `PastCap`; samples of another's
-     surface, and samples `cujus` calls `Joined` with a part outside `S`, inside the window; J4
-     fallbacks, and among them those where the greatest `κ_C2,k` is the greater. Its counts are
-     pinned by the coder and printed in the coder's report (the review `rev-cutx/1`: 42 bodies
-     are not enough; body 18, the one failure, has a trait its twin of the other sex did not
-     fail on). The batch runs it, `cargo test -p specula-model --test homo_bodies -- --ignored`
-     with the test's name.
-   - *Pins that move:* body 18's elbows in the forty's table, 401.562 → 21.930 mm on both sides;
-     body 18's own test (its greatest 117.147 → 20.636, its chord margin 284.415 → 1.294); body
-     18's influence row, measured again (its elbows' ramps shrink 18-fold); the jump counts, which
-     go, and with them `forty_from`'s assertion that ties `δ` above `JUMP` to body 18
-     (`junctura/tests.rs:396` at `1577e864`; the review `rev-cutx/1`).
+     interval of `H_k` on `L`; `C1AtFinal`, `RunEnds` by `why`, and `PastCap`; samples of
+     another's surface, and samples `cujus` calls `Joined` with a part outside `S`, inside the
+     window; samples of `L` past a gap in the ramp at `κ_j` (the count that settles J2's
+     *Recomputed*); J4 fallbacks, and among them those where the greatest `κ_C2,k` is the
+     greater. **Where its counts live:** a public reading on the joint, `JointWidth::counts:
+     Option<Counts>` (`None` where the reading stopped before `κ_j`), also in the joint's
+     answer as `counts` (five numbers, within the answer's ceiling), so that
+     `tests/homo_bodies.rs` reads them; `Counts` is bounded (each field at most 8 × 801):
+     `bands: u16`, the directions with more than one interval of `H_k` above `κ_C2,k` on `L`;
+     `another_in_window: u16`, the samples of another's surface on the whole line inside
+     `[y_p, y_c]` or the ramp at `κ_j`; `joined_outside_in_window: u16`, the samples `cujus`
+     calls `Joined` with a part outside `S`, inside the same window; `past_gap_in_ramp: u16`,
+     the samples of `L` past a gap (outside the consecutive samples about the joint) in the
+     ramp at `κ_j`; `fallback_by_c2: bool`, the joint fell back (J4) and the greatest `κ_C2,k`
+     was the greater. The refusals and the fallbacks themselves are read from `Status`. Its
+     counts are pinned by the coder and given in the coder's report (the review `rev-cutx/1`:
+     42 bodies are not enough; body 18, the one failure, has a trait its twin of the other sex
+     did not fail on). **Seed:** the gap test (J2 (a)) skipped: the count of
+     `RunEnds { why: dropped }` must move; if it moves none over the grid, that is reported,
+     not replaced by another seed. **Its time is an estimate:** 2 to 3 hours on 8 threads (the
+     review `rev-cutx/1`), not measured; it is run by itself, `cargo test --release -p
+     specula-model --test homo_bodies -- --ignored` with the test's name, not inside a batch on a
+     machine short of memory;
+     (xi) the review `rev-cutx/2`'s finding 1 (`rule2.py`; this text's `one_stretch.py`): a round
+     limb of 40 mm at 90 degrees, `t = clamp(0.5 y, −30 mm)` with `t` = −8 and +8 mm at `y` =
+     −95.0 and −94.5 mm, one sample dropped at −60 mm: refused **`PastCap`** (C1 on `L` fails at
+     the pair at −94.75 mm, so `κ_k` lies past the cap), as is the same line with nothing dropped
+     (seed: C1, `H_k` and `δ` read on the consecutive samples about the joint only: the dropped
+     line reads 21.000 mm and the test fails);
+     (xii) **the reading's cost, an ignored measurement**,
+     `homo::junctura::tests::the_readings_cost_against_the_build`, written as
+     `caro::tests::what_a_sample_costs` is (`caro/tests.rs`): `#[ignore = "a measurement: run in
+     release"]`; `#[allow(clippy::disallowed_methods, reason = …)]` on its use of `Instant`
+     (`clippy.toml` disallows `Instant::now`), the reason saying it measures this build's speed
+     outside every result; it times `widths` alone on the median man and his build at his own
+     grid, and asserts **nothing about time** (a bare bound would fail `clock_guard`, and no
+     budget is derived): its figures are the message of an assertion about what it computed (the
+     median man's read widths equal their pins), never printed. Run as "What item 3 needs"
+     (b) says. No seed (it asserts what (i) to (ix) already hold).
+   - *Pins that move* (from `1c868127`): body 18's elbows in the forty's table (`FORTY[18]`,
+     tests.rs:406), **16.757 → 21.930 mm** on both sides (from the estimate `ρ(90°) r` the fix
+     round gave a suspect reading to the reading: the ramps grow 1.31-fold); body 18's own test,
+     which asserted the suspect reading (401.562 mm, greatest 117.147, chord margin 284.415, `δ`
+     110.657) and `BODY_18_FLAGS`, is replaced by (vii), not moved; body 18's influence row
+     (`[8570, 0, 4, 0, -1, 0]`, tests.rs:406), measured again; the jump counts (`FORTY_JUMPS`),
+     which go, and with them `forty_from`'s assertion that ties `δ` above `JUMP` to body 18's
+     elbows (tests.rs:498).
    - *Pins that must not move:* every other read width of the median two and the forty (the probe:
      equal to the micrometre under J1 and J2, `δ` included; among them body 18's knees 35.467 and
      wrists 7.951), every estimate, every other influence row, the map.
@@ -2124,10 +2231,10 @@ plumbing, but its tests pin weights, so it lands after 2).
    given): the work units of one whole-field evaluation and of one label, and the reading's
    share of a median person's build, from timing `homo::junctura::widths` alone on the median
    man against his build at his own grid. The command: `cargo test --release -p specula-model
-   --lib homo::junctura::tests::the_readings_cost_against_the_build -- --ignored --nocapture
-   --test-threads=1`, with nothing else building; that ignored test does not exist yet: 2c adds
-   it to `junctura/tests.rs` (it prints the reading's time and the median man's build time at
-   his own grid, and asserts nothing about time). No figure is written here until that run is.
+   --lib homo::junctura::tests::the_readings_cost_against_the_build -- --ignored
+   --test-threads=1`, with nothing else building; that ignored measurement does not exist yet:
+   2c adds it, its test (xii) (its figures in an assertion's message, nothing printed, nothing
+   asserted about time). No figure is written here until that run is.
    (c) *A second field:* the flesh does not depend on the resolution: proved by the code
    (`body_plan`, `recipe/caro.rs:218-347`, reads no resolution), spot-checked by the probe on
    the knee's and the elbow's direction-0 lines (J9). `widths()` on
@@ -2140,7 +2247,8 @@ plumbing, but its tests pin weights, so it lands after 2).
    widths, then compares weights as section 2 (5) states (away from `0/0` points and
    quantisation ties).
    (f) *C11 on a person:* the gate holds nowhere on a person (item 2b); item 3's and item 4's
-   "exactly own" on a person is a reported share, not a gated test.3. **`rig.homo` and the binding** (`recipe.rs`): `RigDef` gains `homo`, read with
+   "exactly own" on a person is a reported share, not a gated test.
+3. **`rig.homo` and the binding** (`recipe.rs`): `RigDef` gains `homo`, read with
    `procgen::HOMO_FIELDS` as `figure` is; `rig.homo` beside `rig.bones` or `rig.figure` is refused
    by name.
    - **The bones** (T5): `build_rig` makes `figure::bones` of the person's body and shaping, and a
