@@ -6335,11 +6335,11 @@ foot through an across the engine supplies.
 - **Ray II's length**, `R` = −`P_V` / (its percentage) = 21.93 / 0.1705 = **128.62**; 17.88 /
   0.1554 = **115.06**. Rows III and IV give 129.18 and 128.84; 115.18 and 115.11: one length
   within 0.44 %; 0.10 %. **Not from head I**, which gives 116.0; 112.6: the men's +0.5 % is
-  printed to one place (any length from 104.5 to 130.0 rounds to it), and the women's 1.43 over 1.27 % gives 111.8
-  to 113.4 with both rounded, short of rows III to V. That a percentage of a mean of each foot's
-  ratio departs from the ratio of the means most where the mean is small against its SD, as
-  head I's is (+0.58 ± 3.00; +1.43 ± 2.17), is **the engine's reasoning**: B11 quotes the
-  abstract only. Row V is used: the largest protrusion, so its rounding is the least share of
+  printed to one place (any length from 104.5 to 130.0 rounds to it), and the women's 1.43 over
+  1.27 % gives 111.8 to 113.4 with both rounded, short of rows III to V. Why head I disagrees is
+  not filed (B11 quotes the abstract only); **the engine's reasoning**: if the percentages are
+  means of each foot's ratio, such a mean departs from the ratio of the means most where the mean
+  is small against its SD, as head I's is (+0.58 ± 3.00; +1.43 ± 2.17). Row V is used: the largest protrusion, so its rounding is the least share of
   it; III or IV instead moves no joint by more than 0.01.
 - **The pivot** stands on ray II's axis, `R` behind head II's distal point. **A1 (inferred):**
   "ray II length" runs from the pivot to head II's distal point; B11 does not define it. **A2
