@@ -774,10 +774,14 @@ entries' defaults:
 - **P1:** the six corners that flashed at another seed in the run of 2026-11-28, at seeds 0 to 31.
 - **P1b:** every corner accepted at spawn (1,588), at seeds 1 to 7: the first that fails.
 - **P2:** the work estimate (`pictura::estimate`) of all 1,900 sets.
-- **P3:** the engine's frame thinning replayed (`pictura::plans` with the cap a parameter, `eval::evaluate`,
-  `rarus::quad_px`, `rarus::fill_cut`) at the engine's cap of 3 screens, one instance at seed `seed_of(1, 0, 0)`, the
-  first 2.5 s at 60 frames a second, from three eyes on the emitter's axis: 3 m (the reference), the framing distance
-  (the bounds' half diagonal at 1 s over tan 30°, clamped to 0.3 to 200 m) and 0.5 m (inside most effects).
+- **P3** (taken again in the second round, `fxt/3`, on `m6-fx-t23` with F2's cap option merged): the engine's frame
+  thinning replayed (the steps of `pictura::plans` written out with the sight and the cap as parameters,
+  `eval::evaluate`, `rarus::quad_px`, `rarus::fill_cut`; source `fxt/3/probe_module.rs`) at caps of **3.0 and 1.5** screens, one instance at each of the **eight instance seeds**
+  `seed_of(1, 0, s)`, s in 0 to 7, the first 2.5 s at 60 frames a second, from three eyes on the emitter's axis: 3 m
+  (the reference), the framing distance (the bounds' half diagonal at 1 s over tan 30°, clamped to 0.3 to 200 m) and
+  0.5 m (inside most effects); a cut particle's **return** counted as T2 defines it. Over every entry and alias at its
+  defaults, the 64 corners of the explosion at radius 30 and size 0.1 (48 of them cut at cap 3, as in the first round),
+  and the other 1,824 corners; with the remedy T2 weighs ("a cut particle stays cut") run beside it wherever the cut acted.
 
 #### T1. Which seeds the caller's check measures
 
@@ -884,35 +888,119 @@ instances draw their own; by the figures above, up to a few per cent of an accep
 the reference view), and nothing of other views, scales, several instances, bloom or motion: only the governor,
 which does not exist yet, will be able to say that nothing that flashes is shown.
 
-#### T2. The per-frame cut: measured where it acts, never made steady
+#### T2. The per-frame cut: measured where it acts, its returns counted
 
-**The rule.** `rarus::fill_cut` stays per frame, as the fill cap's backstop on what was evaluated. It is **not**
-given a steady rule. Instead: (1) the measured check cuts at the engine's cap (3 screens, F2), so at the reference
-view the cut it draws is the engine's and whatever the cut does there is inside the measured verdict; (2) the check
-counts the frames in which the cut acted and the particles it dropped and gave back within two frames (a *blink*:
-drawn, cut, drawn in three frames running), and the answer reports both; (3) a test over the library holds that the
-cut **never blinks at the reference view or the framing view** at any entry's defaults or corners. What the cut does
-nearer than that, the eye inside an effect, is the governor's case and is said so.
+*Second round on the lead's decisions of 2026-12-11 after review `rev-fxt/1`; not re-reviewed. P3 was taken again
+for it (`fxt/3`). One choice is left to the lead: keep the cut per frame and warn (the rule as written), or the
+remedy "a cut particle stays cut" (below, with its table).*
+
+**The rule.** `rarus::fill_cut` stays per frame, as the fill cap's backstop on what was evaluated, and is not given
+a steady rule. Instead: (1) the measured check cuts at the caps T1 names (3.0, and 1.5 wherever the frames at 1.5
+could differ), the same function as the engine's frame, so at the reference view whatever the cut does is drawn
+into the measured verdict: a return of cut particles that makes a flash over the limit's area is a flash the check
+counts and refuses; (2) the check counts the frames in which the cut acted and the cut's **returns** (defined next),
+and the answer reports both with a meaning and a warning (below); (3) the library's own test holds the figures this
+text gives, measured, at the eyes, seeds and caps it names: it promises nothing past them. What the cut does
+nearer than 3 m, the eye inside an effect, is the governor's case and is said so.
+
+**A return, and a blink.** A particle is known by **(emitter, id)**: its emitter's index in the effect (the plan's
+`material`) and `Particle::id`, a 32-bit hash of its own emitter's stream, so two emitters' ids can be equal and are
+counted apart. A *return* is a particle that was drawn in one frame, was then evaluated and cut by `fill_cut` in each
+of the next `g` frames (alive and kept by the steady share throughout: a frame in which it is not evaluated at all
+ends its run, since the share's own departures fade), and is drawn again. It is a **blink** when `g` is 1 to 19
+frames: at 60 frames a second a gap that short can repeat three times a second or more, the photosensitivity
+limit's rate. A gap of 20 frames or more is counted apart, `cut_returns_slow`, and is not a flash by itself (it
+cannot repeat three times a second). The first round counted only `g` = 1, and so missed nearly all of what is below.
 
 **When the cut acts, in numbers.** It acts in a frame when the alpha-weighted pixels of everything evaluated,
-`F = Σ quad_px`, pass `C = fill_cap × width × height` (3 × 921,600 = 2,764,800 pixels at 1280 × 720;
-`rarus.rs:161-165`, `vfx.rs:2498`). The steady share (`budget::allocate_steady`) holds the *expected* fill at or under
-`C / 1.25` wherever it thins (the fade's room, `rarus::FADE`), and does not thin where the expectation is under it; so
-the cut acts only where the drawn fill passes its expectation by more than a quarter (or by `C / E` where nothing was
-thinned): a burst whose particles share one age and so one size (the mean over a life misses it), flat quads near the
-eye (`quad_px` takes their own depth, `px_per_particle` the instance's distance), a count above its mean, or an
-expectation that rises between two of the steady share's moments 0.05 s apart.
+`F = Σ quad_px`, pass `C = fill_cap × width × height` (at 1280 × 720, 2,764,800 pixels at a cap of 3 and 1,382,400
+at 1.5; `rarus.rs:161-165`, `vfx.rs:2498`). The steady share (`budget::allocate_steady`) holds the *expected* fill at
+or under `C / 1.25` wherever it thins (the fade's room, `rarus::FADE`), and does not thin where the expectation is
+under it; so the cut acts only where the drawn fill passes its expectation by more than a quarter (or by `C / E`
+where nothing was thinned): a burst whose particles share one age and so one size (the mean over a life misses it),
+flat quads near the eye (`quad_px` takes their own depth, `px_per_particle` the instance's distance), a count above
+its mean, or an expectation that rises between two of the steady share's moments 0.05 s apart. The threshold is a
+rank and moves each frame, and a cut particle goes at full opacity, with no fade (`rarus.rs:161-175`, against the
+share's fade, `rarus.rs:25-32`): that is why a return can be seen.
 
-**What was measured (P3, cap 3, 1,900 sets, 249,436 frames a view).**
+**What was measured (P3, second round).** One instance, still, each of T1's eight instance seeds, caps 3.0 and 1.5,
+the first 2.5 s at 60 frames a second (at most 150 frames a run), three eyes on the emitter's axis. "Defaults" are
+the 23 words (every entry and alias) at their defaults; "explosion r30" the 64 corners of the explosion at radius 30
+and size 0.1 (48 of them cut at cap 3, as in the first round); "corners" the other 1,824 corners. A run is
+one set at one seed. Blinks by gap: 1 / 2-4 / 5-9 / 10-19 frames.
 
-| view | sets in which the cut acts | frames it acts in | blinks | greatest `F / C` |
-|---|---|---|---|---|
-| 3 m, the reference | 48, all explosions at radius 30, size 0.1 | 1,296 (13 to 55 of 150 a set) | **0** | 1.29 |
-| framing (0.3 to 200 m) | 0 | 0 | **0** | 0.27 |
-| 0.5 m, inside | 41 (`dust_puff` at its defaults among them) | 437 | 16: welding, size 10, rate 1 | 1.33 |
+At **3 m, the reference view**:
 
-At the check's own cap of 4 the reference view's 48 do not reach the cap (1.29 × 3 = 3.87 screens): **today the check
-does not draw the cut the engine makes there**, which is F2's to mend (the cap one number, the engine's).
+| sets | cap | sets cut (runs) | frames cut | blinks (by gap) | slow returns | sets with a blink (runs) | greatest `F / C` |
+|---|---|---|---|---|---|---|---|
+| defaults (23) | 3.0 | 1 (1): `bonfire`, seed 0 | 1 | **0** | 0 | 0 | 1.01 |
+| defaults (23) | 1.5 | 4 (5): `explosion`, `blast`, `boom` at seed 3; `bonfire` at seeds 0 and 3 | 55 | **75** (0 / 41 / 9 / 25) | 4 | 4 (5) | 1.09 |
+| explosion r30 (64) | 3.0 | 48 (352) | 10,008 | **23,624** (48 / 912 / 2,456 / 20,208) | 3,432 | 48 (336) | 1.42 |
+| explosion r30 (64) | 1.5 | 40 (192) | 5,120 | **6,880** (376 / 1,464 / 2,752 / 2,288) | 3,592 | 40 (184) | 1.09 |
+| corners (1,824) | 3.0 | 4 (4): `motes` at radius 5, rate 60, size 10, seed 7 | 8 | 0 | 0 | 0 | 1.01 |
+| corners (1,824) | 1.5 | 4 (28): `impact` at radius 3, size 10, at seven of the eight seeds | 212 | 0 | 0 | 0 | 1.15 |
+
+At the **framing distance** the cut acts in no run of any set at either cap (greatest `F / C`: 0.56 at cap 1.5, among
+the corners). At **0.5 m, inside**:
+
+| sets | cap | sets cut (runs) | frames cut | blinks (by gap) | slow returns | sets with a blink |
+|---|---|---|---|---|---|---|
+| defaults | 3.0 | 3 (13) | 262 | 44 (6 / 11 / 18 / 9): `fire`, `brazier`, `dust_puff` | 16 | 3 |
+| defaults | 1.5 | 7 (40) | 335 | 85 (8 / 30 / 26 / 21): `torch`, `fire`, `brazier`, `steam` | 2 | 4 |
+| explosion r30 | 3.0 | 8 (56) | 1,080 | 2,376 | 1,576 | 8 |
+| explosion r30 | 1.5 | 8 (16) | 80 | 312 | 0 | 8 |
+| corners | 3.0 | 140 (412) | 4,356 | 4,848 | 400 | 136 |
+| corners | 1.5 | 228 (920) | 16,692 | 4,116 | 1,680 | 224 |
+
+So **blinks are counted at the reference view**: in the runs above, 75 at the library's defaults at cap 1.5 (the
+explosion and its two aliases at one seed, the bonfire at two) and none at cap 3; 23,624 and 6,880 at the explosion's
+radius-30 corners; none at the framing view. At seed 0 and cap 3 alone, the first round's own runs, the 48 make
+3,320 blinks where the one-frame count saw 0. Whether those returns flash is the measured verdict's (it draws them);
+the figures say only that particles come back within a third of a second at the views the check answers for. Not
+measured: several instances, other scales, motion, a camera off the axis, seeds past 7, more than 2.5 s.
+
+**The remedy weighed: a cut particle stays cut.** Once the per-frame cut has dropped a particle of an instance, that
+particle is not drawn again in its life; the cut then chooses among the rest. Run beside the per-frame cut in every
+run where the cut acted (held ids kept for the 2.5 s, never let go):
+
+| eye, sets | cap | blinks | frames with a particle withheld (per-frame cut's) | fill drawn, of the per-frame cut's | worst run | worst frame | ids held at most |
+|---|---|---|---|---|---|---|---|
+| 3 m, defaults | 1.5 | 0 | 410 (55) | 99.3% | 99.1% (`explosion`, seed 3) | 93.9% | 100 |
+| 3 m, explosion r30 | 3.0 | 0 | 37,536 (10,008) | 94.7% | 76.8% | 33.6% | 249 |
+| 3 m, explosion r30 | 1.5 | 0 | 19,824 (5,120) | 97.4% | 74.3% | 32.3% | 138 |
+| 3 m, corners | 1.5 | 0 | 4,200 (212) | 74.0% | not kept | 45.3% | 4 |
+| 0.5 m, defaults | 3.0 | 0 | 804 (262) | 95.9% | not kept | 0% | 18 |
+
+(At 3 m the defaults at cap 3 and the corners at cap 3 draw the same as with the per-frame cut.) It ends every
+return by construction, and pays for it in fill and look: what was cut at the burst's peak stays out after the peak
+has passed and the cap no longer binds, so the frames with something withheld are about four to twenty times as many,
+the effect is thinner for the rest of those particles' lives (at the library's defaults by under 1% of its fill;
+at the explosion's radius-30 corners by up to a quarter of a run's fill and two thirds of a frame's; at the impact's
+size-10 corners by a quarter, its held particles being few and large), and in the worst frame at 0.5 m nothing at all
+is drawn where the per-frame cut draws something. In words: a burst at the cap loses its highest-ranked particles
+for good instead of letting them flicker back; the smoke and fireball of a large explosion seen from inside look
+sparser after their peak, and a default explosion or bonfire looks as it does now.
+
+What it would cost to build:
+- *State:* a set of `(emitter, id)` per instance, a sorted `Vec<u64>`. An id is let go when its particle is not
+  evaluated in a frame (dead, or left by the steady share, whose return fades), so the set is bounded by the
+  particles the instance evaluated in the frame before, and all instances' sets together by the frame's particle cap
+  (`max_particles`, 4,000 on an integrated adapter, 6,000 on a discrete one): at most 48 KB. P3 held at most 249 ids
+  an instance, letting none go (the figures above are for that form; with ids let go when unevaluated, a particle
+  that left by the share and came back is drawn again, faded in).
+- *Where:* `crates/specula/src/vfx.rs`, the frame's cut (`vfx.rs:2491-2529`), with the set kept per instance beside
+  its other state; and the check's replay, `pictura::Thin` and `draw_frame`.
+- *What it breaks:* what an instance draws stops being a function of the world and the time alone. A capture, a
+  paused engine or a replay that seeks to `t` draws without the frames before it; another frame rate cuts at other
+  moments and holds other particles; the cut is across every instance in view (`vfx.rs:2499-2508`), so another
+  instance or a camera that passed by removes particles from this one for good. And the check must draw every frame
+  from the instance's start to know what is held, where today it draws only its windows (`pictura::windows`).
+
+**The choice, for the lead.** (a) *Per frame, counted and warned* (the rule as written): no change to what is drawn;
+the 75 blinks of the library's defaults at cap 1.5 stay, inside a measured verdict that draws them, and an agent is
+told. (b) *Stays cut*: no returns, at the cost of fill after a peak and of the frame as a function of the time
+alone. Neither touches the framing view, where the cut never acted. The builder's item below is (a); (b) adds the
+rows its cost names to it.
 
 **Why not a steady rule.** The steady form is the share's own: the cut's level at `t` would be
 `H(t) = min over moments s of c(s) + RATE × max(0, |s − t| − HOLD_S)`, interpolated between moments, with a fade
@@ -923,44 +1011,61 @@ tested for the share in `pictura/tests.rs:377`, `thinning_past_the_fill_cap_neve
 by fading. But `allocate_steady` takes its moments' needs from expected counts in closed form, and the cut's need is
 the drawn particles themselves: every moment within `HOLD_S + 1 / RATE + STEP_S` = 1.15 s either side
 (`budget.rs:204`), 48 of them, would be a full evaluation of every instance in view, with the view as it is now (a
-level kept from earlier frames would make what is drawn depend on which frames were drawn, against "whatever an
-instance draws is a function of the world and the time alone"). That is some 48 evaluations a frame, exactly when
-the frame is heaviest, and the cap would hold only at the moments, not between them. For 16 blinks in 1,900 sets,
-all at 0.5 m, none where the check or a framing camera looks, that cost is not paid; if the governor needs the cut
-steady, this is its form.
+level kept from earlier frames would make what is drawn depend on which frames were drawn, as the remedy above
+does). That is some 48 evaluations a frame, exactly when the frame is heaviest, and the cap would hold only at the
+moments, not between them. If the governor needs the cut steady, this is its form.
 
-**Alternatives, and why not.** A proof that the cut never acts on the library: false (the 48 explosions at 3 m).
-Making the expected fill a bound on the drawn one (each emitter at its largest size, its count at its most): then the
-cut could not act, but the share would thin every effect by its worst case where the cap binds (the fire's sheets by
-`size_random`'s top squared over its mean square, and so on): a change of look, not a rule of the check. A refusal at
-spawn for an effect the cut acts on: the 48 explosions are drawn without a blink and measured with the cut, so
-refusing them refuses what is not shown to flash.
+**Alternatives, and why not.** A proof that the cut never acts on the library: false (the defaults at cap 1.5 and the
+explosion's corners at 3 m). Making the expected fill a bound on the drawn one (each emitter at its largest size, its
+count at its most): then the cut could not act, but the share would thin every effect by its worst case where the cap
+binds (the fire's sheets by `size_random`'s top squared over its mean square, and so on): a change of look, not a
+rule of the check. A refusal at spawn for an effect whose cut returns particles: the measured verdict already draws
+the returns and refuses what flashes over the area; refusing a return that is not shown to flash would refuse the
+library's own default explosion and bonfire at cap 1.5 on a count, not a measurement.
 
-**Build item (F4).** `crates/specula-scintilla/src/pictura.rs` and `rarus.rs` only: `Measured` gains `cut_frames`
-(frames the cut acted in) and `cut_blinks` (particles by `Particle::id` drawn, cut and drawn in three frames running,
-over the same frames the check draws: two sorted id lists kept in `Thin`, reused), at the cap F2 gives it; `plans`
-and `draw_frame` take the sight and the cap as arguments (today `Sight::check()` and `MAX_FILL`, `pictura.rs:1521`,
-`1543`, `1563-1567`), the check passing its own.
-`crates/specula/src/effectus_compose.rs`: `measured_answer` adds the two when not zero ("the fill cap's cut acted in
-N frames at the reference view; K particles left and came back within two frames").
-`crates/specula-effectus/src/tests.rs`: an ignored test over every entry's defaults and corners at the reference and framing views (P3 took 24 s
-in release for all three views). Tests:
-- `the_cut_never_blinks_at_the_reference_or_framing_view` (effectus, ignored): `cut_blinks` is 0 for all 1,900 sets
-  at both views, the table of `cut_frames` by entry written beside the corner table. Seed: sort `fill_cut`'s items by
-  pixels, largest first, instead of by rank (the cut then chooses anew each frame); if that seed does not fail it,
-  the builder finds one that does and says so.
-- `the_check_counts_the_cuts_blinks` (scintilla, not ignored): the counter lives in `Thin`, which the check and this
-  test share; the test drives `Thin` over frames from a `rarus::Sight` at 0.5 m (the check itself stands at 3 m), on
-  a composed welding effect at size 10 and rate 1 written into the test as JSON (scintilla cannot reach the effects
-  library): one blink counted; and the same at 3 m: none. Seed: the counter not moved.
-Waits for: **F2** (the cap of 3 in the check: before it the reference view's cut is not drawn at all) and this
-text's review. The engine crate is built only for `measured_answer`'s words.
+**Build item (F4)**, for choice (a). Built third, after F5 and F3 (all three edit `effectus_compose.rs`; the order
+and what each touches are under T3, "Build order of the three items"). Files and functions:
+- `crates/specula-scintilla/src/pictura.rs`: `Measured` gains `cut_frames`, `cut_blinks` and `cut_returns_slow`, and
+  the seed and the cap of the run they come from (fields of their own, beside the verdict's `seed`); `Thin` gains the sight it thins at (by default `rarus::Sight::check()`,
+  read by `plans` and `draw_frame` where they now call `Sight::check()`, `pictura.rs:1546` and `:1588`; no caller's
+  signature changes) and the return counter: the previous frame's `(emitter, id, drawn, gap)` sorted by key,
+  reused; `draw_frame` feeds it the frame's drawn and cut particles; `run` starts it afresh at each span (each
+  window's frames are contiguous at the check's 60 a second, and between windows they are not) and keeps, over the
+  runs T1 makes, the worst.
+- `crates/specula-scintilla/src/pictura/tests.rs`: the counter's test, below.
+- `crates/specula/src/effectus_compose.rs`: `measured_answer` adds the figures and the warning (below).
+- `crates/specula-effectus/src/tests.rs`: one ignored test over the library, below.
+- `docs/design/VFX.md` line 312 ("at its own view with its own cap of 6,000 particles and the engine's fill cap",
+  "4 screens" before F2): the caps become T1's, 3.0 and 1.5, and the check counts its cut's returns.
+The engine crate is built for `measured_answer`'s words (`cargo test -p specula --lib effectus_compose`).
+Tests:
+- `the_cut_counts_its_returns_by_emitter_and_gap` (scintilla, not ignored): the counter fed by hand, frame by frame:
+  drawn, cut once, drawn: one blink; cut 19 frames: one blink; cut 20: one slow return, no blink; drawn, absent from
+  evaluation, drawn: nothing; the same id drawn in emitter 0 while cut in emitter 1, then both drawn: one blink, not
+  two and not none. Seeds: 19 written as 1 (the gap of 19 is not counted); the key without its emitter (the
+  collision case fails); a frame of absence not ending the run.
+- `the_libraries_cut_figures_are_the_texts` (effectus, ignored; P3 took about 200 s a third, in release on three threads, for both
+  caps, eight seeds and three eyes): over every word at its defaults and every corner, at the reference and framing
+  views, seeds 0 to 7, caps 3.0 and 1.5, it writes the tables of this section beside the corner table and asserts
+  them: no run cut at the framing view; at the reference view, the defaults' figures as given (cap 3.0: one run cut,
+  one frame, no blink; cap 1.5: 75 blinks in the five runs named) and the corners' totals as given. A mend that moves
+  them moves this text with it. Seed: a blink counted only at a gap of one frame (the defaults' 75 become 0).
+Waits for: F3 (T1's seeds and caps in the check) and this text's review.
 
-**What an agent reads.** In `flash_measured` and a refusal's figures: `cut_frames` and `cut_blinks` when not zero,
-with the words above. **What is not promised:** anything at a view other than the reference (the framing figure is
-a test of the library, not a promise for an agent's own effect), anything with several instances in view (the
-engine's cut is across all of them, `vfx.rs:2499-2508`), and that a blink nearer than 3 m is not a flash: that is
-the governor's, which does not exist yet.
+**What an agent reads.** In `flash_measured` and in a refusal's figures, when the cut acted: `cut_frames`,
+`cut_blinks` and `cut_returns_slow`, each **the worst over the runs the check made** (its views at T1's eight seeds
+and each cap it measured), with the seed and the cap of the worst run, as figures **of the reference view** (3 m,
+one instance, still), never of a game's view. `cut_blinks` over 0 adds a warning with a code, `fill_cut_blinks`,
+never a refusal by itself (a flash it causes at the reference view is already in the measured verdict, which draws
+the cut): "the fill cap's cut drops and returns particles within a third of a second at the reference view (K
+returns, worst at seed S, cap C): fewer or smaller particles keep it under the cap; lower params.size or
+params.rate", followed, for a library entry, by the arguments the call gave whose unit is a length, a count or a rate
+(the entry's sizes, counts and rates). `cut_returns_slow` alone gets no warning.
+
+**What is not promised.** Anything at a view other than the reference (the framing figure is a test of the library,
+not a promise for an agent's own effect); anything with several instances in view (the engine's cut is across all of
+them, `vfx.rs:2499-2508`); seeds, times or scales other than those measured; and that a blink nearer than 3 m is not
+a flash: that is the governor's, which does not exist yet.
 
 #### T3. The call's measuring budget counts what the call asks for
 
