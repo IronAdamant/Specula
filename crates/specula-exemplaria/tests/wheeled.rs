@@ -352,7 +352,7 @@ fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up
         }
         // The limit is the greater of the floor and the ratio of the hub's speed at the worst frame.
         let by_ratio = rules.rolling_ratio * detail(c, "hub_speed_cm_s");
-        if (c.limit - rules.rolling_cm_s.max(by_ratio)).abs() >= 1e-4 * c.limit.max(1.0) || (detail(c, "limit_by_ratio") == 1.0) != (by_ratio > rules.rolling_cm_s) {
+        if (c.limit - detail(c, "precision_cm_s") - rules.rolling_cm_s.max(by_ratio)).abs() >= 1e-4 * c.limit.max(1.0) || (detail(c, "limit_by_ratio") == 1.0) != (by_ratio > rules.rolling_cm_s) {
             bad.push(format!("{what}: the limit {} is not the greater of the floor and the ratio of the hub's speed: {c:?}", c.limit));
         }
     }
@@ -382,8 +382,8 @@ fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() 
         assert!(!c.passed, "{name}: a 3 cm/s slide passed: {c:?}");
         let slide = detail(&c, "ground_speed_cm_s") * (1.0 - 1.0 / k as f32);
         assert!((slide - 3.0).abs() < 0.05 && c.value > 0.95 * slide && c.value < slide + 0.5, "{name}: {c:?} against {slide}");
-        assert!(!c.passed && (c.limit - limit).abs() < 0.01 && detail(&c, "limit_by_ratio") == 1.0, "{name}: {c:?} against a limit of {limit}");
-        assert!(exact_c.passed && (exact_c.limit - limit).abs() < 0.005 && detail(&exact_c, "limit_by_ratio") == 1.0, "{name}: the exact roll against {limit}: {exact_c:?}");
+        assert!(!c.passed && (c.limit - detail(&c, "precision_cm_s") - limit).abs() < 0.01 && detail(&c, "limit_by_ratio") == 1.0, "{name}: {c:?} against a limit of {limit}");
+        assert!(exact_c.passed && (exact_c.limit - detail(&exact_c, "precision_cm_s") - limit).abs() < 0.005 && detail(&exact_c, "limit_by_ratio") == 1.0, "{name}: the exact roll against {limit}: {exact_c:?}");
     }
 }
 

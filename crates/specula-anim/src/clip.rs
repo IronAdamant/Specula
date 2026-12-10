@@ -206,6 +206,138 @@ impl Keys {
             }
         }
     }
+
+    /// The most a rotation track turns between `t0` and `t1` (`t0 ≤ t1`) as [`Keys::sample`] plays
+    /// it with the same `wrap`, in radians of rotation: an upper bound on the length of the path
+    /// its rotation takes (`rolling` uses it to know that a wheel turns under half a turn across
+    /// its interval). Over each key interval the window covers, from `u_a` to `u_b` of it:
+    /// - `step`: the jump at each key inside `(t0, t1]`, the angle between the two keys;
+    /// - `linear` (nlerp): exact, `2 (α(u_b) − α(u_a))` with `α(u) = atan2(u sin φ, 1 − u + u cos φ)`,
+    ///   φ the angle between the two (aligned) keys as unit quaternions: nlerp moves along their
+    ///   great arc, monotonically;
+    /// - `cubic`: the curve `h(u) = c₀ + c₁u + c₂u² + c₃u³` before it is normalised (the same
+    ///   Catmull–Rom tangents as `sample`, in f64), whose normalised path on the unit sphere is at
+    ///   most `∫|h′|/|h|`: with `M = |c₁| + 2|c₂|u_b + 3|c₃|u_b²` (at least `|h′|` on `[0, u_b]`)
+    ///   and `m = |h(u_a)| − M (u_b − u_a)` (at most `|h|` there), `2 M (u_b − u_a) / m`, or
+    ///   infinity where `m ≤ 0`.
+    ///
+    /// (A rotation's angle is twice the arc its unit quaternion travels.) The f64 arithmetic
+    /// from the f32 keys differs from `sample`'s f32 by rounding (about 10⁻⁷ of the angle).
+    pub fn turned_at_most(&self, t0: f32, t1: f32, wrap: Option<f32>) -> f64 {
+        let n = self.times.len();
+        if n < 2 || t1 <= self.times[0] || t0 >= self.times[n - 1] {
+            return 0.0;
+        }
+        let q = |i: usize| self.values[i].map(f64::from);
+        let mut sum = 0.0;
+        if self.interp == Interp::Step {
+            // The value is keys[j] from times[j] on: a jump at each key time inside (t0, t1].
+            let first = self.times.partition_point(|&k| k <= t0).max(1);
+            for j in first..n {
+                if self.times[j] > t1 {
+                    break;
+                }
+                sum += rotation_between(q(j - 1), q(j));
+            }
+            return sum;
+        }
+        // The key intervals [times[i-1], times[i]] that overlap (t0, t1).
+        let first = self.times.partition_point(|&k| k <= t0).max(1);
+        for i in first..n {
+            let (ka, kb) = (self.times[i - 1], self.times[i]);
+            if ka >= t1 {
+                break;
+            }
+            let (lo, hi) = (t0.max(ka), t1.min(kb));
+            if hi <= lo {
+                continue;
+            }
+            let span = f64::from(kb) - f64::from(ka);
+            let (ua, ub) = ((f64::from(lo) - f64::from(ka)) / span, (f64::from(hi) - f64::from(ka)) / span);
+            sum += match self.interp {
+                Interp::Cubic => {
+                    let c = self.cubic_coefficients(i, wrap);
+                    let norm = |v: [f64; 4]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
+                    let most = norm(c[1]) + 2.0 * norm(c[2]) * ub + 3.0 * norm(c[3]) * ub * ub;
+                    let at = std::array::from_fn(|k| c[0][k] + ua * (c[1][k] + ua * (c[2][k] + ua * c[3][k])));
+                    let least = norm(at) - most * (ub - ua);
+                    if least <= 0.0 {
+                        return f64::INFINITY;
+                    }
+                    2.0 * most * (ub - ua) / least
+                }
+                _ => {
+                    // nlerp: the angle from a along the great arc to b.
+                    let unit = |v: [f64; 4]| {
+                        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
+                        v.map(|x| x / l)
+                    };
+                    let a = unit(q(i - 1));
+                    let mut b = unit(q(i));
+                    if (0..4).map(|k| a[k] * b[k]).sum::<f64>() < 0.0 {
+                        b = b.map(|x| -x);
+                    }
+                    let cos = (0..4).map(|k| a[k] * b[k]).sum::<f64>();
+                    let sin = (0..4).map(|k| (b[k] - cos * a[k]) * (b[k] - cos * a[k])).sum::<f64>().sqrt();
+                    let alpha = |u: f64| specula_core::dmath::atan2_f64(u * sin, 1.0 - u + u * cos);
+                    2.0 * (alpha(ub) - alpha(ua))
+                }
+            };
+        }
+        sum
+    }
+
+    /// The coefficients `c₀..c₃` of the cubic `sample` plays over key interval `i` (from key
+    /// `i - 1` to key `i`) before it is normalised, in f64, for `u` from 0 to 1.
+    fn cubic_coefficients(&self, i: usize, wrap: Option<f32>) -> [[f64; 4]; 4] {
+        let n = self.times.len();
+        let v = &self.values;
+        let a = v[i - 1];
+        let al = |q: [f32; 4]| qalign(a, q);
+        let b = al(v[i]);
+        let (t0, t1) = (self.times[i - 1], self.times[i]);
+        let closed = wrap.filter(|d| n >= 3 && self.times[0] == 0.0 && self.times[n - 1] == *d);
+        let (tp, vp) = if i >= 2 {
+            (self.times[i - 2], al(v[i - 2]))
+        } else if let Some(d) = closed {
+            (self.times[n - 2] - d, al(v[n - 2]))
+        } else {
+            (t0, a)
+        };
+        let (tn, vn) = if i + 1 < n {
+            (self.times[i + 1], al(v[i + 1]))
+        } else if let Some(d) = closed {
+            (self.times[1] + d, al(v[1]))
+        } else {
+            (t1, b)
+        };
+        let f = |x: f32| f64::from(x);
+        let dt = f(t1) - f(t0);
+        let (i0, i1) = (dt / (f(t1) - f(tp)), dt / (f(tn) - f(t0)));
+        let mut c = [[0.0f64; 4]; 4];
+        for k in 0..4 {
+            let (a, b) = (f(a[k]), f(b[k]));
+            let (m0, m1) = ((b - f(vp[k])) * i0, (f(vn[k]) - a) * i1);
+            c[0][k] = a;
+            c[1][k] = m0;
+            c[2][k] = 3.0 * (b - a) - 2.0 * m0 - m1;
+            c[3][k] = 2.0 * (a - b) + m0 + m1;
+        }
+        c
+    }
+}
+
+/// The angle of the rotation from unit quaternion `a` to `b` (radians, 0 to π).
+fn rotation_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let dot: f64 = (0..4).map(|i| a[i] * b[i]).sum();
+    let s = if dot < 0.0 { -1.0 } else { 1.0 };
+    let (mut diff, mut sum) = (0.0f64, 0.0f64);
+    for i in 0..4 {
+        let (x, y) = (a[i], s * b[i]);
+        diff += (y - x) * (y - x);
+        sum += (y + x) * (y + x);
+    }
+    4.0 * specula_core::dmath::atan2_f64(diff.sqrt(), sum.sqrt())
 }
 
 impl Clip {
