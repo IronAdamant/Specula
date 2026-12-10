@@ -484,6 +484,25 @@ moved on purpose; stage 4's pin is now one a form (`PINNED_4_EACH`), and no othe
   profile the form does not take (`profile_not_of_this_form`: each form's `profile` runs from the
   least to the greatest it takes, and between them its about names the ones it takes). The
   carination's round is two walls, cut to reach at most 0.45 of the shorter side it joins.
+- **A number given and not read is said** (review 1 of stage 5, finding 5). A word does not take
+  a number that can never change its shape: the tumbler takes no `rim_ratio` (both its profiles
+  make the rim the greatest), and an alias marks such numbers of its form as not taken (the
+  plate, flared: no `rim_ratio`, no `turn_ratio`; the tyg, flared, and the tankard, conical: no
+  `turn_ratio`, `neck_ratio`, `neck_height_ratio` or `rim_angle`). One given is refused as any
+  number the word does not take is (`unknown_param`, naming the word). A number that changes the
+  shape at some profile or part but not at the one given is listed by `Spec::not_used`, each
+  with the choice that makes it so: an end the profile makes the greatest (a waisted wall's
+  wider end), a neck that sets the rim, a wall with no turn (unless a jug's or a jar's handle
+  stands at its girth), no waist, no neck, the handle's numbers on the body (part 0) or with no
+  handles, the floor on a handle, a round base's floor under the wall, and a jug's or a jar's
+  base under a handle on a rounded or globular wall (its lower arc meets the upper one upright
+  at the girth, where the handle's foot is). The choices themselves (`profile`, `part`,
+  `handles`) are never listed. It is read from the arguments, with no build: `formae_get`
+  carries it in both answers (`not_used`) and a recipe's build in the model's notes, and the
+  mesh is the one built without the number. `tests_mend` holds it against the build over every
+  word and alias of the table, at each profile, part and count of handles: moved alone, a
+  listed number changes nothing and an unlisted one changes the shape; and every number a word
+  takes changes its shape at one of them at least.
 - **The neck and the round base** (the last slice of R8-D3) give four more profiles, 8 to 11. A
   **neck** is a constriction above the shoulder, narrowest and upright at `(n, yn)` (`neck_ratio`
   of the girth, `neck_height_ratio` of the wall's height under the rim), with the rim above it:
@@ -680,7 +699,7 @@ engine's own" says how it was chosen.
 | cyma_recta, cyma_reversa | `width`, `fillet` | 0.1, 0.01; 0.3, 0.04 | the engine's own (stage 4's) |
 | tumbler | `height_ratio` | 1.21 (0.1..10) | R8-D3 D3-1, the Met's tumblers' median (n = 8), check 3. The class rule (over 1) is MPRG 6.1's for beakers, the guide's nearest (it has no tumbler) |
 | tumbler | `diameter`, `base_ratio`, `wall`, `floor` | 0.075 m, 0.8, 3 mm, 6 mm | the engine's own: the guide gives no sizes and the research no base; "straight or slightly flared" is the research's summary (D3 summary) |
-| tumbler | `profile` | 3 flared (1 or 3) | the research's summary: "straight or slightly flared" |
+| tumbler | `profile` | 3 flared (1 or 3) | the research's summary: "straight or slightly flared". It takes no `rim_ratio`: both profiles make the rim the greatest (review 1 of stage 5, finding 5) |
 | beaker | `height_ratio` | 1.27 (0.1..10) | R8-D3 D3-1, the Met's beakers' median (n = 63), check 3; over 1: MPRG 6.1 (p. 81, "generally"), section 3 |
 | beaker | `profile` | 3 flared (1 to 7) | MPRG 6.1: a beaker takes the jar and bowl profiles, rounded and waisted its own (section 4.4); the default the engine's own |
 | beaker | `diameter`, `base_ratio`, `turn_ratio`, `waist_ratio`, `wall`, `floor` | 0.08 m, 0.75, 0.5, 0.7, 3 mm, 5 mm | the engine's own |
@@ -694,6 +713,7 @@ engine's own" says how it was chosen.
 | mug, jug, jar, handle | `finger_room` | 25 mm | research A9 (Greiner 1991, men, n = 1,003): the middle finger at its middle joint (D3 PIP), breadth 22.5 mm (SD 1.6), circumference 69.6 mm. A9 has no finger's depth ("not measured"): read from the two as an ellipse's other axis (Ramanujan's perimeter), 21.8 mm, the engine's own reading; with a margin of twice the breadth's SD, 3.2 mm |
 | cup | `finger_room` | 19 mm | research A9: the index finger at its end joint (D2 DIP: a cup takes a finger to its last joint, the engine's reading), breadth 20.1 mm (SD 1.5), circumference 57.4 mm, read as 16.3 mm deep, the same way; with 3 mm |
 | mug, cup | `neck_ratio`, `neck_height_ratio`, `rim_angle` (profile 9, necked) | 0.8, 0.3, 10° (mug); 0.85, 0.3, 15° (cup) | the profile: "a rounded body under a deep neck" (MPRG 6.2, 6.3); the numbers the engine's own |
+| tyg, tankard (aliases of mug) | no `turn_ratio`, `neck_ratio`, `neck_height_ratio` or `rim_angle` | | a flared (the tyg) or a conical wall (the tankard) has no turn and no neck, so neither reads them (review 1 of stage 5, finding 5) |
 | cup | `height_ratio` | 0.6 (0.1..10) | the engine's own: the research found no cup (the Met's search returned none, check 2); the class rule (rim over height and base) is MPRG 6.2, section 3 |
 | cup | `profile` | 3 flared (3, 4, 6) | MPRG section 4.5 (carinated, flared, rounded; necked left out); the default the engine's own |
 | cup | `diameter`, `base_ratio`, `wall`, `floor` | 0.1 m, 0.5, 3 mm, 5 mm | the engine's own |
@@ -712,7 +732,7 @@ engine's own" says how it was chosen.
 | dish | the class: `height_ratio` from ⅐ to ⅓ of the rim's diameter, the rim over the base | 0.24 (⅐..⅓) | MPRG 5.3 (p. 73), research section 3; the default the band's middle |
 | dish | `profile` | 3 flared (1, 3, 4, 6, 11) | MPRG section 4.3 (dishes take the bowls' profiles; inturned, the dish's own, left out) |
 | dish | `diameter`, `base_ratio`, `wall`, `floor` | 0.24 m, 0.6, 6 mm, 6 mm | the engine's own |
-| plate (alias of dish) | `height_ratio` ⅙, `profile` 3 | | MPRG p. 78: a plate is under a fifth of its rim's diameter with its upper wall everted, a word the guide keeps for post-medieval vessels. Redirected, not refused: a sixth is the middle of the plate's band within the dish's (⅐ to ⅕); a flared wall, turned out from its base, is the everted wall the machinery builds |
+| plate (alias of dish) | `height_ratio` ⅙, `profile` 3; no `rim_ratio`, no `turn_ratio` | | MPRG p. 78: a plate is under a fifth of its rim's diameter with its upper wall everted, a word the guide keeps for post-medieval vessels. Redirected, not refused: a sixth is the middle of the plate's band within the dish's (⅐ to ⅕); a flared wall, turned out from its base, is the everted wall the machinery builds. A flared wall reads neither the rim ratio (its rim is the greatest) nor the turn, so the plate takes neither (review 1 of stage 5, finding 5) |
 | jug | `height_ratio` | 1.5 (0.57..10) | MPRG 3.1 (p. 15): slender at least 2, medium 1 to 2, squat under 1 (the lead: no jug refused for it); the default the middle of medium |
 | jug | `profile` | 4 rounded (1, 2, 4, 5, 6, 8, 10) | MPRG section 4.1 (cylindrical, conical, rounded, barrel-shaped, biconical as carinated, shouldered, globular; baluster, pear-shaped and waisted left out); the default the engine's own |
 | jug | `neck_ratio`, `neck_height_ratio`, `rim_angle` | 0.5, 0.2, 20° | the engine's own: the guide gives no neck's proportions (research section 8) |
@@ -1460,7 +1480,7 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 
 | Form | What it is | Parameters |
 |---|---|---|
-| `tumbler` | a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness | `diameter` m 0.075 (0.0001..10000), `height_ratio` ratio 1.21 (1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.8 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 3 (1..3) |
+| `tumbler` | a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness | `diameter` m 0.075 (0.0001..10000), `height_ratio` ratio 1.21 (1..10), `base_ratio` ratio 0.8 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 3 (1..3) |
 | `beaker` | a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.27 (1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 0.75 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (1..7), `turn_ratio` ratio 0.5 (0.02..0.98), `waist_ratio` ratio 0.7 (0.05..1), `pedestal_ratio` ratio 0 (0..0.6) |
 | `mug` | a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part) | `diameter` m 0.08 (0.0001..10000), `height_ratio` ratio 1.25 (1..10), `rim_ratio` ratio 1 (0.05..1), `base_ratio` ratio 1 (0.05..1), `wall` m 0.004 (0.0001..10000), `floor` m 0.006 (0.0001..10000), `profile` count 1 (1..9), `turn_ratio` ratio 0.5 (0.02..0.98), `neck_ratio` ratio 0.8 (0.05..0.98), `neck_height_ratio` ratio 0.3 (0.02..0.6), `rim_angle` deg 10 (-60..60), `handles` count 1 (1..2), `part` count 0 (0..2), `finger_room` m 0.025 (0.0001..10000), `handle_thickness` m 0.007 (0.0001..10000), `handle_shape` count 1 (1..2) |
 | `cup` | a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part) | `diameter` m 0.1 (0.0001..10000), `height_ratio` ratio 0.6 (0.41..1), `rim_ratio` ratio 1 (0.6..1), `base_ratio` ratio 0.5 (0.05..1), `wall` m 0.003 (0.0001..10000), `floor` m 0.005 (0.0001..10000), `profile` count 3 (3..9), `turn_ratio` ratio 0.5 (0.02..0.98), `neck_ratio` ratio 0.85 (0.05..0.98), `neck_height_ratio` ratio 0.3 (0.02..0.6), `rim_angle` deg 15 (-60..60), `handles` count 1 (1..2), `part` count 0 (0..2), `finger_room` m 0.019 (0.0001..10000), `handle_thickness` m 0.006 (0.0001..10000), `handle_shape` count 1 (1..2) |
@@ -1659,8 +1679,8 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | `jewel` | solid | `gem` | - |
 | `brilliant` | solid | `gem` | - |
 | `link` | solid | `chain_link` | - |
-| `tankard` | solid | `mug` | `profile` = 2, `base_ratio` = 1, `rim_ratio` = 0.85 |
-| `tyg` | solid | `mug` | `profile` = 3, `rim_ratio` = 1, `base_ratio` = 0.75, `handles` = 2 |
+| `tankard` | solid | `mug` | `profile` = 2, `base_ratio` = 1, `rim_ratio` = 0.85, no `turn_ratio`, no `neck_ratio`, no `neck_height_ratio`, no `rim_angle` |
+| `tyg` | solid | `mug` | `profile` = 3, `rim_ratio` = 1, `base_ratio` = 0.75, `handles` = 2, no `turn_ratio`, no `neck_ratio`, no `neck_height_ratio`, no `rim_angle` |
 | `double_cup` | solid | `cup` | `handles` = 2 |
 | `bucket` | solid | `beaker` | - |
 | `pail` | solid | `beaker` | - |
@@ -1671,5 +1691,5 @@ Made from the crate; held by `crates/specula-formae/tests/doc_table.rs`.
 | `lighthouse_jug` | solid | `jug` | `profile` = 2, `base_ratio` = 1 |
 | `ginger_jar` | solid | `jar` | `profile` = 10, `rim_angle` = -15 |
 | `handled_jar` | solid | `jar` | `handles` = 2 |
-| `plate` | solid | `dish` | `height_ratio` = 0.16666666666666666, `profile` = 3 |
+| `plate` | solid | `dish` | `height_ratio` = 0.16666666666666666, `profile` = 3, no `rim_ratio`, no `turn_ratio` |
 <!-- formae-table: end -->

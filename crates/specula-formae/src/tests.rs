@@ -764,6 +764,9 @@ fn t6_names_are_sound() {
                     let p = f.param(n).unwrap_or_else(|| panic!("{} fixes {n}, which {} has not", a.name, f.name));
                     assert!(*v >= p.min && *v <= p.max && (!p.integer || floor(*v) == *v), "{}: {n} = {v} out of range", a.name);
                 }
+                Set::NotTaken(n) => {
+                    assert!(f.param(n).is_some(), "{} does not take {n}, which {} has not", a.name, f.name);
+                }
                 Set::Tie { name, targets, .. } => {
                     assert!(snake(name) && !targets.is_empty(), "{}", a.name);
                     let first = f.param(targets[0]).unwrap();

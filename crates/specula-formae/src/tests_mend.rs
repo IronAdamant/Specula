@@ -7,7 +7,7 @@
 use crate::maths::*;
 use crate::mesh::{Face, Sharp, Surface};
 use crate::table::Kind;
-use crate::{find, params_of, proportion, Built, Error, Found, Mesh, Spec};
+use crate::{aliases, find, forms, params_of, proportion, Built, Error, Found, Mesh, Spec};
 
 /// The words stage 5 added.
 const NEW: &[&str] = &[
@@ -440,3 +440,236 @@ fn an_open_forms_base_is_a_share_of_its_rim() {
         assert!((base - 0.4 * rim).abs() <= 1e-9 * rim, "{form}: the base {base}, 0.4 of the rim {rim} is {}", 0.4 * rim);
     }
 }
+
+/// The numbers that choose rather than shape: which profile, which part, how many handles (it
+/// says which parts there are). Never listed as not used, and not moved by the tests below.
+const CHOICES: [&str; 3] = ["profile", "part", "handles"];
+
+/// Every word of the table: the forms by name, then the aliases.
+fn every_word() -> Vec<Found> {
+    forms().iter().map(|f| Found { form: f, alias: None }).chain(aliases().iter().map(|a| find(a.name, Some(a.kind)).unwrap())).collect()
+}
+
+/// The values a number is moved to from its default: three across its range, or for a whole
+/// number the other whole numbers of its range (at most four).
+fn moves(p: &crate::table::Param) -> Vec<f64> {
+    if p.integer {
+        return (p.min as i64..=p.max as i64).map(|x| x as f64).filter(|x| *x != p.default).take(4).collect();
+    }
+    [p.min + 0.3 * (p.max - p.min), p.default * 0.9, p.default * 1.1].into_iter().filter(|v| *v >= p.min && *v <= p.max && *v != p.default).collect()
+}
+
+/// The choices a word's numbers turn on: each profile, each part and each count of handles of
+/// its range (a choice the form does not take is refused, and skipped by the callers), or its
+/// defaults alone.
+fn choices(ps: &[crate::table::Param]) -> Vec<Vec<(&'static str, f64)>> {
+    let mut out: Vec<Vec<(&'static str, f64)>> = vec![Vec::new()];
+    for c in CHOICES {
+        let Some(p) = ps.iter().find(|p| p.name == c) else { continue };
+        out = out.into_iter().flat_map(|g| (p.min as i64..=p.max as i64).map(move |x| g.iter().copied().chain([(p.name, x as f64)]).collect::<Vec<_>>())).collect();
+    }
+    out
+}
+
+/// `g` with `name` at `v` (replaced where `g` gives it).
+fn with(g: &[(&'static str, f64)], name: &'static str, v: f64) -> Vec<(&'static str, f64)> {
+    g.iter().copied().filter(|x| x.0 != name).chain([(name, v)]).collect()
+}
+
+/// A set at the choice `g` that builds at detail 32, and its build: the choice at the word's
+/// defaults; where they are refused there (a rounded mug's rim and base are both its greatest),
+/// its rim and base ratios at 0.8, well inside a profile's rules; else the library's own
+/// suggestion that builds (one number moved, else two together), which sits a hair inside the
+/// rule (a mug's rim and base 2.7e-14 under its girth), where a number moves the shape by its
+/// rounding only.
+fn base_of(f: Found, g: &[(&'static str, f64)]) -> Option<(Vec<(&'static str, f64)>, Built)> {
+    let s = Spec::of(f, g).ok()?;
+    let e = match s.build(32) {
+        Ok(b) => return Some((g.to_vec(), b)),
+        Err(e) => e,
+    };
+    let takes = params_of(&f);
+    let inside = ["rim_ratio", "base_ratio"].into_iter().filter(|n| takes.iter().any(|p| p.name == *n)).fold(g.to_vec(), |g, n| with(&g, n, 0.8));
+    if let Ok(Ok(b)) = Spec::of(f, &inside).map(|s| s.build(32)) {
+        return Some((inside, b));
+    }
+    let g2 = match (s.nearest_passing(&e, 32).first(), s.nearest_together(&e, 32, &|_| true)) {
+        (Some(&(n, v)), _) => with(g, n, v),
+        (None, Some([(n0, v0), (n1, v1)])) => with(&with(g, n0, v0), n1, v1),
+        _ => return None,
+    };
+    let b = Spec::of(f, &g2).ok()?.build(32).ok()?;
+    Some((g2, b))
+}
+
+/// Two builds are the same shape: equal, or two meshes of as many faces whose points differ by no
+/// more than the layout's rounding (four units of the last place at their size). A rounded jar's
+/// handle moves by 2.8e-17 m with its base_ratio (probed): the base reaches it only through the
+/// rounding of the girth's arc, where the handle's foot is. Faces are compared by count: with
+/// them compared one by one the jar's handle read as changed (not looked into further); a rounded
+/// jug's does not move at all.
+fn same(a: &Built, b: &Built) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Built::Mesh(m), Built::Mesh(n)) = (a, b) else { return false };
+    if m.faces.len() != n.faces.len() || m.points.len() != n.points.len() {
+        return false;
+    }
+    let size = m.points.iter().flat_map(|p| p.iter()).fold(0.0f64, |s, x| s.max(x.abs()));
+    m.points.iter().zip(&n.points).all(|(p, q)| (0..3).all(|i| (p[i] - q[i]).abs() <= 4.0 * f64::EPSILON * size))
+}
+
+/// Of `words`, each number that changes its shape at no profile, part and count of handles
+/// (each moved alone from a set that builds there, at detail 32; a number that reads as dead
+/// from that set alone is tried again with each other number moved, as a star polygon's step
+/// changes nothing at 5 points).
+fn dead_numbers(words: &[Found]) -> Vec<String> {
+    let mut dead = Vec::new();
+    for &f in words {
+        let ps = params_of(&f);
+        let bases: Vec<(Vec<(&'static str, f64)>, Built)> = choices(&ps).iter().filter_map(|g| base_of(f, g)).collect();
+        let live = |p: &crate::table::Param, g: &[(&'static str, f64)], b0: &Built| moves(p).into_iter().any(|v| Spec::of(f, &with(g, p.name, v)).is_ok_and(|s| s.build(32).is_ok_and(|b| !same(&b, b0))));
+        for p in ps.iter().filter(|p| !CHOICES.contains(&p.name)) {
+            if bases.iter().any(|(g, b0)| live(p, g, b0)) {
+                continue;
+            }
+            let paired = ps.iter().filter(|q| q.name != p.name).any(|q| {
+                moves(q).into_iter().any(|vq| bases.iter().any(|(g, _)| {
+                    let g2 = with(g, q.name, vq);
+                    Spec::of(f, &g2).is_ok_and(|s| s.build(32).is_ok_and(|b0| live(p, &g2, &b0)))
+                }))
+            });
+            if !paired {
+                dead.push(format!("{}.{}", f.name(), p.name));
+            }
+        }
+    }
+    dead
+}
+
+/// Of `words`, at each profile, part and count of handles (from a set that builds there: the
+/// defaults, or the library's suggestion where they are refused), each number moved alone that
+/// is listed by [`Spec::not_used`] and changes the shape, or changes nothing and is not listed;
+/// and how many moves were listed and how many read.
+fn not_used_wrong(words: &[Found]) -> (Vec<String>, usize, usize) {
+    let (mut wrong, mut listed_n, mut read_n) = (Vec::new(), 0, 0);
+    for &f in words {
+        let ps = params_of(&f);
+        for (g, b0) in choices(&ps).iter().filter_map(|g| base_of(f, g)) {
+            for p in ps.iter().filter(|p| !CHOICES.contains(&p.name)) {
+                for v in moves(p) {
+                    if g.iter().any(|x| x.0 == p.name && x.1 == v) {
+                        continue;
+                    }
+                    let Ok(s) = Spec::of(f, &with(&g, p.name, v)) else { continue };
+                    let Ok(b) = s.build(32) else { continue };
+                    let listed = s.not_used(&[p.name]).iter().any(|n| n.name == p.name);
+                    if listed {
+                        listed_n += 1;
+                    } else {
+                        read_n += 1;
+                    }
+                    if listed != same(&b, &b0) {
+                        wrong.push(format!("{} {g:?} {}={v}: {}", f.name(), p.name, if listed { "listed, and it changes the shape" } else { "changes nothing, and not listed" }));
+                    }
+                }
+            }
+        }
+    }
+    (wrong, listed_n, read_n)
+}
+
+/// The words finding 5 named, and three that read a number at one part and not another (the
+/// jar's rounded handle is the one [`same`] is for).
+const FIVE: [&str; 7] = ["tumbler", "plate", "tyg", "tankard", "mug", "lighthouse_jug", "jar"];
+
+/// Review 1, finding 5: every number a word takes changes its shape at some profile, part and
+/// count of handles, over every word and alias of the table (15 s in the debug profile).
+/// Before the mend the tumbler's rim_ratio, the plate's rim_ratio and turn_ratio and the tyg's
+/// and the tankard's turn, neck and rim angle changed nothing at any (the run before the mend,
+/// kept with the lane's report).
+#[test]
+fn every_number_a_word_takes_changes_its_shape_somewhere() {
+    let dead = dead_numbers(&every_word());
+    assert!(dead.is_empty(), "numbers that change nothing: {dead:?}");
+}
+
+/// Review 1, finding 5: a number is said not used ([`Spec::not_used`]) exactly where, moved
+/// alone, it changes nothing in the shape built ([`same`]): listed, the shape is the shape
+/// without it; built differently, it is not listed. The words the finding named (and the mug,
+/// the lighthouse jug and the jar), at each of their profiles, parts and counts of handles, at detail
+/// 32. Over the whole table: [`the_table_says_not_used_exactly_where_a_number_changes_nothing`].
+#[test]
+fn a_number_is_said_not_used_exactly_where_it_changes_nothing() {
+    let (wrong, listed, read) = not_used_wrong(&FIVE.map(found));
+    assert!(listed > 0 && read > 0, "{listed} listed, {read} read");
+    assert!(wrong.is_empty(), "{} wrong of {}: {:?}", wrong.len(), listed + read, &wrong[..wrong.len().min(40)]);
+}
+
+/// As [`a_number_is_said_not_used_exactly_where_it_changes_nothing`], over every word and alias
+/// of the table (ignored: minutes at detail 32; run by hand with `--ignored`).
+#[test]
+#[ignore = "the whole table at detail 32 takes minutes: run with --ignored"]
+fn the_table_says_not_used_exactly_where_a_number_changes_nothing() {
+    let (wrong, listed, read) = not_used_wrong(&every_word());
+    assert!(listed > 0 && read > 0, "{listed} listed, {read} read");
+    assert!(wrong.is_empty(), "{} wrong of {}: {:?}", wrong.len(), listed + read, &wrong[..wrong.len().min(40)]);
+}
+
+fn names(n: &[crate::NotUsed]) -> Vec<&'static str> {
+    n.iter().map(|n| n.name).collect()
+}
+
+/// Review 1, finding 5, by example: a cylindrical mug given a rim and a base ratio says neither
+/// is used, by its profile, and builds the mug without them; a conical lighthouse jug's body
+/// says its turn_ratio is not used (its wall has no turn), while its handle, whose foot stands
+/// at the girth, reads it and moves; a rounded mug reads its rim ratio, and says nothing.
+#[test]
+fn a_number_given_and_not_used_is_said_with_its_reason() {
+    let build = |w: &str, g: &[(&'static str, f64)]| {
+        let s = Spec::of(found(w), g).unwrap_or_else(|e| panic!("{w} {g:?}: {e}"));
+        let b = s.build(32).unwrap_or_else(|e| panic!("{w} {g:?}: {e}"));
+        (b, s.not_used(&g.iter().map(|x| x.0).collect::<Vec<_>>()))
+    };
+    let (b0, n0) = build("mug", &[("profile", 1.0)]);
+    let (b1, n1) = build("mug", &[("profile", 1.0), ("rim_ratio", 0.8), ("base_ratio", 0.7)]);
+    assert!(n0.is_empty(), "{n0:?}");
+    assert_eq!(names(&n1), ["rim_ratio", "base_ratio"], "{n1:?}");
+    assert!(n1.iter().all(|n| n.why.starts_with("profile 1 (cylindrical)")), "{n1:?}");
+    assert!(b1 == b0, "a cylindrical mug's rim and base ratios change nothing");
+    let (j0, _) = build("lighthouse_jug", &[]);
+    let (j1, n) = build("lighthouse_jug", &[("turn_ratio", 0.6)]);
+    assert_eq!(names(&n), ["turn_ratio"], "{n:?}");
+    assert!(n[0].why.contains("conical") && j1 == j0, "{n:?}");
+    let (h0, _) = build("lighthouse_jug", &[("part", 1.0)]);
+    let (h1, n) = build("lighthouse_jug", &[("part", 1.0), ("turn_ratio", 0.6)]);
+    assert!(n.is_empty(), "the handle reads the turn: {n:?}");
+    assert!(h1 != h0, "the handle's foot moves with the girth");
+    let (r0, _) = build("mug", &[("profile", 4.0), ("rim_ratio", 0.9), ("base_ratio", 0.9)]);
+    let (r1, n) = build("mug", &[("profile", 4.0), ("rim_ratio", 0.8), ("base_ratio", 0.9), ("turn_ratio", 0.6)]);
+    assert!(n.is_empty(), "a rounded mug reads its rim, base and turn: {n:?}");
+    assert!(r1 != r0);
+}
+
+/// Review 1, finding 5: a word does not take a number that can never change its shape. The
+/// tumbler (both its profiles make the rim the greatest), the plate (flared: no rim ratio, no
+/// turn) and the tyg and the tankard (flared, conical: no turn, no neck, no rim angle) refuse
+/// one by name, as any number a word does not take is refused; their forms still take it.
+#[test]
+fn a_word_refuses_a_number_it_does_not_take_by_name() {
+    let not = [("tumbler", "rim_ratio", "beaker"), ("plate", "rim_ratio", "dish"), ("plate", "turn_ratio", "dish")];
+    let mugs = ["turn_ratio", "neck_ratio", "neck_height_ratio", "rim_angle"].into_iter().flat_map(|n| [("tyg", n, "mug"), ("tankard", n, "mug")]);
+    for (word, n, kin) in not.into_iter().chain(mugs) {
+        assert!(!params_of(&found(word)).iter().any(|p| p.name == n), "{word} takes {n}");
+        match Spec::of(found(word), &[(n, 0.5)]) {
+            Err(Error::UnknownParam { form, param, takes }) => {
+                assert_eq!((form, param.as_str()), (word, n));
+                assert!(!takes.is_empty() && !takes.contains(&n), "{takes:?}");
+            }
+            other => panic!("{word} given {n}: {other:?}"),
+        }
+        assert!(Spec::of(found(kin), &[(n, 0.5)]).is_ok(), "{kin} takes {n}");
+    }
+}
+

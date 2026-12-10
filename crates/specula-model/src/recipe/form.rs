@@ -539,6 +539,16 @@ impl Ctx<'_> {
         Ok(out)
     }
 
+    /// Each number the recipe gives that the form's build does not read at these arguments,
+    /// with the choice that makes it so ([`formae::Spec::not_used`]: a cylindrical mug's
+    /// `rim_ratio`, a vessel's handle numbers on its body), said in the model's notes.
+    fn note_unused(&self, path: &str, word: &str, spec: &formae::Spec, given: &[(&'static str, f64)]) {
+        let names: Vec<&str> = given.iter().map(|g| g.0).collect();
+        for u in spec.not_used(&names) {
+            self.tally.note(format!("{path}.args.{}: '{word}' does not use it here: {}", u.name, u.why));
+        }
+    }
+
     /// The detail asked for (the library's range), halved for the coarse far level as other
     /// generators halve their segments.
     fn form_detail(&self, n: &Node) -> Result<u32, RecipeError> {
@@ -552,7 +562,9 @@ impl Ctx<'_> {
     pub(super) fn form_outline(&self, n: &Node, path: &str, max_points: usize, later: usize) -> Result<Vec<V2>, RecipeError> {
         let Some(Val::Str(word)) = n.get("form") else { return Err(e(path, ErrorCode::MissingField, "no form")) };
         let found = look_up(&n.at("form"), word, FKind::Plane, false)?;
-        let spec = formae::Spec::of(found, &self.form_values(n, &found)?).map_err(|er| refused(&n.at("args"), er))?;
+        let given = self.form_values(n, &found)?;
+        let spec = formae::Spec::of(found, &given).map_err(|er| refused(&n.at("args"), er))?;
+        self.note_unused(path, word, &spec, &given);
         let detail = self.form_detail(n)?;
         let c = spec.count(detail).map_err(|er| refused(path, er))?;
         let want = (c.points as usize).saturating_mul(later);
@@ -635,7 +647,9 @@ impl Ctx<'_> {
             _ => None,
         };
         let found = look_up(&n.at("form"), word, if raise_node.is_some() { FKind::Plane } else { FKind::Solid }, true)?;
-        let spec = formae::Spec::of(found, &self.form_values(n, &found)?).map_err(|er| refused(&n.at("args"), er))?;
+        let given = self.form_values(n, &found)?;
+        let spec = formae::Spec::of(found, &given).map_err(|er| refused(&n.at("args"), er))?;
+        self.note_unused(&n.path, word, &spec, &given);
         let detail = self.form_detail(n)?;
         let solid = raise_node.map(|r| self.raised(&spec, r, detail)).transpose()?;
         let holds = |sp: &formae::Spec| self.holds(sp, raise_node, detail);

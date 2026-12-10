@@ -1087,6 +1087,83 @@ fn vessel(a: &Args, form: &'static str) -> Result<Vessel, Refusal> {
     Ok(Vessel { wall, under, nums, handles, part, grip })
 }
 
+/// The numbers a vessel's build does not read at these arguments, each with the choice that makes
+/// it so (review 1 of stage 5, finding 5: a number given and not used is said). From the code
+/// above, by profile and part: an end a profile makes the greatest reads no ratio ([`ends`]); a
+/// neck sets the rim ([`outer`]); a wall with no turn reads no `turn_ratio` ([`lower`]) unless
+/// the handle's foot stands at the girth ([`ends_of`]); a waist only on a waisted wall; the
+/// handle's numbers only on a handle, the floor only on the body. The choices themselves
+/// (`profile`, `part`, `handles`) are never listed. Where a number's use turns on its value (a
+/// waisted wall's wider end; a round base's floor, never under the wall) it is listed at the
+/// values where it is not read, with that condition in its reason. `tests_mend` holds the list against the build: moved alone, a listed number changes nothing
+/// and an unlisted one changes the shape.
+fn vessel_unused(a: &Args, form: &'static str) -> Vec<(&'static str, String)> {
+    use Profile::*;
+    let Some(p) = takes(form).iter().copied().find(|p| p.number() == a.f("profile") as usize) else { return Vec::new() };
+    let open = open_form(form);
+    let necked = (necked_form(form) || p == Necked) && p.takes_neck() && a.has("neck_ratio");
+    let part = if a.has("part") { a.f("part") as usize } else { 0 };
+    let handles = if a.has("handles") { a.f("handles") as usize } else { usize::from(form == "jug") };
+    let profile = format!("profile {} ({})", p.number(), p.name());
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut not = |n: &'static str, why: String| {
+        if a.has(n) {
+            out.push((n, why));
+        }
+    };
+    if matches!(p, Cylindrical | Flared | Hemispherical) {
+        not("rim_ratio", format!("{profile} makes the rim the greatest diameter"));
+    } else if necked {
+        not("rim_ratio", "the neck sets the rim (neck_ratio, neck_height_ratio, rim_angle)".to_string());
+    }
+    if p == Cylindrical || (p == Conical && !open) {
+        not("base_ratio", format!("{profile} makes the base the greatest diameter"));
+    }
+    if p == Waisted && a.has("rim_ratio") && a.has("base_ratio") {
+        // (As [`ends`] compares them: the wider end is the greatest.)
+        let m = 0.5 * a.f("diameter");
+        if a.f("rim_ratio") * m >= a.f("base_ratio") * m {
+            not("rim_ratio", format!("{profile} with its rim_ratio at least its base_ratio makes the rim the greatest diameter"));
+        } else {
+            not("base_ratio", format!("{profile} with its base_ratio over its rim_ratio makes the base the greatest diameter"));
+        }
+    }
+    if p.round_base() && part == 0 && a.has("floor") && a.f("floor") < a.f("wall") {
+        not("floor", format!("{profile} has a round base, whose floor is at least the wall: a thinner floor is the wall's"));
+    }
+    let straight = matches!(p, Conical | Flared | Hemispherical | Barrel) || (p == Cylindrical && !necked);
+    let one_arc = open && p == Rounded && a.has("rim_ratio") && a.f("rim_ratio") == 1.0;
+    let handle_at_girth = part > 0 && necked && p != Necked;
+    if handle_at_girth && matches!(p, Rounded | Globular) {
+        // (Its lower arc, from the girth down to the base, meets the upper one upright at the
+        // girth: the handle, from the neck down to the girth, never reaches it.)
+        not("base_ratio", format!("part {part} is a handle from the neck to the girth, and {profile} reads its base only below the girth"));
+    }
+    if (straight || one_arc) && !handle_at_girth {
+        let why = if one_arc { format!("{profile} with its rim the greatest is one arc, widest at the rim") } else { format!("{profile} has no turn") };
+        not("turn_ratio", why);
+    }
+    if p != Waisted {
+        not("waist_ratio", format!("{profile} has no waist (profile 7)"));
+    }
+    if !necked {
+        let why = format!("{profile} has no neck");
+        not("neck_ratio", why.clone());
+        not("neck_height_ratio", why.clone());
+        not("rim_angle", why);
+    }
+    if part == 0 || handles == 0 {
+        let why = if handles == 0 { "no handles (handles 0)".to_string() } else { "part 0 is the body; the handle's numbers shape its handles (part 1 or 2)".to_string() };
+        not("finger_room", why.clone());
+        not("handle_thickness", why.clone());
+        not("handle_shape", why);
+    }
+    if part > 0 {
+        not("floor", format!("part {part} is a handle; the floor is the body's (part 0)"));
+    }
+    out
+}
+
 /// A pedestal's column narrows to this share of the base's radius under the body (the engine's
 /// own; the guide: "a constricted column below the body", p. 175).
 const PEDESTAL_NECK: f64 = 0.55;
@@ -1307,7 +1384,14 @@ const fn cat<const A: usize, const B: usize, const C: usize>(a: [Param; A], b: [
 
 /// The tumbler (R8-D3: the Met's eight, median height over diameter 1.21): cylindrical or a
 /// little flared. Its base's share and its sizes are the engine's own.
-const P_TUMBLER: [Param; 7] = vessel_params!(0.075, height(TALL, 1.21, 1.0, 10.0), (1.0, 0.05), base(0.8), 0.003, 0.006, (3.0, 1.0, 3.0));
+/// It takes no `rim_ratio`: both its profiles make the rim the greatest (review 1 of stage 5,
+/// finding 5: a number that can never change a word's shape is not one of its numbers).
+const P_TUMBLER: [Param; 6] = without_rim(vessel_params!(0.075, height(TALL, 1.21, 1.0, 10.0), (1.0, 0.05), base(0.8), 0.003, 0.006, (3.0, 1.0, 3.0)));
+
+/// A vessel's numbers less its `rim_ratio` (the third).
+const fn without_rim(a: [Param; 7]) -> [Param; 6] {
+    [a[0], a[1], a[3], a[4], a[5], a[6]]
+}
 /// The beaker (R8-D3: the Met's 63, median 1.27): any of the seven profiles, on a pedestal if
 /// asked. Its base's share and its sizes are the engine's own.
 const P_BEAKER: [Param; 10] = cat::<7, 3, 10>(vessel_params!(0.08, height(TALL, 1.27, 1.0, 10.0), (1.0, 0.05), base(0.75), 0.003, 0.005, (3.0, 1.0, 7.0)), [TURN, WAIST, ratio("pedestal_ratio", "a pedestal's height (a solid column narrowing up to the body), a share of the whole height; 0 none", 0.0, 0.0, 0.6)]);
@@ -1400,11 +1484,17 @@ fn tumbler_geom(a: &Args) -> Result<Geom, Refusal> {
 fn tumbler_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "tumbler")
 }
+fn tumbler_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "tumbler")
+}
 fn beaker_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "beaker")
 }
 fn beaker_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "beaker")
+}
+fn beaker_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "beaker")
 }
 fn mug_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "mug")
@@ -1412,11 +1502,17 @@ fn mug_geom(a: &Args) -> Result<Geom, Refusal> {
 fn mug_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "mug")
 }
+fn mug_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "mug")
+}
 fn cup_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "cup")
 }
 fn cup_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "cup")
+}
+fn cup_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "cup")
 }
 fn bowl_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "bowl")
@@ -1424,11 +1520,17 @@ fn bowl_geom(a: &Args) -> Result<Geom, Refusal> {
 fn bowl_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "bowl")
 }
+fn bowl_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "bowl")
+}
 fn dish_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "dish")
 }
 fn dish_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "dish")
+}
+fn dish_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "dish")
 }
 fn jug_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "jug")
@@ -1436,31 +1538,37 @@ fn jug_geom(a: &Args) -> Result<Geom, Refusal> {
 fn jug_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "jug")
 }
+fn jug_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "jug")
+}
 fn jar_geom(a: &Args) -> Result<Geom, Refusal> {
     vessel_geom(a, "jar")
 }
 fn jar_anchors(a: &Args) -> Vec<Anchor> {
     vessel_anchors(a, "jar")
 }
+fn jar_unused(a: &Args) -> Vec<(&'static str, String)> {
+    vessel_unused(a, "jar")
+}
 
 const STANDS: &str = "the middle of its base, on y = 0";
 
 pub(crate) const FORMS: &[Form] = &[
-    solid!("tumbler", Vessel, "a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness", STANDS, &P_TUMBLER, curved: true, kin: &[], tumbler_geom, super::none, tumbler_anchors),
-    solid!("beaker", Vessel, "a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness", STANDS, &P_BEAKER, curved: true, kin: &[], beaker_geom, super::none, beaker_anchors),
-    solid!("mug", Vessel, "a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part)", STANDS, &P_MUG, curved: true, kin: &[], mug_geom, super::none, mug_anchors),
-    solid!("cup", Vessel, "a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part)", STANDS, &P_CUP, curved: true, kin: &["u_section"], cup_geom, super::none, cup_anchors),
+    solid!("tumbler", Vessel, "a tumbler: a drinking vessel with no handle, taller than wide (the Met's median 1.21), cylindrical or a little flared, a flat floor; hollow, its wall one thickness", STANDS, &P_TUMBLER, curved: true, kin: &[], tumbler_geom, super::none, tumbler_anchors, unused: tumbler_unused),
+    solid!("beaker", Vessel, "a beaker: a drinking vessel with no handle, taller than its greatest diameter (MPRG 6.1; the Met's median 1.27); any of the guide's seven profiles, waisted by profile, on a pedestal by pedestal_ratio; hollow, its wall one thickness", STANDS, &P_BEAKER, curved: true, kin: &[], beaker_geom, super::none, beaker_anchors, unused: beaker_unused),
+    solid!("mug", Vessel, "a mug: taller than its rim, base and greatest diameter (MPRG 6.3; the Met's median 1.25), one or two loop handles, the top just below the rim; the body and each handle are parts of their own (part)", STANDS, &P_MUG, curved: true, kin: &[], mug_geom, super::none, mug_anchors, unused: mug_unused),
+    solid!("cup", Vessel, "a cup: its rim wider than its base and its height (MPRG 6.2), flared, rounded or carinated, one or two loop handles; the body and each handle are parts of their own (part)", STANDS, &P_CUP, curved: true, kin: &["u_section"], cup_geom, super::none, cup_anchors, unused: cup_unused),
     solid!("goblet", Vessel, "a goblet: a rounded bowl (an elongated egg, its rim narrower than its girth) on a straight stem and a flat round foot, on the ISO tasting glass's numbers (R8-D3)", STANDS, P_GOBLET, curved: true, kin: &[], goblet_geom, super::none, goblet_anchors),
-    solid!("bowl", Vessel, "a bowl: open, its rim wider than its base and its height at least a third of its rim's diameter (MPRG 5.1); straight-sided (1), flared, rounded, carinated or hemispherical (a round base); shallow, medium or deep by its numbers; on a flat or a foot-ring (stand)", STANDS, &P_BOWL, curved: true, kin: &[], bowl_geom, super::none, bowl_anchors),
-    solid!("dish", Vessel, "a dish: open, its height between a seventh and a third of its rim's diameter, its rim wider than its base (MPRG 5.3); straight-sided (1), flared, rounded, carinated or hemispherical; on a flat or a foot-ring (stand)", STANDS, &P_DISH, curved: true, kin: &[], dish_geom, super::none, dish_anchors),
-    solid!("jug", Vessel, "a jug: closed, taller than its mouth is wide, with a neck (its rim everted, upright or inturned by rim_angle) and one loop handle from the neck to the shoulder, a part of its own (MPRG 3.1); slender, medium or squat by its numbers, never refused for its proportion; no lip or spout", STANDS, &P_JUG, curved: true, kin: &[], jug_geom, super::none, jug_anchors),
-    solid!("jar", Vessel, "a jar: closed, a wide mouth over a short neck with a marked constriction, its base narrower than its girth (MPRG 4.1); rounded, carinated (biconical), shouldered or globular; narrow, medium or wide by its numbers; no handle unless asked (handles)", STANDS, &P_JAR, curved: true, kin: &[], jar_geom, super::none, jar_anchors),
+    solid!("bowl", Vessel, "a bowl: open, its rim wider than its base and its height at least a third of its rim's diameter (MPRG 5.1); straight-sided (1), flared, rounded, carinated or hemispherical (a round base); shallow, medium or deep by its numbers; on a flat or a foot-ring (stand)", STANDS, &P_BOWL, curved: true, kin: &[], bowl_geom, super::none, bowl_anchors, unused: bowl_unused),
+    solid!("dish", Vessel, "a dish: open, its height between a seventh and a third of its rim's diameter, its rim wider than its base (MPRG 5.3); straight-sided (1), flared, rounded, carinated or hemispherical; on a flat or a foot-ring (stand)", STANDS, &P_DISH, curved: true, kin: &[], dish_geom, super::none, dish_anchors, unused: dish_unused),
+    solid!("jug", Vessel, "a jug: closed, taller than its mouth is wide, with a neck (its rim everted, upright or inturned by rim_angle) and one loop handle from the neck to the shoulder, a part of its own (MPRG 3.1); slender, medium or squat by its numbers, never refused for its proportion; no lip or spout", STANDS, &P_JUG, curved: true, kin: &[], jug_geom, super::none, jug_anchors, unused: jug_unused),
+    solid!("jar", Vessel, "a jar: closed, a wide mouth over a short neck with a marked constriction, its base narrower than its girth (MPRG 4.1); rounded, carinated (biconical), shouldered or globular; narrow, medium or wide by its numbers; no handle unless asked (handles)", STANDS, &P_JAR, curved: true, kin: &[], jar_geom, super::none, jar_anchors, unused: jar_unused),
     solid!("handle", Sweep, "a loop handle of its own: a strap or a rod along one arc between two points on a surface (the plane y = 0), its inside a finger's room clear of it, its ends sunk under it and closed flat (MPRG 11.4: a loop handle, fixed at both ends), for a lid, a drawer or a door", "the middle between its two ends, on the surface y = 0", P_HANDLE, curved: true, kin: &[], handle_form_geom, super::none, handle_form_anchors),
 ];
 
 pub(crate) const ALIASES: &[Alias] = &[
-    alias!("tankard", Solid, "mug", "a tall conical mug (MPRG p. 92: tankard is used for tall ones)", &[crate::table::Set::Fixed("profile", 2.0), crate::table::Set::Fixed("base_ratio", 1.0), crate::table::Set::Fixed("rim_ratio", 0.85)]),
-    alias!("tyg", Solid, "mug", "a flared mug with two handles (MPRG p. 94)", &[crate::table::Set::Fixed("profile", 3.0), crate::table::Set::Fixed("rim_ratio", 1.0), crate::table::Set::Fixed("base_ratio", 0.75), crate::table::Set::Fixed("handles", 2.0)]),
+    alias!("tankard", Solid, "mug", "a tall conical mug (MPRG p. 92: tankard is used for tall ones)", &[crate::table::Set::Fixed("profile", 2.0), crate::table::Set::Fixed("base_ratio", 1.0), crate::table::Set::Fixed("rim_ratio", 0.85), crate::table::Set::NotTaken("turn_ratio"), crate::table::Set::NotTaken("neck_ratio"), crate::table::Set::NotTaken("neck_height_ratio"), crate::table::Set::NotTaken("rim_angle")]),
+    alias!("tyg", Solid, "mug", "a flared mug with two handles (MPRG p. 94)", &[crate::table::Set::Fixed("profile", 3.0), crate::table::Set::Fixed("rim_ratio", 1.0), crate::table::Set::Fixed("base_ratio", 0.75), crate::table::Set::Fixed("handles", 2.0), crate::table::Set::NotTaken("turn_ratio"), crate::table::Set::NotTaken("neck_ratio"), crate::table::Set::NotTaken("neck_height_ratio"), crate::table::Set::NotTaken("rim_angle")]),
     alias!("double_cup", Solid, "cup", "a cup with two handles (MPRG p. 84)", &[crate::table::Set::Fixed("handles", 2.0)]),
     alias!("bucket", Solid, "beaker", "a flared beaker", &[]),
     alias!("pail", Solid, "beaker", "a flared beaker", &[]),
@@ -1474,8 +1582,10 @@ pub(crate) const ALIASES: &[Alias] = &[
     // The guide's plate (p. 78): a dish under a fifth of its rim's diameter tall with its upper
     // wall everted, a word it keeps for post-medieval vessels. Redirected to the dish at a sixth
     // (the middle of the plate's band within the dish's, from a seventh to a fifth), flared: a
-    // wall turned out from its base is the everted wall the machinery builds.
-    alias!("plate", Solid, "dish", "a flared dish a sixth of its rim's diameter tall (MPRG p. 78: under a fifth, its upper wall everted)", &[crate::table::Set::Fixed("height_ratio", 1.0 / 6.0), crate::table::Set::Fixed("profile", 3.0)]),
+    // wall turned out from its base is the everted wall the machinery builds. A flared wall's
+    // rim is its greatest and it has no turn, so the plate takes no rim_ratio or turn_ratio (as
+    // the tyg and the tankard take no turn, neck or rim angle, which their profiles never read).
+    alias!("plate", Solid, "dish", "a flared dish a sixth of its rim's diameter tall (MPRG p. 78: under a fifth, its upper wall everted)", &[crate::table::Set::Fixed("height_ratio", 1.0 / 6.0), crate::table::Set::Fixed("profile", 3.0), crate::table::Set::NotTaken("rim_ratio"), crate::table::Set::NotTaken("turn_ratio")]),
 ];
 
 /// Whether `x` is over 0 (and not NaN).

@@ -66,7 +66,7 @@ pub fn params_of(found: &Found) -> Vec<Param> {
         let mut hidden = false;
         for s in alias.set {
             match s {
-                Set::Fixed(n, _) if *n == p.name => hidden = true,
+                Set::Fixed(n, _) | Set::NotTaken(n) if *n == p.name => hidden = true,
                 Set::Tie { name, about, targets } if targets.contains(&p.name) => {
                     hidden = true;
                     if targets[0] == p.name {
@@ -352,6 +352,32 @@ impl Spec {
         }
         let x = at(good);
         Some([(words[0].name, x[0]), (words[1].name, x[1])])
+    }
+
+    /// Of the words given (`given`, the names the caller gave, by the word's own names), those
+    /// the build does not read at these arguments, each with the choice that makes it so (a
+    /// cylindrical wall reads no rim or base ratio; part 0, a vessel's body, reads none of its
+    /// handle's numbers), in the word's order: moved alone, each changes nothing in the shape
+    /// built. A number that can never change a word's shape is not one of its numbers at all
+    /// (the tumbler takes no `rim_ratio`; an alias marks its form's such numbers
+    /// [`Set::NotTaken`]), so this lists only numbers some other choice reads. Read from the
+    /// arguments, no build: an answer carries it whether or not it builds. A word tied to
+    /// several of the form's numbers is listed only when none of them is read.
+    pub fn not_used(&self, given: &[&str]) -> Vec<crate::table::NotUsed> {
+        let unread = (self.form.imp.unused)(&self.args);
+        if unread.is_empty() {
+            return Vec::new();
+        }
+        let found = Found { form: self.form, alias: self.alias };
+        let mut out = Vec::new();
+        for word in params_of(&found).into_iter().filter(|w| given.contains(&w.name)) {
+            let targets = self.targets_of(word.name);
+            let why: Vec<&String> = targets.iter().filter_map(|&i| unread.iter().find(|u| u.0 == self.args.params[i].name).map(|u| &u.1)).collect();
+            if !targets.is_empty() && why.len() == targets.len() {
+                out.push(crate::table::NotUsed { name: word.name, why: why[0].clone() });
+            }
+        }
+        out
     }
 
     /// The form's parameters the word `name` sets: itself, or the ones an alias ties to it.

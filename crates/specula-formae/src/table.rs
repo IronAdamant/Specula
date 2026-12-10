@@ -244,6 +244,22 @@ pub enum Set {
         /// The form's parameters it sets.
         targets: &'static [&'static str],
     },
+    /// The word does not take this parameter of its form: what the alias fixes makes it change
+    /// nothing at any value (the tyg's flared wall reads no `turn_ratio`). It is not one of the
+    /// word's numbers, and giving it is refused as any number the word does not take is
+    /// ([`crate::Error::UnknownParam`], naming the word); the form keeps its default.
+    NotTaken(&'static str),
+}
+
+/// A number given that the build does not read at the arguments given: moved alone, it changes
+/// nothing in the shape built ([`crate::Spec::not_used`]). It does change the shape at another
+/// choice (another profile, another part), or it would not be one of the word's numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotUsed {
+    /// The number, by the word's own name for it.
+    pub name: &'static str,
+    /// Which choice makes it unused ("profile 3 (flared) makes the rim the greatest").
+    pub why: String,
 }
 
 /// Another word for a form, perhaps with preset numbers.
@@ -272,6 +288,9 @@ pub(crate) struct Imp {
     pub closed: fn(&Args) -> Measures,
     /// Named points for placing and joining.
     pub anchors: fn(&Args) -> Vec<Anchor>,
+    /// The form's parameters the build does not read at these arguments, each with the choice
+    /// that makes it so ([`crate::Spec::not_used`]). Cheap: no build.
+    pub unused: fn(&Args) -> Vec<(&'static str, String)>,
 }
 
 /// One form of the table.

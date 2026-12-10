@@ -45,6 +45,7 @@ fn table() -> String {
             .map(|s| match s {
                 Set::Fixed(n, v) => format!("`{n}` = {}", number(*v)),
                 Set::Tie { name, targets, .. } => format!("`{name}` sets {}", targets.join(", ")),
+                Set::NotTaken(n) => format!("no `{n}`"),
             })
             .collect();
         out.push_str(&format!("| `{}` | {} | `{}` | {} |\n", a.name, a.kind.name(), a.of, if set.is_empty() { "-".to_string() } else { set.join(", ") }));

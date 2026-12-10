@@ -13,7 +13,7 @@ macro_rules! plane {
             curved: $c,
             kin: $kin,
             band: None,
-            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors },
+            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors, unused: crate::forms::reads_all },
         }
     };
 }
@@ -31,7 +31,7 @@ macro_rules! curve {
             curved: $c,
             kin: $kin,
             band: $band,
-            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors },
+            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors, unused: crate::forms::reads_all },
         }
     };
 }
@@ -49,7 +49,22 @@ macro_rules! solid {
             curved: $c,
             kin: $kin,
             band: None,
-            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors },
+            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors, unused: crate::forms::reads_all },
+        }
+    };
+    // (A solid some of whose numbers are not read at some choice: `unused` says which.)
+    ($name:expr, $fam:ident, $about:expr, $origin:expr, $params:expr, curved: $c:expr, kin: $kin:expr, $geom:expr, $closed:expr, $anchors:expr, unused: $unused:expr) => {
+        crate::table::Form {
+            name: $name,
+            kind: crate::table::Kind::Solid,
+            family: crate::table::Family::$fam,
+            about: $about,
+            origin: $origin,
+            params: $params,
+            curved: $c,
+            kin: $kin,
+            band: None,
+            imp: crate::table::Imp { geom: $geom, closed: $closed, anchors: $anchors, unused: $unused },
         }
     };
 }
@@ -77,6 +92,11 @@ use crate::Measures;
 /// No typed formulas.
 pub(crate) fn none(_: &Args) -> Measures {
     Measures::default()
+}
+
+/// Every number read at every choice (the forms with no choice that leaves a number unread).
+pub(crate) fn reads_all(_: &Args) -> Vec<(&'static str, String)> {
+    Vec::new()
 }
 
 /// No anchors beyond the ones every form has.

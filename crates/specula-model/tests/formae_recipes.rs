@@ -112,6 +112,26 @@ fn a_forms_numbers_are_expressions() {
     sound(&try_make(&out).unwrap(), "a pentagon by an expression");
 }
 
+/// Review 1 of the shape library's stage 5, finding 5, through a recipe: a number given that the
+/// form's build does not read at its profile or part is said in the model's notes, with the
+/// choice that makes it so, and the mesh is the one without it; one that is read is not said;
+/// and a word refuses by name a number it never reads (the tyg's turn_ratio).
+#[test]
+fn a_number_a_form_does_not_use_is_in_the_notes() {
+    let plain = try_make(&recipe(r#"{"op": "form", "form": "mug", "args": {"profile": 1}}"#)).unwrap();
+    let given = try_make(&recipe(r#"{"op": "form", "form": "mug", "args": {"profile": 1, "rim_ratio": 0.8, "turn_ratio": 0.3}}"#)).unwrap();
+    let said: Vec<&String> = given.notes.iter().filter(|n| n.contains("does not use it here")).collect();
+    assert_eq!(said.len(), 2, "{:?}", given.notes);
+    assert!(said[0].contains("args.rim_ratio: 'mug'") && said[0].contains("profile 1 (cylindrical)"), "{said:?}");
+    assert!(said[1].contains("args.turn_ratio") && said[1].contains("has no turn"), "{said:?}");
+    assert!(!plain.notes.iter().any(|n| n.contains("does not use")), "{:?}", plain.notes);
+    assert_eq!(given.lods[0].positions, plain.lods[0].positions);
+    let read = try_make(&recipe(r#"{"op": "form", "form": "mug", "args": {"profile": 4, "rim_ratio": 0.8, "base_ratio": 0.9}}"#)).unwrap();
+    assert!(!read.notes.iter().any(|n| n.contains("does not use")), "{:?}", read.notes);
+    let er = refused(&recipe(r#"{"op": "form", "form": "tyg", "args": {"turn_ratio": 0.3}}"#));
+    assert!(er.code == ErrorCode::UnknownField && er.path.ends_with("args.turn_ratio") && er.message.contains("'tyg'"), "{er}");
+}
+
 fn refused(text: &str) -> RecipeError {
     match try_make(text) {
         Ok(_) => panic!("built: {text}"),
