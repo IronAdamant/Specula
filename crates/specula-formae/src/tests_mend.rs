@@ -423,11 +423,13 @@ fn the_proportion_class_is_the_built_shapes() {
 }
 
 /// Review 1, finding 8 (its seed 1): an open form's base is a share of its rim's diameter, not
-/// of the greatest (a rounded bowl whose rim is under its girth shows the two apart).
+/// of the greatest (a rounded or carinated bowl or dish whose rim is under its girth shows the two
+/// apart). Each set builds: a dish's rounded wall with these numbers is refused
+/// `turns_past_level` even at its greatest height, a third, so the dish is carinated.
 #[test]
 fn an_open_forms_base_is_a_share_of_its_rim() {
-    for (form, k) in [("bowl", 1.0), ("dish", 1.0 / 3.0)] {
-        let s = Spec::new(form, Some(Kind::Solid), &[("profile", 4.0), ("height_ratio", k), ("rim_ratio", 0.8), ("base_ratio", 0.4)]).unwrap_or_else(|e| panic!("{form}: {e}"));
+    for (form, profile, k) in [("bowl", 4.0, 1.0), ("bowl", 6.0, 0.5), ("dish", 6.0, 0.24)] {
+        let s = Spec::new(form, Some(Kind::Solid), &[("profile", profile), ("height_ratio", k), ("rim_ratio", 0.8), ("base_ratio", 0.4)]).unwrap_or_else(|e| panic!("{form}: {e}"));
         let Built::Mesh(m) = s.build(64).unwrap_or_else(|e| panic!("{form}: {e}")) else { panic!("a solid") };
         let radius = |p: &P3| (p[0] * p[0] + p[2] * p[2]).sqrt();
         let base = m.points.iter().filter(|p| p[1] == 0.0).map(radius).fold(0.0, f64::max);

@@ -997,19 +997,32 @@ pub(crate) fn gap(a: &Mesh, b: &Mesh) -> f64 {
 /// its extremes, so no part floats free of the rest.
 #[test]
 fn every_body_of_a_form_meets_the_rest() {
+    // The first body standing off those before it, and how far.
+    let apart = |m: &Mesh| -> Option<(usize, usize, f64)> {
+        let parts = bodies(m);
+        let reach = m.points.iter().map(|p| len3(*p)).fold(0.0, f64::max);
+        (1..parts.len()).find_map(|i| {
+            let least = (0..i).map(|j| gap(&parts[i], &parts[j]).min(gap(&parts[j], &parts[i]))).fold(f64::INFINITY, f64::min);
+            (least > 1e-9 * reach).then_some((i, parts.len(), least))
+        })
+    };
+    // (The check itself, since no form yet builds as more than one body (below): two boxes a
+    // metre apart stand off, and two that overlap or share a face do not.)
+    let square = |x: f64| vec![[x, 0.0], [x + 1.0, 0.0], [x + 1.0, 1.0], [x, 1.0]];
+    let gapped = apart(&prism(&[square(0.0), square(2.0)], [1.0; 3]));
+    assert!(matches!(gapped, Some((1, 2, g)) if (g - 1.0).abs() < 1e-12), "two boxes a metre apart: {gapped:?}");
+    assert_eq!(apart(&prism(&[square(0.0), square(0.5)], [1.0; 3])), None, "two boxes that overlap");
+    assert_eq!(apart(&prism(&[square(0.0), square(1.0)], [1.0; 3])), None, "two boxes face to face");
     for w in solids() {
         for (label, given) in cases(&w) {
             let Ok(s) = Spec::of(w, &given) else { continue };
             let Ok(b) = s.build(DETAIL_MIN) else { continue };
             let m = mesh_of(&b);
-            let parts = bodies(m);
-            if parts.len() < 2 || m.faces.len() > 2_000 {
+            if m.faces.len() > 2_000 {
                 continue;
             }
-            let reach = m.points.iter().map(|p| len3(*p)).fold(0.0, f64::max);
-            for i in 1..parts.len() {
-                let least = (0..i).map(|j| gap(&parts[i], &parts[j]).min(gap(&parts[j], &parts[i]))).fold(f64::INFINITY, f64::min);
-                assert!(least <= 1e-9 * reach, "{} {label}: body {i} of {} stands {least} off the others", w.name(), parts.len());
+            if let Some((i, n, least)) = apart(m) {
+                panic!("{} {label}: body {i} of {n} stands {least} off the others", w.name());
             }
         }
     }
