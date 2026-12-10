@@ -752,3 +752,18 @@ fn a_cubic_wheel_that_swings_from_rest_past_half_a_turn_is_skipped() {
     assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
     assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
 }
+
+/// Step keys turn by their jumps (review rev-machina/4, finding 2, seed STEP0: the jumps not
+/// counted, and no test keyed a wheel by steps). A wheel keyed `step` jumps 120° at 0.4995 s and
+/// 120° more at 0.5005 s, both inside the check's interval at 0.5 s: 240°, past half a turn, so
+/// it is skipped and named. With its jumps not counted it would be judged.
+#[test]
+fn a_step_keyed_wheel_that_jumps_past_half_a_turn_across_the_interval_is_skipped() {
+    let times = [0.0, 0.4995, 0.5005, 1.0];
+    let deg: Vec<String> = [0.0, 120.0, 240.0, 240.0].iter().map(|d| format!("[{d}, 0, 0]")).collect();
+    let set = set_with(&format!(r#"{{ "name": "jump", "duration": 1.0, "loop": "once", "tracks": [{}] }}"#, track_of("wheel_1l", "rotation", "step", &times, &deg))).unwrap();
+    let r = check_rolling(&set, "cart", set.id("jump").unwrap(), &MotionRules::default());
+    let c = &r.checks[0];
+    assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
+}
