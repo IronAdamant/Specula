@@ -332,6 +332,15 @@ name exists. That check is now a map lookup (`ToolHandler::has_tool`), and the d
 Scoping added nothing measurable, and the drill runs **about 2.2 times faster**. The drill's own sessions say
 `agent_hello {role: "builder"}`, so they also exercise the role path and its event-stream answers.
 
+## Where everything is, unasked (2026-11-24)
+
+The handshake's `instructions`, `agent_hello`'s answer and `tools_catalog`'s first answer (nothing
+asked) begin with the orientation: the core tools, the catalogue and the kits, the shape library,
+the project's own assets and notes, and what to read first, under 1.5 KB, made by one function. A
+session whose orientation changes is told once, in its next answer (`orientation_changed`, within
+that answer's ceiling). `project_catalog` lists what the project holds. Both:
+[ORIENTATION.md](ORIENTATION.md).
+
 ## Kits by job (2026-11-12)
 
 **The owner's ask (2026-11-12):** an agent with a job should know at once which tools to pick up, "knowing which

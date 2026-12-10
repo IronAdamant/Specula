@@ -1364,6 +1364,42 @@ impl Library {
         self.anim_overlays.borrow().get(&built.id).map(|o| o.problems.clone()).unwrap_or_default()
     }
 
+    /// What is built of each recipe **as the recipe itself gives it** (its own parameters and
+    /// seed: a build with other values is another model): its finest level's triangles and its
+    /// bounds, by the recipe's path below the assets root; first what a live handle with no
+    /// parameters and no seed shows, then the cache's build of the recipe's text as the library
+    /// last read it, with no parameters and no seed (`model_build`'s). Nothing is built: only
+    /// what the library holds now (the project catalogue's rows, docs/design/ORIENTATION.md).
+    /// Only the sources named in `only` (the rows a catalogue page shows): one pass over the
+    /// live handles and one lookup a source, so a caller holds the library's lock for that and
+    /// no more.
+    pub fn built_facts(&self, only: &[&str]) -> BTreeMap<String, (u64, [f32; 3], [f32; 3])> {
+        let facts = |built: &Built| {
+            let m = &built.model;
+            (m.lods.first().map_or(0, |l| l.triangle_count() as u64), m.bounds.min, m.bounds.max)
+        };
+        let wanted: BTreeSet<&str> = only.iter().copied().collect();
+        let mut out = BTreeMap::new();
+        for h in 0..self.handles.len() as u32 {
+            if out.len() >= wanted.len() {
+                return out;
+            }
+            let (Some(spec), Some(built)) = (self.handle_spec(h), self.built(h)) else { continue };
+            if spec.params.is_empty() && spec.seed.is_none() && wanted.contains(spec.recipe.as_str()) {
+                out.entry(spec.recipe.clone()).or_insert_with(|| facts(built));
+            }
+        }
+        for recipe in wanted {
+            if out.contains_key(recipe) {
+                continue;
+            }
+            if let Some(built) = self.recipes.get(recipe).and_then(|info| self.builds.get(&(info.content, String::new(), None))) {
+                out.insert(recipe.to_owned(), facts(built));
+            }
+        }
+        out
+    }
+
     /// A live handle whose spec names `source` and whose build is ready (the first by handle).
     pub fn handle_for_source(&self, source: &str) -> Option<u32> {
         (0..self.handles.len() as u32).find(|&h| self.handle_spec(h).is_some_and(|s| s.recipe == source) && self.built(h).is_some())
@@ -3327,6 +3363,35 @@ pub struct LodStats {
     pub hlod: u32,
 }
 
+/// One model entity's draw in one capture, recorded by the draw list where its level is chosen
+/// (`GpuModels::watch`; a capture names the entity: `sight_nodes`' picture). One entity, a few
+/// numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Watched {
+    /// The entity (0: none).
+    pub id: u64,
+    /// Recorded only while open (the capture's own draw list, never the window's).
+    pub open: bool,
+    /// `None`: its draw was never reached (not in the draw list); `Err`: reached and not drawn
+    /// on its own (`hlod`, `terrain`, `not_resident`, `missing`, `waiting`, `pipeline_failed`).
+    pub drawn: Option<Result<LevelDrawn, &'static str>>,
+}
+
+/// The level a watched model was drawn at ([`Watched`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelDrawn {
+    pub level: u8,
+    /// The level its size (or the capture's fixed `lod`) chose: finer than `level` while that
+    /// one is still streaming in.
+    pub chosen: u8,
+    pub levels: u8,
+    /// The finest level uploaded (0: every level resident).
+    pub resident_from: u8,
+    /// Triangles of the drawn level's parts as submitted in the capture's draw list, before the
+    /// GPU's own culling of parts.
+    pub triangles: u64,
+}
+
 impl LodStats {
     pub fn to_json(self) -> Json {
         Json::obj([
@@ -3640,6 +3705,8 @@ pub struct GpuModels {
     pub(crate) terrain_cover: Vec<u64>,
     /// Animation state, written while drawing (drawing takes `&self`).
     anim: RefCell<AnimFrame>,
+    /// One entity whose draw a capture records where its level is chosen ([`Watched`]).
+    pub(crate) watch: std::cell::Cell<Watched>,
     /// The GPU's pipeline variants as of the last sync: a model needing one not built yet (it is
     /// being built on a worker thread) is held back like a model still building.
     pub(crate) ready: PipelineVariants,
@@ -4093,6 +4160,26 @@ impl GpuModels {
         Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
     }
 
+    /// Records how the watched entity was drawn ([`Watched`]), when `id` is it and the watch is open.
+    fn saw(&self, id: u64, how: Result<LevelDrawn, &'static str>) {
+        let w = self.watch.get();
+        if w.open && w.id == id && id != 0 {
+            self.watch.set(Watched { drawn: Some(how), ..w });
+        }
+    }
+
+    /// Opens the watch on `id` (0: none) for the draw list that follows; [`GpuModels::unwatch`]
+    /// closes it and returns what was recorded.
+    pub(crate) fn watch_entity(&self, id: u64) {
+        self.watch.set(Watched { id, open: id != 0, drawn: None });
+    }
+
+    pub(crate) fn unwatch(&self) -> Watched {
+        let w = self.watch.get();
+        self.watch.set(Watched { open: false, ..w });
+        Watched { open: false, ..w }
+    }
+
     /// Appends `e`'s draws (one per material part of the chosen LOD). `eye`, `fov_y_deg` and
     /// `viewport_h` size it on screen. An animated entity's palette goes into the frame's bone
     /// matrices (see [`GpuModels::begin_frame`]).
@@ -4128,16 +4215,24 @@ impl GpuModels {
     ) {
         if crate::hlod::covers(&self.cover, m.id) {
             stats.hlod += 1;
+            self.saw(m.id, Err("hlod"));
             return;
         }
         if crate::hlod::covers(&self.terrain_cover, m.id) {
+            self.saw(m.id, Err("terrain"));
             return; // drawn as terrain patches
         }
         let Some((id, model)) = self.model_of_handle(m.handle) else {
             // Built but not on the GPU (streaming) vs nothing built to draw.
             match m.handle.and_then(|h| self.by_handle.get(h as usize).copied().flatten()) {
-                Some(b) if !self.failed.contains_key(&b) => stats.not_resident += 1,
-                _ => stats.missing += 1,
+                Some(b) if !self.failed.contains_key(&b) => {
+                    stats.not_resident += 1;
+                    self.saw(m.id, Err("not_resident"));
+                }
+                _ => {
+                    stats.missing += 1;
+                    self.saw(m.id, Err("missing"));
+                }
             }
             return;
         };
@@ -4145,10 +4240,12 @@ impl GpuModels {
             None => {}
             Some(Held::Waiting) => {
                 stats.missing += 1;
+                self.saw(m.id, Err("waiting"));
                 return;
             }
             Some(Held::Failed(_)) => {
                 stats.pipeline_failed += 1;
+                self.saw(m.id, Err("pipeline_failed"));
                 return;
             }
         }
@@ -4178,7 +4275,13 @@ impl GpuModels {
         if level < model.resident_from {
             stats.coarser += 1;
         }
+        let chosen = level;
         let level = level.max(model.resident_from);
+        if self.watch.get().open && self.watch.get().id == m.id {
+            let triangles = model.lods[level].iter().map(|p| u64::from(p.triangles)).sum();
+            let small = |x: usize| x.min(usize::from(u8::MAX)) as u8;
+            self.saw(m.id, Ok(LevelDrawn { level: small(level), chosen: small(chosen), levels: small(count), resident_from: small(model.resident_from), triangles }));
+        }
         stats.histogram[level.min(LOD_BUCKETS - 1)] += 1;
         // Every part of the LOD shares the entity's palette; each part is culled by its posed
         // sphere.
@@ -6206,6 +6309,46 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_records_its_entity_only_while_open() {
+        let m = GpuModels::default();
+        assert_eq!(m.unwatch().drawn, None, "nothing watched");
+        m.watch_entity(5);
+        m.saw(6, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, None, "another entity");
+        m.saw(5, Err("not_resident"));
+        let w = m.unwatch();
+        assert_eq!((w.id, w.open, w.drawn), (5, false, Some(Err("not_resident"))));
+        m.saw(5, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, Some(Err("not_resident")), "closed: the window's frames record nothing");
+        m.watch_entity(0);
+        m.saw(0, Err("hlod"));
+        assert_eq!(m.watch.get().drawn, None, "0 is no entity");
+    }
+
+    #[test]
+    fn the_watch_says_why_a_model_was_not_drawn_with_no_device() {
+        let mut m = GpuModels::default();
+        let draw = |m: &GpuModels, id: u64, handle: Option<u32>| {
+            let d = ModelDraw { id, handle, world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3] };
+            m.watch_entity(id);
+            m.draw_model(&d, None, Vec3::ZERO, 50.0, 1080, &mut LodChoice::Fresh, &mut LodStats::default(), &mut Vec::new());
+            m.unwatch().drawn
+        };
+        assert_eq!(draw(&m, 3, None), Some(Err("missing")), "no build");
+        // A handle whose build is known and not uploaded: streaming; failed: missing.
+        m.by_handle = vec![Some(77), Some(78)];
+        m.failed.insert(78, "x".into());
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("not_resident")));
+        assert_eq!(draw(&m, 3, Some(1)), Some(Err("missing")), "a failed upload");
+        m.cover = vec![1 << 3];
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("hlod")), "under a proxy");
+        m.cover.clear();
+        m.terrain_cover = vec![1 << 3];
+        assert_eq!(draw(&m, 3, Some(0)), Some(Err("terrain")), "drawn as terrain");
+        assert_eq!(draw(&m, 4, Some(0)), Some(Err("not_resident")), "another id, not covered");
+    }
+
+    #[test]
     fn screen_size_shrinks_with_distance() {
         let near = screen_px(1.0, 10.0, 40.0, 1080);
         let far = screen_px(1.0, 20.0, 40.0, 1080);
@@ -6251,6 +6394,36 @@ mod tests {
         assert_eq!(out.len(), built.model.lods[0].parts.len(), "one draw per material part");
         models.draw(e, Vec3::new(0.0, 1.0, 900.0), 50.0, 1080, &mut LodChoice::Fresh, &mut st, &mut out);
         assert_eq!(st.histogram[(built.model.lods.len() - 1).min(LOD_BUCKETS - 1)], 1);
+        // The watch (`sight_nodes`' surface): at a distance that picks level 1, level 1 and its
+        // triangles as drawn, every level resident.
+        assert!(built.model.lods.len() >= 2, "the stone has two levels or more");
+        let at_one = (1..400).map(|z| z as f32).find(|&z| {
+            let mut s = LodStats::default();
+            models.draw(e, Vec3::new(0.0, 1.0, z), 50.0, 1080, &mut LodChoice::Fresh, &mut s, &mut Vec::new());
+            s.histogram[1] == 1
+        });
+        let z = at_one.expect("some distance picks level 1");
+        models.watch_entity(e.id);
+        let mut s = LodStats::default();
+        models.draw(e, Vec3::new(0.0, 1.0, z), 50.0, 1080, &mut LodChoice::Fresh, &mut s, &mut Vec::new());
+        let w = models.unwatch();
+        let Some(Ok(l)) = w.drawn else { panic!("{w:?}") };
+        assert_eq!((l.level, l.chosen, l.resident_from, l.levels as usize), (1, 1, 0, built.model.lods.len()));
+        assert_eq!(l.triangles, s.triangles, "the drawn level's triangles");
+        assert!(l.triangles > 0);
+        // Level 0 still streaming in: near chooses 0 and draws 1, and the record says the drawn one.
+        let (build, up) = models.model_of_handle(ModelDraw::of(e).handle).unwrap();
+        let sums: Vec<u64> = up.lods.iter().map(|l| l.iter().map(|p| u64::from(p.triangles)).sum()).collect();
+        let lod_sum = |i: usize| sums[i];
+        models.uploaded.get_mut(&build).unwrap().resident_from = 1;
+        models.watch_entity(e.id);
+        models.draw(e, Vec3::new(0.0, 1.0, 4.0), 50.0, 1080, &mut LodChoice::Fresh, &mut LodStats::default(), &mut Vec::new());
+        let w = models.unwatch();
+        models.uploaded.get_mut(&build).unwrap().resident_from = 0;
+        let Some(Ok(l)) = w.drawn else { panic!("{w:?}") };
+        assert_eq!((l.level, l.chosen, l.resident_from), (1, 0, 1), "the drawn level, not the chosen one");
+        assert_eq!(l.triangles, lod_sum(1), "level 1's triangles");
+        assert_ne!(l.triangles, lod_sum(0), "not level 0's");
         // Deleting every user of a build frees its meshes.
         for id in ids {
             world.delete(&EntityKey::Id(id), None).unwrap();
@@ -6607,5 +6780,32 @@ mod tests {
             }
         }
         assert!(checked > 100_000, "{checked} posed vertices checked");
+    }
+
+    /// **What the catalogue says is built is the recipe as it gives itself**: a handle with
+    /// parameters or a seed is another model and is not shown as the recipe's; a build in the cache
+    /// is found by the recipe's own content, so two recipes each get their own.
+    #[test]
+    fn built_facts_are_the_recipes_own() {
+        let root = scratch("built-facts", &[("block", &block(1.0)), ("tall", &block(2.0))]);
+        let mut lib = Library::new(&root, None);
+        // Only a parameterised and a seeded handle of block: nothing of block is shown.
+        lib.resolve(&ModelSpec::new("recipes/block.json").with_param("tier", 3.0)).unwrap();
+        let mut seeded = ModelSpec::new("recipes/block.json");
+        seeded.seed = Some(9);
+        lib.resolve(&seeded).unwrap();
+        settle(&mut lib);
+        let both = ["recipes/block.json", "recipes/tall.json"];
+        assert!(!lib.built_facts(&both).contains_key("recipes/block.json"), "a parameterised build shown as the recipe's");
+        // Each recipe's own build: tier 1 is 1 m with its halo above, tall is twice that.
+        lib.request(&ModelSpec::new("recipes/block.json")).unwrap();
+        lib.resolve(&ModelSpec::new("recipes/tall.json")).unwrap();
+        settle(&mut lib);
+        let facts = lib.built_facts(&both);
+        let (b, t) = (facts["recipes/block.json"], facts["recipes/tall.json"]);
+        assert!((b.2[1] - 1.9).abs() < 0.01 && (t.2[1] - b.2[1] - 1.0).abs() < 0.01, "tier 1 and its own height each: {b:?} {t:?}");
+        assert!(b.0 > 0 && b.0 == t.0, "{b:?} {t:?}");
+        assert_eq!(lib.built_facts(&both[..1]).keys().collect::<Vec<_>>(), [&both[0].to_owned()], "only what was asked");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

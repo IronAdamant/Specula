@@ -92,11 +92,17 @@
 #![forbid(unsafe_code)]
 
 pub mod building;
+pub mod caro;
+pub mod certa;
 pub mod collider;
 pub mod csg;
+pub mod cutis;
 pub mod dmath;
 pub mod error;
 pub mod figure;
+pub mod homo;
+pub mod inclusio;
+pub mod inversa;
 pub mod exact;
 pub mod expr;
 pub mod facet;
@@ -104,6 +110,7 @@ pub mod lod;
 pub mod made;
 pub mod math3;
 pub mod mesh;
+pub mod nervus;
 pub mod noise;
 pub mod poly;
 pub mod recipe;
@@ -118,11 +125,11 @@ pub mod tree;
 pub mod work;
 
 pub use collider::{Collider, ColliderKind};
-pub use error::{ErrorCode, RecipeError};
+pub use error::{ErrorCode, Reasons, RecipeError};
 pub use mesh::{Bounds, MeshData, MeshError, MeshErrorCode, Part};
 pub use made::{Made, MAX_MADE};
 pub use recipe::{schema as recipe_schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
-pub use recipe::{build, build_recipe, shape_fields, BuildParams, Model, Specimens, ModelExtras, PaintEdit, Recipe, Round, Wind, WindDef, MAX_PAINT_EDITS, MAX_ROUND, PAINT_RADIUS, PAINT_REACH};
+pub use recipe::{build, build_recipe, shape_fields, BuildParams, Model, Specimens, ModelExtras, PaintEdit, Recipe, Round, Wind, WindDef, MAX_ABOUT_CHARS, MAX_BUILD_WORK, MAX_PAINT_EDITS, MAX_PERSON_SEARCH_WORK, MAX_ROUND, PAINT_RADIUS, PAINT_REACH};
 pub use rig::{Bone, Rig, RigError};
 pub use shape::Shape;
 pub use style::{MaterialKind, MaterialPreset, Style};

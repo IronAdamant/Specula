@@ -362,7 +362,12 @@ fn procgen_assets_build_in_budget_and_pinned() {
 // that no edge is shared by four triangles. `grave_rock`'s sculpt had one such edge: its mesh
 // keeps its 716 triangles, ten of them new or moved, and is now a closed surface; the graveyard
 // plot, which places it, moves with it. Nothing else here changed.)
-const PROCGEN_PINNED: &str = "3d5aeece224043ae";
+// (And on 2026-12-05, the mend of turned faces (DISTANCE_FIELDS.md 7.11): a sculpt's vertex whose
+// QEF answer lies outside its cell is held in it another way and some quads split the other
+// way, so `grave_rock` and `ruined_wall` (and the plot, which places the rock) move; no mesh's
+// triangle count changed and each is still closed. With the mend switched off the hash before
+// it holds.)
+const PROCGEN_PINNED: &str = "48bdb121bb707c8f";
 
 /// Foliage (M5): alpha-cutout cards swaying in the wind, with their budgets. A tuft is three
 /// upright quads (review R1: 4 mm boxes were 12 triangles a card, both broad faces shaded).
@@ -464,4 +469,7 @@ fn m4_exit_props_build_in_budget_and_pinned() {
 // shared (the angel 3, the mourner 2) and are now closed surfaces, each sheet through a cell on
 // a vertex of its own: the angel 976 to 984 triangles (38 new or moved), the mourner 1,124 (23
 // new or moved). Nothing else of the 33 changed.)
-const M4_PINNED: &str = "f34f29767541f2ba";
+// (And on 2026-12-05, with `PROCGEN_PINNED`, for the mend of turned faces: the two statues' sculpts
+// move, keeping their triangle counts (984 and 1,124) and closed. With the mend switched off the
+// hash before it holds.)
+const M4_PINNED: &str = "c0923a6c6fa4e84f";

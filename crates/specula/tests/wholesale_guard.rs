@@ -139,6 +139,10 @@ const FIELDS: &[(&str, Class)] = &[
     ("flash_epoch", NoIds("a time")),
     ("formats", NoIds("response formats")),
     ("scopes", NoIds("tool scopes")),
+    ("orient", NoIds("the orientation's facts: counts and folder names of project files, and what each session was told")),
+    ("orient_seen", NoIds("a files revision, a count of mounts, a revision of what is not in the store, whether a project is open")),
+    ("catalog_mirror", NoIds("the project store's files by path (shared texts) and their counts: no entity ids")),
+    ("orient_unlisted", NoIds("counts of files not in the store, by kind and why")),
     ("project", NoIds("project files by path")),
     ("project_retry", NoIds("a time")),
     ("content", NoIds("file bytes by hash")),
@@ -177,6 +181,12 @@ const FIELDS: &[(&str, Class)] = &[
     ("timeline", Reset("self.timeline_world_replaced()")),
     ("project_deferred", NoIds("project calls, by path")),
     ("project_waiters", NoIds("project calls, by path")),
+    // Calls to the store held while a mount lands: tool calls not yet run, as their callers
+    // sent them; each resolves what it names when it runs, as any queued call does.
+    ("store_held", NoIds("tool calls not yet run")),
+    ("store_releasing", NoIds("a flag")),
+    ("project_landing", Keyed("a landing records world_generation; a pass after a load reads the disk again and lands nothing of the old read")),
+    ("landing_slice", NoIds("a count")),
     ("steps", Keyed("a job that holds an entity id records world_generation and stops (changed_during_job)")),
 ];
 

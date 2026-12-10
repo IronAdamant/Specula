@@ -42,3 +42,7 @@ specula-memoria = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The calibration test (tests/calibratio.rs) runs the corpus's instruments.
+specula-corpus = { workspace = true }

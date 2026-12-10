@@ -1027,6 +1027,14 @@ refused with nothing to say why.
 3. **Not built, and said:** conditions over the world (`world:/path.prop`); a condition reads what the
    modules keep, the settings and the run's own state.
 
+## Where everything is, from the first contact (M6 part 4, 2026-11-24)
+
+What an agent's first read points at is what it uses (sections 9 to 13). So the engine now says,
+unasked, where the tools, the shape library and the project's own assets and notes are, in under
+1.5 KB, on every path an agent comes in by (the handshake, `agent_hello`, `tools_catalog`, and
+`specula list`, `tools`, `open` and `new`), and lists what a project holds with the snippet that
+reuses each (`project_catalog`): [ORIENTATION.md](ORIENTATION.md).
+
 ## What this does not do
 
 - It does not make a module's first build instant: Cargo still compiles the SDK once a project.

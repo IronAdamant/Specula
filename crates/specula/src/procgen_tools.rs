@@ -241,7 +241,46 @@ pub fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> To
         "procgen_texture" => texture(ctx, args),
         "procgen_terrain" => terrain(tools, session, ctx, args),
         "procgen_scatter" => scatter_tool(tools, session, ctx, args),
+        "sight_nodes" => sight_nodes(tools, session, ctx, args),
         other => err("unknown_tool", format!("unknown procgen tool '{other}'"), vec![]),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// sight_nodes (the answer is `crate::nodes_view`'s; here the recipe is found and read)
+
+/// A person recipe's named nodes ([`crate::nodes_view`]): the arguments are checked before the
+/// recipe is read, and the nodes are placed on this (the caller's) thread.
+fn sight_nodes(tools: &Tools, session: &SessionInfo, ctx: &Context, args: &Json) -> ToolOutput {
+    let ask = match crate::nodes_view::Ask::parse(args) {
+        Ok(a) => a,
+        Err(m) => return err("invalid_argument", m, vec![]),
+    };
+    let rel = ask.recipe.clone();
+    let file = match inside(ctx, &rel, "recipe") {
+        Ok(f) => f,
+        Err(o) => return o,
+    };
+    let text = match read_small(&file) {
+        Ok(t) => t,
+        Err(m) => return err("recipe_not_found", m, vec![]),
+    };
+    let style = match style_for(ctx, &file) {
+        Ok(s) => s,
+        Err(o) => return o,
+    };
+    let recipe = match specula_model::Recipe::parse(&text, &style) {
+        Ok(r) => r,
+        Err(e) => return recipe_err(&e, &format!("{rel}: ")),
+    };
+    // (The params were checked as model_build's, with the other arguments, before the read.)
+    let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    match specula_model::recipe::persons(&recipe, &refs, ask.seed, &style) {
+        Ok(found) if ask.picture.is_some() => crate::nodes_view::person_nodes(&ask, &found)
+            .and_then(|(person, nodes)| crate::nodes_view::picture(tools, session, &ask, person, nodes))
+            .unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
+        Ok(found) => crate::nodes_view::answer_people(&ask, &found).unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
+        Err(e) => recipe_err(&e, &format!("{rel}: ")),
     }
 }
 
