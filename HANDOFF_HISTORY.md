@@ -4074,3 +4074,89 @@ recorded at the top of this page.)
     gate and the clock in `C:/sl-elem6`, what writes without a call in `C:/sl-elem7`
     (`m6-elementa-1b`); `m6-margo` not started;
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# The first bullet of "Right now" as it stood at 04:50 on 2026-12-11, word for word
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 04:50 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
+  of 03:40 is at the end of the history file):
+  - *merged, not gated:* the fingers' cost fix (`b9165cf0`; review 23's second-round texts
+    owed); the lips in depth (`7556a1c1`; review 58's fix round read by the lead only); one
+    face's verdict against the field, mesh item 5 (`7d569476`: its review's six fixes not
+    re-reviewed; NERVUS section 8a's text came with it, two commits of the lead's
+    unreviewed); the toes' joints (`212fe366`, FABRICA section 12, item 24b; the review's
+    fixes not re-reviewed); distances at the nodes, mesh item 6 (`b835addb`; the review's
+    fixes not re-reviewed; its speed budget was measured on a loaded machine, a quiet
+    measurement owed); the skin's widths on the field, 2c-1 (`72bdc1e0`: every gap on a
+    joint's line is refused; the review's twelve fixes not re-reviewed; owed: the cost,
+    about nine times the build); the nearest point on the built skin, mesh item 8a.1
+    (`4e8f5759`: the re-check's fixes and NERVUS 8a.1 and 8a.2's corrections not re-reviewed;
+    whether a search that stops one shell early is caught is checked by nobody). At
+    `72bdc1e0`'s tree the model crate's tests exit 0 (774 passed), clippy and the document
+    guards exit 0; on the two joined (`4e8f5759`) they are not yet read;
+  - *the person:* the brow's rule, BR7 (`m6-supercilium`, `D:/sl-brow`): review "merge after
+    fixes" (`rev-brow/2`); the finisher's batch is at its engine test (a head 69 nodes, a
+    face 54, a person 491 once it merges); the skin's labels, 2c-2 (`m6-cutis`,
+    `C:/sl-nerv3`, `cutis/6`): being coded; decided: `past_gap_in_ramp` is not built and
+    `Counts` has four fields; its grid test over 4,476 bodies is written and run on 40
+    only: the whole run (hours, release) and its pins are the lead's, when the machine is
+    free;
+  - *effects as numbers* (EFFECTUS.md; the joined branch is `m6-fx-numeri`, `C:/sl-fxnum`,
+    `138e643c`: on it the three crates' tests, clippy and the document guards exit 0; the
+    engine's effects tests are owed at its merge). On it: wind's W0 to W2 and lightning's
+    L1 with their review's fixes (`rev-fxnum/4`; a `wind_lag` on a beam or with no wind is
+    refused; the fixes not re-reviewed); **F1**, the fire's `size` narrowed to 0.1..6 while
+    its light is off (no drawn fire changes; the bound is measured over grids, fell from 8
+    to 6 as they were refined, and is no proof; every flashing set is at radius 0.03 m, so
+    the refusal over-refuses; not reviewed). Item B, fire's constants named (`C:/sl-fxnum2`,
+    `m6-fx-fulgur`, `9f4e6f99`, marked WIP): the hash split passes, about 190 constants are
+    named, a finisher has the document table, the seeds and the batch (`fxb/2`); it adds
+    the units `m/s2`, `deg/s` and `/m`, so wind's W5b-1 re-takes its counts. F2
+    (`C:/sl-scin`): the check's fill cap is an option, default 3 screens; the seed-free
+    estimate (an estimate held by tests, said not to be a proof) being built. **The three
+    flash rules' text** (`C:/sl-fxlook`, VFX.md, `a80285da`, marked WIP; T2 and T3's second
+    round merged into it): the verdict is the worst of eight instance seeds, said as a
+    sample, at caps 3 and 1.5; the fill cut stays per frame. **Held:** the default
+    explosion fails by the watch's pattern count alone (a near smoke puff's texture
+    sweeping up the view; one spark streak passing the eye); a mend of three numbers
+    passes 64 seeds and changes its look; the bonfire has no mend of its own. The writer
+    doubts the count (one change crossing a cell in N frames counts N times), so an
+    investigator (`rev-fxt/2`) says whether the count is right before any look changes;
+    a change to the watch would be text first. **Both lightning entries stay refused until
+    the flash governor exists and a line's drawn width follows its live length;**
+  - *fix rounds:* machines (`m6-machina`, `C:/sl-mach`, `5c11ed57`): the slip is read from
+    the wheel's rotation, a far root's precision is in the limit, 48 keys a turn by
+    default: tests pass, clippy failed and no seed had run; a finisher on those and on
+    measuring why a 20 m wheel reads 0.0025 of its speed (`machina/8`); then a re-check.
+    Trees (`m6-arbor`, `C:/sl-tree`): first review "merge after fixes", one blocker (a
+    short thick bent branch builds open edges with every number in range); decided: a
+    fourth pruning rule, derived in its comment; the spruce's flare refitted to the built
+    trunk; a builder on it (`arbor/10`). The shape library (`m6-formae5`, `C:/sl-f4b`):
+    its last finding built (a word refuses a number it never reads; a number given and
+    not read is said, `not_used`); the engine tool's part is marked WIP until its test,
+    still running, is read; then a re-review of the whole round. Elementa in the engine
+    (`m6-elementa-engine`): the start mount's row 1 by two coders from one seam
+    (`m6-elementa-seam`): the gate and the clock in `C:/sl-elem6`, what writes without a
+    call in `C:/sl-elem7` (`m6-elementa-1b`); `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# "How M4 ran, and what to keep for M5", as it stood in "Claude's opinions and thoughts" until 2026-12-11, word for word
+
+**How M4 ran (2026-10-28 to 2026-10-30), and what to keep for M5:**
+- **The process changes held:** the one write policy, an integration check after every 3-4 merges, every reviewer
+  probe becoming a permanent test, at least one independent review per lane, and dogfooding in the real game.
+- **Recurring bug classes were fixed structurally,** not one at a time. Investigators reproduced each class, then a
+  structural lane removed it: authority and jobs (AGENTS rule 14), bounds, workers and traces (rule 15). The
+  checklists in the lane brief come from them.
+- **The lead picks each agent's tools** (`tools_scope`). Agents start with the 6 core tools.
+- **Traces and incidents first:** a debugger agent watches `trace_incidents` beside builders, and files critiques.
+- **The final audit still found bugs between lanes** (a reply read without waiting, a call that made two commits, a
+  field read after it moved). Keep the final audit.
+- **Disk:** delete a lane's target folder when it merges, and build with `CARGO_INCREMENTAL=0` when space is short.
+

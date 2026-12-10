@@ -22,67 +22,66 @@ written, the day before goes to the history file, word for word.**
   cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
   a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
   to set), one builder a worktree, and the gate, which runs one at a time on the working line.
-  **Where the wave stands, 04:50 on 2026-12-11** (each report is in the scratch folder named,
+  **Where the wave stands, 06:00 on 2026-12-11** (each report is in the scratch folder named,
   under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
-  of 03:40 is at the end of the history file):
-  - *merged, not gated:* the fingers' cost fix (`b9165cf0`; review 23's second-round texts
-    owed); the lips in depth (`7556a1c1`; review 58's fix round read by the lead only); one
-    face's verdict against the field, mesh item 5 (`7d569476`: its review's six fixes not
-    re-reviewed; NERVUS section 8a's text came with it, two commits of the lead's
-    unreviewed); the toes' joints (`212fe366`, FABRICA section 12, item 24b; the review's
-    fixes not re-reviewed); distances at the nodes, mesh item 6 (`b835addb`; the review's
-    fixes not re-reviewed; its speed budget was measured on a loaded machine, a quiet
-    measurement owed); the skin's widths on the field, 2c-1 (`72bdc1e0`: every gap on a
-    joint's line is refused; the review's twelve fixes not re-reviewed; owed: the cost,
-    about nine times the build); the nearest point on the built skin, mesh item 8a.1
-    (`4e8f5759`: the re-check's fixes and NERVUS 8a.1 and 8a.2's corrections not re-reviewed;
-    whether a search that stops one shell early is caught is checked by nobody). At
-    `72bdc1e0`'s tree the model crate's tests exit 0 (774 passed), clippy and the document
-    guards exit 0; on the two joined (`4e8f5759`) they are not yet read;
-  - *the person:* the brow's rule, BR7 (`m6-supercilium`, `D:/sl-brow`): review "merge after
-    fixes" (`rev-brow/2`); the finisher's batch is at its engine test (a head 69 nodes, a
-    face 54, a person 491 once it merges); the skin's labels, 2c-2 (`m6-cutis`,
-    `C:/sl-nerv3`, `cutis/6`): being coded; decided: `past_gap_in_ramp` is not built and
-    `Counts` has four fields; its grid test over 4,476 bodies is written and run on 40
-    only: the whole run (hours, release) and its pins are the lead's, when the machine is
-    free;
+  of 04:50 is at the end of the history file):
+  - *merged, not gated* (each one's review fixes are not re-reviewed): the fingers' cost fix
+    (`b9165cf0`); the lips in depth (`7556a1c1`); one face's verdict against the field, mesh
+    item 5 (`7d569476`, with NERVUS section 8a's text); the toes' joints (`212fe366`);
+    distances at the nodes, mesh item 6 (`b835addb`; a quiet measurement of its speed budget
+    owed); the skin's widths on the field, 2c-1 (`72bdc1e0`; owed: the cost, about nine times
+    the build); the nearest point on the built skin, 8a.1 (`4e8f5759`); the brow's own rule,
+    BR7 (`ae085653`: a face 54 nodes, a head 69, a person 491; the planned man's nodes
+    picture reads 157 links where 156 were recorded, not traced). On `ae085653` the model
+    crate's tests exit 0 (803 passed), the document guards exit 0 and the engine's
+    `nodes_view` tests exit 0 (47);
+  - *the person:* the skin's labels, 2c-2 (`m6-cutis`, `C:/sl-nerv3`, `a9341591`): built (a
+    line is cut at the first sample another part owns; no pin of 2c-1 moved; eleven seeds
+    fail), in review (`rev-cutis/5`); its grid test over 4,476 bodies ran on 40 only: the
+    whole run (about 1.7 h, release, alone) and its pins are the lead's. Mesh instruments
+    being coded from NERVUS 8a: the mesh at a node, 8a.2 (`m6-mesh-at`, `C:/sl-vinc`), and
+    turned faces by class, 8a.4 (`m6-inversa-classis`, `C:/sl-prox`); 8a.3 not started;
   - *effects as numbers* (EFFECTUS.md; the joined branch is `m6-fx-numeri`, `C:/sl-fxnum`,
-    `138e643c`: on it the three crates' tests, clippy and the document guards exit 0; the
-    engine's effects tests are owed at its merge). On it: wind's W0 to W2 and lightning's
-    L1 with their review's fixes (`rev-fxnum/4`; a `wind_lag` on a beam or with no wind is
-    refused; the fixes not re-reviewed); **F1**, the fire's `size` narrowed to 0.1..6 while
-    its light is off (no drawn fire changes; the bound is measured over grids, fell from 8
-    to 6 as they were refined, and is no proof; every flashing set is at radius 0.03 m, so
-    the refusal over-refuses; not reviewed). Item B, fire's constants named (`C:/sl-fxnum2`,
-    `m6-fx-fulgur`, `9f4e6f99`, marked WIP): the hash split passes, about 190 constants are
-    named, a finisher has the document table, the seeds and the batch (`fxb/2`); it adds
-    the units `m/s2`, `deg/s` and `/m`, so wind's W5b-1 re-takes its counts. F2
-    (`C:/sl-scin`): the check's fill cap is an option, default 3 screens; the seed-free
-    estimate (an estimate held by tests, said not to be a proof) being built. **The three
-    flash rules' text** (`C:/sl-fxlook`, VFX.md, `a80285da`, marked WIP; T2 and T3's second
-    round merged into it): the verdict is the worst of eight instance seeds, said as a
-    sample, at caps 3 and 1.5; the fill cut stays per frame. **Held:** the default
-    explosion fails by the watch's pattern count alone (a near smoke puff's texture
-    sweeping up the view; one spark streak passing the eye); a mend of three numbers
-    passes 64 seeds and changes its look; the bonfire has no mend of its own. The writer
-    doubts the count (one change crossing a cell in N frames counts N times), so an
-    investigator (`rev-fxt/2`) says whether the count is right before any look changes;
-    a change to the watch would be text first. **Both lightning entries stay refused until
-    the flash governor exists and a line's drawn width follows its live length;**
-  - *fix rounds:* machines (`m6-machina`, `C:/sl-mach`, `5c11ed57`): the slip is read from
-    the wheel's rotation, a far root's precision is in the limit, 48 keys a turn by
-    default: tests pass, clippy failed and no seed had run; a finisher on those and on
-    measuring why a 20 m wheel reads 0.0025 of its speed (`machina/8`); then a re-check.
-    Trees (`m6-arbor`, `C:/sl-tree`): first review "merge after fixes", one blocker (a
-    short thick bent branch builds open edges with every number in range); decided: a
-    fourth pruning rule, derived in its comment; the spruce's flare refitted to the built
-    trunk; a builder on it (`arbor/10`). The shape library (`m6-formae5`, `C:/sl-f4b`):
-    its last finding built (a word refuses a number it never reads; a number given and
-    not read is said, `not_used`); the engine tool's part is marked WIP until its test,
-    still running, is read; then a re-review of the whole round. Elementa in the engine
-    (`m6-elementa-engine`): the start mount's row 1 by two coders from one seam
-    (`m6-elementa-seam`): the gate and the clock in `C:/sl-elem6`, what writes without a
-    call in `C:/sl-elem7` (`m6-elementa-1b`); `m6-margo` not started;
+    `138e643c`): wind's W0 to W2, lightning's L1 and **F1** (the fire's `size` 0.1..6 while
+    its light is off) are in review (`rev-fxnum/5`). F1's bound was taken with the analytic
+    rule only: the measured check fails an unlit fire of radius 0.03 m at size 6 at every
+    seed, so the text's "measured" is wrong there. Item B, fire's constants (`C:/sl-fxnum2`,
+    `m6-fx-fulgur`, `a6674cf6`): 188 constants and one owed row, section 2.4's table
+    generated, nine seeds fail; in review (`rev-fxb/1`). F2 (`C:/sl-scin`, `m6-scintilla2`):
+    the check's estimate is the same at every seed and never under the work, but
+    over-charges (to 67 times: three tests fail on their factors, none moved); a builder
+    clamps a particle's charge to the view and measures (`fxf2/3`);
+  - *the flash watch* (VFX.md on `m6-effectus-look`, `C:/sl-fxlook`): an investigation
+    (`rev-fxt/2`) found the watch's pattern count wrong by its source (it marks frames; the
+    source counts opposing pairs at a place). Decided, written (`ac8a325a`, "build item FW")
+    and reviewed (`rev-fxw/1`: "code from it after these named changes"): a cell fails by its
+    pattern when texels standing for a quarter of its pixels each made 7 or more turns in
+    the trailing second, the kinds pooled, the second counted in frames (today's holds 61
+    frames at 53 of 341). Measured at 32 seeds (`fxw/2/TABLE.md`): the explosion fails the
+    old rule at 5 seeds and the new at none, the bonfire at none, so **the mends that were
+    held are not needed**; the sparks fail the new rule at 16 on the check's coarse canvas
+    and pass on the fine one (the check widens a particle to 12 px; the cause is being
+    separated, `fxw/3`, with the other area rules over the library and a case no rule sees,
+    a large area lit at a new place each time). A finisher has the review's changes
+    (`fxw/4`). FW is two items: the CPU check, which waits for `fxw/3`, and the window's GPU
+    form, owed as text. **Both lightning entries stay refused until the flash governor
+    exists and a line's drawn width follows its live length;**
+  - *fix rounds:* machines (`m6-machina`, `C:/sl-mach`, `8c7ea04d`): re-check 4 "merge after
+    fixes": exact rolls of wheels of 100 to 400 m fail the check by the rotations' rounding,
+    a slide passes on a rig standing far from the origin, a leaning wheel reads slip, and
+    eight of nine seeds passed every test. Decided: the limit allows what f32 cannot
+    resolve, derived as text first (`m6-machina-text`, `C:/sl-mach2`, `machina/10`); the
+    generator's radius stays; a finisher adds the tests (`machina/9`). Trees (`m6-arbor`,
+    `C:/sl-tree`, `3d85d5d5`): the bend rule is built with its derivation and the review's
+    tree builds closed; a finisher has the flares, the seeds and the batch (`arbor/11`). The
+    shape library (`m6-formae5`, `C:/sl-f4b`): `formae_get`'s short answer refused the mug
+    and the cup for any number given (older than this round); decided: it never refuses for
+    its size, its argument lines shorten by fixed stages (`f18`); then a re-review. Elementa
+    in the engine: the start mount's gate and clock are committed (`m6-elementa-engine`,
+    `732cbb57`: no seed run, no batch); what writes without a call is at its batch
+    (`m6-elementa-1b`, `C:/sl-elem7`); found: no start mount reads a project's
+    `elements.json`, so the fault the text prevents cannot occur yet: settled when the two
+    are joined. `m6-margo` not started;
   - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
 - **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
   carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
@@ -92,7 +91,7 @@ written, the day before goes to the history file, word for word.**
   sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
   definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
   4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
-  (`157e121c`), seven code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`, `72bdc1e0`, `4e8f5759`) and this page's commits: not pushed, not
+  (`157e121c`), eight code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`, `72bdc1e0`, `4e8f5759`, `ae085653`) and this page's commits: not pushed, not
   gated (the full gate is owed, and runs when the wave's builds leave it the memory; a speed
   budget, `inclusio`'s, fails beside the wave's compiles and passes alone). The live
   checks were last run whole on 2026-11-21 (71 of 72), and in part since.
@@ -151,25 +150,24 @@ written, the day before goes to the history file, word for word.**
     data, `caput` the head-height gauge); interval enclosures (`intervallum`, `inclusio`,
     `potentia`: instruments only, 41 to 48 microseconds a culled reading against a target of
     20); the skin's weight rule (`cutis`); the nodes view (`sight_nodes`, with labels).
-  - *Features, as numbers-only nodes:* the face (`homo/facies.rs`: 52 nodes, each number with its
-    source and range; its anchor, FABRICA section 11 L1 to L7; the lips in depth, M1 to M3, with
+  - *Features, as numbers-only nodes:* the face (`homo/facies.rs`: 54 nodes, each number with its
+    source and range; its anchor, FABRICA section 11 L1 to L7; the brow's own rule, BR7; the lips in depth, M1 to M3, with
     the chin's forward reading reported and never attached, merged on 2026-12-11), the hand
     (`homo/manus.rs`: 29 nodes, the fingers' lengths corrected, depths at nine joints) and the
-    foot (`homo/pes.rs`: 13 nodes): 489 nodes a person.
+    foot (`homo/pes.rs`: 13 nodes): 491 nodes a person.
   - *Written and not built* (FABRICA section 11, its last parts): the chin left as it is (C1 to
     C5); a label for a range that is reported and never attached (owed in `nervus::vinculum`:
     P18 shows as "unresolved" until then).
   - *Known wrong, and left:* the body is not showable as a human figure (the pictures of
     2026-12-06: half a head, a slab for a trunk, mittens for hands; it is what the generator
-    asks for, not the mesh's fault); a person has no rig (the skin is not bound: the join's width is read at each joint, 2c-1; no labels, no
-    binding); the brow's
-    three points share one height and depth; the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
+    asks for, not the mesh's fault); a person has no rig (the skin is not bound: the join's width is read at each joint, 2c-1; its labels, 2c-2, are in review; no
+    binding);
+    the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
     waist too close to the crotch; two people in one recipe are refused at default levels of
     detail (owed: a budget planned across a recipe's parts).
 - **Next, in order** (the owner's order of 2026-12-04 with the mesher's steps out, as it stood at
   the pause):
-  1. Done on 2026-12-11: the lips and the toes' joints (merged). The brow's own rule: in its
-     fix round.
+  1. Done on 2026-12-11: the lips, the toes' joints and the brow's own rule (merged).
   2. The split of `homo_unheld`'s head row.
   3. (The toes' joints: merged, with item 1.)
   4. Build items (d) and (e) of section 11; text item (g)'s remainder; the nodes view's small
@@ -709,17 +707,7 @@ assets; the grass budget.
   those six advantages (engine survey §1).
 - **Tokens are a cost.** Every tool response should stay bounded. `max_subjects` was the first example of this rule.
 
-**How M4 ran (2026-10-28 to 2026-10-30), and what to keep for M5:**
-- **The process changes held:** the one write policy, an integration check after every 3-4 merges, every reviewer
-  probe becoming a permanent test, at least one independent review per lane, and dogfooding in the real game.
-- **Recurring bug classes were fixed structurally,** not one at a time. Investigators reproduced each class, then a
-  structural lane removed it: authority and jobs (AGENTS rule 14), bounds, workers and traces (rule 15). The
-  checklists in the lane brief come from them.
-- **The lead picks each agent's tools** (`tools_scope`). Agents start with the 6 core tools.
-- **Traces and incidents first:** a debugger agent watches `trace_incidents` beside builders, and files critiques.
-- **The final audit still found bugs between lanes** (a reply read without waiting, a call that made two commits, a
-  field read after it moved). Keep the final audit.
-- **Disk:** delete a lane's target folder when it merges, and build with `CARGO_INCREMENTAL=0` when space is short.
+**How M4 ran** (2026-10-28 to 2026-10-30) is in the history file, at its end.
 
 **How M5 ran (2026-11-06 to 2026-11-15), and what to keep for M6:**
 - **One builder, reviewed by models that did not write the code,** held up: no lane merged on its first
