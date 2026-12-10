@@ -767,3 +767,22 @@ fn a_step_keyed_wheel_that_jumps_past_half_a_turn_across_the_interval_is_skipped
     assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
     assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
 }
+
+/// A wheel turns with its ancestors (review rev-machina/4, finding 2, seed CHAIN: only the
+/// wheel's own track counted in the bound, and no test turned a wheel's parent fast). The cart's
+/// front-left wheel turns a quarter turn in the second on its knuckle, which yaws at 1,800 rad/s
+/// (3.6 rad across the 2 ms interval, past half a turn): the wheel is skipped and named. Counted
+/// by its own track alone, it would be judged.
+#[test]
+fn a_slow_wheel_under_a_fast_turning_parent_is_skipped() {
+    let n = 2000;
+    let times: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+    let yaw: Vec<String> = (0..=n).map(|k| format!("[0, {}, 0]", (0.9 * k as f64).to_degrees() % 360.0)).collect();
+    let knuckle = track_of("knuckle_1l", "rotation", "linear", &times, &yaw);
+    let wheel = track_of("wheel_1l", "rotation", "linear", &[0.0, 1.0], &["[0, 0, 0]".into(), "[90, 0, 0]".into()]);
+    let set = set_with(&format!(r#"{{ "name": "whirl", "duration": 1.0, "loop": "once", "tracks": [{knuckle}, {wheel}] }}"#)).unwrap();
+    let r = check_rolling(&set, "cart", set.id("whirl").unwrap(), &MotionRules::default());
+    let c = &r.checks[0];
+    assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
+}
