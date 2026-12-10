@@ -274,7 +274,8 @@ fn main() {
 /// The junctura row (FABRICA section 5, item 2c-1's test (xii); "What item 3 needs" (b)): the
 /// median man's build at his own grid, its time and its charged units (so the build's ns a unit);
 /// then the skin widths' reading alone on the same man (`homo::junctura::widths`, his field made
-/// before the clock starts), its time, its field readings for the person and for `knee_l`, and the
+/// before the clock starts), its time, its field readings and its labels (J2, item 2c-2: counted
+/// beside the field readings, not weighed into them) for the person and for `knee_l`, and the
 /// units they come to at the build's ns a unit (the joint's time taken as the person's in
 /// proportion to its field readings). Nothing about time is asserted, and the row asserts nothing:
 /// the build line's "ok" says only that the build returned `Ok`, and its ratio is the build's own ns
@@ -306,12 +307,14 @@ fn junctura() {
             let units = ns / ns_a_unit;
             let knee_units = units * readings(knee) / readings(all).max(1.0);
             println!(
-                "junctura: the median man's widths read alone {:>12.0} ms  field readings: person {} whole + {} undivided, knee_l {} + {}  time over the build's {:.2} ns a unit (a time ratio, not work units; not asserted): person {:.0}, knee_l {:.0}",
+                "junctura: the median man's widths read alone {:>12.0} ms  field readings: person {} whole + {} undivided, knee_l {} + {}  labels (J2): person {}, knee_l {}  time over the build's {:.2} ns a unit (a time ratio, not work units; not asserted): person {:.0}, knee_l {:.0}",
                 ns / 1e6,
                 all.whole,
                 all.undivided,
                 knee.whole,
                 knee.undivided,
+                all.labels,
+                knee.labels,
                 ns_a_unit,
                 units,
                 knee_units
