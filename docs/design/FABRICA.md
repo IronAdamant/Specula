@@ -2369,7 +2369,9 @@ are left out.
 | `upper` (subnasale to stomion; drives U) | 0.008 to 0.035 | 0.0213; 0.0196 | B1 Table 3, scaled (section 4) | heights of `head.face.subnasale` and `stomion` |
 | `lower` (stomion to sublabiale) | 0.008 to 0.035 | 0.0185; 0.0169 | B1 Table 3, scaled likewise | `stomion` to `sublabiale` |
 | `red_upper`, `red_lower` (vermilion) | 0 to 0.020 | 0.0076, 0.0090; 0.0076, 0.0089 | B1 Table 3 (no sex difference, d 0.05), not scaled | `upper_mid` and `lower_mid` to `stomion` |
-| `forward` (stomion forward of subnasale; drives the stomion's depth) | −0.015 to 0.015 | −0.002 | the engine's own estimate | depths of `stomion` and `base` |
+| `upper_protrusion`, `lower_protrusion` (each lip's middle in front of the line from the subnasale to the pogonion) | −0.010 to 0.015 | 0.0039, 0.0024; 0.0028, 0.0021 | Celebi 2013 (B10 1.1), by sex, not scaled; his range by the rule beside it | perpendicular distances of `upper_mid` and `lower_mid` from that line (section 11, "The lips in depth", M1) |
+| `sulcus_depth` (the sublabiale behind the line from the lower lip to the pogonion) | 0 to 0.015 | 0.0054; 0.0059 | Celebi 2013 likewise | `sublabiale`'s distance from that line (M2) |
+| `cleft_depth` (the stomion behind the rearmost lip's middle; drives the stomion's depth) | 0 to 0.006 | 0.0012 | the engine's own | depths of `stomion` and the rearmost of `upper_mid`, `lower_mid` (M3) |
 | `open` (the lips' gap) | 0 to 0.030 | 0 | the lead's choice (a closed mouth) | refused above 0 until carving exists (G1) |
 
 Built of: each lip a short bone from corner to corner (its ends inside the face, sections thicker
@@ -2405,9 +2407,12 @@ the same point, read by `node.surface` on the column alone) and `drop` (below th
 0.050, default 0.025; heights of `apex` and the pupil): estimates. A swell.
 **Chin** (`head.chin`; parent `head.face.menton`; points `pogonion` (`extreme` forward), `side_l`,
 `side_r` (`extreme` across)): `breadth` (0.010 to 0.060, default 2 `b_chin` = 0.30 of the jaw's
-`breadth`, the engine's own; drives `b_chin`; measured `side_l` to `side_r`), `forward` (pogonion
-forward of the stomion's depth, −0.020 to 0.025, **derived** from section 4: −0.0100; −0.0092 (the item's −0.010010; −0.009162);
-measured as the depths of `pogonion` and `stomion`). The chin part is section 4's.
+`breadth`, the engine's own; drives `b_chin`; measured `side_l` to `side_r`), and the reading
+`forward_of_glabella` (P18: the pogonion in front of the glabella's vertical, the engine's own, a
+reported reading that drives nothing and refuses nothing, with Celebi's mean, the rule's range and
+the count of his SDs beside it; section 11, C2 of "The chin against Celebi"). The chin's old
+`forward` (the pogonion against the stomion's depth) is no number of the plan since the lips were
+built. The chin part is section 4's.
 
 **The join width (gap G2).** A person joins every part at the body's width, `smooth` = 0.02 m
 (`homo::SHAPING`). The join acts on the parts' **values**, and a part's value reads its distance
@@ -4811,7 +4816,13 @@ Celebi's rows of HG6.
 reported reading). Millimetres, man; woman, the median two on the anchor as
 built; heights above the tragion, depths in front of it.
 
-*What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
+*What is built.* M1 to M3 are built (2026-12-10, commit `538d80dc`), with P18 a reported
+reading (C2), and reviewed (`C:/lv/lanes/rev-homo/58/REPORT.md`: merge after its fixes). That
+round's fixes: three test comparisons written as clippy asks with a NaN still failing; two
+figures of the grid's part below (4.22, 3.42) brought to the built code's; tests of the lower
+lip's refusal at its boundary and of P18 at a face scale of 1.5; this text's M2, C2 and section
+5 brought to what is built. *Before the build* (as this part was written), the mouth's four
+middle points stood at one depth, `mouth_forward` = −2 from
 the subnasale (the engine's own): subnasale 106.37; 100.88, and the upper lip's middle
 (`upper_mid`, the labrale superius), the stomion, the lower lip's (`lower_mid`, the labrale
 inferius) and the sublabiale all 104.37; 98.88, at heights −40.19, −47.83, −56.82, −66.33;
@@ -4862,6 +4873,13 @@ re-reviewed; no number mismatched).
   rule (mean and SD).
 - M2. `sublabiale` stands Celebi's sulcus depth behind the line from the placed lower lip to
   the pogonion at its own height: 98.42; 92.47, which is 1.74; 2.62 behind the pogonion.
+  **As built, a lower lip's middle at or under the pogonion's height is refused by name**
+  ("lower lip's middle above the pogonion"): the line from it to the pogonion is then level or
+  turned over, so the sulcus's perpendicular divides by zero at the pogonion's height and changes
+  sign under it. At default numbers it cannot fire on the grid (the lower lip's middle stands at
+  least 18.80; 16.72 above the pogonion, review 58); within the generator's ranges it can (the
+  median woman with `upper` 0.035 and `red_lower` 0.020; the median man with `red_lower` 0.020
+  and the nose's `length` 0.080).
 - M3. *The stomion is tied to the placed lips:* 1.2 behind the rearmost of the two lips'
   middles (the engine's own figure, today's 1.29; 1.09 at the means rounded), so that "the
   stomion behind both lips" holds over the whole of M1's ranges by construction. A stomion
@@ -4961,6 +4979,16 @@ filed excludes a small one.
   **owed, the count over the grid, before the range is attached** (as L6's was). **Counted
   since (the last part before section 12): 16 women fall outside it as printed, one man as
   restated; the recommendation there is to report it and not attach it.**
+  **As built** (2026-12-10, reviewed in review 58): the reading is the chin's
+  `forward_of_glabella`, the engine's own, with Celebi's printed mean and the rule's range beside
+  it (`forward_of_glabella_filed`, `_least`, `_most`) and the count of his SDs the reading lies
+  from his mean (`forward_of_glabella_sds`), from which the one-SD band is read (inside it when
+  the count is at most 1 either way); B12's frame shift is said in this text and in the code's
+  comment beside the reading, not carried as data. The reading's own range is labelled
+  `Unresolved { item: "fabrica.11.g" }` in the type as built, which the nodes view shows as
+  "unresolved" though this item is done. **Owed** (a build item of its own, a `vinculum`
+  change): a `SourceRange` variant for a range that is reported and never attached, shown with
+  its ends and skipped by `outside_sources` and by the plan's default refusal.
 - C3. The woman's chin 2.8 in front of his women's mean (by the glabella), and both medians'
   angle 0.8 SD under his, are said and not mended.
 - C4. **The lips' part above stands as written:** the pogonion does not move, so M1's and
@@ -4998,7 +5026,8 @@ The woman's chin, 2.8 in front of his mean in his frame, is 0.6 in front in ours
 left of her difference sits at the subnasale, 1.9 behind his (0.5 SD). **C1 stands, and its
 reason "the frame is not settled" is replaced by this table.** C2's range is filed as he
 prints it, in his frame: the shift at the pogonion (0.6; 2.2) is small against the range's
-width (15; 14), and is said with the number, not applied to it.
+width (15; 14), and is said in this text and in the code's comment beside the reading
+(`homo/facies.rs`, P18), not applied to it and not carried as data.
 
 *The landmarks* (his figures; the words from Legan and Burstone as quoted by Al-Jasser 2003,
 a secondary source of unclear licence, labelled so). Ls and Li are "a point indicating the
