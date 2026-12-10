@@ -437,3 +437,186 @@ fn a_number_given_and_not_used_is_said_by_formae_get() {
         assert!(n <= MAX_SHORT_BYTES, "{}: {n} bytes", w.name());
     }
 }
+
+/// Every word and alias, its numbers given or not.
+fn every_found() -> Vec<formae::Found> {
+    let mut words: Vec<formae::Found> = formae::forms().iter().map(|f| formae::Found { form: f, alias: None }).collect();
+    words.extend(formae::aliases().iter().map(|a| formae::find(a.name, Some(a.kind)).unwrap()));
+    words
+}
+
+/// A number's values that print longest in its range: its least, its greatest and one with many
+/// digits (a third of the way up; whole for a whole number).
+fn long_values(p: &formae::Param) -> [f64; 3] {
+    let third = p.min + (p.max - p.min) / 3.0;
+    [p.min, p.max, if p.integer { third.round() } else { third }]
+}
+
+/// `formae_get`'s answer for `w` with the numbers `given`: `Ok` its answer, `Err` its refusal.
+fn get_with(w: &formae::Found, given: &[(&'static str, f64)], detail: u32, full: bool) -> Result<Json, String> {
+    let args: Vec<String> = given.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
+    get_tool(&j(&format!(r#"{{"name": "{}", "kind": "{}", "args": {{{}}}, "detail": {detail}, "full": {full}}}"#, w.name(), w.form.kind.name(), args.join(", "))))
+}
+
+/// The shortening's stage an answer is at (0 with no `args_shortened`), and the key's sentence
+/// is that stage's.
+fn stage_of(a: &Json) -> usize {
+    match a.get("args_shortened").and_then(Json::as_str) {
+        None => 0,
+        Some(s) => 1 + ARGS_SHORTENED.iter().position(|x| *x == s).unwrap_or_else(|| panic!("an unknown args_shortened: {s}")),
+    }
+}
+
+/// The short answer never refuses for its size: every word and alias with every number given (each
+/// at its default, its least, its greatest, a third of the way up, and at whichever of the last
+/// three prints longest), at the default detail and the greatest, answers at most
+/// `MAX_SHORT_BYTES` at the first stage of shortening that fits, and the longest of those answers
+/// holds the snippets and `not_used` whole, as the full answer has them.
+#[test]
+fn every_word_with_every_number_given_is_answered_short() {
+    let view = draw::view("isometric").unwrap();
+    let mut top = 0;
+    for w in every_found() {
+        let ps: Vec<formae::Param> = formae::params_of(&w).into_iter().take(MAX_ARGS).collect();
+        for detail in [formae::DETAIL_DEFAULT, formae::DETAIL_MAX] {
+            let longest = |p: &formae::Param| long_values(p).into_iter().max_by_key(|v| format!("{v}").len()).unwrap();
+            let sets: Vec<Vec<(&'static str, f64)>> = (0..5)
+                .map(|k| ps.iter().map(|p| (p.name, match k { 0 => p.default, 1..=3 => long_values(p)[k - 1], _ => longest(p) })).collect())
+                .collect();
+            let mut kept: Option<(usize, Json, Vec<(&'static str, f64)>)> = None;
+            for given in sets {
+                let a = match get_with(&w, &given, detail, false) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        assert!(!e.contains("would pass"), "{} at {detail}: refused for its size: {e}", w.name());
+                        continue;
+                    }
+                };
+                let n = a.to_string().len();
+                assert!(n <= MAX_SHORT_BYTES, "{} at {detail}: {n} bytes", w.name());
+                if a.get("snippets").is_none() {
+                    continue;
+                }
+                // The stage used is the first that fits.
+                let s = stage_of(&a);
+                top = top.max(s);
+                for earlier in 0..s {
+                    let m = at_stage(&a, &ps, &given, earlier).to_string().len();
+                    assert!(m > MAX_SHORT_BYTES, "{} at {detail}: stage {s} used where stage {earlier} fits ({m} bytes)", w.name());
+                }
+                if kept.as_ref().is_none_or(|k| n > k.0) {
+                    kept = Some((n, a, given));
+                }
+            }
+            if detail == formae::DETAIL_DEFAULT {
+                assert!(kept.is_some(), "{}: no set of numbers answers at the default detail", w.name());
+            }
+            let Some((_, a, given)) = kept else { continue };
+            // The snippets and `not_used` whole: the full answer's own (its snippets add a drawing
+            // of what it built), or where the full answer is refused, the library's own.
+            let snip = a.get("snippets").and_then(Json::as_object).unwrap();
+            let unused: Vec<String> = a.get("not_used").and_then(Json::as_array).map_or(Vec::new(), |u| u.iter().map(|x| x.as_str().unwrap().to_string()).collect());
+            let (want_snip, want_unused) = match get_with(&w, &given, detail, true) {
+                Ok(full) => (
+                    full.get("snippets").unwrap().clone(),
+                    full.get("not_used").and_then(Json::as_array).map_or(Vec::new(), |u| u.iter().map(|x| format!("{}: {}", x.get("name").and_then(Json::as_str).unwrap(), x.get("why").and_then(Json::as_str).unwrap())).collect()),
+                ),
+                Err(_) => {
+                    let spec = Spec::of(w, &given).unwrap();
+                    let names: Vec<&str> = given.iter().map(|g| g.0).collect();
+                    (snippets(&spec, &w, &given, detail, &view, None), spec.not_used(&names).iter().map(|u| format!("{}: {}", u.name, u.why)).collect())
+                }
+            };
+            for (k, v) in snip {
+                assert_eq!(want_snip.get(k), Some(v), "{} at {detail}: the snippet {k}", w.name());
+            }
+            assert_eq!(unused, want_unused, "{} at {detail}: not_used", w.name());
+        }
+    }
+    // (The greatest stage any word reaches is reported by the round that wrote this test.)
+    assert!(top >= 1, "no word was shortened: the test does not reach the shortening");
+}
+
+/// With no number given every word's short answer is the answer as it was before the shortening:
+/// nothing left out, no `args_shortened`, each line whole. The three longest are pinned at their
+/// sizes as measured before it (`C:/lv/lanes/f17/probe.log`, at eee04eee).
+#[test]
+fn with_no_number_given_the_short_answer_is_whole() {
+    for w in every_found() {
+        let a = get_with(&w, &[], formae::DETAIL_DEFAULT, false).unwrap_or_else(|e| panic!("{}: {e}", w.name()));
+        assert!(a.get("args_shortened").is_none(), "{}: {a}", w.name());
+        let lines: Vec<String> = formae::params_of(&w).iter().map(|p| arg_line(p, &[], 0)).collect();
+        let args: Vec<&str> = a.get("args").and_then(Json::as_array).unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert_eq!(args, lines, "{}", w.name());
+        assert!(args.iter().zip(formae::params_of(&w)).all(|(l, p)| l.ends_with(&format!(": {}", p.about))), "{}", w.name());
+    }
+    for (w, n) in [("mug", 3067), ("cup", 3066), ("double_cup", 3042)] {
+        assert_eq!(ok("formae_get", &format!(r#"{{"name": "{w}", "kind": "solid"}}"#)).to_string().len(), n, "{w}");
+    }
+}
+
+/// The stage used is the first that fits, with its sentence: the mug with one number given (its
+/// other lines lose their about text: stage 1), with two (one of them not used: stage 1), and
+/// with every number given (stage 2: stage 1 leaves out nothing there; 2,951 bytes, measured).
+#[test]
+fn the_mug_is_shortened_by_the_first_stage_that_fits() {
+    let mug = formae::find("mug", Some(Kind::Solid)).unwrap();
+    let ps = formae::params_of(&mug);
+    let all: Vec<(&'static str, f64)> = ps.iter().take(MAX_ARGS).map(|p| (p.name, p.default)).collect();
+    for (given, want) in [(vec![("profile", 1.0)], Some(1)), (vec![("profile", 1.0), ("rim_ratio", 0.8)], Some(1)), (all, Some(2))] {
+        let a = get_with(&mug, &given, formae::DETAIL_DEFAULT, false).unwrap();
+        let s = stage_of(&a);
+        assert!(a.to_string().len() <= MAX_SHORT_BYTES, "{given:?}");
+        if let Some(want) = want {
+            assert_eq!(s, want, "{given:?}: {a}");
+        } else {
+            assert!(s >= 2, "every number given: stage {s}: {a}");
+        }
+        assert_eq!(a.get("args_shortened").and_then(Json::as_str), Some(ARGS_SHORTENED[s - 1]), "{given:?}");
+        for earlier in 0..s {
+            assert!(at_stage(&a, &ps, &given, earlier).to_string().len() > MAX_SHORT_BYTES, "{given:?}: stage {earlier} fits");
+        }
+        // Each line at its stage: a given number keeps ", given X"; a line keeps its about text
+        // only where the stage keeps it.
+        let lines: Vec<&str> = a.get("args").and_then(Json::as_array).unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        for (l, p) in lines.iter().zip(&ps) {
+            let g = given.iter().find(|g| g.0 == p.name);
+            assert_eq!(l.contains(&format!(", given {}", g.map_or(f64::NAN, |g| g.1))), g.is_some(), "{l}");
+            assert_eq!(l.ends_with(&format!(": {}", p.about)), s == 1 && g.is_some(), "stage {s}: {l}");
+            assert_eq!(l.starts_with(&format!("{}=", p.name)), s < 3, "stage {s}: {l}");
+        }
+    }
+}
+
+/// The fit counts the sentence that says what was left out, and no stage leaves out the
+/// snippets, `not_used`, `count`, `proportion`, `detail` or `alias_of`: at a ceiling exactly a
+/// stage's size that stage is used; one byte under it, a later one (or none past stage 3).
+#[test]
+fn the_fit_counts_its_sentence_and_keeps_the_rest() {
+    for s in ARGS_SHORTENED {
+        assert!(Json::from(s).to_string().len() < 120, "{s}");
+    }
+    let tankard = formae::find("tankard", Some(Kind::Solid)).unwrap();
+    for (w, given) in [(formae::find("mug", Some(Kind::Solid)).unwrap(), vec![("profile", 1.0), ("rim_ratio", 0.8)]), (tankard, vec![("diameter", 0.1)])] {
+        let ps = formae::params_of(&w);
+        let whole = at_stage(&get_with(&w, &given, formae::DETAIL_DEFAULT, false).unwrap(), &ps, &given, 0);
+        let size = |s: usize| at_stage(&whole, &ps, &given, s).to_string().len();
+        for s in 1..=ARGS_SHORTENED.len() {
+            assert!(size(s) < size(s - 1), "{}: stage {s} is not shorter", w.name());
+            let (used, a) = first_fit(&whole, &ps, &given, size(s)).unwrap();
+            assert_eq!(used, s, "{}: at a ceiling of stage {s}'s size", w.name());
+            let Json::Obj(pairs) = &a else { panic!() };
+            let keys: Vec<&str> = pairs.iter().map(|p| p.0.as_str()).collect();
+            let Json::Obj(was) = &whole else { panic!() };
+            let mut want: Vec<&str> = was.iter().map(|p| p.0.as_str()).collect();
+            want.insert(want.iter().position(|k| *k == "args").unwrap() + 1, "args_shortened");
+            assert_eq!(keys, want, "{}: stage {s}", w.name());
+            for (k, v) in was.iter().filter(|p| p.0 != "args") {
+                assert_eq!(a.get(k), Some(v), "{}: stage {s} changed {k}", w.name());
+            }
+            let under = first_fit(&whole, &ps, &given, size(s) - 1);
+            assert!(under.as_ref().is_none_or(|u| u.0 > s), "{}: one byte under stage {s}'s size, stage {:?}", w.name(), under.map(|u| u.0));
+        }
+        assert!(first_fit(&whole, &ps, &given, size(0)).is_some_and(|f| f.0 == 0 && f.1 == whole));
+    }
+}
