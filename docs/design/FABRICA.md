@@ -4808,7 +4808,9 @@ Celebi's rows of HG6.
 
 **The lips in depth: text item (g), first part** (2026-12-09; the lead's by hand; text only,
 **reviewed once and corrected, nothing built**). Millimetres, man; woman, the median two on the anchor as
-built; heights above the tragion, depths in front of it.
+built; heights above the tragion, depths in front of it. Reviewed again in review 22 on
+2026-12-10 (`C:/lv/lanes/rev-nerv4/22/report.md`); its fixes made by a finisher and checked in
+that review's second round (`C:/lv/lanes/rev-nerv4/22/round2.md`).
 
 *What is built.* The mouth's four middle points stand at one depth, `mouth_forward` = −2 from
 the subnasale (the engine's own): subnasale 106.37; 100.88, and the upper lip's middle
@@ -4838,9 +4840,9 @@ stand 1 in front. The sign of `mouth_forward` is wrong for the lips, as the rese
 said on 2026-12-09; for the stomion, which lies in the cleft behind both lips, no figure is
 filed.
 
-*Proposed* (reviewed once: `C:/lv/lanes/rev-nerv4/21`, the reviewer's report in its message,
-"build from it after these text fixes"; the eight are made here by the lead and are not
-re-reviewed; no number mismatched).
+*Proposed* (reviewed once: the first review's report was in the reviewer's message and no file
+was kept; "build from it after these text fixes"; the eight made here by the lead were
+reviewed in review 22, as the opening says; no number mismatched).
 
 - M0. *Which points these are, assumed and said.* `upper_mid` and `lower_mid` are the
   vermilion's borders in the middle (the stomion plus and minus the filed red heights; Farkas's
@@ -4853,22 +4855,33 @@ re-reviewed; no number mismatched).
   here). **Answered by B12 (the part after the chin's): the two lips' points are his; the
   enlargement's bound is 0.5.**
 - M1. `upper_mid` and `lower_mid` each get a depth of their own: Celebi's distance in front
-  of the subnasale-to-pogonion line at the point's own height, by sex, not scaled (as the
-  filed red heights are not; the line they hang from scales with the face). On the median
-  two: the upper lip 108.88; 102.42 (2.51; 1.54 in front of the subnasale), the lower lip
-  105.66; 99.97 (0.71; 0.91 behind it). Two numbers of the mouth, `upper_protrusion` and
-  `lower_protrusion`, filed with Celebi's sample, each with his range by the one rounding
-  rule (mean and SD).
+  of the subnasale-to-pogonion line, perpendicular to the line, at the point's own height, by
+  sex, not scaled (as the filed red heights are not; the line they hang from scales with the
+  face). On the median two: the upper lip 108.88; 102.42 (2.51; 1.54 in front of the
+  subnasale; a horizontal reading would give 108.86; 102.41), the lower lip 105.66; 99.97
+  (0.71; 0.91 behind it). Two numbers of the mouth, `upper_protrusion` and
+  `lower_protrusion`, filed with Celebi's sample, each with the source range the rule gives
+  ("Ranges" above: his mean less and plus 3 SD, mean and SD each widened by half the last
+  printed digit): the upper lip −1.40 to 9.20; −3.70 to 9.30, the lower lip −3.50 to 8.30;
+  −2.90 to 7.10. What the generator accepts for each, the lead's choice, 2026-12-10: −0.010
+  to 0.015 m.
 - M2. `sublabiale` stands Celebi's sulcus depth behind the line from the placed lower lip to
-  the pogonion at its own height: 98.42; 92.47, which is 1.74; 2.62 behind the pogonion.
-- M3. *The stomion is tied to the placed lips:* 1.2 behind the rearmost of the two lips'
-  middles (the engine's own figure, today's 1.29; 1.09 at the means rounded), so that "the
-  stomion behind both lips" holds over the whole of M1's ranges by construction. A stomion
+  the pogonion, perpendicular to the line, at its own height: 98.42; 92.47, which is 1.74;
+  2.62 behind the pogonion. The number is `sulcus_depth` (5.4; 5.9), filed with Celebi's
+  sample like the two protrusions, with the source range by the same rule, 0.40 to 10.40;
+  0.90 to 10.90. What the generator accepts, the lead's choice, 2026-12-10: 0 to 0.015 m.
+- M3. *The stomion is tied to the placed lips:* it stands exactly `cleft_depth` behind the
+  rearmost of the two lips' middles (1.2 by default: the engine's own figure, today's 1.29;
+  1.09 at the means rounded), so that by construction, over the whole of M1's ranges, the
+  stomion is never in front of either lip, and behind both wherever `cleft_depth` is above 0
+  (at the default 1.2, on every body of the grid). A stomion
   fixed 2 behind the subnasale would fail it below about two thirds of an SD under Celebi's
   lower-lip mean. On the median two the stomion moves 0.09 forward; 0.11 back, and the mouth's
-  corners with it. `mouth_forward` is no longer a number of the plan; the cleft's 1.2 is, and
-  nothing filed supports or rules out the 4.4; 3.7 it leaves between the upper lip's middle
-  and the stomion.
+  corners with it. `mouth_forward` is no longer a number of the plan; the cleft's 1.2 is, as
+  `cleft_depth` (the engine's own; what the generator accepts, the lead's choice, 2026-12-10:
+  0 to 0.006 m). `upper_protrusion`, `lower_protrusion`, `sulcus_depth` and `cleft_depth`
+  replace the mouth's `forward` (which accepted −0.015 to 0.015). Nothing filed supports or
+  rules out the 4.4; 3.7 it leaves between the upper lip's middle and the stomion.
 - M4. *Against the other two filed figures for the lips' front:* Young's design values have
   it 1 in front of the subnasale (each printed to a millimetre, so 0 to 3), and Robbins's
   clay about 4 (small female, large male). M1's 2.51; 1.54 lies between them.
@@ -4883,15 +4896,18 @@ re-reviewed; no number mismatched).
   item (g)'s second part, not a number's source here.
   **Settled since by C1 of the chin's part below: the chin is not moved,** and the angle is a
   comparison there; the depths printed in M1 and M2 stand.
-- Owed with it: the figures over the grid (the line's slope varies by body); what a lip
-  3.9 in front of the line does to the head's form when the face is built (DISTANCE_FIELDS
-  7.16's crease at the lips' line).
+- The figures over the grid (the line's slope varies by body) are counted in the last part
+  before section 12 ("The chin's reading and the lips' placement over the grid"). Owed with
+  it: what a lip 3.9 in front of the line does to the head's form when the face is built
+  (DISTANCE_FIELDS 7.16's crease at the lips' line).
 
 **The chin against Celebi: text item (g), second part** (2026-12-09; the lead's by hand; text
 only, nothing built; reviewed once, "build from it after these text fixes", every number
-recomputed and none mismatched; the seven fixes are made here by the lead and are not
-re-reviewed). Millimetres and degrees, man; woman, the median two on the anchor as built;
-depths in front of the tragion.
+recomputed and none mismatched; the seven fixes made here by the lead were reviewed in
+review 22 on 2026-12-10, `C:/lv/lanes/rev-nerv4/22/report.md`, and its own fixes, made by a
+finisher, checked in that review's second round, `C:/lv/lanes/rev-nerv4/22/round2.md`).
+Millimetres and degrees, man; woman, the median two on the anchor as built; depths in front of
+the tragion.
 
 *What the anchor changed.* P18's row above was written before the anchor: the pogonion stood
 12.0; 11.2 behind the subnasale against Celebi's 7.1; 9.3. The menton's height comes from the
@@ -4919,7 +4935,7 @@ and his two distances do not say one thing for the men: on the built heights (th
 distances make an angle of 11.08; 14.89, against his printed 13.6; 14.7. The women's agree;
 the men's differ by 2.5°. Heights alone would have to be about 19% shorter, for the men only;
 a tilt of the head changes neither side to first order; a mean of angles differs from the
-angle of the means by about 0.1° here. That leaves a misprint or a definition the engine
+angle of the means by about 0.1; 0.2° here (B12 section 7: −0.12; −0.22). That leaves a misprint or a definition the engine
 cannot check (request 19). The distances are used; the angle is a comparison.
 
 *His frame against ours.* His distances are along a horizontal constructed 7° from the line
@@ -4941,25 +4957,32 @@ filed excludes a small one.
   and 7.2 (by the glabella) or 6.5 (by the subnasale) of the woman. The reasons to stay: the
   built readings are 0.1; 0.4 SD from his means; the frame is not settled; and it would be one
   filed mean (the Norms' depth) corrected by another through the one number that has none.
-  `r_ch` is the one length of the face that does not scale with it, by oversight and not by
-  choice: scaled by the menton-to-sellion length the woman's would be 9.22 and her chin would
+  `r_ch` is one of the face's unscaled lengths (the others: the corner's and the cheek's
+  set-backs, the brow's set-back behind the sellion, the red heights, M1's protrusions, M2's
+  `sulcus_depth` and M3's cleft); it is unscaled by oversight and not by choice: scaled by the
+  menton-to-sellion length the woman's would be 9.22 and her chin would
   read −1.51 against the glabella's vertical (0.29 SD). Left until the head's form reads the
   chin's radius.
 - C2. **P18 is resolved as a reading with a range, not as a default taken:** the chin's
   number becomes "the pogonion in front of the glabella's vertical" (−1.03; −0.73), filed
-  against his printed row with its sample and his range by the one rounding rule (the mean
-  less and plus one SD: −9.5 to 5.7; −10.4 to 3.4 before the rounding's widening), in place
-  of `forward` against the stomion, which the lips' part above moves. It is the row with a
-  printed SD, and it sets two constructions against each other (the glabella by P1's rule
-  from the Norms' nasion depth; the pogonion from the Norms' gnathion depth and the survey's
-  menton height), so it can fail. What it costs, said: it is twice as sensitive to the
-  unsettled frame as the difference against the subnasale; it is loose (the man's median
-  would have to move 6.7 forward or 8.5 back to leave it, the woman's 4.1 or 9.7); and one SD
-  either side holds about two thirds of a clinic's 48, so it catches a gross fault and is not
-  a statement about who has which chin. Whether every accepted body holds it is not known:
-  **owed, the count over the grid, before the range is attached** (as L6's was). **Counted
-  since (the last part before section 12): 16 women fall outside it as printed, one man as
-  restated; the recommendation there is to report it and not attach it.**
+  against his printed row with its sample and **the range the rule gives it** (the lead's
+  decision, 2026-12-10; "Ranges" above: his mean less and plus 3 SD, mean and SD each widened
+  by half the last printed digit): −24.9 to 21.1; −24.4 to 17.4 in his frame as printed, and
+  every body of the 4,476-body grid lies inside it by at least 15.44; 12.76. It takes the
+  place of `forward` against the stomion, which the lips' part above moves. Beside it stands a
+  **named comparison, "one SD either side of his mean"** (−9.5 to 5.7; −10.4 to 3.4 before the
+  rounding's widening), never called the rule or the range: it is where about two thirds of
+  his 48 lie, and a reading outside it is reported as such and refuses nothing. It is the row
+  with a printed SD, and it sets two constructions against each other (the glabella by P1's
+  rule from the Norms' nasion depth; the pogonion from the Norms' gnathion depth and the
+  survey's menton height), so it can fail. What it costs, said: it is twice as sensitive to
+  the unsettled frame as the difference against the subnasale; and even one SD either side
+  is loose (the man's median would have to move 6.7 forward or 8.5 back to leave it, the
+  woman's 4.1 or 9.7). **P18 stays a reported reading, not attached:** one of build item
+  (d)'s comparisons, pinned and never a target. **Counted since (the last part before
+  section 12): every body inside the rule's range; against one SD either side, unwidened, 16
+  women outside as printed and one man as restated, and with the rule's widening 15 women as
+  printed and none as restated.**
 - C3. The woman's chin 2.8 in front of his women's mean (by the glabella), and both medians'
   angle 0.8 SD under his, are said and not mended.
 - C4. **The lips' part above stands as written:** the pogonion does not move, so M1's and
@@ -4971,8 +4994,10 @@ filed excludes a small one.
 
 **What research file B12 gives the chin and the lips** (2026-12-09; the research side's answer
 to request 19, filed as `docs/research/library/B12-celebi-2013-frame-landmarks-vertical.md`;
-read into this text by the lead by hand, **not reviewed, nothing built**). Millimetres and
-degrees, man; woman, the median two as built.
+read into this text by the lead by hand, **reviewed in review 22, nothing built**: review 22
+on 2026-12-10, `C:/lv/lanes/rev-nerv4/22/report.md`, its fixes made by a finisher and checked
+in its second round, `C:/lv/lanes/rev-nerv4/22/round2.md`). Millimetres and degrees, man;
+woman, the median two as built.
 
 *The frame, answered.* Celebi's horizontal is the line sella to nasion turned 7° nose-end
 down about the nasion (his Figure 1, as Legan and Burstone's analysis; the original paper
@@ -4996,16 +5021,18 @@ figure), beside the built face:
 The woman's chin, 2.8 in front of his mean in his frame, is 0.6 in front in ours; what is
 left of her difference sits at the subnasale, 1.9 behind his (0.5 SD). **C1 stands, and its
 reason "the frame is not settled" is replaced by this table.** C2's range is filed as he
-prints it, in his frame: the shift at the pogonion (0.6; 2.2) is small against the range's
-width (15; 14), and is said with the number, not applied to it.
+prints it, in his frame: the shift at the pogonion (0.6; 2.2) is said with the number, not
+applied to it, and it is this shift that decides whether the foremost women lie inside one SD
+either side of his mean (the grid part below).
 
 *The landmarks* (his figures; the words from Legan and Burstone as quoted by Al-Jasser 2003,
 a secondary source of unclear licence, labelled so). Ls and Li are "a point indicating the
 mucocutaneous border" of each lip: the vermilion's borders, which is what `upper_mid` and
 `lower_mid` are. **M0's assumption holds for the two lips.** The sulcus's point is "the
 point of greatest concavity in the midline between the lower lip and chin", its depth taken
-to the line from Li to Pg′, printed with a minus sign that is the paper's convention (the
-magnitude is the depth, as M2 took it); `sublabiale` is placed at a filed height, not at the
+to the line from Li to Pg′, printed with a minus sign that the research side reads as the
+paper's convention (B12 2.1: its reading, not a statement in the paper; the magnitude is the
+depth, as M2 took it); `sublabiale` is placed at a filed height, not at the
 deepest point of a form that does not exist yet: still assumed. Pg′ is "the most anterior
 point on soft tissue chin", which the built pogonion is by construction.
 
@@ -5042,22 +5069,31 @@ with the shift said. Request 19 is answered save Legan and Burstone's own text a
 heights, which the paper does not print.
 
 **The chin's reading and the lips' placement over the grid** (2026-12-09; counted by the lead
-by hand with a throwaway test over `review_grid()` on `nervus::caput::asked_points`, not kept
-and not reviewed: the coder's own grid test pins them from the built code; logs
-`C:/lv/lanes/grid-lips-chin.txt` and `grid-lips-chin-restated.txt`; millimetres, man; woman).
+by hand with a throwaway test over `review_grid()` on `nervus::caput::asked_points`, not kept;
+recounted in review 22 on 2026-12-10 by a test of the reviewer's own, kept at
+`C:/lv/lanes/rev-nerv4/22/zz_rev22_throwaway.rs` (report `C:/lv/lanes/rev-nerv4/22/report.md`;
+its fixes made by a finisher and checked in its second round,
+`C:/lv/lanes/rev-nerv4/22/round2.md`): the coder's own grid test pins them from the built code;
+logs `C:/lv/lanes/grid-lips-chin.txt` and `grid-lips-chin-restated.txt`; millimetres, man;
+woman).
 All 4,476 bodies emit (2,232 men, 941 of them held; 2,244 women, 896 held). Every extreme
 below is the head trait at +3 or −3 on the shortest lightest or the tallest heaviest body.
 
 - *C2's reading, the pogonion in front of the glabella's vertical:* −8.94 to 5.66; −8.06 to
-  4.65. Against his printed mean less and plus one SD (−9.5 to 5.7; −10.4 to 3.4): every man
-  is inside, the foremost by 0.04; **16 of the 2,244 women are outside at the front end, 6 of
-  them held.** Against his rows restated in our frame by B12 (−8.87 to 6.33; −8.21 to 5.59):
-  every woman is inside, the rearmost by 0.15; **one man is outside at the back end by 0.07**
-  (not held). So neither form of the range holds every accepted body, and the one that nearly
-  does holds by less than the frame's own uncertainty. **The lead's recommendation, not
-  reviewed: P18 becomes the reading as C2 says, reported with his range beside it and not
-  attached** (as H3 is reported and L6 was not attached), until the frame is settled; a range
-  that holds by 0.04 refuses bodies on noise.
+  4.65. Counted against three named ranges:
+  (i) *One SD either side of his mean, not widened.* As printed (−9.5 to 5.7; −10.4 to 3.4):
+  every man is inside, the foremost by 0.042; **16 of the 2,244 women are outside at the front
+  end, 6 of them held.** Restated in our frame by B12 (−8.87 to 6.33; −8.21 to 5.59): every
+  woman is inside, the rearmost by 0.151; **one man is outside at the back end, at −8.944**
+  (not held).
+  (ii) *One SD either side with the rule's widening* (his mean less and plus (SD + 0.1)): **15
+  women outside the printed form** (6 held); none of either sex outside the restated form, the
+  man inside by 0.026.
+  (iii) *The rule's range* (C2): every body inside, by at least 15.44; 12.76.
+  **The lead's decision, 2026-12-10: P18 is a reported reading with the rule's range and the
+  one-SD band beside it, not attached** (as H3 is reported and L6 was not attached). The
+  one-SD band holds or fails bodies by less than the frame's own uncertainty, so no count
+  against it refuses anything.
 - *The subnasale in front of the glabella's vertical:* 3.32 to 6.91; 3.37 to 6.71: inside his
   mean less and plus one SD for every body, in his frame and restated.
 - *The convexity angle:* 3.94 to 16.35; 5.09 to 16.90 (his 9.4 to 17.8; 9.6 to 19.8): the low
@@ -5067,8 +5103,10 @@ below is the head trait at +3 or −3 on the shortest lightest or the tallest he
   lower lip's 4.23 behind to 2.63 in front; 4.28 behind to 1.85 in front.
 - *M2 over the grid:* the sublabiale 6.18 to 8.61; 6.68 to 8.75 behind the placed lower lip,
   always; against the pogonion's depth 3.97 behind to 1.52 in front; 4.39 behind to 0.43 in
-  front. Where the chin recedes the sulcus point is in front of the pogonion's depth and still
-  behind the line to it: **no relation "the sublabiale behind the pogonion" may be written.**
+  front; the sublabiale stands in front of the pogonion's depth on 120 men and 5 women
+  (review 22's count). Where the chin recedes the sulcus point is in front of the pogonion's
+  depth and still behind the line to it: **no relation "the sublabiale behind the pogonion"
+  may be written.**
 - *M3 over the grid:* the stomion moves from where it is built by 3.43 back to 3.43 forward;
   3.48 back to 2.65 forward, the mouth's corners with it.
 - *Built today, for the comparison:* the upper lip's middle 2.10 behind to 1.17 in front of
