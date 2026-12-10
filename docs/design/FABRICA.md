@@ -2292,7 +2292,7 @@ plumbing, but its tests pin weights, so it lands after 2).
      0.90 ns a unit**; the reading alone, **10,687 ms**, field readings for the person
      **2,497,144 whole + 38,064 undivided** (against the bounds of 9,265,968 and 38,448: J9),
      for `knee_l` **476,334 + 6,408**; at the build's 0.90 ns a unit, **11,929,349,518 units
-     for the person and 2,271,528,823 for `knee_l`**. So the reading takes about nine times the
+     for the person and 2,271,528,823 for `knee_l`**: **a time ratio, not work units, and not asserted** (the review `rev-cutis/4`, finding 12: the reading's "units" are its time over the build's ns a charged unit, taken under load; the build line's "ok" says only that the build returned `Ok`; `knee_l`'s share weighs an undivided reading as a whole-field one; the printed row says so). So the reading takes about nine times the
      median man's whole build at his grid, in time and so in units: a figure for item 3's
      charge (T6) and for the lead, not judged here;
      (xiii) **the order** (the review `rev-cutx/3`, finding 8), on hand-made lists of eight

@@ -276,7 +276,12 @@ fn main() {
 /// then the skin widths' reading alone on the same man (`homo::junctura::widths`, his field made
 /// before the clock starts), its time, its field readings for the person and for `knee_l`, and the
 /// units they come to at the build's ns a unit (the joint's time taken as the person's in
-/// proportion to its field readings). Nothing about time is asserted.
+/// proportion to its field readings). Nothing about time is asserted, and the row asserts nothing:
+/// the build line's "ok" says only that the build returned `Ok`, and its ratio is the build's own ns
+/// a charged unit; the reading's "units" are its time over that ratio, a time ratio taken on
+/// whatever load the machine has, not work units the reading is charged (it is charged none);
+/// `knee_l`'s share weighs an undivided reading as a whole-field one, which nothing measures; and
+/// `report` reads the clock again after `build_ns` is taken (a few microseconds apart).
 fn junctura() {
     use specula_corpus::{Body, Sex};
     use specula_model::homo::{junctura, resolution_for, Homo, SHAPING};
@@ -288,7 +293,7 @@ fn junctura() {
     let built = specula_model::build(&text, &specula_model::BuildParams { library: Some(&lib), ..specula_model::BuildParams::new(&style) });
     let build_ns = t0.elapsed().as_nanos() as f64;
     let work = built.as_ref().map_or(0, |m| m.extras.work);
-    report("junctura: the median man's build at his grid", t0, work, if built.is_ok() { "ok" } else { "refused" });
+    report("junctura: the median man's build at his grid", t0, work, if built.is_ok() { "ok (returned Ok; not asserted)" } else { "refused" });
     let ns_a_unit = build_ns / work.max(1) as f64;
     let field = man.field().unwrap();
     let t0 = Instant::now();
@@ -301,7 +306,7 @@ fn junctura() {
             let units = ns / ns_a_unit;
             let knee_units = units * readings(knee) / readings(all).max(1.0);
             println!(
-                "junctura: the median man's widths read alone {:>12.0} ms  field readings: person {} whole + {} undivided, knee_l {} + {}  units at the build's {:.2} ns a unit: person {:.0}, knee_l {:.0}",
+                "junctura: the median man's widths read alone {:>12.0} ms  field readings: person {} whole + {} undivided, knee_l {} + {}  time over the build's {:.2} ns a unit (a time ratio, not work units; not asserted): person {:.0}, knee_l {:.0}",
                 ns / 1e6,
                 all.whole,
                 all.undivided,
