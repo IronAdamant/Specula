@@ -537,13 +537,24 @@ the engine's thinning of that frame (`pictura::drawn_bound`: a stream's indices 
 power-of-two stride `rarus::stride(keep)` the evaluator steps by; each birth all its particles) times the texels one
 particle writes **on the mean** (`particle_texels`: its root-mean-square size and streak at the view's centre depth,
 widened to `MIN_TEXELS`, a texel of rounding each way, half again for the particles nearer the eye) times the share of
-its texture a particle at its peak alpha writes, plus one; the frame's particles held to the evaluator's 12,000, the
-emitters whose particles write the most charged first; and the texels watched, the projected reach of every emitter
+its texture a particle at its peak alpha writes, plus one, **held to the texels of its emitter's rect on the canvas**
+(2026-12-11, a mend of F2: until then held only to the whole canvas); the frame's particles held to the evaluator's
+12,000, the emitters whose particles write the most charged first; and the texels watched, the projected reach of every emitter
 alive then or the frame before, plus the watch's cells (a window's first frame watches the whole view). Nothing in it
 reads a particle, so it is the same value whatever the instance's seed or its emitters' names. Until then it sampled
 one instance's own particles ten times a second, and whether a composition was called unverifiable changed with the
 seed (twelve fire corners at radius 5 or 0.03, height 3 and size 10 were estimated at 55.2 to 56.2 M at one seed and
 under the 55 M ceiling at another).
+
+**Why the clamp by the emitter's rect is sound.** A particle writes only the texels of the canvas whose centres lie
+inside its quad, and its quad lies inside its emitter's rect (`pictura::emitter_rect`: the projection of the sphere
+about the emitter whose radius is its reach, `Emitter::reach`, which holds the farthest a particle travels, its streak
+and its quad's half diagonal at the budget's largest size boost of 1.5, times the instance's scale and its `speed`
+and `size` multipliers where above 1; the check places no track and no wind; the whole view when the sphere reaches
+the near plane), except that a thin particle widened to `MIN_TEXELS` reaches at most √2/2 of that past its centre. So
+one particle is charged at most its emitter's rect grown by one texel each side, and `MIN_TEXELS` more where the
+check widens thin particles (half a texel of rounding and the widening), and clipped to the canvas; the texture's written share is applied before this clamp,
+never after, since the part of a quad larger than the canvas that is in view may be all written.
 
 **It is an estimate held by tests, not a proven bound; the run's stop bounds the check's time.** One particle may
 write more than its emitter's mean, so the drawn part is not a bound on one frame; only its count of particles is

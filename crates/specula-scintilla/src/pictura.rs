@@ -720,7 +720,8 @@ fn views(effect: &Effect) -> Vec<View> {
 ///   thinning of that frame ([`drawn_bound`]: the stride [`rarus::stride`] steps its indices by)
 ///   times the texels one of them writes **on the mean** ([`particle_texels`]: its root-mean-square
 ///   size and streak at the view's centre depth, half again for the particles nearer the eye),
-///   times the share of its texture a particle at its peak alpha writes, plus one; the frame's
+///   times the share of its texture a particle at its peak alpha writes, plus one, held to the
+///   texels of its emitter's rect on the canvas (all a particle can write); the frame's
 ///   particles held to the evaluator's 2 × [`MAX_PARTICLES`], the emitters whose particles write
 ///   the most charged first;
 /// - **watched:** for every layer, the projected reach of every emitter alive this frame or the
@@ -819,6 +820,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
                 Some([x0, y0, x1, y1]) => [(x0 / t - 1.0).max(0.0), (y0 / t - 1.0).max(0.0), (x1 / t + 1.0).min(gw as f32), (y1 / t + 1.0).min(gh as f32)],
             })
             .collect();
+        let most: Vec<f64> = effect.emitters.iter().map(|e| most_texels(&inst, e, focal, opts)).collect();
         let mean: Vec<f64> = effect.emitters.iter().map(|e| f64::from(particle_texels(&inst, e, focal / EYE_DISTANCE, min_px, t))).collect();
         for &(a, b) in &spans {
             let frames = dmath::ceil_f64((b - a) * opts.fps) as u32;
@@ -841,7 +843,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
                         continue;
                     }
                     let count = drawn_bound(e, rate, at, thin.plans[k].keep);
-                    items.push(((mean[k] * share[k] + 1.0).min(texels), count));
+                    items.push(((mean[k] * share[k] + 1.0).min(most[k]), count));
                 }
                 // The evaluator gives at most `2 × MAX_PARTICLES` particles a frame: charged to the
                 // emitters whose particles write the most first.
@@ -932,6 +934,21 @@ fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)
 /// [`MIN_TEXELS`], with a texel of rounding each way, and half again for the particles nearer the
 /// eye than the emitter. Not a bound on one particle: over the many a frame draws, a bound on
 /// their sum (held by the tests).
+///
+/// [`estimate_parts`] charges a particle at most the texels of its emitter's rect, and that is
+/// sound: a particle writes only the texels of the canvas whose centres lie inside its quad
+/// (`Canvas::draw`, `Canvas::draw_flat`), and its quad lies inside its emitter's rect
+/// ([`emitter_rect`]: the projection of the sphere about the emitter of radius its reach, which
+/// holds the farthest a particle travels, its streak, and its quad's half diagonal at the
+/// budget's largest size boost, times the scale and the `speed` and `size` multipliers when
+/// above 1; the check places no track and no wind), except that a particle widened to
+/// [`MIN_TEXELS`] reaches at most √2/2 of that past its centre. So the texel centres one particle
+/// can write lie in the rect grown by half a texel and that widening, which [`most_texels`]'s one
+/// texel each side, and [`MIN_TEXELS`] more where the check widens, cover, on the canvas; where
+/// the rect is `None` (the sphere
+/// reaches the near plane) the clamp is the whole canvas. The share of its texture a particle
+/// writes is applied before the clamp, never after: the part of a quad larger than the canvas
+/// that is in view may be all written.
 fn particle_texels(inst: &Instance, e: &crate::effect::Emitter, k: f32, min_px: f32, t: f32) -> f32 {
     const N: usize = 32;
     let r = e.size_random;
@@ -953,6 +970,25 @@ fn particle_texels(inst: &Instance, e: &crate::effect::Emitter, k: f32, min_px: 
     let w = (width * k).max(min_px) / t;
     let h = ((width + long) * k).max(min_px) / t;
     1.5 * (w + 1.0) * (h + 1.0)
+}
+
+/// The most texels one particle of `e` can write at the check's texel and widening (`opts`): its
+/// emitter's rect ([`emitter_rect`]) grown by one texel each side and by a widened particle's
+/// width ([`MIN_TEXELS`] texels where the check widens), on the canvas; the whole canvas where the
+/// rect is the whole view. Why this is sound: [`particle_texels`].
+fn most_texels(inst: &Instance, e: &crate::effect::Emitter, focal: f32, opts: &Options) -> f64 {
+    let texel = opts.texel.max(1);
+    let (gw, gh) = (WIDTH.div_ceil(texel), HEIGHT.div_ceil(texel));
+    let t = texel as f32;
+    let pad = 1.0 + if opts.widen { MIN_TEXELS } else { 0.0 };
+    match emitter_rect(inst, e, focal) {
+        None => f64::from(gw * gh),
+        Some([x0, y0, x1, y1]) => {
+            let w = ((x1 / t + pad).min(gw as f32) - (x0 / t - pad).max(0.0)).max(0.0);
+            let h = ((y1 / t + pad).min(gh as f32) - (y0 / t - pad).max(0.0)).max(0.0);
+            f64::from(w * h).min(f64::from(gw * gh))
+        }
+    }
 }
 
 /// The screen box (pixels, clipped to the view) one emitter's particles can be drawn in, for an

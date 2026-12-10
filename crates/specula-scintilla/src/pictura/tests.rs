@@ -254,6 +254,82 @@ fn the_estimate_bounds_the_work() {
     assert!(worst.0 <= ESTIMATE_FACTOR && worst_small.0 <= ESTIMATE_FACTOR_SMALL, "the estimate is {:.2} times the work of {} and {:.2} times that of {} (least {least:.2})", worst.0, worst.1, worst_small.0, worst_small.1);
 }
 
+/// What one particle writes is at most what the estimate may charge it, its emitter's rect on the
+/// canvas ([`most_texels`], 2026-12-11): every particle of the particle lane's set, drawn alone at
+/// every frame of the check's windows and at each of its views (seed 0), widened as the check
+/// widens and not, never writes more texels than its emitter's clamp.
+#[test]
+fn a_particle_writes_at_most_its_emitters_rect() {
+    let focal = HEIGHT as f32 * 0.5 / dmath::tan((FOV_Y_DEG * 0.5).to_radians());
+    let (mut drawn, mut tight) = (0u64, 0.0f64);
+    for widen in [true, false] {
+        let opts = Options { widen, ..Options::default() };
+        for (name, e) in &estimate_corpus(24) {
+            let looks = looks(e, &[]);
+            let spans = windows(e, &Params::default());
+            for view in views(e) {
+                let inst = Instance { target: view.target, ..Instance::new(e, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
+                let most: Vec<f64> = e.emitters.iter().map(|m| most_texels(&inst, m, focal, &opts)).collect();
+                let (mut thin, mut ps) = (Thin::with_cap(opts.fill_cap), Vec::new());
+                let mut canvas = Canvas::new(opts.texel, &[(0.0, Curve::Clamp)], widen);
+                for &(a, b) in &spans {
+                    for i in 0..dmath::ceil_f64((b - a) * opts.fps) as u32 {
+                        let at = a + f64::from(i) / opts.fps;
+                        frame_particles(&inst, at, &mut thin, &mut ps);
+                        canvas.clear();
+                        for q in &ps {
+                            let k = usize::from(q.material).min(looks.len() - 1);
+                            let frames = e.emitters[k].flipbook.map_or(looks[k].grid, |fb| [fb.cols, fb.rows]);
+                            let before = canvas.writes;
+                            canvas.draw(q, &looks[k], frames);
+                            let w = canvas.writes - before;
+                            assert!(w as f64 <= most[k], "{name} ({}, widen {widen}), emitter {k} at {at:.3} s: a particle wrote {w} texels, its emitter's rect holds {}", view.name, most[k]);
+                            drawn += u64::from(w > 0);
+                            tight = tight.max(w as f64 / most[k]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 0 && tight > 0.5, "{drawn} particles drawn; the fullest wrote {tight:.2} of its clamp");
+}
+
+/// An emitter whose rect is partly off the view is charged at most its part of the view, not the
+/// view (the rect clipped before it is held to the canvas); one whose reach meets the near plane is
+/// charged at most the canvas, however large its particles (a quad 20 m across on a canvas of 32
+/// pixels a texel).
+#[test]
+fn an_emitter_is_charged_at_most_its_part_of_the_view() {
+    let focal = HEIGHT as f32 * 0.5 / dmath::tan((FOV_Y_DEG * 0.5).to_radians());
+    let opts = Options::default();
+    let texels = f64::from(WIDTH.div_ceil(opts.texel) * HEIGHT.div_ceil(opts.texel));
+    // Where the beam's view places the emitter (its centre near the view's lower left corner); a
+    // reach of 1.17 m projects to about 500 pixels each way, so its square (1,000 pixels a side)
+    // is larger than the view and its part on the view about two fifths of it.
+    let puff = effect(r##"{"emitters": [{"bursts": [{"time": 0, "count": 1}], "lifetime": 1, "size": 1.1, "speed": 0, "color": "#ffffff", "texture": "soft"}]}"##);
+    let inst = Instance::new(&puff, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([-2.45, -1.38, 0.0]));
+    let most = most_texels(&inst, &puff.emitters[0], focal, &opts);
+    let looks = looks(&puff, &[]);
+    let (mut thin, mut ps) = (Thin::default(), Vec::new());
+    frame_particles(&inst, 0.5, &mut thin, &mut ps);
+    let mut canvas = Canvas::new(opts.texel, &[(0.0, Curve::Clamp)], opts.widen);
+    for q in &ps {
+        canvas.draw(q, &looks[0], looks[0].grid);
+    }
+    assert!(canvas.writes > 0 && canvas.writes as f64 <= most && most < 0.5 * texels, "wrote {}, clamp {most} of {texels}", canvas.writes);
+    // A quad 20 m across, 3 m from the eye: its reach meets the near plane.
+    let huge = effect(r##"{"emitters": [{"bursts": [{"time": 0, "count": 1}], "lifetime": 1, "size": 20, "speed": 0, "color": "#ffffff", "texture": "soft"}]}"##);
+    let small = Options { texel: 32, ..Options::default() };
+    let canvas = f64::from(WIDTH.div_ceil(32) * HEIGHT.div_ceil(32));
+    let inst = Instance::new(&huge, Params::default(), eval::seed_of(1, 0.0, 0), 0.0, Placement::at([0.0; 3]));
+    assert_eq!(most_texels(&inst, &huge.emitters[0], focal, &small), canvas);
+    // At most two particles a frame (a burst's count, plus the stride bound's one) over the frames
+    // it lives (a second at 60 a second, and the frame it ends on), each at most the canvas.
+    let est = estimate_parts(&huge, &Params::default(), &small);
+    assert!(est[1] <= 2.0 * canvas * 61.0, "a quad larger than the view charged {} texels drawn, over two canvases of {canvas} a frame", est[1]);
+}
+
 /// The single-stroke beam the join's handoff names (16 segments, one stroke a second) is
 /// measured again under today's ceiling: its estimate was 60 million when every frame was charged
 /// the full fill cap; from its own extent it is a fraction of the ceiling.
