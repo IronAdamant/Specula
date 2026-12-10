@@ -1790,6 +1790,99 @@ fn the_measured_checks_estimate_holds_over_every_corner() {
     let _ = estimate_holds_over_the_library(1);
 }
 
+/// `e` as the `s`-th instance of a game draws it, as [`at_seed`] makes it (each emitter's stream
+/// keyed anew by a suffix to its name); seed 0 is the composition as it is.
+fn renamed(e: &specula_scintilla::Effect, s: u32) -> specula_scintilla::Effect {
+    let mut e = e.clone();
+    if s > 0 {
+        e.emitters.iter_mut().for_each(|m| m.name = format!("{}~{s}", m.name));
+    }
+    e
+}
+
+/// Every library word at its defaults, each composition once (an alias that composes what its
+/// entry does is left out).
+fn distinct_defaults() -> Vec<(&'static str, specula_scintilla::Effect)> {
+    let mut sets: Vec<(&'static str, specula_scintilla::Effect)> = Vec::new();
+    for w in words() {
+        let f = find(w).unwrap();
+        let e = compose(&f, &Args::defaults(&f), None).unwrap().effect;
+        if !sets.iter().any(|(_, x)| format!("{x:?}") == format!("{e:?}")) {
+            sets.push((w, e));
+        }
+    }
+    sets
+}
+
+/// The three fire corners of F2's table (2026-12-11), composed as the measuring tools see them
+/// (unrepaired): a narrow fire at size 10, the same three metres tall, and a wide one three metres
+/// tall.
+fn fire_corners() -> Vec<(String, specula_scintilla::Effect)> {
+    let f = find("fire").unwrap();
+    [&[("radius", 0.03), ("size", 10.0)][..], &[("radius", 0.03), ("height", 3.0), ("size", 10.0)], &[("radius", 5.0), ("height", 3.0), ("size", 10.0)]]
+        .iter()
+        .map(|args| {
+            let mut a = Args::defaults(&f);
+            for (k, x) in *args {
+                a.set(&f, k, &Json::from(*x)).unwrap();
+            }
+            (format!("fire {}", a.given_json()), crate::compose_unrepaired(&f, &a, None).unwrap().effect)
+        })
+        .collect()
+}
+
+/// **The measured check's estimate is the same at every seed** (F2, 2026-12-11: it sampled one
+/// seed's particles, and whether a composition was called unverifiable changed with the seed):
+/// every library word at its defaults, at eight seeds made as [`at_seed`] makes them, estimates
+/// bit for bit what it does at the first, part by part.
+#[test]
+fn the_measured_checks_estimate_is_the_same_at_every_seed() {
+    use specula_scintilla::pictura::{self, Options};
+    for w in words() {
+        let f = find(w).unwrap();
+        let e = compose(&f, &Args::defaults(&f), None).unwrap().effect;
+        let bits = |s: u32| pictura::estimate_parts(&renamed(&e, s), &Params::default(), &Options::default()).map(f64::to_bits);
+        let first = bits(0);
+        for s in 1..8 {
+            assert_eq!(bits(s), first, "{w}: the estimate's parts at seed {s} differ from seed 0's");
+        }
+    }
+}
+
+/// **The estimate is never under the work, at eight seeds** (an estimate held by tests, not a
+/// proven bound: F2, 2026-12-11): every library word at its defaults and the three fire corners of
+/// F2's table, each at eight seeds made as [`at_seed`] makes them, measured whole (no stop at a
+/// failing frame, no ceiling).
+#[test]
+fn the_measured_checks_estimate_is_never_under_the_work_at_eight_seeds() {
+    use specula_scintilla::pictura::{self, Options};
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let sets: Vec<(String, specula_scintilla::Effect)> = distinct_defaults().into_iter().map(|(w, e)| (w.to_owned(), e)).chain(fire_corners()).collect();
+    for (name, e) in &sets {
+        for s in 0..8 {
+            let m = pictura::measure_with(&renamed(e, s), &Params::default(), &all);
+            assert!(m.unverified.is_none(), "{name} seed {s}: {m:?}");
+            assert!(m.work <= m.estimate, "{name} seed {s}: work {} over its estimate {} (parts: work {:?})", m.work, m.estimate, m.work_parts);
+        }
+    }
+}
+
+/// **The three fire corners of F2's table are verifiable at every seed alike** (2026-12-11): the
+/// sampled estimate put them at 15.2 to 15.4 M, 30.4 to 35.2 M and 34.5 to 41.4 M by seed; the
+/// closed form puts them at 15.3, 33.0 and 45.4 M at every seed, under the ceiling of 55 M. Each,
+/// at eight seeds, through the check as an agent's spawn runs it (its default options): estimated
+/// under [`pictura::MAX_WORK`] and not answered unverified.
+#[test]
+fn the_fire_corners_are_verifiable_at_every_seed() {
+    use specula_scintilla::pictura;
+    for (name, e) in fire_corners() {
+        for s in 0..8 {
+            let m = pictura::measure(&renamed(&e, s), &Params::default());
+            assert!(m.estimate <= pictura::MAX_WORK && m.unverified.is_none(), "{name} seed {s}: estimated {} (ceiling {}): {:?}", m.estimate, pictura::MAX_WORK, m.unverified);
+        }
+    }
+}
+
 /// Each particle an emitter draws: its position's bits and its id.
 type Placed = Vec<([u32; 3], u32)>;
 

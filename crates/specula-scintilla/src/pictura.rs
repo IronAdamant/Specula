@@ -125,6 +125,14 @@ pub const MAX_WORK: u64 = 55_000_000;
 /// tenth of the ceiling or more (8.77 measured, the factor the next round above it), 20 below (19.01
 /// measured). It bounds how far the estimate may refuse what the check could have afforded; a
 /// check still stops itself at the ceiling whatever the estimate said.
+///
+/// **Not met by the closed form of 2026-12-11** (F2: the estimate made the same at every seed,
+/// each particle charged its emitter's mean texels face on): over the library's words and every
+/// 37th corner, 26.68 greatest where the work is under a tenth of the ceiling (smoke laid flat at
+/// size 10, its puffs seen edge on and charged face on), 9.56 greatest above (a fire of radius 5
+/// and size 10 with embers); a flat quad's drawn part 10.51 times what it writes. Whether these
+/// factors move or the estimate is made tighter is the lead's (docs/design/VFX.md, "The measured
+/// check").
 pub const ESTIMATE_FACTOR: f64 = 10.0;
 pub const ESTIMATE_FACTOR_SMALL: f64 = 20.0;
 /// The near plane (metres): nearer points are not drawn, as on the GPU.
@@ -441,100 +449,6 @@ impl Canvas {
         self.drawn = union(self.drawn, Some(r));
     }
 
-    /// The texels a particle's quad can touch (a box round it, as [`Canvas::draw`] bounds its
-    /// rows), how many it can write in the view, and how many its whole quad covers, in the view
-    /// or out of it, and for a quad unstretched (a square turned any way) the nearest and farthest
-    /// its visible part reaches from its centre, in half sides (`None`: off the view or behind the eye).
-    fn extent(&self, q: &Particle) -> Option<Extent> {
-        let area = |r: [u32; 4]| f64::from((r[2] - r[0]) * (r[3] - r[1]));
-        if q.facing != [0.0; 3] {
-            // The quad as `draw_flat` lays it (its own turn about its normal), corner by corner.
-            let n = q.facing;
-            let reference = if n[1].abs() > 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
-            let a0 = normalize(cross(reference, n));
-            let b0 = cross(n, a0);
-            let (sn, cs) = dmath::sin_cos(q.rotation);
-            let a = [a0[0] * cs + b0[0] * sn, a0[1] * cs + b0[1] * sn, a0[2] * cs + b0[2] * sn];
-            let b = [b0[0] * cs - a0[0] * sn, b0[1] * cs - a0[1] * sn, b0[2] * cs - a0[2] * sn];
-            let h = 0.5 * q.size;
-            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-            let mut corners = [[0.0f32; 2]; 4];
-            let mut near = f32::MAX;
-            let mut behind = false;
-            // In order round the square, so that the projected corners are the quadrilateral's.
-            for (k, (i, j)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].into_iter().enumerate() {
-                let p = [q.position[0] + h * (i * a[0] + j * b[0]), q.position[1] + h * (i * a[1] + j * b[1]), q.position[2] + h * (i * a[2] + j * b[2])];
-                match self.project(p) {
-                    Some((s, z)) => {
-                        corners[k] = s;
-                        near = near.min(z);
-                        lo = [lo[0].min(s[0]), lo[1].min(s[1])];
-                        hi = [hi[0].max(s[0]), hi[1].max(s[1])];
-                    }
-                    None => {
-                        behind = true;
-                        lo = [0.0, 0.0];
-                        hi = [WIDTH as f32, HEIGHT as f32];
-                    }
-                }
-            }
-            let r = self.texels(lo, hi)?;
-            let t = self.texel as f32;
-            if behind {
-                // A corner behind the eye: the quad reaches past the view's edge; all of it.
-                return Some((r, area(r), area(r), None));
-            }
-            // **Its area on the screen in closed form** (the doubt of 2026-11-28: a flat quad was
-            // charged the box of every turn of it, about twice its area face on and far more
-            // slanted). A square seen in perspective is a convex quadrilateral whose corners are
-            // the projected ones: its area A (the shoelace formula) and perimeter P, in texels.
-            // Texel centres inside a convex region number at most A + P/2 + 1 (the lattice-point
-            // bound for convex sets), which is what is charged for the whole quad.
-            //
-            // Its texture is not spread evenly over that area: a plane element dS at depth z
-            // (along the view's axis) is drawn over f²·D·dS / z³ pixels, D the eye's distance from
-            // the quad's plane (the solid angle dS·cos θ / r², over cos³ α of the image plane off
-            // the axis, with r cos α = z and r cos θ = D). So a share s of the texture's texels
-            // covers at most s·size²·f²·D / z_near³ pixels, z_near its nearest corner's depth (z is
-            // linear over the plane), however the texture lies on it: the quad is charged A·κ
-            // with κ = (size²·f²·D / z_near³) / A ≥ 1, so that [`sample_extent`]'s share of it is
-            // that bound, and the A + P/2 + 1 of its outline on top.
-            let shoelace = (0..4).map(|k| corners[k][0] * corners[(k + 1) % 4][1] - corners[(k + 1) % 4][0] * corners[k][1]).sum::<f32>().abs() * 0.5;
-            let perimeter: f32 = (0..4).map(|k| dist2(corners[k], corners[(k + 1) % 4])).sum();
-            let eye = [0.0, 0.0, EYE_DISTANCE];
-            let d = dot([q.position[0] - eye[0], q.position[1] - eye[1], q.position[2] - eye[2]], n).abs();
-            let most = q.size * q.size * self.focal * self.focal * d / (near * near * near);
-            let px = f64::from(shoelace.max(most).max(0.0)) / f64::from(t * t);
-            let whole = px + f64::from(perimeter / t) * 0.5 + 1.0;
-            return Some((r, area(r), whole, None));
-        }
-        let (c, d) = self.project(q.position)?;
-        let size = (q.size * self.focal / d).max(self.min_px);
-        let e = [q.position[0] + 0.5 * q.stretch[0], q.position[1] + 0.5 * q.stretch[1], q.position[2] + 0.5 * q.stretch[2]];
-        let s = match self.project(e) {
-            Some((ce, _)) => [2.0 * (ce[0] - c[0]), 2.0 * (ce[1] - c[1])],
-            None => [0.0, 0.0],
-        };
-        let sl = (s[0] * s[0] + s[1] * s[1]).sqrt();
-        let len = if sl > 1e-3 { size + sl } else { size };
-        let h = 0.5 * (len + size);
-        let r = self.texels([c[0] - h, c[1] - h], [c[0] + h, c[1] + h])?;
-        let t = self.texel as f32;
-        let whole = f64::from((len / t + 1.5) * (size / t + 1.5));
-        // Unstretched, the quad is its texture turned and scaled: what of it is in the view lies
-        // between the nearest and the farthest point of the visible box from its centre.
-        let reach = (sl <= 1e-3).then(|| {
-            let b = [r[0] as f32 * t, r[1] as f32 * t, r[2] as f32 * t, r[3] as f32 * t];
-            let dx = (b[0] - c[0]).max(c[0] - b[2]).max(0.0);
-            let dy = (b[1] - c[1]).max(c[1] - b[3]).max(0.0);
-            let fx = (c[0] - b[0]).abs().max((b[2] - c[0]).abs());
-            let fy = (c[1] - b[1]).abs().max((b[3] - c[1]).abs());
-            let half = (0.5 * size).max(1e-3);
-            [(dx * dx + dy * dy).sqrt() / half, (fx * fx + fy * fy).sqrt() / half]
-        });
-        Some((r, area(r).min(whole), whole, reach))
-    }
-
     /// Draws one particle (`look` its emitter's), as `particle.vert` and `particle.frag` do.
     fn draw(&mut self, q: &Particle, look: &Look, frames: [u32; 2]) {
         let flat = q.facing != [0.0; 3];
@@ -714,11 +628,6 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// The distance between two screen points.
-fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
-    ((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])).sqrt()
-}
-
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
@@ -799,82 +708,57 @@ fn views(effect: &Effect) -> Vec<View> {
     v
 }
 
-/// The work a check of `effect` would take at most, said before any is spent: a bound computed
-/// from the effect's own extent at the check's own view, frame by frame over the frames it draws.
-/// For each emitter at each frame: what the evaluator visits of it then and how many of those can
-/// be alive (its stream's births over its longest life, its bursts' cycles still alive), each at
-/// its own cost ([`eval::work_per_particle`]); the texels each of them can write (its largest
-/// size and streak at the nearest depth its box reaches, widened to [`MIN_TEXELS`], with the
-/// rounding of a slanted quad to texels), the frame's sum held to the fill cap; and, for every
-/// layer, the texels watched (the projected box of every emitter alive this frame or the last,
-/// and the watch's cells; a window's first frame watches the whole view). An emitter whose box
-/// reaches behind the near plane covers the view. Held against [`Measured::work`] by tests over
-/// the built-ins, random effects and the effects library's corners: never under it, and within
-/// a stated factor of it (docs/design/VFX.md, "The measured check").
+/// The work a check of `effect` would take, said before any is spent, **in closed form: the same
+/// value whatever the seed its particles are drawn with** (2026-12-11, F2 of the effects lane's
+/// triage: it sampled one seed's particles, so whether an effect was called unverifiable changed
+/// with the seed; twelve fire corners did). Frame by frame over the frames the check draws, at each
+/// of its views:
+/// - **evaluated:** what the evaluator visits and how many of those can be alive
+///   ([`frame_eval_bound`]: a stream's births over its longest life, a burst's cycles still alive),
+///   each at its own cost ([`eval::work_per_particle`]);
+/// - **drawn:** for each emitter alive, the most particles the evaluator can give at the engine's
+///   thinning of that frame ([`drawn_bound`]: the stride [`rarus::stride`] steps its indices by)
+///   times the texels one of them writes **on the mean** ([`particle_texels`]: its root-mean-square
+///   size and streak at the view's centre depth, half again for the particles nearer the eye),
+///   times the share of its texture a particle at its peak alpha writes, plus one; the frame's
+///   particles held to the evaluator's 2 × [`MAX_PARTICLES`], the emitters whose particles write
+///   the most charged first;
+/// - **watched:** for every layer, the projected reach of every emitter alive this frame or the
+///   last ([`emitter_rect`]), and the watch's cells; a window's first frame watches the whole view.
+///
+/// **An estimate held by tests, not a proven bound:** one particle may write more than the mean,
+/// so the drawn part is not a bound on one frame; over the frames of a check it is held never under
+/// [`Measured::work`] and within [`ESTIMATE_FACTOR`] of it by tests over the built-ins, random
+/// effects, the effects library's words at eight seeds and its corners (docs/design/VFX.md, "The
+/// measured check"). **What bounds a check's time is the run's own stop** once its work passes
+/// [`Options::max_work`], whatever the estimate said.
 pub fn estimate(effect: &Effect, params: &Params, opts: &Options) -> u64 {
     estimate_parts(effect, params, opts).iter().sum::<f64>() as u64
 }
 
-/// One emitter's particles in one sampled frame ([`sample_extent`]): their texels' box and how
-/// many texels they can write (`None`: none drawn).
-type Sampled = Option<([f32; 4], f64)>;
-/// What [`Canvas::extent`] says of one particle: its texels' box in the view, the texels it can
-/// write there, the texels its whole quad covers, and (unstretched) how far from its centre its
-/// visible part reaches, in half sides.
-type Extent = ([u32; 4], f64, f64, Option<[f32; 2]>);
-
-/// Rings of a frame's texels by their distance from its centre, out to a corner (√2 half sides).
-const RINGS: usize = 32;
-
-/// One flipbook frame's alphas, sorted: all of them, and ring by ring of distance from the
-/// frame's centre.
-struct FrameAlphas {
-    all: Vec<f32>,
-    rings: Vec<Vec<f32>>,
-}
+/// The share of one flipbook frame's texels (sampled to about 4,096) whose alpha is at least a
+/// given value: its alphas, sorted.
+struct FrameAlphas(Vec<f32>);
 
 impl FrameAlphas {
-    /// Frame `f` of `t` in a grid of `frames`, its texels sampled to about 4,096.
+    /// Frame `f` of `t` in a grid of `frames`.
     fn of(t: &Tex, f: usize, frames: [u32; 2]) -> Self {
         let c = t.cell(f as u16, frames);
         let (cw, ch) = (c.cw.max(1), c.ch.max(1));
         let n = cw * ch;
-        let (mut all, mut rings) = (Vec::new(), vec![Vec::new(); RINGS]);
-        for i in (0..n).step_by((n / 4096).max(1)) {
-            let (x, y) = (i % cw, i / cw);
-            let a = t.rgba.get((c.oy + y) * t.w + c.ox + x).map_or(0.0, |p| p[3]);
-            let (u, v) = ((x as f32 + 0.5) / cw as f32 * 2.0 - 1.0, (y as f32 + 0.5) / ch as f32 * 2.0 - 1.0);
-            let ring = ((u * u + v * v).sqrt() / std::f32::consts::SQRT_2 * RINGS as f32) as usize;
-            all.push(a);
-            rings[ring.min(RINGS - 1)].push(a);
-        }
+        let mut all: Vec<f32> = (0..n).step_by((n / 4096).max(1)).map(|i| t.rgba.get((c.oy + i / cw) * t.w + c.ox + i % cw).map_or(0.0, |p| p[3])).collect();
         all.sort_by(f32::total_cmp);
-        rings.iter_mut().for_each(|r| r.sort_by(f32::total_cmp));
-        FrameAlphas { all, rings }
+        FrameAlphas(all)
     }
 
-    /// The share of the frame's texels whose alpha is at least `need`: of all of them, or (with
-    /// `reach`, half sides from the centre) of those in the rings that reach overlaps, counted
-    /// whole (never fewer than the part of the frame the view shows).
-    fn share(&self, need: f32, reach: Option<[f32; 2]>) -> f64 {
-        let over = |v: &Vec<f32>| v.len() - v.partition_point(|&a| a < need);
-        let total = self.all.len().max(1) as f64;
-        match reach {
-            None => over(&self.all) as f64 / total,
-            Some([near, far]) => {
-                let ring = |r: f32| ((r / std::f32::consts::SQRT_2 * RINGS as f32).max(0.0) as usize).min(RINGS);
-                let (a, b) = (ring(near), (ring(far) + 1).min(RINGS));
-                self.rings[a.min(b)..b].iter().map(over).sum::<usize>() as f64 / total
-            }
-        }
+    /// The share of the frame's texels whose alpha is at least `need`.
+    fn share(&self, need: f32) -> f64 {
+        (self.0.len() - self.0.partition_point(|&a| a < need)) as f64 / self.0.len().max(1) as f64
     }
 }
-/// One emitter at one view: the texels one particle writes on the mean, its screen box in texels,
-/// how far its particles move and grow between two samples, and where one born since can be.
-type Bound = (f64, [f32; 4], [f32; 2], [f32; 4]);
 
 /// [`estimate`] by its parts, as [`Measured::work_parts`]: particles evaluated, texels drawn,
-/// texels watched.
+/// texels watched. Nothing in it reads a particle: the same at every seed by construction.
 pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64; 3] {
     let spans = windows(effect, params);
     let texel = opts.texel.max(1);
@@ -884,204 +768,142 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
     let focal = HEIGHT as f32 * 0.5 / dmath::tan((FOV_Y_DEG * 0.5).to_radians());
     let min_px = if opts.widen { MIN_TEXELS * t } else { 0.0 };
     let n_layers = layers(effect).len() as f64;
-    let per = (vigil::CELL / texel).max(1);
-    let cells = f64::from(gw.div_ceil(per) * gh.div_ceil(per));
+    let per_cell = (vigil::CELL / texel).max(1);
+    let cells = f64::from(gw.div_ceil(per_cell) * gh.div_ceil(per_cell));
     let rate = params.rate.max(0.0);
     let seeds = f64::from(seeds(effect, opts));
+    let n = effect.emitters.len();
     let mut total = [0.0f64; 3];
-    let mut alive: Vec<(f64, f64)> = vec![(0.0, 0.0); effect.emitters.len()];
-    let mut before: Vec<bool> = vec![false; effect.emitters.len()];
-    // The evaluation first (cheap, closed form): an effect whose evaluation alone is over the
-    // ceiling is refused without sampling anything.
-    let mut analytic_eval = 0.0;
+    let mut alive: Vec<(f64, f64)> = vec![(0.0, 0.0); n];
     for _ in views(effect) {
         for &(a, b) in &spans {
-            let n = dmath::ceil_f64((b - a) * opts.fps) as u32;
-            for i in 0..n {
-                analytic_eval += seeds * frame_eval_bound(effect, rate, a + f64::from(i) / opts.fps, &mut alive);
+            let frames = dmath::ceil_f64((b - a) * opts.fps) as u32;
+            for i in 0..frames {
+                total[0] += seeds * frame_eval_bound(effect, rate, a + f64::from(i) / opts.fps, &mut alive);
             }
         }
     }
-    total[0] = analytic_eval;
-    let sample = analytic_eval <= opts.max_work as f64;
-    let canvas = Canvas::new(texel, &[], opts.widen);
-    // Each emitter's built-in texture's alphas, frame by frame of its flipbook and ring by ring
-    // (an asset's: not known, all written).
-    let alphas: Vec<Option<Vec<FrameAlphas>>> = effect
+    // The share of each emitter's texture a particle at its peak alpha can write (a texel is
+    // written where the texture's alpha times the particle's is at least 1/512, `Canvas::shade`):
+    // the largest over its flipbook's frames; an asset's, all of it.
+    let share: Vec<f64> = effect
         .emitters
         .iter()
-        .map(|e| match &e.texture {
-            TextureRef::Builtin(n) => builtin_tex(n).map(|t| {
-                let frames = e.flipbook.map_or(t.grid, |fb| [fb.cols, fb.rows]);
-                (0..(frames[0].max(1) * frames[1].max(1)) as usize).map(|f| FrameAlphas::of(t, f, frames)).collect()
-            }),
-            TextureRef::Asset(_) => None,
+        .map(|e| {
+            let peak = (e.alpha.max() * params.alpha).clamp(0.0, 1.0);
+            if peak < 1.0 / 512.0 {
+                return 0.0;
+            }
+            match &e.texture {
+                TextureRef::Builtin(name) => builtin_tex(name).map_or(1.0, |tex| {
+                    let grid = e.flipbook.map_or(tex.grid, |fb| [fb.cols, fb.rows]);
+                    (0..(grid[0].max(1) * grid[1].max(1)) as usize).map(|f| FrameAlphas::of(tex, f, grid).share(1.0 / 512.0 / peak)).fold(0.0, f64::max)
+                }),
+                TextureRef::Asset(_) => 1.0,
+            }
         })
         .collect();
-    let mut particles = Vec::new();
+    let full = [0.0, 0.0, gw as f32, gh as f32];
     let mut thin = Thin::with_cap(opts.fill_cap);
-    let mut samples: Vec<(u32, Vec<Sampled>)> = Vec::new();
+    let mut before = vec![false; n];
+    let mut items: Vec<(f64, f64)> = Vec::with_capacity(n);
     for view in views(effect) {
-        let inst0 = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
-        // Per emitter at this view: the texels one of its particles writes on the mean, its
-        // screen box in texels (a margin of one for widening and rounding), and how far (texels)
-        // its particles can move or grow between two samples.
-        let bound: Vec<Bound> = effect
+        // The instance as the check places it; what is read of it here (its params, placement and
+        // target, the engine's thinning by expected counts) does not depend on its seed.
+        let inst = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
+        let rects: Vec<[f32; 4]> = effect
             .emitters
             .iter()
-            .map(|e| {
-                let q = f64::from(particle_texels(&inst0, e, focal / EYE_DISTANCE, min_px, t)).min(texels);
-                let r = match emitter_rect(&inst0, e, focal) {
-                    None => [0.0, 0.0, gw as f32, gh as f32],
-                    Some([x0, y0, x1, y1]) => [(x0 / t - 1.0).max(0.0), (y0 / t - 1.0).max(0.0), (x1 / t + 1.0).min(gw as f32), (y1 / t + 1.0).min(gh as f32)],
-                };
-                let g = (e.gravity[0] * e.gravity[0] + e.gravity[1] * e.gravity[1] + e.gravity[2] * e.gravity[2]).sqrt();
-                let v = e.speed[1] * params.speed.max(1.0) + g * e.lifetime[1] + e.noise.map_or(0.0, |n| 4.0 * n.strength) + e.beam.map_or(0.0, |b| (1.0 + b.reshape) * b.length);
-                let gap = SAMPLE_EVERY as f32 / opts.fps as f32;
-                let size = e.size.max() * e.size_random[1] * params.size.max(1.0) * crate::budget::MAX_SIZE_BOOST;
-                // Texels a second its particles move (at 1.5 m: nearer than the emitter), and the
-                // most they grow between two samples.
-                let move_px = [v * focal / 1.5 / t, size * (2.0 * gap / e.lifetime[1].max(1e-3)).min(1.0) * focal / 1.5 / t + 1.0];
-                // Where a particle born since the last sample can be: about its spawn shape (a
-                // beam's stroke: its whole path).
-                let born = match &e.beam {
-                    Some(_) => r,
-                    None => {
-                        let (travel, streak) = e.travel_and_streak(gap);
-                        let radius = (e.shape.extent() + travel * params.speed.max(1.0) + streak + size) * inst0.placement.scale;
-                        match sphere_rect(view.at, radius, focal) {
-                            None => [0.0, 0.0, gw as f32, gh as f32],
-                            Some([x0, y0, x1, y1]) => [(x0 / t - 1.0).max(0.0), (y0 / t - 1.0).max(0.0), (x1 / t + 1.0).min(gw as f32), (y1 / t + 1.0).min(gh as f32)],
-                        }
-                    }
-                };
-                (q, r, move_px, born)
+            .map(|e| match emitter_rect(&inst, e, focal) {
+                None => full,
+                Some([x0, y0, x1, y1]) => [(x0 / t - 1.0).max(0.0), (y0 / t - 1.0).max(0.0), (x1 / t + 1.0).min(gw as f32), (y1 / t + 1.0).min(gh as f32)],
             })
             .collect();
-        for s in 0..self::seeds(effect, opts) {
-            let inst = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, s), 0.0, Placement::at(view.at)) };
-            for &(a, b) in &spans {
-                let n = dmath::ceil_f64((b - a) * opts.fps) as u32;
-                // A window's first frame watches the whole view (its watch is new).
-                total[2] += n_layers * texels;
-                // The particles themselves, every SAMPLE_EVERY frames and at the last: where each
-                // emitter's are drawn (texels) and how many texels they write.
-                samples.clear();
-                if sample {
-                    for i in (0..n).step_by(SAMPLE_EVERY as usize).chain([n.saturating_sub(1)]) {
-                        if samples.last().is_some_and(|x| x.0 == i) {
-                            continue;
-                        }
-                        frame_particles(&inst, a + f64::from(i) / opts.fps, &mut thin, &mut particles);
-                        samples.push((i, sample_extent(&canvas, &particles, effect.emitters.len(), &alphas)));
+        let mean: Vec<f64> = effect.emitters.iter().map(|e| f64::from(particle_texels(&inst, e, focal / EYE_DISTANCE, min_px, t))).collect();
+        for &(a, b) in &spans {
+            let frames = dmath::ceil_f64((b - a) * opts.fps) as u32;
+            // A window's first frame watches the whole view (its watch is new).
+            total[2] += seeds * n_layers * texels;
+            before.iter_mut().for_each(|x| *x = false);
+            for i in 0..frames {
+                let at = a + f64::from(i) / opts.fps;
+                plans(&inst, at, &mut thin);
+                let mut region = None::<[f32; 4]>;
+                items.clear();
+                for (k, e) in effect.emitters.iter().enumerate() {
+                    let now = alive_bound(e, rate, at).1 > 0.0;
+                    if now || before[k] {
+                        let r = rects[k];
+                        region = Some(region.map_or(r, |x| [x[0].min(r[0]), x[1].min(r[1]), x[2].max(r[2]), x[3].max(r[3])]));
                     }
+                    before[k] = now;
+                    if !now || share[k] <= 0.0 {
+                        continue;
+                    }
+                    let count = drawn_bound(e, rate, at, thin.plans[k].keep);
+                    items.push(((mean[k] * share[k] + 1.0).min(texels), count));
                 }
-                before.iter_mut().for_each(|x| *x = false);
-                let mut next = 0usize;
-                for i in 0..n {
-                    let at = a + f64::from(i) / opts.fps;
-                    for (slot, e) in alive.iter_mut().zip(&effect.emitters) {
-                        *slot = alive_bound(e, rate, at);
-                    }
-                    while next + 1 < samples.len() && samples[next + 1].0 <= i {
-                        next += 1;
-                    }
-                    // The samples either side of this frame.
-                    let (lo, hi) = (samples.get(next), samples.get(next + 1));
-                    let since = lo.map_or(a, |x| a + f64::from(x.0) / opts.fps);
-                    let (mut writes, mut region) = (0.0, None::<[f32; 4]>);
-                    for k in 0..effect.emitters.len() {
-                        let now = alive[k].1 > 0.0;
-                        if now || before[k] {
-                            let (q, r, [speed, swell], born_rect) = bound[k];
-                            let grow = speed * (at - since) as f32 + swell;
-                            let (mut u, mut w, mut seen) = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], 0.0f64, false);
-                            for x in [lo, hi].into_iter().flatten().filter_map(|x| x.1[k]) {
-                                u = [u[0].min(x.0[0]), u[1].min(x.0[1]), u[2].max(x.0[2]), u[3].max(x.0[3])];
-                                w = w.max(x.1);
-                                seen = true;
-                            }
-                            let union = |a: Option<[f32; 4]>, b: [f32; 4]| Some(a.map_or(b, |x| [x[0].min(b[0]), x[1].min(b[1]), x[2].max(b[2]), x[3].max(b[3])]));
-                            let (rk, wk) = if lo.is_none() {
-                                // Nothing sampled: as its extent allows.
-                                (Some(r), alive[k].1 * q)
-                            } else {
-                                // What the samples either side saw (moved and grown), and what
-                                // it can have given birth to since the sample before.
-                                let mut rk = seen.then(|| [(u[0] - grow).max(0.0), (u[1] - grow).max(0.0), (u[2] + grow).min(gw as f32), (u[3] + grow).min(gh as f32)]);
-                                let born = births(&effect.emitters[k], rate, since, at);
-                                if born > 0.0 {
-                                    rk = union(rk, born_rect);
-                                }
-                                (rk, 1.25 * w + (born + f64::from(u8::from(seen))) * q)
-                            };
-                            writes += wk;
-                            if let Some(rk) = rk {
-                                region = union(region, rk);
-                            }
-                        }
-                        before[k] = now;
-                    }
-                    let region = region.map_or(0.0, |r| f64::from((r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)));
-                    total[1] += writes;
-                    total[2] += n_layers * (region.min(texels) + cells);
+                // The evaluator gives at most `2 × MAX_PARTICLES` particles a frame: charged to the
+                // emitters whose particles write the most first.
+                items.sort_by(|x, y| y.0.total_cmp(&x.0));
+                let (mut left, mut writes) = ((2 * MAX_PARTICLES) as f64, 0.0);
+                for &(q, c) in &items {
+                    let c = c.min(left);
+                    writes += q * c;
+                    left -= c;
                 }
+                let region = region.map_or(0.0, |r| f64::from((r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0)));
+                total[1] += seeds * writes;
+                total[2] += seeds * n_layers * (region.min(texels) + cells);
             }
         }
     }
     total
 }
 
-/// Particles (as drawn: a beam's stroke draws all its segments) one emitter can give birth to in
-/// `(t0, t1]` seconds after the effect starts, `rate` the instance's rate.
-fn births(e: &crate::effect::Emitter, rate: f32, t0: f64, t1: f64) -> f64 {
-    let (a, b) = (t0 - f64::from(e.delay), t1 - f64::from(e.delay));
-    if b < 0.0 || t1 <= t0 {
+/// The most particles of `e` the evaluator can give at `t` seconds after the effect starts, thinned
+/// to `keep`: its stream's indices and its bursts' alive cycles, visited by the power-of-two stride
+/// [`rarus::stride`] that `eval` steps them by (a beam's strokes are never thinned), each birth all
+/// its particles ([`crate::effect::Emitter::per_birth`]): whatever the seed.
+fn drawn_bound(e: &crate::effect::Emitter, rate: f32, t: f64, keep: f32) -> f64 {
+    let local = t - f64::from(e.delay);
+    if local < 0.0 || keep <= 0.0 {
         return 0.0;
     }
-    let per = f64::from(e.per_birth());
+    let s = if keep >= 1.0 || e.beam.is_some() { 1.0 } else { rarus::stride(keep) as f64 };
+    let lmax = f64::from(e.lifetime[1]);
     let mut n = 0.0;
     let r = f64::from(e.rate * rate);
     if r > 0.0 {
         let end = e.duration.map_or(f64::INFINITY, f64::from);
-        let (from, to) = (a.max(0.0), b.min(end));
+        let (from, to) = ((local - lmax).max(0.0), local.min(end));
         if to >= from {
-            n += (to - from) * r + 2.0;
+            // Indices floor(from r) - 1 to floor(to r): at most (to - from) r + 3 of them, of which
+            // the multiples of the stride are at most that over it, plus one.
+            n += ((to - from) * r + 3.0) / s + 1.0;
         }
     }
-    for burst in &e.bursts {
-        let count = f64::from(dmath::round(burst.count as f32 * rate));
-        let t = f64::from(burst.time);
-        if count <= 0.0 || b < t {
+    for b in &e.bursts {
+        let count = f64::from(dmath::round(b.count as f32 * rate));
+        let t0 = f64::from(b.time);
+        if count <= 0.0 || local < t0 {
             continue;
         }
-        let fired = if burst.interval > 0.0 {
-            let iv = f64::from(burst.interval);
-            let last = |x: f64| if x < t { -1.0 } else { let k = dmath::floor_f64((x - t) / iv); if burst.cycles == 0 { k } else { k.min(f64::from(burst.cycles) - 1.0) } };
-            last(b) - last(a)
+        let cycles = if b.interval > 0.0 {
+            let iv = f64::from(b.interval);
+            let hi = dmath::floor_f64((local - t0) / iv).max(0.0);
+            let hi = if b.cycles == 0 { hi } else { hi.min(f64::from(b.cycles) - 1.0) };
+            let lo = dmath::ceil_f64((local - lmax - t0) / iv).max(0.0);
+            (hi - lo + 1.0).max(0.0)
         } else {
-            f64::from(u8::from(a < t && t <= b))
+            f64::from(u8::from(local - t0 < lmax))
         };
-        n += fired.max(0.0) * count;
+        if cycles > 0.0 {
+            n += cycles * count / s + 1.0;
+        }
     }
-    n * per
+    n * f64::from(e.per_birth())
 }
-
-/// The screen box (pixels, clipped) of a sphere seen from the reference eye (its tangent cone);
-/// `None` when it reaches the near plane.
-fn sphere_rect(p: [f32; 3], r: f32, focal: f32) -> Option<[f32; 4]> {
-    let d = EYE_DISTANCE - p[2];
-    if r >= d - NEAR {
-        return None;
-    }
-    let c = [WIDTH as f32 * 0.5 + p[0] * focal / d, HEIGHT as f32 * 0.5 - p[1] * focal / d];
-    let off = (p[0] * p[0] + p[1] * p[1]).sqrt();
-    let h = focal * r / (d * d - r * r).sqrt() * (1.0 + off / d);
-    Some([(c[0] - h).max(0.0), (c[1] - h).max(0.0), (c[0] + h).min(WIDTH as f32), (c[1] + h).min(HEIGHT as f32)])
-}
-
-/// Frames between two samples of the particles in [`estimate`] (6: ten a second).
-const SAMPLE_EVERY: u32 = 6;
 
 /// The work the evaluator can do at `at`, all emitters (`alive`: each one's visits and particles).
 fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)]) -> f64 {
@@ -1102,40 +924,6 @@ fn frame_eval_bound(effect: &Effect, rate: f32, at: f64, alive: &mut [(f64, f64)
             kept * (visits * visit + live * (f64::from(eval::work_per_particle(e)) - visit).max(0.0))
         })
         .sum()
-}
-
-/// Where each emitter's particles of one frame are drawn (their texels' box) and how many texels
-/// they can write: the particles as the engine's frame thins what is expected ([`plans`]), before
-/// the cut of what was evaluated (which only drops more).
-fn sample_extent(canvas: &Canvas, particles: &[Particle], emitters: usize, alphas: &[Option<Vec<FrameAlphas>>]) -> Vec<Sampled> {
-    let mut out: Vec<Sampled> = vec![None; emitters];
-    for q in particles {
-        // A texel is written where the texture's alpha times the particle's is at least 1/512
-        // (`Canvas::shade`): the share of its frame's texels that are, of the whole quad.
-        if q.color[3] < 1.0 / 512.0 {
-            continue;
-        }
-        let k = usize::from(q.material).min(emitters.saturating_sub(1));
-        let Some((r, w, whole, reach)) = canvas.extent(q) else { continue };
-        let frame = alphas.get(k).and_then(Option::as_ref).and_then(|cells| cells.get(usize::from(q.frame) % cells.len().max(1)));
-        let share = frame.map_or(1.0, |a| a.share(1.0 / 512.0 / q.color[3], reach));
-        if share <= 0.0 {
-            continue;
-        }
-        // The share is of the whole quad and of the part of its texture the view shows: a quad
-        // larger than the view shows only part of its texture, often its fuller middle (smoke at
-        // size 10 and spread 10 emitting for 0.1 s, whose few puffs each cover the view, wrote a
-        // quarter more than the texture's mean share of the view allowed: 13.83 M of work against
-        // 12.88 M estimated, 2026-11-28). A texel's worth to spare for the texture's sampling
-        // between its own texels.
-        let w = (whole * share + 1.0).min(w);
-        let r = [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32];
-        out[k] = Some(match out[k] {
-            None => (r, w),
-            Some((x, sum)) => ([x[0].min(r[0]), x[1].min(r[1]), x[2].max(r[2]), x[3].max(r[3])], sum + w),
-        });
-    }
-    out
 }
 
 /// The texels one particle of `e` writes on the mean over its life at the view's centre depth
@@ -1289,6 +1077,12 @@ pub fn measure_with(effect: &Effect, params: &Params, opts: &Options) -> Measure
 
 /// [`measure_with`] in a world: its exposure, and the pixels of the effect's asset textures.
 pub fn measure_in(effect: &Effect, params: &Params, opts: &Options, scene: &Scene) -> Measured {
+    measure_estimated(effect, params, opts, scene, estimate)
+}
+
+/// [`measure_in`] with the estimate given by `estimate` (tests: an estimate under the work, which
+/// the run's own stop must catch).
+fn measure_estimated(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, estimate: impl FnOnce(&Effect, &Params, &Options) -> u64) -> Measured {
     let mut out = Measured { view: "", background: "", exposure: scene.exposure, ..Measured::default() };
     let spans = windows(effect, params);
     let seconds: f64 = spans.iter().map(|(a, b)| b - a).sum();
@@ -1313,6 +1107,13 @@ pub fn measure_in(effect: &Effect, params: &Params, opts: &Options, scene: &Scen
 pub(crate) fn measure_in_unestimated(effect: &Effect, params: &Params, opts: &Options, scene: &Scene) -> Measured {
     let out = Measured { view: "", background: "", exposure: scene.exposure, ..Measured::default() };
     run(effect, params, opts, scene, &windows(effect, params), out)
+}
+
+/// [`measure_in`] as if the estimate said `need` (tests: the run's stop when the estimate is under
+/// the ceiling and the work is not).
+#[cfg(test)]
+pub(crate) fn measure_as_estimated(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, need: u64) -> Measured {
+    measure_estimated(effect, params, opts, scene, |_, _, _| need)
 }
 
 /// The check's frames, drawn and scored, after the estimate: stopped once its work passes the

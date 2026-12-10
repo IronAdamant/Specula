@@ -438,3 +438,56 @@ fn the_check_thins_at_the_cap_it_is_given() {
     assert!(three.work_parts[1] < four.work_parts[1], "texels drawn at 3 screens {:?}, at 4 {:?}", three.work_parts, four.work_parts);
     assert_eq!(measure_with(&fx, &Params::default(), &all).work_parts, three.work_parts);
 }
+
+/// **The run's own stop bounds the check's time, whatever the estimate said** (F2, 2026-12-11: the
+/// estimate is held by tests, not proven). The built-in smoke, measured whole, and then with a
+/// ceiling of a third of that work and the estimate given as 1 unit (under any ceiling, as an
+/// estimate short of the work would be, through [`measure_as_estimated`], which is
+/// [`measure_in`] with its estimate replaced): the run passes the ceiling and is answered
+/// unverified by its stop, within two frames' work of the ceiling. With its own estimate the same
+/// ceiling refuses it before any work.
+#[test]
+fn the_runs_stop_answers_unverified_when_the_estimate_is_short() {
+    let smoke = crate::library::builtin("smoke").unwrap();
+    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let whole = measure_with(smoke, &Params::default(), &all);
+    assert!(whole.unverified.is_none() && whole.work > 1_000_000 && whole.frames > 0, "{whole:?}");
+    let ceiling = Options { max_work: whole.work / 3, ..all };
+    let m = measure_as_estimated(smoke, &Params::default(), &ceiling, &Scene::default(), 1);
+    let frame = whole.work / u64::from(whole.frames);
+    assert!(m.estimate == 1 && m.unverified.as_deref().is_some_and(|u| u.contains("passed the check's ceiling")), "{m:?}");
+    assert!(m.work > ceiling.max_work && m.work <= ceiling.max_work + 2 * frame, "{m:?}");
+    let own = measure_with(smoke, &Params::default(), &ceiling);
+    assert!(own.estimate > ceiling.max_work && own.work == 0 && own.unverified.as_deref().is_some_and(|u| u.contains("estimated at")), "{own:?}");
+}
+
+/// The estimate's count of particles drawn ([`drawn_bound`]) is a bound, frame by frame and
+/// emitter by emitter, on what the evaluator gives at the engine's thinning of that frame, whatever
+/// the seed: over the particle lane's set (the built-ins, random effects, the review's beams, the
+/// full view) and the dense effect past the fill cap, at every frame the check draws. Only the
+/// texels charged each particle are a mean (F2, 2026-12-11).
+#[test]
+fn the_estimates_count_bounds_the_particles_drawn() {
+    let mut corpus = estimate_corpus(24);
+    corpus.push(("dense".to_owned(), effect(DENSE)));
+    let (mut thin, mut particles) = (Thin::default(), Vec::new());
+    let params = Params::default();
+    for (name, e) in &corpus {
+        let mut count = vec![0usize; e.emitters.len()];
+        for view in views(e) {
+            let inst = Instance { target: view.target, ..Instance::new(e, params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
+            for (a, b) in windows(e, &params) {
+                for i in 0..dmath::ceil_f64((b - a) * FPS) as u32 {
+                    let t = a + f64::from(i) / FPS;
+                    frame_particles(&inst, t, &mut thin, &mut particles);
+                    count.iter_mut().for_each(|c| *c = 0);
+                    particles.iter().for_each(|q| count[usize::from(q.material)] += 1);
+                    for (k, em) in e.emitters.iter().enumerate() {
+                        let bound = drawn_bound(em, params.rate, t, thin.plans[k].keep);
+                        assert!(count[k] as f64 <= bound, "{name}, {}, emitter {k} at {t:.3} s: {} particles drawn, bounded at {bound} (keep {})", view.name, count[k], thin.plans[k].keep);
+                    }
+                }
+            }
+        }
+    }
+}
