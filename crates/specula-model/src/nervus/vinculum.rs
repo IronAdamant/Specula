@@ -52,6 +52,12 @@
 //! ([`Twin`]), and whether its feature is in numbers only ([`Why::InNumbersOnly`]: listed with its
 //! asked point, never placed, no reading spent). Nothing here knows a bone's name, a digit count, a
 //! side or a feature list: those are the plan's ([`homo_nodes`] is the human plan's).
+//!
+//! **Distances** (build item 6; `vinculum/distantia.rs`): how far a mesh's point is from the
+//! surface its field gives, as `[d_lo, d_hi]` through the part's transform ([`ToModel`], its
+//! singular values certified), by the one reading function ([`side`]): [`off`] for a point,
+//! [`tie_vertices`] for a mesh. The instruments `tie.near` and `tie.far` are declared here and
+//! minted there only.
 
 use super::ambitus::{find, Found, Point, Reader, Side, FIND_MOST};
 use super::cujus::{self, Rule, Whose};
@@ -125,6 +131,23 @@ static POINT: Instrument = Instrument::new(
     Unit::M,
     "a caro body's field read on one ray from a named node's origin along its unit direction d (no mesh)",
     "coordinate k of origin + m d, m the node.surface reading: the crossing lies within node.surface's bound e of m along the ray, so within e of the point (a ball) and within e |d_k| and the sum's rounding on coordinate k; rests on caro's slack (counted and tested, not proved) and on B",
+);
+
+/// How far a mesh's point is at least from the body's surface ([`Off::near_reading`]; NERVUS.md,
+/// "The mesh tied to the field", section 1, D1). Minted in `vinculum/distantia.rs` only.
+static NEAR: Instrument = Instrument::new(
+    "tie.near",
+    Unit::M,
+    "a mesh's point (model frame) against the caro body's field it was made from, through the part's transform A (field frame to model)",
+    "dist(y, Z) read from below: d_lo = s_min (min(|lo|, |hi|) - rho) where side(q) = [F - slack, F + slack] is certified (the free ball, 1-Lipschitz), 0 where it is not; given with D2's d_hi as the reading d_lo within d_hi - d_lo (the record keeps both ends); s_min A's least singular value rounded down, rho the rounding of q = fl32(A^-1 y); rests on caro's slack (counted and tested, not proved) and on B",
+);
+
+/// How far a mesh's point is at most from the body's surface ([`Off::far_reading`]; D2).
+static FAR: Instrument = Instrument::new(
+    "tie.far",
+    Unit::M,
+    "a mesh's point (model frame) against the caro body's field it was made from, through the part's transform A (field frame to model)",
+    "dist(y, Z) read from above: d_hi = s_max (max(|t_a|, |t_b|) + rho + rho_ends), side certified with opposite signs at q + t_a u and q + t_b u (the field is continuous, so it is 0 between), found by doubling from 0.25 mm to 1.6 cm and bisection; not measured where no bracket is found under the cap; given as d_hi within d_hi - d_lo; rests on caro's slack (counted and tested, not proved) and on B",
 );
 
 /// What a node is (NERVUS.md, section 2's table).
@@ -1932,11 +1955,20 @@ pub fn of_homo_planned(man: &Homo, plan: &super::planum::Plan, bands: &[f64]) ->
 
 /// The instruments of this module with their cases: what the gate calibrates.
 pub fn calibrated() -> &'static [Calibrated] {
-    static LIST: [Calibrated; 2] = [Calibrated::new(&SURFACE, cases::surface_cases), Calibrated::new(&POINT, cases::point_cases)];
+    static LIST: [Calibrated; 4] = [
+        Calibrated::new(&SURFACE, cases::surface_cases),
+        Calibrated::new(&POINT, cases::point_cases),
+        Calibrated::new(&NEAR, distantia::near_cases),
+        Calibrated::new(&FAR, distantia::far_cases),
+    ];
     &LIST
 }
 
 mod cases;
+mod distantia;
+pub use distantia::{off, side, tie_vertices, Bracket, NotTied, Off, Sided, Tied, TiedVertex, ToModel, Value, FAR_CAP, MAX_BISECTIONS, MAX_TIE_READINGS, MAX_VERTEX_READINGS};
+#[allow(unused_imports, reason = "the cover (NERVUS 8a.3) reads them; until then the tests do")]
+pub(crate) use distantia::{bracket_by, off_by};
 
 #[cfg(test)]
 mod tests;

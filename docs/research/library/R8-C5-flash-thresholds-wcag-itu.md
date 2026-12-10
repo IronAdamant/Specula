@@ -48,7 +48,7 @@ Because failing content can disrupt the whole page, every part of the page must 
   - u' = 4X/(X + 15Y + 3Z), v' = 9Y/(X + 15Y + 3Z).
   - The difference between two states is the Euclidean distance in (u', v').
   - X, Y, Z come from the linear R, G, B through the standard sRGB-to-XYZ matrix: first row 0.4124564, 0.3575761, 0.1804375; Y row 0.2126729, 0.7151522, 0.0721750; Z row 0.0193339, 0.1191920, 0.9503041.
-  - **(mine)** The Y row matches the luminance weights to four decimals.
+  - **(mine)** The Y row matches the luminance weights to three decimals. To four it does not: 0.2126729 rounds to 0.2127 against the weight 0.2126 (0.7152 and 0.0722 agree). Corrected on 2026-12-10 by the engine's lead after a design review recomputed it; this note first said four decimals.
 
 ## C5-4. Area: 10 degree field, 0.006 sr, and pixels (L1 Note 1; L1b; G176)
 

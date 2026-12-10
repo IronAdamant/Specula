@@ -178,7 +178,8 @@ impl<'a> Rule<'a> {
 }
 
 /// The half-lengths [`within`] tries, metres: from a quarter of a millimetre, doubling to 1.6 cm.
-const STEPS: [f64; 7] = [2.5e-4, 5.0e-4, 1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3, 1.6e-2];
+/// The tie's bracket (`vinculum`, D2) doubles through the same steps.
+pub(crate) const STEPS: [f64; 7] = [2.5e-4, 5.0e-4, 1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3, 1.6e-2];
 
 /// How near the surface a point is, as [`within`] found it: certified from the field, or the
 /// caller's cap where nothing under it was.

@@ -1115,14 +1115,29 @@ as in "The outline read from the field". A mesh point `y` (model frame) is read 
 similarity is asked for: distances are bounded through `A`'s least and greatest singular values,
 `s_min` and `s_max`, computed from `AᵀA` in `f64` with their rounding counted (`s_min` rounded down,
 `s_max` up). A distance `δ` in the field's frame is at least `s_min δ` and at most `s_max δ` in the
-model. Only a singular or non-finite `A` is refused (`not measured: the part's transform cannot be
-inverted`), as `FieldNormals::shade` refuses it. **A mirror** (`det A < 0`): the field's slope maps
+model. A singular or non-finite `A` is refused (`not measured: the part's transform cannot be
+inverted`), as `FieldNormals::shade` refuses it, and so is an `A` not certified invertible in `f64`
+(`AᵀA` not shown positive definite at `λ = 0`: a condition number `κ` past about `1e7`; review
+rev-vinc/1). **A mirror** (`det A < 0`): the field's slope maps
 to the model as `A⁻ᵀ ∇H`, whose outward sense holds for any invertible `A`; F1 reads a face's normal
 from its winding in the model and compares it with that mapped slope, so the test needs no flip, and
 a mirrored part whose winding the build did not reverse reads every face turned. **This body, given
 B** (T3): the surface tied to is `E`'s zero set for this flesh's stored numbers, in the field's
 frame, mapped by `A`; D1, D2, S and V4 rest on B (7.15 E0) and on the reading. `ρ(y)`: the rounding of `q` from the exact preimage, `2⁻²² |q|₁`
-(cujus's `rounding`) plus `8u` of `|A⁻¹| |y|` for the `f64` inverse, rounded up.
+(cujus's `rounding`) plus `8u |A⁻¹| |y|` for the `f64` inverse, rounded up, with `|A⁻¹| = 1/s_min`
+and `|y|` meaning `|y − t|` for an affine `A y = M y + t` (the code reads it as `|y| + |t|`). **That
+second term is not the `f64` inverse's whole error** (review rev-vinc/1, finding 3). With `d = y − t`
+exact (`f32` inputs), each cofactor rounded once (its products exact), `det` off by at most `4u S`,
+`S = Σ_j |c0_j · cof0_j|`, and each numerator off by at most `4u |cof_k| |d|`, the inverse as
+computed, `x̂`, holds `|x̂ − x| ≤ (4u S/|det| + u) |x| + 7u |d| / s_min`, with `S/|det| ≤ κ`; the
+part `4uκ|x|` (the determinant's cancellation) is not in the `8u` term. **`ρ` as coded still
+holds:** `2⁻²² |q|₁` is four times `q`'s own `f32` rounding (at most `2⁻²⁴ |q|₁`), and its spare
+`3 · 2⁻²⁴ |q|` covers `4uκ|q|` for every `κ` under `4e8`, while the certificate forces `κ` under
+`8.2e7` (at `λ = 0`, `η ≥ 4u max G_ii ≥ (4/3) u λ_max`, so `κ² < 3/(4u)`). The review's
+measurements, in double-double over 48,000 near-singular matrices (`c0` near the plane of `c1` and
+`c2`): the `f64` error up to 4.9e5 times the `8u` term, and `|q − x| / ρ` at most 0.236. The seed
+that drops the `f64` term from `ρ` (R13) survives every test, and no test can decide it: that term
+is never the one that carries `ρ`.
 
 **One reading function, so that 7.15 drops in.** Every place below that reads the field reads it
 through one function, `side(q) -> [lo, hi]`: today `[F̃(q) − σ(q), F̃(q) + σ(q)]` (resting on caro's
@@ -1161,14 +1176,20 @@ point read alike and are reported once, by the lowest index, with the count of c
 - **D2 (how far at most, by a bracket).** On the line `q + t u`, if `side` is certified with
   opposite signs at `t_a < 0 < t_b` (or both on one side of 0), `H` is continuous and so is 0
   between them: `dist(q, Z) ≤ max(|t_a|, |t_b|)`. So `d_hi = s_max · (max(|t_a|, |t_b|) + ρ +
-  ρ_ends)` (T2); the field-frame `d_hi` is the same without `s_max`. `u` may be any unit direction
+  ρ_ends)` (T2), `ρ_ends` the larger of the two ends' `f32` rounding as read (`2⁻²² |z|₁` of each
+  end `z`: the segment between the two points as read lies within the larger of their distances
+  from `q`); the field-frame `d_hi` is the same without `s_max`. `u` may be any unit direction
   (it decides how tight, not whether true); the record takes V7's. The search is `cujus::within`'s
   (doubling from 0.25 mm to the cap), then **bisection** between the last certified point of the
   vertex's own side and the first of the other, until a midpoint is unknown. No bracket under the
   cap: `d_hi` is **not measured** (`far`), never the cap. **Three things this bracket is (T4):**
   (a) where `side(q)` is unknown there is no own side to bisect from: the bracket is two-sided,
   certified points of opposite sides at `t_a < 0 < t_b`, and `d_hi = max(|t_a|, |t_b|)` (scaled and
-  rounded as above); (b) the steps actually available are `within`'s `STEPS`, which end at 1.6 cm
+  rounded as above). As built, both ends at one step, `±e`, each certified and of opposite sides
+  (one certified end and one unknown is no bracket), and a two-sided bracket is **never bisected**,
+  so there `d_hi` is the step. Two-sided places are most places on a person: on the median man's
+  level 0, 7,368 of 10,558 (70%; review rev-vinc/1, pinned in `cujus_homo`), so the bisection
+  tightens the other 30% only; (b) the steps actually available are `within`'s `STEPS`, which end at 1.6 cm
   whatever the cap, so `d_hi ≤ 1.6 cm` where a bracket is found (the probe's "under 3.2 cm" below
   is the segment); (c) `d_hi` bounds the distance to **any** sheet of `Z` (the far side of a thin
   limb, another part, a sheet the mesh does not have): it is the distance to the body, not to "the
@@ -1525,6 +1546,12 @@ font size against the frame's size; how a link hidden at one end is drawn.
   (V5), `tie.along` (V6's `τ`), `node.surface` (a node's point), `mesh.loop.*` (the mesh's own cut
   at a station, T11). Each instrument's source says which body it is about (T3). Counts are exact readings; V7 and
   F1's agreement with the true surface are estimates and never carry an instrument's claim.
+  **As built (item 6):** `tie.near` and `tie.far` both carry the bound `d_hi − d_lo` (`numerus` has
+  no one-sided reading: sound, and twice the one-sided width), so `tie.near` is not measured where
+  `d_hi` is not (no bracket under the cap), though `d_lo` is certified there. Where the field gives
+  no slope at `q`, a mesh's tie seeks the bracket along `+Y`, and the vertex's `no_slope` says so
+  (`direction` alone would read `[0, 1, 0]`, as a true `+Y` slope does); the interval is as sound
+  along it (T4 (c)).
 - **What the built model keeps:** `ModelExtras::ties`, one per body part: the `Arc<Flesh>`, the
   transform `A`, and for each level the range of vertices the part made (vertices keep their order
   through `merge`; `group_by_material` reorders indices only; `assemble_counted` already returns the
@@ -1572,7 +1599,13 @@ bone, V4 says another's); a normal flipped (V7's angle over 90 at that vertex, l
 bounds: `σ` left out of D1, **caught only with a perturbed reading** (T14: the reading's real error
 is about 5,000 times under `σ`, so on a ball, a capsule or a moved vertex `|F̃|` alone still lies
 under the truth; a reading pushed by `σ` toward the far side, as `ambitus::read_by` does, makes the
-dropped `σ` fail); `d_hi` taken as the last step and not the bracket's far end; `√3` taken as 3 in
+dropped `σ` fail); `d_hi` taken from another point than the bracket's far end, two seeds as built:
+from its near end (the last certified step of the vertex's own side), and from the last point the
+search read (the unknown midpoint where the bisection stopped: caught on every moved vertex only
+under a reading whose unknown band lies on the vertex's own side); a two-sided bracket taken with one
+end certified and one unknown (caught only by a reading wider than a step: slack 1.2 mm on a vertex
+1 mm inside, review rev-vinc/1's R3); `d_lo` scaled by `s_max` for `s_min` (caught only by a vertex
+off a short axis: under diag(1, 1, 2), the vertex `ε` off the x pole, whose truth is `ε`; R5); `√3` taken as 3 in
 T; the `√n` dropped from S, **caught only on `n ≥ 5` equal values moved alternately `±Δ`** (T14: on
 two values the truth `Δ/(√2 k)` is under `2Δ/k` even without `√n`; on `n ≥ 5` the true move `√n Δ/k`
 is over `2Δ/k`); a node placed off its ray by one band; a crossing before the inner point (T8).
@@ -1618,10 +1651,14 @@ view first, as the owner's purpose is served by them and they need none of the p
 5. **`inversa`: one face's verdict** (the old item 2). `inversa::judge` for one triangle;
    `against_field` built on it, its results unchanged (the 52 meshes' counts and `TURNED_LEFT`
    unmoved). Touches `inversa.rs`; not the mesher.
-6. **`vinculum`, distances (V1 to V3)** (the old item 4): the reading function, D1, D2 with
+6. **`vinculum`, distances (V1 to V3)** (the old item 4; built (`a8f14e0b`), reviewed
+   (`C:/lv/lanes/rev-vinc/1/REPORT.md`: merge after fixes), fixed; the fix round not re-reviewed):
+   the reading function, D1, D2 with
    bisection and its two-sided case (T4), `A`'s singular values and `ρ` (T2); instruments
    `tie.near` and `tie.far`; the ball, the capsule, the moved vertex; seeds `σ` dropped, **caught by
-   a perturbed reading** (T14), and the step for the far end.
+   a perturbed reading** (T14), the far end taken from the near end and from the last point read
+   (section 7), a two-sided bracket with one end unknown, `d_lo` scaled by `s_max`, the bisection's
+   ceiling and the readings' bound each one off, and the missing slope unsaid.
 7. **`vinculum`, whose, shares and station (V4 to V6)** (the old item 5): after 1; `label` at the
    field-frame `d_hi` (T1); S with T5's step and `k − Λ d_hi` at the surface, width 0 as a step
    (T6); instruments `tie.share`, `tie.along`; the two bones' cases; seeds the wrong part and `√n`

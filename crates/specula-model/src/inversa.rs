@@ -30,8 +30,9 @@
 //!   centroid's slope, and the verdict is the same either way. A face at a crease with no
 //!   crossing within reach, or two equally near, is not judged.
 //!
-//!   A triangle with no area (its normal undefined), or whose gradient is zero or not finite
-//!   where it is judged, is **not judged**: counted and the first named, never passed in
+//!   A triangle with no area (its normal undefined), whose gradient is zero or not finite
+//!   where it is judged, or where the field is not finite at its centroid or a quarter of its
+//!   longest edge in front or behind (the crease check not read), is **not judged**: counted and the first named, never passed in
 //!   silence.
 //! - **By its winding** ([`by_winding`]: a mesh with no field). The mesh's corners are first
 //!   joined where their positions are the same (as every reader of a mesh joins them). Two
@@ -238,8 +239,9 @@ fn bounds(positions: &[V3], indices: &[u32]) -> Option<(D3, D3)> {
 }
 
 /// The step of the central differences for these triangles (see [`STEP_SHARE`] and
-/// [`STEP_ULPS`]; 0 for none).
-fn step_for(positions: &[V3], indices: &[u32]) -> f64 {
+/// [`STEP_ULPS`]; 0 for none): the step [`against_field`] judges every face of a mesh with, and
+/// the one to give [`judge`] for a face of it.
+pub(crate) fn step_for(positions: &[V3], indices: &[u32]) -> f64 {
     let Some((lo, hi)) = bounds(positions, indices) else { return 0.0 };
     let most = (0..3).map(|k| lo[k].abs().max(hi[k].abs())).fold(0.0f64, f64::max);
     (STEP_SHARE * len(sub(hi, lo))).max(STEP_ULPS * f64::from(f32::EPSILON) * most)
@@ -249,17 +251,92 @@ fn along(c: D3, u: D3, t: f64) -> D3 {
     [c[0] + t * u[0], c[1] + t * u[1], c[2] + t * u[2]]
 }
 
-/// **Every triangle turned against a field** (`field` negative inside): see the module's
-/// documentation for the definition. `indices` are triangles, three a triangle, as
-/// [`crate::mesh::MeshData`] keeps them (a [`crate::shape::Shape`]'s `tris.as_flattened()`).
-/// Costs nine evaluations of the field a triangle (six for the slope, three along the normal),
-/// and at a crease at most `2 × WALK_STEPS + 2 × HALVINGS + 6` more (118): two a step of the
-/// walk, one each way; the halving of both directions when both cross in the same step; and
-/// six for the slope at the crossing.
-pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f32) -> Turned {
-    let step = step_for(positions, indices);
-    let mut out = Turned::new(Truth::Field { step });
-    let mut all = Vec::new();
+/// Why [`judge`] did not judge a face (the module's documentation: "not judged"), in the order
+/// it looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unjudged {
+    /// A corner's index is past the positions.
+    Corner,
+    /// The triangle has no area, or its normal is not finite: it faces no way.
+    NoArea,
+    /// The step of the slope is not a finite number above 0 (a mesh with no extent), or is
+    /// under [`STEP_ULPS`] spacings of an `f32` at the centroid's largest coordinate (taken as
+    /// [`step_for`] takes them), where a difference across it is rounding.
+    NoStep,
+    /// The field's slope at the centroid is zero or not finite.
+    NoSlopeAtCentroid,
+    /// The field is not finite at the centroid or at the crease check's two points (in front
+    /// of the face and behind it, along its normal): whether the centroid's slope holds across
+    /// the face was not read.
+    FieldNotFinite,
+    /// At a crease (the centroid's slope does not hold across the face), no crossing of the
+    /// surface within the face's longest edge in front or behind, or one each way equally near.
+    NoCrossing,
+    /// At a crease, the field's slope where the surface crosses the normal is zero or not
+    /// finite.
+    NoSlopeAtCrossing,
+}
+
+/// What a judged face was judged from: the readings [`judge`] made its verdict with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    /// The triangle's centroid.
+    pub centroid: [f64; 3],
+    /// Its front's normal, twice its area long (taken across its widest corner).
+    pub normal: [f64; 3],
+    /// Its area (square metres): half the normal's length.
+    pub area: f64,
+    /// The field's slope the face was judged by, as central differences: the field a step
+    /// either side along each axis, the far side less the near (the gradient times twice the
+    /// step).
+    pub slope: [f64; 3],
+    /// Where along the face's unit normal, from its centroid, the slope was read (metres):
+    /// `None` at the centroid; `Some(t)` at a crease, where the surface it lies against crosses
+    /// the normal.
+    pub crossing: Option<f64>,
+    /// The cosine of the angle between the normal and the slope: below 0 is turned.
+    pub cos: f64,
+    /// That angle (degrees, 0 to 180): over 90 is turned.
+    pub degrees: f64,
+}
+
+/// One face's verdict against a field ([`judge`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// Its front faces the way the field rises (the cosine 0 or above).
+    Right(Reading),
+    /// Its front faces against it (the cosine below 0).
+    Turned(Reading),
+    /// Not judged, and why.
+    NotJudged(Unjudged),
+}
+
+impl Verdict {
+    /// Judged and turned.
+    pub fn is_turned(&self) -> bool {
+        matches!(self, Verdict::Turned(_))
+    }
+
+    /// The readings of a judged face (`None` for one not judged).
+    pub fn reading(&self) -> Option<&Reading> {
+        match self {
+            Verdict::Right(r) | Verdict::Turned(r) => Some(r),
+            Verdict::NotJudged(_) => None,
+        }
+    }
+}
+
+/// **One triangle against a field** (`field` negative inside): its corners `t` into
+/// `positions`, judged with the slope's `step` (a mesh's is [`step_for`] its triangles; what
+/// [`against_field`] gives every face). See the module's documentation for the definition: the
+/// rule is [`against_field`]'s, which is this over every triangle. Costs nine evaluations of the
+/// field (six for the slope, three along the normal), and at a crease at most
+/// `2 × WALK_STEPS + 2 × HALVINGS + 6` more (118): two a step of the walk, one each way; the
+/// halving of both directions when both cross in the same step; and six for the slope at the
+/// crossing.
+pub(crate) fn judge(positions: &[V3], t: [u32; 3], step: f64, field: impl Fn(V3) -> f32) -> Verdict {
     let fld = |q: D3| f64::from(field(q.map(|x| x as f32)));
     // The slope at `q`, times twice the step.
     let slope = |q: D3| -> D3 {
@@ -270,46 +347,71 @@ pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f3
             fld(a) - fld(b)
         })
     };
-    for (i, t) in triangles(indices) {
-        let Some((p, n, c)) = face(positions, t) else {
-            out.not_judged(i);
-            continue;
+    let Some((p, n, c)) = face(positions, t) else {
+        return Verdict::NotJudged(Unjudged::Corner);
+    };
+    let an = len(n);
+    if !(an > 0.0 && an.is_finite()) {
+        return Verdict::NotJudged(Unjudged::NoArea);
+    }
+    // Under STEP_ULPS spacings of an `f32` at the centroid a difference across the step is
+    // rounding. [`step_for`]'s step is never under it: its floor is the same expression at the
+    // largest coordinate of the box round the corners, and the centroid's coordinates, as
+    // computed (sums and a division, each rounded to nearest), are no larger than the corners'.
+    let most = c.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if !(step > 0.0 && step.is_finite()) || step < STEP_ULPS * f64::from(f32::EPSILON) * most {
+        return Verdict::NotJudged(Unjudged::NoStep);
+    }
+    let mut g = slope(c);
+    let ag = len(g);
+    if !(ag > 0.0 && ag.is_finite()) {
+        return Verdict::NotJudged(Unjudged::NoSlopeAtCentroid);
+    }
+    // Whether the centroid's slope holds a quarter of the face's longest edge in front and
+    // behind; where it does not, the slope where the surface crosses the normal.
+    let u = n.map(|x| x / an);
+    let long = (0..3).map(|k| len(sub(p[(k + 1) % 3], p[k]))).fold(0.0f64, f64::max);
+    let d = (CREASE_SHARE * long).max(4.0 * step);
+    let f0 = fld(c);
+    let rate = dot(u, g) / (2.0 * step);
+    let off = (fld(along(c, u, d)) - (f0 + d * rate)).abs() + (fld(along(c, u, -d)) - (f0 - d * rate)).abs();
+    if !(f0.is_finite() && off.is_finite()) {
+        return Verdict::NotJudged(Unjudged::FieldNotFinite);
+    }
+    let mut crossing = None;
+    if f0 != 0.0 && off > CREASE_BEND * d * ag / (2.0 * step) {
+        let Some(t) = nearest_crossing(&fld, c, u, f0, long) else {
+            return Verdict::NotJudged(Unjudged::NoCrossing);
         };
-        let an = len(n);
-        if !(an > 0.0 && an.is_finite() && step > 0.0) {
-            out.not_judged(i);
-            continue;
-        }
-        let mut g = slope(c);
-        let ag = len(g);
-        if !(ag > 0.0 && ag.is_finite()) {
-            out.not_judged(i);
-            continue;
-        }
-        // Whether the centroid's slope holds a quarter of the face's longest edge in front and
-        // behind; where it does not, the slope where the surface crosses the normal.
-        let u = n.map(|x| x / an);
-        let long = (0..3).map(|k| len(sub(p[(k + 1) % 3], p[k]))).fold(0.0f64, f64::max);
-        let d = (CREASE_SHARE * long).max(4.0 * step);
-        let f0 = fld(c);
-        let rate = dot(u, g) / (2.0 * step);
-        let off = (fld(along(c, u, d)) - (f0 + d * rate)).abs() + (fld(along(c, u, -d)) - (f0 - d * rate)).abs();
-        if f0 != 0.0 && off > CREASE_BEND * d * ag / (2.0 * step) {
-            let Some(t) = nearest_crossing(&fld, c, u, f0, long) else {
-                out.not_judged(i);
-                continue;
-            };
-            g = slope(along(c, u, t));
-        }
-        let ag = len(g);
-        if !(ag > 0.0 && ag.is_finite()) {
-            out.not_judged(i);
-            continue;
-        }
-        out.judged += 1;
-        let cos = dot(n, g) / (an * ag);
-        if cos < 0.0 {
-            all.push(TurnedFace { triangle: i, centroid: c, area: 0.5 * an, degrees: dmath::acos_f64(cos.max(-1.0)).to_degrees() });
+        g = slope(along(c, u, t));
+        crossing = Some(t);
+    }
+    let ag = len(g);
+    if !(ag > 0.0 && ag.is_finite()) {
+        return Verdict::NotJudged(Unjudged::NoSlopeAtCrossing);
+    }
+    let cos = dot(n, g) / (an * ag);
+    let degrees = dmath::acos_f64(cos.clamp(-1.0, 1.0)).to_degrees();
+    let r = Reading { centroid: c, normal: n, area: 0.5 * an, slope: g, crossing, cos, degrees };
+    if cos < 0.0 { Verdict::Turned(r) } else { Verdict::Right(r) }
+}
+
+/// **Every triangle turned against a field** (`field` negative inside): [`judge`] over each
+/// triangle, with the step [`step_for`] them. `indices` are triangles, three a triangle, as
+/// [`crate::mesh::MeshData`] keeps them (a [`crate::shape::Shape`]'s `tris.as_flattened()`).
+/// Costs what [`judge`] costs, a triangle.
+pub fn against_field(positions: &[V3], indices: &[u32], field: impl Fn(V3) -> f32) -> Turned {
+    let step = step_for(positions, indices);
+    let mut out = Turned::new(Truth::Field { step });
+    let mut all = Vec::new();
+    for (i, t) in triangles(indices) {
+        match judge(positions, t, step, &field) {
+            Verdict::NotJudged(_) => out.not_judged(i),
+            Verdict::Right(_) => out.judged += 1,
+            Verdict::Turned(r) => {
+                out.judged += 1;
+                all.push(TurnedFace { triangle: i, centroid: r.centroid, area: r.area, degrees: r.degrees });
+            }
         }
     }
     out.finish(all)
