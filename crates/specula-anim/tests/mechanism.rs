@@ -635,3 +635,54 @@ fn a_rate_that_makes_too_many_keys_is_refused_at_the_spec() {
     assert!(e.path.ends_with("rate") && e.message.contains("9601 keys a track at 960 keys a second over 10 s"), "{e}");
     assert!(AnimSet::load(&spec(8.0), Skeleton::from_rig(&rig).unwrap()).is_ok());
 }
+
+/// A track of `bone`'s `channel`, keyed `interp` at `times` (s) with `values` (each a JSON array).
+fn track_of(bone: &str, channel: &str, interp: &str, times: &[f64], values: &[String]) -> String {
+    let times: Vec<String> = times.iter().map(|t| format!("{t}")).collect();
+    format!(r#"{{ "bone": "{bone}", "channel": "{channel}", "interp": "{interp}", "times": [{}], "values": [{}] }}"#, times.join(","), values.join(","))
+}
+
+/// `wheels_too_fast`, 0 where the detail leaves it out (no wheel too fast).
+fn too_fast(c: &specula_anim::checks::Check) -> f32 {
+    c.detail.iter().find(|(n, _)| *n == "wheels_too_fast").map_or(0.0, |(_, v)| *v)
+}
+
+/// An exact roll under a turned parent (review rev-machina/4, finding 2, seed ORDER: the wheel's
+/// angular velocity taken in its own body frame, `R₀ᵀR₁`, not in the model's, `R₁R₀ᵀ`; no test
+/// turned a wheel's parent). The root is yawed 30° and 77° and carries the travel along its
+/// heading at 10 m/s; the 0.3 m wheels roll about their own x axis, which the yaw turns. The
+/// exact roll passes, read under a tenth of its limit (the re-check read 0.043 and 0.019 cm/s
+/// against 2); a 1% slide keyed in (the rims at 0.99 of the travel) reads about 10 cm/s against
+/// the ratio's 2 and fails. Read in the body frame, the wheel's spin would point along the
+/// unturned x axis, across the heading, and the exact roll would read a slip of half its speed
+/// or more.
+#[test]
+fn an_exact_roll_under_a_yawed_root_passes_and_a_one_percent_slide_fails() {
+    use specula_core::dmath::{cos_f64, sin_f64};
+    let (r, v, dur, n) = (0.3f64, 10.0f64, 1.0f64, 2000usize);
+    let times: Vec<f64> = (0..=n).map(|k| dur * k as f64 / n as f64).collect();
+    for yaw in [30.0f64, 77.0] {
+        let y = yaw.to_radians();
+        let heading = [sin_f64(y), cos_f64(y)];
+        let turned = format!("[0, {}, 0, {}]", sin_f64(0.5 * y), cos_f64(0.5 * y));
+        for rim in [1.0f64, 0.99] {
+            let deg: Vec<String> = times.iter().map(|&t| format!("[{}, 0, 0]", (rim * v * t / r).to_degrees() % 360.0)).collect();
+            let mut tracks: Vec<String> = FOUR.iter().map(|b| track_of(b, "rotation", "linear", &times, &deg)).collect();
+            tracks.push(track_of("root", "rotation", "linear", &[0.0, dur], &[turned.clone(), turned.clone()]));
+            tracks.push(track_of("root", "translation", "linear", &[0.0, dur], &["[0, 0, 0]".into(), format!("[{}, 0, {}]", heading[0] * v * dur, heading[1] * v * dur)]));
+            let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "c", "duration": {dur}, "loop": "once", "distance": {}, "tracks": [{}] }} ] }}"#, v * dur, tracks.join(","));
+            let set = AnimSet::load(&text, Skeleton::from_rig(&rig_of(r as f32)).unwrap()).unwrap();
+            let rep = check_rolling(&set, "yawed", set.id("c").unwrap(), &MotionRules::default());
+            let c = &rep.checks[0];
+            assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (4.0, 0.0), "yaw {yaw}, rim {rim}: {rep:?}");
+            assert!((detail_of(c, "hub_speed_cm_s") - 1000.0).abs() < 1.0, "yaw {yaw}, rim {rim}: {c:?}");
+            if rim == 1.0 {
+                assert!(c.passed && c.value < 0.1 * c.limit, "the exact roll at yaw {yaw}: {c:?}");
+            } else {
+                // The slide: 1% of 10 m/s; its limit the ratio's, 0.002 of 10 m/s.
+                assert!(!c.passed && c.value > 9.0 && c.value < 11.0, "a 1% slide at yaw {yaw}: {c:?}");
+                assert!(detail_of(c, "limit_by_ratio") == 1.0 && (c.limit - detail_of(c, "precision_cm_s") - 2.0).abs() < 0.01, "a 1% slide at yaw {yaw}: {c:?}");
+            }
+        }
+    }
+}
