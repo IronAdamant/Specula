@@ -772,8 +772,11 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   generator's samples (120 Hz at most) read up to 1.31 cm/s at Froude 20 (the cart; the car
   1.05, the truck 0.82), the same relative accuracy as a slow roll. It is one of `CHECKS` (so
   `[motion.allow]` can exempt it), and `check_clip` runs it on every clip of a rig with wheels,
-  so the engine's checks run it too; a rig without wheels gets no `rolling` line (the lead's
-  decision of 2026-11-28; the Sepulcra test holds that every check that applies runs there). A wheel that
+  so the engine's checks run it too. **A rig without wheels gets no `rolling` line at all**,
+  neither run nor skipped, where the lead's decision of 2026-11-28 said "reported as not
+  applicable": a skipped line would have changed every existing clip's verdict (to "checks OK,
+  skipped: rolling" on film sheets and in tool answers), so the lead accepted it as built
+  (2026-12-10); the Sepulcra test holds that every check that applies runs there. A wheel that
   cannot be followed (its matrix has no inverse) is named in `skipped` and left out of
   `wheels_checked`. Every library kind rolls under the limit up to Froude 20. The foot-sliding check does
   not hold a wheel: it measures a foot bone's head, which on a wheel is the hub, moving at the
