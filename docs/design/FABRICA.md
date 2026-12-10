@@ -2162,6 +2162,12 @@ plumbing, but its tests pin weights, so it lands after 2).
    lines) and `junctura/tests.rs` (805 lines, 25 tests); if `m6-cutis` has moved when 2c-1
    starts, its coder reads them again there and says so.
 
+   **Status of 2c-1: built, reviewed (`C:/lv/lanes/rev-cutis/4/REPORT.md`: merge after fixes),
+   fixed; the fix round not re-reviewed.** Owed, not in the fix round: the cost cut the review
+   names (stop a sample's bisection once the `f32` points of its two ends coincide, about 37%
+   fewer whole-field readings, deterministic; it moves `a` by less than 0.1 µm, so every pin
+   must be run again).
+
    **2c-1. J1 on the whole line, no labels** (one coder; `homo/junctura.rs`, `junctura/tests.rs`
    and `crates/specula-model/examples/work_calibration.rs`; no other file). `L` is here the
    whole line, from `y = 0` outward to the line's end at ±0.2 m or to where the samples stop,
@@ -2366,7 +2372,8 @@ plumbing, but its tests pin weights, so it lands after 2).
      never given** in 2c-1 (no sample is labelled; 2c-2 gives it), and its name `another` is
      in `Why::name`. Test (xv)'s case of trailing dropped samples is the same input as its
      case of samples that stop (above). Test (vii)'s gaps are 0, not 1, and test
-     (xiv)'s width is `κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)` (each corrected in its place).
+     (xiv)'s width was `κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)` (each corrected in its place; (xiv) is
+     now two direct cases).
 
    **2c-2. J2's labels** (one coder, after 2c-1 has landed; `homo/junctura.rs` and
    `junctura/tests.rs`, `tests/homo_bodies.rs` for the grid test (x), and the junctura row of
