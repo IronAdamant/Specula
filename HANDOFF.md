@@ -73,14 +73,24 @@ written, the day before goes to the history file, word for word.**
     is false by the text's own figures; three of ten seeds pass every test. Next: a finisher
     (the two text majors, three tests, the owed rows: a line along the face's normal as its own
     count, a bracket search, what kind of thin), then merge. **8a.3, the cover** (`m6-tegmen`,
-    `D:/sl-brow`, `145724f0`): built, tests (i) to (viii) pass, four seeds fail; **the median
-    man's cover at 2 mm was refused at the 50 million ceiling with 44% done, where the text
-    estimated 7.5 million**; in review at the pause (`rev-tegmen/1`: its part A runs the whole
-    person and proposes how to cut the cost, as text); next: the lead decides the cut (or covers
-    by part), text first. Then 8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The mesher's
-    first mend, as text:** the cell size planned from the thicknesses the nodes carry, read
-    along the surface's normal as well as the slope (360 of 418 turned faces are thin forms),
-    with the two located faults;
+    `D:/sl-brow`, `145724f0`): built; reviewed "merge after these fixes" (`rev-tegmen/1`): Lemma
+    C, the clean bound, the fault's lower reading and D′ are sound as coded (re-derived, and
+    probed under a rotation with a non-uniform scale). **The cost, measured on the median man:**
+    10.4 million readings at 5 mm, 103 million at 2 mm, 852 million at 1 mm, against a ceiling
+    of 50 million and the text's estimate of 7.5 million at 2 mm; the work is the unsettled band
+    where the mesh stands at about T (53% of the readings; faults are 2%), since with a 15.9 mm
+    cell much of the head and thighs lies 1.5 to 2.5 mm off. **Decided: no whole-person cover
+    and no higher ceiling; 8a.5 and 8a.6 read covers by part** (a head 37 million, a hand 2.4, a
+    foot 3.6: each under the ceiling) at a T chosen from 8a.1's distances; two cuts as text (the
+    bracket along the direction to the nearest mesh point; the bisection stopped once decided:
+    about 35 to 40% together); the cost paragraph of part 1 (b) corrected to these figures.
+    Next: a finisher on the review's two majors (a fault is placed at its bracketed point, the
+    bracket capped at the cube's scale: 73% of faults were on points outside their cube; the
+    lists get a ceiling) and its minors (four rounding terms held by no test; `cover()` held by
+    no test that runs), then merge. Then 8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The
+    mesher's first mend, as text:** the cell size planned from the thicknesses the nodes carry,
+    read along the surface's normal as well as the slope (360 of 418 turned faces are thin
+    forms), with the two located faults;
   - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E is built (`ce8c3792`, `fxe/1`:
     `effectus_get {name, constants, cursor}` pages an entry's constants, fire 189 rows in two
     pages; five seeds fail; the engine's tool-list tests and guards exit 0), not reviewed;
