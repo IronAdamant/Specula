@@ -1864,6 +1864,12 @@ mod rotation_term_tests {
         let th = RotationTerm::of(&[&right, &cub], None, 2, 0, 0.0, 0.002);
         let cub_h = cub.turned_at_most(0.0, 0.002, None).least_h;
         same(th.lever, EPS32 * (1.0 / th_least(&right) + 1.5 / cub_h), "the lever part");
+        // A cubic's h is the least m `turned_at_most` finds: keys 5 × 10⁻⁴ long (no clip the
+        // anim library accepts has them: it holds a rotation key unit within 10⁻³) read h under
+        // 10⁻³, which the check reads as too fast.
+        let short = keys(Interp::Cubic, &t30, &[[0.0, 0.0, 0.0, 5e-4]; 6]);
+        let th = RotationTerm::of(&[&short], None, 1, 0, 0.05, 0.052);
+        assert!((th.least_h - f64::from(5e-4f32)).abs() < 1e-12 && th.least_h < super::LEAST_H && th.turned == 0.0, "{th:?}");
     }
 
     fn th_least(k: &Keys) -> f64 {

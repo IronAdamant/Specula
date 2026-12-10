@@ -1647,3 +1647,258 @@ fn the_f64_pose_is_the_players_pose_within_its_rounding() {
     worst.print(&format!("random clips ({random} chains) and the disagreeing dots"));
     assert!(plans.unread == 0 && worst.unread * 20 < worst.samples, "too many samples not held: {} of {} on the plans' rigs, {} of {} on random clips", plans.unread, plans.samples, worst.unread, worst.samples + worst.unread);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Build item 5 of "The rolling check's limit" (EXEMPLARIA.md): the check reads each wheel's chain
+// in f64 from the stored keys, its limit raised by D1's rotation term for the keys' rounding.
+
+use specula_anim::checks::{RotationTerm, LEAST_H};
+
+/// The test's own reading of a track from its exact keys (f64) where the stored keys are those
+/// rounded once: every decision the player takes is taken on the stored f32 keys and times, as
+/// `Keys::sample_f64` takes it (the interval, `u ≤ 0`, the ends, the hemisphere by the f32 dot),
+/// and the arithmetic is the same, from the exact keys. Open tracks (no wrap).
+fn read_exact(stored: &Keys, exact: &[Q64], t: f32) -> Q64 {
+    let (times, n) = (&stored.times, stored.times.len());
+    if n == 1 || t <= times[0] {
+        return unit4(exact[0]);
+    }
+    if t >= times[n - 1] {
+        return unit4(exact[n - 1]);
+    }
+    let i = times.partition_point(|&k| k <= t);
+    let (t0, t1) = (times[i - 1], times[i]);
+    if (t - t0) / (t1 - t0) <= 0.0 {
+        return unit4(exact[i - 1]);
+    }
+    let u = (f64::from(t) - f64::from(t0)) / (f64::from(t1) - f64::from(t0));
+    // A key in the first key's hemisphere as the player decides it: by the f32 dot of the stored.
+    let al = |j: usize| if dot32(stored.values[i - 1], stored.values[j]) < 0.0 { exact[j].map(|x| -x) } else { exact[j] };
+    let a = exact[i - 1];
+    match stored.interp {
+        Interp::Step => unit4(a),
+        Interp::Linear => {
+            let b = al(i);
+            unit4(std::array::from_fn(|c| a[c] + (b[c] - a[c]) * u))
+        }
+        Interp::Cubic => {
+            let b = al(i);
+            let f = |x: f32| f64::from(x);
+            let (tp, vp) = if i >= 2 { (times[i - 2], al(i - 2)) } else { (t0, a) };
+            let (tn, vn) = if i + 1 < n { (times[i + 1], al(i + 1)) } else { (t1, b) };
+            let dt = f(t1) - f(t0);
+            let (i0, i1) = (dt / (f(t1) - f(tp)), dt / (f(tn) - f(t0)));
+            unit4(std::array::from_fn(|c| {
+                let (m0, m1) = ((b[c] - vp[c]) * i0, (vn[c] - a[c]) * i1);
+                let (c2, c3) = (3.0 * (b[c] - a[c]) - 2.0 * m0 - m1, 2.0 * (a[c] - b[c]) + m0 + m1);
+                a[c] + u * (m0 + u * (c2 + u * c3))
+            }))
+        }
+    }
+}
+
+/// The rotation vector (rad) of unit `d` (axis times angle, the angle under π).
+fn rotation_vector(d: Q64) -> [f64; 3] {
+    let d = if d[3] < 0.0 { d.map(|x| -x) } else { d };
+    let s = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if s == 0.0 {
+        return [0.0; 3];
+    }
+    let angle = 2.0 * specula_core::dmath::atan2_f64(s, d[3]);
+    [d[0] / s * angle, d[1] / s * angle, d[2] / s * angle]
+}
+
+fn conj64(q: Q64) -> Q64 {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// D1: at every window the check reads, the rotation read across it from the stored keys (rounded
+/// once from exact f64 quaternions) differs from the one read from the exact keys by at most Θ (the
+/// angle of the error rotation), and their rotation vectors by at most `g(T) Θ`; and the term is
+/// not loose by ten: the worst error is at least 0.1 of Θ (rev-machina/5 measured 0.52 of `g(T)Θ`
+/// over 36,000 windows, 0.57 with bake's second rounding). Random chains of one and two bones
+/// (each with a rotation track; the chain's model rotation the product, parent first), linear,
+/// cubic and step tracks, keys 0.5 to 60 ms apart and up to 160° apart, windows of ±1 ms at
+/// random times and at the key times, one-sided at the clip's ends as the check reads them.
+#[test]
+fn the_rotation_term_holds_every_sample_it_bounds() {
+    let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+    let (mut windows, mut unread) = (0usize, 0usize);
+    let (mut worst, mut worst_vector) = ((0.0f64, String::new()), (0.0f64, String::new()));
+    for case in 0..400 {
+        let bones = 1 + draw.below(2);
+        let mut tracks: Vec<(Keys, Vec<Q64>)> = Vec::new();
+        let n = 2 + draw.below(10);
+        let mut times = vec![0.0f32];
+        for _ in 1..n {
+            let last = f64::from(times[times.len() - 1]);
+            times.push((last + draw.range(0.0005, 0.06)) as f32);
+        }
+        let duration = times[n - 1];
+        for _ in 0..bones {
+            let interp = [Interp::Linear, Interp::Cubic, Interp::Step][draw.below(3)];
+            let mut exact = vec![draw.unit()];
+            for _ in 1..n {
+                let axis = draw.unit();
+                let (s, c) = specula_core::dmath::sin_cos_f64(0.5 * draw.range(0.0, 160f64.to_radians()));
+                let l = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+                let step = [axis[0] / l * s, axis[1] / l * s, axis[2] / l * s, c];
+                exact.push(unit4(mul64(exact[exact.len() - 1], step)));
+            }
+            let values: Vec<[f32; 4]> = exact.iter().map(|q| q.map(|x| x as f32)).collect();
+            tracks.push((Keys { interp, times: times.clone(), values }, exact));
+        }
+        let keys: Vec<&Keys> = tracks.iter().map(|(k, _)| k).collect();
+        // The chain's model rotation at t, from the stored keys (f64) and from the exact keys.
+        let model = |t: f32, exact: bool| {
+            tracks.iter().fold([0.0, 0.0, 0.0, 1.0], |m, (k, e)| mul64(m, if exact { read_exact(k, e, t) } else { k.sample_f64(t, true, None) }))
+        };
+        let mut at: Vec<f32> = (0..24).map(|_| draw.range(0.0, f64::from(duration)) as f32).collect();
+        at.extend(&times);
+        for t in at {
+            let (t0, t1) = ((t - 1e-3).max(0.0), (t + 1e-3).min(duration));
+            if t1 <= t0 {
+                continue;
+            }
+            let term = RotationTerm::of(&keys, None, bones, 0, t0, t1);
+            if term.turned >= std::f64::consts::PI || term.least_h < LEAST_H {
+                unread += 1;
+                continue;
+            }
+            windows += 1;
+            let read = mul64(model(t1, false), conj64(model(t0, false)));
+            let exact = mul64(model(t1, true), conj64(model(t0, true)));
+            let error = rotation_vector(mul64(read, conj64(exact)));
+            let angle = (error[0] * error[0] + error[1] * error[1] + error[2] * error[2]).sqrt();
+            let (pr, pe) = (rotation_vector(read), rotation_vector(exact));
+            let apart = (0..3).map(|i| (pr[i] - pe[i]) * (pr[i] - pe[i])).sum::<f64>().sqrt();
+            let gained = specula_anim::checks::log_gain(term.turned) * term.theta;
+            let what = || format!("case {case} ({bones} bones, {:?}) at {t} s: error {angle:e}, vectors {apart:e}, Θ {:e}, g(T)Θ {gained:e}, T {}, h {}", keys.iter().map(|k| k.interp).collect::<Vec<_>>(), term.theta, term.turned, term.least_h);
+            assert!(angle <= term.theta && apart <= gained, "over the term: {}", what());
+            if angle / term.theta > worst.0 {
+                worst = (angle / term.theta, what());
+            }
+            if apart / gained > worst_vector.0 {
+                worst_vector = (apart / gained, what());
+            }
+        }
+    }
+    eprintln!("{windows} windows read ({unread} not: half a turn or h under 10⁻³); the worst error {:.3} of Θ ({}); the worst vector {:.3} of g(T)Θ ({})", worst.0, worst.1, worst_vector.0, worst_vector.1);
+    assert!(windows > 5_000, "{windows} windows");
+    assert!(worst.0 >= 0.1, "the term is loose: the worst error is {:.3} of Θ: {}", worst.0, worst.1);
+}
+
+/// A bare rig whose wheels stand near the origin: hubs 0.1 m out in x and z, r up.
+fn near_rig(r: f32) -> Rig {
+    let b = |name: &str, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent: if name == "root" { None } else { Some(0) }, head, tail };
+    Rig {
+        bones: vec![
+            b("root", [0.0; 3], [0.0, 0.1, 0.0]),
+            b("wheel_1l", [0.1, r, 0.1], [0.2, r, 0.1]),
+            b("wheel_1r", [-0.1, r, 0.1], [-0.2, r, 0.1]),
+            b("wheel_2l", [0.1, r, -0.1], [0.2, r, -0.1]),
+            b("wheel_2r", [-0.1, r, -0.1], [-0.2, r, -0.1]),
+        ],
+    }
+}
+
+/// A `mechanism` roll of four wheels of radius `r` on the near or the far rig (`rig_of`), its spec
+/// `extra` (duration, loop, distance, rate).
+fn generated(r: f32, far: bool, extra: &str) -> specula_anim::checks::Report {
+    let wheels: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "radius": {r} }}"#)).collect();
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", {extra}, "wheels": [{}] }} ] }}"#, wheels.join(","));
+    let rig = if far { rig_of(r) } else { near_rig(r) };
+    let set = AnimSet::load(&text, Skeleton::from_rig(&rig).unwrap()).unwrap_or_else(|e| panic!("r {r} {extra}: {e}"));
+    check_rolling(&set, "gen", set.id("roll").unwrap(), &MotionRules::default())
+}
+
+/// Every exact roll the `mechanism` generator makes passes (D3: its keys are its exact rotations
+/// rounded once, build item 2, so its reading is within the rotation term): the re-check's table,
+/// wheels of 20 to 1000 m on the near rig (hubs 0.1 m out) and the far one (hubs at 2r + 0.1 and
+/// 3r + 0.2), 60 s rolls played once at 0.5 and 5 m/s and one turn looped in 60 s (where a turn
+/// is within a clip's 1000 m distance: r up to 159 m, the re-check's largest loop), and a 1000 m
+/// wheel keyed 960 times a second (4 s at 5 m/s). It prints each reading against its
+/// `precision_rotation_cm_s`: how tight the term is on the generator's own rolls.
+#[test]
+fn every_exact_roll_the_generator_makes_passes() {
+    let mut rows = Vec::new();
+    for far in [false, true] {
+        for r in [20.0f32, 50.0, 100.0, 159.0, 200.0, 400.0, 1000.0] {
+            let mut specs: Vec<String> = [0.5f32, 5.0].iter().map(|v| format!(r#""duration": 60, "loop": "once", "distance": {}"#, v * 60.0)).collect();
+            if std::f32::consts::TAU * r <= 1000.0 {
+                specs.push(r#""duration": 60, "loop": "loop""#.into());
+            }
+            if r == 1000.0 {
+                specs.push(r#""duration": 4, "loop": "once", "distance": 20, "rate": 960"#.into());
+            }
+            for spec in specs {
+                let rep = generated(r, far, &spec);
+                let c = &rep.checks[0];
+                let rot = detail_of(c, "precision_rotation_cm_s");
+                let row = format!("r {r} m, {} rig, {spec}: {} against {} cm/s ({:.3} of it), P_rot {rot} (the reading {:.3} of it), P_trans {}, player {}", if far { "far" } else { "near" }, c.value, c.limit, c.value / c.limit, c.value / rot, detail_of(c, "precision_translation_cm_s"), detail_of(c, "player_rotation_cm_s"));
+                eprintln!("{row}");
+                rows.push((c.passed, row));
+            }
+        }
+    }
+    let failed: Vec<&String> = rows.iter().filter(|(p, _)| !p).map(|(_, r)| r).collect();
+    assert!(failed.is_empty(), "exact rolls failed:\n{failed:#?}");
+}
+
+/// A hand-keyed exact roll whose rotation term is what passes it (rev-machina/5): cubic, 960 keys
+/// a second, r 1000 m, 5 m/s, in place on the near rig, its keys rounded once from f64 at their
+/// stored times and phased to start at θ₀ = 2.3 rad. It passes; it reads about 4.72 cm/s against a
+/// floor of 1, which only the rotation term (17.9 cm/s here) allows: the limit less that term is
+/// under the reading.
+#[test]
+#[ignore = "holds from build item 6: until then the limit carries today's translation term, 6.1 cm/s for a hub 1000 m up, which passes this roll without the rotation term"]
+fn the_rotation_term_left_out_fails_a_phased_roll() {
+    let (r, v, dur, hz) = (1000.0f64, 5.0f64, 1.0f64, 960usize);
+    let times: Vec<f32> = (0..=hz).map(|k| (dur * k as f64 / hz as f64) as f32).collect();
+    let keys: Vec<String> = times
+        .iter()
+        .map(|&t| {
+            let theta = 2.3 + v * f64::from(t) / r;
+            let (s, c) = specula_core::dmath::sin_cos_f64(0.5 * theta);
+            format!("[{}, 0, 0, {}]", s as f32, c as f32)
+        })
+        .collect();
+    let stamps: Vec<String> = times.iter().map(|t| format!("{t}")).collect();
+    let tracks: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "interp": "cubic", "times": [{}], "values": [{}] }}"#, stamps.join(","), keys.join(","))).collect();
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "c", "duration": {dur}, "loop": "once", "distance": {}, "tracks": [{}] }} ] }}"#, v * dur, tracks.join(","));
+    let set = AnimSet::load(&text, Skeleton::from_rig(&near_rig(r as f32)).unwrap()).unwrap();
+    // The keys are the stored times' exact rotations rounded once.
+    let clip = set.clip(set.id("c").unwrap());
+    for (k, &t) in clip.tracks[0].keys.times.iter().enumerate() {
+        let (s, c) = specula_core::dmath::sin_cos_f64(0.5 * (2.3 + v * f64::from(t) / r));
+        assert_eq!(clip.tracks[0].keys.values[k], [s as f32, 0.0, 0.0, c as f32], "key {k}");
+    }
+    let c = check_rolling(&set, "phased", set.id("c").unwrap(), &MotionRules::default()).checks[0].clone();
+    let rot = detail_of(&c, "precision_rotation_cm_s");
+    eprintln!("the phased roll: {} against {} cm/s, P_rot {rot}, P_trans {}", c.value, c.limit, detail_of(&c, "precision_translation_cm_s"));
+    assert!(c.passed && c.value > ROLLING_CM_S, "{c:?}");
+    assert!(c.value > c.limit - rot, "the limit less the rotation term passes it too: {c:?}");
+}
+
+/// D3: a 1000 m wheel keyed 960 times a second (the generator's, 4 s at 5 m/s) reports a
+/// `resolution_cm_s` of at least 17.9 (its rotation term inside the clip), and of at least its
+/// end frames' term, twice that (read over ε): the greatest over every frame, which is not its
+/// worst frame here; and a note naming the wheel, its radius and its keys. A 0.3 m wheel keyed
+/// 30 times a second has no note.
+#[test]
+fn a_large_wheel_says_its_resolution() {
+    let rep = generated(1000.0, false, r#""duration": 4, "loop": "once", "distance": 20, "rate": 960"#);
+    let c = &rep.checks[0];
+    let resolution = detail_of(c, "resolution_cm_s");
+    eprintln!("the 1000 m wheel at 960 a second: resolution {resolution} cm/s, worst at {:?} s; notes {:?}", c.at_s, rep.notes);
+    assert!(resolution >= 17.9, "{c:?}");
+    assert!(c.at_s.is_some_and(|t| t > 0.0 && t < 4.0), "the worst frame is inside the clip: {c:?}");
+    assert!(resolution >= 0.99 * 2.0 * 17.9 && resolution > detail_of(c, "precision_cm_s"), "the end frames' term, the coarsest: {c:?}");
+    assert!(
+        rep.notes.iter().any(|n| n.starts_with("rolling: 'wheel_") && n.contains("(r 1000 m)") && n.contains("cannot be told") && n.contains("960 a second") && n.contains("1000 m lever")),
+        "{rep:?}"
+    );
+    let small = generated(0.3, true, r#""duration": 2, "loop": "once", "distance": 2, "rate": 30"#);
+    let c = &small.checks[0];
+    assert!(c.passed && detail_of(c, "resolution_cm_s") < ROLLING_CM_S && !small.notes.iter().any(|n| n.contains("cannot be told")), "{small:?}");
+}
