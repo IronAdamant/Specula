@@ -1124,13 +1124,15 @@ fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
 }
 
 /// `x` to the power `y` (x > 0), deterministically.
-fn pw(x: f64, y: f64) -> f64 {
+pub(crate) fn pw(x: f64, y: f64) -> f64 {
     dmath::exp_f64(y * dmath::ln_f64(x))
 }
 
 /// `x` to the power `e` a constant gives: by `f64::sqrt` where `e` is one half (the square roots
-/// the composer has always taken, bit for bit), else by [`pw`].
-fn pow_of(x: f64, e: f64) -> f64 {
+/// the composer has always taken, bit for bit), else by [`pw`]. The branch is held by a test:
+/// `pw(x, 0.5)` differs from `x.sqrt()` in the last bit at 649,361 of the values k / 1000 for k
+/// from 1 to 1,000,000 (`pow_of_takes_the_square_root_for_one_half`, `src/tests/numeri.rs`).
+pub(crate) fn pow_of(x: f64, e: f64) -> f64 {
     if e == 0.5 {
         x.sqrt()
     } else {

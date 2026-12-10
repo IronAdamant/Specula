@@ -1169,6 +1169,32 @@ fn every_constant_is_sourced_and_listed() {
     assert_eq!(defined_twice(&crate_files()), Vec::<String>::new(), "a constant's name is defined once in the crate");
 }
 
+/// `constant_faults`' rules, each by a failing case of its own (rev-fxb/1, finding 6): a table of
+/// bad constants, each with the one message it must give; and the cases each rule lets through.
+#[test]
+fn each_rule_of_constant_faults_finds_its_case() {
+    use crate::table::{Constant, Unit};
+    let fire = entry("fire").unwrap();
+    let c = |name: &'static str, values: &'static [f64], source: Source| Constant { name, values, unit: Unit::Ratio, times: "", source };
+    let own = Source::Own("x");
+    let bad: [(Vec<Constant>, &str); 8] = [
+        (vec![c("fire.law.x", &[1.0], Source::Unsourced)], "fire.law.x: unsourced"),
+        (vec![c("fire.law.x", &[], own)], "fire.law.x: a constant has values, each finite: []"),
+        (vec![c("fire.law.x", &[1.0, f64::NAN], own)], "fire.law.x: a constant has values, each finite: [1.0, NaN]"),
+        (vec![c("fire.law.x", &[f64::INFINITY], own)], "fire.law.x: a constant has values, each finite: [inf]"),
+        (vec![c("smoke.law.x", &[1.0], own)], "smoke.law.x: not a mechanical name of fire"),
+        (vec![c("fire.x", &[1.0], own)], "fire.x: not a mechanical name of fire"),
+        (vec![c("firelaw.x.y", &[1.0], own)], "firelaw.x.y: not a mechanical name of fire"),
+        (vec![c("fire.law.x", &[1.0], own), c("fire.law.x", &[2.0], own)], "fire.law.x: named twice"),
+    ];
+    for (constants, want) in bad {
+        let constants: &'static [Constant] = Box::leak(constants.into_boxed_slice());
+        assert_eq!(constant_faults(&Entry { constants, ..*fire }), vec![want.to_string()], "{want}");
+    }
+    let good: &'static [Constant] = Box::leak(Box::new([c("fire.law.x", &[1.0], own), c("heat.y", &[2.0], own), c("heat.z.w", &[0.0, -1.0], own)]));
+    assert!(constant_faults(&Entry { constants: good, ..*fire }).is_empty());
+}
+
 /// Test 3's own cases (rev-fxb/1, finding 3): a name defined twice is found, across files and
 /// inside one (an inline `Constant` in a function's body included); the guard reads an inline
 /// `Constant`'s numbers, and leaves a top-level one's.
@@ -1283,4 +1309,28 @@ fn an_owed_row_never_shares_a_constants_name_and_replaces_one_of_its_own() {
     assert!(owed_faults(&bad)[0].contains("no constant of fire"));
     let good: &'static [Owed] = Box::leak(Box::new([Owed { name: "fire.law.y", unit: Unit::Metres, what: "x", by: "item L", replaces: Some("fire.flames.rate") }]));
     assert!(owed_faults(&Entry { owed: good, ..*fire }).is_empty());
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// `pow_of`'s square root (rev-fxb/1, finding 7).
+
+/// For the exponent one half `pow_of` is the square root, bit for bit (`f64::sqrt`, correctly
+/// rounded: `dmath` has no square root of its own), not the general power `pw`, which differs from
+/// it in the last bit at 649,361 of the million values k / 1000, k = 1 to 1,000,000 (searched
+/// once, 2026-12-11; the first eight are below). So the branch's removal fails here.
+#[test]
+fn pow_of_takes_the_square_root_for_one_half() {
+    use crate::entries::fire::{pow_of, pw};
+    let differ = [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008];
+    for x in differ {
+        assert_ne!(pw(x, 0.5).to_bits(), x.sqrt().to_bits(), "{x}: the general power differs from the square root here");
+    }
+    for x in differ.into_iter().chain([0.25, 1.0, 2.0, 6.25, 400.0, 1e-3 * 7.0]) {
+        assert_eq!(pow_of(x, 0.5).to_bits(), x.sqrt().to_bits(), "{x}");
+    }
+    // Any other exponent is the general power.
+    for (x, e) in [(2.0, 0.8), (0.3, 0.48), (5.0, 0.12)] {
+        assert_eq!(pow_of(x, e).to_bits(), pw(x, e).to_bits(), "{x}^{e}");
+    }
 }
