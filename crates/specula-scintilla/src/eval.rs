@@ -1643,7 +1643,8 @@ mod tests {
     }
 
     /// W2: through the wind's changes and its gust envelope, the closed form equals the lag
-    /// integrated step by step (1 ms) to 10⁻³, drift and velocity, near world time 0 and far
+    /// integrated step by step (1 ms) to 10⁻⁵ of the length (taken as at least 1 mm), drift and
+    /// velocity, near world time 0 and far
     /// from it, and for a particle born before the oldest change kept; and the particle drawn
     /// drifts by it.
     #[test]
@@ -1674,8 +1675,10 @@ mod tests {
                         let m = (0..3).map(|i| b[i] * b[i]).sum::<f64>();
                         e.sqrt() / m.sqrt().max(floor)
                     };
-                    assert!(off(d, sd, 1.0) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: drift {d:?}, stepped {sd:?}");
-                    assert!(off(v, sv, 1.0) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: velocity {v:?}, stepped {sv:?}");
+                    // 10⁻⁵ relative, floor 1 mm (rev-fxnum/4, finding 5: an independent RK4
+                    // agreed with the closed form to 7 × 10⁻⁸).
+                    assert!(off(d, sd, 1e-3) <= 1e-5, "base {t_base}, τ {tau}, {n} ms: drift {d:?}, stepped {sd:?}");
+                    assert!(off(v, sv, 1e-3) <= 1e-5, "base {t_base}, τ {tau}, {n} ms: velocity {v:?}, stepped {sv:?}");
                     let p = lone_drift(w, tau, t0, n as f64 * 1e-3);
                     assert!(off(p, d.map(f64::from), 1.0) <= 1e-4, "the particle {p:?}, the closed form {d:?}");
                 }
