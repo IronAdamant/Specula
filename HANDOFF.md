@@ -50,11 +50,16 @@ written, the day before goes to the history file, word for word.**
     libraries and all that" (2026-12-06). The measuring against a plain build ended on 2026-11-24
     (about two to three times a plain build on jobs of that size, cheaper on one:
     [LEVERAGE.md](docs/design/LEVERAGE.md)).
-  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
-    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
-    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
-    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
-    with today's mesher is a number to report, never a reason to build a replacement.
+  - *The mesher is reopened, on a condition* (2026-12-10, evening: "Feel free to also work on
+    mesh again, so long as you have nodes and numbers in place"). It was parked from 2026-12-05
+    (the bullet as it stood is in the history file). The lead's reading, not the owner's words:
+    mesh work starts from faults the instruments locate and size, as text first, and does not
+    displace the person; a survey of where the mesh stands is `C:/lv/lanes/survey/2/REPORT.md`.
+  - *Effects as numbers* (2026-12-10: "Good to see it in code but also. I'd like you to use
+    numbers as well so you have something to generate them in the near future as well for any
+    games, not just for me but for other people too"). The lead's reading: each effect a named
+    thing with a table of named numbers (unit, range, default, source), reached by name as the
+    shapes are; it is part of `m6-fx`'s rounds. A survey: `C:/lv/lanes/survey/3/REPORT.md`.
   - *The mesh tied to the numbers* (2026-12-06: "link the mesh with the numbers and make sure
     they're accurate and in one"): named nodes carry the numbers, a style is a change of numbers
     at the same nodes, and it is an instrument that changes nothing about how a mesh is made. The

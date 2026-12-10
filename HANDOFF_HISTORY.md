@@ -3826,3 +3826,11 @@ Replaced on 2026-12-10, when the owner resumed the work; the rest of that sectio
   the lead does not ask for readings, and no agent is shown a count of what it has left (models
   shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
   Then start at "Next, in order" below.
+
+# The mesher's bullet of "Right now" as it stood until 2026-12-10, when the owner reopened it
+
+  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
+    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
+    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
+    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
+    with today's mesher is a number to report, never a reason to build a replacement.
