@@ -288,6 +288,18 @@ mod tests {
         assert_eq!(said(GENERATORS_ABOUT), crate::recipe::procgen::generator_names(), "the generators and what is said of them have drifted apart");
     }
 
+    /// The first answer keeps [`SCHEMA_FIRST_HEADROOM`] free under its ceiling, so that the next
+    /// shape or generator does not take it over.
+    #[test]
+    fn the_first_answer_keeps_its_headroom() {
+        let len = schema(None).unwrap().to_string().len();
+        assert!(
+            len <= SCHEMA_FIRST_BYTES - SCHEMA_FIRST_HEADROOM,
+            "the first answer is {len} bytes, over {} ({SCHEMA_FIRST_BYTES} less {SCHEMA_FIRST_HEADROOM} of headroom): shorten the first answer or move detail under `of`; do not raise the ceiling",
+            SCHEMA_FIRST_BYTES - SCHEMA_FIRST_HEADROOM
+        );
+    }
+
     /// Every answer under `of` is under [`SCHEMA_OF_BYTES`]: every shape, operation and generator,
     /// and outline, part, recipe.
     #[test]
