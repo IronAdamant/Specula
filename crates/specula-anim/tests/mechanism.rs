@@ -714,3 +714,41 @@ fn a_wheel_turning_045_of_a_turn_across_the_interval_is_judged_and_passes() {
     assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (4.0, 0.0), "{rep:?}");
     assert!(c.unit == "cm/s" && c.passed && c.value < 0.1 * c.limit, "{c:?}");
 }
+
+/// The too-fast bound on cubic keys (review rev-machina/4, finding 2, seed HALFC: the bound not
+/// doubled, a quaternion's arc taken for the rotation's angle). Every generated clip is cubic,
+/// and the fast tests keyed linear. 2 cm wheels keyed cubic 600 times a turn: at 0.51 of a turn
+/// across the 2 ms interval every wheel is skipped and named, the line in rad/s; at 0.49 every
+/// wheel is judged (the bound over the dense keys is about 1% over the turn) and the roll passes.
+/// Not doubled, the bound at 0.51 would read about a quarter turn and judge the wheels.
+#[test]
+fn a_cubic_wheel_past_half_a_turn_across_the_interval_is_skipped_and_under_it_judged() {
+    let at = |turn: f64| spin(0.02, 0.05, turn * std::f64::consts::TAU / 2e-3, 600.0, "cubic");
+    let past = at(0.51);
+    let c = &past.checks[0];
+    assert_eq!(past.skipped.iter().filter(|s| s.contains("not judged")).count(), 4, "{past:?}");
+    assert!(c.unit == "rad/s" && !c.passed && too_fast(c) == 4.0, "{c:?}");
+    let under = at(0.49);
+    let c = &under.checks[0];
+    assert!(under.skipped.is_empty(), "{under:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (4.0, 0.0), "{under:?}");
+    assert!(c.unit == "cm/s" && c.passed, "{c:?}");
+}
+
+/// The cubic bound takes `|h′|`'s bound at the window's far end, `u_b` (review rev-machina/4,
+/// finding 2, seed CUBUA: taken at the near end, `u_a`, it is no bound where the curve speeds
+/// up). A wheel keyed cubic swings 170° and back every 0.8 ms around 0.5 s, each swing starting
+/// and ending at rest (the keys before and after each swing are equal, so Catmull–Rom's tangents
+/// there are zero): across the check's interval at 0.5 s it turns through more than 340°, and is
+/// skipped and named. Taken at `u_a`, where each swing starts at rest, the bound over the
+/// interval reads under a hundredth of a radian, and the wheel would be judged.
+#[test]
+fn a_cubic_wheel_that_swings_from_rest_past_half_a_turn_is_skipped() {
+    let times = [0.0, 0.49905, 0.49985, 0.50065, 0.50145, 1.0];
+    let deg: Vec<String> = [0.0, 0.0, 170.0, 0.0, 170.0, 170.0].iter().map(|d| format!("[{d}, 0, 0]")).collect();
+    let set = set_with(&format!(r#"{{ "name": "swing", "duration": 1.0, "loop": "once", "tracks": [{}] }}"#, track_of("wheel_1l", "rotation", "cubic", &times, &deg))).unwrap();
+    let r = check_rolling(&set, "cart", set.id("swing").unwrap(), &MotionRules::default());
+    let c = &r.checks[0];
+    assert!(r.skipped.iter().any(|s| s.starts_with("rolling: 'wheel_1l' not judged")), "{r:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (3.0, 1.0), "{r:?}");
+}
