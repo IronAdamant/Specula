@@ -74,6 +74,9 @@ pub const READ_BY_TESTS: &[&str] = &[
     "docs/design/PROCEDURAL_MODELLING.md",
     // crates/specula-effectus/tests/doc_table.rs holds the library of effects' table of built entries.
     "docs/design/EFFECTUS.md",
+    // crates/specula-effectus (src/tests.rs, tests/doc_table.rs) resolves every filed source of the
+    // library of effects against the research library's files, sections and rows.
+    "docs/research/library/",
 ];
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever
@@ -312,6 +315,8 @@ mod tests {
             ("crates/specula/tests/dll_owners.rs", "AGENTS.md", "AGENTS.md"),
             ("games/sepulcra-app/tests/review.rs", "AGENTS.md", "AGENTS.md"),
             ("games/sepulcra-app/tests/prop_cells.rs", "sepulcra/DESIGN.md", "games/sepulcra/DESIGN.md"),
+            ("crates/specula-effectus/tests/doc_table.rs", "J11-fireballs-and-flames.md", "docs/research/library/J11-fireballs-and-flames.md"),
+            ("crates/specula-effectus/tests/doc_table.rs", "J11-fireballs-and-flames.md.verify.md", "docs/research/library/J11-fireballs-and-flames.md.verify.md"),
         ];
         // The tooling names documents and has a step called "docs"; its tests are the document
         // guards, which read every document: that is what they do.

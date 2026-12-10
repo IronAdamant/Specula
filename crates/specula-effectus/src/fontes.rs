@@ -1,0 +1,433 @@
+//! Filed ids (*fontes*, "springs, sources"): the grammar by which a number cites a row of a filed
+//! research file, and the one resolver that checks a citation against the files
+//! (docs/design/EFFECTUS.md, "Each number's source", 1(a); its build items A and D).
+//!
+//! - **A file id** has the form `[A-Z][0-9]+(-[0-9A-Z]+)*`. A file
+//!   `docs/research/library/<name>.md` (not a `.verify.md`) has as its id the longest id of that
+//!   form, read from the start of its name, that is followed by `-` and a lower-case letter
+//!   ([`file_id`]). A cited id must be the id of exactly one file, with its checker's verify file
+//!   (`<name>.md.verify.md` or `<name>.verify.md`) beside it; an id of two files is refused naming
+//!   both.
+//! - **A section id** is the id that follows a heading's `#`s and an optional `Table`
+//!   (`## J11-4.` gives `J11-4`). A section's text runs from its heading to the next heading of the
+//!   same or a higher level.
+//! - **A row** is the opening words, at least two words and six characters, of a table row's first
+//!   cell, of a list item or of a bold phrase in the section's text, as written.
+//! - **A tag** is how a citation prints: the section id where it begins with the file id and a dash
+//!   (`J11-4`), `<file id>/<section id>` otherwise (`R8-C3/C3-1`). A calculation names what it was
+//!   calculated from by tags ([`tags_in`]).
+//!
+//! Pure: the caller lists the library's file names and reads its files ([`Library`]); nothing here
+//! touches a disk.
+
+/// The library a citation is resolved against: every file name in it, and a way to read one.
+pub struct Library<'a> {
+    /// The names of the files in `docs/research/library/` (names only, no folder).
+    pub names: &'a [String],
+    /// Reads a file of the library by its name.
+    pub read: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// A citation that resolved: the one file, its title (its first heading) and its verify file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    pub file_name: String,
+    pub title: String,
+    pub verify_name: String,
+}
+
+/// A citation refused, as data: the citation's three parts, which of them failed (`file`,
+/// `verify`, `section` or `row`), the files it named when there were two or more, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub file: String,
+    pub section: String,
+    pub row: String,
+    /// `file`, `verify`, `section` or `row`.
+    pub part: &'static str,
+    /// The files an id of more than one file names (empty otherwise).
+    pub files: Vec<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} / {} / '{}': the {} fails: {}", self.file, self.section, self.row, self.part, self.message)
+    }
+}
+
+/// The least number of words and of characters a cited row has.
+pub const ROW_MIN_WORDS: usize = 2;
+pub const ROW_MIN_CHARS: usize = 6;
+
+/// A file id's first part: `[A-Z][0-9]+`.
+fn first_part(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_uppercase() && b[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// A file id's further part: `[0-9A-Z]+`.
+fn more_part(p: &str) -> bool {
+    !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+}
+
+/// How many further parts a file id may have.
+const MORE_PARTS: usize = usize::MAX;
+
+/// Whether `s` is a file id by its form, `[A-Z][0-9]+(-[0-9A-Z]+)*`.
+pub fn is_file_id(s: &str) -> bool {
+    let mut parts = s.split('-');
+    parts.next().is_some_and(first_part) && {
+        let rest: Vec<&str> = parts.collect();
+        rest.len() <= MORE_PARTS && rest.iter().all(|p| more_part(p))
+    }
+}
+
+/// The id of a library file by its name: the longest id of the form, read from the start of the
+/// name, that is followed by `-` and a lower-case letter. `None` for a verify file, a file that is
+/// not `.md`, and a name with no such id (`R7-3b-primary-sources.md`).
+pub fn file_id(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix(".md")?;
+    if stem.ends_with(".verify") || stem.ends_with(".md.verify") {
+        return None;
+    }
+    let parts: Vec<&str> = stem.split('-').collect();
+    if !parts.first().is_some_and(|p| first_part(p)) {
+        return None;
+    }
+    // The leading parts that can belong to an id.
+    let mut k = 0;
+    while k < MORE_PARTS && k + 1 < parts.len() && more_part(parts[k + 1]) {
+        k += 1;
+    }
+    // The longest of those ids that is followed by `-` and a lower-case letter.
+    let j = (0..=k).rev().find(|&j| parts.get(j + 1).is_some_and(|p| p.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
+    let len: usize = parts[..=j].iter().map(|p| p.len()).sum::<usize>() + j;
+    Some(&stem[..len])
+}
+
+/// The files of the library whose id is `id`, in the order listed.
+pub fn files_of<'n>(names: &'n [String], id: &str) -> Vec<&'n str> {
+    names.iter().map(String::as_str).filter(|n| file_id(n) == Some(id)).collect()
+}
+
+/// A file's verify file, if the library has it: `<name>.md.verify.md` or `<name>.verify.md`.
+pub fn verify_of(names: &[String], file_name: &str) -> Option<String> {
+    let stem = file_name.strip_suffix(".md")?;
+    [format!("{stem}.md.verify.md"), format!("{stem}.verify.md")].into_iter().find(|v| names.iter().any(|n| n == v))
+}
+
+/// A heading's level and the id after its `#`s and an optional `Table` (a trailing `.` dropped).
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.bytes().take_while(|&c| c == b'#').count();
+    if level == 0 {
+        return None;
+    }
+    let rest = line[level..].trim_start();
+    let rest = rest.strip_prefix("Table ").unwrap_or(rest);
+    let id = rest.split_whitespace().next().unwrap_or("");
+    Some((level, id.strip_suffix('.').unwrap_or(id)))
+}
+
+/// The text of section `id` in `text` (its heading's line included): from its heading to the next
+/// heading of the same or a higher level. Every section of that id, in order.
+pub fn sections<'t>(text: &'t str, id: &str) -> Vec<&'t str> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None; // (level, start byte)
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some((level, hid)) = heading(line.trim_end()) {
+            if let Some((l, start)) = open {
+                if level <= l {
+                    out.push(&text[start..at]);
+                    open = None;
+                }
+            }
+            if open.is_none() && hid == id {
+                open = Some((level, at));
+            }
+        }
+        at += line.len();
+    }
+    if let Some((_, start)) = open {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// What a row may be the opening words of, in a section's text: every table row's first cell,
+/// every list item and every bold phrase, as written.
+pub fn row_heads(section: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for line in section.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix('|') {
+            out.push(rest.split('|').next().unwrap_or("").trim());
+        } else if let Some(item) = list_item(t) {
+            out.push(item);
+        }
+        let mut s = line;
+        while let Some(a) = s.find("**") {
+            let after = &s[a + 2..];
+            let Some(b) = after.find("**") else { break };
+            out.push(after[..b].trim());
+            s = &after[b + 2..];
+        }
+    }
+    out
+}
+
+/// The text of a list item after its marker (`- `, `* `, `+ `, `1. `, `1) `).
+fn list_item(t: &str) -> Option<&str> {
+    for m in ["- ", "* ", "+ "] {
+        if let Some(r) = t.strip_prefix(m) {
+            return Some(r.trim());
+        }
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        let r = &t[digits..];
+        if let Some(r) = r.strip_prefix(". ").or_else(|| r.strip_prefix(") ")) {
+            return Some(r.trim());
+        }
+    }
+    None
+}
+
+/// Whether `row` is the opening words of `head`: `head` starts with it, and ends there or goes on
+/// with a character that is not a letter or a digit.
+pub fn opens(head: &str, row: &str) -> bool {
+    head.strip_prefix(row).is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+}
+
+/// Whether a row is long enough to cite: at least [`ROW_MIN_WORDS`] words and [`ROW_MIN_CHARS`]
+/// characters.
+pub fn row_long_enough(row: &str) -> bool {
+    row.split_whitespace().count() >= ROW_MIN_WORDS && row.chars().count() >= ROW_MIN_CHARS
+}
+
+fn refuse(file: &str, section: &str, row: &str, part: &'static str, files: Vec<String>, message: String) -> Refusal {
+    Refusal { file: file.into(), section: section.into(), row: row.into(), part, files, message }
+}
+
+/// Resolves a citation: `file`'s id names exactly one file of the library, which has its verify
+/// file beside it and a section `section`, in whose text `row` (when given) is the opening words of
+/// a table row's first cell, a list item or a bold phrase.
+pub fn resolve(lib: &Library, file: &str, section: &str, row: Option<&str>) -> Result<Resolved, Refusal> {
+    let r = row.unwrap_or("");
+    if !is_file_id(file) {
+        return Err(refuse(file, section, r, "file", Vec::new(), format!("'{file}' is not a file id ([A-Z][0-9]+(-[0-9A-Z]+)*)")));
+    }
+    let files = files_of(lib.names, file);
+    let name = match files.as_slice() {
+        [] => return Err(refuse(file, section, r, "file", Vec::new(), format!("no file of docs/research/library has the id {file}"))),
+        [one] => *one,
+        many => {
+            let listed: Vec<String> = many.iter().map(|s| s.to_string()).collect();
+            let message = format!("the id {file} names {} files: {}", listed.len(), listed.join(", "));
+            return Err(refuse(file, section, r, "file", listed, message));
+        }
+    };
+    let Some(verify_name) = verify_of(lib.names, name) else {
+        return Err(refuse(file, section, r, "verify", Vec::new(), format!("{name} has no verify file beside it")));
+    };
+    let Some(text) = (lib.read)(name) else {
+        return Err(refuse(file, section, r, "file", Vec::new(), format!("{name} could not be read")));
+    };
+    let text = text.replace("\r\n", "\n");
+    let found = sections(&text, section);
+    let body = match found.as_slice() {
+        [] => return Err(refuse(file, section, r, "section", Vec::new(), format!("{name} has no heading of the section {section}"))),
+        [one] => *one,
+        many => return Err(refuse(file, section, r, "section", Vec::new(), format!("{name} has {} headings of the section {section}", many.len()))),
+    };
+    if let Some(row) = row {
+        if !row_long_enough(row) {
+            return Err(refuse(file, section, row, "row", Vec::new(), format!("a row is at least {ROW_MIN_WORDS} words and {ROW_MIN_CHARS} characters")));
+        }
+        if !row_heads(body).iter().any(|h| opens(h, row)) {
+            return Err(refuse(file, section, row, "row", Vec::new(), format!("no table row's first cell, list item or bold phrase of {section} in {name} opens with it")));
+        }
+    }
+    let title = text.lines().find(|l| l.starts_with("# ")).map_or(String::new(), |l| l[2..].trim().to_string());
+    Ok(Resolved { file_name: name.to_string(), title, verify_name })
+}
+
+/// The tag a citation prints as: the section id where it begins with the file id and a dash,
+/// `<file id>/<section id>` otherwise.
+pub fn tag(file: &str, section: &str) -> String {
+    if section.strip_prefix(file).is_some_and(|r| r.starts_with('-')) {
+        section.to_string()
+    } else {
+        format!("{file}/{section}")
+    }
+}
+
+/// The tags in a calculation's words: every run of letters, digits, `-` and `/` that begins with a
+/// capital and a digit and holds a `-` or a `/` (`J11-4`, `R8-C5/C5-3`), as written.
+pub fn tags_in(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let word = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'/';
+        if word(b[i]) && (i == 0 || !word(b[i - 1])) {
+            let mut j = i;
+            while j < b.len() && word(b[j]) {
+                j += 1;
+            }
+            let t = text[i..j].trim_end_matches(['-', '/']);
+            let tb = t.as_bytes();
+            if tb.len() >= 2 && tb[0].is_ascii_uppercase() && tb[1].is_ascii_digit() && (t.contains('-') || t.contains('/')) {
+                out.push(t);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A tag's file id and section id: `<file>/<section>` as written, or for a tag with no `/` the
+/// longest leading id that is some file's id in the library and is followed by `-` (the section is
+/// then the whole tag). A tag whose file is in no file's id splits at its first `-`.
+pub fn split_tag<'t>(names: &[String], tag: &'t str) -> (&'t str, &'t str) {
+    if let Some((f, s)) = tag.split_once('/') {
+        return (f, s);
+    }
+    let cuts: Vec<usize> = tag.match_indices('-').map(|(i, _)| i).collect();
+    let file = cuts.iter().rev().map(|&c| &tag[..c]).find(|f| !files_of(names, f).is_empty()).unwrap_or_else(|| cuts.first().map_or(tag, |&c| &tag[..c]));
+    (file, tag)
+}
+
+/// Resolves a tag (no row): its file and its section, by [`split_tag`] and [`resolve`].
+pub fn resolve_tag(lib: &Library, tag: &str) -> Result<Resolved, Refusal> {
+    let (f, s) = split_tag(lib.names, tag);
+    resolve(lib, f, s, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Real file names of the research library on the working line (`m6-una`), those 1(a) of
+    /// EFFECTUS.md's "Each number's source" prints and their neighbours (R10's and most of R8's are
+    /// not on this branch, so the list is the test's own). Each name is its stem and its ending: the
+    /// test reads none of these files.
+    const NAMES: &[(&str, &str)] = &[
+        ("J11-fireballs-and-flames", ""),
+        ("J11-fireballs-and-flames", ".md.verify"),
+        ("R10-A-angles-at-rest", ""),
+        ("R10-A-angles-at-rest", ".verify"),
+        ("R10-MATH-procedural-generation", ""),
+        ("R10-MATH-procedural-generation", ".verify"),
+        ("R10-README-as-delivered", ""),
+        ("R10-blocked-downloads-ALTERNATIVES", ""),
+        ("R7-00-dryad-DS1-DS3", ""),
+        ("R7-00-dryad-DS1-DS3", ".md.verify"),
+        ("R7-2A-Q8-footfalls", ""),
+        ("R7-2A-Q8-footfalls", ".md.verify"),
+        ("R7-2A-quadruped-body-bulk-Q1-Q8", ""),
+        ("R7-2A-quadruped-body-bulk-Q1-Q8", ".md.verify"),
+        ("R7-3b-primary-sources", ""),
+        ("R7-3b-primary-sources", ".md.verify"),
+        ("R7-4b-unverified-rows", ""),
+        ("R7-4b-unverified-rows", ".md.verify"),
+        ("R7-5b-README-as-delivered", ""),
+        ("R7-5b-browser-downloads", ""),
+        ("R7-5b-browser-downloads", ".md.verify"),
+        ("R7-CHECK-animals", ""),
+        ("R7-CHECK-rest", ""),
+        ("R7-blocked-downloads-ALL", ""),
+        ("R7-blocked-downloads-ALTERNATIVES", ""),
+        ("R8-C3-flame-puffing-and-height-addendum", ""),
+        ("R8-C3-flame-puffing-and-height-addendum", ".md.verify"),
+        ("R8-D3-drinking-vessel-proportions", ""),
+        ("R8-D3-drinking-vessel-proportions", ".md.verify"),
+        ("R8-D3-met-drinking-vessels-data", ".csv"),
+        ("R8-D3-vessel-forms-MPRG-1998", ""),
+        ("R8-README-as-delivered", ""),
+        ("R8-blocked-downloads-ALTERNATIVES", ""),
+    ];
+
+    /// A file name from its stem and what comes before its `.md` (`.md.verify` or `.verify` for a
+    /// verify file) (the names are written so because the test reads
+    /// none of them: tools/examen's `changed.rs` reads a quoted `.md` name as a document a test reads).
+    fn md(stem: &str, mid: &str) -> String {
+        format!("{stem}{mid}.md")
+    }
+
+    fn names() -> Vec<String> {
+        NAMES.iter().map(|(stem, mid)| if *mid == ".csv" { format!("{stem}.csv") } else { md(stem, mid) }).collect()
+    }
+
+    #[test]
+    fn the_grammar_finds_each_files_id_over_the_real_names() {
+        let names = names();
+        let read = |_: &str| -> Option<String> { None };
+        let lib = Library { names: &names, read: &read };
+        // Ids of two files are refused by name, listing both.
+        for (id, both) in [
+            ("R8-D3", [md("R8-D3-drinking-vessel-proportions", ""), md("R8-D3-vessel-forms-MPRG-1998", "")]),
+            ("R7", [md("R7-blocked-downloads-ALL", ""), md("R7-blocked-downloads-ALTERNATIVES", "")]),
+            ("R7-CHECK", [md("R7-CHECK-animals", ""), md("R7-CHECK-rest", "")]),
+        ] {
+            let r = resolve(&lib, id, "X1", None).unwrap_err();
+            assert_eq!((r.part, r.files.clone()), ("file", both.to_vec()), "{id}: {r}");
+            assert!(both.iter().all(|f| r.message.contains(f)), "{r}");
+        }
+        // Each the id of one file, with its verify file beside it.
+        for (id, file) in [
+            ("R10-A", md("R10-A-angles-at-rest", "")),
+            ("R10-MATH", md("R10-MATH-procedural-generation", "")),
+            ("R7-2A", md("R7-2A-quadruped-body-bulk-Q1-Q8", "")),
+            ("R7-00", md("R7-00-dryad-DS1-DS3", "")),
+            ("R7-2A-Q8", md("R7-2A-Q8-footfalls", "")),
+            ("J11", md("J11-fireballs-and-flames", "")),
+        ] {
+            assert_eq!(files_of(&names, id), vec![file.as_str()], "{id}");
+            assert!(verify_of(&names, &file).is_some(), "{file}'s verify file");
+        }
+        // Names whose id would end in a lower-case letter have none; verify files and other
+        // formats have none.
+        for n in [md("R7-3b-primary-sources", ""), md("R7-4b-unverified-rows", ""), md("R7-5b-README-as-delivered", ""), md("R7-5b-browser-downloads", ""), md("J11-fireballs-and-flames", ".md.verify"), md("R10-A-angles-at-rest", ".verify"), "R8-D3-met-drinking-vessels-data.csv".to_string()] {
+            assert_eq!(file_id(&n), None, "{n}");
+        }
+        assert_eq!(file_id(&md("R8-blocked-downloads-ALTERNATIVES", "")), Some("R8"));
+        assert_eq!(file_id(&md("R10-README-as-delivered", "")), Some("R10-README"));
+        // No file: an id nobody has; a verify file missing.
+        assert_eq!(resolve(&lib, "J11", "J11-4", None).unwrap_err().part, "file", "J11 resolves to a file the test cannot read");
+        assert_eq!(resolve(&lib, "R8-D3-x", "X1", None).unwrap_err().part, "file");
+        assert_eq!(resolve(&lib, "R10-README", "X1", None).unwrap_err().part, "verify");
+    }
+
+    #[test]
+    fn a_tag_prints_and_splits_as_the_grammar_says() {
+        assert_eq!(tag("J11", "J11-4"), "J11-4");
+        assert_eq!(tag("R8-C3", "C3-1"), "R8-C3/C3-1");
+        assert_eq!(tag("J1", "J11-4"), "J1/J11-4");
+        assert_eq!(tags_in("Q* = Q / (ρ c_p T √g D^(5/2)), R8-C3/C3-2, scaled as J11-4's L; Q^(2/5)."), vec!["R8-C3/C3-2", "J11-4"]);
+        let names = names();
+        assert_eq!(split_tag(&names, "J11-4a"), ("J11", "J11-4a"));
+        assert_eq!(split_tag(&names, "R7-2A-Q8-3"), ("R7-2A-Q8", "R7-2A-Q8-3"));
+        assert_eq!(split_tag(&names, "R8-C5/C5-3"), ("R8-C5", "C5-3"));
+    }
+
+    #[test]
+    fn a_row_is_the_opening_words_of_a_first_cell_a_list_item_or_a_bold_phrase() {
+        let text = "# T\n\n## X1-1. A\n\n| Head cell | b |\n|---|---|\n| Same, simplified | thin fuels ignite from about 10 kW/m² |\n\n- L = 0.2126 R + 0.7152 G\n- **Note 3 (new):** words\n**Table X1-1a (mine)**\n\n### Table X1-1b. Sub\n\n1. Per frame, a map\n\n## X1-2. B\n\n| Other row | c |\n";
+        let s = sections(text, "X1-1");
+        assert_eq!(s.len(), 1);
+        assert!(s[0].contains("Per frame") && !s[0].contains("Other row"), "a section runs to the next heading of its level, its subsections in it");
+        assert_eq!(sections(text, "X1-1b").len(), 1);
+        let heads = row_heads(s[0]);
+        for row in ["Same, simplified", "Head cell", "L = 0.2126 R", "Note 3", "Table X1-1a", "Per frame, a"] {
+            assert!(heads.iter().any(|h| opens(h, row)), "{row} in {heads:?}");
+        }
+        for row in ["ignite from about 10 kW/m²", "Same, simpl", "Other row", "words"] {
+            assert!(!heads.iter().any(|h| opens(h, row)), "{row} is no row");
+        }
+        assert!(!row_long_enough("0.2") && !row_long_enough("Same,") && !row_long_enough("ab cd") && row_long_enough("Note 3"));
+    }
+}

@@ -23,15 +23,29 @@ fn num(x: f64) -> String {
     format!("{x}")
 }
 
-/// One argument as a line: `radius m 0.16 (0.03..5)`.
+/// One argument as a line: its unit, default and range, then its nature and its default's source
+/// tag: `radius m 0.16 (0.03..5) physical own`, `carried bool false choice own`.
 pub fn arg_line(a: &Arg) -> String {
-    match (a.unit, a.default) {
+    let head = match (a.unit, a.default) {
         (Unit::Bool, Default::Bool(b)) => format!("{} bool {b}", a.name),
         (Unit::Colour, Default::Colour(c)) => format!("{} colour {c}", a.name),
         (_, Default::None) => format!("{} {} none ({}..{})", a.name, a.unit.name(), num(a.min), num(a.max)),
         (_, Default::Num(d)) => format!("{} {} {} ({}..{})", a.name, a.unit.name(), num(d), num(a.min), num(a.max)),
         _ => a.name.to_string(),
+    };
+    format!("{head} {} {}", a.nature.name(), a.source.tag())
+}
+
+/// Where an argument's numbers come from, in words (for `full`): what physical quantity it is
+/// (`means`, a physical argument's only), its default's source and its range's.
+pub fn arg_sources(a: &Arg) -> Json {
+    let mut f = Vec::new();
+    if let Some(m) = &a.means {
+        f.push(("means", Json::from(m.words())));
     }
+    f.push(("source", Json::from(a.source.words())));
+    f.push(("range_from", Json::from(a.range_from.words())));
+    Json::obj(f)
 }
 
 fn aliases_of(e: &Entry) -> Vec<&'static str> {
@@ -64,7 +78,7 @@ pub fn index() -> Json {
         (
             "next",
             Json::from(
-                "effectus_get {name, args?} for one entry: its numbers (unit default (range)), what it costs, and the vfx component to paste into world_spawn; \
+                "effectus_get {name, args?} for one entry: its numbers (unit default (range) nature source; full: where each comes from), what it costs, and the vfx component to paste into world_spawn; \
                  effectus_list {family | word, rows: true} for rows with every argument. Every entry takes size, intensity and seed; loops take duration; colours by role \
                  (a project's palette names them <family>_<role>).",
             ),
@@ -164,6 +178,7 @@ pub fn describe(found: &Found, args: &Args, palette: Option<&Palette>, full: boo
     f.push(("component", Json::obj([("vfx", component(found, args))])));
     f.push(("file", file(found, args)));
     if full {
+        f.push(("arg_sources", Json::obj(args_of(e).iter().map(|a| (a.name, arg_sources(a))))));
         f.push(("effect", c.effect.to_json()));
         if let Some(d) = &c.decal {
             f.push(("decal", d.to_json()));

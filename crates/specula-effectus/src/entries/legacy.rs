@@ -22,7 +22,7 @@ use super::{builtin, template};
 use crate::heat::{self, Cooling};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
-use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use crate::table::{num, Entry, Kind, Nature, Parts, Role, Source, Unit};
 use specula_core::{dmath, Json};
 
 /// `x` to the power `y` (x > 0), deterministically.
@@ -38,8 +38,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         family: "fire",
         about: "Hot embers carried up and swirled on the heat, cooling from yellow to a dull red as they rise",
         kind: Kind::Loop,
-        args: &[num("rate", "embers a second", Unit::PerSecond, 8.0, 0.5, 60.0), num("rise", "how fast they rise", Unit::MetresPerSecond, 0.7, 0.0, 4.0)],
-        roles: &[Role { name: "core", default: "#ffd27a" }, Role { name: "flame", default: "#ff921f" }, Role { name: "ember", default: "#c26f0c" }],
+        args: &[num(Nature::Look, "rate", "embers a second", Unit::PerSecond, 8.0, 0.5, 60.0), num(Nature::Physical, "rise", "how fast they rise", Unit::MetresPerSecond, 0.7, 0.0, 4.0).means(Source::Unsourced)],
+        roles: &[Role { name: "core", default: "#ffd27a", source: Source::Unsourced }, Role { name: "flame", default: "#ff921f", source: Source::Unsourced }, Role { name: "ember", default: "#c26f0c", source: Source::Unsourced }],
         parts: P,
         behaviour: None,
         builtin: true,
@@ -50,8 +50,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         family: "magic",
         about: "Glowing motes and drifting glyphs around a thing (pale: give it its family's colour)",
         kind: Kind::Loop,
-        args: &[num("radius", "how far around", Unit::Metres, 0.55, 0.1, 5.0), num("rate", "motes a second", Unit::PerSecond, 7.0, 0.5, 60.0)],
-        roles: &[Role { name: "glow", default: "#ffffff" }, Role { name: "fade", default: "#a8b8c0" }],
+        args: &[num(Nature::Look, "radius", "how far around", Unit::Metres, 0.55, 0.1, 5.0), num(Nature::Look, "rate", "motes a second", Unit::PerSecond, 7.0, 0.5, 60.0)],
+        roles: &[Role { name: "glow", default: "#ffffff", source: Source::Unsourced }, Role { name: "fade", default: "#a8b8c0", source: Source::Unsourced }],
         parts: P,
         behaviour: None,
         builtin: true,
@@ -62,8 +62,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         family: "trail",
         about: "A ghostly trail left behind something moving (it stays where it was made; pale: colour it)",
         kind: Kind::Loop,
-        args: &[num("width", "how wide", Unit::Metres, 0.4, 0.05, 3.0), num("life", "how long it lingers", Unit::Seconds, 1.0, 0.2, 4.0)],
-        roles: &[Role { name: "wisp", default: "#ffffff" }, Role { name: "fade", default: "#9aa4a8" }],
+        args: &[num(Nature::Look, "width", "how wide", Unit::Metres, 0.4, 0.05, 3.0), num(Nature::Look, "life", "how long it lingers", Unit::Seconds, 1.0, 0.2, 4.0)],
+        roles: &[Role { name: "wisp", default: "#ffffff", source: Source::Unsourced }, Role { name: "fade", default: "#9aa4a8", source: Source::Unsourced }],
         parts: P,
         behaviour: None,
         builtin: true,
@@ -74,8 +74,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         family: "dust",
         about: "A puff of dust thrown out along the ground where something lands, settling and thinning, with grit that falls (lit, bone-grey)",
         kind: Kind::Oneshot,
-        args: &[num("radius", "how wide the puff", Unit::Metres, 0.35, 0.05, 5.0)],
-        roles: &[Role { name: "dust", default: "#9c937e" }, Role { name: "shade", default: "#5b6470" }, Role { name: "grit", default: "#7d7564" }],
+        args: &[num(Nature::Physical, "radius", "how wide the puff", Unit::Metres, 0.35, 0.05, 5.0).means(Source::Unsourced)],
+        roles: &[Role { name: "dust", default: "#9c937e", source: Source::Unsourced }, Role { name: "shade", default: "#5b6470", source: Source::Unsourced }, Role { name: "grit", default: "#7d7564", source: Source::Unsourced }],
         parts: P,
         behaviour: None,
         builtin: true,
@@ -86,8 +86,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
         family: "impact",
         about: "A spell's or a blow's impact: streaking sparks, an expanding ring, a short flash of light and a hit (pale: colour it)",
         kind: Kind::Oneshot,
-        args: &[num("radius", "how big the hit", Unit::Metres, 0.3, 0.05, 3.0)],
-        roles: &[Role { name: "spark", default: "#ffffff" }, Role { name: "cool", default: "#c8d8e0" }],
+        args: &[num(Nature::Physical, "radius", "how big the hit", Unit::Metres, 0.3, 0.05, 3.0).means(Source::Unsourced)],
+        roles: &[Role { name: "spark", default: "#ffffff", source: Source::Unsourced }, Role { name: "cool", default: "#c8d8e0", source: Source::Unsourced }],
         parts: Parts { particles: true, light: true, decal: false, sound: true, behaviour: false },
         behaviour: None,
         builtin: true,

@@ -23,7 +23,7 @@ use super::template;
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::heat::{self, Cooling};
-use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use crate::table::{num, Entry, Kind, Nature, Parts, Role, Source, Unit};
 
 pub(crate) const ENTRIES: &[Entry] = &[
 Entry {
@@ -31,8 +31,8 @@ Entry {
     family: "sparks",
     about: "A shower of hot streaks thrown up, cooling from white to orange as they arc and fall, skidding on the ground",
     kind: Kind::Loop,
-    args: &[num("rate", "sparks a second", Unit::PerSecond, 90.0, 1.0, 400.0), num("speed", "how fast they are thrown", Unit::MetresPerSecond, 3.75, 0.5, 12.0)],
-    roles: &[Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff902a" }],
+    args: &[num(Nature::Look, "rate", "sparks a second", Unit::PerSecond, 90.0, 1.0, 400.0), num(Nature::Physical, "speed", "how fast they are thrown", Unit::MetresPerSecond, 3.75, 0.5, 12.0).means(Source::Unsourced)],
+    roles: &[Role { name: "hot", default: "#fff0b0", source: Source::Unsourced }, Role { name: "cool", default: "#ff902a", source: Source::Unsourced }],
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: true,
@@ -44,11 +44,11 @@ Entry {
     about: "An electric arc: a crackling blue-white point of glare with a hard wavering light on what is near, and spatter thrown from it that cools and falls",
     kind: Kind::Loop,
     args: &[
-        num("rate", "spatter thrown a second", Unit::PerSecond, 45.0, 1.0, 200.0),
-        num("speed", "how fast the spatter is thrown", Unit::MetresPerSecond, 2.2, 0.5, 8.0),
-        num("brightness", "how bright the arc is (its current)", Unit::Ratio, 1.0, 0.2, 2.0),
+        num(Nature::Look, "rate", "spatter thrown a second", Unit::PerSecond, 45.0, 1.0, 200.0),
+        num(Nature::Physical, "speed", "how fast the spatter is thrown", Unit::MetresPerSecond, 2.2, 0.5, 8.0).means(Source::Unsourced),
+        num(Nature::Look, "brightness", "how bright the arc is (its current)", Unit::Ratio, 1.0, 0.2, 2.0),
     ],
-    roles: &[Role { name: "arc", default: "#dce8ff" }, Role { name: "hot", default: "#fff0b0" }, Role { name: "cool", default: "#ff902a" }],
+    roles: &[Role { name: "arc", default: "#dce8ff", source: Source::Unsourced }, Role { name: "hot", default: "#fff0b0", source: Source::Unsourced }, Role { name: "cool", default: "#ff902a", source: Source::Unsourced }],
     parts: Parts { particles: true, light: true, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: false,

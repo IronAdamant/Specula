@@ -58,7 +58,7 @@ use crate::args::{hex, hex_of};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
 use crate::heat::{self, Cooling};
-use crate::table::{flag, num, Behaviour, Entry, Kind, Parts, Role, Unit};
+use crate::table::{flag, num, Behaviour, Entry, Kind, Nature, Parts, Role, Source, Unit, BOOL_RANGE, OWN_UNWRITTEN};
 use specula_core::{dmath, Json};
 use specula_scintilla::effect as fx;
 
@@ -69,21 +69,38 @@ pub(crate) const ENTRIES: &[Entry] = &[
         about: "Tongues of flame rising from a bed that stays put, cooling from white-yellow to red as they rise, a warm light that breathes; smoke and embers by number",
         kind: Kind::Loop,
         args: &[
-            num("radius", "radius of the base", Unit::Metres, 0.16, 0.03, 5.0),
-            num("height", "how tall the flames rise, against their natural height", Unit::Ratio, 1.0, 0.3, 3.0),
-            num("smoke", "how much smoke rises from it", Unit::Ratio, 0.0, 0.0, 1.0),
-            num("embers", "how many embers drift up", Unit::Ratio, 0.0, 0.0, 1.0),
-            num("flicker", "how much the flames sway and change shape and the light wavers (0: steady)", Unit::Ratio, 0.22, 0.0, 0.6),
-            flag("carried", "it moves with what holds it (a torch): its flames, smoke and embers stay in the air where they were made, so they stream behind it", false),
-            flag("spread", "also start Elementa's ignite (named, not run until stage 6)", false),
+            num(Nature::Physical, "radius", "radius of the base", Unit::Metres, 0.16, 0.03, 5.0)
+                .means(Source::Filed { file: "J11", section: "J11-4", row: "Heskestad mean flame height" })
+                .src(
+                    Source::Own("a brazier's bowl (fire.rs, RADIUS)"),
+                    Source::Own("the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, \"Left out\"); the foot: no reason in the code"),
+                ),
+            // `look` until build item C puts `heat_release` in its place (EFFECTUS.md 2.1).
+            num(Nature::Look, "height", "how tall the flames rise, against their natural height", Unit::Ratio, 1.0, 0.3, 3.0)
+                .src(Source::Own("1: the flame's natural height, its length as Heskestad's L ~ Q^(2/5) with Q ~ area (fire.rs, make)"), Source::Unsourced),
+            num(Nature::Look, "smoke", "how much smoke rises from it", Unit::Ratio, 0.0, 0.0, 1.0)
+                .src(Source::Own("no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes"), OWN_UNWRITTEN),
+            num(Nature::Look, "embers", "how many embers drift up", Unit::Ratio, 0.0, 0.0, 1.0).src(Source::Own("a brazier or a torch throws few; campfire and bonfire set it"), OWN_UNWRITTEN),
+            num(Nature::Look, "flicker", "how much the flames sway and change shape and the light wavers (0: steady)", Unit::Ratio, 0.22, 0.0, 0.6)
+                .src(Source::Own("the default the sway is scaled from (fl = flicker / 0.22, fire.rs, make)"), Source::Own("no reason in the code")),
+            flag(Nature::Choice, "carried", "it moves with what holds it (a torch): its flames, smoke and embers stay in the air where they were made, so they stream behind it", false).src(OWN_UNWRITTEN, BOOL_RANGE),
+            flag(Nature::Choice, "spread", "also start Elementa's ignite (named, not run until stage 6)", false).src(Source::Own("an entry never starts a behaviour unless asked"), BOOL_RANGE),
         ],
-        roles: &[Role { name: "core", default: "#ffe6b0" }, Role { name: "flame", default: "#ff902a" }, Role { name: "ember", default: "#a05b08" }, Role { name: "soot", default: "#2e2a28" }],
+        roles: &[
+            Role { name: "core", default: "#ffe6b0", source: LOOKED },
+            Role { name: "flame", default: "#ff902a", source: LOOKED },
+            Role { name: "ember", default: "#a05b08", source: LOOKED },
+            Role { name: "soot", default: "#2e2a28", source: LOOKED },
+        ],
         parts: Parts { particles: true, light: true, decal: false, sound: true, behaviour: true },
         behaviour: Some(Behaviour { name: "ignite", arg: "spread" }),
         builtin: true,
         make,
     },
 ];
+
+/// The source of the fire's colours (EFFECTUS.md 2.1).
+const LOOKED: Source = Source::Own("judged by the look lane's picture checks");
 
 /// The fire's natural radius (a brazier's bowl).
 const RADIUS: f64 = 0.16;

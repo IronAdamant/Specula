@@ -1713,3 +1713,205 @@ fn an_emitter_that_comes_or_goes_reshuffles_no_other() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The arguments' natures and sources (docs/design/EFFECTUS.md, "Each number's source", build
+// item A).
+
+/// The research library's file names (`docs/research/library/`), sorted.
+fn library_names() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/research/library");
+    let mut out: Vec<String> = std::fs::read_dir(&dir).expect("docs/research/library").filter_map(|d| d.ok()?.file_name().into_string().ok()).collect();
+    out.sort();
+    out
+}
+
+fn read_library(name: &str) -> Option<String> {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/research/library").join(name)).ok()
+}
+
+/// The arguments that still carry `Unsourced`, entry by entry: `<arg>: <part> ...`, the parts being
+/// `means`, `source` (the default's) and `range_from`. A built entry's row may only shrink; a new
+/// entry brings its own row (EFFECTUS.md, "The unsourced list").
+const UNSOURCED: &[(&str, &[&str])] = &[
+    ("fire", &["height: range_from"]),
+    (
+        "smoke",
+        &["rate: source range_from", "darkness: source range_from", "rise: means source range_from", "spread: source range_from", "night: range_from", "body: source", "tail: source"],
+    ),
+    ("steam", &["rate: source range_from", "rise: means source range_from", "radius: means source range_from", "vapour: source"]),
+    (
+        "explosion",
+        &[
+            "radius: means source range_from",
+            "smoke: source range_from",
+            "debris: source range_from",
+            "fireball: source range_from",
+            "shockwave: source",
+            "scorch: source",
+            "scorch_s: source range_from",
+            "core: source",
+            "flame: source",
+            "ember: source",
+            "char: source",
+            "cloud: source",
+            "soot: source",
+            "rubble: source",
+            "dust: source",
+        ],
+    ),
+    ("sparks", &["rate: source range_from", "speed: means source range_from", "hot: source", "cool: source"]),
+    ("welding", &["rate: source range_from", "speed: means source range_from", "brightness: source range_from", "arc: source", "hot: source", "cool: source"]),
+    ("embers", &["rate: source range_from", "rise: means source range_from", "core: source", "flame: source", "ember: source"]),
+    ("motes", &["radius: source range_from", "rate: source range_from", "glow: source", "fade: source"]),
+    ("trail", &["width: source range_from", "life: source range_from", "wisp: source", "fade: source"]),
+    ("dust_puff", &["radius: means source range_from", "dust: source", "shade: source", "grit: source"]),
+    ("impact", &["radius: means source range_from", "spark: source", "cool: source"]),
+    ("blood_hit", &["radius: means range_from", "amount: source range_from", "mark_s: source range_from", "blood: source", "dark: source", "dust: source"]),
+];
+
+/// An entry's arguments that carry `Unsourced`, in [`UNSOURCED`]'s form.
+fn unsourced_of(e: &Entry) -> Vec<String> {
+    use crate::table::Source::Unsourced;
+    args_of(e)
+        .iter()
+        .filter_map(|a| {
+            let parts: Vec<&str> = [(a.means == Some(Unsourced), "means"), (a.source == Unsourced, "source"), (a.range_from == Unsourced, "range_from")]
+                .into_iter()
+                .filter_map(|(on, p)| on.then_some(p))
+                .collect();
+            (!parts.is_empty()).then(|| format!("{}: {}", a.name, parts.join(" ")))
+        })
+        .collect()
+}
+
+/// Whether an entry is on the unsourced list.
+fn on_the_unsourced_list(entry: &str) -> bool {
+    UNSOURCED.iter().any(|(n, row)| *n == entry && !row.is_empty())
+}
+
+/// What is wrong with an argument's declaration (A's test 1): empty when it holds.
+fn declaration_faults(entry: &str, a: &crate::table::Arg, lib: &crate::fontes::Library) -> Vec<String> {
+    use crate::table::{Nature, Source};
+    let mut out = Vec::new();
+    let at = format!("{entry}.{}", a.name);
+    if a.unit == Unit::Class {
+        out.push(format!("{at}: no argument's unit is class"));
+    }
+    match a.nature {
+        Nature::Physical => {
+            if !Unit::PHYSICAL.contains(&a.unit) {
+                out.push(format!("{at}: a physical argument's unit is one of 1(a)'s physical units, not {}", a.unit.name()));
+            }
+            match a.means {
+                Some(Source::Filed { .. } | Source::Calculated(_)) => {}
+                Some(Source::Unsourced) if on_the_unsourced_list(entry) => {}
+                other => out.push(format!("{at}: a physical argument's means is Filed or Calculated (Unsourced only in an entry on the unsourced list), not {other:?}")),
+            }
+        }
+        Nature::Look | Nature::Choice => {
+            if a.means.is_some() {
+                out.push(format!("{at}: a {} argument has no means", a.nature.name()));
+            }
+            if a.nature == Nature::Choice && !matches!(a.unit, Unit::Bool | Unit::Count) {
+                out.push(format!("{at}: a choice's unit is bool or count, not {}", a.unit.name()));
+            }
+        }
+    }
+    for (what, s) in [("means", a.means), ("source", Some(a.source)), ("range_from", Some(a.range_from))] {
+        if let Some(Source::Calculated(c)) = s {
+            if !crate::fontes::tags_in(c).iter().any(|t| crate::fontes::resolve_tag(lib, t).is_ok()) {
+                out.push(format!("{at}: its {what} is calculated from no filed tag that resolves: '{c}'"));
+            }
+        }
+    }
+    out
+}
+
+/// A's test 1: every argument of every entry, the common ones and the colour roles included,
+/// declares a nature its unit and its `means` agree with.
+#[test]
+fn every_argument_declares_its_nature_and_its_physical_ones_what_they_mean() {
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    let faults: Vec<String> = entries().iter().flat_map(|e| args_of(e).into_iter().flat_map(|a| declaration_faults(e.name, &a, &lib)).collect::<Vec<_>>()).collect();
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Each way test 1 can fail, on an argument made so (the seeds of A's test 1, held for good).
+#[test]
+fn the_declaration_check_refuses_each_fault() {
+    use crate::table::{Nature, Source};
+    let names = library_names();
+    let read = |n: &str| read_library(n);
+    let lib = crate::fontes::Library { names: &names, read: &read };
+    let radius = args_of(crate::table::entry("fire").unwrap())[0];
+    assert_eq!(radius.name, "radius");
+    assert!(declaration_faults("fire", &radius, &lib).is_empty());
+    let faulty = [
+        crate::table::Arg { nature: Nature::Look, ..radius },
+        crate::table::Arg { unit: Unit::Decibels, ..radius },
+        crate::table::Arg { means: Some(Source::Own("a brazier")), ..radius },
+        crate::table::Arg { means: Some(Source::Calculated("half the base's diameter D, by eye")), ..radius },
+        crate::table::Arg { means: Some(Source::Calculated("half of D from C3-9 (no such file)")), ..radius },
+        crate::table::Arg { means: None, ..radius },
+        crate::table::Arg { nature: Nature::Choice, means: None, ..radius },
+        crate::table::Arg { unit: Unit::Class, ..radius },
+    ];
+    for a in faulty {
+        assert!(!declaration_faults("fire", &a, &lib).is_empty(), "{a:?} passed");
+    }
+    let calculated = crate::table::Arg { means: Some(Source::Calculated("D / 2, D the base's diameter in J11-4's correlation")), ..radius };
+    assert!(declaration_faults("fire", &calculated, &lib).is_empty());
+    // An entry on the unsourced list may leave a physical argument's means unsourced; fire is on it
+    // only for its height's range, so the label is allowed there too, and nowhere off the list.
+    let unsourced = crate::table::Arg { means: Some(Source::Unsourced), ..radius };
+    assert!(declaration_faults("smoke", &unsourced, &lib).is_empty());
+    assert!(!declaration_faults("no_such_entry", &unsourced, &lib).is_empty());
+}
+
+/// A's test 2: fire's `radius` line, exactly.
+#[test]
+fn fires_radius_line_says_its_nature_and_its_defaults_source() {
+    let fire = crate::table::entry("fire").unwrap();
+    let radius = args_of(fire).into_iter().find(|a| a.name == "radius").unwrap();
+    assert_eq!(catalogue::arg_line(&radius), "radius m 0.16 (0.03..5) physical own");
+    let lines: Vec<String> = args_of(fire).iter().map(catalogue::arg_line).collect();
+    assert!(lines.contains(&"flicker ratio 0.22 (0..0.6) look own".to_string()), "{lines:?}");
+    assert!(lines.contains(&"carried bool false choice own".to_string()), "{lines:?}");
+    assert!(lines.contains(&"core colour #ffe6b0 look own".to_string()), "{lines:?}");
+    assert!(lines.contains(&"duration s none (0.1..3600) look own".to_string()), "{lines:?}");
+    let smoke = args_of(crate::table::entry("smoke").unwrap());
+    assert_eq!(catalogue::arg_line(&smoke[0]), "rate /s 7 (0.5..40) look unsourced");
+}
+
+/// Under `full`, every argument's `means`, `source` and `range_from` in words; not in the short
+/// answer.
+#[test]
+fn full_says_where_every_arguments_numbers_come_from() {
+    let f = find("fire").unwrap();
+    let full = catalogue::describe(&f, &Args::defaults(&f), None, true).unwrap();
+    let s = full.get("arg_sources").unwrap();
+    let radius = s.get("radius").unwrap();
+    assert_eq!(radius.get("means").and_then(Json::as_str), Some("J11-4, row 'Heskestad mean flame height'"));
+    assert_eq!(radius.get("source").and_then(Json::as_str), Some("own: a brazier's bowl (fire.rs, RADIUS)"));
+    assert!(radius.get("range_from").and_then(Json::as_str).unwrap().starts_with("own: the top: a fire wider than 10 m"));
+    assert!(s.get("smoke").unwrap().get("means").is_none());
+    assert_eq!(s.as_object().unwrap().len(), args_of(f.entry).len());
+    let short = catalogue::describe(&f, &Args::defaults(&f), None, false).unwrap();
+    assert!(short.get("arg_sources").is_none());
+}
+
+/// A's test 4: the arguments carrying `Unsourced`, entry by entry, are exactly [`UNSOURCED`].
+#[test]
+fn the_unsourced_list_is_exactly_what_the_table_leaves_unsourced() {
+    let listed: Vec<&str> = UNSOURCED.iter().map(|(n, _)| *n).collect();
+    for e in entries() {
+        let want: Vec<String> = UNSOURCED.iter().find(|(n, _)| *n == e.name).map_or(Vec::new(), |(_, row)| row.iter().map(|s| s.to_string()).collect());
+        assert_eq!(unsourced_of(e), want, "{}'s unsourced row", e.name);
+    }
+    for n in listed {
+        assert!(crate::table::entry(n).is_some(), "the unsourced list names {n}, which is no entry");
+    }
+}

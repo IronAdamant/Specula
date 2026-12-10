@@ -352,20 +352,20 @@ above, this one is what is built:
   ceiling: a fire from −40 to −25 LUFS, an explosion from −24 to −20, an impact from −30 to −20.
 
 <!-- effectus-table: begin -->
-| Family | Entry (aliases) | Kind | Its own args (unit default (range)) | Colour roles | Parts | Behaviour |
+| Family | Entry (aliases) | Kind | Its own args (unit default (range) nature source) | Colour roles | Parts | Behaviour |
 |---|---|---|---|---|---|---|
-| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5)`, `height ratio 1 (0.3..3)`, `smoke ratio 0 (0..1)`, `embers ratio 0 (0..1)`, `flicker ratio 0.22 (0..0.6)`, `carried bool false`, `spread bool false` | `core` #ffe6b0, `flame` #ff902a, `ember` #a05b08, `soot` #2e2a28 (also the smoke's tail × 1.6) | P L S B | ignite (`spread`) |
-| smoke | `smoke` | loop | `rate /s 7 (0.5..40)`, `darkness ratio 0.5 (0..1)`, `rise m/s 0.4 (0..3)`, `spread m 1.5 (0.2..10)`, `night ratio 0 (0..1)` | `body` #5a5e64, `tail` #4a4e56 | P | none |
-| smoke | `steam` | loop | `rate /s 10 (1..40)`, `rise m/s 1.4 (0.2..5)`, `radius m 0.1 (0.02..2)` | `vapour` #f4f6f8 | P | none |
-| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30)`, `smoke ratio 0.6 (0..1)`, `debris count 24 (0..200)`, `fireball ratio 1 (0..1)`, `shockwave bool true`, `scorch bool true`, `scorch_s s 30 (1..3600)`, `blast bool false` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542 (also the smoke's haze × 1.25), `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
-| sparks | `sparks` | loop | `rate /s 90 (1..400)`, `speed m/s 3.75 (0.5..12)` | `hot` #fff0b0, `cool` #ff902a | P | none |
-| sparks | `welding` | loop | `rate /s 45 (1..200)`, `speed m/s 2.2 (0.5..8)`, `brightness ratio 1 (0.2..2)` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff902a | P L | none |
-| fire | `embers` | loop | `rate /s 8 (0.5..60)`, `rise m/s 0.7 (0..4)` | `core` #ffd27a, `flame` #ff921f, `ember` #c26f0c | P | none |
-| magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5)`, `rate /s 7 (0.5..60)` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
-| trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3)`, `life s 1 (0.2..4)` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
-| dust | `dust_puff` | oneshot | `radius m 0.35 (0.05..5)` | `dust` #9c937e, `shade` #5b6470, `grit` #7d7564 | P | none |
-| impact | `impact` (`hit`) | oneshot | `radius m 0.3 (0.05..3)` | `spark` #ffffff, `cool` #c8d8e0 | P L S | none |
-| blood | `blood_hit` | oneshot | `radius m 0.25 (0.05..1.5)`, `amount ratio 1 (0..2)`, `mark_s s 60 (1..3600)` | `blood` #7a0a0a, `dark` #3c0404, `dust` #9a948a | P D S | none |
+| fire | `fire` (`torch` (radius 0.08, height 1.2, carried 1), `campfire` (radius 0.35, smoke 0.3, embers 0.3), `bonfire` (radius 1.6, smoke 0.4, embers 0.6), `brazier`) | loop | `radius m 0.16 (0.03..5) physical own`, `height ratio 1 (0.3..3) look own`, `smoke ratio 0 (0..1) look own`, `embers ratio 0 (0..1) look own`, `flicker ratio 0.22 (0..0.6) look own`, `carried bool false choice own`, `spread bool false choice own` | `core` #ffe6b0, `flame` #ff902a, `ember` #a05b08, `soot` #2e2a28 (also the smoke's tail × 1.6) | P L S B | ignite (`spread`) |
+| smoke | `smoke` | loop | `rate /s 7 (0.5..40) look unsourced`, `darkness ratio 0.5 (0..1) look unsourced`, `rise m/s 0.4 (0..3) physical unsourced`, `spread m 1.5 (0.2..10) look unsourced`, `night ratio 0 (0..1) look own` | `body` #5a5e64, `tail` #4a4e56 | P | none |
+| smoke | `steam` | loop | `rate /s 10 (1..40) look unsourced`, `rise m/s 1.4 (0.2..5) physical unsourced`, `radius m 0.1 (0.02..2) physical unsourced` | `vapour` #f4f6f8 | P | none |
+| explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30) physical unsourced`, `smoke ratio 0.6 (0..1) look unsourced`, `debris count 24 (0..200) look unsourced`, `fireball ratio 1 (0..1) look unsourced`, `shockwave bool true choice unsourced`, `scorch bool true choice unsourced`, `scorch_s s 30 (1..3600) look unsourced`, `blast bool false choice own` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542 (also the smoke's haze × 1.25), `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
+| sparks | `sparks` | loop | `rate /s 90 (1..400) look unsourced`, `speed m/s 3.75 (0.5..12) physical unsourced` | `hot` #fff0b0, `cool` #ff902a | P | none |
+| sparks | `welding` | loop | `rate /s 45 (1..200) look unsourced`, `speed m/s 2.2 (0.5..8) physical unsourced`, `brightness ratio 1 (0.2..2) look unsourced` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff902a | P L | none |
+| fire | `embers` | loop | `rate /s 8 (0.5..60) look unsourced`, `rise m/s 0.7 (0..4) physical unsourced` | `core` #ffd27a, `flame` #ff921f, `ember` #c26f0c | P | none |
+| magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5) look unsourced`, `rate /s 7 (0.5..60) look unsourced` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
+| trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3) look unsourced`, `life s 1 (0.2..4) look unsourced` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
+| dust | `dust_puff` | oneshot | `radius m 0.35 (0.05..5) physical unsourced` | `dust` #9c937e, `shade` #5b6470, `grit` #7d7564 | P | none |
+| impact | `impact` (`hit`) | oneshot | `radius m 0.3 (0.05..3) physical unsourced` | `spark` #ffffff, `cool` #c8d8e0 | P L S | none |
+| blood | `blood_hit` | oneshot | `radius m 0.25 (0.05..1.5) physical own`, `amount ratio 1 (0..2) look unsourced`, `mark_s s 60 (1..3600) look unsourced` | `blood` #7a0a0a, `dark` #3c0404, `dust` #9a948a | P D S | none |
 <!-- effectus-table: end -->
 
 ### The look, round 4 (2026-11-27, lane `m6-effectus-look`)

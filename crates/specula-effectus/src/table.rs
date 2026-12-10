@@ -38,6 +38,18 @@ pub enum Unit {
     Decibels,
     Colour,
     Bool,
+    /// Kilowatts: a heat release.
+    Kilowatts,
+    /// Kelvin: a temperature.
+    Kelvin,
+    /// Kilowatts a square metre: a heat flux.
+    KilowattsPerSquareMetre,
+    /// Watts a metre: a power along a length.
+    WattsPerMetre,
+    /// Kiloamperes: a current.
+    Kiloamperes,
+    /// One of a closed list of names (no argument has it yet: a class is a measure's).
+    Class,
 }
 
 impl Unit {
@@ -56,6 +68,120 @@ impl Unit {
             Unit::Decibels => "db",
             Unit::Colour => "colour",
             Unit::Bool => "bool",
+            Unit::Kilowatts => "kW",
+            Unit::Kelvin => "K",
+            Unit::KilowattsPerSquareMetre => "kW/m2",
+            Unit::WattsPerMetre => "W/m",
+            Unit::Kiloamperes => "kA",
+            Unit::Class => "class",
+        }
+    }
+
+    /// Every unit, in the order of [`Unit::name`].
+    pub const ALL: [Unit; 17] = [
+        Unit::Metres,
+        Unit::Seconds,
+        Unit::MetresPerSecond,
+        Unit::PerSecond,
+        Unit::Degrees,
+        Unit::Count,
+        Unit::Ratio,
+        Unit::Hertz,
+        Unit::Decibels,
+        Unit::Colour,
+        Unit::Bool,
+        Unit::Kilowatts,
+        Unit::Kelvin,
+        Unit::KilowattsPerSquareMetre,
+        Unit::WattsPerMetre,
+        Unit::Kiloamperes,
+        Unit::Class,
+    ];
+
+    /// The units a physical argument may be in (docs/design/EFFECTUS.md, "Each number's source",
+    /// 1(a)): an SI unit or SI multiple, the degree where a source measures the angle, or the SI's
+    /// unit one written `ratio` or `count`.
+    pub const PHYSICAL: [Unit; 13] = [
+        Unit::Metres,
+        Unit::Seconds,
+        Unit::MetresPerSecond,
+        Unit::PerSecond,
+        Unit::Hertz,
+        Unit::Kilowatts,
+        Unit::Kelvin,
+        Unit::KilowattsPerSquareMetre,
+        Unit::WattsPerMetre,
+        Unit::Kiloamperes,
+        Unit::Degrees,
+        Unit::Ratio,
+        Unit::Count,
+    ];
+}
+
+/// What an argument's number is, declared by its entry and never read from its unit
+/// (docs/design/EFFECTUS.md, "Each number's source", 1(a)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nature {
+    /// A quantity of the thing itself (a length, a time, a heat release, a temperature), with a
+    /// source saying which ([`Arg::means`]).
+    Physical,
+    /// A knob of appearance: a multiplier on a natural size, how much smoke, a colour, a rate of
+    /// drawn particles, how long it plays.
+    Look,
+    /// A switch, a seed, or a count that selects.
+    Choice,
+}
+
+impl Nature {
+    /// `physical`, `look` or `choice`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Nature::Physical => "physical",
+            Nature::Look => "look",
+            Nature::Choice => "choice",
+        }
+    }
+}
+
+/// Where a number comes from (docs/design/EFFECTUS.md, "Each number's source", 1(a)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A filed research file's section, and the opening words of the row read there, by the
+    /// grammar of [`crate::fontes`].
+    Filed { file: &'static str, section: &'static str, row: &'static str },
+    /// Worked out by a stated calculation: the formula, naming every filed id and constant it uses;
+    /// it holds at least one filed tag that resolves (what it was calculated from).
+    Calculated(&'static str),
+    /// The engine's own, with its reason.
+    Own(&'static str),
+    /// A limit of the engine or of a format, by name.
+    Limit(&'static str),
+    /// Not sourced yet: the entry is on the unsourced list (a label of work owed, never a default).
+    Unsourced,
+}
+
+impl Source {
+    /// How the source prints in an argument's line: the filed tag (`J11-4`, `R8-C3/C3-1`), `calc`,
+    /// `own`, `limit` or `unsourced`.
+    pub fn tag(&self) -> String {
+        match self {
+            Source::Filed { file, section, .. } => crate::fontes::tag(file, section),
+            Source::Calculated(_) => "calc".into(),
+            Source::Own(_) => "own".into(),
+            Source::Limit(_) => "limit".into(),
+            Source::Unsourced => "unsourced".into(),
+        }
+    }
+
+    /// The source in words: `J11-4, row 'Heskestad mean flame height'`, `calculated: <formula>`,
+    /// `own: <reason>`, `limit: <name>`, `unsourced`.
+    pub fn words(&self) -> String {
+        match self {
+            Source::Filed { file, section, row } => format!("{}, row '{row}'", crate::fontes::tag(file, section)),
+            Source::Calculated(c) => format!("calculated: {c}"),
+            Source::Own(r) => format!("own: {r}"),
+            Source::Limit(n) => format!("limit: {n}"),
+            Source::Unsourced => "unsourced".into(),
         }
     }
 }
@@ -85,16 +211,43 @@ pub struct Arg {
     pub max: f64,
     /// Must be a whole number.
     pub integer: bool,
+    /// What its number is, declared (never read from its unit).
+    pub nature: Nature,
+    /// For a physical argument only: the source saying which physical quantity it is.
+    pub means: Option<Source>,
+    /// Where its default comes from.
+    pub source: Source,
+    /// Where its range comes from (a boolean's and a colour's: the format's limit).
+    pub range_from: Source,
 }
 
-pub(crate) const fn num(name: &'static str, about: &'static str, unit: Unit, default: f64, min: f64, max: f64) -> Arg {
-    Arg { name, about, unit, default: Default::Num(default), min, max, integer: false }
+impl Arg {
+    /// The same argument, saying which physical quantity it is.
+    pub(crate) const fn means(self, means: Source) -> Arg {
+        Arg { means: Some(means), ..self }
+    }
+    /// The same argument with its default's source and its range's.
+    pub(crate) const fn src(self, source: Source, range_from: Source) -> Arg {
+        Arg { source, range_from, ..self }
+    }
 }
-pub(crate) const fn count(name: &'static str, about: &'static str, default: f64, min: f64, max: f64) -> Arg {
-    Arg { name, about, unit: Unit::Count, default: Default::Num(default), min, max, integer: true }
+
+/// A boolean's range, as a source: the format's two values.
+pub const BOOL_RANGE: Source = Source::Limit("a switch: true or false");
+/// A colour's range, as a source: the format's.
+pub const COLOUR_RANGE: Source = Source::Limit("sRGB #rrggbb, each channel 0 to 255");
+
+/// A number of `nature` (its sources [`Source::Unsourced`] until given by [`Arg::src`]).
+pub(crate) const fn num(nature: Nature, name: &'static str, about: &'static str, unit: Unit, default: f64, min: f64, max: f64) -> Arg {
+    Arg { name, about, unit, default: Default::Num(default), min, max, integer: false, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced }
 }
-pub(crate) const fn flag(name: &'static str, about: &'static str, default: bool) -> Arg {
-    Arg { name, about, unit: Unit::Bool, default: Default::Bool(default), min: 0.0, max: 1.0, integer: false }
+/// A whole number of `nature`.
+pub(crate) const fn count(nature: Nature, name: &'static str, about: &'static str, default: f64, min: f64, max: f64) -> Arg {
+    Arg { name, about, unit: Unit::Count, default: Default::Num(default), min, max, integer: true, nature, means: None, source: Source::Unsourced, range_from: Source::Unsourced }
+}
+/// A boolean of `nature` (its range is the format's).
+pub(crate) const fn flag(nature: Nature, name: &'static str, about: &'static str, default: bool) -> Arg {
+    Arg { name, about, unit: Unit::Bool, default: Default::Bool(default), min: 0.0, max: 1.0, integer: false, nature, means: None, source: Source::Unsourced, range_from: BOOL_RANGE }
 }
 
 /// A colour an entry is drawn in, by role (`core`, `flame`, `ember`, `smoke`): the default is
@@ -104,6 +257,8 @@ pub(crate) const fn flag(name: &'static str, about: &'static str, default: bool)
 pub struct Role {
     pub name: &'static str,
     pub default: &'static str,
+    /// Where its default comes from (a colour role is a `look` argument; its range is the format's).
+    pub source: Source,
 }
 
 /// A colour an entry draws as one of its roles times a gain over one, so that one step of a byte
@@ -181,29 +336,47 @@ pub struct Alias {
     pub sets: &'static [(&'static str, f64)],
 }
 
+/// The common arguments' sources where docs/design/EFFECTUS.md (2.1) gives "own" and no reason.
+pub const OWN_UNWRITTEN: Source = Source::Own("the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1)");
+
 /// Common to every entry: a multiplier on its natural size.
-pub const SIZE: Arg = num("size", "multiplier on its natural size (a uniform scale, with time as the square root)", Unit::Ratio, 1.0, 0.1, 10.0);
+pub const SIZE: Arg = num(Nature::Look, "size", "multiplier on its natural size (a uniform scale, with time as the square root)", Unit::Ratio, 1.0, 0.1, 10.0)
+    .src(Source::Own("the knob of Froude scaling (the scaling is the law, the multiplier a choice)"), OWN_UNWRITTEN);
 /// Emissive brightness and the light.
-pub const INTENSITY: Arg = num("intensity", "multiplier on its glow and its light", Unit::Ratio, 1.0, 0.0, 4.0);
+pub const INTENSITY: Arg = num(Nature::Look, "intensity", "multiplier on its glow and its light", Unit::Ratio, 1.0, 0.0, 4.0).src(OWN_UNWRITTEN, OWN_UNWRITTEN);
 /// Its light (entries with one).
-pub const LIGHT: Arg = flag("light", "its light is on", true);
+pub const LIGHT: Arg = flag(Nature::Choice, "light", "its light is on", true).src(OWN_UNWRITTEN, BOOL_RANGE);
 /// Its sound (entries with one).
-pub const SOUND: Arg = flag("sound", "its sound plays", true);
+pub const SOUND: Arg = flag(Nature::Choice, "sound", "its sound plays", true).src(OWN_UNWRITTEN, BOOL_RANGE);
 /// Gain on its sound (entries with one), dB: a playback gain, the recipe keeps its loudness.
-pub const VOLUME: Arg = num("volume", "gain on its sound", Unit::Decibels, 0.0, -40.0, 6.0);
-/// A loop's length (none: until removed).
-pub const DURATION: Arg = Arg { name: "duration", about: "seconds it plays (none: until removed)", unit: Unit::Seconds, default: Default::None, min: 0.1, max: 3600.0, integer: false };
+pub const VOLUME: Arg = num(Nature::Look, "volume", "gain on its sound", Unit::Decibels, 0.0, -40.0, 6.0).src(OWN_UNWRITTEN, OWN_UNWRITTEN);
+/// A loop's length (none: until removed). `look`: how long the effect plays, not a burning time
+/// any source gives.
+pub const DURATION: Arg = Arg { default: Default::None, ..num(Nature::Look, "duration", "seconds it plays (none: until removed)", Unit::Seconds, 0.0, 0.1, 3600.0) }
+    .src(Source::Own("the caller's (until removed)"), OWN_UNWRITTEN);
 /// The 2D variant.
-pub const PLANE: Arg = flag("plane", "the 2D variant (stage 1: no soft edges, ground discs become lines; motion along Z stays until stage 3)", false);
+pub const PLANE: Arg = flag(Nature::Choice, "plane", "the 2D variant (stage 1: no soft edges, ground discs become lines; motion along Z stays until stage 3)", false).src(OWN_UNWRITTEN, BOOL_RANGE);
 /// Varies the pattern between instances.
-pub const SEED: Arg = count("seed", "varies the pattern between instances", 0.0, 0.0, 4_294_967_295.0);
+pub const SEED: Arg = count(Nature::Choice, "seed", "varies the pattern between instances", 0.0, 0.0, 4_294_967_295.0).src(OWN_UNWRITTEN, Source::Limit("a 32-bit word"));
 
 /// Every argument of an entry, in the order the catalogue lists them: its own, its colour roles,
 /// then the common ones its parts and kind take.
 pub fn args_of(entry: &Entry) -> Vec<Arg> {
     let mut out: Vec<Arg> = entry.args.to_vec();
     for r in entry.roles {
-        out.push(Arg { name: r.name, about: "colour of this role", unit: Unit::Colour, default: Default::Colour(r.default), min: 0.0, max: 1.0, integer: false });
+        out.push(Arg {
+            name: r.name,
+            about: "colour of this role",
+            unit: Unit::Colour,
+            default: Default::Colour(r.default),
+            min: 0.0,
+            max: 1.0,
+            integer: false,
+            nature: Nature::Look,
+            means: None,
+            source: r.source,
+            range_from: COLOUR_RANGE,
+        });
     }
     out.push(SIZE);
     out.push(INTENSITY);

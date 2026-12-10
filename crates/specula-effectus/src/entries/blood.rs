@@ -30,7 +30,7 @@
 use super::template;
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
-use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use crate::table::{num, Entry, Kind, Nature, Parts, Role, Source, Unit};
 use specula_scintilla::effect::TextureRef;
 use specula_scintilla::{DecalMode, DecalSpec};
 
@@ -40,11 +40,11 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     about: "A hit that draws blood: a hard point of light and dust, blood thrown along the blow in falling drops, a few chunks, a wet splatter left on the ground (as the project's gore setting allows)",
     kind: Kind::Oneshot,
     args: &[
-        num("radius", "how big the hit is", Unit::Metres, 0.25, 0.05, 1.5),
-        num("amount", "how much blood is thrown", Unit::Ratio, 1.0, 0.0, 2.0),
-        num("mark_s", "seconds the splatter stays before it fades over a third of that (up to an hour)", Unit::Seconds, 60.0, 1.0, 3600.0),
+        num(Nature::Physical, "radius", "how big the hit is", Unit::Metres, 0.25, 0.05, 1.5).means(Source::Unsourced).src(Source::Own("a blow to a body (blood.rs)"), Source::Unsourced),
+        num(Nature::Look, "amount", "how much blood is thrown", Unit::Ratio, 1.0, 0.0, 2.0),
+        num(Nature::Look, "mark_s", "seconds the splatter stays before it fades over a third of that (up to an hour)", Unit::Seconds, 60.0, 1.0, 3600.0),
     ],
-    roles: &[Role { name: "blood", default: "#7a0a0a" }, Role { name: "dark", default: "#3c0404" }, Role { name: "dust", default: "#9a948a" }],
+    roles: &[Role { name: "blood", default: "#7a0a0a", source: Source::Unsourced }, Role { name: "dark", default: "#3c0404", source: Source::Unsourced }, Role { name: "dust", default: "#9a948a", source: Source::Unsourced }],
     parts: Parts { particles: true, light: false, decal: true, sound: true, behaviour: false },
     behaviour: None,
     builtin: false,

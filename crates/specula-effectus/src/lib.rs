@@ -11,6 +11,8 @@
 //!   measured from what was composed, known before anything is spawned.
 //! - [`catalogue`]: the answers an agent reads (the index under 3 KB, rows, one entry).
 //! - [`project`]: a project's own effect files.
+//! - [`fontes`]: the grammar of a filed id, and the one resolver that checks a cited row against
+//!   the research library's files.
 //!
 //! **Presentation, never simulation.** Nothing here decides anything in a world. **Reproducible
 //! anyway:** the same arguments compose the same bytes on every machine (IEEE `+ − × ÷`, `sqrt`
@@ -26,6 +28,7 @@ pub mod args;
 pub mod catalogue;
 pub mod compose;
 pub mod edit;
+pub mod fontes;
 pub mod heat;
 mod entries;
 pub mod project;
@@ -36,7 +39,7 @@ pub use args::{ArgError, Args, Value};
 pub use compose::{compose, compose_unrepaired, cost, BehaviourStart, ComposeError, Composite, Cost, DecalVariants, Gore, Palette, Sound, SoundPart, FLASH_GIVEN, GORE_SET_CALL, GORE_UNSET, RED_GIVEN};
 pub use edit::{GoreEdit, GORE_KEEPER};
 pub use project::ProjectEffect;
-pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Entry, Found, Kind, Parts, Role, Unit};
+pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Entry, Found, Kind, Nature, Parts, Role, Source, Unit};
 
 /// Composes an entry by a word (a name or an alias) with arguments as JSON: the one call most
 /// callers need.

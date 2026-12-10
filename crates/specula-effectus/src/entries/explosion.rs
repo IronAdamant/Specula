@@ -53,7 +53,7 @@ use crate::args::{hex, hex_of};
 use crate::heat::{self, Cooling};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
-use crate::table::{count, flag, num, Behaviour, Entry, Kind, Parts, Role, Unit};
+use crate::table::{count, flag, num, Behaviour, Entry, Kind, Nature, Parts, Role, Source, Unit, BOOL_RANGE};
 use specula_core::{dmath, Json};
 use specula_scintilla::effect::TextureRef;
 use specula_scintilla::{DecalMode, DecalSpec};
@@ -64,24 +64,24 @@ pub(crate) const ENTRIES: &[Entry] = &[Entry {
     about: "A blast: fireball and flash, sparks and debris thrown out, a shock ring, smoke rising after, a scorch on the ground and a boom",
     kind: Kind::Oneshot,
     args: &[
-        num("radius", "how far the fireball reaches", Unit::Metres, 2.0, 0.2, 30.0),
-        num("smoke", "how much smoke rises after", Unit::Ratio, 0.6, 0.0, 1.0),
-        count("debris", "pieces thrown out", 24.0, 0.0, 200.0),
-        num("fireball", "how much fire there is in it", Unit::Ratio, 1.0, 0.0, 1.0),
-        flag("shockwave", "dust thrown out along the ground by the blast", true),
-        flag("scorch", "a scorch mark on the ground", true),
-        num("scorch_s", "seconds the scorch stays before it fades over a third of that (up to an hour)", Unit::Seconds, 30.0, 1.0, 3600.0),
-        flag("blast", "also start Elementa's blast (named, not run until stage 9)", false),
+        num(Nature::Physical, "radius", "how far the fireball reaches", Unit::Metres, 2.0, 0.2, 30.0).means(Source::Unsourced),
+        num(Nature::Look, "smoke", "how much smoke rises after", Unit::Ratio, 0.6, 0.0, 1.0),
+        count(Nature::Look, "debris", "pieces thrown out", 24.0, 0.0, 200.0),
+        num(Nature::Look, "fireball", "how much fire there is in it", Unit::Ratio, 1.0, 0.0, 1.0),
+        flag(Nature::Choice, "shockwave", "dust thrown out along the ground by the blast", true),
+        flag(Nature::Choice, "scorch", "a scorch mark on the ground", true),
+        num(Nature::Look, "scorch_s", "seconds the scorch stays before it fades over a third of that (up to an hour)", Unit::Seconds, 30.0, 1.0, 3600.0),
+        flag(Nature::Choice, "blast", "also start Elementa's blast (named, not run until stage 9)", false).src(Source::Own("an entry never starts a behaviour unless asked (table.rs, Behaviour)"), BOOL_RANGE),
     ],
     roles: &[
-        Role { name: "core", default: "#fff4d8" },
-        Role { name: "flame", default: "#ffb347" },
-        Role { name: "ember", default: "#e2801c" },
-        Role { name: "char", default: "#5a2a18" },
-        Role { name: "cloud", default: "#4a4542" },
-        Role { name: "soot", default: "#221c1a" },
-        Role { name: "rubble", default: "#3e3632" },
-        Role { name: "dust", default: "#8a8072" },
+        Role { name: "core", default: "#fff4d8", source: Source::Unsourced },
+        Role { name: "flame", default: "#ffb347", source: Source::Unsourced },
+        Role { name: "ember", default: "#e2801c", source: Source::Unsourced },
+        Role { name: "char", default: "#5a2a18", source: Source::Unsourced },
+        Role { name: "cloud", default: "#4a4542", source: Source::Unsourced },
+        Role { name: "soot", default: "#221c1a", source: Source::Unsourced },
+        Role { name: "rubble", default: "#3e3632", source: Source::Unsourced },
+        Role { name: "dust", default: "#8a8072", source: Source::Unsourced },
     ],
     parts: Parts { particles: true, light: true, decal: true, sound: true, behaviour: true },
     behaviour: Some(Behaviour { name: "blast", arg: "blast" }),

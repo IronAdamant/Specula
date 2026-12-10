@@ -32,7 +32,7 @@ use super::template;
 use crate::args::{hex, hex_of};
 use crate::compose::{Ctx, Made};
 use crate::edit::{self, Notes};
-use crate::table::{num, Entry, Kind, Parts, Role, Unit};
+use crate::table::{num, Entry, Kind, Nature, Parts, Role, Source, Unit};
 use specula_core::Json;
 
 pub(crate) const ENTRIES: &[Entry] = &[
@@ -42,13 +42,14 @@ Entry {
     about: "A rising plume of soft, lit puffs that widen, turn over and thin to nothing; white steam to black oily smoke by darkness",
     kind: Kind::Loop,
     args: &[
-        num("rate", "puffs a second", Unit::PerSecond, 7.0, 0.5, 40.0),
-        num("darkness", "0 white steam, 0.5 grey smoke, 1 black oily smoke", Unit::Ratio, 0.5, 0.0, 1.0),
-        num("rise", "how fast it rises", Unit::MetresPerSecond, 0.4, 0.0, 3.0),
-        num("spread", "how wide a puff grows", Unit::Metres, 1.5, 0.2, 10.0),
-        num("night", "how much it shows with no light on it (0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it: an unlit veil, up to twice the particles)", Unit::Ratio, 0.0, 0.0, 1.0),
+        num(Nature::Look, "rate", "puffs a second", Unit::PerSecond, 7.0, 0.5, 40.0),
+        num(Nature::Look, "darkness", "0 white steam, 0.5 grey smoke, 1 black oily smoke", Unit::Ratio, 0.5, 0.0, 1.0),
+        num(Nature::Physical, "rise", "how fast it rises", Unit::MetresPerSecond, 0.4, 0.0, 3.0).means(Source::Unsourced),
+        num(Nature::Look, "spread", "how wide a puff grows", Unit::Metres, 1.5, 0.2, 10.0),
+        num(Nature::Look, "night", "how much it shows with no light on it (0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it: an unlit veil, up to twice the particles)", Unit::Ratio, 0.0, 0.0, 1.0)
+            .src(Source::Own("0: only by the light that falls on it, as smoke is; a game that must see smoke at night raises it (smoke.rs)"), Source::Unsourced),
     ],
-    roles: &[Role { name: "body", default: "#5a5e64" }, Role { name: "tail", default: "#4a4e56" }],
+    roles: &[Role { name: "body", default: "#5a5e64", source: Source::Unsourced }, Role { name: "tail", default: "#4a4e56", source: Source::Unsourced }],
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: true,
@@ -60,11 +61,11 @@ Entry {
     about: "White vapour that rises fast from a hot source, brightens as it condenses and dissolves within a couple of seconds",
     kind: Kind::Loop,
     args: &[
-        num("rate", "puffs a second", Unit::PerSecond, 10.0, 1.0, 40.0),
-        num("rise", "how fast it leaves the source", Unit::MetresPerSecond, 1.4, 0.2, 5.0),
-        num("radius", "radius of the source", Unit::Metres, 0.1, 0.02, 2.0),
+        num(Nature::Look, "rate", "puffs a second", Unit::PerSecond, 10.0, 1.0, 40.0),
+        num(Nature::Physical, "rise", "how fast it leaves the source", Unit::MetresPerSecond, 1.4, 0.2, 5.0).means(Source::Unsourced),
+        num(Nature::Physical, "radius", "radius of the source", Unit::Metres, 0.1, 0.02, 2.0).means(Source::Unsourced),
     ],
-    roles: &[Role { name: "vapour", default: "#f4f6f8" }],
+    roles: &[Role { name: "vapour", default: "#f4f6f8", source: Source::Unsourced }],
     parts: Parts { particles: true, light: false, decal: false, sound: false, behaviour: false },
     behaviour: None,
     builtin: false,
