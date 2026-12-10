@@ -5985,6 +5985,8 @@ the first.
 *10. Rig (build item 27).* One bone a foot, `toes_l`, its hinge on the ball line through the five
 `mtp` nodes (collinear by construction), the engine's own. Its height above the ground is not filed
 (request 9); item 27 states the one it takes, labelled.
+(The joints moved, and the hinge's line and height: "The toes' joints and the fingers' distal
+joints", part 7, below.)
 
 **Decisions, as taken by the lead (2026-12-08)** (after review 16; each that is the engine's own
 stays labelled so on its numbers):
@@ -6049,6 +6051,7 @@ hand, not reviewed; nothing here changes a built number). Millimetres, the media
   the joints placed from each tip back by the toe's bones, the heads' stagger from the measured
   parabola, and what Parham's protrusion is against the joint; the joints' height stays not
   found. Until then the nodes' name says more than they are.
+  (Written: "The toes' joints and the fingers' distal joints", below, for review.)
 - *Request 10, not found:* each toe's breadth and height and its direction at rest.
   `fabrica.12.toe_sections` and `fabrica.12.toe_pose` stay as they are.
 - *Request 11, answered from Greiner's own definitions:* his DIP point is the **palmar flexion
@@ -6060,6 +6063,7 @@ hand, not reviewed; nothing here changes a built number). Millimetres, the media
   either effect, and none has both lengths on one sample. The fingers' `dip` and `tip` stay his
   surface link points, as section 6 says; build item 27 must not hinge a distal bone on `dip`
   as if it were the joint's centre without a rule for the difference, which is still owed.
+  (Written: "The toes' joints and the fingers' distal joints", part 6, below, for review.)
 
 **Requests to the research side** (from sections 11 and 12, 2026-12-07; nothing waits on them but
 what each names):
@@ -6171,6 +6175,379 @@ what each names):
    **Answered 2026-12-09 by research file B12** (the frame, the landmarks as quoted second-hand,
    the magnification stated and its correction not; no heights in the paper): "What research
    file B12 gives the chin and the lips".
+
+**The toes' joints and the fingers' distal joints (text item `fabrica.12.toe_joints`, its
+metatarsophalangeal part; and the rule build item 27 is owed, `fabrica.6.distal`)** (2026-12-10;
+written for review before any code). Written here for the reason "The toes, placed" is: every
+number is a corpus dimension, a row of a filed source, derived from them with the arithmetic
+shown, or the engine's own, labelled. It moves the five `mtp` nodes from the ball line to the
+metatarsophalangeal joints, says why the interphalangeal joints are still not placed, and gives
+build item 27 its rule for the toes' hinge and for a finger's distal hinge. Man; woman;
+millimetres unless said. The median two as "The toes, placed" gives them: `FL` = 271.1774;
+246.2919, `BL` = 200.9346; 182.0511, `B` = 101.8589; 92.7119, `d` = 0.298315 `B` = 30.3861;
+0.309628 `B` = 28.7062. Figures over the forty bodies and review 4's grid of 4,476 bodies were
+computed by a throwaway test, std only, reading the built `Foot::of` on each body (not
+committed).
+
+*1. The facts.* **The toes' metatarsophalangeal (MTP) joints.**
+- **Parham 1992** (A10 section 1; definitions quoted in B11 section 8, from Chapter II and III;
+  public domain; men n 293, women n 491; measured means). Landmark 6, the first MTP protrusion:
+  "the most medial aspect of the ball of the foot in the region of the first
+  metatarsal-phalangeal joint", found with a plain block, the middle of the contact where it is
+  wide; landmark 9, the fifth's, "the most lateral aspect" of the ball in the region of the
+  fifth MTP joint. Variables 24 and 27 are the heel to those two marks read on the foot box's
+  scale, the foot's medial side parallel to the box: **projections on the line of the medial
+  border**. Variables 8 and 11 are dorsal skin heights over the two marks; **9 is "the highest
+  point on the dorsal surface of the distal phalanx of the 1st toe"** and **10 the highest
+  phalangeal surface of the lesser toe that has one** (the toe recorded; what is filed prints no
+  count by toe beyond Table 9). 33 is the greatest breadth from the hallux's medial border to
+  the third toe's lateral border, square to a "long axis" the report never defines.
+- **Domínguez-Maldonado and others 2014** (B11 section 9 (b); **CC BY**; Seville, 169 feet, 97
+  men's and 72 women's, of 105 students, mean age 23.6 ± 2.7, none under 20; weight-bearing
+  dorsoplantar radiographs; measured means with SDs). Each metatarsal head's protrusion against
+  the second's: the distance between arcs, about the point where the second metatarsal's
+  diaphyseal axis meets the tarsus's transverse axis, tangent to each head's most distal point.
+  I +0.58 ± 3.00; +1.43 ± 2.17, III −4.87 ± 1.73; −3.87 ± 1.27, IV −12.33 ± 2.54; −9.60 ±
+  2.08, V −21.93 ± 3.55; −17.88 ± 2.65. **These are radial differences of the heads' distal
+  points, not along differences of the joints' centres**: the pivot's distance from the heads
+  is not filed, and neither are the heads' places across.
+- **Patil and others 2017** (B11 section 9 (a); **licence unclear, used and labelled so**;
+  Indian adults, 33 men aged 21 to 36, 27 women aged 21 to 37; seated, foot flat on the
+  cassette; magnification not corrected). Phalanges "from the middle of the articular surfaces
+  both proximally and distally" (a distal phalanx has no distal articular surface: where its
+  length ends is not in what B11 quotes). Sums of each toe's phalanges, hallux to toe 5: men
+  28.0 + 22.5 = **50.5**, 26.3 + 11.1 + 6.9 = **44.3**, 24.6 + 9.7 + 6.3 = **40.6**, 22.8 + 7.6 +
+  5.6 = **36.0**, 21.3 + 5.8 + 5.2 = **32.3**; women 25.8 + 20.8 = **46.6**, 24.2 + 9.3 + 6.9 =
+  **40.4**, 22.6 + 7.4 + 6.3 = **36.3**, 20.9 + 5.8 + 5.3 = **32.0**, 19.3 + 5.1 + 4.4 = **28.8**.
+  **No foot length and no stature are filed for the sample**, so its lengths have no scale to a
+  person.
+- Seal 2025 (the tips), Alabi 2016 (non-commercial, a comparison only) and Matsumoto 2022: as
+  "The toes, placed", part 1.
+- **Not filed anywhere:** the MTP joints' centres' height standing (B11 section 9 (c)); any
+  head's radius; the heads' places across; any protrusion's place against its joint's centre;
+  the soft tissue beyond any toe's distal phalanx; the toes' curl standing; the pivot of
+  Domínguez's arcs; ANSUR II's own definition of ball of foot length (the corpus's `BL`, read
+  in section 12 as Parham's 24's landmark, as its gauge text says).
+
+**The fingers' distal interphalangeal (DIP) joints.**
+- **Greiner 1991** (B11 section 11, pp. 9 to 12 and 23 to 27; public domain; the 1987–88 ANSUR
+  survey, 1,003 men, 1,304 women; landmarks placed by an operator on a palm photograph and
+  moved to the nearest edge of a collimated silhouette). Landmarks 25 to 32: "the projection of
+  the distal interphalangeal joint crease" to the finger's radial and ulnar edges, **the most
+  proximal crease** where there are several (where no crease shows, the point of the greatest
+  breadth). The tip: "the most distal point" of the finger (on the silhouette: the pulp, and
+  the nail where it passes it; B11's reading). A link is measured along the line through a
+  finger's tip and base points, to "the center of the distal interphalangeal joint", which the
+  report does not define (B11's inference: midway between the two edge points). His distal
+  links, DIP breadths and circumferences are section 6's and A9's.
+- **Rhee, Neumann and Lewis 2006** (research file R9-B2, source S2; ACM copyright, posted by an
+  author; read in full by the research side; a modelling paper, not a measured sample). Palm
+  and finger creases are skin folds tied to the fascia beneath, most of them "near the centre of
+  curvature of the head of the bone proximal to the joint", which the anatomy literature takes
+  as the joint's mechanical centre; they place a finger's DIP and PIP where the crease crosses
+  the finger's axis, at the lower (proximal) crease where there are two. Their basis is a
+  radiographic study (Bugbee and Botte 1993) that is not filed. **No number is taken from it.**
+- **Comparison only:** Buryanov and Kotiuk 2010 (A6 Table A6-3; CC BY-NC 4.0; 66 adults, sexes
+  pooled, unscaled; interarticular lengths): Greiner's middle links lie within 1.35 of their
+  middle phalanges on the man (22.6, 26.4, 24.3, 17.5 against 22.38, 26.33, 25.65, 18.11), his
+  distal links 5.24, 7.05, 8.35, 7.61 beyond their distal phalanx with its soft tissue (request
+  11).
+- Research file A12: a finger joint's centre's depth below the dorsal skin, **not found**. A11
+  section 3b: DIP flexion 0 to 70 or 80 degrees, a rating convention (US 38 CFR §4.71a, public
+  domain), not a measured sample.
+- **Not filed:** a crease's distance from its joint's line or centre on any sample (B11: no
+  source has both lengths on one sample); the definitions of Greiner's PIP landmarks and of the
+  thumb's landmark 15 (its `ip`): B11 quotes landmarks 25 to 32 only.
+
+*2. The lead's reading of B11, checked against the file.* Where the reading of 2026-12-09
+("What research file B11 gives the toes and the fingers", above) says more than B11 or other:
+- (a) It gives the built `mtp` nodes as 196.7, 189.1, 182.6, 177.0 and 172.6 from the pternion.
+  Built (`Foot::of`, the median man) and printed in "The toes, placed", part 3: **196.60,
+  189.03, 182.53, 176.95, 172.59** (0.05 to 0.10 apart); toe 5 against toe 2's base is −16.44,
+  not −16.5.
+- (b) It compares Domínguez's protrusions with the built bases as if both were along the foot
+  ("the hallux's base stands 7 too far forward of the second's ... the fifth's 5 too far
+  forward"). B11 says the protrusions are differences of arcs about a point near the tarsus, to
+  the heads' most distal points; it notes the arcs and then reads them as along differences
+  all the same. An arc's radial difference is foreshortened on the foot's axis by each head's
+  angle about the pivot, whose place is not filed, and a head's distal point is not its joint's
+  centre. **The protrusions give the heads' order and the shape of their stagger, not their
+  places in millimetres** (part 3 uses them so).
+- (c) It names Patil's sample "33 Indian men" and gives the men's sums only. B11 files 33 men
+  and **27 women**, with every row by sex (the women's sums are in part 1). It also leaves out
+  that the sample has no foot length or stature, which is why its bones cannot be placed on a
+  person (part 5), and that a distal phalanx's length has no defined distal end.
+- (d) "a head's radius of 8 to 10", the joints' centres "by about 0 to 5 at the hallux, 8 to 14
+  at toes 2 and 3, 5 at toe 4 and nothing at toe 5", and "behind the joints' lines by something
+  like 10 to 25": **none of these is in B11.** They are the reading's and review 19's own
+  estimates, unlabelled as such. This part's rule, from filed rows, moves the five by +4.33,
+  +11.13, +11.05, +6.55, −2.04; +4.05, +9.00, +9.31, +6.09, −1.98 (part 3): within those
+  estimates, but not because of them.
+- (e) Of Parham's heights it says only that 8 and 11 are skin over the protrusions. B11 also
+  quotes **9 as over the hallux's distal phalanx and 10 as a lesser toe's highest phalangeal
+  surface**, so the built `height` on `hallux.mtp` (row 9) and on `toe_2.mtp` (row 10) stand at
+  nodes their rows do not describe (part 4).
+- (f) "Variable 18 joins the same two protrusions that 24 and 27 measure to": B11 holds it by
+  the landmarks' names only, and records that the report calls the fifth's mark its "medial
+  aspect" in 18 and 27 while landmark 9 is "the most lateral aspect" (the report's wording). B11
+  also quotes two placings of the box: for 24 the fifth MTP touches the box's side, for 27 it is
+  about 10 cm from it, the medial side parallel in both. Neither changes a reading here; both
+  are left out of the lead's.
+- (g) "which is why it runs 5 to 8 longer than a radiographic length": B11 gives Greiner's
+  definitions and, labelled as its own reasoning, why a link would run long; it states that no
+  source measures either effect. The figures 5 to 8 are request 11's comparison against a
+  non-commercial source, not B11's, and B11 does not say the definitions are the cause of their
+  size. The reading also leaves out that "the center of the DIP joint" is undefined in the
+  report (B11's midpoint is an inference) and the fallback where no crease shows.
+- (h) The rest holds: request 7 (Seal's wording, neither reading confirmed), request 8's
+  projected lengths and dorsal heights, request 10 (not found), Domínguez's rows and signs, the
+  men's sums from Patil and their differences from the built free lengths (24, 33, 34, 29, 18).
+
+*3. The rule: the five MTP joints.* **Along:** each `mtp` stands at
+
+  `u_k` = `BL` − `d` × `σ_k`, with `σ_k` = (`P_I` − `P_k`) / (`P_I` − `P_V`),
+
+`P_k` Domínguez's protrusion of head `k` against the second's, the person's sex's row. So the
+hallux's joint stands at `BL` (`σ` = 0), the fifth's at the lateral ball point's along, `BL` − `d`
+(`σ` = 1), and toes 2 to 4 between them at the shape of the measured stagger. **Across:** as
+today, each base's `v` = `B`(1/2 − `c`) (the stand-in of "The toes, placed", part 3, decision
+(c)). **Height:** `w` = 0, as every foot node (decision (f)); the joints' height stays not filed.
+
+| `σ_k` | hallux | toe 2 | toe 3 | toe 4 | toe 5 |
+|---|---|---|---|---|---|
+| man (`P_I` − `P_V` = 22.51) | 0 | 0.025766 | 0.242115 | 0.573523 | 1 |
+| woman (19.31) | 0 | 0.074055 | 0.274469 | 0.571207 | 1 |
+
+Two readings make it, **each the engine's own**:
+- **R1, the protrusions stand at the joints' centres along.** Parham's landmarks 6 and 9 are the
+  greatest protrusion of the ball "in the region of" the first and fifth MTP joints, found with a
+  block held square to the foot's border. On a head rounded about its centre, the point that
+  stands out furthest sideways lies level with the centre along the foot. No source places a
+  protrusion against its joint (part 1, "not filed"); if a head is not round there, or the
+  protrusion is the phalanx's base, each end moves by that offset.
+- **R2, the stagger's shape is the arcs' shape.** The radial differences, taken as shares of the
+  first-to-fifth difference, are read as the same shares along the foot, and the heads' radii as
+  alike (a head's distal point and its centre then differ by one amount for all five). The
+  pivot's place, which would turn the arcs into along differences, is not filed; nor are the
+  radii.
+
+**Why the shares, not Domínguez's millimetres:** read straight as along differences his rows
+put the fifth head 22.51; 19.31 behind the first, against Parham's `d` of 30.39; 28.71 on the
+median two: 7.88; 9.40 apart, a different sample, a different landmark (a distal point, not a
+protrusion) and an arc, not a projection. The shares keep Parham's two ends (public domain, the
+lengths the ball line already carries) and take from the radiographs only the order and the
+shape between them. **Why not from each tip back by the toe's bones** (the reading's proposal):
+part 5.
+
+| Node | Along `u` (man; woman) | Moved from the ball-line point | Across `v` (unchanged) | `free`, tip − `u` (was) |
+|---|---|---|---|---|
+| `foot_l.hallux.mtp` | 200.93; 182.05 | +4.33; +4.05 | 36.41; 33.29 | 70.24; 64.24 (74.57; 68.29) |
+| `foot_l.toe_2.mtp` | 200.15; 179.93 | +11.13; +9.00 | 11.01; 10.43 | 66.45; 61.16 (77.58; 70.16) |
+| `foot_l.toe_3.mtp` | 193.58; 174.17 | +11.05; +9.31 | −10.77; −9.17 | 63.53; 59.17 (74.58; 68.48) |
+| `foot_l.toe_4.mtp` | 183.51; 165.65 | +6.55; +6.09 | −29.46; −26.27 | 58.01; 54.27 (64.56; 60.36) |
+| `foot_l.toe_5.mtp` | 170.55; 153.34 | −2.04; −1.98 | −44.10; −39.97 | 52.09; 49.35 (50.05; 47.38) |
+
+**What it does, checked against what decides nothing** (comparisons, never sources):
+- **The hallux is again the longer from its joint:** 70.24 against toe 2's 66.45; 64.24 against
+  61.16, as Patil's bones have it (50.5 against 44.3; 46.6 against 40.4), where the straight
+  ball line had toe 2 longer on every body. Over the forty and the grid it holds on every body
+  (part 8).
+- **Free length less the toe's phalanges** (Patil, unscaled): **19.74, 22.15, 22.93, 22.01,
+  19.79; 17.64, 20.76, 22.87, 22.27, 20.55**, a spread over the five toes of **3.19; 5.23**,
+  against 24.07, 33.28, 33.98, 28.56, 17.75; 21.69, 29.76, 32.18, 28.36, 18.58 (spread 16.23;
+  13.60) from the ball line (over the grid the spread is 3.00 to 9.01; 4.27 to 9.39, the bones
+  unscaled against feet of every length). The remainder holds what a joint's centre is behind
+  its joint surface, the soft tissue beyond the distal phalanx, the curl, and the difference
+  between the samples' feet; none of these is filed, so the evenness is a sign of R1 and R2 and
+  not a proof.
+- **Free length less Alabi's crease length** (non-commercial): 20.61, 29.53, 33.18, 32.46,
+  29.88; 18.51, 27.85, 32.54, 31.38, 29.58. The pattern of "The toes, placed", part 3 (toes 2
+  to 4 10 to 19 apart from toes 1 and 5) is now the hallux alone, 9 to 14 below the rest. A
+  lesser toe's plantar crease lies near the web, the hallux's near its own base: they are not
+  one landmark, and this decides nothing.
+
+*4. What happens to today's `mtp` nodes.* **Recommended: moved, keeping their name.** Reasons:
+the plan's joint words name joints, and item 27 hinges on joints; the ball-line points are a
+landmark of no source (the middle of a share of `B` on a straight chord), so as nodes they would
+show a place nobody measured; and what they carried stays: `across`, `share`, `breadth` (still
+taken on the ball line) and `turn` keep their values on the moved node, and the ball line's
+place is kept as a number. Kept as nodes under another name (`base`, ten more a person) was
+weighed and is not recommended: two nodes 2 to 11 apart along a toe, one of them a construction.
+Each `mtp` then carries:
+- `along` (`u_k`; the engine's own, R1 and R2), `across`, `share`, `breadth`, `turn` as today;
+- **`ball_line_along`, new** (the engine's own: `BL` − `d c`, the old along, where `share` and
+  `breadth` are taken);
+- **`stagger`, new** (`σ_k`, a ratio; filed, `B11-eye-height-sellion-orbit-toes-fingers.section9`,
+  with Domínguez's sample: "Seville students, weight-bearing radiographs", men 97, women 72 (the
+  counts are feet, of 105 people; the population's words say so), age as words (`Age::Said`
+  takes no figures), measured means, CC BY) and **`stagger_filed`** (the printed `P_k`, carried
+  in metres: +0.58, 0, −4.87, −12.33, −21.93; +1.43, 0, −3.87, −9.60, −17.88 mm as printed), on
+  all five;
+- toe 5's `along` beside the lateral point's: one value, `BL` − `d`.
+
+**Parham's toe heights move to the tips** (part 2 (e)): `height` and `height_filed` of row 9 go
+from `hallux.mtp` to `hallux.tip`, and of row 10 from `toe_2.mtp` to `toe_2.tip`, with their
+values, ranges and samples unchanged, each with the note "over the toe's phalanges; its place
+along not filed". The tip is the only node of each toe on its phalanges; neither row's along is
+filed, so the tip stands for "beyond the joint", not for the point. "The hallux under the
+greatest toe height" and "the toes below the ball" read the numbers, not the nodes, and do not
+change.
+
+*5. The interphalangeal joints: still not placed.* **Not derivable from what is filed, and not
+estimated** (decision (h) stands). Placing them forward from the MTP by Patil's bones needs a
+scale from his sample to the person, and he files no foot length and no stature; the
+magnification is not corrected. Placing them back from the tip needs the soft tissue beyond each
+toe's distal phalanx, filed for no toe. Either way the joints' centres stand off the articular
+surfaces Patil measures between by radii nobody filed, and a toe standing is curled by an amount
+not filed (request 10). A share of the free length would carry the unknown pulp into every joint.
+So no `ip` (hallux), `pip` or `dip` node and no nail is made; `free` keeps its owed range
+(`fabrica.12.toe_joints`). Request 20 asks what would decide it.
+
+*6. The fingers' DIP: the rule (`fabrica.6.distal`).* **A finger's distal bone may hinge at its
+`dip` node, which does not move.** Along the finger the difference between Greiner's DIP point
+and the joint's centre of turning is **taken as zero**: his point is the most proximal DIP
+crease (part 1), and the one source filed on where a crease lies against its joint (Rhee and
+others) puts the crease near the centre of curvature of the middle phalanx's head, the joint's
+centre of turning, and places the DIP there, at the proximal crease. **This is the engine's
+reading of a modelling paper's rule, not a measurement**; its error is not filed ("near").
+Across, the hinge is on the finger's axis (Greiner's centre between the two edge points, B11's
+inference); in depth, at the plane of the fingers' nodes, **the engine's own** (A12: not found);
+its axis square to the finger's in the palm's plane, the engine's own.
+- **The comparison is consistent with it and does not decide it:** with both of Greiner's points
+  at their heads' centres, his middle link is the distance between two centres of turning, which
+  equals the joint-to-joint length when the two heads' radii are alike; his middle links lie
+  within 1.35 of the radiographic ones (part 1). Points on the joint lines would agree as well.
+- **The distal link's excess is not placed at the joint.** Under this reading it lies between
+  the joint and the tip: the head's radius (the joint line stands that far beyond the centre),
+  the nail beyond the pulp, the samples' difference (Buryanov pools the sexes and is unscaled;
+  on the woman the excess is 2.94 to 4.85). No source sizes any of them; `dip` is not moved by
+  any share of 5 to 8.
+- **The distal bone runs from `dip` to `tip`**, `c` × `s` × the distal link: 23.525, 26.831,
+  27.965, 25.792; 21.880, 24.688, 25.269, 22.945 (section 6's table; shares of `L`, so the same
+  share on every body). It is the surface link, labelled so on the bone, **not a phalanx's
+  length**: its end is the skin of the fingertip, where nothing hinges.
+
+*7. What item 27 may hinge on, joint by joint.*
+
+| Joint | Item 27 may | It must not |
+|---|---|---|
+| the toes, `toes_l` (one bone a foot, decision 2) | hinge on the line through `hallux.mtp` and `toe_5.mtp` as moved (part 3): in plan **20.68°; 21.40°** behind the square across (`atan(d / (v_1 − v_5))`, a share; the ball line's is 16.61°; 17.20°), at a height of its own, labelled the engine's own: recommended half the dorsal skin height over each protrusion, Parham's 8 and 11 scaled, **19.66 and 14.74; 18.13 and 13.64**, in the range (0, that height) | hinge on the old ball-line points or on the skin's ball points; take `w` = 0 as the hinge's height; give a toe a hinge of its own; hinge any toe's interphalangeal joint (none is placed) |
+| toes 2 to 4 under that bone | be posed about that line, labelled: their joints stand **8.24, 9.78, 6.96; 6.36, 8.16, 6.46** off it, ahead (measured square to it; each a fixed share of `B` a sex, part 8 gives the grid's range) | claim the line passes through them |
+| a finger's `dip` | hinge the distal bone there (part 6), flexion 0 to 70 or 80 degrees as A11's convention, labelled a convention | move it by the distal link's excess, or by any share of it; give the bone a radiographic length; label its depth sourced |
+| a finger's `tip` | end the distal bone there | treat it as a joint |
+| a finger's `pip` | hinge the middle bone there **labelled `Unresolved`**, by the same reading, until Greiner's PIP landmarks' definition is read (request 21); Rhee's rule names the PIP with the DIP | label it as the joint's centre |
+| a finger's `mcp` | (not this text's: the frame's knuckle, section 6, "Left for later items") | |
+| the thumb's `ip` (Greiner's landmark 15) | hinge the distal bone there labelled `Unresolved` until landmark 15's definition is read (request 21) | label it the joint's centre |
+| the thumb's `mcp` and `cmc` (landmarks 40 and 41) | as "The thumb, placed", part 7: the metacarpal waits for request 4 | |
+
+*8. The numbers over the forty and the grid* (throwaway test; each range is least to greatest).
+Every place of part 3 is `BL` less a share of `d` = a share of `B`, so each move and each
+offset is a fixed share of `B` a sex, and each free length moves with `FL`, `BL` and `B`.
+- Over the forty (20 men; 20 women): moved +3.79 to +4.70, +9.73 to +12.09, +9.67 to +12.00,
+  +5.73 to +7.12, −2.21 to −1.78; +3.66 to +4.29, +8.14 to +9.55, +8.43 to +9.89, +5.51 to
+  +6.46, −2.10 to −1.79. `free` at least 60.23, 57.02, 54.66, 50.16, 45.38; 55.89, 53.30,
+  51.80, 47.89, 44.10. Free less Patil's phalanges spread 3.21 to 5.45; 4.41 to 6.60 over the
+  five toes of one body. The hallux longer from its joint than toe 2 on every one, by 3.22 to
+  4.26; 2.58 to 3.52. The joints strictly in order on every one. Toe 5's always the least
+  `free`.
+- Over review 4's grid (4,476 bodies: 2,232 men, 2,244 women): moved +3.63 to +5.26, +9.32 to
+  +13.52, +9.25 to +13.43, +5.49 to +7.97, −2.48 to −1.71; +3.52 to +4.83, +7.83 to +10.73,
+  +8.11 to +11.11, +5.30 to +7.26, −2.36 to −1.72. `free` at least **54.88, 51.86, 49.73,
+  45.64, 41.32; 50.31, 48.08, 47.03, 43.95, 41.07**, toe 5's always the least; toe 5's `free`
+  is now its tip over the lateral ball point, so its least equals that relation's (41.32;
+  41.07, unchanged). The hallux longer from its joint than toe 2 on every body, by 2.87 to
+  4.71; 2.22 to 3.92. The joints strictly in order on every body. Toes 2 to 4 off the hinge's
+  line, square to it, 6.90 to 10.01, 8.19 to 11.88, 5.83 to 8.45; 5.54 to 7.59, 7.10 to 9.73,
+  5.63 to 7.71. The hinge's recommended heights (part 7) 15.19 to 24.33 and 11.38 to 18.23;
+  14.19 to 22.50 and 10.67 to 16.92.
+
+*9. Relations, refused by name* (`PlanRefused::Foot(Relation{..})`, as part 7 of "The toes,
+placed"; each with its seeded fault in part 11).
+- **"the joints in Domínguez's order"**: `u_k` falls strictly from the hallux to toe 5 (the
+  shares `σ` rise strictly; shares of `d` > 0, so on every body if on one).
+- **"the first and fifth joints at the protrusions"**: |`u_1` − `BL`| ≤ 1e-12 `BL` and |`u_5` −
+  (`BL` − `d`)| ≤ 1e-12 `BL` (a construction check, as "the medial point at `BL`").
+- **"the middle joints ahead of the first-to-fifth line"**: for toes 2 to 4, `σ_k` < (`c_k` −
+  `c_1`)/(`c_5` − `c_1`) (the metatarsal parabola, Domínguez's rows; shares: 0.025766 < 0.3155,
+  0.242115 < 0.5860, 0.573523 < 0.8182; 0.074055 < 0.3121, 0.274469 < 0.5796, 0.571207
+  < 0.8131; the right sides to four places, from part 3 of "The toes, placed"'s `c`).
+- **"each tip ahead of its base"** stays, now ahead of the moved joint: least over the grid
+  **41.32; 41.07** (always toe 5's; it was 39.61; 39.34), the median two 52.09; 49.35.
+- Not made a relation: "the hallux the longer from its joint" (a property of the numbers, not
+  a guarantee of the design; it holds on every body of the grid, part 8).
+
+*10. Source ranges* (section 11's rule). `stagger`: **not sourced**, a difference of rows whose
+covariance is not printed (as `d`). `along`, `ball_line_along`: the engine's own, none.
+`stagger_filed`: as printed. The heights keep their ranges where they move. The hinge's height
+(part 7) is item 27's own, with its range.
+
+*11. Build item 24b, for one coder: the toes' joints, numbers only.* Depends on 24 (built).
+- **Files:** `crates/specula-model/src/homo/pes.rs` (`Toe` gains `joint: f64`, the moved along,
+  and `stagger: f64`; `base` keeps the ball-line point and is renamed `ball_line` in code only;
+  `free` = `tip` − `joint`; Domínguez's rows typed as `DOMINGUEZ: [[f64; 5]; 2]` with their
+  sample function, as Seal's are; the three relations of part 9; the numbers of part 4; the two
+  heights moved to the tips; the module doc's "The frame" and "Owed by name" brought in line);
+  `pes/tests.rs`; `tests/homo_bodies.rs` (the grid test's pins); nothing in `vinculum` (B11 is
+  already in `SAMPLED_FILES`).
+- **Tests**, each with the fault it is seen to fail on, seeded once and put back:
+  - `rows_hold` re-derives `joint` from the rows typed in the test (`u_k` = `BL` − `d σ_k`) to
+    1e-9 m. Fault: the men's head IV typed −12.03 for −12.33 (every relation still holds; toe
+    4's joint moves 0.41).
+  - `the_median_two_are_the_texts_table` pins part 3's table (along, moved, `free`) and part 7's
+    offsets to the printed places. Fault: the men read the women's row of `DOMINGUEZ` (every
+    relation still holds; toe 2's joint moves 1.47).
+  - `each_relation_refuses_by_name` gains three rows: `stagger_swapped` (III and IV's `P`
+    swapped: "the joints in Domínguez's order"), `stagger_unshared` (the fault above: "the first
+    and fifth joints at the protrusions"), `joints_on_the_ball_line` (`σ_k` replaced by the
+    ball line's share for toes 2 to 4: "the middle joints ahead of the first-to-fifth line",
+    which is strict).
+  - `each_number_carries_the_texts_label` gains `ball_line_along` (own), `stagger` (filed,
+    B11, Domínguez's sample), `stagger_filed`, and the heights' new nodes. Fault: `stagger`
+    labelled the engine's own.
+  - `every_foot_node_lands_where_the_foot_and_the_text_put_it`: the five `mtp` land at part 3's
+    places, each tip still on the ground at its `u`. Fault: the tip hung from the ball-line
+    point while the `mtp` moved (the tips shift by the move).
+  - `the_toes_emit_over_review_4s_grid` (ignored): its least `free` pin moves from 39.61;
+    39.34 to part 9's 41.32; 41.07, the fifth's margin over the lateral ball point stays 41.32;
+    41.07 (the two are now one quantity), and every body's plan emits (the three new relations
+    hold). Fault: `free` taken from the ball-line point (the pin reads 39.61; 39.34). Run it
+    once in the batch.
+- **What may not move:** each tip, the pternion, both ball points, every `across`, `share`,
+  `breadth` and `turn`, each height's value and range, the counts (13 a foot, 489 a person),
+  every hand and face node (`placing_the_toes_moves_no_hand_or_face_node`), and no field.
+- **Not in this item:** the interphalangeal joints, nails, the hinge (item 27), anything of the
+  fingers (part 6 changes no code; it is item 27's rule).
+
+*12. What stays unproved or unsourced, and the questions.*
+- R1 and R2 are the engine's readings; nothing filed tests them but the evenness of part 3's
+  comparison. The heads' across (the stand-in), the joints' height, the interphalangeal joints,
+  the toes' curl and the pulp: not filed. The DIP's zero difference rests on a modelling paper's
+  sentence and its unread source; its size is not filed.
+- **Q1 (the lead):** move the `mtp` nodes (recommended, part 4) or keep the ball-line points as
+  `base` nodes beside new `mtp` nodes.
+- **Q2 (the lead):** Parham's heights 9 and 10 to the tips (recommended), or kept on the `mtp`
+  with a note, or taken off the nodes onto the chain's numbers.
+- **Q3 (the lead, for item 27):** the hinge's height as half the dorsal height (recommended,
+  labelled), or another value item 27 states.
+- **Q4 (the lead):** item 27 hinging a finger's middle bone at `pip` and the thumb's distal at
+  `ip` labelled `Unresolved` before request 21 is answered (recommended: a rig needs the bones,
+  and the label says what is not known), or waiting for it.
+- **Q5 (the owner, if the lead wants it):** Rhee and others is copyright with an author's copy
+  and gives no number; the engine takes only its reading. Recommended: cited as a reason, as A6's
+  non-commercial rows are cited in comparisons.
+- **Requests to the research side** (numbered after 19):
+  20. The forefoot's bones placed on a person: an open source, by sex, standing, with each toe's
+     phalanx lengths **and** the foot's length (or Patil 2017's sample's foot length and stature,
+     and its radiographs' magnification), and the soft tissue beyond each toe's distal phalanx
+     (the pulp's length, by toe). It decides the interphalangeal joints and the nails
+     (`fabrica.12.toe_joints`).
+  21. Greiner 1991's definitions of the PIP landmarks and of the thumb's landmarks 15 and 40
+     (pp. 19 to 29), quoted as B11 quotes 25 to 32. It decides whether item 27's middle bones
+     and the thumb's distal hinge drop `Unresolved`.
+  22. Domínguez-Maldonado 2014's pivot: its distance from each head, or the heads' places across
+     the foot, so the arcs become along differences; the MTP joints' centres' height standing
+     (request 9's part not found); and ANSUR II's definition of ball of foot length (Gordon and
+     others 2014). It decides R2, the hinge's height and R1's medial end.
 
 ## Decided: generators within generators (2026-12-04)
 
