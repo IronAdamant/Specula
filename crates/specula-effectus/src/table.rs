@@ -49,20 +49,25 @@ pub enum Unit {
     /// Kiloamperes: a current.
     Kiloamperes,
     /// Metres a second squared: an acceleration (a part's buoyancy, `gravity`). A constant's unit
-    /// (build item B: fire's `gravity` constants), and in no argument.
+    /// (build item B: fire's `gravity` constants), in no argument today and not in [`Unit::PHYSICAL`]
+    /// (wind's W5b-1, EFFECTUS.md, is to put it there for its `g`).
     MetresPerSecondSquared,
     /// Degrees a second: a spin rate (`spin_deg`). A constant's unit, and in no argument.
     DegreesPerSecond,
     /// A spatial frequency, a metre's (the curl noise's lattice cells a metre). A constant's unit,
     /// and in no argument.
     PerMetre,
+    /// A frequency times the square root of a metre: the coefficient of a law f = c / √D, D a length
+    /// in metres (the flame's puffing, R8-C3: 1.5 hz·√m). A constant's unit, in no argument and not
+    /// in [`Unit::PHYSICAL`] (rev-fxb/1, finding 10: the coefficient was in `hz`).
+    HertzRootMetres,
     /// One of a closed list of names (no argument has it yet: a class is a measure's).
     Class,
 }
 
 impl Unit {
     /// The unit's name as the catalogue writes it (`m`, `s`, `m/s`, `/s`, `deg`, `count`, `ratio`,
-    /// `hz`, `db`, `colour`, `bool`, `kW`, `K`, `kW/m2`, `W/m`, `kA`, `m/s2`, `deg/s`, `/m`, `class`).
+    /// `hz`, `db`, `colour`, `bool`, `kW`, `K`, `kW/m2`, `W/m`, `kA`, `m/s2`, `deg/s`, `/m`, `hz·√m`, `class`).
     pub fn name(self) -> &'static str {
         match self {
             Unit::Metres => "m",
@@ -84,12 +89,13 @@ impl Unit {
             Unit::MetresPerSecondSquared => "m/s2",
             Unit::DegreesPerSecond => "deg/s",
             Unit::PerMetre => "/m",
+            Unit::HertzRootMetres => "hz·√m",
             Unit::Class => "class",
         }
     }
 
     /// Every unit, in the order of [`Unit::name`].
-    pub const ALL: [Unit; 20] = [
+    pub const ALL: [Unit; 21] = [
         Unit::Metres,
         Unit::Seconds,
         Unit::MetresPerSecond,
@@ -109,6 +115,7 @@ impl Unit {
         Unit::MetresPerSecondSquared,
         Unit::DegreesPerSecond,
         Unit::PerMetre,
+        Unit::HertzRootMetres,
         Unit::Class,
     ];
 

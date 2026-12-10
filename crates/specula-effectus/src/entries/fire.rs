@@ -184,7 +184,7 @@ const SHEETS_TO: Constant = Constant {
 const PUFFING: Constant = Constant {
     name: "fire.law.puffing",
     values: &[1.5],
-    unit: Unit::Hertz,
+    unit: Unit::HertzRootMetres,
     times: "1/√D, D = 2 radius in metres",
     source: Source::Filed { file: "R8-C3", section: "C3-1", row: "The coefficient 1.5" },
 };
@@ -343,7 +343,9 @@ const LIGHT_AREA_EXP: Constant = Constant {
     values: &[1.8, 1.2],
     unit: Unit::Ratio,
     times: "S = radius / radius_ref × size: to a brazier, above it",
-    source: Source::Own("1.8: the flame's projected area as drawn (radius × length, S × S^0.8); 1.2: a compromise, said (the engine's lights are not in the units of real daylight)"),
+    source: Source::Calculated(
+        "1.8: the flame's projected area as drawn, radius × flame length with L ~ S^0.8 by Heskestad's law (J11-4, as fire.law.flame_length_exp), so S × S^0.8 (EFFECTUS.md, \"The look, round 4\", fire's light); 1.2: the engine's own, a compromise, said (the engine's lights are not in the units of real daylight)",
+    ),
 };
 const LIGHT_MAX: Constant = Constant { name: "fire.light.max", values: &[1000.0], unit: Unit::Ratio, times: "", source: Source::Limit("the effect format's ceiling of a light's intensity") };
 const LIGHT_FALL: Constant = Constant { name: "fire.light.fall", values: &[0.05], unit: Unit::Ratio, times: "", source: Source::Own("the reach where the light falls to a twentieth (EFFECTUS.md, \"The look, round 4\")") };

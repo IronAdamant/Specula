@@ -2092,7 +2092,7 @@ fn the_declaration_check_refuses_each_fault() {
 #[test]
 fn the_units_print_their_names_and_the_physical_ones_are_1as_list() {
     let names: Vec<&str> = Unit::ALL.iter().map(|u| u.name()).collect();
-    assert_eq!(names, ["m", "s", "m/s", "/s", "deg", "count", "ratio", "hz", "db", "colour", "bool", "kW", "K", "kW/m2", "W/m", "kA", "m/s2", "deg/s", "/m", "class"]);
+    assert_eq!(names, ["m", "s", "m/s", "/s", "deg", "count", "ratio", "hz", "db", "colour", "bool", "kW", "K", "kW/m2", "W/m", "kA", "m/s2", "deg/s", "/m", "hz·√m", "class"]);
     let physical: Vec<&str> = Unit::PHYSICAL.iter().map(|u| u.name()).collect();
     assert_eq!(physical, ["m", "s", "m/s", "/s", "hz", "kW", "K", "kW/m2", "W/m", "kA", "deg", "ratio", "count"]);
 }
