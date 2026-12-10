@@ -748,6 +748,13 @@ fn each_relation_refuses_by_name() {
     let mut f = Foot::of(&man).unwrap();
     f.toes[1].tip_share = 1.0;
     assert_eq!(f.check(), Err(Refused::Relation { digit: "toe_2", relation: "the hallux the longest", left: 1.0, right: 1.0 }));
+    // "The first and fifth joints at the protrusions" is a construction check at 1e-12 `BL`: the
+    // fifth joint 1e-9 `BL` off `BL` − `drop` is refused (review rev-digiti/2, finding 7: the only
+    // seeded fault that reached it was 7.88 mm off, so a tolerance of 1e-3 `BL` survived).
+    let mut f = Foot::of(&man).unwrap();
+    let fifth = f.ball - f.drop;
+    f.toes[4].joint = fifth - 1.0e-9 * f.ball;
+    assert_eq!(f.check(), Err(Refused::Relation { digit: "toe_5", relation: "the first and fifth joints at the protrusions", left: f.toes[4].joint, right: fifth }));
     // A foot with no bone is refused by name.
     let mut footless = man.clone();
     footless.bones.retain(|b| b.name != "foot_l");
