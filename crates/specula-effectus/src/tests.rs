@@ -1976,6 +1976,18 @@ fn the_public_cost_refuses_an_entry_that_flashes_by_design() {
     }
 }
 
+/// A project file `from` a flagged entry is refused by its `compose` (`project.rs`, through the
+/// public `compose`), with and without arguments over the file's (review 1 of L2, finding 2).
+#[test]
+fn a_project_file_from_an_entry_that_flashes_by_design_is_refused() {
+    let p = ProjectEffect::From { found: Found { entry: &FLASHING, alias: None }, args: Json::Null, sound: None };
+    let err = p.compose(None, None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "a project file");
+    let over = Json::parse(r#"{"radius": 0.3}"#).unwrap();
+    let err = p.compose(Some(&over), None).unwrap_err();
+    assert_governor_missing(&err, "flashing_fire", "a project file with arguments over the file's");
+}
+
 /// `describe` answers a refused entry's numbers (arguments, sources, cost, the paste) and its
 /// refusal as `refused`, with and without `full`; what was composed is never handed back for it;
 /// every other entry has no `refused`, and `full` hands back its effect.
