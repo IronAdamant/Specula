@@ -796,7 +796,9 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   branches by order and 4,096 cards,
   57,856 triangles at their most, under its ceiling of 60,000; the work is counted by vertex
   and envelope test and refused past what the build has left. **No levels of its own**: the
-  modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree).
+  modeller's simplification makes the recipe's LODs as for any mesh (not tuned for a tree). A
+  tree ignores the recipe's `coarse` (its glue never reads it: the branches are the same at every
+  level), so its first level of detail comes from clustering, as the others do.
   **The exact weld holds only until a part operation welds again** (review rev-arbor/1, finding
   8, measured at `9f47da2b`, before the bend rule): a part's `mirror` welds the halves at 1e-5 m
   and can join two tubes' points and open the wood (random_370 under `{"op": "mirror", "axis":

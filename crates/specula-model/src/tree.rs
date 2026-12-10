@@ -171,7 +171,11 @@ pub const BEND_MARGIN: f64 = 4.0;
 /// Below the crown's base, the envelope keeps its base radius for this share of the crown's
 /// depth (a drooping branch's tip may hang so far).
 pub const SKIRT: f64 = 0.35;
-/// Work units ([`crate::work`]) for one vertex made and one envelope test.
+/// Work units ([`crate::work`]) for one vertex made and one envelope test. Measured by
+/// `examples/work_calibration.rs` (release, this laptop, 2026-12-11), wall nanoseconds over units
+/// charged: 0.38 for a tree at every count and card at its most (18.4 million units, 7 ms), 0.89
+/// for one whose every branch is cut back to its crown (17.7 million units, 1,547 trimmed, 16 ms);
+/// under 1, so the weights are not too low.
 pub const WORK_VERTEX: u64 = 400;
 pub const WORK_PROBE: u64 = 60;
 /// The least and most of each number the recipe's `tree` takes (where its geometry breaks, or a
