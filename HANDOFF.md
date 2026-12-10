@@ -69,17 +69,20 @@ written, the day before goes to the history file, word for word.**
     first mend, as text:** the cell size planned from the thicknesses the nodes carry, read
     along the surface's normal as well as the slope (360 of 418 turned faces are thin forms),
     with the two located faults;
-  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E (`effectus_get`'s `constants`
-    and `cursor`) was being built at the pause (`fxe/1`); next: its review. Item L, the drawn
-    flame's height (`m6-fx-flamma`, `C:/sl-fxnum2`, `d152a77d`, titled WIP: clippy passes on
-    it): the text reviewed twice, its last round not re-reviewed; **L-1 measured**
-    (`fxl/4/TABLE.md`): the default fire's flame is 0.280 m (0.333 m at half the floor, 0.216 m
-    at double), no stop tripped, eleven seeds each fail; **the ratio to the size law dips to
-    0.48 at radius 1.0 m** (1.01, 0.98, 0.48, 0.65, 0.89, 1.06 at 0.4 to 5 m: a fire of radius 1
-    m draws no taller than one of 0.4 m; the bonfire 0.65). Decided: item S is a mend of the
-    sheets' height, text first. Next: a short text fix of the seven choices L-1 found open (test
-    2 (i) cannot be built as written), reviewed with L-1's code; L-2 (the three constants), L-3,
-    L-4, one coder each; item S; the join into `m6-fx-numeri`; item C;
+  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E is built (`ce8c3792`, `fxe/1`:
+    `effectus_get {name, constants, cursor}` pages an entry's constants, fire 189 rows in two
+    pages; five seeds fail; the engine's tool-list tests and guards exit 0), not reviewed;
+    decided for its fix round: the cursor's limit is a fixed constant, not the largest entry's
+    count of the day. Next: its review. Item L, the drawn flame's height (`m6-fx-flamma`,
+    `C:/sl-fxnum2`, `d152a77d`, titled WIP: clippy passes on it): the text reviewed twice, its
+    last round not re-reviewed; **L-1 measured** (`fxl/4/TABLE.md`): the default fire's flame is
+    0.280 m (0.333 m at half the floor, 0.216 m at double), no stop tripped, eleven seeds each
+    fail; **the ratio to the size law dips to 0.48 at radius 1.0 m** (1.01, 0.98, 0.48, 0.65,
+    0.89, 1.06 at 0.4 to 5 m: a fire of radius 1 m draws no taller than one of 0.4 m; the
+    bonfire 0.65). Decided: item S is a mend of the sheets' height, text first. Next: a short
+    text fix of the seven choices L-1 found open (test 2 (i) cannot be built as written),
+    reviewed with L-1's code; L-2 (the three constants), L-3, L-4, one coder each; item S; the
+    join into `m6-fx-numeri`; item C;
   - *the flash watch:* K1 stands, the kinds pooled. Measured (`fxw/5`): no set passes the
     check's coarse canvas and fails a fine one (about 1,650 run pairs), so **the coarse canvas
     stays**; the sparks' 16 failing seeds are the widening of a thin particle at full light:
@@ -112,13 +115,24 @@ written, the day before goes to the history file, word for word.**
     (texts), then one re-check of the whole (`machina/15/REPORT.md` lists what it must cover:
     the Froude test's bound 2.9 is a pin of its measurement; the phased roll reads 3.07 where
     the review read 4.72);
-  - *Elementa in the engine* (`m6-elementa-engine`, `C:/sl-elem6`): the start mount's join was
-    in its seeded builds at the pause (`elem6/13`); next: a review of the row, then the merge
-    decision;
-  - *trees* (`m6-arbor`, `C:/sl-tree`, `edbf9a1a`): the fix rounds done (the bend rule, the
-    stump's radius, the flares refitted; thirteen seeds fail); the re-check was running at the
-    pause (`rev-arbor/2`); next: the merge decision; pictures of the three kinds in the engine,
-    read by a sight-skeptic, before anyone is told they look right;
+  - *Elementa in the engine* (`m6-elementa-engine`, `C:/sl-elem6`, `443dfae0`): the start
+    mount's joined row 1 is finished (`elem6/13`): **no start mount brought a project's
+    `elements.json` into the store** (the first coder was right, the text's premise wrong);
+    mended with its test, WORKERS.md corrected in one sentence (not re-reviewed); the six open
+    questions each have a test; forty seeds each fail a test; the engine's library 1,496 passed,
+    the guards and clippy exit 0. Next: a review of the row by a model that wrote none of it
+    (its doubts: WORKERS.md section 3's watcher row is wrong about the headless order; `--run`'s
+    refusal lines drop the mount's own error), then the merge decision;
+  - *trees* (`m6-arbor`, `C:/sl-tree`, `edbf9a1a`): re-checked (`rev-arbor/2`): **do not
+    merge**. Every finding of the first review is closed and the bend is fixed (no open tree in
+    2,334 builds); one new blocker: **trees 150 to 200 m tall on a thin trunk come out open**
+    from numbers inside every range (at that height an f32 steps by 15 µm, points of two tubes
+    round to one place and the exact weld joins them; `rev-arbor/2/bad_recipes.txt`); five of
+    eleven seeds pass every test (the bend rule's tip band, taper and margin; the probes' work
+    charge). Decided: text first, the least separation of two tubes' points derived against the
+    f32 step at the tree's extent, a tree whose numbers fail it refused by name, the two recipes
+    pinned; the height range is not cut to pass. Then a finisher on the minors. Pictures of the
+    three kinds in the engine, read by a sight-skeptic, before anyone is told they look right;
   - *the shape library* (`m6-formae5`, `C:/sl-f4b`, `7212343d`): `formae_get`'s short answer is
     staged (`f18`); **its guarantee does not hold for numbers that print long** (every number
     nudged by a billionth: the mug, the cup and the double cup reach the refusal), and
@@ -672,16 +686,6 @@ These held all through M5 and were written down nowhere in the repository until 
   newer Rust than `rust-version` declares. Moving that from 1.85 to the pinned 1.100.0 switched two lints
   on at 153 places (`is_multiple_of`; `as_chunks` for `chunks_exact` with a constant size), in code nobody
   had touched: 134 fixed by `cargo clippy --fix`, 21 by hand. Expect the same at every move of the pin.
-- **Clippy 1.99 flags thread-locals that are already `const` when the standard library's sources are
-  installed.** On windows-gnu, with the `rust-src` component in the toolchain (an editor's rust-analyzer
-  brings it), `cargo clippy` on 1.99.1 fails `specula-core` with "initializer for `thread_local` value can
-  be made `const`" on initialisers written `const { .. }`. For the Linux target, and without `rust-src`, the
-  same clippy passes. The last 1.99.1 gate after M5 met it on files nobody had changed: the component had
-  been added to this machine's default toolchain that evening, by something other than the gate. One
-  variable shows it: with a copy of the toolchain's `lib/rustlib/x86_64-pc-windows-gnu` as the sysroot
-  (`SYSROOT=<copy>`) clippy passes, and with `lib/rustlib/src` copied beside it clippy fails. Not tried:
-  1.100's clippy with `rust-src` (that toolchain has none here, and CI installs none). When clippy fails on
-  code that did not change, read `<toolchain>/lib/rustlib/components` before the code.
 - **Text files are LF in every checkout** (`.gitattributes`, held by `crates/specula/tests/line_endings.rs`).
   Before it, a file written on this machine kept its LF until git next touched it and was CRLF in every fresh
   checkout: a guard that matched a line with its `\n` passed the gate in the lane's tree and failed in a

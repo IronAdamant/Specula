@@ -4359,3 +4359,16 @@ recorded at the top of this page.)
   deterministic headless playtests, an engine small enough for agents to read, and efficiency by default. Guard
   those six advantages (engine survey §1).
 - **Tokens are a cost.** Every tool response should stay bounded. `max_subjects` was the first example of this rule.
+
+## A gotcha moved from HANDOFF on 2026-12-11 (the toolchain it is about is no longer the pin)
+
+- **Clippy 1.99 flags thread-locals that are already `const` when the standard library's sources are
+  installed.** On windows-gnu, with the `rust-src` component in the toolchain (an editor's rust-analyzer
+  brings it), `cargo clippy` on 1.99.1 fails `specula-core` with "initializer for `thread_local` value can
+  be made `const`" on initialisers written `const { .. }`. For the Linux target, and without `rust-src`, the
+  same clippy passes. The last 1.99.1 gate after M5 met it on files nobody had changed: the component had
+  been added to this machine's default toolchain that evening, by something other than the gate. One
+  variable shows it: with a copy of the toolchain's `lib/rustlib/x86_64-pc-windows-gnu` as the sysroot
+  (`SYSROOT=<copy>`) clippy passes, and with `lib/rustlib/src` copied beside it clippy fails. Not tried:
+  1.100's clippy with `rust-src` (that toolchain has none here, and CI installs none). When clippy fails on
+  code that did not change, read `<toolchain>/lib/rustlib/components` before the code.
