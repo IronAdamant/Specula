@@ -85,8 +85,8 @@ fn a_slide_of_three_centimetres_a_second_fails_the_limit() {
     // limit is the floor, and the detail says so, with the hub's speed at the worst frame (the
     // clip's travel, in place) and the clip's ground speed.
     let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
-    // (The limit is raised by what the pose's single precision cannot tell, a hundredth of a
-    // centimetre a second for hubs a metre from the origin.)
+    // (The limit is raised by what the pose's single precision cannot tell, under 0.0125 cm/s
+    // for hubs within a metre of the origin.)
     assert!(!c.passed && (c.limit - detail("precision_cm_s").unwrap() - 1.0).abs() < 1e-6 && detail("precision_cm_s").unwrap() < 0.02, "{c:?}");
     let ground = 100.0 * std::f32::consts::TAU * 0.305 / 1.1;
     assert!((detail("ground_speed_cm_s").unwrap() - ground).abs() < 1e-2, "{c:?}");

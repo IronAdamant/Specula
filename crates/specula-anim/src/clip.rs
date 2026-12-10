@@ -139,7 +139,9 @@ pub struct Clip {
     /// Sorted by time (stable).
     pub events: Vec<Event>,
     /// What the generator that made the clip says about how it made it (a rate held under what a
-    /// part needed): not part of the clip's data, nor of its JSON; `rolling` repeats it.
+    /// part needed): not part of the clip's data, nor of its JSON. It reaches an agent only
+    /// through `rolling`: [`crate::checks::check_rolling`] repeats each note in its report's
+    /// notes, on a rig with wheels (a rig with none gets no `rolling` and so no note).
     pub notes: Vec<String>,
 }
 

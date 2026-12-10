@@ -791,7 +791,10 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   turn across the interval (`Keys::turned_at_most`: exact for nlerp, the jumps of `step`, a
   bound from the curve's derivative for `cubic`), and a wheel whose bound reaches half a turn is
   not judged: named in `skipped`, left out of `wheels_checked`, counted in `wheels_too_fast`.
-  **Its limit is a slip ratio, at the frame it is measured** (the lead's decision of
+  Where no wheel is judged and some are too fast, the `rolling` line is still given and fails:
+  the fastest wheel's bound in rad/s against the most the check reads, π / 2ε, with
+  `wheels_checked` 0 and `wheels_too_fast` in its detail (machina/8; before it the line was left
+  out). **Its limit is a slip ratio, at the frame it is measured** (the lead's decision of
   2026-12-11): at each frame and for each wheel, the greater of the floor
   `[motion] rolling_cm_s` (1 cm/s by default) and `[motion] rolling_ratio` (0.002 by default,
   0 to 1) times that wheel's hub's ground speed at that frame (`|v_hub|` in the ground plane,
@@ -802,7 +805,9 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   the step of an f32 at the largest coordinate of the root's or the hub's translation at the two
   samples (each within a step of the exact one; over the interval 2ε that is `ulp / ε`: 6.1
   cm/s at 1,000 m, 0.006 cm/s for hubs within 1 m, twice that at the clip's first and last
-  frame, where the difference is one-sided). An in-place clip reads the same wherever its travel
+  frame, where the difference is one-sided: up to 0.0125 cm/s there, the bound the test holds,
+  not a hundredth of the floor everywhere). The term counts the translations only, not the
+  rotation's own single precision (below, the plan's corner). An in-place clip reads the same wherever its travel
   would take it; with root motion a wheel far from the origin reads as one near it up to that
   term, and a note says so when it passes the floor ("the root is N m from the origin: a slip
   under X cm/s cannot be told; keep a clip's root near its origin"). The check is the worst
@@ -823,12 +828,20 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   their speed, at most 0.35 of the limit (the 20 m wheel at Froude 2, 1.50 against 4.34, of
   which 0.38 is the precision term; the 2 m wheel at Froude 20, 1.12 against 4.01); wheels of
   3 mm, 1.5 cm and 5 cm at most 0.042 of it (their rolls last 0.05 to 0.32 s and are read at 3
-  to 20 frames). The share is not one figure whatever the wheel, and it was not measured to
-  fall as one over the square of the keys. The plan's own corner, a 20 m wheel at Froude 0.01
-  (a 60 s roll, 1,800 keys a turn), reads 0.53 cm/s against 1.38 (0.39 of its limit, 0.53 of
-  the floor; 0.0025 of its 2.09 m/s, over the ratio: what is left there is most likely the
-  pose's single precision on a 20 m rim, which the precision term, of the translations only,
-  does not count; an estimate, not a measured split). Exact rolls of fast wheels read under a
+  to 20 frames: a roll shorter than about twenty frames, a third of a second at the check's
+  60 a second, is read at few frames, and a small wheel's worst frame may fall between them; the
+  answer does not say how many frames it read). The share is not one figure whatever the wheel,
+  and it was not measured to fall as one over the square of the keys. The plan's own corner, a
+  20 m wheel at Froude 0.01 (a 60 s roll, 1,800 keys a turn), reads 0.534 cm/s against 1.381
+  (0.39 of its limit, 0.53 of the floor; 0.0025 of its 2.09 m/s, over the ratio; it passes by
+  the floor and the translations' precision term, 0.38 cm/s with its hubs 60 m out). **It is
+  the pose's rounding of the rotation, measured** (machina/8, 2026-12-11): read over 2, 4 and
+  8 times the check's interval the corner reads 0.242, 0.127 and 0.081 cm/s, falling with the
+  interval as a rounding error does, while the same keys sampled and compared in f64 read
+  0.063 cm/s at every interval (the clip's own slip). The precision term does not count the
+  rotation's rounding; a term for it (what one sampled rotation's f32 entries can be off by,
+  through the curve, the normalisation, the matrix and the chain, read over the lever r) is
+  owed as a derivation, written and reviewed as text before it is coded. Exact rolls of fast wheels read under a
   tenth of their limit: 0.3 m wheels at 40 and 33.34 m/s 0.009 and 0.007 in place (0.021 and
   0.016 carried in the root), a toy car's 2 cm wheels at 3 m/s 0.006, the generator's 5 cm
   roll at 960 a second 0.013; the cubic stop-and-go bursts to 30 and 40 m/s that failed, 0.52
@@ -852,9 +865,13 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   since the first generator; what bounds the work is the 24,000 frames × bones a clip, and the
   clip format has no rate of its own); at the old keying a 5 cm cart wheel at Froude 20 read
   2.60 cm/s (12 keys a turn) and a 1.5 cm one 4.11 (7). A `mechanism` spec with no `rate`
-  is keyed the same way for its fastest wheel (`gen::keys_a_turn_rate`, of which the plan keeps a copy
-  that a test holds equal), at most 960 a second, and where that holds it under 48 a turn the
-  clip carries a note that `rolling` repeats (review rev-machina/3, finding 3: 10 turns in 2 s
+  is keyed the same way for its fastest wheel (`gen::keys_a_turn_rate`; the plan, which does not
+  depend on the anim library, keeps its own `keys_a_turn_rate` for one turn and copies of the
+  three rates: a test holds the copied rates equal and every roll the plan writes keyed 48 times
+  a turn, and does not compare the two functions, which round differently), at most 960 a
+  second, and where that holds it under 48 a turn the clip carries a note (`Clip::notes`, not in
+  the clip's JSON) that reaches an agent only through `rolling`, which repeats it in its notes on
+  a rig with wheels (review rev-machina/3, finding 3: 10 turns in 2 s
   were keyed 6 times a turn and slid 41 cm/s); a `rate` that would make more keys than a track
   holds (8,192) is refused at the spec, by `rate` and the duration. It is one of `CHECKS` (so
   `[motion.allow]` can exempt it), and `check_clip` runs it on every clip of a rig with wheels,

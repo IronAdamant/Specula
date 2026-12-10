@@ -886,7 +886,9 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// reads a tyre's). An exact roll keyed 48 times a turn reads 0.0003 to 0.0008 of its speed on
 /// wheels of 20 cm to 20 m, less on smaller ones (measured 2026-12-11 with the turn read from
 /// the wheel's rotation; docs/design/EXEMPLARIA.md, stage M): 0.002 is two and a half times the
-/// most of it, and a fifth of one per cent, under a free-rolling tyre's slip.
+/// most of it, and a fifth of one per cent, under a free-rolling tyre's slip. (A 20 m wheel at
+/// Froude 0.01 reads 0.0025: the pose's rounding of its rotation, which no term counts yet; see
+/// [`check_rolling`].)
 pub const ROLLING_RATIO: f32 = 0.002;
 
 /// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M). For
@@ -936,7 +938,21 @@ pub const ROLLING_RATIO: f32 = 0.002;
 /// and a note when it exceeds the floor ("the root is N m from the origin ..."). An in-place clip
 /// reads the same wherever its wheels' travel would take it (it is never added to the pose);
 /// with root motion a wheel far from the origin reads as one near it, up to the precision term
-/// (61 µm at 1,000 m: 6.1 cm/s over 2 ms; under 0.012 cm/s for a hub within 1 m).
+/// (61 µm at 1,000 m: 6.1 cm/s over 2 ms; for a hub within 1 m, 0.006 cm/s at a frame read over
+/// 2ε and up to 0.0125 cm/s at the clip's first and last frames, read over ε: the bound the
+/// tests hold, not a hundredth of the floor everywhere). **The term counts the translations
+/// only, not the rotation's own single precision**, which the check reads over the lever r: a
+/// 20 m wheel at Froude 0.01 (2.09 m/s, a 60 s roll keyed 1,800 times a turn) reads 0.534 cm/s,
+/// 0.0025 of its speed, over the ratio; read over 2, 4 and 8 times the interval it reads 0.242,
+/// 0.127 and 0.081, while the same keys sampled and compared in f64 read 0.063 at every
+/// interval (measured 2026-12-11, machina/8). What is over 0.06 falls with the interval: it is
+/// the pose's rounding, and that roll passes by the floor and the translations' term (0.38 cm/s,
+/// its hubs 60 m out), not by the ratio. A term for the rotation's rounding is not derived yet.
+///
+/// The check reads a clip at the rules' `sample_hz` (60 a second by default; at least 2 frames,
+/// at most [`MAX_FRAMES`]): a roll shorter than about twenty frames (a third of a second) is read
+/// at few frames, and a small wheel's worst frame may fall between them. The answer does not say
+/// how many frames it read.
 ///
 /// The check is the worst frame by its slip over its limit, reported as that frame's slip and
 /// limit, the detail giving the hub's speed there (`hub_speed_cm_s`), `ratio`, `limit_by_ratio`

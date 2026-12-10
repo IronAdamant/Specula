@@ -98,7 +98,10 @@ pub const MAX_RATE: f64 = 960.0;
 /// of 0.4 s or more), and [`KEYS_A_TURN`] over the duration, rounded up to the ratio's step,
 /// otherwise (at most [`MAX_RATE`], which the shortest roll, 0.05 s, meets). The anim library's
 /// `gen::keys_a_turn_rate` for one turn, by which its `mechanism` generator keys a spec with no
-/// `rate` (this crate does not depend on the anim library; a test holds the two equal).
+/// `rate` (this crate does not depend on the anim library). A test holds the three constants
+/// equal to the anim library's and every roll the plan writes keyed at least 48 times a turn by
+/// the clip the anim library generates; it does not compare the two functions, which round
+/// differently (this one up to the ratio's step, the anim library's up to a ten-thousandth).
 pub fn keys_a_turn_rate(duration: f64) -> Option<f64> {
     let rate = KEYS_A_TURN / duration;
     (rate > DEFAULT_RATE_MOST).then(|| crate::draw::round_up(rate, Unit::Ratio).min(MAX_RATE))
