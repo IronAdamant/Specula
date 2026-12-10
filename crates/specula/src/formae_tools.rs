@@ -709,9 +709,39 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     Ok(answer)
 }
 
+/// What `args_shortened` says in a short answer shortened to stage 1, 2 or 3 (each under 120
+/// bytes as JSON: held by a test).
+pub const ARGS_SHORTENED: [&str; 3] = [
+    "the about text of each parameter not given is left out; \"full\": true has it",
+    "the about text of every parameter is left out; \"full\": true has it",
+    "only the parameters' names and the values given; \"full\": true has their defaults, units, ranges and about text",
+];
+
+/// A parameter's line in the short answer at a stage of shortening: 0 the whole line (name,
+/// default and unit, range, "whole", ", given X", and its about text); 1 the about text left out
+/// where the parameter was not given; 2 left out everywhere; 3 the name and ", given X" only.
+fn arg_line(p: &formae::Param, given: &[(&'static str, f64)], stage: usize) -> String {
+    let g = given.iter().find(|g| g.0 == p.name);
+    let given = g.map_or(String::new(), |g| format!(", given {}", g.1));
+    if stage >= 3 {
+        return format!("{}{given}", p.name);
+    }
+    let head = format!("{} ({}..{}{}){given}", param_short(p), p.min, p.max, if p.integer { ", whole" } else { "" });
+    if stage == 2 || (stage == 1 && g.is_none()) {
+        head
+    } else {
+        format!("{head}: {}", p.about)
+    }
+}
+
 /// `formae_get`'s answer unless `full` is asked: the snippets first, then the parameters in a
 /// line each (name, default and unit, range), the count at the detail, and what `full` adds.
 /// Nothing is built: the snippets are the name and the numbers.
+///
+/// It never refuses for its size while a shortening fits: when the whole answer passes
+/// `MAX_SHORT_BYTES`, the parameters' lines shorten by a fixed order ([`arg_line`]'s stages 1 to
+/// 3), the first stage that fits is used, and `args_shortened` says what was left out. The
+/// snippets, `not_used`, `count`, `proportion`, `detail` and `alias_of` are never shortened.
 fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: &draw::View) -> Result<Json, String> {
     let f = found.form;
     let spec = match Spec::of(found, given) {
@@ -719,17 +749,12 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
         Err(e) => return Ok(Json::obj([("name", Json::from(f.name)), ("refused", Json::from(refusal(&e)))])),
     };
     let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
+    let params = formae::params_of(&found);
     let mut out: Vec<(&'static str, Json)> = vec![
         ("name", Json::from(spec.name())),
         ("about", Json::from(f.about)),
         ("snippets", snippets(&spec, &found, given, detail, view, None)),
-        (
-            "args",
-            Json::arr(formae::params_of(&found).iter().map(|p| {
-                let given = given.iter().find(|g| g.0 == p.name).map_or(String::new(), |g| format!(", given {}", g.1));
-                Json::from(format!("{} ({}..{}{}){given}: {}", param_short(p), p.min, p.max, if p.integer { ", whole" } else { "" }, p.about))
-            })),
-        ),
+        ("args", Json::arr(params.iter().map(|p| Json::from(arg_line(p, given, 0))))),
     ];
     if let Some(a) = found.alias {
         out.push(("alias_of", Json::from(a.of)));
@@ -746,12 +771,42 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
     }
     out.push(("count", Json::from(format!("{} points, {} parts", count.points, count.parts))));
     out.push(("full", Json::from("\"full\": true adds the measures in closed form and as built, the error at this detail, the anchors, the kin and a drawing")));
-    let answer = Json::obj(out);
-    // (Its ceiling: every word's short answer is held under it by a test.)
-    if answer.to_string().len() > MAX_SHORT_BYTES {
-        return Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", f.name));
+    // (Its ceiling: every word's short answer, with no number given and with every number given,
+    // is held under it by a test, and none reaches the refusal below.)
+    match first_fit(&Json::obj(out), &params, given, MAX_SHORT_BYTES) {
+        Some((_, answer)) => Ok(answer),
+        None => Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", f.name)),
     }
-    Ok(answer)
+}
+
+/// The short answer `whole` with its parameters' lines at `stage` ([`arg_line`]) and, past stage
+/// 0, `args_shortened` after them saying what was left out; every other key as it is.
+fn at_stage(whole: &Json, params: &[formae::Param], given: &[(&'static str, f64)], stage: usize) -> Json {
+    let Json::Obj(pairs) = whole else { return whole.clone() };
+    let mut out: Vec<(String, Json)> = Vec::with_capacity(pairs.len() + 1);
+    for (k, v) in pairs {
+        match k.as_str() {
+            "args_shortened" => {}
+            "args" => {
+                out.push((k.clone(), Json::arr(params.iter().map(|p| Json::from(arg_line(p, given, stage))))));
+                if stage > 0 {
+                    out.push(("args_shortened".to_string(), Json::from(ARGS_SHORTENED[stage - 1])));
+                }
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    Json::Obj(out)
+}
+
+/// The first stage of the short answer `whole` (given at stage 0, returned as it is when it fits)
+/// whose whole text, `args_shortened` counted, is at most `ceiling` bytes; `None` when even the
+/// names alone pass it.
+fn first_fit(whole: &Json, params: &[formae::Param], given: &[(&'static str, f64)], ceiling: usize) -> Option<(usize, Json)> {
+    if whole.to_string().len() <= ceiling {
+        return Some((0, whole.clone()));
+    }
+    (1..=ARGS_SHORTENED.len()).map(|s| (s, at_stage(whole, params, given, s))).find(|(_, a)| a.to_string().len() <= ceiling)
 }
 
 /// Snippets ready to paste: the recipe part, the recipe outline, the shape2d item, the raised
@@ -854,8 +909,8 @@ pub fn definitions() -> Vec<ToolDef> {
             description: format!(
                 "One form of the shape library by its name or an alias, short: snippets to paste first (the recipe shape or outline, a \
                  plane figure raised, the shape2d item, a solid drawn in a view or cut into layers), with the arguments given (defaults \
-                 otherwise) and the detail (segments in a full turn, {}..{}); then each parameter's default, unit and range, and the \
-                 point count. full: true adds its measures in closed form and as built, the error at that detail, its anchors, its kin \
+                 otherwise) and the detail (segments in a full turn, {}..{}); then each parameter's default, unit and range (shortened, and said, \
+                 when a long list would pass the answer's size), and the point count. full: true adds its measures in closed form and as built, the error at that detail, its anchors, its kin \
                  in the other dimensions and a drawing (it builds at most {MAX_GET_POINTS} points). An unknown name answers with the \
                  nearest. Read-only.",
                 formae::DETAIL_MIN,
