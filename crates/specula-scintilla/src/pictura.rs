@@ -36,7 +36,8 @@
 //! steady state once the longest life has passed; every frame of each is fed to a fresh watch.
 //!
 //! **Bounded:** at most [`MAX_SECONDS`] seconds of frames for each placement, seed and background,
-//! at most [`MAX_PARTICLES`] particles a frame and at most [`MAX_FILL`] screens of fill a frame,
+//! at most [`MAX_PARTICLES`] particles a frame and at most [`Options::fill_cap`] screens of fill a frame
+//! ([`MAX_FILL`] by default, the engine's own frame's cap),
 //! past which they are thinned **as the engine's frame thins them, by the same functions**
 //! ([`Thin`]: each particle kept by its rank, the fill cap's share held steady and its edge faded,
 //! [`crate::rarus`]), so the check draws what the engine would draw. [`Measured::work`] counts particles evaluated, texels drawn
@@ -78,8 +79,13 @@ pub const SPAN_S: f64 = 2.0;
 pub const MAX_SECONDS: f64 = 24.0;
 /// Particles drawn a frame, at most (the discrete adapter's whole budget).
 pub const MAX_PARTICLES: usize = 6000;
-/// Screens of texels drawn a frame, at most.
-pub const MAX_FILL: f32 = 4.0;
+/// Screens of particle pixels drawn a frame, at most, unless told otherwise
+/// ([`Options::fill_cap`], [`Thin::fill_cap`]): **the engine's own frame's cap**, `fill_cap` 3.0 in
+/// its `[vfx]` budget on a discrete adapter (`crates/specula/src/vfx.rs`, `Budget::defaults`; 1.5
+/// on an integrated one), so that the check and the frame do not differ silently. It was 4 until
+/// 2026-12-11, while the engine's was 3 (the effects lane's triage, fx11's "not done"). The one
+/// named constant for it: the engine may read it.
+pub const MAX_FILL: f32 = 3.0;
 /// Lit particles: their colour times this (bright daylight on a volume).
 pub const LIT: f32 = 1.5;
 /// Seeds each placement of an effect with beams is drawn with (others: one).
@@ -140,11 +146,14 @@ pub struct Options {
     pub stop_at_failure: bool,
     /// The most work it may take ([`MAX_WORK`]; more only to measure the check itself).
     pub max_work: u64,
+    /// Screens of particle pixels a frame past which it thins as the engine's frame thins
+    /// ([`MAX_FILL`], the engine's discrete default; the engine's own setting where it is known).
+    pub fill_cap: f32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: MAX_WORK }
+        Options { texel: TEXEL, fps: FPS, seeds: SEEDS, widen: true, stop_at_failure: true, max_work: MAX_WORK, fill_cap: MAX_FILL }
     }
 }
 
@@ -910,7 +919,7 @@ pub fn estimate_parts(effect: &Effect, params: &Params, opts: &Options) -> [f64;
         })
         .collect();
     let mut particles = Vec::new();
-    let mut thin = Thin::default();
+    let mut thin = Thin::with_cap(opts.fill_cap);
     let mut samples: Vec<(u32, Vec<Sampled>)> = Vec::new();
     for view in views(effect) {
         let inst0 = Instance { target: view.target, ..Instance::new(effect, *params, eval::seed_of(1, 0.0, 0), 0.0, Placement::at(view.at)) };
@@ -1317,7 +1326,7 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
     let looks = looks(effect, &assets);
     let layers = layers(effect);
     let mut particles = Vec::new();
-    let mut thin = Thin::default();
+    let mut thin = Thin::with_cap(opts.fill_cap);
     let mut cells = Cells::default();
     for view in views(effect) {
         for s in 0..self::seeds(effect, opts) {
@@ -1496,9 +1505,12 @@ fn looks<'a>(effect: &Effect, assets: &'a [Option<Tex>]) -> Vec<Look<'a>> {
 /// How the check thins a frame: **the engine's way, by the same functions**
 /// ([`crate::budget::allocate_steady`] for what is expected, held steady; [`rarus::fill_cut`] for
 /// what was evaluated), at the check's view ([`rarus::Sight::check`]) with the check's caps
-/// ([`MAX_PARTICLES`], [`MAX_FILL`] screens, no work budget). Scratch, reused.
-#[derive(Debug, Default)]
+/// ([`MAX_PARTICLES`], [`Thin::fill_cap`] screens, no work budget). Scratch, reused.
+#[derive(Debug)]
 pub struct Thin {
+    /// Screens of particle pixels a frame past which it thins ([`MAX_FILL`] by default; the
+    /// check's [`Options::fill_cap`]).
+    pub fill_cap: f32,
     cands: Vec<Candidate>,
     shares: Vec<Share>,
     /// The plans of the last [`plans`].
@@ -1510,6 +1522,19 @@ pub struct Thin {
     /// counts a quad: [`rarus::quad_px`]).
     pub ppm: f32,
     pub long: bool,
+}
+
+impl Default for Thin {
+    fn default() -> Self {
+        Thin::with_cap(MAX_FILL)
+    }
+}
+
+impl Thin {
+    /// Scratch that thins past `fill_cap` screens.
+    pub fn with_cap(fill_cap: f32) -> Self {
+        Thin { fill_cap, cands: Vec::new(), shares: Vec::new(), plans: Vec::new(), expected: Vec::new(), scratch: Scratch::default(), cut: Vec::new(), ppm: 0.0, long: false }
+    }
 }
 
 /// The plans the engine's frame gives `inst` at `t` seconds (the effect's own clock: it starts at
@@ -1540,7 +1565,7 @@ pub fn plans(inst: &Instance, t: f64, thin: &mut Thin) {
         });
     }
     let mut at = |s: f64, out: &mut [f32]| eval::expected(inst, s, out);
-    budget::allocate_steady(&thin.cands, MAX_PARTICLES as f32, f32::MAX, MAX_FILL * sight.screen(), t, &mut at, &mut thin.scratch, &mut thin.shares);
+    budget::allocate_steady(&thin.cands, MAX_PARTICLES as f32, f32::MAX, thin.fill_cap * sight.screen(), t, &mut at, &mut thin.scratch, &mut thin.shares);
     thin.plans.clear();
     thin.plans.extend(thin.shares.iter().enumerate().map(|(k, s)| EmitterPlan { keep: s.keep, size_boost: s.size_boost, material: k as u16, fade_top: s.fade_top, fade_band: s.fade_band }));
     thin.ppm = px;
@@ -1557,14 +1582,14 @@ fn frame_particles(inst: &Instance, t: f64, thin: &mut Thin, particles: &mut Vec
     st.work
 }
 
-/// One frame: every particle, in order, past [`MAX_FILL`] screens of what was evaluated cut by
+/// One frame: every particle, in order, past [`Thin::fill_cap`] screens of what was evaluated cut by
 /// rank as the engine cuts its frame ([`rarus::fill_cut`]).
 fn draw_frame(canvas: &mut Canvas, particles: &[Particle], looks: &[Look], effect: &Effect, thin: &mut Thin) {
     let sight = rarus::Sight::check();
     thin.cut.clear();
     let (ppm, long) = (thin.ppm, thin.long);
     thin.cut.extend(particles.iter().map(|q| (q.rank, rarus::quad_px(q, ppm, long, &sight))));
-    let cut = rarus::fill_cut(&mut thin.cut, MAX_FILL * sight.screen());
+    let cut = rarus::fill_cut(&mut thin.cut, thin.fill_cap * sight.screen());
     for q in particles {
         if q.rank >= cut {
             continue;

@@ -309,9 +309,17 @@ Per frame, deterministically:
    frame at its edge, and it acts only where the expected fill misses what is drawn.
 
    **The measured check thins by the same functions** (`pictura::Thin`: `budget::allocate_steady`, the ranks, the fade
-   and `rarus::fill_cut`, at its own view with its own caps of 6,000 particles and 4 screens), so it measures what the
-   engine draws; `vfx::tests::the_frame_and_the_measured_check_thin_alike` holds the two to the same plans, bit for
-   bit, frame by frame.
+   and `rarus::fill_cut`, at its own view with its own cap of 6,000 particles and the engine's fill cap), so it
+   measures what the engine draws; `vfx::tests::the_frame_and_the_measured_check_thin_alike` holds the two to the same
+   plans, bit for bit, frame by frame. **The check's fill cap is an option of the measure whose default is the
+   engine's** (2026-12-11; built, not reviewed): `pictura::Options::fill_cap` (and `pictura::Thin::fill_cap` for the
+   thinning scratch), by default `specula_scintilla::pictura::MAX_FILL`, 3 screens, the engine's `fill_cap` on a
+   discrete adapter. It was 4 until then while the engine's was 3, so the check thinned less than the frame it
+   speaks for. Every caller passes the default today: the engine's `effectus_compose::caller_flash` (an agent's
+   spawn, set, check and preview), `Effect::check_measured` and the library's tests; the engine reading its own
+   `[vfx]` setting into the option at a spawn (1.5 on an integrated adapter) is the next slice's (F3). Measured with
+   the cap given as 4, every word of the effects library at its defaults over eight seeds gives what the check gave
+   before, verdict for verdict and unit of work for unit (`the_check_at_a_cap_of_four_draws_what_it_drew_before`).
 
 **Work units.** About 10-20 ns each on the reference laptop's CPU (`eval_cost_by_kind`, release): an index looked at
 (1), a position (2), the curl noise on top of a position (15), finishing a drawn particle (8). A plain particle costs
@@ -547,6 +555,14 @@ view, which showed their fuller middles, was found estimated at 12.88 M for 13.8
 passes it stops and is unverified (`a_check_stops_at_the_ceiling_while_it_runs`). `Measured::work_parts` and
 `pictura::estimate_parts` give both by their parts (evaluated, drawn, watched). On the Intel reference without other
 load: not measured. (It was 300 million, about 11 to 16 s here, until 2026-11-27.)
+**The estimate still depends on the seed** (open, the lead's decision): it samples one instance's own particles,
+and a particle's stream is keyed by its emitter's name and the instance's seed, so another seed's particles can
+take more work than the estimate said (a fire at radius 5, height 3 and size 10 was estimated at 55.2 to 56.2 M
+over seeds against the 55 M ceiling). A bound over every seed from the emitters' declared ranges alone (each
+emitter's most particles visited at the frame's keep, by the stride the evaluator steps by, times the most texels
+its largest particle can write at the nearest depth its reach allows) was measured on 2026-12-11 and refuses nine
+of the library's words at their defaults (smoke 89 M, explosion and its aliases blast and boom 98 M, sparks 147 M, welding 58 M, campfire 130 M,
+bonfire 258 M, grenade 65 M: 7.5 to 77 times their work), so it is not built.
 
 **Where it runs: on an agent's own connection thread, and nowhere else** (the lead, 2026-11-25: "the flash check
 is an author's tool; the governor is the guarantee"). `crate::effectus_compose::caller_flash` is its one entry in the

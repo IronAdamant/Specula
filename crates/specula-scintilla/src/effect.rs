@@ -37,6 +37,8 @@ pub const MAX_PATH: usize = 256;
 pub const MAX_PEAK: f32 = 50_000.0;
 /// The most flashes a second an effect light may make (WCAG 2.3.1).
 pub const MAX_FLASH_HZ: f32 = 3.0;
+/// The brightest an effect's light may be (its `intensity`; 0 is off).
+pub const MAX_LIGHT_INTENSITY: f32 = 1000.0;
 /// The shortest interval a repeating burst may have (seconds): faster than any frame is a rate.
 pub const MIN_INTERVAL: f32 = 1.0 / 120.0;
 
@@ -1284,7 +1286,7 @@ impl Light {
                 None | Some(Json::Null) => [1.0, 0.6, 0.3],
                 Some(c) => read::color(c, &at.key("color"))?,
             },
-            intensity: read::num_or(v, "intensity", at, 0.0, 1000.0, 1.0)?,
+            intensity: read::num_or(v, "intensity", at, 0.0, MAX_LIGHT_INTENSITY, 1.0)?,
             range: read::num_or(v, "range", at, 0.01, 100.0, 4.0)?,
             offset: read::vec3_or(v, "offset", at, MAX_EXTENT, [0.0; 3])?,
             flicker: read::num_or(v, "flicker", at, 0.0, 1.0, 0.0)?,
