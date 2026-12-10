@@ -1140,6 +1140,56 @@ naming the first line that differs, when the document and the code part.
 | `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a 32-bit word |
 <!-- effectus-numbers: fire end -->
 
+**The fire's mend, as built** (F1, 2026-12-11; built `5de98cf6`, not reviewed). **The cause, in
+numbers:** a fire at `radius` 0.03 and `size` 10 with its `light` off flashed 4 to 7 times a second
+on the analytic rule (`flash::flash`), and the composer repaired it. The emitter is `flames`, the
+tongues; no `sheets` emitter exists at that radius (the sheets' blend is 0 below s = 2.5). `size`
+scales the whole fire by Froude (the rate divided by √`size`, lifetimes times √`size`, sizes times
+`size`), so the small fire drawn ten times larger has about a third as many tongues a second as a
+fire of radius 0.3 at `size` 1 (6.96 against 22.5), each about 3.5 times larger (3.2 m against
+0.91 m): few, large, slow tongues, which the light steadies when it is on. So the lead's decision
+of 2026-11-28 ("the sheets scale with the fire's drawn radius") is withdrawn: it names an emitter
+that is not drawn there, and making the tongues follow the drawn radius would make `size` a second
+`radius`, against 2.2 [5] ("one drawn base reached two ways is two different fires"), and move
+every fire at `size` ≠ 1. No drawn fire changes: **`size` is narrowed to 0.1..6 while `light` is
+false** (1(g): `Narrowed { by: "light", when: false, min: 0.1, max: 6, source: Own(..) }`), refused
+past it with `out_of_narrowed_range` and `narrowed_by: "light"`, its line in the catalogue
+`size ratio 1 (0.1..10; 0.1..6 when light is false) look own` and its reason in `full`
+(`narrowed_from`). Fire declares its own `size`, the shared one with the narrowing, and `args_of`
+lists it where `size` always stands (`table::own_args`; it is no number of the behaviour); every
+alias inherits it, and no alias sets `size` or `light`.
+
+**The measurement** (release build, the analytic rule unrepaired, default colours), over three
+grids and a random draw: (A) every corner and a middle, 37,800 sets a size (`radius` 0.03, 0.05,
+0.08, 0.16, 0.5, 2.5, 5; `height` 0.3, 1, 1.465, 2, 3; `smoke` and `embers` 0, 0.5, 1; `flicker` 0,
+0.3, 0.6; `intensity` 0, 0.42, 1, 2, 4; `spread`, `carried` and `plane` both ways; `sound` off;
+seed 0); (B) a finer one where the tongues flash, 67,032 a size (`radius` 0.03 and 0.05, `height`
+by 0.15, `intensity` 0 to 2 by 0.1, `flicker` by 0.1, `smoke` 0, 0.5, 1, `embers` 0 and 1,
+`carried` both ways); (C) a local one round B's worst, 78,750 a size (`radius` 0.03 to 0.04,
+`height` 1.2 to 1.8 and `intensity` 0.5 to 1.1 by 0.025); (D) 60,000 sets drawn over the whole
+ranges, half of them at `radius` 0.03 to 0.05, every flag and the seed drawn. Worst flashes a
+second:
+
+| `size`, light off | 0.1 to 6 | 6.5 | 7 | 7.5 | 8 | 8.5 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|
+| A | 1 | 1 | 1 | 1 | 1 | 3 | 7 | 7 |
+| B (4 to 8) | 1 | 3 | 7 | 7 | 8 | | | |
+| C (5 to 6.5) | 1 | 4 | | | | | | |
+| D (5.5 and 6) | 2 | | | | | | | |
+
+With the light on the worst is 2 at every size from 0.1 to 10 (A at 13 sizes, B at 1, 5, 8, 9 and
+10, D at 10). Every set over 3 is at `radius` 0.03 (none at 0.05 or above in A or B). C's worst set
+(`height` 1.5, `intensity` 0.85, `flicker` 0.5, `embers` 1, `smoke` 0) passes 2 from `size` 6.46 and
+3 from 6.5 on a scan by 0.01, and reads 1 at `size` 6 at seeds 0 to 7 alike. The bound is the
+largest whole or half `size` at which the worst over every grid is at most 2 (a margin under the
+rule's 3): 6. The coarse grid alone gave 8, and the finer grids lowered it: the bound is a
+measurement over grids, not a proof, and the test
+`every_corner_and_middle_of_the_fire_reads_at_most_3_hz_unrepaired` holds the worst sets found.
+**What it refuses that would not flash:** every unlit fire past 6, whatever its radius: of grid A's
+unlit sets at 6.5 to 10 (eight sizes, 302,400 sets), 302,088 (99.9%) read 3 or less. A limit by
+`radius` (`size` narrowed only for small fires) would need a range narrowed by a number, which the
+schema does not have (1(h): "Narrow a range by a number"). For a larger unlit fire, give `radius`.
+
 Build item C puts `heat_release` in place of `height` (before C, `height` stays as it is and is
 `look`); until C generates them, its two rows as C builds them are these:
 
@@ -1489,14 +1539,16 @@ the reviewer; the line is a document commit of its own, with A or before it.)
 One coder an item. Each names its files, its tests and a fault to seed for each test (seen to fail,
 then put back, as every builder does). **What waits for what:** `m6-fx` is 584 commits behind the
 working line with three reviews' blockers open (survey 3); items that touch only
-`crates/specula-effectus` add little to the merge's conflicts, but **the fire's mend owed on `m6-fx`**
-(the lead, 2026-11-28: "the sheets scale with the fire's drawn radius", the fire at radius 0.03 and
-`size` 10) changes the same lines of `fire.rs` as B and C, and **R8-C3 and R8-C5 are not filed on this
+`crates/specula-effectus` add little to the merge's conflicts. **The fire's mend is built**
+(`5de98cf6`, not reviewed; 2.1, "The fire's mend, as built"): it changes no line of `fire.rs`'s
+composer, only fire's own `size`, narrowed to 0.1..6 while `light` is off, so B and C no longer wait
+for it (the lead's decision of 2026-11-28, "the sheets scale with the fire's drawn radius", is
+withdrawn there). **R8-C3 and R8-C5 are not filed on this
 branch** until R8-C1 to R8-C5 and their checks are brought across, a commit of new files only (round
 1's question 5, answered yes by the reviewer).
 
-**The order:** A and D now, before the merge; L's text now, and its measuring after the fire's mend;
-B after the fire's mend and the R8 files; C after B, L and the merge; E and F after the merge; G
+**The order:** A and D now, before the merge; L's text now, and its measuring now (the fire's mend
+is built and moved no composition); B after the R8 files; C after B, L and the merge; E and F after the merge; G
 after C.
 
 **A builds only what a test of A's holds** (the lead's decision on round 2's finding 1): each piece
