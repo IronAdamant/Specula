@@ -109,14 +109,34 @@ const HEAT_GUARDS: &[Guard] = &[
     ("1", "saturating_sub(1)", 1, "the last pair's first key"),
 ];
 
-/// Spans exempt from the guard, by the needle that opens them: an initialiser of a `Constant`
-/// (its literals are the constant's values), and in `fire.rs` the entry's own `Entry`/`Arg` table
-/// and its narrowed range (their numbers are the arguments', which carry `Arg.source` and
-/// `range_from`: 1(a)). The choice to read the narrowing's two items (added by F1, after the text)
-/// as part of the argument table is the builder's.
-const EXEMPT_OPENERS: &[&str] = &["Constant {", "pub(crate) const ENTRIES: &[Entry] = &[", "const UNLIT_SIZE: Narrowed = Narrowed {"];
+/// Spans exempt from the guard, by the needle that opens them: in `fire.rs` the entry's own
+/// `Entry`/`Arg` table and its narrowed range (their numbers are the arguments', which carry
+/// `Arg.source` and `range_from`: 1(a)). The choice to read the narrowing's two items (added by
+/// F1, after the text) as part of the argument table is the builder's. An initialiser of a
+/// `Constant` (its literals are the constant's values) is exempt too, but only inside a `const` or
+/// `static` item of the file's top level: [`CONSTANT_OPENER`].
+const EXEMPT_OPENERS: &[&str] = &["pub(crate) const ENTRIES: &[Entry] = &[", "const UNLIT_SIZE: Narrowed = Narrowed {"];
+/// The opener of a `Constant`'s initialiser, exempt only at item level (rev-fxb/1, finding 3): an
+/// inline `Constant { .. }` inside a function's body is read as any other code.
+const CONSTANT_OPENER: &str = "Constant {";
 /// Statements exempt to their `;` (the narrowed range's bound, read by `UNLIT_SIZE`).
 const EXEMPT_STATEMENTS: &[&str] = &["pub(crate) const UNLIT_SIZE_MAX: f64 ="];
+/// What the guard lets `fire.rs` and `heat.rs` read of another file's numbers (item 5(a) of
+/// rev-fxb/1's fixes): a limit of Scintilla's or the core's, by the path the file writes, with why.
+/// A numeric `const` or `static` declared in any other file of this crate, or an all-capitals
+/// item of Scintilla's or the core's (a path whose first segment is one of [`OTHER_HEADS`]), that
+/// the two files read and that is not listed here fails the guard. (A `Constant` is not numeric:
+/// it is read by its name, as the model's.)
+const LIMITS_READ: &[(&str, &str)] = &[
+    ("fx::MAX_LIFETIME", "Scintilla's longest particle life: hold() holds each emitter to it, and says so"),
+    ("fx::MAX_SPEED", "Scintilla's fastest particle: hold() holds each emitter to it, and says so"),
+    ("fx::MAX_SIZE", "Scintilla's largest particle: hold() holds each emitter to it, and says so"),
+    ("fx::MAX_DRAG", "Scintilla's most drag: hold() holds each emitter to it, and says so"),
+    ("fx::MAX_RATE", "Scintilla's most particles a second: hold() holds each emitter to it, and says so"),
+    ("fx::MAX_EXTENT", "Scintilla's widest spawn shape: hold() holds each emitter to it, and says so"),
+];
+/// The first segments of a path into Scintilla or the core, as the two files write them.
+const OTHER_HEADS: &[&str] = &["fx", "specula_scintilla", "specula_core", "dmath"];
 
 /// A file read for the guard: comments blanked (byte for byte, lines kept), then strings blanked
 /// as well, and each string literal's span (its contents) and whether it is raw.
@@ -270,8 +290,38 @@ fn test_spans(code: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// The spans the guard does not read: [`EXEMPT_OPENERS`]' and [`EXEMPT_STATEMENTS`]' spans, and
-/// each `#[cfg(test)]` item.
+/// The `const` and `static` items of a file, each with whether it is at the file's top level
+/// (outside every brace): the keyword first on its line but for a `pub` or `pub(..)`; a `const fn`
+/// is no such item. An initialiser of a `Constant` is exempt only inside a top-level one
+/// (rev-fxb/1, finding 3: inside a function's body it hid a number).
+fn const_items(code: &str) -> Vec<(usize, usize, bool)> {
+    let b = code.as_bytes();
+    let mut out = Vec::new();
+    let (mut depth, mut k) = (0i32, 0);
+    while k < b.len() {
+        let rest = &code[k..];
+        let line = code[..k].rsplit('\n').next().unwrap_or("").trim();
+        let first = line.is_empty() || line == "pub" || (line.starts_with("pub(") && line.ends_with(')'));
+        if let Some(kw) = ["const ", "static "].into_iter().find(|kw| rest.starts_with(kw)) {
+            if first && !rest[kw.len()..].trim_start().starts_with("fn ") {
+                let end = item_end(code, k);
+                out.push((k, end, depth == 0));
+                k = end;
+                continue;
+            }
+        }
+        match b[k] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The spans the guard does not read: [`EXEMPT_OPENERS`]' and [`EXEMPT_STATEMENTS`]' spans, each
+/// `#[cfg(test)]` item, and each `Constant`'s initialiser inside a top-level `const` or `static`.
 fn exempt_spans(lx: &Lexed) -> Vec<(usize, usize)> {
     let mut out = test_spans(&lx.code);
     for needle in EXEMPT_OPENERS {
@@ -281,6 +331,14 @@ fn exempt_spans(lx: &Lexed) -> Vec<(usize, usize)> {
             out.push((at, closing(&lx.code, at + needle.len() - 1) + 1));
             from = at + needle.len();
         }
+    }
+    let items: Vec<(usize, usize)> = const_items(&lx.code).into_iter().filter(|(_, _, top)| *top).map(|(a, b, _)| (a, b)).collect();
+    let mut from = 0;
+    while let Some(at) = lx.code[from..].find(CONSTANT_OPENER).map(|n| from + n) {
+        if items.iter().any(|(a, b)| (*a..*b).contains(&at)) {
+            out.push((at, closing(&lx.code, at + CONSTANT_OPENER.len() - 1) + 1));
+        }
+        from = at + CONSTANT_OPENER.len();
     }
     for needle in EXEMPT_STATEMENTS {
         if let Some(at) = lx.text.find(needle) {
@@ -373,6 +431,112 @@ fn exempt_by_rule(code: &str, at: usize, len: usize) -> bool {
     &code[at..at + len] == "1" && matches!(before.first(), Some(b'+' | b'-')) && operand(before.get(1)) && matches!(after.first(), Some(b')' | b']' | b','))
 }
 
+/// Each use of the standard library's mathematical constants in `code`, by its byte and its text
+/// from `f64::consts` or `f32::consts` to the constant's name (`f64::consts::PI`; a bare
+/// `f64::consts`, as in a `use`, alone): written with `std::`, `core::` or neither, imported or
+/// not, each is one.
+fn std_consts(code: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for head in ["f64::consts", "f32::consts"] {
+        let mut from = 0;
+        while let Some(at) = code[from..].find(head).map(|n| from + n) {
+            let mut end = at + head.len();
+            if code[end..].starts_with("::") {
+                end += 2 + code[end + 2..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(code.len() - end - 2);
+            }
+            out.push((at, code[at..end].to_string()));
+            from = at + head.len();
+        }
+    }
+    out
+}
+
+/// The paths a file reads that name a number another file declares (item 5(a) of rev-fxb/1's
+/// fixes): each identifier of `others`' numeric `const`s and `static`s (a name the file declares
+/// itself is its own), and each all-capitals item reached by a path whose first segment is one of
+/// [`OTHER_HEADS`] (`fx::MAX_SIZE`). Any not in [`LIMITS_READ`] (by the path as written, or by
+/// the bare name for one of this crate's) is a fault.
+fn foreign_faults(file: &str, src: &str, others: &[(String, String)], allowed: &[(&str, &str)]) -> Vec<String> {
+    let lx = lex(src);
+    let tests = test_spans(&lx.code);
+    let code = lx.code.as_str();
+    let b = code.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let line = |at: usize| src[..at].matches('\n').count() + 1;
+    let own = item_names(src);
+    let declared: Vec<(&str, String)> = others.iter().flat_map(|(p, s)| numeric_consts_any(s).into_iter().map(move |n| (p.as_str(), n))).filter(|(_, n)| !own.contains(n)).collect();
+    let mut faults = Vec::new();
+    let mut k = 0;
+    while k < b.len() {
+        if !ident(b[k]) || (k > 0 && ident(b[k - 1])) {
+            k += 1;
+            continue;
+        }
+        let end = k + code[k..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(code.len() - k);
+        let word = &code[k..end];
+        // The path before the word, segment by segment (`fx::`, `specula_scintilla::effect::`).
+        let mut start = k;
+        while start >= 2 && &code[start - 2..start] == "::" {
+            let s = code[..start - 2].rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |n| n + 1);
+            start = s;
+        }
+        let path = &code[start..end];
+        let head = path.split("::").next().unwrap_or("");
+        let caps = word.len() > 1 && word.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_') && word.bytes().next().is_some_and(|c| c.is_ascii_uppercase());
+        let in_test = tests.iter().any(|(a, z)| (*a..*z).contains(&k));
+        if !in_test && caps {
+            if path.contains("::") && OTHER_HEADS.contains(&head) {
+                if !allowed.iter().any(|(p, _)| *p == path) {
+                    faults.push(format!("{file}:{}: reads `{path}`, a number of Scintilla's or the core's no row of LIMITS_READ lists", line(k)));
+                }
+            } else if let Some((other, _)) = declared.iter().find(|(_, n)| n == word) {
+                if !allowed.iter().any(|(p, _)| *p == word) {
+                    faults.push(format!("{file}:{}: reads `{word}`, a number {other} declares as a `const`, not a `Constant`", line(k)));
+                }
+            }
+        }
+        k = end;
+    }
+    faults
+}
+
+/// The numeric types a `const` may hold (item 5(a)): a number, or an array, slice or tuple of them.
+const NUMERIC: &[&str] = &["f32", "f64", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"];
+
+/// The names of a file's own `const` and `static` items, of any type: a name the file declares is
+/// its own, whatever another file declares under it.
+fn item_names(src: &str) -> Vec<String> {
+    let lx = lex(src);
+    const_items(&lx.code).into_iter().filter_map(|(a, z, _)| lx.code[a..z].split(':').next().and_then(|h| h.split_whitespace().last()).map(str::to_string)).collect()
+}
+
+/// The names of a file's numeric `const`s and `static`s, at any depth (an associated one too),
+/// outside its `#[cfg(test)]` items.
+fn numeric_consts_any(src: &str) -> Vec<String> {
+    let lx = lex(src);
+    let tests = test_spans(&lx.code);
+    let mut out = Vec::new();
+    for (a, z, _) in const_items(&lx.code) {
+        if tests.iter().any(|(x, y)| (*x..*y).contains(&a)) {
+            continue;
+        }
+        let item = &lx.code[a..z];
+        let (Some(colon), Some(eq)) = (item.find(':'), item.find('=')) else {
+            continue;
+        };
+        if eq < colon {
+            continue;
+        }
+        let name = item[..colon].split_whitespace().last().unwrap_or("").to_string();
+        let ty: String = item[colon + 1..eq].chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { ' ' }).collect();
+        let words: Vec<&str> = ty.split_whitespace().filter(|w| !w.bytes().all(|c| c.is_ascii_digit()) && *w != "static" && *w != "mut").collect();
+        if !words.is_empty() && words.iter().all(|w| NUMERIC.contains(w)) {
+            out.push(name);
+        }
+    }
+    out
+}
+
 /// Where `expr` stands whole in `text`: not inside a longer name or number (an expression that
 /// begins or ends with a letter, a digit or `_` must not have one beside it there), so the row
 /// `s.max(1e-3)` is not found inside `hs.max(1e-3)` (rev-fxb/1, finding 4).
@@ -400,7 +564,10 @@ fn literal_faults(file: &str, src: &str, guards: &[Guard]) -> Vec<String> {
     let spans = exempt_spans(&lx);
     let inside = |at: usize| spans.iter().any(|(a, b)| (*a..*b).contains(&at));
     let line = |at: usize| src[..at].matches('\n').count() + 1;
-    let lits: Vec<(usize, String, bool)> = literals(&lx.code).into_iter().filter(|(at, t, int)| !inside(*at) && !(*int && exempt_by_rule(&lx.code, *at, t.len()))).collect();
+    let mut lits: Vec<(usize, String, bool)> = literals(&lx.code).into_iter().filter(|(at, t, int)| !inside(*at) && !(*int && exempt_by_rule(&lx.code, *at, t.len()))).collect();
+    // The standard library's constants (`std::f64::consts::PI`), each read as a literal a guard
+    // row must cover (item 5(b) of rev-fxb/1's fixes).
+    lits.extend(std_consts(&lx.code).into_iter().filter(|(at, _)| !inside(*at)).map(|(at, t)| (at, t, false)));
     let mut covered = vec![false; lits.len()];
     let mut faults = Vec::new();
     for (lit, expr, times, why) in guards {
@@ -716,9 +883,109 @@ fn as_read(file: &str, src: &str) -> String {
 /// template (1(b)).
 #[test]
 fn the_composers_write_no_number_of_the_model() {
-    let mut faults = literal_faults("fire.rs", &as_read("fire.rs", FIRE_RS), FIRE_GUARDS);
-    faults.extend(literal_faults("heat.rs", &as_read("heat.rs", HEAT_RS), HEAT_GUARDS));
+    let (fire, heat) = (as_read("fire.rs", FIRE_RS), as_read("heat.rs", HEAT_RS));
+    let mut faults = literal_faults("fire.rs", &fire, FIRE_GUARDS);
+    faults.extend(literal_faults("heat.rs", &heat, HEAT_GUARDS));
+    let files = crate_files();
+    let others = |me: &str| -> Vec<(String, String)> { files.iter().filter(|(p, _)| p != me).cloned().collect() };
+    faults.extend(foreign_faults("fire.rs", &fire, &others("entries/fire.rs"), LIMITS_READ));
+    faults.extend(foreign_faults("heat.rs", &heat, &others("heat.rs"), LIMITS_READ));
+    for (path, why) in LIMITS_READ {
+        if !lex(&fire).code.contains(path) && !lex(&heat).code.contains(path) {
+            faults.push(format!("the row `{path}` of LIMITS_READ ({why}) is read by neither file"));
+        }
+    }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Item 5 of rev-fxb/1's fixes, by its own cases: a numeric `const` of another file of the crate
+/// read where a `Constant` belongs is found (bare, or by a path into the crate), a listed limit and
+/// a `Constant` are not, a name the file declares itself is its own; an item of Scintilla's or the
+/// core's read and not listed is found; the standard library's constants need a guard row.
+#[test]
+fn a_number_from_another_file_or_the_standard_library_is_found() {
+    let others = vec![("catalogue.rs".to_string(), "pub const MAX_ROWS: usize = 64;\npub const ROWS: Source = Source::Own(\"x\");\nimpl X {\n    pub const CELLS: [f32; 2] = [1.0, 2.0];\n}\n".to_string())];
+    let reads = |src: &str| foreign_faults("t", src, &others, &[("fx::MAX_SIZE", "a limit")]);
+    assert!(reads("fn f() { let n = MAX_ROWS; }").iter().any(|f| f.contains("`MAX_ROWS`, a number catalogue.rs declares")));
+    assert!(reads("fn f() { let n = crate::catalogue::MAX_ROWS; }").iter().any(|f| f.contains("`MAX_ROWS`")));
+    assert!(reads("fn f() { let n = X::CELLS[0]; }").iter().any(|f| f.contains("`CELLS`")), "an associated const");
+    assert!(reads("fn f() { let s = ROWS; let m = fx::MAX_SIZE; }").is_empty(), "a `Source` is no number; a listed limit is allowed");
+    assert!(reads("const MAX_ROWS: f64 = 1.0;\nfn f() { let n = MAX_ROWS; }").is_empty(), "the file's own name");
+    assert!(reads("#[cfg(test)]\nmod t { fn f() { let n = MAX_ROWS; } }").is_empty(), "a test's read");
+    assert!(reads("fn f() { let m = fx::MAX_SPEED; }").iter().any(|f| f.contains("`fx::MAX_SPEED`")));
+    assert!(reads("use specula_scintilla::effect::MAX_RATE;").iter().any(|f| f.contains("MAX_RATE")));
+    assert!(foreign_faults("t", "fn f() { let n = MAX_ROWS; }", &others, &[("MAX_ROWS", "a limit")]).is_empty(), "a crate const listed by its name");
+    // The standard library's constants: each needs a guard row, `use` included.
+    let pi = "fn f() { let a = std::f64::consts::PI / 2.0; }";
+    assert!(literal_faults("t", pi, &[("2.0", "PI / 2.0", 1, "half")]).iter().any(|f| f.contains("f64::consts::PI")));
+    assert!(literal_faults("t", pi, &[("2.0", "PI / 2.0", 1, "half"), ("f64::consts::PI", "std::f64::consts::PI / 2.0", 1, "a right angle")]).is_empty());
+    assert!(literal_faults("t", "use core::f32::consts::TAU;\nfn f() { let a = TAU; }", &[]).iter().any(|f| f.contains("f32::consts::TAU")));
+    assert!(literal_faults("t", "use std::f64::consts;\nfn f() { let a = consts::E; }", &[]).iter().any(|f| f.contains("f64::consts")));
+}
+
+/// The 24 forms of rev-fxb/1's table, each written into `fire.rs` (or `heat.rs`) in place of a
+/// constant's read: the guard finds each it was fixed to find, and the forms it does not see by
+/// design (1(b): it is a net for a number written back by habit, not a proof against one hidden on
+/// purpose) still pass, so that a change that starts seeing one is noticed.
+#[test]
+fn the_reviews_forms_are_caught_or_not_seen_by_design() {
+    let anchor = "bed_rate = r(BED_RATE.one() * n),";
+    let embers = "let k = a.num(\"embers\");";
+    let files = crate_files();
+    let others: Vec<(String, String)> = files.iter().filter(|(p, _)| p != "entries/fire.rs").cloned().collect();
+    let guard = |fire: &str, heat: &str| {
+        let mut f = literal_faults("fire.rs", fire, FIRE_GUARDS);
+        f.extend(literal_faults("heat.rs", heat, HEAT_GUARDS));
+        f.extend(foreign_faults("fire.rs", fire, &others, LIMITS_READ));
+        f
+    };
+    let edit = |from: &str, to: &str| {
+        assert_eq!(FIRE_RS.matches(from).count(), 1, "{from}");
+        FIRE_RS.replacen(from, to, 1)
+    };
+    assert!(guard(FIRE_RS, HEAT_RS).is_empty(), "the files as they are");
+    let caught: &[(&str, String, &str)] = &[
+        ("F1 30.0 written back", edit(anchor, "bed_rate = r(30.0 * n),"), HEAT_RS),
+        ("F2 a hex literal", edit(anchor, "bed_rate = r(f64::from(0x1E_u8) * n),"), HEAT_RS),
+        ("F3 an exponent", edit(anchor, "bed_rate = r(3e1 * n),"), HEAT_RS),
+        ("F4 an integer cast", edit(anchor, "bed_rate = r(30 as f64 * n),"), HEAT_RS),
+        ("F5 a negated literal", edit(anchor, "bed_rate = r(-(-30.0) * n),"), HEAT_RS),
+        ("F6 an f32 suffix", edit(anchor, "bed_rate = r(f64::from(30f32) * n),"), HEAT_RS),
+        ("F12 the standard library's constants", edit(anchor, "bed_rate = r(std::f64::consts::E.powf(std::f64::consts::LN_10 + std::f64::consts::LN_2 + std::f64::consts::LN_2.sqrt()) * n),"), HEAT_RS),
+        ("F13 a number in a format argument", edit(anchor, "bed_rate = format!(\"{:.1}\", 30.0),"), HEAT_RS),
+        ("F14 an index's ± 1 beside a count", edit(anchor, "bed_rate = r((BED_RATE.values.len() + 30 - 1) as f64 * n),"), HEAT_RS),
+        ("F15 an inline Constant with a listed name", edit(anchor, "bed_rate = r(Constant { name: \"fire.bed.rate\", values: &[31.0], unit: Unit::PerSecond, times: \"n\", source: E3 }.one() * n),"), HEAT_RS),
+        ("F16 a number parsed from a string that begins with a digit", edit(anchor, "bed_rate = r(\"30\".parse::<f64>().unwrap() * n),"), HEAT_RS),
+        ("F17 a guard row's expression met again", edit("l_r = r(LICKS_DISC.one() * radius),", "l_r = r(radius * radius / (2.0 * radius)),"), HEAT_RS),
+        ("F18 #[cfg(test)] const before make, 30.0 in make", edit("fn make(ctx: &Ctx) -> Made {", "#[cfg(test)]\nconst _HELD: () = ();\nfn make(ctx: &Ctx) -> Made {").replacen(anchor, "bed_rate = r(30.0 * n),", 1), HEAT_RS),
+        ("F19 a template that begins with a placeholder", edit(embers, "let k = a.num(\"embers\"); let _tail = format!(r#\"{space}, \"emissive\": 3.4, \"priority\": 2\"#);"), HEAT_RS),
+        ("F20 a second object in one template", edit(embers, "let k = a.num(\"embers\"); let _two = format!(r##\"{{\"name\": \"x\"}}, {{\"name\": \"y\", \"emissive\": 3.4}}\"##);"), HEAT_RS),
+        ("F21 \"emissive\": 3.4 written into the flames' template", edit("\"emissive\": {f_em}", "\"emissive\": 3.4"), HEAT_RS),
+        ("F22 a floor hs.max(1e-3) beside the row s.max(1e-3)", edit("let hs = pw(h, PUFF_EXP.one());", "let hs = pw(h, PUFF_EXP.one()).max(1e-3);"), HEAT_RS),
+        ("F25 a numeric const of another file", edit(anchor, "bed_rate = r(crate::catalogue::MAX_ROWS as f64 * n),"), HEAT_RS),
+    ];
+    for (name, fire, heat) in caught {
+        assert!(!guard(fire, heat).is_empty(), "{name}: the guard finds it");
+    }
+    for (name, from, to) in [("F23 heat.rs's 0.2126 written back", "w[0] as f32 * l[0]", "0.2126 * l[0]"), ("F24 heat.rs's .min(16)", "let n = n.clamp(2, max_keys());", "let n = n.clamp(2, max_keys()).min(16);")] {
+        assert!(HEAT_RS.contains(from), "{from}");
+        assert!(!guard(FIRE_RS, &HEAT_RS.replacen(from, to, 1)).is_empty(), "{name}: the guard finds it (in the first of its places)");
+    }
+    // Not seen, by design (1(b) names each): an array's length, a range's end, a byte and a char
+    // literal, a string's length, a number parsed from prose (a string that begins with a word),
+    // and a constant of the standard library's types (`f32::INFINITY`, `f64::EPSILON`).
+    let not_seen = [
+        ("F7 an array's length", edit(anchor, "bed_rate = r([(); 30].len() as f64 * n),")),
+        ("F8 a range's end", edit(anchor, "bed_rate = r(f64::from((..30).end) * n),")),
+        ("F9 a byte literal", edit(anchor, "bed_rate = r(f64::from(b'\\x1e') * n),")),
+        ("F10 a char literal", edit(anchor, "bed_rate = r(f64::from(u32::from('\\u{1e}')) * n),")),
+        ("F11 a string's length", edit(anchor, "bed_rate = r(\"abcdefghijklmnopqrstuvwxyzabcd\".len() as f64 * n),")),
+        ("F16 a number parsed from prose", edit(anchor, "bed_rate = r(\"x30\"[1..].parse::<f64>().unwrap() * n),")),
+        ("a standard type's constant", edit(anchor, "bed_rate = r(f64::EPSILON.recip().log2() * n),")),
+    ];
+    for (name, fire) in &not_seen {
+        assert!(guard(fire, HEAT_RS).is_empty(), "{name}: not seen, by design; if the guard now sees it, move it to the caught forms and say so in 1(b)");
+    }
 }
 
 /// The guard's own cases: each fault 1(b) names is found in a small text, and what it allows is
@@ -796,18 +1063,64 @@ fn fire_with(from: &str, to: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 // Every constant sourced and listed (B's test 3).
 
-/// The `name`s of the `Constant` initialisers a file defines.
+/// The `name`s of the `Constant` initialisers a file defines, anywhere outside its `#[cfg(test)]`
+/// items (inside a function's body too). A `Constant {` with no `name:` field (the struct's own
+/// declaration, its `impl`, a pattern) defines none.
 fn defined_constants(src: &str) -> Vec<String> {
     let lx = lex(src);
+    let tests = test_spans(&lx.code);
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(at) = lx.text[from..].find("Constant {").map(|n| from + n) {
-        let open = at + "Constant ".len();
+    while let Some(at) = lx.code[from..].find(CONSTANT_OPENER).map(|n| from + n) {
+        let open = at + CONSTANT_OPENER.len() - 1;
         let end = closing(&lx.code, open);
+        from = at + CONSTANT_OPENER.len();
+        if tests.iter().any(|(a, b)| (*a..*b).contains(&at)) {
+            continue;
+        }
         let body = &lx.text[open..end];
-        let name = body.split("name:").nth(1).and_then(|r| r.split('"').nth(1)).unwrap_or_else(|| panic!("a Constant without a name at byte {at}"));
-        out.push(name.to_string());
-        from = end;
+        if let Some(name) = body.split("name:").nth(1).and_then(|r| r.split('"').nth(1)) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// The crate's own source files, by their path under `src/` (with `/`), and their text: the files
+/// the crate builds outside its tests (`tests.rs` and `tests/` are `#[cfg(test)]` modules).
+fn crate_files() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<(String, String)>) {
+        let mut names: Vec<std::path::PathBuf> = std::fs::read_dir(dir).expect("the crate's src").map(|d| d.expect("an entry").path()).collect();
+        names.sort();
+        for p in names {
+            let name = p.file_name().and_then(|n| n.to_str()).expect("a file name").to_string();
+            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if p.is_dir() {
+                if path != "tests" {
+                    walk(&p, &path, out);
+                }
+            } else if name.ends_with(".rs") && path != "tests.rs" {
+                out.push((path, std::fs::read_to_string(&p).expect("a source file")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), "", &mut out);
+    out
+}
+
+/// The constants' names defined more than once across `files` (test 3, rev-fxb/1 finding 3: an
+/// inline `Constant` that takes a listed name hides a second value under it).
+fn defined_twice(files: &[(String, String)]) -> Vec<String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    for (path, src) in files {
+        for name in defined_constants(src) {
+            if let Some((first, _)) = seen.iter().find(|(_, n)| *n == name) {
+                out.push(format!("{name}: defined twice (in {first} and in {path})"));
+            }
+            seen.push((path.clone(), name));
+        }
     }
     out
 }
@@ -853,6 +1166,31 @@ fn every_constant_is_sourced_and_listed() {
     for e in entries() {
         assert_eq!(constant_faults(e), Vec::<String>::new(), "{}", e.name);
     }
+    assert_eq!(defined_twice(&crate_files()), Vec::<String>::new(), "a constant's name is defined once in the crate");
+}
+
+/// Test 3's own cases (rev-fxb/1, finding 3): a name defined twice is found, across files and
+/// inside one (an inline `Constant` in a function's body included); the guard reads an inline
+/// `Constant`'s numbers, and leaves a top-level one's.
+#[test]
+fn a_constant_defined_twice_or_inline_is_found() {
+    let item = "const K: Constant = Constant { name: \"fire.k\", values: &[2.0] };\n";
+    let inline = "fn make() { let r = Constant { name: \"fire.k\", values: &[31.0] }.one(); }\n";
+    let files = |a: &str, b: &str| vec![("a.rs".to_string(), a.to_string()), ("b.rs".to_string(), b.to_string())];
+    assert!(defined_twice(&files(item, "")).is_empty());
+    assert_eq!(defined_twice(&files(item, item)), vec!["fire.k: defined twice (in a.rs and in b.rs)".to_string()]);
+    assert_eq!(defined_twice(&files(&format!("{item}{inline}"), "")), vec!["fire.k: defined twice (in a.rs and in a.rs)".to_string()]);
+    assert!(defined_twice(&files(&format!("{item}#[cfg(test)]\nmod t {{ {inline} }}"), "")).is_empty(), "a test's constant is not the crate's");
+    assert_eq!(defined_constants("pub struct Constant {\n    pub name: &'static str,\n}\nimpl Constant {\n    fn one(&self) {}\n}\n"), Vec::<String>::new());
+    assert!(literal_faults("t", item, &[]).is_empty());
+    assert!(literal_faults("t", inline, &[]).iter().any(|f| f.contains("the literal 31.0")));
+    assert!(literal_faults("t", "const fn k() -> f64 { Constant { name: \"fire.k\", values: &[31.0] }.one() }\n", &[]).iter().any(|f| f.contains("31.0")), "a const fn's body is a function's");
+    // The review's case in fire.rs: `fire.bed.rate` written inline in `make` with 31.0.
+    let fire = FIRE_RS.replacen("bed_rate = r(BED_RATE.one() * n),", "bed_rate = r(Constant { name: \"fire.bed.rate\", values: &[31.0], unit: Unit::PerSecond, times: \"n\", source: E3 }.one() * n),", 1);
+    assert!(literal_faults("fire.rs", &fire, FIRE_GUARDS).iter().any(|f| f.contains("the literal 31.0")));
+    let mut all = crate_files();
+    all.iter_mut().find(|(p, _)| p == "entries/fire.rs").expect("fire.rs is read").1 = fire;
+    assert!(defined_twice(&all).iter().any(|f| f.starts_with("fire.bed.rate: defined twice")));
 }
 
 // ---------------------------------------------------------------------------------------------

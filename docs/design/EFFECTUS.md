@@ -836,7 +836,12 @@ entry is sourced):
 - **Rust tokens.** Every numeric literal outside comments, `Constant { .. }` initialisers and
   `#[cfg(test)]` code is one of 2.4's listed guards, each listed by its literal and the expression
   it sits in (`1e-3` in `.max(1e-3)`). A literal with no listed row fails, and so does a listed row
-  the file no longer has. **Exempt by rule, and so not listed:** an integer literal that is an index
+  the file no longer has. **As built after review rev-fxb/1:** a `Constant { .. }` initialiser is
+  exempt only inside a `const` or `static` item at the file's top level, never inside a function's
+  body; a `#[cfg(test)]` exemption ends where the one item it marks ends (a `mod` or a `fn` at its
+  closing brace, any other item at its `;`); a row also says how many times its expression stands
+  whole in the file (not inside a longer name or number: `s.max(1e-3)` is not found in
+  `hs.max(1e-3)`), and any other count fails naming the row. **Exempt by rule, and so not listed:** an integer literal that is an index
   (`a[0]`, `a[2]`, `(n - 1)` as the last key's index, `heat.rs:64`), an array's length (`[f32; 3]`,
   the `3` of `[1.0; 3]`) or a range's end (`0..n`, `heat.rs:63`); and the entry's `Entry`/`Arg` table
   (`num("radius", .., 0.16, 0.03, 5.0)`, `fire.rs:72-76`), whose numbers are the arguments' and
@@ -872,8 +877,32 @@ entry is sourced):
   - `"fps": 0`: each particle keeps the one frame it starts on (`random_start`).
 
   Any other number (a flipbook's 4 × 4, a priority, an emissive, a key's place inside a curve) is a
-  placeholder bound to a constant.
-- **Every `Constant` the file defines is in its entry's `constants`.**
+  placeholder bound to a constant. **As built after review rev-fxb/1:** a string is read value
+  after value, not only its first: at its top level placeholders and commas between items, each a
+  value or a `"key": value` member, so a fragment (`{space}, "emissive": 3.4`) and two objects in
+  one string are read whole; a brace that is no `format!` placeholder (a name, a position or
+  nothing, with an optional `:spec`), or a token left over, makes a string with a digit one the
+  guard cannot read, which fails by name. A string that begins with a word other than JSON's own
+  (`true`, `false`, `null`) is prose (a source's words, a description) and is not read.
+- **Numbers from elsewhere** (as built after review rev-fxb/1). A numeric `const` or `static` (a
+  number, or an array, slice or tuple of numbers) declared in any other file of the crate and read
+  by `fire.rs` or `heat.rs` fails, unless the guard's list `LIMITS_READ` names it with its reason;
+  so does an all-capitals item read by a path into Scintilla or the core (`fx::MAX_SIZE`), which the
+  list names today: Scintilla's six limits that `hold()` holds each emitter to. A `Constant` is read
+  by its name and is no such number. A use of the standard library's `f64::consts` or `f32::consts`
+  (`std::`, `core::`, or imported) is read as a literal, which a guard row must cover.
+- **What the guard does not see, by design.** It is a net for a number written back by habit, not a
+  proof against one hidden on purpose. An integer as an array's length (`[(); 30].len()`) or a
+  range's end (`(..30).end`) is exempt by the rule above, whatever it stands for. A byte or char
+  literal (`b'\x1e'`, `'\u{1e}'`) is read as a character, not a number. A string's length
+  (`"abcd".len()`) is a count of its characters, which the guard does not count. A number inside
+  prose, parsed out of it (`"x30"[1..].parse()`), is prose's (a string that begins with a digit is
+  read as a template, and its number found). A constant of the standard library's number types
+  (`f64::EPSILON`, `f32::INFINITY`) is not one of `consts`, and is not read. Each of these stays in
+  the guard's own test as a form it passes, so that a change that starts seeing one is noticed.
+- **Every `Constant` the file defines is in its entry's `constants`**, and no constant's name is
+  defined twice in the crate's code outside its tests (an inline `Constant` that took a listed name
+  would hide a second value under it).
 - **Seeds that must fail:** `26.0` written back in Rust in place of `fire.flames.rate`; `"emissive":
   3.4` written back in a template in place of its placeholder, with the constant's own value (the
   guard fails on the number's presence); a listed guard row whose expression the file no longer has.
