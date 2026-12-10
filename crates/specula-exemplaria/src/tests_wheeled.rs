@@ -562,3 +562,143 @@ pub(crate) fn axle_count(word: &str) -> usize {
         _ => 2,
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Build item 5 of "The rolling check's limit" (docs/design/EXEMPLARIA.md): `rolling` reads the
+// wheels' chains in f64 from the stored keys, its limit raised by the keys' rounding (D1), and
+// reports the player's own precision beside it, never in its verdict (D3).
+
+/// The plan's 20 m bare rig (every number at its most: wheels of 20 m; two axles, no steering, no
+/// top) and its roll at Froude `fr`, as the plan writes it: the anim set on the built rig, and
+/// the anims' text.
+fn plans_20_m_roll(fr: f64) -> (specula_anim::AnimSet, String) {
+    let style = Style::parse(STYLE).unwrap();
+    let layout = format!(r#", "axles": "two", "steering": "none", "top": "none", "motion": {{"roll": {{"froude": {fr}, "own": "x"}}}}"#);
+    let r = resolved(&kind_text("most", &format!("{}{layout}", every(&|n| n.range[1])))).unwrap_or_else(|e| panic!("Froude {fr}: {e}"));
+    let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
+    let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+    let rig = model.rig.as_ref().unwrap();
+    let radius = rig.bones.iter().find(|b| b.name.starts_with("wheel_")).unwrap().head[1];
+    assert!((radius - 20.0).abs() < 1e-3, "the plan's most wheel is 20 m: {radius}");
+    let anims = x.anims.unwrap();
+    (specula_anim::AnimSet::load(&anims, specula_anim::Skeleton::from_rig(rig).unwrap()).unwrap(), anims)
+}
+
+/// Every `radius` under a `wheels` list multiplied by `by`.
+fn radii_scaled(j: &mut Json, by: f64, under_wheels: bool) {
+    match j {
+        Json::Obj(pairs) => {
+            for (k, v) in pairs.iter_mut() {
+                match (k.as_str(), &mut *v) {
+                    ("radius", Json::Num(r)) if under_wheels => *r *= by,
+                    _ => radii_scaled(v, by, under_wheels || k == "wheels"),
+                }
+            }
+        }
+        Json::Arr(items) => items.iter_mut().for_each(|v| radii_scaled(v, by, under_wheels)),
+        _ => {}
+    }
+}
+
+fn detail_of(c: &specula_anim::checks::Check, k: &str) -> f32 {
+    c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap_or_else(|| panic!("no {k}: {c:?}"))
+}
+
+/// D1's worked case: a slide of 1% on the plan's 20 m wheels fails at every speed the plan rolls
+/// them, Froude 0.01 (2.09 m/s, a slide of 2.09 cm/s against about 1.03 plus the translations'
+/// term) to 20 (62.6 m/s): each roll with its wheels said to be larger by 1/0.99, so that they
+/// turn 0.99 of what rolling needs.
+#[test]
+fn a_one_per_cent_slide_fails_the_plans_20_m_wheels() {
+    let rules = specula_anim::checks::MotionRules::default();
+    for fr in [0.01, 0.1, 2.0, 20.0] {
+        let (exact, anims) = plans_20_m_roll(fr);
+        let id = exact.id("roll").unwrap();
+        let c = specula_anim::checks::check_rolling(&exact, "plan", id, &rules).checks[0].clone();
+        assert!(c.passed, "Froude {fr}: the exact roll: {c:?}");
+        let mut j = Json::parse(&anims).unwrap();
+        radii_scaled(&mut j, 1.0 / 0.99, false);
+        let slid = specula_anim::AnimSet::load(&j.to_string(), exact.skeleton.clone()).unwrap();
+        let c = specula_anim::checks::check_rolling(&slid, "plan", slid.id("roll").unwrap(), &rules).checks[0].clone();
+        let v = detail_of(&c, "ground_speed_cm_s");
+        eprintln!("Froude {fr}: a 1% slide ({} cm/s) reads {} against {} (P_rot {}, P_trans {})", 0.01 * v, c.value, c.limit, detail_of(&c, "precision_rotation_cm_s"), detail_of(&c, "precision_translation_cm_s"));
+        assert!(!c.passed, "Froude {fr}: a 1% slide passed: {c:?}");
+    }
+}
+
+/// D3: the player's two figures are reported and never gate. On the plan's 20 m roll at Froude
+/// 0.01: `player_rotation_cm_s` is the most, over the frames read, of |the slip read through the
+/// engine's f32 player − the slip read in f64|, recomputed here, and is over 0;
+/// `player_translation_cm_s` is `2 ulp(X)/span` at its greatest (X the largest coordinate of the
+/// root's or the hub's translation at the two samples of the player's pose); and the line's limit
+/// is exactly `max(floor, ratio · v) + P_rot + P_trans` at the worst frame.
+#[test]
+fn the_players_figures_are_reported_and_never_gate() {
+    use specula_anim::blend::{sample, Base};
+    let rules = specula_anim::checks::MotionRules::default();
+    let (set, _) = plans_20_m_roll(0.01);
+    let id = set.id("roll").unwrap();
+    let rep = specula_anim::checks::check_rolling(&set, "plan", id, &rules);
+    let c = &rep.checks[0];
+    let (skel, clip, bones) = (&set.skeleton, set.clip(id), set.track_bones(id));
+    // The check's frames and interval.
+    let n = (specula_core::dmath::ceil(clip.duration * rules.sample_hz) as usize).clamp(2, specula_anim::checks::MAX_FRAMES);
+    let dt = clip.duration / n as f32;
+    let eps = (0.25 * dt).min(1e-3);
+    let in_place = !clip.tracks.iter().zip(bones).any(|(t, &b)| b == 0 && t.channel == specula_anim::Channel::Translation);
+    let v = if in_place { f64::from(clip.speed()) } else { 0.0 };
+    let wheels: Vec<usize> = skel.names.iter().enumerate().filter(|(_, n)| n.starts_with("wheel")).map(|(b, _)| b).collect();
+    let orthonormal = |cols: [[f64; 3]; 3]| {
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let x = cols[0].map(|c| c / dot(cols[0], cols[0]).sqrt());
+        let along = dot(x, cols[1]);
+        let y0 = [cols[1][0] - along * x[0], cols[1][1] - along * x[1], cols[1][2] - along * x[2]];
+        let y = y0.map(|c| c / dot(y0, y0).sqrt());
+        [x, y, [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]]
+    };
+    // The slip from two hub positions and two frames' columns, the lever r straight down.
+    let slip = |h0: [f64; 3], h1: [f64; 3], r0: [[f64; 3]; 3], r1: [[f64; 3]; 3], r: f64, span: f64| {
+        let d = |i: usize, k: usize| (0..3).map(|j| r1[j][i] * r0[j][k]).sum::<f64>();
+        let w = [0.5 * (d(2, 1) - d(1, 2)), 0.5 * (d(0, 2) - d(2, 0)), 0.5 * (d(1, 0) - d(0, 1))];
+        let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        let omega = if s == 0.0 { [0.0; 3] } else { w.map(|x| x / s * specula_core::dmath::atan2_f64(s, 0.5 * (d(0, 0) + d(1, 1) + d(2, 2) - 1.0)) / span) };
+        let mut hub: [f64; 3] = std::array::from_fn(|i| h1[i] - h0[i]);
+        hub[2] += v * span;
+        let hub = hub.map(|x| x / span);
+        // ω × (0, −r, 0) in the ground plane: (ω_z r, ·, −ω_x r).
+        let (x, z) = (hub[0] + omega[2] * r, hub[2] - omega[0] * r);
+        (x * x + z * z).sqrt() * 100.0
+    };
+    let (mut pose, mut before, mut after) = (skel.rest_pose(), Vec::new(), Vec::new());
+    let (mut rotation, mut translation) = (0.0f64, 0.0f64);
+    for k in 0..=n {
+        let t = (k as f32 * dt).min(clip.duration);
+        let (t0, t1) = ((t - eps).max(0.0), (t + eps).min(clip.duration));
+        let span = f64::from(t1) - f64::from(t0);
+        sample(skel, clip, bones, t0, Base::Rest, &mut pose);
+        skel.model_space(&pose, &mut before);
+        sample(skel, clip, bones, t1, Base::Rest, &mut pose);
+        skel.model_space(&pose, &mut after);
+        for &b in &wheels {
+            let r = f64::from(skel.heads[b][1]);
+            let (m0, m1) = (&before[b], &after[b]);
+            let wide = |m: &specula_anim::math::Affine| m.cols.map(|c| c.map(f64::from));
+            let s32 = slip(m0.t.map(f64::from), m1.t.map(f64::from), orthonormal(wide(m0)), orthonormal(wide(m1)), r, span);
+            let (p0, p1) = (specula_anim::checks::chain_pose_f64(skel, clip, bones, b, t0), specula_anim::checks::chain_pose_f64(skel, clip, bones, b, t1));
+            let (a0, a1) = (p0[p0.len() - 1].1, p1[p1.len() - 1].1);
+            let s64 = slip(a0.t, a1.t, orthonormal(a0.cols), orthonormal(a1.cols), r, span);
+            rotation = rotation.max((s32 - s64).abs());
+            let most = [m0.t, m1.t, before[0].t, after[0].t].iter().flatten().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let ulp = f64::from(f32::from_bits(most.to_bits() + 1)) - f64::from(most);
+            translation = translation.max(2.0 * ulp / span * 100.0);
+        }
+    }
+    let (said_rot, said_trans) = (detail_of(c, "player_rotation_cm_s"), detail_of(c, "player_translation_cm_s"));
+    eprintln!("the plan's 20 m roll at Froude 0.01: {} against {} cm/s; player_rotation_cm_s {said_rot} (recomputed {rotation}), player_translation_cm_s {said_trans} (recomputed {translation})", c.value, c.limit);
+    assert!(rotation > 0.0 && (f64::from(said_rot) - rotation).abs() <= 1e-6 * rotation, "player_rotation_cm_s {said_rot} against {rotation}: {c:?}");
+    assert!((f64::from(said_trans) - translation).abs() <= 1e-6 * translation, "player_translation_cm_s {said_trans} against {translation}: {c:?}");
+    let by = (rules.rolling_cm_s).max(rules.rolling_ratio * detail_of(c, "hub_speed_cm_s"));
+    let limit = by + detail_of(c, "precision_rotation_cm_s") + detail_of(c, "precision_translation_cm_s");
+    assert!((c.limit - limit).abs() <= 1e-5 * limit, "the limit {} is not max(floor, ratio v) + P_rot + P_trans = {limit}: {c:?}", c.limit);
+    assert!((detail_of(c, "precision_cm_s") - detail_of(c, "precision_rotation_cm_s") - detail_of(c, "precision_translation_cm_s")).abs() <= 1e-6, "{c:?}");
+}

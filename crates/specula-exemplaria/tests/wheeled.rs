@@ -391,25 +391,33 @@ fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() 
 }
 
 /// The check's own arithmetic does not grow with the travel (the lead's decision of 2026-12-11,
-/// item 2): it reads its differences before the travel is added, so a 20 m wheel's exact roll
-/// (125.7 m a turn) reads as a share of its hub's speed what a 2 m wheel's does. Keyed 96 times a
-/// turn, where the keys' own reading is small: at Froude 8 and 20 within 1.8 times the 2 m
-/// wheel's share, at Froude 2 within 2.5 times (that 6.3 s clip keeps a reading of the pose's own
-/// single precision, about 0.5 cm/s on a 20 m rim). Measured 2026-12-11, share of the hub's
-/// speed, 20 m against 2 m: 0.00035 against 0.00019 at Froude 2, 0.00017 against 0.00015 at 8,
-/// 0.00019 against 0.00012 at 20; with the travel added in single precision first, 0.00077,
-/// 0.00039 and 0.00024 (1.53 cm/s at every count, the ulp of 125 m over the 2 ms difference).
+/// item 2): it reads its differences before the travel is added, and since build item 5 it reads
+/// each wheel's chain in f64 from the stored keys, so a 20 m wheel's exact roll (125.7 m a turn)
+/// reads as a share of its hub's speed what a 2 m wheel's does. Keyed 96 times a turn: within 2.9
+/// times the 2 m wheel's share at Froude 2, 8 and 20. The text gives no guarantee for this ratio
+/// (what it bounds is the reading against the rotation term, not one wheel against another), so
+/// 2.9 is twice the worst ratio measured: **a pin of this measurement, for the re-check.**
+/// Measured 2026-12-11 through the f64 reading (build item 5, after item 2's keys rounded once),
+/// share of the hub's speed, 20 m against 2 m: 0.000171 against 0.000153 at Froude 2 (1.113),
+/// 0.000162 against 0.000130 at 8 (1.252), 0.000153 against 0.000106 at 20 (1.447). Through the
+/// engine's f32 player before item 5 they were 0.000283 against 0.000196 (1.438), 0.000170
+/// against 0.000131 (1.295) and 0.000197 against 0.000106 (1.849: the 20 m rim's single
+/// precision, about 0.5 cm/s, which the f64 reading no longer contains); before item 2, 0.00035,
+/// 0.00017 and 0.00019 against 0.00019, 0.00015 and 0.00012; with the travel added in single
+/// precision first, 0.00077, 0.00039 and 0.00024 (1.53 cm/s at every count, the ulp of 125 m over
+/// the 2 ms difference).
 #[test]
-#[ignore = "its bounds are of the f32 check's own rounding (1.740 before build item 2, 1.849 after, bound 1.8): build item 5 reads through f64 and restates and re-measures it"]
 fn a_twenty_metre_wheel_reads_as_a_two_metre_wheel_does_as_a_share_of_its_speed() {
     let rules = MotionRules::default();
-    for (fr, most) in [(2.0, 2.5f32), (8.0, 1.8), (20.0, 1.8)] {
+    for fr in [2.0, 8.0, 20.0] {
+        let most = 2.9f32;
         let share = |r: f64| {
             let c = bare_roll(r, fr, 96.0, &rules);
             assert!(c.passed, "r {r} fr {fr}: {c:?}");
             c.value / detail(&c, "hub_speed_cm_s")
         };
         let (big, small) = (share(20.0), share(2.0));
+        eprintln!("Froude {fr}: the 20 m wheel reads {big} of its speed, the 2 m wheel {small}, a ratio of {}", big / small);
         assert!(big <= most * small, "Froude {fr}: the 20 m wheel reads {big} of its speed, the 2 m wheel {small}");
     }
 }
