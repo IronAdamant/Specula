@@ -88,6 +88,9 @@ pub enum JobKind {
     /// The start screen's disk work: a folder checked or made, the project list read or
     /// written, the clipboard read for a pasted path (`launch_window`).
     Launch,
+    /// A project mount's disk work: its folders listed and its files read (`project_mount`, and
+    /// the mount at a start).
+    ProjectMount,
     /// `sprite_bake`'s work off the engine thread: the style files read, a cell resolved into
     /// the atlas, the atlas encoded and stored.
     SpriteBake,
@@ -121,6 +124,7 @@ impl JobKind {
             JobKind::TimelineSound => "timeline_sound",
             JobKind::ModuleSound => "module_sound",
             JobKind::Launch => "launch",
+            JobKind::ProjectMount => "project_mount",
             JobKind::SpriteBake => "sprite_bake",
         }
     }

@@ -1031,7 +1031,7 @@ at once.
 | 1 | **Verifying faster**: Rust pinned; CI keeps its build and skips the full run for documents; the gate and the audit's runner in Rust, sized to what changed | 4,000 lines | |
 | 2 | **The tooling in Rust, the rest**: 81 checks and measurements, three test-data generators; no `.py`, `.sh` or `.ps1` stays tracked. Beside the other parts, each check when it is next touched, all of it before the Mac's live checks | 36,000 | 1 |
 | 3 | **The engine pays from the first hour**: a project gets its SDK from the engine; a module builds at any depth; a module-built game reaches screens, strings and saved settings; many ticks in a call and a tick other than 30 Hz; the memory helpers; conditions and scoring; then the comparison run again. **Built 2026-11-16; the comparison did not move** (the item "The first hour, measured again") | 12,000 | 1 |
-| 4 | **Form within an agent's reach** (started 2026-11-17 by the owner's word, with the research delivered: [research/library/](research/library/README.md); slice 1, the body's tables, frame and checks, is built: [design/CORPUS.md](design/CORPUS.md)): the five items, with the engine's own human figure taken to realistic (not photoreal) from proportion tables that are written first, in 2D and 3D; and the report of what light a machine can run | 15,000 | |
+| 4 | **Form within an agent's reach** (started 2026-11-17 by the owner's word, with the research delivered: [research/library/](research/library/README.md); slice 1, the body's tables, frame and checks, is built: [design/CORPUS.md](design/CORPUS.md)): the five items, with the engine's own human figure taken to realistic (not photoreal) from proportion tables that are written first, in 2D and 3D; the report of what light a machine can run; and (added 2026-12-04) the engine as the agent's optic nerve, so that a form is measured by numbers an agent can trust: [design/NERVUS.md](design/NERVUS.md) | 15,000, and 8,000 to 12,000 for the nerve | |
 | 5 | **The libraries, for any game** (added 2026-11-16, and widened the same day): people with faces, expressions and hair, and what is derived from them; animals; fantasy creatures; the undead; machines; trees, grass and plants; terrain; water. Each a generator with a seed, so nothing is a copy; rigged and animated where it moves; by code; shown in 2D and 3D; apart from Sepulcra. The research comes first | 40,000 to 60,000, and data | 4 |
 | 6 | **Game systems, the rest**: the storyline tree with captions, babble voices and the slot for voice packs; reputation; the RPG set-up; music sets | 12,000 | 3 |
 | 7 | **Sepulcra's maps 2 and 3** | 4,000, and data | 4, 5, 6 (they use all three) |
@@ -1047,6 +1047,10 @@ at once.
   reviews, research and full verification rounds, **the laptop's list runs well into the new year: February
   at the earliest**, and the Mac's part comes after that. Said to the owner on 2026-11-16, who accepts it
   ("I need this done right, not rushed").
+- **Within parts 4 and 5, the order a body is made in** (the owner, 2026-11-28:
+  [design/FABRICA.md](design/FABRICA.md)): numbers, the skeleton inside as the rig, one base surface, detail
+  sculpted on, one mesh. The `body` shape comes next after the sculpt branch, with a person as its first
+  test; the form as a sculpt node comes before faces and hands. A plan as data is noted there, not designed.
 - **Why this order** (Claude's, within "everything else to be done together"): what M6's first focus item
   asks for comes first (3); the form tools come before the library that is built with them (4, then 5);
   the game takes from both (7). The shader language and the renderer's inner interface serve the Mac and
@@ -1358,6 +1362,61 @@ at once.
   the scope talk moves a rung. **The report is built** (2026-11-19, `perf_light`:
   [design/LIGHT.md](design/LIGHT.md)): a view is drawn with each light feature left out in turn, and what
   each costs on this adapter is answered against a budget, with what the engine's light has and has not.
+- [ ] ➕ **The engine as the agent's optic nerve: numbers an agent can trust** (owner, 2026-12-04, after
+  asking how Claude sees: "a digital version of a wire, similar to the veins and organic version of
+  cables between human eyeballs and to the brain, with low order processing, but greater visual"; and
+  "I need to make this so easily enough, that you can measure and actually trust the numbers, not just
+  have to test them"). A model takes one flat picture at a time, at one sharpness, with no ruler and no
+  motion; the engine knows its scene exactly and can send facts instead of pixels.
+  [design/NERVUS.md](design/NERVUS.md) has the plan. **Part of part 4, done before part 5 begins** (part
+  5's libraries all move, and are judged by it). In order, each a small slice reviewed by a model that
+  did not write it:
+  - [ ] *The number record*: every number the engine gives about a form has its unit, what it was read
+    from and its bound (`exact`, `within ±e`, `estimate`); no measure returns a bare float; one that
+    cannot state a bound says `not measured` and why. The form checks and the corpus's proportions move
+    onto it.
+  - [ ] *Calibration in the gate*: every measure is run on shapes whose answer is known in closed form
+    (the shape library's), on corpus bodies, and on seeded faults of known size and place; its stated
+    bound must hold on every case and every seeded fault must be found, or the gate fails. A new measure
+    comes with its calibration cases or not at all.
+  - [ ] *N3, the surface's missing pieces*: turned faces (with the mesher's mend, first in the order of
+    2026-11-29), left and right compared, the near-plane cut in a frame's record.
+  - [ ] *N2 with N1, the outline and the skeleton as numbers*: widths and depths at fixed stations in
+    named views against the corpus's band, bone lengths and the pose's balance, in one answer. The
+    outline pass's review and the person's second slice are judged by it.
+  - [ ] *N5, attention*: the places found wrong, worst first, each with the engine's own crop at full
+    resolution in the form view that shows it, its numbers beside it.
+  - [ ] *N4, change and motion*: what moved between two builds or frames, and over ticks the joints'
+    tracks, a planted foot that slides, contacts, the centre of mass over the feet.
+  - [ ] *The whole*: one tool answers N1 to N5 under a ceiling, worst fault first; an independent
+    checker given its answer finds the seeded faults of the blind test of 2026-11-28 without a picture,
+    and with the picture finds the dent too.
+- [ ] ➕ **Generators within generators: a body from numbers, no sculpting** (owner, 2026-12-04: "the
+  points, connected by lines, generating a shape around those lines, connected together are the
+  bodies ... you don't need these shapes to clash but merge together ... Those lines would, at same
+  time, act as an animation skeleton"; good enough to look real, restyled to anime by numbers, and
+  serving 2D and 2.5D; "This stays within Part 4 and shape libraries", the model library coupled with
+  the generators). [design/FABRICA.md](design/FABRICA.md), "Decided: generators within generators".
+  No new crate: the generators are `specula-exemplaria`'s plans written as data; their output is an
+  ordinary recipe that `specula-model` builds; the shape library is their vocabulary; the nerve checks
+  each against its own numbers. **After the person's second slice, before part 5.** About 10,000 to
+  15,000 lines for the format and its fit, apart from faces, skin, hair and clothing.
+  - [ ] *The format, designed from the plans in hand* (`tree`, `wheeled`, `box_creature`, the machines',
+    the person's): parts, joins, repeats, mirrors, tapers and sections along a bone, every number
+    bounded, validated and compiled as Lex is; the three Rust plans rewritten in it and building the
+    same meshes.
+  - [ ] *Sections along a bone*: width, front and back depth, squareness, offset and a muscle's swell at
+    every station, as bounded formulas; the person's second slice's words, generalised.
+  - [ ] *The fit, "until they all match"*: each section's numbers adjusted inside the engine until the
+    mesh's own girths, breadths, depths and outlines meet the body's targets, with what is left over
+    reported as a short table.
+  - [ ] *Details at anchors*: a nail, an ear, a knuckle as small bounded generators placed at the
+    anchors the body keeps (with the forms as sculpt nodes, FORMAE.md 5b).
+  - [ ] *Joints that keep their volume*: corrective shapes taken from the field at key poses.
+  - [ ] *A style is numbers*: the same person as realistic and as anime by a change of numbers only,
+    and drawn flat for 2D and layered for 2.5D from the same source.
+  - [ ] *Held by the nerve*: every generated body's outline against its generator's own numbers (N2), its
+    seeded faults among the calibration cases.
 - [ ] ➕ **A library of shapes, by name, in 2D, 2.5D and 3D** (owner, 2026-11-19: "it may be worth building
   a library of shapes in 2D and 3D in this phase and save them as skeleton library alongside the human
   figures. All in Rust. Must be scalable"; and 2026-11-20, on what it is for: "so you can easily get them

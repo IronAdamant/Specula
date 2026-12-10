@@ -319,8 +319,11 @@ impl State {
                 ]),
             ),
         ]);
-        if let Some(instructions) = &self.config.instructions {
-            result.set("instructions", Json::from(instructions.as_str()));
+        // (The handler's, made now from its state, or the fixed text; a handler that panics
+        // gives the fixed text.)
+        let made = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.handler.instructions(&info))).ok().flatten();
+        if let Some(instructions) = made.as_deref().or(self.config.instructions.as_deref()) {
+            result.set("instructions", Json::from(instructions));
         }
         json_response(200, &rpc_result(id.clone(), result)).header("Mcp-Session-Id", info.id)
     }
@@ -677,6 +680,37 @@ mod tests {
         }
         assert_eq!(post(Some(&main), ping).status, 200);
         assert!(lock(&state.sessions).map.len() <= MAX_SESSIONS);
+    }
+
+    /// The handshake's `instructions` are the handler's, made then for that session; a handler
+    /// that makes none, or panics, leaves the fixed text.
+    #[test]
+    fn the_handshake_gives_the_handlers_instructions() {
+        struct Made(u8);
+        impl ToolHandler for Made {
+            fn tools(&self) -> Vec<crate::ToolDef> {
+                Vec::new()
+            }
+            fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+                ToolOutput::text("")
+            }
+            fn instructions(&self, session: &SessionInfo) -> Option<String> {
+                match self.0 {
+                    0 => None,
+                    1 => Some(format!("made for {}", session.client_name)),
+                    _ => panic!("a handler that fails"),
+                }
+            }
+        }
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"probe","version":"1"}}}"#;
+        for (kind, want) in [(0u8, "fixed"), (1, "made for probe"), (2, "fixed")] {
+            let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()) };
+            let state = State::new(config, Arc::new(Made(kind)));
+            let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers: vec![("Content-Type".to_string(), "application/json".to_string())] };
+            let r = state.handle(&Request { head, body: init.as_bytes().to_vec() });
+            let body = Json::parse(std::str::from_utf8(&r.body).unwrap()).unwrap();
+            assert_eq!(body.get("result").and_then(|r| r.get("instructions")).and_then(Json::as_str), Some(want), "{kind}");
+        }
     }
 
     /// Review probe (toolscope lane): the handler never heard of ended sessions, so per-session

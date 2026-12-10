@@ -643,6 +643,11 @@ impl Engine {
             return;
         }
         self.taste.last_pump = Some(Instant::now());
+        // (Not while a mount reads the disk: the store is not yet the project's, and the
+        // galleries it holds are read once it lands.)
+        if self.project.mounting.slot.is_busy() {
+            return;
+        }
         // Rounds made again after a restart wait until the world's models are built and its
         // cells streamed (a sight-skeptic finding: the first scene tiles after a restart were
         // drawn before the graveyard's models existed), but never longer than SETTLE_WAIT.

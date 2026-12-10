@@ -169,14 +169,50 @@ thread.
 | C6 `world_hash {verify}` | a full journal replay inline | a step job like the trace's replay spot-check: the replay a few entries per step, then the replayed world hashed in steps |
 | C7 project mirroring | `write_entry` (temporary file, `fsync`, rename, read-back) on the engine thread | the sync is planned on the engine thread (`Disk::sync_plan`: which paths, which texts), written on `Lane::Project` (`SyncPlan::execute`, which stamps each file as it writes it, so the watcher never mistakes the engine's write for an outside edit), and applied when it returns (`Disk::sync_apply`: pending writes, held files, races imported, hot reload); `project_write` and `project_patch` answer once their file is on disk, as before |
 
-### Ordering: project calls wait for a sync in progress
+### Ordering: project calls wait for a sync or a mount in progress
 
 When syncs ran on the engine thread, the engine's view of the disk (stamps, pending writes, held files) only
 changed between whole syncs. To keep that, the project calls that read or write the disk (`Snapshot`, `Commit`,
 `ModuleTexts`, `CommitFixes`) are held in order while a sync writes (`project_deferred`) and run when it ends;
-edits the watcher found wait in its channel the same way. A `project_mount`, which answers in its own call, waits
-for the sync (rare). Otherwise a commit's `refresh` could read a file the worker had just renamed into place but
+edits the watcher found wait in its channel the same way, and so does a `project_mount`. Otherwise a commit's `refresh` could read a file the worker had just renamed into place but
 not yet stamped, and import the engine's own older text as an outside edit.
+
+A mount (`project_mount`, and the start's) lists and reads its folders on a worker on `Lane::Project`
+(`project_engine::mount_work`, given the folders and the store's limits only) and is taken in when it is back
+(`Disk::take_begin`, then `take_some` once a pass, at most `LANDING_SLICE` files looked at in a pass, then `take_end` and one `disk` entry through the write policy: a start of 19,990 recipes held the engine thread 126 ms in one piece; the store cannot change between two passes (the table below), and claims taken between two passes begin the take again, twice at most; after that the take goes on, a slice a pass, and the import's own checks decide). While it runs, every agent's call that
+reads or writes the store is held in arrival order (`Engine::store_hold`, `waits_for_store`: the project calls, the
+taste tools, the model calls, the timeline tools, `task_post` with a rail, `world_undo`, `review_decide`) and handled once it has landed
+(`pump_store_held`), so no answer depends on when the worker ran; a held call is answered as any call is: within
+its deadline, or, when the deadline passes while the mount still reads, unapplied with
+`{"error": "mount_landing", "retry": true, "job": ID}` (an early call's deadline starts when the loop starts, so
+this happens only to a mount that lands more than 25 s after it).
+
+**What a mount holds** (review 6 of the catalogue lane; `project_engine::store_use` names every command with no
+catch-all, and `tests/mount_hold_guard.rs` counts, file by file, the call sites of the store's accessors in the
+engine's code, `world_undo` included, with each file's class: a new site fails until it is classified, and so does
+a new use of the store's field in `world.rs`. The guard counts text and does not follow calls: a new function in a
+listed file that reaches the store through an existing reader there, called from a command `store_use` does not
+hold, raises no count, and is caught only by reading the table below):
+
+| Path | Class |
+|---|---|
+| Project calls that read the store (`waits_for_mount`: list, read, commit, fixes, of-kind, catalogue, commit-files), the taste tools, `model_build` / `model_export` / `model_reload`, the timeline tools, `task_post` with a rail, `world_undo`, `review_decide` | held in order until it lands (`store_held`) |
+| The same project calls made on the engine thread (`sprite_bake`'s commit, through `project_call`) | held until it lands (`project_deferred`) |
+| Tools that need the store from their caller's thread (`logic_build`'s fixes, the memory and l10n tools, `model_export`'s commit, the catalogue) | send project calls, held as above |
+| The engine thread's own writes (`project_put`, `project_put_all`, `project_remove`: the taste tools' applies) | refused `mount_landing`, retryable |
+| A hosted game's timeline requests (`Game::timeline_requests`) | kept in order, served when it lands; the world ticks meanwhile, so only a game that holds its run from the request (as Sepulcra's intro does) sees the ticks it would see had the mount taken no time; one that does not sees its cutscene begin later |
+| `world_load`, `save_read` | the store is handed to the next world; a mount spanning it reads the disk again |
+| The disk sync, the watcher's edits | wait: no sync starts, the watcher's events stay in its channel |
+| The landing itself, the write policy, the journal (undo and replay of file entries), the world's accessors | the store's own machinery |
+| A replay (`world_hash` verify, desync), a test world | not the live store |
+| `disk_pump`'s store size | a figure for the disk budget; reaches no answer |
+| Every other command (world edits, sight, physics, claims, ...) | touches no project file |
+ `model_build` reads its recipe from the disk, not the store, and is held all the same: an agent's
+`project_write` then `model_build` must build what the write wrote. A write the engine makes for itself while a
+mount reads is refused `mount_landing` (retryable), never answered from a store that is not yet the project's. No
+sync starts and the watcher's edits wait; a second mount is refused `job_busy` naming the owner, and the owner
+alone cancels it; at shutdown a mount in progress is stopped and answered `shutting_down`. A world replaced
+meanwhile is never given the read: the disk is read again after the replacing world's files are written.
 
 Autosaves and explicit saves share `Lane::World`; an explicit save asked for while one is writing waits in a
 short queue (4), and `world_load` writes the waiting saves first.

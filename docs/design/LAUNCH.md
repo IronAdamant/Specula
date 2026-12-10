@@ -110,6 +110,12 @@ The same executable. A first argument that is a word is a command: it answers on
 output as JSON and exits, in a process that never becomes an engine. Arguments that start with
 a flag (or none) are the engine's own, as before.
 
+`specula list`, `specula tools` (with no filter), `specula open` and `specula new` answer first
+with `orientation`: where the tools, the shape library and the project's own assets and notes
+are, made by the one function the engine's handshake uses ([ORIENTATION.md](ORIENTATION.md)).
+`list` gives the one running engine's; with none or several, the text for no project. None of
+them ever gives the list of a person's projects in it.
+
 ```
 specula                          the start screen
 specula projects                 the projects worked on, most recent first

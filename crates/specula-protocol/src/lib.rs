@@ -138,6 +138,13 @@ pub trait ToolHandler: Send + Sync + 'static {
     /// session limit. Per-session state kept for it can go.
     fn session_closed(&self, _session_id: &str) {}
 
+    /// The `instructions` the `initialize` result gives `session`, made at the handshake from
+    /// the handler's state then (`None`: [`ServerConfig::instructions`], a fixed text). Asked
+    /// after [`ToolHandler::session_opened`] accepted the session.
+    fn instructions(&self, _session: &SessionInfo) -> Option<String> {
+        None
+    }
+
     /// Changes whenever `session`'s tool list does; the server then sends the session
     /// `notifications/tools/list_changed` (default: never changes).
     fn list_version(&self, _session: &SessionInfo) -> u64 {

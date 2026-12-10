@@ -1543,6 +1543,16 @@ impl Game for Shell {
         if !self.events_out.is_empty() {
             j.set("events", Json::arr(self.events_out.iter().map(|(name, data)| Json::arr([Json::from(name.as_str()), Json::from(specula_core::base64::encode(&data.encode()).as_str())]))));
         }
+        // What the game kept for the player at this moment (the game file's `keep`; a name
+        // with nothing kept yet is not in it). A player's load does not take it: the player's
+        // file is newer. A run by a script does (`put_back`), so that a search's ways do not see
+        // what another way kept. A value larger than one the game may keep is left out: the
+        // game never kept it (a player's file changed by hand; `tell_kept` says so), and a save
+        // the engine writes must load, where `parse_state` refuses such a value.
+        if !self.game.keep.is_empty() {
+            let fits = |v: &&Json| v.to_string().len() <= MAX_KEPT_BYTES;
+            j.set("kept", Json::Obj(self.game.keep.iter().filter_map(|(name, _)| self.kept.kept(name).filter(fits).map(|v| (name.clone(), v.clone()))).collect()));
+        }
         Some(Ok(j.to_string().into_bytes()))
     }
 
@@ -1571,7 +1581,23 @@ impl Game for Shell {
             let data = specula_core::base64::decode(data).ok().and_then(|bytes| Value::decode(&bytes).ok()).ok_or_else(|| format!("the game's part of the save has an event ('{name}') whose data cannot be read"))?;
             events.push((name.to_owned(), data));
         }
-        Ok(Box::new((phase, j.get("ended_at").and_then(Json::as_u64), runs, events)))
+        // (A save from before the kept values were in it has none: a load by a script then
+        // keeps what it has, as every load did.) Names this game no longer keeps are left out.
+        let kept = match j.get("kept") {
+            None => None,
+            Some(kept) => {
+                let kept = kept.as_object().ok_or("the game's part of the save has kept values that are not a map of names")?;
+                let mut out = Vec::new();
+                for (name, value) in kept.iter().filter(|(name, _)| self.game.keep.iter().any(|(k, _)| k == name)) {
+                    if value.to_string().len() > MAX_KEPT_BYTES {
+                        return Err(format!("the game's part of the save keeps '{name}' larger than a kept value ({MAX_KEPT_BYTES} bytes)"));
+                    }
+                    out.push((name.clone(), value.clone()));
+                }
+                Some(out)
+            }
+        };
+        Ok(Box::new(Saved { phase, ended_at: j.get("ended_at").and_then(Json::as_u64), runs, events, kept }))
     }
 
     fn apply_state(&mut self, _: &mut Ctx, state: Box<dyn std::any::Any>) {
@@ -1661,7 +1687,7 @@ impl Shell {
             // (A value larger than one the game may keep was not written by it: a file changed
             // by hand. It is not told.)
             if value.to_string().len() > MAX_KEPT_BYTES {
-                note(&mut self.problems, format!("\"keep\": '{name}' in the settings file is larger than a kept value ({MAX_KEPT_BYTES} bytes): not told to the rules"));
+                note(&mut self.problems, format!("\"keep\": '{name}' in the settings file is larger than a kept value ({MAX_KEPT_BYTES} bytes): not told to the rules, and left out of saves"));
                 continue;
             }
             let told = Value::map().with("name", name.as_str()).with("value", Value::from_json(value));
@@ -1717,25 +1743,53 @@ const MAX_KEPT_BYTES: usize = 4096;
 /// takes ([`crate::user_settings::MAX_BYTES`]), with room for the settings.
 const MAX_KEPT_TOTAL: usize = 48 << 10;
 
+/// The game's part of a save, read ([`Game::parse_state`]).
+#[derive(Debug, PartialEq)]
+struct Saved {
+    phase: Phase,
+    ended_at: Option<u64>,
+    runs: u64,
+    /// What the modules had still to be told.
+    events: Vec<(String, Value)>,
+    /// What the game kept for the player when the save was made (`None`: a save from before
+    /// they were in it).
+    kept: Option<Vec<(String, Json)>>,
+}
+
 impl Shell {
     /// Puts the run back as a save had it ([`Game::apply_state`]).
     fn put_back(&mut self, state: Box<dyn std::any::Any>) {
-        if let Ok(saved) = state.downcast::<(Phase, Option<u64>, u64, Vec<(String, Value)>)>() {
+        if let Ok(saved) = state.downcast::<Saved>() {
             let saved = *saved;
-            self.run.restore(saved.0, saved.1, saved.2);
+            self.run.restore(saved.phase, saved.ended_at, saved.runs);
             // What was pressed before the load was pressed in another run: it is not told to
             // the modules the save brought back. What the saved game's modules had still to
             // be told is.
-            self.events_out = saved.3;
+            self.events_out = saved.events;
             // A quit asked before the load was asked in another run: the game brought back has
             // asked for none (no save holds one; a run that quit is over).
             self.quit = false;
-            // And what the game keeps for the player, which no save holds: the rules a save
-            // brought back have its own values, older than the player's.
+            // In a run by a script, what the game kept for the player is put back as it was
+            // when the save was made: every value the run kept since was kept by a way that the
+            // game loaded has not taken (`specula find` loads one save after another, and a way
+            // that saw the best score another way had kept could win where the script alone,
+            // from the start, does not). It is not written to a player's file for that: the
+            // next value the rules keep is (and in a search nothing is ever written:
+            // `UserSettings::searched`). A player's load keeps the player's file, which is
+            // newer than any save.
+            if let (true, Some(kept)) = (self.script_player, &saved.kept) {
+                for (name, _) in &self.game.keep {
+                    match kept.iter().find(|(k, _)| k == name) {
+                        Some((_, value)) => self.kept.keep(name, value.clone()),
+                        None => self.kept.forget(name),
+                    };
+                }
+            }
+            // And the rules a save brought back are told what the game keeps for the player.
             self.kept_seen.clear();
             self.tell_kept();
             // The clock is as the phase says: only a run under way ticks.
-            self.clock_wish = Some(saved.0 != Phase::Running);
+            self.clock_wish = Some(saved.phase != Phase::Running);
             self.laid_out = None;
             self.stale = true;
         }
@@ -1763,6 +1817,70 @@ mod tests {
         let mut out = Vec::new();
         shell.take_module_events(&mut out);
         out
+    }
+
+    /// In a run by a script, a save put back brings back what the game kept for the player as
+    /// it was when the save was made, and the rules are told that, not what a later way kept
+    /// (a review, 2026-12-04: `specula find` loads one save after another, so one of its ways
+    /// saw the best score another had kept, and its replay from the start loaded the same way:
+    /// it could answer a script that does not win alone). A player's load keeps the player's
+    /// newer file, as before; and a save from before kept values were in it changes nothing.
+    #[test]
+    fn a_scripts_load_puts_back_what_was_kept_when_the_save_was_made() {
+        let game = GAME.replace("\"outcome\"", "\"keep\": { \"best\": \"gate.best\" }, \"outcome\"");
+        let told = |shell: &mut Shell| events(shell).into_iter().filter(|(name, _)| name == "kept").map(|(_, data)| data.get("value").and_then(Value::as_f64)).collect::<Vec<_>>();
+        for script in [true, false] {
+            let mut shell = Shell::build("gate", ShellFiles::builtin(&game)).expect("a shell");
+            if script {
+                shell.played_by_script();
+            }
+            let at_start = shell.save_state().unwrap().unwrap();
+            shell.kept.keep("best", Json::from(10u64));
+            let at_ten = shell.save_state().unwrap().unwrap();
+            // Another way of the search keeps more.
+            shell.kept.keep("best", Json::from(30u64));
+            events(&mut shell);
+            let parsed = shell.parse_state(&at_ten).unwrap();
+            shell.put_back(parsed);
+            if script {
+                assert_eq!(told(&mut shell), [Some(10.0)], "a script's load tells the rules what was kept when the save was made");
+                assert_eq!(shell.kept.kept("best"), Some(&Json::from(10u64)));
+                // From the start, where nothing was kept: nothing is kept, and nothing told.
+                let parsed = shell.parse_state(&at_start).unwrap();
+                shell.put_back(parsed);
+                assert_eq!((told(&mut shell), shell.kept.kept("best")), (Vec::new(), None));
+                // A save from before kept values were in it leaves them as they are.
+                shell.kept.keep("best", Json::from(30u64));
+                let parsed = shell.parse_state(br#"{"format": "specula.shell.save.v1", "phase": "running"}"#).unwrap();
+                shell.put_back(parsed);
+                assert_eq!(told(&mut shell), [Some(30.0)]);
+            } else {
+                assert_eq!(told(&mut shell), [Some(30.0)], "a player's load keeps the player's newer value");
+            }
+        }
+        let shell = Shell::build("gate", ShellFiles::builtin(&game)).expect("a shell");
+        let big = format!(r#"{{"format": "specula.shell.save.v1", "phase": "running", "kept": {{"best": "{}"}}}}"#, "x".repeat(MAX_KEPT_BYTES));
+        assert!(shell.parse_state(big.as_bytes()).is_err(), "a kept value larger than one the game may keep is refused");
+        assert!(shell.parse_state(br#"{"format": "specula.shell.save.v1", "phase": "running", "kept": 3}"#).is_err());
+    }
+
+    /// A save the engine writes always loads: a kept value larger than the game may keep (a
+    /// player's file changed by hand) is left out of the save, with the problem said, where
+    /// before it was written and every save of the session was refused at load (review 1 of
+    /// the hardening lane, 2026-12-05).
+    #[test]
+    fn a_save_with_an_oversized_kept_value_in_the_players_file_still_loads() {
+        let game = GAME.replace("\"outcome\"", "\"keep\": { \"best\": \"gate.best\", \"run\": \"gate.saved\" }, \"outcome\"");
+        let mut shell = Shell::build("gate", ShellFiles::builtin(&game)).expect("a shell");
+        let file = format!("{{\"format\": \"specula.settings.v1\", \"values\": {{\"kept.best\": \"{}\", \"kept.run\": 7}}}}", "x".repeat(MAX_KEPT_BYTES));
+        shell.use_settings(Some(&file), &SettingsStore { kind: "per_user", agents_save: false, problem: None });
+        assert!(shell.kept.kept("best").is_some(), "the player's file is read as it is");
+        shell.tell_kept();
+        let save = shell.save_state().unwrap().unwrap();
+        let parsed = shell.parse_state(&save).expect("a save the engine wrote loads");
+        let saved = parsed.downcast::<Saved>().unwrap();
+        assert_eq!(saved.kept, Some(vec![("run".to_owned(), Json::from(7u64))]), "the value that fits is kept, the other left out");
+        assert!(shell.problems.iter().any(|p| p.contains("'best'") && p.contains("left out of saves")), "{:?}", shell.problems);
     }
 
     /// What the game keeps for the player is told to the rules before a run begins, once a
@@ -2222,8 +2340,8 @@ mod tests {
         // The game's part of a save, and back.
         let bytes = shell.save_state().unwrap().unwrap();
         let parsed = shell.parse_state(&bytes).unwrap();
-        let saved = parsed.downcast::<(Phase, Option<u64>, u64, Vec<(String, Value)>)>().unwrap();
-        assert_eq!(*saved, (Phase::Ended(Ended::Lost), Some(77), 1, Vec::new()));
+        let saved = parsed.downcast::<Saved>().unwrap();
+        assert_eq!(*saved, Saved { phase: Phase::Ended(Ended::Lost), ended_at: Some(77), runs: 1, events: Vec::new(), kept: None });
         // What the modules have still to be told is in the save, each number the kind it
         // was, and a load tells it in place of whatever waited before the load.
         shell.events_out = vec![("run".to_owned(), Value::map().with("phase", "start").with("tick", 5i64).with("speed", 0.5))];

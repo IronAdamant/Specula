@@ -166,7 +166,8 @@ fn mean(xs: &[f64]) -> f64 {
 
 /// Reads a data file: the measured columns (from the one after the subject's id to
 /// `wristheight`) and the age, each person a row, lengths in millimetres, weight in kilograms
-/// (the file has it in tenths of one) and age in years, with the links after them.
+/// (the file has it in tenths of one; the file has the interpupillary breadth in tenths of a
+/// millimetre too, and it is read as millimetres) and age in years, with the links after them.
 fn read(path: &Path, sex: usize) -> Result<People, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
@@ -182,6 +183,7 @@ fn read(path: &Path, sex: usize) -> Result<People, String> {
     names.push("age".to_owned());
     let at = |name: &str| names.iter().position(|n| n == name).ok_or_else(|| format!("no {name} column"));
     let (weight, stature, trochanterion, bicristal) = (at("weight")?, at("stature")?, at("trochanterion_height")?, at("bicristal_breadth")?);
+    let pupils = at("interpupillary_breadth")?;
     let mut rows = Vec::new();
     for (n, line) in lines.enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let cells: Vec<&str> = line.split(',').collect();
@@ -192,6 +194,7 @@ fn read(path: &Path, sex: usize) -> Result<People, String> {
         }
         row.push(number(cells.get(age).ok_or_else(|| format!("line {}: no age", n + 2))?)?);
         row[weight] /= 10.0;
+        row[pupils] /= 10.0;
         rows.push(row);
     }
     if rows.len() < 100 {

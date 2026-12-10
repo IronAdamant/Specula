@@ -2,462 +2,187 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-11-28**.
+next** only. Last updated **2026-12-10**.
 
-**The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**: this page as it stood on
-2026-11-21 before it was cut down (the owner's words by date, every review round of M6 part 4,
-how M3 to M5 ran, the measured baselines). It is not loaded into a session; open the part you
-need. Older history is in [CHANGELOG.md](CHANGELOG.md). The page was cut because it is read in
-full at the start of every session and had grown to 228 KB, most of it the history of review
-rounds.
+**The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
+stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
+current-state sections as they stood on 2026-12-09 (every lane, review round, merge and gate of
+M6 part 4 from 2026-11-21 on, and the comparison against a plain build); what this page drops
+since then is added at its end, by date. It is not loaded into a
+session; open the part you need, by date. Older history is in [CHANGELOG.md](CHANGELOG.md). The
+page is cut when it grows, because it is read in full at the start of every session: at 228 KB on
+2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
+written, the day before goes to the history file, word for word.**
 
-## Right now (2026-11-28)
+## Right now (2026-12-10: resumed at the owner's word)
 
-- **Where the lanes stand (2026-11-28, early morning). Read this before the table of
-  2026-11-24 below, which it overtakes.** The owner, 2026-11-27: "Complete everything as before
-  but do not push into part 5. I want libraries set up"; agents are Opus and Sonnet with a
-  stated effort, used leanly (lanes' rule 18; the Relatum note `m6/part4/economy`); **at 80% of
-  the weekly usage, pause and advise** (the lead cannot read the meter: the owner gives
-  readings; 22% at 22:17 on 2026-11-27, about 3% an hour with ten agents; start nothing new
-  past 65%).
-  - **Merged, gated and pushed (`origin/main` is `f165302b`):** the fire simulation
-    (`specula-elementa`), the timing tests' two rounds, the 2D sprite baker, the shape
-    library's stage 4. **The full gate passed on `f165302b`** (3,756 tests, repeats, slow
-    workers, speed, clippy for both targets, both builds). The gate before it failed on one
-    speed budget (`specula-studio`, `reading_the_largest_record_is_bounded`: 467 ms against
-    400; 220 ms quiet, 368 to 750 ms with other builds on the machine): the budget is now a
-    second, with the measurements beside it (`bf0136dc`, by the lead, not reviewed). The live
-    checks were not run whole.
-  - **In review or a fix round, each in its own worktree:** the sculpt branch (`C:/sl-mesh`,
-    `m6-sculpt`: a quick range for a flat ellipsoid and two weights at zero are with a second
-    reviewer; the creature `body` lane waits on its merge); the sample library's stage S0
-    (`C:/sl-tpl`: the relation check over the size, with a fourth reviewer); Sepulcra's
-    elemental stones (`C:/sl-turres`: wind and frost are checked when content loads, with a
-    fourth reviewer); soft edges (`C:/sl-edge`: the ordinary cases all build; a fifth builder
-    has the heart at detail 256, a tip thinner than the floor, and a named refusal for
-    parallel sides that meet at once); the catalogue (`C:/sf-formae`: a finisher is running
-    its seeded faults, live checks and stall measurements); elements in the engine
-    (`C:/sl-elem6`, third builder).
-  - **Effects:** the particle and effects lanes are joined on `m6-fx` (`C:/sl-fx`): one
-    pipeline, the measured flash check on the caller's thread, nothing ever "pending a flash
-    verdict". The look lane (`m6-effectus-look`) is being merged onto it. **The look lane's
-    colour rule is wrong** (one colour given turns the red hold off for the library's own
-    reds beside it: `C:/lv/lanes/rev-fxlook/fxlook-review2.md`) and is the next job on that
-    branch, then the Rust port of `scripts/vfx_check.py` (it fails against the new pipeline),
-    one review of the whole branch, and the look's next round
-    (`C:/lv/lanes/fxlook/4/picture-check-4.md`). **The flash governor is not built: lightning
-    is shown to nobody before it is.**
-  - **The lead's queue** is `C:/lv/lanes/QUEUE.md`; the decisions are the `*-decisions.md`
-    files beside the lanes' rules (`sculpt-` and `margo-decisions.md` are new). Research round
-    eight, section A (soft edges) is in `docs/research/library/R8-*`; sections B to D are
-    asked for and not delivered.
-  - **What the night taught:** four builders ran past the 350k-token hand-back (to between
-    440k and 540k); two finishers stopped with work uncommitted and no report and had to be
-    resumed; in four lanes a reviewer's seeded fault passed tests the builder had called
-    able to fail. A narrowed re-review costs about 250k tokens; six of the seven tonight
-    found something that had to change before a merge.
-- **The measuring is over; part 4 and the libraries are next (the owner, 2026-11-24).** After
-  two readers' assessments of Day Market again: "Fix them but after that, we're no longer
-  doing any further testing. We did as much reduction as we can. We need to move on with
-  finishing shape, sfx, recipe and template libraries, and then rest of part 4 and onwards."
-  The corrections are made ([LEVERAGE.md](docs/design/LEVERAGE.md), the last part). No more
-  `examen leverage` builders or judges, and no further debugging toward cost parity, unless
-  the owner asks. Where the cost stands: about two to three times a plain build on jobs of
-  this size, nearly the same game delivered; cheaper on one job (the 3D change, 0.68). The
-  bullets below on the comparison are the record of how it got there, not work in hand. The
-  pause on part 4 of 2026-11-22 ("We're still paused on shape, recipe, template, and sfx")
-  is lifted by this.
-  **Subagents, as many as the work needs (the owner, 2026-11-24):** "I want you to run as
-  many sub agents as you need to get sfx (sfx meaning like lightning, fire, and all that),
-  and then the template and so on. How you do it is at your discretion. But I want it done".
-  This replaces "by hand only" below for part 4 and the libraries. Lanes in worktrees of
-  their own, each reviewed by a model that wrote none of it before the lead merges, pictures
-  checked by a model that did not take them; `model` always passed (Opus for builders and
-  reviewers, Sonnet for picture checks). The machine's memory is the limit, not the owner
-  (`CARGO_BUILD_JOBS=3` a lane). The lanes' shared rules:
-  `.swarmnotes/m6/part4/lanes-2026-11-24/rules.md`. **Started 2026-11-24:** the sculpt's box
-  mend, finished from where it stopped (`C:/sr-k30`, `m6-bounds2`; the shape library's forms
-  as sculpt nodes wait for it); a project's catalogue and the orientation, finished from the
-  18 uncommitted files (`C:/sf-formae`, `m6-formae`); the effects library, its design note
-  and build plan first (`C:/sl-fx`, `m6-effectus`); the library of sample assets, its design
-  note and build plan first (`C:/sl-tpl`, `m6-exemplar`). Scratch: `C:/lv/lanes/`. Probe
-  ports 7800 to 7839, ten a lane.
-  What part 4 had open is in the table below and under "Where M6
-  stands".
-- **Where the lanes stand (2026-11-24, late).** A lane is merged only on a "merge" from a
-  model that wrote none of it; every builder's report so far claimed more than its review
-  found. Reviews are in `C:/lv/lanes/rev-*/`, picture checks in each lane's scratch folder
-  (`picture-check*.md`), the lead's decisions in the four `*-decisions.md` files beside the
-  rules.
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (the page file), drive C: (49 GB free that morning, so new
+  worktrees go on D:), one builder a worktree, and the gate, which runs one at a time on the
+  working line. **The first wave, from `1f7be6d1`** (each agent's report is in its scratch
+  folder under `C:/lv/lanes/`; none is merged until a model that wrote none of it says so):
+  - the lips coded, item 1 below (`C:/sl-homo`, `m6-homo`; `homo/58`);
+  - the skin's build item 2, the widths and the map read on the field (`C:/sl-nerv3`, a new
+    branch `m6-cutis`; `cutis/1`);
+  - the brow's own rule as text (`D:/sl-brow`, `m6-supercilium`; `brow/1`) and the toes' joints
+    as text (`D:/sl-toes`, `m6-digiti`; `digiti/1`), each to be reviewed before it is coded;
+  - two reviews owed: section 11's lips, chin, B12 and grid parts as text (`rev-nerv4/22`), and
+    the head gauge's fix round with the fingers' depths as code (`rev-nerv4/23`), in the
+    detached worktrees `D:/sl-rev` and `D:/sl-rev2`;
+  - a read-only survey of the six unmerged lanes and the hardening slice's list
+    (`survey/1/REPORT.md`), from which the fix rounds of item 6 are briefed.
+  The lead's reading of "resume everything" (the lead's, not the owner's words): the order
+  below, with item 6's independent lanes run beside the person's work; the mesher stays parked.
+- **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
+  carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
+  shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
+  `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check out `m6-una`
+  itself). The last full gate passed on `7be43bf4` (4,513 tests); the texts after it passed the
+  sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
+  definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
+  4,513 tests). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
+- **The direction, in the owner's words** (each by date in the history file).
+  - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
+    libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
+    libraries and all that" (2026-12-06). The measuring against a plain build ended on 2026-11-24
+    (about two to three times a plain build on jobs of that size, cheaper on one:
+    [LEVERAGE.md](docs/design/LEVERAGE.md)).
+  - *The mesher is parked* (2026-12-05: "We will return to it eventually, but we need to get to
+    work on building everything else"): no mesher work of any kind, the outline pass (`m6-ora`)
+    and the proof lane's mesher (`m6-probatio`) included, until the owner reopens it, and that
+    only after the nodes, the numbers, the features and the skin work (2026-12-07). A comparison
+    with today's mesher is a number to report, never a reason to build a replacement.
+  - *The mesh tied to the numbers* (2026-12-06: "link the mesh with the numbers and make sure
+    they're accurate and in one"): named nodes carry the numbers, a style is a change of numbers
+    at the same nodes, and it is an instrument that changes nothing about how a mesh is made. The
+    rule every agent follows is the Relatum note `m6/part4/mesh-tied-to-field-2`.
+  - *Features at the nodes* (2026-12-07): eyes, nose, mouth, fingers, toes, "All linked to
+    original nodes and numbers"; creatures later, by the same system. One baseline human form; a
+    population is a named set of numbers at the same nodes. A number with no measurement uses
+    the filed sources, scaled and labelled; a non-commercial source is a comparison, never a
+    number's source (the lead's default, not overturned). What nobody measured is worked out and
+    labelled the engine's own.
+  - *How:* a derivation is written and reviewed as text before it is coded ("We shouldn't be
+    patch"; "Maths is the key here", 2026-12-05). Say at the time when a path is stalling and
+    propose the change (2026-12-06).
+- **Where the person stands** (all in `specula-model` unless said; the design texts are
+  [FABRICA.md](docs/design/FABRICA.md), [NERVUS.md](docs/design/NERVUS.md) and
+  [DISTANCE_FIELDS.md](docs/design/DISTANCE_FIELDS.md) section 7).
+  - *On the main line, gated:* the body's one field (`caro`: sections with a front, a back and a
+    place; a group of parts with its own join width, 7.16); a person from a measured body
+    (`homo`; the pelvis and thighs derived; what is out is a public table, `OUT_AT_THE_LIMITS`
+    and `Homo::unheld`, each row held by a test); the instruments (`specula-core` `numerus`, a
+    reading with unit, source and bound; `nervus`: the skeleton and the outline as numbers,
+    `ambitus` reading the outline from the field as certified intervals, `cujus` saying whose
+    surface a point is on, `vinculum` placing named nodes on the true surface, `planum` a plan's
+    data, `caput` the head-height gauge); interval enclosures (`intervallum`, `inclusio`,
+    `potentia`: instruments only, 41 to 48 microseconds a culled reading against a target of
+    20); the skin's weight rule (`cutis`); the nodes view (`sight_nodes`, with labels).
+  - *Features, as numbers-only nodes:* the face (`homo/facies.rs`: 52 nodes, each number with its
+    source and range; its anchor, FABRICA section 11 L1 to L7, built on 2026-12-09), the hand
+    (`homo/manus.rs`: 29 nodes, the fingers' lengths corrected, depths at nine joints) and the
+    foot (`homo/pes.rs`: 13 nodes): 489 nodes a person.
+  - *Written and not built* (FABRICA section 11, its last parts): the lips in depth (M0 to M5),
+    the chin left as it is (C1 to C5), what research file B12 gives, and both counted over the
+    4,476-body grid (the lead's recommendation: P18 reported with Celebi's range beside it, not
+    attached).
+  - *Known wrong, and left:* the body is not showable as a human figure (the pictures of
+    2026-12-06: half a head, a slab for a trunk, mittens for hands; it is what the generator
+    asks for, not the mesh's fault); a person has no rig (the skin is not bound: no widths, no
+    binding); the mouth's four points lie at one depth, 2 mm behind the subnasale; the brow's
+    three points share one height and depth; the toes' `mtp` nodes are 10 to 25 mm behind the
+    joints; the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
+    waist too close to the crotch; two people in one recipe are refused at default levels of
+    detail (owed: a budget planned across a recipe's parts).
+- **Next, in order** (the owner's order of 2026-12-04 with the mesher's steps out, as it stood at
+  the pause):
+  1. The lips coded from M1 to M3 with P18 as a reported reading; the grid's counts are in the
+     text and the coder pins them with a grid test of its own. One coder.
+  2. The brow's own rule. The split of `homo_unheld`'s head row.
+  3. The toes' joints as text (FABRICA section 12, "What research file B11 gives the toes and
+     the fingers": read by the lead, not reviewed; rig item 27 needs a rule before it hinges a
+     bone on `dip`).
+  4. Build items (d) and (e) of section 11; text item (g)'s remainder; the nodes view's small
+     round (labels for digits, the depth test for hidden nodes); the extremum instrument and
+     carving as text; study parts (a head, a hand, a foot alone at their own grid); the head.
+  5. Beside it: the skin's widths on the field, the rig and the binding; the enclosure's next
+     cost round.
+  6. Then: the person's remaining slices (the upper arm under the acromion, the ankle, the
+     skull, sex in the outline, the fit to the measured body); plans as data (generators within
+     generators, FABRICA.md); the fix rounds (the shape library's stage 5, Elementa in the
+     engine, effects and the flash governor, without which lightning is shown to nobody); trees,
+     soft edges, machines; the nerve's attention (N5) and change and motion (N4) before part 5.
+- **Owed a review by a model that did not write it** (the lead's own work, or a fix round checked
+  only from exit codes): the grid counts and B12's reading in FABRICA section 11; the fix rounds
+  of the lips' text, the chin's text, the anchor's text (after review 20) and the two texts of
+  review 18; the head gauge's fix round (`nervus::caput`); the fingers' depths (reviewed by the
+  lead by hand); FABRICA section 12's reading of B11; the corrector's own parts of "Features at
+  the nodes"; in 7.16, Lemma 5, the band formula, (e) 5 and the restated ratio, and the wedge
+  check of (h); the enclosure's inward walk (held by no test) and 7.13's selector (no seeded
+  fault). Older, from the table of 2026-11-21 in the history file and not known closed: the
+  by-hand work of 2026-11-21 and 22, `roundness`'s small mends, the fifth rounds of faceting and
+  of the light report, the silhouette measure's seventh version.
+  **Until a reviewer says merge:** give no style a `max_facet_deg`; do not give `roundness` to a
+  shape that is thin along one axis; no preset asks for a shape language.
+- **Owed, and in no lane:** the second hardening slice (the minors of the review of 2026-12-04;
+  Sepulcra's `tools.rs` disk work on the engine thread; `specula tune --settings DIR` writes
+  kept values as `find` did; a broken `vision.json` at start should say to restart); turned
+  faces as an instrument on the number record; `mesh.area`'s bound (loose by about 77 times);
+  the atlas in `specula-corpus`; levels of detail 1 and 2 fold (`lod.rs`); `asset_streams` at a
+  19,990-recipe start (16.8 s); 81 scripts still to port (part 2).
+- **With the owner, beside the list at the end of this page:** whether the hand's rest pose
+  should be the survey's spread hand, not 6 degrees; research file B10 on public `main`
+  reproduces rows of two non-commercial papers (trim them or not, and who); Gemini as an
+  independent reviewer (being assessed; nothing is set up). **With the research side:** request
+  18 (Kennedy's tragion heights, a women's sellion) is not answered; the thumb's angle
+  (request 5) and the fingers' girths (request 6) stay unresolved until it answers.
+- **Branches not merged, each in a worktree of its own** (state and reviews by lane in the
+  history file; none is touched without the owner's order of work reaching it): `m6-ora`
+  (`C:/sl-ora`) and `m6-probatio` (`C:/sl-prob`), parked with the mesher; `m6-formae5`
+  (`C:/sl-f4b`, review "do not merge"); `m6-elementa-engine` (`C:/sl-elem6`, "do not merge");
+  `m6-fx` (`C:/sl-fx`), with `m6-effectus-look` (`C:/sl-fxlook`) and `m6-scintilla2`
+  (`C:/sl-scin`) joined into it; `m6-arbor` (`C:/sl-tree`); `m6-margo` (`C:/sl-edge`);
+  `m6-machina` (`C:/sl-mach`); `m6-body` (`C:/sl-body`, rejected by the lead, overtaken by
+  `caro`); `x-facies-three` (`C:/sl-certa`, an experiment, never merged).
 
-  | Lane (branch, worktree) | State |
-  |---|---|
-  | Elementa, the simulation of fire, cold and wet (`specula-elementa`) | **merged** after five reviews |
-  | Tests that depended on the machine's speed, round one | **merged**; round two running in `C:/sl-clock` (three more seen failing under load: a lighting test, a thread-time test, a streaming test) |
-  | Library research, round seven | **filed and checked** (`docs/research/library/`, the README's last part) |
-  | Sculpt box (`m6-bounds2`, `C:/sr-k30`) and mesher (`m6-mesher-skip`, `C:/sl-mesh`) | each reviewed to "merge"; being joined as `m6-sculpt` in `C:/sl-mesh` (the box review's item M: the mesher's column ranges must read an outline, or they are charged about 770 times too little); one more review, then merge |
-  | A `body` shape for creatures (`m6-body`, `C:/sl-body`) | **rejected by the lead** for visible rims between parts; a third builder after the sculpt merge: one field, one meshing, then simplify (`body-decisions.md`) |
-  | Shape library stage 4, 25 more forms (`m6-formae4`, `C:/sl-f4`) | round 2 built (the cap cutter's three faults mended); second review running; pictures: 21 of 25 read as named, bell, baluster, cup and bead doubtful |
-  | Soft edges past an inset's events (`m6-margo`, `C:/sl-edge`) | round 2 built (work bounded); second review running; **no new pictures taken**: the look findings wait for a third builder |
-  | Catalogue and orientation (`m6-formae`, `C:/sf-formae`) | builder mending the first review |
-  | Effects library, engine side (`m6-effectus`, `C:/sl-fx`) | round 2 built (compositions off the engine thread, gore setting, light fade); second review running |
-  | Effects' look (`C:/sl-fxlook`) | second round of look work running; second picture check: fire, explosion, campfire, sparks read; bonfire, torch, blood, impact barely; welding no |
-  | Particle additions: beams, rings, wind, measured flash check (`C:/sl-scin`) | fifth builder finishing the flash check, which scores an effect with the watch's own code |
-  | Elementa in the engine, stage 6 (`m6-elementa-engine`, `C:/sl-elem6`) | built; first review running |
-  | Sample library, stage S0 (`m6-exemplar`, `C:/sl-tpl`) | builder mending the first review |
-  | Sprite baker (`m6-sprite`, `C:/sl-bake`) | first review: do not merge (a bake started from a shell loses its GPU pin and re-uploads the model every cell); fourth builder mending |
-  | Sepulcra's elemental stones and the exploding dead, rules (`m6-turres`, `C:/sl-turres`) | builder mending the first review; maps, models, strings and balance are stage 2 |
+## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
-- **The owner's decisions of 2026-11-24, for the lanes.**
-  - *Effects are made by code and mathematics, never drawn images or sprite sheets* ("I believe
-    those effects result better through maths, and code"); when one looks weak, the fix is
-    better mathematics.
-  - *Fire destroys things itself.* The lead's reading, put to the owner as theirs to overturn:
-    of things; `flesh` is charred and the rules are told, so that a creature's death stays the
-    game's.
-  - *Blood on hit, with gore.* Gore is a project owner's setting, unset in a new project; the
-    agent asks the owner. The owner's own: on.
-  - *Lightning:* at most three flashes; every bolt random in shape and always ending on its
-    target.
-  - *Sepulcra tests the elements:* stones of fire, lightning, frost, wind (no damage: it pushes
-    the dead back in their lane by physics and recharges each shot) and earth (rising spikes),
-    and an exploding dead that breaks the walls of the lane beside it and still bursts when
-    killed. They go on the shipped maps.
-  - *Research gaps are filled by working them out* (derivation, scaling, reference pictures,
-    building in the engine and looking), recorded as the engine's own estimate and never as
-    measured.
-  - Documents for the second reader go to the folder the owner named for them (not written
-    here: it is private), and are announced only once they are there.
-- **Disk and the person's own things (lanes' rules 13 to 16).** The drive fell from 317 GB free
-  to 20 in a day from per-lane and per-reviewer build folders: lanes build with
-  `CARGO_INCREMENTAL=0`, make no second target folder (a reviewer builds in the lane's own
-  worktree) and stop under 15 GB free; a merged lane's `target` is deleted. Every `specula`
-  command a lane runs names its own `--settings` folder and `specula new` its own `--in`: one
-  lane's scratch project turned up on the owner's start screen and another made a project in
-  their home folder (both removed, 2026-11-24).
-- **By hand only, and lean.** The owner: "Only by hand working", then "For now we'll stick to 1
-  agent". No subagent, and no paid measurement (`examen leverage` builders and judges) beyond what they ask for, until they
-  say. When subagents come back: one or two at a time, and always with `model` passed (Opus for
-  reviews and builders, Sonnet for picture checks; never Fable).
-- **One line, gated.** The working branch `m6-first-hour` holds everything: the shape library
-  (stages 1a to 5a), the mesher's mend, the sculpt's box mend, the light and faceting rounds, and
-  the fixes of `m6-usus`. **The full gate passed on `2da88f08`** (3,584 tests, repeats, slow
-  workers, speed budgets, clippy for both targets, both builds): the first full gate since
-  `bec48409`. **The live checks: 71 of 72 passed on it** (2026-11-21, `C:/lv/live1`), the
-  window's own among them. **`m3_exit` failed once and its cause is not proved**: on the
-  integrated GPU the boss wave's frame pacing was 23.7 ms at the 95th percentile against a
-  budget of 20.9. Run alone straight after, it passed with 7.6 ms (`C:/lv/live2`). In the run
-  that failed the GPU's own time for the same scene was 1.7 times higher (9.8 ms a frame
-  against 6.0) and a system process (`csrss`) was drawing on that GPU, which it was not in the
-  run that passed: that points at the machine and not at the window's loop, and it is a
-  reading, not a proof. Run the checks whole again on a quiet machine before calling the
-  window's loop clean.
-- **The pause of 2026-11-21 is lifted** (the owner, after a second reader's reports on the
-  comparison: "Pause is now off. Build a plan around our findings and what you'd do, then
-  execute it."). The reading both agreed on: the engine's cost is the number of requests after
-  the first code, each reading the whole context again; the bridge's "fault" was a brief asking
-  more than friction gives; the world page was wrong on bounce and friction; the guide
-  prescribed "edit, run, read".
-- **Built since, by hand, gated, not reviewed** (FIRST_HOUR.md, sections 14 and 15): the guide
-  says "write the game whole, then run it"; the world page corrected; a slab that carries
-  (`Spawn::carries`, snapshot version 4); a run that speaks a brief's own input words
-  (game.json `inputs`) and is read on its way (`specula run --at T,T --keys a,b`), with the
-  world's places and the sounds in the report; a number the rules read from the run
-  (`Cx::param`, `--set NAME=v,v`); `specula tune` (a number bisected to a condition) and
-  `specula find` (a script of inputs searched over the game's saves, played again from the
-  start before it is answered; 90 s unless told); `specula run --sounds DIR`; the live check
-  `search_check`. The owner's rule for the searches: whether a builder uses one is decided per
-  task by the lead, who monitors the builder and may decide in its brief before it works (a
-  job's `lead` lines in `evals/`; the report marks such runs as directed).
-- **Three faults of the engine found on the way, all mended:** a test that passed by the
-  machine's speed (`261e8d60`, the cause of CI's red on `349c9e64`); a save that lost the events
-  the rules had still to be told, so a game put back from a save of its start ran a tick apart
-  (found by the comparison's first builder: a script `find` called winning did not win); a
-  carrier that gave nothing to what came to rest on it while it moved (found by a medium3d
-  builder; mended after the runs, **not measured**).
-- **The second six-job comparison (2026-11-22; the owner asked for it; the paid runs are
-  done, 38.65 USD at list prices).** Engine over plain, weighted tokens, with the figure of
-  2026-11-21 in brackets: small 1.69 (1.77), medium 1.44 (1.22), change 1.87 (1.18); small3d
-  1.19 (1.62), medium3d 0.88 (1.71), change3d 0.80 (1.24); checks passed level on every job
-  ([docs/design/LEVERAGE.md](docs/design/LEVERAGE.md), the results of 2026-11-22). **In 3D the
-  engine came level with a plain build; in 2D it did not move.** Two runs a cell: the 3D
-  ranges of the two arms lie over each other, and the plain arm alone moved by up to 29%
-  between the two passes, so "level" is what the 3D figures support, not "cheaper". The engine
-  builders were directed by the lead, not cold. In 2D, more ways to check brought more
-  checking (twice the requests), and a plain build of that size is five to eleven requests: a
-  project that must be read first cannot be cheaper than that. `specula find` found the change
-  job's new board and did not find a winning script for the bridge board (in 90 s or 500 s).
-  **Nothing further is paid for until the owner says.** Not built: hooks. Not measured: a
-  cold engine builder on the mended engine, the carrying mend, a job larger than medium3d.
-- **A second reader's bug list, mended (2026-11-22, by hand, not reviewed)**
-  ([FIRST_HOUR.md](docs/design/FIRST_HOUR.md), section 16): a damaged save could hang the
-  engine (a snapshot's settings are range-checked now, and a fuzzing test holds it); a
-  `--set` name no rule reads is said; a check takes `set`; `Cx::take_events`;
-  `run.sounds_heard`; every public word of the SDK and a sound recipe's fields on the two
-  pages a builder reads. Found on the way by `search_check`, and mended: the sounds a run
-  reports were no part of a save.
-- **The owner's direction (2026-11-22):** "We're still paused on shape, recipe, template, and
-  sfx, part 4 and onwards plan until we get this fixed. We're debugging until this engine
-  makes sense to be used by you and other agents." Part 4 and everything after it wait; the
-  work is faults and the cost of use, until a comparison shows the engine pays.
-- **The owner's standing authority (2026-11-22) for one more full comparison** after these
-  mends ("Cost are acceptable. Not a issue."). The design: **cold builders** (the jobs' lead
-  lines left out: `"lead": false` in both settings files), five runs a cell on the six jobs,
-  and the 2D `large` job (written 2026-11-17, never measured) at three. About 135 USD at
-  list prices, said to the owner first. After that one pass, paid runs need their word again.
-- **Linux is the second reader's side** (the owner, 2026-11-22: it works on a Linux machine,
-  builds what the engine needs to start there, and its work comes to `main` by the owner's
-  word; this checkout pulls when the owner says). [docs/design/LINUX.md](docs/design/LINUX.md)
-  says what runs there, what does not, and where a Linux machine finds faults this one
-  cannot. **`origin/main` may move without this session: fetch and look before any push.**
-- **The cold comparison is done (2026-11-22; 66 builds, none failed to run; 110.35 USD at
-  list prices, of which the judging is 76.91)**
-  ([LEVERAGE.md](docs/design/LEVERAGE.md), the last results). Engine over plain, weighted
-  tokens, five runs a cell: small 1.70, medium 1.65, change 1.29; small3d 1.38, medium3d
-  1.01 (with fewer checks passed), **change3d 0.68** (four of five engine runs under every
-  plain run: the one job the engine is cheaper on). **The 2D `large` job, measured for the
-  first time, three runs: 5.92 times a plain build, and three checks fewer.** Its three
-  engine builders spent 29, 47 and 23 requests reading the engine's documents and source
-  for what no page says and, in one case, the engine cannot do: **a game has no way to keep
-  anything of its own between two runs of the program** (a best score, a saved run; all
-  three failed both items). So "the engine pays where a game is larger" is an aim and not a
-  finding. Next by hand, from the ledgers: a game's own kept data; screens of the game's
-  own opened, closed and named; a run's lines read by key without being in the report
-  (`--keys run.sounds_heard`: four of five medium3d engine games failed "silent at volume
-  0" because no builder wrote the line into the report). Then the large job again, engine
-  arm only. The owner allowed a second full pass while away ("Full second pass is
-  permitted"); none has been started. **Owed to the owner when they are back: the reminder
-  on hooks that no harness owns** (they asked for it if the cold pass showed no savings;
-  it showed one job in seven).
-- **What counts as success, agreed with the owner on 2026-11-22** ("That's also my current
-  definition of success"), set before the next measurement: (1) a game that outgrows one
-  sitting costs no more through the engine than without, with as many checks passed: the 2D
-  `large` job from 5.92 to 1.0 or under; above 1.5 after the mends means the design is wrong,
-  not that more holes need filling; (2) both change jobs under 0.8 (cold: 3D 0.68, 2D 1.29);
-  (3) the advantage grows with size, shown on a second large job and one larger still,
-  written before they are measured; (4) never measured: three agents building one larger
-  game finish for fewer tokens, or far less time, than one agent and than three sharing a
-  plain folder; (5) no cold builder opens the engine's source (cold: 14 of 33 did). **Not a
-  target:** a one-screen game (a plain build is six requests). Every report gives the
-  builders' cost and the builders' with the judges' side by side.
-- **A second reader's three passes over the cold comparison (2026-11-22)** recomputed every
-  figure from the raw streams (all held) and corrected the lead's reading: the engine is
-  never dearer a request, it loses by their number; the holes are about half the large
-  job's loss (about 2.6 to 3 times is left without them, by subtraction, not measured);
-  screens cost as much reading as kept data; the lead's aids went unused (`play` 353 times,
-  `check` 9, `tune` 0 in 33 runs); builders still opened the SDK's source for types.
-- **The plan, four stages, each ending in a measurement** (the owner: "Start the steps"):
-  **1, the holes** (built, FIRST_HOUR.md section 17: a game's kept data, screens the rules
-  put up, a key read by itself, `ui.texts` and `ui.focus`, what the engine does not do),
-  then the large job again, engine arm, five runs; **2, the shape of a build**: a much
-  smaller project to start from, an index of the SDK's signatures, one command that plays
-  every check of a brief and says what changed (results handed over without a request, in
-  a form no harness owns), then large and small again, both arms; **3**: a second large job
-  and a larger one, and three agents on one game; **4**: back to part 4. The second reader
-  reviews each stage from a bundle before its measurement.
-- **Stage 1 measured (2026-11-22; 22.90 USD): the large job is 5.61 times a plain build, from
-  5.92.** The mends fixed what was delivered (30.2 of 31 checks, from 28.3; the saved run and
-  the best score pass in all five) and not what it cost: all five builders still read the
-  engine's source, 20 to 41 requests each, now for the next things (a title button that
-  begins a run another way, what `start` does, `keep` and `show` beyond the guide's lines,
-  numbers in a text in three languages). **A hole closed uncovers the next**
-  ([LEVERAGE.md](docs/design/LEVERAGE.md), the last results). Stage 2 as planned may bring
-  it to three or four; it will not bring it to one. **The question put to the owner, not
-  answered yet:** at this size the cost is that the project shell decides things a builder
-  must find out, where a plain builder decides everything in code it wrote. Two ways on:
-  (a) the rules may drive everything themselves (put any screen up, begin and end a run,
-  hear every button and key), so that a builder who wants the shell's help takes it and one
-  who does not never has to learn it; (b) the engine answers questions about itself in one
-  command (what does this action do, what happens at a start), so that nobody reads its
-  source. The lead's view: (a) first, then stage 2, then the large job again.
-- **The large job is at 1.92 times a plain build (2026-11-23; 48.35 USD), from 5.61.** A
-  second reader's review of stage 1 found faults (mended in `ff4b1298`: a settings file that
-  was not read is never written over; Escape over the rules' own screen is the rules'; a
-  guide that was wrong on Escape and silent on a title or menu of the game's own) and asked
-  for two cheap measurements. Three cells, five cold runs each: the engine brief unchanged
-  on the mended commit **1.92** (35 requests, 30.6 of 31 checks; the builders read the
-  engine's source a fifth as often); with no path to the repository in the brief 1.98; told
-  to check by one command 2.39 ([LEVERAGE.md](docs/design/LEVERAGE.md), the last results).
-  **What moved it was what that commit put right, mostly about twenty lines of the guide**;
-  the lead's reading of the day before ("the shell decides things a builder must find out",
-  so the design must change) drew the wrong conclusion from a true half. The bar is 1.0,
-  and 1.5 after stage 2: every engine run still costs more than every plain one. What is
-  left is about 19 runs of the game a build at a context twice a plain build's. **Next:**
-  the `resume` trap (below); then stage 2 as planned (a smaller project to start from,
-  signatures, what changed handed over without a request); a larger job written before it
-  is measured, since a plain build of this one is a four-minute sitting.
-- **Two measurements, started 2026-11-23 on `3bb629b5`, and the rule written before either
-  number** (the owner: "Yes. Go for it"; about 65 USD). **Night Market again**, the job
-  unchanged, five engine and five fresh plain runs: a test of one mend (a word given again
-  is pressed again) on the job that showed the fault, and of nothing more. **Day Market**,
-  as the clean agent wrote it, five and five: a job nobody who knows the engine shaped. The
-  lead has not read its text; the second reader has not yet re-assessed it (its bundle is
-  with the owner), so a fault it finds in the job afterwards counts against the run, not
-  for it. **The rule, for each job by itself:** engine over plain in the builders' weighted
-  tokens at or under 2.2, the engine holds on that job; above 3.0, it does not; between, the
-  runs are doubled before anything is said. The builders' cost and the builders' with the
-  judges' are both reported, with the count of builders that opened the engine's source.
-  For Night Market the figure to hold against is 7.39.
-- **Day Market again, after the three mends (2026-11-24; about 160 USD, the lead had said
-  85): 2.64 times a plain build (2.26 to 3.08), from 3.01.** Between the rule's bars, where
-  it says to double; not doubled (twenty and twenty is the owner's to ask for). The interval
-  lies above 2.2 and over the one before it: **the mends changed what is delivered, not what
-  it costs** (the fall from 3.01 is noise: the middle engine run did not move, 870,002 then
-  877,690). No game shows a placeholder or fails Quit; all ten builders used the `press`
-  event and the `quit` key. **Judged twice:** each judge finding its own inputs, 55.9 against
-  60.3 of 61; every game of both arms judged again from the shared pack, **59.0 against
-  60.5** (the gap has an interval of 0.0 to 3.3; two judges of one engine game differ on 57 of
-  610 items, of a plain one on 6: the gap is smaller than the first judging said, by how much
-  is not measured). What the engine games still fail is mostly
-  the drawn frame (no mark on the chosen row). Nine of ten builders opened the repository
-  (ten of ten before; the lead first wrote seven, from a tool that missed a spelling of the
-  path), for a screen with a list of rows of changing number, a text with
-  numbers in two languages, a run's seed. With the judges counted: 1.75, and 2.07 with the five
-  judges that ran out of time
-  ([LEVERAGE.md](docs/design/LEVERAGE.md), the last results). **The two single builders**
-  (read as one cold engine builder on each market, by the harness, in a root of their own):
-  Night Market 304,256 weighted tokens, 18 requests, 34 of 34, about 2.3 times the plain arm
-  of the day before and the second cheapest of six engine builds of it; Day Market 1,156,305, 55 of
-  61. **Found on the way:** the judges' 60 minutes were never given (the limit is read from
-  the data folder's settings, not from a run's file: a copy of the data folder with the
-  limit raised gives them); a judge that stops process trees by id takes the harness with
-  it; `examen leverage` cannot hand a judge a pack. **The lead's reading:** faults are no
-  longer what the cost is; it is 39 requests against 14 at twice the context, and the next
-  step that can move it is the shape of a build (stage 2) or a job a plain builder cannot do
-  in a sitting. The owner chose neither: the measuring ends (the top of this page). The reminder on hooks
-  that no harness owns was given on 2026-11-24, with this result.
-- **The three faults mended (2026-11-24; by two subagents on Opus 5.5, reviewed in three
-  rounds by a third that wrote none of it: "merge" at `b52ddcc0`)** (FIRST_HOUR.md, section
-  17, the last three parts). *A long text:* a kept text of up to 4,096 bytes reaches its
-  screen and a run's report whole (two more cuts stood behind the 256: a label at 512 bytes,
-  a report's text at 160 characters); a value the screens are not given is said with why
-  (`not_shown`), and "nothing keeps" only of a key truly not kept. *Quit:* under a script
-  (`specula run`) the script's press on a Quit button is the player's, and the rules ask by
-  a key (`"quit": "MODULE.KEY"` in game.json); the run ends on that tick, no later input is
-  given, `run.quit` says the tick and `run.ticks` the ticks that played; an agent's quit by
-  word is refused as before and the rules never close a window. *Several words at one
-  tick:* a hold let go before a tick read it is still a press, and every press since the
-  last tick reaches its module in order as the event `press` (no change to the SDK; the
-  logic section of a save is version 2 and version 1 loads). **The guide changed by three
-  statements** (words at one tick, the `quit` key, the `press` event), paid for by
-  tightening; it is otherwise as frozen. **The reviews found, and the lanes mended:** a
-  quit on the tick a run ends was seen late; a quit outliving a save's load in a search;
-  a mend that dropped a person's presses while paused and with them the sign by which the
-  window wins over an agent's hold. **Left open, not blocking:** a default report carries a
-  long text three times; a rules-driven Quit chosen at tick T prints T+1 (the module reads
-  a word in the next tick); a game that reads `.pressed` still counts one press for one
-  action given twice at a tick; a word given in the same tick after the word by which
-  the rules put an engine's screen up is not all given to that screen (Enter on a title of
-  the rules' own with Down and Right at one tick: the focus moves, the Right is lost; found
-  from a builder's README, tested by the lead on 2026-11-24). **A shared pack of scripts for judging Day Market**
-  (`C:/lv/pack`, not tracked; 43 scenarios, validated on two plain and two engine games)
-  reached every state the engine judges had called unreached, on both arms alike: those
-  failures were the judging's, not the games'. **The owner (2026-11-23): "ten and ten" for
-  Day Market again; standing authority to push and to judge; two blank-slate builders, one
-  on each market, neither knowing of the other, the lead only watching.**
-- **Both measured (2026-11-23; about 105 USD): by the rule the engine holds on neither job.**
-  Night Market again: **3.60** (interval 2.74 to 4.41), from 7.39, checks level at 33.8 of
-  34: the one mend halved the engine arm's cost. Day Market, doubled by the rule to ten and
-  ten: **3.01** (2.49 to 3.67), 54.2 against 59.8 of 61 checks; all ten engine builders read
-  the repository. With the judges counted: 2.13 and 1.84
-  ([LEVERAGE.md](docs/design/LEVERAGE.md), the last results). A plain build of Day Market is
-  still one sitting (11 to 17 requests), so the first bar is still untested. **Found, not
-  mended, frozen until the second reader has read the runs:** a text a module keeps for a
-  screen is dropped without a word past 256 characters and the warning says "nothing keeps"
-  it (five of ten games failed an item so); the rules cannot end a headless run; judges
-  reach fewer states in an engine game than in a plain one, so the checks understate the
-  engine arm by an unknown amount; a builder stopped the harness by stopping `examen` by
-  name (its run was recorded by hand from its stream). The job the guide was fitted to
-  stands at 1.9; one it was not at 7.4, then 3.6 after one mend; a new one at 3.0. Both
-  intervals reach into the band between 2.2 and 3.0. **The second reader confirmed the
-  figures and the three faults (a long text dropped, quit, several words at one tick) and
-  corrected four statements; the owner: "Fix all".** The mends are being made; then Day
-  Market again, and its games judged again from one shared pack of scripts.
-- **The second large job (2026-11-23; 25.83 USD): engine over plain 7.39. By the rule set
-  before the number, 1.92 was fitted to one brief.** Night Market, written by the second
-  reader and loaded as given; the engine and its guide frozen at `3207626c`; five engine and
-  five plain runs the same afternoon. Plain: 148,378 weighted tokens, seven or eight
-  requests, two minutes, 33.8 of 34 checks. Engine: 1,096,486, 61 requests, 32.2 of 34; all
-  five builders in the engine's source ([LEVERAGE.md](docs/design/LEVERAGE.md), the last
-  results). What they looked for was this job's own: **a word that acts once each time it is
-  given** (the engine's scripts hold an action until the next input, so the same word twice
-  is one press: three of five games failed the items it decides, and no line of a guide
-  mends that), keys that do things with no button for them, a grid with a cursor.
-  **The reading:** with a guide that answers a job's questions the engine arm costs about
-  twice a plain build; with one that does not, five to seven times; a new game asks new
-  questions. The first bar has not been tested at all: neither large job outgrows one
-  sitting for a plain build (the second reader expected 22 requests for a plain Night
-  Market; it took 7). The one job of eight where the engine is cheaper is still the 3D
-  change. **The second reader's assessment corrected the lead on four statements** (the write-up's last part: the headline is 7.39 for builders and 3.64 with the judges; two builders did get a repeated press by a trick; "five to seven times" is two jobs; "stop mending 2D" went beyond one job). **Agreed with the owner next:** three faults of input mended in the engine (the same word twice is one press; a key reaches the rules only through a button; the rules cannot change a setting); Night Market again, unchanged, with a fresh plain arm, as a test of those mends only; a third job, Day Market, written for want of a third author by a clean agent (Opus 5.5) that was given the two job files as patterns and nothing of the engine or its guide, the lead only watching; **frozen before the mends are made**, sized by a pilot of its plain arm alone, re-assessed by the second reader before any engine run. 3D and several agents run beside this line. The owner: cost parity first, then savings.
-- **The engine and its guide are frozen from the commit after `5207664e`** (the `resume` mend, below, and a kept value on a screen from the first frame: FIRST_HOUR.md, section 17) until a second large job is measured. Two reviews by the second reader confirmed 1.92 from the raw files (the runs do not overlap stage 1's; the builders' traces changed in kind) and asked for the one test that says whether it is the engine or a guide fitted to one brief: a different large job, written by the second reader and frozen before it is measured, five engine and five plain runs the same day. **The rule, set before the number:** at or under 2.2 the guide generalises; above 3.0 it was fitted; between, the runs are doubled. The lead does not write the job, does not see which of its requirements the guide leaves unanswered, and does not edit the guide or the engine until its runs are judged. Stage 2 is on hold: by the control's ledgers a smaller start is 6% of a build, and the batch check measured as a loss.
-- **Found by those runs, mended since:** on a pause screen of the game's own (a shown screen),
-  a button whose action is `resume` does nothing: it is the engine's word, and where the
-  engine did not pause the game it answers nothing and the rules never hear it. Five of
-  fifteen games failed the pause item so. The same holds for any engine word (`pause`,
-  `title`, `start`) on a screen the rules put up.
-- **The gate passed on `3bb629b5`** (2026-11-23, everything for an engine change; `search_check` and `new_project_check` passed on it).
-- **The gate passed on `3207626c`** (2026-11-23, everything for an engine change), **at the second run.** The first failed on one speed budget in a crate the change does not touch (`specula-studio`, `reading_the_largest_record_is_bounded`: 565 ms against 400). Measured before running again: about 220 ms on a quiet machine, twelve times; about 750 ms with every core busy. So the machine was loaded by something outside the gate during that step; which, is not known. The budget is under twice the quiet time: thin for a laptop that had run comparisons, tests and gates since morning. If it fails again, look at the budget, not at the clock.
-- **The gate passed on `ff4b1298`** (2026-11-23, everything for an engine change; the three cells ran on it).
-- **The gate passed on `93c46983`** (2026-11-22, everything for an engine change; stage 1's runs were made on it).
-- **The gate passed on `74007d71`** (2026-11-22, everything for an engine change; the comparison ran on it).
-- **The gate passed on `c40f4732`** (2026-11-22, everything for an engine change: 3,600 tests, repeats, slow workers, speed, clippy for both targets, both builds; of the live checks, `search_check` and `new_project_check` were run and passed). Before it:
-- **The gate passed on `8d172ace`** (2026-11-22, everything for an engine change: the workspace, repeats, slow workers, speed, clippy, both builds; the live checks were not run whole, `search_check` passed on the save mend). Before it:
-- **The gate passed on `14c0d08c`** (2026-11-21, everything: 3,585 tests, repeats, slow workers, speed, clippy, both builds; the live checks were not run again). In it: `53985a95` (a module pushes a
-  body and tells it to bounce: `Cx::push`, `Cx::place_at_rest`, `Spawn::bounce`, `friction`),
-  `7f2167f8` (the 3D jobs). The mends are on the engine without the library (`C:/sf-base`,
-  `4eb20e9e`), without the push words; that arm is not measured again.
-- **Pushed on 2026-11-22 at the owner's word, twice: `origin/main` is `6d822aa0`** (plain fast-forwards; the cold comparison and everything before it). Anything after it is not pushed. Push only when the owner asks.
-- **Part 4, the libraries and everything after them wait** behind what the owner set on
-  2026-11-20, when a measured comparison showed the shape library made four props no cheaper and
-  the cause turned out to be that the builders could not see what they needed ("the builders
-  you've been deploying, have been doing so blind"):
-  1. *The blindness mended* (done): a build says `closed` and `open_edges`; `model_schema` says a
-     recipe's format, each operation and a sculpt's nodes in one answer; a new project has
-     `notes/models.md` and `notes/world.md`; `model_build_all` builds every recipe with a line
-     each; answers through a pipe are compact. Measured on the small job: 586,400 weighted tokens
-     before, 289,637 with the brief unchanged, about 155,000 with a brief that points at the
-     project's page ([docs/design/LEVERAGE.md](docs/design/LEVERAGE.md), the results of
-     2026-11-20).
-  2. *Soft edges on a figure with a point or a notch* (a heart, a crescent, a lune): **both
-     routes, not built.** A: the library's raise past where an inset first closes an edge. B:
-     rounding through the sculpt, from the plane figures' distance fields (stage 5a is merged, so
-     B can be built now). The sculpted heart in `model_schema`'s example has a crease and a
-     ragged seam.
-  3. *What the measurement does not show* ("Worth setting up before we continue with Part 4"):
-     (a) the mends told apart from the library: the mends carried onto the engine without the
-     library (`C:/sf-base`, `8b67796d`) so that arm can be measured again: **not done**; (b) more
-     than two runs a cell and more than one job: the dozen-props job was done by hand (twelve of
-     twelve at the first try) and **not measured**; (c) a job that needs what the engine has: 3D,
-     physics and sound were done by hand from a module, cold, and what was dark was mended
-     (below); **not measured**.
-- **Next by hand, in order** (set before the pause; the owner has not said what follows the second comparison)**:** the mends onto the engine without the library; soft edges, both
-  routes; then, when the owner allows spending, the measurements of 3 (a) to (c) with a cost said
-  first.
+The rules every agent follows are Relatum notes, cited in a brief by id and never pasted:
+`m6/part4/lanes-2026-11-24/rules` and `m6/part4/economy`. The roles are agent definitions in
+`.claude/agents/`, each with its model and effort: `lane-builder`, `lane-finisher`,
+`lane-reviewer`, `sight-skeptic`, `perf-auditor`. What the lead keeps to:
 
-## What is built and not reviewed, and what each review said last
-
-A model that did not write the code reviews it; with subagents off, these wait. "Merged" means in
-the working branch.
-
-| Work | State | Owed |
-|---|---|---|
-| By hand, 2026-11-21 (`m6-usus`): the schema's words, the two project pages, typed `Spawn` words, a run's warnings, what physics tells a module, the contact speed's mend (snapshot version 3) | merged, gated | a first review |
-| By hand, 2026-11-21 and 22 (`m6-una`): the carrying slab and its mend, the corrected pages, a run that speaks a brief and is read on its way, `Cx::param`, `specula tune` and `find`, the save that keeps waiting events, `--sounds`, `search_check` | merged, gated | a first review; `search_check` shown to fail on a seeded fault (the engine before the save's mend failed it on a builder's game, which is the evidence so far) |
-| Sculpt mesher: a vertex for each sheet through a cell | merged; twelve meshes changed by a few triangles | a first review; close-ups of the changed places |
-| Sculpt's box (a reach passed down the tree) | merged; **review said do not merge**: the box also grows on ordinary sculpts with nothing stretched | the mend, stopped mid-work in `C:/sr-k30` (`d8b7a407` and one uncommitted file) |
-| Rounded shape's field (`roundness`) | merged; tenth review: the field is sound; "the sure way cannot fail" is false at its 64-step cap, and three rules are held by no test | small mends (`.swarmwork/m6/part4/reviews/weights-review3.md`) |
-| Faceting from the recipe | fifth round merged | its review |
-| Shape language, the silhouette measure | seventh version merged | its seventh review; the owner: "Rounds continue" |
-| Light report (`perf_light`) | fifth round merged | its review; one run that fell to 27 calls a second is unexplained |
-| Shape library, stages 1a to 5a | merged; Claude reviewed each stage | 5b (the form as a sculpt node), stage 4 (more families) |
-| A project's catalogue and the orientation an agent is given unasked | builder stopped: 18 uncommitted files in `C:/sf-formae` | finish or restart (brief: `.swarmwork/m6/part4/formae/brief-orient.md`) |
-
-**Until a reviewer says merge:** give no style a `max_facet_deg`; do not give `roundness` to a
-shape that is thin along one axis; no preset asks for a shape language.
-
-Seen in pictures and not looked into: red slivers in clay under `grave_rock`, a ragged fold on
-`statue_mourner`'s head, one loose piece of the fidelity skeleton
-(`gallery-full/part4/mesher/NOTES.md`).
+- **Text first.** A derivation is written into its design document and reviewed as text; a coder
+  works from the reviewed text. A text placed on paper first was coded to a thousandth of a
+  millimetre; code from loose text was not.
+- **One build item for one coder.** Every slice that paired a derivation with code, or a merge
+  with a build, overran. A finisher with an exact list does the pins, the texts and the batch.
+- **A lane merges only on "merge" from a model that wrote none of it**, and a reviewer's seeded
+  faults count for more than its reading (seeds that passed every test: five of five, seven of
+  nine). A fix round checked only from exit codes is said to be so, here, until it is reviewed.
+- **The lead reruns a batch a builder did not, and reads exit codes.** After a merge of two lanes,
+  the touched crates' tests run before the gate. When `homo/facies.rs` changes, the batch runs
+  the ignored grid test (`cargo test -p specula-model --test homo_bodies -- --ignored
+  the_face_emits_over_review_4s_grid`). A new engine tool goes in a kit (`toolkits.rs`).
+- **One builder in a worktree at a time**, a reviewer included. Look at `git status` there before
+  the next agent starts: an agent that stopped mid-work leaves the tree changed.
+- **Limits are kept from outside the agent.** No brief states a count of tokens used or left.
+  The lead sizes a job to end at well under half an agent's context, watches the counts in the
+  notifications, and sends a hand-back order (commit what passes, set aside the rest as a commit
+  marked "WIP, not passing:", write the handoff note, report) when an agent passes the lead's
+  mark. An agent "waiting on its own work" for forty minutes is stuck: look at its scratch
+  folder and message it.
+- **A report is in the agent's last message as well as its file:** the harness can refuse a
+  subagent's write, and two agents stopped with no report at all.
+- **Pictures go to a model that did not take them, with the form as numbers beside them.** A
+  picture alone misreported a fact four times in one day; against a reference, numbers found
+  10 of 12 faults and pictures 5 to 7.
+- **Before saying nothing is running, list the machine's processes.** `taskkill /PID` did not end
+  a headless engine; `specula stop --settings DIR` did. Subagents have left waiting loops and
+  file followers alive for days.
 
 ## Where M6 stands
 
@@ -470,7 +195,8 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   to 1.61, 1.22 and 1.47 (LEVERAGE.md).
 - **Part 2** (a script is ported to Rust before it is changed, never edited): 81 scripts are
   left in `scripts/`.
-- **Part 4, form within an agent's reach: in progress, paused as above.**
+- **Part 4, form within an agent's reach: in progress, paused as above.** The person, its
+  instruments and its features are under "Right now"; what was built before them:
   - The body as numbers (`specula-corpus`, [docs/design/CORPUS.md](docs/design/CORPUS.md)):
     built and reviewed.
   - The figure's surface ([docs/design/FIGURE.md](docs/design/FIGURE.md)): built, measured
@@ -481,7 +207,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   - The form views (`clay`, `normals`, `curvature`, `stripes`) and the form checks
     ([docs/design/FORM.md](docs/design/FORM.md)): built and reviewed to "merge". Look at any form
     in clay and curvature before saying what it is like.
-  - Shape language from the recipe: reviewed to "merge". The rest is in the table above.
+  - Shape language from the recipe: reviewed to "merge". The rest is under "Owed a review" above.
   - The light report ([docs/design/LIGHT.md](docs/design/LIGHT.md)): the engine has no quality
     preset for a machine it has never seen; it measures, and whoever builds the game decides.
   - The engine's own proofs of the sculpt's mathematics
@@ -506,9 +232,12 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   separate instance on the Mac. The crates and the announcement go with the first release; an
   adversarial review comes before any marketing.
 - **Rust only, zero dependencies** (AGENTS rules 1 and 16). No new Python, shell or PowerShell.
-- **Who builds:** one builder; subagents only if necessary, and at present none (above).
-- **A failure nobody can explain is investigated before the work goes on** (a fresh agent when
-  agents are allowed; by hand now). When a number does not move after a fix, read the runs
+- **Who builds:** the lead (Fable) leads, monitors and does what needs its class of model;
+  subagents, as many as the work needs (2026-11-24), are Opus or Sonnet with a fitting effort
+  and never Fable, used leanly (2026-11-27). How many run at once is the owner's word, given
+  with each resume ("How agents are run" above).
+- **A failure nobody can explain is investigated before the work goes on** (by a fresh agent, or
+  by hand when none is allowed). When a number does not move after a fix, read the runs
   request by request. Verify use, not only correctness: do a job cold by hand before paying to
   measure it.
 - **Permissions:** a permission refused to Claude is surfaced to the owner and never worked
@@ -525,6 +254,11 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   hair, all by code, as base templates an agent starts from by name. The shape library must be
   found cheaply by an agent and its forms become sculpt primitives; a project's own recipes get
   a catalogue; the engine tells an agent where everything is, unasked.
+- **The order a person or a creature is made in** (2026-11-28; [docs/design/FABRICA.md](docs/design/FABRICA.md)):
+  numbers, then the skeleton (which is the rig), then one base surface round it, then detail sculpted on
+  at named places, then one mesh; a resize is a change of numbers. The `body` stage is built with a
+  person as its first test, and the figure's mends are made there. Noted and not designed: a plan as
+  data ("procedurally generated generator"), drawn out of three plans written by hand first.
 - **For M6 and noted, not designed:** a storyline tree, reputation, an RPG set-up, captions,
   quests, music, all optional data; speech only as the project really has it; Sepulcra ships
   with its three maps, and its balance stays risky; remote agents get no native code, window
@@ -535,14 +269,25 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 
 ## On this machine
 
-- `D:/Coding Projects/Specula`: the main checkout, branch `m6-first-hour`.
-- `C:/sf-una`: the merged line's worktree (`m6-una`), where the gate of `2da88f08` passed.
-- `C:/sf-harness`: `m6-usus` (merged); its release engine was used by the comparison's `found`
-  and `guided` arms and has been rebuilt since. `C:/sf-base`: the engine without the library
-  (`8b67796d`), the `none` arm.
-- `C:/sf-formae` and `C:/sr-k30`: stopped work, uncommitted (above). `C:/sp-audit`: the audit
-  worktree. `C:/sr-k29`: the mesher's, merged, removable when the owner is at the machine.
-- `C:/lev-props*`: the comparison's runs. `C:/lv/`: scratch projects of the by-hand work.
+- `D:/Coding Projects/Specula`: the main checkout, branch `m6-first-hour`, kept level with
+  `m6-una` by a fast-forward. Claude Code is opened here, so the agents' definitions and the
+  instruction files it loads are this checkout's.
+- `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
+- Since 2026-12-10: `C:/sl-nerv3` holds the skin's lane (`m6-cutis`; its old branch
+  `m6-nervus3` is merged), and on D: are `D:/sl-brow` (`m6-supercilium`), `D:/sl-toes`
+  (`m6-digiti`) and the reviewers' detached `D:/sl-rev` and `D:/sl-rev2`. `C:/sf-una/target`
+  alone is 146 GB; removing it is the owner's to say.
+- `C:/sl-homo` (`m6-homo`): the person's lane, level with the working line. The unmerged lanes'
+  worktrees are listed under "Right now".
+- Merged and removable when the owner is at the machine: `C:/sf-formae` (`m6-formae`),
+  `C:/sl-nerv2`, `C:/sl-nerv3`, `C:/sl-trace`, and nine `worktree-agent-*` branches (43 more
+  such branches are not merged and have not been looked at).
+  `C:/sf-base`: the engine without the library (the comparison's `none` arm). `C:/sp-audit`: the
+  audit worktree of M5.
+- `C:/lv/`: scratch, not tracked. `C:/lv/lanes/<lane>/<n>/` holds each agent's handoff and logs,
+  `C:/lv/lanes/rev-<lane>/<n>/` each review, `C:/lv/pics/<n>/` the pictures and their checks,
+  `C:/lv/lanes/QUEUE.md` the lead's queue of 2026-11-28 (stale). `C:/lev-props*`: the
+  comparison's runs.
 - Working files that are not tracked: `.swarmwork/m6/part4/` (briefs, review reports,
   `blind/FINDINGS.md`, `STUMBLES.md`, `FIXES.md`). Pictures: `gallery-full/part4/`.
   Since 2026-11-27 `.swarmnotes/` holds Relatum notes only (the owner's notes tool lints every
@@ -558,8 +303,12 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 ## Where things are
 
 - **How work runs:** as **lanes**: one subagent per crate/area in a git worktree, each attacked by a
-  `lane-reviewer` before merge (`.claude/agents/`), and visual claims checked by `sight-skeptic`. Check `git log`
-  and the roadmap ticks for where things stand.
+  `lane-reviewer` before merge (`.claude/agents/`), and visual claims checked by `sight-skeptic`
+  ("How agents are run" above). Check `git log` and the roadmap ticks for where things stand.
+- **The owner's agent tools** are one MCP server, `mem-harness` (AGENTS.md, "Agent tools"): its
+  brief at the start of a session gives the Libellus board (what is waiting), the open questions
+  and the Relatum rules. The board's project "Next, in order (HANDOFF 2026-12-09)" mirrors the
+  order above; this page is the record, the board the working list.
 - **Lessons:** reviews keep finding real bugs (determinism leaks, unbounded work, device loss, stale caches), so
   keep the rounds; after round 3-4 the integrator verifies narrow final fixes. Measure with the game running, not
   only static worlds (the first draw cache was slower in play). Several sessions share the GPU and ports 7460-7499;
@@ -750,6 +499,10 @@ These held all through M5 and were written down nowhere in the repository until 
 
 ## Gotchas that cost time
 
+- **The gate's speed step failed for the machine's load** (four gates, 2026-11-23 to 28, none for the code:
+  one test read 220 ms quiet and 1,254 ms beside ten builds). It now scales the budgets by a reference
+  workload's time against this checkout's best (`<target>/gate/speed-reference.txt`). Its line says the
+  factor. Past 8 it fails as too loaded. Deleting that file makes the next run the new best.
 - **`RUSTFLAGS`:** an environment `RUSTFLAGS` *replaces* the config's flags. Use
   `RUSTFLAGS="-Dwarnings -C link-self-contained=yes"`.
 - **One crate per DLL:** on windows-gnu, two crates importing the same DLL via raw-dylib → the second one's imports
@@ -839,7 +592,26 @@ Not decisions of this kind, and also with the owner: the seven items of
 recordings of 2026-11-12 (kept, for the release discussion), an Apple Developer account (theirs to talk
 through with the instance on the Mac), and a Steamworks app ID (later).
 
-Nothing is open (2026-11-20).
+Open (2026-11-24), from the elemental stones of Sepulcra (lane `m6-turres`;
+[games/sepulcra/DESIGN.md](games/sepulcra/DESIGN.md), "Elemental stones"):
+
+- **The exploding dead's blast: how far?** 3 m as built (the wall it hits and any other within
+  3 m: in a lane two walls thick both go; a wall across the neighbouring lane does not), or wide
+  enough to reach the next lane's walls (about 4 to 5 m on map 1: the owner's first words were
+  "destroys the walls that's placed other lane"). One number in `enemies.json`; it stays 3 m
+  until answered.
+- **Fire on the roots of nature** (the player's own slow, from wave 5): do the dead catch fire from
+  rooted cells, and do the roots burn? As built: no (a fire there would burn the player's own
+  stone's work).
+
+Both decide numbers for the elemental stones' stage 2 (the stones on the shipped map), whose list
+of work is in DESIGN.md, "Elemental stones": the data and the economy; the balance swept before and
+after with `tests/balance.rs`, `tests/replay.rs` and "Balance so far" moved on purpose; players'
+old saves, recordings and pinned replays refused by content hash (planned: an old save refused by
+name, with a new run offered); `--rules lex` refused for elemental content until the elements are
+ported to Lex; the HUD's placeholder strings, charge meter and gamepad picks for nine stones; the
+flash governor before lightning is shown to a person; the engine's tests that read Sepulcra's
+assets; the grass budget.
 
 (Whether the sculpt mesher may be mended where a sheet is thinner than a cell, though it
 moves the meshes of three approved props (`grave_rock`, `statue_angel`, `statue_mourner`)

@@ -43,7 +43,7 @@ pub const LIST_LIMITS: (usize, usize) = (200, 500);
 /// What the main thread does for a project tool.
 pub enum ProjectCall {
     /// Files and mounts, paged.
-    List { prefix: Option<String>, kind: Option<FileKind>, after: Option<String>, limit: usize },
+    List { prefix: Option<String>, kind: Option<FileKind>, after: Option<String>, limit: usize, reply: crate::jobs::Reply },
     /// A file now (re-read from disk first if it changed there), the text it had at `version`
     /// and the changes since, and (`context`) the files validating it needs.
     Snapshot { path: String, version: Option<u64>, context: bool, reply: Sender<Snap> },
@@ -53,8 +53,11 @@ pub enum ProjectCall {
     /// `also`: an entity change committed with the file in the same journal entry (claims
     /// checked on both, one undo takes both back): terrain_edit's collider.
     Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, reply: Sender<Committed> },
-    /// Mirrors a module crate's folder as `modules/<name>`.
-    Mount { dir: PathBuf, name: String },
+    /// Mirrors a module crate's folder as `modules/<name>`: its folder listed and its files read
+    /// on a worker, taken into the store when they are back, and answered then (`reply`).
+    /// `cancel`: the caller's mount in progress stops (its owner only); nothing is mounted.
+    /// `session`: the caller's session, whose end cancels the mount.
+    Mount { dir: PathBuf, name: String, cancel: bool, session: String, reply: crate::jobs::Reply },
     /// Before `logic_build {fix: true}` writes fixes into a module: refused while another agent
     /// claims any of its files (when it is mounted).
     FixGate { dir: PathBuf },
@@ -68,6 +71,11 @@ pub enum ProjectCall {
     /// Every file of one kind as the store holds it now (`(path, version, text)`, at most
     /// `max`; text shared, not copied): the string tables `l10n_*` read together.
     OfKind { kind: FileKind, max: usize, reply: Sender<Vec<(String, u64, Arc<str>)>> },
+    /// What the project catalogue reads: the store's mirror as of now (one shared copy of the
+    /// entries, lent by a pointer: `catalog::mirror`), whether a project is open, the counts of
+    /// what is not in the store, and the model library, which the caller's thread asks what is
+    /// built of the rows it shows.
+    Catalog { reply: Sender<(crate::catalog::Store, Arc<crate::models::SharedLibrary>)> },
     /// Several files written in one journal entry (each still at its base, each checked as
     /// [`ProjectCall::Commit`] checks one): all or none, one undo takes them all back
     /// (`sprite_bake`'s atlas and its frame data).
@@ -112,7 +120,7 @@ impl ProjectCall {
     pub fn class(&self) -> Class {
         match self {
             ProjectCall::List { .. } | ProjectCall::Snapshot { .. } => Class::Read,
-            ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } => Class::Read,
+            ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } => Class::Read,
             ProjectCall::Commit { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::CommitFiles { .. } => Class::Disk,
         }
     }
@@ -167,6 +175,7 @@ pub fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> To
         "project_delete" => edit_tool(tools, session, args, "project_delete", None),
         "project_mount" => mount_tool(tools, session, args),
         "project_upload" => crate::project_binary::upload_tool(tools, session, args),
+        "project_catalog" => crate::catalog::tool(tools, session, args),
         other => Err(format!("unknown project tool '{other}'")),
     };
     out.unwrap_or_else(|m| ToolOutput::error(argument_error(&m).to_string()))
@@ -209,7 +218,17 @@ fn list_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     let limit = uint(args, "limit", 1, LIST_LIMITS.1 as u64)?.map_or(LIST_LIMITS.0, |l| l as usize);
     let prefix = string_arg(args, "prefix")?.map(|p| p.trim_start_matches('/').strip_prefix("project/").unwrap_or(p.trim_start_matches('/')).to_owned());
     let after = string_arg(args, "cursor")?.map(str::to_owned);
-    Ok(tools.send(session, Command::Project(ProjectCall::List { prefix, kind, after, limit })))
+    let (reply, answer) = crate::jobs::channel();
+    Ok(deferred(tools.send(session, Command::Project(ProjectCall::List { prefix, kind, after, limit, reply })), &answer, "project_list"))
+}
+
+/// A project call answered through its own reply (now, or once a mount in progress has landed):
+/// the engine's refusal of the request itself, or the answer, or `no_answer`.
+fn deferred(out: ToolOutput, answer: &std::sync::mpsc::Receiver<ToolOutput>, tool: &str) -> ToolOutput {
+    if out.is_error {
+        return out;
+    }
+    answer.recv_timeout(DEFERRED_WAIT).unwrap_or_else(|_| err("no_answer", format!("the engine didn't answer {tool} within {} s", DEFERRED_WAIT.as_secs())))
 }
 
 fn problems_json(problems: &[Problem]) -> Json {
@@ -719,8 +738,15 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
 }
 
 fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
-    check_keys(args, "project_mount", &[&["module"]])?;
-    let module = string_arg(args, "module")?.ok_or("'module' is required: a module crate's folder under the working directory, e.g. \"games/ambulo\"")?;
+    check_keys(args, "project_mount", &[&["module", "cancel"]])?;
+    let cancel = crate::tools::bool_arg(args, "cancel")?.unwrap_or(false);
+    if cancel {
+        // A cancel needs no folder: it stops the caller's own mount in progress, whichever it is
+        // (only its owner's cancel is taken: the engine checks), and reads nothing.
+        let (reply, answer) = crate::jobs::channel();
+        return Ok(deferred(tools.send(session, Command::Project(ProjectCall::Mount { dir: std::path::PathBuf::new(), name: String::new(), cancel, session: session.id.clone(), reply })), &answer, "project_mount"));
+    }
+    let module = string_arg(args, "module")?.ok_or("'module' is required: a module crate's folder under the working directory, e.g. \"games/ambulo\" (or cancel: true alone, to stop your mount in progress)")?;
     let dir = crate::logic::tools::project_path(module, "module")?;
     let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).map_err(|_| format!("'module': {module} has no Cargo.toml (it must be a module crate's folder)"))?;
     let doc = specula_core::toml::parse(&manifest).map_err(|e| format!("'module': {module}/Cargo.toml doesn't parse: {}", e.message))?;
@@ -729,7 +755,29 @@ fn mount_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolO
     };
     let mount = format!("{}/{name}", crate::project::MODULES);
     check_path(&mount).map_err(|e| format!("'module': the crate name gives the mount {mount:?}: {}", e.message))?;
-    Ok(tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount })))
+    let (reply, answer) = crate::jobs::channel();
+    let out = tools.send(session, Command::Project(ProjectCall::Mount { dir, name: mount.clone(), cancel, session: session.id.clone(), reply }));
+    if out.is_error {
+        return Ok(out);
+    }
+    // (The engine names the mount's job when it starts one.)
+    let job = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Json::parse(t).ok()?.get("job").and_then(Json::as_u64),
+        _ => None,
+    });
+    Ok(answer.recv_timeout(DEFERRED_WAIT).unwrap_or_else(|_| match job {
+        // A mount longer than this call's wait goes on, and says so: never "no answer" and then
+        // a mount.
+        Some(job) => ToolOutput::text(
+            Json::obj([
+                ("mount", Json::from(mount.as_str())),
+                ("running", Json::from(job)),
+                ("note", Json::from(format!("the mount is still reading the module's folder after {} s and goes on: its files are in the store when it lands (project_list shows them); project_mount {{cancel: true}} stops it", DEFERRED_WAIT.as_secs()))),
+            ])
+            .to_string(),
+        ),
+        None => err("no_answer", format!("the engine didn't answer project_mount within {} s", DEFERRED_WAIT.as_secs())),
+    }))
 }
 
 /// The tools' schemas (their documentation for agents).
@@ -808,11 +856,47 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "project_mount".into(),
-            description: "Mirrors a module crate's sources as project files under modules/<crate name>/: Cargo.toml, top-level *.json (actions.json) and src/**/*.rs. Only real modules mount (a cdylib depending on specula-sdk alone, by path; no build.rs): never the engine's crates or the project root (not_a_module). Every Cargo.toml edit is checked the same way. Then edit them with project_write / project_patch and build: true (runs logic_build).".into(),
-            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build)."))], &["module"]),
+            description: "Mirrors a module crate's sources as project files under modules/<crate name>/: Cargo.toml, top-level *.json (actions.json) and src/**/*.rs. Only real modules mount (a cdylib depending on specula-sdk alone, by path; no build.rs): never the engine's crates or the project root (not_a_module). Every Cargo.toml edit is checked the same way. Then edit them with project_write / project_patch and build: true (runs logic_build). The folder is read on a worker and answered when its files are in the store; one mount runs at a time (job_busy names whose).".into(),
+            input_schema: obj(vec![("module", t("string", "The crate's folder under the engine's working directory, e.g. \"games/ambulo\" (as for logic_build).")), ("cancel", t("boolean", "Stop your mount in progress (only the agent that started it may; module is not needed); nothing is mounted."))], &[]),
         },
     ]
     .into_iter()
     .chain(crate::project_binary::definitions())
     .collect()
+}
+
+#[cfg(test)]
+mod mount_tool_tests {
+    use super::*;
+
+    /// **A cancel needs no module folder** (review 5 of the catalogue lane, finding 8): the tool
+    /// reads nothing of a folder (it is given none, and the working directory holds no module),
+    /// asks the engine to cancel the caller's mount, and answers what the engine said; the
+    /// schema requires no argument. A mount without a folder and without cancel is refused
+    /// before the engine is asked.
+    #[test]
+    fn a_cancel_needs_no_module_folder() {
+        let (to_engine, from_tools) = mpsc::channel::<crate::tools::Request>();
+        let tools = Tools::new(to_engine, Vec::new());
+        let session = SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let engine = std::thread::spawn(move || {
+            let r = from_tools.recv().expect("the tool asks the engine");
+            let Command::Project(ProjectCall::Mount { dir, cancel, session, reply, .. }) = r.command else { panic!("not a mount") };
+            assert!(cancel && dir.as_os_str().is_empty() && session == "ann");
+            let _ = reply.send(ToolOutput::text("{\"cancelled\": 7}"));
+            let _ = r.reply.send(ToolOutput::text("{}"));
+        });
+        let out = mount_tool(&tools, &session, &Json::parse("{\"cancel\": true}").unwrap()).expect("answered");
+        engine.join().unwrap();
+        assert!(!out.is_error, "{out:?}");
+        let text = out.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.clone()),
+            _ => None,
+        });
+        assert_eq!(text.as_deref(), Some("{\"cancelled\": 7}"));
+        let refused = mount_tool(&tools, &session, &Json::parse("{}").unwrap()).expect_err("a mount needs its folder");
+        assert!(refused.contains("'module' is required"), "{refused}");
+        let def = definitions().into_iter().find(|d| d.name == "project_mount").unwrap();
+        assert_eq!(def.input_schema.get("required").map(|r| r.to_string()).as_deref(), Some("[]"), "{}", def.input_schema);
+    }
 }

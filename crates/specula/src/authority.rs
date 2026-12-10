@@ -684,7 +684,7 @@ pub fn access(tool: &str) -> Option<Access> {
     Some(match tool {
         // Reads.
         "world_list" | "world_query" | "world_hash" | "world_changes" | "world_history" | "world_rollup" | "claim_list" | "camera_list" | "sight_frame" | "sight_orbit"
-        | "sight_compare" | "sight_query" | "tilemap_get" | "task_get" | "task_list" | "task_progress" | "note_list" | "intent_list" | "lease_list" | "desync_trace"
+        | "sight_compare" | "sight_query" | "sight_nodes" | "tilemap_get" | "task_get" | "task_list" | "task_progress" | "note_list" | "intent_list" | "lease_list" | "desync_trace"
         | "desync_compare" | "lex_schema" | "lex_list" | "lex_get" | "lex_validate" | "lex_export" | "nav_path" | "nav_point" | "nav_info" | "ai_check" | "ai_status"
         | "anim_get" | "anim_state" | "anim_check" | "anim_filmstrip" | "physics_joints" | "ragdoll_info" | "physics_raycast" | "physics_cast" | "physics_overlap"
         | "physics_contacts" | "physics_events" | "physics_info" | "physics_explain" | "physics_check" | "stream_state" | "save_list" | "project_list"
@@ -703,7 +703,7 @@ pub fn access(tool: &str) -> Option<Access> {
         // authority (Site::L10nReview, also when a table is written with project_*).
         "l10n_get" | "l10n_check" => ReadOnly,
         "memory_get" | "memory_list" | "memory_why" => ReadOnly,
-        "formae_list" | "formae_get" | "model_schema" => ReadOnly,
+        "formae_list" | "formae_get" | "model_schema" | "project_catalog" => ReadOnly,
         "memory_note" => World("project"),
         "l10n_set" => World("project"),
         // Posts one plan of board tasks (task_plan's store rules).
