@@ -1547,18 +1547,21 @@ fn median_man_planned() -> &'static Nodes {
 const HEAD: &str = r#""prefix": "head", "eye": [0, 1.62, 5], "target": [0, 1.62, 0], "ortho": {"height_m": 0.36}"#;
 
 /// The picture's share is charged for what is shown, never for the limits alone: the median
-/// man's head (67 nodes, the face's among them) with a picture at the detailed limits (256 and
-/// 512) is cut at no ceiling its text and its own share fit under. Charged for the limits
-/// (98,304 bytes) it was cut at 128 KiB, where its text (82,296 bytes) and the share for its 67
-/// nodes and their links fit. The live cut of 19 (2026-12-08) was the concise default (48 nodes,
-/// 72 links), not the ceiling: its `cut` has no `ceiling_bytes`, and `max_nodes` 80 shows all 67.
+/// man's head (69 nodes since the brow's `orbit` pair, FABRICA BR7; 67 before, the face's among
+/// them) with a picture at the detailed limits (256 and 512) is cut at no ceiling its text and
+/// its own share fit under. Charged for the limits (98,304 bytes) it was cut at 128 KiB, where
+/// its text (82,296 bytes for 67 nodes, read 2026-12-08; 92,126 for 69, read 2026-12-11) and the
+/// share for its 69 nodes and their links fit (16,384 + 69·256 + 63·32 = 36,064; the two read
+/// 128,190 held). The live cut of 19 (2026-12-08; 21 since BR7) was the concise default (48
+/// nodes, 72 links), not the ceiling: its `cut` has no `ceiling_bytes`, and `max_nodes` 80 shows
+/// all 69.
 #[test]
 fn a_picture_is_charged_for_what_is_shown_not_for_the_limits() {
     let nodes = median_man_planned();
     let a = ask(&format!(r#"{{{HEAD}, "response_format": "detailed", "picture": {{"entity": "/man"}}}}"#));
     assert_eq!((a.max_nodes, a.max_links), (MAX_NODES, MAX_LINKS));
     let passing = nodes.nodes.iter().filter(|p| a.passes(p)).count();
-    assert_eq!(passing, 67, "the head's nodes, the face's among them");
+    assert_eq!(passing, 69, "the head's nodes, the face's among them");
     for ceiling in [ANSWER_BYTES, 128 * 1024] {
         let f = fit(nodes, &a, ceiling);
         assert!(f.trimmed.is_none(), "{ceiling}: cut to {} nodes though the {passing} shown fit ({} bytes held)", f.max_nodes, held_bytes(nodes, &a));
@@ -1573,7 +1576,7 @@ fn a_picture_is_charged_for_what_is_shown_not_for_the_limits() {
     assert!(j.to_string().len() <= held_bytes(nodes, &a), "{} > {}", j.to_string().len(), held_bytes(nodes, &a));
     // Concise: the default limits cut, not the ceiling, and the cut says which.
     let j = answer(nodes, &fit(nodes, &ask(&format!(r#"{{{HEAD}, "picture": {{"entity": "/man"}}}}"#)), ANSWER_BYTES), Fault::None);
-    assert_eq!((n(&j, &["shown", "nodes"]), n(&j, &["cut", "nodes"])), (CONCISE_DEFAULT.0 as u64, 19));
+    assert_eq!((n(&j, &["shown", "nodes"]), n(&j, &["cut", "nodes"])), (CONCISE_DEFAULT.0 as u64, 21));
     assert!(j.get("cut").and_then(|c| c.get("ceiling_bytes")).is_none());
     let j = answer(nodes, &fit(nodes, &ask(&format!(r#"{{{HEAD}, "max_nodes": 80, "max_links": 80, "picture": {{"entity": "/man"}}}}"#)), ANSWER_BYTES), Fault::None);
     assert!(n(&j, &["shown", "nodes"]) as usize == passing && j.get("cut").is_none());
@@ -1593,9 +1596,12 @@ fn the_worst_planned_picture_answer_holds_its_ceiling() {
     assert!(bytes <= held_bytes(nodes, &f), "{bytes}: past what the fit held for it ({})", held_bytes(nodes, &f));
     assert!(f.trimmed.is_some(), "the whole man, detailed, is over the ceiling");
     assert_eq!(j.get("cut").and_then(|c| c.get("ceiling_bytes")), Some(&Json::from(ANSWER_BYTES)), "the cut says so");
-    // What the picture adds, whole and by node, within its share: read 2026-12-08 as 26,339
-    // bytes added for 185 nodes and 156 links (share 68,724), 12,125 for the head's 67 and 61
-    // (share 35,488), a node's own fields growing at most 125 bytes (of 256).
+    // What the picture adds, whole and by node, within its share (16,384 + nodes·256 +
+    // links·32): read 2026-12-08 as 26,339 bytes added for 185 nodes and 156 links (share 68,736;
+    // first printed 68,724), 12,125 for the head's 67 and 61 (share 35,488); read 2026-12-11,
+    // after the brow's `orbit` pair, as 26,339 for the planned man's 185 and 157 (share 68,768;
+    // the body alone 26,338 for 185 and 156) and 12,272 for the head's 69 and 63 (share 36,064),
+    // a node's own fields growing at most 125 bytes (of 256).
     let head = ask(&format!(r#"{{{HEAD}, "response_format": "detailed", "picture": {{"entity": "/man", "labels": "full"}}}}"#));
     for (who, nodes, a) in [("planned", nodes, f.clone()), ("body", &median_man().1, fit(&median_man().1, &ask(WORST), ANSWER_BYTES)), ("head", nodes, head)] {
         let (added, shown, linked, grew) = picture_added(nodes, &a);
