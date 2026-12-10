@@ -1296,7 +1296,12 @@ build 2b from it; 2c after eleven fixes; those fixes made by a finisher on the l
 that there is one stretch `L`; third review (`C:/lv/lanes/rev-cutx/3/REPORT.md`): fix first, ten
 fixes; made by a finisher on the lead's decisions (the guarantee is for the kept samples,
 `gaps_passed` reported; `C2PastCap` stays; 2c split into 2c-1 and 2c-2); the fixes read by the
-lead from the diff, not re-reviewed).** Build item 2 was coded to steps 1 to 5
+lead from the diff, not re-reviewed; brought in line with item 2c-1's code (`304ab05f`) by a
+finisher on 2026-12-11, not reviewed: J2's *Recomputed* and its note on refusing every gap
+(body 18's elbows pass no gap: trailing drops, run, not reasoned), J1's double root (the code's
+discriminant rounds above 0: test (xiv)), J9's bounds (1,544,328 whole-field evaluations a
+joint, with the axis-point test; the undivided readings and the arithmetic's bounds added)).**
+Build item 2 was coded to steps 1 to 5
 (`homo::junctura`, `1577e864` on `m6-cutis`) and reviewed: the median two's widths are right to
 the micrometre, and the review found where the steps themselves are weak. Body 18 of the forty (a
 woman of 1.479 m, build +2.20, shoulders −3) reads both elbows at 401.562 mm, past the reading's
@@ -1344,7 +1349,9 @@ The code's own test can disagree with the computed set beside a double root (the
 `rev-cutx/2`'s `lead_term.py`: 90 degrees, `ā` 40 mm, `t′` 1, the pair at `j` = 60 and 61,
 `t̄` 9.950 mm, where `B² = 4AC`: the computed discriminant is 0, the double root
 `κ*` = 20.000 mm, and the code's `D` is +2.1e−15 at `κ*` and −3.1e−15 at `κ*(1 + 1e−9)`, so the
-code's test fails just above a width the computed set holds); the check of C1 at `κ_j` by the
+code's test fails just above a width the computed set holds; in the code as built the same pair's
+computed discriminant rounds above 0, so the width where the set holds and the test fails lies at
+`κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)`: build row 2c-1, test (xiv)); the check of C1 at `κ_j` by the
 code's own test (the rule, below) is what refuses such a width, as `C1AtFinal` with no band to
 name. Cost: arithmetic on samples already read; no evaluation of the field.
 
@@ -1506,8 +1513,12 @@ output `one_L.out`): the round limb of 40 mm at 90 degrees with `t = max(0.5 y, 
 `t` = +30 mm at the one sample at `y` = −94.5 mm. Read whole, it is refused **`PastCap`** (`κ_k`
 = 4,800.000 mm, from that sample's two pairs). With that one sample dropped, its two neighbours
 are clamped alike at `κ_j` (both shares 0), so the gap passes (a), and the direction reads
-**21.000 mm**. Refusing it would need the gap test to refuse every gap of `L`, which refuses
-body 18's elbows (the gap at −166.5 mm, *Recomputed* below) and moves a pin. **So that a reader
+**21.000 mm**. Refusing it would need the gap test to refuse every gap of `L`, which was
+written here to refuse body 18's elbows (a gap at −166.5 mm) and move a pin. **Run (2c-1,
+2026-12-11), that is not so:** body 18's elbows have no gap there (trailing drops: *Recomputed*
+below) and no read joint of the 42 has a gap, so refusing every gap would move no pin of the
+42; the choice not to refuse every gap stays the lead's decision as written, and its stated
+reason no longer holds for these bodies (a finding for the lead, not changed here). **So that a reader
 of the answer can tell**, the joint's counts carry **`gaps_passed`**: how many gaps of `L` the
 gap test passed at `κ_j`, over the joint's eight directions (2c-1). At 0, no drop was read
 across. Above 0, each gap passed is one that can hide its own samples' pairs.
@@ -1542,8 +1553,8 @@ surface, the gaps are judged once at `κ_j`, and the window is held inside `L`.
 
 *Cost.* At most `|S|` labels a sample (4 at the knee), stopped at the first bone of `S` whose label
 is not `Another`; each label reads the parts `caro::Flesh::meets` names and the bone's own, one
-`part_field` each: at most 8 × 801 × 4 = 25,632 labels a joint, beside the reading's 1,537,920
-evaluations of the whole field (a count, not a time).
+`part_field` each: at most 8 × 801 × 4 = 25,632 labels a joint, beside the reading's 1,544,328
+evaluations of the whole field (a count, not a time; J9).
 
 *Recomputed.* Samples certainly another's, over the 42 bodies: among the knees, elbows and wrists
 **only body 18's four elbow directions**, two samples each at `y` = −200.0 and −199.5 mm (the
@@ -1552,13 +1563,18 @@ and at the line's end. Inside the window at the built 401.562 mm: 2 a direction;
 mm: none. So with J1 the jump no longer enters the window, and J2 changes no read width of the
 42** (J1 and J2 together equal J1 to the micrometre, `δ` included). These figures are the probe's
 under J2 as first written (everything on the run of consecutive samples about the joint, no test
-across a gap). **For the wording above they are reasoned, not run:** no read width of the 42
-bodies moves, because `L` differs from the probe's run only where the run ended at a gap
-(on the parent's side only at body 18's elbow_l k0 and elbow_r k4, a gap at −166.5 mm whose
-parent segments beyond lie more than 140 mm from the child's, and on the child's side only at
-the wrists' fingertips, with trailing drops and no sample beyond), and there either the gap test
-or C1 on `L` refuses or the extra samples are outside every window (the gap test at `κ_j` passes
-where `gap_in` passed as built at a width at or above `κ_j`). The run that settles it (the review
+across a gap). **For the wording above, on the whole line (item 2c-1, no labels), they are
+run** (`m6-cutis`, `304ab05f`, test (vii) and the forty's and the median two's pins): no read
+width of the 42 bodies moves, and **no gap is passed on any read joint of the 42
+(`gaps_passed` 0)**. (Written here before it was run: `L` differs from the run only at body
+18's elbow_l k0 and elbow_r k4, "a gap at −166.5 mm whose parent segments beyond lie more than
+140 mm from the child's". Run, there is no gap there: in those two directions every sample from
+`j` = −400 to −334, `y` = −200.0 to −167.0 mm, is dropped, and the first kept sample is at
+`j` = −333, −166.5 mm; with no kept sample beyond them the drops are trailing drops, not a gap,
+by (b)'s own definition, and `L`'s parent end there is −166.5 mm with `why` `samples_end`; the
+line has 734 kept samples and no gap. On the child's side the wrists' fingertip lines end in
+trailing drops, as the probe read them (b); with `gaps_passed` 0 on every wrist of the 42, none
+of them is a gap.) The run that settles it for the labels (the review
 `rev-cutx/2`): `cutx_probe.rs` again with the crossing, C2, `H_k`, C1, `δ` and the gap test on `L`
 at `κ_j`, printing per direction `(y_p, y_c)` on `L` and on the run, and the count of `L`'s
 samples outside the run in the ramp at `κ_j`; it goes to 2c-2's coder as part of test (x). At the
@@ -1640,9 +1656,17 @@ the knee 0.290 to 3.318, the elbow 0.000 (by J1; as built body 18's reached 96.5
 the knee the eight differ by up to 3.3 mm, not 0.5**; the elbows read alike in all eight (their
 end sections are round); the wrist's spread is its section's oval.
 
-J9. **The reading's cost, and where it runs.** At most 8 × 801 × (200 + 40) = 1,537,920
-evaluations of the whole field a joint read, six read joints: **9,227,520 a person** (a bound;
-the march stops at the first exit), plus J2's labels (at most 153,792) and J1's arithmetic. It is
+J9. **The reading's cost, and where it runs.** At most 8 × 801 × (1 + 200 + 40) = 1,544,328
+evaluations of the whole field a joint read (each sample's axis-point test, then at most 200
+march steps and 40 bisections; corrected 2026-12-11 from 8 × 801 × (200 + 40) = 1,537,920, which
+left out the axis-point test that `Line::samples` makes and counts), six read joints:
+**9,265,968 a person** (a bound; the march stops at the first exit), and 8 × 801 = 6,408 readings
+of the parts' undivided values a joint (one a kept sample; 38,448 a person), both counted
+(`JointWidth::evals`); plus J2's labels (at most 153,792) and J1's arithmetic, which reads no
+field: for a direction's `H_k` at most 800 pairs × 9 sub-intervals = 7,200 tests of one pair and
+a sort of at most 800 × 15 = 12,000 intervals (6 roots and 9 failing sub-intervals a pair), and
+for the checks at `κ_j` at most 800 tests of one pair a direction (the module doc of
+`homo::junctura` states the same bounds). It is
 a pure function of the person, independent of the mesher's grid. **The proof is the code**: the
 flesh is made by `body_plan` (`recipe/caro.rs:218-347`), which reads no resolution. The probe is
 a spot check of it, not more: `part_values_undivided` and `whole` bit for bit alike on the
@@ -2215,9 +2239,12 @@ plumbing, but its tests pin weights, so it lands after 2).
      naming that band (seed: the next width at which all hold taken: the test fails);
      (iv) a list whose `κ_j` passes the cap: `PastCap` (seed: accepted);
      (vii) body 18: both elbows read **21.930 mm** (greatest 20.636, chord margin 1.294), C1
-     holding there in every direction, and **`gaps_passed` 1 on each elbow** (elbow_l's gap in
-     k0, elbow_r's in k4, at −166.5 mm, passed by the gap test: J2, *Recomputed*; the review
-     `rev-cutx/3`) (seed: the bisection: 401.562);
+     holding there in every direction, and **`gaps_passed` 0 on each elbow** (corrected
+     2026-12-11 from "1 on each", which was reasoned and not run: in elbow_l's k0 and elbow_r's
+     k4 every sample from `j` = −400 to −334 is dropped and the first kept sample is at
+     −166.5 mm, so the drops are trailing, not a gap, and `L`'s parent end there is −166.5 mm,
+     `samples_end`; no line of either elbow has a gap: J2, *Recomputed*) (seed: the bisection:
+     401.562);
      (ix) J4: a read joint whose reading refuses at `κ_j` is an estimate named with its refusal,
      the greater of `ρ(θ) r` and the greatest `κ_C2,k`, on a hand-made list where the second is
      the greater; one refused `NoCrossing` and one refused `C2PastCap` (a direction whose
@@ -2248,14 +2275,27 @@ plumbing, but its tests pin weights, so it lands after 2).
      test before C1 in a direction: the second gives `RunEnds` and fails);
      (xiv) **`C1AtFinal { band: None }`**, the review `rev-cutx/2`'s double-root pair
      (`lead_term.py`: 90 degrees, `ā` 40 mm, `t′` 1, the pair at `j` = 60 and 61, `t̄` 9.950 mm,
-     `κ*` = 20.000 mm): at `κ_j = κ*(1 + 1e−9)`, where the computed set holds and the code's `D`
-     is −3.1e−15, the direction is refused `C1AtFinal { band: None }` (seed: C1 at `κ_j` judged by
-     the computed set alone, the code's own test left out: the pair is read and the test fails);
+     `κ*` = 20.000 mm): at a width where the computed set holds and the code's own test fails,
+     the direction is refused `C1AtFinal { band: None }` (seed: C1 at `κ_j` judged by the computed
+     set alone, the code's own test left out: the pair is read and the test fails). **As built
+     (corrected 2026-12-11; the row said `κ_j = κ*(1 + 1e−9)`, which is not such a width there):**
+     the computed discriminant rounds above 0, not to 0, so the computed set fails on a band of
+     about `κ*(1 ± 3.7e−8)`, which holds `κ*(1 + 1e−9)`. The test scans the widths
+     `κ*(1 + m·1e−9)`, `|m| ≤ 1000`, keeps those where the set holds and the code's own test fails
+     (34 of them), takes the first above `κ*` (`m` = 44), and asserts `C1AtFinal { band: None }`
+     there (`c1_failing_by_the_codes_test_alone_names_no_band`). The case rests on the rounding
+     of one discriminant: deterministic (fixed inputs, `f64` arithmetic and `sqrt`, which IEEE 754 rounds
+     exactly), and the test
+     fails by name if a change of the arithmetic leaves no such width above `κ*` within
+     `κ*(1 + 1e−6)`;
      (xv) **`line_end` against `samples_end`**: a hand-made list whose samples stop inside the
      ramp at `κ_j`, before ±0.2 m: `RunEnds { why: samples_end }` at the last kept sample; the
      same with trailing dropped samples after it: `samples_end` still (not a gap); a list kept to
      ±0.2 m whose end sample is in the ramp: `RunEnds { why: line_end }` (seed: `why` named
-     `samples_end` for every end, or `line_end` for every end: one of the three fails);
+     `samples_end` for every end, or `line_end` for every end: one of the three fails). **As
+     built:** the second case is the same input as the first (a line holds its kept samples
+     only, so samples to +20 mm with those past +10 mm dropped are the list that stops at +10
+     mm), so it holds that trailing drops leave no trace, and tests nothing the first does not;
      (xvi) **`gaps_passed`**: the review's control (`c5_vs_run.py`; a limb of 4 mm at 90
      degrees, `t` = 4 `y` near the joint, one sample dropped at −10.5 mm, the far side at `t` =
      −50 mm, shares alike and nothing in the ramp): read 17.000 mm, `gaps_passed` 1 (seed: the
@@ -2275,8 +2315,21 @@ plumbing, but its tests pin weights, so it lands after 2).
      equal to the micrometre under J1, `δ` included; among them body 18's knees 35.467 and
      wrists 7.951), every estimate, every other influence row, the map. `gaps_passed` is 0 on
      every other read joint of the 42 by the probe's reading (no other gap with a kept sample
-     beyond it: J2, *Recomputed*); the coder pins what it reads and reports a difference.
+     beyond it: J2, *Recomputed*); the coder pins what it reads and reports a difference. (As
+     built, `304ab05f`: 0 on every read joint of the 42, body 18's elbows included, (vii).)
    - Cost: J1's arithmetic (J9); no change to the evaluations of the field.
+   - *As built* (`m6-cutis`, `304ab05f`; written 2026-12-11 from the code): **what the code
+     has beyond this row.** `PastCap` carries the width it refused, **`PastCap { width }`**
+     (`κ_j` in metres; the message gives it and the cap in mm). **`NotRead::code()`** names
+     each refusal as the answer writes it (`no_crossing`, `c2_past_cap`, `past_cap`,
+     `c2_at_final`, `c1_at_final`, `run_ends`: the estimate's `refused` field), and
+     `NotRead::early()` says whether the reading stopped before `κ_j` (J4's choice of
+     fallback). The answer's ceiling on `H_k` is the constant **`HOLDS_IN_ANSWER = 4`**
+     (`holds_mm`, then `holds_more`, the count of the rest). **`Why::Another` is declared and
+     never given** in 2c-1 (no sample is labelled; 2c-2 gives it), and its name `another` is
+     in `Why::name`. Test (xv)'s case of trailing dropped samples is the same input as its
+     case of samples that stop (above). Test (vii)'s `gaps_passed` is 0, not 1, and test
+     (xiv)'s width is `κ*(1 + 44e−9)`, not `κ*(1 + 1e−9)` (each corrected in its place).
 
    **2c-2. J2's labels** (one coder, after 2c-1 has landed; `homo/junctura.rs` and
    `junctura/tests.rs`, `tests/homo_bodies.rs` for the grid test (x), and the junctura row of
@@ -2357,7 +2410,8 @@ plumbing, but its tests pin weights, so it lands after 2).
    samples of another's surface, none set by the cap); until then, item 2's fix-round flag, with
    `tree()` refusing a flagged joint.
    (b) *The reading's cost:* J9: the charge of the widths (a constant a rigged person, at most
-   9,227,520 whole-field evaluations and 153,792 labels) in T6's list of charges and in the
+   9,265,968 whole-field evaluations (J9, as corrected 2026-12-11), 38,448 undivided readings
+   and 153,792 labels) in T6's list of charges and in the
    reserve, computed once a build outside the grid search. **Owed before item 3 is briefed**
    (the review `rev-cutx/1`, finding 3: T6's charges are work units, and no conversion is
    given): the work units of one whole-field evaluation and of one label, and the reading's
