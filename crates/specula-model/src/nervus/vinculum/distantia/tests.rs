@@ -1,0 +1,321 @@
+//! The tests of item 6 (NERVUS.md, "The mesh tied to the field", sections 1 and 7): `A`'s singular
+//! values, D1 and D2 on the ball, the capsule and the moved vertex, the two-sided bracket, the far
+//! point, the transform that is no similarity, the ceilings, and the seeds the text names (`σ`
+//! dropped from D1, caught only by a reading pushed by `σ`, T14; `d_hi` taken from another point
+//! than the bracket's far end).
+
+use super::*;
+use crate::nervus::vinculum::cases::capsule;
+
+/// Runs `run` with the faults set to `f`, then puts them back.
+fn with<T>(f: Faults, run: impl FnOnce() -> T) -> T {
+    FAULTS.with(|c| c.set(f));
+    let out = run();
+    FAULTS.with(|c| c.set(Faults::default()));
+    out
+}
+
+fn affine(cols: [[f32; 3]; 3], t: [f32; 3]) -> Affine {
+    Affine { cols, t }
+}
+
+/// `s_min ≤ lo` and `s_max ≥ hi`, each within `1e-12` of itself.
+fn holds_singular(a: &Affine, lo: f64, hi: f64) {
+    let m = ToModel::of(a).unwrap_or_else(|e| panic!("{a:?}: {e}"));
+    assert!(m.s_min() <= lo && lo - m.s_min() <= 1.0e-12 * lo, "{a:?}: s_min {} against {lo}", m.s_min());
+    assert!(m.s_max() >= hi && m.s_max() - hi <= 1.0e-12 * hi, "{a:?}: s_max {} against {hi}", m.s_max());
+}
+
+#[test]
+fn singular_values_hold_on_known_transforms() {
+    holds_singular(&Affine::IDENTITY, 1.0, 1.0);
+    holds_singular(&Affine::scale([2.0, 3.0, 0.5]), 0.5, 3.0);
+    holds_singular(&Affine::scale([-1.0, 2.0, 1.0]), 1.0, 2.0);
+    // A shear: x' = x + y. Its singular values are (√5 ± 1)/2 and 1.
+    let shear = affine([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.3, -0.2, 7.0]);
+    let r5 = 5.0f64.sqrt();
+    holds_singular(&shear, (r5 - 1.0) / 2.0, (r5 + 1.0) / 2.0);
+    // A turn stored in f32, scaled by 2: AᵀA = diag(4 (c² + s²), 4, 4 (c² + s²)) exactly, with c and
+    // s the f32 cosine and sine, so the singular values are 2 √(c² + s²) and 2.
+    let turn = Affine::rotate_axis_deg(1, 30.0);
+    let (c, s) = (f64::from(turn.cols[0][0]), f64::from(turn.cols[2][0]));
+    let k = (c * c + s * s).sqrt();
+    let scaled = affine(turn.cols.map(|col| col.map(|x| 2.0 * x)), [0.0; 3]);
+    holds_singular(&scaled, 2.0 * k.min(1.0), 2.0 * k.max(1.0));
+}
+
+#[test]
+fn a_transform_that_cannot_be_inverted_is_refused() {
+    assert_eq!(ToModel::of(&Affine::scale([0.0, 1.0, 1.0])), Err(NotTied::Singular));
+    assert_eq!(ToModel::of(&affine([[1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [1.0, 2.0, 3.0]], [0.0; 3])), Err(NotTied::Singular));
+    assert_eq!(ToModel::of(&affine([[f32::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3])), Err(NotTied::NotFinite));
+    assert_eq!(ToModel::of(&Affine::translate([f32::INFINITY, 0.0, 0.0])), Err(NotTied::NotFinite));
+    assert_eq!(NotTied::Singular.to_string(), "not measured: the part's transform cannot be inverted");
+}
+
+/// A transform whose inverse is exact in `f64` (powers of two): `ρ` covers `q`'s distance from the
+/// preimage, which is the rounding to `f32` alone.
+#[test]
+fn rho_covers_the_rounding_of_the_preimage() {
+    let a = affine([[2.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 0.5]], [0.5, -0.25, 1.0]);
+    let m = ToModel::of(&a).unwrap();
+    for y in [[0.123_456_7f32, -3.3, 0.75], [10.1, 0.000_3, -2.2]] {
+        let (q, rho) = m.to_field(y);
+        let p = [(f64::from(y[0]) - 0.5) / 2.0, (f64::from(y[1]) + 0.25) / 4.0, (f64::from(y[2]) - 1.0) / 0.5];
+        let off = norm([0, 1, 2].map(|k| f64::from(q[k]) - p[k]));
+        assert!(off <= rho, "{y:?}: q is {off:e} from the preimage, rho {rho:e}");
+        assert!(rho > 0.0 && rho < 1.0e-5, "{rho}");
+    }
+}
+
+/// A closed-form ball reading: `H(q) = |q − c| − R` in `f64`, read as `[v − σ, v + σ]` where `v`
+/// is `H` pushed by `push` (a share of `σ`) away from the surface (T14's reading).
+fn ball_read(sigma: f64, push: f64) -> impl Fn([f32; 3]) -> Value {
+    move |q: [f32; 3]| {
+        let h = norm([0, 1, 2].map(|k| f64::from(q[k]) - f64::from(CENTRE[k]))) - f64::from(R);
+        let v = h + push * sigma * if h < 0.0 { -1.0 } else { 1.0 };
+        Value::about(v, sigma)
+    }
+}
+
+/// The caro ball's reading pushed by `push` of its slack away from the surface.
+fn pushed(flesh: &Flesh, push: f64) -> impl Fn([f32; 3]) -> Value + '_ {
+    move |q: [f32; 3]| {
+        let s = side(flesh, q);
+        let sigma = (s.hi - s.lo) / 2.0;
+        let v = (s.lo + s.hi) / 2.0;
+        Value::about(v + push * sigma * if v < 0.0 { -1.0 } else { 1.0 }, sigma)
+    }
+}
+
+/// The ball's vertex moved `eps` along the normal `[0.6, 0, 0.8]` (f32), with the normal.
+fn moved(eps: f64) -> ([f32; 3], [f64; 3]) {
+    (on_ball([0.6, 0.0, 0.8], f64::from(R) + eps), [0.6, 0.0, 0.8])
+}
+
+/// The slack of the caro ball at `y`.
+fn slack_at(flesh: &Flesh, y: [f32; 3]) -> f64 {
+    let s = side(flesh, y);
+    (s.hi - s.lo) / 2.0
+}
+
+/// D1 within its slack of `ε` (section 7), and D2 above the truth, on the caro ball's vertex moved
+/// 2 mm out and in.
+#[test]
+fn a_vertex_moved_two_millimetres_is_read_within_its_slack() {
+    let ball = ball(CENTRE);
+    let a = ToModel::identity();
+    for eps in [2.0e-3, -2.0e-3] {
+        let (y, n) = moved(eps);
+        let truth = ball_truth(y);
+        let o = off(&ball, &a, y, n, FAR_CAP).unwrap();
+        let sigma = slack_at(&ball, y);
+        let hi = o.far.expect("a bracket under the cap");
+        assert_eq!(o.side, if eps > 0.0 { Sided::Outside } else { Sided::Inside });
+        assert!(o.near <= truth && truth <= hi, "{eps}: [{}, {hi}] against {truth}", o.near);
+        // The f32 reading's own error is about 5,000 times under σ: 1e-7 m is kept for it.
+        assert!(o.near >= truth - sigma - o.rho - 1.0e-7, "{eps}: d_lo {} under {truth} - sigma {sigma:e} - rho {:e}", o.near, o.rho);
+        assert!(o.readings <= MAX_VERTEX_READINGS, "{}", o.readings);
+        let b = o.bracket.unwrap();
+        assert!(!b.two_sided && b.bisections > 0, "{b:?}");
+    }
+}
+
+/// T14: on the moved vertex, `σ` left out of D1 passes with any reading whose error is under the
+/// truth (the caro ball's, the closed form's), and fails only with a reading pushed by `σ` toward
+/// the far side.
+#[test]
+fn seed_sigma_dropped_from_d1_is_caught_only_by_a_pushed_reading() {
+    let a = ToModel::identity();
+    let ball = ball(CENTRE);
+    for eps in [2.0e-3, -2.0e-3] {
+        let (y, n) = moved(eps);
+        let truth = ball_truth(y);
+        let exact = ball_read(1.0e-5, 0.0);
+        let push = ball_read(1.0e-5, 0.99);
+        let caro_push = pushed(&ball, 0.99);
+        let reads: [(&str, &dyn Fn([f32; 3]) -> Value, bool); 4] = [
+            ("the caro ball", &|q| side(&ball, q), false),
+            ("the closed form", &exact, false),
+            ("the closed form pushed by 0.99 sigma", &push, true),
+            ("the caro ball pushed by 0.99 of its slack", &caro_push, true),
+        ];
+        for (name, read, catches) in reads {
+            let near = off_by(read, &a, y, n, FAR_CAP).unwrap().near;
+            assert!(near <= truth, "{name}, {eps}: d_lo {near} over {truth}");
+            let seeded = with(Faults { sigma_dropped: true, ..Faults::default() }, || off_by(read, &a, y, n, FAR_CAP).unwrap().near);
+            assert_eq!(seeded > truth, catches, "{name}, {eps}: seeded d_lo {seeded} against {truth}");
+        }
+    }
+}
+
+/// `d_hi` from the bracket's far end: from its near end (the last step of the vertex's own side)
+/// it falls under the truth on the moved vertex.
+#[test]
+fn seed_the_far_end_taken_from_the_near_end_is_caught() {
+    let ball = ball(CENTRE);
+    let a = ToModel::identity();
+    for eps in [2.0e-3, -2.0e-3] {
+        let (y, n) = moved(eps);
+        let truth = ball_truth(y);
+        let hi = off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap();
+        assert!(hi >= truth);
+        let seeded = with(Faults { far_near_end: true, ..Faults::default() }, || off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap());
+        assert!(seeded < truth, "{eps}: seeded d_hi {seeded} against {truth}");
+    }
+}
+
+/// The last point the search read in place of the far end: where the bisection stopped on an
+/// unknown midpoint inside the surface, it falls under the truth.
+#[test]
+fn seed_the_far_end_taken_from_the_last_point_read_is_caught() {
+    let ball = ball(CENTRE);
+    let a = ToModel::identity();
+    let caught: Vec<bool> = [2.0e-3, -2.0e-3, 1.0e-3, -1.0e-3, 3.0e-3, -3.0e-3]
+        .into_iter()
+        .map(|eps| {
+            let (y, n) = moved(eps);
+            let truth = ball_truth(y);
+            assert!(off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap() >= truth);
+            with(Faults { far_last_read: true, ..Faults::default() }, || off(&ball, &a, y, n, FAR_CAP).unwrap().far.unwrap()) < truth
+        })
+        .collect();
+    assert!(caught.iter().any(|&c| c), "{caught:?}");
+}
+
+/// T4 (a): on the surface the side is unknown, the bracket two-sided at the first step, `d_lo` 0.
+#[test]
+fn on_the_surface_the_bracket_is_two_sided() {
+    let ball = ball(CENTRE);
+    let a = ToModel::identity();
+    for d in ball_directions() {
+        let y = on_ball(d, f64::from(R));
+        let o = off(&ball, &a, y, d, FAR_CAP).unwrap();
+        let truth = ball_truth(y);
+        assert_eq!(o.side, Sided::Unknown, "{y:?}");
+        assert_eq!(o.near, 0.0);
+        let b = o.bracket.unwrap();
+        assert!(b.two_sided && b.t_a == -STEPS[0] && b.t_b == STEPS[0], "{b:?}");
+        let hi = o.far.unwrap();
+        assert!(truth <= hi && hi <= STEPS[0] + 1.0e-6, "{hi} against {truth}");
+    }
+}
+
+/// No bracket under the cap is "far", never the cap: a vertex 5 cm off (past 1.6 cm, the last
+/// step), and the moved vertex under a cap of 1 mm.
+#[test]
+fn no_bracket_under_the_cap_is_not_measured() {
+    let ball = ball(CENTRE);
+    let a = ToModel::identity();
+    let (y, n) = moved(5.0e-2);
+    let o = off(&ball, &a, y, n, FAR_CAP).unwrap();
+    assert!(o.far.is_none() && o.bracket.is_none() && o.far_reading().is_err() && o.near_reading().is_err(), "{o:?}");
+    assert!(o.near > 0.04 && o.near <= ball_truth(y), "{}", o.near);
+    let (y, n) = moved(2.0e-3);
+    let o = off(&ball, &a, y, n, 1.0e-3).unwrap();
+    assert!(o.far.is_none(), "{o:?}");
+    assert!(matches!(off(&ball, &a, y, n, f64::NAN), Err(NotTied::Cap { .. })));
+    assert!(matches!(off(&ball, &a, y, n, -1.0), Err(NotTied::Cap { .. })));
+    assert_eq!(off(&ball, &a, y, [0.0; 3], FAR_CAP), Err(NotTied::NoDirection));
+}
+
+/// The capsule: points on its side and caps, and moved 2 mm out and in: every truth in
+/// `[d_lo, d_hi]`.
+#[test]
+fn the_capsule_s_points_hold() {
+    let (capsule, _) = capsule();
+    let a = ToModel::identity();
+    let r = f64::from(R);
+    let pts = [[r, 0.0, 0.2], [0.0, r, 0.1], [-0.6 * r, 0.8 * r, 0.3], [0.0, 0.0, -r], [0.0, 0.0, 0.4 + r], [0.0, -(r + 2.0e-3), 0.25], [0.0, -(r - 2.0e-3), 0.25], [r + 2.0e-3, 0.0, -0.0]];
+    for p in pts {
+        let y = f32s(p);
+        let u = capsule.normal_at(p, &mut Vec::new()).map_or([0.0, 1.0, 0.0], f64s);
+        let o = off(&capsule, &a, y, u, FAR_CAP).unwrap();
+        let truth = capsule_truth(y);
+        assert!(o.near <= truth && truth <= o.far.unwrap(), "{p:?}: [{}, {:?}] against {truth}", o.near, o.far);
+    }
+}
+
+/// T2: no similarity is asked for. Under `A = diag(1, 1, 2)` the ball becomes an ellipsoid; the
+/// vertex moved `ε` off its long axis's pole is `2ε` from it in the model (the pole is nearest to
+/// any point outside on that axis). `[s_min (ε − …), s_max (ε + …)]` holds it; `s_max` taken as
+/// `s_min` does not. Under `2I` and a mirror both ends are tight.
+#[test]
+fn under_a_transform_that_is_no_similarity_the_interval_holds() {
+    let ball = ball(CENTRE);
+    let eps = 2.0e-3;
+    for (cols, scale) in [([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0f32]], 2.0), ([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]], 2.0), ([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 1.0)] {
+        let a = ToModel::of(&affine(cols, [0.01, -0.02, 0.5])).unwrap();
+        let p = [f64::from(CENTRE[0]), f64::from(CENTRE[1]), f64::from(CENTRE[2]) + f64::from(R) + eps];
+        let y = f32s(a.apply(p));
+        let truth = scale * eps;
+        let o = off(&ball, &a, y, [0.0, 0.0, 1.0], FAR_CAP).unwrap();
+        let hi = o.far.unwrap();
+        assert!(o.near <= truth && truth <= hi, "{cols:?}: [{}, {hi}] against {truth}", o.near);
+        if cols[0][0].abs() == cols[2][2] {
+            assert!(truth - o.near < 1.0e-3 * scale, "{cols:?}: d_lo {} against {truth}", o.near);
+        } else {
+            let seeded = with(Faults { no_s_max: true, ..Faults::default() }, || off(&ball, &a, y, [0.0, 0.0, 1.0], FAR_CAP).unwrap().far.unwrap());
+            assert!(seeded < truth, "s_max as s_min: {seeded} against {truth}");
+        }
+    }
+}
+
+/// The bisection stops at its ceiling or where the midpoint rounds to an end: a reading with no
+/// slack never finds an unknown midpoint.
+#[test]
+fn the_bisection_is_bounded() {
+    let a = ToModel::identity();
+    for eps in [2.0e-3, -1.0e-3, 7.0e-3] {
+        let (y, n) = moved(eps);
+        let o = off_by(&ball_read(0.0, 0.0), &a, y, n, FAR_CAP).unwrap();
+        let b = o.bracket.unwrap();
+        assert!(b.bisections <= MAX_BISECTIONS && o.readings <= MAX_VERTEX_READINGS - 6, "{b:?} {}", o.readings);
+        assert!(o.near <= ball_truth(y) && ball_truth(y) <= o.far.unwrap());
+    }
+}
+
+/// A mesh of the ball's 26 vertices, one moved 2 mm out (index 7) and one copied (index 3 again
+/// at the end).
+fn ball_mesh() -> MeshData {
+    let r = f64::from(R);
+    let mut positions: Vec<[f32; 3]> = ball_directions().into_iter().map(|d| on_ball(d, r)).collect();
+    positions[7] = on_ball(ball_directions()[7], r + 2.0e-3);
+    positions.push(positions[3]);
+    MeshData { positions, ..MeshData::default() }
+}
+
+/// Section 7's first seed's case: the vertex moved 2 mm is listed first among the farthest, at
+/// its index, with `d_lo ≥ 2 mm − σ − ρ` (and the reading's own error); copies are read once.
+#[test]
+fn the_moved_vertex_is_listed_farthest_and_copies_are_read_once() {
+    let ball = ball(CENTRE);
+    let mesh = ball_mesh();
+    let tied = tie_vertices(&ball, &ToModel::identity(), &mesh, FAR_CAP).unwrap();
+    assert_eq!(tied.vertices.len(), 26);
+    assert_eq!(tied.vertices[3].copies, 2);
+    let first = tied.farthest(3)[0];
+    assert_eq!(first.index, 7);
+    let truth = ball_truth(mesh.positions[7]);
+    let sigma = slack_at(&ball, first.off.q);
+    assert!(first.off.near >= truth - sigma - first.off.rho - 1.0e-7 && first.off.near <= truth, "{} against {truth}", first.off.near);
+    for v in &tied.vertices {
+        let t = ball_truth(mesh.positions[v.index as usize]);
+        assert!(v.off.near <= t && t <= v.off.far.unwrap(), "{}: {t}", v.index);
+    }
+    assert!(tied.readings <= 26 * MAX_VERTEX_READINGS);
+    assert_eq!(tie_vertices(&ball, &ToModel::identity(), &mesh, FAR_CAP).unwrap(), tied, "the same mesh reads the same");
+}
+
+#[test]
+fn the_tie_stops_before_its_ceiling() {
+    let ball = ball(CENTRE);
+    let mesh = ball_mesh();
+    let limit = 3 * MAX_VERTEX_READINGS + 1;
+    match vertices_within(&|q| side(&ball, q), Some(&ball), &ToModel::identity(), &mesh, FAR_CAP, limit) {
+        Err(NotTied::Ceiling { done, of, readings }) => {
+            assert!(done >= 3 && of == 27 && readings <= limit, "{done} {of} {readings}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
