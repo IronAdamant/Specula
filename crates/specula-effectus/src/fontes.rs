@@ -202,9 +202,9 @@ fn heading_number(line: &str) -> Option<&str> {
 }
 
 /// The sections the numbered level-2 headings of number `n` open in `text` (`## 6. ` for `n` "6"),
-/// each with the line (from 1) of its heading: from the heading to the next heading of level 2 or
-/// 1. Every one of that number, in order. [`resolve`] reads them as the section `<file id>-<n>` of
-/// the file's own id where [`sections_at`] finds no heading of the id form.
+/// each with the line (from 1) of its heading: from the heading to the next heading of level 1 or
+/// level 2. Every one of that number, in order. [`resolve`] reads them as the section
+/// `<file id>-<n>` of the file's own id where [`sections_at`] finds no heading of the id form.
 pub fn numbered_at<'t>(text: &'t str, n: &str) -> Vec<(usize, &'t str)> {
     let mut out = Vec::new();
     let mut open: Option<(usize, usize)> = None; // (start byte, line)

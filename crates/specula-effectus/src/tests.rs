@@ -1989,7 +1989,7 @@ fn the_declaration_check_refuses_each_fault() {
         crate::table::Arg { unit: Unit::Decibels, ..radius },
         crate::table::Arg { means: Some(Source::Own("a brazier")), ..radius },
         crate::table::Arg { means: Some(Source::Calculated("half the base's diameter D, by eye")), ..radius },
-        crate::table::Arg { means: Some(Source::Calculated("half of D from C3-9 (no such file)")), ..radius },
+        crate::table::Arg { means: Some(Source::Calculated("half of D from Z9-1 (no such file)")), ..radius },
         crate::table::Arg { means: None, ..radius },
         crate::table::Arg { nature: Nature::Choice, means: None, ..radius },
         crate::table::Arg { unit: Unit::Class, ..radius },
@@ -2003,7 +2003,7 @@ fn the_declaration_check_refuses_each_fault() {
     // A narrowing's source: unresolvable when calculated, or empty (finding 5 of L1's review).
     let height = NARROWED_ARGS[1];
     assert!(declaration_faults("fire", &height, &lib).is_empty());
-    for source in [Source::Calculated("0.5 to 2 from C3-9 (no such file)"), Source::Own(""), Source::Unsourced] {
+    for source in [Source::Calculated("0.5 to 2 from Z9-1 (no such file)"), Source::Own(""), Source::Unsourced] {
         let a = crate::table::Arg { narrowed: Some(crate::table::Narrowed { source, ..HEIGHT_NARROWED }), ..height };
         assert!(!declaration_faults("fire", &a, &lib).is_empty(), "a narrowing sourced {source:?} passed");
     }
