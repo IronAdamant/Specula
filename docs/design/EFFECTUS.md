@@ -1394,7 +1394,7 @@ drawn flame's height (2.2).
 | Measure | Unit | Given | Drawn | Source | At the defaults (calculated) |
 |---|---|---|---|---|---|
 | `heat_release` | kW | as given, or Q_auto | Q × `size`^(5/2) | 2.2 (auto: own, pending) | 79.9 (pending) |
-| `flame_length` | m | 0.23 Q^(2/5) − 1.02 D; outside 7 < Q^(2/5)/D < 700 said, naming the range's source (2.2) | L₀ s^0.8 × `height_ratio` as held × `size`: the composer's own law of its flame, which item L measures at the default, and which the drawing follows within a few hundredths at the campfire's 0.35 m (the review's); **above radius 0.4 m, where the sheets take over, the drawing falls about a third short of the law (2.5 (9)), so the flame drawn there is stated from item L's measurement, not from the law** (how C reports it: the lead's to settle, below; item S); a hold said | J11-4 (`Same, simplified`); R8-C3/C3-3 | 1.00, Q^(2/5)/D 18.0 (pending) |
+| `flame_length` | m | 0.23 Q^(2/5) − 1.02 D; outside 7 < Q^(2/5)/D < 700 said, naming the range's source (2.2) | L₀ s^0.8 × `height_ratio` as held × `size`: the composer's own law of its flame, which item L measures at the default, and which the drawing follows within a few hundredths at the campfire's 0.35 m (the review's); **× ρ(s), read from the constant `fire.law.flame_length_drawn` (2.5 (8)): 1 at radius 0.4 m and under; above it, the drawn flame's measured ratio to the law, read straight in s between item L's measured radii** (at radius 1.6, where the sheets have taken over, the drawing reads about 0.65 to 0.68 of the law on small runs, below and 2.5 (9); item S); a hold said | J11-4 (`Same, simplified`); R8-C3/C3-3 | 1.00, Q^(2/5)/D 18.0 (pending) |
 | `flame_persistent` | m | 0.08 Q^(2/5): the continuous flame | × `size` | J11-4 (`McCaffrey persistent (continuous) flame`) | 0.461 (pending) |
 | `flame_intermittent` | m | 0.20 Q^(2/5): the flame tip's reach | × `size` | J11-4 (`McCaffrey intermittent flame tip`) | 1.153 (pending) |
 | `height_ratio` | ratio | L / (L₀ s^0.8), held 0.3..3 | (a look number: `size` does not change it) | 2.2 (the look derived) | 1 |
@@ -1412,21 +1412,26 @@ range by `size` again (`edit.rs:104`, held to 100 m), so the reach drawn is √(
 drawn scale, at least 0.3 m and at most 100 m. `flame_length` drawn is the held flame (2.2) by the
 composer's own law, L₀ s^0.8, at radius 0.4 m and under, where item L measures the default and
 reports the law against the drawing (the review's: 0.99 to 1.02 at the campfire). **Above radius
-0.4 m it is not the law's:** on the drawn image the bonfire's flame reads 0.68 of L₀ s^0.8 (2.5
-(9)), so there the flame drawn is stated from L's measurement (its radii 0.4, 0.6, 1.0, 1.6, 3 and
-5 m), and this text says so wherever it gives one; item S settles whether the sheets are mended or
-the law restated. *The lead's to settle, for C:* (a) above 0.4 m C's `flame_length` drawn is the
-measured L(r) × `height_ratio` × `size`, L(r) read straight in s between L's measured radii (L-4
-writes the measured ratios L(r) / (L₀ s^0.8) as a fire constant, `Own`, read by that measure only);
-or (b) C's drawn value stays the law's, and its `outside` names the measured shortfall at that
-radius. Recommended (a): (b) prints a number the measurement shows the drawing does not make.
+0.4 m it is not the law's:** on the drawn image the bonfire's flame (radius 1.6) reads about 0.65 to
+0.68 of L₀ s^0.8 (small runs: 1.182 m at 8 seeds, 1.165 at 16, 1.145 at 32; 2.5 (9)); only radius
+1.6 has been drawn, so "about a third short" is said of it alone until L's curve is measured.
+**Decided (the lead, after `rev-fxl/2`): C's `flame_length` drawn is the measured one, from a
+third constant.** It is L₀ s^0.8 × ρ(s) × `height_ratio` as held × `size`, s = `radius` / 0.16,
+with ρ from `fire.law.flame_length_drawn` (`Own`, unit `ratio`, six pairs (s, ρ) at s = 2.5, 3.75,
+6.25, 10, 18.75 and 31.25, the radii 0.4, 0.6, 1.0, 1.6, 3 and 5 m; 2.5 (8)). **One rule,
+continuous:** at radius 0.4 m and under, ρ = 1 (the law's flame); at 0.4 m and over, ρ is read
+straight in s between the pairs, the pair at 0.4 m being exactly 1 (2.5 (8) says when it may be);
+the last pair is at the radius limit, 5 m (`fire.rs`'s range of `radius`), so nothing is read
+past the pairs. `flame_length` is the one reader of the constant. Item S settles whether the
+sheets are mended or the law restated; when it does, the constant goes or becomes all 1.
 
 At the bonfire (radius 1.6, `size` 1, auto Q 11,180 kW with L₀ = 1 m, pending), calculated:
 `flame_length` given 6.31 m, `puffing_hz` 0.839 (the light breathes at it: under 2.6), and
 `ignites_thin_within` 3.65 to 7.31 m, of which the part under 2 D = 6.4 m is not stated. The flame
-**drawn** there is not the law's L₀ s^0.8 (6.31 m here, about 1.7 m with the measured L₀): on the
-image it reads 1.165 m (the review's raster, 0.68 of the law), and L-4 states it from the
-measurement.
+**drawn** there is not the law's L₀ s^0.8 (6.31 m here; a forecast with the image's L₀ of the
+specification run, 0.2812 m × 10^0.8, about 1.77 m): on the image it reads about 0.65 to 0.68 of
+that (small runs: 1.182 m at 8 seeds, 1.165 at 16, 1.145 at 32), and L-4 states it from the
+measurement through `fire.law.flame_length_drawn`.
 
 **Determinism** [20]: Q^(2/5), Q^(5/2) and every other power of the measures go through the
 composer's `pw` (`fire.rs:450-452`: `dmath::exp_f64(y × dmath::ln_f64(x))`), square roots through
@@ -1939,11 +1944,16 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   flame seen at the height z_j, S1's "seen 50% of the time".
 - **L₀ = the 50% crossing of I_A:** j* the greatest row with I_A(z_j*) ≥ ½, and
   **L₀ = z_j* + p · (I_A(z_j*) − ½) / (I_A(z_j*) − I_A(z_j*+1))**, read linearly to the next row up
-  (the first text's crossing rule). *The lead's to settle:* the lead's decision names L₀ "the
-  greatest grid height with I_A ≥ ½" and cites this rule, which reads on to the next row; this text
-  takes the linear reading (without it L₀ is a row's centre, quantized to 2.5 mm against a test
-  tolerance of 4 mm: the specification run's 0.2787 m by rows against 0.2812 m read linearly). **No
-  closed form is claimed for L₀: it is measured** (7).
+  (the first text's crossing rule). **Decided (the lead, after `rev-fxl/2`): the linear reading**
+  (without it L₀ is a row's centre, quantized to 2.5 mm against a test tolerance of 4 mm: the
+  specification run's 0.2787 m by rows against 0.2812 m read linearly). It is exact where I_A
+  crosses ½ once: the re-check (`rev-fxl/2`, its probe, 1,024 instants each) found I_A monotone
+  with one downward crossing of ½ at the default, at radius 1.6 and at 1.6 with τ/2, and "the
+  greatest row with I_A ≥ ½" and "the first row from below with I_A < ½, less one" the same row in
+  each. **The measuring prints, for every run and every floor it reads, the number of downward
+  crossings of ½ by I_A ((7)); item L stops for the lead if any run has more than one at τ** (at
+  τ/2, 2 τ and 0.0852 the count is printed, and the reading stays the greatest row's). **No closed
+  form is claimed for L₀: it is measured** (7).
 - **Reading (B), printed beside it:** Z(t) the height z_j of the highest luminous row at t (with no
   luminous pixel, below every row); I_B(z_j) the share of instants with Z(t) ≥ z_j; L₀(B) the
   median of Z, read by the same crossing on I_B. I_A ≤ I_B at every row, so L₀(A) ≤ L₀(B).
@@ -2087,6 +2097,8 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
 - **The threshold** is exact: a pixel is luminous when L ≥ τ, compared as f32 with τ as f32. One set
   of images serves every floor (τ / 2, τ, 2 τ, 0.0852), each counted on the same images.
 - **What is printed**, in one table (every L by reading (A) unless said):
+  0. **In every run, at every floor:** the number of downward crossings of ½ by I_A over the rows
+     drawn; more than one at τ in any run stops item L for the lead ((5)).
   1. **The default:** I_A and I_B on every row from where I_B is 0.95 to where it is 0.05; L₀ by (A)
      and by (B) and their difference (at most 0.001 m, (5)); L₀ at τ/2, 2τ and the display's 0.0852;
      each seed's own L (A) over its 64 instants, their mean, standard deviation σ_s, least and
@@ -2130,7 +2142,7 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
 
 **(8) What L ends with.**
 
-- **The constants** (2.4), both in fire's `constants`:
+- **The constants** (2.4), all three in fire's `constants`:
   - `fire.law.luminous_floor`: 0.1, unit `ratio`, times "" , source `Own("a convention: the least
     scene-linear luminance, as a ratio of display white at exposure 1 and before the tone map, of a
     luminous pixel of the drawn flame's image over black (EFFECTUS.md 2.5 (2), (3)); R8-C5/C5-2's 10%
@@ -2143,7 +2155,32 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
     pixels), over seeds 0..1023 at 64 instants each (EFFECTUS.md 2.5); a m at τ/2 and b m at 2τ")`,
     a and b the measured values. It replaces item B's `Owed` row of the same name: fire then owes
     nothing. Until C no composer reads it (the light stays at `fire.light.offset`'s 0.6 h).
-- **The guard, as built, allows both.** B's test 3 (`every_constant_is_sourced_and_listed`, with
+  - **`fire.law.flame_length_drawn`** (decided by the lead after `rev-fxl/2`): unit `ratio`, times
+    "L₀ s^0.8: the drawn flame's ratio to the law, by s", `values` six (place, value) pairs (s, ρ),
+    as a curve's keys are written (`Constant.values`), at s = 2.5, 3.75, 6.25, 10, 18.75 and 31.25
+    (the radii 0.4, 0.6, 1.0, 1.6, 3 and 5 m); source `Own("the drawn flame's height L(r) by
+    reading (A) at τ = fire.law.luminous_floor, over fire.law.flame_length_ref × s^0.8, s = radius
+    / 0.16, on the drawn fire's luminous image over black (pixels 2.5 mm × s^0.8, nearest texel),
+    seeds 0..255 at 64 instants each (EFFECTUS.md 2.5 (7), (8)); 1 at radius 0.4 m, where no sheets
+    are drawn yet")`.
+    - **Each ρ:** the run at that radius ((7) 5) gives L(r) by reading (A) at τ; ρ = L(r) /
+      (`fire.law.flame_length_ref` × s^0.8), the image's own L₀ as written in the constant (rounded
+      to the millimetre, so that at a pair's radius the drawn value is the measured L(r) to ρ's
+      rounding); each ρ written to three decimals. Its standard error: (σ_s / √256) /
+      (`fire.law.flame_length_ref` × s^0.8), σ_s the standard deviation of the seeds' own L(r)
+      ((7) 1's statistic at that radius).
+    - **The pair at 0.4 m is written as exactly 1 when |ρ(0.4) − 1| ≤ 0.01 + 3 × its standard
+      error,** and **item L stops for the lead otherwise** (at 0.4 m b = 0 and no sheets are drawn,
+      so the law should hold there; a ρ off it is a finding, not a join to smooth).
+    - **The reading, one rule:** for radius ≤ 0.4 m, ρ = 1; for 0.4 m ≤ radius ≤ 5 m, ρ is read
+      straight in s between the two pairs that bracket s. Continuous, since the first pair is 1;
+      nothing is read past the last pair, which is at the radius limit.
+    - **Read by C's measure `flame_length` (drawn), and by nothing else** (no composer; the light
+      and the drawing do not change for it). Until C nothing reads it; the guard allows that ((8)
+      below). **When item S settles the sheets, the constant goes** (the sheets mended to the law:
+      every ρ 1, the row removed and `flame_length` drawn the law's again) **or becomes all 1**
+      (the law restated, the restated law carrying the measured flame) (section 4, S).
+- **The guard, as built, allows all three.** B's test 3 (`every_constant_is_sourced_and_listed`, with
   `constant_faults` and `defined_twice` in `src/tests/numeri.rs`) asks that every constant have a
   source other than `Unsourced`, finite values and a mechanical name of its entry, be defined once
   in the crate, and that every `Constant` `fire.rs` and `heat.rs` define be in fire's `constants`. No
@@ -2160,7 +2197,16 @@ place when `carried` makes the emitter's `space` the world). So it moves every p
   owed row out of the built entry's `owed` (fails); end the pages one page early (fails); give a
   constant the owed row's name (fails).
 - **2.4's table** is written again by `cargo test -p specula-effectus --test doc_table -- --ignored`,
-  never by hand. The three hashes of B do not move (no composer reads either constant).
+  never by hand. The three hashes of B do not move (no composer reads any of the three constants).
+- **The third constant's seeds.** *For the guard* (L-2, as for the floor): give
+  `fire.law.flame_length_drawn` the source `Unsourced` (B's test 3 fails); leave it out of
+  `CONSTANTS` (B's test 3 fails: defined, not listed); change one pair's ρ in code only (D's test 1
+  fails: 2.4's generated table prints the pairs). *For the measure* (with C, which writes its
+  reader; C's test 10, section 4): the reader takes a bracket's ρ from the next pair up (fails);
+  the 0.4 m pair's exact 1 replaced by the measured ρ(0.4), or by 1.005 when that rounds to 1.000
+  (fails: the first pair is not 1, and the drawn value at 0.4 m is not the law's). **No seed "read straight in radius where s is said":** s = `radius` /
+  0.16 is proportional to the radius, so a reading straight in the radius between the same pairs is
+  the same reading, not a fault a test could see; it is left out for that reason.
 - **The tests** (`crates/specula-effectus/tests/flamma.rs`, four functions; the measuring is a fifth,
   ignored, in the same file, so the test and the measuring draw one image with one code):
   1. **`the_drawn_default_flame_is_l0`:** the default fire, block 0 (seeds 0..63) at the instants of
@@ -2471,14 +2517,18 @@ the refusal.
     classified seven), with their seeds. Its output: the
     table, kept in the lane's scratch folder and quoted in the report; the stops of 2.5 (2), (5) and
     (8) read from it.
-  - **L-2. The constants.** `fire.rs`: `fire.law.luminous_floor` and `fire.law.flame_length_ref`
-    (2.5 (8)) in `CONSTANTS`, the latter with L-1's measured L₀ (A) rounded to the millimetre and its
-    a and b; `OWED` emptied; the measuring and the tests read τ from fire's constants. B's test 4
+  - **L-2. The constants, three.** `fire.rs`: `fire.law.luminous_floor`,
+    `fire.law.flame_length_ref` and `fire.law.flame_length_drawn` (2.5 (8)) in `CONSTANTS`, the
+    second with L-1's measured L₀ (A) rounded to the millimetre and its a and b, the third with
+    L-1's six pairs (s, ρ) by 2.5 (8)'s rule (the pair at 0.4 m exactly 1, or item L stops for the
+    lead); `OWED` emptied; the measuring and the tests read τ from fire's constants. B's test 4
     rewritten (2.5 (8)), with its three seeds seen to fail; the guard unchanged (2.5 (8): it allows a
     constant read by no composer); 2.4's table written again by `doc_table`'s ignored test; B's three
     hashes and F1's `the_narrowing_moves_no_fires_composition` seen not to move. Seeds: give
     `fire.law.luminous_floor` the source `Unsourced` (test 3 fails); leave it out of `CONSTANTS`
-    (test 3 fails: defined, not listed).
+    (test 3 fails: defined, not listed); and the third constant's guard seeds of 2.5 (8) (`Unsourced`;
+    left out of `CONSTANTS`; a pair's ρ changed in code only: D's test 1 fails). Its measure seeds
+    are C's (test 10), since C writes its one reader.
   - **L-3. The test.** 2.5 (8) test 1, `the_drawn_default_flame_is_l0`, and test 3,
     `the_stand_in_without_noise_is_the_product_formula`, with their seeds: the three required seeds
     of test 1 seen to fail and the two reported ones' outcomes said; test 3's two seeds. Test 1 draws
@@ -2491,7 +2541,8 @@ the refusal.
   - **L-4. The tables recomputed.** This document: 2.2's table and its heading, the torch's
     paragraph and alias bullet, the paragraph beside round 1's 79.9 kW, the range, the hold's and
     `size`'s examples; 2.3's column "At the defaults", the bonfire's paragraph and `flame_length`
-    drawn above radius 0.4 m from L-1's radii; C's tests 1, 3, 7 and 8 where they print a figure of
+    drawn above radius 0.4 m from `fire.law.flame_length_drawn` as L-2 wrote it (L-4 writes no
+    constant; it recomputes the tables from it); C's tests 1, 3, 7, 8 and 10 where they print a figure of
     L₀; Q_auto with its τ range (2.5 (9)); 2.5's own figures marked "the review's" or "a
     specification run" replaced by the measurement's where it has them. Text only; every number
     from L-1's table, computed by 2.2's formulas, each formula's inputs printed beside it in the
@@ -2539,6 +2590,15 @@ the refusal.
      `auto`, one `measures` line a measure in 1(e)'s form (`ignites_thin_within` printed as a
      `Range`), and `sources` naming each filed tag once (`J11-4`, `R8-C3/C3-1`, ...). Seeds: print
      `auto`'s value in place of `auto`; name a tag in `sources` once a measure that uses it.
+  10. **`flame_length` drawn follows `fire.law.flame_length_drawn`** (2.3; 2.5 (8)): (i) the
+     constant's places are exactly 2.5, 3.75, 6.25, 10, 18.75 and 31.25 and its first ρ exactly 1;
+     (ii) at radius 0.16, 0.35 and 0.4 (`size` 1, `height_ratio` 1) the drawn value is
+     `fire.law.flame_length_ref` × s^0.8 within 0.001 m; (iii) at each pair's radius it is
+     `flame_length_ref` × s^0.8 × that pair's ρ, and at radius 2.2 (s = 13.75, between the pairs at
+     10 and 18.75) `flame_length_ref` × 13.75^0.8 × (ρ₁₀ + (13.75 − 10) / (18.75 − 10) × (ρ₁₈.₇₅ −
+     ρ₁₀)), the test's own reading written apart from the measure's, each within 0.001 m. Seeds
+     (2.5 (8)): the reader takes a bracket's ρ from the next pair up ((iii) fails); the 0.4 m pair's
+     1 replaced by the measured ρ(0.4), or 1.005 when that rounds to 1.000 ((i) and (ii) fail).
 - **E. `effectus_get`'s `constants` and `cursor`** (after the merge).
   `crates/specula/src/effectus_tools.rs`: the two arguments with their limits in the schema, the
   page's ceiling, the owed rows after the constants, the existing tests of limits and ceilings
@@ -2562,9 +2622,13 @@ the refusal.
   ends and its default, checked by a model that did not take them.
 
 - **S. The sheets' height against the composer's law** (owed; text first; after C). On the image
-  the bonfire's flame (radius 1.6) reads 1.165 m, 0.68 of L₀ s^0.8 (the review's raster; 2.5 (9)): above
-  radius 0.4 m, where the sheets take over from the tongues, the drawing falls about a third short of
-  the composer's own s^0.8 law (2.5 (9)). The text must settle, from L-1's measured curve at radii
+  the bonfire's flame (radius 1.6) reads about 0.65 to 0.68 of L₀ s^0.8 (small runs: 1.182 m at 8
+  seeds, 1.165 at 16, 1.145 at 32; 2.5 (9)): at radius 1.6, where the sheets have taken over from
+  the tongues, the drawing falls about a third short of the composer's own s^0.8 law; the other
+  radii above 0.4 m are not drawn yet (L-1 draws them). Until S, C's `flame_length` drawn carries
+  the measured ratio through `fire.law.flame_length_drawn` (2.5 (8)); **when S settles the sheets,
+  that constant goes** (the sheets mended to the law) **or becomes all 1** (the law restated to the
+  drawn flame), and C's test 10 with it. The text must settle, from L-1's measured curve at radii
   0.4, 0.6, 1.0, 1.6, 3 and 5 m (at τ/2, τ and 2 τ): **either the sheets' numbers are mended** so
   that the drawn flame follows L₀ s^0.8 (which numbers, by how much, and the flash rule and the
   frame's darkness checked again at the large sizes), **or the law the composer uses above 0.4 m is
