@@ -55,12 +55,12 @@ impl Engine {
             self.assets_reloaded(more);
         }
         self.assets_upkeep(force);
-        // No scan begins while the start's mount reads (docs/design/WORKERS.md, "The start mount
-        // lands before tick 1", section 3: a scan can resettle anim graphs in the world); a
+        // No scan begins while the start's hold is there, `Reading` or `Failed`, as the watcher
+        // holds (docs/design/WORKERS.md, "The start mount lands before tick 1", section 3: a scan
+        // can resettle anim graphs in the world, and a failed start's world never ticks); a
         // forced one asked for meanwhile is kept, as while a scan is in flight, and runs at the
         // first poll after the release.
-        let reading = matches!(self.start_hold, Some(crate::StartHold::Reading { .. }));
-        if self.assets_scan.in_flight || reading {
+        if self.assets_scan.in_flight || self.start_hold.is_some() {
             self.assets_scan.again |= force;
             return;
         }
@@ -151,9 +151,10 @@ mod tests {
 
     /// **No asset scan begins while the start's mount reads** (docs/design/WORKERS.md, "The
     /// start mount lands before tick 1", section 3 and build row 1-B: a scan can write the world,
-    /// `Exempt::AnimReload`). A forced poll during the hold begins none and is kept; the first
-    /// poll after the hold is cleared begins it, forced, though no poll is due by time. The test
-    /// sets and clears the hold itself (the release is row 1-A's).
+    /// `Exempt::AnimReload`). A forced poll during the hold begins none and is kept; so after a
+    /// failed start (the lead's decision: its world never ticks); the first poll after the hold
+    /// is cleared begins it, forced, though no poll is due by time. The test sets and clears the
+    /// hold itself.
     #[test]
     fn no_asset_scan_begins_while_the_start_reads() {
         let Some(mut e) = crate::workers::charge_tests::engine() else { return };
@@ -163,6 +164,11 @@ mod tests {
         e.poll_assets_async(false);
         assert!(!e.assets_scan.in_flight, "no scan begins while the start's mount reads");
         assert!(e.assets_scan.again, "the forced poll asked for during the hold is kept");
+        e.start_hold = Some(crate::StartHold::Failed { since: Instant::now(), error: "a test's own".into() });
+        e.poll_assets_async(true);
+        e.poll_assets_async(false);
+        assert!(!e.assets_scan.in_flight, "no scan begins after a failed start: its world never ticks");
+        assert!(e.assets_scan.again, "the forced poll is still kept");
         e.start_hold = None;
         e.poll_assets_async(false);
         assert!(e.assets_scan.in_flight, "the first poll after the hold begins the scan kept for it");
