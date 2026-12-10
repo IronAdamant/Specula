@@ -2,24 +2,40 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-09**.
+next** only. Last updated **2026-12-10**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
 current-state sections as they stood on 2026-12-09 (every lane, review round, merge and gate of
-M6 part 4 from 2026-11-21 on, and the comparison against a plain build). It is not loaded into a
+M6 part 4 from 2026-11-21 on, and the comparison against a plain build); what this page drops
+since then is added at its end, by date. It is not loaded into a
 session; open the part you need, by date. Older history is in [CHANGELOG.md](CHANGELOG.md). The
 page is cut when it grows, because it is read in full at the start of every session: at 228 KB on
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-09: paused at the owner's word)
+## Right now (2026-12-10: resumed at the owner's word)
 
-- **Nothing is running:** no agent, no build, no engine. **To resume: the owner says when, and how
-  many agents** (it was two; three before that). The owner watches the usage meter and advises:
-  the lead does not ask for readings, and no agent is shown a count of what it has left (models
-  shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
-  Then start at "Next, in order" below.
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (the page file), drive C: (49 GB free that morning, so new
+  worktrees go on D:), one builder a worktree, and the gate, which runs one at a time on the
+  working line. **The first wave, from `1f7be6d1`** (each agent's report is in its scratch
+  folder under `C:/lv/lanes/`; none is merged until a model that wrote none of it says so):
+  - the lips coded, item 1 below (`C:/sl-homo`, `m6-homo`; `homo/58`);
+  - the skin's build item 2, the widths and the map read on the field (`C:/sl-nerv3`, a new
+    branch `m6-cutis`; `cutis/1`);
+  - the brow's own rule as text (`D:/sl-brow`, `m6-supercilium`; `brow/1`) and the toes' joints
+    as text (`D:/sl-toes`, `m6-digiti`; `digiti/1`), each to be reviewed before it is coded;
+  - two reviews owed: section 11's lips, chin, B12 and grid parts as text (`rev-nerv4/22`), and
+    the head gauge's fix round with the fingers' depths as code (`rev-nerv4/23`), in the
+    detached worktrees `D:/sl-rev` and `D:/sl-rev2`;
+  - a read-only survey of the six unmerged lanes and the hardening slice's list
+    (`survey/1/REPORT.md`), from which the fix rounds of item 6 are briefed.
+  The lead's reading of "resume everything" (the lead's, not the owner's words): the order
+  below, with item 6's independent lanes run beside the person's work; the mesher stays parked.
 - **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
   carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
   shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
@@ -257,6 +273,10 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `m6-una` by a fast-forward. Claude Code is opened here, so the agents' definitions and the
   instruction files it loads are this checkout's.
 - `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
+- Since 2026-12-10: `C:/sl-nerv3` holds the skin's lane (`m6-cutis`; its old branch
+  `m6-nervus3` is merged), and on D: are `D:/sl-brow` (`m6-supercilium`), `D:/sl-toes`
+  (`m6-digiti`) and the reviewers' detached `D:/sl-rev` and `D:/sl-rev2`. `C:/sf-una/target`
+  alone is 146 GB; removing it is the owner's to say.
 - `C:/sl-homo` (`m6-homo`): the person's lane, level with the working line. The unmerged lanes'
   worktrees are listed under "Right now".
 - Merged and removable when the owner is at the machine: `C:/sf-formae` (`m6-formae`),

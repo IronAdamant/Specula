@@ -3814,3 +3814,15 @@ Seen in pictures and not looked into: red slivers in clay under `grave_rock`, a 
 `statue_mourner`'s head, one loose piece of the fidelity skeleton
 (`gallery-full/part4/mesher/NOTES.md`).
 
+
+# The first bullet of "Right now" as it stood at the pause of 2026-12-09
+
+Replaced on 2026-12-10, when the owner resumed the work; the rest of that section stayed on the page.
+
+## Right now (2026-12-09: paused at the owner's word)
+
+- **Nothing is running:** no agent, no build, no engine. **To resume: the owner says when, and how
+  many agents** (it was two; three before that). The owner watches the usage meter and advises:
+  the lead does not ask for readings, and no agent is shown a count of what it has left (models
+  shown how near a cap they are make mistakes over it; a limit is kept from outside the agent).
+  Then start at "Next, in order" below.
