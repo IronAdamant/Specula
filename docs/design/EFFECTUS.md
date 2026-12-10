@@ -2974,9 +2974,8 @@ with `G` = `lightning.glow.size` × `width_drawn` for `lightning` and `glow` × 
 `width_share` 0.1 and `glow_share` 0.3 (`K_w` = 10, `K_g` = 10/3, derived in "At every corner";
 the constants `lightning.law.width_share` and `.glow_share`, which `arc` shares). `ℓ` is the line's
 length as composed: `reach` with no rise; `from_height / cos(lean)` with one, the longest a stroke
-is and the length L3a's area readers read; with a target, the distance to it at the spawn (the
-paragraph after next). **What the bound needs of `ℓ`:** never more than the length `fill_area` and
-`quad_area` read (L3a: `max(length, rise / cos lean)`), which each of the three keeps.
+is and the length L3a's area readers read; with a target, `reach` too (the paragraph after next). **What the bound needs of `ℓ`:** never more than the length `fill_area` and
+`quad_area` read (L3a: `max(length, rise / cos lean)`), which both keep.
 `lightning`'s glow needs a hold of its own: with the width's alone it could be 5 × 0.1 = 0.5 of
 the line (`lightning.glow.size`'s bound, 5), and the worst of the box is then 1.557 screens; with
 both holds, 0.791 (k6.out). The hold is the composer's, at composing: it writes each beam
@@ -2990,17 +2989,20 @@ its default reach, it holds nothing** (k6.out, at `size` 1): `lightning` 0.1 m a
 against 0.1 m and 0.3 m, on both shares exactly and held by neither, so its look is today's. At
 `size` 10 the stream's 1 m and 3 m are drawn 0.1 m and 0.3 m on its 1 m line (the review's cases,
 before and after, are in "At every corner"). What the drawn width does
-while two followed ends come together during the line's life is deferral (iv)'s.
+when the true line is shorter than `reach` (a target nearer at the spawn, or two followed ends coming
+together during the line's life) is deferral (iv)'s: there it follows the live length at drawing,
+by the same shares.
 
-**With a target: a decision left to the lead.** The composer receives the arguments alone:
-`compose_now(name, composed, effects)` (`effectus_compose.rs:45`) passes no target, so nothing gives
-it the distance at the spawn. The lead's word is that `ℓ` is that distance; how the spawn passes it
-is not said: the spawn setting `reach` to the distance (and what it does with a distance outside
-`reach`'s range, and with the caller's own `reach`, which a target otherwise leaves unread), or
-`compose` taking the length beside `Args`. Either way the composed `length` must be the length the
-hold read, the condition above. Until it is decided the composer holds by `reach` with a target
-too: the fill bound still holds (its readers read the same composed `length`), and a target nearer
-than `reach` draws a line wider than its share of the distance.
+**With a target** (the lead, 2026-12-10): `ℓ` is `reach` at composing, with a target or without;
+no signature changes and the spawn does not rewrite `reach`. A line drawn shorter than `reach` (a
+target nearer than `reach` at the spawn) is wider than its share until deferral (iv) is built; the
+fill check's guarantee is on the composed effect, and it still holds, because the view and the area
+readers read the composed length, `reach`, which is the length the hold read. The text says nothing
+else of a target's distance against `reach`, so for these entries today a line is **drawn to the
+target; `reach` is then only the length the hold and the bounds assume** (`reach()` and the fill's
+view, `Cost::view_m`; the drawn bounds of a beam with a target follow the target, `eval.rs:1193-1204`).
+What the drawn width does when the true line is shorter than `reach`, and what a target beyond
+`reach` does, are deferral (iv)'s.
 
 **`scatter`** (m, `look`): end B is moved, once a stroke, from the aim `S` (the target, or the
 no-target end above) by a draw across the line: the axis is from the unmoved end A (the holder, or
@@ -3520,9 +3522,13 @@ half (`check`, `compose_now`, `entry_flash`'s answer, the two engine tests) move
   transform every update, `specula-anim` `play.rs:1263`; the ragdoll reads world bone poses,
   `crates/specula/src/physics/ragdoll.rs:962-965`; the nerve's nodes, NERVUS.md, `vinculum`), read
   in world space at every evaluation, deterministically, on which thread; and what is drawn when the
-  bone or the skeleton is gone (as a target that is gone: the beams dropped); and **what the drawn
-  width does while two followed ends come together during the line's life** (the hold by the
-  line's length, "The drawn width", is at composing; the lead, 2026-12-10, on review 4's finding 1).
+  bone or the skeleton is gone (as a target that is gone: the beams dropped); and **the drawn
+  width follows the live length, by the same shares** (`width_share`, `glow_share`), at drawing,
+  wherever the true line is shorter than `reach`: a target nearer than `reach` at the spawn, or two
+  followed ends coming together during the line's life (the hold by the line's length, "The drawn
+  width", is by `reach` at composing; the lead, 2026-12-10, on review 4's finding 1); and what a
+  target beyond `reach` does (today it is drawn to the target, `reach` being only the length the
+  hold and the bounds assume).
   **What the review found** (minor 16): the poses are there; nothing anchors an effect to them yet, so the deferral is a
   choice.
 - **(v) "A line's width on the screen".** What it must settle: a floor on a beam's drawn width in
