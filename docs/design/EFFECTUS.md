@@ -186,8 +186,8 @@ entry with no need can be built on Scintilla as it is.
 | smoke | `smoke_puff` | oneshot | `radius` m 0.6 (0.1..5) | P | none | none |
 | smoke | `steam` | loop | `rate` /s 6 (0.5..40) | P S | none | none |
 | smoke | `smoke_column` | loop | `height` m 12 (3..60) | P | none | E8 |
-| lightning | `lightning` (`lightning_shot`) | oneshot | `from_height` m 30 (0..300), `reach` m 10 (0.1..100), `temperature` K 30,000 (8,589..30,000), `power` W/m 7.12e5 (3.9e5..1.3e6), `strikes` count 2 (1..3), `turn` deg 16 (0..about 38.8), `scatter` m 0 (0..50), `width` m 0.1 (0.005..1), `branches` count 3 (0..8), `branch_depth` count 2 (1..2), `lean` deg 20 (0..45), `fade_top` ratio 0.15 (0..0.5); the drawn width held at 0.1 of the line's length and the glow at 0.3; refused (`governor_missing`) until the flash governor exists | P L (D, the scorch, and S, `thunder`: deferred, "Lightning, as numbers", "Also left out") | `strike`: deferred to stage 10 (same) | E1, E4, L3 |
-| lightning | `arc` (zap, electric, `lightning_stream`) | beam | `reach` m 1 (0.05..30), `temperature` K 30,000 (8,589..30,000), `turn` deg 16 (as `lightning`), `restrike` s 1.5 (1.0..10), `width` m 0.003 (0.0005..0.3), `glow` m 0.05 (0..0.3), `branches` count 0 (0..8), `branch_depth` count 1 (1..2), `scatter` m 0 (0..5), `duration` s none (0.1..1,000, the `arc`'s own); the drawn width held at 0.1 of the line's length and the glow at 0.3; refused (`governor_missing`) until the flash governor exists | P L | `strike`: deferred to stage 10 ("Lightning, as numbers", "Also left out") | E1, E4, L3 |
+| lightning | `lightning` (`lightning_shot`) | oneshot | `from_height` m 30 (0..300), `reach` m 10 (0.1..100), `temperature` K 30,000 (8,589..30,000), `power` W/m 7.12e5 (3.9e5..1.3e6), `strikes` count 2 (1..3), `turn` deg 16 (0..about 38.8), `scatter` m 0 (0..50), `width` m 0.1 (0.005..1), `branches` count 3 (0..8), `branch_depth` count 2 (1..2), `lean` deg 20 (0..45), `fade_top` ratio 0.15 (0..0.5); the drawn width held at 0.1 of the line's length and the glow at 0.3; refused (`governor_missing`) until the flash governor exists and the drawn width follows the live length | P L (D, the scorch, and S, `thunder`: deferred, "Lightning, as numbers", "Also left out") | `strike`: deferred to stage 10 (same) | E1, E4, L3 |
+| lightning | `arc` (zap, electric, `lightning_stream`) | beam | `reach` m 1 (0.05..30), `temperature` K 30,000 (8,589..30,000), `turn` deg 16 (as `lightning`), `restrike` s 1.5 (1.0..10), `width` m 0.003 (0.0005..0.3), `glow` m 0.05 (0..0.3), `branches` count 0 (0..8), `branch_depth` count 1 (1..2), `scatter` m 0 (0..5), `duration` s none (0.1..1,000, the `arc`'s own); the drawn width held at 0.1 of the line's length and the glow at 0.3; refused (`governor_missing`) until the flash governor exists and the drawn width follows the live length | P L | `strike`: deferred to stage 10 ("Lightning, as numbers", "Also left out") | E1, E4, L3 |
 | lightning | `spark_shower` | oneshot | `count` count 40 (5..200), `speed` m/s 3 (0.5..12) | P S | none | none |
 | beam | `laser` | beam | `width` m 0.02 (0.002..0.5), `glow` ratio 1 (0..3), `impact` bool true, `hum` bool true | P L S | heat at the end, optional | E1, E4 |
 | beam | `bolt` (blaster, tracer) | loop (a projectile) | `length` m 0.8 (0.1..5), `width` m 0.04 (0.005..0.3) | P L S | none | E1 |
@@ -2466,8 +2466,9 @@ its own entry (below); it never edits the library.
   never in the camera's degrees; and the **extended clause**: the
   view may not hold four or more transitions in every second of a five-second run (IRIS's extended
   failure, R8-C5/C5-6; BT.1702's caution on runs over 5 s, C5-5), a loop's restrikes dimmed first.
-  The commit that builds it sets `specula-effectus`'s `GOVERNOR` true, which lifts
-  `governor_missing`.
+  `specula-effectus`'s `GOVERNOR` is set true, which lifts `governor_missing`, only once this
+  governor is built and a line's drawn width follows its live length ("Lightning, as numbers",
+  "Not shown before the governor").
 - **The low end.** The reference is the Intel iGPU: `max_particles` 4,000 and `fill_cap` 1.5
   screens there. Weather is the hard case: `rain` follows the camera in a box of `area` metres and
   its default rate is set so that it fits in a third of the integrated budget at 720p (to be
@@ -2807,7 +2808,7 @@ or an entity), from the sky to the ground and between two things; a new random s
 and new shapes during a held line's life at the rate the flash rule allows (S5); `scatter`, a miss
 "in general direction" by a stated radius, 0 striking the target to the bit; several bolts at once,
 held together by the flash governor's count (S6); and both entries refused until that governor
-exists. **What it defers**, each to a named text of its own ("Deferred", below): (i) re-seeding
+exists and the drawn width follows the live length (deferral (iv)). **What it defers**, each to a named text of its own ("Deferred", below): (i) re-seeding
 only the finest levels of a line between its strokes; (ii) two bolts that meet, the duel; (iii)
 where a strike attaches, and the striking distance; (iv) an end at a named node of a skeleton (a
 caster's hand); (v) a width floor in the shader. Until (ii) and (iv), the duel is two held lines
@@ -3201,9 +3202,9 @@ field as Scintilla's format names it, a curve's key after its field).
 **What is owed.** Each number round 2 owed is pinned by the item that builds the entry (review
 minor 8: pinned or owed, not both), or went with a deferral (`fine_reshape` with (i), the striking
 distance with (iii), the path's length factor with (i), whose band measure alone read it). Since the
-build list's split (review 3), the five look constants of each entry (the table's last row, and
-`arc`'s like it) are the only numbers not pinned when the entries are first composed: L5a, which
-needs them to compose, writes each as an `Owed` row with a `_provisional` constant at its bound
+build list's split (review 3), the look constants of each entry (five for `lightning`, the table's
+last row; four for `arc`, whose glow size is its `glow` argument) are the only numbers not pinned
+when the entries are first composed: L5a, which needs them to compose, writes each as an `Owed` row with a `_provisional` constant at its bound
 (the schema's rule for a number the composer needs now), and L5b pins each from its picture check
 and removes the row and the provisional name. Nothing else is owed.
 
