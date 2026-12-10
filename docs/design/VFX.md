@@ -964,14 +964,19 @@ the governor's, which does not exist yet.
 
 #### T3. The call's measuring budget counts what the call asks for
 
-**The rule.** Whether an agent's call is refused is a function of the call and of the world as published, never of
-what a cache holds. The caller's measuring budget is charged by **what the call asks for**: the first
-`CALLER_COMPOSE_BUDGET` (16) distinct compositions of a call (in op order, a repeated name and arguments counted
-once) are composed and flash-checked whether or not the store already holds them, and every component after them is
-answered **not measured, by its op**, every time; each measured check is charged its estimate whether or not its
-answer is remembered, so the same components pass or fall past `CALLER_MEASURE_WORK` (110 M today; 440 M with
-T1's eight seeds) alike. A cache may make
-the same answer cheaper and nothing else.
+*Second round on the lead's decisions of 2026-12-11 after review `rev-fxt/1`; not re-reviewed.*
+
+**The rule.** Whether an agent's call is refused is a function of the call, of the world as published and of the
+asset files' stamps, **never of what the composition store (`STORE`) or the measured store (`MEASURED`) holds**.
+(The stamp is a file's path, size and time, not its content: what that leaves open is said below and owed as its
+own item, F5b; F5 does not close it.) The caller's measuring budget is charged by **what the call asks for**: the
+first `CALLER_COMPOSE_BUDGET` (16) distinct compositions of a call (in op order, a repeated name and arguments
+counted once) are composed and flash-checked whether or not the store already holds them, and every component after
+them is answered **not measured, by its op**, every time; each measured check is charged its estimate whether or not
+its answer is remembered, so the same components pass or fall past `CALLER_MEASURE_WORK` alike. That budget is
+110 M today (`2 × MAX_WORK`) and at most `8 × 2 × MAX_WORK` = 880 M once F3 has widened it to T1's eight seeds at
+two caps; the rule and its tests are written against the constant, never a number. A store may make the same
+answer cheaper and nothing else.
 
 **What was read.** Two places on the caller's thread decide by cache today:
 
@@ -986,9 +991,9 @@ the same answer cheaper and nothing else.
   (`Engine::compose_effects_later`), other agents' calls and previews (`MAX_STORED` 512, least recently used out), so
   op 17 of a batch is checked or not according to what a worker or another agent happened to compose, and when.
 
-**What changes.** (1) `caller_flash` looks up or works out the estimate first: `MEASURED` keeps it with the answer
-(the key's value becomes `(used, estimate, answer)`), and an evicted entry's estimate is worked out again (a pure
-function of the effect, its params and the options: the same number). Then, in this order and the same whether
+**What changes.** (1) `caller_flash` looks up or works out the estimate first: `MEASURED` keeps it with the figures
+(the key's value becomes `(used, estimate, Measured)`: the measurement, not its words; see (3)), and an evicted
+entry's estimate is worked out again (a pure function of the effect, its params and the options: the same number). Then, in this order and the same whether
 remembered or not: `MAX_SECONDS` and the estimate over `MAX_WORK` refuse as `flash_unverified` (as `measure_in` does
 now); an estimate over what is left is `Flashed::Unmeasured`; else the budget is charged and the remembered answer
 is returned or the check runs. A remembered refusal past the budget is therefore **not** returned: the call is
@@ -996,19 +1001,21 @@ answered "not measured" as it would be with nothing remembered. (2) In `on_calle
 distinct `(name, composed args)` keys of the call, found in the store or not; past 16 an op is `waiting` whether or
 not the store has it (and a stored failure past 16 is not a refusal: the worker's composition says why the instance
 is not drawn, as for any op past the budget). The flash-check budget (`CALLER_FLASH_BUDGET` 64, counted by distinct
-`(key, params)` in the call) already counts the call alone and stays. (3) A remembered refusal is said in this call's
+`(key, params)` in the call) already counts the call alone and stays. (3) A remembered answer is said in this call's
 words: `renamed` (`effectus_compose.rs:263`) rewrites the `effect` detail but not the message, which keeps the first
-caller's `'{name}'` (`measured_answer`, line 286 and 297): the message is made again from the stored figures with this
-call's name, so the same call reads the same words.
+caller's `'{name}'` (`measured_answer`, line 286 and 297). Since the store keeps the `Measured` and not its words,
+`measured_answer(name, &m)` makes the answer at every read, remembered or not, with this call's name, and `renamed`
+goes: the same call reads the same words. (Whatever F3 and F4 add to `Measured` and to `measured_answer`, the seeds,
+the caps, `cut_frames`, is then remembered and said alike with no change to the store.)
 
 **What else on the caller's thread could change an answer, and does not after this rule.** The composition store
 (`MAX_STORED` 512) and `MEASURED`'s 1,024 (`MAX_MEASURED_KEPT`) only decide cost once (1) and (2) hold, because
 `compose_now` and `measure_in` are pure functions of what the keys hold: the effect's canonical JSON (numbers written
 by `specula_core::json::write_number`, which round-trips, hashed by 64-bit FNV), the params' bits, the exposure's
 bits and the asset files' stamp. Two residuals stay and are said: the asset stamp is a file's path, size and time
-(`assets_stamp`, line 189), so a texture rewritten with the same size within one step of the file clock is answered
-from memory for its old pixels (a content hash of the file would close it, at a read of the file a check); and "the
-same world" is the published one (`Published::seen`: its effects, palette and exposure), so a call that races the
+(`assets_stamp`, `effectus_compose.rs:189-201`), so a texture rewritten with the same size within one step of the
+file clock is answered from memory for its old pixels (HANDOFF, "a file's time says less than it seems"; the stamp
+by content is owed, F5b below, and is not part of F5); and "the same world" is the published one (`Published::seen`: its effects, palette and exposure), so a call that races the
 engine's next publish reads the one before or after it, as any read from a connection thread does, and its answer
 says the exposure it used.
 
@@ -1035,27 +1042,76 @@ Raising the budgets until no call reaches them leaves a batch of 1,000 distinct 
 thread (rule 15). Refusing every component past the budget fails closed but makes a large batch of plain library
 spawns impossible; the lead's direction is "not measured, by name", and the agent can measure them.
 
-**Build item (F5).** `crates/specula/src/effectus_compose.rs` (`caller_flash`, `MeasuredStore`'s value, `renamed` or
-`measured_answer`, `on_caller`'s composition count and its note), and the answer's words in `vfx_tools.rs` where the
-note is passed through. The engine crate is built: its tests are `cargo test -p specula --lib effectus_compose`.
-Tests, each with the fault that fails it:
-- `the_same_batch_is_refused_alike_with_the_stores_empty_and_full`: a batch of 20 distinct compositions whose 18th
-  flashes at the reference view, sent twice: once with `STORE` and `MEASURED` emptied, once after the 18 are stored
-  and remembered; both answers are byte-identical, and op 18 is in `effects_not_measured` with `compose_budget`. Seed:
-  today's `stored(..)` short cut (the second answer refuses op 18).
-- `a_remembered_check_is_charged_its_estimate`: a call of two checks whose estimates sum past 110 M, the first
-  remembered: the second is answered `Unmeasured` both times. Seed: the early return at line 235.
-- `a_remembered_refusal_names_this_call`: one flashing definition checked under the name `a`, then `b`: the second
-  message names `b`. Seed: `renamed` as it is.
-Waits for: nothing but this text's review. Independent of T1 and T2 (with T1's seeds the estimate it charges is the
-set's).
+**Build order of the three items.** F5 first (it waits for nothing), then F3 (after F2 and F3-0, T1), then F4
+(T2). The rules are independent; the code is not: all three edit `crates/specula/src/effectus_compose.rs`, two of
+them the same functions, so no two are built at once in separate worktrees. What each touches, by function, so
+that the next builder knows what it will meet:
+
+| item | `effectus_compose.rs` | `specula-scintilla/src/pictura.rs` | `specula-effectus/src/tests.rs` | other |
+|---|---|---|---|---|
+| F5 | `MeasuredStore` (its value), `caller_flash` (order of the estimate and the store), `renamed` (removed), `measured_answer` (called at every read; itself unchanged), `on_caller` (the composition count, 458-468; the note, 515-528), the `tests` module (three tests) | none | none | `vfx_tools.rs` `with_effect_note` read only (the note passes through it whole) |
+| F3 (T1) | `caller_flash` (the options: seeds and caps), `CALLER_MEASURE_WORK`, `measured_answer` (the seeds' and caps' words) | per T1 | per T1 | per T1 |
+| F4 (T2) | `measured_answer` (`cut_frames`, `cut_blinks`, the warning) | `Measured`, `Thin`, `plans`, `draw_frame`, `run` (the counter reset at each span) | one ignored test | `pictura/tests.rs` (one test); VFX.md line 312 |
+
+So F3 meets F5's `caller_flash` (estimate first, the store holding `Measured`) and F4 meets F3's `measured_answer`
+(its words for seeds and caps), each as merged before it.
+
+**Build item (F5).** `crates/specula/src/effectus_compose.rs`, the functions in F5's row above; the note's shape is
+passed through `vfx_tools::with_effect_note` (`vfx_tools.rs:141`) unchanged. The engine crate is built: its tests
+are `cargo test -p specula --lib effectus_compose`. Tests, each with the fault that fails it, and how each keeps
+clear of the process-wide stores:
+
+**Isolation.** `STORE` and `MEASURED` are statics every test thread in the process shares
+(`effectus_compose.rs:87`, `:172`), each with a least-recently-used limit (512, 1,024). No test clears them, and no
+test of F5 asserts what they hold. Instead (1) every composition and every effect a test sends is **content no other
+test sends**: library entries with an argument value used nowhere else (as
+`a_callers_batch_composes_up_to_its_budget_and_says_how_many_wait` does, line 580: `fire` with `radius` 0.0613 +
+0.0007 i, so F5's tests take other values, written beside a comment that says so) and project or world effects
+under names and with numbers of the test's own, so the test's first send meets none of its keys in either store,
+whatever other tests did before; (2) every assertion is on the answers alone (`on_caller`'s note or error, and
+`flash_json`), which the rule makes independent of what the stores hold, so another test's inserts or evictions
+cannot fail it; (3) what another test can do is evict a key between the test's own sends (it takes 512 other
+compositions, or 1,024 other measured checks, in that moment), which would leave the second send meeting fewer of
+its keys: the test then still passes, and it is weaker, never flaky. The seeded fault is run with the test alone
+(`cargo test -p specula --lib <name>`), where no other test shares the process's stores, so it fails every time.
+
+- `the_same_batch_is_refused_alike_with_the_stores_empty_and_full`: a batch of 20 distinct compositions of the
+  test's own, whose op 18 the measured check refuses and the analytic rule passes (a project effect file of the
+  test's own, for example the dim pop of `the_measured_check_runs_on_the_callers_thread_at_the_worlds_exposure`,
+  refused at exposure 8, under a name of its own; the other 19 are then chosen to pass at that exposure),
+  sent first with none of its keys stored; then each of the 20 is sent in a call of its own (so all are composed
+  and stored, and the 18th's refusal remembered); then the batch again. The two answers to the batch are
+  byte-identical, and op 18 is in `effects_not_measured` with `compose_budget` both times. Seed: today's `stored(..)`
+  short cut (the second answer refuses op 18).
+- `a_remembered_check_is_charged_its_estimate`: a call of **three** checks of the test's own, `c1`, `c2`, `c3`, whose
+  estimates as the check charges them (`pictura::estimate` with the options `caller_flash` uses) satisfy
+  `e1 + e2 <= CALLER_MEASURE_WORK < e1 + e2 + e3`, each at most `MAX_WORK` (two can never do it: each estimate is at
+  most `MAX_WORK`, 55 M, and the budget is `2 × MAX_WORK`; today each of the three is between 36.7 and 55 M). The
+  test asserts that condition first, from the constant, so a change of the estimates or of the budget (F3's) fails
+  it there with the numbers rather than passing on a call that no longer reaches the budget. Sent twice: the first
+  time `c1` and `c2` are measured (and pass, and are remembered) and `c3` is answered `Unmeasured`; the second time
+  `c1` and `c2` are remembered and `c3` is again `Unmeasured`, and the two answers are byte-identical. Seed: the
+  early return at line 235 (remembered checks charged nothing: `c3` measured the second time).
+- `a_remembered_refusal_names_this_call`: one flashing definition of the test's own checked under the name `a`, then
+  `b`: the second message names `b`, and is the message a first check under `b` would give. Seed: the stored words
+  returned as stored, with `renamed` (the message keeps `a`).
+Waits for: nothing but this text's review.
+
+**Owed, not built here (F5b): the asset stamp by content.** `assets_stamp` (`effectus_compose.rs:189-201`) keys a
+remembered check by each asset texture's path, size and modification time. A texture rewritten at the same size
+within one step of the file clock (1 to 16 ms here, a second on some file systems) is answered from memory for its
+old pixels. The mend is a hash of the file's bytes in the stamp (read on the caller's thread, at a read of each
+asset file a check, bounded by the asset size limit), with a test that rewrites a texture at the same size and
+sets its time back (as `models::tests::set_time` does): measured again. It is its own row because it costs a read
+of every asset texture at every check, which F5 does not weigh.
 
 **What is not promised.** That every component of a large call is measured; that a component answered "not
 measured" does not flash (the analytic rule is all that held it, and only the governor, which does not exist yet,
 can say that nothing that flashes is shown); and anything of a module's, a game's or a loaded world's writes, which
 are never measured (the write policy judges them by the analytic rule alone).
 
-*Status of the three rules: written 2026-12-11; not reviewed; nothing built.*
+*Status of the three rules: written 2026-12-11 and reviewed as text (`rev-fxt/1`); T2 and T3 rewritten in a second
+round (each says so under its heading), T1 and this section's opening apart; nothing built.*
 
 ## Effect format
 
