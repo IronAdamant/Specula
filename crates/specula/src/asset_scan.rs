@@ -43,6 +43,14 @@ pub(crate) struct ScanState {
     again: bool,
 }
 
+#[cfg(test)]
+impl ScanState {
+    /// Whether a scan is in flight, and whether a forced one is kept for the next poll (tests).
+    pub(crate) fn seen(&self) -> (bool, bool) {
+        (self.in_flight, self.again)
+    }
+}
+
 impl Engine {
     /// The model library's poll for the loop: due once a second (`force`: now), its disk scan on
     /// a worker; what changed is applied when it lands. Sprite reloads and the library's garbage

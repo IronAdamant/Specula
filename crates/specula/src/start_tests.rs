@@ -452,6 +452,58 @@ fn after_a_failed_read_a_press_reaches_neither_game_nor_editor() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// What waited through a real start's read is taken at the release, and not before (the joined
+/// branch: 1-A's release with 1-B's holds; section 2, steps 2 and 5, and section 3). Between the
+/// landing and the release, an outside edit the watcher saw is not imported, a forced asset scan
+/// begins none and is kept, and a store change made meanwhile starts no sync; the release's own
+/// list starts the sync (step 5, `project_mount_after`'s `project_after_request`), the first
+/// `project_pump` after it imports the edit, and the first poll after it begins the kept scan.
+/// (Seeds: the watcher's hold check dropped; the scan's hold check dropped; the release's step 5
+/// dropped.)
+#[test]
+fn what_waited_through_the_read_is_taken_at_the_release() {
+    let Some((mut e, root)) = engine("waited") else { return };
+    let hud = "assets/ui/hud.json";
+    let other = "assets/ui/other.json";
+    put(&root, hud, "{\"v\": 1}");
+    e.project.watch_by_hand();
+    let gate = StartGate::closed();
+    e.start_gate = Some(Arc::clone(&gate));
+    let (go, _) = hold(&mut e);
+    e.project_mount_start(root.join("assets"), Some(&root));
+    landed(&mut e, go);
+    let text = |e: &Engine, p: &str| e.world.files().get(p).map(|f| f.text.to_string());
+    assert_eq!(text(&e, hud).as_deref(), Some("{\"v\": 1}"), "the start's mount landed");
+    // An outside edit (a longer text: the watcher tells it by its length), seen by the watcher.
+    put(&root, hud, "{\"v\": 22222}");
+    e.project.watch_now();
+    // A store change made between the landing and the release (the engine's own), not on disk.
+    let file = crate::project::ProjectFile::new(crate::project::FileKind::UiScreen, "{}".into(), 1, "t".into());
+    e.world.commit(&mut e.swarm, 0, Writer::new("t", Some("t")), journal::Kind::File, crate::write_policy::Rule::Project, |wd| {
+        wd.put_file(other, Some(file), false);
+        Ok(())
+    })
+    .unwrap();
+    e.project_pump();
+    e.poll_assets_async(true);
+    assert_eq!(text(&e, hud).as_deref(), Some("{\"v\": 1}"), "no outside edit is imported before the release");
+    assert_eq!(e.assets_scan.seen(), (false, true), "no scan begins before the release; the forced one is kept");
+    assert!(!e.project_syncing, "no sync starts before the release");
+    assert!(e.start_pass(), "the release's pass");
+    assert!(e.start_hold.is_none() && open(&gate), "released");
+    assert!(e.project_syncing, "the release's step 5 starts the sync asked for meanwhile");
+    e.poll_assets_async(false);
+    assert_eq!(e.assets_scan.seen(), (true, false), "the first poll after the release begins the kept scan");
+    let until = Instant::now() + LIMIT;
+    while text(&e, hud).as_deref() != Some("{\"v\": 22222}") {
+        assert!(Instant::now() < until, "the outside edit was imported within a minute of the release: {:?}", text(&e, hud));
+        e.pump_workers(None);
+        e.workers_wait_one(Duration::from_millis(50));
+        e.project_pump();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A stop during the read is not a failed start (finding 3): `start_end` takes the hold and
 /// gives `None`; the workers' shutdown stops the mount, and the start job's answer delivered as
 /// the drain's continuation would deliver it (the slot already empty) sets nothing. A second

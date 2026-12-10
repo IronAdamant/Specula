@@ -3074,7 +3074,15 @@ mod mount_tests {
         assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held while the start's mount reads");
         drop(go);
         // (The held calls run at the start's release, which the loop's next pass runs: docs/
-        // design/WORKERS.md, "The start mount lands before tick 1".)
+        // design/WORKERS.md, "The start mount lands before tick 1". Landed and not yet released,
+        // they are still held.)
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !matches!(e.start_hold, Some(crate::StartHold::Reading { landed: true, .. })) {
+            assert!(std::time::Instant::now() < until, "the start's mount landed within a minute: {:?}", e.start_hold);
+            e.project_landing_pump();
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held until the release, not answered at the landing");
         e.project_mount_landed_now();
         let s = answer(&mut e, &snap);
         assert!(s.current.as_ref().is_some_and(|f| f.text.contains("Probe")), "the game file, read after the mount landed");
