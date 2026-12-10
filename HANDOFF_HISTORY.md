@@ -3882,3 +3882,44 @@ measure and the measure from the recipe, recorded at the top of this page.)
 (The reference pictures' place was decided on 2026-11-17: a public repository of
 their own, [specula-imagines](https://github.com/IronAdamant/specula-imagines); the three before it were answered on 2026-11-16. Both are
 recorded at the top of this page.)
+
+# The first bullet of "Right now" as it stood at 23:00 on 2026-12-10, word for word
+
+## Right now (2026-12-10: resumed at the owner's word)
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 23:00 on 2026-12-10** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so):
+  - *merged, not gated:* the fingers' cost fix (`m6-manus-celer`, `b9165cf0`: the depths from a
+    typed table, the grid test 915 s where it took 3,537; review 23's second-round texts owed);
+  - *the person:* the lips in review (`rev-homo/58`; clippy fails on three test lines); the
+    toes' joints, item 24b, coded (`m6-digiti`, `D:/sl-toes`, `61bcac24`) and in review
+    (`rev-digiti/2`; the text's `R` has a sign error); the brow's rule, BR7, being coded
+    (`m6-supercilium`, `D:/sl-brow`); the skin's widths (`homo/junctura.rs`): the code's fix
+    round (`m6-cutis`, `C:/sl-nerv3`, `ac021bc0`) reviewed (`rev-cutis/3`), and J1 to J9's text
+    after three reviews (`m6-cutis-textus`, `C:/sl-cutx`, `a38e46c7`; the last ten fixes read by
+    the lead only): 2c-1 (the whole line, no labels) being coded, then 2b and 2c-2 (labels);
+  - *the mesh's faults measured before any mesher code* (NERVUS section 8a; text on `m6-nexus`,
+    `C:/sl-nexus`, corrections owed after the three reviews): item 5, one face's verdict
+    (`m6-inversa`, `C:/sl-inv`, `42798a71`), in review; item 6, distances at the nodes
+    (`m6-vinculum`, `C:/sl-vinc`, `bc137b7d`), in its last batch; 8a.1, the nearest point
+    (`m6-proximus`, `C:/sl-prox`, `5aa3f594`), in review (`rev-prox/1`);
+  - *effects as numbers* (EFFECTUS.md; branches cut from `m6-fx`): the schema's items A and D
+    (`m6-fx-numeri`, `C:/sl-fxnum`, `4b06e508`) reviewed "merge after these fixes"
+    (`rev-fxnum/3`), the eleven with a finisher; lightning's text (`m6-fx-fulgur`,
+    `C:/sl-fxnum2`, `34f0e871`) after five reviews: L1 and L2 "build from it", L3a and L5a
+    after round 6's eight minor fixes (read by the lead only), L3b and L5b after those; L2
+    coded (`m6-fx-l2`, `C:/sl-fxl2`, `fe64aced`), in review. **Both lightning entries stay
+    refused until the flash governor exists and a line's drawn width follows its live
+    length** (review 5: 1.5 to 96 screens of overdraw otherwise). Wind's fix round is owed;
+  - *fix rounds:* machines (`m6-machina`: the review's four fixes and the slip limit made, the
+    last batch running); trees (`m6-arbor`: the last batch, one model test failing, not yet
+    named); the shape library (`m6-formae5`: findings 1, 2, 3 and 7 with a builder; 4, 5, 6, 8
+    and 10 next); Elementa in the engine (`m6-elementa-engine`: slice 9 not committed); `m6-fx`
+    and `m6-margo` not started (builds in `C:/tg/` and `D:/tg/`);
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
