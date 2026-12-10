@@ -55,10 +55,16 @@ impl Engine {
             self.assets_reloaded(more);
         }
         self.assets_upkeep(force);
-        if self.assets_scan.in_flight {
+        // No scan begins while the start's mount reads (docs/design/WORKERS.md, "The start mount
+        // lands before tick 1", section 3: a scan can resettle anim graphs in the world); a
+        // forced one asked for meanwhile is kept, as while a scan is in flight, and runs at the
+        // first poll after the release.
+        let reading = matches!(self.start_hold, Some(crate::StartHold::Reading { .. }));
+        if self.assets_scan.in_flight || reading {
             self.assets_scan.again |= force;
             return;
         }
+        let force = force || std::mem::take(&mut self.assets_scan.again);
         let plan = {
             let mut lib = self.library.lock();
             if !force && !lib.poll_due() {
@@ -141,5 +147,25 @@ mod tests {
         e.last_gc = (long_ago, e.world.mesh_epoch());
         e.poll_assets_async(true);
         assert!(e.last_gc.0 > long_ago, "forced while a scan is in flight");
+    }
+
+    /// **No asset scan begins while the start's mount reads** (docs/design/WORKERS.md, "The
+    /// start mount lands before tick 1", section 3 and build row 1-B: a scan can write the world,
+    /// `Exempt::AnimReload`). A forced poll during the hold begins none and is kept; the first
+    /// poll after the hold is cleared begins it, forced, though no poll is due by time. The test
+    /// sets and clears the hold itself (the release is row 1-A's).
+    #[test]
+    fn no_asset_scan_begins_while_the_start_reads() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        assert!(!e.assets_scan.in_flight, "a new engine has no scan in flight");
+        e.start_hold = Some(crate::StartHold::Reading { since: Instant::now(), landed: false });
+        e.poll_assets_async(true);
+        e.poll_assets_async(false);
+        assert!(!e.assets_scan.in_flight, "no scan begins while the start's mount reads");
+        assert!(e.assets_scan.again, "the forced poll asked for during the hold is kept");
+        e.start_hold = None;
+        e.poll_assets_async(false);
+        assert!(e.assets_scan.in_flight, "the first poll after the hold begins the scan kept for it");
+        assert!(!e.assets_scan.again, "and the kept poll is taken by it, not left for another");
     }
 }

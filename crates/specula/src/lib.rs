@@ -2183,8 +2183,25 @@ impl Engine {
         game.see_modules(&game::ModuleStates::of(&self.logic));
     }
 
-    /// The game's per-frame update: input, camera, title.
-    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration, _held: bool) {
+    /// The window's input of this pass is cleared when the start's hold was there as the pass
+    /// began (`held`, [`Engine::start_pass`]'s answer): called in [`Engine::game_frame`] after
+    /// the start screen has read it and before anything else does, so that no press made while
+    /// the start mount reads, or after it failed, reaches the review and gallery screens, the
+    /// editor, a text, the modules, live Lex, a timeline or the game (docs/design/WORKERS.md,
+    /// "The start mount lands before tick 1", section 3). Where it is called is held by
+    /// `tests/start_pass_guard.rs`.
+    fn hold_window_input(&mut self, held: bool) {
+        if held {
+            self.input.clear();
+        }
+    }
+
+    /// The game's per-frame update: input, camera, title. `held`: the start's hold was there as
+    /// this pass began ([`Engine::start_pass`]): the window's input reaches the security toast
+    /// and the start screen only, the modules are fed idle input and the game's pads are gated
+    /// as under an engine screen; the game is not told of a modal change, and its frame still
+    /// runs (it reads no press).
+    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration, held: bool) {
         // The window's display (size, the OS's scale for its monitor) before the game lays out.
         self.ui_window(ui.raw, size);
         self.input.clear();
@@ -2196,6 +2213,8 @@ impl Engine {
         // The start screen (an engine opened with no project) reads the person's input first:
         // while it is open nothing under it gets any.
         let start = self.launch_frame(size);
+        // While the start's hold is there, nothing under the start screen gets any input.
+        self.hold_window_input(held);
         // The review screen reads input next; while it is open the game, modules and live Lex
         // runs get none (no keys, pointer or pads).
         let modal = self.review_frame(size) || start;
@@ -2217,17 +2236,20 @@ impl Engine {
             self.modal_open = modal;
             self.game_call(sim_writes::GameCall::ModalChanged(modal));
         }
-        if modal {
+        // Held by the start (its input cleared above): the modules, live Lex, a timeline and the
+        // game's pads get none, as under an engine screen, and the game is told of no modal change.
+        let gated = modal || held;
+        if gated {
             self.logic.feed_window_idle(dt.as_secs_f32());
         } else {
             // Held by the game itself (its title, its pause, a run that ended): nothing pressed
             // now acts when it runs again. A clock an agent paused or steps is not the game's:
             // a person's presses between its steps are latched as ever.
-            let held = self.game_holds_clock;
-            self.logic.feed_window(&self.input, dt.as_secs_f32(), held);
+            let game_held = self.game_holds_clock;
+            self.logic.feed_window(&self.input, dt.as_secs_f32(), game_held);
         }
         if self.lex_live.has_input() {
-            if modal {
+            if gated {
                 self.lex_live.feed_window(&self.input, &[], dt.as_secs_f32());
             } else {
                 let poll = !self.logic.reads_input();
@@ -2241,8 +2263,8 @@ impl Engine {
         }
         // A playing timeline may drive the window: a human's key, click, scroll, touch or gamepad
         // button skips or releases it (and a pad's press goes nowhere else: gated below).
-        let pad_press = !modal && self.timeline_pad_pressed();
-        let (timeline_view, took) = self.timeline_window(!modal && (human_took_controls(&self.input) || pad_press));
+        let pad_press = !gated && self.timeline_pad_pressed();
+        let (timeline_view, took) = self.timeline_window(!gated && (human_took_controls(&self.input) || pad_press));
         let agent_view = self.window_follow.is_some() || timeline_view;
         let shown = self.window_camera;
         if self.game.is_none() {
@@ -2250,11 +2272,11 @@ impl Engine {
         }
         // The game's pads: polled here unless the modules just did, released while the review
         // screen holds the input (and until buttons held then are let go).
-        let poll = modal || !self.logic.reads_input();
+        let poll = gated || !self.logic.reads_input();
         let mut pads = std::mem::take(&mut self.game_pads);
         pads.clear();
         pads.extend_from_slice(self.logic.pad_states(poll));
-        self.pad_gate.apply(modal || took, &mut pads);
+        self.pad_gate.apply(gated || took, &mut pads);
         self.game_sees();
         let Some(game) = self.game.as_mut() else { return };
         let _z = profile::zone("game_frame");
@@ -4559,6 +4581,35 @@ mod tests {
         ] {
             assert!(human_took_controls(std::slice::from_ref(&e)), "{e:?}");
         }
+    }
+
+    /// **While the start's mount reads, and after it failed, the window's input reaches only the
+    /// start screen** (docs/design/WORKERS.md, "The start mount lands before tick 1", section 3
+    /// and build row 1-B; the lead's decisions of 2026-12-11). A pass whose `start_pass` said the
+    /// hold was there clears the input `game_frame` reads after the start screen (where: held by
+    /// `tests/start_pass_guard.rs`); with the hold cleared, a press goes on as ever. The test
+    /// sets and clears the hold itself (the release is row 1-A's).
+    #[test]
+    fn while_reading_the_window_input_reaches_only_the_start_screen() {
+        use specula_platform::MouseButton;
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        let presses = || vec![Event::KeyDown { code: 0x41, repeat: false }, Event::MouseDown { button: MouseButton::Left, x: 1, y: 1 }];
+        let since = Instant::now();
+        for hold in [StartHold::Reading { since, landed: false }, StartHold::Failed { since, error: "probe".into() }] {
+            let what = format!("{hold:?}");
+            e.start_hold = Some(hold);
+            e.input = presses();
+            let held = e.start_pass();
+            assert!(held, "{what}: the pass is held");
+            e.hold_window_input(held);
+            assert!(e.input.is_empty(), "{what}: no press is left for anything under the start screen: {:?}", e.input);
+        }
+        e.start_hold = None;
+        e.input = presses();
+        let held = e.start_pass();
+        assert!(!held, "no hold, no held pass");
+        e.hold_window_input(held);
+        assert_eq!(e.input, presses(), "with no hold the window's input goes on as ever");
     }
 
     /// Reviewer finding: 1000 spawns answered with ~158 KB of per-op results.
