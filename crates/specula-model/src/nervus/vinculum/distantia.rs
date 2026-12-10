@@ -254,11 +254,13 @@ fn gram(c: &[[f64; 3]; 3]) -> ([[f64; 3]; 3], [[f64; 3]; 3]) {
 /// Whether the symmetric `s` (exact `f64` entries) is positive definite, by Sylvester's criterion
 /// with each leading minor beyond its rounding bound.
 fn sylvester(s: &[[f64; 3]; 3]) -> bool {
-    if !(s[0][0] > 0.0) {
+    // Each test refuses a NaN as well as a value not over its bound.
+    if s[0][0].is_nan() || s[0][0] <= 0.0 {
         return false;
     }
     let (a, b) = (s[0][0] * s[1][1], s[0][1] * s[0][1]);
-    if !(a - b > up(3.0 * U * (a.abs() + b), 1)) {
+    let (m2, bound) = (a - b, up(3.0 * U * (a.abs() + b), 1));
+    if m2.is_nan() || bound.is_nan() || m2 <= bound {
         return false;
     }
     let c0 = s[1][1] * s[2][2] - s[1][2] * s[1][2];

@@ -7,6 +7,9 @@
 use super::*;
 use crate::nervus::vinculum::cases::capsule;
 
+/// A reading function, as `off_by` takes it.
+type Read<'a> = &'a dyn Fn([f32; 3]) -> Value;
+
 /// Runs `run` with the faults set to `f`, then puts them back.
 fn with<T>(f: Faults, run: impl FnOnce() -> T) -> T {
     FAULTS.with(|c| c.set(f));
@@ -134,7 +137,7 @@ fn seed_sigma_dropped_from_d1_is_caught_only_by_a_pushed_reading() {
         let exact = ball_read(1.0e-5, 0.0);
         let push = ball_read(1.0e-5, 0.99);
         let caro_push = pushed(&ball, 0.99);
-        let reads: [(&str, &dyn Fn([f32; 3]) -> Value, bool); 4] = [
+        let reads: [(&str, Read, bool); 4] = [
             ("the caro ball", &|q| side(&ball, q), false),
             ("the closed form", &exact, false),
             ("the closed form pushed by 0.99 sigma", &push, true),

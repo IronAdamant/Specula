@@ -141,8 +141,8 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
     let mut lines = Vec::new();
     for (bone, what) in [("thigh_l", "thigh"), ("upperarm_l", "upper arm")] {
         let i = m.skeleton.find(bone).unwrap();
-        for t in [1.0, girth_t(&m, bone, what)] {
-            let (mesh, fld) = (by_mesh(&m, flesh, i, t, m.delta), by_field(&m, flesh, i, t));
+        for t in [1.0, girth_t(m, bone, what)] {
+            let (mesh, fld) = (by_mesh(m, flesh, i, t, m.delta), by_field(m, flesh, i, t));
             lines.push(format!("{bone} at {t:.4}: mesh {mesh:?}; field {fld:?}"));
             assert!(!matches!(mesh, Status::Fused(_) | Status::Refused(_)), "{bone} at {t}: the mesh instrument says {mesh:?}");
             assert!(!matches!(fld, Status::Fused(_) | Status::Refused(_)), "{bone} at {t}: the field outline says {fld:?}");
@@ -151,7 +151,7 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
     }
     for bone in ["thigh_l", "thigh_r", "upperarm_l", "upperarm_r"] {
         let i = m.skeleton.find(bone).unwrap();
-        let (mesh, fld) = (by_mesh(&m, flesh, i, 0.0, m.delta), by_field(&m, flesh, i, 0.0));
+        let (mesh, fld) = (by_mesh(m, flesh, i, 0.0, m.delta), by_field(m, flesh, i, 0.0));
         lines.push(format!("{bone} at 0: mesh {}; field {}", mesh.word(), fld.word()));
         assert!(matches!(mesh, Status::Fused(_)), "{bone} at 0: the mesh instrument says {mesh:?}");
         assert!(matches!(fld, Status::Fused(_) | Status::Refused(_)), "{bone} at 0: the field outline reads it: {fld:?}");
@@ -164,7 +164,7 @@ fn both_instruments_say_one_thing_of_the_median_mans_limbs() {
         for (i, b) in m.skeleton.bones().iter().enumerate() {
             for &t in &b.stations {
                 let t = f64::from(t);
-                let (mesh, fld) = (by_mesh(&m, flesh, i, t, m.delta), by_field(&m, flesh, i, t));
+                let (mesh, fld) = (by_mesh(m, flesh, i, t, m.delta), by_field(m, flesh, i, t));
                 if let Ok(sec) = section_beside(&m.mesh, flesh, &m.skeleton, i, t, m.delta) {
                     (at_delta_p, field_evals, part_evals) = (at_delta_p + sec.at_delta_p, field_evals + sec.field_evals, part_evals + sec.part_evals);
                 }
@@ -188,6 +188,7 @@ fn the_median_mans_vertices_are_tied_within_budget() {
     let m = median_man();
     let field = m.man.field().unwrap_or_else(|e| panic!("his field: {e}"));
     let flesh = field.flesh();
+    #[allow(clippy::disallowed_methods, reason = "a speed budget: the time is measured outside every result")]
     let start = Instant::now();
     let tied = tie_vertices(flesh, &ToModel::identity(), &m.lod0, FAR_CAP).unwrap_or_else(|e| panic!("{e}"));
     let took = start.elapsed();
