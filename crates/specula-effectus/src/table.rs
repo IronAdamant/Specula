@@ -221,7 +221,8 @@ pub struct Arg {
     pub range_from: Source,
     /// A narrower range that holds while a boolean choice has a given value (`turn` under
     /// `plane`): a value outside it is refused then, naming the choice (EFFECTUS.md, "Each
-    /// number's source", 1(g)). `None` for every argument of the table until lightning (L5a).
+    /// number's source", 1(g)). In the table: fire's `size`, narrowed while its `light` is off
+    /// (EFFECTUS.md 2.1, "The fire's mend, as built").
     pub narrowed: Option<Narrowed>,
 }
 
@@ -235,7 +236,6 @@ impl Arg {
         Arg { source, range_from, ..self }
     }
     /// The same argument with a range a choice narrows.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no table entry is narrowed until lightning (L5a); L1's test entry uses it"))]
     pub(crate) const fn narrow(self, narrowed: Narrowed) -> Arg {
         Arg { narrowed: Some(narrowed), ..self }
     }
@@ -485,7 +485,8 @@ pub struct Entry {
     /// One line.
     pub about: &'static str,
     pub kind: Kind,
-    /// Its own arguments (the common ones are added by [`args_of`]).
+    /// Its own arguments (the common ones are added by [`args_of`]; a `size` here stands in the
+    /// shared one's place: [`own_args`]).
     pub args: &'static [Arg],
     pub roles: &'static [Role],
     pub parts: Parts,
@@ -548,10 +549,18 @@ pub const PLANE: Arg = flag(Nature::Choice, "plane", "the 2D variant (stage 1: n
 /// Varies the pattern between instances.
 pub const SEED: Arg = count(Nature::Choice, "seed", "varies the pattern between instances", 0.0, 0.0, 4_294_967_295.0).src(OWN_UNWRITTEN, Source::Limit("a 32-bit word"));
 
+/// An entry's own arguments, without the one that stands in a common argument's place: an entry
+/// may declare its own `size` (the shared [`SIZE`] with a narrowing of its own: fire's, while its
+/// light is off), which [`args_of`] lists where `size` always stands, never among the entry's own,
+/// and which is no number of its behaviour.
+pub fn own_args(entry: &Entry) -> impl Iterator<Item = &Arg> {
+    entry.args.iter().filter(|a| a.name != SIZE.name)
+}
+
 /// Every argument of an entry, in the order the catalogue lists them: its own, its colour roles,
-/// then the common ones its parts and kind take.
+/// then the common ones its parts and kind take (its own `size` in the shared one's place).
 pub fn args_of(entry: &Entry) -> Vec<Arg> {
-    let mut out: Vec<Arg> = entry.args.to_vec();
+    let mut out: Vec<Arg> = own_args(entry).copied().collect();
     for r in entry.roles {
         out.push(Arg {
             name: r.name,
@@ -568,7 +577,7 @@ pub fn args_of(entry: &Entry) -> Vec<Arg> {
             narrowed: None,
         });
     }
-    out.push(SIZE);
+    out.push(entry.args.iter().find(|a| a.name == SIZE.name).copied().unwrap_or(SIZE));
     out.push(INTENSITY);
     if entry.parts.light {
         out.push(LIGHT);

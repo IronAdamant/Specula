@@ -524,7 +524,7 @@ fn compose_with(found: &Found, args: &Args, palette: Option<&Palette>, parts: &[
     };
     let behaviour = entry.behaviour.filter(|b| args.flag(b.arg)).map(|b| BehaviourStart {
         name: b.name,
-        args: entry.args.iter().filter(|a| matches!(a.default, crate::table::Default::Num(_))).map(|a| (a.name, args.num(a.name) * if a.unit == crate::table::Unit::Metres { scale } else { 1.0 })).collect(),
+        args: crate::table::own_args(entry).filter(|a| matches!(a.default, crate::table::Default::Num(_))).map(|a| (a.name, args.num(a.name) * if a.unit == crate::table::Unit::Metres { scale } else { 1.0 })).collect(),
     });
     Ok(Composite {
         name: found.name(),

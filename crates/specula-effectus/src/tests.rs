@@ -2282,16 +2282,16 @@ fn the_flagged_test_entry_holds_at_its_defaults_and_every_corner() {
 /// L1's test entry (EFFECTUS.md, "Lightning, as numbers", build item L1): `fire`'s fields with
 /// `flicker` narrowed to 0.3 ..= 0.5 while `plane` is on, and `height` narrowed to 0.5 ..= 2 while
 /// `carried` is off (a narrowing at `when: false`, which holds at the defaults), under a name of
-/// its own. Never in the table: no table entry has a narrowed argument until lightning (L5a). The
-/// first narrowed range leaves out the default (0.22), so that turning `plane` on over the
+/// its own (and fire's own `size`, narrowed while `light` is off). Never in the table. The first
+/// narrowed range leaves out the default (0.22), so that turning `plane` on over the
 /// defaults is refused unless `flicker` comes inside it in the same call.
 static NARROWED: Entry = Entry { name: "narrowed_fire", args: &NARROWED_ARGS, ..crate::entries::fire::ENTRIES[0] };
 
 const FIRE_ARGS: &[crate::table::Arg] = crate::entries::fire::ENTRIES[0].args;
 
 /// `fire`'s arguments, `height` (the second) narrowed by `carried` off and `flicker` (the fifth) by
-/// `plane` on.
-static NARROWED_ARGS: [crate::table::Arg; 7] = [
+/// `plane` on; its `size` (the eighth) keeps fire's own narrowing by `light` off.
+static NARROWED_ARGS: [crate::table::Arg; 8] = [
     FIRE_ARGS[0],
     FIRE_ARGS[1].narrow(HEIGHT_NARROWED),
     FIRE_ARGS[2],
@@ -2299,6 +2299,7 @@ static NARROWED_ARGS: [crate::table::Arg; 7] = [
     FIRE_ARGS[4].narrow(crate::table::Narrowed { by: "plane", when: true, min: 0.3, max: 0.5, source: crate::table::Source::Own("L1's test entry: a narrowing that leaves the default out") }),
     FIRE_ARGS[5],
     FIRE_ARGS[6],
+    FIRE_ARGS[7],
 ];
 
 /// The test entry's second narrowing: `height` inside 0.5 ..= 2 while `carried` is false.
@@ -2323,8 +2324,8 @@ fn height_refusal(err: &crate::ArgError, x: f64, by: &str) {
 fn the_narrowed_test_entry_is_fires_arguments_with_flicker_and_height_narrowed() {
     assert_eq!(FIRE_ARGS.len(), NARROWED_ARGS.len());
     for (a, b) in FIRE_ARGS.iter().zip(NARROWED_ARGS.iter()) {
-        assert_eq!(*a, crate::table::Arg { narrowed: None, ..*b }, "{}", a.name);
-        assert_eq!(b.narrowed.map(|n| (n.by, n.when)), match b.name { "flicker" => Some(("plane", true)), "height" => Some(("carried", false)), _ => None }, "{}", b.name);
+        assert_eq!(*a, crate::table::Arg { narrowed: a.narrowed, ..*b }, "{}", a.name);
+        assert_eq!(b.narrowed.map(|n| (n.by, n.when)), match b.name { "flicker" => Some(("plane", true)), "height" => Some(("carried", false)), "size" => Some(("light", false)), _ => None }, "{}", b.name);
     }
     assert!(find(NARROWED.name).is_err(), "the test entry is not in the table");
     // Its declarations hold as the table's do, the narrowings' sources included (finding 5).
@@ -2696,4 +2697,197 @@ fn a_measures_value_prints_and_refuses_as_the_schema_says() {
         let err = MeasureValue::Colour([0xa2, 0xbb, 0xff]).to_json(u).unwrap_err();
         assert_eq!((err.code, err.field.as_str()), ("wrong_unit", "unit"), "{}: {err}", u.name());
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fire's mend (F1, 2026-12-11; EFFECTUS.md 2.1, "The fire's mend, as built"): `size` narrowed
+// to 0.1 ..= 6 while `light` is off, a measured limit, and no fire's composition moved by it.
+
+/// The five unlit sets of the first measurement that flashed (4 to 7 Hz on the analytic rule at
+/// `size` 10, repaired by the composer), each as given.
+const UNLIT_FLASHING: [&str; 5] = [
+    r#"{"radius":0.03,"size":10,"height":1,"intensity":0.7,"light":false,"smoke":0,"embers":1,"flicker":0.4}"#,
+    r#"{"radius":0.03,"size":10,"height":1,"intensity":1,"light":false,"smoke":0,"embers":1,"flicker":0.4}"#,
+    r#"{"radius":0.03,"size":10,"height":1.465,"intensity":0.42,"light":false,"smoke":0,"embers":1,"flicker":0.4}"#,
+    r#"{"radius":0.03,"size":10,"height":1.465,"intensity":0.7,"light":false,"smoke":0,"embers":1,"flicker":0.4}"#,
+    r#"{"radius":0.03,"size":10,"height":1.465,"intensity":0.42,"light":false,"smoke":0.76,"embers":1,"flicker":0.4}"#,
+];
+
+/// Each of the five is refused before it is composed, naming `light`: the code of a narrowing, the
+/// choice as data, the narrowed range allowed. (Without the narrowing they compose, and the
+/// composer repairs them: the failure says so.)
+#[test]
+fn an_unlit_fire_past_size_6_is_refused_naming_light() {
+    let f = find("fire").unwrap();
+    for s in UNLIT_FLASHING {
+        match Args::parse(&f, Some(&Json::parse(s).unwrap())) {
+            Ok(a) => {
+                let c = compose(&f, &a, None).unwrap();
+                panic!("{s}: accepted, and composed with the notes {:?}", c.notes);
+            }
+            Err(err) => {
+                assert_eq!((err.code, err.field.as_str(), err.narrowed_by), ("out_of_narrowed_range", "args.size", Some("light")), "{s}: {err}");
+                assert_eq!(err.allowed.as_deref(), Some("0.1..=6 when light is false"), "{s}: {err}");
+                assert_eq!(err.message, "10 is outside 0.1..6 ratio when light is false (0.1..10 otherwise)", "{s}");
+            }
+        }
+    }
+    // Every alias of fire takes the same narrowing.
+    for w in ["torch", "campfire", "bonfire", "brazier"] {
+        let f = find(w).unwrap();
+        let err = Args::parse(&f, Some(&Json::parse(r#"{"light":false,"size":6.5}"#).unwrap())).unwrap_err();
+        assert_eq!((err.code, err.narrowed_by), ("out_of_narrowed_range", Some("light")), "{w}: {err}");
+        Args::parse(&f, Some(&Json::parse(r#"{"light":false,"size":6}"#).unwrap())).unwrap_or_else(|e| panic!("{w}: {e}"));
+    }
+}
+
+/// The same fires with the light on take `size` 10, and compose unrepaired (the narrowing holds
+/// only while the light is off).
+#[test]
+fn the_same_fire_with_its_light_on_takes_size_10() {
+    let f = find("fire").unwrap();
+    for s in UNLIT_FLASHING {
+        for lit in [s.replace(r#""light":false"#, r#""light":true"#), s.replace(r#","light":false"#, "")] {
+            let a = Args::parse(&f, Some(&Json::parse(&lit).unwrap())).unwrap_or_else(|e| panic!("{lit}: {e}"));
+            let c = compose(&f, &a, None).unwrap();
+            assert!(!repaired(&c), "{lit}: {:?}", c.notes);
+        }
+    }
+}
+
+/// Fire's arguments inside its declared ranges, light off and on: every corner of its seven
+/// numbers (`size` to its narrowed top with the light off), and the middles where the measurement
+/// found the tongues worst (radius 0.03 at the top of `size`, with the heights, intensities,
+/// smokes, embers and flickers of the five sets above and of the three grids' worst sets: height
+/// 1.35 or 1.5, intensity 0.7 to 0.85, flicker 0 or 0.5), each read on the analytic rule at most
+/// 3 a second with no repair.
+#[test]
+fn every_corner_and_middle_of_the_fire_reads_at_most_3_hz_unrepaired() {
+    let f = find("fire").unwrap();
+    let fire = f.entry;
+    let nums: Vec<crate::table::Arg> = args_of(fire).into_iter().filter(|a| !matches!(a.unit, Unit::Bool | Unit::Colour) && !matches!(a.name, "seed" | "volume" | "duration")).collect();
+    assert_eq!(nums.len(), 7, "fire's numbers");
+    let mut sets: Vec<Vec<(String, Json)>> = Vec::new();
+    for light in [false, true] {
+        let flag = |name: &str| if name == "light" { light } else { Args::defaults(&f).flag(name) };
+        for bits in 0u32..(1 << nums.len()) {
+            let mut p: Vec<(String, Json)> = nums
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let (lo, hi) = range_in(n, flag);
+                    (n.name.to_owned(), Json::from(if bits >> i & 1 == 1 { hi } else { lo }))
+                })
+                .collect();
+            p.push(("light".into(), Json::from(light)));
+            sets.push(p);
+        }
+        let top = range_in(nums.iter().find(|n| n.name == "size").unwrap(), flag).1;
+        for h in [1.0, 1.35, 1.465, 1.5] {
+            for i in [0.42, 0.7, 0.8, 0.85, 1.0] {
+                for smoke in [0.0, 0.76] {
+                    for embers in [0.0, 1.0] {
+                        for flicker in [0.0, 0.22, 0.4, 0.5] {
+                            let p = [("radius", 0.03), ("size", top), ("height", h), ("intensity", i), ("smoke", smoke), ("embers", embers), ("flicker", flicker)];
+                            let mut p: Vec<(String, Json)> = p.iter().map(|(k, v)| ((*k).to_owned(), Json::from(*v))).collect();
+                            p.push(("light".into(), Json::from(light)));
+                            sets.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(sets.len(), 2 * (128 + 320));
+    let mut worst = 0.0f32;
+    for p in &sets {
+        let mut a = Args::defaults(&f);
+        a.set_all(&f, p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+        let c = compose(&f, &a, None).unwrap();
+        assert!(!repaired(&c), "{}: repaired against flashing: {:?}", a.given_json(), c.notes);
+        let hz = specula_scintilla::flash::flash(&c.effect, &Params::default()).hz;
+        assert!(hz <= 3.0, "{}: {hz} Hz on the analytic rule", a.given_json());
+        worst = worst.max(hz);
+    }
+    assert!(worst <= 3.0);
+}
+
+/// One composition, written out whole, as the dump before the mend was (F1, 2026-12-11).
+fn written(word: &str, given: &str, c: &crate::Composite) -> String {
+    let sound = c.sound.as_ref().map_or(String::new(), |s| match &s.part {
+        SoundPart::Recipe(r) => r.to_string(),
+        SoundPart::Named(n) => n.clone(),
+    });
+    format!(
+        "{word} {given}\n effect {}\n decal {}\n sound {sound}\n shake {:?}\n behaviour {:?}\n notes {:?}\n",
+        c.effect.to_json(),
+        c.decal.as_ref().map_or(String::new(), |d| d.to_json().to_string()),
+        c.shake,
+        c.behaviour,
+        c.notes
+    )
+}
+
+/// Twenty sets of fire's arguments inside the narrowed range (light off at `size` 0.1 to 3, light on
+/// up to 10), colours, flags and a duration among them.
+const INSIDE_THE_NARROWING: [&str; 20] = [
+    r##"{"light":false}"##,
+    r##"{"light":false,"size":0.1}"##,
+    r##"{"light":false,"size":1,"radius":0.03,"height":1.465,"intensity":0.42}"##,
+    r##"{"light":false,"size":2,"radius":0.03,"height":1,"intensity":1,"embers":1,"flicker":0.4}"##,
+    r##"{"light":false,"size":3,"radius":0.03,"height":1.465,"intensity":0.7,"smoke":0.76,"embers":1,"flicker":0.4}"##,
+    r##"{"light":false,"size":3,"radius":5,"height":3,"intensity":4,"smoke":1,"embers":1,"flicker":0.6}"##,
+    r##"{"light":false,"size":2.5,"radius":1.6,"smoke":0.4,"embers":0.6,"spread":true}"##,
+    r##"{"light":false,"size":0.5,"radius":0.08,"height":1.2,"carried":true}"##,
+    r##"{"light":false,"size":1.5,"radius":0.35,"smoke":0.3,"embers":0.3,"plane":true}"##,
+    r##"{"light":false,"size":3,"radius":0.16,"height":0.3,"intensity":0,"flicker":0}"##,
+    r##"{"light":false,"size":2,"radius":2.5,"height":2,"intensity":2,"smoke":0.5,"embers":0.5,"flicker":0.3,"sound":false}"##,
+    r##"{"light":false,"size":1,"core":"#ff0000","flame":"#00ff00"}"##,
+    r##"{"light":false,"size":3,"radius":0.05,"height":1.465,"intensity":1,"embers":1,"flicker":0.4,"spread":true,"carried":true,"plane":true}"##,
+    r##"{"light":true,"size":10,"radius":0.03,"height":1.465,"intensity":0.42}"##,
+    r##"{"light":true,"size":10,"radius":5,"height":3,"intensity":4,"smoke":1,"embers":1,"flicker":0.6}"##,
+    r##"{"light":true,"size":7,"radius":0.03,"height":1,"intensity":1,"embers":1,"flicker":0.4}"##,
+    r##"{"light":true,"size":0.1,"radius":0.03}"##,
+    r##"{"light":true,"size":4,"radius":0.16,"volume":-40,"duration":30}"##,
+    r##"{"light":true,"size":5,"radius":1,"smoke":0.76,"seed":19374080}"##,
+    r##"{"light":false,"size":2,"radius":0.5,"duration":3266,"seed":7}"##,
+];
+
+/// The narrowing moves no composition: the default fire, each alias of it and the twenty sets
+/// above compose byte for byte as before it (the dump at `d7542422`, hashed).
+#[test]
+fn the_narrowing_moves_no_fires_composition() {
+    let mut out = String::new();
+    for w in ["fire", "torch", "campfire", "bonfire", "brazier"] {
+        let f = find(w).unwrap();
+        out.push_str(&written(w, "{}", &compose(&f, &Args::defaults(&f), None).unwrap()));
+    }
+    let f = find("fire").unwrap();
+    for s in INSIDE_THE_NARROWING {
+        let a = Args::parse(&f, Some(&Json::parse(s).unwrap())).unwrap_or_else(|e| panic!("{s}: {e}"));
+        out.push_str(&written("fire", s, &compose(&f, &a, None).unwrap()));
+    }
+    let mut h = specula_core::hash::StableHasher::with_seed(0xF1);
+    h.write_str(&out);
+    let got = h.finish();
+    assert_eq!(got, BEFORE_THE_NARROWING, "a fire's composition moved: {got:#018x}");
+}
+
+/// The hash of those compositions at `d7542422`, before the narrowing.
+const BEFORE_THE_NARROWING: u64 = 0x4fa0_a67f_d38c_d659;
+
+/// Fire's `size` line in `effectus_get` and `effectus_list` carries its narrowed range after its
+/// static one (1(e)), and `full` its reason.
+#[test]
+fn fires_size_line_carries_its_narrowed_range() {
+    let size = args_of(crate::table::entry("fire").unwrap()).into_iter().find(|a| a.name == "size").unwrap();
+    assert_eq!(catalogue::arg_line(&size), "size ratio 1 (0.1..10; 0.1..6 when light is false) look own");
+    let words = catalogue::arg_sources(&size);
+    assert!(words.get("narrowed_from").and_then(Json::as_str).is_some_and(|s| s.contains("for a larger fire give radius")), "{words}");
+    // An argument with no narrowing prints as before.
+    assert_eq!(catalogue::arg_line(&crate::table::SIZE), "size ratio 1 (0.1..10) look own");
+    // The row of fire lists `size` once, where the common `size` stands (after the colour roles).
+    let names: Vec<&str> = args_of(crate::table::entry("fire").unwrap()).iter().map(|a| a.name).collect();
+    assert_eq!(names.iter().filter(|n| **n == "size").count(), 1, "{names:?}");
+    assert_eq!(names.iter().position(|n| *n == "size"), names.iter().position(|n| *n == "soot").map(|k| k + 1), "{names:?}");
 }
