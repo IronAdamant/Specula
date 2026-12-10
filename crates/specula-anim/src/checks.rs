@@ -13,7 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
-//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; the fastest frame, against `rolling_cm_s` (a roll keyed under about 48 keys a turn slips between its keys as it is played, and this reads it: `keys_per_turn_least` in its detail) | cm/s |
+//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, followed as a point of the wheel, against the ground the clip travels over, in the ground plane; at each frame against the greater of `rolling_cm_s` (the floor) and `rolling_ratio` times that wheel's hub's ground speed at that frame (a slip ratio); the worst frame by its slip over its limit (a roll keyed under about 48 keys a turn slips between its keys as it is played, and this reads it: `keys_per_turn_least` in its detail) | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -34,6 +34,7 @@
 //! loop_seam_mm = 1.0
 //! leap_apex_cm = 5.0
 //! rolling_cm_s = 1.0
+//! rolling_ratio = 0.002
 //! sample_hz = 60
 //!
 //! [motion.allow]          # what a subject is exempt from: "rig/subject" (* matches anything)
@@ -85,6 +86,9 @@ pub struct MotionRules {
     pub leap_apex_cm: f32,
     /// A wheel's contact point's fastest speed against the ground (`rolling`).
     pub rolling_cm_s: f32,
+    /// `rolling`'s slip ratio: past the floor, the limit at a frame is this share of the wheel's
+    /// hub's ground speed at that frame.
+    pub rolling_ratio: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -107,6 +111,7 @@ impl Default for MotionRules {
             loop_seam_mm: 1.0,
             leap_apex_cm: 5.0,
             rolling_cm_s: ROLLING_CM_S,
+            rolling_ratio: ROLLING_RATIO,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -141,6 +146,7 @@ impl MotionRules {
                 "loop_seam_mm" => r.loop_seam_mm = num(0.0, 1e5)?,
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
                 "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
+                "rolling_ratio" => r.rolling_ratio = num(0.0, 1.0)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -168,7 +174,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_ratio, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -219,6 +225,7 @@ impl MotionRules {
             ("loop_seam_mm", Json::Num(self.loop_seam_mm as f64)),
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
             ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
+            ("rolling_ratio", Json::Num(self.rolling_ratio as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -468,7 +475,7 @@ impl Ctx<'_> {
     }
 
     /// As [`Ctx::check`], against a limit the check computed itself (`rolling`'s, which follows
-    /// the clip's ground speed).
+    /// each wheel's hub's speed at the frame).
     #[allow(clippy::too_many_arguments)]
     fn check_at(&self, out: &mut Report, check: &'static str, value: f32, limit: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
         let exempt = self.allows(check, None);
@@ -870,8 +877,15 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
 }
 
 /// The default of `[motion] rolling_cm_s`: the fastest a wheel's contact point may move against
-/// the ground while it rolls (cm/s).
+/// the ground while it rolls (cm/s): the floor of its limit, for slow rolls and a wheel at rest.
 pub const ROLLING_CM_S: f32 = 1.0;
+
+/// The default of `[motion] rolling_ratio`: past the floor, the most a wheel's contact point may
+/// slip as a share of its hub's ground speed at that frame (a slip ratio, as vehicle dynamics
+/// reads a tyre's). 0.002 is about three times what an exact roll keyed 48 times a turn reads
+/// (about 0.0007 of the speed at most, measured 2026-12-11; docs/design/EXEMPLARIA.md, stage M),
+/// and a fifth of one per cent, under a free-rolling tyre's slip.
+pub const ROLLING_RATIO: f32 = 0.002;
 
 /// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M). For
 /// each bone named `wheel*`, standing on the ground at rest (its head, the wheel's centre, is its
@@ -880,8 +894,17 @@ pub const ROLLING_CM_S: f32 = 1.0;
 /// `sample_hz`, from the clip sampled a millisecond either side (a rolling wheel's contact point
 /// is at rest only at that instant, so a frame-to-frame difference would read the rim's arc),
 /// in the ground plane (x, z) only: the contact point accelerates upwards (v²/r), which is not
-/// slip. The worst wheel's fastest frame is the check, against the rules' `rolling_cm_s` (by
-/// default [`ROLLING_CM_S`]) whatever the speed. A roll keyed under about 48 keys a turn slips
+/// slip. Each frame's limit is the greater of the floor, the rules' `rolling_cm_s` (by default
+/// [`ROLLING_CM_S`]: for slow rolls and a wheel at rest, turning on the spot), and the rules'
+/// `rolling_ratio` (by default [`ROLLING_RATIO`]) times the wheel's hub's ground speed at that
+/// frame: the hub's displacement in the ground plane over the same interval, with the travel of
+/// an in-place clip added as the clip declares it (its `distance` over its duration, the only
+/// speed an in-place clip gives), or carried in the root of a clip with root motion. The check is
+/// the worst frame by its slip over its limit, reported as that frame's slip and limit, the
+/// detail giving the hub's speed there (`hub_speed_cm_s`), `ratio`, `limit_by_ratio` (1 when the
+/// ratio, not the floor, set that limit) and `floor_cm_s`. The displacements are differences
+/// taken before the travel is added, in f64 from the pose's own f32 matrices, so a wheel far from
+/// its start reads as one near it. A roll keyed under about 48 keys a turn slips
 /// between its keys as it is played (its angle is a curve through the keys, which leaves the
 /// exact angle between them), and this check reads that slip: an exact roll at Froude 20 reads
 /// about 0.5 cm/s at 48 keys a turn and 1.3 at 24 (docs/design/EXEMPLARIA.md, stage M). The
@@ -912,7 +935,9 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         skel.model_space(&pose, model);
     };
     let (mut before, mut after) = (Vec::new(), Vec::new());
-    let (mut worst, mut when, mut bone) = (0.0f32, 0.0f32, wheels[0].0);
+    let (floor, ratio) = (f64::from(rules.rolling_cm_s), f64::from(rules.rolling_ratio));
+    // The worst frame: the greatest slip over that frame's limit (ties: the greater slip).
+    let mut worst = Worst { excess: -1.0, slip_cm_s: 0.0, limit_cm_s: rules.rolling_cm_s, hub_cm_s: 0.0, by_ratio: false, at_s: 0.0, bone: wheels[0].0 };
     // Wheels whose matrix has no inverse at some frame (scaled to nothing): not followed, and
     // named in `skipped`, so that `wheels_checked` says how many the value covers.
     let mut lost: Vec<(usize, f32)> = Vec::new();
@@ -922,6 +947,7 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         at(t, &mut model);
         at(t0, &mut before);
         at(t1, &mut after);
+        let span = f64::from(t1) - f64::from(t0);
         for &(b, r) in &wheels {
             if lost.iter().any(|&(x, _)| x == b) {
                 continue;
@@ -930,16 +956,34 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
                 lost.push((b, t));
                 continue;
             };
+            // The contact point in the wheel's own frame (its offset from the hub, about r).
             let contact = inv.apply_point(math3::sub(model[b].t, [0.0, r, 0.0]));
-            let p0 = math3::add(before[b].apply_point(contact), [0.0, 0.0, v * t0]);
-            let p1 = math3::add(after[b].apply_point(contact), [0.0, 0.0, v * t1]);
+            // Differences taken before the travel is added, in f64 from the matrices' own f32
+            // entries: the hub's displacement over the interval (with the in-place travel v·Δt),
+            // and the rim's, (M1 − M0)·c. Added to a point a long way from the start (125 m for
+            // one turn of a 20 m wheel), single precision read the difference to a few µm, which
+            // over the 2 ms interval is about 1.5 cm/s.
+            let (m0, m1) = (&before[b], &after[b]);
+            let mut hub = [0.0f64; 3];
+            let mut rim = [0.0f64; 3];
+            for i in 0..3 {
+                hub[i] = f64::from(m1.t[i]) - f64::from(m0.t[i]);
+                for (j, &c) in contact.iter().enumerate() {
+                    rim[i] += (f64::from(m1.cols[j][i]) - f64::from(m0.cols[j][i])) * f64::from(c);
+                }
+            }
+            hub[2] += f64::from(v) * span;
             // Slip is the contact point's velocity in the ground plane (x, z): the rim's own
             // upward acceleration (v²/r at the contact) is not slip, and a difference that is
-            // one-sided (the clip's first and last frame) would read it as a speed.
-            let d = math3::sub(p1, p0);
-            let speed = math3::length([d[0], 0.0, d[2]]) / (t1 - t0);
-            if speed > worst {
-                (worst, when, bone) = (speed, t, b);
+            // one-sided (the clip's first and last frame) would read it as a speed. The hub's
+            // speed is in the same plane, over the same interval.
+            let plane = |d: [f64; 3]| (d[0] * d[0] + d[2] * d[2]).sqrt() / span * 100.0;
+            let hub_cm_s = plane(hub);
+            let slip_cm_s = plane([hub[0] + rim[0], 0.0, hub[2] + rim[2]]);
+            let limit = floor.max(ratio * hub_cm_s);
+            let excess = if limit > 0.0 { slip_cm_s / limit } else if slip_cm_s > 0.0 { f64::INFINITY } else { 0.0 };
+            if excess > worst.excess || (excess == worst.excess && slip_cm_s > f64::from(worst.slip_cm_s)) {
+                worst = Worst { excess, slip_cm_s: slip_cm_s as f32, limit_cm_s: limit as f32, hub_cm_s: hub_cm_s as f32, by_ratio: ratio * hub_cm_s > floor, at_s: t, bone: b };
             }
         }
     }
@@ -956,14 +1000,32 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
     // The ground the rig covers: the clip's declared travel over its duration, whether the clip
     // carries it in its root or travels in place.
     let ground = clip.speed() * 100.0;
-    let mut detail = vec![("ground_speed_cm_s", ground), ("floor_cm_s", rules.rolling_cm_s)];
+    let mut detail = vec![
+        ("hub_speed_cm_s", worst.hub_cm_s),
+        ("ratio", rules.rolling_ratio),
+        ("limit_by_ratio", if worst.by_ratio { 1.0 } else { 0.0 }),
+        ("floor_cm_s", rules.rolling_cm_s),
+        ("ground_speed_cm_s", ground),
+    ];
     let least = wheels.iter().filter(|(b, _)| !lost.iter().any(|&(x, _)| x == *b)).filter_map(|&(b, _)| keys_per_turn(clip, &skel.names[b])).fold(None, |m: Option<f32>, k| Some(m.map_or(k, |m| m.min(k))));
     if let Some(k) = least {
         detail.push(("keys_per_turn_least", k));
     }
     detail.extend([("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)]);
-    ctx.check_at(&mut out, "rolling", worst * 100.0, rules.rolling_cm_s, "cm/s", Some(when), Some(bone), detail);
+    ctx.check_at(&mut out, "rolling", worst.slip_cm_s, worst.limit_cm_s, "cm/s", Some(worst.at_s), Some(worst.bone), detail);
     out
+}
+
+/// `rolling`'s worst frame: its slip over its limit, and what the limit was made of there.
+struct Worst {
+    excess: f64,
+    slip_cm_s: f32,
+    limit_cm_s: f32,
+    hub_cm_s: f32,
+    /// Whether the limit there was the ratio of the hub's speed (past the floor).
+    by_ratio: bool,
+    at_s: f32,
+    bone: usize,
 }
 
 /// The keys a turn of `bone` in `clip`: its own rotation track's key intervals over the turns it

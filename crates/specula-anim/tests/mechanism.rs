@@ -2,7 +2,7 @@
 //! their contact points still against the ground), steering meets at one centre by Ackermann's
 //! geometry, and what cannot be one clip is refused.
 
-use specula_anim::checks::{check_clip, check_rolling, MotionRules, ROLLING_CM_S};
+use specula_anim::checks::{check_clip, check_rolling, MotionRules, ROLLING_CM_S, ROLLING_RATIO};
 use specula_anim::math::euler_of;
 use specula_anim::{AnimErrorCode, AnimSet, Skeleton};
 use specula_model::{Bone, Rig};
@@ -82,44 +82,151 @@ fn a_slide_of_three_centimetres_a_second_fails_the_limit() {
     let want = 100.0 * std::f32::consts::TAU * 0.305 / 1.1 * (0.005 / 0.305);
     assert!((c.value - want).abs() < 0.05 * want, "{c:?} against {want}");
     assert!(!c.passed && c.limit == 1.0, "{c:?}");
-    // The limit is the floor, and the detail gives the ground speed and the floor only.
+    // At 1.74 m/s the ratio's limit (0.002 of the hub's speed, 0.35 cm/s) is under the floor: the
+    // limit is the floor, and the detail says so, with the hub's speed at the worst frame (the
+    // clip's travel, in place) and the clip's ground speed.
     let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
     let ground = 100.0 * std::f32::consts::TAU * 0.305 / 1.1;
     assert!((detail("ground_speed_cm_s").unwrap() - ground).abs() < 1e-2, "{c:?}");
-    assert_eq!(detail("floor_cm_s"), Some(1.0), "{c:?}");
+    assert!((detail("hub_speed_cm_s").unwrap() - ground).abs() < 1e-2, "{c:?}");
+    assert_eq!((detail("floor_cm_s"), detail("ratio"), detail("limit_by_ratio")), (Some(1.0), Some(ROLLING_RATIO), Some(0.0)), "{c:?}");
     assert!(["share", "share_limit_cm_s", "limit_by_share"].iter().all(|k| detail(k).is_none()), "{c:?}");
 }
 
-/// `rolling`'s limit is `[motion] rolling_cm_s` at any speed (review rev-machina/2, finding 1: a
-/// share of the ground speed let a real slide of 2 to 4 cm/s pass at speed, and it patched a roll
-/// keyed too sparsely). At Froude 20 on 0.3 m wheels (7.7 m/s), an exact roll keyed 48 times a
-/// turn reads well under the floor, and a wheel declared 1.2 mm larger than it is slides at about
-/// 3 cm/s and fails (under the share's 3.8 cm/s it passed). `rolling_share` is no rule any more.
+/// A slide of 1.5 cm/s at a walking pace (1.40 m/s on 0.3 m wheels) fails by the floor: the
+/// ratio's limit there is 0.28 cm/s, under the floor's 1, so the limit is the floor and
+/// `limit_by_ratio` says 0.
+#[test]
+fn a_slide_of_one_and_a_half_centimetres_a_second_at_walking_pace_fails_by_the_floor() {
+    // One turn of a wheel declared 0.30326 m in 1.35 s (1.411 m/s); the 0.3 m wheel turned for it
+    // slides at v·0.00326/0.30326, 1.52 cm/s.
+    let near = WHEELS.replace("0.3", "0.30326");
+    let set = set_with(&format!(r#"{{ "name": "walk", "kind": "mechanism", "duration": 1.35, "wheels": {near} }}"#)).unwrap();
+    let c = check_rolling(&set, "cart", set.id("walk").unwrap(), &MotionRules::default()).checks[0].clone();
+    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    let v = 100.0 * std::f32::consts::TAU * 0.30326 / 1.35;
+    let want = v * (0.00326 / 0.30326);
+    // (At its worst frame the keys' own reading, about 0.1 cm/s at 48 keys a turn, adds to it.)
+    assert!(c.value > 0.95 * want && c.value < want + 0.3 && want > 1.45, "{c:?} against {want}");
+    assert!((detail("hub_speed_cm_s") - v).abs() < 1e-2 && ROLLING_RATIO * v < 0.3, "{c:?}");
+    assert!(!c.passed && c.limit == ROLLING_CM_S && detail("limit_by_ratio") == 0.0, "{c:?}");
+}
+
+/// A wheel that turns at rest (a spin on the spot: no travel, the hub still) fails by the floor:
+/// its hub's speed is 0, so its limit is the floor, whatever the rim's speed.
+#[test]
+fn a_wheel_that_spins_on_the_spot_fails_by_the_floor() {
+    // Half a turn a second on 0.3 m wheels: the rim, and the contact point, at 94 cm/s.
+    let tracks: Vec<String> = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"].iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "times": [0, 0.25, 0.5, 0.75, 1], "values": [[0, 0, 0], [45, 0, 0], [90, 0, 0], [135, 0, 0], [180, 0, 0]] }}"#)).collect();
+    let set = set_with(&format!(r#"{{ "name": "spin", "duration": 1.0, "loop": "once", "tracks": [{}] }}"#, tracks.join(","))).unwrap();
+    let c = check_rolling(&set, "cart", set.id("spin").unwrap(), &MotionRules::default()).checks[0].clone();
+    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    let rim = 100.0 * std::f32::consts::PI * 0.3;
+    assert!((c.value - rim).abs() < 0.02 * rim, "{c:?} against {rim}");
+    assert!(detail("hub_speed_cm_s") < 1e-3 && detail("ground_speed_cm_s") == 0.0, "{c:?}");
+    assert!(!c.passed && c.limit == ROLLING_CM_S && detail("limit_by_ratio") == 0.0, "{c:?}");
+}
+
+/// Stop and go (review rev-machina/2, finding 2): the cart stands still for 0.8 s, then speeds up
+/// evenly to `peak` m/s at 1.0 s, carried in its root and turned in its wheels (an exact roll),
+/// keyed `hz` times a second with `interp` keys.
+fn stop_and_go(peak: f64, hz: usize, interp: &str) -> specula_anim::checks::Check {
+    let r = 0.3f64;
+    let a = peak / 0.2;
+    let x = |t: f64| if t <= 0.8 { 0.0 } else { 0.5 * a * (t - 0.8) * (t - 0.8) };
+    let at = |k: usize| k as f64 / hz as f64;
+    let times: Vec<String> = (0..=hz).map(|k| format!("{}", at(k))).collect();
+    let turn: Vec<String> = (0..=hz).map(|k| format!("[{}, 0, 0]", (x(at(k)) / r).to_degrees())).collect();
+    let mut tracks: Vec<String> = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"].iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "interp": "{interp}", "times": [{}], "values": [{}] }}"#, times.join(","), turn.join(","))).collect();
+    let root: Vec<String> = (0..=hz).map(|k| format!("[0, 0, {}]", x(at(k)))).collect();
+    tracks.push(format!(r#"{{ "bone": "root", "channel": "translation", "interp": "{interp}", "times": [{}], "values": [{}] }}"#, times.join(","), root.join(",")));
+    let set = set_with(&format!(r#"{{ "name": "go", "duration": 1.0, "loop": "once", "distance": {}, "tracks": [{}] }}"#, x(1.0), tracks.join(","))).unwrap();
+    check_rolling(&set, "cart", set.id("go").unwrap(), &MotionRules::default()).checks[0].clone()
+}
+
+/// An exact stop-and-go roll passes: the limit follows the hub's speed at the frame, not the
+/// clip's mean. Two: the re-check's own probe (a burst to 8 m/s keyed 120 times a second, linear:
+/// 28 keys a turn at the top; it read 1.18 cm/s and failed under the mean's limit, the floor), and
+/// a burst to 24 m/s keyed 48 times a turn at the top (612 a second, cubic as the generator keys),
+/// whose mean (2.4 m/s, a ratio's 0.48 cm/s) leaves the floor as the mean's limit while it reads
+/// about 1.9 cm/s where it is fastest. Measured 2026-12-11: 1.12 against 1.57 and 1.92 against
+/// 4.40. (Keyed by the turn, the 8 m/s burst reads 0.16 cm/s: under the floor either way.)
+#[test]
+fn an_exact_stop_and_go_roll_passes() {
+    for (peak, hz, interp) in [(8.0, 120, "linear"), (24.0, 612, "cubic")] {
+        let c = stop_and_go(peak, hz, interp);
+        let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+        let mean = 100.0 * 0.1 * peak as f32;
+        assert!((detail("ground_speed_cm_s") - mean).abs() < 1e-3, "{peak}: {c:?}");
+        // Under the mean's limit it would fail.
+        assert!(c.value > ROLLING_CM_S.max(ROLLING_RATIO * mean), "{peak}: {c:?}");
+        assert!(c.passed, "{peak}: {c:?}");
+        // Where it is worst, the limit is the ratio's, of the hub's speed there.
+        let hub = detail("hub_speed_cm_s");
+        assert!(detail("limit_by_ratio") == 1.0 && (c.limit - ROLLING_RATIO * hub).abs() < 1e-4 && hub > 0.9 * 100.0 * peak as f32 - 100.0, "{peak}: {c:?}");
+    }
+}
+
+/// At speed the limit is the slip ratio's, `[motion] rolling_ratio` (0.002) of the hub's speed at
+/// the frame (the lead's decision of 2026-12-11; a share of the clip's mean speed was removed by
+/// review rev-machina/2, and the floor alone failed exact rolls of large fast wheels). At Froude
+/// 20 on 0.3 m wheels (7.67 m/s, a limit of 1.53 cm/s), an exact roll keyed 48 times a turn reads
+/// under half its limit, and a wheel declared 1.2 mm larger than it is slides at about 3 cm/s and
+/// fails (under a ratio of 0.005, 3.8 cm/s, it would pass). `rolling_share` is no rule.
 #[test]
 fn a_slide_of_three_centimetres_a_second_fails_at_froude_20() {
     let rules = MotionRules::default();
     // One turn of 0.3 m in 0.246 s is Froude 20 (v² = 20 g r), keyed 49.2 times (200 a second).
     let exact = set_with(&format!(r#"{{ "name": "fast", "kind": "mechanism", "duration": 0.246, "rate": 200, "wheels": {WHEELS} }}"#)).unwrap();
     let c = check_rolling(&exact, "cart", exact.id("fast").unwrap(), &rules).checks[0].clone();
-    assert!(c.passed && c.value < 0.5 * ROLLING_CM_S && c.limit == ROLLING_CM_S, "{c:?}");
+    let detail = |c: &specula_anim::checks::Check, k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
+    let v = 100.0 * std::f32::consts::TAU * 0.3 / 0.246;
+    assert!(c.passed && c.value < 0.5 * c.limit && (c.limit - ROLLING_RATIO * v).abs() < 1e-3 && detail(&c, "limit_by_ratio") == 1.0, "{c:?}");
     let near = WHEELS.replace("0.3", "0.3012");
     let set = set_with(&format!(r#"{{ "name": "slide", "kind": "mechanism", "duration": 0.246, "rate": 200, "wheels": {near} }}"#)).unwrap();
     let c = check_rolling(&set, "cart", set.id("slide").unwrap(), &rules).checks[0].clone();
-    let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
     // The clip travels 2π·0.3012 m in 0.246 s (7.69 m/s); the rim of a 0.3 m wheel turned for it
     // moves 0.3/0.3012 of that, so the contact point slides at v·0.0012/0.3012; at its worst frame
     // the keys' own reading (under half a centimetre a second at this keying, as above) adds to it.
     let ground = 100.0 * std::f32::consts::TAU * 0.3012 / 0.246;
     let want = ground * (0.0012 / 0.3012);
-    assert!((detail("ground_speed_cm_s") - ground).abs() < 1e-2 && c.value > 0.95 * want && c.value < want + 0.5, "{c:?} against {want}");
-    assert!(want > 2.9 && 0.005 * ground > c.value, "a slide the share of 0.005 let through: {} against {}", c.value, 0.005 * ground);
-    assert!(!c.passed && c.limit == ROLLING_CM_S, "{c:?}");
+    assert!((detail(&c, "ground_speed_cm_s") - ground).abs() < 1e-2 && c.value > 0.95 * want && c.value < want + 0.5, "{c:?} against {want}");
+    assert!(want > 2.9 && 0.005 * ground > c.value, "a slide a ratio of 0.005 would let through: {} against {}", c.value, 0.005 * ground);
+    // Its limit: the ratio of the hub's speed at the worst frame (the clip's travel, in place).
+    assert!((detail(&c, "hub_speed_cm_s") - ground).abs() < 1e-2 && (c.limit - ROLLING_RATIO * ground).abs() < 1e-3, "{c:?}");
+    assert!(!c.passed && detail(&c, "limit_by_ratio") == 1.0, "{c:?}");
     let r = check_clip(&set, "cart", set.id("slide").unwrap(), &rules, None);
     assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
     // The share is gone from the rules: an unknown key, and not in their JSON.
     let e = MotionRules::from_toml("[motion]\nrolling_share = 0.005\n", "t").unwrap_err();
     assert_eq!(e.code, specula_anim::AnimErrorCode::UnknownField, "{e}");
     assert!(!rules.to_json().to_string().contains("rolling_share"));
+}
+
+/// `[motion] rolling_ratio` is read from a style file (0.002 by default), is in the rules' JSON,
+/// and is refused outside 0..1; the unknown-key message names it. A ratio of 0.005 from the file
+/// lets the 3 cm/s slide of the test above pass, where the default fails it.
+#[test]
+fn rolling_ratio_is_read_from_a_style_file_and_refused_out_of_range() {
+    assert_eq!(MotionRules::default().rolling_ratio, 0.002);
+    let ratio = |r: &MotionRules| r.to_json().get("rolling_ratio").and_then(specula_core::Json::as_f64).map(|v| v as f32);
+    assert_eq!(ratio(&MotionRules::default()), Some(0.002));
+    let loose = MotionRules::from_toml("[motion]\nrolling_ratio = 0.005\n", "style.toml").unwrap();
+    assert_eq!(loose.rolling_ratio, 0.005);
+    assert_eq!(ratio(&loose), Some(0.005));
+    let near = WHEELS.replace("0.3", "0.3012");
+    let set = set_with(&format!(r#"{{ "name": "slide", "kind": "mechanism", "duration": 0.246, "rate": 200, "wheels": {near} }}"#)).unwrap();
+    let id = set.id("slide").unwrap();
+    assert!(!check_rolling(&set, "cart", id, &MotionRules::default()).checks[0].passed);
+    let c = check_rolling(&set, "cart", id, &loose).checks[0].clone();
+    assert!(c.passed && c.detail.iter().any(|(k, v)| *k == "ratio" && *v == 0.005), "{c:?}");
+    for bad in ["1.5", "-0.001", "\"x\""] {
+        let e = MotionRules::from_toml(&format!("[motion]\nrolling_ratio = {bad}\n"), "t").unwrap_err();
+        assert!(e.path == "motion.rolling_ratio", "{bad}: {e}");
+    }
+    assert!(MotionRules::from_toml("[motion]\nrolling_ratio = 1\n", "t").is_ok() && MotionRules::from_toml("[motion]\nrolling_ratio = 0\n", "t").is_ok());
+    let e = MotionRules::from_toml("[motion]\nrolling_rate = 0.1\n", "t").unwrap_err();
+    assert!(e.message.contains("rolling_cm_s, rolling_ratio"), "{e}");
 }
 
 /// A wheel's rotation keyed by hand 12 times a turn (cubic between the keys, as the generator
@@ -163,6 +270,8 @@ fn the_ground_speed_is_the_distance_over_the_duration_with_root_motion_or_in_pla
         let c = check_rolling(&set, "cart", id, &MotionRules::default()).checks[0].clone();
         let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap();
         assert!((detail("ground_speed_cm_s") - 200.0).abs() < 1e-3, "{form}: {c:?}");
+        // The hub's speed at the worst frame: the root's, or the in-place clip's declared travel.
+        assert!((detail("hub_speed_cm_s") - 200.0).abs() < 0.05, "{form}: {c:?}");
         let keys = n as f32 / (dist / (std::f32::consts::TAU * 0.3));
         assert!((detail("keys_per_turn_least") - keys).abs() < 0.01, "{form}: {c:?} against {keys}");
         assert!(c.passed, "{form}: {c:?}");

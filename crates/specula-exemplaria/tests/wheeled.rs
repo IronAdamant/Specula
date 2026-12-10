@@ -242,21 +242,71 @@ fn a_specimens_roll_passes_check_clip_and_its_skid_fails_it_by_name() {
     assert_eq!(r.failures().map(|c| c.check).collect::<Vec<_>>(), vec!["rolling"], "{r:?}");
 }
 
-/// Each library kind rolled faster than its own pace, up to Froude 20 (the most kinds accept), and
-/// the hand cart on the small wheels of review rev-machina/2's table (5, 3, 2 and 1.5 cm) at
-/// Froude 8 and 20: exact motion reads under half the floor at every frame, the clip's first and
-/// last included (review rev-machina/1, finding 1: the check read the rim's upward acceleration
-/// v²/r as slip there), against the floor alone, `rolling_cm_s`, at any speed. The plan keys each
-/// roll at least 48 times a turn (review rev-machina/2, finding 1: keyed at most 120 times a
-/// second, the 5 cm cart wheel at Froude 20 had 12 keys a turn and read 2.60 cm/s).
-#[test]
-fn every_library_kind_and_small_wheels_roll_within_the_floor_up_to_froude_20() {
+/// A library kind's text with its roll's Froude number set to `fr`.
+fn at_froude(text: &str, fr: f64) -> String {
+    text.replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#)).replace(r#""froude": 1.0"#, &format!(r#""froude": {fr}"#))
+}
+
+/// A kind's text built in the probe style: its roll's anims, on its built rig.
+fn rolled(what: &str, text: &str) -> (AnimSet, String) {
     let style = Style::parse(STYLE).unwrap();
+    let kind = Kind::parse(text).unwrap();
+    let r = resolve(&kind, None).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
+    let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+    let anims = x.anims.unwrap();
+    (AnimSet::load(&anims, Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap(), anims)
+}
+
+/// A bare rig of four wheels of radius `r` on a root, a wheelbase apart.
+fn bare_rig(r: f32) -> specula_model::Rig {
+    let b = |name: &str, head: [f32; 3], tail: [f32; 3]| specula_model::Bone { name: name.into(), parent: if name == "root" { None } else { Some(0) }, head, tail };
+    let (x, z) = (2.0 * r + 0.1, 3.0 * r + 0.2);
+    specula_model::Rig {
+        bones: vec![
+            b("root", [0.0; 3], [0.0, 0.1, 0.0]),
+            b("wheel_1l", [x, r, z], [x + 0.5 * r, r, z]),
+            b("wheel_1r", [-x, r, z], [-x - 0.5 * r, r, z]),
+            b("wheel_2l", [x, r, -z], [x + 0.5 * r, r, -z]),
+            b("wheel_2r", [-x, r, -z], [-x - 0.5 * r, r, -z]),
+        ],
+    }
+}
+
+/// The plan's roll on a bare rig: one turn of radius `r` at Froude `fr` (its duration as the plan
+/// writes it, at least 0.05 s), keyed exactly `keys` times a turn by the `mechanism` generator.
+fn bare_roll(r: f64, fr: f64, keys: f64, rules: &MotionRules) -> specula_anim::checks::Check {
+    let speed = (fr * 9.806_65 * r).sqrt();
+    let dur = ((std::f64::consts::TAU * r / speed).clamp(0.05, 60.0) * 1e4).round() / 1e4;
+    let rate = (keys * 1e6 / dur).round() / 1e6;
+    let wheels: Vec<String> = ["wheel_1l", "wheel_1r", "wheel_2l", "wheel_2r"].iter().map(|b| format!(r#"{{ "bone": "{b}", "radius": {r} }}"#)).collect();
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", "duration": {dur}, "rate": {rate}, "wheels": [{}] }} ] }}"#, wheels.join(","));
+    let set = AnimSet::load(&text, Skeleton::from_rig(&bare_rig(r as f32)).unwrap()).unwrap_or_else(|e| panic!("r {r} fr {fr}: {e}"));
+    check_rolling(&set, "bare", set.id("roll").unwrap(), rules).checks[0].clone()
+}
+
+fn detail(c: &specula_anim::checks::Check, k: &str) -> f32 {
+    c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap_or_else(|| panic!("no {k}: {c:?}"))
+}
+
+/// Every exact roll the plan accepts reads at most half its limit (the lead's decision of
+/// 2026-12-11: the limit at a frame is the greater of the floor, `rolling_cm_s`, and
+/// `rolling_ratio` times the wheel's hub's speed there). Each library kind rolled faster than its
+/// own pace up to Froude 20 (the most kinds accept), the hand cart on the small wheels of review
+/// rev-machina/2's table (5, 3, 2 and 1.5 cm) at Froude 8 and 20, and bare rigs on wheels of 3 mm,
+/// 1.5 cm, 5 cm, 20 cm, 2 m and 20 m (the plan's range is 3 mm to 20 m) at Froude 2, 8 and 20 keyed
+/// 48 times a turn (the plan's least). The clip's first and last frame are among those read (review
+/// rev-machina/1, finding 1: the rim's upward acceleration v²/r was once read as slip there).
+/// (Measured 2026-12-11: at most 0.38 of its limit, the 20 m wheel at Froude 2, 1.50 cm/s against
+/// 3.96; the library kinds at most 0.28, the truck at Froude 8; the 2 m wheel at Froude 20 reads
+/// 1.16 cm/s, over the floor, under its limit of 3.96.)
+#[test]
+fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up_to_froude_20() {
     let rules = MotionRules::default();
     let mut rolls: Vec<(String, String)> = Vec::new();
     for e in library::ENTRIES.iter().filter(|e| e.path.starts_with("wheeled/")) {
         for fr in [2.0, 4.0, 8.0, 20.0] {
-            let text = e.text.replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#)).replace(r#""froude": 1.0"#, &format!(r#""froude": {fr}"#));
+            let text = at_froude(e.text, fr);
             assert_ne!(text, e.text, "{}: its roll's Froude number was replaced", e.name());
             rolls.push((format!("{} at Froude {fr}", e.name()), text));
         }
@@ -264,27 +314,84 @@ fn every_library_kind_and_small_wheels_roll_within_the_floor_up_to_froude_20() {
     let cart = library::entry("hand_cart").unwrap();
     for radius in ["0.05", "0.03", "0.02", "0.015"] {
         for fr in [8.0, 20.0] {
-            let text = cart.text.replace(r#""wheel_radius": { "mean": 0.2"#, &format!(r#""wheel_radius": {{ "mean": {radius}"#)).replace(r#""froude": 0.5"#, &format!(r#""froude": {fr}"#));
+            let text = at_froude(&cart.text.replace(r#""wheel_radius": { "mean": 0.2"#, &format!(r#""wheel_radius": {{ "mean": {radius}"#)), fr);
             assert!(text.contains(&format!(r#""wheel_radius": {{ "mean": {radius}"#)) && text.contains(&format!(r#""froude": {fr}"#)), "the cart's radius and Froude number were replaced");
             rolls.push((format!("the hand cart on {radius} m wheels at Froude {fr}"), text));
         }
     }
-    let mut fastest = 0.0f32;
+    let mut checks = Vec::new();
     for (what, text) in &rolls {
-        let kind = Kind::parse(text).unwrap();
-        let r = resolve(&kind, None).unwrap_or_else(|e| panic!("{what}: {e}"));
-        let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
-        let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
-        let set = AnimSet::load(x.anims.as_deref().unwrap(), Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap()).unwrap();
+        let (set, _) = rolled(what, text);
         let c = check_rolling(&set, what, set.id("roll").unwrap(), &rules).checks[0].clone();
-        let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap_or_else(|| panic!("{what}: no {k}: {c:?}"));
-        assert!(c.passed && c.limit == rules.rolling_cm_s, "{what}: {c:?}");
-        assert!(detail("keys_per_turn_least") >= 48.0 - 1e-3, "{what}: {c:?}");
+        assert!(detail(&c, "keys_per_turn_least") >= 48.0 - 1e-3, "{what}: {c:?}");
         let clip = set.clip(set.id("roll").unwrap());
-        assert!((detail("ground_speed_cm_s") - 100.0 * clip.speed()).abs() < 1e-3, "{what}: {c:?}");
-        fastest = fastest.max(c.value);
+        assert!((detail(&c, "ground_speed_cm_s") - 100.0 * clip.speed()).abs() < 1e-3, "{what}: {c:?}");
+        checks.push((what.clone(), c));
     }
-    // (Measured 2026-12-11: 0.489 cm/s at most, the truck at Froude 20 at 48 keys a turn; 0.36
-    // for the 1.5 cm wheel at Froude 20.)
-    assert!(fastest < 0.5 * specula_anim::checks::ROLLING_CM_S, "the fastest contact point: {fastest} cm/s");
+    for r in [0.003, 0.015, 0.05, 0.2, 2.0, 20.0] {
+        for fr in [2.0, 8.0, 20.0] {
+            let c = bare_roll(r, fr, 48.0, &rules);
+            assert!((detail(&c, "keys_per_turn_least") - 48.0).abs() < 1e-2, "r {r} fr {fr}: {c:?}");
+            checks.push((format!("a bare rig on {r} m wheels at Froude {fr}"), c));
+        }
+    }
+    let mut worst = 0.0f32;
+    for (what, c) in &checks {
+        // The limit is the greater of the floor and the ratio of the hub's speed at the worst frame.
+        let by_ratio = rules.rolling_ratio * detail(c, "hub_speed_cm_s");
+        assert!((c.limit - rules.rolling_cm_s.max(by_ratio)).abs() < 1e-4 * c.limit.max(1.0), "{what}: {c:?}");
+        assert_eq!(detail(c, "limit_by_ratio") == 1.0, by_ratio > rules.rolling_cm_s, "{what}: {c:?}");
+        assert!(c.passed && c.value <= 0.5 * c.limit, "{what}: {} cm/s against a limit of {}: {c:?}", c.value, c.limit);
+        worst = worst.max(c.value / c.limit);
+    }
+    assert!(worst > 0.0, "the rolls were read");
+}
+
+/// A slide of 3 cm/s at Froude 20 fails the cart, the car and the truck: their limits at that
+/// speed are the ratio's, 0.002 of the hub's speed (`√(20 g r)`): 1.25, 1.57 and 1.98 cm/s on
+/// wheels of 0.2, 0.315 and 0.5 m. Each roll is its own exact roll with its wheels said to be
+/// larger by the share that makes the rim slide 3 cm/s behind the ground.
+#[test]
+fn a_slide_of_three_centimetres_a_second_fails_each_library_kind_at_froude_20() {
+    let rules = MotionRules::default();
+    for (name, limit) in [("hand_cart", 1.253f32), ("small_car", 1.572), ("flatbed_truck", 1.981)] {
+        let e = library::entry(name).unwrap();
+        let (exact, anims) = rolled(name, &at_froude(e.text, 20.0));
+        let c = check_rolling(&exact, name, exact.id("roll").unwrap(), &rules).checks[0].clone();
+        let v = detail(&c, "ground_speed_cm_s");
+        assert!(c.passed && (c.limit - limit).abs() < 0.005 && detail(&c, "limit_by_ratio") == 1.0, "{name}: the exact roll against {limit}: {c:?}");
+        // Wheels said to be larger by k turn 1/k as far as the clip travels: the rim slides at
+        // v (1 − 1/k), 3 cm/s for k = 1 / (1 − 3 / v).
+        let k = 1.0 / (1.0 - 3.0 / f64::from(v));
+        let mut j = Json::parse(&anims).unwrap();
+        wheels_scaled(&mut j, k, false);
+        let skid = AnimSet::load(&j.to_string(), exact.skeleton.clone()).unwrap();
+        let c = check_rolling(&skid, name, skid.id("roll").unwrap(), &rules).checks[0].clone();
+        let slide = detail(&c, "ground_speed_cm_s") * (1.0 - 1.0 / k as f32);
+        assert!((slide - 3.0).abs() < 0.05 && c.value > 0.95 * slide && c.value < slide + 0.5, "{name}: {c:?} against {slide}");
+        assert!(!c.passed && (c.limit - limit).abs() < 0.01 && detail(&c, "limit_by_ratio") == 1.0, "{name}: {c:?} against a limit of {limit}");
+    }
+}
+
+/// The check's own arithmetic does not grow with the travel (the lead's decision of 2026-12-11,
+/// item 2): it reads its differences before the travel is added, so a 20 m wheel's exact roll
+/// (125.7 m a turn) reads as a share of its hub's speed what a 2 m wheel's does. Keyed 96 times a
+/// turn, where the keys' own reading is small: at Froude 8 and 20 within 1.8 times the 2 m
+/// wheel's share, at Froude 2 within 2.5 times (that 6.3 s clip keeps a reading of the pose's own
+/// single precision, about 0.5 cm/s on a 20 m rim). Measured 2026-12-11, share of the hub's
+/// speed, 20 m against 2 m: 0.00035 against 0.00019 at Froude 2, 0.00017 against 0.00015 at 8,
+/// 0.00019 against 0.00012 at 20; with the travel added in single precision first, 0.00077,
+/// 0.00039 and 0.00024 (1.53 cm/s at every count, the ulp of 125 m over the 2 ms difference).
+#[test]
+fn a_twenty_metre_wheel_reads_as_a_two_metre_wheel_does_as_a_share_of_its_speed() {
+    let rules = MotionRules::default();
+    for (fr, most) in [(2.0, 2.5f32), (8.0, 1.8), (20.0, 1.8)] {
+        let share = |r: f64| {
+            let c = bare_roll(r, fr, 96.0, &rules);
+            assert!(c.passed, "r {r} fr {fr}: {c:?}");
+            c.value / detail(&c, "hub_speed_cm_s")
+        };
+        let (big, small) = (share(20.0), share(2.0));
+        assert!(big <= most * small, "Froude {fr}: the 20 m wheel reads {big} of its speed, the 2 m wheel {small}");
+    }
 }
