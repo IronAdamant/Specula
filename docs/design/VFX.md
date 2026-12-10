@@ -1161,19 +1161,51 @@ hold the rule and not a sampling.
 
 **What moves.** Every verdict of the measured check, the captures and the window may move, in both directions:
 FW passes what the old rule failed for marks no location makes, and fails what it missed (a quarter flashing out of
-step). **The measurer's table** (lane scratch `fxw/2`: every default and the corner grid under the old and the new
-rule) is placed here when it reports:
+step). **The measurer's table** (lane scratch `fxw/2`, tables 2 to 5: the check's own runs, at its 8-pixel texels,
+instance seeds 0 to 31, fed to the real `History` and `Watch` and to an analyser of K1 that agreed with the watch's
+verdict and area bit for bit on 2,648 runs under the old rule, red included). In short, "fails (seeds)" and the
+worst area in %, cap 3 then cap 1.5 where they differ:
 
-> *The measurer's table: not yet reported.*
+| set | old rule | K1 (FW) |
+|---|---|---|
+| `explosion`, `blast`, `boom` (each), defaults | 5 [1, 3, 4, 10, 18], 2.93; 5 [1, 4, 10, 14, 18], 3.04 | 0, 1.52 |
+| `explosion` with F3-0's three-number mend | 0, 2.39 | 0, 1.09 |
+| `sparks`, defaults | 0, 2.72 | **16** [0, 3, 4, 5, 8, 13, 15, 16, 17, 18, 19, 22, 23, 26, 27, 31], 3.04 (both caps) |
+| `steam`, defaults | 0, 2.72 | 0, 2.39 |
+| `campfire`, defaults | 0, 2.61 | 0, 2.72 |
+| `bonfire`, defaults (radius 1.6) | 0, 2.28; 0, 1.63 | 0, 0.54 |
+| `bonfire` radius 1.2 | 6 [2, 7, 8, 17, 21, 31], 3.37; 1 [31], 3.15 | 0, 1.85; 0, 0.87 |
+| `bonfire` radius 0.9 | 22, 4.78 | 0, 2.72 |
+| `grenade`, defaults (with or without the mend) | 0, 0.76 | 0, 0.43 (0.54 with) |
+| every other word, defaults | 0, at most 0.87 | 0, at most 0.98 |
+| `fire` unlit, F1's set (radius 0.03, height 1.5, intensity 0.85, flicker 0.5, embers 1, smoke 0), size 6 | 32 (all), 15.00 | 32 (all), 11.85 |
+| `fire` unlit, radius 0.03, other defaults, size 6; size 8 | 25, 3.48; 32, 6.63 | 10 [0, 1, 12, 17, 19, 22, 24, 29, 30, 31], 3.26; 32, 5.22 |
+| an entry given `#ff0000` (the explosion, sparks, campfire) | every seed | every seed |
+| every eleventh corner (176), seed 0, cap 3 | 14 fail; 11 unverified | 13 fail, all of them among the old rule's 14 (`blood_hit` #22 fails the old rule alone, 3.59% against 0.00%) |
+| table 5 (8 against 2 pixels, seeds 0 to 7, cap 3) | the explosion fails at 8 px only (seeds 1, 3, 4) | the sparks fail at 8 px only (seeds 0, 3, 4, 5); "The sparks under FW" |
 
-Claims of this text and of T1 below that depend on it: that the default explosion passes under FW at the seeds it
-fails today, red included; that `sparks` fails (and with it the defaults test, whose words to mend change: F3-0
-below); the bonfire at radius 0.9, which `rev-fxt/2` read as passing under FW (1.96%) where T1 found it failing at
-22 of 32 seeds; T1's figures of the 1,900 sets (146 refused as flashing, 30 caught at seeds 1 to 7, the welding case
-held out) and its test's impact at radius 3, size 10, intensity 4 (failing at seeds 5 and 6); the defaults nearest
-the limit (`sparks`, `steam`, `campfire`); "coarse never looser" (above). The beams' analytic rule ("count every new
-shape", above) was fitted against the old cells' pattern marks; it is kept, as stricter, until measured again. The
-per-frame cut's figures (T2, and T1's cut clause) are of fill, not flash, and do not move.
+At the defaults red decides no K1 verdict; for the unlit fire at size 6 it decides 6 of the 10.
+
+**The claims that waited for it:**
+- the default explosion passes under FW at the seeds it fails today, red included: **true** (0 of 32 at both caps);
+- `sparks` fail under FW: **true**, at 16 of 32 seeds (worse than `rev-fxt/2`'s 4 of 8), at the check's 8 pixels;
+  passing at 2 pixels, with the cause not separated (`fxw/3`). FW-a does not land until that is read;
+- the bonfire at radius 0.9 passes under FW: **true as a pass** (0 of 32), but at 2.72%, over the defaults test's
+  margin of 0.9 of the limit (2.50%): radius 0.9 is no mend (F3-0, below);
+- the defaults nearest the limit under FW: **measured**: `campfire` 2.72% (25 cells of 920; one more cell fails it),
+  `steam` 2.39%; `sparks` fail;
+- the corners: **measured at seed 0, cap 3, one corner in eleven**: K1 fails a subset of what the old rule fails;
+- T1's figures of the 1,900 sets (146 refused as flashing, 30 caught at seeds 1 to 7, the welding case held out) and
+  its test's impact at radius 3, size 10, intensity 4 (failing at seeds 5 and 6): **still unmeasured** under FW;
+- "coarse never looser": **partly**: consistent on the 24 runs of table 5 (every verdict that differs fails at 8
+  pixels and passes at 2), and not separated from the widening;
+- the beams' analytic rule ("count every new shape", above), fitted against the old cells' pattern marks: kept, as
+  stricter, **unmeasured** under FW.
+
+**FW does not mend the unlit fire:** at radius 0.03 and size 6 it fails the measured check under both rules (F1's
+set at every seed, the plain unlit fire at 10 of 32 under K1). And **any entry given pure red** (`#ff0000`, measured
+on the explosion, sparks and campfire) fails both rules at every seed. The per-frame cut's figures (T2, and T1's cut
+clause) are of fill, not flash, and do not move.
 
 **Golden hashes that hold flash verdicts, to re-take when coded:** `the_check_at_a_cap_of_four_draws_what_it_drew_before`
 (`specula-effectus/src/tests.rs:885`, `18310db19adc964c`: each default's `over`, flashes, red flashes, area, work
@@ -1182,32 +1214,53 @@ whose repairs come from the analytic rule (`flash`), not `vigil`: it does not mo
 reads `vigil` (`grep` over `specula-scintilla`, `specula-effectus` and the engine's `flashwatch`, `vfx` and
 `effectus_compose` at `a80285da`).
 
-**As built until FW** (what the coder changes, with the words that become untrue):
-- `crates/specula-scintilla/src/vigil.rs`: lines 3-5, "One implementation, so the check at writing time and the
+**As built until FW** (what the coder changes, with the words that become untrue; FW-a's first, then FW-b's):
+- FW-a: `crates/specula-scintilla/src/vigil.rs`: lines 3-5, "One implementation, so the check at writing time and the
   watch on the final image judge alike", become "One implementation of the rule: the same texel values give the same
   verdict; the check's texels, the window's and a capture's differ (VFX.md, 'Texel size'), and so can their
   verdicts"; 15-19 (the pattern), `KEEP`'s comment (30: now the mean track's only), `PATTERN_SHARE` (36-37: "texels
   standing for at least this share of its pixels each made more than three flashes"), `Cells` (49-60: per kind the
   four sums for `lum_events` and `red_events`), `Texel` (148-159: the seven numbers and the count per kind),
   `update_texels_with` (241-303: `frames_in`, the hull; its `weight` and `outer` vectors, allocated at every call
-  today, kept in the `History`), `CellWatch` (394-401: the pattern rings go), `Report::pattern_flashes` (413-414:
-  the cells' upper quartile, at most 4), `Watch::feed` (509-514, 525-530), `Watch::frames_in`, new.
-- `crates/specula-scintilla/src/pictura.rs`: `Options::first_seed` (default 0; the run draws seeds from it; F3's
-  one-seed run is built on it), and the estimate's texels watched (the hull).
-- `crates/specula-gpu/shaders/flash.glsl` (the state's layout in its header), `flash_state.frag`, `flash_cells.frag`
-  and their `.spv` (compiled by hand, `glslc --target-env=vulkan1.3`); `src/render.rs` (the history and counts
-  images, the blocks' second attachment; `FLASH_STATE_FORMAT`'s neighbours) and `src/stats.rs` (`FlashGrid`, 309-323:
-  "the share of its pixels that made a flash transition this frame" becomes the eight counts).
-- `crates/specula/src/flashwatch.rs`: `from_blocks`'s new layout (through `vigil`), `feed_window` at the frame's
-  render time, the test at 394.
-- `docs/design/VFX.md`: this text's own lines (the pattern above, the table's rows "A flash" and "The pattern of a
-  cell", "Sparse flashing pixels", the first of "The watch's limits") say "as built until FW" and are made plain when
-  it lands; "Measured (2026-10-22)" gains the passes' times measured after it.
+  today, kept in the `History`), `CellWatch` (394-401: the pattern rings go from the captures' and the check's
+  paths; the window's path keeps them until FW-b, named "window: frame-mark pattern until FW-b"),
+  `Report::pattern_flashes` (413-414: the cells' upper quartile, at most 4), `Watch::feed` (345, 501-530: the second
+  by rule 4, the `History` told of every frame it accepts and of a reset), `Watch::frames_in`, new.
+- FW-a: `crates/specula-scintilla/src/pictura.rs`: `Options::first_seed` (default 0; the instance seed itself, the
+  run draws from it and so does the estimate's instance; F3's one-seed run is built on it), the estimate's texels
+  watched (the hull), and the frames counted by the rate (rule 4).
+- FW-a: `crates/specula/src/flashwatch.rs`: the captures' path (their `History` and `Watch` under FW, the test at 394
+  for the captures).
+- FW-a: this text's paragraph "How coarse it may be, measured" (in "Photosensitivity": never looser, 19 stricter;
+  about twice the area on beams) is a measurement **under the old rule**, and says so when FW-a lands;
+  `pictura::tests::coarse_never_looser_many` and the gated `the_coarse_grid_is_never_looser_than_the_watchs_own`
+  (`pictura/tests.rs:155`) assert an order this text does not guarantee ("Texel size"): under FW-a both are kept as
+  measured regressions over their sets, not guarantees, and their comments say so.
+- FW-b: `crates/specula-gpu/shaders/flash.glsl` (the state's layout in its header), `flash_state.frag`,
+  `flash_cells.frag` and their `.spv` (compiled by hand, `glslc --target-env=vulkan1.3`); `src/render.rs` (the history
+  and counts images, alternating and cleared, the state pass's several attachments, the blocks' layout;
+  `FLASH_STATE_FORMAT`'s neighbours) and `src/stats.rs` (`FlashGrid`, 309-323: "the share of its pixels that made a
+  flash transition this frame" becomes the counts).
+- FW-b: `crates/specula/src/flashwatch.rs`: `from_blocks`'s new layout (through `vigil`), `feed_window` at the
+  frame's render time, the window's part of the test at 394; the frame-mark ring for the window removed from `vigil`.
+- `docs/design/VFX.md`: this text's own lines (the pattern above, the table's rows "A flash", "The count" and "The
+  pattern of a cell", "Sparse flashing pixels", the first of "The watch's limits") say "as built until FW" and are
+  made plain when each item lands (the window's words with FW-b); "Measured (2026-10-22)" gains the passes' times
+  measured after FW-b.
 
-**Build item FW** (one item: `Cells` is shared by the window and the CPU paths, so the shaders and `vigil` change
-together). Files and tests as above. **Waits for** this text's review and the measurer's table. **Built before F3-0**
-(F3-0's mends were fitted to the old count; they are measured again under FW before any look changes) and so before
-F3; it touches `pictura.rs` (`Options`, the estimate) where F3 and F4 do, and nothing of `effectus_compose.rs`.
+**FW is two build items** (the lead's decision on `rev-fxw/1`, finding 6 and its smallest first slice).
+- **Build item FW-a (the CPU).** `vigil` (the per-texel numbers, the second by rule 4, the hull, the sums, the
+  `Watch`, the old frame-mark ring kept for the window's path alone), `pictura` (`first_seed`, the hull in the
+  estimate, the frames counted by the rate), the captures' path in `flashwatch`; the tests above that are not FW-b's.
+  The text is reviewed (`rev-fxw/1`), and this round's changes are not re-reviewed. **Waits for `fxw/3`** (the sparks'
+  texel against the widening; K5 over the library; the chase): it does not land until that measurement is read, and
+  not while the defaults test fails. **Built before F3-0** (F3-0's flash mends were fitted to the old count) and so
+  before F3; it touches `pictura.rs` (`Options`, the estimate) where F3 and F4 do, and nothing of
+  `effectus_compose.rs`.
+- **Build item FW-b (the window's GPU form): owed as text.** The shaders, `render.rs`, `stats.rs`, `from_blocks`,
+  `feed_window`, the GPU test and the window check. What is decided and what its round must state are in "The
+  window: FW-b, owed as text"; that round is written and reviewed before it is coded. Until it lands the window
+  judges by the old pattern rule, a known difference from the check (said there).
 
 ### Three rules the measured check owes
 
@@ -1432,8 +1485,9 @@ only the smoke's size and alpha do). Pairs fail too: the sparks' drag 6 with the
 
 **F3-0's proposals** (a proposal for the reviewer and the lead to judge; every number is the engine's own, chosen
 against the check at instance seeds 0 to 31, seeds 32 to 63 held out and reported, not chosen by). **The explosion's
-three-number mend is held: it was fitted to the old count; it is re-measured under the new rule (FW) before any look
-changes.** Its row stays as the record of what it did under the old rule. Of its three numbers, the smoke's size
+three-number mend is not needed for the flash under FW:** unmended, the default explosion fails K1 at 0 of 32 seeds
+at both caps (worst 1.52%; `fxw/2`, "What moves"). Its row stays as the record of what the old rule would have
+needed. Of its three numbers, the smoke's size
 × 0.75 is also what cleared the explosion's cut at cap 1.5 (fill, not flash), so it may be what is left of the mend
 under FW. The smoke's own `size` × 0.9 (a cut of fill, not a flash) is not held.
 
@@ -1459,11 +1513,10 @@ bullet "The explosion is one flash as a whole, under the measured check too" (EF
 numbers to it, and labels all three "the engine's own, chosen against the measured check at instance seeds 0 to 31
 (F3-0)"; the smoke's size gets the same label in `smoke.rs`'s notes.
 
-**The bonfire: no number of its own clears cap 1.5, and the lead chooses.** **Its three choices below are held: they
-were fitted to the old count; they are re-measured under the new rule (FW) before any look changes.** The cut is
-fill and does not move, but the flash that ruled out the radius of 0.9 m (22 of 32 seeds) was the old count's:
-`rev-fxt/2` read the bonfire at radius 0.9 as passing under FW (1.96% at seeds 0 to 7, general luminance only), so
-(iv) the default radius 0.9 m may become a mend. Its own numbers are the alias's
+**The bonfire: no number of its own clears cap 1.5, and the lead chooses.** The cut is fill and does not move with
+FW. The flash figures below are the old count's, the record of what the old rule would have needed: under K1 the
+bonfire fails no seed at radius 1.6, 1.2 or 0.9 (`fxw/2`: worst 0.54, 1.85 and 2.72%). **Radius 0.9 is no mend under
+FW either:** its 2.72% is over the defaults test's margin of 0.9 of the limit (2.50%). Its own numbers are the alias's
 (`entries/mod.rs:21`; EFFECTUS.md's table of words, "`bonfire` (radius 1.6, smoke 0.4, embers 0.6)"). Its cut comes
 from the fire's `sheets` emitter (alone it is cut at both caps; without it the peak is 0.79 screens). Measured, at
 0 to 31 (held out 32 to 63), both replays:
@@ -1496,7 +1549,8 @@ the fire's derivation's to change (EFFECTUS.md section 2.4), as text first.
 
 **Near the limit, not mended** (the lead's decision: 0.9 of the limit is a mend's aim, not a pass mark): `sparks`
 and `steam` (worst 2.72% at 0 to 31) and `campfire` (2.61%) pass at 32 of 32 at both caps; the test asserts their
-pass and the text lists them with these readings.
+pass and the text lists them with these readings. These are the old rule's readings; under K1 (`fxw/2`) `campfire`
+reads 2.72% and `steam` 2.39%, both passing, and `sparks` fail ("The sparks under FW").
 
 **The estimate** (decision of 2026-12-11; finding 5). Each run is held against `MAX_WORK` by F2's seed-free estimate
 (being built on `m6-scintilla2`: each particle charged its rms size at the centre's depth times 1.5, the count from
@@ -1568,7 +1622,7 @@ seed 0 and fails at seed 1), replaces the played seed by the eight (for (c) and 
 engine's cap, read at the spawn" by both caps (for (e)). The corner test's question becomes "is every accepted corner
 accepted on the eight at both caps", and what other seeds do is written beside it, not promised.
 
-**Build item F3-0 (the library's defaults), built before F3.** **Held (2026-12-11):** waits for FW (the flash watch's pattern rule, "The pattern rule, corrected to its source") and for the library measured again under it; the explosion's three numbers and the bonfire's choice were fitted to the old count, and the words it mends may change (by `rev-fxt/2`'s reading the explosion passes under FW and `sparks` fails). Its rows below are the record of the old rule until then; the smoke's `size` × 0.9 (a cut of fill, not a flash) stands. Waits also for the lead's choice on the bonfire (above) and for the grenade's figures after the change (owed). Text first in the same commit as the numbers.
+**Build item F3-0 (the library's defaults), built before F3.** **Held (2026-12-11):** waits for FW-a (the flash watch's pattern rule, "The pattern rule, corrected to its source"), which waits for the measurement `fxw/3`. The library is measured under it (`fxw/2`, "What moves"): **under FW no flash mend of the explosion or of the bonfire is needed** (the explosion unmended fails K1 at 0 of 32 seeds at both caps; the bonfire at 0 at radius 1.6, 1.2 and 0.9); the explosion's three numbers and the bonfire's radii below are kept as the record of what the old rule would have needed. **`sparks` fail K1** at 16 of 32 seeds on the check's 8-pixel canvas (2.83 to 3.04%) and pass at 2 pixels; the cause, the texel's size or the check's widening of every particle to at least 12 pixels, is not separated (`fxw/3`); **no look of the sparks changes on this reading**, and if the widening is the cause the mend is in how the check weighs a widened particle, written as text first ("The sparks under FW"). The smoke's `size` × 0.9 (a cut of fill, not a flash) stands, and the cuts (fill) do not move with FW. Waits also for the lead's choice on the bonfire (above) and for the grenade's figures after the change (owed). Text first in the same commit as the numbers.
 - `crates/specula-effectus/src/entries/explosion.rs`: the sparks' `drag` 6 (`:121`), the smoke's `gravity` `[0, 0.6, 0]` (`:133`) and `size` `[[0, 0.75], [0.5, 1.65], [1, 2.1]]` (`:134`); the module's notes (`:23-25`, "within about one and a half radii", becomes "within about 1.15 radii"; the smoke's rise and width) and their labels. `entries/smoke.rs`: `size` `[[0, 0.27], [0.2, 0.81], [0.6, 1.8], [1, 2.7]]` (`:143`). EFFECTUS.md: the round-4 bullet on the explosion (the sparks' drag, the smoke's two numbers, labelled the engine's own, F3-0).
 - `crates/specula-effectus/src/tests.rs`: `every_entry_passes_the_measured_check_at_its_defaults` takes the form above (instance seeds 0 to 31 through `pictura::Options` with one seed a run and the run's seed set, caps 3 and 1.5, every run in full; 0 fail; worst area at most 2.50% for the three mended words, the others asserted to pass; `cut_frames` 0 in both replays, through a new `pictura::measure_seed` (one instance seed, one cap) and `Measured::cut_frames` (frames in which `fill_cut` dropped anything), and T2's 2.5 s replay as a test helper); the bonfire is in it or named out of its cut clause as the lead chooses. Seeds: the sparks' drag back to 3.5 (the explosion fails at seed 4); the smoke's gravity back to 1.1 (seed 1); the explosion's smoke size back (43 cut frames at cap 1.5); the smoke's size back (156 cut frames at seeds 5 and 6); `cut_frames` counted only in the windows (the bonfire's seed-0 cut, if it is in the clause, unseen).
 - Golden hashes that move, each re-pinned with a comment naming F3-0: the table's composition `GOLDEN` (`tests.rs:462`: the explosion, its aliases blast, boom and grenade, and smoke move, nothing else); the cap-four digest `18310db19adc964c` (`tests.rs:885`), whose loop measures every default. Any test that pins the explosion's or the smoke's composed numbers (the builder lists them from `cargo test -p specula-effectus` after the change, and says which moved).
@@ -1911,7 +1965,8 @@ spawns impossible; the lead's direction is "not measured, by name", and the agen
 
 **Build order of the three items.** F5 first (it waits for nothing), then F3 (after F2 and F3-0, T1), then F4
 (T2). **FW** (the flash watch's pattern rule: "The pattern rule, corrected to its source", in "Photosensitivity")
-is built before F3-0, and so before F3: F3-0's mends were fitted to the old count. The rules are independent; the code is not: all three edit `crates/specula/src/effectus_compose.rs`, two of
+is two items: FW-a is built before F3-0, and so before F3 (F3-0's mends were fitted to the old count); FW-b, owed as
+text, follows FW-a and touches none of F3-0, F3, F4 or F5's files. The rules are independent; the code is not: all three edit `crates/specula/src/effectus_compose.rs`, two of
 them the same functions, so no two are built at once in separate worktrees. What each touches, by function, so
 that the next builder knows what it will meet:
 
@@ -1920,7 +1975,8 @@ that the next builder knows what it will meet:
 | F5 | `MeasuredStore` (its value), `caller_flash` (order of the estimate and the store), `renamed` (removed), `measured_answer` (called at every read; itself unchanged), `on_caller` (the composition count, 458-468; the note, 515-528), the `tests` module (three tests) | none | none | `vfx_tools.rs` `with_effect_note` read only (the note passes through it whole) |
 | F3 (T1) | `caller_flash` (the options: seeds and caps), `CALLER_MEASURE_WORK`, `measured_answer` (the seeds' and caps' words) | per T1 | per T1 | per T1 |
 | F4 (T2) | `measured_answer` (`cut_frames`, `cut_blinks`, the warning) | `Measured`, `Thin`, `plans`, `draw_frame`, `run` (the counter reset at each span) | one ignored test | `pictura/tests.rs` (one test); VFX.md line 312 |
-| FW (before F3-0) | none | `Options::first_seed`; the estimate's texels watched (the hull) | `the_default_explosion_passes_at_the_seeds_it_failed`; the cap-four digest re-taken | `vigil.rs` (the rule, its tests); `flash.glsl`, `flash_state.frag`, `flash_cells.frag` and their `.spv`, `render.rs`, `stats.rs` (specula-gpu); `flashwatch.rs`; a GPU test that skips without Vulkan. Waits for its text's review and the measurer's table |
+| FW-a (before F3-0) | none | `Options::first_seed`; the estimate's texels watched (the hull); the frames counted by the rate | `the_default_explosion_passes_at_the_seeds_it_failed`; the cap-four digest re-taken | `vigil.rs` (the rule, its tests, the window's old ring kept); `flashwatch.rs` (the captures' path). Text reviewed (`rev-fxw/1`), its changes not re-reviewed; waits for `fxw/3` |
+| FW-b (after FW-a) | none | none | none | `flash.glsl`, `flash_state.frag`, `flash_cells.frag` and their `.spv`, `render.rs`, `stats.rs` (specula-gpu); `flashwatch.rs` (`from_blocks`, `feed_window`); a GPU test that skips without Vulkan; the window's live checks. Owed as text: its round is written and reviewed before it is coded |
 
 So F3 meets F5's `caller_flash` (estimate first, the store holding `Measured`) and F4 meets F3's `measured_answer`
 (its words for seeds and caps), each as merged before it.
