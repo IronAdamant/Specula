@@ -1545,8 +1545,10 @@ min(19,200, 8,191, 11,999) = 8,191`, keyed 409.55 a second, 15.4 a turn, with th
 refused at `duration` with "a lower rate". A 5-bone rig, 10 s, 200 m (106.10 turns; 48 N =
 5,093): `n_cap = min(9,600, 8,191, 4,799) = 4,799`, 479.9 a second, 45.2 a turn, with the note;
 today refused by the work limit. Both generated at 30 a second before the lane (600 and 300
-intervals). Either then fails `rolling` as an under-keyed roll does (`keys_per_turn_least` 15.4
-and 45.2), and its wheels are judged (166.7 rad/s turns 0.33 rad across 2 ms).
+intervals). The 2-bone roll then fails `rolling` as an under-keyed roll does (15.4 keys a turn:
+12.04 against 10.02 cm/s); the 5-bone roll at 45.2 passes it (0.857 against 4.01 cm/s; both as
+item 1's coder measured them, where this text said either fails). The wheels of both are judged
+(166.7 rad/s turns 0.33 rad across 2 ms).
 
 *Which pins move:* none of the library's hash pins (`tests/library.rs` hashes the recipe and
 anims **text**, and no text changes). No specimen's keys change either, and that can be told
