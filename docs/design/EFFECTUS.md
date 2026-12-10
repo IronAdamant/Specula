@@ -1065,26 +1065,43 @@ another is an `Auto` default or a hold, said in a measure's `outside`.
 
 #### 2.1 Its arguments
 
-As they stand after build item C (`heat_release` in place of `height`); before C, `height` stays as it
-is and is `look`.
+As built, before build item C, fire's arguments are the table below, every one `args_of(entry("fire"))`
+gives (its own, its colour roles and the common ones), each source in the words `full` prints. The
+table is generated from the crate: `cargo test -p specula-effectus --test doc_table -- --ignored`
+writes it again between its markers, and `the_documents_table_of_fires_numbers_is_the_crates` fails,
+naming the first line that differs, when the document and the code part.
+
+<!-- effectus-numbers: fire begin -->
+| Argument | Unit | Default | Range | Nature | Means (physical only) | Source of the default | Source of the range |
+|---|---|---|---|---|---|---|---|
+| `radius` | m | 0.16 | 0.03..5 | physical | J11-4, row 'Heskestad mean flame height' | own: a brazier's bowl (fire.rs, RADIUS) | own: the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, "Left out"); the foot: no reason in the code |
+| `height` | ratio | 1 | 0.3..3 | look |  | own: 1: the flame's natural height, its length as Heskestad's L ~ Q^(2/5) with Q ~ area (fire.rs, make) | unsourced |
+| `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `flicker` | ratio | 0.22 | 0..0.6 | look |  | own: the default the sway is scaled from (fl = flicker / 0.22, fire.rs, make) | own: no reason in the code |
+| `carried` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `spread` | bool | false |  | choice |  | own: an entry never starts a behaviour unless asked | limit: a switch: true or false |
+| `core` | colour | #ffe6b0 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
+| `flame` | colour | #ff902a |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
+| `ember` | colour | #a05b08 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
+| `soot` | colour | #2e2a28 |  | look |  | own: judged by the look lane's picture checks | limit: sRGB #rrggbb, each channel 0 to 255 |
+| `size` | ratio | 1 | 0.1..10 | look |  | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `intensity` | ratio | 1 | 0..4 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `light` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `sound` | bool | true |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `volume` | db | 0 | -40..6 | look |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `duration` | s | none | 0.1..3600 | look |  | own: the caller's (until removed) | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
+| `plane` | bool | false |  | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a switch: true or false |
+| `seed` | count | 0 | 0..4294967295 | choice |  | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) | limit: a 32-bit word |
+<!-- effectus-numbers: fire end -->
+
+Build item C puts `heat_release` in place of `height` (before C, `height` stays as it is and is
+`look`); until C generates them, its two rows as C builds them are these:
 
 | Argument | Nature | Unit, default (range) | Means (physical only) | Source of the default | Source of the range |
 |---|---|---|---|---|---|
-| `radius` | physical | m 0.16 (0.03..5) | J11-4, row `Heskestad mean flame height`: half the base's diameter D | own: a brazier's bowl (`fire.rs:88-89`) | own: the top, a fire wider than 10 m is many burning things drawn by Elementa ("Left out", above); the foot, no reason in the code (the costs table's `min` row shows what it draws) |
 | `heat_release` (new: replaces `height`) | physical | kW auto (0.25..1,000,000) | J11-4, row `Heskestad mean flame height`: Q, the fire's heat release | own, pending the drawn flame's height (2.2): the heat release whose flame is the radius's natural flame | own, pending the drawn flame's height (2.2): every flame the old `height` range drew at any radius |
 | `height` | (no longer an argument) | | | derived from `heat_release`: the measure `height_ratio` (2.2) | |
-| `smoke` | look | ratio 0 (0..1) | | own (no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes) | own |
-| `embers` | look | ratio 0 (0..1) | | own: "a brazier or a torch throws few" ("The table as built", above) | own |
-| `flicker` | look | ratio 0.22 (0..0.6) | | own: the default the sway is scaled from (`fl = flicker / 0.22`, `fire.rs:111`) | own, no reason in the code |
-| `carried` | choice | bool false | | own | |
-| `spread` | choice | bool false | | own: an entry never starts a behaviour unless asked (the design, below) | |
-| `core`, `flame`, `ember`, `soot` | look | colour #ffe6b0, #ff902a, #a05b08, #2e2a28 (`fire.rs:80`) | | own, judged by the look lane's picture checks; their colour temperatures are measures (2.2) | |
-| `size` | look | ratio 1 (0.1..10) (`table.rs:185`) | | own: the knob of Froude scaling (the scaling is the law, the multiplier a choice) | own |
-| `intensity` | look | ratio 1 (0..4) (`table.rs:187`) | | own | own |
-| `volume` | look | db 0 (−40..6) (`table.rs:193`) | | own | own |
-| `duration` | look | s none (0.1..3600) (`table.rs:195`) | | own: the caller's (until removed) | own |
-| `light`, `sound`, `plane` | choice | bool (`table.rs:189-197`) | | own | |
-| `seed` | choice | count 0 (0..4,294,967,295) (`table.rs:199`) | | own | limit: a 32-bit word |
 
 `duration` is `look`: it is how long the effect plays, not a burning time any source gives.
 

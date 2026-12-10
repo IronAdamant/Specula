@@ -5,8 +5,8 @@
 
 use specula_effectus::catalogue::arg_line;
 use specula_effectus::fontes::{self, Library};
-use specula_effectus::table::DERIVED_BY_A_GAIN;
-use specula_effectus::{aliases, args_of, entries, Entry, Source, Unit};
+use specula_effectus::table::{Default as ArgDefault, DERIVED_BY_A_GAIN};
+use specula_effectus::{aliases, args_of, entries, Arg, Entry, Source, Unit};
 
 const BEGIN: &str = "<!-- effectus-table: begin -->";
 const END: &str = "<!-- effectus-table: end -->";
@@ -75,6 +75,96 @@ fn write_the_table() {
     let doc = std::fs::read_to_string(&path).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
     let (head, _, tail) = split(&doc);
     std::fs::write(&path, format!("{head}\n{}\n{tail}", table().trim())).expect("written");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fire's numbers (EFFECTUS.md 2.1; build item D's tests 1 and 3): every argument `args_of` gives
+// fire, with its unit, default, range, nature, what it means and where its default and range come
+// from, made from the crate and held against the document between its own two markers.
+
+const FIRE_BEGIN: &str = "<!-- effectus-numbers: fire begin -->";
+const FIRE_END: &str = "<!-- effectus-numbers: fire end -->";
+
+/// A table cell's text: a `|` would end the cell, so it is escaped.
+fn cell(s: &str) -> String {
+    s.replace('|', "\\|")
+}
+
+fn numbers_row(a: &Arg) -> String {
+    let default = match a.default {
+        ArgDefault::Num(d) => format!("{d}"),
+        ArgDefault::Bool(b) => b.to_string(),
+        ArgDefault::Colour(c) => c.to_string(),
+        ArgDefault::None => "none".to_string(),
+    };
+    // As `arg_line` prints them: a boolean and a colour have no numeric range (their range is the
+    // format's, said in the last column).
+    let range = match a.unit {
+        Unit::Bool | Unit::Colour => String::new(),
+        _ => format!("{}..{}", a.min, a.max),
+    };
+    format!(
+        "| `{}` | {} | {} | {} | {} | {} | {} | {} |\n",
+        a.name,
+        a.unit.name(),
+        default,
+        range,
+        a.nature.name(),
+        a.means.map_or(String::new(), |m| cell(&m.words())),
+        cell(&a.source.words()),
+        cell(&a.range_from.words()),
+    )
+}
+
+fn fire_numbers() -> String {
+    let fire = entries().iter().find(|e| e.name == "fire").expect("the table has fire");
+    let mut out = String::from("| Argument | Unit | Default | Range | Nature | Means (physical only) | Source of the default | Source of the range |\n|---|---|---|---|---|---|---|---|\n");
+    for a in args_of(fire) {
+        out.push_str(&numbers_row(&a));
+    }
+    out
+}
+
+fn split_at<'a>(doc: &'a str, begin: &str, end: &str) -> (&'a str, &'a str, &'a str) {
+    let b = doc.find(begin).unwrap_or_else(|| panic!("EFFECTUS.md has the marker {begin}"));
+    let e = doc.find(end).unwrap_or_else(|| panic!("EFFECTUS.md has the marker {end}"));
+    assert!(b < e, "EFFECTUS.md's marker {begin} comes before {end}");
+    (&doc[..b + begin.len()], &doc[b + begin.len()..e], &doc[e..])
+}
+
+/// The first line where the document's table and the crate's differ, by its number in the table
+/// (1 is the header), or `None` when they are the same.
+fn first_difference(doc: &str, crate_: &str) -> Option<String> {
+    let d: Vec<&str> = doc.trim().lines().collect();
+    let c: Vec<&str> = crate_.trim().lines().collect();
+    for i in 0..d.len().max(c.len()) {
+        match (d.get(i), c.get(i)) {
+            (Some(x), Some(y)) if x == y => {}
+            (x, y) => return Some(format!("line {} of the table: the document has {:?}, the crate {:?}", i + 1, x, y)),
+        }
+    }
+    None
+}
+
+/// D's tests 1 and 3: the document's table of fire's numbers is the crate's, row for row and
+/// whole (an argument's default changed in code only fails it, and so does a row deleted from
+/// the document).
+#[test]
+fn the_documents_table_of_fires_numbers_is_the_crates() {
+    let doc = std::fs::read_to_string(document()).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
+    let (_, between, _) = split_at(&doc, FIRE_BEGIN, FIRE_END);
+    if let Some(diff) = first_difference(between, &fire_numbers()) {
+        panic!("docs/design/EFFECTUS.md's table of fire's numbers (2.1) is not the crate's ({diff}): write it again with `cargo test -p specula-effectus --test doc_table -- --ignored`");
+    }
+}
+
+#[test]
+#[ignore = "writes fire's numbers into docs/design/EFFECTUS.md 2.1 (run when an argument of fire changes)"]
+fn write_fires_numbers() {
+    let path = document();
+    let doc = std::fs::read_to_string(&path).expect("docs/design/EFFECTUS.md").replace("\r\n", "\n");
+    let (head, _, tail) = split_at(&doc, FIRE_BEGIN, FIRE_END);
+    std::fs::write(&path, format!("{head}\n{}\n{tail}", fire_numbers().trim())).expect("written");
 }
 
 // ---------------------------------------------------------------------------------------------
