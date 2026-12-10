@@ -915,7 +915,10 @@ pub const ROLLING_RATIO: f32 = 0.002;
 /// ([`crate::clip::Keys::turned_at_most`]; a product of rotations turns at most the sum of what
 /// each turns), and a wheel whose bound reaches half a turn at any frame is not judged: it is
 /// named in `skipped` with that bound, left out of `wheels_checked` and counted in
-/// `wheels_too_fast`, never passed. Each model rotation is read from its matrix's columns made
+/// `wheels_too_fast`, never passed. Where no wheel is judged and some are too fast, the `rolling`
+/// line is still given, and fails: its value the fastest wheel's bound (rad/s, at its frame and
+/// bone), its limit the most the check reads, π / 2ε (1,571 rad/s at ε = 1 ms), unit `rad/s`,
+/// with `wheels`, `wheels_checked` (0) and `wheels_too_fast` in the detail. Each model rotation is read from its matrix's columns made
 /// orthonormal (x, then y, then z = x × y): exact for a bone scaled along its own axes, by any
 /// scale, constant or changing; a frame sheared or scaled along other axes (a parent scaled
 /// unevenly and turned) is read as the rotation of that orthonormalised frame.
@@ -1062,6 +1065,18 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         ));
     }
     let checked = wheels.len() - lost.len() - fast.len();
+    if checked == 0 && !fast.is_empty() {
+        // Every wheel that could be followed is too fast to read: the line is given, never
+        // passed, as the fastest wheel's bound on its turn (rad/s) against the most the check
+        // reads (half a turn across its 2ε interval), with the wheels not judged counted, and
+        // the clip's notes kept (they reach an agent through this line only).
+        let (b, t, most) = fast.iter().fold(fast[0], |m, &f| if f.2 > m.2 { f } else { m });
+        let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
+        let readable = std::f64::consts::PI / (2.0 * f64::from(eps));
+        let detail = vec![("wheels", wheels.len() as f32), ("wheels_checked", 0.0), ("wheels_too_fast", fast.len() as f32)];
+        ctx.check_at(&mut out, "rolling", most as f32, readable as f32, "rad/s", Some(t), Some(b), detail);
+        return out;
+    }
     if checked == 0 {
         out.skipped.push("rolling: no wheel could be followed".into());
         return out;

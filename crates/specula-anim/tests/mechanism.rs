@@ -498,6 +498,27 @@ fn a_wheel_too_fast_to_read_is_named_and_not_judged() {
     assert!(!c.passed && (c.value - 30_000.0).abs() < 600.0 && detail_of(c, "wheels_checked") == 4.0, "{r:?}");
 }
 
+/// A clip whose wheels are all too fast to read keeps its `rolling` line (machina/8, item 4): it
+/// is never passed, its value the fastest wheel's bound on its turn (1,800 rad/s keyed by hand)
+/// against the most the check reads, π / 2 ms = 1,571 rad/s, in rad/s, with `wheels_checked` 0
+/// and `wheels_too_fast` 4, and each wheel named in `skipped`.
+#[test]
+fn a_clip_whose_wheels_are_all_too_fast_keeps_its_rolling_line() {
+    let n = 2000;
+    let times: Vec<String> = (0..=n).map(|k| format!("{}", k as f64 / n as f64)).collect();
+    let turn: Vec<String> = (0..=n).map(|k| format!("[{}, 0, 0]", (0.9 * k as f64).to_degrees() % 360.0)).collect();
+    let tracks: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "channel": "rotation", "interp": "linear", "times": [{}], "values": [{}] }}"#, times.join(","), turn.join(","))).collect();
+    let set = set_with(&format!(r#"{{ "name": "blur", "duration": 1.0, "loop": "once", "tracks": [{}] }}"#, tracks.join(","))).unwrap();
+    let r = check_rolling(&set, "cart", set.id("blur").unwrap(), &MotionRules::default());
+    assert_eq!(r.checks.len(), 1, "{r:?}");
+    let c = &r.checks[0];
+    assert!(c.check == "rolling" && c.unit == "rad/s" && !c.passed, "{c:?}");
+    assert!((c.limit - std::f32::consts::PI / 2e-3).abs() < 1.0 && c.value >= 1_700.0 && c.value <= 1_900.0, "{c:?}");
+    assert_eq!((detail_of(c, "wheels"), detail_of(c, "wheels_checked"), detail_of(c, "wheels_too_fast")), (4.0, 0.0, 4.0), "{c:?}");
+    assert_eq!(r.skipped.iter().filter(|s| s.contains("not judged")).count(), 4, "{r:?}");
+    assert!(!r.skipped.iter().any(|s| s.contains("no wheel could be followed")), "{r:?}");
+}
+
 /// The hub's speed is taken in the ground plane (review rev-machina/3, finding 5, seed K3): a hub
 /// that also rises (20 m/s up, 10 m/s ahead) has a limit of 0.002 of 10 m/s, 2 cm/s, and a 3 cm/s
 /// slide fails it (against 0.002 of its speed in space, 4.47 cm/s, it would pass). Its exact roll
