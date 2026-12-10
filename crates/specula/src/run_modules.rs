@@ -173,4 +173,38 @@ mod tests {
         // The identity is not one a connection can have (protocol session ids are 32 hex characters).
         assert!(RUN_SESSION.contains(':') && RUN_SESSION.len() != 32);
     }
+
+    /// **A start the gate refuses reports every module not loaded, with the gate's own code and
+    /// words** (docs/design/WORKERS.md, "The start mount lands before tick 1": `--run`'s loader
+    /// waits at the gate): a failed start mount (`start_mount_failed`) and a start that failed
+    /// (`engine_start_failed`) each give one line a module, in order, and no call reaches the
+    /// engine. (Seed: the refusal's lines not written, as before row 1.)
+    #[test]
+    fn a_refused_start_reports_each_module_not_loaded_with_the_gates_reason() {
+        for (how, code, words) in [("mount", "start_mount_failed", "the project's folders could not be read at the start"), ("start", "engine_start_failed", "the engine's start failed")] {
+            let (tx, rx) = std::sync::mpsc::channel::<Request>();
+            let gate = StartGate::closed();
+            if how == "mount" {
+                gate.fail_mount("the read panicked (this test's own)".into());
+            } else {
+                gate.fail();
+            }
+            let reports = Reports::default();
+            start(tx, gate, vec!["modules/a".into(), "modules/b".into()], Arc::clone(&reports), false);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            let lines = loop {
+                let lines = reports.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if lines.len() >= 2 {
+                    break lines;
+                }
+                assert!(std::time::Instant::now() < until, "{how}: two lines within a minute: {lines:?}");
+                std::thread::yield_now();
+            };
+            assert_eq!(lines.len(), 2, "{how}: one line a module: {lines:?}");
+            for (line, dir) in lines.iter().zip(["modules/a", "modules/b"]) {
+                assert!(line.starts_with(&format!("{dir} was not loaded: {code}: {words}")), "{how}: {line}");
+            }
+            assert!(rx.try_recv().is_err(), "{how}: no call reached the engine");
+        }
+    }
 }
