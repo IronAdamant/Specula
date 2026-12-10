@@ -1067,19 +1067,22 @@ sound's numbers are a part of their own and an item of their own.
 
 The first table above is the design as first written (2026-11-24); "The table as built" says that
 where they differ, the built one is what is built. The survey of 2026-12-10 named three differences;
-read row by row there are more. Every one is the code's on purpose: the first table's numbers were
-the old built-ins' (byte for byte, decision 2), and the look lane changed them on 2026-11-24
-(`8fcf1661`, after Sepulcra carried its own copies), since when they passed the measured flash check
-at eight seeds and are held by the golden hash.
+read row by row there are more. Every one is the code's on purpose: `fire`'s `embers` was 0 from the
+crate's first commit (`3cdbbc95`), for the reason in its row; for the old built-ins `smoke`, `sparks`
+and `embers` the crate's first commit had the first table's numbers (the old effects', byte for
+byte, decision 2), and the look lane changed them on 2026-11-24 (`8fcf1661`, after Sepulcra carried
+its own copies); `steam` and `blood_hit` were first built with their numbers by the look lane's second round
+(`0349d6e5`, the same day), so the first table's were never built. Since then all of them passed
+the measured flash check at eight seeds and are held by the golden hash.
 
 | Entry | Argument | First table | Built | Which the text holds, and why |
 |---|---|---|---|---|
 | `fire` | `embers` | 0.3 | 0 | built: "a brazier or a torch throws few; `campfire` and `bonfire` set it" (above) |
 | `smoke` | `rate` | 4 /s | 7 /s | built: the look lane's plume of widening puffs (`8fcf1661`); 4 was the old built-in's, which Sepulcra keeps in its own copy |
-| `steam` | `rate` | 6 /s (0.5..40) | 10 /s (1..40) | built, as above |
+| `steam` | `rate` | 6 /s (0.5..40) | 10 /s (1..40) | built (`0349d6e5`) |
 | `sparks` | `rate`, `speed` | 18 /s (1..200), 3 m/s | 90 /s (1..400), 3.75 m/s | built: a shower of hot streaks (`8fcf1661`; the picture check had read the old sparks "like dust or insects"); 18 and 3 were the old built-in's |
-| `embers` | `rate`, `rise` | 5 /s, 0.8 m/s | 8 /s, 0.7 m/s | built, as above |
-| `blood_hit` | `amount` | 0.5 (0..1) | 1 (0..2) | built (the gore lane's) |
+| `embers` | `rate`, `rise` | 5 /s, 0.8 m/s | 8 /s, 0.7 m/s | built (`8fcf1661`) |
+| `blood_hit` | `amount` | 0.5 (0..1) | 1 (0..2) | built (`0349d6e5`) |
 
 The recommendation: **the code's numbers hold, and the first table gains a line under it** saying
 that its rows for these six entries are the design's first numbers and that "The table as built" is
