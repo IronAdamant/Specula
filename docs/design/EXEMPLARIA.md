@@ -1642,11 +1642,36 @@ those in the sections above, with their seeds):
    beside them; until then the test is ignored by the lead's decision of 2026-12-11 (its bounds
    are of the f32 check's own rounding; item 2's figures, 20 m against 2 m: Froude 2: 1.438;
    8: 1.295; 20: 1.849).
+   *Built* (machina/15, `918a2473`, `96301ebf`, `468c1fec`, not reviewed): `check_rolling` reads
+   each wheel's hub and rotation through `chain_pose_f64` at t₀ and t₁; the f32 pose is still
+   posed, to find a wheel that cannot be followed (as today; a column too short in the f64 pose
+   is lost too) and for the player's figures. The limit is `max(floor, ratio · v) + P_rot +
+   P_trans`, `P_rot` by `RotationTerm::of` and `RotationTerm::cm_s` (with `cos λ = 1`: the lever
+   stays straight below the hub until item 7), `P_trans` today's `2 ulp(X)/span` from the f32
+   pose until item 6. `turned_at_most` returns `Turned { most, least_h }`; `Keys::error_change`
+   is D; `Interp::weights` is (W, W′). The detail adds `precision_rotation_cm_s`,
+   `precision_translation_cm_s`, `resolution_cm_s`, `player_rotation_cm_s` and
+   `player_translation_cm_s`; `precision_cm_s` is their sum at the worst frame. The seven tests
+   are built; `the_rotation_term_left_out_fails_a_phased_roll` is ignored until item 6 (today's
+   translation term, 6.1 cm/s for a hub 1000 m up, passes the roll without the rotation term; the
+   roll reads 3.07 cm/s, not the 4.72 rev-machina/5 measured with its own sampler). The 20 m
+   against 2 m test is un-ignored: read in f64 its ratios are 1.113, 1.252 and 1.447 at Froude 2, 8
+   and 20 (20 m: 0.000171, 0.000162, 0.000153 of the speed; 2 m: 0.000153, 0.000130, 0.000106),
+   held under 2.9, twice the worst, a pin of that measurement for the re-check (the text gives no
+   guarantee for that ratio). Measured: the corner loop at r 20 m reads 0.0100 cm/s (0.348 of
+   its `P_rot`, 0.0288); the generator's rolls read at most 0.444 of their `P_rot`; the rotation
+   term's worst over 11,760 random windows is 0.456 of Θ. **Where the text is silent or does not
+   hold:** a cubic of keys the anim library accepts (unit within 10⁻³) has `h ≥ about 0.2`
+   (`|h₀₀a + h₀₁b| ≥ 1/√2` for keys in one hemisphere, the tangents' part at most `2u(1 − u)`), so
+   the `h < 10⁻³` case cannot be met by any clip that loads and no test reaches it; a loop of one
+   turn cannot be built past r 159 m (a clip's `distance` is at most 1000 m), so the re-check's
+   table has loops at 20, 50, 100 and 159 m only.
 6. **D2**: the translation term in place of `2 ulp/span` in the limit (which stays as
    `player_translation_cm_s`). Tests: `a_slide_fails_on_an_in_place_rig_far_from_the_origin`,
    `the_translation_term_is_zero_only_without_tracks_that_move_the_hub`,
    `a_hub_moving_under_a_step_is_still_counted`,
-   `an_exact_roll_carried_far_from_the_origin_passes`.
+   `an_exact_roll_carried_far_from_the_origin_passes`; and item 5's
+   `the_rotation_term_left_out_fails_a_phased_roll`, ignored until this item (un-ignore it).
 7. **D4** with the lead's two decisions: the lowest point only for a wheel whose keys turn it
    about its bone's X axis, others judged as upright with their note; a wheel lying flat, and a
    wheel with a scale track above it or its own scale at zero or changing sign, and a lost
