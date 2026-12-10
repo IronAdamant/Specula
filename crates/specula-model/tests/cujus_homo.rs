@@ -209,7 +209,9 @@ fn the_median_mans_vertices_are_tied_within_budget() {
     assert_eq!(unbracketed, 0, "{places} places");
     assert_eq!((places, two_sided), (10_558, 7_368));
     assert!((most_near - 2.294_869_185_5e-3).abs() < 1.0e-9, "the largest d_lo is {most_near:e} m");
-    // Measured: 0.284 s (best of three runs of this test alone, dev profile, 2026-12-10; other
-    // lanes were building on the machine, so not quiet; vinc/1 read 0.3925 s). Five times that.
-    assert!(took < specula_core::speed_budget(Duration::from_millis(1420)), "tying {places} places took {took:?}");
+    // Measured: 0.272 s, the least of three runs of this test alone (0.345, 0.272, 0.290 s; dev
+    // profile, 2026-12-11, after review rev-vinc/1), with no build of this lane running but 8 to 9
+    // rustc of other lanes' builds on the machine: a loaded measurement, and a quiet one is owed.
+    // Five times that.
+    assert!(took < specula_core::speed_budget(Duration::from_millis(1360)), "tying {places} places took {took:?}");
 }
