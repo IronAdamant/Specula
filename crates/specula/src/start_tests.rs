@@ -192,16 +192,36 @@ fn a_call_sent_before_the_landing_is_answered_after_the_release() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The start's mount brings a project's `elements.json` into the store, and Elementa runs by it
+/// from the release, before tick 1 and at it. The root mount is never walked (`project.rs`
+/// `scan_within` walks the assets mount only): its files reach the store at the start only as
+/// its own places (`own_places`), so the file must be one of them. (Seed: `Place::File(FILE)`
+/// taken out of the root mount's places: the store holds no file and Elementa runs the built-in
+/// config.)
+#[test]
+fn a_projects_elements_json_is_in_the_store_at_the_release() {
+    let Some((mut e, root)) = engine("own-file") else { return };
+    put(&root, "game.json", r#"{"format": "specula.game.v1", "title": "Probe"}"#);
+    e.clock.set_paused(true);
+    let file: specula_elementa::Config = crate::elementa::parse_config(ELEMENTS).unwrap_or_else(|_| panic!("the fixture parses"));
+    assert!(file != specula_elementa::Config::default(), "the fixture is not the built-in config");
+    e.project_mount_start(root.join("assets"), Some(&root));
+    e.project_mount_landed_now();
+    assert!(e.start_hold.is_none(), "released");
+    let stored = e.world.files().get(crate::elementa::FILE).map(|f| f.text.to_string());
+    assert_eq!(stored.as_deref(), Some(ELEMENTS), "the start's mount brought elements.json into the store");
+    assert!(e.world.files().get("game.json").is_some(), "and the game file beside it");
+    assert!(e.elementa.config() == file, "Elementa follows the file at the release");
+    e.clock.step(1);
+    e.advance_clock();
+    assert_eq!(e.clock.tick(), 1, "one tick ran");
+    assert!(e.elementa.config() == file, "and runs by it at its first tick");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A write let through at the release is judged by the project's `elements.json`, not by the
 /// built-in config. (Seed: the release's step 3 dropped: the write is let through.)
-///
-/// Ignored: on this branch no start mount reads a project's `elements.json` (the root mount's
-/// own places are its game file and notes, `project.rs` `own_places`; the file's kind is mapped,
-/// 716-721, but nothing lists it), so the store never holds the fixture's file and the write is
-/// judged by the built-in config. The fault WORKERS.md's section describes, and this test, need
-/// the root mount to read the file: a change outside build row 1-A, left to the lead.
 #[test]
-#[ignore = "the root mount does not read elements.json (project.rs own_places): outside row 1-A"]
 fn a_write_let_through_at_the_release_is_judged_by_the_file() {
     let Some((mut e, root)) = engine("judged") else { return };
     let server = server();
@@ -262,12 +282,7 @@ fn burn(name: &str, late: bool, ticks: u64) -> Option<(Option<u64>, u64)> {
 
 /// Elementa after N ticks is the same however late the mount landed. (Seed: the hold's
 /// `return` deleted: the late twin ticks under the built-in config, where timber is no node.)
-///
-/// Ignored for the reason `a_write_let_through_at_the_release_is_judged_by_the_file` is: with
-/// no start mount reading `elements.json`, both twins run the built-in config and the seed
-/// cannot show.
 #[test]
-#[ignore = "the root mount does not read elements.json (project.rs own_places): outside row 1-A"]
 fn elementa_after_n_ticks_is_the_same_however_late_the_mount_landed() {
     let Some(late) = burn("late", true, 120) else { return };
     let Some(first) = burn("first", false, 120) else { return };
@@ -325,9 +340,7 @@ fn a_mount_that_lands_inside_its_begin_is_released_by_the_loop() {
     let built_in = Arc::clone(&e.swarm.fire);
     e.project_mount_start(root.join("assets"), Some(&root));
     assert!(matches!(e.start_hold, Some(StartHold::Reading { landed: true, .. })), "landed inside the begin: {:?}", e.start_hold);
-    // (Elementa's first following of the store makes its shared config anew, with the file or
-    // without it: the root mount does not read `elements.json` on this branch; see
-    // `a_write_let_through_at_the_release_is_judged_by_the_file`.)
+    assert!(e.world.files().get(crate::elementa::FILE).is_some(), "the landing put elements.json in the store");
     assert!(!open(&gate), "the gate is closed");
     assert!(Arc::ptr_eq(&built_in, &e.swarm.fire), "Elementa has not followed the file yet");
     assert!(e.start_pass(), "the release's pass");

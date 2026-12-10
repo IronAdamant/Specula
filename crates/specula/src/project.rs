@@ -742,7 +742,7 @@ impl Mount {
     }
 
     /// The path inside this mount that the project path `path` names, if it is this mount's.
-    /// The root mount holds only the paths it mirrors (its game file and its notes): any
+    /// The root mount holds only the paths it mirrors (its game file, `elements.json` and its notes): any
     /// other path is some other mount's, or nobody's.
     pub fn rel_of<'p>(&self, path: &'p str) -> Option<&'p str> {
         if self.name.is_empty() {
@@ -865,13 +865,15 @@ enum Place {
     Tree(&'static str, &'static str),
 }
 
-/// Where a mount's own files live: the game file and the notes of a project's folder; the
-/// style files, the interface, the strings and the approved style folder at the assets root;
-/// a module's manifest, its data and its sources. Every other file of a mount is found by the
-/// walk, with its budget. (A screen in a `ui` folder deeper down is the walk's to find.)
+/// Where a mount's own files live: the game file, `elements.json` and the notes of a project's
+/// folder (the root mount is never walked: a file of its own not named here never reaches the
+/// store at the start); the style files, the interface, the strings and the approved style
+/// folder at the assets root; a module's manifest, its data and its sources. Every other file of
+/// the assets is found by the walk, with its budget. (A screen in a `ui` folder deeper down is
+/// the walk's to find.)
 fn own_places(kind: MountKind) -> &'static [Place] {
     match kind {
-        MountKind::Root => &[Place::File(GAME_FILE), Place::Flat(NOTES, "notes")],
+        MountKind::Root => &[Place::File(GAME_FILE), Place::File(crate::elementa::FILE), Place::Flat(NOTES, "notes")],
         MountKind::Assets => &[Place::File("style.json"), Place::File("style.toml"), Place::Flat("ui", "interface"), Place::Flat("strings", "strings"), Place::Flat("style", "style folder")],
         MountKind::Module => &[Place::File("Cargo.toml"), Place::Flat("", "module files"), Place::Tree("src", "module files")],
     }
@@ -3256,7 +3258,7 @@ mod tests {
         for fill in [false, true] {
             let (start, module) = looks(&format!("own-looks-{fill}"), fill);
             assert!(start <= 2 * MAX_OWN_PLACES && module <= MAX_OWN_PLACES, "{start} {module}");
-            assert_eq!((start, module), (7, 3), "one look a place: root 2, assets 5, module 3");
+            assert_eq!((start, module), (8, 3), "one look a place: root 3, assets 5, module 3");
         }
     }
 

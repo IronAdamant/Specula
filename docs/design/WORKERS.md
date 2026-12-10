@@ -241,6 +241,13 @@ the world (`elementa.restarted`, 1261-1268). The write policy's fire rule judges
 config Elementa last shared (`swarm.fire`, `write_policy.rs` 510-513; `elementa.rs` 2803-2808),
 the built-in one before the first tick (1232-1237): which of the two judges a write is the
 worker's timing too. A hosted game's timelines have the same fault (`timeline.rs` 901-913).
+*(A correction made with build row 1, not re-reviewed:* until that row the root mount's own
+places were its game file and notes only, and the root mount is never walked (`project.rs`
+`own_places`, `scan_within`), so the file reached the store only by a tool's write
+(`project_engine.rs` `ProjectCall::Commit`, about line 603) or the watcher's import
+(`project_pump`'s `project_import`, about line 1968); row 1 adds `elements.json` to the root
+mount's own places, and the test *the start's mount brings a project's `elements.json` into the
+store* holds it.)
 
 **The decision.** The owner's rule (AGENTS.md, "The gate": "No result may depend on when a worker
 thread runs. The engine thread has the result or does the work itself"). Recording the tick at

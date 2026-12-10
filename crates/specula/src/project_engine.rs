@@ -1079,7 +1079,7 @@ impl Engine {
                 let n = if m.name.is_empty() { files.keys().filter(|p| m.rel_of(p).is_some()).count() } else { files.range(format!("{}/", m.name)..).take_while(|(p, _)| p.starts_with(&format!("{}/", m.name))).count() };
                 let mut f = vec![("name", Json::from(m.name.as_str())), ("folder", Json::from(m.root.display().to_string())), ("files", Json::from(n))];
                 if m.kind == MountKind::Root {
-                    f.push(("holds", Json::from("the project's own files, named as they lie: game.json (the game file) and notes/<id>.md (what the project remembers: the memory_* tools)")));
+                    f.push(("holds", Json::from("the project's own files, named as they lie: game.json (the game file), elements.json (what Elementa knows of the project's things) and notes/<id>.md (what the project remembers: the memory_* tools)")));
                 }
                 if let Some((skipped, truncated)) = self.project.skipped.get(&m.name) {
                     if !skipped.is_empty() {
@@ -1612,9 +1612,10 @@ impl Engine {
 
     /// At start: the assets root becomes the `assets` mount, and for an engine opened on a
     /// project its own folder the root mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which
-    /// mirrors the game file (`game.json`) and the notes (`notes/<id>.md`) and nothing else
-    /// (neither need exist yet: the first write makes it; a project whose assets root is the
-    /// project itself still has one path a file: the assets mount mirrors neither of the two).
+    /// mirrors the game file (`game.json`), Elementa's `elements.json` and the notes
+    /// (`notes/<id>.md`) and nothing else (none need exist yet: the first write makes it; a
+    /// project whose assets root is the project itself still has one path a file: the assets
+    /// mount mirrors none of the three).
     /// Both are mounted at once, so a store past its limits keeps the project's own files of
     /// either folder before any recipe; their files are the store's first entry.
     pub(crate) fn project_mount_start(&mut self, assets: PathBuf, project: Option<&std::path::Path>) {
