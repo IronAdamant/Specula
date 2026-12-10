@@ -22,7 +22,8 @@
 //!   `a + t e` is a point of the edge; `D(t) = |f − t e|` is read within `5u|f| + 6u|e|`; `D` is
 //!   `|e|`-Lipschitz in `t` and `|e||t − t*| ≤ 11u|f|`. No division by an edge's length survives, so
 //!   an edge of any length, 0 included, reads within `e_e`. A corner's region is an edge's clamped
-//!   end.
+//!   end. The roundings counted are relative: where a product or a sum falls below `2⁻¹⁰²²`, `e_e`
+//!   is taken at least `2⁻⁵⁰⁰` m (`UNDERFLOW_FLOOR`, the engine's own, with its derivation).
 //! - **The face.** `n = (v₁ − v₀) × (v₂ − v₀)` computed (`n̂`), `Ñ = |(v₁ − v₀) ⊠ (v₂ − v₀)|`, and
 //!   the face's number `κ = Ñ / (|n̂| − 2⁻⁵⁰ Ñ)` rounded up (`|n̂ − n| ≤ 8uÑ`), infinite where that
 //!   denominator is not positive (no area certified). `κ` is the cross product's condition as it is
@@ -306,8 +307,20 @@ fn edge(a: D3, b: D3, y: D3) -> (f64, f64, D3, f64) {
     };
     let w = sub(f, scale(e, t));
     let d = dot(w, w).sqrt();
-    (d, up(two_to(-48) * (len_up(f) + len_up(e))), scale(w, -1.0), t)
+    // Lemma E's e_e, never below UNDERFLOW_FLOOR (the constant's documentation).
+    let err = up(two_to(-48) * (len_up(f) + len_up(e))).max(UNDERFLOW_FLOOR);
+    (d, err, scale(w, -1.0), t)
 }
+
+/// The least `e_e` (2⁻⁵⁰⁰ m): Lemma E counts relative roundings only, and below `2⁻¹⁰²²` a product
+/// or a sum is rounded by up to `2⁻¹⁰⁷⁵` absolutely. With it, an edge whose `e·e` underflows has
+/// `|e| < 2⁻⁵¹¹`, and any `t` in `[0, 1]` reads within `|e|`; otherwise `f·e` read within `2⁻¹⁰⁷³`
+/// moves the reading by under `2⁻¹⁰⁷³ / |e| ≤ 2⁻⁵⁶²`; `w·w` read within `2⁻¹⁰⁷²` moves its root by under `2⁻⁵³⁶`. So
+/// every reading is within `2⁻⁵¹⁰` of Lemma E's, under the floor (rev-prox/1, finding 5: a face of
+/// one point and a query 1e-200 m from it read `d̂ = 0` in `[−1.5e-323, 1e-323]`). The engine's
+/// own derivation, not yet in NERVUS 8a.1's text. It moves no reading of a face whose edges and
+/// query distances are above about `2⁻⁴⁵²` m.
+const UNDERFLOW_FLOOR: f64 = f64::from_bits((1023 - 500) << 52);
 
 /// One face's reading by its seven regions (the module's documentation).
 pub fn read_face(v: [[f64; 3]; 3], y: [f64; 3]) -> FaceRead {

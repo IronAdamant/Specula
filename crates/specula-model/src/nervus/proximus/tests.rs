@@ -157,6 +157,23 @@ fn faces_of_no_area_are_read_by_their_edges_and_hold_the_distance() {
     assert_eq!(read, 800);
 }
 
+/// **A distance whose square underflows** (rev-prox/1, finding 5): a face of one point at the
+/// origin, and a face with a corner there, read from a point 1e-200 m (and nearer, to `f64`'s least
+/// normal) off that corner. `w·w` underflows, so `d̂` may read 0; the interval still holds the
+/// distance, through `e_e`'s floor of `2⁻⁵⁰⁰` m (Lemma E counts relative roundings only).
+#[test]
+fn a_distance_whose_square_underflows_is_still_held() {
+    let point = [[0.0; 3]; 3];
+    let face = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    for d in [1e-200, 1e-170, 1e-300, f64::MIN_POSITIVE] {
+        let r = read_face(point, [d, 0.0, 0.0]);
+        assert!(r.lo <= d && d <= r.hi, "a face of one point, {d:e} off: [{:e}, {:e}] (d̂ {:e})", r.lo, r.hi, r.distance);
+        // Off the corner, outside the face, in its plane: the distance is d√2, held as [d, 2d].
+        let r = read_face(face, [-d, -d, 0.0]);
+        assert!(r.lo <= d && 2.0 * d <= r.hi, "a face's corner, {d:e} off on both axes: [{:e}, {:e}] (d̂ {:e})", r.lo, r.hi, r.distance);
+    }
+}
+
 /// A sliver below the floor (altitude about 2⁻²² of its length), read at its incentre in its plane,
 /// where the true distance is 0 but for the point's own rounding: the interval's low end is at most
 /// that rounding, twice.
