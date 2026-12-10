@@ -2394,11 +2394,16 @@ by `protrusion` with a `Form` offset; joined at the tragion; a plate (the lead's
 **Jaw** (`head.jaw`; parent `head.face.menton`): `breadth` (bigonial, 0.080 to 0.160, default 0.1197;
 0.1090, NIOSH scaled by section 3's rule as section 4 says, 54.5 × 2; measured as `gonion_l` to `gonion_r`, both `extreme`).
 **Brow** (`head.brow_l`, twin; parent `head.face.glabella`; points `inner`, `peak`, `outer`, each
-`extreme` of the brow part): `ridge` (how far it stands over the eye, 0 to 0.025, default 0.012;
-measured as `peak`'s depth less the pupil node's), `height` (above the pupil, 0.010 to 0.050,
-default 0.025; `peak`'s height less the pupil's), `length` (0.020 to 0.070, default 1.6 `opening`;
-`inner` to `outer`): **all the engine's own estimates**; NIOSH's minimum frontal breadth (B1 Table
-2) bounds the temples. Built of: a swell.
+`extreme` of the brow part, and `orbit`, a `Place` (since BR7, section 11's "The brow's own
+rule")): `ridge` (how far it stands over the eye, 0 to 0.025, default 0.012; measured as `peak`'s
+depth less the sellion's less 12, `behind_sellion`), `drop` (−0.005 to 0.005, default 0; `peak`'s
+height is the glabella's less `drop`; it replaced `height`, "above the pupil, 0.010 to 0.050,
+default 0.025", at BR7), `length` (0.020 to 0.070, default 1.6 `opening`; `inner` to `outer`):
+**the engine's own estimates**; and two measured numbers, each with its human range attached
+(BR5): `orbit_height` (`orbit`'s height above `T`, Scarlat 2026's orbit height, 0.0332; 0.0328,
+0.026 to 0.040; B11 section 14) and `rim_back` (`outer`'s depth behind the sellion, Young 1993's
+lateral orbital rim line, 0.03299; 0.02956, 0.018 to 0.044; B11 section 15). NIOSH's minimum
+frontal breadth (B1 Table 2) bounds the temples. Built of: a swell.
 **Cheek** (`head.cheek_l`, twin; parent `head.face.zygion_l`; point `apex`, `extreme` of the cheek part
 forward): `prominence` (0 to 0.020, default 0.008; `apex`'s depth less the face column's front at
 the same point, read by `node.surface` on the column alone) and `drop` (below the pupil, 0.010 to
@@ -3334,7 +3339,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | P11 | ear `centre_rise` | 0 | Young #43, #44 (design values, male): ear length 66, of which 29 above the tragion; the centre 29 − 33 = 4 below | **−0.060606 of the ear's `length`** (−4/66; a number in metres today, a ratio after the item): −0.060606 × 64.2 = **−3.89**; × 59.4 = **−3.60** (the man's ratio, her dimension) | [−0.0766, −0.0349] (a spread of three design points): Young small −3/64 = −0.047, large −4.5/69 = −0.065, widened by the rounding rule (the first draft's flat ±0.015 is replaced) | **re-sourced.** Whether #44 is read along the ear or vertically is not said (under 15° tilt they differ by 1 mm): asked of the research side (section 12, requests) |
 | P12 | gonion `depth` (`f_go`) | 0.010; 0.010 (10; 10 in front of the tragion) | Robbins Table A (dummy specs, seated, pitched): in front of the tragion 12 (mid male), 13 (small female), 17 (large male) tabulated, levelled 7.26, 9.02, 13.65; the gnathion (A2: our menton) levelled 76.88, 83.63, 99.55 in front | **re-sourced (the lead's decision, 2026-12-07): 0.094488 of `f_M` (man), 0.107857 (woman)**: the levelled gonion's depth over the levelled gnathion's, one specification each, size-matched: the mid male 7.264/76.882 for the man, the small female 9.020/83.629 for the woman. × 82.00 = **7.75**; × 77.63 = **8.37**. Source labelled "dummy specification, seated, levelled under A6; licence unclear, used by the owner's decision". A length in metres today, a ratio of `f_M` after the item. The mid male's pitch rise is printed to 1 mm: a rise of 5 or 7 gives 8.46 or 7.02 | [0.0945, 0.137] of `f_M`: man 7.75 to 11.24, woman 7.34 to 10.64 (a spread of three design points, levelled; not a human range); widened by the rounding rule (every printed Table A coordinate ±0.5), [0.071578, 0.154134] of `f_M`: man 5.869 to 12.638, woman 5.556 to 11.965. **Owed with item (c), not attached:** today's fixed 10 mm lies above it on small heads the corpus accepts (the woman of 1.409 m and 32.6 kg with `head` −3 is pinned outside it; review 11 counted 15 of its 830 grid bodies, all with `head` −3, against the narrower ±1 spread, and the count is not redone for this one) | **re-sourced** (2.25; 1.63 nearer the tragion than today's 10). The first draft's "confirmed" read ours against a spread mixing tabulated values, which under A6 are not in our frame; against the size-matched levelled specification ours lay 2.25 in front, outside its pitch's rounding. The pitch moves this depth by 3.35 to 4.74 mm, which levelling removes. A picture check's "behind the earlobe" is not supported. Medial: Robbins 13; 12 inside the tragion (levelling leaves it), ours `w_t − x_go` = 14.86; 15.71 |
 | P13 | gonion `rise` | 0.5 of chin station to stomion | Robbins Table A, levelled: the gonion above the gnathion as a share `p` of the tragion-to-gnathion height, 37.77/108.42 = 0.348 (mid male), 23.89/85.60 = 0.279 (small female), 25.11/95.84 = 0.262 (large male); tabulated 0.320, 0.238, 0.231, not used. A first reading, with numerator and denominator ±1 after levelling, put `p` in mid male [0.336, 0.361], small female [0.264, 0.294], large male [0.249, 0.275]; it is narrower than the rounding rule and is not what the range uses (the next column) | **0.5; 0.5, kept** (`p` = (`y_go` − `y_M`)/(−`y_M`) = 0.2785; 0.2863; `y_go` −74.89; −67.16) | `p` in [0.262, 0.348] (a spread of three design points, levelled), that is `rise` in [0.455, 0.692]; [0.433, 0.673]; widened by the rounding rule (every printed Table A coordinate ±0.5), `p` in [0.243320, 0.362930], `rise` 0.403 to 0.732 (man); 0.381 to 0.713 (woman) | **kept; comparison listed.** Ours lies inside the three-point spread for both sexes. The levelled specifications are not taken: the two male specifications disagree beyond rounding (the mid male's band and the large male's do not overlap), and the 186-cm male reads below the 151-cm female, so the difference is the source's, not a sex difference |
-| P14 | brow `end_drop`, `end_back` | 0, 0 | Gao (NC) only: lower margin's medial end 17.4 from the endocanthion, lateral end 15.9 from the exocanthion, over the pupil 9.5 from the upper lid (Caucasian men): distances, not heights | kept | not sourced | stays own. Compared (NC): the ends read within about 2 of the middle's height, as 0 says; not convertible |
+| P14 | brow `end_drop`, `end_back` | 0, 0 | Gao (NC) only: lower margin's medial end 17.4 from the endocanthion, lateral end 15.9 from the exocanthion, over the pupil 9.5 from the upper lid (Caucasian men): distances, not heights | kept | not sourced | stays own. Compared (NC): the ends read within about 2 of the middle's height, as 0 says; not convertible. **Since BR7** (section 11, "The brow's own rule"): `end_drop` on both ends, `end_back` on `inner` only; `outer`'s depth is `rim_back` (Young 1993) behind the sellion |
 | P15 | cheek `out` | 0.5 opening | not found (§1.6) | kept | not sourced | stays own |
 | P16 | cheek `back` | 0.020 | not found (§1.6) | kept | not sourced | stays own |
 | P17 | chin `end_radius` (`r_ch`) | 0.010 | not found (§1.1) | kept | not sourced | stays own |
@@ -3350,7 +3355,7 @@ rounded): `f_S` 100.98; 95.72, `f_Sn` 104.00; 98.79, `f_M` 82.00; 77.63, `y_M` �
 | F9 | ear `tilt` (degrees) | 15 | Acharya (measured): 15.1 right, 14.6 left, sexes pooled, n 40 | **14.85** ((15.1 + 14.6)/2), both sexes | not sourced (the printed 0.77° reads as a standard error: not used) | **re-sourced** (weak: one small sample, labelled) |
 | F10 | ear `thickness` | 0.006 | not found | kept | not sourced | stays own |
 | F11 | brow `ridge` | 0.012 | not found (§1.5) | kept | not sourced | stays own |
-| F12 | brow `height` | 0.025 | Gao (NC) only: the lower margin 9.48; 10.93 above the upper lid at the pupil | kept | not sourced | stays own. Compared (NC): the lower margin at 9.48 + 10.38/2 = 14.7; 10.93 + 10.73/2 = 16.3 above the pupil; ours is the brow part's peak, not its margin |
+| F12 | brow `height` (since BR7: `drop`) | 0.025 (since BR7: `drop` 0) | Gao (NC) only: the lower margin 9.48; 10.93 above the upper lid at the pupil | kept | not sourced | stays own. Compared (NC): the lower margin at 9.48 + 10.38/2 = 14.7; 10.93 + 10.73/2 = 16.3 above the pupil; ours is the brow part's peak, not its margin. **Since BR7** (section 11, "The brow's own rule"): `height` is replaced by `drop`, default 0, −0.005 to 0.005, the engine's own: the peak at the glabella's height less `drop` |
 | F13 | brow `length` | 1.6 opening (45.70; 44.32) | Gao (NC) only: the lower margin's curve 69.5; 61.4 | kept | not sourced | stays own. Compared (NC): a curve against our chord, not convertible; far apart |
 | F14 | cheek `prominence` | 0.008 | not found (§1.6) | kept | not sourced | stays own |
 | F15 | cheek `drop` | 0.025 | not found | kept | not sourced | stays own |
@@ -4226,7 +4231,7 @@ family `head`, unit metres, read from the nodes as built; names the coder's to c
 | H5 the heights above T of the sellion, the pupil and the menton | `y` of each node | HG6's references, each named with its kind | **reference** | exact; each node's band |
 
 The composite target is kept beside H4 as a reference, never held (it is A1's). The vertex has no
-node with a ray today (the face's 52 nodes have none; the frame's vertex joint is the head bone's
+node with a ray today (the face's 54 nodes have none; the frame's vertex joint is the head bone's
 tail): **the got layer needs a node `head.vertex`, a `Place` on the middle plane with an upward
 ray from inside the skull** (its name the coder's, by item 5's rule), placed on the head's crown
 as built. Every reading carries its source (the nodes' names and the corpus row) and its
@@ -4299,7 +4304,7 @@ A-ratio is item (f)'s recommendation (the rise of 11.66; 11.24); B′ is Young's
 | sellion less Young's 12 over the corpus's corner (design value; **no measured sellion height exists**) | −11.66; −11.24 | −11.66; −11.24 | 0; 0 | −2.80; −3.48 |
 | sellion less Young's 27 over the tragion (design value) | −8.86; −7.76 | −8.86; −7.76 | +2.80; +3.48 | 0; 0 |
 | pupil `y` | 17.37; 17.54 | 16.11; 16.06 | 16.11; 16.06 | 13.31; 12.58 |
-| the brow's three points a side and the cheek apices, which hang from the pupil's height (`facies.rs`: the brow's peak at the pupil's `y` plus `brow_height`, its inner and outer points at the peak's; the cheek's apex at the pupil's `y` less `cheek_drop`) | 0 | −1.26; −1.47 | −1.26; −1.47 | −4.06; −4.96 |
+| the brow's three points a side and the cheek apices, which hang from the pupil's height (before BR7; since BR7 the brow hangs from the glabella's height and only the cheek apices from the pupil's) (`facies.rs`: the brow's peak at the pupil's `y` plus `brow_height`, its inner and outer points at the peak's; the cheek's apex at the pupil's `y` less `cheek_drop`) | 0 | −1.26; −1.47 | −1.26; −1.47 | −4.06; −4.96 |
 | H3 on the medians, the vertex to the outer corner against `sitting_height − eye_height_sitting` (the survey's eye height, measured; reported, not held; mm and %; the first draft's row "the pupil less the measured corner less `k`" was this quantity with its sign turned, and is merged here) | **−1.26, −1.10%; −1.47, −1.35%** | 0; 0 (a regression guard: the corner is set from this number) | 0; 0 (on the medians only, where `ρ_E` is fixed: a regression guard) | **+2.80, +2.46%; +3.48, +3.20%** |
 | H3 over the grid: bodies within 1% (HG5) | 0.4%; 0% | all (by construction) | 18.5%; 18.2% | 17.9%; 13.3% |
 | H3, people within 1% by stature alone (HG5; an estimate) | none | all | 54.5%; 47.7% | 13.2%; 7.4% |
@@ -4326,7 +4331,7 @@ H3 reads −1.10%; −1.35%; with the corner at `y_E` it reads 0, by constructio
 the code against its source, not a finding about the face, and it is true only if eye height,
 sitting, is taken to the ectocanthus, which is not filed (request 16; were it another point, the
 fix would be to that point). **It is not a change of the eye alone:** the brow's three points on
-each side and both cheek apices hang from the pupil's height (`facies.rs`, the brow's peak and
+each side (before BR7) and both cheek apices hang from the pupil's height (`facies.rs`, the brow's peak and
 the cheek's apex), so they move down 1.26; 1.47 with it unless `brow_height` and `cheek_drop` are
 derived again. And it keeps A1 (the sellion at the corner, `drop − k` = 0), so F3's owed source
 range, [0.0800, 0.0989] of tth (build item (f3)), refuses it by name. Built ahead of the rise, it
@@ -4708,7 +4713,11 @@ menton 234.94; 220.57 under the vertex): the sellion rises 8.15; 7.80, the glabe
 L6. *The brow* hangs 25 over the pupil as today and ends 0.51 under the glabella; 0.31 over it:
 level. Proposed with the build: the order relation "the brow's peak no lower than the glabella
 less 1", which holds on the median two and has not been run over the grid; it is attached only
-if the grid holds it. The brow's own rule is still for the brow's item.
+if the grid holds it. The brow's own rule is still for the brow's item. **Since BR7** ("The
+brow's own rule", BR5): the peak hangs from the glabella, at its height less `drop` (default 0),
+so L6's reading is exactly 1 − `drop`, an identity; the relation is **retired**, never attached
+(it failed on 676 of the grid's 4,476 under the old 25), and its reading is pinned as a check of
+the construction (t4, and `caput::brow_margin`).
 
 L7. *F3 becomes a guard by construction, and the measured rows go to the gauge.* Young's
 [10.49, 12.97] no longer holds the reading (8.15; 7.80). Under L2 the sellion over the corner
@@ -4771,7 +4780,8 @@ reference to read and is never merged: the build has no switch.
   51.6%); the pupil to the stomion shortens (73.3 to 63.9; 67.8 to 58.5), and it reads the
   shorter head as worse where Kennedy's men measure it (L5). **Unchanged and still wrong:** the
   four mouth points stand at one depth (lips with no protrusion); the three brow points at one
-  height and depth; in the side views the upper lid's label has no room, and coincident nodes
+  height and depth (before BR7: since BR7 the outer end stands `rim_back` behind the sellion and
+  a fourth point, `orbit`, sits at the orbit's margin); in the side views the upper lid's label has no room, and coincident nodes
   share one label.
 
 **The gauge on the anchor: build item (L-b) made exact** (2026-12-09; the lead's by hand, not
@@ -4796,7 +4806,10 @@ with these changes and nothing else; the got layer, item (j), is not part of it)
   9.13), named so that a move of either is seen (L3).
 - L6's relation, "the brow's peak no lower than the glabella less 1 mm": computed over the
   forty bodies and the grid's ignored test; attached to the plan only if every body holds it,
-  otherwise reported with the count of bodies that do not and left unattached.
+  otherwise reported with the count of bodies that do not and left unattached. **Since BR7**
+  ("The brow's own rule", BR5) it is **retired as a relation**: the peak hangs from the glabella,
+  so its reading is exactly 1 − `drop`, an identity, attached to nothing, with no bound;
+  `caput::brow_margin` reads it as a pinned check of the construction.
 - Seeds the coder shows failing a test, beside HG's s1 to s4: a reference's value mistyped by
   1 mm; a guard row reported as evidence (its kind); the pinned glabella reading moved by 1 mm.
 
@@ -5090,8 +5103,8 @@ hand to 0.02.
 round 2 "fix first", four fixes); rewritten after round 1 on the lead's decision of 2026-12-10,
 and round 2's four fixes made on the lead's decisions of 2026-12-10 and checked by the lead from
 the diff; **R4's counts at the range's high ends, the thirteen limit bodies and Gao's distances
-are the writer's and were not recounted in review**; branch `m6-supercilium`; text only, nothing
-built; it answers K7 and L6). Millimetres, man; woman; heights above `T`, depths in front of it, `x` from
+are the writer's and were not recounted in review**; branch `m6-supercilium`; written as text
+first, then built as BR7 says (its status there); it answers K7 and L6). Millimetres, man; woman; heights above `T`, depths in front of it, `x` from
 the middle, on the anchor as built. Every count below comes from one throwaway test over the
 median two, the forty, the corpus's thirteen limit bodies and review 4's grid (all 4,476 emit),
 read off today's emitted nodes; the rule's values are that test's arithmetic on those nodes, not
@@ -5234,8 +5247,8 @@ printed digit, the mean's and the SD's each by its own; the generator's range is
 | number | default | source | human range (rule (1)) | generator range | kind |
 |---|---|---|---|---|---|
 | `drop` (replaces `height`, F12) | 0; 0 | the engine's own (A7's gloss read as a height, BR2) | none: not sourced | **−0.005 to 0.005 m**, both ends the engine's own | the engine's own |
-| `orbit_height` (new) | 0.0332; 0.0328 m | `B11-eye-height-sellion-orbit-toes-fingers.section14`, Scarlat's sample by sex | 33.2 ± (6.48 + 0.015) widened by 0.05: **[26.655, 39.745]**; 32.8 ± (6.24 + 0.015) widened by 0.05: **[26.495, 39.105]**, printed whole, not cut; its top is bounded on each body by R4 (below) | **0.026 to 0.040 m** | measured, one Romanian sample (another people may lie outside it) |
-| `rim_back` (new, on `outer`) | 0.03299; 0.02956 m | `B11-eye-height-sellion-orbit-toes-fingers.section15`, Young 1993's sample (this row's n) | 32.99 ± (10.32 + 0.015) widened by 0.005: **[22.65, 43.33]**; 29.56 ± (11.40 + 0.015) widened by 0.005: **[18.14, 40.98]**, uncut (R3 is reported) | **0.018 to 0.044 m** | measured, one US sample |
+| `orbit_height` (new; on `inner`, the feature's first point, as every feature's numbers are; it places `orbit`) | 0.0332; 0.0328 m | `B11-eye-height-sellion-orbit-toes-fingers.section14`, Scarlat's sample by sex | 33.2 ± (6.48 + 0.015) widened by 0.05: **[26.655, 39.745]**; 32.8 ± (6.24 + 0.015) widened by 0.05: **[26.495, 39.105]**, printed whole, not cut; its top is bounded on each body by R4 (below) | **0.026 to 0.040 m** | measured, one Romanian sample (another people may lie outside it) |
+| `rim_back` (new; on `inner`, the feature's first point, as every feature's numbers are; it places `outer`) | 0.03299; 0.02956 m | `B11-eye-height-sellion-orbit-toes-fingers.section15`, Young 1993's sample (this row's n) | 32.99 ± (10.32 + 0.015) widened by 0.005: **[22.65, 43.33]**; 29.56 ± (11.40 + 0.015) widened by 0.005: **[18.14, 40.98]**, uncut (R3 is reported) | **0.018 to 0.044 m** | measured, one US sample |
 
 - *`drop`'s range.* **Both ends are the engine's own**, and `drop` has no human range: nothing
   filed bounds it. The lower end lets a style raise the peak up to 5 over the glabella, and no
@@ -5316,8 +5329,8 @@ At the ends of the ranges (grid; the forty's in brackets):
 | R1 at its generator low end (26) | 0; 3.04 (0; 4.17) | 0; 2.42 (0; 3.97) |
 | R4 at its human high end (39.745; 39.105), `drop` 0 (refused by R4, not cut) | 78; −1.78 (0; 0.11) | 165; −2.38 (1; −0.27) |
 | R4 at its human high end, `drop` 0.005 (its top) | 2,223; −6.78 (20; −4.89), counted by the coder, 2026-12-10 | 2,225; −7.38 (20; −5.27), counted by the coder, 2026-12-10 |
-| R4 at its generator high end (40), `drop` 0 | 149; −2.04 (1; −0.14) | 584; −3.28 (5; −1.17) |
-| R4 at its generator high end, `drop` 0.005 | 2,226; −7.04 (20; −5.14), counted by the coder, 2026-12-10 | 2,240; −8.28 (20; −6.17), counted by the coder, 2026-12-10 |
+| R4 at its generator high end (40), `drop` 0 | 149; −2.04 (1; −0.14) | 584; −3.27 (5; −1.17) |
+| R4 at its generator high end, `drop` 0.005 | 2,226; −7.04 (20; −5.14), counted by the coder, 2026-12-10 | 2,240; −8.27 (20; −6.17), counted by the coder, 2026-12-10 |
 | R4 at the default margin, `drop` 0.005 | 3; −0.24 (0; 1.66), counted by the coder, 2026-12-10 | 14; −1.07 (0; 1.03), counted by the coder, 2026-12-10 |
 | R3 at `rim_back`'s human low end (22.65; 18.14) | 2,087; −5.23 (19; −2.35) | 2,244; −8.24 (20; −5.63) |
 | R3 at its human high end (43.33; 40.98) | 0; 15.45 (0; 18.33) | 0; 14.60 (0; 17.21) |
@@ -5328,9 +5341,9 @@ The rows at `drop` 0.005 replace rows the writer counted at `drop` 0.001, the ol
 reading falls by exactly the change in `drop`, so each least is that row's less 4 (the forty's
 too); the counts of failing bodies cannot be had by arithmetic, and were counted by the coder of
 BR7 on 2026-12-10 over the emitted nodes (the grid test `the_brows_r4_at_the_ends_over_review_4s_grid`,
-the forty's in `the_brows_readings_over_the_forty`), with every least as printed but one: the
-women's least at the generator's high end comes out −3.27 at `drop` 0 and −8.27 at 0.005, the
-printed −3.28 and −8.28 being the writer's probe's −3.275 rounded a second time. At the new top R4
+the forty's in `the_brows_readings_over_the_forty`), with every least as printed (the women's
+least at the generator's high end, −3.2742 at `drop` 0 and −8.2742 at 0.005 by review
+rev-brow/2's probe, was first printed −3.28 and −8.28, the writer's −3.275 rounded twice). At the new top R4
 refuses some default faces of the grid by name (3 men and 14 women, the smallest heads); it holds
 on the forty.
 
@@ -5375,13 +5388,17 @@ end (the frontotemporale is on the temporal line above the tail: a comparison, n
 corner's depth, 24.01; 22.84 behind the sellion, against Young 1993's Table 22 line just medial
 of the inner corners at 12.87; 11.42 behind it (at least 11 apart under either reading).
 
-*BR7. The build item (one coder).* It depends on nothing unmerged.
+*BR7. The build item (one coder).* It depends on nothing unmerged. **Status:** built
+(`fe92524d`), reviewed (`C:/lv/lanes/rev-brow/2/REPORT.md`: merge after fixes), fixed; the fix
+round not re-reviewed.
 - **Files.** `crates/specula-model/src/homo/facies.rs`:
   - `Face`: `brow_height` becomes `brow_drop` (default 0; generator range −0.005 to 0.005, both ends the
     engine's own, no human range; `Source::Engine`); new `brow_orbit_height` (default 0.0332; 0.0328 by sex; generator 0.026
     to 0.040; `Source::Filed` with B11's `section14` id and Scarlat's sample) and
     `brow_rim_back` (default 0.03299; 0.02956; generator 0.018 to 0.044; B11's `section15` id
-    and Young 1993's sample, this row's n). The table's brow rows in the order `ridge`, `drop`,
+    and Young 1993's sample, this row's n). Both are carried on `inner`, the feature's first
+    point, as every feature's numbers are; `orbit_height` places `orbit` and `rim_back` places
+    `outer` (the lead's decision on review rev-brow/2's finding 4). The table's brow rows in the order `ridge`, `drop`,
     `length`, `orbit_height`, `rim_back`. Scarlat's and Young 1993's rows are filed constants
     with their samples (a new sample each; Young 1993 is not `young_sample`'s design values),
     typed against B11 as they are entered.
@@ -5458,8 +5475,10 @@ of the inner corners at 12.87; 11.42 behind it (at least 11 apart under either r
   375), so the new `orbit` pair is 376 and 377, and every emitted node after the brow's moves
   two places (the cheeks' from 376 and 377 to 378 and 379, the chin's, the hands', the feet's);
   no test reads an emitted index (the nodes view's `FACE_FRONT`, and its label test's
-  `text(377)`, are a recording, and the live nodes-view tests count nodes as they come); the
-  coder confirms by the run.
+  `text(377)`, are a recording); the live nodes-view tests do not all count nodes as they come:
+  `a_picture_is_charged_for_what_is_shown_not_for_the_limits`
+  (`crates/specula/src/nodes_view/tests.rs`) pins the head's node count and its concise cut, 67
+  and 19 before BR7, 69 and 21 after it (review rev-brow/2, finding 2, moved in the fix round).
 - **What may not move:** the anchor (every other `ANCHOR` row, `anchor_holds`, F3's guard),
   the gauge (H1 to H5 and the glabella's pinned reading, 8.83; 9.13; `caput`'s `NODES` lists
   `head.brow_l.peak` and no row of the gauge reads it, as review rev-brow/1 found), the chin
