@@ -186,8 +186,8 @@ entry with no need can be built on Scintilla as it is.
 | smoke | `smoke_puff` | oneshot | `radius` m 0.6 (0.1..5) | P | none | none |
 | smoke | `steam` | loop | `rate` /s 6 (0.5..40) | P S | none | none |
 | smoke | `smoke_column` | loop | `height` m 12 (3..60) | P | none | E8 |
-| lightning | `lightning` (thunder, strike) | oneshot | `from_height` m 30 (5..300), `branches` count 3 (0..8), `strikes` count 2 (1..3), `jag` ratio 0.25 (0..0.6), `thunder` bool true | P L D S | `strike` (conducts, ignites) | E1, E4 |
-| lightning | `arc` (zap, electric) | beam | `jag` ratio 0.3 (0..0.6), `reshape` hz 12 (1..30), `width` m 0.03 (0.005..0.3) | P L S | `strike` per contact, optional | E1, E4 |
+| lightning | `lightning` (thunder, strike, `lightning_shot`) | oneshot | `from_height` m 30 (0..300), `reach` m 10 (0.1..300), `temperature` K 30,000 (8,589..30,000), `power` W/m 7.12e5 (3.9e5..1.3e6), `strikes` count 2 (1..3), `turn` deg 16 (0..about 38.8), `scatter` m 0 (0..50), `width` m 0.1 (0.005..1), `branches` count 3 (0..8), `branch_depth` count 2 (1..2), `lean` deg 20 (0..45), `fade_top` ratio 0.15 (0..0.5); refused (`governor_missing`) until the flash governor exists | P L (D, the scorch, and S, `thunder`: deferred, "Lightning, as numbers", "Also left out") | `strike`: deferred to stage 10 (same) | E1, E4, L3 |
+| lightning | `arc` (zap, electric, `lightning_stream`) | beam | `reach` m 1 (0.05..30), `temperature` K 30,000 (8,589..30,000), `turn` deg 16 (as `lightning`), `restrike` s 1.5 (1.0..10), `width` m 0.003 (0.0005..0.3), `glow` m 0.05 (0..0.3), `branches` count 0 (0..8), `branch_depth` count 1 (1..2), `scatter` m 0 (0..5); refused (`governor_missing`) until the flash governor exists | P L | `strike`: deferred to stage 10 ("Lightning, as numbers", "Also left out") | E1, E4, L3 |
 | lightning | `spark_shower` | oneshot | `count` count 40 (5..200), `speed` m/s 3 (0.5..12) | P S | none | none |
 | beam | `laser` | beam | `width` m 0.02 (0.002..0.5), `glow` ratio 1 (0..3), `impact` bool true, `hum` bool true | P L S | heat at the end, optional | E1, E4 |
 | beam | `bolt` (blaster, tracer) | loop (a projectile) | `length` m 0.8 (0.1..5), `width` m 0.04 (0.005..0.3) | P L S | none | E1 |
@@ -2436,9 +2436,10 @@ its own entry (below); it never edits the library.
   least 0.40 s apart: BT.1702's 360 ms (R8-C5/C5-5) is between leading edges on the screen, and a
   stroke shown one frame late with the next on time are 0.40 s less a frame apart, which is 0.36 s
   at 25 frames a second (the 0.34 s written here before was 0.36 s less a 50 Hz frame, under
-  BT.1702's spacing at 50 Hz; review `rev-fxnum2/1`, minor 12). An `arc` restrikes at most once in
-  any second and between restrikes re-seeds only the finest level of its path, at a rate the
-  per-entry checks hold ("Lightning, as numbers", S3 to S5). Both refuse to compose
+  BT.1702's spacing at 50 Hz; review `rev-fxnum2/1`, minor 12). An `arc` restrikes every 1.0 to
+  10 s and between restrikes takes whole new shapes at least 0.55 s apart, its restrikes, new shapes
+  and light counted together, so that any one second holds at most three of its transitions (the
+  section "Lightning, as numbers" holds the arithmetic, S1 to S5). Both refuse to compose
   (`governor_missing`) until the governor below exists.
 - **Photosensitivity, in combination** (many flashes at once). The per-effect check cannot see
   several instances (VFX.md says so); the flash watch sees the final image but only warns.
@@ -2451,17 +2452,21 @@ its own entry (below); it never edits the library.
   particles of other kinds, decal and sound unchanged, and reported (`flash_governed` in
   `vfx_info` and the frame's problems). Deterministic: cues arrive on ticks, in order. The flash
   watch stays the last word on the image.
-  **Added 2026-12-10 for lightning** ("Lightning, as numbers", S6; review `rev-fxnum2/1`, finding
-  2 and answer (c)): the governor covers **loops** as well as one-shots (an `arc`'s restrikes and
-  light are a train with known times, entered as a one-shot's onset is, each restrike once); **light
-  pulses** across every instance in view are at most three in any second, each past the third
-  dimmed so that its change is under 0.1 of relative luminance (R8-C5/C5-2), since a stroke's light
-  covers the whole view; **thin lines in one 10° field add their changing areas**, and past
-  `flash.rs`'s significant change their new shapes in that field are counted together and held to
-  six a second; and the **extended clause**: no 10° field of the frame may hold four or more
-  transitions in every second of a five-second run (IRIS's extended failure, R8-C5/C5-6;
-  BT.1702's caution on runs over 5 s, C5-5), a loop's restrikes dimmed first. The commit that
-  builds it sets `specula-effectus`'s `GOVERNOR` true, which lifts `governor_missing`.
+  **Added 2026-12-10 for lightning** ("Lightning, as numbers", S6, holds the arithmetic; reviews
+  `rev-fxnum2/1`, finding 2 and answer (c), and `rev-fxnum2/2`, finding 4): the governor covers
+  **loops** as well as one-shots (an `arc`'s restrikes and new shapes are a train with known times,
+  entered as a one-shot's onset is, each restrike once), and a line's transitions (its strokes, its
+  new shapes and its light's changes) are counted together in any one second; **light pulses**
+  across every instance in view are at most three in any second, each past the third dimmed so that
+  its change is under 0.1 of relative luminance (R8-C5/C5-2), since a stroke's light covers the
+  whole view; **changing areas** (the new shapes and strokes of every line in view) are summed
+  **over the whole view**, as these decisions keep the governor's sums until its own design reasons
+  otherwise, against a threshold read **in the viewer's 10° field** (R8-C5/C5-4: 341 × 256 px on
+  1024 × 768, 2.775% of the view), never in the camera's degrees; and the **extended clause**: the
+  view may not hold four or more transitions in every second of a five-second run (IRIS's extended
+  failure, R8-C5/C5-6; BT.1702's caution on runs over 5 s, C5-5), a loop's restrikes dimmed first.
+  The commit that builds it sets `specula-effectus`'s `GOVERNOR` true, which lifts
+  `governor_missing`.
 - **The low end.** The reference is the Intel iGPU: `max_particles` 4,000 and `fill_cap` 1.5
   screens there. Weather is the hard case: `rain` follows the camera in a box of `area` metres and
   its default rate is set so that it fits in a third of the integrated budget at 720p (to be
@@ -2775,11 +2780,10 @@ So particles already work in a 2D game; what the 2D variant needs is E7 (no moti
 Status: **round 3, text only; nothing of it is built.** Round 2 (lane `m6-fx-fulgur`, `a879cee5`) was
 reviewed (`C:/lv/lanes/rev-fxnum2/2/REPORT.md`: six majors, ten minors) and **narrowed on the lead's
 decision of 2026-12-10**: this round keeps what can be built on the engine's safety model as it
-stands and moves the rest to texts of their own (below). It **has not been re-reviewed**. **Not yet
-rewritten in this round** (a hand-back stopped it): the lightning lines of "Budgets and safety"
-(they still say round 2's reading: the 10° field per field and the arc's finest-level re-seed) and
-the first design table's `lightning` and `arc` rows (still the 2026-11-24 design). The wind is
-the next section, "Wind, as numbers", and is not part of this round.
+stands and moves the rest to texts of their own (below). The lightning lines of "Budgets and
+safety" and the first design table's `lightning` and `arc` rows are brought in line with it, and
+the lead's answers to its questions are written where each belongs. **Round 3 is not reviewed.**
+The wind is the next section, "Wind, as numbers", and is not part of this round.
 
 The owner, 2026-12-10: "a temporary line would be linked between a caster and a character, or from
 the sky to the ground, the lightning would be linked, and the appearance would be random during it's
@@ -2865,7 +2869,8 @@ Read on this branch:
   settle it, was not read. No ratio of a branch's length to its parent's. **R8-C1/C1-4:** the main
   channel radiates 3.9 × 10⁵ to 1.3 × 10⁶ W/m (a list item under the one-word label "Wattage:"); the
   plasma is a few centimetres across and the thick look is the glow; side channels are dim, with no
-  data.
+  data. **The lead (2026-12-10, question 2):** `power` stays `Calculated`, and a two-word label for
+  the wattage's item is asked of the research side in R-fulgur-1 (deferral (iii)).
 - **R8-C5/C5-2** (WCAG 2.2): a flash is a pair of opposing changes of 10% of relative luminance; no
   more than three flashes in any second; "Note 3", a saturated red is R/(R+G+B) ≥ 0.8.
   **R8-C5/C5-4:** the 10° field is 341 × 256 px on a 1024 × 768 screen at desktop distance, and G176
@@ -2906,7 +2911,9 @@ A `lightning` given `from_height` 0 by its caller is the shot's geometry. **No l
 with a rise its length is at least `from_height`, and without one and without a target it is
 `reach`, whose range starts above 0. "The holder's direction" is today's (`eval.rs:970-973`): the
 composer gives the emitter no direction, so a line with no target and no rise runs up the holder's
-+Y, and a game aims a gun by turning its holder. The values the aliases set are the engine's own (a
++Y, and a game aims a gun by turning its holder: **the lead's choice** (2026-12-10), until the text
+on an end at a named node (iv) says otherwise. **The lead (2026-12-10, question 3):** `reach` stays,
+the engine's own: 10 m for the shot, 1 m for the arc. The values the aliases set are the engine's own (a
 shot is thin, one stroke, from the muzzle at full brightness; a stream is a bolt's width), each said
 in the alias's `about`; `lean` is not set by the shot, since it acts only with a rise.
 
@@ -2919,8 +2926,10 @@ law on a segment is not uniform). `u₁`, `u₂` are `noise::unit` of the stroke
 `cos` `dmath`'s, so the glow on the same schedule lands with its channel. **0 means it strikes the
 target to the bit**: the offset is not applied. Once a stroke, not once a flash: every stroke is
 already a new path (a real flash's strokes share their channel, R8-C1/C1-2, which no drawn stroke
-does), and one law serves both entries. **Why a radius, not an angle:** a game asks "within 2 m of
-the target", the same at any range.
+does), and one law serves both entries. **The lead (2026-12-10, question 4):** once a stroke stays;
+the owner's words fit it ("a lightning effect doesn't need to be shown striking in the same place,
+maybe in general direction"). **Why a radius, not an angle:** a game asks "within 2 m of the
+target", the same at any range.
 
 **`lean`** (deg, `look`: it orients what is drawn; no source measured it), with a rise only: each
 stroke's end A moves sideways by `rise × tan λ`, `λ` uniform in [0, `lean`], `φ` uniform round the
@@ -2936,7 +2945,8 @@ m line's top moves at most 10.92 m and its length grows to 31.93 m (calc3.out).
   new path seed (as today). Its alpha rises to its peak at birth, falls over `alpha.decay` (0.08 s) to
   `alpha.between` of the peak and holds that level flat to the stroke's end; the glow is the same
   curve on the same schedule; **the light follows the channel** (L3: `Light::follows`), its level the
-  channel's curve and its place the channel's end B, so it changes only when the channel does. Every
+  channel's curve and its place the channel's end B (**the lead's choice**, 2026-12-10), so it
+  changes only when the channel does. Every
   stroke lives as long as the gap to the next, so the line is linked from its first stroke to its
   last, and steady between strokes (a continuing current, J13-1, drawn as a flat glow). The last
   stroke ends from `between` to nothing at the end of its life.
@@ -3136,6 +3146,8 @@ Written against the engine's checks as they are coded. The reference view (`flas
   1.0800 s (`n` = 1, `P` = 1.0) and 1.0904 s with `n` ≥ 2 (`P` = 9.901), 1.04 and 1.05 s on the
   screen. With `r = n / P` and no margin, 837 of those values take an extra shape (the seed L5's test
   catches). At the defaults (1.5 s): `n` = 2, `q` = 0.75 s, `r` = 1.332, the least span 1.50 s.
+  **The lead (2026-12-10, question 5):** these limits (restrike 1.0 to 10 s, new shapes at least
+  0.55 s apart) stay until deferred text (i) is measured.
   `lightning` is not held: its strokes are S1, and a game that repeats it is S6's.
 - **S6. Several at once: the governor's** (stage 1c; "Budgets and safety"). In the drawn frame, at
   the real camera, summed over every instance: (a) **light pulses**: at most three in any second,
@@ -3235,7 +3247,9 @@ flagged name in L5's batch (question 1).
   form `r = 10 · I^0.65` m with I in kA, not filed; the share of flashes with several ground
   contacts; and a channel's inclination from the vertical, which would source `lean`), each from an
   open source; then `attach`, the end at the first thing the leader would meet, a physics query once
-  a flash at the tick it starts (F2), bounded, off the engine thread when it walks (rule 15). **What
+  a flash at the tick it starts (F2), bounded, off the engine thread when it walks (rule 15).
+  **R-fulgur-1 is to be sent** (the lead, 2026-12-10, question 6), with the channel's inclination
+  and a two-word label for R8-C1/C1-4's wattage added to it. **What
   the review found** (minor 7): J13-1's row is "Where it attaches", and its 90 m is one typical
   height, not a bound.
 - **(iv) "An end at a named node".** To be written soon: a caster's hand is the owner's own case.
@@ -3276,9 +3290,14 @@ merged with the working line.
 | **L5. `lightning` and `arc`** | `specula-effectus/src/entries/fulgur.rs` (new), `entries/mod.rs`, `table.rs` (the rows, `flashes_by_design`, `duration` for a `beam`, `:217`), `compose.rs` (`duration` for a `beam`, `:408`), `edit.rs` (`froude`: a beam emitter's times held, its lengths scaled), the doc table's rows (its ignored test writes them), the unsourced list's row for `strikes` | every argument, constant and measure above as data, each `Filed` row resolved by D (seed: a row's words changed: D refuses); `turn_of_jag` recomputed over seeds 0..1023 equals the pinned rows, and `turn`'s ends are its last rows (seed: a row moved by 1°); the colour at 30,000 K is `#A2BBFF`, at 20,000 K `#ABC1FF`, at 12,000 K `#C1D1FF` (seed: interpolating in T gives `#C4D3FF` at 12,000 K; at 25,000 K both give `#A6BEFF`, so that point cannot be the seed: calc3.out); **S1**: the strokes are born at `k × (0.36 + 1.0/25.0)` s, written in the test as those two literals, at every corner and at `size` 0.1 and 10 (seeds: `bursts.time` 0.3; `froude` scaling them, 0.126 s at 0.1); **S2**: each stroke's alpha has one maximum and a flat level after `alpha.decay` (seed: a key above `between`); **S3**: `Effect::parse` accepts every corner (seed: `lightning`'s `reshape` 5.1: 9 shapes, 5 flashes, refused); **S5**: for `restrike` 1.000 to 10.000 by 0.001, `⌈r P⌉ = n` in `f32` and every four successive transitions of the composed schedule are at least `1.0 + 1.0/25.0` s apart, written as those literals (seeds: `restrike`'s least 0.9, 0.98 s; `arc.channel.reshape` 0.45 s, 0.90 s; `r = n / P` with no margin, 837 values); `thunder_delay(d)` and `rumble(D)` against the hand values above (seed: 340 m/s); `flash_class` is `red` for a red `core` (seed: the class from `temperature` alone) and `small` for `lightning_shot` with `light` off, 6,105 px (seed: the threshold read as 0.25 × 120² = 3,600 px, the camera-degree field: `general`); a stroke and its glow at the corner are 640 particles (seed: the glow with branches, 1,152); the measured check at the defaults over eight seeds (`tests.rs:754`) and **the ignored corner test beside it, which L5's batch runs**; L2's engine-half tests; the pinned constants set against the picture check, its pictures kept and looked at by a model that did not take them | L1, L2, L3; the schema's B (`Constant`, `Entry.constants`) and C (`Measure`, `Value::Num`, `Entry.measures`), which build those pieces (the schema's build list, opening paragraph): question 1 | no (after L3) |
 
 Every item's batch runs the effects crate's whole-table tests, which pick the entries up by their
-being in the table.
+being in the table. **The lead (2026-12-10, question 1):** L5 waits for the schema's items B and C
+as well as L1, L2 and L3, and L2's engine half is tested in L5's batch.
 
 ### Questions for the lead, each with the answer I would choose
+
+All six were answered by the lead on 2026-12-10, each as the writer would choose; each answer is
+written where it belongs: 1 under the build list, 2 under "What the sources give", 3 under the
+ends, 4 at `scatter`, 5 in S5, 6 in deferral (iii).
 
 1. **Where L2's engine half and L5's schema pieces fall.** L2 has nothing to refuse until L5 puts a
    flagged name in the table, and L5 needs `Constant` and `Measure`, which the schema's list gives to
