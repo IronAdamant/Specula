@@ -767,12 +767,35 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
 - **The check `rolling`** (`checks::check_rolling`): each `wheel*` bone's rim point touching the
   ground, followed as a point of the wheel a millisecond either side of each frame, against the
   ground the clip travels, in the ground plane (the contact point's upward acceleration is not
-  slip). **Its limit is the greater of `[motion] rolling_cm_s` (1 cm/s by default) and
-  `rolling_share` (0.005 by default) of the clip's ground speed** (its `distance` over its
-  `duration`); the answer's detail gives the ground speed, both limits and `limit_by_share`.
-  The floor decides at a walking pace; the share at speed, where the cubic keys between the
-  generator's samples (120 Hz at most) read up to 1.31 cm/s at Froude 20 (the cart; the car
-  1.05, the truck 0.82), the same relative accuracy as a slow roll. It is one of `CHECKS` (so
+  slip). **Its limit is `[motion] rolling_cm_s` alone (1 cm/s by default), at any speed**
+  (built 2026-12-11, not reviewed). **A roll keyed under about 48 keys a turn slips between its
+  keys as it is played** (the wheel's angle is a cubic through its keys, which leaves the exact
+  angle between them), and the check reads that slip; the answer's detail says why a roll fails:
+  `keys_per_turn_least`, over the wheels followed, the least of a wheel's keys over the turns it
+  makes (its own rotation track's key intervals over the angle turned from key to key, the
+  shorter way round; a wheel that turns less than a thousandth of a turn is left out, and with
+  none turning the field is not given), beside `ground_speed_cm_s` (the clip's `distance` over
+  its `duration`, whether the root carries it or the clip travels in place) and `floor_cm_s`.
+  **The plan keys its roll by the turn**: the roll is one turn of every wheel (they share one
+  radius), and where the anim library's default (48 keys a clip, at least 30 and at most 120 a
+  second) would key it under 48 times, a roll shorter than 0.4 s, the clip says its `rate`
+  (48 over its duration, rounded up); the shortest roll, 0.05 s, is keyed 960 times a second,
+  which is the anim library's most for a generator's `rate` (it was 120, with no reason stated
+  since the first generator; what bounds the work is the 24,000 frames × bones a clip, and the
+  clip format has no rate of its own). Measured on the exact roll at Froude 2, 8 and 20 (the
+  check's slip, cm/s): at 48 keys a turn at most 0.49 (the truck at Froude 20; the car 0.37,
+  the cart 0.29; wheels of 3 mm, 1.5 cm and 5 cm on a bare rig 0.10, 0.36 and 0.21); at 64 at
+  most 0.29 and at 96 at most 0.21, where the rate allows them (a 5 cm wheel at Froude 20 reads
+  about 0.2 at any count from 48: the check's own arithmetic over a 0.1 s clip); at the old
+  keying, 2.60 for a 5 cm cart wheel at Froude 20 (12 keys a turn) and 4.11 for a 1.5 cm one
+  (7). At a given count the slip grows with the ground speed, 0.0005 to 0.0007 of it at 48 keys
+  a turn for wheels of 5 cm and more, so larger wheels rolled fast read more: a 2 m
+  wheel at Froude 20 (19.8 m/s) reads 1.19 at 48 and 0.62 at 64, and a 20 m wheel reads at
+  least 1.5 at any count, the check's own single-precision arithmetic at 125 m of travel (not
+  settled: the lead's). **The share went** (review rev-machina/2, finding 1): it was set on the
+  premise that the slip read between keys grows with the speed alone, but it follows the angle
+  turned per key, so a fast one-turn roll keyed at most 120 times a second failed its own
+  check while the share let a real slide of 2 to 4 cm/s pass at speed. It is one of `CHECKS` (so
   `[motion.allow]` can exempt it), and `check_clip` runs it on every clip of a rig with wheels,
   so the engine's checks run it too. **A rig without wheels gets no `rolling` line at all**,
   neither run nor skipped, where the lead's decision of 2026-11-28 said "reported as not
@@ -780,7 +803,8 @@ beyond the code's own notes (`plans/wheeled.rs`, `gen/mechanism.rs`):
   skipped: rolling" on film sheets and in tool answers), so the lead accepted it as built
   (2026-12-10); the Sepulcra test holds that every check that applies runs there. A wheel that
   cannot be followed (its matrix has no inverse) is named in `skipped` and left out of
-  `wheels_checked`. Every library kind rolls under the limit up to Froude 20. The foot-sliding check does
+  `wheels_checked`. Every library kind, and the cart on wheels of 1.5 to 5 cm, rolls under half
+  the limit up to Froude 20. The foot-sliding check does
   not hold a wheel: it measures a foot bone's head, which on a wheel is the hub, moving at the
   ground speed.
 - **Tests** (`src/tests_wheeled.rs`, `tests/wheeled.rs`): every number at its least and at its
