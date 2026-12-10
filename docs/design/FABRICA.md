@@ -6632,6 +6632,15 @@ no move or offset is a fixed share of `B`, and each free length moves with `FL`,
   13.48, 10.12 to 16.53, 7.14 to 11.91; 7.49 to 11.51, 9.42 to 14.55, 7.08 to 10.97. The
   hinge's placeholder heights (part 7) 15.19 to 24.33 and 11.38 to 18.23; 14.19 to 22.50 and
   10.67 to 16.92.
+- **What a test pins of these, as built** (review `C:/lv/lanes/rev-digiti/2/REPORT.md`, finding 8).
+  The grid test (`the_toes_emit_over_review_4s_grid`) pins two columns, the least `free` and the
+  least margin of the fifth's tip over the lateral ball point, and they are now **one quantity
+  read twice**: `u_5` = `BL` − `drop` is the lateral point's along exactly, so toe 5's `free` is
+  measured from the point the second column measures from. Beyond "every body's plan emits" (the
+  three relations of part 9 hold) and "toe 5's `free` the least", **none of the grid's figures
+  above for toes 2 to 4 is pinned by a test** (their moves, `free`, toe 2 ahead of the hallux, the
+  line margins, the offsets from the hinge's line, the hinge's heights): they rest on round 2's
+  throwaway test. **Owed, not built:** pins of part 8's grid figures for toes 2 to 4.
 
 *9. Relations, refused by name* (`PlanRefused::Foot(Relation{..})`, as part 7 of "The toes,
 placed"; each with its seeded fault in part 11).
