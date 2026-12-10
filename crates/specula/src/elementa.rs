@@ -1070,6 +1070,9 @@ pub struct Host {
     /// Predictions in flight (`elementa_check`): kept across a reset, each answers about the
     /// state it was asked from.
     pub checks: crate::elementa_tools::Checks,
+    /// [`Host::config`] shared with the write policy's fire rule (`None`: to be made again, after
+    /// the file was read, a load or a reset).
+    shared: Option<std::sync::Arc<Config>>,
 }
 
 /// What a save's `elementa` section holds, parsed (on a worker) and checked.
@@ -1206,6 +1209,14 @@ impl Host {
         }
     }
 
+    /// [`Host::config`], shared (made again only when it may have changed).
+    pub fn shared_config(&mut self) -> std::sync::Arc<Config> {
+        if self.shared.is_none() {
+            self.shared = Some(std::sync::Arc::new(self.config()));
+        }
+        std::sync::Arc::clone(self.shared.as_ref().expect("made above"))
+    }
+
     /// The config that runs now (the simulation's, else the one a new one would start with).
     pub fn config(&self) -> Config {
         match (&self.sim, &self.base) {
@@ -1223,6 +1234,7 @@ impl Host {
             return;
         }
         let now = world.files().get(FILE).map(|f| (f.hash, std::sync::Arc::clone(&f.text)));
+        self.shared = None;
         let first = !self.file_seen;
         self.file_seen = true;
         self.file = hash;
@@ -2249,6 +2261,74 @@ pub fn fire_newly_takes(old: &Config, new: &Config, e: &Entity) -> bool {
     fire_newly_reaches(old, new, e) && effect_on(new, e) == 3
 }
 
+/// Whether fire, under `config`, takes `e` whole when it burns out (it and everything below it):
+/// its material leaves nothing and it is not fireproof itself. What is below it is not looked at
+/// (a fireproof thing there, or more than [`MAX_WALK`], makes fire char it instead), since either
+/// can be taken away later by a write the fire rule does not see: the rule counts what fire may
+/// take, not what it would take today.
+fn taken_whole(config: &Config, e: &Entity) -> bool {
+    !fireproof(e) && effect_on(config, e) == 3
+}
+
+/// Whether a thing from `parent` up (by parent ids, at most the world's depth) is one fire takes
+/// whole ([`taken_whole`]).
+fn under_taken(config: &Config, world: &World, parent: Option<u64>) -> bool {
+    let (mut at, mut depth) = (parent, 0);
+    while let Some(id) = at.filter(|_| depth <= crate::world::MAX_DEPTH) {
+        let Some(e) = world.get(id) else { return false };
+        if taken_whole(config, e) {
+            return true;
+        }
+        at = e.parent;
+        depth += 1;
+    }
+    false
+}
+
+/// Entities below a thing the fire rule reads at most, looking for another agent's things in a
+/// region claim; past it the write is refused (`check_ceiling`): a lead or the owner may make it.
+pub const FIRE_RULE_READS: usize = MAX_WALK;
+
+/// The fire rule (review 3 of the elements lane, M1; the lead's decision of 2026-11-25, "a write
+/// may not turn fire on another agent's claimed things"): a write by `w` of an entity (its
+/// `element` prop, a tag `elements.json` maps, its `fireproof` taken away, or a move under such a
+/// thing) after which fire, under the running `config`, newly takes it whole, or a thing above it
+/// whole, is refused `claimed` when that would take another agent's claimed thing below it (a
+/// path claim on a thing below it, or a thing below it in a region claim), naming the claim, its
+/// holder and the claimed thing. The thing itself, and what is above it, are the claims check's
+/// own. Spawns are not looked at: a new thing has nothing below it. A lead and the owner are not
+/// asked (the write policy does not call it for them), as for an `elements.json` write.
+pub(crate) fn fire_rule(config: &Config, claims: &crate::claims::Claims, world: &World, change: &crate::world::Change, w: crate::journal::Writer, now: std::time::Instant) -> Result<(), WorldError> {
+    let crate::world::Change::Set { before, after, .. } = change else { return Ok(()) };
+    if world.get(after.id).is_none() || !(taken_whole(config, after) || under_taken(config, world, after.parent)) {
+        return Ok(());
+    }
+    // (Recorded without its state before: taken as newly taken.)
+    let was = before.as_deref().is_some_and(|b| taken_whole(config, b) || under_taken(config, world, b.parent));
+    if was {
+        return Ok(());
+    }
+    let path = world.path_of(after.id);
+    match claims.claimed_below(world, after.id, w, now, FIRE_RULE_READS) {
+        crate::claims::ClaimedBelow::Free => Ok(()),
+        crate::claims::ClaimedBelow::Claimed(c, id) => {
+            let claimed = world.path_of(id);
+            let message = format!(
+                "after this write fire takes {path} whole when it burns out, with everything below it, and {claimed} below it is held by {}'s claim {}: a write that turns fire on another agent's claimed things is refused (a lead or the owner may make it; the holder may make its own things burnable)",
+                c.owner, c.id
+            );
+            Err(crate::claims::Claims::refusal(c, now, message).with("entity_path", claimed.as_str()).with("burnable", path.as_str()))
+        }
+        crate::claims::ClaimedBelow::Ceiling(read) => Err(WorldError::new(
+            "check_ceiling",
+            format!("after this write fire takes {path} whole when it burns out; the fire rule read {read} things below it, its ceiling, looking for another agent's things in a region claim, and cannot say for the rest: a lead or the owner may make it"),
+        )
+        .with("read", read as u64)
+        .with("ceiling", FIRE_RULE_READS as u64)
+        .with("burnable", path.as_str())),
+    }
+}
+
 /// Things a claims check reads in one step of its step job (each a lookup and a walk up its
 /// parents; one under another's claim also what it is under both files).
 pub const CLAIM_READS_PER_STEP: usize = 2_048;
@@ -2702,6 +2782,17 @@ impl crate::Engine {
         let started = std::time::Instant::now();
         if self.elementa_tick_body() {
             self.elementa.note_ms(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.elementa_share_config();
+    }
+
+    /// The write policy's fire rule reads the config fire runs under from the swarm: brought up
+    /// to date after each of Elementa's ticks, a load and a reset (a pointer compared when nothing
+    /// changed).
+    pub(crate) fn elementa_share_config(&mut self) {
+        let c = self.elementa.shared_config();
+        if !std::sync::Arc::ptr_eq(&c, &self.swarm.fire) {
+            self.swarm.fire = c;
         }
     }
 

@@ -121,6 +121,10 @@ pub struct Swarm {
     usage: BTreeMap<String, Usage>,
     /// Counts the cost view's updates ([`Usage::last`]).
     usage_clock: u64,
+    /// The elements config fire runs under (Elementa's, kept here by the engine after each of its
+    /// ticks, a load and a reset; the built-in one until then): what the write policy's fire rule
+    /// reads ([`crate::elementa::fire_rule`]).
+    pub(crate) fire: std::sync::Arc<specula_elementa::Config>,
 }
 
 /// One agent's use of the engine since it started (the editor's cost dashboard).

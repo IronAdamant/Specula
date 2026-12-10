@@ -1683,6 +1683,7 @@ impl Engine {
         self.trace.clear();
         self.physics.reset();
         self.elementa.reset();
+        self.elementa_share_config();
         // Live Lex runs presented into the old world: callers stop them and say so (world_load
         // with `Live::stop_all`, save_read with the save's runs in `Live::apply_state`), keeping
         // perf.toml's [lex_live] limits.

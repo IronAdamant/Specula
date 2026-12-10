@@ -167,6 +167,16 @@ impl Claim {
     }
 }
 
+/// What [`Claims::claimed_below`] found below a thing.
+pub(crate) enum ClaimedBelow<'a> {
+    /// No claim that stops the writer holds anything below it.
+    Free,
+    /// This claim holds this entity below it.
+    Claimed(&'a Claim, u64),
+    /// The walk for region claims read this many entities, its ceiling, and found none.
+    Ceiling(usize),
+}
+
 /// Every live claim.
 #[derive(Default)]
 pub struct Claims {
@@ -458,6 +468,46 @@ impl Claims {
     pub fn blocking_entity<'a>(&'a self, path: &'a str, at: Vec3, w: Writer, now: Instant) -> Option<&'a Claim> {
         let blocked = |c: &&Claim| !c.lets(w, now);
         self.covering(path).find(blocked).or_else(|| self.by_ids(&self.regions).filter(blocked).find(|c| c.scope.contains_point(at)))
+    }
+
+    /// Another agent's claimed thing strictly below entity `root` (review 3 of the elements lane,
+    /// M1): what fire taking `root` whole, with everything below it, would take of claims that stop
+    /// `w`. A path claim below `root`'s path counts when an entity is at its path (the lowest such
+    /// path first); a region claim counts for a thing below `root` whose origin it holds, found by
+    /// a walk of what is below `root` (children in order, depth first) that reads at most `most`
+    /// entities, and only while a region claim stops `w`.
+    pub(crate) fn claimed_below(&self, world: &World, root: u64, w: Writer, now: Instant, most: usize) -> ClaimedBelow<'_> {
+        let blocked = |c: &&Claim| !c.lets(w, now);
+        let path = world.path_of(root);
+        for c in self.below(&path).filter(blocked) {
+            if let Scope::Path(p) = &c.scope {
+                if let Ok(id) = world.resolve(&crate::world::EntityKey::Path(p.clone())) {
+                    return ClaimedBelow::Claimed(c, id);
+                }
+            }
+        }
+        let regions: Vec<&Claim> = self.regions().filter(blocked).collect();
+        if regions.is_empty() {
+            return ClaimedBelow::Free;
+        }
+        let (mut stack, mut read) = (vec![root], 0usize);
+        while let Some(at) = stack.pop() {
+            let children: Vec<u64> = world.children_of(Some(at)).collect();
+            for c in children.iter().rev() {
+                read += 1;
+                if read > most {
+                    return ClaimedBelow::Ceiling(most);
+                }
+                if let Some(e) = world.get(*c) {
+                    let p = e.world_position();
+                    if let Some(claim) = regions.iter().find(|r| r.scope.contains_point(p)) {
+                        return ClaimedBelow::Claimed(claim, *c);
+                    }
+                }
+                stack.push(*c);
+            }
+        }
+        ClaimedBelow::Free
     }
 
     /// The structured refusal [`Claims::check`] gives, for claim `c` (`claimed`).

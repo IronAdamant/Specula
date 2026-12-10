@@ -493,13 +493,33 @@ fn joint_rules(claims: &Claims, world: &World, change: &Change, w: Writer, now: 
     Ok(())
 }
 
-/// Claims and the joint rules for one step of a write by `w` (see [`check_changes`]).
-fn claims_step(claims: &Claims, world: &World, change: &Change, w: Writer, now: Instant, joints: bool) -> Result<(), WorldError> {
+/// Claims, the joint rules and the fire rule for one step of a write by `w` (see
+/// [`check_changes`]).
+fn claims_step(claims: &Claims, fire: Option<&specula_elementa::Config>, world: &World, change: &Change, w: Writer, now: Instant, joints: bool) -> Result<(), WorldError> {
     claims.check(world, std::slice::from_ref(change), w, now)?;
     if joints {
         joint_rules(claims, world, change, w, now)?;
     }
-    Ok(())
+    fire_step(fire, claims, world, change, w, now)
+}
+
+/// The elements config the fire rule holds `w`'s write to: the one fire runs under, or `None` for
+/// a lead or the owner, who may turn fire on another agent's claimed things as they may write an
+/// `elements.json` that does (the lead, 2026-11-25; AUTHORITY.md: authority from the operator's
+/// grants, never from a role string).
+fn fire_rule_for(swarm: &Swarm, w: Writer) -> Option<Arc<specula_elementa::Config>> {
+    let lead = swarm.authority_of_key(w.session.unwrap_or(w.name)) >= crate::authority::Authority::Lead;
+    (!lead).then(|| Arc::clone(&swarm.fire))
+}
+
+/// The fire rule for one step ([`crate::elementa::fire_rule`]): a write after which fire newly
+/// takes a thing whole may not take another agent's claimed thing below it (review 3 of the
+/// elements lane, M1). Only called where a claim could stop `w`.
+fn fire_step(fire: Option<&specula_elementa::Config>, claims: &Claims, world: &World, change: &Change, w: Writer, now: Instant) -> Result<(), WorldError> {
+    match fire {
+        Some(config) => crate::elementa::fire_rule(config, claims, world, change, w, now),
+        None => Ok(()),
+    }
 }
 
 /// The decision for what an agent caused through the game, a module or live Lex
@@ -508,7 +528,7 @@ fn claims_step(claims: &Claims, world: &World, change: &Change, w: Writer, now: 
 /// was right after it: a later step can't hide what an earlier one did). Claims only run when one
 /// could refuse `w` (a world without other agents' claims examines nothing more). On refusal
 /// everything since `mark` is rolled back.
-fn check_game(world: &mut World, claims: &Claims, mark: Mark, w: Writer) -> Result<(), WorldError> {
+fn check_game(world: &mut World, claims: &Claims, fire: Option<&specula_elementa::Config>, mark: Mark, w: Writer) -> Result<(), WorldError> {
     let start = world.mark_changes(mark);
     let rules = reserved(&world.pending_changes()[start..], Reserved::GAME).and_then(|()| crate::vfx::write_rules(world, &world.pending_changes()[start..]));
     if let Err(e) = rules {
@@ -519,7 +539,7 @@ fn check_game(world: &mut World, claims: &Claims, mark: Mark, w: Writer) -> Resu
     if !claims.could_block(w, now) {
         return Ok(());
     }
-    world.recheck_steps(mark, &mut |world: &World, change: &Change| claims_step(claims, world, change, w, now, true))
+    world.recheck_steps(mark, &mut |world: &World, change: &Change| claims_step(claims, fire, world, change, w, now, true))
 }
 
 /// Runs `f` (a writer's code) with `world` sealed ([`World::set_sealed`]): it can't switch how
@@ -616,6 +636,7 @@ pub fn commit<T>(
 ) -> Result<(T, Option<u64>), WorldError> {
     let world = world.policy_world(&KEY);
     let now = Instant::now();
+    let fire = fire_rule_for(swarm, w);
     let (claims, journal) = swarm.claims_and_journal(&KEY);
     // Taste state is reserved (only the taste tools write it, and only it): no agent's claim
     // applies to it, so a builder's claim can't lock the human's picks out (F5; taste review 2).
@@ -642,7 +663,8 @@ pub fn commit<T>(
         if rule == Rule::TasteResult && matches!(change, Change::File { .. }) && crate::project::is_taste_state(change.path()) {
             return Ok(());
         }
-        claims.check(world, std::slice::from_ref(change), w, now)
+        claims.check(world, std::slice::from_ref(change), w, now)?;
+        fire_step(fire.as_deref(), claims, world, change, w, now)
     };
     let check: Option<&mut journal::Check> = if blocks { Some(&mut check) } else { None };
     // `journal::commit` refuses transient writes, runs `check` step by step, rolls a failed
@@ -680,8 +702,9 @@ pub fn disk<T>(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, command
 pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer, req: &UndoRequest) -> Result<Undone, WorldError> {
     let world = world.policy_world(&KEY);
     let now = Instant::now();
+    let fire = fire_rule_for(swarm, w);
     let (claims, journal) = swarm.claims_and_journal(&KEY);
-    let mut check = |world: &World, change: &Change| claims_step(claims, world, change, w, now, true);
+    let mut check = |world: &World, change: &Change| claims_step(claims, fire.as_deref(), world, change, w, now, true);
     let check: Option<&mut journal::Check> = if claims.could_block(w, now) { Some(&mut check) } else { None };
     let result = journaling(world, |world| journal.undo(world, tick, w, req, check));
     after_journaled(world, swarm);
@@ -707,7 +730,8 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
 /// state back too.
 pub fn game_commit(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark, tick: u64, game: &str, w: Writer) -> Result<(), WorldError> {
     let world = world.policy_world(&KEY);
-    if let Err(e) = journaling(world, |world| check_game(world, &swarm.claims, mark, w)) {
+    let fire = fire_rule_for(swarm, w);
+    if let Err(e) = journaling(world, |world| check_game(world, &swarm.claims, fire.as_deref(), mark, w)) {
         swarm.journal_mut(&KEY).note_next_id(world.next_id());
         swarm.count_rejection(w, &e);
         crate::trace_engine::write_refused(w, "game", &e);

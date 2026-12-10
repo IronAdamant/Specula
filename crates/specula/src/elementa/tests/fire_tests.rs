@@ -586,3 +586,45 @@ fn fire_journals_a_ticks_deletions_by_whose_they_are() {
     assert!(sim.node(c0).is_none() && !e.elementa.doomed().contains(&c0));
     assert_eq!(e.elementa.hash(), Some(e.elementa.fire.hash_full(sim)), "the kept sums are the state after the undo");
 }
+
+/// Review 3, M1 (its probe `b2_prop.sh`, made permanent): ann sets the `element` prop on her own
+/// `/t1`, below which lies bob's `/t1/nest` under bob's claim. Refused `claimed`, naming bob, his
+/// claim and the nest; nothing burns, nothing of fire's is journaled. The holder's own write of
+/// the same prop, and a lead's, are let through; a prop fire leaves standing is too.
+#[test]
+fn a_prop_may_not_turn_fire_on_another_agents_claimed_thing_below() {
+    let Some(mut e) = engine() else { return };
+    let ann = Writer::new("ann", Some("ann"));
+    let bob = Writer::new("bob", Some("bob"));
+    spawn(&mut e, ann, "t1", None, Vec3::new(0.0, 0.4, 0.0), &[], None);
+    let nest = spawn(&mut e, bob, "nest", Some("/t1"), Vec3::new(0.0, 1.2, 0.0), &[], None);
+    let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/t1/nest").unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+    e.swarm.claims.take(&e.world, "bob", "bob", spec, std::time::Instant::now()).unwrap();
+    let set = |e: &mut crate::Engine, w: Writer, element: Json| {
+        let by = w.name.to_owned();
+        let up = crate::world::UpdateSpec { props: Some(Json::obj([(super::super::PROP, element)])), ..crate::world::UpdateSpec::default() };
+        e.world.commit(&mut e.swarm, 0, w, journal::Kind::Set, crate::write_policy::Rule::World, |wd| wd.update(&crate::world::EntityKey::Path("/t1".into()), up, &by).map(|_| ()))
+    };
+    let wood = || Json::obj([("material", Json::from("wood")), ("heat", Json::from(1.0)), ("fuel_s", Json::from(2.0))]);
+    let err = set(&mut e, ann, wood()).expect_err("ann's prop is refused");
+    assert_eq!(err.code, "claimed", "{}", err.message);
+    assert_eq!(err.detail("owner").and_then(Json::as_str), Some("bob"));
+    assert_eq!(err.detail("entity_path").and_then(Json::as_str), Some("/t1/nest"));
+    assert_eq!(err.detail("burnable").and_then(Json::as_str), Some("/t1"));
+    assert!(err.detail("claim").is_some());
+    for _ in 0..600 {
+        tick(&mut e);
+    }
+    assert!(e.world.get(nest).is_some() && e.world.find_path("/t1").is_ok(), "nothing burnt");
+    assert!(!e.swarm.journal().entries().any(|x| &*x.by == super::super::AGENT), "nothing of fire's is journaled");
+    // A prop fire leaves standing (stone never burns) is not refused.
+    set(&mut e, ann, Json::obj([("material", Json::from("stone"))])).expect("stone");
+    // The holder's own write is.
+    set(&mut e, bob, wood()).expect("the holder may make its own things burnable");
+    set(&mut e, ann, Json::Bool(false)).expect("taking it away");
+    // A lead's is (as for an elements.json write).
+    e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
+    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+    e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
+    set(&mut e, Writer::new("lea", Some("lea001")), wood()).expect("a lead may");
+}

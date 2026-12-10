@@ -138,6 +138,20 @@ fn fixture() -> Fix {
     spawn(&mut live, &mut sw, ALICE, Rule::Vfx, effect("glow", 0.05));
     spawn(&mut live, &mut sw, MALLORY, Rule::Vfx, effect("spark", 0.01));
     spawn(&mut live, &mut sw, MALLORY, Rule::World, playing("lamp", "spark", 4.0, 5.0));
+    // Mallory's shed with alice's nest below it (alice's path claim), and mallory's fold with
+    // mallory's stake below it inside alice's region: what fire would take with them (review 3
+    // of the elements lane, M1).
+    let mut shed = group("/mshed");
+    shed.position = Vec3::new(0.0, 0.0, 30.0);
+    spawn(&mut live, &mut sw, MALLORY, Rule::World, shed);
+    spawn(&mut live, &mut sw, ALICE, Rule::World, group("/mshed/anest"));
+    let mut fold = group("/mfold");
+    fold.position = Vec3::new(0.0, 0.0, 12.0);
+    spawn(&mut live, &mut sw, MALLORY, Rule::World, fold);
+    let mut stake = cube("stake", Vec3::new(5.0, 0.5, -7.0));
+    stake.parent = Some(EntityKey::Path("/mfold".into()));
+    spawn(&mut live, &mut sw, MALLORY, Rule::World, stake);
+    sw.take_claim(&live, &s1, ClaimSpec { scope: Scope::path("/mshed/anest").unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
     sw.take_claim(&live, &s1, ClaimSpec { scope: Scope::path("/vfx/glow").unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
     sw.take_claim(&live, &s1, ClaimSpec { scope: Scope::path("/abox").unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
     let region = Scope::region(Vec3::new(3.0, -1.0, 3.0), Vec3::new(7.0, 4.0, 7.0)).unwrap();
@@ -213,6 +227,17 @@ fn text_edit(f: &mut Fix, id: u64) -> Result<(), WorldError> {
     agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
         wd.update(&EntityKey::Id(id), UpdateSpec { two_d: Some(crate::two_d::TwoD::Text(Box::new(next))), ..UpdateSpec::default() }, "mallory").map(|_| ())
     })
+}
+
+/// An `element` prop fire takes whole when it burns out (wood, under the built-in config).
+fn element_prop() -> Json {
+    Json::obj([("material", Json::from("wood")), ("heat", Json::from(1.0)), ("fuel_s", Json::from(2.0))])
+}
+
+/// Mallory sets the `element` prop on `path` (world_set's write).
+fn burnable(f: &mut Fix, path: &str, element: Json) -> Result<(), WorldError> {
+    let key = EntityKey::Path(path.into());
+    agent(f, MALLORY, Kind::Set, Rule::World, |wd| wd.update(&key, UpdateSpec { props: Some(Json::obj([(crate::elementa::PROP, element)])), ..UpdateSpec::default() }, "mallory").map(|_| ()))
 }
 
 fn set_abox(f: &mut Fix, rule: Rule) -> Result<(), WorldError> {
@@ -747,6 +772,15 @@ const ROWS: &[(&str, Write, Expect)] = &[
     ("navigation's steering (exempt)", |f| exempt_move(f, Exempt::Nav), Expect::Exempt("nav")),
     ("an anim reload resettling graphs (exempt)", |f| exempt_move(f, Exempt::AnimReload), Expect::Exempt("anim_reload")),
     ("fire destroying what burnt out (exempt)", exempt_fire_delete, Expect::Exempt("elementa")),
+    // The fire rule (review 3 of the elements lane, M1): a write after which fire takes a thing
+    // whole may not take another agent's claimed thing below it, by any write that makes it so.
+    ("world_set's element prop turning fire on another agent's claimed thing below (elements M1)", |f| burnable(f, "/mshed", element_prop()), Expect::Refused("claimed")),
+    ("world_set's tag elements.json maps, turning fire on what lies in another agent's region below (elements M1)", |f| {
+        f.sw.fire = Arc::new(specula_elementa::Config::parse(r#"{"elements": 1, "tags": {"kindling": "wood"}}"#).unwrap());
+        agent(f, MALLORY, Kind::Set, Rule::World, |wd| wd.update(&EntityKey::Path("/mfold".into()), UpdateSpec { add_tags: vec!["kindling".into()], ..UpdateSpec::default() }, "mallory").map(|_| ()))
+    }, Expect::Refused("claimed")),
+    ("world_set's element prop on the writer's own subtree, nobody's claim below (elements M1)", |f| burnable(f, "/mg", element_prop()), Expect::Allowed),
+    ("world_set's element prop that fire leaves standing, a claimed thing below (elements M1)", |f| burnable(f, "/mshed", Json::obj([("material", Json::from("stone"))])), Expect::Allowed),
     ("a module's tick (exempt)", |f| {
         let id = f.abox;
         f.live.session(&mut f.sw, 1, Opener::Modules, |wd, sw| {

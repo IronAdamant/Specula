@@ -1040,6 +1040,7 @@ impl Engine {
         self.physics = physics;
         // Elementa: the save's state (a save without one starts it from the world at the first tick).
         notes.extend(self.elementa.restore(p.elementa, &self.world, self.world_generation));
+        self.elementa_share_config();
         // Live Lex runs: the save's (those running before stop: their world is gone).
         notes.extend(self.lex_live.apply_state(p.lex_live));
         if let Some(snap) = p.logic {
