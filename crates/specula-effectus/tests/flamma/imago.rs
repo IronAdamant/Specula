@@ -338,7 +338,7 @@ pub fn order(parts: &mut [Drawn]) {
 pub fn draw(parts: &[Drawn], px: f32, j_lo: i64, j_hi: i64, sampler: Sampler, cv: &mut Canvas) {
     let (mut ia, mut ib, mut ja, mut jb) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
     for d in parts {
-        let half = d.p.size * 0.70711;
+        let half = d.p.size * std::f32::consts::FRAC_1_SQRT_2;
         let [x, y, _] = d.p.position;
         ia = ia.min(dmath::floor((x - half) / px) as i64);
         ib = ib.max(dmath::ceil((x + half) / px) as i64);
@@ -368,7 +368,7 @@ pub fn draw(parts: &[Drawn], px: f32, j_lo: i64, j_hi: i64, sampler: Sampler, cv
         let y_p = luminance([p.color[0], p.color[1], p.color[2]]);
         let frame = p.frame as usize % tex.frames();
         let (s, c) = dmath::sin_cos(p.rotation);
-        let half = p.size * 0.70711;
+        let half = p.size * std::f32::consts::FRAC_1_SQRT_2;
         let [x, y, _] = p.position;
         let i_a = (dmath::floor((x - half) / px) as i64).max(ia);
         let i_b = (dmath::ceil((x + half) / px) as i64).min(ib);

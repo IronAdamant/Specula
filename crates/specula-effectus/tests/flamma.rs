@@ -165,6 +165,7 @@ fn scan(p: &Particle, tx: &ScanTex, px: f64, tau: f32) -> Scan {
     out
 }
 
+#[allow(clippy::too_many_arguments, reason = "a constructed particle of test 2, every field the text names given")]
 fn particle(x: f32, y: f32, z: f32, size: f32, rotation: f32, frame: u16, color: [f32; 4], additive: f32) -> Particle {
     Particle { position: [x, y, z], size, color, rotation, additive, frame, ..Default::default() }
 }
