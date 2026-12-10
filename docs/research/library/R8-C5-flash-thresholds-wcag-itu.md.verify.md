@@ -19,7 +19,7 @@ Re-read against raw/round8/wcag22.txt, wcag22-understanding-2.3.1.txt, wcag-tech
 | 13 | 0.03928 before May 2021, no practical effect | relative luminance Note 2 | VERIFIED |
 | 14 | sRGB assumption; dithering rule | Notes 3-4 | VERIFIED |
 | 15 | u', v' formulas and XYZ matrix | Understanding, "Note (new in WCAG 2.2)" | VERIFIED |
-| 16 | Y row equals luminance weights to four decimals | my comparison | VERIFIED |
+| 16 | Y row equals luminance weights to four decimals | my comparison | FIX: false. 0.2126729 rounds to 0.2127, not 0.2126; the row was marked VERIFIED until 2026-12-10, when a design review recomputed it. Text corrected to three decimals (by the engine's lead, not by this checker) |
 | 17 | 10 degree field from broadcast specs; UK TV origin | Understanding, Intent | VERIFIED |
 | 18 | CSS px reading; 87,296 | Understanding, Intent | VERIFIED |
 | 19 | G176: 21,824 px² single flash; Formula 2; 0.1745 and 0.1309; 2203 (1080p) and 1566 ppi rules | G176 Description | FIX: draft called 1566 the plain "720p" rule; G176 says 720p widescreen, usually 1365 x 768. Text corrected |
