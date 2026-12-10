@@ -596,7 +596,7 @@ impl Foot {
             sample: alabi_sample(row),
             reads: ALABI[row][k] / 1000.0,
             unit: m,
-            note: if rests { "tip to the MTP crease, not the joint; ours rests on the straight ball line's stand-in (part 3)".into() } else { "tip to the MTP crease, not the joint (part 3)".into() },
+            note: if rests { "tip to the MTP crease, not the joint; ours rests on the arcs with the stand-in's across (section 12, part 3)".into() } else { "tip to the MTP crease, not the joint (part 3)".into() },
         };
         let digits = self
             .toes
