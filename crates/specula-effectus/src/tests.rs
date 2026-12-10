@@ -1894,7 +1894,7 @@ fn full_says_where_every_arguments_numbers_come_from() {
     let full = catalogue::describe(&f, &Args::defaults(&f), None, true).unwrap();
     let s = full.get("arg_sources").unwrap();
     let radius = s.get("radius").unwrap();
-    assert_eq!(radius.get("means").and_then(Json::as_str), Some("J11-4, row 'Heskestad mean flame height'"));
+    assert_eq!(radius.get("means").and_then(Json::as_str), Some("calculated: D / 2, D the base's diameter in J11-4's Heskestad mean flame height"));
     assert_eq!(radius.get("source").and_then(Json::as_str), Some("own: a brazier's bowl (fire.rs, RADIUS)"));
     assert!(radius.get("range_from").and_then(Json::as_str).unwrap().starts_with("own: the top: a fire wider than 10 m"));
     assert!(s.get("smoke").unwrap().get("means").is_none());

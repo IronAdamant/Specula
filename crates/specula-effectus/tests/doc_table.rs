@@ -221,9 +221,19 @@ fn every_filed_source_resolves_to_one_files_section_and_row() {
     let lib = Library { names: &names, read: &read };
     let bad = unresolved(&lib);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    // At least one citation is checked (fire's radius means J11-4's Heskestad row).
-    let filed = entries().iter().flat_map(args_of).filter(|a| matches!(a.means, Some(Source::Filed { .. }))).count();
-    assert!(filed >= 1, "no argument cites a filed row");
+    // At least one citation is checked (fire's radius means D / 2, calculated from J11-4's
+    // Heskestad row: a `Calculated` whose filed tag is resolved above).
+    let cited = entries()
+        .iter()
+        .flat_map(args_of)
+        .flat_map(|a| [a.means, Some(a.source), Some(a.range_from)])
+        .filter(|s| match s {
+            Some(Source::Filed { .. }) => true,
+            Some(Source::Calculated(c)) => !fontes::tags_in(c).is_empty(),
+            _ => false,
+        })
+        .count();
+    assert!(cited >= 1, "no argument cites a filed row or calculates from a filed tag");
 }
 
 /// The rows 1(a) cites resolve against the files, and the citations D(2) names are refused at the

@@ -1076,7 +1076,7 @@ naming the first line that differs, when the document and the code part.
 <!-- effectus-numbers: fire begin -->
 | Argument | Unit | Default | Range | Nature | Means (physical only) | Source of the default | Source of the range |
 |---|---|---|---|---|---|---|---|
-| `radius` | m | 0.16 | 0.03..5 | physical | J11-4, row 'Heskestad mean flame height' | own: a brazier's bowl (fire.rs, RADIUS) | own: the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, "Left out"); the foot: no reason in the code |
+| `radius` | m | 0.16 | 0.03..5 | physical | calculated: D / 2, D the base's diameter in J11-4's Heskestad mean flame height | own: a brazier's bowl (fire.rs, RADIUS) | own: the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, "Left out"); the foot: no reason in the code |
 | `height` | ratio | 1 | 0.3..3 | look |  | own: 1: the flame's natural height, its length as Heskestad's L ~ Q^(2/5) with Q ~ area (fire.rs, make) | unsourced |
 | `smoke` | ratio | 0 | 0..1 | look |  | own: no smoke yield is filed; J18-2 gives soot's extinction, not how much a fire makes | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
 | `embers` | ratio | 0 | 0..1 | look |  | own: a brazier or a torch throws few; campfire and bonfire set it | own: the engine's own; no reason is written in the code or the design (EFFECTUS.md 2.1) |
@@ -1102,7 +1102,7 @@ Build item C puts `heat_release` in place of `height` (before C, `height` stays 
 
 | Argument | Nature | Unit, default (range) | Means (physical only) | Source of the default | Source of the range |
 |---|---|---|---|---|---|
-| `heat_release` (new: replaces `height`) | physical | kW auto (0.25..1,000,000) | J11-4, row `Heskestad mean flame height`: Q, the fire's heat release | own, pending the drawn flame's height (2.2): the heat release whose flame is the radius's natural flame | own, pending the drawn flame's height (2.2): every flame the old `height` range drew at any radius |
+| `heat_release` (new: replaces `height`) | physical | kW auto (0.25..1,000,000) | J11-4, row `Heskestad mean flame height`: Q, the fire's heat release rate in that row's formula (not `radius`'s quantity: `radius`'s means is D / 2, half the base's diameter D in the same formula) | own, pending the drawn flame's height (2.2): the heat release whose flame is the radius's natural flame | own, pending the drawn flame's height (2.2): every flame the old `height` range drew at any radius |
 | `height` | (no longer an argument) | | | derived from `heat_release`: the measure `height_ratio` (2.2) | |
 
 `duration` is `look`: it is how long the effect plays, not a burning time any source gives.

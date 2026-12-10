@@ -70,7 +70,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         kind: Kind::Loop,
         args: &[
             num(Nature::Physical, "radius", "radius of the base", Unit::Metres, 0.16, 0.03, 5.0)
-                .means(Source::Filed { file: "J11", section: "J11-4", row: "Heskestad mean flame height" })
+                .means(Source::Calculated("D / 2, D the base's diameter in J11-4's Heskestad mean flame height"))
                 .src(
                     Source::Own("a brazier's bowl (fire.rs, RADIUS)"),
                     Source::Own("the top: a fire wider than 10 m is many burning things, drawn by Elementa (EFFECTUS.md, \"Left out\"); the foot: no reason in the code"),
