@@ -686,3 +686,31 @@ fn an_exact_roll_under_a_yawed_root_passes_and_a_one_percent_slide_fails() {
         }
     }
 }
+
+/// An exact roll in place on `rig_of(r)`: the wheels turn at `omega` rad/s for `dur` seconds,
+/// keyed `keys_a_turn` times a turn with `interp` keys, and the clip declares the travel `omega r`.
+fn spin(r: f64, dur: f64, omega: f64, keys_a_turn: f64, interp: &str) -> specula_anim::checks::Report {
+    let n = specula_core::dmath::ceil_f64(omega * dur / std::f64::consts::TAU * keys_a_turn) as usize;
+    let times: Vec<f64> = (0..=n).map(|k| dur * k as f64 / n as f64).collect();
+    let deg: Vec<String> = times.iter().map(|&t| format!("[{}, 0, 0]", (omega * t).to_degrees() % 360.0)).collect();
+    let tracks: Vec<String> = FOUR.iter().map(|b| track_of(b, "rotation", interp, &times, &deg)).collect();
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "c", "duration": {dur}, "loop": "once", "distance": {}, "tracks": [{}] }} ] }}"#, omega * r * dur, tracks.join(","));
+    let set = AnimSet::load(&text, Skeleton::from_rig(&rig_of(r as f32)).unwrap()).unwrap();
+    check_rolling(&set, "spin", set.id("c").unwrap(), &MotionRules::default())
+}
+
+/// A wheel's angle across the interval is read by `atan2`, which tells turns up to half a turn
+/// (review rev-machina/4, finding 2, seed ASIN: read by `asin`, a turn past a quarter reads as
+/// its supplement, and no test turned a wheel past a quarter turn across a mid-clip interval).
+/// 2 cm wheels turning 0.45 of a turn across the 2 ms interval (1,414 rad/s), keyed 160 times a
+/// turn: every wheel is judged, none is too fast, and the roll passes (the re-check read 0.015
+/// cm/s). Read by `asin`, 2.83 rad would read 0.31, and the roll a slip of 25 m/s.
+#[test]
+fn a_wheel_turning_045_of_a_turn_across_the_interval_is_judged_and_passes() {
+    let omega = 0.45 * std::f64::consts::TAU / 2e-3;
+    let rep = spin(0.02, 0.2, omega, 160.0, "linear");
+    let c = &rep.checks[0];
+    assert!(rep.skipped.is_empty(), "{rep:?}");
+    assert_eq!((detail_of(c, "wheels_checked"), too_fast(c)), (4.0, 0.0), "{rep:?}");
+    assert!(c.unit == "cm/s" && c.passed && c.value < 0.1 * c.limit, "{c:?}");
+}
