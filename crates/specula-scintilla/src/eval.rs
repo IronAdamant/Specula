@@ -373,6 +373,62 @@ impl Wind {
         }
         out
     }
+
+    /// The drift from world time `t0` to `t1` (metres) and the velocity at `t1` (m/s) of
+    /// something born at rest at `t0` that lags the wind with the time constant `lag` (seconds,
+    /// above 0): the linear lag `dv/dt = (u(t) − v) / lag` (EFFECTUS.md, "Wind, as numbers",
+    /// "The drift of a thing that falls"; W2). In closed form, change by change and through the
+    /// gust envelope: with `λ = 1 / lag`, the velocity is `v(t1) = λ ∫ u(s) e^(λ (s − t1)) ds` and
+    /// the drift `∫ u(s) (1 − e^(λ (s − t1))) ds`, both over `[t0, t1]`. On a change's span
+    /// `[a, b]` the wind is `B (1 + c sin(ω s))` (`B` its base, `c = 0.4 × gust`, `ω = 2π × 0.07`:
+    /// [`wind_at`]), so the span's share of the exponential integral is `B (E + c S)` with
+    /// `E = lag (e^(λ (b − t1)) − e^(λ (a − t1)))` and
+    /// `S = [e^(λ (s − t1)) (λ sin(ω s) − ω cos(ω s)) / (λ² + ω²)]` from `a` to `b`. In a steady
+    /// wind `u` with no gust the drift after `a` seconds is `u (a − lag (1 − e^(−a / lag)))`.
+    pub fn lagged(&self, t0: f64, t1: f64, lag: f32) -> ([f32; 3], [f32; 3]) {
+        let steps = self.changes();
+        if steps.is_empty() || t1 <= t0 {
+            return ([0.0; 3], [0.0; 3]);
+        }
+        let tau = f64::from(lag);
+        let lambda = 1.0 / tau;
+        let omega = std::f64::consts::TAU * 0.07;
+        // sin and cos of ω s, from the fraction of the period (as `wind_at` takes it), so a large
+        // world time loses nothing.
+        let sc = |s: f64| {
+            let phase = s * 0.07;
+            let x = std::f64::consts::TAU * (phase - dmath::floor_f64(phase));
+            (dmath::sin_f64(x), dmath::cos_f64(x))
+        };
+        let prim = |s: f64, g: f64| {
+            let (_, cs) = sc(s);
+            s - 0.4 * g * cs / omega
+        };
+        let mut drift = [0.0f32; 3];
+        let mut vel = [0.0f32; 3];
+        for (k, &(from, d, s, g)) in steps.iter().enumerate() {
+            let a = if k == 0 { t0 } else { from.max(t0) };
+            let b = steps.get(k + 1).map_or(t1, |n| n.0.min(t1));
+            if b <= a {
+                continue;
+            }
+            let base = wind_at(d, s, 0.0, 0.0);
+            let c = 0.4 * f64::from(g);
+            let (ea, eb) = (dmath::exp_f64(lambda * (a - t1)), dmath::exp_f64(lambda * (b - t1)));
+            let e = tau * (eb - ea);
+            let (sa, ca) = sc(a);
+            let (sb, cb) = sc(b);
+            let sine = (eb * (lambda * sb - omega * cb) - ea * (lambda * sa - omega * ca)) / (lambda * lambda + omega * omega);
+            let held = e + c * sine;
+            let span = prim(b, f64::from(g)) - prim(a, f64::from(g));
+            let (dk, vk) = ((span - held) as f32, (lambda * held) as f32);
+            for i in 0..3 {
+                drift[i] += base[i] * dk;
+                vel[i] += base[i] * vk;
+            }
+        }
+        (drift, vel)
+    }
 }
 
 /// An instance's seed from its entity, its start time and `params.seed`.
@@ -867,8 +923,14 @@ fn particle(
             // variant, in its plane.
             let born = em_start + birth;
             let flat = |w: [f32; 3]| if e.plane { in_plane(w, prep.zw) } else { w };
-            let d = flat(inst.wind.drift(born, born + f64::from(a)));
-            let w = flat(inst.wind.at(born + f64::from(a)));
+            // With a lag (W2) the particle is born at rest and lags the wind (linear lag, closed
+            // form); with none it is carried at once, exactly as before.
+            let (d, w) = if e.wind_lag > 0.0 {
+                let (d, w) = inst.wind.lagged(born, born + f64::from(a), e.wind_lag);
+                (flat(d), flat(w))
+            } else {
+                (flat(inst.wind.drift(born, born + f64::from(a))), flat(inst.wind.at(born + f64::from(a))))
+            };
             let k = prep.wind;
             p = [p[0] + d[0] * k, p[1] + d[1] * k, p[2] + d[2] * k];
             v = [v[0] + w[0] * k, v[1] + w[1] * k, v[2] + w[2] * k];
@@ -1183,7 +1245,8 @@ pub fn bounds(inst: &Instance, t: f64) -> ([f32; 3], [f32; 3]) {
     let params = &inst.params;
     let mut r = inst.effect.reach() * inst.placement.scale * params.speed.max(1.0) * params.size.max(1.0) + thrown;
     // Wind drift: the strongest wind kept (its gusts at their highest) × the emitter's factor ×
-    // the longest age.
+    // the longest age. A lag (`wind_lag`) only lessens it: a lagged velocity is a weighted mean
+    // of the wind since birth, the weights summing to less than one.
     let w = inst.wind.changes().iter().map(|&(_, d, s, g)| { let v = wind_at(d, s, 0.0, 0.0); (v[0] * v[0] + v[2] * v[2]).sqrt() * (1.0 + 0.4 * g.abs()) }).fold(0.0, f32::max);
     let drift = inst.effect.emitters.iter().map(|e| e.wind * e.lifetime[1]).fold(0.0, f32::max) * w;
     if drift > 0.0 {
@@ -1531,6 +1594,138 @@ mod tests {
             let x = out[0].position[0];
             assert!(((x - want) / want).abs() <= 1e-4, "at {age} s the drift is {x} m, not {want} m (8 m/s × its age)");
         }
+    }
+
+    /// One particle of factor 1 and speed 0 born at the instance's start (`start`), evaluated
+    /// `age` seconds later: its position is its wind drift.
+    fn lone_drift(wind: Wind, lag: f32, start: f64, age: f64) -> [f32; 3] {
+        let e = effect(&format!(r#"{{"emitters": [{{"bursts": [{{"count": 1}}], "lifetime": 10, "speed": 0, "wind": 1, "wind_lag": {lag}}}]}}"#));
+        let inst = Instance { wind, ..Instance::new(&e, Params::default(), 1, start, Placement::at([0.0; 3])) };
+        let mut out = Vec::new();
+        evaluate(&inst, start + age, &[], 10, u64::MAX, &mut out, &mut EvalStats::default());
+        assert_eq!(out.len(), 1);
+        out[0].position
+    }
+
+    /// W2: in a steady wind `u` with no gust, a particle lagging it by `τ` (`wind_lag`) drifts
+    /// `u (a − τ (1 − e^(−a/τ)))` after `a` seconds, to 10⁻⁴.
+    #[test]
+    fn a_lagged_particle_in_a_steady_wind_drifts_as_the_closed_form() {
+        for (strength, tau) in [(1.0f32, 0.306f32), (2.5, 2.0394), (0.5, 10.0), (4.0, 0.01)] {
+            let u = f64::from(strength * crate::effect::WIND_M_PER_S);
+            for a in [0.1f64, 1.0, 2.5, 6.0, 9.5] {
+                let t = f64::from(tau);
+                let want = u * (a - t * (1.0 - dmath::exp_f64(-a / t)));
+                for start in [0.0, 1234.5] {
+                    let p = lone_drift(Wind::steady([1.0, 0.0, 0.0], strength, 0.0), tau, start, a);
+                    let got = f64::from(p[0]);
+                    assert!(((got - want) / want).abs() <= 1e-4, "u {u} m/s, τ {tau} s, a {a} s, start {start}: {got} m, the closed form {want} m");
+                    assert_eq!((p[1], p[2]), (0.0, 0.0));
+                }
+            }
+        }
+    }
+
+    /// The linear lag stepped 1 ms at a time (`dv/dt = (u − v) / τ`, the wind taken at each
+    /// step's middle and held over it, the step solved exactly): drift and velocity at `t0 + n ms`.
+    fn stepped(w: &Wind, t0: f64, n: usize, tau: f64) -> ([f64; 3], [f64; 3]) {
+        let h = 1e-3;
+        let decay = dmath::exp_f64(-h / tau);
+        let (mut x, mut v) = ([0.0f64; 3], [0.0f64; 3]);
+        for k in 0..n {
+            let u = w.at(t0 + (k as f64 + 0.5) * h).map(f64::from);
+            for i in 0..3 {
+                x[i] += u[i] * h + (v[i] - u[i]) * tau * (1.0 - decay);
+                v[i] = u[i] + (v[i] - u[i]) * decay;
+            }
+        }
+        (x, v)
+    }
+
+    /// W2: through the wind's changes and its gust envelope, the closed form equals the lag
+    /// integrated step by step (1 ms) to 10⁻³, drift and velocity, near world time 0 and far
+    /// from it; and the particle drawn drifts by it.
+    #[test]
+    fn a_lagged_drift_through_changes_and_gusts_equals_a_1_ms_integration() {
+        for t_base in [0.0f64, 1000.0] {
+            let mut w = Wind::steady([1.0, 0.0, 0.0], 1.0, 0.5);
+            w.change(t_base + 0.8, [0.6, 0.0, 0.8], 2.5, 1.0);
+            w.change(t_base + 1.7, [-1.0, 0.0, 0.2], 0.5, 0.0);
+            w.change(t_base + 2.9, [0.0, 0.0, 1.0], 3.0, 2.0);
+            let t0 = t_base + 0.3;
+            for tau in [0.306f32, 0.6, 2.0394, 10.0] {
+                for n in [400usize, 1500, 3500, 6000] {
+                    let t1 = t0 + n as f64 * 1e-3;
+                    let (d, v) = w.lagged(t0, t1, tau);
+                    let (sd, sv) = stepped(&w, t0, n, f64::from(tau));
+                    let off = |a: [f32; 3], b: [f64; 3]| {
+                        let e = (0..3).map(|i| (f64::from(a[i]) - b[i]) * (f64::from(a[i]) - b[i])).sum::<f64>();
+                        let m = (0..3).map(|i| b[i] * b[i]).sum::<f64>();
+                        e.sqrt() / m.sqrt().max(1.0)
+                    };
+                    assert!(off(d, sd) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: drift {d:?}, stepped {sd:?}");
+                    assert!(off(v, sv) <= 1e-3, "base {t_base}, τ {tau}, {n} ms: velocity {v:?}, stepped {sv:?}");
+                    let p = lone_drift(w, tau, t0, n as f64 * 1e-3);
+                    assert!(off(p, d.map(f64::from)) <= 1e-4, "the particle {p:?}, the closed form {d:?}");
+                }
+            }
+        }
+    }
+
+    /// W2: `wind_lag` 0 (or left out) is today's drift, bit for bit: the wind integrated over the
+    /// age, × the factor, added to where the calm particle is; a strength-1 wind carries a
+    /// particle 4 m in 1 s.
+    #[test]
+    fn wind_lag_0_is_bit_for_bit_todays_drift() {
+        assert_eq!(lone_drift(Wind::steady([1.0, 0.0, 0.0], 1.0, 0.0), 0.0, 0.0, 1.0), [4.0, 0.0, 0.0]);
+        let mut w = Wind::steady([1.0, 0.0, 0.3], 1.5, 0.8);
+        w.change(1.1, [-0.4, 0.0, 1.0], 2.0, 1.5);
+        let base = r#""bursts": [{"count": 6}], "lifetime": 5, "speed": [0.2, 1.5], "spread_deg": 40, "gravity": [0, -1, 0], "wind": 0.7"#;
+        let left_out = effect(&format!("{{\"emitters\": [{{{base}}}]}}"));
+        let zero = effect(&format!("{{\"emitters\": [{{{base}, \"wind_lag\": 0}}]}}"));
+        assert_eq!(left_out, zero);
+        for t in [0.4f64, 1.0, 2.7, 4.9] {
+            let eval_in = |e: &Effect, wind: Wind| {
+                let inst = Instance { wind, ..Instance::new(e, Params::default(), 1, 0.0, Placement::at([0.0; 3])) };
+                let mut out = Vec::new();
+                evaluate(&inst, t, &[], 100, u64::MAX, &mut out, &mut EvalStats::default());
+                out
+            };
+            let calm = eval_in(&left_out, Wind::NONE);
+            let a = eval_in(&left_out, w);
+            let b = eval_in(&zero, w);
+            assert_eq!(calm.len(), 6);
+            // Born at 0: the evaluator's age is `t as f32`.
+            let d = w.drift(0.0, f64::from(t as f32));
+            for ((c, p), q) in calm.iter().zip(&a).zip(&b) {
+                assert_eq!(p.position.map(f32::to_bits), q.position.map(f32::to_bits));
+                for j in 0..3 {
+                    assert!(p.position[j] == c.position[j] + d[j] * 0.7, "at {t} s: {:?} is not the calm {:?} + {d:?} × 0.7", p.position, c.position);
+                }
+            }
+        }
+    }
+
+    /// W2: `wind_lag` is held to [`crate::effect::MAX_WIND_LAG`], 10 s: 10 and `fall` 20's lag,
+    /// 2.0394 s, are accepted and written back; the next `f32` above 10 is refused, as is a
+    /// negative lag.
+    #[test]
+    fn wind_lag_is_held_to_its_limit() {
+        assert_eq!(crate::effect::MAX_WIND_LAG, 10.0);
+        let with = |lag: &str| Effect::parse(&Json::parse(&format!(r#"{{"emitters": [{{"rate": 2, "lifetime": 3, "wind": 1, "wind_lag": {lag}}}]}}"#)).unwrap());
+        for (text, want) in [("2.0394", 2.0394f32), ("10", 10.0)] {
+            let e = with(text).unwrap_or_else(|err| panic!("wind_lag {text} refused: {err:?}"));
+            assert_eq!(e.emitters[0].wind_lag, want);
+            let back = Effect::parse(&e.to_json()).unwrap();
+            assert_eq!(back.emitters[0].wind_lag, want, "written by to_json and read back");
+        }
+        let next = f32::from_bits(10.0f32.to_bits() + 1);
+        for text in [format!("{}", f64::from(next)), "-0.001".to_owned()] {
+            let err = with(&text).expect_err(&format!("wind_lag {text} accepted"));
+            assert_eq!((err.code, err.field.as_str()), ("invalid_value", "emitters[0].wind_lag"));
+        }
+        let none = with("0").unwrap();
+        assert!(!none.to_json().to_string().contains("wind_lag"), "a lag of 0 is not written");
     }
 
     const ARC: &str = r##""lifetime": 0.5, "size": 0.04, "color": "#bfe6ff", "emissive": 3, "alpha": [[0, 1], [1, 1]], "texture": "soft""##;

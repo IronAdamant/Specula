@@ -381,6 +381,10 @@ pub struct Emitter {
     pub plane: bool,
     /// How much of the world's wind particles drift with (0: none, 1: carried by it).
     pub wind: f32,
+    /// Seconds the particles' drift lags the wind by (the linear lag, `τ = v_t / g` for a thing
+    /// falling at `v_t`: [`crate::eval::Wind::lagged`]); 0: none, carried at once, as before.
+    /// At most [`MAX_WIND_LAG`].
+    pub wind_lag: f32,
 }
 
 /// How far in front of its own plane (metres along the emitter's local +Z) the plane variant
@@ -390,6 +394,10 @@ pub const PLANE_LIFT: f32 = 0.01;
 /// core's one constant, re-exported here so that its readers by this path are unchanged
 /// (EFFECTUS.md, "Wind, as numbers", W1b).
 pub use specula_core::math::WIND_M_PER_S;
+/// The longest an emitter's `wind_lag` may be, in seconds (EFFECTUS.md, "Wind, as numbers", W2):
+/// a lag past a particle's longest life ([`MAX_LIFETIME`], 10 s) changes nothing more, and it
+/// holds `fall` 20's lag, 20 / 9.80665 = 2.0394 s.
+pub const MAX_WIND_LAG: f32 = 10.0;
 
 /// An effect's light: a point light at the emitter, optionally flickering.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -437,7 +445,7 @@ const EMITTER_KEYS: &[&str] = &[
     "name", "rate", "bursts", "delay", "duration", "lifetime", "shape", "direction", "spread_deg", "speed", "gravity", "drag",
     "noise", "size", "size_random", "color", "alpha", "emissive", "rotation_deg", "spin_deg", "texture", "flipbook", "blend",
     "soft", "lit", "stretch", "space", "inherit_velocity", "collide", "lod", "priority", "cull_px", "facing", "beam", "orbit_deg",
-    "plane", "wind",
+    "plane", "wind", "wind_lag",
 ];
 const SHAPES: &str = "point, sphere, box, disc, cone, line";
 
@@ -777,6 +785,7 @@ impl Emitter {
             orbit_deg: read::range_or(v, "orbit_deg", at, -3600.0, 3600.0, [0.0, 0.0])?,
             plane: read::boolean_or(v, "plane", at, false)?,
             wind: read::num_or(v, "wind", at, 0.0, 2.0, 0.0)?,
+            wind_lag: read::num_or(v, "wind_lag", at, 0.0, MAX_WIND_LAG, 0.0)?,
         };
         em.check_combination(at)?;
         Ok(em)
@@ -1005,6 +1014,9 @@ impl Emitter {
         }
         if self.wind > 0.0 {
             f.push(("wind", Json::from(self.wind)));
+        }
+        if self.wind_lag > 0.0 {
+            f.push(("wind_lag", Json::from(self.wind_lag)));
         }
         Json::obj(f)
     }

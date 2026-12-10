@@ -222,7 +222,17 @@ form of time, and every particle still joins the one instanced draw.
   world's wind history starts with it at minus infinity, so a world whose wind was set at its start and never changed
   drifts its particles by that wind over their whole age, as before the history, and hashes as before (Sepulcra's
   worlds); only a change after the start acts from when it was made. Culling grows by the strongest wind kept, its gusts at their highest, × the factor ×
-  the longest life. **A plume in wind** stays a plume when each puff is longer along the wind than the gap between
+  the longest life (a lag only lessens the drift). **The lag** (`"wind_lag": τ`, seconds, 0..`effect::MAX_WIND_LAG`
+  = 10; EFFECTUS.md, "Wind, as numbers", W2): a particle is born at rest in the air and catches the wind up with the
+  linear lag `dv/dt = (u − v) / τ`, `τ = v_t / g` for a thing falling at `v_t` (a leaf of `fall` 3: 0.306 s). In a
+  steady wind `u` it drifts `u (a − τ (1 − e^(−a/τ)))` after `a` seconds; through the wind's changes and its gust
+  envelope the drift and the velocity are in closed form too, change by change (`eval::Wind::lagged`: with
+  `λ = 1/τ`, `v(t1) = λ ∫ u(s) e^(λ(s − t1)) ds` and the drift `∫ u(s) (1 − e^(λ(s − t1))) ds` over the age; on a
+  change's span the wind is `B (1 + 0.4 gust sin(2π 0.07 s))`, whose product with the exponential integrates exactly).
+  Tests: `eval::tests::a_lagged_particle_in_a_steady_wind_drifts_as_the_closed_form`,
+  `a_lagged_drift_through_changes_and_gusts_equals_a_1_ms_integration`, `wind_lag_0_is_bit_for_bit_todays_drift`
+  (0, or the key left out, is the drift without a lag, bit for bit) and `wind_lag_is_held_to_its_limit`.
+  **A plume in wind** stays a plume when each puff is longer along the wind than the gap between
   puffs: `stretch` already lengthens a quad along its velocity, which includes the wind, so `"stretch": 1 / rate`
   (seconds) joins consecutive puffs at any wind strength (the beads the picture check saw at strength 0.5 and the row
   of discs at 1.5 are 8 puffs a second at 2 and 6 m/s, with no stretch).
@@ -774,7 +784,8 @@ only for now;** a *protect* mode that dims what flashes in the failing cells for
     "facing": "camera",        // camera | up (flat in local XZ) | plane (flat in local XY)
     "orbit_deg": 0,            // degrees a second about the local Y (local Z with plane), min..max
     "plane": false,            // the 2D variant: everything kept in the local XY plane
-    "wind": 0                  // drift with the world's wind × age × this
+    "wind": 0,                 // drift with the world's wind × age × this
+    "wind_lag": 0              // s, 0..10: the drift lags the wind by this (the linear lag); 0: carried at once
     // "beam": {"segments": 16, "jag": 0.25, "branches": 0, "branch_length": 0.3, "reshape": 0, "length": 1}
   }],
   "light": {"color": "#ff7a1f", "intensity": 2, "range": 4.5, "offset": [0, 0.6, 0], "flicker": 0.25}
