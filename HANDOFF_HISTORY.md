@@ -4160,3 +4160,100 @@ recorded at the top of this page.)
   field read after it moved). Keep the final audit.
 - **Disk:** delete a lane's target folder when it merges, and build with `CARGO_INCREMENTAL=0` when space is short.
 
+
+# The first bullet of "Right now" as it stood at 06:00 on 2026-12-11, word for word
+
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 06:00 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state
+  of 04:50 is at the end of the history file):
+  - *merged, not gated* (each one's review fixes are not re-reviewed): the fingers' cost fix
+    (`b9165cf0`); the lips in depth (`7556a1c1`); one face's verdict against the field, mesh
+    item 5 (`7d569476`, with NERVUS section 8a's text); the toes' joints (`212fe366`);
+    distances at the nodes, mesh item 6 (`b835addb`; a quiet measurement of its speed budget
+    owed); the skin's widths on the field, 2c-1 (`72bdc1e0`; owed: the cost, about nine times
+    the build); the nearest point on the built skin, 8a.1 (`4e8f5759`); the brow's own rule,
+    BR7 (`ae085653`: a face 54 nodes, a head 69, a person 491; the planned man's nodes
+    picture reads 157 links where 156 were recorded, not traced). On `ae085653` the model
+    crate's tests exit 0 (803 passed), the document guards exit 0 and the engine's
+    `nodes_view` tests exit 0 (47);
+  - *the person:* the skin's labels, 2c-2 (`m6-cutis`, `C:/sl-nerv3`, `a9341591`): built (a
+    line is cut at the first sample another part owns; no pin of 2c-1 moved; eleven seeds
+    fail), in review (`rev-cutis/5`); its grid test over 4,476 bodies ran on 40 only: the
+    whole run (about 1.7 h, release, alone) and its pins are the lead's. Mesh instruments
+    being coded from NERVUS 8a: the mesh at a node, 8a.2 (`m6-mesh-at`, `C:/sl-vinc`), and
+    turned faces by class, 8a.4 (`m6-inversa-classis`, `C:/sl-prox`); 8a.3 not started;
+  - *effects as numbers* (EFFECTUS.md; the joined branch is `m6-fx-numeri`, `C:/sl-fxnum`,
+    `138e643c`): wind's W0 to W2, lightning's L1 and **F1** (the fire's `size` 0.1..6 while
+    its light is off) are in review (`rev-fxnum/5`). F1's bound was taken with the analytic
+    rule only: the measured check fails an unlit fire of radius 0.03 m at size 6 at every
+    seed, so the text's "measured" is wrong there. Item B, fire's constants (`C:/sl-fxnum2`,
+    `m6-fx-fulgur`, `a6674cf6`): 188 constants and one owed row, section 2.4's table
+    generated, nine seeds fail; in review (`rev-fxb/1`). F2 (`C:/sl-scin`, `m6-scintilla2`):
+    the check's estimate is the same at every seed and never under the work, but
+    over-charges (to 67 times: three tests fail on their factors, none moved); a builder
+    clamps a particle's charge to the view and measures (`fxf2/3`);
+  - *the flash watch* (VFX.md on `m6-effectus-look`, `C:/sl-fxlook`): an investigation
+    (`rev-fxt/2`) found the watch's pattern count wrong by its source (it marks frames; the
+    source counts opposing pairs at a place). Decided, written (`ac8a325a`, "build item FW")
+    and reviewed (`rev-fxw/1`: "code from it after these named changes"): a cell fails by its
+    pattern when texels standing for a quarter of its pixels each made 7 or more turns in
+    the trailing second, the kinds pooled, the second counted in frames (today's holds 61
+    frames at 53 of 341). Measured at 32 seeds (`fxw/2/TABLE.md`): the explosion fails the
+    old rule at 5 seeds and the new at none, the bonfire at none, so **the mends that were
+    held are not needed**; the sparks fail the new rule at 16 on the check's coarse canvas
+    and pass on the fine one (the check widens a particle to 12 px; the cause is being
+    separated, `fxw/3`, with the other area rules over the library and a case no rule sees,
+    a large area lit at a new place each time). A finisher has the review's changes
+    (`fxw/4`). FW is two items: the CPU check, which waits for `fxw/3`, and the window's GPU
+    form, owed as text. **Both lightning entries stay refused until the flash governor
+    exists and a line's drawn width follows its live length;**
+  - *fix rounds:* machines (`m6-machina`, `C:/sl-mach`, `8c7ea04d`): re-check 4 "merge after
+    fixes": exact rolls of wheels of 100 to 400 m fail the check by the rotations' rounding,
+    a slide passes on a rig standing far from the origin, a leaning wheel reads slip, and
+    eight of nine seeds passed every test. Decided: the limit allows what f32 cannot
+    resolve, derived as text first (`m6-machina-text`, `C:/sl-mach2`, `machina/10`); the
+    generator's radius stays; a finisher adds the tests (`machina/9`). Trees (`m6-arbor`,
+    `C:/sl-tree`, `3d85d5d5`): the bend rule is built with its derivation and the review's
+    tree builds closed; a finisher has the flares, the seeds and the batch (`arbor/11`). The
+    shape library (`m6-formae5`, `C:/sl-f4b`): `formae_get`'s short answer refused the mug
+    and the cup for any number given (older than this round); decided: it never refuses for
+    its size, its argument lines shorten by fixed stages (`f18`); then a re-review. Elementa
+    in the engine: the start mount's gate and clock are committed (`m6-elementa-engine`,
+    `732cbb57`: no seed run, no batch); what writes without a call is at its batch
+    (`m6-elementa-1b`, `C:/sl-elem7`); found: no start mount reads a project's
+    `elements.json`, so the fault the text prevents cannot occur yet: settled when the two
+    are joined. `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+
+# "How M5 ran, and what to keep for M6", as it stood in "Claude's opinions and thoughts" until 2026-12-11, word for word
+
+**How M5 ran (2026-11-06 to 2026-11-15), and what to keep for M6:**
+- **One builder, reviewed by models that did not write the code,** held up: no lane merged on its first
+  review, and the last three reviews each found something a test suite of 3,000 could not (a lockout the
+  builder's own new error message led into, judges that disagreed, a write-up that said more than its data).
+- **Let an agent that has never seen the engine use it, early.** A pilot and fourteen runs by cold builders
+  found in a day what months of use by an agent that knew the engine had not: a tool's arguments could not
+  be read from a shell, a granted lead could not lead from a terminal, a project could not get its SDK.
+- **Measure before tuning, and keep the measurement.** `examen leverage where` says where a builder's tokens
+  went; run it again after every change meant to make the engine cheaper to use.
+- **Read exit codes, not the end of a log.** Twice a commit went in over a failing guard because the last
+  lines looked fine; commits are chained on the exit codes of the suite, the guards and clippy.
+- **A check's own figure may not mean what its name says.** The harness's token count for a subagent was its
+  context's size; a subagent's "no other context" was untrue. Look at the record.
+- **What only CI runs is found by CI, one push at a time, unless it shows everything at once.** M5 was
+  pushed green on this machine and was red three times on CI: first a newer Rust; then what that failure
+  had kept from running (three text tests that had never run on Linux, behind a package that failed first)
+  and a test that fails once in three runs on a busy machine, named without its message; then, in the
+  first run that showed the whole workspace on Linux, one test that took two events' times to differ
+  (they were one microsecond there, in one run of three). CI now runs every test binary (`--no-fail-fast`)
+  and the gate ends with what each failed test said. No machine here runs Linux: until one does, CI's
+  Ubuntu job is the only run of the `cfg(not(windows))` side, and it has no CJK font and no GPU. **A test
+  that passes here can still depend on this machine's clock or speed:** read two times as possibly equal,
+  and a file another thread makes as possibly not yet written.
