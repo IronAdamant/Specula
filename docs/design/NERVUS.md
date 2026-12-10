@@ -1471,8 +1471,8 @@ font size against the frame's size; how a link hidden at one end is drawn.
   separates, which needs the surface's reach. Without it, a hole or a missing limb of the mesh
   would pass the first statement; and as `d_hi` bounds the distance to **any** sheet of `Z` (T4 (c)),
   a vertex of a fused limb near the other limb's surface passes too. The two together are the Hausdorff distance that `sectio`'s `δ`
-  estimates; until then `δ_P` stays an estimate. **For the distance alone (2026-12-10, not
-  reviewed):** section 8a's cover of cells bounds it one way with neither the reach nor a proved
+  estimates; until then `δ_P` stays an estimate. **For the distance alone (2026-12-10; Lemma C
+  found sound by review 1 of 8a):** section 8a's cover of cells bounds it one way with neither the reach nor a proved
   sheet (Lemma C); the topology stays unproved.
 - **A station's two readings reconciled (T11).** `ambitus` reads the section of `Z` (an interval
   `[a, b]`) and **`sectio::section`** (the mesh only) reads **the mesh's own loop** in the same plane,
@@ -1664,8 +1664,8 @@ decisions of 2026-12-10 on that review's thirteen findings, **was reviewed**
 edges and 2 million faces against a double-double reference); 8a.3's tests (iv) to (vii) each caught
 its seed on the reviewer's model; the verdict was "8a.2, 8a.3 and 8a.4 may be briefed; 8a.5 and 8a.6
 after these fixes" (R0's gate, finding N1; the mesh side's expected outcome, N2; one seed of 8a.1,
-A1; a wording in part 1 (c)). **Those fixes were made by a finisher, to be checked by the lead from
-the diff**, and are not re-reviewed. Build item 8a.1 was started from round 1 with the review's
+A1; a wording in part 1 (c)). **Those fixes were made by a finisher and read by the lead from the
+diff on 2026-12-10** (a reading, not a review); they are not re-reviewed. Build item 8a.1 was started from round 1 with the review's
 findings 8 and 9 in its brief; its text below agrees with them and is otherwise round 1's, less the
 seed A1 removes. Figures marked **the reviewer's model** come from the reviews' own simulations
 (round 1's `sim/cover.rs`, round 2's `sim/prox.rs` and `sim/cover2.rs`: `f64`, exact ball fields,
@@ -2183,7 +2183,7 @@ waits for. **Every seed names a listed test it fails** (review 1, finding 3). Wi
 8a.1, item 5 and item 6 can go side by side; build item 9 is 8a.2, item 10's aggregates are 8a.5's,
 and item 14 is 8a.6. After round 2's review, 8a.2, 8a.3 and 8a.4 may be briefed: **8a.2 and 8a.3
 start after item 6, and 8a.4 after item 5**, both of which are being coded from 2026-12-10; 8a.5
-and 8a.6 after round 2's fixes (made, to be checked by the lead from the diff).
+and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
 
 - **8a.1 `proximus`: the nearest point on a mesh.** New
   `crates/specula-model/src/nervus/proximus.rs` (declared in `nervus.rs`) and its tests: the closest
@@ -2276,7 +2276,8 @@ and 8a.6 after round 2's fixes (made, to be checked by the lead from the diff).
   *Seeds, each with the test that fails:* `√3/2` taken as `1/2` in the free test (iv: the seeded
   test frees a cube once `0.366 g` passes the ball's radius, `σ` and `ρ`, so the eight cubes round the
   ball go at `g_min` and above, and it is lost; the reviewer's model, with its own `σ`, reads `D′` =
-  0.9998 mm against a truth of 10.29 mm); `σ` dropped from the free radius, `|F̃|` taken for
+  0.9998 mm against a truth of 10.29 mm in round 1's run, and the ball lost with `D′` = 0.9998 mm
+  against a truth of 12.05 mm in round 2's); `σ` dropped from the free radius, `|F̃|` taken for
   `min(|lo|, |hi|)` (v: under the push the seeded radius `|F̃| − ρ = H + σ − ρ` passes the half-diagonal
   wherever `σ` passes the ball's radius and `ρ`, so the eight cubes are freed at every level and `D′`
   falls under the ball's distance); the bracket's `w/2` dropped from the lower reading (vii: the
@@ -2365,8 +2366,8 @@ each way, a figure and never a gate (after round 2's finding N1).
   Hausdorff bound, `δ_P`, and the body's volume and area from a mesh (the distance one way is
   bounded by section 8a's cover, written 2026-12-10, its Lemma C found sound by review 1, its round
   2 reviewed (part 1 (c)'s lemmas and 8a.3's tests (iv) to (vii) held on the reviewer's model; "8a.2,
-  8a.3 and 8a.4 may be briefed; 8a.5 and 8a.6 after these fixes"), the fixes made by a finisher, to
-  be checked by the lead from the diff; the topology, `δ_P` as
+  8a.3 and 8a.4 may be briefed; 8a.5 and 8a.6 after these fixes"), the fixes made by a finisher and
+  read by the lead from the diff; the topology, `δ_P` as
   `sectio` uses it, volume and area stay unproved); the absence of a thin place
   where V8 finds none; every cost above but the probe's 0.136 s; the shares where the join width is
   0 or `k − Λ d_hi ≤ 0` (a step, or not bounded: T6).
