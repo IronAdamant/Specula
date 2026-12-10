@@ -4257,3 +4257,78 @@ recorded at the top of this page.)
   Ubuntu job is the only run of the `cfg(not(windows))` side, and it has no CJK font and no GPU. **A test
   that passes here can still depend on this machine's clock or speed:** read two times as possibly equal,
   and a file another thread makes as possibly not yet written.
+
+## Right now (2026-12-11, as it stood at 07:40)
+
+- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
+  how many agents run at once. The owner watches the usage meter and advises: the lead does not
+  ask for readings, and no agent is shown a count of what it has left (models shown how near a
+  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
+  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
+  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
+  **Where the wave stands, 07:40 on 2026-12-11** (each report is in the scratch folder named,
+  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state of
+  06:00 is at the end of the history file):
+  - *merged, not gated* (nothing since 06:00; each one's review fixes are not re-reviewed): the
+    fingers' cost fix (`b9165cf0`); the lips in depth (`7556a1c1`); a face's verdict against the
+    field, mesh item 5 (`7d569476`); the toes' joints (`212fe366`); distances at the nodes, mesh
+    item 6 (`b835addb`; a quiet measurement of its speed budget owed); the skin's widths, 2c-1
+    (`72bdc1e0`; read alone they take 8.5 times the build: the cost is owed); the nearest point
+    on the built skin, 8a.1 (`4e8f5759`); the brow's own rule (`ae085653`: a face 54 nodes, a
+    person 491);
+  - *the person:* the skin's labels, 2c-2 (`m6-cutis`, `C:/sl-nerv3`, `a9341591`): review
+    `rev-cutis/5` says "merge after these fixes". The reviewer's own probe agrees with the
+    labels on 62 bodies and 372 joints, and no width of 2c-1 moved by a bit; one seeded fault
+    passed every test (the join with a part outside the joint's own set: 0 on every tested body,
+    1,808 samples at the man's neck). A finisher has ten items (`cutis/7`). Decided: a width
+    shaped by another part's join (the knee of a thick thigh) stands as read and is flagged by
+    its count; whether the binding may use it is the binding's text to settle. Then the whole
+    grid (about 1.7 h, release, alone: the lead's) and its pins. Mesh instruments from NERVUS
+    8a: the mesh at a node, 8a.2 (`m6-mesh-at`, `C:/sl-vinc`, `1b8b64b5`): built (the median
+    man's 467 nodes on 21,112 triangles; the worst error along the ray 4.8 mm, under the skull;
+    99 asked points outside the mesh, the features having no surface; four seeds fail), in
+    review (`rev-meshat/1`). Turned faces by class, 8a.4 (`m6-inversa-classis`, `C:/sl-prox`):
+    built (of 418 turned faces 292 thin, 29 sliver, 27 other split, 70 unclassed; one mesh of
+    the detailed skeleton holds 228). The builder showed the text's thin rule misses a slab
+    thinner than a cell; decided: five readings, the point itself added, text and code changed
+    together by a finisher (`inversa/2`), an exception to text first that the item's review
+    covers. The cover of the field's surface, 8a.3 (`m6-tegmen`, `D:/sl-brow`): being built
+    (`tegmen/1`);
+  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`, `27324b6f`): item B, fire's constants,
+    joined after its fix round (`7d316a83`: twelve seeds fail; checked from exit codes, not
+    re-reviewed). F1's review (`rev-fxnum/5`), "merge after these fixes": the bound holds for
+    the analytic rule only; the measured check fails radius 0.03 m from size 4, lit or unlit;
+    `params.light: false` on an instance passes the narrowing by. The lead's proposal: the
+    narrowing is on the wrong variable; a least radius of 0.05 m replaces it, text first, after
+    the fire's region is measured (`fxw/5`); F1's text fixes wait for that. Item L, the drawn
+    flame's height (EFFECTUS 2.5, `m6-fx-flamma`, `C:/sl-fxnum2`, `b0300ac8`): written and
+    reviewed as text (`rev-fxl/1`: "measure and code from it after these named changes"). The
+    default fire draws a flame of about 0.27 to 0.28 m (1 m was assumed), and it moves with the
+    threshold of "luminous" (0.32 m at half, 0.21 m at double). Decided: luminous is read on the
+    composited image over black; the statistic is flame present at a height half the time; the
+    threshold 0.1 is a stated convention and a fire constant; the bonfire's sheets (about two
+    thirds of the composer's own law) get an owed row of their own. A writer revises (`fxl/2`).
+    F2 (`C:/sl-scin`): the clamp to the view changed nothing (10.51 against 7, 26.68 against 20:
+    particles are charged as if at the emitter's depth); a derivation is being written as text
+    (`fxf2/4`). Item E (`effectus_get`'s constants): held for memory;
+  - *the flash watch:* K1 stands, the kinds pooled and the second in frames; K4 and K5 not
+    adopted. `fxw/3`: the sparks' failure on the check's coarse canvas is by 67 to 86% the
+    widening of a particle to 12 px, the rest the 8 px texel; either change removes all 16
+    failing seeds. A chase lit at a new place each time is a known limit no source rules on.
+    `fxw/5` measures coarse against fine under the pooled rule, other ways than widening, and
+    the fire's region; then one text round and its review, then FW-a's code. **Both lightning
+    entries stay refused until the flash governor exists and a line's drawn width follows its
+    live length;**
+  - *fix rounds:* machines: the rolling check's limit is written as text and reviewed twice
+    (`rev-machina/5`: "code from it after these named changes", written in as `d336561a`; the
+    lead's two corrections `e2099537` and `0422193f`; none re-reviewed): the check reads each
+    pose in f64 from the stored f32 keys and allows for the keys' rounding only. Joined into
+    `m6-machina` (`C:/sl-mach`, `0422193f`) with eight build items: 1 (keys by turns) built,
+    nine seeds failing; 2 (rotations rounded once) being coded (`machina/13`); 3 to 8 follow,
+    one coder each. Elementa in the engine: the start mount's halves are joined
+    (`m6-elementa-engine`, `C:/sl-elem6`, `4edbf17b`; what writes without a call: the library's
+    1,480 tests pass, ten seeds fail); a finisher has the join's seven items, among them whether
+    the start's mount brings `elements.json` into the store (`elem6/13`); then a review of the
+    row. Trees (`arbor/11`) and the shape library (`f18`: the engine's `formae_tools` tests exit
+    0) are at their final batches. `m6-margo` not started;
+  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.

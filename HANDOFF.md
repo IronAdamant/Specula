@@ -14,80 +14,106 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-11: the wave of 2026-12-10 goes on)
+## Right now (2026-12-11: paused at the owner's word; the next batch is next week's)
 
-- **Resumed on 2026-12-10** ("Resume everything, and limit of 2 agents are lifted"): no cap on
-  how many agents run at once. The owner watches the usage meter and advises: the lead does not
-  ask for readings, and no agent is shown a count of what it has left (models shown how near a
-  cap they are make mistakes over it; a limit is kept from outside the agent). What still limits
-  a wave: the machine's memory (a commit limit of about 35.6 GB; the page file is the owner's
-  to set), one builder a worktree, and the gate, which runs one at a time on the working line.
-  **Where the wave stands, 07:40 on 2026-12-11** (each report is in the scratch folder named,
-  under `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state of
-  06:00 is at the end of the history file):
-  - *merged, not gated* (nothing since 06:00; each one's review fixes are not re-reviewed): the
-    fingers' cost fix (`b9165cf0`); the lips in depth (`7556a1c1`); a face's verdict against the
-    field, mesh item 5 (`7d569476`); the toes' joints (`212fe366`); distances at the nodes, mesh
-    item 6 (`b835addb`; a quiet measurement of its speed budget owed); the skin's widths, 2c-1
-    (`72bdc1e0`; read alone they take 8.5 times the build: the cost is owed); the nearest point
-    on the built skin, 8a.1 (`4e8f5759`); the brow's own rule (`ae085653`: a face 54 nodes, a
-    person 491);
-  - *the person:* the skin's labels, 2c-2 (`m6-cutis`, `C:/sl-nerv3`, `a9341591`): review
-    `rev-cutis/5` says "merge after these fixes". The reviewer's own probe agrees with the
-    labels on 62 bodies and 372 joints, and no width of 2c-1 moved by a bit; one seeded fault
-    passed every test (the join with a part outside the joint's own set: 0 on every tested body,
-    1,808 samples at the man's neck). A finisher has ten items (`cutis/7`). Decided: a width
-    shaped by another part's join (the knee of a thick thigh) stands as read and is flagged by
-    its count; whether the binding may use it is the binding's text to settle. Then the whole
-    grid (about 1.7 h, release, alone: the lead's) and its pins. Mesh instruments from NERVUS
-    8a: the mesh at a node, 8a.2 (`m6-mesh-at`, `C:/sl-vinc`, `1b8b64b5`): built (the median
-    man's 467 nodes on 21,112 triangles; the worst error along the ray 4.8 mm, under the skull;
-    99 asked points outside the mesh, the features having no surface; four seeds fail), in
-    review (`rev-meshat/1`). Turned faces by class, 8a.4 (`m6-inversa-classis`, `C:/sl-prox`):
-    built (of 418 turned faces 292 thin, 29 sliver, 27 other split, 70 unclassed; one mesh of
-    the detailed skeleton holds 228). The builder showed the text's thin rule misses a slab
-    thinner than a cell; decided: five readings, the point itself added, text and code changed
-    together by a finisher (`inversa/2`), an exception to text first that the item's review
-    covers. The cover of the field's surface, 8a.3 (`m6-tegmen`, `D:/sl-brow`): being built
-    (`tegmen/1`);
-  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`, `27324b6f`): item B, fire's constants,
-    joined after its fix round (`7d316a83`: twelve seeds fail; checked from exit codes, not
-    re-reviewed). F1's review (`rev-fxnum/5`), "merge after these fixes": the bound holds for
-    the analytic rule only; the measured check fails radius 0.03 m from size 4, lit or unlit;
-    `params.light: false` on an instance passes the narrowing by. The lead's proposal: the
-    narrowing is on the wrong variable; a least radius of 0.05 m replaces it, text first, after
-    the fire's region is measured (`fxw/5`); F1's text fixes wait for that. Item L, the drawn
-    flame's height (EFFECTUS 2.5, `m6-fx-flamma`, `C:/sl-fxnum2`, `b0300ac8`): written and
-    reviewed as text (`rev-fxl/1`: "measure and code from it after these named changes"). The
-    default fire draws a flame of about 0.27 to 0.28 m (1 m was assumed), and it moves with the
-    threshold of "luminous" (0.32 m at half, 0.21 m at double). Decided: luminous is read on the
-    composited image over black; the statistic is flame present at a height half the time; the
-    threshold 0.1 is a stated convention and a fire constant; the bonfire's sheets (about two
-    thirds of the composer's own law) get an owed row of their own. A writer revises (`fxl/2`).
-    F2 (`C:/sl-scin`): the clamp to the view changed nothing (10.51 against 7, 26.68 against 20:
-    particles are charged as if at the emitter's depth); a derivation is being written as text
-    (`fxf2/4`). Item E (`effectus_get`'s constants): held for memory;
-  - *the flash watch:* K1 stands, the kinds pooled and the second in frames; K4 and K5 not
-    adopted. `fxw/3`: the sparks' failure on the check's coarse canvas is by 67 to 86% the
-    widening of a particle to 12 px, the rest the 8 px texel; either change removes all 16
-    failing seeds. A chase lit at a new place each time is a known limit no source rules on.
-    `fxw/5` measures coarse against fine under the pooled rule, other ways than widening, and
-    the fire's region; then one text round and its review, then FW-a's code. **Both lightning
-    entries stay refused until the flash governor exists and a line's drawn width follows its
-    live length;**
-  - *fix rounds:* machines: the rolling check's limit is written as text and reviewed twice
-    (`rev-machina/5`: "code from it after these named changes", written in as `d336561a`; the
-    lead's two corrections `e2099537` and `0422193f`; none re-reviewed): the check reads each
-    pose in f64 from the stored f32 keys and allows for the keys' rounding only. Joined into
-    `m6-machina` (`C:/sl-mach`, `0422193f`) with eight build items: 1 (keys by turns) built,
-    nine seeds failing; 2 (rotations rounded once) being coded (`machina/13`); 3 to 8 follow,
-    one coder each. Elementa in the engine: the start mount's halves are joined
-    (`m6-elementa-engine`, `C:/sl-elem6`, `4edbf17b`; what writes without a call: the library's
-    1,480 tests pass, ten seeds fail); a finisher has the join's seven items, among them whether
-    the start's mount brings `elements.json` into the store (`elem6/13`); then a review of the
-    row. Trees (`arbor/11`) and the shape library (`f18`: the engine's `formae_tools` tests exit
-    0) are at their final batches. `m6-margo` not started;
-  - *surveys:* `survey/1` (the unmerged lanes, the hardening list), `survey/2`, `survey/3`.
+- **Paused on 2026-12-11 at 09:27, at the owner's word** ("We're now at 90%. Please allow all
+  sub agents to finish up all their tasks and do not spin off new ones. Set up the handovers for
+  next batch for next week"): the week's usage is nearly spent. No agent is started until the
+  owner says resume; those then running finished their own jobs. Two started minutes before the
+  word were stopped with nothing lost (the F2 text writer and the fire's measurer: their briefs
+  are kept, below). At a resume: the owner watches the usage meter and advises; the lead does
+  not ask for readings, and no agent is shown a count of what it has left. What limits a wave is
+  the machine's memory (a commit limit of about 35.6 GB): **at most two engine-crate builds at
+  once** (three took the free memory to 0.5 GB on 2026-12-11), and every brief has its agent
+  read the free memory before a cargo command; one builder a worktree; the gate one at a time on
+  the working line.
+  **Where each lane stands and its next job** (each report is in the scratch folder named, under
+    `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state of
+    07:40 is at the end of the history file; the lead's decisions are Libellus notes of
+    2026-12-11):
+  - *merged, not gated, review fixes not re-reviewed:* the eight merges named under "Where the
+    line is", and the skin's labels at each joint, 2c-2 (`8a12dc39`; the lead's own mend of the
+    answer's one unbounded number, `828a6165`, is not reviewed). Owed on them: a quiet
+    measurement of the speed budget of `b835addb`; the cost of the skin's widths read alone (8.5
+    times the build);
+  - *the lead's own jobs, no agent needed:* the full gate on `m6-una` (`cargo run -p
+    specula-examen -- gate`, alone); the skin's whole grid, about 1.7 h in release, alone
+    (`cargo test --release -p specula-model --test homo_bodies -- --ignored
+    the_skin_widths_over_review_4s_grid --nocapture`, then its `pins: Some(..)` into
+    `JUNCTURA_GRID_PINS`); the documents of the unbuilt ignored tests;
+  - *the person, next:* 2b and the binding's text (it settles whether a width shaped by another
+    part's join, flagged by `joined_least_outside_in_window`, may be used); then the rig;
+  - *mesh instruments (NERVUS 8a):* **8a.2, the mesh at a node** (`m6-mesh-at`, `C:/sl-vinc`):
+    reviewed "merge after these fixes" (`rev-meshat/1`: the worst error 4.8 mm under the skull
+    and a left-right difference of 0.4 mm are the mesh's; 99 asked points lie outside, the
+    features having no surface); the fix round's twelve items were in their final batch at the
+    pause (`meshat/2`); next: read its report, merge. **8a.4, turned faces by class**
+    (`m6-inversa-classis`, `C:/sl-prox`, `4fcb9d5a`): with five readings, of 418 turned faces
+    360 thin, 17 sliver, 13 other split, 28 unclassed; decided: V8 stands, the text states 365
+    of 368 on the slab and names the case it cannot see; in review at the pause
+    (`rev-inversa/1`, which also reviews the rule's text, coded without a text review); next: a
+    finisher on its fixes, merge. **8a.3, the cover** (`m6-tegmen`, `D:/sl-brow`, `145724f0`):
+    built, tests (i) to (viii) pass, four seeds fail; **the median man's cover at 2 mm was
+    refused at the 50 million ceiling with 44% done, where the text estimated 7.5 million**; in
+    review at the pause (`rev-tegmen/1`: its part A runs the whole person and proposes how to
+    cut the cost, as text); next: the lead decides the cut (or covers by part), text first. Then
+    8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The mesher's first mend, as text:** the
+    cell size planned from the thicknesses the nodes carry (360 of 418 turned faces are thin
+    forms), with the two located faults (under the skull; left against right);
+  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E (`effectus_get`'s `constants`
+    and `cursor`) was being built at the pause (`fxe/1`); next: its review. Item L, the drawn
+    flame's height (`m6-fx-flamma`, `C:/sl-fxnum2`): the text reviewed twice (`rev-fxl/1`,
+    `rev-fxl/2`), its last round (`915e3224`) not re-reviewed; L-1's measuring was running at
+    the pause (`fxl/4`: `TABLE.md`); next: L-2 (three constants), L-3 (tests), L-4 (tables), one
+    coder each, then item S (the sheets' height), the join into `m6-fx-numeri`, item C;
+  - *the flash watch:* K1 stands, the kinds pooled. Measured (`fxw/5`): no set passes the
+    check's coarse canvas and fails a fine one (about 1,650 run pairs), so **the coarse canvas
+    stays**; the sparks' 16 failing seeds are the widening of a thin particle at full light:
+    **decided: a widened particle's coverage is scaled by its true area over its widened area**
+    (none of three alternatives passed any of 229 runs the fine canvas fails). **The fire's
+    failures follow radius times size** (r·s to 0.16 passes, from 0.24 fails, on both canvases;
+    the light changes no verdict; the analytic rule passes every cell), while the bonfire, large
+    by its own arguments, passes: so F1's narrowing and the lead's radius floor are both on the
+    wrong variable, and the floor is withdrawn. Next: the measurer's brief `fxw/6/BRIEF.jsonl`
+    (the fire by radius alone; the same fire two ways with the failing emitter named; the share
+    against the viewing distance and the least safe distance: the check sees every effect from 3
+    m); then one text round (FW, F1) and its review, then FW-a's code. **Both lightning entries
+    stay refused until the flash governor exists and a line's drawn width follows its live
+    length;**
+  - *the flash check's cost (F2), direction changed on 2026-12-11:* five rounds on a closer
+    estimate ended with nothing to build (it cannot be proved never under; its revision refused
+    the default smoke and charged one smoke 312 times its work), and its review (`rev-fxf2/1`)
+    showed the check has its own stop but that two defects keep the stop from guarding: the
+    call's budget is spent by the estimate and never by the work done (`effectus_compose.rs`,
+    `caller_flash`), and the work leaves out texels visited and not shaded (near-invisible
+    quads: 2.8% of the ceiling in 206 s). **Decided: the stop guards; no effect is refused
+    before drawing for an estimate; the work counts every texel visited; a call is charged by
+    the work done.** Next: the writer's brief `fxf2/6/BRIEF.jsonl` (`C:/sl-scin`, at
+    `a9a63c01`), its review, then two coders;
+  - *machines* (`m6-machina`, `C:/sl-mach`, `b2fca298`): items 1, 2, 3 and 5 of "The rolling
+    check's limit" are built (the check reads each chain in f64: the rows that failed, r 100 m
+    and r 400 m, now read 0.056 and 0.135 cm/s against limits of 1.9 and 4.6; 20 of 22 seeds
+    fail a test: the term halved and an unreachable branch survive); next: item 6 (D2), item 7
+    (D4), one coder each, then item 4 (the engine's `anim_check`, the lead's full gate), item 8
+    (texts), then one re-check of the whole (`machina/15/REPORT.md` lists what it must cover:
+    the Froude test's bound 2.9 is a pin of its measurement; the phased roll reads 3.07 where
+    the review read 4.72);
+  - *Elementa in the engine* (`m6-elementa-engine`, `C:/sl-elem6`): the start mount's join was
+    in its seeded builds at the pause (`elem6/13`); next: a review of the row, then the merge
+    decision;
+  - *trees* (`m6-arbor`, `C:/sl-tree`, `edbf9a1a`): the fix rounds done (the bend rule, the
+    stump's radius, the flares refitted; thirteen seeds fail); the re-check was running at the
+    pause (`rev-arbor/2`); next: the merge decision; pictures of the three kinds in the engine,
+    read by a sight-skeptic, before anyone is told they look right;
+  - *the shape library* (`m6-formae5`, `C:/sl-f4b`, `7212343d`): `formae_get`'s short answer is
+    staged (`f18`); **its guarantee does not hold for numbers that print long** (every number
+    nudged by a billionth: the mug, the cup and the double cup reach the refusal), and
+    `base_ratio` on the rounded jar is read by the build at rounding level, so "not used" is
+    false for it. Decided: the guarantee is stated with its condition (the characters a number
+    may print in, measured) and the test says what it covers; the jar's mend is at its cause
+    (the handle's foot normal at the girth taken exactly), its pins moved on purpose. Next: a
+    finisher, then a re-review of the stage-5 fix round;
+  - *not started:* `m6-margo`. *Surveys:* `survey/1`, `survey/2`, `survey/3`.
 - **Where the line is.** Pushed five times on 2026-12-09 at the owner's word; the fifth push
   carries this line, so `origin/main` is the commit that holds it unless `git log origin/main..`
   shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main checkout's
@@ -96,8 +122,9 @@ written, the day before goes to the history file, word for word.**
   sized gate (`3a03cdf5`, `4eae7473`, `2f7e6bf1`), and so did this page's cut with the agents'
   definitions and AGENTS.md's "Agent tools" (`c3bf896f`: the workspace's tests once and clippy,
   4,513 tests). Since the fifth push the line carries `64887d10`, a research file's correction
-  (`157e121c`), eight code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`, `72bdc1e0`, `4e8f5759`, `ae085653`) and this page's commits: not pushed, not
-  gated (the full gate is owed, and runs when the wave's builds leave it the memory; a speed
+  (`157e121c`), nine code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`,
+  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`) and this page's commits: not pushed, not
+  gated (the full gate is owed, and is the first job of a resume, run alone; a speed
   budget, `inclusio`'s, fails beside the wave's compiles and passes alone). The live
   checks were last run whole on 2026-11-21 (71 of 72), and in part since.
 - **The direction, in the owner's words** (each by date in the history file).
@@ -170,7 +197,7 @@ written, the day before goes to the history file, word for word.**
   - *Known wrong, and left:* the body is not showable as a human figure (the pictures of
     2026-12-06: half a head, a slab for a trunk, mittens for hands; it is what the generator
     asks for, not the mesh's fault); a person has no rig (the skin is not bound: the join's
-    width is read at each joint, 2c-1; its labels, 2c-2, are reviewed and in their fix round;
+    width is read at each joint, 2c-1, and labelled, 2c-2, both merged; the whole grid owed;
     no binding); the mesher is unchanged (the nodes measure the mesh and do not yet drive it);
     the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
     waist too close to the crotch; two people in one recipe are refused at default levels of
@@ -183,7 +210,7 @@ written, the day before goes to the history file, word for word.**
   4. Build items (d) and (e) of section 11; text item (g)'s remainder; the nodes view's small
      round (labels for digits, the depth test for hidden nodes); the extremum instrument and
      carving as text; study parts (a head, a hand, a foot alone at their own grid); the head.
-  5. Beside it: the skin's labels (2c-2), the rig and the binding; the enclosure's next
+  5. Beside it: the skin's whole grid, the rig and the binding; the enclosure's next
      cost round.
   6. Then: the person's remaining slices (the upper arm under the acromion, the ankle, the
      skull, sex in the outline, the fit to the measured body); plans as data (generators within
