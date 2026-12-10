@@ -377,6 +377,12 @@ fn run_ruled(sp: &mut Spec, tex: &Textures, stops: &mut Stops) -> Vec<SeedOut> {
     if sp.no_image || low(&out, sp) >= 0.95 {
         return out;
     }
+    if sp.main.j_lo == 0 && sp.extras.iter().all(|x| x.j_lo == 0) {
+        // Drawn from z = 0 already (each flame emitter alone): there is nothing lower to draw,
+        // and the rule of 2.5 (7) is for runs that start at z_lo.
+        println!("{}: I_B at row 0 is {:.4} (drawn from z = 0; the redraw rule does not apply)", sp.label, low(&out, sp));
+        return out;
+    }
     println!("{}: I_B at the lowest row drawn {:.4} < 0.95: drawn again from z = 0", sp.label, low(&out, sp));
     sp.main.j_lo = 0;
     for x in sp.extras.iter_mut() {
@@ -518,7 +524,9 @@ fn measure_l0() {
         let (a8, b8, p8) = q8.heights();
         let change = (p8 - p4).abs();
         println!("  {label}: z(μ = ln 2) {a8:.4} (4,000 draws {a4:.4}), z(μ = ½) {b8:.4} ({b4:.4}), the product's 50% {p8:.4} ({p4:.4}); the stand-in {l_pp:.4}; |L_pp − product| {:.4} against 0.001 + 3 × {change:.4}", (l_pp - p8).abs());
-        stops.check((l_pp - p8).abs() <= 0.001 + 3.0 * change, format!("{label}: the stand-in {l_pp:.4} and the product {p8:.4} disagree (EFFECTUS.md 2.5 (7) 2: the evaluator, the top rule or (6) is wrong)"));
+        // The agreement of 2.5 (7) 2 is the whole flame's at 256 seeds; an emitter alone at 64
+        // is printed beside its product (2.5 (7) 3) and stops nothing.
+        stops.check(only.is_some() || (l_pp - p8).abs() <= 0.001 + 3.0 * change, format!("{label}: the stand-in {l_pp:.4} and the product {p8:.4} disagree (EFFECTUS.md 2.5 (7) 2: the evaluator, the top rule or (6) is wrong)"));
     };
     product_line("all flame, noise off", &d0, None, l_pp, &mut stops);
 

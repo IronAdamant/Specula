@@ -2659,6 +2659,7 @@ the refusal.
     the test (2.5 (7)). Its output: the
     table, kept in the lane's scratch folder and quoted in the report; the stops of 2.5 (2), (5) and
     (8) read from it.
+    *Status (2026-12-11): built and measured* (`c275bc4d`; the table: `C:/lv/lanes/fxl/4/TABLE.md`).
   - **L-2. The constants, three.** `fire.rs`: `fire.law.luminous_floor`,
     `fire.law.flame_length_ref` and `fire.law.flame_length_drawn` (2.5 (8)) in `CONSTANTS`, the
     second with L-1's measured L₀ (A) rounded to the millimetre and its a and b, the third with
