@@ -3745,13 +3745,19 @@ ends, 4 at `scatter`, 5 in S5, 6 in deferral (iii).
 Status: **first review (`C:/lv/lanes/rev-fxnum2/1/REPORT.md`): fix first; fixed in two rounds on the
 lead's decisions of 2026-12-10 and 2026-12-11; second review (`C:/lv/lanes/rev-ventus/2/REPORT.md`):
 W0, W1a, W1b, W1c and W2 build after small fixes, W5b and W5a fix first; fixed in a third round on the
-lead's decisions of 2026-12-11; not re-reviewed.** Nothing of it is built. Written 2026-12-10 (lane
+lead's decisions of 2026-12-11; third review (`C:/lv/lanes/rev-ventus/3/REPORT.md`): W0, W1a, W1b, W1c,
+W2 build from it; W5b-1, W5b-2 and W5a build after the named fixes, made on 2026-12-11 by a finisher
+and not re-reviewed; W5a also waits for deferral (d) written, reviewed and built.** Nothing of it is
+built. Written 2026-12-10 (lane
 `m6-fx-fulgur`) in one section with the lightning and reviewed with it; the lightning half is the
 section above and is not part of this text. What is still left is "What is left", at the end, each
 with what it waits for. Round 1's figures are recomputed in `C:/lv/lanes/ventus/1/ventus.py` (output
 `ventus.out`), round 2's in `C:/lv/lanes/ventus/2/ventus2.py` (`ventus2.out`), round 3's in
 `C:/lv/lanes/ventus/3/ventus3.rs` (`ventus3.out`, and `ventus3-nocut.out`, the same run without the
-count rule of "What `size` scales"); none is committed. g = 9.80665 m/s².
+count rule of "What `size` scales"), round 4's in `C:/lv/lanes/ventus/4/calc/ventus4.rs`
+(`ventus4.out`; `ventus4-s2.out` is the same run with round 3's cut by `size` squared and
+`ventus4-nocut.out` with no cut, for the seeds); none is committed. g = 9.80665 m/s²
+(`ventus.law.g`).
 
 **Round 1's review, finding by finding** (its wind findings; the others were the lightning's): 5
 (the gust's time and the whirlwind's rim refuse corners of their own boxes) is two holds, "`gust_time`,
@@ -3786,6 +3792,19 @@ citations are fixed (`lean` dropped from the gust, and so from the text; the Hur
 numbers; the measures each entry reports; the extent; `speed`'s range on the `OWN_UNWRITTEN` list;
 the sources after W0; VFX.md and `eval.rs:1187`; G1 section 12).
 
+**Round 4, on the lead's decisions of 2026-12-11 on the third review**, finding by finding. 1: past
+`size` 1 the count is divided by `size`, not its square, and the text says that the floor bounds the
+emitter's peak, not what is drawn at an instant, with each entry's expected count alive and longest
+gap at `size` 10 ("What `size` scales", "When nothing is drawn"). 2: `leaves` gains `height`. 3: the
+rim's named pair is radius 1.76. 4: the look edit runs after `edit::duration`, so the count rule reads
+the loop's `duration`. 5: `count_drawn` is stated in closed form. 6 and 7: deferral (d)'s items 1 and
+3, and W5a's streak test. 8: every number of the model is a named constant ("Shared constants" and
+each entry's), the units they need are added, and straight down is a constant. 9: `soft` on the dust
+and the streaks; no `collide`. 10: the dust's size reads the height too. 11: W5b is split into W5b-1
+and W5b-2. 12: every `about` is written ("The words an agent reads"); W1a says `f32`. The line
+numbers of `specula-effectus`'s `table.rs` and `tests.rs` are those at `a42ff61b`, where lightning's
+L1 moved them.
+
 The owner, 2026-12-10: "as for effects like lightning, fire, wind blow and all. Good to see it in code
 but also. I'd like you to use numbers as well so you have something to generate them in the near
 future as well for any games, not just for me but for other people too", and "I know you will
@@ -3796,13 +3815,14 @@ argument has a nature (`physical`, `look` or `choice`), a `means` when physical,
 default and a `range_from` for its range. Sources are printed as `effectus_get` prints them (1(e)): a
 filed tag, `calc`, `own`, `limit` or `unsourced`. **"own, unwritten"** is `table::OWN_UNWRITTEN`: a
 number round 1 took from the design's first table (2026-11-24), which gives no reason and is not a
-source (1(a)); each is on that test's list (`tests.rs:1937`, `OWN_UNWRITTEN_OWN`) until a reason is
+source (1(a)); each is on that test's list (`tests.rs:2030`, `OWN_UNWRITTEN_OWN`) until a reason is
 written, and each entry below gives its row. The constants are named `<entry>.<part>.<field>`, the
 part the emitter's name or `law`, the field as Scintilla's format names it; the measures are
 `MeasureValue::Num` or `At` (`MeasureValue` is the code's name for 1(c)'s `Value`: L1). A source
 written "by eye" is `Own` with that reason: the engine's own, not a measurement.
 
-**What exists** (read on this branch at `15f5774c`; the code is unchanged since `d54ceb3a`): no
+**What exists** (read on this branch at `a42ff61b`; Scintilla, `compose.rs` and `edit.rs` are
+unchanged since `d54ceb3a`, and `specula-effectus`'s `table.rs` and `tests.rs` carry lightning's L1): no
 `wind_gust`, `whirlwind` or `leaves` entry. The particles' wind: `eval::Wind`, `wind_at`
 (`eval.rs:276-290`) and `effect::WIND_M_PER_S` (`effect.rs:390`). Elementa's wind (`sim.rs`):
 `K_WIND` (`:17`), `EMBER_M` (`:41`), `EMBER_WIND` (`:43`), `MAX_WIND` (`:45`), `set_wind` (`:1027`)
@@ -3878,11 +3898,28 @@ reports each, and at which speed, is the table's last column; the entries' own t
 
 | Measure | Unit; kind | Formula | Values | Source | Reported by |
 |---|---|---|---|---|---|
-| `beaufort` | count; `Num` | the force whose interval of the wind at 10 m holds `u` rounded to 0.1 m/s, a half away from zero (`dmath::round_f64(u × 10) / 10`): 5.44 m/s is 5.4 (force 3), 5.45 is 5.5 (force 4), 32.64 is 32.6 (force 11), 32.65 is 32.7 (force 12, Hurricane, "32.7 and over", which has no top) | 4 m/s: 3 (3.4 .. 5.4); 8: 5 (8.0 .. 10.7); 16: 7 (13.9 .. 17.1); 22.4: 9 (20.8 .. 24.4); 32.6: 11 (28.5 .. 32.6) | until W0 is built `Unsourced` (printed `unsourced`); after W0, `Calculated("the force whose interval in G1-6's table of the wind at 10 m holds u, rounded to 0.1 m/s")`, printed `calc`, its tag `G1-6` resolved as a tag is (`fontes::resolve_tag`, no row). G1-6's rows cannot be a `Filed` row: their first cells are the forces' numbers (`3`, `11`), one word each, under 1(a)'s two words and six characters. G1 section 12 ("Sources disagree") says the Beaufort speeds differ between sources: W4's forecasting equivalents (force 8 is 17.8 m/s) against the observers' intervals used here (force 8 is 17.2 to 20.7 m/s), observers overestimating high winds and underestimating low ones | `wind_gust` at `speed`; `whirlwind` at the rim, as a name of its speed only |
+| `beaufort` | count; `Num` | the force whose interval of the wind at 10 m holds `u` rounded to 0.1 m/s, a half away from zero (`dmath::round_f64(u × 10) / 10`; the two 10s are a guard row, a rounding, as "a rounding to 1/1000" is under (b)), that is, the first force whose top in `ventus.law.beaufort_top` is at least the rounded `u`, and 12 past the last: 5.44 m/s is 5.4 (force 3), 5.45 is 5.5 (force 4), 32.64 is 32.6 (force 11), 32.65 is 32.7 (force 12, Hurricane, "32.7 and over", which has no top) | 4 m/s: 3 (3.4 .. 5.4); 8: 5 (8.0 .. 10.7); 16: 7 (13.9 .. 17.1); 22.4: 9 (20.8 .. 24.4); 32.6: 11 (28.5 .. 32.6) | until W0 is built `Unsourced` (printed `unsourced`); after W0, `Calculated("the force whose interval in G1-6's table of the wind at 10 m holds u, rounded to 0.1 m/s")`, printed `calc`, its tag `G1-6` resolved as a tag is (`fontes::resolve_tag`, no row). G1-6's rows cannot be a `Filed` row: their first cells are the forces' numbers (`3`, `11`), one word each, under 1(a)'s two words and six characters. G1 section 12 ("Sources disagree") says the Beaufort speeds differ between sources: W4's forecasting equivalents (force 8 is 17.8 m/s) against the observers' intervals used here (force 8 is 17.2 to 20.7 m/s), observers overestimating high winds and underestimating low ones | `wind_gust` at `speed`; `whirlwind` at the rim, as a name of its speed only |
 | `at_1m` | m/s; `Num` | `u × (1/10)^(1/7) = 0.7197 u`, with `u` read as the wind at 10 m (question 5, answered) | 4: 2.879; 8: 5.757; 16: 11.515 | calc: J23-6's power law, α = 1/7 | `wind_gust` at `speed` (a whirlwind's rim is no wind at 10 m) |
 | `pressure` | Pa; `Num` | `q = ½ ρ u²`, ρ = 1.225 kg/m³ | 4: 9.8; 8: 39.2; 16: 156.8; 32.6: 650.9 | calc: J23-1's sea-level density. J4's `F_D = ½ ρ C A v²` stands in J4's opening paragraph, under no section, so it cannot be cited | `wind_gust` at `speed`; `whirlwind` at the rim |
 
 `leaves` reports none of the three: it has no wind of its own (it rides the world's).
+
+**Shared constants** (review 3, finding 8). The numbers of these measures, and the g every lag reads,
+are constants of `entries/ventus.rs`, named under the part `ventus.law`, as `heat.rs`'s are named
+`heat.*` (`heat.max_keys`, guard B above), and listed in the `constants` of each entry that reads
+them: `wind_gust` all five, `whirlwind` `air_density` and `beaufort_top`, `leaves` `g` alone.
+
+| Constant | Value | Unit | Source |
+|---|---|---|---|
+| `ventus.law.air_density` | 1.225 | kg/m3 | `Calculated("the sea-level density of J23-1's International Standard Atmosphere")`: J23-1's rows begin with a number (`0`), so, as G1-6's, they cannot be a `Filed` row |
+| `ventus.law.shear_exponent` | 1/7 (0.142857142857142857, written `1.0 / 7.0` in the initialiser) | ratio | `Calculated("J23-6's power law u = u_r (z / z_r)^α, α ≈ 1/7 for neutral stability")` |
+| `ventus.law.reference_height` | 10 | m | `Calculated("the height of G1-6's column 'Wind at 10 m'")`, which `beaufort` reads `u` at and from which `at_1m` steps down |
+| `ventus.law.beaufort_top` | 0.2, 1.5, 3.3, 5.4, 7.9, 10.7, 13.8, 17.1, 20.7, 24.4, 28.4, 32.6 | m/s | the tops of forces 0 to 11 in G1-6's table; force 12 has none ("32.7 and over"). Until W0 `Unsourced`, after it `Calculated` with the tag `G1-6`, as the `beaufort` measure's. One constant holding a table: `values` is a slice (the `Constant` struct above), and guard B exempts a `Constant { .. }` initialiser's literals whatever their number, so the 12 tops are one constant and not 12. The 13 lower ends are not stored: a force's interval begins 0.1 m/s above the top before it, which the rounding to 0.1 m/s makes the same test |
+| `ventus.law.g` | 9.80665 | m/s2 | `Calculated("the standard gravity J19-4's terminal speeds are computed with")`: every `lag_s`, `drift` and `wind_lag` reads it (`τ = fall / g`) |
+
+The units `kg/m3` and `m/s2` are new, beside `Pa` (W5b-1's row): by decision (e) of round 2, `Unit`
+gains a unit in the row that first uses it. The `Constant` struct has a `unit: Unit` and no other way
+to write one.
 
 **The wind's height** (question 5, answered by the lead, 2026-12-11, as proposed):
 `strength × WIND_M_PER_S` is read as the wind at 10 m for the `beaufort` measure only, `at_1m` is
@@ -3914,47 +3951,83 @@ The lead, 2026-12-11, on round 1's (c) and the second review's findings 2 and 14
 entries: `size` scales **the drawn particles only**: each emitter's particle size, and a streak's
 drawn length (its `stretch`; its width is the particle's size). It never scales the gust's box or
 `length`, the leaves' `area`, the whirlwind's `radius` or `height`, any speed, any turn or any time.
-**Past `size` 1 it divides the count**, so that what the framed view fills does not grow with `size`.
+**Past `size` 1 it divides the count by `size`** (the lead, 2026-12-11, on the third review's
+finding 1), so that what the framed view fills grows only as `size` does and not as its square.
 
 - **The switch is on the entry** (finding 14). `Entry` gains `pub(crate) look_size: bool`, read from
-  outside by `Entry::look_size()`, crate-private as `flashes_by_design` is (`table.rs:328`, `:335`), and
+  outside by `Entry::look_size()`, crate-private as `flashes_by_design` is (`table.rs:502`, `:509`), and
   true for `wind_gust`, `leaves` and `whirlwind` only. A flag on `Made` could not reach `args_of`; this
   one does.
-- **`size`'s printed source is true for these entries.** `args_of` (`table.rs:379-411`) pushes, in
+- **`size`'s printed source is true for these entries.** `args_of` (`table.rs:553-586`) pushes, in
   place of `SIZE` for an entry with `look_size()`, `table::SIZE_LOOK`: the same name, unit, default
-  and range as `SIZE`, its `about` "multiplier on the drawn particles' size only", its `source`
-  `Own("scales the drawn particles only: their size and a streak's length; no extent, speed, turn or
-  time; past 1 the count is divided by size squared, never below 1 (EFFECTUS.md, \"What size
-  scales\")")`, and its `range_from` `OWN_UNWRITTEN`, as `SIZE`'s is. `SIZE`'s own source ("the knob
-  of Froude scaling", `table.rs:358-359`), which `full` prints (`catalogue.rs:41-48`), is then never
-  printed for these entries. No sentence in the entries' `about` is needed.
+  and range as `SIZE`, its `about` "multiplier on the drawn particles' size only; past 1 fewer are
+  drawn", its `source` `Own("scales the drawn particles only: their size and a streak's length; no
+  extent, speed, turn or time; past 1 the count is divided by size, never below 1 (EFFECTUS.md,
+  \"What size scales\")")`, and its `range_from` `OWN_UNWRITTEN`, as `SIZE`'s is. `SIZE`'s own source
+  ("the knob of Froude scaling", `table.rs:532-533`), which `full` prints (`catalogue.rs:41-48`), is
+  then never printed for these entries.
 - **The edit the composer uses.** `froude` (`edit.rs:98-150`) is not applied to these entries, nor
-  is `thin_clouds` (`compose.rs:437`, whose premise is a volume made larger). In their place the
-  composer (`compose.rs:433-439`) calls, when `entry.look_size()`, a look edit, `edit::look_size(effect,
-  s, notes)` (new, in `edit.rs`), which for each emitter:
+  is `thin_clouds` (`compose.rs:437`, whose premise is a volume made larger): when `entry.look_size()`,
+  the composer skips `compose.rs:433-439` and calls a look edit, `edit::look_size(effect, s, notes)`
+  (new, in `edit.rs`), **after `edit::duration` (`compose.rs:446-450`) and before `plane`
+  (`:451-454`)**, so that the emitter's `duration` it reads is already a loop's `duration` argument
+  where one is given (`edit::duration` sets each rate emitter's `duration` to the lesser of its own
+  and the argument, `edit.rs:196-204`). Nothing between the two places reads `size` (`intensity` and
+  the light's removal, `:440-445`). For each emitter, it:
   1. multiplies `size` and `stretch` by `s`, held to the bounds `froude` holds them to (`MAX_SIZE` 50;
      `stretch` 0 .. 1 s, `effect.rs:766`), which no corner reaches ("The cost at every corner");
-  2. **past `s` = 1 only, cuts the rate**: with `N = rate × min(duration, lifetime[1])` (`duration`
-     the emitter's own as made, its whole life when it has none: `Emitter::peak`'s count,
-     `effect.rs:1095-1106`), the rate becomes `max(rate / s², min(rate, 1 / min(duration,
-     lifetime[1])))`, so that the count drawn is `max(N / s², min(N, 1))`: divided by `s²`, never
-     below one particle, nor above the count given. At `s` ≤ 1 the rate is unchanged. Every emitter
-     of the three entries is a rate emitter (none has bursts), so no count is rounded and the rate
-     moves smoothly with `size`.
+  2. **past `s` = 1 only, cuts the rate**: with `D` the emitter's `duration` as `edit::duration` left
+     it (the lesser of its own as made and the loop's `duration` argument; none when it has neither)
+     and `N = rate × min(D, lifetime[1])` (`Emitter::peak`'s count, `effect.rs:1095-1106`), the rate
+     becomes `max(rate / s, min(rate, 1 / min(D, lifetime[1])))`, so that the count drawn is
+     `max(N / s, min(N, 1))`: divided by `s`, never below one particle where the count given is at
+     least one, and never above the count given. At `s` ≤ 1 the rate is unchanged. Every emitter of
+     the three entries is a rate emitter (none has bursts), so no count is rounded and the rate moves
+     smoothly with `size`.
 
-  Nothing else of the effect changes. The size edit runs before `edit::duration` (`compose.rs:446-450`),
-  so the cut reads the emitter as the entry made it, and a loop's `duration` then shortens what is
-  alive as for any entry.
+  Nothing else of the effect changes. Because the cut reads `D`, "never below one" holds with a
+  `duration` too (review 3, finding 4). At `size` 10, `duration` 0.1 s: `leaves` is given 0.3 and
+  draws 0.3 (it was given under one, and the cut never raises a count), and `whirlwind` is given 4 and
+  draws 1 (round 3's order, the cut before `edit::duration`, drew 0.1 and 0.04). At `duration` 1 s the
+  whirlwind is given 40 and draws 4 (round 3: 0.4) and `leaves` 3 and 2 (`ventus4.out`).
 - **Why the cut.** A particle's area grows as `s²` (`quad_area`, `effect.rs:827-829`), and here
   nothing else grows with `s`: the reach, and so the framing view (`compose.rs:803-805`), grow only by
-  the particles' own half size and a streak's length. Without the cut the framed fill grows about `s²`: at `size` 10
-  `leaves` at `rate` 30, `area` 1, `fall` 0.1 fills 1.339 screens, over `holds`' one
-  (`ventus3-nocut.out`). With it, every corner holds ("The cost at every corner").
-- **What it is said in: the measure `count_drawn`** (count; `Num`), in each entry's measures: given,
-  the composition's `Effect::peak` at the arguments with `size` 1; drawn, the composed effect's
-  `Effect::peak` (that is, `Cost.particles`). When the cut acts (`size` over 1), its `outside` says
-  "N given at size 1; N' drawn: past size 1 the count is divided by size squared, never below 1". It
-  is a measure, not a note of `edit::clamp`'s: no "held at" note is written by it.
+  the particles' own half size and a streak's length. Without the cut the framed fill grows about
+  `s²`: at `size` 10 `leaves` at `rate` 30, `area` 1, `fall` 0.1 fills 1.339 screens, over `holds`'
+  one (`ventus4-nocut.out`). Cut by `s`, it fills 0.134, and every corner holds ("The cost at every
+  corner"). Round 3 cut by `s²`, which also held, but left every entry with one or two particles at
+  `size` 10 (review 3, finding 1).
+- **What it is said in: the measure `count_drawn`** (count; `Num`), in each entry's measures, **in
+  closed form** from the arguments, as 1(c) asks of every measure (`fn(&Args)`, with no
+  composition; review 3, finding 5). Over the entry's emitters `e`, with `N_e = rate_e × min(D_e,
+  lifetime_e[1])` as above (each entry's table gives its `N_e`): given, `Σ N_e`; drawn, at `size` `s`
+  over 1, `Σ max(N_e / s, min(N_e, 1))`, and at `s` ≤ 1 the given. It equals the composed effect's
+  `Effect::peak` (that is, `Cost.particles`), which W5b-1's test holds it to. When the cut acts
+  (`size` over 1), its `outside` says "N given at size 1; N' drawn: past size 1 the count is divided
+  by size, never below 1; this is the most alive at once, not what is drawn at every instant (see
+  the entry's about)". It is a measure, not a note of `edit::clamp`'s: no "held at" note is written
+  by it.
+- **When nothing is drawn: the floor bounds the peak, not an instant.** "Never below one" is a bound
+  on `Emitter::peak`, the most alive at once. Births fall at `(i + jitter) / rate` (`eval.rs:689`),
+  the jitter in [0, 1): two births are at most `2 / rate` apart and the first is at most `1 / rate`
+  after the start, so one emitter has nothing alive for up to `max(1 / rate, 2 / rate −
+  lifetime[0])`, and never longer than its `duration` where it has one (`ventus4.rs`, `gap`). The
+  entry draws nothing only while every emitter does, so its longest gap is at most the least of its
+  emitters', reached when their jitters line up. At the defaults and `size` 10 (`ventus4.out`):
+
+  | Entry | Rates drawn (/s) and lives (s) | Expected alive (rate × mean life) | `Effect::peak` | Longest gap with nothing alive |
+  |---|---|---|---|---|
+  | `wind_gust` | streaks 1.5, [0.5, 1]; debris 1.5, [0.333, 0.667] | 1.875 (1.125 + 0.75) | 2.5 | 0.833 s (the streaks'; the debris' alone 1.0 s) |
+  | `leaves` | each colour 0.5, [1.6, 2] | 1.8 | 2 | **2.4 s** |
+  | `whirlwind` | 4, [1.875, 2.5] | 8.75 | 10 | 0.25 s (the start; never between births) |
+
+  At every corner (`ventus4.out`, the same corners as the cost's): `whirlwind` never shows nothing
+  for longer than 0.25 s. **`leaves` does**: at its defaults from `size` 3 on (2.4 s; 1.33 s at `size`
+  2), and at `size` 1 whenever `rate` is under 2 (2.4 s at `rate` 1, 18.4 s at `rate` 0.2), up to
+  19.96 s (`rate` 0.2, `fall` 20, `height` 1). **`wind_gust` does** where its own counts are small: up
+  to the whole gust, 10 s, at `streaks` 1 with `debris` off. So both say it, in their `about` and in
+  `count_drawn`'s `outside`, which adds, when the bound is over 1 s: "at times nothing is drawn for up
+  to X s"; X is that bound, from the drawn rates and lives, in closed form.
 - **So no physical number passes a limit by `size`**: no extent reaches `MAX_EXTENT` 100 and no speed
   `MAX_SPEED` 100 (`effect.rs:30`, `:19`), and `size` enters neither hold ("At every corner").
 - **What else in the composer reads `size`.** A started behaviour's metres arguments are multiplied
@@ -3967,12 +4040,13 @@ drawn length (its `stretch`; its width is the particle's size). It never scales 
   every `size`. Beside this: `froude_emitter` scales `spin_deg` by 1/√`size` (`edit.rs:118`) and not
   `orbit_deg`, and after W2 would not scale `wind_lag` either; that is a gap in `froude` for entries
   that do scale by size, owed outside this section, and wind does not meet it.
-- **Schema 1(d) gains one sentence** (written by W5b's coder, after the paragraph "`size` is a look
+- **Schema 1(d) gains one sentence** (written by W5b-1's coder, after the paragraph "`size` is a look
   scale, not a physical one", as written here): "**An entry may scale its drawn particles only**
   (`Entry.look_size`, read by `Entry::look_size()`: wind's three entries, "Wind, as numbers"): there
   `size` scales each emitter's particle size and stretch through `edit::look_size` in place of Froude
-  scaling, divides the count past 1 by `size` squared (never below 1), scales no extent, speed, turn
-  or time, and its argument's source says so (`table::SIZE_LOOK`)."
+  scaling, divides the count past 1 by `size` (never below 1, a bound on the most alive at once and
+  not on every instant), scales no extent, speed, turn or time, and its argument's source says so
+  (`table::SIZE_LOOK`)."
 
 ### `wind_gust`: a gust that passes
 
@@ -4004,8 +4078,8 @@ source written "G1 section 6" is written so until W0 is built; W0's row says wha
 Its colour roles: `air` (the streaks) and `grit` (the debris), below. The common arguments are
 `args_of`'s: `size` (`SIZE_LOOK`), `intensity`, `plane` and `seed`. There is no `light`, `sound` or
 `volume`. `width`, though a look, is the box's and is not scaled by `size`. **Its rows in the test
-lists:** the unsourced list (`tests.rs:1739`, `UNSOURCED`): `("wind_gust", &["direction: means",
-"length: means"])`; the `OWN_UNWRITTEN` list (`tests.rs:1937`): `("wind_gust", &["speed: range_from",
+lists:** the unsourced list (`tests.rs:1819`, `UNSOURCED`): `("wind_gust", &["direction: means",
+"length: means"])`; the `OWN_UNWRITTEN` list (`tests.rs:2030`, `OWN_UNWRITTEN_OWN`): `("wind_gust", &["speed: range_from",
 "direction: source", "length: source range_from", "width: range_from", "streaks: source", "debris:
 source", "fall: range_from"])`, in the arguments' order. The `streaks` range moved from round 2's 0 ..
 200: at 0, with `debris` off, the effect would have no emitter that emits, which Scintilla refuses
@@ -4035,23 +4109,39 @@ The composer writes the profile's times as `T`: no Froude scaling reaches them.
 The limit at 10 s also keeps every particle, which lives at most `T`, within `MAX_LIFETIME` (10 s).
 
 **Its box** (finding 4; the lead's decision): `length` along `direction`, `width` across and
-`width / 2` high, **centred where the effect stands** in plan (Scintilla's box is centred on its
-emitter, `effect.rs:49-50`) and **raised by `width / 4`** so that its base is on the ground where the
-effect stands and its top `width / 2` above it, **turned to `direction`** about +Y. In Scintilla's
-terms: `Shape::Box { size: [width, width / 2, length] }`, with deferral (d)'s offset `[0, width / 4, 0]`
-and yaw `direction`, so that the box's local +Z, along which the air moves, is `(sin θ, 0, cos θ)`.
-Its spawn sizes are at most 50 m and its offset at most 12.5 m, inside `MAX_EXTENT` 100.
+`h = wind_gust.law.box_height × width` (0.5: `width / 2`) high, **centred where the effect stands**
+in plan (Scintilla's box is centred on its emitter, `effect.rs:49-50`) and **raised by `h / 2`**
+(`width / 4`; the half is the centred box's, structural) so that its base is on the ground where the
+effect stands and its top `h` above it, **turned to `direction`** about +Y. In Scintilla's terms:
+`Shape::Box { size: [width, h, length] }`, with deferral (d)'s offset `[0, h / 2, 0]` and yaw
+`direction`, so that the box's local +Z, along which the air moves, is `(sin θ, 0, cos θ)`. Its spawn
+sizes are at most 50 m and its offset at most 12.5 m, inside `MAX_EXTENT` 100.
 
 **Its emitters** (findings 2 and 3; the lead's decision: tabled as lightning's are). Two, `streaks`
 always and `debris` when `debris` is on. Neither has a light, an emissive part (see `intensity`), a
 `noise`, an `orbit_deg` or a `wind` factor (they show the gust's own air, not the world's). Each is
 moved by the profile through deferral (d): its Scintilla `speed`, `gravity` and `drag` carry only
-what the table says.
+what the table says. **A 0 in the emitter tables of the three entries** (a `speed`, `gravity`,
+`drag`, `spread_deg`, `stretch`, `soft`, `orbit_deg`, `wind` or a streak's rotation and spin) is
+Scintilla's default (`effect.rs:740-777`) and is left out of the template, so that it is neither a
+number guard B reads nor a constant.
 
-| Emitter | Spawn | Rate, over `duration` | Lifetime | Motion | Size, `size_random` | `stretch` | Alpha over life | Rotation, spin | Texture, blend, lit | Colour role |
+| Emitter | Spawn | Rate, over `duration` | Lifetime | Motion | Size, `size_random` | `stretch` | Alpha over life | Rotation, spin | Texture, blend, lit, `soft` | Colour role |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `streaks` | the box | `streaks / T` over `T`: `streaks` born uniformly over the gust | `[0.25, 0.5] × T` | tracers: `x(t) − x(t₀)` along the box's +Z from birth `t₀` (d); `speed` 0, `gravity` 0, `drag` 0 | 0.04 m, `[0.75, 1.25]` | 0.05 s | 0 at 0, 0.5 from 0.2 to 0.8 of life, 0 at 1 | 0, 0 | `streak`, alpha (`additive` 0), lit | `air`, `#e4ebef` |
-| `debris` | the box | `wind_gust.debris.count / T` (12 / `T`) over `T` | `[0.5, 1] × L_d`, `L_d = clamp(width / (2 × fall), 0.25 s, T)`: long enough to fall from the box's top to the ground, at least a quarter second, never past the gust | born falling at `fall`: `direction` −Y, `speed` [`fall`, `fall`], `spread_deg` 0, `gravity` 0, `drag` 0 (at its terminal speed already, as a leaf is); across, the gust's air with the lag `τ = fall / g` (d) | 0.05 m, `[0.6, 1.4]` | 0 | 0 at 0, 1 from 0.1 to 0.8, 0 at 1 | `[0, 360]` deg, `[−540, 540]` deg/s | `chunk`, alpha, lit | `grit`, `#6b5a42` |
+| `streaks` | the box | `streaks / T` over `T`: `streaks` born uniformly over the gust | `[0.25, 0.5] × T` | tracers: `x(t) − x(t₀)` along the box's +Z from birth `t₀` (d); `speed` 0, `gravity` 0, `drag` 0 | 0.04 m, `[0.75, 1.25]` | 0.05 s | 0 at 0, 0.5 from 0.2 to 0.8 of life, 0 at 1 | 0, 0 | `streak`, alpha (`additive` 0), lit, `soft` 0.1 m | `air`, `#e4ebef` |
+| `debris` | the box | `wind_gust.debris.count / T` (12 / `T`) over `T` | `[0.5, 1] × L_d`, `L_d = clamp(h / fall, 0.25 s, T)`: the time to fall the box's height, at least a quarter second, never past the gust | born falling at `fall`: `direction` `wind_gust.debris.direction` (straight down), `speed` [`fall`, `fall`], `spread_deg` 0, `gravity` 0, `drag` 0 (at its terminal speed already, as a leaf is); across, the gust's air with the lag `τ = fall / ventus.law.g` (d); no `collide` | 0.05 m, `[0.6, 1.4]` | 0 | 0 at 0, 1 from 0.1 to 0.8, 0 at 1 | `[0, 360]` deg, `[−540, 540]` deg/s | `chunk`, alpha, lit, `soft` 0 (Scintilla's default) | `grit`, `#6b5a42` |
+
+**Where the debris ends** (the lead, 2026-12-11, on review 3's finding 9: no `collide` on the debris;
+its life ends at or near the ground where the effect stands as its `about` says, on the ground). It is
+born anywhere in the box, not only at its top, and lives up to `L_d`, the time to fall the whole
+height, so a bit born low passes below the ground before it dies: by at most `fall × L_d`, which is
+`h` (2 m at the defaults; 25 m at `width` 50, `fall` 20) or, where the quarter-second floor acts
+(`h / fall` under 0.25 s), `fall × 0.25 s` (5 m at `width` 0.5, `fall` 20) (`ventus4.out`). The depth
+test hides it there; no line of this text says otherwise.
+
+**Its `streaks.soft`** (finding 9; the lead's decision, by eye): 0.1 m, so that a streak born with its
+centre on the ground (the box's base is at 0) fades into it over a tenth of a metre and is not cut
+with a hard edge. Labelled the engine's own until a picture round.
 
 **Named constants** (`<entry>.<part>.<field>`):
 
@@ -4059,6 +4149,8 @@ what the table says.
 |---|---|---|---|
 | `wind_gust.law.time_least` | 0.5 | s | own: under it the rise is a blink of a quarter of a second |
 | `wind_gust.law.time_most` | 10 | s | own: past it the gust is a steady wind, which is the world's; it also keeps every particle within `MAX_LIFETIME` |
+| `wind_gust.law.box_height` | 0.5 | ratio of `width` | own, by eye: a gust hugs the ground, half as high as it is wide; the offset is half of it |
+| `wind_gust.streaks.soft` | 0.1 | m | own, by eye (the lead, 2026-12-11), until a picture round: a streak meets the ground with no hard edge |
 | `wind_gust.streaks.lifetime` | 0.25, 0.5 | ratio of `T` | own, by eye: a streak is a flick, not a line that lasts the gust; half the gust at most keeps 100 alive at `streaks` 200 |
 | `wind_gust.streaks.size` | 0.04 | m | own, by eye: a thin line, 3.9 px at the reference view (8 m), a pixel past 30 m |
 | `wind_gust.streaks.size_random` | 0.75, 1.25 | ratio | own, by eye: lines of one family |
@@ -4071,7 +4163,8 @@ what the table says.
 | `wind_gust.debris.size` | 0.05 | m | own, by eye: a bit of leaf or grit, 4.8 px at 8 m |
 | `wind_gust.debris.size_random` | 0.6, 1.4 | ratio | own, by eye |
 | `wind_gust.debris.alpha` | 1; keys 0.1, 0.8 | ratio; share of life | own: opaque bits, faded in and out so that none appears or vanishes in one frame |
-| `wind_gust.debris.rotation_deg`, `.spin_deg` | 0, 360; −540, 540 | deg; deg/s | own, by eye: tumbling (J19-3 says a falling flat thing tumbles or flutters, with no rate filed) |
+| `wind_gust.debris.spin_deg` | −540, 540 | deg/s | own, by eye: tumbling (J19-3 says a falling flat thing tumbles or flutters, with no rate filed). `rotation_deg` `[0, 360]` is guard B's structural "any angle" and no constant |
+| `wind_gust.debris.direction` | 0, −1, 0 | ratio (a unit vector) | own: straight down, a bit born at its terminal fall. A constant, not a guard row: guard B's templates admit only `[0, 1, 0]` as a direction (line 855), and "any other number ... is a placeholder bound to a constant", so the template writes `"direction": {down}` and the guard is unchanged |
 | `wind_gust.debris.texture` | `chunk` | name | own: Scintilla's built-in fragment |
 | role `air` | `#e4ebef` | colour | own, by eye: a pale blue-grey that reads against grass and stone and is no colour of its own |
 | role `grit` | `#6b5a42` | colour | own, by eye: dry earth and dead leaf |
@@ -4104,8 +4197,8 @@ than 1.
 | `at_1m` | m/s | at `speed` | = given | 5.757 | calc: J23-6 |
 | `pressure` | Pa | at `speed` | = given | 39.2 | calc: J23-1 |
 | `streak_m` | m | `speed × wind_gust.streaks.stretch` | `speed × stretch × size` (`edit::look_size` scales `stretch` by `size`) | 0.4 | own |
-| `lag_s` | s | `fall / g` | = given | 0.306 | calc: J19-4 |
-| `count_drawn` | count | `Effect::peak` at `size` 1: `streaks / 2`, plus `12 × min(T, L_d) / T` with `debris` | the composed `Effect::peak`; `outside` past `size` 1 as under "What `size` scales" | 19 (15 streaks, 4 debris); 2 at `size` 10 | own: the count rule |
+| `lag_s` | s | `fall / ventus.law.g` | = given | 0.306 | calc: J19-4 |
+| `count_drawn` | count | `N_streaks + N_debris`, with `N_streaks = (streaks / T) × min(T, 0.5 T) = streaks / 2` and, with `debris`, `N_debris = (12 / T) × min(T, L_d) = 12 L_d / T` | at `size` `s` over 1, `max(N_streaks / s, min(N_streaks, 1)) + max(N_debris / s, min(N_debris, 1))`; `outside` past `size` 1, and the gap, as under "What `size` scales" | 19 (15 streaks, 4 debris); 2.5 at `size` 10 (1.5 and 1) | own: the count rule |
 
 ### `leaves` and `whirlwind`: what is drawn when the air is not
 
@@ -4126,34 +4219,43 @@ with the lag `τ = fall / g`.
 | `rate` | /s | look | 3 (own, unwritten) | 0.2 .. 30 (own, unwritten) | |
 | `area` | m | look | 10 (own, unwritten) | 1 .. 50 (own, unwritten) | |
 | `fall` | m/s | physical | 3.0 (`Filed { J19, J19-4, "Card plate" }`, as the gust's) | 0.1 .. 20 (own, unwritten) | `Calculated`: a leaf's terminal speed, J19-4's `v_t` |
+| `height` | m | physical | 6 (`Own("the engine's own choice of a crown's height: a tall bush to a small tree")`) | 1 .. 30 (`Own("the engine's own: a low bush's crown to a tall tree's")`) | `Unsourced`: the height of the crown above the ground, how far a leaf falls. No filed source gives it, so `leaves` joins the unsourced list (review 3, finding 2; the lead's decision) |
 
 Its colour roles: `leaf` and `leaf_other`. The common arguments are `args_of`'s, with `duration` (a
-loop's). `area` and `rate`, though looks, are not scaled by `size`. **Its row in the
-`OWN_UNWRITTEN` list:** `("leaves", &["rate: source range_from", "area: source range_from", "fall:
-range_from"])`; it is on no unsourced list.
+loop's). `area`, `rate` and `height` are not scaled by `size`. **Its rows:** the unsourced list:
+`("leaves", &["height: means"])`; the `OWN_UNWRITTEN` list: `("leaves", &["rate: source
+range_from", "area: source range_from", "fall: range_from"])` (`height`'s two sources are written).
 
-**Where the leaves are born.** In a box `area` across, `area` deep and `leaves.leaf.spawn_depth`
-(1 m) high, **centred where the effect stands**: a game places `leaves` where leaves let go, a crown
-or an eave, as it places `smoke` at a chimney's top. This needs no offset, so `leaves` does not wait
-for deferral (d). Each leaf lives as long as it takes to fall `leaves.law.drop` (6 m), at most
-`MAX_LIFETIME`: `L_l = min(6 m / fall, 10 s)`, 2 s at the default, 0.3 s at `fall` 20, 10 s at
-`fall` 0.1 (where a leaf falls 1 m). One placed lower than 6 m loses its leaves into the ground,
-where the depth test hides them.
+**Where the leaves are born, and where they end** (review 3, finding 2; the lead's decision). In a
+box `area` across, `area` deep and `leaves.leaf.spawn_depth` (1 m) high, **centred where the effect
+stands, which is the crown, `height` above the ground**: a game places `leaves` where leaves let go,
+a crown or an eave, as it places `smoke` at a chimney's top, and gives `height` as the distance down
+to the ground. This needs no offset, so `leaves` does not wait for deferral (d). Each leaf lives as
+long as it takes to fall `height`, at most `MAX_LIFETIME`:
 
-| Emitter | Spawn | Rate | Lifetime | Motion | Size, `size_random` | Alpha over life | Rotation, spin | Texture, blend, lit | Colour role |
+    L_l = min(height / fall, 10 s)
+
+2 s at the defaults; 0.05 s at `fall` 20, `height` 1; 1.5 s at `fall` 20, `height` 30; 10 s wherever
+`fall` is under `height / 10`. **There the 10 s cuts the drop short**: a leaf falls `fall × 10 s`
+and dies in the air (1 m at `fall` 0.1, 5 m at `fall` 0.5 with `height` 6), which the measure
+`drop_drawn` says in its `outside`. Where it does not act, a leaf ends at the ground or, born in the
+spawn box's lower half, up to half its depth (0.5 m) below it, where the depth test hides it. No
+`collide` (the lead, 2026-12-11, on finding 9).
+
+| Emitter | Spawn | Rate | Lifetime | Motion | Size, `size_random` | Alpha over life | Rotation, spin | Texture, blend, lit, `soft` | Colour role |
 |---|---|---|---|---|---|---|---|---|---|
-| `leaf` | the box | `rate / 2` | `[0.8, 1] × L_l` | `direction` −Y, `speed` [`fall`, `fall`], `spread_deg` 0, `gravity` 0, `drag` 0; `wind` 1 with `wind_lag` `fall / g` (W2) | 0.07 m, `[0.7, 1.3]` | 0 at 0, 1 from 0.05 to 0.8, 0 at 1 | `[0, 360]` deg, `[−180, 180]` deg/s | `leaf` (E5), alpha, lit | `leaf`, `#a87a2e` |
+| `leaf` | the box | `rate / 2` | `[0.8, 1] × L_l` | `direction` `leaves.leaf.direction` (straight down), `speed` [`fall`, `fall`], `spread_deg` 0, `gravity` 0, `drag` 0; `wind` 1 with `wind_lag` `fall / ventus.law.g` (W2); no `collide` | 0.07 m, `[0.7, 1.3]` | 0 at 0, 1 from 0.05 to 0.8, 0 at 1 | `[0, 360]` deg, `[−180, 180]` deg/s | `leaf` (E5), alpha, lit, `soft` 0 | `leaf`, `#a87a2e` |
 | `leaf_other` | the box | `rate / 2` | as `leaf` | as `leaf` | as `leaf` | as `leaf` | as `leaf` | as `leaf` | `leaf_other`, `#7e8c34` |
 
 | Constant | Value | Unit | Source |
 |---|---|---|---|
-| `leaves.law.drop` | 6 | m | own, by eye: a tall bush to a small tree's crown; `fall_time`'s points reach 10 m |
 | `leaves.leaf.spawn_depth` | 1 | m | own, by eye: a crown's lower layer |
+| `leaves.leaf.direction` | 0, −1, 0 | ratio (a unit vector) | own: straight down, as `wind_gust.debris.direction` (a placeholder bound to a constant, guard B unchanged) |
 | `leaves.leaf.lifetime` | 0.8, 1 | ratio of `L_l` | own, by eye: leaves let go at different heights of that layer |
 | `leaves.leaf.size` | 0.07 | m | own, by eye: a leaf of 5 to 9 cm, 6.8 px at 8 m |
 | `leaves.leaf.size_random` | 0.7, 1.3 | ratio | own, by eye |
 | `leaves.leaf.alpha` | 1; keys 0.05, 0.8 | ratio; share of life | own: opaque leaves, faded in and out so that none appears or vanishes in one frame |
-| `leaves.leaf.rotation_deg`, `.spin_deg` | 0, 360; −180, 180 | deg; deg/s | own, by eye: the flutter and tumble J19-3 names, with no rate filed; a leaf falls straight (`spread_deg` 0), so that `fall_time` is exact, and its turning is drawn by its spin |
+| `leaves.leaf.spin_deg` | −180, 180 | deg/s | own, by eye: the flutter and tumble J19-3 names, with no rate filed; a leaf falls straight (`spread_deg` 0), so that `fall_time` is exact, and its turning is drawn by its spin. `rotation_deg` `[0, 360]` is guard B's "any angle" |
 | `leaves.leaf.texture` | `leaf` | name | own: E5's leaf, drawn by a function (effectus decisions: no image a person drew) |
 | `leaves.leaf_other.*` | as `leaves.leaf.*` | | the same emitter with the other colour |
 | role `leaf` | `#a87a2e` | colour | own, by eye: a dry ochre leaf |
@@ -4166,10 +4268,11 @@ needs (it changes every colour written exactly as the default).
 
 | Measure | Unit; kind | Given | Drawn | At the defaults | Source |
 |---|---|---|---|---|---|
-| `lag_s` | s; `Num` | `fall / g` | = given | 0.306 | calc: J19-4 |
-| `drift(a)` | `At`: `a` in s, the value in m | `u (a − τ (1 − e^(−a/τ)))` in the strength-1 wind, `u` = `WIND_M_PER_S`. It is linear in `u`, so at strength `s` it is `s` times these. Points `a` = 1, 2, 4, 8 s (own: a leaf's first seconds of drift) | = given | 2.823, 6.778, 14.776, 30.776 | calc: J19-4 |
-| `fall_time(h)` | `At`: `h` in m, the value in s | `h / fall`; points `h` = 1, 2, 5, 10 m (own: a bush to a tall tree) | = given | 0.333, 0.667, 1.667, 3.333 | calc: J19-4 |
-| `count_drawn` | count; `Num` | `rate × L_l` (with `duration` `d`: `rate × min(d, L_l)`) | the composed `Effect::peak`; `outside` past `size` 1 | 6; 2 at `size` 10 | own: the count rule |
+| `lag_s` | s; `Num` | `fall / ventus.law.g` | = given | 0.306 | calc: J19-4 |
+| `drop_drawn` | m; `Num` | `height` | `fall × L_l`; `outside`, where the 10 s acts (`height / fall` over 10 s): "a leaf lives at most 10 s (MAX_LIFETIME): it falls Y m of the X m given and dies in the air" | 6 | own: the life's rule |
+| `drift(a)` | `At`: `a` in s, the value in m | `u (a − τ (1 − e^(−a/τ)))` in the strength-1 wind, `u` = `WIND_M_PER_S`. It is linear in `u`, so at strength `s` it is `s` times these. Points `a` = 1, 2, 4, 8 s (own: a leaf's first seconds of drift). `outside`, where a point is past the drawn life (`a` over `L_l`): "points past L_l s are never drawn: a leaf lives L_l s", naming them | = given | 2.823, 6.778, 14.776, 30.776; `outside` names 4 and 8 s (past 2 s) | calc: J19-4 |
+| `fall_time(h)` | `At`: `h` in m, the value in s | `h / fall`; points `h` = 1, 2, 5, 10 m (own: a bush to a tall tree). `outside`, where a point's time is past the drawn life (`h / fall` over `L_l`): "points past L_l s are never drawn: a leaf lives L_l s", naming them | = given | 0.333, 0.667, 1.667, 3.333; `outside` names 10 m (3.333 s, past 2 s) | calc: J19-4 |
+| `count_drawn` | count; `Num` | `2 N`, with `N = (rate / 2) × min(D, L_l)` a colour (`D` the `duration` argument, none when not given) | at `size` `s` over 1, `2 × max(N / s, min(N, 1))`; `outside` past `size` 1, and the gap, as under "What `size` scales" | 6; 2 at `size` 10 | own: the count rule |
 
 **`whirlwind`** (dust_devil, vortex; a loop). Its dust orbits as tracers (E3's `orbit_deg`). No dust
 devil's size or speed is filed, so its three physical arguments are on the unsourced list. The first
@@ -4190,18 +4293,26 @@ and the turn are the same at every `size`. **Its rows:** the unsourced list: `("
 **The rim, a hold** (the lead's decision 1 on finding 5, written on the arguments as given by the
 lead's answer (c); finding 10). **It compares first and computes second:**
 
-    if 2π × radius × turn > whirlwind.law.rim_most   (compared in f64)
-        turn_used = whirlwind.law.rim_most / (2π × radius)
+    if 2.0 * PI * radius * turn > whirlwind.law.rim_most   (compared in f64, multiplied in this order)
+        turn_used = whirlwind.law.rim_most / (2.0 * PI * radius)
     else
-        turn_used = turn                              (bit for bit)
+        turn_used = turn                                      (bit for bit)
 
 and the dust's `orbit_deg` is `360 × turn_used`, at most 1,080 deg/s, inside `orbit_deg`'s ±3,600
-(`effect.rs:775`). Written as `min(turn, 32.6 / (2π × radius))`, the hold would act where the product
-is exactly 32.6, at one pair in four of those that are (`ventus3.out`: on a 0.01 m grid of radii, 294
-of 1,122 exact pairs): at `radius` 1.74 and `turn` 2.98186847402056765 (`f64` bits
-`0x4007dadddbc72255`) the product `2.0 * PI * radius * turn` is exactly 32.6, so the turn is not held
-and `turn_used` is that turn; `32.6 / (2π × 1.74)` is 2.98186847402056809, which `min` or a `≥` would
-use instead.
+(`effect.rs:775`). **The product's order is part of the rule:** `2.0 * PI * radius * turn`, left to
+right (as `std::f64::consts::TAU * radius * turn` gives the same); `2.0 * PI * (radius * turn)` rounds
+differently. **The named pair** (review 3, finding 3): `radius` 1.76 and `turn` 2.94798360499760737
+(`f64` bits `0x400795786da4df0a`). There the product is exactly 32.6 (32.60000000000000142, the `f64`
+of 32.6), so the turn is not held and `turn_used` is that turn bit for bit, while
+`32.6 / (2.0 * PI * 1.76)` is 2.94798360499760692, below it. Written with `≥`, the hold would act and
+use 2.94798360499760692; written as `min(turn, 32.6 / (2.0 * PI * radius))` it would return the
+lesser, 2.94798360499760692 too. In the other order, `2.0 * PI * (1.76 × turn)` is
+32.60000000000000853, over 32.6, and the hold would act (`ventus4.out`). **Why this pair and not
+round 3's** (`radius` 1.74): `min` differs from the rule only where the quotient is below the turn,
+since it returns the lesser of the two, and at 1.74 the quotient (2.98186847402056809) is above it, so
+`min` returned the turn and passed the test. Over a 0.01 m grid of radii with each quotient's four
+`f64` neighbours either side, 1,335 pairs give exactly 32.6; `≥` uses another turn at 364 of them and
+`min` at 178 (`C:/lv/lanes/rev-ventus/3/calc/rim.out`).
 
 - **What it keeps:** `radius`. The radius is where the whirlwind stands and what it covers: its
   footprint on the ground, the box a wind zone (stage 9) would push in, and what a game places it to
@@ -4213,19 +4324,28 @@ use instead.
 
 **Its emitter.** One, `dust`: born on the ground disc and rising up the column while it turns.
 
-| Emitter | Spawn | Rate | Lifetime | Motion | Size, `size_random` | Alpha over life | Rotation, spin | Texture, blend, lit | Colour role |
+| Emitter | Spawn | Rate | Lifetime | Motion | Size, `size_random` | Alpha over life | Rotation, spin | Texture, blend, lit, `soft` | Colour role |
 |---|---|---|---|---|---|---|---|---|---|
-| `dust` | `Shape::Disc { radius }`, on the ground where the effect stands | 40 /s | `[0.75, 1] × 2.5 s` | `direction` +Y, `speed` [`height / 2.5`, `height / 2.5`] (0.4 .. 12 m/s), `spread_deg` 0, `gravity` 0, `drag` 0; `orbit_deg` [`360 × turn_used`, `360 × turn_used`]; `wind` 0 | `0.3 × radius`, `[0.6, 1.4]` | 0 at 0, 0.35 from 0.15 to 0.7, 0 at 1 | `[0, 360]` deg, `[−90, 90]` deg/s | `dust`, alpha, lit | `dust`, `#b39c7a` |
+| `dust` | `Shape::Disc { radius }`, on the ground where the effect stands | 40 /s | `[0.75, 1] × 2.5 s` | `direction` +Y, `speed` [`height / 2.5`, `height / 2.5`] (0.4 .. 12 m/s), `spread_deg` 0, `gravity` 0, `drag` 0; `orbit_deg` [`360 × turn_used`, `360 × turn_used`]; `wind` 0 | `0.3 × min(radius, height)`, `[0.6, 1.4]` | 0 at 0, 0.35 from 0.15 to 0.7, 0 at 1 | `[0, 360]` deg, `[−90, 90]` deg/s | `dust`, alpha, lit, `soft` 0.3 m | `dust`, `#b39c7a` |
+
+**The dust's size reads the height too** (review 3, finding 10; the lead's decision): a puff is
+`0.3 × min(radius, height)`, so that a squat column is not drawn in puffs taller than itself. At
+`radius` 10, `height` 1 it is 0.3 m (round 3: 3 m in a column 1 m tall); at the defaults (1.5 m, 5 m)
+it is 0.45 m as before. **Its `soft`** (finding 9; the lead's decision, by eye): 0.3 m, so that the
+puffs, born with their centres on the ground disc, fade into it and are not cut with a hard edge;
+every lit dust or smoke emitter of the library sets one (`smoke.rs:101`, `:145`; `explosion.rs:131`,
+`:136`; `legacy.rs:195`). Labelled the engine's own until a picture round.
 
 | Constant | Value | Unit | Source |
 |---|---|---|---|
 | `whirlwind.law.rim_most` | 32.6 | m/s | own: the top of force 11, the last force with an upper bound (G1 section 6; after W0, G1-6); force 12, Hurricane, is "32.7 and over" (G1's row 12, line 134), with no top to take |
 | `whirlwind.dust.rate` | 40 | /s | own, by eye: 100 puffs alive fill a column at alpha 0.35 |
 | `whirlwind.dust.lifetime` | 1.875, 2.5 | s | own, by eye: a puff rises the column in a few seconds; the rise is `height` over the longest life, so the longest-lived reach the top |
-| `whirlwind.dust.size` | 0.3 | ratio of `radius` | own, by eye: the same column at every radius (0.45 m puffs at the default); at most 3 m, 30 m at `size` 10, inside `MAX_SIZE` 50 |
+| `whirlwind.dust.size` | 0.3 | ratio of `min(radius, height)` | own, by eye: the same column at every radius (0.45 m puffs at the default), and no puff taller than a squat column; at most 3 m, 30 m at `size` 10, inside `MAX_SIZE` 50 |
 | `whirlwind.dust.size_random` | 0.6, 1.4 | ratio | own, by eye |
 | `whirlwind.dust.alpha` | 0.35; keys 0.15, 0.7 | ratio; share of life | own, by eye: thin dust, faded in at the ground and out near the top |
-| `whirlwind.dust.rotation_deg`, `.spin_deg` | 0, 360; −90, 90 | deg; deg/s | own, by eye |
+| `whirlwind.dust.spin_deg` | −90, 90 | deg/s | own, by eye. `rotation_deg` `[0, 360]` is guard B's "any angle" |
+| `whirlwind.dust.soft` | 0.3 | m | own, by eye (the lead, 2026-12-11), until a picture round: puffs born on the ground fade into it |
 | `whirlwind.dust.texture` | `dust` | name | own: Scintilla's built-in dust |
 | role `dust` | `#b39c7a` | colour | own, by eye: dry sandy dust; snow is white, ash grey |
 
@@ -4234,7 +4354,7 @@ use instead.
 | `rim_speed` | m/s; `Num` | `2π × radius × turn` | `2π × radius × turn_used`; `outside`, when the hold acts: "held: turn X hz given, Y hz used" | 7.54 | own: the orbit's geometry |
 | `beaufort` | count; `Num` | at the rim given | at the rim drawn | 4 (5.5 .. 7.9) | unsourced until W0 is built; then calc: G1-6 |
 | `pressure` | Pa; `Num` | at the rim given | at the rim drawn | 34.8 | calc: J23-1 |
-| `count_drawn` | count; `Num` | `40 × 2.5` (with `duration` `d`: `40 × min(d, 2.5)`) | the composed `Effect::peak`; `outside` past `size` 1 | 100; 1 at `size` 10 | own: the count rule |
+| `count_drawn` | count; `Num` | `N = 40 × min(D, 2.5)` (`D` the `duration` argument, none when not given: 100) | at `size` `s` over 1, `max(N / s, min(N, 1))`; `outside` past `size` 1 as under "What `size` scales" (its gap is never over 1 s, so it adds none) | 100; 10 at `size` 10 | own: the count rule |
 
 ### At every corner
 
