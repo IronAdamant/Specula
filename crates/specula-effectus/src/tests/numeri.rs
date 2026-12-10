@@ -14,95 +14,99 @@ const HEAT_RS: &str = include_str!("../heat.rs");
 // ---------------------------------------------------------------------------------------------
 // The literal guard (1(b); B's test 2).
 
-/// A guard row: a number that is no number of the model, by its literal and the expression it sits
-/// in (EFFECTUS.md 2.4, "The guards, looked at and not named", and 1(b)'s 0s and 1s), and why.
-/// Every occurrence of the literal inside every occurrence of the expression is covered; a row
-/// whose expression the file no longer has fails.
-type Guard = (&'static str, &'static str, &'static str);
+/// A guard row: a number that is no number of the model, by its literal, the expression it sits
+/// in, how many times the file holds that expression (outside the exempt spans, and only where it
+/// stands whole: not inside a longer name or number), and why (EFFECTUS.md 2.4, "The guards, looked
+/// at and not named", and 1(b)'s 0s and 1s). Every occurrence of the literal inside every
+/// occurrence of the expression is covered; a row whose expression the file holds any other number
+/// of times fails, naming the row (so a model's number written into the same expression elsewhere
+/// is seen: rev-fxb/1, finding 4).
+type Guard = (&'static str, &'static str, usize, &'static str);
 
 /// `fire.rs`'s guard rows.
 const FIRE_GUARDS: &[Guard] = &[
-    ("1000.0", "round_f64(x * 1000.0) / 1000.0", "the rounding to 1/1000"),
-    ("1.0", "pw(s.max(1.0)", "a floor at the default fire, whose scale is 1 by definition"),
-    ("1.0", "n.max(1.0)", "a floor at the default fire, whose scale is 1 by definition"),
-    ("1.0", "tm.max(1.0)", "a floor at the default fire, whose scale is 1 by definition"),
-    ("1.0", "hs.max(1.0)", "a floor at the default fire, whose scale is 1 by definition"),
-    ("1.0", "if s <= 1.0", "the default fire's scale, 1 by definition (a brazier)"),
-    ("1.0", "} else { (1.0, 1.0) }", "the uncarried sway: an identity factor"),
-    ("1.0", "(1.0 - b)", "a complement"),
-    ("1.0", "(1.0 - bc[2]", "a complement"),
-    ("1.0", "1.0 - EDDIES_SLOW", "a complement"),
-    ("1.0", "(1.0 + SMOKE_RATE_SHEETS", "the divisor with no sheets: an identity"),
-    ("1.0", "as f32).min(1.0)", "a channel held at its top"),
-    ("1.0", ".one()).min(1.0)", "the ramp held at full"),
-    ("0.0", "if b > 0.0", "a comparison with nothing"),
-    ("0.0", "if k > 0.0", "a comparison with nothing"),
-    ("0.0", "if sm > 0.0", "a comparison with nothing"),
-    ("0.0", "|x| x > 0.0", "a comparison with nothing"),
-    ("1e-3", "fl.max(1e-3)", "a floor against nothing"),
-    ("1e-3", "fl.clamp(1e-3,", "a floor against nothing"),
-    ("1e-3", "s.max(1e-3)", "a floor against nothing"),
-    ("400.0", "s.min(400.0)", "the scale's clamp"),
-    ("2.0", "(2.0 * radius", "a diameter of a radius"),
-    ("1.0", "\"lifetime\", 1.0,", "the hold's scale of 1: it only clamps"),
-    ("1.0", "\"speed\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"speed\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"size\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"size\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"drag\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"drag\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"rate\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"rate\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"strength\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"strength\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"frequency\", 1.0,", "the hold's scale of 1: it only clamps"),
-    ("1.0", "\"soft\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"soft\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "\"radius\", 1.0, 0.0,", "the hold's scale of 1: it only clamps"),
-    ("0.0", "\"radius\", 1.0, 0.0,", "a floor at nothing"),
-    ("1.0", "unwrap_or([1.0; 3])", "the white a colour that does not read falls back to"),
-    ("0.0", ".clamp(0.0, 1.0)", "a value held to its unit range"),
-    ("1.0", ".clamp(0.0, 1.0)", "a value held to its unit range"),
-    ("3.0", "t * t * (3.0 - 2.0 * t)", "the smoothstep's polynomial 3t² − 2t³"),
-    ("2.0", "t * t * (3.0 - 2.0 * t)", "the smoothstep's polynomial 3t² − 2t³"),
-    ("0.5", "if e == 0.5 {", "the exponent a square root is: arithmetic, not the model's"),
-    ("2", "as_chunks::<2>()", "a curve's key is a (place, value) pair"),
+    ("1000.0", "round_f64(x * 1000.0) / 1000.0", 2, "the rounding to 1/1000"),
+    ("1.0", "pw(s.max(1.0)", 1, "a floor at the default fire, whose scale is 1 by definition"),
+    ("1.0", "n.max(1.0)", 2, "a floor at the default fire, whose scale is 1 by definition"),
+    ("1.0", "tm.max(1.0)", 1, "a floor at the default fire, whose scale is 1 by definition"),
+    ("1.0", "hs.max(1.0)", 2, "a floor at the default fire, whose scale is 1 by definition"),
+    ("1.0", "if s <= 1.0", 1, "the default fire's scale, 1 by definition (a brazier)"),
+    ("1.0", "} else { (1.0, 1.0) }", 1, "the uncarried sway: an identity factor"),
+    ("1.0", "(1.0 - b)", 2, "a complement"),
+    ("1.0", "(1.0 - bc[2]", 1, "a complement"),
+    ("1.0", "1.0 - EDDIES_SLOW", 1, "a complement"),
+    ("1.0", "(1.0 + SMOKE_RATE_SHEETS", 1, "the divisor with no sheets: an identity"),
+    ("1.0", "as f32).min(1.0)", 1, "a channel held at its top"),
+    ("1.0", ".one()).min(1.0)", 1, "the ramp held at full"),
+    ("0.0", "if b > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "if k > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "if sm > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "|x| x > 0.0", 1, "a comparison with nothing"),
+    ("1e-3", "fl.max(1e-3)", 2, "a floor against nothing"),
+    ("1e-3", "fl.clamp(1e-3,", 1, "a floor against nothing"),
+    ("1e-3", "s.max(1e-3)", 1, "a floor against nothing"),
+    ("1e-3", "radius.max(1e-3)", 1, "a floor against nothing (found by the row `s.max(1e-3)` until rows were read whole)"),
+    ("400.0", "s.min(400.0)", 1, "the scale's clamp"),
+    ("2.0", "(2.0 * radius", 1, "a diameter of a radius"),
+    ("1.0", "\"lifetime\", 1.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("1.0", "\"speed\", 1.0, 0.0,", 2, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"speed\", 1.0, 0.0,", 2, "a floor at nothing"),
+    ("1.0", "\"size\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"size\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "\"drag\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"drag\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "\"rate\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"rate\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "\"strength\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"strength\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "\"frequency\", 1.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("1.0", "\"soft\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"soft\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "\"radius\", 1.0, 0.0,", 1, "the hold's scale of 1: it only clamps"),
+    ("0.0", "\"radius\", 1.0, 0.0,", 1, "a floor at nothing"),
+    ("1.0", "unwrap_or([1.0; 3])", 1, "the white a colour that does not read falls back to"),
+    ("0.0", ".clamp(0.0, 1.0)", 1, "a value held to its unit range"),
+    ("1.0", ".clamp(0.0, 1.0)", 1, "a value held to its unit range"),
+    ("3.0", "t * t * (3.0 - 2.0 * t)", 1, "the smoothstep's polynomial 3t² − 2t³"),
+    ("2.0", "t * t * (3.0 - 2.0 * t)", 1, "the smoothstep's polynomial 3t² − 2t³"),
+    ("0.5", "if e == 0.5 {", 1, "the exponent a square root is: arithmetic, not the model's"),
+    ("2", "as_chunks::<2>()", 2, "a curve's key is a (place, value) pair"),
 ];
 
 /// `heat.rs`'s guard rows.
 const HEAT_GUARDS: &[Guard] = &[
-    ("2", "n.clamp(2, max_keys())", "a curve has at least its two ends"),
-    ("1.0", "c.ambient + (1.0 - c.ambient)", "a complement"),
-    ("1.0", "unwrap_or([1.0; 3])", "the white a colour that does not read falls back to"),
-    ("1.0f32", "[1.0f32; 3]", "the white a black key takes its hue from before any key"),
-    ("0.0", "(f > 0.0 && given[i])", "a comparison with nothing"),
-    ("0.0f32", "let mut first = 0.0f32", "nothing yet: the first key's luminance is read at key 0"),
-    ("0", "if i == 0 {", "a comparison with nothing (the first key)"),
-    ("1e-4", "t.max(1e-4)", "a floor against nothing"),
-    ("1e-4", "luminance(w[0].1) + 1e-4", "a tolerance in comparing two luminances"),
-    ("1e-5", "y > 1e-5", "a floor against nothing"),
-    ("1e-6", ".max(1e-6)", "a floor against nothing"),
-    ("1000.0", "round_f64(f64::from(u) * 1000.0) / 1000.0", "the rounding of a key's place to 1/1000"),
-    ("1000.0", "dmath::round(1000.0 * (u0 + (u1 - u0) * t)) / 1000.0", "the rounding of a key's place to 1/1000"),
-    ("1.0", ".min(1.0)", "a channel held to its range"),
-    ("0.0", ".clamp(0.0, 1.0)", "a value held to its unit range"),
-    ("1.0", ".clamp(0.0, 1.0)", "a value held to its unit range"),
-    ("0.0", "floor > 0.0", "a comparison with nothing"),
-    ("0.0", "sum > 0.0", "a comparison with nothing"),
-    ("0.0", "glow <= 0.0", "a comparison with nothing"),
-    ("0.0", "glow > 0.0", "a comparison with nothing"),
-    ("0.0", "y > 0.0", "a comparison with nothing"),
-    ("0.0", "- l[2] > 0.0", "a comparison with nothing"),
-    ("1.0", "1.0 / 255.0", "the byte step 1/255"),
-    ("255.0", "1.0 / 255.0", "the byte step 1/255"),
-    ("8", "for _ in 0..8 {", "the byte step's tries"),
-    ("0", "for _ in 0..8 {", "the byte step's tries"),
-    ("1", "for s in 1..32 {", "the blend's search, from its first step"),
-    ("32", "for s in 1..32 {", "the blend's search, 32 steps"),
-    ("32.0", "s as f32 / 32.0", "the blend's search, 32 steps"),
-    ("2", ".windows(2)", "a key and the next"),
-    ("1", "keys.len() > 1", "a curve of more than one key"),
-    ("1", "saturating_sub(1)", "the last pair's first key"),
+    ("2", "n.clamp(2, max_keys())", 2, "a curve has at least its two ends"),
+    ("1.0", "c.ambient + (1.0 - c.ambient)", 1, "a complement"),
+    ("1.0", "unwrap_or([1.0; 3])", 2, "the white a colour that does not read falls back to"),
+    ("1.0f32", "[1.0f32; 3]", 1, "the white a black key takes its hue from before any key"),
+    ("0.0", "(f > 0.0 && given[i])", 1, "a comparison with nothing"),
+    ("0.0f32", "let mut first = 0.0f32", 1, "nothing yet: the first key's luminance is read at key 0"),
+    ("0", "if i == 0 {", 1, "a comparison with nothing (the first key)"),
+    ("1e-4", "t.max(1e-4)", 2, "a floor against nothing"),
+    ("1e-4", "luminance(w[0].1) + 1e-4", 1, "a tolerance in comparing two luminances"),
+    ("1e-5", "y > 1e-5", 2, "a floor against nothing"),
+    ("1e-6", ".max(1e-6)", 3, "a floor against nothing"),
+    ("1000.0", "round_f64(f64::from(u) * 1000.0) / 1000.0", 2, "the rounding of a key's place to 1/1000"),
+    ("1000.0", "dmath::round(1000.0 * (u0 + (u1 - u0) * t)) / 1000.0", 1, "the rounding of a key's place to 1/1000"),
+    ("1.0", ".min(1.0)", 9, "a channel held to its range"),
+    ("0.0", ".clamp(0.0, 1.0)", 2, "a value held to its unit range"),
+    ("1.0", ".clamp(0.0, 1.0)", 2, "a value held to its unit range"),
+    ("0.0", "floor > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "sum > 0.0", 2, "a comparison with nothing"),
+    ("0.0", "glow <= 0.0", 2, "a comparison with nothing"),
+    ("0.0", "glow > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "y > 0.0", 1, "a comparison with nothing"),
+    ("0.0", "- l[2] > 0.0", 1, "a comparison with nothing"),
+    ("1.0", "1.0 / 255.0", 2, "the byte step 1/255"),
+    ("255.0", "1.0 / 255.0", 2, "the byte step 1/255"),
+    ("8", "for _ in 0..8 {", 2, "the byte step's tries"),
+    ("0", "for _ in 0..8 {", 2, "the byte step's tries"),
+    ("1", "for s in 1..32 {", 1, "the blend's search, from its first step"),
+    ("32", "for s in 1..32 {", 1, "the blend's search, 32 steps"),
+    ("32.0", "s as f32 / 32.0", 1, "the blend's search, 32 steps"),
+    ("2", ".windows(2)", 3, "a key and the next"),
+    ("1", "keys.len() > 1", 1, "a curve of more than one key"),
+    ("1", "saturating_sub(1)", 1, "the last pair's first key"),
 ];
 
 /// Spans exempt from the guard, by the needle that opens them: an initialiser of a `Constant`
@@ -234,16 +238,47 @@ fn closing(code: &str, open: usize) -> usize {
     panic!("an unclosed bracket at byte {open}")
 }
 
+/// The end (one past it) of the item that begins at `from` in `code`: past its body's closing brace
+/// when a `{` comes before any `;` outside parentheses and brackets (a `mod`, a `fn`, an `impl`, a
+/// struct's initialiser), else past its `;` (`const _X: () = ();`, `use ..;`). Nothing after it
+/// belongs to it.
+fn item_end(code: &str, from: usize) -> usize {
+    let b = code.as_bytes();
+    let mut depth = 0i32;
+    for (k, &c) in b.iter().enumerate().skip(from) {
+        match c {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'{' if depth == 0 => return closing(code, k) + 1,
+            b';' if depth == 0 => return k + 1,
+            _ => {}
+        }
+    }
+    panic!("an item at byte {from} that never ends")
+}
+
+/// The spans of each `#[cfg(test)]` item: from the attribute to the end of the one item it marks
+/// (rev-fxb/1, finding 2: a test item with no brace exempted the next item's body).
+fn test_spans(code: &str) -> Vec<(usize, usize)> {
+    const CFG_TEST: &str = "#[cfg(test)]";
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].find(CFG_TEST).map(|n| from + n) {
+        out.push((at, item_end(code, at + CFG_TEST.len())));
+        from = at + CFG_TEST.len();
+    }
+    out
+}
+
 /// The spans the guard does not read: [`EXEMPT_OPENERS`]' and [`EXEMPT_STATEMENTS`]' spans, and
 /// each `#[cfg(test)]` item.
 fn exempt_spans(lx: &Lexed) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    for needle in EXEMPT_OPENERS.iter().chain(["#[cfg(test)]"].iter()) {
+    let mut out = test_spans(&lx.code);
+    for needle in EXEMPT_OPENERS {
         let mut from = 0;
         while let Some(at) = lx.text[from..].find(needle).map(|n| from + n) {
-            // An opener ends in its own bracket; `#[cfg(test)]` opens at its item's first brace.
-            let open = if *needle == "#[cfg(test)]" { at + needle.len() + lx.code[at + needle.len()..].find('{').expect("a test item's brace") } else { at + needle.len() - 1 };
-            out.push((at, closing(&lx.code, open) + 1));
+            // An opener ends in its own bracket.
+            out.push((at, closing(&lx.code, at + needle.len() - 1) + 1));
             from = at + needle.len();
         }
     }
@@ -338,9 +373,28 @@ fn exempt_by_rule(code: &str, at: usize, len: usize) -> bool {
     &code[at..at + len] == "1" && matches!(before.first(), Some(b'+' | b'-')) && operand(before.get(1)) && matches!(after.first(), Some(b')' | b']' | b','))
 }
 
+/// Where `expr` stands whole in `text`: not inside a longer name or number (an expression that
+/// begins or ends with a letter, a digit or `_` must not have one beside it there), so the row
+/// `s.max(1e-3)` is not found inside `hs.max(1e-3)` (rev-fxb/1, finding 4).
+fn occurrences(text: &str, expr: &str) -> Vec<usize> {
+    let (b, e) = (text.as_bytes(), expr.as_bytes());
+    let ident = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(expr).map(|n| from + n) {
+        let starts = !e.first().is_some_and(ident) || at == 0 || !ident(&b[at - 1]);
+        let ends = !e.last().is_some_and(ident) || !b.get(at + e.len()).is_some_and(ident);
+        if starts && ends {
+            out.push(at);
+        }
+        from = at + 1;
+    }
+    out
+}
+
 /// What is wrong with a file's numbers (1(b)): a literal no guard row covers, a guard row whose
-/// expression the file no longer has, and a number in a template that is not one of the
-/// structural forms. Empty when it holds.
+/// expression the file does not hold as many times as the row says, and a number in a template
+/// that is not one of the structural forms. Empty when it holds.
 fn literal_faults(file: &str, src: &str, guards: &[Guard]) -> Vec<String> {
     let lx = lex(src);
     let spans = exempt_spans(&lx);
@@ -349,20 +403,19 @@ fn literal_faults(file: &str, src: &str, guards: &[Guard]) -> Vec<String> {
     let lits: Vec<(usize, String, bool)> = literals(&lx.code).into_iter().filter(|(at, t, int)| !inside(*at) && !(*int && exempt_by_rule(&lx.code, *at, t.len()))).collect();
     let mut covered = vec![false; lits.len()];
     let mut faults = Vec::new();
-    for (lit, expr, why) in guards {
-        let mut found = false;
-        let mut from = 0;
-        while let Some(at) = lx.text[from..].find(expr).map(|n| from + n) {
-            found = true;
+    for (lit, expr, times, why) in guards {
+        let at_all: Vec<usize> = occurrences(&lx.text, expr).into_iter().filter(|at| !inside(*at)).collect();
+        if at_all.is_empty() {
+            faults.push(format!("{file}: the guard row `{lit}` in `{expr}` ({why}) is no longer in the file"));
+        } else if at_all.len() != *times {
+            faults.push(format!("{file}: the guard row `{lit}` in `{expr}` ({why}) is in the file {} times, and the row says {times}", at_all.len()));
+        }
+        for at in at_all {
             for (k, (p, t, _)) in lits.iter().enumerate() {
                 if (at..at + expr.len()).contains(p) && t == lit {
                     covered[k] = true;
                 }
             }
-            from = at + 1;
-        }
-        if !found {
-            faults.push(format!("{file}: the guard row `{lit}` in `{expr}` ({why}) is no longer in the file"));
         }
     }
     for (k, (at, t, _)) in lits.iter().enumerate() {
@@ -396,6 +449,16 @@ enum Tok {
     P,
 }
 
+/// Whether the inside of a single `{..}` is a format placeholder: empty, a name or a position, each
+/// with an optional `:spec`. Anything else (`{"emissive": 3.4}` in a string no `format!` fills) is
+/// not taken out as a placeholder: the string is one the guard cannot read, and says so.
+fn placeholder(inner: &str) -> bool {
+    let arg = inner.split(':').next().unwrap_or("");
+    let spec_ok = !inner.contains(['"', '{']);
+    let name = arg.bytes().next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') && arg.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+    spec_ok && (arg.is_empty() || arg.bytes().all(|c| c.is_ascii_digit()) || name)
+}
+
 fn tokens(s: &str, raw: bool) -> Option<Vec<Tok>> {
     let s = if raw { s.to_string() } else { s.replace("\\\"", "\"").replace("\\\\", "\\") };
     let b = s.as_bytes();
@@ -408,6 +471,7 @@ fn tokens(s: &str, raw: bool) -> Option<Vec<Tok>> {
             i += 2;
         } else if c == b'{' {
             let end = s[i..].find('}')? + i;
+            placeholder(&s[i + 1..end]).then_some(())?;
             out.push(Tok::P);
             i = end + 1;
         } else if c == b'[' || c == b'}' || c == b']' {
@@ -427,7 +491,9 @@ fn tokens(s: &str, raw: bool) -> Option<Vec<Tok>> {
                     t.push(b[j] as char);
                     j += 2;
                 } else if b[j] == b'{' {
-                    j += s[j..].find('}')? + 1;
+                    let end = s[j..].find('}')? + j;
+                    placeholder(&s[j + 1..end]).then_some(())?;
+                    j = end + 1;
                     t.push('P');
                 } else {
                     let ch = s[j..].chars().next()?;
@@ -523,20 +589,53 @@ fn parse(t: &[Tok], i: &mut usize) -> Option<Node> {
     }
 }
 
-/// The numbers of a template that are not one of 1(b)'s structural forms.
+/// A whole template string, value after value (rev-fxb/1, finding 1: a string may begin with a
+/// placeholder, hold a fragment of members, `{space}, "emissive": 3.4`, or several objects): at its
+/// top level, placeholders and commas between items, each item a value or a `"key": value`
+/// member. `None` when any token is left that is none of these, so no number goes unread.
+fn parse_all(t: &[Tok]) -> Option<Vec<(Option<String>, Node)>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    loop {
+        while matches!(t.get(i), Some(Tok::P | Tok::Comma)) {
+            i += 1;
+        }
+        let Some(x) = t.get(i) else {
+            return Some(out);
+        };
+        if let (Tok::Str(k), Some(Tok::Colon)) = (x, t.get(i + 1)) {
+            let k = k.clone();
+            i += 2;
+            out.push((Some(k), parse(t, &mut i)?));
+        } else {
+            out.push((None, parse(t, &mut i)?));
+        }
+    }
+}
+
+/// The numbers of a template that are not one of 1(b)'s structural forms: every number of the
+/// string, each in its context; a string with a number the guard cannot read is a fault by name.
 fn template_faults(s: &str, raw: bool) -> Vec<String> {
+    // A string that begins with a word other than JSON's own (`true`, `false`, `null`) is prose (a
+    // source's words, a description), not a template, and is not read: so the guard has always
+    // drawn the line, and 1(b) names it among the forms out of its sight.
+    let word: String = s.trim_start().chars().take_while(char::is_ascii_alphabetic).collect();
+    if !word.is_empty() && !matches!(word.as_str(), "true" | "false" | "null") {
+        return Vec::new();
+    }
     let Some(t) = tokens(s, raw) else {
         return if s.bytes().any(|c| c.is_ascii_digit()) { vec![format!("a string with a number the guard cannot read: {s:?}")] } else { Vec::new() };
     };
     if !t.iter().any(|x| matches!(x, Tok::Num(_))) {
         return Vec::new();
     }
-    let mut i = 0;
-    let Some(node) = parse(&t, &mut i) else {
+    let Some(items) = parse_all(&t) else {
         return vec![format!("a string with a number the guard cannot read: {s:?}")];
     };
     let mut out = Vec::new();
-    walk(&node, None, &mut out);
+    for (key, node) in &items {
+        walk(node, key.as_deref(), &mut out);
+    }
     out
 }
 
@@ -627,12 +726,35 @@ fn the_composers_write_no_number_of_the_model() {
 #[test]
 fn the_literal_guard_finds_what_1b_names() {
     let ok = "fn f() { let r = |x: f64| dmath::round_f64(x * 1000.0) / 1000.0; let a = v[0]; let w = [1.0f32; 3]; for i in 0..n {} }\nconst K: Constant = Constant { name: \"k\", values: &[26.0] };\n";
-    let rows: &[Guard] = &[("1000.0", "round_f64(x * 1000.0) / 1000.0", "r"), ("1.0f32", "[1.0f32; 3]", "w")];
+    let rows: &[Guard] = &[("1000.0", "round_f64(x * 1000.0) / 1000.0", 1, "r"), ("1.0f32", "[1.0f32; 3]", 1, "w")];
     assert_eq!(literal_faults("t", ok, rows), Vec::<String>::new());
     // A number of the model in Rust.
     assert!(literal_faults("t", &ok.replace("v[0]", "v[0] * 26.0"), rows).iter().any(|f| f.contains("the literal 26.0")));
     // A guard row the file no longer has.
-    assert!(literal_faults("t", ok, &[rows[0], rows[1], ("2.0", "x * 2.0", "gone")]).iter().any(|f| f.contains("no longer in the file")));
+    assert!(literal_faults("t", ok, &[rows[0], rows[1], ("2.0", "x * 2.0", 1, "gone")]).iter().any(|f| f.contains("no longer in the file")));
+    // A guard row's expression held more or fewer times than the row says (rev-fxb/1, finding 4),
+    // and an expression found only where it stands whole.
+    let twice = ok.replace("let a = v[0];", "let a = v[0]; let q = dmath::round_f64(x * 1000.0) / 1000.0;");
+    assert!(literal_faults("t", &twice, rows).iter().any(|f| f.contains("is in the file 2 times, and the row says 1")));
+    assert!(literal_faults("t", ok, &[("1000.0", "round_f64(x * 1000.0) / 1000.0", 2, "r"), rows[1]]).iter().any(|f| f.contains("is in the file 1 times, and the row says 2")));
+    let longer = "fn f() { let a = s.max(1e-3); let b = hs.max(1e-3); }";
+    assert!(literal_faults("t", longer, &[("1e-3", "s.max(1e-3)", 1, "floor")]).iter().any(|f| f.contains("the literal 1e-3")), "`s.max(1e-3)` is not found inside `hs.max(1e-3)`");
+    // The review's case: the row `(2.0 * radius` also met inside a model's 0.5 × radius.
+    let f = fire_with("l_r = r(LICKS_DISC.one() * radius),", "l_r = r(radius * radius / (2.0 * radius)),");
+    assert!(f.iter().any(|f| f.contains("`(2.0 * radius`") && f.contains("2 times, and the row says 1")), "{f:?}");
+    // A `#[cfg(test)]` item ends where the item does (rev-fxb/1, finding 2): a test item with no
+    // brace exempts nothing after it; a test `fn` and a test `mod` end at their closing braces.
+    let after_test = |item: &str| literal_faults("t", &format!("#[cfg(test)]\n{item}\nfn make() {{ let r = 30.0; }}\n"), &[]);
+    for item in ["const _X: () = ();", "use std::fmt;", "#[allow(dead_code)]\nconst _Y: [u8; 2] = [1, 2];", "fn t() { let x = 5.0; }", "mod tests { fn a() { let y = 7.0; } }"] {
+        let faults = after_test(item);
+        assert!(faults.iter().any(|f| f.contains("the literal 30.0")), "{item}: {faults:?}");
+        assert_eq!(faults.len(), 1, "{item}: only make's number: {faults:?}");
+    }
+    // The review's case, in fire.rs itself: `#[cfg(test)] const _X: () = ();` before `fn make`,
+    // and 30.0 written back into `make`.
+    let fire = FIRE_RS.replacen("fn make(ctx: &Ctx) -> Made {", "#[cfg(test)]\nconst _X: () = ();\nfn make(ctx: &Ctx) -> Made {", 1).replacen("bed_rate = r(BED_RATE.one() * n),", "bed_rate = r(30.0 * n),", 1);
+    assert!(fire.contains("#[cfg(test)]\nconst _X") && fire.contains("r(30.0 * n)"));
+    assert!(literal_faults("fire.rs", &fire, FIRE_GUARDS).iter().any(|f| f.contains("the literal 30.0")));
     // A template's number, and its structural forms.
     let t = |s: &str| template_faults(s, true);
     assert!(t(r#"{{"emissive": 3.4}}"#)[0].contains("3.4"));
@@ -641,6 +763,34 @@ fn the_literal_guard_finds_what_1b_names() {
     assert!(!t(r#"{{"size": [[0, 0], [1, {b}]]}}"#).is_empty(), "a size's end value 0 is no structural form (alpha's alone)");
     assert!(!t(r#"{{"flipbook": {{"cols": 4, "rows": {r}}}}}"#).is_empty());
     assert!(t(r#"{{"priority": {pri}{space}}}"#).is_empty(), "a placeholder that stands for nothing is read");
+    // Every value of a string is read, not only its first (rev-fxb/1, finding 1): the review's two
+    // strings, a fragment that begins with a placeholder and two objects in one string.
+    let tail = t(r#"{space}, "emissive": 3.4, "priority": 2"#);
+    assert!(tail.iter().any(|f| f.contains("3.4")) && tail.iter().any(|f| f.contains("number 2 ")), "{tail:?}");
+    assert!(t(r##"{{"name": "x"}}, {{"name": "y", "emissive": 3.4}}"##).iter().any(|f| f.contains("3.4")));
+    assert!(t(r#", "space": "world""#).is_empty(), "fire's own fragment, with no number");
+    assert!(t(r#"true, "emissive": 3.4"#).iter().any(|f| f.contains("3.4")), "JSON's own words begin a template");
+    assert!(t("E3: a count held under one instance's fill at 8 m").is_empty(), "prose, which begins with a word, is not read");
+    assert!(t(r#"{{"a": {x}}} {{"b": {y}}}"#).is_empty(), "two objects of placeholders");
+    // What the guard cannot read fails by name, never passes: a token left over, and a brace
+    // that is no placeholder in a string no `format!` fills.
+    assert!(t(r#"{{"a": 1}} ]"#)[0].contains("cannot read"));
+    assert!(t(r#"{"emissive": 3.4}"#)[0].contains("cannot read"));
+    assert!(t(r#"{{"x": "{"} 3"}}"#).iter().any(|f| f.contains("cannot read")));
+    // The two strings, written into fire.rs as the review wrote them.
+    for s in [r##"let _tail = format!(r#"{space}, "emissive": 3.4, "priority": 2"#);"##, r###"let _two = format!(r##"{{"name": "x"}}, {{"name": "y", "emissive": 3.4}}"##);"###] {
+        let f = fire_with("let k = a.num(\"embers\");", &format!("let k = a.num(\"embers\"); {s}"));
+        assert!(f.iter().any(|f| f.contains("3.4")), "{s}: {f:?}");
+    }
+}
+
+/// The guard's faults on `fire.rs` with one edit (the edit's text must be in the file once), and
+/// `heat.rs` as it is.
+fn fire_with(from: &str, to: &str) -> Vec<String> {
+    assert_eq!(FIRE_RS.matches(from).count(), 1, "the edit finds its line: {from}");
+    let mut f = literal_faults("fire.rs", &FIRE_RS.replacen(from, to, 1), FIRE_GUARDS);
+    f.extend(literal_faults("heat.rs", HEAT_RS, HEAT_GUARDS));
+    f
 }
 
 // ---------------------------------------------------------------------------------------------
