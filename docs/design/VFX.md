@@ -553,8 +553,12 @@ and its quad's half diagonal at the budget's largest size boost of 1.5, times th
 and `size` multipliers where above 1; the check places no track and no wind; the whole view when the sphere reaches
 the near plane), except that a thin particle widened to `MIN_TEXELS` reaches at most √2/2 of that past its centre. So
 one particle is charged at most its emitter's rect grown by one texel each side, and `MIN_TEXELS` more where the
-check widens thin particles (half a texel of rounding and the widening), and clipped to the canvas; the texture's written share is applied before this clamp,
-never after, since the part of a quad larger than the canvas that is in view may be all written.
+check widens thin particles (half a texel of rounding and the widening), and clipped to the canvas; the texture's
+written share is applied before this clamp, never after, since the part of a quad larger than the canvas that is in
+view may be all written. **Measured, it moves none of the figures below** (the twenty sets, every corner, the
+corners' table and the tests' ratios are the same to the unit): at the emitter's own view the rect is larger than one
+particle's mean charge or is the whole canvas, so it binds only where the view's edge cuts an emitter's rect (the
+beam's view).
 
 **It is an estimate held by tests, not a proven bound; the run's stop bounds the check's time.** One particle may
 write more than its emitter's mean, so the drawn part is not a bound on one frame; only its count of particles is
