@@ -711,8 +711,9 @@ impl Mesh {
     /// against the ray's line (so that a ray near a triangle's plane and beside it is decided to
     /// miss it), each
     /// a product of differences of nearby points, and each is decided only past a bound on its
-    /// rounding (16 ε times the lengths it multiplies), so that a sliver's or a far triangle's
-    /// test is as sure as a fat near one's. (The winding number as a sum of solid angles, by the
+    /// rounding ([`ROUND`] times the permanent of its products: a sliver's normal rounds with
+    /// its two edges' lengths, not with its area), so that a sliver's or a far triangle's test is
+    /// as sure as a fat near one's. (The winding number as a sum of solid angles, by the
     /// triple product, read a cylinder 1e-4 wide and 1e4 tall as 0.52 a hair outside its side;
     /// mapping the mesh into its box, or into one face's frame, made some other part a sliver.)
     /// The point is the face's largest triangle's centroid moved along its unit normal by the
@@ -914,6 +915,9 @@ pub(crate) struct Sharp {
     #[cfg_attr(not(test), allow(dead_code))]
     k: usize,
     n: P3,
+    /// The permanent of its normal's cross product ([`cross_perm`]): what bounds the normal's
+    /// rounding, which on a sliver is far more than its area.
+    np: P3,
     /// Twice its area.
     a2: f64,
 }
@@ -923,9 +927,10 @@ impl Sharp {
         // The longest edge runs from corner i to i + 1; the widest corner is across from it.
         let i = (0..3).max_by(|&a, &b| dist3(p[a], p[(a + 1) % 3]).total_cmp(&dist3(p[b], p[(b + 1) % 3]))).unwrap_or(0);
         let k = (i + 2) % 3;
-        let n = cross3(sub3(p[(k + 1) % 3], p[k]), sub3(p[(k + 2) % 3], p[k]));
+        let (e1, e2) = (sub3(p[(k + 1) % 3], p[k]), sub3(p[(k + 2) % 3], p[k]));
+        let n = cross3(e1, e2);
         let a2 = len3(n);
-        Sharp { p, k, n, a2: if a2.is_finite() { a2 } else { 0.0 } }
+        Sharp { p, k, n, np: cross_perm(e1, e2), a2: if a2.is_finite() { a2 } else { 0.0 } }
     }
 
     /// The corner its normal is taken across (its two edges from there make the normal).
@@ -955,7 +960,7 @@ impl Sharp {
     /// rounding of the test.
     pub(crate) fn side(&self, x: P3) -> i32 {
         let o = sub3(x, self.nearest(x));
-        sign_past(dot3(self.n, o), 16.0 * f64::EPSILON * self.a2 * len3(o))
+        sign_past(dot3(self.n, o), ROUND * dot_abs(o, self.np))
     }
 
     /// The signs of the segment `q`-`f` against the triangle's three edges (all one sign: the
@@ -966,7 +971,7 @@ impl Sharp {
             let (a, b) = (self.p[i], self.p[(i + 1) % 3]);
             let e = sub3(b, a);
             let o = sub3(if dist3(a, q) <= dist3(b, q) { a } else { b }, q);
-            sign_past(dot3(dir, cross3(o, e)), 16.0 * f64::EPSILON * len3(dir) * len3(o) * len3(e))
+            sign_past(dot3(dir, cross3(o, e)), ROUND * dot_abs(dir, cross_perm(o, e)))
         })
     }
 
@@ -1012,7 +1017,7 @@ impl Sharp {
             let e = sub3(b, a);
             let out = |x: P3| {
                 let o = sub3(x, if dist3(a, x) <= dist3(b, x) { a } else { b });
-                sign_past(dot3(self.n, cross3(e, o)), 16.0 * f64::EPSILON * self.a2 * len3(e) * len3(o)) == -1
+                sign_past(dot3(self.n, cross3(e, o)), ROUND * dot3(self.np, cross_perm(e, o))) == -1
             };
             out(q) && out(f)
         }) || {
@@ -1020,7 +1025,7 @@ impl Sharp {
             let dir = sub3(f, q);
             let s = self.p.map(|c| {
                 let o = sub3(c, q);
-                sign_past(dot3(self.n, cross3(dir, o)), 16.0 * f64::EPSILON * self.a2 * len3(dir) * len3(o))
+                sign_past(dot3(self.n, cross3(dir, o)), ROUND * dot3(self.np, cross_perm(dir, o)))
             });
             s[0] != 0 && s.iter().all(|x| *x == s[0])
         }
