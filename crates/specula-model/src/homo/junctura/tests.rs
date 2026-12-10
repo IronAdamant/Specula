@@ -92,9 +92,11 @@ fn assert_named(label: &str, w: &Widths, flagged: &[&str]) {
     assert_eq!(w.joints.len(), READ.len() + ESTIMATED.len());
 }
 
-/// The joints whose reading completed and was marked suspect, each with its flags (name,
-/// direction or −1, the flag's two numbers in µm).
-fn flagged(w: &Widths) -> Vec<(&'static str, Vec<(&'static str, i64, i64, i64)>)> {
+/// A flag as the pins write it: its name, its direction or −1, its two numbers in µm.
+type Flag = (&'static str, i64, i64, i64);
+
+/// The joints whose reading completed and was marked suspect, each with its flags ([`Flag`]).
+fn flagged(w: &Widths) -> Vec<(&'static str, Vec<Flag>)> {
     w.joints
         .iter()
         .filter_map(|j| {
@@ -603,7 +605,7 @@ fn print_jumps(label: &str, man: &Homo, field: &Field, def: &JointDef) -> Vec<us
 /// What body 18's elbows' marked readings carry ([`flagged`]), the left's then the right's,
 /// measured 2026-12-10: past the cap at 401.562 mm, and in each of the two directions whose line
 /// jumps, the bisection's 117.147 mm against the least grid width at which C1 holds.
-const BODY_18_FLAGS: [[(&str, i64, i64, i64); 3]; 2] = [
+const BODY_18_FLAGS: [[Flag; 3]; 2] = [
     [("past_cap", -1, 401_562, 400_000), ("not_least", 1, 117_147, 20_636), ("not_least", 7, 117_147, 20_636)],
     [("past_cap", -1, 401_562, 400_000), ("not_least", 3, 117_147, 20_636), ("not_least", 5, 117_147, 20_636)],
 ];
