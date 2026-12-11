@@ -222,6 +222,12 @@ written, the day before goes to the history file, word for word.**
     the filed sources, scaled and labelled; a non-commercial source is a comparison, never a
     number's source (the lead's default, not overturned). What nobody measured is worked out and
     labelled the engine's own.
+  - *The look of the base* (2026-12-11: "I was not expecting anything completely realistic ...
+    Just close enough is good enough ... What we need is just a base style that can be easily be
+    morphed. Anime, artistic, later realistic, or any other style can then be easily applied to
+    it"): the baseline is a plain figure that reads cleanly as human; realism is a later style
+    at the same nodes. Part 4's exit test is [PART4_EXIT.md](docs/design/PART4_EXIT.md), taken
+    as it stands the same day: eighteen rows, none met yet, six partly.
   - *How:* a derivation is written and reviewed as text before it is coded ("We shouldn't be
     patch"; "Maths is the key here", 2026-12-05). Say at the time when a path is stalling and
     propose the change (2026-12-06).
@@ -310,9 +316,9 @@ written, the day before goes to the history file, word for word.**
   faces as an instrument on the number record; `mesh.area`'s bound (loose by about 77 times);
   the atlas in `specula-corpus`; levels of detail 1 and 2 fold (`lod.rs`); `asset_streams` at a
   19,990-recipe start (16.8 s); 81 scripts still to port (part 2).
-- **With the owner, beside the list at the end of this page:** an exit test for part 4, a short
-  list of what must be true and seen for the foundation to be sorted (drafted for the owner on
-  2026-12-11, seventeen rows, none met yet, six partly: the owner sets it); whether the hand's rest pose
+- **With the owner, beside the list at the end of this page:** the numbers the exit test leaves
+  as "stated" (theirs to set or to leave to the lead: [PART4_EXIT.md](docs/design/PART4_EXIT.md));
+  whether the hand's rest pose
   should be the survey's spread hand, not 6 degrees; research file B10 on public `main`
   reproduces rows of two non-commercial papers (trim them or not, and who); Gemini as an
   independent reviewer (being assessed; nothing is set up). **With the research side:** request
