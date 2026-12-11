@@ -19,15 +19,17 @@ written, the day before goes to the history file, word for word.**
 - **If you are another agent taking this over** (the owner, 2026-12-11: "I may have a different
   AI agent looking at this and taking over, then handing you back the details via their own
   handoffs"): AGENTS.md holds the rules and this page the state; `main` as pushed on 2026-12-11
-  is the working line. **Not in the repository:** the unmerged lanes (branches in worktrees on
-  the development laptop, each named below with its commit), the agents' reports and briefs
-  (`C:/lv/lanes/`, scratch on that machine) and the lead's own notes (the owner's harness
-  there). The state below is written to stand without them, but a lane's next job needs its
-  branch. **The line as pushed has not passed the full gate** ("Where the line is"): run `cargo
-  run -p specula-examen -- gate` before building on it, and treat a failure as a finding. **Hand
-  back** in a dated section of your own at the top of "Right now" (or in a file it names): what
-  you changed and why, what you verified and how (commands, exit codes, counts), what you did
-  not verify, what you left and where; leave the sections of others as they stand.
+  is the working line. **On the remote as branches since 2026-12-11, not merged, and not to be
+  merged without a review's word:** the twelve lanes of the last wave (each named below with its
+  commit; the five older lanes are on the development laptop only). **Not in the repository:**
+  the agents' reports and briefs (`C:/lv/lanes/`, scratch on that machine) and the lead's own
+  notes (the owner's harness there). The state below is written to stand without them, and a
+  lane's next job starts from its branch. **The line as pushed has not passed the full gate**
+  ("Where the line is"): run `cargo run -p specula-examen -- gate` before building on it, and
+  treat a failure as a finding. **Hand back** in a dated section of your own at the top of
+  "Right now" (or in a file it names): what you changed and why, what you verified and how
+  (commands, exit codes, counts), what you did not verify, what you left and where; leave the
+  sections of others as they stand.
 - **Paused on 2026-12-11 at 09:27, at the owner's word** ("We're now at 90%. Please allow all
   sub agents to finish up all their tasks and do not spin off new ones. Set up the handovers for
   next batch for next week"): the week's usage is nearly spent. No agent is started until the
@@ -164,7 +166,7 @@ written, the day before goes to the history file, word for word.**
     (the handle's foot normal at the girth taken exactly), its pins moved on purpose. Next: a
     finisher, then a re-review of the stage-5 fix round;
   - *not started:* `m6-margo`. *Surveys:* `survey/1`, `survey/2`, `survey/3`.
-- **Where the line is.** Pushed a sixth time on 2026-12-11 at the owner's word ("Git commit then
+- **Where the line is.** Pushed on 2026-12-11 at the owner's word, twice ("Git commit then
   push"), **not gated in full**: `origin/main` is the commit that holds this line unless `git
   log origin/main..` shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main
   checkout's `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check
@@ -309,8 +311,8 @@ written, the day before goes to the history file, word for word.**
   the atlas in `specula-corpus`; levels of detail 1 and 2 fold (`lod.rs`); `asset_streams` at a
   19,990-recipe start (16.8 s); 81 scripts still to port (part 2).
 - **With the owner, beside the list at the end of this page:** an exit test for part 4, a short
-  list of what must be true and seen for the foundation to be sorted (the lead drafts it, the
-  owner sets it); whether the hand's rest pose
+  list of what must be true and seen for the foundation to be sorted (drafted for the owner on
+  2026-12-11, seventeen rows, none met yet, six partly: the owner sets it); whether the hand's rest pose
   should be the survey's spread hand, not 6 degrees; research file B10 on public `main`
   reproduces rows of two non-commercial papers (trim them or not, and who); Gemini as an
   independent reviewer (being assessed; nothing is set up). **With the research side:** request
@@ -366,7 +368,9 @@ The rules every agent follows are Relatum notes, cited in a brief by id and neve
   definitions and the Relatum rules are still to be brought in line): at most four lanes open,
   and none opened because a worktree is free; a range reaches what a game reaches and refuses
   beyond, by name; the full rounds are for mathematics, determinism and safety, lighter ones for
-  tables and tool pages, and a reviewer may say "merge with named limits"; a picture at the
+  tables and tool pages, and a reviewer may say "merge with named limits", a limit being only
+  behaviour past what a game reaches, never an untested path inside it (the owner: "Go ahead
+  with your suggestion"; on ranges: "You decide"); a picture at the
   first build of anything visible, read by a sight-skeptic; the full gate every three merges;
   agent runs per merge reported each wave; an agent starts a long run in the background and ends
   its turn, with no wait loops (a reviewer made 35, and the owner saw them).
