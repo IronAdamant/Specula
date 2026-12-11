@@ -279,6 +279,13 @@ written, the day before goes to the history file, word for word.**
     comparison with the reference models as numbers, and the rule that a fault a viewer finds
     and the numbers missed becomes a measure. The bend's measures decide step 2: mend the grid
     mesher, or build the mesh on the skeleton's rings with the field giving the shape.
+    Beside it, as a second lane (the owner, 2026-12-11: "eyes, nose, ears, cheeks, mouth, lips,
+    chins, jaw. Bald for now. Proper proportions. Enough to look right ... with skeleton, skin,
+    mesh and animation to work in one go"): the head and neck alone at their own grid, end to
+    end: a skull for the cap, the features given a surface at their 54 nodes (the shapes between
+    nodes are the engine's own, labelled so, and compared with the reference heads as numbers),
+    bound to the neck and the jaw, a nod, a turn and an opened mouth, pictures at each round. It
+    is where thin forms are hardest for the grid mesher, so it tests step 2's question first.
   2. The mesher's first mend, from the nodes: the cell size planned from the thicknesses the
     nodes carry, as reviewed text first, aimed at the faults that show when the body bends.
     8a.5, 8a.6 and 8a.2b are built only as this step needs them.

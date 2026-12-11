@@ -32,7 +32,7 @@ same nodes.
 
 | # | Must be true | How it is shown | Today |
 |---|---|---|---|
-| 7 | Read cold, the captures are a plain human figure in the base style, close enough and not photographic: a head with a face, a trunk with a chest, waist and hips, hands with fingers, feet with toes | a sight-skeptic with the numbers beside the pictures, then the owner's own look | not met: half a head, a trunk like a slab, mittens |
+| 7 | Read cold, the captures are a plain human figure in the base style, close enough and not photographic: a bald head with eyes, nose, ears, cheeks, a mouth with lips, a chin and a jaw in proper proportion (the owner's list), a trunk with a chest, waist and hips, hands with fingers, feet with toes | a sight-skeptic with the numbers beside the pictures, then the owner's own look | not met: half a head, a trunk like a slab, mittens |
 | 8 | Outline, girths and proportions lie within a stated distance of the reference models and the measured body | a comparison as numbers | not started (the outline can be read; nothing is compared) |
 
 ## D. The mesh
