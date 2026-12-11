@@ -1,0 +1,256 @@
+//! The cover's tests (NERVUS.md 8a, build item 8a.3, tests (i) to (x)): fields in closed form read
+//! through a reading function of the test's own (a ball, two balls, a plane, a capsule; a reading
+//! pushed outward by `σ`, T14), against lat-long meshes whose distances are known in closed form or
+//! read by every face. The truths are computed from the vertices as stored in `f32`.
+
+use super::*;
+use crate::dmath;
+use crate::math3::V3;
+
+type D3 = [f64; 3];
+
+fn sub(a: D3, b: D3) -> D3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: D3, b: D3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: D3, b: D3) -> D3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn norm(a: D3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn d3(p: [f32; 3]) -> D3 {
+    p.map(f64::from)
+}
+
+/// A mesh as positions and indices (Proximus borrows them).
+struct Mesh {
+    pos: Vec<V3>,
+    idx: Vec<u32>,
+}
+
+impl Mesh {
+    fn prox(&self) -> Proximus<'_> {
+        Proximus::new(&self.pos, &self.idx).unwrap_or_else(|e| panic!("the mesh: {}", e.code()))
+    }
+    fn corners(&self, f: usize) -> [D3; 3] {
+        [0, 1, 2].map(|k| d3(self.pos[self.idx[3 * f + k] as usize]))
+    }
+    fn faces(&self) -> usize {
+        self.idx.len() / 3
+    }
+}
+
+/// The ring index of a lat-long ball's vertex `j` on ring `i` (rings 1 to `lat − 1`).
+fn ring(lon: usize, i: usize, j: usize) -> u32 {
+    (1 + (i - 1) * lon + j % lon) as u32
+}
+
+/// A lat-long ball of radius `r` about `c`: `lat` bands, `lon` points a ring, two poles (as 8a.1's
+/// tests make it). Its quads are planar (two corners at each of two heights, symmetric), so it is
+/// the convex hull of its vertices up to their `f32` rounding.
+fn ball_mesh(r: f64, c: D3, lat: usize, lon: usize) -> Mesh {
+    let mut pos: Vec<V3> = vec![[c[0] as f32, c[1] as f32, (c[2] + r) as f32]];
+    for i in 1..lat {
+        let (st, ct) = dmath::sin_cos_f64(std::f64::consts::PI * i as f64 / lat as f64);
+        for j in 0..lon {
+            let (sp, cp) = dmath::sin_cos_f64(2.0 * std::f64::consts::PI * j as f64 / lon as f64);
+            pos.push([(c[0] + r * st * cp) as f32, (c[1] + r * st * sp) as f32, (c[2] + r * ct) as f32]);
+        }
+    }
+    pos.push([c[0] as f32, c[1] as f32, (c[2] - r) as f32]);
+    let south = (pos.len() - 1) as u32;
+    let mut idx = Vec::new();
+    for j in 0..lon {
+        idx.extend([0, ring(lon, 1, j), ring(lon, 1, j + 1)]);
+    }
+    for i in 1..lat - 1 {
+        for j in 0..lon {
+            let (u0, l0, l1, u1) = (ring(lon, i, j), ring(lon, i + 1, j), ring(lon, i + 1, j + 1), ring(lon, i, j + 1));
+            idx.extend([u0, l0, l1, u0, l1, u1]);
+        }
+    }
+    for j in 0..lon {
+        idx.extend([ring(lon, lat - 1, j), south, ring(lon, lat - 1, j + 1)]);
+    }
+    Mesh { pos, idx }
+}
+
+/// The ball's field in closed form, `|q − c| − r`, from the point as read.
+fn ball_h(c: D3, r: f64, q: [f32; 3]) -> f64 {
+    norm(sub(d3(q), c)) - r
+}
+
+/// A box about `c`, `reach` each way.
+fn about(c: D3, reach: f64) -> (D3, D3) {
+    (c.map(|x| x - reach), c.map(|x| x + reach))
+}
+
+/// The ball's centre in the tests.
+const C: D3 = [0.1, 0.2, 0.3];
+/// The reading's slack where a test names none: 0.002 mm (test (iv)'s).
+const SIGMA_FINE: f64 = 2.0e-6;
+
+/// The most a sample's middle may be from where the bracket was sought (field frame).
+fn from_centre(k: &Kept) -> f64 {
+    k.sample.map_or(0.0, |s| norm(sub(s.middle, k.centre)))
+}
+
+// ---- (i) to (iii): the cover on closed-form fields --------------------------------------------
+
+/// (i) A ball's field against a lat-long ball, `A` the identity: `D′` at or above the true most
+/// (the chord's sag, in closed form: the mesh is convex, so the farthest point of the sphere from it
+/// is above the face whose plane is nearest the centre, at `R − d_f`), and at most `T`.
+#[test]
+fn a_balls_cover_is_at_or_above_its_sag_and_at_most_t() {
+    let (r, t) = (0.02, 1.0e-3);
+    let mesh = ball_mesh(r, C, 24, 48);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q), SIGMA_FINE);
+    let slope = |o: D3| Some(sub(o, C));
+    let opts = Options::at(t, 4.0e-3);
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 1.0e-3), &opts).unwrap_or_else(|e| panic!("{e}"));
+    // The sag: R less the least distance from the centre to a face's plane, and a point of the
+    // sphere proved that far from the mesh (8a.1's lower end, every face read).
+    let mut planes: Vec<(f64, D3)> = (0..mesh.faces())
+        .map(|f| {
+            let v = mesh.corners(f);
+            let n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+            let n = n.map(|x| x / norm(n));
+            (dot(n, sub(v[0], C)).abs(), n)
+        })
+        .collect();
+    planes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let sag = r - planes[0].0;
+    let truth = planes
+        .iter()
+        .take(8)
+        .map(|(_, n)| prox.nearest_by_every_face([0, 1, 2].map(|k| C[k] + r * n[k])).map_or(0.0, |n| n.lo))
+        .fold(0.0f64, f64::max);
+    assert!((truth - sag).abs() < 1.0e-8, "the sag {sag} and the farthest point read {truth} differ");
+    assert!(cover.d_prime >= truth - 1.0e-15, "D' {} under the true most {truth}", cover.d_prime);
+    assert!(cover.d_prime <= t, "D' {} over T {t}", cover.d_prime);
+    assert!(cover.faults.is_empty() && cover.unsettled.is_empty(), "{} faults, {} unsettled", cover.faults.len(), cover.unsettled.len());
+    assert!(cover.clean.count > 0, "{:?}", cover.counts);
+    println!("(i) D' {:.6e} m, the sag {sag:.6e} m, T {t}; {:?}", cover.d_prime, cover.counts);
+}
+
+/// A ball's lat-long mesh with its north cap (the pole's fan and the bands down to ring `k`) taken
+/// out and the hole closed flat by a fan from the ring's centre on the axis.
+fn capped_ball(r: f64, c: D3, lat: usize, lon: usize, k: usize) -> Mesh {
+    let full = ball_mesh(r, c, lat, lon);
+    // Rings at and below `k` (and the south pole) have the indices from ring k's first on.
+    let mut idx: Vec<u32> = full.idx.chunks(3).filter(|t| t.iter().all(|&v| v >= ring(lon, k, 0))).flat_map(|t| t.to_vec()).collect();
+    let (_, ct) = dmath::sin_cos_f64(std::f64::consts::PI * k as f64 / lat as f64);
+    let mut pos = full.pos.clone();
+    pos.push([c[0] as f32, c[1] as f32, (c[2] + r * ct) as f32]);
+    let hub = (pos.len() - 1) as u32;
+    for j in 0..lon {
+        idx.extend([hub, ring(lon, k, j), ring(lon, k, j + 1)]);
+    }
+    Mesh { pos, idx }
+}
+
+/// (ii) The same mesh with a cap of faces taken out and the hole closed flat: the cap's far point
+/// (the pole) is found, a fault, its lower reading at least its true distance less the cube's
+/// half-diagonal and the bracket (the sampler's text: `dist(A z, M) − s_max ((√3/2) g + |m − o| +
+/// w/2) − η_M`, the bracket's reach and the middle's `η_M` as the code takes them).
+#[test]
+fn a_cap_taken_out_is_found_as_a_fault_at_its_far_point() {
+    let (r, t) = (0.02, 1.0e-3);
+    let mesh = capped_ball(r, C, 24, 48, 4);
+    let prox = mesh.prox();
+    // No face of the cap is left: every vertex of a face is at or below ring 4.
+    let ring4 = f64::from(mesh.pos[ring(48, 4, 0) as usize][2]);
+    assert!((0..mesh.faces()).all(|f| mesh.corners(f).iter().all(|v| v[2] <= ring4 + 1.0e-9)), "a face of the cap is left");
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q), SIGMA_FINE);
+    let slope = |o: D3| Some(sub(o, C));
+    let opts = Options::at(t, 4.0e-3);
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 1.0e-3), &opts).unwrap_or_else(|e| panic!("{e}"));
+    let pole = [C[0], C[1], C[2] + r];
+    let truth = prox.nearest_by_every_face(pole).unwrap_or_else(|e| panic!("{}", e.code()));
+    assert!(truth.lo > 2.0 * t, "the pole is {} from the mesh: not a cap", truth.lo);
+    let holding: Vec<&Kept> = cover.faults.iter().filter(|k| (0..3).all(|c| (k.centre[c] - pole[c]).abs() <= k.side / 2.0)).collect();
+    assert!(!holding.is_empty(), "no fault holds the pole: {} faults, {} unsettled; {:?}", cover.faults.len(), cover.unsettled.len(), cover.counts);
+    for k in &holding {
+        let s = k.sample.unwrap_or_else(|| unreachable!("a fault has a sample"));
+        let half = HALF_ROOT3 * k.side;
+        let least = truth.lo - cover.s_max * (half + from_centre(k) + s.reach) - 2.0 * s.eta - 1.0e-15;
+        assert!(s.lower >= least, "the pole's fault reads {} under {least} (truth {})", s.lower, truth.lo);
+        assert!(s.lower > t, "a fault whose lower reading {} is not past T", s.lower);
+    }
+    assert!(cover.d_prime >= truth.lo, "D' {} under the pole's {}", cover.d_prime, truth.lo);
+    println!("(ii) the pole {:.6e} m from the mesh; {} faults hold it, the best reads {:.6e}; D' {:.6e}; {:?}", truth.lo, holding.len(), holding.iter().map(|k| k.sample.map_or(0.0, |s| s.lower)).fold(0.0, f64::max), cover.d_prime, cover.counts);
+}
+
+/// (iii) Two balls' field with only one ball meshed: the other is a fault (every fault is at the
+/// second ball, none at the first, whose cubes are all clean), and `D′` is at least its far point's
+/// distance from the mesh.
+#[test]
+fn of_two_balls_with_one_meshed_the_other_is_a_fault() {
+    let (r, t) = (0.005, 1.0e-3);
+    let c2 = [C[0] + 0.02, C[1], C[2]];
+    let mesh = ball_mesh(r, C, 16, 32);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q).min(ball_h(c2, r, q)), SIGMA_FINE);
+    let slope = |o: D3| Some(if norm(sub(o, C)) <= norm(sub(o, c2)) { sub(o, C) } else { sub(o, c2) });
+    let opts = Options::at(t, 4.0e-3);
+    let start = ([C[0] - r - 1.0e-3, C[1] - r - 1.0e-3, C[2] - r - 1.0e-3], [c2[0] + r + 1.0e-3, c2[1] + r + 1.0e-3, c2[2] + r + 1.0e-3]);
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, start, &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!cover.faults.is_empty(), "no fault: {:?}", cover.counts);
+    let sphere = |o: D3, c: D3| (norm(sub(o, c)) - r).abs();
+    for k in cover.faults.iter().chain(cover.unsettled.iter()) {
+        assert!(sphere(k.centre, c2) <= k.side, "a fault or unsettled cube at {:?} is not at the second ball", k.centre);
+    }
+    let far = prox.nearest_by_every_face([c2[0] + r, c2[1], c2[2]]).unwrap_or_else(|e| panic!("{}", e.code()));
+    assert!(cover.d_prime >= far.lo, "D' {} under the second ball's far point {}", cover.d_prime, far.lo);
+    println!("(iii) {} faults, {} unsettled, all at the second ball; D' {:.6e} (its far point {:.6e}); {:?}", cover.faults.len(), cover.unsettled.len(), cover.d_prime, far.lo, cover.counts);
+}
+
+// ---- the ceiling and the lattice ---------------------------------------------------------------
+
+/// Past the ceiling the cover is refused by name with the share done, never refined on.
+#[test]
+fn past_its_ceiling_the_cover_is_refused_with_the_share_done() {
+    let (r, t) = (0.005, 1.0e-3);
+    let mesh = ball_mesh(r, C, 16, 32);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q), SIGMA_FINE);
+    let slope = |o: D3| Some(sub(o, C));
+    let opts = Options { most_readings: 500, ..Options::at(t, 4.0e-3) };
+    match cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 1.0e-3), &opts) {
+        Err(Refused::Ceiling { readings, most, cubes, roots_done, roots }) => {
+            assert_eq!(most, 500);
+            assert!(readings + MAX_VERTEX_READINGS > most && readings <= most, "{readings} readings");
+            assert!(cubes > 0 && roots_done < roots, "{cubes} cubes, {roots_done} of {roots}");
+        }
+        other => panic!("not refused at the ceiling: {:?}", other.map(|c| c.counts)),
+    }
+}
+
+/// Every cube's centre is exact: a lattice corner is an integer of quanta, and a centre is the
+/// exact middle of its two corners.
+#[test]
+fn the_lattices_corners_and_centres_are_exact() {
+    let opts = Options::at(1.0e-3, 4.0e-3);
+    let l = Lattice::of([-0.0123, 0.456, 1.0], [0.3, 0.5, 1.2], &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(l.g_min << l.levels, l.g_min * 16);
+    for c in 0..3 {
+        assert!(l.corner(c, 0) <= [-0.0123, 0.456, 1.0][c]);
+        let end = l.corner(c, l.roots[c] as i64 * (1 << l.levels));
+        assert!(end >= [0.3, 0.5, 1.2][c], "axis {c}: the cubes end at {end}");
+    }
+    for (i, s) in [([3i64, 17, 255], 0u32), ([16, 32, 48], 4), ([0, 0, 0], 2)] {
+        let o = l.centre(i, s);
+        for c in 0..3 {
+            let (a, b) = (l.corner(c, i[c]), l.corner(c, i[c] + (1 << s)));
+            assert_eq!(o[c] - a, b - o[c], "axis {c}: the centre is not the middle");
+            assert_eq!((b - a) / QUANTUM, (l.g_min << s) as f64);
+        }
+    }
+    // An option or a box it cannot take is refused by name.
+    assert_eq!(Lattice::of([0.0; 3], [1.0; 3], &Options { g_min: 0.0, ..opts }).map(|_| ()).unwrap_err().code(), "option");
+    assert_eq!(Lattice::of([0.0; 3], [2000.0; 3], &opts).map(|_| ()).unwrap_err().code(), "start_box");
+}
