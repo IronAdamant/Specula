@@ -433,8 +433,8 @@ pub const SLIVER_SHARE: f64 = 1.0 / 16.0;
 /// Where V8's rule reads the field along its line, in cells `h` from the point, in order along
 /// the line: `−h`, `−h/2`, the point itself, `+h/2`, `+h` (NERVUS.md section 8, V8; 8a part 3,
 /// class 1). The reading at the point sees a sheet thinner than half a cell standing round it,
-/// where the mesher puts a cell's one vertex (the lead's decision of 2026-12-11); at a vertex on
-/// the surface it is within the slack and passed over.
+/// where the mesher puts a cell's one vertex (the lead's decision of 2026-12-11); where a point's
+/// reading lies within the slack it is passed over, and where certified off the surface it counts.
 pub const THIN_READINGS: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
 
 /// Where the cell a level was classed with comes from (NERVUS.md 8a part 3: a simplified level
@@ -453,7 +453,9 @@ pub enum CellOf {
 pub enum Class {
     /// V8's rule holds on the line through its centroid along the slope it was judged by: the
     /// surface crosses that line at least twice within `±h` (of the field, given the reading;
-    /// that two sheets are why it turned is the class's attribution, not proved).
+    /// that two sheets are why it turned is the class's attribution, not proved). Reads along
+    /// the slope only, so thinness across the slope (a sheet's rim or edge, or a crease) is not
+    /// caught here (NERVUS.md 8a part 3).
     Thin,
     /// Its least altitude is under [`SLIVER_SHARE`] of the cell (an exact fact of the mesh).
     Sliver,

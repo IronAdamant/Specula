@@ -674,11 +674,11 @@ fn a_level_classed_with_the_cell_it_was_simplified_from_says_so() {
 /// thick). Its turned faces are pinned (368, above 0) with their classes; every turned face's
 /// centroid lies inside the slab (the cell's one vertex stands between its two sheets), which
 /// V8's reading at the centroid sees (the lead's decision of 2026-12-11; under the four readings
-/// at `±h/2` and `±h` alone, 2 of the 368 were thin). Under the five readings 365 are thin. **The
-/// claim "every turned face whose five readings are certified is thin" does not hold at the other
-/// three** (triangles 4, 5531 and 5536, each a sliver): none of their readings is passed over,
-/// and their signs are `− − − + +`, one change: the line stays inside the slab past `−h`. Pinned as
-/// found, for the lead; the rule is not bent here.
+/// at `±h/2` and `±h` alone, 2 of the 368 were thin). Under the five readings 365 are thin. The
+/// other three (triangles 4, 5531 and 5536) are **rim faces** of the slab: none of their readings
+/// is passed over and their signs are `− − − + +` (one change) because the slope line lies in the
+/// slab's plane and leaves through the rim; their sliver altitude is the rim squeezed, not a
+/// separate cause (`rev-inversa/1`). Pinned as found; the rule stands.
 #[test]
 fn a_slab_thinner_than_a_cell_meshed_has_365_of_its_368_turned_faces_thin_by_v8s_five_readings() {
     let mut slab = prim(Prim::Box { half: [0.4, 0.4, 0.5 * 0.5 * 1.2 / 32.0], round: 0.0 }, [0.0; 3]);
@@ -716,6 +716,73 @@ fn a_slab_thinner_than_a_cell_meshed_has_365_of_its_368_turned_faces_thin_by_v8s
     assert_eq!((thin, passed_over.len()), (365, 0), "{passed_over:?}");
     let signs: Vec<(usize, [i8; 5])> = signed.iter().map(|(i, r)| (*i, r.map(|v| if v > 0.0 { 1 } else { -1 }))).collect();
     assert_eq!(signs, [4, 5531, 5536].map(|i| (i, [-1, -1, -1, 1, 1])), "{signed:?}");
-    assert!(signed.iter().all(|(i, _)| k.of(*i as u32).is_none_or(|f| f.class == Class::Sliver)));
+    for &(i, _) in &signed {
+        let (_, n, _) = face(&s.positions, s.tris[i]).unwrap();
+        let (_, longest, _) = longest_edge(&s.positions, s.tris[i]);
+        assert!(len(n) / longest < SLIVER_SHARE * h, "rim face {i} altitude not under sliver share");
+    }
     assert_eq!(thin, k.meets[0]);
+}
+
+/// **V8's slack scale is held tightly** (`rev-inversa/1`, m4, seed `slack2`): on a slab whose
+/// depth at the centre is `0.004` m (readings `[+0.006, +0.001, -0.004, +0.001, +0.006]` at
+/// `h = 0.01`), a slack of `0.0025` m sits between the centre's depth (`0.004`) and half of it
+/// (`0.002`): certified `+ _ - _ +` (thin), whereas doubling the slack (`0.005`) hides the centre
+/// reading (`+ _ _ _ +`, not thin). Conversely, a slack of `0.0045` m hides the centre reading
+/// (not thin), whereas halving it would certify it.
+#[test]
+fn v8s_slack_threshold_distinguishes_reading_depth_from_double_slack() {
+    let up = [0.0, 0.0, 1.0];
+    let thin = |q: V3| q[2].abs() - 0.004;
+    let slack_below = |_: V3| 0.0025f32;
+    let slack_above = |_: V3| 0.0045f32;
+    assert!(two_crossings(&thin, Some(&slack_below), [0.0; 3], up, 0.01));
+    assert!(!two_crossings(&thin, Some(&slack_above), [0.0; 3], up, 0.01));
+}
+
+/// **A face with two tied longest edges takes the last in face order** (`rev-inversa/1`, m4,
+/// seed `firsttie`; NERVUS 8a part 3, settled as built): an exact-dyadic acute isosceles turned
+/// face `[v0, v1, v2]` with edges `(v0, v1)` and `(v1, v2)` both `5u` long (`u = 2^-8` m) and
+/// `(v2, v0)` shorter (`sqrt(10) u`). A second right face is attached only along the last tied
+/// edge `(v1, v2)` so its other split faces out (`Class::OtherSplit`); taking the first tied edge
+/// `(v0, v1)` sees an open edge (`Class::Unclassed`).
+#[test]
+fn a_tied_longest_edge_takes_the_last_edge_in_face_order() {
+    let u = 1.0f32 / 256.0;
+    let p: Vec<V3> = vec![
+        [0.0, 5.0 * u, 0.0],
+        [0.0, 0.0, 0.0],
+        [-3.0 * u, 4.0 * u, 0.0],
+        [3.0 * u, 8.0 * u, 0.0],
+    ];
+    let ix: Vec<u32> = vec![0, 1, 2, 2, 1, 3];
+    let (k_edge, longest, tied) = longest_edge(&p, [0, 1, 2]);
+    assert_eq!(k_edge, 1);
+    assert!(tied);
+    assert_eq!(longest, 5.0 * f64::from(u));
+    let step = step_for(&p, &ix);
+    assert!(matches!(judge(&p, [0, 1, 2], step, floor), Verdict::Turned(_)));
+    assert!(matches!(judge(&p, [2, 1, 3], step, floor), Verdict::Right(_)));
+    assert!(matches!(judge(&p, [0, 1, 3], step, floor), Verdict::Right(_)));
+    assert!(matches!(judge(&p, [0, 3, 2], step, floor), Verdict::Right(_)));
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.judged, k.turned, k.by_class, k.meets, k.unjudged_count()), (2, 1, [0, 0, 1, 0], [0, 0, 1], 0), "{k:?}");
+    assert_eq!(k.of(0).unwrap().class, Class::OtherSplit);
+}
+
+/// **Corners are joined by position, not by vertex index** (`rev-inversa/1`, m4, seed `joinidx`;
+/// NERVUS 8a part 3, settled as built): the folded quad with its second face built on duplicated
+/// vertices (identical positions, distinct indices) is still classed `OtherSplit`.
+#[test]
+fn other_split_joins_shared_edge_corners_by_position_not_index() {
+    let (mut p, _) = folded([0.0, 2.0]);
+    let dup_b = p.len() as u32;
+    p.push(p[1]);
+    let dup_c = p.len() as u32;
+    p.push(p[2]);
+    let ix = vec![0, 1, 2, dup_c, dup_b, 3];
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.judged, k.turned, k.by_class, k.meets, k.unjudged_count()), (2, 1, [0, 0, 1, 0], [0, 0, 1], 0), "{k:?}");
+    let f = k.of(0).unwrap();
+    assert_eq!((f.class, f.thin, f.sliver, f.other_split), (Class::OtherSplit, false, false, true));
 }
