@@ -309,6 +309,17 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
             assert!(rep_w.checks.iter().any(|c| c.check == "stride"), "{name} {seed:?} walk skipped stride");
 
             let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
+            if std::env::var_os("SPECULA_H10_REPORT").is_some() {
+                eprintln!(
+                    "H10 walk {name:<14} {seed:<12?} hip_z={:.2}({:.0}%) knee_z={:.2}({:.0}%) ankle_z={:.2}({:.0}%)",
+                    wf.hip_mean_z,
+                    wf.hip_in_1sd_frac * 100.0,
+                    wf.knee_mean_z,
+                    wf.knee_in_1sd_frac * 100.0,
+                    wf.ankle_mean_z,
+                    wf.ankle_in_1sd_frac * 100.0
+                );
+            }
             assert!(
                 wf.knee_peak_swing_deg >= 55.0 && wf.knee_peak_swing_deg <= 78.0,
                 "{name} {seed:?} walk swing knee peak out of H10 bounds: {wf:?}"
@@ -337,6 +348,17 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
                 assert!(rep_r.checks.iter().any(|c| c.check == "stride"), "{name} {seed:?} run skipped stride");
 
                 let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
+                if std::env::var_os("SPECULA_H10_REPORT").is_some() {
+                    eprintln!(
+                        "H10 run  {name:<14} {seed:<12?} hip_z={:.2}({:.0}%) knee_z={:.2}({:.0}%) ankle_z={:.2}({:.0}%)",
+                        rf.hip_mean_z,
+                        rf.hip_in_1sd_frac * 100.0,
+                        rf.knee_mean_z,
+                        rf.knee_in_1sd_frac * 100.0,
+                        rf.ankle_mean_z,
+                        rf.ankle_in_1sd_frac * 100.0
+                    );
+                }
                 assert!(
                     rf.knee_peak_swing_deg >= 72.0 && rf.knee_peak_swing_deg <= 98.0,
                     "{name} {seed:?} run swing knee peak out of H10 bounds: {rf:?}"
@@ -454,12 +476,14 @@ fn stage_f_people_pass_homo_measure_body_proportions() {
             let h_err = (built_h - want_h).abs() / want_h;
             assert!(h_err <= 0.025, "{name} {seed:?} built stature {built_h:.4} vs drawn {want_h:.4} ({:.2}%)", h_err * 100.0);
 
-            // Map corpus vertical coordinates through any seeded `leg_scale`/`trunk_scale`/`head_scale`
-            // override so `homo::measure` evaluates every `[smallest, mean, largest]` extreme seed.
+            // Map corpus coordinates through seeded `leg_scale`/`trunk_scale`/`head_scale` AND
+            // `arm_scale` (about the shoulder joint, matching `forma.rs`) so `homo::measure`
+            // evaluates every `[smallest, mean, largest]` extreme seed accurately.
             let posed_f = body.frame().spread(35.0, 7.0);
             let ankle_y0 = posed_f.at(specula_corpus::Joint::Ankle(specula_corpus::Side::Left))[1] as f32;
             let hip_y0 = posed_f.at(specula_corpus::Joint::Hip(specula_corpus::Side::Left))[1] as f32;
             let head_y0 = posed_f.at(specula_corpus::Joint::Head)[1] as f32;
+            let sh0 = posed_f.at(specula_corpus::Joint::Shoulder(specula_corpus::Side::Left)).map(|v| v as f32);
             let map_y = |y: f32| -> f32 {
                 if y <= ankle_y0 {
                     y
@@ -471,21 +495,33 @@ fn stage_f_people_pass_homo_measure_body_proportions() {
                     ankle_y0 + (hip_y0 - ankle_y0) * leg_s + (head_y0 - hip_y0) * trunk_s + (y - head_y0) * head_s
                 }
             };
+            let sh_mapped = [sh0[0], map_y(sh0[1]), sh0[2]];
+            let map_arm_pt = |p: [f32; 3]| -> [f32; 3] {
+                [
+                    sh_mapped[0] + (p[0] - sh0[0]) * arm_s,
+                    sh_mapped[1] + (p[1] - sh0[1]) * arm_s,
+                    sh_mapped[2] + (p[2] - sh0[2]) * arm_s,
+                ]
+            };
             let adjusted_marks: Vec<homo::Mark> = man
                 .marks()
                 .into_iter()
                 .map(|mut mk| {
+                    let is_arm = matches!(
+                        mk.what,
+                        "upper-arm girth" | "forearm girth" | "wrist girth" | "arm, shoulder joint to fingertip"
+                    );
                     mk.gauge = match mk.gauge {
                         homo::Gauge::Level(y) => homo::Gauge::Level(map_y(y)),
                         homo::Gauge::Most { lo, hi } => homo::Gauge::Most { lo: map_y(lo), hi: map_y(hi) },
                         homo::Gauge::Parting(from) => homo::Gauge::Parting(map_y(from)),
-                        homo::Gauge::Across { mut at, axis, toward } => {
-                            at[1] = map_y(at[1]);
-                            homo::Gauge::Across { at, axis, toward }
+                        homo::Gauge::Across { at, axis, toward } => {
+                            let mapped = if is_arm { map_arm_pt(at) } else { [at[0], map_y(at[1]), at[2]] };
+                            homo::Gauge::Across { at: mapped, axis, toward }
                         }
-                        homo::Gauge::Reach { mut from, dir } => {
-                            from[1] = map_y(from[1]);
-                            homo::Gauge::Reach { from, dir }
+                        homo::Gauge::Reach { from, dir } => {
+                            let mapped = if is_arm { map_arm_pt(from) } else { [from[0], map_y(from[1]), from[2]] };
+                            homo::Gauge::Reach { from: mapped, dir }
                         }
                         other => other,
                     };

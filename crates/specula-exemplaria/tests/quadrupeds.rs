@@ -381,13 +381,15 @@ fn measured_anatomy_matches_filed_primary_skeletons() {
     check_close("grey_wolf MT3 share (C1 1.13a)", hp / ht, 98.57 / 561.82, 0.015);
     check_close("grey_wolf HLL/FLL (C1 1.13a)", ht / ft, 561.82 / 512.35, 0.015);
 
-    // 2. lion: Meachen-Samuels C1 §1.13b (n=11: H 293.0, R 255.0, MC3 102.0) & Day & Jayne 2007 C1 §1.4.
+    // 2. lion: Samuels, Meachen & Sakai 2013 C1 §1.13a (Panthera leo: H 304.84, R 280.56, MC3 106.83; F 324.13, T 286.84, MT3 115.42).
     let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("lion");
     let (ft, ht) = (fu + fl + fp, hu + hl + hp);
-    check_close("lion H share (C1 1.13b)", fu / ft, 293.0 / 650.0, 0.015);
-    check_close("lion R share (C1 1.13b)", fl / ft, 255.0 / 650.0, 0.015);
-    check_close("lion MC3 share (C1 1.13b)", fp / ft, 102.0 / 650.0, 0.015);
-    check_close("lion F/T (C1 1.4)", hu / hl, 34.4 / 38.2, 0.020);
+    check_close("lion H share (C1 1.13a)", fu / ft, 304.84 / 692.23, 0.015);
+    check_close("lion R share (C1 1.13a)", fl / ft, 280.56 / 692.23, 0.015);
+    check_close("lion MC3 share (C1 1.13a)", fp / ft, 106.83 / 692.23, 0.015);
+    check_close("lion F share (C1 1.13a)", hu / ht, 324.13 / 726.39, 0.015);
+    check_close("lion T share (C1 1.13a)", hl / ht, 286.84 / 726.39, 0.015);
+    check_close("lion MT3 share (C1 1.13a)", hp / ht, 115.42 / 726.39, 0.015);
 
     // 3. tiger: Meachen-Samuels C1 §1.13b (n=11: H 307.3, R 262.9, MC3 108.6) & Day & Jayne 2007 C1 §1.4.
     let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("tiger");
@@ -397,28 +399,34 @@ fn measured_anatomy_matches_filed_primary_skeletons() {
     check_close("tiger F/T (C1 1.4)", hu / hl, 34.2 / 38.2, 0.020);
     check_close("tiger HLL/FLL (C1 1.4)", ht / ft, 81.0 / 68.0, 0.015);
 
-    // 4. leopard: Meachen-Samuels C1 §1.13b (n=11: H 217.7, R 184.6, MC3 71.1) & Day & Jayne 2007 C1 §1.4.
+    // 4. leopard: Meachen-Samuels C1 §1.13b (n=11: H 217.7, R 184.6, MC3 71.1) & Day & Jayne 2007 C1 §1.4 (F 31.5, T 37.7, MT 19.4).
     let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("leopard");
     let (ft, ht) = (fu + fl + fp, hu + hl + hp);
     check_close("leopard H share (C1 1.13b)", fu / ft, 217.7 / 473.4, 0.015);
     check_close("leopard R share (C1 1.13b)", fl / ft, 184.6 / 473.4, 0.015);
+    check_close("leopard F share (C1 1.4)", hu / ht, 31.5 / 88.6, 0.015);
+    check_close("leopard T share (C1 1.4)", hl / ht, 37.7 / 88.6, 0.015);
     check_close("leopard F/T (C1 1.4)", hu / hl, 31.5 / 37.7, 0.020);
 
-    // 5. bear: Samuels et al. 2013 C1 §1.13a (Ursus arctos n=13: H 316.02, R 273.85, MC3 80.52; F 374.47, T 281.55, MT3 81.99).
+    // 5. bear: Samuels et al. 2013 C1 §1.13a (Ursus arctos: H 330.65, R 277.55, MC3 76.76; F 386.06, T 290.40, MT3 77.29).
     let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("bear");
     let (ft, ht) = (fu + fl + fp, hu + hl + hp);
-    check_close("bear H share (C1 1.13a)", fu / ft, 316.02 / 670.39, 0.015);
-    check_close("bear R share (C1 1.13a)", fl / ft, 273.85 / 670.39, 0.015);
-    check_close("bear F share (C1 1.13a)", hu / ht, 374.47 / 738.01, 0.015);
-    check_close("bear T share (C1 1.13a)", hl / ht, 281.55 / 738.01, 0.015);
+    check_close("bear H share (C1 1.13a)", fu / ft, 330.65 / 684.96, 0.015);
+    check_close("bear R share (C1 1.13a)", fl / ft, 277.55 / 684.96, 0.015);
+    check_close("bear MC3 share (C1 1.13a)", fp / ft, 76.76 / 684.96, 0.015);
+    check_close("bear F share (C1 1.13a)", hu / ht, 386.06 / 753.75, 0.015);
+    check_close("bear T share (C1 1.13a)", hl / ht, 290.40 / 753.75, 0.015);
+    check_close("bear MT3 share (C1 1.13a)", hp / ht, 77.29 / 753.75, 0.015);
 
-    // 6. house_cat (wildcat): Samuels et al. 2013 C1 §1.13a (Felis silvestris: H 96.44, R 93.45, MC3 31.11; F 109.75, T 113.10, MT3 46.84).
+    // 6. house_cat: Day & Jayne 2007 Table 3 C1 §1.3 (Felis catus: H 36.8, R 34.2, MC 14.6; F 34.7, T 32.4, MT 22.1).
     let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("house_cat");
     let (ft, ht) = (fu + fl + fp, hu + hl + hp);
-    check_close("house_cat H share (C1 1.13a)", fu / ft, 96.44 / 221.00, 0.015);
-    check_close("house_cat R share (C1 1.13a)", fl / ft, 93.45 / 221.00, 0.015);
-    check_close("house_cat F share (C1 1.13a)", hu / ht, 109.75 / 269.69, 0.015);
-    check_close("house_cat T share (C1 1.13a)", hl / ht, 113.10 / 269.69, 0.015);
+    check_close("house_cat H share (C1 1.3)", fu / ft, 36.8 / 85.6, 0.015);
+    check_close("house_cat R share (C1 1.3)", fl / ft, 34.2 / 85.6, 0.015);
+    check_close("house_cat MC share (C1 1.3)", fp / ft, 14.6 / 85.6, 0.015);
+    check_close("house_cat F share (C1 1.3)", hu / ht, 34.7 / 89.2, 0.015);
+    check_close("house_cat T share (C1 1.3)", hl / ht, 32.4 / 89.2, 0.015);
+    check_close("house_cat MT share (C1 1.3)", hp / ht, 22.1 / 89.2, 0.015);
 
     // 7. horse: Moller 2017 C1 §1.5 (Equus caballus n=194: H 30.85, R 37.24, MC 31.03; F 42.16, T 46.22, MT 37.74)
     //    and C11 thoracic width/depth aspect (< 1.0, laterally compressed cursorial equine ribcage).
@@ -474,7 +482,11 @@ fn non_cursorial_and_elephant_stride_laws_match_c2_in_quadrupeds() {
             .find(|c| c.get("name").and_then(|n| n.as_str()) == Some(clip_name))
             .unwrap_or_else(|| panic!("{name}: missing clip '{clip_name}'"));
         assert_eq!(clip_j.get("stride_law").and_then(|v| v.as_str()), Some(want_law), "{name}.{clip_name}");
-        let hip_h = x.facts.iter().find(|(k, _, _)| k == "hip_height").map(|(_, v, _)| *v).unwrap();
+        let hip_h = clip_j
+            .get("hip_height")
+            .and_then(|v| v.as_f64())
+            .or_else(|| x.facts.iter().find(|(k, _, _)| k == "hip_height").map(|(_, v, _)| *v))
+            .unwrap();
         let law = match want_law {
             "elephant" => specula_exemplaria::gaits::StrideLaw::Elephant,
             _ => specula_exemplaria::gaits::StrideLaw::NonCursorial,

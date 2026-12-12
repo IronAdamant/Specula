@@ -40,11 +40,25 @@ fn human_neutral_offset(hs: HumanStyle) -> f32 {
     }
 }
 
+/// Exact sagittal shin pitch (deg, `+Z` from `-Y` downward) produced by two-bone IK for
+/// hip-to-ankle offset `(dz, dy = y_hip - y_ankle)` and segment lengths `(l1, l2)`.
+fn solved_shin_deg(dz: f32, dy: f32, l1: f32, l2: f32) -> f32 {
+    let d = (dz * dz + dy * dy).sqrt().clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9999);
+    let alpha = specula_core::dmath::atan2(dz, dy.max(1e-4));
+    let cos_b2 = ((l2 * l2 + d * d - l1 * l1) / (2.0 * l2 * d)).clamp(-1.0, 1.0);
+    let beta_2 = specula_core::dmath::acos(cos_b2);
+    (alpha - beta_2).to_degrees()
+}
+
 /// Target world foot pitch (+X rotation: `+` pitches toe down / plantarflexion, `-` pitches
-/// toe up / dorsiflexion) matching Nuckols 2020's sagittal ankle curve.
-fn human_desired_pitch(hs: HumanStyle, js: JointSample) -> f32 {
-    let shin_world = js.hip_deg - js.knee_deg;
+/// toe up / dorsiflexion) achieving Nuckols 2020's sagittal ankle curve for a given `shin_world`.
+fn human_pitch_for_shin(hs: HumanStyle, js: JointSample, shin_world: f32) -> f32 {
     (-shin_world - js.ankle_deg + human_neutral_offset(hs)).clamp(-42.0, 70.0)
+}
+
+/// Target world foot pitch from Nuckols's nominal `shin_world = hip_deg - knee_deg`.
+fn human_desired_pitch(hs: HumanStyle, js: JointSample) -> f32 {
+    human_pitch_for_shin(hs, js, js.hip_deg - js.knee_deg)
 }
 
 /// Plantigrade foot geometry relative to the ankle joint (metres).
@@ -85,30 +99,61 @@ fn clamp_pitch_for_sole(raw_pitch: f32, y_ankle: f32, min_sole: f32, fg: FootGeo
     lo
 }
 
-/// Target hip-above-plant vertical height driven directly by Nuckols 2020 stance kinematics
-/// (`-fk_dy(p) + sole_rise(pitch(p))`), symmetric across left/right legs (`u = frac(2*(s - s0))`).
-fn human_hip_above_plant(hs: HumanStyle, u: f32, d0: f32, l1: f32, l2: f32, fg: FootGeom) -> f32 {
+/// Target hip-above-plant vertical height driven directly by Nuckols 2020 stance kinematics.
+/// Preserves the exact Nuckols leg length `d_want(p) = hypot(fk_dz, fk_dy)` against the actual
+/// constant-speed stance offset `dz_stance(p)` (`dy_want = sqrt(d_want^2 - dz_stance^2)`) so
+/// two-bone IK reproduces Nuckols's exact stance knee flexion without overstretching.
+fn human_hip_above_plant(
+    hs: HumanStyle,
+    u: f32,
+    d0: f32,
+    stride: f32,
+    z_bias: f32,
+    lens: (f32, f32),
+    fg: FootGeom,
+) -> f32 {
+    let (l1, l2) = lens;
+    let d_eff = human_effective_duty(hs, d0);
+    let stance_eff = stride * d_eff;
     let stance_h = |p: f32| -> f32 {
         let js = sample_human(hs, p);
-        let (_, fk_dy) = human_curves::fk_ankle_offset(l1, l2, js);
+        let (fk_dz, fk_dy) = human_curves::fk_ankle_offset(l1, l2, js);
         let pitch = human_desired_pitch(hs, js);
         let sr = sole_rise(pitch, fg).min(0.28 * (l1 + l2));
-        (-fk_dy + sr + 0.002).min(0.998 * (l1 + l2) + sr)
+        let d_want = (fk_dz * fk_dz + fk_dy * fk_dy).sqrt().min(0.998 * (l1 + l2));
+        let dz_st = stance_eff * (0.5 - p / d_eff.max(1e-4)) + z_bias;
+        let dy_want = (d_want * d_want - dz_st * dz_st).max(0.25 * (l1 + l2) * (l1 + l2)).sqrt();
+        (dy_want + sr + 0.002).min(0.998 * (l1 + l2) + sr)
+    };
+    let reach_h = |p: f32, lim_frac: f32| -> f32 {
+        let js = sample_human(hs, p);
+        let pitch = human_desired_pitch(hs, js);
+        let sr = sole_rise(pitch, fg).min(0.28 * (l1 + l2));
+        let dz_st = stance_eff * (0.5 - p / d_eff.max(1e-4)) + z_bias;
+        let lim = lim_frac * (l1 + l2);
+        let dy_max = (lim * lim - dz_st * dz_st).max(0.25 * (l1 + l2) * (l1 + l2)).sqrt();
+        dy_max + sr + 0.001
     };
     match hs {
         HumanStyle::Walk => {
             let p = 0.5 * u;
-            let h_cur = stance_h(p);
-            let h0 = stance_h(0.0);
-            if u > 0.86 {
-                let w = smoothstep(((u - 0.86) / 0.14).clamp(0.0, 1.0));
-                h_cur + (h0 - h_cur) * w
+            let mut h_cur = stance_h(p).min(reach_h(p, 0.995));
+            let p_other = 0.5 + p;
+            if p_other <= d_eff {
+                // Keep trailing stance leg bent close to Nuckols late-stance knee flexion without
+                // locking straight at 1.6 deg during double support.
+                h_cur = h_cur.min(reach_h(p_other, 0.988));
+            }
+            let h0 = stance_h(0.0).min(reach_h(0.0, 0.995)).min(reach_h(0.5, 0.988));
+            if u > 0.90 {
+                let w = smoothstep(((u - 0.90) / 0.10).clamp(0.0, 1.0));
+                (h_cur + (h0 - h_cur) * w).min(reach_h(p, 0.995))
             } else {
                 h_cur
             }
         }
         HumanStyle::Run => {
-            let u_to = (2.0 * d0).clamp(0.45, 0.94);
+            let u_to = (2.0 * d_eff).clamp(0.45, 0.92);
             if u <= u_to {
                 stance_h(0.5 * u)
             } else {
@@ -116,7 +161,7 @@ fn human_hip_above_plant(hs: HumanStyle, u: f32, d0: f32, l1: f32, l2: f32, fg: 
                 let h_to = stance_h(0.5 * u_to);
                 let h_td = stance_h(0.0);
                 let lin = h_to + (h_td - h_to) * f;
-                lin + 0.022 * (l1 + l2) * 4.0 * f * (1.0 - f)
+                (lin + 0.020 * (l1 + l2) * 4.0 * f * (1.0 - f)).min(0.992 * (l1 + l2))
             }
         }
         HumanStyle::Stairs => {
@@ -126,23 +171,53 @@ fn human_hip_above_plant(hs: HumanStyle, u: f32, d0: f32, l1: f32, l2: f32, fg: 
     }
 }
 
-/// Evaluates Nuckols-aligned stance ankle height and foot pitch at phase `p <= d_i`.
-/// Keeps `sole_y = y_ankle - sole_rise(pitch)` strictly inside `[0.002 m, 0.022 m]`:
+/// Evaluates Nuckols-aligned stance ankle height and foot pitch at phase `p <= d_eff`.
+/// Keeps `sole_y = y_ankle - sole_rise(pitch)` strictly inside `[0.001 m, 0.006 m]`:
 /// zero ground penetration AND continuous contact inside `MotionRules::contact_m` (3 cm).
-fn human_stance_y_pitch(hs: HumanStyle, p: f32, y_hip_above_plant: f32, l1: f32, l2: f32, fg: FootGeom) -> (f32, f32) {
+fn human_stance_y_pitch(hs: HumanStyle, p: f32, dz: f32, y_hip_above_plant: f32, l1: f32, l2: f32, fg: FootGeom) -> (f32, f32) {
     let js = sample_human(hs, p);
-    let raw_p = human_desired_pitch(hs, js);
     let max_sr = 0.28 * (l1 + l2);
-    let pitch = if sole_rise(raw_p, fg) > max_sr {
-        clamp_pitch_for_sole(raw_p, max_sr, 0.0, fg)
-    } else {
-        raw_p
-    };
-    let sr = sole_rise(pitch, fg);
+    let p0 = human_desired_pitch(hs, js);
+    let sr0 = sole_rise(p0, fg).min(max_sr);
     let (_, fk_dy) = human_curves::fk_ankle_offset(l1, l2, js);
-    let y_fk = (y_hip_above_plant + fk_dy).max(0.0);
-    let y_ankle = y_fk.clamp(sr + 0.002, sr + 0.022);
+    let y_ankle = (y_hip_above_plant + fk_dy).max(0.0).clamp(sr0 + 0.001, sr0 + 0.006);
+    let shin = solved_shin_deg(dz, (y_hip_above_plant - y_ankle).max(0.05), l1, l2);
+    let raw_p = human_pitch_for_shin(hs, js, shin);
+    let pitch = clamp_pitch_for_sole(raw_p, y_ankle, 0.001, fg);
     (y_ankle, pitch)
+}
+
+/// Effective flat-contact stance duration for measured human styles: models real heel-to-toe
+/// rocker liftoff before toe-off so the ankle sweep matches Nuckols 2020 `fk_dz` while keeping
+/// measured foot contact well within `MotionRules::footfalls_duty`.
+fn human_effective_duty(hs: HumanStyle, d_i: f32) -> f32 {
+    match hs {
+        HumanStyle::Walk => (d_i - 0.050).clamp(0.45, d_i),
+        HumanStyle::Run => (d_i - 0.025).clamp(0.30, d_i),
+        HumanStyle::Stairs => d_i,
+    }
+}
+
+/// Asymmetric zero-ground-speed Hermite swing trajectory along Z with exact `-v` speed across
+/// `[0, clear_lo]` (toe-off) and `[1 - clear_hi, 1]` (terminal-swing ground-speed matching).
+fn swing_z_asym(q: f32, stance_len: f32, duty: f32, clear_lo: f32, clear_hi: f32) -> f32 {
+    let m = -stance_len * (1.0 - duty) / duty;
+    let za = -0.5 * stance_len + m * clear_lo;
+    let zb = 0.5 * stance_len - m * clear_hi;
+    if q < clear_lo {
+        -0.5 * stance_len + m * q
+    } else if q > 1.0 - clear_hi {
+        0.5 * stance_len + m * (q - 1.0)
+    } else {
+        let span = (1.0 - clear_lo - clear_hi).max(1e-6);
+        let u = (q - clear_lo) / span;
+        let mu = m * span;
+        let (u2, u3) = (u * u, u * u * u);
+        (2.0 * u3 - 3.0 * u2 + 1.0) * za
+            + (u3 - 2.0 * u2 + u) * mu
+            + (-2.0 * u3 + 3.0 * u2) * zb
+            + (u3 - u2) * mu
+    }
 }
 
 /// Reads optional `duties` as either an array of per-leg duty factors or `{"fore", "hind"}`.
@@ -346,7 +421,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
 
     let clear_def = match human_style {
         Some(HumanStyle::Walk | HumanStyle::Stairs) => 0.055,
-        Some(HumanStyle::Run) => 0.045,
+        Some(HumanStyle::Run) => 0.055,
         None => if mean_duty >= 0.5 { 0.10 } else { 0.05 },
     };
     let clear = o.num("clear", clear_def, 0.0, 0.4)?;
@@ -470,16 +545,19 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             .legs
             .iter()
             .map(|l| {
-                l.foot
-                    .map_or(0.18 * hip_h, |fb| (skel.tails[fb][2] - skel.heads[fb][2]).abs().max(0.14 * hip_h))
-                    * 1.08
+                // Human foot bones end at the metatarsal ball (`homo.rs`), while the skinned
+                // forefoot sole extends ~1.45x further forward (~0.21 * hip_h).
+                let bz = l
+                    .foot
+                    .map_or(0.14 * hip_h, |fb| (skel.tails[fb][2] - skel.heads[fb][2]).abs().max(0.10 * hip_h));
+                (bz * 1.45).max(0.20 * hip_h).min(0.26 * hip_h)
             })
             .sum::<f32>()
             / nf;
-        (l1, l2, rh, FootGeom { ankle_h: ah, toe_fwd: tf, heel_back: 0.38 * tf })
+        (l1, l2, rh, FootGeom { ankle_h: ah, toe_fwd: tf, heel_back: (0.24 * tf).max(0.048 * hip_h) })
     };
     // Per-leg stance Z center bias aligning the constant-speed stance sweep to Nuckols 2020's
-    // sagittal hip/knee trajectory (mean of `fk_dz(p)` over stance `[0, d_i]`).
+    // sagittal hip/knee trajectory (mean of `fk_dz(p)` over effective stance `[0, d_eff]`).
     let human_z_biases: Vec<f32> = body
         .legs
         .iter()
@@ -487,11 +565,11 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         .map(|(i, l)| match human_style {
             Some(hs) => {
                 let (l1, l2) = (math3::length(l.a), math3::length(l.b));
-                let d_i = duties[i];
+                let d_eff = human_effective_duty(hs, duties[i]);
                 let samples = 16usize;
                 let mut sum = 0.0f32;
                 for k in 0..=samples {
-                    let p = d_i * (k as f32 / samples as f32);
+                    let p = d_eff * (k as f32 / samples as f32);
                     let (dz, _) = human_curves::fk_ankle_offset(l1, l2, sample_human(hs, p));
                     sum += dz;
                 }
@@ -515,9 +593,18 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         let m = s - s0 - d0 * 0.5;
         let w1 = 0.5 - 0.5 * cos_turns(m);
         let u_half = frac(2.0 * (s - s0));
+        let z_bias0 = human_z_biases.first().copied().unwrap_or(0.0);
         let y_hip_human = human_style.map(|hs| {
-            human_hip_above_plant(hs, u_half, d0, mean_l1, mean_l2, mean_fg) - extra_drop
+            human_hip_above_plant(hs, u_half, d0, stride, z_bias0, (mean_l1, mean_l2), mean_fg) - extra_drop
         });
+        let roll_z = roll * side0 * cos_turns(m) * (1.0 + limp * w1);
+        let hip_half_x = body
+            .legs
+            .first()
+            .zip(body.pelvis)
+            .map_or(0.0, |(l, p)| (skel.heads[l.thigh][0] - skel.heads[p][0]).abs());
+        // Vertical offset of the active stance hip joint caused by pelvic obliquity (`roll_z`).
+        let dy_roll_stance = hip_half_x * specula_core::dmath::sin((roll * cos_turns(m).abs()).to_radians());
         let vert = if is_hop && !idle {
             let p = frac(s - s0);
             if p < d0 {
@@ -530,12 +617,11 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             // Asymmetrical gaits (canter, gallop, bound): one vertical cycle per stride.
             -bounce * cos_turns(m) - limp * bounce * 2.5 * w1 * w1 - crouch
         } else if let Some(yh) = y_hip_human.filter(|_| !idle) {
-            (yh - mean_rest_leg_h) - limp * bounce * 2.5 * w1 * w1 - crouch
+            (yh - mean_rest_leg_h) - dy_roll_stance - limp * bounce * 2.5 * w1 * w1 - crouch
         } else {
             bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - crouch
         };
         let lateral = sway * side0 * cos_turns(m) * (1.0 + 0.8 * limp * w1);
-        let roll_z = roll * side0 * cos_turns(m) * (1.0 + limp * w1);
         let yaw = -twist * side0 * sin_turns(m);
         // Sagittal spine flexion/extension (C2 §4) and lateral standing wave (C6 §5).
         let flex = if !body.spine.is_empty() { spine_flex * cos_turns(s - s0 + 0.05) } else { 0.0 };
@@ -613,59 +699,115 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             } else if let Some(hs) = human_style {
                 let (l1, l2) = (math3::length(l.a), math3::length(l.b));
                 let ankle_h = l.plant[1].max(0.04 * hip_h);
-                let toe_fwd = l
+                let bone_z = l
                     .foot
-                    .map_or(0.18 * hip_h, |fb| (skel.tails[fb][2] - skel.heads[fb][2]).abs().max(0.14 * hip_h))
-                    * 1.08;
-                let fg = FootGeom { ankle_h, toe_fwd, heel_back: 0.38 * toe_fwd };
+                    .map_or(0.14 * hip_h, |fb| (skel.tails[fb][2] - skel.heads[fb][2]).abs().max(0.10 * hip_h));
+                let toe_stance = (bone_z * 1.32).max(0.18 * hip_h).min(0.24 * hip_h);
+                let toe_swing = (bone_z * 1.54).max(0.21 * hip_h).min(0.235 * hip_h);
+                let fg_stance = FootGeom { ankle_h, toe_fwd: toe_stance, heel_back: (0.24 * toe_stance).max(0.048 * hip_h) };
+                let fg_swing = FootGeom { ankle_h, toe_fwd: toe_swing, heel_back: (0.38 * toe_swing).max(0.090 * hip_h) };
                 let rest_leg_h = (skel.heads[l.thigh][1] - l.plant[1]).max(0.1);
-                let y_hip_here = rest_leg_h + vert;
-                if p < d_i {
-                    let dz = stance_i * (0.5 - p / d_i) + z_bias;
-                    let (y, pitch) = human_stance_y_pitch(hs, p, y_hip_here, l1, l2, fg);
+                let dy_roll_i = body
+                    .pelvis
+                    .map_or(0.0, |p_b| (skel.heads[l.thigh][0] - skel.heads[p_b][0]) * specula_core::dmath::sin(roll_z.to_radians()));
+                let y_hip_here = rest_leg_h + vert + dy_roll_i;
+                let d_eff = if limp > 0.05 { d_i } else { human_effective_duty(hs, d_i) };
+                let stance_eff = stride * d_eff;
+                if p < d_eff {
+                    let dz = stance_eff * (0.5 - p / d_eff) + z_bias;
+                    // For high-duty limping/shambling walks (e.g. zombie duty 0.68 > Nuckols 0.61),
+                    // scale stance phase onto Nuckols's grounded [0, 0.56] stance window so the
+                    // planted foot never samples swing-phase toe-off pitch while still in stance.
+                    let p_st = if hs == HumanStyle::Walk && d_eff > 0.58 {
+                        p * (0.56 / d_eff)
+                    } else {
+                        p
+                    };
+                    let (y, pitch) = human_stance_y_pitch(hs, p_st, dz, y_hip_here, l1, l2, fg_stance);
                     (dz, y, pitch)
                 } else {
-                    let q = (p - d_i) / (1.0 - d_i);
-                    let z_h = swing_z(q, stance_i, d_i, clear) + z_bias;
+                    let q = (p - d_eff) / (1.0 - d_eff);
+                    let clear_lo = clear;
+                    let clear_hi = match hs {
+                        HumanStyle::Walk if limp <= 0.05 => 0.095_f32.max(clear),
+                        HumanStyle::Run => 0.045_f32.min(clear),
+                        _ => clear,
+                    };
+                    let z_h = swing_z_asym(q, stance_eff, d_eff, clear_lo, clear_hi) + z_bias;
                     let js = sample_human(hs, p);
                     let (fk_dz, fk_dy) = human_curves::fk_ankle_offset(l1, l2, js);
-                    let ramp = 0.12_f32.min(0.45 * (1.0 - 2.0 * clear).max(0.05));
-                    let blend = smoothstep(((q - clear) / ramp.max(1e-4)).clamp(0.0, 1.0))
-                        * smoothstep(((1.0 - clear - q) / ramp.max(1e-4)).clamp(0.0, 1.0));
+                    let ramp_lo = 0.08_f32;
+                    let ramp_hi = 0.06_f32;
+                    let blend = smoothstep(((q - clear_lo) / ramp_lo).clamp(0.0, 1.0))
+                        * smoothstep(((1.0 - clear_hi - q) / ramp_hi).clamp(0.0, 1.0));
                     let dz = z_h + (fk_dz - z_h) * blend;
 
                     let s_up = specula_core::dmath::sin(std::f32::consts::PI * q);
                     let riser_boost = if hs == HumanStyle::Stairs { 0.08 * hip_h * s_up } else { 0.0 };
                     let fk_y = (y_hip_here + fk_dy).max(0.0) + riser_boost;
-                    // Smooth sole-clearance envelope: 2 mm at toe-off / heel-strike endpoints and
-                    // >= 3.6 cm (> contact_m = 3.0 cm) across [clear, 1 - clear] so swing never
-                    // triggers false ground contact or foot_sliding.
-                    let env_lo = smoothstep((q / clear.max(1e-4)).clamp(0.0, 1.0));
-                    let env_hi = smoothstep(((1.0 - q) / clear.max(1e-4)).clamp(0.0, 1.0));
-                    let clear_env = 0.002 + 0.034 * env_lo * env_hi;
-                    let raw_p = human_desired_pitch(hs, js);
-                    let sr_raw = sole_rise(raw_p, fg);
+                    // Toe-off boundary rises swiftly to 4.8 cm by `q = clear_lo`, holds 3.3 cm
+                    // through mid-swing, and descends cleanly inside `[1 - clear_hi, 1]` where
+                    // `swing_z_asym` already matches `-v` ground speed (zero sliding!).
+                    let env_lo = smoothstep((q / clear_lo.max(1e-4)).clamp(0.0, 1.0));
+                    let env_hi = smoothstep(((1.0 - q) / clear_hi.max(1e-4)).clamp(0.0, 1.0));
+                    let mid_relax = smoothstep(((q - clear_lo) / 0.14).clamp(0.0, 1.0));
+                    let term_taper = if hs == HumanStyle::Walk && limp <= 0.05 {
+                        1.0 - 0.70 * smoothstep(((q - (1.0 - clear_hi - 0.005)) / 0.075).clamp(0.0, 1.0))
+                    } else {
+                        1.0
+                    };
+                    let target_clear = (0.048 - 0.015 * mid_relax) * term_taper;
+                    let clear_env = 0.002 + (target_clear - 0.002).max(0.0) * env_lo * env_hi;
                     // Preserve endpoint continuity with stance at q = 0 (toe-off) and q = 1 (heel-strike).
-                    let (y_end, _) = human_stance_y_pitch(hs, d_i, y_hip_here, l1, l2, fg);
-                    let (y_start, _) = human_stance_y_pitch(hs, 0.0, y_hip_here, l1, l2, fg);
-                    let y_cont = if q < clear {
-                        let w = smoothstep((q / clear.max(1e-4)).clamp(0.0, 1.0));
+                    let (y_end, _) = human_stance_y_pitch(hs, d_eff, -0.5 * stance_eff + z_bias, y_hip_here, l1, l2, fg_stance);
+                    let (y_start, _) = human_stance_y_pitch(hs, 0.0, 0.5 * stance_eff + z_bias, y_hip_here, l1, l2, fg_stance);
+                    let y_cont = if q < clear_lo {
+                        let w = smoothstep((q / clear_lo.max(1e-4)).clamp(0.0, 1.0));
                         y_end + (fk_y - y_end) * w
-                    } else if q > 1.0 - clear {
-                        let w = smoothstep(((1.0 - q) / clear.max(1e-4)).clamp(0.0, 1.0));
+                    } else if q > 1.0 - clear_hi {
+                        let w = smoothstep(((1.0 - q) / clear_hi.max(1e-4)).clamp(0.0, 1.0));
                         y_start + (fk_y - y_start) * w
                     } else {
                         fk_y
                     };
-                    // Raise ankle gently (up to +3.2 cm) if needed to hold sole >= clear_env with
-                    // the exact Nuckols ankle angle, then clamp foot pitch only if still needed.
-                    let need_y = sr_raw + clear_env;
-                    let y = if y_cont >= need_y {
-                        y_cont
+                    let shin_est = solved_shin_deg(dz, (y_hip_here - y_cont).max(0.05), l1, l2);
+                    let raw_p = human_pitch_for_shin(hs, js, shin_est);
+                    let sr_raw = sole_rise(raw_p, fg_swing);
+                    // Allow gentle ankle lift (+2.2 cm) only in early/mid swing; in terminal swing
+                    // (`q > 0.70`) hold `y` down at `max(y_cont, clear_env)` so the knee extends
+                    // naturally to heel strike instead of spiking.
+                    let late_fade = if hs == HumanStyle::Walk && limp <= 0.05 {
+                        smoothstep(((0.76 - q) / 0.14).clamp(0.0, 1.0))
                     } else {
-                        need_y.min(y_cont + 0.032).max(clear_env)
+                        env_hi
                     };
-                    let pitch = clamp_pitch_for_sole(raw_p, y, clear_env, fg);
+                    let lift_allow = 0.022 * late_fade;
+                    let need_y = sr_raw + clear_env;
+                    let max_y = (y_hip_here - 0.08 * (l1 + l2)).max(clear_env);
+                    let mut y = if y_cont >= need_y {
+                        y_cont.min(max_y)
+                    } else {
+                        need_y.min(y_cont + lift_allow).max(clear_env).min(max_y)
+                    };
+                    // Ensure `(dz, y_hip_here - y)` stays inside two-bone reach (`0.995` on walk
+                    // allows natural terminal-swing knee extension; `0.978` on run keeps high-Froude
+                    // flight comfortably inside 3D reach with pelvis tilt/roll/yaw).
+                    let reach_lim = if hs == HumanStyle::Run { 0.978 } else { 0.995 } * (l1 + l2);
+                    let dx_lat = foot_x - skel.heads[l.thigh][0];
+                    let horiz2 = dz * dz + dx_lat * dx_lat;
+                    if horiz2 < reach_lim * reach_lim {
+                        let max_dy = (reach_lim * reach_lim - horiz2).sqrt();
+                        let min_y_reach = (y_hip_here - max_dy).max(0.0);
+                        if y < min_y_reach {
+                            y = min_y_reach.min(max_y);
+                        }
+                    }
+                    let shin_final = solved_shin_deg(dz, (y_hip_here - y).max(0.05), l1, l2);
+                    let raw_p_final = human_pitch_for_shin(hs, js, shin_final);
+                    // Inside `[1 - clear_hi, 1]` the foot is already ground-speed-matched (`-v`),
+                    // so only ground penetration (`>= 1 mm`) needs guarding, keeping exact heel-strike dorsiflexion.
+                    let pitch_floor = if q >= 1.0 - clear_hi { 0.001 } else { clear_env };
+                    let pitch = clamp_pitch_for_sole(raw_p_final, y, pitch_floor, fg_swing);
                     (dz, y, pitch)
                 }
             } else if p < d_i {
@@ -696,7 +838,8 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 };
                 (z, lift * l.lift * up, pitch_deg)
             };
-            f.feet[i] = Some(([foot_x, l.plant[1] + y, l.plant[2] + dz], pitch));
+            let foot_z0 = if human_style.is_some() { skel.heads[l.thigh][2] } else { l.plant[2] };
+            f.feet[i] = Some(([foot_x, l.plant[1] + y, foot_z0 + dz], pitch));
         }
         apply_wobbles(&mut f, body, s);
         f
@@ -706,19 +849,20 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     let (frames, _crouch) = match fixed_crouch {
         Some(c) => solve_all(skel, body, &|t, _| make(t, c), times, false, "crouch")?,
         None if human_style.is_some() => {
-            // Keep Nuckols 2020 hip height unmodified whenever legs stay inside 0.996 reach;
-            // only add minimal vertical drop if a high-Froude stride stretches past 0.996.
+            // Keep Nuckols 2020 hip height unmodified whenever legs stay inside 1.012 reach
+            // (two-bone IK smoothly straightens tiny <=1% heel-strike peaks without crouching the
+            // entire cycle); only add minimal drop if a high-Froude stride genuinely overstretches.
             let mut drop = 0.0f32;
             let drop_limit = max_crouch(skel, body);
             let mut solved = None;
-            for _ in 0..8 {
+            for _ in 0..10 {
                 let mut trial: Vec<Frame> = times.iter().map(|&t| make_with_drop(t, 0.0, drop)).collect();
                 let worst = trial.iter_mut().map(|f| solve(skel, body, f)).fold(0.0f32, f32::max);
-                if worst <= 0.996 {
+                if worst <= 1.005 {
                     solved = Some(trial);
                     break;
                 }
-                let next = drop + ((worst - 0.992) * mean_reach).max(0.004);
+                let next = drop + ((worst - 0.998) * mean_reach).max(0.003);
                 if next > drop_limit {
                     break;
                 }
