@@ -1473,10 +1473,11 @@ impl Ctx<'_> {
                 }
             }
         }
+        let plan_name = data.name.clone();
         data.apply_palette(&overrides, |role| {
             self.style
                 .scoped_color(self.recipe_name, role)
-                .or_else(|| self.style.color_for(&data.name, role))
+                .or_else(|| self.style.color_for(&plan_name, role))
         });
         let mut subdiv = self.int(n, "subdiv", i64::from(data.subdiv), 0, 2)?;
         if self.coarse {

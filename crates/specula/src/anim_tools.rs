@@ -1484,8 +1484,7 @@ mod tests {
                 crate::models::BuildRequest::Ready(b, _) => break b,
                 crate::models::BuildRequest::Pending(_) => {
                     assert!(std::time::Instant::now() < deadline, "seeded build timed out");
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    lib.poll(false);
+                    let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
                 }
             }
         };
@@ -1503,8 +1502,7 @@ mod tests {
                 crate::models::BuildRequest::Ready(b, _) => break b,
                 crate::models::BuildRequest::Pending(_) => {
                     assert!(std::time::Instant::now() < deadline, "default-seed build timed out");
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    lib.poll(false);
+                    let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
                 }
             }
         };
@@ -1521,7 +1519,7 @@ mod tests {
                         let mut l = e.library.lock();
                         let r = l.request(&spec7).unwrap();
                         if matches!(r, crate::models::BuildRequest::Pending(_)) {
-                            l.poll(false);
+                            let _ = l.finish(Some(std::time::Duration::from_millis(50)));
                         }
                         matches!(r, crate::models::BuildRequest::Ready(_, _))
                     };
@@ -1529,7 +1527,6 @@ mod tests {
                         break;
                     }
                     assert!(std::time::Instant::now() < deadline, "engine seed-7 build timed out");
-                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 let get7 = e.anim_get("models/grey_wolf.kind.json", Some(7), None, None);
                 assert!(!get7.is_error, "anim_get with seed=7 must hit cache: {:?}", get7.content);

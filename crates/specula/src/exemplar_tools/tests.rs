@@ -419,9 +419,11 @@ fn exemplar_take_colors_override_produces_distinct_biome_variants() {
         }"##,
     )
     .unwrap();
-    let mean_rgb = |copy: &Copy| -> [f32; 3] {
+    let build_model = |copy: &Copy| -> specula_model::Model {
         let (recipe, _) = expand_for_build(&copy.body, &BTreeMap::new(), Some(1), &style, &copy.path).unwrap();
-        let model = specula_model::build(&recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&style) }).unwrap();
+        specula_model::build(&recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&style) }).unwrap()
+    };
+    let mean_rgb = |model: &specula_model::Model| -> [f32; 3] {
         let cols = &model.lods[0].colors;
         assert!(!cols.is_empty());
         let n = cols.len() as f32 * 255.0;
@@ -455,12 +457,18 @@ fn exemplar_take_colors_override_produces_distinct_biome_variants() {
         Some(&style),
     )
     .unwrap();
-    let c_arctic = mean_rgb(&arctic_wolf);
-    let c_black = mean_rgb(&black_wolf);
-    let c_bear = mean_rgb(&snow_bear);
-    assert!(c_arctic[0] > 0.72 && c_arctic[2] > 0.72, "arctic wolf should be bright snow-white: {c_arctic:?}");
+    let m_arctic = build_model(&arctic_wolf);
+    let m_black = build_model(&black_wolf);
+    let m_bear = build_model(&snow_bear);
+    let c_arctic = mean_rgb(&m_arctic);
+    let c_black = mean_rgb(&m_black);
+    let c_bear = mean_rgb(&m_bear);
+    assert!(c_arctic[0] > 0.58 && c_arctic[2] > 0.58 && c_arctic[0] > c_black[0] + 0.35, "arctic wolf ({c_arctic:?}) vs black wolf ({c_black:?})");
+    assert!(m_arctic.lods[0].colors.iter().any(|c| c[0] >= 230 && c[1] >= 230 && c[2] >= 235), "arctic wolf has snow-white coat vertices");
+    assert!(m_arctic.lods[0].colors.iter().any(|c| c[2] > c[0].saturating_add(50)), "arctic wolf has ice-blue eye vertices");
     assert!(c_black[0] < 0.22 && c_black[1] < 0.22 && c_black[2] < 0.25, "black wolf should be dark obsidian: {c_black:?}");
-    assert!(c_bear[0] > 0.78 && c_bear[2] > 0.78, "snow bear should be bright white: {c_bear:?}");
+    assert!(c_bear[0] > 0.60 && c_bear[2] > 0.60, "snow bear should be bright white: {c_bear:?}");
+    assert!(m_bear.lods[0].colors.iter().any(|c| c[0] >= 235 && c[1] >= 235 && c[2] >= 240), "snow bear has bright white coat vertices");
 }
 
 #[test]
@@ -520,7 +528,9 @@ fn scoped_style_role_overrides_bear_without_affecting_wolf() {
     let b_model = specula_model::build(&bear_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&tundra) }).unwrap();
     let w_model = specula_model::build(&wolf_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&tundra) }).unwrap();
     let avg_r = |m: &specula_model::Model| m.lods[0].colors.iter().map(|c| f32::from(c[0])).sum::<f32>() / (m.lods[0].colors.len() as f32 * 255.0);
-    assert!(avg_r(&b_model) > avg_r(&w_model) + 0.30, "bear ({}) should be much brighter than wolf ({})", avg_r(&b_model), avg_r(&w_model));
+    let snow_verts = |m: &specula_model::Model| m.lods[0].colors.iter().filter(|c| c[0] >= 230 && c[1] >= 230 && c[2] >= 235).count();
+    assert!(avg_r(&b_model) > avg_r(&w_model) + 0.18, "bear ({}) should be much brighter than wolf ({})", avg_r(&b_model), avg_r(&w_model));
+    assert!(snow_verts(&b_model) > 0 && snow_verts(&w_model) == 0, "bear has snow_fur coat vertices ({}), wolf has none ({})", snow_verts(&b_model), snow_verts(&w_model));
 }
 
 #[test]

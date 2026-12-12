@@ -437,6 +437,7 @@ struct Copy {
 
 /// The copy of a library kind a project takes: the kind with its base under it (one file, so one
 /// commit), named `as_name`, with where it came from.
+#[cfg(test)]
 fn copy_of(name: &str, as_name: Option<&str>) -> Result<Copy, String> {
     copy_of_with(name, as_name, BTreeMap::new(), false, None)
 }
@@ -584,21 +585,18 @@ const TAKE_SEEDS: [u64; 3] = [1, 2, 3];
 fn checked_at_take(r: &Resolved, from: &str, project_style: Option<&Style>) -> Result<String, String> {
     let mut style = project_style.cloned().unwrap_or_default();
     for (n, h) in roles_written(r) {
-        if !style.materials.contains_key(&n) {
+        style.materials.entry(n).or_insert_with(|| {
             let color = specula_model::style::parse_hex(&h).unwrap_or([0.5, 0.5, 0.5, 1.0]);
-            style.materials.insert(
-                n,
-                specula_model::style::MaterialPreset {
-                    kind: specula_model::style::MaterialKind::Standard,
-                    color,
-                    roughness: 0.8,
-                    metallic: 0.0,
-                    emissive: 0.0,
-                    specular: 0.25,
-                    opacity: 1.0,
-                },
-            );
-        }
+            specula_model::style::MaterialPreset {
+                kind: specula_model::style::MaterialKind::Standard,
+                color,
+                roughness: 0.8,
+                metallic: 0.0,
+                emissive: 0.0,
+                specular: 0.25,
+                opacity: 1.0,
+            }
+        });
     }
     for seed in std::iter::once(None).chain(TAKE_SEEDS.map(Some)) {
         let at = seed.map_or("its mean".to_string(), |s| format!("seed {s}"));

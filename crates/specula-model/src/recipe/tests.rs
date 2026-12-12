@@ -932,13 +932,15 @@ fn body_plan_scoped_style_roles_override_species_and_fallback() {
     let plan = r#"{
       "name": "quadruped",
       "subdiv": 0,
+      "symmetry": { "kind": "none" },
       "bones": [
-        { "name": "hips", "head": [0, 0.5, 0], "tail": [0, 0.5, 0.6] }
+        { "name": "root", "parent": null, "head": [0, 0, 0], "tail": [0, 0, 0], "mirror": false, "scale_group": "trunk" },
+        { "name": "hips", "parent": "root", "head": [0, 0.5, 0], "tail": [0, 0.5, 0.6], "mirror": false, "scale_group": "trunk" }
       ],
       "trunk": [
-        { "z": 0.0, "cy": 0.5, "rx": 0.2, "ry_top": 0.2, "ry_bot": 0.2, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 } },
-        { "z": 0.3, "cy": 0.5, "rx": 0.22, "ry_top": 0.22, "ry_bot": 0.22, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 } },
-        { "z": 0.6, "cy": 0.5, "rx": 0.18, "ry_top": 0.18, "ry_bot": 0.18, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 } }
+        { "center": [0, 0.5, 0.0], "rx": 0.2, "ry_up": 0.2, "ry_dn": 0.2, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" },
+        { "center": [0, 0.5, 0.3], "rx": 0.22, "ry_up": 0.22, "ry_dn": 0.22, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" },
+        { "center": [0, 0.5, 0.6], "rx": 0.18, "ry_up": 0.18, "ry_dn": 0.18, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" }
       ]
     }"#;
     let make = |name: &str| {
