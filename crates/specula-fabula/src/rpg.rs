@@ -1,8 +1,16 @@
 //! Genre-agnostic optional RPG progression (`specula.rpg.v1`, `assets/rpg.json`): attributes,
 //! overflow-checked monotonic integer XP curve, safe integer/fixed-point derived-stat AST (zero
-//! division-by-zero and zero cycles), perks/ability unlocks, and equipment slot bonuses.
+//! division-by-zero and zero cycles), perks/ability unlocks, equipment slot bonuses, and
+//! deterministic [`RpgState`].
+
+mod expr;
+mod state;
+
+pub use expr::{Expr, Interval, MAX_EXPR_DEPTH, MAX_EXPR_NODES};
+pub use state::{PerkOutcome, RpgError, RpgState, XpOutcome};
 
 use crate::report::{check_unknown_keys, join_path, opt_i32, opt_id, parse_i32, parse_json_bounded, require_format, valid_id, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN};
+use expr::parse_expr;
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -11,15 +19,11 @@ pub const MAX_LEVEL: i32 = 999;
 pub const MAX_XP: i64 = 1_000_000_000_000;
 pub const MAX_ATTRIBUTES: usize = 32;
 pub const MAX_DERIVED: usize = 64;
-pub const MAX_EXPR_NODES: usize = 64;
-pub const MAX_EXPR_DEPTH: usize = 8;
 pub const MAX_PERKS: usize = 128;
 pub const MAX_PERK_REQS: usize = 8;
 pub const MAX_SLOTS: usize = 16;
 pub const MAX_EQUIP_ITEMS: usize = 256;
 pub const ALLOWED_SCALES: [i32; 4] = [1, 10, 100, 1000];
-const MAX_CONST: i64 = 1_000_000_000;
-const MAX_DIVISOR: i64 = 1_000_000;
 
 /// One genre-agnostic base attribute definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,75 +33,6 @@ pub struct AttributeDef {
     pub min: i32,
     pub max: i32,
     pub per_level: i32,
-}
-
-/// Safe integer/fixed-point expression AST for derived stats (zero division-by-zero by construction).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Expr {
-    Const(i64),
-    Var(String),
-    Add(Box<Expr>, Box<Expr>),
-    Sub(Box<Expr>, Box<Expr>),
-    Mul(Box<Expr>, Box<Expr>),
-    /// Integer division by a validated positive constant (`1..=1_000_000`).
-    Div(Box<Expr>, i64),
-    /// Safe dynamic division returning `fallback` when the denominator evaluates to 0.
-    DivOr(Box<Expr>, Box<Expr>, Box<Expr>),
-    Min(Box<Expr>, Box<Expr>),
-    Max(Box<Expr>, Box<Expr>),
-    Clamp(Box<Expr>, Box<Expr>, Box<Expr>),
-}
-
-impl Expr {
-    /// Evaluates the expression using checked `i64` arithmetic.
-    pub fn eval(&self, lookup: &dyn Fn(&str) -> Option<i64>) -> Result<i64, &'static str> {
-        match self {
-            Expr::Const(n) => Ok(*n),
-            Expr::Var(name) => lookup(name).ok_or("unknown_var"),
-            Expr::Add(a, b) => a.eval(lookup)?.checked_add(b.eval(lookup)?).ok_or("overflow"),
-            Expr::Sub(a, b) => a.eval(lookup)?.checked_sub(b.eval(lookup)?).ok_or("overflow"),
-            Expr::Mul(a, b) => a.eval(lookup)?.checked_mul(b.eval(lookup)?).ok_or("overflow"),
-            Expr::Div(a, d) => {
-                if *d == 0 {
-                    return Err("div_by_zero");
-                }
-                a.eval(lookup)?.checked_div(*d).ok_or("overflow")
-            }
-            Expr::DivOr(a, b, fb) => {
-                let (num, den) = (a.eval(lookup)?, b.eval(lookup)?);
-                if den == 0 { fb.eval(lookup) } else { num.checked_div(den).ok_or("overflow") }
-            }
-            Expr::Min(a, b) => Ok(a.eval(lookup)?.min(b.eval(lookup)?)),
-            Expr::Max(a, b) => Ok(a.eval(lookup)?.max(b.eval(lookup)?)),
-            Expr::Clamp(x, lo, hi) => {
-                let (xv, lv, hv) = (x.eval(lookup)?, lo.eval(lookup)?, hi.eval(lookup)?);
-                if lv > hv {
-                    return Err("bad_clamp_bounds");
-                }
-                Ok(xv.clamp(lv, hv))
-            }
-        }
-    }
-
-    /// Collects all variable names referenced by this expression in deterministic sorted order.
-    pub fn vars(&self, out: &mut BTreeSet<String>) {
-        match self {
-            Expr::Const(_) => {}
-            Expr::Var(name) => {
-                out.insert(name.clone());
-            }
-            Expr::Div(a, _) => a.vars(out),
-            Expr::Add(a, b) | Expr::Sub(a, b) | Expr::Mul(a, b) | Expr::Min(a, b) | Expr::Max(a, b) => {
-                a.vars(out);
-                b.vars(out);
-            }
-            Expr::DivOr(a, b, c) | Expr::Clamp(a, b, c) => {
-                a.vars(out);
-                b.vars(out);
-                c.vars(out);
-            }
-        }
-    }
 }
 
 /// One derived stat definition backed by a safe integer/fixed-point AST.
@@ -181,10 +116,14 @@ impl Rpg {
         Ok(Rpg { max_level, start_level, xp_curve, points_per_level, perk_points_per_level, attributes, derived, perks, equipment_slots, equipment_bonuses })
     }
 
-    /// Validates cross-references and checks for cycles in derived stats and perk prerequisites.
+    /// Validates cross-references, XP curve invariants, cycle-free derived stats & perk
+    /// prerequisites, checked interval overflow bounds, and reachable perk attribute caps.
     pub fn validate(&self, file: &str) -> Vec<Problem> {
         let mut problems = Vec::new();
+        self.validate_xp_curve(file, &mut problems);
+
         let mut derived_deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut bad_derived_refs = BTreeSet::new();
         for (id, def) in &self.derived {
             let mut refs = BTreeSet::new();
             def.expr.vars(&mut refs);
@@ -196,13 +135,28 @@ impl Rpg {
                 if let Some((k, _)) = self.derived.get_key_value(var.as_str()) {
                     deps.push(k.as_str());
                 } else {
+                    bad_derived_refs.insert(id.as_str());
                     problems.push(Problem::error(file, "unknown_stat", &format!("derived.{id}.expr"), format!("derived stat \"{id}\" references unknown stat \"{var}\"")));
                 }
             }
             derived_deps.insert(id.as_str(), deps);
         }
-        for cyclic in find_cyclic_nodes(&derived_deps) {
-            problems.push(Problem::error(file, "derived_cycle", &format!("derived.{cyclic}"), format!("derived stat \"{cyclic}\" is part of a circular dependency cycle")));
+        match topo_sort(&derived_deps) {
+            Ok(order) => self.validate_derived_intervals(file, &order, &bad_derived_refs, &mut problems),
+            Err(cyclic) => {
+                let cyclic_set: BTreeSet<&str> = cyclic.iter().copied().collect();
+                for node in cyclic {
+                    let detail = trace_cycle(node, &derived_deps, &cyclic_set)
+                        .map(|path| format!(" ({})", path.join(" -> ")))
+                        .unwrap_or_default();
+                    problems.push(Problem::error(
+                        file,
+                        "derived_cycle",
+                        &format!("derived.{node}"),
+                        format!("derived stat \"{node}\" is part of a circular dependency cycle{detail}"),
+                    ));
+                }
+            }
         }
 
         let mut perk_deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -216,16 +170,36 @@ impl Rpg {
                     problems.push(Problem::error(file, "unknown_perk", &join_path(&at, "requires"), format!("perk \"{id}\" requires unknown perk \"{req}\"")));
                 }
             }
-            for attr in perk.attr_req.keys().filter(|a| !self.attributes.contains_key(*a)) {
-                problems.push(Problem::error(file, "unknown_attribute", &format!("{at}.attr_req.{attr}"), format!("perk \"{id}\" requires unknown attribute \"{attr}\"")));
+            for (attr, &req_val) in &perk.attr_req {
+                match self.attributes.get(attr) {
+                    None => problems.push(Problem::error(file, "unknown_attribute", &format!("{at}.attr_req.{attr}"), format!("perk \"{id}\" requires unknown attribute \"{attr}\""))),
+                    Some(def) if req_val > def.max => problems.push(Problem::error(
+                        file,
+                        "unreachable_perk",
+                        &format!("{at}.attr_req.{attr}"),
+                        format!("perk \"{id}\" requires {attr} >= {req_val}, but {attr} caps at {}", def.max),
+                    )),
+                    Some(_) => {}
+                }
             }
             for stat in perk.bonuses.keys().filter(|s| !self.attributes.contains_key(*s) && !self.derived.contains_key(*s)) {
                 problems.push(Problem::error(file, "unknown_stat", &format!("{at}.bonuses.{stat}"), format!("perk \"{id}\" grants bonus to unknown stat \"{stat}\"")));
             }
             perk_deps.insert(id.as_str(), deps);
         }
-        for cyclic in find_cyclic_nodes(&perk_deps) {
-            problems.push(Problem::error(file, "perk_cycle", &format!("perks.{cyclic}"), format!("perk \"{cyclic}\" is part of a circular prerequisite cycle")));
+        if let Err(cyclic) = topo_sort(&perk_deps) {
+            let cyclic_set: BTreeSet<&str> = cyclic.iter().copied().collect();
+            for node in cyclic {
+                let detail = trace_cycle(node, &perk_deps, &cyclic_set)
+                    .map(|path| format!(" ({})", path.join(" -> ")))
+                    .unwrap_or_default();
+                problems.push(Problem::error(
+                    file,
+                    "perk_cycle",
+                    &format!("perks.{node}"),
+                    format!("perk \"{node}\" is part of a circular prerequisite cycle{detail}"),
+                ));
+            }
         }
 
         for (item, equip) in &self.equipment_bonuses {
@@ -240,6 +214,147 @@ impl Rpg {
         problems
     }
 
+    fn validate_xp_curve(&self, file: &str, problems: &mut Vec<Problem>) {
+        if self.max_level < 1 || self.max_level > MAX_LEVEL {
+            problems.push(Problem::error(file, "out_of_range", "max_level", format!("\"max_level\" must be in 1..={MAX_LEVEL}")));
+            return;
+        }
+        if self.start_level < 1 || self.start_level > self.max_level {
+            problems.push(Problem::error(file, "out_of_range", "start_level", format!("\"start_level\" must be in 1..={}", self.max_level)));
+        }
+        if self.xp_curve.len() != self.max_level as usize {
+            problems.push(Problem::error(file, "xp_curve_length", "xp_curve", format!("\"xp_curve\" has {} entries, but \"max_level\" is {}", self.xp_curve.len(), self.max_level)));
+            return;
+        }
+        if self.xp_curve.first().copied() != Some(0) {
+            problems.push(Problem::error(file, "xp_curve_start", "xp_curve[0]", "level 1 threshold xp_curve[0] must be 0"));
+        }
+        let mut prev: Option<i64> = None;
+        for (i, &xp) in self.xp_curve.iter().enumerate() {
+            if !(0..=MAX_XP).contains(&xp) {
+                problems.push(Problem::error(file, "bad_xp", &format!("xp_curve[{i}]"), format!("XP threshold must be in 0..={MAX_XP}")));
+            }
+            if prev.is_some_and(|p| xp <= p) {
+                problems.push(Problem::error(
+                    file,
+                    "xp_curve_not_monotonic",
+                    &format!("xp_curve[{i}]"),
+                    format!("xp_curve[{i}] ({xp}) must be strictly greater than xp_curve[{}]", i - 1),
+                ));
+            }
+            prev = Some(xp);
+        }
+    }
+
+    fn validate_derived_intervals(&self, file: &str, order: &[&str], bad_refs: &BTreeSet<&str>, problems: &mut Vec<Problem>) {
+        let mut bounds: BTreeMap<&str, Interval> = BTreeMap::new();
+        bounds.insert("level", Interval::new(1, i64::from(self.max_level)));
+        for (id, attr) in &self.attributes {
+            bounds.insert(id.as_str(), Interval::new(i64::from(attr.min), i64::from(attr.max)));
+        }
+        for &id in order {
+            if bad_refs.contains(id) {
+                continue;
+            }
+            let Some(def) = self.derived.get(id) else { continue };
+            match def.expr.eval_interval(&|k| bounds.get(k).copied()) {
+                Ok(iv) => {
+                    let bonus_iv = self.bonus_interval(id, self.max_level);
+                    match iv.checked_add(bonus_iv) {
+                        Ok(summed) => {
+                            bounds.insert(id, summed.clamp_opt(def.min, def.max));
+                        }
+                        Err(_) => {
+                            problems.push(Problem::error(
+                                file,
+                                "derived_overflow",
+                                &format!("derived.{id}.expr"),
+                                format!("derived stat \"{id}\" plus bonuses can overflow 64-bit integer limits"),
+                            ));
+                        }
+                    }
+                }
+                Err("overflow") => problems.push(Problem::error(
+                    file,
+                    "derived_overflow",
+                    &format!("derived.{id}.expr"),
+                    format!("derived stat \"{id}\" can overflow 64-bit integer limits within attribute and level bounds"),
+                )),
+                Err("bad_clamp_bounds") => problems.push(Problem::error(
+                    file,
+                    "bad_clamp_bounds",
+                    &format!("derived.{id}.expr"),
+                    format!("derived stat \"{id}\" has clamp bounds where the lower bound always exceeds the upper bound"),
+                )),
+                Err("div_by_zero") => problems.push(Problem::error(
+                    file,
+                    "bad_divisor",
+                    &format!("derived.{id}.expr"),
+                    format!("derived stat \"{id}\" divides by zero"),
+                )),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Computes the `[min_bonus, max_bonus]` envelope across all perks and at most one item per
+    /// equipment slot whose `min_level <= level`.
+    pub(crate) fn bonus_interval(&self, stat: &str, level: i32) -> Interval {
+        let mut lo = 0i64;
+        let mut hi = 0i64;
+        for perk in self.perks.values() {
+            if perk.min_level <= level {
+                if let Some(&b) = perk.bonuses.get(stat) {
+                    if b < 0 {
+                        lo = lo.saturating_add(i64::from(b));
+                    } else {
+                        hi = hi.saturating_add(i64::from(b));
+                    }
+                }
+            }
+        }
+        let equip = self.equip_bonus_interval(stat, level);
+        Interval { lo: lo.saturating_add(equip.lo), hi: hi.saturating_add(equip.hi) }
+    }
+
+    /// Computes the `[min_equip, max_equip]` bonus envelope for `stat` across all equipment slots
+    /// usable at `level` (choosing at most one item per slot, or leaving a slot empty for 0).
+    pub(crate) fn equip_bonus_interval(&self, stat: &str, level: i32) -> Interval {
+        let mut slot_lo: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut slot_hi: BTreeMap<&str, i64> = BTreeMap::new();
+        for eq in self.equipment_bonuses.values() {
+            if eq.min_level > level {
+                continue;
+            }
+            let b = i64::from(eq.bonuses.get(stat).copied().unwrap_or(0));
+            let lo_e = slot_lo.entry(eq.slot.as_str()).or_insert(0);
+            *lo_e = (*lo_e).min(b);
+            let hi_e = slot_hi.entry(eq.slot.as_str()).or_insert(0);
+            *hi_e = (*hi_e).max(b);
+        }
+        let lo = slot_lo.values().copied().fold(0i64, i64::saturating_add);
+        let hi = slot_hi.values().copied().fold(0i64, i64::saturating_add);
+        Interval { lo, hi }
+    }
+
+    /// Returns a deterministic topological evaluation order for derived stats, or the sorted list
+    /// of cyclic derived-stat ids if any dependency cycle exists.
+    pub fn derived_topo_order(&self) -> Result<Vec<&str>, Vec<&str>> {
+        let mut deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (id, def) in &self.derived {
+            let mut refs = BTreeSet::new();
+            def.expr.vars(&mut refs);
+            let d = refs.into_iter().filter_map(|v| self.derived.get_key_value(v.as_str()).map(|(k, _)| k.as_str())).collect();
+            deps.insert(id.as_str(), d);
+        }
+        topo_sort(&deps)
+    }
+
+    /// Returns the maximum XP cap (`xp_curve[max_level - 1]`, or `0` if empty).
+    pub fn max_xp_cap(&self) -> i64 {
+        self.xp_curve.last().copied().unwrap_or(0)
+    }
+
     /// Resolves the character level (`1..=max_level`) for a given total XP amount.
     pub fn level_for_xp(&self, xp: i64) -> i32 {
         let clamped = xp.max(0);
@@ -251,12 +366,13 @@ impl Rpg {
                 break;
             }
         }
-        level.clamp(1, self.max_level)
+        level.clamp(1, self.max_level.max(1))
     }
 }
 
-/// Deterministic Kahn's topological sort returning every node involved in (or blocked by) a cycle.
-fn find_cyclic_nodes<'a>(deps: &BTreeMap<&'a str, Vec<&'a str>>) -> Vec<&'a str> {
+/// Deterministic Kahn's topological sort in BTree order.
+/// Returns `Ok(eval_order)` (dependencies before dependents) or `Err(cyclic_nodes)`.
+fn topo_sort<'a>(deps: &BTreeMap<&'a str, Vec<&'a str>>) -> Result<Vec<&'a str>, Vec<&'a str>> {
     let mut indegree: BTreeMap<&'a str, usize> = BTreeMap::new();
     let mut rev: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     for (&node, edges) in deps {
@@ -266,22 +382,43 @@ fn find_cyclic_nodes<'a>(deps: &BTreeMap<&'a str, Vec<&'a str>>) -> Vec<&'a str>
         }
     }
     let mut queue: VecDeque<&'a str> = indegree.iter().filter(|(_, &deg)| deg == 0).map(|(&n, _)| n).collect();
-    let mut visited = 0usize;
+    let mut order = Vec::with_capacity(deps.len());
     while let Some(node) = queue.pop_front() {
-        visited += 1;
-        for &dep in rev.get(node).into_iter().flatten() {
-            if let Some(deg) = indegree.get_mut(dep) {
+        order.push(node);
+        for &dependent in rev.get(node).into_iter().flatten() {
+            if let Some(deg) = indegree.get_mut(dependent) {
                 *deg = deg.saturating_sub(1);
                 if *deg == 0 {
-                    queue.push_back(dep);
+                    queue.push_back(dependent);
                 }
             }
         }
     }
-    if visited == deps.len() {
-        return Vec::new();
+    if order.len() == deps.len() {
+        Ok(order)
+    } else {
+        Err(indegree.into_iter().filter(|(_, deg)| *deg > 0).map(|(n, _)| n).collect())
     }
-    indegree.into_iter().filter(|(_, deg)| *deg > 0).map(|(n, _)| n).collect()
+}
+
+/// Traces one deterministic dependency cycle reachable from `start` within `cyclic`.
+fn trace_cycle<'a>(start: &'a str, deps: &BTreeMap<&'a str, Vec<&'a str>>, cyclic: &BTreeSet<&'a str>) -> Option<Vec<&'a str>> {
+    let mut path = vec![start];
+    let mut pos: BTreeMap<&'a str, usize> = BTreeMap::new();
+    pos.insert(start, 0);
+    let mut cur = start;
+    for _ in 0..=cyclic.len() {
+        let next = deps.get(cur)?.iter().copied().find(|n| cyclic.contains(n))?;
+        if let Some(&idx) = pos.get(next) {
+            let mut cycle = path[idx..].to_vec();
+            cycle.push(next);
+            return Some(cycle);
+        }
+        pos.insert(next, path.len());
+        path.push(next);
+        cur = next;
+    }
+    None
 }
 
 fn parse_xp_curve(file: &str, v: Option<&Json>, max_level: usize, problems: &mut Vec<Problem>) -> Vec<i64> {
@@ -396,68 +533,6 @@ fn parse_derived(file: &str, v: Option<&Json>, attrs: &BTreeMap<String, Attribut
         }
     }
     out
-}
-
-fn parse_expr(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) -> Result<Expr, Box<Problem>> {
-    if depth > MAX_EXPR_DEPTH {
-        return Err(Box::new(Problem::error(file, "expr_too_deep", at, format!("expression nests deeper than {MAX_EXPR_DEPTH} levels"))));
-    }
-    if *budget == 0 {
-        return Err(Box::new(Problem::error(file, "expr_too_large", at, format!("expression exceeds {MAX_EXPR_NODES} AST nodes"))));
-    }
-    *budget -= 1;
-    let Some(pairs) = v.as_object().filter(|o| o.len() == 1) else {
-        return Err(Box::new(Problem::error(file, "bad_expr", at, "expression node must be a single-key object (const, var, add, sub, mul, div, div_or, min, max, clamp)")));
-    };
-    let (op, arg) = &pairs[0];
-    let op_at = join_path(at, op);
-    match op.as_str() {
-        "const" => arg
-            .as_i64()
-            .filter(|v| (-MAX_CONST..=MAX_CONST).contains(v))
-            .map(Expr::Const)
-            .ok_or_else(|| Box::new(Problem::error(file, "bad_const", &op_at, format!("\"const\" must be an integer in -{MAX_CONST}..={MAX_CONST}")))),
-        "var" => arg
-            .as_str()
-            .filter(|s| valid_id(s, MAX_ID_LEN))
-            .map(|s| Expr::Var(s.to_owned()))
-            .ok_or_else(|| Box::new(Problem::error(file, "bad_var", &op_at, "\"var\" must name \"level\", an attribute or a derived stat"))),
-        "add" | "sub" | "mul" | "min" | "max" => {
-            let Some([a, b]) = arg.as_array() else {
-                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects [left, right]"))));
-            };
-            let lhs = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
-            let rhs = Box::new(parse_expr(file, &format!("{op_at}[1]"), b, depth + 1, budget)?);
-            Ok(match op.as_str() {
-                "add" => Expr::Add(lhs, rhs),
-                "sub" => Expr::Sub(lhs, rhs),
-                "mul" => Expr::Mul(lhs, rhs),
-                "min" => Expr::Min(lhs, rhs),
-                _ => Expr::Max(lhs, rhs),
-            })
-        }
-        "div" => {
-            let Some([a, d]) = arg.as_array() else {
-                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, "\"div\" expects [expr, positive_divisor]")));
-            };
-            let lhs = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
-            let divisor = d
-                .as_i64()
-                .filter(|n| (1..=MAX_DIVISOR).contains(n))
-                .ok_or_else(|| Box::new(Problem::error(file, "bad_divisor", &format!("{op_at}[1]"), format!("\"div\" divisor must be a positive integer constant in 1..={MAX_DIVISOR}"))))?;
-            Ok(Expr::Div(lhs, divisor))
-        }
-        "div_or" | "clamp" => {
-            let Some([a, b, c]) = arg.as_array() else {
-                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects a 3-element array"))));
-            };
-            let x = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
-            let y = Box::new(parse_expr(file, &format!("{op_at}[1]"), b, depth + 1, budget)?);
-            let z = Box::new(parse_expr(file, &format!("{op_at}[2]"), c, depth + 1, budget)?);
-            Ok(if op == "div_or" { Expr::DivOr(x, y, z) } else { Expr::Clamp(x, y, z) })
-        }
-        other => Err(Box::new(Problem::error(file, "unknown_op", &op_at, format!("unknown expression operator \"{other}\"")))),
-    }
 }
 
 fn parse_int_map(file: &str, at: &str, v: Option<&Json>, max_entries: usize, range: (i32, i32), problems: &mut Vec<Problem>) -> BTreeMap<String, i32> {
@@ -648,9 +723,9 @@ mod tests {
         assert!(Rpg::parse("r.json", &div0).unwrap_err().iter().any(|p| p.code == "bad_divisor"));
         let cyclic = SAMPLE.replace(r#"{ "var": "grit" }"#, r#"{ "var": "half_hp" }"#);
         let rpg = Rpg::parse("r.json", &cyclic).unwrap();
-        assert!(rpg.validate("r.json").iter().any(|p| p.code == "derived_cycle"));
+        let errs = rpg.validate("r.json");
+        assert!(errs.iter().any(|p| p.code == "derived_cycle" && p.message.contains("->")));
 
-        // Duplicate keys, duplicate prereqs, null scale, and equipment bonus on derived stat.
         let dup_attr = SAMPLE.replace(
             r#""grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50, "per_level": 1 }"#,
             r#""grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50 }, "grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50 }"#,
@@ -660,19 +735,20 @@ mod tests {
         let dup_req = SAMPLE.replace(r#""min_level": 2,"#, r#""min_level": 2, "requires": ["ward_mastery", "ward_mastery"],"#);
         assert!(Rpg::parse("r.json", &dup_req).unwrap_err().iter().any(|p| p.code == "duplicate_prereq"));
 
-        let with_equip = SAMPLE.replace(
-            r#""unlocks_ability": "ward"
+        let with_equip = SAMPLE
+            .replace(
+                r#""unlocks_ability": "ward"
         }
       }
     }"#,
-            r#""unlocks_ability": "ward"
+                r#""unlocks_ability": "ward"
         }
       },
       "equipment_slots": { "charm": { "name": { "key": "slot.charm", "text": "Charm" } } },
       "equipment_bonuses": { "heart_charm": { "slot": "charm", "bonuses": { "max_hp": 25 } } }
     }"#,
-        )
-        .replace(r#""name": { "key": "stat.max_hp", "text": "Max HP" },"#, r#""name": { "key": "stat.max_hp", "text": "Max HP" }, "scale": null,"#);
+            )
+            .replace(r#""name": { "key": "stat.max_hp", "text": "Max HP" },"#, r#""name": { "key": "stat.max_hp", "text": "Max HP" }, "scale": null,"#);
         let rpg_eq = Rpg::parse("r.json", &with_equip).unwrap();
         assert!(rpg_eq.validate("r.json").is_empty());
     }

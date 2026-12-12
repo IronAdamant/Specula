@@ -12,44 +12,30 @@ pub mod rpg;
 pub mod story;
 pub mod voice;
 
-pub use report::{Line, Problem, ProjectReport, Severity, MAX_FILE_BYTES};
-pub use reputation::Reputation;
-pub use rpg::Rpg;
-pub use story::{Story, StoryLookup};
-pub use voice::{evaluate_speech, SpeechMode, SpeechReport, VoicePack};
+pub use report::{
+    validate_project, ExternalRefs, Line, Problem, ProjectInput, ProjectReport, ProjectVoiceInput, Severity, MAX_FILE_BYTES, MAX_REPORT_PROBLEMS, MAX_STORY_FILES,
+};
+pub use reputation::{Reputation, ReputationError, ReputationOutcome, ReputationState, StandingChange, TierChange};
+pub use rpg::{PerkOutcome, Rpg, RpgError, RpgState, XpOutcome};
+pub use story::{
+    solve_reachability, solve_reachability_with_budget, CheckContext, CmpOp, CombinedLookup, Cond, Effect, QuestStatus, ReachabilityReport, StepOutcome, Story, StoryError, StoryLookup, StoryState,
+    ValidationMode, MAX_SOLVER_EDGES, MAX_SOLVER_STATES,
+};
+pub use voice::{
+    collect_story_speech_lines, evaluate_project_speech, evaluate_speech, locale_chain, locale_matches, SpeechMode, SpeechReport, VoicePack, MAX_VOICE_PACKS,
+};
 
-/// Validates a project's optional story, reputation, and RPG files together and returns a
-/// plain-English [`ProjectReport`].
+/// Validates a project's optional story, reputation, and RPG files together (including cross-file
+/// reference checks, static graph analysis, and the bounded 4,096-state behavioral solver) and
+/// returns a plain-English [`ProjectReport`].
 pub fn check_project(stories: &[(&str, &str)], reputation: Option<(&str, &str)>, rpg: Option<(&str, &str)>) -> ProjectReport {
-    let mut problems = Vec::new();
-    let mut endings_total = 0usize;
-    let mut endings_reachable = 0usize;
-
-    for &(file, text) in stories {
-        match Story::parse(file, text) {
-            Err(ps) => problems.extend(ps),
-            Ok(story) => {
-                let (total, reach) = story.ending_counts();
-                endings_total += total;
-                endings_reachable += reach;
-                problems.extend(story.validate(file));
-            }
-        }
-    }
-    if let Some((file, text)) = reputation {
-        match Reputation::parse(file, text) {
-            Err(ps) => problems.extend(ps),
-            Ok(rep) => problems.extend(rep.validate(file)),
-        }
-    }
-    if let Some((file, text)) = rpg {
-        match Rpg::parse(file, text) {
-            Err(ps) => problems.extend(ps),
-            Ok(doc) => problems.extend(doc.validate(file)),
-        }
-    }
-
-    ProjectReport::from_problems(stories.len(), endings_total, endings_reachable, problems)
+    validate_project(&ProjectInput {
+        stories,
+        reputation,
+        rpg,
+        voice_packs: &[],
+        external_refs: ExternalRefs::default(),
+    })
 }
 
 #[cfg(test)]
@@ -84,6 +70,8 @@ mod tests {
         let ok = check_project(&[("assets/story/main.json", story)], Some(("assets/reputation.json", rep)), Some(("assets/rpg.json", rpg)));
         assert!(ok.ok, "{:?}", ok.problems);
         assert_eq!((ok.stories_checked, ok.endings_total, ok.endings_reachable), (1, 1, 1));
+        assert_eq!(ok.solver_states_explored, 1);
+        assert!(!ok.solver_truncated);
 
         let bad = check_project(&[("assets/story/main.json", "{}")], None, None);
         assert!(!bad.ok);

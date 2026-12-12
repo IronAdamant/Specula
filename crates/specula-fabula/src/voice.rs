@@ -6,10 +6,12 @@
 //! or override speech coverage.
 
 use crate::report::{check_unknown_keys, has_hidden_chars, join_path, parse_json_bounded, require_format, valid_id, valid_key, Problem, MAX_ID_LEN};
+use crate::story::Story;
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PACK_FORMAT: &str = "specula.voice_pack.v1";
+pub const MAX_VOICE_PACKS: usize = 16;
 pub const MAX_PACK_BYTES: usize = 512 * 1024;
 pub const MAX_PACK_LINES: usize = 4_096;
 pub const MAX_UNVOICED_LISTED: usize = 64;
@@ -52,7 +54,7 @@ pub struct VoicePack {
 }
 
 impl VoicePack {
-    /// Parses a `specula.voice_pack.v1` manifest with strict path and licence validation.
+    /// Parses a `specula.voice_pack.v1` manifest with strict path, range, and licence validation.
     pub fn parse(file: &str, text: &str) -> Result<VoicePack, Vec<Problem>> {
         let doc = parse_json_bounded(file, text, MAX_PACK_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
@@ -143,6 +145,48 @@ impl VoicePack {
         }
         Ok(VoicePack { id, locale, licence, source, lines })
     }
+
+    /// Validates pack folder/id consistency, safe paths, and (when `present_files` is given)
+    /// whether every mapped audio file actually exists in the pack folder. Errors are always kept
+    /// ahead of warnings before enforcing [`MAX_REPORT_PROBLEMS`].
+    pub fn validate(&self, file: &str, present_files: Option<&BTreeSet<String>>) -> Vec<Problem> {
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        if let Some(dir) = file.strip_prefix("assets/voices/").and_then(|r| r.strip_suffix("/pack.json")) {
+            if !dir.contains('/') && self.id != dir {
+                errors.push(Problem::error(
+                    file,
+                    "pack_id_mismatch",
+                    "id",
+                    format!("voice pack id \"{}\" must match its folder name \"{dir}\"", self.id),
+                ));
+            }
+        }
+        for (key, rel) in &self.lines {
+            if !safe_audio_rel(rel) {
+                if errors.len() < MAX_REPORT_PROBLEMS {
+                    errors.push(Problem::error(
+                        file,
+                        "bad_audio_path",
+                        &join_path("lines", key),
+                        format!("audio path \"{rel}\" is not a safe relative .ogg or .wav path"),
+                    ));
+                }
+            } else if let Some(present) = present_files {
+                if !present.contains(rel) && warnings.len() < MAX_REPORT_PROBLEMS {
+                    warnings.push(Problem::warning(
+                        file,
+                        "missing_voice_file",
+                        &join_path("lines", key),
+                        format!("voice pack \"{}\" maps line \"{key}\" to \"{rel}\", which does not exist in the project", self.id),
+                    ));
+                }
+            }
+        }
+        let rem = MAX_REPORT_PROBLEMS.saturating_sub(errors.len());
+        errors.extend(warnings.into_iter().take(rem));
+        errors
+    }
 }
 
 /// Honest speech coverage report returned by `voice_status`.
@@ -161,6 +205,11 @@ pub struct SpeechReport {
 }
 
 impl SpeechReport {
+    /// Returns the number of lines backed by captions only (neither voice-pack audio nor babble).
+    pub fn captions_only_count(&self) -> usize {
+        self.unvoiced_count.saturating_sub(self.babble_count)
+    }
+
     pub fn to_json(&self) -> Json {
         Json::obj([
             ("locale", Json::from(self.locale.as_str())),
@@ -177,11 +226,93 @@ impl SpeechReport {
     }
 }
 
+/// Returns the BCP 47 parent-subtag fallback chain for `locale` (most specific first), e.g.
+/// `"zh-Hans-CN"` -> `["zh-Hans-CN", "zh-Hans", "zh"]`.
+pub fn locale_chain(locale: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = locale;
+    loop {
+        if !cur.is_empty() {
+            out.push(cur.to_owned());
+        }
+        match cur.rsplit_once('-') {
+            Some((parent, _)) => cur = parent,
+            None => break,
+        }
+    }
+    out
+}
+
+/// Returns `Some(depth)` if `pack_locale` matches `want` or one of its BCP 47 parent tags
+/// (`0` = exact match, `1` = parent, etc.).
+pub fn locale_specificity(pack_locale: &str, want: &str) -> Option<usize> {
+    let mut cur = want;
+    let mut depth = 0usize;
+    loop {
+        if pack_locale.eq_ignore_ascii_case(cur) {
+            return Some(depth);
+        }
+        match cur.rsplit_once('-') {
+            Some((parent, _)) => {
+                cur = parent;
+                depth += 1;
+            }
+            None => return None,
+        }
+    }
+}
+
+/// Returns `true` if `pack_locale` matches `want` or any BCP 47 parent tag of `want`.
+pub fn locale_matches(pack_locale: &str, want: &str) -> bool {
+    locale_specificity(pack_locale, want).is_some()
+}
+
+/// Collects deduplicated `(line_key, has_babble_profile)` entries in deterministic sorted order
+/// across all project stories plus optional external dialogue lines and speaker babble profiles.
+pub fn collect_story_speech_lines(
+    stories: &[&Story],
+    extra_dialogue_lines: &[(String, bool)],
+    babble_speakers: Option<&BTreeSet<String>>,
+) -> Vec<(String, bool)> {
+    let mut merged: BTreeMap<String, bool> = BTreeMap::new();
+    for story in stories {
+        for (line_key, speaker_id) in story.line_keys() {
+            let speaker_has_voice = story.speakers.get(&speaker_id).is_some_and(|sp| sp.voice.is_some());
+            let ext_has_babble = babble_speakers.is_some_and(|set| set.contains(&speaker_id));
+            let has_babble = speaker_has_voice || ext_has_babble;
+            merged.entry(line_key).and_modify(|b| *b |= has_babble).or_insert(has_babble);
+        }
+    }
+    for (line_key, has_babble) in extra_dialogue_lines {
+        merged.entry(line_key.clone()).and_modify(|b| *b |= *has_babble).or_insert(*has_babble);
+    }
+    merged.into_iter().collect()
+}
+
+/// Evaluates honest project speech coverage directly from parsed [`Story`] trees, optional
+/// external dialogue lines, speaker babble profiles, and verified voice packs.
+pub fn evaluate_project_speech(
+    locale: &str,
+    stories: &[&Story],
+    extra_dialogue_lines: &[(String, bool)],
+    babble_speakers: Option<&BTreeSet<String>>,
+    packs: &[(&VoicePack, &BTreeSet<String>)],
+) -> SpeechReport {
+    let lines = collect_story_speech_lines(stories, extra_dialogue_lines, babble_speakers);
+    evaluate_speech(locale, &lines, packs)
+}
+
 /// Computes honest speech coverage for `locale` from real `(line_key, has_babble_profile)` pairs
 /// and verified `(pack, present_relative_audio_files)` entries.
 pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoicePack, &BTreeSet<String>)]) -> SpeechReport {
-    let matching_packs: Vec<(&VoicePack, &BTreeSet<String>)> = packs.iter().copied().filter(|(p, _)| locale_matches(&p.locale, locale)).collect();
-    let packs_found: Vec<String> = matching_packs.iter().map(|(p, _)| p.id.clone()).collect();
+    let mut ranked: Vec<(usize, &VoicePack, &BTreeSet<String>)> = packs
+        .iter()
+        .copied()
+        .filter_map(|(p, files)| locale_specificity(&p.locale, locale).map(|rank| (rank, p, files)))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
+
+    let packs_found: Vec<String> = ranked.iter().map(|(_, p, _)| p.id.clone()).collect();
     let mut voiced_count = 0usize;
     let mut babble_count = 0usize;
     let mut unvoiced_lines = Vec::new();
@@ -190,7 +321,7 @@ pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoiceP
 
     for (key, has_babble) in lines {
         let mut found_audio = false;
-        for (pack, present_files) in &matching_packs {
+        for &(_, pack, present_files) in &ranked {
             if let Some(rel) = pack.lines.get(key) {
                 if present_files.contains(rel) {
                     found_audio = true;
@@ -232,6 +363,7 @@ pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoiceP
         SpeechMode::CaptionsOnly
     };
 
+    let captions_only = unvoiced_count.saturating_sub(babble_count);
     let summary = match mode {
         SpeechMode::CaptionsOnly => {
             format!("Captions only ({total_lines} line(s) for locale \"{locale}\"): no voice pack or babble profile is active, so players read captions with no spoken audio.")
@@ -243,7 +375,7 @@ pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoiceP
             format!("Voice pack covers all {total_lines} line(s) for locale \"{locale}\" ({}); a person should still listen to judge speech quality.", packs_found.join(", "))
         }
         SpeechMode::Mixed => {
-            format!("Mixed speech for locale \"{locale}\": {voiced_count}/{total_lines} line(s) have voice-pack audio, {babble_count} fall back to babble, and {} are captions only.", unvoiced_count.saturating_sub(babble_count))
+            format!("Mixed speech for locale \"{locale}\": {voiced_count}/{total_lines} line(s) have voice-pack audio, {babble_count} fall back to babble, and {captions_only} are captions only.")
         }
     };
 
@@ -268,10 +400,10 @@ fn validate_line_options(file: &str, at: &str, entry: &Json, problems: &mut Vec<
     };
     let trim_end = match entry.get("trim_end_s").filter(|j| !j.is_null()) {
         None => None,
-        Some(j) => match j.as_f64().filter(|s| (0.0..=MAX_LINE_DURATION_S).contains(s)) {
+        Some(j) => match j.as_f64().filter(|s| *s > 0.0 && *s <= MAX_LINE_DURATION_S) {
             Some(s) => Some(s),
             None => {
-                problems.push(Problem::error(file, "out_of_range", &join_path(at, "trim_end_s"), format!("\"trim_end_s\" must be a number in 0..={MAX_LINE_DURATION_S}")));
+                problems.push(Problem::error(file, "out_of_range", &join_path(at, "trim_end_s"), format!("\"trim_end_s\" must be a positive number in (0, {MAX_LINE_DURATION_S}]")));
                 None
             }
         },
@@ -285,19 +417,6 @@ fn validate_line_options(file: &str, at: &str, entry: &Json, problems: &mut Vec<
 
 fn valid_locale(s: &str) -> bool {
     !s.is_empty() && s.len() <= 35 && s.split('-').all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
-
-fn locale_matches(pack_locale: &str, want: &str) -> bool {
-    let mut cur = want;
-    loop {
-        if pack_locale.eq_ignore_ascii_case(cur) {
-            return true;
-        }
-        match cur.rsplit_once('-') {
-            Some((parent, _)) => cur = parent,
-            None => return false,
-        }
-    }
 }
 
 fn safe_audio_rel(p: &str) -> bool {
@@ -355,6 +474,7 @@ mod tests {
         let rep = evaluate_speech("zh-Hans-CN", &lines, &[(&zh_pack, &all_files)]);
         assert_eq!(rep.mode, SpeechMode::VoicePack);
         assert_eq!(evaluate_speech("zh-Hant-TW", &lines, &[(&zh_pack, &all_files)]).mode, SpeechMode::CaptionsOnly);
+        assert_eq!(locale_chain("zh-Hans-CN"), vec!["zh-Hans-CN", "zh-Hans", "zh"]);
 
         let mut many_lines = BTreeMap::new();
         let mut story_lines = Vec::new();
@@ -381,6 +501,7 @@ mod tests {
         let r_cap = evaluate_speech("en", &cap_lines, &[]);
         assert_eq!(r_cap.mode, SpeechMode::CaptionsOnly);
         assert_eq!(r_cap.unvoiced_count, 2);
+        assert_eq!(r_cap.captions_only_count(), 2);
 
         let babble_lines = vec![("story.intro.01".to_owned(), true), ("story.intro.02".to_owned(), true)];
         let r_bab = evaluate_speech("en", &babble_lines, &[]);

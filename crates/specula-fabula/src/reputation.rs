@@ -2,9 +2,12 @@
 //! integer bounds, contiguous non-overlapping standing tiers, and deterministic 1-hop rational
 //! integer `num/den` spillover.
 
-use crate::report::{check_unknown_keys, join_path, parse_i32, parse_json_bounded, require_format, valid_id, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN};
+use crate::report::{check_unknown_keys, clamp_i32, clamp_i64, join_path, parse_i32, parse_json_bounded, require_format, valid_id, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN};
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod state;
+pub use state::{ReputationError, ReputationOutcome, ReputationState, StandingChange, TierChange};
 
 pub const FORMAT: &str = "specula.reputation.v1";
 pub const MAX_FACTIONS: usize = 64;
@@ -129,6 +132,22 @@ impl Reputation {
     }
 
     fn validate_subject(&self, file: &str, at: &str, subject: &Subject, problems: &mut Vec<Problem>) {
+        if subject.bounds.min >= subject.bounds.max {
+            problems.push(Problem::error(
+                file,
+                "bad_range",
+                &join_path(at, "bounds"),
+                format!("subject \"{}\" bounds min ({}) must be less than max ({})", subject.id, subject.bounds.min, subject.bounds.max),
+            ));
+        }
+        if !(subject.bounds.min..=subject.bounds.max).contains(&subject.initial) {
+            problems.push(Problem::error(
+                file,
+                "out_of_range",
+                &join_path(at, "initial"),
+                format!("subject \"{}\" initial standing ({}) must be in {}..={}", subject.id, subject.initial, subject.bounds.min, subject.bounds.max),
+            ));
+        }
         if let Some(custom) = &subject.tiers {
             validate_tier_coverage(file, &join_path(at, "tiers"), custom, subject.bounds, problems);
         } else if subject.bounds != self.default_bounds {
@@ -142,6 +161,18 @@ impl Reputation {
         let mut seen_targets = BTreeSet::new();
         for (i, sp) in subject.spillover.iter().enumerate() {
             let sp_at = format!("{at}.spillover[{i}].target");
+            if sp.den <= 0 || sp.den > MAX_DEN {
+                problems.push(Problem::error(file, "out_of_range", &format!("{at}.spillover[{i}].den"), format!("spillover denominator ({}) must be in 1..={MAX_DEN}", sp.den)));
+            } else if sp.num == 0 {
+                problems.push(Problem::error(file, "zero_spillover", &format!("{at}.spillover[{i}].num"), "spillover \"num\" cannot be 0"));
+            } else if sp.num.unsigned_abs() > sp.den.unsigned_abs() {
+                problems.push(Problem::error(
+                    file,
+                    "spillover_exceeds_one",
+                    &format!("{at}.spillover[{i}]"),
+                    format!("spillover ratio {}/{} cannot exceed magnitude 1 (|num| must be <= den)", sp.num, sp.den),
+                ));
+            }
             if sp.target == subject.id {
                 problems.push(Problem::error(file, "self_spillover", &sp_at, format!("subject \"{}\" cannot spill over onto itself", subject.id)));
             } else if !seen_targets.insert(sp.target.as_str()) {
@@ -157,11 +188,38 @@ impl Reputation {
         self.factions.get(id).or_else(|| self.npcs.get(id))
     }
 
+    /// Returns all declared faction and NPC ids in deterministic sorted order.
+    pub fn subject_ids(&self) -> BTreeSet<&str> {
+        self.factions.keys().chain(self.npcs.keys()).map(String::as_str).collect()
+    }
+
+    /// Returns the tier scale governing `subject_id` (custom tiers if declared, else `self.tiers`).
+    pub fn tiers_for(&self, subject_id: &str) -> Option<&[Tier]> {
+        let subject = self.subject(subject_id)?;
+        Some(subject.tiers.as_deref().unwrap_or(&self.tiers))
+    }
+
+    /// Returns `true` if `tier_id` is a valid tier on `subject_id`'s scale.
+    pub fn has_tier(&self, subject_id: &str, tier_id: &str) -> bool {
+        self.tiers_for(subject_id).is_some_and(|scale| scale.iter().any(|t| t.id == tier_id))
+    }
+
     /// Resolves the standing tier for `(subject_id, score)`.
     pub fn tier_for(&self, subject_id: &str, score: i32) -> Option<&Tier> {
-        let subject = self.subject(subject_id)?;
-        let scale = subject.tiers.as_deref().unwrap_or(&self.tiers);
+        let scale = self.tiers_for(subject_id)?;
         scale.iter().find(|t| (t.min..=t.max).contains(&score))
+    }
+
+    /// Builds the initial standings map for all declared factions and NPCs.
+    pub fn initial_standings(&self) -> BTreeMap<String, i32> {
+        let mut out = BTreeMap::new();
+        for (id, s) in &self.factions {
+            out.insert(id.clone(), s.initial);
+        }
+        for (id, s) in &self.npcs {
+            out.insert(id.clone(), s.initial);
+        }
+        out
     }
 
     /// Applies a direct standing delta and its 1-hop rational integer spillover (never cascading).
@@ -170,9 +228,11 @@ impl Reputation {
         let Some(subject) = self.subject(target) else { return Vec::new() };
         let mut changed = Vec::new();
         let old = standings.get(target).copied().unwrap_or(subject.initial);
-        let next = i64::from(old)
-            .saturating_add(i64::from(delta))
-            .clamp(i64::from(subject.bounds.min), i64::from(subject.bounds.max)) as i32;
+        let next = clamp_i64(
+            i64::from(old).saturating_add(i64::from(delta)),
+            i64::from(subject.bounds.min),
+            i64::from(subject.bounds.max),
+        ) as i32;
         standings.insert(target.to_owned(), next);
         if next != old {
             changed.push((target.to_owned(), old, next));
@@ -180,14 +240,19 @@ impl Reputation {
         // Strictly 1-hop spillover: direct targets move, their own spillover links never fire.
         for sp in &subject.spillover {
             let Some(other) = self.subject(&sp.target) else { continue };
+            if sp.den == 0 {
+                continue;
+            }
             let spill = (i64::from(delta) * i64::from(sp.num)) / i64::from(sp.den);
             if spill == 0 {
                 continue;
             }
             let prev = standings.get(&sp.target).copied().unwrap_or(other.initial);
-            let updated = i64::from(prev)
-                .saturating_add(spill)
-                .clamp(i64::from(other.bounds.min), i64::from(other.bounds.max)) as i32;
+            let updated = clamp_i64(
+                i64::from(prev).saturating_add(spill),
+                i64::from(other.bounds.min),
+                i64::from(other.bounds.max),
+            ) as i32;
             standings.insert(sp.target.clone(), updated);
             if updated != prev {
                 changed.push((sp.target.clone(), prev, updated));
@@ -264,6 +329,7 @@ fn parse_tiers(file: &str, at: &str, v: Option<&Json>, bounds: Bounds, problems:
 
 fn validate_tier_coverage(file: &str, at: &str, tiers: &[Tier], bounds: Bounds, problems: &mut Vec<Problem>) {
     if tiers.is_empty() {
+        problems.push(Problem::error(file, "bad_tiers", at, format!("\"{at}\" must declare at least one tier covering {}..={}", bounds.min, bounds.max)));
         return;
     }
     if tiers[0].min != bounds.min {
@@ -369,7 +435,7 @@ fn parse_subjects(
             Some(b) => parse_bounds(file, &join_path(&at, "bounds"), b, problems).unwrap_or(default_bounds),
         };
         let initial = match entry.get("initial").filter(|j| !j.is_null()) {
-            None => 0i32.clamp(bounds.min, bounds.max),
+            None => clamp_i32(0, bounds.min, bounds.max),
             Some(j) => parse_i32(Some(j), file, &join_path(&at, "initial"), bounds.min, bounds.max).unwrap_or_else(|p| {
                 problems.push(*p);
                 bounds.min

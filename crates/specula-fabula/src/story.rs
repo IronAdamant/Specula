@@ -1,10 +1,27 @@
 //! Storyline tree (`specula.story.v1`, `assets/story/*.json`): beats, speakers, `{key, text}`
-//! captions with speaking `manner`, `on_enter` effects, guarded choices, declared endings, and
-//! deterministic static graph validation.
+//! captions with speaking `manner`, typed `if` guards and `on_enter`/`do` effects, declared
+//! endings, deterministic runtime state machine, static graph analysis, and bounded behavioral
+//! reachability solver.
+
+mod ast;
+mod check;
+mod runtime;
+mod solver;
+mod solver_explain;
+
+pub use ast::{CmpOp, Cond, Effect, QuestStatus};
+pub use check::{CheckContext, ValidationMode};
+pub use runtime::{CombinedLookup, StepOutcome, StoryError, StoryState};
+pub use solver::{solve_reachability, solve_reachability_with_budget, ReachabilityReport};
 
 use crate::report::{
-    check_unknown_keys, has_hidden_chars, join_path, opt_i32, opt_id, parse_i32, parse_json_bounded, require_format, valid_id, valid_key, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN, MAX_TEXT_BYTES,
+    check_unknown_keys, has_hidden_chars, join_path, opt_i32, opt_id, parse_i32, parse_json_bounded, require_format, valid_id, valid_key, ExternalRefs, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN,
+    MAX_TEXT_BYTES,
 };
+use crate::reputation::Reputation;
+use crate::rpg::Rpg;
+use ast::{parse_cond, parse_effects};
+use check::validate_story;
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -61,22 +78,22 @@ pub struct CaptionLine {
 }
 
 /// One player choice leaving a beat.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub id: String,
     pub line: Line,
-    pub guard: Option<Json>,
-    pub effects: Vec<Json>,
+    pub guard: Option<Cond>,
+    pub effects: Vec<Effect>,
     pub next: Option<String>,
 }
 
 /// One beat in a story tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Beat {
     pub speaker: Option<String>,
     pub title: Option<Line>,
     pub lines: Vec<CaptionLine>,
-    pub on_enter: Vec<Json>,
+    pub on_enter: Vec<Effect>,
     pub choices: Vec<Choice>,
     pub next: Option<String>,
     pub ending: bool,
@@ -92,7 +109,7 @@ pub struct VarDef {
 }
 
 /// Parsed `specula.story.v1` storyline tree.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Story {
     pub id: String,
     pub title: Line,
@@ -106,7 +123,7 @@ pub struct Story {
 }
 
 impl Story {
-    /// Parses a `specula.story.v1` JSON document with strict schema and cap checks.
+    /// Parses a `specula.story.v1` JSON document with strict schema, AST, and cap checks.
     pub fn parse(file: &str, text: &str) -> Result<Story, Vec<Problem>> {
         let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
@@ -153,96 +170,26 @@ impl Story {
         Ok(Story { id, title, about, start, speakers, beats, quest_hooks, vars, flags })
     }
 
-    /// Runs deterministic structural and static reachability checks on a parsed story.
+    /// Runs deterministic draft-mode structural, static reachability, exitless-cycle, and
+    /// meaningless-choice checks on a single parsed story (suitable for `project_write`).
     pub fn validate(&self, file: &str) -> Vec<Problem> {
-        let mut problems = Vec::new();
-        if !self.beats.contains_key(&self.start) {
-            problems.push(Problem::error(file, "missing_start", "start", format!("start beat \"{}\" does not exist in \"beats\"", self.start)));
-        }
-        for (quest, target) in &self.quest_hooks {
-            if !self.beats.contains_key(target) {
-                problems.push(Problem::error(file, "unknown_beat", &format!("quest_hooks.{quest}"), format!("quest hook \"{quest}\" points to missing beat \"{target}\"")));
-            }
-        }
-        for (beat_id, beat) in &self.beats {
-            self.validate_beat(file, beat_id, beat, &mut problems);
-        }
-        let reachable = self.statically_reachable();
-        for (beat_id, beat) in &self.beats {
-            if !reachable.contains(beat_id.as_str()) {
-                let (code, msg) = if beat.ending {
-                    ("unreachable_ending", format!("ending \"{beat_id}\" can never be reached: no path from the start beat or any quest hook leads there"))
-                } else {
-                    ("unreachable_beat", format!("beat \"{beat_id}\" is unreachable from the start beat or any quest hook"))
-                };
-                problems.push(Problem::warning(file, code, &format!("beats.{beat_id}"), msg));
-            }
-        }
-        problems
+        validate_story(self, file, CheckContext::default())
     }
 
-    fn validate_beat(&self, file: &str, beat_id: &str, beat: &Beat, problems: &mut Vec<Problem>) {
-        let at = format!("beats.{beat_id}");
-        if let Some(sp) = &beat.speaker {
-            if !self.speakers.contains_key(sp) {
-                problems.push(Problem::error(file, "unknown_speaker", &join_path(&at, "speaker"), format!("beat \"{beat_id}\" names unknown speaker \"{sp}\"")));
-            }
-        }
-        for (i, cap) in beat.lines.iter().enumerate() {
-            match &cap.speaker {
-                Some(sp) if !self.speakers.contains_key(sp) => {
-                    problems.push(Problem::error(file, "unknown_speaker", &format!("{at}.lines[{i}].speaker"), format!("caption line \"{}\" names unknown speaker \"{sp}\"", cap.line.key)));
-                }
-                None if beat.speaker.is_none() => {
-                    problems.push(Problem::error(file, "missing_speaker", &format!("{at}.lines[{i}]"), format!("caption line \"{}\" has no speaker and beat \"{beat_id}\" has no default speaker", cap.line.key)));
-                }
-                _ => {}
-            }
-        }
-        if beat.ending {
-            if !beat.choices.is_empty() {
-                problems.push(Problem::error(file, "ending_has_choices", &join_path(&at, "choices"), format!("ending beat \"{beat_id}\" cannot have choices")));
-            }
-            if beat.next.is_some() {
-                problems.push(Problem::error(file, "ending_has_next", &join_path(&at, "next"), format!("ending beat \"{beat_id}\" cannot have a \"next\" beat")));
-            }
-        } else {
-            if beat.ending_kind.is_some() {
-                problems.push(Problem::error(
-                    file,
-                    "ending_kind_without_ending",
-                    &join_path(&at, "ending_kind"),
-                    format!("beat \"{beat_id}\" sets \"ending_kind\" without \"ending\": true"),
-                ));
-            }
-            if !beat.choices.is_empty() && beat.next.is_some() {
-                problems.push(Problem::error(file, "both_choices_and_next", &at, format!("beat \"{beat_id}\" cannot define both \"choices\" and \"next\"")));
-            }
-            if beat.choices.is_empty() && beat.next.is_none() {
-                problems.push(Problem::warning(
-                    file,
-                    "dead_end_beat",
-                    &at,
-                    format!("beat \"{beat_id}\" is not marked as an ending, has no choices, and has no \"next\" beat"),
-                ));
-            }
-        }
-        if let Some(next) = &beat.next {
-            if !self.beats.contains_key(next) {
-                problems.push(Problem::error(file, "unknown_beat", &join_path(&at, "next"), format!("beat \"{beat_id}\" leads to missing beat \"{next}\"")));
-            }
-        }
-        let mut seen = BTreeSet::new();
-        for (i, choice) in beat.choices.iter().enumerate() {
-            if !seen.insert(choice.id.as_str()) {
-                problems.push(Problem::error(file, "duplicate_choice", &format!("{at}.choices[{i}].id"), format!("choice id \"{}\" is used twice on beat \"{beat_id}\"", choice.id)));
-            }
-            if let Some(next) = &choice.next {
-                if !self.beats.contains_key(next) {
-                    problems.push(Problem::error(file, "unknown_beat", &format!("{at}.choices[{i}].next"), format!("choice \"{}\" on beat \"{beat_id}\" leads to missing beat \"{next}\"", choice.id)));
-                }
-            }
-        }
+    /// Runs strict validation with optional cross-system references (reputation, RPG, external
+    /// quests/dialogues/timelines/items/abilities).
+    pub fn validate_with_context(&self, file: &str, ctx: CheckContext<'_>) -> Vec<Problem> {
+        validate_story(self, file, ctx)
+    }
+
+    /// Runs strict project-level validation with optional Reputation, RPG, and external ID sets.
+    pub fn validate_strict(&self, file: &str, reputation: Option<&Reputation>, rpg: Option<&Rpg>, external: Option<&ExternalRefs>) -> Vec<Problem> {
+        validate_story(self, file, CheckContext { mode: ValidationMode::Strict, reputation, rpg, external })
+    }
+
+    /// Runs the bounded 4,096-state behavioral reachability solver against this story.
+    pub fn solve_reachability(&self, file: &str, reputation: Option<&Reputation>, rpg: Option<&Rpg>) -> ReachabilityReport {
+        solver::solve_reachability(self, file, reputation, rpg)
     }
 
     /// Returns beat ids reachable in the static transition graph from `start` and `quest_hooks`.
@@ -417,26 +364,6 @@ fn parse_vars(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTre
     out
 }
 
-fn parse_effects(file: &str, v: Option<&Json>, at: &str, problems: &mut Vec<Problem>) -> Vec<Json> {
-    let Some(val) = v.filter(|j| !j.is_null()) else { return Vec::new() };
-    let Some(items) = val.as_array().filter(|a| a.len() <= MAX_EFFECTS) else {
-        problems.push(Problem::error(file, "bad_effects", at, format!("effects must be an array of at most {MAX_EFFECTS} entries")));
-        return Vec::new();
-    };
-    items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| {
-            if item.as_object().is_some_and(|o| o.len() == 1) {
-                Some(item.clone())
-            } else {
-                problems.push(Problem::error(file, "bad_effect", &format!("{at}[{i}]"), "each effect must be a single-key JSON object"));
-                None
-            }
-        })
-        .collect()
-}
-
 fn parse_beats(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTreeMap<String, Beat> {
     let mut out = BTreeMap::new();
     let Some(pairs) = v.and_then(Json::as_object).filter(|p| !p.is_empty() && p.len() <= MAX_BEATS) else {
@@ -549,10 +476,15 @@ fn parse_choices(file: &str, v: Option<&Json>, at: &str, problems: &mut Vec<Prob
         let Ok(line) = Line::parse(item.get("line"), file, &join_path(&item_at, "line")).map_err(|p| problems.push(*p)) else { continue };
         let guard = match item.get("if").filter(|j| !j.is_null()) {
             None => None,
-            Some(j) if j.as_object().is_some_and(|o| o.len() == 1) => Some(j.clone()),
-            Some(_) => {
-                problems.push(Problem::error(file, "bad_guard", &join_path(&item_at, "if"), "guard \"if\" must be a single-key condition object"));
-                None
+            Some(j) => {
+                let mut budget = MAX_COND_NODES;
+                match parse_cond(file, &join_path(&item_at, "if"), j, 0, &mut budget) {
+                    Ok(c) => Some(c),
+                    Err(p) => {
+                        problems.push(*p);
+                        None
+                    }
+                }
             }
         };
         let effects = parse_effects(file, item.get("do"), &join_path(&item_at, "do"), problems);
@@ -597,7 +529,6 @@ mod tests {
         assert!(story.validate("assets/story/main.json").is_empty());
         assert_eq!(story.ending_counts(), (1, 1));
         assert_eq!(story.line_keys().len(), 2);
-        // Line on `done` omits `manner` -> inherits `warden`'s default_manner ("urgent").
         let done = &story.beats["done"];
         assert_eq!(done.lines[0].manner, None);
         assert_eq!(story.effective_manner(done, &done.lines[0]), "urgent");
