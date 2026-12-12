@@ -751,8 +751,8 @@ struct Panel {
 
 fn render_panel(sheet: &mut [u8], sheet_w: u32, m: &Model, bounds: specula_model::Bounds, p: Panel) {
     let (x_off, w, h) = (p.x_off, p.w, p.h);
-    let (sa, ca) = dmath::sin_cos_deg(p.az_deg);
-    let (se, ce) = dmath::sin_cos_deg(p.el_deg);
+    let (sa, ca) = dmath::sin_cos_f64(p.az_deg.to_radians());
+    let (se, ce) = dmath::sin_cos_f64(p.el_deg.to_radians());
     let right = [ca, 0.0, -sa];
     let up = [-sa * se, ce, -ca * se];
     let fwd = [sa * ce, se, ca * ce];
