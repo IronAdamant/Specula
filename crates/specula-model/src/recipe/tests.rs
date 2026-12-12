@@ -88,7 +88,7 @@ fn hash_is_pinned() {
     assert_eq!(format!("{:016x}", m.hash), PINNED_PILLAR_HASH, "LOD0 hash {:016x}", m.lods[0].content_hash());
 }
 
-const PINNED_PILLAR_HASH: &str = "a874468d2a5ff929";
+const PINNED_PILLAR_HASH: &str = "91c049731f0ae3aa";
 
 /// Small bevelled parts can't be clustered (each part's cell is capped by its size), so a far
 /// LOD that clustering can't make comes from the recipe rebuilt coarse: no bevels, half the
@@ -97,30 +97,30 @@ const PINNED_PILLAR_HASH: &str = "a874468d2a5ff929";
 fn far_level_falls_back_to_a_coarse_rebuild() {
     const STONE: &str = r##"{ "recipe": 1, "name": "stone", "lods": [0.5, 0.25],
       "parts": [
-        { "name": "footing", "material": "stone",
+        { "name": "footing", "material": "stone", "lod_detail": 0,
           "shape": { "op": "box", "size": [0.62, 0.07, 0.28], "bevel": 0.02 },
           "ops": [ { "op": "displace", "amount": 0.01, "scale": 0.15 } ] },
-        { "name": "slab", "material": "stone",
+        { "name": "slab", "material": "stone", "lod_detail": 0,
           "shape": { "op": "extrude", "outline": { "arch": [0.5, 0.8], "segments": 6 }, "height": 0.15, "bevel": 0.02, "corner_bevel": 0.02 },
           "ops": [ { "op": "rotate", "deg": [-90, 0, 0] }, { "op": "move", "by": [0, 0.05, 0.075] } ] },
-        { "name": "mark", "material": "glow",
+        { "name": "mark", "material": "glow", "lod_detail": 0,
           "shape": { "op": "box", "size": [0.05, 0.26, 0.012], "bevel": 0.004 },
           "ops": [ { "op": "move", "by": [0, 0.4, 0.079] } ] },
-        { "name": "bar", "material": "glow",
+        { "name": "bar", "material": "glow", "lod_detail": 0,
           "shape": { "op": "box", "size": [0.17, 0.05, 0.012], "bevel": 0.004 },
           "ops": [ { "op": "move", "by": [0, 0.56, 0.079] } ] } ] }"##;
     let m = build_with(STONE, &[]).unwrap();
     let counts: Vec<usize> = m.lods.iter().map(|l| l.triangle_count()).collect();
-    assert_eq!(m.lods.len(), 3, "{counts:?} {:?}", m.notes);
-    assert!(counts[2] * 2 <= counts[0] && counts[2] < counts[1], "the coarse level is a real far level: {counts:?}");
-    assert!(m.notes.iter().any(|n| n.starts_with("lods[1] (0.25)") && n.contains(COARSE_NOTE)), "{:?}", m.notes);
-    let (b0, b2) = (m.lods[0].bounds(), m.lods[2].bounds());
+    assert_eq!(m.lods.len(), 2, "{counts:?} {:?}", m.notes);
+    assert!(counts[1] * 2 <= counts[0], "the coarse level is a real far level: {counts:?}");
+    assert!(m.notes.iter().any(|n| n.starts_with("lods[0] (0.5)") && n.contains(COARSE_NOTE)), "{:?}", m.notes);
+    let (b0, b2) = (m.lods[0].bounds(), m.lods[1].bounds());
     let s = b0.size();
     let tol = lod::MODEL_BOUNDS_TOLERANCE * s[0].max(s[1]).max(s[2]);
     for k in 0..3 {
         assert!((b0.min[k] - b2.min[k]).abs() <= tol && (b0.max[k] - b2.max[k]).abs() <= tol, "{b0:?} vs {b2:?}");
     }
-    assert_eq!(m.lods[2].parts.len(), m.lods[0].parts.len(), "every material stays");
+    assert_eq!(m.lods[1].parts.len(), m.lods[0].parts.len(), "every material stays");
     assert_eq!(build_with(STONE, &[]).unwrap(), m, "deterministic");
 
     // A shape the coarse rebuild would change too much (a pentagonal disc halved to a triangle
@@ -251,6 +251,7 @@ fn every_shape_and_op_builds() {
         r#"{"op":"sdf","resolution":48,"tree":{"op":"box","size":[1,0.05,0.6],"roundness":0.2,"round":0.01,"at":[0,0.5,0]}}"#,
         r#"{"op":"sdf","resolution":40,"tree":{"op":"chain","smooth":0.03,"mirror":"x","points":[[0.2,1.4,0,0.05],[0.25,1.1,0,0.045],[0.27,0.85,0.05,0.03],[0.27,0.75,0.1,0.035]]}}"#,
         r#"{"op":"form","form":"snub_cube","args":{"edge":0.4},"detail":16}"#,
+        r#"{"op":"homo_head","sex":"female","subdiv":0}"#,
     ];
     for s in shapes {
         let m = build_with(&one_part(s, ""), &[]).unwrap_or_else(|e| panic!("{s}: {e}"));

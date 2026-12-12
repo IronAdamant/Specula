@@ -183,6 +183,7 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("sdf", procgen::SDF_FIELDS),
     ("figure", procgen::FIGURE_FIELDS),
     ("homo", procgen::HOMO_FIELDS),
+    ("homo_head", procgen::HOMO_HEAD_FIELDS),
     ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
@@ -738,7 +739,7 @@ impl Parser<'_> {
                 "blend" => blend = Some(self.expr("rig.blend", x)?),
                 "bones" => items = Some(x.as_array().ok_or_else(|| type_err("rig.bones", "a list of bones"))?),
                 "figure" => figure = Some(self.node("rig.figure", x, "figure", procgen::FIGURE_FIELDS, false)?),
-                "homo" => homo = Some(self.node("rig.homo", x, "homo", procgen::HOMO_FIELDS, false)?),
+                "homo" => homo = Some(self.node("rig.homo", x, "homo", procgen::HOMO_RIG_FIELDS, false)?),
                 "note" => {}
                 _ => return Err(e(&format!("rig.{k}"), ErrorCode::UnknownField, "a rig accepts: bones, figure, homo, blend, note")),
             }
@@ -769,7 +770,12 @@ impl Parser<'_> {
             if items.is_some() {
                 return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or \"homo\", not both"));
             }
-            return Ok(RigDef { blend, bones: body_bones("rig.homo"), figure: None, homo: Some(homo) });
+            let mut bones = body_bones("rig.homo");
+            if matches!(homo.get("jaw"), Some(Val::Bool(true))) {
+                let head_idx = bones.iter().position(|b| b.name == "head");
+                bones.push(BoneDef { path: "rig.homo".to_string(), name: "jaw".to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
+            }
+            return Ok(RigDef { blend, bones, figure: None, homo: Some(homo) });
         }
         let items = items.ok_or_else(|| e("rig.bones", ErrorCode::MissingField, "a rig needs \"bones\""))?;
         if items.is_empty() {
@@ -1502,6 +1508,17 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     let mut stack = vec![recipe.name.clone()];
     let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
     tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
+    let vars_pre = eval_vars(recipe, params.values)?;
+    let auto_people = recipe
+        .parts
+        .iter()
+        .filter(|p| {
+            let on = p.when.as_ref().is_none_or(|w| w.eval(&|n| vars_pre.get(n).copied()) != 0.0);
+            on && matches!(&p.source, Source::Shape(n) if n.op == "homo" && n.get("resolution").is_none())
+        })
+        .count() as u32;
+    tally.people_auto.set(auto_people);
+    tally.people_auto_done.set(0);
     let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
@@ -1528,7 +1545,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
     charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts")?;
+    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true)?;
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
     if lod0.triangle_count() == 0 {
         return Err(e("parts", ErrorCode::Geometry, "the model has no triangles (every part switched off?)"));
@@ -1600,7 +1617,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             None => Err("no simplification keeps every part within tolerance"),
             Some((shapes, _cell)) => {
                 let pairs: Vec<(&Shape, &BuiltPart)> = shapes.iter().zip(&built).collect();
-                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"))?;
+                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"), false)?;
                 mesh.validate().map_err(|er| e(&format!("lods[{i}]"), ErrorCode::InvalidMesh, er.to_string()))?;
                 if saves(&mesh) { Ok(mesh) } else { Err("saves under 10% over the previous LOD") }
             }
@@ -1768,7 +1785,23 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
     } else if let Some(homo) = &def.homo {
         // Fast path: a person's skeleton directly from `figure::bones` with zero SDF work.
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
-        crate::figure::bones(&body, &shaping)
+        let mut bones = crate::figure::bones(&body, &shaping);
+        if ctx.bool(homo, "jaw", false) {
+            let man = crate::homo::Homo::new(&body, &shaping);
+            let lm = crate::homo::caput::HeadLandmarks::of_default(&man)
+                .map_err(|er| e("rig.homo.jaw", ErrorCode::InvalidRig, er.to_string()))?;
+            let tragion = lm.pt("head.face.tragion_l");
+            let menton = lm.pt("head.face.menton");
+            let jaw_pivot = [0.0, tragion[1], tragion[2] + 0.010 * lm.face_scale];
+            let head_idx = bones.iter().position(|b| b.name == "head");
+            bones.push(Bone {
+                name: "jaw".into(),
+                parent: head_idx,
+                head: jaw_pivot.map(|v| v as f32),
+                tail: menton.map(|v| v as f32),
+            });
+        }
+        bones
     } else {
         def.bones
             .iter()
@@ -1859,6 +1892,8 @@ struct Tally {
     made_vertices: std::cell::Cell<u64>,
     made_triangles: std::cell::Cell<u64>,
     coarse_owed: std::cell::Cell<u64>,
+    /// Positions of `homo` parts built before the current one (which owe LOD0 `FieldNormals`).
+    homo_vertices: std::cell::Cell<u64>,
     /// Which try of the build this is, and the grids an earlier try lowered people to (a path:
     /// the grid, and the meshings made for it so far) ([`build_recipe`]).
     attempt: std::cell::Cell<u32>,
@@ -1870,6 +1905,13 @@ struct Tally {
     /// Every person this try meshed (or refused): its path, its grid, and why the build may not
     /// lower it (empty where it is in `chosen`), for the build's refusal.
     people: std::cell::RefCell<Vec<(String, u32, &'static str)>>,
+    /// How many enabled un-pinned `homo` parts this recipe has, and how many have been sized so far.
+    people_auto: std::cell::Cell<u32>,
+    people_auto_done: std::cell::Cell<u32>,
+    /// Final LOD0 resolution chosen for each `homo` part path (passed into `coarse_level` so a
+    /// lowered person's coarse rebuild uses half its LOD0 grid instead of half its stature grid).
+    chosen_res: std::cell::RefCell<BTreeMap<String, u32>>,
+    coarse_from: std::cell::RefCell<BTreeMap<String, u32>>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -2219,6 +2261,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
     let mut stack = vec![recipe.name.clone()];
     let tally = Tally::default();
     tally.work.set(main.work.get());
+    *tally.coarse_from.borrow_mut() = main.chosen_res.borrow().clone();
     let rebuilt = build_parts(recipe, params.values, seed, params, &mut stack, &tally, true);
     main.work.set(tally.work.get());
     main.coarse.set(if rebuilt.is_ok() { 1 } else { 2 });
@@ -2232,7 +2275,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
         return Ok(None);
     }
     let pairs: Vec<(&Shape, &BuiltPart)> = coarse.iter().map(|c| &c.shape).zip(built).collect();
-    let mesh = assemble(&pairs, skin, main, "lods")?;
+    let mesh = assemble(&pairs, skin, main, "lods", false)?;
     if mesh.validate().is_err() {
         return Ok(None);
     }
@@ -2268,6 +2311,8 @@ struct BuiltPart {
     /// A person's skin binding (`homo`), where this part is one on a rigged recipe: every LOD's
     /// vertices bind via [`crate::cutis::bind_positions`].
     homo_skin: Option<HomoSkin>,
+    /// Analytical `[neck, head, jaw]` skin weights from [`crate::homo::caput`] (`homo_head`).
+    head_skin: Option<HeadSkin>,
 }
 
 /// Inverse cofactor matrix + determinant of an [`Affine`] in `f64`, or `None` if singular.
@@ -2319,6 +2364,94 @@ impl HomoSkin {
     }
 }
 
+/// Analytical `[neck, head, jaw]` skinning from [`crate::homo::caput`] for a `"homo_head"` part.
+#[derive(Clone, Debug)]
+struct HeadSkin {
+    positions: std::sync::Arc<Vec<V3>>,
+    joints: std::sync::Arc<Vec<[u8; 4]>>,
+    weights: std::sync::Arc<Vec<[u8; 4]>>,
+    to_part: Affine,
+}
+
+impl HeadSkin {
+    fn bind(&self, positions: &[V3], rig: &Rig) -> Option<crate::cutis::BoundSkin> {
+        if self.positions.is_empty() {
+            return None;
+        }
+        let neck = rig.find("neck")? as u8;
+        let head = rig.find("head")? as u8;
+        let jaw = rig.find("jaw").unwrap_or(head as usize) as u8;
+        let remap = |b: u8| match b {
+            0 => neck,
+            1 => head,
+            2 => jaw,
+            _ => head,
+        };
+        let remap_pair = |joints: [u8; 4], weights: [u8; 4]| -> ([u8; 4], [u8; 4]) {
+            let mut merged: [(u8, u16); 4] = [(0, 0); 4];
+            let mut n = 0usize;
+            for (&b, &w) in joints.iter().zip(&weights) {
+                if w == 0 {
+                    continue;
+                }
+                let rb = remap(b);
+                if let Some(slot) = merged[..n].iter_mut().find(|(mb, _)| *mb == rb) {
+                    slot.1 += u16::from(w);
+                } else if n < 4 {
+                    merged[n] = (rb, u16::from(w));
+                    n += 1;
+                }
+            }
+            merged[..n].sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let mut oj = [0u8; 4];
+            let mut ow = [0u8; 4];
+            for (k, &(b, w)) in merged[..n].iter().enumerate() {
+                oj[k] = b;
+                ow[k] = w.min(255) as u8;
+            }
+            (oj, ow)
+        };
+        let mut world_pos: Vec<V3> = Vec::with_capacity(self.positions.len());
+        let mut remapped: Vec<([u8; 4], [u8; 4])> = Vec::with_capacity(self.positions.len());
+        let mut exact: BTreeMap<[u32; 3], ([u8; 4], [u8; 4])> = BTreeMap::new();
+        for i in 0..self.positions.len() {
+            let wp = crate::shape::canon(if self.to_part == Affine::IDENTITY { self.positions[i] } else { self.to_part.apply_point(self.positions[i]) });
+            let pair = remap_pair(self.joints[i], self.weights[i]);
+            world_pos.push(wp);
+            remapped.push(pair);
+            let key = [wp[0].to_bits(), wp[1].to_bits(), wp[2].to_bits()];
+            exact.insert(key, pair);
+        }
+        let mut out_j = Vec::with_capacity(positions.len());
+        let mut out_w = Vec::with_capacity(positions.len());
+        for &p in positions {
+            let cp = crate::shape::canon(p);
+            let key = [cp[0].to_bits(), cp[1].to_bits(), cp[2].to_bits()];
+            if let Some(&(j, w)) = exact.get(&key) {
+                out_j.push(j);
+                out_w.push(w);
+            } else {
+                let mut best_i = 0usize;
+                let mut best_d2 = f32::INFINITY;
+                for (i, &wp) in world_pos.iter().enumerate() {
+                    let dx = cp[0] - wp[0];
+                    let dy = cp[1] - wp[1];
+                    let dz = cp[2] - wp[2];
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_i = i;
+                    }
+                }
+                let (j, w) = remapped[best_i];
+                out_j.push(j);
+                out_w.push(w);
+            }
+        }
+        Some((out_j, out_w))
+    }
+}
+
 /// A body's field kept with its part (DISTANCE_FIELDS.md 7.10): every level's vertex normals
 /// are the field's slope at the vertex, not its faces'. `to_part` is the transform from the
 /// field's frame to the part's, the part's operations and the recipe's `finish` as they are
@@ -2364,25 +2497,29 @@ impl FieldNormals {
 /// Meshes every part and merges them by material. With a rig, each part's vertices are bound
 /// to its bones (`skin.1[k]` belongs to `parts[k]`). A body's normals are charged to `tally`
 /// ([`FieldNormals::shade`], at `path`).
-fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<MeshData, RecipeError> {
-    Ok(assemble_counted(parts, skin, tally, path)?.0)
+fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<MeshData, RecipeError> {
+    Ok(assemble_counted(parts, skin, tally, path, shade_field)?.0)
 }
 
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
-fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<(MeshData, Vec<usize>), RecipeError> {
+fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-        if let Some(field) = &info.field {
-            field.shade(&mut m, tally, path)?;
+        if shade_field {
+            if let Some(field) = &info.field {
+                field.shade(&mut m, tally, path)?;
+            }
         }
         if let Some((rig, binds)) = skin {
-            let is_human_rig = rig.bones.len() == crate::homo::junctura::RIG.len()
+            let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()
                 && rig.bones.iter().zip(crate::homo::junctura::RIG.iter()).all(|(b, (n, _))| b.name == *n);
             let (j, w) = if let Some(hs) = info.homo_skin.as_ref().filter(|_| is_human_rig) {
                 hs.bind(&m.positions, tally, path)?
+            } else if let Some(pair) = info.head_skin.as_ref().and_then(|hs| hs.bind(&m.positions, rig)) {
+                pair
             } else if binds[k].radii.is_empty() {
                 rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
             } else {
@@ -2446,10 +2583,39 @@ fn build_parts(
                     None => params.style.materials[&material].color,
                 };
                 ctx.paint.set(col);
-                let mut shape = ctx.shape(node)?;
-                // Booleans and sculpts were painted as they were built (their operands' and
-                // nodes' own colours kept); everything else takes the part's colour.
-                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf") {
+                let mut head_skin: Option<HeadSkin> = None;
+                let mut shape = if node.op == "homo_head" {
+                    let (built_head, piece) = ctx.homo_head_built(node)?;
+                    let (s, joints, weights) = match piece {
+                        "head" => (built_head.head, built_head.head_joints, built_head.head_weights),
+                        "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
+                        _ => {
+                            let mut s = built_head.head;
+                            s.merge(&built_head.eyes);
+                            let mut j = built_head.head_joints;
+                            j.extend_from_slice(&built_head.eye_joints);
+                            let mut w = built_head.head_weights;
+                            w.extend_from_slice(&built_head.eye_weights);
+                            (s, j, w)
+                        }
+                    };
+                    tally.grow(&node.path, 0, s.triangle_count())?;
+                    check_extent(&s, &node.path)?;
+                    if !coarse && recipe.rig.is_some() {
+                        head_skin = Some(HeadSkin {
+                            positions: std::sync::Arc::new(s.positions.clone()),
+                            joints: std::sync::Arc::new(joints),
+                            weights: std::sync::Arc::new(weights),
+                            to_part: Affine::IDENTITY,
+                        });
+                    }
+                    s
+                } else {
+                    ctx.shape(node)?
+                };
+                // Booleans, sculpts and `homo_head` were painted as they were built (their own
+                // colours kept); everything else takes the part's colour.
+                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head") {
                     shape.set_color(col);
                 }
                 let smooth = match &part.smooth_angle {
@@ -2479,7 +2645,7 @@ fn build_parts(
                 } else {
                     (None, None)
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin }]
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin, head_skin }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);
@@ -2634,6 +2800,9 @@ fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     }
     if let Some(s) = piece.homo_skin.take() {
         piece.homo_skin = ctx.terrain_transform(ops, Some(s.to_part)).map(|to_part| HomoSkin { to_part, ..s });
+    }
+    if let Some(s) = piece.head_skin.take() {
+        piece.head_skin = ctx.terrain_transform(ops, Some(s.to_part)).map(|to_part| HeadSkin { to_part, ..s });
     }
 }
 
@@ -3156,6 +3325,7 @@ impl Ctx<'_> {
             }
             "union" | "difference" | "intersection" => return self.csg_shape(n),
             "sdf" | "figure" | "body" | "homo" => return self.sdf_shape(n),
+            "homo_head" => return self.homo_head_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };
