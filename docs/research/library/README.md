@@ -517,3 +517,31 @@ is taken.
   without losing the guarantee; a distance bound from the method itself. By the owner's rule
   these are worked out in the engine and labelled its own (the owner, 2026-12-05: closed sources
   are not to be relied on for this; the engine works the mathematics out itself and tests it).
+
+## Part 11b supplement: hair/fur physics and cross-sections (2026-12-12)
+
+Delivered by the owner on 2026-12-12 for Part 11b (hair/fur physics and optics, female trunk/breast
+and limb cross-sections, and quadruped limb muscle bulk). Every table was re-extracted from a
+second fetch and checked by string-matching (114 snippet checks, all passed); values that could
+not be re-opened are marked `UNVERIFIED` and are not typed into the engine. Nothing of it is in
+the engine yet; as with the rest of this library, a number is checked against its source as it is
+typed in.
+
+| File | What it holds |
+|---|---|
+| [B6b](B6b-hair-fur-physics-supplement.md) | Hair and fur physics and optics (~497 table values; supplements B6 and C8 without repeating them): fibre ellipticity and curvature by population (Lasisi), curl-type curvature cut-offs, wet vs dry Young's and bending moduli, moisture swelling, friction, Marschner and pbrt melanin optics, fur tables for 10 species, midshaft diameters for 21 species, seasonal horse coat, dog and horse follicle density |
+| [B13](B13-female-cross-sections.md) | Female cross-sections (~365 table values; fills R10-B's breast base-width and projection gap and complements A13, A15 and R9-A2): breast surface anthropometry and volume, inframammary fold level by rib, CT subcutaneous and visceral trunk fat areas at T5, T8, T10 and L3 by sex and age (n ≈ 3,700), and mid-thigh muscle cross-sectional area by sex |
+| [C11](C11-quadruped-cross-sections.md) | Quadruped limb muscle cross-sections (~1,664 table values; adds muscle-by-muscle detail to R7-2A): muscle mass and physiological cross-sectional area (PCSA) for greyhound (fore and hind), horse (hind) and cheetah vs greyhound (hind), plus limb mass fractions |
+
+- **Edited after delivery, by a few words only:** the phrase naming the time zone it was compiled
+  in was taken out of line 3 of each file.
+- **Open datasets noted for later download (links only; none downloaded here):** TotalSegmentator
+  v2.0.1 (`10.5281/zenodo.10047292`, 23.6 GB, 1,228 CT scans, CC BY 4.0: human trunk and limb
+  contours by sex); Duke-Breast-Cancer-MRI (TCIA, 368.41 GB, 922 patients, CC BY-NC 4.0
+  non-commercial, **ADULTS-ONLY**, link only); NLM Visible Human (NLM Terms and Conditions, not
+  CC, **ADULTS-ONLY**, link only); MorphoSource / oVert (quadruped CT, per-item non-commercial
+  licence unless approved in writing); pbrt-v4 hair BSDF code (Apache-2.0, shading reference).
+- **Licence caution:** CC BY sources (Huang 2017, Hassler 2021, Osthaus 2018, TotalSegmentator)
+  can be cited and their numbers used freely. Published measurements (facts) from all-rights-reserved
+  or NC-ND sources may be cited as facts, but their text, tables-as-layout and figures are never
+  copied into the repository.
