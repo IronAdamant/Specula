@@ -1,0 +1,83 @@
+{
+  "kind": 1,
+  "name": "bear",
+  "plan": "quadruped",
+  "about": "brown bear (Ursus arctos): massive plantigrade ursid with broad barrel trunk, heavy muscular legs, small round ears, and stub tail",
+  "aliases": ["brown_bear", "grizzly", "ursus_arctos"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "plantigrade",
+  "ear_style": "rounded",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "bob",
+  "size": {
+    "withers_height": {
+      "mean": 1.05,
+      "sd": 0.09,
+      "range": [0.85, 1.28],
+      "unit": "m",
+      "own": "standing shoulder height consistent with Samuels et al. 2013 Ursus arctos H 331 + R 278 + MC3 77 mm plus shoulder hump (research C1 1.13a)"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 1.36, "own": "broad massive barrel-shaped ursid trunk" },
+    "chest_depth": { "share": 0.54, "own": "deep heavy ursid ribcage and shoulder hump" },
+    "chest_width": { "share": 0.46, "own": "very broad powerful ursid shoulders" },
+    "rump_width": { "share": 0.48, "own": "heavy wide ursid hindquarters" },
+    "fore_leg_length": {
+      "share": 0.78,
+      "source": "Samuels et al. 2013 Ursus arctos humerus 330.65 + radius 277.55 + MC3 76.76 mm plus paw (research C1 1.13a)"
+    },
+    "hind_leg_length": {
+      "share": 0.82,
+      "source": "Samuels et al. 2013 Ursus arctos femur 386.06 + tibia 290.40 + MT3 77.29 mm plus sole (research C1 1.13a)"
+    },
+    "leg_girth": { "share": 0.195, "own": "thick heavily muscled plantigrade ursid limbs" },
+    "neck_length": { "share": 0.24, "own": "short massive ursid neck" },
+    "neck_rise": { "share": 0.18, "own": "low powerful foraging bear head carriage" },
+    "head_length": {
+      "share": 0.38,
+      "source": "Serio et al. 2024 Ursus arctos greatest skull length 397.38 +/- 69.56 mm (n=9) over 1050 mm withers = 0.378 (research R7-01)"
+    },
+    "head_width": { "share": 0.27, "own": "broad domed ursid cranium" },
+    "snout_share": { "share": 0.40, "own": "blunt broad omnivore muzzle" },
+    "ear_length": { "share": 0.10, "own": "small round ursid ears set on the sides of the crown" },
+    "tail_length": { "share": 0.12, "own": "very short ursid stub tail" },
+    "tail_girth": { "share": 0.09, "own": "compact furry bear stub tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.08, "own": "seasonal fat and muscle variation in brown bears" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull size variation" },
+    "tail": { "spread": 0.08, "own": "individual stub tail variation" }
+  },
+  "roles": {
+    "coat": "#5c3e2a",
+    "underside": "#7c5a40",
+    "eye": "#342014",
+    "claw": "#201a16"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Alexander and Jayes 1983 walking Fr 0.22 heavy-mammal lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.90,
+      "source": "Alexander and Jayes 1983 running Fr 0.90 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "transverse_gallop",
+      "froude": 2.2,
+      "source": "Biancardi and Minetti 2012 transverse gallop for heavy carnivores (research C2 1d)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

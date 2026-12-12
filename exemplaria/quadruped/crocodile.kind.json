@@ -1,0 +1,69 @@
+{
+  "kind": 1,
+  "name": "crocodile",
+  "plan": "quadruped",
+  "about": "crocodile (Crocodylia / Alligatoridae): low-slung armored sprawling reptile with elongated flat jaws, dorsal ridge, splayed limbs, and massive swimming tail",
+  "aliases": ["alligator", "croc", "crocodylus"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "sprawling",
+  "ear_style": "none",
+  "headgear": "none",
+  "mane": "ridge",
+  "tail_carriage": "level",
+  "size": {
+    "withers_height": {
+      "mean": 0.38,
+      "sd": 0.04,
+      "range": [0.25, 0.52],
+      "unit": "m",
+      "own": "standing dorsal height over forelimbs in semi-erect walk (Reilly and Blob 2003 femoral adduction 19-55 deg; research R7-2B Q11, C6)"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 2.60, "own": "long broad armored crocodilian trunk (~1.0 m for a ~2.7 m adult)" },
+    "chest_depth": { "share": 0.62, "own": "broad flattened crocodilian torso with dorsal osteoderms" },
+    "chest_width": { "share": 0.95, "own": "wide low crocodilian shoulder girdle" },
+    "rump_width": { "share": 0.85, "own": "broad muscular crocodilian pelvis tapering into the tail" },
+    "fore_leg_length": { "share": 0.92, "own": "short sturdy laterally splayed crocodilian forelimbs (research C6, R7-2B Q11)" },
+    "hind_leg_length": { "share": 1.05, "own": "longer muscular crocodilian hindlimbs providing main propulsive thrust (research C6)" },
+    "leg_girth": { "share": 0.24, "own": "heavy scaly crocodilian limbs" },
+    "neck_length": { "share": 0.52, "own": "thick armored horizontal crocodilian neck" },
+    "neck_rise": { "share": 0.08, "own": "nearly flat horizontal crocodilian head-neck axis" },
+    "head_length": { "share": 1.12, "own": "long powerful flat predatory crocodilian skull" },
+    "head_width": { "share": 0.52, "own": "broad heavy jawed crocodilian cranium" },
+    "snout_share": { "share": 0.66, "own": "elongated flat toothy crocodilian snout" },
+    "ear_length": { "share": 0.05, "own": "unused because crocodilians lack external pinnae (ear_style = none)" },
+    "tail_length": { "share": 3.20, "own": "massive laterally compressed swimming tail roughly half of total length" },
+    "tail_girth": { "share": 0.48, "own": "thick heavily muscled crocodilian tail base" }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "individual crocodilian girth variation" },
+    "legs": { "spread": 0.04, "own": "individual limb variation" },
+    "neck": { "spread": 0.04, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull length variation" },
+    "tail": { "spread": 0.06, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#4c5c3c",
+    "underside": "#c4c098",
+    "eye": "#ccb632",
+    "claw": "#2c3224"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "sprawl_walk",
+      "froude": 0.14,
+      "source": "Ashley-Ross 1994a and Reilly and Blob 2003 sprawling lateral-sequence diagonal-couplet walk (research C6 5, R7-2B Q11)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.60,
+      "source": "Hutchinson et al. 2019 crocodilian faster diagonal symmetrical gait (research C6)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

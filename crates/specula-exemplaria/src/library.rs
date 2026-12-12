@@ -29,6 +29,20 @@ pub static ENTRIES: &[Entry] = &[
     Entry { path: "wheeled/hand_cart.kind.json", text: include_str!("../../../exemplaria/wheeled/hand_cart.kind.json") },
     Entry { path: "wheeled/small_car.kind.json", text: include_str!("../../../exemplaria/wheeled/small_car.kind.json") },
     Entry { path: "wheeled/flatbed_truck.kind.json", text: include_str!("../../../exemplaria/wheeled/flatbed_truck.kind.json") },
+    Entry { path: "quadruped/grey_wolf.kind.json", text: include_str!("../../../exemplaria/quadruped/grey_wolf.kind.json") },
+    Entry { path: "quadruped/red_fox.kind.json", text: include_str!("../../../exemplaria/quadruped/red_fox.kind.json") },
+    Entry { path: "quadruped/dog.kind.json", text: include_str!("../../../exemplaria/quadruped/dog.kind.json") },
+    Entry { path: "quadruped/house_cat.kind.json", text: include_str!("../../../exemplaria/quadruped/house_cat.kind.json") },
+    Entry { path: "quadruped/lion.kind.json", text: include_str!("../../../exemplaria/quadruped/lion.kind.json") },
+    Entry { path: "quadruped/horse.kind.json", text: include_str!("../../../exemplaria/quadruped/horse.kind.json") },
+    Entry { path: "quadruped/deer.kind.json", text: include_str!("../../../exemplaria/quadruped/deer.kind.json") },
+    Entry { path: "quadruped/cattle.kind.json", text: include_str!("../../../exemplaria/quadruped/cattle.kind.json") },
+    Entry { path: "quadruped/boar.kind.json", text: include_str!("../../../exemplaria/quadruped/boar.kind.json") },
+    Entry { path: "quadruped/bear.kind.json", text: include_str!("../../../exemplaria/quadruped/bear.kind.json") },
+    Entry { path: "quadruped/elephant.kind.json", text: include_str!("../../../exemplaria/quadruped/elephant.kind.json") },
+    Entry { path: "quadruped/rabbit.kind.json", text: include_str!("../../../exemplaria/quadruped/rabbit.kind.json") },
+    Entry { path: "quadruped/crocodile.kind.json", text: include_str!("../../../exemplaria/quadruped/crocodile.kind.json") },
+    Entry { path: "quadruped/lizard.kind.json", text: include_str!("../../../exemplaria/quadruped/lizard.kind.json") },
 ];
 
 impl Entry {

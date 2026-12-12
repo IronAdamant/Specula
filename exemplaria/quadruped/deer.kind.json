@@ -1,0 +1,84 @@
+{
+  "kind": 1,
+  "name": "deer",
+  "plan": "quadruped",
+  "about": "white-tailed stag (Odocoileus virginianus): slender unguligrade cervid with upright neck, sweeping antlers, large ears, and short white flag tail",
+  "aliases": ["stag", "odocoileus_virginianus", "whitetail"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "unguligrade",
+  "ear_style": "pointed",
+  "headgear": "antlers",
+  "mane": "none",
+  "tail_carriage": "bob",
+  "size": {
+    "withers_height": {
+      "mean": 0.95,
+      "sd": 0.07,
+      "range": [0.80, 1.12],
+      "unit": "m",
+      "own": "adult white-tailed deer standing withers consistent with Kilbourne and Hoffman 2013 HLL 0.919 m / FLL 0.981 m (research C1 1.6)"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 1.04, "own": "compact athletic cervid trunk matching slender cursorial proportions" },
+    "chest_depth": { "share": 0.36, "own": "light shallow cervid ribcage" },
+    "chest_width": { "share": 0.24, "own": "narrow streamlined cervid chest" },
+    "rump_width": { "share": 0.26, "own": "trim muscular cervid haunches" },
+    "fore_leg_length": {
+      "share": 0.86,
+      "source": "Kilbourne and Hoffman 2013 FLL 98.1 cm (with scapula) and Serio et al. 2024 H 202.3 mm (research C1 1.6, R7-01)"
+    },
+    "hind_leg_length": {
+      "share": 0.90,
+      "source": "Kilbourne and Hoffman 2013 HLL 91.9 cm, n=4 Illinois white-tailed deer (research C1 1.6)"
+    },
+    "leg_girth": { "share": 0.088, "own": "fine gracile unguligrade cervid legs" },
+    "neck_length": { "share": 0.42, "own": "tall slender alert cervid neck" },
+    "neck_rise": { "share": 0.78, "own": "high upright vigilant deer neck angle" },
+    "head_length": {
+      "share": 0.27,
+      "source": "Serio et al. 2024 Odocoileus virginianus skull 255 +/- 30 mm over 950 mm withers = 0.268 (research R7-01)"
+    },
+    "head_width": { "share": 0.13, "own": "narrow delicate cervid cranium" },
+    "snout_share": { "share": 0.56, "own": "tapered browsing cervid muzzle" },
+    "ear_length": { "share": 0.19, "own": "large alert funnel-like deer ears" },
+    "tail_length": { "share": 0.22, "own": "short broad white-tailed flag bob" },
+    "tail_girth": { "share": 0.085, "own": "fluffy flat cervid flag tail" },
+    "feature_length": { "share": 0.48, "own": "sweeping adult stag antler rack rising above the crown" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "seasonal cervid body condition variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull and antler size variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#966d48",
+    "underside": "#eee7da",
+    "eye": "#342216",
+    "claw": "#6e5a42"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Alexander and Jayes 1983 walking Fr 0.25 lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Alexander and Jayes 1983 running Fr 1.0 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "bound",
+      "froude": 2.4,
+      "source": "Maes et al. 2008 Table 1 / Renous et al. 2004 synchronous bound characteristic of fleeing cervids (research C2 1f, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "gore" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

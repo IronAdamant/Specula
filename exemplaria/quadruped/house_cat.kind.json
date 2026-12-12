@@ -1,0 +1,119 @@
+{
+  "kind": 1,
+  "name": "house_cat",
+  "plan": "quadruped",
+  "about": "domestic cat (Felis catus): lithe digitigrade felid with round compact head, short muzzle, pointed ears, and long high tail",
+  "aliases": ["cat", "felis_catus", "domestic_cat"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "pointed",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "high",
+  "size": {
+    "withers_height": {
+      "mean": 0.260,
+      "sd": 0.025,
+      "range": [0.20, 0.32],
+      "unit": "m",
+      "source": "Poradowski et al. 2024 Table 1 stick-measured domestic cats 25.98 +/- 2.57 cm, n=37 (research C1 1.3)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.23,
+      "source": "Day and Jayne 2007 Table 1 domestic cat intergirdle distance 32 cm / 26 cm withers = 1.23 (research C1 1.3)"
+    },
+    "chest_depth": {
+      "share": 0.42,
+      "own": "supple slender felid torso"
+    },
+    "chest_width": {
+      "share": 0.36,
+      "own": "lithe narrow feline ribcage"
+    },
+    "rump_width": {
+      "share": 0.34,
+      "own": "supple feline hindquarters"
+    },
+    "fore_leg_length": {
+      "share": 0.92,
+      "source": "Day and Jayne 2007 Table 1 domestic cat forelimb length 24 cm / 26 cm withers = 0.923 (research C1 1.3)"
+    },
+    "hind_leg_length": {
+      "share": 1.04,
+      "source": "Poradowski et al. 2024 F 10.8 + T 11.4 cm plus tarsus and Day and Jayne 2007 HLL > FLL (research C1 1.3)"
+    },
+    "leg_girth": {
+      "share": 0.125,
+      "own": "slender agile feline legs"
+    },
+    "neck_length": {
+      "share": 0.26,
+      "own": "compact flexible feline neck"
+    },
+    "neck_rise": {
+      "share": 0.50,
+      "own": "alert raised feline head carriage"
+    },
+    "head_length": {
+      "share": 0.36,
+      "source": "Serio et al. 2024 Felis catus skull 93.3 mm / 260 mm withers = 0.359 (research R7-01)"
+    },
+    "head_width": {
+      "share": 0.28,
+      "own": "rounded broad feline cranium"
+    },
+    "snout_share": {
+      "share": 0.26,
+      "own": "short blunt felid muzzle"
+    },
+    "ear_length": {
+      "share": 0.23,
+      "own": "erect triangular domestic cat ears"
+    },
+    "tail_length": {
+      "share": 1.08,
+      "own": "long flexible balancing tail carried high"
+    },
+    "tail_girth": {
+      "share": 0.11,
+      "own": "slender cylindrical feline tail"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "domestic cat stockiness variation" },
+    "legs": { "spread": 0.04, "own": "individual leg length variation" },
+    "neck": { "spread": 0.04, "own": "individual neck variation" },
+    "head": { "spread": 0.04, "own": "individual skull variation" },
+    "tail": { "spread": 0.08, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#bc7a40",
+    "underside": "#f0e6d8",
+    "eye": "#6ea836",
+    "claw": "#342a24"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Alexander and Jayes 1983 walking Fr 0.25 with Maes et al. 2008 lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Alexander and Jayes 1983 running Fr 1.0 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.6,
+      "source": "Biancardi and Minetti 2012 felid rotary gallop above the ~2.5 trot-gallop transition (research C2 1d, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

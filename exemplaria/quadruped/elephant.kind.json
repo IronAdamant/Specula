@@ -1,0 +1,80 @@
+{
+  "kind": 1,
+  "name": "elephant",
+  "plan": "quadruped",
+  "about": "African bush elephant (Loxodonta africana): colossal columnar plantigrade proboscidean with broad fan ears, curved tusks, and prehensile trunk",
+  "aliases": ["african_elephant", "loxodonta_africana"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "plantigrade",
+  "ear_style": "broad",
+  "headgear": "trunk_tusks",
+  "mane": "none",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 2.90,
+      "sd": 0.22,
+      "range": [2.40, 3.40],
+      "unit": "m",
+      "source": "Larramendi 2016 Table 8 Grade I Loxodonta africana males 3.20 m (3.04-3.36) and females 2.60 m (2.47-2.73) (research C1 1.12)"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 1.12, "own": "short deep vaulted proboscidean barrel matching Larramendi 2016 skeletal proportions (research C1 1.12)" },
+    "chest_depth": { "share": 0.50, "own": "deep massive proboscidean ribcage (Asian elephant chest girth/SH ~1.48 in Chapman 2016; research R7-5 X10)" },
+    "chest_width": { "share": 0.44, "own": "broad columnar proboscidean shoulders" },
+    "rump_width": { "share": 0.42, "own": "massive domed proboscidean pelvis" },
+    "fore_leg_length": {
+      "share": 0.78,
+      "source": "Larramendi 2016 SOM Loxodonta africana humerus 0.846-1.091 + ulna 0.750-1.037 m + manus ~0.50 radius (research C1 1.12)"
+    },
+    "hind_leg_length": {
+      "share": 0.78,
+      "source": "Larramendi 2016 SOM Loxodonta africana femur 0.980-1.258 + tibia 0.585-0.788 m plus pes (research C1 1.12)"
+    },
+    "leg_girth": {
+      "share": 0.185,
+      "source": "Chapman et al. 2016 elephant foot circumference ~1.17-1.25 m / 2.3 m SH -> columnar limb diameter ~0.18 SH (research R7-5 X10)"
+    },
+    "neck_length": { "share": 0.14, "own": "very short massive proboscidean neck supporting the skull and tusks" },
+    "neck_rise": { "share": 0.22, "own": "level heavy proboscidean head carriage" },
+    "head_length": {
+      "share": 0.32,
+      "source": "Schopf 2010 Table 3-4 adult Loxodonta africana skulls 83.4 cm (F, n=4) to 105.2 cm (M) over 290 cm SH (research R7-5 X9)"
+    },
+    "head_width": {
+      "share": 0.26,
+      "source": "Schopf 2010 Table 3-4 adult Loxodonta africana zygomatic breadth 69.1-79.2 cm over 290 cm SH (research R7-5 X9)"
+    },
+    "snout_share": { "share": 0.48, "own": "anterior face transitioning smoothly into the prehensile trunk" },
+    "ear_length": { "share": 0.48, "own": "large broad African elephant fan ears framing the shoulders" },
+    "tail_length": { "share": 0.42, "own": "slender hanging proboscidean tail with dark brush tuft" },
+    "tail_girth": { "share": 0.045, "own": "thin cord-like elephant tail" },
+    "feature_length": { "share": 0.62, "own": "long curved ivory tusks and reaching prehensile trunk" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "Chapman et al. 2016 elephant chest girth SD 16-24 cm / 340 cm ~5-7% (research R7-5 X10)" },
+    "legs": { "spread": 0.04, "own": "individual columnar limb variation" },
+    "neck": { "spread": 0.04, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "Schopf 2010 female skull range 80.5-86.6 cm and tusk variation (research R7-5 X9)" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#6e6c68",
+    "underside": "#82807a",
+    "eye": "#38281c",
+    "claw": "#ece4ce"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.14,
+      "source": "Hutchinson et al. 2006 JEB 209:3812 elephants use lateral-sequence walk at every speed and never trot or gallop (research C2 1b)"
+    },
+    "idle": {},
+    "attack": { "preset": "stomp" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

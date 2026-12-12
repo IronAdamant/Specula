@@ -1,0 +1,96 @@
+{
+  "kind": 1,
+  "name": "cattle",
+  "plan": "quadruped",
+  "about": "domestic cattle (Bos taurus): heavy deep-barreled unguligrade bovid with curved horns, broad croup, low neck, and tufted tail",
+  "aliases": ["cow", "bull", "ox", "bos_taurus"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "unguligrade",
+  "ear_style": "rounded",
+  "headgear": "horns",
+  "mane": "none",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 1.43,
+      "sd": 0.06,
+      "range": [1.28, 1.58],
+      "unit": "m",
+      "source": "Saha et al. 2018 (1.42 m, n=277) and Foksha et al. 2018 (1.434-1.460 m) adult Holstein cattle withers (research R7-2A Q1)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.16,
+      "source": "Saha et al. 2018 (1.63 m) and Foksha et al. 2018 slanting body length (1.704-1.710 m) over 1.43 m withers (research R7-2A Q1)"
+    },
+    "chest_depth": {
+      "share": 0.53,
+      "source": "Foksha et al. 2018 chest depth 0.761-0.774 m over 1.43 m withers = 0.535; Magro et al. 2026 heart girth 212.4 cm (research R7-2A Q1, R7-5 X17)"
+    },
+    "chest_width": {
+      "share": 0.33,
+      "source": "Foksha et al. 2018 chest width 0.465-0.483 m over 1.43 m withers = 0.331 (research R7-2A Q1)"
+    },
+    "rump_width": {
+      "share": 0.40,
+      "source": "Foksha et al. 2018 croup width 0.572-0.585 m over 1.43 m withers = 0.404 (research R7-2A Q1)"
+    },
+    "fore_leg_length": {
+      "share": 0.78,
+      "source": "Gidney 2013 adult Bos taurus limb bone proportions and Serio et al. 2024 humerus 262.7 mm (research C1 1.7, R7-01)"
+    },
+    "hind_leg_length": {
+      "share": 0.81,
+      "source": "Gidney 2013 Table 2:5a Bos taurus femur and tibia proportions relative to standing height (research C1 1.7)"
+    },
+    "leg_girth": { "share": 0.125, "own": "sturdy weight-bearing bovine limbs" },
+    "neck_length": { "share": 0.32, "own": "heavy short grazing bovine neck" },
+    "neck_rise": { "share": 0.28, "own": "low horizontal bovine head carriage" },
+    "head_length": {
+      "share": 0.36,
+      "source": "Serio et al. 2024 Bos taurus skull 512 mm over 1430 mm withers = 0.358 (research R7-01)"
+    },
+    "head_width": { "share": 0.19, "own": "broad horned bovine forehead" },
+    "snout_share": { "share": 0.50, "own": "broad blunt grazing muzzle" },
+    "ear_length": { "share": 0.14, "own": "side-set rounded bovine ears" },
+    "tail_length": { "share": 0.62, "own": "long fly-swishing bovine tail with dark switch" },
+    "tail_girth": { "share": 0.06, "own": "thin cord-like bovine tail ending in a tuft" },
+    "feature_length": { "share": 0.32, "own": "outward-and-upward curved bovine horns" }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "Magro et al. 2026 heart girth CV ~4.1% and body weight CV ~11% (research R7-5 X17)" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull and horn spread variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#6e442c",
+    "underside": "#dfd3be",
+    "eye": "#2e2016",
+    "claw": "#362e26"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Alexander and Jayes 1983 walking Fr 0.22 heavy-ungulate lateral walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.85,
+      "source": "Alexander and Jayes 1983 heavy-ungulate trot above the ~0.5 walk-trot transition (research C2 1a, 2)"
+    },
+    "gallop": {
+      "pattern": "canter",
+      "froude": 1.8,
+      "source": "Robilliard et al. 2007 transverse three-beat canter for large ungulates (research C2 1c, 1d)"
+    },
+    "idle": {},
+    "attack": { "preset": "gore" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

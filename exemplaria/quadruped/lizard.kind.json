@@ -1,0 +1,78 @@
+{
+  "kind": 1,
+  "name": "lizard",
+  "plan": "quadruped",
+  "about": "monitor lizard (Varanus gouldii): agile sprawling squamate with laterally splayed limbs, sleek tapered head, and long whip-like tail",
+  "aliases": ["monitor_lizard", "varanus_gouldii", "iguana"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "sprawling",
+  "ear_style": "none",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "level",
+  "size": {
+    "withers_height": {
+      "mean": 0.11,
+      "sd": 0.012,
+      "range": [0.07, 0.16],
+      "unit": "m",
+      "own": "standing dorsal height for an adult Varanus gouldii of 454 mm SVL (Christian and Garland 1996 Table 1; research R7-2B Q9a)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 2.55,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii SVL 454 mm (n=5) minus neck and skull (research R7-2B Q9a)"
+    },
+    "chest_depth": { "share": 0.58, "own": "sleek flattened squamate torso" },
+    "chest_width": { "share": 0.85, "own": "broad laterally splayed squamate pectoral girdle" },
+    "rump_width": { "share": 0.78, "own": "muscular pelvic girdle driving the long hindlimbs" },
+    "fore_leg_length": {
+      "share": 1.18,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii forelimb 130.2 mm (42.2 + 40.0 + 48.0 mm) over 110 mm height (research R7-2B Q9a)"
+    },
+    "hind_leg_length": {
+      "share": 1.60,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii hindlimb 176.2 mm (54.4 + 54.4 + 66.4 mm) over 110 mm height (research R7-2B Q9a)"
+    },
+    "leg_girth": { "share": 0.22, "own": "agile muscular monitor limbs" },
+    "neck_length": { "share": 0.78, "own": "elongated alert varanid neck" },
+    "neck_rise": { "share": 0.15, "own": "slightly raised alert monitor head carriage" },
+    "head_length": { "share": 0.82, "own": "sleek tapered varanid head (~90 mm for 454 mm SVL)" },
+    "head_width": { "share": 0.42, "own": "streamlined varanid cranium" },
+    "snout_share": { "share": 0.52, "own": "narrow pointed monitor snout" },
+    "ear_length": { "share": 0.05, "own": "unused because lizards lack external pinnae (ear_style = none)" },
+    "tail_length": { "share": 4.60, "own": "long tapering counterbalancing varanid whip tail" },
+    "tail_girth": { "share": 0.36, "own": "sturdy tapering lizard tail base" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual squamate body bulk variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull size variation" },
+    "tail": { "spread": 0.08, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#7c7846",
+    "underside": "#d4cca2",
+    "eye": "#ba8624",
+    "claw": "#3c3626"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "sprawl_walk",
+      "froude": 0.16,
+      "source": "Ashley-Ross 1994a sprawling lateral-sequence diagonal-couplet walk with lateral body bending (research C6 5)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.65,
+      "source": "Jayne and Irschick 1999 fast symmetrical sprawling lizard running trot (research C6, R7-2B Q9d)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

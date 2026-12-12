@@ -1,0 +1,119 @@
+{
+  "kind": 1,
+  "name": "dog",
+  "plan": "quadruped",
+  "about": "domestic dog (Canis familiaris, medium retriever build): broad-chested digitigrade canid with drooping ears and high-carried tail",
+  "aliases": ["hound", "canis_familiaris", "labrador"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "floppy",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "high",
+  "size": {
+    "withers_height": {
+      "mean": 0.531,
+      "sd": 0.033,
+      "range": [0.45, 0.62],
+      "unit": "m",
+      "source": "Thuller et al. 2015 Labrador retriever withers M 0.549 +/- 0.035 m, F 0.513 +/- 0.030 m (research R7-2A Q1)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.19,
+      "source": "Thuller et al. 2015 Labrador trunk-to-withers ratio 1.19-1.20 (research R7-2A Q1)"
+    },
+    "chest_depth": {
+      "share": 0.49,
+      "source": "Thuller et al. 2015 Labrador thoracic depth (withers minus substernal 0.288 m / 0.549 m = 0.525, trimmed for belly clearance; research R7-2A Q1)"
+    },
+    "chest_width": {
+      "share": 0.43,
+      "source": "Thuller et al. 2015 Table 2 Labrador chest width M 24.28 / F 21.92 cm (mean 23.10 / 53.1 cm = 0.435; research R7-2A Q1)"
+    },
+    "rump_width": {
+      "share": 0.37,
+      "source": "Thuller et al. 2015 Table 2 Labrador rump width M 19.78 / F 19.45 cm (mean 19.62 / 53.1 cm = 0.369; research R7-2A Q1)"
+    },
+    "fore_leg_length": {
+      "share": 0.82,
+      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.5% + radius 37.0% + metacarpal 11.4% of withers plus paw (research R7-5 X13)"
+    },
+    "hind_leg_length": {
+      "share": 0.88,
+      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.5% + tibia 33.6% + metatarsal 18.8% of withers (research R7-5 X13)"
+    },
+    "leg_girth": {
+      "share": 0.13,
+      "own": "solid muscular bone and limb thickness of a medium retriever"
+    },
+    "neck_length": {
+      "share": 0.31,
+      "own": "strong compact retriever neck"
+    },
+    "neck_rise": {
+      "share": 0.48,
+      "own": "attentive raised domestic dog head carriage"
+    },
+    "head_length": {
+      "share": 0.43,
+      "source": "Thuller et al. 2015 Labrador skull length 0.233 m / 0.531 m = 0.439 (research R7-2A Q4)"
+    },
+    "head_width": {
+      "share": 0.24,
+      "source": "Thuller et al. 2015 Table 2 Labrador skull width M 13.12 / F 11.90 cm (mean 12.51 / 53.1 cm = 0.236; research R7-2A Q4)"
+    },
+    "snout_share": {
+      "share": 0.40,
+      "source": "Thuller et al. 2015 Labrador muzzle-to-skull ratio 0.395 (research R7-2A Q4)"
+    },
+    "ear_length": {
+      "share": 0.25,
+      "source": "Thuller et al. 2015 Labrador ear length 0.133 m / 0.531 m = 0.250 (research R7-2A Q4)"
+    },
+    "tail_length": {
+      "share": 0.58,
+      "source": "Thuller et al. 2015 Labrador tail-to-withers ratio 0.575 (research R7-2A Q2)"
+    },
+    "tail_girth": {
+      "share": 0.135,
+      "own": "thick otter-like retriever tail"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "domestic dog stockiness variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual head size variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#c89a56",
+    "underside": "#ead8b6",
+    "eye": "#54361c",
+    "claw": "#2c2420"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Maes et al. 2008 Table 2 domestic dog lateral walk at Fr 0.25 (research C2 1a)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Maes et al. 2008 Table 2 domestic dog trot at Fr 1.0; Humphries et al. 2020 Labrador trot stance 43.2% (research C2 1a, R7-5 X13)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.6,
+      "source": "Maes et al. 2008 Table 2 domestic dog rotary gallop above the ~2.5 trot-gallop transition (research C2 1a, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

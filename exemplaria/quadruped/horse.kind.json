@@ -1,0 +1,119 @@
+{
+  "kind": 1,
+  "name": "horse",
+  "plan": "quadruped",
+  "about": "domestic horse (Equus caballus): tall cursorial unguligrade equid with long arched crested neck, elongated wedge head, and solid hooves",
+  "aliases": ["equus_caballus", "steed", "mare"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "unguligrade",
+  "ear_style": "pointed",
+  "headgear": "none",
+  "mane": "ridge",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 1.62,
+      "sd": 0.034,
+      "range": [1.48, 1.76],
+      "unit": "m",
+      "source": "Padilha et al. 2017 adult sport horses withers 1.62 +/- 0.034 m (research R7-2A Q1)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 0.99,
+      "source": "Padilha et al. 2017 body length 1.60 +/- 0.062 m / 1.62 m withers = 0.988 (research R7-2A Q1)"
+    },
+    "chest_depth": {
+      "share": 0.43,
+      "source": "Padilha et al. 2017 barrel height 0.69 m / 1.62 m withers = 0.426 (research R7-2A Q1)"
+    },
+    "chest_width": {
+      "share": 0.26,
+      "source": "Padilha et al. 2017 chest width 0.42 m / 1.62 m withers = 0.259 (research R7-2A Q1)"
+    },
+    "rump_width": {
+      "share": 0.33,
+      "source": "Padilha et al. 2017 hip width 0.54 m / 1.62 m withers = 0.333 (research R7-2A Q1)"
+    },
+    "fore_leg_length": {
+      "share": 0.83,
+      "source": "Kilbourne and Hoffman 2013 FLL 1.340 m / 1.62 m = 0.827; Moller 2017 H 30.9 + R 37.2 + MC 31.0 cm (research C1 1.5)"
+    },
+    "hind_leg_length": {
+      "share": 0.86,
+      "source": "Kilbourne and Hoffman 2013 HLL 1.339 m; Moller 2017 F 42.2 + T 46.2 + MT 37.7 cm (research C1 1.5)"
+    },
+    "leg_girth": {
+      "share": 0.105,
+      "own": "slender cursorial equine legs tapering to narrow cannon bones and solid hooves"
+    },
+    "neck_length": {
+      "share": 0.42,
+      "source": "Padilha et al. 2017 neck length 0.68 +/- 0.042 m / 1.62 m withers = 0.420 (research R7-2A Q2)"
+    },
+    "neck_rise": {
+      "share": 0.74,
+      "own": "proud upright arched equine neck carriage"
+    },
+    "head_length": {
+      "share": 0.39,
+      "source": "Padilha et al. 2017 head length 0.63 +/- 0.021 m / 1.62 m withers = 0.389 (research R7-2A Q4)"
+    },
+    "head_width": {
+      "share": 0.14,
+      "source": "Padilha et al. 2017 head width 0.22 m / 1.62 m withers = 0.136 (research R7-2A Q4)"
+    },
+    "snout_share": {
+      "share": 0.60,
+      "own": "long straight equine muzzle and deep jaw"
+    },
+    "ear_length": {
+      "share": 0.11,
+      "own": "alert upright equine ears"
+    },
+    "tail_length": {
+      "share": 0.58,
+      "own": "long flowing equine tail hanging to the hocks"
+    },
+    "tail_girth": {
+      "share": 0.095,
+      "own": "full hanging tail skirt of coarse horsehair"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "equine barrel and muscle variation" },
+    "legs": { "spread": 0.04, "own": "individual equine limb variation" },
+    "neck": { "spread": 0.05, "own": "Padilha et al. 2017 neck SD 0.042 / 0.68 = 0.062 (trimmed slightly; research R7-2A Q2)" },
+    "head": { "spread": 0.03, "own": "Padilha et al. 2017 head SD 0.021 / 0.63 = 0.033 (research R7-2A Q4)" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#7c4424",
+    "underside": "#9e623a",
+    "eye": "#382214",
+    "claw": "#1f1b18"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Robilliard, Pfau and Wilson 2007 lateral walk below the Fr ~0.35 horse walk-trot transition of Griffin et al. 2004 (research C2 1c, 2)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Robilliard, Pfau and Wilson 2007 symmetrical diagonal trot above Fr ~0.35 (research C2 1c, 2)"
+    },
+    "gallop": {
+      "pattern": "canter",
+      "froude": 2.0,
+      "source": "Robilliard, Pfau and Wilson 2007 Table 1 and Table 4 equine three-beat transverse canter (research C2 1c)"
+    },
+    "idle": {},
+    "attack": { "preset": "stomp" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}
