@@ -14,7 +14,7 @@
       "sd": 0.0071,
       "range": [0.0625, 0.0754],
       "unit": "m",
-      "source": "Hao et al. 2019, J Bionic Eng 16:461, Table 1: Grammostola rosea body length 67.2 +- 7.1 mm, range 62.5-75.4 mm, n=3 (research R7-2F A2)"
+      "source": "Hao et al. 2019, Applied Bionics and Biomechanics 2019:4617212, Table 1: Grammostola rosea body length 67.2 +- 7.1 mm, range 62.5-75.4 mm, n=3 (research R7-2F A2)"
     }
   },
   "numbers": {
@@ -52,7 +52,7 @@
     },
     "leg_length": {
       "share": 0.815,
-      "source": "Hao et al. 2019, J Bionic Eng 16:461, Table 1: Grammostola rosea mean whole-leg length 54.75 mm (L1 60.4, L2 50.4, L3 50.5, L4 57.7 mm) / 67.2 mm body = 0.815, n=3 (research R7-2F A2)"
+      "source": "Hao et al. 2019, Applied Bionics and Biomechanics 2019:4617212, Table 1: Grammostola rosea mean whole-leg length 54.75 mm (L1 60.4, L2 50.4, L3 50.5, L4 57.7 mm) / 67.2 mm body = 0.815, n=3 (research R7-2F A2)"
     },
     "leg_girth": {
       "share": 0.068,
@@ -60,7 +60,7 @@
     },
     "body_clearance": {
       "share": 0.23,
-      "own": "tarantula ventral clearance anchored to Eupalaestrus weijenberghi COM height 13.4-17.0 mm in Silva-Pereyra et al. 2019 Table 3 (research C7 1.21, R7-2F A1)"
+      "own": "tarantula ventral clearance anchored to Eupalaestrus weijenberghi COM height 13.4-17.0 mm in Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 3 (research C7 3.13, R7-2F A1)"
     },
     "femur_share": {
       "share": 0.28,

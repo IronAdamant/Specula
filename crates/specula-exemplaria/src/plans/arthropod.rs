@@ -190,17 +190,17 @@ const RELATIONS: &[RelationDef] = &[
 const TRAITS: &[TraitDef] = &[
     TraitDef {
         name: "build",
-        sd: 0.07,
+        spread: 0.07,
         about: "exoskeleton breadth, carapace depth, abdomen fullness, and leg stoutness",
     },
     TraitDef {
         name: "legs",
-        sd: 0.05,
+        spread: 0.05,
         about: "walking-leg reach and ventral body clearance",
     },
     TraitDef {
         name: "head",
-        sd: 0.05,
+        spread: 0.05,
         about: "head capsule breadth and anterior appendage length",
     },
 ];

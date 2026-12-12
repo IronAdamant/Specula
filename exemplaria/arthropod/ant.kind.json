@@ -19,15 +19,15 @@
   "numbers": {
     "thorax_length": {
       "share": 0.34,
-      "own": "narrow cursorial ant mesosoma (thorax mass 16.09% of body in Guo et al. 2018 Table 1, research C7 1.13; no measured length split)"
+      "own": "narrow cursorial ant mesosoma (thorax mass 16.09% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
     },
     "abdomen_length": {
       "share": 0.44,
-      "own": "bulbous oval ant gaster (abdomen mass 47.19% of body in Guo et al. 2018 Table 1, research C7 1.13; no measured length split)"
+      "own": "bulbous oval ant gaster (abdomen mass 47.19% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
     },
     "head_length": {
       "share": 0.22,
-      "own": "prognathous ant head capsule (head mass 21.75% of body in Guo et al. 2018 Table 1, research C7 1.13; no measured length split)"
+      "own": "prognathous ant head capsule (head mass 21.75% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
     },
     "thorax_width": {
       "share": 0.20,
@@ -63,15 +63,15 @@
     },
     "femur_share": {
       "share": 0.322,
-      "source": "Guo et al. 2018, Front Neurorobot 12:19, Table 1: Cataglyphis fortis mean femur share (2.49+2.82+3.48)/(7.44+8.94+10.93) = 0.322 (research C7 1.12, R7-2F A3)"
+      "source": "Guo et al. 2018, Sci Rep 8:2129, Table 1 (model parameters): Cataglyphis fortis mean femur share (2.49+2.82+3.48)/(7.44+8.94+10.93) = 0.322 (research C7 1.12, R7-2F A3)"
     },
     "tibia_share": {
       "share": 0.310,
-      "source": "Guo et al. 2018, Front Neurorobot 12:19, Table 1: Cataglyphis fortis mean tibia share (2.33+2.74+3.40)/(7.44+8.94+10.93) = 0.310 (research C7 1.12, R7-2F A3)"
+      "source": "Guo et al. 2018, Sci Rep 8:2129, Table 1 (model parameters): Cataglyphis fortis mean tibia share (2.33+2.74+3.40)/(7.44+8.94+10.93) = 0.310 (research C7 1.12, R7-2F A3)"
     },
     "tarsus_share": {
       "share": 0.308,
-      "own": "Cataglyphis fortis tarsus share (0.340 in Guo et al. 2018 Table 1, research C7 1.12) trimmed by 0.032 to keep the rigged coxa socket at 0.060"
+      "own": "Cataglyphis fortis tarsus share (0.340 in Guo et al. 2018, Sci Rep 8:2129, Table 1, research C7 1.12) trimmed by 0.032 to keep the rigged coxa socket at 0.060"
     },
     "appendage_length": {
       "share": 0.48,

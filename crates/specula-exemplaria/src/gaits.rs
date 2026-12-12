@@ -76,7 +76,7 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern {
         name: "tripod",
         phases: &[("l1", 0.0), ("r2", 0.0), ("l3", 0.0), ("r1", 0.50), ("l2", 0.50), ("r3", 0.50)],
-        source: "Mendes et al. 2013, eLife 2:e00231, and Wahl et al. 2015, J Exp Biol 218:3055: alternating insect tripod gait (research C7 2)",
+        source: "Mendes et al. 2013, eLife 2:e00231, and Wahl et al. 2015, J Comp Physiol A 201:645-656: alternating insect tripod gait (research C7 2)",
         walk: false,
     },
     Pattern {
@@ -103,7 +103,7 @@ pub const PATTERNS: &[Pattern] = &[
             ("r3", 0.50),
             ("l4", 0.50),
         ],
-        source: "Weihmann 2013, J Exp Biol 216:1745, Tables 2 and 3, and Silva-Pereyra et al. 2019, J Exp Biol 222:jeb196220: alternating tetrapod spider gait (research C7 3)",
+        source: "Weihmann 2013, PLoS ONE 8(6):e65788, and Silva-Pereyra et al. 2019, PeerJ 7:e7748: alternating tetrapod spider gait (research C7 3, R7-2F A1/A4)",
         walk: true,
     },
 ];
