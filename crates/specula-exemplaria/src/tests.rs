@@ -798,7 +798,7 @@ fn a_number_that_does_not_follow_the_size_is_absolute() {
     let angle = tree.numbers().iter().find(|n| n.name == "angle_1").unwrap();
     let height = tree.numbers().iter().find(|n| n.name == "height").unwrap();
     assert_eq!((angle.exponent, angle.share), (0.0, 84.0));
-    for size in [0.05, 0.3, 2.0] {
+    for size in [0.05, 0.3, 0.8] {
         let text = format!(r#"{{"kind": 1, "name": "bare_defaults", "plan": "tree", "about": "a tree of defaults", "size": {{"dbh": {{"mean": {size}, "unit": "m", "own": "x"}}}}, "numbers": {{"angle_2": {{"share": 70, "own": "x"}}}}}}"#);
         let s = resolve(&Kind::parse(&text).unwrap(), None).unwrap().draw(None);
         assert_eq!(s.get("angle_1"), 84.0, "at a {size} m trunk");

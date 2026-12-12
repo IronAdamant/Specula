@@ -139,7 +139,7 @@ pub const STUMP: f64 = 0.3;
 /// The least and most of a flare's widening (a share of the trunk's radius at the ground) and of
 /// its height, metres.
 pub const FLARE: [f64; 2] = [0.0, 1.5];
-pub const FLARE_HEIGHT: [f64; 2] = [0.0, 200.0];
+pub const FLARE_HEIGHT: [f64; 2] = [0.0, 60.0];
 /// Where along each branch its own foliage is carried as pipes (shares of its length).
 pub const PIPES: [f64; 4] = [0.4, 0.6, 0.8, 1.0];
 /// A branch's base radius at most this share of what its parent's polygon holds there.
@@ -181,12 +181,18 @@ pub const SKIRT: f64 = 0.35;
 /// under 1, so the weights are not too low.
 pub const WORK_VERTEX: u64 = 400;
 pub const WORK_PROBE: u64 = 60;
-/// The least and most of each number the recipe's `tree` takes (where its geometry breaks, or a
-/// position no longer holds a recipe's step): height, trunk diameter, a crown's depth or
-/// radius, a branching angle, a length share, the pipe exponent, the lean, a leaf card's side.
-pub const HEIGHT: [f64; 2] = [0.05, 200.0];
-pub const DBH: [f64; 2] = [0.001, 20.0];
-pub const CROWN: [f64; 2] = [0.001, 200.0];
+/// The least and most of each number the recipe's `tree` takes (game-realistic tree sizes where
+/// `f32` positions keep every ring chord well above weld precision): height, trunk diameter, a
+/// crown's depth or radius, a branching angle, a length share, the pipe exponent, the lean, a
+/// leaf card's side.
+pub const HEIGHT: [f64; 2] = [0.05, 60.0];
+pub const DBH: [f64; 2] = [0.001, 6.0];
+pub const CROWN: [f64; 2] = [0.001, 60.0];
+/// The most a tree may be taller than its trunk is wide (`height / dbh`): past this, extreme thin
+/// poles at tall heights push their top rings toward `f32` weld precision (at 60 m, `dbh` is at
+/// least 0.24 m, keeping every ring chord well above `f32` ULP). Real game trees sit well below
+/// this (the library's three species run 17 to 65).
+pub const MAX_SLENDERNESS: f64 = 250.0;
 pub const ANGLE: [f64; 2] = [0.5, 175.0];
 pub const LENGTH: [f64; 2] = [0.01, 1.5];
 pub const PIPE: [f64; 2] = [1.5, 3.0];
@@ -763,6 +769,22 @@ impl TreeSpec {
         // The trunk is never pruned: it must be a tube the mesh holds.
         if 0.5 * self.dbh < MIN_RADIUS {
             return Err(refuse("dbh", false, format!("a trunk {} m across is thinner than the mesh's least ring ({MIN_RADIUS} m in radius): give dbh at least {} m", self.dbh, 2.0 * MIN_RADIUS), self.dbh, 2.0 * MIN_RADIUS));
+        }
+        // Extreme thin poles at tall heights approach f32 weld precision at the top; refuse by name.
+        if (self.height as f32) > (MAX_SLENDERNESS * self.dbh) as f32 {
+            let ratio = self.height / self.dbh;
+            return Err(refuse(
+                "dbh",
+                false,
+                format!(
+                    "a tree {} m tall on a trunk {} m across is {ratio:.1} times as tall as its trunk is wide (at most {MAX_SLENDERNESS}): extreme thin poles approach f32 weld precision at the top; give dbh at least {:.4} m or lower height",
+                    self.height,
+                    self.dbh,
+                    self.height / MAX_SLENDERNESS,
+                ),
+                ratio,
+                MAX_SLENDERNESS,
+            ));
         }
         if self.crown_depth > self.height {
             return Err(refuse("crown_depth", false, format!("the crown is {} m deep on a tree {} m tall: a crown is no deeper than its tree", self.crown_depth, self.height), self.crown_depth, self.height));

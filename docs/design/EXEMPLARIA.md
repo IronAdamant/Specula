@@ -789,7 +789,10 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   `(M A / (r sin(π/n)) + r' sin φ) / cos a` at both its rings, about `r tan φ` with no margin,
   and the trunk, straight, always holds it); the build's stat line says each (`pruned`), and the
   cards are all built on what is kept. The trunk is never pruned: a `dbh` under 0.2 mm is
-  refused by name. A
+  refused by name, and the ranges are clamped to game-realistic tree sizes (`height` 0.05 to 60 m,
+  `dbh` 0.001 to 6 m, `crown_depth` and `crown_radius` 0.001 to 60 m, `flare_height` 0 to 60 m)
+  with a slenderness ceiling (`height / dbh <= 250`, refused by name as `dbh`) so extreme thin
+  poles at tall heights never approach `f32` weld precision. A
   leaning tree's foot is sunk so the lean takes its highest point to the ground; a branch
   the lean takes below the ground raises the rest by as much. **Counted
   before it is built**, as ceilings (exact where nothing is pruned): at most 96, 512 and 1,024
@@ -812,7 +815,8 @@ after the others, its name at the end of the `use {...}` line, its arm in the di
   numbers (`aim_1_top`, `flare` and `flare_height` the fourth slice's); counts, angles and shares have exponent 0, so one a kind leaves out is the plan's
   default in its own unit (a spruce's: 84° at the crown's base, five to a whorl); the library's
   trees set each by its mean all the same (a test holds it). The ranges are the generator's own limits (a test holds them inside it).
-  **One relation**, `crown_within_height`; that a child is thinner than its parent is the
+  **Two relations**, `crown_within_height` and `trunk_holds_height` (`height <= 250 · trunk_diameter`);
+  that a child is thinner than its parent is the
   generator's pipe rule, not a number's. A trait, `crown`, moves the crown's radius and depth
   together. Options `crown_shape`, `orders`, `foliage` (`broad`, `needles`), `season` (`leaf`,
   `bare`). The leaf mask is a texture graph the plan writes into the recipe (`textures`): broad

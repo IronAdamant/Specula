@@ -405,8 +405,8 @@ fn each_rule_prunes_and_the_tree_stays_closed() {
     let short = TreeSpec { orders: vec![order(12, 60.0, 0.3, 80.0, 0.1, 137.5, 1), order(60, 45.0, 0.01, 80.0, 0.1, 137.5, 1)], ..broadleaf(2.0, 0.03, 4) };
     // Crowded: 512 second-order branches on four first-order ones a millimetre long.
     let crowded = TreeSpec { orders: vec![order(4, 60.0, 0.01, 80.0, 0.1, 137.5, 1), order(512, 45.0, 1.0, 80.0, 0.1, 137.5, 1)], ..broadleaf(0.3, 0.004, 6) };
-    // Thin: every branch of a 2 m tree with a 4 mm trunk.
-    let thin = TreeSpec { orders: every_branch(64), ..broadleaf(2.0, 0.004, 8) };
+    // Thin: every branch of a 0.8 m tree with a 4 mm trunk.
+    let thin = TreeSpec { orders: every_branch(64), ..broadleaf(0.8, 0.004, 8) };
     for (k, spec) in [short, crowded, thin].iter().enumerate() {
         let t = spec.build(u64::MAX).unwrap();
         assert!(t.stats.pruned[k] > 0, "rule {k}: {:?}", t.stats);
@@ -471,13 +471,14 @@ fn random_524_is_closed_with_every_branch() {
     assert!(low <= 1e-6 && low >= -2.0 * t.stats.base_radius * dmath::sin_f64(spec.lean.to_radians()) - 1e-6, "it stands on the ground: {:?}", t.wood.bounds());
 }
 
-/// Found by the plan's soundness search (random_149): a tall thin column with one order.
+/// Found by the plan's soundness search (random_149, scaled into the clamped 60 m ceiling with
+/// the same crown ratio, whorl and angle spread): a tall thin column with one order.
 #[test]
 fn a_tall_thin_column_of_one_order_is_closed() {
     let spec = TreeSpec {
-        height: 102.9994,
+        height: 51.5,
         dbh: 0.2802,
-        crown_depth: 33.8139,
+        crown_depth: 16.9,
         crown_radius: 0.7127,
         crown: Crown::Column,
         orders: vec![Order { angle_top: 27.12, ..order(48, 11.36, 0.1444, 29.84, 0.6888, 249.1, 8) }],
@@ -728,14 +729,16 @@ fn the_bends_bound_keeps_every_triangle_and_leaves_off_what_it_cannot() {
 
 /// The trunk needs no bend rule: at the corners of the generator's ranges (the shortest tree on
 /// the widest flared foot of 32 sides, leaning its most, with a whorl spacing at its least; the
-/// tallest on the thinnest trunk) every triangle of its tube is at least the margin times the
-/// modeller's least ([`least_band_area`], "The trunk").
+/// tallest at the slenderness ceiling; the thinnest legal trunk at its tallest) every triangle of
+/// its tube is at least the margin times the modeller's least ([`least_band_area`], "The trunk").
 #[test]
 fn every_trunk_triangle_keeps_the_margin_at_the_ranges_corners() {
     let floor = BEND_MARGIN * f64::from(crate::mesh::MIN_TRIANGLE_AREA);
     let squat = TreeSpec { orders: vec![order(MAX_COUNT[0], 60.0, 1.0, 80.0, 0.1, 137.5, 1)], crown_depth: HEIGHT[0], pipe: PIPE[0], lean: LEAN[1], flare: FLARE[1], flare_height: FLARE_HEIGHT[1], ..broadleaf(HEIGHT[0], 0.24, 5) };
-    let tall = TreeSpec { orders: every_branch(64), lean: LEAN[1], flare: FLARE[1], flare_height: 1.0, ..broadleaf(HEIGHT[1], DBH[0], 6) };
-    for (name, spec, sides) in [("squat", squat, 32), ("tall", tall, 10)] {
+    let tall = TreeSpec { orders: every_branch(64), lean: LEAN[1], flare: FLARE[1], flare_height: 1.0, ..broadleaf(HEIGHT[1], HEIGHT[1] / MAX_SLENDERNESS, 6) };
+    let slender = TreeSpec { orders: every_branch(64), lean: LEAN[1], flare: FLARE[1], flare_height: 0.05, ..broadleaf(MAX_SLENDERNESS * DBH[0], DBH[0], 7) };
+    for (name, spec, sides) in [("squat", squat, 32), ("tall", tall, 32), ("slender", slender, 10)] {
+        assert!(spec.check(u64::MAX).is_ok(), "{name} must be a legal corner");
         assert_eq!(spec.trunk_sides(), sides, "{name}");
         let sk = spec.grow().unwrap();
         let (wood, _, _) = spec.mesh(&sk);
@@ -903,4 +906,251 @@ fn a_build_past_its_count_is_refused_by_name() {
     let er = held_to(&c, 101, 101, 10).unwrap_err();
     assert_eq!((er.field, er.limit, er.max), ("orders", true, Some(100.0)), "{er:?}");
     assert!(held_to(&c, 98, 100, 10).is_err(), "wood other than its branches make");
+}
+
+/// Extreme out-of-game heights (150–200 m) and extreme thin poles at tall heights are refused
+/// by name rather than building a mesh whose top rings approach f32 weld precision; a tree at
+/// the height and slenderness ceiling (`HEIGHT[1]`, `HEIGHT[1] / MAX_SLENDERNESS`) still builds
+/// closed.
+#[test]
+fn extreme_heights_and_slender_poles_are_refused_by_name() {
+    let style = Style::parse(STYLE).unwrap();
+    // 150–200 m thin-trunked trees refused by height (both API and recipe).
+    for (h, d) in [(150.0, 0.2), (200.0, 0.001), (200.0, 0.5)] {
+        let spec = broadleaf(h, d, 3);
+        let er = spec.check(u64::MAX).unwrap_err();
+        assert_eq!((er.field, er.limit, er.max), ("height", false, Some(HEIGHT[1])), "{h} m / {d} m: {er:?}");
+        assert_eq!(spec.build(u64::MAX).unwrap_err().field, "height");
+        let text = format!(
+            r#"{{ "recipe": 1, "name": "giant", "seed": 3, "parts": [ {{ "name": "tree", "material": "bark",
+               "generate": {{ "op": "tree", "height": {h}, "dbh": {d}, "crown_depth": 20, "crown_radius": 5 }} }} ] }}"#
+        );
+        let er = build(&text, &BuildParams::new(&style)).unwrap_err();
+        assert_eq!(er.path, "parts[0].generate.height", "{er:?}");
+    }
+    // Extreme thin poles inside HEIGHT are refused by dbh with the slenderness ratio.
+    for (h, d) in [(60.0, 0.001), (60.0, 0.1), (60.0, 0.23), (20.0, 0.01)] {
+        let spec = broadleaf(h, d, 4);
+        let er = spec.check(u64::MAX).unwrap_err();
+        assert_eq!((er.field, er.limit, er.max), ("dbh", false, Some(MAX_SLENDERNESS)), "{h} m / {d} m: {er:?}");
+        assert!(er.measured.is_some_and(|m| (m - h / d).abs() < 1e-9), "{er:?}");
+        assert_eq!(spec.build(u64::MAX).unwrap_err().field, "dbh");
+        let text = format!(
+            r#"{{ "recipe": 1, "name": "pole", "seed": 4, "parts": [ {{ "name": "tree", "material": "bark",
+               "generate": {{ "op": "tree", "height": {h}, "dbh": {d}, "crown_depth": 5, "crown_radius": 2 }} }} ] }}"#
+        );
+        let er = build(&text, &BuildParams::new(&style)).unwrap_err();
+        assert_eq!(er.path, "parts[0].generate.dbh", "{er:?}");
+    }
+    // Clamped upper ceilings on dbh, crown and flare_height refuse past their limits.
+    assert_eq!(TreeSpec { dbh: DBH[1] + 1.0, ..broadleaf(20.0, 1.0, 1) }.check(u64::MAX).unwrap_err().field, "dbh");
+    assert_eq!(TreeSpec { crown_radius: CROWN[1] + 1.0, ..broadleaf(20.0, 1.0, 1) }.check(u64::MAX).unwrap_err().field, "crown_radius");
+    assert_eq!(TreeSpec { flare_height: FLARE_HEIGHT[1] + 1.0, ..broadleaf(20.0, 1.0, 1) }.check(u64::MAX).unwrap_err().field, "flare_height");
+    // The tallest legal slender tree builds 100% closed with every branch order and thinnest pipe.
+    let edge = TreeSpec {
+        orders: every_branch(64),
+        crown_depth: HEIGHT[1] - 0.1,
+        crown_radius: CROWN[1],
+        pipe: PIPE[0],
+        lean: LEAN[1],
+        ..broadleaf(HEIGHT[1], HEIGHT[1] / MAX_SLENDERNESS, 5)
+    };
+    let t = edge.build(u64::MAX).unwrap();
+    assert_eq!(open_edges(&t.wood), 0, "{:?}", t.stats);
+    accounted(&edge, &t);
+}
+
+/// Direct checks on [`least_band_area`] closing surviving mutation gaps:
+/// (1) the tip segment (`i + 1 == segs`) with both straight and bent last ring (`* cos_a`);
+/// (2) interior band first term vs second term independently, with taper (`r(i)` vs `r(i+1)`);
+/// (3) flooring ring radii under [`MIN_RADIUS`] inside `least_band_area` (as `grow` calls it
+/// before its own flooring pass).
+#[test]
+fn least_band_area_covers_tip_band_both_terms_and_floor() {
+    let sides = 6usize;
+    let (s, _) = sin_cos(180.0 / sides as f64); // sin(30°) = 0.5
+    // (1a) Straight branch whose tip segment is short and thin: the tip band is the unique minimum.
+    let pts = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 2.002, 0.0]];
+    let rad = [0.01, 0.01, 2e-4];
+    let want_tip = 2e-4 * s * 0.002;
+    let got = least_band_area(&pts, &rad, sides);
+    assert!((got - want_tip).abs() <= 1e-12 * want_tip, "straight tip: got {got}, want {want_tip}");
+
+    // (1b) Bent at the last ring (60° turn into the tip segment): `cos_a = cos(30°)`.
+    let (s60, c60) = sin_cos(60.0);
+    let l_tip = 0.002;
+    let pts_bent_tip = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [l_tip * s60, 2.0 + l_tip * c60, 0.0]];
+    let (_, cos30) = sin_cos(30.0);
+    let want_bent_tip = 2e-4 * s * l_tip * cos30;
+    let got_bent_tip = least_band_area(&pts_bent_tip, &rad, sides);
+    assert!((got_bent_tip - want_bent_tip).abs() <= 1e-12 * want_bent_tip, "bent tip: got {got_bent_tip}, want {want_bent_tip}");
+    assert!(got_bent_tip < want_tip * 0.9, "bend at last ring lowers tip bound by cos(30°)");
+
+    // (2a) Interior band where term 1 (`r(i) * s * (l * cos_a - r(i+1) * sin_phi)`) is strictly
+    // smaller than term 2: seg 0 -> seg 1 bends 60° (so ring 1 has cos_a = cos 30°), seg 1 -> seg 2
+    // is straight (ring 2 has cos_b = 1.0, sin_phi = sin 30°), uniform radius `r`, long tip.
+    let l1 = 0.02;
+    let r = 0.002;
+    let pts_t1 = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [l1 * s60, 1.0 + l1 * c60, 0.0],
+        [(l1 + 1.0) * s60, 1.0 + (l1 + 1.0) * c60, 0.0],
+    ];
+    let rad_u = [r, r, r];
+    let (sin30, _) = sin_cos(30.0);
+    let want_t1 = r * s * (l1 * cos30 - r * sin30);
+    let term_2 = r * s * (l1 * 1.0 - r * sin30);
+    assert!(want_t1 < term_2 * 0.9, "term 1 must be strictly smaller than term 2");
+    let got_t1 = least_band_area(&pts_t1, &rad_u, sides);
+    assert!((got_t1 - want_t1).abs() <= 1e-12 * want_t1, "interior term 1: got {got_t1}, want {want_t1}");
+
+    // (2b) Interior band where term 2 (`r(i+1) * s * (l * cos_b - r(i) * sin_phi)`) is strictly
+    // smaller than term 1, with taper `r0 > r1`: seg 0 is straight at ring 0 (cos_a = 1), bends
+    // 60° at ring 1 (cos_b = cos 30°, sin_phi = sin 30°), long seg 1 and tip.
+    let (r0, r1) = (0.003, 0.001);
+    let l0 = 0.01;
+    let pts_t2 = [
+        [0.0, 0.0, 0.0],
+        [0.0, l0, 0.0],
+        [1.0 * s60, l0 + 1.0 * c60, 0.0],
+        [2.0 * s60, l0 + 2.0 * c60, 0.0],
+    ];
+    let rad_taper = [r0, r1, r1];
+    let term_1 = r0 * s * (l0 * 1.0 - r1 * sin30);
+    let want_t2 = r1 * s * (l0 * cos30 - r0 * sin30);
+    let swapped = r1 * s * (l0 * cos30 - r1 * sin30);
+    assert!(want_t2 < term_1 * 0.5 && want_t2 < swapped * 0.9, "tapered term 2 must be distinct from term 1 and un-tapered");
+    let got_t2 = least_band_area(&pts_t2, &rad_taper, sides);
+    assert!((got_t2 - want_t2).abs() <= 1e-12 * want_t2, "interior tapered term 2: got {got_t2}, want {want_t2}");
+
+    // (3) Radii below MIN_RADIUS are floored to MIN_RADIUS inside `least_band_area`.
+    let pts_floor = [[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.2, 0.0], [0.0, 0.205, 0.0]];
+    let sub_min = least_band_area(&pts_floor, &[1e-3, 1e-6, 1e-6], sides);
+    let at_min = least_band_area(&pts_floor, &[1e-3, MIN_RADIUS, MIN_RADIUS], sides);
+    let want_floor = MIN_RADIUS * s * 0.005;
+    assert!((sub_min - at_min).abs() <= 1e-15 && (sub_min - want_floor).abs() <= 1e-12 * want_floor, "floored: {sub_min} vs {at_min} vs {want_floor}");
+}
+
+/// The 4th pruning rule (`bent`) prunes at `BEND_MARGIN = 4.0` times `MIN_TRIANGLE_AREA` (checked
+/// against literal `4.0`, so any change to `BEND_MARGIN` fails this test): on a single sharply
+/// curving branch, the bisected threshold splits right at `4e-10 m²`.
+#[test]
+fn bend_pruning_threshold_holds_at_four_times_min_area() {
+    assert_eq!(BEND_MARGIN, 4.0);
+    let min_area = f64::from(crate::mesh::MIN_TRIANGLE_AREA);
+    let expected_floor = 4.0 * min_area;
+    let make = |len_share: f64| TreeSpec {
+        height: 0.5,
+        dbh: 0.02,
+        crown_depth: 0.4,
+        crown_radius: 0.1,
+        crown: Crown::Column,
+        orders: vec![Order { angle_top: 90.0, aim_top: 0.0, ..order(1, 90.0, len_share, 0.0, 0.9, 137.5, 1) }],
+        pipe: 2.0,
+        lean: 0.0,
+        spread: 0.0,
+        flare: 0.0,
+        flare_height: 0.0,
+        leaves: None,
+        seed: 1,
+    };
+    assert_eq!(make(0.05).grow().unwrap().pruned[3], 1, "short curved branch must be pruned as bent");
+    assert_eq!(make(1.0).grow().unwrap().pruned[3], 0, "long curved branch must be kept");
+    let (mut lo, mut hi) = (0.05, 1.0);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if make(mid).grow().unwrap().pruned[3] == 1 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let sk_hi = make(hi).grow().unwrap();
+    assert_eq!((sk_hi.pruned, sk_hi.branches.len()), ([0, 0, 0, 0, 0], 2));
+    let br = &sk_hi.branches[1];
+    let area_hi = least_band_area(&br.points, &br.radii, SIDES[1] as usize);
+    assert!(area_hi >= expected_floor && area_hi < 4.01 * min_area, "just kept: area {area_hi} against {expected_floor}");
+    let scale = lo / hi;
+    let origin = br.points[0];
+    let pts_lo: Vec<P> = br.points.iter().map(|p| add(origin, mul(sub(*p, origin), scale))).collect();
+    let area_lo = least_band_area(&pts_lo, &br.radii, SIDES[1] as usize);
+    assert!(area_lo <= expected_floor && area_lo > 3.99 * min_area, "just pruned: area {area_lo} against {expected_floor}");
+    let t_lo = make(lo).build(u64::MAX).unwrap();
+    let t_hi = make(hi).build(u64::MAX).unwrap();
+    assert_eq!((t_lo.stats.branches[1], t_lo.stats.pruned[3], open_edges(&t_lo.wood)), (0, 1, 0));
+    assert_eq!((t_hi.stats.branches[1], t_hi.stats.pruned[3], open_edges(&t_hi.wood)), (1, 0, 0));
+}
+
+/// Envelope probes (`WORK_PROBE = 60`) are charged in both [`TreeSpec::count`] and
+/// [`TreeSpec::build`], counting `reach` (march + bisect) and `trim` (initial check plus every
+/// bisection step): pins exact probe counts and work charges so dropping `WORK_PROBE` or any
+/// probe increment fails.
+#[test]
+fn probes_are_charged_at_work_probe_in_count_and_build() {
+    assert_eq!((WORK_VERTEX, WORK_PROBE), (400, 60));
+    // Trunk-only tree: zero probes, work is purely vertex work.
+    let bare_trunk = TreeSpec { orders: Vec::new(), ..broadleaf(4.0, 0.2, 1) };
+    let sk0 = bare_trunk.grow().unwrap();
+    let t0 = bare_trunk.build(u64::MAX).unwrap();
+    let c0 = bare_trunk.count();
+    assert_eq!(sk0.probes, 0);
+    assert_eq!(c0.work, c0.vertices * 400);
+    assert_eq!(t0.stats.work, t0.wood.positions.len() as u64 * 400);
+
+    // One horizontal branch in a Column crown: `far = 2 * (2.0625 + 0.9375) = 6.0`,
+    // `step = 6.0 / 48 = 0.125` (exact binary fraction), so `i = 1..=16` lie strictly inside
+    // `2.0625` and `i = 17` (`2.125`) exits -> 17 march probes + `BISECT` (14) = 31 reach probes.
+    let single = |len_share: f64| TreeSpec {
+        height: 4.0,
+        dbh: 0.2,
+        crown_depth: 0.9375,
+        crown_radius: 2.0625,
+        crown: Crown::Column,
+        orders: vec![Order { angle_top: 90.0, aim_top: 90.0, ..order(1, 90.0, len_share, 90.0, 0.0, 137.5, 1) }],
+        pipe: 2.0,
+        lean: 0.0,
+        spread: 0.0,
+        flare: 0.0,
+        flare_height: 0.0,
+        leaves: None,
+        seed: 1,
+    };
+    let untrimmed_spec = single(0.5);
+    let trimmed_spec = single(1.5);
+    let c = untrimmed_spec.count();
+    let s1 = SEGMENTS[1] as u64;
+    let max_probes_1 = u64::from(MARCH + BISECT) + (s1 + 1) * u64::from(BISECT + 1);
+    assert_eq!(c.work, c.vertices * 400 + max_probes_1 * 60);
+
+    let sk_u = untrimmed_spec.grow().unwrap();
+    let t_u = untrimmed_spec.build(u64::MAX).unwrap();
+    let reach_probes = 17 + u64::from(BISECT);
+    let want_u_probes = reach_probes + (s1 + 1);
+    let v_work_u = t_u.wood.positions.len() as u64 * 400;
+    assert_eq!(t_u.stats.trimmed, 0);
+    assert_eq!(sk_u.probes, want_u_probes);
+    assert_eq!(t_u.stats.work, v_work_u + want_u_probes * 60);
+
+    let sk_t = trimmed_spec.grow().unwrap();
+    let t_t = trimmed_spec.build(u64::MAX).unwrap();
+    let want_t_probes = reach_probes + (s1 + 1) * u64::from(BISECT + 1);
+    let v_work_t = t_t.wood.positions.len() as u64 * 400;
+    assert_eq!(t_t.stats.trimmed, 1);
+    assert_eq!(sk_t.probes, want_t_probes);
+    assert_eq!(t_t.stats.work, v_work_t + want_t_probes * 60);
+    assert_eq!(t_t.stats.work - t_u.stats.work, u64::from(BISECT) * (s1 + 1) * 60);
+    assert!(t_t.stats.work <= c.work);
+
+    // Multi-order tree with leaves: `count()` and `build()` both include probe work at 60/probe.
+    let multi = TreeSpec { leaves: Some(Leaves { cards: 30, size: 0.4 }), ..broadleaf(12.0, 0.4, 7) };
+    let cm = multi.count();
+    let max_probes_m: u64 = (1..=MAX_ORDERS)
+        .map(|k| u64::from(cm.branches[k]) * (u64::from(MARCH + BISECT) + (SEGMENTS[k] as u64 + 1) * u64::from(BISECT + 1)))
+        .sum();
+    assert_eq!(cm.work, (cm.vertices + 4 * u64::from(cm.cards)) * 400 + max_probes_m * 60);
+    let sk_m = multi.grow().unwrap();
+    let t_m = multi.build(u64::MAX).unwrap();
+    let vm = (t_m.wood.positions.len() + t_m.leaves.positions.len()) as u64 * 400;
+    assert!(sk_m.probes > 0 && t_m.stats.work == vm + sk_m.probes * 60 && t_m.stats.work <= cm.work);
 }

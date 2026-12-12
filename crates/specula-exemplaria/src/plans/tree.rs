@@ -23,12 +23,13 @@
 //! (its radius by the pipe rule, at most 0.85 of what its parent's polygon holds; a branch
 //! thinner where it leaves than the generator's least ring, `specula_model::tree::MIN_RADIUS`,
 //! 0.1 mm, is left off), so no number moves a face onto another; the ranges below are the
-//! generator's own limits (`specula_model::tree`, a test holds them inside), each where its
-//! geometry stops being a tree or a position no longer holds a recipe's step: a height from
-//! 5 cm to 200 m, a trunk from 1 mm to 20 m, a crown from 1 cm, an angle to 175° from its
-//! parent, every count to the ceilings that keep a tree under 60,000 triangles (96, 512 and 1,024
-//! branches by order, 4,096 cards: 57,856 at their most). **One relation**: the crown is no
-//! deeper than the tree is tall ([`RELATIONS`]). That a child is thinner than its parent is the
+//! generator's own limits (`specula_model::tree`, a test holds them inside), clamped to
+//! game-realistic tree sizes where `f32` positions stay well clear of weld collapse: a height
+//! from 5 cm to 60 m, a trunk from 1 mm to 6 m, a crown from 1 mm to 60 m, an angle to 175° from
+//! its parent, every count to the ceilings that keep a tree under 60,000 triangles (96, 512 and
+//! 1,024 branches by order, 4,096 cards: 57,856 at their most). **Two relations**: the crown is
+//! no deeper than the tree is tall, and the tree is no more than 250 times as tall as its trunk
+//! is wide ([`RELATIONS`]). That a child is thinner than its parent is the
 //! generator's pipe rule, not a number's: the plan has no radius but the trunk's.
 //!
 //! **What a seed varies**: the size (so the height and the crown with it), the crown's fullness
@@ -46,7 +47,7 @@ pub struct Tree;
 /// The plan.
 pub static PLAN: Tree = Tree;
 
-static SIZE: SizeDef = SizeDef { name: "dbh", unit: Unit::Metre, mean: 0.3, sd: 0.05, range: [0.0001, 1000.0], about: "the trunk's diameter at breast height, 1.3 m" };
+static SIZE: SizeDef = SizeDef { name: "dbh", unit: Unit::Metre, mean: 0.3, sd: 0.05, range: [0.001, 6.0], about: "the trunk's diameter at breast height, 1.3 m" };
 
 const fn n(name: &'static str, unit: Unit, share: f64, exponent: f64, traits: &'static [(&'static str, f64)], range: [f64; 2], about: &'static str) -> NumberDef {
     NumberDef { name, unit, share, exponent, traits, range, about }
@@ -58,10 +59,10 @@ use Unit::{Degree as D, Metre as M, Ratio as R};
 /// a share of the size for the four that follow it, and for every number of exponent 0 (a count,
 /// an angle, a ratio, a card's side) its value in its own unit, which the frame takes as it is.
 static NUMBERS: [NumberDef; 33] = [
-    n("trunk_diameter", M, 1.0, 1.0, &[], [0.001, 20.0], "the trunk's diameter at breast height (the size)"),
-    n("height", M, 62.0, 0.9, &[], [0.05, 200.0], "ground to the crown's top"),
-    n("crown_depth", M, 37.0, 0.9, &[("crown", 1.0)], [0.001, 200.0], "the live crown, its lowest branch to its top"),
-    n("crown_radius", M, 9.6, 0.5, &[("crown", 1.0)], [0.001, 200.0], "the crown's widest reach from the trunk"),
+    n("trunk_diameter", M, 1.0, 1.0, &[], [0.001, 6.0], "the trunk's diameter at breast height (the size)"),
+    n("height", M, 62.0, 0.9, &[], [0.05, 60.0], "ground to the crown's top"),
+    n("crown_depth", M, 37.0, 0.9, &[("crown", 1.0)], [0.001, 60.0], "the live crown, its lowest branch to its top"),
+    n("crown_radius", M, 9.6, 0.5, &[("crown", 1.0)], [0.001, 60.0], "the crown's widest reach from the trunk"),
     n("branches_1", R, 60.0, 0.0, &[], [1.0, 96.0], "first-order branches, on the trunk"),
     n("branches_2", R, 300.0, 0.0, &[], [1.0, 512.0], "second-order branches, in all"),
     n("branches_3", R, 600.0, 0.0, &[], [1.0, 1024.0], "third-order branches, in all"),
@@ -95,14 +96,25 @@ static NUMBERS: [NumberDef; 33] = [
 
 /// Three of the recipe's steps.
 const GAP: f64 = 0.0003;
+/// The generator's slenderness ceiling (`specula_model::tree::MAX_SLENDERNESS`, held equal by a test).
+const MAX_SLENDERNESS: f64 = 250.0;
 
-static RELATIONS: [RelationDef; 1] = [RelationDef {
-    name: "crown_within_height",
-    terms: &[("height", 1.0), ("crown_depth", -1.0)],
-    margin: GAP,
-    yields: "crown_depth",
-    about: "the crown is no deeper than the tree is tall (its base at or above the ground)",
-}];
+static RELATIONS: [RelationDef; 2] = [
+    RelationDef {
+        name: "crown_within_height",
+        terms: &[("height", 1.0), ("crown_depth", -1.0)],
+        margin: GAP,
+        yields: "crown_depth",
+        about: "the crown is no deeper than the tree is tall (its base at or above the ground)",
+    },
+    RelationDef {
+        name: "trunk_holds_height",
+        terms: &[("trunk_diameter", MAX_SLENDERNESS), ("height", -1.0)],
+        margin: GAP,
+        yields: "trunk_diameter",
+        about: "the tree is no more than 250 times as tall as its trunk is wide (refuses extreme thin poles whose top rings approach f32 weld precision)",
+    },
+];
 
 static TRAITS: [TraitDef; 1] = [TraitDef { name: "crown", spread: 0.06, about: "the crown's radius and depth together: a fuller or a thinner crown" }];
 
@@ -189,8 +201,8 @@ impl Plan for Tree {
             ("lean", Json::from(v("lean"))),
             ("spread", Json::from(v("spread"))),
             ("flare", Json::from(v("flare"))),
-            // (The generator's ceiling of 200 m is a trunk of 20 m at ten times: never past it.)
-            ("flare_height", m((v("flare_height") * v("trunk_diameter")).min(200.0))),
+            // (The generator's ceiling of 60 m is a trunk of 6 m at ten times: never past it.)
+            ("flare_height", m((v("flare_height") * v("trunk_diameter")).min(60.0))),
         ];
         w.category("tree");
         if leafy {

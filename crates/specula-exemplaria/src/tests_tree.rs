@@ -205,6 +205,9 @@ fn the_plans_ranges_lie_inside_the_generators() {
     within("trunk_diameter", g::DBH);
     within("crown_depth", g::CROWN);
     within("crown_radius", g::CROWN);
+    assert!(PLAN.size().range[0] >= g::DBH[0] && PLAN.size().range[1] <= g::DBH[1], "size: {:?} outside {:?}", PLAN.size().range, g::DBH);
+    let slender = PLAN.relations().iter().find(|r| r.name == "trunk_holds_height").expect("trunk_holds_height relation");
+    assert_eq!(slender.terms, &[("trunk_diameter", g::MAX_SLENDERNESS), ("height", -1.0)]);
     for k in 1..=3 {
         within(&format!("branches_{k}"), [0.0, f64::from(g::MAX_COUNT[k - 1])]);
         within(&format!("angle_{k}"), g::ANGLE);
@@ -238,15 +241,15 @@ fn the_plans_ranges_lie_inside_the_generators() {
 fn the_tree_builds_whole_at_its_limits() {
     let style = style();
     let least = at(&|n| n.range[0]);
-    let most = at(&|n| if n.name == "crown_depth" { 199.9 } else { n.range[1] });
+    let most = at(&|n| if n.name == "crown_depth" { 59.9 } else { n.range[1] });
     let corner = at(&|n| match n.name {
         "height" => 0.05,
         "crown_depth" => 0.0495,
         _ => n.range[0],
     });
     let tall_corner = at(&|n| match n.name {
-        "height" => 200.0,
-        "crown_depth" => 199.9995,
+        "height" => 60.0,
+        "crown_depth" => 59.9995,
         _ => n.range[1],
     });
     let mut count = 0;
@@ -272,15 +275,25 @@ fn the_tree_builds_whole_at_its_limits() {
         let e = resolve(&Kind::parse(&text).unwrap(), None).unwrap_err();
         assert_eq!((e.code, e.path.clone()), ("outside_plan", format!("numbers.{}.mean", n.name)), "{e}");
     }
-    // The relation, past its margin: refused, naming it.
+    // Both relations, past their margins: refused, naming each.
     let past = at(&|n| match n.name {
         "height" => 1.0,
         "crown_depth" => 1.0,
+        "trunk_diameter" => 0.01,
         _ => n.range[0],
     });
     let e = kind("past", FIXED, &past, NO_TRAIT).unwrap_err();
     assert_eq!(e.code, "outside_plan", "{e}");
     assert!(e.relation.as_ref().is_some_and(|x| x.relation == "crown_within_height"), "{e}");
+    let pole = at(&|n| match n.name {
+        "height" => 60.0,
+        "crown_depth" => 20.0,
+        "trunk_diameter" => 0.1,
+        _ => n.range[0],
+    });
+    let e = kind("pole", FIXED, &pole, NO_TRAIT).unwrap_err();
+    assert_eq!(e.code, "outside_plan", "{e}");
+    assert!(e.relation.as_ref().is_some_and(|x| x.relation == "trunk_holds_height"), "{e}");
 }
 
 /// The soundness search ("For the plans' lanes"): random accepted kinds, any size from a
@@ -640,28 +653,221 @@ fn each_kinds_stump_stays_in_its_notes_range_over_120_seeds() {
 /// The ranges the kinds' notes give.
 const STUMP_RANGES: [(&str, f64, f64); 3] = [("norway_spruce", 1.08, 1.20), ("pedunculate_oak", 1.08, 1.16), ("silver_birch", 1.04, 1.14)];
 
-/// The largest tree the ranges allow (200 m, its crown as deep and wide as they go, every count
-/// and card at its most) with the thinnest branches they allow (the pipe exponent at its least,
-/// so a parent's radius is shared out thinnest), on a trunk at its least, at a tenth of a metre
-/// and at its most, at three seeds: its wood closed, the only open edges the cards' own. The bend
-/// rule's margin is derived in exact arithmetic; this holds it where `f32` positions are coarsest.
+/// The largest tree the clamped ranges allow (60 m, its crown as deep and wide as they go, every
+/// count and card at its most) with the thinnest branches they allow (the pipe exponent at its
+/// least, so a parent's radius is shared out thinnest), on a trunk at the slenderness ceiling
+/// (0.241 m), at 1 m and at its most (6 m), at three seeds: its wood closed, the only open edges
+/// the cards' own; and extreme out-of-game heights (150–200 m) or thin poles at 60 m (1 mm, 10 cm)
+/// are cleanly refused by name.
 #[test]
 fn the_largest_tree_with_the_thinnest_branches_is_closed() {
     let style = style();
-    for trunk in [0.001, 0.1, 20.0] {
+    let rest = format!(r#"{NO_TRAIT}, "crown_shape": "ellipsoid", "orders": "three", "foliage": "broad", "season": "leaf""#);
+    // Extreme 150–200 m thin-trunked trees are refused by height.
+    for (h, trunk) in [(150.0, 0.2), (200.0, 0.001), (200.0, 0.5)] {
         let numbers = at(&|n| match n.name {
-            "height" => 200.0,
-            "crown_depth" => 199.9995,
+            "height" => h,
+            "crown_depth" => 20.0,
+            "trunk_diameter" => trunk,
+            _ => n.range[0],
+        });
+        let e = kind("too_tall", FIXED, &numbers, &rest).unwrap_err();
+        assert_eq!((e.code, e.path.as_str()), ("outside_plan", "numbers.height.mean"), "{h} m / {trunk} m: {e}");
+    }
+    // Extreme thin poles at max height are refused by `trunk_holds_height`.
+    for trunk in [0.001, 0.1] {
+        let numbers = at(&|n| match n.name {
+            "height" => 60.0,
+            "crown_depth" => 59.9995,
             "pipe" => n.range[0],
             "trunk_diameter" => trunk,
             _ => n.range[1],
         });
-        let rest = format!(r#"{NO_TRAIT}, "crown_shape": "ellipsoid", "orders": "three", "foliage": "broad", "season": "leaf""#);
-        let r = kind("largest", FIXED, &numbers, &rest).unwrap_or_else(|e| panic!("the largest tree is refused: {e}"));
+        let e = kind("too_slender", FIXED, &numbers, &rest).unwrap_err();
+        assert_eq!(e.code, "outside_plan", "{trunk}: {e}");
+        assert!(e.relation.as_ref().is_some_and(|x| x.relation == "trunk_holds_height"), "{trunk}: {e}");
+    }
+    for trunk in [0.241, 1.0, 6.0] {
+        let numbers = at(&|n| match n.name {
+            "height" => 60.0,
+            "crown_depth" => 59.9995,
+            "pipe" => n.range[0],
+            "trunk_diameter" => trunk,
+            _ => n.range[1],
+        });
+        let r = kind("largest", FIXED, &numbers, &rest).unwrap_or_else(|e| panic!("the largest tree ({trunk} m) is refused: {e}"));
         for seed in 1..=3u64 {
             let m = whole(&r, Some(seed), &style).unwrap_or_else(|e| panic!("trunk {trunk} seed {seed}: {e}"));
             let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
             println!("trunk {trunk} seed {seed}: open edges {}, branches {}, pruned {}, least radius {}", m.open_edges, j.get("branches").unwrap(), j.get("pruned").unwrap(), j.get("least_radius").unwrap());
+        }
+    }
+}
+
+/// Visual check helper (env-gated on `SPECULA_TREE_CAPTURES=<dir>`): renders each of the three
+/// library tree kinds (`norway_spruce`, `pedunculate_oak`, `silver_birch`) to `<dir>/<name>.png`
+/// as a 3-panel sheet (front in leaf with baked alpha-cutout mask, 3/4 view in leaf, front bare
+/// wood) so visual reviewers can inspect crown silhouette, foliage coverage, branching and root
+/// flare without needing a GPU.
+#[test]
+fn capture_tree_species_when_requested() {
+    let Some(dir) = std::env::var_os("SPECULA_TREE_CAPTURES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("create SPECULA_TREE_CAPTURES dir");
+    for r in trees() {
+        let bark = r.kind.roles.get("bark").map_or("#6a5a48", String::as_str);
+        let leaf = r.kind.roles.get("leaf").map_or("#4f7a3a", String::as_str);
+        let st = Style::parse(&format!(
+            r#"{{ "style": "capture", "materials": {{ "bark": {{ "color": "{bark}" }}, "leaf": {{ "color": "{leaf}" }} }} }}"#
+        ))
+        .unwrap();
+        let (_, leafy) = built(&r, None, &st).unwrap();
+        let mut bare_r = r.clone();
+        bare_r.kind.options.insert("season".into(), "bare".into());
+        let (_, bare) = built(&bare_r, None, &st).unwrap();
+        let (pw, ph) = (320u32, 360u32);
+        let sw = pw * 3;
+        let mut sheet = vec![0u8; (sw * ph * 4) as usize];
+        let b = leafy.bounds;
+        render_panel(&mut sheet, sw, &leafy, b, Panel { x_off: 0, w: pw, h: ph, az_deg: 0.0, el_deg: 6.0 });
+        render_panel(&mut sheet, sw, &leafy, b, Panel { x_off: pw, w: pw, h: ph, az_deg: 55.0, el_deg: 14.0 });
+        render_panel(&mut sheet, sw, &bare, b, Panel { x_off: 2 * pw, w: pw, h: ph, az_deg: 0.0, el_deg: 6.0 });
+        let png = specula_core::png::encode_rgba8(sw, ph, &sheet, specula_core::deflate::Level::Fast);
+        let out = dir.join(format!("{}.png", r.kind.name));
+        std::fs::write(&out, &png).expect("write tree png");
+        println!("captured {} ({} x {}, {} KB)", out.display(), sw, ph, png.len() / 1024);
+    }
+}
+
+struct Panel {
+    x_off: u32,
+    w: u32,
+    h: u32,
+    az_deg: f64,
+    el_deg: f64,
+}
+
+fn render_panel(sheet: &mut [u8], sheet_w: u32, m: &Model, bounds: specula_model::Bounds, p: Panel) {
+    let (x_off, w, h) = (p.x_off, p.w, p.h);
+    let (sa, ca) = dmath::sin_cos_deg(p.az_deg);
+    let (se, ce) = dmath::sin_cos_deg(p.el_deg);
+    let right = [ca, 0.0, -sa];
+    let up = [-sa * se, ce, -ca * se];
+    let fwd = [sa * ce, se, ca * ce];
+    let cx = 0.5 * (f64::from(bounds.min[0]) + f64::from(bounds.max[0]));
+    let cy = 0.5 * (f64::from(bounds.min[1]) + f64::from(bounds.max[1]));
+    let cz = 0.5 * (f64::from(bounds.min[2]) + f64::from(bounds.max[2]));
+    let size = bounds.size();
+    let span_x = dmath::hypot_f64(f64::from(size[0]), f64::from(size[2])).max(1.0);
+    let span_y = f64::from(size[1]).max(1.0);
+    let scale = (0.86 * f64::from(w) / span_x).min(0.86 * f64::from(h) / span_y);
+    let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let proj = |p: [f64; 3]| -> [f64; 3] {
+        let q = [p[0] - cx, p[1] - cy, p[2] - cz];
+        [0.5 * f64::from(w) + dot3(q, right) * scale, 0.52 * f64::from(h) - dot3(q, up) * scale, dot3(q, fwd)]
+    };
+    let ground_y = proj([cx, 0.0, cz])[1];
+    // Background sky gradient + soft ground strip below y = 0.
+    for py in 0..h {
+        let t = f64::from(py) / f64::from(h.max(1));
+        let bg = if f64::from(py) >= ground_y {
+            [176u8, 184, 166, 255]
+        } else {
+            [
+                (212.0 + 20.0 * t) as u8,
+                (226.0 + 14.0 * t) as u8,
+                (242.0 + 6.0 * t) as u8,
+                255,
+            ]
+        };
+        for px in 0..w {
+            let o = ((py * sheet_w + x_off + px) * 4) as usize;
+            sheet[o..o + 4].copy_from_slice(&bg);
+        }
+    }
+    let mut zbuf = vec![f64::NEG_INFINITY; (w * h) as usize];
+    let light = {
+        let l = [0.55f64, 0.75, 0.36];
+        let len = dot3(l, l).sqrt();
+        [l[0] / len, l[1] / len, l[2] / len]
+    };
+    let mesh = &m.lods[0];
+    let has_uvs = mesh.uvs.len() == mesh.positions.len();
+    for part in &mesh.parts {
+        let tex = m.extras.textures.iter().find(|(k, _)| *k == part.material).map(|(_, t)| t.as_ref());
+        let is_leaf = part.material.starts_with("leaf");
+        let ix = &mesh.indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+        for tri in ix.as_chunks::<3>().0 {
+            let p3 = |i: u32| mesh.positions[i as usize].map(f64::from);
+            let n3 = |i: u32| mesh.normals[i as usize].map(f64::from);
+            let c3 = |i: u32| mesh.colors[i as usize];
+            let uv2 = |i: u32| if has_uvs { mesh.uvs[i as usize].map(f64::from) } else { [0.0, 0.0] };
+            let s = [proj(p3(tri[0])), proj(p3(tri[1])), proj(p3(tri[2]))];
+            let area = (s[1][0] - s[0][0]) * (s[2][1] - s[0][1]) - (s[1][1] - s[0][1]) * (s[2][0] - s[0][0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let x0 = (dmath::floor_f64(s[0][0].min(s[1][0]).min(s[2][0])).max(0.0) as u32).min(w.saturating_sub(1));
+            let x1 = (dmath::ceil_f64(s[0][0].max(s[1][0]).max(s[2][0])).max(0.0) as u32).min(w.saturating_sub(1));
+            let y0 = (dmath::floor_f64(s[0][1].min(s[1][1]).min(s[2][1])).max(0.0) as u32).min(h.saturating_sub(1));
+            let y1 = (dmath::ceil_f64(s[0][1].max(s[1][1]).max(s[2][1])).max(0.0) as u32).min(h.saturating_sub(1));
+            let (n0, n1, n2) = (n3(tri[0]), n3(tri[1]), n3(tri[2]));
+            let (c0, c1, c2) = (c3(tri[0]), c3(tri[1]), c3(tri[2]));
+            let (u0, u1, u2) = (uv2(tri[0]), uv2(tri[1]), uv2(tri[2]));
+            for py in y0..=y1 {
+                let fy = f64::from(py) + 0.5;
+                for px in x0..=x1 {
+                    let fx = f64::from(px) + 0.5;
+                    let w0 = ((s[1][0] - fx) * (s[2][1] - fy) - (s[1][1] - fy) * (s[2][0] - fx)) / area;
+                    let w1 = ((s[2][0] - fx) * (s[0][1] - fy) - (s[2][1] - fy) * (s[0][0] - fx)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 {
+                        continue;
+                    }
+                    let z = w0 * s[0][2] + w1 * s[1][2] + w2 * s[2][2];
+                    let zi = (py * w + px) as usize;
+                    if z <= zbuf[zi] {
+                        continue;
+                    }
+                    let mut rgb = [
+                        w0 * f64::from(c0[0]) + w1 * f64::from(c1[0]) + w2 * f64::from(c2[0]),
+                        w0 * f64::from(c0[1]) + w1 * f64::from(c1[1]) + w2 * f64::from(c2[1]),
+                        w0 * f64::from(c0[2]) + w1 * f64::from(c1[2]) + w2 * f64::from(c2[2]),
+                    ];
+                    if let Some(t) = tex {
+                        let u = w0 * u0[0] + w1 * u1[0] + w2 * u2[0];
+                        let v = w0 * u0[1] + w1 * u1[1] + w2 * u2[1];
+                        let fu = u - dmath::floor_f64(u);
+                        let fv = v - dmath::floor_f64(v);
+                        let tx = (dmath::floor_f64(fu * f64::from(t.size)) as usize).min(t.size as usize - 1);
+                        let ty = (dmath::floor_f64(fv * f64::from(t.size)) as usize).min(t.size as usize - 1);
+                        let to = (ty * t.size as usize + tx) * 4;
+                        let alpha = f64::from(t.base_color[to + 3]) / 255.0;
+                        if t.alpha_cutoff > 0.0 && alpha < f64::from(t.alpha_cutoff) {
+                            continue;
+                        }
+                        rgb = [
+                            f64::from(t.base_color[to]),
+                            f64::from(t.base_color[to + 1]),
+                            f64::from(t.base_color[to + 2]),
+                        ];
+                    }
+                    let nx = w0 * n0[0] + w1 * n1[0] + w2 * n2[0];
+                    let ny = w0 * n0[1] + w1 * n1[1] + w2 * n2[1];
+                    let nz = w0 * n0[2] + w1 * n1[2] + w2 * n2[2];
+                    let nl = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+                    let ndl = (nx * light[0] + ny * light[1] + nz * light[2]) / nl;
+                    let diff = if is_leaf { ndl.abs() * 0.65 + 0.35 } else { ndl.max(0.0) * 0.72 + 0.28 };
+                    zbuf[zi] = z;
+                    let o = ((py * sheet_w + x_off + px) * 4) as usize;
+                    sheet[o] = (rgb[0] * diff).clamp(0.0, 255.0) as u8;
+                    sheet[o + 1] = (rgb[1] * diff).clamp(0.0, 255.0) as u8;
+                    sheet[o + 2] = (rgb[2] * diff).clamp(0.0, 255.0) as u8;
+                    sheet[o + 3] = 255;
+                }
+            }
         }
     }
 }
