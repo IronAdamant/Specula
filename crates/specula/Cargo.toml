@@ -15,6 +15,7 @@ specula-gpu = { workspace = true }
 specula-model = { workspace = true }
 specula-formae = { workspace = true }
 specula-exemplaria = { workspace = true }
+specula-effectus = { workspace = true }
 specula-anim = { workspace = true }
 specula-gltf = { workspace = true }
 specula-protocol = { workspace = true }

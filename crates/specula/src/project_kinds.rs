@@ -378,6 +378,21 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 out.push(Problem { file: path.to_owned(), severity: "error", code: "invalid_sprite_sheet".into(), at: e.at, message: e.message, offset: None });
             }
         }
+        // A project's own effect: an entry and its numbers (checked against the entry) or a whole
+        // effect (Scintilla's checks, photosensitivity included). Parsed here, on the writer's
+        // thread, and kept for the engine thread (`crate::effectus::warm`).
+        FileKind::Effectus => {
+            if crate::effectus::name_of(path).is_none() {
+                out.push(Problem { file: path.to_owned(), severity: "error", code: "invalid_name".into(), at: String::new(), message: "an effect file is assets/effects/<name>.json, the name 1 to 64 of A-Z a-z 0-9 _ - .".into(), offset: None });
+            }
+            match Json::parse(text) {
+                Err(e) => out.push(Problem { file: path.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) }),
+                Ok(j) => match specula_effectus::ProjectEffect::parse(&j).and_then(|p| p.compose(None, None)) {
+                    Err(e) => out.push(Problem { file: path.to_owned(), severity: "error", code: e.code.clone(), at: e.field.clone(), message: crate::effectus::clean(&e.message), offset: None }),
+                    Ok(_) => crate::effectus::warm(&std::sync::Arc::from(text), crate::project::text_hash(text)),
+                },
+            }
+        }
         // Notes are prose (the style configurator's): any text.
         FileKind::StyleNotes => {}
         // The game file: its format, with where a problem is and what to write.

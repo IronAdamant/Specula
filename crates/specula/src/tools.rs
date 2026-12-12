@@ -443,6 +443,10 @@ pub struct Tools {
     start: Option<std::sync::Arc<crate::startgate::StartGate>>,
     /// Where everything is, and what each session was last told of it (see [`crate::orient`]).
     pub(crate) orient: std::sync::Arc<crate::orient::Shared>,
+    /// The project's and the world's effects as this engine last read them: components are
+    /// composed and checked for flashing on the caller's thread from them
+    /// ([`crate::effectus_compose::on_caller`]), and `effectus_get` colours by them.
+    pub(crate) effects: std::sync::Arc<crate::effectus::Published>,
 }
 
 impl Tools {
@@ -484,12 +488,19 @@ impl Tools {
             audio: None,
             start: None,
             orient: Default::default(),
+            effects: Default::default(),
         }
     }
 
     /// The orientation's facts, shared with the engine thread (which sets them).
     pub(crate) fn shared_orient(&self) -> std::sync::Arc<crate::orient::Shared> {
         std::sync::Arc::clone(&self.orient)
+    }
+
+    /// This engine's effects as its effect library publishes them (`vfx::Library::published`).
+    pub fn with_effects(mut self, effects: std::sync::Arc<crate::effectus::Published>) -> Tools {
+        self.effects = effects;
+        self
     }
 
     /// The gate the engine opens when its loop begins: calls before that wait for it.
@@ -769,6 +780,9 @@ pub enum CallerThread {
     /// The `exemplar_*` tools: the library of sample assets is read here (pure); a take writes
     /// through `project_write`.
     Exemplar,
+    /// The `effectus_*` tools: the library of effects is read and its entries composed here
+    /// (pure: nothing of the world is read).
+    Effectus,
 }
 
 impl CallerThread {
@@ -790,6 +804,7 @@ impl CallerThread {
             // (Every recipe of a folder: listed and waited for on the caller's thread, with the studio's.)
             "model_build_all" => CallerThread::Studio,
             n if n.starts_with("formae_") => CallerThread::Formae,
+            n if n.starts_with("effectus_") => CallerThread::Effectus,
             n if n.starts_with("lex_") => CallerThread::Lex,
             n if n.starts_with("studio_") => CallerThread::Studio,
             n if n.starts_with("project_") => CallerThread::Project,
@@ -833,6 +848,7 @@ impl CallerThread {
             CallerThread::Memory => "memory_* tools read and write the project's notes on your connection: read what the project remembers before the playtest, and note what it showed after",
             CallerThread::Formae => "formae_* tools read the shape library on your connection: look forms up before or after the playtest",
             CallerThread::Exemplar => "exemplar_* tools read the library of sample assets and write a copy into the project on your connection: take kinds before the playtest",
+            CallerThread::Effectus => "effectus_* tools read the library of effects on your connection: look entries up before or after the playtest (a step may world_set a vfx component with its args)",
         }
     }
 }
@@ -939,21 +955,38 @@ impl Tools {
                 Some(CallerThread::Formae) => return crate::formae_tools::call(session, name, arguments),
                 // The library of sample assets is pure; a take is a project_write on this thread.
                 Some(CallerThread::Exemplar) => return crate::exemplar_tools::call(self, session, name, arguments),
+                // The library of effects is pure: its catalogue and its entries are answered on this thread.
+                Some(CallerThread::Effectus) => return crate::effectus_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
             }
         };
-        let command = match parsed {
+        let mut command = match parsed {
             Ok(c) => c,
             Err(e) => {
                 self.evidence_refused(session, made);
                 return ToolOutput::error(argument_error(&e).to_pretty());
             }
         };
+        // What a component or a subject plays is composed and checked for flashing here, off
+        // the engine thread (up to a budget a call: the rest wait for a worker).
+        let effect_note = match crate::effectus_compose::on_caller(&mut command, &self.effects) {
+            Ok(n) => n,
+            Err(e) => {
+                self.evidence_refused(session, made);
+                return ToolOutput::error(e.to_json().to_pretty());
+            }
+        };
+        let entity_check = matches!(&command, Command::Vfx(crate::vfx_tools::VfxCall::Check { subject: crate::vfx_tools::Subject::Entity(_), .. }));
         let mut out = self.send(session, command);
+        if entity_check {
+            out = crate::vfx_tools::finish_entity_check(out, &self.effects);
+        }
         if out.is_error {
             self.evidence_refused(session, made);
+        } else if let Some(note) = effect_note {
+            out = crate::vfx_tools::with_effect_note(out, note);
         }
         if name == "agent_hello" && !out.is_error {
             // The trace attributes this session's calls to its agent from now on.
@@ -1778,6 +1811,7 @@ pub(crate) fn parse_env(args: &Json) -> Result<EnvPatch, String> {
         ssao: effect_arg(args, "ssao", crate::effects::SsaoPatch::parse)?,
         wind: effect_arg(args, "wind", crate::effects::WindPatch::parse)?,
         physics: effect_arg(args, "physics", crate::physics::PhysicsPatch::parse)?,
+        wind_history: None,
     };
     world::check_env(&patch).map_err(value_error)?;
     Ok(patch)
@@ -2356,7 +2390,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
             (
                 "vfx",
                 described(
-                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
+                    "A visual effect at the entity (cosmetic: never read by the simulation): an effect name (vfx_get lists built-ins and the world's own) or {effect, params? {rate, size, speed, alpha, intensity (x multipliers), tint (sRGB colour multiplied in; pale built-ins take a family colour), light (true/false), seed}, start (world time s or \"now\"; default now: one-shot bursts play then), to ([x,y,z]: where its beams end) or to_entity (an entity id: beams follow it, and are not drawn while it is gone)}; false removes it. Particles are a function of world time, so captures repeat; vfx_preview films an effect, vfx_check checks its budget and readability",
                 ),
             ),
             (
@@ -3152,6 +3186,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::formae_tools::definitions())
     .chain(crate::catalog::definitions())
     .chain(crate::exemplar_tools::definitions())
+    .chain(crate::effectus_tools::definitions())
     .chain(crate::trace_tools::definitions())
     .chain(crate::editor_tools::definitions())
     .chain(crate::inputguard_tools::definitions())

@@ -1,0 +1,16 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'fire', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "A brazier's flames: a flipbook of tongues rising from a small bowl, a hot core and a flickering warm light. Fire's own colours (tint dims or warms them).",
+    "emitters": [
+      {"name": "flames", "rate": 26, "lifetime": [0.55, 0.9], "shape": {"kind": "disc", "radius": 0.16},
+       "direction": [0, 1, 0], "spread_deg": 10, "speed": [0.35, 0.7], "gravity": [0, 1.4, 0], "drag": 1.2,
+       "noise": {"strength": 0.22, "frequency": 1.6, "speed": 1.2},
+       "size": [[0, 0.32], [0.35, 0.42], [1, 0.12]], "size_random": [0.8, 1.15],
+       "color": [[0, "#ffd27a"], [0.3, "#ff7a1f"], [1, "#c2410c"]], "alpha": [[0, 0], [0.12, 1], [0.7, 0.8], [1, 0]],
+       "emissive": 1.7, "rotation_deg": [-12, 12], "texture": "flame", "flipbook": {"cols": 4, "rows": 4, "fps": 18, "random_start": true},
+       "blend": "additive", "soft": 0.12, "priority": 3},
+      {"name": "core", "rate": 10, "lifetime": [0.3, 0.5], "shape": {"kind": "disc", "radius": 0.08}, "speed": [0.1, 0.3],
+       "gravity": [0, 0.8, 0], "size": [[0, 0.22], [1, 0.1]], "color": "#ffd27a", "alpha": [[0, 0], [0.2, 0.8], [1, 0]],
+       "emissive": 2.0, "texture": "soft", "blend": "additive", "soft": 0.08, "priority": 3}
+    ],
+    "light": {"color": "#ff7a1f", "intensity": 2.2, "range": 4.5, "offset": [0, 0.35, 0], "flicker": 0.22, "flicker_hz": 2.6}}}

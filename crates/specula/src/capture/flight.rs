@@ -1589,4 +1589,47 @@ mod tests {
             assert!(out.is_error && format!("{:?}", out.content).contains("shutting down"));
         }
     }
+
+    /// A capture waits for the compositions of the effects near its view and for nothing else,
+    /// and one that gave up waiting says in its answer how many instances it did not draw and why
+    /// (review 2 of the particle lane: three identical captures drew 1, 3 and 5 of 8 bolts and
+    /// said nothing; a capture of empty space waited 11.4 s for effects 4 km away).
+    #[test]
+    fn a_capture_waits_only_for_effects_near_its_view_and_says_what_it_did_not_draw() {
+        let Some(mut e) = engine("fx_wait") else { return };
+        if !e.workers_threaded() {
+            crate::skip_test("flight::fx_wait", "the workers run inline here: a composition is never pending");
+            return;
+        }
+        e.clock.set_paused(true);
+        let mut s = crate::world::SpawnSpec::new(crate::world::Shape::Group);
+        s.name = Some("fxwait".into());
+        // Arguments no other test composes (the composition store is shared in the process).
+        s.vfx = Some(specula_scintilla::VfxSpec { args: Some(Json::parse(r#"{"radius": 0.0911, "height": 1.1733}"#).unwrap()), ..specula_scintilla::VfxSpec::new("fire") });
+        let w = Writer::new("t", Some("t"));
+        e.world.commit(&mut e.swarm, 0, w, journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(s, "t").map(|x| x.id)).unwrap();
+        // Empty space 5 km away: nothing to wait for, so the capture is not parked.
+        let far = ask(&mut e, "sight_frame", r#"{"width": 160, "height": 90, "eye": [5000, 2, 10], "target": [5000, 1, 0], "ids": false}"#, 1, soon());
+        assert!(e.capture_waiters.is_empty(), "a capture far from every effect does not wait for one");
+        let (_, far) = run(&mut e, &[&far], |_| {});
+        let near_view = crate::vfx::View::of(&crate::sight::Camera::new(specula_core::math::Vec3::new(0.0, 1.0, 4.0), specula_core::math::Vec3::ZERO, 50.0), 160, 90);
+        assert!(e.vfx_waiting_in(&[near_view], false) >= 1 || e.vfx.library.composing() == 0, "the composition near the view is waited for");
+        assert!(!format!("{:?}", far[0].content).contains("effect instance"), "{:?}", far[0].content);
+        // A capture of it whose deadline leaves no time to wait: served at once, without the
+        // composition (no worker's answer is taken before it is drawn), and it says so.
+        if e.vfx.library.composing() > 0 {
+            let near = ask(&mut e, "sight_frame", r#"{"width": 160, "height": 90, "eye": [0, 1, 4], "target": [0, 0, 0], "ids": false}"#, 2, Instant::now() + Duration::from_millis(1500));
+            e.serve_captures();
+            let (_, out) = run(&mut e, &[&near], |_| {});
+            let text = format!("{:?}", out[0].content);
+            assert!(text.contains("1 effect instance not drawn: 1 composing on a worker"), "{text}");
+        }
+        // Once back, the same capture draws it and says nothing of effects.
+        e.effects_composed_wait();
+        let again = ask(&mut e, "sight_frame", r#"{"width": 160, "height": 90, "eye": [0, 1, 4], "target": [0, 0, 0], "ids": false}"#, 3, soon());
+        let (_, out) = run(&mut e, &[&again], |_| {});
+        let text = format!("{:?}", out[0].content);
+        assert!(!text.contains("effect instance"), "{text}");
+        assert!(e.vfx.capture.instances == 1 && e.vfx.capture.not_drawn == 0, "{}", e.vfx.capture.to_json());
+    }
 }

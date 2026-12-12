@@ -1117,6 +1117,7 @@ pub fn night(world: &mut GameWorld<'_>) {
             ..Default::default()
         }),
         physics: None,
+        wind_history: None,
     };
     if let Err(e) = world.set_env(&patch) {
         eprintln!("sepulcra: lighting: {e}");

@@ -99,19 +99,39 @@ pub fn check_name(name: &str, at: &str) -> Result<()> {
     }
 }
 
+/// Arguments a `vfx` component may give its effect.
+pub const MAX_ARGS: usize = 32;
+/// Characters of a text argument (a colour `#rrggbb`).
+pub const MAX_ARG_TEXT: usize = 16;
+
 /// The `vfx` component.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VfxSpec {
-    /// A built-in effect or one of the world's (`vfx_get` lists them).
+    /// A built-in effect, one of the world's (`vfx_get` lists them), a project's own or an entry
+    /// of the library of effects (`effectus_list`).
     pub effect: String,
     pub params: Params,
     /// World time the effect starts at. `None` in a request: now (the world fills it in).
     pub start: Option<f64>,
+    /// The library entry's arguments (`{"radius": 0.4, "core": "#9cff4f"}`), checked against the
+    /// entry where the world is written; `None` (and an empty object) is its defaults. Only an
+    /// effect with arguments hashes them, so worlds without any hash as before.
+    pub args: Option<Json>,
+    /// Where its beams go: a world point (`None`: no target, or [`VfxSpec::to_entity`]).
+    pub to: Option<[f32; 3]>,
+    /// Where its beams go: an entity's position, followed as it moves (`None`: no target, or
+    /// [`VfxSpec::to`]). Held as the id, as parents and joints are (a save and a load keep ids).
+    /// While the entity is gone (deleted, or not in the world loaded) the beams are not drawn,
+    /// and they come back with it (an undone delete).
+    pub to_entity: Option<u64>,
 }
+
+/// The farthest a `to` point may be on each axis (metres).
+pub const MAX_TO: f32 = 1.0e6;
 
 impl VfxSpec {
     pub fn new(effect: impl Into<String>) -> VfxSpec {
-        VfxSpec { effect: effect.into(), params: Params::default(), start: None }
+        VfxSpec { effect: effect.into(), params: Params::default(), start: None, args: None, to: None, to_entity: None }
     }
 
     /// From `"name"` or `{effect, params?, start?}`. (`false` / `null` removing the component is
@@ -123,9 +143,9 @@ impl VfxSpec {
             return Ok(VfxSpec::new(name));
         }
         if v.as_object().is_none() {
-            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, params?, start?} (false removes it)").value(v));
+            return Err(VfxError::new("bad_type", "vfx", "'vfx' must be an effect name or {effect, args?, params?, start?, to?, to_entity?} (false removes it)").value(v));
         }
-        read::keys(v, &at, &["effect", "params", "start"])?;
+        read::keys(v, &at, &["effect", "args", "params", "start", "to", "to_entity"])?;
         let effect = v.get("effect").and_then(Json::as_str).ok_or_else(|| VfxError::new("missing_field", "vfx.effect", "'vfx.effect' is required: the effect's name (vfx_get lists them)"))?;
         check_name(effect, "vfx.effect")?;
         let params = match v.get("params") {
@@ -133,11 +153,26 @@ impl VfxSpec {
             Some(p) => Params::parse(p, &at.key("params"))?,
         };
         let start = parse_start(v, &at)?;
-        Ok(VfxSpec { effect: effect.to_owned(), params, start })
+        let args = parse_args(v.get("args"))?;
+        let to = match v.get("to") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::vec3(t, &at.key("to"), MAX_TO)?),
+        };
+        let to_entity = match v.get("to_entity") {
+            None | Some(Json::Null) => None,
+            Some(t) => Some(read::int(t, &at.key("to_entity"), 1, u64::MAX >> 1)?),
+        };
+        if to.is_some() && to_entity.is_some() {
+            return Err(VfxError::new("invalid_value", "vfx.to", "'vfx' takes 'to' (a world point) or 'to_entity' (an entity's id), not both"));
+        }
+        Ok(VfxSpec { effect: effect.to_owned(), params, start, args, to, to_entity })
     }
 
     pub fn to_json(&self) -> Json {
         let mut f = vec![("effect", Json::from(self.effect.as_str()))];
+        if let Some(a) = &self.args {
+            f.push(("args", a.clone()));
+        }
         let p = self.params.to_json();
         if p.as_object().is_some_and(|o| !o.is_empty()) {
             f.push(("params", p));
@@ -145,20 +180,100 @@ impl VfxSpec {
         if let Some(s) = self.start {
             f.push(("start", Json::from(s)));
         }
+        if let Some(t) = self.to {
+            f.push(("to", Json::arr(t.map(Json::from))));
+        }
+        if let Some(id) = self.to_entity {
+            f.push(("to_entity", Json::from(id)));
+        }
         Json::obj(f)
     }
 
+    /// Hashes the target only when there is one, so components without one (every world saved
+    /// before targets existed) hash exactly as before.
     pub fn hash_into(&self, h: &mut StableHasher) {
         h.write_str("vfx");
         h.write_str(&self.effect);
         self.params.hash_into(h);
         h.write_f64(self.start.unwrap_or(0.0));
+        if let Some(a) = &self.args {
+            h.write_str("args");
+            hash_json(a, h);
+        }
+        if let Some(t) = self.to {
+            h.write_str("to");
+            t.iter().for_each(|v| h.write_f32(*v));
+        }
+        if let Some(id) = self.to_entity {
+            h.write_str("to_entity");
+            h.write_u64(id);
+        }
     }
 
     /// Approximate heap bytes (the world's memory accounting).
     pub fn heap_bytes(&self) -> usize {
-        self.effect.capacity()
+        self.effect.capacity() + self.args.as_ref().map_or(0, |a| a.to_string().len() * 2)
     }
+}
+
+/// Hashes a JSON value by its exact content (numbers by their bits).
+pub fn hash_json(v: &Json, h: &mut StableHasher) {
+    match v {
+        Json::Null => h.write_u8(0),
+        Json::Bool(b) => {
+            h.write_u8(1);
+            h.write_bool(*b);
+        }
+        Json::Num(n) => {
+            h.write_u8(2);
+            h.write_f64(*n);
+        }
+        Json::Str(s) => {
+            h.write_u8(3);
+            h.write_str(s);
+        }
+        Json::Arr(a) => {
+            h.write_u8(4);
+            h.write_u64(a.len() as u64);
+            a.iter().for_each(|x| hash_json(x, h));
+        }
+        Json::Obj(o) => {
+            h.write_u8(5);
+            h.write_u64(o.len() as u64);
+            for (k, x) in o {
+                h.write_str(k);
+                hash_json(x, h);
+            }
+        }
+    }
+}
+
+/// `vfx.args`: an object of at most [`MAX_ARGS`] arguments, each a number, `true`/`false`, a
+/// short text (a colour) or `[r, g, b]`, by snake_case names. What each entry takes is checked
+/// against the entry where the world is written; an empty object is no arguments.
+fn parse_args(v: Option<&Json>) -> Result<Option<Json>> {
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(None) };
+    let o = v.as_object().ok_or_else(|| VfxError::new("bad_type", "vfx.args", "'vfx.args' must be an object of the effect's arguments: {name: value} (effectus_get lists them)").value(v))?;
+    if o.len() > MAX_ARGS {
+        return Err(VfxError::new("too_many", "vfx.args", format!("'vfx.args' has {} arguments; at most {MAX_ARGS}", o.len())).allowed(format!("0..={MAX_ARGS}")));
+    }
+    for (k, x) in o {
+        let field = format!("vfx.args.{}", k.chars().take(64).collect::<String>());
+        if k.is_empty() || k.len() > 64 || !k.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(VfxError::new("invalid_value", field, "an argument's name is 1 to 64 of a-z 0-9 _"));
+        }
+        let ok = match x {
+            Json::Num(n) => n.is_finite(),
+            Json::Bool(_) | Json::Null => true,
+            Json::Str(s) => s.chars().count() <= MAX_ARG_TEXT,
+            Json::Arr(a) => a.len() == 3 && a.iter().all(|c| c.as_f64().is_some_and(f64::is_finite)),
+            Json::Obj(_) => false,
+        };
+        if !ok {
+            return Err(VfxError::new("bad_type", field, format!("an argument is a number, true or false, a text of at most {MAX_ARG_TEXT} characters (a colour \"#rrggbb\") or [r, g, b]")).value(x));
+        }
+    }
+    Ok((!o.is_empty()).then(|| v.clone()))
 }
 
 fn parse_start(v: &Json, at: &Path) -> Result<Option<f64>> {
@@ -415,6 +530,14 @@ mod tests {
         assert_eq!(e.field, "vfx.params.rate");
         assert_eq!(VfxSpec::parse(&Json::from("a/b")).unwrap_err().code, "invalid_value");
         assert_eq!(VfxSpec::parse(&Json::parse("{}").unwrap()).unwrap_err().field, "vfx.effect");
+        // A library entry's arguments: kept as given, round-tripped, and checked for shape only.
+        let s = VfxSpec::parse(&Json::parse(r##"{"effect": "fire", "args": {"radius": 0.4, "core": "#9cff4f", "light": false}}"##).unwrap()).unwrap();
+        assert_eq!(s.args.as_ref().and_then(|a| a.get("radius")).and_then(Json::as_f64), Some(0.4));
+        assert_eq!(VfxSpec::parse(&s.to_json()).unwrap(), s);
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "fire", "args": {}}"#).unwrap()).unwrap().args, None, "no arguments");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "fire", "args": {"a": {"b": 1}}}"#).unwrap()).unwrap_err().field, "vfx.args.a");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "fire", "args": {"Bad Name": 1}}"#).unwrap()).unwrap_err().code, "invalid_value");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "fire", "args": [1]}"#).unwrap()).unwrap_err().field, "vfx.args");
     }
 
     #[test]
@@ -444,5 +567,51 @@ mod tests {
         b.params.rate = 2.0;
         assert_ne!(h(&a), h(&b));
         assert_eq!(h(&a), h(&a.clone()));
+        let mut c = a.clone();
+        c.args = Some(Json::parse(r#"{"radius": 0.4}"#).unwrap());
+        assert_ne!(h(&a), h(&c), "arguments are hashed");
+        // A component without arguments hashes as it did before they existed.
+        let mut old = StableHasher::with_seed(1);
+        old.write_str("vfx");
+        old.write_str("fire");
+        Params::default().hash_into(&mut old);
+        old.write_f64(0.0);
+        assert_eq!(h(&a), old.finish());
     }
+
+    /// Components as worlds already hold them hash exactly as they did before targets existed
+    /// (pinned before the `to` and `to_entity` fields were added).
+    #[test]
+    fn components_without_a_target_hash_as_before() {
+        let mut h = StableHasher::with_seed(7);
+        for text in [r#""fire""#, r##"{"effect": "motes", "params": {"tint": "#56c8e0", "rate": 0.6, "size": 0.9, "seed": 3, "light": false}, "start": 12.5}"##, r#"{"effect": "sparks", "start": 0}"#] {
+            VfxSpec::parse(&Json::parse(text).unwrap()).unwrap().hash_into(&mut h);
+        }
+        assert_eq!(h.finish(), GOLDEN_COMPONENTS);
+    }
+
+    #[test]
+    fn targets_parse_round_trip_and_hash() {
+        let p = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [1, 2.5, -3]}"#).unwrap()).unwrap();
+        assert_eq!(p.to, Some([1.0, 2.5, -3.0]));
+        assert_eq!(VfxSpec::parse(&p.to_json()).unwrap(), p);
+        let e = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to_entity": 42}"#).unwrap()).unwrap();
+        assert_eq!(e.to_entity, Some(42));
+        assert_eq!(VfxSpec::parse(&e.to_json()).unwrap(), e);
+        let both = VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0, 0], "to_entity": 1}"#).unwrap()).unwrap_err();
+        assert_eq!(both.field, "vfx.to");
+        assert_eq!(VfxSpec::parse(&Json::parse(r#"{"effect": "arc", "to": [0, 0]}"#).unwrap()).unwrap_err().field, "vfx.to");
+        let h = |s: &VfxSpec| {
+            let mut h = StableHasher::with_seed(1);
+            s.hash_into(&mut h);
+            h.finish()
+        };
+        let plain = VfxSpec::new("arc");
+        assert_ne!(h(&plain), h(&p));
+        assert_ne!(h(&p), h(&VfxSpec { to: Some([1.0, 2.5, -3.5]), ..p.clone() }));
+        assert_ne!(h(&e), h(&VfxSpec { to_entity: Some(43), ..e.clone() }));
+        assert!(!plain.to_json().to_string().contains("to"), "no target, no field");
+    }
+
+    const GOLDEN_COMPONENTS: u64 = 10_723_070_268_222_717_169;
 }

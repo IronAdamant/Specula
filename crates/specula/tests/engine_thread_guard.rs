@@ -47,6 +47,29 @@ const PATTERNS: &[(&str, &str)] = &[
     // A join on the GPU's pipeline build, unbounded (a hung driver never returns): tests only
     // (review 1 of m6-clock-tests). The engine thread asks for pipelines and draws without them.
     ("wait_for_pipelines", "a join on the GPU's background pipeline build (tests only)"),
+    // Composing an effect (0.7 to 17 ms) and checking one for flashing are never the engine
+    // thread's (the lead, 2026-11-25; review 2 of the library of effects measured a world_batch
+    // holding it 497 ms): only `effectus_compose.rs`, whose every function runs on a worker (inside
+    // an `Engine::offload` closure) or on an agent's connection thread, composes; no engine-thread
+    // file has an allowance for these.
+    ("compose_stored", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    ("compose_now", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    ("fx::compose", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    ("effectus::compose(", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    ("compose_word(", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    (".compose(", "an effect composed (crate::effectus_compose: a worker's job, or the caller's thread)"),
+    ("flash::flash(", "an effect's analytic flash rule (the write's, on a world effect's params; else the caller's thread)"),
+    // The measured flash check (milliseconds to seconds) is an author's tool, run on an agent's
+    // connection thread only (the lead, 2026-11-25: "the flash check is an author's tool; the
+    // governor is the guarantee"): no engine-thread file has an allowance for it.
+    ("pictura::measure", "the measured flash check (only on an agent's connection thread: effectus_compose::caller_flash)"),
+    ("check_measured", "the measured flash check (only on an agent's connection thread: effectus_compose::caller_flash)"),
+    ("parse_checked", "the measured flash check (only on an agent's connection thread: effectus_compose::caller_flash)"),
+    ("effectus_compose::job", "a composing job (only inside an Engine::offload closure)"),
+    // A built-in texture's function can take seconds (the look lane's `splatter`, 3 to 4 s in a
+    // release build): it runs on the effect textures' loader thread only (review 1 of the look
+    // lane, finding A).
+    ("textures::builtin(", "a texture generated (only on the vfx loader thread)"),
 ];
 
 /// Imports that would hide file-system calls from the patterns above: refused everywhere.
@@ -75,6 +98,7 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "capture.rs", counts: &[("book().write", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "PNG and packet writes and the encode run inside offload_capture's worker job; one readback per view, a copy out of the readback buffer once the capture flight found its render done (no fence wait)" },
     Allowed { file: "desync.rs", counts: &[("fs::", 2)], why: "desync_compare reads a trace file the agent names, bounded by desync::MAX_TRACE_BYTES; rare, lead-level debugging" },
     Allowed { file: "disk.rs", counts: &[(".canonicalize()", 3), (".exists()", 1), (".is_dir()", 8), (".is_file()", 6), ("fs::", 34), ("remove_dir_all", 1), ("remove_file_inside", 2), ("remove_tree_inside", 2), ("sync_all", 1), ("thread::Builder", 1)], why: "the disk book itself: its walker thread, and the write and delete helpers its callers run (each call site is counted where it is); write_synced syncs for its caller, on the caller's thread" },
+    Allowed { file: "effectus_compose.rs", counts: &[(".compose(", 1), ("compose_now", 2), ("compose_stored", 7), ("flash::flash(", 2), ("fs::", 1), ("fx::compose", 1), ("pictura::measure", 1)], why: "the one file that composes effects and measures them for flashing: `job` runs only inside Engine::offload closures (a worker), `on_caller` and `caller_flash` (the measured check, which stats and reads an effect's asset textures) only on an agent's connection thread (ToolHandler::call), and the store's composing calls are theirs (the rule's figure is worked out there, with the composition); nothing here is called from engine-thread code but `stored` and `stored_with_rule` (lookups)" },
     Allowed { file: "editor_engine.rs", counts: &[("thread::Builder", 1)], why: "the editor's tool thread (started once, at the first stroke): the draw tools' caller-thread tools (terrain_edit, model_paint, model_path) wait on the engine thread's own answers and on a rebuild, so they can run neither on it nor on one of the pool's two workers; one stroke is in flight at a time" },
     Allowed { file: "evidence.rs", counts: &[(".exists()", 1), (".is_dir()", 1), (".is_file()", 7), ("book().copy", 1), ("book().make_dir", 2), ("book().write", 2), ("fs::", 13), ("remove_file_inside", 1), ("remove_tree_inside", 1), ("thread::Builder", 1)], why: "review evidence is copied on the caller's connection thread and its own copy thread (evidence::prepare, carry_evidence)" },
     Allowed { file: "gi.rs", counts: &[(".exists()", 2), (".metadata()", 1), ("fs::", 5), ("remove_file_inside", 1), ("thread::Builder", 2)], why: "bakes write, trim and read their files on the bake and loader threads; on the engine thread only a bake's small input entry and one stat before a load" },
@@ -100,7 +124,7 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "procgen_tools.rs", counts: &[(".canonicalize()", 2), (".is_file()", 2), ("book().write", 1), ("fs::", 3), ("png::encode", 2)], why: "caller-thread tool (CallerThread::Procgen): bakes and their PNGs on the agent's connection" },
     Allowed { file: "project.rs", counts: &[(".is_dir()", 2), (".is_file()", 2), ("book().copy", 1), ("fs::", 12), (".metadata()", 1), ("sync_all", 1), ("thread::Builder", 1)], why: "the project mirror: SyncPlan::execute runs on the project lane, the watcher on its own thread; on the engine thread only refresh's one-file stat and read before a commit, and read_text of the --style file for a snapshot's context (project_engine::project_style_override); a mount's listing and reads (scan_within, list_folder, read_mounts) run on its worker on the project lane (project_engine::mount_work), each entry's size and time taken from its listing (on Windows the directory entry carries them: no file is opened) so that a mount reads no more than the store has room for; its landing (Disk::take_begin, take_again, take_some, take_end, import_with without asking the disk) touches no disk; Disk::mount and Disk::mount_all, both halves on one thread, are #[cfg(test)]" },
     Allowed { file: "project_engine.rs", counts: &[(".exists()", 1), ("fs::", 1)], why: "module_check, called only from mount_work on a worker on the project lane, reads the module's Cargo.toml and looks for a build.rs; the engine-thread part of project_mount, the landing and a cancel touch no disk" },
-    Allowed { file: "project_kinds.rs", counts: &[("fs::", 1)], why: "validation on the caller's connection thread (project_tools)" },
+    Allowed { file: "project_kinds.rs", counts: &[(".compose(", 1), ("fs::", 1)], why: "validation on the caller's connection thread (project_tools): a project effect file is composed once to be checked there" },
     Allowed { file: "project_tools.rs", counts: &[("fs::", 1)], why: "caller-thread tool (CallerThread::Project)" },
     Allowed { file: "records.rs", counts: &[("fs::", 2)], why: "records::verify runs on the caller's connection thread (evidence::prepare, review_submit): it digests the evidence copies of recorded captures (a stat and a read each)" },
     Allowed { file: "review_engine.rs", counts: &[(".exists()", 2), ("fs::", 5), ("sync_all", 1)], why: "review.json written with the board on its write thread; an unreadable one moved aside when a world loads (rare)" },
@@ -125,9 +149,9 @@ const ALLOWED: &[Allowed] = &[
     Allowed { file: "trace_tools.rs", counts: &[("fs::", 1)], why: "caller-thread tool (CallerThread::Trace)" },
     Allowed { file: "two_d.rs", counts: &[("fs::", 4), ("thread::Builder", 1)], why: "sprite and tileset files load on the 2D loader thread" },
     Allowed { file: "ui.rs", counts: &[("thread::Builder", 1)], why: "the window's own thread (Win32 message loop)" },
-    Allowed { file: "vfx.rs", counts: &[("fs::", 4), ("thread::Builder", 1)], why: "effect textures load on the vfx loader thread" },
+    Allowed { file: "vfx.rs", counts: &[("flash::flash(", 1), ("fs::", 4), ("textures::builtin(", 1), ("thread::Builder", 1)], why: "the write policy's analytic flash rule on a world effect's params (a pure function of the effect and the params, at most 64 a write: vfx::write_rules); effect textures load and built-in ones are generated (their mips made too) on the vfx loader thread (Textures::loader); the fs:: calls are the loader's reads and a preview's stat (Textures::ensure, a tool preview of an asset PNG, synchronous as it was)" },
     Allowed { file: "timeline_tools.rs", counts: &[("book().write", 1)], why: "the timeline preview's packet, written inside offload_capture's worker job" },
-    Allowed { file: "vfx_tools.rs",counts: &[("book().write", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "a preview's sheet is encoded and written on the worker pool (PreviewEncode::finish); one frame's readback per studio step" },
+    Allowed { file: "vfx_tools.rs",counts: &[("book().write", 2), ("effectus_compose::job", 2), ("png::encode", 1), ("read_rgba8", 1)], why: "the effect library's compositions, and a tool subject's composition, run inside Engine::offload closures (compose_effects_later, compose_subject_later: a worker); a preview's sheet is encoded and written on the worker pool (PreviewEncode::finish); one frame's readback per studio step" },
     Allowed { file: "workers.rs", counts: &[("remove_tree_inside", 1), ("thread::Builder", 1)], why: "the worker pool itself, and the trash emptied inside its trash-lane job" },
     Allowed { file: "world_load.rs", counts: &[("fs::", 2), ("persist::load", 1)], why: "the world, its board and review queue read inside world_load's world-lane worker job" },
     // The hosted game Sepulcra (games/sepulcra-app), read since 2026-12-04. Its hot reload of

@@ -122,10 +122,14 @@ pub enum FileKind {
     Wav,
     /// Ogg Vorbis audio (music, long sounds), streamed by the engine's audio service.
     Ogg,
+    /// `*.json` under `effects/` at the assets root: a project's own effect, an entry of the
+    /// library of effects with its numbers or a whole Scintilla effect (docs/design/EFFECTUS.md;
+    /// `crate::effectus`).
+    Effectus,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 25] = [
+    pub const ALL: [FileKind; 26] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -151,6 +155,7 @@ impl FileKind {
         FileKind::Gltf,
         FileKind::Wav,
         FileKind::Ogg,
+        FileKind::Effectus,
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,6 +185,7 @@ impl FileKind {
             FileKind::Gltf => "gltf",
             FileKind::Wav => "wav",
             FileKind::Ogg => "ogg",
+            FileKind::Effectus => "effectus",
         }
     }
 
@@ -697,6 +703,8 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                 // A baked sheet's frame data only (`sprite_bake`): any other JSON in a sprites
                 // folder (a hand-made sheet's own) is the project's to keep as it is, unread.
                 "sprites" if name.ends_with(crate::sprite_bake::FRAMES_SUFFIX) => Some(FileKind::SpriteSheet),
+                // A project's own effects, flat at the assets root (`effects/<name>.json`).
+                "effects" if segments.len() == 2 => Some(FileKind::Effectus),
                 // A new project keeps its models in `models/` (scaffold.rs, notes/models.md) and
                 // Sepulcra in `recipes/`: the model library reads either, at any depth, so both
                 // are mirrored, in their subfolders too.
@@ -1157,6 +1165,10 @@ fn read_entry_counted(path: &Path, kind: FileKind, store: Option<&crate::blobs::
         // engine thread never parses one to play or list it (docs/design/TIMELINE.md).
         if kind == FileKind::Timeline {
             crate::timeline::warm(&read.0, read.1.hash);
+        }
+        // So is an effect file (the engine thread finds it parsed: `crate::effectus`).
+        if kind == FileKind::Effectus {
+            crate::effectus::warm(&read.0, read.1.hash);
         }
         (Ok(read), n)
     }
@@ -2400,6 +2412,8 @@ mod tests {
         assert_eq!(kind_for(a, "sounds/ui_click.json"), Some(FileKind::Sound));
         assert_eq!(kind_for(a, "anims/wraith.json"), Some(FileKind::AnimSet));
         assert_eq!(kind_for(a, "timelines/intro.json"), Some(FileKind::Timeline));
+        assert_eq!(kind_for(a, "effects/boom.json"), Some(FileKind::Effectus));
+        assert_eq!(kind_for(a, "fx/effects/boom.json"), None, "a project's effects are at the assets root");
         assert_eq!(kind_for(a, "strings/de.json"), Some(FileKind::Strings));
         assert_eq!(kind_for(a, "timelines/notes.txt"), None);
         assert_eq!(kind_for(a, "style.json"), Some(FileKind::Style));

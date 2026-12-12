@@ -1,5 +1,6 @@
 {
   "style": "sepulcra",
+  "effects": {"gore": "on"},
   "description": "Palette and material presets from games/sepulcra/STYLE.md (sRGB). Recipes refer to these names only.",
   "proposals": [
     "OWNER DECISIONS PENDING (procedural modelling lane, 2026-10-13). Not in STYLE.md yet; approve, rename or replace:",

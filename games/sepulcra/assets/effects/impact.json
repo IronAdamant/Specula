@@ -1,0 +1,14 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'impact', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "A spell's impact: a burst of streaking sparks, an expanding ring and a short flash of light (pale: tint it).",
+    "emitters": [
+      {"name": "sparks", "bursts": [{"time": 0, "count": 26}], "lifetime": [0.25, 0.5], "shape": {"kind": "sphere", "radius": 0.1},
+       "direction": "radial", "speed": [2.2, 4.2], "drag": 4.5, "gravity": [0, -2, 0], "size": [[0, 0.07], [1, 0.03]],
+       "color": [[0, "#ffffff"], [1, "#c8d8e0"]], "alpha": [[0, 1], [1, 0]], "emissive": 4, "texture": "spark", "stretch": 0.05,
+       "blend": "additive", "priority": 4},
+      {"name": "ring", "bursts": [{"time": 0, "count": 1}], "lifetime": 0.32, "size": [[0, 0.3], [1, 2.2]], "color": "#ffffff",
+       "alpha": [[0, 1], [1, 0]], "emissive": 3, "texture": "ring", "blend": "additive", "priority": 4},
+      {"name": "glow", "bursts": [{"time": 0, "count": 1}], "lifetime": 0.22, "size": [[0, 1.2], [1, 0.4]], "color": "#ffffff",
+       "alpha": [[0, 0.8], [1, 0]], "emissive": 2, "texture": "soft", "blend": "additive", "soft": 0.3, "priority": 4}
+    ],
+    "light": {"color": "#ffffff", "intensity": 3, "range": 4, "offset": [0, 0.3, 0], "duration": 0.35}}}

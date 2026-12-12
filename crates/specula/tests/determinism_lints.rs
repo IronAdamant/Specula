@@ -57,6 +57,9 @@ const SIMULATION: [&str; 26] = [
     "games/colloquium",
     "games/quaestio",
     "games/exemplum",
+    // The library of effects: presentation data, reproducible (the same arguments compose the same
+    // bytes on every machine), on the safe side as Scintilla is (docs/design/EFFECTUS.md).
+    "crates/specula-effectus",
     // Elementa: fire, cold, wet and wind as simulation, saved and hashed (docs/design/EFFECTUS.md).
     "crates/specula-elementa",
 ];

@@ -105,6 +105,7 @@ dependencies = [
  "specula-balance",
  "specula-core",
  "specula-corpus",
+ "specula-effectus",
  "specula-elementa",
  "specula-exemplaria",
  "specula-formae",
@@ -168,6 +169,15 @@ name = "specula-corpus"
 version = "0.3.0"
 dependencies = [
  "specula-core",
+]
+
+[[package]]
+name = "specula-effectus"
+version = "0.3.0"
+dependencies = [
+ "specula-audio",
+ "specula-core",
+ "specula-scintilla",
 ]
 
 [[package]]

@@ -1,0 +1,21 @@
+[package]
+name = "specula-effectus"
+description = "Specula Effectus: a table of named effects (fire, smoke, explosions, sparks, ...) that an agent starts from by name and changes by numbers, each composed into Scintilla particles, a light, a decal and a generated sound, with its cost known before it is spawned"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+specula-core = { workspace = true }
+specula-scintilla = { workspace = true }
+
+# The sound recipes an entry generates are rendered and measured by the tests only: the crate
+# itself writes recipes as data and never renders.
+[dev-dependencies]
+specula-audio = { workspace = true }
+
+[lints]
+workspace = true

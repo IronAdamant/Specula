@@ -1,0 +1,16 @@
+{
+  "format": "specula.world/v2",
+  "generation": 1,
+  "next_id": 5,
+  "entity_count": 5,
+  "time_s": 3.25,
+  "env": {"sun_direction":[0.4,0.8,0.45],"sun_color":"#ffffff","sun_intensity":0.75,"ambient_color":"#ffffff","ambient_intensity":0.25,"exposure":1,"tonemap":false,"background":[0.1,0.11,0.13],"shadow":{"enabled":false,"resolution":2048,"cascades":1,"distance":80,"softness":1.5,"bias":1},"bloom":{"enabled":false,"threshold":1,"knee":0.5,"intensity":1,"levels":5},"fxaa":false,"sky":{"enabled":false,"zenith":[0.043,0.063,0.125],"horizon":[0.165,0.204,0.282],"ground":[0.08,0.1,0.14],"intensity":1,"horizon_sharpness":3,"disc_size_deg":1.2,"disc_intensity":6,"glow":0.25},"fog":{"enabled":false,"color":[0.165,0.204,0.282],"density":0.03,"falloff":0.25,"height":0,"start_distance":0,"sun_scatter":0.3},"grading":{"enabled":false,"temperature":0,"tint":0,"contrast":1,"saturation":1,"vibrance":0,"lift":[0,0,0],"gamma":[1,1,1],"gain":[1,1,1],"lut_strength":1,"vignette":0,"vignette_radius":0.5,"grain":0,"lut":""},"ssao":{"enabled":false,"radius":0.75,"intensity":1,"samples":8,"resolution":0.5},"physics":{"gravity":[0,-9.81,0],"substeps":4,"sleep":true,"plane_2d":false,"contact_hertz":30,"enabled":true}},
+  "subtrees": [],
+  "entities": [
+    {"path":"/brazier","id":1,"shape":"group","position":[0,0.5,0],"rotation_deg":[0,0,0],"scale":[1,1,1],"color":"#cccccc","vfx":{"effect":"fire","start":3.25},"version":1,"born":"d43b185790fdb134","created_by":"t","modified_by":"t"},
+    {"path":"/grinder","id":5,"shape":"group","position":[3,0,3],"rotation_deg":[0,0,0],"scale":[1,1,1],"color":"#cccccc","vfx":{"effect":"sparks","params":{"rate":2,"speed":0.8},"start":3.25},"decal":{"texture":"rune_circle","size":[1,0.4,1],"mode":"lit","start":3.25},"version":1,"born":"d43b185790fdb134","created_by":"t","modified_by":"t"},
+    {"path":"/hit","id":3,"shape":"group","position":[-1,0.2,2],"rotation_deg":[0,0,0],"scale":[1,1,1],"color":"#cccccc","vfx":{"effect":"impact","params":{"intensity":1.5,"light":false},"start":1},"version":1,"born":"d43b185790fdb134","created_by":"t","modified_by":"t"},
+    {"path":"/runes","id":2,"shape":"group","position":[2,1,-1],"rotation_deg":[0,0,0],"scale":[1,1,1],"color":"#cccccc","vfx":{"effect":"motes","params":{"rate":0.6,"size":0.9,"tint":[0.3372549,0.78431374,0.8784314],"seed":4},"start":3.25},"version":1,"born":"d43b185790fdb134","created_by":"t","modified_by":"t"},
+    {"path":"/scorch","id":4,"shape":"group","position":[0.5,0,0.5],"rotation_deg":[0,0,0],"scale":[1,1,1],"color":"#cccccc","decal":{"texture":"scorch","size":[1.5,0.4,1.5],"mode":"multiply","fade_out":2,"life":9,"start":3.25},"version":1,"born":"d43b185790fdb134","created_by":"t","modified_by":"t"}
+  ]
+}

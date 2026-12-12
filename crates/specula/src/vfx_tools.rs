@@ -30,9 +30,10 @@ const MAX_PALETTE: usize = 32;
 /// Largest effect JSON `vfx_get` returns whole.
 const MAX_EFFECT_BYTES: usize = 24 * 1024;
 
-/// What a tool looks at: a library effect, an inline one, or an entity's.
+/// What a tool looks at: a library effect (with the library entry's arguments), an inline one,
+/// or an entity's.
 pub enum Subject {
-    Name(String),
+    Name(String, Option<Json>),
     Inline(Box<Effect>),
     Entity(EntityKey),
 }
@@ -40,8 +41,11 @@ pub enum Subject {
 pub enum VfxCall {
     Get { name: Option<String>, cursor: usize, limit: usize },
     Set { name: String, effect: Option<Box<Effect>>, expect_version: Option<u64> },
-    Preview { subject: Subject, params: Option<Params>, frames: u32, duration: Option<f32>, start: Option<f32>, tile: u32, motion: [f32; 3] },
-    Check { subject: Subject, params: Option<Params>, palette: Vec<[f32; 3]> },
+    /// `measured`: the measured flash check of the subject, made on the agent's own connection
+    /// thread before the call was handed over (`effectus_compose::on_caller`); `None`: not
+    /// measured (an entity's subject, or a call that did not come from an agent's connection).
+    Preview { subject: Subject, params: Option<Params>, frames: u32, duration: Option<f32>, start: Option<f32>, tile: u32, motion: [f32; 3], measured: Option<Json> },
+    Check { subject: Subject, params: Option<Params>, palette: Vec<[f32; 3]>, measured: Option<Json> },
     Info,
 }
 
@@ -51,6 +55,114 @@ pub fn call_class(call: &VfxCall) -> schedule::Class {
         VfxCall::Set { .. } => schedule::Class::Edit,
         VfxCall::Check { .. } | VfxCall::Get { .. } | VfxCall::Info => schedule::Class::Read,
     }
+}
+
+/// `flash_measured` of a subject the measured check did not see: an entity's component (the
+/// world is the engine's to read; its effect, args and params given by name are measured), or a
+/// call that did not come from an agent's connection (a playtest's step, the editor).
+fn not_measured() -> Json {
+    Json::obj([
+        ("ok", Json::Null),
+        ("measured", Json::from(false)),
+        (
+            "why",
+            Json::from(
+                "the measured flash check runs on an agent's own connection thread, and this subject was not one it can see there (an entity's component, or a step of a playtest or the editor): call vfx_check with the effect's name, args and params, or its definition",
+            ),
+        ),
+    ])
+}
+
+/// What [`crate::effectus_compose::on_caller`] puts in `vfx_check {entity}`'s call from an
+/// agent's connection: the entity's component is measured on that thread after the engine's
+/// answer (which carries what it plays under [`MEASURE_ON_CALLER`]).
+pub(crate) fn entity_marker() -> Json {
+    Json::obj([("measure_entity_on_caller", Json::from(true))])
+}
+
+fn is_entity_marker(j: &Json) -> bool {
+    j.get("measure_entity_on_caller").and_then(Json::as_bool) == Some(true)
+}
+
+/// The key of `vfx_check {entity}`'s answer from the engine to the agent's connection thread:
+/// the entity's effect, params and name, measured there and then taken out of the answer.
+pub(crate) const MEASURE_ON_CALLER: &str = "_measure_on_caller";
+
+/// `flash_measured` of an agent's check that was not measured: `ok` false, code `unmeasured`.
+fn unmeasured_json(mut m: Json) -> Json {
+    let why = m.get("why").and_then(Json::as_str).unwrap_or("the measured flash check did not run").to_owned();
+    m.set("ok", Json::from(false));
+    m.set("code", Json::from("unmeasured"));
+    m.set("measured", Json::from(false));
+    m.set("why", Json::from(why));
+    m
+}
+
+/// `vfx_check {entity}` finished on the agent's connection thread: the entity's component, as
+/// the engine's answer says it plays, measured as any other subject is; the answer's
+/// `flash_measured`, `ok` and `errors` say what it found (`ok` false, `unmeasured`, where it
+/// could not be measured, with why). An answer without [`MEASURE_ON_CALLER`] is left as it is.
+pub(crate) fn finish_entity_check(out: ToolOutput, published: &crate::effectus::Published) -> ToolOutput {
+    if out.is_error {
+        return out;
+    }
+    let Some(mut j) = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Json::parse(t).ok(),
+        specula_protocol::Content::Image { .. } => None,
+    }) else {
+        return out;
+    };
+    let Some(m) = j.get(MEASURE_ON_CALLER).cloned() else { return out };
+    if let Json::Obj(fields) = &mut j {
+        fields.retain(|(k, _)| k != MEASURE_ON_CALLER);
+    }
+    let name = m.get("name").and_then(Json::as_str).unwrap_or("(entity)").to_owned();
+    let effect = m.get("effect").map(Effect::parse_unchecked);
+    let params = m.get("params").map(|p| Params::parse(p, &specula_scintilla::error::Path::root("params")));
+    let flash = match (effect, params) {
+        (Some(Ok(e)), Some(Ok(p))) => {
+            let mut work = crate::effectus_compose::CALLER_MEASURE_WORK;
+            crate::effectus_compose::flash_json(crate::effectus_compose::caller_flash(&name, &e, &p, &published.seen(), &mut work))
+        }
+        _ => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from("the entity's effect could not be read back on the caller's thread"))]),
+    };
+    let flash = if flash.get("ok").and_then(Json::as_bool).is_none() { unmeasured_json(flash) } else { flash };
+    let refused = flash.get("ok").and_then(Json::as_bool) == Some(false);
+    let ok = j.get("ok").and_then(Json::as_bool) == Some(true) && !refused;
+    let errors = j.get("errors").and_then(Json::as_u64).unwrap_or(0) + u64::from(refused);
+    j.set("ok", Json::from(ok));
+    j.set("errors", Json::from(errors));
+    j.set("flash_measured", flash);
+    ToolOutput::text(j.to_string())
+}
+
+/// An answer with [`crate::effectus_compose::on_caller`]'s note added as `effect_note` (an answer that is not a JSON
+/// object is left as it is).
+pub(crate) fn with_effect_note(out: ToolOutput, note: Json) -> ToolOutput {
+    let text = out.content.iter().find_map(|c| match c {
+        specula_protocol::Content::Text(t) => Some(t.as_str()),
+        specula_protocol::Content::Image { .. } => None,
+    });
+    match text.and_then(|t| Json::parse(t).ok()).filter(|j| j.as_object().is_some()) {
+        Some(mut j) => {
+            j.set("effect_note", note);
+            ToolOutput::text(j.to_string())
+        }
+        None => out,
+    }
+}
+
+/// A subject whose composition is still on a worker: asked again in a moment (never composed on
+/// the engine thread).
+fn composing(name: &str) -> ToolOutput {
+    ToolOutput::error(
+        Json::obj([
+            ("error", Json::from("effect_composing")),
+            ("message", Json::from(format!("'{name}' with these arguments is being composed off the engine thread: call again in a moment"))),
+            ("retry_after_s", Json::from(0.2)),
+        ])
+        .to_string(),
+    )
 }
 
 fn error(code: &str, message: impl Into<String>) -> ToolOutput {
@@ -64,7 +176,14 @@ fn subject_arg(args: &Json) -> Result<Subject, String> {
     }
     if let Some(n) = tools::string_arg(args, "effect")? {
         component::check_name(n, "effect").map_err(|e| crate::vfx::error_text(&e))?;
-        return Ok(Subject::Name(n.to_owned()));
+        // The library entry's arguments: checked as a component's are (their shape here, against
+        // the entry when composed).
+        let spec = Json::obj([("effect", Json::from(n)), ("args", args.get("args").cloned().unwrap_or(Json::Null))]);
+        let parsed = specula_scintilla::VfxSpec::parse(&spec).map_err(|e| crate::vfx::error_text(&e).replace("'vfx.args", "'args"))?;
+        return Ok(Subject::Name(n.to_owned(), parsed.args));
+    }
+    if args.get("args").is_some_and(|a| !a.is_null()) {
+        return Err("'args' goes with 'effect' (a library entry's numbers): an inline definition or an entity's component has its own".into());
     }
     if let Some(d) = args.get("definition").filter(|v| !v.is_null()) {
         return Effect::parse(d).map(|e| Subject::Inline(Box::new(e))).map_err(|e| crate::vfx::error_text(&e));
@@ -101,13 +220,15 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
             let effect = match args.get("effect") {
                 None => return Err("'effect' is required: the effect (see vfx_get for examples), or null to delete the world's effect".into()),
                 Some(Json::Null) => None,
-                Some(e) => Some(Box::new(Effect::parse(e).map_err(|err| crate::vfx::error_text(&err))?)),
+                // Parsed and held to the analytic rule here; measured on the agent's own
+                // connection thread before the call is handed over (on_caller), never here.
+                Some(e) => Some(Box::new(Effect::parse(e).map_err(|e| crate::vfx::error_text(&e))?)),
             };
             let expect_version = tools::int_arg(args, "expect_version", 1, u64::MAX >> 11)?;
             Ok(VfxCall::Set { name: n.to_owned(), effect, expect_version })
         })(),
         "vfx_preview" => (|| {
-            tools::check_keys(args, name, &[&["effect", "definition", "entity", "params", "frames", "duration", "start", "tile", "move"]])?;
+            tools::check_keys(args, name, &[&["effect", "args", "definition", "entity", "params", "frames", "duration", "start", "tile", "move"]])?;
             let subject = subject_arg(args)?;
             let frames = tools::int_arg(args, "frames", 2, u64::from(MAX_PREVIEW_FRAMES))?.unwrap_or(8) as u32;
             let duration = tools::num_arg(args, "duration")?;
@@ -123,10 +244,10 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
             if motion.length() > 50.0 {
                 return Err("'move' is at most 50 m/s".into());
             }
-            Ok(VfxCall::Preview { subject, params: params_arg(args)?, frames, duration, start, tile, motion: [motion.x, motion.y, motion.z] })
+            Ok(VfxCall::Preview { subject, params: params_arg(args)?, frames, duration, start, tile, motion: [motion.x, motion.y, motion.z], measured: None })
         })(),
         "vfx_check" => (|| {
-            tools::check_keys(args, name, &[&["effect", "definition", "entity", "params", "palette"]])?;
+            tools::check_keys(args, name, &[&["effect", "args", "definition", "entity", "params", "palette"]])?;
             let subject = subject_arg(args)?;
             let mut palette = Vec::new();
             if let Some(p) = args.get("palette").filter(|v| !v.is_null()) {
@@ -135,7 +256,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<VfxCall, String>> {
                     palette.push(c.as_str().and_then(crate::world::color_from_hex).ok_or("'palette' colours are \"#rrggbb\"")?);
                 }
             }
-            Ok(VfxCall::Check { subject, params: params_arg(args)?, palette })
+            Ok(VfxCall::Check { subject, params: params_arg(args)?, palette, measured: None })
         })(),
         "vfx_info" => tools::check_keys(args, name, &[]).map(|()| VfxCall::Info),
         _ => return None,
@@ -150,7 +271,8 @@ pub fn definitions() -> Vec<ToolDef> {
     let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
     let subject = || {
         vec![
-            ("effect", t("string", "A library effect by name (built-in or the world's)")),
+            ("effect", t("string", "A library effect by name: a project's own (assets/effects/), the world's (vfx_set), or an entry of the library of effects (effectus_list)")),
+            ("args", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_scintilla::component::MAX_ARGS)), ("description", Json::from("With 'effect': the library entry's arguments, {name: value} (effectus_get lists them)"))])),
             ("definition", t("object", "An effect given inline, not yet in the library (the vfx_set form)")),
             ("entity", Json::obj([("description", Json::from("An entity with a vfx component: id, \"/path\" or a unique name (its effect and params)"))])),
         ]
@@ -182,14 +304,14 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Writes an effect into the world's library, validated (structured errors name the field and what is \
                           allowed): a Group entity /vfx/<name> tagged vfx_effect holding it in props.vfx_effect, so it is \
                           journaled, claim-aware, undoable and saved with the world; every vfx component naming it plays the new \
-                          version at once (only /vfx's children are effects: a claim on /vfx covers the library; the tag is refused elsewhere, and an effect moved out of /vfx stops being one). Refused (photosensitive): an effect that would flash more than 3 times a second on its own (WCAG 2.3.1, one instance at 3 m: bursts, streams and its light summed; brightening, darkening, red), and a change that would make an instance already playing it flash with its params. The flash watch checks the final image (perf_frame, vfx_info). effect = {description?, emitters: [1..8 of {name?, rate (particles/s) and/or bursts \
+                          version at once (only /vfx's children are effects: a claim on /vfx covers the library; the tag is refused elsewhere, and an effect moved out of /vfx stops being one). Refused (photosensitive): an effect that flashes more than 3 times a second by the analytic rule (its light's flicker included), or that the measured check, run on your own connection before the write, finds flashing: one instance drawn still at 3 m, at the world's exposure, scored as the flash watch scores the screen (more than 3 flashes a second over 2.8% of the view fails; brightening, darkening, red); and a change that would make an instance already playing it flash by the analytic rule with its params. That is all the check measures: several instances, a nearer camera, scale, motion and bloom are not, and the window's flash watch (perf_frame, vfx_info) only warns; nothing yet guarantees that nothing flashing is shown (that is the governor's, not built). An effect written another way (world_set, a module, a loaded world) is held to the analytic rule only. effect = {description?, emitters: [1..8 of {name?, rate (particles/s) and/or bursts \
                           [{time, count, cycles (0 = forever), interval}], delay, duration (s; none = loops), lifetime [min, max] \
                           s, shape (point | {kind: sphere radius surface | box size | disc radius | cone radius angle_deg | line \
                           length}), direction ([x,y,z] or \"radial\"), spread_deg, speed [min, max] m/s, gravity [x,y,z], drag \
                           (1/s), noise {strength, frequency, speed} (curl-like swirl), size (m, or curve [[u, m]...] over life u \
                           0..1), size_random [min, max], color (\"#rrggbb\" or [[u, colour]...], sRGB), alpha (curve), emissive \
                           (HDR x; above 1 blooms), rotation_deg [min, max], spin_deg [min, max], texture (soft, spark, smoke, \
-                          flame, ring, rune, dust, or a .png under the assets folder), flipbook {cols, rows, fps | over_life: \
+                          flame, ring, rune, dust, flames, puff, streak, chunk, or a .png under the assets folder), flipbook {cols, rows, fps | over_life: \
                           true, random_start, frames}, blend (\"additive\" | \"alpha\" | 0..1 mix), soft (m of depth fade), lit, \
                           stretch (s: sparks streak along velocity), space (\"local\" | \"world\": trails), inherit_velocity, \
                           collide {plane: m above the emitter | ground: true, mode: kill | slide | stick, radius}, lod {start, \
@@ -302,6 +424,16 @@ fn summary(name: &str, e: &Effect, source: &str) -> Json {
     Json::obj(f)
 }
 
+/// The preview stage's ground: flat at y = 0, so what lands on the ground (`collide: {ground:
+/// true}`: sparks, debris) lands there as it would in a world, instead of falling out of frame.
+struct StageGround;
+
+impl eval::Ground for StageGround {
+    fn height(&self, _x: f32, _z: f32, _y: f32) -> Option<f32> {
+        Some(0.0)
+    }
+}
+
 /// The night stage previews render on (STYLE.md's moonlight, brightened for small tiles).
 fn stage() -> specula_gpu::Environment {
     let rgb = |r: u8, g: u8, b: u8| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
@@ -334,28 +466,109 @@ impl Engine {
         let _z = profile::zone("vfx");
         let ground = self.models.ground().cloned();
         self.vfx.build(&mut self.gpu, &self.world, self.world_generation, ground.as_deref(), view, t, include_ui, lights, window);
+        self.compose_effects_later();
     }
 
-    /// Effect and decal textures still loading (a capture waits for them, as for sprites).
+    /// Hands the compositions the effect library asked for to the workers (each answer comes
+    /// back to [`crate::vfx::Library::arrived`] on the engine thread, with the analytic flash
+    /// rule's figure for it). Composing an entry with its arguments (0.7 to 17 ms) never runs on
+    /// the engine thread; at most [`crate::vfx::MAX_IN_FLIGHT`] are on the workers at once.
+    /// Until an instance's are back it is not drawn (a frame or two), and a capture waits for it
+    /// ([`Engine::vfx_textures_waiting`]).
+    pub(crate) fn compose_effects_later(&mut self) {
+        for w in self.vfx.library.take_wanted() {
+            let o = crate::workers::Offload::engine(crate::workers::JobKind::Warm);
+            let r = match w {
+                crate::vfx::Wanted::Compose { epoch, slot, name, args, effects } => {
+                    let label = name.clone();
+                    self.offload(
+                        o,
+                        move |_| crate::effectus_compose::job(&name, args.as_ref(), &effects),
+                        move |e, made| {
+                            let (made, hz) = made.unwrap_or_else(|f| (Err(crate::effectus::Refusal { code: "internal", field: "vfx.effect", message: format!("composing '{label}' failed on a worker: {f:?}"), project_says: None }), 0.0));
+                            e.vfx.library.arrived(epoch, slot, made, hz);
+                        },
+                    )
+                }
+            };
+            debug_assert!(r.is_ok(), "an engine job is never refused");
+        }
+    }
+
+    /// A tool's subject by name (`{effect, args}`) that nobody composed (an agent's call
+    /// composes it on its own thread before it gets here; a playtest's step does not): composed
+    /// on a worker now, so the call asked again finds it. Never composed here.
+    fn compose_subject_later(&mut self, subject: &Subject) {
+        let Subject::Name(n, a) = subject else { return };
+        let effects = self.vfx.library.effects();
+        let composed = crate::effectus::split(a.as_ref()).composed;
+        if !matches!(crate::effectus::check(n, a.as_ref(), &effects, |x| self.vfx.library.effects.contains_key(x)), Ok(crate::effectus::Is::Composable)) || crate::effectus_compose::stored(n, composed.as_ref(), &effects).is_some() {
+            return;
+        }
+        let name = n.clone();
+        let o = crate::workers::Offload::engine(crate::workers::JobKind::Warm);
+        let r = self.offload(o, move |_| crate::effectus_compose::job(&name, composed.as_ref(), &effects).0.is_ok(), |_, _| {});
+        debug_assert!(r.is_ok(), "an engine job is never refused");
+    }
+
+    /// Tests: waits (pumping the workers, at most 60 s) until every composition, flash check and
+    /// texture the world's effects need is back, as a capture does.
+    #[cfg(test)]
+    pub(crate) fn effects_composed_wait(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            // Compositions, flash checks and textures, as a capture waits for them.
+            if self.vfx_textures_waiting(false) == 0 {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "the effects' compositions came back within 60 s");
+            self.workers_wait_one(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// What a capture of `views` waits for of the effects: textures still loading, and the
+    /// compositions of instances near those views ([`crate::vfx::Library::composing_near`]); no
+    /// flash verdict (there is none). `fresh`: the capture's first check (looks for changed asset
+    /// PNGs now). One that gives up waiting says in its answer what it did not draw
+    /// (`capture_warnings`).
+    pub(crate) fn vfx_waiting_in(&mut self, views: &[crate::vfx::View], fresh: bool) -> usize {
+        if !self.vfx.enabled {
+            return 0;
+        }
+        self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
+        self.vfx.request_textures(&mut self.gpu, &self.world, fresh);
+        self.vfx.textures.pending() + self.vfx.library.composing_near(&self.world, views)
+    }
+
+    /// Effect and decal textures still loading and every composition not back, wherever its
+    /// instance is (tests wait for these).
     /// `fresh`: the capture's first check (looks for changed asset PNGs now).
+    #[cfg(test)]
     pub(crate) fn vfx_textures_waiting(&mut self, fresh: bool) -> usize {
         if !self.vfx.enabled {
             return 0;
         }
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         self.vfx.request_textures(&mut self.gpu, &self.world, fresh);
-        self.vfx.textures.pending()
+        // A composition still on a worker is waited for like a texture.
+        self.vfx.textures.pending() + self.vfx.library.composing()
     }
 
     pub(crate) fn vfx_call(&mut self, call: VfxCall, w: Writer, tick: u64) -> ToolOutput {
         let _z = profile::zone("vfx_tool");
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         match call {
             VfxCall::Get { name, cursor, limit } => self.vfx_get(name.as_deref(), cursor, limit),
             VfxCall::Set { name, effect, expect_version } => self.vfx_set(&name, effect, expect_version, w, tick),
             // Queued by `Engine::handle` (`vfx_preview_start`): rendered within the studio's budget.
             VfxCall::Preview { .. } => error("internal", "vfx_preview is answered through the studio's render queue"),
-            VfxCall::Check { subject, params, palette } => self.vfx_check(subject, params, &palette),
+            VfxCall::Check { subject, params, palette, measured } => {
+                self.compose_subject_later(&subject);
+                self.vfx_check(subject, params, &palette, measured)
+            }
             VfxCall::Info => self.vfx_info(),
         }
     }
@@ -449,6 +662,7 @@ impl Engine {
             }
         };
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         let mut out = Json::obj([("name", Json::from(name)), ("path", Json::from(path.as_str())), ("journal", Json::from(seq))]);
         match results.last() {
             Some(OpResult::Spawned { id, .. }) => {
@@ -480,13 +694,32 @@ impl Engine {
     /// The effect and params a subject names.
     fn subject(&self, subject: Subject, params: Option<Params>) -> Result<(Arc<Effect>, Params, String), ToolOutput> {
         match subject {
-            Subject::Name(n) => match self.vfx.library.get(&n) {
-                Some(e) => Ok((Arc::clone(e), params.unwrap_or_default(), n)),
-                None => {
-                    let names: Vec<&str> = self.vfx.library.names().take(64).collect();
-                    Err(error("unknown_effect", format!("no effect named '{n}' (there are: {})", names.join(", "))))
+            Subject::Name(n, args) => {
+                // What the world would play for the same component: a world effect as it is, else
+                // the composition (shared with the world's: the caller's thread composed it before
+                // the call came, so the engine thread finds it), with the instance's seed.
+                let spec = specula_scintilla::VfxSpec { args, ..specula_scintilla::VfxSpec::new(n.as_str()) };
+                let lib = &self.vfx.library;
+                let effects = lib.effects();
+                match crate::effectus::check(&n, spec.args.as_ref(), &effects, |x| lib.effects.contains_key(x)) {
+                    Err(r) => Err(ToolOutput::error(r.to_world_error().to_json().to_string())),
+                    Ok(crate::effectus::Is::World) => match lib.effects.get(&n) {
+                        Some(w) => Ok((Arc::clone(&w.effect), params.unwrap_or_default(), n)),
+                        None => Err(error("unknown_effect", format!("no effect named '{n}' (vfx_get and effectus_list list them)"))),
+                    },
+                    // Composed on the caller's thread before the call came (or by a worker for the
+                    // world): never here. Not in the store (past the caller's budget, or evicted
+                    // since): composed on a worker now, and the agent asks again.
+                    Ok(crate::effectus::Is::Composable) => match crate::effectus_compose::stored(&n, crate::effectus::split(spec.args.as_ref()).composed.as_ref(), &effects).ok_or_else(|| composing(&n)).and_then(|m| m.map_err(|r| ToolOutput::error(r.to_world_error().to_json().to_string()))) {
+                        Ok((e, c)) => {
+                            let p = params.unwrap_or_default();
+                            let seed = crate::effectus::instance_seed(p.seed, crate::effectus::split(spec.args.as_ref()).seed, Some(&c));
+                            Ok((e, Params { seed, ..p }, n))
+                        }
+                        Err(out) => Err(out),
+                    },
                 }
-            },
+            }
             Subject::Inline(e) => Ok((Arc::new(*e), params.unwrap_or_default(), "(definition)".into())),
             Subject::Entity(key) => {
                 let id = self.world.resolve(&key).map_err(|e| world_error(&e))?;
@@ -494,19 +727,45 @@ impl Engine {
                 let Some(spec) = &ent.vfx else {
                     return Err(error("no_vfx", format!("{} has no vfx component", self.world.path_of(id))));
                 };
-                match self.vfx.library.get(&spec.effect) {
-                    Some(e) => Ok((Arc::clone(e), params.unwrap_or(spec.params), spec.effect.clone())),
-                    None => Err(error("unknown_effect", format!("{} plays '{}', which isn't in the library", self.world.path_of(id), spec.effect))),
+                let lib = &self.vfx.library;
+                let seed = lib.seed_of(id, spec);
+                // What the world composed for it (on a worker): never composed here. Still on a
+                // worker: the agent asks again in a moment.
+                match lib.resolve(id, spec) {
+                    Some(e) => Ok((Arc::clone(e), params.unwrap_or(Params { seed, ..spec.params }), spec.effect.clone())),
+                    None if lib.played(id, spec) == Err(crate::vfx::NotDrawn::Composing) => Err(composing(&spec.effect)),
+                    None => Err(error("unknown_effect", format!("{} plays '{}': {}", self.world.path_of(id), spec.effect, lib.why(id, spec)))),
                 }
             }
         }
     }
 
-    fn vfx_check(&self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]]) -> ToolOutput {
+    fn vfx_check(&self, subject: Subject, params: Option<Params>, palette: &[[f32; 3]], measured: Option<Json>) -> ToolOutput {
+        let gore = match &subject {
+            Subject::Name(n, a) => crate::effectus_compose::stored(n, crate::effectus::split(a.as_ref()).composed.as_ref(), &self.vfx.library.effects()).and_then(Result::ok).and_then(|(_, c)| crate::effectus::Effects::gore_lines(&c)),
+            _ => None,
+        };
+        let entity = matches!(subject, Subject::Entity(_));
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => return e,
         };
+        // The measured flash check is made on the agent's own connection thread, never here: a
+        // subject it can see before the call comes was measured then; an entity's component (the
+        // world is the engine's to read) is measured there after this answer, from what it plays
+        // (`MEASURE_ON_CALLER`); a call from elsewhere (a playtest's step, the editor) is not
+        // measured, and says so (`measured: false`), its `ok` the analytic checks'. An agent's
+        // check that was not measured is not `ok` (`unmeasured`).
+        let on_caller = entity && measured.as_ref().is_some_and(is_entity_marker);
+        let agents = measured.is_some();
+        let measured = match measured {
+            _ if on_caller => Json::obj([("ok", Json::Null), ("measured", Json::from(false)), ("why", Json::from("measured on the caller's thread after the engine's answer"))]),
+            Some(m) => m,
+            None => not_measured(),
+        };
+        let unmeasured = agents && !on_caller && measured.get("ok").and_then(Json::as_bool).is_none();
+        let measured = if unmeasured { unmeasured_json(measured) } else { measured };
+        let refused = measured.get("ok").and_then(Json::as_bool) == Some(false);
         let checks = check::check(&effect, &params, &self.check_limits(), (!palette.is_empty()).then_some(palette));
         let errors = checks.iter().filter(|c| !c.ok && c.severity == "error").count();
         let warnings = checks.iter().filter(|c| !c.ok && c.severity == "warning").count();
@@ -515,13 +774,21 @@ impl Engine {
         let passed: Vec<Json> = checks.iter().filter(|c| c.ok).map(|c| Json::obj([("check", Json::from(c.check)), ("value", round(c.value, 3)), ("limit", round(c.limit, 3))])).collect();
         let out = Json::obj([
             ("effect", Json::from(name.as_str())),
-            ("ok", Json::from(errors == 0)),
-            ("errors", Json::from(errors)),
+            ("ok", Json::from(errors == 0 && !refused)),
+            ("errors", Json::from(errors + usize::from(refused))),
             ("warnings", Json::from(warnings)),
             ("failed", Json::Arr(failed)),
             ("passed", Json::Arr(passed)),
+            ("flash_measured", measured),
             ("summary", summary(&name, &effect, "")),
         ]);
+        let mut out = out;
+        for (k, v) in gore.into_iter().flatten() {
+            out.set(k, v);
+        }
+        if on_caller {
+            out.set(MEASURE_ON_CALLER, Json::obj([("name", Json::from(name.as_str())), ("effect", effect.to_json()), ("params", params.to_json())]));
+        }
         ToolOutput::text(out.to_string())
     }
 
@@ -538,8 +805,33 @@ impl Engine {
             ("library", Json::obj([
                 ("builtin", Json::from(library::BUILTIN.len())),
                 ("world", Json::from(lib.effects.len())),
-                ("problems", Json::arr(lib.problems.iter().take(16).map(|p| Json::from(p.as_str())))),
+                ("problems", Json::arr(lib.problems.iter().map(String::as_str).chain(lib.over_problem()).take(16).map(Json::from))),
+                ("composed", Json::from(lib.held())),
+                ("composing", Json::from(lib.composing())),
+                ("on_workers", Json::from(lib.in_flight())),
             ])),
+            // Compositions the analytic flash rule says flash (worked out where each was made): a
+            // property reported, never a gate (the governor, stage 1c, is the guarantee).
+            ("rule_flashing", Json::arr(lib.rule_flashing().take(16).map(|(name, hz)| {
+                Json::obj([
+                    ("effect", Json::from(name)),
+                    ("problem", Json::from(format!("this effect flashes by the rule: {hz:.1} a second against {}", specula_scintilla::effect::MAX_FLASH_HZ))),
+                    ("flash_hz", Json::from((f64::from(hz) * 100.0).round() / 100.0)),
+                    ("limit_hz", Json::from(f64::from(specula_scintilla::effect::MAX_FLASH_HZ))),
+                ])
+            }))),
+            // The project's own effect files that are left out or don't read (the file's words
+            // under `project_says`, bounded and cleaned: data, not the engine's).
+            ("project_effects", {
+                let fx = lib.effects();
+                Json::obj([
+                    ("files", Json::from(fx.files.len())),
+                    ("problems", Json::arr(fx.problems.iter().take(16).map(crate::effectus::Problem::to_json))),
+                    ("problems_total", Json::from(fx.problems.len())),
+                    // The project's gore setting, one line (unset: the engine's fixed words).
+                    ("gore", Json::from(fx.gore().line())),
+                ])
+            }),
             ("entities", Json::obj([("vfx", Json::from(vfx)), ("decal", Json::from(decals))])),
             ("textures", Json::obj([("loaded", Json::from(self.vfx.textures.loaded())), ("loading", Json::from(self.vfx.textures.pending()))])),
             ("window", self.vfx.window.to_json()),
@@ -555,11 +847,12 @@ impl Engine {
     /// `from_playtest`: a playtest's step (it keeps running after its starter's session closes,
     /// so the session's liveness doesn't drop it; the deadline still does).
     pub(crate) fn vfx_preview_start(&mut self, call: VfxCall, session: &SessionInfo, reply: crate::jobs::Reply, deadline: Instant, from_playtest: bool) {
-        let VfxCall::Preview { subject, params, frames, duration, start, tile, motion } = call else {
+        let VfxCall::Preview { subject, params, frames, duration, start, tile, motion, measured } = call else {
             let _ = reply.send(error("invalid_argument", "not a vfx_preview"));
             return;
         };
         self.vfx.library.refresh(&self.world, self.world_generation);
+        self.compose_effects_later();
         // Each preview is its caller's job (identity key, which a resume keeps): counted per agent,
         // and a refusal names whose previews fill the queue.
         let owner = crate::jobs::JobOwner { name: self.swarm.agent_name(session), key: self.swarm.key(session) };
@@ -577,6 +870,7 @@ impl Engine {
             let _ = reply.send(ToolOutput::error(e.to_json().to_string()));
             return;
         }
+        self.compose_subject_later(&subject);
         let (effect, params, name) = match self.subject(subject, params) {
             Ok(s) => s,
             Err(e) => {
@@ -610,6 +904,7 @@ impl Engine {
             out_frames: Vec::new(),
             problems: Vec::new(),
             failed: None,
+            measured: Some(measured.unwrap_or_else(not_measured)),
         };
         self.studio.previews.push_back(Box::new(job));
     }
@@ -620,6 +915,18 @@ impl Engine {
         let _z = profile::zone("vfx_preview");
         let n = job.times.len();
         let tile = job.tile;
+        // Its textures first: a built-in is generated on the loader thread at first use (never
+        // here), so a preview waits a step at a time for them, as a capture does.
+        if job.probed == 0 {
+            let mut waiting = false;
+            for m in job.effect.emitters.iter().filter(|m| !crate::vfx::unseen(m)) {
+                waiting |= self.vfx.textures.get(&mut self.gpu, &m.texture).is_none() && self.vfx.textures.loading(&m.texture);
+            }
+            if waiting {
+                let _ = self.vfx.textures.pump(&mut self.gpu, false);
+                return PreviewStep::Waiting;
+            }
+        }
         if job.out_frames.len() == n {
             if job.failed.is_none() {
                 let failed = check::check(&job.effect, &job.params, &self.check_limits(), None).iter().filter(|c| !c.ok).map(check::Check::to_json).collect();
@@ -635,7 +942,7 @@ impl Engine {
             let p = job.where_at(t);
             let probe_cam = crate::sight::Camera::new(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO, 40.0);
             let probe_view = View::of(&probe_cam, tile, tile);
-            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None };
+            let inst = Instance { effect: &job.effect, params: job.params, seed: job.seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: Some(&StageGround), target: None, wind: specula_scintilla::eval::Wind::NONE };
             let f = self.vfx.preview_frame(&mut self.gpu, &inst, t, &probe_view, PREVIEW_LIMIT, &mut job.frame);
             let b = f.bounds.unwrap_or((p - Vec3::new(0.2, 0.0, 0.2), p + Vec3::new(0.2, 0.4, 0.2)));
             job.union = Some(job.union.map_or(b, |(lo, hi)| (lo.min(b.0), hi.max(b.1))));
@@ -675,7 +982,7 @@ impl Engine {
             .into_iter()
             .collect();
         let (effect, params, seed) = (&job.effect, job.params, job.seed);
-        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: None };
+        let inst = Instance { effect, params, seed, start: 0.0, placement: Placement::at([p.x, p.y, p.z]), track: Some(&track), ground: Some(&StageGround), target: None, wind: specula_scintilla::eval::Wind::NONE };
         let facts = self.vfx.preview_frame(&mut self.gpu, &inst, t, &view, PREVIEW_LIMIT, &mut job.frame);
         for m in facts.problems {
             if !job.problems.contains(&m) && job.problems.len() < 8 {
@@ -684,14 +991,16 @@ impl Engine {
         }
         let mut lights = Vec::new();
         if let (Some(l), true) = (&effect.light, params.light) {
-            let level = l.level(t, seed);
+            // As in the world: an effect's light dies down with its particles and is out once
+            // the last is gone (a loop given a duration ends).
+            let level = crate::vfx::light_level(effect, l, t, seed);
             if level > 0.0 {
                 let tint = params.tint;
                 lights.push(specula_gpu::PointLight {
                     position: [p.x + l.offset[0], p.y + l.offset[1], p.z + l.offset[2]],
                     color: [l.color[0] * tint[0], l.color[1] * tint[1], l.color[2] * tint[2]],
                     intensity: l.intensity * level * params.intensity,
-                    range: l.range,
+                    range: l.range * params.size,
                 });
             }
         }
@@ -775,6 +1084,8 @@ impl Engine {
             ("move", Json::arr([m.x, m.y, m.z].map(Json::from))),
             ("frames", Json::Arr(std::mem::take(&mut job.out_frames))),
             ("checks_failed", Json::Arr(job.failed.take().unwrap_or_default())),
+            // Stills: nothing here flashes; what the measured check said of the subject, for its author.
+            ("flash_measured", job.measured.take().unwrap_or(Json::Null)),
             ("warnings", Json::Null),
         ]);
         let encode = PreviewEncode { sheet: stage.sheet, width: sw, height: sh, grid: [stage.cols, stage.rows], png_path, warnings, packet };
@@ -826,6 +1137,8 @@ pub(crate) enum PreviewStep {
     Done(ToolOutput),
     /// An encoder thread answers.
     Handed,
+    /// Waiting for its textures (generated off the engine thread): tried again at a later frame.
+    Waiting,
 }
 
 /// A finished preview's sheet and packet, encoded and written off the engine thread.
@@ -906,6 +1219,8 @@ pub(crate) struct PreviewJob {
     problems: Vec<String>,
     /// The effect's failed checks, run as a step of their own once every frame is rendered.
     failed: Option<Vec<Json>>,
+    /// The measured flash check of its subject, made on the caller's thread (`flash_measured`).
+    measured: Option<Json>,
 }
 
 /// A preview's camera and sheet.
@@ -969,4 +1284,68 @@ pub fn paint(vfx: &crate::vfx::Vfx, world: &World, p: &mut Painter) -> Json {
         ("decals", Json::from(decal_boxes)),
         ("legend", Json::obj([("effect", Json::from("#ff9e33")), ("decal", Json::from("#b880ff"))])),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::EntityKey;
+
+    /// `vfx_check {entity}` from an agent's connection (the path `ToolHandler::call` takes:
+    /// `on_caller`, the engine's answer, `finish_entity_check`) measures the entity's own effect
+    /// with its arguments and params on the caller's thread, as any other subject: a fire whose
+    /// params flash is refused by the measured check, a fire at its defaults passes it; what
+    /// cannot be measured is `ok: false`, `unmeasured`, with why; a call from elsewhere (a
+    /// playtest's step, the editor) stays analytic and says `measured: false`.
+    #[test]
+    fn an_agents_check_of_an_entity_is_measured_and_never_ok_unmeasured() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        for (name, params) in [("loud", r#", "params": {"size": 5.5, "intensity": 6}"#), ("calm", "")] {
+            let spec = crate::tools::parse_spawn(&Json::parse(&format!(r#"{{"name": "{name}", "shape": "group", "vfx": {{"effect": "fire"{params}}}}}"#)).unwrap()).unwrap();
+            let w = crate::journal::Writer { name: "t", session: None, via: None };
+            e.world.commit(&mut e.swarm, 0, w, crate::journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(spec, "t").map(|_| ())).unwrap();
+        }
+        e.vfx.library.refresh(&e.world, 0);
+        e.vfx.library.compose_wanted_now();
+        e.vfx.library.refresh(&e.world, 0);
+        let published = Arc::clone(&e.vfx.library.published);
+        let check = |e: &mut Engine, name: &str, agent: bool| -> Json {
+            let mut cmd = crate::tools::Command::Vfx(VfxCall::Check { subject: Subject::Entity(EntityKey::Name(name.into())), params: None, palette: Vec::new(), measured: None });
+            if agent {
+                assert!(crate::effectus_compose::on_caller(&mut cmd, &published).unwrap().is_none());
+            }
+            let crate::tools::Command::Vfx(call) = cmd else { unreachable!() };
+            let w = crate::journal::Writer { name: "t", session: None, via: None };
+            let mut out = e.vfx_call(call, w, 0);
+            if agent {
+                out = finish_entity_check(out, &published);
+            }
+            let text = out.content.iter().find_map(|c| match c {
+                specula_protocol::Content::Text(t) => Some(t.clone()),
+                specula_protocol::Content::Image { .. } => None,
+            });
+            Json::parse(&text.unwrap()).unwrap()
+        };
+        let loud = check(&mut e, "loud", true);
+        let m = loud.get("flash_measured").unwrap();
+        assert_eq!(loud.get("ok").and_then(Json::as_bool), Some(false), "{loud}");
+        assert!(m.get("code").and_then(Json::as_str) == Some("photosensitive") && m.get("measured").and_then(Json::as_str).is_some_and(|s| s.contains("one instance")), "measured: {m}");
+        assert!(loud.get(MEASURE_ON_CALLER).is_none(), "the hand-over is taken out: {loud}");
+        let calm = check(&mut e, "calm", true);
+        assert_eq!(calm.get("ok").and_then(Json::as_bool), Some(true), "{calm}");
+        assert_eq!(calm.get("flash_measured").and_then(|m| m.get("ok")).and_then(Json::as_bool), Some(true), "{calm}");
+        // A playtest's step or the editor: analytic, and says so.
+        let step = check(&mut e, "loud", false);
+        let m = step.get("flash_measured").unwrap();
+        assert!(m.get("measured").and_then(Json::as_bool) == Some(false) && m.get("why").is_some() && step.get(MEASURE_ON_CALLER).is_none(), "{step}");
+        // What cannot be measured is not ok.
+        let broken = ToolOutput::text(Json::obj([("ok", Json::from(true)), ("errors", Json::from(0)), (MEASURE_ON_CALLER, Json::obj([("name", Json::from("x")), ("effect", Json::from(5))]))]).to_string());
+        let j = Json::parse(&match &finish_entity_check(broken, &published).content[0] {
+            specula_protocol::Content::Text(t) => t.clone(),
+            specula_protocol::Content::Image { .. } => unreachable!(),
+        })
+        .unwrap();
+        let m = j.get("flash_measured").unwrap();
+        assert!(j.get("ok").and_then(Json::as_bool) == Some(false) && m.get("code").and_then(Json::as_str) == Some("unmeasured") && m.get("why").is_some(), "{j}");
+    }
 }

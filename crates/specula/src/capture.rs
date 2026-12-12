@@ -485,7 +485,8 @@ impl Engine {
     /// file times on the engine thread at every look (the light report's second review).
     fn views_waiting(&mut self, views: &[ViewReq], fresh: bool) -> usize {
         let streaming = self.stream_capture(&stream_views(views));
-        self.building_in(views) + self.two_d_waiting(views, fresh) + streaming + self.vfx_textures_waiting(fresh) + self.terrain_waiting(views)
+        let fx_views: Vec<crate::vfx::View> = views.iter().map(|v| crate::vfx::View::of(&v.camera, v.width, v.height)).collect();
+        self.building_in(views) + self.two_d_waiting(views, fresh) + streaming + self.vfx_waiting_in(&fx_views, fresh) + self.terrain_waiting(views)
     }
 
     /// [`Engine::views_waiting`] for one view of this camera.
@@ -784,6 +785,26 @@ impl Engine {
                  started building since (world_query fields model_state, engine_info models.library.broken)",
                 stats.missing,
                 if stats.missing == 1 { "y" } else { "ies" },
+            )));
+        }
+        // Effect instances this view did not draw (a composition or a texture not back when the
+        // wait ran out, or the library full): said, with how long it waited (review 2 of the
+        // particle lane, finding 1: three captures of one world drew 1, 3 and 5 of 8 and said
+        // nothing). Those far from every view were not waited for.
+        let fx = &self.vfx.capture;
+        if fx.not_drawn > 0 {
+            let waited = match (wait.parked_at, wait.cut_by_deadline) {
+                (None, _) => "nothing near the view was waiting when the call came".to_owned(),
+                (Some(t), false) => format!("waited {:.1} s", t.elapsed().as_secs_f64()),
+                (Some(t), true) => format!("waited {:.1} s, cut short by the call's deadline", t.elapsed().as_secs_f64()),
+            };
+            warnings.push(Json::from(format!(
+                "{} effect instance{} not drawn: {} composing on a worker, {} waiting for a texture or past the library's limit ({waited}; instances more than {} m from the view are not waited for); vfx_info's capture.problems names them",
+                fx.not_drawn,
+                if fx.not_drawn == 1 { "" } else { "s" },
+                fx.composing,
+                fx.not_drawn - fx.composing,
+                crate::vfx::CAPTURE_REACH_M,
             )));
         }
         // Terrains drawn by their stand-in meshes: their sets weren't up when the wait ran out
