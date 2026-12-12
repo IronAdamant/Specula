@@ -1,0 +1,99 @@
+{
+  "kind": 1,
+  "name": "leopard",
+  "plan": "quadruped",
+  "about": "leopard (Panthera pardus): sleek lithe arboreal pantherine cat with long hindlimbs, compact rounded ears, and extra-long balancing tail",
+  "aliases": ["panthera_pardus", "panther"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "rounded",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 0.66,
+      "sd": 0.045,
+      "range": [0.55, 0.78],
+      "unit": "m",
+      "own": "standing shoulder height anchored to Day and Jayne 2007 Panthera pardus (mass 39 kg, IGD 74 cm, FLL 57 cm, HLL 76 cm; research C1 1.4)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.42,
+      "own": "long lithe arboreal trunk anchored to Day and Jayne 2007 Panthera pardus IGD 74 cm plus shoulder/rump overhangs over 66 cm withers (research C1 1.4)"
+    },
+    "chest_depth": { "share": 0.42, "own": "lithe athletic pantherine ribcage" },
+    "chest_width": { "share": 0.33, "own": "compact muscular climbing shoulders" },
+    "rump_width": { "share": 0.31, "own": "supple feline hindquarters" },
+    "fore_leg_length": {
+      "share": 0.86,
+      "source": "Day and Jayne 2007 Panthera pardus FLL 57 cm / 66 cm withers = 0.864 (research C1 1.4)"
+    },
+    "hind_leg_length": {
+      "share": 1.04,
+      "own": "long leaping arboreal hindlimb anchored to Day and Jayne 2007 Panthera pardus HLL 76 cm (trimmed from 1.15 to 1.04 for level standing posture; research C1 1.4)"
+    },
+    "fore_upper_share": {
+      "share": 0.460,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus (n=11) humerus 217.7 / (217.7 + 184.6 + 71.1) mm = 0.460 (research C1 1.13b)"
+    },
+    "fore_lower_share": {
+      "share": 0.390,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus (n=11) radius 184.6 / (217.7 + 184.6 + 71.1) mm = 0.390; MC3 = 0.150 (research C1 1.13b)"
+    },
+    "hind_upper_share": {
+      "share": 0.356,
+      "source": "Day and Jayne 2007 Panthera pardus femur 31.5 / (31.5 + 37.7 + 19.4) = 0.356 (research C1 1.4)"
+    },
+    "hind_lower_share": {
+      "share": 0.426,
+      "source": "Day and Jayne 2007 Panthera pardus tibia 37.7 / (31.5 + 37.7 + 19.4) = 0.426; MT = 0.219 (research C1 1.4)"
+    },
+    "leg_girth": { "share": 0.13, "own": "compact strong climbing feline limbs" },
+    "neck_length": { "share": 0.27, "own": "supple athletic leopard neck" },
+    "neck_rise": { "share": 0.26, "own": "low poised feline head carriage" },
+    "head_length": { "share": 0.35, "own": "compact streamlined leopard skull (~23 cm)" },
+    "head_width": { "share": 0.23, "own": "rounded pantherine cranium" },
+    "snout_share": { "share": 0.32, "own": "short powerful felid muzzle" },
+    "ear_length": { "share": 0.11, "own": "compact rounded leopard ears" },
+    "tail_length": { "share": 1.22, "own": "very long arboreal counterbalance leopard tail (~0.81 m)" },
+    "tail_girth": { "share": 0.088, "own": "slender muscular feline tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual leopard build variation" },
+    "legs": { "spread": 0.05, "own": "individual limb variation within Meachen-Samuels Panthera pardus SD band (research C1 1.13b)" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#c69a52",
+    "underside": "#eee4cc",
+    "eye": "#a89a30",
+    "claw": "#28221e"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Day and Jayne 2007 felid lateral-sequence walk at Fr 0.22 (research C1 1.4, C2 1a)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.95,
+      "source": "Alexander and Jayes 1983 cursorial running trot at Fr 0.95 (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.8,
+      "source": "Biancardi and Minetti 2012 agile felid rotary gallop (research C2 1d, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

@@ -1384,9 +1384,25 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             ));
         } else {
             // Upright mammals (and sprawling trot): Froude dynamic similarity from hip height.
-            let c = gaits::cycle(fr, h_ref, info.walk);
+            // Elephants use Hutchinson et al. 2006 (2.0 Fr^0.175); plantigrade heavy/rodent
+            // quadrupeds (bear, rat) use Alexander & Jayes 1983 non-cursorial running (2.7 Fr^0.28).
+            let stride_law = if lm.has_trunk {
+                gaits::StrideLaw::Elephant
+            } else if d.posture == "plantigrade" {
+                gaits::StrideLaw::NonCursorial
+            } else {
+                gaits::StrideLaw::Cursorial
+            };
+            let use_custom_law = stride_law == gaits::StrideLaw::Elephant
+                || (stride_law == gaits::StrideLaw::NonCursorial && !info.walk);
+            let c = gaits::cycle_for(fr, h_ref, info.walk, stride_law);
             o.push(("froude", Json::from(round(fr, Unit::Ratio))));
             o.push(("hip_height", Json::from(round(h_ref, Unit::Metre))));
+            if use_custom_law {
+                o.push(("stride_law", Json::from(stride_law.name())));
+                o.push(("stride", Json::from(round(c.stride, Unit::Metre))));
+                o.push(("duration", Json::from(round(c.period.clamp(0.08, 6.0), Unit::Ratio))));
+            }
             // Keep swing apex clearly above `MotionRules::contact_m` (3 cm) on every species.
             let lift = if d.posture == "sprawling" {
                 round((0.24 * leg_ref).max(0.044).min(0.50 * leg_ref), Unit::Metre)
@@ -1394,11 +1410,16 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
                 round((0.15 * h_ref).max(0.052).min(0.54 * h_ref), Unit::Metre)
             };
             o.push(("lift", Json::from(lift)));
+            let sim_src = match stride_law {
+                gaits::StrideLaw::Elephant => gaits::SIMILARITY_ELEPHANT,
+                gaits::StrideLaw::NonCursorial if !info.walk => gaits::SIMILARITY_NON_CURSORIAL,
+                _ => gaits::SIMILARITY,
+            };
             o.push((
                 "note",
                 Json::from(format!(
                     "{pat} at Froude {fr:.2}: {:.2} m/s for hips {h_ref:.3} m high. Phases: {}. Stride and duty: {}",
-                    c.speed, info.source, gaits::SIMILARITY
+                    c.speed, info.source, sim_src
                 )),
             ));
         }

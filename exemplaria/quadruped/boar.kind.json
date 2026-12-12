@@ -3,7 +3,7 @@
   "name": "boar",
   "plan": "quadruped",
   "about": "wild boar (Sus scrofa): stout barrel-bodied unguligrade suid with heavy wedge head, rooting snout, upturned tusks, and bristled dorsal ridge",
-  "aliases": ["wild_boar", "pig", "sus_scrofa", "hog"],
+  "aliases": ["wild_boar", "sus_scrofa", "hog"],
   "licence": "MIT OR Apache-2.0",
   "foot_posture": "unguligrade",
   "ear_style": "pointed",

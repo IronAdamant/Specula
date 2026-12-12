@@ -25,5 +25,5 @@
     "fullness": { "spread": 0.08, "own": "natural clump width variation across seeds" }
   },
   "roles": { "leaf": "#548234", "stem": "#486f2c", "blossom": "#96a85c" },
-  "levels": { "near": 12 }
+  "levels": { "near": 6 }
 }

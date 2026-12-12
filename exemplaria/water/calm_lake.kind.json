@@ -18,9 +18,7 @@
     "fetch_km": { "mean": 1.5, "own": "sheltered 1.5 km inland lake fetch limiting wave growth (JONSWAP, research G1 W2)" },
     "channel_slope": { "mean": 0.0005, "own": "near-level lake basin (nominal minimal slope inside plan range)" },
     "manning_n": { "mean": 0.03, "own": "clean natural lake bed roughness (research G2 Table 2)" },
-    "drop_height": { "mean": 0.1, "own": "unused on flat lakes; kept inside plan range" },
-    "beaufort": { "mean": 1.0,
-      "source": "Beaufort force 1 light air, ripples without foam crests (research G1 Table 1, W8)" }
+    "drop_height": { "mean": 0.1, "own": "unused on flat lakes; kept inside plan range" }
   },
   "vary": {
     "energy": { "spread": 0.06, "own": "gentle light-air wind variation across seeds" }

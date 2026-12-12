@@ -286,6 +286,36 @@ fn all_4_arthropods_match_drawn_bone_lengths_within_1_0_pct() {
     assert!(problems.is_empty(), "arthropod bone-length fidelity problems ({}):\n  {}", problems.len(), problems.join("\n  "));
 }
 
+/// N5 + N7: Verifies the tarantula (`spider`) built rig's post-coxa leg segment shares match
+/// the filed measured tarantula dataset in `C7 1.15-1.17` (*Eupalaestrus weijenberghi*,
+/// Silva-Pereyra et al. 2019 Table 1: femur 0.276, patella+tibia 0.330, metatarsus+tarsus 0.394),
+/// and that `spider.kind.json` cites `C7 1.15-1.17` as `source` (not jumping-spider *Phidippus*).
+#[test]
+fn tarantula_spider_matches_filed_c7_segment_shares() {
+    let entry = library::entry("spider").unwrap();
+    assert!(entry.text.contains("Eupalaestrus weijenberghi"), "spider must cite filed tarantula C7 1.15-1.17");
+    assert!(!entry.text.contains("Phidippus"), "tarantula must not use jumping-spider Phidippus leg shares");
+    let resolved = entry.resolved().unwrap();
+    let style = style_for(&resolved);
+    let x = expand(&resolved, None, &ByStyle(&style), &entry.from()).unwrap();
+    let model = build(&x.recipe, &BuildParams::new(&style)).unwrap();
+    let rig = model.rig.as_ref().expect("rig");
+    let blen = |bn: &str| -> f64 {
+        let b = rig.bones.iter().find(|b| b.name == bn).unwrap_or_else(|| panic!("missing {bn}"));
+        let dx = f64::from(b.tail[0] - b.head[0]);
+        let dy = f64::from(b.tail[1] - b.head[1]);
+        let dz = f64::from(b.tail[2] - b.head[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    let lf = blen("femur_1_l");
+    let lt = blen("tibia_1_l");
+    let lta = blen("tarsus_1_l");
+    let post_coxa = lf + lt + lta;
+    assert!(((lf / post_coxa) - 0.276).abs() < 0.005, "tarantula femur share {:.4} vs C7 0.276", lf / post_coxa);
+    assert!(((lt / post_coxa) - 0.330).abs() < 0.005, "tarantula patella+tibia share {:.4} vs C7 0.330", lt / post_coxa);
+    assert!(((lta / post_coxa) - 0.394).abs() < 0.005, "tarantula metatarsus+tarsus share {:.4} vs C7 0.394", lta / post_coxa);
+}
+
 #[test]
 fn all_4_arthropods_pass_motion_checks_at_smallest_mean_largest() {
     let rules = MotionRules::default();

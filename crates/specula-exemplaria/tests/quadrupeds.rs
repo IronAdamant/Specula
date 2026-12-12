@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Stage Q integration tests for the `quadruped` plan and all 14 verified species kinds:
-//! - Canids & felids: `grey_wolf`, `red_fox`, `dog`, `house_cat`, `lion`
-//! - Ungulates: `horse`, `deer`, `cattle`, `boar`
-//! - Large & small plantigrade/other: `bear`, `elephant`, `rabbit`
+//! Stage Q integration tests for the `quadruped` plan and all 18 verified species kinds:
+//! - Canids & felids: `grey_wolf`, `red_fox`, `dog`, `house_cat`, `lion`, `tiger`, `leopard`
+//! - Ungulates: `horse`, `deer`, `cattle`, `boar`, `pig`
+//! - Large & small plantigrade/other: `bear`, `elephant`, `rabbit`, `rat`
 //! - Sprawling reptiles: `crocodile`, `lizard`
 //!
 //! Verifies resolution, seed uniqueness, out-of-range refusals, watertight `0` open edges & `0`
@@ -32,13 +32,17 @@ const ALL_SPECIES: &[&str] = &[
     "dog",
     "house_cat",
     "lion",
+    "tiger",
+    "leopard",
     "horse",
     "deer",
     "cattle",
     "boar",
+    "pig",
     "bear",
     "elephant",
     "rabbit",
+    "rat",
     "crocodile",
     "lizard",
 ];
@@ -98,7 +102,7 @@ fn size_extremes(r: &Resolved) -> [Option<u64>; 3] {
 }
 
 #[test]
-fn all_14_quadruped_kinds_resolve_vary_and_refuse_invalid() {
+fn all_18_quadruped_kinds_resolve_vary_and_refuse_invalid() {
     for &name in ALL_SPECIES {
         let entry = library::entry(name).unwrap_or_else(|| panic!("missing library kind '{name}'"));
         assert!(
@@ -142,7 +146,7 @@ fn all_14_quadruped_kinds_resolve_vary_and_refuse_invalid() {
 }
 
 #[test]
-fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
+fn all_18_quadrupeds_build_watertight_zero_turned_across_lods() {
     let mut problems = Vec::new();
     for &name in ALL_SPECIES {
         let entry = library::entry(name).unwrap();
@@ -217,7 +221,7 @@ fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
 /// seeds, that `withers_built` matches the actual built dorsal shoulder mesh geometry (never
 /// echoing `withers_height`), and that `grey_wolf` matches C1 §1.13a (Samuels 2013) within <= 1.0%.
 #[test]
-fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
+fn all_18_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
     let mut problems = Vec::new();
     for &name in ALL_SPECIES {
         let entry = library::entry(name).unwrap();
@@ -312,7 +316,8 @@ fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
             check("withers_built_vs_mesh", withers_fact, mesh_withers, 0.005);
 
             if name == "grey_wolf" && seed.is_none() {
-                // Samuels 2013 C1 §1.13a Canis lupus: H 212.12, R 210.94, MC3 89.29; F 229.54, T 233.71, MT3 98.57.
+                // Samuels 2013 C1 §1.13a Canis lupus (n=30): H 212.12, R 210.94, MC3 89.29 (sum 512.35);
+                // F 229.54, T 233.71, MT3 98.57 (sum 561.82).
                 let fu = blen("front_upper_l");
                 let fl = blen("front_lower_l");
                 let fp = blen("front_paw_l");
@@ -321,8 +326,9 @@ fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
                 let hp = blen("hind_paw_l");
                 check("wolf_R/H_vs_C1_1_13", fl / fu, 210.94 / 212.12, 0.010);
                 check("wolf_T/F_vs_C1_1_13", hl / hu, 233.71 / 229.54, 0.010);
-                check("wolf_MC3_share_vs_C1_1_13", fp / (fu + fl + fp), 89.29 / (212.12 + 210.94 + 89.29), 0.010);
-                check("wolf_MT3_share_vs_C1_1_13", hp / (hu + hl + hp), 98.57 / (229.54 + 233.71 + 98.57), 0.010);
+                check("wolf_MC3_share_vs_C1_1_13", fp / (fu + fl + fp), 89.29 / 512.35, 0.010);
+                check("wolf_MT3_share_vs_C1_1_13", hp / (hu + hl + hp), 98.57 / 561.82, 0.010);
+                check("wolf_hind/fore_vs_C1_1_13", (hu + hl + hp) / (fu + fl + fp), 561.82 / 512.35, 0.010);
             }
             if (withers_fact - drawn_h).abs() <= 1e-6 {
                 problems.push(format!("{name} seed {seed:?}: withers_built ({withers_fact:.5}) echoes drawn withers_height ({drawn_h:.5})"));
@@ -332,8 +338,156 @@ fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
     assert!(problems.is_empty(), "quadruped bone-length fidelity problems ({}):\n  {}", problems.len(), problems.join("\n  "));
 }
 
+/// N7: Measured-anatomy regression checks comparing built rig bone shares and limb ratios
+/// directly against filed primary skeleton data in `docs/research/library/` (`C1`, `C11`,
+/// `R7-02`, `R7-2A`, `R7-5`) — NOT self-consistency against the kind's own drawn numbers.
 #[test]
-fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
+fn measured_anatomy_matches_filed_primary_skeletons() {
+    let rig_lens = |name: &str| {
+        let entry = library::entry(name).unwrap();
+        let resolved = entry.resolved().unwrap();
+        let style = style_for(&resolved);
+        let x = expand(&resolved, None, &ByStyle(&style), &entry.from()).unwrap();
+        let model = build(&x.recipe, &BuildParams::new(&style)).unwrap();
+        let rig = model.rig.as_ref().expect("rig");
+        let blen = |bn: &str| -> f64 {
+            let b = rig.bones.iter().find(|b| b.name == bn).unwrap_or_else(|| panic!("{name}: missing {bn}"));
+            let dx = f64::from(b.tail[0] - b.head[0]);
+            let dy = f64::from(b.tail[1] - b.head[1]);
+            let dz = f64::from(b.tail[2] - b.head[2]);
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        };
+        let fu = blen("front_upper_l");
+        let fl = blen("front_lower_l");
+        let fp = blen("front_paw_l");
+        let hu = blen("hind_upper_l");
+        let hl = blen("hind_lower_l");
+        let hp = blen("hind_paw_l");
+        (fu, fl, fp, hu, hl, hp, x, model)
+    };
+    let check_close = |who: &str, got: f64, want: f64, tol: f64| {
+        let err = (got - want).abs() / want.max(1e-9);
+        assert!(err <= tol, "{who}: built {got:.4} vs primary {want:.4} (err {:.2}% > {:.2}%)", err * 100.0, tol * 100.0);
+    };
+
+    // 1. grey_wolf: Samuels et al. 2013 C1 §1.13a (n=30, unified specimen set; N8).
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("grey_wolf");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("grey_wolf H share (C1 1.13a)", fu / ft, 212.12 / 512.35, 0.015);
+    check_close("grey_wolf R share (C1 1.13a)", fl / ft, 210.94 / 512.35, 0.015);
+    check_close("grey_wolf MC3 share (C1 1.13a)", fp / ft, 89.29 / 512.35, 0.015);
+    check_close("grey_wolf F share (C1 1.13a)", hu / ht, 229.54 / 561.82, 0.015);
+    check_close("grey_wolf T share (C1 1.13a)", hl / ht, 233.71 / 561.82, 0.015);
+    check_close("grey_wolf MT3 share (C1 1.13a)", hp / ht, 98.57 / 561.82, 0.015);
+    check_close("grey_wolf HLL/FLL (C1 1.13a)", ht / ft, 561.82 / 512.35, 0.015);
+
+    // 2. lion: Meachen-Samuels C1 §1.13b (n=11: H 293.0, R 255.0, MC3 102.0) & Day & Jayne 2007 C1 §1.4.
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("lion");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("lion H share (C1 1.13b)", fu / ft, 293.0 / 650.0, 0.015);
+    check_close("lion R share (C1 1.13b)", fl / ft, 255.0 / 650.0, 0.015);
+    check_close("lion MC3 share (C1 1.13b)", fp / ft, 102.0 / 650.0, 0.015);
+    check_close("lion F/T (C1 1.4)", hu / hl, 34.4 / 38.2, 0.020);
+
+    // 3. tiger: Meachen-Samuels C1 §1.13b (n=11: H 307.3, R 262.9, MC3 108.6) & Day & Jayne 2007 C1 §1.4.
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("tiger");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("tiger H share (C1 1.13b)", fu / ft, 307.3 / 678.8, 0.015);
+    check_close("tiger R share (C1 1.13b)", fl / ft, 262.9 / 678.8, 0.015);
+    check_close("tiger F/T (C1 1.4)", hu / hl, 34.2 / 38.2, 0.020);
+    check_close("tiger HLL/FLL (C1 1.4)", ht / ft, 81.0 / 68.0, 0.015);
+
+    // 4. leopard: Meachen-Samuels C1 §1.13b (n=11: H 217.7, R 184.6, MC3 71.1) & Day & Jayne 2007 C1 §1.4.
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("leopard");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("leopard H share (C1 1.13b)", fu / ft, 217.7 / 473.4, 0.015);
+    check_close("leopard R share (C1 1.13b)", fl / ft, 184.6 / 473.4, 0.015);
+    check_close("leopard F/T (C1 1.4)", hu / hl, 31.5 / 37.7, 0.020);
+
+    // 5. bear: Samuels et al. 2013 C1 §1.13a (Ursus arctos n=13: H 316.02, R 273.85, MC3 80.52; F 374.47, T 281.55, MT3 81.99).
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("bear");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("bear H share (C1 1.13a)", fu / ft, 316.02 / 670.39, 0.015);
+    check_close("bear R share (C1 1.13a)", fl / ft, 273.85 / 670.39, 0.015);
+    check_close("bear F share (C1 1.13a)", hu / ht, 374.47 / 738.01, 0.015);
+    check_close("bear T share (C1 1.13a)", hl / ht, 281.55 / 738.01, 0.015);
+
+    // 6. house_cat (wildcat): Samuels et al. 2013 C1 §1.13a (Felis silvestris: H 96.44, R 93.45, MC3 31.11; F 109.75, T 113.10, MT3 46.84).
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("house_cat");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("house_cat H share (C1 1.13a)", fu / ft, 96.44 / 221.00, 0.015);
+    check_close("house_cat R share (C1 1.13a)", fl / ft, 93.45 / 221.00, 0.015);
+    check_close("house_cat F share (C1 1.13a)", hu / ht, 109.75 / 269.69, 0.015);
+    check_close("house_cat T share (C1 1.13a)", hl / ht, 113.10 / 269.69, 0.015);
+
+    // 7. horse: Moller 2017 C1 §1.5 (Equus caballus n=194: H 30.85, R 37.24, MC 31.03; F 42.16, T 46.22, MT 37.74)
+    //    and C11 thoracic width/depth aspect (< 1.0, laterally compressed cursorial equine ribcage).
+    let (fu, fl, fp, hu, hl, hp, x_horse, _) = rig_lens("horse");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("horse H share (C1 1.5)", fu / ft, 30.85 / 99.12, 0.015);
+    check_close("horse R share (C1 1.5)", fl / ft, 37.24 / 99.12, 0.015);
+    check_close("horse MC share (C1 1.5)", fp / ft, 31.03 / 99.12, 0.015);
+    check_close("horse F share (C1 1.5)", hu / ht, 42.16 / 126.12, 0.015);
+    check_close("horse T share (C1 1.5)", hl / ht, 46.22 / 126.12, 0.015);
+    check_close("horse MT share (C1 1.5)", hp / ht, 37.74 / 126.12, 0.015);
+    let horse_cw_cd = x_horse.specimen.get("chest_width") / x_horse.specimen.get("chest_depth");
+    assert!((0.50..=0.75).contains(&horse_cw_cd), "horse thoracic W/D {horse_cw_cd:.3} outside C11 deep cursorial chest band");
+
+    // 8. dog: Humphries et al. 2020 Table S5 Labrador (H 30.52, R 36.95, MC 11.42; F 35.47, T 33.56, MT 18.79)
+    //    and Thuller et al. 2015 body/withers = 1.19 (R7-2A Q1).
+    let (fu, fl, fp, hu, hl, hp, x_dog, _) = rig_lens("dog");
+    let (ft, ht) = (fu + fl + fp, hu + hl + hp);
+    check_close("dog H share (R7-5 X13)", fu / ft, 30.52 / 78.89, 0.015);
+    check_close("dog R share (R7-5 X13)", fl / ft, 36.95 / 78.89, 0.015);
+    check_close("dog F share (R7-5 X13)", hu / ht, 35.47 / 87.82, 0.015);
+    check_close("dog T share (R7-5 X13)", hl / ht, 33.56 / 87.82, 0.015);
+    check_close("dog body/withers (R7-2A Q1)", x_dog.specimen.get("body_length") / x_dog.specimen.size.value, 1.19, 0.020);
+
+    // 9. rat: Prodinger et al. 2018 C1 §1.11 (Rattus norvegicus n=20: F 38.9, T 41.8) & Kilbourne 2013 HLL/FLL = 9.8/8.6.
+    let (fu, fl, fp, hu, hl, hp, _, _) = rig_lens("rat");
+    check_close("rat F/T (C1 1.11)", hu / hl, 38.9 / 41.8, 0.015);
+    check_close("rat HLL/FLL (C1 1.11)", (hu + hl + hp) / (fu + fl + fp), 9.8 / 8.6, 0.015);
+}
+
+/// N11: Verify C2 §3 non-cursorial running stride (`2.7 * Fr^0.28`) wires cleanly into `bear`
+/// and `rat` running clips, and Hutchinson et al. 2006 African elephant stride (`2.0 * Fr^0.175`)
+/// wires cleanly into `elephant`.
+#[test]
+fn non_cursorial_and_elephant_stride_laws_match_c2_in_quadrupeds() {
+    for (name, clip_name, want_law, fr, walk) in [
+        ("bear", "trot", "non_cursorial", 0.90f64, false),
+        ("bear", "gallop", "non_cursorial", 2.20, false),
+        ("rat", "trot", "non_cursorial", 0.80, false),
+        ("elephant", "walk", "elephant", 0.14, true),
+    ] {
+        let entry = library::entry(name).unwrap();
+        let resolved = entry.resolved().unwrap();
+        let style = style_for(&resolved);
+        let x = expand(&resolved, None, &ByStyle(&style), &entry.from()).unwrap();
+        let anims = x.anims.as_deref().expect("anims");
+        let j = specula_core::Json::parse(anims).unwrap();
+        let clip_j = j
+            .get("clips")
+            .and_then(|c| c.as_array())
+            .unwrap()
+            .iter()
+            .find(|c| c.get("name").and_then(|n| n.as_str()) == Some(clip_name))
+            .unwrap_or_else(|| panic!("{name}: missing clip '{clip_name}'"));
+        assert_eq!(clip_j.get("stride_law").and_then(|v| v.as_str()), Some(want_law), "{name}.{clip_name}");
+        let hip_h = x.facts.iter().find(|(k, _, _)| k == "hip_height").map(|(_, v, _)| *v).unwrap();
+        let law = match want_law {
+            "elephant" => specula_exemplaria::gaits::StrideLaw::Elephant,
+            _ => specula_exemplaria::gaits::StrideLaw::NonCursorial,
+        };
+        let want = specula_exemplaria::gaits::cycle_for(fr, hip_h, walk, law).stride;
+        let got = clip_j.get("stride").and_then(|v| v.as_f64()).unwrap();
+        let err = (got - want).abs() / want;
+        assert!(err < 0.015, "{name}.{clip_name} stride {got:.4} vs C2 {want_law} {want:.4} (err {:.2}%)", err * 100.0);
+    }
+}
+
+#[test]
+fn all_18_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
     let rules = MotionRules::default();
     let mut problems = Vec::new();
     for &name in ALL_SPECIES {

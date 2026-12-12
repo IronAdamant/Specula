@@ -125,6 +125,31 @@ pub fn pattern(name: &str) -> Option<&'static Pattern> {
     PATTERNS.iter().find(|p| p.name == name)
 }
 
+/// Dynamic-similarity stride-length law (Alexander & Jayes 1983; Hutchinson et al. 2006,
+/// research C2 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StrideLaw {
+    /// Cursorial mammals: walk `2.4 Fr^0.34`, run `1.9 Fr^0.40` (Alexander & Jayes 1983).
+    #[default]
+    Cursorial,
+    /// Non-cursorial / plantigrade mammals (bears, rodents): walk `2.4 Fr^0.34`,
+    /// run `2.7 Fr^0.28` (Alexander & Jayes 1983, research C2 §3).
+    NonCursorial,
+    /// African elephant (*Loxodonta africana*): `2.0 u_hat^0.35 = 2.0 Fr^0.175` across all
+    /// speeds (Hutchinson et al. 2006 Table 3, research C2 §3).
+    Elephant,
+}
+
+impl StrideLaw {
+    pub fn name(self) -> &'static str {
+        match self {
+            StrideLaw::Cursorial => "cursorial",
+            StrideLaw::NonCursorial => "non_cursorial",
+            StrideLaw::Elephant => "elephant",
+        }
+    }
+}
+
 /// A gait at a Froude number for hips `h` metres high: stride (m), period (s), duty factor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cycle {
@@ -134,14 +159,31 @@ pub struct Cycle {
     pub speed: f64,
 }
 
-/// Where the stride and duty equations came from.
+/// Where the cursorial stride and duty equations came from.
 pub const SIMILARITY: &str = "Alexander and Jayes 1983, J Zool 201:135, via Hutchinson et al. 2006 Table 6 (research C2 3): walk stride/h = 2.4 Fr^0.34, duty 0.51 Fr^-0.18; run stride/h = 1.9 Fr^0.40 (cursorial), duty 0.53 Fr^-0.28";
+
+/// Where the non-cursorial running stride equation came from.
+pub const SIMILARITY_NON_CURSORIAL: &str = "Alexander and Jayes 1983, J Zool 201:135 (research C2 3): non-cursorial running stride/h = 2.7 Fr^0.28, duty 0.53 Fr^-0.28";
+
+/// Where the African elephant stride equation came from.
+pub const SIMILARITY_ELEPHANT: &str = "Hutchinson et al. 2006, J Exp Biol 209:3812 Table 3 (research C2 3): Loxodonta africana stride/h = 2.0 u_hat^0.35 = 2.0 Fr^0.175";
 
 /// Alexander and Jayes's dynamic similarity ([`SIMILARITY`]): speed from the Froude number,
 /// stride and duty from the walking or running equations, the period from the two.
 pub fn cycle(froude: f64, h: f64, walk: bool) -> Cycle {
+    cycle_for(froude, h, walk, StrideLaw::Cursorial)
+}
+
+/// Dynamic similarity under a chosen C2 §3 [`StrideLaw`].
+pub fn cycle_for(froude: f64, h: f64, walk: bool, law: StrideLaw) -> Cycle {
     let speed = (froude * G * h).sqrt();
-    let (k, e, d, de) = if walk { (2.4, 0.34, 0.51, -0.18) } else { (1.9, 0.40, 0.53, -0.28) };
+    let (k, e) = match law {
+        StrideLaw::Elephant => (2.0, 0.175),
+        StrideLaw::NonCursorial if !walk => (2.7, 0.28),
+        _ if walk => (2.4, 0.34),
+        _ => (1.9, 0.40),
+    };
+    let (d, de) = if walk { (0.51, -0.18) } else { (0.53, -0.28) };
     let stride = h * k * pow(froude, e);
     let duty = (d * pow(froude, de)).clamp(0.2, 0.9);
     Cycle { stride, period: stride / speed, duty, speed }
@@ -169,5 +211,9 @@ mod tests {
         for name in ["tripod", "tetrapod", "wave", "spider"] {
             assert!(pattern(name).is_some(), "missing pattern {name}");
         }
+        let nonc = cycle_for(0.90, 0.90, false, StrideLaw::NonCursorial);
+        assert!((nonc.stride - 0.90 * 2.7 * pow(0.90, 0.28)).abs() < 1e-6);
+        let ele = cycle_for(0.14, 2.20, true, StrideLaw::Elephant);
+        assert!((ele.stride - 2.20 * 2.0 * pow(0.14, 0.175)).abs() < 1e-6);
     }
 }

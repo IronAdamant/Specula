@@ -1,0 +1,102 @@
+{
+  "kind": 1,
+  "name": "rat",
+  "plan": "quadruped",
+  "about": "brown rat (Rattus norvegicus): compact non-cursorial plantigrade rodent with rounded ears, pointed snout, and long scaly balancing tail",
+  "aliases": ["brown_rat", "rattus_norvegicus", "rodent"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "plantigrade",
+  "ear_style": "rounded",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 0.082,
+      "sd": 0.006,
+      "range": [0.068, 0.098],
+      "unit": "m",
+      "own": "standing dorsal shoulder height for adult Rattus norvegicus (mass 264-476 g; Islam et al. 2021 R7-02 and Prodinger et al. 2018 C1 1.11)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.65,
+      "own": "compact arched murid trunk (~13.5 cm) matching adult Rattus norvegicus head-body length minus skull (Islam et al. 2021, research R7-02)"
+    },
+    "chest_depth": { "share": 0.50, "own": "rounded compact rodent ribcage" },
+    "chest_width": { "share": 0.48, "own": "compact murid forequarters" },
+    "rump_width": { "share": 0.54, "own": "plump muscular rodent hindquarters wider than shoulders" },
+    "fore_leg_length": {
+      "share": 1.05,
+      "source": "Kilbourne and Hoffman 2013 Rattus forelimb 8.6 cm / 8.2 cm height = 1.049 (research C1 1.11)"
+    },
+    "hind_leg_length": {
+      "share": 1.20,
+      "source": "Kilbourne and Hoffman 2013 Rattus hindlimb 9.8 cm / 8.2 cm height = 1.195 (research C1 1.11)"
+    },
+    "fore_upper_share": {
+      "share": 0.420,
+      "own": "anchored to Prodinger et al. 2018 Rattus norvegicus (n=20) humerus 29.88 +/- 3.33 mm without published radius/MC split (research C1 1.11)"
+    },
+    "fore_lower_share": {
+      "share": 0.380,
+      "own": "murid forearm share consistent with Prodinger et al. 2018 humerus 29.88 mm, leaving manus = 0.200 (research C1 1.11)"
+    },
+    "hind_upper_share": {
+      "share": 0.397,
+      "source": "Prodinger et al. 2018 Rattus norvegicus (n=20) femur 38.9 mm over Kilbourne and Hoffman 2013 HLL 98.0 mm = 0.397 (research C1 1.11)"
+    },
+    "hind_lower_share": {
+      "share": 0.427,
+      "source": "Prodinger et al. 2018 Rattus norvegicus (n=20) tibia 41.8 mm over Kilbourne and Hoffman 2013 HLL 98.0 mm = 0.427; pes = 0.176 (research C1 1.11)"
+    },
+    "leg_girth": { "share": 0.17, "own": "compact crouched plantigrade rodent limbs" },
+    "neck_length": { "share": 0.22, "own": "short hunched murid neck" },
+    "neck_rise": { "share": 0.18, "own": "low foraging rodent head posture" },
+    "head_length": {
+      "share": 0.57,
+      "source": "Islam et al. 2021 Rattus norvegicus (n=120) skull length 46.8 +/- 4.1 mm over 82 mm height = 0.571 (research R7-02)"
+    },
+    "head_width": { "share": 0.28, "own": "tapered conical murid skull" },
+    "snout_share": { "share": 0.46, "own": "pointed whiskered rodent muzzle" },
+    "ear_length": { "share": 0.20, "own": "rounded translucent murid ears" },
+    "tail_length": { "share": 2.15, "own": "long slender balancing Rattus norvegicus tail (~17.6 cm, slightly shorter than head-body)" },
+    "tail_girth": { "share": 0.09, "own": "slender tapering scaly rodent tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual rodent plumpness variation" },
+    "legs": { "spread": 0.05, "own": "individual limb length variation within Prodinger et al. 2018 SD band (research C1 1.11)" },
+    "neck": { "spread": 0.04, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "Islam et al. 2021 skull SD 4.1 / 46.8 = 0.088 (trimmed slightly for proportion coherence; research R7-02)" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#6c5d50",
+    "underside": "#b8ada0",
+    "eye": "#1c1414",
+    "claw": "#b48a80"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Alexander and Jayes 1983 lateral-sequence walk at Fr 0.22 (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.80,
+      "source": "Alexander and Jayes 1983 non-cursorial rodent running trot 2.7 Fr^0.28 (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "bound",
+      "froude": 1.8,
+      "own": "non-cursorial rodent bounding gallop using Alexander and Jayes 1983 2.7 Fr^0.28 and Maes et al. 2008 bound phases (research C2 1f, 3)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

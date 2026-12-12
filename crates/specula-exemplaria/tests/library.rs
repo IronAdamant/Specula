@@ -147,6 +147,15 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("lion", Some(1), 0xd7bbb8ba06d4716f),
     ("lion", Some(7), 0xa68cf8b4bf492aa3),
     ("lion", Some(42), 0xb70fbe9939744849),
+    // Stage Q missing species added 2026-12-13 (exact hashes pinned in Phase 2 after build slot).
+    ("tiger", None, 0x0000000000000000),
+    ("tiger", Some(1), 0x0000000000000000),
+    ("tiger", Some(7), 0x0000000000000000),
+    ("tiger", Some(42), 0x0000000000000000),
+    ("leopard", None, 0x0000000000000000),
+    ("leopard", Some(1), 0x0000000000000000),
+    ("leopard", Some(7), 0x0000000000000000),
+    ("leopard", Some(42), 0x0000000000000000),
     ("horse", None, 0x738761934ddfd035),
     ("horse", Some(1), 0x4445eb0c01d00090),
     ("horse", Some(7), 0x1e245a94380154f1),
@@ -163,6 +172,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("boar", Some(1), 0xad0009ea03155a0f),
     ("boar", Some(7), 0x9992deea1a01f79b),
     ("boar", Some(42), 0x1722ffb6788d6719),
+    ("pig", None, 0x0000000000000000),
+    ("pig", Some(1), 0x0000000000000000),
+    ("pig", Some(7), 0x0000000000000000),
+    ("pig", Some(42), 0x0000000000000000),
     ("bear", None, 0x6de0b6d39c7efe5c),
     ("bear", Some(1), 0x74ebe67bce5db5a1),
     ("bear", Some(7), 0x574b604d5dcae2d8),
@@ -175,6 +188,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("rabbit", Some(1), 0xcd928c585be2004a),
     ("rabbit", Some(7), 0xd9c981327bdf8c7f),
     ("rabbit", Some(42), 0x31afb20189b033e4),
+    ("rat", None, 0x0000000000000000),
+    ("rat", Some(1), 0x0000000000000000),
+    ("rat", Some(7), 0x0000000000000000),
+    ("rat", Some(42), 0x0000000000000000),
     ("crocodile", None, 0xb78d730ceaab7517),
     ("crocodile", Some(1), 0x53801cd3ee5f152e),
     ("crocodile", Some(7), 0xfacd51923aeca0ee),
@@ -456,4 +473,114 @@ fn a_specimen_is_the_same_bytes_twice() {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
         }
     }
+}
+
+/// Exact mean and standard deviation of a standard normal truncated to `[a, b]` via 64-step
+/// composite Simpson integration (deterministic `dmath::exp_f64`, accurate to < 1e-9).
+fn truncated_normal_moments(a: f64, b: f64) -> (f64, f64) {
+    let steps = 64usize;
+    let h = (b - a) / steps as f64;
+    let (mut z, mut m1, mut m2) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..=steps {
+        let w = if i == 0 || i == steps {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        let x = a + h * i as f64;
+        let pdf = specula_core::dmath::exp_f64(-0.5 * x * x);
+        z += w * pdf;
+        m1 += w * x * pdf;
+        m2 += w * x * x * pdf;
+    }
+    let mu = m1 / z;
+    let var = (m2 / z - mu * mu).max(0.0);
+    (mu, var.sqrt())
+}
+
+/// §11.6: Fast deterministic 1,000-seed statistical spread check across ALL 78 library kinds,
+/// verifying drawn size means/SDs and varied trait spreads converge within 10% of nominal
+/// truncated-normal expectations (EXEMPLARIA.md A.2, §11.6).
+#[test]
+fn every_library_kind_1000_seed_spread_converges_within_10_pct() {
+    assert_eq!(library::ENTRIES.len(), 78, "expected 78 library kinds (74 + tiger, leopard, pig, rat)");
+    assert_eq!(TABLE.len(), 316, "expected 316 pinned specimen rows (300 + 16 new Stage Q rows)");
+    let n = 1000u64;
+    let clip = specula_exemplaria::draw::CLIP_SPREADS;
+    let (trait_mu_unit, trait_sd_unit) = truncated_normal_moments(-clip, clip);
+    let stats = |xs: &[f64]| -> (f64, f64) {
+        let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+        let var = xs.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / xs.len() as f64;
+        (mean, var.sqrt())
+    };
+    let mut problems = Vec::new();
+    for entry in library::ENTRIES {
+        let r = entry.resolved().unwrap_or_else(|e| panic!("{}: {e}", entry.name()));
+        let draws: Vec<_> = (0..n).map(|s| r.draw(Some(s))).collect();
+
+        // 1. Drawn size mean & SD against theoretical truncated normal on `SizeLaw::window`.
+        let def = r.plan.size();
+        let (s_mean, s_sd, s_range) = match &r.kind.size {
+            Some(ks) => (
+                ks.mean,
+                match (ks.sd, ks.range) {
+                    (Some(sd), _) => sd,
+                    (None, Some([lo, hi])) => 0.25 * (hi - lo),
+                    (None, None) => 0.0,
+                },
+                ks.range,
+            ),
+            None => (def.mean, def.sd, None),
+        };
+        if s_sd > 1e-6 {
+            let (mut lo, mut hi) = (s_mean - clip * s_sd, s_mean + clip * s_sd);
+            if let Some([a, b]) = s_range {
+                lo = lo.max(a);
+                hi = hi.min(b);
+            }
+            let a = (lo - s_mean) / s_sd;
+            let b = (hi - s_mean) / s_sd;
+            let (mu_u, sd_u) = truncated_normal_moments(a, b);
+            let want_mean = s_mean + mu_u * s_sd;
+            let want_sd = sd_u * s_sd;
+            let vals: Vec<f64> = draws.iter().map(|d| d.size.value).collect();
+            let (got_mean, got_sd) = stats(&vals);
+            if (got_mean - want_mean).abs() > 0.10 * s_sd {
+                problems.push(format!(
+                    "{}: size mean {got_mean:.5} vs want {want_mean:.5} (diff > 10% of sd {s_sd:.5})",
+                    entry.name()
+                ));
+            }
+            if want_sd > 1e-6 && (got_sd - want_sd).abs() > 0.10 * want_sd {
+                problems.push(format!(
+                    "{}: size sd {got_sd:.5} vs want {want_sd:.5} (diff > 10%)",
+                    entry.name()
+                ));
+            }
+        }
+
+        // 2. Every varied trait's mean (~0) & SD within 10% of truncated-normal nominal spread.
+        for td in r.plan.traits() {
+            let spread = r.kind.vary.get(td.name).map_or(td.spread, |v| v.spread);
+            if spread <= 1e-6 {
+                continue;
+            }
+            let vals: Vec<f64> = draws
+                .iter()
+                .map(|d| d.traits.iter().find(|x| x.0 == td.name).unwrap().1)
+                .collect();
+            let (got_mean, got_sd) = stats(&vals);
+            let want_mean = trait_mu_unit * spread;
+            let want_sd = trait_sd_unit * spread;
+            if (got_mean - want_mean).abs() > 0.10 * spread {
+                problems.push(format!("{}.{}: trait mean {got_mean:.5} exceeds 10% of spread {spread:.5}", entry.name(), td.name));
+            }
+            if (got_sd - want_sd).abs() > 0.10 * want_sd {
+                problems.push(format!("{}.{}: trait sd {got_sd:.5} vs want {want_sd:.5} (diff > 10%)", entry.name(), td.name));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "1,000-seed §11.6 spread failures ({}):\n  {}", problems.len(), problems.join("\n  "));
 }

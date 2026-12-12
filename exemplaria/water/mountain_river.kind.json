@@ -21,8 +21,7 @@
       "source": "step-pool mountain stream slope S = 0.03-0.08 (Montgomery and Buffington, research G2 R4)" },
     "manning_n": { "mean": 0.05,
       "own": "cobble-and-boulder mountain stream Manning roughness parameter (Chow 1959 Table 5-6 omitted in research G2; engine value for SI Manning formula R1)" },
-    "drop_height": { "mean": 0.2, "own": "unused on continuous river reach; kept inside plan range" },
-    "beaufort": { "mean": 2.0, "own": "light alpine valley breeze (Beaufort 2)" }
+    "drop_height": { "mean": 0.2, "own": "unused on continuous river reach; kept inside plan range" }
   },
   "vary": {
     "energy": { "spread": 0.06, "own": "natural gradient and discharge variation across seeds" }

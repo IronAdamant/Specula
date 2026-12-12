@@ -271,12 +271,31 @@ fn villager_crowd_twelve_seeds_are_unique_mixed_sex_and_balanced() {
     assert!(max_h - min_h > 0.06, "crowd stature spread too narrow: {min_h:.3}..{max_h:.3}");
 }
 
+fn size_extremes(name: &str) -> [Option<u64>; 3] {
+    let r = library::entry(name).unwrap().resolved().unwrap();
+    let mut min_s = (f64::INFINITY, 1u64);
+    let mut max_s = (f64::NEG_INFINITY, 1u64);
+    for i in 1..=64u64 {
+        let seed = i * 997 + 13;
+        let h = r.draw(Some(seed)).size.value;
+        if h < min_s.0 {
+            min_s = (h, seed);
+        }
+        if h > max_s.0 {
+            max_s = (h, seed);
+        }
+    }
+    [Some(min_s.1), None, Some(max_s.1)]
+}
+
 #[test]
 fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
     let rules = MotionRules::default();
-    // Test H10 leg fidelity across ALL applicable kinds and across canonical + seeded extremes.
+    // §11.4 + N4: Test H10 leg fidelity across ALL applicable kinds at [smallest, mean, largest]
+    // extreme seeds, holding hip, knee, and ankle within H10's measured spread (mean |z| <= 1.25 SD
+    // and >= 65% of cycle within +/-1 SD).
     for name in ["villager", "soldier", "elder", "humanoid_robot", "humanoid_alien"] {
-        for seed in [None, Some(1), Some(7)] {
+        for seed in size_extremes(name) {
             let (_x, model, set) = build_kind(name, seed);
             let lod0 = &model.lods[0];
             let sk = &set.skeleton;
@@ -291,18 +310,24 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
 
             let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
             assert!(
-                wf.knee_peak_swing_deg >= 52.0 && wf.knee_peak_swing_deg <= 80.0,
+                wf.knee_peak_swing_deg >= 55.0 && wf.knee_peak_swing_deg <= 78.0,
                 "{name} {seed:?} walk swing knee peak out of H10 bounds: {wf:?}"
             );
-            assert!(wf.knee_min_deg <= 24.0, "{name} {seed:?} walk stance knee stays too bent: {wf:?}");
+            assert!(wf.knee_min_deg <= 20.0, "{name} {seed:?} walk stance knee stays too bent: {wf:?}");
             assert!(wf.hip_peak_flex_deg >= 18.0 && wf.hip_peak_ext_deg <= -8.0, "{name} {seed:?} walk hip range: {wf:?}");
-            let (max_hz, max_kz) = match name {
-                "villager" | "elder" | "humanoid_alien" => (3.2, 3.7),
-                _ => (3.6, 4.5), // fast athletic march (Fr=0.22) or rigid chassis robot
-            };
             assert!(
-                wf.hip_mean_z < max_hz && wf.knee_mean_z < max_kz,
-                "{name} {seed:?} walk H10 z-score too large (limits {max_hz}/{max_kz}): {wf:?}"
+                wf.hip_mean_z <= 1.25 && wf.knee_mean_z <= 1.25 && wf.ankle_mean_z <= 1.25,
+                "{name} {seed:?} walk H10 z-score exceeded 1.25 SD (hip={:.2}, knee={:.2}, ankle={:.2}): {wf:?}",
+                wf.hip_mean_z,
+                wf.knee_mean_z,
+                wf.ankle_mean_z
+            );
+            assert!(
+                wf.hip_in_1sd_frac >= 0.65 && wf.knee_in_1sd_frac >= 0.65 && wf.ankle_in_1sd_frac >= 0.65,
+                "{name} {seed:?} walk < 65% of cycle within +/-1 SD (hip={:.0}%, knee={:.0}%, ankle={:.0}%): {wf:?}",
+                wf.hip_in_1sd_frac * 100.0,
+                wf.knee_in_1sd_frac * 100.0,
+                wf.ankle_in_1sd_frac * 100.0
             );
 
             if let Some(run_id) = set.id("run") {
@@ -313,7 +338,7 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
 
                 let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
                 assert!(
-                    rf.knee_peak_swing_deg >= 68.0 && rf.knee_peak_swing_deg <= 108.0,
+                    rf.knee_peak_swing_deg >= 72.0 && rf.knee_peak_swing_deg <= 98.0,
                     "{name} {seed:?} run swing knee peak out of H10 bounds: {rf:?}"
                 );
                 assert!(
@@ -322,11 +347,27 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
                     rf.knee_peak_swing_deg,
                     wf.knee_peak_swing_deg
                 );
-                assert!(rf.hip_peak_flex_deg >= 20.0, "{name} {seed:?} run hip flexion too small: {rf:?}");
+                assert!(rf.hip_peak_flex_deg >= 22.0, "{name} {seed:?} run hip flexion too small: {rf:?}");
                 assert!(
-                    rf.hip_mean_z < 3.9 && rf.knee_mean_z < 2.8,
-                    "{name} {seed:?} run H10 z-score too large: {rf:?}"
+                    rf.hip_mean_z <= 1.25 && rf.knee_mean_z <= 1.25 && rf.ankle_mean_z <= 1.25,
+                    "{name} {seed:?} run H10 z-score exceeded 1.25 SD (hip={:.2}, knee={:.2}, ankle={:.2}): {rf:?}",
+                    rf.hip_mean_z,
+                    rf.knee_mean_z,
+                    rf.ankle_mean_z
                 );
+                assert!(
+                    rf.hip_in_1sd_frac >= 0.65 && rf.knee_in_1sd_frac >= 0.65 && rf.ankle_in_1sd_frac >= 0.65,
+                    "{name} {seed:?} run < 65% of cycle within +/-1 SD (hip={:.0}%, knee={:.0}%, ankle={:.0}%): {rf:?}",
+                    rf.hip_in_1sd_frac * 100.0,
+                    rf.knee_in_1sd_frac * 100.0,
+                    rf.ankle_in_1sd_frac * 100.0
+                );
+            }
+
+            // Also verify stairs passes default motion checks at every extreme seed.
+            if let Some(stairs_id) = set.id("stairs") {
+                let rep_s = check_clip(&set, name, stairs_id, &rules, Some(lod0));
+                assert!(rep_s.passed(), "{name} {seed:?} stairs failed: {:?}", rep_s.failures().collect::<Vec<_>>());
             }
 
             // Turn: verify pelvis actually completes the ~90 deg pivot while staying grounded.
@@ -340,6 +381,148 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
             let fwd = m[hips].cols[2]; // +Z column rotated by pelvis yaw
             let yaw_deg = dmath::atan2(fwd[0], fwd[2]).to_degrees().abs();
             assert!((yaw_deg - 90.0).abs() < 6.0, "{name} {seed:?} turn clip final |pelvis yaw| {yaw_deg:.1} deg != 90 deg");
+        }
+    }
+    // Also verify zombie passes every clip at its [smallest, mean, largest] extreme seeds (§11.4).
+    for seed in size_extremes("zombie") {
+        let (_x, model, set) = build_kind("zombie", seed);
+        for (cid, clip) in set.clips() {
+            let rep = check_clip(&set, "zombie", cid, &rules, Some(&model.lods[0]));
+            assert!(rep.passed(), "zombie {seed:?} clip '{}' failed: {:?}", clip.name, rep.failures().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// Stage F: Run `specula_model::homo::measure` on built `villager`, `soldier`, and `elder` meshes
+/// across `[smallest, mean, largest]` extreme seeds to verify anthropometric body proportion
+/// accuracy directly on the built mesh (accounting for explicit kind overrides & NHANES relaxed arms).
+#[test]
+fn stage_f_people_pass_homo_measure_body_proportions() {
+    use specula_corpus::{Body as CorpusBody, Sex};
+    use specula_model::homo::{self, forma, Homo, Surface};
+
+    for name in ["villager", "soldier", "elder"] {
+        for seed in size_extremes(name) {
+            let (x, model, _set) = build_kind(name, seed);
+            let rj = Json::parse(&x.recipe).unwrap();
+            let shape = rj
+                .get("parts")
+                .and_then(Json::as_array)
+                .and_then(|p| p.first())
+                .and_then(|p| p.get("shape"))
+                .expect("homo_body shape");
+            let sex = match shape.get("sex").and_then(Json::as_str).unwrap() {
+                "male" => Sex::Male,
+                _ => Sex::Female,
+            };
+            let stature = shape.get("stature").and_then(Json::as_f64).unwrap();
+            let weight = shape.get("weight").and_then(Json::as_f64).unwrap();
+            let age = shape.get("age").and_then(Json::as_f64).unwrap();
+            let mut body = CorpusBody::new(sex, stature, weight).unwrap().with_age(age).unwrap();
+            if let Some(tmap) = shape.get("traits").and_then(Json::as_object) {
+                let pairs: Vec<(&str, f64)> = tmap
+                    .iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|val| (k.as_str(), val)))
+                    .collect();
+                if !pairs.is_empty() {
+                    body = body.with_traits(&pairs).unwrap();
+                }
+            }
+            let ov = |k: &str| -> f32 {
+                shape
+                    .get("overrides")
+                    .and_then(|o| o.get(k))
+                    .and_then(Json::as_f64)
+                    .unwrap_or(1.0) as f32
+            };
+            let leg_s = ov("leg_scale");
+            let arm_s = ov("arm_scale");
+            let head_s = ov("head_scale");
+            let trunk_s = ov("trunk_scale");
+            let slim = ov("limb_slender");
+            let chest_s = ov("torso_chest");
+            let waist_s = ov("torso_waist");
+
+            let man = Homo::new(&body, &homo::SHAPING);
+            let lod0 = &model.lods[0];
+            let surf = Surface::new(&lod0.positions, &lod0.indices);
+            let (biceps_rel, forearm_rel) = forma::relaxed_arm_ratios(sex);
+
+            // Check stature directly against specimen's drawn stature.
+            let built_h = model.bounds.max[1] - model.bounds.min[1];
+            let want_h = x.specimen.size.value as f32;
+            let h_err = (built_h - want_h).abs() / want_h;
+            assert!(h_err <= 0.025, "{name} {seed:?} built stature {built_h:.4} vs drawn {want_h:.4} ({:.2}%)", h_err * 100.0);
+
+            // Map corpus vertical coordinates through any seeded `leg_scale`/`trunk_scale`/`head_scale`
+            // override so `homo::measure` evaluates every `[smallest, mean, largest]` extreme seed.
+            let posed_f = body.frame().spread(35.0, 7.0);
+            let ankle_y0 = posed_f.at(specula_corpus::Joint::Ankle(specula_corpus::Side::Left))[1] as f32;
+            let hip_y0 = posed_f.at(specula_corpus::Joint::Hip(specula_corpus::Side::Left))[1] as f32;
+            let head_y0 = posed_f.at(specula_corpus::Joint::Head)[1] as f32;
+            let map_y = |y: f32| -> f32 {
+                if y <= ankle_y0 {
+                    y
+                } else if y <= hip_y0 {
+                    ankle_y0 + (y - ankle_y0) * leg_s
+                } else if y <= head_y0 {
+                    ankle_y0 + (hip_y0 - ankle_y0) * leg_s + (y - hip_y0) * trunk_s
+                } else {
+                    ankle_y0 + (hip_y0 - ankle_y0) * leg_s + (head_y0 - hip_y0) * trunk_s + (y - head_y0) * head_s
+                }
+            };
+            let adjusted_marks: Vec<homo::Mark> = man
+                .marks()
+                .into_iter()
+                .map(|mut mk| {
+                    mk.gauge = match mk.gauge {
+                        homo::Gauge::Level(y) => homo::Gauge::Level(map_y(y)),
+                        homo::Gauge::Most { lo, hi } => homo::Gauge::Most { lo: map_y(lo), hi: map_y(hi) },
+                        homo::Gauge::Parting(from) => homo::Gauge::Parting(map_y(from)),
+                        homo::Gauge::Across { mut at, axis, toward } => {
+                            at[1] = map_y(at[1]);
+                            homo::Gauge::Across { at, axis, toward }
+                        }
+                        homo::Gauge::Reach { mut from, dir } => {
+                            from[1] = map_y(from[1]);
+                            homo::Gauge::Reach { from, dir }
+                        }
+                        other => other,
+                    };
+                    mk
+                })
+                .collect();
+
+            let measured = homo::measure(&adjusted_marks, &surf, None);
+            let mut checked = 0usize;
+            for m in &measured {
+                let (want, tol) = match m.mark.what {
+                    "stature (as posed)" => (want_h, 0.025),
+                    "chest girth" => (m.mark.want * chest_s, 0.08),
+                    "waist girth" | "waist breadth" | "waist depth" => (m.mark.want * waist_s, 0.08),
+                    "hip breadth" | "buttock depth" | "hip girth" => (m.mark.want, 0.09),
+                    "thigh girth" | "knee girth (lower thigh)" | "calf girth" | "ankle girth" => (m.mark.want * slim, 0.13),
+                    "upper-arm girth" => (m.mark.want * slim * biceps_rel as f32, 0.12),
+                    "forearm girth" => (m.mark.want * slim * forearm_rel as f32, 0.12),
+                    "wrist girth" => (m.mark.want * slim, 0.13),
+                    "head girth" => (m.mark.want * head_s, 0.07),
+                    "leg length (crotch height)" => (map_y(m.mark.want), 0.06),
+                    "arm, shoulder joint to fingertip" => (m.mark.want * arm_s, 0.06),
+                    _ => continue,
+                };
+                let rel = (m.got - want).abs() / want.max(1e-6);
+                assert!(
+                    rel <= tol,
+                    "{name} {seed:?} homo::measure '{}': got {:.4} vs expected {:.4} (err {:.2}% > {:.1}%)",
+                    m.mark.what,
+                    m.got,
+                    want,
+                    rel * 100.0,
+                    tol * 100.0
+                );
+                checked += 1;
+            }
+            assert!(checked >= 15, "{name} {seed:?}: expected >= 15 homo::measure marks checked, got {checked}");
         }
     }
 }

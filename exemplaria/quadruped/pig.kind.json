@@ -1,0 +1,105 @@
+{
+  "kind": 1,
+  "name": "pig",
+  "plan": "quadruped",
+  "about": "domestic pig (Sus scrofa domesticus): long rounded barrel-bodied unguligrade suid with drooping ears, rooting disc snout, no tusks, and curled bob tail",
+  "aliases": ["domestic_pig", "swine", "sus_scrofa_domesticus"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "unguligrade",
+  "ear_style": "floppy",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "high",
+  "size": {
+    "withers_height": {
+      "mean": 0.866,
+      "sd": 0.075,
+      "range": [0.72, 1.02],
+      "unit": "m",
+      "source": "Endresen 2024 Table 1 domestic Sus scrofa sows shoulder height 86.6 +/- 7.53 cm, n=153 (research R7-2A Q1)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.45,
+      "own": "long rounded domestic sow barrel from Endresen 2024 snout-to-tail 1.911 m minus head and neck over 0.866 m withers (research R7-2A Q1)"
+    },
+    "chest_depth": {
+      "share": 0.56,
+      "own": "deep rounded domestic suid barrel anchored to Endresen 2024 heart girth 1.503 m / 0.866 m = 1.74 (research R7-2A Q1)"
+    },
+    "chest_width": { "share": 0.48, "own": "broad rounded domestic pig chest matching Endresen 2024 girth 1.503 m (research R7-2A Q1)" },
+    "rump_width": { "share": 0.48, "own": "full heavy domestic pig hams matching chest breadth (unlike sloping wild boar)" },
+    "fore_leg_length": {
+      "share": 0.72,
+      "own": "short stout domestic suid forelimb anchored to Guo et al. 2015 Sus scrofa F2 (n=510) humerus 18.71 + ulna 20.45 cm (research C1 1.8)"
+    },
+    "hind_leg_length": {
+      "share": 0.76,
+      "own": "short stout domestic suid hindlimb anchored to Guo et al. 2015 Sus scrofa F2 (n=510) femur 21.14 + tibia 18.97 cm (research C1 1.8)"
+    },
+    "fore_upper_share": {
+      "share": 0.360,
+      "own": "Guo et al. 2015 Table 1 lists Sus scrofa humerus 18.71 and ulna 20.45 cm without metapodials (research C1 1.8); domestic suid humerus share"
+    },
+    "fore_lower_share": {
+      "share": 0.380,
+      "own": "domestic suid forearm share consistent with Guo et al. 2015 U/H = 1.09, leaving MC = 0.260 (research C1 1.8)"
+    },
+    "hind_upper_share": {
+      "share": 0.395,
+      "own": "domestic suid femur share preserving Guo et al. 2015 F/T = 21.14 / 18.97 = 1.11 (research C1 1.8)"
+    },
+    "hind_lower_share": {
+      "share": 0.355,
+      "own": "domestic suid tibia share preserving Guo et al. 2015 F/T = 1.11, leaving MT = 0.250 (research C1 1.8)"
+    },
+    "leg_girth": { "share": 0.135, "own": "short plump domestic pig legs tapering to cloven hooves" },
+    "neck_length": { "share": 0.17, "own": "short thick domestic suid neck" },
+    "neck_rise": { "share": 0.14, "own": "low rooting pig head carriage" },
+    "head_length": {
+      "share": 0.41,
+      "own": "domestic pig skull slightly shorter than wild Sus scrofa 0.431 (Serio et al. 2024; research R7-01)"
+    },
+    "head_width": { "share": 0.23, "own": "broad domestic pig jowls and cranium" },
+    "snout_share": { "share": 0.54, "own": "blunt upturned rooting pig snout" },
+    "ear_length": { "share": 0.22, "own": "large drooping domestic Landrace/Yorkshire ears" },
+    "tail_length": { "share": 0.28, "own": "short high-carried domestic pig tail" },
+    "tail_girth": { "share": 0.048, "own": "thin cord-like pig tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "domestic sow girth and condition variation (Endresen 2024 girth SD ~8%; research R7-2A Q1)" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck thickness variation" },
+    "head": { "spread": 0.05, "own": "individual skull size variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#d89c8a",
+    "underside": "#ecd0c4",
+    "eye": "#38241c",
+    "claw": "#6c5c50"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Alexander and Jayes 1983 walking Fr 0.22 lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.90,
+      "source": "Alexander and Jayes 1983 running Fr 0.90 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "transverse_gallop",
+      "froude": 2.1,
+      "source": "Biancardi and Minetti 2012 artiodactyl transverse gallop (research C2 1d)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

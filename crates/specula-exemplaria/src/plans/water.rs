@@ -67,6 +67,16 @@ pub fn manning_velocity(width: f64, depth: f64, slope: f64, manning_n: f64) -> f
     (rh_23 * slope.max(0.0).sqrt()) / manning_n.max(1e-4)
 }
 
+/// Beaufort wind-force number derived directly from 10 m wind speed `U10` (m/s) via the WMO
+/// empirical relation `U10 = 0.836 * B^(3/2)` => `B = (U10 / 0.836)^(2/3)` (research G1 W8).
+/// Pure `f64` through `dmath`, clamped to `[0.0, 12.0]`.
+pub fn beaufort_from_wind(wind_speed_m_s: f64) -> f64 {
+    if wind_speed_m_s <= 0.0 {
+        return 0.0;
+    }
+    dmath::exp_f64((2.0 / 3.0) * dmath::ln_f64((wind_speed_m_s / 0.836).max(1e-9))).clamp(0.0, 12.0)
+}
+
 /// Waterfall free-fall throw (m), impact speed (m/s), and Peterka (1984) hydraulic-jump sequent
 /// depth ratio `D2 / D1` (G2 R3 eq. 3).
 pub fn waterfall_jump(crest_v: f64, drop_h: f64, pool_depth: f64) -> (f64, f64, f64) {
@@ -103,7 +113,7 @@ const fn n(
 
 use Unit::{Metre as M, Ratio as R};
 
-static NUMBERS: [NumberDef; 9] = [
+static NUMBERS: [NumberDef; 8] = [
     n("reach_span", M, 1.0, 1.0, &[], [4.0, 200.0], "horizontal length of the water patch or river reach (the size)"),
     n("channel_width", M, 0.5, 0.85, &[], [1.0, 200.0], "basin width, river width or waterfall crest width"),
     n("water_depth", M, 0.08, 0.5, &[], [0.15, 50.0], "mean water or plunge-pool depth"),
@@ -112,7 +122,6 @@ static NUMBERS: [NumberDef; 9] = [
     n("channel_slope", R, 0.001, 0.0, &[("energy", 0.5)], [0.0001, 0.25], "bed slope S = dh/dx for Manning flow (G2)"),
     n("manning_n", R, 0.035, 0.0, &[], [0.015, 0.15], "Manning roughness coefficient n (G2)"),
     n("drop_height", M, 0.1, 0.0, &[], [0.05, 80.0], "vertical drop height of a waterfall cascade (G2)"),
-    n("beaufort", R, 1.0, 0.0, &[], [0.01, 12.0], "Beaufort wind-force number (G1 Table 1)"),
 ];
 
 static TRAITS: [TraitDef; 1] = [TraitDef {
@@ -183,7 +192,7 @@ impl Plan for Water {
         let slope = s.get("channel_slope");
         let mn = s.get("manning_n");
         let drop_h = s.get("drop_height");
-        let bft = s.get("beaufort");
+        let bft = beaufort_from_wind(wind);
         let form = s.option("form");
         let skirt = s.option("skirt");
 
@@ -200,7 +209,7 @@ impl Plan for Water {
             }
             "storm" => {
                 let (sd, sy) = write_sea(w, span, cw, depth, st, ["#11283c", "#1d4460", "#ebf4f8"], skirt)?;
-                (st.hs, st.tp, st.phase_speed, 3.0, "preset:murk", sd, sy)
+                (st.hs, st.tp, st.phase_speed, 3.0, "preset:open_sea", sd, sy)
             }
             "river" => {
                 let (sd, sy) = write_river(w, span, cw, depth, slope, flow_v, s.seed.unwrap_or(0), skirt)?;

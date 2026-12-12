@@ -37,12 +37,12 @@
       "own": "lean canid pelvis slightly narrower than the shoulder ribcage"
     },
     "fore_leg_length": {
-      "share": 0.86,
-      "source": "Gatta et al. 2016 Table 3 H 193.5 + R 187.6 mm and Samuels et al. 2013 MC3 89.29 mm plus paw (research C1 1.2, 1.13a)"
+      "share": 0.815,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus (n=30) forelimb bone sum H 212.12 + R 210.94 + MC3 89.29 = 512.35 mm over 629 mm withers (research C1 1.13a)"
     },
     "hind_leg_length": {
-      "share": 0.90,
-      "source": "Gatta et al. 2016 Table 3 F 208.5 + T 211.0 mm and Samuels et al. 2013 MT3 98.57 mm plus paw (research C1 1.2, 1.13a)"
+      "share": 0.893,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus (n=30) hindlimb bone sum F 229.54 + T 233.71 + MT3 98.57 = 561.82 mm over 629 mm withers (research C1 1.13a)"
     },
     "fore_upper_share": {
       "share": 0.414,

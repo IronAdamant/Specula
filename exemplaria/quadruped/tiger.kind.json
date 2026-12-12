@@ -1,0 +1,99 @@
+{
+  "kind": 1,
+  "name": "tiger",
+  "plan": "quadruped",
+  "about": "tiger (Panthera tigris): heavy muscular pantherine big cat without mane, broad skull, long powerful hindlimbs, and sweeping tail",
+  "aliases": ["panthera_tigris", "bengal_tiger"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "rounded",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 0.94,
+      "sd": 0.05,
+      "range": [0.82, 1.08],
+      "unit": "m",
+      "own": "standing shoulder height anchored to Day and Jayne 2007 Panthera tigris (n=5, mass 169 +/- 6 kg, IGD 85 cm, FLL 68 cm, HLL 81 cm; research C1 1.4)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.34,
+      "own": "heavy pantherine trunk from Day and Jayne 2007 Panthera tigris IGD 85 cm plus shoulder and rump overhangs over 94 cm withers (research C1 1.4)"
+    },
+    "chest_depth": { "share": 0.45, "own": "deep muscular big-cat ribcage" },
+    "chest_width": { "share": 0.36, "own": "broad heavy pantherine shoulders" },
+    "rump_width": { "share": 0.33, "own": "muscular leaping tiger hindquarters" },
+    "fore_leg_length": {
+      "share": 0.80,
+      "own": "anchored to Day and Jayne 2007 Panthera tigris FLL 68 cm plus shoulder joint height and Meachen-Samuels H 307.3 + R 262.9 + MC3 108.6 = 678.8 mm (research C1 1.4, 1.13b)"
+    },
+    "hind_leg_length": {
+      "share": 0.95,
+      "own": "preserving Day and Jayne 2007 Panthera tigris HLL/FLL = 81/68 = 1.19 over fore_leg_length 0.80 (research C1 1.4)"
+    },
+    "fore_upper_share": {
+      "share": 0.453,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris (n=11) humerus 307.3 / (307.3 + 262.9 + 108.6) mm = 0.453 (research C1 1.13b)"
+    },
+    "fore_lower_share": {
+      "share": 0.387,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris (n=11) radius 262.9 / (307.3 + 262.9 + 108.6) mm = 0.387; MC3 = 0.160 (research C1 1.13b)"
+    },
+    "hind_upper_share": {
+      "share": 0.381,
+      "source": "Day and Jayne 2007 Panthera tigris (n=5) femur 34.2 / (34.2 + 38.2 + 17.3) = 0.381 (research C1 1.4)"
+    },
+    "hind_lower_share": {
+      "share": 0.426,
+      "source": "Day and Jayne 2007 Panthera tigris (n=5) tibia 38.2 / (34.2 + 38.2 + 17.3) = 0.426; MT = 0.193 (research C1 1.4)"
+    },
+    "leg_girth": { "share": 0.145, "own": "thick heavily muscled tiger forelegs and thighs" },
+    "neck_length": { "share": 0.25, "own": "short powerful pantherine neck" },
+    "neck_rise": { "share": 0.24, "own": "low stalking big-cat head carriage" },
+    "head_length": { "share": 0.36, "own": "broad massive tiger skull ~34 cm over 94 cm withers" },
+    "head_width": { "share": 0.25, "own": "wide zygomatic tiger face and cheeks" },
+    "snout_share": { "share": 0.33, "own": "broad short pantherine muzzle" },
+    "ear_length": { "share": 0.10, "own": "compact rounded pantherine pinnae" },
+    "tail_length": { "share": 1.02, "own": "long heavy counterbalancing tiger tail (~0.96 m)" },
+    "tail_girth": { "share": 0.095, "own": "thick tapering feline tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual tiger muscular bulk variation" },
+    "legs": { "spread": 0.04, "own": "Meachen-Samuels Panthera tigris humerus SD 16.3 / 307.3 = 0.053 (trimmed slightly; research C1 1.13b)" },
+    "neck": { "spread": 0.05, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull breadth variation" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#c8742c",
+    "underside": "#ece0c8",
+    "eye": "#d89c28",
+    "claw": "#26201c"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.20,
+      "source": "Day and Jayne 2007 felid lateral-sequence walk at Fr 0.20 (research C1 1.4, C2 1a)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.90,
+      "source": "Alexander and Jayes 1983 cursorial running trot at Fr 0.90 (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.6,
+      "source": "Biancardi and Minetti 2012 felid rotary gallop above trot-gallop transition (research C2 1d, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}
