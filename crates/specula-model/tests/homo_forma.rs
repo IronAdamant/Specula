@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::disallowed_methods, reason = "test harness: camera projections and software rasterizer")]
 
 use std::path::PathBuf;
 
@@ -18,8 +19,8 @@ use specula_model::mesh::MeshData;
 use specula_model::shape::Shape;
 
 fn typical_homo(sex: Sex) -> Homo {
-    let body = Body::typical(sex).expect("typical body");
-    Homo::from_body(&body).expect("homo from typical body")
+    let body = Body::typical(sex);
+    Homo::new(&body, &homo::SHAPING)
 }
 
 fn signed_volume(shape: &Shape) -> f64 {
@@ -114,13 +115,11 @@ fn assert_body_invariants(label: &str, built: &BuiltBody, check_landmarks: bool)
     assert_eq!(built.body.open_edge_count(), 0, "{label}: body has open edges");
     assert_eq!(built.eyes.open_edge_count(), 0, "{label}: eyes have open edges");
 
-    let bw = inversa::by_winding(&built.body.positions, &built.body.tris);
-    assert_eq!(bw.turned.len(), 0, "{label}: body has {} turned faces", bw.turned.len());
-    assert_eq!(bw.unjudged, 0, "{label}: body has {} unjudged faces", bw.unjudged);
+    let bw = inversa::by_winding(&built.body.positions, built.body.tris.as_flattened(), inversa::Nested::Hollow);
+    assert!(bw.holds(), "{label}: body has {} turned, {} unjudged faces", bw.count, bw.unjudged);
 
-    let ew = inversa::by_winding(&built.eyes.positions, &built.eyes.tris);
-    assert_eq!(ew.turned.len(), 0, "{label}: eyes have {} turned faces", ew.turned.len());
-    assert_eq!(ew.unjudged, 0, "{label}: eyes have {} unjudged faces", ew.unjudged);
+    let ew = inversa::by_winding(&built.eyes.positions, built.eyes.tris.as_flattened(), inversa::Nested::Hollow);
+    assert!(ew.holds(), "{label}: eyes have {} turned, {} unjudged faces", ew.count, ew.unjudged);
 
     let vol = signed_volume(&built.body);
     assert!(vol > 0.03 && vol < 0.20, "{label}: unexpected signed volume {vol:.4} m^3");
@@ -266,7 +265,7 @@ fn forma_row8_corpus_proportions_and_girths() {
                 m.off() * 100.0
             );
         };
-        check("stature", 2.0);
+        check("stature (as posed)", 2.0);
         check("head breadth", 5.0);
         check("head length", 5.0);
         check("chest breadth", 6.0);
@@ -317,8 +316,8 @@ fn forma_bent_poses_and_anime_morph() {
         for (pname, rots) in poses {
             let posed = base.pose(rots);
             assert_eq!(posed.body.open_edge_count(), 0, "{who}/{pname}: open edges");
-            let w = inversa::by_winding(&posed.body.positions, &posed.body.tris);
-            assert_eq!(w.turned.len(), 0, "{who}/{pname}: {} turned faces", w.turned.len());
+            let w = inversa::by_winding(&posed.body.positions, posed.body.tris.as_flattened(), inversa::Nested::Hollow);
+            assert!(w.holds(), "{who}/{pname}: {} turned, {} unjudged faces", w.count, w.unjudged);
             let vol_ratio = signed_volume(&posed.body) / rest_vol;
             eprintln!("[pose {who}/{pname}] turned=0, vol_ratio={vol_ratio:.4}");
             assert!(
