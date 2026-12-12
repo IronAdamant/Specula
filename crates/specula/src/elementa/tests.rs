@@ -1010,7 +1010,7 @@ fn a_walk_tick_a_quiet_tick_and_info_after_a_load_keep_their_budgets_at_100000_t
     let now = std::time::Instant::now();
     claims.take(&w, "bob", "bob", spec, now).unwrap();
     let mallory = crate::journal::Writer::new("mallory", Some("mallory"));
-    let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, r#"{"elements": 1, "tags": {"tree": "grass"}, "limits": {"nodes": 32768}}"#).expect("bob's claim stops mallory");
+    let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, Some(r#"{"elements": 1, "tags": {"tree": "grass"}, "limits": {"nodes": 32768}}"#)).expect("bob's claim stops mallory");
     let (mut slice_most, mut slices) = (Duration::ZERO, 0);
     loop {
         let s = Instant::now();
@@ -1209,7 +1209,7 @@ fn a_write_that_turns_fire_on_what_lies_in_another_agents_region_is_refused() {
     let (mallory, bob) = (crate::journal::Writer::new("mallory", Some("mallory")), crate::journal::Writer::new("bob", Some("bob")));
     // Read in steps of 1 thing, so that the walk below the hedge spans steps.
     let verdict = |who, text: &str| {
-        let mut c = ClaimsCheck::start(&h, &w, 0, &claims, who, now, text)?;
+        let mut c = ClaimsCheck::start(&h, &w, 0, &claims, who, now, Some(text))?;
         let mut steps = 0;
         while !c.read(&h, &w, 1) {
             steps += 1;
@@ -1252,7 +1252,7 @@ fn a_claims_check_in_steps_decides_the_world_as_it_is_at_its_last_step() {
     let file = r#"{"elements": 1, "tags": {"tree": "wood"}}"#;
     for (untag, tag) in [(true, false), (false, true), (false, false)] {
         let mut w = w.clone();
-        let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, file).expect("a claim stops mallory");
+        let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, Some(file)).expect("a claim stops mallory");
         let epoch = w.draw_epoch();
         assert!(!check.read(&h, &w, CLAIM_READS_PER_STEP), "9,001 tagged things are more than a step");
         assert_eq!(check.reads, CLAIM_READS_PER_STEP);
@@ -1284,4 +1284,32 @@ fn a_claims_check_in_steps_decides_the_world_as_it_is_at_its_last_step() {
         };
         assert_eq!(said(&verdict), want, "untag {untag}, tag {tag}");
     }
+}
+
+/// Deleting `elements.json` reverts Elementa to [`Config::default`], where `wood` burns to `gone`:
+/// a non-lead agent cannot delete `elements.json` when doing so would newly let fire destroy or
+/// alter another agent's claimed entity.
+#[test]
+fn deleting_elements_json_reverts_to_default_config_and_is_refused_against_claims() {
+    let mut w = World::default();
+    elements_file(&mut w, r#"{"elements": 1, "materials": {"wood": {"burnt": "kept"}}}"#);
+    cube(&mut w, "bobs", Vec3::ZERO, 0.1, &[], None);
+    let oak = child(&mut w, "oak", "/bobs", Vec3::new(1.0, 0.4, 0.0), &[]);
+    w.update(&EntityKey::Id(oak), UpdateSpec { props: Some(Json::obj([(PROP, Json::from("wood"))])), ..UpdateSpec::default() }, "bob").unwrap();
+    let mut h = Host::default();
+    for t in 0..4 {
+        step(&mut h, &w, t);
+    }
+    assert_eq!(h.sim().unwrap().nodes().len(), 1, "oak is tracked as wood");
+    let now = std::time::Instant::now();
+    let mut claims = crate::claims::Claims::default();
+    bobs_claim(&w, &mut claims, "/bobs", now);
+    let mallory = crate::journal::Writer::new("mallory", Some("mallory"));
+    let bob = crate::journal::Writer::new("bob", Some("bob"));
+    let mut check = ClaimsCheck::start(&h, &w, 0, &claims, mallory, now, None).expect("bob's claim stops mallory's delete");
+    while !check.read(&h, &w, CLAIM_READS_PER_STEP) {}
+    let err = check.verdict(&w, &claims, now).expect_err("deleting elements.json would revert wood from kept to gone");
+    assert_eq!(err.code, "claimed");
+    assert_eq!(err.detail("entity_path").and_then(Json::as_str), Some("/bobs/oak"));
+    assert!(ClaimsCheck::start(&h, &w, 0, &claims, bob, now, None).is_none(), "the holder may delete it");
 }

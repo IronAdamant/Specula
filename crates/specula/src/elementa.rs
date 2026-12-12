@@ -1801,7 +1801,7 @@ impl Host {
     /// once ([`ClaimsCheck`] in steps is what a write runs, off the engine thread's budget).
     pub fn check_file_claims(&self, world: &World, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: &str) -> Result<(), WorldError> {
         let generation = self.synced.map_or(0, |(g, _)| g);
-        let Some(mut check) = ClaimsCheck::start(self, world, generation, claims, w, now, text) else { return Ok(()) };
+        let Some(mut check) = ClaimsCheck::start(self, world, generation, claims, w, now, Some(text)) else { return Ok(()) };
         while !check.read(self, world, usize::MAX) {}
         check.verdict(world, claims, now)
     }
@@ -2407,15 +2407,19 @@ pub struct ClaimsCheck {
 }
 
 impl ClaimsCheck {
-    /// The check of `text` written by `w`, or `None` when there is nothing to check: no claim
+    /// The check of `text` written by `w` (or `None` when deleting `elements.json`, which reverts
+    /// Elementa to [`Config::default`]), or `None` when there is nothing to check: no claim
     /// stops `w` where an entity is, or the text is not a file Elementa would run (its own
     /// refusal answers that).
-    pub fn start(host: &Host, world: &World, generation: u64, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: &str) -> Option<ClaimsCheck> {
+    pub fn start(host: &Host, world: &World, generation: u64, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: Option<&str>) -> Option<ClaimsCheck> {
         let blocking: Vec<&crate::claims::Claim> = claims.stopping(w, now).into_iter().filter(|c| c.expires > now).collect();
         if blocking.is_empty() {
             return None;
         }
-        let new = parse_config(text).ok()?;
+        let new = match text {
+            Some(text) => parse_config(text).ok()?,
+            None => Config::default(),
+        };
         let old = host.config();
         let (mut everywhere, mut roots, mut regions) = (None, BTreeMap::new(), Vec::new());
         for c in &blocking {

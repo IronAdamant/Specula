@@ -599,8 +599,9 @@ impl Engine {
                 // 2026-11-25 and 2026-11-28). The check reads in the steps of a step job (rule
                 // 15: 138 ms on the engine thread at 100,000 tagged things, review 2 of stage 6),
                 // and the write is made by its last step, against the world as it is then.
-                if let (crate::elementa::FILE, Some((_, text))) = (path.as_str(), &file) {
+                if path == crate::elementa::FILE {
                     let lead = self.swarm.authority_of_key(w.session.unwrap_or(w.name)) >= crate::authority::Authority::Lead;
+                    let text = file.as_ref().map(|(_, t)| t.as_ref());
                     let check = if lead { None } else { crate::elementa::ClaimsCheck::start(&self.elementa, &self.world, self.world_generation, &self.swarm.claims, w, Instant::now(), text) };
                     if let Some(check) = check {
                         let job = ElementsCommit::new(self, check, ElementsWrite { path, base, file, replace_unreadable, also, name: w.name.to_owned(), session: w.session.map(str::to_owned), by: by.to_owned() }, reply);
@@ -1956,10 +1957,12 @@ impl Engine {
         self.orient_refresh();
         // While a sync writes, edits found on disk wait (they are compared with what it wrote);
         // so they do while a mount reads, and are compared with what it read. While the start's
-        // hold is there they wait in the watcher's channel (taken by the first pass after the
-        // release, after the calls that waited at the gate: docs/design/WORKERS.md, "The start
-        // mount lands before tick 1", section 3); once it failed, the store holds nothing of the
-        // folders to compare them with.
+        // hold is there they wait in the watcher's channel (in `run_windowed`, `project_pump` runs
+        // before `start_pass`, so queued outside edits import on the next pass after `serve_frame`;
+        // in `run_headless`, `project_pump` runs after `start_pass` in the release pass itself,
+        // before the next pass's `recv_timeout`: docs/design/WORKERS.md, "The start mount lands
+        // before tick 1", section 3, consistent with section 8's non-ordering of outside edits);
+        // once it failed, the store holds nothing of the folders to compare them with.
         if self.project_syncing || self.project.mounting.reads > 0 || self.start_hold.is_some() {
             return;
         }
@@ -2261,9 +2264,9 @@ impl crate::steps::StepJob for ElementsCommit {
                 return self.answer(e, Committed::Refused(err));
             }
             let Some(w) = self.write.as_ref() else { return self.answer(e, Committed::Refused(WorldError::new("internal", "no write waits"))) };
-            let text = w.file.as_ref().map_or_else(|| Arc::from(""), |(_, t)| Arc::clone(t));
+            let text = w.file.as_ref().map(|(_, t)| t.as_ref());
             self.now = Instant::now();
-            self.check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, Writer::new(&w.name, w.session.as_deref()), self.now, &text);
+            self.check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, Writer::new(&w.name, w.session.as_deref()), self.now, text);
             self.key = key;
         }
         self.epoch = e.world.draw_epoch();
@@ -2682,7 +2685,7 @@ mod elements_commit_tests {
     }
 
     fn job_of(e: &mut Engine, mallory: Writer) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
-        let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), FILE_TEXT).expect("bob's claim stops mallory");
+        let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), Some(FILE_TEXT)).expect("bob's claim stops mallory");
         let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
         let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
         let write = ElementsWrite { name: mallory.name.into(), session: mallory.session.map(str::to_owned), by: mallory.name.into(), ..write };
@@ -2834,6 +2837,99 @@ mod elements_commit_tests {
         assert_eq!(e.steps_queued(), queued, "a lead's write starts no check");
         let c = rx.try_recv();
         assert!(!matches!(&c, Ok(Committed::Refused(err)) if err.code == "claimed"), "a lead may write it");
+    }
+
+    /// Deleting `elements.json` (`project_delete`, `file: None`) reverts Elementa to
+    /// `Config::default()`, where `wood` is burnable and `burnt: Gone`: a non-lead agent's delete
+    /// goes through `ClaimsCheck` like a write (including on restart when claims change mid-check)
+    /// and is refused `claimed` when it would newly let fire destroy another agent's claimed entity.
+    #[test]
+    fn deleting_elements_json_is_checked_against_claims_like_a_write() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        e.clock.set_paused(true);
+        let t = Writer::new("t", Some("t"));
+        let kept = r#"{"elements": 1, "materials": {"wood": {"burnt": "kept"}}}"#;
+        let file = ProjectFile::new(FileKind::Elements, kept.into(), 1, "t".into());
+        e.world
+            .commit(&mut e.swarm, 0, t, journal::Kind::File, crate::write_policy::Rule::Project, |wd| {
+                wd.put_file(crate::elementa::FILE, Some(file), false);
+                Ok(())
+            })
+            .unwrap();
+        let bob = Writer::new("bob", Some("bob"));
+        let mut oak = thing("oak", Some("/bobs"), Vec3::new(1.0, 0.4, 0.0), &[], Shape::Cube);
+        oak.props = Json::obj([(crate::elementa::PROP, Json::from("wood"))]);
+        spawn(&mut e, bob, vec![thing("bobs", None, Vec3::ZERO, &[], Shape::Group), oak]);
+        let logs = (0..2_500)
+            .map(|i| {
+                let mut s = thing(&format!("w{i}"), None, Vec3::new((i % 50) as f32 * 1.5, 0.4, 10.0 + (i / 50) as f32 * 1.5), &[], Shape::Cube);
+                s.props = Json::obj([(crate::elementa::PROP, Json::from("wood"))]);
+                s
+            })
+            .collect();
+        spawn(&mut e, t, logs);
+        for _ in 0..40 {
+            e.clock.step(1);
+            e.advance_clock();
+        }
+        assert!(e.elementa.walking(&e.world, e.world_generation).is_none(), "the walk is over");
+        claim(&mut e, "/bobs");
+        let delete = |e: &mut Engine, w: Writer| {
+            let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+            let (tx, rx) = crate::jobs::channel();
+            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, reply: tx };
+            e.project_call(call, w, w.name);
+            rx
+        };
+        // Non-lead delete through `project_call`: checked by `ClaimsCheck` and refused `claimed`.
+        let mallory = Writer::new("mallory", Some("mallory"));
+        e.dispatch_session = Some("mallory-s1".into());
+        e.dispatch_call = 9;
+        let rx = delete(&mut e, mallory);
+        e.dispatch_session = None;
+        e.dispatch_call = 0;
+        let alive: std::collections::BTreeSet<String> = ["mallory-s1".to_owned()].into_iter().collect();
+        let give_up = Instant::now() + Duration::from_secs(120);
+        let c = loop {
+            if let Ok(c) = rx.try_recv() {
+                break c;
+            }
+            assert!(Instant::now() < give_up, "answered");
+            e.drop_closed_steps(&alive);
+            e.step_pass();
+        };
+        match &c {
+            Committed::Refused(err) => {
+                assert_eq!(err.code, "claimed", "{}", err.message);
+                assert_eq!(err.detail("entity_path").and_then(Json::as_str), Some("/bobs/oak"), "{}", err.message);
+            }
+            _ => panic!("mallory's delete must be refused"),
+        }
+        assert!(e.world.files().contains_key(crate::elementa::FILE), "elements.json was not deleted");
+        // Restart path on delete: a claim change mid-check restarts with `None` (Config::default())
+        // and still refuses `claimed`.
+        let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), None).expect("bob's claim stops mallory's delete");
+        let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
+        let (tx, rx) = crate::jobs::channel();
+        let mut job = ElementsCommit::new(&e, check, write, tx);
+        job.enter(&mut e, mallory);
+        let (reply, _r) = crate::jobs::channel();
+        assert!(matches!(job.step(&mut e, &reply), Step::More), "2,501 wood things span more than one step");
+        claim(&mut e, "/w0");
+        run(&mut e, &mut job);
+        assert_eq!(job.restarts, 1, "claim change restarted the delete check");
+        assert_eq!(code(&rx.try_recv().expect("answered")), Some("claimed"), "restarted delete check still refuses");
+        assert!(e.world.files().contains_key(crate::elementa::FILE), "elements.json still present after restarted refusal");
+        // A lead may still delete elements.json without being held by the check.
+        e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
+        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
+        let queued = e.steps_queued();
+        let rx = delete(&mut e, Writer::new("lea", Some("lea001")));
+        assert_eq!(e.steps_queued(), queued, "a lead's delete starts no check");
+        let c = rx.try_recv();
+        assert!(!matches!(&c, Ok(Committed::Refused(err)) if err.code == "claimed"), "a lead may delete elements.json");
     }
 }
 

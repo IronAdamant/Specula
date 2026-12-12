@@ -104,9 +104,13 @@ pub(crate) fn start(to_engine: Sender<Request>, gate: Arc<StartGate>, modules: V
             let said = crate::startgate::refusal(why);
             let reason = said.get("message").and_then(Json::as_str).unwrap_or("the engine did not start");
             let code = said.get("error").and_then(Json::as_str).unwrap_or_default();
+            let detail = said.get("mount_error").and_then(Json::as_str).filter(|s| !s.is_empty());
             let mut lines = reports.lock().unwrap_or_else(|p| p.into_inner());
             for dir in modules.iter().take(MAX_MODULES) {
-                let line = format!("{dir} was not loaded: {code}: {reason}");
+                let line = match detail {
+                    Some(detail) => format!("{dir} was not loaded: {code}: {reason} ({detail})"),
+                    None => format!("{dir} was not loaded: {code}: {reason}"),
+                };
                 specula_core::trace_event!(&crate::trace_sink::ENGINE, Error, "run.module", module = dir.as_str(), loaded = false, why = line.as_str());
                 lines.push(if line.chars().count() > MAX_REPORT { format!("{} ...", line.chars().take(MAX_REPORT).collect::<String>()) } else { line });
             }
@@ -203,6 +207,10 @@ mod tests {
             assert_eq!(lines.len(), 2, "{how}: one line a module: {lines:?}");
             for (line, dir) in lines.iter().zip(["modules/a", "modules/b"]) {
                 assert!(line.starts_with(&format!("{dir} was not loaded: {code}: {words}")), "{how}: {line}");
+                assert!(line.chars().count() <= MAX_REPORT, "{how}: under MAX_REPORT: {line}");
+                if how == "mount" {
+                    assert!(line.contains("the read panicked (this test's own)"), "{how}: mount_error surfaced: {line}");
+                }
             }
             assert!(rx.try_recv().is_err(), "{how}: no call reached the engine");
         }
