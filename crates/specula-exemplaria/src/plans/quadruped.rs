@@ -432,24 +432,29 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
     // (digitigrade, plantigrade bear) and sprawling reptiles have 4 forward toes.
     let has_digits = !unguli && !(planti && has_trunk);
 
-    // Standing joint height above ground (`y_sh`, `y_hip`), leaving real anatomical flexion slack
-    // so multi-segment IK handles walk, trot, and gallop/bound without locking.
+    // Standing joint height above ground (`y_sh`, `y_hip`), using natural anatomical rest flexion
+    // (`~6-12%` slack) so every mammal stands upright and graceful while IK still handles gallops.
     let (y_sh, y_hip) = if sprawling {
         let min_leg = d.fll.min(d.hll);
-        let j = (0.50 * d.h).min(0.32 * min_leg).max(0.20 * d.h);
+        let j = (0.58 * d.h).min(0.44 * min_leg).max(0.24 * d.h);
         (j, j * 0.98)
     } else if unguli {
-        let ys = (d.fll / 1.155).clamp(0.50 * d.h, 0.80 * d.h);
-        let yh = (d.hll / 1.197).clamp(0.50 * d.h, 0.82 * d.h);
+        let ys = (d.fll / 1.055).clamp(0.54 * d.h, 0.80 * d.h);
+        let yh = (d.hll / 1.075).clamp(0.54 * d.h, 0.82 * d.h);
+        (ys, yh)
+    } else if planti && has_trunk {
+        // Columnar elephant legs: nearly vertical pillars.
+        let ys = (d.fll / 1.035).clamp(0.52 * d.h, 0.74 * d.h);
+        let yh = (d.hll / 1.035).clamp(0.52 * d.h, 0.74 * d.h);
         (ys, yh)
     } else if planti {
-        let ys = (d.fll / 1.135).clamp(0.46 * d.h, 0.76 * d.h);
-        let yh = (d.hll / 1.140).clamp(0.46 * d.h, 0.78 * d.h);
+        let ys = (d.fll / 1.065).clamp(0.48 * d.h, 0.74 * d.h);
+        let yh = (d.hll / 1.070).clamp(0.48 * d.h, 0.76 * d.h);
         (ys, yh)
     } else {
-        // Digitigrade: athletic Z-fold (16.5% fore slack, 23% hind slack).
-        let ys = (d.fll / 1.165).clamp(0.46 * d.h, 0.82 * d.h);
-        let yh = (d.hll / 1.231).clamp(0.46 * d.h, 0.84 * d.h);
+        // Digitigrade: athletic natural stance with ~10% folded slack for rotary gallop.
+        let ys = (d.fll / 1.090).clamp(0.50 * d.h, 0.80 * d.h);
+        let yh = (d.hll / 1.115).clamp(0.50 * d.h, 0.82 * d.h);
         (ys, yh)
     };
 
@@ -475,58 +480,72 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
         let fj = [
             [fore_x, d.y0 + y_sh, z_sh],
             [fore_x + f_out, d.y0 + y_sh * 1.08, z_sh - 0.14 * d.fll],
-            [fore_x + f_out * 1.12, d.y0 + 0.10 * y_sh, z_sh + 0.02 * d.fll],
+            [fore_x + f_out * 1.12, d.y0 + 0.22 * y_sh, z_sh + 0.02 * d.fll],
             [fore_x + f_out * 1.28, d.y0, z_sh + 0.22 * d.fll],
         ];
         let hj = [
             [hind_x, d.y0 + y_hip, z_hip],
             [hind_x + h_out, d.y0 + y_hip * 1.08, z_hip + 0.14 * d.hll],
-            [hind_x + h_out * 1.12, d.y0 + 0.10 * y_hip, z_hip - 0.02 * d.hll],
+            [hind_x + h_out * 1.12, d.y0 + 0.22 * y_hip, z_hip - 0.02 * d.hll],
             [hind_x + h_out * 1.28, d.y0, z_hip + 0.18 * d.hll],
         ];
         (fj, hj, fj[3][0].max(hj[3][0]))
     } else if unguli {
         let fj = [
             [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.94, d.y0 + 0.62 * y_sh, z_sh - 0.22 * y_sh],
-            [fore_x * 0.90, d.y0 + 0.30 * y_sh, z_sh + 0.05 * y_sh],
-            [fore_x * 0.90, d.y0, z_sh + 0.05 * y_sh],
+            [fore_x * 0.94, d.y0 + 0.62 * y_sh, z_sh - 0.10 * y_sh],
+            [fore_x * 0.90, d.y0 + 0.30 * y_sh, z_sh + 0.01 * y_sh],
+            [fore_x * 0.90, d.y0, z_sh + 0.02 * y_sh],
         ];
         let hj = [
             [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.94, d.y0 + 0.64 * y_hip, z_hip + 0.21 * y_hip],
-            [hind_x * 0.90, d.y0 + 0.34 * y_hip, z_hip - 0.10 * y_hip],
-            [hind_x * 0.90, d.y0, z_hip - 0.02 * y_hip],
+            [hind_x * 0.94, d.y0 + 0.65 * y_hip, z_hip + 0.10 * y_hip],
+            [hind_x * 0.90, d.y0 + 0.34 * y_hip, z_hip - 0.09 * y_hip],
+            [hind_x * 0.90, d.y0, z_hip - 0.04 * y_hip],
+        ];
+        (fj, hj, fore_x.max(hind_x))
+    } else if planti && has_trunk {
+        // Columnar elephant pillars: subtle anatomical elbow/knee angle for IK bend plane only.
+        let fj = [
+            [fore_x, d.y0 + y_sh, z_sh],
+            [fore_x * 0.97, d.y0 + 0.54 * y_sh, z_sh - 0.07 * y_sh],
+            [fore_x * 0.95, d.y0 + 0.09 * y_sh, z_sh + 0.01 * y_sh],
+            [fore_x * 0.95, d.y0, z_sh + 0.11 * y_sh],
+        ];
+        let hj = [
+            [hind_x, d.y0 + y_hip, z_hip],
+            [hind_x * 0.97, d.y0 + 0.54 * y_hip, z_hip + 0.07 * y_hip],
+            [hind_x * 0.95, d.y0 + 0.09 * y_hip, z_hip - 0.02 * y_hip],
+            [hind_x * 0.95, d.y0, z_hip + 0.08 * y_hip],
         ];
         (fj, hj, fore_x.max(hind_x))
     } else if planti {
-        let foot_fwd = if has_trunk { 0.12 } else { 0.16 };
         let fj = [
             [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.96, d.y0 + 0.52 * y_sh, z_sh - 0.22 * y_sh],
-            [fore_x * 0.94, d.y0 + 0.08 * y_sh, z_sh + 0.02 * y_sh],
-            [fore_x * 0.94, d.y0, z_sh + foot_fwd * y_sh],
+            [fore_x * 0.96, d.y0 + 0.52 * y_sh, z_sh - 0.12 * y_sh],
+            [fore_x * 0.94, d.y0 + 0.08 * y_sh, z_sh + 0.01 * y_sh],
+            [fore_x * 0.94, d.y0, z_sh + 0.14 * y_sh],
         ];
         let hj = [
             [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.96, d.y0 + 0.54 * y_hip, z_hip + 0.22 * y_hip],
-            [hind_x * 0.94, d.y0 + 0.09 * y_hip, z_hip - 0.05 * y_hip],
-            [hind_x * 0.94, d.y0, z_hip + (foot_fwd - 0.03) * y_hip],
+            [hind_x * 0.96, d.y0 + 0.54 * y_hip, z_hip + 0.11 * y_hip],
+            [hind_x * 0.94, d.y0 + 0.09 * y_hip, z_hip - 0.06 * y_hip],
+            [hind_x * 0.94, d.y0, z_hip + 0.08 * y_hip],
         ];
         (fj, hj, fore_x.max(hind_x))
     } else {
-        // Digitigrade.
+        // Digitigrade: natural upright canine/feline forelimb, crisp Z-folded hind hock.
         let fj = [
             [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.95, d.y0 + 0.58 * y_sh, z_sh - 0.24 * y_sh],
-            [fore_x * 0.92, d.y0 + 0.20 * y_sh, z_sh + 0.04 * y_sh],
-            [fore_x * 0.92, d.y0, z_sh + 0.10 * y_sh],
+            [fore_x * 0.95, d.y0 + 0.58 * y_sh, z_sh - 0.13 * y_sh],
+            [fore_x * 0.92, d.y0 + 0.19 * y_sh, z_sh + 0.02 * y_sh],
+            [fore_x * 0.92, d.y0, z_sh + 0.07 * y_sh],
         ];
         let hj = [
             [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.95, d.y0 + 0.60 * y_hip, z_hip + 0.24 * y_hip],
-            [hind_x * 0.92, d.y0 + 0.25 * y_hip, z_hip - 0.10 * y_hip],
-            [hind_x * 0.92, d.y0, z_hip + 0.02 * y_hip],
+            [hind_x * 0.95, d.y0 + 0.62 * y_hip, z_hip + 0.12 * y_hip],
+            [hind_x * 0.92, d.y0 + 0.25 * y_hip, z_hip - 0.12 * y_hip],
+            [hind_x * 0.92, d.y0, z_hip - 0.03 * y_hip],
         ];
         (fj, hj, fore_x.max(hind_x))
     };
@@ -558,22 +577,22 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
     let nose_tip = [0.0, head_base[1] + head_drop, head_base[2] + head_fwd];
 
     let paw_r_fore = if unguli {
-        0.24 * d.lg
+        0.28 * d.lg
     } else if planti && has_trunk {
-        0.44 * d.lg
+        0.54 * d.lg
     } else if sprawling {
-        0.22 * d.lg
+        (0.20 * d.lg).min(0.020)
     } else {
-        0.30 * d.lg
+        (0.23 * d.lg).min(0.020)
     };
     let paw_r_hind = if unguli {
-        0.23 * d.lg
+        0.27 * d.lg
     } else if planti && has_trunk {
-        0.42 * d.lg
+        0.52 * d.lg
     } else if sprawling {
-        0.24 * d.lg
+        (0.21 * d.lg).min(0.020)
     } else {
-        0.31 * d.lg
+        (0.24 * d.lg).min(0.020)
     };
 
     Landmarks {
@@ -664,6 +683,20 @@ fn sc(d: &Dim, v: f64) -> f64 {
     v / d.ov
 }
 
+fn cranium_height(d: &Dim, lm: &Landmarks) -> f64 {
+    if lm.has_trunk {
+        0.92 * d.hw
+    } else if d.posture == "sprawling" {
+        0.34 * d.hw
+    } else if d.posture == "unguligrade" {
+        0.74 * d.hw
+    } else if d.snout <= 0.32 {
+        0.64 * d.hw
+    } else {
+        0.58 * d.hw
+    }
+}
+
 fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let y_pelv = lm.y_back_hip - 0.36 * d.cd;
     let y_sp = 0.5 * (lm.y_back_hip + lm.y_back_sh) - 0.38 * d.cd;
@@ -714,14 +747,18 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 }
 
 fn tail_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3]) {
-    let y_start = lm.y_back_hip - 0.32 * d.cd;
+    let y_start = lm.y_back_hip - 0.30 * d.cd;
     let z_start = lm.z_rump;
-    let floor_y = d.y0 + 0.10 * d.h + d.tg * 0.55;
+    // Keep resting tail comfortably above ground so pelvis pitch and auto-crouch during fast
+    // gallops never dip the tail tip below `y = 0`.
+    let floor_y = d.y0 + if d.posture == "sprawling" { 0.14 * d.h } else { 0.34 * d.h } + d.tg * 0.55;
+    let hang_low = d.posture == "unguligrade" || lm.has_trunk;
     let (dy1, dz1, dy2, dz2) = match d.tail_carriage {
-        "high" => (0.28 * d.tl, -0.44 * d.tl, 0.52 * d.tl, -0.82 * d.tl),
+        "high" => (0.24 * d.tl, -0.46 * d.tl, 0.50 * d.tl, -0.78 * d.tl),
         "level" => (-0.06 * d.tl, -0.50 * d.tl, -0.14 * d.tl, -0.98 * d.tl),
         "bob" => (0.12 * d.tl, -0.48 * d.tl, 0.04 * d.tl, -0.92 * d.tl),
-        _ => (-0.28 * d.tl, -0.40 * d.tl, -0.56 * d.tl, -0.74 * d.tl),
+        _ if hang_low => (-0.42 * d.tl, -0.24 * d.tl, -0.84 * d.tl, -0.34 * d.tl),
+        _ => (-0.28 * d.tl, -0.40 * d.tl, -0.52 * d.tl, -0.74 * d.tl),
     };
     let mid = [0.0, (y_start + dy1).max(floor_y), z_start + dz1];
     let tip = [0.0, (y_start + dy2).max(floor_y), z_start + dz2];
@@ -730,13 +767,13 @@ fn tail_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3]) {
 
 fn trunk_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3], [f64; 3]) {
     let base = lm.nose_tip;
-    let len = (1.10 * d.fl).min(base[1] - d.y0 - 0.14 * d.h).max(0.25 * d.h);
-    let floor_y = d.y0 + 0.14 * d.h;
+    let floor_y = d.y0 + 0.28 * d.h;
+    let len = (0.86 * d.fl).min(base[1] - floor_y).max(0.25 * d.h);
     // Strictly advancing +Z across every station keeps `Attach::End` XY rings untwisted with zero
-    // turned faces while giving the elephant trunk a natural downward-reaching S-curve.
-    let t1 = [0.0, (base[1] - 0.30 * len).max(floor_y), base[2] + 0.24 * len];
-    let t2 = [0.0, (base[1] - 0.62 * len).max(floor_y), base[2] + 0.44 * len];
-    let t3 = [0.0, (base[1] - 0.80 * len).max(floor_y), base[2] + 0.62 * len];
+    // turned faces while giving the elephant trunk a full downward-hanging S-curve.
+    let t1 = [0.0, (base[1] - 0.36 * len).max(floor_y), base[2] + 0.16 * len];
+    let t2 = [0.0, (base[1] - 0.72 * len).max(floor_y), base[2] + 0.25 * len];
+    let t3 = [0.0, (base[1] - 0.94 * len).max(floor_y), base[2] + 0.36 * len];
     (t1, t2, t3)
 }
 
@@ -786,17 +823,19 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     }
 
     // Rows 9..10: sculpted neck rising toward skull base.
-    let mane_rx = if full_mane { 1.62 } else { 1.0 };
-    let mane_ryu = if full_mane { 1.72 } else if ridge_mane && !sprawling { 1.24 } else { 1.0 };
-    let mane_ryd = if full_mane { 1.55 } else { 1.0 };
-    let neck_top_role = if full_mane || (ridge_mane && !sprawling) { "claw" } else { "coat" };
+    let mane_rx = if full_mane { 1.72 } else { 1.0 };
+    let mane_ryu = if full_mane { 1.82 } else if ridge_mane && !sprawling { 1.28 } else { 1.0 };
+    let mane_ryd = if full_mane { 1.65 } else { 1.0 };
+    // Dark mane contrast for lion and horse; keep boar's bristly ridge in `coat` so its ivory tusks
+    // (`claw`) don't bleach the boar's neck.
+    let neck_top_role = if full_mane || (ridge_mane && !sprawling && !is_boar) { "claw" } else { "coat" };
     let neck_bot_role = if full_mane { "claw" } else { "underside" };
     for (idx, t) in [(0, 0.38), (1, 0.78)] {
         let p = lerp3(lm.neck_start, lm.head_base, t);
-        let k = if idx == 0 { 1.0 } else { 0.86 };
-        let rx = (0.31 * d.cw * k).max(0.46 * d.hw * k) * mane_rx;
-        let ry_up = (0.30 * d.cd * k).max(0.36 * d.hw * k) * mane_ryu;
-        let ry_dn = clamp_ry_dn(p[1], (0.28 * d.cd * k).max(0.34 * d.hw * k) * mane_ryd);
+        let k = if idx == 0 { 1.0 } else { 0.88 };
+        let rx = (0.34 * d.cw * k).max(0.48 * d.hw * k) * mane_rx;
+        let ry_up = (0.35 * d.cd * k).max(0.40 * d.hw * k) * mane_ryu;
+        let ry_dn = clamp_ry_dn(p[1], (0.32 * d.cd * k).max(0.36 * d.hw * k) * mane_ryd);
         let w_arr: &[(&str, f64)] = if idx == 0 {
             &[("chest", 0.25), ("neck", 0.75)]
         } else {
@@ -807,17 +846,12 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 
     // Rows 11..13: cranium (occiput -> crown/ears -> brow/eyes).
     let skull_end = 1.0 - d.snout;
-    let cranium_h = if lm.has_trunk {
-        0.72 * d.hw
-    } else if sprawling {
-        0.34 * d.hw
-    } else {
-        0.54 * d.hw
-    };
+    let short_face = d.snout <= 0.32;
+    let cranium_h = cranium_height(d, lm);
     let head_t_vals = [0.05 * skull_end, 0.45 * skull_end, 0.92 * skull_end];
-    let head_rx_k = [0.46, 0.54, 0.47];
-    let head_ryu_k = [0.90, 1.06, 0.86];
-    let head_ryd_k = [0.76, 0.84, 0.72];
+    let head_rx_k = [0.48, 0.56, 0.49];
+    let head_ryu_k = [0.94, 1.10, 0.90];
+    let head_ryd_k = [0.80, 0.88, 0.76];
     for i in 0..3 {
         let p = lerp3(lm.head_base, lm.nose_tip, head_t_vals[i]);
         let rx = d.hw * head_rx_k[i];
@@ -839,34 +873,47 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         skull_end + 0.74 * d.snout,
         1.0,
     ];
-    let muzzle_rx_k = if is_boar {
-        [0.37, 0.30, 0.25, 0.24]
-    } else if sprawling {
-        [0.42, 0.34, 0.27, 0.19]
-    } else if d.posture == "unguligrade" {
-        [0.35, 0.30, 0.27, 0.22]
-    } else {
-        [0.34, 0.27, 0.22, 0.15]
-    };
-    let muzzle_ryu_k = if sprawling {
-        [0.54, 0.42, 0.34, 0.24]
+    let muzzle_rx_k = if lm.has_trunk {
+        [0.44, 0.40, 0.36, 0.34]
     } else if is_boar {
-        [0.64, 0.54, 0.48, 0.44]
+        [0.40, 0.33, 0.28, 0.26]
+    } else if sprawling {
+        [0.45, 0.40, 0.35, 0.27]
+    } else if d.posture == "unguligrade" {
+        [0.40, 0.36, 0.33, 0.30]
+    } else if short_face {
+        [0.36, 0.30, 0.24, 0.18]
     } else {
-        [0.58, 0.46, 0.38, 0.26]
+        [0.36, 0.29, 0.24, 0.18]
     };
-    let muzzle_ryd_k = if sprawling {
-        [0.46, 0.38, 0.30, 0.20]
+    let muzzle_ryu_k = if lm.has_trunk {
+        [0.82, 0.70, 0.56, 0.44]
+    } else if sprawling {
+        [0.54, 0.44, 0.36, 0.28]
+    } else if is_boar {
+        [0.68, 0.58, 0.52, 0.48]
+    } else if d.posture == "unguligrade" {
+        [0.72, 0.64, 0.58, 0.48]
     } else {
-        [0.52, 0.44, 0.36, 0.24]
+        [0.62, 0.50, 0.42, 0.32]
+    };
+    let muzzle_ryd_k = if lm.has_trunk {
+        [0.74, 0.62, 0.50, 0.40]
+    } else if sprawling {
+        [0.46, 0.38, 0.32, 0.24]
+    } else if d.posture == "unguligrade" {
+        [0.68, 0.60, 0.54, 0.44]
+    } else {
+        [0.56, 0.48, 0.40, 0.30]
     };
     for i in 0..4 {
         let p = lerp3(lm.head_base, lm.nose_tip, muzzle_t[i]);
         let rx = d.hw * muzzle_rx_k[i];
         let ry_up = cranium_h * muzzle_ryu_k[i];
         let ry_dn = clamp_ry_dn(p[1], cranium_h * muzzle_ryd_k[i]);
-        let top_r = if i == 3 && !lm.has_trunk { "claw" } else { "coat" };
-        let bot_r = if i == 3 && !lm.has_trunk { "claw" } else { "underside" };
+        let nose_dark = i == 3 && !lm.has_trunk && !is_boar;
+        let top_r = if nose_dark { "claw" } else { "coat" };
+        let bot_r = if nose_dark { "claw" } else { "underside" };
         bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.2, top_r, bot_r, &[("head", 1.0)], "snout");
     }
 
@@ -892,9 +939,9 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
                      paw_r: f64| {
         let col_start = if sprawling { 3 } else { 4 };
         let mut br = BranchBuilder::patch(name, true, row_start, col_start, 2, 3, "leg", "coat");
-        let r0 = 0.50 * d.lg;
-        let r1 = if unguli { 0.34 * d.lg } else { 0.39 * d.lg };
-        let r2 = if unguli { 0.23 * d.lg } else if is_elephant { 0.43 * d.lg } else { 0.31 * d.lg };
+        let r0 = if is_elephant { 0.62 * d.lg } else if unguli { 0.58 * d.lg } else { 0.64 * d.lg };
+        let r1 = if is_elephant { 0.56 * d.lg } else if unguli { 0.39 * d.lg } else { 0.46 * d.lg };
+        let r2 = if is_elephant { 0.52 * d.lg } else if unguli { 0.26 * d.lg } else { 0.35 * d.lg };
 
         // Upper limb station (shoulder/hip transition into elbow/knee).
         let s0 = lerp3(j[0], j[1], 0.32);
@@ -909,30 +956,41 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 
         if !lm.has_digits {
             // Solid flat-bottomed hoof (unguligrade) or columnar elephant foot: the last two
-            // stations descend vertically to exact `y = y0`, so the 4 flat bottom quads stay at
-            // exact `y = 0.0000 m` after Catmull-Clark subdivision.
-            let mid_cannon = lerp3(j[2], j[3], 0.62);
-            let shaft_r = if is_elephant { paw_r * 0.96 } else { paw_r * 0.78 };
-            let hoof_h = if is_elephant { 0.05 * lm.y_sh } else { (0.075 * lm.y_sh).min(0.45 * (j[2][1] - d.y0)) };
-            let foot_role = if is_elephant { "coat" } else { "claw" };
-            br.station(pt(d, mid_cannon), sc(d, shaft_r), sc(d, shaft_r), Some("coat"), &[(b_paw, 1.0)]);
-            br.station(
-                pt(d, [j[3][0], d.y0 + hoof_h, j[3][2]]),
-                sc(d, paw_r * 0.95),
-                sc(d, paw_r * 0.95),
-                Some(foot_role),
-                &[(b_paw, 1.0)],
-            );
-            br.station(pt(d, [j[3][0], d.y0, j[3][2]]), sc(d, paw_r), sc(d, paw_r), Some(foot_role), &[(b_paw, 1.0)]);
+            // stations descend strictly vertically to exact `y = y0`, so the 4 flat bottom quads
+            // sit at exact `y = 0.0000 m` after Catmull-Clark subdivision.
+            if is_elephant {
+                let (cx, cz) = (j[2][0], j[2][2]);
+                let hoof_h = 0.045 * lm.y_sh;
+                br.station(pt(d, [cx, d.y0 + hoof_h, cz]), sc(d, paw_r * 0.97), sc(d, paw_r * 0.97), Some("coat"), &[(b_paw, 1.0)]);
+                br.station(pt(d, [cx, d.y0, cz]), sc(d, paw_r), sc(d, paw_r), Some("coat"), &[(b_paw, 1.0)]);
+            } else {
+                let mid_cannon = lerp3(j[2], j[3], 0.55);
+                let shaft_r = paw_r * 0.78;
+                let hoof_h = (0.075 * lm.y_sh).min(0.45 * (j[2][1] - d.y0));
+                br.station(pt(d, mid_cannon), sc(d, shaft_r), sc(d, shaft_r), Some("coat"), &[(b_paw, 1.0)]);
+                br.station(
+                    pt(d, [j[3][0], d.y0 + hoof_h, j[3][2]]),
+                    sc(d, paw_r * 0.95),
+                    sc(d, paw_r * 0.95),
+                    Some("claw"),
+                    &[(b_paw, 1.0)],
+                );
+                br.station(pt(d, [j[3][0], d.y0, j[3][2]]), sc(d, paw_r), sc(d, paw_r), Some("claw"), &[(b_paw, 1.0)]);
+            }
         } else {
-            // Pawed foot with 4 forward digits: circular paw pad swept forward so Catmull-Clark
-            // sole sits cleanly at `y = y0` while 4 toes project forward without folding faces.
-            let y_pad = d.y0 + 0.915 * paw_r;
-            let heel_z = j[3][2] - 1.20 * paw_r;
-            let toe_z = j[3][2] + 0.40 * paw_r;
-            let heel_y = (y_pad + 0.50 * paw_r).min(j[2][1] - 0.05 * paw_r).max(y_pad + 0.12 * paw_r);
+            // Pawed foot with 4 forward digits: strictly horizontal paw pad (`sin_tilt = 1.0`)
+            // with slightly raised toes (`+0.04 Y`) so the Catmull-Clark sole is ALWAYS the unique
+            // lowest point and stays within `< 0.8 mm` of `y = 0` across every species and seed.
+            let k_pad = match d.posture {
+                "sprawling" => 0.945,
+                "plantigrade" => 0.910,
+                _ => 0.892,
+            };
+            let y_pad = d.y0 + k_pad * paw_r;
+            let heel_z = j[3][2] - 1.35 * paw_r;
+            let toe_z = j[3][2] + 0.35 * paw_r;
             br.station(
-                pt(d, [j[3][0], heel_y, heel_z]),
+                pt(d, [j[3][0], y_pad, heel_z]),
                 sc(d, paw_r * 0.96),
                 sc(d, paw_r * 0.96),
                 Some("coat"),
@@ -945,14 +1003,14 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
                 Some("coat"),
                 &[(b_paw, 1.0)],
             );
-            let toe_len = if sprawling { 1.85 * paw_r } else { 1.30 * paw_r };
+            let toe_len = if sprawling { 1.75 * paw_r } else { 1.30 * paw_r };
             let toe_rad = 0.36 * paw_r;
             let spread = if sprawling { 0.30 } else { 0.16 };
             br.digits(
                 sc(d, toe_len),
                 sc(d, toe_rad),
                 spread,
-                [0.0, -0.06, 1.0],
+                [0.0, 0.04, 1.0],
                 Some("claw"),
                 &[(b_paw, 1.0)],
             );
@@ -976,9 +1034,10 @@ fn add_tail(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let tufted = d.headgear == "horns" || d.headgear == "trunk_tusks" || d.mane == "full";
     let white_bob = d.tail_carriage == "bob";
     let r_base = 0.50 * d.tg;
-    let floor_y = d.y0 + 0.06 * d.h;
+    let floor_y = d.y0 + if d.posture == "sprawling" { 0.12 * d.h } else { 0.30 * d.h };
 
-    let stations: [(f64, f64, f64, &str, &[(&str, f64)]); 5] = [
+    type TailRing<'a> = (f64, f64, f64, &'a str, &'a [(&'a str, f64)]);
+    let stations: [TailRing<'_>; 5] = [
         (0.18, 0.92, 0.92, "coat", &[("pelvis", 0.35), ("tail_base", 0.65)]),
         (0.42, if bushy { 1.18 } else { 0.78 }, if bushy { 1.22 } else { 0.78 }, "coat", &[("tail_base", 1.0)]),
         (0.66, if bushy { 1.10 } else { 0.56 }, if bushy { 1.15 } else { 0.56 }, if white_bob { "underside" } else { "coat" }, &[("tail_base", 0.45), ("tail_tip", 0.55)]),
@@ -1004,7 +1063,7 @@ fn add_tail(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 fn add_ears_and_headgear(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let skull_end = 1.0 - d.snout;
     let ear_anchor = lerp3(lm.head_base, lm.nose_tip, 0.36 * skull_end);
-    let cranium_h = if lm.has_trunk { 0.72 * d.hw } else if d.posture == "sprawling" { 0.34 * d.hw } else { 0.54 * d.hw };
+    let cranium_h = cranium_height(d, lm);
 
     // 1. Ears (`row 11, col 1, 1x1`).
     if d.ear_style != "none" {
@@ -1036,11 +1095,11 @@ fn add_ears_and_headgear(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
                 ear.station(pt(d, [bx + 0.22 * d.el, by + 1.02 * d.el, bz - 0.26 * d.el]), sc(d, 0.06 * d.el), sc(d, 0.04 * d.el), Some("coat"), w_hd);
             }
             "broad" => {
-                // Wide fan-like elephant ears flaring outward and slightly back.
-                let ey = ear_anchor[1] + 0.12 * cranium_h;
-                ear.station(pt(d, [bx + 0.32 * d.el, ey + 0.10 * d.el, bz - 0.10 * d.el]), sc(d, 0.36 * d.el), sc(d, 0.08 * d.el), Some("coat"), w_hd);
-                ear.station(pt(d, [bx + 0.70 * d.el, ey - 0.06 * d.el, bz - 0.22 * d.el]), sc(d, 0.44 * d.el), sc(d, 0.06 * d.el), Some("coat"), w_hd);
-                ear.station(pt(d, [bx + 0.96 * d.el, ey - 0.28 * d.el, bz - 0.30 * d.el]), sc(d, 0.24 * d.el), sc(d, 0.04 * d.el), Some("coat"), w_hd);
+                // Tall broad fan-like African elephant ears flaring outward and hanging alongside the shoulders.
+                let ey = ear_anchor[1] + 0.06 * cranium_h;
+                ear.station(pt(d, [bx + 0.28 * d.el, ey + 0.04 * d.el, bz - 0.14 * d.el]), sc(d, 0.10 * d.el), sc(d, 0.46 * d.el), Some("coat"), w_hd);
+                ear.station(pt(d, [bx + 0.58 * d.el, ey - 0.14 * d.el, bz - 0.34 * d.el]), sc(d, 0.08 * d.el), sc(d, 0.56 * d.el), Some("coat"), w_hd);
+                ear.station(pt(d, [bx + 0.76 * d.el, ey - 0.34 * d.el, bz - 0.48 * d.el]), sc(d, 0.05 * d.el), sc(d, 0.34 * d.el), Some("coat"), w_hd);
             }
             _ => {}
         }
@@ -1099,12 +1158,12 @@ fn add_ears_and_headgear(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 
             let (t1, t2, t3) = trunk_bone_endpoints(d, lm);
             let mut tr = BranchBuilder::end("trunk", true, "snout", "coat");
-            let r_tr = 0.22 * d.hw;
-            tr.station(pt(d, lerp3(lm.nose_tip, t1, 0.55)), sc(d, r_tr * 0.95), sc(d, r_tr * 0.95), Some("coat"), &[("head", 0.30), ("trunk_base", 0.70)]);
-            tr.station(pt(d, t1), sc(d, r_tr * 0.80), sc(d, r_tr * 0.80), Some("coat"), &[("trunk_base", 0.60), ("trunk_mid", 0.40)]);
-            tr.station(pt(d, lerp3(t1, t2, 0.55)), sc(d, r_tr * 0.66), sc(d, r_tr * 0.66), Some("coat"), &[("trunk_mid", 1.0)]);
-            tr.station(pt(d, t2), sc(d, r_tr * 0.54), sc(d, r_tr * 0.54), Some("coat"), &[("trunk_mid", 0.45), ("trunk_tip", 0.55)]);
-            tr.station(pt(d, t3), sc(d, r_tr * 0.42), sc(d, r_tr * 0.42), Some("coat"), &[("trunk_tip", 1.0)]);
+            let r_tr = 0.34 * d.hw;
+            tr.station(pt(d, lerp3(lm.nose_tip, t1, 0.50)), sc(d, r_tr * 0.96), sc(d, r_tr * 0.96), Some("coat"), &[("head", 0.30), ("trunk_base", 0.70)]);
+            tr.station(pt(d, t1), sc(d, r_tr * 0.84), sc(d, r_tr * 0.84), Some("coat"), &[("trunk_base", 0.60), ("trunk_mid", 0.40)]);
+            tr.station(pt(d, lerp3(t1, t2, 0.55)), sc(d, r_tr * 0.74), sc(d, r_tr * 0.74), Some("coat"), &[("trunk_mid", 1.0)]);
+            tr.station(pt(d, t2), sc(d, r_tr * 0.64), sc(d, r_tr * 0.64), Some("coat"), &[("trunk_mid", 0.45), ("trunk_tip", 0.55)]);
+            tr.station(pt(d, t3), sc(d, r_tr * 0.54), sc(d, r_tr * 0.54), Some("coat"), &[("trunk_tip", 1.0)]);
             bp.branch(tr);
         }
         _ => {}
@@ -1116,7 +1175,7 @@ fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let skull_end = 1.0 - d.snout;
     let brow = lerp3(lm.head_base, lm.nose_tip, 0.78 * skull_end);
     let sprawling = d.posture == "sprawling";
-    let cranium_h = if lm.has_trunk { 0.72 * d.hw } else if sprawling { 0.34 * d.hw } else { 0.54 * d.hw };
+    let cranium_h = cranium_height(d, lm);
     let (ex, ey, ez, er, fwd) = if sprawling {
         (0.32 * d.hw, brow[1] + 0.68 * cranium_h, brow[2], (0.095 * d.hw).max(0.004 * d.ov), [0.55, 0.25, 0.80])
     } else if d.posture == "unguligrade" || lm.has_trunk {
@@ -1155,7 +1214,8 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             let stride = round(0.72 * leg_ref, Unit::Metre).max(0.02);
             let speed = (fr * gaits::G * leg_ref).sqrt().max(0.04);
             let dur = round((stride / speed).clamp(0.30, 3.0), Unit::Ratio);
-            let lift = round((0.18 * leg_ref).max(0.012), Unit::Metre);
+            // Lift cleanly above `MotionRules::contact_m` (3 cm) even on small monitor lizards.
+            let lift = round((0.22 * leg_ref).max(0.042).min(0.82 * h_ref), Unit::Metre);
             o.push(("stride", Json::from(stride)));
             o.push(("duration", Json::from(dur)));
             o.push(("lift", Json::from(lift)));
@@ -1172,9 +1232,13 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             let c = gaits::cycle(fr, h_ref, info.walk);
             o.push(("froude", Json::from(round(fr, Unit::Ratio))));
             o.push(("hip_height", Json::from(round(h_ref, Unit::Metre))));
-            if d.posture == "sprawling" {
-                o.push(("lift", Json::from(round((0.18 * leg_ref).max(0.014), Unit::Metre))));
-            }
+            // Keep swing apex clearly above `MotionRules::contact_m` (3 cm) on every species.
+            let lift = if d.posture == "sprawling" {
+                round((0.22 * leg_ref).max(0.044).min(0.84 * h_ref), Unit::Metre)
+            } else {
+                round((0.15 * h_ref).max(0.052).min(0.54 * h_ref), Unit::Metre)
+            };
+            o.push(("lift", Json::from(lift)));
             o.push((
                 "note",
                 Json::from(format!(
@@ -1190,8 +1254,8 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             Json::obj([("bone", Json::from("tail_tip")), ("axis", Json::from("y")), ("deg", Json::from(12.0)), ("cycles", Json::from(1.0)), ("phase", Json::from(0.35))]),
         ];
         if lm.has_trunk {
-            wob.push(Json::obj([("bone", Json::from("trunk_base")), ("axis", Json::from("x")), ("deg", Json::from(6.0)), ("cycles", Json::from(1.0)), ("phase", Json::from(0.0))]));
-            wob.push(Json::obj([("bone", Json::from("trunk_mid")), ("axis", Json::from("x")), ("deg", Json::from(9.0)), ("cycles", Json::from(1.0)), ("phase", Json::from(0.25))]));
+            wob.push(Json::obj([("bone", Json::from("trunk_base")), ("axis", Json::from("y")), ("deg", Json::from(6.0)), ("cycles", Json::from(1.0)), ("phase", Json::from(0.0))]));
+            wob.push(Json::obj([("bone", Json::from("trunk_mid")), ("axis", Json::from("y")), ("deg", Json::from(9.0)), ("cycles", Json::from(1.0)), ("phase", Json::from(0.25))]));
         }
         o.push(("wobble", Json::Arr(wob)));
         w.clip(Json::obj(o));
@@ -1229,15 +1293,19 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             ),
             "stomp" => {
                 let mut wu = vec![("spine", rot(-5.0, 0.0, 0.0)), ("neck", rot(-14.0, 0.0, 0.0)), ("head", rot(-8.0, 0.0, 0.0))];
-                let mut st = vec![("spine", rot(4.0, 0.0, 0.0)), ("neck", rot(12.0, 0.0, 0.0)), ("head", rot(8.0, 0.0, 0.0))];
+                let mut st = vec![("spine", rot(3.0, 0.0, 0.0)), ("neck", rot(6.0, 0.0, 0.0)), ("head", rot(4.0, 0.0, 0.0))];
                 if lm.has_trunk {
-                    wu.push(("trunk_base", rot(-20.0, 0.0, 0.0)));
-                    wu.push(("trunk_mid", rot(-16.0, 0.0, 0.0)));
-                    st.push(("trunk_base", rot(16.0, 0.0, 0.0)));
-                    st.push(("trunk_mid", rot(12.0, 0.0, 0.0)));
+                    wu.push(("trunk_base", rot(-26.0, 0.0, 0.0)));
+                    wu.push(("trunk_mid", rot(-22.0, 0.0, 0.0)));
+                    st.push(("trunk_base", rot(-4.0, 0.0, 0.0)));
+                    st.push(("trunk_mid", rot(-6.0, 0.0, 0.0)));
                 }
                 (Json::obj(wu), Json::obj(st))
             }
+            _ if d.posture == "sprawling" => (
+                Json::obj([("neck", rot(-8.0, 0.0, 0.0)), ("head", rot(-6.0, 0.0, 0.0)), ("jaw", rot(22.0, 0.0, 0.0))]),
+                Json::obj([("neck", rot(4.0, 0.0, 0.0)), ("head", rot(3.0, 0.0, 0.0)), ("jaw", rot(2.0, 0.0, 0.0))]),
+            ),
             _ => (
                 Json::obj([("neck", rot(-12.0, 0.0, 0.0)), ("head", rot(-10.0, 0.0, 0.0)), ("jaw", rot(24.0, 0.0, 0.0))]),
                 Json::obj([("chest", rot(6.0, 0.0, 0.0)), ("neck", rot(14.0, 0.0, 0.0)), ("head", rot(10.0, 0.0, 0.0)), ("jaw", rot(2.0, 0.0, 0.0))]),
@@ -1276,10 +1344,42 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
 
     if w.motion("death").is_some() {
         let dur = round((0.85 + 0.25 * d.h.sqrt()).clamp(0.85, 1.50), Unit::Ratio);
-        // Elevate root by slightly more than the lateral foot offset (`1.06 * leg_x_max`) as the
-        // body rolls 84 deg onto its right flank so neither the right feet nor ribcage penetrate y = 0.
-        let lie = round((1.06 * lm.leg_x_max).max(0.55 * d.cw), Unit::Metre);
-        let drop = round(0.25 * h_ref, Unit::Metre);
+        // Compute exact sideways roll height (`lie`) from the body's widest right-side landmarks
+        // rotated by `fall` around +Z, keeping the lowest fallen mesh vertex right on `y = 0`
+        // (neither penetrating > 3 cm during buckle/roll nor floating > 2.5 cm at rest).
+        let (fall_deg, sin_f, cos_f): (f64, f64, f64) = if lm.has_trunk {
+            (38.0, 0.6156615, 0.7880108)
+        } else if d.posture == "sprawling" {
+            (32.0, 0.5299193, 0.8480481)
+        } else if d.headgear == "horns" || d.headgear == "antlers" {
+            (60.0, 0.8660254, 0.5000000)
+        } else {
+            (76.0, 0.9702957, 0.2419219)
+        };
+        let drop_k = if lm.has_trunk || d.posture == "sprawling" { 0.05 } else { 0.20 };
+        let drop = round(drop_k * h_ref, Unit::Metre);
+        let curl = if lm.has_trunk { -6.0 } else if d.posture == "sprawling" { 0.0 } else { 18.0 };
+        let ear_x = match d.ear_style {
+            "broad" => 0.42 * d.hw + 0.76 * d.el,
+            "floppy" => 0.42 * d.hw + 0.42 * d.el,
+            "none" => 0.0,
+            _ => 0.42 * d.hw + 0.32 * d.el,
+        };
+        let gear_x = match d.headgear {
+            "horns" => 0.32 * d.hw + 0.82 * d.fl,
+            "antlers" => 0.32 * d.hw + 0.64 * d.fl,
+            "tusks" => 0.36 * d.hw + 0.58 * d.fl,
+            "trunk_tusks" => 0.34 * d.hw + 0.22 * d.fl,
+            _ => 0.0,
+        };
+        let y_head_g = (lm.head_base[1] - d.y0 - drop).max(0.05 * d.h);
+        let y_body_g = (lm.y_back_sh - d.y0 - 0.50 * d.cd - drop).max(0.05 * d.h);
+        let foot_margin = if lm.has_trunk { 0.72 * lm.paw_r_fore } else if d.posture == "sprawling" { 0.0 } else { 0.45 * lm.paw_r_fore };
+        let dip_foot = (lm.leg_x_max + foot_margin) * sin_f;
+        let dip_body = (0.50 * d.cw.max(d.rw)) * sin_f - y_body_g * cos_f;
+        let dip_ear = ear_x * sin_f - y_head_g * cos_f;
+        let dip_gear = gear_x * sin_f - (y_head_g + 0.35 * d.fl) * cos_f;
+        let lie = round(dip_foot.max(dip_body).max(dip_ear).max(dip_gear).max(0.0), Unit::Metre);
         w.clip(Json::obj([
             ("name", Json::from("death")),
             ("kind", Json::from("collapse")),
@@ -1288,8 +1388,8 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             ("duration", Json::from(dur)),
             ("style", Json::from("topple")),
             ("direction", Json::from("right")),
-            ("fall", Json::from(84.0)),
-            ("curl", Json::from(24.0)),
+            ("fall", Json::from(fall_deg)),
+            ("curl", Json::from(curl)),
             ("drop", Json::from(drop)),
             ("lie", Json::from(lie)),
         ]));

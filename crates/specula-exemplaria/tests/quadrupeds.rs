@@ -53,7 +53,9 @@ impl Roles for ByStyle<'_> {
 
 /// Builds a species-faithful `Style` directly from the kind's own role hint colours.
 fn style_for(r: &Resolved) -> Style {
-    let col = |role: &str, fallback: &str| r.kind.roles.get(role).map_or(fallback, String::as_str);
+    let col = |role: &str, fallback: &'static str| -> &str {
+        r.kind.roles.get(role).map_or(fallback, String::as_str)
+    };
     let coat = col("coat", "#7a6a58");
     let underside = col("underside", "#dcd4c4");
     let eye = col("eye", "#c89228");
@@ -141,6 +143,7 @@ fn all_14_quadruped_kinds_resolve_vary_and_refuse_invalid() {
 
 #[test]
 fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
+    let mut problems = Vec::new();
     for &name in ALL_SPECIES {
         let entry = library::entry(name).unwrap();
         let resolved = entry.resolved().unwrap();
@@ -162,10 +165,9 @@ fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
             );
 
             let low = f64::from(model.bounds.min[1]);
-            assert!(
-                low.abs() < 1e-3,
-                "{name} seed {seed:?}: lowest vertex {low:.5} m must sit on ground within 1 mm"
-            );
+            if low.abs() >= 1e-3 {
+                problems.push(format!("{name} seed {seed:?}: low={low:.5} m"));
+            }
 
             let rig = model.rig.as_ref().unwrap_or_else(|| panic!("{name}: missing rig"));
             let bone_count = rig.bones.len();
@@ -176,7 +178,9 @@ fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
                 assert_eq!(lod.open_edge_count(), 0, "{name} seed {seed:?} LOD {li}: open edges");
                 assert!(lod.is_skinned(), "{name} seed {seed:?} LOD {li}: not skinned");
                 let inv = inversa::by_winding(&lod.positions, &lod.indices, Nested::Unknown);
-                assert_eq!(inv.count, 0, "{name} seed {seed:?} LOD {li}: {} turned faces", inv.count);
+                if inv.count != 0 {
+                    problems.push(format!("{name} seed {seed:?} LOD {li}: {} turned faces", inv.count));
+                }
                 for (vi, (j, w)) in lod.joints.iter().zip(&lod.weights).enumerate() {
                     let sum: u32 = w.iter().map(|&u| u32::from(u)).sum();
                     assert_eq!(sum, 255, "{name} LOD {li} v{vi}: weights {w:?} sum {sum}");
@@ -203,11 +207,13 @@ fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
             }
         }
     }
+    assert!(problems.is_empty(), "quadruped build problems:\n  {}", problems.join("\n  "));
 }
 
 #[test]
 fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
     let rules = MotionRules::default();
+    let mut problems = Vec::new();
     for &name in ALL_SPECIES {
         let entry = library::entry(name).unwrap();
         let resolved = entry.resolved().unwrap();
@@ -226,30 +232,20 @@ fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
             let mut checked_loco = 0usize;
             for (cid, clip) in set.clips() {
                 let report = check_clip(&set, name, cid, &rules, Some(&model.lods[0]));
-                let failed: Vec<String> = report
-                    .failures()
-                    .map(|m| format!("{}={:.4} (limit {:.4}, detail={:?})", m.check, m.value, m.limit, m.detail))
-                    .collect();
-                assert!(
-                    failed.is_empty(),
-                    "{name} seed {seed:?} clip '{}' failed motion checks:\n  {}",
-                    clip.name,
-                    failed.join("\n  ")
-                );
+                for m in report.failures() {
+                    problems.push(format!(
+                        "{name} seed {seed:?} clip '{}': {}={:.4} (limit {:.4}, detail={:?})",
+                        clip.name, m.check, m.value, m.limit, m.detail
+                    ));
+                }
                 if matches!(clip.name.as_str(), "walk" | "trot" | "gallop") {
                     checked_loco += 1;
-                    assert!(
-                        report.checks.iter().any(|m| m.check == "footfalls" && m.passed),
-                        "{name} seed {seed:?} clip '{}': footfalls did not run (skipped: {:?})",
-                        clip.name,
-                        report.skipped
-                    );
-                    assert!(
-                        report.checks.iter().any(|m| m.check == "stride" && m.passed),
-                        "{name} seed {seed:?} clip '{}': stride did not run (skipped: {:?})",
-                        clip.name,
-                        report.skipped
-                    );
+                    if !report.checks.iter().any(|m| m.check == "footfalls" && m.passed) {
+                        problems.push(format!("{name} seed {seed:?} clip '{}': footfalls missing/failed (skipped: {:?})", clip.name, report.skipped));
+                    }
+                    if !report.checks.iter().any(|m| m.check == "stride" && m.passed) {
+                        problems.push(format!("{name} seed {seed:?} clip '{}': stride missing/failed (skipped: {:?})", clip.name, report.skipped));
+                    }
                 }
             }
             assert!(checked_loco >= 1, "{name}: expected at least 1 locomotion clip");
@@ -263,6 +259,7 @@ fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
             }
         }
     }
+    assert!(problems.is_empty(), "quadruped motion problems ({}):\n  {}", problems.len(), problems.join("\n  "));
 }
 
 // =================================================================================================
@@ -421,7 +418,7 @@ fn render_tile(mesh: &MeshData, tw: usize, th: usize, yaw_deg: f32, pitch_deg: f
     let has_cols = mesh.colors.len() == mesh.positions.len();
     let has_norms = mesh.normals.len() == mesh.positions.len();
 
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         let (p0, p1, p2) = (proj[i0], proj[i1], proj[i2]);
         if !p0.3 || !p1.3 || !p2.3 {

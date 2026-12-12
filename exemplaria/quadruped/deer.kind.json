@@ -44,7 +44,7 @@
     "ear_length": { "share": 0.19, "own": "large alert funnel-like deer ears" },
     "tail_length": { "share": 0.22, "own": "short broad white-tailed flag bob" },
     "tail_girth": { "share": 0.085, "own": "fluffy flat cervid flag tail" },
-    "feature_length": { "share": 0.48, "own": "sweeping adult stag antler rack rising above the crown" }
+    "feature_length": { "share": 0.38, "own": "sweeping adult stag antler rack rising above the crown" }
   },
   "vary": {
     "build": { "spread": 0.06, "own": "seasonal cervid body condition variation" },

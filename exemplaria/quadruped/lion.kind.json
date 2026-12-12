@@ -107,8 +107,8 @@
     },
     "gallop": {
       "pattern": "rotary_gallop",
-      "froude": 2.8,
-      "source": "Biancardi and Minetti 2012 rotary gallop above the ~2.5 trot-gallop transition (research C2 1d, 2)"
+      "froude": 2.5,
+      "own": "Biancardi and Minetti 2012 rotary gallop at the ~2.5 trot-gallop transition (research C2 1d, 2)"
     },
     "idle": {},
     "attack": { "preset": "bite" },

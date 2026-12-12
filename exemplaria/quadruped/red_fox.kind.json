@@ -62,8 +62,8 @@
     },
     "gallop": {
       "pattern": "rotary_gallop",
-      "froude": 2.8,
-      "source": "Maes et al. 2008 canid rotary gallop at Fr 2.8 above the ~2.5 trot-gallop transition (research C2 1a, 2)"
+      "froude": 2.5,
+      "own": "canid rotary gallop from Maes et al. 2008 Table 2 at the ~2.5 trot-gallop transition (research C2 1a, 2)"
     },
     "idle": {},
     "attack": { "preset": "bite" },
