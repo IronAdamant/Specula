@@ -7,7 +7,11 @@ fn j(text: &str) -> Json {
 }
 
 fn ok(name: &str, args: &str) -> Json {
-    let r = if name == "formae_list" { list_tool(&j(args)) } else { get_tool(&j(args)) };
+    let r = match name {
+        "formae_list" => list_tool(&j(args)),
+        "model_schema" => schema_tool(&j(args)),
+        _ => get_tool(&j(args)),
+    };
     r.unwrap_or_else(|e| panic!("{name} {args}: {e}"))
 }
 
