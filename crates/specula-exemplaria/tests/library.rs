@@ -191,6 +191,10 @@ fn a_specimen_is_the_same_bytes_twice() {
         "eagle",
         "duck",
         "ostrich",
+        "dragon",
+        "wyvern",
+        "bat",
+        "griffin",
     ] {
         for seed in [None, Some(3), Some(77_777)] {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
