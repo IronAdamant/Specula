@@ -694,6 +694,41 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
   project that names an old built-in will look different** after they change (effects are cosmetic
   and never hashed); a project that wants the old look copies the effect into its own
   `assets/effects/`.
+- **Part 4 complete & Part 11b roadmap added (2026-12-12)**
+  ([docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md), pushed to `main` at `7ac4a04a` + roadmap
+  update `b93ad098`): all 18 exit rows verified — `elementa`, `inversa`, `tegmen`, `arbor`, `formae5`,
+  `machina`, `effectus` (with active WCAG 2.3.1 Flash Governor), `margo` 2.5D soft-raised shapes,
+  parametric human (`caput` head, `homo_rig` & `bend`, full `homo::forma` across all 4,476 corpus
+  bodies, QEM `lod.rs`, `homo_body` tool wiring), plans-as-data byte-for-byte human parity + pure-JSON
+  `wolf`/`red_fox`, blind cold-agent Row 13 proof, `examen gate --all` (`5,190/5,190`) and `examen live`
+  (`74/74`). Added **M6 Part 11b** in [docs/ROADMAP.md](docs/ROADMAP.md) for pre-launch human/creature
+  anatomical silhouette polish and parametric hair/fur mechanics.
+- **Part 5 complete & Part 4/5 adversarial hardening (2026-12-13)**
+  ([docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md), [docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md),
+  local branch `m6-part5` at `2975a423`):
+  - **17 plans, 74 seeded kinds, 300 pinned hash rows** (`specula-exemplaria` + `exemplaria/`): 67 new
+    Part 5 kinds across quadrupeds (14), trees (10 total), bipeds/undead/humanoids (6), landforms (5),
+    plants (5), water (5), arthropods (4), birds (4), chains (4), winged creatures (4), wheeled (3
+    total), arms (2), hovercraft (2), tracked (2), walkers (2), skeleton (1) and `box_creature` (1),
+    plus Part 11b research supplements (`B6b`, `B13`, `C11`).
+  - **Procedural motion generators & checks (`specula-anim`):** 3/4-segment IK `gait` with 15 patterns,
+    Froude scaling and H10 measured human locomotion (`human_walk`, `human_run`, `stairs`, `turn`);
+    8-mode `undulate`; Pennycuick `flap` & Alerstam `glide`; 29-bone FACS `expression`; 3D piston/rotor
+    `mechanism`; `footfalls`, `stride` and `rolling` checks; and `Clip::off_ground` flight/swim
+    handling in `check_clip`/`check_state` under `MotionRules::default()`.
+  - **Part 4/5 adversarial hardening:** removed post-subdivision snapping in favour of exact 1-ring CC
+    pre-compensation (`<= 1.60 mm` skin landmarks), proved all 23 corpus measurements across all 4,476
+    bodies (removing `0.94`/`1.07` overrides), expanded full A5/A11 ROM bend sweeps, aligned
+    `wolf.plan.json` limb bones to Samuels 2013 `C1 §1.13a` (`<= 0.17%`), exposed `"op": "body_plan"` &
+    `"rig": {"body_plan": ...}` and `check_homo_rig_consistency`, tidied `initialize.instructions`
+    (`exemplar_list`/`sprite_bake`, deduplicated `formae_list`) and water fact unit labels
+    (`preset:lake`/`preset:murk`, `Bft`).
+  - **Verification:** blind cold-agent proof (`0` source files read; `exemplar_list` `2,864 B`, 8/8
+    families built & checked including `dragon/fly` & `dragon/glide`, 5/5 RGBA 8-dir `sprite_bake`
+    sheets + live Vulkan showcase); `examen gate --all` **PASSED** (`5,260/5,260`, 5/5 repeats `0`
+    flakes, `slow-workers` `1,557/1,557`, `44/44` speed budgets, `clippy` + `clippy-linux` `0`
+    warnings, debug + release); `examen live` **66/74 PASS** in Standard Sandbox Mode (`0` real code
+    regressions; 8 sandbox-boundary/timing checks awaiting owner's unsandboxed `--only` pass).
 
 ### M5, done (2026-11-06 to 2026-11-15)
 

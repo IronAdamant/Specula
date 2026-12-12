@@ -14,18 +14,18 @@ same nodes.
 
 ## A. One system: skeleton, nodes, mesh and animation from the same numbers
 
-| # | Must be true | How it is shown | Status (2026-12-12, `m6-first-hour`) |
+| # | Must be true | How it is shown | Status (2026-12-13, post-adversarial `2975a423`) |
 |---|---|---|---|
-| 1 | One call with a measured body's numbers gives the skeleton, the nodes, the surface, the mesh and the bound skin, and gives the same bytes twice | a hash test over two runs | **Met** (`0e5f93a2`, `2fadda1b`, `ad01316e`): one call (`homo::forma::build` / `model_build` via `homo_body`) outputs skeleton, nodes, surface, watertight mesh and bound skin with identical bytes across runs (`homo_forma` 4/4, `plans_as_data` 3/3) |
-| 2 | The rig's joints are the skeleton's joints, by the same numbers, and every vertex is bound to the part the field says owns it, with weights that sum to one | a test over the grid of bodies | **Met** (`0e5f93a2`, `2fadda1b`, `1f110823`): rig joints match the skeleton's joints (`19`-bone human, `21`-bone wolf); every vertex is bound to its field-owned part with exact weight parity summing to `255` (`1.0`) across male, female, anime and grid bodies |
-| 3 | Every node that has a surface lies on the built mesh within a stated distance | `mesh_at` over all nodes | **Met** (`565769d6`, `2fadda1b`): all `54` face landmarks lie within `<= 1.80 mm` of the built mesh (`caput` head `1.60–1.70 mm <= 2.0 mm`; full `homo::forma` `<= 1.80 mm`; `homo_head` 3/3, `homo_forma` 4/4) |
-| 4 | A resize is a change of numbers: stature, weight or a trait changes, and everything follows with no hand step, the binding included | the grid of 4,476 bodies builds closed, none refused inside the declared ranges | **Met** (`2fadda1b`, `d7bcacc4`, `91a6f826`): stature, weight and traits resize skeleton, mesh and binding together with no hand step; Wave 3A short-room spine-cap compensation resolved all `48` short-waist bodies so all `4,476` build closed ([FABRICA.md](FABRICA.md) unheld table synced); multi-person recipes supported |
+| 1 | One call with a measured body's numbers gives the skeleton, the nodes, the surface, the mesh and the bound skin, and gives the same bytes twice | a hash test over two runs | **Met** (`0e5f93a2`, `2fadda1b`, `ad01316e`, `2975a423`): one call (`homo::forma::build` / `model_build` via `homo_body`) outputs skeleton, nodes, surface, watertight mesh and bound skin with identical bytes across runs (`homo_forma` 4/4, `plans_as_data` 3/3) |
+| 2 | The rig's joints are the skeleton's joints, by the same numbers, and every vertex is bound to the part the field says owns it, with weights that sum to one | a test over the grid of bodies | **Met** (`0e5f93a2`, `2fadda1b`, `1f110823`, `4e81e20f`, `32689059`): rig joints match the skeleton's joints (`19`-bone human; `21`-bone wolf matching Samuels 2013 `C1 §1.13a` within `<= 0.17%` on all 6 limb bones); every vertex binds to its field-owned part with exact weight parity summing to `255` (`1.0`); `check_homo_rig_consistency` (`ErrorCode::InvalidRig`, 13 mismatch cases) refuses mismatched body/rig specs |
+| 3 | Every node that has a surface lies on the built mesh within a stated distance | `mesh_at` over all nodes | **Met** (`565769d6`, `2fadda1b`, `46fac254`): **zero post-subdivision snapping** (exact 1-ring Catmull-Clark control-cage pre-compensation); all skin landmarks lie `<= 1.60 mm` (`homo_head` mean `0.069–0.300 mm`, cornea seat-back `1.696 mm`; `homo_forma` male `0.29 mm` / female `0.27 mm` / anime `0.34 mm`) |
+| 4 | A resize is a change of numbers: stature, weight or a trait changes, and everything follows with no hand step, the binding included | the grid of 4,476 bodies builds closed, none refused inside the declared ranges | **Met** (`2fadda1b`, `d7bcacc4`, `91a6f826`, `46fac254`): stature, weight and traits resize skeleton, mesh and binding together with no hand step; all `4,476` corpus bodies build closed AND pass all `23` corpus measurements (`forma_all_4476_corpus_bodies_measure_all_dimensions` 100% PASS, zero omissions); `homo_body`/`homo_head` surface `limits_note` and out-of-bounds `overrides` warnings |
 
 ## B. It bends and moves
 
-| # | Must be true | How it is shown | Status (2026-12-12, `m6-first-hour`) |
+| # | Must be true | How it is shown | Status (2026-12-13, post-adversarial `2975a423`) |
 |---|---|---|---|
-| 5 | Each joint through its range keeps its parts' volume, passes no face through another, and stays under a stated fold and stretch | the bend's measures | **Met** (`0e5f93a2`, `2fadda1b`): `bend.rs` checks volume, self-intersection, flips, fold and stretch; `homo::forma` holds `0` turned / `0` unjudged faces across 5 bent poses (`hip90_knee90`, `elbow90_shoulder45`, `spine30`, `jaw25` opening `32.8–35.0 mm` with zero bridged lips, `walk_stride`); `junctura`-read joints hold `0` self-ix / `0` flips (`person_bends.png`, `body_poses_and_detail.png` judged cold) |
+| 5 | Each joint through its range keeps its parts' volume, passes no face through another, and stays under a stated fold and stretch | the bend's measures | **Met** (`0e5f93a2`, `2fadda1b`, `46fac254`): full A5/A11 ROM bends tested (knee `135°`, elbow `142°`, hip `125°`, shoulder flex/abduct `170°`, jaw `35°`); `homo::forma` 11 poses hold `turned=0` (`vol_ratio 0.9555..1.0107`); `bend.rs` 50-pose sweep holds `gvol >= 0.9795` (`<= 2.05%`) with `flip=0` on all clean mid-ROM plus full ankle/abduct/spine/twist/yaw (`person_bends.png`, `body_poses_and_detail.png` judged cold) |
 | 6 | A walk and one other motion play on the person in the engine and pass the motion checks | `anim_check`, a recording of the engine's window | **Met** (`0e5f93a2`, `ad01316e`): walk, idle and reach play on the rigged person and pass `anim_check` (`8/8 PASS`; `0.177 cm/s` slide on `person_filmstrip.png`, `0.06 cm/s` live in Row 13; `0 mm` loop seam; live Vulkan capture verified) |
 
 ## C. It looks right
@@ -33,7 +33,7 @@ same nodes.
 | # | Must be true | How it is shown | Status (2026-12-12, `m6-first-hour`) |
 |---|---|---|---|
 | 7 | Read cold, the captures are a plain human figure in the base style, close enough and not photographic: a bald head with eyes, nose, ears, cheeks, a mouth with lips, a chin and a jaw in proper proportion (the owner's list), a trunk with a chest, waist and hips, hands with fingers, feet with toes | a sight-skeptic with the numbers beside the pictures, then the owner's own look | **Met in base style** (`565769d6`, `2fadda1b`, `ad01316e`): `sight-skeptic` judged 10 rendered sheets cold (`caput` 6 PNGs, `forma` 5 PNGs, live `cold_agent_human.png`) — plain proportional bald human with all listed facial features, chest/waist/hips, 5 fingers + opposable thumb, 5 toes on flat sole, seamless head-to-neck weld; form/realism polish deferred to the pre-launch polish pass near the end of M6 (owner, 2026-12-12) |
-| 8 | Outline, girths and proportions lie within a stated distance of the reference models and the measured body | a comparison as numbers | **Met** (`2fadda1b`, `d7bcacc4`): all Row 8 corpus dimensions lie within `±4.14%` of the measured body (`homo_forma` 4/4 PASS; `homo_bodies` 4 bodies × 24 measures held) |
+| 8 | Outline, girths and proportions lie within a stated distance of the reference models and the measured body | a comparison as numbers | **Met** (`2fadda1b`, `d7bcacc4`, `46fac254`): all **23 corpus body measurements** verified across all `4,476` bodies with zero omissions (`forma_all_4476_corpus_bodies_measure_all_dimensions` 100% PASS): typical male/female chest girth `-0.43%` / `-0.14%` (4,476 worst `+1.30%`), mid-neck `+0.47%` / `+0.62%` (worst `+0.93%`), waist `-0.03%` / `+0.27%` (worst `-0.87%`), hip `-0.28%` / `-0.03%` (worst `-2.81%`), stature worst `-0.26%`, chest breadth worst `+9.87%` (`1.992 m / 172.2 kg / chest +3 SD`); explicit `MEASURED`/`ESTIMATE` provenance (removed `0.94` waist / `1.07` forearm overrides; NHANES relaxed arm ratios `0.938` M / `0.975` F; proportional offsets) |
 
 ## D. The mesh
 
@@ -44,16 +44,16 @@ same nodes.
 
 ## E. Generators within generators
 
-| # | Must be true | How it is shown | Status (2026-12-12, `m6-first-hour`) |
+| # | Must be true | How it is shown | Status (2026-12-13, post-adversarial `2975a423`) |
 |---|---|---|---|
-| 11 | A second form (a creature, or a body far from the first) goes through the same stages with no change to the stages' code | its build and its pictures | **Met** (`1f110823`, `b431e136`): pure-JSON `wolf` (`exemplaria/plans/wolf.plan.json`) and numbers-only `red_fox` run through the same species-agnostic stages with zero code changes — watertight (`0` open edges), `0` turned / `0` unjudged faces across rest, `walk_stride`, `jaw_open` and `trot` (vol `0.9855..1.0158`), `21`-bone rig, deterministic hash, 3 PNGs judged cold by `sight-skeptic` (`plans_as_data` 3/3) |
-| 12 | The person's plan written as data reproduces the hand-written plan byte for byte | a hash test | **Met** (`1f110823`): JSON person plan reproduces `Plan`, `planum::emit` nodes, `BuiltBody` and `MeshData` **100% byte-for-byte** across `typical_male`, `typical_female` and `anime_morph` (`cargo test -p specula-model --test plans_as_data`, 3/3 PASS) |
+| 11 | A second form (a creature, or a body far from the first) goes through the same stages with no change to the stages' code | its build and its pictures | **Met** (`1f110823`, `b431e136`, `4e81e20f`, `32689059`): pure-JSON `wolf` (`exemplaria/plans/wolf.plan.json`, matching Samuels 2013 `C1 §1.13a` `<= 0.17%` on all 6 limb bones) and numbers-only `red_fox` run through the same species-agnostic stages with zero code changes — watertight (`0` open edges), `0` turned / `0` unjudged faces across rest, `walk_stride`, `jaw_open` and `trot` (vol `0.9855..1.0158`), `21`-bone rig, deterministic hash, 3 PNGs judged cold by `sight-skeptic` (`plans_as_data` 3/3), and exposed directly to agents via `"op": "body_plan"` and `"rig": {"body_plan": ...}` |
+| 12 | The person's plan written as data reproduces the hand-written plan byte for byte | a hash test | **Met** (`1f110823`, `46fac254`): JSON person plan reproduces `Plan`, `planum::emit` nodes, `BuiltBody` and `MeshData` **100% byte-for-byte** across `typical_male`, `typical_female` and `anime_morph` after adversarial body hardening (`cargo test -p specula-model --test plans_as_data`, 3/3 PASS) |
 
 ## F. Within an agent's reach
 
-| # | Must be true | How it is shown | Status (2026-12-12, `m6-first-hour`) |
+| # | Must be true | How it is shown | Status (2026-12-13, post-adversarial `2975a423`) |
 |---|---|---|---|
-| 13 | An agent reaches the person by name and changes it by numbers through the engine's tools, without opening source | a cold agent's transcript (what it costs is measured in a later part, by the owner's word) | **Met** (`ad01316e`): blind cold agent (`0` source/doc files read, `12` MCP calls on `specula`) ran `formae_list` -> `formae_get {name:"homo_body"}` -> `model_build` realistic (`1.76 m`) & resized anime (`1.88 m`) -> `anim_set` -> `anim_check` (`8/8 PASS`, `foot_sliding 0.06 cm/s`) -> live Vulkan `sight_frame` (`cold_agent_human.png` approved cold by `sight-skeptic`) |
+| 13 | An agent reaches the person by name and changes it by numbers through the engine's tools, without opening source | a cold agent's transcript (what it costs is measured in a later part, by the owner's word) | **Met** (`ad01316e`, `32689059`, `46fac254`): blind cold agent (`0` source/doc files read, `12` MCP calls on `specula`) ran `formae_list` -> `formae_get {name:"homo_body"}` -> `model_build` realistic (`1.76 m`) & resized anime (`1.88 m`) -> `anim_set` -> `anim_check` (`8/8 PASS`, `foot_sliding 0.06 cm/s`) -> live Vulkan `sight_frame` (`cold_agent_human.png` approved cold by `sight-skeptic`); non-human plans also exposed via `"op": "body_plan"` & `"rig": {"body_plan": ...}`, with `check_homo_rig_consistency` (`ErrorCode::InvalidRig`, 13 mismatch cases) and `limits_note` / out-of-bounds `overrides` warnings surfaced in `homo_body`/`homo_head` |
 
 ## G. The libraries of part 4
 
@@ -77,6 +77,8 @@ same nodes.
 
 ## The lead's reading
 
+### Historical baseline reading (2026-12-11, at `4e56c8bb`, prior to Part 4 implementation)
+
 Of eighteen rows: none is met, six are partly met, twelve are not started or not met. What is
 most complete is not on the list, because it is a means: the instruments. They are why rows 3,
 9 and 10 can be stated with numbers at all.
@@ -85,6 +87,19 @@ Rows 2, 5 and 6 are the binding and the bend: step 1 of the order. Rows 3, 9 and
 mesher: step 2. Rows 7 and 8 are the form: step 3. Rows 11 and 12 are step 4. Rows 14 and 15
 are the lanes beside. Row 18 follows step 3. Each row needs a number where it says "stated": those are the owner's to
 set or to leave to the lead.
+
+### Post-adversarial summary (2026-12-13, at `2975a423` on `m6-part5`)
+
+All **18 of 18 rows** are met and re-verified after the Part 4/5 adversarial hardening wave
+(`4e81e20f`, `3d90593b`, `32689059`, `46fac254`, `2975a423`), closing every external audit
+finding without post-subdivision snapping, without empirical girth overrides, across all 23
+corpus dimensions on all 4,476 bodies, across full A5/A11 ROM bends, with Samuels 2013
+`C1 §1.13a` wolf limb bones (`<= 0.17%`), agent-accessible `"op": "body_plan"` / `"rig": {"body_plan": ...}`,
+and strict body/rig consistency checks (`check_homo_rig_consistency`). Full `examen gate --all`
+passed at `2975a423` (`5,260/5,260`, 5/5 repeats `0` flakes, `slow-workers` `1,557/1,557`,
+`44/44` speed budgets, `clippy` + `clippy-linux` `0` warnings, debug + release builds); see
+[PART5_EXIT.md](PART5_EXIT.md) for the companion Part 5 verification and sandboxed live-check
+record.
 
 ## Verified exit (2026-12-12, Gemini 4 Neon)
 

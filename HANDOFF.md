@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-11**.
+next** only. Last updated **2026-12-13**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,7 +14,32 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-11: paused at the owner's word; the next batch follows "Next, in order")
+## Right now (2026-12-13: M6 Part 5 & Part 4/5 Adversarial Hardening complete on local `m6-part5`)
+
+### 2026-12-13 — M6 Part 5 & Part 4/5 Adversarial Hardening handback (local branch `m6-part5`, unpushed)
+
+**What changed & why (local branch `m6-part5` branched from `main` at `b93ad098`, through `2975a423` + doc reconciliation):**
+All M6 Part 5 asset libraries, motion generators & checks, Part 11b research pack import, and the 4-track Part 4/5 adversarial hardening wave are implemented, independently code- and image-reviewed, and merged onto local branch `m6-part5` (**not yet pushed**; awaiting owner sign-off and ~5 min unsandboxed follow-up of 8 sandbox-restricted live checks):
+- **Wave 0 & Part 11b research pack (`2a256a46`, `156f632f`, `8e5968c6`):** bridge & multi-segment IK gait foundation (`specula-anim` + `anim_tools.rs`), plus unpacked Part 11b reference supplements (`B6b-hair-fur-physics-supplement.md`, `B13-female-cross-sections.md`, `C11-quadruped-cross-sections.md` in [docs/research/library/](docs/research/library/README.md)).
+- **Part 5 libraries (`bf66549f`, `bcc4b5ca`, `823fcec7`, `50108151`, `94477bbc`, `c07f7792`, `76b6b074`):** **17 plans, 74 seeded kinds (67 new Part 5 + 7 Part 4/S0), 300 pinned hash rows** (`tests/library.rs` bit-for-bit) across machines (`arm`, `hover`, `tracked`, `walker`, `wheeled`), quadrupeds (`quadruped`, 14 kinds), chains & birds (`chain`, `bird`), arthropods (`arthropod`), winged creatures (`winged`: `bat`, `dragon`, `griffin`, `wyvern`), bipeds/undead/humanoids (`biped`, `skeleton`, 29-bone FACS expressions, H10 Nuckols `human_walk`/`human_run`/`stairs`/`turn`), and environments (`tree` 10 total, `plant` 5, `landform` 5 with terrain shapers, `water` 5 with JONSWAP/Beaufort/Manning physics). Full breakdown in [docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md).
+- **Part 4/5 adversarial hardening (`fad1c068`, `a2d9f5bd`, `9551acf1`, `8fd17b27`):** closed every finding from the independent Part 4 & Part 5 adversarial audits:
+  - *Body & head:* eliminated post-subdivision snapping via exact 1-ring Catmull-Clark pre-compensation (skin landmarks `<= 1.60 mm`, `homo_head` mean `0.069–0.300 mm`, cornea `1.696 mm`); proved all **23 corpus body measurements across all 4,476 bodies** (zero omissions; removed `0.94`/`1.07` overrides; NHANES relaxed arm ratios `0.938` M / `0.975` F); expanded full A5/A11 ROM bends (knee `135°`, elbow `142°`, hip `125°`, shoulder `170°`, jaw `35°`; `homo_forma` 11 poses `turned=0`, `bend.rs` 50-pose sweep `gvol >= 0.9795`). Updated [docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md).
+  - *Wolf, fauna & agent tools:* aligned `wolf.plan.json` to Samuels 2013 `C1 §1.13a` (`<= 0.17%` on all 6 limb bones); exposed `"op": "body_plan"` & `"rig": {"body_plan": ...}` to agents; added `check_homo_rig_consistency` (`ErrorCode::InvalidRig`, 13 mismatch cases) and `limits_note` / out-of-bounds `overrides` warnings on `homo_body`/`homo_head`; tightened fauna/env provenance and tests.
+- **Wave 4B cold-agent defect fix (`2975a423`):** added `Clip::off_ground: bool` (set by airborne `flap`/`glide` and aquatic `undulate`, propagated by `chain`; JSON round-trip emits only when `true`) so `check_clip` & `check_state` skip grounded `foot_sliding`/`floating` under `MotionRules::default()` while keeping `ground_penetration`, `joint_limits`, `loop_seam`, `root_drift`, and honoring explicit `[motion.hover]` bands; removed test-harness `rules.hover` masks from `chains_and_birds`, `winged` and `undulate_flap`; deduplicated `formae_list` and added `exemplar_list`/`sprite_bake` to `initialize.instructions`; tidied `water.rs` fact unit labels (`preset:lake`/`preset:murk`, `Bft`).
+
+**What was verified & how:**
+- **Full workspace gate (`examen gate --all` on `2975a423`, `rustc 1.100.0`, RTX 4090 Laptop GPU, exit `0`, 1h14m15s):** `tests` **5,260 passed / 0 failed** (`drivers_not_loaded: 0`); `repeat-1..5` (16 threads) **5/5 exit 0**, **1,557** tests each, **0 flakes**; `slow-workers` (30 ms delay) **1,557/1,557 exit 0**; `speed` **44/44** named speed tests across 12 packages **exit 0** (load factor `1.20×–1.43×`); `clippy` + `clippy-linux` (`-Dwarnings`) **exit 0**; `build-debug` + `build-release` **exit 0**.
+- **Sandboxed live checks (`examen live` in Standard Sandbox Mode on `2975a423`, `target/lv` + `target/lv-rest`):** **66/74 PASS (`exit 0`)**, **0 real code regressions** (62/69 scripted + `new_project_check` + 4/4 final native checks `form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`).
+- **Blind cold-agent proof (`0` source/doc files read; live MCP against `specula.exe`):** `exemplar_list {}` `2,864 B <= 3,072 B` exposing all 17 plans & 74 kinds; `exemplar_get` `1,388–2,519 B <= 3,072 B`; 8/8 families (`grey_wolf`, `dragon`, `spider`, `villager`, `excavator`, `date_palm`, `sand_dune`, `storm_ocean`) built & checked (`footfalls`/`stride` active on every gait clip; `dragon [fly, glide, walk]` 13/13 PASS on `2975a423` under default rules); 5/5 RGBA 8-dir `sprite_bake` sheets + sunlit 8-family Vulkan showcase independently approved cold by `sight-skeptic`.
+
+**What was NOT verified, named limits & non-blocking backlog:**
+- **8/74 live checks await owner's ~5 min unsandboxed `--only` run** (all 8 hit sandbox/load boundaries only — 5× Vulkan Loader `D:\Steam\*.json` manifest read blocked in `anim_check`, `m2_exit`, `model_gallery`, `text_check`, `window_check` with 0 validation errors at shutdown; 1× NTFS junction blocked in `disk_check` 114/115; 1× `taskkill /T /F` WMI/RPC hang in `launcher_check`; 1× OS-wait spike in `budget_check` with CPU `1.01 ms`/`27.32 ms < 30 ms`):
+  `cargo run -p specula-examen -- live --no-build --out C:/lv/live --only anim_check,budget_check,disk_check,launcher_check,m2_exit,model_gallery,text_check,window_check`
+- **Local branch `m6-part5` is NOT pushed** (awaiting owner review & push approval).
+- **Non-blocking cold-agent UX backlog (deferred to post-Part 5 / Part 11b):** multi-species shared-role palette tinting (`coat`/`eye` across wolf/dragon/spider in one `style.json`), empty-project starter `style.json` hint naming exemplar roles, optional `seed` argument on `anim_get`/`anim_check`/`anim_set`, structured sub-schema on `anim_set.properties.clip`, terrain/water side-skirt placement hint and bright neutral-rig `villager` sprite lighting.
+
+**Where things stand & next step:**
+Local branch `m6-part5` holds complete M6 Part 5 + Part 4/5 adversarial hardening with `examen gate --all` PASSED (`5,260/5,260`). Next: run the 8-check unsandboxed `--only` live follow-up above, review/merge `m6-part5` into `main` on owner approval, then proceed to **M6 Part 6** (with **Part 11b** scheduled near the end of M6 before Part 12).
 
 ### 2026-12-12 — Gemini 4 Neon handback (M6 Part 4, libraries & plans-as-data complete)
 
@@ -42,331 +67,7 @@ Every Part 4 library, mesh instrument, parametric human stage and plans-as-data 
 **Where things stand & next step:**
 `main` is pushed and clean through Part 4 exit (`7ac4a04a` + the Part 11b roadmap update). Next: start **M6 Part 5** (with **Part 11b** scheduled near the end of M6 for human/creature anatomical polish, base silhouettes, and parametric hair & hair mechanics).
 
-- **If you are another agent taking this over** (the owner, 2026-12-11: "I may have a different
-  AI agent looking at this and taking over, then handing you back the details via their own
-  handoffs"): AGENTS.md holds the rules and this page the state; `main` as pushed on 2026-12-11
-  is the working line. **On the remote as branches since 2026-12-11, not merged, and not to be
-  merged without a review's word:** the twelve lanes of the last wave (each named below with its
-  commit; the five older lanes are on the development laptop only). **Not in the repository:**
-  the agents' reports and briefs (`C:/lv/lanes/`, scratch on that machine) and the lead's own
-  notes (the owner's harness there). The state below is written to stand without them, and a
-  lane's next job starts from its branch. **The line as pushed has not passed the full gate**
-  ("Where the line is"): run `cargo run -p specula-examen -- gate` before building on it, and
-  treat a failure as a finding. **Hand back** in a dated section of your own at the top of
-  "Right now" (or in a file it names): what you changed and why, what you verified and how
-  (commands, exit codes, counts), what you did not verify, what you left and where; leave the
-  sections of others as they stand.
-- **Paused on 2026-12-11 at 09:27, at the owner's word** ("We're now at 90%. Please allow all
-  sub agents to finish up all their tasks and do not spin off new ones. Set up the handovers for
-  next batch for next week"): the week's usage is nearly spent. No agent is started until the
-  owner says resume; those then running finished their own jobs. Two started minutes before the
-  word were stopped with nothing lost (the F2 text writer and the fire's measurer: their briefs
-  are kept, below). At a resume: the owner watches the usage meter and advises; the lead does
-  not ask for readings, and no agent is shown a count of what it has left. What limits a wave is
-  the machine's memory (a commit limit of about 35.6 GB): **at most two engine-crate builds at
-  once** (three took the free memory to 0.5 GB on 2026-12-11), and every brief has its agent
-  read the free memory before a cargo command; one builder a worktree; the gate one at a time on
-  the working line.
-  **Where each lane stands and its next job** (each report is in the scratch folder named, under
-    `C:/lv/lanes/`; nothing merges until a model that wrote none of it says so; the state of
-    07:40 is at the end of the history file; the lead's decisions are Libellus notes of
-    2026-12-11):
-  - *merged, not gated, review fixes not re-reviewed:* the eight merges named under "Where the
-    line is"; the skin's labels at each joint, 2c-2 (`8a12dc39`; the lead's own mend of the
-    answer's one unbounded number, `828a6165`, is not reviewed); the mesh at a node, 8a.2
-    (`48cdc945`: fourteen seeds each fail a named test; 0.77 s a call on the median man; the fix
-    round's text changes are not reviewed as text). The model crate's tests over both merges:
-    832 passed, 20 ignored, clippy and the document guards exit 0. Owed on the merged: a quiet
-    measurement of the speed budget of `b835addb`; the cost of the skin's widths read alone (8.5
-    times the build); from 8a.2's review, in no lane: the hit's rounding bounded or grazing hits
-    refused, a work cap on `mesh_at` (its ceiling is about 8.6 minutes a call), a cap on a ray
-    asked no distance;
-  - *the lead's own jobs, no agent needed:* the full gate on `m6-una` (`cargo run -p
-    specula-examen -- gate`, alone); the skin's whole grid, about 1.7 h in release, alone
-    (`cargo test --release -p specula-model --test homo_bodies -- --ignored
-    the_skin_widths_over_review_4s_grid --nocapture`, then its `pins: Some(..)` into
-    `JUNCTURA_GRID_PINS`); the documents of the unbuilt ignored tests;
-  - *the person, next:* 2b and the binding's text (it settles whether a width shaped by another
-    part's join, flagged by `joined_least_outside_in_window`, may be used); then the rig;
-  - *mesh instruments (NERVUS 8a):* **8a.2** is merged; what it located on the median man: the
-    mesh stands 4.8 mm off under the skull (it bridges the crease to the neck) and differs by
-    0.4 mm left against right at mirrored points; 99 asked points lie outside, the features
-    having no surface. **8a.4, turned faces by class** (`m6-inversa-classis`, `C:/sl-prox`,
-    `4fcb9d5a`): with five readings, of 418 turned faces 360 thin, 17 sliver, 13 other split, 28
-    unclassed; reviewed "merge after these fixes" (`rev-inversa/1`): no false thin in about
-    92,000 judgements of thick bodies; **V8's blind spot is its direction, not the count of
-    readings**: of the 58 not thin, 50 show two crossings within a cell along the face's own
-    normal, and the 28 unclassed are mostly features one to two cells thick, creases and rims;
-    the slab's three faces are rim faces (decided: named so, not "slivers"); the vertex sentence
-    is false by the text's own figures; three of ten seeds pass every test. Next: a finisher
-    (the two text majors, three tests, the owed rows: a line along the face's normal as its own
-    count, a bracket search, what kind of thin), then merge. **8a.3, the cover** (`m6-tegmen`,
-    `D:/sl-brow`, `145724f0`): built; reviewed "merge after these fixes" (`rev-tegmen/1`): Lemma
-    C, the clean bound, the fault's lower reading and D′ are sound as coded (re-derived, and
-    probed under a rotation with a non-uniform scale). **The cost, measured on the median man:**
-    10.4 million readings at 5 mm, 103 million at 2 mm, 852 million at 1 mm, against a ceiling
-    of 50 million and the text's estimate of 7.5 million at 2 mm; the work is the unsettled band
-    where the mesh stands at about T (53% of the readings; faults are 2%), since with a 15.9 mm
-    cell much of the head and thighs lies 1.5 to 2.5 mm off. **Decided: no whole-person cover
-    and no higher ceiling; 8a.5 and 8a.6 read covers by part** (a head 37 million, a hand 2.4, a
-    foot 3.6: each under the ceiling) at a T chosen from 8a.1's distances; two cuts as text (the
-    bracket along the direction to the nearest mesh point; the bisection stopped once decided:
-    about 35 to 40% together); the cost paragraph of part 1 (b) corrected to these figures.
-    Next: a finisher on the review's two majors (a fault is placed at its bracketed point, the
-    bracket capped at the cube's scale: 73% of faults were on points outside their cube; the
-    lists get a ceiling) and its minors (four rounding terms held by no test; `cover()` held by
-    no test that runs), then merge. Then 8a.5, 8a.6, 8a.2b (V3 at the nearest vertices). **The
-    mesher's first mend, as text:** the cell size planned from the thicknesses the nodes carry,
-    read along the surface's normal as well as the slope (360 of 418 turned faces are thin
-    forms), with the two located faults;
-  - *effects as numbers* (`m6-fx-numeri`, `C:/sl-fxnum`): item E is built (`ce8c3792`, `fxe/1`:
-    `effectus_get {name, constants, cursor}` pages an entry's constants, fire 189 rows in two
-    pages; five seeds fail; the engine's tool-list tests and guards exit 0), not reviewed;
-    decided for its fix round: the cursor's limit is a fixed constant, not the largest entry's
-    count of the day. Next: its review. Item L, the drawn flame's height (`m6-fx-flamma`,
-    `C:/sl-fxnum2`, `d152a77d`, titled WIP: clippy passes on it): the text reviewed twice, its
-    last round not re-reviewed; **L-1 measured** (`fxl/4/TABLE.md`): the default fire's flame is
-    0.280 m (0.333 m at half the floor, 0.216 m at double), no stop tripped, eleven seeds each
-    fail; **the ratio to the size law dips to 0.48 at radius 1.0 m** (1.01, 0.98, 0.48, 0.65,
-    0.89, 1.06 at 0.4 to 5 m: a fire of radius 1 m draws no taller than one of 0.4 m; the
-    bonfire 0.65). Decided: item S is a mend of the sheets' height, text first. Next: a short
-    text fix of the seven choices L-1 found open (test 2 (i) cannot be built as written),
-    reviewed with L-1's code; L-2 (the three constants), L-3, L-4, one coder each; item S; the
-    join into `m6-fx-numeri`; item C;
-  - *the flash watch:* K1 stands, the kinds pooled. Measured (`fxw/5`): no set passes the
-    check's coarse canvas and fails a fine one (about 1,650 run pairs), so **the coarse canvas
-    stays**; the sparks' 16 failing seeds are the widening of a thin particle at full light:
-    **decided: a widened particle's coverage is scaled by its true area over its widened area**
-    (none of three alternatives passed any of 229 runs the fine canvas fails). **The fire's
-    failures follow radius times size** (r·s to 0.16 passes, from 0.24 fails, on both canvases;
-    the light changes no verdict; the analytic rule passes every cell), while the bonfire, large
-    by its own arguments, passes: so F1's narrowing and the lead's radius floor are both on the
-    wrong variable, and the floor is withdrawn. Next: the measurer's brief `fxw/6/BRIEF.jsonl`
-    (the fire by radius alone; the same fire two ways with the failing emitter named; the share
-    against the viewing distance and the least safe distance: the check sees every effect from 3
-    m); then one text round (FW, F1) and its review, then FW-a's code. **Both lightning entries
-    stay refused until the flash governor exists and a line's drawn width follows its live
-    length;**
-  - *the flash check's cost (F2), direction changed on 2026-12-11:* five rounds on a closer
-    estimate ended with nothing to build (it cannot be proved never under; its revision refused
-    the default smoke and charged one smoke 312 times its work), and its review (`rev-fxf2/1`)
-    showed the check has its own stop but that two defects keep the stop from guarding: the
-    call's budget is spent by the estimate and never by the work done (`effectus_compose.rs`,
-    `caller_flash`), and the work leaves out texels visited and not shaded (near-invisible
-    quads: 2.8% of the ceiling in 206 s). **Decided: the stop guards; no effect is refused
-    before drawing for an estimate; the work counts every texel visited; a call is charged by
-    the work done.** Next: the writer's brief `fxf2/6/BRIEF.jsonl` (`C:/sl-scin`, at
-    `a9a63c01`), its review, then two coders;
-  - *machines* (`m6-machina`, `C:/sl-mach`, `b2fca298`): items 1, 2, 3 and 5 of "The rolling
-    check's limit" are built (the check reads each chain in f64: the rows that failed, r 100 m
-    and r 400 m, now read 0.056 and 0.135 cm/s against limits of 1.9 and 4.6; 20 of 22 seeds
-    fail a test: the term halved and an unreachable branch survive); next: item 6 (D2), item 7
-    (D4), one coder each, then item 4 (the engine's `anim_check`, the lead's full gate), item 8
-    (texts), then one re-check of the whole (`machina/15/REPORT.md` lists what it must cover:
-    the Froude test's bound 2.9 is a pin of its measurement; the phased roll reads 3.07 where
-    the review read 4.72);
-  - *Elementa in the engine* (`m6-elementa-engine`, `C:/sl-elem6`, `443dfae0`): the start
-    mount's joined row 1 is finished (`elem6/13`): **no start mount brought a project's
-    `elements.json` into the store** (the first coder was right, the text's premise wrong);
-    mended with its test, WORKERS.md corrected in one sentence (not re-reviewed); the six open
-    questions each have a test; forty seeds each fail a test; the engine's library 1,496 passed,
-    the guards and clippy exit 0. Next: a review of the row by a model that wrote none of it
-    (its doubts: WORKERS.md section 3's watcher row is wrong about the headless order; `--run`'s
-    refusal lines drop the mount's own error), then the merge decision;
-  - *trees* (`m6-arbor`, `C:/sl-tree`, `edbf9a1a`): re-checked (`rev-arbor/2`): **do not
-    merge**. Every finding of the first review is closed and the bend is fixed (no open tree in
-    2,334 builds); one new blocker: **trees 150 to 200 m tall on a thin trunk come out open**
-    from numbers inside every range (at that height an f32 steps by 15 µm, points of two tubes
-    round to one place and the exact weld joins them; `rev-arbor/2/bad_recipes.txt`); five of
-    eleven seeds pass every test (the bend rule's tip band, taper and margin; the probes' work
-    charge). Decided: text first, the least separation of two tubes' points derived against the
-    f32 step at the tree's extent, a tree whose numbers fail it refused by name, the two recipes
-    pinned; the height range was not to be cut (changed since: "Next, in order", step 5). Then a finisher on the minors. Pictures of the
-    three kinds in the engine, read by a sight-skeptic, before anyone is told they look right;
-  - *the shape library* (`m6-formae5`, `C:/sl-f4b`, `7212343d`): `formae_get`'s short answer is
-    staged (`f18`); **its guarantee does not hold for numbers that print long** (every number
-    nudged by a billionth: the mug, the cup and the double cup reach the refusal), and
-    `base_ratio` on the rounded jar is read by the build at rounding level, so "not used" is
-    false for it. Decided: the guarantee is stated with its condition (the characters a number
-    may print in, measured) and the test says what it covers; the jar's mend is at its cause
-    (the handle's foot normal at the girth taken exactly), its pins moved on purpose. Next: a
-    finisher, then a re-review of the stage-5 fix round;
-  - *not started:* `m6-margo`. *Surveys:* `survey/1`, `survey/2`, `survey/3`.
-- **Where the line is.** Pushed on 2026-12-11 at the owner's word, twice ("Git commit then
-  push"), **not gated in full**: `origin/main` is the commit that holds this line unless `git
-  log origin/main..` shows more. The working line is `m6-una` (worktree `C:/sf-una`); the main
-  checkout's `m6-first-hour` is fast-forwarded to it after every commit there (it cannot check
-  out `m6-una` itself). The last full gate passed on `7be43bf4` (4,513 tests), and the sized
-  gate on `c3bf896f`. Since then the line carries `64887d10`, a research file's correction
-  (`157e121c`), ten code merges (`b9165cf0`, `7556a1c1`, `7d569476`, `212fe366`, `b835addb`,
-  `72bdc1e0`, `4e8f5759`, `ae085653`, `8a12dc39`, `48cdc945`) and this page's commits. Each
-  merge had its touched crates' tests, clippy and the document guards run (the last two
-  together: the model crate 832 passed), and before the push the whole workspace was checked to
-  build (`cargo check --workspace --all-targets`); **the full gate is owed and is the first job
-  of a resume, run alone** (a speed budget, `inclusio`'s, fails beside other compiles and passes
-  alone). The live checks were last run whole on 2026-11-21 (71 of 72), and in part since.
-- **The direction, in the owner's words** (each by date in the history file).
-  - *What is being built:* the libraries and the rest of part 4 ("do not push into part 5. I want
-    libraries set up", 2026-11-27); "maths as focus for all of this. Generator on generator,
-    libraries and all that" (2026-12-06). The measuring against a plain build ended on 2026-11-24
-    (about two to three times a plain build on jobs of that size, cheaper on one:
-    [LEVERAGE.md](docs/design/LEVERAGE.md)).
-  - *The mesher is reopened, on a condition* (2026-12-10, evening: "Feel free to also work on
-    mesh again, so long as you have nodes and numbers in place"; then: "Proceed. The point is
-    both animation skeleton and nodes need to be one with the mesh, as well as with each other,
-    and using numbers to easily generate models and then animate them"). It was parked from
-    2026-12-05 (that bullet is in the history file). The lead's reading: mesh work starts from
-    faults the instruments locate and size, as text first; the skin's binding and the rig are
-    the same line of work. The survey: `C:/lv/lanes/survey/2/REPORT.md`. On 2026-12-11, told
-    the mesh is tied to the nodes for measuring only: "I'll wait and see. Because mesh should
-    be tied to nodes and maths and bound to skeleton as well." The lead's plan, said to the
-    owner and not yet text: the mesher's cell size planned from the thicknesses the nodes
-    carry (thin forms are 292 of 418 turned faces), a derivation reviewed before any code.
-  - *Effects as numbers* (2026-12-10: "Good to see it in code but also. I'd like you to use
-    numbers as well so you have something to generate them in the near future as well for any
-    games, not just for me but for other people too"). Each effect is a named thing with a
-    table of named numbers (unit, range, default, source), reached by name as the shapes are
-    (the lead's reading, confirmed by the owner; the physical values are worked out and
-    labelled). Part of `m6-fx`'s rounds. A survey: `C:/lv/lanes/survey/3/REPORT.md`.
-    Lightning, the same day: "a temporary line would be linked between a caster and a
-    character, or from the sky to the ground ... the appearance would be random during it's
-    lifetime"; "from a lightning gun to strike at targets, or ... from sky to ground, or ... 2
-    wizards battling each other"; it "doesn't need to be shown striking in the same place,
-    maybe in general direction" (the lead's reading: where it lands is a number, 0 for always
-    on its target).
-  - *The process, from the skeleton* (2026-12-10: "start from skeleton then have mesh around
-    it, then have shapes linked, and so you can easily animate each models. We're not just
-    making this repeatable, but also easily generatable"; shapes linked: detail and attached
-    forms hung on the skeleton's nodes, confirmed).
-  - *The mesh tied to the numbers* (2026-12-06: "link the mesh with the numbers and make sure
-    they're accurate and in one"): named nodes carry the numbers, a style is a change of numbers
-    at the same nodes, and it is an instrument that changes nothing about how a mesh is made. The
-    rule every agent follows is the Relatum note `m6/part4/mesh-tied-to-field-2`.
-  - *Features at the nodes* (2026-12-07): eyes, nose, mouth, fingers, toes, "All linked to
-    original nodes and numbers"; creatures later, by the same system. One baseline human form; a
-    population is a named set of numbers at the same nodes. A number with no measurement uses
-    the filed sources, scaled and labelled; a non-commercial source is a comparison, never a
-    number's source (the lead's default, not overturned). What nobody measured is worked out and
-    labelled the engine's own.
-  - *The look of the base* (2026-12-11: "I was not expecting anything completely realistic ...
-    Just close enough is good enough ... What we need is just a base style that can be easily be
-    morphed. Anime, artistic, later realistic, or any other style can then be easily applied to
-    it"): the baseline is a plain figure that reads cleanly as human; realism is a later style
-    at the same nodes. Part 4's exit test is [PART4_EXIT.md](docs/design/PART4_EXIT.md), taken
-    as it stands the same day: eighteen rows, none met yet, six partly.
-  - *How:* a derivation is written and reviewed as text before it is coded ("We shouldn't be
-    patch"; "Maths is the key here", 2026-12-05). Say at the time when a path is stalling and
-    propose the change (2026-12-06).
-- **Where the person stands** (all in `specula-model` unless said; the design texts are
-  [FABRICA.md](docs/design/FABRICA.md), [NERVUS.md](docs/design/NERVUS.md) and
-  [DISTANCE_FIELDS.md](docs/design/DISTANCE_FIELDS.md) section 7).
-  - *On the main line, gated:* the body's one field (`caro`: sections with a front, a back and a
-    place; a group of parts with its own join width, 7.16); a person from a measured body
-    (`homo`; the pelvis and thighs derived; what is out is a public table, `OUT_AT_THE_LIMITS`
-    and `Homo::unheld`, each row held by a test); the instruments (`specula-core` `numerus`, a
-    reading with unit, source and bound; `nervus`: the skeleton and the outline as numbers,
-    `ambitus` reading the outline from the field as certified intervals, `cujus` saying whose
-    surface a point is on, `vinculum` placing named nodes on the true surface, `planum` a plan's
-    data, `caput` the head-height gauge); interval enclosures (`intervallum`, `inclusio`,
-    `potentia`: instruments only, 41 to 48 microseconds a culled reading against a target of
-    20); the skin's weight rule (`cutis`); the nodes view (`sight_nodes`, with labels).
-  - *Features, as numbers-only nodes:* the face (`homo/facies.rs`: 54 nodes, each number with its
-    source and range; its anchor, FABRICA section 11 L1 to L7; the brow's own rule, BR7; the lips in depth, M1 to M3, with
-    the chin's forward reading reported and never attached, merged on 2026-12-11), the hand
-    (`homo/manus.rs`: 29 nodes, the fingers' lengths corrected, depths at nine joints) and the
-    foot (`homo/pes.rs`: 13 nodes): 491 nodes a person.
-  - *Written and not built* (FABRICA section 11, its last parts): the chin left as it is (C1 to
-    C5); a label for a range that is reported and never attached (owed in `nervus::vinculum`:
-    P18 shows as "unresolved" until then).
-  - *Known wrong, and left:* the body is not showable as a human figure (the pictures of
-    2026-12-06: half a head, a slab for a trunk, mittens for hands; it is what the generator
-    asks for, not the mesh's fault); a person has no rig (the skin is not bound: the join's
-    width is read at each joint, 2c-1, and labelled, 2c-2, both merged; the whole grid owed;
-    no binding); the mesher is unchanged (the nodes measure the mesh and do not yet drive it);
-    the woman's anchor is the men's proportions on her head; 48 of 4,476 bodies have the
-    waist too close to the crotch; two people in one recipe are refused at default levels of
-    detail (owed: a budget planned across a recipe's parts).
-- **Next, in order** (the lead's order of 2026-12-11, at the owner's word: "Recommend the
-  ordering now please", then "I'll trust you to sort out the ordering". Why: the assessment of
-  the session, in the history file: 189 agent runs gave ten merges, six instruments and four
-  sets of feature numbers, none of which changes how a person looks or binds the skin, and
-  nobody looked at a picture. The order of 2026-12-04 it replaces is in the history file):
-  0. Close what is open: the full gate, alone; the skin's whole grid; then the four lanes one
-    round from merging (8a.4's finisher, 8a.3's finisher, the start mount's review, item E's
-    review).
-  1. One person end to end, as the body stands: the binding's text (2b) written and reviewed,
-    the rig taken from the skeleton, the skin bound by the weight rule (`cutis`), one walk
-    played in the engine; the captures read by a sight-skeptic with the numbers beside them. The
-    body is still a slab: the step loads the whole chain once, and a join width that cannot be
-    used is a finding of it, not a failure.
-    With it, as text first (agreed with the owner, 2026-12-11: maths is necessary, and this is
-    what makes it say more): the measures of a bend, each joint through its range (a part's
-    volume kept, no face through another, the sharpest fold, the stretch of faces), a
-    comparison with the reference models as numbers, and the rule that a fault a viewer finds
-    and the numbers missed becomes a measure. The bend's measures decide step 2: mend the grid
-    mesher, or build the mesh on the skeleton's rings with the field giving the shape.
-    Beside it, as a second lane (the owner, 2026-12-11: "eyes, nose, ears, cheeks, mouth, lips,
-    chins, jaw. Bald for now. Proper proportions. Enough to look right ... with skeleton, skin,
-    mesh and animation to work in one go"): the head and neck alone at their own grid, end to
-    end: a skull for the cap, the features given a surface at their 54 nodes (the shapes between
-    nodes are the engine's own, labelled so, and compared with the reference heads as numbers),
-    bound to the neck and the jaw, a nod, a turn and an opened mouth, pictures at each round. It
-    is where thin forms are hardest for the grid mesher, so it tests step 2's question first.
-  2. The mesher's first mend, from the nodes: the cell size planned from the thicknesses the
-    nodes carry, as reviewed text first, aimed at the faults that show when the body bends.
-    8a.5, 8a.6 and 8a.2b are built only as this step needs them.
-  3. The person's form: the trunk, the head and the remaining slices (the skull, the upper arm
-    under the acromion, the ankle, sex in the outline, the fit to the measured body), then the
-    hands and the face as shapes linked at their nodes; a picture at every slice; each change
-    bound again by rule.
-  4. Plans as data (generators within generators, FABRICA.md), from the person's plan and a
-    second written by hand.
-  5. Beside all of it, at most two lanes closing libraries: the shape library's stage 5; effects
-    as numbers (items E, L, S, C); the trees and the machines, each with its range first cut to
-    what a game reaches and refused by name beyond (a derivation only for a fault that remains
-    inside it).
-- **Held until a step needs it:** the flash check's cost (F2) and the fire's rule (both
-  lightning entries stay refused, so nothing unsafe is shown); further instruments (the extremum
-  instrument, the enclosure's cost round); the remaining feature numbers (section 11's items
-  (d), (e) and (g), the split of `homo_unheld`'s head row, the nodes view's small round) until
-  step 3 gives them a surface; soft edges; the nerve's attention (N5) and change and motion
-  (N4), still before part 5.
-- **Owed a review by a model that did not write it** (the lead's own work, or a fix round checked
-  only from exit codes): the grid counts and B12's reading in FABRICA section 11; the fix rounds
-  of the lips' text, the chin's text, the anchor's text (after review 20) and the two texts of
-  review 18; the head gauge's fix round (`nervus::caput`); the fingers' depths (reviewed by the
-  lead by hand); FABRICA section 12's reading of B11; the corrector's own parts of "Features at
-  the nodes"; in 7.16, Lemma 5, the band formula, (e) 5 and the restated ratio, and the wedge
-  check of (h); the enclosure's inward walk (held by no test) and 7.13's selector (no seeded
-  fault). Older, from the table of 2026-11-21 in the history file and not known closed: the
-  by-hand work of 2026-11-21 and 22, `roundness`'s small mends, the fifth rounds of faceting and
-  of the light report, the silhouette measure's seventh version.
-  **Until a reviewer says merge:** give no style a `max_facet_deg`; do not give `roundness` to a
-  shape that is thin along one axis; no preset asks for a shape language.
-- **Owed, and in no lane:** the second hardening slice (the minors of the review of 2026-12-04;
-  Sepulcra's `tools.rs` disk work on the engine thread; `specula tune --settings DIR` writes
-  kept values as `find` did; a broken `vision.json` at start should say to restart); turned
-  faces as an instrument on the number record; `mesh.area`'s bound (loose by about 77 times);
-  the atlas in `specula-corpus`; levels of detail 1 and 2 fold (`lod.rs`); `asset_streams` at a
-  19,990-recipe start (16.8 s); 81 scripts still to port (part 2).
-- **With the owner, beside the list at the end of this page:** the numbers the exit test leaves
-  as "stated" (theirs to set or to leave to the lead: [PART4_EXIT.md](docs/design/PART4_EXIT.md));
-  whether the hand's rest pose
-  should be the survey's spread hand, not 6 degrees; research file B10 on public `main`
-  reproduces rows of two non-commercial papers (trim them or not, and who); Gemini as an
-  independent reviewer (being assessed; nothing is set up). **With the research side:** request
-  18 (Kennedy's tragion heights, a women's sellion) is not answered; the thumb's angle
-  (request 5) and the fingers' girths (request 6) stay unresolved until it answers.
-- **Branches not merged, each in a worktree of its own** (state and reviews by lane in the
-  history file; none is touched without the owner's order of work reaching it): `m6-ora`
-  (`C:/sl-ora`: never reviewed, its numbers older than the turned-face mends) and
-  `m6-probatio` (`C:/sl-prob`: its default cutting refuted by its own review 4), neither to
-  merge as it stands; `m6-formae5`
-  (`C:/sl-f4b`, review "do not merge"); `m6-elementa-engine` (`C:/sl-elem6`, "do not merge");
-  `m6-fx` (`C:/sl-fx`), with `m6-effectus-look` (`C:/sl-fxlook`) and `m6-scintilla2`
-  (`C:/sl-scin`) joined into it; `m6-arbor` (`C:/sl-tree`); `m6-margo` (`C:/sl-edge`);
-  `m6-machina` (`C:/sl-mach`); `m6-body` (`C:/sl-body`, rejected by the lead, overtaken by
-  `caro`); `x-facies-three` (`C:/sl-certa`, an experiment, never merged).
+*(The superseded 2026-12-11 paused-lane state was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-13.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -425,32 +126,27 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   to 1.61, 1.22 and 1.47 (LEVERAGE.md).
 - **Part 2** (a script is ported to Rust before it is changed, never edited): 81 scripts are
   left in `scripts/`.
-- **Part 4, form within an agent's reach: in progress, paused as above.** The person, its
-  instruments and its features are under "Right now"; what was built before them:
-  - The body as numbers (`specula-corpus`, [docs/design/CORPUS.md](docs/design/CORPUS.md)):
-    built and reviewed.
-  - The figure's surface ([docs/design/FIGURE.md](docs/design/FIGURE.md)): built, measured
-    against its body, rigged, reviewed; **it does not look right yet** (a trunk like a column,
-    tubes for legs, a seam at the neck, a walk that is a lunge). Measure before looking, and look
-    before saying. The owner wants a skeleton with every figure, so that a character is a change
-    and not a rebuild.
-  - The form views (`clay`, `normals`, `curvature`, `stripes`) and the form checks
-    ([docs/design/FORM.md](docs/design/FORM.md)): built and reviewed to "merge". Look at any form
-    in clay and curvature before saying what it is like.
-  - Shape language from the recipe: reviewed to "merge". The rest is under "Owed a review" above.
-  - The light report ([docs/design/LIGHT.md](docs/design/LIGHT.md)): the engine has no quality
-    preset for a machine it has never seen; it measures, and whoever builds the game decides.
-  - The engine's own proofs of the sculpt's mathematics
-    ([docs/design/DISTANCE_FIELDS.md](docs/design/DISTANCE_FIELDS.md)): found sound by a second
-    reviewer.
-  - The shape library (`specula-formae`, [docs/design/FORMAE.md](docs/design/FORMAE.md)): 65
-    plane figures, 82 solids and 12 curves by name, in 2D, 2.5D and 3D; `formae_list` and
-    `formae_get`; a recipe takes a form by name. It raises a figure only until an inset first
-    closes an edge.
-- **The research behind parts 4 and 5** is in
-  [docs/research/library/](docs/research/library/README.md), with a second checker's report on
-  each file; a number is still checked against its source as it is typed in. The reference
-  pictures are in a public repository of their own,
+- **Part 4, form within an agent's reach: done 2026-12-12, post-adversarial hardened 2026-12-13**
+  ([docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md), 18/18 rows verified): body tables
+  (`specula-corpus`, [docs/design/CORPUS.md](docs/design/CORPUS.md)), form views & checks
+  ([docs/design/FORM.md](docs/design/FORM.md)), light report ([docs/design/LIGHT.md](docs/design/LIGHT.md)),
+  SDF proofs ([docs/design/DISTANCE_FIELDS.md](docs/design/DISTANCE_FIELDS.md)), shape library
+  (`specula-formae`, [docs/design/FORMAE.md](docs/design/FORMAE.md)), effects library + active WCAG 2.3.1
+  Flash Governor (`specula-effectus`), parametric human (`caput`, `forma`, `bend`, QEM `lod.rs`,
+  `homo_body` across all 4,476 corpus bodies & 23 measurements, un-snapped CC control-cage landmarks
+  `<= 1.60 mm`, full A5/A11 ROM bends), and species-agnostic plans-as-data (`body_plan`, byte-for-byte
+  human parity, Samuels 2013 `wolf.plan.json` & `red_fox`).
+- **Part 5, the libraries for any game: done 2026-12-13 on local `m6-part5`**
+  ([docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md), [docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md)):
+  17 plans, 74 seeded kinds, 300 pinned hash rows across people/undead/humanoids, quadrupeds, chains,
+  birds, arthropods, winged creatures, machines, trees, plants, landforms and water; procedural motion
+  generators (`gait`, `undulate`, `flap`/`glide`, `expression`, `mechanism`, H10 human locomotion) and
+  motion checks (`footfalls`, `stride`, `rolling`, `Clip::off_ground`); 2D `sprite_bake` & 3D parity;
+  blind cold-agent verified (`exemplar_list` `2,864 B <= 3,072 B`).
+- **The research behind parts 4, 5 and 11b** is in
+  [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
+  `B13` and `C11`), with a second checker's report on each file; a number is still checked against its
+  source as it is typed in. The reference pictures are in a public repository of their own,
   [specula-imagines](https://github.com/IronAdamant/specula-imagines); Specula links to it and
   never depends on it.
 
