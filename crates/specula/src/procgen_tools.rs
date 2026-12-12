@@ -153,7 +153,19 @@ fn style_for(ctx: &Context, file: &Path) -> Result<Style, ToolOutput> {
                 }
                 dir = d.parent().map(Path::to_path_buf);
             }
-            found.ok_or_else(|| err("style_not_found", format!("no {} next to {} or above it in the assets root", crate::models::STYLE_FILE, file.display()), vec![]))?
+            found.ok_or_else(|| {
+                err(
+                    "style_not_found",
+                    format!(
+                        "no {} next to {} or above it in the assets root; write assets/{} (minimal: {}) or start with --style",
+                        crate::models::STYLE_FILE,
+                        file.display(),
+                        crate::models::STYLE_FILE,
+                        crate::models::MINIMAL_STYLE_HINT
+                    ),
+                    vec![],
+                )
+            })?
         }
     };
     let text = read_small(&path).map_err(|m| err("style_unreadable", m, vec![]))?;

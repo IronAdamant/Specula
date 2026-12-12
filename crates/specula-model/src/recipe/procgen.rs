@@ -266,6 +266,27 @@ pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     o("subdiv", Int),
     o("part", Choice(&["whole", "body", "eyes"])),
 ];
+/// Species-agnostic data-driven body (`"op": "body_plan"`, [`crate::nervus::planum_data`]):
+/// watertight Catmull-Clark quad mesh with preserved vertex colours and analytic N-bone skinning,
+/// driven by an inline `"plan"` object or safe `"file"` (`"plans/<name>.plan.json"`).
+pub(super) const BODY_PLAN_FIELDS: &[Field] = &[
+    o("plan", BodyPlan),
+    o("file", PlanFile),
+    o("subdiv", Int),
+    o("part", Choice(&["whole", "body", "extras"])),
+    o("scale", Num),
+    o("scales", NumMap),
+    o("palette", ColorMap),
+    o("roles", ColorMap),
+];
+/// Data-driven body rig (`"rig": { "body_plan": { ... } }`): extracts the skeleton with zero
+/// mesh or subdivision work.
+pub(super) const BODY_PLAN_RIG_FIELDS: &[Field] = &[
+    o("plan", BodyPlanRig),
+    o("file", PlanFile),
+    o("scale", Num),
+    o("scales", NumMap),
+];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
 const DISPLACE: &[Field] = &[r("amount", Num), o("scale", Num), o("octaves", Int)];
@@ -503,9 +524,81 @@ impl Parser<'_> {
                 }
                 Val::Obj(node)
             }
+            BodyPlan => {
+                let data = crate::nervus::planum_data::BodyPlanData::from_json(v)
+                    .map_err(|er| e(path, ErrorCode::WrongType, er.to_string()))?;
+                data.validate_limits().map_err(|er| e(path, ErrorCode::Limit, er.to_string()))?;
+                crate::nervus::planum_data::build_rig_only(&data)
+                    .map_err(|er| e(path, ErrorCode::InvalidRig, er.to_string()))?;
+                Val::BodyPlan(Box::new(data))
+            }
+            BodyPlanRig => {
+                let data = crate::nervus::planum_data::BodyPlanRigData::from_json(v)
+                    .map_err(|er| e(path, ErrorCode::WrongType, er.to_string()))?;
+                data.build_rig().map_err(|er| e(path, ErrorCode::InvalidRig, er.to_string()))?;
+                Val::BodyPlanRig(Box::new(data))
+            }
+            PlanFile => {
+                let raw = v.as_str().ok_or_else(|| type_err(path, "a plan path like \"plans/wolf.plan.json\""))?;
+                let stem = crate::nervus::planum_data::normalize_plan_ref(raw)
+                    .map_err(|why| e(path, ErrorCode::WrongType, why))?;
+                Val::Str(stem)
+            }
+            NumMap => {
+                let o = v.as_object().ok_or_else(|| type_err(path, "an object mapping names to numbers"))?;
+                if o.len() > 64 {
+                    return Err(e(path, ErrorCode::Limit, format!("{} entries; at most 64", o.len())).with_numbers(o.len() as f64, 64.0));
+                }
+                let mut node = Node { path: path.to_string(), op: "scales".into(), when: None, fields: Vec::new() };
+                for (k, x) in o {
+                    let fp = format!("{path}.{k}");
+                    if !is_ident(k) {
+                        return Err(type_err(&fp, "an identifier (letters, digits, _)"));
+                    }
+                    node.fields.push((k.clone(), Val::Num(self.expr(&fp, x)?)));
+                }
+                Val::Obj(node)
+            }
+            ColorMap => {
+                let o = v.as_object().ok_or_else(|| type_err(path, "an object mapping role names to colours"))?;
+                if o.len() > 64 {
+                    return Err(e(path, ErrorCode::Limit, format!("{} entries; at most 64", o.len())).with_numbers(o.len() as f64, 64.0));
+                }
+                let mut node = Node { path: path.to_string(), op: "colors".into(), when: None, fields: Vec::new() };
+                for (k, x) in o {
+                    let fp = format!("{path}.{k}");
+                    if !is_ident(k) {
+                        return Err(type_err(&fp, "a role or part name (letters, digits, _)"));
+                    }
+                    let s = x.as_str().ok_or_else(|| type_err(&fp, "a colour string (\"#rrggbb\", palette, material or role name)"))?;
+                    if resolve_style_color(self.style, s).is_none() {
+                        let mut names: Vec<&str> = self.style.palette.keys().map(String::as_str).collect();
+                        names.extend(self.style.materials.keys().map(String::as_str));
+                        names.extend(self.style.roles.keys().map(String::as_str));
+                        return Err(e(&fp, ErrorCode::UnknownColor, format!("'{s}' is not #rrggbb or a palette/material/role name ({})", names.join(", "))));
+                    }
+                    node.fields.push((k.clone(), Val::Str(s.to_string())));
+                }
+                Val::Obj(node)
+            }
             _ => unreachable!("tier 1 kinds are parsed by value()"),
         })
     }
+
+    pub(super) fn check_body_plan(&self, node: &Node) -> Result<(), RecipeError> {
+        match (node.get("plan").is_some(), node.get("file").is_some()) {
+            (true, false) | (false, true) => Ok(()),
+            (false, false) => Err(e(&node.path, ErrorCode::MissingField, "body_plan needs either \"plan\" (inline BodyPlanData) or \"file\" (\"plans/<name>.plan.json\")")),
+            (true, true) => Err(e(&node.at("file"), ErrorCode::WrongType, "body_plan takes either \"plan\" or \"file\", not both")),
+        }
+    }
+}
+
+/// Resolves `#rrggbb[aa]`, a palette name, a material preset name, or a style role name (`style.roles`).
+pub(super) fn resolve_style_color(style: &Style, s: &str) -> Option<Rgba> {
+    style.color(s).or_else(|| {
+        style.roles.get(s).and_then(|preset| style.materials.get(preset).map(|m| m.color))
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -569,7 +662,7 @@ impl Ctx<'_> {
     /// A shape node with its own `ops` applied (its triangles keep what they were made as).
     fn shape_and_ops(&self, n: &Node, seed: u64) -> Result<Shape, RecipeError> {
         let mut s = self.shape(n)?;
-        if !matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body") {
+        if !matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan") {
             s.set_color(self.paint.get());
         }
         if let Some(Val::List(ops)) = n.get("ops") {
@@ -1102,6 +1195,130 @@ impl Ctx<'_> {
             _ => {
                 let mut s = built.body;
                 s.merge(&built.eyes);
+                s
+            }
+        };
+        self.tally.grow(&n.path, 0, shape.triangle_count())?;
+        check_extent(&shape, &n.path)?;
+        Ok(shape)
+    }
+
+    fn load_plan_text(&self, stem: &str, path: &str) -> Result<&str, RecipeError> {
+        if let Some(lib) = self.library {
+            for key in [format!("{stem}.plan"), format!("plans/{stem}.plan.json"), format!("{stem}.plan.json"), stem.to_owned()] {
+                if let Some(text) = lib.get(&key) {
+                    return Ok(text.as_str());
+                }
+            }
+        }
+        if let Some(text) = crate::nervus::planum_data::builtin_plan(stem) {
+            return Ok(text);
+        }
+        let builtins: Vec<&str> = crate::nervus::planum_data::BUILTIN_PLANS.iter().map(|(n, _)| *n).collect();
+        Err(e(path, ErrorCode::UnknownAsset, format!("plan '{stem}' is not in the recipe library or built-in plans ({})", builtins.join(", "))))
+    }
+
+    fn apply_plan_scales(&self, n: &Node, scales: &mut BTreeMap<String, f64>) -> Result<(), RecipeError> {
+        if let Some(Val::Obj(sc)) = n.get("scales") {
+            for (k, _) in &sc.fields {
+                let v = f64::from(self.ranged(sc, k, 1.0, 0.05, 20.0)?);
+                scales.insert(k.clone(), v);
+            }
+        }
+        if n.get("scale").is_some() {
+            let s = f64::from(self.ranged(n, "scale", 1.0, 0.01, 100.0)?);
+            let entry = scales.entry("overall".to_owned()).or_insert(1.0);
+            *entry *= s;
+        }
+        Ok(())
+    }
+
+    /// Extracts only the skeleton for `"rig": { "body_plan": { ... } }` with zero mesh/subdiv work.
+    pub(super) fn body_plan_rig(&self, n: &Node) -> Result<Rig, RecipeError> {
+        let mut data = match (n.get("plan"), n.get("file")) {
+            (Some(Val::BodyPlanRig(d)), _) => (**d).clone(),
+            (_, Some(Val::Str(stem))) => {
+                let text = self.load_plan_text(stem, &n.at("file"))?;
+                crate::nervus::planum_data::BodyPlanRigData::from_json_str(text)
+                    .map_err(|er| e(&n.at("file"), ErrorCode::InvalidRig, er.to_string()))?
+            }
+            _ => return Err(e(&n.path, ErrorCode::MissingField, "rig.body_plan needs either \"plan\" or \"file\"")),
+        };
+        self.apply_plan_scales(n, &mut data.scales)?;
+        data.build_rig().map_err(|er| e(&n.path, ErrorCode::InvalidRig, er.to_string()))
+    }
+
+    /// Builds a species-agnostic data-driven body (`"op": "body_plan"`) via
+    /// [`crate::nervus::planum_data`], returning the [`crate::nervus::planum_data::BuiltPlanBody`]
+    /// and the requested piece (`"whole"`, `"body"`, `"extras"`).
+    pub(super) fn body_plan_built(&self, n: &Node) -> Result<(crate::nervus::planum_data::BuiltPlanBody, &'static str), RecipeError> {
+        let mut data = match (n.get("plan"), n.get("file")) {
+            (Some(Val::BodyPlan(d)), _) => (**d).clone(),
+            (_, Some(Val::Str(stem))) => {
+                let text = self.load_plan_text(stem, &n.at("file"))?;
+                crate::nervus::planum_data::BodyPlanData::from_json_str(text)
+                    .map_err(|er| e(&n.at("file"), ErrorCode::WrongType, er.to_string()))?
+            }
+            _ => return Err(e(&n.path, ErrorCode::MissingField, "body_plan needs either \"plan\" or \"file\"")),
+        };
+        data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
+        self.apply_plan_scales(n, &mut data.scales)?;
+        let mut overrides: BTreeMap<String, Rgba> = BTreeMap::new();
+        for key in ["roles", "palette"] {
+            if let Some(Val::Obj(cmap)) = n.get(key) {
+                for (k, v) in &cmap.fields {
+                    if let Val::Str(c) = v {
+                        if let Some(rgba) = resolve_style_color(self.style, c) {
+                            overrides.insert(k.clone(), rgba);
+                        }
+                    }
+                }
+            }
+        }
+        data.apply_palette(&overrides, |role| resolve_style_color(self.style, role));
+        let mut subdiv = self.int(n, "subdiv", i64::from(data.subdiv), 0, 2)?;
+        if self.coarse {
+            subdiv = subdiv.saturating_sub(1);
+        }
+        let part = match self.str(n, "part", "whole") {
+            "body" => "body",
+            "extras" => "extras",
+            _ => "whole",
+        };
+        let predicted = data.predict_triangles(Some(subdiv), part);
+        self.tally.would_grow(&n.path, 0, predicted)?;
+        charge(self.tally, &n.path, (predicted as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+        let built = crate::nervus::planum_data::build_body(&data, Some(subdiv))
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        let tris = match part {
+            "body" => built.body.triangle_count(),
+            "extras" => built.extras.triangle_count(),
+            _ => built.body.triangle_count() + built.extras.triangle_count(),
+        };
+        self.stat(
+            &n.path,
+            Json::obj([
+                ("op", Json::from("body_plan")),
+                ("plan", Json::from(data.name.as_str())),
+                ("subdiv", Json::from(subdiv)),
+                ("part", Json::from(part)),
+                ("bones", Json::from(built.rig.bones.len())),
+                ("triangles", Json::from(tris)),
+            ]),
+        );
+        Ok((built, part))
+    }
+
+    /// Assembles the requested piece of a `"body_plan"` node into a [`Shape`] and accounts for its
+    /// triangles and extent in the build tally.
+    pub(super) fn body_plan_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
+        let (built, part) = self.body_plan_built(n)?;
+        let shape = match part {
+            "body" => built.body,
+            "extras" => built.extras,
+            _ => {
+                let mut s = built.body;
+                s.merge(&built.extras);
                 s
             }
         };

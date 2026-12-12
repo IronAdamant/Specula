@@ -254,6 +254,7 @@ fn every_shape_and_op_builds() {
         r#"{"op":"form","form":"snub_cube","args":{"edge":0.4},"detail":16}"#,
         r#"{"op":"homo_head","sex":"female","subdiv":0}"#,
         r#"{"op":"homo_body","sex":"female","subdiv":0}"#,
+        r#"{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":0}"#,
     ];
     for s in shapes {
         let m = build_with(&one_part(s, ""), &[]).unwrap_or_else(|e| panic!("{s}: {e}"));

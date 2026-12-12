@@ -279,7 +279,14 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
             },
             None => {
                 out.extend(json_syntax(path, text));
-                out.push(warning(path, "style_not_found", "no style.json governs this recipe in the project (next to it or above it), so only JSON syntax was checked; the engine will refuse to build it"));
+                out.push(warning(
+                    path,
+                    "style_not_found",
+                    format!(
+                        "no style.json governs this recipe in the project (next to it or above it), so only JSON syntax was checked; write assets/style.json (minimal: {}) or the engine will refuse to build it",
+                        crate::models::MINIMAL_STYLE_HINT
+                    ),
+                ));
             }
         },
         FileKind::Style => match specula_model::Style::parse(text) {

@@ -37,7 +37,7 @@ pub use draw::Specimen;
 pub use error::Error;
 pub use kind::{Kind, Why};
 pub use plan::{plan, resolve, resolve_among, Plan, Resolved};
-pub use write::{expand, AsNamed, Expansion, Roles};
+pub use write::{expand, AsNamed, BodyPlanBuilder, BranchBuilder, Expansion, Roles};
 
 #[cfg(test)]
 mod tests;

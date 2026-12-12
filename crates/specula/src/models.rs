@@ -152,6 +152,8 @@ pub const POLL_EVERY: Duration = Duration::from_secs(1);
 pub const REKEY_SLICE: Duration = Duration::from_millis(2);
 /// The style file looked for next to (and above) a recipe.
 pub const STYLE_FILE: &str = "style.json";
+/// Minimal ready-to-paste `assets/style.json` hinted in `style_not_found` errors.
+pub const MINIMAL_STYLE_HINT: &str = r##"{"style":"project","palette":{"ink":"#202020"},"materials":{"painted":{"color":"#c8b8a8","roughness":0.6},"metal":{"color":"#9aa3ad","roughness":0.4}}}"##;
 /// Projected bounding-sphere diameter (pixels) at which each coarser LOD takes over: LOD k + 1
 /// below `LOD_PIXELS[k]`.
 pub const LOD_PIXELS: [f32; 3] = [192.0, 64.0, 24.0];
@@ -1899,7 +1901,7 @@ impl Library {
             WorldError::new(
                 "style_not_found",
                 format!(
-                    "no {STYLE_FILE} next to {recipe} or above it inside the assets root {}; add one or start the engine with --style",
+                    "no {STYLE_FILE} next to {recipe} or above it inside the assets root {}; write assets/{STYLE_FILE} (minimal: {MINIMAL_STYLE_HINT}) or start the engine with --style",
                     self.root.display()
                 ),
             )
@@ -5862,10 +5864,15 @@ mod tests {
         let r = lib.resolve(&ModelSpec::new("recipes/over.json")).unwrap();
         assert_eq!((r.state, r.bounds), (ModelState::Failed, None));
         assert_eq!(code(lib.handle_error(r.handle).unwrap()), Some(Json::from("OverBudget")));
-        // No style anywhere: a clear error, not a panic.
+        // No style anywhere: a clear error with a ready-to-paste minimal style.json hint.
+        assert!(Style::parse(MINIMAL_STYLE_HINT).is_ok(), "minimal style hint must parse");
         std::fs::remove_file(root.join(STYLE_FILE)).unwrap();
         let mut lib = Library::new(&root, None);
-        assert_eq!(err(&mut lib, ModelSpec::new("recipes/block.json")).code, "style_not_found");
+        let no_style = err(&mut lib, ModelSpec::new("recipes/block.json"));
+        assert_eq!(no_style.code, "style_not_found");
+        assert!(no_style.message.contains("assets/style.json"), "{}", no_style.message);
+        assert!(no_style.message.contains(MINIMAL_STYLE_HINT), "{}", no_style.message);
+        assert!(crate::bounds::tidy_error(&no_style.message, crate::bounds::MAX_ERROR_MESSAGE).contains(MINIMAL_STYLE_HINT), "hint survives error tidying");
         // No assets root at all (yet): refused, and nothing cached.
         let mut lib = Library::new(&root.join("not_yet"), None);
         assert_eq!(err(&mut lib, ModelSpec::new("recipes/block.json")).code, "recipe_not_found");

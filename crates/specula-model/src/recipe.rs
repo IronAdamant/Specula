@@ -94,6 +94,16 @@ enum Kind {
     Name,
     /// A form's parameters by name (`args` of a `form` shape or outline: `recipe::form`).
     FormArgs,
+    /// An inline [`crate::nervus::planum_data::BodyPlanData`] JSON object.
+    BodyPlan,
+    /// A rig-only or full [`crate::nervus::planum_data::BodyPlanRigData`] JSON object.
+    BodyPlanRig,
+    /// A safe relative plan file path (`plans/<name>.plan.json` or `<name>`).
+    PlanFile,
+    /// A map of named numbers/expressions (`scales`).
+    NumMap,
+    /// A map of role/part names to colours (`#rrggbb`, palette, material or style role).
+    ColorMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +195,7 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("homo", procgen::HOMO_FIELDS),
     ("homo_head", procgen::HOMO_HEAD_FIELDS),
     ("homo_body", procgen::HOMO_BODY_FIELDS),
+    ("body_plan", procgen::BODY_PLAN_FIELDS),
     ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
@@ -252,6 +263,11 @@ impl Kind {
             Ranges => "ranges",
             Name => "name",
             FormArgs => "a form's parameters",
+            BodyPlan => "body plan object",
+            BodyPlanRig => "body plan rig object",
+            PlanFile => "plan path (plans/<name>.plan.json)",
+            NumMap => "named numbers",
+            ColorMap => "named colours",
         }
     }
 }
@@ -271,6 +287,8 @@ enum Val {
     Str(String),
     List(Vec<Val>),
     Obj(Node),
+    BodyPlan(Box<crate::nervus::planum_data::BodyPlanData>),
+    BodyPlanRig(Box<crate::nervus::planum_data::BodyPlanRigData>),
 }
 
 #[derive(Clone, Debug)]
@@ -350,6 +368,9 @@ struct RigDef {
     /// A rig made from a measured person (`"homo"`): the bones are [`crate::figure::BONES`]
     /// and their places come from [`crate::figure::bones`] with zero SDF work.
     homo: Option<Node>,
+    /// A rig extracted from a species-agnostic [`crate::nervus::planum_data::BodyPlanData`]
+    /// (`"body_plan"`) with zero mesh or subdivision work.
+    body_plan: Option<Node>,
 }
 
 /// A parsed, validated recipe (not yet built).
@@ -658,7 +679,9 @@ impl Parser<'_> {
             },
             Jitter => Val::Obj(self.node(path, v, "jitter", JITTER, false)?),
             FormArgs => self.form_args(path, v)?,
-            Operands | Sdf | Sdfs | Obj(_) | Objs(_) | Material | Choice(_) | ShapeOps | Ranges | Name => self.procgen_value(path, kind, v)?,
+            Operands | Sdf | Sdfs | Obj(_) | Objs(_) | Material | Choice(_) | ShapeOps | Ranges | Name | BodyPlan | BodyPlanRig | PlanFile | NumMap | ColorMap => {
+                self.procgen_value(path, kind, v)?
+            }
         })
     }
 
@@ -697,6 +720,9 @@ impl Parser<'_> {
         if op == "form" {
             self.check_form(&node, false)?;
         }
+        if op == "body_plan" {
+            self.check_body_plan(&node)?;
+        }
         Ok(node)
     }
 
@@ -727,22 +753,24 @@ impl Parser<'_> {
     }
 
     /// The `rig` section: bones parents-first, `_l` bones with `"mirror": true` gain an `_r` twin
-    /// right after them. Or `"figure"` / `"homo"`, a measured body: its skeleton, under the names
-    /// every figure has.
+    /// right after them. Or `"figure"` / `"homo"` / `"body_plan"`, a body's skeleton extracted
+    /// directly without mesh work.
     fn rig(&self, v: &Json) -> Result<RigDef, RecipeError> {
         let o = v.as_object().ok_or_else(|| type_err("rig", "{\"bones\": [...], \"blend\": metres}"))?;
         let mut blend = None;
         let mut items = None;
         let mut figure = None;
         let mut homo = None;
+        let mut body_plan = None;
         for (k, x) in o {
             match k.as_str() {
                 "blend" => blend = Some(self.expr("rig.blend", x)?),
                 "bones" => items = Some(x.as_array().ok_or_else(|| type_err("rig.bones", "a list of bones"))?),
                 "figure" => figure = Some(self.node("rig.figure", x, "figure", procgen::FIGURE_FIELDS, false)?),
                 "homo" => homo = Some(self.node("rig.homo", x, "homo", procgen::HOMO_RIG_FIELDS, false)?),
+                "body_plan" => body_plan = Some(self.node("rig.body_plan", x, "body_plan", procgen::BODY_PLAN_RIG_FIELDS, false)?),
                 "note" => {}
-                _ => return Err(e(&format!("rig.{k}"), ErrorCode::UnknownField, "a rig accepts: bones, figure, homo, blend, note")),
+                _ => return Err(e(&format!("rig.{k}"), ErrorCode::UnknownField, "a rig accepts: bones, figure, homo, body_plan, blend, note")),
             }
         }
         let body_bones = |path: &str| -> Vec<BoneDef> {
@@ -765,18 +793,58 @@ impl Parser<'_> {
             if homo.is_some() {
                 return Err(e("rig.homo", ErrorCode::InvalidRig, "a rig has \"figure\" or \"homo\", not both"));
             }
-            return Ok(RigDef { blend, bones: body_bones("rig.figure"), figure: Some(figure), homo: None });
+            if body_plan.is_some() {
+                return Err(e("rig.body_plan", ErrorCode::InvalidRig, "a rig has \"figure\" or \"body_plan\", not both"));
+            }
+            return Ok(RigDef { blend, bones: body_bones("rig.figure"), figure: Some(figure), homo: None, body_plan: None });
         }
         if let Some(homo) = homo {
             if items.is_some() {
                 return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or \"homo\", not both"));
+            }
+            if body_plan.is_some() {
+                return Err(e("rig.body_plan", ErrorCode::InvalidRig, "a rig has \"homo\" or \"body_plan\", not both"));
             }
             let mut bones = body_bones("rig.homo");
             if matches!(homo.get("jaw"), Some(Val::Bool(true))) {
                 let head_idx = bones.iter().position(|b| b.name == "head");
                 bones.push(BoneDef { path: "rig.homo".to_string(), name: "jaw".to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
             }
-            return Ok(RigDef { blend, bones, figure: None, homo: Some(homo) });
+            return Ok(RigDef { blend, bones, figure: None, homo: Some(homo), body_plan: None });
+        }
+        if let Some(bp) = body_plan {
+            if items.is_some() {
+                return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or \"body_plan\", not both"));
+            }
+            self.check_body_plan(&bp)?;
+            let known_rig = match (bp.get("plan"), bp.get("file")) {
+                (Some(Val::BodyPlanRig(d)), _) => Some(d.build_rig().map_err(|er| e("rig.body_plan", ErrorCode::InvalidRig, er.to_string()))?),
+                (_, Some(Val::Str(stem))) => match crate::nervus::planum_data::builtin_plan(stem) {
+                    Some(text) => {
+                        let d = crate::nervus::planum_data::BodyPlanRigData::from_json_str(text)
+                            .map_err(|er| e("rig.body_plan.file", ErrorCode::InvalidRig, er.to_string()))?;
+                        Some(d.build_rig().map_err(|er| e("rig.body_plan.file", ErrorCode::InvalidRig, er.to_string()))?)
+                    }
+                    None => None,
+                },
+                _ => None,
+            };
+            let bones = known_rig
+                .map(|r| {
+                    r.bones
+                        .into_iter()
+                        .map(|b| BoneDef {
+                            path: "rig.body_plan".to_string(),
+                            name: b.name,
+                            parent: b.parent,
+                            head: Val::List(Vec::new()),
+                            tail: None,
+                            mirror_x: false,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(RigDef { blend, bones, figure: None, homo: None, body_plan: Some(bp) });
         }
         let items = items.ok_or_else(|| e("rig.bones", ErrorCode::MissingField, "a rig needs \"bones\""))?;
         if items.is_empty() {
@@ -837,7 +905,7 @@ impl Parser<'_> {
                 return Err(e(&path, ErrorCode::Limit, format!("more than {MAX_BONES} bones")).with_numbers(bones.len() as f64, MAX_BONES as f64));
             }
         }
-        Ok(RigDef { blend, bones, figure: None, homo: None })
+        Ok(RigDef { blend, bones, figure: None, homo: None, body_plan: None })
     }
 }
 
@@ -867,6 +935,23 @@ impl Recipe {
     /// Assets this recipe includes directly (file stems, sorted, each once), whether or not a
     /// part's `when` switches them on: what its build may read from the library.
     pub fn includes(&self) -> Vec<String> {
+        fn collect_plan_files(node: &Node, out: &mut Vec<String>) {
+            if node.op == "body_plan" {
+                if let Some(Val::Str(stem)) = node.get("file") {
+                    out.push(format!("{stem}.plan"));
+                }
+            }
+            for (_, v) in &node.fields {
+                collect_val_plan_files(v, out);
+            }
+        }
+        fn collect_val_plan_files(v: &Val, out: &mut Vec<String>) {
+            match v {
+                Val::Obj(n) => collect_plan_files(n, out),
+                Val::List(items) => items.iter().for_each(|x| collect_val_plan_files(x, out)),
+                _ => {}
+            }
+        }
         let mut out: Vec<String> = self
             .parts
             .iter()
@@ -883,6 +968,15 @@ impl Recipe {
                 _ => None,
             }).flatten())
             .collect();
+        if let Some(bp) = self.rig.as_ref().and_then(|r| r.body_plan.as_ref()) {
+            collect_plan_files(bp, &mut out);
+        }
+        for p in &self.parts {
+            match &p.source {
+                Source::Shape(n) | Source::Generate(n) => collect_plan_files(n, &mut out),
+                Source::Include { .. } => {}
+            }
+        }
         out.sort();
         out.dedup();
         out
@@ -1151,7 +1245,12 @@ impl Recipe {
                 for (k, n) in names.iter().enumerate() {
                     let np = if matches!(bv, Json::Arr(_)) { format!("{bpath}[{k}]") } else { bpath.clone() };
                     let n = n.as_str().ok_or_else(|| type_err(&np, "a bone name"))?;
-                    if !rig.bones.iter().any(|b| b.name == n) {
+                    let deferred = rig.body_plan.is_some() && rig.bones.is_empty();
+                    if deferred {
+                        if !is_ident(n) {
+                            return Err(e(&np, ErrorCode::WrongType, "bone names are identifiers (letters, digits, _)"));
+                        }
+                    } else if !rig.bones.iter().any(|b| b.name == n) {
                         let known: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).collect();
                         return Err(e(&np, ErrorCode::UnknownName, format!("no bone '{n}' in the rig (bones: {})", known.join(", "))));
                     }
@@ -1407,7 +1506,7 @@ pub fn build_rig_only(recipe: &Recipe, params: &BuildParams) -> Result<Option<Ri
     let Some(def) = &recipe.rig else { return Ok(None) };
     let seed = params.seed.unwrap_or(recipe.seed);
     let vars = eval_vars(recipe, params.values)?;
-    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]) })?;
+    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library })?;
     Ok(Some(rig))
 }
 
@@ -1526,22 +1625,37 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
     let mut notes = Vec::new();
     let rig = match &recipe.rig {
-        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]) })?),
+        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library })?),
         None => None,
     };
     // A figure's rig knows how thick each bone's flesh is: its parts bind by that.
     let flesh: Vec<f32> = match recipe.rig.as_ref().and_then(|def| def.figure.as_ref()) {
         Some(figure) => {
-            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
             crate::figure::flesh(&ctx.figure_body(figure)?.0)
         }
         None => Vec::new(),
     };
+    let deferred_rig_bones = recipe.rig.as_ref().is_some_and(|d| d.body_plan.is_some() && d.bones.is_empty());
     let bindings: Vec<Binding> = match &rig {
-        Some((r, blend)) => built
-            .iter()
-            .map(|b| Binding { bones: b.bones.iter().filter_map(|n| r.find(n)).collect(), blend: b.blend.unwrap_or(*blend), radii: flesh.clone() })
-            .collect(),
+        Some((r, blend)) => {
+            let mut out = Vec::with_capacity(built.len());
+            for b in &built {
+                let mut ids = Vec::with_capacity(b.bones.len());
+                for n in &b.bones {
+                    match r.find(n) {
+                        Some(id) => ids.push(id),
+                        None if deferred_rig_bones => {
+                            let known: Vec<&str> = r.bones.iter().map(|rb| rb.name.as_str()).collect();
+                            return Err(e("parts", ErrorCode::UnknownName, format!("no bone '{n}' in the rig (bones: {})", known.join(", "))));
+                        }
+                        None => {}
+                    }
+                }
+                out.push(Binding { bones: ids, blend: b.blend.unwrap_or(*blend), radii: flesh.clone() });
+            }
+            out
+        }
         None => Vec::new(),
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
@@ -1767,8 +1881,8 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         Ok(p)
     };
     let mut ends: Vec<(V3, Option<V3>)> = Vec::with_capacity(def.bones.len());
-    // (A figure's or person's bones have no places written in the recipe: they are the body's, below.)
-    for b in if def.figure.is_none() && def.homo.is_none() { &def.bones[..] } else { &[] } {
+    // (A figure's, person's or body_plan's bones have no places written in the recipe: they come from the body below.)
+    for b in if def.figure.is_none() && def.homo.is_none() && def.body_plan.is_none() { &def.bones[..] } else { &[] } {
         let mut head = point(&b.head, &format!("{}.head", b.path))?;
         let mut tail = b.tail.as_ref().map(|t| point(t, &format!("{}.tail", b.path))).transpose()?;
         if b.mirror_x {
@@ -1812,6 +1926,9 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
             }
             bones
         }
+    } else if let Some(bp) = &def.body_plan {
+        // Zero-mesh fast path: skeleton directly from `BodyPlanData` / `BodyPlanRigData`.
+        ctx.body_plan_rig(bp)?.bones
     } else {
         def.bones
             .iter()
@@ -1839,7 +1956,7 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         }
     }
     rig.validate().map_err(|er| {
-        let path = er.bone.map_or_else(|| "rig".to_string(), |b| def.bones[b].path.clone());
+        let path = er.bone.and_then(|b| def.bones.get(b).map(|d| d.path.clone())).unwrap_or_else(|| "rig".to_string());
         e(&path, ErrorCode::InvalidRig, er.to_string())
     })?;
     let blend = match &def.blend {
@@ -2328,8 +2445,9 @@ struct BuiltPart {
     /// A person's skin binding (`homo`), where this part is one on a rigged recipe: every LOD's
     /// vertices bind via [`crate::cutis::bind_positions`].
     homo_skin: Option<HomoSkin>,
-    /// Analytical skin weights from [`crate::homo::caput`] (`homo_head`) or [`crate::homo::forma`]
-    /// (`homo_body`), transferred by exact position on LOD0 and nearest-vertex spatial grid on LODs.
+    /// Analytical skin weights from [`crate::homo::caput`] (`homo_head`), [`crate::homo::forma`]
+    /// (`homo_body`), or [`crate::nervus::planum_data`] (`body_plan`), transferred by exact
+    /// position on LOD0 and an adaptive nearest-vertex spatial grid on simplified LODs.
     analytic_skin: Option<AnalyticSkin>,
 }
 
@@ -2382,11 +2500,18 @@ impl HomoSkin {
     }
 }
 
-/// Analytical per-vertex skinning from [`crate::homo::caput`] (`homo_head`: `[neck, head, jaw]`)
-/// or [`crate::homo::forma`] (`homo_body`: 19 bones `figure::BONES` + `jaw`).
+/// Generalized analytical per-vertex skinning supporting arbitrary bone hierarchies up to
+/// [`MAX_BONES`] (used by `homo_head`, `homo_body`, and species-agnostic `body_plan`).
+///
+/// Maps LOD0 vertices by exact canonical position and simplified QEM LOD1/LOD2 vertices via a
+/// lazy scale-adaptive spatial grid, while tracking rigid part and recipe `finish` transforms
+/// through `to_part`.
 #[derive(Clone, Debug)]
 struct AnalyticSkin {
     source_bones: std::sync::Arc<Vec<String>>,
+    /// Parent index inside `source_bones` for each source bone (used to fold omitted leaf bones
+    /// onto their nearest surviving non-root ancestor when a recipe uses a simplified rig).
+    source_parents: std::sync::Arc<Vec<Option<usize>>>,
     positions: std::sync::Arc<Vec<V3>>,
     joints: std::sync::Arc<Vec<[u8; 4]>>,
     weights: std::sync::Arc<Vec<[u8; 4]>>,
@@ -2395,21 +2520,59 @@ struct AnalyticSkin {
 
 impl AnalyticSkin {
     fn bind(&self, positions: &[V3], rig: &Rig) -> Option<crate::cutis::BoundSkin> {
-        if self.positions.is_empty() || self.source_bones.is_empty() {
+        if self.positions.is_empty()
+            || self.source_bones.is_empty()
+            || self.source_bones.len() > MAX_BONES
+            || rig.bones.len() > MAX_BONES
+            || self.positions.len() != self.joints.len()
+            || self.positions.len() != self.weights.len()
+        {
             return None;
         }
+        let mut direct: Vec<Option<usize>> = Vec::with_capacity(self.source_bones.len());
+        let mut matched_non_root = 0usize;
+        let mut total_non_root = 0usize;
+        for (i, name) in self.source_bones.iter().enumerate() {
+            let found = rig.find(name);
+            if i > 0 {
+                total_non_root += 1;
+                if found.is_some() {
+                    matched_non_root += 1;
+                }
+            }
+            direct.push(found);
+        }
         let mut bone_map: Vec<u8> = Vec::with_capacity(self.source_bones.len());
-        for name in self.source_bones.iter() {
-            let idx = if let Some(b) = rig.find(name) {
+        let allow_ancestor_fold = total_non_root > 0 && matched_non_root * 2 >= total_non_root;
+        for (i, name) in self.source_bones.iter().enumerate() {
+            let idx = if let Some(b) = direct[i] {
                 b
+            } else if i == 0 && allow_ancestor_fold {
+                0
             } else if name == "jaw" {
                 rig.find("head")?
+            } else if allow_ancestor_fold && self.source_parents.len() == self.source_bones.len() {
+                let mut cur = self.source_parents[i];
+                let mut hit = None;
+                let mut hops = 0usize;
+                while let Some(p) = cur {
+                    if p == 0 || hops >= self.source_bones.len() {
+                        break;
+                    }
+                    if let Some(b) = direct.get(p).copied().flatten() {
+                        hit = Some(b);
+                        break;
+                    }
+                    cur = self.source_parents.get(p).copied().flatten();
+                    hops += 1;
+                }
+                hit?
             } else {
                 return None;
             };
             bone_map.push(idx as u8);
         }
-        let fallback_bone = bone_map[0];
+        let fallback_bone = bone_map.get(1).copied().unwrap_or(bone_map[0]);
         let remap = |b: u8| bone_map.get(b as usize).copied().unwrap_or(fallback_bone);
         let remap_pair = |joints: [u8; 4], weights: [u8; 4]| -> ([u8; 4], [u8; 4]) {
             let mut merged: [(u8, u16); 4] = [(0, 0); 4];
@@ -2426,30 +2589,48 @@ impl AnalyticSkin {
                     n += 1;
                 }
             }
+            if n == 0 {
+                return ([fallback_bone, 0, 0, 0], [255, 0, 0, 0]);
+            }
             merged[..n].sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             let mut oj = [0u8; 4];
             let mut ow = [0u8; 4];
+            let mut sum = 0u16;
             for (k, &(b, w)) in merged[..n].iter().enumerate() {
+                let q = w.min(255) as u8;
                 oj[k] = b;
-                ow[k] = w.min(255) as u8;
+                ow[k] = q;
+                sum += u16::from(q);
+            }
+            if sum != 255 {
+                let diff = 255i32 - i32::from(sum);
+                ow[0] = (i32::from(ow[0]) + diff).clamp(1, 255) as u8;
             }
             (oj, ow)
         };
         let mut world_pos: Vec<V3> = Vec::with_capacity(self.positions.len());
         let mut remapped: Vec<([u8; 4], [u8; 4])> = Vec::with_capacity(self.positions.len());
         let mut exact: BTreeMap<[u32; 3], ([u8; 4], [u8; 4])> = BTreeMap::new();
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
         for i in 0..self.positions.len() {
             let wp = crate::shape::canon(if self.to_part == Affine::IDENTITY { self.positions[i] } else { self.to_part.apply_point(self.positions[i]) });
+            for k in 0..3 {
+                bmin[k] = bmin[k].min(wp[k]);
+                bmax[k] = bmax[k].max(wp[k]);
+            }
             let pair = remap_pair(self.joints[i], self.weights[i]);
             world_pos.push(wp);
             remapped.push(pair);
             let key = [wp[0].to_bits(), wp[1].to_bits(), wp[2].to_bits()];
             exact.insert(key, pair);
         }
-        // Lazy uniform spatial grid for simplified LOD vertices that miss exact lookup.
-        const INV_CELL: f32 = 20.0; // 5 cm cells
+        // Lazy scale-adaptive uniform spatial grid for simplified QEM LOD1/LOD2 vertices that miss exact lookup.
+        let extent = (bmax[0] - bmin[0]).max(bmax[1] - bmin[1]).max(bmax[2] - bmin[2]);
+        let cell = if extent.is_finite() && extent > 0.0 { (extent / 32.0).max(0.005) } else { 0.05 };
+        let inv_cell = 1.0 / cell;
         let cell_of = |p: V3| -> (i32, i32, i32) {
-            (dmath::floor(p[0] * INV_CELL) as i32, dmath::floor(p[1] * INV_CELL) as i32, dmath::floor(p[2] * INV_CELL) as i32)
+            (dmath::floor(p[0] * inv_cell) as i32, dmath::floor(p[1] * inv_cell) as i32, dmath::floor(p[2] * inv_cell) as i32)
         };
         let mut grid: Option<BTreeMap<(i32, i32, i32), Vec<usize>>> = None;
         let mut out_j = Vec::with_capacity(positions.len());
@@ -2613,7 +2794,7 @@ fn build_parts(
     coarse: bool,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
     let vars = eval_vars(recipe, values)?;
-    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]) };
+    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
     let smooth_of = |x: &Expr, path: &str| -> Result<f32, RecipeError> {
         let v = ctx.eval(x, path)?;
         if !(0.0..=180.0).contains(&v) {
@@ -2667,6 +2848,7 @@ fn build_parts(
                     if !coarse && recipe.rig.is_some() {
                         analytic_skin = Some(AnalyticSkin {
                             source_bones: std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]),
+                            source_parents: std::sync::Arc::new(vec![None, Some(0), Some(1)]),
                             positions: std::sync::Arc::new(s.positions.clone()),
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
@@ -2677,6 +2859,7 @@ fn build_parts(
                 } else if node.op == "homo_body" {
                     let (built_body, piece) = ctx.homo_body_built(node)?;
                     let bone_names: Vec<String> = built_body.rig.bones.iter().map(|b| b.name.clone()).collect();
+                    let bone_parents: Vec<Option<usize>> = built_body.rig.bones.iter().map(|b| b.parent).collect();
                     let (s, joints, weights) = match piece {
                         "body" => (built_body.body, built_body.body_joints, built_body.body_weights),
                         "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
@@ -2695,6 +2878,37 @@ fn build_parts(
                     if !coarse && recipe.rig.is_some() {
                         analytic_skin = Some(AnalyticSkin {
                             source_bones: std::sync::Arc::new(bone_names),
+                            source_parents: std::sync::Arc::new(bone_parents),
+                            positions: std::sync::Arc::new(s.positions.clone()),
+                            joints: std::sync::Arc::new(joints),
+                            weights: std::sync::Arc::new(weights),
+                            to_part: Affine::IDENTITY,
+                        });
+                    }
+                    s
+                } else if node.op == "body_plan" {
+                    let (built_plan, piece) = ctx.body_plan_built(node)?;
+                    let bone_names: Vec<String> = built_plan.rig.bones.iter().map(|b| b.name.clone()).collect();
+                    let bone_parents: Vec<Option<usize>> = built_plan.rig.bones.iter().map(|b| b.parent).collect();
+                    let (s, joints, weights) = match piece {
+                        "body" => (built_plan.body, built_plan.body_joints, built_plan.body_weights),
+                        "extras" => (built_plan.extras, built_plan.extra_joints, built_plan.extra_weights),
+                        _ => {
+                            let mut s = built_plan.body;
+                            s.merge(&built_plan.extras);
+                            let mut j = built_plan.body_joints;
+                            j.extend_from_slice(&built_plan.extra_joints);
+                            let mut w = built_plan.body_weights;
+                            w.extend_from_slice(&built_plan.extra_weights);
+                            (s, j, w)
+                        }
+                    };
+                    tally.grow(&node.path, 0, s.triangle_count())?;
+                    check_extent(&s, &node.path)?;
+                    if !coarse && recipe.rig.is_some() {
+                        analytic_skin = Some(AnalyticSkin {
+                            source_bones: std::sync::Arc::new(bone_names),
+                            source_parents: std::sync::Arc::new(bone_parents),
                             positions: std::sync::Arc::new(s.positions.clone()),
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
@@ -2705,9 +2919,9 @@ fn build_parts(
                 } else {
                     ctx.shape(node)?
                 };
-                // Booleans, sculpts, `homo_head` and `homo_body` were painted as they were built
-                // (their own colours kept); everything else takes the part's colour.
-                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body") {
+                // Booleans, sculpts, `homo_head`, `homo_body` and `body_plan` were painted as they
+                // were built (their own colours kept); everything else takes the part's colour.
+                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan") {
                     shape.set_color(col);
                 }
                 let smooth = match &part.smooth_angle {
@@ -2909,6 +3123,8 @@ struct Ctx<'a> {
     /// The colour a part's boolean operands and uncoloured SDF nodes start in (the part's
     /// colour), so colours they are given themselves survive.
     paint: std::cell::Cell<Rgba>,
+    /// Recipes and `.plan.json` files available in the build's library.
+    library: Option<&'a BTreeMap<String, String>>,
 }
 
 fn axis_index(s: &str) -> usize {
@@ -3419,6 +3635,7 @@ impl Ctx<'_> {
             "sdf" | "figure" | "body" | "homo" => return self.sdf_shape(n),
             "homo_head" => return self.homo_head_shape(n),
             "homo_body" => return self.homo_body_shape(n),
+            "body_plan" => return self.body_plan_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };
@@ -3744,7 +3961,7 @@ pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String
     let style = Style::default();
     let vars = BTreeMap::new();
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None };
     let parser = Parser { style: &style, known: BTreeSet::new() };
     let node = parser.node("shape", shape, "body", caro::BODY_FIELDS, true)?;
     let plan = ctx.body_plan(&node)?;
@@ -3799,7 +4016,7 @@ pub struct Persons {
 pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style: &Style) -> Result<Persons, RecipeError> {
     let vars = eval_vars(recipe, values)?;
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]) };
+    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None };
     let (mut people, mut not_built) = (Vec::new(), Vec::new());
     for part in &recipe.parts {
         let Source::Shape(n) = &part.source else { continue };
@@ -3822,7 +4039,7 @@ mod caro;
 mod form;
 mod procgen;
 mod schema;
-pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE};
+pub use schema::{schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
