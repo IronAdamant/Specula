@@ -32,15 +32,15 @@ Every Part 4 library, mesh instrument, parametric human stage and plans-as-data 
 - **Cold visual & code audit:** independent `reviewer` + `sight-skeptic` signed off on all 14 merges, all 4 integration commits, the 3 pre-session commits (`8a12dc39`, `828a6165`, `48cdc945`), and **25+ rendered PNGs** inspected cold (3 trees, 3 vehicles, 5 Margo 2.5D shapes, 6 effect filmstrips, 10 human head/rig/body/anime/live sheets, 3 wolf & red fox sheets). Document guards (`cargo test -p specula-examen --test docs_links --test line_endings --test private_paths` and `--lib` with `-Dwarnings`) exit `0`.
 
 **What was NOT verified, named limits & deferred items:**
-- **Not pushed:** all work sits on local branch `m6-first-hour` only (`git push` was never run; awaiting owner review/go-ahead).
-- **Form/realism polish deferred (owner word, 2026-12-12):** minor base-style visual notes (mild cheek/zygoma crease, central ear convexity, lower-pelvis crease, straight rest thumb, wolf continuous-wall jaw slit rather than split lips, tall anime `smooth_angle: 30°` jaw/shoulder shading, 10–12% bare top tips on spruce/birch, coarse 8-px `pictura` preview dotted lightning side-leaders) are non-blocking and deferred to the pre-launch polish pass near the end of M6.
+- **Pushed to `origin/main` (2026-12-12, owner word):** fast-forwarded `main` to `7ac4a04a` and pushed (`3816961f..7ac4a04a`), followed by adding **Part 11b** in [docs/ROADMAP.md](docs/ROADMAP.md) (anatomical polish, base silhouettes for humans & creatures, plus parametric hair/fur and deterministic hair mechanics near the end of M6 before Part 12).
+- **Form/realism polish scheduled in Part 11b (owner word, 2026-12-12):** minor base-style visual notes (mild cheek/zygoma crease, central ear convexity, lower-pelvis crease, straight rest thumb, wolf continuous-wall jaw slit rather than split lips, tall anime `smooth_angle: 30°` jaw/shoulder shading, 10–12% bare top tips on spruce/birch, coarse 8-px `pictura` preview dotted lightning side-leaders) are non-blocking for Part 4 and tracked in **M6 Part 11b** ([docs/ROADMAP.md](docs/ROADMAP.md)) alongside parametric hair/fur and hair mechanics.
 - **Single-GPU host limit:** this laptop exposes only the discrete RTX 4090 (no active Intel iGPU), so `gi_check --adapter integrated` validated discrete fallback (`adapter_default: "high"`); re-verify iGPU tier-low default on a dual-GPU, macOS or Linux host.
 - **Long-running `#[ignore]` tests not re-run:** `the_skin_widths_over_review_4s_grid` (~1.7 h release), `measure_l0`, and `doc_table` writers were not re-run.
 - **Minor cold-agent UX notes:** an empty `--project` could emit a clearer `style.json` hint on first build, and `anim_set` docs could spell out `gait.stride` expectations explicitly.
 - **Untouched local state:** all pre-existing scratch folders, caches and worktrees were left untouched.
 
 **Where things stand & next step:**
-`m6-first-hour` is clean and verified through `195e4e52` (+ this doc commit). Next: owner review and push of `m6-first-hour` -> merge to `main` -> start **M6 Part 5**.
+`main` is pushed and clean through Part 4 exit (`7ac4a04a` + the Part 11b roadmap update). Next: start **M6 Part 5** (with **Part 11b** scheduled near the end of M6 for human/creature anatomical polish, base silhouettes, and parametric hair & hair mechanics).
 
 - **If you are another agent taking this over** (the owner, 2026-12-11: "I may have a different
   AI agent looking at this and taking over, then handing you back the details via their own
