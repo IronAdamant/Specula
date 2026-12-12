@@ -991,6 +991,12 @@ pub struct Env {
     pub grading_lut: crate::effects::AssetPath,
     /// Gravity, substeps, sleeping, 2D (see [`crate::physics`]).
     pub physics: crate::physics::PhysicsSettings,
+    /// The wind's last few changes, each from the world time it took effect at
+    /// ([`World::set_env`] records them): what effects drift by, so that a particle's place is a
+    /// function of the world and the time alone, never of which frames an engine happened to draw
+    /// (review 2 of the particle lane, finding 7). Saved and hashed when it holds a change; empty:
+    /// the wind has been as it is now for all time.
+    pub wind_history: specula_scintilla::eval::Wind,
 }
 
 impl Default for Env {
@@ -1000,6 +1006,7 @@ impl Default for Env {
             background: [0.10, 0.11, 0.13],
             grading_lut: crate::effects::AssetPath::NONE,
             physics: crate::physics::PhysicsSettings::default(),
+            wind_history: specula_scintilla::eval::Wind::NONE,
         }
     }
 }
@@ -1053,8 +1060,53 @@ impl Env {
         if let (Some(w), Json::Obj(pairs)) = (crate::effects::WindPatch::to_json_if_set(&l.wind), &mut out) {
             pairs.push(("wind".to_owned(), w));
         }
+        if let (Some(h), Json::Obj(pairs)) = (wind_history_json(&self.wind_history), &mut out) {
+            pairs.push(("wind_history".to_owned(), h));
+        }
         out
     }
+
+    /// The wind effects drift by: its recorded changes, or the wind now for all time.
+    pub fn effects_wind(&self) -> specula_scintilla::eval::Wind {
+        if self.wind_history.changes().is_empty() {
+            let w = &self.light.wind;
+            specula_scintilla::eval::Wind::steady(w.direction, w.strength, w.gust)
+        } else {
+            self.wind_history
+        }
+    }
+}
+
+/// A wind history as world files store it: `[[from, [x, y, z], strength, gust], ...]`, oldest
+/// first, bit-exact (`from` null for "all time before"); `None` when it holds no change.
+pub fn wind_history_json(w: &specula_scintilla::eval::Wind) -> Option<Json> {
+    let c = w.changes();
+    (!c.is_empty()).then(|| {
+        Json::arr(c.iter().map(|&(from, d, s, g)| Json::arr([if from.is_finite() { Json::from(from) } else { Json::Null }, Json::arr(d.map(Json::from)), Json::from(s), Json::from(g)])))
+    })
+}
+
+/// [`wind_history_json`] read back (a world file's `env.wind_history`).
+pub fn parse_wind_history(v: &Json) -> Result<specula_scintilla::eval::Wind, String> {
+    let bad = || format!("'wind_history' must be at most {} entries of [from (world seconds, or null for all time before), [x, y, z], strength, gust], oldest first", specula_scintilla::eval::WIND_CHANGES);
+    let items = v.as_array().filter(|a| a.len() <= specula_scintilla::eval::WIND_CHANGES).ok_or_else(bad)?;
+    let mut w = specula_scintilla::eval::Wind::NONE;
+    for it in items {
+        let a = it.as_array().filter(|a| a.len() == 4).ok_or_else(bad)?;
+        let from = match &a[0] {
+            Json::Null => f64::NEG_INFINITY,
+            x => x.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?,
+        };
+        let d = a[1].as_array().filter(|d| d.len() == 3).ok_or_else(bad)?;
+        let num = |x: &Json| x.as_f64().filter(|f| f.is_finite() && f.abs() <= 1.0e6).map(|f| f as f32).ok_or_else(bad);
+        let dir = [num(&d[0])?, num(&d[1])?, num(&d[2])?];
+        let before = w.changes().len();
+        w.change(from, dir, num(&a[2])?, num(&a[3])?);
+        if w.changes().len() == before {
+            return Err(format!("{}: in order of time, each different from the one before", bad()));
+        }
+    }
+    Ok(w)
 }
 
 /// Changes to the [`Env`]; `None` leaves a field as it is.
@@ -1077,6 +1129,9 @@ pub struct EnvPatch {
     pub ssao: Option<crate::effects::SsaoPatch>,
     pub wind: Option<crate::effects::WindPatch>,
     pub physics: Option<crate::physics::PhysicsPatch>,
+    /// The wind's recorded changes, as a world file holds them (only a load sets it: no tool
+    /// takes it; [`Env::wind_history`]).
+    pub wind_history: Option<specula_scintilla::eval::Wind>,
 }
 
 impl EnvPatch {
@@ -1133,6 +1188,9 @@ impl EnvPatch {
         }
         if let Some(p) = &self.physics {
             p.apply(&mut env.physics);
+        }
+        if let Some(h) = self.wind_history {
+            env.wind_history = h;
         }
     }
 }
@@ -2843,6 +2901,19 @@ impl World {
         check_env(patch)?;
         let before = self.env;
         patch.apply(&mut self.env);
+        // A change of the wind is recorded at the world time it takes effect (a loaded world
+        // brings its own history), so what effects drift by is the world's, not a frame's.
+        let (b, a) = (before.light.wind, self.env.light.wind);
+        // One set at the world's start (time 0, before anything has played: a game's set-up) is
+        // the wind for all time, as before histories existed, so such worlds hash as they did.
+        let now = self.world_time();
+        let at_start = now <= 0.0 && self.env.wind_history.changes().is_empty();
+        if patch.wind_history.is_none() && !at_start && (b.direction, b.strength, b.gust) != (a.direction, a.strength, a.gust) {
+            if self.env.wind_history.changes().is_empty() {
+                self.env.wind_history = specula_scintilla::eval::Wind::steady(b.direction, b.strength, b.gust);
+            }
+            self.env.wind_history.change(now, a.direction, a.strength, a.gust);
+        }
         self.revision += 1;
         self.count_move();
         self.record_env(before);
@@ -4993,6 +5064,17 @@ impl World {
         crate::effects::SsaoPatch::hash_if_set(&l.ssao, &mut h);
         crate::effects::WindPatch::hash_if_set(&l.wind, &mut h);
         crate::physics::PhysicsPatch::hash_if_set(&self.env.physics, &mut h);
+        // Only a world whose wind changed hashes its history (every other hashes as before).
+        let wind = self.env.wind_history.changes();
+        if !wind.is_empty() {
+            h.write_str("wind_history");
+            for &(from, d, s, g) in wind {
+                h.write_f64(from);
+                d.iter().for_each(|v| h.write_f32(*v));
+                h.write_f32(s);
+                h.write_f32(g);
+            }
+        }
         h.write_u64(self.persistent_len() as u64);
         HashRun { h, next: 0 }
     }

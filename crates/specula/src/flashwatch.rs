@@ -26,10 +26,17 @@
 //! in the half-resolution state (the window's red value is each 2x2 block's mean colour's);
 //! captures read every second pixel.
 //!
-//! **Warn only, for now.** The report says how many flashes, where and how much area; agents see
-//! it in `perf_frame`, `vfx_info` and sight packets, and an event is recorded when a failure
-//! starts. A *protect* mode for shipped games (dimming the contributions in the failing cells)
-//! is a seam: [`Mode::Protect`] is reserved (docs/design/VFX.md, an M6 shipping item).
+//! **Warn and Protect modes.** In `Mode::Warn` (default for editor/authoring), the report says
+//! how many flashes, where and how much area; agents see it in `perf_frame`, `vfx_info` and sight
+//! packets, and an event is recorded when a failure starts. In [`Mode::Protect`], the active
+//! deterministic [`Governor`] holds any cell at the 3-flash/s budget to its last safe state so
+//! nothing violating WCAG 2.3.1 reaches a viewer, and [`EffectGovernor`] dims excess combined cues
+//! and lightning pulses without dropping them.
+//!
+//! **One measure:** the per-texel state, the cells and the counting are
+//! `specula_scintilla::vigil`, the same code the measured flash check of an effect runs on the
+//! effect's own particles drawn on the CPU (`specula_scintilla::pictura`); this module feeds it
+//! the window's blocks and the captures' pixels.
 //!
 //! **Deterministic for captures:** a capture's state comes from its own pixels and its time is
 //! the simulation's (`time_s`), and each view (up to [`MAX_VIEWS`], least recently used out
@@ -39,17 +46,8 @@ use specula_core::Json;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender};
 
-/// Seconds a count looks back.
-const WINDOW_S: f64 = 1.0;
-/// Transitions kept per cell and kind (more than enough to see over three flashes a second).
-const KEEP: usize = 16;
-/// The threshold's area as a share of the viewport: a quarter of 341 × 256 on 1024 × 768.
-pub const AREA: f32 = 0.25 * (341.0 * 256.0) / (1024.0 * 768.0);
-/// Pixels across one block of the window's readback, and one cell.
-pub const BLOCK: u32 = 8;
-pub const CELL: u32 = 32;
-/// A cell makes a pattern transition when at least this share of its pixels made one.
-pub const PATTERN_SHARE: f32 = 0.25;
+pub use specula_scintilla::vigil::{half, Cells, EffectGovernor, GovernAction, GovernReport, Governor, History, Mode, Report, Watch, AREA, BLOCK, CELL, MAX_TRANSITIONS_PER_SEC, PATTERN_SHARE};
+
 /// Views whose capture histories are kept.
 pub const MAX_VIEWS: usize = 8;
 /// Events kept.
@@ -57,439 +55,12 @@ const MAX_EVENTS: usize = 32;
 /// Seconds without a new window grid before its report is stale (minimised, hidden).
 const STALE_S: f64 = 1.0;
 
-/// What the watch does with a failure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Off,
-    /// Report it (perf_frame, vfx_info, sight packets, an event).
-    Warn,
-    /// Reserved: dim what flashes (M6, for shipped games).
-    Protect,
-}
-
-/// A frame's cells: mean relative luminance and red value, and the share of their pixels that
-/// made a transition (general, red).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Cells {
-    pub width: u32,
-    pub height: u32,
-    pub lum: Vec<f32>,
-    /// `(R − G − B)` while saturated red (× 320 is the WCAG red value), else 0.
-    pub red: Vec<f32>,
-    pub lum_events: Vec<f32>,
-    pub red_events: Vec<f32>,
-}
-
-/// sRGB 8-bit to linear (a table; `dmath`, so the same bits everywhere).
-fn linear(c: u8) -> f32 {
-    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
-    LUT.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let c = i as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                specula_core::dmath::pow((c + 0.055) / 1.055, 2.4)
-            }
-        })
-    })[c as usize]
-}
-
-/// `(relative luminance, red value / 320)` of a linear colour (`shaders/flash.glsl`).
-fn measure(r: f32, g: f32, b: f32) -> (f32, f32) {
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let sum = r + g + b;
-    let red = if sum > 0.0 && r / sum >= 0.8 { (r - g - b).max(0.0) } else { 0.0 };
-    (lum, red)
-}
-
-/// A half float's value.
-pub fn half(h: u16) -> f32 {
-    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = i32::from((h >> 10) & 0x1f);
-    let frac = f32::from(h & 0x3ff);
-    sign * match exp {
-        0 => frac * (1.0 / 1024.0) * (1.0 / 16384.0),
-        31 => f32::INFINITY,
-        e => (1.0 + frac / 1024.0) * f32::from_bits(((e - 15 + 127) as u32) << 23),
-    }
-}
-
-impl Cells {
-    fn reset(&mut self, width: u32, height: u32) {
-        self.width = width;
-        self.height = height;
-        let n = (width * height) as usize;
-        for v in [&mut self.lum, &mut self.red, &mut self.lum_events, &mut self.red_events] {
-            v.clear();
-            v.resize(n, 0.0);
-        }
-    }
-
-    /// Cells from the window's blocks (`shaders/flash_cells.frag`: per 8x8 block, its mean
-    /// luminance and red value and its transition shares, each over its own pixels), each block
-    /// weighted by its pixels: every pixel of the image counts exactly once in its cell.
-    pub fn from_blocks(&mut self, halfs: &[u16], blocks: (u32, u32), extent: (u32, u32)) {
-        let per = CELL / BLOCK;
-        let (cw, ch) = (blocks.0.div_ceil(per), blocks.1.div_ceil(per));
-        self.reset(cw, ch);
-        let mut weight = vec![0.0f32; (cw * ch) as usize];
-        for by in 0..blocks.1 {
-            let rows = (extent.1 - (by * BLOCK).min(extent.1)).min(BLOCK);
-            for bx in 0..blocks.0 {
-                let cols = (extent.0 - (bx * BLOCK).min(extent.0)).min(BLOCK);
-                let n = (rows * cols) as f32;
-                let i = ((by * blocks.0 + bx) * 4) as usize;
-                let Some(px) = halfs.get(i..i + 4) else { continue };
-                let c = ((by / per) * cw + bx / per) as usize;
-                self.lum[c] += half(px[0]) * n;
-                self.red[c] += half(px[1]) * n;
-                self.lum_events[c] += half(px[2]) * n;
-                self.red_events[c] += half(px[3]) * n;
-                weight[c] += n;
-            }
-        }
-        self.normalise(&weight);
-    }
-
-    fn normalise(&mut self, weight: &[f32]) {
-        for (i, w) in weight.iter().enumerate() {
-            let k = 1.0 / w.max(1.0);
-            self.lum[i] *= k;
-            self.red[i] *= k;
-            self.lum_events[i] *= k;
-            self.red_events[i] *= k;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The per-texel state (the CPU mirror of `shaders/flash.glsl`, for captures)
-
-/// A texel's state: luminance and red value at their last extremes and their directions.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Texel {
-    lum: f32,
-    lum_dir: i8,
-    red: f32,
-    red_dir: i8,
-    started: bool,
-}
-
-fn counts_lum(a: f32, b: f32) -> bool {
-    (a - b).abs() >= 0.1 && a.min(b) < 0.8
-}
-
-fn counts_red(a: f32, b: f32) -> bool {
-    (a - b).abs() > 20.0 / 320.0
-}
-
-/// Moves extreme `ext` (direction `dir`) on to `v`; whether that was a transition.
-fn step(ext: &mut f32, dir: &mut i8, v: f32, counts: fn(f32, f32) -> bool) -> bool {
-    let before = *dir;
-    match *dir {
-        0 => {
-            if counts(*ext, v) {
-                *dir = if v > *ext { 1 } else { -1 };
-                *ext = v;
-            }
-        }
-        1 => {
-            if v > *ext {
-                *ext = v;
-            } else if counts(*ext, v) {
-                (*dir, *ext) = (-1, v);
-            }
-        }
-        _ => {
-            if v < *ext {
-                *ext = v;
-            } else if counts(*ext, v) {
-                (*dir, *ext) = (1, v);
-            }
-        }
-    }
-    *dir != before
-}
-
-/// One view's per-texel state, at half resolution.
-#[derive(Clone, Debug, Default)]
-pub struct History {
-    size: (u32, u32),
-    texels: Vec<Texel>,
-}
-
-impl History {
-    /// Moves every texel on from `rgba` (sRGB RGBA8, `width × height`, top row first; each
-    /// texel reads the top-left pixel of its 2x2 block) and fills `cells` (32-pixel cells,
-    /// every texel weighted by the pixels it stands for).
-    pub fn update(&mut self, rgba: &[u8], width: u32, height: u32, cells: &mut Cells) {
-        let (hw, hh) = (width.div_ceil(2), height.div_ceil(2));
-        let fresh = self.size != (width, height);
-        if fresh {
-            self.size = (width, height);
-            self.texels.clear();
-            self.texels.resize((hw * hh) as usize, Texel::default());
-        }
-        let per = CELL / 2;
-        let (cw, ch) = (hw.div_ceil(per), hh.div_ceil(per));
-        cells.reset(cw, ch);
-        let mut weight = vec![0.0f32; (cw * ch) as usize];
-        for y in 0..hh {
-            let rows = (height - 2 * y).min(2);
-            for x in 0..hw {
-                let n = ((width - 2 * x).min(2) * rows) as f32;
-                let i = (((2 * y) * width + 2 * x) * 4) as usize;
-                let (lum, red) = match rgba.get(i..i + 3) {
-                    Some(p) => measure(linear(p[0]), linear(p[1]), linear(p[2])),
-                    None => (0.0, 0.0),
-                };
-                let t = &mut self.texels[(y * hw + x) as usize];
-                let (mut el, mut er) = (false, false);
-                if t.started {
-                    el = step(&mut t.lum, &mut t.lum_dir, lum, counts_lum);
-                    er = step(&mut t.red, &mut t.red_dir, red, counts_red);
-                } else {
-                    *t = Texel { lum, red, started: true, ..Texel::default() };
-                }
-                let c = ((y / per) * cw + x / per) as usize;
-                cells.lum[c] += lum * n;
-                cells.red[c] += red * n;
-                cells.lum_events[c] += if el { n } else { 0.0 };
-                cells.red_events[c] += if er { n } else { 0.0 };
-                weight[c] += n;
-            }
-        }
-        cells.normalise(&weight);
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Counting
-
-/// Transitions of one signal in one cell.
-#[derive(Clone, Copy, Debug, Default)]
-struct Track {
-    started: bool,
-    dir: i8,
-    ext: f32,
-    lo: f32,
-    hi: f32,
-    times: Ring,
-}
-
-/// The last [`KEEP`] transition times.
-#[derive(Clone, Copy, Debug, Default)]
-struct Ring {
-    times: [f64; KEEP],
-    next: usize,
-    len: usize,
-}
-
-impl Ring {
-    fn push(&mut self, t: f64) {
-        self.times[self.next] = t;
-        self.next = (self.next + 1) % KEEP;
-        self.len = (self.len + 1).min(KEEP);
-    }
-
-    /// Flashes (pairs of transitions) in `(now − WINDOW_S, now]`.
-    fn flashes(&self, now: f64) -> u32 {
-        let n = (0..self.len).filter(|&k| self.times[(self.next + KEEP - 1 - k) % KEEP] > now - WINDOW_S).count();
-        (n / 2) as u32
-    }
-}
-
-impl Track {
-    /// Feeds a cell's mean; `counts(a, b)` says whether going from `a` to `b` is a transition.
-    fn feed(&mut self, v: f32, t: f64, counts: impl Fn(f32, f32) -> bool) {
-        if !self.started {
-            (self.started, self.ext, self.lo, self.hi) = (true, v, v, v);
-            return;
-        }
-        match self.dir {
-            0 => {
-                self.lo = self.lo.min(v);
-                self.hi = self.hi.max(v);
-                if v > self.lo && counts(self.lo, v) {
-                    (self.dir, self.ext) = (1, v);
-                    self.times.push(t);
-                } else if v < self.hi && counts(self.hi, v) {
-                    (self.dir, self.ext) = (-1, v);
-                    self.times.push(t);
-                }
-            }
-            1 => {
-                if v > self.ext {
-                    self.ext = v;
-                } else if counts(self.ext, v) {
-                    (self.dir, self.ext) = (-1, v);
-                    self.times.push(t);
-                }
-            }
-            _ => {
-                if v < self.ext {
-                    self.ext = v;
-                } else if counts(self.ext, v) {
-                    (self.dir, self.ext) = (1, v);
-                    self.times.push(t);
-                }
-            }
-        }
-    }
-}
-
-/// One cell's watch: its mean luminance and red value, and its pattern transitions.
-#[derive(Clone, Copy, Debug, Default)]
-struct CellWatch {
-    lum: Track,
-    red: Track,
-    lum_pattern: Ring,
-    red_pattern: Ring,
-}
-
-/// One frame's verdict.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Report {
-    /// Time of the last frame fed (seconds: wall time for the window, simulation time for captures).
-    pub time_s: f64,
-    /// Frames fed in the last second.
-    pub samples: u32,
-    /// Most flashes any cell made in the last second (general, red), from its mean or its pattern.
-    pub flashes: u32,
-    pub red_flashes: u32,
-    /// The most from patterns alone (texels flashing while the cell's mean stays).
-    pub pattern_flashes: u32,
-    /// Share of the viewport whose cells made more than three (general, red).
-    pub area: f32,
-    pub red_area: f32,
-    /// A failure: either share reaches [`AREA`].
-    pub over: bool,
-    /// No new frame for a while (the window minimised or hidden): `over` is cleared.
-    pub stale: bool,
-    /// The failing cells' bounding box, in the grid (`[x, y, w, h]` of `grid`).
-    pub region: Option<[u32; 4]>,
-    pub grid: [u32; 2],
-}
-
-impl Report {
-    pub fn to_json(&self) -> Json {
-        let r3 = |v: f32| Json::from((v * 1000.0).round() / 1000.0);
-        let mut j = Json::obj([
-            ("over", Json::from(self.over)),
-            ("flashes", Json::from(self.flashes)),
-            ("pattern_flashes", Json::from(self.pattern_flashes)),
-            ("area", r3(self.area)),
-            ("red_flashes", Json::from(self.red_flashes)),
-            ("red_area", r3(self.red_area)),
-            ("threshold_area", r3(AREA)),
-            ("samples_last_second", Json::from(self.samples)),
-            ("grid", Json::arr(self.grid.map(Json::from))),
-            ("time_s", Json::from((self.time_s * 1000.0).round() / 1000.0)),
-        ]);
-        if self.stale {
-            j.set("stale", Json::from(true));
-        }
-        if let Some(r) = self.region {
-            j.set("region", Json::arr(r.map(Json::from)));
-        }
-        j
-    }
-}
-
 /// A recorded failure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub seq: u64,
     pub source: &'static str,
     pub report: Report,
-}
-
-fn general(a: f32, b: f32) -> bool {
-    counts_lum(a, b)
-}
-
-fn red(a: f32, b: f32) -> bool {
-    counts_red(a, b)
-}
-
-/// The watch over one stream of frames (the window's, or one view's captures).
-#[derive(Clone, Debug)]
-pub struct Watch {
-    pub source: &'static str,
-    cells: Vec<CellWatch>,
-    grid: [u32; 2],
-    times: VecDeque<f64>,
-    pub report: Report,
-}
-
-impl Watch {
-    pub fn new(source: &'static str) -> Watch {
-        Watch { source, cells: Vec::new(), grid: [0, 0], times: VecDeque::new(), report: Report::default() }
-    }
-
-    /// Forgets the history (a resized view, time going back).
-    pub fn reset(&mut self) {
-        self.cells.clear();
-        self.times.clear();
-        self.report = Report::default();
-    }
-
-    /// Feeds a frame's cells at time `t`; returns whether a failure started.
-    pub fn feed(&mut self, cells: &Cells, t: f64) -> bool {
-        let grid = [cells.width, cells.height];
-        if grid != self.grid || self.times.back().is_some_and(|&last| t < last) {
-            self.reset();
-            self.grid = grid;
-        }
-        if self.times.back() == Some(&t) {
-            return false; // the same moment again (a repeated capture): nothing new
-        }
-        let n = (grid[0] * grid[1]) as usize;
-        self.cells.resize(n, CellWatch::default());
-        for (i, c) in self.cells.iter_mut().enumerate() {
-            c.lum.feed(cells.lum[i], t, general);
-            c.red.feed(cells.red[i], t, red);
-            if cells.lum_events[i] >= PATTERN_SHARE {
-                c.lum_pattern.push(t);
-            }
-            if cells.red_events[i] >= PATTERN_SHARE {
-                c.red_pattern.push(t);
-            }
-        }
-        self.times.push_back(t);
-        while self.times.front().is_some_and(|&f| f <= t - WINDOW_S) {
-            self.times.pop_front();
-        }
-        let was = self.report.over;
-        let per = 1.0 / n.max(1) as f32;
-        let mut rep = Report { time_s: t, samples: self.times.len() as u32, grid, ..Report::default() };
-        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-        for (i, c) in self.cells.iter().enumerate() {
-            let (pl, pr) = (c.lum_pattern.flashes(t), c.red_pattern.flashes(t));
-            let fl = c.lum.times.flashes(t).max(pl);
-            let fr = c.red.times.flashes(t).max(pr);
-            rep.flashes = rep.flashes.max(fl);
-            rep.red_flashes = rep.red_flashes.max(fr);
-            rep.pattern_flashes = rep.pattern_flashes.max(pl.max(pr));
-            if fl > 3 {
-                rep.area += per;
-            }
-            if fr > 3 {
-                rep.red_area += per;
-            }
-            if fl > 3 || fr > 3 {
-                let (x, y) = (i as u32 % grid[0], i as u32 / grid[0]);
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-            }
-        }
-        if x0 != u32::MAX {
-            rep.region = Some([x0, y0, x1 - x0 + 1, y1 - y0 + 1]);
-        }
-        rep.over = rep.area >= AREA || rep.red_area >= AREA;
-        self.report = rep;
-        rep.over && !was
-    }
 }
 
 /// One view's captures: their watch and per-texel history. It travels to the worker that feeds
@@ -618,6 +189,14 @@ pub struct FlashWatch {
     pub capture_ms: f64,
     /// Capture feeds that ran on workers.
     fed: (Sender<Fed>, Receiver<Fed>),
+    /// Active WCAG 2.3.1 per-cell frame governor (`Mode::Protect`).
+    pub governor: Governor,
+    /// Active stage 1c onset/light/loop cue governor (`Mode::Protect`).
+    pub effect_governor: EffectGovernor,
+    /// Frames actively clamped by the governor in `Mode::Protect`.
+    pub protected_frames: u64,
+    /// Cells clamped on the most recent governed frame.
+    pub last_clamped_cells: u32,
 }
 
 impl Default for FlashWatch {
@@ -636,11 +215,52 @@ impl Default for FlashWatch {
             window_ms: 0.0,
             capture_ms: 0.0,
             fed: std::sync::mpsc::channel(),
+            governor: Governor::new(),
+            effect_governor: EffectGovernor::new(),
+            protected_frames: 0,
+            last_clamped_cells: 0,
         }
     }
 }
 
 impl FlashWatch {
+    /// Switches the watch mode (`Off`, `Warn`, or `Protect`), resetting governor state on change.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.governor.reset();
+            self.effect_governor.reset();
+            self.last_clamped_cells = 0;
+        }
+    }
+
+    /// Governs an sRGB RGBA8 frame in place when in [`Mode::Protect`]; leaves pixels untouched in
+    /// [`Mode::Warn`] and [`Mode::Off`].
+    pub fn govern_frame(&mut self, rgba: &mut [u8], width: u32, height: u32, t: f64) -> GovernReport {
+        match self.mode {
+            Mode::Off => GovernReport::default(),
+            Mode::Warn => GovernReport { report: self.capture, protected: false, cells_clamped: 0, clamped_area: 0.0 },
+            Mode::Protect => {
+                let gr = self.governor.govern_rgba8(rgba, width, height, t);
+                self.last_clamped_cells = gr.cells_clamped;
+                if gr.protected {
+                    self.protected_frames += 1;
+                }
+                self.capture = gr.report;
+                gr
+            }
+        }
+    }
+
+    /// Governs a flash-producing effect onset, lightning stroke, or arc restrike (`Mode::Protect`
+    /// dims past 3 flashes/s or 5 s sustained runs; `Mode::Warn`/`Off` returns full gain `1.0`).
+    pub fn govern_cue(&mut self, t: f64, area: f32, is_light: bool) -> GovernAction {
+        if self.mode == Mode::Protect {
+            self.effect_governor.admit(t, area, is_light)
+        } else {
+            GovernAction { gain: 1.0, governed: false, flashes_1s: 0, reason: "ok" }
+        }
+    }
     /// The feed of a capture of view `view` (a hash of its camera and size) at simulation time
     /// `t`, to run where its pixels are ([`Feed::run`]); `None` when the watch is off. Each view
     /// keeps its own history (the least recently used of [`MAX_VIEWS`] goes).
@@ -744,6 +364,8 @@ impl FlashWatch {
             ("window", self.window.report.to_json()),
             ("capture", self.capture.to_json()),
             ("views", Json::from(self.views.len())),
+            ("protected_frames", Json::from(self.protected_frames)),
+            ("governed_cues", Json::from(self.effect_governor.dimmed_total)),
             ("cpu_ms", Json::obj([("window", Json::from((self.window_ms * 1000.0).round() / 1000.0)), ("capture", Json::from((self.capture_ms * 1000.0).round() / 1000.0))])),
             (
                 "events",
@@ -759,14 +381,6 @@ impl FlashWatch {
             j.set("window_unsupported", Json::from(u));
         }
         j
-    }
-}
-
-impl Watch {
-    /// Forgets the counts but keeps the report (marked stale by the caller).
-    fn reset_counts(&mut self) {
-        self.cells.clear();
-        self.times.clear();
     }
 }
 
@@ -973,5 +587,37 @@ mod tests {
             let h = specula_gpu::f16_bits(v);
             assert!((half(h) - v).abs() <= v.abs() * 1e-3 + 1e-6, "{v} -> {}", half(h));
         }
+    }
+
+    /// `Mode::Protect` governs both pixel frames (holding a 10 Hz strobe under WCAG 2.3.1 as
+    /// checked by an independent `Watch`) and rapid effect cues (dimming the 4th flash in 1 s),
+    /// reporting both in `to_json()`.
+    #[test]
+    fn mode_protect_governs_frames_and_cues() {
+        let (w, h) = (64u32, 32u32);
+        let white = frame(w, h, |_, _| [255, 255, 255]);
+        let black = frame(w, h, |_, _| [0, 0, 0]);
+        let mut fw = FlashWatch::default();
+        fw.set_mode(Mode::Protect);
+        let (mut ih, mut iw, mut ic) = (History::default(), Watch::new("check"), Cells::default());
+        for i in 0..30u32 {
+            let mut px = if i % 2 == 0 { white.clone() } else { black.clone() };
+            let t = f64::from(i) * 0.05;
+            fw.govern_frame(&mut px, w, h, t);
+            ih.update(&px, w, h, &mut ic);
+            iw.feed(&ic, t);
+            assert!(!iw.report.over && iw.report.flashes <= 3, "frame {i}: {:?}", iw.report);
+        }
+        assert!(fw.protected_frames > 0, "protect mode must clamp excess strobe frames");
+        // Cue governor: 3 full-gain strikes pass, 4th is dimmed.
+        for k in 0..3 {
+            assert!(!fw.govern_cue(0.1 * f64::from(k), 0.10, true).governed);
+        }
+        let fourth = fw.govern_cue(0.35, 0.10, true);
+        assert!(fourth.governed && fourth.gain <= EffectGovernor::DIMMED_GAIN, "{fourth:?}");
+        let j = fw.to_json(None);
+        assert_eq!(j.get("mode").and_then(Json::as_str), Some("protect"));
+        assert!(j.get("protected_frames").and_then(Json::as_u64).unwrap_or(0) > 0);
+        assert_eq!(j.get("governed_cues").and_then(Json::as_u64), Some(1));
     }
 }

@@ -1,0 +1,9 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'embers', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "Embers: a few hot sparks drifting up and wandering on the heat, dying orange.",
+    "emitters": [
+      {"name": "embers", "rate": 5, "lifetime": [1.4, 2.6], "shape": {"kind": "disc", "radius": 0.2}, "spread_deg": 25,
+       "speed": [0.5, 1.1], "gravity": [0, 0.35, 0], "drag": 0.6, "noise": {"strength": 0.45, "frequency": 0.9, "speed": 0.7},
+       "size": [[0, 0.05], [1, 0.025]], "color": [[0, "#ffd27a"], [0.5, "#ff7a1f"], [1, "#c2410c"]],
+       "alpha": [[0, 0], [0.08, 1], [0.8, 0.8], [1, 0]], "emissive": 4.5, "texture": "spark", "stretch": 0.05, "blend": "additive", "priority": 2}
+    ]}}

@@ -1,0 +1,8 @@
+{"effectus": 1,
+ "notes": "Sepulcra's own copy of the engine's old built-in effect 'sparks', exactly as it was before the library of effects: the game keeps its look while the library's entry of the same name changes.",
+ "effect": {"description": "Metal sparks: fast streaks thrown up, falling and dying on the ground.",
+    "emitters": [
+      {"name": "sparks", "rate": 18, "lifetime": [0.5, 1.1], "spread_deg": 40, "speed": [2, 4], "gravity": [0, -9.8, 0], "drag": 0.8,
+       "size": 0.04, "color": [[0, "#fff2c8"], [1, "#ff7a1f"]], "alpha": [[0, 1], [1, 0]], "emissive": 5, "texture": "spark",
+       "stretch": 0.04, "blend": "additive", "collide": {"ground": true, "mode": "kill"}, "priority": 1}
+    ]}}

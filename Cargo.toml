@@ -42,6 +42,7 @@ members = [
     "games/quaestio",
     "games/exemplum",
     "tools/examen",
+    "crates/specula-effectus",
     "crates/specula-elementa",
 ]
 
@@ -98,6 +99,7 @@ specula-corpus = { path = "crates/specula-corpus" }
 specula-formae = { path = "crates/specula-formae" }
 specula-exemplaria = { path = "crates/specula-exemplaria" }
 specula-elementa = { path = "crates/specula-elementa" }
+specula-effectus = { path = "crates/specula-effectus" }
 
 [profile.dev]
 opt-level = 1
@@ -152,6 +154,8 @@ opt-level = 2
 [profile.dev.package.specula-formae]
 opt-level = 2
 [profile.dev.package.specula-exemplaria]
+opt-level = 2
+[profile.dev.package.specula-effectus]
 opt-level = 2
 [profile.dev.package.specula]
 opt-level = 2

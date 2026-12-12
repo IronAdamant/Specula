@@ -161,6 +161,9 @@ fn fixture() -> Fix {
         wd.put_file("assets/recipes/fixture.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Recipe, Arc::from("{}"), 1, Arc::from("disk"))), true);
         // Taste state (the human's picks), as a rows' target.
         wd.put_file("assets/taste/onboarding.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Taste, Arc::from("{}"), 1, Arc::from("disk"))), true);
+        // The project's own effects: one that reads, one that does not (stage 1b of the library of effects).
+        wd.put_file("assets/effects/my_boom.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Effectus, Arc::from(r#"{"effectus": 1, "from": "explosion", "args": {"radius": 2}}"#), 1, Arc::from("disk"))), true);
+        wd.put_file("assets/effects/broken.json", Some(crate::project::ProjectFile::new(crate::project::FileKind::Effectus, Arc::from(r#"{"effectus": 1, "from": "no_such_entry"}"#), 1, Arc::from("disk"))), true);
         Ok(())
     })
     .unwrap();
@@ -679,8 +682,12 @@ const ROWS: &[(&str, Write, Expect)] = &[
         wd.spawn(g, "mallory").map(|_| ())
     }), Expect::Refused("claimed")),
     // The effect library (/vfx, the vfx_effect tag: only vfx_set) and the effect rules
-    // (crate::vfx::write_rules: effects named must exist; nothing may flash more than 3 times a
-    // second) on every checked path.
+    // (crate::vfx::write_rules: effects named must exist, their arguments in their ranges) on
+    // every checked path. A write is judged only by what is the same whenever it is asked (the
+    // lead, 2026-11-25): names, units, ranges, and the analytic flash rule where it needs no
+    // composition (a world effect's params). It never composes: a library entry with params is
+    // accepted on its names, units and ranges (crate::effectus_compose::on_caller checks an
+    // agent's own call on its connection thread first).
     ("world_spawn in /vfx", |f| spawn_at(f, MALLORY, "/vfx/sneak"), Expect::Refused("reserved")),
     ("world_spawn tagging an effect outside /vfx", |f| {
         let mut s = effect("glow", 0.05);
@@ -701,11 +708,46 @@ const ROWS: &[(&str, Write, Expect)] = &[
     ("world_spawn playing an effect there isn't", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("odd", "nowhere", 1.0, 1.0), "mallory").map(|_| ())), Expect::Refused("unknown_effect")),
     ("world_spawn playing an effect with params that flash", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("loud", "glow", 4.0, 20.0), "mallory").map(|_| ())), Expect::Refused("photosensitive")),
     ("world_spawn playing an effect calmly", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("quiet", "spark", 1.0, 1.0), "mallory").map(|_| ())), Expect::Allowed),
+    // The library of effects (crate::effectus): an entry's arguments are checked against it.
+    ("world_spawn playing a library entry with its arguments", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("blast", "explosion", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radius": 1}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
+    ("world_spawn playing a library entry with params (accepted on names, units and ranges)", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("sparky", "sparks", 4.0, 20.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"rate": 33.3}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
+    ("world_spawn playing a library entry with an argument it does not take", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("blast", "explosion", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radios": 1}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Refused("invalid_effect_args")),
+    // A project's own effect files are read by the effect rules while the files are lent out
+    // (the policy's own copy, read once per change of the files): under the world's rule, a
+    // component may play one; a file that does not read is refused, the world as it was.
+    ("world_spawn playing a project effect under the world's rule", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("mine", "my_boom", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"debris": 4, "seed": 9}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
+    ("world_spawn playing a project effect file that does not read", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(playing("broke", "broken", 1.0, 1.0), "mallory").map(|_| ())), Expect::Refused("invalid_effect_file")),
     ("world_set turning an instance's params up until it flashes", |f| agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
         let mut v = specula_scintilla::VfxSpec::new("glow");
         (v.params.rate, v.params.size) = (4.0, 20.0);
         wd.update(&EntityKey::Path("/lamp".into()), UpdateSpec { vfx: Some(Some(v)), ..UpdateSpec::default() }, "mallory").map(|_| ())
     }), Expect::Refused("photosensitive")),
+    // An argument set inside its ranges is accepted without being composed (a write composes
+    // nothing): composed on a worker, drawn when it is back, and one that then fails to compose
+    // is not drawn and is said in the frame's problems (vfx::tests). The same for a library
+    // entry whose params would flash: the rule needs the composed effect, so the write takes
+    // names, units and ranges; the rule's figure is reported with the composition.
+    ("world_spawn playing a library entry with in-range arguments nobody composed (not composed by the write)", |f| agent(f, MALLORY, Kind::Spawn, Rule::World, |wd| {
+        let mut s = playing("lone", "fire", 1.0, 1.0);
+        s.vfx.as_mut().unwrap().args = Some(Json::parse(r#"{"radius": 0.0731, "height": 1.0919}"#).unwrap());
+        wd.spawn(s, "mallory").map(|_| ())
+    }), Expect::Allowed),
     // world_undo (Live::undo), forced (conflicts aside, claims always apply).
     ("world_undo of a change to a claimed entity", |f| undo(f, f.edit), Expect::Refused("claimed")),
     ("world_undo of a joint's removal onto a claimed body (M3)", |f| undo(f, f.unjoint), Expect::Refused("claimed")),
@@ -1382,4 +1424,20 @@ fn claim_notices_are_bounded_per_holder() {
     assert_eq!(f.sw.claim_notices(Some("alice"), 1000).as_array().unwrap().len(), crate::swarm::MAX_CLAIM_NOTICES);
     assert_eq!(f.sw.claim_notices_dropped("alice").0, 10, "alice's dropped notices are counted");
     assert_eq!(f.sw.claim_notices(Some("mallory"), 1000).as_array().unwrap().len(), 1, "mallory's notice survived alice's flood");
+}
+
+/// The project's effects the effect rules read are read once per change of the project's files
+/// and lent as a pointer: a hundred commits read them once (review 1 of the library of effects,
+/// major 2, had them read again by every commit).
+#[test]
+fn the_policys_lend_of_the_projects_effects_is_read_once_for_a_hundred_commits() {
+    let mut f = fixture();
+    let before = f.live.effects_reads();
+    for i in 0..100 {
+        let mut s = group(&format!("/lend{i}"));
+        s.vfx = Some(specula_scintilla::VfxSpec::new("fire"));
+        agent(&mut f, MALLORY, Kind::Spawn, Rule::World, |wd| wd.spawn(s, "mallory").map(|_| ())).unwrap();
+    }
+    assert!(f.live.effects_reads() - before <= 1, "read {} times for 100 commits", f.live.effects_reads() - before);
+    assert!(f.live.effects_reads() >= 1, "read at all");
 }

@@ -78,6 +78,11 @@ pub const READ_BY_TESTS: &[&str] = &[
     // homo_unheld.rs holds its unheld measures and the sexes' ratios to the tables of what the
     // person is held to and what it is not.
     "docs/design/FABRICA.md",
+    // crates/specula-effectus/tests/doc_table.rs holds the library of effects' table of built entries.
+    "docs/design/EFFECTUS.md",
+    // crates/specula-effectus (src/tests.rs, tests/doc_table.rs) resolves every filed source of the
+    // library of effects against the research library's files, sections and rows.
+    "docs/research/library/",
 ];
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever
@@ -312,6 +317,40 @@ mod tests {
             ("crates/specula-model/examples/preview.rs", "docs/fidelity/sepulcra_t1_contact.png", "a picture the example writes"),
             ("crates/specula-model/src/homo.rs", "FABRICA.md", "a word the note to a caller must carry, held by a test; no file is read by it"),
             ("crates/specula-model/tests/homo_bodies.rs", "FABRICA.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "J11-fireballs-and-flames.md", "a file name the grammar's unit test parses; it reads no file"),
+            ("crates/specula-effectus/src/fontes.rs", "J11-fireballs-and-flames.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-A-angles-at-rest.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-A-angles-at-rest.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-MATH-procedural-generation.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-MATH-procedural-generation.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-README-as-delivered.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R10-blocked-downloads-ALTERNATIVES.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-00-dryad-DS1-DS3.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-00-dryad-DS1-DS3.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-2A-Q8-footfalls.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-2A-Q8-footfalls.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-2A-quadruped-body-bulk-Q1-Q8.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-2A-quadruped-body-bulk-Q1-Q8.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-3b-primary-sources.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-3b-primary-sources.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-4b-unverified-rows.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-4b-unverified-rows.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-5b-README-as-delivered.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-5b-browser-downloads.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-5b-browser-downloads.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-CHECK-animals.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-CHECK-rest.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-blocked-downloads-ALL.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R7-blocked-downloads-ALTERNATIVES.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-C3-flame-puffing-and-height-addendum.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-C3-flame-puffing-and-height-addendum.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-D3-drinking-vessel-proportions.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-D3-drinking-vessel-proportions.md.verify.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-D3-vessel-forms-MPRG-1998.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-README-as-delivered.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "R8-blocked-downloads-ALTERNATIVES.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "X1-grammar-test.md", "the same"),
+            ("crates/specula-effectus/src/fontes.rs", "X1-grammar-test.md.verify.md", "the same"),
         ];
         // (source, quoted text, the listed path it is): a file named without its folder.
         const IS: &[(&str, &str, &str)] = &[
@@ -319,6 +358,8 @@ mod tests {
             ("crates/specula/tests/dll_owners.rs", "AGENTS.md", "AGENTS.md"),
             ("games/sepulcra-app/tests/review.rs", "AGENTS.md", "AGENTS.md"),
             ("games/sepulcra-app/tests/prop_cells.rs", "sepulcra/DESIGN.md", "games/sepulcra/DESIGN.md"),
+            ("crates/specula-effectus/tests/doc_table.rs", "J11-fireballs-and-flames.md", "docs/research/library/J11-fireballs-and-flames.md"),
+            ("crates/specula-effectus/tests/doc_table.rs", "J11-fireballs-and-flames.md.verify.md", "docs/research/library/J11-fireballs-and-flames.md.verify.md"),
         ];
         // The tooling names documents and has a step called "docs"; its tests are the document
         // guards, which read every document: that is what they do.

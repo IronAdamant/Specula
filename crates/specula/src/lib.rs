@@ -145,6 +145,9 @@ mod memory_tools;
 mod formae_tools;
 mod exemplar_tools;
 mod catalog_names;
+pub mod effectus;
+mod effectus_compose;
+mod effectus_tools;
 pub mod launch_cli;
 pub mod launch_client;
 pub mod launch_engine;
@@ -893,6 +896,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_studio(Arc::clone(&engine.studio.shared))
                 .with_content(Arc::clone(&content))
                 .with_audio(Arc::clone(&audio))
+                .with_effects(Arc::clone(&engine.vfx.library.published))
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
                 .with_start_gate(Arc::clone(&start_gate));
             engine.scopes = Some(tools.shared_scopes());
@@ -2080,6 +2084,7 @@ impl Engine {
             // World-space effects' tracks (cosmetic: read only), as of the tick's end.
             let tick_end = self.world.world_time() + 1.0 / f64::from(self.clock.hz());
             self.vfx.tick(&self.world, self.world_generation, tick_end);
+            self.compose_effects_later();
             self.check_world_replaced();
             self.clock.finish_tick();
             {
@@ -4256,7 +4261,7 @@ impl Engine {
                     "the window flashes: up to {} flashes (red {}) in the last second over {:.1}% of the view (WCAG 2.3.1 allows 3, over at most {:.1}%)",
                     r.flashes,
                     r.red_flashes,
-                    r.area.max(r.red_area) * 100.0,
+                    r.any_area * 100.0,
                     flashwatch::AREA * 100.0
                 ))),
             ]));

@@ -913,6 +913,13 @@ pub struct Live {
     unseen_replacement: bool,
     /// Reserved data the hosted game's own calls wrote (reported, not refused).
     game_reserved: u64,
+    /// The project's effect files and palette as last read (once per change of the files): the
+    /// effect rules read them while a writer runs with the files lent out, and a lend is a
+    /// pointer's copy ([`crate::effectus::lend`]).
+    effects: Option<Arc<crate::effectus::Effects>>,
+    /// Times `effects` was read again (once per change of the project's files: a test holds
+    /// that a hundred commits read them once).
+    effects_reads: u64,
 }
 
 impl Deref for Live {
@@ -975,13 +982,19 @@ impl Live {
         world.mark_live();
         world.set_sealed(true);
         let (models, limits) = (world.model_source().cloned(), world.shape_limits());
-        Live { world, strays: 0, models, limits, replaced: 0, last_replaced: None, unseen_replacement: false, game_reserved: 0 }
+        Live { world, strays: 0, models, limits, replaced: 0, last_replaced: None, unseen_replacement: false, game_reserved: 0, effects: None, effects_reads: 0 }
     }
 
     /// Times a writer replaced the live world wholesale (bugs; 0 in a healthy run), and the
     /// entry point and tick of the last time, for engine_info.
     pub(crate) fn replacements(&self) -> (u64, Option<&(String, u64)>) {
         (self.replaced, self.last_replaced.as_ref())
+    }
+
+    /// Times the project's effects were read for the effect rules (once per change of its files).
+    #[cfg(test)]
+    pub(crate) fn effects_reads(&self) -> u64 {
+        self.effects_reads
     }
 
     /// Reserved data the hosted game's own calls wrote (reported, never refused).
@@ -1002,6 +1015,20 @@ impl Live {
     /// entity) is a hidden write; the engine's settings it moved are put back.
     fn guarded<T>(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, files: Files, records: Records, f: impl FnOnce(&mut dyn WorldWrite, &mut Swarm) -> T) -> (T, Found) {
         let (epochs, clock, files_revision, moves) = (self.world.epochs(), self.world.clock_parts(), self.world.files_revision(), self.world.moves());
+        // The project's effect files and palette stay readable to the effect rules
+        // (`crate::vfx::write_rules`) while the files are lent: a component may name a project
+        // effect whatever rule writes it. They are read once per change of the files and kept
+        // here (the policy's own, not the world's), so a lend is a pointer's copy. They are
+        // not handed to the rules as an argument: a module's own requests reach the rules
+        // (`module_request`) from inside the module host's call with nothing but the world's
+        // handle, and the effects can't be a field of the world (rule 13); the lend is
+        // read-only, on this thread only, and put back on drop and on unwind.
+        let _effects = (files == Files::Lent).then(|| {
+            if crate::effectus::Effects::current(&mut self.effects, &self.world) {
+                self.effects_reads += 1;
+            }
+            crate::effectus::lend(self.effects.clone().unwrap_or_default())
+        });
         let keep = match files {
             Files::Lent => self.world.lend_files(),
             Files::Kept => self.world.files_snapshot(),
