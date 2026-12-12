@@ -1,0 +1,85 @@
+{
+  "kind": 1,
+  "name": "viper",
+  "plan": "chain",
+  "about": "a heavy-bodied terrestrial viper with a triangular head and lateral-undulation slither",
+  "aliases": ["snake", "serpent", "adder"],
+  "licence": "MIT OR Apache-2.0",
+  "body_form": "snake",
+  "undulation": "lateral_undulation",
+  "size": {
+    "body_length": {
+      "mean": 1.20,
+      "sd": 0.14,
+      "range": [0.80, 1.75],
+      "unit": "m",
+      "source": "Marvi, Bridges and Hu 2013, J R Soc Interface 10:20130188 (docs/research/library/C5-fish-snakes.md 3.4): adult Bitis gabonica 1.20 m total length; range adult viperid span"
+    }
+  },
+  "numbers": {
+    "head_length": {
+      "share": 0.055,
+      "own": "triangular viperid head length not in delivered C5 or R7-2E tables (R7-2E Not Found); 5.5% of total length"
+    },
+    "head_width": {
+      "share": 0.042,
+      "own": "broad triangular viperid head wider than the neck behind it; not in delivered tables (R7-2E Not Found)"
+    },
+    "body_depth": {
+      "share": 0.038,
+      "own": "heavy-bodied viperid midbody vertical diameter not in delivered tables (R7-2E Not Found)"
+    },
+    "body_width": {
+      "share": 0.046,
+      "own": "broad flattened ventral viperid body width not in delivered tables (R7-2E Not Found)"
+    },
+    "tail_share": {
+      "share": 0.16,
+      "own": "viperid tail share anchored to Szyndlar and Georgalis 2023 non-caenophidian caudal vertebra ratios 0.13-0.24 (R7-2E Q23, R7-CHECK-animals) and Jayne 2020 (C5 3.1)"
+    },
+    "fin_span": {
+      "share": 0.01,
+      "own": "snakes carry no pectoral fins; minimal placeholder inside chain plan bounds"
+    },
+    "dorsal_height": {
+      "share": 0.005,
+      "own": "snakes carry no dorsal fin; minimal placeholder inside chain plan bounds"
+    },
+    "caudal_height": {
+      "share": 0.01,
+      "own": "snakes taper to a conical tail with no caudal fin; minimal placeholder inside chain plan bounds"
+    },
+    "wave_length": {
+      "share": 0.40,
+      "source": "Hu et al. 2009, PNAS 106:10081 (docs/research/library/C5-fish-snakes.md 3.2): terrestrial snake lateral undulation wavelength 0.40 +/- 0.1 L"
+    },
+    "wave_amplitude": {
+      "share": 0.10,
+      "source": "Hu et al. 2009, PNAS 106:10081 (docs/research/library/C5-fish-snakes.md 3.2): terrestrial snake lateral undulation half-amplitude 0.10 +/- 0.03 L"
+    }
+  },
+  "roles": {
+    "coat": "#5d5538",
+    "underside": "#cec3a0",
+    "claw": "#2c261c",
+    "eye": "#c88628"
+  },
+  "motion": {
+    "slither": {
+      "preset": "lateral_undulation",
+      "source": "Hu et al. 2009, PNAS 106:10081 (docs/research/library/C5-fish-snakes.md 3.2)"
+    },
+    "idle": {
+      "own": "gentle grounded micro-undulation"
+    },
+    "attack": {
+      "own": "anterior viper strike lunge with jaw opening"
+    },
+    "hit": {
+      "own": "lateral flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto flank"
+    }
+  }
+}

@@ -51,7 +51,7 @@ use crate::set::AnimSet;
 use crate::skeleton::{Pose, Skeleton};
 
 /// Generator kinds.
-pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism"];
+pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism", "undulate", "flap", "glide"];
 /// Most keys a `keys` spec may list.
 pub const MAX_POSE_KEYS: usize = 256;
 /// Most bones a `chain` may simulate.
@@ -169,7 +169,10 @@ mod recoil;
 mod breathe;
 mod chain;
 mod mechanism;
-use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism};
+mod undulate;
+mod flap;
+pub use flap::{cruise_speed_ms, pennycuick_freq_hz, stroke_angle_deg};
+use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism, undulate::undulate, flap::{flap, glide}};
 
 /// Generates the clip a spec describes, for `skel`. Errors carry paths under `path`. Kinds that
 /// build on other clips (`chain`) need [`generate_in`].
@@ -1012,7 +1015,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
     };
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
-        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism") => LoopMode::Loop,
+        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism" | "undulate" | "flap" | "glide") => LoopMode::Loop,
         None => LoopMode::Once,
     };
     let looping = match o.str("loop")? {
@@ -1051,6 +1054,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
             parsed_body = Some(body);
             dur.clamp(0.05, 60.0)
         }
+        (None, None) if kind == "flap" && spec.get("mass_kg").is_some() => flap::pennycuick_auto_duration(&mut o, skel)?,
         (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
     // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted; a
@@ -1104,6 +1108,9 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         "recoil" => recoil(&mut o, skel, &body, &times, duration)?,
         "breathe" => breathe(&mut o, skel, &body, &times, duration)?,
         "mechanism" => mechanism(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
+        "undulate" => undulate(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
+        "flap" => flap(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
+        "glide" => glide(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
         "chain" => {
             let (set, id) = source.expect("chain has a source");
             chain(&mut o, set, id, &times, duration, looping)?

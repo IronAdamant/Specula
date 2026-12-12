@@ -42,8 +42,10 @@ use std::path::Path;
 /// `cabin_place`, `steer_lock`), changing only their printed values in `description`; before,
 /// 0xf0b9149ae75df7be, 0xc3d37cc174fa17c6, 0x765988440bf78741 and 0x394bf8a74e26f138.
 /// The 14 Stage Q quadruped kinds' 56 rows (`grey_wolf`, `red_fox`, `dog`, `house_cat`, `lion`,
-/// `horse`, `deer`, `cattle`, `boar`, `bear`, `elephant`, `rabbit`, `crocodile`, `lizard`) were
-/// added on 2026-12-12; none of the 32 existing rows moved.
+/// `horse`, `deer`, `cattle`, `boar`, `bear`, `elephant`, `rabbit`, `crocodile`, `lizard`) and the
+/// eight Stage C (`chain`: `viper`, `eel`, `trout`, `shark`) and Stage B (`bird`: `crow`, `eagle`,
+/// `duck`, `ostrich`) kinds' 32 rows were added on 2026-12-12 alongside Stage M; none of the 32
+/// existing rows moved.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -170,6 +172,39 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("lizard", Some(1), 0xfcaf3f4a5b82160f),
     ("lizard", Some(7), 0xfee7902f31f0825c),
     ("lizard", Some(42), 0x110b3bc2a29d01b3),
+    // Stages C & B chains/fish & birds (added 2026-12-12).
+    ("viper", None, 0xd129ed77665b571c),
+    ("viper", Some(1), 0x61932ee14e5d71a8),
+    ("viper", Some(7), 0x741fb1844de32169),
+    ("viper", Some(42), 0xaefbdec7fffd4c55),
+    ("eel", None, 0xe98784c093c6ed5d),
+    ("eel", Some(1), 0xef29329958b727f9),
+    ("eel", Some(7), 0x5c04834af00ecc26),
+    ("eel", Some(42), 0x9278348ab6887303),
+    ("trout", None, 0xaa23ed8f46b44980),
+    ("trout", Some(1), 0xe85a69b6f258a8c0),
+    ("trout", Some(7), 0x40d08eacf479a0cd),
+    ("trout", Some(42), 0xf381a3b0bc1ec262),
+    ("shark", None, 0x54c47a85f251f59c),
+    ("shark", Some(1), 0x32afa898a90ee90f),
+    ("shark", Some(7), 0x1c497b7ba7cf4c6f),
+    ("shark", Some(42), 0x94da32351f6afba1),
+    ("crow", None, 0xab7885e6459c0712),
+    ("crow", Some(1), 0x9bb9f31c274fab00),
+    ("crow", Some(7), 0x54deafd992968b5a),
+    ("crow", Some(42), 0xf44cf19e654ea827),
+    ("eagle", None, 0x35caadab7c52feab),
+    ("eagle", Some(1), 0x605b4bec38d74cd9),
+    ("eagle", Some(7), 0xe0e08e87b7ba4dd6),
+    ("eagle", Some(42), 0x18881044979fc283),
+    ("duck", None, 0x52a63d49f3bbba0c),
+    ("duck", Some(1), 0x814dd95906f3d53b),
+    ("duck", Some(7), 0xf3eedd7df87d486d),
+    ("duck", Some(42), 0xbe1fc59d1028bee0),
+    ("ostrich", None, 0xca365019a0f2b9b6),
+    ("ostrich", Some(1), 0xaaa62ffbc83a925d),
+    ("ostrich", Some(7), 0xfed7de048cc1784d),
+    ("ostrich", Some(42), 0xffc6841488ca3a82),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {
@@ -241,7 +276,19 @@ fn every_file_of_the_folder_is_built_in_and_nothing_built_in_is_missing() {
 /// two seeds).
 #[test]
 fn a_specimen_is_the_same_bytes_twice() {
-    for name in ["hand_cart", "small_car", "flatbed_truck"] {
+    for name in [
+        "hand_cart",
+        "small_car",
+        "flatbed_truck",
+        "viper",
+        "eel",
+        "trout",
+        "shark",
+        "crow",
+        "eagle",
+        "duck",
+        "ostrich",
+    ] {
         for seed in [None, Some(3), Some(77_777)] {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
         }

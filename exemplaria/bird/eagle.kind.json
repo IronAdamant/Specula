@@ -1,0 +1,102 @@
+{
+  "kind": 1,
+  "name": "eagle",
+  "plan": "bird",
+  "about": "a golden eagle raptor with a hooked beak, broad soaring wings, gliding bank and bipedal walk",
+  "aliases": ["aquila", "raptor", "hawk"],
+  "licence": "MIT OR Apache-2.0",
+  "wing_form": "soaring",
+  "beak_form": "hooked",
+  "flight": "soaring",
+  "size": {
+    "body_length": {
+      "mean": 0.42,
+      "sd": 0.03,
+      "range": [0.34, 0.52],
+      "unit": "m",
+      "own": "Aquila chrysaetos trunk length consistent with Alerstam 2007 mass 4.069 kg and Bohmer 2019 leg 347 mm (trunk length not directly tabulated)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.56,
+      "own": "raptor deep breast keel depth not tabulated in C3 or R7-2C (R7-2C Q14)"
+    },
+    "body_width": {
+      "share": 0.46,
+      "own": "raptor chest lateral breadth not tabulated in C3 or R7-2C (R7-2C Q14)"
+    },
+    "neck_length": {
+      "mean": 0.148,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Aquila chrysaetos cervical neck length 148 mm"
+    },
+    "head_length": {
+      "share": 0.22,
+      "own": "Aquila chrysaetos cranium length behind hooked raptor beak (R7-2C Q14 Not Found)"
+    },
+    "beak_length": {
+      "share": 0.16,
+      "own": "hooked raptor beak length (R7-2C Q14 Not Found)"
+    },
+    "wingspan": {
+      "mean": 2.03,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Aquila chrysaetos wingspan 2.03 m"
+    },
+    "wing_area": {
+      "mean": 0.597,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Aquila chrysaetos wing area 0.5970 m2 (AR 6.9)"
+    },
+    "mass_kg": {
+      "mean": 4.069,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Aquila chrysaetos body mass 4.069 kg"
+    },
+    "tail_length": {
+      "share": 0.78,
+      "own": "broad soaring raptor tail fan length (~0.33 m); not tabulated in delivered C3 or R7-2C tables"
+    },
+    "leg_length": {
+      "mean": 0.347,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Aquila chrysaetos femur 129 + tibiotarsus 129 + tarsometatarsus 89 = 347 mm"
+    },
+    "femur_share": {
+      "share": 0.372,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Aquila chrysaetos femur 129 / 347 mm"
+    },
+    "tarsus_share": {
+      "share": 0.256,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Aquila chrysaetos tarsometatarsus 89 / 347 mm"
+    }
+  },
+  "roles": {
+    "coat": "#4a3524",
+    "underside": "#7c5e3c",
+    "claw": "#d8a836",
+    "eye": "#dc9c24"
+  },
+  "motion": {
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Wang et al. 2011 (C3 1.2)"
+    },
+    "glide": {
+      "source": "Alerstam et al. 2007 (docs/research/library/C3-birds.md 2.1) and Stowers et al. 2017 (C3 5)"
+    },
+    "walk": {
+      "pattern": "biped_walk",
+      "froude": 0.15,
+      "own": "alternating terrestrial raptor walk anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with slow-walk Froude number from C2 2"
+    },
+    "idle": {
+      "own": "perched raptor idle with folded wings (C3 5)"
+    },
+    "attack": {
+      "own": "forward hooked-beak strike"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto ground"
+    }
+  }
+}

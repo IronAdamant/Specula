@@ -1,7 +1,9 @@
 //! The plans, one file each. A new plan is a file here and one line in [`PLANS`].
 
 pub mod arm;
+pub mod bird;
 pub mod box_creature;
+pub mod chain;
 pub mod hover;
 pub mod quadruped;
 pub mod rigid;
@@ -24,4 +26,6 @@ pub static PLANS: &[&dyn Plan] = &[
     &walker::PLAN,
     &skeleton::PLAN,
     &quadruped::PLAN,
+    &chain::PLAN,
+    &bird::PLAN,
 ];

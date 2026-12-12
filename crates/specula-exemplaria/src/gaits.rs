@@ -73,6 +73,18 @@ pub const PATTERNS: &[Pattern] = &[
         source: "Ashley-Ross 1994a, J Exp Biol 193:255: sprawling lateral-sequence diagonal-couplet walk (research C6 5)",
         walk: true,
     },
+    Pattern {
+        name: "biped_walk",
+        phases: &[("l", 0.0), ("r", 0.50)],
+        source: "Clark 1975; Verstappen, Aerts and Van Damme 2000; Andrada et al. 2015 (research C3 7): symmetric alternating avian biped stride",
+        walk: true,
+    },
+    Pattern {
+        name: "hop",
+        phases: &[("l", 0.0), ("r", 0.0)],
+        source: "Clark 1975; Verstappen, Aerts and Van Damme 2000; Provini and Hoefling 2020 (research C3 7): synchronous saltatorial passerine hop",
+        walk: false,
+    },
 ];
 
 /// The pattern of this name.
@@ -112,7 +124,8 @@ mod tests {
         let c = cycle(0.25, 0.62, true);
         assert!((c.stride - 0.93).abs() < 0.005 && (c.period - 0.75).abs() < 0.005 && (c.duty - 0.65).abs() < 0.005, "{c:?}");
         for p in PATTERNS {
-            assert_eq!(p.phases[0], ("lh", 0.0));
+            assert_eq!(p.phases[0].1, 0.0);
+            assert!(matches!(p.phases[0].0, "lh" | "l"));
             assert!(p.phases.iter().all(|(_, x)| (0.0..1.0).contains(x)));
         }
     }

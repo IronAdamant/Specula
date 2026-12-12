@@ -52,6 +52,14 @@ pub static ENTRIES: &[Entry] = &[
     Entry { path: "quadruped/rabbit.kind.json", text: include_str!("../../../exemplaria/quadruped/rabbit.kind.json") },
     Entry { path: "quadruped/crocodile.kind.json", text: include_str!("../../../exemplaria/quadruped/crocodile.kind.json") },
     Entry { path: "quadruped/lizard.kind.json", text: include_str!("../../../exemplaria/quadruped/lizard.kind.json") },
+    Entry { path: "chain/viper.kind.json", text: include_str!("../../../exemplaria/chain/viper.kind.json") },
+    Entry { path: "chain/eel.kind.json", text: include_str!("../../../exemplaria/chain/eel.kind.json") },
+    Entry { path: "chain/trout.kind.json", text: include_str!("../../../exemplaria/chain/trout.kind.json") },
+    Entry { path: "chain/shark.kind.json", text: include_str!("../../../exemplaria/chain/shark.kind.json") },
+    Entry { path: "bird/crow.kind.json", text: include_str!("../../../exemplaria/bird/crow.kind.json") },
+    Entry { path: "bird/eagle.kind.json", text: include_str!("../../../exemplaria/bird/eagle.kind.json") },
+    Entry { path: "bird/duck.kind.json", text: include_str!("../../../exemplaria/bird/duck.kind.json") },
+    Entry { path: "bird/ostrich.kind.json", text: include_str!("../../../exemplaria/bird/ostrich.kind.json") },
 ];
 
 impl Entry {

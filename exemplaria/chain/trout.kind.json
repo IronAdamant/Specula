@@ -1,0 +1,85 @@
+{
+  "kind": 1,
+  "name": "trout",
+  "plan": "chain",
+  "about": "a streamlined fusiform river trout with dorsal, pectoral and homocercal caudal fins and carangiform swimming",
+  "aliases": ["salmon", "fish", "salmo"],
+  "licence": "MIT OR Apache-2.0",
+  "body_form": "trout",
+  "undulation": "carangiform",
+  "size": {
+    "body_length": {
+      "mean": 0.38,
+      "sd": 0.045,
+      "range": [0.22, 0.65],
+      "unit": "m",
+      "own": "typical adult river Salmo trutta total length; Kara et al. 2011 (R7-2E Q24) reports morphometrics as percent of SL"
+    }
+  },
+  "numbers": {
+    "head_length": {
+      "share": 0.22,
+      "own": "anchored to Kara et al. 2011 Salmo trutta head length 24.5-26.2% SL (docs/research/library/R7-2E-chains.md Q24), converted to TL with 0.16 TL caudal fin share"
+    },
+    "head_width": {
+      "share": 0.105,
+      "own": "fusiform salmonid head breadth not tabulated in Kara et al. 2011 (R7-2E Q24)"
+    },
+    "body_depth": {
+      "share": 0.225,
+      "own": "anchored to Kara et al. 2011 Salmo trutta body depth 24.5-26.6% SL (docs/research/library/R7-2E-chains.md Q24), converted to TL with 0.16 TL caudal fin share"
+    },
+    "body_width": {
+      "share": 0.125,
+      "own": "laterally compressed fusiform salmonid body width (~55% of body depth); not tabulated in Kara et al. 2011"
+    },
+    "tail_share": {
+      "share": 0.22,
+      "own": "caudal peduncle and homocercal tail fan share of total length (R7-2E Q24)"
+    },
+    "fin_span": {
+      "share": 0.34,
+      "own": "paired trout pectoral fin span not tabulated in delivered R7-2E tables"
+    },
+    "dorsal_height": {
+      "share": 0.118,
+      "own": "trout dorsal fin height anchored to Kara et al. 2011 Salmo trutta dorsal fin base length DFL 12.9-13.9% SL and predorsal 44.6-47.6% SL (R7-2E Q24; fin height not separately tabulated)"
+    },
+    "caudal_height": {
+      "share": 0.23,
+      "own": "broad homocercal salmonid caudal fin height matching trunk depth (R7-2E Not Found)"
+    },
+    "wave_length": {
+      "share": 1.00,
+      "source": "Di Santo et al. 2021, PNAS 118(49):e2113206118 (docs/research/library/C5-fish-snakes.md 1.1 and R7-00 DS3): Salvelinus and Salmo trout body wavelength 1.00 L"
+    },
+    "wave_amplitude": {
+      "share": 0.11,
+      "source": "Di Santo et al. 2021 DS3 (docs/research/library/R7-00-dryad-DS1-DS3.md): Salmo trutta tail amplitude 0.241 BL p2p (~0.11-0.12 L half-amplitude)"
+    }
+  },
+  "roles": {
+    "coat": "#4c6250",
+    "underside": "#d8d4c4",
+    "claw": "#5c4c3a",
+    "eye": "#d4b448"
+  },
+  "motion": {
+    "swim": {
+      "preset": "carangiform",
+      "source": "Di Santo et al. 2021, PNAS 118(49):e2113206118 (docs/research/library/C5-fish-snakes.md 1.1 and R7-00 DS3)"
+    },
+    "idle": {
+      "own": "gentle stationary hovering scull"
+    },
+    "attack": {
+      "own": "darting forward bite lunge"
+    },
+    "hit": {
+      "own": "lateral flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto flank"
+    }
+  }
+}

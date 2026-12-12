@@ -1,0 +1,85 @@
+{
+  "kind": 1,
+  "name": "shark",
+  "plan": "chain",
+  "about": "a pelagic shark with a tall swept dorsal fin, wing-like pectorals, heterocercal tail and thunniform swimming",
+  "aliases": ["carcharhinus", "dogfish"],
+  "licence": "MIT OR Apache-2.0",
+  "body_form": "shark",
+  "undulation": "thunniform",
+  "size": {
+    "body_length": {
+      "mean": 2.20,
+      "sd": 0.24,
+      "range": [1.40, 3.60],
+      "unit": "m",
+      "own": "medium pelagic requiem-class shark total length; thunniform kinematics from Di Santo et al. 2021 (C5 1.1 and R7-00 DS3)"
+    }
+  },
+  "numbers": {
+    "head_length": {
+      "share": 0.21,
+      "own": "pointed conical shark snout to fifth gill slit not tabulated in delivered tables (R7-2E Not Found)"
+    },
+    "head_width": {
+      "share": 0.125,
+      "own": "broadened cranial shark breadth ahead of pectoral girdle (R7-2E Not Found)"
+    },
+    "body_depth": {
+      "share": 0.175,
+      "own": "streamlined torpedo pelagic shark trunk depth (R7-2E Not Found)"
+    },
+    "body_width": {
+      "share": 0.145,
+      "own": "fusiform pelagic shark trunk breadth (R7-2E Not Found)"
+    },
+    "tail_share": {
+      "share": 0.27,
+      "own": "peduncle and asymmetric heterocercal tail share of total length (R7-2E Not Found)"
+    },
+    "fin_span": {
+      "share": 0.46,
+      "own": "long swept hydrofoil pectoral fin span of a pelagic shark (R7-2E Not Found)"
+    },
+    "dorsal_height": {
+      "share": 0.135,
+      "own": "tall swept falcate first dorsal fin above mid-anterior trunk (R7-2E Not Found)"
+    },
+    "caudal_height": {
+      "share": 0.27,
+      "own": "tall heterocercal caudal fin vertical span (R7-2E Not Found)"
+    },
+    "wave_length": {
+      "share": 1.14,
+      "source": "Di Santo et al. 2021, PNAS 118(49):e2113206118 (docs/research/library/C5-fish-snakes.md 1.1): thunniform median body wavelength 1.14 L"
+    },
+    "wave_amplitude": {
+      "share": 0.095,
+      "source": "Di Santo et al. 2021 DS3 (docs/research/library/R7-00-dryad-DS1-DS3.md): Squalus acanthias tail 0.195 BL p2p (0.0975 L) and Thunnus albacares 0.178 BL p2p (0.089 L)"
+    }
+  },
+  "roles": {
+    "coat": "#4e5c68",
+    "underside": "#d6dade",
+    "claw": "#2e3842",
+    "eye": "#1e2228"
+  },
+  "motion": {
+    "swim": {
+      "preset": "thunniform",
+      "source": "Di Santo et al. 2021, PNAS 118(49):e2113206118 (docs/research/library/C5-fish-snakes.md 1.1 and R7-00 DS3)"
+    },
+    "idle": {
+      "own": "slow cruising scull"
+    },
+    "attack": {
+      "own": "forward shark bite lunge with ventral jaw opening"
+    },
+    "hit": {
+      "own": "lateral flinch recoil"
+    },
+    "death": {
+      "own": "sideways roll topple"
+    }
+  }
+}

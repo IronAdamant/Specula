@@ -1,0 +1,99 @@
+{
+  "kind": 1,
+  "name": "ostrich",
+  "plan": "bird",
+  "about": "a flightless cursorial ratite with tall 3-segment running legs, long S-curved neck and folded vestigial wings",
+  "aliases": ["struthio", "ratite", "emu"],
+  "licence": "MIT OR Apache-2.0",
+  "wing_form": "ratite",
+  "beak_form": "broad",
+  "flight": "flightless",
+  "size": {
+    "body_length": {
+      "mean": 0.85,
+      "sd": 0.06,
+      "range": [0.68, 1.05],
+      "unit": "m",
+      "own": "adult Struthio camelus trunk length consistent with Bohmer 2019 mass 128 kg and leg 1340 mm (trunk length not directly tabulated)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.66,
+      "own": "deep rounded ratite torso depth without flight keel (R7-2C Q14 Not Found)"
+    },
+    "body_width": {
+      "share": 0.56,
+      "own": "broad ovoid ratite torso width (R7-2C Q14 Not Found)"
+    },
+    "neck_length": {
+      "mean": 0.921,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Struthio camelus cervical neck length 921 mm"
+    },
+    "head_length": {
+      "share": 0.14,
+      "own": "small ratite cranium atop tall cervical neck (R7-2C Q14 Not Found)"
+    },
+    "beak_length": {
+      "share": 0.11,
+      "own": "short broad flattened ratite bill (R7-2C Q14 Not Found)"
+    },
+    "wingspan": {
+      "mean": 0.72,
+      "own": "vestigial plumed ratite wing spread held folded at the flanks (flightless; not tabulated in C3)"
+    },
+    "wing_area": {
+      "mean": 0.22,
+      "own": "vestigial plumed ratite wing area placeholder (flightless; not tabulated in C3)"
+    },
+    "mass_kg": {
+      "mean": 128.0,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Struthio camelus body mass 128.0 kg"
+    },
+    "tail_length": {
+      "share": 0.36,
+      "own": "plumed drooping ratite rump tail feathers (not tabulated in C3 or R7-2C)"
+    },
+    "leg_length": {
+      "mean": 1.34,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Struthio camelus femur 316 + tibiotarsus 551 + tarsometatarsus 473 = 1340 mm"
+    },
+    "femur_share": {
+      "share": 0.236,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Struthio camelus femur 316 / 1340 mm"
+    },
+    "tarsus_share": {
+      "share": 0.353,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Struthio camelus tarsometatarsus 473 / 1340 mm"
+    }
+  },
+  "roles": {
+    "coat": "#26262a",
+    "underside": "#e4dfd2",
+    "claw": "#c8a898",
+    "eye": "#38281c"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "biped_walk",
+      "froude": 0.20,
+      "own": "alternating cursorial bird walk anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with walking Froude number from C2 2"
+    },
+    "run": {
+      "froude": 0.85,
+      "own": "cursorial ground-bird running above walk-run transition anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with running Froude number from C2 2"
+    },
+    "idle": {
+      "own": "grounded cursorial idle with alert neck look"
+    },
+    "attack": {
+      "own": "forward ratite neck peck strike"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto ground"
+    }
+  }
+}
