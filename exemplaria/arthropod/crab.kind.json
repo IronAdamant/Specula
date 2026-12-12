@@ -1,0 +1,109 @@
+{
+  "kind": 1,
+  "name": "crab",
+  "plan": "arthropod",
+  "about": "shore/rock crab: wide flattened oval carapace broader than long, twin upright eyestalks, large forward-curving pincer chelipeds, and eight splayed walking legs",
+  "aliases": ["shore_crab", "rock_crab", "brachyuran"],
+  "licence": "MIT OR Apache-2.0",
+  "body_plan": "crab",
+  "leg_pairs": "four",
+  "head_feature": "claws",
+  "size": {
+    "body_length": {
+      "mean": 0.110,
+      "range": [0.086, 0.142],
+      "unit": "m",
+      "own": "adult shore/rock crab carapace length (no measured crab segment table opened in research C7 or R7-2F Not found)"
+    }
+  },
+  "numbers": {
+    "thorax_length": {
+      "share": 0.62,
+      "own": "dominant central brachyuran carapace length (no measured crab table in research C7 or R7-2F)"
+    },
+    "abdomen_length": {
+      "share": 0.20,
+      "own": "short tucked posterior carapace rim (no measured crab table in research C7 or R7-2F)"
+    },
+    "head_length": {
+      "share": 0.18,
+      "own": "anterior orbital margin of the carapace (no measured crab table in research C7 or R7-2F)"
+    },
+    "thorax_width": {
+      "share": 1.42,
+      "own": "wide brachyuran carapace broader laterally than long (no measured crab table in research C7 or R7-2F)"
+    },
+    "thorax_height": {
+      "share": 0.36,
+      "own": "flattened oval crab carapace thickness (no measured crab table in research C7 or R7-2F)"
+    },
+    "abdomen_width": {
+      "share": 0.78,
+      "own": "tapering posterior carapace breadth (no measured crab table in research C7 or R7-2F)"
+    },
+    "abdomen_height": {
+      "share": 0.26,
+      "own": "tucked rear carapace depth (no measured crab table in research C7 or R7-2F)"
+    },
+    "head_width": {
+      "share": 0.86,
+      "own": "wide frontal orbital margin spanning the eyestalks (no measured crab table in research C7 or R7-2F)"
+    },
+    "leg_length": {
+      "share": 1.12,
+      "own": "splayed walking-leg length across the four ambulatory pairs (no measured crab table in research C7 or R7-2F)"
+    },
+    "leg_girth": {
+      "share": 0.092,
+      "own": "armoured chitinous crab walking-leg diameter (no measured crab table in research C7 or R7-2F)"
+    },
+    "body_clearance": {
+      "share": 0.24,
+      "own": "low-slung coastal crab ventral clearance (no measured crab table in research C7 or R7-2F)"
+    },
+    "femur_share": {
+      "share": 0.34,
+      "own": "merus segment share of crab walking leg (no measured crab table in research C7 or R7-2F)"
+    },
+    "tibia_share": {
+      "share": 0.32,
+      "own": "carpus+propodus share of crab walking leg (no measured crab table in research C7 or R7-2F)"
+    },
+    "tarsus_share": {
+      "share": 0.24,
+      "own": "pointed dactylus tip share leaving 0.10 coxa clearance (no measured crab table in research C7 or R7-2F)"
+    },
+    "appendage_length": {
+      "share": 0.82,
+      "own": "large forward-curving front cheliped arm and crushing pincer length (no measured crab table in research C7 or R7-2F)"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.08, "own": "individual carapace breadth and claw bulk variation" },
+    "legs": { "spread": 0.06, "own": "individual walking-leg span variation" },
+    "head": { "spread": 0.07, "own": "individual frontal rim and cheliped reach variation" }
+  },
+  "roles": {
+    "coat": "#a23e2a",
+    "underside": "#dcc29e",
+    "eye": "#141418",
+    "claw": "#be5030"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "spider",
+      "froude": 0.25,
+      "own": "eight-leg alternating tetrapod gait anchored to octopod coordination in research C7 3"
+    },
+    "crawl": {
+      "pattern": "wave",
+      "froude": 0.14,
+      "own": "slow eight-leg metachronal wave crawl anchored to research C7 2-3"
+    },
+    "idle": {},
+    "attack": { "preset": "pinch" },
+    "hit": {},
+    "death": { "preset": "curl" }
+  },
+  "levels": { "near": 14000 }
+}

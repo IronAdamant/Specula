@@ -43,6 +43,10 @@ pub static ENTRIES: &[Entry] = &[
     Entry { path: "quadruped/rabbit.kind.json", text: include_str!("../../../exemplaria/quadruped/rabbit.kind.json") },
     Entry { path: "quadruped/crocodile.kind.json", text: include_str!("../../../exemplaria/quadruped/crocodile.kind.json") },
     Entry { path: "quadruped/lizard.kind.json", text: include_str!("../../../exemplaria/quadruped/lizard.kind.json") },
+    Entry { path: "arthropod/ant.kind.json", text: include_str!("../../../exemplaria/arthropod/ant.kind.json") },
+    Entry { path: "arthropod/beetle.kind.json", text: include_str!("../../../exemplaria/arthropod/beetle.kind.json") },
+    Entry { path: "arthropod/spider.kind.json", text: include_str!("../../../exemplaria/arthropod/spider.kind.json") },
+    Entry { path: "arthropod/crab.kind.json", text: include_str!("../../../exemplaria/arthropod/crab.kind.json") },
 ];
 
 impl Entry {

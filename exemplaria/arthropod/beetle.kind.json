@@ -1,0 +1,109 @@
+{
+  "kind": 1,
+  "name": "beetle",
+  "plan": "arthropod",
+  "about": "armoured rhinoceros beetle: broad domed elytra carapace, pronotum shield, curved dorsal cephalic horn, mandibles, and six stout legs",
+  "aliases": ["rhinoceros_beetle", "scarab", "coleopteran"],
+  "licence": "MIT OR Apache-2.0",
+  "body_plan": "insect",
+  "leg_pairs": "three",
+  "head_feature": "horn",
+  "size": {
+    "body_length": {
+      "mean": 0.080,
+      "range": [0.066, 0.096],
+      "unit": "m",
+      "own": "large adult rhinoceros/scarab beetle body length (no measured beetle table opened in research C7 or R7-2F Not found)"
+    }
+  },
+  "numbers": {
+    "thorax_length": {
+      "share": 0.32,
+      "own": "broad armoured beetle pronotum shield share (no measured beetle table in research C7 or R7-2F)"
+    },
+    "abdomen_length": {
+      "share": 0.52,
+      "own": "elongated domed armoured elytra shell covering the abdomen (no measured beetle table in research C7 or R7-2F)"
+    },
+    "head_length": {
+      "share": 0.16,
+      "own": "compact recessed armoured beetle head capsule (no measured beetle table in research C7 or R7-2F)"
+    },
+    "thorax_width": {
+      "share": 0.48,
+      "own": "broad pronotum breadth matching the anterior elytra rim (no measured beetle table in research C7 or R7-2F)"
+    },
+    "thorax_height": {
+      "share": 0.34,
+      "own": "domed pronotum depth (no measured beetle table in research C7 or R7-2F)"
+    },
+    "abdomen_width": {
+      "share": 0.56,
+      "own": "wide convex beetle elytra shell breadth (no measured beetle table in research C7 or R7-2F)"
+    },
+    "abdomen_height": {
+      "share": 0.42,
+      "own": "tall domed armoured elytra depth (no measured beetle table in research C7 or R7-2F)"
+    },
+    "head_width": {
+      "share": 0.28,
+      "own": "armoured beetle head breadth across compound eyes (no measured beetle table in research C7 or R7-2F)"
+    },
+    "leg_length": {
+      "share": 0.85,
+      "own": "sturdy beetle walking-leg length relative to body length (no measured beetle table in research C7 or R7-2F)"
+    },
+    "leg_girth": {
+      "share": 0.072,
+      "own": "heavy fossorial beetle femur diameter (no measured beetle table in research C7 or R7-2F)"
+    },
+    "body_clearance": {
+      "share": 0.20,
+      "own": "low-slung armoured beetle ventral clearance (no measured beetle table in research C7 or R7-2F)"
+    },
+    "femur_share": {
+      "share": 0.34,
+      "own": "insect femur share anchored to hexapod ranges in research C7 1 (no measured beetle table in R7-2F)"
+    },
+    "tibia_share": {
+      "share": 0.33,
+      "own": "insect tibia share anchored to hexapod ranges in research C7 1 (no measured beetle table in R7-2F)"
+    },
+    "tarsus_share": {
+      "share": 0.23,
+      "own": "insect tarsus share leaving 0.10 coxa clearance (no measured beetle table in research C7 or R7-2F)"
+    },
+    "appendage_length": {
+      "share": 0.38,
+      "own": "curved dorsal rhinoceros horn length (no measured beetle horn table in research C7 or R7-2F)"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "individual carapace dome width and leg stoutness variation" },
+    "legs": { "spread": 0.04, "own": "individual walking-leg reach variation" },
+    "head": { "spread": 0.08, "own": "individual rhinoceros horn and head variation" }
+  },
+  "roles": {
+    "coat": "#24322a",
+    "underside": "#483c30",
+    "eye": "#141212",
+    "claw": "#1c1816"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "tripod",
+      "froude": 0.25,
+      "own": "steady insect tripod walk anchored to Mendes et al. 2013 (research C7 2)"
+    },
+    "crawl": {
+      "pattern": "tetrapod",
+      "froude": 0.12,
+      "own": "slow heavy-armoured insect tetrapod gait anchored to Mendes et al. 2013 (research C7 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "gore" },
+    "hit": {},
+    "death": { "preset": "curl" }
+  },
+  "levels": { "near": 12000 }
+}

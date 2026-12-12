@@ -1,10 +1,10 @@
 //! Footfall patterns and dynamic similarity: a gait written in a plan's terms (a phase for each
 //! foot, at a Froude number), so its stride and period come from the specimen's own legs
-//! (docs/design/EXEMPLARIA.md, A.5; research C2).
+//! (docs/design/EXEMPLARIA.md, A.5; research C2, C6, C7).
 //!
-//! Legs are named `lh`, `lf`, `rh`, `rf` (left hind, left fore, right hind, right fore); phases
-//! are the fraction of the cycle at which each foot lands, with the left hind at 0 (research C2's
-//! convention).
+//! Quadruped legs are named `lh`, `lf`, `rh`, `rf` (left hind, left fore, right hind, right fore;
+//! `lh` at phase 0, research C2's convention). Arthropod legs are named front-to-back per side as
+//! `l1`..`l4` and `r1`..`r4` (research C7).
 
 use crate::draw::pow;
 
@@ -73,6 +73,39 @@ pub const PATTERNS: &[Pattern] = &[
         source: "Ashley-Ross 1994a, J Exp Biol 193:255: sprawling lateral-sequence diagonal-couplet walk (research C6 5)",
         walk: true,
     },
+    Pattern {
+        name: "tripod",
+        phases: &[("l1", 0.0), ("r2", 0.0), ("l3", 0.0), ("r1", 0.50), ("l2", 0.50), ("r3", 0.50)],
+        source: "Mendes et al. 2013, eLife 2:e00231, and Wahl et al. 2015, J Exp Biol 218:3055: alternating insect tripod gait (research C7 2)",
+        walk: false,
+    },
+    Pattern {
+        name: "tetrapod",
+        phases: &[("l3", 0.0), ("r2", 0.0), ("l2", 0.333), ("r1", 0.333), ("l1", 0.667), ("r3", 0.667)],
+        source: "Mendes et al. 2013, eLife 2:e00231: metachronal insect tetrapod gait (research C7 2)",
+        walk: true,
+    },
+    Pattern {
+        name: "wave",
+        phases: &[("l3", 0.0), ("l2", 0.167), ("l1", 0.333), ("r3", 0.50), ("r2", 0.667), ("r1", 0.833)],
+        source: "Mendes et al. 2013, eLife 2:e00231, and DeAngelis et al. 2019, eLife 8:e46409: metachronal hind-to-front wave gait (research C7 2)",
+        walk: true,
+    },
+    Pattern {
+        name: "spider",
+        phases: &[
+            ("l1", 0.0),
+            ("r2", 0.0),
+            ("l3", 0.0),
+            ("r4", 0.0),
+            ("r1", 0.50),
+            ("l2", 0.50),
+            ("r3", 0.50),
+            ("l4", 0.50),
+        ],
+        source: "Weihmann 2013, J Exp Biol 216:1745, Tables 2 and 3, and Silva-Pereyra et al. 2019, J Exp Biol 222:jeb196220: alternating tetrapod spider gait (research C7 3)",
+        walk: true,
+    },
 ];
 
 /// The pattern of this name.
@@ -112,8 +145,14 @@ mod tests {
         let c = cycle(0.25, 0.62, true);
         assert!((c.stride - 0.93).abs() < 0.005 && (c.period - 0.75).abs() < 0.005 && (c.duty - 0.65).abs() < 0.005, "{c:?}");
         for p in PATTERNS {
-            assert_eq!(p.phases[0], ("lh", 0.0));
-            assert!(p.phases.iter().all(|(_, x)| (0.0..1.0).contains(x)));
+            assert_eq!(p.phases[0].1, 0.0, "{}", p.name);
+            assert!(p.phases.iter().all(|(_, x)| (0.0..1.0).contains(x)), "{}", p.name);
+        }
+        for name in ["lateral_walk", "trot", "pace", "canter", "transverse_gallop", "rotary_gallop", "bound", "sprawl_walk"] {
+            assert_eq!(pattern(name).unwrap().phases[0], ("lh", 0.0));
+        }
+        for name in ["tripod", "tetrapod", "wave", "spider"] {
+            assert!(pattern(name).is_some(), "missing pattern {name}");
         }
     }
 }
