@@ -458,10 +458,10 @@ fn index_of(rows: &[(Kind, &str, &str)], aliases: usize) -> Json {
     }
     let rest = |out: &mut Vec<(&'static str, Json)>| {
         out.push(("aliases", Json::from(format!("{aliases} more words name these (cube, ball, donut, hexagon, pill...): formae_get takes them too"))));
-        out.push(("figure", Json::from("the measured human body: {\"op\": \"figure\"} as a recipe shape, or \"rig\": {\"figure\": {...}}; formae_list {\"figures\": true} gives its fields")));
+        out.push(("figure", Json::from("measured human: {\"op\": \"homo_body\"|\"homo_head\"|\"figure\"}, \"rig\": {\"homo\": {\"jaw\": true}}; formae_list {\"figures\": true} or formae_get {\"name\": \"homo_body\"}")));
         out.push((
             "ask",
-            Json::from("formae_get {\"name\": \"gear\"}: one form's parameters and snippets to paste. formae_list {\"family\": \"gear\"} or {\"word\": \"star\"}: rows to paste. A solid is a recipe shape {\"op\": \"form\", \"form\": NAME, \"args\": {...}}; a plane figure an outline {\"form\": NAME} (extrude, loft, lathe, sweep) or a shape2d item."),
+            Json::from("formae_get {\"name\": \"gear\"}: parameters & snippets. formae_list {\"family\": \"gear\"} or {\"word\": \"star\"}: rows. Solid: {\"op\": \"form\", \"form\": NAME, \"args\": {...}}; plane: outline {\"form\": NAME} (extrude, loft, lathe, sweep) or shape2d."),
         ));
     };
     // `shown`: the names a family's line keeps (`None`: all of them).
@@ -508,13 +508,108 @@ fn index_of(rows: &[(Kind, &str, &str)], aliases: usize) -> Json {
 /// What starts from the measured human figure, read from the modeller's own field tables.
 fn figures() -> Json {
     let fields = |shape: &str| Json::arr(specula_model::shape_fields(shape).unwrap_or_default().into_iter().map(|(n, req, takes)| Json::obj([("name", Json::from(n)), ("required", Json::from(req)), ("takes", Json::from(takes))])));
-    Json::arr([Json::obj([
-        ("name", Json::from("figure")),
-        ("what", Json::from("a measured human body (specula-corpus): a sex, a stature, a weight and named traits give its surface and its skeleton (docs/design/FIGURE.md)")),
-        ("as_shape", Json::from("{\"op\": \"figure\", ...}: a recipe part's shape")),
-        ("as_rig", Json::from("\"rig\": {\"figure\": {...}}: the same fields give the recipe's skeleton, eighteen bones that the motion tools know by name")),
-        ("fields", fields("figure")),
-    ])])
+    Json::arr([
+        Json::obj([
+            ("name", Json::from("figure")),
+            ("what", Json::from("a measured human body (specula-corpus): a sex, a stature, a weight and named traits give its surface and its skeleton (docs/design/FIGURE.md)")),
+            ("as_shape", Json::from("{\"op\": \"figure\", ...}: a recipe part's shape")),
+            ("as_rig", Json::from("\"rig\": {\"figure\": {...}}: the same fields give the recipe's skeleton, eighteen bones that the motion tools know by name")),
+            ("fields", fields("figure")),
+        ]),
+        Json::obj([
+            ("name", Json::from("homo_body")),
+            ("what", Json::from("complete watertight parametric human body (bald head, 5-finger hands, 5-toe feet, eyeballs) with 19-bone jaw rig, analytic skinning, and realistic|anime styles; formae_get {\"name\": \"homo_body\"} gives a ready-to-paste recipe")),
+            ("as_shape", Json::from("{\"op\": \"homo_body\", \"sex\": \"male\", \"stature\": 1.76, \"weight\": 78, \"style\": \"realistic\"}")),
+            ("as_rig", Json::from("\"rig\": {\"homo\": {\"sex\": \"male\", \"stature\": 1.76, \"weight\": 78, \"jaw\": true}} (add \"style\": \"anime\" to match anime proportions)")),
+            ("fields", fields("homo_body")),
+        ]),
+        Json::obj([
+            ("name", Json::from("homo_head")),
+            ("what", Json::from("watertight parametric human head (54 face landmarks, eyes, openable mouth) with neck/head/jaw analytic skinning; formae_get {\"name\": \"homo_head\"} gives a ready-to-paste recipe")),
+            ("as_shape", Json::from("{\"op\": \"homo_head\", \"sex\": \"female\", \"style\": \"realistic\"}")),
+            ("as_rig", Json::from("\"rig\": {\"homo\": {\"sex\": \"female\", \"jaw\": true}}")),
+            ("fields", fields("homo_head")),
+        ]),
+    ])
+}
+
+/// Ready-to-paste answer from `formae_get` for `"homo_body"` (and aliases `"human"`, `"person"`,
+/// `"character"`) or `"homo_head"` (and `"head"`), strictly under [`MAX_SHORT_BYTES`].
+fn human_figure_answer(op: &'static str, asked: &str) -> Result<Json, String> {
+    let fields: Vec<Json> = specula_model::shape_fields(op)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(n, req, takes)| Json::from(format!("{n}{}: {takes}", if req { " (required)" } else { "" })))
+        .collect();
+    let (about, recipe_json, shape_json, rig_json) = if op == "homo_body" {
+        let recipe = Json::parse(specula_model::SCHEMA_PERSON_EXAMPLE).map_err(|e| format!("person example: {e:?}"))?;
+        (
+            "watertight parametric human body (bald head, 5-finger hands, 5-toe feet, eyeballs) with 19-bone jaw rig and analytic skinning; resize by stature/weight/age/traits or morph style: realistic|anime",
+            recipe,
+            Json::obj([
+                ("op", Json::from("homo_body")),
+                ("sex", Json::from("male")),
+                ("stature", Json::from(1.76)),
+                ("weight", Json::from(78)),
+                ("style", Json::from("realistic")),
+            ]),
+            Json::obj([(
+                "homo",
+                Json::obj([
+                    ("sex", Json::from("male")),
+                    ("stature", Json::from(1.76)),
+                    ("weight", Json::from(78)),
+                    ("jaw", Json::from(true)),
+                ]),
+            )]),
+        )
+    } else {
+        let recipe = Json::obj([
+            ("name", Json::from("person_head")),
+            ("rig", Json::obj([("homo", Json::obj([("sex", Json::from("female")), ("jaw", Json::from(true))]))])),
+            (
+                "parts",
+                Json::arr([Json::obj([
+                    ("name", Json::from("head")),
+                    ("material", Json::from("painted")),
+                    ("shape", Json::obj([("op", Json::from("homo_head")), ("sex", Json::from("female")), ("style", Json::from("realistic"))])),
+                ])]),
+            ),
+        ]);
+        (
+            "watertight parametric human head (54 face landmarks, eyes, openable mouth) with neck/head/jaw analytic skinning and realistic|anime styles",
+            recipe,
+            Json::obj([("op", Json::from("homo_head")), ("sex", Json::from("female")), ("style", Json::from("realistic"))]),
+            Json::obj([("homo", Json::obj([("sex", Json::from("female")), ("jaw", Json::from(true))]))]),
+        )
+    };
+    let mut out: Vec<(&'static str, Json)> = vec![
+        ("name", Json::from(op)),
+        ("about", Json::from(about)),
+        (
+            "snippets",
+            Json::obj([
+                ("recipe", recipe_json),
+                ("recipe_shape", shape_json),
+                ("recipe_rig", rig_json),
+            ]),
+        ),
+        ("fields", Json::arr(fields)),
+    ];
+    if asked != op {
+        out.push(("alias_of", Json::from(op)));
+    }
+    out.push((
+        "next",
+        Json::from(format!(
+            "save snippets.recipe under assets/models/ and call model_build; add \"style\": \"anime\" on both shape and rig.homo for anime proportions; model_schema {{\"of\": \"{op}\"}} lists every field; anim_set + anim_check add and verify walk/idle motions"
+        )),
+    ));
+    let answer = Json::obj(out);
+    if answer.to_string().len() > MAX_SHORT_BYTES {
+        return Err(format!("the answer for '{op}' would pass {MAX_SHORT_BYTES} bytes"));
+    }
+    Ok(answer)
 }
 
 fn list_tool(args: &Json) -> Result<Json, String> {
@@ -602,6 +697,14 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     check_keys(args, "formae_get", &[&["name", "kind", "args", "detail", "view", "full"]])?;
     let name = text(args, "name", MAX_WORD)?.ok_or("'name' (a form's name or alias) is required")?;
     let kind = kind_arg(args)?;
+    if kind.is_none() || kind == Some(Kind::Solid) {
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "homo_body" | "human" | "person" | "character" => return human_figure_answer("homo_body", &lower),
+            "homo_head" | "head" => return human_figure_answer("homo_head", &lower),
+            _ => {}
+        }
+    }
     let found = look_up(&name, kind)?;
     let given = given(&found, args.get("args"), "formae_get")?;
     let detail = detail_of(args.get("detail"), "formae_get")?;
