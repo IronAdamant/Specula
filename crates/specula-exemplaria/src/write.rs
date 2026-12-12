@@ -415,6 +415,35 @@ impl BodyPlanBuilder {
         self
     }
 
+    /// Appends a uniform single-role closed sphere (e.g. a compound insect eye, spider ocellus,
+    /// or crab eyestalk bulb with no white vertebrate sclera) bound to `bone`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solid_sphere(
+        &mut self,
+        name: &str,
+        bone: &str,
+        center: [f64; 3],
+        radius: f64,
+        forward: [f64; 3],
+        mirror: bool,
+        scale_group: &str,
+        role: &str,
+    ) -> &mut Self {
+        self.spheres.push(Json::obj([
+            ("name", Json::from(name)),
+            ("bone", Json::from(bone)),
+            ("center", v3(center)),
+            ("radius", m(radius)),
+            ("forward", Json::arr(forward.map(ratio))),
+            ("mirror", Json::from(mirror)),
+            ("scale_group", Json::from(scale_group)),
+            ("base_role", Json::from(role)),
+            ("iris_role", Json::from(role)),
+            ("pupil_role", Json::from(role)),
+        ]));
+        self
+    }
+
     /// Expanded bone count (including mirrored twins when symmetry is mirrored).
     pub fn bone_count(&self) -> usize {
         self.bone_meta

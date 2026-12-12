@@ -1,0 +1,110 @@
+{
+  "kind": 1,
+  "name": "spider",
+  "plan": "arthropod",
+  "about": "tarantula spider (Grammostola rosea scale): two-part cephalothorax and plump abdomen with narrow pedicel, tactile pedipalps, four front eyes, and eight arched legs",
+  "aliases": ["tarantula", "arachnid", "mygalomorph"],
+  "licence": "MIT OR Apache-2.0",
+  "body_plan": "arachnid",
+  "leg_pairs": "four",
+  "head_feature": "pedipalps",
+  "size": {
+    "body_length": {
+      "mean": 0.0672,
+      "sd": 0.0071,
+      "range": [0.0625, 0.0754],
+      "unit": "m",
+      "source": "Hao et al. 2019, Applied Bionics and Biomechanics 2019:4617212, Table 1: Grammostola rosea body length 67.2 +- 7.1 mm, range 62.5-75.4 mm, n=3 (research R7-2F A2)"
+    }
+  },
+  "numbers": {
+    "thorax_length": {
+      "share": 0.34,
+      "own": "tarantula prosoma / cephalothorax share of total body length (Hao et al. 2019 Table 1 prints combined body length only, research R7-2F A2)"
+    },
+    "abdomen_length": {
+      "share": 0.50,
+      "own": "tarantula opisthosoma / abdomen share of total body length (combined into body length in research R7-2F A2)"
+    },
+    "head_length": {
+      "share": 0.16,
+      "own": "anterior ocular and cheliceral front of prosoma (combined into body length in research R7-2F A2)"
+    },
+    "thorax_width": {
+      "share": 0.36,
+      "own": "compact oval tarantula cephalothorax breadth (no measured width in research C7 or R7-2F)"
+    },
+    "thorax_height": {
+      "share": 0.24,
+      "own": "low rounded tarantula cephalothorax depth (no measured depth in research C7 or R7-2F)"
+    },
+    "abdomen_width": {
+      "share": 0.52,
+      "own": "plump rounded tarantula opisthosoma breadth (no measured width in research C7 or R7-2F)"
+    },
+    "abdomen_height": {
+      "share": 0.44,
+      "own": "plump rounded tarantula opisthosoma depth (no measured depth in research C7 or R7-2F)"
+    },
+    "head_width": {
+      "share": 0.26,
+      "own": "anterior prosoma breadth across chelicerae and eye cluster (no measured width in research C7 or R7-2F)"
+    },
+    "leg_length": {
+      "share": 0.815,
+      "source": "Hao et al. 2019, Applied Bionics and Biomechanics 2019:4617212, Table 1: Grammostola rosea mean whole-leg length 54.75 mm (L1 60.4, L2 50.4, L3 50.5, L4 57.7 mm) / 67.2 mm body = 0.815, n=3 (research R7-2F A2)"
+    },
+    "leg_girth": {
+      "share": 0.068,
+      "own": "stout mygalomorph femur diameter (no measured girth in research C7 or R7-2F)"
+    },
+    "body_clearance": {
+      "share": 0.23,
+      "own": "tarantula ventral clearance anchored to Eupalaestrus weijenberghi COM height 13.4-17.0 mm in Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 3 (research C7 3.13, R7-2F A1)"
+    },
+    "femur_share": {
+      "share": 0.28,
+      "own": "spider femur share anchored to Phidippus regius ~27.5% in Nabawy et al. 2018 Table 1 (research C7 1.22-1.24; Grammostola segment splits not in R7-2F A2)"
+    },
+    "tibia_share": {
+      "share": 0.34,
+      "own": "spider patella+tibia share anchored to Phidippus regius ~31% and Eupalaestrus weijenberghi Table 1 (research C7 1.15-1.24, R7-2F A1)"
+    },
+    "tarsus_share": {
+      "share": 0.27,
+      "own": "spider metatarsus+tarsus share anchored to Phidippus regius ~25% in Nabawy et al. 2018 Table 1 (research C7 1.22-1.24; R7-2F A1 tarsus column excluded as garbled)"
+    },
+    "appendage_length": {
+      "share": 0.38,
+      "own": "tarantula anterior pedipalp length (no measured pedipalp table in research C7 or R7-2F)"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.08, "own": "individual abdomen fullness and leg thickness variation" },
+    "legs": { "spread": 0.05, "own": "individual leg-length variation (within Hao et al. 2019 Table 1 leg SDs, research R7-2F A2)" },
+    "head": { "spread": 0.05, "own": "individual anterior prosoma and pedipalp variation" }
+  },
+  "roles": {
+    "coat": "#3e312a",
+    "underside": "#6a5446",
+    "eye": "#101012",
+    "claw": "#1c1614"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "spider",
+      "froude": 0.22,
+      "own": "alternating tetrapod spider gait anchored to Weihmann 2013 and Silva-Pereyra et al. 2019 (research C7 3, R7-2F A1/A4)"
+    },
+    "crawl": {
+      "pattern": "wave",
+      "froude": 0.12,
+      "own": "slow 8-leg metachronal stalking wave gait anchored to research C7 2-3"
+    },
+    "idle": {},
+    "attack": { "preset": "lunge" },
+    "hit": {},
+    "death": { "preset": "curl" }
+  },
+  "levels": { "near": 14000 }
+}

@@ -1,0 +1,109 @@
+{
+  "kind": 1,
+  "name": "ant",
+  "plan": "arthropod",
+  "about": "desert/worker ant (Cataglyphis fortis proportions): three-part body with pinched petiole waist, elbowed antennae, mandibles, and six long legs",
+  "aliases": ["worker_ant", "desert_ant", "formicid"],
+  "licence": "MIT OR Apache-2.0",
+  "body_plan": "insect",
+  "leg_pairs": "three",
+  "head_feature": "antennae",
+  "size": {
+    "body_length": {
+      "mean": 0.060,
+      "range": [0.052, 0.068],
+      "unit": "m",
+      "own": "scaled above real Cataglyphis fortis (~0.009 m) to meet the engine's 0.05 m leg-length and 4 mm lift motion-check envelope while preserving Guo et al. 2018 proportions (research C7 1.12-1.13)"
+    }
+  },
+  "numbers": {
+    "thorax_length": {
+      "share": 0.34,
+      "own": "narrow cursorial ant mesosoma (thorax mass 16.09% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
+    },
+    "abdomen_length": {
+      "share": 0.44,
+      "own": "bulbous oval ant gaster (abdomen mass 47.19% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
+    },
+    "head_length": {
+      "share": 0.22,
+      "own": "prognathous ant head capsule (head mass 21.75% of body in Guo et al. 2018, Sci Rep 8:2129, Table 2, research C7 1.13; no measured length split)"
+    },
+    "thorax_width": {
+      "share": 0.20,
+      "own": "slender insect thorax breadth (no measured width in research C7)"
+    },
+    "thorax_height": {
+      "share": 0.20,
+      "own": "slender arched ant mesosoma depth (no measured depth in research C7)"
+    },
+    "abdomen_width": {
+      "share": 0.34,
+      "own": "plump oval gaster breadth behind pinched petiole (no measured width in research C7)"
+    },
+    "abdomen_height": {
+      "share": 0.30,
+      "own": "oval gaster depth (no measured depth in research C7)"
+    },
+    "head_width": {
+      "share": 0.24,
+      "own": "broad mandibular ant head capsule (no measured width in research C7)"
+    },
+    "leg_length": {
+      "share": 1.07,
+      "own": "cursorial Cataglyphis fortis mean leg length (9.10 mm across front 7.44, mid 8.94, hind 10.93 mm in Guo et al. 2018 Table 1, research C7 1.12; body length not tabulated)"
+    },
+    "leg_girth": {
+      "share": 0.048,
+      "own": "slender chitinous ant femur diameter (no measured girth in research C7)"
+    },
+    "body_clearance": {
+      "share": 0.32,
+      "own": "elevated cursorial ant body clearance (no measured clearance in research C7)"
+    },
+    "femur_share": {
+      "share": 0.322,
+      "source": "Guo et al. 2018, Sci Rep 8:2129, Table 1 (model parameters): Cataglyphis fortis mean femur share (2.49+2.82+3.48)/(7.44+8.94+10.93) = 0.322 (research C7 1.12, R7-2F A3)"
+    },
+    "tibia_share": {
+      "share": 0.310,
+      "source": "Guo et al. 2018, Sci Rep 8:2129, Table 1 (model parameters): Cataglyphis fortis mean tibia share (2.33+2.74+3.40)/(7.44+8.94+10.93) = 0.310 (research C7 1.12, R7-2F A3)"
+    },
+    "tarsus_share": {
+      "share": 0.308,
+      "own": "Cataglyphis fortis tarsus share (0.340 in Guo et al. 2018, Sci Rep 8:2129, Table 1, research C7 1.12) trimmed by 0.032 to keep the rigged coxa socket at 0.060"
+    },
+    "appendage_length": {
+      "share": 0.48,
+      "own": "elbowed ant antennae length (no measured antenna length in research C7)"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual worker carapace and gaster fullness variation" },
+    "legs": { "spread": 0.05, "own": "individual leg-reach variation across workers" },
+    "head": { "spread": 0.05, "own": "individual head capsule and antenna variation" }
+  },
+  "roles": {
+    "coat": "#3e2418",
+    "underside": "#70422a",
+    "eye": "#121010",
+    "claw": "#241610"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "tripod",
+      "froude": 0.35,
+      "own": "alternating insect tripod gait anchored to Wahl et al. 2015 (N=388, research C7 2.12-2.17); Froude speed parameter is engine-chosen for macro leg scale"
+    },
+    "crawl": {
+      "pattern": "wave",
+      "froude": 0.14,
+      "own": "slow metachronal hind-to-front hexapod wave crawl anchored to Mendes et al. 2013 (research C7 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "curl" }
+  },
+  "levels": { "near": 12000 }
+}
