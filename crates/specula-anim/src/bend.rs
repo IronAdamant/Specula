@@ -258,6 +258,50 @@ pub fn human_sweeps(has_jaw: bool) -> Vec<JointSweep> {
     out
 }
 
+/// Full adult anatomical ROM joint sweeps (`docs/research/library/A5-joint-rom.md` &
+/// `A11-joint-ranges.md`) for the human rig (`figure::BONES`, +`jaw` when `has_jaw` is true):
+/// - Knee flexion `135°` (CDC 20-44 M `137.7°` / F `141.9°`, 38 CFR `140°`)
+/// - Elbow flexion `142°` (Dempster `142°`, CDC 20-44 M `144.6°` / F `150.0°`)
+/// - Hip flexion `125°` (38 CFR `125°`, CDC 20-44 M `130.4°` / F `133.8°`)
+/// - Shoulder flexion `170°` (CDC 20-44 M `168.8°` / F `172.0°`)
+/// - Shoulder abduction `170°` (`+135°` / `-135°` from the `35°` A-pose rest angle; MSIS 5th `172.6°`)
+/// - Ankle dorsiflexion `25°` / plantarflexion `45°`, wrist flexion `70°`, spine `45°`, chest `40°`,
+///   neck `40°`, head yaw `65°`, optional jaw `35°`.
+pub fn human_sweeps_full_rom(has_jaw: bool) -> Vec<JointSweep> {
+    let s = |name: &str, bone: &str, axis: [f32; 3], angle_deg: f32, steps: u32| JointSweep {
+        name: name.to_string(),
+        bone: bone.to_string(),
+        axis,
+        angle_deg,
+        steps,
+    };
+    let mut out = vec![
+        s("knee_l_flex_135", "shin_l", [1.0, 0.0, 0.0], 135.0, 3),
+        s("knee_r_flex_135", "shin_r", [1.0, 0.0, 0.0], 135.0, 3),
+        s("hip_l_flex_125", "thigh_l", [1.0, 0.0, 0.0], -125.0, 3),
+        s("hip_r_flex_125", "thigh_r", [1.0, 0.0, 0.0], -125.0, 3),
+        s("ankle_l_dorsi_25", "foot_l", [1.0, 0.0, 0.0], -25.0, 2),
+        s("ankle_l_plantar_45", "foot_l", [1.0, 0.0, 0.0], 45.0, 2),
+        s("elbow_l_flex_142", "forearm_l", [1.0, 0.0, 0.0], -142.0, 3),
+        s("elbow_r_flex_142", "forearm_r", [1.0, 0.0, 0.0], -142.0, 3),
+        s("shoulder_l_adduct_35", "upperarm_l", [0.0, 0.0, 1.0], -35.0, 2),
+        s("shoulder_r_adduct_35", "upperarm_r", [0.0, 0.0, 1.0], 35.0, 2),
+        s("shoulder_l_abduct_170", "upperarm_l", [0.0, 0.0, 1.0], 135.0, 3),
+        s("shoulder_r_abduct_170", "upperarm_r", [0.0, 0.0, 1.0], -135.0, 3),
+        s("shoulder_l_flex_170", "upperarm_l", [1.0, 0.0, 0.0], -170.0, 3),
+        s("shoulder_r_flex_170", "upperarm_r", [1.0, 0.0, 0.0], -170.0, 3),
+        s("wrist_l_flex_70", "hand_l", [1.0, 0.0, 0.0], -70.0, 2),
+        s("spine_flex_45", "spine", [1.0, 0.0, 0.0], 45.0, 2),
+        s("chest_twist_40", "chest", [0.0, 1.0, 0.0], 40.0, 2),
+        s("neck_nod_40", "neck", [1.0, 0.0, 0.0], 40.0, 2),
+        s("head_yaw_65", "head", [0.0, 1.0, 0.0], 65.0, 2),
+    ];
+    if has_jaw {
+        out.push(s("jaw_open_35", "jaw", [1.0, 0.0, 0.0], 35.0, 2));
+    }
+    out
+}
+
 /// Measures geometry bend metrics for one posed state of `mesh` on `skel`.
 ///
 /// Pass `active_bone` to also compute the capped local blend-zone volume ratio around that joint.

@@ -1134,8 +1134,19 @@ impl Ctx<'_> {
     /// the [`crate::homo::caput::BuiltHead`] and the requested piece (`"whole"`, `"head"`, `"eyes"`).
     pub(super) fn homo_head_built(&self, n: &Node) -> Result<(crate::homo::caput::BuiltHead, &'static str), RecipeError> {
         let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+        if !self.coarse {
+            if let Some(text) = crate::homo::limits_note(&body) {
+                self.tally.note(format!("{}: {text}", n.path));
+            }
+        }
         let man = crate::homo::Homo::new(&body, &shaping);
         let style_name = self.str(n, "style", "realistic");
+        if !self.coarse && style_name != "realistic" {
+            self.tally.note(format!(
+                "{}: homo_head style '{style_name}' pushes facial proportions outside measured ANSUR II human bounds",
+                n.path
+            ));
+        }
         let style = if style_name == "anime" {
             crate::homo::caput::StyleOverrides::anime()
         } else {
@@ -1282,9 +1293,60 @@ impl Ctx<'_> {
     /// piece (`"whole"`, `"body"`, `"eyes"`).
     pub(super) fn homo_body_built(&self, n: &Node) -> Result<(crate::homo::forma::BuiltBody, &'static str), RecipeError> {
         let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+        if !self.coarse {
+            if let Some(text) = crate::homo::limits_note(&body) {
+                self.tally.note(format!("{}: {text}", n.path));
+            }
+        }
         let man = crate::homo::Homo::new(&body, &shaping);
         let style_name = self.str(n, "style", "realistic");
         let style = self.homo_body_style(n, &man)?;
+        if !self.coarse {
+            let mut out_ov: Vec<String> = Vec::new();
+            if style_name != "realistic" {
+                out_ov.push(format!("style={style_name}"));
+            }
+            for (label, val) in [
+                ("head_scale", style.head_scale),
+                ("trunk_scale", style.trunk_scale),
+                ("leg_scale", style.leg_scale),
+                ("arm_scale", style.arm_scale),
+                ("limb_slender", style.limb_slender),
+                ("torso_chest", style.torso_width[0]),
+                ("torso_waist", style.torso_width[1]),
+                ("torso_hips", style.torso_width[2]),
+            ] {
+                if !(0.85..=1.15).contains(&val) {
+                    out_ov.push(format!("{label}={val:.2}"));
+                }
+            }
+            if let Some(Val::Obj(ov)) = n.get("overrides") {
+                for &(k, lo, hi) in &[
+                    ("eye_scale", 0.85f64, 1.15f64),
+                    ("jaw_narrow", 0.85, 1.15),
+                    ("nose_scale", 0.85, 1.15),
+                    ("ear_scale", 0.85, 1.15),
+                    ("brow_ridge", 0.70, 1.30),
+                    ("iris_ratio", 0.35, 0.55),
+                ] {
+                    if ov.get(k).is_some() {
+                        if let Ok(v) = self.ranged(ov, k, 1.0, 0.0, 2.0) {
+                            let vf = f64::from(v);
+                            if !(lo..=hi).contains(&vf) {
+                                out_ov.push(format!("{k}={vf:.2}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if !out_ov.is_empty() {
+                self.tally.note(format!(
+                    "{}: homo_body overrides ({}) push proportions outside measured ANSUR II human bounds",
+                    n.path,
+                    out_ov.join(", ")
+                ));
+            }
+        }
         let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
         if self.coarse {
             subdiv = subdiv.saturating_sub(1);

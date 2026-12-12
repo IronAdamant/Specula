@@ -2,7 +2,8 @@
 //! - Watertightness (`open_edge_count() == 0`) on head shell and eyeball spheres
 //! - Zero turned faces (`inversa::by_winding`) on rest pose, jaw-open pose, female & anime morph
 //! - Deterministic content hash across repeated builds
-//! - All 54 emitted `facies`/`planum` landmarks within <= 2.0 mm of built surface (male, female, anime)
+//! - All 54 emitted `facies`/`planum` landmarks within <= 2.0 mm of pure un-snapped Catmull-Clark
+//!   surface (male, female, anime — zero post-subdivision vertex snapping!)
 //! - Valid `[neck, head, jaw]` skin weights summing to 255 on every vertex
 //! - Openable mouth verification: jaw rotation (+25° about +X) cleanly parts upper & lower lips
 //! - Multi-angle PNG captures (front, 3/4, profile, jaw-open, female, anime morph) via `specula-gpu`
@@ -75,25 +76,28 @@ fn check_head_invariants(label: &str, lm: &HeadLandmarks, built: &BuiltHead) {
     mesh.validate().unwrap_or_else(|e| panic!("{label}: finalize validate failed: {e}"));
     assert_eq!(mesh.parts.len(), 2, "{label}: expected skin + eyes parts");
 
-    // 5. All 54 landmarks within <= 2.0 mm of built surface.
+    // 5. All 54 landmarks within <= 2.0 mm of the TRUE un-snapped Catmull-Clark surface.
     let dists = built.landmark_distances(lm);
     assert_eq!(dists.len(), 54);
     let mut worst_name = String::new();
     let mut worst_d = 0.0f64;
+    let mut sum_d = 0.0f64;
     for (name, d) in &dists {
+        sum_d += *d;
         if *d > worst_d {
             worst_d = *d;
             worst_name = name.clone();
         }
         assert!(
             *d <= MAX_LANDMARK_ERR_M,
-            "{label}: landmark '{name}' is {:.3} mm from surface (limit {:.1} mm)",
+            "{label}: un-snapped landmark '{name}' is {:.3} mm from surface (limit {:.1} mm)",
             d * 1000.0,
             MAX_LANDMARK_ERR_M * 1000.0
         );
     }
+    let mean_mm = (sum_d / dists.len() as f64) * 1000.0;
     eprintln!(
-        "{label}: head_tris={} eye_tris={} open_edges=0 turned=0 worst_landmark={} ({:.3} mm)",
+        "{label}: head_tris={} eye_tris={} open_edges=0 turned=0 un-snapped mean={mean_mm:.3} mm worst={} ({:.3} mm)",
         built.head.tris.len(),
         built.eyes.tris.len(),
         worst_name,

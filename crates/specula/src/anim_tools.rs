@@ -311,10 +311,19 @@ pub fn definitions() -> Vec<ToolDef> {
                           [duration/stride optional when froude given], and \"body\": \"auto\" [finds hips/pelvis/thorax/spine/\
                           legs/arms by bone names; 2-, 3- and 4-segment IK legs] or explicit pelvis + legs [{thigh, shin, foot?, \
                           phase}]; optional: duty/duties [0.2..0.9, default 0.6], pattern: lateral_walk|trot|pace|canter|\
-                          transverse_gallop|rotary_gallop|bound|sprawl_walk|biped_walk|hop|tripod|tetrapod|wave|spider, froude, \
-                          foot_posture: auto|plantigrade|digitigrade|unguligrade, spine_flex, spine_lateral, clear, lift, bounce, \
-                          sway, roll, twist, lean, nod, limp, crouch, footstep), idle (standing; omits stride), hover, swing (windup_pose/strike_pose), \
-                          leap, collapse (topple/crumble/scatter/fade), \
+                          transverse_gallop|rotary_gallop|bound|sprawl_walk|biped_walk|biped_run|hop|tripod|tetrapod|wave|spider, \
+                          style: human_walk|human_run|stairs|turn [measured Nuckols H10 human curves; turn uses turn_deg in-place \
+                          pivot], froude, foot_posture: auto|plantigrade|digitigrade|unguligrade, arms: [{upper, fore, phase, swing, \
+                          bend, adduct?}], spine_flex, spine_lateral, clear, lift, bounce, sway, roll, twist, lean, nod, limp, crouch, \
+                          footstep), idle (standing; omits stride), undulate (travelling-wave swim/crawl: bones/chain, mode: \
+                          anguilliform|subcarangiform|carangiform|thunniform|lateral_undulation|concertina|sidewinding|rectilinear, \
+                          duration, amplitude, wavelength, speed/distance, fins?), flap (powered wingbeat: wings or body:\"auto\", \
+                          mass_kg/wingspan_m/wing_area_m2 or duration, stroke_deg, recovery: flexed|tip_reversal|extended, fold: 0..1), \
+                          glide (soaring/banking: wings or body:\"auto\", bank_deg, pitch_deg, fold), expression (FACS bone-driven \
+                          face: preset: neutral|happy|angry|surprised|sad|blink|talk, duration, intensity, rate), mechanism (exact \
+                          rigid kinematics: wheels [{bone, radius}], distance, steer {deg, cycles, centre, reference, knuckles}, \
+                          rotors [{bone, axis, turns}], joints [{bone, axis, from, to, cycles}], pistons [{barrel, rod, target, pin?}]), \
+                          hover, swing (windup_pose/strike_pose), leap, collapse (topple/crumble/scatter/fade), \
                           keys (keys: [{time, pose: {bone: {rot: [x,y,z] deg, move, scale}}}], interp), pose (one held pose), \
                           recoil (pose, attack, frequency, damping: hit reactions for additive layers), breathe, wobble, chain \
                           (secondary motion: source clip + bones, stiffness, damping, gravity: tails, shrouds, cloth strips). \

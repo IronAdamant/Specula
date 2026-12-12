@@ -444,3 +444,109 @@ fn recipe_homo_body_builds_rigged_lods_anime_and_18bone_dedup() {
     let hip_anime = anime_rig.bones[anime_rig.find("thigh_l").unwrap()].head[1];
     assert!(hip_anime > hip_real + 0.03, "anime rig legs should be longer: {hip_anime} vs {hip_real}");
 }
+
+/// Body/rig parameter consistency guard: recipes declaring both `"rig": { "homo": ... }` and
+/// `"op": "homo"` / `"op": "homo_body"` / `"op": "homo_head"` with diverging body, pose, style,
+/// expressions, or override fields must be refused cleanly with `ErrorCode::InvalidRig` naming
+/// the exact mismatching field in BOTH `build` and `build_rig_only`.
+#[test]
+fn recipe_homo_rig_body_mismatch_is_refused_by_name() {
+    let s = style();
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "sex",
+            r##"{"sex": "male", "stature": 1.76, "weight": 78, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "female", "stature": 1.76, "weight": 78, "subdiv": 0}"##,
+        ),
+        (
+            "stature",
+            r##"{"sex": "male", "stature": 1.90, "weight": 85, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "male", "stature": 1.70, "weight": 85, "subdiv": 0}"##,
+        ),
+        (
+            "weight",
+            r##"{"sex": "male", "stature": 1.76, "weight": 78, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "male", "stature": 1.76, "weight": 95, "subdiv": 0}"##,
+        ),
+        (
+            "weight",
+            r##"{"sex": "male", "stature": 1.76, "build": -1.0, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "male", "stature": 1.76, "build": 1.0, "subdiv": 0}"##,
+        ),
+        (
+            "age",
+            r##"{"sex": "male", "stature": 1.76, "age": 25, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "male", "stature": 1.76, "age": 52, "subdiv": 0}"##,
+        ),
+        (
+            "traits.shoulders",
+            r##"{"sex": "male", "traits": {"shoulders": 1.5}, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "male", "subdiv": 0}"##,
+        ),
+        (
+            "arms",
+            r##"{"sex": "male", "arms": 20.0}"##,
+            r##"{"op": "homo", "sex": "male", "arms": 40.0, "resolution": 48}"##,
+        ),
+        (
+            "legs",
+            r##"{"sex": "male", "legs": 5.0}"##,
+            r##"{"op": "homo", "sex": "male", "legs": 15.0, "resolution": 48}"##,
+        ),
+        (
+            "style",
+            r##"{"sex": "female", "style": "realistic", "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "female", "style": "anime", "subdiv": 0}"##,
+        ),
+        (
+            "expressions",
+            r##"{"sex": "female", "expressions": true, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "female", "expressions": false, "subdiv": 0}"##,
+        ),
+        (
+            "overrides.head_scale",
+            r##"{"sex": "female", "overrides": {"head_scale": 1.25}, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "female", "overrides": {"head_scale": 1.0}, "subdiv": 0}"##,
+        ),
+        (
+            "overrides.eye.radius",
+            r##"{"sex": "female", "overrides": {"eye_scale": 1.4}, "jaw": true}"##,
+            r##"{"op": "homo_body", "sex": "female", "subdiv": 0}"##,
+        ),
+        (
+            "style",
+            r##"{"sex": "female", "style": "anime", "jaw": true}"##,
+            r##"{"op": "homo_head", "sex": "female", "style": "realistic", "subdiv": 0}"##,
+        ),
+    ];
+
+    for (want_field, rig_json, shape_json) in cases {
+        let recipe_json = format!(
+            r##"{{
+              "recipe": 1,
+              "name": "mismatch_test",
+              "lods": [],
+              "rig": {{ "homo": {rig_json} }},
+              "parts": [{{ "name": "body", "material": "skin", "shape": {shape_json} }}]
+            }}"##
+        );
+        let parsed = Recipe::parse(&recipe_json, &s).expect("syntax parses");
+        let err_rig = build_rig_only(&parsed, &BuildParams::new(&s))
+            .expect_err(&format!("expected build_rig_only refusal on '{want_field}' mismatch"));
+        assert_eq!(err_rig.code, specula_model::ErrorCode::InvalidRig, "{want_field}: {err_rig}");
+        assert!(
+            err_rig.message.contains(want_field),
+            "expected '{want_field}' in build_rig_only error: {}",
+            err_rig.message
+        );
+
+        let err_build = build(&recipe_json, &BuildParams::new(&s))
+            .expect_err(&format!("expected build refusal on '{want_field}' mismatch"));
+        assert_eq!(err_build.code, specula_model::ErrorCode::InvalidRig, "{want_field}: {err_build}");
+        assert!(
+            err_build.message.contains(want_field),
+            "expected '{want_field}' in build error: {}",
+            err_build.message
+        );
+    }
+}

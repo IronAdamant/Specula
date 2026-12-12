@@ -33,7 +33,7 @@ static SIZE: SizeDef = SizeDef {
     about: "standing height in metres (ANSUR II adult survey 1.409-1.993 m; derived forms may scale beyond)",
 };
 
-static NUMBERS: [NumberDef; 10] = [
+static NUMBERS: [NumberDef; 14] = [
     NumberDef { name: "age_years", unit: Unit::Ratio, share: 30.0, exponent: 0.0, traits: &[], range: [17.0, 58.0], about: "adult age in years within ANSUR II measured bounds (17-58 y)" },
     NumberDef { name: "build_factor", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[("build", 1.0)], range: [0.55, 1.55], about: "weight ratio relative to stature-expected ANSUR II mean (1.0 = average)" },
     NumberDef { name: "head_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.65, 1.55], about: "cranium and head scale multiplier about the atlanto-occipital joint" },
@@ -44,6 +44,10 @@ static NUMBERS: [NumberDef; 10] = [
     NumberDef { name: "waist_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[("build", 0.5)], range: [0.65, 1.45], about: "waist breadth multiplier" },
     NumberDef { name: "eye_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.70, 1.70], about: "eyeball and orbital opening scale multiplier (>1.2 outside measured people)" },
     NumberDef { name: "jaw_narrow", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.65, 1.30], about: "jaw and chin breadth multiplier (<0.85 slender V-jaw)" },
+    NumberDef { name: "nose_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.40, 1.80], about: "nose projection and alar breadth scale multiplier (1.0 = measured)" },
+    NumberDef { name: "ear_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.40, 1.80], about: "ear length and protrusion scale multiplier (1.0 = measured)" },
+    NumberDef { name: "brow_ridge", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.0, 2.0], about: "supraorbital brow-ridge prominence multiplier (1.0 = measured)" },
+    NumberDef { name: "iris_ratio", unit: Unit::Ratio, share: 0.44, exponent: 0.0, traits: &[], range: [0.25, 0.65], about: "iris radius share of eyeball radius (0.44 = realistic human default)" },
 ];
 
 static RELATIONS: [RelationDef; 0] = [];
@@ -106,20 +110,33 @@ fn draw_normal_trunc(seed: u64, tag: &str, spread: f64, limit: f64) -> f64 {
     z * spread
 }
 
-fn pick_sex(sex_opt: &str, kind: &str, seed: Option<u64>) -> Sex {
+fn pick_sex(sex_opt: &str, kind: &str, seed: Option<u64>, target_base_stature: f64) -> Sex {
     match sex_opt {
         "male" => Sex::Male,
         "female" => Sex::Female,
-        _ => match seed {
-            None => Sex::Female,
-            Some(k) => {
-                if (stream_seed(k, &format!("{kind}/sex")) & 1) == 1 {
-                    Sex::Male
-                } else {
-                    Sex::Female
+        _ => {
+            // Respect the specimen's drawn stature without silently shifting or clamping it:
+            // when a drawn stature lies outside one sex's ANSUR II stature bounds, pick the sex
+            // whose measured survey covers that stature.
+            let [_, f_hi] = ansur::statures(Sex::Female).map(|mm| mm / 1000.0);
+            let [m_lo, _] = ansur::statures(Sex::Male).map(|mm| mm / 1000.0);
+            if target_base_stature > f_hi - 0.005 {
+                Sex::Male
+            } else if target_base_stature < m_lo + 0.005 {
+                Sex::Female
+            } else {
+                match seed {
+                    None => Sex::Female,
+                    Some(k) => {
+                        if (stream_seed(k, &format!("{kind}/sex")) & 1) == 1 {
+                            Sex::Male
+                        } else {
+                            Sex::Female
+                        }
+                    }
                 }
             }
-        },
+        }
     }
 }
 
@@ -178,7 +195,27 @@ fn write_fleshed(
     sex_opt: &str,
     expr_on: bool,
 ) -> Result<f64, Error> {
-    let sex = pick_sex(sex_opt, &s.kind, s.seed);
+    let head_scale = s.get("head_scale");
+    let leg_scale = s.get("leg_scale");
+    let arm_scale = s.get("arm_scale");
+    let limb_slender = s.get("limb_slender");
+    let shoulder_scale = s.get("shoulder_scale");
+    let waist_scale = s.get("waist_scale");
+    let eye_scale = s.get("eye_scale");
+    let jaw_narrow = s.get("jaw_narrow");
+    let nose_scale = s.get("nose_scale");
+    let ear_scale = s.get("ear_scale");
+    let brow_ridge = s.get("brow_ridge");
+    let iris_ratio = s.get("iris_ratio");
+
+    // Honor the specimen's drawn `stature` directly (zero silent shift on `sex = "mixed"`!).
+    // When `leg_scale` or `head_scale` != 1.0 (e.g. `humanoid_alien` or seeded `limbs` variation),
+    // solve the underlying corpus `base_stature` (and `trunk_scale` only if clamped at an ANSUR
+    // stature corner) so the built standing height matches drawn `s.size.value` within < 0.5%.
+    let target_h = s.size.value;
+    let est_mult = 0.043 + 0.487 * leg_scale + 0.397 + 0.073 * head_scale;
+    let est_base = target_h / est_mult.max(0.5);
+    let sex = pick_sex(sex_opt, &s.kind, s.seed, est_base);
     let sex_str = match sex {
         Sex::Female => "female",
         Sex::Male => "male",
@@ -186,16 +223,15 @@ fn write_fleshed(
     let [h_lo, h_hi] = ansur::statures(sex).map(|mm| mm / 1000.0);
     let typical = CorpusBody::typical(sex);
 
-    // For mixed-sex adult crowds, centre female and male specimens on their own ANSUR II means
-    // while keeping every specimen strictly inside measured ANSUR II stature limits.
-    let raw_stature = if sex_opt == "mixed" && form == "human" {
-        let z = (s.size.value - SIZE.mean) / SIZE.sd.max(0.01);
-        let sex_sd = if sex == Sex::Female { 0.0642 } else { 0.0686 };
-        typical.stature() + z * sex_sd
-    } else {
-        s.size.value
-    };
-    let stature = round(raw_stature.clamp(h_lo + 0.005, h_hi - 0.005), Unit::Metre);
+    let base_stature_0 = est_base.clamp(h_lo + 0.005, h_hi - 0.005);
+    let probe_body = CorpusBody::with_build(sex, base_stature_0, 0.0).unwrap_or_else(|_| typical.clone());
+    let p_frame = probe_body.frame();
+    let p_ankle = p_frame.at(Joint::Ankle(Side::Left))[1];
+    let p_hip = p_frame.at(Joint::Hip(Side::Left))[1];
+    let p_head = p_frame.at(Joint::Head)[1];
+    let p_vert = p_frame.at(Joint::Vertex)[1];
+    let h_probe = p_ankle + (p_hip - p_ankle) * leg_scale + (p_head - p_hip) + (p_vert - p_head) * head_scale;
+    let stature = round((base_stature_0 * (target_h / h_probe.max(0.5))).clamp(h_lo + 0.005, h_hi - 0.005), Unit::Metre);
 
     // Weight from stature-expected ANSUR II weight scaled by `build_factor`, clamped safely inside
     // measured BMI limits for this sex and stature.
@@ -205,90 +241,72 @@ fn write_fleshed(
     let weight = round((expected_w * s.get("build_factor")).clamp(w_lo + 0.5, w_hi - 0.5), Unit::Ratio);
     let age = round(s.get("age_years").clamp(17.0, 58.0), Unit::Ratio);
 
-    // Draw seeded individual ANSUR II corpus traits with L2 norm <= 3.2 (< ALWAYS_A_BODY = 4.0)
-    // so every crowd seed is anatomically unique and guaranteed valid.
-    let mut trait_vals: Vec<(&'static str, f64)> = Vec::new();
-    let is_athletic = s.get("shoulder_scale") >= 1.04 && s.get("build_factor") >= 1.04;
-    let is_elder = s.get("age_years") >= 46.0;
-    let is_zombie = form == "zombie";
-    for &tname in &CROWD_TRAITS {
-        let bias = match (is_athletic, is_elder, is_zombie, tname) {
-            (true, _, _, "shoulders" | "chest" | "biceps" | "thighs") => 0.65,
-            (true, _, _, "waist") => -0.45,
-            (_, true, _, "biceps" | "thighs" | "calves") => -0.35,
-            (_, _, true, "chest" | "biceps" | "thighs" | "calves" | "waist") => -1.15,
-            _ => 0.0,
-        };
-        let draw = match s.seed {
-            Some(seed) => draw_normal_trunc(seed, &format!("{}/corpus/{tname}", s.kind), 0.72, 2.2),
-            None => 0.0,
-        };
-        let v = (bias + draw).clamp(-2.4, 2.4);
-        if v.abs() >= 0.01 {
-            trait_vals.push((tname, v));
-        }
-    }
-    let norm2: f64 = trait_vals.iter().map(|(_, v)| v * v).sum();
-    if norm2 > 3.2 * 3.2 {
-        let k = 3.2 / norm2.sqrt();
-        for (_, v) in &mut trait_vals {
-            *v *= k;
-        }
-    }
-    for (_, v) in &mut trait_vals {
-        *v = round(*v, Unit::Ratio);
-    }
-
-    // Validate live against `specula-corpus` (counted damping fallback guarantees a body).
-    let mut body = CorpusBody::new(sex, stature, weight)
-        .and_then(|b| b.with_age(age))
-        .unwrap_or_else(|_| CorpusBody::typical(sex));
+    // Zero hardcoded Rust trait biases: canonical (`seed = None`) specimens come 100% from
+    // `.kind.json`. Seeded crowds add zero-mean individual ANSUR II trait variation with L2 norm
+    // <= 2.5 (so combined with any age in 17..58 y, total norm stays strictly < ALWAYS_A_BODY = 4.0
+    // with zero silent damping fallback needed!).
     let mut accepted_traits: Vec<(&'static str, f64)> = Vec::new();
-    for damp in [1.0, 0.7, 0.4, 0.0] {
-        let trial: Vec<(&'static str, f64)> = trait_vals
-            .iter()
-            .filter_map(|&(k, v)| {
-                let dv = round(v * damp, Unit::Ratio);
-                (dv.abs() >= 0.01).then_some((k, dv))
-            })
-            .collect();
-        if let Ok(b) = body.clone().with_traits(&trial) {
-            body = b;
-            accepted_traits = trial;
-            break;
+    if let Some(seed) = s.seed {
+        for &tname in &CROWD_TRAITS {
+            let v = draw_normal_trunc(seed, &format!("{}/corpus/{tname}", s.kind), 0.52, 2.0);
+            if v.abs() >= 0.01 {
+                accepted_traits.push((tname, v));
+            }
         }
+        let norm2: f64 = accepted_traits.iter().map(|(_, v)| v * v).sum();
+        if norm2 > 2.5 * 2.5 {
+            let k = 2.5 / norm2.sqrt();
+            for (_, v) in &mut accepted_traits {
+                *v *= k;
+            }
+        }
+        for (_, v) in &mut accepted_traits {
+            *v = round(*v, Unit::Ratio);
+        }
+        accepted_traits.retain(|&(_, v)| v.abs() >= 0.01);
     }
 
-    let head_scale = s.get("head_scale");
-    let leg_scale = s.get("leg_scale");
-    let arm_scale = s.get("arm_scale");
-    let limb_slender = s.get("limb_slender");
-    let shoulder_scale = s.get("shoulder_scale");
-    let waist_scale = s.get("waist_scale");
-    let eye_scale = s.get("eye_scale");
-    let jaw_narrow = s.get("jaw_narrow");
+    let body = CorpusBody::new(sex, stature, weight)
+        .and_then(|b| b.with_age(age))
+        .and_then(|b| if accepted_traits.is_empty() { Ok(b) } else { b.with_traits(&accepted_traits) })
+        .map_err(|er| Error::new("out_of_range", "biped", format!("specula-corpus rejected {}: {er}", s.kind)))?;
+
+    // If `base_stature` hit an ANSUR II corner, adjust `trunk_scale` cleanly so built standing
+    // height still matches drawn `target_h`.
+    let upright = body.frame();
+    let u_ankle = upright.at(Joint::Ankle(Side::Left))[1];
+    let u_hip = upright.at(Joint::Hip(Side::Left))[1];
+    let u_head = upright.at(Joint::Head)[1];
+    let u_vert = upright.at(Joint::Vertex)[1];
+    let u_leg_scaled = (u_hip - u_ankle) * leg_scale;
+    let u_head_scaled = (u_vert - u_head) * head_scale;
+    let u_trunk = (u_head - u_hip).max(0.15);
+    let h_without_trunk_adj = u_ankle + u_leg_scaled + u_trunk + u_head_scaled;
+    let trunk_scale = if (h_without_trunk_adj - target_h).abs() > 0.004 * target_h {
+        round(((target_h - u_ankle - u_leg_scaled - u_head_scaled) / u_trunk).clamp(0.75, 1.25), Unit::Ratio)
+    } else {
+        1.0
+    };
 
     let mut ov_pairs: Vec<(&'static str, Json)> = Vec::new();
-    let mut push_ov = |k: &'static str, v: f64| {
-        if (v - 1.0).abs() > 1e-3 {
+    let mut push_ov = |k: &'static str, v: f64, default: f64| {
+        if (v - default).abs() > 1e-3 {
             ov_pairs.push((k, ratio(v)));
         }
     };
-    push_ov("head_scale", head_scale);
-    push_ov("leg_scale", leg_scale);
-    push_ov("arm_scale", arm_scale);
-    push_ov("limb_slender", limb_slender);
-    push_ov("torso_chest", shoulder_scale);
-    push_ov("torso_waist", waist_scale);
-    push_ov("eye_scale", eye_scale);
-    push_ov("jaw_narrow", jaw_narrow);
-    if form == "alien" {
-        ov_pairs.push(("nose_scale", ratio(0.62)));
-        ov_pairs.push(("ear_scale", ratio(0.55)));
-        ov_pairs.push(("iris_ratio", ratio(0.60)));
-    } else if form == "zombie" {
-        ov_pairs.push(("brow_ridge", ratio(1.35)));
-    }
+    push_ov("head_scale", head_scale, 1.0);
+    push_ov("trunk_scale", trunk_scale, 1.0);
+    push_ov("leg_scale", leg_scale, 1.0);
+    push_ov("arm_scale", arm_scale, 1.0);
+    push_ov("limb_slender", limb_slender, 1.0);
+    push_ov("torso_chest", shoulder_scale, 1.0);
+    push_ov("torso_waist", waist_scale, 1.0);
+    push_ov("eye_scale", eye_scale, 1.0);
+    push_ov("jaw_narrow", jaw_narrow, 1.0);
+    push_ov("nose_scale", nose_scale, 1.0);
+    push_ov("ear_scale", ear_scale, 1.0);
+    push_ov("brow_ridge", brow_ridge, 1.0);
+    push_ov("iris_ratio", iris_ratio, 0.44);
 
     // Choose deterministic skin/lip/iris colors.
     let (skin_hex, lip_hex, iris_hex, sclera_hex) = match form {
@@ -343,15 +361,15 @@ fn write_fleshed(
     w.smooth_angle(65.0);
     w.homo_body_part("body", "skin", Json::obj(shape_fields))?;
 
-    // Compute built metrics directly from the validated `specula_corpus::Body` frame.
-    let frame = body.frame();
-    let ankle_y = frame.at(Joint::Ankle(Side::Left))[1];
-    let hip0_y = frame.at(Joint::Hip(Side::Left))[1];
-    let head0_y = frame.at(Joint::Head)[1];
-    let vertex0_y = frame.at(Joint::Vertex)[1];
+    // Compute built posed metrics directly from the A-pose `specula-corpus` frame (`arms=35, legs=7`).
+    let posed = upright.spread(35.0, 7.0);
+    let ankle_y = posed.at(Joint::Ankle(Side::Left))[1];
+    let hip0_y = posed.at(Joint::Hip(Side::Left))[1];
+    let head0_y = posed.at(Joint::Head)[1];
+    let vertex0_y = posed.at(Joint::Vertex)[1];
     let hip_y = ankle_y + (hip0_y - ankle_y) * leg_scale;
-    let built_h = hip_y + (head0_y - hip0_y) + (vertex0_y - head0_y) * head_scale;
-    let bal = balance(sex, &frame);
+    let built_h = hip_y + (head0_y - hip0_y) * trunk_scale + (vertex0_y - head0_y) * head_scale;
+    let bal = balance(sex, &upright);
 
     w.fact("stature_built", built_h, "m");
     w.fact("hip_height", hip_y, "m");
@@ -386,12 +404,14 @@ fn write_robot(s: &Specimen, w: &mut Writing) -> Result<f64, Error> {
     let thigh_l = (cframe.at(Joint::Hip(Side::Left))[1] - cframe.at(Joint::Knee(Side::Left))[1]) / ch * stature * leg_s;
     let knee_y = ankle_y + shin_l;
     let hip_y = knee_y + thigh_l;
-    let torso_h = (cframe.at(Joint::Neck)[1] - cframe.at(Joint::Hip(Side::Left))[1]) / ch * stature;
+    let head_h = (cframe.at(Joint::Vertex)[1] - cframe.at(Joint::Neck)[1]) / ch * stature * head_s;
+    // Size `torso_h` so total robot height `vertex_y` matches drawn `stature` directly even when
+    // `leg_scale` or `head_scale` vary across seeds (within <= 0.5%).
+    let torso_h = (stature - hip_y - head_h).max(0.22 * stature);
     let waist_y = hip_y + 0.25 * torso_h;
     let chest_y = hip_y + 0.48 * torso_h;
     let sh_y = hip_y + 0.88 * torso_h;
     let neck_y = hip_y + torso_h;
-    let head_h = (cframe.at(Joint::Vertex)[1] - cframe.at(Joint::Neck)[1]) / ch * stature * head_s;
     let head_y = neck_y + 0.28 * head_h;
     let vertex_y = head_y + 0.72 * head_h;
 

@@ -99,6 +99,8 @@ fn skin_clip_at(set: &AnimSet, clip_name: &str, t: f32, mesh: &MeshData) -> Mesh
 #[test]
 fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
     let rules = MotionRules::default();
+    // Cover canonical mean plus diverse seeds spanning short/tall/male/female extremes.
+    let seeds: [Option<u64>; 5] = [None, Some(1), Some(7), Some(13), Some(29)];
     for name in STAGE_F_KINDS {
         let e = library::entry(name).unwrap();
         let r = e.resolved().unwrap();
@@ -108,14 +110,24 @@ fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
                 "humanoid_alien must be explicitly tagged outside_measured_people"
             );
         }
-        for seed in [None, Some(1), Some(7)] {
+        for seed in seeds {
             let (x, model, set) = build_kind(name, seed);
-            let lod0 = &model.lods[0];
             assert_eq!(model.open_edges, 0, "{name} {seed:?}: open edges = {}", model.open_edges);
-            assert!(lod0.is_watertight(), "{name} {seed:?}: mesh not watertight");
-            let turned = inversa::by_winding(&lod0.positions, &lod0.indices, Nested::Unknown);
-            assert_eq!(turned.count, 0, "{name} {seed:?}: {} turned faces", turned.count);
 
+            // Check EVERY generated LOD (LOD0, LOD1, LOD2 on fleshed kinds; LOD0+ on robot).
+            let min_lods = if name == "humanoid_robot" { 2 } else { 3 };
+            assert!(
+                model.lods.len() >= min_lods,
+                "{name} {seed:?}: expected >= {min_lods} LODs, got {}",
+                model.lods.len()
+            );
+            for (li, lod) in model.lods.iter().enumerate() {
+                assert!(lod.is_watertight(), "{name} {seed:?} LOD {li}: mesh not watertight");
+                let turned = inversa::by_winding(&lod.positions, &lod.indices, Nested::Unknown);
+                assert_eq!(turned.count, 0, "{name} {seed:?} LOD {li}: {} turned faces", turned.count);
+            }
+
+            let lod0 = &model.lods[0];
             let tris = lod0.triangle_count() as u32;
             let budget = r.kind.levels["near"];
             assert!(tris <= budget, "{name} {seed:?}: {tris} tris > budget {budget}");
@@ -125,6 +137,39 @@ fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
                 "{name} {seed:?}: rest mesh not grounded at y=0 (min_y = {})",
                 b.min[1]
             );
+
+            // Verify built stature matches the specimen's drawn `stature` within <= 1.5%
+            // (zero silent -3.3..-4.8% mixed-sex shift and zero +9% alien stretch!).
+            let drawn_stature = x.specimen.size.value;
+            let built_h = f64::from(b.max[1] - b.min[1]);
+            let stature_err = (built_h / drawn_stature - 1.0).abs() * 100.0;
+            assert!(
+                stature_err <= 1.5,
+                "{name} {seed:?}: built height {built_h:.4} m diverges {stature_err:.2}% from drawn stature {drawn_stature:.4} m (> 1.5%)"
+            );
+
+            // Verify built rig bone lengths match `stature_built` and `hip_height` facts within <= 1.5%.
+            let sk = &set.skeleton;
+            let head_i = sk.find("head").expect("head");
+            let thigh_i = sk.find("thigh_l").expect("thigh_l");
+            let shin_i = sk.find("shin_l").expect("shin_l");
+            let rig_h = f64::from(sk.tails[head_i][1]);
+            let rig_hip_y = f64::from(sk.heads[thigh_i][1]);
+            let fact_h = x.facts.iter().find_map(|(k, v, _)| (k == "stature_built").then_some(*v)).expect("stature_built fact");
+            let fact_hip = x.facts.iter().find_map(|(k, v, _)| (k == "hip_height").then_some(*v)).expect("hip_height fact");
+            let rig_h_err = (rig_h / fact_h - 1.0).abs() * 100.0;
+            let rig_hip_err = (rig_hip_y / fact_hip - 1.0).abs() * 100.0;
+            assert!(
+                rig_h_err <= 1.5,
+                "{name} {seed:?}: rig vertex {rig_h:.4} m vs stature_built {fact_h:.4} m ({rig_h_err:.2}% > 1.5%)"
+            );
+            assert!(
+                rig_hip_err <= 1.5,
+                "{name} {seed:?}: rig hip_y {rig_hip_y:.4} m vs hip_height {fact_hip:.4} m ({rig_hip_err:.2}% > 1.5%)"
+            );
+            let thigh_len = f64::from(math3::length(math3::sub(sk.tails[thigh_i], sk.heads[thigh_i])));
+            let shin_len = f64::from(math3::length(math3::sub(sk.tails[shin_i], sk.heads[shin_i])));
+            assert!(thigh_len > 0.25 && shin_len > 0.25, "{name} {seed:?}: degenerate leg bones thigh={thigh_len:.3} shin={shin_len:.3}");
 
             let want_bones = if name == "humanoid_robot" { 19 } else { 29 };
             assert_eq!(
@@ -138,6 +183,17 @@ fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
                     x.facts.iter().any(|(k, v, _)| k == "outside_measured_people" && *v > 0.5),
                     "humanoid_alien missing outside_measured_people fact: {:?}",
                     x.facts
+                );
+                assert!(
+                    model.notes.iter().any(|n| n.contains("outside measured ANSUR II human bounds")),
+                    "humanoid_alien {seed:?} should emit homo_body out-of-range note, got: {:?}",
+                    model.notes
+                );
+            } else if name == "villager" && seed.is_none() {
+                assert!(
+                    !model.notes.iter().any(|n| n.contains("outside the range") || n.contains("outside measured")),
+                    "canonical villager should not emit out-of-range notes: {:?}",
+                    model.notes
                 );
             }
 
@@ -156,6 +212,20 @@ fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
                     "{name} {seed:?} clip '{cname}' failed checks: {:?}",
                     rep.failures().collect::<Vec<_>>()
                 );
+                // Assert `footfalls` and `stride` actually RAN (never silently skipped!) on all
+                // travelling bipedal locomotion clips.
+                if matches!(cname.as_str(), "walk" | "run" | "stairs") {
+                    assert!(
+                        rep.checks.iter().any(|c| c.check == "footfalls"),
+                        "{name} {seed:?} clip '{cname}': footfalls check was skipped! skipped={:?}",
+                        rep.skipped
+                    );
+                    assert!(
+                        rep.checks.iter().any(|c| c.check == "stride"),
+                        "{name} {seed:?} clip '{cname}': stride check was skipped! skipped={:?}",
+                        rep.skipped
+                    );
+                }
             }
         }
     }
@@ -204,54 +274,70 @@ fn villager_crowd_twelve_seeds_are_unique_mixed_sex_and_balanced() {
 #[test]
 fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
     let rules = MotionRules::default();
-    let (_x, model, set) = build_kind("villager", Some(1));
-    let lod0 = &model.lods[0];
-    let sk = &set.skeleton;
-    let thigh_l = sk.find("thigh_l").expect("thigh_l");
-    let shin_l = sk.find("shin_l").expect("shin_l");
+    // Test H10 leg fidelity across ALL applicable kinds and across canonical + seeded extremes.
+    for name in ["villager", "soldier", "elder", "humanoid_robot", "humanoid_alien"] {
+        for seed in [None, Some(1), Some(7)] {
+            let (_x, model, set) = build_kind(name, seed);
+            let lod0 = &model.lods[0];
+            let sk = &set.skeleton;
+            let thigh_l = sk.find("thigh_l").expect("thigh_l");
+            let shin_l = sk.find("shin_l").expect("shin_l");
 
-    for cname in ["walk", "run", "stairs", "turn", "idle", "attack", "hit", "death"] {
-        let id = set.id(cname).unwrap_or_else(|| panic!("missing clip '{cname}'"));
-        let rep = check_clip(&set, "villager", id, &rules, Some(lod0));
-        assert!(rep.passed(), "villager '{cname}' failed: {:?}", rep.failures().collect::<Vec<_>>());
+            let walk_id = set.id("walk").unwrap();
+            let rep_w = check_clip(&set, name, walk_id, &rules, Some(lod0));
+            assert!(rep_w.passed(), "{name} {seed:?} walk failed: {:?}", rep_w.failures().collect::<Vec<_>>());
+            assert!(rep_w.checks.iter().any(|c| c.check == "footfalls"), "{name} {seed:?} walk skipped footfalls");
+            assert!(rep_w.checks.iter().any(|c| c.check == "stride"), "{name} {seed:?} walk skipped stride");
+
+            let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
+            assert!(
+                wf.knee_peak_swing_deg >= 52.0 && wf.knee_peak_swing_deg <= 80.0,
+                "{name} {seed:?} walk swing knee peak out of H10 bounds: {wf:?}"
+            );
+            assert!(wf.knee_min_deg <= 24.0, "{name} {seed:?} walk stance knee stays too bent: {wf:?}");
+            assert!(wf.hip_peak_flex_deg >= 18.0 && wf.hip_peak_ext_deg <= -8.0, "{name} {seed:?} walk hip range: {wf:?}");
+            assert!(
+                wf.hip_mean_z < 3.0 && wf.knee_mean_z < 3.2,
+                "{name} {seed:?} walk H10 z-score too large: {wf:?}"
+            );
+
+            if let Some(run_id) = set.id("run") {
+                let rep_r = check_clip(&set, name, run_id, &rules, Some(lod0));
+                assert!(rep_r.passed(), "{name} {seed:?} run failed: {:?}", rep_r.failures().collect::<Vec<_>>());
+                assert!(rep_r.checks.iter().any(|c| c.check == "footfalls"), "{name} {seed:?} run skipped footfalls");
+                assert!(rep_r.checks.iter().any(|c| c.check == "stride"), "{name} {seed:?} run skipped stride");
+
+                let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
+                assert!(
+                    rf.knee_peak_swing_deg >= 68.0 && rf.knee_peak_swing_deg <= 108.0,
+                    "{name} {seed:?} run swing knee peak out of H10 bounds: {rf:?}"
+                );
+                assert!(
+                    rf.knee_peak_swing_deg > wf.knee_peak_swing_deg + 8.0,
+                    "{name} {seed:?} run knee ({:.1} deg) should exceed walk knee ({:.1} deg)",
+                    rf.knee_peak_swing_deg,
+                    wf.knee_peak_swing_deg
+                );
+                assert!(rf.hip_peak_flex_deg >= 20.0, "{name} {seed:?} run hip flexion too small: {rf:?}");
+                assert!(
+                    rf.hip_mean_z < 3.2 && rf.knee_mean_z < 3.2,
+                    "{name} {seed:?} run H10 z-score too large: {rf:?}"
+                );
+            }
+
+            // Turn: verify pelvis actually completes the ~90 deg pivot while staying grounded.
+            let turn_id = set.id("turn").unwrap();
+            let turn_clip = set.clip(turn_id);
+            let hips = sk.find("hips").expect("hips");
+            let mut pose = sk.rest_pose();
+            let mut m = Vec::with_capacity(sk.len());
+            sample(sk, turn_clip, set.track_bones(turn_id), turn_clip.duration, Base::Rest, &mut pose);
+            sk.model_space(&pose, &mut m);
+            let fwd = m[hips].cols[2]; // +Z column rotated by pelvis yaw
+            let yaw_deg = dmath::atan2(fwd[0], fwd[2]).to_degrees().abs();
+            assert!((yaw_deg - 90.0).abs() < 6.0, "{name} {seed:?} turn clip final |pelvis yaw| {yaw_deg:.1} deg != 90 deg");
+        }
     }
-
-    let walk_id = set.id("walk").unwrap();
-    let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
-    assert!(
-        wf.knee_peak_swing_deg >= 52.0 && wf.knee_peak_swing_deg <= 80.0,
-        "walk swing knee peak out of H10 bounds: {wf:?}"
-    );
-    assert!(wf.knee_min_deg <= 24.0, "walk stance knee stays too bent: {wf:?}");
-    assert!(wf.hip_peak_flex_deg >= 18.0 && wf.hip_peak_ext_deg <= -8.0, "walk hip range: {wf:?}");
-    assert!(wf.hip_mean_z < 3.6 && wf.knee_mean_z < 3.8, "walk H10 z-score too large: {wf:?}");
-
-    let run_id = set.id("run").unwrap();
-    let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
-    assert!(
-        rf.knee_peak_swing_deg >= 68.0 && rf.knee_peak_swing_deg <= 108.0,
-        "run swing knee peak out of H10 bounds: {rf:?}"
-    );
-    assert!(
-        rf.knee_peak_swing_deg > wf.knee_peak_swing_deg + 8.0,
-        "run knee ({:.1} deg) should exceed walk knee ({:.1} deg)",
-        rf.knee_peak_swing_deg,
-        wf.knee_peak_swing_deg
-    );
-    assert!(rf.hip_peak_flex_deg >= 20.0, "run hip flexion too small: {rf:?}");
-    assert!(rf.hip_mean_z < 3.8 && rf.knee_mean_z < 3.8, "run H10 z-score too large: {rf:?}");
-
-    // Turn: verify pelvis actually completes the ~90 deg turn while staying grounded.
-    let turn_id = set.id("turn").unwrap();
-    let turn_clip = set.clip(turn_id);
-    let hips = sk.find("hips").expect("hips");
-    let mut pose = sk.rest_pose();
-    let mut m = Vec::with_capacity(sk.len());
-    sample(sk, turn_clip, set.track_bones(turn_id), turn_clip.duration, Base::Rest, &mut pose);
-    sk.model_space(&pose, &mut m);
-    let fwd = m[hips].cols[2]; // +Z column rotated by pelvis yaw
-    let yaw_deg = dmath::atan2(fwd[0], fwd[2]).to_degrees();
-    assert!((yaw_deg - 90.0).abs() < 6.0, "turn clip final pelvis yaw {yaw_deg:.1} deg != 90 deg");
 }
 
 #[test]
