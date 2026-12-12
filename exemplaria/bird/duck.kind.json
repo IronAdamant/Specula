@@ -1,0 +1,99 @@
+{
+  "kind": 1,
+  "name": "duck",
+  "plan": "bird",
+  "about": "a mallard waterfowl with a broad flat bill, fast high-loading swept wings and a waddling bipedal walk",
+  "aliases": ["mallard", "anas", "waterfowl"],
+  "licence": "CC0-1.0",
+  "wing_form": "waterfowl",
+  "beak_form": "flat",
+  "flight": "flapping",
+  "size": {
+    "body_length": {
+      "mean": 0.30,
+      "sd": 0.02,
+      "range": [0.24, 0.36],
+      "unit": "m",
+      "own": "Anas platyrhynchos trunk length consistent with Alerstam 2007 mass 1.082 kg and Bohmer 2019 Anas leg 149 mm"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.56,
+      "own": "buoyant boat-shaped waterfowl trunk depth not tabulated in C3 or R7-2C (R7-2C Q14)"
+    },
+    "body_width": {
+      "share": 0.58,
+      "own": "broad buoyant waterfowl chest breadth not tabulated in C3 or R7-2C (R7-2C Q14)"
+    },
+    "neck_length": {
+      "mean": 0.154,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Anas acuta cervical neck length 154 mm"
+    },
+    "head_length": {
+      "share": 0.22,
+      "own": "Anas cranium length behind flattened waterfowl bill (R7-2C Q14 Not Found)"
+    },
+    "beak_length": {
+      "share": 0.21,
+      "own": "broad flattened spatulate waterfowl bill length (R7-2C Q14 Not Found)"
+    },
+    "wingspan": {
+      "mean": 0.88,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Anas platyrhynchos wingspan 0.88 m"
+    },
+    "wing_area": {
+      "mean": 0.1062,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Anas platyrhynchos wing area 0.1062 m2 (AR 7.3, Q 100 N/m2)"
+    },
+    "mass_kg": {
+      "mean": 1.082,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Anas platyrhynchos body mass 1.082 kg"
+    },
+    "tail_length": {
+      "share": 0.38,
+      "own": "short pointed waterfowl tail fan (~0.11 m); not tabulated in delivered C3 or R7-2C tables"
+    },
+    "leg_length": {
+      "mean": 0.149,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Anas acuta femur 41 + tibiotarsus 68 + tarsometatarsus 40 = 149 mm"
+    },
+    "femur_share": {
+      "share": 0.275,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Anas acuta femur 41 / 149 mm"
+    },
+    "tarsus_share": {
+      "share": 0.268,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Anas acuta tarsometatarsus 40 / 149 mm"
+    }
+  },
+  "roles": {
+    "coat": "#265a42",
+    "underside": "#b8aa96",
+    "claw": "#d88a28",
+    "eye": "#221e18"
+  },
+  "motion": {
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Alerstam et al. 2007 (C3 2.1)"
+    },
+    "walk": {
+      "pattern": "biped_walk",
+      "froude": 0.12,
+      "source": "Abourachid 2000 (docs/research/library/C3-birds.md 7): low-speed waterfowl bipedal walk"
+    },
+    "idle": {
+      "own": "grounded duck idle with folded wings (C3 5)"
+    },
+    "attack": {
+      "own": "forward bill dabble strike"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto ground"
+    }
+  }
+}

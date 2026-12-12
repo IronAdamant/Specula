@@ -144,7 +144,19 @@ fn every_file_of_the_folder_is_built_in_and_nothing_built_in_is_missing() {
 /// two seeds).
 #[test]
 fn a_specimen_is_the_same_bytes_twice() {
-    for name in ["hand_cart", "small_car", "flatbed_truck"] {
+    for name in [
+        "hand_cart",
+        "small_car",
+        "flatbed_truck",
+        "viper",
+        "eel",
+        "trout",
+        "shark",
+        "crow",
+        "eagle",
+        "duck",
+        "ostrich",
+    ] {
         for seed in [None, Some(3), Some(77_777)] {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
         }

@@ -1,0 +1,102 @@
+{
+  "kind": 1,
+  "name": "crow",
+  "plan": "bird",
+  "about": "a black corvid passerine with a conical bill, elliptical flapping wings and a hopping ground gait",
+  "aliases": ["corvus", "raven", "rook"],
+  "licence": "CC0-1.0",
+  "wing_form": "passerine",
+  "beak_form": "conical",
+  "flight": "flapping",
+  "size": {
+    "body_length": {
+      "mean": 0.22,
+      "sd": 0.015,
+      "range": [0.18, 0.26],
+      "unit": "m",
+      "own": "corvid trunk length consistent with Weeks et al. 2025 DS2 keel 52.8 mm and leg 194 mm (R7-00 DS2; trunk length not directly tabulated)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.56,
+      "own": "corvid trunk vertical depth including sternum keel (52.8 mm keel in R7-00 DS2; total trunk depth not tabulated)"
+    },
+    "body_width": {
+      "share": 0.46,
+      "own": "corvid chest breadth not tabulated in C3 or R7-2C (R7-2C Q14)"
+    },
+    "neck_length": {
+      "mean": 0.082,
+      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Corvus corax neck-to-leg ratio 0.42 applied to Corvus brachyrhynchos leg 194 mm (R7-00 DS2)"
+    },
+    "head_length": {
+      "mean": 0.048,
+      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos skull+bill 85.4 +/- 4.5 mm (n=39); cranium ~56% of skull"
+    },
+    "beak_length": {
+      "mean": 0.037,
+      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos skull+bill 85.4 mm (n=39); conical corvid bill ~44% of skull"
+    },
+    "wingspan": {
+      "mean": 0.91,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Corvus corone wingspan 0.91 m (Pennycuick 2001: 0.925 m)"
+    },
+    "wing_area": {
+      "mean": 0.1378,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Corvus corone wing area 0.1378 m2 (AR 6.0)"
+    },
+    "mass_kg": {
+      "mean": 0.566,
+      "source": "Alerstam et al. 2007, PLoS Biol 5:e197 (docs/research/library/C3-birds.md 2.1): Corvus corone mass 0.566 kg (Pennycuick 2001: 0.553 kg)"
+    },
+    "tail_length": {
+      "share": 0.82,
+      "own": "corvid feathered tail fan length (~0.18 m); tail length not tabulated in delivered C3 or R7-2C tables"
+    },
+    "leg_length": {
+      "mean": 0.194,
+      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos (n=39) femur 50.9 + tibiotarsus 85.2 + tarsometatarsus 57.9 = 194.0 mm"
+    },
+    "femur_share": {
+      "share": 0.262,
+      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos femur 50.9 / 194.0 mm"
+    },
+    "tarsus_share": {
+      "share": 0.298,
+      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos tarsometatarsus 57.9 / 194.0 mm"
+    }
+  },
+  "roles": {
+    "coat": "#22262c",
+    "underside": "#30343c",
+    "claw": "#1a1c20",
+    "eye": "#2c2218"
+  },
+  "motion": {
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 2001 (docs/research/library/C3-birds.md 3.1) and Tobalske 2007 (C3 4.2)"
+    },
+    "glide": {
+      "own": "brief gliding interval between corvid flapping bursts"
+    },
+    "hop": {
+      "pattern": "hop",
+      "froude": 0.55,
+      "source": "Verstappen and Aerts 2000; Provini and Hoefling 2020 (docs/research/library/C3-birds.md 7)"
+    },
+    "idle": {
+      "own": "grounded perched idle with folded wings (C3 5)"
+    },
+    "attack": {
+      "own": "forward corvid peck strike"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto ground"
+    }
+  }
+}

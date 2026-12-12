@@ -1,0 +1,85 @@
+{
+  "kind": 1,
+  "name": "eel",
+  "plan": "chain",
+  "about": "an anguilliform ribbon fish with small pectorals and a full-body travelling swimming wave",
+  "aliases": ["anguilla", "moray"],
+  "licence": "CC0-1.0",
+  "body_form": "eel",
+  "undulation": "anguilliform",
+  "size": {
+    "body_length": {
+      "mean": 0.65,
+      "sd": 0.08,
+      "range": [0.35, 1.05],
+      "unit": "m",
+      "own": "typical adult Anguilla rostrata length; Tytell and Lauder 2004 (C5 1.2) tested juveniles at 0.20 m, scaled isometrically to adult size"
+    }
+  },
+  "numbers": {
+    "head_length": {
+      "share": 0.12,
+      "own": "eel head length not tabulated in delivered C5 or R7-2E tables (R7-2E Not Found); 12% of total length"
+    },
+    "head_width": {
+      "share": 0.044,
+      "own": "narrow cylindrical eel head breadth not tabulated in delivered tables (R7-2E Not Found)"
+    },
+    "body_depth": {
+      "share": 0.056,
+      "own": "eel trunk depth transitioning into laterally compressed ribbon tail; not tabulated in delivered tables (R7-2E Not Found)"
+    },
+    "body_width": {
+      "share": 0.046,
+      "own": "anterior cylindrical eel body breadth not tabulated in delivered tables (R7-2E Not Found)"
+    },
+    "tail_share": {
+      "share": 0.50,
+      "own": "long laterally compressed anguilliform caudal ribbon share (R7-2E Not Found)"
+    },
+    "fin_span": {
+      "share": 0.12,
+      "own": "small rounded pectoral fins behind the gill opening (R7-2E Not Found)"
+    },
+    "dorsal_height": {
+      "share": 0.018,
+      "own": "low continuous dorsal ribbon crest integrated along the posterior trunk (R7-2E Not Found)"
+    },
+    "caudal_height": {
+      "share": 0.048,
+      "own": "continuous ribbon tail tip height (R7-2E Not Found)"
+    },
+    "wave_length": {
+      "share": 0.604,
+      "source": "Tytell and Lauder 2004, J Exp Biol 207:1825 (docs/research/library/C5-fish-snakes.md 1.2): Anguilla rostrata body wavelength 0.604 L; Di Santo et al. 2021 DS3 eel 0.58 L"
+    },
+    "wave_amplitude": {
+      "share": 0.075,
+      "source": "Tytell and Lauder 2004, J Exp Biol 207:1825 (C5 1.2: tail half-amp 0.0693 L) and Di Santo et al. 2021 DS3 (R7-00: Anguilla rostrata tail 0.157 BL p2p)"
+    }
+  },
+  "roles": {
+    "coat": "#3a4636",
+    "underside": "#b8b496",
+    "claw": "#262e24",
+    "eye": "#c8b24c"
+  },
+  "motion": {
+    "swim": {
+      "preset": "anguilliform",
+      "source": "Tytell and Lauder 2004, J Exp Biol 207:1825 (docs/research/library/C5-fish-snakes.md 1.2)"
+    },
+    "idle": {
+      "own": "slow hovering ribbon scull"
+    },
+    "attack": {
+      "own": "anterior snap lunge with jaw opening"
+    },
+    "hit": {
+      "own": "lateral flinch recoil"
+    },
+    "death": {
+      "own": "sideways topple onto flank"
+    }
+  }
+}
