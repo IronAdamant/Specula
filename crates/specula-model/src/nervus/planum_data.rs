@@ -39,6 +39,10 @@ pub const MAX_PLAN_BRANCHES: usize = 64;
 pub const MAX_PLAN_BRANCH_STATIONS: usize = 128;
 pub const MAX_PLAN_SPHERES: usize = 64;
 pub const MAX_PLAN_POSES: usize = 64;
+/// Allowed finite scale multiplier range for `BodyPlanData::scales` (must be positive so winding
+/// never flips and sizes stay bounded).
+pub const MIN_PLAN_SCALE: f64 = 0.01;
+pub const MAX_PLAN_SCALE: f64 = 100.0;
 
 /// Looks up an embedded built-in plan by its normalized bare name (e.g. `"wolf"`).
 pub fn builtin_plan(name: &str) -> Option<&'static str> {
@@ -810,6 +814,51 @@ pub struct SpherePartDef {
     pub iris_ratio: f64,
 }
 
+/// Lightweight O(stations) geometry summary for subdiv-independent `ground_shift` parity between
+/// [`build_rig_only`] / [`BodyPlanRigData::build_rig`] and [`build_body`] with zero mesh work.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundProfile {
+    /// `(center, ry_dn, scale_group)` for trunk sections.
+    trunk: Vec<(D3, f64, String)>,
+    /// `(is_end, scale_group, attach_row_mid, stations: Vec<(center, ru, rv)>, digits: Option<(len, rad, dir)>)`.
+    branches: Vec<(bool, String, Option<usize>, Vec<(D3, f64, f64)>, Option<(f64, f64, D3)>)>,
+    /// Explicit ground Y from optional `"ground_y"` JSON field (recorded at `base_sy` Y scale).
+    explicit_y: Option<f64>,
+    /// `overall * height` at parse time so outer `scale`/`scales` overrides scale `explicit_y`.
+    base_sy: f64,
+}
+
+impl Default for GroundProfile {
+    fn default() -> Self {
+        Self { trunk: Vec::new(), branches: Vec::new(), explicit_y: None, base_sy: 1.0 }
+    }
+}
+
+fn validate_scales(scales: &BTreeMap<String, f64>) -> Result<(), PlanDataError> {
+    for (k, &val) in scales {
+        if !val.is_finite() || !(MIN_PLAN_SCALE..=MAX_PLAN_SCALE).contains(&val) {
+            return Err(err(
+                &format!("scales.{k}"),
+                &format!("scale must be finite and within {MIN_PLAN_SCALE}..={MAX_PLAN_SCALE}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_ground_y(j: &Json) -> Result<Option<f64>, PlanDataError> {
+    match j.get("ground_y") {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => {
+            let y = v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| err("ground_y", "expected finite number"))?;
+            Ok(Some(y))
+        }
+    }
+}
+
 /// Lightweight rig-only slice of a [`BodyPlanData`] parsed with zero mesh/subdiv requirements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyPlanRigData {
@@ -818,11 +867,12 @@ pub struct BodyPlanRigData {
     pub scales: BTreeMap<String, f64>,
     pub bones: Vec<BoneDef>,
     pub tail_anchor: Option<[f64; 3]>,
+    ground: GroundProfile,
 }
 
 impl BodyPlanRigData {
     /// Parses a [`BodyPlanRigData`] from JSON text (accepts either a full [`BodyPlanData`] or a
-    /// compact rig-only `{name?, symmetry?, scales?, bones, tail_anchor?}` object).
+    /// compact rig-only `{name?, symmetry?, scales?, bones, tail_anchor?, ground_y?}` object).
     pub fn from_json_str(text: &str) -> Result<Self, PlanDataError> {
         let j = Json::parse(text).map_err(|e| PlanDataError::Json(e.to_string()))?;
         Self::from_json(&j)
@@ -842,6 +892,7 @@ impl BodyPlanRigData {
                 scales.insert(k.clone(), val);
             }
         }
+        validate_scales(&scales)?;
         let bones = arr_of(req_val(j, "bones", "root")?, "bones", bone_def_from_json)?;
         if bones.is_empty() || bones.len() > MAX_BONES {
             return Err(err("bones", &format!("bones must have 1..={MAX_BONES} entries")));
@@ -853,12 +904,71 @@ impl BodyPlanRigData {
         } else {
             bones.iter().find(|b| b.scale_group == "tail").map(|b| b.head)
         };
-        Ok(Self { name, symmetry, scales, bones, tail_anchor })
+        let explicit_y = parse_ground_y(j)?;
+        let base_sy = scales.get("overall").copied().unwrap_or(1.0) * scales.get("height").copied().unwrap_or(1.0);
+        let mut trunk_probes = Vec::new();
+        let mut branch_probes = Vec::new();
+        if explicit_y.is_none() {
+            if let Some(Json::Arr(trunk)) = j.get("trunk") {
+                if trunk.len() > MAX_PLAN_TRUNK_SECTIONS {
+                    return Err(err("trunk", &format!("trunk has {} entries; at most {MAX_PLAN_TRUNK_SECTIONS}", trunk.len())));
+                }
+                for (i, sec) in trunk.iter().enumerate() {
+                    let sp = format!("trunk[{i}]");
+                    let center = req_vec3(sec, "center", &sp)?;
+                    let ry_dn = req_f64(sec, "ry_dn", &sp)?;
+                    let group = sec.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned();
+                    trunk_probes.push((center, ry_dn, group));
+                }
+            }
+            if let Some(Json::Arr(branches)) = j.get("branches") {
+                if branches.len() > MAX_PLAN_BRANCHES {
+                    return Err(err("branches", &format!("branches has {} entries; at most {MAX_PLAN_BRANCHES}", branches.len())));
+                }
+                for (i, br) in branches.iter().enumerate() {
+                    let bp = format!("branches[{i}]");
+                    let av = req_val(br, "attach", &bp)?;
+                    let ap = format!("{bp}.attach");
+                    let (is_end, attach_row) = match req_str(av, "kind", &ap)? {
+                        "end" => (true, None),
+                        "patch" => {
+                            let rs = req_u32(av, "row_start", &ap)? as usize;
+                            let rspan = req_u32(av, "row_span", &ap)? as usize;
+                            (false, Some(rs + rspan / 2))
+                        }
+                        other => return Err(err(&ap, &format!("unknown attach kind '{other}'"))),
+                    };
+                    let group = br.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned();
+                    let st_val = req_val(br, "stations", &bp)?;
+                    if let Json::Arr(st_arr) = st_val {
+                        if st_arr.len() > MAX_PLAN_BRANCH_STATIONS {
+                            return Err(err(&format!("{bp}.stations"), &format!("branch has {} stations; at most {MAX_PLAN_BRANCH_STATIONS}", st_arr.len())));
+                        }
+                    }
+                    let stations = arr_of(st_val, &format!("{bp}.stations"), |sv, sp| {
+                        Ok((req_vec3(sv, "center", sp)?, req_f64(sv, "ru", sp)?, req_f64(sv, "rv", sp)?))
+                    })?;
+                    let digits = match br.get("digits") {
+                        None | Some(Json::Null) => None,
+                        Some(dv) => {
+                            let dp = format!("{bp}.digits");
+                            Some((req_f64(dv, "length", &dp)?, req_f64(dv, "radius", &dp)?, req_vec3(dv, "direction", &dp)?))
+                        }
+                    };
+                    branch_probes.push((is_end, group, attach_row, stations, digits));
+                }
+            }
+        }
+        let ground = GroundProfile { trunk: trunk_probes, branches: branch_probes, explicit_y, base_sy };
+        Ok(Self { name, symmetry, scales, bones, tail_anchor, ground })
     }
 
-    /// Extracts the [`Rig`] with zero mesh, subdivision, or node-emission work.
+    /// Extracts the [`Rig`] with zero mesh, subdivision, or node-emission work, using the exact
+    /// same subdiv-independent ground shift as [`build_body`].
     pub fn build_rig(&self) -> Result<Rig, PlanDataError> {
-        let (rig, _, _, _) = expand_rig(&self.symmetry, &self.scales, &self.bones, self.tail_anchor)?;
+        validate_scales(&self.scales)?;
+        let ground_shift = analytical_ground_shift(&self.scales, &self.bones, self.tail_anchor, &self.ground);
+        let (rig, _, _, _) = expand_rig(&self.symmetry, &self.scales, &self.bones, self.tail_anchor, ground_shift)?;
         Ok(rig)
     }
 }
@@ -877,6 +987,8 @@ pub struct BodyPlanData {
     pub spheres: Vec<SpherePartDef>,
     pub plan: Plan,
     pub poses: BTreeMap<String, Vec<(String, [f64; 3])>>,
+    pub ground_y: Option<f64>,
+    base_sy: f64,
 }
 
 impl BodyPlanData {
@@ -897,10 +1009,11 @@ impl BodyPlanData {
         let mut scales = BTreeMap::new();
         if let Some(Json::Obj(pairs)) = j.get("scales") {
             for (k, v) in pairs {
-                let val = v.as_f64().ok_or_else(|| err(&format!("scales.{k}"), "expected number"))?;
+                let val = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| err(&format!("scales.{k}"), "expected finite number"))?;
                 scales.insert(k.clone(), val);
             }
         }
+        validate_scales(&scales)?;
         let bones = arr_of(req_val(j, "bones", "root")?, "bones", bone_def_from_json)?;
         let trunk = arr_of(req_val(j, "trunk", "root")?, "trunk", section_def_from_json)?;
         if trunk.len() < 3 {
@@ -931,7 +1044,30 @@ impl BodyPlanData {
                 poses.insert(pname.clone(), rots);
             }
         }
-        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses })
+        let ground_y = parse_ground_y(j)?;
+        let base_sy = scales.get("overall").copied().unwrap_or(1.0) * scales.get("height").copied().unwrap_or(1.0);
+        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, base_sy })
+    }
+
+    fn ground_profile(&self) -> GroundProfile {
+        if self.ground_y.is_some() {
+            return GroundProfile { trunk: Vec::new(), branches: Vec::new(), explicit_y: self.ground_y, base_sy: self.base_sy };
+        }
+        let trunk = self.trunk.iter().map(|s| (s.center, s.ry_dn, s.scale_group.clone())).collect();
+        let branches = self
+            .branches
+            .iter()
+            .map(|br| {
+                let (is_end, attach_row) = match br.attach {
+                    Attach::End { .. } => (true, None),
+                    Attach::Patch { row_start, row_span, .. } => (false, Some(row_start + row_span / 2)),
+                };
+                let stations = br.stations.iter().map(|s| (s.center, s.ru, s.rv)).collect();
+                let digits = br.digits.as_ref().map(|d| (d.length, d.radius, d.direction));
+                (is_end, br.scale_group.clone(), attach_row, stations, digits)
+            })
+            .collect();
+        GroundProfile { trunk, branches, explicit_y: None, base_sy: self.base_sy }
     }
 
     fn scale_val(&self, key: &str) -> f64 {
@@ -942,8 +1078,14 @@ impl BodyPlanData {
         map_point_with(&self.scales, &self.bones, self.trunk.first().map(|s| s.center), p, group)
     }
 
-    /// Checks safety ceilings on counts and finite scales before building geometry.
+    /// Checks safety ceilings on counts and positive finite scales before building geometry.
     pub fn validate_limits(&self) -> Result<(), PlanDataError> {
+        validate_scales(&self.scales)?;
+        if let Some(gy) = self.ground_y {
+            if !gy.is_finite() {
+                return Err(err("ground_y", "expected finite number"));
+            }
+        }
         if self.bones.is_empty() || self.bones.len() > MAX_BONES {
             return Err(err("bones", &format!("bones must have 1..={MAX_BONES} entries")));
         }
@@ -1133,16 +1275,118 @@ fn map_point_with(scales: &BTreeMap<String, f64>, bones: &[BoneDef], tail_anchor
     out
 }
 
+/// Subdiv-independent O(stations) ground shift shared bit-for-bit by [`build_rig_only`],
+/// [`BodyPlanRigData::build_rig`], and [`build_body`]. Because Catmull-Clark lies inside the
+/// convex hull of its control cage, shifting by this lower bound guarantees `min_y >= 0.0` at
+/// every subdivision level while keeping rig and mesh strictly aligned.
+fn analytical_ground_shift(
+    scales: &BTreeMap<String, f64>,
+    bones: &[BoneDef],
+    tail_anchor: Option<D3>,
+    profile: &GroundProfile,
+) -> f64 {
+    let sv = |key: &str| scales.get(key).copied().unwrap_or(1.0);
+    let ov = sv("overall");
+    let sy_h = ov * sv("height");
+    if let Some(gy) = profile.explicit_y {
+        let factor = if profile.base_sy > 1e-9 { sy_h / profile.base_sy } else { 1.0 };
+        let shifted = gy * factor;
+        return if shifted.is_finite() && shifted.abs() > 1e-6 { shifted } else { 0.0 };
+    }
+    let mut min_y = f64::INFINITY;
+    for (center, ry_dn, group) in &profile.trunk {
+        let c = map_point_with(scales, bones, tail_anchor, *center, group);
+        let gs = if group == "head" || group == "snout" { sv("head_scale") } else { 1.0 };
+        let y = c[1] - ry_dn * sy_h * gs;
+        if y < min_y {
+            min_y = y;
+        }
+    }
+    for (is_end, group, attach_row, stations, digits) in &profile.branches {
+        if stations.is_empty() {
+            continue;
+        }
+        let limb_s = if group == "leg" {
+            sv("limb_slender")
+        } else if group == "ear" {
+            sv("ear_scale")
+        } else {
+            1.0
+        };
+        if *is_end {
+            for (center, _ru, rv) in stations {
+                let c = map_point_with(scales, bones, tail_anchor, *center, group);
+                let y = c[1] - rv * sy_h * limb_s;
+                if y < min_y {
+                    min_y = y;
+                }
+            }
+        } else {
+            let centers: Vec<D3> = stations
+                .iter()
+                .map(|(center, _, _)| map_point_with(scales, bones, tail_anchor, *center, group))
+                .collect();
+            let mut prev_c = attach_row
+                .and_then(|r| profile.trunk.get(r))
+                .map(|(tc, _, tg)| map_point_with(scales, bones, tail_anchor, *tc, tg))
+                .unwrap_or(centers[0]);
+            let mut last_t = [0.0, -1.0, 0.0];
+            let mut last_r_eff = 0.0;
+            for (si, &c) in centers.iter().enumerate() {
+                let t = if si + 1 < centers.len() {
+                    unit(add(unit(sub(c, prev_c)), unit(sub(centers[si + 1], c))))
+                } else {
+                    let d = sub(c, prev_c);
+                    if norm(d) > 1e-9 { unit(d) } else { [0.0, -1.0, 0.0] }
+                };
+                let sin_tilt = (1.0 - t[1] * t[1]).max(0.0).sqrt();
+                let ru = stations[si].1 * ov * limb_s;
+                let rv = stations[si].2 * ov * limb_s;
+                let r_eff = ru.max(rv) * sin_tilt;
+                let y = c[1] - r_eff;
+                if y < min_y {
+                    min_y = y;
+                }
+                prev_c = c;
+                last_t = t;
+                last_r_eff = r_eff;
+            }
+            if let Some(&last_c) = centers.last() {
+                if let Some((dlen, drad, ddir)) = digits {
+                    let ddir_u = unit(*ddir);
+                    let dl = dlen * ov * limb_s;
+                    let dr = drad * ov * limb_s;
+                    let cap_extra = 0.004 * ov;
+                    let y_dig = last_c[1]
+                        - 0.85 * last_r_eff
+                        + ddir_u[1].min(0.0) * (dl * 1.14 + cap_extra)
+                        - dr;
+                    if y_dig < min_y {
+                        min_y = y_dig;
+                    }
+                } else {
+                    let y_cap = last_c[1] - last_r_eff + 0.006 * ov * last_t[1].min(0.0);
+                    if y_cap < min_y {
+                        min_y = y_cap;
+                    }
+                }
+            }
+        }
+    }
+    if min_y.is_finite() && min_y.abs() > 1e-6 { min_y } else { 0.0 }
+}
+
 /// Expands mirrored bones into a [`Rig`], name-to-index map, mirror-index map, and [`SkeletonBone`] list.
 fn expand_rig(
     symmetry: &Symmetry,
     scales: &BTreeMap<String, f64>,
     bones: &[BoneDef],
     tail_anchor: Option<D3>,
+    ground_shift: f64,
 ) -> Result<(Rig, BTreeMap<String, usize>, Vec<usize>, Vec<SkeletonBone>), PlanDataError> {
     let sides = match symmetry {
-        Symmetry::Mirror { sides, .. } => (sides[0].as_str(), sides[1].as_str()),
-        _ => ("_l", "_r"),
+        Symmetry::Mirror { sides, .. } => Some((sides[0].as_str(), sides[1].as_str())),
+        _ => None,
     };
     let mut rig_bones: Vec<RigBone> = Vec::new();
     let mut bone_idx: BTreeMap<String, usize> = BTreeMap::new();
@@ -1163,8 +1407,9 @@ fn expand_rig(
         }
         let id = rig_bones.len();
         bone_idx.insert(name.clone(), id);
-        let hf = [head[0] as f32, head[1] as f32, head[2] as f32];
-        let tf = [tail[0] as f32, tail[1] as f32, tail[2] as f32];
+        let dy = if id > 0 { ground_shift as f32 } else { 0.0 };
+        let hf = [head[0] as f32, head[1] as f32 - dy, head[2] as f32];
+        let tf = [tail[0] as f32, tail[1] as f32 - dy, tail[2] as f32];
         rig_bones.push(RigBone { name: name.clone(), parent, head: hf, tail: tf });
         mirror_bone.push(id);
         if id > 0 {
@@ -1194,30 +1439,32 @@ fn expand_rig(
         let tail = map_point_with(scales, bones, tail_anchor, bd.tail, &bd.scale_group);
         let id_l = push_bone(bd.name.clone(), parent, head, tail, &mut rig_bones, &mut bone_idx, &mut mirror_bone, &mut skel_bones)?;
         if bd.mirror {
-            if let Some(stem) = bd.name.strip_suffix(sides.0) {
-                let r_name = format!("{stem}{}", sides.1);
-                let r_parent = match &bd.parent {
-                    None => None,
-                    Some(pn) => {
-                        let mapped = pn
-                            .strip_suffix(sides.0)
-                            .map(|s| format!("{s}{}", sides.1))
-                            .unwrap_or_else(|| pn.clone());
-                        Some(*bone_idx.get(&mapped).ok_or(PlanDataError::UnknownBone { name: mapped })?)
-                    }
-                };
-                let id_r = push_bone(
-                    r_name,
-                    r_parent,
-                    [-head[0], head[1], head[2]],
-                    [-tail[0], tail[1], tail[2]],
-                    &mut rig_bones,
-                    &mut bone_idx,
-                    &mut mirror_bone,
-                    &mut skel_bones,
-                )?;
-                mirror_bone[id_l] = id_r;
-                mirror_bone[id_r] = id_l;
+            if let Some((l_suf, r_suf)) = sides {
+                if let Some(stem) = bd.name.strip_suffix(l_suf) {
+                    let r_name = format!("{stem}{r_suf}");
+                    let r_parent = match &bd.parent {
+                        None => None,
+                        Some(pn) => {
+                            let mapped = pn
+                                .strip_suffix(l_suf)
+                                .map(|s| format!("{s}{r_suf}"))
+                                .unwrap_or_else(|| pn.clone());
+                            Some(*bone_idx.get(&mapped).ok_or(PlanDataError::UnknownBone { name: mapped })?)
+                        }
+                    };
+                    let id_r = push_bone(
+                        r_name,
+                        r_parent,
+                        [-head[0], head[1], head[2]],
+                        [-tail[0], tail[1], tail[2]],
+                        &mut rig_bones,
+                        &mut bone_idx,
+                        &mut mirror_bone,
+                        &mut skel_bones,
+                    )?;
+                    mirror_bone[id_l] = id_r;
+                    mirror_bone[id_r] = id_l;
+                }
             }
         }
     }
@@ -1229,9 +1476,13 @@ fn expand_rig(
     Ok((rig, bone_idx, mirror_bone, skel_bones))
 }
 
-/// Extracts only the [`Rig`] from `data` with zero mesh, subdivision, or node-emission work.
+/// Extracts only the [`Rig`] from `data` with zero mesh, subdivision, or node-emission work,
+/// grounded identically to [`build_body`].
 pub fn build_rig_only(data: &BodyPlanData) -> Result<Rig, PlanDataError> {
-    let (rig, _, _, _) = expand_rig(&data.symmetry, &data.scales, &data.bones, data.trunk.first().map(|s| s.center))?;
+    validate_scales(&data.scales)?;
+    let tail_anchor = data.trunk.first().map(|s| s.center);
+    let ground_shift = analytical_ground_shift(&data.scales, &data.bones, tail_anchor, &data.ground_profile());
+    let (rig, _, _, _) = expand_rig(&data.symmetry, &data.scales, &data.bones, tail_anchor, ground_shift)?;
     Ok(rig)
 }
 
@@ -1365,8 +1616,10 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
     let subdiv = subdiv_override.unwrap_or(data.subdiv).min(2);
 
     // --- 1. Expand Rig & Skeleton from data (mirroring sided bones cleanly) ---
-    let (mut rig, bone_idx, mirror_bone, skel_bones) =
-        expand_rig(&data.symmetry, &data.scales, &data.bones, data.trunk.first().map(|s| s.center))?;
+    let tail_anchor = data.trunk.first().map(|s| s.center);
+    let ground_shift = analytical_ground_shift(&data.scales, &data.bones, tail_anchor, &data.ground_profile());
+    let (rig, bone_idx, mirror_bone, skel_bones) =
+        expand_rig(&data.symmetry, &data.scales, &data.bones, tail_anchor, ground_shift)?;
     let n_bones = rig.bones.len();
     let skeleton = Skeleton::new(skel_bones).map_err(PlanDataError::Skeleton)?;
 
@@ -1734,24 +1987,12 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         }
     }
 
-    // --- 5. Mirror across X = 0, run Catmull-Clark subdiv, ground mesh + rig + spheres ---
+    // --- 5. Mirror across X = 0, run Catmull-Clark subdiv, ground mesh + spheres by `ground_shift` ---
     let full_cage = mesh.mirror_x(&mirror_bone);
     let mut final_mesh = full_cage.subdivide(subdiv);
-    let mut min_y = f64::INFINITY;
-    for v in &final_mesh.verts {
-        if v.pos[1] < min_y {
-            min_y = v.pos[1];
-        }
-    }
-    let ground_shift = if min_y.is_finite() && min_y.abs() > 1e-6 { min_y } else { 0.0 };
     if ground_shift != 0.0 {
         for v in &mut final_mesh.verts {
             v.pos[1] -= ground_shift;
-        }
-        let dy = ground_shift as f32;
-        for b in rig.bones.iter_mut().skip(1) {
-            b.head[1] -= dy;
-            b.tail[1] -= dy;
         }
     }
     let (body, body_joints, body_weights) = final_mesh.to_shape_and_skin();

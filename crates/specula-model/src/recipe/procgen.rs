@@ -1228,7 +1228,13 @@ impl Ctx<'_> {
         if n.get("scale").is_some() {
             let s = f64::from(self.ranged(n, "scale", 1.0, 0.01, 100.0)?);
             let entry = scales.entry("overall".to_owned()).or_insert(1.0);
-            *entry *= s;
+            let combined = *entry * s;
+            let lo = crate::nervus::planum_data::MIN_PLAN_SCALE;
+            let hi = crate::nervus::planum_data::MAX_PLAN_SCALE;
+            if !combined.is_finite() || !(lo..=hi).contains(&combined) {
+                return Err(e(&n.at("scale"), ErrorCode::OutOfRange, format!("combined overall scale {combined} is outside {lo}..={hi}")));
+            }
+            *entry = combined;
         }
         Ok(())
     }
@@ -1287,7 +1293,10 @@ impl Ctx<'_> {
         };
         let predicted = data.predict_triangles(Some(subdiv), part);
         self.tally.would_grow(&n.path, 0, predicted)?;
-        charge(self.tally, &n.path, (predicted as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+        // `build_body` always subdivides the body cage even when `part == "extras"`, so charge
+        // work for the full build to prevent bypassing `MAX_BUILD_WORK`.
+        let work_tris = data.predict_triangles(Some(subdiv), "whole");
+        charge(self.tally, &n.path, (work_tris as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
         let built = crate::nervus::planum_data::build_body(&data, Some(subdiv))
             .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let tris = match part {

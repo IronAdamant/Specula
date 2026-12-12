@@ -96,17 +96,24 @@ fn wolf_plan_file_builds_watertight_zero_turned_rigged_across_lods() {
       ]
     }"##;
 
-    // Zero-mesh rig extraction matches `planum_data::build_rig_only` bit-for-bit.
+    // Zero-mesh rig extraction matches BOTH `planum_data::build_rig_only` AND `build_body(...).rig`
+    // bit-for-bit at every subdiv level (zero vertical rig/mesh ground-shift drift).
     let parsed = Recipe::parse(recipe_json, &s).expect("parse wolf recipe");
     let rig_only = build_rig_only(&parsed, &BuildParams::new(&s)).expect("build_rig_only").expect("rig");
     assert_eq!(rig_only.bones.len(), 21, "wolf has 21 quadruped bones");
     let wolf_data = BodyPlanData::from_json_str(&wolf_plan_text()).expect("parse wolf.plan.json");
     let direct_rig = planum_data::build_rig_only(&wolf_data).expect("direct build_rig_only");
+    let direct_body0 = planum_data::build_body(&wolf_data, Some(0)).expect("direct build_body subdiv 0");
+    let direct_body1 = planum_data::build_body(&wolf_data, Some(1)).expect("direct build_body subdiv 1");
     assert_eq!(rig_only, direct_rig, "recipe rig_only must match planum_data::build_rig_only");
+    assert_eq!(rig_only, direct_body0.rig, "rig_only must match build_body(subdiv=0).rig bit-for-bit");
+    assert_eq!(rig_only, direct_body1.rig, "rig_only must match build_body(subdiv=1).rig bit-for-bit");
 
     // Full build with LOD0/LOD1/LOD2.
     let model = build(recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(model.rig.as_ref().expect("model rig"), &rig_only);
+    assert_eq!(model.rig.as_ref().expect("model rig"), &direct_body1.rig);
+    assert!(model.lods[0].bounds().min[1] >= -1e-4, "wolf must stand on y >= 0, got {}", model.lods[0].bounds().min[1]);
     assert_lod_invariants("wolf_whole", &model, 21, true);
 
     // Analytic skinning must drive the full multi-bone rig (not collapse to 1-2 bones).
@@ -422,8 +429,50 @@ fn generalized_analytic_skin_supports_40_bones_and_ancestor_folding() {
     .to_string();
 
     let model = build(&serpent_recipe, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    let serpent_data = BodyPlanData::from_json(&Json::parse(&serpent_recipe).unwrap().get("parts").unwrap().as_array().unwrap()[0].get("shape").unwrap().get("plan").unwrap()).expect("serpent data");
+    let serpent_direct = planum_data::build_body(&serpent_data, Some(0)).expect("direct serpent");
+    assert_eq!(model.rig.as_ref().expect("40-bone rig"), &serpent_direct.rig, "serpent rig must match build_body bit-for-bit");
     assert_eq!(model.rig.as_ref().expect("40-bone rig").bones.len(), 40);
+    assert!(model.lods[0].bounds().min[1] >= -1e-4, "serpent grounded: {}", model.lods[0].bounds().min[1]);
     assert_lod_invariants("serpent_40", &model, 40, true);
+
+    // 1b. Symmetry::None never mirrors `_l` bones even when `mirror: true`.
+    let no_mirror = Json::obj([
+        ("name", Json::from("asym")),
+        ("subdiv", Json::from(0)),
+        ("symmetry", Json::obj([("kind", Json::from("none"))])),
+        (
+            "bones",
+            Json::arr([
+                Json::obj([
+                    ("name", Json::from("root")),
+                    ("parent", Json::Null),
+                    ("head", Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)])),
+                    ("tail", Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)])),
+                    ("mirror", Json::from(false)),
+                ]),
+                Json::obj([
+                    ("name", Json::from("fin_l")),
+                    ("parent", Json::from("root")),
+                    ("head", Json::arr([Json::from(0.1), Json::from(0.2), Json::from(0.0)])),
+                    ("tail", Json::arr([Json::from(0.2), Json::from(0.2), Json::from(0.1)])),
+                    ("mirror", Json::from(true)),
+                ]),
+            ]),
+        ),
+        (
+            "trunk",
+            Json::arr([
+                Json::obj([("center", Json::arr([Json::from(0.0), Json::from(0.2), Json::from(-0.2)])), ("rx", Json::from(0.08)), ("ry_up", Json::from(0.08)), ("ry_dn", Json::from(0.08)), ("weights", Json::obj([("fin_l", Json::from(1.0))]))]),
+                Json::obj([("center", Json::arr([Json::from(0.0), Json::from(0.2), Json::from(0.0)])), ("rx", Json::from(0.10)), ("ry_up", Json::from(0.10)), ("ry_dn", Json::from(0.10)), ("weights", Json::obj([("fin_l", Json::from(1.0))]))]),
+                Json::obj([("center", Json::arr([Json::from(0.0), Json::from(0.2), Json::from(0.2)])), ("rx", Json::from(0.08)), ("ry_up", Json::from(0.08)), ("ry_dn", Json::from(0.08)), ("weights", Json::obj([("fin_l", Json::from(1.0))]))]),
+            ]),
+        ),
+    ]);
+    let asym_data = BodyPlanData::from_json(&no_mirror).expect("asym data");
+    let asym_rig = planum_data::build_rig_only(&asym_data).expect("asym rig");
+    assert_eq!(asym_rig.bones.len(), 2, "Symmetry::None must not mirror fin_l into fin_r");
+    assert!(asym_rig.find("fin_r").is_none());
     let active: BTreeSet<u8> = model.lods[0]
         .joints
         .iter()
@@ -533,6 +582,20 @@ fn body_plan_security_validation_and_schema_bounds() {
     // `subdiv` outside 0..=2 fails cleanly at build time.
     let bad_subdiv = r##"{"recipe":1,"name":"x","parts":[{"name":"b","material":"fur","shape":{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":3}}]}"##;
     assert_eq!(build(bad_subdiv, &BuildParams::new(&s)).expect_err("subdiv=3").code, ErrorCode::OutOfRange);
+
+    // Non-positive or extreme inline `plan.scales` are rejected (no flipped winding / runaway bounds).
+    for bad_scale in [-1.0_f64, 0.0, 0.001, 200.0] {
+        let mut wolf_j = Json::parse(&wolf_plan_text()).expect("wolf json");
+        wolf_j.set("scales", Json::obj([("overall", Json::from(bad_scale))]));
+        let txt = format!(
+            r##"{{"recipe":1,"name":"bad_sc","parts":[{{"name":"b","material":"fur","shape":{{"op":"body_plan","plan":{wolf_j}}}}}]}}"##
+        );
+        assert!(Recipe::parse(&txt, &s).is_err(), "inline scale {bad_scale} must be refused on shape");
+        let rig_txt = format!(
+            r##"{{"recipe":1,"name":"bad_sc","rig":{{"body_plan":{{"plan":{wolf_j}}}}},"parts":[{{"name":"b","material":"fur","shape":{{"op":"box","size":[1,1,1]}}}}]}}"##
+        );
+        assert!(Recipe::parse(&rig_txt, &s).is_err(), "inline scale {bad_scale} must be refused on rig");
+    }
 
     // Schema size ceilings and runnable `body_plan` example.
     let first = recipe_schema(None).expect("schema(None)").to_string();

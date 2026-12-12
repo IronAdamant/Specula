@@ -2547,7 +2547,7 @@ impl AnalyticSkin {
         for (i, name) in self.source_bones.iter().enumerate() {
             let idx = if let Some(b) = direct[i] {
                 b
-            } else if i == 0 && allow_ancestor_fold {
+            } else if i == 0 && name == "root" && allow_ancestor_fold {
                 0
             } else if name == "jaw" {
                 rig.find("head")?

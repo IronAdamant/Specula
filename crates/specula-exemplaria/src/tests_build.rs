@@ -391,6 +391,15 @@ fn body_plan_helpers_emit_watertight_rigged_role_colored_recipes() {
 
         let model = build(&exp.recipe, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("{label}: build: {e}\n{}", exp.recipe));
         assert_eq!(model.rig.as_ref().expect("rig"), &rig_only, "{label}: rig parity");
+        assert!(model.lods[0].bounds().min[1] >= -1e-4, "{label}: grounded mesh min_y={}", model.lods[0].bounds().min[1]);
+        // Verify bit-for-bit parity with `planum_data::build_body(...).rig` (zero vertical rig/mesh drift!).
+        if label == "inline_builder" {
+            let rec_j = Json::parse(&exp.recipe).unwrap();
+            let plan_j = rec_j.get("parts").unwrap().as_array().unwrap()[0].get("shape").unwrap().get("plan").unwrap();
+            let bp_data = specula_model::nervus::planum_data::BodyPlanData::from_json(plan_j).unwrap();
+            let direct = specula_model::nervus::planum_data::build_body(&bp_data, Some(1)).unwrap();
+            assert_eq!(model.rig.as_ref().expect("rig"), &direct.rig, "{label}: model.rig must match build_body.rig bit-for-bit");
+        }
         assert_eq!(model.open_edges, 0, "{label}: open edges");
         for (li, lod) in model.lods.iter().enumerate() {
             assert_eq!(lod.open_edge_count(), 0, "{label} LOD {li}: open edges");
