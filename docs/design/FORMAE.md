@@ -307,7 +307,7 @@ Where it does not hold, **the raise goes past its events** (`crate::ultra`, buil
   - **`inset_not_sound`**: no plan passed every check at any tolerance tried, and no parallel
     sides explain it. Another detail or inset may hold; one tried is named.
   - **`too_much_work`** and **`cancelled`**, above. Degenerate high-frequency outlines with more
-    than 128 sharp inward corners (`MAX_INWARD_CORNERS`) or more than 4,096 initial wavefront
+    than 128 sharp inward corners (`MAX_INWARD_CORNERS`) or more than 16,384 initial wavefront
     vertices (`MAX_FIRST_VERTS`) — such as 256-tooth sawtooth/zigzag bands or 200-tooth gears —
     are refused early as `too_much_work` (`past_its_own_bounds`) before O(V²) candidate pairing.
   - The plain raise's own refusal (`inset_too_deep`, the deepest inset that holds by a halving of

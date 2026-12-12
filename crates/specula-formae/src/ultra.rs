@@ -78,7 +78,7 @@ pub(crate) const MAX_CANDIDATES: usize = 1 << 20;
 pub(crate) const MAX_INWARD_CORNERS: usize = 128;
 /// The most initial wavefront vertices (including round-join corners) a raise past its events
 /// plans before refusing early as past its own bounds.
-pub(crate) const MAX_FIRST_VERTS: usize = 4096;
+pub(crate) const MAX_FIRST_VERTS: usize = 16_384;
 
 #[cfg(test)]
 thread_local! {
