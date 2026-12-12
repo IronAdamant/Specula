@@ -23,7 +23,7 @@ use specula_core::dmath;
 use specula_core::hash::StableHasher;
 use specula_core::png;
 use specula_core::Json;
-use specula_exemplaria::{expand, library, resolve, AsNamed, Kind, Roles};
+use specula_exemplaria::{expand, library, resolve, AsNamed, Kind, Resolved, Roles, Specimen};
 use specula_model::inversa::{self, Nested};
 use specula_model::math3::{self, V3};
 use specula_model::mesh::MeshData;
@@ -77,6 +77,222 @@ fn style_for_kind(r: &specula_exemplaria::Resolved) -> Style {
     Style::parse(&j.to_string()).expect("probe style parses")
 }
 
+/// Finds the smallest and largest size seeds across `0..128` plus the mean (`None`).
+fn extreme_seeds(r: &Resolved) -> [Option<u64>; 3] {
+    let mean = r.draw(None).size.value;
+    let mut min = (0u64, f64::INFINITY);
+    let mut max = (0u64, f64::NEG_INFINITY);
+    for seed in 0..128u64 {
+        let v = r.draw(Some(seed)).size.value;
+        if v < min.1 {
+            min = (seed, v);
+        }
+        if v > max.1 {
+            max = (seed, v);
+        }
+    }
+    assert!(
+        min.1 < mean && mean < max.1,
+        "{}: extreme seeds failed to bracket mean ({} < {mean} < {})",
+        r.kind.name,
+        min.1,
+        max.1
+    );
+    [Some(min.0), None, Some(max.0)]
+}
+
+fn bone_ends(skel: &Skeleton, name: &str) -> ([f64; 3], [f64; 3]) {
+    let i = skel.find(name).unwrap_or_else(|| panic!("missing bone '{name}'"));
+    (skel.heads[i].map(f64::from), skel.tails[i].map(f64::from))
+}
+
+fn bone_len(skel: &Skeleton, name: &str) -> f64 {
+    let (h, t) = bone_ends(skel, name);
+    let (dx, dy, dz) = (t[0] - h[0], t[1] - h[1], t[2] - h[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn assert_within_pct(label: &str, measured: f64, target: f64, max_pct: f64) {
+    let pct = 100.0 * (measured - target).abs() / target.abs().max(1e-6);
+    assert!(
+        pct <= max_pct,
+        "{label}: measured {measured:.5} vs drawn {target:.5} ({pct:.3}% > {max_pct:.2}%)"
+    );
+}
+
+/// Verifies every LOD of a built Stage M model is non-empty, watertight, and has 0 turned faces.
+fn assert_all_lods_clean(name: &str, seed: Option<u64>, model: &specula_model::Model) {
+    assert!(
+        model.lods.len() >= 3,
+        "{name} {seed:?}: expected LOD0..LOD2 (got {} LODs)",
+        model.lods.len()
+    );
+    assert_eq!(model.open_edges, 0, "{name} {seed:?}: open edges = {}", model.open_edges);
+    for (li, lod) in model.lods.iter().enumerate() {
+        assert!(lod.triangle_count() > 0, "{name} {seed:?} LOD{li}: empty mesh");
+        assert!(lod.is_watertight(), "{name} {seed:?} LOD{li}: mesh not watertight");
+        let turned = inversa::by_winding(&lod.positions, &lod.indices, Nested::Unknown);
+        assert_eq!(turned.count, 0, "{name} {seed:?} LOD{li}: {} turned faces", turned.count);
+        if li > 0 {
+            assert!(
+                lod.triangle_count() <= model.lods[li - 1].triangle_count(),
+                "{name} {seed:?} LOD{li}: tris ({}) grew past LOD{} ({})",
+                lod.triangle_count(),
+                li - 1,
+                model.lods[li - 1].triangle_count()
+            );
+        }
+    }
+}
+
+/// Asserts built rig bone, link, and wheel dimensions match drawn `.kind.json` numbers within 1%.
+fn assert_stage_m_rig_dimensions(name: &str, seed: Option<u64>, s: &Specimen, skel: &Skeleton) {
+    let ctx = |field: &str| format!("{name} {seed:?} {field}");
+    match name {
+        "tracked_hauler" | "tank" => {
+            let (hl, hw, hh, cl) = (s.get("hull_length"), s.get("hull_width"), s.get("hull_height"), s.get("clearance"));
+            let (tl, tw, th, wr) = (s.get("track_length"), s.get("track_width"), s.get("track_height"), s.get("wheel_radius"));
+            let r_eff = wr + (0.08 * wr).max(0.004);
+            let track_x = 0.5 * (hw - tw);
+            let (bh, bt) = bone_ends(skel, "body");
+            assert_within_pct(&ctx("clearance"), bh[1], cl, 1.0);
+            assert_within_pct(&ctx("hull_top"), bt[1], th + hh, 1.0);
+            assert_within_pct(&ctx("hull_length"), 2.0 * bt[2], hl, 1.0);
+            for side in ["l", "r"] {
+                for k in 1..=5 {
+                    let bn = format!("wheel_{k}{side}");
+                    let (wh, _) = bone_ends(skel, &bn);
+                    assert_within_pct(&ctx(&format!("{bn}.r_eff")), wh[1], r_eff, 1.0);
+                    assert_within_pct(&ctx(&format!("{bn}.track_x")), wh[0].abs(), track_x, 1.0);
+                }
+                let (w1, _) = bone_ends(skel, &format!("wheel_1{side}"));
+                let (w5, _) = bone_ends(skel, &format!("wheel_5{side}"));
+                assert_within_pct(&ctx(&format!("wheel_span_{side}")), w1[2] - w5[2], 0.68 * tl, 1.0);
+            }
+            if name == "tank" {
+                assert_within_pct(&ctx("turret.top_height"), bone_len(skel, "turret"), s.get("top_height"), 1.0);
+                assert_within_pct(&ctx("cannon.cannon_length"), bone_len(skel, "cannon"), s.get("cannon_length"), 1.0);
+            }
+        }
+        "excavator" => {
+            let (hh, _) = bone_ends(skel, "house");
+            assert_within_pct(&ctx("base_height"), hh[1], s.get("base_height"), 1.0);
+            assert_within_pct(&ctx("house_height"), bone_len(skel, "house"), s.get("house_height"), 1.0);
+            assert_within_pct(&ctx("boom_length"), bone_len(skel, "boom"), s.get("boom_length"), 1.0);
+            assert_within_pct(&ctx("stick_length"), bone_len(skel, "stick"), s.get("stick_length"), 1.0);
+        }
+        "robot_arm" => {
+            let (bh, _) = bone_ends(skel, "base");
+            assert_within_pct(&ctx("root.base_height"), bone_len(skel, "root"), s.get("base_height"), 1.0);
+            assert_within_pct(&ctx("base.y"), bh[1], s.get("base_height"), 1.0);
+            assert_within_pct(&ctx("shoulder.boom_length"), bone_len(skel, "shoulder"), s.get("boom_length"), 1.0);
+            assert_within_pct(&ctx("elbow.stick_length"), bone_len(skel, "elbow"), s.get("stick_length"), 1.0);
+        }
+        "quad_drone" => {
+            let (bh, bt) = bone_ends(skel, "body");
+            assert_within_pct(&ctx("stand_height"), bh[1], s.get("stand_height"), 1.0);
+            assert_within_pct(&ctx("body_height"), bt[1] - bh[1], s.get("body_height"), 1.0);
+            assert_within_pct(&ctx("body_length"), 2.0 * bt[2], s.get("body_length"), 1.0);
+            let reach = s.get("arm_reach");
+            for tag in ["fl", "fr", "rl", "rr"] {
+                let (rh, _) = bone_ends(skel, &format!("rotor_{tag}"));
+                let rad = dmath::hypot_f64(rh[0], rh[2]);
+                assert_within_pct(&ctx(&format!("rotor_{tag}.arm_reach")), rad, reach, 1.0);
+            }
+            let (gh, gt) = bone_ends(skel, "gimbal");
+            assert_within_pct(&ctx("gimbal.pod_radius"), gt[2] - gh[2], s.get("pod_radius"), 1.0);
+        }
+        "hover_skiff" => {
+            let (bh, bt) = bone_ends(skel, "body");
+            assert_within_pct(&ctx("stand_height"), bh[1], s.get("stand_height"), 1.0);
+            assert_within_pct(&ctx("body_height"), bt[1] - bh[1], s.get("body_height"), 1.0);
+            assert_within_pct(&ctx("body_length"), 2.0 * bt[2], s.get("body_length"), 1.0);
+            let nac_x = (0.5 * s.get("body_width") + 0.65 * s.get("rotor_radius")).max(0.60 * s.get("arm_reach"));
+            for side in ["l", "r"] {
+                let (rh, _) = bone_ends(skel, &format!("rotor_{side}"));
+                let (fh, _) = bone_ends(skel, &format!("fin_{side}"));
+                assert_within_pct(&ctx(&format!("rotor_{side}.nac_x")), rh[0].abs(), nac_x, 1.0);
+                assert_within_pct(&ctx(&format!("fin_{side}.rotor_radius")), fh[0].abs() - rh[0].abs(), 0.92 * s.get("rotor_radius"), 1.0);
+            }
+        }
+        "biped_mech" => {
+            let (ph, _) = bone_ends(skel, "pelvis");
+            let (_, tt) = bone_ends(skel, "torso");
+            assert_within_pct(&ctx("hip_height"), ph[1], s.get("hip_height"), 1.0);
+            assert_within_pct(&ctx("body_height"), tt[1] - ph[1], s.get("body_height"), 1.0);
+            let (th_l, _) = bone_ends(skel, "thigh_l");
+            let (th_r, _) = bone_ends(skel, "thigh_r");
+            assert_within_pct(&ctx("stance_width"), th_l[0] - th_r[0], s.get("stance_width"), 1.0);
+            let share = s.get("thigh_share");
+            let arm_l = s.get("arm_length");
+            for side in ["l", "r"] {
+                let tl = bone_len(skel, &format!("thigh_{side}"));
+                let sl = bone_len(skel, &format!("shin_{side}"));
+                assert_within_pct(&ctx(&format!("thigh_share_{side}")), tl / (tl + sl), share, 1.0);
+                let ua = bone_len(skel, &format!("upperarm_{side}"));
+                let fa = bone_len(skel, &format!("forearm_{side}"));
+                assert_within_pct(&ctx(&format!("arm_length_{side}")), ua + fa, arm_l, 1.0);
+            }
+        }
+        "quad_mech" => {
+            let (ph, pt) = bone_ends(skel, "pelvis");
+            assert_within_pct(&ctx("hip_height"), ph[1], s.get("hip_height"), 1.0);
+            assert_within_pct(&ctx("body_length"), 2.0 * pt[2], s.get("body_length"), 1.0);
+            let (lf, _) = bone_ends(skel, "thigh_lf");
+            let (rf, _) = bone_ends(skel, "thigh_rf");
+            let (lh, _) = bone_ends(skel, "thigh_lh");
+            assert_within_pct(&ctx("stance_width"), lf[0] - rf[0], s.get("stance_width"), 1.0);
+            assert_within_pct(&ctx("wheelbase"), lf[2] - lh[2], 0.76 * s.get("body_length"), 1.0);
+            let share = s.get("thigh_share");
+            for tag in ["lf", "rf", "lh", "rh"] {
+                let (h, _) = bone_ends(skel, &format!("thigh_{tag}"));
+                assert_within_pct(&ctx(&format!("thigh_{tag}.hip_height")), h[1], s.get("hip_height"), 1.0);
+                let tl = bone_len(skel, &format!("thigh_{tag}"));
+                let sl = bone_len(skel, &format!("shin_{tag}"));
+                assert_within_pct(&ctx(&format!("thigh_share_{tag}")), tl / (tl + sl), share, 1.0);
+            }
+        }
+        "skeleton_warrior" => {
+            let (ph, _) = bone_ends(skel, "pelvis");
+            let (_, ct) = bone_ends(skel, "chest");
+            let (nh, _) = bone_ends(skel, "neck");
+            let (_, ht) = bone_ends(skel, "head");
+            assert_within_pct(&ctx("torso_height"), ct[1] - ph[1], s.get("torso_height"), 1.0);
+            assert_within_pct(&ctx("head_height"), ht[1] - nh[1], s.get("head_height"), 1.0);
+            let (sh_l, _) = bone_ends(skel, "upperarm_l");
+            let (sh_r, _) = bone_ends(skel, "upperarm_r");
+            assert_within_pct(&ctx("shoulder_width"), sh_l[0] - sh_r[0], s.get("shoulder_width"), 1.0);
+            for side in ["l", "r"] {
+                assert_within_pct(&ctx(&format!("thigh_{side}")), bone_len(skel, &format!("thigh_{side}")), s.get("thigh_length"), 1.0);
+                assert_within_pct(&ctx(&format!("shin_{side}")), bone_len(skel, &format!("shin_{side}")), s.get("shin_length"), 1.0);
+                assert_within_pct(&ctx(&format!("upperarm_{side}")), bone_len(skel, &format!("upperarm_{side}")), s.get("upper_arm"), 1.0);
+                assert_within_pct(&ctx(&format!("forearm_{side}")), bone_len(skel, &format!("forearm_{side}")), s.get("forearm"), 1.0);
+            }
+            if seed.is_none() {
+                assert_within_pct(&ctx("stature"), ht[1], s.size.value, 1.0);
+            }
+        }
+        other => panic!("unhandled Stage M kind '{other}'"),
+    }
+}
+
+/// Asserts `footfalls` and `stride` actually ran (non-skipped, non-exempt) and passed.
+fn assert_gait_checks_ran(name: &str, seed: Option<u64>, cname: &str, rep: &specula_anim::checks::Report) {
+    for req in ["footfalls", "stride"] {
+        assert!(
+            !rep.skipped.iter().any(|s| s.starts_with(req)),
+            "{name} {seed:?} clip '{cname}': '{req}' was skipped: {:?}",
+            rep.skipped
+        );
+        let found = rep.checks.iter().find(|c| c.check == req);
+        assert!(
+            found.is_some_and(|c| c.passed && !c.exempt),
+            "{name} {seed:?} clip '{cname}': expected passing non-exempt '{req}' check, got {found:?} (all checks: {:?})",
+            rep.checks.iter().map(|c| c.check).collect::<Vec<_>>()
+        );
+    }
+}
+
 #[test]
 fn all_nine_stage_m_kinds_build_watertight_zero_turned_and_pass_motion_checks() {
     let rules = MotionRules::default();
@@ -84,16 +300,14 @@ fn all_nine_stage_m_kinds_build_watertight_zero_turned_and_pass_motion_checks() 
         let e = library::entry(name).unwrap_or_else(|| panic!("missing library entry '{name}'"));
         let r = e.resolved().unwrap_or_else(|err| panic!("{name} failed to resolve: {err}"));
         let style = style_for_kind(&r);
-        for seed in [None, Some(1), Some(7), Some(42)] {
+        let [s_min, s_mean, s_max] = extreme_seeds(&r);
+        for seed in [s_min, s_mean, s_max, Some(7)] {
             let x = expand(&r, seed, &ByStyle(&style), &e.from())
                 .unwrap_or_else(|err| panic!("{name} {seed:?} expand failed: {err}"));
             let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) })
                 .unwrap_or_else(|err| panic!("{name} {seed:?} build failed: {err}"));
+            assert_all_lods_clean(name, seed, &model);
             let lod0 = &model.lods[0];
-            assert_eq!(model.open_edges, 0, "{name} {seed:?}: open edges = {}", model.open_edges);
-            assert!(lod0.is_watertight(), "{name} {seed:?}: mesh not watertight");
-            let turned = inversa::by_winding(&lod0.positions, &lod0.indices, Nested::Unknown);
-            assert_eq!(turned.count, 0, "{name} {seed:?}: {} turned faces", turned.count);
             let tris = lod0.triangle_count() as u32;
             let budget = r.kind.levels["near"];
             assert!(tris <= budget, "{name} {seed:?}: {tris} tris > budget {budget}");
@@ -106,6 +320,7 @@ fn all_nine_stage_m_kinds_build_watertight_zero_turned_and_pass_motion_checks() 
 
             let rig = model.rig.as_ref().unwrap_or_else(|| panic!("{name}: missing rig"));
             let skel = Skeleton::from_rig(rig).unwrap_or_else(|err| panic!("{name}: invalid rig: {err}"));
+            assert_stage_m_rig_dimensions(name, seed, &x.specimen, &skel);
             let anims_text = x.anims.as_deref().unwrap_or_else(|| panic!("{name}: missing anims"));
             let set = AnimSet::load(anims_text, skel)
                 .unwrap_or_else(|err| panic!("{name} {seed:?}: anims failed to load: {err}"));
@@ -118,6 +333,13 @@ fn all_nine_stage_m_kinds_build_watertight_zero_turned_and_pass_motion_checks() 
                     "{name} {seed:?} clip '{cname}' failed checks: {:?}",
                     rep.failures().collect::<Vec<_>>()
                 );
+                let expects_gait = matches!(
+                    (name, cname.as_str()),
+                    ("biped_mech", "walk") | ("quad_mech", "walk" | "trot") | ("skeleton_warrior", "walk")
+                );
+                if expects_gait {
+                    assert_gait_checks_ran(name, seed, &cname, &rep);
+                }
             }
         }
     }
@@ -147,48 +369,57 @@ fn all_nine_stage_m_kinds_produce_32_unique_deterministic_specimens() {
 fn excavator_pistons_tracked_wheels_drone_rotors_and_skeleton_options() {
     let rules = MotionRules::default();
 
-    // 1. Excavator: both hydraulic cylinders track their moving boom/stick pins in 3D to < 1 mm.
+    // 1. Excavator: both hydraulic cylinders track their moving boom/stick pins in 3D to < 1 mm
+    // across smallest, mean, and largest seeds.
     {
         let e = library::entry("excavator").unwrap();
         let r = e.resolved().unwrap();
         let style = style_for_kind(&r);
-        let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
-        let model = build(&x.recipe, &BuildParams::new(&style)).unwrap();
-        let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
-        let set = AnimSet::load(x.anims.as_deref().unwrap(), skel).unwrap();
-        let dig = set.id("dig").unwrap();
-        let clip = set.clip(dig);
-        let sk = &set.skeleton;
-        let pairs = [("boom_cyl", "boom_rod", "boom"), ("stick_cyl", "stick_rod", "stick")];
-        let (mut pose, mut g) = (sk.rest_pose(), Vec::new());
-        for k in 0..=36 {
-            let t = clip.duration * k as f32 / 36.0;
-            sample(sk, clip, set.track_bones(dig), t, Base::Rest, &mut pose);
-            sk.model_space(&pose, &mut g);
-            for (cyl, rod, target) in pairs {
-                let (ri, ti) = (sk.find(rod).unwrap(), sk.find(target).unwrap());
-                let b0 = sk.tails[ri];
-                let pin_rod = g[ri].apply_point(amath3::sub(b0, sk.heads[ri]));
-                let pin_target = g[ti].apply_point(amath3::sub(b0, sk.heads[ti]));
-                let gap = amath3::length(amath3::sub(pin_rod, pin_target));
-                assert!(gap < 1e-3, "excavator {cyl}/{rod}->{target} at t={t:.3}: pin gap {gap} m");
+        for seed in extreme_seeds(&r) {
+            let x = expand(&r, seed, &ByStyle(&style), &e.from()).unwrap();
+            let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) }).unwrap();
+            let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
+            let set = AnimSet::load(x.anims.as_deref().unwrap(), skel).unwrap();
+            let dig = set.id("dig").unwrap();
+            let clip = set.clip(dig);
+            let sk = &set.skeleton;
+            let pairs = [("boom_cyl", "boom_rod", "boom"), ("stick_cyl", "stick_rod", "stick")];
+            let (mut pose, mut g) = (sk.rest_pose(), Vec::new());
+            for k in 0..=36 {
+                let t = clip.duration * k as f32 / 36.0;
+                sample(sk, clip, set.track_bones(dig), t, Base::Rest, &mut pose);
+                sk.model_space(&pose, &mut g);
+                for (cyl, rod, target) in pairs {
+                    let (ri, ti) = (sk.find(rod).unwrap(), sk.find(target).unwrap());
+                    let b0 = sk.tails[ri];
+                    let pin_rod = g[ri].apply_point(amath3::sub(b0, sk.heads[ri]));
+                    let pin_target = g[ti].apply_point(amath3::sub(b0, sk.heads[ti]));
+                    let gap = amath3::length(amath3::sub(pin_rod, pin_target));
+                    assert!(gap < 1e-3, "excavator {seed:?} {cyl}/{rod}->{target} at t={t:.3}: pin gap {gap} m");
+                }
             }
         }
     }
 
-    // 2. Tracked vehicles: all 10 road wheels pass check_rolling well below limit.
+    // 2. Tracked vehicles: all 10 road wheels pass check_rolling well below limit across
+    // smallest, mean, and largest seeds.
     for name in ["tracked_hauler", "tank"] {
         let e = library::entry(name).unwrap();
         let r = e.resolved().unwrap();
         let style = style_for_kind(&r);
-        let x = expand(&r, None, &ByStyle(&style), &e.from()).unwrap();
-        let model = build(&x.recipe, &BuildParams::new(&style)).unwrap();
-        let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
-        let set = AnimSet::load(x.anims.as_deref().unwrap(), skel).unwrap();
-        let roll = set.id("roll").unwrap();
-        let c = &check_rolling(&set, name, roll, &rules).checks[0];
-        assert!(c.passed && c.value < 0.6 * ROLLING_CM_S, "{name} roll: {c:?}");
-        assert!(c.detail.iter().any(|(k, v)| *k == "wheels" && *v == 10.0), "{name}: {c:?}");
+        for seed in extreme_seeds(&r) {
+            let x = expand(&r, seed, &ByStyle(&style), &e.from()).unwrap();
+            let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) }).unwrap();
+            let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
+            let set = AnimSet::load(x.anims.as_deref().unwrap(), skel).unwrap();
+            let roll = set.id("roll").unwrap();
+            let rep = check_rolling(&set, name, roll, &rules);
+            assert!(rep.skipped.is_empty(), "{name} {seed:?} roll skipped: {:?}", rep.skipped);
+            let c = &rep.checks[0];
+            assert!(c.passed && c.value < 0.6 * ROLLING_CM_S, "{name} {seed:?} roll: {c:?}");
+            assert!(c.detail.iter().any(|(k, v)| *k == "wheels" && *v == 10.0), "{name} {seed:?}: {c:?}");
+            assert!(c.detail.iter().any(|(k, v)| *k == "wheels_checked" && *v == 10.0), "{name} {seed:?}: {c:?}");
+        }
     }
 
     // 3. Quad drone: all 4 rotor bones have rotation tracks and spin cleanly with zero seam.
@@ -221,13 +452,15 @@ fn excavator_pistons_tracked_wheels_drone_rotors_and_skeleton_options() {
         let style = style_for_kind(&r);
         let x = expand(&r, Some(3), &ByStyle(&style), "probe").unwrap();
         let model = build(&x.recipe, &BuildParams { seed: Some(3), ..BuildParams::new(&style) }).unwrap();
-        assert_eq!(model.open_edges, 0);
-        assert_eq!(inversa::by_winding(&model.lods[0].positions, &model.lods[0].indices, Nested::Unknown).count, 0);
+        assert_all_lods_clean("bare_female_skeleton", Some(3), &model);
         let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
         let set = AnimSet::load(x.anims.as_deref().unwrap(), skel).unwrap();
         for (id, c) in set.clips() {
             let rep = check_clip(&set, "bare_female_skeleton", id, &rules, Some(&model.lods[0]));
             assert!(rep.passed(), "bare_female_skeleton clip '{}' failed: {:?}", c.name, rep.failures().collect::<Vec<_>>());
+            if c.name == "walk" {
+                assert_gait_checks_ran("bare_female_skeleton", Some(3), &c.name, &rep);
+            }
         }
     }
 }

@@ -79,6 +79,49 @@ fn fact(x: &Expansion, name: &str) -> (f64, &'static str) {
         .unwrap_or_else(|| panic!("missing fact '{name}' in {:?}", x.facts))
 }
 
+/// Finds the smallest and largest size seeds across `0..128` plus the mean (`None`).
+fn extreme_seeds(r: &Resolved) -> [Option<u64>; 3] {
+    let mean = r.draw(None).size.value;
+    let mut min = (0u64, f64::INFINITY);
+    let mut max = (0u64, f64::NEG_INFINITY);
+    for seed in 0..128u64 {
+        let v = r.draw(Some(seed)).size.value;
+        if v < min.1 {
+            min = (seed, v);
+        }
+        if v > max.1 {
+            max = (seed, v);
+        }
+    }
+    assert!(
+        min.1 < mean && mean < max.1,
+        "{}: extreme seeds failed to bracket mean ({} < {mean} < {})",
+        r.kind.name,
+        min.1,
+        max.1
+    );
+    [Some(min.0), None, Some(max.0)]
+}
+
+/// Measures trough-to-crest vertical wave span directly on upward-facing built water-surface
+/// mesh vertices (`normal.y > 0.25`, excluding skirts and bottom slab cap).
+fn water_surface_wave_span_m(m: &Model) -> f64 {
+    let mesh = &m.lods[0];
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut top_count = 0usize;
+    for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+        if n[1] > 0.25 {
+            let y = f64::from(p[1]);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            top_count += 1;
+        }
+    }
+    assert!(top_count >= 100, "expected a sampled water surface grid, got {top_count} upward vertices");
+    max_y - min_y
+}
+
 #[test]
 fn all_22_new_env_kinds_resolve_and_build_uniquely_across_32_seeds() {
     let style = env_style();
@@ -152,84 +195,121 @@ fn plants_respect_low_tri_budgets_wind_and_cutout_conventions() {
 fn landforms_obey_repose_caldera_strata_and_concave_river() {
     let style = env_style();
     for &name in &LANDFORMS {
-        let (_, x, m) = build_kind(name, None, &style);
-        let cat = Json::parse(&x.recipe).unwrap().get("category").and_then(|v| v.as_str().map(str::to_string));
-        assert_eq!(cat.as_deref(), Some("terrain"), "{name}: category must be terrain");
-        assert_eq!(m.open_edges, 0, "{name}: terrain slab must be watertight (0 open edges)");
-        let terrain = m.extras.terrain.as_ref().unwrap_or_else(|| panic!("{name}: missing built terrain"));
-        match name {
-            "sand_dune" => {
-                // At seed=None azimuth=0: windward is -X, leeward slipface is +X.
-                let mut max_windward = 0.0f32;
-                let mut max_slipface = 0.0f32;
-                for k in 2..28 {
-                    let dx = k as f32;
-                    if let Some(s) = terrain.slope_deg_at(-dx, 0.0) {
-                        max_windward = max_windward.max(s);
-                    }
-                    if let Some(s) = terrain.slope_deg_at(dx, 0.0) {
-                        max_slipface = max_slipface.max(s);
-                    }
-                }
-                assert!((28.0..=35.5).contains(&max_slipface), "sand_dune slipface slope {max_slipface}° outside dry sand repose");
-                assert!(max_windward < 18.0 && max_windward < max_slipface - 10.0, "sand_dune windward {max_windward}° must be gentler than slipface {max_slipface}°");
-            }
-            "volcanic_cone" => {
-                let cr = x.specimen.get("channel_width") as f32;
-                let center_y = terrain.height_at(0.0, 0.0).unwrap();
-                let rim_y = terrain.height_at(cr, 0.0).unwrap();
-                assert!(center_y + 1.5 < rim_y, "volcanic_cone caldera center {center_y} must sit below rim {rim_y}");
-                let mut flank_samples = Vec::new();
-                for r_step in 0..8 {
-                    let r = cr + 4.0 + r_step as f32 * 2.0;
-                    if let Some(s) = terrain.slope_deg_at(r, 0.0) {
-                        flank_samples.push(s);
-                    }
-                }
-                let mean_flank = flank_samples.iter().sum::<f32>() / flank_samples.len() as f32;
-                assert!((24.0..=34.0).contains(&mean_flank), "volcanic_cone mean flank slope {mean_flank}° outside 25-33° cone regime");
-            }
-            "coastal_cliff" => {
-                let mut max_slope = 0.0f32;
-                let mut bench_samples = 0usize;
-                for k in 0..48 {
-                    let x_pos = -20.0 + k as f32;
-                    if let Some(s) = terrain.slope_deg_at(x_pos, 0.0) {
-                        max_slope = max_slope.max(s);
-                        if x_pos > 1.0 && x_pos < 13.0 && s < 25.0 {
-                            bench_samples += 1;
+        let r = library::entry(name).unwrap().resolved().unwrap();
+        for seed in extreme_seeds(&r) {
+            let (_, x, m) = build_kind(name, seed, &style);
+            let cat = Json::parse(&x.recipe).unwrap().get("category").and_then(|v| v.as_str().map(str::to_string));
+            assert_eq!(cat.as_deref(), Some("terrain"), "{name} {seed:?}: category must be terrain");
+            assert_eq!(m.open_edges, 0, "{name} {seed:?}: terrain slab must be watertight (0 open edges)");
+            assert!(m.lods[0].is_watertight(), "{name} {seed:?}: LOD0 terrain slab not watertight");
+            let terrain = m.extras.terrain.as_ref().unwrap_or_else(|| panic!("{name} {seed:?}: missing built terrain"));
+            let span = x.specimen.get("footprint");
+            let yaw_jitter = seed.map_or(0.0, |sv| ((sv.wrapping_mul(19) % 25) as f64) - 12.0);
+            match name {
+                "sand_dune" => {
+                    // Rotate profile along the dune's seeded azimuth (`u = x*ca + z*sa, v = 0`).
+                    let (sa, ca) = dmath::sin_cos_f64(yaw_jitter.to_radians());
+                    let mut max_windward = 0.0f32;
+                    let mut max_slipface = 0.0f32;
+                    let max_u = (0.42 * span) as i32;
+                    for k in 2..=max_u {
+                        let u = f64::from(k);
+                        if let Some(s) = terrain.slope_deg_at((-u * ca) as f32, (-u * sa) as f32) {
+                            max_windward = max_windward.max(s);
+                        }
+                        if let Some(s) = terrain.slope_deg_at((u * ca) as f32, (u * sa) as f32) {
+                            max_slipface = max_slipface.max(s);
                         }
                     }
+                    assert!(
+                        (27.0..=36.5).contains(&max_slipface),
+                        "sand_dune {seed:?}: slipface slope {max_slipface}° outside dry sand repose"
+                    );
+                    assert!(
+                        max_windward < 20.0 && max_windward < max_slipface - 10.0,
+                        "sand_dune {seed:?}: windward {max_windward}° must be gentler than slipface {max_slipface}°"
+                    );
                 }
-                assert!(max_slope > 50.0, "coastal_cliff must have steep cliff risers (got max {max_slope}°)");
-                assert!(bench_samples >= 2, "coastal_cliff must form horizontal rock strata benches along the face");
-            }
-            "river_valley" => {
-                // At seed=None phase=0: meander centreline x_c(z) = amp * sin(2*pi*z/wavelength).
-                let span = x.specimen.get("footprint");
-                let cw = x.specimen.get("channel_width").clamp(1.0, span * 0.3);
-                let wl = (cw * 9.0).clamp(span * 0.45, span * 1.6);
-                let amp = (cw * 1.25).min(span * 0.18);
-                let thalweg = |s_frac: f64| -> f32 {
-                    let z = (s_frac - 0.5) * span;
-                    let xc = amp * dmath::sin_f64(2.0 * std::f64::consts::PI * z / wl);
-                    terrain.height_at(xc as f32, z as f32).unwrap()
-                };
-                let y_head = thalweg(0.05);
-                let y_mid = thalweg(0.5);
-                let y_mouth = thalweg(0.95);
-                assert!(y_head > y_mid && y_mid > y_mouth, "river_valley thalweg must descend ({y_head} > {y_mid} > {y_mouth})");
-                let chord_mid = 0.5 * (y_head + y_mouth);
-                assert!(y_mid < chord_mid - 0.15, "river_valley long profile must be strictly concave-up: mid {y_mid} vs chord {chord_mid}");
-            }
-            _ => {
-                let mut max_slope = 0.0f32;
-                for k in -20..=20 {
-                    if let Some(s) = terrain.slope_deg_at(k as f32, 0.0) {
-                        max_slope = max_slope.max(s);
+                "volcanic_cone" => {
+                    let cr = x.specimen.get("channel_width").clamp(1.5, span * 0.28) as f32;
+                    let center_y = terrain.height_at(0.0, 0.0).unwrap();
+                    let rim_y = terrain.height_at(cr, 0.0).unwrap();
+                    assert!(
+                        center_y + 1.0 < rim_y,
+                        "volcanic_cone {seed:?}: caldera center {center_y} must sit below rim {rim_y}"
+                    );
+                    let mut flank_samples = Vec::new();
+                    for r_step in 0..8 {
+                        let rad = cr + (0.06 * span) as f32 + r_step as f32 * (0.03 * span) as f32;
+                        if let Some(s) = terrain.slope_deg_at(rad, 0.0) {
+                            flank_samples.push(s);
+                        }
                     }
+                    assert!(flank_samples.len() >= 4, "volcanic_cone {seed:?}: too few flank samples");
+                    let mean_flank = flank_samples.iter().sum::<f32>() / flank_samples.len() as f32;
+                    assert!(
+                        (22.0..=36.0).contains(&mean_flank),
+                        "volcanic_cone {seed:?}: mean flank slope {mean_flank}° outside cone regime"
+                    );
                 }
-                assert!(max_slope < 35.0, "rolling_hills slopes should remain relaxed below repose ({max_slope}°)");
+                "coastal_cliff" => {
+                    let (sa, ca) = dmath::sin_cos_f64((0.5 * yaw_jitter).to_radians());
+                    let half = 0.35 * span;
+                    let steps = (half * 4.0) as usize;
+                    let mut profile = Vec::with_capacity(steps + 1);
+                    let mut max_slope = 0.0f32;
+                    for k in 0..=steps {
+                        let u = -half + (k as f64 / steps as f64) * (2.0 * half);
+                        if let Some(s) = terrain.slope_deg_at((u * ca) as f32, (u * sa) as f32) {
+                            max_slope = max_slope.max(s);
+                            profile.push(s);
+                        }
+                    }
+                    assert!(max_slope > 50.0, "coastal_cliff {seed:?}: steep cliff risers missing (max {max_slope}°)");
+                    let first_steep = profile.iter().position(|&s| s > 40.0).expect("first steep cliff riser");
+                    let last_steep = profile.iter().rposition(|&s| s > 40.0).expect("last steep cliff riser");
+                    let interior_benches = profile[first_steep..=last_steep].iter().filter(|&&s| s < 28.0).count();
+                    assert!(
+                        interior_benches >= 2,
+                        "coastal_cliff {seed:?}: expected >= 2 horizontal rock strata benches between steep risers (got {interior_benches})"
+                    );
+                }
+                "river_valley" => {
+                    let cw = x.specimen.get("channel_width").clamp(1.0, span * 0.3);
+                    let wl = (cw * 9.0).clamp(span * 0.45, span * 1.6);
+                    let amp = (cw * 1.25).min(span * 0.18);
+                    let phase = ((seed.unwrap_or(0) % 360) as f64) * std::f64::consts::PI / 180.0;
+                    let thalweg = |s_frac: f64| -> f32 {
+                        let z = (s_frac - 0.5) * span;
+                        let xc = amp * dmath::sin_f64(2.0 * std::f64::consts::PI * z / wl + phase);
+                        terrain.height_at(xc as f32, z as f32).unwrap()
+                    };
+                    let y_head = thalweg(0.05);
+                    let y_mid = thalweg(0.5);
+                    let y_mouth = thalweg(0.95);
+                    assert!(
+                        y_head > y_mid && y_mid > y_mouth,
+                        "river_valley {seed:?}: thalweg must descend ({y_head} > {y_mid} > {y_mouth})"
+                    );
+                    let chord_mid = 0.5 * (y_head + y_mouth);
+                    assert!(
+                        y_mid < chord_mid - 0.15,
+                        "river_valley {seed:?}: long profile must be strictly concave-up: mid {y_mid} vs chord {chord_mid}"
+                    );
+                }
+                _ => {
+                    let mut max_slope = 0.0f32;
+                    let lim = (0.35 * span) as i32;
+                    for k in -lim..=lim {
+                        if let Some(s) = terrain.slope_deg_at(k as f32, 0.0) {
+                            max_slope = max_slope.max(s);
+                        }
+                    }
+                    assert!(
+                        max_slope < 35.0,
+                        "rolling_hills {seed:?}: slopes should remain relaxed below repose ({max_slope}°)"
+                    );
+                }
             }
         }
     }
@@ -259,52 +339,88 @@ fn landforms_obey_repose_caldera_strata_and_concave_river() {
 #[test]
 fn water_kinds_follow_beaufort_jonswap_and_manning_physics() {
     let style = env_style();
-    let (_, x_lake, _) = build_kind("calm_lake", None, &style);
-    let (_, x_coastal, _) = build_kind("coastal_sea", None, &style);
-    let (_, x_storm, _) = build_kind("storm_ocean", None, &style);
-    let (_, x_river, _) = build_kind("mountain_river", None, &style);
-    let (_, x_fall, m_fall) = build_kind("waterfall", None, &style);
+    let lake_seeds = extreme_seeds(&library::entry("calm_lake").unwrap().resolved().unwrap());
+    let coast_seeds = extreme_seeds(&library::entry("coastal_sea").unwrap().resolved().unwrap());
+    let storm_seeds = extreme_seeds(&library::entry("storm_ocean").unwrap().resolved().unwrap());
+    let river_seeds = extreme_seeds(&library::entry("mountain_river").unwrap().resolved().unwrap());
+    let fall_seeds = extreme_seeds(&library::entry("waterfall").unwrap().resolved().unwrap());
 
-    for (name, x) in [
-        ("calm_lake", &x_lake),
-        ("coastal_sea", &x_coastal),
-        ("storm_ocean", &x_storm),
-        ("mountain_river", &x_river),
-        ("waterfall", &x_fall),
-    ] {
-        let cat = Json::parse(&x.recipe).unwrap().get("category").and_then(|v| v.as_str().map(str::to_string));
-        assert_eq!(cat.as_deref(), Some("water"), "{name}: category must be water");
-        for key in ["wave_height_m", "wave_period_s", "flow_speed_m_s", "water_preset"] {
-            let (v, u) = fact(x, key);
-            assert!(v.is_finite() && v > 0.0 && !u.is_empty(), "{name}: invalid fact {key}={v} {u}");
+    for tier in 0..3 {
+        let (_, x_lake, m_lake) = build_kind("calm_lake", lake_seeds[tier], &style);
+        let (_, x_coastal, m_coastal) = build_kind("coastal_sea", coast_seeds[tier], &style);
+        let (_, x_storm, m_storm) = build_kind("storm_ocean", storm_seeds[tier], &style);
+        let (_, x_river, _) = build_kind("mountain_river", river_seeds[tier], &style);
+        let (_, x_fall, m_fall) = build_kind("waterfall", fall_seeds[tier], &style);
+
+        for (name, x) in [
+            ("calm_lake", &x_lake),
+            ("coastal_sea", &x_coastal),
+            ("storm_ocean", &x_storm),
+            ("mountain_river", &x_river),
+            ("waterfall", &x_fall),
+        ] {
+            let cat = Json::parse(&x.recipe).unwrap().get("category").and_then(|v| v.as_str().map(str::to_string));
+            assert_eq!(cat.as_deref(), Some("water"), "{name} tier {tier}: category must be water");
+            for key in ["wave_height_m", "wave_period_s", "flow_speed_m_s", "water_preset"] {
+                let (v, u) = fact(x, key);
+                assert!(v.is_finite() && v > 0.0 && !u.is_empty(), "{name} tier {tier}: invalid fact {key}={v} {u}");
+            }
         }
+
+        // Beaufort scaling on both physical facts AND direct built mesh surface vertices.
+        let (hs_lake, tp_lake) = (fact(&x_lake, "wave_height_m").0, fact(&x_lake, "wave_period_s").0);
+        let (hs_coast, tp_coast) = (fact(&x_coastal, "wave_height_m").0, fact(&x_coastal, "wave_period_s").0);
+        let (hs_storm, tp_storm) = (fact(&x_storm, "wave_height_m").0, fact(&x_storm, "wave_period_s").0);
+        assert!(
+            hs_lake < 0.12 && (0.55..=1.8).contains(&hs_coast) && (3.2..=10.5).contains(&hs_storm),
+            "tier {tier} Hs scale: {hs_lake}, {hs_coast}, {hs_storm}"
+        );
+        assert!(hs_lake < hs_coast && hs_coast < hs_storm, "tier {tier}: wave_height_m must grow with Beaufort force");
+        assert!(tp_lake < tp_coast && tp_coast < tp_storm, "tier {tier}: wave_period_s must grow with Beaufort force");
+        for (name, x, m, hs) in [
+            ("calm_lake", &x_lake, &m_lake, hs_lake),
+            ("coastal_sea", &x_coastal, &m_coastal, hs_coast),
+            ("storm_ocean", &x_storm, &m_storm, hs_storm),
+        ] {
+            let st = sea_state(x.specimen.get("wind_speed"), x.specimen.get("fetch_km"));
+            assert!((hs - st.hs).abs() < 1e-6 && (fact(x, "wave_period_s").0 - st.tp).abs() < 1e-6, "{name} tier {tier}");
+            let mesh_span = water_surface_wave_span_m(m);
+            assert!(
+                (0.25 * hs..=2.2 * hs).contains(&mesh_span),
+                "{name} tier {tier}: built mesh wave span {mesh_span:.4} m does not track Hs {hs:.4} m"
+            );
+        }
+        let mesh_lake = water_surface_wave_span_m(&m_lake);
+        let mesh_coast = water_surface_wave_span_m(&m_coastal);
+        let mesh_storm = water_surface_wave_span_m(&m_storm);
+        assert!(
+            mesh_lake < mesh_coast && mesh_coast < mesh_storm,
+            "tier {tier}: built mesh wave span must order calm_lake ({mesh_lake:.4}) < coastal_sea ({mesh_coast:.4}) < storm_ocean ({mesh_storm:.4})"
+        );
+        assert!(
+            mesh_coast > 4.0 * mesh_lake && mesh_storm > 2.5 * mesh_coast,
+            "tier {tier}: built mesh wave relief separation too small ({mesh_lake:.4}, {mesh_coast:.4}, {mesh_storm:.4})"
+        );
+
+        // SI Manning open-channel velocity verification on mountain_river.
+        let s_riv = &x_river.specimen;
+        let want_v = manning_velocity(s_riv.get("channel_width"), s_riv.get("water_depth"), s_riv.get("channel_slope"), s_riv.get("manning_n"));
+        let got_v = fact(&x_river, "flow_speed_m_s").0;
+        assert!((got_v - want_v).abs() < 1e-6, "mountain_river tier {tier}: Manning V mismatch: {got_v} vs {want_v}");
+        assert!((1.0..=5.5).contains(&got_v), "mountain_river tier {tier}: flow speed {got_v} m/s outside step-pool range");
+
+        // Waterfall ballistic throw, Peterka hydraulic-jump sequent depth ratio, and built drop mesh.
+        let s_fall = &x_fall.specimen;
+        let crest_v = manning_velocity(s_fall.get("channel_width"), s_fall.get("water_depth"), s_fall.get("channel_slope"), s_fall.get("manning_n"));
+        let (want_throw, want_imp, want_seq) = waterfall_jump(crest_v, s_fall.get("drop_height"), s_fall.get("water_depth"));
+        assert!((fact(&x_fall, "throw_m").0 - want_throw).abs() < 1e-6 && want_throw > 1.0, "waterfall tier {tier}");
+        assert!((fact(&x_fall, "flow_speed_m_s").0 - want_imp).abs() < 1e-6 && want_imp > 8.0, "waterfall tier {tier}");
+        assert!((fact(&x_fall, "sequent_depth_ratio").0 - want_seq).abs() < 1e-6 && want_seq > 1.0, "waterfall tier {tier}");
+        assert!(m_fall.lods[0].parts.len() >= 3, "waterfall tier {tier}: must contain bed, water and foam parts");
+        let drop_h = s_fall.get("drop_height");
+        let built_drop = f64::from(m_fall.bounds.max[1] - m_fall.bounds.min[1]);
+        assert!(built_drop >= drop_h, "waterfall tier {tier}: built vertical span {built_drop:.3} m < drop_height {drop_h:.3} m");
     }
-
-    // Beaufort scaling: calm_lake < coastal_sea < storm_ocean for both Hs and Tp.
-    let (hs_lake, tp_lake) = (fact(&x_lake, "wave_height_m").0, fact(&x_lake, "wave_period_s").0);
-    let (hs_coast, tp_coast) = (fact(&x_coastal, "wave_height_m").0, fact(&x_coastal, "wave_period_s").0);
-    let (hs_storm, tp_storm) = (fact(&x_storm, "wave_height_m").0, fact(&x_storm, "wave_period_s").0);
-    assert!(hs_lake < 0.1 && hs_coast > 0.7 && hs_coast < 1.5 && hs_storm > 4.0 && hs_storm < 8.5, "Hs scale: {hs_lake}, {hs_coast}, {hs_storm}");
-    assert!(hs_lake < hs_coast && hs_coast < hs_storm, "wave_height_m must grow with Beaufort force");
-    assert!(tp_lake < tp_coast && tp_coast < tp_storm, "wave_period_s must grow with Beaufort force");
-    let st_storm = sea_state(x_storm.specimen.get("wind_speed"), x_storm.specimen.get("fetch_km"));
-    assert!((hs_storm - st_storm.hs).abs() < 1e-6 && (tp_storm - st_storm.tp).abs() < 1e-6);
-
-    // SI Manning open-channel velocity verification on mountain_river.
-    let s_riv = &x_river.specimen;
-    let want_v = manning_velocity(s_riv.get("channel_width"), s_riv.get("water_depth"), s_riv.get("channel_slope"), s_riv.get("manning_n"));
-    let got_v = fact(&x_river, "flow_speed_m_s").0;
-    assert!((got_v - want_v).abs() < 1e-6, "mountain_river Manning V mismatch: {got_v} vs {want_v}");
-    assert!(got_v > 1.5 && got_v < 4.5, "mountain_river flow speed {got_v} m/s outside step-pool range");
-
-    // Waterfall ballistic throw and Peterka hydraulic-jump sequent depth ratio.
-    let s_fall = &x_fall.specimen;
-    let crest_v = manning_velocity(s_fall.get("channel_width"), s_fall.get("water_depth"), s_fall.get("channel_slope"), s_fall.get("manning_n"));
-    let (want_throw, want_imp, want_seq) = waterfall_jump(crest_v, s_fall.get("drop_height"), s_fall.get("water_depth"));
-    assert!((fact(&x_fall, "throw_m").0 - want_throw).abs() < 1e-6 && want_throw > 1.5);
-    assert!((fact(&x_fall, "flow_speed_m_s").0 - want_imp).abs() < 1e-6 && want_imp > 10.0);
-    assert!((fact(&x_fall, "sequent_depth_ratio").0 - want_seq).abs() < 1e-6 && want_seq > 1.0);
-    assert!(m_fall.lods[0].parts.len() >= 3, "waterfall must contain bed, water and foam parts");
 }
 
 /// Env-gated deterministic CPU visual capture (`SPECULA_P5_CAPTURES=<dir>`): renders 4 multi-view

@@ -27,7 +27,24 @@ const STYLE: &str = r##"{ "materials": { "matte": { "color": "#8c96a3" }, "claw"
 fn the_first_answer_is_short_and_names_the_other_lists() {
     let a = ok("exemplar_list", "{}");
     let text = a.to_string();
-    assert!(text.len() <= MAX_INDEX_BYTES, "{} bytes", text.len());
+    assert!(text.len() <= MAX_INDEX_BYTES, "{} bytes (limit {MAX_INDEX_BYTES})", text.len());
+    assert_eq!(a.get("kinds").and_then(Json::as_u64), Some(library::ENTRIES.len() as u64));
+    let plan_lines = a.get("plans").and_then(Json::as_array).expect("plans array");
+    assert_eq!(plan_lines.len(), specula_exemplaria::plans::PLANS.len(), "every plan must have an index line");
+    for (p, line) in specula_exemplaria::plans::PLANS.iter().zip(plan_lines) {
+        let s = line.as_str().expect("plan line string");
+        assert!(
+            s.starts_with(&format!("{}: ", p.name())) || s.starts_with(&format!("{} (", p.name())),
+            "plan '{}' missing from line: {s}",
+            p.name()
+        );
+        assert!(!s.contains(":  +"), "malformed zero-cut truncation in line: {s}");
+    }
+    // Every library kind name (including box_creature) stays visible in the first index answer.
+    for e in library::ENTRIES {
+        let k = e.kind().unwrap();
+        assert!(text.contains(&k.name), "kind '{}' missing from exemplar_list index: {text}", k.name);
+    }
     assert!(text.contains("box_creature") && text.contains("exemplar_get") && text.contains("exemplar_take"), "{text}");
     assert!(text.contains("shapes (formae_list)"), "names the shape library: {text}");
     // (The shape library's first answer does not name this one: its table fills its 3 KB.)
@@ -40,7 +57,9 @@ fn rows_filter_and_page_under_their_ceiling() {
     assert!(rows.to_string().len() <= MAX_ROWS_BYTES + 512);
     let row = &rows.get("kinds").unwrap().as_array().unwrap()[0];
     assert!(row.get("use").and_then(|u| u.get("spawn")).is_some(), "{row}");
-    assert_eq!(ok("exemplar_list", r#"{"role": "claw"}"#).get("matched").and_then(Json::as_u64), Some(1));
+    let claw_expected = library::ENTRIES.iter().filter(|e| e.kind().is_ok_and(|k| k.roles.contains_key("claw"))).count() as u64;
+    assert!(claw_expected >= 1, "expected at least one library kind with role 'claw'");
+    assert_eq!(ok("exemplar_list", r#"{"role": "claw"}"#).get("matched").and_then(Json::as_u64), Some(claw_expected));
     assert_eq!(ok("exemplar_list", r#"{"word": "beast"}"#).get("matched").and_then(Json::as_u64), Some(1), "an alias");
     let none = ok("exemplar_list", r#"{"word": "gearr"}"#);
     assert!(none.get("elsewhere").is_some_and(|e| e.to_string().contains("\"gear\"")), "a word no kind has points at the shapes: {none}");
@@ -52,7 +71,7 @@ fn rows_filter_and_page_under_their_ceiling() {
 #[test]
 fn every_name_and_alias_answers_short_at_any_seed_and_full_under_the_ceiling() {
     for (name, _) in library::names() {
-        for seed in ["", r#", "seed": 0"#, r#", "seed": 7"#, r#", "seed": 1000000"#] {
+        for seed in ["", r#", "seed": 0"#, r#", "seed": 7"#, r#", "seed": 1000000"#, r#", "seed": 9007199254740991"#] {
             let a = ok("exemplar_get", &format!(r#"{{"name": "{name}"{seed}}}"#));
             let n = a.to_string().len();
             assert!(n <= MAX_SHORT_BYTES, "{name}{seed}: {n} bytes");
@@ -324,11 +343,11 @@ fn a_preview_past_the_spawns_seeds_offers_no_snippet_for_another_specimen() {
 /// field, and the nearest plans named (every plan, when none is near the word).
 #[test]
 fn an_unknown_plan_names_the_argument_and_the_plans() {
-    let e = argument_error(&err("exemplar_list", r#"{"plan": "quadruped"}"#));
+    let e = argument_error(&err("exemplar_list", r#"{"plan": "zeppelin"}"#));
     assert_eq!(e.get("field").and_then(Json::as_str), Some("plan"), "{e}");
     assert_eq!(e.get("error").and_then(Json::as_str), Some("not_found"), "{e}");
     let m = e.get("message").and_then(Json::as_str).unwrap();
-    assert!(m.contains("\"quadruped\"") && m.contains("nearest: none near that word, so every plan: box_creature"), "{m}");
+    assert!(m.contains("\"zeppelin\"") && m.contains("nearest: none near that word, so every plan: box_creature"), "{m}");
     let e = argument_error(&err("exemplar_list", r#"{"plan": "box_creatur"}"#));
     assert_eq!(e.get("field").and_then(Json::as_str), Some("plan"));
     assert!(e.get("message").and_then(Json::as_str).unwrap().contains("nearest: box_creature"), "{e}");
