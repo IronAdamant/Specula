@@ -131,7 +131,7 @@ fn actor_id(cx: &mut Cx, v: Option<&Value>) -> Result<Id, SdkError> {
     }
 }
 
-fn target_arg<'a>(args: &'a Value) -> Result<&'a str, SdkError> {
+fn target_arg(args: &Value) -> Result<&str, SdkError> {
     args.get("target")
         .and_then(Value::as_str)
         .filter(|s| specula_sdk::valid_name(s, 64))

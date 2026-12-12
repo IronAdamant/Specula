@@ -422,8 +422,10 @@ fn forged_events_across_all_new_modules_are_refused() {
     r.ticks(1);
 
     let pid = r.player_id();
-    let mut commit = module_tick_commit(&mut r.swarm, r.tick);
-    r.host.load(ModuleCode::of::<Forger>(), Default::default(), None, &mut r.world, r.tick, HZ, &mut commit).unwrap();
+    {
+        let mut commit = module_tick_commit(&mut r.swarm, r.tick);
+        r.host.load(ModuleCode::of::<Forger>(), Default::default(), None, &mut r.world, r.tick, HZ, &mut commit).unwrap();
+    }
 
     for (ev, data) in [
         ("quaestio_started", format!(r#"{{"actor": {pid}, "quest": "watch_fires"}}"#)),

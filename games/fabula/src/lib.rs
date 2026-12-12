@@ -253,6 +253,7 @@ fn handle_choose(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError>
             st.ending = None;
             st.ending_kind = None;
             cx.set(actor, Patch::new().props(Value::map().with("story", st.to_value())))?;
+            cx.set_state("caption", Value::Null)?;
             cx.emit("fabula_ending", Value::map().with("actor", actor.0).with("story", data.id.as_str()).with("beat", st.beat.as_str()).with("ending_kind", Value::Null))
         }
     }

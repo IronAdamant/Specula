@@ -93,7 +93,7 @@ fn host_steps_lines_publishes_caption_and_mood_and_rejects_forged_quest_started(
     let mut p = SpawnSpec::new(Shape::Sphere);
     p.name = Some("player".into());
     p.parent = Some(EntityKey::Path("/ambulo".into()));
-    let pid = world.spawn(p, "tester").unwrap();
+    let pid = world.spawn(p, "tester").unwrap().id;
 
     let hook = |h: &mut LogicHost, w: &mut World, t: u64, name: &str, args: &str| -> Result<Json, WorldError> {
         h.call_hook(name, &Json::parse(args).unwrap(), "test", "tester", w, t, HZ, &mut no_journal())
