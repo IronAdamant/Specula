@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn caller_flash_charges_actual_work_done_not_estimate() {
         let steady = Effect::parse(&Json::parse(r##"{"emitters": [{"rate": 17, "lifetime": 0.9, "size": 0.37, "emissive": 1.3, "color": "#aabbcc", "alpha": [[0, 0], [0.4, 0.8], [1, 0]]}]}"##).unwrap()).unwrap();
-        let seen = Seen { exposure: 1.0, root: None, assets: Arc::new(BTreeMap::new()) };
+        let seen = Seen { exposure: 1.0, assets: None };
         let start_budget = CALLER_MEASURE_WORK;
         let mut left = start_budget;
         let Flashed::Passed(j) = caller_flash("steady_f2_test", &steady, &Params::default(), &seen, &mut left).unwrap() else {

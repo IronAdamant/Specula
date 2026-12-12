@@ -1265,9 +1265,9 @@ fn pages(e: &Entry) -> Vec<Json> {
 #[test]
 fn the_constants_pages_list_every_constant_and_then_the_owed_rows() {
     let fire = entry("fire").unwrap();
-    let pages = pages(fire);
+    let fire_pages = pages(fire);
     let (mut consts, mut owed) = (Vec::new(), Vec::new());
-    for p in &pages {
+    for p in &fire_pages {
         let s = p.to_string();
         assert!(s.len() <= MAX_ROWS_BYTES, "a page is {} bytes", s.len());
         assert_eq!(p.get("total").and_then(Json::as_u64), Some((fire.constants.len() + fire.owed.len()) as u64));
@@ -1281,7 +1281,7 @@ fn the_constants_pages_list_every_constant_and_then_the_owed_rows() {
     assert!(owed.is_empty() && fire.owed.is_empty(), "fire.law.flame_length_ref is filled: {owed:?}");
     let l0 = fire.constants.iter().find(|c| c.name == "fire.law.flame_length_ref").expect("fire.law.flame_length_ref filled");
     assert_eq!(l0.values, &[0.280]);
-    assert!(pages.len() >= 2, "fire's constants are more than a page: {} pages", pages.len());
+    assert!(fire_pages.len() >= 2, "fire's constants are more than a page: {} pages", fire_pages.len());
     // Owed rows appear after every constant on the last page (tested via a synthetic entry).
     let syn_owed: &'static [crate::table::Owed] = Box::leak(Box::new([crate::table::Owed { name: "fire.law.example_owed", unit: crate::table::Unit::Metres, what: "example", by: "item X", replaces: None }]));
     let with_owed = Entry { owed: syn_owed, ..*fire };

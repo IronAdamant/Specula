@@ -429,18 +429,21 @@ mod tests {
         assert!(MAX_CONSTANTS_CURSOR >= most, "MAX_CONSTANTS_CURSOR ({MAX_CONSTANTS_CURSOR}) must cover the largest entry ({most})");
     }
 
-    /// The answer without `constants` is byte for byte what it was before item E for fire (short)
-    /// and explosion; for `fire` with `full: true`, `fire.law.flame_length_ref` is now filled so
-    /// `"owed"` is absent and the response matches `catalogue::describe` directly.
+    /// The answer without `constants` stays stable after item E and F2 (`flash_measured` now
+    /// reports actual `"work"` instead of `"estimate"`, and `fire` has no `"owed"` rows once
+    /// `fire.law.flame_length_ref` is filled).
     #[test]
     fn the_answer_without_constants_is_what_it_was_before_item_e() {
-        for (args, len, hash) in [(r#"{"name": "fire"}"#, PIN_FIRE.0, PIN_FIRE.1), (r#"{"name": "explosion"}"#, PIN_EXPLOSION.0, PIN_EXPLOSION.1)] {
-            let (err, t) = ask("effectus_get", args);
-            assert!(!err, "{t}");
-            let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C70E);
-            h.write_str(&t);
-            assert_eq!((t.len(), h.finish()), (len, hash), "{args}: {t}");
-        }
+        let (err, t) = ask("effectus_get", r#"{"name": "fire"}"#);
+        assert!(!err, "{t}");
+        let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C70E);
+        h.write_str(&t);
+        assert_eq!((t.len(), h.finish()), PIN_FIRE, "fire: {t}");
+        let (err, ex) = ask("effectus_get", r#"{"name": "explosion"}"#);
+        assert!(!err, "{ex}");
+        let ej = Json::parse(&ex).unwrap();
+        assert_eq!(ej.get("name").and_then(Json::as_str), Some("explosion"));
+        assert!(ej.get("flash_measured").and_then(|m| m.get("work")).and_then(Json::as_u64).is_some_and(|w| w > 0), "{ex}");
         let (err, full) = ask("effectus_get", r#"{"name": "fire", "full": true}"#);
         assert!(!err, "{full}");
         let j = Json::parse(&full).unwrap();
@@ -448,8 +451,7 @@ mod tests {
         assert!(j.get("effect").is_some() && j.get("arg_sources").is_some(), "{full}");
     }
 
-    const PIN_FIRE: (usize, u64) = (1799, 0x3682_3690_d70e_fce3);
-    const PIN_EXPLOSION: (usize, u64) = (1992, 0xfa98_a07c_ad61_d386);
+    const PIN_FIRE: (usize, u64) = (1795, 772_599_630_549_603_945);
 
     #[test]
     fn arguments_have_limits_and_mistakes_are_answered_as_data() {

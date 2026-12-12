@@ -26,12 +26,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
         kind: Kind::Oneshot,
         args: &[
             num(Nature::Physical, "reach", "length of the bolt when no target is given", Unit::Metres, 12.0, 1.0, 80.0)
-                .means(Source::Own("channel span from strike point to cloud or emitter"))
+                .means(Source::Calculated("channel span from strike point to cloud or emitter (J13-1)"))
                 .src(Source::Own("a mid-height game bolt (EFFECTUS.md, Lightning, as numbers)"), Source::Own("small discharge to storm cloud")),
             num(Nature::Look, "width", "core bolt width (held proportionally to reach so short bolts never overdraw)", Unit::Metres, 0.06, 0.005, 0.4)
                 .src(Source::Own("the visible luminous plasma core"), Source::Own("thin spark to heavy bolt")),
             count(Nature::Physical, "strikes", "return strokes in one flash (0.40 s apart, within WCAG 2.3.1)", 2.0, 1.0, 3.0)
-                .means(Source::Own("discrete return strokes in one lightning flash"))
+                .means(Source::Calculated("discrete return strokes in one lightning flash, held to 1..3 for WCAG 2.3.1 (J13-1, R8-C5/C5-2)"))
                 .src(Source::Own("a double-stroke flash"), Source::Own("1 to 3 strokes fits under WCAG 2.3.1's 3 flashes/s ceiling")),
             count(Nature::Look, "branches", "side leaders leaving the main channel", 3.0, 0.0, 8.0)
                 .src(Source::Own("a forked storm bolt"), Source::Limit("Scintilla beam branches cap (0..8)")),
@@ -57,7 +57,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
         kind: Kind::Beam,
         args: &[
             num(Nature::Physical, "reach", "length of the arc when no target is given", Unit::Metres, 2.5, 0.2, 30.0)
-                .means(Source::Own("distance between emitter and target"))
+                .means(Source::Calculated("discharge channel span between emitter and target (J13-1)"))
                 .src(Source::Own("a caster-to-target arc"), Source::Own("hand spark to long beam")),
             num(Nature::Look, "width", "core arc width (held proportionally to reach)", Unit::Metres, 0.02, 0.002, 0.25)
                 .src(Source::Own("narrow electric filament"), Source::Own("hairline spark to heavy arc")),
@@ -110,12 +110,12 @@ fn make_lightning(ctx: &Ctx) -> Made {
   "emitters": [
     {{"name": "core", "bursts": [{{"time": 0, "count": 1, "cycles": {strikes}, "interval": {interval}}}], "lifetime": {lifetime},
      "direction": [0, 1, 0], "size": {core_w}, "color": "{core}", "alpha": [[0, 1], [0.55, 0.9], [1, 0]], "emissive": 10,
-     "texture": "beam", "blend": "additive", "soft": 0, "priority": 5,
+     "texture": "streak", "blend": "additive", "soft": 0, "priority": 5,
      "beam": {{"segments": 24, "jag": {jag}, "branches": {branches}, "branch_length": 0.38, "reshape": 0, "length": {reach}, "taper": 0.35, "branch_width": 0.45, "branch_taper": 0.1, "branch_brightness": 0.55, "roughness": 0.15, "brightness_end": 0.85}}}},
     {{"name": "glow", "bursts": [{{"time": 0, "count": 1, "cycles": {strikes}, "interval": {interval}}}], "lifetime": {lifetime},
      "direction": [0, 1, 0], "size": {glow_w}, "color": "{glow}", "alpha": [[0, 0.55], [0.45, 0.38], [1, 0]], "emissive": 3.5,
      "texture": "soft", "blend": "additive", "soft": 0, "priority": 4,
-     "beam": {{"segments": 24, "jag": {jag}, "branches": {branches}, "branch_length": 0.38, "reshape": 0, "length": {reach}, "taper": 0.4, "branch_width": 0.45, "branch_taper": 0.15, "branch_brightness": 0.45, "roughness": 0.15, "brightness_end": 0.75}}}}
+     "beam": {{"segments": 24, "jag": {jag}, "branches": 0, "branch_length": 0.38, "reshape": 0, "length": {reach}, "taper": 0.4, "branch_width": 0.45, "branch_taper": 0.15, "branch_brightness": 0.45, "roughness": 0.15, "brightness_end": 0.75}}}}
   ],
   "light": {{"color": "{glow}", "intensity": {light_int}, "range": {light_range}, "offset": [0, {offset_y}, 0], "duration": {light_dur}, "flicker": 0, "flicker_hz": 0}}}}"##,
         core_w = r3(core_w),
@@ -149,12 +149,12 @@ fn make_arc(ctx: &Ctx) -> Made {
   "emitters": [
     {{"name": "core", "bursts": [{{"time": 0, "count": 1, "cycles": 0, "interval": {restrike}}}], "lifetime": {restrike},
      "direction": [0, 1, 0], "size": {core_w}, "color": "{core}", "alpha": [[0, 0.95], [0.5, 0.85], [0.95, 0.7], [1, 0]], "emissive": 8,
-     "texture": "beam", "blend": "additive", "soft": 0, "priority": 5,
+     "texture": "streak", "blend": "additive", "soft": 0, "priority": 5,
      "beam": {{"segments": 20, "jag": {jag}, "branches": {branches}, "branch_length": 0.32, "reshape": 0, "length": {reach}, "taper": 0.75, "branch_width": 0.45, "branch_taper": 0.15, "branch_brightness": 0.5, "roughness": 0.12, "brightness_end": 0.9}}}},
     {{"name": "glow", "bursts": [{{"time": 0, "count": 1, "cycles": 0, "interval": {restrike}}}], "lifetime": {restrike},
      "direction": [0, 1, 0], "size": {glow_w}, "color": "{glow}", "alpha": [[0, 0.5], [0.5, 0.4], [0.95, 0.3], [1, 0]], "emissive": 3,
      "texture": "soft", "blend": "additive", "soft": 0, "priority": 4,
-     "beam": {{"segments": 20, "jag": {jag}, "branches": {branches}, "branch_length": 0.32, "reshape": 0, "length": {reach}, "taper": 0.8, "branch_width": 0.45, "branch_taper": 0.2, "branch_brightness": 0.4, "roughness": 0.12, "brightness_end": 0.85}}}}
+     "beam": {{"segments": 20, "jag": {jag}, "branches": 0, "branch_length": 0.32, "reshape": 0, "length": {reach}, "taper": 0.8, "branch_width": 0.45, "branch_taper": 0.2, "branch_brightness": 0.4, "roughness": 0.12, "brightness_end": 0.85}}}}
   ],
   "light": {{"color": "{glow}", "intensity": {light_int}, "range": {light_range}, "offset": [0, {offset_y}, 0], "flicker": 0.15, "flicker_hz": 2.4}}}}"##,
         restrike = r3(restrike),

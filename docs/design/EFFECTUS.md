@@ -1641,9 +1641,9 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 | `fire.sheets.rate.exp` | 0.5 | ratio | s / scale | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.lifetime` | 0.52, 0.8 | s | √L / puffs | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.disc` | 0.56 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.speed` | 1.4, 2.2 | m/s | √L × puffs | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.speed` | 1.05, 1.65 | m/s | √L × puffs | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
 | `fire.sheets.spread_deg` | 6 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.gravity` | 1.6 | m/s2 | height × puffs² (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.gravity` | 1.2 | m/s2 | height × puffs² (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
 | `fire.sheets.drag` | 3 | /s | puffs / √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
 | `fire.sheets.noise.strength` | 0.12 | m/s | fl^exp × √L × puffs | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.noise.strength_exp` | 1.5 | ratio | fl | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |

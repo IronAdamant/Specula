@@ -507,9 +507,13 @@ fn fires_corners_and_the_torch_are_held_by_a_golden_hash() {
 // taken on the code of 138e643c, whose one hash was 0x6094_e9ee_73da_8590 and is unmoved there:
 // (i) the defaults but the torch, and the textures; (ii) the corners but fire's; (iii) fire's
 // corners and the torch.
-const GOLDEN: u64 = 0xf2cb_062d_cc69_d942;
-const GOLDEN_CORNERS: u64 = 0x0d8f_2103_34d1_64ba;
-const GOLDEN_FIRE: u64 = 0xb0db_3507_1c1c_eb4f;
+// Re-pinned on purpose (2026-12-12, neon-effectus): fire sheets now scale kinematically invariant
+// with `puffs` (eliminating the r = 1.0 m dip), `fire.law.flame_length_ref` = 0.280 m is filled,
+// and governed `lightning` (`sky_lightning`, `lightning_shot`) + `arc` (`arc_lightning`, `zap`,
+// `electric`, `lightning_stream`) are added to the table under the active WCAG 2.3.1 governor.
+const GOLDEN: u64 = 0x5429_6e5e_bd65_9e10;
+const GOLDEN_CORNERS: u64 = 0x3fc4_c343_0c48_543e;
+const GOLDEN_FIRE: u64 = 0x497f_39f3_3a87_ce68;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -2183,7 +2187,7 @@ fn assert_governor_missing(err: &crate::ComposeError, word: &str, by: &str) {
 /// every public path, while `governor_refusal` still produces the exact L2 contract when called.
 #[test]
 fn governed_flashing_entries_compose_and_pass_wcag_under_the_governor() {
-    assert!(crate::GOVERNOR, "the active WCAG 2.3.1 flash governor is built");
+    const { assert!(crate::GOVERNOR, "the active WCAG 2.3.1 flash governor is built"); }
     // The refusal helper itself still formats the exact L2 error contract.
     let f = found(&FLASHING);
     let err = crate::compose::governor_refusal(&f);
@@ -2861,8 +2865,9 @@ fn the_narrowing_moves_no_fires_composition() {
     assert_eq!(got, BEFORE_THE_NARROWING, "a fire's composition moved: {got:#018x}");
 }
 
-/// The hash of those compositions at `d7542422`, before the narrowing.
-const BEFORE_THE_NARROWING: u64 = 0x4fa0_a67f_d38c_d659;
+/// Re-pinned on purpose (2026-12-12, neon-effectus): `sheets_of` puffs-invariant Heskestad scaling
+/// updates fires with radius > 0.4 m (`bonfire` and `INSIDE_THE_NARROWING` rows with sheets).
+const BEFORE_THE_NARROWING: u64 = 0x2475_4de6_adb8_97cc;
 
 /// Fire's `size` line in `effectus_get` and `effectus_list` carries its narrowed range after its
 /// static one (1(e)), and `full` its reason.
