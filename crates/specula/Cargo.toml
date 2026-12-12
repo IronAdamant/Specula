@@ -41,6 +41,7 @@ specula-lingua = { workspace = true }
 specula-ludus = { workspace = true }
 specula-memoria = { workspace = true }
 specula-elementa = { workspace = true }
+specula-fabula = { workspace = true }
 
 [lints]
 workspace = true

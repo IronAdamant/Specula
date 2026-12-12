@@ -108,6 +108,7 @@ dependencies = [
  "specula-effectus",
  "specula-elementa",
  "specula-exemplaria",
+ "specula-fabula",
  "specula-formae",
  "specula-gltf",
  "specula-gpu",
@@ -205,6 +206,13 @@ dependencies = [
  "specula-core",
  "specula-corpus",
  "specula-model",
+]
+
+[[package]]
+name = "specula-fabula"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
 ]
 
 [[package]]

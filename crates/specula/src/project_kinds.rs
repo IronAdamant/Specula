@@ -58,6 +58,104 @@ fn json_syntax(file: &str, text: &str) -> Option<Problem> {
     Json::parse(text).err().map(|e| Problem { file: file.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) })
 }
 
+fn from_fabula_problem(p: specula_fabula::Problem) -> Problem {
+    Problem { file: p.file, severity: p.severity.as_str(), code: p.code, at: p.at, message: p.message, offset: p.offset }
+}
+
+fn safe_music_source(src: &str) -> bool {
+    if src.is_empty() || src.len() > 256 || src.starts_with('/') || src.ends_with('/') || src.contains('\\') || src.contains(':') {
+        return false;
+    }
+    let low = src.to_ascii_lowercase();
+    if !(low.ends_with(".json") || low.ends_with(".ogg")) {
+        return false;
+    }
+    src.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.starts_with('.'))
+}
+
+/// Validates a `specula.music_set.v1` file's JSON syntax, keys, mood map, and cross-mood targets.
+fn validate_music_set(file: &str, text: &str) -> Vec<Problem> {
+    const ROOT_KEYS: &[&str] = &["format", "id", "name", "about", "default_mood", "crossfade_s", "target_lufs", "lufs_tolerance_lu", "peak_ceiling_dbtp", "ducks", "moods"];
+    const MOOD_KEYS: &[&str] = &["source", "looping", "crossfade_s", "gain_db", "loop_start_frame", "loop_end_frame", "next_mood"];
+    let err = |code: &str, at: &str, msg: String| Problem { file: file.to_owned(), severity: "error", code: code.to_owned(), at: at.to_owned(), message: msg, offset: None };
+    let doc = match Json::parse(text) {
+        Ok(j) => j,
+        Err(e) => return vec![Problem { file: file.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) }],
+    };
+    let mut out = Vec::new();
+    let Some(root) = doc.as_object() else {
+        return vec![err("not_an_object", "", "music set file must be a JSON object".into())];
+    };
+    let mut seen_root = std::collections::BTreeSet::new();
+    for (k, _) in root {
+        if !ROOT_KEYS.contains(&k.as_str()) {
+            out.push(err("unknown_key", k, format!("unknown key \"{k}\"; expected one of: {}", ROOT_KEYS.join(", "))));
+        } else if !seen_root.insert(k.as_str()) {
+            out.push(err("duplicate_key", k, format!("key \"{k}\" appears more than once")));
+        }
+    }
+    if doc.get("format").and_then(Json::as_str) != Some("specula.music_set.v1") {
+        out.push(err("bad_format", "format", "expected \"format\": \"specula.music_set.v1\"".into()));
+    }
+    if !doc.get("id").and_then(Json::as_str).is_some_and(|s| specula_fabula::report::valid_id(s, 64)) {
+        out.push(err("bad_id", "id", "music set \"id\" must match [a-z][a-z0-9_]{0,63}".into()));
+    }
+    let mut seen_moods = std::collections::BTreeSet::new();
+    let mut next_refs: Vec<(String, String)> = Vec::new();
+    match doc.get("moods").and_then(Json::as_object) {
+        None => out.push(err("bad_moods", "moods", "\"moods\" must be an object of 1..=32 mood entries".into())),
+        Some(moods) if moods.is_empty() || moods.len() > 32 => {
+            out.push(err("bad_moods", "moods", "music set must define 1..=32 moods".into()));
+        }
+        Some(moods) => {
+            for (mood, entry) in moods {
+                let at = format!("moods.{mood}");
+                if !specula_fabula::report::valid_id(mood, 32) {
+                    out.push(err("bad_mood", &at, "mood name must match [a-z][a-z0-9_]{0,31}".into()));
+                    continue;
+                }
+                if !seen_moods.insert(mood.as_str()) {
+                    out.push(err("duplicate_mood", &at, format!("mood \"{mood}\" is defined twice")));
+                    continue;
+                }
+                let Some(fields) = entry.as_object() else {
+                    out.push(err("not_an_object", &at, "mood entry must be a JSON object".into()));
+                    continue;
+                };
+                let mut seen_fields = std::collections::BTreeSet::new();
+                for (k, _) in fields {
+                    if !MOOD_KEYS.contains(&k.as_str()) {
+                        out.push(err("unknown_key", &format!("{at}.{k}"), format!("unknown key \"{k}\"; expected one of: {}", MOOD_KEYS.join(", "))));
+                    } else if !seen_fields.insert(k.as_str()) {
+                        out.push(err("duplicate_key", &format!("{at}.{k}"), format!("key \"{k}\" appears more than once")));
+                    }
+                }
+                let src = entry.get("source").and_then(Json::as_str).unwrap_or("");
+                if !safe_music_source(src) {
+                    out.push(err("bad_source", &format!("{at}.source"), "mood \"source\" must name a safe relative .json or .ogg track under assets/ (<= 256 bytes)".into()));
+                }
+                if let Some(next) = entry.get("next_mood").filter(|j| !j.is_null()) {
+                    match next.as_str() {
+                        Some(target) => next_refs.push((format!("{at}.next_mood"), target.to_owned())),
+                        None => out.push(err("bad_mood", &format!("{at}.next_mood"), "\"next_mood\" must be a mood name string".into())),
+                    }
+                }
+            }
+        }
+    }
+    if let Some(def) = doc.get("default_mood").filter(|j| !j.is_null()) {
+        if !def.as_str().is_some_and(|m| seen_moods.contains(m)) {
+            out.push(err("unknown_mood", "default_mood", "\"default_mood\" must name a mood defined in \"moods\"".into()));
+        }
+    }
+    for (at, target) in next_refs {
+        if !seen_moods.contains(target.as_str()) {
+            out.push(err("unknown_mood", &at, format!("\"next_mood\" target \"{target}\" is not defined in \"moods\"")));
+        }
+    }
+    out
+}
+
 /// The folder of a project path (`assets/ui` for `assets/ui/hud.json`).
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
@@ -431,6 +529,37 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 out.push(Problem { file: path.to_owned(), severity: "error", code: e.code.into(), at: String::new(), message: e.message, offset: None });
             }
         }
+        // Part 6 optional game systems (docs/design/GAME_SYSTEMS.md).
+        FileKind::Story => match specula_fabula::Story::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(story) => out.extend(story.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::Reputation => match specula_fabula::Reputation::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(rep) => out.extend(rep.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::Rpg => match specula_fabula::Rpg::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(rpg) => out.extend(rpg.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::MusicSet => out.extend(validate_music_set(path, text)),
+        FileKind::VoicePack => match specula_fabula::VoicePack::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(pack) => {
+                if let Some(dir) = path.strip_prefix("assets/voices/").and_then(|r| r.strip_suffix("/pack.json")) {
+                    if !dir.contains('/') && pack.id != dir {
+                        out.push(Problem {
+                            file: path.to_owned(),
+                            severity: "error",
+                            code: "pack_id_mismatch".into(),
+                            at: "id".into(),
+                            message: format!("voice pack id \"{}\" must match its folder name \"{dir}\"", pack.id),
+                            offset: None,
+                        });
+                    }
+                }
+            }
+        },
         // Binary files' bytes are checked by project_upload (project_binary::inspect); their
         // store text must name content.
         FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg => {
@@ -670,5 +799,67 @@ mod tests {
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "const X: &str = include_str!(\"C:/Windows/win.ini\");", None, &[]).iter().any(|p| p.code == "source_path"));
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "#[path = \"../../../crates/specula/src/lib.rs\"]\nmod e;", None, &[]).iter().any(|p| p.code == "source_path"));
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "const D: &str = include_str!(\"data.txt\");", None, &[]).is_empty());
+    }
+
+    #[test]
+    fn part6_game_system_kinds_validate() {
+        let story = r#"{
+          "format": "specula.story.v1",
+          "id": "main",
+          "title": { "key": "story.title", "text": "Title" },
+          "start": "s1",
+          "speakers": { "n": { "name": { "key": "sp.n", "text": "Narrator" } } },
+          "beats": { "s1": { "speaker": "n", "lines": [{ "key": "story.s1", "text": "End." }], "ending": true } }
+        }"#;
+        assert!(validate("assets/story/main.json", FileKind::Story, story, None, &[]).is_empty());
+        assert!(validate("assets/story/main.json", FileKind::Story, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let rep = r#"{
+          "format": "specula.reputation.v1",
+          "default_bounds": { "min": -10, "max": 10 },
+          "tiers": [{ "id": "all", "label": { "key": "rep.all", "text": "All" }, "min": -10, "max": 10 }],
+          "factions": { "watch": { "name": { "key": "f.watch", "text": "Watch" }, "initial": 0 } }
+        }"#;
+        assert!(validate("assets/reputation.json", FileKind::Reputation, rep, None, &[]).is_empty());
+        assert!(validate("assets/reputation.json", FileKind::Reputation, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let rpg = r#"{
+          "format": "specula.rpg.v1",
+          "max_level": 2,
+          "xp_curve": [0, 100],
+          "attributes": { "grit": { "name": { "key": "s.grit", "text": "Grit" }, "base": 1, "min": 1, "max": 10 } }
+        }"#;
+        assert!(validate("assets/rpg.json", FileKind::Rpg, rpg, None, &[]).is_empty());
+        assert!(validate("assets/rpg.json", FileKind::Rpg, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let mset = r#"{
+          "format": "specula.music_set.v1",
+          "id": "default",
+          "default_mood": "explore",
+          "moods": {
+            "explore": { "source": "music/a..b.json" },
+            "victory": { "source": "music/win.ogg", "looping": false, "next_mood": "explore" }
+          }
+        }"#;
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, mset, None, &[]).is_empty());
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, "{}", None, &[]).iter().any(Problem::is_error));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace(r#""id": "default","#, r#""id": "default", "bogus": 1,"#), None, &[]).iter().any(|p| p.code == "unknown_key"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace("music/a..b.json", "../evil.ogg"), None, &[]).iter().any(|p| p.code == "bad_source"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace("music/a..b.json", "music/.hidden.ogg"), None, &[]).iter().any(|p| p.code == "bad_source"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace(r#""next_mood": "explore""#, r#""next_mood": "missing""#), None, &[]).iter().any(|p| p.code == "unknown_mood"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace(r#""default_mood": "explore""#, r#""default_mood": "missing""#), None, &[]).iter().any(|p| p.code == "unknown_mood"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace(r#"{ "source": "music/win.ogg", "looping": false, "next_mood": "explore" }"#, r#""not_an_object""#), None, &[]).iter().any(|p| p.code == "not_an_object"));
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, &mset.replace(r#""victory": { "source": "music/win.ogg", "looping": false, "next_mood": "explore" }"#, r#""explore": { "source": "music/win.ogg" }"#), None, &[]).iter().any(|p| p.code == "duplicate_mood"));
+
+        let vpack = r#"{
+          "format": "specula.voice_pack.v1",
+          "id": "en_studio",
+          "locale": "en",
+          "licence": "CC0",
+          "lines": { "story.s1": "s1.ogg" }
+        }"#;
+        assert!(validate("assets/voices/en_studio/pack.json", FileKind::VoicePack, vpack, None, &[]).is_empty());
+        assert!(validate("assets/voices/other_pack/pack.json", FileKind::VoicePack, vpack, None, &[]).iter().any(|p| p.code == "pack_id_mismatch"));
+        assert!(validate("assets/voices/en_studio/pack.json", FileKind::VoicePack, "{}", None, &[]).iter().any(Problem::is_error));
     }
 }

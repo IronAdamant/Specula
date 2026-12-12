@@ -44,6 +44,7 @@ members = [
     "tools/examen",
     "crates/specula-effectus",
     "crates/specula-elementa",
+    "crates/specula-fabula",
 ]
 
 # Lints every member inherits (`[lints] workspace = true` in its Cargo.toml; crates/specula/tests/
@@ -100,6 +101,7 @@ specula-formae = { path = "crates/specula-formae" }
 specula-exemplaria = { path = "crates/specula-exemplaria" }
 specula-elementa = { path = "crates/specula-elementa" }
 specula-effectus = { path = "crates/specula-effectus" }
+specula-fabula = { path = "crates/specula-fabula" }
 
 [profile.dev]
 opt-level = 1
@@ -156,6 +158,8 @@ opt-level = 2
 [profile.dev.package.specula-exemplaria]
 opt-level = 2
 [profile.dev.package.specula-effectus]
+opt-level = 2
+[profile.dev.package.specula-fabula]
 opt-level = 2
 [profile.dev.package.specula]
 opt-level = 2
