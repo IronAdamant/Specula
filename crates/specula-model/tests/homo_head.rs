@@ -320,7 +320,7 @@ fn render_software(mesh: &MeshData, eye: V3, target: V3, size: u32) -> Vec<u8> {
     let w = size as usize;
     let h = size as usize;
     let mut fb = vec![0u8; w * h * 4];
-    for p in fb.chunks_exact_mut(4) {
+    for p in fb.as_chunks_mut::<4>().0 {
         p.copy_from_slice(&[41, 48, 61, 255]);
     }
     let mut zbuf = vec![f32::INFINITY; w * h];

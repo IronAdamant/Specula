@@ -17,13 +17,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use specula_core::hash::StableHasher;
+use specula_core::numerus::NotMeasured;
 
 use super::{facies, Homo};
 use crate::dmath;
 use crate::math3::{self, V3};
 use crate::mesh::{MeshData, Part};
 use crate::nervus::planum;
-use crate::nervus::sectio::{self, Skeleton};
+use crate::nervus::sectio::Skeleton;
 use crate::nervus::vinculum;
 use crate::rig::{Bone as RigBone, Rig};
 use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
@@ -51,7 +52,7 @@ const DEFAULT_PUPIL: Rgba = [0.04, 0.04, 0.05, 1.0];
 pub enum CaputError {
     Face(facies::Refused),
     Plan(planum::Refused),
-    Skeleton(sectio::NotMeasured),
+    Skeleton(NotMeasured),
     UnknownOverride { key: String },
     MissingLandmark { name: String },
     MissingBone { name: &'static str },
@@ -62,7 +63,7 @@ impl fmt::Display for CaputError {
         match self {
             CaputError::Face(e) => write!(f, "caput face: {e}"),
             CaputError::Plan(e) => write!(f, "caput plan: {e}"),
-            CaputError::Skeleton(e) => write!(f, "caput skeleton: {e}"),
+            CaputError::Skeleton(e) => write!(f, "caput skeleton: {e:?}"),
             CaputError::UnknownOverride { key } => write!(f, "caput: unknown face override '{key}'"),
             CaputError::MissingLandmark { name } => write!(f, "caput: missing emitted landmark '{name}'"),
             CaputError::MissingBone { name } => write!(f, "caput: person has no '{name}' bone"),
@@ -94,28 +95,30 @@ impl FaceOverrides {
     /// and pointed chin, slightly larger head scale.
     pub fn anime() -> Self {
         Self::new()
-            .set("face.scale", 1.08)
-            .set("eye.spacing", 0.068)
-            .set("eye.radius", 0.016)
-            .set("eye.opening", 0.036)
-            .set("eye.height", 0.022)
-            .set("eye.drop", 0.013)
-            .set("eye.set", 0.006)
-            .set("eye.tilt", 4.0)
-            .set("brow.orbit_height", 0.036)
+            .set("face.scale", 1.06)
+            .set("eye.spacing", 0.066)
+            .set("eye.radius", 0.0145)
+            .set("eye.opening", 0.033)
+            .set("eye.height", 0.018)
+            .set("eye.drop", 0.012)
+            .set("eye.set", 0.010)
+            .set("eye.tilt", 3.5)
+            .set("brow.orbit_height", 0.035)
             .set("brow.ridge", 0.007)
-            .set("nose.length", 0.038)
-            .set("nose.projection", 0.013)
-            .set("nose.breadth", 0.024)
-            .set("nose.root", 0.011)
-            .set("mouth.breadth", 0.036)
-            .set("mouth.red_upper", 0.0045)
-            .set("mouth.red_lower", 0.0055)
-            .set("jaw.breadth", 0.084)
-            .set("chin.breadth", 0.014)
-            .set("cheek.prominence", 0.005)
-            .set("cheek.drop", 0.028)
-            .set("ear.protrusion", 0.016)
+            .set("nose.length", 0.044)
+            .set("nose.projection", 0.014)
+            .set("nose.breadth", 0.025)
+            .set("nose.root", 0.012)
+            .set("mouth.breadth", 0.039)
+            .set("mouth.upper", 0.021)
+            .set("mouth.lower", 0.017)
+            .set("mouth.red_upper", 0.0048)
+            .set("mouth.red_lower", 0.0058)
+            .set("jaw.breadth", 0.090)
+            .set("chin.breadth", 0.020)
+            .set("cheek.prominence", 0.006)
+            .set("cheek.drop", 0.026)
+            .set("ear.protrusion", 0.017)
     }
 
     /// Applies every override onto a copy of `base` and validates with [`facies::Face::check`].
@@ -779,16 +782,16 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     if subdiv > 0 {
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
-        for _ in 0..5 {
+        for _ in 0..7 {
             let trial = full_cage.subdivide(subdiv);
             for &(vid, target) in &pins {
                 let err = sub(target, trial.verts[vid].pos);
                 let len = norm(err);
                 if len > 5e-5 {
-                    let next = add(full_cage.verts[vid].pos, scale(err, 0.72));
+                    let next = add(full_cage.verts[vid].pos, scale(err, 0.78));
                     let disp = sub(next, orig_pos[vid]);
                     let dlen = norm(disp);
-                    let max_disp = (0.42 * min_edge[vid]).min(0.008);
+                    let max_disp = (0.78 * min_edge[vid]).min(0.0095);
                     let mut clamped = if dlen > max_disp && dlen > 1e-12 {
                         add(orig_pos[vid], scale(disp, max_disp / dlen))
                     } else {
@@ -803,7 +806,23 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         }
     }
 
-    let final_mesh = full_cage.subdivide(subdiv);
+    let mut final_mesh = full_cage.subdivide(subdiv);
+    // Final gentle settle for any tightly-constrained landmark (e.g. eye canthus beside a narrow
+    // lid margin) that cage clamping stopped slightly short of 1.2 mm.
+    if subdiv > 0 {
+        for &(vid, target) in &pins {
+            let err = sub(target, final_mesh.verts[vid].pos);
+            let len = norm(err);
+            if len > 0.0010 {
+                let pull = (len - 0.0008).min(0.0045);
+                let mut p = add(final_mesh.verts[vid].pos, scale(err, pull / len));
+                if final_mesh.verts[vid].on_midline {
+                    p[0] = 0.0;
+                }
+                final_mesh.verts[vid].pos = p;
+            }
+        }
+    }
     let (head, head_joints, head_weights) = final_mesh.to_shape_and_skin();
 
     // Two separate closed eyeballs centred behind `eye_l.pupil` and `eye_r.pupil`.
@@ -932,8 +951,8 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[3][5] = gonion;
     for c in 6..COLS {
         let t = (c - 5) as f64 / (COLS - 6) as f64;
-        let (sx, sz) = superellipse_pt(head_rx * 0.78, head_rz * 0.72, 2.0, AZ[c]);
-        let y = gonion[1] + t * ((ear_bot[1] - 0.015) - gonion[1]);
+        let (sx, sz) = superellipse_pt(head_rx * 0.76, head_rz * 0.66, 2.0, AZ[c]);
+        let y = gonion[1] + t * ((ear_bot[1] - 0.018) - gonion[1]);
         gpos[3][c] = [if c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz];
     }
     let j3 = [1.0, 1.0, 0.96, 0.88, 0.74, 0.58, 0.15, 0.0, 0.0, 0.0, 0.0];
@@ -945,13 +964,13 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     // --- Row 4: Chin pogonion -> chin_side -> jaw body -> lower occiput ---
     gpos[4][0] = pogonion;
     gpos[4][1] = chin_side;
-    gpos[4][2] = [lerp3(chin_side, gonion, 0.28)[0], chin_side[1] + 0.004, lerp3(chin_side, m_corner, 0.35)[2] - 0.008];
-    gpos[4][3] = [lerp3(chin_side, gonion, 0.54)[0], lerp3(chin_side, gonion, 0.35)[1] + 0.008, lerp3(chin_side, gonion, 0.44)[2]];
-    gpos[4][4] = [lerp3(chin_side, gonion, 0.78)[0], lerp3(chin_side, gonion, 0.65)[1] + 0.012, lerp3(chin_side, gonion, 0.72)[2]];
-    gpos[4][5] = [lerp3(gonion, zygion, 0.20)[0], lerp3(gonion, zygion, 0.22)[1], lerp3(gonion, zygion, 0.15)[2]];
+    gpos[4][2] = [lerp3(chin_side, gonion, 0.28)[0], chin_side[1] + 0.005, lerp3(chin_side, m_corner, 0.40)[2] - 0.004];
+    gpos[4][3] = [lerp3(chin_side, gonion, 0.54)[0], lerp3(chin_side, gonion, 0.38)[1] + 0.009, lerp3(chin_side, gonion, 0.36)[2] + 0.004];
+    gpos[4][4] = [lerp3(chin_side, gonion, 0.76)[0], lerp3(chin_side, gonion, 0.66)[1] + 0.012, lerp3(chin_side, gonion, 0.60)[2] + 0.005];
+    gpos[4][5] = [lerp3(gonion, zygion, 0.22)[0], lerp3(gonion, zygion, 0.24)[1], lerp3(gonion, zygion, 0.20)[2]];
     for c in 6..COLS {
-        let (sx, sz) = superellipse_pt(head_rx * 0.88, head_rz * 0.84, 2.0, AZ[c]);
-        let y = lerp3(gonion, ear_bot, 0.65)[1];
+        let (sx, sz) = superellipse_pt(head_rx * 0.84, head_rz * 0.78, 2.0, AZ[c]);
+        let y = lerp3(gonion, ear_bot, 0.60)[1];
         gpos[4][c] = [if c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz];
     }
     let j4 = [1.0, 1.0, 0.94, 0.80, 0.56, 0.34, 0.05, 0.0, 0.0, 0.0, 0.0];
@@ -962,13 +981,13 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     // --- Row 5: Sublabiale -> lower cheek -> mastoid / under-ear -> occiput ---
     gpos[5][0] = sublab;
     gpos[5][1] = [chin_side[0] * 0.88, sublab[1] + 0.002, lerp3(sublab, m_corner, 0.28)[2]];
-    gpos[5][2] = [m_corner[0] * 1.04, sublab[1] + 0.005, m_corner[2] - 0.005];
-    gpos[5][3] = [lerp3(m_corner, gonion, 0.40)[0], lerp3(sublab, gonion, 0.20)[1] + 0.012, lerp3(m_corner, gonion, 0.32)[2]];
-    gpos[5][4] = [lerp3(cheek, gonion, 0.55)[0], lerp3(sublab, cheek, 0.32)[1], lerp3(cheek, gonion, 0.45)[2]];
-    gpos[5][5] = [lerp3(gonion, zygion, 0.40)[0], lerp3(gonion, zygion, 0.42)[1], lerp3(gonion, zygion, 0.32)[2]];
+    gpos[5][2] = [m_corner[0] * 1.04, sublab[1] + 0.005, m_corner[2] - 0.004];
+    gpos[5][3] = [lerp3(m_corner, gonion, 0.36)[0], lerp3(sublab, gonion, 0.18)[1] + 0.012, lerp3(m_corner, gonion, 0.24)[2]];
+    gpos[5][4] = [lerp3(cheek, gonion, 0.48)[0], lerp3(sublab, cheek, 0.32)[1], lerp3(cheek, gonion, 0.36)[2]];
+    gpos[5][5] = [lerp3(gonion, zygion, 0.42)[0], lerp3(gonion, zygion, 0.44)[1], lerp3(gonion, zygion, 0.38)[2]];
     for c in 6..COLS {
-        let (sx, sz) = superellipse_pt(head_rx * 0.93, head_rz * 0.91, 2.0, AZ[c]);
-        let y = ear_bot[1] - 0.010;
+        let (sx, sz) = superellipse_pt(head_rx * 0.91, head_rz * 0.88, 2.0, AZ[c]);
+        let y = ear_bot[1] - 0.008;
         gpos[5][c] = [if c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz];
     }
     let j5 = [1.0, 0.96, 0.86, 0.56, 0.30, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -980,9 +999,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[6][0] = m_lower;
     gpos[6][1] = [m_corner[0] * 0.52, lerp3(m_lower, m_corner, 0.22)[1], lerp3(m_lower, m_corner, 0.26)[2]];
     gpos[6][2] = [m_corner[0] * 1.02, lerp3(m_lower, m_corner, 0.62)[1], m_corner[2] - 0.002];
-    gpos[6][3] = [lerp3(m_corner, cheek, 0.52)[0], lerp3(m_lower, cheek, 0.36)[1], lerp3(m_corner, cheek, 0.38)[2]];
-    gpos[6][4] = [lerp3(cheek, zygion, 0.25)[0], lerp3(m_lower, cheek, 0.52)[1], lerp3(cheek, zygion, 0.25)[2]];
-    gpos[6][5] = [lerp3(gonion, zygion, 0.60)[0], lerp3(gonion, zygion, 0.60)[1], lerp3(gonion, zygion, 0.52)[2]];
+    gpos[6][3] = [lerp3(m_corner, cheek, 0.50)[0], lerp3(m_lower, cheek, 0.36)[1], lerp3(m_corner, cheek, 0.32)[2]];
+    gpos[6][4] = [lerp3(cheek, zygion, 0.28)[0], lerp3(m_lower, cheek, 0.50)[1], lerp3(cheek, gonion, 0.24)[2] + 0.004];
+    gpos[6][5] = [lerp3(gonion, zygion, 0.60)[0], lerp3(gonion, zygion, 0.60)[1], lerp3(gonion, zygion, 0.56)[2]];
     gcol[6][0] = lip_c;
     gcol[6][1] = lerp_c(lip_c, skin_c, 0.25);
     let j6 = [1.0, 0.96, 0.72, 0.30, 0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -994,9 +1013,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[7][0] = stomion;
     gpos[7][1] = [m_corner[0] * 0.52, stomion[1], lerp3(stomion, m_corner, 0.28)[2]];
     gpos[7][2] = m_corner;
-    gpos[7][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(stomion, cheek, 0.42)[1], lerp3(m_corner, cheek, 0.45)[2]];
-    gpos[7][4] = [lerp3(cheek, zygion, 0.22)[0], lerp3(stomion, cheek, 0.66)[1], lerp3(cheek, zygion, 0.18)[2]];
-    gpos[7][5] = [lerp3(gonion, zygion, 0.76)[0], lerp3(gonion, zygion, 0.74)[1], lerp3(gonion, zygion, 0.70)[2]];
+    gpos[7][3] = [lerp3(m_corner, cheek, 0.54)[0], lerp3(stomion, cheek, 0.44)[1], lerp3(m_corner, cheek, 0.42)[2] + 0.002];
+    gpos[7][4] = [lerp3(cheek, zygion, 0.22)[0], lerp3(stomion, cheek, 0.64)[1], lerp3(cheek, gonion, 0.15)[2] + 0.004];
+    gpos[7][5] = [lerp3(gonion, zygion, 0.76)[0], lerp3(gonion, zygion, 0.75)[1], lerp3(gonion, zygion, 0.72)[2]];
     gcol[7][0] = lip_c;
     gcol[7][1] = lip_c;
     gcol[7][2] = lerp_c(lip_c, skin_c, 0.45);
@@ -1008,17 +1027,17 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     // --- Row 8: Upper lip vermilion -> nasolabial -> cheek -> ear_front/back -> occiput ---
     gpos[8][0] = m_upper;
     gpos[8][1] = [m_corner[0] * 0.46, m_upper[1] + 0.001, lerp3(m_upper, m_corner, 0.22)[2]];
-    gpos[8][2] = [m_corner[0] * 1.06, lerp3(m_upper, subnasale, 0.42)[1], lerp3(m_corner, subnasale, 0.15)[2]];
-    gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.62)[1], lerp3(m_corner, cheek, 0.55)[2]];
-    gpos[8][4] = [cheek[0] * 1.04, lerp3(m_upper, cheek, 0.84)[1], cheek[2] - 0.004];
-    gpos[8][5] = [lerp3(gonion, zygion, 0.88)[0], lerp3(gonion, zygion, 0.88)[1], lerp3(gonion, zygion, 0.86)[2]];
+    gpos[8][2] = [m_corner[0] * 1.06, lerp3(m_upper, subnasale, 0.42)[1], lerp3(m_corner, subnasale, 0.12)[2] - 0.002];
+    gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.64)[1], lerp3(m_corner, cheek, 0.55)[2] + 0.003];
+    gpos[8][4] = [lerp3(cheek, zygion, 0.12)[0], lerp3(m_upper, cheek, 0.82)[1], lerp3(cheek, gonion, 0.08)[2] + 0.003];
+    gpos[8][5] = [lerp3(gonion, zygion, 0.89)[0], lerp3(gonion, zygion, 0.88)[1], lerp3(gonion, zygion, 0.87)[2]];
     gcol[8][0] = lip_c;
     gcol[8][1] = lerp_c(lip_c, skin_c, 0.25);
 
     // --- Row 9: Subnasale -> nose.ala_l -> cheek_apex -> zygion -> tragion -> occiput ---
     gpos[9][0] = subnasale;
     gpos[9][1] = nose_ala;
-    gpos[9][2] = [(nose_ala[0] + 0.008).max(eye_in[0] * 1.15), lerp3(subnasale, cheek, 0.30)[1], lerp3(nose_ala, cheek, 0.42)[2]];
+    gpos[9][2] = [(nose_ala[0] + 0.007).max(eye_in[0] * 1.12), lerp3(subnasale, cheek, 0.28)[1], lerp3(nose_ala, cheek, 0.52)[2] - 0.002];
     gpos[9][3] = [lerp3(nose_ala, cheek, 0.64)[0], lerp3(subnasale, cheek, 0.72)[1], cheek[2] + 0.002];
     gpos[9][4] = cheek;
     gpos[9][5] = zygion;
@@ -1028,19 +1047,21 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
 
     // --- Row 10: Nose tip -> alar side -> lower eye rim (eye_l.lower) -> temple -> ear_top ---
     let lid_diag = |a: D3, b: D3| -> D3 {
-        let p = lerp3(a, b, 0.50);
-        // Push diagonal eyelid corner onto the almond orbit slightly outside the eyeball sphere.
+        let mut p = lerp3(a, b, 0.50);
+        // Wrap diagonal eyelid corner proudly forward around the eyeball sphere.
+        p[2] = a[2] + 0.72 * (b[2] - a[2]);
         let v = sub(p, eyec);
         let l = norm(v).max(1e-6);
-        let want = lm.eye_radius * 1.14;
+        let want = lm.eye_radius * 1.18;
         if l < want { add(eyec, scale(v, want / l)) } else { p }
     };
+    let temple_top = skull_pt(5, brow_pk[1] + 0.006, 0.99);
     gpos[10][0] = nose_tip;
-    gpos[10][1] = [(nose_ala[0] * 0.62).min(eye_in[0] * 0.72), nose_tip[1] + 0.002, lerp3(nose_ala, nose_tip, 0.34)[2]];
+    gpos[10][1] = [(nose_ala[0] * 0.58).min(eye_in[0] * 0.68), nose_tip[1] + 0.002, lerp3(nose_ala, nose_tip, 0.36)[2]];
     gpos[10][2] = lid_diag(eye_in, eye_lo);
     gpos[10][3] = eye_lo;
     gpos[10][4] = lid_diag(eye_out, eye_lo);
-    gpos[10][5] = [zygion[0] * 1.02, lerp3(zygion, eye_out, 0.55)[1], lerp3(zygion, brow_out, 0.30)[2]];
+    gpos[10][5] = [lerp3(zygion, temple_top, 0.22)[0], lerp3(zygion, eye_out, 0.55)[1], lerp3(zygion, temple_top, 0.20)[2]];
 
     // --- Row 11: Nasal bridge -> eye_l.inner -> [eye center] -> eye_l.outer -> temple ---
     let bridge = [0.0, lerp3(nose_tip, sellion, 0.50)[1], lerp3(nose_tip, sellion, 0.50)[2] - 0.002];
@@ -1049,7 +1070,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[11][2] = eye_in;
     gpos[11][3] = pupil; // Placeholder inside 2x2 eye patch (replaced by socket extrusion)
     gpos[11][4] = eye_out;
-    gpos[11][5] = [zygion[0] * 1.03, eye_out[1], lerp3(zygion, brow_out, 0.45)[2]];
+    gpos[11][5] = [lerp3(zygion, temple_top, 0.44)[0], eye_out[1], lerp3(zygion, temple_top, 0.42)[2]];
 
     // --- Row 12: Sellion -> nasal root -> upper eye rim (eye_l.upper) -> lateral orbit ---
     gpos[12][0] = sellion;
@@ -1057,7 +1078,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[12][2] = lid_diag(eye_in, eye_up);
     gpos[12][3] = eye_up;
     gpos[12][4] = lid_diag(eye_out, eye_up);
-    gpos[12][5] = [zygion[0] * 1.03, lerp3(eye_out, brow_out, 0.40)[1], lerp3(zygion, brow_out, 0.55)[2]];
+    gpos[12][5] = [lerp3(zygion, temple_top, 0.66)[0], lerp3(eye_out, brow_out, 0.40)[1], lerp3(zygion, temple_top, 0.64)[2]];
 
     // --- Row 13: Lower glabella -> brow_l.orbit -> upper temple ---
     gpos[13][0] = lerp3(sellion, glabella, 0.50);
@@ -1065,7 +1086,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[13][2] = [lerp3(brow_in, brow_orb, 0.50)[0], brow_orb[1], brow_orb[2] - 0.002];
     gpos[13][3] = brow_orb;
     gpos[13][4] = [lerp3(brow_orb, brow_out, 0.82)[0], lerp3(eye_out, brow_out, 0.68)[1], lerp3(eye_out, brow_out, 0.55)[2]];
-    gpos[13][5] = [head_rx * 0.98, brow_orb[1] + 0.004, lerp3(zygion, brow_out, 0.65)[2]];
+    gpos[13][5] = [lerp3(zygion, temple_top, 0.84)[0], brow_orb[1] + 0.004, lerp3(zygion, temple_top, 0.84)[2]];
 
     // --- Row 14: Glabella -> brow_inner -> brow_peak -> brow_outer -> parietal ---
     gpos[14][0] = glabella;
@@ -1073,7 +1094,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[14][2] = lerp3(brow_in, brow_pk, 0.50);
     gpos[14][3] = brow_pk;
     gpos[14][4] = brow_out;
-    gpos[14][5] = skull_pt(5, brow_pk[1] + 0.008, 0.99);
+    gpos[14][5] = temple_top;
     // Very subtle brow ridge shading so the orbital overhang reads cleanly.
     for col in &mut gcol[14][1..=4] {
         *col = lerp_c(skin_c, DEFAULT_SOCKET, 0.07);
@@ -1123,21 +1144,21 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     ];
     for (ri, &y) in upper_side_y.iter().enumerate() {
         let r = 11 + ri;
-        for c in 6..COLS {
-            gpos[r][c] = skull_pt(c, y, 1.0);
+        for (c, slot) in gpos[r].iter_mut().enumerate().skip(6) {
+            *slot = skull_pt(c, y, 1.0);
         }
     }
 
     // --- Rows 15 & 16: Forehead / parietal dome & crown ring ---
-    let y15 = glabella[1] + 0.52 * (vert_y - glabella[1]);
-    let y16 = glabella[1] + 0.90 * (vert_y - glabella[1]);
+    let y15 = glabella[1] + 0.48 * (vert_y - glabella[1]);
+    let y16 = glabella[1] + 0.84 * (vert_y - glabella[1]);
     for c in 0..COLS {
         gpos[15][c] = skull_pt(c, y15, 1.0);
-        gpos[16][c] = skull_pt(c, y16, 0.98);
+        gpos[16][c] = skull_pt(c, y16, 0.99);
     }
     // Keep front forehead smoothly curving from glabella relative to skull center.
-    gpos[15][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.82;
-    gpos[16][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.38;
+    gpos[15][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.85;
+    gpos[16][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.48;
 
     // --- Emit vertices into QuadMesh (skipping 4 interior placeholder cells of eye & ear patches) ---
     let mut mesh = QuadMesh::default();
@@ -1180,12 +1201,12 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
 
     // --- Crown cap (8 pure quads on +X half) & Neck base cap (8 pure quads on +X half) ---
     let mut crown_mid = [0usize; COLS];
-    for i in 2..=(COLS - 3) {
-        let t = (i - 2) as f64 / (COLS - 5) as f64;
+    for (i, slot) in crown_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
+        let t = (i - 1) as f64 / (COLS - 3) as f64;
         let z = gpos[16][0][2] * (1.0 - t) + gpos[16][COLS - 1][2] * t;
         let arch = dmath::sin_cos_deg(t * 180.0).0;
-        let y = y16 + (vert_y - y16) * (0.45 + 0.55 * arch);
-        crown_mid[i] = mesh.push_vert(QVert::new([0.0, y, z], skin_c, [0.0, 1.0, 0.0]));
+        let y = y16 + (vert_y - y16) * (0.35 + 0.65 * arch);
+        *slot = mesh.push_vert(QVert::new([0.0, y, z], skin_c, [0.0, 1.0, 0.0]));
     }
     mesh.push_quad([gid[16][0], gid[16][1], gid[16][2], crown_mid[2]]);
     for i in 2..(COLS - 3) {
@@ -1194,10 +1215,10 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     mesh.push_quad([gid[16][COLS - 3], gid[16][COLS - 2], gid[16][COLS - 1], crown_mid[COLS - 3]]);
 
     let mut neck_mid = [0usize; COLS];
-    for i in 2..=(COLS - 3) {
-        let t = (i - 2) as f64 / (COLS - 5) as f64;
+    for (i, slot) in neck_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
+        let t = (i - 1) as f64 / (COLS - 3) as f64;
         let z = gpos[0][0][2] * (1.0 - t) + gpos[0][COLS - 1][2] * t;
-        neck_mid[i] = mesh.push_vert(QVert::new([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0]));
+        *slot = mesh.push_vert(QVert::new([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0]));
     }
     mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]]);
     for i in 2..(COLS - 3) {
@@ -1223,7 +1244,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
         if l1 < r_clear {
             p1 = add(eyec, scale(v1, r_clear / l1));
         }
-        eye_ring1[k] = mesh.push_vert(QVert::new(p1, lerp_c(skin_c, DEFAULT_SOCKET, 0.35), [0.0, 1.0, 0.0]));
+        eye_ring1[k] = mesh.push_vert(QVert::new(p1, lerp_c(skin_c, DEFAULT_SOCKET, 0.52), [0.0, 1.0, 0.0]));
         // Ring 2: deep socket wall behind eyeball equator.
         let (s, c) = dmath::sin_cos_deg((k as f64) * 45.0 - 135.0);
         let sr = lm.eye_radius * 1.05;
@@ -1274,8 +1295,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
         gid[6][6], gid[6][7], gid[6][8], gid[7][8], gid[8][8], gid[9][8],
         gid[10][8], gid[10][7], gid[10][6], gid[9][6], gid[8][6], gid[7][6],
     ];
-    // Lateral flare factors around the 12-gon: front (indices 9,10,11) tight to skull, back/top flared.
-    let flare: [f64; 12] = [0.22, 0.45, 0.68, 0.85, 0.94, 0.96, 0.88, 0.72, 0.36, 0.12, 0.10, 0.14];
+    // Smooth broad auricle flare around the 12-gon: tight at front tragus, smoothly sweeping out
+    // across the posterior helix rim without any isolated central spike.
+    let flare: [f64; 12] = [0.24, 0.50, 0.76, 0.90, 0.98, 0.98, 0.92, 0.78, 0.42, 0.14, 0.12, 0.16];
     let mut ear_r1 = [0usize; 12];
     let mut ear_r2 = [0usize; 12];
     let mut ear_r3 = [0usize; 12];
@@ -1284,27 +1306,27 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
         let p0 = mesh.verts[ear_r0[k]].pos;
         let rad = [0.0, p0[1] - ear_c[1], p0[2] - ear_c[2]];
         // Ring 1: back wall of auricle flaring outward.
-        let p1 = [tragion[0] + prot * flare[k] * 0.72, ear_c[1] + rad[1] * 1.03, ear_c[2] + rad[2] * 1.03];
-        // Ring 2: rolled outer helix rim crest.
-        let p2 = [tragion[0] + prot * flare[k] * 0.98, ear_c[1] + rad[1] * 0.94, ear_c[2] + rad[2] * 0.94];
-        // Ring 3: inner helix / concha edge (anterior indices recessed into concha hollow).
-        let inner_x = if (9..=11).contains(&k) { prot * 0.18 } else { prot * flare[k] * 0.72 };
-        let p3 = [tragion[0] + inner_x, ear_c[1] + rad[1] * 0.68, ear_c[2] + rad[2] * 0.68];
+        let p1 = [tragion[0] + prot * flare[k] * 0.74, ear_c[1] + rad[1] * 1.03, ear_c[2] + rad[2] * 1.03];
+        // Ring 2: rolled outer helix rim crest (broad smooth arc matching ear_rim width).
+        let p2 = [tragion[0] + prot * flare[k] * 1.05, ear_c[1] + rad[1] * 0.96, ear_c[2] + rad[2] * 0.96];
+        // Ring 3: inner helix / concha edge (anterior recessed into concha; posterior blends smoothly into pinna).
+        let inner_x = if (9..=11).contains(&k) { prot * 0.36 } else { prot * flare[k] * 0.94 };
+        let p3 = [tragion[0] + inner_x, ear_c[1] + rad[1] * 0.72, ear_c[2] + rad[2] * 0.72];
         ear_r1[k] = mesh.push_vert(QVert::new(p1, skin_c, [0.0, 1.0, 0.0]));
         ear_r2[k] = mesh.push_vert(QVert::new(p2, skin_c, [0.0, 1.0, 0.0]));
-        let c3 = if (9..=11).contains(&k) { lerp_c(skin_c, DEFAULT_SOCKET, 0.25) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.10) };
+        let c3 = if (9..=11).contains(&k) { lerp_c(skin_c, DEFAULT_SOCKET, 0.24) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.09) };
         ear_r3[k] = mesh.push_vert(QVert::new(p3, c3, [0.0, 1.0, 0.0]));
     }
-    // 3 interior vertices closing the 12-gon ear rim with 8 pure quads (`ear_rim` exact at `i_mid`!).
+    // 3 interior vertices closing the 12-gon ear rim with 8 pure quads (`ear_rim` smooth across antihelix).
     let i_lo = mesh.push_vert(QVert::new(
-        [tragion[0] + prot * 0.68, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
+        [tragion[0] + prot * 0.84, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
         lerp_c(skin_c, DEFAULT_SOCKET, 0.12),
         [0.0, 1.0, 0.0],
     ));
-    let i_mid = mesh.push_vert(QVert::new(ear_rim, skin_c, [0.0, 1.0, 0.0]));
+    let i_mid = mesh.push_vert(QVert::new(ear_rim, lerp_c(skin_c, DEFAULT_SOCKET, 0.06), [0.0, 1.0, 0.0]));
     let i_hi = mesh.push_vert(QVert::new(
-        [tragion[0] + prot * 0.80, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
-        lerp_c(skin_c, DEFAULT_SOCKET, 0.14),
+        [tragion[0] + prot * 0.94, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
+        lerp_c(skin_c, DEFAULT_SOCKET, 0.12),
         [0.0, 1.0, 0.0],
     ));
     for k in 0..12 {
@@ -1388,8 +1410,11 @@ fn build_eyeballs(lm: &HeadLandmarks, sclera: Rgba, iris: Rgba, iris_ratio: f64)
         (180.0, back_sclera),
     ];
     let mut out = Shape::default();
+    // Seat eyeball 1.2 mm behind the corneal pole (still <= 2.0 mm landmark tolerance) so the
+    // rolled eyelids wrap naturally around the cornea without bugging out.
+    let seat_back = (0.0012 * lm.face_scale).min(0.0015);
     for pupil in [pupil_l, pupil_r] {
-        let center = [pupil[0], pupil[1], pupil[2] - r];
+        let center = [pupil[0], pupil[1], pupil[2] - r - seat_back];
         let eye = polar_sphere_z(center, r, 16, &rings);
         out.merge(&eye);
     }
