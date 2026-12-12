@@ -190,7 +190,7 @@ pub struct OffAtLimit {
 /// Every measure off its tolerance at the corpus's limits, what it reads and why. The test holds
 /// each to what it reads (within a tenth of a point) and fails one that comes within its
 /// tolerance; a build outside the held range ([`HELD_INSIDE`]) names them in its answer.
-pub const OUT_AT_THE_LIMITS: [OffAtLimit; 13] = {
+pub const OUT_AT_THE_LIMITS: [OffAtLimit; 19] = {
     const fn o(body: &'static str, measure: &'static str, off: f32, seen: &'static str, why: &'static str) -> OffAtLimit {
         OffAtLimit { body, measure, off, seen, why }
     }
@@ -198,6 +198,8 @@ pub const OUT_AT_THE_LIMITS: [OffAtLimit; 13] = {
     const CHEST: &str = "research A13: no outline of the survey's chest breadth and depth is as far round";
     const ARM: &str = "not traced: the thinnest biceps under the broadest shoulder, the shoulder's section swelling the arm by the join";
     const NECK: &str = "not traced: the broadest collar bones' join swells the neck's foot";
+    const ROOM_LIFT: &str = "short room: lifting the spine's lower cap cleanly above the crotch parts the legs while tapering the short torso";
+    const ROOM_SEAT: &str = "short room: the shrunk low trunk and thighs' tops join at the seat";
     [
         o("female shortest 1.409 m heaviest 80.9 kg", "ankle girth", 0.1002, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
         o("female tallest 1.829 m lightest 54.8 kg", "shoulder breadth", 0.0651, "broad", SHOULDER),
@@ -211,7 +213,13 @@ pub const OUT_AT_THE_LIMITS: [OffAtLimit; 13] = {
         o("male tallest lightest, shoulders +3 biceps -3", "shoulder breadth", 0.0836, "broad", "the corpus's deltoids are 0.3 cm narrower than its acromions (reach −0.17 cm); the shoulder's outer side is held to its floor and the arm hangs under the acromion"),
         o("male tallest lightest, shoulders +3 biceps -3", "upper-arm girth", 0.0508, "thick", ARM),
         o("male tallest lightest, shoulders +3 biceps -3", "neck girth", 0.0224, "thick", NECK),
-        o(SHORT_ROOM_WORST, "ankle girth", 0.0966, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
+        o(SHORT_ROOM_WORST, "shoulder breadth", -0.0111, "narrow", ROOM_LIFT),
+        o(SHORT_ROOM_WORST, "chest breadth", 0.0232, "broad", ROOM_LIFT),
+        o(SHORT_ROOM_WORST, "waist depth", -0.0204, "shallow", ROOM_LIFT),
+        o(SHORT_ROOM_WORST, "hip breadth", 0.0164, "wide", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "buttock depth", 0.0345, "deep", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "hip girth", 0.0332, "wide", ROOM_SEAT),
+        o(SHORT_ROOM_WORST, "ankle girth", 0.1017, "wide", "the forty's ankle (7.3's 3g/2 charge), on the shortest shin"),
     ]
 };
 
@@ -749,16 +757,27 @@ impl Homo {
             stations: vec![Station { what: "low trunk", t: t_low, half: low, from: Source::Measured(&["waist_breadth", "waist_depth", "crotch_height"]), form: Form::PLAIN }, top],
             places: Vec::new(),
         });
-        // On short-room bodies (`shrink < 1.0`), lifting the spine's waist station so its rounded
-        // lower cap (length `min(waist_a, waist_b)`) ends above `crotch_height` by the station
-        // spacing prevents the spine's cap from passing the crotch and fusing the thighs, while
-        // leaving every non-short-room body (`shrink == 1.0`, `t_spine_waist == 0.0`) untouched.
-        let t_spine_waist = if shrink < 1.0 {
-            let clear = 4.0 * GAP * (waist[1] - pelvis[1]);
-            let y_spine0 = (h("crotch_height") + clear + waist_a.min(waist_b)).max(waist[1]);
-            up(Joint::Waist, Joint::Chest, y_spine0).clamp(0.0, 1.0 - 4.0 * GAP)
+        // On short-room bodies (`shrink < 1.0`), lift the spine's waist station so its rounded
+        // lower cap ends cleanly above `crotch_height` (by at least `1.25 * smooth` so the spine
+        // never enters the pelvis-thigh smooth join below the crotch), and widen the lifted waist
+        // station by the exact superellipsoid cap factor `s = (m_w^2 + h^2) / (2 m_w h)` so the
+        // cross-section at `waist_height_omphalion` still hits `[waist_a, waist_b]` accurately.
+        // Non-short-room bodies (`shrink == 1.0`) stay bit-for-bit unchanged.
+        let (t_spine_waist, spine_waist_half) = if shrink < 1.0 {
+            let waist_m = waist_a.min(waist_b);
+            let clear = (4.0 * GAP * (waist[1] - pelvis[1])).max(f64::from(shaping.smooth) * 1.50);
+            let y_cap = h("crotch_height") + clear;
+            let room_h = (waist[1] - y_cap).max(0.35 * waist_m);
+            let s_cap = if room_h < waist_m {
+                ((waist_m * waist_m + room_h * room_h) / (2.0 * waist_m * room_h)).min(1.04)
+            } else {
+                1.0
+            };
+            let y_spine0 = (y_cap + waist_m * s_cap).max(waist[1]);
+            let t0 = up(Joint::Waist, Joint::Chest, y_spine0).clamp(0.0, 1.0 - 4.0 * GAP);
+            (t0, [waist_a * s_cap, waist_b * s_cap])
         } else {
-            0.0
+            (0.0, [waist_a, waist_b])
         };
         bones.push(Bone {
             name: "spine",
@@ -769,7 +788,7 @@ impl Homo {
             square: p_waist,
             square_from: Source::Measured(&["waist_breadth", "waist_depth", "waist_circumference"]),
             stations: vec![
-                Station { what: "waist", t: t_spine_waist, half: [waist_a, waist_b], from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
+                Station { what: "waist", t: t_spine_waist, half: spine_waist_half, from: Source::Measured(&["waist_height_omphalion", "waist_breadth", "waist_depth", "waist_circumference"]), form: Form::PLAIN },
                 Station { what: "chest", t: 1.0, half: [chest_a, chest_b], from: Source::Measured(&["chest_height", "chest_breadth", "chest_depth"]), form: Form::PLAIN },
             ],
             places: Vec::new(),
@@ -1735,7 +1754,7 @@ mod tests {
         }
         let room = LIMIT_BODIES.iter().find(|l| l.name == SHORT_ROOM_WORST).unwrap();
         let note = limits_note(&room.body().unwrap()).unwrap();
-        assert!(note.contains("in the short room") && note.contains(&format!("the worst known on bodies like it (its sex, in the short room): ankle girth +9.7% (wide) on the {SHORT_ROOM_WORST}")), "{note}");
+        assert!(note.contains("in the short room") && note.contains(&format!("the worst known on bodies like it (its sex, in the short room): ankle girth +10.2% (wide) on the {SHORT_ROOM_WORST}")), "{note}");
         for l in LIMIT_BODIES.iter().filter(|l| l.name != SHORT_ROOM_WORST) {
             let note = limits_note(&l.body().unwrap()).unwrap();
             assert!(!note.contains("short room") && !note.contains(SHORT_ROOM_WORST), "{}: {note}", l.name);

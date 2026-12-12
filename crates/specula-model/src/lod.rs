@@ -411,7 +411,8 @@ impl PartQem {
         let mut vol_6 = 0.0f64;
 
         // Track edge -> incident triangles for boundary & crease quadrics.
-        let mut edges: BTreeMap<(u32, u32), Vec<(usize, D3, u8)>> = BTreeMap::new();
+        type EdgeInc = Vec<(usize, D3, u8)>;
+        let mut edges: BTreeMap<(u32, u32), EdgeInc> = BTreeMap::new();
         for (t, &tag) in shape.tris.iter().zip(&shape.tags) {
             let m = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
             if m[0] == m[1] || m[1] == m[2] || m[0] == m[2] {
@@ -1004,7 +1005,7 @@ mod tests {
         let human = Shape {
             positions: built.mesh.positions.clone(),
             colors: vec![[0.8, 0.65, 0.55, 1.0]; built.mesh.positions.len()],
-            tris: built.mesh.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+            tris: built.mesh.indices.as_chunks::<3>().0.to_vec(),
             tags: vec![crate::shape::TAG_FACE; built.mesh.indices.len() / 3],
             bevel_tint: None,
             owners: Vec::new(),

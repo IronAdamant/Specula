@@ -217,7 +217,7 @@ fn wave3_short_room_all_48_bodies_part_cleanly() {
                     let spine_b = man.bones.iter().find(|b| b.name == "spine").unwrap();
                     let hips_b = man.bones.iter().find(|b| b.name == "hips").unwrap();
                     let y_c = body.dimension("crotch_height").unwrap() / 1000.0 - man.drop;
-                    let m_w = body.dimension("waist_breadth").unwrap().min(body.dimension("waist_depth").unwrap()) / 2000.0;
+                    let m_w = spine_b.stations[0].half[0].min(spine_b.stations[0].half[1]);
                     let y_spine0 = spine_b.head[1] + spine_b.stations[0].t * (spine_b.tail[1] - spine_b.head[1]);
                     assert!(y_spine0 - m_w > y_c, "{} {stature:.3} {w:.1} {set:?}: spine cap below crotch", sex.name());
                     let crotch = [0.0, y_c as f32, hips_b.head[2] as f32];
@@ -293,7 +293,8 @@ fn wave3_homo_head_and_jaw_rig_recipe() {
     let head_idx = rig_only.find("head").expect("head");
     let jaw_idx = rig_only.find("jaw").expect("jaw");
     assert_eq!(rig_only.bones[jaw_idx].parent, Some(head_idx));
-    let man = Homo::new(&Body::typical(Sex::Female), &homo::SHAPING);
+    let f_body = Body::with_build(Sex::Female, f64::from(Body::typical(Sex::Female).stature() as f32), 0.0).unwrap();
+    let man = Homo::new(&f_body, &homo::SHAPING);
     let lm = homo::caput::HeadLandmarks::of_default(&man).unwrap();
     let caput_head = homo::caput::build(&lm, 1);
     assert_eq!(rig_only.bones[jaw_idx].head, caput_head.rig.bones[homo::caput::BONE_JAW as usize].head);

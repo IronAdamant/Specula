@@ -1545,7 +1545,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
     charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts")?;
+    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true)?;
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
     if lod0.triangle_count() == 0 {
         return Err(e("parts", ErrorCode::Geometry, "the model has no triangles (every part switched off?)"));
@@ -1617,7 +1617,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             None => Err("no simplification keeps every part within tolerance"),
             Some((shapes, _cell)) => {
                 let pairs: Vec<(&Shape, &BuiltPart)> = shapes.iter().zip(&built).collect();
-                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"))?;
+                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"), false)?;
                 mesh.validate().map_err(|er| e(&format!("lods[{i}]"), ErrorCode::InvalidMesh, er.to_string()))?;
                 if saves(&mesh) { Ok(mesh) } else { Err("saves under 10% over the previous LOD") }
             }
@@ -1892,6 +1892,8 @@ struct Tally {
     made_vertices: std::cell::Cell<u64>,
     made_triangles: std::cell::Cell<u64>,
     coarse_owed: std::cell::Cell<u64>,
+    /// Positions of `homo` parts built before the current one (which owe LOD0 `FieldNormals`).
+    homo_vertices: std::cell::Cell<u64>,
     /// Which try of the build this is, and the grids an earlier try lowered people to (a path:
     /// the grid, and the meshings made for it so far) ([`build_recipe`]).
     attempt: std::cell::Cell<u32>,
@@ -1906,6 +1908,10 @@ struct Tally {
     /// How many enabled un-pinned `homo` parts this recipe has, and how many have been sized so far.
     people_auto: std::cell::Cell<u32>,
     people_auto_done: std::cell::Cell<u32>,
+    /// Final LOD0 resolution chosen for each `homo` part path (passed into `coarse_level` so a
+    /// lowered person's coarse rebuild uses half its LOD0 grid instead of half its stature grid).
+    chosen_res: std::cell::RefCell<BTreeMap<String, u32>>,
+    coarse_from: std::cell::RefCell<BTreeMap<String, u32>>,
     /// What the shape being built noted of how round it is, until it has a slot.
     round_notes: std::cell::RefCell<Vec<crate::facet::Note>>,
     /// The round shapes so far, each on its slot, with what has been done to them since
@@ -2255,6 +2261,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
     let mut stack = vec![recipe.name.clone()];
     let tally = Tally::default();
     tally.work.set(main.work.get());
+    *tally.coarse_from.borrow_mut() = main.chosen_res.borrow().clone();
     let rebuilt = build_parts(recipe, params.values, seed, params, &mut stack, &tally, true);
     main.work.set(tally.work.get());
     main.coarse.set(if rebuilt.is_ok() { 1 } else { 2 });
@@ -2268,7 +2275,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
         return Ok(None);
     }
     let pairs: Vec<(&Shape, &BuiltPart)> = coarse.iter().map(|c| &c.shape).zip(built).collect();
-    let mesh = assemble(&pairs, skin, main, "lods")?;
+    let mesh = assemble(&pairs, skin, main, "lods", false)?;
     if mesh.validate().is_err() {
         return Ok(None);
     }
@@ -2488,19 +2495,21 @@ impl FieldNormals {
 /// Meshes every part and merges them by material. With a rig, each part's vertices are bound
 /// to its bones (`skin.1[k]` belongs to `parts[k]`). A body's normals are charged to `tally`
 /// ([`FieldNormals::shade`], at `path`).
-fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<MeshData, RecipeError> {
-    Ok(assemble_counted(parts, skin, tally, path)?.0)
+fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<MeshData, RecipeError> {
+    Ok(assemble_counted(parts, skin, tally, path, shade_field)?.0)
 }
 
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
-fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str) -> Result<(MeshData, Vec<usize>), RecipeError> {
+fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut m = shape.finalize_with_uvs(info.smooth_angle, &info.material, info.uv_scale);
-        if let Some(field) = &info.field {
-            field.shade(&mut m, tally, path)?;
+        if shade_field {
+            if let Some(field) = &info.field {
+                field.shade(&mut m, tally, path)?;
+            }
         }
         if let Some((rig, binds)) = skin {
             let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()

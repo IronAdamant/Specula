@@ -94,6 +94,10 @@ pub(super) struct Owed {
     triangles: u64,
     coarse: u64,
     coarse_res: u32,
+    /// Positions of earlier `homo` parts (only `homo` parts owe `FieldNormals::shade`).
+    homo_vertices: u64,
+    /// Estimated analytical `FieldNormals::shade` work per vertex on a `homo` part (LOD0 only).
+    normal_per_vertex: u64,
 }
 
 /// [`Owed::after`] for one mesh: what grows with its grid, what does not, its coarse rebuild,
@@ -118,8 +122,16 @@ impl Following {
 }
 
 impl Owed {
-    pub(super) fn of(tally: &super::Tally, coarse_res: u32) -> Owed {
-        Owed { after: tally.after.get(), vertices: tally.made_vertices.get(), triangles: tally.made_triangles.get(), coarse: tally.coarse_owed.get(), coarse_res }
+    pub(super) fn of(tally: &super::Tally, coarse_res: u32, normal_per_vertex: u64) -> Owed {
+        Owed {
+            after: tally.after.get(),
+            vertices: tally.made_vertices.get(),
+            triangles: tally.made_triangles.get(),
+            coarse: tally.coarse_owed.get(),
+            coarse_res,
+            homo_vertices: tally.homo_vertices.get(),
+            normal_per_vertex,
+        }
     }
 
     /// What each position is charged after its mesh, and each triangle (the collider's bound).
@@ -133,7 +145,11 @@ impl Owed {
 
     /// What the parts before it owe after their meshes (every level simplified).
     pub(super) fn before(&self) -> u64 {
-        let charged = self.vertices.saturating_mul(self.per_vertex()).saturating_add(self.triangles.saturating_mul(self.per_triangle(self.after.levels)));
+        let charged = self
+            .vertices
+            .saturating_mul(self.per_vertex())
+            .saturating_add(self.homo_vertices.saturating_mul(self.normal_per_vertex))
+            .saturating_add(self.triangles.saturating_mul(self.per_triangle(self.after.levels)));
         charged.saturating_add(if self.after.levels > 0 { self.coarse } else { 0 })
     }
 
@@ -141,9 +157,10 @@ impl Owed {
     /// mesh where a try counted it.
     pub(super) fn after(&self, at: u32, c: Counts, seen: Option<Counts>) -> Following {
         let levels = self.after.levels;
+        let target_coarse = self.coarse_res.min((at / 2).max(4));
         let coarse_mesh = (levels > 0).then(|| {
-            seen.unwrap_or_else(|| {
-                let q = f64::from(self.coarse_res) / f64::from(at.max(1));
+            seen.filter(|_| target_coarse == self.coarse_res).unwrap_or_else(|| {
+                let q = f64::from(target_coarse) / f64::from(at.max(1));
                 let by = |x: u64, p: f64| (x as f64 * dmath::exp_f64(p * dmath::ln_f64(q))) as u64;
                 Counts { work: by(c.work, COARSE_WORK_POWER), vertices: by(c.vertices, 2.0), triangles: by(c.triangles, 2.0) }
             })
@@ -154,8 +171,15 @@ impl Owed {
             Some(k) if k.triangles.saturating_mul(5) <= c.triangles.saturating_mul(4) => levels - 1,
             Some(_) => levels,
         };
-        let grows = c.vertices.saturating_mul(self.per_vertex()).saturating_add(c.triangles.saturating_mul(self.per_triangle(simplified)));
-        let before = self.vertices.saturating_mul(self.per_vertex()).saturating_add(self.triangles.saturating_mul(self.per_triangle(simplified)));
+        let grows = c
+            .vertices
+            .saturating_mul(self.per_vertex().saturating_add(self.normal_per_vertex))
+            .saturating_add(c.triangles.saturating_mul(self.per_triangle(simplified)));
+        let before = self
+            .vertices
+            .saturating_mul(self.per_vertex())
+            .saturating_add(self.homo_vertices.saturating_mul(self.normal_per_vertex))
+            .saturating_add(self.triangles.saturating_mul(self.per_triangle(simplified)));
         let fixed = before.saturating_add(coarse).saturating_add(if levels > 0 { self.coarse } else { 0 });
         Following { grows, fixed, coarse, simplified }
     }
@@ -1046,10 +1070,12 @@ impl Ctx<'_> {
             _ => 48,
         };
         let mut res = self.int(n, "resolution", usual, SDF_LEAST_RESOLUTION, sdf::MAX_RESOLUTION as i64)?;
-        // (The grid the build's coarse rebuild meshes this shape on, whatever grid is used here.)
+        // (The grid the build's coarse rebuild meshes this shape on: half the chosen LOD0 grid
+        // when lowered, or half the stature grid otherwise.)
         let coarse_res = (res / 2).max(4);
         if self.coarse {
-            res = coarse_res;
+            let base = self.tally.coarse_from.borrow().get(&n.path).copied().unwrap_or(res);
+            res = (base / 2).max(4);
         }
         let bounds = match n.get("bounds") {
             Some(v) => {
@@ -1085,7 +1111,13 @@ impl Ctx<'_> {
         let person = person_resolution.is_some() && !self.coarse;
         let first = res;
         let least = crate::homo::LEAST_RESOLUTION.min(res);
-        let owed = Owed::of(self.tally, coarse_res);
+        let normal_per_vertex = if person {
+            // `FieldNormals::shade` runs on LOD0 `homo` vertices (~13.5k work units/position on average).
+            13_500
+        } else {
+            0
+        };
+        let owed = Owed::of(self.tally, coarse_res, normal_per_vertex);
         // When a recipe contains several un-pinned `homo` parts, divide the remaining build work
         // and triangle room fairly across the remaining people and start at the share-scaled grid
         // step, so multi-person recipes build cleanly at default LODs without one person starving
@@ -1274,6 +1306,7 @@ impl Ctx<'_> {
         };
         if let (true, Some(c)) = (person, counts(&meshed)) {
             self.tally.coarse_owed.set(self.tally.coarse_owed.get().saturating_add(owed.after(res, c, coarse_seen.get()).coarse));
+            self.tally.homo_vertices.set(self.tally.homo_vertices.get().saturating_add(c.vertices));
             if !given && !none_fits && !short(res, &meshed) {
                 let step = crate::homo::RESOLUTION_STEP;
                 self.tally.chosen.borrow_mut().push(Chosen { path: n.path.clone(), resolution: res, lowest: res - (res - least) / step * step, meshings: tries_before + tries });
@@ -1282,6 +1315,7 @@ impl Ctx<'_> {
         }
         if person {
             self.tally.people.borrow_mut().push((n.path.clone(), res, why_kept));
+            self.tally.chosen_res.borrow_mut().insert(n.path.clone(), res);
         }
         let (mut shape, st) = meshed.map_err(|er| {
             let mut message = if body.is_some() { format!("the body: {}", er.message) } else { er.message };
