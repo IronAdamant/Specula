@@ -307,8 +307,11 @@ pub fn definitions() -> Vec<ToolDef> {
                           a path and code); without a built model only the structure is checked. \
                           clip: a keyed clip {duration, loop, distance, tracks: [{bone, channel: rotation|translation|scale, \
                           interp, times, values}], events} or a generator spec {kind, duration, ...}: kinds gait (walk/run \
-                          cycles from legs, stride, duty, lift, bounce, sway; \"body\": \"auto\" finds hips/spine/legs/arms by bone \
-                          names), idle, hover, swing (windup_pose/strike_pose), leap, collapse (topple/crumble/scatter/fade), \
+                          cycles; required: kind, duration [s], stride [m per full cycle, 0..50, e.g. 1.2 for human walk], \
+                          and \"body\": \"auto\" [finds hips/spine/legs/arms by bone names] or explicit pelvis + legs [{thigh, \
+                          shin, foot?, phase}]; optional: duty [0.2..0.9, default 0.6], clear, lift, bounce, sway, roll, twist, \
+                          lean, nod, limp, crouch, footstep), idle (standing; omits stride), hover, swing (windup_pose/strike_pose), \
+                          leap, collapse (topple/crumble/scatter/fade), \
                           keys (keys: [{time, pose: {bone: {rot: [x,y,z] deg, move, scale}}}], interp), pose (one held pose), \
                           recoil (pose, attack, frequency, damping: hit reactions for additive layers), breathe, wobble, chain \
                           (secondary motion: source clip + bones, stiffness, damping, gravity: tails, shrouds, cloth strips). \
@@ -327,7 +330,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 vec![
                     ("recipe", recipe("The model the clip or graph is for (\"recipes/shambler.json\")")),
                     ("name", t("string", "The clip's or graph's name (an identifier)")),
-                    ("clip", t("object", "A keyed clip or a generator spec (see the description)")),
+                    ("clip", t("object", "A keyed clip or a generator spec (e.g. gait: {\"kind\":\"gait\",\"duration\":1.0,\"stride\":1.2,\"body\":\"auto\"}; stride is meters per full cycle, required for gait and omitted by idle; see the description)")),
                     ("graph", t("object", "A whole graph (see the description)")),
                     ("patch", t("object", "A JSON merge patch on the graph as it is now (null removes a key)")),
                     ("delete", t("boolean", "true: remove the world's version")),
@@ -1208,6 +1211,11 @@ mod tests {
             assert!(d.description.len() > 80, "{} is documented", d.name);
             assert_eq!(d.input_schema.get("type"), Some(&Json::from("object")));
         }
+        let anim_set = definitions().into_iter().find(|d| d.name == "anim_set").expect("anim_set");
+        assert!(anim_set.description.contains("stride [m per full cycle"), "anim_set documents gait.stride");
+        assert!(anim_set.description.contains("required: kind, duration"), "anim_set lists gait required fields");
+        let clip_desc = anim_set.input_schema.get("properties").and_then(|p| p.get("clip")).and_then(|c| c.get("description")).and_then(Json::as_str).unwrap_or("");
+        assert!(clip_desc.contains("\"stride\":1.2"), "anim_set clip schema shows runnable gait example");
     }
 
     /// Review round 1, finding 6: sheets went up to 5120 x 4080 px.

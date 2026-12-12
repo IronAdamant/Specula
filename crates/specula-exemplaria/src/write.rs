@@ -68,11 +68,530 @@ pub struct Writing<'a> {
     roles: &'a dyn Roles,
     presets: BTreeMap<String, String>,
     bones: Vec<Json>,
+    rig_body_plan: Option<Json>,
+    body_plan_bones: usize,
+    smooth_angle: Option<f64>,
     parts: Vec<Json>,
     clips: Vec<Json>,
     facts: Vec<(String, f64, &'static str)>,
     category: Option<&'static str>,
     textures: Vec<(String, Json)>,
+}
+
+/// A ratio/weight, written to 4 decimal places.
+pub fn ratio(x: f64) -> Json {
+    Json::from(round(x, Unit::Ratio))
+}
+
+fn weights_json(weights: &[(&str, f64)]) -> Json {
+    Json::obj(weights.iter().map(|(b, w)| (*b, ratio(*w))))
+}
+
+/// Fluent builder for one grafted pure-quad branch inside a [`BodyPlanBuilder`].
+#[derive(Clone, Debug)]
+pub struct BranchBuilder {
+    name: String,
+    mirror: bool,
+    attach: Json,
+    is_end: bool,
+    attach_row: Option<usize>,
+    scale_group: String,
+    role: String,
+    stations: Vec<Json>,
+    station_probes: Vec<([f64; 3], f64, f64)>,
+    digits: Option<Json>,
+    digits_probe: Option<(f64, f64, [f64; 3])>,
+}
+
+impl BranchBuilder {
+    /// A branch grafted onto an interior `row_span x col_span` patch on the `+X` half-trunk.
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch(
+        name: &str,
+        mirror: bool,
+        row_start: usize,
+        col_start: usize,
+        row_span: usize,
+        col_span: usize,
+        scale_group: &str,
+        role: &str,
+    ) -> Self {
+        let attach = Json::obj([
+            ("kind", Json::from("patch")),
+            ("row_start", Json::from(row_start)),
+            ("col_start", Json::from(col_start)),
+            ("row_span", Json::from(row_span)),
+            ("col_span", Json::from(col_span)),
+        ]);
+        Self {
+            name: name.to_owned(),
+            mirror,
+            attach,
+            is_end: false,
+            attach_row: Some(row_start + row_span / 2),
+            scale_group: scale_group.to_owned(),
+            role: role.to_owned(),
+            stations: Vec::new(),
+            station_probes: Vec::new(),
+            digits: None,
+            digits_probe: None,
+        }
+    }
+
+    /// A branch continuing seamlessly from the back (`front = false`) or front (`front = true`)
+    /// end of the trunk (e.g. a tail or neck/beak extension).
+    pub fn end(name: &str, front: bool, scale_group: &str, role: &str) -> Self {
+        let attach = Json::obj([("kind", Json::from("end")), ("front", Json::from(front))]);
+        Self {
+            name: name.to_owned(),
+            mirror: false,
+            attach,
+            is_end: true,
+            attach_row: None,
+            scale_group: scale_group.to_owned(),
+            role: role.to_owned(),
+            stations: Vec::new(),
+            station_probes: Vec::new(),
+            digits: None,
+            digits_probe: None,
+        }
+    }
+
+    /// Appends one cross-section station ring along the branch.
+    pub fn station(
+        &mut self,
+        center: [f64; 3],
+        ru: f64,
+        rv: f64,
+        role: Option<&str>,
+        weights: &[(&str, f64)],
+    ) -> &mut Self {
+        let c = center.map(|x| round(x, Unit::Metre));
+        let r_u = round(ru, Unit::Metre);
+        let r_v = round(rv, Unit::Metre);
+        self.station_probes.push((c, r_u, r_v));
+        let mut o = vec![
+            ("center", v3(center)),
+            ("ru", m(ru)),
+            ("rv", m(rv)),
+            ("weights", weights_json(weights)),
+        ];
+        if let Some(r) = role {
+            o.push(("role", Json::from(r)));
+        }
+        self.stations.push(Json::obj(o));
+        self
+    }
+
+    /// Attaches distal digit extrusions (toes/claws) to the branch's terminal loop.
+    pub fn digits(
+        &mut self,
+        length: f64,
+        radius: f64,
+        spread: f64,
+        direction: [f64; 3],
+        role: Option<&str>,
+        weights: &[(&str, f64)],
+    ) -> &mut Self {
+        self.digits_probe = Some((
+            round(length, Unit::Metre),
+            round(radius, Unit::Metre),
+            direction.map(|x| round(x, Unit::Ratio)),
+        ));
+        let mut o = vec![
+            ("length", m(length)),
+            ("radius", m(radius)),
+            ("spread", ratio(spread)),
+            ("direction", Json::arr(direction.map(ratio))),
+            ("weights", weights_json(weights)),
+        ];
+        if let Some(r) = role {
+            o.push(("role", Json::from(r)));
+        }
+        self.digits = Some(Json::obj(o));
+        self
+    }
+
+    /// Serializes the branch into the `BodyPlanData` JSON schema.
+    pub fn to_json(&self) -> Json {
+        let mut o = vec![
+            ("name", Json::from(self.name.as_str())),
+            ("mirror", Json::from(self.mirror)),
+            ("attach", self.attach.clone()),
+            ("scale_group", Json::from(self.scale_group.as_str())),
+            ("role", Json::from(self.role.as_str())),
+            ("stations", Json::Arr(self.stations.clone())),
+        ];
+        if let Some(d) = &self.digits {
+            o.push(("digits", d.clone()));
+        }
+        Json::obj(o)
+    }
+}
+
+type BranchProbe = (bool, String, Option<usize>, Vec<([f64; 3], f64, f64)>, Option<(f64, f64, [f64; 3])>);
+
+/// Ergonomic builder for a deterministic, role-coloured `BodyPlanData` JSON emitted by plans
+/// (`quadruped`, `bird`, `winged`, `chain`, `arthropod`, `biped`) into `"op": "body_plan"` recipes.
+#[derive(Clone, Debug)]
+pub struct BodyPlanBuilder {
+    name: String,
+    subdiv: u32,
+    mirror_sides: Option<(String, String)>,
+    scales: BTreeMap<String, f64>,
+    bones: Vec<Json>,
+    bone_meta: Vec<(String, bool, [f64; 3])>,
+    trunk: Vec<Json>,
+    trunk_probes: Vec<([f64; 3], f64, String)>,
+    tail_anchor: Option<[f64; 3]>,
+    mouth: Option<Json>,
+    branches: Vec<Json>,
+    branch_probes: Vec<BranchProbe>,
+    spheres: Vec<Json>,
+    explicit_ground_y: Option<f64>,
+}
+
+impl BodyPlanBuilder {
+    /// Starts a mirrored (`_l` / `_r` across X = 0) body plan with Catmull-Clark `subdiv = 1`.
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            subdiv: 1,
+            mirror_sides: Some(("_l".to_owned(), "_r".to_owned())),
+            scales: BTreeMap::new(),
+            bones: Vec::new(),
+            bone_meta: Vec::new(),
+            trunk: Vec::new(),
+            trunk_probes: Vec::new(),
+            tail_anchor: None,
+            mouth: None,
+            branches: Vec::new(),
+            branch_probes: Vec::new(),
+            spheres: Vec::new(),
+            explicit_ground_y: None,
+        }
+    }
+
+    /// Sets Catmull-Clark subdivision level (`0..=2`).
+    pub fn subdiv(mut self, subdiv: u32) -> Self {
+        self.subdiv = subdiv.min(2);
+        self
+    }
+
+    /// Uses `"symmetry": { "kind": "none" }` (for unmirrored chain/serpent plans).
+    pub fn no_mirror(mut self) -> Self {
+        self.mirror_sides = None;
+        self
+    }
+
+    /// Sets an explicit ground plane Y (metres) shared by both [`Self::rig_json`] and
+    /// [`Self::to_json`]; otherwise computed analytically from trunk and branch stations.
+    pub fn ground_y(&mut self, y: f64) -> &mut Self {
+        self.explicit_ground_y = Some(round(y, Unit::Metre));
+        self
+    }
+
+    /// Adds a named scale-group multiplier (e.g. `"overall"`, `"head_scale"`, `"limb_slender"`).
+    pub fn scale(&mut self, group: &str, value: f64) -> &mut Self {
+        self.scales.insert(group.to_owned(), round(value, Unit::Ratio));
+        self
+    }
+
+    /// Appends one bone (parents before children; `mirror = true` on `*_l` expands its `*_r` twin).
+    pub fn bone(
+        &mut self,
+        name: &str,
+        parent: Option<&str>,
+        head: [f64; 3],
+        tail: [f64; 3],
+        mirror: bool,
+        scale_group: &str,
+    ) -> &mut Self {
+        self.bone_meta.push((name.to_owned(), mirror, head.map(|x| round(x, Unit::Metre))));
+        self.bones.push(Json::obj([
+            ("name", Json::from(name)),
+            ("parent", parent.map_or(Json::Null, Json::from)),
+            ("head", v3(head)),
+            ("tail", v3(tail)),
+            ("mirror", Json::from(mirror)),
+            ("scale_group", Json::from(scale_group)),
+        ]));
+        self
+    }
+
+    /// Appends one cross-section station along the trunk (back `-Z` to front `+Z`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn trunk(
+        &mut self,
+        center: [f64; 3],
+        rx: f64,
+        ry_up: f64,
+        ry_dn: f64,
+        square: f64,
+        role_top: &str,
+        role_bottom: &str,
+        weights: &[(&str, f64)],
+        scale_group: &str,
+    ) -> &mut Self {
+        let c = center.map(|x| round(x, Unit::Metre));
+        if self.tail_anchor.is_none() {
+            self.tail_anchor = Some(c);
+        }
+        self.trunk_probes.push((c, round(ry_dn, Unit::Metre), scale_group.to_owned()));
+        self.trunk.push(Json::obj([
+            ("center", v3(center)),
+            ("rx", m(rx)),
+            ("ry_up", m(ry_up)),
+            ("ry_dn", m(ry_dn)),
+            ("square", ratio(square)),
+            ("role_top", Json::from(role_top)),
+            ("role_bottom", Json::from(role_bottom)),
+            ("weights", weights_json(weights)),
+            ("scale_group", Json::from(scale_group)),
+        ]));
+        self
+    }
+
+    /// Declares an openable mouth crease on the front of the trunk bound to `jaw_bone`.
+    pub fn mouth(
+        &mut self,
+        jaw_bone: &str,
+        row_start: usize,
+        row_end: usize,
+        split_col: usize,
+        crease_depth: f64,
+        role: &str,
+    ) -> &mut Self {
+        self.mouth = Some(Json::obj([
+            ("jaw_bone", Json::from(jaw_bone)),
+            ("row_start", Json::from(row_start)),
+            ("row_end", Json::from(row_end)),
+            ("split_col", Json::from(split_col)),
+            ("crease_depth", ratio(crease_depth)),
+            ("role", Json::from(role)),
+        ]));
+        self
+    }
+
+    /// Appends a grafted branch (limb, tail, ear, wing, horn, etc.).
+    pub fn branch(&mut self, branch: BranchBuilder) -> &mut Self {
+        let json = branch.to_json();
+        self.branch_probes.push((
+            branch.is_end,
+            branch.scale_group,
+            branch.attach_row,
+            branch.station_probes,
+            branch.digits_probe,
+        ));
+        self.branches.push(json);
+        self
+    }
+
+    /// Appends a separate closed polar-lathed sphere (e.g. an eyeball) bound to `bone`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sphere(
+        &mut self,
+        name: &str,
+        bone: &str,
+        center: [f64; 3],
+        radius: f64,
+        forward: [f64; 3],
+        mirror: bool,
+        scale_group: &str,
+        iris_role: &str,
+    ) -> &mut Self {
+        self.spheres.push(Json::obj([
+            ("name", Json::from(name)),
+            ("bone", Json::from(bone)),
+            ("center", v3(center)),
+            ("radius", m(radius)),
+            ("forward", Json::arr(forward.map(ratio))),
+            ("mirror", Json::from(mirror)),
+            ("scale_group", Json::from(scale_group)),
+            ("iris_role", Json::from(iris_role)),
+        ]));
+        self
+    }
+
+    /// Expanded bone count (including mirrored twins when symmetry is mirrored).
+    pub fn bone_count(&self) -> usize {
+        self.bone_meta
+            .iter()
+            .map(|(name, mirror, _)| {
+                let mirrored = *mirror
+                    && self
+                        .mirror_sides
+                        .as_ref()
+                        .is_some_and(|(l, _)| name.ends_with(l.as_str()));
+                if mirrored { 2 } else { 1 }
+            })
+            .sum()
+    }
+
+    fn map_point(&self, p: [f64; 3], group: &str) -> [f64; 3] {
+        let sv = |k: &str| self.scales.get(k).copied().unwrap_or(1.0);
+        let ov = sv("overall");
+        let (sx, sy, sz) = (ov * sv("width"), ov * sv("height"), ov * sv("length"));
+        let mut out = [p[0] * sx, p[1] * sy, p[2] * sz];
+        match group {
+            "head" | "snout" | "ear" => {
+                let hs = sv("head_scale");
+                let anchor = self.bone_meta.iter().find(|(n, _, _)| n == "head").map_or([0.0, 0.75, 0.40], |b| b.2);
+                let a = [anchor[0] * sx, anchor[1] * sy, anchor[2] * sz];
+                let d = [out[0] - a[0], out[1] - a[1], out[2] - a[2]];
+                let sz_extra = if group == "snout" { sv("snout_length") } else { 1.0 };
+                let ear_s = if group == "ear" { sv("ear_scale") } else { 1.0 };
+                out = [a[0] + d[0] * hs * ear_s, a[1] + d[1] * hs * ear_s, a[2] + d[2] * hs * sz_extra];
+            }
+            "tail" => {
+                let ts = sv("tail_length");
+                let anchor = self.tail_anchor.unwrap_or([0.0; 3]);
+                let a = [anchor[0] * sx, anchor[1] * sy, anchor[2] * sz];
+                let d = [out[0] - a[0], out[1] - a[1], out[2] - a[2]];
+                out = [a[0] + d[0], a[1] + d[1] * ts, a[2] + d[2] * ts];
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Computes the subdiv-independent analytical ground shift written into both
+    /// [`Self::rig_json`] and [`Self::to_json`] so rig and mesh align bit-for-bit.
+    fn computed_ground_y(&self) -> f64 {
+        if let Some(gy) = self.explicit_ground_y {
+            return gy;
+        }
+        let unit3 = |v: [f64; 3]| -> [f64; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if l > 1e-12 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 0.0, 0.0] }
+        };
+        let sv = |k: &str| self.scales.get(k).copied().unwrap_or(1.0);
+        let ov = sv("overall");
+        let sy_h = ov * sv("height");
+        let mut min_y = f64::INFINITY;
+        for (center, ry_dn, group) in &self.trunk_probes {
+            let c = self.map_point(*center, group);
+            let gs = if group == "head" || group == "snout" { sv("head_scale") } else { 1.0 };
+            min_y = min_y.min(c[1] - ry_dn * sy_h * gs);
+        }
+        for (is_end, group, attach_row, stations, digits) in &self.branch_probes {
+            if stations.is_empty() {
+                continue;
+            }
+            let limb_s = if group == "leg" { sv("limb_slender") } else if group == "ear" { sv("ear_scale") } else { 1.0 };
+            if *is_end {
+                for (center, _, rv) in stations {
+                    let c = self.map_point(*center, group);
+                    min_y = min_y.min(c[1] - rv * sy_h * limb_s);
+                }
+            } else {
+                let centers: Vec<[f64; 3]> = stations.iter().map(|(c, _, _)| self.map_point(*c, group)).collect();
+                let mut prev_c = attach_row
+                    .and_then(|r| self.trunk_probes.get(r))
+                    .map(|(tc, _, tg)| self.map_point(*tc, tg))
+                    .unwrap_or(centers[0]);
+                let mut last_t = [0.0, -1.0, 0.0];
+                let mut last_r_eff = 0.0;
+                for (si, &c) in centers.iter().enumerate() {
+                    let t = if si + 1 < centers.len() {
+                        let a = unit3([c[0] - prev_c[0], c[1] - prev_c[1], c[2] - prev_c[2]]);
+                        let b = unit3([centers[si + 1][0] - c[0], centers[si + 1][1] - c[1], centers[si + 1][2] - c[2]]);
+                        unit3([a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+                    } else {
+                        let d = [c[0] - prev_c[0], c[1] - prev_c[1], c[2] - prev_c[2]];
+                        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                        if l > 1e-9 { [d[0] / l, d[1] / l, d[2] / l] } else { [0.0, -1.0, 0.0] }
+                    };
+                    let sin_tilt = (1.0 - t[1] * t[1]).max(0.0).sqrt();
+                    let r_eff = (stations[si].1 * ov * limb_s).max(stations[si].2 * ov * limb_s) * sin_tilt;
+                    min_y = min_y.min(c[1] - r_eff);
+                    prev_c = c;
+                    last_t = t;
+                    last_r_eff = r_eff;
+                }
+                if let Some(&last_c) = centers.last() {
+                    if let Some((dlen, drad, ddir)) = digits {
+                        let du = unit3(*ddir);
+                        let dl = dlen * ov * limb_s;
+                        let dr = drad * ov * limb_s;
+                        min_y = min_y.min(last_c[1] - 0.85 * last_r_eff + du[1].min(0.0) * (dl * 1.14 + 0.004 * ov) - dr);
+                    } else {
+                        min_y = min_y.min(last_c[1] - last_r_eff + 0.006 * ov * last_t[1].min(0.0));
+                    }
+                }
+            }
+        }
+        if min_y.is_finite() {
+            // Floor to 0.1 mm so the rounded ground_y stays <= the analytical lower bound.
+            specula_core::dmath::floor_f64(min_y * 10_000.0) / 10_000.0
+        } else {
+            0.0
+        }
+    }
+
+    fn symmetry_json(&self) -> Json {
+        match &self.mirror_sides {
+            Some((l, r)) => Json::obj([
+                ("kind", Json::from("mirror")),
+                ("normal", Json::arr([Json::from(1.0), Json::from(0.0), Json::from(0.0)])),
+                ("sides", Json::arr([Json::from(l.as_str()), Json::from(r.as_str())])),
+            ]),
+            None => Json::obj([("kind", Json::from("none"))]),
+        }
+    }
+
+    fn scales_json(&self) -> Json {
+        Json::obj(self.scales.iter().map(|(k, v)| (k.as_str(), Json::from(*v))))
+    }
+
+    /// Compact rig-only JSON (`{name, symmetry, scales?, tail_anchor?, ground_y?, bones}`) for
+    /// `"rig": { "body_plan": { "plan": ... } }` without duplicating trunk/branches/spheres.
+    pub fn rig_json(&self) -> Json {
+        let mut o = vec![
+            ("name", Json::from(self.name.as_str())),
+            ("symmetry", self.symmetry_json()),
+        ];
+        if !self.scales.is_empty() {
+            o.push(("scales", self.scales_json()));
+        }
+        if let Some(ta) = self.tail_anchor {
+            o.push(("tail_anchor", v3(ta)));
+        }
+        let gy = self.computed_ground_y();
+        if gy.abs() > 1e-6 {
+            o.push(("ground_y", Json::from(gy)));
+        }
+        o.push(("bones", Json::Arr(self.bones.clone())));
+        Json::obj(o)
+    }
+
+    /// Full `BodyPlanData` JSON for `"shape": { "op": "body_plan", "plan": ... }`.
+    pub fn to_json(&self) -> Json {
+        let mut o = vec![
+            ("name", Json::from(self.name.as_str())),
+            ("subdiv", Json::from(self.subdiv)),
+            ("symmetry", self.symmetry_json()),
+        ];
+        if !self.scales.is_empty() {
+            o.push(("scales", self.scales_json()));
+        }
+        let gy = self.computed_ground_y();
+        if gy.abs() > 1e-6 {
+            o.push(("ground_y", Json::from(gy)));
+        }
+        o.push(("bones", Json::Arr(self.bones.clone())));
+        o.push(("trunk", Json::Arr(self.trunk.clone())));
+        if let Some(mouth) = &self.mouth {
+            o.push(("mouth", mouth.clone()));
+        }
+        if !self.branches.is_empty() {
+            o.push(("branches", Json::Arr(self.branches.clone())));
+        }
+        if !self.spheres.is_empty() {
+            o.push(("spheres", Json::Arr(self.spheres.clone())));
+        }
+        Json::obj(o)
+    }
 }
 
 /// A point in metres, written to 0.1 mm.
@@ -136,6 +655,154 @@ impl Writing<'_> {
     /// The recipe's category (`creature` unless a plan sets another).
     pub fn category(&mut self, category: &'static str) {
         self.category = Some(category);
+    }
+
+    /// The recipe's top-level `smooth_angle` in degrees (omitted unless set).
+    pub fn smooth_angle(&mut self, deg: f64) {
+        self.smooth_angle = Some(deg);
+    }
+
+    /// Declares `"rig": { "body_plan": spec }` (zero-mesh rig extraction) and records `bone_count`.
+    pub fn body_plan_rig(&mut self, rig_spec: Json, bone_count: usize) {
+        self.rig_body_plan = Some(rig_spec);
+        self.body_plan_bones = bone_count;
+    }
+
+    /// Declares `"rig": { "body_plan": { "file": file, ... } }` for a file-based body plan.
+    pub fn body_plan_file_rig(
+        &mut self,
+        file: &str,
+        scale: Option<f64>,
+        scales: &[(&str, f64)],
+        bone_count: usize,
+    ) {
+        let mut o = vec![("file", Json::from(file))];
+        if let Some(s) = scale {
+            o.push(("scale", ratio(s)));
+        }
+        if !scales.is_empty() {
+            o.push(("scales", Json::obj(scales.iter().map(|(k, v)| (*k, ratio(*v))))));
+        }
+        self.body_plan_rig(Json::obj(o), bone_count);
+    }
+
+    /// Resolves `role_names` through the project's style into a `{"role": "preset", ...}` map for
+    /// `"op": "body_plan"`.
+    fn resolve_roles_map(&mut self, role_names: &[&str]) -> Result<Json, Error> {
+        let mut pairs = Vec::with_capacity(role_names.len());
+        for &r in role_names {
+            let preset = self.material(r)?;
+            pairs.push((r, Json::from(preset)));
+        }
+        Ok(Json::obj(pairs))
+    }
+
+    /// Writes one `"op": "body_plan"` part from an inline `plan` JSON with role-to-style mapping.
+    #[allow(clippy::too_many_arguments)]
+    pub fn body_plan_part(
+        &mut self,
+        name: &str,
+        base_role: &str,
+        plan: Json,
+        subdiv: Option<u32>,
+        part: Option<&str>,
+        role_names: &[&str],
+        ops: Vec<Json>,
+    ) -> Result<(), Error> {
+        let material = self.material(base_role)?;
+        let mut shape = vec![("op", Json::from("body_plan")), ("plan", plan)];
+        if let Some(sd) = subdiv {
+            shape.push(("subdiv", Json::from(sd)));
+        }
+        if let Some(pt) = part {
+            shape.push(("part", Json::from(pt)));
+        }
+        if !role_names.is_empty() {
+            shape.push(("roles", self.resolve_roles_map(role_names)?));
+        }
+        let mut o = vec![
+            ("name", Json::from(name)),
+            ("material", Json::from(material)),
+            ("shape", Json::obj(shape)),
+        ];
+        if !ops.is_empty() {
+            o.push(("ops", Json::Arr(ops)));
+        }
+        self.parts.push(Json::obj(o));
+        Ok(())
+    }
+
+    /// Writes one `"op": "body_plan"` part referencing a built-in/library `file`
+    /// (`"plans/<name>.plan.json"`) with optional scale/scales and role-to-style mapping.
+    #[allow(clippy::too_many_arguments)]
+    pub fn body_plan_file_part(
+        &mut self,
+        name: &str,
+        base_role: &str,
+        file: &str,
+        subdiv: Option<u32>,
+        part: Option<&str>,
+        scale: Option<f64>,
+        scales: &[(&str, f64)],
+        role_names: &[&str],
+        ops: Vec<Json>,
+    ) -> Result<(), Error> {
+        let material = self.material(base_role)?;
+        let mut shape = vec![("op", Json::from("body_plan")), ("file", Json::from(file))];
+        if let Some(sd) = subdiv {
+            shape.push(("subdiv", Json::from(sd)));
+        }
+        if let Some(pt) = part {
+            shape.push(("part", Json::from(pt)));
+        }
+        if let Some(s) = scale {
+            shape.push(("scale", ratio(s)));
+        }
+        if !scales.is_empty() {
+            shape.push(("scales", Json::obj(scales.iter().map(|(k, v)| (*k, ratio(*v))))));
+        }
+        if !role_names.is_empty() {
+            shape.push(("roles", self.resolve_roles_map(role_names)?));
+        }
+        let mut o = vec![
+            ("name", Json::from(name)),
+            ("material", Json::from(material)),
+            ("shape", Json::obj(shape)),
+        ];
+        if !ops.is_empty() {
+            o.push(("ops", Json::Arr(ops)));
+        }
+        self.parts.push(Json::obj(o));
+        Ok(())
+    }
+
+    /// One-call helper for Part 5 creature/character plans: emits a compact `"rig": {"body_plan": ...}`
+    /// (zero mesh duplication) and a role-coloured, analytically-skinned `"op": "body_plan"` part,
+    /// defaulting `smooth_angle` to 75° if unset.
+    pub fn body_plan(&mut self, builder: &BodyPlanBuilder, base_role: &str, role_names: &[&str]) -> Result<(), Error> {
+        if self.smooth_angle.is_none() {
+            self.smooth_angle = Some(75.0);
+        }
+        self.body_plan_rig(Json::obj([("plan", builder.rig_json())]), builder.bone_count());
+        self.body_plan_part("body", base_role, builder.to_json(), None, None, role_names, Vec::new())
+    }
+
+    /// One-call helper for plans driven by a built-in/library `.plan.json` file with scale and role
+    /// overrides.
+    pub fn body_plan_file(
+        &mut self,
+        file: &str,
+        bone_count: usize,
+        base_role: &str,
+        role_names: &[&str],
+        scale: Option<f64>,
+        scales: &[(&str, f64)],
+    ) -> Result<(), Error> {
+        if self.smooth_angle.is_none() {
+            self.smooth_angle = Some(75.0);
+        }
+        self.body_plan_file_rig(file, scale, scales, bone_count);
+        self.body_plan_file_part("body", base_role, file, None, None, scale, scales, role_names, Vec::new())
     }
 
     /// A texture graph of the recipe's own (its `textures`), by name.
@@ -243,7 +910,20 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
         return Err(Error::new("out_of_range", "seed", format!("seed {x} is above {} (2^53 - 1), the largest a recipe's JSON holds exactly", crate::draw::MAX_SEED)));
     }
     let s = r.draw(seed);
-    let mut w = Writing { resolved: r, roles, presets: BTreeMap::new(), bones: Vec::new(), parts: Vec::new(), clips: Vec::new(), facts: Vec::new(), category: None, textures: Vec::new() };
+    let mut w = Writing {
+        resolved: r,
+        roles,
+        presets: BTreeMap::new(),
+        bones: Vec::new(),
+        rig_body_plan: None,
+        body_plan_bones: 0,
+        smooth_angle: None,
+        parts: Vec::new(),
+        clips: Vec::new(),
+        facts: Vec::new(),
+        category: None,
+        textures: Vec::new(),
+    };
     r.plan.write(&s, &mut w)?;
     let name = &r.kind.name;
     let seed_word = seed.map_or_else(|| "the mean (no seed)".to_string(), |x| format!("seed {x}"));
@@ -269,8 +949,17 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
     if let Some(t) = r.kind.levels.get("near") {
         top.push(("budget", Json::obj([("max_triangles", Json::from(*t))])));
     }
-    let counts = Counts { bones: w.bones.len(), parts: w.parts.len(), clips: w.clips.len() };
-    if !w.bones.is_empty() {
+    if let Some(sa) = w.smooth_angle {
+        top.push(("smooth_angle", Json::from(round(sa, Unit::Degree))));
+    }
+    let counts = Counts {
+        bones: if w.rig_body_plan.is_some() { w.body_plan_bones } else { w.bones.len() },
+        parts: w.parts.len(),
+        clips: w.clips.len(),
+    };
+    if let Some(bp_rig) = w.rig_body_plan {
+        top.push(("rig", Json::obj([("body_plan", bp_rig)])));
+    } else if !w.bones.is_empty() {
         top.push(("rig", Json::obj([("bones", Json::Arr(w.bones))])));
     }
     if !w.textures.is_empty() {

@@ -101,6 +101,23 @@ pub const SCHEMA_PERSON_EXAMPLE: &str = r#"{
   ]
 }"#;
 
+/// A rigged species-agnostic data-driven creature (`"op": "body_plan"`) that builds under any
+/// style with a material called `painted`: watertight wolf from `exemplaria/plans/wolf.plan.json`,
+/// 21-bone rig with zero-mesh extraction, analytic skinning, and QEM LODs. (A test builds it.)
+pub const SCHEMA_BODY_PLAN_EXAMPLE: &str = r#"{
+  "name": "wolf",
+  "smooth_angle": 75,
+  "lods": [0.5, 0.25],
+  "rig": { "body_plan": { "file": "plans/wolf.plan.json" } },
+  "parts": [
+    {
+      "name": "body",
+      "material": "painted",
+      "shape": { "op": "body_plan", "file": "plans/wolf.plan.json", "subdiv": 1 }
+    }
+  ]
+}"#;
+
 /// What each of a recipe's own fields is (every name of [`TOP_FIELDS`], held by a test).
 const TOP_ABOUT: &[(&str, &str)] = &[
     ("recipe", "format version, 1 (optional)"),
@@ -115,7 +132,7 @@ const TOP_ABOUT: &[(&str, &str)] = &[
     ("lods", "LOD ratios, e.g. [0.5, 0.25] (max 4)"),
     ("collider", "none, aabb, capsule or convex_hull (the default)"),
     ("smooth_angle", "max angle (deg) to shade smoothly (default 30; faceted solids keep facets)"),
-    ("rig", "bones, figure or homo"),
+    ("rig", "bones, figure, homo or body_plan"),
     ("parts", "parts list (required): shape, include or generator + material"),
     ("finish", "whole-model ops applied after parts"),
     ("textures", "{name: graph}: procedural textures for `texture`"),
@@ -126,21 +143,21 @@ const TOP_ABOUT: &[(&str, &str)] = &[
 /// What each of a part's fields is (every name of [`PART_FIELDS`], held by a test).
 const PART_ABOUT: &[(&str, &str)] = &[
     ("name", "the part's name (required)"),
-    ("material", "a material of the project's style.json by name (required for a shape)"),
-    ("color", "\"#rrggbb\" or a palette name of the style, over the material's colour"),
-    ("when", "an expression: the part is built only when it is not 0"),
-    ("shape", "one shape: {\"op\": NAME, ...its fields} (one of shape, include, generate)"),
+    ("material", "style.json material preset (required for a shape)"),
+    ("color", "\"#rrggbb\" or style palette name, over material colour"),
+    ("when", "expression: part is built only when non-zero"),
+    ("shape", "{\"op\": NAME, ...fields} (one of shape, include, generate)"),
     ("include", "another recipe's path, built in as this part"),
-    ("generate", "a generator: {\"op\": a name of `generators`, ...its fields}"),
-    ("params", "{name: expression}: an included recipe's parameters"),
-    ("ops", "operations applied in order: [{\"op\": NAME, ...its fields}]"),
-    ("smooth_angle", "as the recipe's, for this part; given here it also smooths a faceted library solid"),
-    ("lod_detail", "how much of its detail the coarser levels keep"),
-    ("bones", "the rig's bones this part moves with"),
-    ("blend", "metres over which it blends between its bones"),
-    ("texture", "a texture of the recipe's `textures` by name"),
+    ("generate", "{\"op\": name in `generators`, ...fields}"),
+    ("params", "{name: expr}: an included recipe's parameters"),
+    ("ops", "ops in order: [{\"op\": NAME, ...fields}]"),
+    ("smooth_angle", "as recipe's, for this part (also smooths faceted solids)"),
+    ("lod_detail", "how much detail coarser LODs keep"),
+    ("bones", "rig bones this part moves with"),
+    ("blend", "metres over which it blends between bones"),
+    ("texture", "name from recipe's `textures`"),
     ("uv_scale", "how often the texture repeats"),
-    ("note", "a line for whoever reads the recipe (not built)"),
+    ("note", "comment for readers (not built)"),
 ];
 
 /// What each operation does, in a line (every name of [`OPS`], held by a test): a name and its
@@ -285,6 +302,21 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             }
             if name == "homo_head" {
                 out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"jaw\": true}} for neck/head/jaw skinning"));
+            }
+            if name == "body_plan" {
+                out.set(
+                    "rig",
+                    Json::from("pair with \"rig\": {\"body_plan\": {\"file\": \"plans/<name>.plan.json\"}} (or inline \"plan\", plus matching \"scale\"/\"scales\") for zero-mesh rig extraction and analytic N-bone skinning"),
+                );
+                out.set(
+                    "roles",
+                    Json::from("map plan roles/groups (coat, underside, claw, eye, ear, tail, nose, mouth, or custom role tags) to style palette, material or role names, or #rrggbb"),
+                );
+                out.set(
+                    "builtin_plans",
+                    Json::arr(crate::nervus::planum_data::BUILTIN_PLANS.iter().map(|(n, _)| Json::from(*n))),
+                );
+                out.set("example", Json::parse(SCHEMA_BODY_PLAN_EXAMPLE).map_err(|e| format!("the body_plan example is not JSON: {e:?}"))?);
             }
             if name == "body" {
                 out.set(
@@ -495,8 +527,25 @@ mod tests {
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");
-        for of in ["recipe", "part", "outline", "rotate", "scatter", "sdf", "homo_body", "homo_head"] {
+        for of in ["recipe", "part", "outline", "rotate", "scatter", "sdf", "homo_body", "homo_head", "body_plan"] {
             assert!(schema(Some(of)).is_ok(), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_body_plan_is_said_with_an_example_that_builds_closed_and_rigged() {
+        let info = schema(Some("body_plan")).unwrap();
+        assert!(info.get("example").is_some() && info.to_string().len() <= SCHEMA_OF_BYTES);
+        let style = Style::parse(r##"{ "style": "t", "palette": { "ink": "#202020" }, "materials": { "painted": { "color": "#888078", "roughness": 0.7 } } }"##).unwrap();
+        let model = build(SCHEMA_BODY_PLAN_EXAMPLE, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("the body_plan example does not build: {e:?}"));
+        assert_eq!(model.open_edges, 0, "the body_plan example is not closed");
+        let rig = model.rig.as_ref().expect("the body_plan example is rigged");
+        assert_eq!(rig.bones.len(), 21, "wolf has 21 bones");
+        assert_eq!(model.lods.len(), 3, "LOD0 + 0.5 + 0.25");
+        for (lvl, lod) in model.lods.iter().enumerate() {
+            assert!(lod.is_watertight(), "LOD{lvl} watertight");
+            assert_eq!(lod.weights.len(), lod.positions.len(), "LOD{lvl} skinned");
+            assert!(lod.weights.iter().all(|w| w.iter().map(|&b| u16::from(b)).sum::<u16>() == 255), "LOD{lvl} weights sum to 255");
         }
     }
 

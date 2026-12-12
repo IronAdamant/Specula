@@ -264,3 +264,160 @@ fn the_box_creature_builds_whole_at_its_limits() {
         assert_eq!((e.code, e.path.clone()), ("outside_plan", format!("numbers.{}.mean", n.name)), "{e}");
     }
 }
+
+/// Proves that `BodyPlanBuilder`, `BranchBuilder`, `Writing::body_plan`, and
+/// `Writing::body_plan_file` emit deterministic, role-coloured, watertight, 0-turned-face,
+/// analytically-skinned recipes and rigs that build cleanly through `specula-model`.
+#[test]
+fn body_plan_helpers_emit_watertight_rigged_role_colored_recipes() {
+    use crate::draw::Specimen;
+    use crate::error::Error;
+    use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RoleDef, SizeDef, TraitDef, Unit};
+    use crate::write::{BodyPlanBuilder, BranchBuilder, Writing};
+    use specula_model::inversa::{self, Nested};
+    use specula_model::recipe::{build_rig_only, Recipe};
+
+    static SIZE: SizeDef = SizeDef { name: "height", unit: Unit::Metre, mean: 0.70, sd: 0.05, range: [0.2, 3.0], about: "test height" };
+    static ROLES: &[RoleDef] = &[
+        RoleDef { name: "coat", hint: "#a04824", about: "primary fur" },
+        RoleDef { name: "underside", hint: "#ebe3d6", about: "belly fur" },
+        RoleDef { name: "claw", hint: "#282424", about: "claws" },
+        RoleDef { name: "eye", hint: "#d89a28", about: "iris" },
+    ];
+
+    struct InlinePlan;
+    impl Plan for InlinePlan {
+        fn name(&self) -> &'static str { "test_inline_body_plan" }
+        fn about(&self) -> &'static str { "test inline body plan" }
+        fn size(&self) -> &'static SizeDef { &SIZE }
+        fn numbers(&self) -> &'static [NumberDef] { &[] }
+        fn traits(&self) -> &'static [TraitDef] { &[] }
+        fn roles(&self) -> &'static [RoleDef] { ROLES }
+        fn options(&self) -> &'static [OptionDef] { &[] }
+        fn motions(&self) -> &'static [MotionDef] { &[] }
+        fn write(&self, _s: &Specimen, w: &mut Writing) -> Result<(), Error> {
+            let mut bp = BodyPlanBuilder::new("test_hound").subdiv(1);
+            bp.bone("root", None, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], false, "body")
+                .bone("pelvis", Some("root"), [0.0, 0.50, -0.25], [0.0, 0.50, 0.0], false, "body")
+                .bone("chest", Some("pelvis"), [0.0, 0.50, 0.0], [0.0, 0.55, 0.25], false, "body")
+                .bone("head", Some("chest"), [0.0, 0.55, 0.25], [0.0, 0.58, 0.45], false, "head")
+                .bone("tail", Some("pelvis"), [0.0, 0.50, -0.35], [0.0, 0.45, -0.65], false, "tail")
+                .bone("leg_l", Some("pelvis"), [0.10, 0.45, -0.15], [0.10, 0.05, -0.15], true, "body");
+            for (z, rx, ry, bn) in [
+                (-0.35, 0.09, 0.09, "pelvis"),
+                (-0.22, 0.12, 0.11, "pelvis"),
+                (-0.08, 0.12, 0.11, "pelvis"),
+                (0.08, 0.13, 0.12, "chest"),
+                (0.24, 0.11, 0.11, "chest"),
+                (0.38, 0.08, 0.08, "head"),
+                (0.48, 0.04, 0.04, "head"),
+            ] {
+                bp.trunk([0.0, 0.50, z], rx, ry, ry, 2.1, "coat", "underside", &[(bn, 1.0)], "body");
+            }
+            let mut tail = BranchBuilder::end("tail", false, "tail", "coat");
+            tail.station([0.0, 0.48, -0.48], 0.045, 0.045, None, &[("tail", 1.0)])
+                .station([0.0, 0.44, -0.65], 0.020, 0.020, Some("underside"), &[("tail", 1.0)]);
+            let mut leg = BranchBuilder::patch("leg_l", true, 1, 4, 1, 2, "leg", "coat");
+            leg.station([0.11, 0.30, -0.15], 0.042, 0.042, None, &[("leg_l", 1.0)])
+                .station([0.10, 0.08, -0.15], 0.032, 0.032, Some("claw"), &[("leg_l", 1.0)]);
+            bp.branch(tail)
+                .branch(leg)
+                .sphere("eye_l", "head", [0.045, 0.54, 0.40], 0.015, [0.3, 0.0, 0.95], true, "head", "eye");
+            w.body_plan(&bp, "coat", &["coat", "underside", "claw", "eye"])?;
+            Ok(())
+        }
+    }
+
+    struct FilePlan;
+    impl Plan for FilePlan {
+        fn name(&self) -> &'static str { "test_file_body_plan" }
+        fn about(&self) -> &'static str { "test file body plan" }
+        fn size(&self) -> &'static SizeDef { &SIZE }
+        fn numbers(&self) -> &'static [NumberDef] { &[] }
+        fn traits(&self) -> &'static [TraitDef] { &[] }
+        fn roles(&self) -> &'static [RoleDef] { ROLES }
+        fn options(&self) -> &'static [OptionDef] { &[] }
+        fn motions(&self) -> &'static [MotionDef] { &[] }
+        fn write(&self, _s: &Specimen, w: &mut Writing) -> Result<(), Error> {
+            w.body_plan_file(
+                "plans/wolf.plan.json",
+                21,
+                "coat",
+                &["coat", "underside", "claw", "eye"],
+                Some(0.85),
+                &[("snout_length", 1.15), ("tail_length", 1.2)],
+            )
+        }
+    }
+
+    static INLINE: InlinePlan = InlinePlan;
+    static FILE: FilePlan = FilePlan;
+
+    // Style uses `roles` indirection (`coat -> fur_russet`, etc.) to prove style role mapping works!
+    let style = Style::parse(
+        r##"{
+          "style": "test_wilds",
+          "materials": {
+            "fur_russet": { "color": "#c05420", "roughness": 0.85 },
+            "belly_cream": { "color": "#ebe3d6", "roughness": 0.85 },
+            "dark_claw": { "color": "#282424", "roughness": 0.55 },
+            "amber_eye": { "color": "#d89a28", "roughness": 0.20 }
+          },
+          "roles": {
+            "coat": "fur_russet",
+            "underside": "belly_cream",
+            "claw": "dark_claw",
+            "eye": "amber_eye"
+          }
+        }"##,
+    )
+    .unwrap();
+
+    let kind_json = r#"{"kind": 1, "name": "test_beast", "plan": "box_creature", "about": "test", "size": {"height": {"mean": 0.7, "sd": 0.05, "unit": "m", "own": "test"}}}"#;
+    let base_kind = Kind::parse(kind_json).unwrap();
+
+    for (label, plan, expected_bones) in [
+        ("inline_builder", &INLINE as &'static dyn Plan, 7usize),
+        ("file_helper", &FILE as &'static dyn Plan, 21usize),
+    ] {
+        let resolved = Resolved { kind: base_kind.clone(), plan, base: None };
+        let exp = expand(&resolved, Some(42), &ByStyle(&style), "test").unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(exp.counts.bones, expected_bones, "{label}: bone count");
+        assert_eq!(exp.counts.parts, 1, "{label}: part count");
+
+        let parsed = Recipe::parse(&exp.recipe, &style).unwrap_or_else(|e| panic!("{label}: parse: {e}\n{}", exp.recipe));
+        let rig_only = build_rig_only(&parsed, &BuildParams::new(&style)).unwrap().expect("rig");
+        assert_eq!(rig_only.bones.len(), expected_bones, "{label}: rig_only count");
+
+        let model = build(&exp.recipe, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("{label}: build: {e}\n{}", exp.recipe));
+        assert_eq!(model.rig.as_ref().expect("rig"), &rig_only, "{label}: rig parity");
+        assert!(model.lods[0].bounds().min[1] >= -1e-4, "{label}: grounded mesh min_y={}", model.lods[0].bounds().min[1]);
+        // Verify bit-for-bit parity with `planum_data::build_body(...).rig` (zero vertical rig/mesh drift!).
+        if label == "inline_builder" {
+            let rec_j = Json::parse(&exp.recipe).unwrap();
+            let plan_j = rec_j.get("parts").unwrap().as_array().unwrap()[0].get("shape").unwrap().get("plan").unwrap();
+            let bp_data = specula_model::nervus::planum_data::BodyPlanData::from_json(plan_j).unwrap();
+            let direct = specula_model::nervus::planum_data::build_body(&bp_data, Some(1)).unwrap();
+            assert_eq!(model.rig.as_ref().expect("rig"), &direct.rig, "{label}: model.rig must match build_body.rig bit-for-bit");
+        }
+        assert_eq!(model.open_edges, 0, "{label}: open edges");
+        for (li, lod) in model.lods.iter().enumerate() {
+            assert_eq!(lod.open_edge_count(), 0, "{label} LOD {li}: open edges");
+            assert!(lod.is_skinned(), "{label} LOD {li}: skinned");
+            let inv = inversa::by_winding(&lod.positions, &lod.indices, Nested::Unknown);
+            assert_eq!(inv.count, 0, "{label} LOD {li}: {} turned faces", inv.count);
+            for (vi, w) in lod.weights.iter().enumerate() {
+                assert_eq!(w.iter().map(|&u| u32::from(u)).sum::<u32>(), 255, "{label} LOD {li} v{vi}");
+            }
+        }
+        // Style-role russet coat (#c05420) and cream underside (#ebe3d6) reached the vertex colours.
+        assert!(model.lods[0].colors.iter().any(|c| c[0] >= 180 && c[2] <= 50), "{label}: expected russet coat colour");
+        assert!(model.lods[0].colors.iter().any(|c| c[0] >= 220 && c[1] >= 215 && c[2] >= 200), "{label}: expected cream underside colour");
+
+        // Determinism check.
+        let exp2 = expand(&resolved, Some(42), &ByStyle(&style), "test").unwrap();
+        assert_eq!(exp.recipe, exp2.recipe, "{label}: recipe text must be deterministic");
+        let model2 = build(&exp2.recipe, &BuildParams::new(&style)).unwrap();
+        assert_eq!(model.hash, model2.hash, "{label}: model hash must be deterministic");
+    }
+}
