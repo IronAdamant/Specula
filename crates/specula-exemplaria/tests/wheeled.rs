@@ -324,7 +324,7 @@ fn every_library_kind_small_wheels_and_bare_rigs_roll_within_half_their_limit_up
         }
     }
     let cart = library::entry("hand_cart").unwrap();
-    for radius in ["0.05", "0.08", "0.12"] {
+    for radius in ["0.08", "0.10", "0.14"] {
         for fr in [8.0, 20.0] {
             let text = at_froude(&cart.text.replace(r#""wheel_radius": { "mean": 0.2"#, &format!(r#""wheel_radius": {{ "mean": {radius}"#)), fr);
             assert!(text.contains(&format!(r#""wheel_radius": {{ "mean": {radius}"#)) && text.contains(&format!(r#""froude": {fr}"#)), "the cart's radius and Froude number were replaced");

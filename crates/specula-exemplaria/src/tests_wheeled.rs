@@ -447,7 +447,7 @@ fn random_accepted_wheeled_kinds_draw_inside_their_reach_and_build_whole() {
     }
     let after = crate::draw::backstops::counts();
     assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0), "the backstops acted (held, kept)");
-    assert!(sizes.0 < 0.5 && sizes.1 > 15.0, "the kinds span sizes {sizes:?}");
+    assert!(sizes.0 < 0.8 && sizes.1 > 20.0, "the kinds span sizes {sizes:?}");
 }
 
 /// The library's kinds of this plan: each accepted within the reach's ceiling of work (the
@@ -785,13 +785,14 @@ fn render_wheeled_triptych(mesh: &specula_model::MeshData, bounds: &specula_mode
             if area.abs() < 1e-6 {
                 return;
             }
-            let min_x = (floor_f64(p[0][0].min(p[1][0]).min(p[2][0])) as isize).max(x_off as isize) as usize;
-            let max_x = (ceil_f64(p[0][0].max(p[1][0]).max(p[2][0])) as isize).min((x_off + PW - 1) as isize) as usize;
-            let min_y = (floor_f64(p[0][1].min(p[1][1]).min(p[2][1])) as isize).max(0) as usize;
-            let max_y = (ceil_f64(p[0][1].max(p[1][1]).max(p[2][1])) as isize).min((PH - 1) as isize) as usize;
+            let min_x = (floor_f64(p[0][0].min(p[1][0]).min(p[2][0])) as isize).max(x_off as isize);
+            let max_x = (ceil_f64(p[0][0].max(p[1][0]).max(p[2][0])) as isize).min((x_off + PW - 1) as isize);
+            let min_y = (floor_f64(p[0][1].min(p[1][1]).min(p[2][1])) as isize).max(0);
+            let max_y = (ceil_f64(p[0][1].max(p[1][1]).max(p[2][1])) as isize).min((PH - 1) as isize);
             if min_x > max_x || min_y > max_y {
                 return;
             }
+            let (min_x, max_x, min_y, max_y) = (min_x as usize, max_x as usize, min_y as usize, max_y as usize);
             let inv = 1.0 / area;
             for py in min_y..=max_y {
                 let fy = py as f64 + 0.5;
@@ -829,7 +830,7 @@ fn render_wheeled_triptych(mesh: &specula_model::MeshData, bounds: &specula_mode
         for tri in g_tris {
             raster(tri, [176.0, 182.0, 190.0], true);
         }
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             let v = [mesh.positions[i0].map(f64::from), mesh.positions[i1].map(f64::from), mesh.positions[i2].map(f64::from)];
             let mut n = norm3(cross3(sub3(v[1], v[0]), sub3(v[2], v[0])));

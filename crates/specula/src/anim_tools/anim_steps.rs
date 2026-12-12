@@ -1161,7 +1161,7 @@ mod tests {
     /// line and detail fields.
     #[test]
     fn anim_check_carries_rollings_notes_and_skipped_wheels() {
-        let style = specula_model::Style::parse(r#"{"style": "probe", "materials": {"a": {"color": "#888888"}}}"#).unwrap();
+        let style = specula_model::Style::parse(r##"{"style": "probe", "materials": {"a": {"color": "#888888"}}}"##).unwrap();
         let recipe = r#"{
             "recipe": 1, "name": "cart", "category": "machine",
             "rig": { "bones": [
@@ -1226,12 +1226,11 @@ mod tests {
         let skipped = json.get("skipped").and_then(Json::as_array).expect("skipped forwarded");
         assert!(skipped.iter().any(|s| s.as_str().is_some_and(|t| t.contains("wheel_1r") && t.contains("not judged"))), "skipped wheel missing: {json}");
         let checks = json.get("checks").and_then(Json::as_array).expect("checks");
-        let rolling = checks.iter().find(|c| c.get("name").and_then(Json::as_str) == Some("rolling")).expect("rolling check");
-        let detail = rolling.get("detail").expect("detail");
-        assert_eq!(detail.get("wheels_too_fast").and_then(Json::as_f64), Some(1.0), "{rolling}");
-        assert_eq!(detail.get("wheels_checked").and_then(Json::as_f64), Some(1.0), "{rolling}");
+        let rolling = checks.iter().find(|c| c.get("check").and_then(Json::as_str) == Some("rolling")).expect("rolling check");
+        assert_eq!(rolling.get("wheels_too_fast").and_then(Json::as_f64), Some(1.0), "{rolling}");
+        assert_eq!(rolling.get("wheels_checked").and_then(Json::as_f64), Some(1.0), "{rolling}");
         for k in ["resolution_cm_s", "player_rotation_cm_s", "player_translation_cm_s"] {
-            assert!(detail.get(k).and_then(Json::as_f64).is_some(), "missing {k}: {rolling}");
+            assert!(rolling.get(k).and_then(Json::as_f64).is_some(), "missing {k}: {rolling}");
         }
     }
 }
