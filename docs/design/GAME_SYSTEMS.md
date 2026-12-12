@@ -1,6 +1,6 @@
 # Design: optional game systems (story, captions and voices, reputation, RPG, music sets)
 
-Status: **M6 Part 6 specification** (2026-12-12). Grounded in [ROADMAP.md](../ROADMAP.md) ("Game systems as optional
+Status: **M6 Part 6 specification** (2026-12-13). Grounded in [ROADMAP.md](../ROADMAP.md) ("Game systems as optional
 data, and memory for whoever builds the game"), [GAMEPLAY_MODULES.md](GAMEPLAY_MODULES.md), [AUDIO.md](AUDIO.md),
 [FIRST_HOUR.md](FIRST_HOUR.md), [ACCESSIBILITY.md](ACCESSIBILITY.md), [LOCALISATION.md](LOCALISATION.md),
 [DETERMINISM.md](DETERMINISM.md), [MODULES.md](MODULES.md), [PROJECT_DATA.md](PROJECT_DATA.md),
@@ -16,7 +16,7 @@ explains in plain English for non-technical developers:
 | System | Project file(s) | Format | FileKind | Runtime owner | World state |
 |---|---|---|---|---|---|
 | Storyline tree & captions | `assets/story/*.json` | `specula.story.v1` | `story` | `games/fabula` | `props.story` |
-| Voice packs & babble | `assets/voices/<pack>/pack.json`, `*.ogg`/`*.wav` | `specula.voice_pack.v1` | `ogg` / `wav` (audio) | `specula-audio` + `shell.rs` | presentation only |
+| Voice packs & babble | `assets/voices/<pack>/pack.json`, `*.ogg`/`*.wav` | `specula.voice_pack.v1` | `voice_pack`, `ogg`, `wav` | `specula-audio` + `shell.rs` | presentation only |
 | Reputation | `assets/reputation.json` | `specula.reputation.v1` | `reputation` | `games/fama` | `props.reputation` |
 | Optional RPG setup | `assets/rpg.json` | `specula.rpg.v1` | `rpg` | `games/gradus` | `props.rpg` |
 | Music sets | `assets/music_sets/*.json` | `specula.music_set.v1` | `music_set` | `specula-audio` | presentation only |
@@ -213,7 +213,7 @@ A studio with human recordings or externally produced audio drops a pack folder 
 - Audio files: `assets/voices/<pack>/*.ogg` or `*.wav` (subfolders allowed; mirrored by the project store as
   `FileKind::Ogg` / `FileKind::Wav` because `voices` is in `WAV_FOLDERS`, validated by `project_binary` Vorbis/WAV
   checks, capped at `120 s` per spoken line).
-- Manifest: `assets/voices/<pack>/pack.json`:
+- Manifest: `assets/voices/<pack>/pack.json` (mirrored and validated on write as `FileKind::VoicePack`):
 
 ```json
 {
@@ -447,7 +447,8 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
 ### 5.2 Rules, safe derived-stat AST, and caps
 
 - **Overflow-checked monotonic integer XP curve:**
-  - `max_level` in `1..=999`, `start_level` in `1..=max_level`.
+  - `max_level` in `1..=999`, `start_level` in `1..=max_level` (a fresh actor starts at `level = start_level` with
+    `xp = xp_curve[start_level - 1]`).
   - `xp_curve` has exact length `max_level`, `xp_curve[0] == 0`, strictly increasing (`xp_curve[i] < xp_curve[i + 1]`),
     every entry in `0..=1_000_000_000_000`.
   - Runtime XP additions use saturating/checked `i64` arithmetic capped at `xp_curve[max_level - 1]` (or `MAX_XP`), so
@@ -470,6 +471,9 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   - **Overflow check:** interval/checked evaluation over attribute and level bounds verifies expressions stay within
     safe `i64` limits.
 - **Perks and equipment bonuses:**
+  - Both `perks[*].bonuses` and `equipment_bonuses[*].bonuses` may target any declared attribute or derived stat
+    (attribute bonuses feed into derived expressions; derived stat bonuses apply additively after expression
+    evaluation and before clamping to `[min, max]`).
   - Unlocking a perk with `unlocks_ability` emits `facultas_learn` so `facultas` grants the ability without direct
     coupling.
   - Equipping an item in `equipment_bonuses` checks ownership via read-only inspection of `props.inventory` (when

@@ -13,6 +13,8 @@ pub const PACK_FORMAT: &str = "specula.voice_pack.v1";
 pub const MAX_PACK_BYTES: usize = 512 * 1024;
 pub const MAX_PACK_LINES: usize = 4_096;
 pub const MAX_UNVOICED_LISTED: usize = 64;
+pub const MAX_REPORT_PROBLEMS: usize = 100;
+pub const MAX_LINE_DURATION_S: f64 = 120.0;
 
 /// Honest speech backing reported by `voice_status` from real project files only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,10 +111,15 @@ impl VoicePack {
                         problems.push(Problem::error(file, "bad_key", &at, "line key must match [a-z][a-z0-9_.-]{0,95}"));
                         continue;
                     }
+                    if lines.contains_key(key) {
+                        problems.push(Problem::error(file, "duplicate_key", &at, format!("line key \"{key}\" is mapped twice in this voice pack")));
+                        continue;
+                    }
                     let rel = match entry {
                         Json::Str(s) => Some(s.as_str()),
                         Json::Obj(o) => {
                             problems.extend(check_unknown_keys(file, &at, o, &["file", "gain_db", "trim_start_s", "trim_end_s"]));
+                            validate_line_options(file, &at, entry, &mut problems);
                             entry.get("file").and_then(Json::as_str)
                         }
                         _ => None,
@@ -189,12 +196,14 @@ pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoiceP
                     found_audio = true;
                     break;
                 }
-                problems.push(Problem::warning(
-                    &format!("assets/voices/{}/pack.json", pack.id),
-                    "missing_voice_file",
-                    &join_path("lines", key),
-                    format!("voice pack \"{}\" maps line \"{key}\" to \"{rel}\", which does not exist in the project", pack.id),
-                ));
+                if problems.len() < MAX_REPORT_PROBLEMS {
+                    problems.push(Problem::warning(
+                        &format!("assets/voices/{}/pack.json", pack.id),
+                        "missing_voice_file",
+                        &join_path("lines", key),
+                        format!("voice pack \"{}\" maps line \"{key}\" to \"{rel}\", which does not exist in the project", pack.id),
+                    ));
+                }
             }
         }
         if found_audio {
@@ -241,16 +250,54 @@ pub fn evaluate_speech(locale: &str, lines: &[(String, bool)], packs: &[(&VoiceP
     SpeechReport { locale: locale.to_owned(), mode, total_lines, voiced_count, babble_count, unvoiced_count, unvoiced_lines, packs_found, summary, problems }
 }
 
+fn validate_line_options(file: &str, at: &str, entry: &Json, problems: &mut Vec<Problem>) {
+    if let Some(g) = entry.get("gain_db").filter(|j| !j.is_null()) {
+        if !g.as_f64().is_some_and(|db| (-24.0..=12.0).contains(&db)) {
+            problems.push(Problem::error(file, "out_of_range", &join_path(at, "gain_db"), "\"gain_db\" must be a number in -24..=12 dB"));
+        }
+    }
+    let trim_start = match entry.get("trim_start_s").filter(|j| !j.is_null()) {
+        None => None,
+        Some(j) => match j.as_f64().filter(|s| (0.0..=MAX_LINE_DURATION_S).contains(s)) {
+            Some(s) => Some(s),
+            None => {
+                problems.push(Problem::error(file, "out_of_range", &join_path(at, "trim_start_s"), format!("\"trim_start_s\" must be a number in 0..={MAX_LINE_DURATION_S}")));
+                None
+            }
+        },
+    };
+    let trim_end = match entry.get("trim_end_s").filter(|j| !j.is_null()) {
+        None => None,
+        Some(j) => match j.as_f64().filter(|s| (0.0..=MAX_LINE_DURATION_S).contains(s)) {
+            Some(s) => Some(s),
+            None => {
+                problems.push(Problem::error(file, "out_of_range", &join_path(at, "trim_end_s"), format!("\"trim_end_s\" must be a number in 0..={MAX_LINE_DURATION_S}")));
+                None
+            }
+        },
+    };
+    if let (Some(start), Some(end)) = (trim_start, trim_end) {
+        if start >= end {
+            problems.push(Problem::error(file, "bad_trim_range", at, format!("\"trim_start_s\" ({start}) must be strictly less than \"trim_end_s\" ({end})")));
+        }
+    }
+}
+
 fn valid_locale(s: &str) -> bool {
     !s.is_empty() && s.len() <= 35 && s.split('-').all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn locale_matches(pack_locale: &str, want: &str) -> bool {
-    if pack_locale.eq_ignore_ascii_case(want) {
-        return true;
+    let mut cur = want;
+    loop {
+        if pack_locale.eq_ignore_ascii_case(cur) {
+            return true;
+        }
+        match cur.rsplit_once('-') {
+            Some((parent, _)) => cur = parent,
+            None => return false,
+        }
     }
-    let want_base = want.split('-').next().unwrap_or(want);
-    pack_locale.eq_ignore_ascii_case(want_base)
 }
 
 fn safe_audio_rel(p: &str) -> bool {
@@ -289,6 +336,39 @@ mod tests {
 
         let trav = PACK.replace("warden/intro_01.ogg", "../secret.ogg");
         assert!(VoicePack::parse("p.json", &trav).unwrap_err().iter().any(|p| p.code == "bad_audio_path"));
+
+        let bad_gain = PACK.replace(r#""gain_db": -1.0"#, r#""gain_db": "banana""#);
+        assert!(VoicePack::parse("p.json", &bad_gain).unwrap_err().iter().any(|p| p.code == "out_of_range" && p.at.ends_with(".gain_db")));
+
+        let bad_trim = PACK.replace(r#""gain_db": -1.0"#, r#""trim_start_s": 5.0, "trim_end_s": 2.0"#);
+        assert!(VoicePack::parse("p.json", &bad_trim).unwrap_err().iter().any(|p| p.code == "bad_trim_range"));
+
+        let dup_line = PACK.replace(r#""story.intro.02":"#, r#""story.intro.01":"#);
+        assert!(VoicePack::parse("p.json", &dup_line).unwrap_err().iter().any(|p| p.code == "duplicate_key"));
+    }
+
+    #[test]
+    fn locale_parent_subtag_and_problem_cap() {
+        let zh_pack = VoicePack::parse("p.json", &PACK.replace(r#""locale": "en""#, r#""locale": "zh-Hans""#)).unwrap();
+        let all_files = BTreeSet::from(["warden/intro_01.ogg".to_owned(), "warden/intro_02.wav".to_owned()]);
+        let lines = vec![("story.intro.01".to_owned(), false), ("story.intro.02".to_owned(), false)];
+        let rep = evaluate_speech("zh-Hans-CN", &lines, &[(&zh_pack, &all_files)]);
+        assert_eq!(rep.mode, SpeechMode::VoicePack);
+        assert_eq!(evaluate_speech("zh-Hant-TW", &lines, &[(&zh_pack, &all_files)]).mode, SpeechMode::CaptionsOnly);
+
+        let mut many_lines = BTreeMap::new();
+        let mut story_lines = Vec::new();
+        for i in 0..150 {
+            let k = format!("story.k{i:03}");
+            many_lines.insert(k.clone(), format!("l{i:03}.ogg"));
+            story_lines.push((k, false));
+        }
+        let big_pack = VoicePack { id: "en_big".into(), locale: "en".into(), licence: "CC0".into(), source: None, lines: many_lines };
+        let empty = BTreeSet::new();
+        let capped = evaluate_speech("en", &story_lines, &[(&big_pack, &empty)]);
+        assert_eq!(capped.problems.len(), MAX_REPORT_PROBLEMS);
+        assert_eq!(capped.unvoiced_lines.len(), MAX_UNVOICED_LISTED);
+        assert_eq!(capped.unvoiced_count, 150);
     }
 
     #[test]

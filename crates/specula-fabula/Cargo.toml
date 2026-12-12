@@ -9,7 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-specula-core = { path = "../specula-core" }
+specula-core = { workspace = true }
 
 [lints]
 workspace = true

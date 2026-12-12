@@ -139,10 +139,13 @@ impl Reputation {
                 format!("subject \"{}\" overrides bounds and must also declare matching \"tiers\"", subject.id),
             ));
         }
+        let mut seen_targets = BTreeSet::new();
         for (i, sp) in subject.spillover.iter().enumerate() {
             let sp_at = format!("{at}.spillover[{i}].target");
             if sp.target == subject.id {
                 problems.push(Problem::error(file, "self_spillover", &sp_at, format!("subject \"{}\" cannot spill over onto itself", subject.id)));
+            } else if !seen_targets.insert(sp.target.as_str()) {
+                problems.push(Problem::error(file, "duplicate_spillover", &sp_at, format!("subject \"{}\" lists spillover target \"{}\" more than once", subject.id, sp.target)));
             } else if self.subject(&sp.target).is_none() {
                 problems.push(Problem::error(file, "unknown_subject", &sp_at, format!("spillover target \"{}\" is not a known faction or NPC", sp.target)));
             }
@@ -365,7 +368,7 @@ fn parse_subjects(
             None | Some(Json::Null) => default_bounds,
             Some(b) => parse_bounds(file, &join_path(&at, "bounds"), b, problems).unwrap_or(default_bounds),
         };
-        let initial = match entry.get("initial") {
+        let initial = match entry.get("initial").filter(|j| !j.is_null()) {
             None => 0i32.clamp(bounds.min, bounds.max),
             Some(j) => parse_i32(Some(j), file, &join_path(&at, "initial"), bounds.min, bounds.max).unwrap_or_else(|p| {
                 problems.push(p);
@@ -478,5 +481,15 @@ mod tests {
 
         let zero_den = SAMPLE.replace(r#""den": 2"#, r#""den": 0"#);
         assert!(Reputation::parse("r.json", &zero_den).unwrap_err().iter().any(|p| p.code == "out_of_range"));
+
+        let dup_sp = SAMPLE.replace(
+            r#"[{ "target": "guild", "num": -1, "den": 2 }]"#,
+            r#"[{ "target": "guild", "num": -1, "den": 2 }, { "target": "guild", "num": -1, "den": 2 }]"#,
+        );
+        let rep = Reputation::parse("r.json", &dup_sp).unwrap();
+        assert!(rep.validate("r.json").iter().any(|p| p.code == "duplicate_spillover"));
+
+        let null_init = SAMPLE.replace(r#""initial": 0"#, r#""initial": null"#);
+        assert!(Reputation::parse("r.json", &null_init).is_ok());
     }
 }

@@ -233,8 +233,8 @@ impl Rpg {
             if !self.equipment_slots.contains_key(&equip.slot) {
                 problems.push(Problem::error(file, "unknown_slot", &join_path(&at, "slot"), format!("equipment item \"{item}\" targets unknown slot \"{}\"", equip.slot)));
             }
-            for attr in equip.bonuses.keys().filter(|a| !self.attributes.contains_key(*a)) {
-                problems.push(Problem::error(file, "unknown_attribute", &format!("{at}.bonuses.{attr}"), format!("equipment item \"{item}\" grants bonus to unknown attribute \"{attr}\"")));
+            for stat in equip.bonuses.keys().filter(|s| !self.attributes.contains_key(*s) && !self.derived.contains_key(*s)) {
+                problems.push(Problem::error(file, "unknown_stat", &format!("{at}.bonuses.{stat}"), format!("equipment item \"{item}\" grants bonus to unknown stat \"{stat}\"")));
             }
         }
         problems
@@ -323,6 +323,10 @@ fn parse_attributes(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -
             problems.push(Problem::error(file, "bad_id", &at, "attribute id must match [a-z][a-z0-9_]{0,63} and cannot be \"level\" or \"xp\""));
             continue;
         }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("attribute \"{id}\" is defined twice")));
+            continue;
+        }
         let Some(obj) = entry.as_object() else {
             problems.push(Problem::error(file, "not_an_object", &at, "attribute definition must be a JSON object"));
             continue;
@@ -355,13 +359,17 @@ fn parse_derived(file: &str, v: Option<&Json>, attrs: &BTreeMap<String, Attribut
             problems.push(Problem::error(file, "bad_id", &at, format!("derived stat id \"{id}\" is invalid or collides with an attribute/built-in")));
             continue;
         }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("derived stat \"{id}\" is defined twice")));
+            continue;
+        }
         let Some(obj) = entry.as_object() else {
             problems.push(Problem::error(file, "not_an_object", &at, "derived stat must be a JSON object"));
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name", "expr", "min", "max", "scale"]));
         let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) else { continue };
-        let scale = match entry.get("scale") {
+        let scale = match entry.get("scale").filter(|j| !j.is_null()) {
             None => 1,
             Some(j) => match j.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|s| ALLOWED_SCALES.contains(s)) {
                 Some(s) => s,
@@ -463,6 +471,8 @@ fn parse_int_map(file: &str, at: &str, v: Option<&Json>, max_entries: usize, ran
         let k_at = join_path(at, k);
         if !valid_id(k, MAX_ID_LEN) {
             problems.push(Problem::error(file, "bad_id", &k_at, "stat id must match [a-z][a-z0-9_]{0,63}"));
+        } else if out.contains_key(k) {
+            problems.push(Problem::error(file, "duplicate_key", &k_at, format!("stat \"{k}\" is listed twice")));
         } else if let Ok(n) = parse_i32(Some(val), file, &k_at, range.0, range.1).map_err(|p| problems.push(p)) {
             out.insert(k.clone(), n);
         }
@@ -483,6 +493,10 @@ fn parse_perks(file: &str, v: Option<&Json>, max_level: i32, problems: &mut Vec<
             problems.push(Problem::error(file, "bad_id", &at, "perk id must match [a-z][a-z0-9_]{0,63}"));
             continue;
         }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("perk \"{id}\" is defined twice")));
+            continue;
+        }
         let Some(obj) = entry.as_object() else {
             problems.push(Problem::error(file, "not_an_object", &at, "perk definition must be a JSON object"));
             continue;
@@ -496,9 +510,15 @@ fn parse_perks(file: &str, v: Option<&Json>, max_level: i32, problems: &mut Vec<
         if let Some(reqs) = entry.get("requires").filter(|j| !j.is_null()) {
             match reqs.as_array().filter(|list| list.len() <= MAX_PERK_REQS) {
                 Some(list) => {
+                    let mut seen = BTreeSet::new();
                     for (i, r) in list.iter().enumerate() {
-                        if let Some(s) = opt_id(Some(r), file, &format!("{at}.requires[{i}]"), "prerequisite perk id", problems) {
-                            requires.push(s);
+                        let req_at = format!("{at}.requires[{i}]");
+                        if let Some(s) = opt_id(Some(r), file, &req_at, "prerequisite perk id", problems) {
+                            if seen.insert(s.clone()) {
+                                requires.push(s);
+                            } else {
+                                problems.push(Problem::error(file, "duplicate_prereq", &req_at, format!("perk \"{id}\" lists prerequisite \"{s}\" more than once")));
+                            }
                         }
                     }
                 }
@@ -526,6 +546,10 @@ fn parse_slots(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTr
             problems.push(Problem::error(file, "bad_id", &at, "slot id must match [a-z][a-z0-9_]{0,63}"));
             continue;
         }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("equipment slot \"{id}\" is defined twice")));
+            continue;
+        }
         let Some(obj) = entry.as_object() else {
             problems.push(Problem::error(file, "not_an_object", &at, "equipment slot must be {name}"));
             continue;
@@ -551,6 +575,10 @@ fn parse_equip_bonuses(file: &str, v: Option<&Json>, max_level: i32, problems: &
             problems.push(Problem::error(file, "bad_id", &at, "equipment item id must match [a-z][a-z0-9_]{0,63}"));
             continue;
         }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("equipment item \"{id}\" is defined twice")));
+            continue;
+        }
         let Some(obj) = entry.as_object() else {
             problems.push(Problem::error(file, "not_an_object", &at, "equipment bonus must be {slot, min_level?, bonuses}"));
             continue;
@@ -563,7 +591,7 @@ fn parse_equip_bonuses(file: &str, v: Option<&Json>, max_level: i32, problems: &
             continue;
         };
         let min_level = opt_i32(entry.get("min_level"), file, &join_path(&at, "min_level"), (1, max_level), 1, problems);
-        let bonuses = parse_int_map(file, &join_path(&at, "bonuses"), entry.get("bonuses"), MAX_ATTRIBUTES, (-100_000, 100_000), problems);
+        let bonuses = parse_int_map(file, &join_path(&at, "bonuses"), entry.get("bonuses"), MAX_ATTRIBUTES + MAX_DERIVED, (-100_000, 100_000), problems);
         out.insert(id.clone(), EquipBonus { slot, min_level, bonuses });
     }
     out
@@ -621,5 +649,31 @@ mod tests {
         let cyclic = SAMPLE.replace(r#"{ "var": "grit" }"#, r#"{ "var": "half_hp" }"#);
         let rpg = Rpg::parse("r.json", &cyclic).unwrap();
         assert!(rpg.validate("r.json").iter().any(|p| p.code == "derived_cycle"));
+
+        // Duplicate keys, duplicate prereqs, null scale, and equipment bonus on derived stat.
+        let dup_attr = SAMPLE.replace(
+            r#""grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50, "per_level": 1 }"#,
+            r#""grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50 }, "grit": { "name": { "key": "stat.grit", "text": "Grit" }, "base": 5, "min": 1, "max": 50 }"#,
+        );
+        assert!(Rpg::parse("r.json", &dup_attr).unwrap_err().iter().any(|p| p.code == "duplicate_key"));
+
+        let dup_req = SAMPLE.replace(r#""min_level": 2,"#, r#""min_level": 2, "requires": ["ward_mastery", "ward_mastery"],"#);
+        assert!(Rpg::parse("r.json", &dup_req).unwrap_err().iter().any(|p| p.code == "duplicate_prereq"));
+
+        let with_equip = SAMPLE.replace(
+            r#""unlocks_ability": "ward"
+        }
+      }
+    }"#,
+            r#""unlocks_ability": "ward"
+        }
+      },
+      "equipment_slots": { "charm": { "name": { "key": "slot.charm", "text": "Charm" } } },
+      "equipment_bonuses": { "heart_charm": { "slot": "charm", "bonuses": { "max_hp": 25 } } }
+    }"#,
+        )
+        .replace(r#""name": { "key": "stat.max_hp", "text": "Max HP" },"#, r#""name": { "key": "stat.max_hp", "text": "Max HP" }, "scale": null,"#);
+        let rpg_eq = Rpg::parse("r.json", &with_equip).unwrap();
+        assert!(rpg_eq.validate("r.json").is_empty());
     }
 }

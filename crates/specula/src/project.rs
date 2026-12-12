@@ -138,10 +138,13 @@ pub enum FileKind {
     /// `*.json` in a folder named `music_sets`: mood-mapped music sets with crossfade, loop and
     /// duck rules (docs/design/GAME_SYSTEMS.md).
     MusicSet,
+    /// `voices/<pack>/pack.json` under the assets root: voice-pack manifest mapping line keys
+    /// to `.ogg`/`.wav` audio files (`specula_fabula::VoicePack`; docs/design/GAME_SYSTEMS.md).
+    VoicePack,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 30] = [
+    pub const ALL: [FileKind; 31] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -172,6 +175,7 @@ impl FileKind {
         FileKind::Reputation,
         FileKind::Rpg,
         FileKind::MusicSet,
+        FileKind::VoicePack,
     ];
 
     pub fn name(self) -> &'static str {
@@ -206,6 +210,7 @@ impl FileKind {
             FileKind::Reputation => "reputation",
             FileKind::Rpg => "rpg",
             FileKind::MusicSet => "music_set",
+            FileKind::VoicePack => "voice_pack",
         }
     }
 
@@ -662,9 +667,9 @@ pub const RECIPE_DEPTH: usize = 8;
 /// In the assets mount a `.json` file directly in a folder named `ui`, `sounds`, `music`,
 /// `music_sets`, `story`, `anims`, `timelines` or `strings` is of that folder's kind, wherever
 /// that folder is (`reputation.json` and `rpg.json` at the assets root are `Reputation` and
-/// `Rpg`); any other `.json` below a folder named `models` or `recipes` is a recipe, down to
-/// [`RECIPE_DEPTH`] folders (the nearest such folder counts; `models/exports`, where
-/// `model_export` writes, holds no recipes).
+/// `Rpg`, and `voices/<pack>/pack.json` is `VoicePack`); any other `.json` below a folder named
+/// `models` or `recipes` is a recipe, down to [`RECIPE_DEPTH`] folders (the nearest such folder
+/// counts; `models/exports`, where `model_export` writes, holds no recipes).
 pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
     kind_at(mount, rel, RECIPE_DEPTH)
 }
@@ -700,6 +705,9 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
             }
             if segments.len() == 1 && name == "rpg.json" {
                 return Some(FileKind::Rpg);
+            }
+            if segments.len() == 3 && segments[0] == "voices" && name == "pack.json" {
+                return Some(FileKind::VoicePack);
             }
             // The taste folder at the assets root (galleries, picks, boards, onboarding: private),
             // and the style folder (what the human approved from them: tracked).
@@ -2457,6 +2465,9 @@ mod tests {
         assert_eq!(kind_for(a, "audio/rain.ogg"), Some(FileKind::Ogg));
         assert_eq!(kind_for(a, "voices/en_studio/line01.ogg"), Some(FileKind::Ogg));
         assert_eq!(kind_for(a, "voices/en_studio/line01.wav"), Some(FileKind::Wav));
+        assert_eq!(kind_for(a, "voices/en_studio/pack.json"), Some(FileKind::VoicePack));
+        assert_eq!(kind_for(a, "voices/pack.json"), None);
+        assert_eq!(kind_for(a, "voices/en_studio/other.json"), None);
         assert_eq!(kind_for(a, "story/main.json"), Some(FileKind::Story));
         assert_eq!(kind_for(a, "story/notes.txt"), None);
         assert_eq!(kind_for(a, "reputation.json"), Some(FileKind::Reputation));
@@ -2464,7 +2475,13 @@ mod tests {
         assert_eq!(kind_for(a, "rpg.json"), Some(FileKind::Rpg));
         assert_eq!(kind_for(a, "recipes/rpg.json"), Some(FileKind::Recipe));
         assert_eq!(kind_for(a, "music_sets/default.json"), Some(FileKind::MusicSet));
-        for (name, expected) in [("story", FileKind::Story), ("reputation", FileKind::Reputation), ("rpg", FileKind::Rpg), ("music_set", FileKind::MusicSet)] {
+        for (name, expected) in [
+            ("story", FileKind::Story),
+            ("reputation", FileKind::Reputation),
+            ("rpg", FileKind::Rpg),
+            ("music_set", FileKind::MusicSet),
+            ("voice_pack", FileKind::VoicePack),
+        ] {
             assert_eq!(FileKind::parse(name), Some(expected));
             assert!(expected.is_json());
             assert!(!expected.is_binary());

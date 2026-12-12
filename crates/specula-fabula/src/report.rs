@@ -264,6 +264,7 @@ pub(crate) fn parse_json_bounded(file: &str, text: &str, max_bytes: usize) -> Re
 
 pub(crate) fn check_unknown_keys(file: &str, at: &str, obj: &[(String, Json)], known: &[&str]) -> Vec<Problem> {
     let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (k, _) in obj {
         if !known.contains(&k.as_str()) {
             out.push(Problem::error(
@@ -272,6 +273,8 @@ pub(crate) fn check_unknown_keys(file: &str, at: &str, obj: &[(String, Json)], k
                 &join_path(at, k),
                 format!("unknown key \"{k}\"; expected one of: {}", known.join(", ")),
             ));
+        } else if !seen.insert(k.as_str()) {
+            out.push(Problem::error(file, "duplicate_key", &join_path(at, k), format!("key \"{k}\" appears more than once")));
         }
     }
     out

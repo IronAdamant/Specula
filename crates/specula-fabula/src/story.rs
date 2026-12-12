@@ -56,7 +56,8 @@ pub struct Speaker {
 pub struct CaptionLine {
     pub line: Line,
     pub speaker: Option<String>,
-    pub manner: String,
+    /// Explicit per-line manner override (`None` inherits the speaker's `default_manner`).
+    pub manner: Option<String>,
 }
 
 /// One player choice leaving a beat.
@@ -205,8 +206,26 @@ impl Story {
             if beat.next.is_some() {
                 problems.push(Problem::error(file, "ending_has_next", &join_path(&at, "next"), format!("ending beat \"{beat_id}\" cannot have a \"next\" beat")));
             }
-        } else if !beat.choices.is_empty() && beat.next.is_some() {
-            problems.push(Problem::error(file, "both_choices_and_next", &at, format!("beat \"{beat_id}\" cannot define both \"choices\" and \"next\"")));
+        } else {
+            if beat.ending_kind.is_some() {
+                problems.push(Problem::error(
+                    file,
+                    "ending_kind_without_ending",
+                    &join_path(&at, "ending_kind"),
+                    format!("beat \"{beat_id}\" sets \"ending_kind\" without \"ending\": true"),
+                ));
+            }
+            if !beat.choices.is_empty() && beat.next.is_some() {
+                problems.push(Problem::error(file, "both_choices_and_next", &at, format!("beat \"{beat_id}\" cannot define both \"choices\" and \"next\"")));
+            }
+            if beat.choices.is_empty() && beat.next.is_none() {
+                problems.push(Problem::warning(
+                    file,
+                    "dead_end_beat",
+                    &at,
+                    format!("beat \"{beat_id}\" is not marked as an ending, has no choices, and has no \"next\" beat"),
+                ));
+            }
         }
         if let Some(next) = &beat.next {
             if !self.beats.contains_key(next) {
@@ -263,6 +282,16 @@ impl Story {
         out
     }
 
+    /// Resolves the effective speaking manner for a caption line (`cap.manner` ->
+    /// `speaker.default_manner` -> `"neutral"`).
+    pub fn effective_manner<'a>(&'a self, beat: &'a Beat, cap: &'a CaptionLine) -> &'a str {
+        if let Some(m) = cap.manner.as_deref() {
+            return m;
+        }
+        let speaker_id = cap.speaker.as_deref().or(beat.speaker.as_deref());
+        speaker_id.and_then(|id| self.speakers.get(id)).map_or("neutral", |sp| sp.default_manner.as_str())
+    }
+
     /// Counts `(total_endings, statically_reachable_endings)`.
     pub fn ending_counts(&self) -> (usize, usize) {
         let reach = self.statically_reachable();
@@ -272,17 +301,19 @@ impl Story {
     }
 }
 
-fn parse_manner(v: Option<&Json>, file: &str, at: &str, default: &str, problems: &mut Vec<Problem>) -> String {
-    match v.filter(|j| !j.is_null()) {
-        None => default.to_owned(),
-        Some(j) => match j.as_str().filter(|m| MANNERS.contains(m)) {
-            Some(m) => m.to_owned(),
-            None => {
-                problems.push(Problem::error(file, "bad_manner", at, format!("manner must be one of: {}", MANNERS.join(", "))));
-                default.to_owned()
-            }
-        },
+fn parse_opt_manner(v: Option<&Json>, file: &str, at: &str, problems: &mut Vec<Problem>) -> Option<String> {
+    let val = v.filter(|j| !j.is_null())?;
+    match val.as_str().filter(|m| MANNERS.contains(m)) {
+        Some(m) => Some(m.to_owned()),
+        None => {
+            problems.push(Problem::error(file, "bad_manner", at, format!("manner must be one of: {}", MANNERS.join(", "))));
+            None
+        }
     }
+}
+
+fn parse_manner(v: Option<&Json>, file: &str, at: &str, default: &str, problems: &mut Vec<Problem>) -> String {
+    parse_opt_manner(v, file, at, problems).unwrap_or_else(|| default.to_owned())
 }
 
 fn parse_speakers(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTreeMap<String, Speaker> {
@@ -293,8 +324,12 @@ fn parse_speakers(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> 
     };
     for (id, entry) in pairs {
         let at = format!("speakers.{id}");
-        if !valid_id(id, MAX_ID_LEN) || out.contains_key(id) {
-            problems.push(Problem::error(file, "bad_id", &at, format!("speaker id \"{id}\" is invalid or duplicated")));
+        if !valid_id(id, MAX_ID_LEN) {
+            problems.push(Problem::error(file, "bad_id", &at, "speaker id must match [a-z][a-z0-9_]{0,63}"));
+            continue;
+        }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("speaker \"{id}\" is defined twice")));
             continue;
         }
         let Some(obj) = entry.as_object() else {
@@ -321,6 +356,8 @@ fn parse_quest_hooks(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) 
         let at = format!("quest_hooks.{quest}");
         if !valid_id(quest, MAX_ID_LEN) {
             problems.push(Problem::error(file, "bad_id", &at, "quest id must match [a-z][a-z0-9_]{0,63}"));
+        } else if out.contains_key(quest) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("quest hook \"{quest}\" is defined twice")));
         } else if let Some(beat_id) = opt_id(Some(target), file, &at, "quest hook target", problems) {
             out.insert(quest.clone(), beat_id);
         }
@@ -358,6 +395,10 @@ fn parse_vars(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTre
         let at = format!("vars.{name}");
         if !valid_id(name, MAX_ID_LEN) {
             problems.push(Problem::error(file, "bad_id", &at, "variable name must match [a-z][a-z0-9_]{0,63}"));
+            continue;
+        }
+        if out.contains_key(name) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("variable \"{name}\" is defined twice")));
             continue;
         }
         let Some(obj) = spec.as_object() else {
@@ -404,8 +445,12 @@ fn parse_beats(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTr
     };
     for (id, entry) in pairs {
         let at = format!("beats.{id}");
-        if !valid_id(id, MAX_ID_LEN) || out.contains_key(id) {
-            problems.push(Problem::error(file, "bad_id", &at, format!("beat id \"{id}\" is invalid or duplicated")));
+        if !valid_id(id, MAX_ID_LEN) {
+            problems.push(Problem::error(file, "bad_id", &at, "beat id must match [a-z][a-z0-9_]{0,63}"));
+            continue;
+        }
+        if out.contains_key(id) {
+            problems.push(Problem::error(file, "duplicate_key", &at, format!("beat \"{id}\" is defined twice")));
             continue;
         }
         if let Some(beat) = parse_beat(file, &at, entry, problems) {
@@ -427,7 +472,7 @@ fn parse_beat(file: &str, at: &str, entry: &Json, problems: &mut Vec<Problem>) -
     let on_enter = parse_effects(file, entry.get("on_enter"), &join_path(at, "on_enter"), problems);
     let choices = parse_choices(file, entry.get("choices"), &join_path(at, "choices"), problems);
     let next = opt_id(entry.get("next"), file, &join_path(at, "next"), "beat \"next\"", problems);
-    let ending = match entry.get("ending") {
+    let ending = match entry.get("ending").filter(|j| !j.is_null()) {
         None => false,
         Some(j) => j.as_bool().unwrap_or_else(|| {
             problems.push(Problem::error(file, "bad_bool", &join_path(at, "ending"), "\"ending\" must be true or false"));
@@ -465,12 +510,17 @@ fn parse_caption_lines(file: &str, v: Option<&Json>, at: &str, problems: &mut Ve
             problems.push(Problem::error(file, "bad_key", &join_path(&item_at, "key"), "caption key must match [a-z][a-z0-9_.-]{0,95}"));
             continue;
         };
-        let Some(text) = item.get("text").and_then(Json::as_str).filter(|t| !t.is_empty() && t.len() <= MAX_TEXT_BYTES && !has_hidden_chars(t)) else {
-            problems.push(Problem::error(file, "bad_text", &join_path(&item_at, "text"), format!("caption text must be 1..={MAX_TEXT_BYTES} clean UTF-8 bytes")));
+        let text_at = join_path(&item_at, "text");
+        let Some(text) = item.get("text").and_then(Json::as_str).filter(|t| !t.is_empty() && t.len() <= MAX_TEXT_BYTES) else {
+            problems.push(Problem::error(file, "bad_text", &text_at, format!("caption text must be 1..={MAX_TEXT_BYTES} UTF-8 bytes")));
             continue;
         };
+        if has_hidden_chars(text) {
+            problems.push(Problem::error(file, "hidden_chars", &text_at, "caption text contains hidden control or bidirectional override characters"));
+            continue;
+        }
         let speaker = opt_id(item.get("speaker"), file, &join_path(&item_at, "speaker"), "caption speaker", problems);
-        let manner = parse_manner(item.get("manner"), file, &join_path(&item_at, "manner"), "neutral", problems);
+        let manner = parse_opt_manner(item.get("manner"), file, &join_path(&item_at, "manner"), problems);
         out.push(CaptionLine { line: Line { key: key.to_owned(), text: text.to_owned() }, speaker, manner });
     }
     out
@@ -547,6 +597,28 @@ mod tests {
         assert!(story.validate("assets/story/main.json").is_empty());
         assert_eq!(story.ending_counts(), (1, 1));
         assert_eq!(story.line_keys().len(), 2);
+        // Line on `done` omits `manner` -> inherits `warden`'s default_manner ("urgent").
+        let done = &story.beats["done"];
+        assert_eq!(done.lines[0].manner, None);
+        assert_eq!(story.effective_manner(done, &done.lines[0]), "urgent");
+    }
+
+    #[test]
+    fn catches_dead_end_ending_kind_hidden_chars_and_duplicate_keys() {
+        let dead_end = SAMPLE.replace(r#""ending": true,"#, r#""ending": null,"#);
+        let story = Story::parse("s.json", &dead_end).unwrap();
+        let ps = story.validate("s.json");
+        assert!(ps.iter().any(|p| p.code == "ending_kind_without_ending"), "{ps:?}");
+        assert!(ps.iter().any(|p| p.code == "dead_end_beat"), "{ps:?}");
+
+        let hidden = SAMPLE.replace("Light the fires.", "Light\u{202E}fires.");
+        assert!(Story::parse("s.json", &hidden).unwrap_err().iter().any(|p| p.code == "hidden_chars"));
+
+        let dup_hook = SAMPLE.replace(r#""start": "intro","#, r#""start": "intro", "quest_hooks": {"q": "intro", "q": "done"},"#);
+        assert!(Story::parse("s.json", &dup_hook).unwrap_err().iter().any(|p| p.code == "duplicate_key" && p.at == "quest_hooks.q"));
+
+        let dup_var = SAMPLE.replace(r#""start": "intro","#, r#""start": "intro", "vars": {"v": {"default": 0}, "v": {"default": 1}},"#);
+        assert!(Story::parse("s.json", &dup_var).unwrap_err().iter().any(|p| p.code == "duplicate_key" && p.at == "vars.v"));
     }
 
     #[test]
