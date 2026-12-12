@@ -258,15 +258,57 @@ pub fn human_sweeps(has_jaw: bool) -> Vec<JointSweep> {
     out
 }
 
+/// Clean functional / mid-ROM bilateral joint sweeps for the human rig (`figure::BONES`),
+/// covering everyday locomotion and reach angles where single-bone LBS without corrective
+/// blendshapes must hold strict [`BendLimits::default`] (zero flips, zero self-intersections,
+/// stretch `<= 2.5`, local volume within `±30%`):
+/// - Bilateral knees `90°`, hips `-42°`, ankles `-25°/+30°`, elbows `-95°`,
+///   shoulders adduct `35°` / abduct `90°` / flex `-90°`, wrists `-40°`,
+///   plus spine `30°`, chest twist `30°`, neck nod `25°`, head yaw `45°`.
+pub fn human_sweeps_functional_rom() -> Vec<JointSweep> {
+    let s = |name: &str, bone: &str, axis: [f32; 3], angle_deg: f32, steps: u32| JointSweep {
+        name: name.to_string(),
+        bone: bone.to_string(),
+        axis,
+        angle_deg,
+        steps,
+    };
+    vec![
+        s("knee_l_flex_90", "shin_l", [1.0, 0.0, 0.0], 90.0, 2),
+        s("knee_r_flex_90", "shin_r", [1.0, 0.0, 0.0], 90.0, 2),
+        s("hip_l_flex_42", "thigh_l", [1.0, 0.0, 0.0], -42.0, 2),
+        s("hip_r_flex_42", "thigh_r", [1.0, 0.0, 0.0], -42.0, 2),
+        s("ankle_l_dorsi_25", "foot_l", [1.0, 0.0, 0.0], -25.0, 2),
+        s("ankle_r_dorsi_25", "foot_r", [1.0, 0.0, 0.0], -25.0, 2),
+        s("ankle_l_plantar_30", "foot_l", [1.0, 0.0, 0.0], 30.0, 2),
+        s("ankle_r_plantar_30", "foot_r", [1.0, 0.0, 0.0], 30.0, 2),
+        s("elbow_l_flex_95", "forearm_l", [1.0, 0.0, 0.0], -95.0, 2),
+        s("elbow_r_flex_95", "forearm_r", [1.0, 0.0, 0.0], -95.0, 2),
+        s("shoulder_l_adduct_35", "upperarm_l", [0.0, 0.0, 1.0], -35.0, 2),
+        s("shoulder_r_adduct_35", "upperarm_r", [0.0, 0.0, 1.0], 35.0, 2),
+        s("shoulder_l_abduct_90", "upperarm_l", [0.0, 0.0, 1.0], 90.0, 2),
+        s("shoulder_r_abduct_90", "upperarm_r", [0.0, 0.0, 1.0], -90.0, 2),
+        s("shoulder_l_flex_90", "upperarm_l", [1.0, 0.0, 0.0], -90.0, 2),
+        s("shoulder_r_flex_90", "upperarm_r", [1.0, 0.0, 0.0], -90.0, 2),
+        s("wrist_l_flex_40", "hand_l", [1.0, 0.0, 0.0], -40.0, 2),
+        s("wrist_r_flex_40", "hand_r", [1.0, 0.0, 0.0], -40.0, 2),
+        s("spine_flex_30", "spine", [1.0, 0.0, 0.0], 30.0, 2),
+        s("chest_twist_30", "chest", [0.0, 1.0, 0.0], 30.0, 2),
+        s("neck_nod_25", "neck", [1.0, 0.0, 0.0], 25.0, 2),
+        s("head_yaw_45", "head", [0.0, 1.0, 0.0], 45.0, 2),
+    ]
+}
+
 /// Full adult anatomical ROM joint sweeps (`docs/research/library/A5-joint-rom.md` &
 /// `A11-joint-ranges.md`) for the human rig (`figure::BONES`, +`jaw` when `has_jaw` is true):
 /// - Knee flexion `135°` (CDC 20-44 M `137.7°` / F `141.9°`, 38 CFR `140°`)
 /// - Elbow flexion `142°` (Dempster `142°`, CDC 20-44 M `144.6°` / F `150.0°`)
 /// - Hip flexion `125°` (38 CFR `125°`, CDC 20-44 M `130.4°` / F `133.8°`)
 /// - Shoulder flexion `170°` (CDC 20-44 M `168.8°` / F `172.0°`)
-/// - Shoulder abduction `170°` (`+135°` / `-135°` from the `35°` A-pose rest angle; MSIS 5th `172.6°`)
-/// - Ankle dorsiflexion `25°` / plantarflexion `45°`, wrist flexion `70°`, spine `45°`, chest `40°`,
-///   neck `40°`, head yaw `65°`, optional jaw `35°`.
+/// - Shoulder abduction delta `135°` from the `35°` A-pose rest angle (`170°` anatomical abduction;
+///   named `shoulder_*_abduct_135` to state the exact swept rotation honestly)
+/// - Bilateral ankle dorsiflexion `25°` / plantarflexion `45°`, bilateral wrist flexion `70°`,
+///   spine `45°`, chest `40°`, neck `40°`, head yaw `65°`, optional jaw `35°`.
 pub fn human_sweeps_full_rom(has_jaw: bool) -> Vec<JointSweep> {
     let s = |name: &str, bone: &str, axis: [f32; 3], angle_deg: f32, steps: u32| JointSweep {
         name: name.to_string(),
@@ -281,16 +323,19 @@ pub fn human_sweeps_full_rom(has_jaw: bool) -> Vec<JointSweep> {
         s("hip_l_flex_125", "thigh_l", [1.0, 0.0, 0.0], -125.0, 3),
         s("hip_r_flex_125", "thigh_r", [1.0, 0.0, 0.0], -125.0, 3),
         s("ankle_l_dorsi_25", "foot_l", [1.0, 0.0, 0.0], -25.0, 2),
+        s("ankle_r_dorsi_25", "foot_r", [1.0, 0.0, 0.0], -25.0, 2),
         s("ankle_l_plantar_45", "foot_l", [1.0, 0.0, 0.0], 45.0, 2),
+        s("ankle_r_plantar_45", "foot_r", [1.0, 0.0, 0.0], 45.0, 2),
         s("elbow_l_flex_142", "forearm_l", [1.0, 0.0, 0.0], -142.0, 3),
         s("elbow_r_flex_142", "forearm_r", [1.0, 0.0, 0.0], -142.0, 3),
         s("shoulder_l_adduct_35", "upperarm_l", [0.0, 0.0, 1.0], -35.0, 2),
         s("shoulder_r_adduct_35", "upperarm_r", [0.0, 0.0, 1.0], 35.0, 2),
-        s("shoulder_l_abduct_170", "upperarm_l", [0.0, 0.0, 1.0], 135.0, 3),
-        s("shoulder_r_abduct_170", "upperarm_r", [0.0, 0.0, 1.0], -135.0, 3),
+        s("shoulder_l_abduct_135", "upperarm_l", [0.0, 0.0, 1.0], 135.0, 3),
+        s("shoulder_r_abduct_135", "upperarm_r", [0.0, 0.0, 1.0], -135.0, 3),
         s("shoulder_l_flex_170", "upperarm_l", [1.0, 0.0, 0.0], -170.0, 3),
         s("shoulder_r_flex_170", "upperarm_r", [1.0, 0.0, 0.0], -170.0, 3),
         s("wrist_l_flex_70", "hand_l", [1.0, 0.0, 0.0], -70.0, 2),
+        s("wrist_r_flex_70", "hand_r", [1.0, 0.0, 0.0], -70.0, 2),
         s("spine_flex_45", "spine", [1.0, 0.0, 0.0], 45.0, 2),
         s("chest_twist_40", "chest", [0.0, 1.0, 0.0], 40.0, 2),
         s("neck_nod_40", "neck", [1.0, 0.0, 0.0], 40.0, 2),

@@ -1,11 +1,13 @@
 //! Fire: a buoyant diffusion flame, by its size, height, smoke, embers and flicker.
 //!
 //! The model:
-//! - **Flame length** grows as the fire's size to the 0.8 (Heskestad: L ~ Q^(2/5), the heat
-//!   released Q growing with the burning area); rise speeds and times as the square root of L
-//!   (buoyancy: Froude). A larger fire is more tongues, each smaller than the whole (a tongue's
-//!   size as L^0.48: an exponent fitted by eye, not a law), not one small fire blown up; the
-//!   count is held under one instance's fill.
+//! - **Flame length** follows Heskestad's full correlation `L = 0.23 Q^(2/5) − 1.02 D` (J11-4,
+//!   "Same, simplified"; R8-C3/C3-3), with heat release `Q` scaling with burning area (`Q = Q_ref
+//!   s²`, `s = radius / 0.16`, `Q_ref = 79.9 kW` at `D_ref = 0.32 m`), normalised to `1.0` at the
+//!   default brazier; rise speeds and times as the square root of L (buoyancy: Froude). A larger
+//!   fire is more tongues, each smaller than the whole (a tongue's size as L^0.48: an exponent
+//!   fitted by eye, not a law), not one small fire blown up; the count is held under one
+//!   instance's fill.
 //! - **Tongues** are a few coherent rising columns of their own height and lean (the `flames`
 //!   texture, a function: two to four tongues to a frame), born on the bed and held near it by
 //!   drag (so the base stays put on what burns), rising on buoyancy, swayed by the curl noise
@@ -164,6 +166,34 @@ const FLAME_LENGTH_REF: Constant = Constant {
     unit: Unit::Metres,
     times: "",
     source: Source::Own("L0, the drawn default flame's 50% luminous height over black (tau = 0.1, 2.5 mm pixel, nearest texel; EFFECTUS.md 2.5, tests/flamma.rs)"),
+};
+const HESKESTAD_COEFF: Constant = Constant {
+    name: "fire.law.heskestad_coeff",
+    values: &[0.23],
+    unit: Unit::Ratio,
+    times: "Q^(2/5), Q in kW",
+    source: Source::Filed { file: "J11", section: "J11-4", row: "Same, simplified" },
+};
+const HESKESTAD_Q_EXP: Constant = Constant {
+    name: "fire.law.heskestad_q_exp",
+    values: &[0.4],
+    unit: Unit::Ratio,
+    times: "Q in kW (2/5)",
+    source: Source::Filed { file: "J11", section: "J11-4", row: "Same, simplified" },
+};
+const HESKESTAD_DIAM: Constant = Constant {
+    name: "fire.law.heskestad_diam",
+    values: &[1.02],
+    unit: Unit::Ratio,
+    times: "D = 2 radius in metres",
+    source: Source::Filed { file: "J11", section: "J11-4", row: "Same, simplified" },
+};
+const HESKESTAD_Q_REF: Constant = Constant {
+    name: "fire.law.heskestad_q_ref",
+    values: &[79.9],
+    unit: Unit::Kilowatts,
+    times: "s² (Q ~ area, 1 MW/m² pool fire at radius 0.16 m)",
+    source: Source::Calculated("Q_ref = ((1.0 + 1.02 * 0.32) / 0.23)^(5/2) = 79.9 kW at D_ref = 0.32 m so L(Q_ref, D_ref) = 1.000 m (J11-4; EFFECTUS.md 2.2)"),
 };
 const BUOYANT_EXP: Constant = Constant { name: "fire.law.buoyant_exp", values: &[0.5], unit: Unit::Ratio, times: "h", source: Source::Own("the law of buoyancy (Froude): speeds and times as √L") };
 const TONGUE_EXP: Constant = Constant { name: "fire.law.tongue_exp", values: &[0.48], unit: Unit::Ratio, times: "h", source: Source::Own("an exponent fitted by eye, not a law") };
@@ -505,6 +535,10 @@ pub(crate) const CONSTANTS: &[Constant] = &[
     RADIUS_REF,
     FLAME_LENGTH_EXP,
     FLAME_LENGTH_REF,
+    HESKESTAD_COEFF,
+    HESKESTAD_Q_EXP,
+    HESKESTAD_DIAM,
+    HESKESTAD_Q_REF,
     BUOYANT_EXP,
     TONGUE_EXP,
     PUFF_EXP,
@@ -723,7 +757,7 @@ fn make(ctx: &Ctx) -> Made {
     let mut notes = Notes::default();
     let radius = a.num("radius");
     let s = radius / RADIUS_REF.one();
-    let h = pw(s, FLAME_LENGTH_EXP.one()) * a.num("height"); // flame length, as Heskestad's L ~ Q^(2/5) with Q ~ area
+    let h = natural_flame_scale(radius) * a.num("height"); // Heskestad L = 0.23 Q^(2/5) - 1.02 D with Q ~ area
     let v = pow_of(h, BUOYANT_EXP.one()); // buoyant speeds (Froude)
     let tm = pow_of(h, BUOYANT_EXP.one()); // times
     let ts = pw(h, TONGUE_EXP.one()); // a tongue's size (an exponent fitted by eye: more tongues, each smaller)
@@ -1080,6 +1114,25 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
 /// law does: its Froude scaling multiplies times by √`size`, so the period follows √(D × `size`).
 pub(crate) fn puffing_hz(radius: f64) -> f64 {
     PUFFING.one() / (2.0 * radius.max(1e-3)).sqrt()
+}
+
+/// Heskestad mean flame height in metres: `L = 0.23 Q^(2/5) − 1.02 D` (J11-4, "Same, simplified";
+/// R8-C3/C3-3), with heat release `q_kw` in kW and base diameter `diameter_m` in metres.
+pub(crate) fn heskestad_flame_length(q_kw: f64, diameter_m: f64) -> f64 {
+    HESKESTAD_COEFF.one() * pw(q_kw, HESKESTAD_Q_EXP.one()) - HESKESTAD_DIAM.one() * diameter_m
+}
+
+/// Dimensionless natural flame-length ratio `L(radius) / L(radius_ref)` from Heskestad's full
+/// equation `L = 0.23 Q^(2/5) − 1.02 D` with `Q = Q_ref · s²` (`s = radius / radius_ref`,
+/// `D = 2 · radius`). Equals `1.0` bit-for-bit at the default brazier (`radius = 0.16 m`) and
+/// remains strictly inside Heskestad's validity domain `7 < Q^(2/5)/D < 700` across `0.03..5.0 m`.
+pub(crate) fn natural_flame_scale(radius: f64) -> f64 {
+    let r_ref = RADIUS_REF.one();
+    let s = radius / r_ref;
+    let q_ref = HESKESTAD_Q_REF.one();
+    let l_ref = heskestad_flame_length(q_ref, r_ref + r_ref);
+    let l = heskestad_flame_length(q_ref * s * s, radius + radius);
+    l / l_ref
 }
 
 /// How fast the curl field's eddies change in time where a large fire's sheets, embers and smoke

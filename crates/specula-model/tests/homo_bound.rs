@@ -550,3 +550,55 @@ fn recipe_homo_rig_body_mismatch_is_refused_by_name() {
         );
     }
 }
+
+/// F14: `"op": "homo_body"` and `"op": "homo_head"` must charge predicted triangles and work
+/// upfront before building (matching `"op": "body_plan"`), scaling cleanly with `subdiv` and
+/// refusing over-limit recipes before subdividing.
+#[test]
+fn homo_body_and_head_charge_work_upfront_by_subdiv() {
+    let s = style();
+    let mut body_work = [0u64; 3];
+    let mut head_work = [0u64; 3];
+    for subdiv in 0..=2u32 {
+        let body_json = format!(
+            r##"{{ "recipe": 1, "name": "hb_{subdiv}", "lods": [], "parts": [{{ "name": "body", "material": "skin", "shape": {{ "op": "homo_body", "sex": "male", "subdiv": {subdiv} }} }}] }}"##
+        );
+        let mb = build(&body_json, &BuildParams::new(&s)).expect("homo_body builds");
+        body_work[subdiv as usize] = mb.work;
+        assert!(
+            mb.work >= specula_model::homo::forma::predict_work(subdiv),
+            "homo_body subdiv={subdiv}: work={} < predicted {}",
+            mb.work,
+            specula_model::homo::forma::predict_work(subdiv)
+        );
+
+        let head_json = format!(
+            r##"{{ "recipe": 1, "name": "hh_{subdiv}", "lods": [], "parts": [{{ "name": "head", "material": "skin", "shape": {{ "op": "homo_head", "sex": "female", "subdiv": {subdiv} }} }}] }}"##
+        );
+        let mh = build(&head_json, &BuildParams::new(&s)).expect("homo_head builds");
+        head_work[subdiv as usize] = mh.work;
+        assert!(
+            mh.work >= specula_model::homo::caput::predict_work(subdiv),
+            "homo_head subdiv={subdiv}: work={} < predicted {}",
+            mh.work,
+            specula_model::homo::caput::predict_work(subdiv)
+        );
+    }
+    assert!(body_work[0] < body_work[1] && body_work[1] < body_work[2], "homo_body work must grow with subdiv: {body_work:?}");
+    assert!(head_work[0] < head_work[1] && head_work[1] < head_work[2], "homo_head work must grow with subdiv: {head_work:?}");
+
+    // Stacking three subdiv=2 homo_body parts (3 * 53,568 = 160,704 > MAX_MODEL_TRIANGLES = 131,072)
+    // is refused upfront by `would_grow` with `ErrorCode::Limit`.
+    let over_json = r##"{
+      "recipe": 1,
+      "name": "hb_over",
+      "lods": [],
+      "parts": [
+        { "name": "b1", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 2 } },
+        { "name": "b2", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 2 } },
+        { "name": "b3", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 2 } }
+      ]
+    }"##;
+    let err = build(over_json, &BuildParams::new(&s)).expect_err("3x subdiv=2 homo_body must refuse upfront");
+    assert_eq!(err.code, specula_model::ErrorCode::Limit, "expected Limit, got {err}");
+}

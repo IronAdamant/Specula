@@ -46,10 +46,19 @@ fn constant(name: &str) -> f64 {
     fire.constants.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("fire has no constant {name}")).values[0]
 }
 
-/// s = radius / `fire.law.radius_ref`, and s^`fire.law.flame_length_exp`.
+/// s = radius / `fire.law.radius_ref`, and Heskestad's dimensionless flame-length scale
+/// `L(Q_ref · s², 2·radius) / L(Q_ref, 2·radius_ref)` with `L = 0.23 Q^(2/5) − 1.02 D` (J11-4).
 fn law(radius: f64) -> (f64, f64) {
-    let s = radius / constant("fire.law.radius_ref");
-    (s, dmath::exp_f64(constant("fire.law.flame_length_exp") * dmath::ln_f64(s)))
+    let r_ref = constant("fire.law.radius_ref");
+    let s = radius / r_ref;
+    let c = constant("fire.law.heskestad_coeff");
+    let exp = constant("fire.law.heskestad_q_exp");
+    let diam = constant("fire.law.heskestad_diam");
+    let q_ref = constant("fire.law.heskestad_q_ref");
+    let hesk = |q: f64, d: f64| c * dmath::exp_f64(exp * dmath::ln_f64(q)) - diam * d;
+    let l_ref = hesk(q_ref, 2.0 * r_ref);
+    let l = hesk(q_ref * s * s, 2.0 * radius);
+    (s, l / l_ref)
 }
 
 fn compose_with(word: &str, args: &str) -> Effect {
@@ -346,8 +355,8 @@ fn the_first_small_run_reads_the_specification_runs_figure() {
 
 /// Regression for the `r = 1.0 m` sheet-height dip (0.48× Heskestad's law before puffs-invariant
 /// sheet kinematics): `fire.law.flame_length_ref` is 0.280 m, and drawn 50% luminous flame height
-/// scales strictly monotonically across `0.4..5.0 m` with `ρ = L(r) / (0.280 × s^0.8)` staying
-/// smoothly near 1.0 at every radius (no dip at `r = 1.0 m`).
+/// scales strictly monotonically across `0.4..5.0 m` with `ρ = L(r) / (0.280 × h_heskestad(r))`
+/// staying smoothly near 1.0 at every radius (no dip at `r = 1.0 m`).
 #[test]
 fn sheets_scale_monotonically_without_radius_1_dip() {
     let l0 = constant("fire.law.flame_length_ref");
@@ -357,18 +366,18 @@ fn sheets_scale_monotonically_without_radius_1_dip() {
     let mut prev_l = 0.0f64;
     for r in radii {
         let e = compose_radius(r);
-        let (_s, s08) = law(r);
-        let px = (PX0 * s08) as f32;
-        let mut sp = spec(&format!("r={r}"), &e, flame_mask(&e, None), 0..8, t0_of(&e), Look::from(px, Sampler::Nearest, z_lo(s08, 1.0)), vec![TAU]);
+        let (_s, h_law) = law(r);
+        let px = (PX0 * h_law) as f32;
+        let mut sp = spec(&format!("r={r}"), &e, flame_mask(&e, None), 0..8, t0_of(&e), Look::from(px, Sampler::Nearest, z_lo(h_law, 1.0)), vec![TAU]);
         sp.instants = 16;
         sp.stand_in = None;
         let out = run(&sp, &tex, threads());
         let reading = read(&Sum::of(out.iter().map(|o| &o.main[0])), &sp.main);
-        let rho = reading.a / (l0 * s08);
+        let rho = reading.a / (l0 * h_law);
         assert!(reading.a > prev_l, "radius {r}: drawn height {:.4} m must exceed previous {:.4} m", reading.a, prev_l);
         assert!(
             (0.75..=1.35).contains(&rho),
-            "radius {r}: ρ = L / (0.280 × s^0.8) = {rho:.3} (L = {:.4} m) outside [0.75, 1.35]",
+            "radius {r}: ρ = L / (0.280 × h_heskestad) = {rho:.3} (L = {:.4} m) outside [0.75, 1.35]",
             reading.a
         );
         prev_l = reading.a;

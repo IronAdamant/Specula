@@ -1152,18 +1152,23 @@ impl Ctx<'_> {
         } else {
             crate::homo::caput::StyleOverrides::default()
         };
-        let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &style.face)
-            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
         if self.coarse {
             subdiv = subdiv.saturating_sub(1);
         }
-        let built = crate::homo::caput::build_styled(&lm, subdiv, &style);
         let part = match self.str(n, "part", "whole") {
             "head" => "head",
             "eyes" => "eyes",
             _ => "whole",
         };
+        let predicted = crate::homo::caput::predict_triangles(subdiv, part);
+        self.tally.would_grow(&n.path, 0, predicted)?;
+        // `caput::build_styled` always subdivides the head cage even when `part == "eyes"`,
+        // so charge work upfront for the full build before emitting landmarks or subdividing.
+        charge(self.tally, &n.path, crate::homo::caput::predict_work(subdiv))?;
+        let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &style.face)
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        let built = crate::homo::caput::build_styled(&lm, subdiv, &style);
         Ok((built, part))
     }
 
@@ -1351,13 +1356,18 @@ impl Ctx<'_> {
         if self.coarse {
             subdiv = subdiv.saturating_sub(1);
         }
-        let built = crate::homo::forma::build_styled(&man, subdiv, &style)
-            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let part = match self.str(n, "part", "whole") {
             "body" => "body",
             "eyes" => "eyes",
             _ => "whole",
         };
+        let predicted = crate::homo::forma::predict_triangles(subdiv, part);
+        self.tally.would_grow(&n.path, 0, predicted)?;
+        // `forma::build_styled` always subdivides the full body cage even when `part == "eyes"`,
+        // so charge predicted work upfront before building (matching `body_plan_built`).
+        charge(self.tally, &n.path, crate::homo::forma::predict_work(subdiv))?;
+        let built = crate::homo::forma::build_styled(&man, subdiv, &style)
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let tris = match part {
             "body" => built.body.triangle_count(),
             "eyes" => built.eyes.triangle_count(),

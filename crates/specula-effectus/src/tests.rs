@@ -2884,3 +2884,36 @@ fn fires_size_line_carries_its_narrowed_range() {
     assert_eq!(names.iter().filter(|n| **n == "size").count(), 1, "{names:?}");
     assert_eq!(names.iter().position(|n| *n == "size"), names.iter().position(|n| *n == "soot").map(|k| k + 1), "{names:?}");
 }
+
+/// F15: Heskestad's full mean flame height equation `L = 0.23 Q^(2/5) − 1.02 D` (J11-4, "Same,
+/// simplified"; R8-C3/C3-3) holds against the ATF worked example (`Q = 1,000 kW, D = 1 m ->
+/// 2.625 m`), stays bit-identical at default `radius = 0.16 m`, and subtracts `−1.02 D` cleanly
+/// across the full `0.03..5.0 m` radius range.
+#[test]
+fn heskestad_flame_length_includes_diameter_subtraction() {
+    use crate::entries::fire::{heskestad_flame_length, natural_flame_scale, pw};
+    // ATF worked example in J11-4: Q = 1,000 kW, D = 1 m -> 0.23 * 1000^0.4 - 1.02 = 2.6253 m.
+    let atf = heskestad_flame_length(1000.0, 1.0);
+    assert!((atf - 2.6253).abs() < 0.001, "ATF 1 MW, 1 m example: got {atf:.4} m, expected 2.6253 m");
+    // Dropping -1.02 D would overestimate by +1.02 m.
+    let without_d = 0.23 * pw(1000.0, 0.4);
+    assert!(((without_d - atf) - 1.02).abs() < 1e-9);
+    // Default brazier (r = 0.16 m) normalises to 1.0 bit-for-bit.
+    assert_eq!(natural_flame_scale(0.16).to_bits(), 1.0f64.to_bits());
+    // Strictly positive, monotonically increasing across the full radius range [0.03, 5.0] m,
+    // and strictly below bare s^0.8 at large diameters due to -1.02 D.
+    let radii = [0.03, 0.08, 0.16, 0.35, 0.70, 1.0, 1.6, 2.5, 5.0];
+    let mut prev = 0.0;
+    for r in radii {
+        let h = natural_flame_scale(r);
+        let s = r / 0.16;
+        let bare = pw(s, 0.8);
+        assert!(h > prev && h > 0.0, "radius {r}: h={h:.4} must exceed prev={prev:.4}");
+        if r > 0.16 {
+            assert!(h < bare, "radius {r}: -1.02 D must reduce h={h:.4} below bare s^0.8={bare:.4}");
+        } else if r < 0.16 {
+            assert!(h > bare, "radius {r}: normalized -1.02 D makes h={h:.4} > bare s^0.8={bare:.4}");
+        }
+        prev = h;
+    }
+}
