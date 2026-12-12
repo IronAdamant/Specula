@@ -303,9 +303,8 @@ impl Plan for Bird {
 
         // --- 4. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        // Set explicit ground_y matching the subdivided foot/toe sole so the built mesh rests
-        // cleanly at y = 0.000 within 1 mm across all seeds and scales.
-        let bird_ground_y = round((foot_j[1] - 0.55 * foot_rad - 0.02 * foot_l).max(0.0005), Unit::Metre);
+        // Set explicit ground_y matching the subdivided flat sole within 1 mm across all seeds.
+        let bird_ground_y = round((foot_j[1] - 0.580 * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(bird_ground_y);
 
         // Bones (parents before children).
@@ -489,11 +488,11 @@ impl Plan for Bird {
             .station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, None, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
             .station(lerp3(ankle, foot_j, 0.55), 0.90 * tarsus_r, 0.90 * tarsus_r, None, &[("tarsus_l", 1.0)])
             .station(foot_j, 1.15 * foot_rad, 0.90 * foot_rad, None, &[("foot_l", 1.0)])
-            .digits(foot_l, toe_rad, 0.32, [0.0, -0.02, 1.0], Some("claw"), &[("foot_l", 1.0)]);
+            .digits(foot_l, toe_rad, 0.32, [0.0, 0.0, 1.0], Some("claw"), &[("foot_l", 1.0)]);
         b.branch(leg);
 
-        // --- 10. Paired eye spheres ---
-        let eye_r = (0.24 * head_r).max(0.003);
+        // --- 10. Paired eye spheres (ratites carry proportionally large avian eyes) ---
+        let eye_r = (if wing_form == WingForm::Ratite { 0.32 } else { 0.24 } * head_r).max(0.003);
         let eye_x = (0.78 * head_w_r).max(eye_r * 1.05);
         let eye_y = h_mid[1] + 0.18 * head_r;
         let eye_z = h_mid[2] + 0.14 * head_l;

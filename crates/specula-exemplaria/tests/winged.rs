@@ -277,6 +277,19 @@ fn all_four_winged_kinds_build_watertight_across_lod0_lod1_lod2() {
                 model.bounds.min[1]
             );
         }
+        // Also verify all 32 box_creature seeds (`s * 7_919 + 1`) stay within 1 mm of y = 0.
+        let (mut lo_y, mut hi_y) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in 0..32u64 {
+            let seed = s * 7_919 + 1;
+            let (_, _, model) = build_kind(name, Some(seed));
+            let y = f64::from(model.bounds.min[1]);
+            lo_y = lo_y.min(y);
+            hi_y = hi_y.max(y);
+        }
+        assert!(
+            lo_y > -0.001 && hi_y < 0.001,
+            "{name} 32-seed grounding range [{lo_y:.6}, {hi_y:.6}] exceeds +/-1 mm"
+        );
     }
 }
 

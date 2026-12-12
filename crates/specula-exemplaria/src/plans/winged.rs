@@ -363,7 +363,7 @@ impl Plan for Winged {
 
         // --- 6. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        let sole_factor = if six_limb { 0.71 } else { 0.59 };
+        let sole_factor = if six_limb { 0.673 } else { 0.59 };
         let winged_ground_y = round((foot_y - sole_factor * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(winged_ground_y);
 
@@ -864,8 +864,9 @@ impl Plan for Winged {
         }
 
         if w.motion("death").is_some() {
-            // Forward topple keeps wide spread wings horizontal so wingtips stay above y = 0.
-            let fall_deg = 58.0_f64;
+            // Forward topple keeps wide spread wings horizontal so wingtips stay above y = 0,
+            // with `42 deg` on six-limb giants bounding mid-fall concave `sin(theta)` fore-paw sag.
+            let fall_deg = if six_limb { 42.0_f64 } else { 58.0_f64 };
             let (sf, cf) = dmath::sin_cos_f64(fall_deg.to_radians());
             let mut probes = vec![
                 [0.0, snout_tip[1] - 0.20 * head_r - winged_ground_y, snout_tip[2] + 0.95 * beak_l],
@@ -886,7 +887,7 @@ impl Plan for Winged {
                     min_y_fallen = y_f;
                 }
             }
-            let lie = (-min_y_fallen).max(0.0) + 0.001;
+            let lie = (-min_y_fallen).max(0.0) + if six_limb { 0.008 } else { 0.004 };
             w.clip(Json::obj([
                 ("name", Json::from("death")),
                 ("kind", Json::from("collapse")),
