@@ -36,6 +36,11 @@ use std::path::Path;
 /// `wheel_radius` reason now prints the relation's gap in its formula (no number changed), and a
 /// specimen's description names its file's hash; before, 0x024bc444b39a1a6d, 0x546fdd0a67bfa6a1,
 /// 0xdaa73e69f0653973 and 0x8f203a8c56175129.
+/// The hand cart's four rows moved on 2026-12-12 when `m6-arbor`'s `draw.rs` rule (numbers of
+/// exponent 0 stay in their own unit rather than multiplying `n.share * size_mean`) met
+/// `hand_cart.kind.json`, which omits the three unused exponent-0 defaults (`cabin_share`,
+/// `cabin_place`, `steer_lock`), changing only their printed values in `description`; before,
+/// 0xf0b9149ae75df7be, 0xc3d37cc174fa17c6, 0x765988440bf78741 and 0x394bf8a74e26f138.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -56,10 +61,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("norway_spruce", Some(0), 0xd460ee9dff25c082),
     ("norway_spruce", Some(1), 0xded990fa41e19801),
     ("norway_spruce", Some(7), 0x831f37c257b8055f),
-    ("hand_cart", None, 0xf0b9149ae75df7be),
-    ("hand_cart", Some(1), 0xc3d37cc174fa17c6),
-    ("hand_cart", Some(7), 0x765988440bf78741),
-    ("hand_cart", Some(42), 0x394bf8a74e26f138),
+    ("hand_cart", None, 0xb7d577494c848aa8),
+    ("hand_cart", Some(1), 0x351afaec31265fc7),
+    ("hand_cart", Some(7), 0xe47c5800c99e00cf),
+    ("hand_cart", Some(42), 0x02946c5e5fb6fa66),
     ("small_car", None, 0xa892096743430295),
     ("small_car", Some(1), 0x0c2508fa24f3d30e),
     ("small_car", Some(7), 0x5ca0be45cfa8095d),
