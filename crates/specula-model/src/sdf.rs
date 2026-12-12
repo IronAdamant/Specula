@@ -2028,6 +2028,15 @@ pub fn turned_faces(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32]
     crate::inversa::against_field(positions, indices, |q| eval(&p, q))
 }
 
+/// **The same turned faces, each classed** ([`crate::inversa::classify`]: thin, sliver, other
+/// split or unclassed), `cell` the level's cell ([`SdfStats::cell`] of the mesh, or of the level
+/// a simplified one came from, which `cell_of` says and the answer keeps). A sculpt counts no
+/// slack, so its thin class is an estimate.
+pub fn turned_by_class(tree: &SdfNode, seed: u64, positions: &[V3], indices: &[u32], cell: f64, cell_of: crate::inversa::CellOf) -> crate::inversa::Classes {
+    let p = prepare(tree, seed, &mut 0);
+    crate::inversa::classify(positions, indices, cell, cell_of, |q| eval(&p, q), None)
+}
+
 /// [`eval_cost`] of a prepared tree (a pruned one costs what is left of it).
 fn prepared_cost(n: &Prepared) -> u64 {
     match &n.kind {
@@ -9411,13 +9420,7 @@ mod tests {
     fn pinned_sculpts_with_trees() -> Vec<(String, Vec<MeshedTree>)> {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut out = Vec::new();
-        let keep = |text: &str, lib: &std::collections::BTreeMap<String, String>, style: &crate::Style| {
-            MESHED_TREES.with(|m| *m.borrow_mut() = Some(Vec::new()));
-            let (_, meshes) = kept(|| crate::build(text, &crate::BuildParams { library: Some(lib), ..crate::BuildParams::new(style) }).unwrap());
-            let trees = MESHED_TREES.with(|m| m.borrow_mut().take().unwrap_or_default());
-            assert_eq!(meshes.len(), trees.len());
-            meshes.into_iter().zip(trees).map(|((s, st), (t, seed))| (s, st, t, seed)).collect::<Vec<_>>()
-        };
+        let keep = keep_with_trees;
         for dir in [root.join("games/sepulcra/assets"), root.join("docs/fidelity/assets")] {
             let style = crate::Style::parse(&std::fs::read_to_string(dir.join("style.json")).unwrap()).unwrap();
             let mut lib = std::collections::BTreeMap::new();
@@ -9431,13 +9434,29 @@ mod tests {
                 out.push((name.clone(), keep(text, &lib, &style)));
             }
         }
-        let style = crate::Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap();
-        let lib = std::collections::BTreeMap::new();
         for name in ["biped", "quadruped", "serpent", "forked", "pelvis_legs"] {
-            let text = std::fs::read_to_string(root.join(format!("crates/specula-model/tests/bodies/{name}.json"))).unwrap();
-            out.push((name.to_string(), keep(&text, &lib, &style)));
+            out.push((name.to_string(), test_body_with_trees(name)));
         }
         out
+    }
+
+    /// A recipe built with every mesh it makes kept, each with the tree and seed it was made
+    /// from.
+    fn keep_with_trees(text: &str, lib: &std::collections::BTreeMap<String, String>, style: &crate::Style) -> Vec<MeshedTree> {
+        MESHED_TREES.with(|m| *m.borrow_mut() = Some(Vec::new()));
+        let (_, meshes) = kept(|| crate::build(text, &crate::BuildParams { library: Some(lib), ..crate::BuildParams::new(style) }).unwrap());
+        let trees = MESHED_TREES.with(|m| m.borrow_mut().take().unwrap_or_default());
+        assert_eq!(meshes.len(), trees.len());
+        meshes.into_iter().zip(trees).map(|((s, st), (t, seed))| (s, st, t, seed)).collect::<Vec<_>>()
+    }
+
+    /// One of the five test bodies (`tests/bodies/<name>.json`), built as
+    /// [`pinned_sculpts_with_trees`] builds it.
+    fn test_body_with_trees(name: &str) -> Vec<MeshedTree> {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let style = crate::Style::parse(r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": { "skin": { "color": "#c8a08a", "roughness": 0.7 } } }"##).unwrap();
+        let text = std::fs::read_to_string(root.join(format!("crates/specula-model/tests/bodies/{name}.json"))).unwrap();
+        keep_with_trees(&text, &std::collections::BTreeMap::new(), &style)
     }
 
     // ---- Turned faces (the measure: [`crate::inversa`]) ----
@@ -9710,6 +9729,95 @@ mod tests {
         assert_eq!(seen.len(), TURNED_LEFT.len());
         // Each named face is still there and still turned.
         assert_eq!(excused.len(), TURNED_NOT_TWO_SHEETS.len(), "{excused:?}");
+    }
+
+    /// The turned faces of [`TURNED_LEFT`] by class (NERVUS.md 8a part 3), each sculpt's meshes
+    /// together, each classed at its own mesh's cell: the first class that holds (thin, sliver,
+    /// other split, unclassed), then each rule's own count (thin, sliver, other split). A sculpt
+    /// counts no slack, so the thin class is an estimate. Measured 2026-12-11 with V8's five
+    /// readings (the lead's decision of that day): of 418, thin 360, sliver 17, other split 13,
+    /// unclassed 28; the rules' own counts 360, 58 and 50 (with the four readings at `±h/2` and
+    /// `±h`: thin 292, sliver 29, other split 27, unclassed 70; own counts 292, 58, 50). The
+    /// fidelity skeleton's mesh 14 holds 228 of them, all thin (200 thin, 4 other split, 24
+    /// unclassed under the four). No turned face of the 52 meshes has a tied longest edge.
+    const TURNED_BY_CLASS: [(&str, [usize; 4], [usize; 3]); 15] = [
+        ("chest_tomb", [0, 0, 0, 0], [0, 0, 0]),
+        ("grave_rock", [0, 0, 0, 0], [0, 0, 0]),
+        ("ruined_wall", [0, 0, 1, 1], [0, 0, 1]),
+        ("statue_angel", [6, 0, 1, 6], [6, 0, 1]),
+        ("statue_mourner", [1, 0, 1, 0], [1, 0, 2]),
+        ("warding_stone", [0, 0, 0, 0], [0, 0, 0]),
+        ("wraith", [0, 0, 0, 0], [0, 0, 0]),
+        ("runestone_t3", [5, 1, 6, 1], [5, 1, 10]),
+        ("skeleton_warrior_t3", [300, 14, 2, 20], [300, 50, 23]),
+        ("tree_t3", [38, 2, 2, 0], [38, 6, 12]),
+        ("biped", [0, 0, 0, 0], [0, 0, 0]),
+        ("quadruped", [1, 0, 0, 0], [1, 0, 1]),
+        ("serpent", [0, 0, 0, 0], [0, 0, 0]),
+        ("forked", [8, 0, 0, 0], [8, 0, 0]),
+        ("pelvis_legs", [1, 0, 0, 0], [1, 1, 0]),
+    ];
+
+    /// **The 52 meshes' 418 turned faces and 16 not judged, unmoved, and their classes**
+    /// ([`TURNED_BY_CLASS`]): [`turned_by_class`] judges as [`turned_faces`] does, so each
+    /// sculpt's count is [`TURNED_LEFT`]'s and the classes add up to it.
+    #[test]
+    fn the_52_meshes_turned_faces_by_class() {
+        let (mut meshes, mut turned, mut unjudged, mut tied) = (0, 0, 0, 0);
+        let mut got = Vec::new();
+        let mut big = Vec::new();
+        for (name, ms) in pinned_sculpts_with_trees() {
+            let (mut by, mut meets, mut count, mut unj) = ([0; 4], [0; 3], 0, 0);
+            for (k, (s, st, tree, seed)) in ms.iter().enumerate() {
+                let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell), crate::inversa::CellOf::Own);
+                assert_eq!(c.by_class.iter().sum::<usize>(), c.turned);
+                assert_eq!(c.thin_basis, crate::inversa::ThinBasis::Estimate);
+                for i in 0..4 {
+                    by[i] += c.by_class[i];
+                }
+                for i in 0..3 {
+                    meets[i] += c.meets[i];
+                }
+                count += c.turned;
+                unj += c.unjudged_count();
+                // The turned faces whose longest edge is tied (reported, not asserted).
+                let p = prepare(tree, *seed, &mut 0);
+                let step = crate::inversa::step_for(&s.positions, s.tris.as_flattened());
+                let turned_here = |t: &&[u32; 3]| matches!(crate::inversa::judge(&s.positions, **t, step, |q| eval(&p, q)), crate::inversa::Verdict::Turned(_));
+                tied += s.tris.iter().filter(turned_here).filter(|t| crate::inversa::longest_edge(&s.positions, **t).2).count();
+                if c.turned >= 20 {
+                    big.push((name.clone(), k, c.turned, c.by_class));
+                }
+            }
+            let row = TURNED_LEFT.iter().find(|r| r.0 == name).unwrap();
+            assert_eq!((count, unj), (row.2, row.3), "{name}");
+            meshes += ms.len();
+            turned += count;
+            unjudged += unj;
+            got.push((name, by, meets));
+        }
+        assert_eq!((meshes, turned, unjudged), (52, 418, 16));
+        let pinned: Vec<(String, [usize; 4], [usize; 3])> = TURNED_BY_CLASS.iter().map(|r| (r.0.to_string(), r.1, r.2)).collect();
+        assert_eq!(got, pinned, "meshes with 20 or more: {big:?}; turned faces with a tied longest edge: {tied}");
+    }
+
+    /// **`pelvis_legs`' pinned sliver ([`TURNED_NOT_TWO_SHEETS`]) is thin, with the sliver's
+    /// rule also met** (NERVUS.md 8a part 3 and item 8a.4, restated by the lead's decision of
+    /// 2026-12-11): its least altitude is under a sixteenth of its mesh's cell (two vertices
+    /// 0.9 mm apart in a 25.9 mm cell), and its class is thin, the first that holds: V8's rule
+    /// finds two crossings within a cell of it along its slope (the two legs' sheets at the
+    /// notch; `two_sheets_near` says no only by its angle between the crossings' slopes, which
+    /// V8 does not read).
+    #[test]
+    fn pelvis_legs_pinned_sliver_is_thin_with_the_sliver_rule_also_met() {
+        let (body, k, t) = TURNED_NOT_TWO_SHEETS[0];
+        assert_eq!(body, "pelvis_legs");
+        let ms = test_body_with_trees(body);
+        let (s, st, tree, seed) = &ms[k];
+        let c = turned_by_class(tree, *seed, &s.positions, s.tris.as_flattened(), f64::from(st.cell), crate::inversa::CellOf::Own);
+        let f = c.of(t).unwrap_or_else(|| panic!("{c:?}"));
+        assert_eq!((f.class, f.thin, f.sliver), (crate::inversa::Class::Thin, true, true), "{f:?}");
+        assert!(f.least_altitude < f64::from(st.cell) / 16.0, "{f:?}");
     }
 
     /// The same before the mend: the measure finds what the mend took away (the biped's two at

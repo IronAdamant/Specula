@@ -516,3 +516,273 @@ fn against_field_counts_what_judge_calls_turned() {
         }
     }
 }
+
+// ---- Turned faces by class (NERVUS.md 8a part 3) ----
+
+/// The plane `z = 0`, its front `+z`.
+fn floor(q: V3) -> f32 {
+    q[2]
+}
+
+/// The cell the quads below are classed at (metres), and their scale: a quad's corners are
+/// these times [`QS`].
+const QH: f64 = 0.02;
+const QS: f32 = 0.01;
+
+fn quad(corners: &[[f32; 2]]) -> Vec<V3> {
+    corners.iter().map(|p| [p[0] * QS, p[1] * QS, 0.0]).collect()
+}
+
+/// The folded quad `a → b → d → c` on the plane, split along `(b, c)`: `a` (0, 0.5) lies on
+/// the far side of that diagonal from where it would face out, so `(a, b, c)` is wound against
+/// the plane's front; its longest edge is `(b, c)` (2 against 1.118), its least altitude 0.5,
+/// `h/4` at [`QH`]. Faces `(a, b, c)` and `(c, b, d)`.
+fn folded(d: [f32; 2]) -> (Vec<V3>, Vec<u32>) {
+    (quad(&[[0.0, 0.5], [1.0, 0.0], [-1.0, 0.0], d]), vec![0, 1, 2, 2, 1, 3])
+}
+
+/// **A quad folded by hand whose other split faces out is other split** (8a part 3, class 3):
+/// its turned face is the only one, not thin (the plane crosses the slope's line once), not a
+/// sliver (least altitude `h/4`), and `(a, b, d)` and `(a, d, c)` are both judged right.
+#[test]
+fn a_folded_quad_whose_other_split_faces_out_is_other_split() {
+    let (p, ix) = folded([0.0, 2.0]);
+    let step = step_for(&p, &ix);
+    assert!(matches!(judge(&p, [0, 1, 3], step, floor), Verdict::Right(_)) && matches!(judge(&p, [0, 3, 2], step, floor), Verdict::Right(_)));
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.judged, k.turned, k.by_class, k.meets, k.unjudged_count()), (2, 1, [0, 0, 1, 0], [0, 0, 1], 0), "{k:?}");
+    let f = k.of(0).unwrap();
+    assert_eq!((f.class, f.thin, f.sliver, f.other_split), (Class::OtherSplit, false, false, true));
+    assert!((f.least_altitude - QH / 4.0).abs() < 1e-9, "{f:?}");
+    assert_eq!(k.thin_basis, ThinBasis::Estimate);
+}
+
+/// **A quad whose other split gives `(a, b, d)` right and `(a, d, c)` turned is not other
+/// split** (both triangles are read): `d` at (1, 0.5).
+#[test]
+fn a_quad_whose_other_split_turns_one_triangle_is_not_other_split() {
+    let (p, ix) = folded([1.0, 0.5]);
+    let step = step_for(&p, &ix);
+    assert!(matches!(judge(&p, [0, 1, 3], step, floor), Verdict::Right(_)));
+    assert!(matches!(judge(&p, [0, 3, 2], step, floor), Verdict::Turned(_)));
+    assert!(matches!(judge(&p, [2, 1, 3], step, floor), Verdict::Right(_)));
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.turned, k.by_class, k.meets), (1, [0, 0, 0, 1], [0, 0, 0]), "{k:?}");
+    assert_eq!(k.of(0).unwrap().class, Class::Unclassed);
+}
+
+/// **A face whose longest edge is open, and one whose longest edge three faces hold, are not
+/// other split** (8a part 3, class 3: the edge must be manifold). The folded quad of
+/// [`a_folded_quad_whose_other_split_faces_out_is_other_split`] without its second face; and
+/// with a third face along `(c, b)`, `(c, b, e)` (right, off the plane).
+#[test]
+fn a_longest_edge_open_or_held_by_three_faces_is_not_other_split() {
+    let (p, ix) = folded([0.0, 2.0]);
+    let open = classify(&p, &ix[..3], QH, CellOf::Own, floor, None);
+    assert_eq!((open.turned, open.by_class, open.meets), (1, [0, 0, 0, 1], [0, 0, 0]), "{open:?}");
+    let mut p3 = p.clone();
+    p3.push([0.0, QS, QS]);
+    let mut ix3 = ix.clone();
+    ix3.extend([2, 1, 4]);
+    assert!(matches!(judge(&p3, [2, 1, 4], step_for(&p3, &ix3), floor), Verdict::Right(_)));
+    let three = classify(&p3, &ix3, QH, CellOf::Own, floor, None);
+    assert_eq!((three.turned, three.by_class, three.meets), (1, [0, 0, 0, 1], [0, 0, 0]), "{three:?}");
+    // The same along `(b, c)`: three faces again, two of them wound one way.
+    ix3.splice(6.., [1, 2, 4]);
+    let same = classify(&p3, &ix3, QH, CellOf::Own, floor, None);
+    assert_eq!(same.of(0).map(|f| f.other_split), Some(false), "{same:?}");
+}
+
+/// **A face turned by hand on a ball is unclassed** (two corners swapped, so its longest edge
+/// is wound the same way by it and by the face beside it): the ball crosses the slope's line
+/// once within a cell, the face is no sliver, and the other split does not apply.
+#[test]
+fn a_face_turned_by_hand_on_a_ball_is_unclassed() {
+    let tree = sculpts().remove(0).1;
+    let opt = MeshOptions { resolution: 32, bounds: None, seed: 1, max_triangles: 400_000, max_work: sdf::MAX_WORK, color: [1.0; 4] };
+    let (s, st) = sdf::mesh(&tree, &opt).unwrap();
+    let h = f64::from(st.cell);
+    let field = |q: V3| math_len(q) - 0.5;
+    let mut ix = s.tris.as_flattened().to_vec();
+    let before = classify(&s.positions, &ix, h, CellOf::Own, field, None);
+    assert_eq!((before.turned, before.unjudged_count()), (0, 0), "{before:?}");
+    // The first face whose least altitude is over twice the sliver's bound.
+    let t = (0..s.tris.len())
+        .find(|&t| {
+            let q = s.tris[t].map(|v| d3(s.positions[v as usize]));
+            let l = (0..3).map(|k| len(sub(q[(k + 1) % 3], q[k]))).fold(0.0f64, f64::max);
+            len(cross(sub(q[1], q[0]), sub(q[2], q[0]))) / l > 2.0 * SLIVER_SHARE * h
+        })
+        .unwrap();
+    turn(&mut ix, t);
+    let k = classify(&s.positions, &ix, h, CellOf::Own, field, None);
+    assert_eq!((k.turned, k.by_class, k.meets, k.unjudged_count()), (1, [0, 0, 0, 1], [0, 0, 0], 0), "{k:?}");
+    let f = k.of(t as u32).unwrap();
+    assert_eq!((f.class, f.thin, f.sliver, f.other_split), (Class::Unclassed, false, false, false));
+    assert_eq!(k.turned, against_field(&s.positions, &ix, field).count);
+}
+
+/// V8's rule reads five signs in order (at `−h`, `−h/2`, the point, `+h/2`, `+h`): two changes
+/// of sign hold, one does not, and a reading with no sign (within the slack, or 0) is passed
+/// over; with a slack the signs within it are not certified. A sheet thinner than half a cell
+/// round the point is seen by the reading at the point (the lead's decision of 2026-12-11).
+#[test]
+fn v8s_rule_needs_two_changes_of_certified_sign() {
+    let up = [0.0, 0.0, 1.0];
+    assert_eq!(THIN_READINGS, [-1.0, -0.5, 0.0, 0.5, 1.0]);
+    // A slab |z| < 0.006 (negative inside), at h = 0.01: readings +, -, -, -, + (inside at
+    // ±0.005 and 0, outside at ±0.01).
+    let slab = |q: V3| q[2].abs() - 0.006;
+    assert!(two_crossings(&slab, None, [0.0; 3], up, 0.01));
+    // One sheet through the point: -, -, 0, +, +: the 0 passed over, one change.
+    assert!(!two_crossings(&floor, None, [0.0; 3], up, 0.01));
+    // A slab |z| < 0.004, under half a cell round the point: +, +, -, +, +, seen only by the
+    // reading at the point.
+    let thin = |q: V3| q[2].abs() - 0.004;
+    assert!(two_crossings(&thin, None, [0.0; 3], up, 0.01));
+    // The same slab beside the point, |z - 0.0075| < 0.002: every reading outside, no crossing
+    // seen.
+    let beside = |q: V3| (q[2] - 0.0075).abs() - 0.002;
+    assert!(!two_crossings(&beside, None, [0.0; 3], up, 0.01));
+    // +, 0, -, -, +: the 0 passed over, two changes.
+    let zero = |q: V3| if (q[2] + 0.005).abs() < 1e-6 { 0.0 } else { slab(q) };
+    assert!(two_crossings(&zero, None, [0.0; 3], up, 0.01));
+    // With a slack wider than the inner readings' depths (0.001 at ±h/2, 0.006 at the point),
+    // only + _ _ _ + is certified.
+    let slack = |q: V3| if q[2].abs() < 0.0075 { 0.007f32 } else { 0.002 };
+    assert!(!two_crossings(&slab, Some(&slack), [0.0; 3], up, 0.01));
+    let tight = |_: V3| 0.0005f32;
+    assert!(two_crossings(&slab, Some(&tight), [0.0; 3], up, 0.01));
+    assert_eq!(classify(&quad(&[[0.0, 0.0]]), &[], QH, CellOf::Own, floor, Some(&slack)).thin_basis, ThinBasis::Proved);
+}
+
+/// **A simplified level says so** (8a part 3): the answer keeps the cell it was classed with
+/// and whether that cell is the level's own or the cell of the level it was simplified from.
+#[test]
+fn a_level_classed_with_the_cell_it_was_simplified_from_says_so() {
+    let (p, ix) = folded([0.0, 2.0]);
+    let own = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((own.cell, own.cell_of), (QH, CellOf::Own));
+    let from = classify(&p, &ix, 2.0 * QH, CellOf::SimplifiedFrom, floor, None);
+    assert_eq!((from.cell, from.cell_of), (2.0 * QH, CellOf::SimplifiedFrom));
+    assert_eq!((from.turned, from.by_class), (own.turned, own.by_class));
+}
+
+
+/// **A slab thinner than a cell, meshed** (8a part 6's first test for 8a.4): a box 0.4 m by
+/// 0.4 m, 0.0188 m thick, turned (20, 30, 0) degrees, at detail 32 (cell 0.0262 m: 0.716 cells
+/// thick). Its turned faces are pinned (368, above 0) with their classes; every turned face's
+/// centroid lies inside the slab (the cell's one vertex stands between its two sheets), which
+/// V8's reading at the centroid sees (the lead's decision of 2026-12-11; under the four readings
+/// at `±h/2` and `±h` alone, 2 of the 368 were thin). Under the five readings 365 are thin. The
+/// other three (triangles 4, 5531 and 5536) are **rim faces** of the slab: none of their readings
+/// is passed over and their signs are `− − − + +` (one change) because the slope line lies in the
+/// slab's plane and leaves through the rim; their sliver altitude is the rim squeezed, not a
+/// separate cause (`rev-inversa/1`). Pinned as found; the rule stands.
+#[test]
+fn a_slab_thinner_than_a_cell_meshed_has_365_of_its_368_turned_faces_thin_by_v8s_five_readings() {
+    let mut slab = prim(Prim::Box { half: [0.4, 0.4, 0.5 * 0.5 * 1.2 / 32.0], round: 0.0 }, [0.0; 3]);
+    slab.m.rotate = [20.0, 30.0, 0.0];
+    let opt = MeshOptions { resolution: 32, bounds: None, seed: 1, max_triangles: 400_000, max_work: sdf::MAX_WORK, color: [1.0; 4] };
+    let (s, st) = sdf::mesh(&slab, &opt).unwrap();
+    let thick = 2.0 * 0.5 * 0.5 * 1.2 / 32.0 / st.cell;
+    assert!(0.7 < thick && thick < 0.75, "{thick} cells thick");
+    let ix = s.tris.as_flattened();
+    let k = sdf::turned_by_class(&slab, 1, &s.positions, ix, f64::from(st.cell), crate::inversa::CellOf::Own);
+    assert_eq!((k.turned, k.by_class, k.meets, k.unjudged_count()), (368, [365, 3, 0, 0], [365, 3, 148], 0), "{k:?}");
+    assert_eq!(k.turned, sdf::turned_faces(&slab, 1, &s.positions, ix).count);
+    let step = step_for(&s.positions, ix);
+    let h = f64::from(st.cell);
+    let field = |q: V3| sdf::field_at(&slab, q);
+    // Each turned face: thin, or not thin with a reading passed over (0 or not a number: a sculpt
+    // counts no slack), or not thin with all five signed.
+    let (mut thin, mut passed_over, mut signed) = (0, Vec::new(), Vec::new());
+    for (i, t) in s.tris.iter().enumerate() {
+        if let Verdict::Turned(r) = judge(&s.positions, *t, step, field) {
+            assert!(field(r.centroid.map(|x| x as f32)) < 0.0, "{r:?}");
+            let u = r.slope.map(|x| x / len(r.slope));
+            if two_crossings(&field, None, r.centroid, u, h) {
+                thin += 1;
+                continue;
+            }
+            let readings = THIN_READINGS.map(|x| field(along(r.centroid, u, x * h).map(|x| x as f32)));
+            if readings.iter().any(|v| *v == 0.0 || !v.is_finite()) {
+                passed_over.push((i, readings));
+            } else {
+                signed.push((i, readings));
+            }
+        }
+    }
+    assert_eq!((thin, passed_over.len()), (365, 0), "{passed_over:?}");
+    let signs: Vec<(usize, [i8; 5])> = signed.iter().map(|(i, r)| (*i, r.map(|v| if v > 0.0 { 1 } else { -1 }))).collect();
+    assert_eq!(signs, [4, 5531, 5536].map(|i| (i, [-1, -1, -1, 1, 1])), "{signed:?}");
+    for &(i, _) in &signed {
+        let (_, n, _) = face(&s.positions, s.tris[i]).unwrap();
+        let (_, longest, _) = longest_edge(&s.positions, s.tris[i]);
+        assert!(len(n) / longest < SLIVER_SHARE * h, "rim face {i} altitude not under sliver share");
+    }
+    assert_eq!(thin, k.meets[0]);
+}
+
+/// **V8's slack scale is held tightly** (`rev-inversa/1`, m4, seed `slack2`): on a slab whose
+/// depth at the centre is `0.004` m (readings `[+0.006, +0.001, -0.004, +0.001, +0.006]` at
+/// `h = 0.01`), a slack of `0.0025` m sits between the centre's depth (`0.004`) and half of it
+/// (`0.002`): certified `+ _ - _ +` (thin), whereas doubling the slack (`0.005`) hides the centre
+/// reading (`+ _ _ _ +`, not thin). Conversely, a slack of `0.0045` m hides the centre reading
+/// (not thin), whereas halving it would certify it.
+#[test]
+fn v8s_slack_threshold_distinguishes_reading_depth_from_double_slack() {
+    let up = [0.0, 0.0, 1.0];
+    let thin = |q: V3| q[2].abs() - 0.004;
+    let slack_below = |_: V3| 0.0025f32;
+    let slack_above = |_: V3| 0.0045f32;
+    assert!(two_crossings(&thin, Some(&slack_below), [0.0; 3], up, 0.01));
+    assert!(!two_crossings(&thin, Some(&slack_above), [0.0; 3], up, 0.01));
+}
+
+/// **A face with two tied longest edges takes the last in face order** (`rev-inversa/1`, m4,
+/// seed `firsttie`; NERVUS 8a part 3, settled as built): an exact-dyadic acute isosceles turned
+/// face `[v0, v1, v2]` with edges `(v0, v1)` and `(v1, v2)` both `5u` long (`u = 2^-8` m) and
+/// `(v2, v0)` shorter (`sqrt(10) u`). A second right face is attached only along the last tied
+/// edge `(v1, v2)` so its other split faces out (`Class::OtherSplit`); taking the first tied edge
+/// `(v0, v1)` sees an open edge (`Class::Unclassed`).
+#[test]
+fn a_tied_longest_edge_takes_the_last_edge_in_face_order() {
+    let u = 1.0f32 / 256.0;
+    let p: Vec<V3> = vec![
+        [0.0, 5.0 * u, 0.0],
+        [0.0, 0.0, 0.0],
+        [-3.0 * u, 4.0 * u, 0.0],
+        [3.0 * u, 8.0 * u, 0.0],
+    ];
+    let ix: Vec<u32> = vec![0, 1, 2, 2, 1, 3];
+    let (k_edge, longest, tied) = longest_edge(&p, [0, 1, 2]);
+    assert_eq!(k_edge, 1);
+    assert!(tied);
+    assert_eq!(longest, 5.0 * f64::from(u));
+    let step = step_for(&p, &ix);
+    assert!(matches!(judge(&p, [0, 1, 2], step, floor), Verdict::Turned(_)));
+    assert!(matches!(judge(&p, [2, 1, 3], step, floor), Verdict::Right(_)));
+    assert!(matches!(judge(&p, [0, 1, 3], step, floor), Verdict::Right(_)));
+    assert!(matches!(judge(&p, [0, 3, 2], step, floor), Verdict::Right(_)));
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.judged, k.turned, k.by_class, k.meets, k.unjudged_count()), (2, 1, [0, 0, 1, 0], [0, 0, 1], 0), "{k:?}");
+    assert_eq!(k.of(0).unwrap().class, Class::OtherSplit);
+}
+
+/// **Corners are joined by position, not by vertex index** (`rev-inversa/1`, m4, seed `joinidx`;
+/// NERVUS 8a part 3, settled as built): the folded quad with its second face built on duplicated
+/// vertices (identical positions, distinct indices) is still classed `OtherSplit`.
+#[test]
+fn other_split_joins_shared_edge_corners_by_position_not_index() {
+    let (mut p, _) = folded([0.0, 2.0]);
+    let dup_b = p.len() as u32;
+    p.push(p[1]);
+    let dup_c = p.len() as u32;
+    p.push(p[2]);
+    let ix = vec![0, 1, 2, dup_c, dup_b, 3];
+    let k = classify(&p, &ix, QH, CellOf::Own, floor, None);
+    assert_eq!((k.judged, k.turned, k.by_class, k.meets, k.unjudged_count()), (2, 1, [0, 0, 1, 0], [0, 0, 1], 0), "{k:?}");
+    let f = k.of(0).unwrap();
+    assert_eq!((f.class, f.thin, f.sliver, f.other_split), (Class::OtherSplit, false, false, true));
+}

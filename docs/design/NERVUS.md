@@ -1259,11 +1259,26 @@ point read alike and are reported once, by the lowest index, with the count of c
   then every slope in a box round the vertex lies in a known box, and the angle to a face's normal is
   an interval). On the probe the vertices' normals (the field's own, a `body` part) were within 0.02
   degrees of V7, as they should be: the same differences.
-- **V8 (thin).** On the line of V7 within `± h` (the mesher's cell, from the build's `cell_m`), four
-  readings at `±h/2` and `±h`: certified signs `+ − +` or `− + −` mean `Z` crosses the line at least
-  twice within that span, so the solid (or the gap) there is at most that thick along the line:
-  where one cell's vertex stands for two sheets (7.11's third cause). **Proved given the reading.** No
-  such pattern proves nothing (four samples).
+- **V8 (thin).** On the line of V7 within `± h` (the mesher's cell, from the build's `cell_m`), five
+  readings, in this order along the line: at `−h`, `−h/2`, `0` (the point itself), `+h/2` and `+h`.
+  A sign counts only where it is certified (past the slack at that reading; a reading of 0 or not a
+  number has no sign and is passed over). Where the certified signs change at least twice (`+ − +`
+  or `− + −` in order, signless readings passed over), `Z` crosses the line at least twice within
+  that span, so the solid (or the gap) there is at most that thick along the line: where one cell's
+  vertex stands for two sheets (7.11's third cause). **Proved given the reading.** Fewer than two
+  changes prove nothing (five samples). *Why five and not four* (the lead's decision of 2026-12-11
+  on the builder's finding, not reviewed as text before it was coded; the item's review covers
+  it): two changes of certified sign among readings within `±h` on one line show, by the field's
+  continuity, that `Z` crosses the line at least twice within `2h`, however many readings are
+  taken, so the fifth reading weakens nothing. Without it a sheet thinner than half a cell along
+  the line is missed whenever the point stands between its two faces, which is where the mesher
+  puts a cell's one vertex and where the centroid of every turned face of a slab under a cell
+  thick was found (8a.4's builder, on the pinned 0.72-cell slab at detail 32, tilt (20, 30, 0):
+  2 of 368 turned faces read thin by the four readings at `±h/2` and `±h`, and 365 of 368 by the
+  five). For a vertex (this section's own use), the reading at the point is passed over where it
+  lies within the slack and counts wherever the vertex is certified off the surface (4,262 of
+  12,297 vertices — about a third — on the median man's `lods[0]` in the D2 probe above), where it
+  can add a sign change.
 
 **Per face** (each triangle of the level):
 
@@ -1515,7 +1530,7 @@ font size against the frame's size; how a link hidden at one end is drawn.
 ### 5. Cost, where it runs, bounds
 
 - **Readings.** A vertex: one for V2, about 6 for the bracket's doubling (measured: 5.87) and about
-  5 more for its bisection (estimate), 6 for V7, 4 for V8, and its parts' own values for V4 and V5
+  5 more for its bisection (estimate), 6 for V7, 5 for V8, and its parts' own values for V4 and V5
   (measured: 6.05 parts met a vertex; reading every part through `part_values`, T13, adds about 15 a
   vertex on a person). A face: `inversa`'s 9, and at a crease up to 118 more. **On
   the median man's `lods[0]`** the vertex readings the probe took (value, slope, bracket by doubling,
@@ -2118,8 +2133,10 @@ class that holds, in this order, and each class's own count is given as well (a 
 several):
 
 1. **thin** (7.11's third cause): on the line through the face's centroid along the slope `inversa`
-   judged it by, four readings at `±h/2` and `±h` (V8's rule, `h` the level's cell) certify `+ − +`
-   or `− + −` in order along the line: **`Z` crosses that line at least twice within the span read**
+   judged it by, five readings at `−h`, `−h/2`, the centroid, `+h/2` and `+h` (V8's rule, `h` the
+   level's cell; five since the lead's decision of 2026-12-11, section 8, V8) give certified signs
+   that change at least twice in order along the line (`+ − +` or `− + −`, a signless reading passed
+   over): **`Z` crosses that line at least twice within the span read**
    (from `−h` to `+h`), so the two crossings are at most `2h` apart. That is what is proved, given the
    reading, **of the field**. It is not proved that two sheets lie nearer than a cell (the crossings
    may be up to two cells apart: review 1, finding 7), nor that the two crossings are why the face
@@ -2137,9 +2154,57 @@ several):
    swapping two corners is), the class does not apply, and the face goes on to the next class.
 4. **unclassed.**
 
+A face may meet the thin rule and the sliver rule at once, and is then thin, the first that holds;
+each rule's own count is kept apart. V8 and the sliver check's `two_sheets_near` (7.11) can
+disagree on one face: V8 does not read the angle between the slopes at the two crossings, which
+`two_sheets_near` does, so a ridge or a notch thinner than a cell along the slope is a thin place
+by V8 even where `two_sheets_near` finds no second sheet (`pelvis_legs`' pinned sliver, below, is
+both).
+
+**V8's blind spot is its direction, not the count of readings** (`rev-inversa/1`, 2026-12-11).
+V8 reads only along the slope `inversa` judged the face by, so thinness across the slope — a thin
+sheet's rim or edge, or a face judged at a crease where the slope is read at the crossing rather
+than the centroid — is missed. On the 52 meshes (418 turned: 360 thin, 17 sliver, 13 other split,
+28 unclassed), of the 58 turned faces not thin, 50 show two crossings within `±h` along the face's
+own normal (49 found by five readings there), while only 2 of the 58 have two crossings along the
+slope that fall between the five readings. Of the 28 unclassed, 22 were judged at a crease, 25
+show two crossings within `±h` along the face's normal or between the slope's readings, 24 have a
+second crossing along the slope between `h` and `2h`, and only 1 shows none (`runestone_t3` mesh 3,
+triangle 1040). Thus "unclassed" mostly means features one to two cells thick, creases and rims
+seen across the slope, not "no thinness". On thick bodies (sphere, box, rounded box, torus,
+capsule and two joined balls, field shifted up to `±0.45 h`), five readings gave 0 false thin in
+about 92,000 face judgements.
+
 Faces not judged are counted apart, with `inversa`'s reason. A level with no cell of its own (a
-simplified one) is classed with the cell of the level it was simplified from, and says so. On a
-sculpt (a prop) there is no counted slack, so the thin class there is **an estimate**, labelled.
+simplified one) is classed with the cell of the level it was simplified from, and says so: the
+answer records the cell it was classed with and whether that cell is the level's own or the cell
+of the level it was simplified from (`cell_of` is what the caller asserts; on a simplified level,
+whose faces are larger than the source cell, `thin` still proves two crossings within `2h` of the
+source cell, but the attribution to the mesher's cell does not hold and `h/16` is a sixteenth of
+a cell the simplified level does not have). On a sculpt (a prop) there is no counted slack, so the
+thin class there is **an estimate**, labelled.
+
+Settled as built (the builder of 8a.4 found the text silent; the lead's decision of 2026-12-11):
+where two or three edges tie for the longest, the last of them in the face's order is taken, as
+`face()` picks its widest corner; a face "holds" an edge where its corners stand at the edge's
+two ends by position, as `by_winding` joins corners (not by vertex index); a reading's sign is
+certified only past the slack at that reading (with no slack counted, a reading's sign is its own,
+and 0 or not a number has none).
+
+**Owed (`rev-inversa/1`, 2026-12-11):**
+
+- *Face-normal line count:* a second five-reading line along the face's own normal, reported as a
+  count of its own and **not** folded into `thin` (a tangent line at depth `d` crosses a convex
+  surface of radius `R` twice within `±h` when `d < h²/(2R)`, so its false positives on thick
+  curved bodies must be measured first).
+- *Bracket search between readings:* on a 1-Lipschitz field, no crossing lies between two readings
+  where `|v_i| + |v_j| ≥ |x_i − x_j| + 2σ`; otherwise halve up to `k` halvings (at most `4 · 2^k`
+  readings), giving "no sheet thicker than `h/2^(k+1) + 2σ` along this line" (proved on a body, an
+  estimate on a sculpt).
+- *Thin sub-kind:* `thin` lumps together a thin sheet, a ridge or notch, a gap and two bodies,
+  whose mesher mends differ (finer cell; sharp-feature vertex; meshing per part); report the
+  crossings' brackets (free from the five readings), the angle between slopes at the two crossings
+  (`two_sheets_near`'s measure, about 12 readings), and on a body `cujus` at both crossings.
 
 #### 4. The report
 
@@ -2442,16 +2507,36 @@ and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
   bracket, `s_max` and `ρ`).
 - **8a.4 Turned faces by class** (part 3). `inversa.rs` (`classify`, beside `against_field`) and
   `inversa/tests.rs`; not the mesher. *Tests:* a slab thinner than a cell, meshed, **with its count
-  of turned faces pinned and above 0** (review 1, finding 12: with none the test holds nothing), each
-  of them thin; `pelvis_legs`' pinned sliver a sliver; a quad folded by hand, its least altitude
+  of turned faces pinned and above 0** (review 1, finding 12: with none the test holds nothing),
+  every one of them whose five readings are certified thin, the share that is thin pinned exactly,
+  and each face not thin counted with its reason (a reading passed over: 0 or not a number, or
+  within the slack) (restated by the lead's decision of 2026-12-11: under V8's four readings the
+  claim "each of them thin" was refuted by the builder, 2 of 368). **Settled after `rev-inversa/1`
+  (2026-12-11):** on the test's slab (detail 32, 0.72 cells thick) the five readings call 365 of
+  368 thin; the other three (triangles 4, 5531 and 5536) are **rim faces** of the slab, not a
+  separate sliver cause — their slope line lies in the slab's plane and leaves through the rim
+  (readings at `−h` and `−h/2` equal at `−0.004325` and `−0.004326` m, then rising at unit rate,
+  five certified readings `− − − + +`, one change), their own normals stand 91.6°, 128.6° and
+  94.1° from that line (5531 and 5536 read thin along their own normals; 4 does not), and their
+  sliver altitude is only the rim squeezed; the rule stands and the test pins the 365 and names
+  the three rim faces; `pelvis_legs`' pinned sliver
+  thin with the sliver rule also met (the class is the first that holds, part 3); a quad folded by
+  hand, its least altitude
   about `h/4`, whose other split faces out, other split; a quad whose other split gives `(a, b, d)`
   right and `(a, d, c)` turned, not other split; a face whose longest edge is open, and one whose
   longest edge three faces hold, not other split (part 3); a face turned by hand on a ball (two
   corners swapped, so its longest edge is wound the same way by both faces) unclassed; the 52
-  meshes' 418 and 16 unmoved, their classes reported. *Seeds:* the thin rule satisfied by one
+  meshes' 418 and 16 unmoved, their classes reported; a level classed with the cell of the level
+  it was simplified from says so. *Seeds:* the thin rule satisfied by one
   crossing (`+ −`: the hand-turned face on the ball is then called thin); the sliver's `h/16` taken as
   `h/1.6` (the folded quad, at `h/4`, is then called a sliver); the other split's check reading one
-  triangle of the two, `(a, b, d)` (the quad with one face turned is then called other split). Waits
+  triangle of the two, `(a, b, d)` (the quad with one face turned is then called other split); V8
+  without its reading at the point (the slab's faces are then not thin); the record of a simplified
+  level dropped (the answer then says the cell is the level's own); slack doubled (caught by a V8
+  case whose slack sits between a reading's depth and half of it); the first tied longest edge
+  taken instead of the last (caught by an isosceles turned face with two exact tied longest edges
+  whose class depends on which edge is taken); corners joined by index rather than position
+  (caught by the folded quad with duplicated vertex indices on its second face). Waits
   for item 5; shares V8's rule with item 11 (whichever lands first owns it).
 - **8a.5 `vitia`: the report** (part 4; section 8's item 10, its aggregates). New
   `crates/specula-model/src/nervus/vitia.rs`, **public** (its report and its entry point), so that
