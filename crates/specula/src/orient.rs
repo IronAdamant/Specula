@@ -62,13 +62,14 @@ pub fn kind_label(path: &str, k: FileKind) -> Option<&'static str> {
         FileKind::Recipe => "recipes",
         FileKind::Glb | FileKind::Gltf => "models",
         FileKind::Png => "images",
-        FileKind::Sound | FileKind::Wav | FileKind::Ogg => "sounds",
-        FileKind::Music => "music",
+        FileKind::Sound | FileKind::Wav | FileKind::Ogg | FileKind::VoicePack => "sounds",
+        FileKind::Music | FileKind::MusicSet => "music",
         FileKind::UiScreen | FileKind::UiTheme => "interface",
         FileKind::Strings => "strings",
         FileKind::Timeline => "timelines",
         FileKind::AnimSet => "animations",
         FileKind::Style | FileKind::StyleRules => "styles",
+        FileKind::Story | FileKind::Reputation | FileKind::Rpg => "stories",
         // (A module, a game's rule set, is listed once, by its Cargo.toml: its sources and data
         // are its parts.)
         FileKind::Cargo => "modules",
@@ -78,7 +79,7 @@ pub fn kind_label(path: &str, k: FileKind) -> Option<&'static str> {
 }
 
 /// The labels in the order the orientation and the catalogue give them.
-pub const LABELS: [&str; 12] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "modules"];
+pub const LABELS: [&str; 13] = ["recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "stories", "modules"];
 
 /// The label of a file the store does not hold (`project::Unmirrored`), in the counts of what is
 /// left out: [`kind_label`], and for the kinds told on lines of their own or by their module,
@@ -97,8 +98,8 @@ pub fn left_out_label(path: &str, k: FileKind) -> Option<&'static str> {
 
 /// The labels of what is left out, in the order they are said: [`LABELS`], then the rest of
 /// [`left_out_label`]'s.
-pub const LEFT_OUT_LABELS: [&str; 16] = [
-    "recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "modules", "game file", "notes", "style folder", "module files",
+pub const LEFT_OUT_LABELS: [&str; 17] = [
+    "recipes", "models", "images", "sounds", "music", "interface", "strings", "timelines", "animations", "effects", "styles", "stories", "modules", "game file", "notes", "style folder", "module files",
 ];
 
 /// A listed file's folder and name: a module's `Cargo.toml` is named by its module's folder

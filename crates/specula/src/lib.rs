@@ -16,6 +16,7 @@
 pub mod authority;
 pub mod audio_service;
 mod audio_tools;
+mod fabula_tools;
 pub mod jobs;
 mod balance_tools;
 mod approved;
@@ -779,6 +780,8 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     specula_logic::disk::set_hook(disk::logic_admit, disk::logic_wrote);
     let content = Arc::new(blobs::ContentStore::open(&cache_dir.join(blobs::CONTENT_DIR)).map_err(|e| format!("content store: {e}"))?);
     disk::book().add_pruner(disk::Category::Content, content.pruner());
+    audio.set_content(Arc::clone(&content));
+    engine.audio = Some(Arc::clone(&audio));
     engine.project.set_content(Arc::clone(&content));
     engine.content = Some(Arc::clone(&content));
     if let Some(name) = args.world {
@@ -1435,6 +1438,8 @@ struct Engine {
     project_retry: Instant,
     /// Binary project files' bytes (see [`blobs`]); set at start.
     content: Option<Arc<blobs::ContentStore>>,
+    /// The engine's audio service (shared with the hosted game and audio/music-set tools).
+    audio: Option<Arc<audio_service::AudioService>>,
     /// The disk budget's view of the project store and what the content store must keep, as last
     /// worked out: (files revision, last journal entry), and when.
     disk_seen: Option<(u64, u64)>,
@@ -1678,6 +1683,7 @@ impl Engine {
             project: project::Disk::default(),
             project_retry: Instant::now(),
             content: None,
+            audio: None,
             disk_seen: None,
             disk_last: Instant::now(),
             evidence: Default::default(),
@@ -1977,11 +1983,23 @@ impl Engine {
         }
     }
 
+    /// Mirrors updated project audio/story/music-set/voice-pack entries into the audio service
+    /// whenever the store's revision advances (one u64 compare when unchanged; zero disk I/O).
+    fn sync_audio_project(&self) {
+        if let Some(audio) = &self.audio {
+            let rev = self.world.files_revision();
+            if rev != audio.project_revision() {
+                audio.sync_project_files(rev, self.world.files());
+            }
+        }
+    }
+
     /// Turns the real time since the last call into whole ticks and runs them.
     /// Runs the ticks due. Inside a request (`time_control step`) the ticks are the
     /// simulation's, not the caller's call: commits they make (held input firing as its holder)
     /// aren't counted toward one call, one commit.
     fn advance_clock(&mut self) {
+        self.sync_audio_project();
         let paused = self.swarm.pause_dispatch();
         self.advance_clock_ticks();
         self.swarm.resume_dispatch(paused);
@@ -3165,6 +3183,7 @@ impl Engine {
             self.pump_builds(None);
             self.poll_saves();
             self.project_pump();
+            self.sync_audio_project();
             self.project_landing_pump();
             self.pump_store_held(server);
             self.taste_pump();
@@ -3433,6 +3452,7 @@ impl Engine {
             }
             self.poll_saves();
             self.project_pump();
+            self.sync_audio_project();
             self.project_landing_pump();
             self.pump_store_held(server);
             self.taste_pump();

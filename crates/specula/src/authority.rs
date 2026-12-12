@@ -135,6 +135,8 @@ pub enum Site {
     GiThreads,
     /// audio_settings with changes (bus volumes and ducking are what everyone hears).
     AudioSettings,
+    /// music_set_play with changes (live music playback is what everyone hears).
+    MusicSetPlay,
     /// text_edit window_focus: pointing the human's keyboard (and clipboard) at a text entity.
     WindowFocus,
     /// security_incidents and security_clear: the input monitor's log and clearing it (lead).
@@ -163,7 +165,7 @@ impl Site {
             Site::HelloRole => "role_not_granted",
             Site::HelloGrantBound => "grant_bound",
             Site::HelloReservedName => "name_reserved",
-            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::WindowFocus | Site::Security | Site::NativeCode => "lead_only",
+            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode => "lead_only",
             Site::SecurityKept => "owner_kept",
             Site::WindowScreen => "not_allowed",
             Site::HumanInput => "human_input",
@@ -203,6 +205,7 @@ impl Site {
             Site::GiThreads => "gi_bake.threads",
             Site::EditorInput => "editor_input",
             Site::AudioSettings => "audio_settings",
+            Site::MusicSetPlay => "music_set_play",
             Site::WindowFocus => "text_edit.window_focus",
             Site::Security => "security",
             Site::SecurityKept => "security_clear.kept",
@@ -713,8 +716,10 @@ pub fn access(tool: &str) -> Option<Access> {
         // Posts one plan of board tasks (task_plan's store rules).
         "l10n_tasks" => Owned(Store::Board),
         // Hearing (docs/design/AUDIO.md): what played and how loud, from the engine's audio.
-        "audio_played" | "audio_levels" => ReadOnly,
+        "audio_played" | "audio_levels" | "music_set_check" => ReadOnly,
         "audio_preview" => Open("renders or decodes a sound offline and measures it; its optional WAV and picture are new files in the captures folder; nothing shared changes"),
+        // Narrative, reputation, RPG and honest speech coverage (docs/design/GAME_SYSTEMS.md).
+        "story_check" | "voice_status" => ReadOnly,
         // The world, through the write policy.
         "world_spawn" | "world_set" | "world_delete" | "world_batch" | "world_env" | "world_undo" | "world_place" | "tilemap_set" | "text_edit" | "nav_agent" | "ai_set"
         | "model_collider" | "anim_set" | "ragdoll_set" | "physics_impulse" | "procgen_terrain" | "procgen_scatter" => World("world"),
@@ -782,9 +787,9 @@ pub fn access(tool: &str) -> Option<Access> {
         // Authority.
         // trace_settings: engine-wide changes are the lead's; scope "session" is the caller's own view.
         "swarm_settings" | "stream_settings" | "tools_scope" | "trace_settings" | "gi_settings" => Lead,
-        // Bus volumes and duck rules change what every agent and the human hear: the lead's to
-        // change (Site::AudioSettings); anyone reads them.
-        "audio_settings" => Lead,
+        // Bus volumes, duck rules and live music set changes affect what every agent and the human
+        // hear: the lead's to change (Site::AudioSettings, Site::MusicSetPlay); anyone reads them.
+        "audio_settings" | "music_set_play" => Lead,
         "review_decide" | "review_screen" => Reviewer,
         // Simulated window input: the editor's edits are the window's human's (window:owner), so
         // only the owner may drive it (docs/design/EDITOR.md, "Agents driving the editor").

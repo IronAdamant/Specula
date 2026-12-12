@@ -15,6 +15,7 @@
     "settings.settings": "Settings",
     "settings.volume": "Volume: {setting.volume}",
     "settings.language": "Language: {setting.language.text}",
+    "settings.captions": "Captions: {setting.captions.text}",
     "settings.back": "Back",
     "won.title": "You won",
     "lost.title": "You lost",

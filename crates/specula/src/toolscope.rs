@@ -90,7 +90,7 @@ pub const FAMILIES: &[Family] = &[
     fam("vfx", "particles, effects and decals", &["vfx_"], &[]),
     fam("timeline", "cutscenes as data: camera rails, entity tracks, cues and subtitles; play, scrub, preview, rail checks", &["timeline_"], &[]),
     fam("gi", "baked global illumination: bake probe volumes, check them, the runtime tier", &["gi_"], &[]),
-    fam("audio", "hearing: what played, loudness and peaks per bus, offline previews, bus settings", &["audio_"], &[]),
+    fam("audio", "hearing: what played, loudness and peaks per bus, offline previews, music sets, bus settings", &["audio_", "music_set_"], &[]),
     fam("logic", "game logic modules (Rust): build, reload, inspect, drive", &["logic_"], &[]),
     fam("ui", "the interface as data: widget trees, outlined captures, a player's input, measured checks", &["ui_"], &[]),
     fam("memory", "what the project remembers: notes kept with it, the brief every agent is given, why a file is as it is", &["memory_"], &[]),
@@ -103,6 +103,7 @@ pub const FAMILIES: &[Family] = &[
     fam("exemplar", "the library of sample assets: kinds made by code from measured numbers, a seed a specimen; a copy taken into the project", &["exemplar_"], &[]),
     fam("elementa", "fire, cold and wetness in the simulation: what is tracked and burning, the limits, a prediction", &["elementa_"], &[]),
     fam("effectus", "the library of effects: fire, smoke, explosions, sparks... by name, changed by numbers, each one's cost before it is spawned", &["effectus_"], &[]),
+    fam("story", "stories, reputation, RPG checks, honest voice coverage", &["story_", "voice_"], &[]),
 ];
 
 /// The catalog line of the hosted game's family.
@@ -361,8 +362,12 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("gi_settings", "the GI tier (off/low/high) and residency"),
     ("audio_played", "what played lately: name, bus, who, when"),
     ("audio_levels", "LUFS, peaks, overs, silence per bus; streams"),
-    ("audio_preview", "render a sound, piece or file offline; measure"),
+    ("audio_preview", "render sound, piece, file or babble; measure"),
     ("audio_settings", "bus volumes and duck rules (lead to change)"),
+    ("music_set_check", "audit music set cues offline (LUFS, peaks)"),
+    ("music_set_play", "read or switch live music set/mood (lead)"),
+    ("story_check", "validate stories, rep, RPG; 4096-state solver"),
+    ("voice_status", "honest speech coverage from real files"),
     ("terrain_info", "how a terrain is drawn; collider check"),
     ("terrain_edit", "sculpt and paint a terrain recipe"),
     ("logic_build", "build and hot-reload a module (lead; others propose)"),
