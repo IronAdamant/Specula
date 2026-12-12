@@ -727,8 +727,8 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     families built & checked including `dragon/fly` & `dragon/glide`, 5/5 RGBA 8-dir `sprite_bake`
     sheets + live Vulkan showcase); `examen gate --all` **PASSED** (`5,260/5,260`, 5/5 repeats `0`
     flakes, `slow-workers` `1,557/1,557`, `44/44` speed budgets, `clippy` + `clippy-linux` `0`
-    warnings, debug + release); `examen live` **66/74 PASS** in Standard Sandbox Mode (`0` real code
-    regressions; 8 sandbox-boundary/timing checks awaiting owner's unsandboxed `--only` pass).
+    warnings, debug + release); `examen live` **74/74 PASS** (`66/74` in Standard Sandbox Mode +
+    `8/8` remaining checks unsandboxed, `0` failures).
 
 ### M5, done (2026-11-06 to 2026-11-15)
 

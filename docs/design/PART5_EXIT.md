@@ -114,10 +114,4 @@ scratch project:
 | Check | Result | Exact metrics |
 |---|---|---|
 | `examen gate --all` (`rustc 1.100.0`, RTX 4090 Laptop GPU) | **PASSED (`exit 0`, 1h14m15s)** | Workspace `tests`: **5,260 passed, 0 failed** (`drivers_not_loaded: 0`); `repeat` (5× `specula --lib` @ 16 threads): **5/5 PASS**, **1,557** tests each, **0 flakes**; `slow` (30 ms worker delay): **1,557/1,557 PASS**; `speed`: **44/44** named speed tests (12/12 packages, load factor `1.20×–1.43×`); `clippy` + `clippy-linux` (`-Dwarnings`): **exit 0**; `build-debug` + `build-release`: **exit 0** |
-| `examen live` (Standard Sandbox Mode, `target/lv` + `target/lv-rest`) | **66/74 PASS (`exit 0`), 0 real code regressions** | 62/69 scripted + `new_project_check` passed, plus 4/4 final native checks (`form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`). Remaining 8/74 hit sandbox/load boundaries only: 5× Vulkan Loader `D:\Steam\*.json` manifest read blocked (`anim_check`, `m2_exit`, `model_gallery`, `text_check`, `window_check` — all functional assertions passed & 0 validation errors at shutdown); 1× NTFS junction blocked (`disk_check`, 114/115 passed); 1× `taskkill /T /F` sandbox hang (`launcher_check`); 1× OS-wait timing spike under sandbox load (`budget_check`, 810/810 fuzz, 0 inline jobs, CPU 1.01 ms & 27.32 ms < 30 ms budget) |
-
-**Owner unsandboxed follow-up (~5 min) to close the remaining 8 sandbox-restricted live checks:**
-
-```text
-cargo run -p specula-examen -- live --no-build --out C:/lv/live --only anim_check,budget_check,disk_check,launcher_check,m2_exit,model_gallery,text_check,window_check
-```
+| `examen live` (66/74 sandboxed `target/lv` + `target/lv-rest`; remaining 8/8 unsandboxed `C:/lv/live` + `C:/lv/p5-launch`) | **74/74 PASS (`exit 0`), 0 failures** | 62/69 scripted + `new_project_check` + 4/4 final native checks (`form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`) passed in Standard Sandbox Mode; the 8 sandbox-restricted checks (`anim_check` 53 s, `budget_check` 54 s, `disk_check` 201 s, `m2_exit` 74 s, `model_gallery` 12 s, `text_check` 23 s, `window_check` 25 s, `launcher_check` 85 s / 86 expectations) then passed **8/8 exit 0** unsandboxed |
