@@ -306,14 +306,14 @@ pub fn resolve_music_set(set_id: &str, snapshot: &Arc<ProjectAudioSnapshot>) -> 
     let direct = format!("music_sets/{set_id}.json");
     if let Some(text) = snapshot.texts.get(&direct) {
         let set = MusicSet::parse(text)?;
-        let assets: Arc<dyn AudioAssets> = Arc::clone(snapshot);
+        let assets: Arc<dyn AudioAssets> = snapshot.clone();
         return Ok((set, assets, "project"));
     }
     for (rel, text) in &snapshot.texts {
         if rel.starts_with("music_sets/") && rel.ends_with(".json") {
             if let Ok(set) = MusicSet::parse(text) {
                 if set.id == set_id {
-                    let assets: Arc<dyn AudioAssets> = Arc::clone(snapshot);
+                    let assets: Arc<dyn AudioAssets> = snapshot.clone();
                     return Ok((set, assets, "project"));
                 }
             }
@@ -427,21 +427,21 @@ impl LazyMusicStream {
         LazyMusicStream { name, cue, assets, inner: None, failed: false, scratch: Vec::new(), in_buf: Vec::new(), in_pos: 0.0, in_eof: false }
     }
 
-    fn ensure_open(&mut self) -> Result<Option<&mut Box<dyn StreamSource>>, AudioError> {
-        if self.failed {
-            return Ok(None);
+    fn ensure_open(&mut self) -> Result<(), AudioError> {
+        if self.failed || self.inner.is_some() {
+            return Ok(());
         }
-        if self.inner.is_none() {
-            let provider = DefaultMusicSetProvider::new(Arc::clone(&self.assets));
-            match provider.open_cue(&self.cue) {
-                Ok(src) => self.inner = Some(src),
-                Err(e) => {
-                    self.failed = true;
-                    return Err(e);
-                }
+        let provider = DefaultMusicSetProvider::new(Arc::clone(&self.assets));
+        match provider.open_cue(&self.cue) {
+            Ok(src) => {
+                self.inner = Some(src);
+                Ok(())
+            }
+            Err(e) => {
+                self.failed = true;
+                Err(e)
             }
         }
-        Ok(self.inner.as_mut())
     }
 }
 
@@ -460,7 +460,8 @@ impl StreamSource for LazyMusicStream {
         if want == 0 {
             return Ok(0);
         }
-        let Some(src) = self.ensure_open()? else {
+        self.ensure_open()?;
+        let Some(src) = self.inner.as_mut() else {
             return Ok(0);
         };
         let src_rate = src.rate();
@@ -471,9 +472,8 @@ impl StreamSource for LazyMusicStream {
             }
             self.scratch.resize(want, 0.0);
             let n = src.read(&mut self.scratch[..want])?;
-            for (dst, &s) in out.chunks_exact_mut(2).zip(&self.scratch[..n]) {
-                dst[0] = s;
-                dst[1] = s;
+            for (dst, &s) in out.as_chunks_mut::<2>().0.iter_mut().zip(&self.scratch[..n]) {
+                *dst = [s, s];
             }
             return Ok(n);
         }
@@ -558,7 +558,7 @@ struct LazyVoiceStream {
 impl LazyVoiceStream {
     fn resolve_on_worker(&mut self) -> Result<(), AudioError> {
         self.resolved = true;
-        let assets: Arc<dyn AudioAssets> = Arc::clone(&self.snapshot);
+        let assets: Arc<dyn AudioAssets> = self.snapshot.clone();
         let mut pack_provider = VoicePackProvider::new(assets);
         for (rel, text) in &self.snapshot.texts {
             if let Some(prefix) = rel.strip_suffix("/pack.json").filter(|p| p.starts_with("voices/")) {

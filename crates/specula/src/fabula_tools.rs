@@ -688,7 +688,7 @@ fn run_music_set_check(snapshot: &Arc<ProjectAudioSnapshot>, set_name: Option<&s
                 ]));
             }
             Ok(set) => {
-                let assets: Arc<dyn AudioAssets> = Arc::clone(snapshot);
+                let assets: Arc<dyn AudioAssets> = snapshot.clone();
                 let provider = DefaultMusicSetProvider::new(assets);
                 match audit_music_set(&set, &provider, max_seconds) {
                     Ok(report) => {

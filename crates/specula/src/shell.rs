@@ -1145,7 +1145,7 @@ impl Shell {
             Phase::Title => "title".to_owned(),
             Phase::Ended(Ended::Won) => "victory".to_owned(),
             Phase::Ended(Ended::Lost) => "defeat".to_owned(),
-            Phase::Running | Phase::Paused => self.module_music_mood.clone().unwrap_or_else(|| "explore".to_owned()),
+            Phase::Running | Phase::Paused | Phase::Ended(Ended::Running) => self.module_music_mood.clone().unwrap_or_else(|| "explore".to_owned()),
         };
         (set, mood)
     }

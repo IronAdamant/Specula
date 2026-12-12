@@ -355,7 +355,7 @@ fn render_babble(spec: &Json, max_s: f64) -> Result<Rendered, String> {
         None => Manner::Neutral,
         Some(m) => Manner::from_story_manner(m).ok_or_else(|| format!("unknown babble manner '{m}'"))?,
     };
-    let lip_flap_fps = int_arg(spec, "lip_flap_fps", babble::MIN_LIP_FLAP_FPS as i64, babble::MAX_LIP_FLAP_FPS as i64)?.unwrap_or(babble::DEFAULT_LIP_FLAP_FPS as i64) as u32;
+    let lip_flap_fps = int_arg(spec, "lip_flap_fps", babble::MIN_LIP_FLAP_FPS as u64, babble::MAX_LIP_FLAP_FPS as u64)?.unwrap_or(babble::DEFAULT_LIP_FLAP_FPS as u64) as u32;
     let opts = BabbleOptions { sample_rate: babble::DEFAULT_SAMPLE_RATE, max_duration_s: (max_s as f32).min(babble::MAX_BABBLE_S), lip_flap_fps };
     let rendered = babble::synthesize_with_options(speaker, line_id, text, &profile, manner, opts).map_err(|e| format!("'babble': {e}"))?;
     let peak_open = rendered.envelope.samples.iter().map(|&(_, v)| v).fold(0.0f32, f32::max);
