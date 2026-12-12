@@ -155,14 +155,14 @@ fn kind(name: &str, size: &str, rest: &str) -> Resolved {
 }
 
 /// Review 2, finding 6: kinds written from published figures (research C1 and the round-seven
-/// check), with lengths' coefficients of variation of 4 to 12 per cent, are accepted and build
-/// whole at 16 seeds each. (The box creature is not any of these animals: these are its numbers
+/// check), with legs' spreads of the engine's own (no delivered file gives these animals' legs a
+/// coefficient of variation), are accepted and build whole at 16 seeds each. (The box creature is not any of these animals: these are its numbers
 /// at their sizes and spreads, the test that the plan's ranges are its geometry's and not a
 /// typical size.)
 #[test]
 fn kinds_of_published_sizes_are_accepted_and_build_whole() {
     let style = Style::parse(STYLE).unwrap();
-    let legs = |cv: f64| format!(r#""legs": {{"spread": {cv}, "own": "a length's spread of {cv}: research R7-CHECK (f), lengths' CV 4 to 12 per cent"}}"#);
+    let legs = |cv: f64| format!(r#""legs": {{"spread": {cv}, "own": "a length's spread of {cv}: the engine's own, chosen for this test (no delivered file gives a CV of these legs)"}}"#);
     let kinds = [
         // A cat: Poradowski et al. 2024, Table 1 (all cats, n 37: 25.98 cm, SD 2.57: CV 9.9);
         // the trunk as Day and Jayne 2007's intergirdle distance (32 cm, range 26 to 44).

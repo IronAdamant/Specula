@@ -45,7 +45,7 @@ pub mod skeleton;
 pub mod skin;
 
 pub use animator::{Animator, FiredEvent, Layer, LayerMode, Playback, RootMotion, MAX_LAYERS};
-pub use clip::{Channel, Clip, Curve, Event, Interp, Keys, LoopMode, Track};
+pub use clip::{Channel, Clip, Curve, Event, Interp, Keys, LoopMode, Track, Turned};
 pub use error::{AnimError, AnimErrorCode};
 pub use math::Transform;
 pub use set::{AnimSet, ClipId, MaskId};

@@ -25,6 +25,16 @@ use std::path::Path;
 /// flare, the first order's aim at the crown's top and cards in whole sprays of three, larger
 /// cards, and the spruce in twenty whorls of four that droop low; nothing of the box creature
 /// moved.
+/// The machines' rows were added on 2026-11-28 (stage M's first slice: the cart, the car and the
+/// truck of the plan `wheeled`). They moved on 2026-12-10 (review rev-machina/1, findings 3 and
+/// 7): every kind's file changed, and a specimen's description names its file's hash, so all
+/// twelve rows moved; the cart by its reasons alone (no number changed), the car by its size,
+/// wheelbase and overhangs (the Corolla hatchback's) and its steering lock (35.69), the truck by
+/// its wheelbase (3.7204) and its lock (40.32). The box creature's rows did not move. The truck's
+/// four rows moved again on 2026-12-11 (review rev-machina/3, finding 6): its file's
+/// `wheel_radius` reason now prints the relation's gap in its formula (no number changed), and a
+/// specimen's description names its file's hash; before, 0x024bc444b39a1a6d, 0x546fdd0a67bfa6a1,
+/// 0xdaa73e69f0653973 and 0x8f203a8c56175129.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -45,6 +55,18 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("norway_spruce", Some(0), 0xd460ee9dff25c082),
     ("norway_spruce", Some(1), 0xded990fa41e19801),
     ("norway_spruce", Some(7), 0x831f37c257b8055f),
+    ("hand_cart", None, 0xf0b9149ae75df7be),
+    ("hand_cart", Some(1), 0xc3d37cc174fa17c6),
+    ("hand_cart", Some(7), 0x765988440bf78741),
+    ("hand_cart", Some(42), 0x394bf8a74e26f138),
+    ("small_car", None, 0xa892096743430295),
+    ("small_car", Some(1), 0x0c2508fa24f3d30e),
+    ("small_car", Some(7), 0x5ca0be45cfa8095d),
+    ("small_car", Some(42), 0x7e3e5e32f5c5a7e9),
+    ("flatbed_truck", None, 0x755fd6ea5e611c1e),
+    ("flatbed_truck", Some(1), 0x774c37ca866d048d),
+    ("flatbed_truck", Some(7), 0x335d3ee96d51ced4),
+    ("flatbed_truck", Some(42), 0xc87810aa82d5eec8),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {
@@ -102,5 +124,16 @@ fn every_file_of_the_folder_is_built_in_and_nothing_built_in_is_missing() {
     for ((p, disk), (_, built)) in on_disk.iter().zip(&table) {
         // (A checkout may hold CRLF; the built text is the file's bytes at build time.)
         assert_eq!(disk.replace("\r\n", "\n"), built.replace("\r\n", "\n"), "{p}");
+    }
+}
+
+/// A specimen is the same bytes each time it is written (the machines' kinds, at their mean and
+/// two seeds).
+#[test]
+fn a_specimen_is_the_same_bytes_twice() {
+    for name in ["hand_cart", "small_car", "flatbed_truck"] {
+        for seed in [None, Some(3), Some(77_777)] {
+            assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
+        }
     }
 }

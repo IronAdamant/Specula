@@ -49,3 +49,5 @@ mod tests_reach;
 mod tests_table;
 #[cfg(test)]
 mod tests_tree;
+#[cfg(test)]
+mod tests_wheeled;

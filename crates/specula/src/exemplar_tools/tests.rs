@@ -62,7 +62,7 @@ fn every_name_and_alias_answers_short_at_any_seed_and_full_under_the_ceiling() {
         let full = ok("exemplar_get", &format!(r#"{{"name": "{name}", "seed": 3, "full": true}}"#));
         assert!(full.to_string().len() <= MAX_ANSWER_BYTES);
         let recipe = full.get("recipe").and_then(Json::as_str).unwrap();
-        // (Clips where the plan has motions, the box creature's; a row for each of the plan's numbers.)
+        // (Clips where the plan has motions, e.g. box_creature and wheeled; a row for each of the plan's numbers.)
         let plan = library::find(&name).unwrap().resolved().unwrap().plan;
         assert!(recipe.contains("seed 3") && full.get("kind_file").is_some(), "{name}");
         assert_eq!(full.get("anims").is_some(), !plan.motions().is_empty(), "{name}");
@@ -253,7 +253,7 @@ fn a_new_projects_style_resolves_the_library_kinds_roles() {
     for e in library::ENTRIES {
         check_kind(e.text, &|_| None, &style, e.path).unwrap_or_else(|x| panic!("{}: {x}", e.path));
     }
-    for role in ["coat", "underside", "eye", "claw", "bark", "leaf", "hull", "panel", "glass"] {
+    for role in ["coat", "underside", "eye", "claw", "bark", "leaf", "hull", "panel", "glass", "tyre"] {
         assert!(style.role(role, Some("#808080")).is_ok(), "{role}");
     }
     for p in specula_exemplaria::plans::PLANS {

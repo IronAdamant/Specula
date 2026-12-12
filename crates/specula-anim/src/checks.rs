@@ -13,6 +13,7 @@
 //! | `pops` | at a transition: the largest per-frame joint jump beyond what the states moved on their own, scaled to a 1.8 m figure (a giant's hand may travel further in a frame than a person's) | cm/frame |
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
+//! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, its speed from the hub's velocity and the wheel's angular velocity (read from its rotation across the interval; the chain read in f64 from the stored keys), against the ground the clip travels over, in the ground plane; at each frame against the greater of `rolling_cm_s` (the floor) and `rolling_ratio` times that wheel's hub's ground speed at that frame (a slip ratio), raised by what the keys' rounding and the translations' single precision cannot tell (`precision_cm_s`); the worst frame by its slip over its limit (a roll keyed under about 48 keys a turn slips between its keys as it is played, and this reads it: `keys_per_turn_least` in its detail) | cm/s |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -32,6 +33,8 @@
 //! root_drift_cm = 2.0
 //! loop_seam_mm = 1.0
 //! leap_apex_cm = 5.0
+//! rolling_cm_s = 1.0
+//! rolling_ratio = 0.002
 //! sample_hz = 60
 //!
 //! [motion.allow]          # what a subject is exempt from: "rig/subject" (* matches anything)
@@ -67,7 +70,7 @@ pub const MAX_FRAMES: usize = 2400;
 /// Most notes a report's JSON lists.
 pub const MAX_NOTES: usize = 16;
 /// Check names, in report order.
-pub const CHECKS: [&str; 9] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex"];
+pub const CHECKS: [&str; 10] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex", "rolling"];
 
 /// Thresholds (the `[motion]` table of `style.toml`).
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +84,11 @@ pub struct MotionRules {
     pub root_drift_cm: f32,
     pub loop_seam_mm: f32,
     pub leap_apex_cm: f32,
+    /// A wheel's contact point's fastest speed against the ground (`rolling`).
+    pub rolling_cm_s: f32,
+    /// `rolling`'s slip ratio: past the floor, the limit at a frame is this share of the wheel's
+    /// hub's ground speed at that frame.
+    pub rolling_ratio: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -102,6 +110,8 @@ impl Default for MotionRules {
             root_drift_cm: 2.0,
             loop_seam_mm: 1.0,
             leap_apex_cm: 5.0,
+            rolling_cm_s: ROLLING_CM_S,
+            rolling_ratio: ROLLING_RATIO,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -135,6 +145,8 @@ impl MotionRules {
                 "root_drift_cm" => r.root_drift_cm = num(0.0, 1e5)?,
                 "loop_seam_mm" => r.loop_seam_mm = num(0.0, 1e5)?,
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
+                "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
+                "rolling_ratio" => r.rolling_ratio = num(0.0, 1.0)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -162,7 +174,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_ratio, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -191,6 +203,7 @@ impl MotionRules {
             "floating" => self.floating_cm,
             "hover" => 0.0,
             "leap_apex" => self.leap_apex_cm,
+            "rolling" => self.rolling_cm_s,
             "ground_penetration" => self.ground_penetration_cm,
             "joint_limits" => self.joint_limits_deg,
             "pops" => self.pops_cm,
@@ -211,6 +224,8 @@ impl MotionRules {
             ("root_drift_cm", Json::Num(self.root_drift_cm as f64)),
             ("loop_seam_mm", Json::Num(self.loop_seam_mm as f64)),
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
+            ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
+            ("rolling_ratio", Json::Num(self.rolling_ratio as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -456,7 +471,13 @@ impl Ctx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn check(&self, out: &mut Report, check: &'static str, value: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
-        let limit = self.rules.limit(check);
+        self.check_at(out, check, value, self.rules.limit(check), unit, at_s, bone, detail);
+    }
+
+    /// As [`Ctx::check`], against a limit the check computed itself (`rolling`'s, which follows
+    /// each wheel's hub's speed at the frame).
+    #[allow(clippy::too_many_arguments)]
+    fn check_at(&self, out: &mut Report, check: &'static str, value: f32, limit: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
         let exempt = self.allows(check, None);
         let passed = exempt || (value.is_finite() && value <= limit);
         out.checks.push(Check {
@@ -844,8 +865,613 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
     joint_limits(&ctx, &s, &limits_of(set), &mut out);
     loop_and_drift(&ctx, id, &s, &mut out);
     leap_apex(&ctx, clip, &s, 1.0 / clip.duration.max(1e-6) as f64, &mut out);
+    // A machine's wheels roll without slipping; a rig without wheels has nothing to roll, and its
+    // report is as it was before the check existed.
+    if has_wheels(set) {
+        let rolled = check_rolling(set, rig, id, rules);
+        out.checks.extend(rolled.checks);
+        out.notes.extend(rolled.notes);
+        out.skipped.extend(rolled.skipped);
+    }
     skip_missing(&mut out, expect);
     out
+}
+
+/// The default of `[motion] rolling_cm_s`: the fastest a wheel's contact point may move against
+/// the ground while it rolls (cm/s): the floor of its limit, for slow rolls and a wheel at rest.
+pub const ROLLING_CM_S: f32 = 1.0;
+
+/// The default of `[motion] rolling_ratio`: past the floor, the most a wheel's contact point may
+/// slip as a share of its hub's ground speed at that frame (a slip ratio, as vehicle dynamics
+/// reads a tyre's), before the precision terms ([`check_rolling`]) are added. An exact roll keyed
+/// 48 times a turn reads 0.0003 to 0.0008 of its speed on wheels of 20 cm to 20 m, less on smaller
+/// ones (measured 2026-12-11 through the engine's f32 player, before the check read in f64:
+/// docs/design/EXEMPLARIA.md, stage M; those shares are taken again through the f64 reading,
+/// build item 8 of "The rolling check's limit"): 0.002 is two and a half times the most of it,
+/// and a fifth of one per cent, under a free-rolling tyre's slip. Read in f64, what the stored
+/// keys' rounding can add is the rotation term in the limit, not a share of the speed: the plan's
+/// 20 m wheel at Froude 0.01, which read 0.0025 of its speed through the f32 player, is the
+/// player's rounding, which the check no longer reads.
+pub const ROLLING_RATIO: f32 = 0.002;
+
+/// ε₃₂ = 2⁻²³: read as an angle (rad), the most a unit quaternion rounded once per component to
+/// f32 can turn its rotation (docs/design/EXEMPLARIA.md, "The rolling check's limit").
+pub const EPS32: f64 = 1.0 / 8_388_608.0;
+
+/// The most a wheel's rotation tracks may turn its chain across the interval for the check to
+/// read it: half a turn (rad).
+const HALF_TURN: f64 = std::f64::consts::PI;
+
+/// The least length of a rotation track's unnormalised sample (`h`) the rotation term holds at:
+/// under it a wheel is read as too fast (D1).
+pub const LEAST_H: f64 = 1e-3;
+
+/// D1's rotation term for one wheel over one window `[t0, t1]` (docs/design/EXEMPLARIA.md, "The
+/// rolling check's limit"): what the stored keys' rounding can do to the rotation the check reads
+/// in f64 across the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationTerm {
+    /// Θ (rad): the most the read angle across the window is off by the keys' rounding.
+    pub theta: f64,
+    /// T (rad): the sum of [`crate::clip::Keys::turned_at_most`] over the chain's rotation tracks.
+    pub turned: f64,
+    /// The least h of the chain's rotation tracks (1 with none).
+    pub least_h: f64,
+    /// `Σ_i ε₃₂ W_i / h_i` (rad): the most a sample's rotation is off, which turns the lever's
+    /// direction.
+    pub lever: f64,
+}
+
+impl RotationTerm {
+    /// D1's Θ over the window `[t0, t1]` for a chain of `bones` bones (k + 1) whose rotation tracks
+    /// are `tracks` (each read with the clip's `wrap`) and of which `turned_rests` have a rest
+    /// rotation other than the identity:
+    ///
+    /// `Θ = (1 + 2×10⁻⁴ (k + 1)) [ Σ_i (ε₃₂/h_i)(D_i + 3 W_i T) + Σ_j ε₃₂ T + 64 (k + 1) 2⁻⁵³ ]`
+    ///
+    /// i over the tracks (`D_i` by [`crate::clip::Keys::error_change`], `W_i` by
+    /// [`crate::clip::Interp::weights`], `h_i` the least h [`crate::clip::Keys::turned_at_most`]
+    /// gives), j over the turned rests, T the sum of every track's `turned_at_most`. The factor is
+    /// the first order's (products of two errors, each at most `1.5 ε₃₂/h ≤ 1.8 × 10⁻⁴` a bone
+    /// where h ≥ 10⁻³), and multiplies the f64 arithmetic's part too.
+    pub fn of(tracks: &[&crate::clip::Keys], wrap: Option<f32>, bones: usize, turned_rests: usize, t0: f32, t1: f32) -> RotationTerm {
+        let each: Vec<crate::clip::Turned> = tracks.iter().map(|k| k.turned_at_most(t0, t1, wrap)).collect();
+        let turned: f64 = each.iter().map(|x| x.most).sum();
+        let least_h = each.iter().map(|x| x.least_h).fold(f64::INFINITY, f64::min);
+        let (mut sum, mut lever) = (0.0f64, 0.0f64);
+        for (keys, x) in tracks.iter().zip(&each) {
+            let (w, _) = keys.interp.weights();
+            sum += EPS32 / x.least_h * (keys.error_change(t0, t1) + 3.0 * w * turned);
+            lever += EPS32 * w / x.least_h;
+        }
+        sum += turned_rests as f64 * EPS32 * turned;
+        sum += 64.0 * bones as f64 * f64::EPSILON / 2.0;
+        RotationTerm { theta: (1.0 + 2e-4 * bones as f64) * sum, turned, least_h: if least_h.is_finite() { least_h } else { 1.0 }, lever }
+    }
+
+    /// `P_rot` (cm/s), D1: `100 [ r g(T) Θ / span + r |ω| (Σ_i ε₃₂ W_i / h_i) / cos λ ]`, r the
+    /// wheel's radius (m), `span` the window (s), `omega` the angular speed read (rad/s), `cos_lambda`
+    /// the axle's tilt from level (1 for the lever straight below the hub, as the check reads it
+    /// until D4, build item 7, reads the rim's lowest point).
+    pub fn cm_s(&self, r: f64, span: f64, omega: f64, cos_lambda: f64) -> f64 {
+        100.0 * (r * log_gain(self.turned) * self.theta / span + r * omega * self.lever / cos_lambda)
+    }
+}
+
+/// `g(T) = (T/2)/sin(T/2)` (1 at 0, π/2 at π): the most the logarithm of a rotation that turns T
+/// magnifies an error across its axis (D1).
+pub fn log_gain(turned: f64) -> f64 {
+    if turned == 0.0 {
+        1.0
+    } else {
+        0.5 * turned / specula_core::dmath::sin_f64(0.5 * turned)
+    }
+}
+
+/// `rolling`: a machine's wheels roll without slipping (docs/design/EXEMPLARIA.md, stage M, and
+/// "The rolling check's limit"). For each bone named `wheel*`, standing on the ground at rest (its
+/// head, the wheel's centre, is its radius r above it), the speed against the ground of the
+/// wheel's point touching it, at every frame at `sample_hz`, from the clip sampled ε either side
+/// (ε = min(dt/4, 1 ms): a rolling wheel's contact point is at rest only at that instant, so a
+/// frame-to-frame difference would read the rim's arc). The slip at a frame is
+/// `v_hub + ω × (c − hub)` in the ground plane (x, z) only (the contact point accelerates upwards,
+/// v²/r, which is not slip).
+///
+/// **It reads the wheel's chain in f64 from the stored keys** ([`chain_pose_f64`], build item 5
+/// of "The rolling check's limit"), taking every decision the engine's f32 player takes, at
+/// t − ε and t + ε:
+/// - `v_hub`, the hub's velocity: its f64 model translation's displacement over the interval,
+///   with the travel of an in-place clip added as the clip declares it (its `distance` over its
+///   duration, the only speed an in-place clip gives), or carried in the root of a clip with root
+///   motion;
+/// - ω, the wheel's angular velocity, from its f64 model rotation (its columns made orthonormal)
+///   across the interval: the rotation `R₁R₀ᵀ`, its axis and angle (`atan2(|w|, (tr − 1)/2)`, w
+///   the vector of its antisymmetric part) over the interval. This is exact for a constant ω at
+///   any ε (a rim point followed across the interval reads a slip of about v(ωε)²/6 on an exact
+///   roll, past the ratio once ω passes 110 rad/s);
+/// - `c − hub`, the lever from the hub to the contact point: the rim's lowest point at rest, r
+///   straight below the hub (as before the f64 reading; the rim's lowest point read from the
+///   axle is build item 7).
+///
+/// ω read so assumes the wheel turns under half a turn across the interval (ω < π / 2ε, 1,571
+/// rad/s at ε = 1 ms): over it the rotation's angle is not told from a smaller one the other
+/// way. So before it reads a wheel the check bounds, at every frame, the angle the rotation
+/// tracks of the wheel and of every bone above it can turn across the interval
+/// ([`crate::clip::Keys::turned_at_most`]; a product of rotations turns at most the sum of what
+/// each turns), and a wheel whose bound reaches half a turn at any frame is not judged: it is
+/// named in `skipped` with that bound, left out of `wheels_checked` and counted in
+/// `wheels_too_fast`, never passed. **So is a wheel any of whose chain's rotation tracks has an
+/// unnormalised sample shorter than [`LEAST_H`] (10⁻³) in a window** (the least h
+/// `turned_at_most` gives): there the normalisation is too ill-conditioned for the rotation
+/// term's first order; it is named with its h, and its turn is taken as unbounded. Where no wheel
+/// is judged and some are too fast, the `rolling` line is still given, and fails: its value the
+/// fastest wheel's bound (rad/s, at its frame and bone; unbounded, so not finite, for a wheel too
+/// fast by its h), its limit the most the check reads, π / 2ε (1,571 rad/s at ε = 1 ms), unit
+/// `rad/s`, with `wheels`, `wheels_checked` (0) and `wheels_too_fast` in the detail. Each model
+/// rotation is read from its matrix's columns made orthonormal (x, then y, then z = x × y): exact
+/// for a bone scaled along its own axes, by any scale, constant or changing; a frame sheared or
+/// scaled along other axes (a parent scaled unevenly and turned) is read as the rotation of that
+/// orthonormalised frame. A wheel that cannot be followed (its f32 matrix, the pose the player
+/// takes, has no inverse at the frame, or a column too short to normalise at either sample, in
+/// the f32 pose or in the f64 one) is named in `skipped` and not counted.
+///
+/// **The limit.** Each frame's limit is `max(floor, ratio · |v_hub|) + P_rot + P_trans`: the
+/// greater of the floor, the rules' `rolling_cm_s` (by default [`ROLLING_CM_S`]: for slow rolls
+/// and a wheel at rest, turning on the spot), and the rules' `rolling_ratio` (by default
+/// [`ROLLING_RATIO`]) times the hub's ground speed at that frame, plus:
+/// - `P_rot`, what the stored keys' rounding can do to the rotation read in f64 (the keys are
+///   taken to be their exact values rounded once to f32, as the `mechanism` generator writes
+///   them): [`RotationTerm::cm_s`] of [`RotationTerm::of`] over the frame's window, with
+///   `cos λ` 1 (the lever straight below). On the plan's 20 m wheels keyed 30 times a second it is
+///   0.029 cm/s; it grows with the radius and with the keys a second (each key's rounding is
+///   spread over a shorter interval): 17.9 cm/s on a 1000 m wheel keyed 960 times a second, and
+///   twice that at the clip's first and last frames, read over ε;
+/// - `P_trans`, the translations' term: `0` when no track in the wheel's chain can move its hub
+///   (no `Translation` track on the chain and no track on an ancestor above the wheel), and
+///   otherwise `2 ulp(X) / (t₁ − t₀)`, ulp the step of an f32 at the largest coordinate X of the
+///   root's or the hub's model translation at the two samples of the player's pose (6.1 cm/s at
+///   1,000 m over 2 ms; for a hub within 1 m, 0.006 cm/s at a frame read over 2ε and up to
+///   0.0125 cm/s at the clip's first and last frames, read over ε).
+///
+/// The detail says what the limit was made of at the worst frame: `precision_cm_s`
+/// (`P_rot + P_trans`), `precision_rotation_cm_s` and `precision_translation_cm_s`; and
+/// `resolution_cm_s`, the greatest `P_rot + P_trans` over every frame read and wheel judged: a
+/// slip past the floor or the ratio by less than it may pass at some frame. Where the resolution
+/// passes the floor a note names the wheel, its radius, the frame and the part that set it ("its
+/// rotation keys are single precision, N a second, over a R m lever", or "its chain's translation
+/// reaches X m").
+///
+/// **The player's own precision, reported and never part of the limit, the verdict or the
+/// resolution:** `player_rotation_cm_s`, measured: the most, over the frames read and the wheels
+/// judged, of |the slip read through the engine's f32 player (the pose it plays: `Keys::sample`,
+/// `blend::sample`, `Skeleton::model_space`) − the slip read in f64|; and
+/// `player_translation_cm_s`, derived: the translations' term above at its greatest over the
+/// frames read, with its note when it passes the floor ("the root is N m from the origin: a slip
+/// under X cm/s cannot be told; keep a clip's root near its origin").
+///
+/// The check reads a clip at the rules' `sample_hz` (60 a second by default; at least 2 frames,
+/// at most [`MAX_FRAMES`]): a roll shorter than about twenty frames (a third of a second) is read
+/// at few frames, and a small wheel's worst frame may fall between them. The answer does not say
+/// how many frames it read.
+///
+/// The check is the worst frame by its slip over its limit, reported as that frame's slip and
+/// limit, the detail giving the hub's speed there (`hub_speed_cm_s`), `ratio`, `limit_by_ratio`
+/// (1 when the ratio, not the floor, set that limit), `floor_cm_s` and the fields above. A roll
+/// keyed under about 48 keys a turn slips between its keys as it is played (its angle is a
+/// curve through the keys, which leaves the exact angle between them), and this check reads
+/// that slip (docs/design/EXEMPLARIA.md, stage M). The detail says why a roll fails:
+/// `keys_per_turn_least` is, over the wheels judged, the least of a wheel's keys over the turns
+/// it makes ([`keys_per_turn`]: its own rotation track's key intervals over the angle turned
+/// from key to key; a wheel that turns less than a thousandth of a turn has none and is left
+/// out, and with no wheel turning the field is not given). `ground_speed_cm_s` is the clip's
+/// `distance` over its duration, whether the clip carries it in its root or travels in place;
+/// `wheels_checked` counts the wheels judged. [`check_clip`] runs it on every clip of a rig with
+/// wheels, and not on a rig without them.
+pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -> Report {
+    let clip = set.clip(id);
+    let skel = &set.skeleton;
+    let mut out = Report::default();
+    let wheels: Vec<(usize, f32)> = skel.names.iter().enumerate().filter(|(_, n)| n.starts_with("wheel")).map(|(b, _)| (b, skel.heads[b][1])).collect();
+    if wheels.is_empty() {
+        out.skipped.push("rolling: no wheels (bones named wheel*)".into());
+        return out;
+    }
+    // What its generator said about its keys (a rate held under what its wheels needed).
+    out.notes.extend(clip.notes.iter().map(|n| format!("rolling: clip '{}' {n}", clip.name)));
+    let v = if set.bound(id).root_t.is_some() { 0.0 } else { clip.speed() };
+    let n = frames_for(clip.duration, rules.sample_hz);
+    let dt = clip.duration / n as f32;
+    let eps = (0.25 * dt).min(1e-3);
+    // Frame k: its time and the interval it is read over (one-sided at the clip's ends).
+    let frame = |k: usize| {
+        let t = (k as f32 * dt).min(clip.duration);
+        (t, (t - eps).max(0.0), (t + eps).min(clip.duration))
+    };
+    let (wrap, tracked) = (clip.wrap(), set.track_bones(id));
+    // Each wheel's chain (the wheel up to the root): the rotation term over its rotation tracks at
+    // every frame, the densest of its rotation tracks (keys a second, for the note), and whether
+    // any track on the chain can move the hub (translation on any bone in the chain, or any track
+    // on an ancestor above the wheel).
+    struct Chain {
+        terms: Vec<RotationTerm>,
+        keys_a_second: f64,
+        hub_moves: bool,
+    }
+    // Wheels that may turn half a turn or more across the interval at some frame, or whose
+    // sample is too short to normalise soundly (h under LEAST_H): not judged. (bone, time,
+    // bound in rad/s, the h where that is why.)
+    let mut fast: Vec<(usize, f32, f64, Option<f64>)> = Vec::new();
+    let mut chains: Vec<Chain> = Vec::with_capacity(wheels.len());
+    for &(b, _) in &wheels {
+        let mut chain = vec![b];
+        while let Some(p) = skel.parents[chain[chain.len() - 1]] {
+            chain.push(usize::from(p));
+        }
+        let hub_moves = clip.tracks.iter().zip(tracked).any(|(tr, &tb)| {
+            let tb = usize::from(tb);
+            chain.contains(&tb) && (tr.channel == crate::clip::Channel::Translation || tb != b)
+        });
+        let tracks: Vec<&crate::clip::Keys> = clip.tracks.iter().zip(tracked).filter(|(tr, &tb)| tr.channel == crate::clip::Channel::Rotation && chain.contains(&usize::from(tb))).map(|(tr, _)| &tr.keys).collect();
+        let turned_rests = chain.iter().filter(|&&c| skel.rest[c].r != crate::math::QID).count();
+        let keys_a_second = tracks.iter().filter(|k| k.times.len() >= 2).map(|k| (k.times.len() - 1) as f64 / (f64::from(k.times[k.times.len() - 1]) - f64::from(k.times[0]))).fold(0.0f64, f64::max);
+        let mut terms = Vec::with_capacity(n + 1);
+        for k in 0..=n {
+            let (t, t0, t1) = frame(k);
+            let term = RotationTerm::of(&tracks, wrap, chain.len(), turned_rests, t0, t1);
+            if term.turned >= HALF_TURN || term.turned.is_nan() {
+                fast.push((b, t, term.turned / (f64::from(t1) - f64::from(t0)), None));
+                break;
+            }
+            if term.least_h < LEAST_H {
+                fast.push((b, t, f64::INFINITY, Some(term.least_h)));
+                break;
+            }
+            terms.push(term);
+        }
+        chains.push(Chain { terms, keys_a_second, hub_moves });
+    }
+    let (mut pose, mut model) = (skel.rest_pose(), Vec::new());
+    let mut at = |t: f32, model: &mut Vec<Affine>| {
+        crate::blend::sample(skel, clip, set.track_bones(id), t, crate::blend::Base::Rest, &mut pose);
+        skel.model_space(&pose, model);
+    };
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    let (floor, ratio) = (f64::from(rules.rolling_cm_s), f64::from(rules.rolling_ratio));
+    // The worst frame: the greatest slip over that frame's limit (ties: the greater slip).
+    let mut worst = Worst { excess: -1.0, slip_cm_s: 0.0, limit_cm_s: rules.rolling_cm_s, hub_cm_s: 0.0, rotation_cm_s: 0.0, translation_cm_s: 0.0, by_ratio: false, at_s: 0.0, bone: wheels[0].0 };
+    // The greatest translations' term over the clip (the player's derived figure), with the
+    // coordinate it came from.
+    let mut far = (0.0f64, 0.0f32);
+    // The greatest P_rot + P_trans over the frames read and the wheels judged: (its value, the
+    // wheel, its radius, the time, P_rot there, the coordinate P_trans came from there, the
+    // wheel's rotation keys a second).
+    let mut coarsest = (0.0f64, wheels[0].0, 0.0f32, 0.0f32, 0.0f64, 0.0f32, 0.0f64);
+    // The most |f32 slip − f64 slip| (the player's measured figure).
+    let mut player = 0.0f64;
+    // Wheels that cannot be followed at some frame: not followed, and named in `skipped`, so that
+    // `wheels_checked` says how many the value covers (the wheel, the time, and why).
+    let mut lost: Vec<(usize, f32, &str)> = Vec::new();
+    // In the ground plane (x, z), in cm/s.
+    let plane = |x: f64, z: f64| (x * x + z * z).sqrt() * 100.0;
+    for k in 0..=n {
+        let (t, t0, t1) = frame(k);
+        at(t, &mut model);
+        at(t0, &mut before);
+        at(t1, &mut after);
+        let span = f64::from(t1) - f64::from(t0);
+        for (w_i, &(b, r)) in wheels.iter().enumerate() {
+            if lost.iter().any(|&(x, ..)| x == b) || fast.iter().any(|&(x, ..)| x == b) {
+                continue;
+            }
+            let (m0, m1) = (&before[b], &after[b]);
+            // Found on the f32 pose the player takes, as before the f64 reading.
+            let (Some(_), Some(r0), Some(r1)) = (crate::math::inverse(&model[b]), orthonormal(m0), orthonormal(m1)) else {
+                lost.push((b, t, "its matrix has no inverse at that time (scaled to nothing)"));
+                continue;
+            };
+            // The same wheel read in f64 from the stored keys (the chain's last transform).
+            let (p0, p1) = (chain_pose_f64(skel, clip, tracked, b, t0), chain_pose_f64(skel, clip, tracked, b, t1));
+            let (a0, a1) = (p0[p0.len() - 1].1, p1[p1.len() - 1].1);
+            let (Some(q0), Some(q1)) = (orthonormal_cols(a0.cols), orthonormal_cols(a1.cols)) else {
+                lost.push((b, t, "its pose read in f64 has a column too short to normalise at that time"));
+                continue;
+            };
+            // The slip from a hub's two translations and a wheel's two rotations, with the
+            // in-place travel v·Δt, and the lever r straight below the hub: (slip, hub speed, |ω|).
+            let slip_of = |h0: [f64; 3], h1: [f64; 3], r0: &[[f64; 3]; 3], r1: &[[f64; 3]; 3]| {
+                let mut hub: [f64; 3] = std::array::from_fn(|i| h1[i] - h0[i]);
+                hub[2] += f64::from(v) * span;
+                let hub = hub.map(|d| d / span);
+                let lever = [0.0, -f64::from(r), 0.0];
+                let w = angular_velocity(r0, r1, span);
+                let spin = [w[1] * lever[2] - w[2] * lever[1], w[2] * lever[0] - w[0] * lever[2], w[0] * lever[1] - w[1] * lever[0]];
+                (plane(hub[0] + spin[0], hub[2] + spin[2]), plane(hub[0], hub[2]), (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt())
+            };
+            // The player's reading (its displacement in f64 from the matrices' own f32 entries:
+            // added to a point a long way from the start, single precision would read the
+            // difference to a few µm), beside the f64 reading the check judges.
+            let (slip32, ..) = slip_of(m0.t.map(f64::from), m1.t.map(f64::from), &r0, &r1);
+            let (slip_cm_s, hub_cm_s, omega) = slip_of(a0.t, a1.t, &q0, &q1);
+            player = player.max((slip32 - slip_cm_s).abs());
+            // The player's derived translation precision (`far`) always tracks the player's pose
+            // coordinate; `P_trans` in the f64 check's limit is 0 when no track in the wheel's
+            // chain can move its hub.
+            let most = [m0.t, m1.t, before[0].t, after[0].t].iter().flatten().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let player_trans = 2.0 * ulp_f32(most) / span * 100.0;
+            if player_trans > far.0 {
+                far = (player_trans, most);
+            }
+            let translation = if chains[w_i].hub_moves { player_trans } else { 0.0 };
+            let rotation = chains[w_i].terms[k].cm_s(f64::from(r), span, omega, 1.0);
+            if rotation + translation > coarsest.0 {
+                coarsest = (rotation + translation, b, r, t, rotation, most, chains[w_i].keys_a_second);
+            }
+            let limit = floor.max(ratio * hub_cm_s) + rotation + translation;
+            let excess = if limit > 0.0 { slip_cm_s / limit } else if slip_cm_s > 0.0 { f64::INFINITY } else { 0.0 };
+            if excess > worst.excess || (excess == worst.excess && slip_cm_s > f64::from(worst.slip_cm_s)) {
+                worst = Worst { excess, slip_cm_s: slip_cm_s as f32, limit_cm_s: limit as f32, hub_cm_s: hub_cm_s as f32, rotation_cm_s: rotation, translation_cm_s: translation, by_ratio: ratio * hub_cm_s > floor, at_s: t, bone: b };
+            }
+        }
+    }
+    lost.sort_by_key(|&(b, ..)| b);
+    for &(b, t, why) in &lost {
+        out.skipped.push(format!("rolling: '{}' not followed at {t} s: {why}", skel.names[b]));
+    }
+    for &(b, t, most, h) in &fast {
+        out.skipped.push(match h {
+            None => format!(
+                "rolling: '{}' not judged: at {t} s it may turn {most:.0} rad/s, half a turn or more across the check's {:.2} ms interval (the check reads a wheel's turn from its rotation across that interval, which tells only turns under half a turn)",
+                skel.names[b],
+                2000.0 * eps
+            ),
+            Some(h) => format!(
+                "rolling: '{}' not judged: at {t} s a rotation track of its chain has an unnormalised sample as short as {h:.2e} across the check's {:.2} ms interval, under {LEAST_H:e} (its keys' rounding is not bounded there: read as too fast)",
+                skel.names[b],
+                2000.0 * eps
+            ),
+        });
+    }
+    let checked = wheels.len() - lost.len() - fast.len();
+    if checked == 0 && !fast.is_empty() {
+        // Every wheel that could be followed is too fast to read: the line is given, never
+        // passed, as the fastest wheel's bound on its turn (rad/s) against the most the check
+        // reads (half a turn across its 2ε interval), with the wheels not judged counted, and
+        // the clip's notes kept (they reach an agent through this line only).
+        let (b, t, most, _) = fast.iter().fold(fast[0], |m, &f| if f.2 > m.2 { f } else { m });
+        let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
+        let readable = std::f64::consts::PI / (2.0 * f64::from(eps));
+        let detail = vec![("wheels", wheels.len() as f32), ("wheels_checked", 0.0), ("wheels_too_fast", fast.len() as f32)];
+        ctx.check_at(&mut out, "rolling", most as f32, readable as f32, "rad/s", Some(t), Some(b), detail);
+        return out;
+    }
+    if checked == 0 {
+        out.skipped.push("rolling: no wheel could be followed".into());
+        return out;
+    }
+    if far.0 > floor {
+        out.notes.push(format!("rolling: the root is {:.0} m from the origin: a slip under {:.2} cm/s cannot be told; keep a clip's root near its origin", far.1, far.0));
+    }
+    let (resolution, cb, cr, ct, crot, cmost, keys_rate) = coarsest;
+    if resolution > floor {
+        let part = if crot >= resolution - crot { format!("its rotation keys are single precision, {keys_rate:.0} a second, over a {cr} m lever") } else { format!("its chain's translation reaches {cmost:.0} m") };
+        out.notes.push(format!("rolling: '{}' (r {cr} m) at {ct} s: a slip under {resolution:.2} cm/s above its floor cannot be told: {part}", skel.names[cb]));
+    }
+    let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
+    // The ground the rig covers: the clip's declared travel over its duration, whether the clip
+    // carries it in its root or travels in place.
+    let ground = clip.speed() * 100.0;
+    let mut detail = vec![
+        ("hub_speed_cm_s", worst.hub_cm_s),
+        ("ratio", rules.rolling_ratio),
+        ("limit_by_ratio", if worst.by_ratio { 1.0 } else { 0.0 }),
+        ("floor_cm_s", rules.rolling_cm_s),
+        ("precision_cm_s", (worst.rotation_cm_s + worst.translation_cm_s) as f32),
+        ("precision_rotation_cm_s", worst.rotation_cm_s as f32),
+        ("precision_translation_cm_s", worst.translation_cm_s as f32),
+        ("resolution_cm_s", resolution as f32),
+        ("player_rotation_cm_s", player as f32),
+        ("player_translation_cm_s", far.0 as f32),
+        ("ground_speed_cm_s", ground),
+    ];
+    let judged = |b: usize| !lost.iter().any(|&(x, ..)| x == b) && !fast.iter().any(|&(x, ..)| x == b);
+    let least = wheels.iter().filter(|(b, _)| judged(*b)).filter_map(|&(b, _)| keys_per_turn(clip, &skel.names[b])).fold(None, |m: Option<f32>, k| Some(m.map_or(k, |m| m.min(k))));
+    if let Some(k) = least {
+        detail.push(("keys_per_turn_least", k));
+    }
+    detail.extend([("wheels", wheels.len() as f32), ("wheels_checked", checked as f32)]);
+    if !fast.is_empty() {
+        detail.push(("wheels_too_fast", fast.len() as f32));
+    }
+    ctx.check_at(&mut out, "rolling", worst.slip_cm_s, worst.limit_cm_s, "cm/s", Some(worst.at_s), Some(worst.bone), detail);
+    out
+}
+
+/// A model rotation from an affine's columns made orthonormal: x normalised, y with its part
+/// along x taken out and normalised, z = x × y (as columns, in f64). `None` where x or y is
+/// (nearly) nothing.
+fn orthonormal(m: &Affine) -> Option<[[f64; 3]; 3]> {
+    orthonormal_cols([m.cols[0].map(f64::from), m.cols[1].map(f64::from), m.cols[2].map(f64::from)])
+}
+
+/// As [`orthonormal`], from columns in f64 (the chain's f64 pose, [`chain_pose_f64`]).
+fn orthonormal_cols(cols: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: [f64; 3]| {
+        let l = dot(a, a).sqrt();
+        (l > 1e-12 && l.is_finite()).then(|| a.map(|x| x / l))
+    };
+    let x = unit(cols[0])?;
+    let c1 = cols[1];
+    let along = dot(x, c1);
+    let y = unit([c1[0] - along * x[0], c1[1] - along * x[1], c1[2] - along * x[2]])?;
+    let z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    Some([x, y, z])
+}
+
+/// A bone's model transform in f64: `p' = t + Σ cols[k] p[k]` (its rotation's columns, each
+/// times the bone's scale along it, composed down the chain).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine64 {
+    pub cols: [[f64; 3]; 3],
+    pub t: [f64; 3],
+}
+
+impl Affine64 {
+    /// `self ∘ inner`: `inner` applied first.
+    fn then_after(&self, inner: &Affine64) -> Affine64 {
+        let apply = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| self.cols[0][r] * v[0] + self.cols[1][r] * v[1] + self.cols[2][r] * v[2]) };
+        let t = apply(inner.t);
+        Affine64 { cols: [apply(inner.cols[0]), apply(inner.cols[1]), apply(inner.cols[2])], t: std::array::from_fn(|r| t[r] + self.t[r]) }
+    }
+}
+
+/// The model transforms of the chain from the root down to `bone` at clip time `t`, read in f64
+/// from the stored f32 keys and the stored rest (docs/design/EXEMPLARIA.md, "The rolling check's
+/// limit", D1 and build item 3): root first, `(bone index, model transform)`, the last `bone`'s.
+/// `bones[i]` is the skeleton bone of `clip.tracks[i]`, as [`crate::blend::sample`] takes it.
+///
+/// Each bone's local transform is made as [`crate::blend::sample`] makes it with
+/// [`crate::blend::Base::Rest`], every branch taken as it takes it, and in f64: the rest, widened,
+/// where a bone has no track of a channel; the rest's translation plus the sampled one; the
+/// rest's rotation times the sampled one (the sample alone where the stored rest rotation is
+/// the identity, as the player decides it); the rest's scale times the sampled one; each
+/// sample by [`crate::clip::Keys::sample_f64`] with the clip's `wrap`. **The rest's rotation is
+/// made unit in f64** (a stated divergence, as a stored key is: the player takes the stored
+/// quaternion as it is; the f64 reading takes the rotation it stands for). The local transform
+/// is then its rotation's columns (the form of [`crate::math::qcols`]) each times its scale,
+/// and its translation; and the chain is composed parent first, as
+/// [`crate::skeleton::Skeleton::model_space`] composes it. [`check_rolling`] reads it (build
+/// item 5): the wheel's hub (the last
+/// translation), its rotation (the last columns, made orthonormal by the check), the other
+/// bones' translations and column lengths (D2's terms).
+pub fn chain_pose_f64(skel: &crate::skeleton::Skeleton, clip: &crate::clip::Clip, bones: &[u16], bone: usize, t: f32) -> Vec<(usize, Affine64)> {
+    use crate::clip::Channel;
+    let mut chain = vec![bone];
+    while let Some(p) = skel.parents[chain[chain.len() - 1]] {
+        chain.push(usize::from(p));
+    }
+    chain.reverse();
+    let wrap = clip.wrap();
+    let mut out: Vec<(usize, Affine64)> = Vec::with_capacity(chain.len());
+    for &b in &chain {
+        let rest = skel.rest[b];
+        let (mut tr, mut sc) = (rest.t.map(f64::from), rest.s.map(f64::from));
+        // The rest's rotation made unit (a quaternion of no length is what `qcols` reads it as,
+        // the identity).
+        let rest_r = rest.r.map(f64::from);
+        let l = (rest_r[0] * rest_r[0] + rest_r[1] * rest_r[1] + rest_r[2] * rest_r[2] + rest_r[3] * rest_r[3]).sqrt();
+        let rest_unit = if l > 1e-12 { rest_r.map(|x| x / l) } else { [0.0, 0.0, 0.0, 1.0] };
+        let mut rot = rest_unit;
+        for (track, &tb) in clip.tracks.iter().zip(bones) {
+            if usize::from(tb) != b {
+                continue;
+            }
+            let v = track.keys.sample_f64(t, track.channel == Channel::Rotation, wrap);
+            match track.channel {
+                Channel::Translation => tr = std::array::from_fn(|k| tr[k] + v[k]),
+                Channel::Rotation => rot = if rest.r == crate::math::QID { v } else { qmul64(rest_unit, v) },
+                Channel::Scale => sc = std::array::from_fn(|k| sc[k] * v[k]),
+            }
+        }
+        let c = qcols64(rot);
+        let local = Affine64 { cols: [c[0].map(|x| x * sc[0]), c[1].map(|x| x * sc[1]), c[2].map(|x| x * sc[2])], t: tr };
+        let model = match out.last() {
+            Some((_, parent)) => parent.then_after(&local),
+            None => local,
+        };
+        out.push((b, model));
+    }
+    out
+}
+
+/// [`crate::math::qmul`] in f64: `b` applied first.
+fn qmul64(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// [`crate::math::qcols`] in f64: the rotation matrix columns of unit `q`.
+fn qcols64(q: [f64; 4]) -> [[f64; 3]; 3] {
+    let [x, y, z, w] = q;
+    let (xx, yy, zz) = (x * x, y * y, z * z);
+    let (xy, xz, yz) = (x * y, x * z, y * z);
+    let (wx, wy, wz) = (w * x, w * y, w * z);
+    [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)],
+        [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)],
+        [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy)],
+    ]
+}
+
+/// The angular velocity (rad/s, model space) that turns rotation `r0` into `r1` (columns) in
+/// `span` seconds at a constant rate: the axis and angle of `Δ = R₁R₀ᵀ` (under half a turn), its
+/// angle `atan2(|w|, (tr Δ − 1)/2)` with `w = sin θ · axis` from Δ's antisymmetric part.
+fn angular_velocity(r0: &[[f64; 3]; 3], r1: &[[f64; 3]; 3], span: f64) -> [f64; 3] {
+    // Δ[i][k] = Σⱼ R₁[i][j] R₀[k][j]; a column j holds R[·][j].
+    let d = |i: usize, k: usize| (0..3).map(|j| r1[j][i] * r0[j][k]).sum::<f64>();
+    let w = [0.5 * (d(2, 1) - d(1, 2)), 0.5 * (d(0, 2) - d(2, 0)), 0.5 * (d(1, 0) - d(0, 1))];
+    let s = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+    if s == 0.0 {
+        return [0.0; 3];
+    }
+    let theta = specula_core::dmath::atan2_f64(s, 0.5 * (d(0, 0) + d(1, 1) + d(2, 2) - 1.0));
+    w.map(|x| x / s * theta / span)
+}
+
+/// The step of an f32 at `x`'s magnitude (the next f32 up from |x|, less |x|), in f64.
+fn ulp_f32(x: f32) -> f64 {
+    let x = x.abs();
+    f64::from(f32::from_bits(x.to_bits() + 1)) - f64::from(x)
+}
+
+/// `rolling`'s worst frame: its slip over its limit, and what the limit was made of there.
+struct Worst {
+    excess: f64,
+    slip_cm_s: f32,
+    limit_cm_s: f32,
+    hub_cm_s: f32,
+    /// The precision terms in that limit: the rotation's (`P_rot`) and the translations'.
+    rotation_cm_s: f64,
+    translation_cm_s: f64,
+    /// Whether the limit there was the ratio of the hub's speed (past the floor).
+    by_ratio: bool,
+    at_s: f32,
+    bone: usize,
+}
+
+/// The keys a turn of `bone` in `clip`: its own rotation track's key intervals over the turns it
+/// makes, the angle turned from each key to the next (the shorter way round) summed over the
+/// track and divided by a whole turn. `None` for a bone with no rotation track, or one that turns
+/// less than a thousandth of a turn. (A track keyed under two keys a turn reads more keys a turn
+/// than it has: from key to key it is read the shorter way round.)
+pub fn keys_per_turn(clip: &crate::clip::Clip, bone: &str) -> Option<f32> {
+    let track = clip.tracks.iter().find(|t| t.bone == bone && t.channel == crate::clip::Channel::Rotation)?;
+    let v = &track.keys.values;
+    let mut turned = 0.0f64;
+    for w in v.windows(2) {
+        // The angle between two unit quaternions a and b (b's sign taken so that they are on one
+        // side): |b − a| = 2 sin(θ/2) and |b + a| = 2 cos(θ/2), θ half the rotation between them.
+        let dot: f64 = (0..4).map(|i| f64::from(w[0][i]) * f64::from(w[1][i])).sum();
+        let s = if dot < 0.0 { -1.0 } else { 1.0 };
+        let (mut diff, mut sum) = (0.0f64, 0.0f64);
+        for i in 0..4 {
+            let (a, b) = (f64::from(w[0][i]), s * f64::from(w[1][i]));
+            diff += (b - a) * (b - a);
+            sum += (b + a) * (b + a);
+        }
+        turned += 4.0 * specula_core::dmath::atan2_f64(diff.sqrt(), sum.sqrt());
+    }
+    let turns = turned / std::f64::consts::TAU;
+    (turns >= 1e-3).then(|| ((v.len() - 1) as f64 / turns) as f32)
+}
+
+/// Whether the rig declares wheels (bones named `wheel*`): `rolling` applies to it.
+fn has_wheels(set: &AnimSet) -> bool {
+    set.skeleton.names.iter().any(|n| n.starts_with("wheel"))
 }
 
 /// Checks poses recorded from outside the animation (a ragdoll's, from physics; A4): `poses`
@@ -1133,4 +1759,174 @@ pub fn check_transition(g: Graphed, rig: &str, graph_name: &str, from: &[(String
         }
     }
     out
+}
+
+#[cfg(test)]
+mod rotation_term_tests {
+    //! D1's rotation term by its formula, on hand windows (docs/design/EXEMPLARIA.md, "The rolling
+    //! check's limit", the test `the_rotation_term_is_its_formula`).
+
+    use super::{log_gain, RotationTerm, EPS32};
+    use crate::clip::{Interp, Keys};
+
+    /// The f64 arithmetic's part, `64 (k + 1) 2⁻⁵³`.
+    fn arithmetic(bones: f64) -> f64 {
+        64.0 * bones * f64::EPSILON / 2.0
+    }
+
+    /// The first-order factor `1 + 2 × 10⁻⁴ (k + 1)`.
+    fn factor(bones: f64) -> f64 {
+        1.0 + 2e-4 * bones
+    }
+
+    /// A rotation about X by `rad`, as a stored f32 key.
+    fn about_x(rad: f64) -> [f32; 4] {
+        let (s, c) = specula_core::dmath::sin_cos_f64(0.5 * rad);
+        [s as f32, 0.0, 0.0, c as f32]
+    }
+
+    fn keys(interp: Interp, times: &[f32], values: &[[f32; 4]]) -> Keys {
+        Keys { interp, times: times.to_vec(), values: values.to_vec() }
+    }
+
+    /// `a` equals `b` to the rounding of the sums that make them (relative 10⁻¹⁴).
+    fn same(a: f64, b: f64, what: &str) {
+        assert!((a - b).abs() <= 1e-14 * b.abs().max(1e-30), "{what}: {a:e} against {b:e}");
+    }
+
+    #[test]
+    fn the_rotation_term_is_its_formula() {
+        let id = [0.0f32, 0.0, 0.0, 1.0];
+        // Linear, Δk = span = 2 ms, no turn: D = 2, h = 1, Θ = 2 ε₃₂ (and the f64 arithmetic)
+        // times the factor.
+        let lin = keys(Interp::Linear, &[0.0, 0.002], &[id, id]);
+        assert_eq!(lin.error_change(0.0, 0.002), 2.0);
+        let th = RotationTerm::of(&[&lin], None, 1, 0, 0.0, 0.002);
+        assert_eq!((th.turned, th.least_h), (0.0, 1.0));
+        same(th.theta, factor(1.0) * (2.0 * EPS32 + arithmetic(1.0)), "linear, Δk = span");
+        // Cubic keyed 30 a second, a 2 ms window inside an interval: D = W′ span/Δk = 4 × 0.06.
+        let t30: Vec<f32> = (0..6).map(|k| k as f32 / 30.0).collect();
+        let cub = keys(Interp::Cubic, &t30, &[id; 6]);
+        let d = cub.error_change(0.05, 0.052);
+        let expect = 4.0 * (f64::from(0.052f32) - f64::from(0.05f32)) / (f64::from(t30[2]) - f64::from(t30[1]));
+        same(d, expect, "cubic at 30 a second");
+        assert!((d - 0.24).abs() < 1e-5, "{d}");
+        // Cubic keyed every 0.5 ms, a 2 ms window: W′ Σ len/Δk = 16, held at 2 W = 3.
+        let t2k: Vec<f32> = (0..10).map(|k| k as f32 * 0.0005).collect();
+        let dense = keys(Interp::Cubic, &t2k, &[id; 10]);
+        assert_eq!(dense.error_change(0.001, 0.003), 3.0, "the min's second part, 2 W of a cubic");
+        // A window straddling a key sums its two parts: linear keys 10 ms apart, 1 ms each side.
+        let straddle = keys(Interp::Linear, &[0.0, 0.01, 0.02], &[id; 3]);
+        let parts = (f64::from(0.01f32) - f64::from(0.009f32)) / f64::from(0.01f32) + (f64::from(0.011f32) - f64::from(0.01f32)) / (f64::from(0.02f32) - f64::from(0.01f32));
+        same(straddle.error_change(0.009, 0.011), 2.0 * parts, "straddling a key");
+        // Step: a key inside the window, D = 2; the window is (t₀, t₁]: a key at exactly t₀
+        // adds 0, one at exactly t₁ adds 2.
+        let step = keys(Interp::Step, &[0.0, 0.01, 0.02], &[id; 3]);
+        assert_eq!(step.error_change(0.009, 0.011), 2.0);
+        assert_eq!(step.error_change(0.01, 0.012), 0.0, "a key at exactly t₀");
+        assert_eq!(step.error_change(0.008, 0.01), 2.0, "a key at exactly t₁");
+        assert_eq!(keys(Interp::Linear, &[0.0], &[id]).error_change(0.0, 0.002), 0.0, "one key");
+        // T in the 3WT coefficient: a linear track, Δk = span, turning about 0.5 rad across it:
+        // its own part is (ε₃₂/h)(2 + 3T), T as `turned_at_most` returns it.
+        let (a, b) = (id, about_x(0.5));
+        let turning = keys(Interp::Linear, &[0.0, 0.002], &[a, b]);
+        let turned = turning.turned_at_most(0.0, 0.002, None).most;
+        assert!((turned - 0.5).abs() < 1e-6, "{turned}");
+        let unit = |q: [f32; 4]| {
+            let q = q.map(f64::from);
+            let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+            q.map(|x| x / l)
+        };
+        let h_of = |a: [f32; 4], b: [f32; 4]| {
+            let (a, b) = (unit(a), unit(b));
+            ((1.0 + (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).abs()) / 2.0).sqrt()
+        };
+        let h = h_of(a, b);
+        let th = RotationTerm::of(&[&turning], None, 1, 0, 0.0, 0.002);
+        same(th.turned, turned, "T");
+        same(th.theta, factor(1.0) * (EPS32 / h * (2.0 + 3.0 * turned) + arithmetic(1.0)), "the 3WT coefficient");
+        // 1/h for linear keys at h other than 1: two keys 90° apart, a·b = cos 45°, so
+        // h = √((1 + cos 45°)/2) = cos 22.5°.
+        let right = keys(Interp::Linear, &[0.0, 0.002], &[id, about_x(std::f64::consts::FRAC_PI_2)]);
+        let th = RotationTerm::of(&[&right], None, 1, 0, 0.0, 0.002);
+        let h = specula_core::dmath::cos_f64(std::f64::consts::PI / 8.0);
+        assert!((th.least_h - h).abs() < 1e-7, "h {} against cos 22.5° {h}", th.least_h);
+        let expect = factor(1.0) * (EPS32 / th.least_h * (2.0 + 3.0 * th.turned) + arithmetic(1.0));
+        same(th.theta, expect, "1/h at 90°");
+        assert!(th.theta > factor(1.0) * EPS32 / 0.93 * (2.0 + 3.0 * th.turned), "h read as 1: {th:?}");
+        // The factor: a chain of k + 1 = 3 bones, one of them with the track above.
+        let th = RotationTerm::of(&[&lin], None, 3, 0, 0.0, 0.002);
+        same(th.theta, (1.0 + 2e-4 * 3.0) * (2.0 * EPS32 + arithmetic(3.0)), "the factor at k + 1 = 3");
+        // A turned rest adds ε₃₂ T.
+        let th = RotationTerm::of(&[&turning], None, 2, 1, 0.0, 0.002);
+        same(th.theta, factor(2.0) * (EPS32 / h_of(a, b) * (2.0 + 3.0 * turned) + EPS32 * turned + arithmetic(2.0)), "a turned rest");
+        // g(π/2) = (π/4)/sin(π/4), and P_rot's two parts, the lever's at cos λ = 0.5.
+        let quarter = std::f64::consts::FRAC_PI_4;
+        same(log_gain(2.0 * quarter), quarter / specula_core::dmath::sin_f64(quarter), "g(π/2)");
+        assert_eq!(log_gain(0.0), 1.0);
+        let term = RotationTerm { theta: 3e-7, turned: 2.0 * quarter, least_h: 0.5, lever: 2e-7 };
+        let (r, span, omega) = (20.0, 0.002, 3.0);
+        same(term.cm_s(r, span, 0.0, 1.0), 100.0 * r * log_gain(term.turned) * term.theta / span, "P_rot with g");
+        same(term.cm_s(r, span, omega, 0.5), 100.0 * (r * log_gain(term.turned) * term.theta / span + r * omega * term.lever / 0.5), "P_rot's lever part at cos λ = 0.5");
+        // The lever part is Σ ε₃₂ W_i / h_i.
+        let th = RotationTerm::of(&[&right, &cub], None, 2, 0, 0.0, 0.002);
+        let cub_h = cub.turned_at_most(0.0, 0.002, None).least_h;
+        same(th.lever, EPS32 * (1.0 / th_least(&right) + 1.5 / cub_h), "the lever part");
+        // A cubic's h is the least m `turned_at_most` finds: keys 5 × 10⁻⁴ long (no clip the
+        // anim library accepts has them: it holds a rotation key unit within 10⁻³) read h under
+        // 10⁻³, which the check reads as too fast.
+        let short = keys(Interp::Cubic, &t30, &[[0.0, 0.0, 0.0, 5e-4]; 6]);
+        let th = RotationTerm::of(&[&short], None, 1, 0, 0.05, 0.052);
+        assert!((th.least_h - f64::from(5e-4f32)).abs() < 1e-12 && th.least_h < super::LEAST_H && th.turned == 0.0, "{th:?}");
+    }
+
+    fn th_least(k: &Keys) -> f64 {
+        k.turned_at_most(0.0, 0.002, None).least_h
+    }
+
+    /// Exercises `check_rolling`'s `term.least_h < LEAST_H` guard directly (unreachable from
+    /// validated clips because `Clip::validate` requires unit rotation keys within 1e-3, where a
+    /// cubic's `h >= ~0.2`): a wheel whose unnormalised cubic sample drops below `LEAST_H` is
+    /// skipped as too fast and named in `skipped`, never judged.
+    #[test]
+    fn short_unnormalised_cubic_sample_is_skipped_as_too_fast() {
+        use crate::clip::{Channel, Clip, LoopMode, Track};
+        use crate::set::{AnimSet, Bound, ClipId};
+        use crate::skeleton::Skeleton;
+        use specula_model::{Bone, Rig};
+        let rig = Rig {
+            bones: vec![
+                Bone { name: "root".into(), parent: None, head: [0.0; 3], tail: [0.0, 0.1, 0.0] },
+                Bone { name: "wheel_1l".into(), parent: Some(0), head: [0.5, 0.3, 0.0], tail: [0.6, 0.3, 0.0] },
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).unwrap();
+        let t30: Vec<f32> = (0..=6).map(|k| k as f32 / 30.0).collect();
+        let clip = Clip {
+            name: "short_h".into(),
+            duration: t30[6],
+            looping: LoopMode::Once,
+            distance: 0.0,
+            tracks: vec![Track {
+                bone: "wheel_1l".into(),
+                channel: Channel::Rotation,
+                keys: keys(Interp::Cubic, &t30, &[[0.0, 0.0, 0.0, 5e-4]; 7]),
+            }],
+            curves: Vec::new(),
+            events: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut set = AnimSet::new(skel);
+        set.clips.push(Bound { clip, bones: vec![1], root_t: None });
+        let rep = super::check_rolling(&set, "short_h", ClipId(0), &super::MotionRules::default());
+        assert!(
+            rep.skipped.iter().any(|s| s.contains("wheel_1l") && s.contains("under 1e-3")),
+            "expected short-h skip note: {rep:?}"
+        );
+        let c = &rep.checks[0];
+        assert!(!c.passed, "clip with only a short-h wheel must fail: {c:?}");
+        let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        assert_eq!(detail("wheels_checked"), Some(0.0), "{c:?}");
+        assert_eq!(detail("wheels_too_fast"), Some(1.0), "{c:?}");
+    }
 }

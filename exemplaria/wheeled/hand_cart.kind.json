@@ -1,0 +1,39 @@
+{
+  "kind": 1,
+  "name": "hand_cart",
+  "plan": "wheeled",
+  "about": "a four-wheeled hand cart or garden wagon with a walled bed: no cabin, no steering",
+  "aliases": ["cart", "wagon"],
+  "licence": "MIT OR Apache-2.0",
+  "axles": "two",
+  "steering": "none",
+  "top": "bed",
+  "size": {
+    "length": { "mean": 1.6, "sd": 0.12, "unit": "m",
+      "own": "no cart is measured in the delivered research (J22, D1 and D3 have none): a garden wagon's bed of about 1.6 m, spread 7.5 in a hundred" }
+  },
+  "numbers": {
+    "wheelbase": { "mean": 0.9, "spread": 0.05, "own": "no cart is measured: the axles a little over half the bed's length apart" },
+    "axle_spread": { "mean": 0.6, "own": "unused with two axles; set inside the wheels' room so that the plan's relations, which hold every axle count, are kept" },
+    "track": { "mean": 0.75, "own": "no cart is measured: the wheels a little inside the bed's width" },
+    "wheel_radius": { "mean": 0.2, "own": "no cart is measured: a 40 cm wheel" },
+    "wheel_width": { "mean": 0.06, "own": "no cart is measured: a narrow solid tyre" },
+    "clearance": { "mean": 0.17, "own": "no cart is measured: the frame's underside a little below the axles, so they pass through it" },
+    "deck_height": { "mean": 0.45, "own": "the bed's floor 5 cm above the wheels' tops (the plan's hull is above its wheels)" },
+    "hull_depth": { "mean": 0.05, "own": "no cart is measured: a bed's floor of planks" },
+    "hull_width": { "mean": 0.9, "own": "no cart is measured: a bed 90 cm wide" },
+    "front_overhang": { "mean": 0.34, "own": "no cart is measured: the bed past each axle by about a third of a metre" },
+    "rear_overhang": { "mean": 0.34, "own": "no cart is measured: as the front" },
+    "wall_height": { "mean": 0.3, "spread": 0.08, "own": "no cart is measured: sides of 30 cm" }
+  },
+  "vary": {
+    "width": { "spread": 0.04, "own": "a length's spread of 4 in a hundred: the engine's own (no spread of a made cart's widths is delivered; a made thing's sizes vary little)" },
+    "height": { "spread": 0.03, "own": "as width" },
+    "wheels": { "spread": 0.06, "own": "carts are sold with wheels of several sizes: the engine's choice" }
+  },
+  "roles": { "hull": "#8a6a40", "panel": "#4a4a4a", "tyre": "#2a2622" },
+  "motion": {
+    "roll": { "froude": 0.5, "own": "a walking pace: about 1 m/s on a 20 cm wheel (v² = Fr g r)" }
+  },
+  "levels": { "near": 900 }
+}

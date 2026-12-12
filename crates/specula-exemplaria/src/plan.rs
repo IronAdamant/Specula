@@ -148,6 +148,11 @@ pub trait Plan: Sync {
     fn roles(&self) -> &'static [RoleDef];
     fn options(&self) -> &'static [OptionDef];
     fn motions(&self) -> &'static [MotionDef];
+    /// The recipe's `category` its specimens are written in (`creature` by default; a project's
+    /// `style.toml` may hold categories to a list).
+    fn category(&self) -> &'static str {
+        "creature"
+    }
     /// The relations between its numbers its geometry needs (none by default).
     fn relations(&self) -> &'static [RelationDef] {
         &[]

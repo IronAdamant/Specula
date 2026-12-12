@@ -138,6 +138,11 @@ pub struct Clip {
     pub curves: Vec<Curve>,
     /// Sorted by time (stable).
     pub events: Vec<Event>,
+    /// What the generator that made the clip says about how it made it (a rate held under what a
+    /// part needed): not part of the clip's data, nor of its JSON. It reaches an agent only
+    /// through `rolling`: [`crate::checks::check_rolling`] repeats each note in its report's
+    /// notes, on a rig with wheels (a rig with none gets no `rolling` and so no note).
+    pub notes: Vec<String>,
 }
 
 impl Keys {
@@ -206,6 +211,284 @@ impl Keys {
             }
         }
     }
+
+    /// The most a rotation track turns between `t0` and `t1` (`t0 ≤ t1`) as [`Keys::sample`] plays
+    /// it with the same `wrap`, in radians of rotation: an upper bound on the length of the path
+    /// its rotation takes (`rolling` uses it to know that a wheel turns under half a turn across
+    /// its interval). Over each key interval the window covers, from `u_a` to `u_b` of it:
+    /// - `step`: the jump at each key inside `(t0, t1]`, the angle between the two keys;
+    /// - `linear` (nlerp): exact, `2 (α(u_b) − α(u_a))` with `α(u) = atan2(u sin φ, 1 − u + u cos φ)`,
+    ///   φ the angle between the two (aligned) keys as unit quaternions: nlerp moves along their
+    ///   great arc, monotonically;
+    /// - `cubic`: the curve `h(u) = c₀ + c₁u + c₂u² + c₃u³` before it is normalised (the same
+    ///   Catmull–Rom tangents as `sample`, in f64), whose normalised path on the unit sphere is at
+    ///   most `∫|h′|/|h|`: with `M = |c₁| + 2|c₂|u_b + 3|c₃|u_b²` (at least `|h′|` on `[0, u_b]`)
+    ///   and `m = |h(u_a)| − M (u_b − u_a)` (at most `|h|` there), `2 M (u_b − u_a) / m`, or
+    ///   infinity where `m ≤ 0`.
+    ///
+    /// (A rotation's angle is twice the arc its unit quaternion travels.) The f64 arithmetic
+    /// from the f32 keys differs from `sample`'s f32 by rounding (about 10⁻⁷ of the angle).
+    ///
+    /// **It also gives its least h** (docs/design/EXEMPLARIA.md, "The rolling check's limit", D1:
+    /// `h_i`, the least length of the unnormalised sample over the window, by which a key's
+    /// rounding is divided where the sample is normalised): `linear`, over each interval the
+    /// window covers, `√((1 + |a·b|)/2)` (the chord's midpoint, a and b its keys made unit);
+    /// `cubic`, the least `m` above (where `m ≤ 0` the turn is infinite and h that `m`); `step`,
+    /// 1; and 1 for a part of the window where a key is held (before the first key, after the
+    /// last, a track of one key), whose sample is that key made unit.
+    pub fn turned_at_most(&self, t0: f32, t1: f32, wrap: Option<f32>) -> Turned {
+        let n = self.times.len();
+        if n < 2 || t1 <= self.times[0] || t0 >= self.times[n - 1] {
+            return Turned { most: 0.0, least_h: 1.0 };
+        }
+        // A part of the window outside the keyed span holds a key: h 1 there.
+        let mut least_h: f64 = if t0 < self.times[0] || t1 > self.times[n - 1] { 1.0 } else { f64::INFINITY };
+        let q = |i: usize| self.values[i].map(f64::from);
+        let mut sum = 0.0;
+        if self.interp == Interp::Step {
+            // The value is keys[j] from times[j] on: a jump at each key time inside (t0, t1].
+            let first = self.times.partition_point(|&k| k <= t0).max(1);
+            for (j, &tj) in self.times.iter().enumerate().skip(first) {
+                if tj > t1 {
+                    break;
+                }
+                sum += rotation_between(q(j - 1), q(j));
+            }
+            return Turned { most: sum, least_h: 1.0 };
+        }
+        // The key intervals [times[i-1], times[i]] that overlap (t0, t1).
+        let first = self.times.partition_point(|&k| k <= t0).max(1);
+        for i in first..n {
+            let (ka, kb) = (self.times[i - 1], self.times[i]);
+            if ka >= t1 {
+                break;
+            }
+            let (lo, hi) = (t0.max(ka), t1.min(kb));
+            if hi <= lo {
+                continue;
+            }
+            let span = f64::from(kb) - f64::from(ka);
+            let (ua, ub) = ((f64::from(lo) - f64::from(ka)) / span, (f64::from(hi) - f64::from(ka)) / span);
+            sum += match self.interp {
+                Interp::Cubic => {
+                    let c = self.cubic_coefficients(i, wrap, true);
+                    let norm = |v: [f64; 4]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
+                    let most = norm(c[1]) + 2.0 * norm(c[2]) * ub + 3.0 * norm(c[3]) * ub * ub;
+                    let at = std::array::from_fn(|k| c[0][k] + ua * (c[1][k] + ua * (c[2][k] + ua * c[3][k])));
+                    let least = norm(at) - most * (ub - ua);
+                    least_h = least_h.min(least);
+                    if least <= 0.0 {
+                        return Turned { most: f64::INFINITY, least_h };
+                    }
+                    2.0 * most * (ub - ua) / least
+                }
+                _ => {
+                    // nlerp: the angle from a along the great arc to b.
+                    let unit = |v: [f64; 4]| {
+                        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
+                        v.map(|x| x / l)
+                    };
+                    let a = unit(q(i - 1));
+                    let mut b = unit(q(i));
+                    if (0..4).map(|k| a[k] * b[k]).sum::<f64>() < 0.0 {
+                        b = b.map(|x| -x);
+                    }
+                    let cos = (0..4).map(|k| a[k] * b[k]).sum::<f64>();
+                    // The chord's midpoint, the least length of `a + (b − a)u` (cos is |a·b|).
+                    least_h = least_h.min(((1.0 + cos) / 2.0).sqrt());
+                    let sin = (0..4).map(|k| (b[k] - cos * a[k]) * (b[k] - cos * a[k])).sum::<f64>().sqrt();
+                    let alpha = |u: f64| specula_core::dmath::atan2_f64(u * sin, 1.0 - u + u * cos);
+                    2.0 * (alpha(ub) - alpha(ua))
+                }
+            };
+        }
+        Turned { most: sum, least_h: if least_h.is_finite() { least_h } else { 1.0 } }
+    }
+
+    /// `D_i` of the rolling check's rotation term (docs/design/EXEMPLARIA.md, "The rolling
+    /// check's limit", D1): how much the keys' rounding can change across the window `[t0, t1]`,
+    /// no unit. `linear` and `cubic`: `min(W′ Σ_s len_s/Δk_s, 2 W)` over the key intervals s the
+    /// window overlaps (len_s the overlap, Δk_s the interval's length; a window before the first
+    /// key or after the last adds nothing), W and W′ by [`Interp::weights`]; `step`: 2 when a key
+    /// time lies in `(t0, t1]`, else 0; a track of one key: 0.
+    pub fn error_change(&self, t0: f32, t1: f32) -> f64 {
+        let n = self.times.len();
+        if n < 2 {
+            return 0.0;
+        }
+        if self.interp == Interp::Step {
+            return if self.times.iter().any(|&k| k > t0 && k <= t1) { 2.0 } else { 0.0 };
+        }
+        let (w, w_rate) = self.interp.weights();
+        let mut share = 0.0f64;
+        for i in 1..n {
+            let (ka, kb) = (f64::from(self.times[i - 1]), f64::from(self.times[i]));
+            let (lo, hi) = (f64::from(t0).max(ka), f64::from(t1).min(kb));
+            if hi > lo && kb > ka {
+                share += (hi - lo) / (kb - ka);
+            }
+        }
+        (w_rate * share).min(2.0 * w)
+    }
+}
+
+/// What [`Keys::turned_at_most`] gives over a window: the most the track turns (rad) and the
+/// least length of its unnormalised sample there (`h_i`, D1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turned {
+    pub most: f64,
+    pub least_h: f64,
+}
+
+impl Interp {
+    /// `(W, W′)` of the rolling check's rotation term (D1): the most `Σ |w_m(u)|` over u of the
+    /// weights by which a sample combines the keys it reads, and the most `Σ |dw_m/du|`. Linear
+    /// `(1, 2)`; cubic (Catmull–Rom, the neighbours' weights included) `(1.5, 4)`; step `(1, 0)`
+    /// (its D is read from its jumps, not from W′).
+    pub fn weights(self) -> (f64, f64) {
+        match self {
+            Interp::Linear => (1.0, 2.0),
+            Interp::Cubic => (1.5, 4.0),
+            Interp::Step => (1.0, 0.0),
+        }
+    }
+}
+
+impl Keys {
+
+    /// The value [`Keys::sample`] plays at `t`, read in f64 (docs/design/EXEMPLARIA.md, "The
+    /// rolling check's limit", D1 and build item 3): every decision the player takes is taken as
+    /// it takes it, in f32, and the arithmetic after them is done in f64 from the stored keys.
+    ///
+    /// - **Decided in f32, as the player decides:** a track of one key, a time at or before the
+    ///   first key or NaN, at or after the last; which key interval (`times[i-1] ≤ t < times[i]`,
+    ///   compared in f32); `u ≤ 0` on the player's own f32 `u = (t − t₀)/(t₁ − t₀)`; whether the
+    ///   closed loop's tangents wrap (`wrap`, three keys or more, the first at 0 and the last at
+    ///   the duration, compared in f32); **which hemisphere** a key is taken in, by the f32
+    ///   [`qdot`](crate::math::qdot) summed left to right as [`qalign`] takes it (never a dot taken
+    ///   in f64: for keys about 180° apart the two can disagree, and the reading would then turn
+    ///   the other way round); and, for a rotation, the near-zero case of the normalisation
+    ///   (`|q|² ≤ 10⁻²⁴`: the identity), read here on the f64 value (it is never met where a
+    ///   wheel is judged: a sample that short is read as too fast).
+    /// - **In f64:** `u` from the f32 times, `(t − t₀)/(t₁ − t₀)` with each widened (not the
+    ///   player's f32 `u` widened); linear: `a + (b − a)u`, then made unit for a rotation (nlerp,
+    ///   as the player's); cubic: the curve [`Keys::sample`] plays, with its tangents as
+    ///   `cubic_coefficients` takes them, evaluated as `c₀ + u(c₁ + u(c₂ + u c₃))`, then made unit
+    ///   for a rotation; step: the key.
+    /// - **Where the player returns a stored key as it is, a rotation is made unit here** (a stated
+    ///   divergence: it changes the key's length, not the rotation it stands for): a track of one
+    ///   key, the clamped ends, `u ≤ 0` and a step track. Translations and scales are the stored
+    ///   values widened.
+    ///
+    /// `rotation` and `wrap` are [`Keys::sample`]'s. `rolling` reads it, through
+    /// [`crate::checks::chain_pose_f64`] (build item 5).
+    pub fn sample_f64(&self, t: f32, rotation: bool, wrap: Option<f32>) -> [f64; 4] {
+        let n = self.times.len();
+        let v = &self.values;
+        let held = |q: [f32; 4]| {
+            let q = q.map(f64::from);
+            if rotation {
+                unit64(q)
+            } else {
+                q
+            }
+        };
+        if n == 1 || t <= self.times[0] || t.is_nan() {
+            return held(v[0]);
+        }
+        if t >= self.times[n - 1] {
+            return held(v[n - 1]);
+        }
+        let i = self.times.partition_point(|&k| k <= t); // times[i-1] <= t < times[i], in f32
+        let (t0, t1) = (self.times[i - 1], self.times[i]);
+        // The player's own u decides `u <= 0`; the arithmetic's u is the f32 times' in f64.
+        if (t - t0) / (t1 - t0) <= 0.0 {
+            return held(v[i - 1]);
+        }
+        let u = (f64::from(t) - f64::from(t0)) / (f64::from(t1) - f64::from(t0));
+        let out: [f64; 4] = match self.interp {
+            Interp::Step => return held(v[i - 1]),
+            Interp::Linear => {
+                // nlerp, as `qnlerp`: the second key in the first's hemisphere by the f32 dot.
+                let (a, b) = (v[i - 1].map(f64::from), if rotation { qalign(v[i - 1], v[i]) } else { v[i] }.map(f64::from));
+                std::array::from_fn(|c| a[c] + (b[c] - a[c]) * u)
+            }
+            Interp::Cubic => {
+                let c = self.cubic_coefficients(i, wrap, rotation);
+                std::array::from_fn(|k| c[0][k] + u * (c[1][k] + u * (c[2][k] + u * c[3][k])))
+            }
+        };
+        if rotation {
+            unit64(out)
+        } else {
+            out
+        }
+    }
+
+    /// The coefficients `c₀..c₃` of the cubic `sample` plays over key interval `i` (from key
+    /// `i - 1` to key `i`) before it is normalised, in f64, for `u` from 0 to 1. For a rotation
+    /// (`rotation`) the second key and the neighbours are taken in the first key's hemisphere,
+    /// decided by the f32 dot as `sample` decides it; a translation or a scale is taken as stored.
+    fn cubic_coefficients(&self, i: usize, wrap: Option<f32>, rotation: bool) -> [[f64; 4]; 4] {
+        let n = self.times.len();
+        let v = &self.values;
+        let a = v[i - 1];
+        let al = |q: [f32; 4]| if rotation { qalign(a, q) } else { q };
+        let b = al(v[i]);
+        let (t0, t1) = (self.times[i - 1], self.times[i]);
+        let closed = wrap.filter(|d| n >= 3 && self.times[0] == 0.0 && self.times[n - 1] == *d);
+        let (tp, vp) = if i >= 2 {
+            (self.times[i - 2], al(v[i - 2]))
+        } else if let Some(d) = closed {
+            (self.times[n - 2] - d, al(v[n - 2]))
+        } else {
+            (t0, a)
+        };
+        let (tn, vn) = if i + 1 < n {
+            (self.times[i + 1], al(v[i + 1]))
+        } else if let Some(d) = closed {
+            (self.times[1] + d, al(v[1]))
+        } else {
+            (t1, b)
+        };
+        let f = |x: f32| f64::from(x);
+        let dt = f(t1) - f(t0);
+        let (i0, i1) = (dt / (f(t1) - f(tp)), dt / (f(tn) - f(t0)));
+        let mut c = [[0.0f64; 4]; 4];
+        for k in 0..4 {
+            let (a, b) = (f(a[k]), f(b[k]));
+            let (m0, m1) = ((b - f(vp[k])) * i0, (f(vn[k]) - a) * i1);
+            c[0][k] = a;
+            c[1][k] = m0;
+            c[2][k] = 3.0 * (b - a) - 2.0 * m0 - m1;
+            c[3][k] = 2.0 * (a - b) + m0 + m1;
+        }
+        c
+    }
+}
+
+/// `q` made unit in f64, as [`qnorm`] does in f32 (a quaternion with `|q|² ≤ 10⁻²⁴` becomes the
+/// identity).
+fn unit64(q: [f64; 4]) -> [f64; 4] {
+    let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if l2 <= 1e-24 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let l = l2.sqrt();
+    q.map(|x| x / l)
+}
+
+/// The angle of the rotation from unit quaternion `a` to `b` (radians, 0 to π).
+fn rotation_between(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let dot: f64 = (0..4).map(|i| a[i] * b[i]).sum();
+    let s = if dot < 0.0 { -1.0 } else { 1.0 };
+    let (mut diff, mut sum) = (0.0f64, 0.0f64);
+    for i in 0..4 {
+        let (x, y) = (a[i], s * b[i]);
+        diff += (y - x) * (y - x);
+        sum += (y + x) * (y + x);
+    }
+    4.0 * specula_core::dmath::atan2_f64(diff.sqrt(), sum.sqrt())
 }
 
 impl Clip {
@@ -242,7 +525,7 @@ impl Clip {
             Some(other) => return Err(err(&o.at("loop"), AnimErrorCode::UnknownName, format!("unknown loop mode '{other}' (once, loop, ping_pong)"))),
         };
         let distance = o.num("distance", 0.0, 0.0, 1000.0)?;
-        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new() };
+        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new() };
         if let Some(items) = o.arr("tracks")? {
             if items.len() > MAX_TRACKS {
                 return Err(err(&o.at("tracks"), AnimErrorCode::Limit, format!("{} tracks; at most {MAX_TRACKS}", items.len())).with_numbers(items.len() as f64, MAX_TRACKS as f64));

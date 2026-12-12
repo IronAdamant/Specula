@@ -18,6 +18,7 @@
 //! | `recoil` | a hit or kick: snaps to `pose` over `attack` s, then springs back (`frequency` Hz, `damping` ratio); made for additive layers | once |
 //! | `breathe` | breathing only: the last `spine` bone pitches `deg` and swells `scale`, `breaths` per loop, the head counters; made for additive layers | loop |
 //! | `chain` | secondary motion over another clip (`source`, earlier in the set): a bone `chain` (tail, shroud, cloth strip) simulated as a damped spring chain (`stiffness`, `damping`, `gravity`) driven by the source's motion and travel, then baked; loops seamlessly | the source's |
+//! | `mechanism` | rigid machines: `wheels` turn by `distance` over their `radius` (no slip), knuckles `steer` lock to lock by Ackermann's geometry (the inner wheel more) | loop |
 //!
 //! `"body": "auto"` fills `pelvis`, `spine`, `head`, `legs` and `arms` from the rig's bone names
 //! (`hips`/`pelvis`, `spine*`/`chest`, `head`, `thigh_X`/`shin_X`/`foot_X`, `upperarm_X`/`forearm_X`
@@ -49,7 +50,7 @@ use crate::set::AnimSet;
 use crate::skeleton::Skeleton;
 
 /// Generator kinds.
-pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain"];
+pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism"];
 /// Most keys a `keys` spec may list.
 pub const MAX_POSE_KEYS: usize = 256;
 /// Most bones a `chain` may simulate.
@@ -68,6 +69,91 @@ pub const MAX_CLIP_WORK: u64 = 24_000;
 /// bones (overlays of world assets count too). Sepulcra's largest set (the colossus) is about
 /// 11,000. About a quarter of a second of generation at the limit (release).
 pub const MAX_SET_WORK: u64 = 160_000;
+/// The most keys a second a generated clip takes by default: 48 keys over the clip, at least 30
+/// and at most this a second.
+pub const DEFAULT_RATE_MOST: f32 = 120.0;
+/// The most keys a second a generator spec may ask for (`rate`): 48 keys over the shortest clip
+/// (0.05 s), so that a wheel's one turn in the shortest roll keeps 48 keys (EXEMPLARIA.md, stage
+/// M: a roll keyed under about 48 keys a turn slips between its keys as it is played). What
+/// bounds the work is [`MAX_CLIP_WORK`], not the rate; the clip format has no rate of its own
+/// (its keys are times, increasing, at most `clip::MAX_KEYS` a track).
+pub const MAX_RATE: f32 = 960.0;
+/// The least keys a turn a turning part is keyed at by default (EXEMPLARIA.md, stage M): a roll
+/// keyed under about 48 keys a turn slips between its keys as it is played, and `rolling` reads
+/// it.
+pub const KEYS_A_TURN: f32 = 48.0;
+
+/// The rate (keys a second) that keys a part making `turns` turns in `duration` seconds at least
+/// [`KEYS_A_TURN`] times a turn, where the default rate (48 keys over the clip, at least 30 and
+/// at most [`DEFAULT_RATE_MOST`] a second) keys it fewer: [`KEYS_A_TURN`] a turn, rounded up to a
+/// ten-thousandth, at most [`MAX_RATE`]; `None` where the default already keys it so. The wheeled
+/// plan (specula-exemplaria) says the rate of its one-turn rolls shorter than 0.4 s by it; the
+/// `mechanism` generator with no `rate` no longer keys by a rate but by a count of key intervals
+/// ([`mechanism_intervals`]).
+pub fn keys_a_turn_rate(turns: f64, duration: f64) -> Option<f64> {
+    let wanted = f64::from(KEYS_A_TURN) * turns / duration;
+    let default = (48.0 / duration).clamp(30.0, f64::from(DEFAULT_RATE_MOST));
+    (wanted > default).then(|| (specula_core::dmath::ceil_f64(wanted * 1e4) / 1e4).min(f64::from(MAX_RATE)))
+}
+
+/// What held a `mechanism` clip with no `rate` under [`KEYS_A_TURN`] keys a turn (EXEMPLARIA.md,
+/// "The rolling check's limit", D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// [`MAX_RATE`] keys a second.
+    Rate,
+    /// A track's `clip::MAX_KEYS` keys.
+    Track,
+    /// [`MAX_CLIP_WORK`] frames × bones a clip.
+    Work,
+}
+
+/// The key intervals of a `mechanism` clip with no `rate` whose fastest wheel makes `turns` turns
+/// (`mechanism::turns_most`) in `duration` seconds on a rig of `bones` bones, given `n0`, the
+/// intervals of the default every generator uses (`round(duration × clamp(48/duration, 30, 120))`
+/// in f32). EXEMPLARIA.md, "The rolling check's limit", D5:
+///
+/// `n = max(n₀, min(⌈48 N (1 − 10⁻⁶)⌉, n_cap))`, with
+/// `n_cap = min(round(duration × 960), MAX_KEYS − 1, ⌊MAX_CLIP_WORK / bones⌋ − 1)`.
+///
+/// `48 N (1 − 10⁻⁶)` is in f64 (N is read from the spec's text in f64); the factor is the spec's
+/// numbers' precision (the generator turns its wheels by f32 distance and radius), so a one-turn
+/// roll whose distance is written as `2πr` in decimal stays at 48 intervals, not 49.
+/// `round(duration × 960)` is in f32, as a given `rate` of 960 is keyed. With the limits that
+/// held it where `n < 48 N (1 − 10⁻⁶)` (those equal to `n_cap`), else none.
+fn mechanism_intervals(turns: f64, duration: f32, bones: usize, n0: usize) -> (usize, Vec<Held>) {
+    let wanted = f64::from(KEYS_A_TURN) * turns * (1.0 - 1e-6);
+    let by_rate = specula_core::dmath::round(duration * MAX_RATE) as usize;
+    let by_track = crate::clip::MAX_KEYS - 1;
+    let by_work = (MAX_CLIP_WORK / (bones as u64).max(1)).saturating_sub(1) as usize;
+    let cap = by_rate.min(by_track).min(by_work);
+    let ceil = specula_core::dmath::ceil_f64(wanted.min(cap as f64 + 1.0)) as usize;
+    let n = n0.max(ceil.min(cap));
+    let held = if (n as f64) < wanted {
+        [(Held::Rate, by_rate), (Held::Track, by_track), (Held::Work, by_work)].into_iter().filter(|&(_, v)| v == cap).map(|(h, _)| h).collect()
+    } else {
+        Vec::new()
+    };
+    (n, held)
+}
+
+/// The note a `mechanism` clip carries where [`mechanism_intervals`] held it under
+/// [`KEYS_A_TURN`] keys a turn, naming the limit that held it.
+fn held_note(held: &[Held], n: usize, turns: f64, duration: f32, bones: usize) -> String {
+    let says = |h: Held| match h {
+        Held::Rate => "the most a generator keys".to_string(),
+        Held::Track => format!("as many as a track's {} keys allow", crate::clip::MAX_KEYS),
+        Held::Work => format!("as many as the {MAX_CLIP_WORK} frames × bones a clip allows ({bones} bones)"),
+    };
+    let rate = if held.first() == Some(&Held::Rate) { f64::from(MAX_RATE) } else { n as f64 / f64::from(duration) };
+    let hint = match held.first() {
+        Some(Held::Track) => "fewer turns",
+        Some(Held::Work) => "fewer turns or fewer bones",
+        _ => "fewer turns or a longer clip",
+    };
+    let held: Vec<String> = held.iter().map(|&h| says(h)).collect();
+    format!("keyed {} times a second, {}: its fastest wheel makes {turns:.3} turns in {duration} s, so {:.1} keys a turn, under the {KEYS_A_TURN} under which `rolling` reads the slip between keys ({hint})", specula_core::dmath::round_f64(rate * 100.0) / 100.0, held.join(", and "), n as f64 / turns)
+}
 
 use specula_model::rig::MAX_BONES;
 
@@ -81,7 +167,8 @@ mod keyed;
 mod recoil;
 mod breathe;
 mod chain;
-use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain};
+mod mechanism;
+use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism};
 
 /// Generates the clip a spec describes, for `skel`. Errors carry paths under `path`. Kinds that
 /// build on other clips (`chain`) need [`generate_in`].
@@ -405,13 +492,19 @@ fn axis_vec(a: usize) -> V3 {
 
 fn apply_wobbles(f: &mut Frame, body: &Body, s: f32) {
     for w in &body.wobbles {
-        let k = sin_turns(w.cycles * s + w.phase);
         if w.deg != 0.0 {
-            f.rot(w.bone, qaxis(axis_vec(w.axis), w.deg * k));
+            f.rot(w.bone, qaxis(axis_vec(w.axis), w.deg * sin_turns(w.cycles * s + w.phase)));
         }
+    }
+    apply_wobble_scales(f, body, s);
+}
+
+/// The wobbles' scales alone (the `mechanism` generator keys their rotations in f64 itself).
+fn apply_wobble_scales(f: &mut Frame, body: &Body, s: f32) {
+    for w in &body.wobbles {
         if w.scale != 0.0 {
             let mut sc = [1.0; 3];
-            sc[w.axis] = 1.0 + w.scale * k;
+            sc[w.axis] = 1.0 + w.scale * sin_turns(w.cycles * s + w.phase);
             f.scale(w.bone, sc);
         }
     }
@@ -568,11 +661,9 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         (None, None) if kind == "pose" => 1.0,
         (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
-    // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted.
-    let rate = o.num("rate", (48.0 / duration).clamp(30.0, 120.0), 4.0, 120.0)?;
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
-        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe") => LoopMode::Loop,
+        None if matches!(kind, "gait" | "idle" | "hover" | "wobble" | "pose" | "breathe" | "mechanism") => LoopMode::Loop,
         None => LoopMode::Once,
     };
     let looping = match o.str("loop")? {
@@ -582,7 +673,31 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         Some("ping_pong") => LoopMode::PingPong,
         Some(other) => return Err(err("loop", AnimErrorCode::UnknownName, format!("unknown loop mode '{other}'"))),
     };
-    let n = (specula_core::dmath::round(duration * rate) as usize).max(2);
+    // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted; a
+    // mechanism with no `rate` whose wheels travel keys its fastest wheel at least KEYS_A_TURN
+    // times a turn (a roll keyed under that slips between its keys as it is played, and
+    // `rolling` reads it), up to what MAX_RATE, a track's keys and the clip's work allow, and
+    // says so where one of them holds it under (`mechanism_intervals`).
+    let mut notes = Vec::new();
+    let given = o.get("rate").is_some();
+    let default_rate = (48.0 / duration).clamp(30.0, DEFAULT_RATE_MOST);
+    let rate = o.num("rate", default_rate, 4.0, MAX_RATE)?;
+    let mut n = (specula_core::dmath::round(duration * rate) as usize).max(2);
+    if kind == "mechanism" && !given {
+        if let Some(turns) = mechanism::turns_most(spec, looping == LoopMode::Loop) {
+            let (keyed, held) = mechanism_intervals(turns, duration, skel.len(), n);
+            n = keyed;
+            if !held.is_empty() {
+                notes.push(held_note(&held, n, turns, duration, skel.len()));
+            }
+        }
+    }
+    // A track holds at most clip::MAX_KEYS keys: refused here, by the spec's own names, before
+    // anything is generated.
+    if n + 1 > crate::clip::MAX_KEYS {
+        let at = if given { "rate" } else { "duration" };
+        return Err(err(at, AnimErrorCode::Limit, format!("{} keys a track at {rate} keys a second over {duration} s; at most {}: a lower \"rate\" or a shorter \"duration\"", n + 1, crate::clip::MAX_KEYS)).with_numbers((n + 1) as f64, crate::clip::MAX_KEYS as f64));
+    }
     // Generation work is bounded before any of it is done (it runs on whatever thread loads the
     // set, the engine's included).
     let work = (n as u64 + 1) * skel.len() as u64;
@@ -605,6 +720,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         "keys" | "pose" => keyed(&mut o, skel, &body, &times, duration, kind == "pose", looping)?,
         "recoil" => recoil(&mut o, skel, &body, &times, duration)?,
         "breathe" => breathe(&mut o, skel, &body, &times, duration)?,
+        "mechanism" => mechanism(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
         "chain" => {
             let (set, id) = source.expect("chain has a source");
             chain(&mut o, set, id, &times, duration, looping)?
@@ -643,9 +759,10 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         duration,
         looping,
         distance: out.distance,
-        tracks: bake(skel, &times, &out.frames),
+        tracks: bake(skel, &times, &out.frames, kind == "mechanism"),
         curves: out.curves,
         events: out.events,
+        notes,
     };
     clip.sort_events();
     clip.validate()?;
@@ -653,7 +770,14 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
 }
 
 /// Turns per-key deltas into cubic tracks, skipping channels that never leave rest.
-fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame]) -> Vec<Track> {
+///
+/// `rounded_once`: the frames' rotations are each an exact rotation rounded to f32 once (the
+/// `mechanism` generator's; EXEMPLARIA.md, "The rolling check's limit", build item 2). Such a key
+/// that is unit by the parser's own rule (`|l² − 1| ≤ 10⁻⁶`, `l²` summed x, y, z, w in f32, as
+/// `clip.rs` reads a stored quaternion) keeps its bits: it is not normalised again, and only
+/// `qalign`'s sign flip, which is exact, applies. Every other generator's keys are normalised as
+/// before, bit for bit.
+fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame], rounded_once: bool) -> Vec<Track> {
     let mut tracks = Vec::new();
     for b in 0..skel.len() {
         let moved = frames.iter().any(|f| f.d[b].t.iter().any(|v| v.abs() > 1e-6));
@@ -669,7 +793,9 @@ fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame]) -> Vec<Track> {
             let values = frames
                 .iter()
                 .map(|f| {
-                    let q = math::qalign(prev, qnorm(f.d[b].r));
+                    let r = f.d[b].r;
+                    let l2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3];
+                    let q = math::qalign(prev, if rounded_once && (l2 - 1.0).abs() <= 1e-6 { r } else { qnorm(r) });
                     prev = q;
                     q
                 })

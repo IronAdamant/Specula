@@ -26,6 +26,9 @@ pub static ENTRIES: &[Entry] = &[
     Entry { path: "tree/pedunculate_oak.kind.json", text: include_str!("../../../exemplaria/tree/pedunculate_oak.kind.json") },
     Entry { path: "tree/silver_birch.kind.json", text: include_str!("../../../exemplaria/tree/silver_birch.kind.json") },
     Entry { path: "tree/norway_spruce.kind.json", text: include_str!("../../../exemplaria/tree/norway_spruce.kind.json") },
+    Entry { path: "wheeled/hand_cart.kind.json", text: include_str!("../../../exemplaria/wheeled/hand_cart.kind.json") },
+    Entry { path: "wheeled/small_car.kind.json", text: include_str!("../../../exemplaria/wheeled/small_car.kind.json") },
+    Entry { path: "wheeled/flatbed_truck.kind.json", text: include_str!("../../../exemplaria/wheeled/flatbed_truck.kind.json") },
 ];
 
 impl Entry {

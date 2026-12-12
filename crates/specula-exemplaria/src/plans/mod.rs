@@ -2,6 +2,7 @@
 
 pub mod box_creature;
 pub mod tree;
+pub mod wheeled;
 
 use crate::plan::Plan;
 
@@ -9,4 +10,5 @@ use crate::plan::Plan;
 pub static PLANS: &[&dyn Plan] = &[
     &box_creature::PLAN,
     &tree::PLAN,
+    &wheeled::PLAN,
 ];
