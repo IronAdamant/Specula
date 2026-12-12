@@ -421,16 +421,12 @@ impl PartQem {
             let cr = dcross(dsub(b, a), dsub(c, a));
             let len = dlen(cr);
             let area = 0.5 * len;
-            if area < f64::from(MIN_TRIANGLE_AREA) {
-                continue;
-            }
             let fi = tris.len();
             tris.push(m);
             tags.push(tag);
             vol_6 += tet_vol6(a, b, c);
-            let n = [cr[0] / len, cr[1] / len, cr[2] / len];
-            let d = -ddot(n, a);
-            let q = Quadric::from_plane(n, d, area);
+            let n = if len > 1e-18 { [cr[0] / len, cr[1] / len, cr[2] / len] } else { [0.0; 3] };
+            let q = if len > 1e-18 { Quadric::from_plane(n, -ddot(n, a), area) } else { Quadric::default() };
             for &vi in &m {
                 let u = vi as usize;
                 vtris[u].push(fi as u32);

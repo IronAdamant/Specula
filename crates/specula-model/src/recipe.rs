@@ -1518,6 +1518,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         })
         .count() as u32;
     tally.people_auto.set(auto_people);
+    tally.people_auto_done.set(0);
     let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
@@ -2377,13 +2378,40 @@ impl HeadSkin {
             2 => jaw,
             _ => head,
         };
+        let remap_pair = |joints: [u8; 4], weights: [u8; 4]| -> ([u8; 4], [u8; 4]) {
+            let mut merged: [(u8, u16); 4] = [(0, 0); 4];
+            let mut n = 0usize;
+            for (&b, &w) in joints.iter().zip(&weights) {
+                if w == 0 {
+                    continue;
+                }
+                let rb = remap(b);
+                if let Some(slot) = merged[..n].iter_mut().find(|(mb, _)| *mb == rb) {
+                    slot.1 += u16::from(w);
+                } else if n < 4 {
+                    merged[n] = (rb, u16::from(w));
+                    n += 1;
+                }
+            }
+            merged[..n].sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let mut oj = [0u8; 4];
+            let mut ow = [0u8; 4];
+            for (k, &(b, w)) in merged[..n].iter().enumerate() {
+                oj[k] = b;
+                ow[k] = w.min(255) as u8;
+            }
+            (oj, ow)
+        };
         let mut world_pos: Vec<V3> = Vec::with_capacity(self.positions.len());
+        let mut remapped: Vec<([u8; 4], [u8; 4])> = Vec::with_capacity(self.positions.len());
         let mut exact: BTreeMap<[u32; 3], ([u8; 4], [u8; 4])> = BTreeMap::new();
         for i in 0..self.positions.len() {
             let wp = crate::shape::canon(if self.to_part == Affine::IDENTITY { self.positions[i] } else { self.to_part.apply_point(self.positions[i]) });
+            let pair = remap_pair(self.joints[i], self.weights[i]);
             world_pos.push(wp);
+            remapped.push(pair);
             let key = [wp[0].to_bits(), wp[1].to_bits(), wp[2].to_bits()];
-            exact.insert(key, (self.joints[i].map(remap), self.weights[i]));
+            exact.insert(key, pair);
         }
         let mut out_j = Vec::with_capacity(positions.len());
         let mut out_w = Vec::with_capacity(positions.len());
@@ -2406,8 +2434,9 @@ impl HeadSkin {
                         best_i = i;
                     }
                 }
-                out_j.push(self.joints[best_i].map(remap));
-                out_w.push(self.weights[best_i]);
+                let (j, w) = remapped[best_i];
+                out_j.push(j);
+                out_w.push(w);
             }
         }
         Some((out_j, out_w))
