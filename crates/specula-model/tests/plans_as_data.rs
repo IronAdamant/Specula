@@ -315,12 +315,12 @@ fn row11_render_quadruped_visual_captures() {
         renderer.render(&mesh_trot, [cw[0] + dw * 0.92, cw[1] + sw * 0.10, cw[2] + dw * 0.34], cw, pw, ph, false, sw * 0.56),
         renderer.render(
             &mesh_jaw,
-            [head_t[0] + 0.42, head_t[1] + 0.08, head_t[2] + 0.48],
-            [head_t[0], head_t[1] + 0.02, head_t[2] + 0.12],
+            [head_t[0] + 0.56, head_t[1] + 0.14, head_t[2] + 0.58],
+            [head_t[0], head_t[1] + 0.04, head_t[2] + 0.12],
             pw,
             ph,
             false,
-            0.25,
+            0.30,
         ),
         renderer.render(
             &mesh_fox,

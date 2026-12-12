@@ -195,6 +195,7 @@ fn body_style_to_json(s: &BodyStyleOverrides) -> Json {
                 ("face", Json::Obj(face_pairs)),
                 ("skin_color", opt_col(s.head_style.skin_color)),
                 ("lip_color", opt_col(s.head_style.lip_color)),
+                ("sclera_color", opt_col(s.head_style.sclera_color)),
                 ("iris_color", opt_col(s.head_style.iris_color)),
                 (
                     "iris_ratio",
@@ -259,6 +260,7 @@ fn body_style_from_json(j: &Json) -> Result<BodyStyleOverrides, PlanDataError> {
             face,
             skin_color: read_rgba("skin_color"),
             lip_color: read_rgba("lip_color"),
+            sclera_color: read_rgba("sclera_color"),
             iris_color: read_rgba("iris_color"),
             iris_ratio: hs.get("iris_ratio").and_then(Json::as_f64),
         };

@@ -15,7 +15,7 @@ use specula_core::Json;
 use super::planum::{self, Chain, Digit, Feature, Order, Plan, Point, Symmetry};
 use super::sectio::{Skeleton, SkeletonBone};
 use super::vinculum::{
-    self, Age, Asked, Compared, Count, Extension, Kind, Licence, Node, Number, RangeKind, Ranged,
+    Age, Asked, Compared, Count, Extension, Kind, Licence, Node, Number, RangeKind, Ranged,
     Sample, Sexes, Size, Source, SourceRange, Statistic, Sum, Target, Twin,
 };
 use crate::dmath;
@@ -1057,7 +1057,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                             .strip_suffix(sides.0)
                             .map(|s| format!("{s}{}", sides.1))
                             .unwrap_or_else(|| pn.clone());
-                        Some(*bone_idx.get(&mapped).ok_or_else(|| PlanDataError::UnknownBone { name: mapped })?)
+                        Some(*bone_idx.get(&mapped).ok_or(PlanDataError::UnknownBone { name: mapped })?)
                     }
                 };
                 let id_r = push_bone(
@@ -1162,20 +1162,20 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                         why: format!("patch r={row_start}..+{}, c={col_start}..+{} out of interior trunk bounds", row_span, col_span),
                     });
                 }
-                for r in row_start..(row_start + row_span) {
-                    for c in col_start..(col_start + col_span) {
-                        if skip_cell[r][c] {
+                for (r, row) in skip_cell.iter_mut().enumerate().skip(row_start).take(row_span) {
+                    for (c, cell) in row.iter_mut().enumerate().skip(col_start).take(col_span) {
+                        if *cell {
                             return Err(PlanDataError::InvalidPatch {
                                 branch: br.name.clone(),
                                 why: format!("overlaps another branch at cell ({r}, {c})"),
                             });
                         }
-                        skip_cell[r][c] = true;
+                        *cell = true;
                     }
                 }
-                for r in (row_start + 1)..(row_start + row_span) {
-                    for c in (col_start + 1)..(col_start + col_span) {
-                        skip_vert[r][c] = true;
+                for row in skip_vert.iter_mut().skip(row_start + 1).take(row_span.saturating_sub(1)) {
+                    for v in row.iter_mut().skip(col_start + 1).take(col_span.saturating_sub(1)) {
+                        *v = true;
                     }
                 }
             }
@@ -1253,10 +1253,11 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
 
     // End caps (back and front, unless an `Attach::End` branch continues that end).
     if !has_back_end {
-        push_half_ring_cap(&mut mesh, &gid[0], -0.012 * ov, false);
+        push_half_ring_cap(&mut mesh, &gid[0], -0.012 * ov, false, None);
     }
     if !has_front_end {
-        push_half_ring_cap(&mut mesh, &gid[n_rows - 1], 0.010 * ov, true);
+        let mouth_cap = data.mouth.as_ref().map(|m| (m.split_col, m.oral_color));
+        push_half_ring_cap(&mut mesh, &gid[n_rows - 1], 0.010 * ov, true, mouth_cap);
     }
 
     // --- 4. Graft all data-declared branches (legs, tail, ears, wings, etc.) ---
@@ -1293,21 +1294,21 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     }
                     prev = cur;
                 }
-                push_half_ring_cap(&mut mesh, &prev, if front { 0.008 * ov } else { -0.012 * ov }, front);
+                push_half_ring_cap(&mut mesh, &prev, if front { 0.008 * ov } else { -0.012 * ov }, front, None);
             }
             Attach::Patch { row_start, col_start, row_span, col_span } => {
                 let mut perim = Vec::with_capacity(2 * (row_span + col_span));
-                for r in row_start..=(row_start + row_span) {
-                    perim.push(gid[r][col_start]);
+                for row in gid.iter().skip(row_start).take(row_span + 1) {
+                    perim.push(row[col_start]);
                 }
-                for c in (col_start + 1)..=(col_start + col_span) {
-                    perim.push(gid[row_start + row_span][c]);
+                for &id in gid[row_start + row_span].iter().skip(col_start + 1).take(col_span) {
+                    perim.push(id);
                 }
-                for r in (row_start..(row_start + row_span)).rev() {
-                    perim.push(gid[r][col_start + col_span]);
+                for row in gid[row_start..(row_start + row_span)].iter().rev() {
+                    perim.push(row[col_start + col_span]);
                 }
-                for c in ((col_start + 1)..(col_start + col_span)).rev() {
-                    perim.push(gid[row_start][c]);
+                for &id in gid[row_start][(col_start + 1)..(col_start + col_span)].iter().rev() {
+                    perim.push(id);
                 }
                 let p_len = perim.len();
                 // Compute patch centroid and orthonormal reference frame `(e_u, e_v, e_out)` so
@@ -1463,7 +1464,14 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
     let (body, body_joints, body_weights) = final_mesh.to_shape_and_skin();
 
     // --- 6. Build separate closed spheres (e.g. eyeballs) ---
-    let mut extras = Shape::new();
+    let mut extras = Shape {
+        positions: Vec::new(),
+        colors: Vec::new(),
+        tris: Vec::new(),
+        tags: Vec::new(),
+        bevel_tint: None,
+        owners: Vec::new(),
+    };
     let mut extra_joints = Vec::new();
     let mut extra_weights = Vec::new();
     for sp in &data.spheres {
@@ -1842,17 +1850,32 @@ impl GenQuadMesh {
 }
 
 /// Closes a `TRUNK_COLS = 9` `+X` half-ring (`0` top midline .. `8` bottom midline) with 6 pure
-/// quads and 5 midline vertices (zero poles, outward CCW).
-fn push_half_ring_cap(mesh: &mut GenQuadMesh, ring: &[usize; TRUNK_COLS], z_bulge: f64, front: bool) {
+/// quads and 5 midline vertices (zero poles, outward CCW). When `mouth_cap` is set on a front cap,
+/// the lower-midline vertices recess inward to form a real oral cavity behind the parted lips.
+fn push_half_ring_cap(
+    mesh: &mut GenQuadMesh,
+    ring: &[usize; TRUNK_COLS],
+    z_bulge: f64,
+    front: bool,
+    mouth_cap: Option<(usize, Rgba)>,
+) {
     let top = mesh.verts[ring[0]].clone();
     let bot = mesh.verts[ring[TRUNK_COLS - 1]].clone();
     let mut mid = [0usize; 5];
     for (i, slot) in mid.iter_mut().enumerate() {
         let t = (i + 1) as f64 / 6.0;
         let bulge = z_bulge * dmath::sin_cos_deg(t * 180.0).0;
-        let p = [0.0, top.pos[1] * (1.0 - t) + bot.pos[1] * t, top.pos[2] * (1.0 - t) + bot.pos[2] * t + bulge];
-        let col = lerp_rgba(top.color, bot.color, t as f32);
+        let mut z = top.pos[2] * (1.0 - t) + bot.pos[2] * t + bulge;
+        let mut col = lerp_rgba(top.color, bot.color, t as f32);
         let w: Vec<f64> = top.weights.iter().zip(&bot.weights).map(|(&a, &b)| a * (1.0 - t) + b * t).collect();
+        if let Some((split_col, oral_c)) = mouth_cap {
+            let split_idx = split_col.saturating_sub(2).min(4);
+            if i == split_idx || i == split_idx.saturating_add(1).min(4) {
+                z -= 0.048;
+                col = oral_c;
+            }
+        }
+        let p = [0.0, top.pos[1] * (1.0 - t) + bot.pos[1] * t, z];
         *slot = mesh.push_vert(GVert::new(p, col, w, true));
     }
     let back_quads = [
