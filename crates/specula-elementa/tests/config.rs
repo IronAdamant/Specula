@@ -47,7 +47,7 @@ fn a_project_overrides_and_adds_materials_and_maps_tags() {
     // made and sorted (21 comparisons each), read and written.
     assert_eq!(w.grid_ops, 2 * 20000 + 20000 * (1 + 15) + 1_280_000 * (1 + 21) + 2 * 1_280_000);
     assert_eq!(w.act_ops, 3 * 20000 + 1);
-    assert_eq!(w.tick_ops(64, 10), w.ops_per_step + w.grid_ops + 64 * w.act_ops + 10 * w.call_ops);
+    assert_eq!(w.tick_ops(64, 10, 2), w.ops_per_step + w.grid_ops + 64 * w.act_ops + 10 * w.call_ops + 2 * w.batch_ops);
     assert_eq!(w.steps_per_second, 5);
     assert!(w.bytes > 0);
     let shown = c.to_json().to_string();

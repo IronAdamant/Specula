@@ -433,6 +433,20 @@ fn refusal(code: &str, message: impl Into<String>) -> Json {
     Json::obj([("error", Json::from(code)), ("message", Json::from(message.into().as_str()))])
 }
 
+/// The run's answer when the start gate let it in to no engine: the gate's own code and words
+/// (`engine_starting`, `engine_start_failed`, `start_mount_failed` with the mount's error),
+/// never one that hides which (docs/design/WORKERS.md, "The start mount lands before tick 1",
+/// section 4).
+fn gate_refused(why: crate::startgate::Refused) -> Json {
+    let said = crate::startgate::refusal(why);
+    let text = |k: &str| said.get(k).and_then(Json::as_str).unwrap_or_default().to_owned();
+    let mut out = refusal(&text("error"), text("message"));
+    if let Some(e) = said.get("mount_error") {
+        out.set("mount_error", e.clone());
+    }
+    out
+}
+
 /// What a tool answered, as JSON.
 fn said(out: &ToolOutput) -> Json {
     out.content
@@ -987,8 +1001,8 @@ fn value_of(key: &str, ticks: u64, seed: Option<u64>, game: &Json, ui: &Json, st
 fn run(tools: &Tools, gate: &StartGate, spec: &Spec) -> Result<Json, Json> {
     let text = std::fs::read_to_string(specula_ludus::game::FILE).map_err(|e| refusal("no_game", format!("{}: {e} (a headless run plays a project's game file)", specula_ludus::game::FILE)))?;
     let game = GameFile::parse(&text).map_err(|p| refusal("bad_game_file", format!("{}: {}: {} ({})", specula_ludus::game::FILE, p.at, p.message, p.code)))?;
-    if gate.wait(START_WAIT).is_err() {
-        return Err(refusal("no_engine", "the engine did not start"));
+    if let Err(why) = gate.wait(START_WAIT) {
+        return Err(gate_refused(why));
     }
     let mut run = Run { tools, session: session(), modules: Vec::new(), held: Vec::new(), hold_left: 0, at: 0, spans: Vec::new(), words: game.inputs.clone(), lines: lines_of(&game, &spec.keys, &spec.also), quit_at: None };
     for dir in game.modules.iter().take(crate::run_modules::MAX_MODULES) {
@@ -1436,6 +1450,21 @@ pub(crate) fn write_answer(out: &Path, answer: &Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run the start gate let in to no engine says the gate's own refusal, never `no_engine`
+    /// (docs/design/WORKERS.md, "The start mount lands before tick 1", section 9). (Seed:
+    /// `no_engine` put back.)
+    #[test]
+    fn a_scripts_refusal_at_the_gate_is_the_gates_own() {
+        use crate::startgate::Refused;
+        let code = |j: &Json| j.get("error").and_then(Json::as_str).unwrap_or_default().to_owned();
+        let failed = gate_refused(Refused::MountFailed("the read panicked".into()));
+        assert_eq!(code(&failed), "start_mount_failed", "{failed}");
+        assert_eq!(failed.get("mount_error").and_then(Json::as_str), Some("the read panicked"));
+        assert!(failed.get("message").and_then(Json::as_str).is_some_and(|m| m.contains("could not be read at the start")), "{failed}");
+        assert_eq!(code(&gate_refused(Refused::Slow(Duration::from_secs(120)))), "engine_starting");
+        assert_eq!(code(&gate_refused(Refused::Failed)), "engine_start_failed");
+    }
 
     #[test]
     fn a_script_is_ticks_and_words_in_order() {

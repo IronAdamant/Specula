@@ -71,6 +71,8 @@ mod safe_path;
 pub mod savegame;
 pub mod physics;
 pub mod physics_told;
+pub mod elementa;
+mod elementa_tools;
 mod physics_tools;
 mod joint_tools;
 mod ragdoll_tools;
@@ -166,6 +168,8 @@ mod terrain_tools;
 pub mod water;
 mod sim_writes;
 mod startgate;
+#[cfg(test)]
+mod start_tests;
 mod hash_verify;
 mod steps;
 mod workers;
@@ -854,8 +858,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     let (to_engine, requests) = mpsc::channel();
     // (Built once, here: engine_info copies it.)
     authority::warm_access_json();
-    // Calls that arrive before the loop begins wait for it (the server listens first).
+    // Calls that arrive before the start mount's release wait for it (the server listens first;
+    // docs/design/WORKERS.md, "The start mount lands before tick 1"): the engine keeps the gate,
+    // and the release opens it.
     let start_gate = startgate::StartGate::closed();
+    engine.start_gate = Some(Arc::clone(&start_gate));
     // The gallery worker sends its renders through the same channel as agents.
     engine.taste.connect(to_engine.clone(), Arc::clone(&engine.studio.shared));
     // `--run`: the operator says this project's code is theirs to run, so the module folders
@@ -901,12 +908,13 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     )
     .map_err(|e| format!("MCP server: {e}"))?;
     // A start that ends without its loop (an error below, a panic) fails the gate as
-    // `starting` is dropped: no call waits for a loop that will not come. DECLARED AFTER
+    // `_starting` is dropped: no call waits for a loop that will not come. (Named, never `let _
+    // =`, which would drop it, and fail the gate, at once.) DECLARED AFTER
     // `server`, so that it is dropped before it: the server joins its connection threads when
     // it is dropped, and those are the threads waiting at the gate. Declared before it, the
     // failed engine and its port lived on for the calls' two minutes
     // (tests/start_fail.rs runs the executable and holds this order).
-    let starting = startgate::Starting::new(Arc::clone(&start_gate));
+    let _starting = startgate::Starting::new(Arc::clone(&start_gate));
     // `--script`: the run is played by a caller of its own, as the operator who started this
     // engine, through the tools an agent would use; it ends the engine when it has answered.
     if let Some(spec) = script {
@@ -1022,12 +1030,15 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // (After the stages are marked: its three busy milliseconds are not a stage.)
     let thread_clock = engine.watch_own_time();
     startup.report(thread_clock);
-    // The loop begins: calls that waited for the start go on now.
-    starting.done();
+    // The loop begins. Calls that waited for the start go on at the start mount's release, which
+    // the loop's own pass runs (`Engine::start_pass`), never before.
     let result = match &window {
         Some(ui) => engine.run_windowed(ui, &requests, &server),
         None => engine.run_headless(&requests, &server),
     };
+    // The start's hold, whatever ended the loop: a failed start mount's error, and the gate
+    // failed if it is still closed (its waiting calls told at once, before the drain).
+    let mount_failed = engine.start_end();
     // (A slow last frame is still reported: its zones were never collected.)
     engine.frame_stall_named();
     if let Err(e) = &result {
@@ -1095,16 +1106,49 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     interrupt::finished();
     // A project chosen on the start screen (or handed to it by `specula open`): this engine
     // has shut down, its port and window are free, and the executable starts again there.
+    let mut respawned = None;
     if result.is_ok() {
         if let Some((folder, quiet)) = engine.start.take_chosen() {
-            launch_run::respawn(&argv, &folder, quiet)?;
+            respawned = launch_run::respawn(&argv, &folder, quiet).err();
         }
     }
     let strict = trace_engine::strict_failures();
-    if result.is_ok() && engine.watch.strict && strict > 0 {
-        return Err(format!("--strict-budget: {strict} engine-thread stall(s) past their budget (trace_incidents {{code: \"engine.stall\"}} lists them)"));
+    let strict = (engine.watch.strict && strict > 0).then(|| format!("--strict-budget: {strict} engine-thread stall(s) past their budget (trace_incidents {{code: \"engine.stall\"}} lists them)"));
+    run_end(result, mount_failed, respawned, strict)
+}
+
+/// How a run ends (docs/design/WORKERS.md, "The start mount lands before tick 1", section 4):
+/// `Err` with every message that applies, in this order, joined by "; ": the loop's error; a
+/// failed start mount's; a chosen project that was not started (`respawn`); the
+/// `--strict-budget` error, only when the loop ended `Ok`.
+fn run_end(result: Result<(), String>, mount: Option<String>, respawn: Option<String>, strict: Option<String>) -> Result<(), String> {
+    let ok = result.is_ok();
+    let mut said: Vec<String> = result.err().into_iter().collect();
+    if let Some(e) = mount {
+        said.push(format!("the project's folders could not be read at the start, so its simulation did not run: {e}"));
     }
-    result
+    if let Some(e) = respawn {
+        said.push(format!("the chosen project was not started: {e}"));
+    }
+    if let Some(e) = strict.filter(|_| ok) {
+        said.push(e);
+    }
+    if said.is_empty() {
+        Ok(())
+    } else {
+        Err(said.join("; "))
+    }
+}
+
+/// The start's hold (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2):
+/// while it is there no tick runs and no call passes the start gate.
+#[derive(Debug)]
+enum StartHold {
+    /// The start mount reads the disk (`landed`: its files are in the store, and the release
+    /// is the next pass's).
+    Reading { since: Instant, landed: bool },
+    /// The start mount ended without landing: nothing ticks and every call is refused.
+    Failed { since: Instant, error: String },
 }
 
 struct Engine {
@@ -1280,6 +1324,8 @@ struct Engine {
     fp: fpguard::FpLog,
     /// The physics simulation and its bridge to the world (see [`physics`]).
     physics: physics::Physics,
+    /// Fire, cold and wetness, ticking after physics (see [`elementa`]).
+    elementa: elementa::Host,
     /// Navmeshes, nav agents and minds (see [`nav`]).
     nav: nav::Nav,
     /// Lex rule sets the engine steps live on its tick (see [`lex_live`]).
@@ -1292,6 +1338,10 @@ struct Engine {
     terrain: terrain::Terrains,
     /// A stream_fly flight of the window camera in progress.
     fly: jobs::Slot<stream_tools::Fly>,
+    /// The claims check of an `elements.json` write by an agent below a lead: one at a time, its
+    /// owner named when busy, cancelled by its owner (`elementa_check {"cancel": true}`); the state
+    /// says when its step job has gone.
+    elements_check: jobs::Slot<std::sync::Arc<std::sync::atomic::AtomicBool>, crate::project_tools::Committed>,
     /// Who last paused, resumed, stepped or scaled the clock, and how (time_control is open to
     /// every agent on purpose; its answer says who moved it last: provenance, not a lock).
     clock_set_by: Option<(String, &'static str)>,
@@ -1319,6 +1369,18 @@ struct Engine {
     game_holds_clock: bool,
     /// What the start-up build (`--run`) could not load, for the hosted game to show.
     run_reports: run_modules::Reports,
+    /// The start's hold on the simulation clock and the start gate, from the start mount's
+    /// begin to its release (docs/design/WORKERS.md, "The start mount lands before tick 1").
+    /// Never the clock's `paused`: neither touches the other.
+    start_hold: Option<StartHold>,
+    /// The start gate, kept until the release opens it or a failed start mount fails it (taken
+    /// then: told once); `None` for an engine a test makes without one.
+    start_gate: Option<Arc<startgate::StartGate>>,
+    /// The start mount's job's answer, read once: the error a failed start mount is told with.
+    start_answer: Option<mpsc::Receiver<ToolOutput>>,
+    /// A headless engine with no script whose start mount failed ends (the headless loop's
+    /// condition reads it).
+    start_stop: bool,
     /// World folders saved in this run, and the identity key that first saved each (its creator
     /// may overwrite it; anyone else needs the lead).
     world_folders: std::collections::BTreeMap<String, String>,
@@ -1331,6 +1393,9 @@ struct Engine {
     /// continuation, a project call held during a sync) records it, so its commits are charged to
     /// that call when it runs, never to whichever request happens to pump it ([`Engine::run_charged`]).
     pub(crate) dispatch_call: u64,
+    /// The protocol session of the tool call being dispatched (`None` outside one): a step job a
+    /// call starts is dropped when that session closes ([`Engine::step_job`]).
+    pub(crate) dispatch_session: Option<String>,
     /// Headless playtests: the running one and recent reports (see [`playtest`]).
     playtests: playtest_engine::Playtests,
     /// Particles, effects and decals (see [`vfx`]): cosmetic, never simulation.
@@ -1567,12 +1632,14 @@ impl Engine {
                 fp
             },
             physics: physics::Physics::default(),
+            elementa: elementa::Host::default(),
             nav: nav::Nav::default(),
             lex_live: lex_live::Live::default(),
             lex_natives: specula_lex::Natives::new(),
             stream: streaming::Streamer::default(),
             terrain: terrain::Terrains::default(),
             fly: jobs::Slot::new(jobs::Kind::StreamFly),
+            elements_check: jobs::Slot::new(jobs::Kind::ElementsCheck),
             clock_set_by: None,
             game_module_events: Vec::new(),
             game_clock_told: None,
@@ -1582,10 +1649,15 @@ impl Engine {
             script_quit: false,
             game_holds_clock: false,
             run_reports: run_modules::Reports::default(),
+            start_hold: None,
+            start_gate: None,
+            start_answer: None,
+            start_stop: false,
             world_folders: std::collections::BTreeMap::new(),
             commits: authority::CallCommits::default(),
             multi_commit_calls: 0,
             dispatch_call: 0,
+            dispatch_session: None,
             playtests: Default::default(),
             vfx,
             timeline: timeline::Player::default(),
@@ -1668,6 +1740,8 @@ impl Engine {
         self.tick_hashes.clear();
         self.trace.clear();
         self.physics.reset();
+        self.elementa.reset();
+        self.elementa_share_config();
         // Live Lex runs presented into the old world: callers stop them and say so (world_load
         // with `Live::stop_all`, save_read with the save's runs in `Live::apply_state`), keeping
         // perf.toml's [lex_live] limits.
@@ -1833,6 +1907,72 @@ impl Engine {
         world_error(&e)
     }
 
+    /// Once a pass, in each loop, just before its `advance_clock`: whether the start's hold was
+    /// there as the pass began (docs/design/WORKERS.md, "The start mount lands before tick 1",
+    /// section 2). `true` holds the window's input for the rest of the pass.
+    fn start_pass(&mut self) -> bool {
+        let held = self.start_hold.is_some();
+        if held && self.start_hook_lets_go() {
+            self.start_release_pump();
+        }
+        held
+    }
+
+    /// Releases the start when its files are in the store (`Reading { landed: true }`), or tells
+    /// a failed start mount, once: the gate refuses every call `start_mount_failed`, the trace
+    /// says it, and a headless engine with no script ends (with a script, its own thread asks
+    /// for the stop after its answer; with a window, the window stays to say why). An engine
+    /// without a gate (a test's) has nobody to tell.
+    fn start_release_pump(&mut self) {
+        match &self.start_hold {
+            Some(StartHold::Reading { landed: true, .. }) => self.start_release(),
+            Some(StartHold::Failed { since, error }) => {
+                let Some(gate) = self.start_gate.take() else { return };
+                let (held_ms, error) = (since.elapsed().as_secs_f64() * 1e3, error.clone());
+                specula_core::trace_event!(&trace_sink::ENGINE, Error, "clock.held_failed", error = error.as_str(), held_ms = held_ms);
+                gate.fail_mount(error);
+                if !self.windowed && self.script_clock.is_none() {
+                    self.start_stop = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tests only (`SPECULA_TEST_START_READ`, tests/start_fail.rs; inert when unset): no release
+    /// pump runs until a call waits at the gate or a minute has passed (so a read that panics
+    /// cannot race the engine's exit); then `held` and `late` ask for the engine's stop.
+    fn start_hook_lets_go(&self) -> bool {
+        let Some(test) = project_engine::start_read() else { return true };
+        let since = match &self.start_hold {
+            Some(StartHold::Reading { since, .. } | StartHold::Failed { since, .. }) => *since,
+            None => return true,
+        };
+        let waiting = self.start_gate.as_ref().is_some_and(|g| g.waiting() > 0);
+        if !waiting && since.elapsed() < Duration::from_secs(60) {
+            return false;
+        }
+        if test != project_engine::StartRead::Panic {
+            interrupt::request();
+        }
+        true
+    }
+
+    /// When the loop has returned, whatever ended it: takes the start's hold and returns its
+    /// error if the start mount failed, and fails the gate if it is still closed, so that its
+    /// waiting calls are told at once (`engine_start_failed`: the engine is stopping) and the
+    /// server's drop does not wait out their two minutes. A stop during the read gives `None`.
+    fn start_end(&mut self) -> Option<String> {
+        let hold = self.start_hold.take();
+        if let Some(gate) = self.start_gate.take() {
+            gate.fail();
+        }
+        match hold {
+            Some(StartHold::Failed { error, .. }) => Some(error),
+            _ => None,
+        }
+    }
+
     /// Turns the real time since the last call into whole ticks and runs them.
     /// Runs the ticks due. Inside a request (`time_control step`) the ticks are the
     /// simulation's, not the caller's call: commits they make (held input firing as its holder)
@@ -1862,6 +2002,11 @@ impl Engine {
             if self.nav.loading() {
                 return;
             }
+        }
+        // The start's hold: no tick until the start mount's release, which sets `last_advance`
+        // (docs/design/WORKERS.md, "The start mount lands before tick 1").
+        if self.start_hold.is_some() {
+            return;
         }
         let ticks = self.clock.advance(now - self.last_advance);
         self.last_advance = now;
@@ -1899,8 +2044,10 @@ impl Engine {
             if !self.logic.is_empty() {
                 let _l = profile::zone("modules");
                 self.lend_physics();
+                self.lend_elementa();
                 // The game's rules: journaled, exempt from claims.
                 sim_writes::module_tick(&mut self.world, &mut self.swarm, &mut self.logic, self.clock.tick(), self.clock.hz());
+                self.return_elementa();
                 self.return_physics();
                 // Holds the window's human took back this tick, on the monitor's record.
                 self.security_holds();
@@ -1913,7 +2060,9 @@ impl Engine {
             // Live Lex rule sets step on the same tick, after the modules (whose hooks they call).
             if !self.lex_live.is_empty() {
                 let _l = profile::zone("lex_live");
+                self.lend_elementa();
                 self.lex_live_tick();
+                self.return_elementa();
             }
             // Timelines step on the same tick (their writes as their starters, claims checked).
             self.timeline_tick();
@@ -1924,6 +2073,10 @@ impl Engine {
             // What physics has to tell the rules (a touch, a body out of the world): heard at
             // the next tick, as every event from the engine is.
             self.tell_modules_of_physics();
+            // Fire, cold and wetness step after physics (they read where things ended up), on
+            // the same fixed tick, before the tick's hash; what they tell the rules is heard
+            // at the next tick, as physics' events are.
+            self.elementa_tick();
             // World-space effects' tracks (cosmetic: read only), as of the tick's end.
             let tick_end = self.world.world_time() + 1.0 / f64::from(self.clock.hz());
             self.vfx.tick(&self.world, self.world_generation, tick_end);
@@ -2135,8 +2288,25 @@ impl Engine {
         game.see_modules(&game::ModuleStates::of(&self.logic));
     }
 
-    /// The game's per-frame update: input, camera, title.
-    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration) {
+    /// The window's input of this pass is cleared when the start's hold was there as the pass
+    /// began (`held`, [`Engine::start_pass`]'s answer): called in [`Engine::game_frame`] after
+    /// the start screen has read it and before anything else does, so that no press made while
+    /// the start mount reads, or after it failed, reaches the review and gallery screens, the
+    /// editor, a text, the modules, live Lex, a timeline or the game (docs/design/WORKERS.md,
+    /// "The start mount lands before tick 1", section 3). Where it is called is held by
+    /// `tests/start_pass_guard.rs`.
+    fn hold_window_input(&mut self, held: bool) {
+        if held {
+            self.input.clear();
+        }
+    }
+
+    /// The game's per-frame update: input, camera, title. `held`: the start's hold was there as
+    /// this pass began ([`Engine::start_pass`]): the window's input reaches the security toast
+    /// and the start screen only, the modules are fed idle input and the game's pads are gated
+    /// as under an engine screen; the game is not told of a modal change, and its frame still
+    /// runs (it reads no press).
+    fn game_frame(&mut self, ui: &UiThread, size: (u32, u32), dt: Duration, held: bool) {
         // The window's display (size, the OS's scale for its monitor) before the game lays out.
         self.ui_window(ui.raw, size);
         self.input.clear();
@@ -2148,6 +2318,8 @@ impl Engine {
         // The start screen (an engine opened with no project) reads the person's input first:
         // while it is open nothing under it gets any.
         let start = self.launch_frame(size);
+        // While the start's hold is there, nothing under the start screen gets any input.
+        self.hold_window_input(held);
         // The review screen reads input next; while it is open the game, modules and live Lex
         // runs get none (no keys, pointer or pads).
         let modal = self.review_frame(size) || start;
@@ -2169,17 +2341,20 @@ impl Engine {
             self.modal_open = modal;
             self.game_call(sim_writes::GameCall::ModalChanged(modal));
         }
-        if modal {
+        // Held by the start (its input cleared above): the modules, live Lex, a timeline and the
+        // game's pads get none, as under an engine screen, and the game is told of no modal change.
+        let gated = modal || held;
+        if gated {
             self.logic.feed_window_idle(dt.as_secs_f32());
         } else {
             // Held by the game itself (its title, its pause, a run that ended): nothing pressed
             // now acts when it runs again. A clock an agent paused or steps is not the game's:
             // a person's presses between its steps are latched as ever.
-            let held = self.game_holds_clock;
-            self.logic.feed_window(&self.input, dt.as_secs_f32(), held);
+            let game_held = self.game_holds_clock;
+            self.logic.feed_window(&self.input, dt.as_secs_f32(), game_held);
         }
         if self.lex_live.has_input() {
-            if modal {
+            if gated {
                 self.lex_live.feed_window(&self.input, &[], dt.as_secs_f32());
             } else {
                 let poll = !self.logic.reads_input();
@@ -2193,8 +2368,8 @@ impl Engine {
         }
         // A playing timeline may drive the window: a human's key, click, scroll, touch or gamepad
         // button skips or releases it (and a pad's press goes nowhere else: gated below).
-        let pad_press = !modal && self.timeline_pad_pressed();
-        let (timeline_view, took) = self.timeline_window(!modal && (human_took_controls(&self.input) || pad_press));
+        let pad_press = !gated && self.timeline_pad_pressed();
+        let (timeline_view, took) = self.timeline_window(!gated && (human_took_controls(&self.input) || pad_press));
         let agent_view = self.window_follow.is_some() || timeline_view;
         let shown = self.window_camera;
         if self.game.is_none() {
@@ -2202,11 +2377,11 @@ impl Engine {
         }
         // The game's pads: polled here unless the modules just did, released while the review
         // screen holds the input (and until buttons held then are let go).
-        let poll = modal || !self.logic.reads_input();
+        let poll = gated || !self.logic.reads_input();
         let mut pads = std::mem::take(&mut self.game_pads);
         pads.clear();
         pads.extend_from_slice(self.logic.pad_states(poll));
-        self.pad_gate.apply(modal || took, &mut pads);
+        self.pad_gate.apply(gated || took, &mut pads);
         self.game_sees();
         let Some(game) = self.game.as_mut() else { return };
         let _z = profile::zone("game_frame");
@@ -3003,11 +3178,13 @@ impl Engine {
             }
             self.pump_studio(studio::WINDOW_SHARE, server);
             self.gi_pump();
+            // The start's release, before the clock (it holds the window's input for this pass).
+            let held = self.start_pass();
             self.advance_clock();
             let now = Instant::now();
             let dt = now - last_frame;
             last_frame = now;
-            self.game_frame(ui, size, dt);
+            self.game_frame(ui, size, dt, held);
             // The editor's protocol commands, picks and panels (and its camera).
             self.editor_pump(server);
             let mut next = match &self.game_title {
@@ -3182,7 +3359,8 @@ impl Engine {
         // below end on time instead of the 15.6 ms default tick (a capture's view lands a pass
         // after it renders). Idle, the engine leaves the system's timer alone.
         let mut fine: Option<(specula_platform::timer::FineTimer, Instant)> = None;
-        while !interrupt::requested() {
+        // (A failed start mount ends a headless engine with no script: `start_stop`.)
+        while !interrupt::requested() && !self.start_stop {
             if self.captures.busy() || !self.capture_waiters.is_empty() {
                 match &mut fine {
                     Some((_, at)) => *at = Instant::now(),
@@ -3233,6 +3411,8 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
+            // The start's release, before the clock.
+            self.start_pass();
             self.advance_clock();
             self.autosave_if_due();
             self.pump_world_saves();
@@ -3412,6 +3592,11 @@ impl Engine {
             self.start_hash_verify(request);
             return;
         }
+        if matches!(request.command, Command::Elementa(elementa_tools::ElementaCall::Check(_))) {
+            // A prediction on a copy, run on a worker (see `elementa_tools`).
+            self.start_elementa_check(request);
+            return;
+        }
         let by = self.swarm.agent_name(&request.session);
         // Project files this call changes (an undo, a load) are on disk before it answers.
         let files_before = self.world.files_revision();
@@ -3421,6 +3606,7 @@ impl Engine {
         let session = self.swarm.key(&request.session);
         self.swarm.begin_dispatch(&session);
         let outer_call = std::mem::replace(&mut self.dispatch_call, call_id);
+        let outer_session = self.dispatch_session.replace(request.session.id.clone());
         // An agent driving the window's human (editor_input) is journaled as `via`.
         let via = request.via.clone();
         let w = Writer::new(&by, Some(&session)).via(via.as_deref());
@@ -3722,7 +3908,13 @@ impl Engine {
                 // lead authority. Without it the undo runs unforced: the caller's own clean undo
                 // still works, and one that needed force is refused as such.
                 let have = authority::authority(&self.swarm, &request.session.id);
-                let unforced = req.force && have < authority::Authority::Lead;
+                // The holder of a claim may undo fire's deletions and chars of what it holds, without
+                // force and without being a lead (the lead, 2026-11-25: elementa).
+                let fire_holder = self.fire_undo_by_holder(&req, w);
+                if fire_holder {
+                    req.force = true;
+                }
+                let unforced = req.force && have < authority::Authority::Lead && !fire_holder;
                 if unforced {
                     req.force = false;
                 }
@@ -3783,6 +3975,7 @@ impl Engine {
                 ToolOutput::text(list.to_string())
             }
             Command::Physics(call) => self.physics_call(call, w, tick),
+            Command::Elementa(call) => self.elementa_call(call, w, &request.session),
             Command::Nav(call) => self.nav_call(call, w, tick),
             Command::Place(call) => self.place_call(call, w, tick),
             Command::Stream(call) => self.stream_call(call, &request.session),
@@ -3797,7 +3990,9 @@ impl Engine {
                 Some(refused) => refused,
                 None => {
                     self.lend_physics();
+                    self.lend_elementa();
                     let out = sim_writes::logic_tools(&mut self.world, &mut self.swarm, &mut self.logic, &self.clock, call, w);
+                    self.return_elementa();
                     self.return_physics();
                     self.journal_module_events(Some(w));
                     out
@@ -3831,6 +4026,7 @@ impl Engine {
         // The commits made by this dispatch (ticks it ran were paused: the simulation's; deferred
         // work it pumped was charged to its own calls).
         self.dispatch_call = outer_call;
+        self.dispatch_session = outer_session;
         let made = self.swarm.end_dispatch();
         // (An editor command an agent's frames caused is the window owner's write and that
         // agent's commit: `via`. Review R1 of m5-edswarm, minor 4: the cost view showed an
@@ -3916,6 +4112,11 @@ impl Engine {
                 "physics",
                 Json::obj([("state_hash", Json::from(journal::hex(h))), ("recent", Json::arr(self.physics.hashes.range(pstart..).map(pair)))]),
             );
+        }
+        // Elementa's state (fire, cold and wetness: nothing of it is in the world).
+        if let Some(h) = self.elementa.hash() {
+            let estart = self.elementa.hashes.len().saturating_sub(recent);
+            out.set("elementa", Json::obj([("state_hash", Json::from(journal::hex(h))), ("recent", Json::arr(self.elementa.hashes.range(estart..).map(pair)))]));
         }
         // Navigation's hidden state (navmeshes, corridors, minds).
         if let Some(h) = self.nav.last_hash() {
@@ -4306,6 +4507,7 @@ fn call_class(command: &Command) -> Class {
         Command::Game { .. } | Command::GameAct { .. } => Class::Game,
         Command::Logic(_) => Class::Disk,
         Command::Physics(call) => call.class(),
+        Command::Elementa(call) => call.class(),
         Command::Nav(call) => call.class(),
         Command::Place(call) => call.class(),
         Command::Stream(call) => call.class(),
@@ -4485,6 +4687,35 @@ mod tests {
         ] {
             assert!(human_took_controls(std::slice::from_ref(&e)), "{e:?}");
         }
+    }
+
+    /// **While the start's mount reads, and after it failed, the window's input reaches only the
+    /// start screen** (docs/design/WORKERS.md, "The start mount lands before tick 1", section 3
+    /// and build row 1-B; the lead's decisions of 2026-12-11). A pass whose `start_pass` said the
+    /// hold was there clears the input `game_frame` reads after the start screen (where: held by
+    /// `tests/start_pass_guard.rs`); with the hold cleared, a press goes on as ever. The test
+    /// sets and clears the hold itself (the release is row 1-A's).
+    #[test]
+    fn while_reading_the_window_input_reaches_only_the_start_screen() {
+        use specula_platform::MouseButton;
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        let presses = || vec![Event::KeyDown { code: 0x41, repeat: false }, Event::MouseDown { button: MouseButton::Left, x: 1, y: 1 }];
+        let since = Instant::now();
+        for hold in [StartHold::Reading { since, landed: false }, StartHold::Failed { since, error: "probe".into() }] {
+            let what = format!("{hold:?}");
+            e.start_hold = Some(hold);
+            e.input = presses();
+            let held = e.start_pass();
+            assert!(held, "{what}: the pass is held");
+            e.hold_window_input(held);
+            assert!(e.input.is_empty(), "{what}: no press is left for anything under the start screen: {:?}", e.input);
+        }
+        e.start_hold = None;
+        e.input = presses();
+        let held = e.start_pass();
+        assert!(!held, "no hold, no held pass");
+        e.hold_window_input(held);
+        assert_eq!(e.input, presses(), "with no hold the window's input goes on as ever");
     }
 
     /// Reviewer finding: 1000 spawns answered with ~158 KB of per-op results.

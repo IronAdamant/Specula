@@ -18,11 +18,15 @@ use specula_core::hash::StableHasher;
 /// on 2026-11-24 while still version 1: the per-node `owed` went, the cursor resumes by id
 /// with a skip list, and the stream's two words became the ember key; then, the same day, the
 /// skip list was followed by the missed list and the cut node's moved flag. Nothing had shipped,
-/// so no save of an earlier layout exists to read.)
-pub const SECTION_VERSION: u32 = 1;
+/// so no save of an earlier layout exists to read.) Version 2 (2026-11-25) adds what fire leaves
+/// of each material (`burnt`, one byte after `conducts`); a version 1 section still loads, each
+/// material taking [`crate::config::default_burnt`].
+pub const SECTION_VERSION: u32 = 2;
+/// The oldest section version read.
+pub const OLDEST_VERSION: u32 = 1;
 
 /// Bytes a material takes at least (an empty name's length, flags and floats).
-const MATERIAL_BYTES: usize = 4 + 1 + 4 * 5 + 1 + 1 + 4 * 3 + 4;
+const MATERIAL_BYTES: usize = 4 + 1 + 4 * 5 + 1 + 1 + 1 + 4 * 3 + 4;
 const TAG_BYTES: usize = 4 + 2;
 const NODE_BYTES: usize = 8 + 2 + 12 + 12 + 4 * 3 + 1 + 8 + 8;
 const EVENT_BYTES: usize = 1 + 8 + 8 + 12 + 1;
@@ -59,6 +63,7 @@ impl Elementa {
                 w.f32(x);
             }
             w.bool(m.conducts);
+            w.u8(m.burnt as u8);
             w.bool(m.freeze.is_some());
             w.f32(m.freeze.unwrap_or(0.0));
             w.f32(m.quench);
@@ -139,8 +144,8 @@ impl Elementa {
     /// Reads the section [`Elementa::save_state`] wrote, checking everything.
     pub fn restore_state(r: &mut ByteReader<'_>) -> Result<Elementa, ElementaError> {
         let version = r.u32("version")?;
-        if version != SECTION_VERSION {
-            return Err(ElementaError::new("unsupported_version", format!("elementa section version {version}; this engine reads {SECTION_VERSION}"))
+        if !(OLDEST_VERSION..=SECTION_VERSION).contains(&version) {
+            return Err(ElementaError::new("unsupported_version", format!("elementa section version {version}; this engine reads {OLDEST_VERSION} to {SECTION_VERSION}"))
                 .with("version", version)
                 .with("supported", SECTION_VERSION));
         }
@@ -156,19 +161,27 @@ impl Elementa {
                 *x = r.f32(f)?;
             }
             let conducts = r.bool(f)?;
+            let burnt = if version >= 2 {
+                Some(crate::config::Burnt::from_u8(r.u8(f)?).ok_or_else(|| invalid(format!("material {name}: what fire leaves is not one of gone, kept or charred")))?)
+            } else {
+                None
+            };
             let has_freeze = r.bool(f)?;
             let freeze = r.f32(f)?;
             let quench = r.f32(f)?;
             let start_heat = r.f32(f)?;
+            let ignite = has_ignite.then_some(ignite);
+            let burnt = burnt.unwrap_or_else(|| crate::config::default_burnt(&name, ignite));
             materials.push(Material {
                 name,
-                ignite: has_ignite.then_some(ignite),
+                ignite,
                 burn_s: v[0],
                 heat_out: v[1],
                 flame: v[2],
                 cool: v[3],
                 embers: v[4],
                 conducts,
+                burnt,
                 freeze: has_freeze.then_some(freeze),
                 quench,
                 start_heat,
@@ -288,6 +301,11 @@ impl Elementa {
                     .with("cells", cells));
             }
         }
+        e.node_sum = nodes.iter().fold(0u64, |s, n| s.wrapping_add(crate::sim::node_hash(n)));
+        for n in &nodes {
+            e.phase_count[n.phase as usize] += 1;
+            e.most_new = e.most_new.max(crate::sim::cells_in_box(n, e.config().cell_m));
+        }
         e.nodes = nodes;
         e.mark_all_changed();
         e.report.burning = burning as u32;
@@ -325,8 +343,21 @@ impl Elementa {
     }
 
     /// A stable hash of the whole state: config, clock, stream, wind, every node, waiting events.
-    /// The grid and the last report are derived and left out.
+    /// The grid and the last report are derived and left out. The nodes enter as their count and
+    /// the sum of their shares ([`crate::sim::node_hash`]), kept as they change: no walk of the
+    /// nodes, so a tick's hash costs the same at one node or at the node limit. Equal to
+    /// [`Elementa::hash_full`], which sums them afresh.
     pub fn hash(&self) -> u64 {
+        self.hash_with(self.node_sum)
+    }
+
+    /// [`Elementa::hash`] with the nodes' shares summed afresh (one pass over the nodes): what
+    /// the kept sum must equal, whatever path reached the state (tests hold the two together).
+    pub fn hash_full(&self) -> u64 {
+        self.hash_with(self.nodes.iter().fold(0u64, |s, n| s.wrapping_add(crate::sim::node_hash(n))))
+    }
+
+    fn hash_with(&self, node_sum: u64) -> u64 {
         let mut h = StableHasher::with_seed(0x656c_656d_656e_7461);
         h.write_u64(self.config.hash());
         h.write_u32(self.tick_hz);
@@ -349,16 +380,7 @@ impl Elementa {
             h.write_f32(v);
         }
         h.write_u64(self.nodes.len() as u64);
-        for n in &self.nodes {
-            h.write_u64(n.id);
-            h.write_u32(u32::from(n.material));
-            for v in [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet] {
-                h.write_f32(v);
-            }
-            h.write_u8(n.phase as u8);
-            h.write_u64(n.since);
-            h.write_u64(n.ready_at);
-        }
+        h.write_u64(node_sum);
         h.write_u64(self.events.list.len() as u64);
         for e in &self.events.list {
             h.write_u8(e.kind as u8);

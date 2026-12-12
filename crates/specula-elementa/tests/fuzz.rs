@@ -100,7 +100,7 @@ fn huge_counts_are_refused_before_anything_is_allocated() {
     assert_eq!(err.detail("decode").and_then(|v| v.as_str()), Some("too_long"));
     // A version from the future.
     let mut b = bytes.clone();
-    b[0..4].copy_from_slice(&2u32.to_le_bytes());
+    b[0..4].copy_from_slice(&(specula_elementa::save::SECTION_VERSION + 1).to_le_bytes());
     assert_eq!(Elementa::load(&b).unwrap_err().code, "unsupported_version");
     // Nothing at all.
     assert!(Elementa::load(&[]).is_err());

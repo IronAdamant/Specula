@@ -775,6 +775,10 @@ impl Host for EngineHost<'_> {
         if let Some(h) = self.e.physics.hash() {
             parts.push(("physics".to_owned(), h));
         }
+        // Elementa's state (nothing of it is in the world hash).
+        if let Some(h) = self.e.elementa.hash() {
+            parts.push(("elementa".to_owned(), h));
+        }
         // Navigation's hidden state, so a replay names a nav divergence directly.
         if let Some(h) = self.e.nav.last_hash() {
             parts.push(("nav".to_owned(), h));

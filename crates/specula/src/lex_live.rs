@@ -476,8 +476,13 @@ pub(crate) struct Env<'a> {
 impl crate::Engine {
     pub(crate) fn lex_live_call(&mut self, call: LiveCall, by: &str, w: Writer) -> ToolOutput {
         let (tick, hz) = (self.clock.tick(), self.clock.hz());
+        // Elementa is lent as to the modules' calls, and what a native hook asked of it is taken
+        // when the call is answered (saved and hashed from then on), never left for the next tick.
+        self.lend_elementa();
         let crate::Engine { lex_live, world, logic, swarm, lex_natives, .. } = self;
-        world.session(swarm, tick, Opener::LexLive, |world, swarm| lex_live.call(call, by, w, Env { world, logic, swarm, natives: lex_natives, tick, hz })).unwrap_or_else(|e| world_error(&e))
+        let out = world.session(swarm, tick, Opener::LexLive, |world, swarm| lex_live.call(call, by, w, Env { world, logic, swarm, natives: lex_natives, tick, hz })).unwrap_or_else(|e| world_error(&e));
+        self.return_elementa();
+        out
     }
 
     /// Ends live-input holds whose agents are gone (each frame while any hold is on).

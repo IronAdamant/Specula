@@ -101,6 +101,7 @@ pub const FAMILIES: &[Family] = &[
     fam("security", "the input monitor: keyboard, clipboard and screen takeovers, frozen sessions, swarm pauses (lead, owner)", &["security_"], &[]),
     fam("sprite", "2D from the same source: a model and its clips baked into a sprite sheet with alpha and frame data", &["sprite_"], &[]),
     fam("exemplar", "the library of sample assets: kinds made by code from measured numbers, a seed a specimen; a copy taken into the project", &["exemplar_"], &[]),
+    fam("elementa", "fire, cold and wetness in the simulation: what is tracked and burning, the limits, a prediction", &["elementa_"], &[]),
 ];
 
 /// The catalog line of the hosted game's family.
@@ -373,6 +374,8 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("exemplar_list", "sample assets: every kind in one short answer"),
     ("exemplar_get", "one kind; with a seed, the specimen it draws"),
     ("exemplar_take", "copy a kind into the project, to build by seed"),
+    ("elementa_info", "fire, cold and wetness now: tracked, burning, limits"),
+    ("elementa_check", "predict a fire from now, bounded, on a worker"),
 ];
 
 /// Longest a derived brief (a game's tools) may be.

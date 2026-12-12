@@ -41,7 +41,7 @@ pub mod save;
 pub mod sim;
 
 pub use check::{Prediction, Scenario, MAX_CHECK_OPS, MAX_CHECK_TICKS};
-pub use config::{built_in, Config, Limits, Material, WorstCase};
+pub use config::{built_in, Burnt, Config, Limits, Material, WorstCase};
 pub use error::ElementaError;
 pub use save::SECTION_VERSION;
 pub use sim::{

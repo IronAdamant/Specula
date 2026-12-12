@@ -302,6 +302,8 @@ pub(crate) struct Prepared {
     nav: Option<Json>,
     /// Live Lex runs, parsed and rebuilt on the worker.
     lex_live: Option<crate::lex_live::LiveSnapshot>,
+    /// Elementa's state (fire, cold and wetness), parsed and checked on the worker.
+    elementa: Option<crate::elementa::Restored>,
     sections: Vec<String>,
     notes: Vec<Json>,
     /// The hashes may not match although the state is right: another dmath or Lex runtime.
@@ -481,6 +483,10 @@ fn prepare_load(
         Some(b) => Some(crate::nav::parse_section(&b).map_err(|(code, m)| SaveError::new(code, m).in_section("nav"))?),
         None => None,
     };
+    let elementa = match by_name.remove("elementa") {
+        Some(b) => Some(crate::elementa::Host::parse_section(&b)?),
+        None => None,
+    };
     let physics_bytes = by_name.remove("physics");
     let mut physics = crate::physics::Physics::default();
     let mut world = world;
@@ -509,7 +515,7 @@ fn prepare_load(
     if game_parsed.is_some() {
         game_bytes = None;
     }
-    Ok(Prepared { meta, tick, world, physics, physics_bytes, game_bytes, game_parsed, logic, sounds, nav, lex_live, sections, notes, hashes_reliable, read_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+    Ok(Prepared { meta, tick, world, physics, physics_bytes, game_bytes, game_parsed, logic, sounds, nav, lex_live, elementa, sections, notes, hashes_reliable, read_ms: t0.elapsed().as_secs_f64() * 1000.0 })
 }
 
 /// A save taken between ticks, ready to render and write on any thread.
@@ -636,6 +642,9 @@ impl Engine {
         }
         if let Some(h) = self.physics.hash() {
             subs.push(("physics", h));
+        }
+        if let Some(h) = self.elementa.hash() {
+            subs.push(("elementa", h));
         }
         if let Some(h) = self.logic.state_hash() {
             subs.push(("logic", h));
@@ -790,6 +799,8 @@ impl Engine {
             }
         }
         let logic = self.logic.save_state();
+        // Elementa's state as it is (with the acts asked for and not yet given).
+        let elementa = self.elementa.save_section(&self.world, self.world_generation);
         // Navigation's state as it is (its build state as data: nothing is built for a save, so
         // saving never changes the run). Only a switch to new settings or a load still being
         // prepared is refused (`nav_building`, retry).
@@ -830,7 +841,7 @@ impl Engine {
         }
         let mut sections = Vec::new();
         let sounds = self.module_sounds.save_section();
-        for (n, d) in [("game", game), ("physics", physics), ("logic", logic), ("nav", nav), ("lex_live", lex_live), ("sounds", sounds)] {
+        for (n, d) in [("game", game), ("physics", physics), ("logic", logic), ("nav", nav), ("lex_live", lex_live), ("sounds", sounds), ("elementa", elementa)] {
             if let Some(data) = d {
                 sections.push(Section { name: n.into(), data });
             }
@@ -892,6 +903,18 @@ impl Engine {
             handle: None,
             dest: Dest::Tool(reply),
         });
+    }
+
+    /// A save written and read back at once, on this thread (tests: `save_write` then
+    /// `save_read`, with the same steps and checks, without the protocol around them).
+    #[cfg(test)]
+    pub(crate) fn save_and_load_now(&mut self, name: &str) -> Result<Json, SaveError> {
+        self.begin_save(name, None, true, true, "t", "t")?.finish()?;
+        let (reply, _answer) = crate::jobs::channel();
+        self.start_load(name, true, "t", Some("t".into()), Dest::Tool(reply))?;
+        let mut l = self.save_load.take().expect("started");
+        let prepared = l.handle.take().expect("a reader").join().expect("the reader ran")?;
+        self.finish_load(&l, prepared)
     }
 
     /// The checks a load can do now (claims, unsaved changes), then a reader on a worker thread.
@@ -1015,6 +1038,9 @@ impl Engine {
         // The machine's thread count stays (it isn't in saves: results never depend on it).
         physics.threads = self.physics.threads;
         self.physics = physics;
+        // Elementa: the save's state (a save without one starts it from the world at the first tick).
+        notes.extend(self.elementa.restore(p.elementa, &self.world, self.world_generation));
+        self.elementa_share_config();
         // Live Lex runs: the save's (those running before stop: their world is gone).
         notes.extend(self.lex_live.apply_state(p.lex_live));
         if let Some(snap) = p.logic {

@@ -94,6 +94,8 @@ pub enum JobKind {
     /// `sprite_bake`'s work off the engine thread: the style files read, a cell resolved into
     /// the atlas, the atlas encoded and stored.
     SpriteBake,
+    /// An Elementa prediction run on a copy of its state (`elementa_check`).
+    ElementaCheck,
 }
 
 impl JobKind {
@@ -126,6 +128,7 @@ impl JobKind {
             JobKind::Launch => "launch",
             JobKind::ProjectMount => "project_mount",
             JobKind::SpriteBake => "sprite_bake",
+            JobKind::ElementaCheck => "elementa_check",
         }
     }
 }
@@ -657,6 +660,14 @@ pub(crate) mod charge_tests {
         };
         let captures = std::env::temp_dir().join(format!("specula-charge-tests-{}", std::process::id()));
         Some(Engine::new(gpu, &captures, crate::models::Library::new(assets, None)).expect("engine"))
+    }
+
+    /// As [`engine_at`], with no worker thread: offloaded work runs inline, inside the offload
+    /// (as when no worker thread could be started).
+    pub(crate) fn engine_inline_at(assets: &std::path::Path) -> Option<Engine> {
+        let mut e = engine_at(assets)?;
+        e.workers.no_threads = true;
+        Some(e)
     }
 
     /// Offloads a job as tool call `call` whose continuation spawns `n` boxes as `who`.

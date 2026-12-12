@@ -16,7 +16,7 @@ use std::sync::Arc;
 pub struct Problem {
     /// The file it is about (the edited one, or a file depending on it).
     pub file: String,
-    /// `error` (refuses the write) or `warning`.
+    /// `error` (refuses the write), `warning`, or `info` (what a file will cost, said on a write).
     pub severity: &'static str,
     pub code: String,
     /// Where in the file: a JSON path, `line N`, or empty.
@@ -81,7 +81,7 @@ fn mount_of(path: &str) -> &str {
 /// project would not open at its next start (review R1 of M6 part 3: any agent could store a
 /// draft that stopped it).
 pub fn never_allowed(kind: FileKind, code: &str) -> bool {
-    matches!(kind, FileKind::Strings | FileKind::Game) || (matches!(kind, FileKind::Cargo | FileKind::Rust) && matches!(code, "not_a_module" | "third_party_crate" | "build_script" | "not_allowed" | "source_path"))
+    matches!(kind, FileKind::Strings | FileKind::Game | FileKind::Elements) || (matches!(kind, FileKind::Cargo | FileKind::Rust) && matches!(code, "not_a_module" | "third_party_crate" | "build_script" | "not_allowed" | "source_path"))
 }
 
 /// The nearest `style.json` from `recipe`'s folder up to its mount's root, among those `exists`
@@ -386,6 +386,22 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 out.push(Problem { file: path.to_owned(), severity: "error", code: p.code.into(), at: p.at, message: p.message, offset: None });
             }
         }
+        // What Elementa knows of the project's things: every key, number and name checked as
+        // the engine reads it, and what its limits cost said (a counted bound) when written.
+        FileKind::Elements => match crate::elementa::parse_config(text) {
+            Err(e) => {
+                let at = e.detail("path").and_then(Json::as_str).unwrap_or_default().to_owned();
+                out.push(Problem { file: path.to_owned(), severity: "error", code: e.code.into(), at, message: e.message.clone(), offset: None });
+            }
+            Ok(c) => {
+                for hz in [30u32, 60] {
+                    if !hz.is_multiple_of(c.spread_hz) {
+                        out.push(warning(path, "spread_hz", format!("spread_hz {} does not divide a {hz} Hz tick: an engine ticking at {hz} Hz runs the built-in elements instead", c.spread_hz)));
+                    }
+                }
+                out.push(Problem { file: path.to_owned(), severity: "info", code: "elementa_cost".into(), at: String::new(), message: crate::elementa::cost_line(&c), offset: None });
+            }
+        },
         // A project's note: its front matter (a title and a kind) and its size.
         FileKind::Note => {
             let id = path.rsplit('/').next().and_then(|name| name.strip_suffix(".md")).unwrap_or("");

@@ -98,7 +98,22 @@ fn failure(dir: &str, is_error: bool, answer: &Json) -> Option<String> {
 /// sources an owner or a granted lead last built here ([`crate::approved`]).
 pub(crate) fn start(to_engine: Sender<Request>, gate: Arc<StartGate>, modules: Vec<String>, reports: Reports, as_is: bool) {
     let spawned = std::thread::Builder::new().name("specula-run-modules".into()).spawn(move || {
-        if gate.wait(START_WAIT).is_err() {
+        if let Err(why) = gate.wait(START_WAIT) {
+            // Each module is reported not loaded, with the gate's reason (a failed start mount
+            // among them: docs/design/WORKERS.md, "The start mount lands before tick 1").
+            let said = crate::startgate::refusal(why);
+            let reason = said.get("message").and_then(Json::as_str).unwrap_or("the engine did not start");
+            let code = said.get("error").and_then(Json::as_str).unwrap_or_default();
+            let detail = said.get("mount_error").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let mut lines = reports.lock().unwrap_or_else(|p| p.into_inner());
+            for dir in modules.iter().take(MAX_MODULES) {
+                let line = match detail {
+                    Some(detail) => format!("{dir} was not loaded: {code}: {reason} ({detail})"),
+                    None => format!("{dir} was not loaded: {code}: {reason}"),
+                };
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Error, "run.module", module = dir.as_str(), loaded = false, why = line.as_str());
+                lines.push(if line.chars().count() > MAX_REPORT { format!("{} ...", line.chars().take(MAX_REPORT).collect::<String>()) } else { line });
+            }
             return;
         }
         let session = session();
@@ -161,5 +176,43 @@ mod tests {
         assert!(long.chars().count() <= MAX_REPORT + 4 && long.ends_with(" ..."));
         // The identity is not one a connection can have (protocol session ids are 32 hex characters).
         assert!(RUN_SESSION.contains(':') && RUN_SESSION.len() != 32);
+    }
+
+    /// **A start the gate refuses reports every module not loaded, with the gate's own code and
+    /// words** (docs/design/WORKERS.md, "The start mount lands before tick 1": `--run`'s loader
+    /// waits at the gate): a failed start mount (`start_mount_failed`) and a start that failed
+    /// (`engine_start_failed`) each give one line a module, in order, and no call reaches the
+    /// engine. (Seed: the refusal's lines not written, as before row 1.)
+    #[test]
+    fn a_refused_start_reports_each_module_not_loaded_with_the_gates_reason() {
+        for (how, code, words) in [("mount", "start_mount_failed", "the project's folders could not be read at the start"), ("start", "engine_start_failed", "the engine's start failed")] {
+            let (tx, rx) = std::sync::mpsc::channel::<Request>();
+            let gate = StartGate::closed();
+            if how == "mount" {
+                gate.fail_mount("the read panicked (this test's own)".into());
+            } else {
+                gate.fail();
+            }
+            let reports = Reports::default();
+            start(tx, gate, vec!["modules/a".into(), "modules/b".into()], Arc::clone(&reports), false);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            let lines = loop {
+                let lines = reports.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if lines.len() >= 2 {
+                    break lines;
+                }
+                assert!(std::time::Instant::now() < until, "{how}: two lines within a minute: {lines:?}");
+                std::thread::yield_now();
+            };
+            assert_eq!(lines.len(), 2, "{how}: one line a module: {lines:?}");
+            for (line, dir) in lines.iter().zip(["modules/a", "modules/b"]) {
+                assert!(line.starts_with(&format!("{dir} was not loaded: {code}: {words}")), "{how}: {line}");
+                assert!(line.chars().count() <= MAX_REPORT, "{how}: under MAX_REPORT: {line}");
+                if how == "mount" {
+                    assert!(line.contains("the read panicked (this test's own)"), "{how}: mount_error surfaced: {line}");
+                }
+            }
+            assert!(rx.try_recv().is_err(), "{how}: no call reached the engine");
+        }
     }
 }

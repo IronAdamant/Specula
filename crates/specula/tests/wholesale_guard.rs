@@ -85,6 +85,10 @@ const FIELDS: &[(&str, Class)] = &[
     ("game_module_events", NoIds("the hosted game's events for the modules, waiting for the next tick: names and plain values")),
     ("game_clock_told", NoIds("whether the clock was paused when the hosted game was last told")),
     ("run_reports", NoIds("lines for a person: what the start-up build could not load")),
+    ("start_hold", NoIds("the start's hold: a time, a flag and an error")),
+    ("start_gate", NoIds("the start gate, opened or failed once")),
+    ("start_answer", NoIds("the start mount's answer, read once")),
+    ("start_stop", NoIds("a flag: a headless engine whose start mount failed ends")),
     ("playtest_pumping", NoIds("a flag: a playtest is serving its own steps now")),
     ("game_clock_held", NoIds("the hosted game's last wish for the clock from while a playtest had it")),
     ("script_clock", NoIds("whether the hosted game has its run's clock running, under a script (--script)")),
@@ -132,6 +136,8 @@ const FIELDS: &[(&str, Class)] = &[
     ("commits", NoIds("commit counts per call")),
     ("multi_commit_calls", NoIds("a count")),
     ("dispatch_call", NoIds("a call id")),
+    ("dispatch_session", NoIds("the session of the call being answered: a session id, set and put back by dispatch")),
+    ("elements_check", NoIds("the check of an elements.json write: a flag the steps set and the write's answer; it names things by path")),
     ("playtests", NoIds("a load is refused while one runs; reports hold no live ids")),
     ("vfx", Reset("self.vfx.reset()")),
     ("gi", Reset("self.gi.reset()")),
@@ -188,6 +194,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("project_landing", Keyed("a landing records world_generation; a pass after a load reads the disk again and lands nothing of the old read")),
     ("landing_slice", NoIds("a count")),
     ("steps", Keyed("a job that holds an entity id records world_generation and stops (changed_during_job)")),
+    ("elementa", Reset("self.elementa.reset()")),
 ];
 
 fn engine_fields(lib: &str) -> Vec<String> {

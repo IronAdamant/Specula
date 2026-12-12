@@ -39,6 +39,9 @@ fn ulps(v: f32, d: i32) -> f32 {
 
 fn settle(e: &mut Elementa) {
     while !e.step().spread {}
+    // (A step with nothing burning leaves the grid as it was: brought up to date here, so that
+    // the acts below read it.)
+    e.update_grid();
     assert!(e.grid_is_current());
 }
 
@@ -114,6 +117,7 @@ fn an_act_on_a_node_touching_its_sphere_at_a_cell_boundary_reaches_it_live_and_a
         for _ in 0..6 {
             e.step();
         }
+        e.update_grid();
         e
     };
     let act = Act { kind: ActKind::Ignite, target: Target::Sphere { at: Vec3::new(at, 0.5, 0.5), radius: r }, amount: 1.0 };
@@ -223,7 +227,7 @@ fn in_random_worlds_the_spread_query_heats_what_a_look_at_every_node_heats() {
             for n in e.nodes() {
                 if n.material == torch {
                     assert_eq!(n.phase, Phase::Burning);
-                    source = Some(n.clone());
+                    source = Some(*n);
                     continue;
                 }
                 let s = source.as_ref().unwrap();

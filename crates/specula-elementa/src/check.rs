@@ -113,6 +113,29 @@ impl Elementa {
     /// [`MAX_CHECK_OPS`]; the step that reaches it is the last one run); meant for a worker
     /// thread (it never reads the world). Events already waiting here are not counted.
     pub fn check(&self, s: &Scenario) -> Result<Prediction, ElementaError> {
+        self.check_with(s, |_, _| {})
+    }
+
+    /// [`Elementa::check`], with `between` called after each tick's step with that step's
+    /// events, before the next: what the engine does between two steps (fire destroying what
+    /// burnt out takes those nodes away before the next step), done to the copy the same way,
+    /// so that a prediction meets what a run meets. It may remove nodes; anything else it does
+    /// is its own to keep deterministic.
+    pub fn check_with(&self, s: &Scenario, between: impl FnMut(&mut Elementa, &crate::sim::Events)) -> Result<Prediction, ElementaError> {
+        self.check_hooked(s, |_| {}, between, || false)
+    }
+
+    /// [`Elementa::check_with`] with a hook before each tick's step too (`before`: what the
+    /// engine's feed does at a tick's start, after the first tick), and `cancelled`, asked before
+    /// each tick: once it answers true the prediction ends with `cancelled` (a cancel stops a
+    /// worker within one tick's work).
+    pub fn check_hooked(
+        &self,
+        s: &Scenario,
+        mut before: impl FnMut(&mut Elementa),
+        mut between: impl FnMut(&mut Elementa, &crate::sim::Events),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Prediction, ElementaError> {
         if s.ticks == 0 || s.ticks > MAX_CHECK_TICKS {
             return Err(ElementaError::range("ticks", f64::from(s.ticks), 1.0, f64::from(MAX_CHECK_TICKS)));
         }
@@ -144,9 +167,19 @@ impl Elementa {
                 p.cut = true;
                 break;
             }
+            if cancelled() {
+                return Err(ElementaError::new("cancelled", format!("the prediction was cancelled at tick {t}")).with("tick", t));
+            }
+            if t > 1 {
+                before(&mut sim);
+            }
             let r = *sim.step();
             p.ticks = t;
             p.ops += r.ops();
+            if t > 1 {
+                // What `before` added and removed (the first tick's calls are the acts, counted above).
+                p.ops += r.calls_ops;
+            }
             p.worst_step_ops = p.worst_step_ops.max(r.ops());
             p.worst_step_work = p.worst_step_work.max(r.work);
             p.deferred_steps += u32::from(r.deferred > 0 || r.truncated > 0);
@@ -162,6 +195,7 @@ impl Elementa {
                     p.burnt_ids.push(e.id);
                 }
             }
+            between(&mut sim, &ev);
             p.ignited += ev.count(EventKind::Ignited);
             p.burnt += ev.count(EventKind::Burnt);
             p.extinguished += ev.count(EventKind::Extinguished);
@@ -197,7 +231,7 @@ impl Elementa {
         }
         let dt = 1.0 / self.config.spread_hz as f32;
         let q = heat_rate(mf.heat_out, gap, reach, lean(self.wind, from.center, to.center)) * dt;
-        let mut n = to.clone();
+        let mut n = *to;
         n.phase = if n.phase == Phase::Frozen { Phase::Frozen } else { Phase::Intact };
         for s in 1..=MAX_IGNITE_STEPS {
             if q > 0.0 {
@@ -214,6 +248,9 @@ impl Elementa {
                 return Some(s);
             }
             relax(&mut n, mt, self.ambient, dt);
+            if q <= 0.0 {
+                crate::sim::settle(&mut n, mt, self.ambient);
+            }
         }
         None
     }

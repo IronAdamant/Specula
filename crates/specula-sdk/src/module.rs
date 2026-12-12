@@ -362,6 +362,23 @@ pub struct Moved {
     pub blocked: bool,
 }
 
+/// A thing's state in Elementa, the engine's fire, cold and wetness ([`Cx::element`];
+/// docs/design/EFFECTUS.md). `heat` is a ratio: −1 frozen solid, 0 ambient, 1 white hot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Element {
+    /// The material it is made of (`wood`, `grass`, `water`, ... or the project's own).
+    pub material: String,
+    /// `intact`, `burning`, `burnt` or `frozen`.
+    pub phase: String,
+    pub heat: f32,
+    /// Seconds of burning left.
+    pub fuel_s: f32,
+    /// 0 dry .. 1 soaked.
+    pub wet: f32,
+    /// Ticks since its phase began.
+    pub for_ticks: u64,
+}
+
 /// Everything a module may touch during one call. Each method is a request to the engine,
 /// applied immediately and deterministically (the world, the state store, the RNG streams).
 pub struct Cx<'a> {
@@ -650,6 +667,68 @@ impl<'a> Cx<'a> {
     /// way, so runs with and without audio stay identical. At most 16 sounds per call.
     pub fn sound(&mut self, name: &str, at: Option<Vec3>, gain: f32) -> Result<(), SdkError> {
         self.ask(Value::map().with("op", "sound").with("name", name).with("at", at).with("gain", gain)).map(drop)
+    }
+
+    /// Entity `id`'s state in Elementa (fire, cold and wetness: docs/design/EFFECTUS.md), as of
+    /// this tick's start; `None` when it is not tracked. A thing is tracked when it carries the
+    /// prop `element` (`"wood"`, or `{"material": "wood", "fuel_s": 90, "heat": 0.5}`) or a tag
+    /// the project's `elements.json` maps to a material. What happens to it comes as the
+    /// engine's event `element` at the next tick (`kind`: `ignited`, `burnt`, `extinguished`,
+    /// `frozen`, `thawed`; `id`, `entity`, `at`, `tick`, and `by` for a fire put out).
+    pub fn element(&mut self, id: Id) -> Result<Option<Element>, SdkError> {
+        let v = self.ask(Value::map().with("op", "element").with("id", id.0))?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let f = |k: &str| v.get(k).and_then(Value::as_f32).unwrap_or(0.0);
+        Ok(Some(Element { material: s("material"), phase: s("phase"), heat: f("heat"), fuel_s: f("fuel_s"), wet: f("wet"), for_ticks: v.get("for_ticks").and_then(Value::as_u64).unwrap_or(0) }))
+    }
+
+    /// Raises the heat of everything Elementa tracks within `radius` metres of `at` to `heat`
+    /// (0..1: what catches is what reaches its material's `ignite`; wetness takes heat first).
+    /// Given to Elementa after the modules' calls of this tick, in the order asked; at most 64
+    /// acts a tick in all. What catches is told at the next tick (`element`, `kind: ignited`).
+    pub fn ignite(&mut self, at: Vec3, radius: f32, heat: f32) -> Result<(), SdkError> {
+        self.act("ignite", None, Some((at, radius)), heat)
+    }
+
+    /// [`Cx::ignite`] on one tracked thing.
+    pub fn ignite_entity(&mut self, id: Id, heat: f32) -> Result<(), SdkError> {
+        self.act("ignite", Some(id), None, heat)
+    }
+
+    /// Takes `amount` (0..2] of heat from everything tracked within `radius` of `at`: a fire
+    /// below its material's `ignite` goes out, water below its `freeze` freezes.
+    pub fn chill(&mut self, at: Vec3, radius: f32, amount: f32) -> Result<(), SdkError> {
+        self.act("chill", None, Some((at, radius)), amount)
+    }
+
+    /// [`Cx::chill`] on one tracked thing.
+    pub fn chill_entity(&mut self, id: Id, amount: f32) -> Result<(), SdkError> {
+        self.act("chill", Some(id), None, amount)
+    }
+
+    /// Adds `amount` (0..1] of wetness to everything tracked within `radius` of `at`: half
+    /// soaked puts a fire out, and wet things take heat to dry before they catch.
+    pub fn wet(&mut self, at: Vec3, radius: f32, amount: f32) -> Result<(), SdkError> {
+        self.act("wet", None, Some((at, radius)), amount)
+    }
+
+    /// [`Cx::wet`] on one tracked thing.
+    pub fn wet_entity(&mut self, id: Id, amount: f32) -> Result<(), SdkError> {
+        self.act("wet", Some(id), None, amount)
+    }
+
+    fn act(&mut self, op: &str, id: Option<Id>, sphere: Option<(Vec3, f32)>, amount: f32) -> Result<(), SdkError> {
+        let mut req = Value::map().with("op", op).with("amount", amount);
+        if let Some(id) = id {
+            req = req.with("id", id.0);
+        }
+        if let Some((at, radius)) = sphere {
+            req = req.with("at", at).with("radius", radius);
+        }
+        self.ask(req).map(drop)
     }
 }
 

@@ -121,6 +121,14 @@ pub struct Swarm {
     usage: BTreeMap<String, Usage>,
     /// Counts the cost view's updates ([`Usage::last`]).
     usage_clock: u64,
+    /// The elements config fire runs under (Elementa's, kept here by the engine after each of its
+    /// ticks, a load and a reset; the built-in one until then): what the write policy's fire rule
+    /// reads ([`crate::elementa::fire_rule`]).
+    pub(crate) fire: std::sync::Arc<specula_elementa::Config>,
+    /// Set by fire's destruction before each of its entries: why the claim holders it reaches
+    /// could not undo that entry alone (a thing in it went with a parent fire took in another
+    /// entry), so that a notice never promises an undo that would be refused.
+    pub(crate) fire_unrestorable: Option<String>,
 }
 
 /// One agent's use of the engine since it started (the editor's cost dashboard).
@@ -667,7 +675,9 @@ impl Swarm {
     /// past them are counted, unexamined; the newest 64 kept per holder, the rest counted)
     /// naming the writer and the agent who started it, shown in the holder's claim_list. Costs
     /// nothing while nobody holds a claim.
-    pub(crate) fn note_claim_crossings(&mut self, world: &World, changes: &[Change], by: &str, tick: u64) {
+    /// `entry` is the journal entry the changes go into; fire's (`by` Elementa's) notices say
+    /// that the holder may undo it ([`crate::elementa`]).
+    pub(crate) fn note_claim_crossings(&mut self, world: &World, changes: &[Change], by: &str, tick: u64, entry: u64) {
         let now = Instant::now();
         let w = Writer::new(by, None);
         let started_by = self.starters.get(by).cloned();
@@ -689,7 +699,29 @@ impl Swarm {
                 ("op", Json::from(c.op())),
                 ("claim", e.detail("claim").cloned().unwrap_or(Json::Null)),
                 ("holder", e.detail("owner").cloned().unwrap_or(Json::Null)),
+                ("entry", Json::from(entry)),
             ]);
+            let mut notice = notice;
+            if by == crate::elementa::AGENT {
+                // Promised only where the holder's undo is accepted (review 3 of the elements
+                // lane, M2): fire's entry holds only things inside the holder's claims, and none
+                // of them went with a parent fire took in another entry.
+                let holds = e.detail("claim").and_then(Json::as_u64).and_then(|id| self.claims.get(id)).is_some_and(|c| self.claims.holds_every(world, changes, Writer::new(&c.owner, Some(&c.session)), now));
+                match (&self.fire_unrestorable, holds) {
+                    (None, true) => {
+                        notice.set("undoable", Json::from(true));
+                        notice.set("undo", Json::from(format!("fire did this: as the claim's holder you may undo it without force (world_undo {{\"ids\": [{entry}]}}); it comes back whole")));
+                    }
+                    (Some(why), _) => {
+                        notice.set("undoable", Json::from(false));
+                        notice.set("undo", Json::from(format!("fire did this; its entry {entry} cannot be undone alone: {why} (a lead may undo the other entry first)")));
+                    }
+                    (None, false) => {
+                        notice.set("undoable", Json::from(false));
+                        notice.set("undo", Json::from(format!("fire did this; its entry {entry} holds things outside your claims, so undoing it needs a lead (force)")));
+                    }
+                }
+            }
             let holder = e.detail("owner").and_then(Json::as_str).unwrap_or_default().to_owned();
             if self.claim_notices.len() >= MAX_AGENTS && !self.claim_notices.contains_key(&holder) {
                 self.claim_notices.pop_first();
@@ -1078,10 +1110,11 @@ mod tests {
             Exempt::Physics,
             Exempt::Nav,
             Exempt::AnimReload,
+            Exempt::Elementa { kind: Kind::Delete },
         ];
         for why in &all {
             match why {
-                Exempt::Game { .. } | Exempt::GameStart { .. } | Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Physics | Exempt::Nav | Exempt::AnimReload => {}
+                Exempt::Game { .. } | Exempt::GameStart { .. } | Exempt::Module { .. } | Exempt::LexLive { .. } | Exempt::Physics | Exempt::Nav | Exempt::AnimReload | Exempt::Elementa { .. } => {}
             }
             let e = sw.hello(&s, why.by().to_owned(), "builder".into(), None, &live).unwrap_err();
             assert!(matches!(e.code, "name_reserved" | "name_invalid"), "{}: {}", why.by(), e.code);

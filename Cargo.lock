@@ -105,6 +105,7 @@ dependencies = [
  "specula-balance",
  "specula-core",
  "specula-corpus",
+ "specula-elementa",
  "specula-exemplaria",
  "specula-formae",
  "specula-gltf",

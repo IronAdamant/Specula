@@ -248,6 +248,15 @@ impl Engine {
         }
     }
 
+    /// For tests: one pass of the queued jobs with a full credit, as a loop pass gives them;
+    /// how many jobs are queued after it.
+    #[cfg(test)]
+    pub(crate) fn step_pass(&mut self) -> usize {
+        self.steps.credit_ms = MAX_CREDIT_MS;
+        self.run_steps(false);
+        self.steps.queue.len()
+    }
+
     /// The queued jobs' slices for this pass, within the credit earned (`leave_pulsed`: see
     /// [`Engine::pump_steps`]). Answers whether a job did more than wait.
     pub(crate) fn run_steps(&mut self, leave_pulsed: bool) -> bool {

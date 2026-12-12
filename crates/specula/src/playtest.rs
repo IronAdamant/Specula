@@ -59,8 +59,9 @@ pub const DEFAULT_UNTIL_TICKS: u64 = 36_000;
 pub const DEFAULT_CHECKPOINT_EVERY: u64 = 300;
 /// Checkpoint parts added after replay files were first written: a replay whose checkpoints lack
 /// one is checked without it. `logic` (the module host's stores, RNG positions and events) and
-/// `lex_live` (live Lex runs' own state) came on 2026-10-22.
-pub const LATE_PARTS: [&str; 2] = ["logic", "lex_live"];
+/// `lex_live` (live Lex runs' own state) came on 2026-10-22; `elementa` (fire, cold and wetness)
+/// on 2026-11-24.
+pub const LATE_PARTS: [&str; 3] = ["logic", "lex_live", "elementa"];
 /// Hashes one run records at most (the interval grows to fit).
 pub const MAX_CHECKPOINTS: u64 = 1024;
 pub const DEFAULT_EVERY: u64 = 30;

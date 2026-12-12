@@ -212,6 +212,7 @@ fn an_acts_work_is_at_most_twice_the_node_count() {
 /// Steps until a spread step has run (it brings the grid up to date).
 fn settle(e: &mut specula_elementa::Elementa) {
     while !e.step().spread {}
+    e.update_grid();
     assert!(e.grid_is_current());
 }
 
@@ -226,10 +227,18 @@ fn a_grid_update_is_said_before_it_runs_and_a_few_changes_cost_little() {
     assert!(due <= e.config().worst_case().grid_ops);
     let bound = e.check_bound(60, 0);
     assert!(bound >= due + 10 * specula_elementa::config::step_ops(3000, 262_144), "the prediction's ceiling counts the update: {bound}");
-    let mut seen = 0;
+    // Nothing burns: a spread step leaves the grid alone (stage 6, fourth review), and what was
+    // said is what it costs when it is brought up to date, at a step where something burns.
     for _ in 0..12 {
+        assert_eq!(e.step().grid_ops, 0, "nothing burning, no grid work");
+    }
+    assert_eq!(e.pending_grid_ops(), due, "still due");
+    e.act(Act { kind: ActKind::Ignite, target: Target::Node(1), amount: 1.0 }).unwrap();
+    let mut seen = 0;
+    for _ in 0..24 {
+        let was = e.burning() > 0;
         let r = *e.step();
-        if r.spread {
+        if r.spread && was {
             if seen == 0 {
                 assert_eq!(r.grid_ops, due, "what was said is what it cost");
                 assert!(r.grid_updated && r.ops() >= due);
@@ -239,14 +248,15 @@ fn a_grid_update_is_said_before_it_runs_and_a_few_changes_cost_little() {
             seen += 1;
         }
     }
+    assert!(seen > 0, "something burnt");
     assert_eq!(e.pending_grid_ops(), 0);
     // A move within the cells a node covers changes nothing in the grid.
-    let n1 = e.node(1).unwrap().clone();
+    let n1 = *e.node(1).unwrap();
     e.move_node(1, n1.center + Vec3::new(0.01, 0.0, 0.0), n1.half).unwrap();
     assert!(e.grid_is_current() && e.pending_grid_ops() == 0);
     // Moving 30 nodes (1%) into other cells: no sort of the whole grid, far less than a rebuild.
     for id in 1..=30u64 {
-        let n = e.node(id).unwrap().clone();
+        let n = *e.node(id).unwrap();
         e.move_node(id, n.center + Vec3::new(5.0, 0.0, 0.0), n.half).unwrap();
     }
     let due = e.pending_grid_ops();
@@ -290,7 +300,11 @@ fn a_forest_of_20000_steps_within_the_stated_work_bound() {
         assert!(r.work <= 262_144, "step at tick {}: work {}", r.tick, r.work);
         assert_eq!(r.work, r.lookups + r.checks);
         assert!(r.burning <= 512, "{} burning", r.burning);
-        assert_eq!(r.node_updates, 20_000);
+        // A step looks at the nodes that burn, wait, settle or are reached (stage 6's fourth
+        // review: never at everything tracked), so at most every node; it pinned 20,000 when
+        // every step looked at every node.
+        assert!(r.node_updates <= 20_000);
+        assert!(r.node_updates >= r.burning, "every burning node is looked at");
         assert!(r.grid_ops <= worst.grid_ops);
         assert!(r.ops() <= worst.ops_per_step + r.grid_ops, "ops {} at tick {}", r.ops(), r.tick);
         cut += u32::from(r.deferred > 0 || r.truncated > 0);
@@ -330,7 +344,7 @@ fn what_moving_things_cost_the_grid_is_said_before_a_run_and_holds() {
             assert!(said <= e.config().worst_case().moving_grid_ops(c) && said <= e.config().worst_case().grid_ops);
             let mut f = e.clone();
             for id in 1..=c.min(3000) {
-                let n = f.node(id).unwrap().clone();
+                let n = *f.node(id).unwrap();
                 f.move_node(id, n.center + Vec3::new(7.3, 0.0, 0.0), n.half).unwrap();
             }
             let due = f.pending_grid_ops();

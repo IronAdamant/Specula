@@ -192,6 +192,7 @@ const OWNERS: &[Rule] = &[
     Rule { pattern: "Exempt::LexLive", allowed: &["lex_live.rs", "write_policy.rs"], why: "live Lex runs' own ticks and input" },
     Rule { pattern: "Exempt::Physics", allowed: &["physics.rs", "write_policy.rs"], why: "the physics tick" },
     Rule { pattern: "Exempt::Nav", allowed: &["nav_tools.rs", "write_policy.rs"], why: "the navigation tick" },
+    Rule { pattern: "Exempt::Elementa", allowed: &["elementa.rs", "write_policy.rs"], why: "fire destroying what burnt out, after Elementa's step" },
     Rule { pattern: "Exempt::AnimReload", allowed: &["sim_writes.rs", "write_policy.rs"], why: "anim sets reloaded from disk" },
     Rule { pattern: "Rule::Joint", allowed: &["joint_tools.rs", "write_policy.rs"], why: "joint data is physics_joint's" },
     Rule { pattern: "Rule::Nav", allowed: &["nav_tools.rs", "write_policy.rs"], why: "/nav and navmesh settings are the nav tools'" },

@@ -154,6 +154,7 @@ agents build in, so their `World` methods stay public.
 | A module's tick (`Exempt::Module` via `module_tick_commit`) | per request (above) | | **exempt** | **exempt** | under `module:<name>` |
 | A live Lex run's ticks, presentation and local input (`Exempt::LexLive`) | | | **exempt** | **exempt** | under `lex:<set>` |
 | Physics (`Exempt::Physics`), navigation (`Exempt::Nav`), anim reloads (`Exempt::AnimReload`) | | | **exempt** | **exempt** | under `physics`, `nav`, `anim_reload` |
+| Fire destroying or charring what burnt out (`Exempt::Elementa`; the owner, 2026-11-24) | | reserved data, each write (`module_request`) | **exempt** (the claim's holder is told, by entry) | **exempt** | under `elementa`, kind `delete` or `set`, recorded in full: undoable by the claim's holder without force |
 | Replacing the world (`Live::replace`, needs `MayReplace`) | | | refused while another agent holds a claim; never during a playtest | | the journal starts over from the new world |
 
 **Why the exemptions.** The simulation's own writers are the game's rules: claims hold agents back, not the game being
@@ -161,6 +162,16 @@ made (PHYSICS.md "Joints and claims, every write path"), and a tick can't be ref
 and the world parting. They still journal every change (replay-only, coalesced per tick), so history, the feed,
 replay and `undo_conflict` all see them. The hosted game is code linked into the engine, trusted as the engine is, so
 its own calls skip the reserved-data rules too; what an agent asks it to do never does.
+
+**Fire and another agent's claim** (the lead, 2026-11-25). Fire (`Exempt::Elementa`) is the simulation's own writer
+and never reads a claim: what burns and what fire leaves is decided by the world alone, so a run, its replay, a
+prediction and a save agree whoever holds what. Its whole cause must not be one agent's writes against another's
+claim, so the agent-facing side holds it: a write to `elements.json` that would start tracking things under another
+agent's claim is refused (`claimed`, naming the claim and a count) unless a lead or the owner makes it; an `element`
+prop on another's claimed thing is a write on that thing and refused as any is; and the claim's holder, told of each
+of fire's changes by entry, may undo fire's deletions and chars of what it holds without `force` (an undone thing
+comes back whole, tracked afresh). A thing its holder made burnable burns when fire reaches it, whoever lit it: that
+is the game, as a ball that knocks a claimed tower down is.
 
 **Versions** (`expect_version`, versions that only go up, restores past a removed entity's last version) are the
 world's own invariants: `World::update`, `World::delete` and the journal's undo enforce them for every world, live or
@@ -198,6 +209,7 @@ point it goes through now. Behaviour is unchanged on every path (same checks, sa
 | physics tick (pose write-back, ragdoll external poses) | physics | Snapshot + `game_changes` | `Live::exempt`, `Exempt::Physics` |
 | navigation tick | nav | Snapshot + `game_changes` | `Live::exempt`, `Exempt::Nav` |
 | anim sets changed on disk | engine (disk) | `game_changes` (`anim_reload`) | `Live::exempt`, `Exempt::AnimReload` |
+| fire destroying or charring what burnt out (added 2026-11-24, M6 stage 6) | Elementa, after its step | (new) | `Live::exempt`, `Exempt::Elementa`; `module_request` per write; at most 64 a tick |
 | world_load | agent | playtest refusal and `check_replace_world` (lib.rs), then `replace_world` | `may_replace` → `Live::replace` |
 | save_read (tool or the game's menu) | agent, player | `check_load_allowed` (save_tools) at start and at the swap | `may_replace` at both; its proof goes to `Live::replace` |
 | `--world` at startup | operator | none (no agents yet) | `may_replace` (always allowed then) → `Live::replace` |

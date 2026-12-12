@@ -89,7 +89,7 @@ impl Scope {
         Ok(Scope::Region { min, max })
     }
 
-    fn contains_point(&self, p: Vec3) -> bool {
+    pub(crate) fn contains_point(&self, p: Vec3) -> bool {
         match self {
             Scope::Region { min, max } => {
                 p.x >= min.x && p.x < max.x && p.y >= min.y && p.y < max.y && p.z >= min.z && p.z < max.z
@@ -165,6 +165,16 @@ impl Claim {
             || self.held_by(w)
             || self.shared.get(w.name).is_some_and(|s| w.session == Some(s.as_str()))
     }
+}
+
+/// What [`Claims::claimed_below`] found below a thing.
+pub(crate) enum ClaimedBelow<'a> {
+    /// No claim that stops the writer holds anything below it.
+    Free,
+    /// This claim holds this entity below it.
+    Claimed(&'a Claim, u64),
+    /// The walk for region claims read this many entities, its ceiling, and found none.
+    Ceiling(usize),
 }
 
 /// Every live claim.
@@ -453,10 +463,105 @@ impl Claims {
         dead.len()
     }
 
+    /// Another agent's live claim, not shared with `w`, covering the entity at `path` whose world
+    /// position is `at`: a claim on its path or an ancestor's, or a region holding the point.
+    pub fn blocking_entity<'a>(&'a self, path: &'a str, at: Vec3, w: Writer, now: Instant) -> Option<&'a Claim> {
+        let blocked = |c: &&Claim| !c.lets(w, now);
+        self.covering(path).find(blocked).or_else(|| self.by_ids(&self.regions).filter(blocked).find(|c| c.scope.contains_point(at)))
+    }
+
+    /// Another agent's claimed thing strictly below entity `root` (review 3 of the elements lane,
+    /// M1): what fire taking `root` whole, with everything below it, would take of claims that stop
+    /// `w`. A path claim below `root`'s path counts when an entity is at its path (the lowest such
+    /// path first); a region claim counts for a thing below `root` whose origin it holds, found by
+    /// a walk of what is below `root` (children in order, depth first) that reads at most `most`
+    /// entities, and only while a region claim stops `w`.
+    pub(crate) fn claimed_below(&self, world: &World, root: u64, w: Writer, now: Instant, most: usize) -> ClaimedBelow<'_> {
+        let blocked = |c: &&Claim| !c.lets(w, now);
+        let path = world.path_of(root);
+        for c in self.below(&path).filter(blocked) {
+            if let Scope::Path(p) = &c.scope {
+                if let Ok(id) = world.resolve(&crate::world::EntityKey::Path(p.clone())) {
+                    return ClaimedBelow::Claimed(c, id);
+                }
+            }
+        }
+        let regions: Vec<&Claim> = self.regions().filter(blocked).collect();
+        if regions.is_empty() {
+            return ClaimedBelow::Free;
+        }
+        let (mut stack, mut read) = (vec![root], 0usize);
+        while let Some(at) = stack.pop() {
+            let children: Vec<u64> = world.children_of(Some(at)).collect();
+            for c in children.iter().rev() {
+                read += 1;
+                if read > most {
+                    return ClaimedBelow::Ceiling(most);
+                }
+                if let Some(e) = world.get(*c) {
+                    let p = e.world_position();
+                    if let Some(claim) = regions.iter().find(|r| r.scope.contains_point(p)) {
+                        return ClaimedBelow::Claimed(claim, *c);
+                    }
+                }
+                stack.push(*c);
+            }
+        }
+        ClaimedBelow::Free
+    }
+
+    /// The structured refusal [`Claims::check`] gives, for claim `c` (`claimed`).
+    pub(crate) fn refusal(c: &Claim, now: Instant, message: String) -> WorldError {
+        claim_error("claimed", c, now, message)
+    }
+
+    /// Whether every one of `changes` lies inside a live claim `w` itself holds or shares, by its
+    /// path (and its old path) or, for a region claim, by every point it touches. Empty: false.
+    pub fn holds_every(&self, world: &World, changes: &[Change], w: Writer, now: Instant) -> bool {
+        let mine = |c: &Claim| c.expires > now && c.lets(w, now);
+        !changes.is_empty()
+            && changes.iter().all(|change| {
+                let mut paths = vec![change.path()];
+                if let Change::Set { prev_path: Some(p), .. } = change {
+                    paths.push(p);
+                }
+                paths.iter().all(|p| self.covering(p).any(mine)) || {
+                    let points = change_points(world, change);
+                    !points.is_empty() && points.iter().all(|p| self.by_ids(&self.regions).any(|c| mine(c) && c.scope.contains_point(*p)))
+                }
+            })
+    }
+
     /// Whether any live claim could reject a write by `w` (when none can, commands skip the
     /// step-by-step check entirely).
     pub fn could_block(&self, w: Writer, now: Instant) -> bool {
         self.claims.values().any(|c| !c.lets(w, now))
+    }
+
+    /// The claims that stop `w` writing where they cover (live, neither held by nor shared with
+    /// `w`), in id order: what [`Claims::blocking_entity`] looks among.
+    pub fn stopping(&self, w: Writer, now: Instant) -> Vec<&Claim> {
+        self.claims.values().filter(|c| !c.lets(w, now)).collect()
+    }
+
+    /// A number that changes whenever a claim is taken, released, shared or moved, or lapses and
+    /// is swept (every claim's id, owner, session, scope and sharing hashed; not its expiry): a
+    /// step job reading the world under the claims as they were starts again when it moves.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = specula_core::hash::StableHasher::with_seed(0x636c_6169_6d73);
+        h.write_u64(self.claims.len() as u64);
+        for c in self.claims.values() {
+            h.write_u64(c.id);
+            h.write_str(&c.owner);
+            h.write_str(&c.session);
+            h.write_str(&c.scope.describe());
+            h.write_u64(c.shared.len() as u64);
+            for (name, session) in &c.shared {
+                h.write_str(name);
+                h.write_str(session);
+            }
+        }
+        h.finish()
     }
 
     /// Live claims held by anyone but `w`.

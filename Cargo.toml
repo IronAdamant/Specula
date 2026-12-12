@@ -97,6 +97,7 @@ specula-memoria = { path = "crates/specula-memoria" }
 specula-corpus = { path = "crates/specula-corpus" }
 specula-formae = { path = "crates/specula-formae" }
 specula-exemplaria = { path = "crates/specula-exemplaria" }
+specula-elementa = { path = "crates/specula-elementa" }
 
 [profile.dev]
 opt-level = 1

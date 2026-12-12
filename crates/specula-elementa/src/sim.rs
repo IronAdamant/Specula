@@ -5,7 +5,7 @@ use crate::error::ElementaError;
 use crate::grid::{
     box_gap, cell_box, cell_of, cells_in, holds, log2_ceil, node_cells, reach_box, sort_ops, Changes, Grid, MAX_COORD, MAX_NODE_CELLS,
 };
-use specula_core::hash::avalanche;
+use specula_core::hash::{avalanche, StableHasher};
 use specula_core::json::Json;
 use specula_core::math::Vec3;
 use specula_core::rng::Rng;
@@ -35,6 +35,21 @@ pub const BURN_DRY: f32 = 0.1;
 pub const FLAME_RATE: f32 = 2.0;
 /// A frozen thing thaws this much above its freezing heat (so a thing at the line does not flicker).
 pub const THAW_MARGIN: f32 = 0.1;
+/// A thing that cools, given no heat at a step and neither burning nor waiting to catch, whose
+/// heat is within this of the ambient after the step's cooling is at the ambient (2^-14).
+///
+/// Why this size: the least rise above the ambient that can change anything is 0.01 at the
+/// ambient a world starts at (a material's `ignite` is at least 0.01 and its `freeze` at most
+/// −0.01, the config's own ranges; [`THAW_MARGIN`] is 0.1 and [`WET_BLOCK`] is a wetness, not a
+/// heat), so this is 164 times below it. The snap moves heat only toward the ambient, and never
+/// onto or across a threshold of the node's material (its `ignite`, its `freeze`, or `freeze` +
+/// [`THAW_MARGIN`]): a node whose ambient lies within 2^-14 of one of them is left to cool as
+/// before (an ambient set right at grass's `ignite` would otherwise set every blade alight). So
+/// it changes when a node reaches the ambient, and never what any comparison of its heat says. Its one other effect, on drying (`DRY_HOT` × heat), is at most 2^-14 × 0.05 a second,
+/// under a fifth of a percent of the slowest drying ([`DRY_BASE`]). Without it, cooling in f32
+/// near an ambient of 0 takes thousands of steps to settle to the bit, and every one is a step
+/// that looks at the node.
+pub const SETTLE_HEAT: f32 = 1.0 / 16_384.0;
 /// Heat an ember gives the thing it lands on.
 pub const EMBER_HEAT: f32 = 0.25;
 /// How far past the reach an ember can fly in a 4 m/s wind (further in more, up to 4 times).
@@ -60,6 +75,9 @@ pub const MAX_TICK: u64 = 1 << 62;
 pub const NOT_READY: u64 = u64::MAX;
 /// Nodes a cut query's skip list holds, at most: past it, the query ends.
 pub const MAX_SKIP: usize = 1024;
+/// Nodes past which the buffers are made for the node limit at once ([`Elementa::capacities`]
+/// then never grow while nodes are added up to it).
+pub const ROOM_AT_ONCE: usize = 1024;
 
 /// Where a node stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,7 +104,7 @@ impl Phase {
 }
 
 /// One thing Elementa tracks: an entity's id, what it is made of, its box, and its state.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Node {
     pub id: u64,
     pub material: u16,
@@ -456,6 +474,25 @@ pub struct Elementa {
     pub(crate) ember_key: u64,
     /// Sorted by id.
     pub(crate) nodes: Vec<Node>,
+    /// The wrapping sum of [`node_hash`] over every node, kept as nodes are added, changed and
+    /// removed, so that [`Elementa::hash`] never walks the nodes ([`Elementa::hash_full`] does).
+    pub(crate) node_sum: u64,
+    /// Nodes by phase (by `Phase as usize`: intact, burning, burnt, frozen), kept as they change.
+    pub(crate) phase_count: [u32; 4],
+    /// The most cells a node added or moved since the grid's last update covers (with the grid's
+    /// own most, a bound on what any changed node makes: [`Elementa::pending_grid_ops_bound`]).
+    pub(crate) most_new: u64,
+    /// Ids of nodes the next spread step must look at (any order, maybe twice): those added or
+    /// acted on since the last step, and those the last step left unsettled (burning, waiting
+    /// for the burning limit, or still changing). Every other node is *at rest*: a step without
+    /// heat given to it leaves it the same to the bit (its phase, readiness and relaxing read
+    /// only the node, its material and the ambient), so a spread step looks at what burns and
+    /// what that reaches, never at everything tracked. Not state: a run, a load and a prediction
+    /// reach the same nodes whatever this holds; it only says which nodes can be skipped.
+    stir: Vec<u64>,
+    /// Every node must be looked at by the next spread step (after a load, a new ambient, or more
+    /// stirred ids than nodes).
+    stir_all: bool,
     pub(crate) wind: Vec3,
     pub(crate) ambient: f32,
     /// Where the next spread step starts giving heat.
@@ -488,7 +525,16 @@ pub struct Elementa {
     step_events: Vec<Event>,
     hit: Vec<u32>,
     ranges: Vec<([i32; 3], usize, usize)>,
+    /// The indices a spread step looks at (sorted), the nodes given heat at it, the looked-at
+    /// nodes as they were before its phases, and the ids that burnt out at it.
+    look: Vec<u32>,
+    touched: Vec<u32>,
+    before: Vec<Node>,
+    burnt_ids: Vec<u64>,
     pub(crate) report: StepReport,
+    /// (Tests only: steps as before settling was a rule, to show what it changes.)
+    #[cfg(test)]
+    unsettled: bool,
 }
 
 /// How much a neighbour's direction leans the heat it is given: downwind and upward more.
@@ -530,6 +576,69 @@ pub(crate) fn relax(n: &mut Node, m: &Material, ambient: f32, dt: f32) {
         n.heat += (ambient - n.heat) * (m.cool * dt).min(1.0);
         n.wet = (n.wet - dt * (DRY_BASE + DRY_HOT * n.heat.max(0.0))).max(m.quench).min(1.0);
     }
+}
+
+/// After a step's cooling, a node that cools, was given no heat and neither burns nor waits to
+/// catch comes to the ambient once within [`SETTLE_HEAT`] of it, unless a threshold of its material
+/// lies between (or on) its heat and the ambient.
+#[inline]
+pub(crate) fn settle(n: &mut Node, m: &Material, ambient: f32) {
+    if m.cool <= 0.0 || n.phase == Phase::Burning || n.ready_at != NOT_READY || (n.heat - ambient).abs() > SETTLE_HEAT {
+        return;
+    }
+    let (lo, hi) = if n.heat < ambient { (n.heat, ambient) } else { (ambient, n.heat) };
+    let between = |t: f32| lo <= t && t <= hi;
+    let thresholds = [m.ignite, m.freeze, m.freeze.map(|f| f + THAW_MARGIN)];
+    if thresholds.iter().flatten().any(|t| between(*t)) {
+        return;
+    }
+    n.heat = ambient;
+}
+
+/// The cells a node's box covers in a grid of `cell` metres.
+pub(crate) fn cells_in_box(n: &Node, cell: f32) -> u64 {
+    let (lo, hi) = node_cells(n, cell);
+    cells_in(lo, hi)
+}
+
+/// One node's share of [`Elementa::hash`]: every field of it, by its exact bits, through the
+/// stable hasher, which ends in a full 64-bit avalanche. The shares are summed (wrapping), so the
+/// sum does not depend on the order nodes came in or changed, only on which nodes there are and
+/// what each is: the same state reached by a run, a load or a prediction sums the same.
+///
+/// Why the sum is no weaker than the ordered hash it replaced, for what it guards (a desync, or
+/// a save that differs by accident): two different sets of nodes differ in at least one share
+/// (ids are unique, and every field is in the share), and with shares that behave as independent
+/// uniform 64-bit values two different sums agree with probability 2^-64, as two different inputs
+/// of the ordered 64-bit hash did. A sum is weaker only against states chosen to collide (it is
+/// linear), which nothing here faces: it checks that two runs agree, it defends against no one.
+pub fn node_hash(n: &Node) -> u64 {
+    let mut h = StableHasher::with_seed(0x6e6f_6465_7375_6d00);
+    h.write_u64(n.id);
+    h.write_u32(u32::from(n.material));
+    for v in [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet] {
+        h.write_f32(v);
+    }
+    h.write_u8(n.phase as u8);
+    h.write_u64(n.since);
+    h.write_u64(n.ready_at);
+    h.finish()
+}
+
+/// `sum` with node `old`'s share replaced by `new`'s, hashing only when the node changed.
+#[inline]
+fn resum(sum: u64, old: &Node, new: &Node) -> u64 {
+    if same_bits(old, new) {
+        return sum;
+    }
+    sum.wrapping_sub(node_hash(old)).wrapping_add(node_hash(new))
+}
+
+/// Whether two nodes are the same to the bit (floats by their bits, as the hash reads them).
+#[inline]
+fn same_bits(a: &Node, b: &Node) -> bool {
+    let f = |n: &Node| [n.center.x, n.center.y, n.center.z, n.half.x, n.half.y, n.half.z, n.heat, n.fuel, n.wet].map(f32::to_bits);
+    a.id == b.id && a.material == b.material && a.phase == b.phase && a.since == b.since && a.ready_at == b.ready_at && f(a) == f(b)
 }
 
 /// Whether an intact node is ready to catch.
@@ -591,6 +700,11 @@ impl Elementa {
             tick: 0,
             ember_key: Rng::named(seed, "elementa").next_u64(),
             nodes: Vec::new(),
+            node_sum: 0,
+            phase_count: [0; 4],
+            most_new: 0,
+            stir: Vec::new(),
+            stir_all: false,
             wind: Vec3::ZERO,
             ambient: 0.0,
             cursor: Cursor::default(),
@@ -609,21 +723,54 @@ impl Elementa {
             step_events: Vec::new(),
             hit: Vec::new(),
             ranges: Vec::new(),
+            look: Vec::new(),
+            touched: Vec::new(),
+            before: Vec::new(),
+            burnt_ids: Vec::new(),
             report: StepReport::default(),
+            #[cfg(test)]
+            unsettled: false,
         })
     }
 
+    /// Whether a step settles nodes near the ambient ([`SETTLE_HEAT`]): always, but in the
+    /// crate's own tests that show what the rule changes.
+    #[inline]
+    fn settling(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.unsettled
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
     /// Room in the step's and the acts' buffers for every node, so that a step or an act never
-    /// allocates for the number of nodes (only adding does).
+    /// allocates for the number of nodes (only adding does). Past [`ROOM_AT_ONCE`] nodes, the
+    /// nodes and every buffer are made for the node limit at once: growing them by doubling copied
+    /// everything held at each power of two, one tick in a walk of the world (4.6 ms at 32,768 nodes
+    /// measured from outside, where the others took 0.4), and the limit is at most
+    /// [`crate::config::MAX_NODES`], about 10 MB of buffers.
     fn reserve(&mut self) {
         let n = self.nodes.len();
+        let n = if n > ROOM_AT_ONCE { n.max(self.config.limits.nodes as usize) } else { n };
         let grow = |v: usize, want: usize| want.saturating_sub(v);
+        self.nodes.reserve(grow(self.nodes.len(), n));
+        // (The grid's list of changes holds up to one id a node before it says "everything".)
+        self.changes.ids.reserve(grow(self.changes.ids.len(), n + 1));
         self.gain.reserve(grow(self.gain.len(), n));
         self.queue.reserve(grow(self.queue.len(), n));
         self.step_events.reserve(grow(self.step_events.len(), 2 * n));
         self.hit.reserve(grow(self.hit.len(), n));
         self.ranges.reserve(grow(self.ranges.len(), n));
         self.skip_mask.reserve(grow(self.skip_mask.len(), n));
+        self.stir.reserve(grow(self.stir.len(), n + 1));
+        self.look.reserve(grow(self.look.len(), n));
+        self.touched.reserve(grow(self.touched.len(), n));
+        self.before.reserve(grow(self.before.len(), n));
+        self.burnt_ids.reserve(grow(self.burnt_ids.len(), n));
         self.skip.reserve(MAX_SKIP.saturating_sub(self.skip.len()));
         self.missed.reserve(MAX_SKIP.saturating_sub(self.missed.len()));
     }
@@ -632,6 +779,7 @@ impl Elementa {
     /// do not grow).
     pub fn capacities(&self) -> Vec<usize> {
         let mut c = vec![
+            self.nodes.capacity(),
             self.gain.capacity(),
             self.queue.capacity(),
             self.step_events.capacity(),
@@ -640,6 +788,10 @@ impl Elementa {
             self.skip.capacity(),
             self.missed.capacity(),
             self.skip_mask.capacity(),
+            self.stir.capacity(),
+            self.look.capacity(),
+            self.before.capacity(),
+            self.burnt_ids.capacity(),
         ];
         c.extend(self.grid.capacities());
         c.push(self.changes.ids.capacity());
@@ -683,6 +835,21 @@ impl Elementa {
     /// Nodes refused or left out for the node limit, all told.
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+
+    /// Nodes by phase: intact, burning, burnt, frozen (kept as they change, never counted).
+    pub fn phase_counts(&self) -> [u32; 4] {
+        self.phase_count
+    }
+
+    /// [`Elementa::phase_counts`] counted afresh (a pass over every node): what the kept counts
+    /// must give (tests hold the two together).
+    pub fn phase_counts_full(&self) -> [u32; 4] {
+        let mut c = [0u32; 4];
+        for n in &self.nodes {
+            c[n.phase as usize] += 1;
+        }
+        c
     }
 
     pub fn burning(&self) -> u32 {
@@ -774,10 +941,43 @@ impl Elementa {
         }
         self.calls_ops += n - at as u64;
         self.note_change(d.id, None, Some((d.center, d.half)));
+        self.node_sum = self.node_sum.wrapping_add(node_hash(&node));
+        self.phase_count[node.phase as usize] += 1;
+        self.most_new = self.most_new.max(self.cells_of(&node));
         self.nodes.insert(at, node);
         self.changes.push(d.id, self.nodes.len());
+        self.stir_id(d.id);
         self.reserve();
         Ok(())
+    }
+
+    /// The next spread step looks at node `id` (it is new, or something changed it). Past as
+    /// many stirred ids as nodes, it looks at every node instead, so this list never outgrows
+    /// the nodes however often a node is stirred between two steps.
+    fn stir_id(&mut self, id: u64) {
+        if self.stir_all {
+            return;
+        }
+        if self.stir.len() > self.nodes.len() {
+            self.stir_everything();
+            return;
+        }
+        self.stir.push(id);
+    }
+
+    fn stir_everything(&mut self) {
+        self.stir_all = true;
+        self.stir.clear();
+    }
+
+    /// How many nodes the next spread step will look at, at most (every node when it must look
+    /// at all of them): what burns, waits or is still settling, and what was added or acted on.
+    pub fn stirred(&self) -> usize {
+        if self.stir_all {
+            self.nodes.len()
+        } else {
+            self.stir.len().min(self.nodes.len())
+        }
     }
 
     /// What [`Elementa::add_many`] of `m` nodes costs at most, in ops, at `n` nodes tracked:
@@ -808,24 +1008,34 @@ impl Elementa {
         self.refused = self.refused.saturating_add(left_out as u64);
         let added = made.len() as u32;
         self.note_added(&made);
+        for n in &made {
+            self.node_sum = self.node_sum.wrapping_add(node_hash(n));
+            self.phase_count[n.phase as usize] += 1;
+            self.most_new = self.most_new.max(cells_in_box(n, self.config.cell_m));
+        }
         let cap = self.nodes.len() + made.len();
         for d in &made {
             self.changes.push(d.id, cap);
+            self.stir_id(d.id);
         }
-        // Both lists are sorted by id, and no id is in both: one merge.
-        let old = std::mem::take(&mut self.nodes);
-        let mut merged = Vec::with_capacity(cap);
-        let (mut a, mut b) = (old.into_iter().peekable(), made.into_iter().peekable());
-        loop {
-            let take_a = match (a.peek(), b.peek()) {
-                (Some(x), Some(y)) => x.id < y.id,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            merged.extend(if take_a { a.next() } else { b.next() });
+        // Both lists are sorted by id, and no id is in both: one merge, in place from the back,
+        // so that only the nodes above the lowest new id move (none when the new come after
+        // every node, as a walk of the world by id adds them).
+        let old_len = self.nodes.len();
+        let first = made.first().map_or(old_len, |d| self.nodes.partition_point(|x| x.id < d.id));
+        if let Some(&last) = made.last() {
+            self.nodes.resize(cap, last);
         }
-        self.nodes = merged;
+        let (mut i, mut k) = (old_len, cap);
+        for d in made.into_iter().rev() {
+            while i > first && self.nodes[i - 1].id > d.id {
+                self.nodes[k - 1] = self.nodes[i - 1];
+                i -= 1;
+                k -= 1;
+            }
+            self.nodes[k - 1] = d;
+            k -= 1;
+        }
         self.reserve();
         Ok(AddReport { added, left_out: left_out as u32, limit: max as u32 })
     }
@@ -843,7 +1053,10 @@ impl Elementa {
                 self.calls_ops += n - i as u64;
                 let (c, h) = (self.nodes[i].center, self.nodes[i].half);
                 self.note_change(id, Some((c, h)), None);
-                if self.nodes.remove(i).phase == Phase::Burning {
+                let gone = self.nodes.remove(i);
+                self.node_sum = self.node_sum.wrapping_sub(node_hash(&gone));
+                self.phase_count[gone.phase as usize] -= 1;
+                if gone.phase == Phase::Burning {
                     self.report.burning = self.report.burning.saturating_sub(1);
                 }
                 self.changes.push(id, self.nodes.len());
@@ -851,6 +1064,63 @@ impl Elementa {
             }
             Err(_) => false,
         }
+    }
+
+    /// What [`Elementa::remove_many`] of `m` ids costs at most at `n` nodes: each looked up and
+    /// noted as a single remove is (its search and the cut pass's two lists), and one pass over
+    /// the nodes (where `m` single removes would shift the list `m` times).
+    pub fn remove_many_ops(n: u64, m: u64) -> u64 {
+        n + m * (Elementa::call_ops(n) - n)
+    }
+
+    /// Stops tracking every node of `ids` (any order; ids not tracked, or given twice, are left
+    /// alone); how many went. The same as removing each by [`Elementa::remove`] in ascending id
+    /// order, in one pass over the node list: costs at most [`Elementa::remove_many_ops`].
+    pub fn remove_many(&mut self, ids: &[u64]) -> u32 {
+        let n = self.nodes.len();
+        // Each id's search and the one pass here; each note counts its own part (as a single
+        // remove's does), so that the whole is within [`Elementa::remove_many_ops`].
+        self.calls_ops += n as u64 + ids.len() as u64 * (log2_ceil(n as u64 + 1) + 1);
+        let mut at: Vec<usize> = ids.iter().filter_map(|id| self.nodes.binary_search_by_key(id, |x| x.id).ok()).collect();
+        at.sort_unstable();
+        at.dedup();
+        if at.is_empty() {
+            return 0;
+        }
+        let mut mask = std::mem::take(&mut self.skip_mask);
+        mask.clear();
+        mask.resize(n, false);
+        for (k, &i) in at.iter().enumerate() {
+            let (id, c, h) = (self.nodes[i].id, self.nodes[i].center, self.nodes[i].half);
+            // As a single remove: noted while the others are still listed (nothing a note reads
+            // depends on them), and the change counted at the length the list has after it.
+            self.note_change(id, Some((c, h)), None);
+            self.node_sum = self.node_sum.wrapping_sub(node_hash(&self.nodes[i]));
+            self.phase_count[self.nodes[i].phase as usize] -= 1;
+            mask[i] = true;
+            if self.nodes[i].phase == Phase::Burning {
+                self.report.burning = self.report.burning.saturating_sub(1);
+            }
+            self.changes.push(id, n - k - 1);
+        }
+        let mut k = 0;
+        self.nodes.retain(|_| {
+            k += 1;
+            !mask[k - 1]
+        });
+        mask.clear();
+        self.skip_mask = mask;
+        at.len() as u32
+    }
+
+    /// The ids of the nodes that burnt out at the step just run, in id order: every one, however
+    /// many (a step's events name at most [`MAX_EVENTS_PER_KIND`] of a kind and count the rest).
+    /// None when this tick ran no spread step. A search for each node the step burnt out (it
+    /// kept their ids), never a pass over the nodes; one removed since is not named.
+    pub fn burnt_now(&self) -> impl Iterator<Item = u64> + '_ {
+        let stepped = self.report.spread && self.report.tick == self.tick;
+        let ids = if stepped { &self.burnt_ids[..] } else { &[] };
+        ids.iter().copied().filter(move |&id| self.node(id).is_some_and(|n| n.phase == Phase::Burnt && n.since == self.tick))
     }
 
     /// What the cut query's pass has looked at, to tell where it has been; `None` with no cut.
@@ -1009,10 +1279,13 @@ impl Elementa {
         let (old_c, old_h) = (self.nodes[i].center, self.nodes[i].half);
         self.note_change(id, Some((old_c, old_h)), Some((center, half)));
         let before = node_cells(&self.nodes[i], self.config.cell_m);
+        let old = node_hash(&self.nodes[i]);
         self.nodes[i].center = center;
         self.nodes[i].half = half;
+        self.node_sum = self.node_sum.wrapping_sub(old).wrapping_add(node_hash(&self.nodes[i]));
         if node_cells(&self.nodes[i], self.config.cell_m) != before {
             self.changes.push(id, self.nodes.len());
+            self.most_new = self.most_new.max(self.cells_of(&self.nodes[i]));
         }
         Ok(())
     }
@@ -1037,13 +1310,33 @@ impl Elementa {
         if !h.is_finite() || !(-1.0..=1.0).contains(&h) {
             return Err(ElementaError::range("ambient", f64::from(h), -1.0, 1.0));
         }
+        if h.to_bits() != self.ambient.to_bits() {
+            // Every node at rest rests at the old ambient: all of them settle again.
+            self.stir_everything();
+        }
         self.ambient = h;
         Ok(())
     }
 
-    /// Brings the grid up to date now (a spread step does this itself); its cost.
-    pub(crate) fn update_grid(&mut self) -> u64 {
-        self.grid.update(&self.nodes, &mut self.changes, self.config.cell_m)
+    /// Brings the grid up to date now; its cost. A spread step does this itself when something
+    /// burns (only burning nodes and their embers read the grid); acts read it when it is current.
+    pub fn update_grid(&mut self) -> u64 {
+        let ops = self.grid.update(&self.nodes, &mut self.changes, self.config.cell_m);
+        if self.changes.is_empty() {
+            self.most_new = 0;
+        }
+        ops
+    }
+
+    fn cells_of(&self, n: &Node) -> u64 {
+        cells_in_box(n, self.config.cell_m)
+    }
+
+    /// At least [`Elementa::pending_grid_ops`], counted without a pass over the nodes or the grid
+    /// (that one walks every node): what `elementa_info` says, as a bound.
+    pub fn pending_grid_ops_bound(&self) -> u64 {
+        let most = self.grid.most_cells().max(self.most_new);
+        self.grid.pending_ops_bound(self.nodes.len() as u64, &self.changes, most)
     }
 
     /// How crowded the grid's cells are, as of its last update: how many cells hold so many
@@ -1070,6 +1363,7 @@ impl Elementa {
     /// After a load: the grid is made whole at the next spread step, and the buffers sized.
     pub(crate) fn mark_all_changed(&mut self) {
         self.changes.everything();
+        self.stir_everything();
         self.reserve();
     }
 
@@ -1151,6 +1445,7 @@ impl Elementa {
         }
         for &i in &hit {
             let n = &mut self.nodes[i as usize];
+            let old = *n;
             match a.kind {
                 ActKind::Ignite => {
                     if matches!(n.phase, Phase::Intact | Phase::Frozen) && a.amount > n.heat {
@@ -1160,6 +1455,11 @@ impl Elementa {
                 ActKind::Chill => n.heat = (n.heat - a.amount).max(-1.0),
                 ActKind::Wet => n.wet = (n.wet + a.amount).min(1.0),
             }
+            self.node_sum = resum(self.node_sum, &old, n);
+        }
+        for &i in &hit {
+            let id = self.nodes[i as usize].id;
+            self.stir_id(id);
         }
         self.acts += 1;
         report.nodes = hit.len() as u32;
@@ -1255,12 +1555,40 @@ impl Elementa {
     fn spread(&mut self) {
         let dt = 1.0 / self.config.spread_hz as f32;
         let mut rep = StepReport { tick: self.tick, spread: true, nodes: self.nodes.len() as u32, ..StepReport::default() };
-        rep.grid_ops = self.update_grid();
-        rep.grid_updated = rep.grid_ops > 0;
-        rep.grid_entries = self.grid.len() as u32;
         let n = self.nodes.len();
-        self.gain.clear();
+        // The gains are 0 outside a step (each step zeroes what it gave): only a new tail is
+        // written here, never the whole.
         self.gain.resize(n, 0.0);
+        // What this step looks at: the stirred nodes (every burning or waiting node is one), in
+        // index order. A node at rest is left alone unless heat reaches it below.
+        let mut look = std::mem::take(&mut self.look);
+        look.clear();
+        if self.stir_all {
+            look.extend(0..n as u32);
+        } else {
+            self.stir.sort_unstable();
+            self.stir.dedup();
+            for id in &self.stir {
+                if let Ok(j) = self.nodes.binary_search_by_key(id, |x| x.id) {
+                    look.push(j as u32);
+                }
+            }
+        }
+        self.stir.clear();
+        self.stir_all = false;
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.clear();
+        // The grid is read only by burning nodes' queries and their embers: it is brought up to
+        // date at a step where something burns (every burning node is looked at), and left as
+        // it is at a step where nothing does, which then costs nothing for what was added,
+        // moved or loaded (what changed waits in `changes` for the step that needs it; past
+        // `max(nodes, 1,024)` changes it is made afresh then). What the grid holds is a function
+        // of the nodes alone, so no result depends on when it was brought up to date.
+        if look.iter().any(|&j| self.nodes[j as usize].phase == Phase::Burning) {
+            rep.grid_ops = self.update_grid();
+            rep.grid_updated = rep.grid_ops > 0;
+        }
+        rep.grid_entries = self.grid.len() as u32;
 
         // Heat given: burning nodes in id order from the cursor, round to the start, within the
         // work budget, each at most once a step. A burning node's query gives each neighbour it
@@ -1271,7 +1599,7 @@ impl Elementa {
         // changes another's result.
         let mut spend = Spend { used: 0, budget: u64::from(self.config.limits.work) };
         let resume = self.cursor;
-        let start = self.nodes.partition_point(|x| x.id < resume.id);
+        let start = look.partition_point(|&j| self.nodes[j as usize].id < resume.id);
         // A resumed query's skip list, marked by index (at most MAX_SKIP binary searches).
         let mut marked = 0usize;
         if resume.is_mid() && !self.skip.is_empty() {
@@ -1285,8 +1613,11 @@ impl Elementa {
             rep.skip_ops = 2 * self.skip.len() as u64 * (1 + log2_ceil(n as u64 + 1));
         }
         let mut next_cursor = None;
-        for k in 0..n {
-            let i = (start + k) % n;
+        // Every burning node is among those looked at, so this is the burning nodes in id order
+        // from the cursor, as a pass over every node would meet them.
+        let m = look.len();
+        for k in 0..m {
+            let i = look[(start + k) % m] as usize;
             if self.nodes[i].phase != Phase::Burning {
                 continue;
             }
@@ -1301,7 +1632,7 @@ impl Elementa {
             let from = if resumed { (resume.cell, resume.next) } else { (0, 0) };
             let skip: &[bool] = if resumed && !self.skip.is_empty() { &self.skip_mask } else { &[] };
             let q = Query { nodes: &self.nodes, grid: &self.grid, config: &self.config, wind: self.wind };
-            match q.heat(i, dt, from, skip, &mut self.gain, &mut spend, &mut rep) {
+            match q.heat(i, dt, from, skip, &mut self.gain, &mut touched, &mut spend, &mut rep) {
                 Some((cell, next)) => {
                     rep.truncated += 1;
                     next_cursor.get_or_insert(Cursor { id, cell, next });
@@ -1309,7 +1640,7 @@ impl Elementa {
                 None => {
                     // The query is done: its ember, if it throws one, lands whole or not at all.
                     if let Some(at) = self.ember_at(i, dt) {
-                        if q.ember(at, &mut self.gain, &mut spend, &mut rep) {
+                        if q.ember(at, &mut self.gain, &mut touched, &mut spend, &mut rep) {
                             rep.embers += 1;
                         } else {
                             rep.embers_dropped += 1;
@@ -1338,9 +1669,26 @@ impl Elementa {
         let mut events = std::mem::take(&mut self.step_events);
         events.clear();
         let ev = |kind, n: &Node, by| Event { tick, kind, id: n.id, at: n.center, by };
-        for (j, node) in self.nodes.iter_mut().enumerate() {
+        // The nodes given heat are looked at too (each at most once, in index order), and every
+        // one looked at is kept as it was, to tell at the end which have come to rest.
+        if !touched.is_empty() {
+            look.extend_from_slice(&touched);
+            look.sort_unstable();
+            look.dedup();
+        }
+        let mut before = std::mem::take(&mut self.before);
+        before.clear();
+        before.extend(look.iter().map(|&j| self.nodes[j as usize]));
+        let mut burnt_ids = std::mem::take(&mut self.burnt_ids);
+        burnt_ids.clear();
+        let mut burning = 0u32;
+        let mut sum = self.node_sum;
+        for &j in &look {
+            let j = j as usize;
+            let node = &mut self.nodes[j];
             let m = &self.config.materials[usize::from(node.material)];
             rep.node_updates += 1;
+            let old = *node;
             if self.gain[j] > 0.0 {
                 absorb(node, self.gain[j]);
             }
@@ -1362,6 +1710,7 @@ impl Elementa {
                         node.phase = Phase::Burnt;
                         node.since = tick;
                         events.push(ev(EventKind::Burnt, node, None));
+                        burnt_ids.push(node.id);
                     }
                 }
                 Phase::Intact => {
@@ -1383,7 +1732,14 @@ impl Elementa {
                 }
                 Phase::Burnt => {}
             }
+            burning += u32::from(node.phase == Phase::Burning);
+            sum = resum(sum, &old, node);
+            if old.phase != node.phase {
+                self.phase_count[old.phase as usize] -= 1;
+                self.phase_count[node.phase as usize] += 1;
+            }
         }
+        self.node_sum = sum;
         // A cut query whose node no longer burns gives up the rest of it.
         if self.cursor.is_mid() {
             let burns = self.node(self.cursor.id).is_some_and(|x| x.phase == Phase::Burning);
@@ -1395,19 +1751,25 @@ impl Elementa {
         // drawn afresh each step from the ids (a hash of id and tick), never by id itself: under
         // the burning limit the fire then grows where it was ready first, whichever way the
         // entities' ids run.
-        let burning = self.burning();
+        // (A node at rest is never ready: a ready node is marked or waiting, so not at rest.)
         let limit = self.config.limits.burning;
         let mut queue = std::mem::take(&mut self.queue);
         queue.clear();
-        for (j, node) in self.nodes.iter_mut().enumerate() {
+        let mut sum = self.node_sum;
+        for &j in &look {
+            let node = &mut self.nodes[j as usize];
             let m = &self.config.materials[usize::from(node.material)];
             if ready(node, m) {
                 if node.ready_at == NOT_READY {
+                    let old = *node;
                     node.ready_at = tick;
+                    sum = resum(sum, &old, node);
                 }
-                queue.push((node.ready_at, node.heat, avalanche(node.id ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)), j as u32));
-            } else {
+                queue.push((node.ready_at, node.heat, avalanche(node.id ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)), j));
+            } else if node.ready_at != NOT_READY {
+                let old = *node;
                 node.ready_at = NOT_READY;
+                sum = resum(sum, &old, node);
             }
         }
         rep.ordered = queue.len() as u32;
@@ -1416,18 +1778,46 @@ impl Elementa {
         let room = limit.saturating_sub(burning) as usize;
         for &(_, _, _, j) in queue.iter().take(room) {
             let node = &mut self.nodes[j as usize];
+            let old = *node;
             node.phase = Phase::Burning;
             node.since = tick;
             node.ready_at = NOT_READY;
+            sum = resum(sum, &old, node);
+            self.phase_count[old.phase as usize] -= 1;
+            self.phase_count[Phase::Burning as usize] += 1;
             events.push(ev(EventKind::Ignited, node, None));
         }
         rep.waiting = queue.len().saturating_sub(room) as u32;
         let burning = burning + queue.len().min(room) as u32;
         self.queue = queue;
-        for node in self.nodes.iter_mut() {
+        let settling = self.settling();
+        for &j in &look {
+            let node = &mut self.nodes[j as usize];
             let m = &self.config.materials[usize::from(node.material)];
+            let old = *node;
             relax(node, m, self.ambient, dt);
+            if settling && self.gain[j as usize] <= 0.0 {
+                settle(node, m, self.ambient);
+            }
+            sum = resum(sum, &old, node);
         }
+        self.node_sum = sum;
+        // Which looked-at nodes the next step must look at again: any burning, waiting, given
+        // heat, or changed by this step. The rest are at rest: the same step, with no heat
+        // given, would leave each the same to the bit. Their gains go back to 0.
+        for (k, &j) in look.iter().enumerate() {
+            let j = j as usize;
+            let node = &self.nodes[j];
+            let settled = node.phase != Phase::Burning && node.ready_at == NOT_READY && self.gain[j] <= 0.0 && same_bits(&before[k], node);
+            if !settled {
+                self.stir.push(node.id);
+            }
+            self.gain[j] = 0.0;
+        }
+        self.before = before;
+        self.burnt_ids = burnt_ids;
+        self.touched = touched;
+        self.look = look;
         rep.sort_ops += sort_ops(events.len() as u64);
         events.sort_unstable_by_key(|e| (e.id, e.kind));
         rep.events = events.len() as u32;
@@ -1551,7 +1941,7 @@ impl Query<'_> {
     /// moved or gone since). `Some(where to resume)` when the budget cut it short; `None` when every cell
     /// was looked at.
     #[allow(clippy::too_many_arguments, reason = "one walk's inputs, all borrowed from the state")]
-    fn heat(&self, i: usize, dt: f32, from: (u32, u64), skip: &[bool], gain: &mut [f32], spend: &mut Spend, rep: &mut StepReport) -> Option<(u32, u64)> {
+    fn heat(&self, i: usize, dt: f32, from: (u32, u64), skip: &[bool], gain: &mut [f32], touched: &mut Vec<u32>, spend: &mut Spend, rep: &mut StepReport) -> Option<(u32, u64)> {
         let a = &self.nodes[i];
         let m = &self.config.materials[usize::from(a.material)];
         if m.heat_out <= 0.0 {
@@ -1603,6 +1993,9 @@ impl Query<'_> {
                         if gap > reach {
                             continue;
                         }
+                        if gain[j] == 0.0 {
+                            touched.push(j as u32);
+                        }
                         gain[j] += heat_rate(m.heat_out, gap, reach, lean(self.wind, a.center, b.center)) * dt;
                     }
                 }
@@ -1616,7 +2009,7 @@ impl Query<'_> {
     /// budget left holds the lookup and every entry of its cell; otherwise none is (`false`). So
     /// a cell holding as many entries as the work limit, or more, never takes an ember
     /// ([`Elementa::crowded_cells`]).
-    fn ember(&self, at: Vec3, gain: &mut [f32], spend: &mut Spend, rep: &mut StepReport) -> bool {
+    fn ember(&self, at: Vec3, gain: &mut [f32], touched: &mut Vec<u32>, spend: &mut Spend, rep: &mut StepReport) -> bool {
         let c = self.config.cell_m;
         let lim = MAX_COORD + MAX_HALF * 2.0;
         let look = lookup_cost(self.grid.len() as u64);
@@ -1634,9 +2027,304 @@ impl Query<'_> {
             rep.checks += 1;
             let b = &self.nodes[e.node as usize];
             if !matches!(b.phase, Phase::Burning | Phase::Burnt) && holds(b.center, b.half, at) {
+                if gain[e.node as usize] == 0.0 {
+                    touched.push(e.node);
+                }
                 gain[e.node as usize] += EMBER_HEAT;
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod rest {
+    //! A spread step looks only at what burns, waits, settles or is reached (`stir`): the same
+    //! states as a step that looks at every node, and nothing at all once everything is at rest.
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn forest(e: &Elementa, n: usize) -> Vec<NodeDesc> {
+        let cols = (0..).find(|c| c * c >= n).unwrap_or(1);
+        let (grass, wood) = (e.config().material("grass").unwrap(), e.config().material("wood").unwrap());
+        (0..n)
+            .map(|i| {
+                let k = (i as u64).wrapping_mul(2_654_435_761) % 7;
+                let m = if k < 3 { wood } else { grass };
+                let half = if m == wood { Vec3::new(0.35, 1.5, 0.35) } else { Vec3::new(0.3, 0.2, 0.3) };
+                NodeDesc::new(1 + i as u64, m, Vec3::new((i % cols) as f32 + k as f32 * 0.04, half.y, (i / cols) as f32), half)
+            })
+            .collect()
+    }
+
+    fn sim(n: usize) -> Elementa {
+        let config = Config::parse(r#"{"elements": 1, "limits": {"nodes": 32768, "burning": 512, "work": 20000}}"#).unwrap();
+        let mut e = Elementa::new(config, 60, 9).unwrap();
+        let nodes = forest(&e, n);
+        e.add_many(&nodes).unwrap();
+        e
+    }
+
+    /// The same history, one state stepping as it does and the other made to look at every node
+    /// at each step: every tick's hash, events and report of what burns agree, through a fire
+    /// in wind cut by a tight work limit, a winter and a thaw, acts, moves, removes and adds.
+    #[test]
+    fn looking_only_at_what_is_stirred_reaches_the_states_looking_at_everything_reaches() {
+        let n = 3_000;
+        let (mut a, mut b) = (sim(n), sim(n));
+        let lit = Act { kind: ActKind::Ignite, target: Target::Sphere { at: Vec3::new(27.0, 0.5, 27.0), radius: 4.0 }, amount: 1.0 };
+        let mut looked = (0u64, 0u64);
+        for t in 0..1_500u64 {
+            for e in [&mut a, &mut b] {
+                match t {
+                    5 => {
+                        e.set_wind(Vec3::new(6.0, 0.0, 2.0)).unwrap();
+                        e.act(lit).unwrap();
+                    }
+                    300 => e.set_ambient(-0.6).unwrap(),
+                    500 => e.set_ambient(0.0).unwrap(),
+                    600 => {
+                        e.act(Act { kind: ActKind::Wet, target: Target::Sphere { at: Vec3::new(10.0, 0.5, 40.0), radius: 6.0 }, amount: 0.8 }).unwrap();
+                        e.act(lit).unwrap();
+                    }
+                    700 => {
+                        let ids: Vec<u64> = (1..400).step_by(3).collect();
+                        e.remove_many(&ids);
+                        e.move_node(1_000, Vec3::new(27.0, 1.5, 27.5), Vec3::new(0.35, 1.5, 0.35)).unwrap();
+                    }
+                    800 => {
+                        let wood = e.config().material("wood").unwrap();
+                        e.add(NodeDesc::new(90_000, wood, Vec3::new(30.0, 1.5, 30.0), Vec3::new(0.35, 1.5, 0.35)).heat(0.9)).unwrap();
+                        e.act(Act { kind: ActKind::Chill, target: Target::Sphere { at: Vec3::new(40.0, 0.5, 10.0), radius: 5.0 }, amount: 0.5 }).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            b.stir_everything();
+            let (ra, rb) = (*a.step(), *b.step());
+            assert_eq!(a.phase_counts(), a.phase_counts_full(), "tick {t}: the kept phase counts");
+            assert!(a.pending_grid_ops_bound() >= a.pending_grid_ops(), "tick {t}: the bound is at least the work");
+            assert_eq!(a.pending_grid_ops_bound() == 0, a.pending_grid_ops() == 0, "tick {t}: no work, no bound");
+            if t % 250 == 0 {
+                let l = Elementa::load(&a.save()).unwrap();
+                assert_eq!(l.phase_counts(), a.phase_counts(), "tick {t}: a load's phase counts");
+                assert!(l.pending_grid_ops_bound() >= l.pending_grid_ops(), "tick {t}: the bound after a load");
+            }
+            assert_eq!(a.hash(), b.hash(), "tick {t}");
+            assert_eq!((ra.burning, ra.waiting, ra.events, ra.work), (rb.burning, rb.waiting, rb.events, rb.work), "tick {t}");
+            assert_eq!(a.burnt_now().collect::<Vec<_>>(), b.burnt_now().collect::<Vec<_>>(), "tick {t}");
+            assert_eq!(a.take_events().list, b.take_events().list, "tick {t}");
+            assert_eq!(a.hash(), a.hash_full(), "tick {t}: the kept sum");
+            looked.0 += u64::from(ra.node_updates);
+            looked.1 += u64::from(rb.node_updates);
+        }
+        // (592,427 against 732,295 when written: a winter and a thaw stir every node, and a node
+        // given heat is looked at until its heat has settled to the bit, which in f32 near an
+        // ambient of 0 takes thousands of steps: this forest came to rest 69,582 ticks later.)
+        assert!(looked.0 < looked.1, "looking only at the stirred is the lesser work: {looked:?}");
+    }
+
+    fn lit(at: Vec3) -> Act {
+        Act { kind: ActKind::Ignite, target: Target::Sphere { at, radius: 4.0 }, amount: 1.0 }
+    }
+
+    /// A fire that has gone out comes to rest: every node is at rest within the spread steps the
+    /// slowest cooling here (wood's 0.1 a second, at the default 10 steps a second) takes to bring
+    /// the hottest heat (1) within [`SETTLE_HEAT`] of the ambient (966 steps), and a spread step
+    /// then looks at nothing. (Before settling, this forest was still stirred thousands of steps
+    /// later: a heat cooling by a factor each step reaches the ambient to the bit only when the
+    /// factor's product rounds to it.)
+    #[test]
+    fn a_fire_gone_out_comes_to_rest_and_a_step_then_looks_at_nothing() {
+        let mut e = sim(1_200);
+        let spread = |e: &mut Elementa| loop {
+            let r = *e.step();
+            if r.spread {
+                return r;
+            }
+        };
+        e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+        let mut steps = 0u32;
+        loop {
+            let r = spread(&mut e);
+            steps += 1;
+            assert!(steps < 20_000, "the fire goes out");
+            if steps > 5 && r.burning == 0 && r.waiting == 0 {
+                break;
+            }
+        }
+        assert!(e.nodes().iter().filter(|n| n.phase == Phase::Burnt).count() > 100, "a fire burnt out");
+        let dt = 1.0 / e.config().spread_hz as f32;
+        let slowest = ["grass", "wood"].map(|m| e.config().materials[usize::from(e.config().material(m).unwrap())].cool).into_iter().fold(f32::MAX, f32::min);
+        let (mut h, mut bound) = (1.0f32, 0u32);
+        while h > SETTLE_HEAT {
+            h *= 1.0 - (slowest * dt).min(1.0);
+            bound += 1;
+        }
+        assert_eq!(bound, 966, "the stated bound");
+        let mut quiet = 0u32;
+        while e.stirred() > 0 {
+            spread(&mut e);
+            quiet += 1;
+            assert!(quiet <= bound, "still {} stirred {quiet} steps after the fire went out", e.stirred());
+        }
+        let r = spread(&mut e);
+        assert_eq!(r.node_updates, 0, "a step after the fire looks at nothing");
+        assert!(e.nodes().iter().all(|n| n.heat.to_bits() == e.ambient().to_bits()), "every node is at the ambient");
+    }
+
+    /// A walk of the world adds a slice a tick up to the node limit: past [`ROOM_AT_ONCE`] nodes no
+    /// buffer grows again, so no add copies what is held (it did at every power of two: the one walk
+    /// tick over its budget, at 32,768 nodes).
+    #[test]
+    fn adding_up_to_the_node_limit_grows_no_buffer_past_the_first_thousand() {
+        let config = Config::parse(r#"{"elements": 1, "limits": {"nodes": 32768}}"#).unwrap();
+        let mut e = Elementa::new(config, 60, 9).unwrap();
+        let all = forest(&e, 32_768 + 512);
+        let mut held: Option<Vec<usize>> = None;
+        for slice in all.chunks(256) {
+            let r = e.add_many(slice).unwrap();
+            e.step();
+            let caps = e.capacities();
+            if e.nodes().len() > ROOM_AT_ONCE {
+                match &held {
+                    Some(h) => assert_eq!(h, &caps, "a buffer grew at {} nodes", e.nodes().len()),
+                    None => held = Some(caps),
+                }
+            }
+            assert!(r.added as usize + r.left_out as usize == slice.len());
+        }
+        assert_eq!(e.nodes().len(), 32_768, "the limit holds");
+    }
+
+    /// Settling changes when a node reaches the ambient, never what burns: in five scenarios
+    /// (a calm fire, a fire in wind with embers, one cut by a tight work limit, the history of
+    /// the test above with a winter, a thaw, wetting, removes, adds and a chill, and a winter with
+    /// ice and snow warmed again), a run that settles and one that does not ignite the same
+    /// things, burn out the same things, freeze and thaw the same things, and end with every node
+    /// in the same phase.
+    #[test]
+    fn settling_changes_no_fires_outcome() {
+        type Script = fn(u64, &mut Elementa);
+        let calm: Script = |t, e| {
+            if t == 5 {
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+        };
+        let windy: Script = |t, e| {
+            if t == 5 {
+                e.set_wind(Vec3::new(9.0, 0.0, 3.0)).unwrap();
+                e.act(lit(Vec3::new(8.0, 0.5, 17.0))).unwrap();
+            }
+        };
+        let history: Script = |t, e| match t {
+            5 => {
+                e.set_wind(Vec3::new(6.0, 0.0, 2.0)).unwrap();
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+            300 => e.set_ambient(-0.6).unwrap(),
+            500 => e.set_ambient(0.0).unwrap(),
+            600 => {
+                e.act(Act { kind: ActKind::Wet, target: Target::Sphere { at: Vec3::new(10.0, 0.5, 25.0), radius: 6.0 }, amount: 0.8 }).unwrap();
+                e.act(lit(Vec3::new(25.0, 0.5, 8.0))).unwrap();
+            }
+            700 => {
+                let ids: Vec<u64> = (1..400).step_by(3).collect();
+                e.remove_many(&ids);
+            }
+            800 => {
+                let wood = e.config().material("wood").unwrap();
+                e.add(NodeDesc::new(90_000, wood, Vec3::new(30.0, 1.5, 30.0), Vec3::new(0.35, 1.5, 0.35)).heat(0.9)).unwrap();
+                e.act(Act { kind: ActKind::Chill, target: Target::Sphere { at: Vec3::new(30.0, 0.5, 5.0), radius: 5.0 }, amount: 0.5 }).unwrap();
+            }
+            _ => {}
+        };
+        let winter: Script = |t, e| match t {
+            0 => {
+                let (ice, snow) = (e.config().material("ice").unwrap(), e.config().material("snow").unwrap());
+                let cold: Vec<NodeDesc> = (0..200u64).map(|i| NodeDesc::new(50_000 + i, if i % 2 == 0 { ice } else { snow }, Vec3::new((i % 20) as f32 + 40.0, 0.3, (i / 20) as f32), Vec3::new(0.3, 0.3, 0.3))).collect();
+                e.add_many(&cold).unwrap();
+                e.set_ambient(-0.3).unwrap();
+            }
+            900 => e.set_ambient(0.2).unwrap(),
+            1_000 => {
+                e.act(lit(Vec3::new(17.0, 0.5, 17.0))).unwrap();
+            }
+            _ => {}
+        };
+        let scenarios: [(&str, &str, Script); 5] = [
+            ("calm", r#"{"elements": 1}"#, calm),
+            ("windy", r#"{"elements": 1}"#, windy),
+            ("tight work", r#"{"elements": 1, "limits": {"burning": 24, "work": 1024}}"#, calm),
+            ("history", r#"{"elements": 1, "limits": {"nodes": 32768, "burning": 512, "work": 20000}}"#, history),
+            ("winter", r#"{"elements": 1}"#, winter),
+        ];
+        for (name, config, script) in scenarios {
+            let run = |unsettled: bool| {
+                let mut e = Elementa::new(Config::parse(config).unwrap(), 60, 9).unwrap();
+                e.unsettled = unsettled;
+                let nodes = forest(&e, 1_200);
+                e.add_many(&nodes).unwrap();
+                let (mut lit, mut burnt, mut frozen, mut thawed) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+                let mut was: BTreeMap<u64, Phase> = BTreeMap::new();
+                for t in 0..6_000u64 {
+                    script(t, &mut e);
+                    e.step();
+                    burnt.extend(e.burnt_now());
+                    for n in e.nodes() {
+                        let before = was.insert(n.id, n.phase);
+                        match (before, n.phase) {
+                            (_, Phase::Burning) => {
+                                lit.insert(n.id);
+                            }
+                            (Some(Phase::Intact) | None, Phase::Frozen) => {
+                                frozen.insert(n.id);
+                            }
+                            (Some(Phase::Frozen), Phase::Intact) => {
+                                thawed.insert(n.id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let phases: Vec<(u64, Phase)> = e.nodes().iter().map(|n| (n.id, n.phase)).collect();
+                (lit, burnt, frozen, thawed, phases, e.burning())
+            };
+            let (a, b) = (run(false), run(true));
+            assert!(!a.0.is_empty(), "{name}: something burns");
+            assert_eq!((&a.0, &a.1, &a.2, &a.3, a.5), (&b.0, &b.1, &b.2, &b.3, b.5), "{name}: what ignites, burns out, freezes and thaws");
+            assert_eq!(a.4, b.4, "{name}: every node's phase at the end");
+        }
+    }
+
+    /// A spread step with nothing burning, nothing waiting and nothing settling looks at no node:
+    /// at 20,000 nodes freshly added, the first spread step looks at each once, and then none.
+    /// A new ambient, or a load, has every node looked at once more.
+    #[test]
+    fn a_spread_step_with_nothing_burning_looks_at_nothing() {
+        let mut e = sim(20_000);
+        let spread = |e: &mut Elementa| loop {
+            let r = *e.step();
+            if r.spread {
+                return r;
+            }
+        };
+        assert_eq!(spread(&mut e).node_updates, 20_000, "new nodes are looked at");
+        for _ in 0..5 {
+            assert_eq!(spread(&mut e).node_updates, 0, "nothing is stirred");
+        }
+        assert_eq!(e.stirred(), 0);
+        e.set_ambient(0.0).unwrap();
+        assert_eq!(spread(&mut e).node_updates, 0, "the same ambient stirs nothing");
+        e.set_ambient(0.3).unwrap();
+        assert_eq!(spread(&mut e).node_updates, 20_000, "a new ambient stirs everything");
+        let mut f = Elementa::load(&e.save()).unwrap();
+        assert_eq!(f.stirred(), 20_000, "a load looks at everything once");
+        assert_eq!(e.hash(), f.hash(), "loaded");
+        let h = e.hash();
+        let _ = spread(&mut e);
+        assert_eq!(spread(&mut f).node_updates, 20_000);
+        assert_eq!(e.hash(), f.hash(), "a loaded state goes on alike");
+        assert_ne!(e.hash(), h, "warming towards the new ambient goes on");
     }
 }

@@ -55,12 +55,57 @@ pub struct Material {
     pub embers: f32,
     /// Lightning passes through it (stage 10 reads it; stored and saved now).
     pub conducts: bool,
+    /// What fire leaves of a thing of it that burns out ([`Burnt`]; the owner, 2026-11-24:
+    /// "Fire destroys things itself"). The engine acts on it; this crate only keeps it.
+    pub burnt: Burnt,
     /// The heat at or below which it freezes; `None`: it never freezes.
     pub freeze: Option<f32>,
     /// Wetness it never dries below (water is always wet).
     pub quench: f32,
     /// The heat a new node of this material starts at (ice starts frozen).
     pub start_heat: f32,
+}
+
+/// What fire leaves of a thing that burns out (`"burnt"` in a material of `elements.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Burnt {
+    /// The engine destroys it (the default for what burns).
+    Gone = 0,
+    /// It stays as it was; the rules decide (they hear that it burnt out).
+    Kept = 1,
+    /// It stays, charred: coloured as ash and burnt out for good.
+    Charred = 2,
+}
+
+impl Burnt {
+    pub const ALL: [Burnt; 3] = [Burnt::Gone, Burnt::Kept, Burnt::Charred];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Burnt::Gone => "gone",
+            Burnt::Kept => "kept",
+            Burnt::Charred => "charred",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Burnt> {
+        Burnt::ALL.into_iter().find(|b| b.name() == s)
+    }
+
+    pub fn from_u8(v: u8) -> Option<Burnt> {
+        Burnt::ALL.get(usize::from(v)).copied()
+    }
+}
+
+/// What fire leaves of a material by default: `flesh` is `charred` (a creature is the rules' to
+/// end: they hear `burnt` and decide; the lead's decision of 2026-11-24, the owner's to
+/// overturn), every other material that burns is `gone`, and one that never burns is `kept`.
+pub fn default_burnt(name: &str, ignite: Option<f32>) -> Burnt {
+    match (name, ignite) {
+        ("flesh", _) => Burnt::Charred,
+        (_, Some(_)) => Burnt::Gone,
+        (_, None) => Burnt::Kept,
+    }
 }
 
 /// The limits of a run, checked when the data is given and said before a run.
@@ -137,6 +182,7 @@ pub fn built_in() -> Vec<Material> {
             cool,
             embers,
             conducts,
+            burnt: default_burnt(name, ignite),
             freeze,
             quench,
             start_heat,
@@ -151,8 +197,8 @@ impl Default for Config {
 }
 
 const TOP_KEYS: [&str; 7] = ["elements", "materials", "tags", "cell_m", "reach_m", "spread_hz", "limits"];
-const MATERIAL_KEYS: [&str; 10] =
-    ["ignite", "burn_s", "heat_out", "flame", "cool", "embers", "conducts", "freeze", "quench", "start_heat"];
+const MATERIAL_KEYS: [&str; 11] =
+    ["ignite", "burn_s", "heat_out", "flame", "cool", "embers", "conducts", "freeze", "quench", "start_heat", "burnt"];
 const LIMIT_KEYS: [&str; 3] = ["nodes", "burning", "work"];
 
 /// Keys an object of the file may have, at most (the tags' cap, the largest).
@@ -298,6 +344,7 @@ impl Config {
                             cool: 0.1,
                             embers: 0.0,
                             conducts: false,
+                            burnt: Burnt::Gone,
                             freeze: None,
                             quench: 0.0,
                             start_heat: 0.0,
@@ -310,6 +357,10 @@ impl Config {
                     let p = format!("{path}.{key}");
                     if key == "conducts" {
                         mat.conducts = value.as_bool().ok_or_else(|| wrong_type(&p, "true or false"))?;
+                        continue;
+                    }
+                    if key == "burnt" {
+                        mat.burnt = value.as_str().and_then(Burnt::parse).ok_or_else(|| wrong_type(&p, "gone, kept or charred"))?;
                         continue;
                     }
                     let (min, max) = range_of(key);
@@ -387,8 +438,11 @@ impl Config {
             if let Some(v) = get(pairs, "nodes") {
                 c.limits.nodes = whole(v, "limits.nodes", 1, MAX_NODES)?;
             }
-            if let Some(v) = get(pairs, "burning") {
-                c.limits.burning = whole(v, "limits.burning", 1, MAX_NODES)?;
+            match get(pairs, "burning") {
+                Some(v) => c.limits.burning = whole(v, "limits.burning", 1, MAX_NODES)?,
+                // Not given: the default, held to the node limit (`{"limits": {"nodes": 6}}` alone is
+                // a whole file).
+                None => c.limits.burning = c.limits.burning.min(c.limits.nodes),
             }
             if let Some(v) = get(pairs, "work") {
                 c.limits.work = whole(v, "limits.work", MIN_WORK, MAX_WORK)?;
@@ -509,6 +563,7 @@ impl Config {
                 h.write_f32(x);
             }
             h.write_bool(m.conducts);
+            h.write_u8(m.burnt as u8);
             h.write_bool(m.freeze.is_some());
             h.write_f32(m.freeze.unwrap_or(0.0));
         }
@@ -538,6 +593,7 @@ impl Config {
             act_ops: act_ops(n),
             query_lookups: query_lookups(self.cell_m, self.reach_m),
             call_ops: crate::sim::Elementa::call_ops(n),
+            batch_ops: crate::sim::Elementa::remove_many_ops(n, n).max(crate::sim::Elementa::add_many_ops(n, n)),
             steps_per_second: self.spread_hz,
             grid_entries: entries,
             // Nodes and their per-node buffers; the entries twice (the grid merges into a second
@@ -572,6 +628,7 @@ impl Config {
                     ("act_ops", Json::from(w.act_ops)),
                     ("query_lookups", Json::from(w.query_lookups)),
                     ("call_ops", Json::from(w.call_ops)),
+                    ("batch_ops", Json::from(w.batch_ops)),
                     ("steps_per_second", Json::from(w.steps_per_second)),
                     ("grid_entries", Json::from(w.grid_entries)),
                     ("bytes", Json::from(w.bytes)),
@@ -610,6 +667,9 @@ pub struct WorstCase {
     pub query_lookups: u64,
     /// One add, remove or move ([`crate::sim::Elementa::call_ops`]).
     pub call_ops: u64,
+    /// One batch at the node limit: an [`crate::sim::Elementa::add_many`] or a
+    /// [`crate::sim::Elementa::remove_many`] of every node, whichever costs more.
+    pub batch_ops: u64,
     pub steps_per_second: u32,
     /// Grid entries when every node covers the most cells it may.
     pub grid_entries: u64,
@@ -621,10 +681,11 @@ impl WorstCase {
     /// The most one tick costs, with `acts` acts and `calls` adds, removes and moves made in it
     /// (in any order, interleaved as they come): a spread step, one grid update, and each call.
     /// An act never updates the grid (it looks at every node instead when the grid is out of
-    /// date), so acts between changes add no grid work. `add_many` is counted apart
-    /// ([`crate::sim::Elementa::add_many_ops`]).
-    pub fn tick_ops(&self, acts: u64, calls: u64) -> u64 {
-        self.ops_per_step + self.grid_ops + acts * self.act_ops + calls * self.call_ops
+    /// date), so acts between changes add no grid work. `batches` is the number of
+    /// [`crate::sim::Elementa::add_many`] and [`crate::sim::Elementa::remove_many`] calls (the
+    /// engine's feed makes at most one of each a tick), each at most [`WorstCase::batch_ops`].
+    pub fn tick_ops(&self, acts: u64, calls: u64, batches: u64) -> u64 {
+        self.ops_per_step + self.grid_ops + acts * self.act_ops + calls * self.call_ops + batches * self.batch_ops
     }
 
     /// The grid update a spread step makes at worst when `crossing` nodes moved into other cells

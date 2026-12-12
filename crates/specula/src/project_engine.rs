@@ -108,6 +108,8 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         C::Taste(_) | C::ModelBuild(_) | C::ModelExport(..) | C::ModelReload | C::Timeline(_) | C::Undo(_) => Held,
         C::Swarm(crate::swarm_tools::SwarmCall::TaskPost(spec, _)) if spec.parts.iter().any(|p| matches!(p.kind, crate::ask::PartKind::Rail { .. })) => Held,
         C::Review(crate::review_tools::ReviewCall::Decide { .. }) => Held,
+        // elementa_info names the store's elements.json (`Elementa::info_json`).
+        C::Elementa(crate::elementa_tools::ElementaCall::Info { .. }) => Held,
         C::Load { .. } | C::SaveGame(crate::save_tools::SaveCall::Read { .. }) => ReadAgain,
         C::Swarm(_)
         | C::Review(_)
@@ -165,7 +167,9 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         | C::DiskGate
         | C::ReviewRoots
         | C::EvidenceRefused(_)
-        | C::Security(_) => None,
+        | C::Security(_)
+        // A prediction reads Elementa's own copy, never the store; a cancel reads nothing.
+        | C::Elementa(crate::elementa_tools::ElementaCall::Check(_) | crate::elementa_tools::ElementaCall::Cancel { .. }) => None,
     }
 }
 
@@ -290,10 +294,46 @@ fn module_check(ask: &ModuleAsk, name: &str) -> Result<bool, ToolOutput> {
     Ok(specula_logic::build::workspace_root(dir) == cwd)
 }
 
+/// Tests only: what the start's read does instead of reading (`SPECULA_TEST_START_READ`, read
+/// once by the first start mount; inert when unset). With any value, the loop's `start_pass`
+/// runs no release pump until a call waits at the gate or a minute has passed (`lib.rs`,
+/// `start_hook_lets_go`), and then `held` and `late` ask for the engine's stop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StartRead {
+    /// The read panics.
+    Panic,
+    /// It waits until its stop flag is set and reads nothing.
+    Held,
+    /// As `Held`, then 15 s more (past the shutdown's drain of 10 s).
+    Late,
+}
+
+static START_READ: std::sync::OnceLock<Option<StartRead>> = std::sync::OnceLock::new();
+
+/// The test hook, as the first start mount read it (`None` before it, and when unset).
+pub(crate) fn start_read() -> Option<StartRead> {
+    START_READ.get().copied().flatten()
+}
+
 /// A mount's whole disk work, on its worker: the module's checks, the roots made canonical (a
 /// start's), the folders listed and the files read within the store's limits. It is given the
 /// folders and the limits, and sees neither the world nor the store.
 fn mount_work(ask: &MountAsk, limits: project::Limits, content: Option<&crate::blobs::ContentStore>, stop: &dyn Fn() -> bool) -> Worked {
+    // Tests only (`SPECULA_TEST_START_READ`, tests/start_fail.rs): the start's read panics, or
+    // waits for its stop and reads nothing (`late`: then 15 s more, past the shutdown's drain).
+    if let (Some(test), Some(_)) = (start_read(), ask.start) {
+        if test == StartRead::Panic {
+            panic!("the start's read panicked on purpose (SPECULA_TEST_START_READ=panic: tests only)");
+        }
+        while !stop() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if test == StartRead::Late {
+            std::thread::sleep(Duration::from_secs(15));
+        }
+        let read = project::MountRead { cancelled: true, ..Default::default() };
+        return Worked::Read { mounts: ask.mounts.clone(), read, workspace: false };
+    }
     let mut workspace = false;
     if let Some(m) = &ask.module {
         match module_check(m, &ask.mounts[0].name) {
@@ -554,27 +594,22 @@ impl Engine {
                 ToolOutput::text("{}")
             }
             ProjectCall::Commit { path, base, file, replace_unreadable, also, reply } => {
-                match self.project_commit(&path, base, file, replace_unreadable, also, w, by, crate::write_policy::Rule::Project) {
-                    CommitStep::Now(done) => {
-                        let _ = reply.send(done);
+                // An elements.json that would let fire newly take or alter things under another
+                // agent's claim is refused, unless a lead or the owner writes it (the lead,
+                // 2026-11-25 and 2026-11-28). The check reads in the steps of a step job (rule
+                // 15: 138 ms on the engine thread at 100,000 tagged things, review 2 of stage 6),
+                // and the write is made by its last step, against the world as it is then.
+                if path == crate::elementa::FILE {
+                    let lead = self.swarm.authority_of_key(w.session.unwrap_or(w.name)) >= crate::authority::Authority::Lead;
+                    let text = file.as_ref().map(|(_, t)| t.as_ref());
+                    let check = if lead { None } else { crate::elementa::ClaimsCheck::start(&self.elementa, &self.world, self.world_generation, &self.swarm.claims, w, Instant::now(), text) };
+                    if let Some(check) = check {
+                        let job = ElementsCommit::new(self, check, ElementsWrite { path, base, file, replace_unreadable, also, name: w.name.to_owned(), session: w.session.map(str::to_owned), by: by.to_owned() }, reply);
+                        self.start_elements_commit(job, w);
+                        return ToolOutput::text("{}");
                     }
-                    // Answered once the file is on disk (written on a worker).
-                    CommitStep::Synced { seq, backup } => self.project_sync_then(Some(&path.clone()), move |e, disk, reloaded| {
-                        let version = e.world.files().get(&path).map(|f| f.version);
-                        let mut j = vec![("path", Json::from(path.as_str())), ("version", Json::from(version)), ("journal", Json::from(seq))];
-                        if let Some(f) = e.world.files().get(&path) {
-                            j.push(("bytes", Json::from(if f.kind.is_binary() { project::binary_bytes(f) } else { f.text.len() as u64 })));
-                        } else {
-                            j.push(("deleted", Json::Bool(true)));
-                        }
-                        j.push(("disk", disk));
-                        if let Some(b) = backup {
-                            j.push(("backup", Json::from(b)));
-                        }
-                        j.push(("reloaded", Json::arr(reloaded.into_iter().map(Json::from))));
-                        let _ = reply.send(Committed::Done(Json::obj(j)));
-                    }),
                 }
+                self.project_commit_answer(path, base, file, replace_unreadable, also, w, by, reply);
                 ToolOutput::text("{}")
             }
             ProjectCall::Mount { dir, name, cancel, session, reply } => {
@@ -702,6 +737,58 @@ impl Engine {
         };
         let held = self.project.held.contains_key(path);
         Snap { kind, module_dir, current, at_version: at, later, context: ctx, error: None, held, claimed: None }
+    }
+
+    /// A project write made and answered on `reply`: at once, or once the file is on disk.
+    #[allow(clippy::too_many_arguments, reason = "a commit's own fields, whose it is, and its answer")]
+    fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, reply: crate::jobs::Reply<Committed>) {
+        match self.project_commit(&path, base, file, replace_unreadable, also, w, by, crate::write_policy::Rule::Project) {
+            CommitStep::Now(done) => {
+                let _ = reply.send(done);
+            }
+            // Answered once the file is on disk (written on a worker).
+            CommitStep::Synced { seq, backup } => self.project_sync_then(Some(&path.clone()), move |e, disk, reloaded| {
+                let version = e.world.files().get(&path).map(|f| f.version);
+                let mut j = vec![("path", Json::from(path.as_str())), ("version", Json::from(version)), ("journal", Json::from(seq))];
+                if let Some(f) = e.world.files().get(&path) {
+                    j.push(("bytes", Json::from(if f.kind.is_binary() { project::binary_bytes(f) } else { f.text.len() as u64 })));
+                } else {
+                    j.push(("deleted", Json::Bool(true)));
+                }
+                j.push(("disk", disk));
+                if let Some(b) = backup {
+                    j.push(("backup", Json::from(b)));
+                }
+                j.push(("reloaded", Json::arr(reloaded.into_iter().map(Json::from))));
+                let _ = reply.send(Committed::Done(Json::obj(j)));
+            }),
+        }
+    }
+
+    /// Starts the step job of an `elements.json` write whose claims check must read
+    /// ([`ElementsCommit`]): a small check answers in its call.
+    fn start_elements_commit(&mut self, mut job: ElementsCommit, w: Writer) {
+        if !job.enter(self, w) {
+            return;
+        }
+        let (reply, rx) = crate::jobs::channel();
+        job.rx = Some(rx);
+        // Dropped when the caller's protocol session closes; a write replayed after a sync (no
+        // call being dispatched) is the engine's own and runs to its end. Its time ends a second
+        // before the caller stops waiting, so that no write is made for a caller already gone.
+        let (session, call) = match &self.dispatch_session {
+            Some(s) => (s.clone(), self.dispatch_call),
+            None => (w.session.unwrap_or(w.name).to_owned(), 0),
+        };
+        let start = crate::steps::StepStart {
+            owner: crate::jobs::JobOwner::of(w),
+            session,
+            call,
+            reply,
+            deadline: Instant::now() + crate::project_tools::DEFERRED_WAIT.saturating_sub(Duration::from_secs(1)),
+            class: crate::schedule::Class::Big,
+        };
+        self.step_job(start, Box::new(job));
     }
 
     /// One file's commit under `rule`: the project tools' (`Rule::Project`), or the taste tools'
@@ -992,7 +1079,7 @@ impl Engine {
                 let n = if m.name.is_empty() { files.keys().filter(|p| m.rel_of(p).is_some()).count() } else { files.range(format!("{}/", m.name)..).take_while(|(p, _)| p.starts_with(&format!("{}/", m.name))).count() };
                 let mut f = vec![("name", Json::from(m.name.as_str())), ("folder", Json::from(m.root.display().to_string())), ("files", Json::from(n))];
                 if m.kind == MountKind::Root {
-                    f.push(("holds", Json::from("the project's own files, named as they lie: game.json (the game file) and notes/<id>.md (what the project remembers: the memory_* tools)")));
+                    f.push(("holds", Json::from("the project's own files, named as they lie: game.json (the game file), elements.json (what Elementa knows of the project's things) and notes/<id>.md (what the project remembers: the memory_* tools)")));
                 }
                 if let Some((skipped, truncated)) = self.project.skipped.get(&m.name) {
                     if !skipped.is_empty() {
@@ -1301,6 +1388,15 @@ impl Engine {
         if let Some(j) = self.project.mounting.slot.take() {
             j.answer(out);
         }
+        // The start's landing only marks itself landed: the rest (Elementa following the file,
+        // what waited for the mount, the gate) is the release's, from the loop's next pass
+        // (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2).
+        if ask.start.is_some() {
+            if let Some(crate::StartHold::Reading { landed, .. }) = self.start_hold.as_mut() {
+                *landed = true;
+                return;
+            }
+        }
         self.project_mount_after();
     }
 
@@ -1329,6 +1425,12 @@ impl Engine {
     /// After a mount ends (landed, refused or cancelled): the orientation brought up to date,
     /// the calls held for it run in order, and a sync asked for meanwhile starts.
     fn project_mount_after(&mut self) {
+        // The start's mount ended without landing (its worker panicked, its read was refused,
+        // it was stopped): the hold fails, with the job's answer (section 4). Never after
+        // `start_end`, which takes the hold.
+        if matches!(self.start_hold, Some(crate::StartHold::Reading { landed: false, .. })) && !self.project.mounting.slot.is_busy() {
+            self.start_failed();
+        }
         self.orient.set_mounting(false);
         self.orient_refresh();
         self.project_run_deferred();
@@ -1510,9 +1612,10 @@ impl Engine {
 
     /// At start: the assets root becomes the `assets` mount, and for an engine opened on a
     /// project its own folder the root mount (docs/design/FIRST_HOUR.md, slices 3 and 6), which
-    /// mirrors the game file (`game.json`) and the notes (`notes/<id>.md`) and nothing else
-    /// (neither need exist yet: the first write makes it; a project whose assets root is the
-    /// project itself still has one path a file: the assets mount mirrors neither of the two).
+    /// mirrors the game file (`game.json`), Elementa's `elements.json` and the notes
+    /// (`notes/<id>.md`) and nothing else (none need exist yet: the first write makes it; a
+    /// project whose assets root is the project itself still has one path a file: the assets
+    /// mount mirrors none of the three).
     /// Both are mounted at once, so a store past its limits keeps the project's own files of
     /// either folder before any recipe; their files are the store's first entry.
     pub(crate) fn project_mount_start(&mut self, assets: PathBuf, project: Option<&std::path::Path>) {
@@ -1527,14 +1630,75 @@ impl Engine {
         // nothing is served from a store that is not yet the project's, and the window and
         // every other tool go on meanwhile.
         let clean = (!self.dirty()).then(|| self.world.revision());
-        let (reply, _nobody) = crate::jobs::channel();
+        // The gate stays closed and the clock held until the release (docs/design/WORKERS.md,
+        // "The start mount lands before tick 1"): set before the begin, which lands the mount
+        // inside itself when there is no worker thread. The job's answer is kept: a mount that
+        // ends without landing fails the hold with it.
+        START_READ.get_or_init(|| match std::env::var("SPECULA_TEST_START_READ").as_deref() {
+            Ok("panic") => Some(StartRead::Panic),
+            Ok("held") => Some(StartRead::Held),
+            Ok("late") => Some(StartRead::Late),
+            _ => None,
+        });
+        self.start_hold = Some(crate::StartHold::Reading { since: Instant::now(), landed: false });
+        let (reply, answer) = crate::jobs::channel();
+        self.start_answer = Some(answer);
         let ask = MountAsk { mounts, module: None, start: Some((Instant::now(), clean)), agent: None };
-        let _ = self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask);
+        if self.project_mount_begin(crate::jobs::JobOwner::engine(START_MOUNT_OWNER), reply, ask).is_none() {
+            // (A busy slot, never at the start: its refusal is the job's answer.)
+            self.start_failed();
+        }
         // (Said to agent_hello, which does not wait for it: review 6, finding 8.)
         self.orient.set_mounting(self.project.mounting.slot.is_busy());
     }
 
-    /// Waits for the mount in progress to land (tests: they read the store a start mounted).
+    /// The start's mount ended without landing: the hold is `Failed`, with the start job's
+    /// answer (read once), told by the loop's next release pump (section 4).
+    fn start_failed(&mut self) {
+        let since = match &self.start_hold {
+            Some(crate::StartHold::Reading { since, .. }) => *since,
+            _ => return,
+        };
+        let answered = self.start_answer.take().and_then(|rx| rx.try_recv().ok());
+        let error = answered
+            .and_then(|out| out.content.into_iter().find_map(|c| match c {
+                specula_protocol::Content::Text(t) => Some(t),
+                specula_protocol::Content::Image { .. } => None,
+            }))
+            .unwrap_or_else(|| "the start's mount ended without an answer".to_owned());
+        // (Bounded: it goes into every refusal's answer.)
+        let error = crate::bounds::echo(&error);
+        self.start_hold = Some(crate::StartHold::Failed { since, error });
+    }
+
+    /// The release's steps on this side (section 2): the hold ends (step 2), Elementa follows
+    /// the landed `elements.json` once (step 3), what waited for the mount runs (step 5), and
+    /// the gate opens (step 6), with no tick between them: none of them calls `advance_clock`.
+    /// Step 1, the import, was the landing's; step 4, the hosted game's deferred load, is build
+    /// row 3's.
+    pub(crate) fn start_release(&mut self) {
+        let Some(crate::StartHold::Reading { since, landed: true }) = self.start_hold else { return };
+        // 2. The hold ends; the time held never becomes ticks.
+        self.start_hold = None;
+        self.start_answer = None;
+        self.last_advance = Instant::now();
+        specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "clock.released", held_ms = since.elapsed().as_secs_f64() * 1e3);
+        // 3. Elementa follows the file once, at the game's hz; from here the write policy's fire
+        // rule judges by the file's config.
+        let hz = self.clock.hz();
+        self.elementa.follow_now(&self.world, hz);
+        self.elementa_share_config();
+        // 5. The orientation, the engine's deferred project calls, a sync asked for meanwhile,
+        // the hosted game's kept timeline requests.
+        self.project_mount_after();
+        // 6. The gate opens and wakes every waiting call.
+        if let Some(gate) = self.start_gate.take() {
+            gate.open();
+        }
+    }
+
+    /// Waits for the mount in progress to land, then runs the loop's pass that releases the
+    /// start (tests: they read the store a start mounted).
     #[cfg(test)]
     pub(crate) fn project_mount_landed_now(&mut self) {
         let until = Instant::now() + Duration::from_secs(60);
@@ -1543,6 +1707,22 @@ impl Engine {
             self.workers_wait_one(Duration::from_millis(50));
         }
         assert!(!self.project.mounting.slot.is_busy(), "the mount landed within a minute");
+        self.start_pass();
+    }
+
+    /// The mount in progress's job (tests).
+    #[cfg(test)]
+    pub(crate) fn project_mount_id(&self) -> Option<u64> {
+        self.project.mounting.slot.get().map(|j| j.id)
+    }
+
+    /// Job `id`'s worker answer `failed`, delivered through `project_mount_landed` as its
+    /// worker's continuation delivers it (tests: the read itself is left unpumped).
+    #[cfg(test)]
+    pub(crate) fn project_mount_answered(&mut self, id: u64, failed: crate::workers::Failed) {
+        let ask = MountAsk { mounts: Vec::new(), module: None, start: Some((Instant::now(), None)), agent: None };
+        let generation = self.world_generation;
+        self.project_mount_landed(id, generation, ask, Err(failed));
     }
 
     /// Imports what the disk holds (edits made outside the engine, mounts, races found while
@@ -1776,8 +1956,14 @@ impl Engine {
     pub(crate) fn project_pump(&mut self) {
         self.orient_refresh();
         // While a sync writes, edits found on disk wait (they are compared with what it wrote);
-        // so they do while a mount reads, and are compared with what it read.
-        if self.project_syncing || self.project.mounting.reads > 0 {
+        // so they do while a mount reads, and are compared with what it read. While the start's
+        // hold is there they wait in the watcher's channel (in `run_windowed`, `project_pump` runs
+        // before `start_pass`, so queued outside edits import on the next pass after `serve_frame`;
+        // in `run_headless`, `project_pump` runs after `start_pass` in the release pass itself,
+        // before the next pass's `recv_timeout`: docs/design/WORKERS.md, "The start mount lands
+        // before tick 1", section 3, consistent with section 8's non-ordering of outside edits);
+        // once it failed, the store holds nothing of the folders to compare them with.
+        if self.project_syncing || self.project.mounting.reads > 0 || self.start_hold.is_some() {
             return;
         }
         let events = self.project.drain();
@@ -1930,6 +2116,194 @@ mod notes_tests {
         assert!(!crate::project_kinds::never_allowed(FileKind::Note, "no_front_matter"), "a person's draft may be stored");
         assert!(crate::project_kinds::never_allowed(FileKind::Game, "unknown_key"), "a game file that is not one would stop the next start: never stored");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// An `elements.json` write waiting for its claims check: what it writes and whose it is.
+pub(crate) struct ElementsWrite {
+    path: String,
+    base: (u64, u64),
+    file: Option<(FileKind, Arc<str>)>,
+    replace_unreadable: bool,
+    also: Option<crate::project_tools::Also>,
+    name: String,
+    session: Option<String>,
+    by: String,
+}
+
+/// The claims check of an `elements.json` write ran past this many fresh starts (claims taken
+/// or released, the world replaced, Elementa's file changed, more changes than the world's
+/// record holds): refused `stale`, to be called again.
+const MAX_CHECK_RESTARTS: u32 = 3;
+
+/// An `elements.json` write by an agent below a lead while others hold claims (rule 15; the lead,
+/// 2026-11-28): the claims check ([`crate::elementa::ClaimsCheck`]) reads
+/// [`crate::elementa::CLAIM_READS_PER_STEP`] things a step, and what changed in the world since
+/// the last step is decided again, so its last step decides the world as it is and makes the
+/// write in that same step (one commit, or none). When the claims, the world's generation or
+/// Elementa's file change, or more changed than the world's record says, it starts again; past
+/// [`MAX_CHECK_RESTARTS`] it is refused `stale`. The answer goes on the write's own channel;
+/// a job dropped unanswered (the step jobs full, the session closed, its time out, the engine
+/// stopping) answers it with why.
+pub(crate) struct ElementsCommit {
+    check: Option<crate::elementa::ClaimsCheck>,
+    write: Option<ElementsWrite>,
+    reply: Option<crate::jobs::Reply<Committed>>,
+    /// Its job in the engine's `elements_check` slot (the slot's job id), and the flag it sets
+    /// when it goes, so that the slot lets a gone check's place go.
+    token: u64,
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The step job's own answer channel: what the steps refuse with is read from it on drop.
+    rx: Option<std::sync::mpsc::Receiver<ToolOutput>>,
+    key: (u64, u64, Option<u64>, u64),
+    epoch: u64,
+    restarts: u32,
+    now: Instant,
+}
+
+impl ElementsCommit {
+    fn new(e: &Engine, check: crate::elementa::ClaimsCheck, write: ElementsWrite, reply: crate::jobs::Reply<Committed>) -> ElementsCommit {
+        ElementsCommit {
+            check: Some(check),
+            write: Some(write),
+            reply: Some(reply),
+            token: 0,
+            gone: std::sync::Arc::default(),
+            rx: None,
+            key: e.elementa.claims_key(e.world_generation, &e.swarm.claims),
+            epoch: e.world.draw_epoch(),
+            restarts: 0,
+            now: Instant::now(),
+        }
+    }
+
+    fn answer(&mut self, e: &mut Engine, c: Committed) -> crate::steps::Step {
+        self.leave(e);
+        if let Some(r) = self.reply.take() {
+            let _ = r.send(c);
+        }
+        crate::steps::Step::Done(ToolOutput::text("{}"))
+    }
+
+    /// Takes its place in the engine's slot, one at a time (AGENTS rule 14): another agent's
+    /// check running refuses this write `job_busy`, naming its owner (the slot answers the caller);
+    /// the owner's own newer write replaces its older one (answered `replaced`). `false`: refused.
+    fn enter(&mut self, e: &mut Engine, w: Writer) -> bool {
+        if e.elements_check.get().is_some_and(|j| j.state.load(std::sync::atomic::Ordering::Acquire)) {
+            // (Its step job has gone, and answered its caller.)
+            e.elements_check.take();
+        }
+        let Some(answer) = self.reply.clone() else { return false };
+        let gone = std::sync::Arc::clone(&self.gone);
+        let replaced = || Committed::Refused(WorldError::new("replaced", "a newer elements.json write of yours replaced this one while its claims check read; nothing was written").with("retry", false));
+        match e.elements_check.start(crate::jobs::JobOwner::of(w), answer, || Ok(()), || gone, replaced) {
+            Ok(slot) => {
+                self.token = slot.id;
+                true
+            }
+            Err(_) => {
+                self.reply = None;
+                false
+            }
+        }
+    }
+
+    /// Gives up its place in the engine's slot (answered by this job, never by the slot).
+    fn leave(&self, e: &mut Engine) {
+        if e.elements_check.get().is_some_and(|j| j.id == self.token) {
+            e.elements_check.take();
+        }
+    }
+
+    /// Whether it still holds the slot: a cancel by its owner (or a lead's forced one) or a newer
+    /// write of the owner's took it, and answered the caller.
+    fn holds(&self, e: &Engine) -> bool {
+        e.elements_check.get().is_some_and(|j| j.id == self.token)
+    }
+}
+
+impl crate::steps::StepJob for ElementsCommit {
+    fn kind(&self) -> &'static str {
+        "elements_claims_check"
+    }
+
+    fn step(&mut self, e: &mut Engine, _: &crate::jobs::Reply) -> crate::steps::Step {
+        if !self.holds(e) {
+            // Cancelled or replaced: whoever took its place answered the caller.
+            self.reply = None;
+            return crate::steps::Step::Done(ToolOutput::text("{}"));
+        }
+        let key = e.elementa.claims_key(e.world_generation, &e.swarm.claims);
+        let mut again = key != self.key;
+        if !again {
+            match e.world.draw_changes_since(self.epoch) {
+                Some(ids) => {
+                    let ids: Vec<u64> = ids.collect();
+                    if let Some(c) = self.check.as_mut() {
+                        if ids.iter().any(|id| c.rests_on(*id)) {
+                            again = true;
+                        } else {
+                            for id in ids {
+                                c.decide(&e.world, id);
+                            }
+                        }
+                    }
+                }
+                None => again = true,
+            }
+        }
+        if again {
+            self.restarts += 1;
+            if self.restarts > MAX_CHECK_RESTARTS {
+                let err = WorldError::new(
+                    "stale",
+                    format!("the claims or the world changed while this elements.json's claims check read it, {MAX_CHECK_RESTARTS} times; nothing was written: call again"),
+                )
+                .with("retry_after_s", 1)
+                .with("retry", true);
+                return self.answer(e, Committed::Refused(err));
+            }
+            let Some(w) = self.write.as_ref() else { return self.answer(e, Committed::Refused(WorldError::new("internal", "no write waits"))) };
+            let text = w.file.as_ref().map(|(_, t)| t.as_ref());
+            self.now = Instant::now();
+            self.check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, Writer::new(&w.name, w.session.as_deref()), self.now, text);
+            self.key = key;
+        }
+        self.epoch = e.world.draw_epoch();
+        if let Some(c) = self.check.as_mut() {
+            if !c.read(&e.elementa, &e.world, crate::elementa::CLAIM_READS_PER_STEP) {
+                return crate::steps::Step::More;
+            }
+            if let Err(err) = c.verdict(&e.world, &e.swarm.claims, self.now) {
+                return self.answer(e, Committed::Refused(err));
+            }
+        }
+        self.leave(e);
+        let (Some(w), Some(reply)) = (self.write.take(), self.reply.take()) else { return crate::steps::Step::Done(ToolOutput::text("{}")) };
+        e.project_commit_answer(w.path, w.base, w.file, w.replace_unreadable, w.also, Writer::new(&w.name, w.session.as_deref()), &w.by, reply);
+        crate::steps::Step::Done(ToolOutput::text("{}"))
+    }
+}
+
+impl Drop for ElementsCommit {
+    fn drop(&mut self) {
+        self.gone.store(true, std::sync::atomic::Ordering::Release);
+        let Some(reply) = self.reply.take() else { return };
+        // Unanswered: the steps refused it or dropped it, and said why on the job's channel.
+        let said = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        let text = said.and_then(|o| o.content.into_iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t),
+            _ => None,
+        }));
+        let j = text.and_then(|t| Json::parse(&t).ok());
+        let code = match j.as_ref().and_then(|j| j.get("error")).and_then(Json::as_str) {
+            Some("job_busy") => "job_busy",
+            Some("session_closed") => "session_closed",
+            Some("timed_out") => "timed_out",
+            _ => "not_checked",
+        };
+        let message = j.as_ref().and_then(|j| j.get("message")).and_then(Json::as_str).map_or_else(|| "the claims check of this elements.json did not finish (the engine is stopping, or it was cancelled)".to_owned(), str::to_owned);
+        let _ = reply.send(Committed::Refused(WorldError::new(code, format!("{message}; nothing was written")).with("retry", true).with("retry_after_s", 1)));
     }
 }
 
@@ -2239,6 +2613,326 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod elements_commit_tests {
+    //! M6 of stage 6's second review: an `elements.json` write by an agent below a lead, while
+    //! another holds a claim, is checked in the steps of a step job (each step reads its slice),
+    //! decided against the world as it is when the write is applied, started again when the
+    //! claims change and refused `stale` past its restarts; a lead's write is never held.
+    use super::*;
+    use crate::journal::{self, Kind};
+    use crate::steps::{Step, StepJob};
+    use crate::world::{EntityKey, Shape, SpawnSpec, UpdateSpec};
+    use specula_core::math::Vec3;
+
+    fn spawn(e: &mut Engine, w: Writer, specs: Vec<SpawnSpec>) {
+        let by = w.name.to_owned();
+        e.world
+            .commit(&mut e.swarm, 0, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                for s in specs {
+                    wd.spawn(s, &by)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn thing(name: &str, parent: Option<&str>, at: Vec3, tags: &[&str], shape: Shape) -> SpawnSpec {
+        let mut s = SpawnSpec::new(shape);
+        s.name = Some(name.into());
+        s.parent = parent.map(|p| EntityKey::Path(p.into()));
+        s.position = at;
+        s.scale = Vec3::new(0.8, 0.8, 0.8);
+        s.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        s
+    }
+
+    fn claim(e: &mut Engine, path: &str) {
+        let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path(path).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", spec, Instant::now()).unwrap();
+    }
+
+    /// Bob's oak under his claim on `/bobs` and 9,000 trees of nobody's, all tagged `tree`, read
+    /// by Elementa under a file that maps nothing.
+    fn world() -> Option<Engine> {
+        let mut e = crate::workers::charge_tests::engine()?;
+        e.clock.set_paused(true);
+        let t = Writer::new("t", Some("t"));
+        let file = ProjectFile::new(FileKind::Elements, r#"{"elements": 1}"#.into(), 1, "t".into());
+        e.world.commit(&mut e.swarm, 0, t, journal::Kind::File, crate::write_policy::Rule::Project, |wd| {
+            wd.put_file(crate::elementa::FILE, Some(file), false);
+            Ok(())
+        })
+        .unwrap();
+        let bob = Writer::new("bob", Some("bob"));
+        spawn(&mut e, bob, vec![thing("bobs", None, Vec3::ZERO, &[], Shape::Group), thing("oak", Some("/bobs"), Vec3::new(1.0, 0.4, 0.0), &["tree"], Shape::Cube)]);
+        let trees = (0..9_000).map(|i| thing(&format!("t{i}"), None, Vec3::new((i % 100) as f32 * 1.5, 0.4, 10.0 + (i / 100) as f32 * 1.5), &["tree"], Shape::Cube)).collect();
+        spawn(&mut e, t, trees);
+        for _ in 0..40 {
+            e.clock.step(1);
+            e.advance_clock();
+        }
+        assert!(e.elementa.walking(&e.world, e.world_generation).is_none(), "the walk is over");
+        claim(&mut e, "/bobs");
+        Some(e)
+    }
+
+    const FILE_TEXT: &str = r#"{"elements": 1, "tags": {"tree": "wood"}}"#;
+
+    /// Mallory's write as a job, stepped by hand: its answer channel.
+    fn job(e: &mut Engine) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
+        job_of(e, Writer::new("mallory", Some("mallory")))
+    }
+
+    fn job_of(e: &mut Engine, mallory: Writer) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
+        let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), Some(FILE_TEXT)).expect("bob's claim stops mallory");
+        let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
+        let write = ElementsWrite { name: mallory.name.into(), session: mallory.session.map(str::to_owned), by: mallory.name.into(), ..write };
+        let (tx, rx) = crate::jobs::channel();
+        let mut job = ElementsCommit::new(e, check, write, tx);
+        job.enter(e, mallory);
+        (job, rx)
+    }
+
+    fn run(e: &mut Engine, job: &mut ElementsCommit) -> usize {
+        let (reply, _rx) = crate::jobs::channel();
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            assert!(steps < 1_000, "the job ends");
+            if let Step::Done(_) = job.step(e, &reply) {
+                return steps;
+            }
+        }
+    }
+
+    fn code(c: &Committed) -> Option<&'static str> {
+        match c {
+            Committed::Refused(e) => Some(e.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_elements_write_is_checked_in_steps_against_the_world_as_it_is_when_written() {
+        let Some(mut e) = world() else { return };
+        let (reply, _rx) = crate::jobs::channel();
+        // Refused, in several steps.
+        let (mut j, rx) = job(&mut e);
+        assert!(matches!(j.step(&mut e, &reply), Step::More), "9,001 tagged things are more than a step");
+        let steps = run(&mut e, &mut j);
+        let c = rx.try_recv().expect("answered");
+        assert_eq!(code(&c), Some("claimed"), "{steps} steps");
+        assert!(steps >= 3, "{steps} steps");
+        // Bob untags his oak between two steps: the write is checked against the world as it is.
+        let (mut j, rx) = job(&mut e);
+        assert!(matches!(j.step(&mut e, &reply), Step::More));
+        let oak = e.world.find_path("/bobs/oak").unwrap();
+        let bob = Writer::new("bob", Some("bob"));
+        e.world.commit(&mut e.swarm, 0, bob, Kind::Set, crate::write_policy::Rule::World, |wd| wd.update(&EntityKey::Id(oak), UpdateSpec { tags: Some(Default::default()), ..UpdateSpec::default() }, "bob").map(|_| ())).unwrap();
+        run(&mut e, &mut j);
+        let c = rx.try_recv().expect("answered");
+        assert_ne!(code(&c), Some("claimed"), "the oak carries no tree when the write is made");
+        assert_eq!(j.restarts, 0, "a change of an entity is decided again, not started again");
+        // The claims change between steps: it starts again, and past its restarts is stale.
+        let (mut j, rx) = job(&mut e);
+        assert!(matches!(j.step(&mut e, &reply), Step::More));
+        for i in 0..=MAX_CHECK_RESTARTS {
+            claim(&mut e, &format!("/t{i}"));
+            let _ = j.step(&mut e, &reply);
+        }
+        let c = rx.try_recv().expect("answered");
+        assert_eq!(code(&c), Some("stale"));
+        // Dropped unanswered (the step jobs full, the session closed): answered with why.
+        let (j, rx) = job(&mut e);
+        drop(j);
+        assert_eq!(code(&rx.try_recv().expect("answered")), Some("not_checked"));
+    }
+
+    /// AGENTS rule 14: the claims check of an elements.json write is a job with an owner. Another
+    /// agent's write while it runs is refused `job_busy`, naming the owner; only the owner may
+    /// cancel it (`elementa_check {"cancel": true}`): a third agent naming it is refused
+    /// `not_job_owner` and one cancelling its own touches it not; the owner's cancel answers the
+    /// write `cancelled`, and the job ends at its next step having written nothing.
+    #[test]
+    fn the_claims_check_of_an_elements_write_is_a_job_its_owner_alone_cancels() {
+        let Some(mut e) = world() else { return };
+        let (reply, _r) = crate::jobs::channel();
+        let (mut j, rx) = job(&mut e);
+        assert!(matches!(j.step(&mut e, &reply), Step::More));
+        let (_k, rx2) = job_of(&mut e, Writer::new("eve", Some("eve")));
+        match rx2.try_recv() {
+            Ok(Committed::Refused(err)) => assert_eq!((err.code, err.detail("owner").and_then(Json::as_str)), ("job_busy", Some("mallory")), "{}", err.message),
+            _ => panic!("eve's write is refused while mallory's check runs"),
+        }
+        let session = |id: &str| specula_protocol::SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let said = |o: &ToolOutput| o.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.clone()),
+            _ => None,
+        });
+        let cancel = |agent: Option<&str>| crate::elementa_tools::ElementaCall::Cancel { agent: agent.map(str::to_owned), force: false };
+        let out = e.elementa_call(cancel(Some("mallory")), Writer::new("bob", Some("bob")), &session("bob"));
+        assert!(out.is_error && said(&out).is_some_and(|t| t.contains("not_job_owner")), "{:?}", said(&out));
+        let out = e.elementa_call(cancel(None), Writer::new("bob", Some("bob")), &session("bob"));
+        assert!(said(&out).is_some_and(|t| t.contains("\"cancelled_writes\":0")), "{:?}", said(&out));
+        assert!(rx.try_recv().is_err(), "mallory's check runs on");
+        let out = e.elementa_call(cancel(None), Writer::new("mallory", Some("mallory")), &session("mallory"));
+        assert!(said(&out).is_some_and(|t| t.contains("\"cancelled_writes\":1")), "{:?}", said(&out));
+        assert_eq!(code(&rx.try_recv().expect("answered")), Some("cancelled"));
+        assert!(matches!(j.step(&mut e, &reply), Step::Done(_)), "it ends at its next step");
+        assert_eq!(e.world.files().get(crate::elementa::FILE).map(|f| f.text.to_string()), Some(r#"{"elements": 1}"#.to_owned()), "nothing was written");
+        // The slot is free again: eve's next write is checked.
+        let (mut k, rx3) = job_of(&mut e, Writer::new("eve", Some("eve")));
+        assert!(rx3.try_recv().is_err(), "eve's check runs");
+        run(&mut e, &mut k);
+        assert_eq!(code(&rx3.try_recv().expect("answered")), Some("claimed"));
+    }
+
+    /// Through the commit call: mallory's write is queued and refused, a lead's is never held
+    /// by the check.
+    #[test]
+    fn a_leads_elements_write_is_not_held_and_another_agents_is_answered_from_its_steps() {
+        let Some(mut e) = world() else { return };
+        // Bob tags a new tree under his claim, so the refusal stands.
+        let bob = Writer::new("bob", Some("bob"));
+        spawn(&mut e, bob, vec![thing("elm", Some("/bobs"), Vec3::new(2.0, 0.4, 0.0), &["tree"], Shape::Cube)]);
+        let commit = |e: &mut Engine, w: Writer| {
+            let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+            let (tx, rx) = crate::jobs::channel();
+            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, reply: tx };
+            e.project_call(call, w, w.name);
+            rx
+        };
+        let mallory = Writer::new("mallory", Some("mallory"));
+        // As a dispatched call of mallory's open session: the job is that session's (it was once
+        // keyed by mallory's identity, and the step queue dropped it as a closed session's).
+        e.dispatch_session = Some("mallory-s1".into());
+        e.dispatch_call = 7;
+        let rx = commit(&mut e, mallory);
+        e.dispatch_session = None;
+        e.dispatch_call = 0;
+        let alive: std::collections::BTreeSet<String> = ["mallory-s1".to_owned()].into_iter().collect();
+        let give_up = Instant::now() + Duration::from_secs(120);
+        let c = loop {
+            if let Ok(c) = rx.try_recv() {
+                break c;
+            }
+            assert!(Instant::now() < give_up, "answered");
+            e.drop_closed_steps(&alive);
+            e.step_pass();
+        };
+        match &c {
+            Committed::Refused(err) => assert_eq!((err.code, err.detail("count").and_then(Json::as_u64)), ("claimed", Some(2)), "{}", err.message),
+            _ => panic!("mallory's write is refused"),
+        }
+        // A region claim of bob's over his oak too: a lead's write is not checked against it either.
+        let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::region(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 5.0, 5.0)).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
+        e.swarm.claims.take(&e.world, "bob", "bob", spec, Instant::now()).unwrap();
+        e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
+        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
+        let queued = e.steps_queued();
+        let rx = commit(&mut e, Writer::new("lea", Some("lea001")));
+        assert_eq!(e.steps_queued(), queued, "a lead's write starts no check");
+        let c = rx.try_recv();
+        assert!(!matches!(&c, Ok(Committed::Refused(err)) if err.code == "claimed"), "a lead may write it");
+    }
+
+    /// Deleting `elements.json` (`project_delete`, `file: None`) reverts Elementa to
+    /// `Config::default()`, where `wood` is burnable and `burnt: Gone`: a non-lead agent's delete
+    /// goes through `ClaimsCheck` like a write (including on restart when claims change mid-check)
+    /// and is refused `claimed` when it would newly let fire destroy another agent's claimed entity.
+    #[test]
+    fn deleting_elements_json_is_checked_against_claims_like_a_write() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        e.clock.set_paused(true);
+        let t = Writer::new("t", Some("t"));
+        let kept = r#"{"elements": 1, "materials": {"wood": {"burnt": "kept"}}}"#;
+        let file = ProjectFile::new(FileKind::Elements, kept.into(), 1, "t".into());
+        e.world
+            .commit(&mut e.swarm, 0, t, journal::Kind::File, crate::write_policy::Rule::Project, |wd| {
+                wd.put_file(crate::elementa::FILE, Some(file), false);
+                Ok(())
+            })
+            .unwrap();
+        let bob = Writer::new("bob", Some("bob"));
+        let mut oak = thing("oak", Some("/bobs"), Vec3::new(1.0, 0.4, 0.0), &[], Shape::Cube);
+        oak.props = Json::obj([(crate::elementa::PROP, Json::from("wood"))]);
+        spawn(&mut e, bob, vec![thing("bobs", None, Vec3::ZERO, &[], Shape::Group), oak]);
+        let logs = (0..2_500)
+            .map(|i| {
+                let mut s = thing(&format!("w{i}"), None, Vec3::new((i % 50) as f32 * 1.5, 0.4, 10.0 + (i / 50) as f32 * 1.5), &[], Shape::Cube);
+                s.props = Json::obj([(crate::elementa::PROP, Json::from("wood"))]);
+                s
+            })
+            .collect();
+        spawn(&mut e, t, logs);
+        for _ in 0..40 {
+            e.clock.step(1);
+            e.advance_clock();
+        }
+        assert!(e.elementa.walking(&e.world, e.world_generation).is_none(), "the walk is over");
+        claim(&mut e, "/bobs");
+        let delete = |e: &mut Engine, w: Writer| {
+            let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+            let (tx, rx) = crate::jobs::channel();
+            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, reply: tx };
+            e.project_call(call, w, w.name);
+            rx
+        };
+        // Non-lead delete through `project_call`: checked by `ClaimsCheck` and refused `claimed`.
+        let mallory = Writer::new("mallory", Some("mallory"));
+        e.dispatch_session = Some("mallory-s1".into());
+        e.dispatch_call = 9;
+        let rx = delete(&mut e, mallory);
+        e.dispatch_session = None;
+        e.dispatch_call = 0;
+        let alive: std::collections::BTreeSet<String> = ["mallory-s1".to_owned()].into_iter().collect();
+        let give_up = Instant::now() + Duration::from_secs(120);
+        let c = loop {
+            if let Ok(c) = rx.try_recv() {
+                break c;
+            }
+            assert!(Instant::now() < give_up, "answered");
+            e.drop_closed_steps(&alive);
+            e.step_pass();
+        };
+        match &c {
+            Committed::Refused(err) => {
+                assert_eq!(err.code, "claimed", "{}", err.message);
+                assert_eq!(err.detail("entity_path").and_then(Json::as_str), Some("/bobs/oak"), "{}", err.message);
+            }
+            _ => panic!("mallory's delete must be refused"),
+        }
+        assert!(e.world.files().contains_key(crate::elementa::FILE), "elements.json was not deleted");
+        // Restart path on delete: a claim change mid-check restarts with `None` (Config::default())
+        // and still refuses `claimed`.
+        let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), None).expect("bob's claim stops mallory's delete");
+        let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
+        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
+        let (tx, rx) = crate::jobs::channel();
+        let mut job = ElementsCommit::new(&e, check, write, tx);
+        job.enter(&mut e, mallory);
+        let (reply, _r) = crate::jobs::channel();
+        assert!(matches!(job.step(&mut e, &reply), Step::More), "2,501 wood things span more than one step");
+        claim(&mut e, "/w0");
+        run(&mut e, &mut job);
+        assert_eq!(job.restarts, 1, "claim change restarted the delete check");
+        assert_eq!(code(&rx.try_recv().expect("answered")), Some("claimed"), "restarted delete check still refuses");
+        assert!(e.world.files().contains_key(crate::elementa::FILE), "elements.json still present after restarted refusal");
+        // A lead may still delete elements.json without being held by the check.
+        e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
+        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
+        let queued = e.steps_queued();
+        let rx = delete(&mut e, Writer::new("lea", Some("lea001")));
+        assert_eq!(e.steps_queued(), queued, "a lead's delete starts no check");
+        let c = rx.try_recv();
+        assert!(!matches!(&c, Ok(Committed::Refused(err)) if err.code == "claimed"), "a lead may delete elements.json");
+    }
+}
+
 /// A mount's disk work runs on a worker and its result lands on the engine thread
 /// (docs/design/WORKERS.md, "What moved"): each test holds the project lane with jobs of its own,
 /// so it knows when the mount's work runs, and changes the folder between the steps to show
@@ -2474,6 +3168,17 @@ mod mount_tests {
         assert_eq!(json(&busy).get("owner").and_then(Json::as_str), Some(super::START_MOUNT_OWNER), "{busy:?}");
         assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held while the start's mount reads");
         drop(go);
+        // (The held calls run at the start's release, which the loop's next pass runs: docs/
+        // design/WORKERS.md, "The start mount lands before tick 1". Landed and not yet released,
+        // they are still held.)
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while !matches!(e.start_hold, Some(crate::StartHold::Reading { landed: true, .. })) {
+            assert!(std::time::Instant::now() < until, "the start's mount landed within a minute: {:?}", e.start_hold);
+            e.project_landing_pump();
+            e.workers_wait_one(Duration::from_millis(50));
+        }
+        assert!(snap.try_recv().is_err() && list.try_recv().is_err(), "held until the release, not answered at the landing");
+        e.project_mount_landed_now();
         let s = answer(&mut e, &snap);
         assert!(s.current.as_ref().is_some_and(|f| f.text.contains("Probe")), "the game file, read after the mount landed");
         let l = json(&answer(&mut e, &list));
@@ -2556,6 +3261,37 @@ mod mount_tests {
         assert!(put_all(&mut e, &seen).is_ok());
         assert_eq!(seen.borrow().as_slice(), [Some("{\"from\": \"disk\"}".to_owned())], "after the landing the edit sees the disk's text");
         assert_eq!(text_of(&e, path).as_deref(), Some("{\"from\": \"agent\"}"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **An outside edit is imported once the start's hold is cleared, and not before**
+    /// (docs/design/WORKERS.md, "The start mount lands before tick 1", section 3 and build row
+    /// 1-B). The watcher (run by hand) sees an edit while the hold is there: `project_pump` takes
+    /// nothing, for `Reading` and for `Failed`; the first pump after the hold is cleared imports
+    /// it, with no new round of the watcher (what it saw during the hold was kept, not dropped).
+    /// The test sets and clears the hold itself (the release is row 1-A's).
+    #[test]
+    fn an_outside_edit_is_imported_once_the_hold_is_cleared() {
+        let Some((mut e, root)) = engine("outside") else { return };
+        let path = "assets/ui/hud.json";
+        put(&root, path, "{\"v\": 1}");
+        e.project.watch_by_hand();
+        e.project_mount_start(root.join("assets"), None);
+        e.project_mount_landed_now();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "the start's mount landed");
+        let since = std::time::Instant::now();
+        e.start_hold = Some(crate::StartHold::Reading { since, landed: true });
+        // (A longer text: the watcher tells the edit by its length, whatever the clock's step.)
+        put(&root, path, "{\"v\": 22222}");
+        e.project.watch_now();
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "nothing is taken while the start's mount reads");
+        e.start_hold = Some(crate::StartHold::Failed { since, error: "probe".into() });
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 1}"), "nor after it failed");
+        e.start_hold = None;
+        e.project_pump();
+        assert_eq!(text_of(&e, path).as_deref(), Some("{\"v\": 22222}"), "the edit the watcher saw during the hold is imported after it");
         let _ = std::fs::remove_dir_all(&root);
     }
 
