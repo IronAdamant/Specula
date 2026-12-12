@@ -1,0 +1,655 @@
+//! Stage F + H2 integration suite: `biped` plan, six library kinds (`villager`, `soldier`,
+//! `elder`, `zombie`, `humanoid_robot`, `humanoid_alien`), 29-bone facial expression rigging and
+//! `"expression"` generator, H10 CC0 Nuckols 2020 measured human locomotion (`walk`, `run`,
+//! `stairs`, `turn`), and an env-gated (`SPECULA_P5_CAPTURES=<dir>`) deterministic `dmath`-only
+//! CPU PNG contact-sheet renderer.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use specula_anim::blend::{sample, Base};
+use specula_anim::checks::{check_clip, MotionRules};
+use specula_anim::human_curves::{measure_leg_fidelity, sample_run, sample_walk};
+use specula_anim::{skin_mesh, AnimSet, Skeleton};
+use specula_core::deflate::Level;
+use specula_core::dmath;
+use specula_core::png;
+use specula_core::Json;
+use specula_exemplaria::{expand, library, resolve, Kind, Roles};
+use specula_model::inversa::{self, Nested};
+use specula_model::math3::{self, V3};
+use specula_model::mesh::MeshData;
+use specula_model::{build, BuildParams, Style};
+
+const STAGE_F_KINDS: [&str; 6] = [
+    "villager",
+    "soldier",
+    "elder",
+    "zombie",
+    "humanoid_robot",
+    "humanoid_alien",
+];
+
+struct ByStyle<'a>(&'a Style);
+
+impl Roles for ByStyle<'_> {
+    fn preset(&self, role: &str, hint: &str) -> Result<String, String> {
+        self.0.role(role, Some(hint)).map(str::to_string).map_err(|e| e.to_string())
+    }
+}
+
+fn style_for_kind(r: &specula_exemplaria::Resolved) -> Style {
+    let mut mats = Vec::new();
+    let mut roles = Vec::new();
+    for def in r.plan.roles() {
+        let hex = r.kind.roles.get(def.name).map_or(def.hint, String::as_str);
+        let metallic = if def.name == "panel" { 0.6 } else if def.name == "hull" { 0.35 } else { 0.0 };
+        let roughness = if def.name == "skin" { 0.72 } else if def.name == "eye" { 0.25 } else { 0.50 };
+        let emissive = if def.name == "eye" && r.kind.name == "humanoid_robot" { 0.8 } else { 0.0 };
+        mats.push((
+            def.name,
+            Json::obj([
+                ("color", Json::from(hex)),
+                ("roughness", Json::from(roughness)),
+                ("metallic", Json::from(metallic)),
+                ("emissive", Json::from(emissive)),
+            ]),
+        ));
+        roles.push((def.name, Json::from(def.name)));
+    }
+    let j = Json::obj([
+        ("style", Json::from("stage_f_probe")),
+        ("materials", Json::obj(mats)),
+        ("roles", Json::obj(roles)),
+    ]);
+    Style::parse(&j.to_string()).expect("probe style parses")
+}
+
+fn build_kind(name: &str, seed: Option<u64>) -> (specula_exemplaria::Expansion, specula_model::Model, AnimSet) {
+    let e = library::entry(name).unwrap_or_else(|| panic!("missing library entry '{name}'"));
+    let r = e.resolved().unwrap_or_else(|err| panic!("{name} failed to resolve: {err}"));
+    let style = style_for_kind(&r);
+    let x = expand(&r, seed, &ByStyle(&style), &e.from())
+        .unwrap_or_else(|err| panic!("{name} {seed:?} expand failed: {err}"));
+    let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) })
+        .unwrap_or_else(|err| panic!("{name} {seed:?} build failed: {err}"));
+    let rig = model.rig.as_ref().unwrap_or_else(|| panic!("{name}: missing rig"));
+    let skel = Skeleton::from_rig(rig).unwrap_or_else(|err| panic!("{name}: invalid rig: {err}"));
+    let anims_text = x.anims.as_deref().unwrap_or_else(|| panic!("{name}: missing anims"));
+    let set = AnimSet::load(anims_text, skel)
+        .unwrap_or_else(|err| panic!("{name} {seed:?}: anims failed to load: {err}"));
+    (x, model, set)
+}
+
+fn skin_clip_at(set: &AnimSet, clip_name: &str, t: f32, mesh: &MeshData) -> MeshData {
+    let id = set.id(clip_name).unwrap_or_else(|| panic!("missing clip '{clip_name}'"));
+    let clip = set.clip(id);
+    let sk = &set.skeleton;
+    let mut pose = sk.rest_pose();
+    let mut model = Vec::with_capacity(sk.len());
+    let mut skin = Vec::with_capacity(sk.len());
+    sample(sk, clip, set.track_bones(id), t.clamp(0.0, clip.duration), Base::Rest, &mut pose);
+    sk.model_space(&pose, &mut model);
+    sk.skin_matrices(&model, &mut skin);
+    skin_mesh(mesh, &skin)
+}
+
+#[test]
+fn all_six_biped_kinds_build_closed_zero_turned_faces_and_valid_clips() {
+    let rules = MotionRules::default();
+    for name in STAGE_F_KINDS {
+        let e = library::entry(name).unwrap();
+        let r = e.resolved().unwrap();
+        if name == "humanoid_alien" {
+            assert!(
+                r.kind.about.contains("outside_measured_people"),
+                "humanoid_alien must be explicitly tagged outside_measured_people"
+            );
+        }
+        for seed in [None, Some(1), Some(7)] {
+            let (x, model, set) = build_kind(name, seed);
+            let lod0 = &model.lods[0];
+            assert_eq!(model.open_edges, 0, "{name} {seed:?}: open edges = {}", model.open_edges);
+            assert!(lod0.is_watertight(), "{name} {seed:?}: mesh not watertight");
+            let turned = inversa::by_winding(&lod0.positions, &lod0.indices, Nested::Unknown);
+            assert_eq!(turned.count, 0, "{name} {seed:?}: {} turned faces", turned.count);
+
+            let tris = lod0.triangle_count() as u32;
+            let budget = r.kind.levels["near"];
+            assert!(tris <= budget, "{name} {seed:?}: {tris} tris > budget {budget}");
+            let b = lod0.bounds();
+            assert!(
+                b.min[1].abs() < 1e-3,
+                "{name} {seed:?}: rest mesh not grounded at y=0 (min_y = {})",
+                b.min[1]
+            );
+
+            let want_bones = if name == "humanoid_robot" { 19 } else { 29 };
+            assert_eq!(
+                set.skeleton.len(),
+                want_bones,
+                "{name} {seed:?}: expected {want_bones} bones, got {}",
+                set.skeleton.len()
+            );
+            if name == "humanoid_alien" {
+                assert!(
+                    x.facts.iter().any(|(k, v, _)| k == "outside_measured_people" && *v > 0.5),
+                    "humanoid_alien missing outside_measured_people fact: {:?}",
+                    x.facts
+                );
+            }
+
+            let clip_ids: Vec<(String, _)> = set.clips().map(|(id, c)| (c.name.clone(), id)).collect();
+            assert_eq!(
+                clip_ids.len(),
+                r.kind.motion.len(),
+                "{name} {seed:?}: generated {} clips != declared {}",
+                clip_ids.len(),
+                r.kind.motion.len()
+            );
+            for (cname, id) in clip_ids {
+                let rep = check_clip(&set, name, id, &rules, Some(lod0));
+                assert!(
+                    rep.passed(),
+                    "{name} {seed:?} clip '{cname}' failed checks: {:?}",
+                    rep.failures().collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn villager_crowd_twelve_seeds_are_unique_mixed_sex_and_balanced() {
+    let mut hashes = BTreeSet::new();
+    let mut saw_female = false;
+    let mut saw_male = false;
+    let mut statures = Vec::new();
+
+    for seed in 1..=12u64 {
+        let (x, model, _set) = build_kind("villager", Some(seed));
+        assert!(hashes.insert(model.hash), "villager seed {seed} duplicated hash");
+        assert_eq!(model.open_edges, 0);
+        let lod0 = &model.lods[0];
+        assert_eq!(inversa::by_winding(&lod0.positions, &lod0.indices, Nested::Unknown).count, 0);
+        let doc = Json::parse(&x.recipe).expect("recipe parses");
+        let sex = doc
+            .get("rig")
+            .and_then(|r| r.get("homo"))
+            .and_then(|h| h.get("sex"))
+            .and_then(Json::as_str);
+        if sex == Some("male") {
+            saw_male = true;
+        }
+        if sex == Some("female") {
+            saw_female = true;
+        }
+        let margin = x
+            .facts
+            .iter()
+            .find_map(|(k, v, _)| (k == "balance_margin").then_some(*v))
+            .expect("villager has balance_margin fact");
+        assert!(margin > 0.0, "villager seed {seed} off-balance: margin = {margin}");
+        statures.push(x.specimen.size.value);
+    }
+    assert_eq!(hashes.len(), 12);
+    assert!(saw_male && saw_female, "mixed crowd must include both male and female seeds");
+    let min_h = statures.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_h = statures.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_h - min_h > 0.06, "crowd stature spread too narrow: {min_h:.3}..{max_h:.3}");
+}
+
+#[test]
+fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
+    let rules = MotionRules::default();
+    let (_x, model, set) = build_kind("villager", Some(1));
+    let lod0 = &model.lods[0];
+    let sk = &set.skeleton;
+    let thigh_l = sk.find("thigh_l").expect("thigh_l");
+    let shin_l = sk.find("shin_l").expect("shin_l");
+
+    for cname in ["walk", "run", "stairs", "turn", "idle", "attack", "hit", "death"] {
+        let id = set.id(cname).unwrap_or_else(|| panic!("missing clip '{cname}'"));
+        let rep = check_clip(&set, "villager", id, &rules, Some(lod0));
+        assert!(rep.passed(), "villager '{cname}' failed: {:?}", rep.failures().collect::<Vec<_>>());
+    }
+
+    let walk_id = set.id("walk").unwrap();
+    let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
+    assert!(
+        wf.knee_peak_swing_deg >= 52.0 && wf.knee_peak_swing_deg <= 80.0,
+        "walk swing knee peak out of H10 bounds: {wf:?}"
+    );
+    assert!(wf.knee_min_deg <= 24.0, "walk stance knee stays too bent: {wf:?}");
+    assert!(wf.hip_peak_flex_deg >= 18.0 && wf.hip_peak_ext_deg <= -8.0, "walk hip range: {wf:?}");
+    assert!(wf.hip_mean_z < 3.6 && wf.knee_mean_z < 3.8, "walk H10 z-score too large: {wf:?}");
+
+    let run_id = set.id("run").unwrap();
+    let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
+    assert!(
+        rf.knee_peak_swing_deg >= 68.0 && rf.knee_peak_swing_deg <= 108.0,
+        "run swing knee peak out of H10 bounds: {rf:?}"
+    );
+    assert!(
+        rf.knee_peak_swing_deg > wf.knee_peak_swing_deg + 8.0,
+        "run knee ({:.1} deg) should exceed walk knee ({:.1} deg)",
+        rf.knee_peak_swing_deg,
+        wf.knee_peak_swing_deg
+    );
+    assert!(rf.hip_peak_flex_deg >= 20.0, "run hip flexion too small: {rf:?}");
+    assert!(rf.hip_mean_z < 3.8 && rf.knee_mean_z < 3.8, "run H10 z-score too large: {rf:?}");
+
+    // Turn: verify pelvis actually completes the ~90 deg turn while staying grounded.
+    let turn_id = set.id("turn").unwrap();
+    let turn_clip = set.clip(turn_id);
+    let hips = sk.find("hips").expect("hips");
+    let mut pose = sk.rest_pose();
+    let mut m = Vec::with_capacity(sk.len());
+    sample(sk, turn_clip, set.track_bones(turn_id), turn_clip.duration, Base::Rest, &mut pose);
+    sk.model_space(&pose, &mut m);
+    let fwd = m[hips].cols[2]; // +Z column rotated by pelvis yaw
+    let yaw_deg = dmath::atan2(fwd[0], fwd[2]).to_degrees();
+    assert!((yaw_deg - 90.0).abs() < 6.0, "turn clip final pelvis yaw {yaw_deg:.1} deg != 90 deg");
+}
+
+#[test]
+fn facial_expressions_deform_head_visibly_with_zero_turned_faces() {
+    let (_x, model, set) = build_kind("villager", None);
+    let rest = &model.lods[0];
+    let sk = &set.skeleton;
+    let head_y = sk.heads[sk.find("head").expect("head")][1];
+
+    let presets = ["happy", "angry", "surprised", "sad", "blink", "talk"];
+    let mut peaks: Vec<(&str, MeshData)> = Vec::new();
+
+    for pname in presets {
+        let id = set.id(pname).unwrap_or_else(|| panic!("missing expression '{pname}'"));
+        let dur = set.clip(id).duration;
+        // Sample several frames to grab peak deformation (handles blink pulse & talk syllables cleanly).
+        let mut best_mesh = rest.clone();
+        let mut best_head_disp = 0.0f32;
+        for step in 1..=12 {
+            let t = dur * step as f32 / 13.0;
+            let skinned = skin_clip_at(&set, pname, t, rest);
+            let mut max_head = 0.0f32;
+            let mut max_foot = 0.0f32;
+            for (p0, p1) in rest.positions.iter().zip(&skinned.positions) {
+                let d = math3::length(math3::sub(*p1, *p0));
+                if p0[1] >= head_y - 0.08 {
+                    max_head = max_head.max(d);
+                } else if p0[1] < 0.25 {
+                    max_foot = max_foot.max(d);
+                }
+            }
+            assert!(max_foot < 1e-5, "expression '{pname}' moved feet by {max_foot} m");
+            if max_head > best_head_disp {
+                best_head_disp = max_head;
+                best_mesh = skinned;
+            }
+        }
+        assert!(
+            best_head_disp >= 0.002,
+            "expression '{pname}' barely deformed head (max {best_head_disp:.5} m < 2 mm)"
+        );
+        let turned = inversa::by_winding(&best_mesh.positions, &best_mesh.indices, Nested::Unknown);
+        assert_eq!(
+            turned.count, 0,
+            "expression '{pname}' produced {} turned faces at peak",
+            turned.count
+        );
+        peaks.push((pname, best_mesh));
+    }
+
+    // Distinct facial shapes across all 5 core emotions/blink.
+    for i in 0..5 {
+        for j in (i + 1)..5 {
+            let (ni, mi) = &peaks[i];
+            let (nj, mj) = &peaks[j];
+            let mut max_diff = 0.0f32;
+            for (pa, pb) in mi.positions.iter().zip(&mj.positions) {
+                max_diff = max_diff.max(math3::length(math3::sub(*pa, *pb)));
+            }
+            assert!(
+                max_diff >= 0.002,
+                "expressions '{ni}' and '{nj}' are too similar (max diff {max_diff:.5} m)"
+            );
+        }
+    }
+}
+
+#[test]
+fn biped_refuses_out_of_range_inputs_by_name() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            r#"{"kind":1,"name":"p","plan":"biped","about":"x","size":{"stature":{"mean":0.5,"unit":"m","own":"x"}}}"#,
+            "outside_plan",
+            "stature",
+        ),
+        (
+            r#"{"kind":1,"name":"p","plan":"biped","about":"x","numbers":{"age_years":{"mean":70.0,"own":"x"}}}"#,
+            "outside_plan",
+            "age_years",
+        ),
+        (
+            r#"{"kind":1,"name":"p","plan":"biped","about":"x","numbers":{"head_scale":{"mean":3.0,"own":"x"}}}"#,
+            "outside_plan",
+            "head_scale",
+        ),
+        (
+            r#"{"kind":1,"name":"p","plan":"biped","about":"x","numbers":{"eye_scale":{"mean":2.5,"own":"x"}}}"#,
+            "outside_plan",
+            "eye_scale",
+        ),
+        (
+            r#"{"kind":1,"name":"p","plan":"biped","about":"x","form":"dragon"}"#,
+            "unknown_name",
+            "form",
+        ),
+    ];
+    for (text, want_code, want_word) in cases {
+        let k = Kind::parse(text).unwrap_or_else(|e| panic!("parse failed for {text}: {e}"));
+        let err = resolve(&k, None).expect_err(&format!("expected refusal for {text}"));
+        assert_eq!(err.code, *want_code, "{text}: {err}");
+        assert!(
+            err.message.contains(want_word) || err.path.contains(want_word),
+            "{text}: expected '{want_word}' in {err}"
+        );
+    }
+}
+
+/// Env-gated deterministic CPU PNG capture harness (`SPECULA_P5_CAPTURES=<dir>`): renders
+/// 3 contact sheets for visual inspection:
+/// - `f_people_crowd.png`: 8 varied seeded people (`villager` 1..4, `soldier` 1..2, `elder` 1..2)
+///   at identical camera scale so stature, sex, build and skin-tone variation read cleanly.
+/// - `f_derived_humanoids.png`: `zombie`, `humanoid_robot`, `humanoid_alien` (3/4, side, front).
+/// - `f_expressions_and_gait.png`: top row face closeups (`neutral`, `happy`, `angry`, `surprised`,
+///   `blink`); bottom row H10 action poses (`walk` swing, `walk` heel-strike, `run` flight,
+///   `stairs` ascent, `turn` mid-pivot).
+#[test]
+fn render_stage_f_and_h2_contact_sheets() {
+    let Ok(dir) = std::env::var("SPECULA_P5_CAPTURES") else { return };
+    if dir.trim().is_empty() {
+        return;
+    }
+    let out_dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&out_dir).expect("create capture dir");
+
+    // 1. f_people_crowd.png: 4x2 grid at identical framing (ground y=0..2.02 m) for true scale.
+    {
+        let (pw, ph) = (320u32, 420u32);
+        let lineup: [(&str, u64); 8] = [
+            ("villager", 1),
+            ("villager", 2),
+            ("villager", 3),
+            ("villager", 4),
+            ("soldier", 1),
+            ("soldier", 2),
+            ("elder", 1),
+            ("elder", 2),
+        ];
+        let eye = [1.05, 1.05, 2.95];
+        let tgt = [0.0, 0.94, 0.0];
+        let panels: Vec<Vec<u8>> = lineup
+            .iter()
+            .map(|&(name, seed)| {
+                let (_x, model, _set) = build_kind(name, Some(seed));
+                render_software(&model.lods[0], eye, tgt, pw, ph, 15.0, true)
+            })
+            .collect();
+        let sheet = stitch_grid(&panels, 4, 2, pw, ph);
+        let bytes = png::encode_rgba8_threads(pw * 4, ph * 2, &sheet, Level::Fast, 1);
+        std::fs::write(out_dir.join("f_people_crowd.png"), bytes).expect("write f_people_crowd.png");
+    }
+
+    // 2. f_derived_humanoids.png: 3 rows (zombie, humanoid_robot, humanoid_alien) x 3 views.
+    {
+        let (pw, ph) = (340u32, 380u32);
+        let mut panels = Vec::with_capacity(9);
+        for name in ["zombie", "humanoid_robot", "humanoid_alien"] {
+            let (_x, model, _set) = build_kind(name, None);
+            let mesh = &model.lods[0];
+            let b = mesh.bounds();
+            let c = b.center();
+            let dy = (b.max[1] - b.min[1]).max(0.5);
+            let dist = dy * 1.78;
+            let cams = [
+                ([c[0] + dist * 0.50, c[1] + dy * 0.08, c[2] + dist * 0.86], c),
+                ([c[0] + dist, c[1] + dy * 0.04, c[2]], c),
+                ([c[0], c[1] + dy * 0.05, c[2] + dist], c),
+            ];
+            for &(eye, tgt) in &cams {
+                panels.push(render_software(mesh, eye, tgt, pw, ph, 15.0, true));
+            }
+        }
+        let sheet = stitch_grid(&panels, 3, 3, pw, ph);
+        let bytes = png::encode_rgba8_threads(pw * 3, ph * 3, &sheet, Level::Fast, 1);
+        std::fs::write(out_dir.join("f_derived_humanoids.png"), bytes).expect("write f_derived_humanoids.png");
+    }
+
+    // 3. f_expressions_and_gait.png: 5 cols x 2 rows (expressions closeups + H10 gait poses).
+    {
+        let (pw, ph) = (300u32, 340u32);
+        let (_x, model, set) = build_kind("villager", Some(1));
+        let rest = &model.lods[0];
+        let sk = &set.skeleton;
+        let head_i = sk.find("head").expect("head");
+        let head_h = sk.heads[head_i];
+        let head_t = sk.tails[head_i];
+        let face_c = [0.0, 0.55 * head_h[1] + 0.45 * head_t[1], 0.04];
+        let face_eye = [0.095, face_c[1] + 0.015, face_c[2] + 0.43];
+
+        let mut panels = Vec::with_capacity(10);
+        // Row 0: facial expression closeups (neutral, happy, angry, surprised, blink).
+        panels.push(render_software(rest, face_eye, face_c, pw, ph, 6.0, false));
+        let expr_samples = [
+            ("happy", 0.72),
+            ("angry", 0.72),
+            ("surprised", 0.72),
+            ("blink", 0.40),
+        ];
+        for (cname, frac_t) in expr_samples {
+            let id = set.id(cname).unwrap();
+            let t = set.clip(id).duration * frac_t;
+            let skinned = skin_clip_at(&set, cname, t, rest);
+            panels.push(render_software(&skinned, face_eye, face_c, pw, ph, 6.0, false));
+        }
+
+        // Row 1: full-body gait poses (walk mid-swing, walk heel-strike, run high-knee, stairs, turn).
+        let b = rest.bounds();
+        let body_c = b.center();
+        let dy = (b.max[1] - b.min[1]).max(0.5);
+        let dist = dy * 1.82;
+        let gait_poses: [(&str, f32, V3); 5] = [
+            ("walk", 0.72, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
+            ("walk", 0.00, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
+            ("run", 0.44, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
+            ("stairs", 0.74, [body_c[0] + dist * 0.92, body_c[1] + 0.08, body_c[2] + dist * 0.38]),
+            ("turn", 0.56, [body_c[0] + dist * 0.52, body_c[1] + 0.14, body_c[2] + dist * 0.85]),
+        ];
+        for (cname, frac_t, eye) in gait_poses {
+            let id = set.id(cname).unwrap();
+            let t = set.clip(id).duration * frac_t;
+            let skinned = skin_clip_at(&set, cname, t, rest);
+            panels.push(render_software(&skinned, eye, body_c, pw, ph, 15.0, true));
+        }
+
+        let sheet = stitch_grid(&panels, 5, 2, pw, ph);
+        let bytes = png::encode_rgba8_threads(pw * 5, ph * 2, &sheet, Level::Fast, 1);
+        std::fs::write(out_dir.join("f_expressions_and_gait.png"), bytes)
+            .expect("write f_expressions_and_gait.png");
+    }
+}
+
+fn stitch_grid(panels: &[Vec<u8>], cols: usize, rows: usize, pw: u32, ph: u32) -> Vec<u8> {
+    let w = pw as usize;
+    let h = ph as usize;
+    let total_w = w * cols;
+    let total_h = h * rows;
+    let mut out = vec![0u8; total_w * total_h * 4];
+    for r in 0..rows {
+        for c in 0..cols {
+            let panel = &panels[r * cols + c];
+            for y in 0..h {
+                let src = y * w * 4;
+                let dst = ((r * h + y) * total_w + c * w) * 4;
+                out[dst..dst + w * 4].copy_from_slice(&panel[src..src + w * 4]);
+            }
+        }
+    }
+    out
+}
+
+fn mul_mat4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+fn look_at_rh(eye: V3, target: V3, up: V3) -> [f32; 16] {
+    let f = math3::normalize(math3::sub(target, eye));
+    let s = math3::normalize(math3::cross(f, up));
+    let u = math3::cross(s, f);
+    [
+        s[0], u[0], -f[0], 0.0,
+        s[1], u[1], -f[1], 0.0,
+        s[2], u[2], -f[2], 0.0,
+        -math3::dot(s, eye), -math3::dot(u, eye), math3::dot(f, eye), 1.0,
+    ]
+}
+
+fn perspective_vk(fov_deg: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let (s, c) = dmath::sin_cos((fov_deg * 0.5).to_radians());
+    let f = c / s.max(1e-6);
+    [
+        f / aspect, 0.0, 0.0, 0.0,
+        0.0, -f, 0.0, 0.0,
+        0.0, 0.0, far / (near - far), -1.0,
+        0.0, 0.0, near * far / (near - far), 0.0,
+    ]
+}
+
+fn render_software(
+    mesh: &MeshData,
+    eye: V3,
+    target: V3,
+    w_u: u32,
+    h_u: u32,
+    far: f32,
+    draw_ground: bool,
+) -> Vec<u8> {
+    let w = w_u as usize;
+    let h = h_u as usize;
+    let aspect = w_u as f32 / h_u as f32;
+    let vp = mul_mat4(&perspective_vk(38.0, aspect, 0.02, far), &look_at_rh(eye, target, [0.0, 1.0, 0.0]));
+
+    let mut fb = vec![0u8; w * h * 4];
+    for py in 0..h {
+        let gy = py as f32 / h as f32;
+        let bg = [
+            (32.0 + 18.0 * (1.0 - gy)) as u8,
+            (38.0 + 20.0 * (1.0 - gy)) as u8,
+            (48.0 + 24.0 * (1.0 - gy)) as u8,
+            255,
+        ];
+        for px in 0..w {
+            let off = (py * w + px) * 4;
+            fb[off..off + 4].copy_from_slice(&bg);
+        }
+    }
+    let mut zbuf = vec![f32::INFINITY; w * h];
+    let project = |p: V3| -> [f32; 4] {
+        let x = vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12];
+        let y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
+        let z = vp[2] * p[0] + vp[6] * p[1] + vp[10] * p[2] + vp[14];
+        let cw = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+        [(x / cw * 0.5 + 0.5) * w_u as f32, (y / cw * 0.5 + 0.5) * h_u as f32, z / cw, cw]
+    };
+
+    if draw_ground {
+        let rad = 0.68;
+        let gy = -0.002;
+        let ground_tris = [
+            ([-rad, gy, -rad], [rad, gy, rad], [rad, gy, -rad]),
+            ([-rad, gy, -rad], [-rad, gy, rad], [rad, gy, rad]),
+        ];
+        for (p0, p1, p2) in ground_tris {
+            raster_tri(&mut fb, &mut zbuf, w, h, project(p0), project(p1), project(p2), |_, _, _| [56, 62, 72]);
+        }
+    }
+
+    let l_key = math3::normalize([0.46, 0.72, 0.52]);
+    let l_fill = math3::normalize([-0.60, 0.24, 0.48]);
+    let view_dir = math3::normalize(math3::sub(eye, target));
+
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (s0, s1, s2) = (project(mesh.positions[i0]), project(mesh.positions[i1]), project(mesh.positions[i2]));
+        let (n0, n1, n2) = (mesh.normals[i0], mesh.normals[i1], mesh.normals[i2]);
+        let (c0, c1, c2) = (mesh.colors[i0], mesh.colors[i1], mesh.colors[i2]);
+        raster_tri(&mut fb, &mut zbuf, w, h, s0, s1, s2, |w0, w1, w2| {
+            let n = math3::normalize([
+                w0 * n0[0] + w1 * n1[0] + w2 * n2[0],
+                w0 * n0[1] + w1 * n1[1] + w2 * n2[1],
+                w0 * n0[2] + w1 * n1[2] + w2 * n2[2],
+            ]);
+            let diff_k = math3::dot(n, l_key).max(0.0);
+            let diff_f = math3::dot(n, l_fill).max(0.0);
+            let nv = 1.0 - math3::dot(n, view_dir).abs();
+            let lit = 0.28 + 0.64 * diff_k + 0.22 * diff_f + nv * nv * 0.12;
+            let mut rgb = [0u8; 3];
+            for k in 0..3 {
+                let col = (w0 * f32::from(c0[k]) + w1 * f32::from(c1[k]) + w2 * f32::from(c2[k])) / 255.0;
+                rgb[k] = ((col * lit).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+            rgb
+        });
+    }
+    fb
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raster_tri<F>(fb: &mut [u8], zbuf: &mut [f32], w: usize, h: usize, s0: [f32; 4], s1: [f32; 4], s2: [f32; 4], shade: F)
+where
+    F: Fn(f32, f32, f32) -> [u8; 3],
+{
+    if s0[3] <= 0.0 || s1[3] <= 0.0 || s2[3] <= 0.0 {
+        return;
+    }
+    let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
+    if area.abs() < 1e-4 {
+        return;
+    }
+    let min_x = dmath::floor(s0[0].min(s1[0]).min(s2[0])).max(0.0) as usize;
+    let max_x = dmath::ceil(s0[0].max(s1[0]).max(s2[0])).min((w - 1) as f32) as usize;
+    let min_y = dmath::floor(s0[1].min(s1[1]).min(s2[1])).max(0.0) as usize;
+    let max_y = dmath::ceil(s0[1].max(s1[1]).max(s2[1])).min((h - 1) as f32) as usize;
+    let inv_a = 1.0 / area;
+    for py in min_y..=max_y {
+        for px in min_x..=max_x {
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            let w0 = ((s1[0] - x) * (s2[1] - y) - (s1[1] - y) * (s2[0] - x)) * inv_a;
+            let w1 = ((s2[0] - x) * (s0[1] - y) - (s2[1] - y) * (s0[0] - x)) * inv_a;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                continue;
+            }
+            let z = w0 * s0[2] + w1 * s1[2] + w2 * s2[2];
+            let idx = py * w + px;
+            if z < zbuf[idx] && (0.0..=1.0).contains(&z) {
+                zbuf[idx] = z;
+                let rgb = shade(w0, w1, w2);
+                let off = idx * 4;
+                fb[off] = rgb[0];
+                fb[off + 1] = rgb[1];
+                fb[off + 2] = rgb[2];
+                fb[off + 3] = 255;
+            }
+        }
+    }
+}

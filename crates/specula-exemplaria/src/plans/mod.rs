@@ -2,6 +2,7 @@
 
 pub mod arm;
 pub mod arthropod;
+pub mod biped;
 pub mod bird;
 pub mod box_creature;
 pub mod chain;
@@ -36,4 +37,5 @@ pub static PLANS: &[&dyn Plan] = &[
     &landform::PLAN,
     &water::PLAN,
     &arthropod::PLAN,
+    &biped::PLAN,
 ];

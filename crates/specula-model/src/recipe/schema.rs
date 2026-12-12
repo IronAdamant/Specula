@@ -297,7 +297,7 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
             }
             if name == "homo_body" {
-                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"style\": \"anime\" to match anime proportions)"));
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"expressions\": true for 10 facial bones, \"style\": \"anime\" or \"overrides\" for proportions)"));
                 out.set("example", Json::parse(SCHEMA_PERSON_EXAMPLE).map_err(|e| format!("the person example is not JSON: {e:?}"))?);
             }
             if name == "homo_head" {

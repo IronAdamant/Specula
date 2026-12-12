@@ -1,0 +1,63 @@
+{
+  "kind": 1,
+  "name": "zombie",
+  "plan": "biped",
+  "about": "a wasted undead fleshed human biped with gaunt proportions, necrotic pallor, facial expressions and asymmetric shambling gait",
+  "aliases": ["undead", "ghoul", "shambler"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "zombie",
+  "sex": "mixed",
+  "expressions": "on",
+  "size": {
+    "stature": {
+      "mean": 1.72,
+      "sd": 0.070,
+      "range": [1.52, 1.92],
+      "unit": "m",
+      "source": "ANSUR II adult stature baseline for fleshed undead (NATICK/TR-15/007; specula-corpus)"
+    }
+  },
+  "numbers": {
+    "age_years": {
+      "mean": 38.0,
+      "spread": 0.14,
+      "range": [20.0, 56.0],
+      "own": "adult age span for wasted undead within ANSUR II survey bounds"
+    },
+    "build_factor": {
+      "mean": 0.72,
+      "own": "gaunt wasted undead body mass near lower ANSUR II BMI bound (EXEMPLARIA.md A.3: wasting is own)"
+    },
+    "limb_slender": {
+      "mean": 0.76,
+      "own": "wasted undead limb girths (EXEMPLARIA.md A.3: no measurement of the dead)"
+    },
+    "waist_scale": {
+      "mean": 0.84,
+      "own": "sunken gaunt abdomen for wasted undead silhouette"
+    },
+    "jaw_narrow": {
+      "mean": 0.88,
+      "own": "hollowed cheek and narrow mandible for gaunt undead face"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "degree of undead wasting across individuals" },
+    "limbs": { "spread": 0.025, "own": "natural underlying human limb variation" },
+    "frame": { "spread": 0.03, "own": "natural underlying human frame variation" }
+  },
+  "roles": { "skin": "#8e967c", "eye": "#bcc2a8" },
+  "motion": {
+    "walk": { "preset": "shamble", "froude": 0.09, "own": "slow asymmetric undead shamble with limp and forward hunch on H10 curve" },
+    "idle": { "preset": "shamble" },
+    "turn": { "preset": "right" },
+    "attack": { "preset": "lunge" },
+    "hit": {},
+    "death": { "preset": "topple" },
+    "happy": {},
+    "angry": {},
+    "surprised": {},
+    "blink": {}
+  },
+  "levels": { "near": 16000 }
+}

@@ -1,0 +1,55 @@
+{
+  "kind": 1,
+  "name": "villager",
+  "plan": "biped",
+  "about": "an adult human villager drawn from ANSUR II corpus proportions with bald head, 29-bone facial expressions and H10 measured gait",
+  "aliases": ["person", "human", "citizen"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "human",
+  "sex": "mixed",
+  "expressions": "on",
+  "size": {
+    "stature": {
+      "mean": 1.70,
+      "sd": 0.075,
+      "range": [1.50, 1.92],
+      "unit": "m",
+      "source": "ANSUR II combined adult stature (NATICK/TR-15/007; female mean 1.6285 m SD 0.0642 m, male mean 1.7562 m SD 0.0686 m; specula-corpus)"
+    }
+  },
+  "numbers": {
+    "age_years": {
+      "mean": 32.0,
+      "spread": 0.16,
+      "range": [19.0, 52.0],
+      "source": "ANSUR II measured adult survey age span 17-58 y (NATICK/TR-15/007; specula-corpus::body::AGES)"
+    },
+    "build_factor": {
+      "mean": 1.0,
+      "own": "centred on stature-expected ANSUR II weight (1.0) with crowd build variation"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.08, "own": "natural adult crowd weight and girth variation within ANSUR II BMI limits" },
+    "limbs": { "spread": 0.025, "own": "subtle individual limb-length variation layered over corpus traits" },
+    "frame": { "spread": 0.025, "own": "subtle shoulder-breadth variation layered over corpus traits" }
+  },
+  "roles": { "skin": "#d4a484", "eye": "#5a422b" },
+  "motion": {
+    "walk": { "froude": 0.18, "source": "Nuckols et al. 2020 1.25 m/s level walk (~Fr 0.17 on 0.93 m hips; H10 CC0) and Senden et al. 2024 comfortable walk 1.22-1.30 m/s (H1 §1)" },
+    "run": { "froude": 0.56, "own": "derived from Nuckols et al. 2020 2.25 m/s level run (H10 CC0; Fr = v^2/(g*h) = 0.555-0.573 for adult hip height 0.90-0.93 m)" },
+    "idle": { "preset": "stand" },
+    "turn": { "preset": "right" },
+    "stairs": { "preset": "ascent" },
+    "attack": { "preset": "strike" },
+    "hit": {},
+    "death": { "preset": "topple" },
+    "happy": {},
+    "angry": {},
+    "surprised": {},
+    "sad": {},
+    "blink": {},
+    "talk": {}
+  },
+  "levels": { "near": 16000 }
+}

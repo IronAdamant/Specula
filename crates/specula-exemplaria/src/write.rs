@@ -70,6 +70,8 @@ pub struct Writing<'a> {
     bones: Vec<Json>,
     rig_body_plan: Option<Json>,
     body_plan_bones: usize,
+    rig_homo: Option<Json>,
+    homo_bones: usize,
     smooth_angle: Option<f64>,
     collider: Option<&'static str>,
     wind: Option<Json>,
@@ -734,6 +736,23 @@ impl Writing<'_> {
         self.body_plan_bones = bone_count;
     }
 
+    /// Declares `"rig": { "homo": spec }` (zero-mesh corpus rig extraction) and records `bone_count`.
+    pub fn homo_rig(&mut self, rig_spec: Json, bone_count: usize) {
+        self.rig_homo = Some(rig_spec);
+        self.homo_bones = bone_count;
+    }
+
+    /// Writes one `"op": "homo_body"` part drawn in `role` with its parametric corpus shape spec.
+    pub fn homo_body_part(&mut self, name: &str, role: &str, shape: Json) -> Result<(), Error> {
+        let material = self.material(role)?;
+        self.parts.push(Json::obj([
+            ("name", Json::from(name)),
+            ("material", Json::from(material)),
+            ("shape", shape),
+        ]));
+        Ok(())
+    }
+
     /// Declares `"rig": { "body_plan": { "file": file, ... } }` for a file-based body plan.
     pub fn body_plan_file_rig(
         &mut self,
@@ -983,6 +1002,8 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
         bones: Vec::new(),
         rig_body_plan: None,
         body_plan_bones: 0,
+        rig_homo: None,
+        homo_bones: 0,
         smooth_angle: None,
         collider: None,
         wind: None,
@@ -1027,11 +1048,19 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
         top.push(("wind", wind));
     }
     let counts = Counts {
-        bones: if w.rig_body_plan.is_some() { w.body_plan_bones } else { w.bones.len() },
+        bones: if w.rig_homo.is_some() {
+            w.homo_bones
+        } else if w.rig_body_plan.is_some() {
+            w.body_plan_bones
+        } else {
+            w.bones.len()
+        },
         parts: w.parts.len(),
         clips: w.clips.len(),
     };
-    if let Some(bp_rig) = w.rig_body_plan {
+    if let Some(h_rig) = w.rig_homo {
+        top.push(("rig", Json::obj([("homo", h_rig)])));
+    } else if let Some(bp_rig) = w.rig_body_plan {
         top.push(("rig", Json::obj([("body_plan", bp_rig)])));
     } else if !w.bones.is_empty() {
         top.push(("rig", Json::obj([("bones", Json::Arr(w.bones))])));

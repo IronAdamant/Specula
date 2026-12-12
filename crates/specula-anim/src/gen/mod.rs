@@ -51,7 +51,7 @@ use crate::set::AnimSet;
 use crate::skeleton::{Pose, Skeleton};
 
 /// Generator kinds.
-pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism", "undulate", "flap", "glide"];
+pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism", "undulate", "flap", "glide", "expression"];
 /// Most keys a `keys` spec may list.
 pub const MAX_POSE_KEYS: usize = 256;
 /// Most bones a `chain` may simulate.
@@ -171,8 +171,9 @@ mod chain;
 mod mechanism;
 mod undulate;
 mod flap;
+mod expression;
 pub use flap::{cruise_speed_ms, pennycuick_freq_hz, stroke_angle_deg};
-use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism, undulate::undulate, flap::{flap, glide}};
+use {gait::gait, hover::hover, swing::swing, leap::leap, collapse::collapse, keyed::keyed, recoil::recoil, breathe::breathe, chain::chain, mechanism::mechanism, undulate::undulate, flap::{flap, glide}, expression::expression};
 
 /// Generates the clip a spec describes, for `skel`. Errors carry paths under `path`. Kinds that
 /// build on other clips (`chain`) need [`generate_in`].
@@ -309,11 +310,13 @@ struct Frame {
     d: Vec<Transform>,
     /// Per leg: ankle target (model space with the root at rest) and foot pitch (deg).
     feet: Vec<Option<(V3, f32)>>,
+    /// Optional per-leg foot world yaw (deg about +Y, 0.0 for straight locomotion).
+    foot_yaws: Vec<f32>,
 }
 
 impl Frame {
     fn new(bones: usize, legs: usize) -> Frame {
-        Frame { d: vec![Transform::IDENTITY; bones], feet: vec![None; legs] }
+        Frame { d: vec![Transform::IDENTITY; bones], feet: vec![None; legs], foot_yaws: vec![0.0; legs] }
     }
     fn rot(&mut self, b: usize, q: Q) {
         self.d[b].r = qmul(self.d[b].r, q);
@@ -862,7 +865,13 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
         let gp = if skel.parents[leg.thigh].is_some() { global(skel, &f.d, parent) } else { Affine::IDENTITY };
         // Solve in the thigh's parent space: rest vectors are in its units, so a scaled body
         // (crumbling, shrinking) stays consistent.
-        let q_foot_model = qmul(q_root, qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch));
+        let foot_yaw = f.foot_yaws.get(li).copied().unwrap_or(0.0);
+        let q_pitch = qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch);
+        let q_foot_model = if foot_yaw != 0.0 {
+            qmul(q_root, qmul(qaxis([0.0, 1.0, 0.0], foot_yaw), q_pitch))
+        } else {
+            qmul(q_root, q_pitch)
+        };
         let qp_model = rotation_of(&gp);
         let target = inverse(&gp).unwrap_or(Affine::IDENTITY).apply_point(target);
         let qp = QID;
@@ -917,7 +926,13 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
         for (li, leg) in body.legs.iter().enumerate() {
             let Some((target, pitch)) = f.feet[li] else { continue };
             let target_m = g_root.apply_point(math3::sub(target, skel.heads[0]));
-            let q_foot_model = qmul(q_root, qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch));
+            let foot_yaw = f.foot_yaws.get(li).copied().unwrap_or(0.0);
+            let q_pitch = qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch);
+            let q_foot_model = if foot_yaw != 0.0 {
+                qmul(q_root, qmul(qaxis([0.0, 1.0, 0.0], foot_yaw), q_pitch))
+            } else {
+                qmul(q_root, q_pitch)
+            };
             match &leg.solver {
                 LegSolver::Two => {}
                 LegSolver::Three(ch) => {
@@ -1002,7 +1017,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
     let mut o = Obj::new(spec, "", "a generator spec")?;
     let name = o.req_str("name")?.to_string();
     let kind = o.req_str("kind")?;
-    let enhanced_hint = kind == "gait" && ["pattern", "froude", "duties", "foot_posture", "spine_flex", "spine_lateral", "hip_height"].iter().any(|k| spec.get(k).is_some());
+    let enhanced_hint = kind == "gait" && ["pattern", "froude", "duties", "foot_posture", "spine_flex", "spine_lateral", "hip_height", "style", "turn_deg"].iter().any(|k| spec.get(k).is_some());
     // A chain takes its source's duration and loop mode unless told otherwise.
     let source = if kind == "chain" {
         let sp = o.at("source");
@@ -1099,7 +1114,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         None => parse_body(&mut o, skel, looping == LoopMode::Loop, enhanced_hint)?,
     };
     let mut out = match kind {
-        "gait" | "idle" => gait(&mut o, skel, &body, &times, duration, kind == "idle")?,
+        "gait" | "idle" => gait(&mut o, skel, &body, &times, duration, kind == "idle", looping)?,
         "hover" => hover(&mut o, skel, &body, &times, duration)?,
         "swing" => swing(&mut o, skel, &body, &times, duration)?,
         "leap" => leap(&mut o, skel, &body, &times, duration)?,
@@ -1111,6 +1126,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         "undulate" => undulate(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
         "flap" => flap(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
         "glide" => glide(&mut o, skel, &body, &times, duration, looping == LoopMode::Loop)?,
+        "expression" => expression(&mut o, skel, &body, &times, duration, looping)?,
         "chain" => {
             let (set, id) = source.expect("chain has a source");
             chain(&mut o, set, id, &times, duration, looping)?
