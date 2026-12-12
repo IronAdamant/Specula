@@ -629,8 +629,6 @@ fn a_one_per_cent_slide_fails_the_plans_largest_wheels() {
         radii_scaled(&mut j, 1.0 / 0.99, false);
         let slid = specula_anim::AnimSet::load(&j.to_string(), exact.skeleton.clone()).unwrap();
         let c = specula_anim::checks::check_rolling(&slid, "plan", slid.id("roll").unwrap(), &rules).checks[0].clone();
-        let v = detail_of(&c, "ground_speed_cm_s");
-        eprintln!("Froude {fr}: a 1% slide ({} cm/s) reads {} against {} (P_rot {}, P_trans {})", 0.01 * v, c.value, c.limit, detail_of(&c, "precision_rotation_cm_s"), detail_of(&c, "precision_translation_cm_s"));
         assert!(!c.passed, "Froude {fr}: a 1% slide passed: {c:?}");
     }
 }
@@ -704,7 +702,6 @@ fn the_players_figures_are_reported_and_never_gate() {
         }
     }
     let (said_rot, said_trans) = (detail_of(c, "player_rotation_cm_s"), detail_of(c, "player_translation_cm_s"));
-    eprintln!("the plan's 20 m roll at Froude 0.01: {} against {} cm/s; player_rotation_cm_s {said_rot} (recomputed {rotation}), player_translation_cm_s {said_trans} (recomputed {translation})", c.value, c.limit);
     assert!(rotation > 0.0 && (f64::from(said_rot) - rotation).abs() <= 1e-6 * rotation, "player_rotation_cm_s {said_rot} against {rotation}: {c:?}");
     assert!((f64::from(said_trans) - translation).abs() <= 1e-6 * translation, "player_translation_cm_s {said_trans} against {translation}: {c:?}");
     let by = (rules.rolling_cm_s).max(rules.rolling_ratio * detail_of(c, "hub_speed_cm_s"));

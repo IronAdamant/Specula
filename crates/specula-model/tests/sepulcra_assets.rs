@@ -174,7 +174,9 @@ fn builds_are_bit_identical_pinned() {
     assert_eq!(format!("{:016x}", h.finish()), PINNED, "Sepulcra asset hash changed");
 }
 
-const PINNED: &str = "5a6aeffb3bc6da5c";
+// (Moved on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
+// edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
+const PINNED: &str = "4e2882b2068159ef";
 
 /// Every enemy (and the fire) is rigged: each LOD carries skinning data, the rig stays within
 /// the crowd joint budget, and every bone moves some vertices.
@@ -367,7 +369,9 @@ fn procgen_assets_build_in_budget_and_pinned() {
 // way, so `grave_rock` and `ruined_wall` (and the plot, which places the rock) move; no mesh's
 // triangle count changed and each is still closed. With the mend switched off the hash before
 // it holds.)
-const PROCGEN_PINNED: &str = "48bdb121bb707c8f";
+// (And on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
+// edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
+const PROCGEN_PINNED: &str = "bf055dcc457b78c4";
 
 /// Foliage (M5): alpha-cutout cards swaying in the wind, with their budgets. A tuft is three
 /// upright quads (review R1: 4 mm boxes were 12 triangles a card, both broad faces shaded).
@@ -472,4 +476,6 @@ fn m4_exit_props_build_in_budget_and_pinned() {
 // (And on 2026-12-05, with `PROCGEN_PINNED`, for the mend of turned faces: the two statues' sculpts
 // move, keeping their triangle counts (984 and 1,124) and closed. With the mend switched off the
 // hash before it holds.)
-const M4_PINNED: &str = "c0923a6c6fa4e84f";
+// (And on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
+// edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
+const M4_PINNED: &str = "e7a42cd05bfff20b";

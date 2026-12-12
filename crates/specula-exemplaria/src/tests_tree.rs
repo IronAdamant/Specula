@@ -645,7 +645,6 @@ fn each_kinds_stump_stays_in_its_notes_range_over_120_seeds() {
             let q = stump_ratio(&m);
             (least, most) = (least.min(q), most.max(q));
         }
-        println!("{name}: {least:.4} to {most:.4}");
         assert!(least >= lo && most <= hi, "{name}: the stump ratio {least} to {most} over 120 seeds, outside its note's {lo} to {hi}");
     }
 }
@@ -699,7 +698,7 @@ fn the_largest_tree_with_the_thinnest_branches_is_closed() {
         for seed in 1..=3u64 {
             let m = whole(&r, Some(seed), &style).unwrap_or_else(|e| panic!("trunk {trunk} seed {seed}: {e}"));
             let (_, j) = m.extras.stats.iter().find(|(_, j)| j.get("op").and_then(|o| o.as_str()) == Some("tree")).unwrap();
-            println!("trunk {trunk} seed {seed}: open edges {}, branches {}, pruned {}, least radius {}", m.open_edges, j.get("branches").unwrap(), j.get("pruned").unwrap(), j.get("least_radius").unwrap());
+            assert!(j.get("branches").is_some() && j.get("pruned").is_some() && j.get("least_radius").is_some());
         }
     }
 }
@@ -737,7 +736,6 @@ fn capture_tree_species_when_requested() {
         let png = specula_core::png::encode_rgba8(sw, ph, &sheet, specula_core::deflate::Level::Fast);
         let out = dir.join(format!("{}.png", r.kind.name));
         std::fs::write(&out, &png).expect("write tree png");
-        println!("captured {} ({} x {}, {} KB)", out.display(), sw, ph, png.len() / 1024);
     }
 }
 

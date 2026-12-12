@@ -565,7 +565,8 @@ impl PartQem {
         let (p_new, raw_err) = q.optimal(self.pos[ui], self.pos[vi]);
 
         // Bounds guard: keep new vertex inside expanded part bounds, and don't pull extreme-face
-        // vertices inward past the bounds tolerance (even across chained collapses).
+        // vertices inward past the bounds tolerance (nor past a quarter of that axis's own span,
+        // so thin boxes/slabs never collapse across their thin axis into a wedge).
         let ext_mask = self.extreme_v[ui] | self.extreme_v[vi];
         for k in 0..3 {
             let bmin = f64::from(self.bounds0.min[k]);
@@ -573,10 +574,11 @@ impl PartQem {
             if p_new[k] < bmin - self.tol || p_new[k] > bmax + self.tol {
                 return None;
             }
-            if (ext_mask & (1 << (2 * k))) != 0 && p_new[k] > bmin + self.tol * 0.9 {
+            let axis_tol = (self.tol * 0.9).min(0.25 * (bmax - bmin));
+            if (ext_mask & (1 << (2 * k))) != 0 && p_new[k] > bmin + axis_tol {
                 return None;
             }
-            if (ext_mask & (1 << (2 * k + 1))) != 0 && p_new[k] < bmax - self.tol * 0.9 {
+            if (ext_mask & (1 << (2 * k + 1))) != 0 && p_new[k] < bmax - axis_tol {
                 return None;
             }
         }

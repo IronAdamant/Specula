@@ -573,23 +573,19 @@ All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spaw
   height)` are in the thing's own units (a cube's own box is 1, 1, 1 whatever its scale). A
   collider alone stands still; `.dynamic(mass_kg)` makes it fall, roll and be pushed;
   `.kinematic()` is moved by the rules: set its position each tick (`cx.set`), and it pushes
-  what it meets; it reads a velocity of zero, so keep its speed yourself. **A platform, a
-  lift, a bridge that slides**: `.carries()` after its collider word, and what rests on it
-  rides with it; without it friction alone moves what is on top (a box is dragged along, a
-  ball rolls behind and off the end). **Nothing bounces unless told**: `.bounce(0.5)` after a
+  what it meets; it reads a velocity of zero, so keep its speed yourself. **Moving platforms**:
+  `.carries()` after its collider carries whatever rests on it (without it, friction alone drags
+  boxes and rolls balls off). **Nothing bounces unless told**: `.bounce(0.5)` after a
   collider word, on either of the two things that meet (the larger counts). `.friction(0.3)`
-  likewise; it is 0.6 unless given, and two things that meet grip by the geometric mean of
-  theirs (0.6 against 0.15 is 0.3). Gravity is 9.81 m/s2 down. **Push a body** with `cx.push(id, dv)?` (it adds to its velocity: a force
+  defaults to 0.6; contact grip is the geometric mean. Gravity is 9.81 m/s2 down. **Push a body** with `cx.push(id, dv)?` (it adds to its velocity: a force
   held is `acceleration * cx.dt()` each tick; never set the whole `body` to push, which
   stops its spin). Read a body with `cx.entity(id)?` (`.position()`, `.velocity()`,
   `.rotation_deg()`); what is near with `cx.query_near("tag", at, radius, 16)?`; **what
   touches any thing now** with `cx.touching(id)?` (ids; "is it on the ground").
-- **What it will do, so that it need not be measured**: a ball on a surface rolls, and
-  rolling takes its share: a push of `a` moves a resting ball on the ground at `a * 5/7`
-  (push by `a * 7/5` there for `a`; in the air a push of `a` is `a`). Nothing slows a thing
-  in the air; on the ground a rolling ball slows only gently and a sliding box stops by
-  friction. A thing slower than 0.05 m/s for half a second sleeps until it is touched or
-  pushed. **Order in a tick**: the rules run, then physics moves things. So what the rules
+- **Physics behaviour**: a resting ball rolls at `a * 5/7` under a push `a` (push `a * 7/5` on
+  the ground; `a` in air). Air has no drag; rolling balls slow gently, sliding boxes stop by
+  friction, and bodies under 0.05 m/s for 0.5 s sleep until touched or pushed. **Order in a
+  tick**: the rules run, then physics moves things. So what the rules
   read (`cx.entity`) is where the last tick left things, a thing spawned or placed in a tick
   is first moved after it, and what the rules keep in their state is one step behind a
   thing's place at the end of that tick.
@@ -617,12 +613,11 @@ All of it is a spawn, in the module's `start` or `tick` (`use specula_sdk::{Spaw
   `vibrato`, `arp`, `filters`, `fx`, `repeat`; a source `wave` (`sine`, `square`, `saw`,
   `triangle`, `noise` with a `color`), `freq`, `duty`, `partials`, `fm`, `unison`, `phase`;
   a filter is `{"type", "cutoff", "q"}` (`lowpass`, `highpass`, `bandpass`, `notch`, `lp1`,
-  `hp1`); an fx `{"type": ...}` (`distort`, `bitcrush`, `delay`, `reverb`, `tremolo`). A
-  field not there is refused by name, with what the place takes. `specula call audio_preview '{"path": "assets/sounds/bounce.json"}'` measures one without
+  `hp1`); an fx `{"type": ...}` (`distort`, `bitcrush`, `delay`, `reverb`, `tremolo`). Unknown
+  fields are refused by name. `specula call audio_preview '{"path": "assets/sounds/bounce.json"}'` measures one without
   playing it. **Each sound as a WAV file**: `specula run . --ticks 0 --sounds sounds` writes
   `sounds/NAME.wav` for every recipe, with no engine started. A sound with no file plays nothing and changes nothing: `specula run` names it. The player's
-  `volume` setting scales everything played (the engine does it, on the master bus: no rule is
-  needed, and 0 is silence); a run with no window plays nothing aloud.
+  `volume` scales the master bus automatically (0 is silence); headless runs are silent.
 - **Effects**: `.field("vfx", "fire")`; with numbers `.field("vfx", Value::parse_json(r#"{"effect":
   "explosion", "args": {"radius": 1}}"#)?)`. `specula call effectus_list '{}'` names them (fire,
   smoke, explosion, sparks...); `effectus_get` gives one's numbers and cost.
@@ -677,10 +672,9 @@ large front view: `"views": ["front"], "tile": 512`. For several models in one i
   rotate above. A round solid by name is thousands of triangles unless told: `"detail": 16`
   for a small prop.
 - **A soft edge** on a raised figure: `"raise": {"as": "bevelled", "thickness": T, "width":
-  W, "round": true}` or `{"as": "pillow", "thickness": T, "rise": R, "inset": I}`. Every figure
-  takes it, points and notches too (a heart, a crescent, a star, a dart): a few hundredths of
-  its width. A body rounded all over, with no flat face, is a sculpt
-  (`model_schema '{"of": "sdf"}'`).
+  W, "round": true}` or `{"as": "pillow", "thickness": T, "rise": R, "inset": I}` (works on
+  points/notches too: heart, star, crescent, dart — a few hundredths of width). For all-over
+  rounding without flat faces, use a sculpt (`model_schema '{"of": "sdf"}'`).
 - **A budget**: `"budget": {"max_triangles": N}` in a recipe refuses a build over it, with the
   count.
 - **A body** (bones with flesh): a section may differ front and back, sit off its bone and

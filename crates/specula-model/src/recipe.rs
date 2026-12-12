@@ -2523,6 +2523,7 @@ impl AnalyticSkin {
 struct FieldNormals {
     flesh: std::sync::Arc<crate::caro::Flesh>,
     to_part: Affine,
+    all_lods: bool,
 }
 
 impl FieldNormals {
@@ -2570,8 +2571,8 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-        if shade_field {
-            if let Some(field) = &info.field {
+        if let Some(field) = &info.field {
+            if shade_field || field.all_lods {
                 field.shade(&mut m, tally, path)?;
             }
         }
@@ -2718,11 +2719,11 @@ fn build_parts(
                 let (field, homo_skin) = if coarse {
                     (None, None)
                 } else if node.op == "body" {
-                    (Some(FieldNormals { flesh: std::sync::Arc::new(ctx.body_plan(node)?.flesh), to_part: Affine::IDENTITY }), None)
+                    (Some(FieldNormals { flesh: std::sync::Arc::new(ctx.body_plan(node)?.flesh), to_part: Affine::IDENTITY, all_lods: true }), None)
                 } else if node.op == "homo" {
                     let (_, homo, _, plan) = ctx.person(node)?;
                     let flesh = std::sync::Arc::new(plan.flesh);
-                    let field = Some(FieldNormals { flesh: std::sync::Arc::clone(&flesh), to_part: Affine::IDENTITY });
+                    let field = Some(FieldNormals { flesh: std::sync::Arc::clone(&flesh), to_part: Affine::IDENTITY, all_lods: false });
                     let homo_skin = if recipe.rig.is_some() {
                         let names: Vec<String> = plan.defs.into_iter().map(|d| d.name).collect();
                         let hf = crate::homo::Field::from_parts((*flesh).clone(), names);

@@ -878,18 +878,18 @@ that body the cut a fifth down the arm meets the trunk (inferred from the length
 | hand length (wrist centre to fingertip) | corpus | -4.6% to +1.5% | -4.6%, female tallest 1.829 m lightest 54.8 kg |
 | hand breadth (at the knuckles) | corpus | -1.9% to +2.4% | +2.4%, female tallest 1.829 m lightest 54.8 kg |
 | hand girth (at the knuckles) | corpus | -0.4% to +1.1% | +1.1%, median man, thighs +3 hips -3 |
-| fingers' breadth halfway from the knuckles to the tip | reference | -11.6% to -6.0% | -11.6%, female tallest 1.829 m lightest 54.8 kg |
-| fingers' thickness halfway from the knuckles to the tip | reference | -66.2% to -61.1% | -66.2%, female tallest 1.829 m lightest 54.8 kg |
+| fingers' breadth halfway from the knuckles to the tip | reference | -12.5% to -6.7% | -12.5%, female shortest heaviest, waist +3 |
+| fingers' thickness halfway from the knuckles to the tip | reference | -66.2% to -61.6% | -66.2%, female tallest 1.829 m lightest 54.8 kg |
 | shoulder girth (arms hanging) | corpus | +4.7% to +13.7% | +13.7%, female tallest 1.829 m heaviest 136.1 kg |
-| crotch length, front of the waist to the back | corpus | -20.4% to -2.6% | -20.4%, female shortest 1.409 m heaviest 80.9 kg |
-| crotch length, behind | corpus | -26.8% to -11.9% | -26.8%, female shortest 1.409 m lightest 32.6 kg |
+| crotch length, front of the waist to the back | corpus | -20.8% to -2.6% | -20.8%, female shortest heaviest, waist +3 |
+| crotch length, behind | corpus | -26.8% to -17.2% | -26.8%, female shortest 1.409 m lightest 32.6 kg |
 | buttocks behind the small of the back | reading | -1.5 to 2.1 cm | |
 | chest in front of the waist | reading | -1.1 to 2.6 cm | |
 | shoulder blades behind the small of the back | reading | -1.2 to 2.7 cm | |
-| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +277.8% | +277.8%, female shortest heaviest, waist +3 | gauge failure, not the arm's measure (the cut meets the trunk; inferred, not looked at) |
+| upper arm girth under the shoulder (a fifth down the bone) | reference | -8.6% to +288.4% | +288.4%, female shortest heaviest, waist +3 | gauge failure, not the arm's measure (the cut meets the trunk; inferred, not looked at) |
 | knee girth at the knee joint | reference | -5.7% to +6.3% | +6.3%, female tallest 1.829 m heaviest 136.1 kg |
 | calf depth (front to back) at the calf station | reference | -0.0% to +1.3% | +1.3%, female shortest 1.409 m lightest 32.6 kg |
-| foot length | corpus | +0.0% to +3.8% | +3.8%, female shortest heaviest, waist +3 |
+| foot length | corpus | +0.0% to +2.9% | +2.9%, female tallest 1.829 m lightest 54.8 kg |
 | foot breadth | corpus | -0.0% to +20.9% | +20.9%, female shortest 1.409 m heaviest 80.9 kg |
 | ankle breadth (malleoli) | corpus | +13.6% to +27.6% | +27.6%, female shortest 1.409 m heaviest 80.9 kg |
 

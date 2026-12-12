@@ -88,7 +88,8 @@ fn hash_is_pinned() {
     assert_eq!(format!("{:016x}", m.hash), PINNED_PILLAR_HASH, "LOD0 hash {:016x}", m.lods[0].content_hash());
 }
 
-const PINNED_PILLAR_HASH: &str = "91c049731f0ae3aa";
+// Updated for Wave 3A QEM `lod.rs` + thin-axis bounds guard (LOD0 hash 171cf53547bd2f7f unchanged).
+const PINNED_PILLAR_HASH: &str = "a53d133514aaf98b";
 
 /// Small bevelled parts can't be clustered (each part's cell is capped by its size), so a far
 /// LOD that clustering can't make comes from the recipe rebuilt coarse: no bevels, half the
@@ -789,7 +790,7 @@ fn a_bodys_normals_are_charged_before_they_are_taken() {
         crate::caro::Bone { forms: Vec::new(), head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 3.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
     ];
     let flesh = crate::caro::Flesh::jointed(&bones, &[], 0.02, 0.05, &crate::caro::joints_of(&bones, &[None, Some(0)])).unwrap();
-    let field = FieldNormals { flesh: std::sync::Arc::new(flesh), to_part: Affine::IDENTITY };
+    let field = FieldNormals { flesh: std::sync::Arc::new(flesh), to_part: Affine::IDENTITY, all_lods: true };
     let mut m = MeshData { positions: vec![[0.09, 0.25, 0.0], [0.0, 0.5, 0.08], [0.0, 0.75, -0.07], [0.0, 1.06, 0.0]], ..MeshData::default() };
     m.normals = vec![[1.0, 0.0, 0.0]; m.positions.len()];
     let mut near = Vec::new();

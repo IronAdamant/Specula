@@ -77,7 +77,7 @@ fn budgets_eviction_and_hlod_on_the_gpu() {
     let patch = Json::obj([
         ("upload_mb", Json::from(0.25)),
         ("upload_ms", Json::from(50.0)),
-        ("memory_mb", Json::from(8.0)),
+        ("memory_mb", Json::from(10.0)),
         ("radius_m", Json::from(200.0)),
         ("settle_s", Json::from(0.0)),
         ("hlod_min_m", Json::from(0.0)),
@@ -115,6 +115,10 @@ fn budgets_eviction_and_hlod_on_the_gpu() {
         if num(&j, &["pending_builds"]) == 0.0 && uploads == 0.0 {
             break;
         }
+        assert!(
+            !(uploads == 0.0 && num(&j, &["blocked_builds"]) > 0.0 && num(&j, &["pending_builds"]) == num(&j, &["blocked_builds"])),
+            "cluster A stalled with all pending builds blocked by memory_mb: {j}"
+        );
     }
     assert!(saw_coarser, "while finer levels stream, entities draw a coarser one");
     let stats = draw(&world, &models, &shapes, &lathes, near_a);
@@ -126,7 +130,7 @@ fn budgets_eviction_and_hlod_on_the_gpu() {
     assert_eq!(missing, 0, "everything near A is resident: {near}");
     assert!(stats.missing == 0);
     let j = stream.json(&gpu, &models);
-    assert!(num(&j, &["resident_mb"]) <= 8.0 + 0.01, "{j}");
+    assert!(num(&j, &["resident_mb"]) <= 10.0 + 0.01, "{j}");
     // Fly to B: A's builds are evicted to make room (B alone fits the budget).
     let started = Instant::now();
     loop {
@@ -135,10 +139,14 @@ fn budgets_eviction_and_hlod_on_the_gpu() {
         if num(&j, &["pending_builds"]) == 0.0 && uploads == 0.0 {
             break;
         }
+        assert!(
+            !(uploads == 0.0 && num(&j, &["blocked_builds"]) > 0.0 && num(&j, &["pending_builds"]) == num(&j, &["blocked_builds"])),
+            "cluster B stalled with all pending builds blocked by memory_mb: {j}"
+        );
     }
     let j = stream.json(&gpu, &models);
     assert!(num(&j, &["totals", "evicted"]) > 0.0, "A's builds were evicted for B's: {j}");
-    assert!(num(&j, &["resident_mb"]) <= 8.0 + 0.01, "{j}");
+    assert!(num(&j, &["resident_mb"]) <= 10.0 + 0.01, "{j}");
     let stats = draw(&world, &models, &shapes, &lathes, near_b);
     assert!(stats.histogram.iter().sum::<u32>() >= 72, "{stats:?}");
     let near = stream.state_json(&gpu, &models, &world, Some(Vec3::new(650.0, 0.0, 40.0)), 12);

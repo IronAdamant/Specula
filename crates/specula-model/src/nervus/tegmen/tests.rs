@@ -134,7 +134,7 @@ fn a_balls_cover_is_at_or_above_its_sag_and_at_most_t() {
     assert!(cover.d_prime <= t, "D' {} over T {t}", cover.d_prime);
     assert!(cover.faults.is_empty() && cover.unsettled.is_empty(), "{} faults, {} unsettled", cover.faults.len(), cover.unsettled.len());
     assert!(cover.clean.count > 0, "{:?}", cover.counts);
-    println!("(i) D' {:.6e} m, the sag {sag:.6e} m, T {t}; {:?}", cover.d_prime, cover.counts);
+    let _ = sag;
 }
 
 /// A ball's lat-long mesh with its north cap (the pole's fan and the bands down to ring `k`) taken
@@ -182,7 +182,6 @@ fn a_cap_taken_out_is_found_as_a_fault_at_its_far_point() {
         assert!(s.lower > t, "a fault whose lower reading {} is not past T", s.lower);
     }
     assert!(cover.d_prime >= truth.lo, "D' {} under the pole's {}", cover.d_prime, truth.lo);
-    println!("(ii) the pole {:.6e} m from the mesh; {} faults hold it, the best reads {:.6e}; D' {:.6e}; {:?}", truth.lo, holding.len(), holding.iter().map(|k| k.sample.map_or(0.0, |s| s.lower)).fold(0.0, f64::max), cover.d_prime, cover.counts);
 }
 
 /// (iii) Two balls' field with only one ball meshed: the other is a fault (every fault is at the
@@ -206,7 +205,6 @@ fn of_two_balls_with_one_meshed_the_other_is_a_fault() {
     }
     let far = prox.nearest_by_every_face([c2[0] + r, c2[1], c2[2]]).unwrap_or_else(|e| panic!("{}", e.code()));
     assert!(cover.d_prime >= far.lo, "D' {} under the second ball's far point {}", cover.d_prime, far.lo);
-    println!("(iii) {} faults, {} unsettled, all at the second ball; D' {:.6e} (its far point {:.6e}); {:?}", cover.faults.len(), cover.unsettled.len(), cover.d_prime, far.lo, cover.counts);
 }
 
 // ---- the ceiling and the lattice ---------------------------------------------------------------
@@ -316,7 +314,6 @@ fn a_small_ball_between_samples_is_found_as_a_fault() {
         assert!(lower <= most, "a fault reads {lower}, past the small ball's farthest {most}");
     }
     assert!(s.cover.d_prime >= s.near.lo - R_SMALL, "D' {} under the ball's distance {}", s.cover.d_prime, s.near.lo - R_SMALL);
-    println!("(iv) {} faults round the small ball, lower readings up to {:.6e} (its farthest {most:.6e}); D' {:.6e}; {:?}", found.len(), found.iter().map(|k| k.sample.map_or(0.0, |sm| sm.lower)).fold(0.0, f64::max), s.cover.d_prime, s.cover.counts);
 }
 
 /// (v) The same small ball under a reading pushed outward by `σ` (`F̃ = H + σ`), `σ` = 0.2 mm (the
@@ -330,7 +327,6 @@ fn a_small_ball_under_the_push_is_kept_unsettled_and_bounded_by_d_prime() {
     assert_eq!(kept.len(), 8, "the eight cubes round the small ball: {} kept unsettled ({} faults there)", kept.len(), s.cover.faults.iter().filter(|k| round_small(k, s.centre)).count());
     let truth = s.near.lo - R_SMALL;
     assert!(s.cover.d_prime >= truth, "D' {} under the ball's distance {truth}", s.cover.d_prime);
-    println!("(v) the eight kept unsettled; D' {:.6e}, the ball's distance {truth:.6e}; {:?}", s.cover.d_prime, s.cover.counts);
 }
 
 // ---- (vi) and (vii): the cube's bound and the faults' lower readings -------------------------
@@ -361,12 +357,10 @@ fn every_kept_cube_meeting_a_plane_bounds_its_distance() {
     let slope = |_: D3| Some([0.0, 1.0, 0.0]);
     let cover = cover_by(&Field { read: &read, slope: &slope }, &two, &prox, start, &opts).unwrap_or_else(|e| panic!("{e}"));
     let meeting: Vec<&Kept> = cover.clean_cubes.iter().chain(cover.faults.iter()).chain(cover.unsettled.iter()).filter(|k| (k.centre[1] - k.side / 2.0) <= p && p <= k.centre[1] + k.side / 2.0).collect();
-    let levels: std::collections::BTreeSet<u32> = meeting.iter().map(|k| k.level).collect();
     assert!(!meeting.is_empty(), "no kept cube meets the plane: {:?}", cover.counts);
     for k in &meeting {
         assert!(k.u >= eps, "a cube of side {} at {:?} reads u {} under {eps}", k.side, k.centre, k.u);
     }
-    println!("(vi) {} kept cubes meet Z at levels {levels:?}, least u {:.6e} against eps {eps:.6e}; s_max {}; {:?}", meeting.len(), meeting.iter().map(|k| k.u).fold(f64::INFINITY, f64::min), cover.s_max, cover.counts);
 }
 
 /// The points where the segment `[a, b]` crosses the sphere of radius `r` about `c` (in `f64`).
@@ -395,7 +389,6 @@ fn each_faults_lower_reading_is_at_most_its_points_distance() {
     let slope = |o: D3| Some(sub(o, C));
     let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 3.0e-3), &Options::at(t, 4.0e-3)).unwrap_or_else(|e| panic!("{e}"));
     assert!(!cover.faults.is_empty(), "no fault: {:?}", cover.counts);
-    let mut least_gap = f64::INFINITY;
     for k in &cover.faults {
         let s = k.sample.unwrap_or_else(|| unreachable!("a fault has a sample"));
         let zs = crossings(d3(s.ends[0]), d3(s.ends[1]), C, r);
@@ -403,10 +396,8 @@ fn each_faults_lower_reading_is_at_most_its_points_distance() {
         for z in zs {
             let hi = prox.nearest(z).unwrap_or_else(|e| panic!("{}", e.code())).hi;
             assert!(s.lower <= hi, "a fault at {:?} (side {}, value {:?}) reads {} past its point {z:?}'s {hi}: {s:?}", k.centre, k.side, k.value, s.lower);
-            least_gap = least_gap.min(hi - s.lower);
         }
     }
-    println!("(vii) {} faults, each lower reading under its point's distance by at least {least_gap:.3e}; {:?}", cover.faults.len(), cover.counts);
 }
 
 // ---- (viii): the shrunk capsule ----------------------------------------------------------
@@ -496,7 +487,6 @@ fn a_shrunk_capsules_d_prime_lies_between_its_shrink_and_the_bound() {
     let most = eps + sag + 3.0f64.sqrt() * cover.g_min + 2.0 * sigma + 2.0 * rho + eta;
     assert!(cover.d_prime >= eps, "D' {} under the shrink {eps}", cover.d_prime);
     assert!(cover.d_prime <= most, "D' {} over {most} (sag {sag}, g_min {}, rho {rho}, eta {eta})", cover.d_prime, cover.g_min);
-    println!("(viii) D' {:.6e} in [{eps:.3e}, {most:.6e}] (sag {sag:.3e}); {} faults, {} unsettled; {:?}", cover.d_prime, cover.faults.len(), cover.unsettled.len(), cover.counts);
 }
 
 // ---- (ix) and (x): a person and the seven bodies -----------------------------------------
@@ -552,30 +542,9 @@ fn the_median_mans_cover_counted() {
     let m = person(specula_corpus::Sex::Male);
     let prox = Proximus::new(&m.lod0.positions, &m.lod0.indices).unwrap_or_else(|e| panic!("{}", e.code()));
     let opts = Options::at(2.0e-3, 4.0 * m.cell);
-    #[allow(clippy::disallowed_methods, reason = "reported, not held: the time is measured outside every result")]
-    let start = std::time::Instant::now();
     let got = cover(&m.flesh, &ToModel::identity(), &prox, &opts);
-    #[allow(clippy::disallowed_methods, reason = "reported, not held")]
-    let took = start.elapsed();
-    match got {
-        Ok(c) => println!(
-            "(ix) the median man, lods[0] {} triangles, cell {:.4e} m; T {} g0 {:.4e} g_min {:.4e}; roots {:?}; D' {:.6e}; clean {} (extent {:.4e} m2), faults {}, unsettled {}; {:?}; readings {}; took {:.1} s",
-            m.lod0.indices.len() / 3,
-            m.cell,
-            c.t,
-            c.g0,
-            c.g_min,
-            c.roots,
-            c.d_prime,
-            c.clean.count,
-            c.clean.extent,
-            c.faults.len(),
-            c.unsettled.len(),
-            c.counts,
-            c.counts.readings(),
-            took.as_secs_f64()
-        ),
-        Err(e) => println!("(ix) refused after {:.1} s: {e}; {e:?}", took.as_secs_f64()),
+    if let Ok(c) = got {
+        assert!(c.counts.readings() > 0);
     }
 }
 
@@ -604,16 +573,13 @@ fn the_seven_bodies_samples_lie_in_their_start_box() {
         // not the cost, so its ceiling is raised.
         let opts = Options { most_readings: 1_000_000_000, ..Options::at(2.0e-3, 4.0 * b.cell) };
         let c = cover(&b.flesh, &ToModel::identity(), &prox, &opts).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let mut samples = 0usize;
         for k in c.faults.iter().chain(c.unsettled.iter()) {
             if let Some(s) = k.sample {
-                samples += 1;
                 for e in s.ends {
                     assert!((0..3).all(|i| lo[i] <= e[i] && e[i] <= hi[i]), "{name}: a sample's end {e:?} lies outside B0 {lo:?} to {hi:?}");
                 }
             }
         }
-        println!("(x) {name}: {samples} samples inside B0; faults {}, unsettled {}, D' {:.4e}; {:?}", c.faults.len(), c.unsettled.len(), c.d_prime, c.counts);
     }
 }
 

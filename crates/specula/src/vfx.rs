@@ -2312,6 +2312,11 @@ impl Vfx {
                 }
             }
             if let Some(t) = waiting {
+                // One nowhere near the view is as good as culled (a capture never waits for it).
+                if !near_view(world, e, spec, view) {
+                    report.culled += 1;
+                    continue;
+                }
                 report.not_drawn += 1;
                 let textures = &self.textures;
                 report.problem(|m| {
