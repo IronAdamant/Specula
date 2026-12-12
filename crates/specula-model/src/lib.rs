@@ -121,13 +121,14 @@ pub mod shape;
 pub mod style;
 pub mod terrain;
 pub mod texgraph;
+pub mod tree;
 pub mod work;
 
 pub use collider::{Collider, ColliderKind};
 pub use error::{ErrorCode, Reasons, RecipeError};
 pub use mesh::{Bounds, MeshData, MeshError, MeshErrorCode, Part};
 pub use made::{Made, MAX_MADE};
-pub use recipe::{schema as recipe_schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
+pub use recipe::{schema as recipe_schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES};
 pub use recipe::{build, build_recipe, shape_fields, BuildParams, Model, Specimens, ModelExtras, PaintEdit, Recipe, Round, Wind, WindDef, MAX_ABOUT_CHARS, MAX_BUILD_WORK, MAX_PAINT_EDITS, MAX_PERSON_SEARCH_WORK, MAX_ROUND, PAINT_RADIUS, PAINT_REACH};
 pub use rig::{Bone, Rig, RigError};
 pub use shape::Shape;

@@ -4,8 +4,11 @@
 //! used to learn the format one refusal at a time or from a design document.
 //!
 //! Two answers: with nothing named, the whole format on a line a shape and a line an operation,
-//! with an example that builds ([`SCHEMA_EXAMPLE`]), under [`SCHEMA_FIRST_BYTES`]; with a shape's,
-//! an operation's or a generator's name, every field it takes with what each takes.
+//! the generators by name with what each makes, and an example that builds ([`SCHEMA_EXAMPLE`]),
+//! under [`SCHEMA_FIRST_BYTES`] with [`SCHEMA_FIRST_HEADROOM`] to spare; with a shape's, an
+//! operation's or a generator's name, every field it takes with what each takes, under
+//! [`SCHEMA_OF_BYTES`]. A generator's fields are said only there: each generator's line of fields
+//! is long, and one more generator in the first answer took it over its ceiling (the tree, 2026-12-10).
 
 use specula_core::Json;
 
@@ -14,6 +17,14 @@ use super::{Field, Kind, OPS, OUTLINE, SHAPES};
 
 /// The most the first answer may be, as compact JSON (held by a test).
 pub const SCHEMA_FIRST_BYTES: usize = 8 * 1024;
+
+/// What the first answer keeps free under [`SCHEMA_FIRST_BYTES`] (held by a test), so that a new
+/// shape, operation or generator does not take it over: detail goes under `of`, and the ceiling
+/// does not move.
+pub const SCHEMA_FIRST_HEADROOM: usize = 512;
+
+/// The most one answer under `of` may be, as compact JSON (held by a test for every name).
+pub const SCHEMA_OF_BYTES: usize = 8 * 1024;
 
 /// A whole recipe that builds under any style that has a material called `metal`: a token with a
 /// hole through it, standing upright on the ground. (A test builds it, so it cannot rot.)
@@ -91,7 +102,7 @@ const PART_ABOUT: &[(&str, &str)] = &[
     ("when", "an expression: the part is built only when it is not 0"),
     ("shape", "one shape: {\"op\": NAME, ...its fields} (one of shape, include, generate)"),
     ("include", "another recipe's path, built in as this part"),
-    ("generate", "a generator: {\"op\": building | scatter | terrain, ...}"),
+    ("generate", "a generator: {\"op\": a name of `generators`, ...its fields}"),
     ("params", "{name: expression}: an included recipe's parameters"),
     ("ops", "operations applied in order: [{\"op\": NAME, ...its fields}]"),
     ("smooth_angle", "as the recipe's, for this part; given here it also smooths a faceted library solid"),
@@ -110,23 +121,32 @@ const OPS_ABOUT: &[(&str, &str)] = &[
     ("move", "moves it, in metres"),
     ("rotate", "turns it by degrees about X, then Y, then Z, about the origin or `pivot`"),
     ("scale", "scales it about the origin or `pivot`"),
-    ("mirror", "mirrors it across the plane where `axis` (x unless given) is 0, keeping both halves unless `keep` is false"),
-    ("array", "`count` copies, each `offset` further along"),
-    ("radial", "`count` copies round `axis` through the origin (Y unless given), spread over `angle` degrees (360: evenly round)"),
-    ("subdivide", "splits every triangle into four, `levels` times: a flat-sided shape needs it before a bend, a twist or a displacement has anything to move"),
+    ("mirror", "mirrors it across the plane `axis` = 0, keeping both halves unless `keep` is false"),
+    ("array", "repeats it `count` times, `offset` apart"),
+    ("radial", "repeats it `count` times round `axis` through the origin (Y unless given), over `angle` degrees (360: evenly)"),
+    ("subdivide", "splits every triangle in four, `levels` times: a bend, twist or displace moves a flat-sided shape only after it"),
     ("displace", "moves the surface along its normals by up to `amount` metres of noise, `scale` metres across"),
-    ("taper", "scales the two other coordinates along `axis` (Y unless given): by `from` at its lowest point, `to` at its highest"),
+    ("taper", "scales the other two axes along `axis` (Y unless given): by `from` at its lowest, `to` at its highest"),
     ("twist", "turns it about Y by `deg_per_m` degrees for each metre of height"),
     ("lean", "shears it: `x` and `z` metres sideways for each metre of height"),
     ("bend", "curves an upright shape toward +X, about the Z axis, by `deg_per_m` degrees for each metre of height (subdivide first)"),
-    ("weld", "merges vertices nearer than `eps` and drops the triangles that collapse"),
+    ("weld", "merges vertices nearer than `eps`, dropping collapsed triangles"),
     ("color", "paints it one colour: a palette name of the style or \"#rrggbb\""),
-    ("gradient", "a colour running `from` one `to` another along `axis`"),
-    ("bands", "bands of `colors`, each `width` metres thick, along `axis`"),
-    ("noise_tint", "lighter and darker patches, by `amount`, `scale` metres across"),
+    ("gradient", "shades it `from` one colour `to` another along `axis`"),
+    ("bands", "stripes it in `colors`, `width` metres thick, along `axis`"),
+    ("noise_tint", "mottles it by `amount`, in patches `scale` metres across"),
     ("ao", "darkens hollows and creases, by `amount`"),
     ("ground_shade", "darkens toward the ground, by `amount`, fading out by `height` metres up"),
-    ("bevel_tint", "the colour the bevels made on this part take"),
+    ("bevel_tint", "colours the bevels made on this part"),
+];
+
+/// What each generator makes, in a few words (every name of [`GENERATORS`], held by a test): the
+/// first answer lists generators by these, and a generator's fields are said under `of`.
+const GENERATORS_ABOUT: &[(&str, &str)] = &[
+    ("building", "a building on a plan: floors, walls, windows, doors, a roof"),
+    ("scatter", "items strewn over an area, apart by a least distance"),
+    ("terrain", "a ground of heights from layers of noise"),
+    ("tree", "a tree from its numbers: trunk, branches, root flare, leaf cards"),
 ];
 
 /// What a field takes, in a word or two (a plain number says nothing).
@@ -194,22 +214,32 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             ("part", about(PART_ABOUT)),
             ("shapes", lines(SHAPES)),
             ("ops", Json::arr(OPS.iter().map(|(n, f)| Json::from(format!("{}. It {}", line(n, f), OPS_ABOUT.iter().find(|(a, _)| a == n).map_or("", |(_, what)| *what)))))),
-            ("generators", lines(GENERATORS)),
-            ("outline", Json::from(format!("an outline is one object with one way of saying it, of: {}", OUTLINE.iter().map(|f| f.name).collect::<Vec<_>>().join(", ")))),
+            ("generators", about(GENERATORS_ABOUT)),
             ("example", example),
-            ("more", Json::from("model_schema {\"of\": NAME} says every field of one shape, operation or generator (or of: outline, part, recipe) with what each takes. A refusal from model_build names the field and what the shape accepts.")),
+            ("more", Json::from("model_schema {\"of\": NAME} says every field of one shape, operation or generator (a generator's fields are said only there; or of: outline, part, recipe) with what each takes. A refusal from model_build names the field and what the shape accepts.")),
         ]));
     };
     let fields_about = |table: &[(&str, &str)], kind: &str| Json::obj([("kind", Json::from(kind)), ("name", Json::from(kind)), ("fields", about(table))]);
     match name {
         "recipe" => return Ok(fields_about(TOP_ABOUT, "recipe")),
         "part" => return Ok(fields_about(PART_ABOUT, "part")),
-        "outline" => return Ok(one("outline", "outline", OUTLINE)),
+        "outline" => {
+            // The line the first answer carried before it moved here (2026-12-11, for its headroom).
+            let mut out = one("outline", "outline", OUTLINE);
+            out.set("line", Json::from(format!("an outline is one object with one way of saying it, of: {}", OUTLINE.iter().map(|f| f.name).collect::<Vec<_>>().join(", "))));
+            return Ok(out);
+        }
         _ => {}
     }
     for (kind, table) in [("shape", SHAPES), ("op", OPS), ("generator", GENERATORS)] {
         if let Some((n, fields)) = table.iter().find(|(n, _)| *n == name) {
             let mut out = one(kind, n, fields);
+            if kind == "generator" {
+                // What it makes, and its line of fields: what the first answer said of it before
+                // generators were listed there by name.
+                out.set("makes", Json::from(GENERATORS_ABOUT.iter().find(|(a, _)| a == n).map_or("", |(_, what)| *what)));
+                out.set("line", Json::from(line(n, fields)));
+            }
             if name == "sdf" {
                 // A sculpt's tree: its nodes by what each needs, what all of them may take, and
                 // one that builds.
@@ -259,6 +289,88 @@ mod tests {
         assert_eq!(said(TOP_ABOUT), TOP_FIELDS, "a recipe's fields and what is said of them have drifted apart");
         assert_eq!(said(PART_ABOUT), PART_FIELDS, "a part's fields and what is said of them have drifted apart");
         assert_eq!(said(OPS_ABOUT), crate::recipe::op_names(), "the operations and what is said of them have drifted apart");
+        assert_eq!(said(GENERATORS_ABOUT), crate::recipe::procgen::generator_names(), "the generators and what is said of them have drifted apart");
+    }
+
+    /// The first answer keeps [`SCHEMA_FIRST_HEADROOM`] free under its ceiling, so that the next
+    /// shape or generator does not take it over.
+    #[test]
+    fn the_first_answer_keeps_its_headroom() {
+        let len = schema(None).unwrap().to_string().len();
+        assert!(
+            len <= SCHEMA_FIRST_BYTES - SCHEMA_FIRST_HEADROOM,
+            "the first answer is {len} bytes, over {} ({SCHEMA_FIRST_BYTES} less {SCHEMA_FIRST_HEADROOM} of headroom): shorten the first answer or move detail under `of`; do not raise the ceiling",
+            SCHEMA_FIRST_BYTES - SCHEMA_FIRST_HEADROOM
+        );
+    }
+
+    /// Every operation's line is its name, its fields, then a sentence "It ..." whose verb is the
+    /// operation's own (a word ending in `s`, not the name of an operation or of a field): a
+    /// description that is not a verb phrase ("It `count` copies", "It bands of ...", "It the
+    /// colour ...") reads wrongly after "It" and fails here.
+    #[test]
+    fn every_operations_line_reads_as_a_sentence() {
+        let first = schema(None).unwrap();
+        let rows: Vec<&str> = first.get("ops").and_then(|v| v.as_array()).expect("no ops").iter().map(|r| r.as_str().unwrap()).collect();
+        let nouns: Vec<&str> = OPS.iter().flat_map(|(n, f)| std::iter::once(*n).chain(f.iter().map(|f| f.name))).collect();
+        assert_eq!(rows.len(), OPS.len());
+        for ((name, fields), row) in OPS.iter().zip(&rows) {
+            assert!(row.starts_with(&format!("{}. It ", line(name, fields))), "{name}: the line does not start as the frame says: {row}");
+            let what = &row[line(name, fields).len() + ". It ".len()..];
+            let verb = what.split(' ').next().unwrap_or("");
+            assert!(
+                verb.len() > 1 && verb.bytes().all(|b| b.is_ascii_lowercase()) && verb.ends_with('s') && !nouns.contains(&verb),
+                "{name}: \"It {verb} ...\" does not read as a sentence: {row}"
+            );
+        }
+    }
+
+    /// Every answer under `of` is under [`SCHEMA_OF_BYTES`]: every shape, operation and generator,
+    /// and outline, part, recipe.
+    #[test]
+    fn every_answer_under_of_is_under_its_ceiling() {
+        let names = crate::recipe::shape_names().into_iter().chain(crate::recipe::op_names()).chain(crate::recipe::procgen::generator_names()).chain(["outline", "part", "recipe"]);
+        for name in names {
+            let len = schema(Some(name)).unwrap_or_else(|e| panic!("{name}: {e}")).to_string().len();
+            assert!(len <= SCHEMA_OF_BYTES, "model_schema {{\"of\": \"{name}\"}} is {len} bytes, over {SCHEMA_OF_BYTES}");
+        }
+    }
+
+    /// Every generator is named in the first answer with what it makes, and under `of` it has
+    /// every field, each required one with what it takes before what it may take: the line the
+    /// first answer used to carry, nothing lost.
+    #[test]
+    fn every_generator_is_named_first_and_its_fields_are_said_under_of() {
+        let first = schema(None).unwrap();
+        let rows: Vec<&str> = first.get("generators").and_then(|v| v.as_array()).expect("no generators").iter().map(|r| r.as_str().unwrap()).collect();
+        let more = first.get("more").and_then(|v| v.as_str()).unwrap();
+        assert!(more.contains("{\"of\": NAME}") && more.contains("generator's fields are said only there"), "the first answer does not say how to get a generator's fields: {more}");
+        for (name, fields) in GENERATORS {
+            assert!(rows.iter().any(|r| r.starts_with(&format!("{name}: "))), "{name} is not named in the first answer: {rows:?}");
+            let of = schema(Some(name)).unwrap_or_else(|e| panic!("{name} has no answer under of: {e}"));
+            assert_eq!(of.get("kind").and_then(|v| v.as_str()), Some("generator"), "{name}");
+            assert!(of.get("makes").and_then(|v| v.as_str()).is_some_and(|m| !m.is_empty() && rows.contains(&format!("{name}: {m}").as_str())), "{name}: what it makes is not said, or not as the first answer says it");
+            let line = of.get("line").and_then(|v| v.as_str()).unwrap_or_else(|| panic!("{name}: no line of fields under of"));
+            let body = line.strip_prefix(&format!("{name}: ")).unwrap_or_else(|| panic!("{name}: {line}"));
+            let (need, may) = body.split_once("; may take ").unwrap_or((body, ""));
+            for f in fields.iter().filter(|f| f.required) {
+                assert!(need.contains(&format!("{}{}", f.name, takes(f.kind))), "{name}: the required {} is not said with what it takes: {line}", f.name);
+            }
+            let optional: Vec<&str> = fields.iter().filter(|f| !f.required).map(|f| f.name).collect();
+            assert_eq!(if may.is_empty() { Vec::new() } else { may.split(", ").collect::<Vec<_>>() }, optional, "{name}: what it may take: {line}");
+            let said: Vec<&str> = of.get("fields").and_then(|v| v.as_array()).unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+            assert_eq!(said.len(), fields.len(), "{name}: {said:?}");
+            for (f, s) in fields.iter().zip(&said) {
+                let head = if f.required { format!("{} (required): ", f.name) } else { format!("{}: ", f.name) };
+                assert!(s.starts_with(&head), "{name}: {s:?} is not {head:?}");
+            }
+        }
+        // The tree's line as the first answer said it before generators were listed by name.
+        let tree = schema(Some("tree")).unwrap();
+        assert_eq!(
+            tree.get("line").and_then(|v| v.as_str()),
+            Some("tree: height, dbh, crown_depth, crown_radius; may take crown, orders, pipe, lean, spread, flare, flare_height, leaves, materials")
+        );
     }
 
     #[test]
@@ -266,7 +378,8 @@ mod tests {
         let first = schema(None).unwrap();
         let text = first.to_string();
         assert!(text.len() <= SCHEMA_FIRST_BYTES, "{} bytes of {SCHEMA_FIRST_BYTES}", text.len());
-        // Every shape, operation and generator has its line, by its own name.
+        // Every shape and operation has its line, and every generator its words, by its own name
+        // (a generator's fields are under `of`: the next test).
         for (key, names) in [("shapes", crate::recipe::shape_names()), ("ops", crate::recipe::op_names()), ("generators", crate::recipe::procgen::generator_names())] {
             let rows = first.get(key).and_then(|v| v.as_array()).unwrap_or_else(|| panic!("no {key}"));
             let starts: Vec<String> = rows.iter().map(|r| r.as_str().unwrap().split(':').next().unwrap().to_owned()).collect();
@@ -319,7 +432,7 @@ mod tests {
         assert!(text.contains("union: of (distance-field nodes); may take smooth"), "{text}");
         let shared = sdf.get("every_node_may_take").and_then(|v| v.as_str()).unwrap();
         assert_eq!(shared, "at, rotate, scale, stretch, mirror, repeat, elongate, twist, bend, round, shell, displace, color", "the shared fields moved: SDF_SHARED no longer counts them");
-        assert!(text.len() <= SCHEMA_FIRST_BYTES, "{} bytes", text.len());
+        assert!(text.len() <= SCHEMA_OF_BYTES, "{} bytes", text.len());
         // The soft heart builds, closed, 0.3 wide and tall, about 0.05 thick, standing upright.
         let style = Style::parse(r##"{ "style": "t", "palette": { "ink": "#202020" }, "materials": { "painted": { "color": "#d04060", "roughness": 0.5 } } }"##).unwrap();
         let model = build(SCHEMA_SCULPT_EXAMPLE, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("the sculpt example does not build: {e:?}"));
@@ -338,6 +451,11 @@ mod tests {
         assert!(form.contains("form (required): name") && form.contains("raise: object with: as"), "{form}");
         let body = schema(Some("body")).unwrap().to_string();
         assert!(body.contains("half depth behind") && body.contains("squareness (2 to 12)") && body.contains("front toward -Z"), "{body}");
+        // The outline's line is said under `of`, and the first answer names `outline` there.
+        let outline = schema(Some("outline")).unwrap();
+        assert!(outline.get("line").and_then(|v| v.as_str()).is_some_and(|l| l.starts_with("an outline is one object with one way of saying it, of: ")), "{outline}");
+        let first = schema(None).unwrap();
+        assert!(first.get("outline").is_none() && first.get("more").and_then(|v| v.as_str()).is_some_and(|m| m.contains("of: outline")), "{first}");
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");

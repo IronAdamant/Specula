@@ -14,6 +14,7 @@ use specula_model::scatter::{flat, scatter, Area, ScatterSpec};
 use specula_model::sdf::{mesh, Combine, Kind, MeshOptions, Modifiers, Prim, SdfNode};
 use specula_model::terrain::{Hydraulic, NoiseKind, NoiseLayer, TerrainSpec, Thermal};
 use specula_model::texgraph::{bake, TexGraph};
+use specula_model::tree::{Crown, Leaves, Order, TreeSpec};
 use specula_model::work::MAX_BUILD;
 use specula_model::{Shape, Style};
 
@@ -166,6 +167,34 @@ fn main() {
         match scatter(&s, &flat, MAX_BUILD) {
             Ok((p, st)) => report(name, t0, st.work, &format!("{} placed", p.len())),
             Err(e) => report(name, t0, 0, &format!("err {}", e.message)),
+        }
+    }
+
+    // Trees (`WORK_VERTEX` a vertex made, `WORK_PROBE` an envelope test): every count and card at
+    // its most on a 20 m broadleaf (vertices), and every branch longer than its crown allows, so
+    // each is cut back by halving (envelope tests).
+    let order = |count: u32, angle: f64, length: f64| Order { count, angle, angle_top: angle, length, aim: 80.0, aim_top: 80.0, pull: 0.1, divergence: 137.5, whorl: 1 };
+    let full = TreeSpec {
+        height: 20.0,
+        dbh: 0.6,
+        crown_depth: 12.0,
+        crown_radius: 7.0,
+        crown: Crown::Dome,
+        orders: vec![order(96, 60.0, 1.0), order(512, 45.0, 0.5), order(1024, 40.0, 0.5)],
+        pipe: 2.0,
+        lean: 4.0,
+        spread: 10.0,
+        flare: 0.4,
+        flare_height: 0.9,
+        leaves: Some(Leaves { cards: 4096, size: 0.5 }),
+        seed: 1,
+    };
+    let trimmed = TreeSpec { orders: vec![order(96, 60.0, 1.5), order(512, 45.0, 1.5), order(1024, 40.0, 1.5)], crown: Crown::Cone, leaves: None, ..full.clone() };
+    for (name, spec) in [("tree, every count and card at its most (vertices)", full), ("tree, every branch cut back to its crown (envelope tests)", trimmed)] {
+        let t0 = Instant::now();
+        match spec.build(MAX_BUILD) {
+            Ok(b) => report(name, t0, b.stats.work, &format!("{} trimmed", b.stats.trimmed)),
+            Err(e) => report(name, t0, e.measured.unwrap_or(0.0) as u64, "limit"),
         }
     }
 

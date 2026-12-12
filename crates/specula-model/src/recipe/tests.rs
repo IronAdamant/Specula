@@ -863,3 +863,45 @@ fn persons_body_is_the_one_the_build_makes() {
         assert_eq!(joints(&made[0].1), joints(&found.people[0].homo), "the frame's joints, bit for bit");
     }
 }
+
+/// A tree is charged to the build's triangles and its work as the other generators are (review
+/// rev-arbor/1, finding 3): three trees of 57,600 triangles, each under a part's 65,536, pass the
+/// model's 131,072 together, and the third is refused by name; and two trees whose second fits
+/// what the build has left before the first is built, but not after, refuse the second by name
+/// (the first's work is spent).
+#[test]
+fn trees_are_charged_to_the_builds_triangles_and_work() {
+    let s = style();
+    let full = r#"{ "op": "tree", "height": 20, "dbh": 0.6, "crown_depth": 12, "crown_radius": 7, "crown": "dome",
+        "orders": [ { "count": 96, "angle": 60, "aim": 80, "pull": 0.1 }, { "count": 512, "angle": 45, "length": 0.5, "aim": 80, "pull": 0.1 }, { "count": 1024, "angle": 40, "length": 0.5, "aim": 80, "pull": 0.1 } ],
+        "leaves": { "cards": 4096, "size": 0.5 } }"#;
+    let parts = |n: usize, tree: &str| (0..n).map(|i| format!(r#"{{ "name": "tree{i}", "material": "stone", "generate": {tree} }}"#)).collect::<Vec<_>>().join(", ");
+    let recipe = |n: usize, tree: &str| format!(r#"{{ "recipe": 1, "name": "grove", "seed": 3, "lods": [], "parts": [ {} ] }}"#, parts(n, tree));
+    build(&recipe(2, full), &BuildParams::new(&s)).expect("two whole trees are under the model's triangles");
+    let er = build(&recipe(3, full), &BuildParams::new(&s)).unwrap_err();
+    assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[2].generate"), "{er:?}");
+    assert!(er.message.contains("would make the model") && er.limit == Some(MAX_MODEL_TRIANGLES as f64), "{er:?}");
+    // The work: what one small tree counts before (C) and spends (A).
+    let small = r#"{ "op": "tree", "height": 6, "dbh": 0.2, "crown_depth": 4, "crown_radius": 2, "orders": [ { "count": 30 }, { "count": 120 } ] }"#;
+    let one = Recipe::parse(&recipe(1, small), &s).unwrap();
+    let two = Recipe::parse(&recipe(2, small), &s).unwrap();
+    let spent = {
+        let m = build_once(&one, &BuildParams::new(&s), &Tally::default()).unwrap();
+        m.extras.stats.iter().find_map(|(_, j)| j.get("work")).and_then(|w| w.as_u64()).unwrap()
+    };
+    let counted = {
+        let t = Tally::default();
+        t.work.set(procgen::MAX_BUILD_WORK - 1);
+        let er = build_once(&one, &BuildParams::new(&s), &t).unwrap_err();
+        assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[0].generate.orders"), "{er:?}");
+        er.measured.unwrap() as u64
+    };
+    assert!(spent > 0 && spent <= counted, "spent {spent}, counted {counted}");
+    // Left: the count and the spend less one. The first tree fits it; the second then has the
+    // count less one left, and is refused.
+    let t = Tally::default();
+    t.work.set(procgen::MAX_BUILD_WORK - counted - spent + 1);
+    let er = build_once(&two, &BuildParams::new(&s), &t).unwrap_err();
+    assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[1].generate.orders"), "the second tree is refused for the first's work: {er:?}");
+    assert_eq!(er.measured, Some(counted as f64), "{er:?}");
+}

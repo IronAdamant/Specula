@@ -62,8 +62,11 @@ fn every_name_and_alias_answers_short_at_any_seed_and_full_under_the_ceiling() {
         let full = ok("exemplar_get", &format!(r#"{{"name": "{name}", "seed": 3, "full": true}}"#));
         assert!(full.to_string().len() <= MAX_ANSWER_BYTES);
         let recipe = full.get("recipe").and_then(Json::as_str).unwrap();
-        assert!(recipe.contains("seed 3") && full.get("anims").is_some() && full.get("kind_file").is_some());
-        assert_eq!(full.get("number_rows").and_then(Json::as_array).map(<[Json]>::len), Some(9));
+        // (Clips where the plan has motions, the box creature's; a row for each of the plan's numbers.)
+        let plan = library::find(&name).unwrap().resolved().unwrap().plan;
+        assert!(recipe.contains("seed 3") && full.get("kind_file").is_some(), "{name}");
+        assert_eq!(full.get("anims").is_some(), !plan.motions().is_empty(), "{name}");
+        assert_eq!(full.get("number_rows").and_then(Json::as_array).map(<[Json]>::len), Some(plan.numbers().len()), "{name}");
     }
     assert!(err("exemplar_get", r#"{"name": "box_creature", "seed": 9007199254740992}"#).contains("seed"));
     // Any seed a scatter writes can be previewed (its variant seeds are folded to 53 bits).

@@ -95,7 +95,8 @@ pub struct Size {
 /// One number of the plan's table, set by the kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Number {
-    /// A share of the size at the mean size.
+    /// A share of the size at the mean size (for a number of exponent 0, its value in its own
+    /// unit: it does not follow the size).
     pub share: Option<f64>,
     /// Or its value at the mean size, in the plan's unit.
     pub mean: Option<f64>,

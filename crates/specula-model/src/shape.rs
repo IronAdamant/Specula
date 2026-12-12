@@ -43,6 +43,17 @@ const ONE_SURFACE_COS: f32 = 0.999_847_7;
 /// sRGB colour with linear alpha, each 0..1.
 pub type Rgba = [f32; 4];
 
+/// How [`Shape::finalize_welded`] joins a part's points before it meshes them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Weld {
+    /// Points that round to one cell of a 10 µm grid are one (what every part gets unless it
+    /// asks otherwise).
+    #[default]
+    Grid,
+    /// Only points with the same bits are one: for a part made of shells each closed by itself.
+    Exact,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape {
     pub positions: Vec<V3>,
@@ -1045,9 +1056,20 @@ impl Shape {
     /// upright on walls and read unmirrored from outside; vertices split where the projection
     /// changes.
     pub fn finalize_with_uvs(&self, smooth_angle_deg: f32, material: &str, uv_scale: Option<f32>) -> MeshData {
+        self.finalize_welded(smooth_angle_deg, material, uv_scale, Weld::Grid)
+    }
+
+    /// [`Shape::finalize_with_uvs`] with the weld chosen: [`Weld::Grid`] is the finalize's own,
+    /// [`Weld::Exact`] joins only points with the same bits, for a part whose shells are each
+    /// closed by their own construction and kept apart (a tree's wood: a 10 µm weld joined two of
+    /// its tubes 16 µm apart and opened them).
+    pub fn finalize_welded(&self, smooth_angle_deg: f32, material: &str, uv_scale: Option<f32>, weld: Weld) -> MeshData {
         let mut s = self.clone();
-        // Weld points closer than 10 µm (a taper to almost 0, float noise) so no seam opens.
-        s.weld(1e-5);
+        match weld {
+            // Weld points closer than 10 µm (a taper to almost 0, float noise) so no seam opens.
+            Weld::Grid => s.weld(1e-5),
+            Weld::Exact => s.weld_exact(),
+        }
         let face_n: Vec<V3> = s
             .tris
             .iter()

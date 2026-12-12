@@ -23,6 +23,9 @@ pub struct Entry {
 /// Every kind of the library.
 pub static ENTRIES: &[Entry] = &[
     Entry { path: "box_creature/box_creature.kind.json", text: include_str!("../../../exemplaria/box_creature/box_creature.kind.json") },
+    Entry { path: "tree/pedunculate_oak.kind.json", text: include_str!("../../../exemplaria/tree/pedunculate_oak.kind.json") },
+    Entry { path: "tree/silver_birch.kind.json", text: include_str!("../../../exemplaria/tree/silver_birch.kind.json") },
+    Entry { path: "tree/norway_spruce.kind.json", text: include_str!("../../../exemplaria/tree/norway_spruce.kind.json") },
 ];
 
 impl Entry {

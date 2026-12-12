@@ -14,6 +14,8 @@ use crate::sdf;
 use crate::terrain::{self, Terrain, TerrainSpec};
 use crate::texgraph::{self, TexGraph, TextureSet};
 
+mod arbor;
+
 /// Most operands of one boolean, items of one scatter, variants of one item.
 pub(super) const MAX_OPERANDS: usize = 64;
 const MAX_ITEMS: usize = 16;
@@ -333,7 +335,7 @@ const SCATTER: &[Field] = &[
 ];
 
 /// Part generators (a part's `generate`).
-pub(super) const GENERATORS: &[(&str, &[Field])] = &[("building", BUILDING), ("scatter", SCATTER), ("terrain", TERRAIN)];
+pub(super) const GENERATORS: &[(&str, &[Field])] = &[("building", BUILDING), ("scatter", SCATTER), ("terrain", TERRAIN), ("tree", arbor::TREE)];
 
 /// Names of the generators (for docs and tools).
 pub fn generator_names() -> Vec<&'static str> {
@@ -1357,7 +1359,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, field: None, homo_skin: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -1365,6 +1367,7 @@ impl Gen<'_, '_> {
             "building" => self.building(n),
             "terrain" => self.terrain(n),
             "scatter" => self.scatter(n),
+            "tree" => self.tree(n),
             other => Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown generator '{other}'"))),
         }
     }
@@ -1806,7 +1809,7 @@ impl Gen<'_, '_> {
             for q in &vs[v] {
                 let mut s = q.shape.clone();
                 s.transform(&t);
-                match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle) {
+                match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
                     None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, ..q.clone() }),
                 }

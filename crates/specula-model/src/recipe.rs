@@ -2261,6 +2261,8 @@ struct BuiltPart {
     blend: Option<f32>,
     /// Box-projected UVs at this many metres per repeat (textured parts).
     uv_scale: Option<f32>,
+    /// How its points are joined when it is meshed (a tree's wood asks for the exact weld only).
+    weld: crate::shape::Weld,
     /// A body's field, where this part is one: its mesh's vertex normals are the field's.
     field: Option<FieldNormals>,
     /// A person's skin binding (`homo`), where this part is one on a rigged recipe: every LOD's
@@ -2372,7 +2374,7 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
-        let mut m = shape.finalize_with_uvs(info.smooth_angle, &info.material, info.uv_scale);
+        let mut m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
         if let Some(field) = &info.field {
             field.shade(&mut m, tally, path)?;
         }
@@ -2477,7 +2479,7 @@ fn build_parts(
                 } else {
                     (None, None)
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, field, homo_skin }]
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);
@@ -3557,7 +3559,7 @@ mod caro;
 mod form;
 mod procgen;
 mod schema;
-pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES};
+pub use schema::{schema, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
