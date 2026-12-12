@@ -134,7 +134,7 @@ fn write_quad(
 ) -> Result<(), Error> {
     let skid_x = 0.58 * bw;
     let skid_t = (0.08 * sh).max(0.008);
-    // Landing skids grounded strictly on y = 0.0 (on `root` so body tilt never dips below ground).
+    // Landing skids grounded strictly on y = 0.0 (on `body` so skids rise with the airframe; tilt bounded for clearance).
     for (side, sx) in [("l", 1.0f64), ("r", -1.0)] {
         w.block(&format!("skid_{side}"), "panel", "body", [skid_t, skid_t, 0.92 * bl], [sx * skid_x, 0.0, 0.0])?;
         for (end, sz) in [("f", 0.30), ("r", -0.30)] {

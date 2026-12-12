@@ -129,8 +129,8 @@ impl Plan for Tracked {
         // Central lower hull tub + bevelled main armoured upper deck + sloped front glacis.
         w.block("hull_tub", "panel", "body", [tub_w, th - cl + 0.05 * hh, 0.90 * hl], [0.0, cl, 0.0])?;
         box_bevel(w, "hull_deck", "hull", "body", [hw, hh, 0.90 * hl], 0.08 * hh, [0.0, th, -0.02 * hl])?;
-        // Sloped front glacis armour nose and rear engine grille.
-        box_rot(w, "glacis", "hull", "body", [0.96 * hw, 0.72 * hh, 0.18 * hl], [26.0, 0.0, 0.0], [0.0, th + 0.06 * hh, 0.44 * hl])?;
+        // Sloped front glacis armour nose (angled rearward) and rear engine grille.
+        box_rot(w, "glacis", "hull", "body", [0.96 * hw, 0.72 * hh, 0.18 * hl], [-26.0, 0.0, 0.0], [0.0, th + 0.06 * hh, 0.44 * hl])?;
         w.block("engine_grille", "panel", "body", [0.64 * hw, 0.08 * hh, 0.24 * hl], [0.0, hull_top - 0.02 * hh, -0.30 * hl])?;
 
         // Twin continuous track assemblies: ground contact shoe at y = 0.0, upper run, sloped

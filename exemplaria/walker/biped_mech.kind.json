@@ -8,19 +8,19 @@
   "legs": "two",
   "size": {
     "height": { "mean": 1.805, "sd": 0.05, "unit": "m",
-      "source": "Unitree H1 standing height 1.805 m (1520 + 285 mm; research D1 #33-35, D3-2, R7-2G Q32 M8); spread 2.8% is the engine's own" }
+      "source": "Unitree H1 standing height 1.805 m (1520 + 285 mm; Unitree H1 product table, research D1 #33, D3-2); spread 2.8% is the engine's own" }
   },
   "numbers": {
-    "hip_height": { "mean": 0.88, "source": "Unitree H1 thigh 0.40 m + calf 0.40 m + 0.08 m ankle = 0.88 m (D1 #33-35, R7-2G Q32 M8)" },
-    "thigh_share": { "mean": 0.50, "source": "Unitree H1 equal thigh/calf link ratio 0.40 / 0.80 = 0.50 (D1 #33-35)" },
+    "hip_height": { "mean": 0.88, "source": "Unitree H1 thigh 0.40 m + calf 0.40 m + 0.08 m ankle = 0.88 m (Unitree H1 product table, research D1 #33)" },
+    "thigh_share": { "mean": 0.50, "source": "Unitree H1 equal thigh/calf link ratio 0.40 / 0.80 = 0.50 (research D1 #33)" },
     "stance_width": { "mean": 0.34, "own": "bipedal hip joint spacing inside the 0.57 m H1 shoulder width" },
     "body_length": { "mean": 0.34, "own": "armoured mech torso depth (H1 0.22 m torso plus cockpit and rear reactor pack)" },
-    "body_width": { "mean": 0.57, "source": "Unitree H1 overall torso/shoulder width 0.57 m (D1 #33-35, R7-2G Q32 M8)" },
+    "body_width": { "mean": 0.57, "source": "Unitree H1 overall torso/shoulder width 0.57 m (Unitree H1 product table, research D1 #33)" },
     "body_height": { "mean": 0.72, "own": "torso and sensor turret height bringing overall stature to ~1.81 m" },
     "arm_length": { "mean": 0.68, "own": "upper arm plus forearm weapon pod length" },
     "limb_thick": { "mean": 0.125, "own": "armoured leg and arm actuator casing thickness" },
     "foot_length": { "mean": 0.32, "own": "wide flat mech foot pad for bipedal stability" },
-    "torso_yaw": { "mean": 25.0, "source": "within Unitree H1 +/-0.43 rad (~24.6 deg) waist/hip yaw envelope (D1 #33-35)" }
+    "torso_yaw": { "mean": 25.0, "source": "within Unitree H1 torso yaw +/-2.35 rad envelope (official unitree_ros h1.urdf, research D1 #35)" }
   },
   "vary": {
     "build": { "spread": 0.025, "own": "armour and chassis proportion variation across mech variants" },

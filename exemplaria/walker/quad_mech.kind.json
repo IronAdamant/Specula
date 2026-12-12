@@ -8,12 +8,12 @@
   "legs": "four",
   "size": {
     "height": { "mean": 0.65, "sd": 0.025, "unit": "m",
-      "source": "ANYmal-class quadruped standing body height ~0.50 m plus LiDAR payload (~0.65 m; research D1 #19-32, R7-2G Q32 M6/M7); spread 3.8% is the engine's own" }
+      "source": "ANYmal standing body height 0.50 m (Hutter et al. 2016 IROS, research D1 #25 and R7-2G Q32 M10) plus top LiDAR payload (~0.65 m); spread 3.8% is the engine's own" }
   },
   "numbers": {
-    "hip_height": { "mean": 0.48, "source": "ANYmal standing leg height 0.50 m (thigh 0.25 m + shank 0.25 m; D1 #19, R7-2G Q32 M6)" },
-    "thigh_share": { "mean": 0.50, "source": "ANYmal and Unitree Go1 equal thigh/shank ratio 1.0 (0.25/0.25 and 0.213/0.213 m; D1 #19-32)" },
-    "stance_width": { "mean": 0.36, "source": "MIT Mini Cheetah / ANYmal lateral hip stance ~0.36-0.38 m (R7-2G Q32 M7)" },
+    "hip_height": { "mean": 0.48, "source": "ANYmal standing leg height ~0.50 m (thigh ~0.25 m + shank ~0.25 m; Hutter et al. 2016 IROS, research D1 #25 and R7-2G Q32 M10)" },
+    "thigh_share": { "mean": 0.50, "source": "ANYmal (~0.25/0.25 m, Hutter et al. 2016 IROS, D1 #25, R7-2G M10) and Unitree Go1 URDF (0.213/0.213 m, R7-2G M7): equal thigh/shank ratio 0.50" },
+    "stance_width": { "mean": 0.36, "own": "lateral hip actuator spacing for a 0.5 m class inspection quadruped (Mini Cheetah primary tables not opened in R7-2G)" },
     "body_length": { "mean": 0.76, "own": "armoured inspection quadruped chassis length (Unitree Go1 folded 0.588 m to ANYmal ~0.80 m)" },
     "body_width": { "mean": 0.32, "own": "main electronics and battery chassis width between hip actuators" },
     "body_height": { "mean": 0.18, "own": "chassis depth above hip line" },

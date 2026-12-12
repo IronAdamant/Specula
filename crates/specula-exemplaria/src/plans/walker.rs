@@ -328,7 +328,7 @@ fn write_quad(
         let p_hip = [lx, hip_h, hz];
         let p_knee = [lx, knee_y, hz + k_dz];
         let p_ankle = [lx, ankle_h, hz];
-        let p_toe = [lx, 0.0, hz + 0.35 * fl];
+        let p_toe = [lx, 0.0, hz + 0.75 * fl];
         let th = format!("thigh_{tag}");
         let sh = format!("shin_{tag}");
         let ft = format!("foot_{tag}");
@@ -367,6 +367,7 @@ fn write_quad(
                 w.clip(Json::obj([
                     ("name", Json::from(def.name)),
                     ("kind", Json::from("gait")),
+                    ("foot_posture", Json::from("plantigrade")),
                     ("duration", Json::from(round(c.period, Unit::Ratio))),
                     ("stride", m(c.stride)),
                     ("duty", Json::from(round(c.duty, Unit::Ratio))),
@@ -383,6 +384,7 @@ fn write_quad(
                 w.clip(Json::obj([
                     ("name", Json::from("idle")),
                     ("kind", Json::from("idle")),
+                    ("foot_posture", Json::from("plantigrade")),
                     ("duration", Json::from(2.4)),
                     ("note", Json::from("quadruped walker standby with all four feet planted")),
                     ("pelvis", Json::from("pelvis")),
