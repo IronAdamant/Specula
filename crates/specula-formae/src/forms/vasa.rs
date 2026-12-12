@@ -112,6 +112,12 @@ impl Profile {
     fn round_base(self) -> bool {
         matches!(self, Profile::Globular | Profile::Hemispherical)
     }
+    /// Whether the wall meets its girth (or waist) upright, so its exact outward normal at `ym`
+    /// is `[1.0, 0.0]`: computing it from the lower arc through [`normal_at`] carries that arc's
+    /// rounding (from `base_ratio`) into the normal.
+    fn upright_at_girth(self) -> bool {
+        matches!(self, Profile::Cylindrical | Profile::Rounded | Profile::Necked | Profile::Globular | Profile::Waisted)
+    }
 }
 
 /// A neck: a constriction above the shoulder, narrowest (radius `n`, upright) at `yn`, and the
@@ -673,21 +679,36 @@ fn cup_ends(bd: &Body, y0: f64, thickness: f64) -> (f64, f64) {
     (bd.h - a - HANDLE_GAP * hh, y0 + HANDLE_FOOT * hh + a)
 }
 
+/// Where a handle meets the wall: the heights of its top and foot, and the exact outward normal
+/// at the foot when the wall's construction fixes it (upright `[1.0, 0.0]` at the girth of a
+/// rounded, globular or cylindrical wall: reading the lower arc through [`normal_at`] would carry
+/// that arc's rounding from `base_ratio` into the handle).
+pub(super) struct HandleEnds {
+    pub top: f64,
+    pub foot: f64,
+    pub foot_normal: Option<Pt>,
+}
+
 /// A handle on a body, or its refusal: `ends` the heights of its middle line's top and foot on
-/// the wall, `room` the clear gap between its inside and the wall at the grip (out from the
-/// farthest of the wall there and the two ends), `thickness` the section's thickness, `strap`
-/// an oval section (else round).
-pub(super) fn handle(bd: &Body, ends: (f64, f64), t: f64, room: f64, thickness: f64, strap: bool, nums: &Nums) -> Result<Handle, Refusal> {
+/// the wall (with the exact foot normal where the wall's construction fixes it), `room` the clear
+/// gap between its inside and the wall at the grip (out from the farthest of the wall there and
+/// the two ends), `thickness` the section's thickness, `strap` an oval section (else round).
+pub(super) fn handle(bd: &Body, ends: HandleEnds, t: f64, room: f64, thickness: f64, strap: bool, nums: &Nums) -> Result<Handle, Refusal> {
     let a = 0.5 * thickness;
     let c = if strap { STRAP_WIDTH * a } else { a };
-    let (yu, yl) = ends;
+    let (yu, yl) = (ends.top, ends.foot);
     let reach = room + a;
     let tight = || refuse("handle_bends_too_tight", "the handle's loop bends tighter than half its thickness (its ends overlap, or its inside would fold): a thinner handle_thickness or a larger finger_room", nums);
     if yu - yl <= 2.0 * a {
         return Err(tight());
     }
-    let ends = |y: f64| -> Option<(Pt, Pt)> { Some(([x_at(&bd.outer, y)?, y], normal_at(&bd.outer, y)?)) };
-    let ((top, nu), (foot, nl)) = (ends(yu).ok_or_else(tight)?, ends(yl).ok_or_else(tight)?);
+    let top = [x_at(&bd.outer, yu).ok_or_else(tight)?, yu];
+    let nu = normal_at(&bd.outer, yu).ok_or_else(tight)?;
+    let foot = [x_at(&bd.outer, yl).ok_or_else(tight)?, yl];
+    let nl = match ends.foot_normal {
+        Some(n) => n,
+        None => normal_at(&bd.outer, yl).ok_or_else(tight)?,
+    };
     let yg = 0.5 * (yu + yl);
     let grip = [x_at(&bd.outer, yg).unwrap_or(bd.r).max(top[0]).max(foot[0]) + reach, yg];
     let d = SINK * t;
@@ -1191,11 +1212,20 @@ const PEDESTAL_NECK: f64 = 0.55;
 
 /// Where a vessel's handles meet its wall: a drinking vessel's just under the rim and over the
 /// base; a jug's or a jar's "from the rim or neck to the shoulder" (MPRG 3.1): its top at the
-/// middle of the neck's rise, its foot at the girth (the engine's reading).
-fn ends_of(v: &Vessel, bd: &Body) -> (f64, f64) {
+/// middle of the neck's rise, its foot at the girth (the engine's reading). Where the wall meets
+/// its girth upright, the exact outward normal `[1.0, 0.0]` is given directly so the lower arc's
+/// rounding (from `base_ratio`) never reaches the handle.
+fn ends_of(v: &Vessel, bd: &Body) -> HandleEnds {
     match v.wall.neck {
-        Some(k) if v.wall.p.takes_neck() && v.wall.p != Profile::Necked => (0.5 * (k.yn + v.wall.h), v.wall.ym),
-        _ => cup_ends(bd, v.wall.y0, v.grip.1),
+        Some(k) if v.wall.p.takes_neck() && v.wall.p != Profile::Necked => HandleEnds {
+            top: 0.5 * (k.yn + v.wall.h),
+            foot: v.wall.ym,
+            foot_normal: v.wall.p.upright_at_girth().then_some([1.0, 0.0]),
+        },
+        _ => {
+            let (top, foot) = cup_ends(bd, v.wall.y0, v.grip.1);
+            HandleEnds { top, foot, foot_normal: None }
+        }
     }
 }
 
@@ -1228,8 +1258,10 @@ fn vessel_anchors(a: &Args, form: &'static str) -> Vec<Anchor> {
         out.push(out3("rim", [0.5 * (bd.r + bd.rim_in[0]), 0.5 * (bd.h + bd.rim_in[1]), 0.0], [0.0, 1.0, 0.0], On::Boundary));
         out.push(out3("inside_floor", [0.0, bd.yf, 0.0], [0.0, 1.0, 0.0], On::Boundary));
         let ym = v.wall.ym;
-        if let (Some(x), Some(n)) = (x_at(&bd.outer, ym), normal_at(&bd.outer, ym)) {
-            out.push(out3("side", [x, ym, 0.0], [n[0], n[1], 0.0], On::Boundary));
+        if let Some(x) = x_at(&bd.outer, ym) {
+            if let Some(n) = v.wall.p.upright_at_girth().then_some([1.0, 0.0]).or_else(|| normal_at(&bd.outer, ym)) {
+                out.push(out3("side", [x, ym, 0.0], [n[0], n[1], 0.0], On::Boundary));
+            }
         }
         // The neck's narrowest point, where its rim leaves it.
         if v.wall.neck.is_some() && v.wall.p.takes_neck() {

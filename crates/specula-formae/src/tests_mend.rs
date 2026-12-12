@@ -502,22 +502,12 @@ fn base_of(f: Found, g: &[(&'static str, f64)]) -> Option<(Vec<(&'static str, f6
     Some((g2, b))
 }
 
-/// Two builds are the same shape: equal, or two meshes of as many faces whose points differ by no
-/// more than the layout's rounding (four units of the last place at their size). A rounded jar's
-/// handle moves by 2.8e-17 m with its base_ratio (probed): the base reaches it only through the
-/// rounding of the girth's arc, where the handle's foot is. Faces are compared by count: with
-/// them compared one by one the jar's handle read as changed (not looked into further); a rounded
-/// jug's does not move at all.
+/// Two builds are the same shape: bit-for-bit equal (every point, face, normal and chord error).
+/// Earlier a rounded jar's girth handle drifted by 2.8e-17 m with `base_ratio` because `normal_at`
+/// read the lower arc at the girth; `ends_of` now passes the exact upright normal `[1.0, 0.0]`,
+/// so every unused number leaves the build bit-identical.
 fn same(a: &Built, b: &Built) -> bool {
-    if a == b {
-        return true;
-    }
-    let (Built::Mesh(m), Built::Mesh(n)) = (a, b) else { return false };
-    if m.faces.len() != n.faces.len() || m.points.len() != n.points.len() {
-        return false;
-    }
-    let size = m.points.iter().flat_map(|p| p.iter()).fold(0.0f64, |s, x| s.max(x.abs()));
-    m.points.iter().zip(&n.points).all(|(p, q)| (0..3).all(|i| (p[i] - q[i]).abs() <= 4.0 * f64::EPSILON * size))
+    a == b
 }
 
 /// Of `words`, each number that changes its shape at no profile, part and count of handles
@@ -580,8 +570,8 @@ fn not_used_wrong(words: &[Found]) -> (Vec<String>, usize, usize) {
     (wrong, listed_n, read_n)
 }
 
-/// The words finding 5 named, and three that read a number at one part and not another (the
-/// jar's rounded handle is the one [`same`] is for).
+/// The words finding 5 named, and three that read a number at one part and not another (including
+/// the jar's rounded girth handle, which must be bit-identical across `base_ratio`).
 const FIVE: [&str; 7] = ["tumbler", "plate", "tyg", "tankard", "mug", "lighthouse_jug", "jar"];
 
 /// Review 1, finding 5: every number a word takes changes its shape at some profile, part and
@@ -670,6 +660,61 @@ fn a_word_refuses_a_number_it_does_not_take_by_name() {
             other => panic!("{word} given {n}: {other:?}"),
         }
         assert!(Spec::of(found(kin), &[(n, 0.5)]).is_ok(), "{kin} takes {n}");
+    }
+}
+
+/// Varying `base_ratio` on a rounded (or globular) jar or jug whose handle attaches at the girth
+/// produces bit-identical mesh bytes, matching `Spec::not_used` reporting `base_ratio` as unused.
+#[test]
+fn a_rounded_jars_girth_handle_is_bit_identical_across_base_ratios() {
+    let bytes_of = |m: &Mesh| {
+        let mut out = Vec::new();
+        for p in &m.points {
+            for x in p {
+                out.extend_from_slice(&x.to_bits().to_le_bytes());
+            }
+        }
+        for f in &m.faces {
+            out.extend_from_slice(&f.surface.to_le_bytes());
+            for v in &f.verts {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            if let Some(ns) = &f.normals {
+                for n in ns {
+                    for x in n {
+                        out.extend_from_slice(&x.to_bits().to_le_bytes());
+                    }
+                }
+            }
+        }
+        out.extend_from_slice(&m.chord_error.to_bits().to_le_bytes());
+        out
+    };
+    let cases: &[(&str, &[(&'static str, f64)])] = &[
+        ("jar", &[("profile", 4.0), ("handles", 1.0), ("part", 1.0)]),
+        ("jar", &[("profile", 4.0), ("handles", 2.0), ("part", 2.0)]),
+        ("jar", &[("profile", 10.0), ("handles", 1.0), ("part", 1.0)]),
+        ("handled_jar", &[("part", 1.0)]),
+        ("handled_jar", &[("part", 2.0)]),
+        ("jug", &[("profile", 4.0), ("part", 1.0)]),
+        ("jug", &[("profile", 10.0), ("part", 1.0)]),
+    ];
+    for &(word, base_args) in cases {
+        let f = found(word);
+        let s0 = Spec::of(f, base_args).unwrap_or_else(|e| panic!("{word}: {e}"));
+        let Built::Mesh(m0) = s0.build(32).unwrap_or_else(|e| panic!("{word}: {e}")) else { panic!("{word}: not a mesh") };
+        let b0 = bytes_of(&m0);
+        let a0 = s0.anchors().unwrap();
+        for ratio in [0.35, 0.5, 0.6, 0.72, 0.85] {
+            let g = with(base_args, "base_ratio", ratio);
+            let s = Spec::of(f, &g).unwrap_or_else(|e| panic!("{word} base_ratio={ratio}: {e}"));
+            let unused = s.not_used(&["base_ratio"]);
+            assert!(unused.iter().any(|u| u.name == "base_ratio"), "{word} base_ratio={ratio}: not listed in not_used: {unused:?}");
+            let Built::Mesh(m) = s.build(32).unwrap_or_else(|e| panic!("{word} base_ratio={ratio}: {e}")) else { panic!("{word}: not a mesh") };
+            assert_eq!(m, m0, "{word} base_ratio={ratio}: mesh differs");
+            assert_eq!(bytes_of(&m), b0, "{word} base_ratio={ratio}: mesh bytes differ");
+            assert_eq!(s.anchors().unwrap(), a0, "{word} base_ratio={ratio}: anchors differ");
+        }
     }
 }
 

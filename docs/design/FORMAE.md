@@ -106,13 +106,20 @@ In the three senses the word has in games, all built:
     forms, the `shape2d` item, a solid drawn and layered), then each parameter's default, unit
     and range, and its count. `full: true` adds its measures in closed form and as built, the
     error at that detail, its anchors, its kin and a drawing. An unknown name answers with the
-    nearest. The short answer is never refused for its size: when the whole one would pass its
-    ceiling (3,072 bytes, which does not move), the parameters' lines shorten in a fixed order
-    (first the about text of each number not given, then every about text, then all but the
-    names and the values given), the first stage that fits is used, and `args_shortened` says
-    what was left out and that `full: true` has it. The snippets, `not_used`, the count, the
-    proportion class, the detail and `alias_of` are never shortened; with no number given every
-    word fits whole.
+    nearest. When the whole short answer would pass its ceiling (3,072 bytes, which does not
+    move), the parameters' lines shorten in a fixed order (first the about text of each number
+    not given, then every about text, then all but the names and the values given), the first
+    stage that fits is used, and `args_shortened` says what was left out and that `full: true`
+    has it. The snippets, `not_used`, the count, the proportion class, the detail and `alias_of`
+    are never shortened; with no number given every word fits whole. Because each given value is
+    echoed in the snippets and in `args` (four times for a solid), every word and alias with
+    every parameter given fits at or under 3,072 bytes whenever each non-integer argument prints
+    in at most 11 characters (across every profile, part, detail up to 4,096 and view; tightest
+    on `mug` at `profile = 1`, `part = 0`: 3,053 bytes at 11 characters, 3,084 bytes at 12 even
+    at default detail and view; 136 characters total across its 12 non-integer arguments, or 8
+    characters per argument counted uniformly across all 16). Past that width (for instance,
+    every parameter given as a long-printing float), stage 3 still passes 3,072 bytes and the
+    call is refused cleanly, pointing to `full: true`.
   - **Where a cold agent meets it** (stage 3b): `model_build`'s description, the modelling
     family's line in the tool catalog, a new project's `notes/how.md` (so the brief at an
     agent's first call), and PROCEDURAL_MODELLING.md's list of shapes each name `formae_list`.

@@ -470,9 +470,9 @@ fn stage_of(a: &Json) -> usize {
     }
 }
 
-/// The short answer never refuses for its size: every word and alias with every number given (each
-/// at its default, its least, its greatest, a third of the way up, and at whichever of the last
-/// three prints longest), at the default detail and the greatest, answers at most
+/// The short answer fits for normal printed widths: every word and alias with every number given
+/// (each at its default, its least, its greatest, a third of the way up, and at whichever of the
+/// last three prints longest), at the default detail and the greatest, answers at most
 /// `MAX_SHORT_BYTES` at the first stage of shortening that fits, and the longest of those answers
 /// holds the snippets and `not_used` whole, as the full answer has them.
 #[test]
@@ -621,5 +621,211 @@ fn the_fit_counts_its_sentence_and_keeps_the_rest() {
             assert!(under.as_ref().is_none_or(|u| u.0 > s), "{}: one byte under stage {s}'s size, stage {:?}", w.name(), under.map(|u| u.0));
         }
         assert!(first_fit(&whole, &ps, &given, size(0)).is_some_and(|f| f.0 == 0 && f.1 == whole));
+    }
+}
+
+/// Exact maximum printed character width per non-integer given argument for which every form and
+/// alias fits at or under `MAX_SHORT_BYTES` (3,072 bytes) at stage 3 across every profile, part,
+/// detail up to `DETAIL_MAX` and view (tightest on `mug` at `profile = 1`, `part = 0`: 3,053
+/// bytes at 11 chars, 3,084 bytes at 12 even at default detail and view).
+const MAX_SHORT_ARG_WIDTH: usize = 11;
+
+/// A valid value in `[p.min, p.max]` near `p.default` (nudged slightly up when `!down`, or
+/// slightly down when `down`) whose printed representation (in both `format!("{v}")` and
+/// `Json::from(v).to_string()`) is exactly `width` characters.
+fn value_of_width(p: &formae::Param, width: usize, down: bool) -> f64 {
+    let fits = |v: f64| (p.min..=p.max).contains(&v) && format!("{v}").len() == width && Json::from(v).to_string().len() == width;
+    let make = |base: f64, digit: char| -> Option<f64> {
+        let mut s = format!("{base}");
+        if s.len() > width {
+            return None;
+        }
+        if s.len() < width {
+            if !s.contains('.') {
+                s.push('.');
+            }
+            if s.len() >= width {
+                return None;
+            }
+            while s.len() + 1 < width {
+                s.push('0');
+            }
+            s.push(digit);
+        }
+        let v: f64 = s.parse().ok()?;
+        fits(v).then_some(v)
+    };
+    let try_down = || -> Option<f64> {
+        if p.default <= p.min {
+            return None;
+        }
+        let scale = p.default.abs().max(1e-3);
+        for factor in [1e-4, 1e-5, 1e-6, 1e-7, 1e-8] {
+            let target = p.default - factor * scale;
+            if target < p.min {
+                continue;
+            }
+            for prec in (1..=width).rev() {
+                if let Ok(b) = format!("{target:.prec$}").parse::<f64>() {
+                    if let Some(v) = make(b, '1').filter(|v| *v < p.default) {
+                        return Some(v);
+                    }
+                    if let Some(v) = make(b, '9').filter(|v| *v < p.default) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    };
+    if down {
+        if let Some(v) = try_down() {
+            return v;
+        }
+    }
+    if let Some(v) = make(p.default, '1') {
+        return v;
+    }
+    // When `p.default` prints longer than `width` (e.g. `cavetto.height` = sqrt(1.4) * 0.1),
+    // round `p.default` itself to fit in `width` characters so geometry rules stay satisfied.
+    for prec in (1..=width).rev() {
+        if let Ok(b) = format!("{:.prec$}", p.default).parse::<f64>() {
+            if let Some(v) = make(b, '1') {
+                return v;
+            }
+            if let Some(v) = make(b, '9') {
+                return v;
+            }
+        }
+    }
+    if let Some(v) = try_down() {
+        return v;
+    }
+    for frac in [0.99, 0.9, 0.5, 0.25, 0.75] {
+        let target = p.min + frac * (p.max - p.min);
+        for prec in 1..=6 {
+            let short = format!("{target:.prec$}");
+            if let Ok(b) = short.parse::<f64>() {
+                if let Some(v) = make(b, '1') {
+                    return v;
+                }
+            }
+        }
+    }
+    panic!("could not construct a {width}-char value for {} ({}..{}, default {})", p.name, p.min, p.max, p.default);
+}
+
+/// Exact print-width guarantee for `formae_get`'s short answer: every word and alias with every
+/// parameter given (up to `MAX_ARGS`) fits at or under `MAX_SHORT_BYTES` (3,072 bytes) whenever
+/// each non-integer argument prints in at most `MAX_SHORT_ARG_WIDTH` (11) characters, across
+/// every `(profile, handles, part)` choice, both `DETAIL_DEFAULT` (64) and `DETAIL_MAX` (4096),
+/// and both `"isometric"` and the longest view name `"game_isometric"`. Tightest stage-3 case
+/// pinned: `mug` at `profile = 1`, `part = 0` (3,053 bytes at `detail = 4096`,
+/// `view = "game_isometric"`; 3,036 bytes at default detail and view).
+#[test]
+fn every_word_fits_short_answer_up_to_max_arg_width() {
+    let mut worst_s3 = (0usize, String::new());
+    for view_name in ["isometric", "game_isometric"] {
+        for detail in [formae::DETAIL_DEFAULT, formae::DETAIL_MAX] {
+            for w in every_found() {
+                let ps: Vec<formae::Param> = formae::params_of(&w).into_iter().take(MAX_ARGS).collect();
+                let mut combos: Vec<Vec<(&'static str, f64)>> = vec![Vec::new()];
+                for cn in ["profile", "handles", "part"] {
+                    if let Some(p) = ps.iter().find(|p| p.name == cn) {
+                        combos = combos
+                            .into_iter()
+                            .flat_map(|c| {
+                                (p.min as i64..=p.max as i64).map(move |v| {
+                                    let mut c2 = c.clone();
+                                    c2.push((p.name, v as f64));
+                                    c2
+                                })
+                            })
+                            .collect();
+                    }
+                }
+                let mut any_ok = false;
+                for combo in combos {
+                    for down in [false, true] {
+                        let given: Vec<(&'static str, f64)> = ps
+                            .iter()
+                            .map(|p| {
+                                let v = if let Some(c) = combo.iter().find(|c| c.0 == p.name) {
+                                    c.1
+                                } else if p.integer {
+                                    p.default
+                                } else {
+                                    value_of_width(p, MAX_SHORT_ARG_WIDTH, down)
+                                };
+                                (p.name, v)
+                            })
+                            .collect();
+                        let args: Vec<String> = given.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
+                        let call = format!(r#"{{"name": "{}", "kind": "{}", "args": {{{}}}, "detail": {detail}, "view": "{view_name}"}}"#, w.name(), w.form.kind.name(), args.join(", "));
+                        match get_tool(&j(&call)) {
+                            Ok(a) => {
+                                let n = a.to_string().len();
+                                assert!(n <= MAX_SHORT_BYTES, "{} ({view_name}, detail {detail}, {combo:?}): {n} bytes > {MAX_SHORT_BYTES}", w.name());
+                                if stage_of(&a) == 3 && n > worst_s3.0 {
+                                    worst_s3 = (n, format!("{} ({view_name}, detail {detail}, {combo:?})", w.name()));
+                                }
+                                any_ok = true;
+                            }
+                            Err(e) => {
+                                assert!(!e.contains("would pass"), "{} ({view_name}, detail {detail}, {combo:?}): refused for size at {MAX_SHORT_ARG_WIDTH} chars: {e}", w.name());
+                            }
+                        }
+                    }
+                }
+                if detail == formae::DETAIL_DEFAULT {
+                    assert!(any_ok, "{} ({view_name}): no valid combo answered", w.name());
+                }
+            }
+        }
+    }
+    assert_eq!(worst_s3.0, 3053, "tightest stage-3 11-char short answer changed: {worst_s3:?}");
+}
+
+/// Past `MAX_SHORT_ARG_WIDTH` (11 chars per non-integer argument on `mug`), or when a caller
+/// supplies every parameter as a hostile long-printing float (17+ chars, e.g. nudged by
+/// `1e-9 / 3.0`), `mug`, `cup` and `double_cup` cleanly hit the bounded refusal instead of
+/// silently overflowing `MAX_SHORT_BYTES`, and the same calls succeed with `"full": true`.
+#[test]
+fn hostile_long_printing_args_hit_bounded_short_refusal() {
+    // 1) Sharp boundary: `mug` at `profile = 1`, `part = 0` with every non-integer arg at
+    //    `MAX_SHORT_ARG_WIDTH + 1` (12) chars exceeds `MAX_SHORT_BYTES` (3,084 > 3,072 even at
+    //    default detail 64 and default view `isometric`) and hits the bounded refusal.
+    let mug = formae::find("mug", Some(Kind::Solid)).unwrap();
+    let ps = formae::params_of(&mug);
+    let at_12: Vec<(&'static str, f64)> = ps.iter().take(MAX_ARGS).map(|p| (p.name, if p.integer { p.default } else { value_of_width(p, MAX_SHORT_ARG_WIDTH + 1, false) })).collect();
+    let err = get_with(&mug, &at_12, formae::DETAIL_DEFAULT, false).expect_err("mug at 12-char floats must refuse short");
+    assert!(err.contains(&format!("would pass {MAX_SHORT_BYTES} bytes")) && err.contains("\"full\": true"), "unexpected refusal: {err}");
+    let full = get_with(&mug, &at_12, formae::DETAIL_DEFAULT, true).expect("mug at 12-char floats succeeds with full: true");
+    assert!(full.to_string().len() <= MAX_ANSWER_BYTES);
+
+    // 2) Hostile long-printing floats (17+ chars each) on `mug`, `cup` and `double_cup`.
+    for word in ["mug", "cup", "double_cup"] {
+        let w = formae::find(word, Some(Kind::Solid)).unwrap();
+        let ps = formae::params_of(&w);
+        let hostile: Vec<(&'static str, f64)> = ps
+            .iter()
+            .take(MAX_ARGS)
+            .map(|p| {
+                if p.integer {
+                    (p.name, p.default)
+                } else {
+                    let delta = 1e-9 / 3.0;
+                    let v = if p.default + delta <= p.max { p.default + delta } else { p.default - delta };
+                    assert!(format!("{v}").len() >= 17, "{word}.{}: {v} printed in < 17 chars", p.name);
+                    (p.name, v)
+                }
+            })
+            .collect();
+        let Err(err) = get_with(&w, &hostile, formae::DETAIL_DEFAULT, false) else {
+            panic!("{word} with hostile 17+ char floats must refuse short");
+        };
+        assert!(err.contains(&format!("would pass {MAX_SHORT_BYTES} bytes")) && err.contains("\"full\": true"), "{word}: unexpected refusal: {err}");
+        let full = get_with(&w, &hostile, formae::DETAIL_DEFAULT, true).unwrap_or_else(|e| panic!("{word} with hostile floats failed with full: true: {e}"));
+        assert!(full.to_string().len() <= MAX_ANSWER_BYTES, "{word}: full answer over ceiling");
     }
 }

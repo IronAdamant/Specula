@@ -35,7 +35,14 @@ const DEFAULT_LIST: usize = 20;
 pub const MAX_ROWS_BYTES: usize = 8 * 1024;
 /// The ceiling of the first answer (`formae_list` with nothing asked), bytes: held by a test.
 pub const MAX_INDEX_BYTES: usize = 3 * 1024;
-/// What `formae_get` answers without `full` stays under, bytes: held by a test for every word.
+/// What `formae_get` answers without `full` stays under, bytes: held by a test for every word
+/// (with no argument given, every word fits whole; with every argument given, every word and
+/// alias fits at or under this ceiling whenever each non-integer argument prints in at most 11
+/// characters across every profile, part, detail up to `DETAIL_MAX` and view — tightest on `mug`
+/// at `profile = 1`, `part = 0`: 3,053 bytes at 11 chars at `detail = 4096` and
+/// `view = "game_isometric"`, and 3,084 bytes at 12 chars even at default detail and view; 136
+/// chars total across its 12 non-integer arguments, or 8 chars per argument counted uniformly
+/// across all 16).
 pub const MAX_SHORT_BYTES: usize = 3 * 1024;
 /// The ceiling of an answer of either tool, bytes.
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -738,10 +745,15 @@ fn arg_line(p: &formae::Param, given: &[(&'static str, f64)], stage: usize) -> S
 /// line each (name, default and unit, range), the count at the detail, and what `full` adds.
 /// Nothing is built: the snippets are the name and the numbers.
 ///
-/// It never refuses for its size while a shortening fits: when the whole answer passes
-/// `MAX_SHORT_BYTES`, the parameters' lines shorten by a fixed order ([`arg_line`]'s stages 1 to
-/// 3), the first stage that fits is used, and `args_shortened` says what was left out. The
-/// snippets, `not_used`, `count`, `proportion`, `detail` and `alias_of` are never shortened.
+/// When the whole answer passes `MAX_SHORT_BYTES`, the parameters' lines shorten by a fixed order
+/// ([`arg_line`]'s stages 1 to 3), the first stage that fits is used, and `args_shortened` says
+/// what was left out. The snippets, `not_used`, `count`, `proportion`, `detail` and `alias_of`
+/// are never shortened. Because each given value is echoed in the snippets and in `args` (four
+/// times for a solid), every word and alias fits at or under `MAX_SHORT_BYTES` whenever each
+/// non-integer given argument prints in at most 11 characters (tightest on `mug` at
+/// `profile = 1`, `part = 0`); past that width (for instance, every argument given as a
+/// long-printing float), stage 3 still passes `MAX_SHORT_BYTES` and the call returns a bounded
+/// refusal directing the caller to `"full": true`.
 fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: &draw::View) -> Result<Json, String> {
     let f = found.form;
     let spec = match Spec::of(found, given) {
@@ -771,8 +783,9 @@ fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: 
     }
     out.push(("count", Json::from(format!("{} points, {} parts", count.points, count.parts))));
     out.push(("full", Json::from("\"full\": true adds the measures in closed form and as built, the error at this detail, the anchors, the kin and a drawing")));
-    // (Its ceiling: every word's short answer, with no number given and with every number given,
-    // is held under it by a test, and none reaches the refusal below.)
+    // (Its ceiling: every word fits whole with no argument given, and fits at or under
+    // `MAX_SHORT_BYTES` with every argument given up to 11 printed chars per non-integer
+    // argument; hostile long-printing floats hit the bounded refusal below.)
     match first_fit(&Json::obj(out), &params, given, MAX_SHORT_BYTES) {
         Some((_, answer)) => Ok(answer),
         None => Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", f.name)),
