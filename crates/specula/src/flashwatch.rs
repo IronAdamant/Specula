@@ -234,17 +234,12 @@ impl FlashWatch {
         }
     }
 
-    /// Governs an sRGB RGBA8 frame in place when in [`Mode::Protect`]; observes without modifying
-    /// pixels in [`Mode::Warn`].
+    /// Governs an sRGB RGBA8 frame in place when in [`Mode::Protect`]; leaves pixels untouched in
+    /// [`Mode::Warn`] and [`Mode::Off`].
     pub fn govern_frame(&mut self, rgba: &mut [u8], width: u32, height: u32, t: f64) -> GovernReport {
         match self.mode {
             Mode::Off => GovernReport::default(),
-            Mode::Warn => {
-                let mut h = History::default();
-                let mut c = Cells::default();
-                h.update(rgba, width, height, &mut c);
-                GovernReport { report: self.capture, protected: false, cells_clamped: 0, clamped_area: 0.0 }
-            }
+            Mode::Warn => GovernReport { report: self.capture, protected: false, cells_clamped: 0, clamped_area: 0.0 },
             Mode::Protect => {
                 let gr = self.governor.govern_rgba8(rgba, width, height, t);
                 self.last_clamped_cells = gr.cells_clamped;
