@@ -1,0 +1,111 @@
+{
+  "format": "specula.rpg.v1",
+  "max_level": 5,
+  "start_level": 1,
+  "xp_curve": [0, 100, 250, 500, 900],
+  "points_per_level": 2,
+  "perk_points_per_level": 1,
+  "attributes": {
+    "grit": {
+      "name": { "key": "stat.grit", "text": "Grit" },
+      "base": 5,
+      "min": 1,
+      "max": 50,
+      "per_level": 1
+    },
+    "focus": {
+      "name": { "key": "stat.focus", "text": "Focus" },
+      "base": 4,
+      "min": 1,
+      "max": 50,
+      "per_level": 0
+    },
+    "guile": {
+      "name": { "key": "stat.guile", "text": "Guile" },
+      "base": 3,
+      "min": 1,
+      "max": 50,
+      "per_level": 0
+    }
+  },
+  "derived": {
+    "max_hp": {
+      "name": { "key": "stat.max_hp", "text": "Max Health" },
+      "scale": 1,
+      "min": 10,
+      "max": 9999,
+      "expr": {
+        "add": [
+          { "const": 50 },
+          {
+            "add": [
+              { "mul": [{ "var": "grit" }, { "const": 10 }] },
+              { "mul": [{ "var": "level" }, { "const": 5 }] }
+            ]
+          }
+        ]
+      }
+    },
+    "crit_milli": {
+      "name": { "key": "stat.crit", "text": "Crit Chance (thousandths)" },
+      "scale": 1000,
+      "min": 0,
+      "max": 750,
+      "expr": { "div": [{ "mul": [{ "var": "focus" }, { "const": 25 }] }, 2] }
+    },
+    "resolve": {
+      "name": { "key": "stat.resolve", "text": "Resolve" },
+      "scale": 1,
+      "min": 1,
+      "max": 200,
+      "expr": {
+        "clamp": [
+          {
+            "add": [
+              { "add": [{ "var": "grit" }, { "var": "focus" }] },
+              { "var": "guile" }
+            ]
+          },
+          { "const": 1 },
+          { "const": 200 }
+        ]
+      }
+    }
+  },
+  "perks": {
+    "iron_nerve": {
+      "name": { "key": "perk.iron_nerve.name", "text": "Iron Nerve" },
+      "description": { "key": "perk.iron_nerve.desc", "text": "+2 Grit and unlocks Grave Ward." },
+      "min_level": 2,
+      "cost": 1,
+      "attr_req": { "grit": 6 },
+      "bonuses": { "grit": 2 },
+      "unlocks_ability": "ward"
+    },
+    "keen_eye": {
+      "name": { "key": "perk.keen_eye.name", "text": "Keen Eye" },
+      "description": { "key": "perk.keen_eye.desc", "text": "+2 Focus, +50 Crit (milli), and unlocks Dust Step." },
+      "min_level": 2,
+      "cost": 1,
+      "attr_req": { "focus": 4 },
+      "bonuses": { "focus": 2, "crit_milli": 50 },
+      "unlocks_ability": "dash"
+    }
+  },
+  "equipment_slots": {
+    "tool": { "name": { "key": "slot.tool", "text": "Tool" } },
+    "trinket": { "name": { "key": "slot.trinket", "text": "Trinket" } }
+  },
+  "equipment_bonuses": {
+    "lantern": {
+      "slot": "tool",
+      "min_level": 1,
+      "bonuses": { "focus": 2 }
+    },
+    "silver_key": {
+      "slot": "trinket",
+      "min_level": 1,
+      "bonuses": { "guile": 2, "max_hp": 15 }
+    }
+  }
+}

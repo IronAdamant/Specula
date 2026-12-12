@@ -1,0 +1,204 @@
+{
+  "format": "specula.story.v1",
+  "id": "ashen_watch",
+  "title": { "key": "story.ashen_watch.title", "text": "The Ashen Watch" },
+  "about": "Multi-branch RPG storyline spanning the Watch beacons, the Lantern Guild, reputation spillover, RPG progression, dialogue, and quests.",
+  "start": "arrival",
+  "quest_hooks": {
+    "watch_fires": "fires_lit"
+  },
+  "flags": ["sworn_watch", "broker_pact", "council_heard"],
+  "vars": {
+    "resolve_tokens": { "default": 0, "min": 0, "max": 10 }
+  },
+  "speakers": {
+    "narrator": {
+      "name": { "key": "speaker.narrator", "text": "Narrator" },
+      "default_manner": "neutral"
+    },
+    "warden": {
+      "name": { "key": "speaker.warden", "text": "Warden Mirek" },
+      "voice": "gruff_baritone",
+      "default_manner": "urgent"
+    },
+    "broker": {
+      "name": { "key": "speaker.broker", "text": "Broker Sera" },
+      "voice": "warm_alto",
+      "default_manner": "warm"
+    }
+  },
+  "beats": {
+    "arrival": {
+      "speaker": "warden",
+      "title": { "key": "story.ashen_watch.arrival.title", "text": "At the Ashen Gate" },
+      "lines": [
+        { "key": "story.ashen_watch.arrival.01", "text": "The mist is rising early across the valley.", "manner": "urgent" },
+        { "key": "story.ashen_watch.arrival.02", "text": "Will you stand with the Watch or strike a pact with the Lantern Guild?", "manner": "neutral" }
+      ],
+      "on_enter": [
+        { "music_mood": "explore" }
+      ],
+      "choices": [
+        {
+          "id": "pledge_watch",
+          "line": { "key": "story.ashen_watch.arrival.pledge_watch", "text": "I will light the watch fires." },
+          "if": { "rep": ["watch", "gte", 0] },
+          "do": [
+            { "flag_set": "sworn_watch" },
+            { "var_add": ["resolve_tokens", 2] },
+            { "rep_add": ["watch", 30] },
+            { "xp_add": 120 },
+            { "give": ["lantern", 1] },
+            { "quest_start": "watch_fires" }
+          ],
+          "next": "watch_briefing"
+        },
+        {
+          "id": "pact_guild",
+          "line": { "key": "story.ashen_watch.arrival.pact_guild", "text": "The Lantern Guild pays in silver and foresight." },
+          "if": { "rep": ["guild", "gte", 0] },
+          "do": [
+            { "flag_set": "broker_pact" },
+            { "var_add": ["resolve_tokens", 1] },
+            { "rep_add": ["guild", 40] },
+            { "xp_add": 120 },
+            { "give": ["silver_key", 1] }
+          ],
+          "next": "guild_hall"
+        }
+      ]
+    },
+    "watch_briefing": {
+      "speaker": "warden",
+      "title": { "key": "story.ashen_watch.briefing.title", "text": "The Watch Briefing" },
+      "lines": [
+        { "key": "story.ashen_watch.briefing.01", "text": "Take this iron lantern and answer the beacon signal.", "manner": "urgent" }
+      ],
+      "on_enter": [
+        { "music_mood": "tension" }
+      ],
+      "next": "fires_lit"
+    },
+    "fires_lit": {
+      "speaker": "narrator",
+      "title": { "key": "story.ashen_watch.fires.title", "text": "Beacons Along the Ridge" },
+      "lines": [
+        { "key": "story.ashen_watch.fires.01", "text": "Orange light breaks across the mist as the beacons catch.", "manner": "warm" }
+      ],
+      "on_enter": [
+        { "rep_add": ["warden", 40] },
+        { "xp_add": 150 },
+        { "dialogue": "warden_council" },
+        { "music_mood": "combat" }
+      ],
+      "choices": [
+        {
+          "id": "hold_the_wall",
+          "line": { "key": "story.ashen_watch.fires.hold", "text": "Stand the ridge with Grave Ward ready." },
+          "if": {
+            "all": [
+              { "flag": "sworn_watch" },
+              { "rep_tier": ["watch", "trusted"] },
+              { "level": ["gte", 2] },
+              { "stat": ["grit", "gte", 7] },
+              { "perk": "iron_nerve" }
+            ]
+          },
+          "do": [
+            { "var_add": ["resolve_tokens", 3] },
+            { "quest_signal": "fires_lit" }
+          ],
+          "next": "watch_victory"
+        },
+        {
+          "id": "parley_in_mist",
+          "line": { "key": "story.ashen_watch.fires.parley", "text": "Signal the Silent Circle to mediate a truce." },
+          "if": { "var": ["resolve_tokens", "gte", 0] },
+          "do": [
+            { "rep_add": ["circle", 25] },
+            { "xp_add": 50 }
+          ],
+          "next": "truce_ending"
+        }
+      ]
+    },
+    "guild_hall": {
+      "speaker": "broker",
+      "title": { "key": "story.ashen_watch.guild.title", "text": "The Lantern Guild Hall" },
+      "lines": [
+        { "key": "story.ashen_watch.guild.01", "text": "You carry silver and sense. The Guild remembers its friends.", "manner": "warm" }
+      ],
+      "on_enter": [
+        { "rep_add": ["broker", 30] },
+        { "xp_add": 150 },
+        { "music_mood": "town" }
+      ],
+      "choices": [
+        {
+          "id": "seal_monopoly",
+          "line": { "key": "story.ashen_watch.guild.monopoly", "text": "Seal the Guild ledger and claim Keen Eye." },
+          "if": {
+            "all": [
+              { "flag": "broker_pact" },
+              { "rep_tier": ["guild", "trusted"] },
+              { "level": ["gte", 2] },
+              { "stat": ["focus", "gte", 4] }
+            ]
+          },
+          "do": [
+            { "var_add": ["resolve_tokens", 2] },
+            { "rep_add": ["guild", 20] },
+            { "perk_unlock": "keen_eye" }
+          ],
+          "next": "guild_ending"
+        },
+        {
+          "id": "broker_truce",
+          "line": { "key": "story.ashen_watch.guild.truce", "text": "Share the lantern ledger with the Watch." },
+          "if": { "flag": "broker_pact" },
+          "do": [
+            { "rep_add": ["watch", 20] },
+            { "flag_set": "council_heard" }
+          ],
+          "next": "truce_ending"
+        }
+      ]
+    },
+    "watch_victory": {
+      "speaker": "warden",
+      "title": { "key": "story.ashen_watch.end.watch.title", "text": "Dawn Over the Watch" },
+      "lines": [
+        { "key": "story.ashen_watch.end.watch", "text": "The ridge holds until dawn, and the Watch names you guardian.", "manner": "happy" }
+      ],
+      "on_enter": [
+        { "music_mood": "victory" }
+      ],
+      "ending": true,
+      "ending_kind": "victory"
+    },
+    "guild_ending": {
+      "speaker": "broker",
+      "title": { "key": "story.ashen_watch.end.guild.title", "text": "The Lantern Ledger" },
+      "lines": [
+        { "key": "story.ashen_watch.end.guild", "text": "Coin settles the toll while the mist closes around the gate.", "manner": "mysterious" }
+      ],
+      "on_enter": [
+        { "music_mood": "town" }
+      ],
+      "ending": true,
+      "ending_kind": "neutral"
+    },
+    "truce_ending": {
+      "speaker": "narrator",
+      "title": { "key": "story.ashen_watch.end.truce.title", "text": "Ash and Lantern" },
+      "lines": [
+        { "key": "story.ashen_watch.end.truce", "text": "Both banners rise above the valley in uneasy accord.", "manner": "warm" }
+      ],
+      "on_enter": [
+        { "music_mood": "victory" }
+      ],
+      "ending": true,
+      "ending_kind": "secret"
+    }
+  }
+}

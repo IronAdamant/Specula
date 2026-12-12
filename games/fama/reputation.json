@@ -1,0 +1,51 @@
+{
+  "format": "specula.reputation.v1",
+  "default_bounds": { "min": -100, "max": 100 },
+  "tiers": [
+    { "id": "hostile", "label": { "key": "rep.tier.hostile", "text": "Hostile" }, "min": -100, "max": -50 },
+    { "id": "wary", "label": { "key": "rep.tier.wary", "text": "Wary" }, "min": -49, "max": -1 },
+    { "id": "neutral", "label": { "key": "rep.tier.neutral", "text": "Neutral" }, "min": 0, "max": 49 },
+    { "id": "trusted", "label": { "key": "rep.tier.trusted", "text": "Trusted" }, "min": 50, "max": 100 }
+  ],
+  "factions": {
+    "watch": {
+      "name": { "key": "faction.watch", "text": "The Ashen Watch" },
+      "initial": 0,
+      "spillover": [
+        { "target": "guild", "num": -1, "den": 2 }
+      ]
+    },
+    "guild": {
+      "name": { "key": "faction.guild", "text": "The Lantern Guild" },
+      "initial": 0,
+      "spillover": [
+        { "target": "watch", "num": -1, "den": 2 }
+      ]
+    },
+    "circle": {
+      "name": { "key": "faction.circle", "text": "The Silent Circle" },
+      "initial": 0,
+      "spillover": [
+        { "target": "watch", "num": 1, "den": 4 }
+      ]
+    }
+  },
+  "npcs": {
+    "warden": {
+      "name": { "key": "npc.warden", "text": "Warden Mirek" },
+      "faction": "watch",
+      "initial": 10,
+      "spillover": [
+        { "target": "watch", "num": 1, "den": 2 }
+      ]
+    },
+    "broker": {
+      "name": { "key": "npc.broker", "text": "Broker Sera" },
+      "faction": "guild",
+      "initial": 0,
+      "spillover": [
+        { "target": "guild", "num": 1, "den": 2 }
+      ]
+    }
+  }
+}

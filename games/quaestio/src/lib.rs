@@ -31,6 +31,9 @@ pub const MAX_ACTORS: usize = 64;
 /// Events looked at per tick (the engine delivers at most 1,024).
 pub const MAX_EVENTS_PER_TICK: usize = 256;
 pub const FORMAT: i64 = 1;
+const MIN_REP_DELTA: i32 = -1_000_000;
+const MAX_REP_DELTA: i32 = 1_000_000;
+const MAX_XP_REWARD: i64 = 1_000_000_000_000;
 
 const ROOT: &str = "/quaestio";
 const DATA: &str = include_str!("../quests.json");
@@ -79,6 +82,9 @@ pub enum Reward {
     Give(String, u64),
     Learn(String),
     Start(String),
+    Reputation(String, i32),
+    Xp(i64),
+    StoryBeat(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,8 +184,25 @@ impl Data {
                         Ok(Reward::Learn(name(r.get("learn"), &format!("{at}.learn"))?))
                     } else if r.get("start").is_some() {
                         Ok(Reward::Start(name(r.get("start"), &format!("{at}.start"))?))
+                    } else if let Some(rep) = r.get("reputation").or_else(|| r.get("rep_add")) {
+                        match rep.as_list() {
+                            Some([t, d]) => {
+                                let delta = d
+                                    .as_i64()
+                                    .and_then(|n| i32::try_from(n).ok())
+                                    .filter(|n| (MIN_REP_DELTA..=MAX_REP_DELTA).contains(n))
+                                    .ok_or_else(|| bad(&format!("{at}.reputation[1]"), &format!("must be {MIN_REP_DELTA}..={MAX_REP_DELTA}")))?;
+                                Ok(Reward::Reputation(name(Some(t), &format!("{at}.reputation[0]"))?, delta))
+                            }
+                            _ => Err(bad(&format!("{at}.reputation"), "must be [target, delta]")),
+                        }
+                    } else if let Some(xp) = r.get("xp").or_else(|| r.get("xp_add")) {
+                        let amount = xp.as_i64().filter(|n| (1..=MAX_XP_REWARD).contains(n)).ok_or_else(|| bad(&format!("{at}.xp"), &format!("must be 1..={MAX_XP_REWARD}")))?;
+                        Ok(Reward::Xp(amount))
+                    } else if r.get("story_beat").is_some() {
+                        Ok(Reward::StoryBeat(name(r.get("story_beat"), &format!("{at}.story_beat"))?))
                     } else {
-                        Err(bad(&at, "must be {give}, {learn} or {start}"))
+                        Err(bad(&at, "must be {give}, {learn}, {start}, {reputation}, {xp} or {story_beat}"))
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -561,6 +584,9 @@ fn finish_if_complete(cx: &mut Cx, data: &Data, a: Id, qid: &str, mut r: Record)
             Reward::Give(item, n) => cx.emit("inventarium_give", Value::map().with("owner", a.0).with("item", item.as_str()).with("count", *n).with("partial", true))?,
             Reward::Learn(ab) => cx.emit("facultas_learn", Value::map().with("caster", a.0).with("ability", ab.as_str()))?,
             Reward::Start(next) => cx.emit("quaestio_start", Value::map().with("actor", a.0).with("quest", next.as_str()))?,
+            Reward::Reputation(target, delta) => cx.emit("fama_change", Value::map().with("actor", a.0).with("target", target.as_str()).with("delta", *delta))?,
+            Reward::Xp(amount) => cx.emit("gradus_xp", Value::map().with("actor", a.0).with("amount", *amount))?,
+            Reward::StoryBeat(beat) => cx.emit("fabula_start", Value::map().with("actor", a.0).with("beat", beat.as_str()))?,
         }
     }
     if let Some(next) = &q.then {

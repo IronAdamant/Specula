@@ -4,7 +4,8 @@
   "talk_range_m": 2.5,
   "speakers": {
     "sexton": {"name": {"key": "speaker.sexton", "text": "The Sexton"}},
-    "you": {"name": {"key": "speaker.you", "text": "You"}}
+    "you": {"name": {"key": "speaker.you", "text": "You"}},
+    "warden": {"name": {"key": "speaker.warden", "text": "Warden Mirek"}, "voice": "gruff_baritone", "default_manner": "urgent"}
   },
   "graphs": {
     "sexton": {
@@ -51,6 +52,36 @@
         "after": {
           "speaker": "sexton",
           "line": {"key": "dialogue.sexton.after", "text": "Quieter, yes. The silver key is yours; the crypt gate remembers it."},
+          "next": null
+        }
+      }
+    },
+    "warden_council": {
+      "start": "council",
+      "nodes": {
+        "council": {
+          "speaker": "warden",
+          "line_id": "dialogue.warden.council",
+          "manner": "urgent",
+          "line": {"key": "dialogue.warden.council", "text": "The beacons burn high. Have you the standing and grit to hold the ridge?"},
+          "choices": [
+            {
+              "line": {"key": "dialogue.warden.pledge", "text": "By the Watch's trust and my own grit, I will hold the wall."},
+              "if": {"all": [{"reputation": ["watch", "gte", 50]}, {"stat": ["grit", "gte", 7]}, {"level": ["gte", 2]}]},
+              "do": [{"reputation": ["watch", 10]}, {"xp": 30}, {"story_choice": "hold_the_wall"}],
+              "next": "sworn"
+            },
+            {
+              "line": {"key": "dialogue.warden.prepare", "text": "Give me a moment to prepare."},
+              "next": null
+            }
+          ]
+        },
+        "sworn": {
+          "speaker": "warden",
+          "line_id": "dialogue.warden.sworn",
+          "manner": "warm",
+          "line": {"key": "dialogue.warden.sworn", "text": "Then stand beside me. The dawn belongs to the Watch."},
           "next": null
         }
       }

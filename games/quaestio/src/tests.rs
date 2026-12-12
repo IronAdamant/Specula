@@ -261,3 +261,35 @@ fn twin_runs_match_and_a_saved_quest_continues_exactly() {
     assert_eq!(a.world.state_hash(), c.world.state_hash());
     assert_eq!(a.host.state_hash(), c.host.state_hash());
 }
+
+#[test]
+fn additive_reputation_xp_and_story_beat_rewards_parse_and_emit() {
+    let sample = r#"{
+      "format": "specula.quaestio.v1",
+      "quests": {
+        "beacon": {
+          "title": {"key": "q.t", "text": "Beacon"},
+          "summary": {"key": "q.s", "text": "Light the beacon."},
+          "objectives": [{"id": "lit", "text": {"key": "q.o", "text": "Light it"}, "kind": "signal", "signal": "lit"}],
+          "rewards": [{"reputation": ["watch", 20]}, {"xp": 75}, {"story_beat": "fires_lit"}]
+        }
+      }
+    }"#;
+    let parsed = Data::parse(sample).unwrap();
+    assert_eq!(
+        parsed.quests["beacon"].rewards,
+        vec![Reward::Reputation("watch".into(), 20), Reward::Xp(75), Reward::StoryBeat("fires_lit".into())]
+    );
+
+    // Complete shipped watch_fires quest and verify fama_change & gradus_xp reward emissions.
+    let mut r = Run::new();
+    let p = r.player();
+    r.emit("quaestio_start", Value::map().with("actor", p).with("quest", "watch_fires"));
+    r.emit("inventarium_changed", Value::map().with("owner", p).with("item", "lantern").with("delta", 1).with("count", 1));
+    r.ticks(1);
+    r.hook("quaestio/signal", &format!(r#"{{"actor": {p}, "signal": "fires_lit"}}"#)).unwrap();
+    r.ticks(1);
+    assert_eq!(r.events("fama_change").last().and_then(|e| e.get("target")).and_then(Json::as_str), Some("watch"));
+    assert_eq!(r.events("fama_change").last().and_then(|e| e.get("delta")).and_then(Json::as_i64), Some(15));
+    assert_eq!(r.events("gradus_xp").last().and_then(|e| e.get("amount")).and_then(Json::as_i64), Some(100));
+}
