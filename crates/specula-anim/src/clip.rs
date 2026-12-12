@@ -126,6 +126,27 @@ pub struct Event {
     pub data: String,
 }
 
+/// Expected ground contact of one foot in a gait clip (`GaitMeta::legs`), checked by `footfalls`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FootfallSpec {
+    /// Skeleton bone name of the foot (whose tip touches the ground).
+    pub bone: String,
+    /// Expected touchdown phase in `[0, 1)`.
+    pub phase: f32,
+    /// Expected duty factor in `(0, 1)`.
+    pub duty: f32,
+}
+
+/// Gait metadata attached to clips generated with a named pattern or Froude number (or declared
+/// on a keyed clip). Read by the `footfalls` and `stride` motion checks; `None` on legacy clips.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GaitMeta {
+    pub pattern: Option<String>,
+    pub froude: Option<f32>,
+    pub hip_height: Option<f32>,
+    pub legs: Vec<FootfallSpec>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub name: String,
@@ -143,6 +164,9 @@ pub struct Clip {
     /// through `rolling`: [`crate::checks::check_rolling`] repeats each note in its report's
     /// notes, on a rig with wheels (a rig with none gets no `rolling` and so no note).
     pub notes: Vec<String>,
+    /// Optional gait pattern / Froude metadata (present when generated with `pattern`/`froude` or
+    /// declared in JSON `"gait"`).
+    pub gait: Option<GaitMeta>,
 }
 
 impl Keys {
@@ -525,7 +549,7 @@ impl Clip {
             Some(other) => return Err(err(&o.at("loop"), AnimErrorCode::UnknownName, format!("unknown loop mode '{other}' (once, loop, ping_pong)"))),
         };
         let distance = o.num("distance", 0.0, 0.0, 1000.0)?;
-        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new() };
+        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new(), gait: None };
         if let Some(items) = o.arr("tracks")? {
             if items.len() > MAX_TRACKS {
                 return Err(err(&o.at("tracks"), AnimErrorCode::Limit, format!("{} tracks; at most {MAX_TRACKS}", items.len())).with_numbers(items.len() as f64, MAX_TRACKS as f64));
@@ -561,7 +585,37 @@ impl Clip {
                 clip.events.push(Event { name, time, data });
             }
         }
-        o.finish("clip, kind, name, duration, loop, distance, tracks, curves, events")?;
+        if let Some(gv) = o.get("gait") {
+            let gp = o.at("gait");
+            let mut go = Obj::new(gv, &gp, "gait metadata")?;
+            let pattern = go.str("pattern")?.map(str::to_string);
+            let froude = match go.get("froude") {
+                Some(v) => Some(num(v, &go.at("froude"), 0.005, 50.0)?),
+                None => None,
+            };
+            let hip_height = match go.get("hip_height") {
+                Some(v) => Some(num(v, &go.at("hip_height"), 0.001, 1000.0)?),
+                None => None,
+            };
+            let mut legs = Vec::new();
+            if let Some(items) = go.arr("legs")? {
+                if items.len() > crate::gen::MAX_LIMBS {
+                    return Err(err(&go.at("legs"), AnimErrorCode::Limit, format!("{} legs; at most {}", items.len(), crate::gen::MAX_LIMBS)));
+                }
+                for (i, lv) in items.iter().enumerate() {
+                    let lp = format!("{}[{i}]", go.at("legs"));
+                    let mut lo = Obj::new(lv, &lp, "a footfall spec")?;
+                    let bone = lo.req_str("bone")?.to_string();
+                    let phase = lo.req_num("phase", 0.0, 1.0)?;
+                    let duty = lo.req_num("duty", 0.05, 0.98)?;
+                    lo.finish("bone, phase, duty")?;
+                    legs.push(FootfallSpec { bone, phase: if phase >= 1.0 { 0.0 } else { phase }, duty });
+                }
+            }
+            go.finish("pattern, froude, hip_height, legs")?;
+            clip.gait = Some(GaitMeta { pattern, froude, hip_height, legs });
+        }
+        o.finish("clip, kind, name, duration, loop, distance, tracks, curves, events, gait")?;
         clip.sort_events();
         clip.validate().map_err(|e| e.under(path))?;
         Ok(clip)
@@ -623,6 +677,31 @@ impl Clip {
             }
             if i > 0 && self.events[i - 1].time > e.time {
                 return Err(err(&format!("events[{i}]"), AnimErrorCode::NotIncreasing, "events must be sorted by time"));
+            }
+        }
+        if let Some(g) = &self.gait {
+            if let Some(pat) = &g.pattern {
+                if crate::gait_patterns::pattern(pat).is_none() {
+                    return Err(err("gait.pattern", AnimErrorCode::UnknownName, format!("unknown gait pattern '{pat}' ({})", crate::gait_patterns::pattern_names())));
+                }
+            }
+            if let Some(fr) = g.froude {
+                if !(0.005..=50.0).contains(&fr) {
+                    return Err(err("gait.froude", AnimErrorCode::OutOfRange, format!("froude {fr} is outside 0.005..50")));
+                }
+            }
+            if let Some(h) = g.hip_height {
+                if !(0.001..=1000.0).contains(&h) {
+                    return Err(err("gait.hip_height", AnimErrorCode::OutOfRange, format!("hip_height {h} is outside 0.001..1000")));
+                }
+            }
+            if g.legs.len() > crate::gen::MAX_LIMBS {
+                return Err(err("gait.legs", AnimErrorCode::Limit, format!("{} legs; at most {}", g.legs.len(), crate::gen::MAX_LIMBS)));
+            }
+            for (i, l) in g.legs.iter().enumerate() {
+                if l.bone.is_empty() || !(0.0..1.0).contains(&l.phase) || !(0.05..=0.98).contains(&l.duty) {
+                    return Err(err(&format!("gait.legs[{i}]"), AnimErrorCode::OutOfRange, "footfall needs bone, phase in [0, 1) and duty in 0.05..0.98"));
+                }
             }
         }
         Ok(())
@@ -761,7 +840,7 @@ impl Clip {
             }
             Json::obj(pairs)
         });
-        Json::obj([
+        let mut out = vec![
             ("clip", Json::Num(FORMAT_VERSION as f64)),
             ("name", Json::Str(self.name.clone())),
             ("duration", Json::Num(self.duration as f64)),
@@ -770,7 +849,33 @@ impl Clip {
             ("events", Json::arr(events)),
             ("tracks", Json::arr(tracks)),
             ("curves", Json::arr(curves)),
-        ])
+        ];
+        if let Some(g) = &self.gait {
+            let mut gp = Vec::new();
+            if let Some(pat) = &g.pattern {
+                gp.push(("pattern", Json::Str(pat.clone())));
+            }
+            if let Some(fr) = g.froude {
+                gp.push(("froude", Json::Num(fr as f64)));
+            }
+            if let Some(h) = g.hip_height {
+                gp.push(("hip_height", Json::Num(h as f64)));
+            }
+            if !g.legs.is_empty() {
+                gp.push((
+                    "legs",
+                    Json::arr(g.legs.iter().map(|l| {
+                        Json::obj([
+                            ("bone", Json::Str(l.bone.clone())),
+                            ("phase", Json::Num(l.phase as f64)),
+                            ("duty", Json::Num(l.duty as f64)),
+                        ])
+                    })),
+                ));
+            }
+            out.push(("gait", Json::obj(gp)));
+        }
+        Json::obj(out)
     }
 }
 

@@ -130,8 +130,9 @@ fn creature_motion_passes_its_style_rules() {
     let failures: Vec<String> = all.failures().map(|c| format!("{} {} {:.2} {} (limit {}) {:?}", c.subject, c.check, c.value, c.unit, c.limit, c.bone)).collect();
     assert!(failures.is_empty(), "motion checks failed:\n{}", failures.join("\n"));
     // The checks really ran: feet were found in contact, and every check that applies appears
-    // (`rolling` applies to a rig with wheels, and Sepulcra's creatures have none).
-    for check in checks::CHECKS.into_iter().filter(|c| *c != "rolling") {
+    // (`rolling` applies to rigs with wheels, and `footfalls`/`stride` apply to clips declaring
+    // a gait pattern or Froude number; Sepulcra's creatures use neither).
+    for check in checks::CHECKS.into_iter().filter(|c| !matches!(*c, "rolling" | "footfalls" | "stride")) {
         assert!(all.checks.iter().any(|c| c.check == check), "no '{check}' check ran");
     }
     let walk = all.checks.iter().find(|c| c.subject == "shambler/creature.move" && c.check == "foot_sliding").unwrap();

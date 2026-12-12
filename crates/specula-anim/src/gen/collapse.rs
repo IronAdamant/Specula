@@ -169,5 +169,5 @@ pub(super) fn collapse(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32],
         }
         other => return Err(err(&o.at("style"), AnimErrorCode::UnknownName, format!("collapse style '{other}' (topple, crumble, scatter, fade)"))),
     };
-    Ok(Out { looping: LoopMode::Once, distance: 0.0, events, curves, frames })
+    Ok(Out { looping: LoopMode::Once, distance: 0.0, events, curves, frames, gait: None })
 }

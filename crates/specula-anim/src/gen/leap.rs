@@ -57,6 +57,6 @@ pub(super) fn leap(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     // The takeoff carries the spec height (the root's apex over its takeoff height): the
     // `leap_apex` check measures against it.
     let mut events = vec![Event { name: "takeoff".into(), time: ant * duration, data: format!("{height}") }, Event { name: "land".into(), time: (ant + fl) * duration, data: String::new() }];
-    events.extend(body.legs.iter().map(|l| Event { name: "footstep".into(), time: (ant + fl) * duration, data: skel.names[l.foot.unwrap_or(l.shin)].clone() }));
-    Ok(Out { looping: LoopMode::Once, distance, events, curves: Vec::new(), frames })
+    events.extend(body.legs.iter().map(|l| Event { name: "footstep".into(), time: (ant + fl) * duration, data: skel.names[l.contact_bone].clone() }));
+    Ok(Out { looping: LoopMode::Once, distance, events, curves: Vec::new(), frames, gait: None })
 }
