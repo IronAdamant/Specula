@@ -15,10 +15,10 @@
 
 use specula_core::{dmath, Json};
 
-use crate::draw::Specimen;
+use crate::draw::{round, Specimen};
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, round, BodyPlanBuilder, BranchBuilder, Writing};
+use crate::write::{m, ratio, BodyPlanBuilder, BranchBuilder, Writing};
 
 pub struct Bird;
 
@@ -222,7 +222,7 @@ impl Plan for Bird {
         let foot_tip = [hip_x, foot_j[1], foot_j[2] + foot_l];
 
         // --- 2. Torso pitch, spine, S-curved neck and cranium centerline ---
-        let torso_pitch_deg = match wing_form {
+        let torso_pitch_deg: f64 = match wing_form {
             WingForm::Waterfowl => 14.0,
             WingForm::Ratite => 12.0,
             WingForm::Passerine => 26.0,
@@ -286,7 +286,7 @@ impl Plan for Bird {
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
         // Set explicit ground_y matching the subdivided foot/toe sole so the built mesh rests
         // cleanly at y = 0.000 within 1 mm across all seeds and scales.
-        let bird_ground_y = round((foot_j[1] - 0.72 * foot_rad - 0.02 * foot_l).max(0.0005), Unit::Metre);
+        let bird_ground_y = round((foot_j[1] - 0.55 * foot_rad - 0.02 * foot_l).max(0.0005), Unit::Metre);
         b.ground_y(bird_ground_y);
 
         // Bones (parents before children).
@@ -415,9 +415,9 @@ impl Plan for Bird {
         // --- 7. Horizontal feathered tail fan (`Attach::End { front: false }`) ---
         let mut tail = BranchBuilder::end("tail", false, "tail", if flightless { "underside" } else { "coat" });
         let (fan_w, fan_t, droop) = match wing_form {
-            WingForm::Soaring => (0.34 * tail_l, (0.06 * body_d).max(0.004), -0.06 * tail_l),
-            WingForm::Passerine => (0.28 * tail_l, (0.06 * body_d).max(0.004), -0.08 * tail_l),
-            WingForm::Waterfowl => (0.26 * tail_l, (0.08 * body_d).max(0.004), 0.04 * tail_l),
+            WingForm::Soaring => (0.44 * tail_l, (0.06 * body_d).max(0.004), -0.06 * tail_l),
+            WingForm::Passerine => (0.32 * tail_l, (0.06 * body_d).max(0.004), -0.08 * tail_l),
+            WingForm::Waterfowl => (0.28 * tail_l, (0.08 * body_d).max(0.004), 0.04 * tail_l),
             WingForm::Ratite => (0.36 * body_w, (0.24 * body_d).max(0.015), -0.28 * tail_l),
         };
         tail.station([0.0, rump[1] + 0.25 * droop, rump[2] - 0.28 * tail_l], 0.55 * fan_w, 1.30 * fan_t, None, &[("pelvis", 0.35), ("tail", 0.65)])
@@ -426,7 +426,9 @@ impl Plan for Bird {
         b.branch(tail);
 
         // --- 8. Mirrored swept feathered wings (`Attach::Patch` on upper chest shoulder, rows 5..7, col 2..3) ---
-        let mean_chord = (wing_area / wingspan.max(0.04)).clamp(0.10 * wingspan, 0.48 * body_l.max(0.18 * wingspan));
+        let chord_lo = 0.08 * wingspan;
+        let chord_hi = (0.48 * body_l).max(0.24 * wingspan).max(chord_lo);
+        let mean_chord = (wing_area / wingspan.max(0.04)).clamp(chord_lo, chord_hi);
         let chord = if flightless { 0.42 * body_d } else { mean_chord };
         let mut wing = BranchBuilder::patch("wing", true, 5, 2, 2, 1, "body", "coat");
         if flightless {
@@ -544,7 +546,12 @@ impl Plan for Bird {
                 } else {
                     o.push(("legs", legs_spec_json(Some((0.0, 0.5)))));
                 }
-                o.push(("lift", m((0.12 * hip_drop).max(0.012))));
+                let lift = if clip_name == "hop" {
+                    (0.34 * hip_drop).max(0.055)
+                } else {
+                    (0.22 * hip_drop).max(0.045)
+                };
+                o.push(("lift", m(lift)));
                 o.push(("bounce", m((0.028 * hip_drop).max(0.004))));
                 w.clip(Json::obj(o));
             }
@@ -621,12 +628,24 @@ impl Plan for Bird {
 
         if w.motion("death").is_some() {
             // Forward topple keeps spread wings horizontal instead of swinging a wingtip into y < 0.
+            // With `curl: 0.0` and `drop: 0.0`, the beak/breast lowest point at `fall_deg` is exact,
+            // landing within 0..1.5 cm of y = 0 (passing both `floating` and `ground_penetration`).
             let fall_deg = 68.0_f64;
             let (sf, cf) = dmath::sin_cos_f64(fall_deg.to_radians());
-            let beak_tip_y = h_fore[1] - foot_y;
-            let beak_tip_z = h_fore[2] + beak_l;
-            let y_beak_fallen = beak_tip_y * cf - beak_tip_z * sf;
-            let lie = (-y_beak_fallen).max(0.0) + 0.03 * body_l;
+            let mut min_y_fallen = f64::INFINITY;
+            for pt in [
+                [0.0, h_fore[1] - bird_ground_y, h_fore[2] + beak_l],
+                [0.0, h_mid[1] - head_r - bird_ground_y, h_mid[2]],
+                [0.0, chest[1] - half_d - bird_ground_y, chest[2]],
+                [0.0, foot_j[1] - bird_ground_y, foot_j[2]],
+                [0.0, foot_j[1] - bird_ground_y, foot_j[2] + foot_l],
+            ] {
+                let y_f = pt[1] * cf - pt[2] * sf;
+                if y_f < min_y_fallen {
+                    min_y_fallen = y_f;
+                }
+            }
+            let lie = (-min_y_fallen).max(0.0) + 0.005;
             w.clip(Json::obj([
                 ("name", Json::from("death")),
                 ("kind", Json::from("collapse")),
@@ -638,7 +657,7 @@ impl Plan for Bird {
                 ("head", Json::from("head")),
                 ("legs", legs_spec_json(Some((0.0, 0.5)))),
                 ("fall", Json::from(fall_deg)),
-                ("curl", Json::from(-18.0)),
+                ("curl", Json::from(0.0)),
                 ("drop", Json::from(0.0)),
                 ("lie", m(lie)),
             ]));

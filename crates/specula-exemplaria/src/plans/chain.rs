@@ -13,10 +13,10 @@
 
 use specula_core::{dmath, Json};
 
-use crate::draw::Specimen;
+use crate::draw::{round, Specimen};
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, round, v3, BodyPlanBuilder, BranchBuilder, Writing};
+use crate::write::{m, ratio, v3, BodyPlanBuilder, BranchBuilder, Writing};
 
 pub struct Chain;
 
@@ -378,28 +378,46 @@ impl Plan for Chain {
         };
         let pec_drop = if has_pec {
             match form {
-                BodyForm::Shark => 0.22 * fin_span,
-                BodyForm::Trout => 0.16 * fin_span,
-                BodyForm::Eel => 0.08 * fin_span,
+                BodyForm::Shark => (0.34 * half_d).min(0.10 * fin_span),
+                BodyForm::Trout => (0.28 * half_d).min(0.10 * fin_span),
+                BodyForm::Eel => (0.20 * half_d).min(0.08 * fin_span),
                 BodyForm::Snake => 0.0,
             }
         } else {
             0.0
         };
         let cy = half_d.max(caudal_dn).max(0.45 * half_d + pec_drop) + y_pad;
-        // Account for Catmull-Clark subdiv=1 inward contraction (~2% on trunk/fin cross-sections)
-        // so the subdivided mesh sits flush on y = 0.000 within 1 mm across every species and seed.
-        let cc_trunk = if form == BodyForm::Snake { 0.988 } else { 0.975 };
-        let ground_y = round(
-            match form {
-                BodyForm::Snake => y_pad + (1.0 - cc_trunk) * 0.85 * half_d,
-                BodyForm::Eel => cy - cc_trunk * 0.95 * half_d,
-                BodyForm::Trout => (cy - cc_trunk * 0.98 * half_d).min(cy - 0.94 * caudal_dn).min(cy - 0.30 * half_d - pec_drop),
-                BodyForm::Shark => (cy - cc_trunk * 0.82 * half_d).min(cy - 0.30 * half_d - pec_drop),
-            }
-            .max(0.005),
-            Unit::Metre,
-        );
+        let head_frac = head_l / trunk_l;
+        let head_w_ratio = (head_w / body_w.max(1e-4)).clamp(0.45, 2.2);
+
+        // Precompute exact trunk profile across all 16 rows so `ground_y` matches the Catmull-Clark
+        // `subdiv = 1` lowest surface to within 0.5 mm across every species and seed.
+        const N_ROWS: usize = 16;
+        let mut trunk_spec = [(0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64); N_ROWS]; // (z, y_c, rx, ry_up, ry_dn, sq)
+        let mut min_subdiv_y = f64::INFINITY;
+        for (row, slot) in trunk_spec.iter_mut().enumerate() {
+            let u = row as f64 / (N_ROWS - 1) as f64;
+            let z = z_peduncle + trunk_l * u;
+            let (rx_f, ry_up_f, ry_dn_f, sq) = profile_at(form, u, head_frac, head_w_ratio, tail_share);
+            let rx = (half_w * rx_f).max(0.002);
+            let ry_up = (half_d * ry_up_f).max(0.002);
+            let ry_dn = (half_d * ry_dn_f).max(0.002);
+            let y_c = if form == BodyForm::Snake { y_pad + ry_dn } else { cy };
+            *slot = (z, y_c, rx, ry_up, ry_dn, sq);
+            // Catmull-Clark subdiv=1 radial contraction on 16-segment superellipse ring (~2.5% along curved belly).
+            let cc = 0.972 + 0.022 * sq;
+            min_subdiv_y = min_subdiv_y.min(y_c - cc * ry_dn);
+        }
+        if has_caudal {
+            // Catmull-Clark subdiv=1 along 3 caudal stations contracts peak rv (~0.915 trout, ~0.9016 shark).
+            let caud_low = match form {
+                BodyForm::Shark => (cy + 0.16 * caudal_h) - 0.9016 * (0.48 * caudal_h),
+                BodyForm::Trout => cy - 0.915 * (0.48 * caudal_h),
+                _ => f64::INFINITY,
+            };
+            min_subdiv_y = min_subdiv_y.min(caud_low);
+        }
+        let ground_y = round(min_subdiv_y.max(0.002), Unit::Metre);
 
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
         if !has_pec {
@@ -407,8 +425,6 @@ impl Plan for Chain {
         }
         b.ground_y(ground_y);
 
-        let head_frac = head_l / trunk_l;
-        let head_w_ratio = (head_w / body_w.max(1e-4)).clamp(0.45, 2.2);
         let center_y_at = |z: f64| -> f64 {
             if form == BodyForm::Snake {
                 let u = ((z - z_peduncle) / trunk_l).clamp(0.0, 1.0);
@@ -467,24 +483,12 @@ impl Plan for Chain {
         }
 
         // --- 2. Trunk stations (back `-Z` to front `+Z`, 16 rows) ---
-        const N_ROWS: usize = 16;
         let mut row_top_y = [cy; N_ROWS];
         let mut row_z = [0.0; N_ROWS];
         let mut row_rx = [half_w; N_ROWS];
 
         for row in 0..N_ROWS {
-            let u = row as f64 / (N_ROWS - 1) as f64;
-            let z = z_peduncle + trunk_l * u;
-            let (rx_f, ry_up_f, ry_dn_f, sq) = profile_at(form, u, head_frac, head_w_ratio, tail_share);
-            let rx = (half_w * rx_f).max(0.002);
-            let ry_up = (half_d * ry_up_f).max(0.002);
-            let ry_dn = (half_d * ry_dn_f).max(0.002);
-            let y_c = if form == BodyForm::Snake {
-                // Keep snake belly flat on the ground plane even as girth tapers to the tail.
-                y_pad + ry_dn
-            } else {
-                cy
-            };
+            let (z, y_c, rx, ry_up, ry_dn, sq) = trunk_spec[row];
             row_z[row] = z;
             row_rx[row] = rx;
             row_top_y[row] = y_c + ry_up;
@@ -572,20 +576,20 @@ impl Plan for Chain {
             b.branch(caud);
         }
 
-        // --- 5. Paired eye spheres ---
+        // --- 5. Paired eye spheres (embedded cleanly into actual head cross-section at `eye_z`) ---
+        let eye_z = z_neck + 0.48 * head_l;
+        let eye_u = ((eye_z - z_peduncle) / trunk_l).clamp(0.0, 1.0);
+        let (eye_rx_f, eye_ry_up_f, _, _) = profile_at(form, eye_u, head_frac, head_w_ratio, tail_share);
+        let head_rx_here = (half_w * eye_rx_f).max(0.003);
+        let head_ry_here = (half_d * eye_ry_up_f).max(0.003);
         let eye_r = match form {
-            BodyForm::Snake => (0.14 * head_w).max(0.0025),
-            BodyForm::Eel => (0.16 * head_w).max(0.0025),
-            BodyForm::Trout => (0.15 * head_w).max(0.003),
-            BodyForm::Shark => (0.10 * head_w).max(0.004),
+            BodyForm::Snake => (0.24 * head_rx_here).max(0.0022),
+            BodyForm::Eel => (0.24 * head_rx_here).max(0.0022),
+            BodyForm::Trout => (0.22 * head_rx_here).max(0.0028),
+            BodyForm::Shark => (0.14 * head_rx_here).max(0.004),
         };
-        let eye_z = z_neck + 0.52 * head_l;
-        let eye_y = if form == BodyForm::Snake {
-            ground_y + 0.72 * body_d
-        } else {
-            cy + 0.16 * body_d
-        };
-        let eye_x = (0.42 * head_w).max(eye_r * 1.1);
+        let eye_y = center_y_at(eye_z) + 0.34 * head_ry_here;
+        let eye_x = (0.76 * head_rx_here).max(eye_r * 0.9);
         b.sphere("eye", "head", [eye_x, eye_y, eye_z], eye_r, [0.35, 0.05, 0.93], true, "head", "eye");
 
         // Emit rig + primary watertight body_plan part.
@@ -781,7 +785,7 @@ impl Plan for Chain {
         }
 
         if w.motion("death").is_some() {
-            let lie = if has_pec { (0.52 * fin_span).max(0.55 * body_w) } else { 0.55 * body_w };
+            let lie = if has_pec { (0.60 * fin_span).max(0.60 * body_w) } else { 0.60 * body_w };
             w.clip(Json::obj([
                 ("name", Json::from("death")),
                 ("kind", Json::from("collapse")),
@@ -791,6 +795,7 @@ impl Plan for Chain {
                 ("pelvis", Json::from("seg_0")),
                 ("spine", Json::arr([Json::from("seg_1"), Json::from("seg_2"), Json::from("seg_3")])),
                 ("head", Json::from("head")),
+                ("fall", Json::from(65.0)),
                 ("drop", Json::from(0.0)),
                 ("curl", Json::from(18.0)),
                 ("lie", m(lie)),

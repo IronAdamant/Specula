@@ -196,9 +196,9 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
     let mut lat_max_x = 0.0f32;
     for k in 0..32 {
         let m = eval_model(&lat_set, lat_id, lat_clip.duration * k as f32 / 32.0);
-        for b in 1..skel.len() {
-            assert!(m[b].t[1] >= y0 - 1e-3, "lateral_undulation bone {b} dipped below rest_y: {}", m[b].t[1]);
-            lat_max_x = lat_max_x.max(m[b].t[0].abs());
+        for (b, aff) in m.iter().enumerate().skip(1) {
+            assert!(aff.t[1] >= y0 - 1e-3, "lateral_undulation bone {b} dipped below rest_y: {}", aff.t[1]);
+            lat_max_x = lat_max_x.max(aff.t[0].abs());
         }
     }
     assert!(lat_max_x > 0.05, "lateral_undulation should sweep sideways (got {lat_max_x})");
@@ -222,8 +222,8 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
         let span = (z_head - z_tail).abs();
         span_min = span_min.min(span);
         span_max = span_max.max(span);
-        for b in 1..skel.len() {
-            assert!(m[b].t[1] >= y0 - 1e-3, "concertina bone {b} penetrated ground: {}", m[b].t[1]);
+        for (b, aff) in m.iter().enumerate().skip(1) {
+            assert!(aff.t[1] >= y0 - 1e-3, "concertina bone {b} penetrated ground: {}", aff.t[1]);
         }
     }
     assert!(span_max - span_min > 0.02, "concertina Z span should pulse (min={span_min}, max={span_max})");
@@ -244,8 +244,8 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
     for k in 0..36 {
         let m = eval_model(&sw_set, sw_id, sw_clip.duration * k as f32 / 36.0);
         let mut frame_min_y = f32::MAX;
-        for b in 1..15 {
-            let y = m[b].t[1];
+        for (b, aff) in m.iter().enumerate().take(15).skip(1) {
+            let y = aff.t[1];
             assert!(y >= y0 - 2e-3, "sidewinding bone {b} penetrated ground: {y}");
             sw_max_y = sw_max_y.max(y);
             frame_min_y = frame_min_y.min(y);
@@ -271,9 +271,9 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
     let mut rec_max_x = 0.0f32;
     for k in 0..32 {
         let m = eval_model(&rec_set, rec_id, rec_clip.duration * k as f32 / 32.0);
-        for b in 1..15 {
-            assert!(m[b].t[1] >= y0 - 1e-3, "rectilinear dipped below ground: {}", m[b].t[1]);
-            rec_max_x = rec_max_x.max(m[b].t[0].abs());
+        for aff in m.iter().take(15).skip(1) {
+            assert!(aff.t[1] >= y0 - 1e-3, "rectilinear dipped below ground: {}", aff.t[1]);
+            rec_max_x = rec_max_x.max(aff.t[0].abs());
         }
     }
     assert!(rec_max_x < 0.015, "rectilinear should move nearly straight (max_x={rec_max_x})");
@@ -311,8 +311,7 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("recovery", Json::from("flexed")),
         ("tuck_legs", Json::from(true)),
     ]);
-    let mut fly_rules = MotionRules::default();
-    fly_rules.hover = vec![("*/*".to_string(), [0.0, 200.0])];
+    let fly_rules = MotionRules { hover: vec![("*/*".to_string(), [0.0, 200.0])], ..Default::default() };
     let (fly_set, fly_id, fly_clip, fly_rep) = wrap_set_and_check(&skel, "bird", &fly_spec, &fly_rules);
     assert!(fly_rep.passed(), "fly clip failed check_clip: {fly_rep:#?}");
     let expected_freq = pennycuick_freq_hz(0.566, Some(0.91), Some(0.1378), 1.23, 1.0);

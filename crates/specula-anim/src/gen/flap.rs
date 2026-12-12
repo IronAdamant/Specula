@@ -195,32 +195,39 @@ fn auto_tail(o: &mut Obj, skel: &Skeleton) -> Result<Option<usize>, AnimError> {
     Ok(skel.find("tail").or_else(|| skel.find("tail_0")))
 }
 
-/// Tucks avian legs backward under the tail during flight so feet clear the ground cleanly.
+/// Tucks avian legs backward and upward under the tail during flight so feet streamline cleanly
+/// well above the ground plane.
 fn tuck_flight_legs(f: &mut Frame, body: &Body) {
     for l in &body.legs {
-        f.rot(l.thigh, qaxis([1.0, 0.0, 0.0], 52.0));
-        f.rot(l.shin, qaxis([1.0, 0.0, 0.0], -36.0));
+        f.rot(l.thigh, qaxis([1.0, 0.0, 0.0], 80.0));
+        f.rot(l.shin, qaxis([1.0, 0.0, 0.0], 15.0));
         if let Some(m) = l.metapodial {
-            f.rot(m, qaxis([1.0, 0.0, 0.0], 34.0));
+            f.rot(m, qaxis([1.0, 0.0, 0.0], -5.0));
         }
         if let Some(ft) = l.foot {
-            f.rot(ft, qaxis([1.0, 0.0, 0.0], 24.0));
+            f.rot(ft, qaxis([1.0, 0.0, 0.0], 75.0));
         }
     }
 }
 
 /// Applies the avian Z-fold wing tuck (C3 §5, Vazquez 1994, Stowers et al. 2017) blended by `fold in [0, 1]`.
+///
+/// Order of rotations on `wing_upper` places the dorsal feather plane flush along the flank
+/// facing outward, tilted down toward the tail (`Rx` pitch after `Rz` bank after `Ry` sweep),
+/// and then folds `wing_lower` forward and `wing_tip` backward inside that flank-hugging plane.
 fn apply_wing_fold(f: &mut Frame, w: Wing, fold: f32, breathe_deg: f32) {
     let s = w.side;
-    // Humerus sweeps back against the flank (+Y for left) and tucks down (-Z for left).
-    f.rot(w.upper, qeuler([10.0 * fold, s * 86.0 * fold, s * (-16.0 * fold + breathe_deg)]));
-    // Forearm folds forward (-Y for left) with slight outward clearance to complete the Z-fold.
+    let q_sweep = qaxis([0.0, 1.0, 0.0], s * 78.0 * fold);
+    let q_bank = qaxis([0.0, 0.0, 1.0], s * (-74.0 * fold + breathe_deg));
+    let q_pitch = qaxis([1.0, 0.0, 0.0], -12.0 * fold);
+    f.rot(w.upper, super::qmul(q_pitch, super::qmul(q_bank, q_sweep)));
+    // Forearm folds tightly forward inside the flank-hugging wing plane (Z-fold).
     if let Some(l) = w.lower {
-        f.rot(l, qeuler([-6.0 * fold, s * (-158.0 * fold), s * (14.0 * fold)]));
+        f.rot(l, qeuler([4.0 * fold, s * (-152.0 * fold), s * (4.0 * fold)]));
     }
-    // Carpometacarpus + primaries sweep back (+Y for left) over the rump/tail base.
+    // Carpometacarpus + primaries sweep back smoothly along the rump and tail base.
     if let Some(t) = w.tip {
-        f.rot(t, qeuler([0.0, s * 152.0 * fold, s * (-6.0 * fold)]));
+        f.rot(t, qeuler([-2.0 * fold, s * (158.0 * fold), s * (-3.0 * fold)]));
     }
 }
 
@@ -308,7 +315,7 @@ pub(super) fn flap(
     let wrist_fold = o.num("wrist_fold", def_wrist, 0.0, 130.0)?;
     let pronation = o.num("pronation", 22.0, 0.0, 70.0)?;
     let supination = o.num("supination", def_sup, 0.0, 80.0)?;
-    let lag = o.num("lag", 14.0, 0.0, 45.0)?;
+    let lag = o.num("lag", 10.0, 0.0, 45.0)?;
     let bob = o.num("bob", if is_grounded { 0.0 } else { (0.04 * wingspan).clamp(0.01, 0.14) }, 0.0, 2.0)?;
     let pitch = o.num("pitch", if is_grounded { 0.0 } else { 10.0 }, -45.0, 45.0)?;
     let tail = auto_tail(o, skel)?;
@@ -351,10 +358,10 @@ pub(super) fn flap(
                 f.rot(p, qaxis([1.0, 0.0, 0.0], pitch + 1.2 * breathe));
             }
             for &b in &body.spine {
-                f.rot(b, qaxis([1.0, 0.0, 0.0], -1.0 * breathe / (body.spine.len().max(1) as f32)));
+                f.rot(b, qaxis([1.0, 0.0, 0.0], -breathe / (body.spine.len().max(1) as f32)));
             }
             if let Some(hd) = body.head {
-                f.rot(hd, qeuler([-1.0 * breathe, 7.0 * sin_turns(u + 0.15), 0.0]));
+                f.rot(hd, qeuler([-breathe, 7.0 * sin_turns(u + 0.15), 0.0]));
             }
             if let Some(tb) = tail {
                 f.rot(tb, qaxis([1.0, 0.0, 0.0], 2.5 * breathe));

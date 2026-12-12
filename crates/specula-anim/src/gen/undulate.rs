@@ -315,7 +315,7 @@ pub(super) fn undulate(
     };
     let lift_frac = o.num("lift", default_lift, 0.0, 0.25)?;
     // Marvi et al. 2014 (Science 346:224, C5 §3.5): vertical wave lags horizontal by 1.51 ± 0.17 rad.
-    let vphase_rad = o.num("vertical_phase", 1.51, -6.2832, 6.2832)?;
+    let vphase_rad = o.num("vertical_phase", 1.51, -core::f32::consts::TAU, core::f32::consts::TAU)?;
     let vphase_turns = vphase_rad / core::f32::consts::TAU;
     let default_heading = if mode == UndulateMode::Sidewinding { 33.0 } else { 0.0 };
     let heading_deg = o.num("heading", default_heading, -60.0, 60.0)?;
@@ -490,9 +490,9 @@ pub(super) fn undulate(
                 f.d[chain[i]].r = qnorm(qmul(qconj(prev_q), q_model));
             }
             if mode == UndulateMode::Rectilinear && peristalsis[i].abs() > 1e-5 {
-                let sz = 1.0 + peristalsis[i];
-                let sx = 1.0 - 0.5 * peristalsis[i];
-                f.scale(chain[i], [sx, 1.0, sz]);
+                let sx = 1.0 + peristalsis[i];
+                let sy = 1.0 + 0.5 * peristalsis[i].max(0.0);
+                f.scale(chain[i], [sx, sy, 1.0]);
             }
             prev_q = q_model;
         }

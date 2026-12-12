@@ -594,7 +594,7 @@ fn render_stage_c_and_b_capture_sheets_when_requested() {
         let (act_clip, act_t, act_ground, act_label) = if name == "ostrich" {
             ("run", 0.25, true, "run")
         } else {
-            ("fly", 0.22, false, "spread fly")
+            ("fly", 0.34, false, "spread fly")
         };
         let (act_p, act_n) = posed_positions(&model, anims, act_clip, act_t);
         let (idle_p, idle_n) = posed_positions(&model, anims, "idle", 0.25);
