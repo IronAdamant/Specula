@@ -230,10 +230,16 @@ impl HeadLandmarks {
     /// Emits the 54 face nodes through `facies::plan_with` + `planum::emit` and extracts every
     /// asked 3D coordinate directly from `vinculum::asked_at`.
     pub fn of(man: &Homo, face: &facies::Face) -> Result<HeadLandmarks, CaputError> {
+        let plan = facies::plan_with(man, face).map_err(CaputError::Face)?;
+        Self::from_plan(man, face, &plan)
+    }
+
+    /// Emits face nodes from an arbitrary `planum::Plan` (e.g. deserialized from JSON data)
+    /// through `planum::emit` + `vinculum::asked_at`.
+    pub fn from_plan(man: &Homo, face: &facies::Face, plan: &planum::Plan) -> Result<HeadLandmarks, CaputError> {
         let s = Skeleton::of_body(&man.recipe(super::RESOLUTION)).map_err(CaputError::Skeleton)?;
         let (body, _) = vinculum::homo_nodes(man, &s);
-        let plan = facies::plan_with(man, face).map_err(CaputError::Face)?;
-        let emitted = planum::emit(&plan, &s, &body).map_err(CaputError::Plan)?;
+        let emitted = planum::emit(plan, &s, &body).map_err(CaputError::Plan)?;
         let all: Vec<_> = body.iter().chain(&emitted).cloned().collect();
         let mut at: BTreeMap<String, [f64; 3]> = BTreeMap::new();
         for n in &all {

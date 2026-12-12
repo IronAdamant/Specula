@@ -29,6 +29,8 @@ pub mod cujus;
 pub mod vinculum;
 /// A plan's data (symmetry, digit chains, features, orders) and the feature nodes it emits.
 pub mod planum;
+/// JSON codec for `planum::Plan` and species-agnostic data-driven body generator (Rows 11 & 12).
+pub mod planum_data;
 /// The head-height gauge on the asked points of a person's nodes (FABRICA section 11, build item (i)).
 pub mod caput;
 /// The nearest point on a mesh, the first hit of a ray, the winding number (NERVUS.md 8a.1).
