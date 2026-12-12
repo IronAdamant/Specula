@@ -94,7 +94,7 @@ pub fn human_plan_to_json(man: &Homo, subdiv: u32, style: &BodyStyleOverrides) -
             Json::obj([
                 ("sex", Json::Str(sex_str.into())),
                 ("stature", Json::Num(body.stature())),
-                ("build", Json::Num(body.build())),
+                ("weight", Json::Num(body.weight())),
                 ("traits", Json::Obj(traits_pairs)),
             ]),
         ),
@@ -128,11 +128,11 @@ pub fn build_human_from_plan_json(text: &str) -> Result<HumanFromData, HumanPlan
         .get("stature")
         .and_then(Json::as_f64)
         .ok_or_else(|| HumanPlanError::PlanData(PlanDataError::Field { path: "body.stature".into(), why: "expected number".into() }))?;
-    let build = body_j
-        .get("build")
+    let weight = body_j
+        .get("weight")
         .and_then(Json::as_f64)
-        .ok_or_else(|| HumanPlanError::PlanData(PlanDataError::Field { path: "body.build".into(), why: "expected number".into() }))?;
-    let mut body = Body::with_build(sex, stature, build).map_err(|e| HumanPlanError::Corpus(format!("{e:?}")))?;
+        .ok_or_else(|| HumanPlanError::PlanData(PlanDataError::Field { path: "body.weight".into(), why: "expected number".into() }))?;
+    let mut body = Body::new(sex, stature, weight).map_err(|e| HumanPlanError::Corpus(format!("{e:?}")))?;
     if let Some(Json::Obj(tpairs)) = body_j.get("traits") {
         if !tpairs.is_empty() {
             let owned: Vec<(String, f64)> = tpairs

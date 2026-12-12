@@ -1075,7 +1075,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             }
         }
     }
-    let rig = Rig { bones: rig_bones };
+    let mut rig = Rig { bones: rig_bones };
     let n_bones = rig.bones.len();
     let skeleton = Skeleton::new(skel_bones).map_err(PlanDataError::Skeleton)?;
 
@@ -1440,7 +1440,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         }
     }
 
-    // --- 5. Mirror across X = 0, run Catmull-Clark subdiv, clamp ground Y >= 0 ---
+    // --- 5. Mirror across X = 0, run Catmull-Clark subdiv, ground mesh + rig + spheres ---
     let full_cage = mesh.mirror_x(&mirror_bone);
     let mut final_mesh = full_cage.subdivide(subdiv);
     let mut min_y = f64::INFINITY;
@@ -1449,9 +1449,15 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             min_y = v.pos[1];
         }
     }
-    if min_y.is_finite() && min_y.abs() > 1e-6 {
+    let ground_shift = if min_y.is_finite() && min_y.abs() > 1e-6 { min_y } else { 0.0 };
+    if ground_shift != 0.0 {
         for v in &mut final_mesh.verts {
-            v.pos[1] -= min_y;
+            v.pos[1] -= ground_shift;
+        }
+        let dy = ground_shift as f32;
+        for b in rig.bones.iter_mut().skip(1) {
+            b.head[1] -= dy;
+            b.tail[1] -= dy;
         }
     }
     let (body, body_joints, body_weights) = final_mesh.to_shape_and_skin();
@@ -1465,7 +1471,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             return Err(PlanDataError::UnknownBone { name: sp.bone.clone() });
         };
         let c_l = data.map_point(sp.center, &sp.scale_group);
-        let c_l_ground = [c_l[0], c_l[1] - if min_y.is_finite() { min_y } else { 0.0 }, c_l[2]];
+        let c_l_ground = [c_l[0], c_l[1] - ground_shift, c_l[2]];
         let rad = sp.radius * ov * if sp.scale_group == "head" { data.scale_val("head_scale") } else { 1.0 };
         let fwd = unit(sp.forward);
         append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, c_l_ground, rad, fwd, bi as u8, sp);
@@ -1917,20 +1923,32 @@ fn extrude_gen_quad_tube(
         let kn = (k + 1) % 4;
         mesh.push_quad([base_q[k], base_q[kn], prev[kn], prev[k]]);
     }
+    // Measure each base corner's exact angle in a twist-free `(u0, v0)` basis perpendicular to
+    // `q_out` so even curved outer/inner paw quads extrude with guaranteed 0-degree twist!
+    let (u0, v0) = if let Some(&(_, u_in, _, _, _)) = rings.first() {
+        let proj = sub(u_in, scale(q_out, dot(u_in, q_out)));
+        let u = if norm(proj) > 1e-6 { unit(proj) } else { unit(e01) };
+        let v = unit(cross(q_out, u));
+        (u, v)
+    } else {
+        let u = unit(e01);
+        (u, unit(cross(q_out, u)))
+    };
+    let angs: [f64; 4] = qpos.map(|qp| {
+        let d = sub(qp, q_center);
+        dmath::atan2_f64(dot(d, v0), dot(d, u0))
+    });
+
     for &(center, u_in, v_in, hu, hv) in rings {
-        let u = if dot(u_in, e01) >= 0.0 { u_in } else { scale(u_in, -1.0) };
-        let mut v = if dot(v_in, e03) >= 0.0 { v_in } else { scale(v_in, -1.0) };
+        let u = if dot(u_in, u0) >= 0.0 { u_in } else { scale(u_in, -1.0) };
+        let mut v = if dot(v_in, v0) >= 0.0 { v_in } else { scale(v_in, -1.0) };
         if dot(cross(u, v), q_out) < 0.0 {
             v = scale(v, -1.0);
         }
-        let corners = [
-            add(center, add(scale(u, -hu), scale(v, -hv))),
-            add(center, add(scale(u, hu), scale(v, -hv))),
-            add(center, add(scale(u, hu), scale(v, hv))),
-            add(center, add(scale(u, -hu), scale(v, hv))),
-        ];
         let mut cur = [0usize; 4];
-        for (slot, &c) in cur.iter_mut().zip(&corners) {
+        for (slot, &ang) in cur.iter_mut().zip(&angs) {
+            let (sa, ca) = (dmath::sin_f64(ang), dmath::cos_f64(ang));
+            let c = add(center, add(scale(u, hu * 1.32 * ca), scale(v, hv * 1.32 * sa)));
             *slot = mesh.push_vert(GVert::new(c, color, wgt.to_vec(), false));
         }
         for k in 0..4 {
