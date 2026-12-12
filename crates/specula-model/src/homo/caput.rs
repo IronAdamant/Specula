@@ -890,13 +890,14 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     let mut gcol = [[skin_c; COLS]; ROWS];
     let mut gwgt = [[[0.0, 1.0, 0.0]; COLS]; ROWS];
 
+    let neck_z = lm.neck_head[2];
     // --- Rows 0 & 1: Neck base (matching Homo neck base superellipse) & mid neck ---
     for c in 0..COLS {
         let (bx, bz) = superellipse_pt(nb_rx, nb_rz, 2.0, AZ[c]);
         let (mx, mz) = superellipse_pt(nr, nr * 0.96, 2.0, AZ[c]);
         let cx = if c == 0 || c == COLS - 1 { 0.0 } else { 1.0 };
-        gpos[0][c] = [bx * cx, neck_bot_y, bz];
-        gpos[1][c] = [mx * cx, neck_mid_y, mz];
+        gpos[0][c] = [bx * cx, neck_bot_y, neck_z + bz];
+        gpos[1][c] = [mx * cx, neck_mid_y, neck_z + mz];
         gwgt[0][c] = [1.0, 0.0, 0.0];
         gwgt[1][c] = [0.80, 0.20, 0.0];
     }
@@ -914,7 +915,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
             let t = (c - 5) as f64 / 5.0;
             (gonion[1] - 0.014) + t * (ear_bot[1] - 0.022 - (gonion[1] - 0.014))
         };
-        gpos[2][c] = [tx * cx, y, tz];
+        gpos[2][c] = [tx * cx, y, neck_z + tz];
         let jw = if c <= 3 { 0.42 } else if c == 4 { 0.28 } else if c == 5 { 0.16 } else { 0.0 };
         gwgt[2][c] = [0.38, 1.0 - 0.38 - jw, jw];
     }
@@ -1039,7 +1040,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     gpos[10][2] = lid_diag(eye_in, eye_lo);
     gpos[10][3] = eye_lo;
     gpos[10][4] = lid_diag(eye_out, eye_lo);
-    gpos[10][5] = [zygion[0] * 1.02, eye_out[1] * 0.55, lerp3(zygion, brow_out, 0.30)[2]];
+    gpos[10][5] = [zygion[0] * 1.02, lerp3(zygion, eye_out, 0.55)[1], lerp3(zygion, brow_out, 0.30)[2]];
 
     // --- Row 11: Nasal bridge -> eye_l.inner -> [eye center] -> eye_l.outer -> temple ---
     let bridge = [0.0, lerp3(nose_tip, sellion, 0.50)[1], lerp3(nose_tip, sellion, 0.50)[2] - 0.002];
@@ -1134,9 +1135,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
         gpos[15][c] = skull_pt(c, y15, 1.0);
         gpos[16][c] = skull_pt(c, y16, 0.98);
     }
-    // Keep front forehead smoothly curving from glabella.
-    gpos[15][0][2] = glabella[2] * 0.82;
-    gpos[16][0][2] = glabella[2] * 0.36;
+    // Keep front forehead smoothly curving from glabella relative to skull center.
+    gpos[15][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.82;
+    gpos[16][0][2] = z_mid_skull + (glabella[2] - z_mid_skull) * 0.38;
 
     // --- Emit vertices into QuadMesh (skipping 4 interior placeholder cells of eye & ear patches) ---
     let mut mesh = QuadMesh::default();
@@ -1247,16 +1248,20 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     let m_dy2 = [-0.0080, -0.0065, 0.0, 0.0070, 0.0080];
     let mut m_r1 = [0usize; 5];
     let mut m_r2 = [0usize; 5];
+    let mut min_p2_z = f64::INFINITY;
     for k in 0..5 {
         let p = mesh.verts[m_open[k]].pos;
         let x1 = if k == 0 || k == 4 { 0.0 } else if k == 2 { p[0] * 0.92 } else { p[0] * 0.96 };
         let x2 = if k == 0 || k == 4 { 0.0 } else if k == 2 { p[0] * 0.80 } else { p[0] * 0.85 };
         let p1 = [x1, stomion[1] + m_dy1[k] * lm.face_scale, p[2] - 0.006 * lm.face_scale];
-        let p2 = [x2, stomion[1] + m_dy2[k] * lm.face_scale, stomion[2] - 0.022 * lm.face_scale];
+        let p2_z = (stomion[2] - 0.022 * lm.face_scale).min(p1[2] - 0.006 * lm.face_scale);
+        min_p2_z = min_p2_z.min(p2_z);
+        let p2 = [x2, stomion[1] + m_dy2[k] * lm.face_scale, p2_z];
         m_r1[k] = mesh.push_vert(QVert::new(p1, lerp_c(lip_c, DEFAULT_ORAL, 0.55), m_wgts[k]));
         m_r2[k] = mesh.push_vert(QVert::new(p2, DEFAULT_ORAL, m_wgts[k]));
     }
-    let throat_back = mesh.push_vert(QVert::new([0.0, stomion[1], stomion[2] - 0.028 * lm.face_scale], DEFAULT_ORAL, [0.0, 0.5, 0.5]));
+    let throat_z = (stomion[2] - 0.028 * lm.face_scale).min(min_p2_z - 0.005 * lm.face_scale);
+    let throat_back = mesh.push_vert(QVert::new([0.0, stomion[1], throat_z], DEFAULT_ORAL, [0.0, 0.5, 0.5]));
     for k in 0..4 {
         mesh.push_quad([m_open[k], m_open[k + 1], m_r1[k + 1], m_r1[k]]);
         mesh.push_quad([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]]);
