@@ -554,12 +554,14 @@ impl Clip {
             Some(other) => return Err(err(&o.at("loop"), AnimErrorCode::UnknownName, format!("unknown loop mode '{other}' (once, loop, ping_pong)"))),
         };
         let distance = o.num("distance", 0.0, 0.0, 1000.0)?;
-        let off_ground = match o.get("off_ground") {
-            None => false,
-            Some(Json::Bool(b)) => *b,
-            Some(_) => return Err(err(&o.at("off_ground"), AnimErrorCode::WrongType, "expected a boolean")),
-        };
-        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new(), gait: None, off_ground };
+        if o.get("off_ground").is_some() {
+            return Err(err(
+                &o.at("off_ground"),
+                AnimErrorCode::UnknownName,
+                "\"off_ground\" is engine-derived only (set by airborne/aquatic generators) and cannot be set in clip JSON",
+            ));
+        }
+        let mut clip = Clip { name, duration, looping, distance, tracks: Vec::new(), curves: Vec::new(), events: Vec::new(), notes: Vec::new(), gait: None, off_ground: false };
         if let Some(items) = o.arr("tracks")? {
             if items.len() > MAX_TRACKS {
                 return Err(err(&o.at("tracks"), AnimErrorCode::Limit, format!("{} tracks; at most {MAX_TRACKS}", items.len())).with_numbers(items.len() as f64, MAX_TRACKS as f64));
@@ -625,7 +627,7 @@ impl Clip {
             go.finish("pattern, froude, hip_height, legs")?;
             clip.gait = Some(GaitMeta { pattern, froude, hip_height, legs });
         }
-        o.finish("clip, kind, name, duration, loop, distance, off_ground, tracks, curves, events, gait")?;
+        o.finish("clip, kind, name, duration, loop, distance, tracks, curves, events, gait")?;
         clip.sort_events();
         clip.validate().map_err(|e| e.under(path))?;
         Ok(clip)
@@ -860,9 +862,8 @@ impl Clip {
             ("tracks", Json::arr(tracks)),
             ("curves", Json::arr(curves)),
         ];
-        if self.off_ground {
-            out.push(("off_ground", Json::Bool(true)));
-        }
+        // `off_ground` is engine-derived only (from airborne/aquatic generators) and is never
+        // serialized into or accepted from clip JSON so hand-keyed clips cannot spoof it.
         if let Some(g) = &self.gait {
             let mut gp = Vec::new();
             if let Some(pat) = &g.pattern {

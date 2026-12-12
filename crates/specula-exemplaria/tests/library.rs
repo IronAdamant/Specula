@@ -57,6 +57,13 @@ use std::path::Path;
 /// `"pattern"`/`"froude"` gait metadata in `plans/walker.rs`, `quad_mech` `"pattern"`/`"froude"`
 /// gait metadata in `plans/walker.rs`, and `skeleton_warrior` `"pattern"`/`"froude"` gait
 /// metadata in `plans/skeleton.rs` so `footfalls` and `stride` execute non-skipped.
+/// Wave 1A Track B (`p6-fix-fauna`, 2026-12-13): added 16 Stage Q rows (`tiger`, `leopard`,
+/// `pig`, `rat` -> 78 kinds, 315 rows) and intentionally re-pinned 44 non-`biped` rows:
+/// `grey_wolf` (N8: unified fore/hind legs on Samuels 2013 C1 §1.13a), `boar` (removed `"pig"`
+/// alias collision), `bear` and `elephant` (N11: C2 §3 non-cursorial `2.7*Fr^0.28` and elephant
+/// `2.0*Fr^0.175` stride laws), `spider` (N5: filed tarantula C7 1.15-1.17 segment shares),
+/// `meadow_grass` (Stage P: `levels.near: 6`), and the five `water` kinds (N10: Beaufort derived
+/// from `wind_speed` and `storm_ocean` `"preset:open_sea"`). All 24 `biped` rows stayed untouched.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -126,11 +133,11 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("skeleton_warrior", Some(1), 0x7c28420bc55b3a1e),
     ("skeleton_warrior", Some(7), 0x81a53aa21ca59e9c),
     ("skeleton_warrior", Some(42), 0x034d458fa7a7c15b),
-    // Stage Q quadrupeds & sprawling reptiles (added 2026-12-12).
-    ("grey_wolf", None, 0x533684278add718c),
-    ("grey_wolf", Some(1), 0xdff7990c8b2f8b03),
-    ("grey_wolf", Some(7), 0x970761cc22e8d249),
-    ("grey_wolf", Some(42), 0x8e2a39ffffd8f830),
+    // Stage Q quadrupeds & sprawling reptiles (added 2026-12-12; grey_wolf/boar/bear/elephant re-pinned + tiger/leopard/pig/rat added 2026-12-13).
+    ("grey_wolf", None, 0x3578d98accab054f),
+    ("grey_wolf", Some(1), 0xe7446a2a66757359),
+    ("grey_wolf", Some(7), 0x112d0774cc30c423),
+    ("grey_wolf", Some(42), 0x71b55c5d759e7050),
     ("red_fox", None, 0xc6ae1685b52d5d45),
     ("red_fox", Some(1), 0x2c8e1fcdbb8a0ac2),
     ("red_fox", Some(7), 0xb3e7e167ae8660b9),
@@ -147,6 +154,15 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("lion", Some(1), 0xd7bbb8ba06d4716f),
     ("lion", Some(7), 0xa68cf8b4bf492aa3),
     ("lion", Some(42), 0xb70fbe9939744849),
+    // Stage Q missing species added 2026-12-13 (tiger, leopard, pig, rat).
+    ("tiger", None, 0xdc8f3aab5c2e73de),
+    ("tiger", Some(1), 0x2d642be859c51fe6),
+    ("tiger", Some(7), 0xd801b37776acee51),
+    ("tiger", Some(42), 0x8a9cf661b8a80127),
+    ("leopard", None, 0xf7440a7d6758812d),
+    ("leopard", Some(1), 0x1f18994f7d5dbd65),
+    ("leopard", Some(7), 0x7be164a3d7e6e401),
+    ("leopard", Some(42), 0xfb896ac821d2b00f),
     ("horse", None, 0x738761934ddfd035),
     ("horse", Some(1), 0x4445eb0c01d00090),
     ("horse", Some(7), 0x1e245a94380154f1),
@@ -159,22 +175,30 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("cattle", Some(1), 0x58d2068c79266430),
     ("cattle", Some(7), 0x6251c81bd180fd3f),
     ("cattle", Some(42), 0x37d4585b7d0b372a),
-    ("boar", None, 0xce88f3bde15a30f6),
-    ("boar", Some(1), 0xad0009ea03155a0f),
-    ("boar", Some(7), 0x9992deea1a01f79b),
-    ("boar", Some(42), 0x1722ffb6788d6719),
-    ("bear", None, 0x6de0b6d39c7efe5c),
-    ("bear", Some(1), 0x74ebe67bce5db5a1),
-    ("bear", Some(7), 0x574b604d5dcae2d8),
-    ("bear", Some(42), 0x761af8447de6f329),
-    ("elephant", None, 0x90dfd5ad106bd05b),
-    ("elephant", Some(1), 0xb90c9f12576b63ed),
-    ("elephant", Some(7), 0xf9b2c04899fe29e7),
-    ("elephant", Some(42), 0x31a25ec8c1a5179b),
+    ("boar", None, 0x4ad61642bc672fbd),
+    ("boar", Some(1), 0xc1c385903a0e5735),
+    ("boar", Some(7), 0xac6d0a63162f08dc),
+    ("boar", Some(42), 0x388c399bdef6f7e0),
+    ("pig", None, 0x8cc1918a14525381),
+    ("pig", Some(1), 0xe35ff64ff82098b1),
+    ("pig", Some(7), 0x241887ebca29759f),
+    ("pig", Some(42), 0x1379bb0b405e1020),
+    ("bear", None, 0x5d880df1de9a29ba),
+    ("bear", Some(1), 0xe69cbd9965eb67ef),
+    ("bear", Some(7), 0xea4e2365629b7b6c),
+    ("bear", Some(42), 0x14d34cbefc699944),
+    ("elephant", None, 0x5e50edbf56793c08),
+    ("elephant", Some(1), 0x1a73c4db582a7b90),
+    ("elephant", Some(7), 0x9ccb8a994a6b3ffe),
+    ("elephant", Some(42), 0xfc4978b5bee248d8),
     ("rabbit", None, 0xc367bbde2a23de32),
     ("rabbit", Some(1), 0xcd928c585be2004a),
     ("rabbit", Some(7), 0xd9c981327bdf8c7f),
     ("rabbit", Some(42), 0x31afb20189b033e4),
+    ("rat", None, 0xf40beabba55290bc),
+    ("rat", Some(1), 0x216fc75900e3b9f6),
+    ("rat", Some(7), 0x209a17dbd8d3384c),
+    ("rat", Some(42), 0xe4a94ddce5ab42d7),
     ("crocodile", None, 0xb78d730ceaab7517),
     ("crocodile", Some(1), 0x53801cd3ee5f152e),
     ("crocodile", Some(7), 0xfacd51923aeca0ee),
@@ -245,10 +269,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("woodland_shrub", Some(0), 0x1638edd7aa1934be),
     ("woodland_shrub", Some(1), 0x5fc677b84b1c962f),
     ("woodland_shrub", Some(7), 0x0ffe82753a442321),
-    ("meadow_grass", None, 0x39653b5e7bd9deb1),
-    ("meadow_grass", Some(0), 0x3a07129a5ea39a07),
-    ("meadow_grass", Some(1), 0xfb8b7b71c7c978f6),
-    ("meadow_grass", Some(7), 0x8d2129890ea05db4),
+    ("meadow_grass", None, 0x176c680d704560e5),
+    ("meadow_grass", Some(0), 0xb378048df1e330db),
+    ("meadow_grass", Some(1), 0x071f6e5de2c5baeb),
+    ("meadow_grass", Some(7), 0x0e1d2cbc486c5a02),
     ("tall_reed", None, 0x399a9c793a46a5a0),
     ("tall_reed", Some(0), 0xeed64a9f48defe56),
     ("tall_reed", Some(1), 0xeeec7cfb959c8294),
@@ -285,26 +309,26 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("coastal_cliff", Some(0), 0x89b77d4e0e6ef0c8),
     ("coastal_cliff", Some(1), 0x5577526c342ab194),
     ("coastal_cliff", Some(7), 0x55fbfe17c44d2919),
-    ("calm_lake", None, 0x43e6c76196bc21e5),
-    ("calm_lake", Some(0), 0xc058223ac4c8fb19),
-    ("calm_lake", Some(1), 0x18f810ca28638dde),
-    ("calm_lake", Some(7), 0x9a726aeda500869f),
-    ("coastal_sea", None, 0xce23a4cd64f2bdb4),
-    ("coastal_sea", Some(0), 0x8a6e22346133aa32),
-    ("coastal_sea", Some(1), 0xd0f0d4bac7375aa0),
-    ("coastal_sea", Some(7), 0x59eac73ed9aa5a48),
-    ("storm_ocean", None, 0x515e1145bdd54490),
-    ("storm_ocean", Some(0), 0xfefca66ed8152753),
-    ("storm_ocean", Some(1), 0x402645938011694c),
-    ("storm_ocean", Some(7), 0x29135165f3968ac1),
-    ("mountain_river", None, 0xf03f6dbad8e468c7),
-    ("mountain_river", Some(0), 0x5aae2b2265912765),
-    ("mountain_river", Some(1), 0x002482eff8dfd644),
-    ("mountain_river", Some(7), 0x85dc236c37c48280),
-    ("waterfall", None, 0x07b8a6d3f0fa8ce7),
-    ("waterfall", Some(0), 0x5b94c4c709e94a3b),
-    ("waterfall", Some(1), 0xbb33ce9f48b36552),
-    ("waterfall", Some(7), 0xe31bd96087d28879),
+    ("calm_lake", None, 0x306cefd3c0012b37),
+    ("calm_lake", Some(0), 0xf5047a0e626838a2),
+    ("calm_lake", Some(1), 0x857abe6b7f778fa4),
+    ("calm_lake", Some(7), 0x154c1023dfd42917),
+    ("coastal_sea", None, 0xb84cc9f767fe4043),
+    ("coastal_sea", Some(0), 0x121cfb4117c34fda),
+    ("coastal_sea", Some(1), 0xebbebca0845ce3ba),
+    ("coastal_sea", Some(7), 0x4c23c4c47823660a),
+    ("storm_ocean", None, 0x5957cda9ede7376e),
+    ("storm_ocean", Some(0), 0x8777d64b74e116a8),
+    ("storm_ocean", Some(1), 0xb43d415afdfbe0c9),
+    ("storm_ocean", Some(7), 0xfd26b3abcebdb28a),
+    ("mountain_river", None, 0x3d717b5f0669c274),
+    ("mountain_river", Some(0), 0x61ef3238f1f455f0),
+    ("mountain_river", Some(1), 0x0f25454d193e27bf),
+    ("mountain_river", Some(7), 0x005d3f3c2e062368),
+    ("waterfall", None, 0x85786b25d5f3d570),
+    ("waterfall", Some(0), 0xd6c2adac7d2c8d65),
+    ("waterfall", Some(1), 0x641210ff939a1d2c),
+    ("waterfall", Some(7), 0x5d4283a2e8e666a7),
     // Stage A arthropods (added 2026-12-12).
     ("ant", None, 0x1957089f743c589f),
     ("ant", Some(1), 0x72c4279f7b1276b5),
@@ -314,10 +338,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("beetle", Some(1), 0xa1b40aa076bffd77),
     ("beetle", Some(7), 0x435550063cee8baf),
     ("beetle", Some(42), 0x9bec2b5bfbd56c81),
-    ("spider", None, 0xe741167fe39334c6),
-    ("spider", Some(1), 0xfe87f88038f47b89),
-    ("spider", Some(7), 0x905c4d36e6d9fc06),
-    ("spider", Some(42), 0x63b4ee63919e3c42),
+    ("spider", None, 0xf011c175bdd99131),
+    ("spider", Some(1), 0xec1daa898c9d2580),
+    ("spider", Some(7), 0xe5410d574d1c54b5),
+    ("spider", Some(42), 0xfe62019c710adc6b),
     ("crab", None, 0xaf8202cf64185664),
     ("crab", Some(1), 0x31eb8385259d6364),
     ("crab", Some(7), 0x80fee7f0160f0285),
@@ -456,4 +480,114 @@ fn a_specimen_is_the_same_bytes_twice() {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");
         }
     }
+}
+
+/// Exact mean and standard deviation of a standard normal truncated to `[a, b]` via 64-step
+/// composite Simpson integration (deterministic `dmath::exp_f64`, accurate to < 1e-9).
+fn truncated_normal_moments(a: f64, b: f64) -> (f64, f64) {
+    let steps = 64usize;
+    let h = (b - a) / steps as f64;
+    let (mut z, mut m1, mut m2) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..=steps {
+        let w = if i == 0 || i == steps {
+            1.0
+        } else if i % 2 == 1 {
+            4.0
+        } else {
+            2.0
+        };
+        let x = a + h * i as f64;
+        let pdf = specula_core::dmath::exp_f64(-0.5 * x * x);
+        z += w * pdf;
+        m1 += w * x * pdf;
+        m2 += w * x * x * pdf;
+    }
+    let mu = m1 / z;
+    let var = (m2 / z - mu * mu).max(0.0);
+    (mu, var.sqrt())
+}
+
+/// §11.6: Fast deterministic 1,000-seed statistical spread check across ALL 78 library kinds,
+/// verifying drawn size means/SDs and varied trait spreads converge within 10% of nominal
+/// truncated-normal expectations (EXEMPLARIA.md A.2, §11.6).
+#[test]
+fn every_library_kind_1000_seed_spread_converges_within_10_pct() {
+    assert_eq!(library::ENTRIES.len(), 78, "expected 78 library kinds (74 + tiger, leopard, pig, rat)");
+    assert_eq!(TABLE.len(), 315, "expected 315 pinned specimen rows (7 box_creature + 77 * 4)");
+    let n = 1000u64;
+    let clip = specula_exemplaria::draw::CLIP_SPREADS;
+    let (trait_mu_unit, trait_sd_unit) = truncated_normal_moments(-clip, clip);
+    let stats = |xs: &[f64]| -> (f64, f64) {
+        let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+        let var = xs.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / xs.len() as f64;
+        (mean, var.sqrt())
+    };
+    let mut problems = Vec::new();
+    for entry in library::ENTRIES {
+        let r = entry.resolved().unwrap_or_else(|e| panic!("{}: {e}", entry.name()));
+        let draws: Vec<_> = (0..n).map(|s| r.draw(Some(s))).collect();
+
+        // 1. Drawn size mean & SD against theoretical truncated normal on `SizeLaw::window`.
+        let def = r.plan.size();
+        let (s_mean, s_sd, s_range) = match &r.kind.size {
+            Some(ks) => (
+                ks.mean,
+                match (ks.sd, ks.range) {
+                    (Some(sd), _) => sd,
+                    (None, Some([lo, hi])) => 0.25 * (hi - lo),
+                    (None, None) => 0.0,
+                },
+                ks.range,
+            ),
+            None => (def.mean, def.sd, None),
+        };
+        if s_sd > 1e-6 {
+            let (mut lo, mut hi) = (s_mean - clip * s_sd, s_mean + clip * s_sd);
+            if let Some([a, b]) = s_range {
+                lo = lo.max(a);
+                hi = hi.min(b);
+            }
+            let a = (lo - s_mean) / s_sd;
+            let b = (hi - s_mean) / s_sd;
+            let (mu_u, sd_u) = truncated_normal_moments(a, b);
+            let want_mean = s_mean + mu_u * s_sd;
+            let want_sd = sd_u * s_sd;
+            let vals: Vec<f64> = draws.iter().map(|d| d.size.value).collect();
+            let (got_mean, got_sd) = stats(&vals);
+            if (got_mean - want_mean).abs() > 0.10 * s_sd {
+                problems.push(format!(
+                    "{}: size mean {got_mean:.5} vs want {want_mean:.5} (diff > 10% of sd {s_sd:.5})",
+                    entry.name()
+                ));
+            }
+            if want_sd > 1e-6 && (got_sd - want_sd).abs() > 0.10 * want_sd {
+                problems.push(format!(
+                    "{}: size sd {got_sd:.5} vs want {want_sd:.5} (diff > 10%)",
+                    entry.name()
+                ));
+            }
+        }
+
+        // 2. Every varied trait's mean (~0) & SD within 10% of truncated-normal nominal spread.
+        for td in r.plan.traits() {
+            let spread = r.kind.vary.get(td.name).map_or(td.spread, |v| v.spread);
+            if spread <= 1e-6 {
+                continue;
+            }
+            let vals: Vec<f64> = draws
+                .iter()
+                .map(|d| d.traits.iter().find(|x| x.0 == td.name).unwrap().1)
+                .collect();
+            let (got_mean, got_sd) = stats(&vals);
+            let want_mean = trait_mu_unit * spread;
+            let want_sd = trait_sd_unit * spread;
+            if (got_mean - want_mean).abs() > 0.10 * spread {
+                problems.push(format!("{}.{}: trait mean {got_mean:.5} exceeds 10% of spread {spread:.5}", entry.name(), td.name));
+            }
+            if (got_sd - want_sd).abs() > 0.10 * want_sd {
+                problems.push(format!("{}.{}: trait sd {got_sd:.5} vs want {want_sd:.5} (diff > 10%)", entry.name(), td.name));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "1,000-seed §11.6 spread failures ({}):\n  {}", problems.len(), problems.join("\n  "));
 }

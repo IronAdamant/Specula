@@ -63,16 +63,16 @@
       "own": "tarantula ventral clearance anchored to Eupalaestrus weijenberghi COM height 13.4-17.0 mm in Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 3 (research C7 3.13, R7-2F A1)"
     },
     "femur_share": {
-      "share": 0.28,
-      "own": "spider femur share anchored to Phidippus regius ~27.5% in Nabawy et al. 2018 Table 1 (research C7 1.22-1.24; Grammostola segment splits not in R7-2F A2)"
+      "share": 0.276,
+      "source": "Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 1: tarantula Eupalaestrus weijenberghi (n=12) leg I femur 14.12 / 51.16 mm = 0.276 (research C7 1.15-1.17)"
     },
     "tibia_share": {
-      "share": 0.34,
-      "own": "spider patella+tibia share anchored to Phidippus regius ~31% and Eupalaestrus weijenberghi Table 1 (research C7 1.15-1.24, R7-2F A1)"
+      "share": 0.330,
+      "source": "Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 1: tarantula Eupalaestrus weijenberghi (n=12) leg I patella+tibia 16.87 / 51.16 mm = 0.330 (research C7 1.15-1.17)"
     },
     "tarsus_share": {
-      "share": 0.27,
-      "own": "spider metatarsus+tarsus share anchored to Phidippus regius ~25% in Nabawy et al. 2018 Table 1 (research C7 1.22-1.24; R7-2F A1 tarsus column excluded as garbled)"
+      "share": 0.394,
+      "source": "Silva-Pereyra et al. 2019, PeerJ 7:e7748, Table 1: tarantula Eupalaestrus weijenberghi (n=12) leg I distal metatarsus+tarsus remainder 0.394 (research C7 1.15-1.17)"
     },
     "appendage_length": {
       "share": 0.38,

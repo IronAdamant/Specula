@@ -31,9 +31,9 @@ pub static PLAN: Winged = Winged;
 
 /// Standard gravity (m/s²) used for C4 wing loading `Q = M * g / S` and Pennycuick frequency.
 const G: f64 = 9.81;
-/// Upper well-supported giant-flyer wing loading ceiling (Witton 2008 *Quetzalcoatlus*, C4 §5:
-/// 223.7 N/m²; soft mesh-chord guard at 240 N/m²).
-const C4_MAX_WING_LOADING: f64 = 240.0;
+/// Upper well-supported giant-flyer wing loading ceiling (Witton 2008 *Quetzalcoatlus* Table 4,
+/// research C4 §3.2 and §5: 223.7 N/m²).
+pub const C4_MAX_WING_LOADING: f64 = 223.7;
 
 static SIZE: SizeDef = SizeDef {
     name: "body_length",
@@ -201,10 +201,23 @@ impl Plan for Winged {
         };
 
         // --- 1. C4 §3/§5 aerodynamic scaling (wing loading Q = Mg/S & aspect ratio AR = b^2/S) ---
-        let min_lift_area = (mass_kg * G) / C4_MAX_WING_LOADING;
-        let wing_area = wing_area_raw.max(min_lift_area * 0.85).max(0.002);
+        // Never silently inflate `wing_area`: refuse nominal kinds that exceed Witton 2008's
+        // 223.7 N/m2 giant-flyer ceiling, and explicitly flag any extreme seeded corner that does.
+        let wing_area = wing_area_raw.max(0.002);
         let aspect_ratio = (wingspan * wingspan) / wing_area;
         let wing_loading = (mass_kg * G) / wing_area;
+        if wing_loading > C4_MAX_WING_LOADING {
+            if spec.seed.is_none() {
+                return Err(Error::new(
+                    "outside_plan",
+                    "wing_area",
+                    format!(
+                        "nominal wing loading {wing_loading:.1} N/m2 exceeds C4 Witton 2008 giant-flyer ceiling {C4_MAX_WING_LOADING:.1} N/m2 (mass {mass_kg:.2} kg, wing_area {wing_area:.3} m2; increase wing_area or reduce mass_kg)"
+                    ),
+                ));
+            }
+            w.fact("wing_loading_over_c4_ceiling", wing_loading - C4_MAX_WING_LOADING, "N/m2");
+        }
         let freq_hz = pow(mass_kg.max(1e-4), 3.0 / 8.0)
             * G.sqrt()
             * pow(wingspan.max(0.05), -23.0 / 24.0)

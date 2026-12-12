@@ -18,7 +18,7 @@ use specula_core::dmath;
 use specula_core::hash::StableHasher;
 use specula_core::png::encode_rgba8_threads;
 use specula_core::Json;
-use specula_exemplaria::{expand, library, AsNamed, Expansion, Resolved, Roles};
+use specula_exemplaria::{expand, library, resolve, AsNamed, Expansion, Kind, Resolved, Roles};
 use specula_model::{build, Bone, BuildParams, MeshData, Rig, Style};
 
 const WINGED_KINDS: [&str; 4] = ["dragon", "wyvern", "bat", "griffin"];
@@ -408,20 +408,49 @@ fn winged_aerodynamics_match_c4_wing_loading_and_aspect_ratio() {
             }
             "dragon" => {
                 assert!((7.0..=10.5).contains(&ar), "dragon AR {ar} outside C4 3.2 Quetzalcoatlus band");
-                assert!((120.0..=225.0).contains(&q), "dragon Q {q} N/m2 exceeds C4 5 224 N/m2 ceiling");
+                assert!(
+                    (120.0..=specula_exemplaria::plans::winged::C4_MAX_WING_LOADING).contains(&q),
+                    "dragon Q {q} N/m2 exceeds C4 Witton 2008 223.7 N/m2 ceiling"
+                );
                 assert!((0.7..=1.8).contains(&hz), "dragon Pennycuick {hz} Hz out of giant-flyer range");
             }
             _ => unreachable!(),
         }
+        // N9: Built `wing_area` fact must match drawn `wing_area` exactly (zero silent floor inflation).
+        let drawn_area = exp.specimen.get("wing_area");
+        let drawn_mass = exp.specimen.get("mass_kg");
+        assert!(
+            (area - drawn_area).abs() < 1e-4,
+            "{name}: wing_area fact {area} silently diverged from drawn {drawn_area}"
+        );
+        assert!(
+            (q - (drawn_mass * 9.81 / drawn_area)).abs() < 0.05,
+            "{name}: wing_loading {q} != M*g/S ({})",
+            drawn_mass * 9.81 / drawn_area
+        );
         q_by_kind.insert(name, q);
         f_by_kind.insert(name, hz);
     }
 
+    assert!((specula_exemplaria::plans::winged::C4_MAX_WING_LOADING - 223.7).abs() < 1e-9);
     assert!(q_by_kind["bat"] < q_by_kind["griffin"]);
     assert!(q_by_kind["griffin"] < q_by_kind["wyvern"]);
     assert!(q_by_kind["wyvern"] < q_by_kind["dragon"]);
     assert!(f_by_kind["bat"] > f_by_kind["griffin"]);
     assert!(f_by_kind["griffin"] > f_by_kind["dragon"]);
+
+    // N9: An overloaded flyer exceeding Witton 2008's 223.7 N/m2 ceiling is refused cleanly
+    // instead of silently inflating `wing_area`.
+    let overloaded_text = library::entry("dragon")
+        .unwrap()
+        .text
+        .replace("\"mean\": 12.60", "\"mean\": 8.0");
+    let bad_kind = Kind::parse(&overloaded_text).unwrap();
+    let bad_res = resolve(&bad_kind, None).unwrap();
+    let err = expand(&bad_res, None, &AsNamed, "test/overloaded_dragon")
+        .expect_err("nominal Q ~ 263.6 N/m2 must be refused past Witton 2008 223.7 N/m2 ceiling");
+    assert_eq!(err.code, "outside_plan");
+    assert!(err.message.contains("223.7"), "expected 223.7 N/m2 ceiling in error: {err}");
 }
 
 #[test]

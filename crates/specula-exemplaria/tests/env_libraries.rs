@@ -180,7 +180,32 @@ fn plants_respect_low_tri_budgets_wind_and_cutout_conventions() {
         let near = *r.kind.levels.get("near").unwrap() as usize;
         assert!(tris <= near, "{name}: {tris} tris exceeds near budget {near}");
         if name == "meadow_grass" {
-            assert!(tris <= 12, "meadow_grass tuft must stay <= 12 tris (got {tris})");
+            assert!(tris <= 6, "meadow_grass tuft must stay <= 6 tris per FOLIAGE.md (got {tris})");
+        }
+        // Stage P: Verify blade width and plant height against filed E3 grass/ground-cover bounds.
+        let h_m = x.specimen.size.value;
+        let blade_m = x.specimen.get("blade_width");
+        match name {
+            "meadow_grass" => {
+                assert!((0.10..=0.36).contains(&h_m), "meadow_grass height {h_m} m outside E3 §3a (10-36 cm)");
+                assert!((0.001..=0.006).contains(&blade_m), "meadow_grass blade width {blade_m} m outside E3 §3a (1-6 mm)");
+            }
+            "tall_reed" => {
+                assert!((1.0..=4.0).contains(&h_m), "tall_reed height {h_m} m outside E3 §3g (1-4 m)");
+                assert!((0.020..=0.040).contains(&blade_m), "tall_reed blade width {blade_m} m outside E3 §3g (2-4 cm)");
+            }
+            "forest_fern" => {
+                assert!((0.30..=2.50).contains(&h_m), "forest_fern height {h_m} m outside E3 §3f (0.3-2.5 m)");
+            }
+            "wildflower" => {
+                assert!((0.10..=1.00).contains(&h_m), "wildflower height {h_m} m outside E3 §3e (10-100 cm)");
+                assert!((0.008..=0.030).contains(&blade_m), "wildflower leaf blade {blade_m} m outside E3 §3e (8-30 mm)");
+            }
+            "ground_moss" => {
+                assert!((0.05..=0.11).contains(&h_m), "ground_moss height {h_m} m outside E3 §3h (5-10 cm)");
+                assert!((0.006..=0.009).contains(&blade_m), "ground_moss leaf {blade_m} m outside E3 §3h (6-8 mm)");
+            }
+            _ => {}
         }
         assert!(!m.extras.textures.is_empty(), "{name}: must bake at least one cutout texture");
         for (_, tex) in &m.extras.textures {
@@ -361,9 +386,22 @@ fn water_kinds_follow_beaufort_jonswap_and_manning_physics() {
         ] {
             let cat = Json::parse(&x.recipe).unwrap().get("category").and_then(|v| v.as_str().map(str::to_string));
             assert_eq!(cat.as_deref(), Some("water"), "{name} tier {tier}: category must be water");
-            for key in ["wave_height_m", "wave_period_s", "flow_speed_m_s", "water_preset"] {
+            for key in ["wave_height_m", "wave_period_s", "flow_speed_m_s", "water_preset", "beaufort"] {
                 let (v, u) = fact(x, key);
                 assert!(v.is_finite() && v > 0.0 && !u.is_empty(), "{name} tier {tier}: invalid fact {key}={v} {u}");
+            }
+            // N10: Beaufort force is derived directly from drawn U10 via B = (U10 / 0.836)^(2/3),
+            // never an independent echoed input.
+            let u10 = x.specimen.get("wind_speed");
+            let want_bft = specula_exemplaria::plans::water::beaufort_from_wind(u10);
+            let got_bft = fact(x, "beaufort").0;
+            assert!(
+                (got_bft - want_bft).abs() < 1e-6,
+                "{name} tier {tier}: beaufort {got_bft:.4} != derived (U10/0.836)^(2/3) = {want_bft:.4} for U10={u10:.3}"
+            );
+            if name == "storm_ocean" {
+                let (_, preset_label) = fact(x, "water_preset");
+                assert_eq!(preset_label, "preset:open_sea", "storm_ocean tier {tier}: expected honest open-sea preset label, got {preset_label}");
             }
         }
 

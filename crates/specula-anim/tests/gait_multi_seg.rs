@@ -572,3 +572,26 @@ fn wolf_plan_bone_layout_auto_detects_and_passes() {
     assert_clean_gait(&set, "wolf_plan", "walk", true);
     assert_clean_gait(&set, "wolf_plan", "trot", true);
 }
+
+#[test]
+fn non_cursorial_and_elephant_stride_laws_wire_through_gait_generator() {
+    let skel = Skeleton::from_rig(&dog_rig()).unwrap();
+    let json = r#"{
+        "anims": 1,
+        "clips": [
+            { "name": "trot_curs", "kind": "gait", "body": "auto", "pattern": "trot", "froude": 0.90, "stride_law": "cursorial" },
+            { "name": "trot_nonc", "kind": "gait", "body": "auto", "pattern": "trot", "froude": 0.90, "stride_law": "non_cursorial", "duration": 0.695 },
+            { "name": "walk_ele", "kind": "gait", "body": "auto", "pattern": "lateral_walk", "froude": 0.14, "stride_law": "elephant", "duration": 0.952 }
+        ]
+    }"#;
+    let set = AnimSet::load(json, skel).unwrap_or_else(|e| panic!("{e}"));
+    let c_curs = set.clip(set.id("trot_curs").unwrap());
+    let c_nonc = set.clip(set.id("trot_nonc").unwrap());
+    let c_ele = set.clip(set.id("walk_ele").unwrap());
+    // C2 §3 non-cursorial (2.7 * Fr^0.28) gives ~44% longer running stride than cursorial (1.9 * Fr^0.40) at Fr = 0.90.
+    let ratio = c_nonc.distance / c_curs.distance;
+    assert!((ratio - 1.438).abs() < 0.03, "expected ~1.438 non-cursorial/cursorial stride ratio, got {ratio:.3}");
+    assert_clean_gait(&set, "dog", "trot_nonc", true);
+    assert_clean_gait(&set, "dog", "walk_ele", true);
+    assert!(c_ele.distance > 0.7 && c_ele.distance < 1.1, "elephant stride={}", c_ele.distance);
+}

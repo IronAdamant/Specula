@@ -446,7 +446,7 @@ pub(super) fn flap(
         curves: Vec::new(),
         frames,
         gait: None,
-        off_ground: !is_grounded || tuck_legs,
+        off_ground: !is_grounded,
     })
 }
 

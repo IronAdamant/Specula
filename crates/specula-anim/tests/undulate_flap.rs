@@ -397,12 +397,14 @@ fn off_ground_checks_skip_floating_but_catch_penetration_and_honor_hover_band() 
         assert!(def_rep.checks.iter().any(|c| c.check == ran && c.passed), "expected '{ran}' to run and pass: {def_rep:#?}");
     }
 
-    // 2. JSON round-trip preserves off_ground: true (and omits it when false).
+    // 2. Engine-derived `off_ground` is NEVER serialized into clip JSON and cannot be set there.
     let rt_json = fly_clip.to_json();
-    assert_eq!(rt_json.get("off_ground").and_then(Json::as_bool), Some(true));
-    assert_eq!(Clip::from_json(&rt_json, "").unwrap(), fly_clip);
+    assert!(rt_json.get("off_ground").is_none(), "off_ground must not serialize into clip JSON");
+    let decoded = Clip::from_json(&rt_json, "").unwrap();
+    assert!(!decoded.off_ground, "decoded plain clip JSON never carries engine-only off_ground");
 
-    // 3. Grounded folded flap stays off_ground == false and still runs floating/foot_sliding.
+    // 3. Grounded folded flap stays off_ground == false — even when `tuck_legs: true` (N6 fix) —
+    //    and still runs floating/foot_sliding checks.
     let fold_spec = Json::obj([
         ("name", Json::from("idle_folded")),
         ("kind", Json::from("flap")),
@@ -418,6 +420,19 @@ fn off_ground_checks_skip_floating_but_catch_penetration_and_honor_hover_band() 
     assert!(fold_rep.checks.iter().any(|c| c.check == "floating"), "grounded fold must run floating: {fold_rep:#?}");
     assert!(fold_rep.checks.iter().any(|c| c.check == "foot_sliding"), "grounded fold must run foot_sliding: {fold_rep:#?}");
 
+    let grounded_tucked = Json::obj([
+        ("name", Json::from("grounded_tucked")),
+        ("kind", Json::from("flap")),
+        ("body", Json::from("auto")),
+        ("duration", Json::from(1.2)),
+        ("fold", Json::from(1.0)),
+        ("tuck_legs", Json::from(true)),
+    ]);
+    let (_, _, gt_clip, gt_rep) = wrap_set_and_check(&skel, "bird", &grounded_tucked, &MotionRules::default());
+    assert!(!gt_clip.off_ground, "grounded flap with tuck_legs=true must NOT set off_ground");
+    assert!(gt_rep.checks.iter().any(|c| c.check == "floating"), "grounded flap with tuck_legs must still run floating: {gt_rep:#?}");
+    assert!(gt_rep.checks.iter().any(|c| c.check == "foot_sliding"), "grounded flap with tuck_legs must still run foot_sliding: {gt_rep:#?}");
+
     // 4. Explicit [motion.hover] band is still enforced on off_ground clips.
     let in_band = MotionRules { hover: vec![("*/*".to_string(), [0.0, 200.0])], ..Default::default() };
     let in_rep = check_clip(&fly_set, "bird", fly_id, &in_band, None);
@@ -426,12 +441,35 @@ fn off_ground_checks_skip_floating_but_catch_penetration_and_honor_hover_band() 
     let out_rep = check_clip(&fly_set, "bird", fly_id, &out_band, None);
     assert!(!out_rep.passed() && out_rep.checks.iter().any(|c| c.check == "hover" && !c.passed), "out-of-band hover must fail: {out_rep:#?}");
 
-    // 5. Off-ground clips STILL catch ground_penetration when geometry dips below y = 0.
-    let low_clip = Json::obj([
-        ("name", Json::from("dip_below_ground")),
+    // 5. Engine-derived off-ground clips STILL catch ground_penetration when geometry dips below y = 0.
+    let low_glide = Json::obj([
+        ("name", Json::from("dip_glide")),
+        ("kind", Json::from("glide")),
+        ("body", Json::from("auto")),
+        ("duration", Json::from(1.0)),
+        ("bank", Json::from(45.0)),
+        ("dihedral", Json::from(-30.0)),
+        ("bob", Json::from(0.0)),
+    ]);
+    let (_, _, dip_clip, dip_rep) = wrap_set_and_check(&skel, "bird", &low_glide, &MotionRules::default());
+    assert!(dip_clip.off_ground);
+    assert!(!dip_rep.passed(), "off-ground clip dipping below y=0 must fail ground_penetration: {dip_rep:#?}");
+    assert!(
+        dip_rep.checks.iter().any(|c| c.check == "ground_penetration" && !c.passed),
+        "expected ground_penetration failure: {dip_rep:#?}"
+    );
+}
+
+#[test]
+fn clip_json_rejects_off_ground_spoofing_on_sliding_walk() {
+    let skel = bird_rig();
+    // A hand-keyed sliding clip attempting to bypass foot_sliding/floating via `"off_ground": true`.
+    let spoof_clip = Json::obj([
+        ("name", Json::from("sliding_walk")),
         ("kind", Json::from("clip")),
-        ("duration", Json::from(0.5)),
+        ("duration", Json::from(1.0)),
         ("loop", Json::from("loop")),
+        ("distance", Json::from(1.2)),
         ("off_ground", Json::from(true)),
         (
             "tracks",
@@ -439,23 +477,40 @@ fn off_ground_checks_skip_floating_but_catch_penetration_and_honor_hover_band() 
                 ("bone", Json::from("pelvis")),
                 ("channel", Json::from("translation")),
                 ("interp", Json::from("linear")),
-                ("times", Json::arr([Json::from(0.0), Json::from(0.25), Json::from(0.5)])),
-                (
-                    "values",
-                    Json::arr([
-                        Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]),
-                        Json::arr([Json::from(0.0), Json::from(-0.25), Json::from(0.0)]),
-                        Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]),
-                    ]),
-                ),
+                ("times", Json::arr([Json::from(0.0), Json::from(1.0)])),
+                ("values", Json::arr([Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]), Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)])])),
             ])]),
         ),
     ]);
-    let (_, _, dip_clip, dip_rep) = wrap_set_and_check(&skel, "bird", &low_clip, &MotionRules::default());
-    assert!(dip_clip.off_ground);
-    assert!(!dip_rep.passed(), "off-ground clip dipping below y=0 must fail ground_penetration: {dip_rep:#?}");
+    let err = Clip::from_json(&spoof_clip, "").expect_err("clip JSON must refuse off_ground");
+    assert!(err.message.contains("off_ground"), "unexpected error: {err}");
+
+    let set_json = Json::obj([("anims", Json::from(1)), ("clips", Json::arr([spoof_clip]))]).to_pretty();
+    let set_err = AnimSet::load(&set_json, skel.clone()).expect_err("AnimSet::load must refuse off_ground in clip JSON");
+    assert!(set_err.message.contains("off_ground"), "unexpected set error: {set_err}");
+
+    // Without `"off_ground"`, the same sliding walk loads cleanly and FAILS foot_sliding as required.
+    let honest_clip = Json::obj([
+        ("name", Json::from("sliding_walk")),
+        ("kind", Json::from("clip")),
+        ("duration", Json::from(1.0)),
+        ("loop", Json::from("loop")),
+        ("distance", Json::from(1.2)),
+        (
+            "tracks",
+            Json::arr([Json::obj([
+                ("bone", Json::from("pelvis")),
+                ("channel", Json::from("translation")),
+                ("interp", Json::from("linear")),
+                ("times", Json::arr([Json::from(0.0), Json::from(1.0)])),
+                ("values", Json::arr([Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]), Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)])])),
+            ])]),
+        ),
+    ]);
+    let (_, _, clip, rep) = wrap_set_and_check(&skel, "bird", &honest_clip, &MotionRules::default());
+    assert!(!clip.off_ground);
     assert!(
-        dip_rep.checks.iter().any(|c| c.check == "ground_penetration" && !c.passed),
-        "expected ground_penetration failure: {dip_rep:#?}"
+        rep.checks.iter().any(|c| c.check == "foot_sliding" && !c.passed),
+        "sliding hand-keyed walk must fail foot_sliding: {rep:#?}"
     );
 }

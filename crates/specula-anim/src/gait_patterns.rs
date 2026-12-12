@@ -307,6 +307,41 @@ impl GaitPattern {
     }
 }
 
+/// Dynamic-similarity stride-length law (Alexander & Jayes 1983; Hutchinson et al. 2006,
+/// research C2 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum StrideLaw {
+    /// Cursorial mammals: walk `2.4 * Fr^0.34`, run `1.9 * Fr^0.40` (Alexander & Jayes 1983).
+    #[default]
+    Cursorial,
+    /// Non-cursorial / plantigrade mammals (bears, rodents): walk `2.4 * Fr^0.34`,
+    /// run `2.7 * Fr^0.28` (Alexander & Jayes 1983, C2 §3).
+    NonCursorial,
+    /// African elephant (*Loxodonta africana*): `2.0 * u_hat^0.35 = 2.0 * Fr^0.175` across all
+    /// speeds (Hutchinson et al. 2006 Table 3, C2 §3).
+    Elephant,
+}
+
+impl StrideLaw {
+    /// Parses a JSON `"stride_law"` string (`cursorial`, `non_cursorial`, `elephant`).
+    pub fn parse(name: &str) -> Option<StrideLaw> {
+        match name {
+            "cursorial" => Some(StrideLaw::Cursorial),
+            "non_cursorial" => Some(StrideLaw::NonCursorial),
+            "elephant" => Some(StrideLaw::Elephant),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StrideLaw::Cursorial => "cursorial",
+            StrideLaw::NonCursorial => "non_cursorial",
+            StrideLaw::Elephant => "elephant",
+        }
+    }
+}
+
 /// Dynamic-similarity cycle parameters (Alexander & Jayes 1983, via Hutchinson et al. 2006
 /// Table 6, research C2 §3).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -319,15 +354,29 @@ pub struct FroudeCycle {
 }
 
 /// Computes speed, stride, period, and fore/hind duty factors from Froude number `Fr = v²/(g·h)`
-/// and hip/withers height `h` (m). Deterministic (`dmath::pow` + IEEE `sqrt`).
+/// and hip/withers height `h` (m) under the cursorial law. Deterministic (`dmath::pow` + IEEE `sqrt`).
 pub fn froude_cycle(froude: f32, hip_height: f32, walk: bool) -> FroudeCycle {
+    froude_cycle_for(froude, hip_height, walk, StrideLaw::Cursorial)
+}
+
+/// Computes speed, stride, period, and fore/hind duty factors under a chosen C2 §3 [`StrideLaw`].
+/// Deterministic (`dmath::pow` + IEEE `sqrt`).
+pub fn froude_cycle_for(froude: f32, hip_height: f32, walk: bool, law: StrideLaw) -> FroudeCycle {
     let fr = froude.max(1e-4);
     let h = hip_height.max(1e-4);
     let speed = (fr * GRAVITY * h).sqrt();
-    let (k, exp, df_c, df_e, dh_c, dh_e) = if walk {
-        (2.4, 0.34, 0.52, -0.14, 0.51, -0.18)
+    let (k, exp) = match law {
+        // Hutchinson et al. 2006 Table 3 African elephant: lambda/h = 2.0 * u_hat^0.35 = 2.0 * Fr^0.175.
+        StrideLaw::Elephant => (2.0, 0.175),
+        // Alexander & Jayes 1983 non-cursorial running: lambda/h = 2.7 * Fr^0.28 (C2 §3).
+        StrideLaw::NonCursorial if !walk => (2.7, 0.28),
+        _ if walk => (2.4, 0.34),
+        _ => (1.9, 0.40),
+    };
+    let (df_c, df_e, dh_c, dh_e) = if walk {
+        (0.52, -0.14, 0.51, -0.18)
     } else {
-        (1.9, 0.40, 0.52, -0.28, 0.53, -0.28)
+        (0.52, -0.28, 0.53, -0.28)
     };
     let stride = h * k * dmath::pow(fr, exp);
     let period = stride / speed.max(1e-6);
@@ -459,6 +508,28 @@ mod tests {
         assert!((trot.stride - 1.178).abs() < 0.005, "{trot:?}");
         let gallop = froude_cycle(3.0, 0.62, false);
         assert!((gallop.stride - 1.828).abs() < 0.01, "{gallop:?}");
+    }
+
+    #[test]
+    fn non_cursorial_and_elephant_stride_laws_match_c2() {
+        // C2 §3 non-cursorial running (Alexander & Jayes 1983): 2.7 * Fr^0.28 * h.
+        let bear_trot = froude_cycle_for(0.90, 0.90, false, StrideLaw::NonCursorial);
+        let want_bear = 0.90 * 2.7 * dmath::pow(0.90, 0.28);
+        assert!((bear_trot.stride - want_bear).abs() < 1e-4, "{bear_trot:?} vs {want_bear}");
+        assert!((bear_trot.period - bear_trot.stride / bear_trot.speed).abs() < 1e-4);
+        // Non-cursorial walking keeps Alexander & Jayes 2.4 * Fr^0.34 * h.
+        let bear_walk = froude_cycle_for(0.25, 0.90, true, StrideLaw::NonCursorial);
+        assert_eq!(bear_walk, froude_cycle(0.25, 0.90, true));
+
+        // C2 §3 elephant (Hutchinson et al. 2006 Table 3 African elephant): 2.0 * u_hat^0.35 = 2.0 * Fr^0.175.
+        let ele = froude_cycle_for(0.14, 2.20, true, StrideLaw::Elephant);
+        let want_ele = 2.20 * 2.0 * dmath::pow(0.14, 0.175);
+        assert!((ele.stride - want_ele).abs() < 1e-4, "{ele:?} vs {want_ele}");
+        let ele_fast = froude_cycle_for(1.0, 2.20, false, StrideLaw::Elephant);
+        assert!((ele_fast.stride - 4.40).abs() < 1e-4, "{ele_fast:?}");
+        assert_eq!(StrideLaw::parse("non_cursorial"), Some(StrideLaw::NonCursorial));
+        assert_eq!(StrideLaw::parse("elephant"), Some(StrideLaw::Elephant));
+        assert_eq!(StrideLaw::parse("unknown"), None);
     }
 
     #[test]

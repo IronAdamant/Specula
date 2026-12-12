@@ -1384,21 +1384,54 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             ));
         } else {
             // Upright mammals (and sprawling trot): Froude dynamic similarity from hip height.
-            let c = gaits::cycle(fr, h_ref, info.walk);
+            // Elephants use Hutchinson et al. 2006 (2.0 Fr^0.175); plantigrade heavy/rodent
+            // quadrupeds (bear, rat) use Alexander & Jayes 1983 non-cursorial running (2.7 Fr^0.28).
+            let stride_law = if lm.has_trunk {
+                gaits::StrideLaw::Elephant
+            } else if d.posture == "plantigrade" {
+                gaits::StrideLaw::NonCursorial
+            } else {
+                gaits::StrideLaw::Cursorial
+            };
+            let use_custom_law = stride_law == gaits::StrideLaw::Elephant
+                || (stride_law == gaits::StrideLaw::NonCursorial && !info.walk);
+            // For non-cursorial plantigrade runners (bear, rat), anchor dynamic similarity to the
+            // shorter limb girdle height and limit barrel-chest pitch/overshoot so deep trunks do
+            // not dip into the ground while tiny rodents clear `contact_m` (3 cm).
+            let is_non_cursorial_run = stride_law == gaits::StrideLaw::NonCursorial && !info.walk;
+            let h_law = if is_non_cursorial_run { lm.y_sh.min(lm.y_hip) } else { h_ref };
+            let c = gaits::cycle_for(fr, h_law, info.walk, stride_law);
             o.push(("froude", Json::from(round(fr, Unit::Ratio))));
-            o.push(("hip_height", Json::from(round(h_ref, Unit::Metre))));
+            o.push(("hip_height", Json::from(round(h_law, Unit::Metre))));
+            if use_custom_law {
+                o.push(("stride_law", Json::from(stride_law.name())));
+                o.push(("stride", Json::from(round(c.stride, Unit::Metre))));
+                o.push(("duration", Json::from(round(c.period.clamp(0.08, 6.0), Unit::Ratio))));
+            }
+            if is_non_cursorial_run {
+                o.push(("clear", Json::from(0.02)));
+                o.push(("bounce", Json::from(round(0.015 * h_law, Unit::Metre))));
+                o.push(("spine_flex", Json::from(3.5)));
+            }
             // Keep swing apex clearly above `MotionRules::contact_m` (3 cm) on every species.
             let lift = if d.posture == "sprawling" {
                 round((0.24 * leg_ref).max(0.044).min(0.50 * leg_ref), Unit::Metre)
+            } else if is_non_cursorial_run {
+                round((0.15 * h_law).max(0.044).min(0.62 * leg_ref), Unit::Metre)
             } else {
                 round((0.15 * h_ref).max(0.052).min(0.54 * h_ref), Unit::Metre)
             };
             o.push(("lift", Json::from(lift)));
+            let sim_src = match stride_law {
+                gaits::StrideLaw::Elephant => gaits::SIMILARITY_ELEPHANT,
+                gaits::StrideLaw::NonCursorial if !info.walk => gaits::SIMILARITY_NON_CURSORIAL,
+                _ => gaits::SIMILARITY,
+            };
             o.push((
                 "note",
                 Json::from(format!(
-                    "{pat} at Froude {fr:.2}: {:.2} m/s for hips {h_ref:.3} m high. Phases: {}. Stride and duty: {}",
-                    c.speed, info.source, gaits::SIMILARITY
+                    "{pat} at Froude {fr:.2}: {:.2} m/s for hips {h_law:.3} m high. Phases: {}. Stride and duty: {}",
+                    c.speed, info.source, sim_src
                 )),
             ));
         }

@@ -194,13 +194,19 @@ pub struct CurveFidelity {
     pub knee_min_deg: f32,
     pub hip_rmse_deg: f32,
     pub knee_rmse_deg: f32,
+    pub ankle_rmse_deg: f32,
     pub hip_mean_z: f32,
     pub knee_mean_z: f32,
+    pub ankle_mean_z: f32,
+    /// Fraction of sampled cycle phases lying within ±1 between-subject SD of the H10 mean.
+    pub hip_in_1sd_frac: f32,
+    pub knee_in_1sd_frac: f32,
+    pub ankle_in_1sd_frac: f32,
 }
 
-/// Evaluates `clip` on `skel` for one leg (`thigh`, `shin`) at `samples` evenly spaced cycle
-/// phases (starting from `phase_offset`) and compares sagittal hip & knee flexion against
-/// `reference` (`sample_walk` or `sample_run`).
+/// Evaluates `clip` on `skel` for one leg (`thigh`, `shin`, and optional child `foot`) at
+/// `samples` evenly spaced cycle phases (starting from `phase_offset`) and compares sagittal
+/// hip, knee, and ankle angles against `reference` (`sample_walk` or `sample_run`).
 pub fn measure_leg_fidelity(
     skel: &Skeleton,
     clip: &Clip,
@@ -222,7 +228,9 @@ pub fn measure_leg_fidelity(
     let mut hip_min = f32::MAX;
     let mut knee_max = f32::MIN;
     let mut knee_min = f32::MAX;
-    let (mut hip_sq, mut knee_sq, mut hip_z, mut knee_z) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let (mut hip_sq, mut knee_sq, mut ankle_sq) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut hip_z, mut knee_z, mut ankle_z) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut hip_in, mut knee_in, mut ankle_in) = (0usize, 0usize, 0usize);
 
     // Measure rest-pose sagittal angles so bone offsets from vertical are zero-referenced cleanly.
     let mut rest_m = Vec::with_capacity(skel.len());
@@ -237,10 +245,19 @@ pub fn measure_leg_fidelity(
         // Forward-swing angle (+Z from -Y downward axis) in degrees.
         dmath::atan2(d[2], -d[1]).to_degrees()
     };
+    let foot_pitch = |m: &[Affine], b: usize| -> f32 {
+        let p0 = m[b].t;
+        let p1 = m[b].apply_point(math3::sub(skel.tails[b], skel.heads[b]));
+        let d = math3::sub(p1, p0);
+        // Positive when toe pitches down (-Y from +Z forward axis), matching +X rotation.
+        dmath::atan2(-d[1], d[2]).to_degrees()
+    };
     let foot = skel.parents.iter().position(|&p| p == Some(shin as u16));
     let hip_rest = seg_pitch(&rest_m, thigh, Some(shin));
     let shin_rest = seg_pitch(&rest_m, shin, foot);
     let knee_rest = hip_rest - shin_rest;
+    let foot_rest = foot.map(|fb| foot_pitch(&rest_m, fb));
+    let mut dorsi_0 = 0.0f32;
 
     for i in 0..n {
         let p = i as f32 / n as f32;
@@ -250,6 +267,14 @@ pub fn measure_leg_fidelity(
         let thigh_deg = seg_pitch(&model, thigh, Some(shin)) - hip_rest;
         let shin_deg = seg_pitch(&model, shin, foot) - shin_rest;
         let knee_deg = (thigh_deg - shin_deg) + knee_rest;
+        // Anatomical ankle dorsiflexion (+) = -shin_deg - delta_foot_pitch; zero-referenced to
+        // heel strike (0% cycle) matching Nuckols 2020 `ankle(0%) - ankle(t)`.
+        let d_foot = foot.zip(foot_rest).map_or(0.0, |(fb, fr)| foot_pitch(&model, fb) - fr);
+        let dorsi_raw = -shin_deg - d_foot;
+        if i == 0 {
+            dorsi_0 = dorsi_raw;
+        }
+        let ankle_deg = dorsi_raw - dorsi_0;
 
         hip_max = hip_max.max(thigh_deg);
         hip_min = hip_min.min(thigh_deg);
@@ -259,10 +284,22 @@ pub fn measure_leg_fidelity(
         let r = reference(p);
         let dh = (thigh_deg - r.hip_deg).abs();
         let dk = (knee_deg - r.knee_deg).abs();
+        let da = (ankle_deg - r.ankle_deg).abs();
         hip_sq += dh * dh;
         knee_sq += dk * dk;
+        ankle_sq += da * da;
         hip_z += dh / r.hip_sd;
         knee_z += dk / r.knee_sd;
+        ankle_z += da / r.ankle_sd;
+        if dh <= r.hip_sd {
+            hip_in += 1;
+        }
+        if dk <= r.knee_sd {
+            knee_in += 1;
+        }
+        if da <= r.ankle_sd {
+            ankle_in += 1;
+        }
     }
 
     let nf = n as f32;
@@ -273,8 +310,13 @@ pub fn measure_leg_fidelity(
         knee_min_deg: knee_min,
         hip_rmse_deg: (hip_sq / nf).sqrt(),
         knee_rmse_deg: (knee_sq / nf).sqrt(),
+        ankle_rmse_deg: (ankle_sq / nf).sqrt(),
         hip_mean_z: hip_z / nf,
         knee_mean_z: knee_z / nf,
+        ankle_mean_z: ankle_z / nf,
+        hip_in_1sd_frac: hip_in as f32 / nf,
+        knee_in_1sd_frac: knee_in as f32 / nf,
+        ankle_in_1sd_frac: ankle_in as f32 / nf,
     }
 }
 
