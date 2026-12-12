@@ -460,7 +460,7 @@ fn build_trunk_rows(d: &Dim) -> ([TrunkRow; 26], f64, f64, f64, f64, f64, f64, f
     let y_belly = d.y0 + d.clear;
     let y_core = y_belly + 0.45 * d.th;
     let y_abd = if is_arachnid {
-        y_belly + 0.54 * d.ah
+        y_belly + 0.44 * d.ah
     } else if is_beetle {
         y_belly + 0.46 * d.ah
     } else if is_crab {
@@ -525,7 +525,7 @@ fn build_trunk_rows(d: &Dim) -> ([TrunkRow; 26], f64, f64, f64, f64, f64, f64, f
                 7 => (0.22, 0.26), // narrow pedicel waist
                 _ => (0.26, 0.30),
             };
-            let yc = lerp(y_abd + 0.08 * d.ah, y_core, u * u);
+            let yc = lerp(y_abd, y_core, u * u);
             (0.5 * d.aw * p, 0.56 * d.ah * h_k, 0.44 * d.ah * h_k, yc, 2.0)
         } else {
             // Ant / slender insect: teardrop gaster + crisp pinched wasp-waist petiole!
@@ -554,7 +554,7 @@ fn build_trunk_rows(d: &Dim) -> ([TrunkRow; 26], f64, f64, f64, f64, f64, f64, f
     }
 
     // --- Rows 9..=19: leg-bearing thorax / cephalothorax / wide crab carapace ---
-    for idx in 9..=19 {
+    for (idx, row) in rows.iter_mut().enumerate().take(20).skip(9) {
         let u = (idx - 9) as f64 / 10.0; // 0..=1 along thorax
         let z = lerp(z_core_back, z_core_front, u);
         let (rx, ry_up, ry_dn, yc, sq) = if is_crab {
@@ -584,11 +584,11 @@ fn build_trunk_rows(d: &Dim) -> ([TrunkRow; 26], f64, f64, f64, f64, f64, f64, f
             (rx, 0.58 * d.th * p + hump, 0.44 * d.th * p, y_core, 2.1)
         };
         let (w_core, w_head) = if idx == 19 { (0.80, 0.20) } else { (1.0, 0.0) };
-        rows[idx] = TrunkRow { z, yc, rx, ry_up, ry_dn, sq, w_abd: 0.0, w_core, w_head };
+        *row = TrunkRow { z, yc, rx, ry_up, ry_dn, sq, w_abd: 0.0, w_core, w_head };
     }
 
     // --- Rows 20..=25: neck collar (row 20) + head capsule / anterior orbital margin ---
-    for idx in 20..=25 {
+    for (idx, row) in rows.iter_mut().enumerate().skip(20) {
         let u = (idx - 20) as f64 / 5.0; // 0 = neck/collar, 1 = front tip
         let z = lerp(z_core_front + 0.05 * d.hl, z_head_tip, u);
         let (rx, ry_up, ry_dn, yc, sq) = if is_crab {
@@ -644,7 +644,7 @@ fn build_trunk_rows(d: &Dim) -> ([TrunkRow; 26], f64, f64, f64, f64, f64, f64, f
             (rx, 0.46 * d.hw * h_p, 0.38 * d.hw * h_p, yc, 2.1)
         };
         let (w_core, w_head) = if idx == 20 { (0.45, 0.55) } else { (0.0, 1.0) };
-        rows[idx] = TrunkRow { z, yc, rx, ry_up, ry_dn, sq, w_abd: 0.0, w_core, w_head };
+        *row = TrunkRow { z, yc, rx, ry_up, ry_dn, sq, w_abd: 0.0, w_core, w_head };
     }
 
     (rows, z_abd_back, z_core_back, 0.0, z_core_front, z_head_tip, y_core, y_abd, y_head)
@@ -1102,17 +1102,17 @@ fn add_head_features(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
             let r18 = &lm.rows[18];
             let cb = trunk_surface(r18, 4.0);
             let mut claw = BranchBuilder::patch("cheliped_l", true, 18, 3, 1, 2, "body", "coat");
-            let r_arm = (0.76 * d.lg).max(min_r);
-            let r_palm = (1.32 * d.lg).max(min_r * 1.8);
+            let r_arm = (0.78 * d.lg).max(min_r);
+            let r_palm = (1.50 * d.lg).max(min_r * 2.0);
             let floor_cl = d.y0 + 0.45 * d.clear;
             let p1 = [cb[0] + 0.14 * d.app_len, (cb[1] + 0.04 * d.th).max(floor_cl), cb[2] + 0.22 * d.app_len];
             let elbow = [cb[0] + 0.30 * d.app_len, (cb[1] + 0.06 * d.th).max(floor_cl), cb[2] + 0.46 * d.app_len];
             let palm = [(0.68 * d.hw).max(r_palm * 1.35), (cb[1] + 0.08 * d.th).max(floor_cl), lm.z_head_tip + 0.46 * d.app_len];
-            let pincer = [(0.36 * d.hw).max(r_arm * 1.40), (cb[1] + 0.02 * d.th).max(floor_cl), lm.z_head_tip + 0.66 * d.app_len];
+            let pincer = [(0.36 * d.hw).max(r_arm * 1.40), (cb[1] + 0.02 * d.th).max(floor_cl), lm.z_head_tip + 0.68 * d.app_len];
             claw.station(pt(d, p1), sc(d, r_arm), sc(d, r_arm * 0.90), None, &[(lm.core_bone, 0.35), ("cheliped_l", 0.65)]);
-            claw.station(pt(d, elbow), sc(d, r_arm * 1.05), sc(d, r_arm * 0.95), Some("claw"), &[("cheliped_l", 0.50), ("claw_l", 0.50)]);
-            claw.station(pt(d, palm), sc(d, r_palm), sc(d, r_palm * 0.72), Some("claw"), &[("claw_l", 1.0)]);
-            claw.station(pt(d, pincer), sc(d, r_arm * 0.52), sc(d, r_arm * 0.44), Some("claw"), &[("claw_l", 1.0)]);
+            claw.station(pt(d, elbow), sc(d, r_arm * 1.08), sc(d, r_arm * 0.96), Some("claw"), &[("cheliped_l", 0.50), ("claw_l", 0.50)]);
+            claw.station(pt(d, palm), sc(d, r_palm), sc(d, r_palm * 0.74), Some("claw"), &[("claw_l", 1.0)]);
+            claw.station(pt(d, pincer), sc(d, r_arm * 0.68), sc(d, r_arm * 0.56), Some("claw"), &[("claw_l", 1.0)]);
             bp.branch(claw);
 
             // Twin upright crab eyestalks rising from the frontal orbital rim.
@@ -1138,23 +1138,23 @@ fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
             let eb = trunk_surface(r22, 2.0);
             let pos = [eb[0] + 0.04 * d.hw, eb[1] + 0.40 * d.th, eb[2] + 0.09 * d.hl];
             let er = (0.38 * d.lg).max(0.002 * d.ov);
-            bp.sphere("eye_l", "eyestalk_l", pt(d, pos), sc(d, er), [0.15, 0.15, 0.98], true, "body", "eye");
+            bp.solid_sphere("eye_l", "eyestalk_l", pt(d, pos), sc(d, er), [0.15, 0.15, 0.98], true, "body", "eye");
         }
         "pedipalps" => {
-            // Four forward-facing spider eyes (2 larger anterior median + 2 anterior lateral).
+            // Four forward-facing glossy dark spider ocelli (2 anterior median + 2 anterior lateral).
             let r24 = &lm.rows[24];
             let er_med = (0.14 * d.hw).max(0.002 * d.ov);
             let er_lat = (0.10 * d.hw).max(0.0016 * d.ov);
             let pm = [0.22 * r24.rx, r24.yc + 0.48 * r24.ry_up, r24.z + 0.18 * d.hl];
             let pl = [0.68 * r24.rx, r24.yc + 0.34 * r24.ry_up, r24.z + 0.06 * d.hl];
-            bp.sphere("eye_med_l", "head", pt(d, pm), sc(d, er_med), [0.12, 0.10, 0.99], true, "body", "eye");
-            bp.sphere("eye_lat_l", "head", pt(d, pl), sc(d, er_lat), [0.42, 0.12, 0.90], true, "body", "eye");
+            bp.solid_sphere("eye_med_l", "head", pt(d, pm), sc(d, er_med), [0.12, 0.10, 0.99], true, "body", "eye");
+            bp.solid_sphere("eye_lat_l", "head", pt(d, pl), sc(d, er_lat), [0.42, 0.12, 0.90], true, "body", "eye");
         }
         _ => {
-            // Large lateral insect compound eyes on the sides of the head capsule.
-            let er = (0.19 * d.hw).max(0.0025 * d.ov);
+            // Glossy dark lateral insect compound eyes on the sides of the head capsule.
+            let er = (0.20 * d.hw).max(0.0025 * d.ov);
             let pos = [0.84 * r22.rx, r22.yc + 0.28 * r22.ry_up, r22.z + 0.08 * d.hl];
-            bp.sphere("eye_l", "head", pt(d, pos), sc(d, er), [0.68, 0.12, 0.72], true, "body", "eye");
+            bp.solid_sphere("eye_l", "head", pt(d, pos), sc(d, er), [0.68, 0.12, 0.72], true, "body", "eye");
         }
     }
 }

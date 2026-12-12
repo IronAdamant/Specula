@@ -132,6 +132,22 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("lizard", Some(1), 0xfcaf3f4a5b82160f),
     ("lizard", Some(7), 0xfee7902f31f0825c),
     ("lizard", Some(42), 0x110b3bc2a29d01b3),
+    ("ant", None, 0x4956ecbeefcae4e5),
+    ("ant", Some(1), 0xd1b5b713be1b1768),
+    ("ant", Some(7), 0x13960f48799de468),
+    ("ant", Some(42), 0xa994573eaf66ce18),
+    ("beetle", None, 0xfb2bcdb2cd6b7476),
+    ("beetle", Some(1), 0x4932e3a3ae0df438),
+    ("beetle", Some(7), 0x3848c1fa84721f55),
+    ("beetle", Some(42), 0x18ba6ee10f370142),
+    ("spider", None, 0xdafa33f426f04f9d),
+    ("spider", Some(1), 0xa25a12b74f5db80e),
+    ("spider", Some(7), 0x437b8cf31c68e03e),
+    ("spider", Some(42), 0x9a7f19dda3735986),
+    ("crab", None, 0xaf8202cf64185664),
+    ("crab", Some(1), 0x31eb8385259d6364),
+    ("crab", Some(7), 0x80fee7f0160f0285),
+    ("crab", Some(42), 0x1ef5bd1dc2b8855a),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {
