@@ -149,7 +149,7 @@ pub struct Rpg {
 impl Rpg {
     /// Parses `assets/rpg.json` with strict schema, XP-curve, AST, and cap checks.
     pub fn parse(file: &str, text: &str) -> Result<Rpg, Vec<Problem>> {
-        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![p])?;
+        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
             return Err(vec![Problem::error(file, "not_an_object", "", "RPG file must be a JSON object")]);
         };
@@ -163,7 +163,7 @@ impl Rpg {
             problems.push(p);
         }
         let max_level = parse_i32(doc.get("max_level"), file, "max_level", 1, MAX_LEVEL).unwrap_or_else(|p| {
-            problems.push(p);
+            problems.push(*p);
             1
         });
         let start_level = opt_i32(doc.get("start_level"), file, "start_level", (1, max_level), 1, &mut problems);
@@ -332,14 +332,14 @@ fn parse_attributes(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name", "base", "min", "max", "per_level"]));
-        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) else { continue };
-        let Ok(min) = parse_i32(entry.get("min"), file, &join_path(&at, "min"), -1_000_000, 1_000_000).map_err(|p| problems.push(p)) else { continue };
-        let Ok(max) = parse_i32(entry.get("max"), file, &join_path(&at, "max"), -1_000_000, 1_000_000).map_err(|p| problems.push(p)) else { continue };
+        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(*p)) else { continue };
+        let Ok(min) = parse_i32(entry.get("min"), file, &join_path(&at, "min"), -1_000_000, 1_000_000).map_err(|p| problems.push(*p)) else { continue };
+        let Ok(max) = parse_i32(entry.get("max"), file, &join_path(&at, "max"), -1_000_000, 1_000_000).map_err(|p| problems.push(*p)) else { continue };
         if min > max {
             problems.push(Problem::error(file, "bad_range", &at, format!("attribute \"{id}\" min ({min}) exceeds max ({max})")));
             continue;
         }
-        let Ok(base) = parse_i32(entry.get("base"), file, &join_path(&at, "base"), min, max).map_err(|p| problems.push(p)) else { continue };
+        let Ok(base) = parse_i32(entry.get("base"), file, &join_path(&at, "base"), min, max).map_err(|p| problems.push(*p)) else { continue };
         let per_level = opt_i32(entry.get("per_level"), file, &join_path(&at, "per_level"), (-10_000, 10_000), 0, problems);
         out.insert(id.clone(), AttributeDef { name, base, min, max, per_level });
     }
@@ -368,7 +368,7 @@ fn parse_derived(file: &str, v: Option<&Json>, attrs: &BTreeMap<String, Attribut
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name", "expr", "min", "max", "scale"]));
-        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) else { continue };
+        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(*p)) else { continue };
         let scale = match entry.get("scale").filter(|j| !j.is_null()) {
             None => 1,
             Some(j) => match j.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|s| ALLOWED_SCALES.contains(s)) {
@@ -379,8 +379,8 @@ fn parse_derived(file: &str, v: Option<&Json>, attrs: &BTreeMap<String, Attribut
                 }
             },
         };
-        let min = entry.get("min").filter(|j| !j.is_null()).and_then(|j| parse_i32(Some(j), file, &join_path(&at, "min"), -1_000_000, 1_000_000).map_err(|p| problems.push(p)).ok());
-        let max = entry.get("max").filter(|j| !j.is_null()).and_then(|j| parse_i32(Some(j), file, &join_path(&at, "max"), -1_000_000, 1_000_000).map_err(|p| problems.push(p)).ok());
+        let min = entry.get("min").filter(|j| !j.is_null()).and_then(|j| parse_i32(Some(j), file, &join_path(&at, "min"), -1_000_000, 1_000_000).map_err(|p| problems.push(*p)).ok());
+        let max = entry.get("max").filter(|j| !j.is_null()).and_then(|j| parse_i32(Some(j), file, &join_path(&at, "max"), -1_000_000, 1_000_000).map_err(|p| problems.push(*p)).ok());
         if min.zip(max).is_some_and(|(lo, hi)| lo > hi) {
             problems.push(Problem::error(file, "bad_range", &at, format!("derived stat \"{id}\" min exceeds max")));
         }
@@ -391,23 +391,23 @@ fn parse_derived(file: &str, v: Option<&Json>, attrs: &BTreeMap<String, Attribut
                 Ok(expr) => {
                     out.insert(id.clone(), DerivedDef { name, expr, min, max, scale });
                 }
-                Err(p) => problems.push(p),
+                Err(p) => problems.push(*p),
             },
         }
     }
     out
 }
 
-fn parse_expr(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) -> Result<Expr, Problem> {
+fn parse_expr(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) -> Result<Expr, Box<Problem>> {
     if depth > MAX_EXPR_DEPTH {
-        return Err(Problem::error(file, "expr_too_deep", at, format!("expression nests deeper than {MAX_EXPR_DEPTH} levels")));
+        return Err(Box::new(Problem::error(file, "expr_too_deep", at, format!("expression nests deeper than {MAX_EXPR_DEPTH} levels"))));
     }
     if *budget == 0 {
-        return Err(Problem::error(file, "expr_too_large", at, format!("expression exceeds {MAX_EXPR_NODES} AST nodes")));
+        return Err(Box::new(Problem::error(file, "expr_too_large", at, format!("expression exceeds {MAX_EXPR_NODES} AST nodes"))));
     }
     *budget -= 1;
     let Some(pairs) = v.as_object().filter(|o| o.len() == 1) else {
-        return Err(Problem::error(file, "bad_expr", at, "expression node must be a single-key object (const, var, add, sub, mul, div, div_or, min, max, clamp)"));
+        return Err(Box::new(Problem::error(file, "bad_expr", at, "expression node must be a single-key object (const, var, add, sub, mul, div, div_or, min, max, clamp)")));
     };
     let (op, arg) = &pairs[0];
     let op_at = join_path(at, op);
@@ -416,15 +416,15 @@ fn parse_expr(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) 
             .as_i64()
             .filter(|v| (-MAX_CONST..=MAX_CONST).contains(v))
             .map(Expr::Const)
-            .ok_or_else(|| Problem::error(file, "bad_const", &op_at, format!("\"const\" must be an integer in -{MAX_CONST}..={MAX_CONST}"))),
+            .ok_or_else(|| Box::new(Problem::error(file, "bad_const", &op_at, format!("\"const\" must be an integer in -{MAX_CONST}..={MAX_CONST}")))),
         "var" => arg
             .as_str()
             .filter(|s| valid_id(s, MAX_ID_LEN))
             .map(|s| Expr::Var(s.to_owned()))
-            .ok_or_else(|| Problem::error(file, "bad_var", &op_at, "\"var\" must name \"level\", an attribute or a derived stat")),
+            .ok_or_else(|| Box::new(Problem::error(file, "bad_var", &op_at, "\"var\" must name \"level\", an attribute or a derived stat"))),
         "add" | "sub" | "mul" | "min" | "max" => {
             let Some([a, b]) = arg.as_array() else {
-                return Err(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects [left, right]")));
+                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects [left, right]"))));
             };
             let lhs = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
             let rhs = Box::new(parse_expr(file, &format!("{op_at}[1]"), b, depth + 1, budget)?);
@@ -438,25 +438,25 @@ fn parse_expr(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) 
         }
         "div" => {
             let Some([a, d]) = arg.as_array() else {
-                return Err(Problem::error(file, "bad_expr", &op_at, "\"div\" expects [expr, positive_divisor]"));
+                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, "\"div\" expects [expr, positive_divisor]")));
             };
             let lhs = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
             let divisor = d
                 .as_i64()
                 .filter(|n| (1..=MAX_DIVISOR).contains(n))
-                .ok_or_else(|| Problem::error(file, "bad_divisor", &format!("{op_at}[1]"), format!("\"div\" divisor must be a positive integer constant in 1..={MAX_DIVISOR}")))?;
+                .ok_or_else(|| Box::new(Problem::error(file, "bad_divisor", &format!("{op_at}[1]"), format!("\"div\" divisor must be a positive integer constant in 1..={MAX_DIVISOR}"))))?;
             Ok(Expr::Div(lhs, divisor))
         }
         "div_or" | "clamp" => {
             let Some([a, b, c]) = arg.as_array() else {
-                return Err(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects a 3-element array")));
+                return Err(Box::new(Problem::error(file, "bad_expr", &op_at, format!("\"{op}\" expects a 3-element array"))));
             };
             let x = Box::new(parse_expr(file, &format!("{op_at}[0]"), a, depth + 1, budget)?);
             let y = Box::new(parse_expr(file, &format!("{op_at}[1]"), b, depth + 1, budget)?);
             let z = Box::new(parse_expr(file, &format!("{op_at}[2]"), c, depth + 1, budget)?);
             Ok(if op == "div_or" { Expr::DivOr(x, y, z) } else { Expr::Clamp(x, y, z) })
         }
-        other => Err(Problem::error(file, "unknown_op", &op_at, format!("unknown expression operator \"{other}\""))),
+        other => Err(Box::new(Problem::error(file, "unknown_op", &op_at, format!("unknown expression operator \"{other}\"")))),
     }
 }
 
@@ -473,7 +473,7 @@ fn parse_int_map(file: &str, at: &str, v: Option<&Json>, max_entries: usize, ran
             problems.push(Problem::error(file, "bad_id", &k_at, "stat id must match [a-z][a-z0-9_]{0,63}"));
         } else if out.contains_key(k) {
             problems.push(Problem::error(file, "duplicate_key", &k_at, format!("stat \"{k}\" is listed twice")));
-        } else if let Ok(n) = parse_i32(Some(val), file, &k_at, range.0, range.1).map_err(|p| problems.push(p)) {
+        } else if let Ok(n) = parse_i32(Some(val), file, &k_at, range.0, range.1).map_err(|p| problems.push(*p)) {
             out.insert(k.clone(), n);
         }
     }
@@ -502,8 +502,8 @@ fn parse_perks(file: &str, v: Option<&Json>, max_level: i32, problems: &mut Vec<
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name", "description", "min_level", "cost", "requires", "attr_req", "bonuses", "unlocks_ability"]));
-        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) else { continue };
-        let Ok(description) = Line::parse(entry.get("description"), file, &join_path(&at, "description")).map_err(|p| problems.push(p)) else { continue };
+        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(*p)) else { continue };
+        let Ok(description) = Line::parse(entry.get("description"), file, &join_path(&at, "description")).map_err(|p| problems.push(*p)) else { continue };
         let min_level = opt_i32(entry.get("min_level"), file, &join_path(&at, "min_level"), (1, max_level), 1, problems);
         let cost = opt_i32(entry.get("cost"), file, &join_path(&at, "cost"), (0, 100), 1, problems);
         let mut requires = Vec::new();
@@ -555,7 +555,7 @@ fn parse_slots(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTr
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name"]));
-        if let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) {
+        if let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(*p)) {
             out.insert(id.clone(), name);
         }
     }

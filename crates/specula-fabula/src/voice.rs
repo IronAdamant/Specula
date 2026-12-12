@@ -54,7 +54,7 @@ pub struct VoicePack {
 impl VoicePack {
     /// Parses a `specula.voice_pack.v1` manifest with strict path and licence validation.
     pub fn parse(file: &str, text: &str) -> Result<VoicePack, Vec<Problem>> {
-        let doc = parse_json_bounded(file, text, MAX_PACK_BYTES).map_err(|p| vec![p])?;
+        let doc = parse_json_bounded(file, text, MAX_PACK_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
             return Err(vec![Problem::error(file, "not_an_object", "", "voice pack manifest must be a JSON object")]);
         };

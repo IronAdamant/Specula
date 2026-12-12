@@ -108,7 +108,7 @@ pub struct Story {
 impl Story {
     /// Parses a `specula.story.v1` JSON document with strict schema and cap checks.
     pub fn parse(file: &str, text: &str) -> Result<Story, Vec<Problem>> {
-        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![p])?;
+        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
             return Err(vec![Problem::error(file, "not_an_object", "", "story file must be a JSON object")]);
         };
@@ -123,7 +123,7 @@ impl Story {
             String::new()
         });
         let title = Line::parse(doc.get("title"), file, "title").unwrap_or_else(|p| {
-            problems.push(p);
+            problems.push(*p);
             Line { key: String::new(), text: String::new() }
         });
         let about = match doc.get("about").filter(|j| !j.is_null()) {
@@ -337,7 +337,7 @@ fn parse_speakers(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> 
             continue;
         };
         problems.extend(check_unknown_keys(file, &at, obj, &["name", "voice", "default_manner"]));
-        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(p)) else { continue };
+        let Ok(name) = Line::parse(entry.get("name"), file, &join_path(&at, "name")).map_err(|p| problems.push(*p)) else { continue };
         let voice = opt_id(entry.get("voice"), file, &join_path(&at, "voice"), "voice profile name", problems);
         let default_manner = parse_manner(entry.get("default_manner"), file, &join_path(&at, "default_manner"), "neutral", problems);
         out.insert(id.clone(), Speaker { name, voice, default_manner });
@@ -410,7 +410,7 @@ fn parse_vars(file: &str, v: Option<&Json>, problems: &mut Vec<Problem>) -> BTre
         let max = opt_i32(spec.get("max"), file, &join_path(&at, "max"), (-1_000_000, 1_000_000), 1_000_000, problems);
         if min > max {
             problems.push(Problem::error(file, "bad_range", &at, format!("variable \"{name}\" min ({min}) exceeds max ({max})")));
-        } else if let Ok(default) = parse_i32(spec.get("default"), file, &join_path(&at, "default"), min, max).map_err(|p| problems.push(p)) {
+        } else if let Ok(default) = parse_i32(spec.get("default"), file, &join_path(&at, "default"), min, max).map_err(|p| problems.push(*p)) {
             out.insert(name.clone(), VarDef { default, min, max });
         }
     }
@@ -467,7 +467,7 @@ fn parse_beat(file: &str, at: &str, entry: &Json, problems: &mut Vec<Problem>) -
     };
     problems.extend(check_unknown_keys(file, at, obj, &["speaker", "title", "lines", "on_enter", "choices", "next", "ending", "ending_kind"]));
     let speaker = opt_id(entry.get("speaker"), file, &join_path(at, "speaker"), "beat speaker", problems);
-    let title = entry.get("title").filter(|j| !j.is_null()).and_then(|j| Line::parse(Some(j), file, &join_path(at, "title")).map_err(|p| problems.push(p)).ok());
+    let title = entry.get("title").filter(|j| !j.is_null()).and_then(|j| Line::parse(Some(j), file, &join_path(at, "title")).map_err(|p| problems.push(*p)).ok());
     let lines = parse_caption_lines(file, entry.get("lines"), &join_path(at, "lines"), problems);
     let on_enter = parse_effects(file, entry.get("on_enter"), &join_path(at, "on_enter"), problems);
     let choices = parse_choices(file, entry.get("choices"), &join_path(at, "choices"), problems);
@@ -546,7 +546,7 @@ fn parse_choices(file: &str, v: Option<&Json>, at: &str, problems: &mut Vec<Prob
             }
             continue;
         };
-        let Ok(line) = Line::parse(item.get("line"), file, &join_path(&item_at, "line")).map_err(|p| problems.push(p)) else { continue };
+        let Ok(line) = Line::parse(item.get("line"), file, &join_path(&item_at, "line")).map_err(|p| problems.push(*p)) else { continue };
         let guard = match item.get("if").filter(|j| !j.is_null()) {
             None => None,
             Some(j) if j.as_object().is_some_and(|o| o.len() == 1) => Some(j.clone()),

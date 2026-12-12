@@ -69,7 +69,7 @@ pub struct Reputation {
 impl Reputation {
     /// Parses `assets/reputation.json` with strict schema, tier, and spillover caps.
     pub fn parse(file: &str, text: &str) -> Result<Reputation, Vec<Problem>> {
-        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![p])?;
+        let doc = parse_json_bounded(file, text, MAX_FILE_BYTES).map_err(|p| vec![*p])?;
         let Some(root) = doc.as_object() else {
             return Err(vec![Problem::error(file, "not_an_object", "", "reputation file must be a JSON object")]);
         };
@@ -203,8 +203,8 @@ fn parse_bounds(file: &str, at: &str, v: &Json, problems: &mut Vec<Problem>) -> 
         return None;
     };
     problems.extend(check_unknown_keys(file, at, obj, &["min", "max"]));
-    let min = parse_i32(v.get("min"), file, &join_path(at, "min"), MIN_BOUND, MAX_BOUND).map_err(|p| problems.push(p)).ok()?;
-    let max = parse_i32(v.get("max"), file, &join_path(at, "max"), MIN_BOUND, MAX_BOUND).map_err(|p| problems.push(p)).ok()?;
+    let min = parse_i32(v.get("min"), file, &join_path(at, "min"), MIN_BOUND, MAX_BOUND).map_err(|p| problems.push(*p)).ok()?;
+    let max = parse_i32(v.get("max"), file, &join_path(at, "max"), MIN_BOUND, MAX_BOUND).map_err(|p| problems.push(*p)).ok()?;
     if min >= max {
         problems.push(Problem::error(file, "bad_range", at, format!("bounds \"min\" ({min}) must be strictly less than \"max\" ({max})")));
         return None;
@@ -244,12 +244,12 @@ fn parse_tiers(file: &str, at: &str, v: Option<&Json>, bounds: Bounds, problems:
         let label = match Line::parse(item.get("label"), file, &join_path(&item_at, "label")) {
             Ok(l) => l,
             Err(p) => {
-                problems.push(p);
+                problems.push(*p);
                 continue;
             }
         };
-        let Ok(min) = parse_i32(item.get("min"), file, &join_path(&item_at, "min"), bounds.min, bounds.max).map_err(|p| problems.push(p)) else { continue };
-        let Ok(max) = parse_i32(item.get("max"), file, &join_path(&item_at, "max"), bounds.min, bounds.max).map_err(|p| problems.push(p)) else { continue };
+        let Ok(min) = parse_i32(item.get("min"), file, &join_path(&item_at, "min"), bounds.min, bounds.max).map_err(|p| problems.push(*p)) else { continue };
+        let Ok(max) = parse_i32(item.get("max"), file, &join_path(&item_at, "max"), bounds.min, bounds.max).map_err(|p| problems.push(*p)) else { continue };
         if min > max {
             problems.push(Problem::error(file, "bad_range", &item_at, format!("tier \"{id}\" min ({min}) exceeds max ({max})")));
             continue;
@@ -346,7 +346,7 @@ fn parse_subjects(
         let name = match Line::parse(entry.get("name"), file, &join_path(&at, "name")) {
             Ok(l) => l,
             Err(p) => {
-                problems.push(p);
+                problems.push(*p);
                 continue;
             }
         };
@@ -371,7 +371,7 @@ fn parse_subjects(
         let initial = match entry.get("initial").filter(|j| !j.is_null()) {
             None => 0i32.clamp(bounds.min, bounds.max),
             Some(j) => parse_i32(Some(j), file, &join_path(&at, "initial"), bounds.min, bounds.max).unwrap_or_else(|p| {
-                problems.push(p);
+                problems.push(*p);
                 bounds.min
             }),
         };
@@ -407,8 +407,8 @@ fn parse_spillover(file: &str, at: &str, v: Option<&Json>, problems: &mut Vec<Pr
                 continue;
             }
         };
-        let Ok(num) = parse_i32(item.get("num"), file, &join_path(&item_at, "num"), -MAX_DEN, MAX_DEN).map_err(|p| problems.push(p)) else { continue };
-        let Ok(den) = parse_i32(item.get("den"), file, &join_path(&item_at, "den"), 1, MAX_DEN).map_err(|p| problems.push(p)) else { continue };
+        let Ok(num) = parse_i32(item.get("num"), file, &join_path(&item_at, "num"), -MAX_DEN, MAX_DEN).map_err(|p| problems.push(*p)) else { continue };
+        let Ok(den) = parse_i32(item.get("den"), file, &join_path(&item_at, "den"), 1, MAX_DEN).map_err(|p| problems.push(*p)) else { continue };
         if num == 0 {
             problems.push(Problem::error(file, "zero_spillover", &join_path(&item_at, "num"), "spillover \"num\" cannot be 0"));
             continue;

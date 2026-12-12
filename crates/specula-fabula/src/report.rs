@@ -194,13 +194,13 @@ pub struct Line {
 }
 
 impl Line {
-    pub fn parse(v: Option<&Json>, file: &str, at: &str) -> Result<Line, Problem> {
+    pub fn parse(v: Option<&Json>, file: &str, at: &str) -> Result<Line, Box<Problem>> {
         let Some(obj) = v.and_then(Json::as_object) else {
-            return Err(Problem::error(file, "bad_line", at, "expected a line object with \"key\" and \"text\""));
+            return Err(Box::new(Problem::error(file, "bad_line", at, "expected a line object with \"key\" and \"text\"")));
         };
         let extra = check_unknown_keys(file, at, obj, &["key", "text"]);
         if let Some(first) = extra.into_iter().next() {
-            return Err(first);
+            return Err(Box::new(first));
         }
         let v = v.expect("object verified above");
         let key_at = join_path(at, "key");
@@ -208,15 +208,15 @@ impl Line {
             .get("key")
             .and_then(Json::as_str)
             .filter(|k| valid_key(k))
-            .ok_or_else(|| Problem::error(file, "bad_key", &key_at, "line key must be 1..=96 of lowercase letters, digits, '_', '-', '.' starting with a letter"))?;
+            .ok_or_else(|| Box::new(Problem::error(file, "bad_key", &key_at, "line key must be 1..=96 of lowercase letters, digits, '_', '-', '.' starting with a letter")))?;
         let text_at = join_path(at, "text");
         let text = v
             .get("text")
             .and_then(Json::as_str)
             .filter(|t| !t.is_empty() && t.len() <= MAX_TEXT_BYTES)
-            .ok_or_else(|| Problem::error(file, "bad_text", &text_at, format!("line text must be 1..={MAX_TEXT_BYTES} UTF-8 bytes")))?;
+            .ok_or_else(|| Box::new(Problem::error(file, "bad_text", &text_at, format!("line text must be 1..={MAX_TEXT_BYTES} UTF-8 bytes"))))?;
         if has_hidden_chars(text) {
-            return Err(Problem::error(file, "hidden_chars", &text_at, "line text contains hidden control or bidirectional override characters"));
+            return Err(Box::new(Problem::error(file, "hidden_chars", &text_at, "line text contains hidden control or bidirectional override characters")));
         }
         Ok(Line { key: key.to_owned(), text: text.to_owned() })
     }
@@ -255,11 +255,11 @@ pub(crate) fn join_path(base: &str, key: &str) -> String {
     if base.is_empty() { key.to_owned() } else { format!("{base}.{key}") }
 }
 
-pub(crate) fn parse_json_bounded(file: &str, text: &str, max_bytes: usize) -> Result<Json, Problem> {
+pub(crate) fn parse_json_bounded(file: &str, text: &str, max_bytes: usize) -> Result<Json, Box<Problem>> {
     if text.len() > max_bytes {
-        return Err(Problem::error(file, "too_large", "", format!("file is {} bytes; at most {max_bytes} bytes allowed", text.len())));
+        return Err(Box::new(Problem::error(file, "too_large", "", format!("file is {} bytes; at most {max_bytes} bytes allowed", text.len()))));
     }
-    Json::parse(text).map_err(|e| Problem::error(file, "json", "", e.message).with_offset(e.offset))
+    Json::parse(text).map_err(|e| Box::new(Problem::error(file, "json", "", e.message).with_offset(e.offset)))
 }
 
 pub(crate) fn check_unknown_keys(file: &str, at: &str, obj: &[(String, Json)], known: &[&str]) -> Vec<Problem> {
@@ -288,11 +288,11 @@ pub(crate) fn require_format(file: &str, doc: &Json, expected: &str) -> Option<P
     }
 }
 
-pub(crate) fn parse_i32(v: Option<&Json>, file: &str, at: &str, min: i32, max: i32) -> Result<i32, Problem> {
-    let raw = v.and_then(Json::as_i64).ok_or_else(|| Problem::error(file, "bad_number", at, format!("expected an integer in {min}..={max}")))?;
-    let val = i32::try_from(raw).map_err(|_| Problem::error(file, "out_of_range", at, format!("integer {raw} is outside {min}..={max}")))?;
+pub(crate) fn parse_i32(v: Option<&Json>, file: &str, at: &str, min: i32, max: i32) -> Result<i32, Box<Problem>> {
+    let raw = v.and_then(Json::as_i64).ok_or_else(|| Box::new(Problem::error(file, "bad_number", at, format!("expected an integer in {min}..={max}"))))?;
+    let val = i32::try_from(raw).map_err(|_| Box::new(Problem::error(file, "out_of_range", at, format!("integer {raw} is outside {min}..={max}"))))?;
     if !(min..=max).contains(&val) {
-        return Err(Problem::error(file, "out_of_range", at, format!("integer {val} must be in {min}..={max}")));
+        return Err(Box::new(Problem::error(file, "out_of_range", at, format!("integer {val} must be in {min}..={max}"))));
     }
     Ok(val)
 }
@@ -312,7 +312,7 @@ pub(crate) fn opt_i32(v: Option<&Json>, file: &str, at: &str, range: (i32, i32),
     match v.filter(|j| !j.is_null()) {
         None => default,
         Some(j) => parse_i32(Some(j), file, at, range.0, range.1).unwrap_or_else(|p| {
-            problems.push(p);
+            problems.push(*p);
             default
         }),
     }
