@@ -48,6 +48,8 @@ fn babble_is_deterministic_by_speaker_and_line_id() {
 #[test]
 fn babble_complies_with_lufs_and_peak_limits_across_all_timbres_and_moods() {
     let text = "Will you light the watch fires before dawn?";
+    let (mut min_lufs, mut max_lufs) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut max_peak, mut max_tp) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for timbre in BabbleTimbre::ALL {
         for mood in BabbleMood::ALL {
             let profile = BabbleProfile { pitch_hz: 175.0, pitch_span: 0.5, pace_sps: 5.5, timbre, mood };
@@ -74,8 +76,13 @@ fn babble_complies_with_lufs_and_peak_limits_across_all_timbres_and_moods() {
                 metrics.lufs
             );
             assert!(r.lufs > -60.0 && metrics.active_s > 0.25, "{timbre:?}/{mood:?}: must not be silent");
+            min_lufs = min_lufs.min(r.lufs);
+            max_lufs = max_lufs.max(r.lufs);
+            max_peak = max_peak.max(metrics.peak_dbfs);
+            max_tp = max_tp.max(tp_db);
         }
     }
+    eprintln!("babble 7x6 matrix: LUFS [{min_lufs:.2}, {max_lufs:.2}], max peak {max_peak:.2} dBFS, max true peak {max_tp:.2} dBTP");
 }
 
 #[test]
@@ -395,7 +402,7 @@ fn hostile_music_set_manifests_are_rejected() {
     // Dangling next_mood.
     assert_eq!(MusicSet::parse(&valid.replace(r#""next_mood": "explore""#, r#""next_mood": "nowhere""#)).unwrap_err().code, ErrorCode::UnknownName);
     // Traversal and bad extensions.
-    for bad_path in ["../secret.ogg", "/abs.ogg", "music\\win.json", "C:drive.ogg", ".hidden/a.json", "music/a.mp3"] {
+    for bad_path in ["../secret.ogg", "/abs.ogg", "music\\\\win.json", "C:drive.ogg", ".hidden/a.json", "music/a.mp3"] {
         let bad = valid.replace("music/explore.json", bad_path);
         assert_eq!(MusicSet::parse(&bad).unwrap_err().code, ErrorCode::OutOfRange, "path {bad_path}");
     }
@@ -465,7 +472,7 @@ fn audit_music_set_catches_missing_silence_clipping_and_loudness_jumps_and_handl
     // Direct provider extension checks.
     let mut mem = MemoryAssets::new();
     mem.insert_bytes("music/real.ogg", VORBIS_MONO.to_vec());
-    let mem = Arc::new(mem);
+    let mem: Arc<dyn AudioAssets> = Arc::new(mem);
     let ogg_cue = MusicCue { mood: "v".into(), source: "music/real.ogg".into(), looping: false, crossfade_s: None, gain_db: 0.0, loop_start_frame: None, loop_end_frame: None, next_mood: None };
     let pat = PatternMusicProvider::new(Arc::clone(&mem));
     assert_eq!(pat.open_cue(&ogg_cue).err().unwrap().code, ErrorCode::Unsupported);
@@ -508,10 +515,12 @@ fn both_starter_music_sets_render_and_pass_bs1770_audit_on_every_cue() {
             );
             let tp = cue.true_peak_dbtp.unwrap();
             let pk = cue.peak_dbfs.unwrap();
+            eprintln!("starter {id}/{mood}: {lufs:.2} LUFS, peak {pk:.2} dBFS, true_peak {tp:.2} dBTP, dur {:.2} s", cue.duration_s);
             assert!(tp <= -1.0, "{id}/{mood} true peak {tp:.2} > -1.0 dBTP");
             assert!(pk <= -1.0, "{id}/{mood} sample peak {pk:.2} > -1.0 dBFS");
         }
         let spread = report.loudness_spread_lu.unwrap();
+        eprintln!("starter {id} spread: {spread:.2} LU");
         assert!(spread <= MAX_AUDIT_JUMP_LU, "{id} inter-cue spread {spread:.2} LU > {MAX_AUDIT_JUMP_LU}");
     }
 

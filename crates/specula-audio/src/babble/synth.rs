@@ -179,7 +179,7 @@ pub(super) fn plan_syllables(text: &str, profile: &BabbleProfile, manner: Manner
                 let u0 = idx_in_phrase as f32 / phrase_syls as f32;
                 let u1 = (idx_in_phrase + 1) as f32 / phrase_syls as f32;
                 let (p0, p1) = contour_st(u0, u1, base_st, span_st, profile.mood, end_kind, rng);
-                let stress = if si == 0 { 1.0 } else { 0.82 } * match end_kind {
+                let stress: f32 = if si == 0 { 1.0 } else { 0.82 } * match end_kind {
                     PhraseEnd::Exclaim if idx_in_phrase + 1 == phrase_syls => 1.18,
                     _ => 1.0,
                 };
@@ -426,7 +426,7 @@ pub(super) fn build_syllable_envelope(syllables: &[Syllable], total_s: f32, fps:
 }
 
 /// Measures interleaved PCM using [`crate::meter::Meter`] (ITU-R BS.1770-4 gated integrated LUFS
-/// + 4× oversampled true peak). Mono buffers are fed at constant-power centre pan so integrated
+/// and 4x oversampled true peak). Mono buffers are fed at constant-power centre pan so integrated
 /// LUFS matches both [`analysis::loudness_lufs`] and playback on the mixer.
 pub(crate) fn measure_pcm_bs1770(samples: &[f32], channels: usize, rate: u32) -> (f64, f64, f64) {
     let ch = channels.max(1);
@@ -480,7 +480,7 @@ pub(crate) fn measure_pcm_bs1770(samples: &[f32], channels: usize, rate: u32) ->
         meter::true_peak(samples, 1).max(sample_peak)
     } else {
         let sub_frames = (rate as f64 * meter::SUB_S) as usize;
-        let completed = if sub_frames > 0 { (frames / sub_frames) * sub_frames } else { 0 };
+        let completed = frames.checked_div(sub_frames).map_or(0, |q| q * sub_frames);
         let tail_start = completed.saturating_sub(16);
         let tail_tp = if tail_start < frames && ch == 2 { meter::true_peak(&samples[tail_start * 2..], 2) } else { 0.0 };
         let meter_tp = if rep.true_peak_dbtp.is_finite() { dsp::db_to_gain(rep.true_peak_dbtp) as f32 } else { 0.0 };
