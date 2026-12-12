@@ -16,8 +16,9 @@ use specula_core::deflate::Level;
 use specula_core::dmath;
 use specula_core::hash::StableHasher;
 use specula_core::png::encode_rgba8_threads;
+use specula_core::Json;
 use specula_exemplaria::{expand, library, AsNamed, Expansion, Resolved, Roles};
-use specula_model::{build, BuildParams, MeshData, Style};
+use specula_model::{build, Bone, BuildParams, MeshData, Rig, Style};
 
 const CHAIN_KINDS: [&str; 4] = ["viper", "eel", "trout", "shark"];
 const BIRD_KINDS: [&str; 4] = ["crow", "eagle", "duck", "ostrich"];
@@ -146,6 +147,63 @@ fn check_watertight_and_orientation(mesh: &MeshData) -> (usize, usize, usize) {
     (open, inconsistent, inverted)
 }
 
+/// Picks `[smallest, mean, largest]` seeds from `0..64` by drawn `size.value`.
+fn extreme_seeds(name: &str) -> [Option<u64>; 3] {
+    let entry = library::entry(name).unwrap_or_else(|| panic!("missing kind '{name}'"));
+    let res = entry.resolved().unwrap_or_else(|e| panic!("resolve '{name}' failed: {e}"));
+    let (mut min_s, mut min_v) = (0u64, f64::INFINITY);
+    let (mut max_s, mut max_v) = (0u64, f64::NEG_INFINITY);
+    for s in 0..64u64 {
+        let v = res.draw(Some(s)).size.value;
+        if v < min_v {
+            min_v = v;
+            min_s = s;
+        }
+        if v > max_v {
+            max_v = v;
+            max_s = s;
+        }
+    }
+    assert!(min_v < max_v, "{name}: extreme seeds failed to vary size ({min_v} vs {max_v})");
+    [Some(min_s), None, Some(max_s)]
+}
+
+fn bone_of<'a>(rig: &'a Rig, name: &str) -> &'a Bone {
+    let idx = rig.find(name).unwrap_or_else(|| panic!("missing bone '{name}' in rig"));
+    &rig.bones[idx]
+}
+
+fn bone_len(rig: &Rig, name: &str) -> f64 {
+    let b = bone_of(rig, name);
+    let dx = f64::from(b.tail[0]) - f64::from(b.head[0]);
+    let dy = f64::from(b.tail[1]) - f64::from(b.head[1]);
+    let dz = f64::from(b.tail[2]) - f64::from(b.head[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn assert_rel_close(label: &str, got: f64, want: f64, max_rel: f64) {
+    let rel = (got - want).abs() / want.max(1e-9);
+    assert!(
+        rel <= max_rel,
+        "{label}: got {got:.5}, want {want:.5} (rel err {:.2}% > {:.2}%)",
+        rel * 100.0,
+        max_rel * 100.0
+    );
+}
+
+fn assert_gait_checks_ran(report: &specula_anim::checks::Report, label: &str) {
+    for check_name in ["footfalls", "stride"] {
+        assert!(
+            !report.skipped.iter().any(|s| s.starts_with(check_name)),
+            "{label}: '{check_name}' was skipped: {:?}",
+            report.skipped
+        );
+        let found = report.checks.iter().find(|c| c.check == check_name);
+        let c = found.unwrap_or_else(|| panic!("{label}: missing '{check_name}' check in report:\n{report:#?}"));
+        assert!(c.passed && !c.exempt, "{label}: '{check_name}' did not pass cleanly: {c:#?}");
+    }
+}
+
 #[test]
 fn all_eight_chain_and_bird_kinds_resolve_and_draw_uniquely_across_32_seeds() {
     for name in ALL_KINDS {
@@ -165,18 +223,29 @@ fn all_eight_chain_and_bird_kinds_resolve_and_draw_uniquely_across_32_seeds() {
 }
 
 #[test]
-fn all_eight_kinds_build_watertight_zero_open_edges_and_zero_turned_faces() {
+fn all_eight_kinds_build_watertight_across_lod0_lod1_lod2_and_extreme_seeds() {
     for name in ALL_KINDS {
-        for seed in [None, Some(7)] {
+        for seed in extreme_seeds(name) {
             let (_, _, model) = build_kind(name, seed);
             assert_eq!(model.open_edges, 0, "{name} seed {seed:?}: open_edges = {}", model.open_edges);
+            assert!(model.lods.len() >= 3, "{name} seed {seed:?}: expected LOD0/LOD1/LOD2, got {}", model.lods.len());
+            for (li, lod) in model.lods.iter().take(3).enumerate() {
+                assert!(lod.triangle_count() > 80, "{name} seed {seed:?} LOD{li} too few tris: {}", lod.triangle_count());
+                let (open, inconsistent, inverted) = check_watertight_and_orientation(lod);
+                assert_eq!(open, 0, "{name} seed {seed:?} LOD{li}: detected {open} open edges");
+                assert_eq!(inconsistent, 0, "{name} seed {seed:?} LOD{li}: detected {inconsistent} inconsistent/turned edges");
+                assert_eq!(inverted, 0, "{name} seed {seed:?} LOD{li}: detected {inverted} inverted closed shells");
+            }
             let lod0 = &model.lods[0];
-            assert!(lod0.triangle_count() > 200, "{name} too few tris: {}", lod0.triangle_count());
-            assert!(lod0.triangle_count() < 25_000, "{name} too many tris: {}", lod0.triangle_count());
-            let (open, inconsistent, inverted) = check_watertight_and_orientation(lod0);
-            assert_eq!(open, 0, "{name} seed {seed:?}: detected {open} open edges on lod0");
-            assert_eq!(inconsistent, 0, "{name} seed {seed:?}: detected {inconsistent} inconsistent/turned edges");
-            assert_eq!(inverted, 0, "{name} seed {seed:?}: detected {inverted} inverted closed shells");
+            assert!(lod0.triangle_count() < 25_000, "{name} seed {seed:?} LOD0 too many tris: {}", lod0.triangle_count());
+            assert!(
+                model.lods[1].triangle_count() <= lod0.triangle_count()
+                    && model.lods[2].triangle_count() <= model.lods[1].triangle_count(),
+                "{name} seed {seed:?}: expected non-increasing LOD tri counts ({}, {}, {})",
+                lod0.triangle_count(),
+                model.lods[1].triangle_count(),
+                model.lods[2].triangle_count(),
+            );
 
             let rig = model.rig.as_ref().unwrap_or_else(|| panic!("{name} missing rig"));
             assert!(lod0.is_skinned(), "{name} lod0 must be skinned");
@@ -190,8 +259,8 @@ fn all_eight_kinds_build_watertight_zero_open_edges_and_zero_turned_faces() {
                 }
             }
             assert!(
-                model.bounds.min[1] >= -0.005,
-                "{name} seed {seed:?} dips below ground plane: min_y = {}",
+                f64::from(model.bounds.min[1]).abs() < 0.001,
+                "{name} seed {seed:?} grounding drift: min_y = {}",
                 model.bounds.min[1]
             );
         }
@@ -199,30 +268,163 @@ fn all_eight_kinds_build_watertight_zero_open_edges_and_zero_turned_faces() {
 }
 
 #[test]
-fn all_eight_kinds_pass_motion_checks() {
+fn chain_and_bird_recipes_emit_real_superellipse_square_exponents() {
     for name in ALL_KINDS {
-        let (_, exp, model) = build_kind(name, None);
-        let rig = model.rig.as_ref().expect("rig");
-        let anims_text = exp.anims.as_deref().unwrap_or_else(|| panic!("{name} missing anims"));
-        let skel = Skeleton::from_rig(rig).unwrap_or_else(|e| panic!("{name} skeleton failed: {e}"));
-        let set = AnimSet::load(anims_text, skel)
-            .unwrap_or_else(|e| panic!("{name} anims load failed: {e}"));
-        let lod0 = &model.lods[0];
-        let mut checked = 0usize;
-        for (id, clip) in set.clips() {
-            let mut rules = MotionRules::default();
-            if matches!(clip.name.as_str(), "fly" | "glide") {
-                rules.hover = vec![("*/*".to_string(), [0.0, 250.0])];
-            }
-            let report = check_clip(&set, name, id, &rules, Some(lod0));
+        let (_, exp, _) = build_kind(name, None);
+        let doc = Json::parse(&exp.recipe).unwrap_or_else(|e| panic!("{name}: invalid recipe JSON: {e}"));
+        let trunk = doc
+            .get("parts")
+            .and_then(Json::as_array)
+            .and_then(|parts| parts.first())
+            .and_then(|p| p.get("shape"))
+            .and_then(|s| s.get("plan"))
+            .and_then(|pl| pl.get("trunk"))
+            .and_then(Json::as_array)
+            .unwrap_or_else(|| panic!("{name}: missing parts[0].shape.plan.trunk"));
+        assert!(!trunk.is_empty(), "{name}: empty trunk");
+        let mut max_sq = 0.0f64;
+        for (i, row) in trunk.iter().enumerate() {
+            let sq = row
+                .get("square")
+                .and_then(Json::as_f64)
+                .unwrap_or_else(|| panic!("{name} trunk[{i}] missing square"));
             assert!(
-                report.passed(),
-                "{name}.{} failed check_clip:\n{report:#?}",
-                clip.name
+                (1.6..=4.0).contains(&sq),
+                "{name} trunk[{i}] square {sq} outside real superellipse range 1.6..=4.0"
             );
-            checked += 1;
+            max_sq = max_sq.max(sq);
         }
-        assert!(checked >= 5, "{name} should have at least 5 clips, got {checked}");
+        if name == "viper" {
+            assert!(max_sq > 2.5, "viper flat-bellied trunk should use square > 2.5, got {max_sq}");
+        }
+        if name == "duck" {
+            assert!(max_sq > 2.4, "duck buoyant waterfowl hull should use square > 2.4, got {max_sq}");
+        }
+    }
+}
+
+#[test]
+fn chain_and_bird_rig_bones_match_kind_numbers_within_one_percent() {
+    for name in CHAIN_KINDS {
+        for seed in extreme_seeds(name) {
+            let (_, exp, model) = build_kind(name, seed);
+            let rig = model.rig.as_ref().expect("rig");
+            let spec = &exp.specimen;
+            let body_l = spec.get("body_length");
+            let head_l = spec.get("head_length").min(0.35 * body_l);
+
+            assert_rel_close(&format!("{name} {seed:?} head"), bone_len(rig, "head"), head_l, 0.01);
+
+            let mut total_len = bone_len(rig, "head");
+            let mut last_z = f64::from(bone_of(rig, "head").head[2]);
+            for b in &rig.bones {
+                if b.name.starts_with("seg_") {
+                    total_len += bone_len(rig, &b.name);
+                    last_z = last_z.min(f64::from(b.tail[2]));
+                }
+            }
+            if rig.find("caudal").is_some() {
+                total_len += bone_len(rig, "caudal");
+                last_z = last_z.min(f64::from(bone_of(rig, "caudal").tail[2]));
+            }
+            assert_rel_close(&format!("{name} {seed:?} body_length sum"), total_len, body_l, 0.01);
+            let z_span = f64::from(bone_of(rig, "head").tail[2]) - last_z;
+            assert_rel_close(&format!("{name} {seed:?} body_length z-span"), z_span, body_l, 0.01);
+
+            if name != "viper" {
+                let fin_span = spec.get("fin_span");
+                let pec_l = bone_of(rig, "pec_l");
+                let pec_r = bone_of(rig, "pec_r");
+                assert_rel_close(
+                    &format!("{name} {seed:?} fin_span"),
+                    2.0 * f64::from(pec_l.tail[0]),
+                    fin_span,
+                    0.01,
+                );
+                assert!((f64::from(pec_l.tail[0]) + f64::from(pec_r.tail[0])).abs() < 0.0005);
+            }
+        }
+    }
+
+    for name in BIRD_KINDS {
+        for seed in extreme_seeds(name) {
+            let (_, exp, model) = build_kind(name, seed);
+            let rig = model.rig.as_ref().expect("rig");
+            let spec = &exp.specimen;
+            let leg_l = spec.get("leg_length");
+            let femur_sh = spec.get("femur_share");
+            let tarsus_sh = spec.get("tarsus_share");
+            let tibia_sh = (1.0 - femur_sh - tarsus_sh).max(0.10);
+
+            let l_fe = bone_len(rig, "thigh_l");
+            let l_ti = bone_len(rig, "shin_l");
+            let l_ta = bone_len(rig, "tarsus_l");
+            assert_rel_close(&format!("{name} {seed:?} thigh_l"), l_fe, leg_l * femur_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} shin_l"), l_ti, leg_l * tibia_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} tarsus_l"), l_ta, leg_l * tarsus_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} leg_length sum"), l_fe + l_ti + l_ta, leg_l, 0.01);
+
+            let neck_sum = bone_len(rig, "neck_0") + bone_len(rig, "neck_1") + bone_len(rig, "neck_2");
+            assert_rel_close(&format!("{name} {seed:?} neck_length"), neck_sum, spec.get("neck_length"), 0.01);
+            assert_rel_close(&format!("{name} {seed:?} head_length"), bone_len(rig, "head"), spec.get("head_length"), 0.01);
+            assert_rel_close(&format!("{name} {seed:?} tail_length"), bone_len(rig, "tail"), spec.get("tail_length"), 0.01);
+
+            if name != "ostrich" {
+                let wingspan = spec.get("wingspan");
+                let sh_x = f64::from(bone_of(rig, "wing_upper_l").head[0]);
+                let wing_half = (0.5 * wingspan - sh_x).max(0.18 * spec.get("body_length"));
+                let wing_sum = bone_len(rig, "wing_upper_l") + bone_len(rig, "wing_lower_l") + bone_len(rig, "wing_tip_l");
+                assert_rel_close(&format!("{name} {seed:?} wing_half bone sum"), wing_sum, wing_half, 0.01);
+                let tip_l = bone_of(rig, "wing_tip_l");
+                let tip_r = bone_of(rig, "wing_tip_r");
+                assert_rel_close(
+                    &format!("{name} {seed:?} wingspan tip-to-tip"),
+                    2.0 * f64::from(tip_l.tail[0]),
+                    wingspan,
+                    0.01,
+                );
+                assert!((f64::from(tip_l.tail[0]) + f64::from(tip_r.tail[0])).abs() < 0.0005);
+            }
+        }
+    }
+}
+
+#[test]
+fn all_eight_kinds_pass_motion_checks_across_extreme_seeds() {
+    for name in ALL_KINDS {
+        let is_bird = BIRD_KINDS.contains(&name);
+        for seed in extreme_seeds(name) {
+            let (_, exp, model) = build_kind(name, seed);
+            let rig = model.rig.as_ref().expect("rig");
+            let anims_text = exp.anims.as_deref().unwrap_or_else(|| panic!("{name} missing anims"));
+            let skel = Skeleton::from_rig(rig).unwrap_or_else(|e| panic!("{name} skeleton failed: {e}"));
+            let set = AnimSet::load(anims_text, skel)
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} anims load failed: {e}"));
+            let lod0 = &model.lods[0];
+            let mut checked = 0usize;
+            let mut gait_checked = 0usize;
+            for (id, clip) in set.clips() {
+                let mut rules = MotionRules::default();
+                if matches!(clip.name.as_str(), "fly" | "glide") {
+                    rules.hover = vec![("*/*".to_string(), [0.0, 250.0])];
+                }
+                let report = check_clip(&set, name, id, &rules, Some(lod0));
+                assert!(
+                    report.passed(),
+                    "{name} seed {seed:?}.{} failed check_clip:\n{report:#?}",
+                    clip.name
+                );
+                if is_bird && matches!(clip.name.as_str(), "walk" | "hop" | "run") {
+                    assert_gait_checks_ran(&report, &format!("{name} seed {seed:?}.{}", clip.name));
+                    gait_checked += 1;
+                }
+                checked += 1;
+            }
+            assert!(checked >= 5, "{name} seed {seed:?} should have at least 5 clips, got {checked}");
+            if is_bird {
+                assert!(gait_checked >= 1, "{name} seed {seed:?} ran zero bird gait checks");
+            }
+        }
     }
 }
 

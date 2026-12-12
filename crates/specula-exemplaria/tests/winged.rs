@@ -17,8 +17,9 @@ use specula_core::deflate::Level;
 use specula_core::dmath;
 use specula_core::hash::StableHasher;
 use specula_core::png::encode_rgba8_threads;
+use specula_core::Json;
 use specula_exemplaria::{expand, library, AsNamed, Expansion, Resolved, Roles};
-use specula_model::{build, BuildParams, MeshData, Style};
+use specula_model::{build, Bone, BuildParams, MeshData, Rig, Style};
 
 const WINGED_KINDS: [&str; 4] = ["dragon", "wyvern", "bat", "griffin"];
 
@@ -147,6 +148,63 @@ fn check_watertight_and_orientation(mesh: &MeshData) -> (usize, usize, usize) {
     (open, inconsistent, inverted)
 }
 
+/// Picks `[smallest, mean, largest]` seeds from `0..64` by drawn `size.value`.
+fn extreme_seeds(name: &str) -> [Option<u64>; 3] {
+    let entry = library::entry(name).unwrap_or_else(|| panic!("missing kind '{name}'"));
+    let res = entry.resolved().unwrap_or_else(|e| panic!("resolve '{name}' failed: {e}"));
+    let (mut min_s, mut min_v) = (0u64, f64::INFINITY);
+    let (mut max_s, mut max_v) = (0u64, f64::NEG_INFINITY);
+    for s in 0..64u64 {
+        let v = res.draw(Some(s)).size.value;
+        if v < min_v {
+            min_v = v;
+            min_s = s;
+        }
+        if v > max_v {
+            max_v = v;
+            max_s = s;
+        }
+    }
+    assert!(min_v < max_v, "{name}: extreme seeds failed to vary size ({min_v} vs {max_v})");
+    [Some(min_s), None, Some(max_s)]
+}
+
+fn bone_of<'a>(rig: &'a Rig, name: &str) -> &'a Bone {
+    let idx = rig.find(name).unwrap_or_else(|| panic!("missing bone '{name}' in rig"));
+    &rig.bones[idx]
+}
+
+fn bone_len(rig: &Rig, name: &str) -> f64 {
+    let b = bone_of(rig, name);
+    let dx = f64::from(b.tail[0]) - f64::from(b.head[0]);
+    let dy = f64::from(b.tail[1]) - f64::from(b.head[1]);
+    let dz = f64::from(b.tail[2]) - f64::from(b.head[2]);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn assert_rel_close(label: &str, got: f64, want: f64, max_rel: f64) {
+    let rel = (got - want).abs() / want.max(1e-9);
+    assert!(
+        rel <= max_rel,
+        "{label}: got {got:.5}, want {want:.5} (rel err {:.2}% > {:.2}%)",
+        rel * 100.0,
+        max_rel * 100.0
+    );
+}
+
+fn assert_gait_checks_ran(report: &specula_anim::checks::Report, label: &str) {
+    for check_name in ["footfalls", "stride"] {
+        assert!(
+            !report.skipped.iter().any(|s| s.starts_with(check_name)),
+            "{label}: '{check_name}' was skipped: {:?}",
+            report.skipped
+        );
+        let found = report.checks.iter().find(|c| c.check == check_name);
+        let c = found.unwrap_or_else(|| panic!("{label}: missing '{check_name}' check in report:\n{report:#?}"));
+        assert!(c.passed && !c.exempt, "{label}: '{check_name}' did not pass cleanly: {c:#?}");
+    }
+}
+
 #[test]
 fn all_four_winged_kinds_resolve_and_draw_uniquely_across_32_seeds() {
     for name in WINGED_KINDS {
@@ -180,12 +238,12 @@ fn all_four_winged_kinds_resolve_and_draw_uniquely_across_32_seeds() {
 #[test]
 fn all_four_winged_kinds_build_watertight_across_lod0_lod1_lod2() {
     for name in WINGED_KINDS {
-        for seed in [None, Some(7)] {
+        for seed in extreme_seeds(name) {
             let (_, _, model) = build_kind(name, seed);
             assert_eq!(model.open_edges, 0, "{name} seed {seed:?}: open_edges = {}", model.open_edges);
             assert!(model.lods.len() >= 3, "{name}: expected LOD0/LOD1/LOD2, got {}", model.lods.len());
             for (li, lod) in model.lods.iter().take(3).enumerate() {
-                assert!(lod.triangle_count() > 80, "{name} LOD{li} too few tris: {}", lod.triangle_count());
+                assert!(lod.triangle_count() > 80, "{name} seed {seed:?} LOD{li} too few tris: {}", lod.triangle_count());
                 let (open, inconsistent, inverted) = check_watertight_and_orientation(lod);
                 assert_eq!(open, 0, "{name} seed {seed:?} LOD{li}: {open} open edges");
                 assert_eq!(inconsistent, 0, "{name} seed {seed:?} LOD{li}: {inconsistent} inconsistent/turned edges");
@@ -196,7 +254,7 @@ fn all_four_winged_kinds_build_watertight_across_lod0_lod1_lod2() {
             assert!(
                 model.lods[1].triangle_count() <= lod0.triangle_count()
                     && model.lods[2].triangle_count() <= model.lods[1].triangle_count(),
-                "{name}: expected non-increasing LOD triangle counts ({}, {}, {})",
+                "{name} seed {seed:?}: expected non-increasing LOD triangle counts ({}, {}, {})",
                 lod0.triangle_count(),
                 model.lods[1].triangle_count(),
                 model.lods[2].triangle_count(),
@@ -218,6 +276,92 @@ fn all_four_winged_kinds_build_watertight_across_lod0_lod1_lod2() {
                 "{name} seed {seed:?} grounding drift: min_y = {}",
                 model.bounds.min[1]
             );
+        }
+    }
+}
+
+#[test]
+fn winged_rig_bones_match_kind_numbers_within_one_percent() {
+    for name in WINGED_KINDS {
+        for seed in extreme_seeds(name) {
+            let (res, exp, model) = build_kind(name, seed);
+            let rig = model.rig.as_ref().expect("rig");
+            let spec = &exp.specimen;
+            let six_limb = res.kind.options.get("layout").map(String::as_str) != Some("four_limb");
+            let feathered = res.kind.options.get("wing_style").map(String::as_str) == Some("feathered");
+
+            // Every trunk station must use real superellipse exponents (1.6..=4.0).
+            if seed.is_none() {
+                let doc = Json::parse(&exp.recipe).unwrap_or_else(|e| panic!("{name}: invalid recipe JSON: {e}"));
+                let trunk = doc
+                    .get("parts")
+                    .and_then(Json::as_array)
+                    .and_then(|parts| parts.first())
+                    .and_then(|p| p.get("shape"))
+                    .and_then(|s| s.get("plan"))
+                    .and_then(|pl| pl.get("trunk"))
+                    .and_then(Json::as_array)
+                    .unwrap_or_else(|| panic!("{name}: missing parts[0].shape.plan.trunk"));
+                for (i, row) in trunk.iter().enumerate() {
+                    let sq = row
+                        .get("square")
+                        .and_then(Json::as_f64)
+                        .unwrap_or_else(|| panic!("{name} trunk[{i}] missing square"));
+                    assert!((1.6..=4.0).contains(&sq), "{name} trunk[{i}] square {sq} outside 1.6..=4.0");
+                }
+            }
+
+            let leg_l = spec.get("leg_length");
+            let femur_sh = spec.get("femur_share");
+            let meta_sh = spec.get("metapodial_share");
+            let tibia_sh = (1.0 - femur_sh - meta_sh).max(0.15);
+            let (hu, hl, hm) = if six_limb {
+                ("hind_upper_l", "hind_lower_l", "hind_metatarsal_l")
+            } else {
+                ("thigh_l", "shin_l", "tarsus_l")
+            };
+            let l_fe = bone_len(rig, hu);
+            let l_ti = bone_len(rig, hl);
+            let l_me = bone_len(rig, hm);
+            assert_rel_close(&format!("{name} {seed:?} {hu}"), l_fe, leg_l * femur_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} {hl}"), l_ti, leg_l * tibia_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} {hm}"), l_me, leg_l * meta_sh, 0.01);
+            assert_rel_close(&format!("{name} {seed:?} hind leg sum"), l_fe + l_ti + l_me, leg_l, 0.01);
+
+            if six_limb {
+                let fore_sum = bone_len(rig, "front_upper_l")
+                    + bone_len(rig, "front_lower_l")
+                    + bone_len(rig, "front_metacarpal_l");
+                assert_rel_close(&format!("{name} {seed:?} foreleg sum"), fore_sum, leg_l, 0.01);
+            }
+
+            let neck_sum = bone_len(rig, "neck_0") + bone_len(rig, "neck_1");
+            assert_rel_close(&format!("{name} {seed:?} neck_length"), neck_sum, spec.get("neck_length"), 0.01);
+            assert_rel_close(&format!("{name} {seed:?} head_length"), bone_len(rig, "head"), spec.get("head_length"), 0.01);
+
+            let tail_sum = bone_len(rig, "tail_0") + bone_len(rig, "tail_1") + bone_len(rig, "tail_2");
+            assert_rel_close(&format!("{name} {seed:?} tail_length"), tail_sum, spec.get("tail_length"), 0.01);
+
+            let wingspan = spec.get("wingspan");
+            let tip_l = bone_of(rig, "wing_tip_l");
+            let tip_r = bone_of(rig, "wing_tip_r");
+            assert_rel_close(
+                &format!("{name} {seed:?} wingspan tip-to-tip"),
+                2.0 * f64::from(tip_l.tail[0]),
+                wingspan,
+                0.01,
+            );
+            assert!((f64::from(tip_l.tail[0]) + f64::from(tip_r.tail[0])).abs() < 0.0005);
+
+            if feathered {
+                let sh_x = f64::from(bone_of(rig, "wing_upper_l").head[0]);
+                let wing_half = (0.5 * wingspan - sh_x).max(0.45 * spec.get("body_length"));
+                let wing_sum = bone_len(rig, "wing_upper_l") + bone_len(rig, "wing_lower_l") + bone_len(rig, "wing_tip_l");
+                assert_rel_close(&format!("{name} {seed:?} wing_half bone sum"), wing_sum, wing_half, 0.01);
+            } else {
+                let d3_got = bone_len(rig, "wing_tip_l") / bone_len(rig, "wing_lower_l").max(1e-6);
+                assert_rel_close(&format!("{name} {seed:?} digit3_ratio LD3/FL"), d3_got, spec.get("digit3_ratio"), 0.01);
+            }
         }
     }
 }
@@ -271,39 +415,52 @@ fn winged_aerodynamics_match_c4_wing_loading_and_aspect_ratio() {
 fn all_four_winged_kinds_pass_motion_checks_and_auto_detect_legs() {
     let required = ["walk", "fly", "glide", "launch", "idle", "attack", "hit", "death"];
     for name in WINGED_KINDS {
-        let (res, exp, model) = build_kind(name, None);
-        let rig = model.rig.as_ref().expect("rig");
-        let anims_text = exp.anims.as_deref().unwrap_or_else(|| panic!("{name} missing anims"));
-        let skel = Skeleton::from_rig(rig).unwrap_or_else(|e| panic!("{name} skeleton failed: {e}"));
-        let set = AnimSet::load(anims_text, skel)
-            .unwrap_or_else(|e| panic!("{name} anims load failed: {e}\n{anims_text}"));
-        let lod0 = &model.lods[0];
+        for seed in extreme_seeds(name) {
+            let (res, exp, model) = build_kind(name, seed);
+            let rig = model.rig.as_ref().expect("rig");
+            let anims_text = exp.anims.as_deref().unwrap_or_else(|| panic!("{name} missing anims"));
+            let skel = Skeleton::from_rig(rig).unwrap_or_else(|e| panic!("{name} skeleton failed: {e}"));
+            let set = AnimSet::load(anims_text, skel)
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} anims load failed: {e}\n{anims_text}"));
+            let lod0 = &model.lods[0];
 
-        // Verify `"body": "auto"` detected the exact walking leg count and ignored `wing_*` bones.
-        let walk_id = set.id("walk").unwrap_or_else(|| panic!("{name} missing walk clip"));
-        let walk_gait = set.clip(walk_id).gait.as_ref().unwrap_or_else(|| panic!("{name}.walk missing gait metadata"));
-        let want_legs = if res.kind.options.get("layout").map(String::as_str) == Some("four_limb") { 2 } else { 4 };
-        assert_eq!(walk_gait.legs.len(), want_legs, "{name}.walk expected {want_legs} auto-detected legs, got {:?}", walk_gait.legs);
-        for leg in &walk_gait.legs {
-            assert!(!leg.bone.starts_with("wing_"), "{name}.walk mistakenly treated wing bone '{}' as leg", leg.bone);
-        }
-
-        let mut seen = BTreeSet::new();
-        for (id, clip) in set.clips() {
-            seen.insert(clip.name.as_str());
-            let mut rules = MotionRules::default();
-            if matches!(clip.name.as_str(), "fly" | "glide") {
-                rules.hover = vec![("*/*".to_string(), [0.0, 350.0])];
-            }
-            let report = check_clip(&set, name, id, &rules, Some(lod0));
-            assert!(
-                report.passed(),
-                "{name}.{} failed check_clip:\n{report:#?}",
-                clip.name
+            // Verify `"body": "auto"` detected the exact walking leg count and ignored `wing_*` bones.
+            let walk_id = set.id("walk").unwrap_or_else(|| panic!("{name} missing walk clip"));
+            let walk_gait = set.clip(walk_id).gait.as_ref().unwrap_or_else(|| panic!("{name}.walk missing gait metadata"));
+            let want_legs = if res.kind.options.get("layout").map(String::as_str) == Some("four_limb") { 2 } else { 4 };
+            assert_eq!(
+                walk_gait.legs.len(),
+                want_legs,
+                "{name} seed {seed:?}.walk expected {want_legs} auto-detected legs, got {:?}",
+                walk_gait.legs
             );
-        }
-        for req in required {
-            assert!(seen.contains(req), "{name} missing required clip '{req}' (has {seen:?})");
+            for leg in &walk_gait.legs {
+                assert!(!leg.bone.starts_with("wing_"), "{name}.walk mistakenly treated wing bone '{}' as leg", leg.bone);
+            }
+
+            let mut seen = BTreeSet::new();
+            let mut gait_checked = 0usize;
+            for (id, clip) in set.clips() {
+                seen.insert(clip.name.as_str());
+                let mut rules = MotionRules::default();
+                if matches!(clip.name.as_str(), "fly" | "glide") {
+                    rules.hover = vec![("*/*".to_string(), [0.0, 350.0])];
+                }
+                let report = check_clip(&set, name, id, &rules, Some(lod0));
+                assert!(
+                    report.passed(),
+                    "{name} seed {seed:?}.{} failed check_clip:\n{report:#?}",
+                    clip.name
+                );
+                if matches!(clip.name.as_str(), "walk" | "trot") {
+                    assert_gait_checks_ran(&report, &format!("{name} seed {seed:?}.{}", clip.name));
+                    gait_checked += 1;
+                }
+            }
+            assert!(gait_checked >= 1, "{name} seed {seed:?} ran zero winged gait checks");
+            for req in required {
+                assert!(seen.contains(req), "{name} seed {seed:?} missing required clip '{req}' (has {seen:?})");
+            }
         }
     }
 }
