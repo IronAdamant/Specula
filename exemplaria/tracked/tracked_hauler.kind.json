@@ -1,0 +1,36 @@
+{
+  "kind": 1,
+  "name": "tracked_hauler",
+  "plan": "tracked",
+  "about": "an armoured tracked utility carrier with a forward cab, rear cargo bed and five road wheels per side",
+  "aliases": ["crawler", "apc", "tracked_carrier"],
+  "licence": "MIT OR Apache-2.0",
+  "top": "bed",
+  "size": {
+    "length": { "mean": 4.851, "sd": 0.12, "unit": "m",
+      "source": "M113A2 tracked carrier overall length 4.851 m (research R7-2G Q30/Q33, source M5, US Army TM 9-2350-261-10, public domain); spread 2.5% is the engine's own" }
+  },
+  "numbers": {
+    "hull_length": { "mean": 4.85, "source": "M113A2 overall length 4.851 m (R7-2G Q30/Q33, M5)" },
+    "hull_width": { "mean": 2.686, "source": "M113A2 overall width 2.686 m (R7-2G Q30/Q33, M5)" },
+    "hull_height": { "mean": 0.92, "own": "upper hull depth above the track deck, scaled so overall height reaches the M113A2's 2.223 m with cab (R7-2G M5)" },
+    "clearance": { "mean": 0.435, "source": "M113A2 ground clearance 0.435 m (R7-2G Q30/Q33, M5)" },
+    "track_length": { "mean": 3.95, "own": "five-station track span inside the 4.851 m M113A2 hull (R7-2G M5 names five road-wheel stations per side)" },
+    "track_width": { "mean": 0.381, "own": "15 in (0.381 m) medium utility track shoe width" },
+    "track_height": { "mean": 0.82, "own": "track run height clearing 0.30 m road wheels and track shoes under the hull deck" },
+    "wheel_radius": { "mean": 0.30, "own": "60 cm road wheel diameter for five stations along the 3.95 m track" },
+    "top_height": { "mean": 0.72, "own": "armoured cab and cargo bed wall height" },
+    "cannon_length": { "mean": 1.0, "own": "unused on the bed option; kept inside the plan's range" },
+    "turret_sweep": { "mean": 35.0, "own": "unused on the bed option" }
+  },
+  "vary": {
+    "width": { "spread": 0.02, "own": "armoured vehicle hull widths vary tightly: the engine's choice" },
+    "height": { "spread": 0.025, "own": "small height variation across utility carrier builds" }
+  },
+  "roles": { "hull": "#55644a", "panel": "#383d42", "glass": "#8aa8be", "tyre": "#232528" },
+  "motion": {
+    "roll": { "froude": 0.6, "own": "steady utility crawl on 0.30 m road wheels (v² = Fr g r)" },
+    "idle": {}
+  },
+  "levels": { "near": 2200 }
+}

@@ -1,0 +1,38 @@
+{
+  "kind": 1,
+  "name": "skeleton_warrior",
+  "plan": "skeleton",
+  "about": "an articulated undead human skeleton warrior with ANSUR II proportions, ribcage, skull and worn iron sword and buckler",
+  "aliases": ["skeleton", "undead_warrior", "bone_warrior"],
+  "licence": "MIT OR Apache-2.0",
+  "build": "male",
+  "gear": "warrior",
+  "size": {
+    "stature": { "mean": 1.7562, "sd": 0.0686, "unit": "m",
+      "source": "ANSUR II male mean stature 1.7562 m, SD 0.0686 m (NATICK/TR-15/007, public domain; research A1-segment-lengths.md, specula-corpus)" }
+  },
+  "numbers": {
+    "thigh_length": { "mean": 0.427, "source": "de Leva 1996 / ANSUR II male femur length 0.243 H = 0.427 m (research A1-segment-lengths.md)" },
+    "shin_length": { "mean": 0.432, "source": "de Leva 1996 / ANSUR II male shank length 0.246 H = 0.432 m (A1-segment-lengths.md)" },
+    "torso_height": { "mean": 0.585, "source": "ANSUR II hip JC (0.530 H) to cervicale (0.864 H) = 0.333 H = 0.585 m (A1-segment-lengths.md, A7-skeleton.md)" },
+    "shoulder_width": { "mean": 0.4157, "source": "ANSUR II male biacromial breadth 0.4157 m (0.237 H; A1-segment-lengths.md, specula-corpus)" },
+    "pelvis_width": { "mean": 0.2754, "source": "ANSUR II male bicristal breadth 0.2754 m (0.157 H; A7-skeleton.md, specula-corpus)" },
+    "upper_arm": { "mean": 0.335, "source": "ANSUR II male acromion-radiale length 0.191 H = 0.335 m (A1-segment-lengths.md)" },
+    "forearm": { "mean": 0.269, "source": "ANSUR II male radiale-stylion length 0.153 H = 0.269 m (A1-segment-lengths.md)" },
+    "head_height": { "mean": 0.228, "source": "ANSUR II male menton-vertex head height ~0.130 H = 0.228 m (A7-skeleton.md)" },
+    "foot_length": { "mean": 0.2697, "source": "ANSUR II male foot length 0.2697 m (0.154 H; A1-segment-lengths.md, specula-corpus)" },
+    "bone_radius": { "mean": 0.0245, "own": "readable rigid long-bone shaft radius for real-time silhouette clarity" }
+  },
+  "vary": {
+    "frame": { "spread": 0.03, "own": "natural human skeletal breadth variation across individuals" },
+    "limbs": { "spread": 0.03, "own": "natural human limb-length variation across individuals" }
+  },
+  "roles": { "bone": "#dfd6be", "underside": "#2e2822", "iron": "#484e56", "eye": "#98e858" },
+  "motion": {
+    "walk": { "froude": 0.24, "own": "steady undead march at Froude 0.24 (~1.48 m/s on 0.93 m hips)" },
+    "idle": {},
+    "swing": {},
+    "collapse": { "preset": "topple" }
+  },
+  "levels": { "near": 4500 }
+}

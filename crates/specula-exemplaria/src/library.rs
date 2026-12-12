@@ -29,6 +29,15 @@ pub static ENTRIES: &[Entry] = &[
     Entry { path: "wheeled/hand_cart.kind.json", text: include_str!("../../../exemplaria/wheeled/hand_cart.kind.json") },
     Entry { path: "wheeled/small_car.kind.json", text: include_str!("../../../exemplaria/wheeled/small_car.kind.json") },
     Entry { path: "wheeled/flatbed_truck.kind.json", text: include_str!("../../../exemplaria/wheeled/flatbed_truck.kind.json") },
+    Entry { path: "tracked/tracked_hauler.kind.json", text: include_str!("../../../exemplaria/tracked/tracked_hauler.kind.json") },
+    Entry { path: "tracked/tank.kind.json", text: include_str!("../../../exemplaria/tracked/tank.kind.json") },
+    Entry { path: "arm/excavator.kind.json", text: include_str!("../../../exemplaria/arm/excavator.kind.json") },
+    Entry { path: "arm/robot_arm.kind.json", text: include_str!("../../../exemplaria/arm/robot_arm.kind.json") },
+    Entry { path: "hover/quad_drone.kind.json", text: include_str!("../../../exemplaria/hover/quad_drone.kind.json") },
+    Entry { path: "hover/hover_skiff.kind.json", text: include_str!("../../../exemplaria/hover/hover_skiff.kind.json") },
+    Entry { path: "walker/biped_mech.kind.json", text: include_str!("../../../exemplaria/walker/biped_mech.kind.json") },
+    Entry { path: "walker/quad_mech.kind.json", text: include_str!("../../../exemplaria/walker/quad_mech.kind.json") },
+    Entry { path: "skeleton/skeleton_warrior.kind.json", text: include_str!("../../../exemplaria/skeleton/skeleton_warrior.kind.json") },
 ];
 
 impl Entry {

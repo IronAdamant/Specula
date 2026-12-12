@@ -1,0 +1,35 @@
+{
+  "kind": 1,
+  "name": "excavator",
+  "plan": "arm",
+  "about": "a 20-tonne tracked hydraulic excavator with slewing cab, curved boom, stick, toothed bucket and dual live pistons",
+  "aliases": ["digger", "backhoe", "track_excavator"],
+  "licence": "MIT OR Apache-2.0",
+  "mount": "tracked",
+  "size": {
+    "reach": { "mean": 8.6, "sd": 0.18, "unit": "m",
+      "source": "Cat 320 reach boom 5.7 m + R2.9B1 stick 2.9 m = 8.6 m (research D1 #38-42, R7-2G Q30/Q33 M4); spread 2% is the engine's own" }
+  },
+  "numbers": {
+    "base_length": { "mean": 4.45, "source": "Cat 320 overall track length 4.45 m (R7-2G Q30/Q33 M4)" },
+    "base_width": { "mean": 2.98, "source": "Cat 320 track gauge 2.38 m + 0.60 m shoe width = 2.98 m (R7-2G Q30/Q33 M4)" },
+    "base_height": { "mean": 0.96, "own": "undercarriage height from ground to slewing ring (Cat 320 clearance 0.468 m, R7-2G M4)" },
+    "house_height": { "mean": 1.92, "source": "Cat 320 cab roof height 2.96 m minus 0.96 m undercarriage gives ~1.92 m house + roof (R7-2G Q33 M4)" },
+    "boom_length": { "mean": 5.70, "source": "Cat 320 reach boom 5.7 m (D1 #38-42, R7-2G M4)" },
+    "stick_length": { "mean": 2.90, "source": "Cat 320 R2.9B1 stick 2.9 m (boom:stick ratio 1.97; D1 #38-42, R7-2G M4)" },
+    "tool_length": { "mean": 1.57, "source": "Cat 320 bucket tip radius 1.57 m (D1 #38-42, R7-2G M4)" },
+    "arm_width": { "mean": 0.50, "own": "heavy welded steel box-section boom width" },
+    "slew_deg": { "mean": 42.0, "own": "working trench-to-spoil half-slew angle" },
+    "boom_deg": { "mean": 20.0, "source": "inside Wu et al. 2025 boom working range -13 to +37 deg (D1 #43-47, PLoS ONE 20:e0337421)" }
+  },
+  "vary": {
+    "bulk": { "spread": 0.02, "own": "tight structural section tolerance across 20 t class excavators" },
+    "base": { "spread": 0.02, "own": "tight undercarriage track gauge tolerance" }
+  },
+  "roles": { "hull": "#e0a21c", "panel": "#35393e", "glass": "#82a8c0", "tyre": "#222426" },
+  "motion": {
+    "dig": {},
+    "idle": {}
+  },
+  "levels": { "near": 2200 }
+}

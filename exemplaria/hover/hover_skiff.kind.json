@@ -1,0 +1,35 @@
+{
+  "kind": 1,
+  "name": "hover_skiff",
+  "plan": "hover",
+  "about": "a low-slung twin-thruster hover skiff with a swept canopy, spinning ducted impellers and trim fins",
+  "aliases": ["skiff", "hovercraft", "speeder"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "skiff",
+  "size": {
+    "span": { "mean": 3.8, "sd": 0.14, "unit": "m",
+      "own": "two-seat utility hover skiff span across thruster pods (no hovercraft table in D1-D3)" }
+  },
+  "numbers": {
+    "body_length": { "mean": 4.60, "own": "streamlined bow-to-stern skiff hull length" },
+    "body_width": { "mean": 1.95, "own": "wide low-stance fuselage width (D2-machine-read stability cue)" },
+    "body_height": { "mean": 0.72, "own": "main hull depth beneath the cockpit canopy" },
+    "stand_height": { "mean": 0.42, "own": "landing pad ground clearance under the hull" },
+    "arm_reach": { "mean": 1.45, "own": "lateral thruster outrigger span" },
+    "rotor_radius": { "mean": 0.44, "own": "ducted impeller fan radius inside each rear nacelle" },
+    "pod_radius": { "mean": 0.24, "own": "glowing thruster core radius inside each nacelle" },
+    "rotor_turns": { "mean": 4.0, "own": "four full impeller turns per hover loop" },
+    "vane_deg": { "mean": 16.0, "own": "rear stabilizer trim-fin pitch range" }
+  },
+  "vary": {
+    "width": { "spread": 0.025, "own": "small hull and thruster span variation" },
+    "depth": { "spread": 0.025, "own": "small hull depth and clearance variation" }
+  },
+  "roles": { "hull": "#c6ccd4", "panel": "#444c56", "glass": "#68b0d8", "eye": "#44d4ff" },
+  "motion": {
+    "hover": {},
+    "spin": {},
+    "float": {}
+  },
+  "levels": { "near": 2200 }
+}

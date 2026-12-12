@@ -1,0 +1,37 @@
+{
+  "kind": 1,
+  "name": "quad_mech",
+  "plan": "walker",
+  "about": "a four-legged robotic quadruped walker with X-configuration legs, sensor chassis and top LiDAR turret",
+  "aliases": ["robot_dog", "quad_walker", "mech_hound"],
+  "licence": "MIT OR Apache-2.0",
+  "legs": "four",
+  "size": {
+    "height": { "mean": 0.65, "sd": 0.025, "unit": "m",
+      "source": "ANYmal-class quadruped standing body height ~0.50 m plus LiDAR payload (~0.65 m; research D1 #19-32, R7-2G Q32 M6/M7); spread 3.8% is the engine's own" }
+  },
+  "numbers": {
+    "hip_height": { "mean": 0.48, "source": "ANYmal standing leg height 0.50 m (thigh 0.25 m + shank 0.25 m; D1 #19, R7-2G Q32 M6)" },
+    "thigh_share": { "mean": 0.50, "source": "ANYmal and Unitree Go1 equal thigh/shank ratio 1.0 (0.25/0.25 and 0.213/0.213 m; D1 #19-32)" },
+    "stance_width": { "mean": 0.36, "source": "MIT Mini Cheetah / ANYmal lateral hip stance ~0.36-0.38 m (R7-2G Q32 M7)" },
+    "body_length": { "mean": 0.76, "own": "armoured inspection quadruped chassis length (Unitree Go1 folded 0.588 m to ANYmal ~0.80 m)" },
+    "body_width": { "mean": 0.32, "own": "main electronics and battery chassis width between hip actuators" },
+    "body_height": { "mean": 0.18, "own": "chassis depth above hip line" },
+    "arm_length": { "mean": 0.10, "own": "unused on four-legged option; kept inside plan range" },
+    "limb_thick": { "mean": 0.062, "own": "actuator housing and leg strut diameter" },
+    "foot_length": { "mean": 0.08, "own": "compact robotic rubber foot pad diameter" },
+    "torso_yaw": { "mean": 45.0, "own": "LiDAR turret patrol sweep angle" }
+  },
+  "vary": {
+    "build": { "spread": 0.025, "own": "small chassis width and actuator variation" },
+    "legs_scale": { "spread": 0.025, "own": "small standing leg-length variation" }
+  },
+  "roles": { "hull": "#e0a828", "panel": "#30343a", "glass": "#68b0d4", "eye": "#3ce07a" },
+  "motion": {
+    "walk": { "pattern": "lateral_walk", "froude": 0.20, "own": "stable four-beat robotic inspection walk" },
+    "trot": { "pattern": "trot", "froude": 0.65, "own": "diagonal-pair robotic trot" },
+    "idle": {},
+    "scan": {}
+  },
+  "levels": { "near": 2200 }
+}
