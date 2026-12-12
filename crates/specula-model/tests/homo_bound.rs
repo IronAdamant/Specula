@@ -183,3 +183,161 @@ fn recipe_homo_rig_lods_and_transform_tracking() {
     let first = recipe_schema(None).unwrap().to_string();
     assert!(first.len() <= SCHEMA_FIRST_BYTES, "{} bytes > {SCHEMA_FIRST_BYTES}", first.len());
 }
+
+/// Wave 3A (Row 4): all 48 short-room bodies across the 4,476-body corpus grid lift the spine's
+/// lower cap cleanly above the crotch so the thighs never fuse below `crotch_height`.
+#[test]
+fn wave3_short_room_all_48_bodies_part_cleanly() {
+    let narrow = |x: f64| f64::from(x as f32);
+    let mut sets: Vec<Vec<(&str, f64)>> = vec![vec![]];
+    sets.extend(ansur::traits().iter().flat_map(|(n, _)| [vec![(*n, 3.0)], vec![(*n, -3.0)]]));
+    let mut total = 0usize;
+    let mut short_count = 0usize;
+    for sex in Sex::BOTH {
+        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
+        for si in 0..9 {
+            let stature = short + 0.0005 + (tall - short - 0.001) * si as f64 / 8.0;
+            let [lo, hi] = Body::weights(sex, stature);
+            for wi in 0..9 {
+                let w = lo * 1.002 + (hi * 0.998 - lo * 1.002) * wi as f64 / 8.0;
+                for set in &sets {
+                    let Ok(body) = Body::new(sex, narrow(stature), narrow(w)).and_then(|b| b.with_traits(set)) else {
+                        continue;
+                    };
+                    total += 1;
+                    if !homo::in_short_room(&body) {
+                        continue;
+                    }
+                    short_count += 1;
+                    let man = Homo::new(&body, &homo::SHAPING);
+                    let field = man.field().unwrap_or_else(|e| panic!("{} {stature:.3} {w:.1} {set:?}: {e}", sex.name()));
+                    let flesh = field.flesh();
+                    let hips = field.part("hips").unwrap();
+                    let spine = field.part("spine").unwrap();
+                    let spine_b = man.bones.iter().find(|b| b.name == "spine").unwrap();
+                    let hips_b = man.bones.iter().find(|b| b.name == "hips").unwrap();
+                    let y_c = body.dimension("crotch_height").unwrap() / 1000.0 - man.drop;
+                    let m_w = body.dimension("waist_breadth").unwrap().min(body.dimension("waist_depth").unwrap()) / 2000.0;
+                    let y_spine0 = spine_b.head[1] + spine_b.stations[0].t * (spine_b.tail[1] - spine_b.head[1]);
+                    assert!(y_spine0 - m_w > y_c, "{} {stature:.3} {w:.1} {set:?}: spine cap below crotch", sex.name());
+                    let crotch = [0.0, y_c as f32, hips_b.head[2] as f32];
+                    assert!(flesh.part_field(hips, crotch).abs() < 1e-4, "hips at crotch");
+                    assert!(flesh.part_field(spine, crotch) > 0.0, "spine must be outside at crotch");
+                    let k = f64::from(flesh.smooth());
+                    let tl = field.part("thigh_l").unwrap();
+                    let tr = field.part("thigh_r").unwrap();
+                    let f = f64::from(flesh.part_field(tl, crotch)).min(f64::from(flesh.part_field(tr, crotch)));
+                    let delta = homo::parting(f, k).expect("parting depth");
+                    let below = [0.0, (y_c - delta - 0.002) as f32, hips_b.head[2] as f32];
+                    assert!(flesh.value(below) > 0.0, "{} {stature:.3} {w:.1} {set:?}: middle plane still inside under parting (val={})", sex.name(), flesh.value(below));
+                }
+            }
+        }
+    }
+    assert_eq!(total, 4476);
+    assert_eq!(short_count, 48);
+}
+
+/// Wave 3A (Rows 4 & 10): two people in one recipe with default LODs `[0.5, 0.25]` build
+/// cleanly, deterministically, closed, with QEM LOD1/LOD2 producing zero turned/folded faces.
+#[test]
+fn wave3_two_people_default_lods_and_qem_zero_folds() {
+    let s = style();
+    let recipe_json = r##"{
+      "recipe": 1,
+      "name": "two_people",
+      "parts": [
+        { "name": "person_a", "material": "skin", "shape": { "op": "homo", "sex": "male" } },
+        { "name": "person_b", "material": "skin", "shape": { "op": "homo", "sex": "female" }, "ops": [ { "op": "move", "by": [0.9, 0, 0] } ] }
+      ]
+    }"##;
+    let m1 = build(recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    let m2 = build(recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m1.hash, m2.hash, "two-person recipe must be deterministic");
+    assert_eq!(m1.open_edges, 0, "two-person LOD0 must be closed");
+    assert!(m1.extras.work <= specula_model::MAX_BUILD_WORK, "work {}", m1.extras.work);
+    assert!(m1.lods.len() >= 2, "expected multiple LODs, got {}", m1.lods.len());
+    for (li, lod) in m1.lods.iter().enumerate() {
+        lod.validate().unwrap_or_else(|e| panic!("LOD {li} invalid: {e}"));
+        assert_eq!(lod.open_edge_count(), 0, "LOD {li} has open edges");
+        let inv = specula_model::inversa::by_winding(&lod.positions, &lod.indices, specula_model::inversa::Nested::Hollow);
+        assert!(inv.holds(), "LOD {li} has {} turned, {} unjudged faces", inv.count, inv.unjudged);
+    }
+}
+
+/// Wave 3A (Row 4): `"op": "homo_head"` (realistic & anime) and `"rig": { "homo": { ..., "jaw": true } }`.
+#[test]
+fn wave3_homo_head_and_jaw_rig_recipe() {
+    let s = Style::parse(
+        r##"{ "style": "t", "palette": { "dark": "#202020" }, "materials": {
+            "skin": { "color": "#c8a08a", "roughness": 0.7 },
+            "eyes": { "color": "#ffffff", "roughness": 0.1 }
+        } }"##,
+    )
+    .unwrap();
+    let recipe_json = r##"{
+      "recipe": 1,
+      "name": "person_head_jaw",
+      "lods": [0.5, 0.25],
+      "rig": { "homo": { "sex": "female", "jaw": true } },
+      "parts": [
+        { "name": "head", "material": "skin", "shape": { "op": "homo_head", "sex": "female", "part": "head" } },
+        { "name": "eyes", "material": "eyes", "shape": { "op": "homo_head", "sex": "female", "part": "eyes" } }
+      ]
+    }"##;
+
+    // 1. Fast `build_rig_only` includes the 19th `jaw` bone matching `caput::build` bit-for-bit.
+    let parsed = Recipe::parse(recipe_json, &s).unwrap();
+    let rig_only = build_rig_only(&parsed, &BuildParams::new(&s)).unwrap().expect("rig");
+    assert_eq!(rig_only.bones.len(), 19, "18 body bones + jaw");
+    let head_idx = rig_only.find("head").expect("head");
+    let jaw_idx = rig_only.find("jaw").expect("jaw");
+    assert_eq!(rig_only.bones[jaw_idx].parent, Some(head_idx));
+    let man = Homo::new(&Body::typical(Sex::Female), &homo::SHAPING);
+    let lm = homo::caput::HeadLandmarks::of_default(&man).unwrap();
+    let caput_head = homo::caput::build(&lm, 1);
+    assert_eq!(rig_only.bones[jaw_idx].head, caput_head.rig.bones[homo::caput::BONE_JAW as usize].head);
+    assert_eq!(rig_only.bones[jaw_idx].tail, caput_head.rig.bones[homo::caput::BONE_JAW as usize].tail);
+
+    // 2. Full build: closed, 0 turned faces across all LODs, vertex colors preserved, analytical
+    //    `[neck, head, jaw]` skinning bound on every LOD.
+    let model = build(recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(model.open_edges, 0);
+    assert_eq!(model.lods.len(), 3, "expected LOD0 + LOD1 (50%) + LOD2 (25%)");
+    for (li, lod) in model.lods.iter().enumerate() {
+        lod.validate().unwrap_or_else(|e| panic!("LOD {li}: {e}"));
+        assert_eq!(lod.open_edge_count(), 0, "LOD {li} open edges");
+        assert!(lod.is_skinned(), "LOD {li} not skinned");
+        let jaw_verts = lod
+            .joints
+            .iter()
+            .zip(&lod.weights)
+            .filter(|(j, w)| j.iter().zip(w.iter()).any(|(&b, &wt)| b as usize == jaw_idx && wt > 0))
+            .count();
+        assert!(jaw_verts > 10, "LOD {li}: expected jaw-bound vertices, got {jaw_verts}");
+        for (vi, w) in lod.weights.iter().enumerate() {
+            assert_eq!(w.iter().map(|&u| u32::from(u)).sum::<u32>(), 255, "LOD {li} v{vi}");
+        }
+        let inv = specula_model::inversa::by_winding(&lod.positions, &lod.indices, specula_model::inversa::Nested::Unknown);
+        assert_eq!(inv.count, 0, "LOD {li}: {} turned faces", inv.count);
+    }
+    // Vertex colours from `caput` (lips, skin, iris, sclera) survived instead of flat material fill.
+    let distinct_colors: std::collections::BTreeSet<[u8; 4]> = model.lods[0].colors.iter().copied().collect();
+    assert!(distinct_colors.len() >= 4, "expected distinct caput colours, got {}", distinct_colors.len());
+
+    // 3. Anime style builds cleanly as `"part": "whole"` too, and schema stays <= 8192 bytes.
+    let anime_json = r##"{
+      "recipe": 1,
+      "name": "anime_head",
+      "lods": [],
+      "parts": [
+        { "name": "head", "material": "skin", "shape": { "op": "homo_head", "sex": "female", "style": "anime" } }
+      ]
+    }"##;
+    let anime = build(anime_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(anime.open_edges, 0);
+
+    let first = recipe_schema(None).unwrap().to_string();
+    assert!(first.contains("homo_head:"), "schema missing homo_head");
+    assert!(first.len() <= SCHEMA_FIRST_BYTES, "{} bytes > {SCHEMA_FIRST_BYTES}", first.len());
+}
