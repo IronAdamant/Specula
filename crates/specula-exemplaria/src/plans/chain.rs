@@ -519,9 +519,10 @@ impl Plan for Chain {
 
         // --- 3. Mirrored pectoral fins (`Attach::Patch` on lower lateral flank) ---
         if has_pec {
-            // Find trunk rows straddling `pec_z` within valid patch bounds `1 ..= N_ROWS - 4`.
-            let mut r0 = 10usize;
-            for r in 2..=(N_ROWS - 4) {
+            // Find trunk rows straddling `pec_z`, clamped to `2..=(N_ROWS - 5)` so the 2-row
+            // patch never touches the front mouth crease at `N_ROWS - 3 ..= N_ROWS - 1`.
+            let mut r0 = 10usize.min(N_ROWS - 5);
+            for r in 2..=(N_ROWS - 5) {
                 if row_z[r] <= pec_z && row_z[r + 2] >= pec_z {
                     r0 = r;
                     break;
@@ -541,10 +542,10 @@ impl Plan for Chain {
                 BodyForm::Eel => 0.40 * pec_len,
                 BodyForm::Snake => 0.0,
             };
-            let mut pec = BranchBuilder::patch("pectoral", r0, 5, 2, 1, "body", "claw");
-            pec.station([base_x + 0.25 * pec_len, pec_y - 0.20 * pec_drop, pec_z - 0.18 * sweep], 0.55 * chord, thick, 0.20, &[("seg_1", 0.35), ("pec_l", 0.65)])
-                .station([base_x + 0.65 * pec_len, pec_y - 0.65 * pec_drop, pec_z - 0.58 * sweep], 0.44 * chord, 0.72 * thick, 0.15, &[("pec_l", 1.0)])
-                .station([base_x + pec_len, pec_y - pec_drop, pec_z - sweep], 0.18 * chord, 0.38 * thick, 0.10, &[("pec_l", 1.0)]);
+            let mut pec = BranchBuilder::patch("pectoral", true, r0, 5, 2, 1, "body", "claw");
+            pec.station([base_x + 0.25 * pec_len, pec_y - 0.20 * pec_drop, pec_z - 0.18 * sweep], 0.55 * chord, thick, None, &[("seg_1", 0.35), ("pec_l", 0.65)])
+                .station([base_x + 0.65 * pec_len, pec_y - 0.65 * pec_drop, pec_z - 0.58 * sweep], 0.44 * chord, 0.72 * thick, None, &[("pec_l", 1.0)])
+                .station([base_x + pec_len, pec_y - pec_drop, pec_z - sweep], 0.18 * chord, 0.38 * thick, None, &[("pec_l", 1.0)]);
             b.branch(pec);
         }
 
@@ -556,15 +557,15 @@ impl Plan for Chain {
             match form {
                 BodyForm::Shark => {
                     // Asymmetric heterocercal shark caudal fin: tall sweeping upper lobe.
-                    caud.station([0.0, cy + 0.04 * caudal_h, z_peduncle - 0.28 * caudal_l], 1.15 * fin_t, 0.28 * caudal_h, 0.15, &[(&last_seg, 0.45), ("caudal", 0.55)])
-                        .station([0.0, cy + 0.16 * caudal_h, z_peduncle - 0.68 * caudal_l], 0.75 * fin_t, 0.48 * caudal_h, 0.10, &[("caudal", 1.0)])
-                        .station([0.0, cy + 0.30 * caudal_h, z_peduncle - caudal_l], 0.35 * fin_t, 0.24 * caudal_h, 0.08, &[("caudal", 1.0)]);
+                    caud.station([0.0, cy + 0.04 * caudal_h, z_peduncle - 0.28 * caudal_l], 1.15 * fin_t, 0.28 * caudal_h, None, &[(&last_seg, 0.45), ("caudal", 0.55)])
+                        .station([0.0, cy + 0.16 * caudal_h, z_peduncle - 0.68 * caudal_l], 0.75 * fin_t, 0.48 * caudal_h, None, &[("caudal", 1.0)])
+                        .station([0.0, cy + 0.30 * caudal_h, z_peduncle - caudal_l], 0.35 * fin_t, 0.24 * caudal_h, None, &[("caudal", 1.0)]);
                 }
                 BodyForm::Trout => {
                     // Broad homocercal salmonid tail fan.
-                    caud.station([0.0, cy, z_peduncle - 0.30 * caudal_l], 1.10 * fin_t, 0.28 * caudal_h, 0.12, &[(&last_seg, 0.45), ("caudal", 0.55)])
-                        .station([0.0, cy, z_peduncle - 0.72 * caudal_l], 0.70 * fin_t, 0.48 * caudal_h, 0.10, &[("caudal", 1.0)])
-                        .station([0.0, cy, z_peduncle - caudal_l], 0.35 * fin_t, 0.42 * caudal_h, 0.08, &[("caudal", 1.0)]);
+                    caud.station([0.0, cy, z_peduncle - 0.30 * caudal_l], 1.10 * fin_t, 0.28 * caudal_h, None, &[(&last_seg, 0.45), ("caudal", 0.55)])
+                        .station([0.0, cy, z_peduncle - 0.72 * caudal_l], 0.70 * fin_t, 0.48 * caudal_h, None, &[("caudal", 1.0)])
+                        .station([0.0, cy, z_peduncle - caudal_l], 0.35 * fin_t, 0.42 * caudal_h, None, &[("caudal", 1.0)]);
                 }
                 _ => {}
             }

@@ -4,7 +4,7 @@
   "plan": "bird",
   "about": "a black corvid passerine with a conical bill, elliptical flapping wings and a hopping ground gait",
   "aliases": ["corvus", "raven", "rook"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "wing_form": "passerine",
   "beak_form": "conical",
   "flight": "flapping",
@@ -28,15 +28,15 @@
     },
     "neck_length": {
       "mean": 0.082,
-      "source": "Bohmer et al. 2019 (docs/research/library/R7-2C-birds.md Q12-13): Corvus corax neck-to-leg ratio 0.42 applied to Corvus brachyrhynchos leg 194 mm (R7-00 DS2)"
+      "own": "estimated from Bohmer et al. 2019 Corvus corax neck-to-leg ratio 0.42 (docs/research/library/R7-2C-birds.md Q12-13) applied to Corvus brachyrhynchos leg 194 mm (R7-00 DS2)"
     },
     "head_length": {
       "mean": 0.048,
-      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos skull+bill 85.4 +/- 4.5 mm (n=39); cranium ~56% of skull"
+      "own": "cranium portion (~56%) of Weeks et al. 2025 DS2 Corvus brachyrhynchos combined skull+bill 85.4 +/- 4.5 mm (n=39, docs/research/library/R7-00-dryad-DS1-DS3.md)"
     },
     "beak_length": {
       "mean": 0.037,
-      "source": "Weeks et al. 2025 DS2 (docs/research/library/R7-00-dryad-DS1-DS3.md): Corvus brachyrhynchos skull+bill 85.4 mm (n=39); conical corvid bill ~44% of skull"
+      "own": "conical bill portion (~44%) of Weeks et al. 2025 DS2 Corvus brachyrhynchos combined skull+bill 85.4 +/- 4.5 mm (n=39, docs/research/library/R7-00-dryad-DS1-DS3.md)"
     },
     "wingspan": {
       "mean": 0.91,
@@ -84,7 +84,7 @@
     "hop": {
       "pattern": "hop",
       "froude": 0.55,
-      "source": "Verstappen and Aerts 2000; Provini and Hoefling 2020 (docs/research/library/C3-birds.md 7)"
+      "own": "synchronous passerine hop anchored to Clark 1975, Verstappen, Aerts and Van Damme 2000, and Provini and Hoefling 2020 (C3 7) with Froude number from C2 2 gait transitions"
     },
     "idle": {
       "own": "grounded perched idle with folded wings (C3 5)"

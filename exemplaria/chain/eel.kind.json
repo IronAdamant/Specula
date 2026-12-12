@@ -4,7 +4,7 @@
   "plan": "chain",
   "about": "an anguilliform ribbon fish with small pectorals and a full-body travelling swimming wave",
   "aliases": ["anguilla", "moray"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "body_form": "eel",
   "undulation": "anguilliform",
   "size": {

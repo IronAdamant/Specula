@@ -3,12 +3,15 @@
 //!
 //! Strictly deterministic: uses `specula_core::dmath` and `BTreeMap` only.
 
+#![forbid(unsafe_code)]
+
+use specula_anim::blend::{self, Base};
 use specula_anim::checks::{check_clip, MotionRules};
 use specula_anim::clip::Clip;
 use specula_anim::gen::{cruise_speed_ms, generate, pennycuick_freq_hz, stroke_angle_deg};
 use specula_anim::math::{math3, Affine};
-use specula_anim::set::AnimSet;
-use specula_anim::skeleton::{Pose, Skeleton};
+use specula_anim::set::{AnimSet, ClipId};
+use specula_anim::skeleton::Skeleton;
 use specula_core::Json;
 use specula_model::rig::{Bone, Rig};
 
@@ -72,11 +75,11 @@ fn bird_rig() -> Skeleton {
     Skeleton::from_rig(&Rig { bones }).unwrap()
 }
 
-fn eval_model(skel: &Skeleton, clip: &Clip, t: f32) -> Vec<Affine> {
-    let mut pose = Pose::rest(skel);
-    clip.sample(t, skel, &mut pose);
-    let mut model = Vec::with_capacity(skel.len());
-    skel.model_space(&pose, &mut model);
+fn eval_model(set: &AnimSet, id: ClipId, t: f32) -> Vec<Affine> {
+    let mut pose = set.skeleton.rest_pose();
+    blend::sample(&set.skeleton, set.clip(id), set.track_bones(id), t, Base::Rest, &mut pose);
+    let mut model = Vec::with_capacity(set.skeleton.len());
+    set.skeleton.model_space(&pose, &mut model);
     model
 }
 
@@ -85,13 +88,13 @@ fn bone_tail_world(skel: &Skeleton, model: &[Affine], b: usize) -> [f32; 3] {
     model[b].apply_point(tip_local)
 }
 
-fn wrap_set_and_check(skel: &Skeleton, spec: &Json, rules: &MotionRules) -> (Clip, specula_anim::checks::Report) {
-    let set_json = Json::obj([("anims", Json::from(1)), ("generate", Json::arr([spec.clone()]))]);
+fn wrap_set_and_check(skel: &Skeleton, rig_name: &str, spec: &Json, rules: &MotionRules) -> (AnimSet, ClipId, Clip, specula_anim::checks::Report) {
+    let set_json = Json::obj([("anims", Json::from(1)), ("clips", Json::arr([spec.clone()]))]);
     let set = AnimSet::load(&set_json.to_pretty(), skel.clone()).unwrap_or_else(|e| panic!("load failed: {e}"));
     let id = set.id(spec.get("name").and_then(Json::as_str).unwrap()).unwrap();
-    let report = check_clip(&set, id, rules, None);
+    let report = check_clip(&set, rig_name, id, rules, None);
     let clip = set.clip(id).clone();
-    (clip, report)
+    (set, id, clip, report)
 }
 
 fn chain_names_json(n: usize) -> Json {
@@ -118,8 +121,8 @@ fn undulate_swim_modes_grow_tailward_and_propagate_waves() {
                 ]),
             ),
         ]);
-        let (clip, report) = wrap_set_and_check(&skel, &spec, &MotionRules::default());
-        assert!(report.ok(), "{mode} failed check_clip: {report:#?}");
+        let (set, id, clip, report) = wrap_set_and_check(&skel, "fish", &spec, &MotionRules::default());
+        assert!(report.passed(), "{mode} failed check_clip: {report:#?}");
         assert!(clip.distance > 0.2, "{mode} should compute forward swim distance");
 
         let steps = 48;
@@ -133,7 +136,7 @@ fn undulate_swim_modes_grow_tailward_and_propagate_waves() {
 
         for k in 0..steps {
             let t = clip.duration * k as f32 / steps as f32;
-            let m = eval_model(&skel, &clip, t);
+            let m = eval_model(&set, id, t);
             // Exact bone lengths preserved across every segment.
             for i in 0..12 {
                 let bi = i + 1;
@@ -188,11 +191,11 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
         ("chain", chain_names_json(14)),
         ("head_bone", Json::from("head")),
     ]);
-    let (lat_clip, lat_rep) = wrap_set_and_check(&skel, &lat_spec, &MotionRules::default());
-    assert!(lat_rep.ok(), "lateral_undulation failed check_clip: {lat_rep:#?}");
+    let (lat_set, lat_id, lat_clip, lat_rep) = wrap_set_and_check(&skel, "snake", &lat_spec, &MotionRules::default());
+    assert!(lat_rep.passed(), "lateral_undulation failed check_clip: {lat_rep:#?}");
     let mut lat_max_x = 0.0f32;
     for k in 0..32 {
-        let m = eval_model(&skel, &lat_clip, lat_clip.duration * k as f32 / 32.0);
+        let m = eval_model(&lat_set, lat_id, lat_clip.duration * k as f32 / 32.0);
         for b in 1..skel.len() {
             assert!(m[b].t[1] >= y0 - 1e-3, "lateral_undulation bone {b} dipped below rest_y: {}", m[b].t[1]);
             lat_max_x = lat_max_x.max(m[b].t[0].abs());
@@ -209,11 +212,11 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
         ("chain", chain_names_json(14)),
         ("head_bone", Json::from("head")),
     ]);
-    let (con_clip, con_rep) = wrap_set_and_check(&skel, &con_spec, &MotionRules::default());
-    assert!(con_rep.ok(), "concertina failed check_clip: {con_rep:#?}");
+    let (con_set, con_id, con_clip, con_rep) = wrap_set_and_check(&skel, "snake", &con_spec, &MotionRules::default());
+    assert!(con_rep.passed(), "concertina failed check_clip: {con_rep:#?}");
     let (mut span_min, mut span_max) = (f32::MAX, f32::MIN);
     for k in 0..36 {
-        let m = eval_model(&skel, &con_clip, con_clip.duration * k as f32 / 36.0);
+        let m = eval_model(&con_set, con_id, con_clip.duration * k as f32 / 36.0);
         let z_head = m[1].t[2];
         let z_tail = bone_tail_world(&skel, &m, 14)[2];
         let span = (z_head - z_tail).abs();
@@ -234,12 +237,12 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
         ("chain", chain_names_json(14)),
         ("head_bone", Json::from("head")),
     ]);
-    let (sw_clip, sw_rep) = wrap_set_and_check(&skel, &sw_spec, &MotionRules::default());
-    assert!(sw_rep.ok(), "sidewinding failed check_clip: {sw_rep:#?}");
+    let (sw_set, sw_id, sw_clip, sw_rep) = wrap_set_and_check(&skel, "snake", &sw_spec, &MotionRules::default());
+    assert!(sw_rep.passed(), "sidewinding failed check_clip: {sw_rep:#?}");
     let mut sw_max_y = y0;
     let mut sw_grounded_frames = 0usize;
     for k in 0..36 {
-        let m = eval_model(&skel, &sw_clip, sw_clip.duration * k as f32 / 36.0);
+        let m = eval_model(&sw_set, sw_id, sw_clip.duration * k as f32 / 36.0);
         let mut frame_min_y = f32::MAX;
         for b in 1..15 {
             let y = m[b].t[1];
@@ -263,11 +266,11 @@ fn undulate_snake_four_ground_gaits_hold_ground_plane_and_distinct_kinematics() 
         ("chain", chain_names_json(14)),
         ("head_bone", Json::from("head")),
     ]);
-    let (rec_clip, rec_rep) = wrap_set_and_check(&skel, &rec_spec, &MotionRules::default());
-    assert!(rec_rep.ok(), "rectilinear failed check_clip: {rec_rep:#?}");
+    let (rec_set, rec_id, rec_clip, rec_rep) = wrap_set_and_check(&skel, "snake", &rec_spec, &MotionRules::default());
+    assert!(rec_rep.passed(), "rectilinear failed check_clip: {rec_rep:#?}");
     let mut rec_max_x = 0.0f32;
     for k in 0..32 {
-        let m = eval_model(&skel, &rec_clip, rec_clip.duration * k as f32 / 32.0);
+        let m = eval_model(&rec_set, rec_id, rec_clip.duration * k as f32 / 32.0);
         for b in 1..15 {
             assert!(m[b].t[1] >= y0 - 1e-3, "rectilinear dipped below ground: {}", m[b].t[1]);
             rec_max_x = rec_max_x.max(m[b].t[0].abs());
@@ -309,9 +312,9 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("tuck_legs", Json::from(true)),
     ]);
     let mut fly_rules = MotionRules::default();
-    fly_rules.hover = Some([0.0, 200.0]);
-    let (fly_clip, fly_rep) = wrap_set_and_check(&skel, &fly_spec, &fly_rules);
-    assert!(fly_rep.ok(), "fly clip failed check_clip: {fly_rep:#?}");
+    fly_rules.hover = vec![("*/*".to_string(), [0.0, 200.0])];
+    let (fly_set, fly_id, fly_clip, fly_rep) = wrap_set_and_check(&skel, "bird", &fly_spec, &fly_rules);
+    assert!(fly_rep.passed(), "fly clip failed check_clip: {fly_rep:#?}");
     let expected_freq = pennycuick_freq_hz(0.566, Some(0.91), Some(0.1378), 1.23, 1.0);
     let expected_dur = 1.0 / expected_freq;
     assert!((fly_clip.duration - expected_dur).abs() < 1e-3, "auto-duration {} != {}", fly_clip.duration, expected_dur);
@@ -319,10 +322,10 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
 
     // Verify downstroke extension vs upstroke elbow/wrist fold (C3 §4).
     let tip_l = skel.find("wing_tip_l").unwrap();
-    let m_top = eval_model(&skel, &fly_clip, 0.0);
-    let m_down = eval_model(&skel, &fly_clip, 0.275 * fly_clip.duration);
-    let m_bot = eval_model(&skel, &fly_clip, 0.55 * fly_clip.duration);
-    let m_up = eval_model(&skel, &fly_clip, 0.775 * fly_clip.duration);
+    let m_top = eval_model(&fly_set, fly_id, 0.0);
+    let m_down = eval_model(&fly_set, fly_id, 0.275 * fly_clip.duration);
+    let m_bot = eval_model(&fly_set, fly_id, 0.55 * fly_clip.duration);
+    let m_up = eval_model(&fly_set, fly_id, 0.775 * fly_clip.duration);
     let y_top = bone_tail_world(&skel, &m_top, tip_l)[1];
     let y_bot = bone_tail_world(&skel, &m_bot, tip_l)[1];
     let x_down = bone_tail_world(&skel, &m_down, tip_l)[0];
@@ -339,9 +342,9 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("fold", Json::from(1.0)),
         ("tuck_legs", Json::from(false)),
     ]);
-    let (fold_clip, fold_rep) = wrap_set_and_check(&skel, &fold_spec, &MotionRules::default());
-    assert!(fold_rep.ok(), "grounded folded idle failed check_clip: {fold_rep:#?}");
-    let m_fold = eval_model(&skel, &fold_clip, 0.5);
+    let (fold_set, fold_id, _fold_clip, fold_rep) = wrap_set_and_check(&skel, "bird", &fold_spec, &MotionRules::default());
+    assert!(fold_rep.passed(), "grounded folded idle failed check_clip: {fold_rep:#?}");
+    let m_fold = eval_model(&fold_set, fold_id, 0.5);
     let x_folded = bone_tail_world(&skel, &m_fold, tip_l)[0].abs();
     let x_rest = skel.tails[tip_l][0].abs();
     assert!(x_folded < 0.45 * x_rest, "Z-fold should slash half-span from {x_rest} to < 45% (got {x_folded})");
@@ -356,10 +359,10 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("dihedral", Json::from(8.0)),
         ("bank", Json::from(14.0)),
     ]);
-    let (glide_clip, glide_rep) = wrap_set_and_check(&skel, &glide_spec, &fly_rules);
-    assert!(glide_rep.ok(), "glide failed check_clip: {glide_rep:#?}");
+    let (glide_set, glide_id, glide_clip, glide_rep) = wrap_set_and_check(&skel, "bird", &glide_spec, &fly_rules);
+    assert!(glide_rep.passed(), "glide failed check_clip: {glide_rep:#?}");
     assert!(glide_clip.distance > 20.0, "glide should compute Alerstam cruise distance");
-    let m_bank = eval_model(&skel, &glide_clip, 0.25 * glide_clip.duration);
+    let m_bank = eval_model(&glide_set, glide_id, 0.25 * glide_clip.duration);
     let tip_r = skel.find("wing_tip_r").unwrap();
     let yl = bone_tail_world(&skel, &m_bank, tip_l)[1];
     let yr = bone_tail_world(&skel, &m_bank, tip_r)[1];

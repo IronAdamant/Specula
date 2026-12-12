@@ -4,7 +4,7 @@
   "plan": "bird",
   "about": "a flightless cursorial ratite with tall 3-segment running legs, long S-curved neck and folded vestigial wings",
   "aliases": ["struthio", "ratite", "emu"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "wing_form": "ratite",
   "beak_form": "broad",
   "flight": "flightless",
@@ -77,11 +77,11 @@
     "walk": {
       "pattern": "biped_walk",
       "froude": 0.20,
-      "source": "Rubenson et al. 2004, Proc R Soc B 271:1091 (docs/research/library/C3-birds.md 7)"
+      "own": "alternating cursorial bird walk anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with walking Froude number from C2 2"
     },
     "run": {
       "froude": 0.85,
-      "source": "Rubenson et al. 2004, Proc R Soc B 271:1091 (docs/research/library/C3-birds.md 7): ostrich cursorial running above Fr 0.5"
+      "own": "cursorial ground-bird running above walk-run transition anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with running Froude number from C2 2"
     },
     "idle": {
       "own": "grounded cursorial idle with alert neck look"

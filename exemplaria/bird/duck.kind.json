@@ -4,7 +4,7 @@
   "plan": "bird",
   "about": "a mallard waterfowl with a broad flat bill, fast high-loading swept wings and a waddling bipedal walk",
   "aliases": ["mallard", "anas", "waterfowl"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "wing_form": "waterfowl",
   "beak_form": "flat",
   "flight": "flapping",
@@ -81,7 +81,7 @@
     "walk": {
       "pattern": "biped_walk",
       "froude": 0.12,
-      "source": "Abourachid 2000 (docs/research/library/C3-birds.md 7): low-speed waterfowl bipedal walk"
+      "own": "low-speed waterfowl bipedal walk anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with slow-walk Froude number from C2 2"
     },
     "idle": {
       "own": "grounded duck idle with folded wings (C3 5)"

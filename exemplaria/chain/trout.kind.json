@@ -4,7 +4,7 @@
   "plan": "chain",
   "about": "a streamlined fusiform river trout with dorsal, pectoral and homocercal caudal fins and carangiform swimming",
   "aliases": ["salmon", "fish", "salmo"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "body_form": "trout",
   "undulation": "carangiform",
   "size": {
@@ -19,7 +19,7 @@
   "numbers": {
     "head_length": {
       "share": 0.22,
-      "source": "Kara et al. 2011 (docs/research/library/R7-2E-chains.md Q24): Salmo trutta head length 24.5-26.2% SL (~22% TL with caudal fin)"
+      "own": "anchored to Kara et al. 2011 Salmo trutta head length 24.5-26.2% SL (docs/research/library/R7-2E-chains.md Q24), converted to TL with 0.16 TL caudal fin share"
     },
     "head_width": {
       "share": 0.105,
@@ -27,7 +27,7 @@
     },
     "body_depth": {
       "share": 0.225,
-      "source": "Kara et al. 2011 (docs/research/library/R7-2E-chains.md Q24): Salmo trutta body depth 24.5-26.6% SL (~22.5% TL with caudal fin)"
+      "own": "anchored to Kara et al. 2011 Salmo trutta body depth 24.5-26.6% SL (docs/research/library/R7-2E-chains.md Q24), converted to TL with 0.16 TL caudal fin share"
     },
     "body_width": {
       "share": 0.125,
@@ -43,7 +43,7 @@
     },
     "dorsal_height": {
       "share": 0.118,
-      "source": "Kara et al. 2011 (docs/research/library/R7-2E-chains.md Q24): Salmo trutta dorsal fin length 12.9-13.9% SL (~11.8% TL), predorsal 44.6-47.6% SL"
+      "own": "trout dorsal fin height anchored to Kara et al. 2011 Salmo trutta dorsal fin base length DFL 12.9-13.9% SL and predorsal 44.6-47.6% SL (R7-2E Q24; fin height not separately tabulated)"
     },
     "caudal_height": {
       "share": 0.23,

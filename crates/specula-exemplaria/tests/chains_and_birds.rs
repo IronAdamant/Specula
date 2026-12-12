@@ -2,18 +2,21 @@
 //! crow, eagle, duck, ostrich) plans, kinds, watertight geometry, motion checks, and env-gated
 //! deterministic `dmath`-only CPU PNG multi-view visual captures (`SPECULA_P5_CAPTURES`).
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use specula_anim::blend::{self, Base};
 use specula_anim::checks::{check_clip, MotionRules};
 use specula_anim::set::AnimSet;
-use specula_anim::skeleton::{Pose, Skeleton};
+use specula_anim::skeleton::Skeleton;
 use specula_anim::skin::skin_into;
 use specula_core::deflate::Level;
 use specula_core::dmath;
 use specula_core::hash::StableHasher;
 use specula_core::png::encode_rgba8_threads;
-use specula_exemplaria::{expand, library, AsNamed, Resolved, Roles};
+use specula_exemplaria::{expand, library, AsNamed, Expansion, Resolved, Roles};
 use specula_model::{build, BuildParams, MeshData, Style};
 
 const CHAIN_KINDS: [&str; 4] = ["viper", "eel", "trout", "shark"];
@@ -40,7 +43,7 @@ fn style_for_kind(res: &Resolved) -> Style {
     Style::parse(&text).unwrap()
 }
 
-fn build_kind(name: &str, seed: Option<u64>) -> (Resolved, specula_exemplaria::Expanded, specula_model::Model) {
+fn build_kind(name: &str, seed: Option<u64>) -> (Resolved, Expansion, specula_model::Model) {
     let entry = library::entry(name).unwrap_or_else(|| panic!("missing built-in kind '{name}'"));
     let resolved = entry.resolved().unwrap_or_else(|e| panic!("resolve '{name}' failed: {e}"));
     let style = style_for_kind(&resolved);
@@ -209,11 +212,11 @@ fn all_eight_kinds_pass_motion_checks() {
         for (id, clip) in set.clips() {
             let mut rules = MotionRules::default();
             if matches!(clip.name.as_str(), "fly" | "glide") {
-                rules.hover = Some([0.0, 250.0]);
+                rules.hover = vec![("*/*".to_string(), [0.0, 250.0])];
             }
-            let report = check_clip(&set, id, &rules, Some(lod0));
+            let report = check_clip(&set, name, id, &rules, Some(lod0));
             assert!(
-                report.ok(),
+                report.passed(),
                 "{name}.{} failed check_clip:\n{report:#?}",
                 clip.name
             );
@@ -261,8 +264,8 @@ fn posed_positions(model: &specula_model::Model, anims_text: &str, clip_name: &s
     let set = AnimSet::load(anims_text, skel.clone()).unwrap();
     let id = set.id(clip_name).unwrap_or_else(|| panic!("clip '{clip_name}' not found"));
     let clip = set.clip(id);
-    let mut pose = Pose::rest(&skel);
-    clip.sample(frac_t * clip.duration, &skel, &mut pose);
+    let mut pose = skel.rest_pose();
+    blend::sample(&skel, clip, set.track_bones(id), frac_t * clip.duration, Base::Rest, &mut pose);
     let mut world = Vec::new();
     let mut skin = Vec::new();
     skel.model_space(&pose, &mut world);
@@ -554,6 +557,9 @@ fn render_stage_c_and_b_capture_sheets_when_requested() {
     let Ok(dir_env) = std::env::var("SPECULA_P5_CAPTURES") else {
         return;
     };
+    if dir_env.trim().is_empty() {
+        return;
+    }
     let out_dir = PathBuf::from(dir_env);
     std::fs::create_dir_all(&out_dir).expect("create SPECULA_P5_CAPTURES dir");
 

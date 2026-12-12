@@ -385,29 +385,29 @@ impl Plan for Bird {
             BeakForm::Conical => {
                 // Sturdy corvid bill with slight dorsal decurve.
                 let br = (0.34 * head_r).max(0.004);
-                beak.station([0.0, h_fore[1] - 0.02 * beak_l, h_fore[2] + 0.38 * beak_l], 0.72 * br, 0.82 * br, 0.18, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.06 * beak_l, h_fore[2] + 0.74 * beak_l], 0.40 * br, 0.48 * br, 0.14, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.12 * beak_l, h_fore[2] + beak_l], 0.12 * br, 0.14 * br, 0.10, &[("head", 1.0)]);
+                beak.station([0.0, h_fore[1] - 0.02 * beak_l, h_fore[2] + 0.38 * beak_l], 0.72 * br, 0.82 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.06 * beak_l, h_fore[2] + 0.74 * beak_l], 0.40 * br, 0.48 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.12 * beak_l, h_fore[2] + beak_l], 0.12 * br, 0.14 * br, None, &[("head", 1.0)]);
             }
             BeakForm::Hooked => {
                 // Deep strong raptor beak hooking sharply downward at the tip.
                 let br = (0.42 * head_r).max(0.005);
-                beak.station([0.0, h_fore[1] + 0.02 * beak_l, h_fore[2] + 0.36 * beak_l], 0.68 * br, 0.98 * br, 0.22, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.10 * beak_l, h_fore[2] + 0.72 * beak_l], 0.44 * br, 0.68 * br, 0.16, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.36 * beak_l, h_fore[2] + 0.96 * beak_l], 0.12 * br, 0.18 * br, 0.10, &[("head", 1.0)]);
+                beak.station([0.0, h_fore[1] + 0.02 * beak_l, h_fore[2] + 0.36 * beak_l], 0.68 * br, 0.98 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.10 * beak_l, h_fore[2] + 0.72 * beak_l], 0.44 * br, 0.68 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.36 * beak_l, h_fore[2] + 0.96 * beak_l], 0.12 * br, 0.18 * br, None, &[("head", 1.0)]);
             }
             BeakForm::Flat => {
                 // Broad flattened spatulate waterfowl bill.
                 let br = (0.46 * head_r).max(0.005);
-                beak.station([0.0, h_fore[1] - 0.08 * head_r, h_fore[2] + 0.35 * beak_l], 0.92 * br, 0.48 * br, 0.45, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.14 * head_r, h_fore[2] + 0.72 * beak_l], 0.96 * br, 0.36 * br, 0.50, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.16 * head_r, h_fore[2] + beak_l], 0.64 * br, 0.22 * br, 0.42, &[("head", 1.0)]);
+                beak.station([0.0, h_fore[1] - 0.08 * head_r, h_fore[2] + 0.35 * beak_l], 0.92 * br, 0.48 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.14 * head_r, h_fore[2] + 0.72 * beak_l], 0.96 * br, 0.36 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.16 * head_r, h_fore[2] + beak_l], 0.64 * br, 0.22 * br, None, &[("head", 1.0)]);
             }
             BeakForm::Broad => {
                 // Short broad flattened ratite bill.
                 let br = (0.44 * head_r).max(0.006);
-                beak.station([0.0, h_fore[1] - 0.06 * head_r, h_fore[2] + 0.45 * beak_l], 0.88 * br, 0.46 * br, 0.40, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.10 * head_r, h_fore[2] + beak_l], 0.44 * br, 0.22 * br, 0.35, &[("head", 1.0)]);
+                beak.station([0.0, h_fore[1] - 0.06 * head_r, h_fore[2] + 0.45 * beak_l], 0.88 * br, 0.46 * br, None, &[("head", 1.0)])
+                    .station([0.0, h_fore[1] - 0.10 * head_r, h_fore[2] + beak_l], 0.44 * br, 0.22 * br, None, &[("head", 1.0)]);
             }
         }
         b.branch(beak);
@@ -420,22 +420,22 @@ impl Plan for Bird {
             WingForm::Waterfowl => (0.26 * tail_l, (0.08 * body_d).max(0.004), 0.04 * tail_l),
             WingForm::Ratite => (0.36 * body_w, (0.24 * body_d).max(0.015), -0.28 * tail_l),
         };
-        tail.station([0.0, rump[1] + 0.25 * droop, rump[2] - 0.28 * tail_l], 0.55 * fan_w, 1.30 * fan_t, 0.20, &[("pelvis", 0.35), ("tail", 0.65)])
-            .station([0.0, rump[1] + 0.65 * droop, rump[2] - 0.68 * tail_l], 0.92 * fan_w, 0.90 * fan_t, 0.24, &[("tail", 1.0)])
-            .station([0.0, rump[1] + droop, rump[2] - tail_l], if flightless { 0.55 * fan_w } else { fan_w }, 0.45 * fan_t, 0.22, &[("tail", 1.0)]);
+        tail.station([0.0, rump[1] + 0.25 * droop, rump[2] - 0.28 * tail_l], 0.55 * fan_w, 1.30 * fan_t, None, &[("pelvis", 0.35), ("tail", 0.65)])
+            .station([0.0, rump[1] + 0.65 * droop, rump[2] - 0.68 * tail_l], 0.92 * fan_w, 0.90 * fan_t, None, &[("tail", 1.0)])
+            .station([0.0, rump[1] + droop, rump[2] - tail_l], if flightless { 0.55 * fan_w } else { fan_w }, 0.45 * fan_t, None, &[("tail", 1.0)]);
         b.branch(tail);
 
         // --- 8. Mirrored swept feathered wings (`Attach::Patch` on upper chest shoulder, rows 5..7, col 2..3) ---
         let mean_chord = (wing_area / wingspan.max(0.04)).clamp(0.10 * wingspan, 0.48 * body_l.max(0.18 * wingspan));
         let chord = if flightless { 0.42 * body_d } else { mean_chord };
-        let mut wing = BranchBuilder::patch("wing", 5, 2, 2, 1, "body", "coat");
+        let mut wing = BranchBuilder::patch("wing", true, 5, 2, 2, 1, "body", "coat");
         if flightless {
             // Plumed vestigial folded wings hugging the flanks: parallel-transporting the shoulder
             // patch backward along -Z maps `ru` to lateral X thickness and `rv` to vertical height.
             let t0 = (0.12 * body_w).max(0.015);
-            wing.station(lerp3(w_sh, w_el, 0.65), t0, 0.52 * chord, 0.18, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
-                .station(w_wr, 0.85 * t0, 0.58 * chord, 0.16, &[("wing_upper_l", 0.40), ("wing_lower_l", 0.60)])
-                .station(w_ti, 0.45 * t0, 0.32 * chord, 0.12, &[("wing_tip_l", 1.0)]);
+            wing.station(lerp3(w_sh, w_el, 0.65), t0, 0.52 * chord, None, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
+                .station(w_wr, 0.85 * t0, 0.58 * chord, None, &[("wing_upper_l", 0.40), ("wing_lower_l", 0.60)])
+                .station(w_ti, 0.45 * t0, 0.32 * chord, Some("underside"), &[("wing_tip_l", 1.0)]);
         } else {
             let (mid_c, hand_c, tip_c) = match wing_form {
                 WingForm::Soaring => (0.68, 0.52, 0.26),
@@ -445,11 +445,11 @@ impl Plan for Bird {
             };
             let t_base = (0.14 * chord).max(0.004);
             let w_mid_tip = lerp3(w_wr, w_ti, 0.52);
-            wing.station(lerp3(w_sh, w_el, 0.55), 0.62 * chord, t_base, 0.18, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
-                .station(w_el, mid_c * chord, 0.78 * t_base, 0.16, &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
-                .station(w_wr, (0.86 * mid_c) * chord, 0.56 * t_base, 0.14, &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
-                .station(w_mid_tip, hand_c * chord, 0.36 * t_base, 0.12, &[("wing_tip_l", 1.0)])
-                .station(w_ti, tip_c * chord, 0.20 * t_base, 0.10, &[("wing_tip_l", 1.0)]);
+            wing.station(lerp3(w_sh, w_el, 0.55), 0.62 * chord, t_base, None, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
+                .station(w_el, mid_c * chord, 0.78 * t_base, None, &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
+                .station(w_wr, (0.86 * mid_c) * chord, 0.56 * t_base, None, &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
+                .station(w_mid_tip, hand_c * chord, 0.36 * t_base, None, &[("wing_tip_l", 1.0)])
+                .station(w_ti, tip_c * chord, 0.20 * t_base, None, &[("wing_tip_l", 1.0)]);
         }
         b.branch(wing);
 
@@ -457,13 +457,13 @@ impl Plan for Bird {
         let thigh_r = (0.24 * body_w).max(0.008);
         let shin_r = (0.14 * body_w).max(0.005);
         let tarsus_r = (0.068 * body_w).max(0.0035);
-        let mut leg = BranchBuilder::patch("leg", 2, 5, 2, 2, "leg", "claw");
-        leg.station(lerp3(hip, knee, 0.55), 1.05 * thigh_r, 0.90 * thigh_r, 0.10, &[("pelvis", 0.25), ("thigh_l", 0.75)])
-            .station(knee, 0.85 * shin_r, 0.85 * shin_r, 0.08, &[("thigh_l", 0.45), ("shin_l", 0.55)])
-            .station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, 0.06, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
-            .station(lerp3(ankle, foot_j, 0.55), 0.90 * tarsus_r, 0.90 * tarsus_r, 0.06, &[("tarsus_l", 1.0)])
-            .station(foot_j, 1.15 * foot_rad, 0.90 * foot_rad, 0.20, &[("foot_l", 1.0)])
-            .digits(foot_l, toe_rad, [0.0, -0.02, 1.0]);
+        let mut leg = BranchBuilder::patch("leg", true, 2, 5, 2, 2, "leg", "claw");
+        leg.station(lerp3(hip, knee, 0.55), 1.05 * thigh_r, 0.90 * thigh_r, Some("coat"), &[("pelvis", 0.25), ("thigh_l", 0.75)])
+            .station(knee, 0.85 * shin_r, 0.85 * shin_r, Some("coat"), &[("thigh_l", 0.45), ("shin_l", 0.55)])
+            .station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, None, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
+            .station(lerp3(ankle, foot_j, 0.55), 0.90 * tarsus_r, 0.90 * tarsus_r, None, &[("tarsus_l", 1.0)])
+            .station(foot_j, 1.15 * foot_rad, 0.90 * foot_rad, None, &[("foot_l", 1.0)])
+            .digits(foot_l, toe_rad, 0.32, [0.0, -0.02, 1.0], Some("claw"), &[("foot_l", 1.0)]);
         b.branch(leg);
 
         // --- 10. Paired eye spheres ---

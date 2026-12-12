@@ -40,13 +40,13 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern {
         name: "biped_walk",
         phases: &[("l", 0.0), ("r", 0.50)],
-        source: "Gatesy and Biewener 1991, J Zool 224:127; Abourachid and Renous 2000 (research C3 7): symmetric alternating avian biped stride",
+        source: "Clark 1975; Verstappen, Aerts and Van Damme 2000; Andrada et al. 2015 (research C3 7): symmetric alternating avian biped stride",
         walk: true,
     },
     Pattern {
         name: "hop",
         phases: &[("l", 0.0), ("r", 0.0)],
-        source: "Verstappen and Aerts 2000; Provini et al. 2012 (research C3 7): synchronous saltatorial passerine hop",
+        source: "Clark 1975; Verstappen, Aerts and Van Damme 2000; Provini and Hoefling 2020 (research C3 7): synchronous saltatorial passerine hop",
         walk: false,
     },
 ];

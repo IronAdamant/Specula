@@ -4,7 +4,7 @@
   "plan": "chain",
   "about": "a pelagic shark with a tall swept dorsal fin, wing-like pectorals, heterocercal tail and thunniform swimming",
   "aliases": ["carcharhinus", "dogfish"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "body_form": "shark",
   "undulation": "thunniform",
   "size": {

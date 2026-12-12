@@ -4,7 +4,7 @@
   "plan": "bird",
   "about": "a golden eagle raptor with a hooked beak, broad soaring wings, gliding bank and bipedal walk",
   "aliases": ["aquila", "raptor", "hawk"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "wing_form": "soaring",
   "beak_form": "hooked",
   "flight": "soaring",
@@ -84,7 +84,7 @@
     "walk": {
       "pattern": "biped_walk",
       "froude": 0.15,
-      "source": "Clark 1975 (docs/research/library/C3-birds.md 7): alternating terrestrial raptor walk"
+      "own": "alternating terrestrial raptor walk anchored to Clark 1975 and Andrada et al. 2015 (C3 7) with slow-walk Froude number from C2 2"
     },
     "idle": {
       "own": "perched raptor idle with folded wings (C3 5)"

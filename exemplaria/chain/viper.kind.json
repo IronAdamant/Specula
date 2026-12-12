@@ -4,7 +4,7 @@
   "plan": "chain",
   "about": "a heavy-bodied terrestrial viper with a triangular head and lateral-undulation slither",
   "aliases": ["snake", "serpent", "adder"],
-  "licence": "CC0-1.0",
+  "licence": "MIT OR Apache-2.0",
   "body_form": "snake",
   "undulation": "lateral_undulation",
   "size": {
@@ -35,7 +35,7 @@
     },
     "tail_share": {
       "share": 0.16,
-      "source": "Szyndlar and Georgalis 2023 (docs/research/library/R7-2E-chains.md Q23): snake caudal vertebrae 0.13-0.24 of total; Jayne 2020, Integr Comp Biol 60:156 (C5 3.1)"
+      "own": "viperid tail share anchored to Szyndlar and Georgalis 2023 non-caenophidian caudal vertebra ratios 0.13-0.24 (R7-2E Q23, R7-CHECK-animals) and Jayne 2020 (C5 3.1)"
     },
     "fin_span": {
       "share": 0.01,
