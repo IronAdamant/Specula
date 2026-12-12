@@ -75,7 +75,7 @@ const TOP_ABOUT: &[(&str, &str)] = &[
     ("lods", "ratios of further levels of detail, e.g. [0.5, 0.25] (at most 4)"),
     ("collider", "none, aabb, capsule or convex_hull (the default)"),
     ("smooth_angle", "degrees under which neighbouring faces shade as one surface (default 30; a faceted library solid, a gem or a polyhedron, keeps its facets)"),
-    ("rig", "bones, for a model that moves"),
+    ("rig", "bones, figure or homo"),
     ("parts", "the list of parts (required): each a shape, an include or a generator, with a material"),
     ("finish", "operations applied to the whole model after its parts, as a part's ops"),
     ("textures", "{name: a texture graph}: procedural textures a part names by `texture`"),

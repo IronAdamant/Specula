@@ -32,6 +32,7 @@
 
 use crate::caro;
 use crate::dmath::floor_f64;
+use crate::math3::V3;
 
 /// The most bones a tree may have: a rig's (`rig.rs`), whose bone indices are `u8`.
 pub const MAX_BONES: usize = 255;
@@ -41,6 +42,15 @@ pub const MAX_PARTS: usize = caro::MAX_PARTS;
 pub const MAX_CHILDREN: usize = caro::MAX_PARTS;
 /// The most bones a vertex is bound to after reduction.
 pub const MAX_INFLUENCES: usize = 4;
+/// Work units ([`crate::work`], ≈ ns on one reference core) charged per vertex bound by
+/// [`bind_positions`]: evaluating every part's undivided value and propagating masses down the
+/// bone tree.
+pub const CUTIS_VERTEX: u64 = 3_000;
+
+/// Work units [`bind_positions`] charges for `vertices` vertices.
+pub fn bind_positions_work(vertices: usize) -> u64 {
+    (vertices as u64).saturating_mul(CUTIS_VERTEX)
+}
 
 /// Why the rule refused its input: a code, the bone or part it is about, and the number that
 /// failed.
@@ -48,7 +58,8 @@ pub const MAX_INFLUENCES: usize = 4;
 pub struct CutisError {
     /// `no_bones`, `too_many_bones`, `widths_length`, `bad_width`, `parent_out_of_range`,
     /// `root_count`, `cycle`, `too_many_children`, `too_many_parts`, `unmapped_part`,
-    /// `part_on_root`, `parts_count`, `parts_out_of_order`, `bad_value` or `no_finite_value`.
+    /// `part_on_root`, `parts_count`, `parts_out_of_order`, `bad_value`, `no_finite_value`,
+    /// `work_limit` or `cancelled`.
     pub code: &'static str,
     /// The bone the refusal is about, where it is one (`None` with `bad_width` is the sibling
     /// width).
@@ -453,6 +464,204 @@ pub fn weights(values: &[(usize, f32, f32, f32)], map: &[usize], tree: &Tree) ->
         units[i] = s.1.min(255) as u8;
     }
     Ok(Weights { raw, reduced, bones, units, influences, tau, denominator, five_way })
+}
+
+/// Reusable scratch buffers for [`bind_positions`] so binding a whole mesh performs zero per-vertex
+/// allocations while computing the exact same floating-point operations as [`weights`].
+struct BindScratch {
+    own: Vec<f64>,
+    sub: Vec<f64>,
+    mass: Vec<f64>,
+    raw: Vec<f64>,
+    reduced: Vec<f64>,
+    order: Vec<usize>,
+    slots: Vec<(usize, u32, f64)>,
+    by_rest: Vec<usize>,
+}
+
+impl BindScratch {
+    fn new(bones: usize) -> Self {
+        Self {
+            own: vec![f64::INFINITY; bones],
+            sub: vec![f64::INFINITY; bones],
+            mass: vec![0.0; bones],
+            raw: vec![0.0; bones],
+            reduced: vec![0.0; bones],
+            order: Vec::with_capacity(bones),
+            slots: Vec::with_capacity(MAX_INFLUENCES),
+            by_rest: Vec::with_capacity(MAX_INFLUENCES),
+        }
+    }
+
+    /// Evaluates one vertex's quantised `(bones, units)`, bit-identical to [`weights`].
+    fn bind_one(&mut self, values: &[(usize, f32, f32, f32)], map: &[usize], tree: &Tree, faults: Faults) -> Result<([u8; MAX_INFLUENCES], [u8; MAX_INFLUENCES]), CutisError> {
+        let n = tree.bones();
+        self.own.fill(f64::INFINITY);
+        let mut finite = false;
+        for (at, &(part, f, q, _)) in values.iter().enumerate() {
+            if part != at {
+                return Err(fail("parts_out_of_order", None, Some(part), Some(at as f64)));
+            }
+            let read = if faults.f_for_q { f } else { q };
+            if read.is_nan() || read == f32::NEG_INFINITY {
+                return Err(fail("bad_value", Some(map[at]), Some(at), Some(f64::from(read))));
+            }
+            let mut v = f64::from(read);
+            if faults.culled.is_some_and(|reach| v > reach) {
+                v = f64::INFINITY;
+            }
+            finite |= v.is_finite();
+            let b = map[at];
+            self.own[b] = self.own[b].min(v);
+        }
+        if !finite {
+            return Err(fail("no_finite_value", None, None, None));
+        }
+
+        // Subtree values, children before parents.
+        self.sub.copy_from_slice(&self.own);
+        for &b in tree.down.iter().rev() {
+            for &c in &tree.children[b] {
+                self.sub[b] = self.sub[b].min(self.sub[c]);
+            }
+        }
+
+        // Masses down the tree.
+        let sibling = if faults.sibling_zero { 0.0 } else { tree.sibling };
+        let root = tree.root();
+        self.mass.fill(0.0);
+        self.mass[root] = 1.0;
+        self.raw.fill(0.0);
+        let mut kid = [0.0f64; MAX_CHILDREN];
+        let mut share = [0.0f64; MAX_CHILDREN];
+        for &b in &tree.down {
+            let m = self.mass[b];
+            let kids = &tree.children[b];
+            if kids.is_empty() {
+                self.raw[b] = m;
+                continue;
+            }
+            let k = kids.len();
+            for (v, &c) in kid.iter_mut().zip(kids) {
+                *v = self.sub[c];
+            }
+            let joined = caro::join_shares_of(&kid[..k], sibling, &mut share[..k]);
+            let alpha = if b == root {
+                0.0
+            } else {
+                let mut pair = [0.0f64; 2];
+                let children = if faults.least_child { kid[..k].iter().copied().fold(f64::INFINITY, f64::min) } else { joined };
+                caro::join_shares_of(&[self.own[b], children], tree.width[b], &mut pair);
+                pair[0]
+            };
+            self.raw[b] = m * alpha;
+            let rest = m * (1.0 - alpha);
+            for (&c, &g) in kids.iter().zip(&share[..k]) {
+                self.mass[c] = rest * g;
+            }
+        }
+
+        // Four influences.
+        self.order.clear();
+        self.order.extend((0..n).filter(|&b| self.raw[b] > 0.0));
+        self.order.sort_by(|&a, &b| self.raw[b].total_cmp(&self.raw[a]).then(a.cmp(&b)));
+        let influences = self.order.len();
+        self.reduced.fill(0.0);
+        if influences <= MAX_INFLUENCES {
+            self.reduced.copy_from_slice(&self.raw);
+        } else if faults.no_tau {
+            let sum: f64 = self.order[..MAX_INFLUENCES].iter().map(|&b| self.raw[b]).sum();
+            for &b in &self.order[..MAX_INFLUENCES] {
+                self.reduced[b] = self.raw[b] / sum;
+            }
+        } else {
+            let tau = self.raw[self.order[if faults.tau_fourth { MAX_INFLUENCES - 1 } else { MAX_INFLUENCES }]];
+            let sum: f64 = self.order.iter().map(|&b| (self.raw[b] - tau).max(0.0)).sum();
+            if sum > 0.0 {
+                for &b in &self.order {
+                    self.reduced[b] = (self.raw[b] - tau).max(0.0) / sum;
+                }
+            } else {
+                for &b in &self.order[..MAX_INFLUENCES] {
+                    self.reduced[b] = 0.25;
+                }
+            }
+        }
+
+        // Quantised by largest remainders, ties by bone order.
+        self.slots.clear();
+        for (b, &w) in self.reduced.iter().enumerate() {
+            if w > 0.0 {
+                let x = 255.0 * w;
+                let whole = floor_f64(x);
+                self.slots.push((b, whole as u32, x - whole));
+            }
+        }
+        if !faults.unfixed && !self.slots.is_empty() {
+            let given: u32 = self.slots.iter().map(|s| s.1).sum();
+            let mut left = 255u32.saturating_sub(given);
+            self.by_rest.clear();
+            self.by_rest.extend(0..self.slots.len());
+            self.by_rest.sort_by(|&i, &j| self.slots[j].2.total_cmp(&self.slots[i].2).then(self.slots[i].0.cmp(&self.slots[j].0)));
+            let mut at = 0;
+            while left > 0 {
+                let idx = self.by_rest[at % self.by_rest.len()];
+                self.slots[idx].1 += 1;
+                left -= 1;
+                at += 1;
+            }
+        }
+        self.slots.retain(|s| s.1 > 0);
+        self.slots.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut bones = [0u8; MAX_INFLUENCES];
+        let mut units = [0u8; MAX_INFLUENCES];
+        for (i, s) in self.slots.iter().take(MAX_INFLUENCES).enumerate() {
+            bones[i] = s.0 as u8;
+            units[i] = s.1.min(255) as u8;
+        }
+        Ok((bones, units))
+    }
+}
+
+/// Quantised skinning buffers `(joints, weights)` for a mesh, matching `MeshData`.
+pub type BoundSkin = (Vec<[u8; 4]>, Vec<[u8; 4]>);
+
+/// Species-agnostic skin binding for a mesh's `positions`: evaluates each vertex on `flesh` via
+/// [`caro::Flesh::part_values_undivided`] and propagates masses down `tree` using part→bone `map`.
+///
+/// Charges [`CUTIS_VERTEX`] work units per vertex against [`crate::work::MAX_BUILD`] (checked up
+/// front, before allocating) and polls [`crate::work::cancelled`]. Every returned vertex has
+/// `units` summing to exactly 255, with bone 0 (the root) always having weight 0; results are
+/// bit-identical to calling [`weights`] per vertex.
+pub fn bind_positions(positions: &[V3], flesh: &caro::Flesh, map: &[usize], tree: &Tree) -> Result<BoundSkin, CutisError> {
+    let faults = faults();
+    tree.check_map(map)?;
+    if flesh.parts() != map.len() {
+        return Err(fail("parts_count", None, None, Some(flesh.parts() as f64)));
+    }
+    let work = bind_positions_work(positions.len());
+    if work > crate::work::MAX_BUILD {
+        return Err(fail("work_limit", None, None, Some(work as f64)));
+    }
+    if crate::work::cancelled() {
+        return Err(fail("cancelled", None, None, None));
+    }
+    let mut joints = Vec::with_capacity(positions.len());
+    let mut weights_out = Vec::with_capacity(positions.len());
+    let mut scratch = BindScratch::new(tree.bones());
+    for (idx, &p) in positions.iter().enumerate() {
+        if idx & 255 == 0 && crate::work::cancelled() {
+            return Err(fail("cancelled", None, None, None));
+        }
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+            return Err(fail("bad_value", None, None, None));
+        }
+        let values = flesh.part_values_undivided(p);
+        let (bones, units) = scratch.bind_one(&values, map, tree, faults)?;
+        joints.push(bones);
+        weights_out.push(units);
+    }
+    Ok((joints, weights_out))
 }
 
 #[cfg(test)]
@@ -1101,5 +1310,33 @@ mod tests {
                 assert!(w.raw[map[own]] < 1.0, "{near:?}");
             }
         }
+    }
+
+    #[test]
+    fn bind_positions_matches_weights_and_checks_bounds() {
+        let ring = |t: f32, r: f32| [t, r, r];
+        let bones = vec![
+            caro::Bone { forms: Vec::new(), head: [0.0, 0.0, 0.0], tail: [0.0, 0.5, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.1), ring(1.0, 0.08)] },
+            caro::Bone { forms: Vec::new(), head: [0.0, 0.5, 0.0], tail: [0.0, 1.0, 0.0], side: None, square: 2.0, sections: vec![ring(0.0, 0.08), ring(1.0, 0.06)] },
+        ];
+        let flesh = caro::Flesh::jointed(&bones, &[], 0.02, 0.05, &caro::joints_of(&bones, &[None, Some(0)])).unwrap();
+        let tree = Tree::new(&[None, Some(0), Some(1)], &[0.0, 0.03, 0.0], 0.02).unwrap();
+        let map = [1, 2];
+        let pts = [[0.09, 0.25, 0.0], [0.0, 0.5, 0.08], [0.0, 0.75, -0.07], [0.0, 1.04, 0.0], [-0.08, 0.49, 0.01]];
+        let (j, w) = bind_positions(&pts, &flesh, &map, &tree).unwrap();
+        assert_eq!(j.len(), pts.len());
+        assert_eq!(w.len(), pts.len());
+        for (i, &p) in pts.iter().enumerate() {
+            let ref_w = weights(&flesh.part_values_undivided(p), &map, &tree).unwrap();
+            assert_eq!(j[i], ref_w.bones, "vertex {i} joints mismatch");
+            assert_eq!(w[i], ref_w.units, "vertex {i} weights mismatch");
+            assert_eq!(w[i].iter().map(|&u| u32::from(u)).sum::<u32>(), 255);
+            for k in 0..MAX_INFLUENCES {
+                assert!(w[i][k] == 0 || j[i][k] != 0, "root bone 0 got positive weight at vertex {i}");
+            }
+        }
+        // Empty positions still validate map and part count.
+        assert_eq!(bind_positions(&[], &flesh, &[1], &tree).unwrap_err().code, "parts_count");
+        assert_eq!(bind_positions(&[[f32::NAN, 0.0, 0.0]], &flesh, &map, &tree).unwrap_err().code, "bad_value");
     }
 }

@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod animator;
+pub mod bend;
 pub mod blend;
 pub mod checks;
 pub mod clip;

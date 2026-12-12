@@ -27,7 +27,7 @@
 //!
 //! Body parts are named bones: `pelvis`, `spine` (list, lower first), `head`, `legs`
 //! (`{thigh, shin, foot, phase, lift, foot_pitch, z, ankle_y}`), `arms`
-//! (`{upper, fore, phase, swing, bend, roll, lag}`). Angles are degrees about the model axes
+//! (`{upper, fore, phase, swing, bend, roll, lag, adduct}`). Angles are degrees about the model axes
 //! (rest frames are model-aligned): +X pitches forward/down (bends knees, nods, opens jaws),
 //! −X swings a hanging arm forward. Generators need a skeleton with model-aligned rest frames
 //! (every recipe rig).
@@ -132,6 +132,7 @@ struct Arm {
     bend: f32,
     roll: f32,
     lag: f32,
+    adduct: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -360,8 +361,9 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool) -> Result<Body, AnimE
                 bend: ao.num("bend", 0.0, -180.0, 180.0)?,
                 roll: ao.num("roll", 0.0, -180.0, 180.0)?,
                 lag: ao.num("lag", 0.0, 0.0, 1.0)?,
+                adduct: ao.num("adduct", 0.0, -180.0, 180.0)?,
             };
-            ao.finish("upper, fore, phase, swing, bend, roll, lag")?;
+            ao.finish("upper, fore, phase, swing, bend, roll, lag, adduct")?;
             body.arms.push(arm);
         }
     }

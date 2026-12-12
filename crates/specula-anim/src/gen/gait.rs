@@ -65,7 +65,14 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         }
         for a in &body.arms {
             let c = cos_turns(s - a.phase - a.lag);
-            f.rot(a.upper, qeuler([-a.swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]));
+            let q = qeuler([-a.swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]);
+            let q = if a.adduct != 0.0 {
+                let side = if skel.heads[a.upper][0] < 0.0 { -1.0 } else { 1.0 };
+                qmul(q, qaxis([0.0, 0.0, 1.0], -a.adduct * side))
+            } else {
+                q
+            };
+            f.rot(a.upper, q);
             if let Some(fo) = a.fore {
                 f.rot(fo, qaxis([1.0, 0.0, 0.0], -a.bend * (0.7 + 0.3 * c)));
             }
