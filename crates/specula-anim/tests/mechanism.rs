@@ -1522,7 +1522,7 @@ fn random_clip(draw: &mut Draw) -> (Skeleton, Clip, Vec<u16>) {
             bones.push(b as u16);
         }
     }
-    let clip = Clip { name: "random".into(), duration, looping, distance: 0.0, tracks, curves: Vec::new(), events: Vec::new(), notes: Vec::new(), gait: None };
+    let clip = Clip { name: "random".into(), duration, looping, distance: 0.0, tracks, curves: Vec::new(), events: Vec::new(), notes: Vec::new(), gait: None, off_ground: false };
     (skel, clip, bones)
 }
 

@@ -37,5 +37,5 @@ pub(super) fn swing(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], du
     };
     let (frames, _) = solve_all(skel, body, &frames_make, times, true, "strike_pose")?;
     let events = vec![Event { name: event, time: (wu + st) * duration, data: String::new() }];
-    Ok(Out { looping: LoopMode::Once, distance: 0.0, events, curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping: LoopMode::Once, distance: 0.0, events, curves: Vec::new(), frames, gait: None, off_ground: false })
 }

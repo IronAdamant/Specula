@@ -988,6 +988,7 @@ struct Out {
     curves: Vec<Curve>,
     frames: Vec<Frame>,
     gait: Option<GaitMeta>,
+    off_ground: bool,
 }
 
 fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result<(Clip, u64), AnimError> {
@@ -1140,7 +1141,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
                     f
                 })
                 .collect();
-            Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None }
+            Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None, off_ground: false }
         }
         other => return Err(err("kind", AnimErrorCode::UnknownName, format!("unknown generator kind '{other}' ({})", KINDS.join(", ")))),
     };
@@ -1170,6 +1171,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         events: out.events,
         notes,
         gait: out.gait,
+        off_ground: out.off_ground,
     };
     clip.sort_events();
     clip.validate()?;

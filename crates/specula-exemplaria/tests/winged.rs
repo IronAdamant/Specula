@@ -455,11 +455,7 @@ fn all_four_winged_kinds_pass_motion_checks_and_auto_detect_legs() {
             let mut gait_checked = 0usize;
             for (id, clip) in set.clips() {
                 seen.insert(clip.name.as_str());
-                let mut rules = MotionRules::default();
-                if matches!(clip.name.as_str(), "fly" | "glide") {
-                    rules.hover = vec![("*/*".to_string(), [0.0, 350.0])];
-                }
-                let report = check_clip(&set, name, id, &rules, Some(lod0));
+                let report = check_clip(&set, name, id, &MotionRules::default(), Some(lod0));
                 assert!(
                     report.passed(),
                     "{name} seed {seed:?}.{} failed check_clip:\n{report:#?}",

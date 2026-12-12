@@ -187,26 +187,26 @@ impl Plan for Water {
         let (wave_h, wave_t, flow_speed, preset_code, preset_name) = match form {
             "coastal" => {
                 write_sea(w, span, cw, depth, st, ["#184f6e", "#267294", "#dff0f6"])?;
-                (st.hs, st.tp, st.phase_speed, 2.0, "lake")
+                (st.hs, st.tp, st.phase_speed, 2.0, "preset:lake")
             }
             "storm" => {
                 write_sea(w, span, cw, depth, st, ["#11283c", "#1d4460", "#ebf4f8"])?;
-                (st.hs, st.tp, st.phase_speed, 3.0, "murk")
+                (st.hs, st.tp, st.phase_speed, 3.0, "preset:murk")
             }
             "river" => {
                 write_river(w, span, cw, depth, slope, flow_v, s.seed.unwrap_or(0))?;
-                (st.hs.min(0.18), st.tp.min(1.5), flow_v, 4.0, "lake")
+                (st.hs.min(0.18), st.tp.min(1.5), flow_v, 4.0, "preset:lake")
             }
             "waterfall" => {
                 let (throw_m, impact_v, seq_ratio) = waterfall_jump(flow_v, drop_h, depth);
                 write_waterfall(w, span, cw, depth, drop_h, flow_v, throw_m, seq_ratio)?;
                 w.fact("throw_m", throw_m, "m");
                 w.fact("sequent_depth_ratio", seq_ratio, "ratio");
-                (0.25 * drop_h.min(2.0), (2.0 * drop_h / GRAVITY).sqrt(), impact_v, 5.0, "lake")
+                (0.25 * drop_h.min(2.0), (2.0 * drop_h / GRAVITY).sqrt(), impact_v, 5.0, "preset:lake")
             }
             _ => {
                 write_sea(w, span, cw, depth, st, ["#1f5f72", "#318094", "#cce4ea"])?;
-                (st.hs, st.tp, st.phase_speed, 1.0, "lake")
+                (st.hs, st.tp, st.phase_speed, 1.0, "preset:lake")
             }
         };
 
@@ -214,7 +214,7 @@ impl Plan for Water {
         w.fact("wave_period_s", wave_t, "s");
         w.fact("flow_speed_m_s", flow_speed, "m/s");
         w.fact("water_preset", preset_code, preset_name);
-        w.fact("beaufort", bft, "ratio");
+        w.fact("beaufort", bft, "Bft");
         Ok(())
     }
 }

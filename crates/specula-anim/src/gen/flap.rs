@@ -446,6 +446,7 @@ pub(super) fn flap(
         curves: Vec::new(),
         frames,
         gait: None,
+        off_ground: !is_grounded || tuck_legs,
     })
 }
 
@@ -532,5 +533,6 @@ pub(super) fn glide(
         curves: Vec::new(),
         frames,
         gait: None,
+        off_ground: true,
     })
 }

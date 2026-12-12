@@ -33,5 +33,5 @@ pub(super) fn recoil(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], d
         f
     };
     let (frames, _) = solve_all(skel, body, &make, times, !body.legs.is_empty(), "pose")?;
-    Ok(Out { looping: LoopMode::Once, distance: 0.0, events: vec![Event { name: event, time: 0.0, data: String::new() }], curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping: LoopMode::Once, distance: 0.0, events: vec![Event { name: event, time: 0.0, data: String::new() }], curves: Vec::new(), frames, gait: None, off_ground: false })
 }

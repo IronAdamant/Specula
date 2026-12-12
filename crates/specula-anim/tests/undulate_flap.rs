@@ -311,9 +311,9 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("recovery", Json::from("flexed")),
         ("tuck_legs", Json::from(true)),
     ]);
-    let fly_rules = MotionRules { hover: vec![("*/*".to_string(), [0.0, 200.0])], ..Default::default() };
-    let (fly_set, fly_id, fly_clip, fly_rep) = wrap_set_and_check(&skel, "bird", &fly_spec, &fly_rules);
-    assert!(fly_rep.passed(), "fly clip failed check_clip: {fly_rep:#?}");
+    let (fly_set, fly_id, fly_clip, fly_rep) = wrap_set_and_check(&skel, "bird", &fly_spec, &MotionRules::default());
+    assert!(fly_rep.passed(), "fly clip failed check_clip under default rules: {fly_rep:#?}");
+    assert!(fly_clip.off_ground, "airborne flap clip must set off_ground");
     let expected_freq = pennycuick_freq_hz(0.566, Some(0.91), Some(0.1378), 1.23, 1.0);
     let expected_dur = 1.0 / expected_freq;
     assert!((fly_clip.duration - expected_dur).abs() < 1e-3, "auto-duration {} != {}", fly_clip.duration, expected_dur);
@@ -358,8 +358,9 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
         ("dihedral", Json::from(8.0)),
         ("bank", Json::from(14.0)),
     ]);
-    let (glide_set, glide_id, glide_clip, glide_rep) = wrap_set_and_check(&skel, "bird", &glide_spec, &fly_rules);
-    assert!(glide_rep.passed(), "glide failed check_clip: {glide_rep:#?}");
+    let (glide_set, glide_id, glide_clip, glide_rep) = wrap_set_and_check(&skel, "bird", &glide_spec, &MotionRules::default());
+    assert!(glide_rep.passed(), "glide failed check_clip under default rules: {glide_rep:#?}");
+    assert!(glide_clip.off_ground, "glide clip must set off_ground");
     assert!(glide_clip.distance > 20.0, "glide should compute Alerstam cruise distance");
     let m_bank = eval_model(&glide_set, glide_id, 0.25 * glide_clip.duration);
     let tip_r = skel.find("wing_tip_r").unwrap();
@@ -370,4 +371,91 @@ fn flap_pennycuick_scaling_stroke_phases_fold_and_glide() {
     // Determinism check.
     assert_eq!(generate(&fly_spec, "", &skel).unwrap(), generate(&fly_spec, "", &skel).unwrap());
     assert_eq!(generate(&glide_spec, "", &skel).unwrap(), generate(&glide_spec, "", &skel).unwrap());
+}
+
+#[test]
+fn off_ground_checks_skip_floating_but_catch_penetration_and_honor_hover_band() {
+    let skel = bird_rig();
+    let fly_spec = Json::obj([
+        ("name", Json::from("fly")),
+        ("kind", Json::from("flap")),
+        ("body", Json::from("auto")),
+        ("mass_kg", Json::from(0.566)),
+        ("wingspan", Json::from(0.91)),
+        ("wing_area", Json::from(0.1378)),
+        ("tuck_legs", Json::from(true)),
+    ]);
+
+    // 1. Default rules: airborne flap passes, skips grounded foot_sliding/floating cleanly,
+    //    and still runs ground_penetration, loop_seam and root_drift.
+    let (fly_set, fly_id, fly_clip, def_rep) = wrap_set_and_check(&skel, "bird", &fly_spec, &MotionRules::default());
+    assert!(fly_clip.off_ground);
+    assert!(def_rep.passed(), "airborne flap must pass default MotionRules: {def_rep:#?}");
+    assert!(def_rep.skipped.iter().any(|s| s.starts_with("foot_sliding:") && s.contains("off-ground")), "{:?}", def_rep.skipped);
+    assert!(def_rep.skipped.iter().any(|s| s.starts_with("floating:") && s.contains("off-ground")), "{:?}", def_rep.skipped);
+    for ran in ["ground_penetration", "loop_seam", "root_drift"] {
+        assert!(def_rep.checks.iter().any(|c| c.check == ran && c.passed), "expected '{ran}' to run and pass: {def_rep:#?}");
+    }
+
+    // 2. JSON round-trip preserves off_ground: true (and omits it when false).
+    let rt_json = fly_clip.to_json();
+    assert_eq!(rt_json.get("off_ground").and_then(Json::as_bool), Some(true));
+    assert_eq!(Clip::from_json(&rt_json, "").unwrap(), fly_clip);
+
+    // 3. Grounded folded flap stays off_ground == false and still runs floating/foot_sliding.
+    let fold_spec = Json::obj([
+        ("name", Json::from("idle_folded")),
+        ("kind", Json::from("flap")),
+        ("body", Json::from("auto")),
+        ("duration", Json::from(2.4)),
+        ("fold", Json::from(1.0)),
+        ("tuck_legs", Json::from(false)),
+    ]);
+    let (_, _, fold_clip, fold_rep) = wrap_set_and_check(&skel, "bird", &fold_spec, &MotionRules::default());
+    assert!(!fold_clip.off_ground);
+    assert!(fold_clip.to_json().get("off_ground").is_none());
+    assert!(fold_rep.passed(), "grounded fold should pass: {fold_rep:#?}");
+    assert!(fold_rep.checks.iter().any(|c| c.check == "floating"), "grounded fold must run floating: {fold_rep:#?}");
+    assert!(fold_rep.checks.iter().any(|c| c.check == "foot_sliding"), "grounded fold must run foot_sliding: {fold_rep:#?}");
+
+    // 4. Explicit [motion.hover] band is still enforced on off_ground clips.
+    let in_band = MotionRules { hover: vec![("*/*".to_string(), [0.0, 200.0])], ..Default::default() };
+    let in_rep = check_clip(&fly_set, "bird", fly_id, &in_band, None);
+    assert!(in_rep.passed() && in_rep.checks.iter().any(|c| c.check == "hover"), "in-band hover should run and pass: {in_rep:#?}");
+    let out_band = MotionRules { hover: vec![("*/*".to_string(), [200.0, 400.0])], ..Default::default() };
+    let out_rep = check_clip(&fly_set, "bird", fly_id, &out_band, None);
+    assert!(!out_rep.passed() && out_rep.checks.iter().any(|c| c.check == "hover" && !c.passed), "out-of-band hover must fail: {out_rep:#?}");
+
+    // 5. Off-ground clips STILL catch ground_penetration when geometry dips below y = 0.
+    let low_clip = Json::obj([
+        ("name", Json::from("dip_below_ground")),
+        ("kind", Json::from("clip")),
+        ("duration", Json::from(0.5)),
+        ("loop", Json::from("loop")),
+        ("off_ground", Json::from(true)),
+        (
+            "tracks",
+            Json::arr([Json::obj([
+                ("bone", Json::from("pelvis")),
+                ("channel", Json::from("translation")),
+                ("interp", Json::from("linear")),
+                ("times", Json::arr([Json::from(0.0), Json::from(0.25), Json::from(0.5)])),
+                (
+                    "values",
+                    Json::arr([
+                        Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]),
+                        Json::arr([Json::from(0.0), Json::from(-0.25), Json::from(0.0)]),
+                        Json::arr([Json::from(0.0), Json::from(0.0), Json::from(0.0)]),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let (_, _, dip_clip, dip_rep) = wrap_set_and_check(&skel, "bird", &low_clip, &MotionRules::default());
+    assert!(dip_clip.off_ground);
+    assert!(!dip_rep.passed(), "off-ground clip dipping below y=0 must fail ground_penetration: {dip_rep:#?}");
+    assert!(
+        dip_rep.checks.iter().any(|c| c.check == "ground_penetration" && !c.passed),
+        "expected ground_penetration failure: {dip_rep:#?}"
+    );
 }

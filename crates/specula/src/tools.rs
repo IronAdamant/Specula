@@ -32,7 +32,8 @@ them with world_query (filters, paged) or world_list. Address an entity by id, p
 unique in the world. Entities carry tags, free-form props (game data), and physics collider/body components. \
 Every entity has a version: pass expect_version to world_set/world_delete so you never overwrite another agent's \
 newer change. Shape 'model' builds a procedural model from a recipe file (model_build reports on one without \
-spawning). 2D: shapes sprite (textured quads, sheets, flipbook animation, billboards), tilemap (layered tile grids; \
+spawning; exemplar_list and exemplar_take give measured sample assets across every plan). 2D: shapes sprite \
+(textured quads, sheets, flipbook animation, billboards; sprite_bake bakes a 3D model into an RGBA sprite sheet), tilemap (layered tile grids; \
 edit cells with tilemap_set, read them with tilemap_get) and shape2d (filled / stroked vector paths) live in the \
 entity's local XY plane (metres, +Y up); a 2D game looks at the world XY plane with sight_frame view_2d \
 (orthographic, down -Z). Entities can be hidden (visible: false) or put on the 'ui' layer (left out of captures); a hosted \

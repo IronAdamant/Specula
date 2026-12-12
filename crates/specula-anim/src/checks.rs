@@ -899,7 +899,7 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
     let band = rules.hover_band(&ctx.subject);
     match band {
         Some(band) => hover(&ctx, &s, band, mesh, &mut out),
-        None if clip.tracks.is_empty() || tracks.is_empty() => {}
+        None if clip.tracks.is_empty() || tracks.is_empty() || clip.off_ground => {}
         None => {
             if grounded {
                 foot_sliding(&ctx, &s, &tracks, &mut out);
@@ -914,6 +914,8 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
     }
     let none = if clip.tracks.is_empty() {
         Some("an empty clip (the rest pose)")
+    } else if clip.off_ground {
+        Some("an off-ground clip (airborne flight or aquatic swim; set [motion.hover] to check height band)")
     } else if tracks.is_empty() {
         Some("no feet found (a graph's feet, footstep events or bones named foot*)")
     } else {
@@ -1697,8 +1699,10 @@ pub fn check_state(g: Graphed, rig: &str, graph_name: &str, state: &str, params:
     let feet_off = st.ik.iter().any(|(i, w)| matches!(g.graph.ik[*i as usize].solver, crate::graph::Solver::Feet(_)) && *w == 0.0);
     let tracks = foot_tracks(g.set, &s, &feet, mesh);
     let once = !g.graph.node_loops[st.node.0 as usize];
+    let off_ground = !st_clips.is_empty() && st_clips.iter().all(|&c| g.set.clip(c).off_ground);
     match rules.hover_band(&ctx.subject) {
         Some(band) => hover(&ctx, &s, band, mesh, &mut out),
+        None if off_ground => {}
         None if feet_off => {
             // Off its feet (feet IK off): a climb or a leap still moves on its feet, a fall doesn't.
             let travels = st_clips.iter().any(|&c| {
@@ -1735,7 +1739,13 @@ pub fn check_state(g: Graphed, rig: &str, graph_name: &str, state: &str, params:
     if rules.hover_band(&ctx.subject).is_some() {
         skip_missing(&mut out, &[("hover", ""), ("ground_penetration", ""), ("joint_limits", NO_LIMITS)]);
     } else {
-        let why = if tracks.is_empty() { "no feet found (a graph's feet, footstep events or bones named foot*)" } else { "not measured for this state" };
+        let why = if off_ground {
+            "an off-ground state (airborne flight or aquatic swim; set [motion.hover] to check height band)"
+        } else if tracks.is_empty() {
+            "no feet found (a graph's feet, footstep events or bones named foot*)"
+        } else {
+            "not measured for this state"
+        };
         skip_missing(&mut out, &[("foot_sliding", why), ("floating", why), ("ground_penetration", ""), ("joint_limits", NO_LIMITS)]);
     }
     // The parameters may move the state on: say so (the checks then cover what played).
@@ -1987,6 +1997,7 @@ mod rotation_term_tests {
             events: Vec::new(),
             notes: Vec::new(),
             gait: None,
+            off_ground: false,
         };
         let mut set = AnimSet::new(skel);
         set.clips.push(Bound { clip, bones: vec![1], root_t: None });

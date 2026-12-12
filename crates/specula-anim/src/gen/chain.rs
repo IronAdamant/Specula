@@ -117,5 +117,5 @@ pub(super) fn chain(o: &mut Obj, set: &AnimSet, source: crate::set::ClipId, time
         }
         frames.push(f);
     }
-    Ok(Out { looping, distance: src.distance, events: src.events.clone(), curves: src.curves.clone(), frames, gait: src.gait.clone() })
+    Ok(Out { looping, distance: src.distance, events: src.events.clone(), curves: src.curves.clone(), frames, gait: src.gait.clone(), off_ground: src.off_ground })
 }

@@ -571,7 +571,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             })
             .collect(),
     });
-    Ok(Out { looping: LoopMode::Loop, distance: stride, events, curves: Vec::new(), frames, gait: gait_meta })
+    Ok(Out { looping: LoopMode::Loop, distance: stride, events, curves: Vec::new(), frames, gait: gait_meta, off_ground: false })
 }
 
 /// In-place 2-step pivot turn (`"style": "turn"`): pelvis turns smoothly by `turn_deg` around +Y
@@ -745,7 +745,7 @@ fn gait_turn(
             .collect(),
         None => Vec::new(),
     };
-    Ok(Out { looping, distance: 0.0, events, curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping, distance: 0.0, events, curves: Vec::new(), frames, gait: None, off_ground: false })
 }
 
 /// Original two-bone gait generator, preserved verbatim for bit-exact backward compatibility.
@@ -846,5 +846,5 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
         Some(nm) => footstep_events(body, skel, &phases, duration, &nm, 0.0),
         None => Vec::new(),
     };
-    Ok(Out { looping: LoopMode::Loop, distance: stride, events, curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping: LoopMode::Loop, distance: stride, events, curves: Vec::new(), frames, gait: None, off_ground: false })
 }

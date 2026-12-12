@@ -418,7 +418,7 @@ pub(super) fn mechanism(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32]
         }
         frames.push(f);
     }
-    Ok(Out { looping: LoopMode::Loop, distance, events: Vec::new(), curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping: LoopMode::Loop, distance, events: Vec::new(), curves: Vec::new(), frames, gait: None, off_ground: false })
 }
 
 /// A quaternion in f64, `[x, y, z, w]`.

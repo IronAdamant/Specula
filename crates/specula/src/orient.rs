@@ -244,14 +244,16 @@ impl Facts {
     }
 }
 
-/// The shape library's line (also the pointing line of a new project's notes).
+/// The built-in libraries' line (also the pointing line of a new project's notes).
 pub fn library_line() -> String {
     let count = |k: specula_formae::Kind| specula_formae::forms().iter().filter(|f| f.kind == k).count();
     format!(
-        "Shape library: {} plane figures, {} curves, {} solids and the measured human figure, by name: formae_list names them all (from a shell: specula call formae_list '{{}}'); formae_get NAME gives one to paste.",
+        "Libraries: {} plane figures, {} curves, {} solids and the measured human figure (specula call formae_list '{{}}'; formae_get NAME); {} sample assets across {} plans (exemplar_list, exemplar_get, exemplar_take).",
         count(specula_formae::Kind::Plane),
         count(specula_formae::Kind::Curve),
-        count(specula_formae::Kind::Solid)
+        count(specula_formae::Kind::Solid),
+        specula_exemplaria::library::ENTRIES.len(),
+        specula_exemplaria::plans::PLANS.len()
     )
 }
 
@@ -449,7 +451,7 @@ fn lines(f: &Facts, said: &str, kits: bool) -> (Vec<String>, Vec<String>) {
         first.push(if f.brief || f.how {
             "Read first: notes/brief.md, then notes/how.md (it names the rest).".to_owned()
         } else {
-            "Read first: project_catalog {} (what is here), then formae_list {} (what can be named).".to_owned()
+            "Read first: project_catalog {} (what is here), exemplar_list {} (sample assets) and formae_list {} (named shapes).".to_owned()
         });
         // (A kind on disk and left out of the store is said so, never "none": its count is in
         // the line of what is not in the store.)
@@ -482,7 +484,7 @@ fn lines(f: &Facts, said: &str, kits: bool) -> (Vec<String>, Vec<String>) {
             }
         });
     } else {
-        first.push("Read first: formae_list {} (what can be named), then tools_catalog {kits: true} (the tools by job).".to_owned());
+        first.push("Read first: tools_catalog {kits: true} (the tools by job), then the libraries below.".to_owned());
     }
     let mut rest: Vec<String> = Vec::new();
     rest.extend(unlisted_line(f));

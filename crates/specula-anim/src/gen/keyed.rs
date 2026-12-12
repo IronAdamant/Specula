@@ -83,5 +83,5 @@ pub(super) fn keyed(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], du
         f
     };
     let (frames, _) = solve_all(skel, body, &make, times, !body.legs.is_empty(), "keys")?;
-    Ok(Out { looping, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None, off_ground: false })
 }

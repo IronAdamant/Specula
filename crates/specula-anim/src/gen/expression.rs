@@ -250,5 +250,5 @@ pub(super) fn expression(
         frames.push(f);
     }
 
-    Ok(Out { looping, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None, off_ground: false })
 }

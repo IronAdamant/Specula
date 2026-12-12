@@ -527,5 +527,6 @@ pub(super) fn undulate(
         curves: Vec::new(),
         frames,
         gait: None,
+        off_ground: !mode.is_ground(),
     })
 }

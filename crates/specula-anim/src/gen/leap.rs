@@ -58,5 +58,5 @@ pub(super) fn leap(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     // `leap_apex` check measures against it.
     let mut events = vec![Event { name: "takeoff".into(), time: ant * duration, data: format!("{height}") }, Event { name: "land".into(), time: (ant + fl) * duration, data: String::new() }];
     events.extend(body.legs.iter().map(|l| Event { name: "footstep".into(), time: (ant + fl) * duration, data: skel.names[l.contact_bone].clone() }));
-    Ok(Out { looping: LoopMode::Once, distance, events, curves: Vec::new(), frames, gait: None })
+    Ok(Out { looping: LoopMode::Once, distance, events, curves: Vec::new(), frames, gait: None, off_ground: false })
 }
