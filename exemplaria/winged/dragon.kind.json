@@ -44,7 +44,7 @@
     },
     "wingspan": {
       "mean": 10.20,
-      "source": "Witton and Habib 2010, PLoS ONE 5:e13982 (docs/research/library/C4-bats-pterosaurs.md 5, C10-giant-extinct-animals.md C10-1, R7-2D-bats-winged.md Q20): reliable giant membrane-flyer upper span 10-11 m (Quetzalcoatlus northropi ~10.4 m)"
+      "own": "fantasy dragon wingspan chosen inside Witton and Habib 2010 reliable giant membrane-flyer bracket 10-11 m (PLoS ONE 5(11):e13982; docs/research/library/C4-bats-pterosaurs.md 5, R7-2D-bats-winged.md Q20)"
     },
     "wing_area": {
       "mean": 12.60,
@@ -52,15 +52,15 @@
     },
     "mass_kg": {
       "mean": 215.0,
-      "source": "Witton and Habib 2010, PLoS ONE 5:e13982 (docs/research/library/C4-bats-pterosaurs.md 5, C10-giant-extinct-animals.md C10-1, R7-2D-bats-winged.md Q20): 200-250 kg giant-flyer mass bracket"
+      "own": "fantasy dragon mass chosen inside Witton and Habib 2010 giant-flyer ceiling 200-250 kg (PLoS ONE 5(11):e13982; docs/research/library/C4-bats-pterosaurs.md 5, R7-2D-bats-winged.md Q20)"
     },
     "digit3_ratio": {
       "share": 2.03,
-      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species Neotropical bat median LD3/FL = 2.03 [1.36-2.45]"
+      "own": "adopted for fantasy dragon membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species bat median LD3/FL = 2.03"
     },
     "digit5_ratio": {
       "share": 1.43,
-      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species Neotropical bat median LD5/FL = 1.43 [0.99-1.72] for broad manoeuvrable wing chord"
+      "own": "adopted for fantasy dragon membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species bat median LD5/FL = 1.43"
     },
     "horn_or_ear_length": {
       "share": 0.28,
@@ -93,12 +93,12 @@
     "walk": {
       "pattern": "lateral_walk",
       "froude": 0.22,
-      "source": "Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3): four-legged lateral-sequence walk"
+      "own": "four-legged dragon walk anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
     },
     "trot": {
       "pattern": "trot",
       "froude": 0.85,
-      "source": "Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a): diagonal quadruped trot"
+      "own": "diagonal dragon trot anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
     },
     "fly": {
       "preset": "flexed",

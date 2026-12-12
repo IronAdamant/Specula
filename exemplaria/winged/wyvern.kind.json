@@ -44,7 +44,7 @@
     },
     "wingspan": {
       "mean": 7.20,
-      "own": "fantasy four-limbed wyvern wingspan chosen inside the large pterosaur 5.6-7.6 m bracket (Bennett 2001 in C10-1; Witton 2008 in docs/research/library/C4-bats-pterosaurs.md 3.3, 5)"
+      "own": "fantasy four-limbed wyvern wingspan chosen inside the large pterosaur span range between Anhanguera 4.01 m, Pteranodon 5.96 m and Quetzalcoatlus 9.64 m (Witton 2008 Table 4 and Witton and Habib 2010 in docs/research/library/C4-bats-pterosaurs.md 3.2, 3.3, 5)"
     },
     "wing_area": {
       "mean": 5.40,
@@ -52,15 +52,15 @@
     },
     "mass_kg": {
       "mean": 79.2,
-      "source": "Witton 2008 eq. 8, m = 0.551 * b^2.516 (docs/research/library/C4-bats-pterosaurs.md 3.3, 5): exact 79.2 kg prediction at 7.20 m wingspan"
+      "own": "derived via Witton 2008 eq. 8, m = 0.551 * b^2.516, from own 7.20 m wyvern wingspan (docs/research/library/C4-bats-pterosaurs.md 3.3, 5)"
     },
     "digit3_ratio": {
       "share": 2.01,
-      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): open-space aerial flyer Molossus LD3/FL = 2.01"
+      "own": "adopted for fantasy wyvern membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): open-space flyer Molossus LD3/FL = 2.01"
     },
     "digit5_ratio": {
       "share": 1.15,
-      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): fast open-air trawler/insectivore LD5/FL = 1.15 (BTP median 1.15, UAI 1.03)"
+      "own": "adopted for fantasy wyvern membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): fast trawler/aerial guild BTP median LD5/FL = 1.15"
     },
     "horn_or_ear_length": {
       "share": 0.24,

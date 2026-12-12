@@ -93,12 +93,12 @@
     "walk": {
       "pattern": "lateral_walk",
       "froude": 0.25,
-      "source": "Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3): four-legged feline-quadruped lateral walk"
+      "own": "four-legged griffin walk anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
     },
     "trot": {
       "pattern": "trot",
       "froude": 1.0,
-      "source": "Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a): diagonal quadruped trot"
+      "own": "diagonal griffin trot anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
     },
     "fly": {
       "preset": "flexed",

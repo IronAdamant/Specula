@@ -52,7 +52,7 @@
     },
     "mass_kg": {
       "mean": 0.079,
-      "source": "Witton 2008 eq. 15, M = 0.5088 * b^3.0294 over 102 bats (docs/research/library/C4-bats-pterosaurs.md 3.1): exact 0.079 kg prediction at 0.54 m span"
+      "own": "derived via Witton 2008 eq. 15, M = 0.5088 * b^3.0294 over 102 bats, from own 0.54 m Phyllostomus hastatus wingspan (docs/research/library/C4-bats-pterosaurs.md 3.1)"
     },
     "digit3_ratio": {
       "share": 1.82,

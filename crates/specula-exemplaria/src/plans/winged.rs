@@ -671,7 +671,7 @@ impl Plan for Winged {
                 let default_fr = if clip_name == "trot" { 0.90 } else if six_limb { 0.22 } else { 0.18 };
                 let pat = mot.pattern.as_deref().unwrap_or(default_pat);
                 let fr = mot.froude.unwrap_or(default_fr);
-                let lift = (0.20 * hip_drop).max(0.042);
+                let lift = (0.20 * hip_drop).max(0.032).min((0.45 * hip_drop).max(0.030));
                 let bounce = (0.025 * hip_drop).clamp(0.003, 0.08);
                 w.clip(Json::obj([
                     ("name", Json::from(clip_name)),
