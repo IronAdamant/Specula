@@ -814,6 +814,9 @@ pub struct SpherePartDef {
     pub iris_ratio: f64,
 }
 
+type BranchGroundProbe = (bool, String, Option<usize>, Vec<(D3, f64, f64)>, Option<(f64, f64, D3)>);
+type ExpandedRig = (Rig, BTreeMap<String, usize>, Vec<usize>, Vec<SkeletonBone>);
+
 /// Lightweight O(stations) geometry summary for subdiv-independent `ground_shift` parity between
 /// [`build_rig_only`] / [`BodyPlanRigData::build_rig`] and [`build_body`] with zero mesh work.
 #[derive(Clone, Debug, PartialEq)]
@@ -821,7 +824,7 @@ pub struct GroundProfile {
     /// `(center, ry_dn, scale_group)` for trunk sections.
     trunk: Vec<(D3, f64, String)>,
     /// `(is_end, scale_group, attach_row_mid, stations: Vec<(center, ru, rv)>, digits: Option<(len, rad, dir)>)`.
-    branches: Vec<(bool, String, Option<usize>, Vec<(D3, f64, f64)>, Option<(f64, f64, D3)>)>,
+    branches: Vec<BranchGroundProbe>,
     /// Explicit ground Y from optional `"ground_y"` JSON field (recorded at `base_sy` Y scale).
     explicit_y: Option<f64>,
     /// `overall * height` at parse time so outer `scale`/`scales` overrides scale `explicit_y`.
@@ -1383,7 +1386,7 @@ fn expand_rig(
     bones: &[BoneDef],
     tail_anchor: Option<D3>,
     ground_shift: f64,
-) -> Result<(Rig, BTreeMap<String, usize>, Vec<usize>, Vec<SkeletonBone>), PlanDataError> {
+) -> Result<ExpandedRig, PlanDataError> {
     let sides = match symmetry {
         Symmetry::Mirror { sides, .. } => Some((sides[0].as_str(), sides[1].as_str())),
         _ => None,

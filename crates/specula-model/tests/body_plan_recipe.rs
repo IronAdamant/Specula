@@ -429,7 +429,7 @@ fn generalized_analytic_skin_supports_40_bones_and_ancestor_folding() {
     .to_string();
 
     let model = build(&serpent_recipe, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
-    let serpent_data = BodyPlanData::from_json(&Json::parse(&serpent_recipe).unwrap().get("parts").unwrap().as_array().unwrap()[0].get("shape").unwrap().get("plan").unwrap()).expect("serpent data");
+    let serpent_data = BodyPlanData::from_json(Json::parse(&serpent_recipe).unwrap().get("parts").unwrap().as_array().unwrap()[0].get("shape").unwrap().get("plan").unwrap()).expect("serpent data");
     let serpent_direct = planum_data::build_body(&serpent_data, Some(0)).expect("direct serpent");
     assert_eq!(model.rig.as_ref().expect("40-bone rig"), &serpent_direct.rig, "serpent rig must match build_body bit-for-bit");
     assert_eq!(model.rig.as_ref().expect("40-bone rig").bones.len(), 40);
