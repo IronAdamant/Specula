@@ -37,11 +37,13 @@ carry primary-source citations or explicit `"own"` provenance on every number:
   all 74 kinds and 300 pinned rows reproduce bit-for-bit identically across runs and machines;
   `box_creature` stress coverage spans 2,368 models.
 - **Mesh & anatomical integrity across `[min, mean, max]` seeds:** dedicated integration suites
-  (`quadrupeds`, `chains_and_birds`, `arthropods`, `winged`, `machines`, `bipeds`, `env_libraries`)
-  verify LOD0–LOD2 watertightness (`0` open edges, `0` turned faces on closed solids), exact
-  rig-bone length agreement (`<= 1%` against drawn kind numbers), superellipse trunk/limb
-  cross-sections, terrain shapers (repose, caldera, strata, concave river) and water physics
-  (JONSWAP sea states, Beaufort force `Bft`, Manning flow, `preset:lake`/`preset:murk` labels).
+  (`quadrupeds`, `chains_and_birds`, `arthropods`, `winged`, `machines_and_skeleton`,
+  `people_and_humanoids`, `env_libraries`) verify LOD0–LOD2 watertightness (`0` open edges, `0`
+  turned faces on closed solids), exact rig-bone length agreement (`<= 1.0%` on quadrupeds,
+  chains, birds, arthropods, winged creatures and machines; `<= 1.5%` on `biped` stature/rig in
+  `people_and_humanoids`), superellipse trunk/limb cross-sections, terrain shapers (repose,
+  caldera, strata, concave river) and water physics (JONSWAP sea states, Beaufort force `Bft`,
+  Manning flow, `preset:lake`/`preset:murk` labels).
 - **Part 11b research pack unpacked:** `B6b-hair-fur-physics-supplement.md`,
   `B13-female-cross-sections.md` and `C11-quadruped-cross-sections.md` added under
   [docs/research/library/](../research/library/README.md) with zero doc-guard errors.
@@ -58,8 +60,8 @@ carry primary-source citations or explicit `"own"` provenance on every number:
   - `flap` & `glide`: Pennycuick (1996) wingbeat scaling, downstroke/upstroke wing fold
     (`flexed`, `tip_reversal`, `extended`), grounded perched Z-fold (`fold: 1.0`), and Alerstam
     soaring glide with banking and head stabilisation.
-  - `expression`: 29-bone FACS facial presets (`neutral`, `happy`, `angry`, `sad`, `surprised`,
-    `fear`, `disgust`) and visemes.
+  - `expression`: 29-bone FACS facial presets (`neutral`, `happy`, `angry`, `surprised`, `sad`,
+    `blink`, `talk`, with `talk` driving speech jaw motion) and visemes.
   - `mechanism`: wheeled rolling with Ackermann steering, rotors, articulated arm joints and 3D
     law-of-cosines pistons.
 - **Motion checks (`checks.rs`):**
