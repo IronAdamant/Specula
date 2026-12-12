@@ -1178,6 +1178,11 @@ pub struct Field {
 }
 
 impl Field {
+    /// Builds a `Field` from an already-constructed flesh and bone-name table.
+    pub(crate) fn from_parts(flesh: crate::caro::Flesh, names: Vec<String>) -> Field {
+        Field { flesh, names }
+    }
+
     /// The flesh, as a build meshes it.
     pub fn flesh(&self) -> &crate::caro::Flesh {
         &self.flesh
@@ -1187,6 +1192,146 @@ impl Field {
     /// mirrored bone's twin is `_r`), or `None` for a bone with no flesh or no such bone.
     pub fn part(&self, bone: &str) -> Option<usize> {
         part_named(&self.flesh, &self.names, bone)
+    }
+}
+
+/// Why [`Homo::build_bound`] refused to build a person end-to-end.
+#[derive(Clone, Debug)]
+pub enum BuildPersonError {
+    /// The rig failed validation.
+    Rig(crate::rig::RigError),
+    /// Building the field failed.
+    Recipe(crate::error::RecipeError),
+    /// Computing the joint skin widths failed.
+    Widths(junctura::Refused),
+    /// Building the feature plan failed.
+    Plan(PlanRefused),
+    /// Placing the person's nodes failed.
+    Nodes(crate::nervus::vinculum::Refused),
+    /// Meshing the distance field failed.
+    Sdf(crate::sdf::SdfError),
+    /// Binding the mesh vertices to the rig failed.
+    Cutis(crate::cutis::CutisError),
+    /// The assembled mesh failed validation.
+    Mesh(crate::mesh::MeshError),
+}
+
+impl std::fmt::Display for BuildPersonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BuildPersonError::Rig(e) => write!(f, "homo rig: {e}"),
+            BuildPersonError::Recipe(e) => write!(f, "homo field: {e}"),
+            BuildPersonError::Widths(e) => write!(f, "homo widths: {e}"),
+            BuildPersonError::Plan(e) => write!(f, "homo plan: {e}"),
+            BuildPersonError::Nodes(e) => write!(f, "homo nodes: {e}"),
+            BuildPersonError::Sdf(e) => write!(f, "homo mesh: {}", e.message),
+            BuildPersonError::Cutis(e) => write!(f, "homo skin: {e}"),
+            BuildPersonError::Mesh(e) => write!(f, "homo mesh invalid: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildPersonError {}
+
+/// One person built end-to-end from a measured body ([`Homo::build_bound`], PART4_EXIT Row 1):
+/// its skeleton rig, distance field, joint skin widths, placed nodes, bound triangle mesh with
+/// field normals and `cutis` skinning weights, and a deterministic 64-bit hash over all of them.
+pub struct BuiltPerson {
+    pub rig: crate::rig::Rig,
+    pub field: Field,
+    pub widths: junctura::Widths,
+    pub nodes: crate::nervus::vinculum::Nodes,
+    pub mesh: crate::mesh::MeshData,
+    pub hash: u64,
+}
+
+impl Homo {
+    /// The person's 18-bone skeleton rig ([`crate::figure::BONES`]), reusing
+    /// [`crate::figure::bones`] so every joint position matches `self.frame` bit-for-bit.
+    pub fn rig(&self) -> crate::rig::Rig {
+        crate::rig::Rig { bones: crate::figure::bones(&self.body, &self.shaping) }
+    }
+
+    /// One-call end-to-end person build (PART4_EXIT Row 1): skeleton rig, distance field,
+    /// `junctura` skin widths, `vinculum` placed nodes, dual-contoured mesh shaded with field
+    /// normals and bound via [`crate::cutis::bind_positions`], and a deterministic content hash.
+    ///
+    /// When `resolution` is `None`, uses [`resolution_for`] and steps down by [`RESOLUTION_STEP`]
+    /// (never below [`LEAST_RESOLUTION`]) if meshing hits the build work budget.
+    pub fn build_bound(&self, resolution: Option<u32>) -> Result<BuiltPerson, BuildPersonError> {
+        let rig = self.rig();
+        rig.validate().map_err(BuildPersonError::Rig)?;
+        let field = self.field().map_err(BuildPersonError::Recipe)?;
+        let widths = junctura::widths(self, &field).map_err(BuildPersonError::Widths)?;
+        let tree = widths.tree().map_err(BuildPersonError::Widths)?;
+        let plan = plan_for(self).map_err(BuildPersonError::Plan)?;
+        let nodes = crate::nervus::vinculum::of_homo_planned(self, &plan, &crate::nervus::vinculum::BANDS).map_err(BuildPersonError::Nodes)?;
+
+        let sdf_node = crate::sdf::SdfNode {
+            kind: crate::sdf::Kind::Prim(crate::sdf::Prim::Body(crate::caro::Carnis::new(field.flesh.clone()))),
+            m: crate::sdf::Modifiers::default(),
+        };
+        let mut res = resolution.unwrap_or_else(|| resolution_for(&self.body)).clamp(4, crate::sdf::MAX_RESOLUTION);
+        let color = [0.78, 0.63, 0.54, 1.0];
+        let shape = loop {
+            let opts = crate::sdf::MeshOptions { resolution: res, bounds: None, seed: 0, max_triangles: 600_000, max_work: crate::work::MAX_BUILD, color };
+            match crate::sdf::mesh(&sdf_node, &opts) {
+                Ok((shape, _)) => break shape,
+                Err(er) if resolution.is_none() && er.limit && res > LEAST_RESOLUTION => {
+                    res = res.saturating_sub(RESOLUTION_STEP).max(LEAST_RESOLUTION);
+                }
+                Err(er) => return Err(BuildPersonError::Sdf(er)),
+            }
+        };
+
+        let mut mesh = shape.finalize(30.0, "skin");
+        // Shade vertices with the analytical field normals (DISTANCE_FIELDS.md 7.10).
+        let mut near = Vec::new();
+        for (i, p) in mesh.positions.iter().enumerate() {
+            let x = p.map(f64::from);
+            field.flesh.normal_near(x, &mut near);
+            if let Some(g) = field.flesh.normal_among(x, &near) {
+                mesh.normals[i] = g;
+            }
+        }
+        let (joints, weights) = crate::cutis::bind_positions(&mesh.positions, field.flesh(), &widths.map, &tree).map_err(BuildPersonError::Cutis)?;
+        mesh.joints = joints;
+        mesh.weights = weights;
+        mesh.validate().map_err(BuildPersonError::Mesh)?;
+
+        let mut h = specula_core::hash::StableHasher::new();
+        rig.hash_into(&mut h);
+        h.write_u64(mesh.content_hash());
+        h.write_u64(widths.nodes.len() as u64);
+        for &w in &widths.nodes {
+            h.write_u64(w.to_bits());
+        }
+        h.write_u64(widths.sibling.to_bits());
+        h.write_u64(nodes.nodes.len() as u64);
+        for p in &nodes.nodes {
+            h.write_str(&p.node.name);
+            match &p.got {
+                crate::nervus::vinculum::Got::Surface(c) => {
+                    h.write_u8(1);
+                    for &v in &c.at {
+                        h.write_u64(v.to_bits());
+                    }
+                }
+                crate::nervus::vinculum::Got::Point(pt) => {
+                    h.write_u8(2);
+                    for r in pt {
+                        if let Ok(m) = r {
+                            h.write_u64(m.value().to_bits());
+                        }
+                    }
+                }
+                crate::nervus::vinculum::Got::NotPlaced(_) => {
+                    h.write_u8(3);
+                }
+            }
+        }
+        let hash = h.finish();
+        Ok(BuiltPerson { rig, field, widths, nodes, mesh, hash })
     }
 }
 

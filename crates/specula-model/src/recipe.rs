@@ -345,6 +345,9 @@ struct RigDef {
     /// A rig made from a measured body (`"figure"`): the bones are [`crate::figure::BONES`]
     /// and their places come from the body when the recipe is built.
     figure: Option<Node>,
+    /// A rig made from a measured person (`"homo"`): the bones are [`crate::figure::BONES`]
+    /// and their places come from [`crate::figure::bones`] with zero SDF work.
+    homo: Option<Node>,
 }
 
 /// A parsed, validated recipe (not yet built).
@@ -722,39 +725,51 @@ impl Parser<'_> {
     }
 
     /// The `rig` section: bones parents-first, `_l` bones with `"mirror": true` gain an `_r` twin
-    /// right after them. Or `"figure"`, a measured body (the fields of the `figure` shape): its
-    /// skeleton, under the names every figure has.
+    /// right after them. Or `"figure"` / `"homo"`, a measured body: its skeleton, under the names
+    /// every figure has.
     fn rig(&self, v: &Json) -> Result<RigDef, RecipeError> {
         let o = v.as_object().ok_or_else(|| type_err("rig", "{\"bones\": [...], \"blend\": metres}"))?;
         let mut blend = None;
         let mut items = None;
         let mut figure = None;
+        let mut homo = None;
         for (k, x) in o {
             match k.as_str() {
                 "blend" => blend = Some(self.expr("rig.blend", x)?),
                 "bones" => items = Some(x.as_array().ok_or_else(|| type_err("rig.bones", "a list of bones"))?),
                 "figure" => figure = Some(self.node("rig.figure", x, "figure", procgen::FIGURE_FIELDS, false)?),
+                "homo" => homo = Some(self.node("rig.homo", x, "homo", procgen::HOMO_FIELDS, false)?),
                 "note" => {}
-                _ => return Err(e(&format!("rig.{k}"), ErrorCode::UnknownField, "a rig accepts: bones, figure, blend, note")),
+                _ => return Err(e(&format!("rig.{k}"), ErrorCode::UnknownField, "a rig accepts: bones, figure, homo, blend, note")),
             }
         }
-        if let Some(figure) = figure {
-            if items.is_some() {
-                return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or a \"figure\", not both"));
-            }
-            // The places are the body's, found at build; the names and the tree are fixed.
-            let bones = crate::figure::BONES
+        let body_bones = |path: &str| -> Vec<BoneDef> {
+            crate::figure::BONES
                 .iter()
                 .map(|(name, parent)| BoneDef {
-                    path: "rig.figure".to_string(),
+                    path: path.to_string(),
                     name: (*name).to_string(),
                     parent: parent.and_then(|p| crate::figure::BONES.iter().position(|(n, _)| *n == p)),
                     head: Val::List(Vec::new()),
                     tail: None,
                     mirror_x: false,
                 })
-                .collect();
-            return Ok(RigDef { blend, bones, figure: Some(figure) });
+                .collect()
+        };
+        if let Some(figure) = figure {
+            if items.is_some() {
+                return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or a \"figure\", not both"));
+            }
+            if homo.is_some() {
+                return Err(e("rig.homo", ErrorCode::InvalidRig, "a rig has \"figure\" or \"homo\", not both"));
+            }
+            return Ok(RigDef { blend, bones: body_bones("rig.figure"), figure: Some(figure), homo: None });
+        }
+        if let Some(homo) = homo {
+            if items.is_some() {
+                return Err(e("rig.bones", ErrorCode::InvalidRig, "a rig has \"bones\" or \"homo\", not both"));
+            }
+            return Ok(RigDef { blend, bones: body_bones("rig.homo"), figure: None, homo: Some(homo) });
         }
         let items = items.ok_or_else(|| e("rig.bones", ErrorCode::MissingField, "a rig needs \"bones\""))?;
         if items.is_empty() {
@@ -815,7 +830,7 @@ impl Parser<'_> {
                 return Err(e(&path, ErrorCode::Limit, format!("more than {MAX_BONES} bones")).with_numbers(bones.len() as f64, MAX_BONES as f64));
             }
         }
-        Ok(RigDef { blend, bones, figure: None })
+        Ok(RigDef { blend, bones, figure: None, homo: None })
     }
 }
 
@@ -1734,8 +1749,8 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         Ok(p)
     };
     let mut ends: Vec<(V3, Option<V3>)> = Vec::with_capacity(def.bones.len());
-    // (A figure's bones have no places written in the recipe: they are the body's, below.)
-    for b in if def.figure.is_none() { &def.bones[..] } else { &[] } {
+    // (A figure's or person's bones have no places written in the recipe: they are the body's, below.)
+    for b in if def.figure.is_none() && def.homo.is_none() { &def.bones[..] } else { &[] } {
         let mut head = point(&b.head, &format!("{}.head", b.path))?;
         let mut tail = b.tail.as_ref().map(|t| point(t, &format!("{}.tail", b.path))).transpose()?;
         if b.mirror_x {
@@ -1746,14 +1761,16 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         }
         ends.push((head, tail));
     }
-    let bones = match &def.figure {
+    let bones = if let Some(figure) = &def.figure {
         // A measured body's own skeleton, in the pose its surface is made in.
-        Some(figure) => {
-            let (body, shaping) = ctx.figure_body(figure)?;
-            crate::figure::bones(&body, &shaping)
-        }
-        None => def
-            .bones
+        let (body, shaping) = ctx.figure_body(figure)?;
+        crate::figure::bones(&body, &shaping)
+    } else if let Some(homo) = &def.homo {
+        // Fast path: a person's skeleton directly from `figure::bones` with zero SDF work.
+        let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
+        crate::figure::bones(&body, &shaping)
+    } else {
+        def.bones
             .iter()
             .enumerate()
             .map(|(i, b)| {
@@ -1767,7 +1784,7 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
                 });
                 Bone { name: b.name.clone(), parent: b.parent, head, tail }
             })
-            .collect(),
+            .collect()
     };
     let mut rig = Rig { bones };
     for op in &recipe.finish {
@@ -2246,6 +2263,58 @@ struct BuiltPart {
     uv_scale: Option<f32>,
     /// A body's field, where this part is one: its mesh's vertex normals are the field's.
     field: Option<FieldNormals>,
+    /// A person's skin binding (`homo`), where this part is one on a rigged recipe: every LOD's
+    /// vertices bind via [`crate::cutis::bind_positions`].
+    homo_skin: Option<HomoSkin>,
+}
+
+/// Inverse cofactor matrix + determinant of an [`Affine`] in `f64`, or `None` if singular.
+fn invert_affine_f64(a: &Affine) -> Option<([f64; 3], [[f64; 3]; 3], f64)> {
+    let col = a.cols.map(|c| c.map(f64::from));
+    let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let cof = [cross(col[1], col[2]), cross(col[2], col[0]), cross(col[0], col[1])];
+    let det = dot(col[0], cof[0]);
+    if det.is_nan() || det.abs() <= 1e-12 {
+        return None;
+    }
+    Some((a.t.map(f64::from), cof, det))
+}
+
+/// A person's skin binding kept with its part (`homo`): every level's vertices bind to the 18-bone
+/// human rig via [`crate::cutis::bind_positions`] on the person's field and joint widths. `to_part`
+/// tracks rigid ops and recipe `finish` transforms via [`follow_field`].
+#[derive(Clone, Debug)]
+struct HomoSkin {
+    flesh: std::sync::Arc<crate::caro::Flesh>,
+    map: std::sync::Arc<Vec<usize>>,
+    tree: std::sync::Arc<crate::cutis::Tree>,
+    to_part: Affine,
+}
+
+impl HomoSkin {
+    fn bind(&self, positions: &[V3], tally: &Tally, path: &str) -> Result<(Vec<[u8; 4]>, Vec<[u8; 4]>), RecipeError> {
+        charge(tally, path, crate::cutis::bind_positions_work(positions.len()))?;
+        let map_err = |er: crate::cutis::CutisError| {
+            let code = if matches!(er.code, "cancelled" | "work_limit") { ErrorCode::Limit } else { ErrorCode::InvalidRig };
+            e(path, code, er.to_string())
+        };
+        if self.to_part == Affine::IDENTITY {
+            return crate::cutis::bind_positions(positions, &self.flesh, &self.map, &self.tree).map_err(map_err);
+        }
+        let Some((t, cof, det)) = invert_affine_f64(&self.to_part) else {
+            return crate::cutis::bind_positions(positions, &self.flesh, &self.map, &self.tree).map_err(map_err);
+        };
+        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let field_pos: Vec<V3> = positions
+            .iter()
+            .map(|y| {
+                let d = [f64::from(y[0]) - t[0], f64::from(y[1]) - t[1], f64::from(y[2]) - t[2]];
+                [(dot(cof[0], d) / det) as f32, (dot(cof[1], d) / det) as f32, (dot(cof[2], d) / det) as f32]
+            })
+            .collect();
+        crate::cutis::bind_positions(&field_pos, &self.flesh, &self.map, &self.tree).map_err(map_err)
+    }
 }
 
 /// A body's field kept with its part (DISTANCE_FIELDS.md 7.10): every level's vertex normals
@@ -2266,19 +2335,14 @@ impl FieldNormals {
     /// taken; past the build's work it fails as any build does, at `path`.
     fn shade(&self, m: &mut MeshData, tally: &Tally, path: &str) -> Result<(), RecipeError> {
         charge(tally, path, (m.positions.len() as u64).saturating_mul(crate::sdf::body_normal_near_cost(&self.flesh)))?;
-        let a = &self.to_part;
-        let col = a.cols.map(|c| c.map(f64::from));
-        let cross = |u: [f64; 3], v: [f64; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-        // The inverse's rows are the cofactors over the determinant.
-        let cof = [cross(col[1], col[2]), cross(col[2], col[0]), cross(col[0], col[1])];
-        let det = dot(col[0], cof[0]);
-        if det.is_nan() || det.abs() <= 1e-12 {
+        let Some((t, cof, det)) = invert_affine_f64(&self.to_part) else {
             return Ok(());
-        }
+        };
+        let a = &self.to_part;
+        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
         let mut near = Vec::new();
         for (i, y) in m.positions.iter().enumerate() {
-            let d = [f64::from(y[0]) - f64::from(a.t[0]), f64::from(y[1]) - f64::from(a.t[1]), f64::from(y[2]) - f64::from(a.t[2])];
+            let d = [f64::from(y[0]) - t[0], f64::from(y[1]) - t[1], f64::from(y[2]) - t[2]];
             let x = [dot(cof[0], d) / det, dot(cof[1], d) / det, dot(cof[2], d) / det];
             self.flesh.normal_near(x, &mut near);
             charge(tally, path, crate::sdf::body_normal_cost(&self.flesh, &near))?;
@@ -2313,7 +2377,11 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
             field.shade(&mut m, tally, path)?;
         }
         if let Some((rig, binds)) = skin {
-            let (j, w) = if binds[k].radii.is_empty() {
+            let is_human_rig = rig.bones.len() == crate::homo::junctura::RIG.len()
+                && rig.bones.iter().zip(crate::homo::junctura::RIG.iter()).all(|(b, (n, _))| b.name == *n);
+            let (j, w) = if let Some(hs) = info.homo_skin.as_ref().filter(|_| is_human_rig) {
+                hs.bind(&m.positions, tally, path)?
+            } else if binds[k].radii.is_empty() {
                 rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
             } else {
                 rig.bind_fleshed(&m.positions, &binds[k].bones, binds[k].blend, &binds[k].radii)
@@ -2386,9 +2454,30 @@ fn build_parts(
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
                     None => default_smooth,
                 };
-                // A body's field goes with its mesh, for its normals (7.10).
-                let field = if node.op == "body" { Some(FieldNormals { flesh: std::sync::Arc::new(ctx.body_plan(node)?.flesh), to_part: Affine::IDENTITY }) } else { None };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, field }]
+                // A body's or person's field goes with its mesh, for its normals (7.10) and, on a
+                // rigged person, its `cutis` skin binding (all LODs share the LOD0 `BuiltPart`).
+                let (field, homo_skin) = if coarse {
+                    (None, None)
+                } else if node.op == "body" {
+                    (Some(FieldNormals { flesh: std::sync::Arc::new(ctx.body_plan(node)?.flesh), to_part: Affine::IDENTITY }), None)
+                } else if node.op == "homo" {
+                    let (_, homo, _, plan) = ctx.person(node)?;
+                    let flesh = std::sync::Arc::new(plan.flesh);
+                    let field = Some(FieldNormals { flesh: std::sync::Arc::clone(&flesh), to_part: Affine::IDENTITY });
+                    let homo_skin = if recipe.rig.is_some() {
+                        let names: Vec<String> = plan.defs.into_iter().map(|d| d.name).collect();
+                        let hf = crate::homo::Field::from_parts((*flesh).clone(), names);
+                        let widths = crate::homo::junctura::widths(&homo, &hf).map_err(|er| e(&node.path, ErrorCode::InvalidRig, er.to_string()))?;
+                        let tree = widths.tree().map_err(|er| e(&node.path, ErrorCode::InvalidRig, er.to_string()))?;
+                        Some(HomoSkin { flesh, map: std::sync::Arc::new(widths.map), tree: std::sync::Arc::new(tree), to_part: Affine::IDENTITY })
+                    } else {
+                        None
+                    };
+                    (field, homo_skin)
+                } else {
+                    (None, None)
+                };
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, field, homo_skin }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);
@@ -2534,11 +2623,15 @@ fn build_parts(
     Ok((out, vars))
 }
 
-/// A body part's field follows the operations `ops` made on its mesh, or is let go where one
-/// cannot be followed (the part then keeps its faces' normals).
+/// A body/person part's field and skin binding follow the rigid operations `ops` made on its mesh,
+/// or are let go where an op cannot be followed (normals fall back to face normals, skinning falls
+/// back to segment binding).
 fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     if let Some(f) = piece.field.take() {
         piece.field = ctx.terrain_transform(ops, Some(f.to_part)).map(|to_part| FieldNormals { to_part, ..f });
+    }
+    if let Some(s) = piece.homo_skin.take() {
+        piece.homo_skin = ctx.terrain_transform(ops, Some(s.to_part)).map(|to_part| HomoSkin { to_part, ..s });
     }
 }
 
