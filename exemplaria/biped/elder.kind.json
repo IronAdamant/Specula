@@ -19,9 +19,9 @@
   },
   "numbers": {
     "age_years": {
-      "mean": 54.0,
-      "spread": 0.04,
-      "range": [48.0, 58.0],
+      "mean": 53.0,
+      "spread": 0.035,
+      "range": [48.0, 57.5],
       "source": "upper measured age range of ANSUR II survey (17-58 y; NATICK/TR-15/007; specula-corpus::body::AGES)"
     },
     "build_factor": {

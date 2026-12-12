@@ -17,8 +17,6 @@ enum HumanStyle {
     Walk,
     /// Nuckols 2020 level running curves (2.25 m/s) + double-float spring-mass + bent-arm swing.
     Run,
-    /// In-place 2-step pivot turn (`turn_deg`, zero sliding/penetration).
-    Turn,
     /// Stair/incline ascent using Nuckols 2020 `up15` curves + elevated riser foot clearance.
     Stairs,
 }
@@ -180,7 +178,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             l.duty
                 .or_else(|| duties_from_spec.as_ref().map(|ds| ds[i]))
                 .or_else(|| duty_given.then_some(duty_scalar))
-                .or_else(|| match style_str {
+                .or(match style_str {
                     Some("human_walk") => Some(human_curves::WALK_DEFAULT_DUTY),
                     Some("human_run") => Some(human_curves::RUN_DEFAULT_DUTY),
                     Some("stairs") => Some(0.62),
@@ -212,7 +210,12 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         _ => pat.map_or(mean_duty >= 0.5, |p| p.walk),
     };
 
-    let clear = o.num("clear", if mean_duty >= 0.5 { 0.10 } else { 0.05 }, 0.0, 0.4)?;
+    let clear_def = match human_style {
+        Some(HumanStyle::Walk | HumanStyle::Stairs) => 0.055,
+        Some(HumanStyle::Run) => 0.045,
+        None => if mean_duty >= 0.5 { 0.10 } else { 0.05 },
+    };
+    let clear = o.num("clear", clear_def, 0.0, 0.4)?;
     let lift_def = if idle {
         0.0
     } else if matches!(human_style, Some(HumanStyle::Stairs)) {
@@ -220,7 +223,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     } else if matches!(human_style, Some(HumanStyle::Run)) {
         (0.18 * hip_h).clamp(0.05_f32.min(0.45 * leg_ref), 0.35)
     } else if matches!(human_style, Some(HumanStyle::Walk)) {
-        (0.12 * hip_h).clamp(0.045_f32.min(0.45 * leg_ref), 0.25)
+        (0.085 * hip_h).clamp(0.045_f32.min(0.45 * leg_ref), 0.18)
     } else if is_hop {
         (0.25 * hip_h).clamp(0.045_f32.min(0.45 * leg_ref), 0.5)
     } else if is_splayed {
@@ -316,12 +319,22 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     } else {
         body.legs.iter().map(|l| l.reach_len).sum::<f32>() / body.legs.len() as f32
     };
-    let human_base_drop = match human_style {
-        Some(HumanStyle::Walk) => 0.032 * mean_reach,
-        Some(HumanStyle::Run) => 0.030 * mean_reach,
-        Some(HumanStyle::Stairs) => 0.062 * mean_reach,
+    let half_stance = 0.5 * stride * d0 + clear * stride * (1.0 - d0);
+    let need_td_dip = if human_style.is_some() && half_stance < 0.95 * mean_reach {
+        (mean_reach - (0.985 * 0.985 * mean_reach * mean_reach - half_stance * half_stance).max(0.0).sqrt()).max(0.0)
+    } else {
+        0.0
+    };
+    let walk_mid_drop = match human_style {
+        Some(HumanStyle::Walk) => 0.015 * mean_reach,
+        Some(HumanStyle::Stairs) => 0.034 * mean_reach,
         _ => 0.0,
     };
+    // Exact cosine factor `(1 - cos(2m))/2` at touchdown/takeoff (`m = +-d0/2`).
+    let td_cos = cos_turns(d0);
+    let walk_td_factor = (0.5 * (1.0 - td_cos)).max(0.35);
+    let base_pendulum_amp = ((need_td_dip - walk_mid_drop).max(0.0) / walk_td_factor).max(bounce);
+    let run_spring_amp = (0.044 * hip_h).max(0.5 * bounce);
     let human_pelvis_tilt = match human_style {
         Some(HumanStyle::Walk) => human_curves::WALK_PELVIS_TILT_DEG,
         Some(HumanStyle::Run) => 8.5,
@@ -329,7 +342,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         _ => 0.0,
     };
 
-    let make = |t: f32, crouch: f32| -> Frame {
+    let make_with_amp = |t: f32, crouch: f32, pend_amp: f32| -> Frame {
         let s = t / duration;
         let mut f = Frame::new(skel.len(), body.legs.len());
         let m = s - s0 - d0 * 0.5;
@@ -345,8 +358,19 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         } else if is_asym && !idle {
             // Asymmetrical gaits (canter, gallop, bound): one vertical cycle per stride.
             -bounce * cos_turns(m) - limp * bounce * 2.5 * w1 * w1 - crouch
+        } else if matches!(human_style, Some(HumanStyle::Walk | HumanStyle::Stairs)) && !idle {
+            // Inverted-pendulum human walk: upright near mid-stance (m=0, knee ~10-15 deg per H10)
+            // and dipping smoothly through double-support/touchdown so global crouch stays zero.
+            let dip_u = 0.5 * (1.0 - cos_turns(2.0 * m));
+            -walk_mid_drop - pend_amp * dip_u - limp * bounce * 2.5 * w1 * w1 - crouch
+        } else if human_style == Some(HumanStyle::Run) && !idle {
+            // Spring-mass human running (Blickhan 1989 / H10): dips at mid-stance (m=0, knee ~43 deg),
+            // hits exact reach at touchdown/takeoff (`cos(2m) = td_cos`) with zero global crouch,
+            // and rises cleanly during mid-flight (`cos(2m) = -1`).
+            let td_drop = (pend_amp * walk_td_factor).max(need_td_dip).max(0.02 * mean_reach);
+            -td_drop - run_spring_amp * (cos_turns(2.0 * m) - td_cos) - limp * bounce * 2.5 * w1 * w1 - crouch
         } else {
-            bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - human_base_drop - crouch
+            bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - crouch
         };
         let lateral = sway * side0 * cos_turns(m) * (1.0 + 0.8 * limp * w1);
         let roll_z = roll * side0 * cos_turns(m) * (1.0 + limp * w1);
@@ -393,7 +417,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 }
                 Some(HumanStyle::Run) if default_auto_arm => {
                     // Running bent-arm swing (engine own: H10 notes Killeen is walking only).
-                    (32.0, 82.0 + 14.0 * c)
+                    (36.0, 68.0 + 20.0 * c)
                 }
                 _ => (a.swing, a.bend * (0.7 + 0.3 * c)),
             };
@@ -413,20 +437,23 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             let d_i = duties[i];
             let stance_i = stride * d_i;
             let p = frac(s - phases[i]);
+            let z_bias = match human_style {
+                Some(HumanStyle::Walk) => -0.035 * stance_i,
+                _ => 0.0,
+            };
             let (dz, y, pitch) = if idle || p < d_i {
-                (stance_i * (0.5 - p / d_i), 0.0, 0.0)
+                (stance_i * (0.5 - p / d_i) + z_bias, 0.0, 0.0)
             } else if let Some(hs) = human_style {
                 let q = (p - d_i) / (1.0 - d_i);
                 let s_up = specula_core::dmath::sin(std::f32::consts::PI * q);
                 let t_up = 1.0 - s_up;
                 let t2 = t_up * t_up;
                 let up = 1.0 - t2 * t2;
-                let z_h = swing_z(q, stance_i, d_i, clear);
+                let z_h = swing_z(q, stance_i, d_i, clear) + z_bias;
                 let js = match hs {
                     HumanStyle::Walk => human_curves::sample_walk(p),
                     HumanStyle::Run => human_curves::sample_run(p),
                     HumanStyle::Stairs => human_curves::sample_walk_up15(p),
-                    HumanStyle::Turn => human_curves::sample_walk(p),
                 };
                 let (l1, l2) = (math3::length(l.a), math3::length(l.b));
                 let (fk_dz, fk_dy) = human_curves::fk_ankle_offset(l1, l2, js);
@@ -438,14 +465,33 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 let blend = smoothstep(((q - clear) / ramp.max(1e-4)).clamp(0.0, 1.0))
                     * smoothstep(((1.0 - clear - q) / ramp.max(1e-4)).clamp(0.0, 1.0));
                 let dz = z_h + (fk_dz - z_h) * blend;
-                let min_clear = lift * l.lift * up;
+                let min_clear = if q <= 0.45 {
+                    lift * l.lift * up
+                } else {
+                    // Terminal swing descends smoothly toward 3.5 cm (strictly above contact_m)
+                    // so the knee can extend naturally toward heel-strike (H10 85-95% cycle).
+                    let desc = lift * l.lift * s_up;
+                    let floor_clear = (0.035 * up).min(lift * l.lift * up);
+                    desc.max(floor_clear)
+                };
                 let riser_boost = if hs == HumanStyle::Stairs { 0.08 * hip_h * up } else { 0.0 };
-                let y = (min_clear + (fk_y.max(min_clear * 0.72) + riser_boost - min_clear) * blend).max(min_clear * 0.65);
-                // Pitch only once clear of the ground (> 3.2 cm) to guarantee zero toe penetration.
+                let y = (min_clear + (fk_y.max(min_clear) + riser_boost - min_clear) * blend).max(min_clear);
+                // Clamp plantarflexion/dorsiflexion against actual forefoot (~0.24*hip_h) and heel
+                // (~0.10*hip_h) reach so neither toe nor heel dips into contact_m during swing.
                 let shin_world = js.hip_deg - js.knee_deg;
                 let raw_pitch = (-shin_world - js.ankle_deg).clamp(-22.0, 22.0);
-                let w_pitch = smoothstep(((y - 0.032) / 0.045).clamp(0.0, 1.0));
-                (dz, y, raw_pitch * w_pitch)
+                let avail = (y - 0.032).max(0.0);
+                let max_pos = if avail > 0.0 {
+                    specula_core::dmath::asin((avail / (0.24 * hip_h).max(0.05)).min(0.95)).to_degrees()
+                } else {
+                    0.0
+                };
+                let max_neg = if avail > 0.0 {
+                    specula_core::dmath::asin((avail / (0.10 * hip_h).max(0.03)).min(0.95)).to_degrees()
+                } else {
+                    0.0
+                };
+                (dz, y, raw_pitch.clamp(-max_neg, max_pos))
             } else {
                 let q = (p - d_i) / (1.0 - d_i);
                 // Steep quartic lift profile (`1 - (1 - sin(pi*q))^4`) clears `contact_m` before
@@ -478,8 +524,33 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         f
     };
 
+    let make = |t: f32, crouch: f32| make_with_amp(t, crouch, base_pendulum_amp);
     let (frames, _crouch) = match fixed_crouch {
         Some(c) => solve_all(skel, body, &|t, _| make(t, c), times, false, "crouch")?,
+        None if human_style.is_some() => {
+            // Solve minimal double-support pendulum amplitude so mid-stance stays upright (~12 deg
+            // knee per Nuckols H10) while touchdown/toe-off never exceed 0.992 reach.
+            let mut amp = base_pendulum_amp;
+            let amp_limit = max_crouch(skel, body) / walk_td_factor;
+            let mut solved = None;
+            for _ in 0..8 {
+                let mut trial: Vec<Frame> = times.iter().map(|&t| make_with_amp(t, 0.0, amp)).collect();
+                let worst = trial.iter_mut().map(|f| solve(skel, body, f)).fold(0.0f32, f32::max);
+                if worst <= 0.996 {
+                    solved = Some(trial);
+                    break;
+                }
+                let next = amp + ((worst - 0.990) * mean_reach / walk_td_factor).max(0.004);
+                if next > amp_limit {
+                    break;
+                }
+                amp = next;
+            }
+            match solved {
+                Some(tr) => (tr, 0.0),
+                None => solve_all(skel, body, &make, times, true, "stride")?,
+            }
+        }
         None => solve_all(skel, body, &make, times, true, "stride")?,
     };
     let events = match step_name {

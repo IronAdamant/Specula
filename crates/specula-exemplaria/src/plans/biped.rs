@@ -421,10 +421,10 @@ fn write_robot(s: &Specimen, w: &mut Writing) -> Result<f64, Error> {
     box_bevel(w, "pelvis_armor", "hull", "hips", [0.84 * pel_w, 0.16 * torso_h, 0.78 * chest_d], 0.35 * jr, [0.0, hip_y - 0.05 * torso_h, 0.0])?;
     cyl_along_x(w, "hip_axle", "panel", "hips", -hip_x - 0.5 * jr, hip_y, 0.0, 0.95 * jr, 2.0 * hip_x + jr, 12)?;
 
-    // 2. Articulated waist actuator column.
+    // 2. Articulated waist actuator column (overlaps cleanly into pelvis and chest).
     let waist_w = 0.72 * pel_w * waist_s;
-    cyl_y(w, "waist_core", "panel", "spine", [0.0, waist_y - 0.04 * torso_h, 0.0], 0.38 * waist_w, 0.42 * waist_w, 0.30 * torso_h, 12)?;
-    box_bevel(w, "abdomen_plate", "hull", "spine", [0.82 * waist_w, 0.22 * torso_h, 0.68 * chest_d], 0.25 * jr, [0.0, waist_y + 0.01 * torso_h, 0.04 * chest_d])?;
+    cyl_y(w, "waist_core", "panel", "spine", [0.0, hip_y + 0.06 * torso_h, 0.0], 0.40 * waist_w, 0.44 * waist_w, 0.48 * torso_h, 12)?;
+    box_bevel(w, "abdomen_plate", "hull", "spine", [0.82 * waist_w, 0.24 * torso_h, 0.68 * chest_d], 0.25 * jr, [0.0, waist_y - 0.01 * torso_h, 0.04 * chest_d])?;
 
     // 3. Chest armored cuirass, glowing chest power core, backpack & shoulder mounts.
     let chest_h = neck_y - chest_y;
@@ -665,14 +665,20 @@ fn write_motions(s: &Specimen, w: &mut Writing, form: &str, hip_y: f64, expr_on:
                 ]));
             }
             "death" => {
+                let stature = s.size.value;
                 w.clip(Json::obj([
                     ("name", Json::from("death")),
                     ("kind", Json::from("collapse")),
                     ("body", Json::from("auto")),
-                    ("duration", Json::from(1.1)),
+                    ("duration", Json::from(1.2)),
                     ("style", Json::from("topple")),
-                    ("reach", Json::from(25.0)),
-                    ("note", Json::from("forward death collapse")),
+                    ("direction", Json::from("back")),
+                    ("drop", m(0.28 * hip_y)),
+                    ("curl", Json::from(18.0)),
+                    ("fall", Json::from(80.0)),
+                    ("lie", m(0.030 * stature)),
+                    ("reach", Json::from(20.0)),
+                    ("note", Json::from("backward topple collapse onto ground")),
                 ]));
             }
             "happy" | "angry" | "surprised" | "sad" | "blink" | "talk" if expr_on => {

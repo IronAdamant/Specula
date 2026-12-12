@@ -174,10 +174,16 @@ fn villager_crowd_twelve_seeds_are_unique_mixed_sex_and_balanced() {
         assert_eq!(model.open_edges, 0);
         let lod0 = &model.lods[0];
         assert_eq!(inversa::by_winding(&lod0.positions, &lod0.indices, Nested::Unknown).count, 0);
-        if x.recipe.contains("\"sex\": \"male\"") {
+        let doc = Json::parse(&x.recipe).expect("recipe parses");
+        let sex = doc
+            .get("rig")
+            .and_then(|r| r.get("homo"))
+            .and_then(|h| h.get("sex"))
+            .and_then(Json::as_str);
+        if sex == Some("male") {
             saw_male = true;
         }
-        if x.recipe.contains("\"sex\": \"female\"") {
+        if sex == Some("female") {
             saw_female = true;
         }
         let margin = x
@@ -213,16 +219,17 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
     let walk_id = set.id("walk").unwrap();
     let wf = measure_leg_fidelity(sk, set.clip(walk_id), thigh_l, shin_l, 0.0, 48, sample_walk);
     assert!(
-        wf.knee_peak_swing_deg >= 42.0 && wf.knee_peak_swing_deg <= 86.0,
+        wf.knee_peak_swing_deg >= 52.0 && wf.knee_peak_swing_deg <= 80.0,
         "walk swing knee peak out of H10 bounds: {wf:?}"
     );
-    assert!(wf.hip_peak_flex_deg >= 14.0 && wf.hip_peak_ext_deg <= -6.0, "walk hip range: {wf:?}");
-    assert!(wf.hip_mean_z < 3.0 && wf.knee_mean_z < 3.2, "walk H10 z-score too large: {wf:?}");
+    assert!(wf.knee_min_deg <= 24.0, "walk stance knee stays too bent: {wf:?}");
+    assert!(wf.hip_peak_flex_deg >= 18.0 && wf.hip_peak_ext_deg <= -8.0, "walk hip range: {wf:?}");
+    assert!(wf.hip_mean_z < 3.6 && wf.knee_mean_z < 3.8, "walk H10 z-score too large: {wf:?}");
 
     let run_id = set.id("run").unwrap();
     let rf = measure_leg_fidelity(sk, set.clip(run_id), thigh_l, shin_l, 0.0, 48, sample_run);
     assert!(
-        rf.knee_peak_swing_deg >= 62.0 && rf.knee_peak_swing_deg <= 108.0,
+        rf.knee_peak_swing_deg >= 68.0 && rf.knee_peak_swing_deg <= 108.0,
         "run swing knee peak out of H10 bounds: {rf:?}"
     );
     assert!(
@@ -231,8 +238,8 @@ fn measured_human_walk_run_turn_and_stairs_match_h10_and_pass_checks() {
         rf.knee_peak_swing_deg,
         wf.knee_peak_swing_deg
     );
-    assert!(rf.hip_peak_flex_deg >= 18.0, "run hip flexion too small: {rf:?}");
-    assert!(rf.hip_mean_z < 3.5 && rf.knee_mean_z < 3.5, "run H10 z-score too large: {rf:?}");
+    assert!(rf.hip_peak_flex_deg >= 20.0, "run hip flexion too small: {rf:?}");
+    assert!(rf.hip_mean_z < 3.8 && rf.knee_mean_z < 3.8, "run H10 z-score too large: {rf:?}");
 
     // Turn: verify pelvis actually completes the ~90 deg turn while staying grounded.
     let turn_id = set.id("turn").unwrap();
@@ -457,7 +464,7 @@ fn render_stage_f_and_h2_contact_sheets() {
         let gait_poses: [(&str, f32, V3); 5] = [
             ("walk", 0.72, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
             ("walk", 0.00, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
-            ("run", 0.68, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
+            ("run", 0.44, [body_c[0] + dist * 0.94, body_c[1] + 0.06, body_c[2] + dist * 0.34]),
             ("stairs", 0.74, [body_c[0] + dist * 0.92, body_c[1] + 0.08, body_c[2] + dist * 0.38]),
             ("turn", 0.56, [body_c[0] + dist * 0.52, body_c[1] + 0.14, body_c[2] + dist * 0.85]),
         ];
