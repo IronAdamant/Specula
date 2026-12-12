@@ -274,9 +274,21 @@ pub fn build(man: &Homo, subdiv: u32) -> Result<BuiltBody, FormaError> {
 /// [`build`] with full-body proportion and style overrides (`style`).
 pub fn build_styled(man: &Homo, subdiv: u32, style: &BodyStyleOverrides) -> Result<BuiltBody, FormaError> {
     style.check()?;
+    let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
+    build_with_landmarks(man, raw_lm, subdiv, style)
+}
+
+/// [`build_styled`] driven by pre-emitted [`HeadLandmarks`] (e.g. emitted from a JSON-loaded
+/// `planum::Plan` for Row 12 plans-as-data parity).
+pub fn build_with_landmarks(
+    man: &Homo,
+    raw_lm: HeadLandmarks,
+    subdiv: u32,
+    style: &BodyStyleOverrides,
+) -> Result<BuiltBody, FormaError> {
+    style.check()?;
     let hand = manus::Hand::of(man).map_err(FormaError::Hand)?;
     let foot = pes::Foot::of(man).map_err(FormaError::Foot)?;
-    let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
 
     let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
     let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
