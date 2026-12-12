@@ -2,6 +2,7 @@
 //! built-in composite [`CombinedLookup`] implementation of [`StoryLookup`].
 
 use super::{CaptionLine, Choice, Effect, Story, StoryLookup};
+use crate::report::{clamp_i32, clamp_i64};
 use crate::reputation::{Reputation, ReputationState};
 use crate::rpg::{Rpg, RpgState};
 use specula_core::hash::StableHasher;
@@ -67,7 +68,7 @@ impl StoryState {
         let vars = story
             .vars
             .iter()
-            .map(|(k, def)| (k.clone(), def.default.clamp(def.min, def.max)))
+            .map(|(k, def)| (k.clone(), clamp_i32(def.default, def.min, def.max)))
             .collect();
         let mut state = StoryState {
             story_id: story.id.clone(),
@@ -234,7 +235,7 @@ impl StoryState {
                 self.flags.remove(f);
             }
             Effect::VarSet { name, value } => {
-                let clamped = story.vars.get(name).map_or(*value, |def| (*value).clamp(def.min, def.max));
+                let clamped = story.vars.get(name).map_or(*value, |def| clamp_i32(*value, def.min, def.max));
                 self.vars.insert(name.clone(), clamped);
             }
             Effect::VarAdd { name, delta } => {
@@ -242,7 +243,7 @@ impl StoryState {
                 let cur = self.vars.get(name).copied().unwrap_or_else(|| def.map_or(0, |d| d.default));
                 let raw = i64::from(cur).saturating_add(i64::from(*delta));
                 let clamped = match def {
-                    Some(d) => raw.clamp(i64::from(d.min), i64::from(d.max)) as i32,
+                    Some(d) => clamp_i64(raw, i64::from(d.min), i64::from(d.max)) as i32,
                     None => raw.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
                 };
                 self.vars.insert(name.clone(), clamped);
@@ -265,8 +266,8 @@ impl StoryState {
             ("vars", vars),
             ("visited", visited),
             ("ended", Json::Bool(self.ended)),
-            ("ending_beat", Json::from(self.ending_beat.as_deref())),
-            ("ending_kind", Json::from(self.ending_kind.as_deref())),
+            ("ending_beat", self.ending_beat.as_deref().map_or(Json::Null, Json::from)),
+            ("ending_kind", self.ending_kind.as_deref().map_or(Json::Null, Json::from)),
         ])
     }
 

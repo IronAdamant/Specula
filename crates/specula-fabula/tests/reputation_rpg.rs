@@ -267,3 +267,30 @@ fn reputation_and_rpg_twin_run_hashes_are_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn inverted_programmatic_bounds_never_panic_on_clamp() {
+    let mut rep = Reputation::parse("r.json", REP_DOC).unwrap();
+    if let Some(w) = rep.factions.get_mut("watch") {
+        w.bounds.min = 50;
+        w.bounds.max = -50;
+    }
+    let mut rs = ReputationState::from_def(&rep);
+    assert!(rs.apply_delta(&rep, "watch", 10).is_ok());
+    assert!(rs.set_score(&rep, "watch", 200).is_ok());
+
+    let mut rpg = Rpg::parse("g.json", RPG_DOC).unwrap();
+    if let Some(a) = rpg.attributes.get_mut("grit") {
+        a.min = 30;
+        a.max = 10;
+    }
+    if let Some(d) = rpg.derived.get_mut("max_hp") {
+        d.min = Some(500);
+        d.max = Some(100);
+    }
+    let gs = RpgState::from_def(&rpg);
+    assert!(gs.effective_attr(&rpg, "grit").is_some());
+    assert!(gs.eval_derived(&rpg, "max_hp").is_ok());
+    let iv = specula_fabula::rpg::Interval::new(0, 1000).clamp_opt(Some(500), Some(100));
+    assert_eq!((iv.lo, iv.hi), (100, 500));
+}

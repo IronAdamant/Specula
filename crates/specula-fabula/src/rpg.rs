@@ -366,7 +366,7 @@ impl Rpg {
                 break;
             }
         }
-        level.clamp(1, self.max_level)
+        level.clamp(1, self.max_level.max(1))
     }
 }
 

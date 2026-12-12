@@ -468,6 +468,16 @@ pub(crate) fn join_path(base: &str, key: &str) -> String {
     if base.is_empty() { key.to_owned() } else { format!("{base}.{key}") }
 }
 
+/// Panick-free inclusive clamp when `a` and `b` come from `pub` fields that might be inverted.
+pub(crate) fn clamp_i32(v: i32, a: i32, b: i32) -> i32 {
+    v.clamp(a.min(b), a.max(b))
+}
+
+/// Panick-free inclusive `i64` clamp when `a` and `b` come from `pub` fields that might be inverted.
+pub(crate) fn clamp_i64(v: i64, a: i64, b: i64) -> i64 {
+    v.clamp(a.min(b), a.max(b))
+}
+
 pub(crate) fn parse_json_bounded(file: &str, text: &str, max_bytes: usize) -> Result<Json, Box<Problem>> {
     if text.len() > max_bytes {
         return Err(Box::new(Problem::error(file, "too_large", "", format!("file is {} bytes; at most {max_bytes} bytes allowed", text.len()))));

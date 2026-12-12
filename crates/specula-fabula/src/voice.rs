@@ -147,12 +147,14 @@ impl VoicePack {
     }
 
     /// Validates pack folder/id consistency, safe paths, and (when `present_files` is given)
-    /// whether every mapped audio file actually exists in the pack folder.
+    /// whether every mapped audio file actually exists in the pack folder. Errors are always kept
+    /// ahead of warnings before enforcing [`MAX_REPORT_PROBLEMS`].
     pub fn validate(&self, file: &str, present_files: Option<&BTreeSet<String>>) -> Vec<Problem> {
-        let mut problems = Vec::new();
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
         if let Some(dir) = file.strip_prefix("assets/voices/").and_then(|r| r.strip_suffix("/pack.json")) {
             if !dir.contains('/') && self.id != dir {
-                problems.push(Problem::error(
+                errors.push(Problem::error(
                     file,
                     "pack_id_mismatch",
                     "id",
@@ -161,19 +163,18 @@ impl VoicePack {
             }
         }
         for (key, rel) in &self.lines {
-            if problems.len() >= MAX_REPORT_PROBLEMS {
-                break;
-            }
             if !safe_audio_rel(rel) {
-                problems.push(Problem::error(
-                    file,
-                    "bad_audio_path",
-                    &join_path("lines", key),
-                    format!("audio path \"{rel}\" is not a safe relative .ogg or .wav path"),
-                ));
+                if errors.len() < MAX_REPORT_PROBLEMS {
+                    errors.push(Problem::error(
+                        file,
+                        "bad_audio_path",
+                        &join_path("lines", key),
+                        format!("audio path \"{rel}\" is not a safe relative .ogg or .wav path"),
+                    ));
+                }
             } else if let Some(present) = present_files {
-                if !present.contains(rel) {
-                    problems.push(Problem::warning(
+                if !present.contains(rel) && warnings.len() < MAX_REPORT_PROBLEMS {
+                    warnings.push(Problem::warning(
                         file,
                         "missing_voice_file",
                         &join_path("lines", key),
@@ -182,7 +183,9 @@ impl VoicePack {
                 }
             }
         }
-        problems
+        let rem = MAX_REPORT_PROBLEMS.saturating_sub(errors.len());
+        errors.extend(warnings.into_iter().take(rem));
+        errors
     }
 }
 

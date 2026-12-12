@@ -184,9 +184,6 @@ fn explain_guard(cond: &Cond, m: &BeatMetrics, where_label: &str) -> String {
             Cond::Flag(name) if !m.flags_false.contains(name) => {
                 format!("requires flag \"{name}\" to be unset, but it is always set {where_label}")
             }
-            Cond::Quest { quest, status: QuestStatus::Active } if !m.quests_none.contains(quest) => {
-                format!("requires quest \"{quest}\" not to be active, but it is always active {where_label}")
-            }
             other => format!("requires not ({}), which is never satisfied {where_label}", other.describe()),
         },
         Cond::All(parts) => {

@@ -4,6 +4,7 @@
 //! truncated toward zero, never cascading) and emits structured tier-transition notices.
 
 use super::{Reputation, Tier};
+use crate::report::{clamp_i32, clamp_i64};
 use specula_core::hash::StableHasher;
 use specula_core::Json;
 use std::collections::BTreeMap;
@@ -135,7 +136,7 @@ impl ReputationState {
         };
         let mut outcome = ReputationOutcome::default();
         let old_score = self.standings.get(target).copied().unwrap_or(subject.initial);
-        let new_score = value.clamp(subject.bounds.min, subject.bounds.max);
+        let new_score = clamp_i32(value, subject.bounds.min, subject.bounds.max);
         self.standings.insert(target.to_owned(), new_score);
         record_change(rep, target, old_score, new_score, false, &mut outcome);
         Ok(outcome)
@@ -143,9 +144,11 @@ impl ReputationState {
 
     fn apply_single(&mut self, rep: &Reputation, subject: &super::Subject, delta: i64, from_spillover: bool, outcome: &mut ReputationOutcome) {
         let old_score = self.standings.get(&subject.id).copied().unwrap_or(subject.initial);
-        let new_score = i64::from(old_score)
-            .saturating_add(delta)
-            .clamp(i64::from(subject.bounds.min), i64::from(subject.bounds.max)) as i32;
+        let new_score = clamp_i64(
+            i64::from(old_score).saturating_add(delta),
+            i64::from(subject.bounds.min),
+            i64::from(subject.bounds.max),
+        ) as i32;
         self.standings.insert(subject.id.clone(), new_score);
         record_change(rep, &subject.id, old_score, new_score, from_spillover, outcome);
     }

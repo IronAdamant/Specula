@@ -13,7 +13,7 @@
 
 use super::solver_explain::build_unreachable_diagnostics;
 use super::{CmpOp, Cond, Effect, QuestStatus, Story, MAX_SOLVER_EDGES, MAX_SOLVER_STATES};
-use crate::report::Problem;
+use crate::report::{clamp_i32, clamp_i64, Problem};
 use crate::reputation::Reputation;
 use crate::rpg::{Interval, Rpg, MAX_XP};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -333,7 +333,7 @@ impl<'a> Solver<'a> {
             .scope
             .vars
             .iter()
-            .map(|name| self.story.vars.get(name).map_or(0, |d| d.default.clamp(d.min, d.max)))
+            .map(|name| self.story.vars.get(name).map_or(0, |d| clamp_i32(d.default, d.min, d.max)))
             .collect();
         let rep = self
             .scope
@@ -541,7 +541,7 @@ impl<'a> Solver<'a> {
                 }
                 Effect::VarSet { name, value } => {
                     if let Some(&idx) = self.scope.var_idx.get(name) {
-                        let clamped = self.story.vars.get(name).map_or(*value, |d| (*value).clamp(d.min, d.max));
+                        let clamped = self.story.vars.get(name).map_or(*value, |d| clamp_i32(*value, d.min, d.max));
                         state.vars[idx] = clamped;
                     }
                 }
@@ -549,7 +549,7 @@ impl<'a> Solver<'a> {
                     if let Some(&idx) = self.scope.var_idx.get(name) {
                         let raw = i64::from(state.vars[idx]).saturating_add(i64::from(*delta));
                         let clamped = match self.story.vars.get(name) {
-                            Some(d) => raw.clamp(i64::from(d.min), i64::from(d.max)) as i32,
+                            Some(d) => clamp_i64(raw, i64::from(d.min), i64::from(d.max)) as i32,
                             None => raw.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
                         };
                         state.vars[idx] = clamped;
@@ -559,9 +559,11 @@ impl<'a> Solver<'a> {
                     if let Some(rep) = self.reputation {
                         if let Some(subject) = rep.subject(target) {
                             if let Some(&idx) = self.scope.rep_idx.get(target) {
-                                state.rep[idx] = i64::from(state.rep[idx])
-                                    .saturating_add(i64::from(*delta))
-                                    .clamp(i64::from(subject.bounds.min), i64::from(subject.bounds.max)) as i32;
+                                state.rep[idx] = clamp_i64(
+                                    i64::from(state.rep[idx]).saturating_add(i64::from(*delta)),
+                                    i64::from(subject.bounds.min),
+                                    i64::from(subject.bounds.max),
+                                ) as i32;
                             }
                             for sp in &subject.spillover {
                                 if sp.den == 0 {
@@ -573,9 +575,11 @@ impl<'a> Solver<'a> {
                                 }
                                 if let Some(&s_idx) = self.scope.rep_idx.get(&sp.target) {
                                     if let Some(other) = rep.subject(&sp.target) {
-                                        state.rep[s_idx] = i64::from(state.rep[s_idx])
-                                            .saturating_add(spill)
-                                            .clamp(i64::from(other.bounds.min), i64::from(other.bounds.max)) as i32;
+                                        state.rep[s_idx] = clamp_i64(
+                                            i64::from(state.rep[s_idx]).saturating_add(spill),
+                                            i64::from(other.bounds.min),
+                                            i64::from(other.bounds.max),
+                                        ) as i32;
                                     }
                                 }
                             }
@@ -586,7 +590,7 @@ impl<'a> Solver<'a> {
                     if let Some(rep) = self.reputation {
                         if let Some(subject) = rep.subject(target) {
                             if let Some(&idx) = self.scope.rep_idx.get(target) {
-                                state.rep[idx] = (*value).clamp(subject.bounds.min, subject.bounds.max);
+                                state.rep[idx] = clamp_i32(*value, subject.bounds.min, subject.bounds.max);
                             }
                         }
                     }
@@ -646,15 +650,16 @@ impl<'a> Solver<'a> {
             let base_fixed = i64::from(def.base)
                 .saturating_add(levels_gained.saturating_mul(i64::from(def.per_level)))
                 .saturating_add(fixed_perk);
-            let lo = base_fixed
-                .saturating_add(buy_lo)
-                .saturating_add(equip.lo)
-                .clamp(i64::from(def.min), i64::from(def.max));
-            let hi = base_fixed
-                .saturating_add(spendable)
-                .saturating_add(buy_hi)
-                .saturating_add(equip.hi)
-                .clamp(i64::from(def.min), i64::from(def.max));
+            let lo = clamp_i64(
+                base_fixed.saturating_add(buy_lo).saturating_add(equip.lo),
+                i64::from(def.min),
+                i64::from(def.max),
+            );
+            let hi = clamp_i64(
+                base_fixed.saturating_add(spendable).saturating_add(buy_hi).saturating_add(equip.hi),
+                i64::from(def.min),
+                i64::from(def.max),
+            );
             out.insert(attr_id.clone(), Interval::new(lo, hi));
         }
 
@@ -735,8 +740,21 @@ impl<'a> Solver<'a> {
                 }
                 match self.scope.quest_idx.get(quest) {
                     Some(&i) => {
-                        let active = state.quests_active[i];
-                        bool_to_tri((*status == QuestStatus::Active) == active)
+                        if state.quests_active[i] {
+                            // Once started by the story, `quaestio` can externally complete the
+                            // quest (`active` -> `done`), so `active` is Unknown (never false-
+                            // locking `not(active)`), while `none` is provably False.
+                            match status {
+                                QuestStatus::None => TriBool::False,
+                                QuestStatus::Active => {
+                                    self.external_guards_assumed.insert(format!("quest:{quest}=active"));
+                                    TriBool::Unknown
+                                }
+                                QuestStatus::Done => TriBool::Unknown,
+                            }
+                        } else {
+                            bool_to_tri(*status == QuestStatus::None)
+                        }
                     }
                     None => {
                         self.external_guards_assumed.insert(format!("quest:{quest}={}", status.as_str()));

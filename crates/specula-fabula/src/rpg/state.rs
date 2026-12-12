@@ -5,6 +5,7 @@
 //! topologically ordered derived-stat evaluation using pure integer arithmetic.
 
 use super::{Rpg, MAX_XP};
+use crate::report::clamp_i64;
 use specula_core::hash::StableHasher;
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -249,7 +250,7 @@ impl RpgState {
             .saturating_add(levels_gained.saturating_mul(i64::from(def.per_level)))
             .saturating_add(perk_bonus)
             .saturating_add(equip_bonus);
-        Some(total.clamp(i64::from(def.min), i64::from(def.max)) as i32)
+        Some(clamp_i64(total, i64::from(def.min), i64::from(def.max)) as i32)
     }
 
     /// Evaluates every derived stat in deterministic topological order, applying perk and
@@ -290,7 +291,7 @@ impl RpgState {
             let combined = raw.saturating_add(perk_bonus).saturating_add(equip_bonus);
             let lo = i64::from(def.min.unwrap_or(i32::MIN));
             let hi = i64::from(def.max.unwrap_or(i32::MAX));
-            out.insert(id.to_owned(), combined.clamp(lo, hi) as i32);
+            out.insert(id.to_owned(), clamp_i64(combined, lo, hi) as i32);
         }
         Ok(out)
     }

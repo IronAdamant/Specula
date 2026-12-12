@@ -535,3 +535,70 @@ fn twin_run_determinism_hash_matches_bit_for_bit() {
     let second = run_once();
     assert_eq!(first, second);
 }
+
+#[test]
+fn solver_allows_externally_completed_story_started_quest_and_catches_premature_active() {
+    let story_json = r#"{
+      "format": "specula.story.v1",
+      "id": "quest_lifecycle",
+      "title": { "key": "s.ql", "text": "Quest Lifecycle" },
+      "start": "intro",
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "Warden" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "lines": [{ "key": "s.ql.1", "text": "Light the fires." }],
+          "choices": [
+            {
+              "id": "start_watch",
+              "line": { "key": "s.ql.go", "text": "Accept quest." },
+              "do": [{ "quest_start": "watch_fires" }],
+              "next": "after_start"
+            },
+            {
+              "id": "too_early",
+              "line": { "key": "s.ql.early", "text": "Claim active before start." },
+              "if": { "quest": ["watch_fires", "active"] },
+              "next": "premature_end"
+            }
+          ]
+        },
+        "after_start": {
+          "speaker": "n",
+          "lines": [{ "key": "s.ql.2", "text": "Return when done." }],
+          "choices": [
+            {
+              "id": "claim_done",
+              "line": { "key": "s.ql.done", "text": "The fires are lit." },
+              "if": { "all": [{ "quest": ["watch_fires", "done"] }, { "not": { "quest": ["watch_fires", "active"] } }] },
+              "next": "done_end"
+            },
+            {
+              "id": "still_none",
+              "line": { "key": "s.ql.none", "text": "Pretend never started." },
+              "if": { "quest": ["watch_fires", "none"] },
+              "next": "never_started_end"
+            }
+          ]
+        },
+        "done_end": { "speaker": "n", "lines": [{ "key": "s.ql.de", "text": "Victory." }], "ending": true, "ending_kind": "victory" },
+        "premature_end": { "speaker": "n", "lines": [{ "key": "s.ql.pe", "text": "Impossible." }], "ending": true },
+        "never_started_end": { "speaker": "n", "lines": [{ "key": "s.ql.ne", "text": "Impossible." }], "ending": true }
+      }
+    }"#;
+
+    let story = Story::parse("assets/story/ql.json", story_json).unwrap();
+    let (mut st, _) = StoryState::start(&story).unwrap();
+    assert_eq!(st.to_json().get("ending_beat"), Some(&specula_core::Json::Null));
+    let _ = st.enter_beat(&story, "done_end").unwrap();
+    assert_eq!(st.to_json().get("ending_beat").and_then(specula_core::Json::as_str), Some("done_end"));
+    assert_eq!(st.to_json().get("ending_kind").and_then(specula_core::Json::as_str), Some("victory"));
+
+    let reach = solve_reachability(&story, "assets/story/ql.json", None, None);
+    assert!(!reach.truncated);
+    // Externally completable quest must NOT emit a false-positive error on done && !active.
+    assert!(reach.reachable_endings.contains("done_end"), "{reach:?}");
+    // Premature active check before quest_start and impossible none check after quest_start ARE caught.
+    assert!(reach.unreachable_endings.contains(&"premature_end".to_owned()), "{reach:?}");
+    assert!(reach.unreachable_endings.contains(&"never_started_end".to_owned()), "{reach:?}");
+}

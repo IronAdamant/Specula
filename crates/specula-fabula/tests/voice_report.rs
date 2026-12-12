@@ -264,3 +264,26 @@ fn custom_story_lookup_evaluates_compound_conditions() {
     ]);
     assert!(cond.eval(&CustomHost));
 }
+
+#[test]
+fn voice_pack_validate_prioritizes_bad_audio_path_over_100_missing_warnings() {
+    let mut lines = std::collections::BTreeMap::new();
+    for i in 0..110 {
+        lines.insert(format!("story.a_{i:03}"), format!("clip_{i:03}.ogg"));
+    }
+    // Lexicographically last entry has a traversal error — must NEVER be masked by 110 warnings.
+    lines.insert("story.zzz_evil".to_owned(), "../escape.ogg".to_owned());
+    let pack = VoicePack {
+        id: "en_studio".to_owned(),
+        locale: "en".to_owned(),
+        licence: "CC0".to_owned(),
+        source: None,
+        lines,
+    };
+    let empty = BTreeSet::new();
+    let probs = pack.validate("assets/voices/en_studio/pack.json", Some(&empty));
+    assert_eq!(probs.len(), MAX_REPORT_PROBLEMS);
+    assert_eq!(probs[0].severity, Severity::Error);
+    assert_eq!(probs[0].code, "bad_audio_path");
+    assert_eq!(probs[0].at, "lines.story.zzz_evil");
+}

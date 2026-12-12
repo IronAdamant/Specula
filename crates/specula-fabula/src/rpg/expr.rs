@@ -5,7 +5,7 @@
 //! Interval evaluation over attribute and level bounds verifies that expressions cannot overflow
 //! `i64` at any reachable character state.
 
-use crate::report::{join_path, valid_id, Problem, MAX_ID_LEN};
+use crate::report::{clamp_i64, join_path, valid_id, Problem, MAX_ID_LEN};
 use specula_core::Json;
 use std::collections::BTreeSet;
 
@@ -104,7 +104,7 @@ impl Interval {
     pub fn clamp_opt(self, min: Option<i32>, max: Option<i32>) -> Interval {
         let min_v = i64::from(min.unwrap_or(i32::MIN));
         let max_v = i64::from(max.unwrap_or(i32::MAX));
-        Interval { lo: self.lo.clamp(min_v, max_v), hi: self.hi.clamp(min_v, max_v) }
+        Interval::new(clamp_i64(self.lo, min_v, max_v), clamp_i64(self.hi, min_v, max_v))
     }
 }
 

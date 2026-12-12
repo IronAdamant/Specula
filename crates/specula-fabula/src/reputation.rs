@@ -2,7 +2,7 @@
 //! integer bounds, contiguous non-overlapping standing tiers, and deterministic 1-hop rational
 //! integer `num/den` spillover.
 
-use crate::report::{check_unknown_keys, join_path, parse_i32, parse_json_bounded, require_format, valid_id, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN};
+use crate::report::{check_unknown_keys, clamp_i32, clamp_i64, join_path, parse_i32, parse_json_bounded, require_format, valid_id, Line, Problem, MAX_FILE_BYTES, MAX_ID_LEN};
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -228,9 +228,11 @@ impl Reputation {
         let Some(subject) = self.subject(target) else { return Vec::new() };
         let mut changed = Vec::new();
         let old = standings.get(target).copied().unwrap_or(subject.initial);
-        let next = i64::from(old)
-            .saturating_add(i64::from(delta))
-            .clamp(i64::from(subject.bounds.min), i64::from(subject.bounds.max)) as i32;
+        let next = clamp_i64(
+            i64::from(old).saturating_add(i64::from(delta)),
+            i64::from(subject.bounds.min),
+            i64::from(subject.bounds.max),
+        ) as i32;
         standings.insert(target.to_owned(), next);
         if next != old {
             changed.push((target.to_owned(), old, next));
@@ -238,14 +240,19 @@ impl Reputation {
         // Strictly 1-hop spillover: direct targets move, their own spillover links never fire.
         for sp in &subject.spillover {
             let Some(other) = self.subject(&sp.target) else { continue };
+            if sp.den == 0 {
+                continue;
+            }
             let spill = (i64::from(delta) * i64::from(sp.num)) / i64::from(sp.den);
             if spill == 0 {
                 continue;
             }
             let prev = standings.get(&sp.target).copied().unwrap_or(other.initial);
-            let updated = i64::from(prev)
-                .saturating_add(spill)
-                .clamp(i64::from(other.bounds.min), i64::from(other.bounds.max)) as i32;
+            let updated = clamp_i64(
+                i64::from(prev).saturating_add(spill),
+                i64::from(other.bounds.min),
+                i64::from(other.bounds.max),
+            ) as i32;
             standings.insert(sp.target.clone(), updated);
             if updated != prev {
                 changed.push((sp.target.clone(), prev, updated));
@@ -428,7 +435,7 @@ fn parse_subjects(
             Some(b) => parse_bounds(file, &join_path(&at, "bounds"), b, problems).unwrap_or(default_bounds),
         };
         let initial = match entry.get("initial").filter(|j| !j.is_null()) {
-            None => 0i32.clamp(bounds.min, bounds.max),
+            None => clamp_i32(0, bounds.min, bounds.max),
             Some(j) => parse_i32(Some(j), file, &join_path(&at, "initial"), bounds.min, bounds.max).unwrap_or_else(|p| {
                 problems.push(*p);
                 bounds.min
