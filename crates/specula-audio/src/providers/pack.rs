@@ -113,9 +113,10 @@ impl VoicePackManifest {
                     let line_gain = opt_f64_range(fields, &format!("{at}.gain_db"), "gain_db", -24.0, 12.0, 0.0)? as f32;
                     let trim_start_s = opt_some_f64(fields, &format!("{at}.trim_start_s"), "trim_start_s", 0.0, MAX_VOICE_LINE_S)?;
                     let trim_end_s = opt_some_f64(fields, &format!("{at}.trim_end_s"), "trim_end_s", 0.0, MAX_VOICE_LINE_S)?;
-                    if let (Some(s), Some(e)) = (trim_start_s, trim_end_s) {
-                        if s >= e {
-                            return Err(AudioError::at(ErrorCode::OutOfRange, &at, "`trim_start_s` must be strictly less than `trim_end_s`").with_numbers(s, e));
+                    if let Some(e) = trim_end_s {
+                        let s = trim_start_s.unwrap_or(0.0);
+                        if e <= s {
+                            return Err(AudioError::at(ErrorCode::OutOfRange, &at, "`trim_end_s` must be strictly greater than `trim_start_s` (or 0.0)").with_numbers(e, s));
                         }
                     }
                     VoicePackLine { file: file.to_owned(), gain_db: line_gain, trim_start_s, trim_end_s }
@@ -149,23 +150,23 @@ pub(super) fn decode_voice_bytes(line_id: &str, path: &str, bytes: &[u8], trim_s
         if !(MIN_RATE..=MAX_RATE).contains(&header.rate) {
             return Err(AudioError::at(ErrorCode::BadSound, path, "WAV sample rate out of range").with_numbers(header.rate as f64, MAX_RATE as f64));
         }
-        let max_frames = voice_max_frames(header.rate).min((MAX_VOICE_SAMPLES / header.channels.max(1) as usize).max(1));
+        let max_frames = voice_max_frames(header.rate, header.channels.max(1) as usize);
         let decoded = wav::decode_frames(bytes, max_frames + 1)?;
         if decoded.frames() > max_frames {
-            return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s cap")).with_numbers(decoded.frames() as f64, max_frames as f64));
+            return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s / sample cap")).with_numbers(decoded.frames() as f64, max_frames as f64));
         }
         (decoded.rate, decoded.channels, decoded.samples)
     } else if lower.ends_with(".ogg") {
         let mut dec = vorbis::Decoder::new(bytes.to_vec())?;
         let info = dec.info().clone();
         let ch = dec.channels();
-        let max_frames = voice_max_frames(info.rate);
+        let out_ch = ch.min(2);
+        let max_frames = voice_max_frames(info.rate, out_ch);
         if let Some(total) = info.total_frames {
             if total as usize > max_frames {
-                return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s cap")).with_numbers(total as f64, max_frames as f64));
+                return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s / sample cap")).with_numbers(total as f64, max_frames as f64));
             }
         }
-        let out_ch = ch.min(2);
         let mut out = Vec::new();
         let mut buf = vec![0.0f32; 4096 * ch];
         let mut folded = Vec::new();
@@ -175,7 +176,7 @@ pub(super) fn decode_voice_bytes(line_id: &str, path: &str, bytes: &[u8], trim_s
                 break;
             }
             if out.len() / out_ch + n > max_frames {
-                return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s cap")).with_numbers((out.len() / out_ch + n) as f64, max_frames as f64));
+                return Err(AudioError::at(ErrorCode::Limit, path, format!("voice line exceeds {MAX_VOICE_LINE_S:.0} s / sample cap")).with_numbers((out.len() / out_ch + n) as f64, max_frames as f64));
             }
             if ch > 2 {
                 vorbis::downmix_stereo(&buf[..n * ch], ch, &mut folded);
@@ -202,8 +203,10 @@ pub(super) fn decode_voice_bytes(line_id: &str, path: &str, bytes: &[u8], trim_s
     Sound::from_interleaved_any(format!("voice:{line_id}"), rate, channels, samples)
 }
 
-fn voice_max_frames(rate: u32) -> usize {
-    ((MAX_VOICE_LINE_S * rate.min(VOICE_REF_RATE) as f64) as usize).min(MAX_VOICE_SAMPLES / 2).max(1)
+fn voice_max_frames(rate: u32, channels: usize) -> usize {
+    let by_duration = MAX_VOICE_LINE_S * rate as f64;
+    let by_samples = (MAX_VOICE_SAMPLES / channels.max(1)) as f64;
+    (dmath::floor_f64(by_duration.min(by_samples)) as usize).max(1)
 }
 
 fn req_str<'a>(pairs: &'a [(String, Json)], key: &str) -> Result<&'a str> {
@@ -246,4 +249,17 @@ fn valid_bcp47(s: &str) -> bool {
 fn valid_line_key(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty() && b.len() <= 96 && b[0].is_ascii_lowercase() && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(*c, b'_' | b'.' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_sample_rate_voice_frame_caps_follow_sample_ceiling() {
+        assert_eq!(voice_max_frames(96_000, 1), 120 * 96_000);
+        assert_eq!(voice_max_frames(96_000, 2), MAX_VOICE_SAMPLES / 2);
+        assert_eq!(voice_max_frames(48_000, 2), 120 * 48_000);
+        assert_eq!(voice_max_frames(22_050, 1), 120 * 22_050);
+    }
 }

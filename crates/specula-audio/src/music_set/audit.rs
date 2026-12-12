@@ -165,7 +165,8 @@ pub fn audit_music_set(set: &MusicSet, provider: &dyn MusicSetProvider, max_audi
             cues.insert(mood.clone(), CueAudit { mood: mood.clone(), source: cue.source.clone(), duration_s: 0.0, truncated: false, integrated_lufs: None, peak_dbfs: None, true_peak_dbtp: None, clipped_samples: 0, ok: false });
             continue;
         }
-        let max_frames = ((max_audit_s * rate.min(AUDIT_REF_RATE) as f64) as usize).clamp(1, MAX_AUDIT_SAMPLES / 2);
+        let max_frames_f = (max_audit_s * rate as f64).min((MAX_AUDIT_SAMPLES / 2) as f64);
+        let max_frames = (dmath::floor_f64(max_frames_f) as usize).max(1);
         let gain = dsp::db_to_gain(cue.gain_db as f64) as f32;
         let mut stereo = Vec::new();
         let mut chunk = vec![0.0f32; 4096 * ch];

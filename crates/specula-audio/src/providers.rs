@@ -18,8 +18,15 @@ use crate::music_set::{is_safe_rel_path, MusicCue};
 use crate::sound::Sound;
 use crate::stream::{StreamSource, VorbisSource};
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Maximum JSON asset size loaded by built-in providers (`512 KiB`, cost before work).
+pub const MAX_JSON_ASSET_BYTES: usize = 512 * 1024;
+/// Maximum binary audio asset (`.ogg` / `.wav`) size loaded by built-in providers (`64 MiB`).
+pub const MAX_BINARY_ASSET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Read-only asset byte loader shared by built-in voice and music providers.
 pub trait AudioAssets: Send + Sync {
@@ -75,15 +82,29 @@ impl AudioAssets for DirAssets {
         if !is_safe_rel_path(rel_path, &[".json", ".ogg", ".wav"]) {
             return Err(AudioError::at(ErrorCode::OutOfRange, rel_path, "unsafe relative asset path"));
         }
+        let cap = if rel_path.to_ascii_lowercase().ends_with(".json") { MAX_JSON_ASSET_BYTES } else { MAX_BINARY_ASSET_BYTES };
         let mut full = self.root.clone();
         for seg in rel_path.split('/') {
             full.push(seg);
         }
-        match std::fs::read(&full) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(AudioError::at(ErrorCode::Os, rel_path, format!("could not read `{rel_path}`: {e}"))),
+        let file = match File::open(&full) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(AudioError::at(ErrorCode::Os, rel_path, format!("could not open `{rel_path}`: {e}"))),
+        };
+        if let Ok(meta) = file.metadata() {
+            if meta.len() > cap as u64 {
+                return Err(AudioError::at(ErrorCode::Limit, rel_path, format!("asset `{rel_path}` exceeds {cap} byte cap")).with_numbers(meta.len() as f64, cap as f64));
+            }
         }
+        let mut buf = Vec::new();
+        file.take(cap as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| AudioError::at(ErrorCode::Os, rel_path, format!("could not read `{rel_path}`: {e}")))?;
+        if buf.len() > cap {
+            return Err(AudioError::at(ErrorCode::Limit, rel_path, format!("asset `{rel_path}` exceeds {cap} byte cap")).with_numbers(buf.len() as f64, cap as f64));
+        }
+        Ok(Some(buf))
     }
 }
 
@@ -206,9 +227,16 @@ impl VoiceProvider for VoicePackProvider {
                     continue;
                 };
                 let rel = join_rel(prefix, &line.file);
+                if !is_safe_rel_path(&rel, &[".ogg", ".wav"]) {
+                    return Err(AudioError::at(ErrorCode::OutOfRange, &rel, "voice pack resolved an unsafe relative audio path"));
+                }
                 let Some(bytes) = self.assets.load_bytes(&rel)? else {
                     continue;
                 };
+                if bytes.len() > MAX_BINARY_ASSET_BYTES {
+                    return Err(AudioError::at(ErrorCode::Limit, &rel, format!("voice audio `{rel}` exceeds {MAX_BINARY_ASSET_BYTES} byte cap"))
+                        .with_numbers(bytes.len() as f64, MAX_BINARY_ASSET_BYTES as f64));
+                }
                 let sound = pack::decode_voice_bytes(&req.line_id, &rel, &bytes, line.trim_start_s, line.trim_end_s)?;
                 let envelope = LipFlapEnvelope::from_pcm(sound.samples(), sound.rate(), sound.channels());
                 return Ok(Some(VoiceClip {
@@ -361,6 +389,10 @@ impl MusicSetProvider for PatternMusicProvider {
             .assets
             .load_bytes(&cue.source)?
             .ok_or_else(|| AudioError::at(ErrorCode::NotFound, &cue.source, format!("music pattern piece `{}` not found", cue.source)))?;
+        if bytes.len() > MAX_JSON_ASSET_BYTES {
+            return Err(AudioError::at(ErrorCode::Limit, &cue.source, format!("music pattern piece `{}` exceeds {MAX_JSON_ASSET_BYTES} byte cap", cue.source))
+                .with_numbers(bytes.len() as f64, MAX_JSON_ASSET_BYTES as f64));
+        }
         let text = std::str::from_utf8(&bytes).map_err(|e| AudioError::at(ErrorCode::Json, &cue.source, format!("music piece is not valid UTF-8: {e}")))?;
         let piece = Music::parse(text)?;
         let rendered = Arc::new(music::render(&piece)?);
@@ -392,6 +424,10 @@ impl MusicSetProvider for VorbisPackProvider {
             .assets
             .load_bytes(&cue.source)?
             .ok_or_else(|| AudioError::at(ErrorCode::NotFound, &cue.source, format!("Ogg Vorbis track `{}` not found", cue.source)))?;
+        if bytes.len() > MAX_BINARY_ASSET_BYTES {
+            return Err(AudioError::at(ErrorCode::Limit, &cue.source, format!("Ogg Vorbis track `{}` exceeds {MAX_BINARY_ASSET_BYTES} byte cap", cue.source))
+                .with_numbers(bytes.len() as f64, MAX_BINARY_ASSET_BYTES as f64));
+        }
         let src = VorbisSource::new(&cue.mood, bytes)?;
         Ok(Box::new(src))
     }
@@ -431,7 +467,7 @@ impl MusicSetProvider for DefaultMusicSetProvider {
 }
 
 fn join_rel(prefix: &str, rel: &str) -> String {
-    let p = prefix.trim_matches('/');
+    let p = prefix.strip_suffix('/').unwrap_or(prefix);
     if p.is_empty() {
         rel.to_owned()
     } else {

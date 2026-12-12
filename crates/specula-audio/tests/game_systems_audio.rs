@@ -10,8 +10,8 @@ use specula_audio::babble::{
 };
 use specula_audio::music_set::{audit_music_set, AuditSeverity, MusicCue, MusicSet, MAX_AUDIT_JUMP_LU, MAX_MOODS};
 use specula_audio::providers::{
-    BabbleProvider, ChainedVoiceProvider, DefaultMusicSetProvider, MemoryAssets, MusicSetProvider, PatternMusicProvider, SilentCaptionProvider, VoiceClip, VoicePackManifest,
-    VoicePackProvider, VoiceProvider, VoiceRequest, VoiceSourceKind, VorbisPackProvider,
+    AudioAssets, BabbleProvider, ChainedVoiceProvider, DefaultMusicSetProvider, DirAssets, MemoryAssets, MusicSetProvider, PatternMusicProvider, SilentCaptionProvider, VoiceClip,
+    VoicePackManifest, VoicePackProvider, VoiceProvider, VoiceRequest, VoiceSourceKind, VorbisPackProvider, MAX_JSON_ASSET_BYTES,
 };
 use specula_audio::starter_music::{fantasy_acoustic, starter_set, synth_scifi, STARTER_SET_IDS};
 use specula_audio::{analysis, meter, wav, Audio, AudioConfig, Backend, ErrorCode, Sound, StreamParams};
@@ -265,6 +265,98 @@ fn voice_provider_fallback_priority_locale_chain_and_custom_downstream_impl() {
             .code,
         ErrorCode::OutOfRange
     );
+    // Zero-length trim_end_s: 0.0 (without trim_start_s) must be rejected at parse time.
+    assert_eq!(
+        VoicePackManifest::parse(r#"{"format":"specula.voice_pack.v1","id":"p","locale":"en","licence":"CC0","lines":{"a.b":{"file":"a.wav","trim_end_s":0.0}}}"#)
+            .unwrap_err()
+            .code,
+        ErrorCode::OutOfRange
+    );
+
+    // Unsafe VoicePackProvider prefix is rejected before hitting the asset loader.
+    let mut bad_prefix = VoicePackProvider::new(Arc::new(MemoryAssets::new()));
+    bad_prefix
+        .add_pack_json(
+            "../outside",
+            r#"{"format":"specula.voice_pack.v1","id":"p","locale":"en","licence":"CC0","lines":{"a.b":"clip.wav"}}"#,
+        )
+        .unwrap();
+    assert_eq!(bad_prefix.resolve(&VoiceRequest::new("s", "a.b", "hi")).unwrap_err().code, ErrorCode::OutOfRange);
+    let mut abs_prefix = VoicePackProvider::new(Arc::new(MemoryAssets::new()));
+    abs_prefix
+        .add_pack_json(
+            "/etc",
+            r#"{"format":"specula.voice_pack.v1","id":"p","locale":"en","licence":"CC0","lines":{"a.b":"clip.wav"}}"#,
+        )
+        .unwrap();
+    assert_eq!(abs_prefix.resolve(&VoiceRequest::new("s", "a.b", "hi")).unwrap_err().code, ErrorCode::OutOfRange);
+
+    // Oversized JSON blob is refused before UTF-8/JSON parsing in PatternMusicProvider and DirAssets.
+    let mut big_mem = MemoryAssets::new();
+    big_mem.insert_bytes("music/huge.json", vec![b' '; MAX_JSON_ASSET_BYTES + 1]);
+    let pat_big = PatternMusicProvider::new(Arc::new(big_mem));
+    let huge_cue = MusicCue { mood: "m".into(), source: "music/huge.json".into(), looping: true, crossfade_s: None, gain_db: 0.0, loop_start_frame: None, loop_end_frame: None, next_mood: None };
+    assert_eq!(pat_big.open_cue(&huge_cue).err().unwrap().code, ErrorCode::Limit);
+
+    let tmp_dir = std::env::temp_dir().join(format!("specula_audio_dir_assets_cap_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(tmp_dir.join("music"));
+    let huge_file = tmp_dir.join("music").join("oversized.json");
+    std::fs::write(&huge_file, vec![b' '; MAX_JSON_ASSET_BYTES + 8]).unwrap();
+    let dir_assets = DirAssets::new(&tmp_dir);
+    assert_eq!(dir_assets.load_bytes("music/oversized.json").unwrap_err().code, ErrorCode::Limit);
+    let _ = std::fs::remove_file(&huge_file);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn high_sample_rate_audit_does_not_falsely_truncate() {
+    // 96 kHz stereo cue of 8.0 s (1.536M samples << MAX_AUDIT_SAMPLES) audited with max_audit_s = 10.0.
+    struct Tone96k {
+        pos: usize,
+        total: usize,
+    }
+    impl specula_audio::StreamSource for Tone96k {
+        fn name(&self) -> &str {
+            "tone96k"
+        }
+        fn rate(&self) -> u32 {
+            96_000
+        }
+        fn channels(&self) -> usize {
+            2
+        }
+        fn read(&mut self, out: &mut [f32]) -> specula_audio::Result<usize> {
+            let want = (out.len() / 2).min(self.total - self.pos);
+            for f in 0..want {
+                let s = 0.06 * specula_core::dmath::sin((self.pos + f) as f32 * 440.0 * std::f32::consts::TAU / 96_000.0);
+                out[2 * f] = s;
+                out[2 * f + 1] = s;
+            }
+            self.pos += want;
+            Ok(want)
+        }
+        fn seek(&mut self, frame: u64) -> specula_audio::Result<()> {
+            self.pos = (frame as usize).min(self.total);
+            Ok(())
+        }
+        fn total_frames(&self) -> Option<u64> {
+            Some(self.total as u64)
+        }
+    }
+    struct Prov96k;
+    impl MusicSetProvider for Prov96k {
+        fn name(&self) -> &str {
+            "prov96k"
+        }
+        fn open_cue(&self, _cue: &MusicCue) -> specula_audio::Result<Box<dyn specula_audio::StreamSource>> {
+            Ok(Box::new(Tone96k { pos: 0, total: 96_000 * 8 }))
+        }
+    }
+    let set = MusicSet::parse(r#"{"format":"specula.music_set.v1","id":"hi_rate","target_lufs":-24.0,"moods":{"explore":{"source":"music/hi.ogg","looping":false}}}"#).unwrap();
+    let report = audit_music_set(&set, &Prov96k, 10.0).unwrap();
+    let cue = &report.cues["explore"];
+    assert!(!cue.truncated, "8 s at 96 kHz must not truncate under 10 s cap");
+    assert!((cue.duration_s - 8.0).abs() < 0.01, "expected full 8.0 s, got {}", cue.duration_s);
 }
 
 #[test]
