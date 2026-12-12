@@ -1,0 +1,121 @@
+{
+  "kind": 1,
+  "name": "wyvern",
+  "plan": "winged",
+  "about": "a four-limbed winged reptile with two clawed hind legs, forelimb membrane wings, horned skull and barbed tail",
+  "aliases": ["winged_drake", "wyrm_flyer"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "four_limb",
+  "wing_style": "membrane",
+  "head_style": "draconic",
+  "size": {
+    "body_length": {
+      "mean": 1.75,
+      "sd": 0.11,
+      "range": [1.48, 2.05],
+      "unit": "m",
+      "own": "four-limbed wyvern torso scaled for an agile 7.2 m membrane-winged predator (~80 kg via Witton 2008 eq. 8)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.36,
+      "own": "lean aerial predator chest depth for pectoral flight muscles"
+    },
+    "body_width": {
+      "share": 0.31,
+      "own": "streamlined wyvern ribcage breadth"
+    },
+    "neck_length": {
+      "share": 0.62,
+      "own": "serpentine elevated wyvern neck (~1.08 m)"
+    },
+    "head_length": {
+      "share": 0.36,
+      "own": "horned draconic wyvern skull and openable jaw"
+    },
+    "tail_length": {
+      "share": 1.45,
+      "own": "long counterbalancing wyvern whip tail ending in a sharp barb (~2.54 m)"
+    },
+    "leg_length": {
+      "share": 0.72,
+      "own": "upright bipedal digitigrade clawed hind legs supporting grounded stance (~1.26 m)"
+    },
+    "wingspan": {
+      "mean": 7.20,
+      "own": "fantasy four-limbed wyvern wingspan chosen inside the large pterosaur span range between Anhanguera 4.01 m, Pteranodon 5.96 m and Quetzalcoatlus 9.64 m (Witton 2008 Table 4 and Witton and Habib 2010 in docs/research/library/C4-bats-pterosaurs.md 3.2, 3.3, 5)"
+    },
+    "wing_area": {
+      "mean": 5.40,
+      "own": "fantasy wyvern wing area giving AR 9.60 and Q 144 N/m2, anchored to Witton 2008 Table 4 pterosaur cluster AR 7.3-10.4 and Dsungaripterus Q 141.6 N/m2 (docs/research/library/C4-bats-pterosaurs.md 3.2)"
+    },
+    "mass_kg": {
+      "mean": 79.2,
+      "own": "derived via Witton 2008 eq. 8, m = 0.551 * b^2.516, from own 7.20 m wyvern wingspan (docs/research/library/C4-bats-pterosaurs.md 3.3, 5)"
+    },
+    "digit3_ratio": {
+      "share": 2.01,
+      "own": "adopted for fantasy wyvern membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): open-space flyer Molossus LD3/FL = 2.01"
+    },
+    "digit5_ratio": {
+      "share": 1.15,
+      "own": "adopted for fantasy wyvern membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): fast trawler/aerial guild BTP median LD5/FL = 1.15"
+    },
+    "horn_or_ear_length": {
+      "share": 0.24,
+      "own": "swept-back wyvern brow horns"
+    },
+    "femur_share": {
+      "share": 0.34,
+      "own": "bipedal predatory hind-limb femur share"
+    },
+    "metapodial_share": {
+      "share": 0.27,
+      "own": "digitigrade bipedal wyvern tarsus share"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "wyvern trunk girth and mass variation" },
+    "wings": { "spread": 0.06, "own": "wyvern wingspan and area variation" },
+    "legs": { "spread": 0.04, "own": "hind leg length variation" },
+    "neck": { "spread": 0.06, "own": "neck length variation" },
+    "tail": { "spread": 0.07, "own": "barbed tail length variation" },
+    "head": { "spread": 0.05, "own": "head and horn sweep variation" }
+  },
+  "roles": {
+    "coat": "#2f4e3c",
+    "underside": "#9eb078",
+    "claw": "#26282a",
+    "eye": "#f0c028"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "biped_walk",
+      "froude": 0.20,
+      "own": "alternating bipedal walk on clawed hind legs anchored to avian biped_walk (C3 7)"
+    },
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Witton 2008 (docs/research/library/C4-bats-pterosaurs.md 3.2)"
+    },
+    "glide": {
+      "source": "Witton and Habib 2010 (docs/research/library/C4-bats-pterosaurs.md 4.2): high-AR membrane soaring glide"
+    },
+    "launch": {
+      "source": "Habib 2008 and Witton and Habib 2010 (docs/research/library/C4-bats-pterosaurs.md 4.2): steep wing-assisted launch"
+    },
+    "idle": {
+      "own": "grounded wyvern perch idle with folded forelimb wings"
+    },
+    "attack": {
+      "own": "forward snapping reptile bite with wing flare"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "forward collapse onto ground"
+    }
+  }
+}

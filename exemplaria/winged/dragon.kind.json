@@ -1,0 +1,126 @@
+{
+  "kind": 1,
+  "name": "dragon",
+  "plan": "winged",
+  "about": "a six-limbed fantasy dragon with horned draconic skull, openable jaw, four clawed legs and broad membrane dorsal wings",
+  "aliases": ["drake", "western_dragon"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "six_limb",
+  "wing_style": "membrane",
+  "head_style": "draconic",
+  "size": {
+    "body_length": {
+      "mean": 2.50,
+      "sd": 0.14,
+      "range": [2.15, 2.85],
+      "unit": "m",
+      "own": "fantasy six-limbed dragon trunk length sized to carry Witton and Habib 2010 giant-flyer wings (10-11 m span, 200-250 kg; dorsal wing root is own per EXEMPLARIA.md)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.36,
+      "own": "muscular draconic chest depth for six-limbed flight musculature (no real six-limbed vertebrate exists; EXEMPLARIA.md A.3)"
+    },
+    "body_width": {
+      "share": 0.32,
+      "own": "draconic chest lateral breadth housing quadruped shoulders and dorsal wing roots (own per EXEMPLARIA.md A.3)"
+    },
+    "neck_length": {
+      "share": 0.64,
+      "own": "long sinuous draconic neck proportion (~1.6 m at mean trunk)"
+    },
+    "head_length": {
+      "share": 0.36,
+      "own": "horned draconic skull and snout length with openable jaw"
+    },
+    "tail_length": {
+      "share": 1.28,
+      "own": "sweeping counterbalancing dragon tail with spade tip (~3.2 m at mean trunk)"
+    },
+    "leg_length": {
+      "share": 0.62,
+      "own": "powerful quadruped dragon stance height (~1.55 m) supporting four digitigrade clawed limbs"
+    },
+    "wingspan": {
+      "mean": 10.20,
+      "own": "fantasy dragon wingspan chosen inside Witton and Habib 2010 reliable giant membrane-flyer bracket 10-11 m (PLoS ONE 5(11):e13982; docs/research/library/C4-bats-pterosaurs.md 5, R7-2D-bats-winged.md Q20)"
+    },
+    "wing_area": {
+      "mean": 12.60,
+      "own": "fantasy giant-flyer wing area yielding AR 8.26 and Q 167 N/m2, anchored to Witton 2008 Table 4 Quetzalcoatlus AR 8.18 and Q <= 223.7 N/m2 ceiling (docs/research/library/C4-bats-pterosaurs.md 3.2, 5)"
+    },
+    "mass_kg": {
+      "mean": 215.0,
+      "own": "fantasy dragon mass chosen inside Witton and Habib 2010 giant-flyer ceiling 200-250 kg (PLoS ONE 5(11):e13982; docs/research/library/C4-bats-pterosaurs.md 5, R7-2D-bats-winged.md Q20)"
+    },
+    "digit3_ratio": {
+      "share": 2.03,
+      "own": "adopted for fantasy dragon membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species bat median LD3/FL = 2.03"
+    },
+    "digit5_ratio": {
+      "share": 1.43,
+      "own": "adopted for fantasy dragon membrane wings from Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1): 94-species bat median LD5/FL = 1.43"
+    },
+    "horn_or_ear_length": {
+      "share": 0.28,
+      "own": "swept-back draconic cranial horns (~0.70 m at mean trunk)"
+    },
+    "femur_share": {
+      "share": 0.35,
+      "own": "muscular quadruped proximal limb share adapted for six-limbed dragon stance"
+    },
+    "metapodial_share": {
+      "share": 0.24,
+      "own": "digitigrade dragon metapodial share supporting four clawed toes"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "girth and mass variation within R7-CHECK 4-12% length CV band" },
+    "wings": { "spread": 0.06, "own": "wingspan and wing-area variation across dragon individuals" },
+    "legs": { "spread": 0.04, "own": "stance height variation across dragon individuals" },
+    "neck": { "spread": 0.07, "own": "neck length variation across dragon individuals" },
+    "tail": { "spread": 0.08, "own": "tail length variation across dragon individuals" },
+    "head": { "spread": 0.06, "own": "skull and horn sweep variation across dragon individuals" }
+  },
+  "roles": {
+    "coat": "#6e2420",
+    "underside": "#c89c5e",
+    "claw": "#2c2624",
+    "eye": "#e8a820"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "own": "four-legged dragon walk anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 0.85,
+      "own": "diagonal dragon trot anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
+    },
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Witton and Habib 2010 (docs/research/library/C4-bats-pterosaurs.md 4.2, 5)"
+    },
+    "glide": {
+      "source": "Witton and Habib 2010 (docs/research/library/C4-bats-pterosaurs.md 4.2): giant membrane-wing flap-gliding cruise"
+    },
+    "launch": {
+      "source": "Habib 2008 and Witton and Habib 2010 (docs/research/library/C4-bats-pterosaurs.md 4.2): standing quadrupedal vault launch"
+    },
+    "idle": {
+      "own": "grounded dragon idle with Z-folded dorsal wings and slow breathing"
+    },
+    "attack": {
+      "own": "forward snapping jaw lunge with menacing wing mantle"
+    },
+    "hit": {
+      "own": "backward flinch recoil with wing flare"
+    },
+    "death": {
+      "own": "forward collapse keeping wide membrane wings clear of ground penetration"
+    }
+  }
+}

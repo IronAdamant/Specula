@@ -41,11 +41,11 @@ use std::path::Path;
 /// `hand_cart.kind.json`, which omits the three unused exponent-0 defaults (`cabin_share`,
 /// `cabin_place`, `steer_lock`), changing only their printed values in `description`; before,
 /// 0xf0b9149ae75df7be, 0xc3d37cc174fa17c6, 0x765988440bf78741 and 0x394bf8a74e26f138.
-/// The 14 Stage Q quadruped kinds' 56 rows (`grey_wolf`, `red_fox`, `dog`, `house_cat`, `lion`,
-/// `horse`, `deer`, `cattle`, `boar`, `bear`, `elephant`, `rabbit`, `crocodile`, `lizard`), the
-/// eight Stage C (`chain`: `viper`, `eel`, `trout`, `shark`) and Stage B (`bird`: `crow`, `eagle`,
-/// `duck`, `ostrich`) kinds' 32 rows, and the 22 Stage T2/P/L/H environment kinds' 88 rows were
-/// added on 2026-12-12 alongside Stage M; none of the 32 existing rows moved.
+/// All 67 M6 Part 5 kinds (268 new rows) were added on 2026-12-12: Stage M (9 machine/skeleton
+/// kinds, 36 rows), Stage Q (14 quadruped/reptile kinds, 56 rows), Stages C & B (4 chain/fish and
+/// 4 bird kinds, 32 rows), Stages T2/P/L/H (7 trees, 5 plants, 5 landforms, 5 water bodies, 88
+/// rows), Stage A (4 arthropod kinds, 16 rows), Stages F & H2 (6 biped/humanoid kinds, 24 rows),
+/// and Stage W (4 winged kinds, 16 rows); none of the 32 existing rows moved.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -336,6 +336,23 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("humanoid_alien", Some(1), 0xf040dd2036260696),
     ("humanoid_alien", Some(7), 0x9730db963e29f4ff),
     ("humanoid_alien", Some(42), 0x8cccf35b4be62497),
+    // Stage W winged & fantasy creatures (added 2026-12-12).
+    ("dragon", None, 0x9c0f995a9acbfc9a),
+    ("dragon", Some(1), 0xf9da09d357e7afb0),
+    ("dragon", Some(7), 0xa4e8fe63444e2e70),
+    ("dragon", Some(42), 0x39d5f4aab11efbab),
+    ("wyvern", None, 0xcfb64d1076c3f573),
+    ("wyvern", Some(1), 0xa150c595689ca89d),
+    ("wyvern", Some(7), 0xc1ef3e57db3ab2b3),
+    ("wyvern", Some(42), 0x268dd5c66d3a5d0b),
+    ("bat", None, 0x88ce0125d11d6f69),
+    ("bat", Some(1), 0x3f3e0e4ab738a6ec),
+    ("bat", Some(7), 0x0a11445d441eab6b),
+    ("bat", Some(42), 0xc8a68793cfba8269),
+    ("griffin", None, 0x81cece5ea27d4863),
+    ("griffin", Some(1), 0x9021a05b4d71e615),
+    ("griffin", Some(7), 0x4e7eb874d074f9e2),
+    ("griffin", Some(42), 0x6c7ae58bcae6be94),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {
@@ -419,6 +436,10 @@ fn a_specimen_is_the_same_bytes_twice() {
         "eagle",
         "duck",
         "ostrich",
+        "dragon",
+        "wyvern",
+        "bat",
+        "griffin",
     ] {
         for seed in [None, Some(3), Some(77_777)] {
             assert_eq!(written(name, seed), written(name, seed), "{name} {seed:?}");

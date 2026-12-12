@@ -1,0 +1,126 @@
+{
+  "kind": 1,
+  "name": "griffin",
+  "plan": "winged",
+  "about": "a six-limbed mythical griffin combining lion hindquarters and tufted tail with eagle head, hooked beak, fore-talons and soaring feathered wings",
+  "aliases": ["gryphon", "griffon"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "six_limb",
+  "wing_style": "feathered",
+  "head_style": "raptor",
+  "size": {
+    "body_length": {
+      "mean": 1.38,
+      "sd": 0.08,
+      "range": [1.18, 1.60],
+      "unit": "m",
+      "own": "pantherine lion-sized quadruped trunk (~1.38 m) carrying eagle forequarters and dorsal feathered wings (dorsal wing root is own per EXEMPLARIA.md A.3)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.40,
+      "own": "deep feline-avian chest depth supporting feathered soaring wing muscles (own per EXEMPLARIA.md A.3)"
+    },
+    "body_width": {
+      "share": 0.34,
+      "own": "athletic lion-eagle ribcage lateral breadth"
+    },
+    "neck_length": {
+      "share": 0.38,
+      "own": "proud upright feathered raptor neck proportion"
+    },
+    "head_length": {
+      "share": 0.30,
+      "own": "eagle cranium and hooked golden raptor beak length"
+    },
+    "tail_length": {
+      "share": 0.68,
+      "own": "slender tufted lion tail proportion (~0.94 m)"
+    },
+    "leg_length": {
+      "share": 0.68,
+      "own": "lion hindquarters and eagle fore-talon standing leg height (~0.94 m)"
+    },
+    "wingspan": {
+      "mean": 6.20,
+      "own": "mythical griffin soaring feathered wingspan scaled between Aquila chrysaetos 2.03 m (Alerstam 2007, C3 2.1) and Argentavis magnificens 7.0 m (Chatterjee et al. 2007, docs/research/library/C4-bats-pterosaurs.md 5)"
+    },
+    "wing_area": {
+      "mean": 6.00,
+      "own": "mythical griffin soaring wing area giving AR 6.41 and Q 122.6 N/m2, anchored to Argentavis AR 6.04 (Chatterjee et al. 2007, C4 5) and Aquila AR 6.90 (Alerstam 2007, C3 2.1)"
+    },
+    "mass_kg": {
+      "mean": 75.0,
+      "own": "mythical lion-eagle hybrid mass anchored to Argentavis magnificens 70 kg soaring bird ceiling (Chatterjee, Templin and Campbell 2007 Table 1, docs/research/library/C4-bats-pterosaurs.md 5)"
+    },
+    "digit3_ratio": {
+      "share": 1.55,
+      "own": "soaring primary hand-wing proportion guided by Wang et al. 2011 soaring wing shares (C3 1.2)"
+    },
+    "digit5_ratio": {
+      "share": 1.48,
+      "own": "broad soaring secondary feather chord matching AR ~6.4 (C3 2.1, C4 5)"
+    },
+    "horn_or_ear_length": {
+      "share": 0.16,
+      "own": "swept-back feathered griffin ear tufts"
+    },
+    "femur_share": {
+      "share": 0.35,
+      "own": "muscular feline/raptor proximal limb share"
+    },
+    "metapodial_share": {
+      "share": 0.25,
+      "own": "digitigrade lion paw and eagle talon metapodial share"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "griffin build and mass variation" },
+    "wings": { "spread": 0.05, "own": "feathered soaring wingspan and area variation" },
+    "legs": { "spread": 0.04, "own": "limb length variation" },
+    "neck": { "spread": 0.05, "own": "neck length variation" },
+    "tail": { "spread": 0.06, "own": "tufted lion tail length variation" },
+    "head": { "spread": 0.05, "own": "raptor head and ear-tuft variation" }
+  },
+  "roles": {
+    "coat": "#a67234",
+    "underside": "#dfd0b2",
+    "claw": "#d8a22c",
+    "eye": "#e09a1c"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "own": "four-legged griffin walk anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "own": "diagonal griffin trot anchored to Maes et al. 2008 Table 2 (docs/research/library/C2-quadruped-gaits.md 1a) and Alexander and Jayes 1983 (C2 3)"
+    },
+    "fly": {
+      "preset": "flexed",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Wang et al. 2011 (C3 1.2): broad-winged soaring raptor flap"
+    },
+    "glide": {
+      "source": "Chatterjee, Templin and Campbell 2007 (docs/research/library/C4-bats-pterosaurs.md 5) and Alerstam et al. 2007 (C3 2.1): thermal soaring glide"
+    },
+    "launch": {
+      "source": "Habib 2008 (docs/research/library/C4-bats-pterosaurs.md 4.2) and Lees et al. 2014 (R7-2D-bats-winged.md Q19): bounding wing-assisted take-off"
+    },
+    "idle": {
+      "own": "grounded griffin stance with C3 5 Z-folded feathered wings and alert look"
+    },
+    "attack": {
+      "own": "hooked eagle beak lunge with raised soaring wings"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "forward collapse onto ground"
+    }
+  }
+}

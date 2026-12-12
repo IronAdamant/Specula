@@ -1,0 +1,121 @@
+{
+  "kind": 1,
+  "name": "bat",
+  "plan": "winged",
+  "about": "a greater spear-nosed bat (Phyllostomus hastatus) with large cupped ears, elongated digits II-V patagium and uropatagium",
+  "aliases": ["chiropteran", "spear_nosed_bat"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "four_limb",
+  "wing_style": "membrane",
+  "head_style": "chiropteran",
+  "size": {
+    "body_length": {
+      "mean": 0.115,
+      "sd": 0.007,
+      "range": [0.095, 0.135],
+      "unit": "m",
+      "own": "adult Phyllostomus hastatus trunk length consistent with Castillo-Figueroa 2020 forearm 88.52 mm (C4 2.1, R7-2D Q17)"
+    }
+  },
+  "numbers": {
+    "body_depth": {
+      "share": 0.44,
+      "own": "compact furry chiropteran thorax depth housing flight pectorals"
+    },
+    "body_width": {
+      "share": 0.42,
+      "own": "chiropteran chest breadth across shoulders"
+    },
+    "neck_length": {
+      "share": 0.18,
+      "own": "short furry mammal neck connecting thorax to cranium"
+    },
+    "head_length": {
+      "share": 0.34,
+      "own": "Phyllostomus cranium and pointed muzzle length"
+    },
+    "tail_length": {
+      "share": 0.30,
+      "own": "broad triangular uropatagium membrane between hind limbs (Anthwal et al. 2023, C4 1.1)"
+    },
+    "leg_length": {
+      "share": 0.62,
+      "own": "chiropteran hind limb length (~71 mm) supporting ground crawl and launch orientation (C4 4.1)"
+    },
+    "wingspan": {
+      "mean": 0.54,
+      "own": "full Phyllostomus hastatus span assembled from Castillo-Figueroa 2020 Table 1 FL 88.52 + LD3 161.07 = 249.6 mm distal wing plus humerus and chest (docs/research/library/C4-bats-pterosaurs.md 2.1, R7-2D-bats-winged.md Q17)"
+    },
+    "wing_area": {
+      "mean": 0.034,
+      "own": "bat planform area giving AR 8.58 and Q 22.8 N/m2, anchored to Brower and Veinus 1981 Table 2 SI bat allometry Q = 82 * M^0.402 (docs/research/library/C4-bats-pterosaurs.md 3.1)"
+    },
+    "mass_kg": {
+      "mean": 0.079,
+      "own": "derived via Witton 2008 eq. 15, M = 0.5088 * b^3.0294 over 102 bats, from own 0.54 m Phyllostomus hastatus wingspan (docs/research/library/C4-bats-pterosaurs.md 3.1)"
+    },
+    "digit3_ratio": {
+      "share": 1.82,
+      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1, R7-2D-bats-winged.md Q17): Phyllostomus hastatus n=13, LD3 161.07 / FL 88.52 = 1.82"
+    },
+    "digit5_ratio": {
+      "share": 1.21,
+      "source": "Castillo-Figueroa 2020, Zool Stud 59:e60 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1, R7-2D-bats-winged.md Q17): Phyllostomus hastatus n=13, LD5 106.99 / FL 88.52 = 1.21"
+    },
+    "horn_or_ear_length": {
+      "share": 0.30,
+      "own": "tall cupped chiropteran echolocation pinnae"
+    },
+    "femur_share": {
+      "share": 0.33,
+      "own": "chiropteran hind-limb femur share"
+    },
+    "metapodial_share": {
+      "share": 0.25,
+      "own": "chiropteran hind tarsus and ankle share"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "mammal trunk girth and mass variation" },
+    "wings": { "spread": 0.029, "source": "Castillo-Figueroa 2020 Table 1 (docs/research/library/C4-bats-pterosaurs.md 2.1, R7-2D-bats-winged.md Q17): Phyllostomus hastatus n=13 LD3 SD/mean = 4.68/161.07 = 0.029" },
+    "legs": { "spread": 0.04, "own": "hind limb variation" },
+    "neck": { "spread": 0.04, "own": "short neck variation" },
+    "tail": { "spread": 0.05, "own": "uropatagium depth variation" },
+    "head": { "spread": 0.05, "own": "skull and ear height variation" }
+  },
+  "roles": {
+    "coat": "#3c322c",
+    "underside": "#6a584e",
+    "claw": "#221d1a",
+    "eye": "#1e1a18"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "biped_walk",
+      "froude": 0.14,
+      "own": "slow grounded crawl stride on hind limbs with folded wing balance"
+    },
+    "fly": {
+      "preset": "tip_reversal",
+      "source": "Pennycuick 1996 (docs/research/library/C3-birds.md 3) and Castillo-Figueroa 2020 (C4 2.1): high-frequency tip-reversal chiropteran flap"
+    },
+    "glide": {
+      "own": "short banked chiropteran glide between wingbeats"
+    },
+    "launch": {
+      "source": "Gardiner and Nudds 2011 Table 1 and Schutt et al. 1997 (docs/research/library/C4-bats-pterosaurs.md 4.1, R7-2D-bats-winged.md Q19): steep 70-80 deg flight-initiating jump (~0.13-0.14 m height, ~2.3 m/s takeoff)"
+    },
+    "idle": {
+      "own": "grounded perched bat idle with tightly folded membrane wings"
+    },
+    "attack": {
+      "own": "quick snapping muzzle bite with wing mantle"
+    },
+    "hit": {
+      "own": "backward flinch recoil"
+    },
+    "death": {
+      "own": "forward collapse onto ground"
+    }
+  }
+}

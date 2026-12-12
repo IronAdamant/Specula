@@ -17,6 +17,7 @@ pub mod tree;
 pub mod walker;
 pub mod water;
 pub mod wheeled;
+pub mod winged;
 
 use crate::plan::Plan;
 
@@ -38,4 +39,5 @@ pub static PLANS: &[&dyn Plan] = &[
     &water::PLAN,
     &arthropod::PLAN,
     &biped::PLAN,
+    &winged::PLAN,
 ];
