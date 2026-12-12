@@ -84,8 +84,8 @@
     "head": { "spread": 0.05, "own": "raptor head and ear-tuft variation" }
   },
   "roles": {
-    "coat": "#b88848",
-    "underside": "#e8dcc2",
+    "coat": "#a67234",
+    "underside": "#dfd0b2",
     "claw": "#d8a22c",
     "eye": "#e09a1c"
   },

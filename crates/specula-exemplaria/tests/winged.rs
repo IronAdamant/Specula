@@ -448,6 +448,7 @@ fn render_panel(
     normals: &[[f32; 3]],
     yaw_deg: f32,
     pitch_deg: f32,
+    fixed_radius: Option<f32>,
     show_ground: bool,
     label: &str,
 ) {
@@ -488,6 +489,9 @@ fn render_panel(
     for &p in positions {
         let d = v3_sub(p, center);
         radius = radius.max(v3_dot(d, d).sqrt());
+    }
+    if let Some(fr) = fixed_radius {
+        radius = fr;
     }
 
     let (sy, cy) = dmath::sin_cos(yaw_deg.to_radians());
@@ -653,19 +657,33 @@ fn render_stage_w_capture_sheets_when_requested() {
         let (_, _, model) = build_kind(name, None);
         let lod0 = &model.lods[0];
         let oy = row as u32 * ph;
-        render_panel(&mut sheet_w, w1, h1, 0, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 42.0, 22.0, true, &format!("{name} 3/4"));
-        render_panel(&mut sheet_w, w1, h1, pw, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 90.0, 8.0, true, &format!("{name} side"));
-        render_panel(&mut sheet_w, w1, h1, pw * 2, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 0.0, 82.0, false, &format!("{name} top"));
+        render_panel(&mut sheet_w, w1, h1, 0, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 42.0, 22.0, None, true, &format!("{name} 3/4"));
+        render_panel(&mut sheet_w, w1, h1, pw, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 90.0, 8.0, None, true, &format!("{name} side"));
+        render_panel(&mut sheet_w, w1, h1, pw * 2, oy, pw, ph, lod0, &lod0.positions, &lod0.normals, 0.0, 82.0, None, false, &format!("{name} top"));
     }
     let png_w = encode_rgba8_threads(w1, h1, &sheet_w, Level::Fastest, 1);
     std::fs::write(out_dir.join("w_winged_creatures.png"), png_w).expect("write w_winged_creatures.png");
 
-    // Sheet 2: `w_dragon_seeds_and_flight.png` — 3 distinct dragon seeds + dragon/griffin
-    // mid-flap flight + folded-wing grounded idle.
+    // Sheet 2: `w_dragon_seeds_and_flight.png` — 3 distinct dragon seeds (shared camera scale so
+    // size/wingspan variation is visibly comparable) + dragon/griffin mid-flap flight + folded idle.
     let (w2, h2) = (pw * 3, ph * 2);
     let mut sheet_df = vec![255u8; (w2 * h2 * 4) as usize];
-    for (col, seed) in [1u64, 7, 42].into_iter().enumerate() {
-        let (_, _, model) = build_kind("dragon", Some(seed));
+    let seed_models: Vec<(u64, specula_model::Model)> = [1u64, 7, 42]
+        .into_iter()
+        .map(|s| (s, build_kind("dragon", Some(s)).2))
+        .collect();
+    let shared_r = seed_models
+        .iter()
+        .map(|(_, m)| {
+            let b = m.bounds;
+            let c = v3_scale(v3_add(b.min, b.max), 0.5);
+            m.lods[0].positions.iter().map(|&p| {
+                let d = v3_sub(p, c);
+                v3_dot(d, d).sqrt()
+            }).fold(0.05f32, f32::max)
+        })
+        .fold(0.05f32, f32::max);
+    for (col, (seed, model)) in seed_models.iter().enumerate() {
         let lod0 = &model.lods[0];
         render_panel(
             &mut sheet_df,
@@ -680,6 +698,7 @@ fn render_stage_w_capture_sheets_when_requested() {
             &lod0.normals,
             40.0,
             24.0,
+            Some(shared_r),
             true,
             &format!("dragon seed {seed}"),
         );
@@ -694,9 +713,9 @@ fn render_stage_w_capture_sheets_when_requested() {
     let g_anims = g_exp.anims.as_deref().unwrap();
     let (g_fly_p, g_fly_n) = posed_positions(&g_model, g_anims, "fly", 0.34);
 
-    render_panel(&mut sheet_df, w2, h2, 0, ph, pw, ph, &d_model.lods[0], &d_fly_p, &d_fly_n, 46.0, 22.0, false, "dragon fly");
-    render_panel(&mut sheet_df, w2, h2, pw, ph, pw, ph, &g_model.lods[0], &g_fly_p, &g_fly_n, 46.0, 22.0, false, "griffin fly");
-    render_panel(&mut sheet_df, w2, h2, pw * 2, ph, pw, ph, &d_model.lods[0], &d_idle_p, &d_idle_n, 38.0, 18.0, true, "dragon idle fold");
+    render_panel(&mut sheet_df, w2, h2, 0, ph, pw, ph, &d_model.lods[0], &d_fly_p, &d_fly_n, 46.0, 22.0, None, false, "dragon fly");
+    render_panel(&mut sheet_df, w2, h2, pw, ph, pw, ph, &g_model.lods[0], &g_fly_p, &g_fly_n, 46.0, 22.0, None, false, "griffin fly");
+    render_panel(&mut sheet_df, w2, h2, pw * 2, ph, pw, ph, &d_model.lods[0], &d_idle_p, &d_idle_n, 38.0, 18.0, None, true, "dragon idle fold");
 
     let png_df = encode_rgba8_threads(w2, h2, &sheet_df, Level::Fastest, 1);
     std::fs::write(out_dir.join("w_dragon_seeds_and_flight.png"), png_df).expect("write w_dragon_seeds_and_flight.png");

@@ -44,6 +44,8 @@ use std::path::Path;
 /// The eight Stage C (`chain`: `viper`, `eel`, `trout`, `shark`) and Stage B (`bird`: `crow`,
 /// `eagle`, `duck`, `ostrich`) rows were added on 2026-12-12 (32 new rows); all 32 existing rows
 /// are unchanged.
+/// The four Stage W (`winged`: `dragon`, `wyvern`, `bat`, `griffin`) rows were added on
+/// 2026-12-12 (16 new rows); all 64 existing rows are unchanged.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -108,6 +110,22 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("ostrich", Some(1), 0xaaa62ffbc83a925d),
     ("ostrich", Some(7), 0xfed7de048cc1784d),
     ("ostrich", Some(42), 0xffc6841488ca3a82),
+    ("dragon", None, 0x9c0f995a9acbfc9a),
+    ("dragon", Some(1), 0xf9da09d357e7afb0),
+    ("dragon", Some(7), 0xa4e8fe63444e2e70),
+    ("dragon", Some(42), 0x39d5f4aab11efbab),
+    ("wyvern", None, 0xcfb64d1076c3f573),
+    ("wyvern", Some(1), 0xa150c595689ca89d),
+    ("wyvern", Some(7), 0xc1ef3e57db3ab2b3),
+    ("wyvern", Some(42), 0x268dd5c66d3a5d0b),
+    ("bat", None, 0x88ce0125d11d6f69),
+    ("bat", Some(1), 0x3f3e0e4ab738a6ec),
+    ("bat", Some(7), 0x0a11445d441eab6b),
+    ("bat", Some(42), 0xc8a68793cfba8269),
+    ("griffin", None, 0x81cece5ea27d4863),
+    ("griffin", Some(1), 0x9021a05b4d71e615),
+    ("griffin", Some(7), 0x4e7eb874d074f9e2),
+    ("griffin", Some(42), 0x6c7ae58bcae6be94),
 ];
 
 fn written(name: &str, seed: Option<u64>) -> u64 {

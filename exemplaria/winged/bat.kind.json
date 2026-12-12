@@ -39,8 +39,8 @@
       "own": "broad triangular uropatagium membrane between hind limbs (Anthwal et al. 2023, C4 1.1)"
     },
     "leg_length": {
-      "share": 0.72,
-      "own": "chiropteran hind limb length (~83 mm) supporting ground crawl and launch orientation (C4 4.1)"
+      "share": 0.62,
+      "own": "chiropteran hind limb length (~71 mm) supporting ground crawl and launch orientation (C4 4.1)"
     },
     "wingspan": {
       "mean": 0.54,

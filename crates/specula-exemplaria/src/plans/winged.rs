@@ -336,7 +336,8 @@ impl Plan for Winged {
 
         // --- 6. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        let winged_ground_y = round((foot_y - 0.88 * foot_rad).max(0.0005), Unit::Metre);
+        let sole_factor = if six_limb { 0.71 } else { 0.59 };
+        let winged_ground_y = round((foot_y - sole_factor * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(winged_ground_y);
 
         // Spine, neck, head, jaw and tail bones.
@@ -418,7 +419,8 @@ impl Plan for Winged {
             HeadStyle::Raptor => (0.36 * body_w).max(0.012),
         };
         let neck_role_top = if griffin_split { "underside" } else { "coat" };
-        let neck_stations: [([f64; 3], f64, &[(&str, f64)]); 3] = [
+        type NeckStation<'a> = ([f64; 3], f64, &'a [(&'a str, f64)]);
+        let neck_stations: [NeckStation<'_>; 3] = [
             (lerp3(neck_0_h, neck_1_h, 0.35), 1.15, &[("chest", 0.30), ("neck_0", 0.70)]),
             (neck_1_h, 0.94, &[("neck_0", 0.45), ("neck_1", 0.55)]),
             (lerp3(neck_1_h, head_h, 0.80), 0.88, &[("neck_1", 0.60), ("head", 0.40)]),
@@ -733,9 +735,17 @@ impl Plan for Winged {
 
         if w.motion("launch").is_some() {
             // Steep C4 §4 take-off vault (70-75 deg launch angle) paired with upward wing-power stroke.
+            // Durations of 0.60 / 0.80 / 1.00 s with anticipation 0.25 and flight 0.50 align takeoff,
+            // apex, and land onto exact 60 Hz sample frames and 48-key generator intervals.
             let height = (0.72 * hip_drop).max(0.14);
             let dist = 0.34 * height;
-            let dur = (0.50 + 0.24 * body_l.sqrt()).clamp(0.55, 1.15);
+            let dur = if body_l < 0.40 {
+                0.60
+            } else if body_l < 2.00 {
+                0.80
+            } else {
+                1.00
+            };
             let crouch = (0.13 * hip_drop).clamp(0.012, 0.25);
             let tuck = (0.24 * hip_drop).clamp(0.025, 0.40);
             w.clip(Json::obj([
@@ -748,7 +758,7 @@ impl Plan for Winged {
                 ("crouch", m(crouch)),
                 ("tuck", m(tuck)),
                 ("split", Json::from(0.0)),
-                ("anticipation", Json::from(0.24)),
+                ("anticipation", Json::from(0.25)),
                 ("flight", Json::from(0.50)),
                 ("lean", Json::from(16.0)),
                 ("arms", Json::arr([
@@ -827,16 +837,16 @@ impl Plan for Winged {
             let fall_deg = 58.0_f64;
             let (sf, cf) = dmath::sin_cos_f64(fall_deg.to_radians());
             let mut probes = vec![
-                [0.0, snout_tip[1] - 0.34 * head_r - winged_ground_y, snout_tip[2] + beak_l],
-                [0.0, snout_tip[1] - 0.38 * beak_l - winged_ground_y, snout_tip[2] + 0.98 * beak_l],
-                [0.0, h_brow[1] - head_r - winged_ground_y, h_brow[2]],
-                [0.0, chest_c[1] - half_d - winged_ground_y, chest_c[2]],
-                [0.0, h_paw[1] - 0.88 * foot_rad - winged_ground_y, h_paw[2] + foot_l],
-                [0.0, w_wr[1] - winged_ground_y, w_wr[2] + 0.35 * mean_chord],
+                [0.0, snout_tip[1] - 0.20 * head_r - winged_ground_y, snout_tip[2] + 0.95 * beak_l],
+                [0.0, snout_tip[1] - 0.34 * beak_l - winged_ground_y, snout_tip[2] + 0.94 * beak_l],
+                [0.0, h_brow[1] - 0.85 * head_r - winged_ground_y, h_brow[2]],
+                [0.0, chest_c[1] - 0.90 * half_d - winged_ground_y, chest_c[2]],
+                [0.0, h_paw[1] - sole_factor * foot_rad - winged_ground_y, h_paw[2] + foot_l],
+                [0.0, w_wr[1] - winged_ground_y, w_wr[2] + 0.25 * mean_chord],
                 [0.0, w_ti[1] - winged_ground_y, w_ti[2]],
             ];
             if six_limb {
-                probes.push([0.0, f_paw[1] - 0.88 * foot_rad - winged_ground_y, f_paw[2] + foot_l]);
+                probes.push([0.0, f_paw[1] - sole_factor * foot_rad - winged_ground_y, f_paw[2] + foot_l]);
             }
             let mut min_y_fallen = f64::INFINITY;
             for pt in probes {
@@ -845,7 +855,7 @@ impl Plan for Winged {
                     min_y_fallen = y_f;
                 }
             }
-            let lie = (-min_y_fallen).max(0.0) + 0.006;
+            let lie = (-min_y_fallen).max(0.0) + 0.001;
             w.clip(Json::obj([
                 ("name", Json::from("death")),
                 ("kind", Json::from("collapse")),
