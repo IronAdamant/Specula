@@ -679,7 +679,7 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let jaw_h = [0.0, jaw_h[1] - 0.14 * d.hw, jaw_h[2]];
     let jaw_t = [0.0, head_t[1] - 0.10 * d.hw, head_t[2] - 0.04 * d.hl];
 
-    bp.bone("root", None, pt(d, [0.0, d.y0, 0.0]), pt(d, [0.0, d.y0 + 0.12 * d.h, 0.0]), false, "overall");
+    bp.bone("root", None, pt(d, [0.0, 0.0, 0.0]), pt(d, [0.0, 0.12 * d.h, 0.0]), false, "overall");
     bp.bone("pelvis", Some("root"), pt(d, pelvis_h), pt(d, pelvis_t), false, "overall");
     bp.bone("spine", Some("pelvis"), pt(d, pelvis_t), pt(d, spine_t), false, "overall");
     bp.bone("chest", Some("spine"), pt(d, spine_t), pt(d, chest_t), false, "overall");

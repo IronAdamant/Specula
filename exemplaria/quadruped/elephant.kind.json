@@ -34,7 +34,7 @@
     },
     "leg_girth": {
       "share": 0.185,
-      "source": "Chapman et al. 2016 elephant foot circumference ~1.17-1.25 m / 2.3 m SH -> columnar limb diameter ~0.18 SH (research R7-5 X10)"
+      "own": "columnar African elephant limb diameter anchored to Chapman et al. 2016 Asian elephant (Elephas maximus) foot circumference ~1.17-1.25 m over ~2.3 m SH (research R7-5 X10)"
     },
     "neck_length": { "share": 0.14, "own": "very short massive proboscidean neck supporting the skull and tusks" },
     "neck_rise": { "share": 0.22, "own": "level heavy proboscidean head carriage" },

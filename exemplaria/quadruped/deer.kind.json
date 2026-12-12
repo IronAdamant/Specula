@@ -73,7 +73,7 @@
     "gallop": {
       "pattern": "bound",
       "froude": 2.4,
-      "source": "Maes et al. 2008 Table 1 / Renous et al. 2004 synchronous bound characteristic of fleeing cervids (research C2 1f, 2)"
+      "own": "synchronous bounding gait pattern from Maes et al. 2008 Table 1 / Renous et al. 2004 (research C2 1f) with Fr 2.4 near the ~2.5 trot-gallop transition (research C2 2)"
     },
     "idle": {},
     "attack": { "preset": "gore" },

@@ -70,7 +70,7 @@
     "gallop": {
       "pattern": "bound",
       "froude": 2.0,
-      "source": "Maes et al. 2008 Table 1 and Renous et al. 2004 synchronous hind-pair bound characteristic of lagomorphs (research C2 1f)"
+      "own": "synchronous lagomorph bounding pattern defined qualitatively in Maes et al. 2008 Table 1 / Renous et al. 2004 (research C2 1f) with own Fr 2.0 from C2 dynamic-similarity transitions"
     },
     "idle": {},
     "attack": { "preset": "bite" },

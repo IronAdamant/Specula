@@ -37,7 +37,7 @@
     "neck_rise": { "share": 0.18, "own": "low powerful foraging bear head carriage" },
     "head_length": {
       "share": 0.38,
-      "source": "Serio et al. 2024 Ursus arctos greatest skull length 397.38 +/- 69.56 mm (n=9) over 1050 mm withers = 0.378 (research R7-01)"
+      "own": "anchored to the non-outlier Serio et al. 2024 Ursus arctos skull range (339-416 mm, excluding the 565.6 mm outlier/cave-bear rows in R7-01:187) over the own 1.05 m standing height"
     },
     "head_width": { "share": 0.27, "own": "broad domed ursid cranium" },
     "snout_share": { "share": 0.40, "own": "blunt broad omnivore muzzle" },

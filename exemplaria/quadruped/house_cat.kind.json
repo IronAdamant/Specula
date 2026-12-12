@@ -108,7 +108,7 @@
     "gallop": {
       "pattern": "rotary_gallop",
       "froude": 2.6,
-      "source": "Biancardi and Minetti 2012 felid rotary gallop above the ~2.5 trot-gallop transition (research C2 1d, 2)"
+      "own": "felid rotary gallop pattern from Biancardi and Minetti 2012 (research C2 1d) with own Fr 2.6 above the general ~2.5 trot-gallop transition (research C2 2; cat Froude not measured)"
     },
     "idle": {},
     "attack": { "preset": "bite" },

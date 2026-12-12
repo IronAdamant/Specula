@@ -13,7 +13,7 @@
 //! contact-sheet captures for visual review.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use specula_anim::checks::{check_clip, MotionRules};
 use specula_anim::{measure, skin_mesh, AnimSet, Animator, Playback, Skeleton};
@@ -227,9 +227,7 @@ fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
             for (cid, clip) in set.clips() {
                 let report = check_clip(&set, name, cid, &rules, Some(&model.lods[0]));
                 let failed: Vec<String> = report
-                    .metrics
-                    .iter()
-                    .filter(|m| !m.pass)
+                    .failures()
                     .map(|m| format!("{}={:.4} (limit {:.4}, detail={:?})", m.check, m.value, m.limit, m.detail))
                     .collect();
                 assert!(
@@ -241,13 +239,13 @@ fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
                 if matches!(clip.name.as_str(), "walk" | "trot" | "gallop") {
                     checked_loco += 1;
                     assert!(
-                        report.metrics.iter().any(|m| m.check == "footfalls" && m.pass),
+                        report.checks.iter().any(|m| m.check == "footfalls" && m.passed),
                         "{name} seed {seed:?} clip '{}': footfalls did not run (skipped: {:?})",
                         clip.name,
                         report.skipped
                     );
                     assert!(
-                        report.metrics.iter().any(|m| m.check == "stride" && m.pass),
+                        report.checks.iter().any(|m| m.check == "stride" && m.passed),
                         "{name} seed {seed:?} clip '{}': stride did not run (skipped: {:?})",
                         clip.name,
                         report.skipped
@@ -599,7 +597,7 @@ fn posed_mesh(model: &specula_model::Model, set: &AnimSet, clip_name: &str, frac
     skin_mesh(&model.lods[0], &skin_xf)
 }
 
-fn write_species_sheet(out_path: &PathBuf, species: &[&str]) {
+fn write_species_sheet(out_path: &Path, species: &[&str]) {
     let tw = 420usize;
     let th = 300usize;
     let mut canvas = Canvas::new(tw * 3, th * species.len());
@@ -623,11 +621,10 @@ fn render_quadruped_contact_sheets_when_requested() {
     let Ok(val) = std::env::var("SPECULA_P5_CAPTURES") else {
         return;
     };
-    let dir = if val == "1" || val.is_empty() {
-        PathBuf::from(r"C:\Users\miko5\.gemini\antigravity-cli\brain\d6e7cb66-7876-4e33-a8a4-f3c3521c629d")
-    } else {
-        PathBuf::from(val)
-    };
+    if val.trim().is_empty() {
+        return;
+    }
+    let dir = PathBuf::from(val);
     std::fs::create_dir_all(&dir).unwrap();
 
     write_species_sheet(&dir.join("q_canids_felids.png"), &["grey_wolf", "red_fox", "dog", "house_cat", "lion"]);

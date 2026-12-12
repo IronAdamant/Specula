@@ -26,7 +26,7 @@
     },
     "chest_depth": {
       "share": 0.49,
-      "source": "Thuller et al. 2015 Labrador thoracic depth (withers minus substernal 0.288 m / 0.549 m = 0.525, trimmed for belly clearance; research R7-2A Q1)"
+      "own": "anchored to Thuller et al. 2015 Labrador thoracic depth (0.288 / 0.549 = 0.525, trimmed to 0.49 for standing belly clearance; research R7-2A Q1)"
     },
     "chest_width": {
       "share": 0.43,
