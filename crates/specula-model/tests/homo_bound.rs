@@ -509,7 +509,7 @@ fn recipe_homo_rig_body_mismatch_is_refused_by_name() {
             r##"{"op": "homo_body", "sex": "female", "overrides": {"head_scale": 1.0}, "subdiv": 0}"##,
         ),
         (
-            "overrides.eye.radius",
+            "overrides.eye.height",
             r##"{"sex": "female", "overrides": {"eye_scale": 1.4}, "jaw": true}"##,
             r##"{"op": "homo_body", "sex": "female", "subdiv": 0}"##,
         ),

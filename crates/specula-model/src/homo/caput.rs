@@ -896,7 +896,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
         let (inc_q, inc_n) = full_cage.one_rings();
-        let max_cap = 0.015 * lm.face_scale.max(0.8);
+        let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
         for _ in 0..12 {
             let trial_multi = if subdiv > 1 { Some(full_cage.subdivide(subdiv)) } else { None };
@@ -911,7 +911,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
                     let next = add(full_cage.verts[vid].pos, scale(err, step));
                     let disp = sub(next, orig_pos[vid]);
                     let dlen = norm(disp);
-                    let max_disp = (0.85 * min_edge[vid]).min(max_cap);
+                    let max_disp = (0.95 * min_edge[vid]).min(max_cap);
                     let mut clamped = if dlen > max_disp && dlen > 1e-12 {
                         add(orig_pos[vid], scale(disp, max_disp / dlen))
                     } else {
@@ -1167,7 +1167,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gpos[8][1] = [m_corner[0] * 0.46, m_upper[1] + 0.001 * s_h, lerp3(m_upper, m_corner, 0.22)[2]];
     gpos[8][2] = [m_corner[0] * 1.06, lerp3(m_upper, subnasale, 0.42)[1], lerp3(m_corner, subnasale, 0.12)[2] - 0.002 * s_h];
     gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.68)[1], lerp3(m_corner, cheek, 0.58)[2] + 0.002 * s_h];
-    gpos[8][4] = [lerp3(cheek, gonion, 0.10)[0], lerp3(gonion, cheek, 0.84)[1], lerp3(cheek, gonion, 0.08)[2] + 0.002 * s_h];
+    gpos[8][4] = [lerp3(cheek, gonion, 0.10)[0], lerp3(gonion, cheek, 0.84)[1], lerp3(cheek, gonion, 0.16)[2]];
     gpos[8][5] = [lerp3(gonion, zygion, 0.84)[0], lerp3(gonion, zygion, 0.84)[1], lerp3(gonion, zygion, 0.84)[2]];
     // Keep vermilion tint tight on the upper lip border so Catmull-Clark does not bleed pink toward the nose.
     gcol[8][0] = lerp_c(skin_c, lip_c, 0.40);
@@ -1177,7 +1177,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gpos[9][0] = subnasale;
     gpos[9][1] = nose_ala;
     gpos[9][2] = [(nose_ala[0] + 0.007 * s_h).max(eye_in[0] * 1.12), lerp3(subnasale, cheek, 0.28)[1], lerp3(nose_ala, cheek, 0.52)[2] - 0.002 * s_h];
-    gpos[9][3] = [lerp3(nose_ala, cheek, 0.64)[0], lerp3(subnasale, cheek, 0.72)[1], cheek[2] + 0.002 * s_h];
+    gpos[9][3] = [lerp3(nose_ala, cheek, 0.64)[0], lerp3(subnasale, cheek, 0.72)[1], lerp3(nose_ala, cheek, 0.72)[2]];
     gpos[9][4] = cheek;
     gpos[9][5] = zygion;
     // Slight warm underside tint under nose/ala.
@@ -1187,16 +1187,18 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 10: Nose tip -> alar side -> lower eye rim (eye_l.lower) -> temple -> ear_top ---
     let lid_diag = |a: D3, b: D3, upper: bool| -> D3 {
         let mut p = lerp3(a, b, 0.50);
-        // ESTIMATE: wrap diagonal eyelid corners forward around the spherical cornea so eyeballs
-        // sit nestled inside the lids on realistic AND large-eyed anime morphs.
-        let hood = if upper { 0.0024 } else { 0.0014 } * lm.face_scale;
-        p[2] = a[2] + 0.94 * (b[2] - a[2]) + hood;
+        // ESTIMATE: wrap diagonal eyelid corners forward around the spherical cornea (~cos 45°
+        // curvature) so eyeballs sit nestled inside the lids without square-corner flattening at
+        // the inner/outer canthi on realistic AND large-eyed anime morphs.
+        let hood = if upper { 0.0020 } else { 0.0012 } * lm.face_scale;
+        let t_z = if upper { 0.78 } else { 0.74 };
+        p[2] = a[2] + t_z * (b[2] - a[2]) + hood;
         if upper {
             p[1] += 0.0010 * lm.face_scale;
         }
         let v = sub(p, eyec);
         let l = norm(v).max(1e-6);
-        let want = lm.eye_radius * if upper { 1.26 } else { 1.20 };
+        let want = lm.eye_radius * if upper { 1.24 } else { 1.18 };
         if l < want { add(eyec, scale(v, want / l)) } else { p }
     };
     let y_r14 = (brow_pk[1] + 0.014 * s_h).max(ear_top[1] + 0.028 * s_h);
@@ -1212,7 +1214,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 11: Nasal bridge -> eye_l.inner -> [eye center] -> eye_l.outer -> temple ---
     let bridge = [0.0, lerp3(nose_tip, sellion, 0.50)[1], lerp3(nose_tip, sellion, 0.50)[2] - 0.0012 * s_h];
     gpos[11][0] = bridge;
-    gpos[11][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), bridge[1], lerp3(eye_in, bridge, 0.68)[2]];
+    gpos[11][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), bridge[1], lerp3(eye_in, bridge, 0.24)[2]];
     gpos[11][2] = eye_in;
     gpos[11][3] = pupil; // Placeholder inside 2x2 eye patch (replaced by socket extrusion)
     gpos[11][4] = eye_out;
@@ -1220,7 +1222,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // --- Row 12: Sellion -> nasal root -> upper eye rim (eye_l.upper) -> lateral orbit ---
     gpos[12][0] = sellion;
-    gpos[12][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), sellion[1], lerp3(eye_in, sellion, 0.72)[2]];
+    gpos[12][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), sellion[1], lerp3(eye_in, sellion, 0.34)[2]];
     gpos[12][2] = lid_diag(eye_in, eye_up, true);
     gpos[12][3] = eye_up;
     gpos[12][4] = lid_diag(eye_out, eye_up, true);
@@ -1384,10 +1386,11 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     for k in 0..8 {
         let p0 = mesh.verts[eye_ring0[k]].pos;
         // Ring 1: rolled eyelid margin wrapping forward around the cornea (`>= 1.07 * R`),
-        // placed cleanly away from the rim so pure control-cage pre-compensation hits eye
+        // placed cleanly along the socket so pure control-cage pre-compensation hits eye
         // canthi/lids accurately under Catmull-Clark with zero post-subdivision snapping.
-        let mut p1 = lerp3(p0, eyec, 0.22);
-        p1[2] = p0[2] - 0.0008 * lm.face_scale;
+        let mut p1 = lerp3(p0, eyec, 0.28);
+        let z_recess = if k == 7 { 0.0038 } else { 0.0022 } * lm.face_scale;
+        p1[2] = p0[2] - z_recess;
         let v1 = sub(p1, eyec);
         let l1 = norm(v1).max(1e-6);
         let r_clear = lm.eye_radius * 1.07;

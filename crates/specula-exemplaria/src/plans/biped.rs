@@ -46,7 +46,7 @@ static NUMBERS: [NumberDef; 14] = [
     NumberDef { name: "jaw_narrow", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.65, 1.30], about: "jaw and chin breadth multiplier (<0.85 slender V-jaw)" },
     NumberDef { name: "nose_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.40, 1.80], about: "nose projection and alar breadth scale multiplier (1.0 = measured)" },
     NumberDef { name: "ear_scale", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.40, 1.80], about: "ear length and protrusion scale multiplier (1.0 = measured)" },
-    NumberDef { name: "brow_ridge", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.0, 2.0], about: "supraorbital brow-ridge prominence multiplier (1.0 = measured)" },
+    NumberDef { name: "brow_ridge", unit: Unit::Ratio, share: 1.0, exponent: 0.0, traits: &[], range: [0.10, 2.0], about: "supraorbital brow-ridge prominence multiplier (1.0 = measured)" },
     NumberDef { name: "iris_ratio", unit: Unit::Ratio, share: 0.44, exponent: 0.0, traits: &[], range: [0.25, 0.65], about: "iris radius share of eyeball radius (0.44 = realistic human default)" },
 ];
 

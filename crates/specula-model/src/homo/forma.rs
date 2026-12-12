@@ -386,7 +386,7 @@ pub fn build_with_landmarks(
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
         let (inc_q, inc_n) = full_cage.one_rings();
-        let max_cap = 0.015 * lm.face_scale.max(0.8);
+        let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
         for _ in 0..12 {
             let trial_multi = if subdiv > 1 { Some(full_cage.subdivide(subdiv)) } else { None };
@@ -401,7 +401,7 @@ pub fn build_with_landmarks(
                     let next = add(full_cage.verts[vid].pos, scale(err, step));
                     let disp = sub(next, orig_pos[vid]);
                     let dlen = norm(disp);
-                    let max_disp = (0.85 * min_edge[vid]).min(max_cap);
+                    let max_disp = (0.95 * min_edge[vid]).min(max_cap);
                     let mut clamped = if dlen > max_disp && dlen > 1e-12 {
                         add(orig_pos[vid], scale(disp, max_disp / dlen))
                     } else {
@@ -1497,11 +1497,13 @@ fn build_half_body(
     let p_hip = super::squareness(hip_a, seat_b, hip_girth).clamp(2.0, 4.0);
     let p_waist = super::squareness(waist_a, waist_b, waist_girth).clamp(2.0, 4.0);
     // Research A13 §3: ANSUR II `chest_breadth` is a ribcage caliper while `chest_circumference`
-    // wraps pectorals + latissimus dorsi; a superellipse up to p = 5.2 rounds smoothly under
-    // Catmull-Clark, with a bounded fullness scale when `chest_girth` exceeds that perimeter.
-    let p_chest = super::squareness(chest_a, chest_b, chest_girth).clamp(2.0, 5.2);
+    // wraps pectorals + latissimus dorsi; a superellipse up to p = 7.5 on the coarse control cage
+    // rounds smoothly under Catmull-Clark into an anatomical pectoral/latissimus contour without
+    // inflating cardinal `chest_breadth` / `chest_depth`, with a bounded fullness scale when
+    // `chest_girth` exceeds even that perimeter.
+    let p_chest = super::squareness(chest_a, chest_b, chest_girth).clamp(2.0, 7.5);
     let chest_perim_ab = super::perimeter(chest_a, chest_b, p_chest);
-    let chest_full = (chest_girth / chest_perim_ab.max(1e-6)).clamp(1.0, 1.075);
+    let chest_full = (chest_girth / chest_perim_ab.max(1e-6)).clamp(1.0, 1.035);
 
     let hip_rx = hip_a * style.torso_width[2];
     let seat_rz = seat_b;
@@ -1682,23 +1684,48 @@ fn build_half_body(
     }
 
     // Exact 2-pass Catmull-Clark subdivided convex-hull girth fitting on hip (1), waist (4), and
-    // chest (6), keeping adjacent transition rows smoothly coupled.
+    // chest (6). On row 6 (chest), pre-compensate the armhole-bottom vertices (`c = 4..=6`) for
+    // the outward Catmull-Clark pull from `arm_stations[0]`, and fit residual girth by expanding
+    // diagonal pectoral/latissimus flanks slightly more than cardinal breadth/depth so chest
+    // breadth, depth, AND girth hold simultaneously!
+    let arm0_x = lerp3(sk.shoulder, sk.elbow, 0.14)[0];
+    if subdiv > 0 {
+        for p in &mut tpos[6][4..=6] {
+            let pull = (arm0_x - p[0]).max(0.0);
+            p[0] -= 0.16 * pull;
+        }
+    }
     let scale_row = |row: &mut [D3; COLS], z_mid: f64, k: f64| {
         for p in row.iter_mut() {
             p[0] *= k;
             p[2] = z_mid + (p[2] - z_mid) * k;
         }
     };
+    let scale_chest_row = |row: &mut [D3; COLS], z_mid: f64, k: f64| {
+        // Weight diagonal pectoral/lat columns (`c = 1..=4, 7..=9`) heavier than cardinal
+        // breadth (`c = 5, 6`) and sternum/spine (`c = 0, 10`) to preserve chest breadth/depth.
+        let dk = k - 1.0;
+        for (c, p) in row.iter_mut().enumerate() {
+            let w_x = if c == 5 || c == 6 { 0.45 } else { 1.15 };
+            let w_z = if c == 0 || c == 10 { 0.45 } else if (1..=3).contains(&c) || (7..=9).contains(&c) { 1.18 } else { 0.85 };
+            p[0] *= 1.0 + dk * w_x;
+            p[2] = z_mid + (p[2] - z_mid) * (1.0 + dk * w_z);
+        }
+    };
     for _ in 0..2 {
         for &(r, target, lo_k, hi_k) in &[
             (1usize, target_hip_girth, 0.96f64, 1.12f64),
             (4usize, target_waist_girth, 0.94f64, 1.14f64),
-            (6usize, target_chest_girth, 0.94f64, 1.10f64),
+            (6usize, target_chest_girth, 0.94f64, 1.08f64),
         ] {
             let got = torso_ring_girth(&tpos[r - 1], &tpos[r], &tpos[r + 1], subdiv);
             if got > 1e-6 {
                 let k = (target / got).clamp(lo_k, hi_k);
-                scale_row(&mut tpos[r], row_z_off[r], k);
+                if r == 6 {
+                    scale_chest_row(&mut tpos[6], row_z_off[6], k);
+                } else {
+                    scale_row(&mut tpos[r], row_z_off[r], k);
+                }
                 // Smoothly follow 35% on immediate non-landmark neighbors so vertical CC stays gentle.
                 let k_nb = 1.0 + 0.35 * (k - 1.0);
                 if r == 1 {
@@ -1707,8 +1734,8 @@ fn build_half_body(
                 } else if r == 4 {
                     scale_row(&mut tpos[3], row_z_off[3], k_nb);
                 } else if r == 6 {
-                    scale_row(&mut tpos[5], row_z_off[5], k_nb);
-                    scale_row(&mut tpos[7], row_z_off[7], k_nb);
+                    scale_chest_row(&mut tpos[5], row_z_off[5], k_nb);
+                    scale_chest_row(&mut tpos[7], row_z_off[7], k_nb);
                 }
             }
         }
@@ -1879,15 +1906,18 @@ fn build_leg_and_foot(
     t1[1] = t1[1].min(t0[1] - 0.032 * s_h);
 
     // Solve upper-thigh A-P depth from `t0_rx` and `thigh_circumference` so thigh girth holds
-    // accurately even when narrow hips constrain `t0_rx` (no unlabelled 1.12/1.15 guesswork).
-    let t0_rx = (hip_rx * 0.96 - t0[0]).clamp(thigh_r * 0.72, thigh_r * 0.98);
-    let t0_rz = super::other_half(t0_rx, 2.0 * dmath::PI * thigh_r).clamp(thigh_r * 0.85, thigh_r * 1.38);
+    // accurately even when narrow hips constrain `t0_rx` (with mild vertical CC taper allowance).
+    let thigh_t0 = thigh_r * if subdiv > 0 { 1.025 } else { 1.0 };
+    let t0_rx = (hip_rx * 0.96 - t0[0]).clamp(thigh_t0 * 0.72, thigh_t0 * 0.98);
+    let t0_rz = super::other_half(t0_rx, 2.0 * dmath::PI * thigh_t0).clamp(thigh_t0 * 0.85, thigh_t0 * 1.40);
     let mid_r = 0.56 * thigh_r + 0.44 * lower_thigh_r;
     let t1_rx = (hip_rx * 0.92 - t1[0]).clamp(mid_r * 0.78, mid_r * 0.98);
     let t1_rz = super::other_half(t1_rx, 2.0 * dmath::PI * mid_r).clamp(mid_r * 0.88, mid_r * 1.24);
 
     // Pre-compensate measured leg stations (`lower_thigh`, `calf`, `ankle`) for vertical CC taper.
-    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv);
+    // Note: `stations[2]` (`t_lower`) sits closer axially to `stations[3]` (`knee_r` at 0.93) than
+    // to `t1`, so Catmull-Clark pulls its limit height slightly downward toward the narrower knee.
+    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.045 } else { 1.0 };
     let calf_c = cc_vert_comp(knee_r, calf_r, calf_r * 0.75, subdiv);
     let ankle_c = cc_vert_comp(calf_r * 0.75, ankle_r, 0.5 * (malleoli_rx + ankle_r), subdiv);
 
@@ -1897,7 +1927,7 @@ fn build_leg_and_foot(
         (t0, t0_rx, t0_rz * 0.98, t0_rz * 1.02, -0.02 * thigh_r, &[(BONE_HIPS, 0.16), (BONE_THIGH_L, 0.84)]),
         (t1, t1_rx, t1_rz * 1.01, t1_rz * 0.99, 0.03 * thigh_r, &[(BONE_THIGH_L, 1.0)]),
         (thigh_at(t_lower), lt_c * 0.99, lt_c * 1.01, lt_c * 0.99, 0.03 * lower_thigh_r, &[(BONE_THIGH_L, 1.0)]),
-        (thigh_at(0.92), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.80), (BONE_SHIN_L, 0.20)]),
+        (thigh_at(0.93), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.80), (BONE_SHIN_L, 0.20)]),
         (sk.knee, knee_r * 0.98, knee_r * 1.04, knee_r * 0.92, 0.08 * knee_r, &[(BONE_THIGH_L, 0.50), (BONE_SHIN_L, 0.50)]),
         (shin_at(0.08), knee_r * 0.95, knee_r * 0.97, knee_r * 0.95, 0.015 * knee_r, &[(BONE_THIGH_L, 0.20), (BONE_SHIN_L, 0.80)]),
         (shin_at(0.30), calf_c * 0.97, calf_c * 0.93, calf_c * 1.11, -0.095 * calf_r, &[(BONE_SHIN_L, 1.0)]),

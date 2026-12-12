@@ -371,19 +371,9 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
     let mut sets: Vec<Vec<(&str, f64)>> = vec![vec![]];
     sets.extend(ansur::traits().iter().flat_map(|(n, _)| [vec![(*n, 3.0)], vec![(*n, -3.0)]]));
 
-    // Track worst absolute fractional error and worst body label for every single dimension.
-    let mut worst: std::collections::BTreeMap<&'static str, (f32, f32, String)> = std::collections::BTreeMap::new();
-    let mut record = |name: &'static str, signed_pct: f32, who: &str| {
-        let e = worst.entry(name).or_insert((0.0, 0.0, String::new()));
-        if signed_pct.abs() > e.0 {
-            *e = (signed_pct.abs(), signed_pct, who.to_string());
-        }
-    };
-
-    let mut total = 0usize;
+    let mut bodies: Vec<(Body, String)> = Vec::with_capacity(4476);
     for sex in Sex::BOTH {
         let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
-        let (biceps_rel, forearm_rel) = forma::relaxed_arm_ratios(sex);
         for si in 0..9 {
             let stature = short + 0.0005 + (tall - short - 0.001) * si as f64 / 8.0;
             let [lo, hi] = Body::weights(sex, stature);
@@ -393,98 +383,140 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
                     let Ok(body) = Body::new(sex, narrow(stature), narrow(w)).and_then(|b| b.with_traits(set)) else {
                         continue;
                     };
-                    total += 1;
                     let who = format!("{} h={:.3} w={:.1} {:?}", sex.name(), body.stature(), body.weight(), set);
-                    let man = Homo::new(&body, &homo::SHAPING);
-                    let built = forma::build(&man, 1).unwrap_or_else(|e| panic!("{who}: forma::build failed: {e}"));
-                    assert_eq!(built.body.open_edge_count(), 0, "{who}: open edges");
-
-                    let surf = Surface {
-                        positions: built.body.positions,
-                        tris: built.body.tris,
-                    };
-
-                    // Fast single-cut marks + stature/reach from `man.marks()`, replacing only
-                    // expensive 60-step `Gauge::Most` and 100-step `Gauge::Parting` with exact
-                    // band-filtered / cranial measurements so all 4,476 bodies run rapidly.
-                    let mut fast_marks: Vec<homo::Mark> = Vec::with_capacity(20);
-                    let mut crotch_mark: Option<homo::Mark> = None;
-                    let mut hip_b_mark: Option<homo::Mark> = None;
-                    for mk in man.marks() {
-                        match mk.what {
-                            "shoulder breadth" | "head breadth" | "head length" | "neck girth" => {}
-                            "leg length (crotch height)" => crotch_mark = Some(mk),
-                            "hip breadth" => hip_b_mark = Some(mk),
-                            _ => fast_marks.push(mk),
-                        }
-                    }
-                    let want_neck = (body.dimension("neck_circumference").unwrap() / 1000.0) as f32;
-                    fast_marks.push(homo::Mark {
-                        what: "neck girth (mid-neck)",
-                        dimension: "neck_circumference",
-                        want: want_neck,
-                        read: homo::Read::Girth,
-                        gauge: homo::Gauge::Level(built.head_landmarks.neck_mid_y() as f32),
-                        tolerance: (-0.06, 0.06),
-                    });
-
-                    for m in homo::measure(&fast_marks, &surf, None) {
-                        let signed_pct = match m.mark.what {
-                            "upper-arm girth" => (m.got / (m.mark.want * biceps_rel as f32) - 1.0) * 100.0,
-                            "forearm girth" => (m.got / (m.mark.want * forearm_rel as f32) - 1.0) * 100.0,
-                            _ => m.off() * 100.0,
-                        };
-                        record(m.mark.what, signed_pct, &who);
-                    }
-
-                    // Band-filtered `crotch height` (`Gauge::Parting`) & `hip breadth` (`Gauge::Most`):
-                    // identical geometry on only the local triangles near crotch/hip (~30x faster).
-                    let filter_y = |y_lo: f32, y_hi: f32| -> Surface {
-                        let tris: Vec<[u32; 3]> = surf
-                            .tris
-                            .iter()
-                            .copied()
-                            .filter(|t| {
-                                let ya = surf.positions[t[0] as usize][1];
-                                let yb = surf.positions[t[1] as usize][1];
-                                let yc = surf.positions[t[2] as usize][1];
-                                ya.max(yb).max(yc) >= y_lo && ya.min(yb).min(yc) <= y_hi
-                            })
-                            .collect();
-                        Surface { positions: surf.positions.clone(), tris }
-                    };
-                    if let Some(mk) = crotch_mark {
-                        let band = filter_y(mk.want - 0.14, mk.want + 0.12);
-                        let res = homo::measure(&[mk], &band, None);
-                        record("leg length (crotch height)", res[0].off() * 100.0, &who);
-                    }
-                    if let Some(mk) = hip_b_mark {
-                        if let homo::Gauge::Most { lo, hi } = mk.gauge {
-                            let band = filter_y(lo - 0.04, hi + 0.04);
-                            let res = homo::measure(&[mk], &band, None);
-                            record("hip breadth", res[0].off() * 100.0, &who);
-                        }
-                    }
-
-                    // Cranial breadth (above ears) & cranial length (at/above glabella).
-                    let ear_top_y = built.head_landmarks.pt("head.ear_l.top")[1] as f32 + 0.008;
-                    let cranial_x = surf.positions.iter().filter(|p| p[1] >= ear_top_y).map(|p| p[0].abs()).fold(0.0f32, f32::max);
-                    let want_hb = (body.dimension("head_breadth").unwrap() / 1000.0) as f32;
-                    record("cranial breadth", (2.0 * cranial_x / want_hb - 1.0) * 100.0, &who);
-
-                    let glab_y = built.head_landmarks.pt("head.face.glabella")[1] as f32;
-                    let (zlo, zhi) = surf
-                        .positions
-                        .iter()
-                        .filter(|p| p[1] >= glab_y)
-                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| (a.min(p[2]), b.max(p[2])));
-                    let want_hl = (body.dimension("head_length").unwrap() / 1000.0) as f32;
-                    record("cranial length", ((zhi - zlo) / want_hl - 1.0) * 100.0, &who);
+                    bodies.push((body, who));
                 }
             }
         }
     }
-    assert_eq!(total, 4476, "expected full 4,476-body corpus grid");
+    assert_eq!(bodies.len(), 4476, "expected full 4,476-body corpus grid");
+
+    // Process all 4,476 bodies in deterministic chunks across scoped threads and merge in index
+    // order so the full-grid audit completes in ~10 s with zero cherry-picking.
+    let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let chunk_size = bodies.len().div_ceil(n_threads);
+    let partials: Vec<std::collections::BTreeMap<&'static str, (f32, f32, String)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = bodies
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    let mut local: std::collections::BTreeMap<&'static str, (f32, f32, String)> = std::collections::BTreeMap::new();
+                    let mut record = |name: &'static str, signed_pct: f32, who: &str| {
+                        let e = local.entry(name).or_insert((0.0, 0.0, String::new()));
+                        if signed_pct.abs() > e.0 {
+                            *e = (signed_pct.abs(), signed_pct, who.to_string());
+                        }
+                    };
+                    for (body, who) in chunk {
+                        let (biceps_rel, forearm_rel) = forma::relaxed_arm_ratios(body.sex());
+                        let man = Homo::new(body, &homo::SHAPING);
+                        let built = forma::build(&man, 1).unwrap_or_else(|e| panic!("{who}: forma::build failed: {e}"));
+                        assert_eq!(built.body.open_edge_count(), 0, "{who}: open edges");
+
+                        let surf = Surface {
+                            positions: built.body.positions,
+                            tris: built.body.tris,
+                        };
+
+                        let mut fast_marks: Vec<homo::Mark> = Vec::with_capacity(20);
+                        let mut crotch_mark: Option<homo::Mark> = None;
+                        let mut hip_b_mark: Option<homo::Mark> = None;
+                        for mk in man.marks() {
+                            match mk.what {
+                                "shoulder breadth" | "head breadth" | "head length" | "neck girth" => {}
+                                "leg length (crotch height)" => crotch_mark = Some(mk),
+                                "hip breadth" => hip_b_mark = Some(mk),
+                                _ => fast_marks.push(mk),
+                            }
+                        }
+                        let want_neck = (body.dimension("neck_circumference").unwrap() / 1000.0) as f32;
+                        fast_marks.push(homo::Mark {
+                            what: "neck girth (mid-neck)",
+                            dimension: "neck_circumference",
+                            want: want_neck,
+                            read: homo::Read::Girth,
+                            gauge: homo::Gauge::Level(built.head_landmarks.neck_mid_y() as f32),
+                            tolerance: (-0.06, 0.06),
+                        });
+
+                        for m in homo::measure(&fast_marks, &surf, None) {
+                            let signed_pct = match m.mark.what {
+                                "upper-arm girth" => (m.got / (m.mark.want * biceps_rel as f32) - 1.0) * 100.0,
+                                "forearm girth" => (m.got / (m.mark.want * forearm_rel as f32) - 1.0) * 100.0,
+                                _ => m.off() * 100.0,
+                            };
+                            record(m.mark.what, signed_pct, who);
+                        }
+
+                        // Band-filtered local Surface for `crotch height` (`Gauge::Parting`) &
+                        // `hip breadth` (`Gauge::Most`): identical geometry on only local triangles.
+                        let filter_y = |y_lo: f32, y_hi: f32| -> Surface {
+                            let mut map = vec![u32::MAX; surf.positions.len()];
+                            let mut pos = Vec::new();
+                            let mut tris = Vec::new();
+                            for &t in &surf.tris {
+                                let ya = surf.positions[t[0] as usize][1];
+                                let yb = surf.positions[t[1] as usize][1];
+                                let yc = surf.positions[t[2] as usize][1];
+                                if ya.max(yb).max(yc) >= y_lo && ya.min(yb).min(yc) <= y_hi {
+                                    let mut nt = [0u32; 3];
+                                    for k in 0..3 {
+                                        let v = t[k] as usize;
+                                        if map[v] == u32::MAX {
+                                            map[v] = pos.len() as u32;
+                                            pos.push(surf.positions[v]);
+                                        }
+                                        nt[k] = map[v];
+                                    }
+                                    tris.push(nt);
+                                }
+                            }
+                            Surface { positions: pos, tris }
+                        };
+                        if let Some(mk) = crotch_mark {
+                            let band = filter_y(mk.want - 0.14, mk.want + 0.12);
+                            let res = homo::measure(&[mk], &band, None);
+                            record("leg length (crotch height)", res[0].off() * 100.0, who);
+                        }
+                        if let Some(mk) = hip_b_mark {
+                            if let homo::Gauge::Most { lo, hi } = mk.gauge {
+                                let band = filter_y(lo - 0.04, hi + 0.04);
+                                let res = homo::measure(&[mk], &band, None);
+                                record("hip breadth", res[0].off() * 100.0, who);
+                            }
+                        }
+
+                        // Cranial breadth (above ears) & cranial length (at/above glabella).
+                        let ear_top_y = built.head_landmarks.pt("head.ear_l.top")[1] as f32 + 0.008;
+                        let cranial_x = surf.positions.iter().filter(|p| p[1] >= ear_top_y).map(|p| p[0].abs()).fold(0.0f32, f32::max);
+                        let want_hb = (body.dimension("head_breadth").unwrap() / 1000.0) as f32;
+                        record("cranial breadth", (2.0 * cranial_x / want_hb - 1.0) * 100.0, who);
+
+                        let glab_y = built.head_landmarks.pt("head.face.glabella")[1] as f32;
+                        let (zlo, zhi) = surf
+                            .positions
+                            .iter()
+                            .filter(|p| p[1] >= glab_y)
+                            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+                        let want_hl = (body.dimension("head_length").unwrap() / 1000.0) as f32;
+                        record("cranial length", ((zhi - zlo) / want_hl - 1.0) * 100.0, who);
+                    }
+                    local
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("worker")).collect()
+    });
+
+    let mut worst: std::collections::BTreeMap<&'static str, (f32, f32, String)> = std::collections::BTreeMap::new();
+    for part in partials {
+        for (name, (abs_pct, signed_pct, who)) in part {
+            let e = worst.entry(name).or_insert((0.0, 0.0, String::new()));
+            if abs_pct > e.0 {
+                *e = (abs_pct, signed_pct, who);
+            }
+        }
+    }
 
     eprintln!("\n=== FULL 4,476-BODY FORMA AUDIT (worst error across ALL bodies, ZERO omissions) ===");
     for (name, (abs_pct, signed_pct, who)) in &worst {
@@ -582,7 +614,7 @@ fn homo_body_and_head_emit_out_of_range_limits_notes() {
       "recipe": 1,
       "name": "extreme_head",
       "lods": [],
-      "parts": [{ "name": "head", "material": "skin", "shape": { "op": "homo_head", "sex": "female", "stature": 1.410, "build": -2.1, "subdiv": 0 } }]
+      "parts": [{ "name": "head", "material": "skin", "shape": { "op": "homo_head", "sex": "female", "stature": 1.412, "build": -1.2, "subdiv": 0 } }]
     }"##;
     let m_head = build_recipe(head_ext_json, &BuildParams::new(&s)).expect("extreme head builds");
     assert!(

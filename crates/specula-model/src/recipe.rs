@@ -2101,9 +2101,10 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
                 }
             }
             for (k, &rv) in &rig_style.head_style.face.numbers {
-                let pv = part_style.head_style.face.numbers.get(k).copied().unwrap_or(f64::NAN);
-                if !pv.is_finite() || (rv - pv).abs() > 1e-4 {
-                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), format!("{pv:.4}")));
+                let pv = part_style.head_style.face.numbers.get(k).copied();
+                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
+                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
                 }
             }
             for (k, &pv) in &part_style.head_style.face.numbers {
