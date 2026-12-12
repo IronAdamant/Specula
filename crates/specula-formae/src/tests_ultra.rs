@@ -1641,7 +1641,8 @@ fn capture_margo_shapes_when_requested() {
         return;
     }
     std::fs::create_dir_all(&dir).unwrap();
-    let cases: [(&str, Spec, f64, f64, f64, [f64; 3], [f64; 3]); 5] = [
+    type CaptureCase = (&'static str, Spec, f64, f64, f64, [f64; 3], [f64; 3]);
+    let cases: [CaptureCase; 5] = [
         ("margo_heart", given("heart", &[("width", 0.30)]), 0.018, 0.022, 0.024, [186.0, 62.0, 68.0], [214.0, 92.0, 96.0]),
         ("margo_crescent", given("lune", &[("radius", 0.15), ("cut", 0.135), ("offset", 0.075)]), 0.016, 0.020, 0.022, [202.0, 162.0, 62.0], [228.0, 192.0, 92.0]),
         ("margo_star", given("star", &[("points", 5.0), ("outer", 0.155), ("inner", 0.062)]), 0.016, 0.020, 0.016, [74.0, 126.0, 186.0], [106.0, 158.0, 214.0]),
