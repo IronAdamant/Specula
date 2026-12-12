@@ -6,6 +6,7 @@
 //! changes this table on purpose, in the same commit, with the reason.
 
 use specula_core::hash::StableHasher;
+use specula_core::Json;
 use specula_exemplaria::{expand, library, AsNamed};
 use std::path::Path;
 
@@ -113,15 +114,22 @@ fn every_file_of_the_folder_is_built_in_and_nothing_built_in_is_missing() {
         }
     }
     on_disk.sort();
-    for (rel, _) in &on_disk {
+    let mut kinds = Vec::new();
+    for (rel, text) in on_disk {
         let parts: Vec<&str> = rel.split('/').collect();
-        assert!(parts.len() == 2 && rel.ends_with(".kind.json"), "exemplaria/{rel}: the folder holds only <plan>/<name>.kind.json (a kind built into the engine)");
+        if parts.len() == 2 && parts[0] == "plans" {
+            assert!(rel.ends_with(".plan.json"), "exemplaria/{rel}: exemplaria/plans/ holds only <name>.plan.json (data-driven body plans)");
+            Json::parse(&text).unwrap_or_else(|e| panic!("exemplaria/{rel} is not valid JSON: {e}"));
+        } else {
+            assert!(parts.len() == 2 && rel.ends_with(".kind.json"), "exemplaria/{rel}: the folder holds only <plan>/<name>.kind.json (or plans/<name>.plan.json)");
+            kinds.push((rel, text));
+        }
     }
     let mut table: Vec<(String, String)> = library::ENTRIES.iter().map(|e| (e.path.to_string(), e.text.to_string())).collect();
     table.sort();
     let paths = |v: &[(String, String)]| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
-    assert_eq!(paths(&on_disk), paths(&table), "exemplaria/ and library::ENTRIES list the same kinds");
-    for ((p, disk), (_, built)) in on_disk.iter().zip(&table) {
+    assert_eq!(paths(&kinds), paths(&table), "exemplaria/ and library::ENTRIES list the same kinds");
+    for ((p, disk), (_, built)) in kinds.iter().zip(&table) {
         // (A checkout may hold CRLF; the built text is the file's bytes at build time.)
         assert_eq!(disk.replace("\r\n", "\n"), built.replace("\r\n", "\n"), "{p}");
     }
