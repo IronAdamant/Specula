@@ -8,7 +8,7 @@
   "form": "moss",
   "size": {
     "height": { "mean": 0.075, "sd": 0.01, "range": [0.05, 0.11], "unit": "m",
-      "source": "Polytrichum commune shoot height 5-10 cm (Flora of North America; BAO05 105.5 mm, research E3)" }
+      "source": "Polytrichum commune gametophyte stems 5-10 cm (Flora of North America V27, research E3)" }
   },
   "numbers": {
     "clump_width": { "mean": 0.42, "exponent": 1.0,

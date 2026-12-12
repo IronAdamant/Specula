@@ -36,7 +36,7 @@
     "pull_1": { "mean": 0.14, "own": "moderate arch on primary limbs" },
     "pull_2": { "mean": 0.26, "own": "graceful downward curve on secondary limbs without sharp kinks" },
     "pull_3": { "mean": 0.34, "own": "smooth downward hang on trailing shoots without bend pruning" },
-    "divergence_1": { "mean": 135, "source": "3/8 phyllotaxis (135 degrees) reported in willow spirals (Okabe 2015, research E1 S13)" },
+    "divergence_1": { "mean": 135, "own": "engine spiral phyllotaxis 3/8 (135 deg) from the main Fibonacci fraction series (Okabe 2015 notes fraction is not species-determined, research E1 S13)" },
     "divergence_2": { "mean": 137.5, "source": "golden divergence angle along branches (Okabe 2015, research E1 S13)" },
     "divergence_3": { "mean": 137.5, "source": "golden divergence angle along trailing shoots (Okabe 2015, research E1 S13)" },
     "whorl_1": { "mean": 1, "source": "Salix alternate spiral branching (Flora of North America, research E1 S25)" },
@@ -47,7 +47,7 @@
     "flare_height": { "mean": 1.95, "own": "three quarters of breast height over trunk diameter (no measured flare height in research E2 7)" },
     "leaf_cards": { "mean": 900, "own": "dense trailing leaf sprays closing the weeping curtain inside the near budget" },
     "leaf_card": { "mean": 1.05, "own": "spray card width sized to close the pendulous willow canopy" },
-    "leaf_size": { "mean": 0.11, "source": "Salix narrow lanceolate leaf blade ~8-14 cm (research E2 3a)" }
+    "leaf_size": { "mean": 0.11, "own": "narrow lanceolate willow leaf blade ~11 cm (no Salix row in research E2 3a; engine scale for leaf mask)" }
   },
   "vary": {
     "crown": { "spread": 0.055, "own": "crown radius and depth together; engine spread" }

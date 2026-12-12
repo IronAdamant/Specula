@@ -19,7 +19,7 @@
     "concavity": { "mean": 0.4, "own": "unused on rolling hills; kept inside plan range" },
     "roughness": { "mean": 2.4, "exponent": 0.8, "own": "secondary billow undulation amplitude across ridges" },
     "strata_count": { "mean": 4, "own": "four fBm octaves for smooth temperate hill terrain (research F2)" },
-    "erosion_strength": { "mean": 0.45, "source": "moderate hydraulic droplet incision smoothing drainage hollows (research F2 T16, T20)" }
+    "erosion_strength": { "mean": 0.45, "own": "engine hydraulic droplet erosion strength smoothing hill hollows (research F2)" }
   },
   "vary": {
     "steepness": { "spread": 0.06, "own": "natural hill relief variation across seeds" }

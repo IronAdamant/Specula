@@ -8,13 +8,13 @@
   "form": "flower",
   "size": {
     "height": { "mean": 0.35, "sd": 0.045, "range": [0.22, 0.5], "unit": "m",
-      "source": "Leucanthemum vulgare meadow height 10-50 cm (Flora of North America, research E3)" }
+      "own": "meadow oxeye daisy clump height anchored to Leucanthemum vulgare stems 10-30(100+) cm (Flora of North America V19, research E3)" }
   },
   "numbers": {
     "clump_width": { "mean": 0.38, "exponent": 1.0,
       "own": "compact flowering clump roughly as wide as tall" },
     "blade_width": { "mean": 0.015, "exponent": 0.7,
-      "source": "Leucanthemum vulgare cauline leaf width 1-2 cm (Flora of North America, research E3)" },
+      "source": "Leucanthemum vulgare basal leaf blades 12-35(50+) x 8-20(30) mm (Flora of North America V19, research E3)" },
     "card_count": { "mean": 3, "own": "three crossed stem cards plus three blossom cards = 12 triangles total" },
     "arch_angle": { "mean": 12, "own": "slight natural splay of flowering stems" },
     "crown_feature": { "mean": 0.055, "exponent": 0.5,

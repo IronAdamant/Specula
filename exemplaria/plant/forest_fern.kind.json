@@ -14,7 +14,7 @@
     "clump_width": { "mean": 1.25, "exponent": 1.0,
       "own": "broad spreading fern frond rosette wider than tall" },
     "blade_width": { "mean": 0.025, "exponent": 0.7,
-      "source": "Pteridium pinnule segment scale from Flora of North America fern morphology (research E3)" },
+      "own": "fern pinnule segment scale for cutout frond cards (research E3 records Pteridium petiole length only, no pinnule width)" },
     "card_count": { "mean": 6, "own": "six bent 2-segment radial frond cards = 24 triangles total" },
     "arch_angle": { "mean": 36, "own": "graceful outward frond arch staying cleanly inside vertical box-UV bounds" },
     "crown_feature": { "mean": 0.12, "exponent": 0.5, "own": "unused on ferns; kept inside plan range" },

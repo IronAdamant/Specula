@@ -314,7 +314,7 @@ fn water_kinds_follow_beaufort_jonswap_and_manning_physics() {
 /// using pure `dmath` software rasterization with alpha-tested cutout textures and vertex shading.
 #[test]
 fn capture_env_visual_sheets_when_requested() {
-    let Some(dir) = std::env::var_os("SPECULA_P5_CAPTURES") else {
+    let Some(dir) = std::env::var_os("SPECULA_P5_CAPTURES").filter(|s| !s.to_string_lossy().trim().is_empty()) else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);

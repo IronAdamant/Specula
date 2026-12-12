@@ -16,7 +16,7 @@
     "wind_speed": { "mean": 19.0,
       "source": "Beaufort 8 gale 10 m wind speed 17.2-20.7 m/s (JMA / Met Office Beaufort table, research G1 W8)" },
     "fetch_km": { "mean": 320.0,
-      "source": "320 km storm fetch yielding Hs ~5.5 m, Tp ~11.0 s and ~9.3% whitecap foam (JONSWAP & Monahan, research G1 W2, W10)" },
+      "own": "scenario 320 km storm fetch fed into JONSWAP growth and Monahan whitecap equations yielding Hs ~5.5 m, Tp ~11.0 s (research G1 W2, W10)" },
     "channel_slope": { "mean": 0.0005, "own": "unused on deep ocean; kept inside plan range" },
     "manning_n": { "mean": 0.03, "own": "unused on deep ocean; kept inside plan range" },
     "drop_height": { "mean": 0.1, "own": "unused on deep ocean; kept inside plan range" },

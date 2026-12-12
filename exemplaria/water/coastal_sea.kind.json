@@ -16,7 +16,7 @@
     "wind_speed": { "mean": 6.7,
       "source": "Beaufort 4 moderate breeze 10 m wind speed 5.5-7.9 m/s (JMA / Met Office table, research G1 W8)" },
     "fetch_km": { "mean": 80.0,
-      "source": "80 km coastal shelf fetch yielding Hs ~1.0 m and Tp ~4.9 s via JONSWAP (research G1 W2, W4)" },
+      "own": "scenario 80 km coastal shelf fetch fed into JONSWAP growth equation yielding Hs ~1.0 m and Tp ~4.9 s (research G1 W2, W4)" },
     "channel_slope": { "mean": 0.0005, "own": "unused on open coastal sea; kept inside plan range" },
     "manning_n": { "mean": 0.03, "own": "unused on open coastal sea; kept inside plan range" },
     "drop_height": { "mean": 0.1, "own": "unused on open coastal sea; kept inside plan range" },

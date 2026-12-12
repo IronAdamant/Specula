@@ -290,14 +290,13 @@ fn write_flower(
     }
     let b_uv = (head * 1.8).clamp(0.02, 100.0);
     for k in 0..3 {
-        let ang = (seed_yaw + 120.0 * (k as f64)).to_radians();
-        let (sa, ca) = dmath::sin_cos_f64(ang);
+        let yaw = seed_yaw + 120.0 * (k as f64);
         let rad = cw * 0.24;
         let by = h * (0.78 + 0.09 * (k as f64));
         let ops = vec![
             rot([90.0 - 18.0, 0.0, 0.0]),
-            mv([rad * ca, by, rad * sa]),
-            rot([0.0, seed_yaw + 120.0 * (k as f64), 0.0]),
+            mv([rad, by, 0.0]),
+            rot([0.0, yaw, 0.0]),
         ];
         w.static_part(
             &format!("blossom_{k}"),
@@ -364,7 +363,7 @@ fn pts(p: &[[f64; 2]]) -> Json {
 fn blades_tex(name: &str, density: f64, dark: &str, light: &str, cutoff_lo: f64) -> Json {
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
-    let blades = (dmath::round_f64(10.0 * density) as usize).clamp(6, 18);
+    let blades = (dmath::round_f64(10.0 * density) as usize).clamp(6, 15);
     let mut prof = Vec::with_capacity(blades * 2 + 1);
     for k in 0..=(blades * 2) {
         let u = (k as f64) / ((blades * 2) as f64);
@@ -395,7 +394,7 @@ fn blades_tex(name: &str, density: f64, dark: &str, light: &str, cutoff_lo: f64)
 fn fern_tex(density: f64) -> Json {
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
-    let pairs = (dmath::round_f64(12.0 * density) as usize).clamp(8, 18);
+    let pairs = (dmath::round_f64(12.0 * density) as usize).clamp(8, 15);
     let mut ribs = Vec::with_capacity(pairs * 2 + 1);
     for k in 0..=(pairs * 2) {
         let v = (k as f64) / ((pairs * 2) as f64);

@@ -14,9 +14,9 @@
   },
   "numbers": {
     "height": { "mean": 2.85, "exponent": 0.72,
-      "source": "low shrub stratum S2 height 0.6 to 3.0 m (research E4 SK19) and multi-stem shrub mean 2.41 m (research E1 S23)" },
+      "source": "low shrub stratum S2 height 0.6 to 3.0 m (research E4 SK19)" },
     "crown_radius": { "mean": 1.85, "exponent": 0.65,
-      "source": "multi-stem shrub crown width ~2.8 to 3.7 m exceeding height (research E1 S23)" },
+      "own": "broad spreading multi-stem woodland bush wider than tall (crown diameter 3.7 m at 2.85 m height)" },
     "crown_depth": { "mean": 2.5, "exponent": 0.72,
       "own": "deep shrub crown ratio of 0.877 branching close to ground level; narrow crown spread keeps depth inside height" },
     "branches_1": { "mean": 24, "own": "six dense whorls of four spreading shrub stems emerging from near the base" },

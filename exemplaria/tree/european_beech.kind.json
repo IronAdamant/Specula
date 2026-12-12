@@ -47,7 +47,7 @@
     "flare_height": { "mean": 1.77, "own": "three quarters of breast height over trunk diameter (no measured flare height in research E2 7)" },
     "leaf_cards": { "mean": 960, "own": "broad-leaf spray cards closing the tall beech canopy inside the near budget" },
     "leaf_card": { "mean": 1.35, "own": "spray card width scaled to the 25 m beech canopy so side coverage exceeds 0.75" },
-    "leaf_size": { "mean": 0.08, "source": "Fagus ovate leaf blade 5-10 cm (research E2 3a): midpoint" }
+    "leaf_size": { "mean": 0.08, "own": "Fagus sylvatica blade length not found in research E2; anchored inside congener F. grandifolia 60-120 mm (research E2 3a)" }
   },
   "vary": {
     "crown": { "spread": 0.055, "own": "crown radius and depth together; Pretzsch prints quantiles rather than residual SD (research E1 S6)" }
