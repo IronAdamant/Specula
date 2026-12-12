@@ -124,19 +124,26 @@ impl CheckJob {
         match subject {
             Subject::Clip(c) => {
                 let id = set.id(&c).ok_or_else(|| error("unknown_clip", format!("{} has no clip '{c}'", self.source)))?;
-                self.report.checks.extend(checks::check_clip(set, &self.rig, id, &self.rules, mesh).checks);
+                let r = checks::check_clip(set, &self.rig, id, &self.rules, mesh);
+                self.report.notes.extend(r.notes);
+                self.report.skipped.extend(r.skipped);
+                self.report.checks.extend(r.checks);
             }
             Subject::State(state, params) => {
                 let graph = set.graph(&self.graph).ok_or_else(|| error("unknown_graph", format!("{} has no graph '{}'", self.source, self.graph)))?;
                 let g = Graphed { set, graph, scale: self.scale };
                 let r = checks::check_state(g, &self.rig, &self.graph, &state, &params, 3.0, &self.rules, mesh).map_err(|e| anim_error(&e, "states"))?;
                 self.report.notes.extend(r.notes);
+                self.report.skipped.extend(r.skipped);
                 self.report.checks.extend(r.checks);
             }
             Subject::Transition(from, to, settle_s) => {
                 let graph = set.graph(&self.graph).ok_or_else(|| error("unknown_graph", format!("{} has no graph '{}'", self.source, self.graph)))?;
                 let g = Graphed { set, graph, scale: self.scale };
-                self.report.checks.extend(checks::check_transition(g, &self.rig, &self.graph, &from, &to, settle_s, &self.rules, mesh).checks);
+                let r = checks::check_transition(g, &self.rig, &self.graph, &from, &to, settle_s, &self.rules, mesh);
+                self.report.notes.extend(r.notes);
+                self.report.skipped.extend(r.skipped);
+                self.report.checks.extend(r.checks);
             }
         }
         Ok(self.todo.is_empty())
@@ -1146,5 +1153,85 @@ mod tests {
         assert_eq!(clip_to_tile([200, 0, 120, 300], 256), Some([200, 0, 56, 256]));
         assert_eq!(clip_to_tile([256, 0, 10, 10], 256), None);
         assert_eq!(clip_to_tile([0, 0, 0, 10], 256), None);
+    }
+
+    /// Build item 4 of "The rolling check's limit" (docs/design/EXEMPLARIA.md, stage M):
+    /// `anim_check` on a clip subject carries `rolling`'s notes (a generator rate capped under
+    /// 48 keys/turn) and `skipped` lines (a wheel too fast to read) beside its `rolling` check
+    /// line and detail fields.
+    #[test]
+    fn anim_check_carries_rollings_notes_and_skipped_wheels() {
+        let style = specula_model::Style::parse(r#"{"style": "probe", "materials": {"a": {"color": "#888888"}}}"#).unwrap();
+        let recipe = r#"{
+            "recipe": 1, "name": "cart", "category": "machine",
+            "rig": { "bones": [
+                { "name": "root", "head": [0, 0, 0], "tail": [0, 0.1, 0] },
+                { "name": "wheel_1l", "parent": "root", "head": [0.5, 0.3, 0], "tail": [0.6, 0.3, 0] },
+                { "name": "wheel_1r", "parent": "root", "head": [-0.5, 0.002, 0], "tail": [-0.6, 0.002, 0] }
+            ] },
+            "parts": [
+                { "name": "body", "material": "a", "bones": "root", "shape": { "op": "box", "size": [0.4, 0.2, 0.4] } }
+            ]
+        }"#;
+        let model = specula_model::build(recipe, &specula_model::BuildParams::new(&style)).unwrap();
+        let skel = specula_anim::Skeleton::from_rig(model.rig.as_ref().unwrap()).unwrap();
+        // `wheel_1r` (r = 0.002 m) over 20 m in 2 s needs 1,591.5 turns (76,394 keys at 48/turn,
+        // capped at 960 Hz with a clip note) and spins at 5,000 rad/s (too fast -> skipped);
+        // `wheel_1l` (r = 0.3 m) is judged normally.
+        let anims = r#"{
+            "anims": 1, "rig": "cart",
+            "clips": [{
+                "name": "roll", "kind": "mechanism", "duration": 2.0, "loop": "once", "distance": 20.0,
+                "wheels": [
+                    { "bone": "wheel_1l", "radius": 0.3 },
+                    { "bone": "wheel_1r", "radius": 0.002 }
+                ]
+            }]
+        }"#;
+        let set = Arc::new(AnimSet::load(anims, skel).unwrap());
+        let built = Arc::new(models::Built {
+            id: 1,
+            model,
+            content: 0,
+            build_ms: 0.0,
+            style: std::path::PathBuf::new(),
+            anims: Some(Arc::clone(&set)),
+            anim_note: None,
+            textures: Vec::new(),
+            materials: std::collections::BTreeMap::new(),
+            warnings: Vec::new(),
+        });
+        let job = CheckJob {
+            source: "recipes/cart.json".into(),
+            entity: None,
+            src: Source { built, set, problems: Vec::new() },
+            rules: MotionRules::default(),
+            rig: "cart".into(),
+            graph: String::new(),
+            scale: 1.0,
+            todo: VecDeque::from([Subject::Clip("roll".into())]),
+            counts: (1, 0, 0),
+            report: Report::default(),
+            max_checks: 40,
+        };
+        let out = job.run();
+        assert!(!out.is_error, "{out:?}");
+        let text = out.content.iter().find_map(|c| match c {
+            Content::Text(t) => Some(t.as_str()),
+            Content::Image { .. } => None,
+        }).expect("text answer");
+        let json = Json::parse(text).unwrap();
+        let notes = json.get("notes").and_then(Json::as_array).expect("notes forwarded");
+        assert!(notes.iter().any(|n| n.as_str().is_some_and(|s| s.starts_with("rolling: clip 'roll' "))), "clip note missing: {json}");
+        let skipped = json.get("skipped").and_then(Json::as_array).expect("skipped forwarded");
+        assert!(skipped.iter().any(|s| s.as_str().is_some_and(|t| t.contains("wheel_1r") && t.contains("not judged"))), "skipped wheel missing: {json}");
+        let checks = json.get("checks").and_then(Json::as_array).expect("checks");
+        let rolling = checks.iter().find(|c| c.get("name").and_then(Json::as_str) == Some("rolling")).expect("rolling check");
+        let detail = rolling.get("detail").expect("detail");
+        assert_eq!(detail.get("wheels_too_fast").and_then(Json::as_f64), Some(1.0), "{rolling}");
+        assert_eq!(detail.get("wheels_checked").and_then(Json::as_f64), Some(1.0), "{rolling}");
+        for k in ["resolution_cm_s", "player_rotation_cm_s", "player_translation_cm_s"] {
+            assert!(detail.get(k).and_then(Json::as_f64).is_some(), "missing {k}: {rolling}");
+        }
     }
 }

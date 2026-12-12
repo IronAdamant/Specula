@@ -1847,11 +1847,10 @@ fn every_exact_roll_the_generator_makes_passes() {
 
 /// A hand-keyed exact roll whose rotation term is what passes it (rev-machina/5): cubic, 960 keys
 /// a second, r 1000 m, 5 m/s, in place on the near rig, its keys rounded once from f64 at their
-/// stored times and phased to start at θ₀ = 2.3 rad. It passes; it reads about 4.72 cm/s against a
-/// floor of 1, which only the rotation term (17.9 cm/s here) allows: the limit less that term is
-/// under the reading.
+/// stored times and phased to start at θ₀ = 2.3 rad. With static hubs (`P_trans == 0`), it reads
+/// ~3.07 cm/s against a floor of 1, which only the rotation term (~17.9 cm/s here) allows: the
+/// limit less that term is under the reading.
 #[test]
-#[ignore = "holds from build item 6: until then the limit carries today's translation term, 6.1 cm/s for a hub 1000 m up, which passes this roll without the rotation term"]
 fn the_rotation_term_left_out_fails_a_phased_roll() {
     let (r, v, dur, hz) = (1000.0f64, 5.0f64, 1.0f64, 960usize);
     let times: Vec<f32> = (0..=hz).map(|k| (dur * k as f64 / hz as f64) as f32).collect();
@@ -1875,24 +1874,39 @@ fn the_rotation_term_left_out_fails_a_phased_roll() {
     }
     let c = check_rolling(&set, "phased", set.id("c").unwrap(), &MotionRules::default()).checks[0].clone();
     let rot = detail_of(&c, "precision_rotation_cm_s");
-    eprintln!("the phased roll: {} against {} cm/s, P_rot {rot}, P_trans {}", c.value, c.limit, detail_of(&c, "precision_translation_cm_s"));
+    let trans = detail_of(&c, "precision_translation_cm_s");
+    eprintln!("the phased roll: {} against {} cm/s, P_rot {rot}, P_trans {trans}", c.value, c.limit);
+    assert_eq!(trans, 0.0, "static hub must keep P_trans at 0: {c:?}");
     assert!(c.passed && c.value > ROLLING_CM_S, "{c:?}");
     assert!(c.value > c.limit - rot, "the limit less the rotation term passes it too: {c:?}");
 }
 
 /// D3: a 1000 m wheel keyed 960 times a second (the generator's, 4 s at 5 m/s) reports a
-/// `resolution_cm_s` of at least 17.9 (its rotation term inside the clip), and of at least its
-/// end frames' term, twice that (read over ε): the greatest over every frame, which is not its
-/// worst frame here; and a note naming the wheel, its radius and its keys. A 0.3 m wheel keyed
-/// 30 times a second has no note.
+/// `resolution_cm_s` matching its end frame's exact `RotationTerm::cm_s` (~35.8 cm/s, twice the
+/// interior ~17.9 cm/s, since `P_trans == 0` on static hubs) and `precision_rotation_cm_s`
+/// matching the worst frame's exact `RotationTerm::cm_s` (holding Θ from below against halving),
+/// with a note naming the wheel, its radius and its keys. A 0.3 m wheel keyed 30 times a second
+/// has no note.
 #[test]
 fn a_large_wheel_says_its_resolution() {
-    let rep = generated(1000.0, false, r#""duration": 4, "loop": "once", "distance": 20, "rate": 960"#);
+    let wheels: Vec<String> = FOUR.iter().map(|b| format!(r#"{{ "bone": "{b}", "radius": 1000 }}"#)).collect();
+    let text = format!(r#"{{ "anims": 1, "clips": [ {{ "name": "roll", "kind": "mechanism", "duration": 4, "loop": "once", "distance": 20, "rate": 960, "wheels": [{}] }} ] }}"#, wheels.join(","));
+    let set = AnimSet::load(&text, Skeleton::from_rig(&near_rig(1000.0)).unwrap()).unwrap();
+    let id = set.id("roll").unwrap();
+    let rep = check_rolling(&set, "gen", id, &MotionRules::default());
     let c = &rep.checks[0];
     let resolution = detail_of(c, "resolution_cm_s");
-    eprintln!("the 1000 m wheel at 960 a second: resolution {resolution} cm/s, worst at {:?} s; notes {:?}", c.at_s, rep.notes);
+    let worst_rot = detail_of(c, "precision_rotation_cm_s");
+    let keys = &set.clip(id).tracks[0].keys;
+    let end_expect = RotationTerm::of(&[keys], None, 2, 0, 0.0, 1e-3).cm_s(1000.0, 1e-3, 5.0 / 1000.0, 1.0);
+    let at = c.at_s.expect("worst frame time");
+    let worst_expect = RotationTerm::of(&[keys], None, 2, 0, (at - 1e-3).max(0.0), (at + 1e-3).min(4.0)).cm_s(1000.0, f64::from((at + 1e-3).min(4.0)) - f64::from((at - 1e-3).max(0.0)), 5.0 / 1000.0, 1.0);
+    eprintln!("the 1000 m wheel at 960 a second: resolution {resolution} cm/s (expect {end_expect:.4}), worst P_rot {worst_rot} (expect {worst_expect:.4}) at {at} s; notes {:?}", rep.notes);
+    assert_eq!(detail_of(c, "precision_translation_cm_s"), 0.0, "static hub keeps P_trans at 0: {c:?}");
     assert!(resolution >= 17.9, "{c:?}");
-    assert!(c.at_s.is_some_and(|t| t > 0.0 && t < 4.0), "the worst frame is inside the clip: {c:?}");
+    assert!(at > 0.0 && at < 4.0, "the worst frame is inside the clip: {c:?}");
+    assert!((f64::from(resolution) - end_expect).abs() <= 1e-3 * end_expect, "resolution {resolution} vs exact end-frame P_rot {end_expect}: {c:?}");
+    assert!((f64::from(worst_rot) - worst_expect).abs() <= 1e-3 * worst_expect, "worst P_rot {worst_rot} vs exact {worst_expect}: {c:?}");
     assert!(resolution >= 0.99 * 2.0 * 17.9 && resolution > detail_of(c, "precision_cm_s"), "the end frames' term, the coarsest: {c:?}");
     assert!(
         rep.notes.iter().any(|n| n.starts_with("rolling: 'wheel_") && n.contains("(r 1000 m)") && n.contains("cannot be told") && n.contains("960 a second") && n.contains("1000 m lever")),

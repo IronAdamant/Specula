@@ -266,6 +266,18 @@ fn the_wheeled_plan_builds_whole_at_its_limits() {
         };
         assert_eq!((e.code, e.path.clone()), ("outside_plan", format!("numbers.{}.mean", n.name)), "{e}");
     }
+    // Game-realistic upper and size bounds are enforced by name (no sub-5 cm toy wheels,
+    // 20 m mega-wheels, or 100 m hulls).
+    for (name, val) in [("wheel_radius", 0.015), ("wheel_radius", 20.0), ("wheel_width", 5.0), ("track", 20.0)] {
+        let text = kind_text("out", &format!(r#"{FIXED}, "numbers": {{"{name}": {{"mean": {val}, "own": "x"}}}}"#));
+        let e = resolved(&text).unwrap_err();
+        assert_eq!((e.code, e.path.clone()), ("outside_plan", format!("numbers.{name}.mean")), "{name} = {val}: {e}");
+    }
+    for len in [0.05, 100.0] {
+        let text = kind_text("size_out", &format!(r#", "size": {{"length": {{"mean": {len}, "unit": "m", "own": "x"}}}}"#));
+        let e = resolved(&text).unwrap_err();
+        assert_eq!((e.code, e.path.clone()), ("outside_plan", "size.length.mean".to_string()), "length = {len}: {e}");
+    }
 }
 
 /// Each relation at its edge: its yielding number three steps inside it builds whole in every layout,
@@ -333,7 +345,7 @@ fn random_kind(seed: u64) -> String {
     let mut f = Vec::new();
     let mut size_mean = PLAN.size().mean;
     if u() < 0.8 {
-        size_mean = exp(ln(0.05) + u() * (ln(40.0) - ln(0.05)));
+        size_mean = exp(ln(0.2) + u() * (ln(30.0) - ln(0.2)));
         let mut row = vec![format!(r#""mean": {size_mean}"#)];
         if u() < 0.8 {
             row.push(format!(r#""sd": {}"#, size_mean * 0.12 * u()));
@@ -435,7 +447,7 @@ fn random_accepted_wheeled_kinds_draw_inside_their_reach_and_build_whole() {
     }
     let after = crate::draw::backstops::counts();
     assert_eq!((after.0 - before.0, after.1 - before.1), (0, 0), "the backstops acted (held, kept)");
-    assert!(sizes.0 < 0.2 && sizes.1 > 20.0, "the kinds span sizes {sizes:?}");
+    assert!(sizes.0 < 0.5 && sizes.1 > 15.0, "the kinds span sizes {sizes:?}");
 }
 
 /// The library's kinds of this plan: each accepted within the reach's ceiling of work (the
@@ -471,8 +483,9 @@ fn the_library_wheeled_kinds_build_whole_and_vary() {
 
 /// A kind the plan accepts writes anims the anim library accepts (review rev-machina/1, finding
 /// 5): at four steered axles with every number at its greatest and a roll of Froude 0.01, the
-/// roll's 60 s at 30 Hz was 1,801 frames of 14 bones, 25,214 against the anim library's 24,000.
-/// The plan shortens such a roll to what the anim library generates for its rig.
+/// roll's duration stays within what the anim library generates for its 14-bone rig (at most
+/// `(24,000 / 14 - 1) / 30 = 57.1 s`; with the game-realistic 2.5 m wheel ceiling the natural
+/// one-turn roll is ~31.72 s, well inside that limit).
 #[test]
 fn the_slowest_roll_of_the_largest_rig_is_one_the_anim_library_generates() {
     assert_eq!(crate::plans::wheeled::CLIP_WORK, specula_anim::gen::MAX_CLIP_WORK, "the plan's copy of the anim library's bound");
@@ -484,9 +497,11 @@ fn the_slowest_roll_of_the_largest_rig_is_one_the_anim_library_generates() {
     let x = expand(&r, None, &ByStyle(&style), "t").unwrap();
     let anims = Json::parse(x.anims.as_deref().unwrap()).unwrap();
     let roll = anims.get("clips").and_then(Json::as_array).unwrap().iter().find(|c| c.get("name").and_then(Json::as_str) == Some("roll")).unwrap();
-    // 14 bones: (24,000 / 14 rounded down, less one) frames at 30 Hz.
     let duration = roll.get("duration").and_then(Json::as_f64).unwrap();
-    assert!((duration - 1_713.0 / 30.0).abs() < 1e-3, "{duration}");
+    // 14 bones: (24,000 / 14 rounded down, less one) frames at 30 Hz = 57.1 s; at r = 2.5 m and
+    // Froude 0.01, one turn takes 2π·2.5 / √(0.01·9.80665·2.5) ≈ 31.724 s.
+    let natural = std::f64::consts::TAU * 2.5 / (0.01 * 9.806_65 * 2.5f64).sqrt();
+    assert!(duration <= 1_713.0 / 30.0 && (duration - natural).abs() < 1e-3, "{duration} against {natural}");
 }
 
 /// Every roll the plan writes is keyed at least `KEYS_A_TURN` (48) times a turn of its wheels
@@ -521,22 +536,16 @@ fn every_roll_the_plan_writes_is_keyed_48_times_a_turn() {
             if keys_a_turn_rate(f64::from(roll.duration)).is_some() {
                 said += 1;
             }
-            // The roll's note says the speed asked and, where the roll's length was held at
-            // the anim library's longest or shortest, the speed made (review rev-machina/3,
-            // finding 6: "slowed" where the 20 m wheel at Froude 0.01 was sped up, and nothing
-            // where the 3 mm wheel at Froude 20 was slowed).
+            // Within the game-realistic [0.05, 2.5] m wheel range, every corner roll fits inside
+            // [0.05, 60] s naturally (~0.100 s at least@Fr 20 to ~31.72 s at most@Fr 0.01), so
+            // none needs speed clamping.
             let anims = Json::parse(x.anims.as_deref().unwrap()).unwrap();
             let clip = anims.get("clips").and_then(Json::as_array).unwrap().iter().find(|c| c.get("name").and_then(Json::as_str) == Some("roll")).unwrap();
             let note = clip.get("note").and_then(Json::as_str).unwrap();
             let r = f64::from(rig.bones.iter().find(|b| b.name.starts_with("wheel_")).unwrap().head[1]);
             let (asked, made) = ((fr * 9.806_65 * r).sqrt(), std::f64::consts::TAU * r / f64::from(roll.duration));
             assert!(note.contains(&format!("{asked:.3} m/s")), "{end} at Froude {fr}: {note}");
-            let held = match (end, fr) {
-                ("most", 0.01) => format!(" (made {made:.3} m/s, sped up: "),
-                ("least", 20.0) => format!(" (made {made:.3} m/s, slowed: 0.05 s is the shortest roll"),
-                _ => String::new(),
-            };
-            assert!(if held.is_empty() { !note.contains("(made ") } else { note.contains(&held) }, "{end} at Froude {fr}: {note} (asked {asked}, made {made})");
+            assert!(!note.contains("(made "), "{end} at Froude {fr}: {note} (asked {asked}, made {made})");
         }
     }
     assert_eq!(said, 1, "only the least radius at Froude 20 rolls in under 0.4 s");
@@ -568,10 +577,10 @@ pub(crate) fn axle_count(word: &str) -> usize {
 // wheels' chains in f64 from the stored keys, its limit raised by the keys' rounding (D1), and
 // reports the player's own precision beside it, never in its verdict (D3).
 
-/// The plan's 20 m bare rig (every number at its most: wheels of 20 m; two axles, no steering, no
-/// top) and its roll at Froude `fr`, as the plan writes it: the anim set on the built rig, and
+/// The plan's largest bare rig (every number at its most: wheels of 2.5 m; two axles, no steering,
+/// no top) and its roll at Froude `fr`, as the plan writes it: the anim set on the built rig, and
 /// the anims' text.
-fn plans_20_m_roll(fr: f64) -> (specula_anim::AnimSet, String) {
+fn plans_largest_roll(fr: f64) -> (specula_anim::AnimSet, String) {
     let style = Style::parse(STYLE).unwrap();
     let layout = format!(r#", "axles": "two", "steering": "none", "top": "none", "motion": {{"roll": {{"froude": {fr}, "own": "x"}}}}"#);
     let r = resolved(&kind_text("most", &format!("{}{layout}", every(&|n| n.range[1])))).unwrap_or_else(|e| panic!("Froude {fr}: {e}"));
@@ -579,7 +588,7 @@ fn plans_20_m_roll(fr: f64) -> (specula_anim::AnimSet, String) {
     let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
     let rig = model.rig.as_ref().unwrap();
     let radius = rig.bones.iter().find(|b| b.name.starts_with("wheel_")).unwrap().head[1];
-    assert!((radius - 20.0).abs() < 1e-3, "the plan's most wheel is 20 m: {radius}");
+    assert!((radius - 2.5).abs() < 1e-3, "the plan's most wheel is 2.5 m: {radius}");
     let anims = x.anims.unwrap();
     (specula_anim::AnimSet::load(&anims, specula_anim::Skeleton::from_rig(rig).unwrap()).unwrap(), anims)
 }
@@ -604,15 +613,15 @@ fn detail_of(c: &specula_anim::checks::Check, k: &str) -> f32 {
     c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v).unwrap_or_else(|| panic!("no {k}: {c:?}"))
 }
 
-/// D1's worked case: a slide of 1% on the plan's 20 m wheels fails at every speed the plan rolls
-/// them, Froude 0.01 (2.09 m/s, a slide of 2.09 cm/s against about 1.03 plus the translations'
-/// term) to 20 (62.6 m/s): each roll with its wheels said to be larger by 1/0.99, so that they
-/// turn 0.99 of what rolling needs.
+/// D1's worked case: a slide of 1% on the plan's largest wheels (r = 2.5 m) fails at every speed
+/// where 1% exceeds the 1 cm/s floor: Froude 0.1 (1.57 m/s, 1% = 1.57 cm/s), 2 (7.00 m/s) and
+/// 20 (22.14 m/s). At Froude 0.01 (0.50 m/s), 1% is 0.50 cm/s, below the 1 cm/s floor. Each roll
+/// has its wheels said to be larger by 1/0.99 so they turn 0.99 of what rolling needs.
 #[test]
-fn a_one_per_cent_slide_fails_the_plans_20_m_wheels() {
+fn a_one_per_cent_slide_fails_the_plans_largest_wheels() {
     let rules = specula_anim::checks::MotionRules::default();
-    for fr in [0.01, 0.1, 2.0, 20.0] {
-        let (exact, anims) = plans_20_m_roll(fr);
+    for fr in [0.1, 2.0, 20.0] {
+        let (exact, anims) = plans_largest_roll(fr);
         let id = exact.id("roll").unwrap();
         let c = specula_anim::checks::check_rolling(&exact, "plan", id, &rules).checks[0].clone();
         assert!(c.passed, "Froude {fr}: the exact roll: {c:?}");
@@ -626,17 +635,18 @@ fn a_one_per_cent_slide_fails_the_plans_20_m_wheels() {
     }
 }
 
-/// D3: the player's two figures are reported and never gate. On the plan's 20 m roll at Froude
-/// 0.01: `player_rotation_cm_s` is the most, over the frames read, of |the slip read through the
-/// engine's f32 player − the slip read in f64|, recomputed here, and is over 0;
+/// D3: the player's two figures are reported and never gate. On the plan's largest roll (r = 2.5 m)
+/// at Froude 0.01: `player_rotation_cm_s` is the most, over the frames read, of |the slip read
+/// through the engine's f32 player − the slip read in f64|, recomputed here, and is over 0;
 /// `player_translation_cm_s` is `2 ulp(X)/span` at its greatest (X the largest coordinate of the
 /// root's or the hub's translation at the two samples of the player's pose); and the line's limit
-/// is exactly `max(floor, ratio · v) + P_rot + P_trans` at the worst frame.
+/// is exactly `max(floor, ratio · v) + P_rot + P_trans` at the worst frame (with `P_trans == 0`
+/// on this static-hub roll, proving `player_translation_cm_s` does not enter the limit).
 #[test]
 fn the_players_figures_are_reported_and_never_gate() {
     use specula_anim::blend::{sample, Base};
     let rules = specula_anim::checks::MotionRules::default();
-    let (set, _) = plans_20_m_roll(0.01);
+    let (set, _) = plans_largest_roll(0.01);
     let id = set.id("roll").unwrap();
     let rep = specula_anim::checks::check_rolling(&set, "plan", id, &rules);
     let c = &rep.checks[0];
@@ -701,4 +711,162 @@ fn the_players_figures_are_reported_and_never_gate() {
     let limit = by + detail_of(c, "precision_rotation_cm_s") + detail_of(c, "precision_translation_cm_s");
     assert!((c.limit - limit).abs() <= 1e-5 * limit, "the limit {} is not max(floor, ratio v) + P_rot + P_trans = {limit}: {c:?}", c.limit);
     assert!((detail_of(c, "precision_cm_s") - detail_of(c, "precision_rotation_cm_s") - detail_of(c, "precision_translation_cm_s")).abs() <= 1e-6, "{c:?}");
+    assert_eq!(detail_of(c, "precision_translation_cm_s"), 0.0, "static hub keeps P_trans at 0 while player_translation_cm_s is reported: {c:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Deterministic CPU 3-panel visual capture helper for the wheeled library kinds (env-gated on
+// `SPECULA_WHEELED_CAPTURES`; returns immediately when unset so normal CI touches no disk).
+
+/// Renders one `MeshData` from 3 orthographic views (3/4 front-left, left side, front) over a
+/// grounded reference grid at y = 0 into a 1200×400 RGBA8 PNG. Uses `specula_core::dmath` only.
+fn render_wheeled_triptych(mesh: &specula_model::MeshData, bounds: &specula_model::Bounds) -> Vec<u8> {
+    use specula_core::dmath::{ceil_f64, floor_f64, sin_cos_f64};
+    const PW: usize = 400;
+    const PH: usize = 400;
+    const W: usize = PW * 3;
+    const H: usize = PH;
+    let mut rgba = vec![0u8; W * H * 4];
+    let mut depth = vec![f64::INFINITY; W * H];
+    // Studio background gradient with crisp vertical dividers between panels.
+    for y in 0..H {
+        let t = y as f64 / (H - 1) as f64;
+        let bg = [(222.0 - 24.0 * t) as u8, (227.0 - 22.0 * t) as u8, (234.0 - 18.0 * t) as u8, 255];
+        for x in 0..W {
+            let p = if x == PW || x == 2 * PW { [152, 160, 170, 255] } else { bg };
+            let i = (y * W + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&p);
+        }
+    }
+    let bmin = bounds.min.map(f64::from);
+    let bmax = bounds.max.map(f64::from);
+    let center = [(bmin[0] + bmax[0]) * 0.5, (bmin[1] + bmax[1]) * 0.5, (bmin[2] + bmax[2]) * 0.5];
+    let extent = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
+    let diag = (extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]).sqrt().max(0.2);
+    let scale = (PW as f64 * 0.78) / diag;
+    let norm3 = |v: [f64; 3]| -> [f64; 3] {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l > 1e-12 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 1.0, 0.0] }
+    };
+    let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross3 = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let sub3 = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let l_key = norm3([0.45, 0.82, 0.36]);
+    let l_fill = norm3([-0.55, 0.35, -0.50]);
+    let pad = extent[0].max(extent[2]) * 0.72;
+    let gy = -0.0005;
+    let g_quad = [
+        [center[0] - pad, gy, center[2] - pad],
+        [center[0] + pad, gy, center[2] - pad],
+        [center[0] + pad, gy, center[2] + pad],
+        [center[0] - pad, gy, center[2] + pad],
+    ];
+    let g_tris = [[g_quad[0], g_quad[1], g_quad[2]], [g_quad[0], g_quad[2], g_quad[3]]];
+    // Views: (yaw_deg from +Z toward +X, pitch_deg above horizon).
+    let views: [(f64, f64); 3] = [(38.0, 20.0), (90.0, 5.0), (0.0, 8.0)];
+    for (panel, &(yaw_deg, pitch_deg)) in views.iter().enumerate() {
+        let (sy, cy) = sin_cos_f64(yaw_deg.to_radians());
+        let (sp, cp) = sin_cos_f64(pitch_deg.to_radians());
+        // Camera looks from `fwd` direction back toward `center`.
+        let fwd = [sy * cp, sp, cy * cp];
+        let right = norm3(cross3([0.0, 1.0, 0.0], fwd));
+        let up = cross3(fwd, right);
+        let x_off = panel * PW;
+        let project = |p: [f64; 3]| -> [f64; 3] {
+            let d = sub3(p, center);
+            let sx = (x_off as f64) + (PW as f64) * 0.5 + dot3(d, right) * scale;
+            let sy_px = (PH as f64) * 0.52 - dot3(d, up) * scale;
+            let z_cam = -dot3(d, fwd);
+            [sx, sy_px, z_cam]
+        };
+        let mut raster = |v: [[f64; 3]; 3], base_rgb: [f64; 3], ground: bool| {
+            let p = [project(v[0]), project(v[1]), project(v[2])];
+            let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]);
+            if area.abs() < 1e-6 {
+                return;
+            }
+            let min_x = (floor_f64(p[0][0].min(p[1][0]).min(p[2][0])) as isize).max(x_off as isize) as usize;
+            let max_x = (ceil_f64(p[0][0].max(p[1][0]).max(p[2][0])) as isize).min((x_off + PW - 1) as isize) as usize;
+            let min_y = (floor_f64(p[0][1].min(p[1][1]).min(p[2][1])) as isize).max(0) as usize;
+            let max_y = (ceil_f64(p[0][1].max(p[1][1]).max(p[2][1])) as isize).min((PH - 1) as isize) as usize;
+            if min_x > max_x || min_y > max_y {
+                return;
+            }
+            let inv = 1.0 / area;
+            for py in min_y..=max_y {
+                let fy = py as f64 + 0.5;
+                for px in min_x..=max_x {
+                    let fx = px as f64 + 0.5;
+                    let w0 = ((p[1][0] - fx) * (p[2][1] - fy) - (p[1][1] - fy) * (p[2][0] - fx)) * inv;
+                    let w1 = ((p[2][0] - fx) * (p[0][1] - fy) - (p[2][1] - fy) * (p[0][0] - fx)) * inv;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 {
+                        continue;
+                    }
+                    let z = w0 * p[0][2] + w1 * p[1][2] + w2 * p[2][2];
+                    let idx = py * W + px;
+                    if z < depth[idx] {
+                        depth[idx] = z;
+                        let rgb = if ground {
+                            let wx = w0 * v[0][0] + w1 * v[1][0] + w2 * v[2][0];
+                            let wz = w0 * v[0][2] + w1 * v[1][2] + w2 * v[2][2];
+                            let gx = (wx * 2.0 - floor_f64(wx * 2.0)).min(1.0 - (wx * 2.0 - floor_f64(wx * 2.0)));
+                            let gz = (wz * 2.0 - floor_f64(wz * 2.0)).min(1.0 - (wz * 2.0 - floor_f64(wz * 2.0)));
+                            let line = if gx < 0.035 || gz < 0.035 { 0.84 } else { 1.0 };
+                            [base_rgb[0] * line, base_rgb[1] * line, base_rgb[2] * line]
+                        } else {
+                            base_rgb
+                        };
+                        let o = idx * 4;
+                        rgba[o] = rgb[0].clamp(0.0, 255.0) as u8;
+                        rgba[o + 1] = rgb[1].clamp(0.0, 255.0) as u8;
+                        rgba[o + 2] = rgb[2].clamp(0.0, 255.0) as u8;
+                        rgba[o + 3] = 255;
+                    }
+                }
+            }
+        };
+        for tri in g_tris {
+            raster(tri, [176.0, 182.0, 190.0], true);
+        }
+        for tri in mesh.indices.chunks_exact(3) {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let v = [mesh.positions[i0].map(f64::from), mesh.positions[i1].map(f64::from), mesh.positions[i2].map(f64::from)];
+            let mut n = norm3(cross3(sub3(v[1], v[0]), sub3(v[2], v[0])));
+            if dot3(n, fwd) < 0.0 {
+                n = [-n[0], -n[1], -n[2]];
+            }
+            let diff = dot3(n, l_key).max(0.0) * 0.62 + dot3(n, l_fill).max(0.0) * 0.22 + 0.28;
+            let c0 = mesh.colors[i0];
+            let c1 = mesh.colors[i1];
+            let c2 = mesh.colors[i2];
+            let rgb = [
+                (f64::from(c0[0]) + f64::from(c1[0]) + f64::from(c2[0])) / 3.0 * diff,
+                (f64::from(c0[1]) + f64::from(c1[1]) + f64::from(c2[1])) / 3.0 * diff,
+                (f64::from(c0[2]) + f64::from(c1[2]) + f64::from(c2[2])) / 3.0 * diff,
+            ];
+            raster(v, rgb, false);
+        }
+    }
+    specula_core::png::encode_rgba8(W as u32, H as u32, &rgba, specula_core::deflate::Level::Fastest)
+}
+
+#[test]
+fn capture_wheeled_kinds_when_requested() {
+    let Ok(dir) = std::env::var("SPECULA_WHEELED_CAPTURES") else { return };
+    if dir.trim().is_empty() {
+        return;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let style = Style::parse(STYLE).unwrap();
+    for name in ["hand_cart", "small_car", "flatbed_truck"] {
+        let entry = crate::library::entry(name).unwrap();
+        let r = entry.resolved().unwrap();
+        let x = expand(&r, None, &ByStyle(&style), name).unwrap();
+        let model = build(&x.recipe, &BuildParams { seed: None, ..BuildParams::new(&style) }).unwrap();
+        let png = render_wheeled_triptych(&model.lods[0], &model.bounds);
+        assert!(png.len() > 1024 && &png[..8] == b"\x89PNG\r\n\x1a\n", "{name}: bad png");
+        let path = std::path::Path::new(&dir).join(format!("{name}.png"));
+        std::fs::write(&path, png).unwrap();
+    }
 }

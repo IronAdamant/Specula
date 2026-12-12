@@ -1026,12 +1026,12 @@ pub fn log_gain(turned: f64) -> f64 {
 ///   0.029 cm/s; it grows with the radius and with the keys a second (each key's rounding is
 ///   spread over a shorter interval): 17.9 cm/s on a 1000 m wheel keyed 960 times a second, and
 ///   twice that at the clip's first and last frames, read over ε;
-/// - `P_trans`, the translations' term **as before the f64 reading** (D2, which counts only the
-///   chain's tracks that can move the hub, is build item 6): `2 ulp(X) / (t₁ − t₀)`, ulp the step
-///   of an f32 at the largest coordinate X of the root's or the hub's model translation at the two
-///   samples of the player's pose (6.1 cm/s at 1,000 m over 2 ms; for a hub within 1 m, 0.006 cm/s
-///   at a frame read over 2ε and up to 0.0125 cm/s at the clip's first and last frames, read over
-///   ε).
+/// - `P_trans`, the translations' term: `0` when no track in the wheel's chain can move its hub
+///   (no `Translation` track on the chain and no track on an ancestor above the wheel), and
+///   otherwise `2 ulp(X) / (t₁ − t₀)`, ulp the step of an f32 at the largest coordinate X of the
+///   root's or the hub's model translation at the two samples of the player's pose (6.1 cm/s at
+///   1,000 m over 2 ms; for a hub within 1 m, 0.006 cm/s at a frame read over 2ε and up to
+///   0.0125 cm/s at the clip's first and last frames, read over ε).
 ///
 /// The detail says what the limit was made of at the worst frame: `precision_cm_s`
 /// (`P_rot + P_trans`), `precision_rotation_cm_s` and `precision_translation_cm_s`; and
@@ -1089,10 +1089,13 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
     };
     let (wrap, tracked) = (clip.wrap(), set.track_bones(id));
     // Each wheel's chain (the wheel up to the root): the rotation term over its rotation tracks at
-    // every frame, and the densest of its rotation tracks (keys a second, for the note).
+    // every frame, the densest of its rotation tracks (keys a second, for the note), and whether
+    // any track on the chain can move the hub (translation on any bone in the chain, or any track
+    // on an ancestor above the wheel).
     struct Chain {
         terms: Vec<RotationTerm>,
         keys_a_second: f64,
+        hub_moves: bool,
     }
     // Wheels that may turn half a turn or more across the interval at some frame, or whose
     // sample is too short to normalise soundly (h under LEAST_H): not judged. (bone, time,
@@ -1104,6 +1107,10 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
         while let Some(p) = skel.parents[chain[chain.len() - 1]] {
             chain.push(usize::from(p));
         }
+        let hub_moves = clip.tracks.iter().zip(tracked).any(|(tr, &tb)| {
+            let tb = usize::from(tb);
+            chain.contains(&tb) && (tr.channel == crate::clip::Channel::Translation || tb != b)
+        });
         let tracks: Vec<&crate::clip::Keys> = clip.tracks.iter().zip(tracked).filter(|(tr, &tb)| tr.channel == crate::clip::Channel::Rotation && chain.contains(&usize::from(tb))).map(|(tr, _)| &tr.keys).collect();
         let turned_rests = chain.iter().filter(|&&c| skel.rest[c].r != crate::math::QID).count();
         let keys_a_second = tracks.iter().filter(|k| k.times.len() >= 2).map(|k| (k.times.len() - 1) as f64 / (f64::from(k.times[k.times.len() - 1]) - f64::from(k.times[0]))).fold(0.0f64, f64::max);
@@ -1121,7 +1128,7 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
             }
             terms.push(term);
         }
-        chains.push(Chain { terms, keys_a_second });
+        chains.push(Chain { terms, keys_a_second, hub_moves });
     }
     let (mut pose, mut model) = (skel.rest_pose(), Vec::new());
     let mut at = |t: f32, model: &mut Vec<Affine>| {
@@ -1186,14 +1193,15 @@ pub fn check_rolling(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) 
             let (slip32, ..) = slip_of(m0.t.map(f64::from), m1.t.map(f64::from), &r0, &r1);
             let (slip_cm_s, hub_cm_s, omega) = slip_of(a0.t, a1.t, &q0, &q1);
             player = player.max((slip32 - slip_cm_s).abs());
-            // The translations' term as before the f64 reading: what the player's pose cannot
-            // tell apart, at the largest coordinate of the root's or the hub's translation at the
-            // two samples.
+            // The player's derived translation precision (`far`) always tracks the player's pose
+            // coordinate; `P_trans` in the f64 check's limit is 0 when no track in the wheel's
+            // chain can move its hub.
             let most = [m0.t, m1.t, before[0].t, after[0].t].iter().flatten().fold(0.0f32, |m, &x| m.max(x.abs()));
-            let translation = 2.0 * ulp_f32(most) / span * 100.0;
-            if translation > far.0 {
-                far = (translation, most);
+            let player_trans = 2.0 * ulp_f32(most) / span * 100.0;
+            if player_trans > far.0 {
+                far = (player_trans, most);
             }
+            let translation = if chains[w_i].hub_moves { player_trans } else { 0.0 };
             let rotation = chains[w_i].terms[k].cm_s(f64::from(r), span, omega, 1.0);
             if rotation + translation > coarsest.0 {
                 coarsest = (rotation + translation, b, r, t, rotation, most, chains[w_i].keys_a_second);
@@ -1874,5 +1882,51 @@ mod rotation_term_tests {
 
     fn th_least(k: &Keys) -> f64 {
         k.turned_at_most(0.0, 0.002, None).least_h
+    }
+
+    /// Exercises `check_rolling`'s `term.least_h < LEAST_H` guard directly (unreachable from
+    /// validated clips because `Clip::validate` requires unit rotation keys within 1e-3, where a
+    /// cubic's `h >= ~0.2`): a wheel whose unnormalised cubic sample drops below `LEAST_H` is
+    /// skipped as too fast and named in `skipped`, never judged.
+    #[test]
+    fn short_unnormalised_cubic_sample_is_skipped_as_too_fast() {
+        use crate::clip::{Channel, Clip, LoopMode, Track};
+        use crate::set::{AnimSet, Bound, ClipId};
+        use crate::skeleton::Skeleton;
+        use specula_model::{Bone, Rig};
+        let rig = Rig {
+            bones: vec![
+                Bone { name: "root".into(), parent: None, head: [0.0; 3], tail: [0.0, 0.1, 0.0] },
+                Bone { name: "wheel_1l".into(), parent: Some(0), head: [0.5, 0.3, 0.0], tail: [0.6, 0.3, 0.0] },
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).unwrap();
+        let t30: Vec<f32> = (0..=6).map(|k| k as f32 / 30.0).collect();
+        let clip = Clip {
+            name: "short_h".into(),
+            duration: t30[6],
+            looping: LoopMode::Once,
+            distance: 0.0,
+            tracks: vec![Track {
+                bone: "wheel_1l".into(),
+                channel: Channel::Rotation,
+                keys: keys(Interp::Cubic, &t30, &[[0.0, 0.0, 0.0, 5e-4]; 7]),
+            }],
+            curves: Vec::new(),
+            events: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut set = AnimSet::new(skel);
+        set.clips.push(Bound { clip, bones: vec![1], root_t: None });
+        let rep = super::check_rolling(&set, "short_h", ClipId(0), &super::MotionRules::default());
+        assert!(
+            rep.skipped.iter().any(|s| s.contains("wheel_1l") && s.contains("under 1e-3")),
+            "expected short-h skip note: {rep:?}"
+        );
+        let c = &rep.checks[0];
+        assert!(!c.passed, "clip with only a short-h wheel must fail: {c:?}");
+        let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        assert_eq!(detail("wheels_checked"), Some(0.0), "{c:?}");
+        assert_eq!(detail("wheels_too_fast"), Some(1.0), "{c:?}");
     }
 }

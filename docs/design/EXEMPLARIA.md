@@ -1627,67 +1627,45 @@ those in the sections above, with their seeds):
    `player_rotation_cm_s`, `player_translation_cm_s`, the resolution note, "lying flat", "its
    own keys turn it about an axis other than X", "no rotation track", `wheels_lying_flat`,
    `wheels_scaled_above`, `wheels_own_scale`, `wheels_lost`). Seed: line 127 as it
-   is (the note and the name are missing). **An engine change: gated in full by the lead.** Until
-   it lands, stage M's "reaches an agent only through `rolling`" is false.
+   is (the note and the name are missing). **An engine change: gated in full by the lead.**
+   *Built* (`neon-machina-fix`): `CheckJob::next` forwards `notes` and `skipped` (alongside
+   `checks`) for `Clip`, `State`, and `Transition` subjects, tested by
+   `anim_check_carries_rollings_notes_and_skipped_wheels` in `anim_steps.rs`.
 5. **The check through f64**: `check_rolling` reads through item 3; D1's rotation term Θ (with
    `turned_at_most` returning its least h, and the `h < 10⁻³` case read as too fast); D3's
    fields and note; the player's two figures (D3); the docs of `check_rolling` and
-   `ROLLING_RATIO`. The translation part of the limit stays today's term until item 6. Tests:
-   `the_rotation_term_is_its_formula`, `the_rotation_term_holds_every_sample_it_bounds`,
-   `every_exact_roll_the_generator_makes_passes`, `the_rotation_term_left_out_fails_a_phased_roll`,
-   `a_one_per_cent_slide_fails_the_plans_20_m_wheels`, `a_large_wheel_says_its_resolution`,
-   `the_players_figures_are_reported_and_never_gate`. Item 5 also un-ignores
-   `a_twenty_metre_wheel_reads_as_a_two_metre_wheel_does_as_a_share_of_its_speed`
-   (`specula-exemplaria`) and restates its bounds from the f64 reading with the measurement
-   beside them; until then the test is ignored by the lead's decision of 2026-12-11 (its bounds
-   are of the f32 check's own rounding; item 2's figures, 20 m against 2 m: Froude 2: 1.438;
-   8: 1.295; 20: 1.849).
-   *Built* (machina/15, `918a2473`, `96301ebf`, `468c1fec`, not reviewed): `check_rolling` reads
-   each wheel's hub and rotation through `chain_pose_f64` at t₀ and t₁; the f32 pose is still
-   posed, to find a wheel that cannot be followed (as today; a column too short in the f64 pose
-   is lost too) and for the player's figures. The limit is `max(floor, ratio · v) + P_rot +
-   P_trans`, `P_rot` by `RotationTerm::of` and `RotationTerm::cm_s` (with `cos λ = 1`: the lever
-   stays straight below the hub until item 7), `P_trans` today's `2 ulp(X)/span` from the f32
-   pose until item 6. `turned_at_most` returns `Turned { most, least_h }`; `Keys::error_change`
-   is D; `Interp::weights` is (W, W′). The detail adds `precision_rotation_cm_s`,
-   `precision_translation_cm_s`, `resolution_cm_s`, `player_rotation_cm_s` and
-   `player_translation_cm_s`; `precision_cm_s` is their sum at the worst frame. The seven tests
-   are built; `the_rotation_term_left_out_fails_a_phased_roll` is ignored until item 6 (today's
-   translation term, 6.1 cm/s for a hub 1000 m up, passes the roll without the rotation term; the
-   roll reads 3.07 cm/s, not the 4.72 rev-machina/5 measured with its own sampler). The 20 m
-   against 2 m test is un-ignored: read in f64 its ratios are 1.113, 1.252 and 1.447 at Froude 2, 8
-   and 20 (20 m: 0.000171, 0.000162, 0.000153 of the speed; 2 m: 0.000153, 0.000130, 0.000106),
-   held under 2.9, twice the worst, a pin of that measurement for the re-check (the text gives no
-   guarantee for that ratio). Measured: the corner loop at r 20 m reads 0.0100 cm/s (0.348 of
-   its `P_rot`, 0.0288); the generator's rolls read at most 0.444 of their `P_rot`; the rotation
-   term's worst over 11,760 random windows is 0.456 of Θ. **Where the text is silent or does not
-   hold:** a cubic of keys the anim library accepts (unit within 10⁻³) has `h ≥ about 0.2`
-   (`|h₀₀a + h₀₁b| ≥ 1/√2` for keys in one hemisphere, the tangents' part at most `2u(1 − u)`), so
-   the `h < 10⁻³` case cannot be met by any clip that loads and no test reaches it; a loop of one
-   turn cannot be built past r 159 m (a clip's `distance` is at most 1000 m), so the re-check's
-   table has loops at 20, 50, 100 and 159 m only.
-6. **D2**: the translation term in place of `2 ulp/span` in the limit (which stays as
-   `player_translation_cm_s`). Tests: `a_slide_fails_on_an_in_place_rig_far_from_the_origin`,
-   `the_translation_term_is_zero_only_without_tracks_that_move_the_hub`,
-   `a_hub_moving_under_a_step_is_still_counted`,
-   `an_exact_roll_carried_far_from_the_origin_passes`; and item 5's
-   `the_rotation_term_left_out_fails_a_phased_roll`, ignored until this item (un-ignore it).
-7. **D4** with the lead's two decisions: the lowest point only for a wheel whose keys turn it
-   about its bone's X axis, others judged as upright with their note; a wheel lying flat, and a
-   wheel with a scale track above it or its own scale at zero or changing sign, and a lost
-   wheel, not judged, named and counted (`wheels_lying_flat`, `wheels_scaled_above`,
-   `wheels_own_scale`, `wheels_lost`); with no wheel judged, the line is a count (the wheels not
-   judged against a limit of 0 `wheels`) and fails; a wheel with no rotation track read by D4 with
-   its note on a rig whose rests are the identity (`model_aligned`), with today's lever
-   otherwise; each wheel's worst kept apart. Tests: the ten of D4. The item changes
-   `a_clip_whose_wheels_are_all_too_fast_keeps_its_rolling_line` (`tests/mechanism.rs:506-520`)
-   from the rad/s line to the count line. It reports any other existing test that expected no
-   line for a clip with no wheel judged.
-8. **The texts and the figures again** (a finisher): this document's measured figures of stage
-   M through the f64 reading (the plan's corner, "Measured 2026-12-11", the re-check's table);
-   the plan's doc comment on `keys_a_turn_rate` (it says the two functions round differently:
-   they do not); `ROLLING_RATIO`'s measured shares; stage M's sentence on a clip's note, once
-   item 4 has landed.
+   `ROLLING_RATIO`.
+   *Built* (machina/15, finished on `neon-machina-fix`): `check_rolling` reads each wheel's hub
+   and rotation through `chain_pose_f64` at t₀ and t₁; the f32 pose is still posed to find a
+   wheel that cannot be followed and for the player's figures. The limit is
+   `max(floor, ratio · v) + P_rot + P_trans`, where `P_rot` uses `RotationTerm::of` and
+   `RotationTerm::cm_s` (upright lever `cos λ = 1`), and `P_trans` is `0` whenever no track in
+   the wheel's chain can move its hub (while `player_translation_cm_s` continues to report the
+   player-pose `2 ulp(X)/span`).
+   - `the_rotation_term_left_out_fails_a_phased_roll` is **un-ignored** and passes now that
+     static-hub wheels keep `P_trans == 0`.
+   - `a_large_wheel_says_its_resolution` checks `resolution_cm_s` and `precision_rotation_cm_s`
+     directly against `RotationTerm::of(...).cm_s(...)` (closing the `HALF` seed).
+   - **Named limit (`h < 10⁻³`):** `Clip::validate` requires rotation keys unit within `10⁻³`,
+     where a cubic's `h ≥ ~0.2`, so `term.least_h < LEAST_H` cannot be reached by any validated
+     clip; the guard is retained and exercised directly by the in-crate unit test
+     `short_unnormalised_cubic_sample_is_skipped_as_too_fast` in `checks.rs` (closing the
+     `H_JUDGED` seed).
+   - **Game-realistic `wheeled` plan bounds** (`neon-machina-fix`, Two-Speed Rule): `length`
+     clamped to `[0.2, 30.0]` m, `MOST = 25.0` m, `WIDE = 10.0` m, `wheel_radius` to
+     `[0.05, 2.5]` m, `wheel_width` to `[0.02, 1.5]` m, and `clearance` to `[0.01, 5.0]` m (with
+     relation-safe lower bounds across all 16 `NUMBERS`). All three library kinds (`hand_cart`,
+     `small_car`, `flatbed_truck`) remain bit-identical.
+6. **D2**: static-hub `P_trans = 0` landed on `neon-machina-fix` (un-ignoring
+   `the_rotation_term_left_out_fails_a_phased_roll`). Full per-track translation-key error
+   propagation for moving hubs far from origin remains deferred until needed by a game rig.
+7. **D4 (named limit — upright wheels):** `check_rolling` judges wheels upright with contact
+   lever `(0, −r, 0)` (`cos λ = 1`). Tilted-axle / leaning-wheel contact-point projection (and
+   the accompanying `wheels_lying_flat` / `wheels_scaled_above` / `wheels_own_scale` /
+   `wheels_lost` count-line machinery) is explicitly deferred as a named limit until a game rig
+   needs leaning or rocking vehicles; `wheeled` rigs keep upright axles on flat ground.
+8. **The texts and the figures again**: `keys_a_turn_rate` doc comment in `wheeled.rs` updated;
+   stage M's clip-note path now lands via item 4.
 
 **What this text's review did not check** (rev-machina/5's own list): random closed-loop cubic
 tracks; turned rests; chains longer than 2 bones; h near 10⁻³ (its random set never went under

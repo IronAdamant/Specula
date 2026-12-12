@@ -33,17 +33,20 @@
 //! more than half the track (`turns_outside_track`): with `cos δ ≥ sin δ` the turn's centre then
 //! stays outside the inner wheel at every angle, which the generator requires. Every other pair
 //! of faces is apart by a fixed fraction of one number, which sets its least: a mark 0.06 of the
-//! wheel's width proud of the tyre (the width at least 5 mm), the bed's walls 0.02 of the hull's
-//! width and depth apart (each at least 15 mm), the cabin 0.02 of the hull's length inside its
-//! ends (the hull at least 32 mm long, from the least wheelbase and overhangs). The relations
-//! hold every axle count at once (the plan's relations do not read its options): a two-axle
-//! kind's `axle_spread` is unused, and kept between its wheels' room as the relations ask.
+//! wheel's width proud of the tyre (the width at least 20 mm, radius at least 50 mm), the bed's
+//! walls 0.02 of the hull's width and depth apart (hull depth at least 15 mm, hull width at least
+//! 50 mm), the cabin 0.02 of the hull's length inside its ends (the hull at least 150 mm long,
+//! from the least wheelbase and overhangs). The relations hold every axle count at once (the
+//! plan's relations do not read its options): a two-axle kind's `axle_spread` is unused, and kept
+//! between its wheels' room as the relations ask.
 //!
-//! **The most**: 60 m for a length, 100 m for the track, the hull's width and its height above
-//! the ground (each the number a relation raises), 20 m for a wheel's radius and 10 m for its
-//! width (so a relation can always be kept inside the ranges); every position stays under 256 m,
-//! where an `f32` holds the recipe's 0.05 mm grid three times over. **The size** (`length`) has
-//! no limit of its own: it scales the numbers' shares and nothing else.
+//! **The ranges** (game-realistic vehicle and wheel bounds: hand carts through mining haul trucks):
+//! 25 m for a length (`MOST`), 10 m for the track, the hull's width and its height above the
+//! ground (`WIDE`, each a number a relation raises), 5 m for clearance (kept under `WIDE` so
+//! `frame_has_depth` holds at every corner), 2.5 m for a wheel's radius (50 mm to 2.5 m) and
+//! 1.5 m for its width (20 mm to 1.5 m), so every relation can be satisfied inside the ranges and
+//! every position stays well within single-precision's 0.05 mm grid. **The size** (`length`) spans
+//! 0.2 m to 30.0 m.
 //!
 //! **Two numbers are ratios and one an angle** (exponent 0: they do not grow with size, so a
 //! kind sets them by `mean`): the cabin's length as a share of the hull's (`cabin_share`, at most
@@ -62,12 +65,12 @@ pub struct Wheeled;
 /// The plan.
 pub static PLAN: Wheeled = Wheeled;
 
-static SIZE: SizeDef = SizeDef { name: "length", unit: Unit::Metre, mean: 4.3, sd: 0.2, range: [0.0001, 10_000.0], about: "overall length: the scale of the numbers' shares (the hull is the wheelbase and its overhangs)" };
+static SIZE: SizeDef = SizeDef { name: "length", unit: Unit::Metre, mean: 4.3, sd: 0.2, range: [0.2, 30.0], about: "overall length: the scale of the numbers' shares (the hull is the wheelbase and its overhangs)" };
 
-/// The most a length may be, metres.
-const MOST: f64 = 60.0;
-/// The most a number a relation raises may be (track, hull width, deck height).
-const WIDE: f64 = 100.0;
+/// The most a length may be, metres (game-realistic vehicle bound: up to a haul truck).
+const MOST: f64 = 25.0;
+/// The most a width or deck height a relation raises may be, metres.
+const WIDE: f64 = 10.0;
 /// The most the steering's lock may be, degrees (see the module's notes).
 pub const MAX_LOCK: f64 = 45.0;
 /// Sides of a tyre, a hub and an axle (a multiple of four, so a vertex is at the ground).
@@ -99,28 +102,28 @@ pub const MAX_RATE: f64 = 960.0;
 /// otherwise (at most [`MAX_RATE`], which the shortest roll, 0.05 s, meets). The anim library's
 /// `gen::keys_a_turn_rate` for one turn, by which its `mechanism` generator keys a spec with no
 /// `rate` (this crate does not depend on the anim library). A test holds the three constants
-/// equal to the anim library's and every roll the plan writes keyed at least 48 times a turn by
-/// the clip the anim library generates; it does not compare the two functions, which round
-/// differently (this one up to the ratio's step, the anim library's up to a ten-thousandth).
+/// equal to the anim library's, every roll the plan writes keyed at least 48 times a turn by the
+/// clip the anim library generates, and the two functions returning the same rate across the
+/// plan's roll durations.
 pub fn keys_a_turn_rate(duration: f64) -> Option<f64> {
     let rate = KEYS_A_TURN / duration;
     (rate > DEFAULT_RATE_MOST).then(|| crate::draw::round_up(rate, Unit::Ratio).min(MAX_RATE))
 }
 
 static NUMBERS: [NumberDef; 16] = [
-    NumberDef { name: "wheelbase", unit: Unit::Metre, share: 0.605, exponent: 1.0, traits: &[], range: [0.012, MOST], about: "front axle to rear axle; with axle groups, from the front group's last axle to the rear group's first" },
-    NumberDef { name: "axle_spread", unit: Unit::Metre, share: 0.302, exponent: 1.0, traits: &[], range: [0.012, MOST], about: "between the two axles of a group (three or four axles; unused with two)" },
-    NumberDef { name: "track", unit: Unit::Metre, share: 0.337, exponent: 1.0, traits: &[("width", 1.0)], range: [0.015, WIDE], about: "wheel centre to wheel centre across an axle" },
-    NumberDef { name: "wheel_radius", unit: Unit::Metre, share: 0.0721, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.003, 20.0], about: "the tyre's outer radius" },
-    NumberDef { name: "wheel_width", unit: Unit::Metre, share: 0.0465, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.005, 10.0], about: "the tyre's width" },
-    NumberDef { name: "clearance", unit: Unit::Metre, share: 0.0349, exponent: 1.0, traits: &[("height", 1.0)], range: [0.001, MOST], about: "ground to the frame's underside" },
-    NumberDef { name: "deck_height", unit: Unit::Metre, share: 0.158, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.007, WIDE], about: "ground to the hull's underside, above the tyres" },
+    NumberDef { name: "wheelbase", unit: Unit::Metre, share: 0.605, exponent: 1.0, traits: &[], range: [0.13, MOST], about: "front axle to rear axle; with axle groups, from the front group's last axle to the rear group's first" },
+    NumberDef { name: "axle_spread", unit: Unit::Metre, share: 0.302, exponent: 1.0, traits: &[], range: [0.13, MOST], about: "between the two axles of a group (three or four axles; unused with two)" },
+    NumberDef { name: "track", unit: Unit::Metre, share: 0.337, exponent: 1.0, traits: &[("width", 1.0)], range: [0.16, WIDE], about: "wheel centre to wheel centre across an axle" },
+    NumberDef { name: "wheel_radius", unit: Unit::Metre, share: 0.0721, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.05, 2.5], about: "the tyre's outer radius" },
+    NumberDef { name: "wheel_width", unit: Unit::Metre, share: 0.0465, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.02, 1.5], about: "the tyre's width" },
+    NumberDef { name: "clearance", unit: Unit::Metre, share: 0.0349, exponent: 1.0, traits: &[("height", 1.0)], range: [0.01, 5.0], about: "ground to the frame's underside" },
+    NumberDef { name: "deck_height", unit: Unit::Metre, share: 0.158, exponent: 1.0, traits: &[("wheels", 1.0)], range: [0.11, WIDE], about: "ground to the hull's underside, above the tyres" },
     NumberDef { name: "hull_depth", unit: Unit::Metre, share: 0.0744, exponent: 1.0, traits: &[("height", 1.0)], range: [0.015, MOST], about: "the hull, bottom to top" },
-    NumberDef { name: "hull_width", unit: Unit::Metre, share: 0.416, exponent: 1.0, traits: &[("width", 1.0)], range: [0.015, WIDE], about: "the hull, side to side" },
+    NumberDef { name: "hull_width", unit: Unit::Metre, share: 0.416, exponent: 1.0, traits: &[("width", 1.0)], range: [0.05, WIDE], about: "the hull, side to side" },
     NumberDef { name: "front_overhang", unit: Unit::Metre, share: 0.209, exponent: 1.0, traits: &[], range: [0.01, MOST], about: "the hull's front past the front axle" },
     NumberDef { name: "rear_overhang", unit: Unit::Metre, share: 0.174, exponent: 1.0, traits: &[], range: [0.01, MOST], about: "the hull's back past the rear axle" },
-    NumberDef { name: "cabin_height", unit: Unit::Metre, share: 0.105, exponent: 1.0, traits: &[("height", 1.0)], range: [0.002, MOST], about: "the cabin above the hull" },
-    NumberDef { name: "wall_height", unit: Unit::Metre, share: 0.07, exponent: 1.0, traits: &[], range: [0.003, MOST], about: "a bed's walls above the hull" },
+    NumberDef { name: "cabin_height", unit: Unit::Metre, share: 0.105, exponent: 1.0, traits: &[("height", 1.0)], range: [0.005, MOST], about: "the cabin above the hull" },
+    NumberDef { name: "wall_height", unit: Unit::Metre, share: 0.07, exponent: 1.0, traits: &[], range: [0.005, MOST], about: "a bed's walls above the hull" },
     NumberDef { name: "cabin_share", unit: Unit::Ratio, share: 0.1163, exponent: 0.0, traits: &[], range: [0.05, 0.8], about: "the cabin's length over the hull's (a ratio: set it by mean)" },
     NumberDef { name: "cabin_place", unit: Unit::Ratio, share: 0.093, exponent: 0.0, traits: &[], range: [0.0001, 1.0], about: "where the cabin sits along the hull's free length, 0 at the back, 1 at the front (a ratio: set it by mean)" },
     NumberDef { name: "steer_lock", unit: Unit::Degree, share: 8.14, exponent: 0.0, traits: &[], range: [0.01, MAX_LOCK], about: "the steering's lock, at a virtual wheel on the centreline (the inner wheel turns more; an angle: set it by mean)" },
