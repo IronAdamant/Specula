@@ -33,6 +33,12 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 const COLS: usize = 11;
 const ROWS: usize = 17;
 
+/// Number of vertices along the `+X` half of the neck collar seam (front midline to back midline).
+pub(crate) const HEAD_COLLAR_COLS: usize = COLS;
+
+/// Default skin sRGB colour shared with `homo::forma`.
+pub(crate) const DEFAULT_SKIN_COLOR: Rgba = DEFAULT_SKIN;
+
 /// Bone indices in [`BuiltHead::rig`].
 pub const BONE_NECK: u8 = 0;
 pub const BONE_HEAD: u8 = 1;
@@ -758,6 +764,35 @@ pub fn build(lm: &HeadLandmarks, subdiv: u32) -> BuiltHead {
     build_styled(lm, subdiv, &StyleOverrides::default())
 }
 
+/// An open-bottom `+X` half-head quad cage ready to weld onto a torso neck collar (`forma.rs`).
+pub(crate) struct OpenHalfHead {
+    /// `(pos, color, [neck, head, jaw], on_midline)` for each half-head vertex.
+    pub verts: Vec<([f64; 3], Rgba, [f64; 3], bool)>,
+    pub quads: Vec<[usize; 4]>,
+    /// The 11 bottom neck-ring vertices (`c = 0` front midline .. `c = 10` back midline).
+    pub collar: [usize; HEAD_COLLAR_COLS],
+    /// Landmark pins `(local_vid, target_pos)` on the `+X` half.
+    pub pins: Vec<(usize, [f64; 3])>,
+}
+
+/// Builds the `+X` half-head cage without the bottom neck cap so `homo::forma` welds its torso
+/// collar 1-to-1 onto `collar[0..11]`.
+pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides) -> OpenHalfHead {
+    let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
+    let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
+    let (half, pins, collar) = build_half_cage(lm, skin_c, lip_c, false);
+    let verts = half.verts.into_iter().map(|v| (v.pos, v.color, v.weights, v.on_midline)).collect();
+    OpenHalfHead { verts, quads: half.quads, collar, pins }
+}
+
+/// Builds the two styled closed eyeballs for `lm`, shared with `homo::forma`.
+pub(crate) fn build_eyeballs_styled(lm: &HeadLandmarks, style: &StyleOverrides) -> Shape {
+    let iris_c = style.iris_color.unwrap_or(DEFAULT_IRIS);
+    let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
+    let iris_ratio = style.iris_ratio.unwrap_or(0.44);
+    build_eyeballs(lm, sclera_c, iris_c, iris_ratio)
+}
+
 /// [`build`] with colour and iris overrides from `style`.
 pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> BuiltHead {
     let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
@@ -766,7 +801,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
     let iris_ratio = style.iris_ratio.unwrap_or(0.44);
 
-    let (half_cage, half_pins) = build_half_cage(lm, skin_c, lip_c);
+    let (half_cage, half_pins, _) = build_half_cage(lm, skin_c, lip_c, true);
     let (mut full_cage, mirror_of) = half_cage.mirror_x();
     let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half_pins.len() * 2);
     for &(vid, target) in &half_pins {
@@ -845,9 +880,10 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     BuiltHead { head, eyes, rig, head_joints, head_weights, eye_joints, eye_weights }
 }
 
-/// Builds the `+X` half-head pure-quad control cage (grid + crown/neck caps + recessed eye socket
-/// + openable inner oral pocket + sculpted ear) and returns `(mesh, landmark_pins)`.
-fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, Vec<(usize, D3)>) {
+/// Builds the `+X` half-head pure-quad control cage (grid + crown cap + optional neck base cap
+/// + recessed eye socket + openable inner oral pocket + sculpted ear) and returns
+/// `(mesh, landmark_pins, collar_ring)`.
+fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool) -> (QuadMesh, Vec<(usize, D3)>, [usize; COLS]) {
     let pt = |n: &str| lm.pt(n);
     let glabella = pt("head.face.glabella");
     let sellion = pt("head.face.sellion");
@@ -1222,17 +1258,19 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
     }
     mesh.push_quad([gid[16][COLS - 3], gid[16][COLS - 2], gid[16][COLS - 1], crown_mid[COLS - 3]]);
 
-    let mut neck_mid = [0usize; COLS];
-    for (i, slot) in neck_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
-        let t = (i - 1) as f64 / (COLS - 3) as f64;
-        let z = gpos[0][0][2] * (1.0 - t) + gpos[0][COLS - 1][2] * t;
-        *slot = mesh.push_vert(QVert::new([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0]));
+    if cap_neck_bottom {
+        let mut neck_mid = [0usize; COLS];
+        for (i, slot) in neck_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
+            let t = (i - 1) as f64 / (COLS - 3) as f64;
+            let z = gpos[0][0][2] * (1.0 - t) + gpos[0][COLS - 1][2] * t;
+            *slot = mesh.push_vert(QVert::new([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0]));
+        }
+        mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]]);
+        for i in 2..(COLS - 3) {
+            mesh.push_quad([gid[0][i + 1], gid[0][i], neck_mid[i], neck_mid[i + 1]]);
+        }
+        mesh.push_quad([gid[0][COLS - 1], gid[0][COLS - 2], gid[0][COLS - 3], neck_mid[COLS - 3]]);
     }
-    mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]]);
-    for i in 2..(COLS - 3) {
-        mesh.push_quad([gid[0][i + 1], gid[0][i], neck_mid[i], neck_mid[i + 1]]);
-    }
-    mesh.push_quad([gid[0][COLS - 1], gid[0][COLS - 2], gid[0][COLS - 3], neck_mid[COLS - 3]]);
 
     // --- Feature 1: Recessed Eye Socket (replaces 2x2 patch c=2..4, r=10..12) ---
     let eye_ring0 = [
@@ -1393,7 +1431,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba) -> (QuadMesh, 
         (gid[7][0], [stomion[0], stomion[1] - gap, stomion[2]]),
         (u0, [stomion[0], stomion[1] + gap, stomion[2]]),
     ];
-    (mesh, pins)
+    (mesh, pins, gid[0])
 }
 
 /// Builds two closed `+Z`-oriented polar eyeball spheres with crisp pupil, iris, limbal ring and

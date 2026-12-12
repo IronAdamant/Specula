@@ -606,6 +606,7 @@ pub fn plan() -> crate::nervus::planum::Plan {
 
 pub mod caput;
 pub mod facies;
+pub mod forma;
 pub mod junctura;
 pub mod manus;
 pub mod pes;
