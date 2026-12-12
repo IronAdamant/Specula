@@ -1,0 +1,31 @@
+{
+  "kind": 1,
+  "name": "river_valley",
+  "plan": "landform",
+  "about": "fluvial river valley: a meandering sinusoidal channel incised with a concave-up longitudinal thalweg profile and graded banks",
+  "aliases": ["valley", "gorge"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "river_valley",
+  "size": {
+    "span": { "mean": 64.0, "sd": 5.0, "range": [48.0, 84.0], "unit": "m",
+      "own": "standard 64 m fluvial valley reach showing full meander bend and concave drop" }
+  },
+  "numbers": {
+    "relief": { "mean": 14.0, "exponent": 0.85,
+      "own": "valley incision depth and longitudinal elevation drop across the reach" },
+    "slope_deg": { "mean": 24.0, "own": "fluvial valley wall bank slope below bedrock/soil repose (research F1 L10)" },
+    "secondary_deg": { "mean": 12.0, "own": "alluvial floodplain shoulder gradient" },
+    "channel_width": { "mean": 6.4, "exponent": 1.0,
+      "source": "meander wavelength = 9 * channel_width matching natural lambda/w = 7-12 (research F1 L4, L19)" },
+    "concavity": { "mean": 0.45,
+      "source": "concave-up longitudinal river profile concavity theta ~0.425-0.51 (research F1 T14, T18)" },
+    "roughness": { "mean": 2.2, "exponent": 0.8, "own": "surrounding hillslope fBm relief outside the carved channel" },
+    "strata_count": { "mean": 4, "own": "noise octaves on the surrounding valley walls" },
+    "erosion_strength": { "mean": 0.4, "own": "hydraulic droplet weathering on the valley walls before river carving (research F2)" }
+  },
+  "vary": {
+    "steepness": { "spread": 0.06, "own": "valley incision variation across seeds" }
+  },
+  "roles": { "ground": "#4f773a", "rock": "#78736a", "sand": "#5e625a" },
+  "levels": { "near": 12000 }
+}

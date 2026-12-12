@@ -1,0 +1,30 @@
+{
+  "kind": 1,
+  "name": "ground_moss",
+  "plan": "plant",
+  "about": "common haircap moss cushion (Polytrichum commune): a low velvety domed bryophyte mat with dense upright green shoots",
+  "aliases": ["moss", "haircap_moss", "polytrichum_commune"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "moss",
+  "size": {
+    "height": { "mean": 0.075, "sd": 0.01, "range": [0.05, 0.11], "unit": "m",
+      "source": "Polytrichum commune shoot height 5-10 cm (Flora of North America; BAO05 105.5 mm, research E3)" }
+  },
+  "numbers": {
+    "clump_width": { "mean": 0.42, "exponent": 1.0,
+      "own": "broad low ground-hugging bryophyte cushion mat (~5.6 times height)" },
+    "blade_width": { "mean": 0.008, "exponent": 0.7,
+      "source": "Polytrichum commune spreading leaf length 6-8 mm (Flora of North America, research E3)" },
+    "card_count": { "mean": 3, "own": "three dense shoot cards over a 6-segment closed cushion dome" },
+    "arch_angle": { "mean": 6, "own": "nearly vertical dense bryophyte gametophyte shoots" },
+    "crown_feature": { "mean": 0.045, "exponent": 0.5,
+      "own": "solid rounded peat-and-moss cushion dome height under the shoots" },
+    "wind_sway": { "mean": 0.012, "own": "minimal ground-layer sway inside the boundary layer (FOLIAGE.md)" },
+    "leaf_density": { "mean": 1.4, "own": "velvety dense moss shoot tips" }
+  },
+  "vary": {
+    "fullness": { "spread": 0.1, "own": "moss cushion breadth and pillow height variation across seeds" }
+  },
+  "roles": { "leaf": "#4c802e", "stem": "#365f22", "blossom": "#76993c" },
+  "levels": { "near": 48 }
+}

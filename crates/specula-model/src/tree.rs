@@ -222,10 +222,12 @@ pub enum Crown {
     Cone,
     /// Straight sides, rounded at the top.
     Column,
+    /// Narrow below, flaring wide into a high umbrella canopy (Scots pine, savanna acacia, palm).
+    Umbrella,
 }
 
 impl Crown {
-    pub const NAMES: [&'static str; 4] = ["ellipsoid", "dome", "cone", "column"];
+    pub const NAMES: [&'static str; 5] = ["ellipsoid", "dome", "cone", "column", "umbrella"];
 
     pub fn parse(s: &str) -> Option<Crown> {
         Some(match s {
@@ -233,6 +235,7 @@ impl Crown {
             "dome" => Crown::Dome,
             "cone" => Crown::Cone,
             "column" => Crown::Column,
+            "umbrella" => Crown::Umbrella,
             _ => return None,
         })
     }
@@ -251,6 +254,14 @@ impl Crown {
             Crown::Column if t < 0.7 => 1.0,
             Crown::Column => {
                 let x = (t - 0.7) / 0.3;
+                (1.0 - x * x).max(0.0).sqrt()
+            }
+            Crown::Umbrella if t < 0.72 => {
+                let x = (t - 0.72) / 0.72;
+                0.35 + 0.65 * (1.0 - x * x).max(0.0).sqrt()
+            }
+            Crown::Umbrella => {
+                let x = (t - 0.72) / 0.28;
                 (1.0 - x * x).max(0.0).sqrt()
             }
         }

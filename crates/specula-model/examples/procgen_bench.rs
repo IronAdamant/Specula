@@ -114,6 +114,7 @@ fn main() {
         offset: [0.0, 0.0],
         edge_lock: 0,
         edits: vec![],
+        shaper: None,
     };
     time("terrain: 129x129, 20k droplets, 10 thermal", 3, || spec.build(specula_model::terrain::MAX_WORK), |r| match r {
         Ok(t) => format!("{} samples, work {}", t.heights.len(), t.work),

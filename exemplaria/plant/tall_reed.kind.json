@@ -1,0 +1,30 @@
+{
+  "kind": 1,
+  "name": "tall_reed",
+  "plan": "plant",
+  "about": "common wetland reed (Phragmites australis): tall slender culms and lance leaves crowned with feathery tan plumes",
+  "aliases": ["reed", "phragmites", "phragmites_australis"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "reed",
+  "size": {
+    "height": { "mean": 2.2, "sd": 0.25, "range": [1.5, 3.0], "unit": "m",
+      "source": "Phragmites australis culms 1-4 m, typical wetland stand 2.0-3.5 m (Flora of North America, research E3 EL17)" }
+  },
+  "numbers": {
+    "clump_width": { "mean": 0.78, "exponent": 1.0,
+      "own": "narrow upright reed clump footprint ~0.35 times height" },
+    "blade_width": { "mean": 0.03, "exponent": 0.7,
+      "source": "Phragmites australis leaf blade width 2-4 cm (Flora of North America, research E3)" },
+    "card_count": { "mean": 4, "own": "four crossed culm cards plus two plume cards = 12 triangles total" },
+    "arch_angle": { "mean": 8, "own": "upright wetland culms with slight outward fan" },
+    "crown_feature": { "mean": 0.28, "exponent": 0.5,
+      "source": "Phragmites terminal panicle plume length 15-35 cm (Flora of North America, research E3)" },
+    "wind_sway": { "mean": 0.16, "own": "tall reed tip sway in coastal/wetland breeze (FOLIAGE.md)" },
+    "leaf_density": { "mean": 1.0, "own": "natural wetland stalk density along each card" }
+  },
+  "vary": {
+    "fullness": { "spread": 0.08, "own": "natural reed clump and plume spread across seeds" }
+  },
+  "roles": { "leaf": "#527834", "stem": "#607d38", "blossom": "#c8bc9c" },
+  "levels": { "near": 24 }
+}

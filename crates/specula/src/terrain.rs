@@ -1026,6 +1026,7 @@ mod tests {
             offset: [ox, 0.0],
             edge_lock: 0,
             edits: vec![],
+            shaper: None,
         }
     }
 

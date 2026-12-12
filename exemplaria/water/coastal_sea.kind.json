@@ -1,0 +1,31 @@
+{
+  "kind": 1,
+  "name": "coastal_sea",
+  "plan": "water",
+  "about": "moderate coastal sea at Beaufort 4 moderate breeze: metre-scale JONSWAP swells with scattered light whitecaps",
+  "aliases": ["sea", "coastal_water"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "coastal",
+  "size": {
+    "span": { "mean": 36.0, "sd": 3.0, "range": [24.0, 48.0], "unit": "m",
+      "own": "36 m coastal sea patch capturing full swell wavelengths" }
+  },
+  "numbers": {
+    "channel_width": { "mean": 36.0, "exponent": 0.85, "own": "square open coastal sea patch" },
+    "water_depth": { "mean": 12.0, "exponent": 0.5, "own": "coastal continental-shelf depth" },
+    "wind_speed": { "mean": 6.7,
+      "source": "Beaufort 4 moderate breeze 10 m wind speed 5.5-7.9 m/s (JMA / Met Office table, research G1 W8)" },
+    "fetch_km": { "mean": 80.0,
+      "source": "80 km coastal shelf fetch yielding Hs ~1.0 m and Tp ~4.9 s via JONSWAP (research G1 W2, W4)" },
+    "channel_slope": { "mean": 0.0005, "own": "unused on open coastal sea; kept inside plan range" },
+    "manning_n": { "mean": 0.03, "own": "unused on open coastal sea; kept inside plan range" },
+    "drop_height": { "mean": 0.1, "own": "unused on open coastal sea; kept inside plan range" },
+    "beaufort": { "mean": 4.0,
+      "source": "Beaufort force 4 moderate breeze, small waves becoming longer with fairly frequent white horses (research G1 W8)" }
+  },
+  "vary": {
+    "energy": { "spread": 0.06, "own": "natural breeze speed variation across seeds" }
+  },
+  "roles": { "water": "#226a8b", "foam": "#dff0f6", "bed": "#5a564e" },
+  "levels": { "near": 4000 }
+}

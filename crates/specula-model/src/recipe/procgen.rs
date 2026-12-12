@@ -374,6 +374,30 @@ const SPLAT: &[Field] = &[
     o("normal_strength", Num),
 ];
 const EDIT: &[Field] = &[r("op", Choice(&["raise", "lower", "flatten", "smooth", "paint"])), r("at", Vec2), r("radius", Num), o("amount", Num), o("height", Num), o("layer", Int)];
+const SHAPER: &[Field] = &[
+    r("kind", Choice(&["river_carve", "dune", "volcanic_cone", "cliff_strata"])),
+    o("width", Num),
+    o("depth", Num),
+    o("drop", Num),
+    o("concavity", Num),
+    o("wavelength", Num),
+    o("amplitude", Num),
+    o("valley_width", Num),
+    o("bank_power", Num),
+    o("height", Num),
+    o("windward", Num),
+    o("slipface", Num),
+    o("azimuth", Num),
+    o("crescent", Num),
+    o("flank", Num),
+    o("crater_radius", Num),
+    o("crater_depth", Num),
+    o("center", Vec2),
+    o("cliff", Num),
+    o("strata", Int),
+    o("ledge", Num),
+    o("talus", Num),
+];
 const TERRAIN: &[Field] = &[
     r("size", Vec2),
     r("samples", Vec2),
@@ -393,6 +417,7 @@ const TERRAIN: &[Field] = &[
     o("offset", Vec2),
     o("edge_lock", Int),
     o("edits", Objs(EDIT)),
+    o("shaper", Obj(SHAPER)),
     o("skirt", Num),
     o("grain", Num),
 ];
@@ -1980,6 +2005,43 @@ impl Gen<'_, '_> {
                 layer: c.int(ed, "layer", 0, 0, terrain::MAX_SPLAT as i64 - 1)?,
             });
         }
+        let shaper = match c.sub(n, "shaper") {
+            Some(sh) => Some(match c.str(sh, "kind", "dune") {
+                "river_carve" => terrain::LandformShaper::RiverCarve {
+                    width: c.ranged(sh, "width", 6.0, 0.2, 1e3)?,
+                    depth: c.ranged(sh, "depth", 6.0, 0.1, 1e3)?,
+                    drop: c.ranged(sh, "drop", 5.0, 0.0, 1e3)?,
+                    concavity: c.ranged(sh, "concavity", 0.45, 0.0, 4.0)?,
+                    wavelength: c.ranged(sh, "wavelength", 50.0, 1.0, 1e4)?,
+                    amplitude: c.ranged(sh, "amplitude", 8.0, 0.0, 1e3)?,
+                    valley_width: c.ranged(sh, "valley_width", 16.0, 0.5, 1e3)?,
+                    bank_power: c.ranged(sh, "bank_power", 1.5, 0.5, 4.0)?,
+                },
+                "volcanic_cone" => terrain::LandformShaper::VolcanicCone {
+                    height: c.ranged(sh, "height", 20.0, 0.5, 5e3)?,
+                    flank_deg: c.ranged(sh, "flank", 30.0, 10.0, 45.0)?,
+                    crater_radius: c.ranged(sh, "crater_radius", 6.0, 0.2, 1e3)?,
+                    crater_depth: c.ranged(sh, "crater_depth", 4.0, 0.0, 1e3)?,
+                    center: c.vec2(sh, "center", [0.0, 0.0])?,
+                },
+                "cliff_strata" => terrain::LandformShaper::CliffStrata {
+                    height: c.ranged(sh, "height", 16.0, 0.5, 5e3)?,
+                    cliff_deg: c.ranged(sh, "cliff", 72.0, 40.0, 88.0)?,
+                    strata_count: c.int(sh, "strata", 5, 1, 16)?,
+                    ledge_width: c.ranged(sh, "ledge", 1.5, 0.0, 100.0)?,
+                    talus_deg: c.ranged(sh, "talus", 36.0, 15.0, 50.0)?,
+                    azimuth_deg: c.ranged(sh, "azimuth", 0.0, -360.0, 360.0)?,
+                },
+                _ => terrain::LandformShaper::Dune {
+                    height: c.ranged(sh, "height", 8.0, 0.2, 500.0)?,
+                    windward_deg: c.ranged(sh, "windward", 12.0, 2.0, 30.0)?,
+                    slipface_deg: c.ranged(sh, "slipface", 33.0, 15.0, 45.0)?,
+                    azimuth_deg: c.ranged(sh, "azimuth", 0.0, -360.0, 360.0)?,
+                    crescent: c.ranged(sh, "crescent", 0.0, -1e3, 1e3)?,
+                },
+            }),
+            None => None,
+        };
         let spec = TerrainSpec {
             size,
             samples: [samples[0] as u32, samples[1] as u32],
@@ -1996,6 +2058,7 @@ impl Gen<'_, '_> {
             offset: c.vec2(n, "offset", [0.0, 0.0])?,
             edge_lock: c.int(n, "edge_lock", 0, 0, terrain::MAX_EDGE_LOCK as i64)?,
             edits,
+            shaper,
         };
         let mut t = spec.build(c.work_left(&n.path, terrain::MAX_WORK)?).map_err(|er| {
             let mut out = e(&n.at(er.field), if er.limit { ErrorCode::Limit } else { ErrorCode::OutOfRange }, er.message);

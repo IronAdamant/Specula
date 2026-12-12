@@ -118,6 +118,7 @@ fn main() {
         offset: [0.0, 0.0],
         edge_lock: 0,
         edits: vec![],
+        shaper: None,
     };
     for (name, spec) in [
         ("terrain 257², 2x8 octaves and warp", base_t.clone()),

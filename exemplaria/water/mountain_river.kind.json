@@ -1,0 +1,32 @@
+{
+  "kind": 1,
+  "name": "mountain_river",
+  "plan": "water",
+  "about": "steep step-pool mountain river: carved cobble riverbed with meandering rapid water ribbon driven by SI Manning open-channel flow",
+  "aliases": ["river", "alpine_stream"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "river",
+  "size": {
+    "span": { "mean": 40.0, "sd": 3.5, "range": [28.0, 56.0], "unit": "m",
+      "own": "40 m alpine river reach showing concave bed drop, meander bend and whitewater rapids" }
+  },
+  "numbers": {
+    "channel_width": { "mean": 6.0, "exponent": 0.85,
+      "own": "6 m mountain stream bankfull width matching step-pool cobble reaches (research G2 R4)" },
+    "water_depth": { "mean": 0.65, "exponent": 0.5,
+      "own": "mean flow depth 0.65 m giving hydraulic radius R_h = 0.534 m and Manning V ~2.79 m/s (research G2 R1)" },
+    "wind_speed": { "mean": 2.0, "own": "light valley breeze across the mountain stream" },
+    "fetch_km": { "mean": 0.5, "own": "narrow valley wind fetch" },
+    "channel_slope": { "mean": 0.045,
+      "source": "step-pool mountain stream slope S = 0.03-0.08 (Montgomery and Buffington, research G2 R4)" },
+    "manning_n": { "mean": 0.05,
+      "source": "Manning roughness n = 0.04-0.07 for mountain streams with cobbles and boulders (Chow 1959, research G2 R1, R6)" },
+    "drop_height": { "mean": 0.2, "own": "unused on continuous river reach; kept inside plan range" },
+    "beaufort": { "mean": 2.0, "own": "light alpine valley breeze (Beaufort 2)" }
+  },
+  "vary": {
+    "energy": { "spread": 0.06, "own": "natural gradient and discharge variation across seeds" }
+  },
+  "roles": { "water": "#2a7c9e", "foam": "#e6f2f6", "bed": "#5c5b55" },
+  "levels": { "near": 8000 }
+}

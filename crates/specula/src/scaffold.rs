@@ -126,7 +126,7 @@ pub(crate) const STYLE: &str = r##"{
     "metal": { "color": "#9aa3ad", "roughness": 0.4, "metallic": 0.9, "specular": 0.6 },
     "glow": { "color": "#ffb35a", "roughness": 0.5, "emissive": 2.0, "specular": 0.2 }
   },
-  "roles": { "coat": "matte", "underside": "matte", "eye": "glow", "claw": "metal", "bark": "matte", "leaf": "painted", "hull": "painted", "panel": "metal", "glass": "painted", "tyre": "matte" }
+  "roles": { "coat": "matte", "underside": "matte", "eye": "glow", "claw": "metal", "bark": "matte", "leaf": "painted", "stem": "matte", "blossom": "painted", "ground": "matte", "rock": "matte", "sand": "matte", "water": "painted", "foam": "matte", "bed": "matte", "hull": "painted", "panel": "metal", "glass": "painted", "tyre": "matte" }
 }
 "##;
 

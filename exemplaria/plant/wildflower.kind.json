@@ -1,0 +1,30 @@
+{
+  "kind": 1,
+  "name": "wildflower",
+  "plan": "plant",
+  "about": "oxeye daisy wildflower clump (Leucanthemum vulgare): green stems topped by white ray-petal blossoms with golden discs",
+  "aliases": ["daisy", "oxeye_daisy", "leucanthemum_vulgare"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "flower",
+  "size": {
+    "height": { "mean": 0.35, "sd": 0.045, "range": [0.22, 0.5], "unit": "m",
+      "source": "Leucanthemum vulgare meadow height 10-50 cm (Flora of North America, research E3)" }
+  },
+  "numbers": {
+    "clump_width": { "mean": 0.38, "exponent": 1.0,
+      "own": "compact flowering clump roughly as wide as tall" },
+    "blade_width": { "mean": 0.015, "exponent": 0.7,
+      "source": "Leucanthemum vulgare cauline leaf width 1-2 cm (Flora of North America, research E3)" },
+    "card_count": { "mean": 3, "own": "three crossed stem cards plus three blossom cards = 12 triangles total" },
+    "arch_angle": { "mean": 12, "own": "slight natural splay of flowering stems" },
+    "crown_feature": { "mean": 0.055, "exponent": 0.5,
+      "source": "Leucanthemum vulgare flower head diameter ~4-6 cm (involucre 12-20 mm + rays 12-20 mm, research E3 FNA)" },
+    "wind_sway": { "mean": 0.08, "own": "light wildflower stem sway in meadow breeze (FOLIAGE.md)" },
+    "leaf_density": { "mean": 0.9, "own": "airy stem and basal foliage card density" }
+  },
+  "vary": {
+    "fullness": { "spread": 0.09, "own": "clump spread and flower head variation across seeds" }
+  },
+  "roles": { "leaf": "#45742c", "stem": "#3d6828", "blossom": "#f0ece0" },
+  "levels": { "near": 24 }
+}
