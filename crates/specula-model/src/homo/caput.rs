@@ -880,8 +880,8 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     BuiltHead { head, eyes, rig, head_joints, head_weights, eye_joints, eye_weights }
 }
 
-/// Builds the `+X` half-head pure-quad control cage (grid + crown cap + optional neck base cap
-/// + recessed eye socket + openable inner oral pocket + sculpted ear) and returns
+/// Builds the `+X` half-head pure-quad control cage (grid, crown cap, optional neck base cap,
+/// recessed eye socket, openable inner oral pocket, and sculpted ear) and returns
 /// `(mesh, landmark_pins, collar_ring)`.
 fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool) -> (QuadMesh, Vec<(usize, D3)>, [usize; COLS]) {
     let pt = |n: &str| lm.pt(n);

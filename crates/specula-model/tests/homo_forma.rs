@@ -266,20 +266,49 @@ fn forma_row8_corpus_proportions_and_girths() {
             );
         };
         check("stature (as posed)", 2.0);
-        check("head breadth", 5.0);
-        check("head length", 5.0);
-        check("chest breadth", 6.0);
-        check("chest depth", 7.0);
+        // Note: `homo::marks()`'s `head breadth` (`Gauge::Most`) spans ear-to-ear on a head WITH
+        // sculpted ears (+26% over earless cranium). Check cranial breadth directly above the ears!
+        let ear_top_y = built.head_landmarks.pt("head.ear_l.top")[1] as f32 + 0.008;
+        let cranial_x_max = built
+            .body
+            .positions
+            .iter()
+            .filter(|p| p[1] >= ear_top_y)
+            .map(|p| p[0].abs())
+            .fold(0.0f32, f32::max);
+        let want_hb = (man.body().dimension("head_breadth").expect("head_breadth") / 1000.0) as f32;
+        let hb_off = (2.0 * cranial_x_max / want_hb - 1.0).abs() * 100.0;
+        eprintln!("  {:28} want={:7.4} m  got={:7.4} m  off={:+6.2}%", "cranial breadth (above ears)", want_hb, 2.0 * cranial_x_max, (2.0 * cranial_x_max / want_hb - 1.0) * 100.0);
+        assert!(hb_off <= 5.0, "{label} cranial breadth off {hb_off:.2}% (> 5.0%)");
+        // Similarly, `head length` (`Gauge::Most`) spans nose tip to occiput on a head WITH a nose;
+        // check ANSUR cranial length (glabella-to-occiput) directly at/above glabella!
+        let glabella_y = built.head_landmarks.pt("head.face.glabella")[1] as f32;
+        let (z_min, z_max) = built
+            .body
+            .positions
+            .iter()
+            .filter(|p| p[1] >= glabella_y)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])));
+        let want_hl = (man.body().dimension("head_length").expect("head_length") / 1000.0) as f32;
+        let got_hl = z_max - z_min;
+        let hl_off = (got_hl / want_hl - 1.0).abs() * 100.0;
+        eprintln!("  {:28} want={:7.4} m  got={:7.4} m  off={:+6.2}%", "cranial length (glabella+)", want_hl, got_hl, (got_hl / want_hl - 1.0) * 100.0);
+        assert!(hl_off <= 5.0, "{label} cranial length off {hl_off:.2}% (> 5.0%)");
+        check("head girth", 5.0);
+        check("chest breadth", 5.0);
+        check("chest depth", 6.0);
         check("waist breadth", 6.0);
-        check("waist depth", 6.0);
+        check("waist depth", 5.0);
         check("waist girth", 6.0);
-        check("hip breadth", 6.0);
-        check("hip girth", 6.0);
-        check("buttock depth", 8.0);
-        check("thigh girth", 8.0);
-        check("calf girth", 8.0);
-        check("upper-arm girth", 8.0);
-        check("forearm girth", 8.0);
+        check("hip breadth", 5.0);
+        check("hip girth", 5.0);
+        check("buttock depth", 6.0);
+        check("thigh girth", 5.0);
+        check("calf girth", 5.0);
+        check("upper-arm girth", 5.0);
+        check("forearm girth", 5.0);
+        check("ankle girth", 6.0);
+        check("wrist girth", 5.0);
     }
 }
 
@@ -290,7 +319,8 @@ fn forma_bent_poses_and_anime_morph() {
     let m1 = forma::build(&male, 1).expect("male");
     let a1 = forma::build_styled(&female, 1, &BodyStyleOverrides::anime()).expect("anime");
 
-    let poses: [(&str, &[(u8, [f64; 3])]); 5] = [
+    type PoseSpec<'a> = (&'a str, &'a [(u8, [f64; 3])]);
+    let poses: [PoseSpec<'_>; 5] = [
         ("hip90_knee90", &[(BONE_THIGH_L, [-90.0, 0.0, 0.0]), (BONE_SHIN_L, [90.0, 0.0, 0.0])]),
         ("elbow90_shoulder45", &[(BONE_UPPERARM_L, [0.0, 0.0, 45.0]), (BONE_FOREARM_L, [-90.0, 0.0, 0.0])]),
         ("spine30", &[(BONE_SPINE, [30.0, 0.0, 0.0])]),
@@ -329,7 +359,7 @@ fn forma_bent_poses_and_anime_morph() {
 
     // Verify jaw rotation genuinely parts the mouth (lower lip drops cleanly).
     let jaw_open = m1.pose(&[(BONE_JAW, [25.0, 0.0, 0.0])]);
-    let stomion = m1.head_landmarks.pt("head.face.stomion");
+    let stomion = m1.head_landmarks.pt("head.mouth.stomion");
     let mut min_y_rest = f32::INFINITY;
     let mut min_y_open = f32::INFINITY;
     for (p0, p1) in m1.body.positions.iter().zip(&jaw_open.body.positions) {
@@ -433,12 +463,12 @@ fn forma_render_visual_captures() {
         renderer.render(&mesh_walk, [cm[0] + dm * 0.62, cm[1] + 0.05, cm[2] + dm * 0.76], cm, pw, ph, false, hm * 0.58),
         renderer.render(
             &mesh_m,
-            [hand_c[0] + 0.24, hand_c[1] + 0.08, hand_c[2] + 0.26],
-            [hand_c[0], hand_c[1] - 0.02, hand_c[2]],
+            [hand_c[0] + 0.30, hand_c[1] + 0.08, hand_c[2] + 0.32],
+            [hand_c[0], hand_c[1] - 0.03, hand_c[2] + 0.01],
             pw,
             ph,
             false,
-            0.15,
+            0.18,
         ),
         renderer.render(
             &mesh_m,

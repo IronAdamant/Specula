@@ -327,11 +327,12 @@ pub fn build_styled(man: &Homo, subdiv: u32, style: &BodyStyleOverrides) -> Resu
 
     let mut final_mesh = full_cage.subdivide(subdiv);
     if subdiv > 0 {
+        let max_pull = 0.0068 * lm.face_scale.max(1.0);
         for &(vid, target) in &pins {
             let err = sub(target, final_mesh.verts[vid].pos);
             let len = norm(err);
             if len > 0.0010 {
-                let pull = (len - 0.0008).min(0.0045);
+                let pull = (len - 0.0008).min(max_pull);
                 let mut p = add(final_mesh.verts[vid].pos, scale(err, pull / len));
                 if final_mesh.verts[vid].on_midline {
                     p[0] = 0.0;
@@ -783,7 +784,6 @@ struct MorphedSkeleton {
     ankle: D3,
     heel: D3,
     ball: D3,
-    toe: D3,
     pelvis0_y: f64,
     neck0_y: f64,
 }
@@ -796,7 +796,7 @@ impl MorphedSkeleton {
         let (pelvis0, waist0, chest0, neck0) = (f.at(Joint::Pelvis), f.at(Joint::Waist), f.at(Joint::Chest), f.at(Joint::Neck));
         let (head0, vertex0) = (f.at(Joint::Head), f.at(Joint::Vertex));
         let (sh0, el0, wr0, kn0) = (f.at(Joint::Shoulder(l)), f.at(Joint::Elbow(l)), f.at(Joint::Wrist(l)), f.at(Joint::Knuckle(l)));
-        let (heel, ball, toe) = (f.at(Joint::Heel(l)), f.at(Joint::Ball(l)), f.at(Joint::Toe(l)));
+        let (heel, ball) = (f.at(Joint::Heel(l)), f.at(Joint::Ball(l)));
 
         let ankle = ankle0;
         let knee = add(ankle, scale(sub(knee0, ankle0), style.leg_scale));
@@ -834,7 +834,6 @@ impl MorphedSkeleton {
             ankle,
             heel,
             ball,
-            toe,
             pelvis0_y: pelvis0[1],
             neck0_y: neck0[1],
         })
@@ -946,8 +945,8 @@ fn build_half_body(
 
     // Catmull-Clark radial pre-boost so subdiv=1 surface matches measured girths within ~1-3%.
     let cc_torso = if subdiv > 0 { 1.018 } else { 1.0 };
-    let cc_leg = if subdiv > 0 { 1.045 } else { 1.0 };
-    let cc_arm = if subdiv > 0 { 1.055 } else { 1.0 };
+    let cc_leg = if subdiv > 0 { 1.095 } else { 1.0 };
+    let cc_arm = if subdiv > 0 { 1.062 } else { 1.0 };
 
     let mut mesh = BodyQuadMesh::default();
 
@@ -989,9 +988,9 @@ fn build_half_body(
     let y_axilla = (0.48 * y_chest + 0.52 * y_shoulder).clamp(y_chest + 0.025 * style.trunk_scale, y_shoulder - 0.025 * style.trunk_scale);
     let y_acromion = sk.trunk_y(posed_y("acromial_height")?).max(y_shoulder + 0.030 * style.trunk_scale);
     let collar_y = lm.neck_bottom_y;
-    let y_acro_safe = y_acromion.min(collar_y - 0.026);
-    let y_r10 = y_acro_safe + 0.42 * (collar_y - y_acro_safe);
-    let y_r11 = y_acro_safe + 0.76 * (collar_y - y_acro_safe);
+    let y_acro_safe = y_acromion.min(collar_y - 0.042);
+    let y_r10 = y_acro_safe + 0.48 * (collar_y - y_acro_safe);
+    let y_r11 = y_acro_safe + 0.80 * (collar_y - y_acro_safe);
 
     let y_rows: [f64; TORSO_ROWS] = [
         y_crotch + 0.014 * style.trunk_scale, // 0: pelvis base / crotch top
@@ -1015,19 +1014,20 @@ fn build_half_body(
 
     let row_spec = |r: usize| -> (f64, f64, f64, f64, f64) {
         // (rx, rz_front, rz_back, squareness, z_shift)
+        let f_waist = if is_female { 0.94 } else { 1.0 };
         match r {
-            0 => (hip_rx * 0.94, seat_rz * 0.80, seat_rz * 1.02, 2.2, -0.008),
-            1 => (hip_rx * 0.99, seat_rz * 0.88, seat_rz * 1.12, 2.3, -0.008),
-            2 => (hip_rx, seat_rz * 0.92, seat_rz * 1.04, 2.3, -0.004),
-            3 => (0.52 * hip_rx + 0.48 * waist_rx, 0.50 * seat_rz + 0.50 * waist_rz, 0.48 * seat_rz + 0.52 * waist_rz, p_waist, 0.004),
-            4 => (waist_rx, waist_rz * 1.02, waist_rz * 0.98, p_waist, 0.008),
-            5 => (0.44 * waist_rx + 0.56 * chest_rx, 0.44 * waist_rz + 0.56 * chest_rz, 0.44 * waist_rz + 0.56 * chest_rz, 2.5, 0.006),
-            6 => (chest_rx, chest_rz * 1.02, chest_rz * 0.98, 2.6, 0.005),
-            7 => (chest_rx * 1.03, chest_rz * 0.97, chest_rz * 0.95, 2.5, 0.003),
-            8 => (biacromial_rx.max(chest_rx * 1.02), chest_rz * 0.86, chest_rz * 0.88, 2.3, 0.0),
-            9 => (biacromial_rx * 0.94, chest_rz * 0.68, chest_rz * 0.72, 2.2, neck_z * 0.4),
-            10 => (0.45 * biacromial_rx + 0.55 * nb_rx * 1.12, 0.42 * chest_rz * 0.65 + 0.58 * nb_rz * 1.06, 0.42 * chest_rz * 0.70 + 0.58 * nb_rz * 1.06, 2.0, neck_z * 0.75),
-            _ => (nb_rx * 1.06, nb_rz * 1.04, nb_rz * 1.04, 2.0, neck_z * 0.92),
+            0 => (hip_rx * 0.98, seat_rz * 0.92, seat_rz * 1.08, 2.5, -0.006),
+            1 => (hip_rx * 1.00, seat_rz * 0.96, seat_rz * 1.14, 2.6, -0.008),
+            2 => (hip_rx * 1.00, seat_rz * 0.96, seat_rz * 1.08, 2.5, -0.004),
+            3 => (0.50 * hip_rx + 0.50 * waist_rx * f_waist, 0.48 * seat_rz + 0.52 * waist_rz, 0.46 * seat_rz + 0.54 * waist_rz, p_waist, 0.004),
+            4 => (waist_rx * f_waist, waist_rz * 1.01, waist_rz * 0.97, p_waist, 0.008),
+            5 => (0.42 * waist_rx * f_waist + 0.58 * chest_rx * 0.96, 0.44 * waist_rz + 0.56 * chest_rz, 0.44 * waist_rz + 0.56 * chest_rz, 2.5, 0.006),
+            6 => (chest_rx * 0.95, chest_rz * 1.02, chest_rz * 0.98, 2.5, 0.005),
+            7 => (chest_rx * 0.99, chest_rz * 0.97, chest_rz * 0.95, 2.4, 0.003),
+            8 => ((biacromial_rx * 0.96).max(chest_rx * 1.00), chest_rz * 0.85, chest_rz * 0.87, 2.2, 0.0),
+            9 => (biacromial_rx * 0.84, chest_rz * 0.62, chest_rz * 0.66, 2.1, neck_z * 0.42),
+            10 => (0.34 * biacromial_rx + 0.66 * nb_rx * 1.14, 0.34 * chest_rz * 0.62 + 0.66 * nb_rz * 1.06, 0.34 * chest_rz * 0.66 + 0.66 * nb_rz * 1.06, 2.0, neck_z * 0.78),
+            _ => (nb_rx * 1.05, nb_rz * 1.03, nb_rz * 1.03, 2.0, neck_z * 0.93),
         }
     };
 
@@ -1059,7 +1059,7 @@ fn build_half_body(
                     vec![(BONE_SPINE, 0.12), (BONE_CHEST, 0.88)]
                 }
             }
-            7 | 8 | 9 => {
+            7..=9 => {
                 if on_armhole {
                     vec![(BONE_CHEST, 0.74), (BONE_UPPERARM_L, 0.26)]
                 } else {
@@ -1088,22 +1088,42 @@ fn build_half_body(
             }
             z += z_off;
             let mut y_adj = y;
-            // Subtle anatomical chest / bust and lumbar / glute contour.
+            // Subtle oblique inguinal/gluteal lift on row 0 without crowding row 1.
+            if r == 0 && (1..=9).contains(&c) {
+                let lat = dmath::sin_cos_deg(az).0.max(0.0);
+                let max_lift = (0.45 * (y_seat - y_rows[0])).clamp(0.0, 0.012);
+                y_adj += max_lift * lat * lat;
+            }
+            // Gently rounded shoulder/deltoid top at row 9 (eliminates flat shoulder table!).
+            if r == 9 && (3..=7).contains(&c) {
+                let bell = dmath::sin_cos_deg(az).0.max(0.0);
+                y_adj -= 0.014 * style.trunk_scale * bell * bell;
+            }
+            // Subtle anatomical chest / bust, lumbar hollow, and glute contour.
             if r == 6 && (1..=3).contains(&c) {
                 let bell = if c == 2 { 1.0 } else { 0.65 };
                 if is_female {
-                    z += 0.014 * bell;
-                    y_adj -= 0.005 * bell;
+                    z += 0.022 * bell;
+                    y_adj -= 0.006 * bell;
                 } else {
-                    z += 0.004 * bell;
+                    z += 0.006 * bell;
                 }
+            } else if r == 7 && is_female && (1..=3).contains(&c) {
+                let bell = if c == 2 { 1.0 } else { 0.60 };
+                z += 0.008 * bell;
+            } else if r == 5 && is_female && (1..=3).contains(&c) {
+                let bell = if c == 2 { 1.0 } else { 0.55 };
+                z -= 0.004 * bell;
             } else if r == 6 && c == 0 {
-                z -= if is_female { 0.006 } else { 0.003 };
+                z -= if is_female { 0.009 } else { 0.004 };
+            } else if r == 4 && c >= 8 {
+                // Subtle lumbar hollow at small of back.
+                z += if is_female { 0.008 } else { 0.005 };
             } else if r == 1 && (7..=9).contains(&c) {
                 // Rounded gluteal fullness on back of seat, subtle midline cleft at c=10.
-                z -= 0.007 * if c == 8 { 1.0 } else { 0.65 };
+                z -= if is_female { 0.011 } else { 0.008 } * if c == 8 { 1.0 } else { 0.65 };
             } else if r == 1 && c == 10 {
-                z += 0.006;
+                z += 0.008;
             }
             tgid[r][c] = mesh.push_vert(BVert::new([x, y_adj, z], skin_c, &torso_wgt(r, c)));
         }
@@ -1143,17 +1163,19 @@ fn build_half_body(
     ];
 
     // --- 4. Leg Tube (12-vertex rings: hip -> knee -> ankle) + Foot & 5 Distinct Toes ---
+    let cc_ankle = if subdiv > 0 { 1.045 } else { 1.0 };
     build_leg_and_foot(
         &mut mesh,
         leg_r0,
         sk,
         foot,
         y_crotch,
+        hip_rx,
         round("thigh_circumference")? * style.limb_slender * cc_leg,
         round("lower_thigh_circumference")? * style.limb_slender * cc_leg,
         round("calf_circumference")? * style.limb_slender * cc_leg,
-        round("ankle_circumference")? * style.limb_slender * cc_leg,
-        dim("bimalleolar_breadth")? * 0.5 * style.limb_slender * cc_leg,
+        round("ankle_circumference")? * style.limb_slender * cc_ankle,
+        dim("bimalleolar_breadth")? * 0.5 * style.limb_slender * cc_ankle,
         inner_x,
         skin_c,
     );
@@ -1190,6 +1212,7 @@ fn build_leg_and_foot(
     sk: &MorphedSkeleton,
     foot: &pes::Foot,
     y_crotch: f64,
+    hip_rx: f64,
     thigh_r: f64,
     lower_thigh_r: f64,
     calf_r: f64,
@@ -1229,9 +1252,13 @@ fn build_leg_and_foot(
     t0[1] = t0[1].min(y_crotch - 0.016);
     let mut t1 = thigh_at(0.45);
     t1[1] = t1[1].min(t0[1] - 0.035);
-    let stations: [(D3, f64, f64, f64, f64, &[(u8, f64)]); 10] = [
-        (t0, thigh_r * 0.98, thigh_r * 1.04, thigh_r * 1.06, -0.002, &[(BONE_HIPS, 0.14), (BONE_THIGH_L, 0.86)]),
-        (t1, thigh_r * 0.90, thigh_r * 0.94, thigh_r * 0.92, 0.003, &[(BONE_THIGH_L, 1.0)]),
+    // Cap upper-thigh lateral radius to flow smoothly from `hip_rx` with zero step or bulge.
+    let t0_rx = (hip_rx * 0.96 - t0[0]).clamp(thigh_r * 0.72, thigh_r * 0.96);
+    let t1_rx = (hip_rx * 0.90 - t1[0]).clamp(thigh_r * 0.76, thigh_r * 0.90);
+    type LegStation<'a> = (D3, f64, f64, f64, f64, &'a [(u8, f64)]);
+    let stations: [LegStation<'_>; 10] = [
+        (t0, t0_rx, thigh_r * 1.12, thigh_r * 1.15, -0.002, &[(BONE_HIPS, 0.16), (BONE_THIGH_L, 0.84)]),
+        (t1, t1_rx, thigh_r * 0.98, thigh_r * 0.96, 0.003, &[(BONE_THIGH_L, 1.0)]),
         (thigh_at(0.76), lower_thigh_r * 0.98, lower_thigh_r * 1.00, lower_thigh_r * 0.98, 0.002, &[(BONE_THIGH_L, 1.0)]),
         (thigh_at(0.92), knee_r * 1.02, knee_r * 1.04, knee_r * 0.96, 0.004, &[(BONE_THIGH_L, 0.80), (BONE_SHIN_L, 0.20)]),
         (sk.knee, knee_r * 0.97, knee_r * 1.05, knee_r * 0.90, 0.005, &[(BONE_THIGH_L, 0.50), (BONE_SHIN_L, 0.50)]),
@@ -1419,15 +1446,16 @@ fn build_arm_and_hand(
     let ua_at = |t: f64| lerp3(sk.shoulder, sk.elbow, t);
     let fa_at = |t: f64| lerp3(sk.elbow, sk.wrist, t);
 
-    let arm_stations: [(D3, D3, D3, f64, f64, &[(u8, f64)]); 8] = [
-        (ua_at(0.14), u_fwd, u_out, biceps_r * 1.15, biceps_r * 1.12, &[(BONE_CHEST, 0.28), (BONE_UPPERARM_L, 0.72)]),
-        (ua_at(0.45), u_fwd, u_out, biceps_r * 1.02, biceps_r * 0.98, &[(BONE_UPPERARM_L, 1.0)]),
-        (ua_at(0.84), u_fwd, u_out, elbow_r * 1.02, elbow_r * 0.98, &[(BONE_UPPERARM_L, 0.80), (BONE_FOREARM_L, 0.20)]),
-        (sk.elbow, f_fwd, f_out, elbow_r * 0.96, elbow_r * 0.94, &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)]),
-        (fa_at(0.24), f_fwd, f_out, forearm_r * 1.02, forearm_r * 0.98, &[(BONE_UPPERARM_L, 0.12), (BONE_FOREARM_L, 0.88)]),
-        (fa_at(0.65), f_fwd, f_out, 0.5 * (forearm_r + wrist_r), 0.46 * (forearm_r + wrist_r), &[(BONE_FOREARM_L, 1.0)]),
+    type ArmStation<'a> = (D3, D3, D3, f64, f64, &'a [(u8, f64)]);
+    let arm_stations: [ArmStation<'_>; 8] = [
+        (ua_at(0.14), u_fwd, u_out, biceps_r * 1.14, biceps_r * 1.12, &[(BONE_CHEST, 0.28), (BONE_UPPERARM_L, 0.72)]),
+        (ua_at(0.45), u_fwd, u_out, biceps_r * 1.01, biceps_r * 0.98, &[(BONE_UPPERARM_L, 1.0)]),
+        (ua_at(0.84), u_fwd, u_out, elbow_r * 1.03, elbow_r * 0.99, &[(BONE_UPPERARM_L, 0.80), (BONE_FOREARM_L, 0.20)]),
+        (sk.elbow, f_fwd, f_out, elbow_r * 0.98, elbow_r * 0.96, &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)]),
+        (fa_at(0.24), f_fwd, f_out, forearm_r * 1.07, forearm_r * 1.03, &[(BONE_UPPERARM_L, 0.12), (BONE_FOREARM_L, 0.88)]),
+        (fa_at(0.65), f_fwd, f_out, 0.54 * (forearm_r + wrist_r), 0.50 * (forearm_r + wrist_r), &[(BONE_FOREARM_L, 1.0)]),
         (fa_at(0.90), f_fwd, f_out, wrist_r * 1.12, wrist_r * 0.86, &[(BONE_FOREARM_L, 0.82), (BONE_HAND_L, 0.18)]),
-        (sk.wrist, h_fwd, h_out, wrist_r * 1.16, wrist_r * 0.84, &[(BONE_FOREARM_L, 0.42), (BONE_HAND_L, 0.58)]),
+        (sk.wrist, h_fwd, h_out, wrist_r * 1.14, wrist_r * 0.84, &[(BONE_FOREARM_L, 0.42), (BONE_HAND_L, 0.58)]),
     ];
 
     let mut prev = r0;
