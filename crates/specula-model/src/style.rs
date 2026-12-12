@@ -162,6 +162,28 @@ impl Style {
         Err(RoleMissing { role: role.to_string(), nearest: self.nearest_presets(hint.and_then(parse_hex), ROLE_NEAREST) })
     }
 
+    /// A scoped preset for `"{scope}.{role}"` (`materials` first, then `roles`), or `None` when
+    /// the style does not override `role` for `scope`.
+    pub fn scoped_role(&self, scope: &str, role: &str) -> Option<&str> {
+        if scope.is_empty() {
+            return None;
+        }
+        let key = format!("{scope}.{role}");
+        if let Some((name, _)) = self.materials.get_key_value(&key) {
+            return Some(name);
+        }
+        self.roles.get(&key).map(String::as_str)
+    }
+
+    /// The preset `role` is drawn with for a named kind/species `scope`: checks `"{scope}.{role}"`
+    /// in `materials` and `roles` first, falling back to unscoped [`Style::role`].
+    pub fn role_for(&self, scope: &str, role: &str, hint: Option<&str>) -> Result<&str, RoleMissing> {
+        if let Some(preset) = self.scoped_role(scope, role) {
+            return Ok(preset);
+        }
+        self.role(role, hint)
+    }
+
     /// Up to `n` presets nearest in colour to `hint` (squared distance in sRGB, ties by name),
     /// or the first `n` by name without one.
     pub fn nearest_presets(&self, hint: Option<Rgba>, n: usize) -> Vec<String> {
@@ -180,6 +202,33 @@ impl Style {
             return parse_hex(name);
         }
         self.palette.get(name).copied().or_else(|| self.materials.get(name).map(|m| m.color))
+    }
+
+    /// A scoped colour for `"{scope}.{name}"` (`palette`, `materials`, then `roles`), or `None`
+    /// when the style does not override `name` for `scope`.
+    pub fn scoped_color(&self, scope: &str, name: &str) -> Option<Rgba> {
+        if scope.is_empty() || name.starts_with('#') {
+            return None;
+        }
+        let key = format!("{scope}.{name}");
+        if let Some(c) = self.palette.get(&key).copied() {
+            return Some(c);
+        }
+        if let Some(m) = self.materials.get(&key) {
+            return Some(m.color);
+        }
+        self.roles.get(&key).and_then(|to| self.materials.get(to).map(|m| m.color))
+    }
+
+    /// A colour for `name` scoped to `scope`: checks `"{scope}.{name}"` in `palette`, `materials`,
+    /// and `roles` before falling back to unscoped `palette`, `materials`, and `roles`.
+    pub fn color_for(&self, scope: &str, name: &str) -> Option<Rgba> {
+        if name.starts_with('#') {
+            return parse_hex(name);
+        }
+        self.scoped_color(scope, name)
+            .or_else(|| self.color(name))
+            .or_else(|| self.roles.get(name).and_then(|to| self.materials.get(to).map(|m| m.color)))
     }
 }
 
@@ -273,5 +322,32 @@ mod tests {
         for bad in [r##""#20a02080""##, r##""#2a2""##, r#""red""#, "1"] {
             assert_eq!(Style::parse(&format!(r#"{{"effects": {{"gore": {bad}}}}}"#)).unwrap_err().path, "effects.gore", "{bad}");
         }
+    }
+
+    #[test]
+    fn scoped_roles_override_species_without_affecting_fallback() {
+        let s = Style::parse(
+            r##"{
+              "palette": { "arctic_wolf.eye": "#4a80b0" },
+              "materials": {
+                "fur": { "color": "#776a5a" },
+                "snow_fur": { "color": "#f0f4f8" },
+                "grey_wolf.coat": { "color": "#6e6c6a" }
+              },
+              "roles": {
+                "coat": "fur",
+                "bear.coat": "snow_fur"
+              }
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(s.role_for("bear", "coat", None), Ok("snow_fur"), "scoped role in roles table");
+        assert_eq!(s.role_for("grey_wolf", "coat", None), Ok("grey_wolf.coat"), "scoped material preset");
+        assert_eq!(s.role_for("fox", "coat", None), Ok("fur"), "unscoped fallback for other species");
+        assert_eq!(s.color_for("bear", "coat"), Some(s.materials["snow_fur"].color));
+        assert_eq!(s.color_for("grey_wolf", "coat"), Some(s.materials["grey_wolf.coat"].color));
+        assert_eq!(s.color_for("fox", "coat"), Some(s.materials["fur"].color));
+        assert_eq!(s.color_for("arctic_wolf", "eye"), s.palette.get("arctic_wolf.eye").copied());
+        assert_eq!(s.scoped_role("fox", "coat"), None);
     }
 }

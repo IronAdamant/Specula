@@ -167,6 +167,7 @@ fn every_argument_is_bounded() {
                 "string" => v.get("maxLength").is_some(),
                 "integer" => v.get("maximum").is_some(),
                 "boolean" => true,
+                "object" => v.get("maxProperties").is_some(),
                 _ => false,
             };
             assert!(bounded, "{}.{k} has no limit", d.name);
@@ -261,7 +262,7 @@ fn the_roles_a_take_must_resolve_are_every_role_the_specimen_is_written_in() {
     assert_eq!(roles.keys().map(String::as_str).collect::<Vec<_>>(), ["claw", "coat", "eye"], "the plan's roles, though the kind names none");
     assert_eq!(roles["claw"], "#2a2420", "the plan's hint");
     // And the take's own check builds a style of exactly those.
-    assert!(checked_at_take(&bare, "t").is_ok());
+    assert!(checked_at_take(&bare, "t", None).is_ok());
 }
 
 /// A new project's style (`specula new`) names every role word of the plans, so a first take
@@ -387,4 +388,154 @@ fn a_kind_that_could_cross_its_legs_is_refused_with_the_relations_numbers() {
     let e = check_kind(bad, &|_| None, &Style::parse(crate::scaffold::STYLE).unwrap(), "t").unwrap_err();
     assert_eq!((e.path.as_str(), e.limit), ("numbers.body_width", Some(0.0003)), "{e:?}");
     assert!(e.measured.is_some_and(|m| m < 0.0) && e.message.contains("legs_apart_sideways"), "{e:?}");
+}
+
+#[test]
+fn exemplar_take_default_is_unchanged_without_color_options() {
+    let style = Style::parse(crate::scaffold::STYLE).unwrap();
+    let base = copy_of("grey_wolf", None).unwrap();
+    let explicit = copy_of_with("grey_wolf", None, BTreeMap::new(), false, Some(&style)).unwrap();
+    assert_eq!(base.body, explicit.body, "omitted colors and use_kind_colors=false match exactly");
+    assert!(!base.body.contains("\"colors\"") && !base.body.contains("\"use_kind_colors\""), "{}", base.body);
+    let (r_base, _) = expand_for_build(&base.body, &BTreeMap::new(), Some(1), &style, "models/grey_wolf.kind.json").unwrap();
+    let (r_exp, _) = expand_for_build(&explicit.body, &BTreeMap::new(), Some(1), &style, "models/grey_wolf.kind.json").unwrap();
+    assert_eq!(r_base, r_exp);
+    assert!(!r_base.contains("\"palette\""), "default recipe keeps style-driven colours without palette override");
+}
+
+#[test]
+fn exemplar_take_colors_override_produces_distinct_biome_variants() {
+    let style = Style::parse(
+        r##"{
+          "style": "tundra",
+          "palette": { "obsidian": "#1c1c22" },
+          "materials": {
+            "fur": { "color": "#776a5a", "roughness": 0.85 },
+            "belly": { "color": "#b8ab98", "roughness": 0.85 },
+            "claw": { "color": "#2a2420", "roughness": 0.5 },
+            "eye": { "color": "#c89b3c", "roughness": 0.25 }
+          },
+          "roles": { "coat": "fur", "underside": "belly" }
+        }"##,
+    )
+    .unwrap();
+    let mean_rgb = |copy: &Copy| -> [f32; 3] {
+        let (recipe, _) = expand_for_build(&copy.body, &BTreeMap::new(), Some(1), &style, &copy.path).unwrap();
+        let model = specula_model::build(&recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&style) }).unwrap();
+        let cols = &model.lods[0].colors;
+        assert!(!cols.is_empty());
+        let n = cols.len() as f32 * 255.0;
+        [
+            cols.iter().map(|c| f32::from(c[0])).sum::<f32>() / n,
+            cols.iter().map(|c| f32::from(c[1])).sum::<f32>() / n,
+            cols.iter().map(|c| f32::from(c[2])).sum::<f32>() / n,
+        ]
+    };
+    let arctic_wolf = copy_of_with(
+        "grey_wolf",
+        Some("arctic_wolf"),
+        BTreeMap::from([("coat".into(), "#eceff2".into()), ("eye".into(), "#4a80b0".into())]),
+        false,
+        Some(&style),
+    )
+    .unwrap();
+    let black_wolf = copy_of_with(
+        "grey_wolf",
+        Some("black_wolf"),
+        BTreeMap::from([("coat".into(), "obsidian".into()), ("underside".into(), "#2b2b32".into())]),
+        false,
+        Some(&style),
+    )
+    .unwrap();
+    let snow_bear = copy_of_with(
+        "bear",
+        Some("snow_bear"),
+        BTreeMap::from([("coat".into(), "#f2f4f7".into()), ("underside".into(), "#dfe4ea".into())]),
+        false,
+        Some(&style),
+    )
+    .unwrap();
+    let c_arctic = mean_rgb(&arctic_wolf);
+    let c_black = mean_rgb(&black_wolf);
+    let c_bear = mean_rgb(&snow_bear);
+    assert!(c_arctic[0] > 0.72 && c_arctic[2] > 0.72, "arctic wolf should be bright snow-white: {c_arctic:?}");
+    assert!(c_black[0] < 0.22 && c_black[1] < 0.22 && c_black[2] < 0.25, "black wolf should be dark obsidian: {c_black:?}");
+    assert!(c_bear[0] > 0.78 && c_bear[2] > 0.78, "snow bear should be bright white: {c_bear:?}");
+}
+
+#[test]
+fn exemplar_take_use_kind_colors_preserves_dragon_and_spider_under_shared_style() {
+    let shared = Style::parse(
+        r##"{
+          "style": "flat_grey",
+          "materials": {
+            "matte": { "color": "#808080", "roughness": 0.75, "metallic": 0.15 }
+          },
+          "roles": { "coat": "matte", "underside": "matte", "claw": "matte", "eye": "matte" }
+        }"##,
+    )
+    .unwrap();
+    let dragon = copy_of_with("dragon", None, BTreeMap::new(), true, Some(&shared)).unwrap();
+    let (d_recipe, _) = expand_for_build(&dragon.body, &BTreeMap::new(), Some(1), &shared, &dragon.path).unwrap();
+    assert!(d_recipe.contains("#6e2420") && d_recipe.contains("\"material\":\"matte\""), "crimson dragon keeps style material finish: {d_recipe}");
+    let d_model = specula_model::build(&d_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&shared) }).unwrap();
+    let has_crimson = d_model.lods[0].colors.iter().any(|c| c[0] > 96 && c[1] < 52 && c[2] < 46);
+    assert!(has_crimson, "dragon built under grey shared style must retain crimson coat vertices");
+
+    let spider = copy_of_with("spider", None, BTreeMap::new(), true, Some(&shared)).unwrap();
+    let (s_recipe, _) = expand_for_build(&spider.body, &BTreeMap::new(), Some(1), &shared, &spider.path).unwrap();
+    assert!(s_recipe.contains("#3e312a") && s_recipe.contains("#101012"), "brown spider & black eyes preserved: {s_recipe}");
+    let s_model = specula_model::build(&s_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&shared) }).unwrap();
+    let has_brown = s_model.lods[0].colors.iter().any(|c| c[0] > 50 && c[0] < 78 && c[0] > c[2].saturating_add(10));
+    let has_black_eye = s_model.lods[0].colors.iter().any(|c| c[0] < 26 && c[1] < 26 && c[2] < 26);
+    assert!(has_brown && has_black_eye, "spider built under grey shared style must retain brown coat and black eyes");
+}
+
+#[test]
+fn scoped_style_role_overrides_bear_without_affecting_wolf() {
+    let tundra = Style::parse(
+        r##"{
+          "style": "tundra",
+          "materials": {
+            "wolf_fur": { "color": "#6f685e", "roughness": 0.85 },
+            "snow_fur": { "color": "#f0f4f8", "roughness": 0.8 },
+            "belly": { "color": "#b8ab98", "roughness": 0.85 },
+            "claw": { "color": "#262220", "roughness": 0.45 },
+            "eye": { "color": "#c89b3c", "roughness": 0.25 }
+          },
+          "roles": {
+            "coat": "wolf_fur",
+            "bear.coat": "snow_fur",
+            "underside": "belly"
+          }
+        }"##,
+    )
+    .unwrap();
+    let bear = copy_of("bear", None).unwrap();
+    let wolf = copy_of("grey_wolf", None).unwrap();
+    let (bear_recipe, _) = expand_for_build(&bear.body, &BTreeMap::new(), Some(1), &tundra, &bear.path).unwrap();
+    let (wolf_recipe, _) = expand_for_build(&wolf.body, &BTreeMap::new(), Some(1), &tundra, &wolf.path).unwrap();
+    assert!(bear_recipe.contains("\"coat\":\"snow_fur\""), "bear uses scoped bear.coat: {bear_recipe}");
+    assert!(wolf_recipe.contains("\"coat\":\"wolf_fur\""), "wolf stays on unscoped coat: {wolf_recipe}");
+    let b_model = specula_model::build(&bear_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&tundra) }).unwrap();
+    let w_model = specula_model::build(&wolf_recipe, &specula_model::BuildParams { seed: Some(1), ..specula_model::BuildParams::new(&tundra) }).unwrap();
+    let avg_r = |m: &specula_model::Model| m.lods[0].colors.iter().map(|c| f32::from(c[0])).sum::<f32>() / (m.lods[0].colors.len() as f32 * 255.0);
+    assert!(avg_r(&b_model) > avg_r(&w_model) + 0.30, "bear ({}) should be much brighter than wolf ({})", avg_r(&b_model), avg_r(&w_model));
+}
+
+#[test]
+fn exemplar_take_rejects_invalid_role_and_invalid_color_cleanly() {
+    let style = Style::parse(crate::scaffold::STYLE).unwrap();
+    let bad_role = copy_of_with("grey_wolf", None, BTreeMap::from([("fur".into(), "#eceff2".into())]), false, Some(&style)).unwrap_err();
+    assert!(bad_role.contains("invalid_role") && bad_role.contains("coat") && bad_role.contains("underside") && bad_role.contains("eye"), "{bad_role}");
+    let bad_hex = copy_of_with("grey_wolf", None, BTreeMap::from([("coat".into(), "#123".into())]), false, Some(&style)).unwrap_err();
+    assert!(bad_hex.contains("invalid_color") && bad_hex.contains("#rrggbb") && bad_hex.contains("coat"), "{bad_hex}");
+    let bad_preset = copy_of_with("grey_wolf", None, BTreeMap::from([("coat".into(), "neon_plaid".into())]), false, Some(&style)).unwrap_err();
+    assert!(bad_preset.contains("invalid_color") && bad_preset.contains("neon_plaid") && bad_preset.contains("coat"), "{bad_preset}");
+    let too_many = Json::obj([(
+        "colors",
+        Json::obj((0..33).map(|i| (format!("r{i}"), Json::from("#ffffff")))),
+    )]);
+    let over = colors_arg(&too_many).unwrap_err();
+    assert!(over.contains("at most 32"), "{over}");
 }

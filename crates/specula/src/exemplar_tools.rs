@@ -438,18 +438,128 @@ struct Copy {
 /// The copy of a library kind a project takes: the kind with its base under it (one file, so one
 /// commit), named `as_name`, with where it came from.
 fn copy_of(name: &str, as_name: Option<&str>) -> Result<Copy, String> {
+    copy_of_with(name, as_name, BTreeMap::new(), false, None)
+}
+
+/// Parses and bounds-checks the optional `colors` object argument of `exemplar_take`.
+fn colors_arg(args: &Json) -> Result<BTreeMap<String, String>, String> {
+    let Some(v) = args.get("colors").filter(|v| !v.is_null()) else {
+        return Ok(BTreeMap::new());
+    };
+    let pairs = v.as_object().ok_or("'colors' must be an object: {role: \"#rrggbb\" | style_preset}")?;
+    let cap = specula_exemplaria::kind::MAX_COLOR_OVERRIDES;
+    if pairs.len() > cap {
+        return Err(format!("'colors' has {} entries; at most {cap}", pairs.len()));
+    }
+    let mut out = BTreeMap::new();
+    for (k, val) in pairs {
+        let s = val.as_str().ok_or_else(|| format!("'colors.{k}' must be a colour string (\"#rrggbb\" or a style.json preset name)"))?;
+        if s.is_empty() || s.len() > MAX_WORD {
+            return Err(format!("'colors.{k}' must be 1..={MAX_WORD} bytes"));
+        }
+        if out.insert(k.clone(), s.to_string()).is_some() {
+            return Err(format!("'colors.{k}' is given twice"));
+        }
+    }
+    Ok(out)
+}
+
+/// Active `Style` governing recipes in [`TAKE_FOLDER`] (`--style` override, else nearest `style.json`).
+fn active_style(tools: &Tools, session: &SessionInfo) -> Option<Style> {
+    if let Some(over) = &tools.procgen.style {
+        return crate::project::read_text(over).ok().and_then(|(t, _)| Style::parse(&t).ok());
+    }
+    let mut dir = TAKE_FOLDER.to_string();
+    loop {
+        let path = format!("{dir}/style.json");
+        let read = crate::project_tools::call(tools, session, "project_read", &Json::obj([("path", Json::from(path.as_str()))]));
+        if !read.is_error {
+            if let Some(text) = answer_json(&read).and_then(|a| a.get("text").and_then(Json::as_str).map(str::to_owned)) {
+                return Style::parse(&text).ok();
+            }
+            return None;
+        }
+        match dir.rsplit_once('/') {
+            Some((up, _)) => dir = up.to_string(),
+            None => return None,
+        }
+    }
+}
+
+/// Validates per-role `colors` overrides against the kind's plan roles and `#rrggbb` / `style.json` presets.
+fn validate_colors(r: &Resolved, colors: &BTreeMap<String, String>, style: Option<&Style>) -> Result<(), String> {
+    let valid_roles: Vec<&str> = r.plan.roles().iter().map(|role| role.name).collect();
+    let roles_list = valid_roles.join(", ");
+    for (role, col) in colors {
+        if !valid_roles.contains(&role.as_str()) {
+            return Err(format!(
+                "'colors.{role}' is not a role of '{}' (valid roles: {roles_list}) [error: invalid_role]",
+                r.kind.name
+            ));
+        }
+        if let Some(hex) = col.strip_prefix('#') {
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "'colors.{role}' must be \"#rrggbb\" (6 hex digits) or a style.json preset name, got '{col}' (valid roles for '{}': {roles_list}) [error: invalid_color]",
+                    r.kind.name
+                ));
+            }
+            continue;
+        }
+        if col.is_empty() || !col.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+            return Err(format!(
+                "'colors.{role}' must be \"#rrggbb\" or a style.json preset name, got '{col}' (valid roles for '{}': {roles_list}) [error: invalid_color]",
+                r.kind.name
+            ));
+        }
+        match style {
+            Some(st) if st.color(col).is_some() => {}
+            Some(st) => {
+                let mut presets: Vec<&str> = st.materials.keys().map(String::as_str).collect();
+                presets.extend(st.palette.keys().map(String::as_str));
+                return Err(format!(
+                    "'colors.{role}' names unknown style preset '{col}' (available presets: {}; valid roles for '{}': {roles_list}) [error: invalid_color]",
+                    presets.join(", "),
+                    r.kind.name
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "'colors.{role}' names preset '{col}', which needs style.json to verify: pass \"#rrggbb\" or create assets/style.json first (valid roles for '{}': {roles_list}) [error: invalid_color]",
+                    r.kind.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`copy_of`] with optional per-role colour overrides and `use_kind_colors`.
+fn copy_of_with(
+    name: &str,
+    as_name: Option<&str>,
+    colors: BTreeMap<String, String>,
+    use_kind_colors: bool,
+    style: Option<&Style>,
+) -> Result<Copy, String> {
     let entry = look_up(name)?;
     let r = entry.resolved().map_err(|e| format!("the library's {} does not resolve: {e}", entry.path))?;
     let as_name = as_name.map_or_else(|| r.kind.name.clone(), str::to_string);
     if !specula_exemplaria::words::valid_name(&as_name) {
         return Err(format!("'as' is a kind's name in the project: a lowercase letter, then lowercase letters, digits and _ (at most {})", specula_exemplaria::words::MAX_NAME));
     }
+    validate_colors(&r, &colors, style)?;
     let mut copy: Kind = r.kind.clone();
     copy.name = as_name.clone();
     copy.base = None;
     copy.aliases.retain(|a| *a != as_name);
     copy.from = Some(entry.from());
-    let checked = checked_at_take(&r, &entry.from())?;
+    copy.colors = colors;
+    copy.use_kind_colors = use_kind_colors;
+    let mut check_r = r.clone();
+    check_r.kind.colors = copy.colors.clone();
+    check_r.kind.use_kind_colors = copy.use_kind_colors;
+    let checked = checked_at_take(&check_r, &entry.from(), style)?;
     let own = u32::try_from(r.own().len()).unwrap_or(u32::MAX);
     // (Its draws stay keyed on the library kind's name: renamed or not, seed N of the copy is
     // the specimen `exemplar_get` showed at seed N.)
@@ -463,11 +573,28 @@ fn copy_of(name: &str, as_name: Option<&str>) -> Result<Copy, String> {
 const TAKE_SEEDS: [u64; 3] = [1, 2, 3];
 
 /// What a take checks of a kind, and says it checked in the copy: written at its mean and at
-/// [`TAKE_SEEDS`], each recipe parsed (its roles as materials of their hint colours) and its clips
-/// generated on its rig. A few dozen bones and parts a specimen: bounded by the format.
-fn checked_at_take(r: &Resolved, from: &str) -> Result<String, String> {
-    let materials: Vec<(String, Json)> = roles_written(r).iter().map(|(n, h)| (n.clone(), Json::obj([("color", Json::from(h.as_str()))]))).collect();
-    let style = Style::parse(&Json::obj([("materials", Json::obj(materials))]).to_string()).map_err(|e| format!("the kind's roles as a style: {}", e.message))?;
+/// [`TAKE_SEEDS`], each recipe parsed (its roles as materials of their hint colours, plus any
+/// presets from `project_style`) and its clips generated on its rig. A few dozen bones and parts
+/// a specimen: bounded by the format.
+fn checked_at_take(r: &Resolved, from: &str, project_style: Option<&Style>) -> Result<String, String> {
+    let mut style = project_style.cloned().unwrap_or_default();
+    for (n, h) in roles_written(r) {
+        if !style.materials.contains_key(&n) {
+            let color = specula_model::style::parse_hex(&h).unwrap_or([0.5, 0.5, 0.5, 1.0]);
+            style.materials.insert(
+                n,
+                specula_model::style::MaterialPreset {
+                    kind: specula_model::style::MaterialKind::Standard,
+                    color,
+                    roughness: 0.8,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.25,
+                    opacity: 1.0,
+                },
+            );
+        }
+    }
     for seed in std::iter::once(None).chain(TAKE_SEEDS.map(Some)) {
         let at = seed.map_or("its mean".to_string(), |s| format!("seed {s}"));
         let x = expand(r, seed, &AsNamed, from).map_err(|e| format!("the library's kind does not write at {at}: {e}"))?;
@@ -494,7 +621,7 @@ fn answer_json(out: &ToolOutput) -> Option<Json> {
 /// preset nearest in colour to the role's hint: `project_patch` of the style the copy is checked
 /// against, at its version. Without it an agent learns one role a refusal (the check stops at
 /// the first). Nothing is written here: the agent makes the patch, and may choose other presets.
-fn with_roles_fix(tools: &Tools, session: &SessionInfo, out: ToolOutput, roles: &BTreeMap<String, String>) -> ToolOutput {
+fn with_roles_fix(tools: &Tools, session: &SessionInfo, out: ToolOutput, roles: &BTreeMap<String, String>, kind: &str, origin: &str) -> ToolOutput {
     let Some(mut answer) = answer_json(&out) else { return out };
     if !answer.to_string().contains("role_unresolved") {
         return out;
@@ -535,6 +662,7 @@ fn with_roles_fix(tools: &Tools, session: &SessionInfo, out: ToolOutput, roles: 
     let Ok(style) = Style::parse(text) else { return out };
     let ops: Vec<Json> = roles
         .iter()
+        .filter(|(role, _)| style.scoped_role(kind, role).is_none() && (origin == kind || style.scoped_role(origin, role).is_none()))
         .filter_map(|(role, hint)| style.role(role, Some(hint)).err().and_then(|m| m.nearest.into_iter().next()).map(|p| Json::obj([("set", Json::from(format!("roles.{role}"))), ("value", Json::from(p))])))
         .collect();
     if ops.is_empty() {
@@ -566,18 +694,21 @@ fn roles_written(r: &Resolved) -> BTreeMap<String, String> {
     seen.0.into_inner()
 }
 
-/// `exemplar_take`: the copy ([`copy_of`]) through `project_write`.
+/// `exemplar_take`: the copy ([`copy_of_with`]) through `project_write`.
 fn take_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
-    check_keys(args, "exemplar_take", &[&["name", "as", "expect_version"]])?;
+    check_keys(args, "exemplar_take", &[&["name", "as", "expect_version", "colors", "use_kind_colors"]])?;
     let name = text(args, "name", MAX_WORD)?.ok_or("'name' (a kind's name or alias) is required")?;
     let as_name = text(args, "as", specula_exemplaria::words::MAX_NAME)?;
     let expect = int_arg(args, "expect_version", 0, u64::MAX >> 11)?.unwrap_or(0);
-    let Copy { entry, as_name, path, body, based } = copy_of(&name, as_name.as_deref())?;
+    let colors = colors_arg(args)?;
+    let use_kind_colors = flag(args, "use_kind_colors")?;
+    let project_style = if colors.values().any(|c| !c.starts_with('#')) { active_style(tools, session) } else { None };
+    let Copy { entry, as_name, path, body, based } = copy_of_with(&name, as_name.as_deref(), colors, use_kind_colors, project_style.as_ref())?;
     let write = Json::obj([("path", Json::from(path.as_str())), ("text", Json::from(body.as_str())), ("expect_version", Json::from(expect))]);
     let out = crate::project_tools::call(tools, session, "project_write", &write);
     if out.is_error {
-        let roles = entry.resolved().map(|r| roles_written(&r)).unwrap_or_default();
-        return Ok(with_roles_fix(tools, session, out, &roles));
+        let (roles, origin) = entry.resolved().map(|r| (roles_written(&r), r.stream_key().to_string())).unwrap_or_default();
+        return Ok(with_roles_fix(tools, session, out, &roles, &as_name, &origin));
     }
     let answer = answer_json(&out);
     let mut o = vec![("taken", Json::from(path.as_str())), ("from", Json::from(entry.from())), ("bytes", Json::from(body.len()))];
@@ -646,8 +777,9 @@ pub fn definitions() -> Vec<ToolDef> {
             description: format!(
                 "Copies a kind of the library into the project, as {TAKE_FOLDER}/NAME.kind.json (its base, if any, written into it: one file), with where it \
                  came from. Then model_build {{\"recipe\": \"models/NAME.kind.json\", \"seed\": N}} (or model_build_all) or a model entity with that recipe and seed builds a \
-                 specimen in the project's own style (its roles resolve to style.json's presets of the same name, or through style.json's \"roles\"). A \
-                 copy, never a reference: the project's kind changes only when it is edited. Written through project_write (validated, claim-checked, \
+                 specimen in the project's own style (its roles resolve to style.json's scoped \"<kind>.<role>\" presets first, then unscoped presets of the same name, or through style.json's \"roles\"). \
+                 Pass 'colors' ({{role: \"#rrggbb\" | preset}}) to spawn biome/species variants in one call, or 'use_kind_colors': true to bake the kind's natural hex hints while keeping style.json material finish. \
+                 A copy, never a reference: the project's kind changes only when it is edited. Written through project_write (validated, claim-checked, \
                  journaled as you; expect_version 0, the default, means the file must not exist yet)."
             ),
             input_schema: schema(
@@ -655,6 +787,16 @@ pub fn definitions() -> Vec<ToolDef> {
                     ("name", s(MAX_WORD, "The kind's name or an alias.")),
                     ("as", s(specula_exemplaria::words::MAX_NAME, "The copy's name in the project (default: the kind's).")),
                     ("expect_version", int(0, u64::MAX >> 11, "The copy's current version, to overwrite it (0: it must not exist yet).")),
+                    (
+                        "colors",
+                        Json::obj([
+                            ("type", Json::from("object")),
+                            ("maxProperties", Json::from(specula_exemplaria::kind::MAX_COLOR_OVERRIDES)),
+                            ("additionalProperties", Json::obj([("type", Json::from("string")), ("maxLength", Json::from(MAX_WORD))])),
+                            ("description", Json::from("Optional per-role colour overrides {role: \"#rrggbb\" | style_preset} (at most 32 entries) to create biome or species colour variants while keeping style.json material finish.")),
+                        ]),
+                    ),
+                    ("use_kind_colors", boolean("When true, bake each role's natural .kind.json default hex hint into the generated recipe while keeping style.json material finish (default false).")),
                 ],
                 &["name"],
             ),
@@ -666,12 +808,32 @@ pub fn definitions() -> Vec<ToolDef> {
 // A kind read as a recipe (the model library and the project's validation)
 // ---------------------------------------------------------------------------------------------
 
-/// The style's presets for a kind's roles ([`Style::role`]).
-struct ByStyle<'a>(&'a Style);
+/// The style's presets for a kind's roles ([`Style::scoped_role`] for the kind's name and its
+/// stream origin, falling back to unscoped [`Style::role`]).
+struct ByStyle<'a> {
+    style: &'a Style,
+    kind: &'a str,
+    origin: Option<&'a str>,
+}
+
+impl<'a> ByStyle<'a> {
+    fn for_resolved(style: &'a Style, r: &'a Resolved) -> Self {
+        let origin = r.stream_key();
+        Self { style, kind: &r.kind.name, origin: (origin != r.kind.name).then_some(origin) }
+    }
+}
 
 impl Roles for ByStyle<'_> {
     fn preset(&self, role: &str, hint: &str) -> Result<String, String> {
-        self.0.role(role, Some(hint)).map(str::to_string).map_err(|e| e.to_string())
+        if let Some(p) = self.style.scoped_role(self.kind, role) {
+            return Ok(p.to_string());
+        }
+        if let Some(origin) = self.origin {
+            if let Some(p) = self.style.scoped_role(origin, role) {
+                return Ok(p.to_string());
+            }
+        }
+        self.style.role(role, Some(hint)).map(str::to_string).map_err(|e| e.to_string())
     }
 }
 
@@ -743,7 +905,7 @@ fn resolved(text: &str, base_text: &dyn Fn(&str) -> Option<String>, file: Option
 /// `<name>.kind`).
 pub fn expand_for_build(text: &str, library: &BTreeMap<String, String>, seed: Option<u64>, style: &Style, from: &str) -> Result<(String, Option<String>), RecipeError> {
     let r = resolved(text, &|b| library.get(&format!("{b}.kind")).cloned(), file_stem(from))?;
-    let x = expand(&r, seed, &ByStyle(style), from).map_err(|e| recipe_error(&e))?;
+    let x = expand(&r, seed, &ByStyle::for_resolved(style, &r), from).map_err(|e| recipe_error(&e))?;
     Ok((x.recipe, x.anims))
 }
 
@@ -772,7 +934,7 @@ impl specula_model::Specimens for FolderKinds<'_> {
             )
         })?;
         let r = resolved(text, &|b| self.library.get(&format!("{b}.kind")).cloned(), Some(name))?;
-        expand(&r, Some(seed), &ByStyle(style), &format!("{} ({name})", self.from)).map(|x| x.recipe).map_err(|e| recipe_error(&e))
+        expand(&r, Some(seed), &ByStyle::for_resolved(style, &r), &format!("{} ({name})", self.from)).map(|x| x.recipe).map_err(|e| recipe_error(&e))
     }
 }
 
@@ -780,7 +942,7 @@ impl specula_model::Specimens for FolderKinds<'_> {
 /// `base_text`), and written at its mean in `style` (every role resolved). Its mean recipe.
 pub fn check_kind(text: &str, base_text: &dyn Fn(&str) -> Option<String>, style: &Style, from: &str) -> Result<String, RecipeError> {
     let r = resolved(text, base_text, file_stem(from))?;
-    expand(&r, None, &ByStyle(style), from).map(|x| x.recipe).map_err(|e| recipe_error(&e))
+    expand(&r, None, &ByStyle::for_resolved(style, &r), from).map(|x| x.recipe).map_err(|e| recipe_error(&e))
 }
 
 #[cfg(test)]

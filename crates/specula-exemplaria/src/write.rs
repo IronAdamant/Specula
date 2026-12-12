@@ -663,10 +663,49 @@ impl Writing<'_> {
         self.bones.push(Json::obj(o));
     }
 
+    /// Explicit per-role colour override (`kind.colors`), else the kind's/plan's hex hint when
+    /// `kind.use_kind_colors` is enabled; `None` keeps pure `style.json` material colours.
+    fn color_override(&self, role: &str) -> Option<&str> {
+        if let Some(c) = self.resolved.kind.colors.get(role) {
+            return Some(c.as_str());
+        }
+        if self.resolved.kind.use_kind_colors {
+            if let Some(h) = self.resolved.kind.roles.get(role) {
+                return Some(h.as_str());
+            }
+            if let Some(def) = self.resolved.plan.roles().iter().find(|r| r.name == role) {
+                return Some(def.hint);
+            }
+        }
+        None
+    }
+
+    /// Optional `"palette"` map for `"op": "body_plan"` when `colors` or `use_kind_colors` sets
+    /// any role override; `None` keeps default recipes byte-identical.
+    fn resolve_palette_map(&self, role_names: &[&str]) -> Option<Json> {
+        let mut pairs: Vec<(&str, Json)> = Vec::new();
+        for &r in role_names {
+            if let Some(c) = self.color_override(r) {
+                pairs.push((r, Json::from(c)));
+            }
+        }
+        for (r, c) in &self.resolved.kind.colors {
+            if !role_names.contains(&r.as_str()) {
+                pairs.push((r.as_str(), Json::from(c.as_str())));
+            }
+        }
+        (!pairs.is_empty()).then(|| Json::obj(pairs))
+    }
+
     /// A recipe part: a shape and its ops, drawn in a role, moved by `bone`.
     pub fn part(&mut self, name: &str, role: &str, bone: &str, shape: Json, ops: Vec<Json>) -> Result<(), Error> {
         let material = self.material(role)?;
-        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material)), ("bones", Json::from(bone)), ("shape", shape)];
+        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material))];
+        if let Some(c) = self.color_override(role) {
+            o.push(("color", Json::from(c)));
+        }
+        o.push(("bones", Json::from(bone)));
+        o.push(("shape", shape));
         if !ops.is_empty() {
             o.push(("ops", Json::Arr(ops)));
         }
@@ -685,7 +724,24 @@ impl Writing<'_> {
         more: Vec<(&'static str, Json)>,
     ) -> Result<(), Error> {
         let material = self.material(role)?;
-        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material)), ("shape", shape)];
+        let color_ov = self.color_override(role).map(str::to_owned);
+        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material))];
+        if let Some(c) = &color_ov {
+            if !more.iter().any(|(k, _)| *k == "color") {
+                o.push(("color", Json::from(c.as_str())));
+            }
+        }
+        o.push(("shape", shape));
+        let mut ops = ops;
+        if let Some(c) = &color_ov {
+            if self.resolved.kind.colors.contains_key(role) {
+                for op in &mut ops {
+                    if op.get("op").and_then(Json::as_str) == Some("color") {
+                        op.set("color", Json::from(c.as_str()));
+                    }
+                }
+            }
+        }
         if !ops.is_empty() {
             o.push(("ops", Json::Arr(ops)));
         }
@@ -699,7 +755,25 @@ impl Writing<'_> {
     /// whose parts are all generated writes no rig.
     pub fn generated(&mut self, name: &str, role: &str, generate: Json, more: Vec<(&'static str, Json)>) -> Result<(), Error> {
         let material = self.material(role)?;
-        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material)), ("generate", generate)];
+        let mut generate = generate;
+        if generate.get("op").and_then(Json::as_str) == Some("tree") {
+            let mut colors = Vec::new();
+            for r in ["bark", "leaf"] {
+                if let Some(c) = self.color_override(r) {
+                    colors.push((r, Json::from(c)));
+                }
+            }
+            if !colors.is_empty() {
+                generate.set("colors", Json::obj(colors));
+            }
+        }
+        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material))];
+        if let Some(c) = self.color_override(role) {
+            if !more.iter().any(|(k, _)| *k == "color") {
+                o.push(("color", Json::from(c)));
+            }
+        }
+        o.push(("generate", generate));
         o.extend(more);
         self.parts.push(Json::obj(o));
         Ok(())
@@ -745,6 +819,19 @@ impl Writing<'_> {
     /// Writes one `"op": "homo_body"` part drawn in `role` with its parametric corpus shape spec.
     pub fn homo_body_part(&mut self, name: &str, role: &str, shape: Json) -> Result<(), Error> {
         let material = self.material(role)?;
+        let mut shape = shape;
+        let skin_ov = self.color_override("skin").map(str::to_owned);
+        let eye_ov = self.color_override("eye").map(str::to_owned);
+        if skin_ov.is_some() || eye_ov.is_some() {
+            let mut cmap = shape.get("colors").cloned().unwrap_or_else(|| Json::obj(std::iter::empty::<(&str, Json)>()));
+            if let Some(c) = skin_ov {
+                cmap.set("skin", Json::from(c));
+            }
+            if let Some(c) = eye_ov {
+                cmap.set("iris", Json::from(c));
+            }
+            shape.set("colors", cmap);
+        }
         self.parts.push(Json::obj([
             ("name", Json::from(name)),
             ("material", Json::from(material)),
@@ -805,6 +892,9 @@ impl Writing<'_> {
         if !role_names.is_empty() {
             shape.push(("roles", self.resolve_roles_map(role_names)?));
         }
+        if let Some(palette) = self.resolve_palette_map(role_names) {
+            shape.push(("palette", palette));
+        }
         let mut o = vec![
             ("name", Json::from(name)),
             ("material", Json::from(material)),
@@ -848,6 +938,9 @@ impl Writing<'_> {
         }
         if !role_names.is_empty() {
             shape.push(("roles", self.resolve_roles_map(role_names)?));
+        }
+        if let Some(palette) = self.resolve_palette_map(role_names) {
+            shape.push(("palette", palette));
         }
         let mut o = vec![
             ("name", Json::from(name)),

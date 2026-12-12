@@ -902,6 +902,17 @@ impl StepJob for BakeJob {
     }
 }
 
+/// Sprite-bake neutral lighting rig: derived from [`specula_studio::rules::neutral_rig`] with
+/// calmer highlight headroom (~17% softer key, ~11% softer ambient) so light skin tones retain
+/// clear facial and torso modeling without darkening metallic or dark sprites.
+pub(crate) fn neutral_rig() -> Rig {
+    Rig {
+        key_intensity: 1.32,
+        ambient_intensity: 0.40,
+        ..specula_studio::rules::neutral_rig()
+    }
+}
+
 /// The style files beside the build, read on a worker: the rig, the palette (pixel art) and
 /// what the light is called (`project` falls back to `neutral`, said).
 pub(crate) fn read_look(root: &std::path::Path, style: &std::path::Path, req: &Request) -> Result<Look, ToolOutput> {
@@ -918,7 +929,7 @@ pub(crate) fn read_look(root: &std::path::Path, style: &std::path::Path, req: &R
         None
     };
     let (rig, light) = match req.light {
-        super::Light::Neutral => (specula_studio::rules::neutral_rig(), "neutral".to_owned()),
+        super::Light::Neutral => (neutral_rig(), "neutral".to_owned()),
         super::Light::Project => {
             let parsed = style_toml.as_ref().and_then(|p| crate::project::read_text(p).ok().map(|(t, _)| t).map(|t| (p, t))).map(|(p, t)| {
                 let lookup = |name: &str| style.as_ref().and_then(|s| s.palette.get(name)).map(|c| [c[0], c[1], c[2]]);
@@ -929,7 +940,7 @@ pub(crate) fn read_look(root: &std::path::Path, style: &std::path::Path, req: &R
                 Some(Err(e)) => return Err(err("style_invalid", format!("the project's light is its style.toml's [stage] rig, and the style.toml does not parse: {}", e.message))),
                 None => {
                     notes.push("light: no style.toml beside the recipe or above it, so the neutral rig lit it".to_owned());
-                    (specula_studio::rules::neutral_rig(), "neutral (no style.toml)".to_owned())
+                    (neutral_rig(), "neutral (no style.toml)".to_owned())
                 }
             }
         }

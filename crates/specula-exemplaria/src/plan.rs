@@ -250,6 +250,14 @@ pub fn resolve_among(kind: &Kind, base: Option<&Kind>, plans: &[&'static dyn Pla
     if merged.roles.len() > crate::kind::MAX_ROLES {
         return Err(Error::new("too_many", "roles", format!("{} roles with the base's; at most {}", merged.roles.len(), crate::kind::MAX_ROLES)));
     }
+    for k in merged.colors.keys() {
+        if !roles.contains(&k.as_str()) {
+            return Err(unknown("unknown_name", format!("colors.{k}"), "a role of this plan", k, &roles));
+        }
+    }
+    if merged.colors.len() > crate::kind::MAX_COLOR_OVERRIDES {
+        return Err(Error::new("too_many", "colors", format!("{} colour overrides; at most {}", merged.colors.len(), crate::kind::MAX_COLOR_OVERRIDES)));
+    }
     let options: Vec<&str> = plan.options().iter().map(|o| o.name).collect();
     for (k, v) in &merged.options {
         let Some(def) = plan.options().iter().find(|o| o.name == k) else {

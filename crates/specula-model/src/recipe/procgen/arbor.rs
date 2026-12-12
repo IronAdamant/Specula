@@ -29,6 +29,7 @@ pub(in crate::recipe) const TREE: &[Field] = &[
     o("flare_height", Num),
     o("leaves", Obj(LEAVES)),
     o("materials", Obj(MATERIALS)),
+    o("colors", ColorMap),
 ];
 
 impl Gen<'_, '_> {
@@ -97,12 +98,18 @@ impl Gen<'_, '_> {
         // Every tube and every card is whole by its own construction and shares no point with
         // another: meshed with the exact weld only (the 10 µm grid joined two tubes 16 µm apart).
         let exact = |p: BuiltPart| BuiltPart { weld: crate::shape::Weld::Exact, ..p };
+        let color_override = |role: &str| -> Option<Rgba> {
+            c.sub(n, "colors").and_then(|cm| cm.get(role)).and_then(|v| match v {
+                Val::Str(s) => resolve_style_color(self.params.style, s),
+                _ => None,
+            })
+        };
         let bark = mat_of("bark")?;
-        let colour = Some(self.material_color(&bark));
+        let colour = Some(color_override("bark").unwrap_or_else(|| self.material_color(&bark)));
         out.push(exact(self.piece(wood, &bark, colour)));
         if cards.triangle_count() > 0 {
             let leaf = mat_of("leaf")?;
-            let colour = Some(self.material_color(&leaf));
+            let colour = Some(color_override("leaf").unwrap_or_else(|| self.material_color(&leaf)));
             out.push(exact(self.piece(cards, &leaf, colour)));
         }
         let round = |x: f64| Json::Num(dmath::round_f64(x * 1e5) / 1e5);
