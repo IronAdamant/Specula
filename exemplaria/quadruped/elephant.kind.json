@@ -32,6 +32,22 @@
       "share": 0.78,
       "source": "Larramendi 2016 SOM Loxodonta africana femur 0.980-1.258 + tibia 0.585-0.788 m plus pes (research C1 1.12)"
     },
+    "fore_upper_share": {
+      "share": 0.425,
+      "own": "anchored to Larramendi 2016 SOM Loxodonta africana Jumbo H 1091, U 1037 mm with manus ~0.50 radius (research C1 1.12)"
+    },
+    "fore_lower_share": {
+      "share": 0.405,
+      "own": "anchored to Larramendi 2016 SOM Loxodonta africana Jumbo ulna 1037 mm leaving columnar manus = 0.170 (research C1 1.12)"
+    },
+    "hind_upper_share": {
+      "share": 0.515,
+      "own": "anchored to Larramendi 2016 SOM Loxodonta africana Jumbo F 1258, T 788 mm (F/T = 1.60) with pes estimated (research C1 1.12)"
+    },
+    "hind_lower_share": {
+      "share": 0.325,
+      "own": "anchored to Larramendi 2016 SOM Loxodonta africana Jumbo tibia 788 mm leaving columnar pes = 0.160 (research C1 1.12)"
+    },
     "leg_girth": {
       "share": 0.185,
       "own": "columnar African elephant limb diameter anchored to Chapman et al. 2016 Asian elephant (Elephas maximus) foot circumference ~1.17-1.25 m over ~2.3 m SH (research R7-5 X10)"

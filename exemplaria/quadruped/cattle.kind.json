@@ -44,6 +44,22 @@
       "share": 0.81,
       "source": "Gidney 2013 Table 2:5a Bos taurus femur and tibia proportions relative to standing height (research C1 1.7)"
     },
+    "fore_upper_share": {
+      "share": 0.355,
+      "own": "radius is absent from Gidney 2013 Table 2:5a (which lists H 284.8 and MC 169.6 mm); stocky unguligrade forelimb share"
+    },
+    "fore_lower_share": {
+      "share": 0.385,
+      "own": "radius is absent from Gidney 2013 Table 2:5a; stocky unguligrade forearm share leaving MC = 0.260"
+    },
+    "hind_upper_share": {
+      "share": 0.404,
+      "source": "Gidney 2013 Table 2:5a three Bos taurus bulls mean femur 349.2 / (349.2 + 316.7 + 198.5) mm = 0.404 (research C1 1.7)"
+    },
+    "hind_lower_share": {
+      "share": 0.366,
+      "source": "Gidney 2013 Table 2:5a three Bos taurus bulls mean tibia 316.7 / (349.2 + 316.7 + 198.5) mm = 0.366; MT = 0.230 (research C1 1.7)"
+    },
     "leg_girth": { "share": 0.125, "own": "sturdy weight-bearing bovine limbs" },
     "neck_length": { "share": 0.32, "own": "heavy short grazing bovine neck" },
     "neck_rise": { "share": 0.28, "own": "low horizontal bovine head carriage" },

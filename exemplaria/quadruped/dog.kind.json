@@ -44,6 +44,22 @@
       "share": 0.88,
       "source": "Humphries et al. 2020 Table S5 Labrador femur 35.5% + tibia 33.6% + metatarsal 18.8% of withers (research R7-5 X13)"
     },
+    "fore_upper_share": {
+      "share": 0.387,
+      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.52 / (30.52 + 36.95 + 11.42) = 0.387 (research R7-5 X13)"
+    },
+    "fore_lower_share": {
+      "share": 0.468,
+      "source": "Humphries et al. 2020 Table S5 Labrador radius 36.95 / (30.52 + 36.95 + 11.42) = 0.468; MC = 0.145 (research R7-5 X13)"
+    },
+    "hind_upper_share": {
+      "share": 0.404,
+      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.47 / (35.47 + 33.56 + 18.79) = 0.404 (research R7-5 X13)"
+    },
+    "hind_lower_share": {
+      "share": 0.382,
+      "source": "Humphries et al. 2020 Table S5 Labrador tibia 33.56 / (35.47 + 33.56 + 18.79) = 0.382; MT = 0.214 (research R7-5 X13)"
+    },
     "leg_girth": {
       "share": 0.13,
       "own": "solid muscular bone and limb thickness of a medium retriever"

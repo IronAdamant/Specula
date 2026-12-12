@@ -210,6 +210,128 @@ fn all_14_quadrupeds_build_watertight_zero_turned_across_lods() {
     assert!(problems.is_empty(), "quadruped build problems:\n  {}", problems.join("\n  "));
 }
 
+/// Verifies that every built Stage Q quadruped specimen's actual rig bone lengths and per-segment
+/// shares match its drawn `.kind.json` numbers (`fore_leg_length`, `hind_leg_length`,
+/// `fore_upper_share`, `fore_lower_share`, `hind_upper_share`, `hind_lower_share`, `body_length`,
+/// `neck_length`, `head_length`, `tail_length`) within <= 1.0% across smallest, mean, and largest
+/// seeds, that `withers_built` matches the actual built dorsal shoulder mesh geometry (never
+/// echoing `withers_height`), and that `grey_wolf` matches C1 §1.13a (Samuels 2013) within <= 1.0%.
+#[test]
+fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
+    let mut problems = Vec::new();
+    for &name in ALL_SPECIES {
+        let entry = library::entry(name).unwrap();
+        let resolved = entry.resolved().unwrap();
+        let style = style_for(&resolved);
+
+        for seed in size_extremes(&resolved) {
+            let x = expand(&resolved, seed, &ByStyle(&style), &entry.from())
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} expand: {e}"));
+            let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) })
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} build: {e}"));
+            let rig = model.rig.as_ref().expect("rig");
+            let spec = &x.specimen;
+
+            let bone = |bn: &str| {
+                rig.bones
+                    .iter()
+                    .find(|b| b.name == bn)
+                    .unwrap_or_else(|| panic!("{name}: missing bone '{bn}'"))
+            };
+            let blen = |bn: &str| -> f64 {
+                let b = bone(bn);
+                let dx = f64::from(b.tail[0] - b.head[0]);
+                let dy = f64::from(b.tail[1] - b.head[1]);
+                let dz = f64::from(b.tail[2] - b.head[2]);
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            };
+            let mut check = |metric: &str, got: f64, want: f64, tol: f64| {
+                let err = (got - want).abs() / want.max(1e-9);
+                if err > tol {
+                    problems.push(format!(
+                        "{name} seed {seed:?} {metric}: got {got:.5} vs drawn {want:.5} (err {:.2}% > {:.2}%)",
+                        err * 100.0,
+                        tol * 100.0
+                    ));
+                }
+            };
+            let norm_shares = |u: f64, l: f64| -> [f64; 3] {
+                let d = (1.0 - u - l).max(0.08);
+                let s = u + l + d;
+                [u / s, l / s, d / s]
+            };
+
+            let fll = spec.get("fore_leg_length");
+            let hll = spec.get("hind_leg_length");
+            let f_sh = norm_shares(spec.get("fore_upper_share"), spec.get("fore_lower_share"));
+            let h_sh = norm_shares(spec.get("hind_upper_share"), spec.get("hind_lower_share"));
+            for side in ["l", "r"] {
+                let fu = blen(&format!("front_upper_{side}"));
+                let fl = blen(&format!("front_lower_{side}"));
+                let fp = blen(&format!("front_paw_{side}"));
+                let fl_got = fu + fl + fp;
+                let hu = blen(&format!("hind_upper_{side}"));
+                let hl = blen(&format!("hind_lower_{side}"));
+                let hp = blen(&format!("hind_paw_{side}"));
+                let hl_got = hu + hl + hp;
+
+                check(&format!("fore_leg_{side}"), fl_got, fll, 0.010);
+                check(&format!("hind_leg_{side}"), hl_got, hll, 0.010);
+                check(&format!("front_upper_{side}_share"), fu / fl_got, f_sh[0], 0.010);
+                check(&format!("front_lower_{side}_share"), fl / fl_got, f_sh[1], 0.010);
+                check(&format!("front_paw_{side}_share"), fp / fl_got, f_sh[2], 0.010);
+                check(&format!("hind_upper_{side}_share"), hu / hl_got, h_sh[0], 0.010);
+                check(&format!("hind_lower_{side}_share"), hl / hl_got, h_sh[1], 0.010);
+                check(&format!("hind_paw_{side}_share"), hp / hl_got, h_sh[2], 0.010);
+            }
+
+            let bl = spec.get("body_length");
+            let trunk_z = f64::from(bone("chest").tail[2] - bone("tail_base").head[2]);
+            check("body_length", trunk_z, bl, 0.010);
+            check("neck_length", blen("neck"), spec.get("neck_length"), 0.010);
+            check("head_length", blen("head"), spec.get("head_length"), 0.010);
+            check("tail_length", blen("tail_base") + blen("tail_tip"), spec.get("tail_length"), 0.010);
+
+            // `withers_built` must come from actual built shoulder trunk geometry (never echo `withers_height`).
+            let withers_fact = x
+                .facts
+                .iter()
+                .find(|(k, _, _)| k == "withers_built")
+                .map(|(_, v, _)| *v)
+                .unwrap_or_else(|| panic!("{name}: missing withers_built fact"));
+            let drawn_h = spec.size.value;
+            check("withers_built_vs_drawn", withers_fact, drawn_h, 0.020);
+            if (withers_fact - drawn_h).abs() <= 1e-6 {
+                problems.push(format!("{name} seed {seed:?}: withers_built ({withers_fact:.5}) echoes drawn withers_height ({drawn_h:.5})"));
+            }
+            let z_row7 = 0.36 * bl;
+            let mesh_withers = model.lods[0]
+                .positions
+                .iter()
+                .filter(|v| v[0].abs() < 1e-3 && (f64::from(v[2]) - z_row7).abs() < 0.03 * bl)
+                .map(|v| f64::from(v[1]))
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(mesh_withers.is_finite(), "{name} seed {seed:?}: no shoulder midline vertex found near z={z_row7:.4}");
+            check("withers_built_vs_mesh", withers_fact, mesh_withers, 0.005);
+
+            if name == "grey_wolf" && seed.is_none() {
+                // Samuels 2013 C1 §1.13a Canis lupus: H 212.12, R 210.94, MC3 89.29; F 229.54, T 233.71, MT3 98.57.
+                let fu = blen("front_upper_l");
+                let fl = blen("front_lower_l");
+                let fp = blen("front_paw_l");
+                let hu = blen("hind_upper_l");
+                let hl = blen("hind_lower_l");
+                let hp = blen("hind_paw_l");
+                check("wolf_R/H_vs_C1_1_13", fl / fu, 210.94 / 212.12, 0.010);
+                check("wolf_T/F_vs_C1_1_13", hl / hu, 233.71 / 229.54, 0.010);
+                check("wolf_MC3_share_vs_C1_1_13", fp / (fu + fl + fp), 89.29 / (212.12 + 210.94 + 89.29), 0.010);
+                check("wolf_MT3_share_vs_C1_1_13", hp / (hu + hl + hp), 98.57 / (229.54 + 233.71 + 98.57), 0.010);
+            }
+        }
+    }
+    assert!(problems.is_empty(), "quadruped bone-length fidelity problems ({}):\n  {}", problems.len(), problems.join("\n  "));
+}
+
 #[test]
 fn all_14_quadrupeds_pass_motion_checks_at_smallest_mean_largest() {
     let rules = MotionRules::default();

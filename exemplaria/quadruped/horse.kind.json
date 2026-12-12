@@ -44,6 +44,22 @@
       "share": 0.86,
       "source": "Kilbourne and Hoffman 2013 HLL 1.339 m; Moller 2017 F 42.2 + T 46.2 + MT 37.7 cm (research C1 1.5)"
     },
+    "fore_upper_share": {
+      "share": 0.311,
+      "source": "Moller 2017 Tabla 1 Equus caballus (n=194) humerus 30.85 / (30.85 + 37.24 + 31.03) cm = 0.311 (research C1 1.5)"
+    },
+    "fore_lower_share": {
+      "share": 0.376,
+      "source": "Moller 2017 Tabla 1 Equus caballus (n=194) radius 37.24 / (30.85 + 37.24 + 31.03) cm = 0.376; MC = 0.313 (research C1 1.5)"
+    },
+    "hind_upper_share": {
+      "share": 0.334,
+      "source": "Moller 2017 Tabla 1 Equus caballus (n=194) femur 42.16 / (42.16 + 46.22 + 37.74) cm = 0.334 (research C1 1.5)"
+    },
+    "hind_lower_share": {
+      "share": 0.366,
+      "source": "Moller 2017 Tabla 1 Equus caballus (n=194) tibia 46.22 / (42.16 + 46.22 + 37.74) cm = 0.366; MT = 0.300 (research C1 1.5)"
+    },
     "leg_girth": {
       "share": 0.105,
       "own": "slender cursorial equine legs tapering to narrow cannon bones and solid hooves"

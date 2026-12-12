@@ -14,7 +14,7 @@ use crate::plan::{
     MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit,
 };
 use crate::write::{BodyPlanBuilder, BranchBuilder, Writing};
-use specula_core::Json;
+use specula_core::{dmath, Json};
 
 /// The quadruped plan.
 pub static PLAN: Quadruped = Quadruped;
@@ -84,6 +84,42 @@ const NUMBERS: &[NumberDef] = &[
         traits: &[("legs", 1.0)],
         range: [0.015, 20.0],
         about: "straightened hindlimb length from hip joint to paw/hoof tip",
+    },
+    NumberDef {
+        name: "fore_upper_share",
+        unit: Unit::Ratio,
+        share: 0.414,
+        exponent: 0.0,
+        traits: &[],
+        range: [0.22, 0.56],
+        about: "humerus share of fore_leg_length (distal metapodial/paw takes 1 - fore_upper_share - fore_lower_share)",
+    },
+    NumberDef {
+        name: "fore_lower_share",
+        unit: Unit::Ratio,
+        share: 0.412,
+        exponent: 0.0,
+        traits: &[],
+        range: [0.22, 0.54],
+        about: "radius/ulna share of fore_leg_length",
+    },
+    NumberDef {
+        name: "hind_upper_share",
+        unit: Unit::Ratio,
+        share: 0.409,
+        exponent: 0.0,
+        traits: &[],
+        range: [0.22, 0.58],
+        about: "femur share of hind_leg_length (distal metatarsal/paw takes 1 - hind_upper_share - hind_lower_share)",
+    },
+    NumberDef {
+        name: "hind_lower_share",
+        unit: Unit::Ratio,
+        share: 0.416,
+        exponent: 0.0,
+        traits: &[],
+        range: [0.22, 0.54],
+        about: "tibia share of hind_leg_length",
     },
     NumberDef {
         name: "leg_girth",
@@ -363,6 +399,8 @@ struct Dim {
     rw: f64,
     fll: f64,
     hll: f64,
+    fore_shares: [f64; 3],
+    hind_shares: [f64; 3],
     lg: f64,
     nl: f64,
     n_rise: f64,
@@ -418,6 +456,120 @@ fn lerp3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+fn leg_shares(upper: f64, lower: f64) -> [f64; 3] {
+    let distal = (1.0 - upper - lower).max(0.08);
+    let sum = upper + lower + distal;
+    [upper / sum, lower / sum, distal / sum]
+}
+
+/// Solves an exact 3-segment upright leg `(p0, p1, p2, p3)` in world metres where:
+/// - `dist3(p0, p1) == s1 * total`, `dist3(p1, p2) == s2 * total`, `dist3(p2, p3) == s3 * total`
+/// - `p3[1] == y0` (exact ground contact)
+/// - `bend_sign = -1.0` bends elbow backward (`-Z`); `+1.0` bends stifle/knee forward (`+Z`).
+/// Returns `(joints, actual_y_joint_above_y0)`.
+#[allow(clippy::too_many_arguments)]
+fn solve_upright_leg(
+    x0: f64,
+    x_foot: f64,
+    z0: f64,
+    y0: f64,
+    y_j_want: f64,
+    total: f64,
+    shares: [f64; 3],
+    paw_dy_frac: f64,
+    foot_z_off: f64,
+    max_straight: f64,
+    bend_sign: f64,
+) -> ([[f64; 3]; 4], f64) {
+    let l1 = shares[0] * total;
+    let l2 = shares[1] * total;
+    let l3 = shares[2] * total;
+
+    let dy3 = paw_dy_frac * l3;
+    let dz3 = (l3 * l3 - dy3 * dy3).max(0.0).sqrt();
+    let p3 = [x_foot, y0, z0 + foot_z_off];
+    let p2 = [x_foot, y0 + dy3, p3[2] - dz3];
+
+    let dx02 = x_foot - x0;
+    let dz02 = p2[2] - z0;
+    let horiz2 = dx02 * dx02 + dz02 * dz02;
+
+    let d_max = (l1 + l2) * max_straight;
+    let d_min = ((l1 - l2).abs() + 0.14 * (l1 + l2)).min(0.80 * d_max);
+    let dy_max = (d_max * d_max - horiz2).max(0.0004 * total * total).sqrt();
+    let dy_min = (d_min * d_min - horiz2).max(0.0).sqrt();
+    let y_j = y_j_want.clamp(dy3 + dy_min, dy3 + dy_max);
+    let p0 = [x0, y0 + y_j, z0];
+
+    let v = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+    let d_len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+    let u = [v[0] / d_len, v[1] / d_len, v[2] / d_len];
+    // Lateral normal `m` roughly `+X`, orthogonal to `u`, and in-plane forward normal `w = u x m`.
+    let mx = 1.0 - u[0] * u[0];
+    let my = -u[0] * u[1];
+    let mz = -u[0] * u[2];
+    let ml = (mx * mx + my * my + mz * mz).sqrt().max(1e-9);
+    let m = [mx / ml, my / ml, mz / ml];
+    let w = [
+        u[1] * m[2] - u[2] * m[1],
+        u[2] * m[0] - u[0] * m[2],
+        u[0] * m[1] - u[1] * m[0],
+    ];
+
+    let a = ((l1 * l1 + d_len * d_len - l2 * l2) / (2.0 * d_len)).clamp(-l1, l1);
+    let h_tri = (l1 * l1 - a * a).max(0.0).sqrt();
+    let p1 = [
+        p0[0] + a * u[0] + bend_sign * h_tri * w[0],
+        p0[1] + a * u[1] + bend_sign * h_tri * w[1],
+        p0[2] + a * u[2] + bend_sign * h_tri * w[2],
+    ];
+    ([p0, p1, p2, p3], y_j)
+}
+
+/// Solves an exact 3-segment sprawling reptile leg `(p0, p1, p2, p3)` where each segment hits its
+/// exact drawn share `shares * total` and `p3[1] == y0`. Returns `(joints, actual_y_joint)`.
+#[allow(clippy::too_many_arguments)]
+fn solve_sprawl_leg(
+    x0: f64,
+    z0: f64,
+    y0: f64,
+    y_j_want: f64,
+    total: f64,
+    shares: [f64; 3],
+    is_fore: bool,
+) -> ([[f64; 3]; 4], f64) {
+    let l1 = shares[0] * total;
+    let l2 = shares[1] * total;
+    let l3 = shares[2] * total;
+    // Upper limb extends laterally outward, slightly upward, and slightly back (fore) / forward (hind).
+    let (ux, uy, uz) = (0.916, 0.140, if is_fore { -0.376 } else { 0.376 });
+    let ul = (ux * ux + uy * uy + uz * uz).sqrt();
+    let dy1 = l1 * uy / ul;
+    // Keep elbow/knee cleanly within exact reach of both `l2` and `l3` down to `y = y0`.
+    let y_j_hi = (0.86 * l2 + 0.72 * l3 - dy1).max(0.18 * total);
+    let y_j_lo = (0.14 * total).min(y_j_hi);
+    let y_j = y_j_want.clamp(y_j_lo, y_j_hi);
+    let p0 = [x0, y0 + y_j, z0];
+    let p1 = [p0[0] + l1 * ux / ul, p0[1] + dy1, p0[2] + l1 * uz / ul];
+
+    // Shin descends steeply to ankle height `y2` within exact reach of both `l2` and `l3`.
+    let y2_lo = y0 + 0.22 * l3;
+    let y2_hi = (y0 + 0.80 * l3).min(p1[1] - 0.15 * l2).max(y2_lo);
+    let y2_init = (y0 + 0.42 * l3).clamp(y2_lo, y2_hi);
+    let dy2 = (p1[1] - y2_init).clamp(0.10 * l2, 0.94 * l2);
+    let y2 = (p1[1] - dy2).clamp(y2_lo, y0 + 0.88 * l3);
+    let dy2_eff = (p1[1] - y2).min(0.98 * l2);
+    let dr2 = (l2 * l2 - dy2_eff * dy2_eff).max(0.0).sqrt();
+    let (s2x, s2z) = if is_fore { (0.68, 0.733) } else { (0.68, -0.733) };
+    let p2 = [p1[0] + dr2 * s2x, y2, p1[2] + dr2 * s2z];
+
+    // Foot descends from `p2` forward+outward to exact ground `y = y0`.
+    let dy3 = (p2[1] - y0).min(0.98 * l3);
+    let dr3 = (l3 * l3 - dy3 * dy3).max(0.0).sqrt();
+    let p3 = [p2[0] + dr3 * 0.36, y0, p2[2] + dr3 * 0.933];
+    ([p0, p1, p2, p3], y_j)
+}
+
 fn compute_landmarks(d: &Dim) -> Landmarks {
     let z_rump = -0.50 * d.bl;
     let z_hip = -0.34 * d.bl;
@@ -432,30 +584,80 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
     // (digitigrade, plantigrade bear) and sprawling reptiles have 4 forward toes.
     let has_digits = !unguli && !(planti && has_trunk);
 
-    // Standing joint height above ground (`y_sh`, `y_hip`), using natural anatomical rest flexion
-    // (`~6-12%` slack) so every mammal stands upright and graceful while IK still handles gallops.
-    let (y_sh, y_hip) = if sprawling {
+    // Target shoulder/hip standing height above ground (`y_sh_want`, `y_hip_want`) before exact
+    // 3-segment leg solve enforces `fore_total == d.fll` and `hind_total == d.hll` (< 0.1%).
+    let (y_sh_want, y_hip_want) = if sprawling {
         let min_leg = d.fll.min(d.hll);
-        let j = (0.58 * d.h).min(0.44 * min_leg).max(0.24 * d.h);
+        let j = (0.56 * d.h).min(0.42 * min_leg).max(0.24 * d.h);
         (j, j * 0.98)
     } else if unguli {
-        let ys = (d.fll / 1.055).clamp(0.54 * d.h, 0.80 * d.h);
-        let yh = (d.hll / 1.075).clamp(0.54 * d.h, 0.82 * d.h);
+        let ys = (0.94 * d.fll).clamp(0.54 * d.h, 0.84 * d.h);
+        let yh = (0.93 * d.hll).clamp(0.54 * d.h, 0.85 * d.h);
         (ys, yh)
     } else if planti && has_trunk {
         // Columnar elephant legs: nearly vertical pillars.
-        let ys = (d.fll / 1.035).clamp(0.52 * d.h, 0.74 * d.h);
-        let yh = (d.hll / 1.035).clamp(0.52 * d.h, 0.74 * d.h);
+        let ys = (0.92 * d.fll).clamp(0.52 * d.h, 0.76 * d.h);
+        let yh = (0.92 * d.hll).clamp(0.52 * d.h, 0.76 * d.h);
         (ys, yh)
     } else if planti {
-        let ys = (d.fll / 1.065).clamp(0.48 * d.h, 0.74 * d.h);
-        let yh = (d.hll / 1.070).clamp(0.48 * d.h, 0.76 * d.h);
+        let ys = (0.84 * d.fll).clamp(0.48 * d.h, 0.76 * d.h);
+        let yh = (0.84 * d.hll).clamp(0.48 * d.h, 0.78 * d.h);
         (ys, yh)
     } else {
-        // Digitigrade: athletic natural stance with ~10% folded slack for rotary gallop.
-        let ys = (d.fll / 1.090).clamp(0.50 * d.h, 0.80 * d.h);
-        let yh = (d.hll / 1.115).clamp(0.50 * d.h, 0.82 * d.h);
+        // Digitigrade: athletic natural stance with folded slack for gallop and lagomorph crouch.
+        let ys = (0.89 * d.fll).clamp(0.50 * d.h, 0.80 * d.h);
+        let yh = (0.88 * d.hll).clamp(0.50 * d.h, 0.82 * d.h);
         (ys, yh)
+    };
+
+    // Lateral leg centres cleanly outside midline and inside chest/rump breadth.
+    let fore_x = (0.36 * d.cw).max(0.55 * d.lg + 0.008 * d.ov);
+    let hind_x = (0.37 * d.rw).max(0.55 * d.lg + 0.008 * d.ov);
+
+    let (fore_joints, hind_joints, y_sh, y_hip, leg_x_max) = if sprawling {
+        let (fj, ys) = solve_sprawl_leg(fore_x, z_sh, d.y0, y_sh_want, d.fll, d.fore_shares, true);
+        let (hj, yh) = solve_sprawl_leg(hind_x, z_hip, d.y0, y_hip_want, d.hll, d.hind_shares, false);
+        (fj, hj, ys, yh, fj[3][0].max(hj[3][0]).max(fj[2][0]).max(hj[2][0]))
+    } else if unguli {
+        let (fj, ys) = solve_upright_leg(
+            fore_x, fore_x * 0.90, z_sh, d.y0, y_sh_want, d.fll,
+            d.fore_shares, 0.992, 0.02 * d.fll, 0.968, -1.0,
+        );
+        let (hj, yh) = solve_upright_leg(
+            hind_x, hind_x * 0.90, z_hip, d.y0, y_hip_want, d.hll,
+            d.hind_shares, 0.985, -0.03 * d.hll, 0.952, 1.0,
+        );
+        (fj, hj, ys, yh, fore_x.max(hind_x))
+    } else if planti && has_trunk {
+        let (fj, ys) = solve_upright_leg(
+            fore_x, fore_x * 0.95, z_sh, d.y0, y_sh_want, d.fll,
+            d.fore_shares, 0.65, 0.10 * d.fll, 0.955, -1.0,
+        );
+        let (hj, yh) = solve_upright_leg(
+            hind_x, hind_x * 0.95, z_hip, d.y0, y_hip_want, d.hll,
+            d.hind_shares, 0.65, 0.08 * d.hll, 0.955, 1.0,
+        );
+        (fj, hj, ys, yh, fore_x.max(hind_x))
+    } else if planti {
+        let (fj, ys) = solve_upright_leg(
+            fore_x, fore_x * 0.94, z_sh, d.y0, y_sh_want, d.fll,
+            d.fore_shares, 0.48, 0.12 * d.fll, 0.940, -1.0,
+        );
+        let (hj, yh) = solve_upright_leg(
+            hind_x, hind_x * 0.94, z_hip, d.y0, y_hip_want, d.hll,
+            d.hind_shares, 0.50, 0.08 * d.hll, 0.940, 1.0,
+        );
+        (fj, hj, ys, yh, fore_x.max(hind_x))
+    } else {
+        let (fj, ys) = solve_upright_leg(
+            fore_x, fore_x * 0.92, z_sh, d.y0, y_sh_want, d.fll,
+            d.fore_shares, 0.88, 0.05 * d.fll, 0.935, -1.0,
+        );
+        let (hj, yh) = solve_upright_leg(
+            hind_x, hind_x * 0.92, z_hip, d.y0, y_hip_want, d.hll,
+            d.hind_shares, 0.88, -0.02 * d.hll, 0.915, 1.0,
+        );
+        (fj, hj, ys, yh, fore_x.max(hind_x))
     };
 
     // Dorsal ridge reaches `withers_height` over the shoulders; subtle croup contour at the rump.
@@ -469,86 +671,6 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
         0.96
     };
     let y_back_hip = (d.y0 + d.h * croup_ratio).max(d.y0 + y_hip + 0.14 * d.cd);
-
-    // Lateral leg centres cleanly outside midline and inside chest/rump breadth.
-    let fore_x = (0.36 * d.cw).max(0.55 * d.lg + 0.008 * d.ov);
-    let hind_x = (0.37 * d.rw).max(0.55 * d.lg + 0.008 * d.ov);
-
-    let (fore_joints, hind_joints, leg_x_max) = if sprawling {
-        let f_out = 0.34 * d.fll;
-        let h_out = 0.34 * d.hll;
-        let fj = [
-            [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x + f_out, d.y0 + y_sh * 1.08, z_sh - 0.14 * d.fll],
-            [fore_x + f_out * 1.12, d.y0 + 0.22 * y_sh, z_sh + 0.02 * d.fll],
-            [fore_x + f_out * 1.28, d.y0, z_sh + 0.22 * d.fll],
-        ];
-        let hj = [
-            [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x + h_out, d.y0 + y_hip * 1.08, z_hip + 0.14 * d.hll],
-            [hind_x + h_out * 1.12, d.y0 + 0.22 * y_hip, z_hip - 0.02 * d.hll],
-            [hind_x + h_out * 1.28, d.y0, z_hip + 0.18 * d.hll],
-        ];
-        (fj, hj, fj[3][0].max(hj[3][0]))
-    } else if unguli {
-        let fj = [
-            [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.94, d.y0 + 0.62 * y_sh, z_sh - 0.10 * y_sh],
-            [fore_x * 0.90, d.y0 + 0.30 * y_sh, z_sh + 0.01 * y_sh],
-            [fore_x * 0.90, d.y0, z_sh + 0.02 * y_sh],
-        ];
-        let hj = [
-            [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.94, d.y0 + 0.65 * y_hip, z_hip + 0.10 * y_hip],
-            [hind_x * 0.90, d.y0 + 0.34 * y_hip, z_hip - 0.09 * y_hip],
-            [hind_x * 0.90, d.y0, z_hip - 0.04 * y_hip],
-        ];
-        (fj, hj, fore_x.max(hind_x))
-    } else if planti && has_trunk {
-        // Columnar elephant pillars: subtle anatomical elbow/knee angle for IK bend plane only.
-        let fj = [
-            [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.97, d.y0 + 0.54 * y_sh, z_sh - 0.07 * y_sh],
-            [fore_x * 0.95, d.y0 + 0.09 * y_sh, z_sh + 0.01 * y_sh],
-            [fore_x * 0.95, d.y0, z_sh + 0.11 * y_sh],
-        ];
-        let hj = [
-            [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.97, d.y0 + 0.54 * y_hip, z_hip + 0.07 * y_hip],
-            [hind_x * 0.95, d.y0 + 0.09 * y_hip, z_hip - 0.02 * y_hip],
-            [hind_x * 0.95, d.y0, z_hip + 0.08 * y_hip],
-        ];
-        (fj, hj, fore_x.max(hind_x))
-    } else if planti {
-        let fj = [
-            [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.96, d.y0 + 0.52 * y_sh, z_sh - 0.12 * y_sh],
-            [fore_x * 0.94, d.y0 + 0.08 * y_sh, z_sh + 0.01 * y_sh],
-            [fore_x * 0.94, d.y0, z_sh + 0.14 * y_sh],
-        ];
-        let hj = [
-            [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.96, d.y0 + 0.54 * y_hip, z_hip + 0.11 * y_hip],
-            [hind_x * 0.94, d.y0 + 0.09 * y_hip, z_hip - 0.06 * y_hip],
-            [hind_x * 0.94, d.y0, z_hip + 0.08 * y_hip],
-        ];
-        (fj, hj, fore_x.max(hind_x))
-    } else {
-        // Digitigrade: natural upright canine/feline forelimb, crisp Z-folded hind hock.
-        let fj = [
-            [fore_x, d.y0 + y_sh, z_sh],
-            [fore_x * 0.95, d.y0 + 0.58 * y_sh, z_sh - 0.13 * y_sh],
-            [fore_x * 0.92, d.y0 + 0.19 * y_sh, z_sh + 0.02 * y_sh],
-            [fore_x * 0.92, d.y0, z_sh + 0.07 * y_sh],
-        ];
-        let hj = [
-            [hind_x, d.y0 + y_hip, z_hip],
-            [hind_x * 0.95, d.y0 + 0.62 * y_hip, z_hip + 0.12 * y_hip],
-            [hind_x * 0.92, d.y0 + 0.25 * y_hip, z_hip - 0.12 * y_hip],
-            [hind_x * 0.92, d.y0, z_hip - 0.03 * y_hip],
-        ];
-        (fj, hj, fore_x.max(hind_x))
-    };
 
     let fore_total =
         dist3(fore_joints[0], fore_joints[1]) + dist3(fore_joints[1], fore_joints[2]) + dist3(fore_joints[2], fore_joints[3]);
@@ -634,6 +756,8 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
         rw: s.get("rump_width"),
         fll: s.get("fore_leg_length"),
         hll: s.get("hind_leg_length"),
+        fore_shares: leg_shares(s.get("fore_upper_share"), s.get("fore_lower_share")),
+        hind_shares: leg_shares(s.get("hind_upper_share"), s.get("hind_lower_share")),
         lg: s.get("leg_girth"),
         nl: s.get("neck_length"),
         n_rise: s.get("neck_rise"),
@@ -657,7 +781,7 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
     bp.ground_y(d.y0);
 
     add_bones(&mut bp, &d, &lm);
-    add_trunk(&mut bp, &d, &lm);
+    let withers_built = add_trunk(&mut bp, &d, &lm);
     add_legs(&mut bp, &d, &lm);
     add_tail(&mut bp, &d, &lm);
     add_ears_and_headgear(&mut bp, &d, &lm);
@@ -666,7 +790,7 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
     w.body_plan(&bp, "coat", &["coat", "underside", "eye", "claw"])?;
     write_clips(w, &d, &lm)?;
 
-    w.fact("withers_built", d.h, "m");
+    w.fact("withers_built", withers_built, "m");
     w.fact("hip_height", lm.y_hip, "m");
     w.fact("body_length", d.bl, "m");
     Ok(())
@@ -747,21 +871,32 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
 }
 
 fn tail_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3]) {
-    let y_start = lm.y_back_hip - 0.30 * d.cd;
+    // Exact root matches `add_bones` (`y_pelv + 0.04 * d.cd = lm.y_back_hip - 0.32 * d.cd`).
+    let y_start = lm.y_back_hip - 0.32 * d.cd;
     let z_start = lm.z_rump;
-    // Keep resting tail comfortably above ground so pelvis pitch and auto-crouch during fast
-    // gallops never dip the tail tip below `y = 0`.
+    // Keep resting tail comfortably above ground while preserving exact `0.5 * d.tl` per segment
+    // (`dist3(root, mid) + dist3(mid, tip) == d.tl` even when clamped to `floor_y`).
     let floor_y = d.y0 + if d.posture == "sprawling" { 0.14 * d.h } else { 0.34 * d.h } + d.tg * 0.55;
     let hang_low = d.posture == "unguligrade" || lm.has_trunk;
-    let (dy1, dz1, dy2, dz2) = match d.tail_carriage {
-        "high" => (0.24 * d.tl, -0.46 * d.tl, 0.50 * d.tl, -0.78 * d.tl),
-        "level" => (-0.06 * d.tl, -0.50 * d.tl, -0.14 * d.tl, -0.98 * d.tl),
-        "bob" => (0.12 * d.tl, -0.48 * d.tl, 0.04 * d.tl, -0.92 * d.tl),
-        _ if hang_low => (-0.42 * d.tl, -0.24 * d.tl, -0.84 * d.tl, -0.34 * d.tl),
-        _ => (-0.28 * d.tl, -0.40 * d.tl, -0.52 * d.tl, -0.74 * d.tl),
+    let (dy1_dir, dy2_dir) = match d.tail_carriage {
+        "high" => (0.46, 0.60),
+        "level" => (-0.12, -0.16),
+        "bob" => (0.24, -0.16),
+        _ if hang_low => (-0.82, -0.88),
+        _ => (-0.54, -0.56),
     };
-    let mid = [0.0, (y_start + dy1).max(floor_y), z_start + dz1];
-    let tip = [0.0, (y_start + dy2).max(floor_y), z_start + dz2];
+    let half = 0.5 * d.tl;
+    let y_mid = (y_start + half * dy1_dir).max(floor_y);
+    let dy1 = (y_mid - y_start).clamp(-0.98 * half, 0.98 * half);
+    let y_mid = y_start + dy1;
+    let dz1 = -(half * half - dy1 * dy1).max(0.0).sqrt();
+    let mid = [0.0, y_mid, z_start + dz1];
+
+    let y_tip = (y_mid + half * dy2_dir).max(floor_y);
+    let dy2 = (y_tip - y_mid).clamp(-0.98 * half, 0.98 * half);
+    let y_tip = y_mid + dy2;
+    let dz2 = -(half * half - dy2 * dy2).max(0.0).sqrt();
+    let tip = [0.0, y_tip, mid[2] + dz2];
     (mid, tip)
 }
 
@@ -779,7 +914,9 @@ fn trunk_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3], [f64; 3
 
 /// 18-row pure-quad trunk (rump rows 0..3, waist 4..5, chest 6..8, neck 9..10, skull 11..13,
 /// snout 14..17), leaving non-overlapping interior patches for legs, ears, horns/antlers, and tusks.
-fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
+/// Returns the built shoulder-withers height above ground (`y = 0`) evaluated directly on the
+/// Catmull-Clark subdivided dorsal midline over the shoulder stations (rows 6..=8).
+fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
     let sprawling = d.posture == "sprawling";
     let full_mane = d.mane == "full";
     let ridge_mane = d.mane == "ridge";
@@ -801,6 +938,10 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let trunk_ryu_k = [0.30, 0.44, 0.48, 0.46, 0.43, 0.44, 0.50, 0.52, 0.42];
     let trunk_ryd_k = [0.24, 0.40, 0.46, 0.44, waist_ry * 0.44, waist_ry * 0.46, 0.50, 0.48, 0.38];
 
+    // Record placed dorsal midline and adjacent `az = 22.5 deg` heights for shoulder rows 6..=8.
+    let cos_22_5_pow = dmath::exp_f64(dmath::ln_f64(0.923_879_532_511_286_7) * 2.0 / sq_body);
+    let mut sh_top = [0.0; 3];
+    let mut sh_side = [0.0; 3];
     for r in 0..9 {
         let u = trunk_z_fracs[r];
         let z = lm.z_rump + u * d.bl;
@@ -810,6 +951,10 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         let ry_up = d.cd * trunk_ryu_k[r] * dorsal_ridge;
         let cy = back_y - ry_up;
         let ry_dn = clamp_ry_dn(cy, d.cd * trunk_ryd_k[r]);
+        if (6..=8).contains(&r) {
+            sh_top[r - 6] = cy + ry_up;
+            sh_side[r - 6] = cy + ry_up * cos_22_5_pow;
+        }
         let (w_arr, top_role): (&[(&str, f64)], &str) = match r {
             0..=2 => (&[("pelvis", 1.0)], "coat"),
             3 => (&[("pelvis", 0.55), ("spine", 0.45)], "coat"),
@@ -821,6 +966,9 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         let bot_role = if full_mane && r >= 7 { "claw" } else { "underside" };
         bp.trunk(pt(d, [0.0, cy, z]), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), sq_body, top_role, bot_role, w_arr, "overall");
     }
+    let y_mid_z = (sh_top[0] + 6.0 * sh_top[1] + sh_top[2]) / 8.0;
+    let y_side_z = (sh_side[0] + 6.0 * sh_side[1] + sh_side[2]) / 8.0;
+    let withers_built = round(0.75 * y_mid_z + 0.25 * y_side_z - d.y0, Unit::Metre);
 
     // Rows 9..10: sculpted neck rising toward skull base.
     let mane_rx = if full_mane { 1.72 } else { 1.0 };
@@ -921,6 +1069,7 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     if !lm.has_trunk {
         bp.mouth("jaw", 14, 17, 5, 0.24, "claw");
     }
+    withers_built
 }
 
 /// Builds mirrored fore and hind legs with exact ground contact (`y = y0` → `0.000 m`).
@@ -987,7 +1136,7 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
                 _ => 0.892,
             };
             let y_pad = d.y0 + k_pad * paw_r;
-            let heel_z = j[3][2] - 1.35 * paw_r;
+            let heel_z = (j[3][2] - 1.35 * paw_r).max(j[2][2] + 0.05 * paw_r);
             let toe_z = j[3][2] + 0.35 * paw_r;
             br.station(
                 pt(d, [j[3][0], y_pad, heel_z]),

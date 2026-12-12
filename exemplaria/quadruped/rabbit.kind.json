@@ -35,6 +35,22 @@
       "share": 1.18,
       "source": "Volf 2023 Table 1 Oryctolagus cuniculus F 82.5-96.0 + T 92.1-104.5 mm plus long jumping metatarsus (research R7-5 X8)"
     },
+    "fore_upper_share": {
+      "share": 0.452,
+      "source": "Otsuka, Toyomitsu and Nishinakagawa 1981 Tables 1-2 male Oryctolagus cuniculus H 72.1 / (72.1 + 65.4 + 22.0) mm = 0.452 (research C1 1.10)"
+    },
+    "fore_lower_share": {
+      "share": 0.410,
+      "source": "Otsuka, Toyomitsu and Nishinakagawa 1981 Tables 1-2 male Oryctolagus cuniculus R 65.4 / (72.1 + 65.4 + 22.0) mm = 0.410; MC3 = 0.138 (research C1 1.10)"
+    },
+    "hind_upper_share": {
+      "share": 0.395,
+      "source": "Otsuka, Toyomitsu and Nishinakagawa 1981 Tables 4-5 male Oryctolagus cuniculus F 93.9 / (93.9 + 104.7 + 38.9) mm = 0.395 (research C1 1.10)"
+    },
+    "hind_lower_share": {
+      "share": 0.441,
+      "source": "Otsuka, Toyomitsu and Nishinakagawa 1981 Tables 4-5 male Oryctolagus cuniculus T 104.7 / (93.9 + 104.7 + 38.9) mm = 0.441; MT3 = 0.164 (research C1 1.10)"
+    },
     "leg_girth": { "share": 0.165, "own": "soft furred lagomorph limbs" },
     "neck_length": { "share": 0.18, "own": "short tucked lagomorph neck" },
     "neck_rise": { "share": 0.38, "own": "alert compact lagomorph head carriage" },

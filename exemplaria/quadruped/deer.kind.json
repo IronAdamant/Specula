@@ -32,6 +32,22 @@
       "share": 0.90,
       "source": "Kilbourne and Hoffman 2013 HLL 91.9 cm, n=4 Illinois white-tailed deer (research C1 1.6)"
     },
+    "fore_upper_share": {
+      "share": 0.315,
+      "own": "per-bone cervid lengths are absent from verified C1 tables; cursorial unguligrade humerus share anchored to C1 1.5"
+    },
+    "fore_lower_share": {
+      "share": 0.365,
+      "own": "cursorial unguligrade radius share leaving elongated cannon bone = 0.320 (anchored to C1 1.5)"
+    },
+    "hind_upper_share": {
+      "share": 0.335,
+      "own": "cursorial unguligrade femur share anchored to C1 1.5"
+    },
+    "hind_lower_share": {
+      "share": 0.365,
+      "own": "cursorial unguligrade tibia share leaving elongated metatarsus = 0.300 (anchored to C1 1.5)"
+    },
     "leg_girth": { "share": 0.088, "own": "fine gracile unguligrade cervid legs" },
     "neck_length": { "share": 0.42, "own": "tall slender alert cervid neck" },
     "neck_rise": { "share": 0.78, "own": "high upright vigilant deer neck angle" },

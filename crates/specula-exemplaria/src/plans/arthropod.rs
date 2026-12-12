@@ -738,13 +738,17 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
         let dr_femur = (l_femur * l_femur - dy_femur * dy_femur).max(0.08 * l_femur * l_femur).sqrt();
         let p2 = [p1[0] + dir_xz[0] * dr_femur, p1[1] + dy_femur, p1[2] + dir_xz[1] * dr_femur];
 
-        let dy_tibia = (p2[1] - (d.y0 + h_tarsus)).clamp(0.15 * l_tibia, 0.92 * l_tibia);
-        let dr_tibia = (l_tibia * l_tibia - dy_tibia * dy_tibia).max(0.06 * l_tibia * l_tibia).sqrt();
-        let y3 = (p2[1] - dy_tibia).max(d.y0 + 0.25 * l_tarsus);
+        let y3_lo = d.y0 + 0.25 * l_tarsus;
+        let y3_hi = (d.y0 + 0.90 * l_tarsus).min(p2[1] - 0.15 * l_tibia).max(y3_lo);
+        let y3 = (d.y0 + h_tarsus).clamp(y3_lo, y3_hi);
+        let dy_tibia = (p2[1] - y3).clamp(0.15 * l_tibia, 0.92 * l_tibia);
+        let y3 = (p2[1] - dy_tibia).clamp(y3_lo, d.y0 + 0.92 * l_tarsus);
+        let dy_tibia_eff = (p2[1] - y3).min(0.98 * l_tibia);
+        let dr_tibia = (l_tibia * l_tibia - dy_tibia_eff * dy_tibia_eff).max(0.0).sqrt();
         let p3 = [p2[0] + dir_xz[0] * dr_tibia, y3, p2[2] + dir_xz[1] * dr_tibia];
 
-        let dy_tarsus = (p3[1] - d.y0).clamp(0.20 * l_tarsus, 0.96 * l_tarsus);
-        let dr_tarsus = (l_tarsus * l_tarsus - dy_tarsus * dy_tarsus).max(0.04 * l_tarsus * l_tarsus).sqrt();
+        let dy_tarsus = (p3[1] - d.y0).min(0.98 * l_tarsus);
+        let dr_tarsus = (l_tarsus * l_tarsus - dy_tarsus * dy_tarsus).max(0.0).sqrt();
         let p4 = [p3[0] + dir_xz[0] * dr_tarsus, d.y0, p3[2] + dir_xz[1] * dr_tarsus];
 
         let actual_len = dist3(p0, p1) + dist3(p1, p2) + dist3(p2, p3) + dist3(p3, p4);
@@ -861,7 +865,7 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     bp.bone(
         "head",
         Some(lm.core_bone),
-        pt(d, [0.0, lm.y_core, lm.z_head_base]),
+        pt(d, [0.0, lm.y_head, lm.z_head_base]),
         pt(d, [0.0, lm.y_head, lm.z_head_tip]),
         false,
         "body",
