@@ -30,7 +30,10 @@
 //! 1. **free**: Lemma C (ii) holds; the cube is dropped ([`Counts::freed`]);
 //! 2. **clean**: "`u(Q) = dist(A o, M) + s_max (√3/2) g + η_M ≤ T`" ([`Cover::clean`]);
 //! 3. **a fault**, where `g ≤ g_sample`: "a bracket from `o` (below) proves a point of `Z` farther
-//!    than `T` from the mesh; the cube is split no further" ([`Cover::faults`]);
+//!    than `T` from the mesh", **capped at the cube's scale** (`√3 g + 2σ(o) + ρ(o)`) and with
+//!    its middle lying within the cube widened by its reach (`|m_c − o_c| ≤ g/2 + reach`) so a
+//!    cube never stops on a far point outside itself; each fault is reported at its bracketed
+//!    point (`Kept::place == sample.middle`, `rev-tegmen/1` M1) ([`Cover::faults`]);
 //! 4. "else split, or at `g_min` kept as **unsettled**, with `u(Q)` and the bracket's lower reading"
 //!    ([`Cover::unsettled`]).
 //!
@@ -47,7 +50,8 @@
 //!
 //! "At a kept cube whose `u(Q)` passes `T`, one bracket from its centre along the slope estimated
 //! there (D2's search, shared, not copied: any unit direction is sound, the slope only makes it
-//! tighter)": [`bracket_by`], under the cap the caller gives, along the slope the caller's
+//! tighter)": [`bracket_by`], under the lesser of the caller's cap and the cube-scale cap
+//! `√3 g + 2σ(o) + ρ(o)` (`rev-tegmen/1` M1), along the slope the caller's
 //! [`Field::slope`] gives at `o` (`+Y` where it gives none, said by [`Sample::no_slope`]). "With
 //! `m` the segment's middle and `w = t_b − t_a`, **`dist(A z*, M) ≥ dist(A m, M) − s_max w/2 −
 //! η_M`** (with the ends' rounding as D2 counts it)": here `w/2` is taken with the direction's own
@@ -60,16 +64,19 @@
 //! g_min`, at `g_min` only), so at most one a cube. No bracket under the cap: the cube keeps its
 //! upper bound only ([`Kept::sample`] is `None`).
 //!
-//! # What it costs, and its ceiling
+//! # What it costs, and its ceilings
 //!
 //! Every cube visited is a reading at its centre; each bracket is the slope (counted as six
 //! readings, as the tie counts `Flesh::normal_at`) and the bracket's own readings. "Past the
 //! ceiling the call is refused with the share done" ([`Refused::Ceiling`]): a cube is visited only
 //! while the readings so far and the most one cube can take ([`MAX_VERTEX_READINGS`]) are within the
 //! caller's [`Options::most_readings`] (section 5's 50 million by default). Each nearest reading has
-//! 8a.1's own ceiling. The cubes are walked depth first from the start cubes in index order and
-//! their eight children in a fixed order: deterministic (F2), with no hashed container, no thread
-//! and no clock.
+//! 8a.1's own ceiling. Each kept-cube list (`clean_cubes`, `faults`, `unsettled`) is bounded to
+//! [`Options::most_listed`] (at most [`MAX_LISTED`], AGENTS rule 15; `rev-tegmen/1` M2), keeping
+//! the worst cubes (by `sample.lower`, then `u`) and counting every cube in [`Cover::counts`],
+//! [`Cover::by_level`] and `*_omitted`. The cubes are walked depth first from the start cubes in
+//! index order and their eight children in a fixed order: deterministic (F2), with no hashed
+//! container, no thread and no clock.
 
 use super::cujus::rounding;
 use super::proximus::{self, Nearest, Proximus};
@@ -91,6 +98,12 @@ pub const MOST_LEVELS: u32 = 40;
 
 /// Readings a bracket's slope is counted as (`Flesh::normal_at`'s six, as the tie counts it).
 pub const SLOPE_READINGS: usize = 6;
+
+/// Default ceiling on each kept-cube list (`clean_cubes`, `faults`, `unsettled`; AGENTS rule 15).
+pub const DEFAULT_MOST_LISTED: usize = 4_096;
+
+/// Hard upper bound on [`Options::most_listed`] (AGENTS rule 15; `rev-tegmen/1` M2).
+pub const MAX_LISTED: usize = 65_536;
 
 /// `√3/2`, the half-diagonal of a unit cube, as `f64` reads it (a product with it is rounded up
 /// by three steps).
@@ -135,15 +148,20 @@ pub struct Options {
     pub cap: f64,
     /// The ceiling: the most readings of the field the call may take.
     pub most_readings: usize,
-    /// Whether every clean cube is listed (else they are counted only).
+    /// Hard ceiling on each kept-cube list (`clean_cubes`, `faults`, `unsettled`), at most
+    /// [`MAX_LISTED`] (AGENTS rule 15). The worst cubes (by `sample.lower`, then `u`) are kept;
+    /// every cube is still counted in [`Cover::counts`], [`Cover::by_level`] and `*_omitted`.
+    pub most_listed: usize,
+    /// Whether clean cubes are listed up to [`Options::most_listed`] (else they are counted only).
     pub list_clean: bool,
 }
 
 impl Options {
     /// A run at `T` = `t` from start cubes of about `g0`: `g_min = T/4`, `g_sample = g_min`, the
-    /// tie's cap ([`FAR_CAP`]) and section 5's ceiling ([`MAX_TIE_READINGS`]); clean cubes counted.
+    /// tie's cap ([`FAR_CAP`]), section 5's ceiling ([`MAX_TIE_READINGS`]) and
+    /// [`DEFAULT_MOST_LISTED`] entries per list; clean cubes counted.
     pub fn at(t: f64, g0: f64) -> Options {
-        Options { t, g_min: t / 4.0, g0, g_sample: t / 4.0, cap: FAR_CAP, most_readings: MAX_TIE_READINGS, list_clean: false }
+        Options { t, g_min: t / 4.0, g0, g_sample: t / 4.0, cap: FAR_CAP, most_readings: MAX_TIE_READINGS, most_listed: DEFAULT_MOST_LISTED, list_clean: false }
     }
 }
 
@@ -226,6 +244,9 @@ pub struct Sample {
 pub struct Kept {
     /// `o`, the centre (field frame, exact).
     pub centre: [f64; 3],
+    /// Where the kept cube is reported (field frame): the bracketed point [`Sample::middle`] when
+    /// a sample was found (always for a fault, `rev-tegmen/1` M1), else the cube's centre `o`.
+    pub place: [f64; 3],
     /// `g`, the side (field frame).
     pub side: f64,
     /// Its level: 0 a start cube, each split one more.
@@ -241,6 +262,14 @@ pub struct Kept {
     pub u: f64,
     /// The bracket's sample, where one was sought and found.
     pub sample: Option<Sample>,
+}
+
+/// Kept cubes counted at one level of the cover (level 0 is `g₀`, `levels` is `g_min`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LevelCounts {
+    pub clean: u64,
+    pub faults: u64,
+    pub unsettled: u64,
 }
 
 /// The clean cubes, counted.
@@ -307,12 +336,22 @@ pub struct Cover {
     pub d_prime: f64,
     /// The clean cubes, counted.
     pub clean: Clean,
-    /// Every clean cube, where [`Options::list_clean`] asked for them.
+    /// The ceiling applied to each kept-cube list (`clean_cubes`, `faults`, `unsettled`).
+    pub most_listed: usize,
+    /// At most `most_listed` worst clean cubes, where [`Options::list_clean`] asked for them.
     pub clean_cubes: Vec<Kept>,
-    /// The faults, in the order visited.
+    /// Clean cubes not in `clean_cubes` (all of them when `list_clean` is `false`).
+    pub clean_omitted: u64,
+    /// At most `most_listed` worst faults (by `sample.lower`, then `u`).
     pub faults: Vec<Kept>,
-    /// The cubes kept unsettled at `g_min`, in the order visited.
+    /// Fault cubes not in `faults`.
+    pub faults_omitted: u64,
+    /// At most `most_listed` worst cubes kept unsettled at `g_min` (by `sample.lower`, then `u`).
     pub unsettled: Vec<Kept>,
+    /// Unsettled cubes not in `unsettled`.
+    pub unsettled_omitted: u64,
+    /// Kept cubes counted by level (`0..=levels`, at most `MOST_LEVELS + 1` entries).
+    pub by_level: Vec<LevelCounts>,
     /// What it spent.
     pub counts: Counts,
 }
@@ -336,11 +375,14 @@ impl Lattice {
         positive("t", opts.t)?;
         positive("g_min", opts.g_min)?;
         positive("g0", opts.g0)?;
-        if !(opts.g_sample.is_finite() && opts.g_sample >= 0.0) {
+        if !(opts.g_sample.is_finite() && opts.g_sample >= opts.g_min) {
             return Err(Refused::Option { what: "g_sample", value: opts.g_sample });
         }
         if opts.cap.is_nan() || opts.cap < 0.0 {
             return Err(Refused::Option { what: "cap", value: opts.cap });
+        }
+        if opts.most_listed > MAX_LISTED {
+            return Err(Refused::Option { what: "most_listed", value: opts.most_listed as f64 });
         }
         let inside = |v: f64| v.is_finite() && v.abs() <= MOST_COORDINATE;
         if !(lo.iter().chain(hi.iter()).all(|&v| inside(v)) && (0..3).all(|c| lo[c] <= hi[c])) {
@@ -408,9 +450,14 @@ pub(crate) fn cover_by(field: &Field, a: &ToModel, mesh: &Proximus, b0: ([f64; 3
         t: opts.t,
         d_prime: 0.0,
         clean: Clean::default(),
+        most_listed: opts.most_listed,
         clean_cubes: Vec::new(),
+        clean_omitted: 0,
         faults: Vec::new(),
+        faults_omitted: 0,
         unsettled: Vec::new(),
+        unsettled_omitted: 0,
+        by_level: vec![LevelCounts::default(); lattice.levels as usize + 1],
         counts: Counts::default(),
     };
     let roots = lattice.roots.iter().fold(1u64, |n, &r| n.saturating_mul(r));
@@ -438,7 +485,54 @@ pub(crate) fn cover_by(field: &Field, a: &ToModel, mesh: &Proximus, b0: ([f64; 3
             }
         }
     }
+    finish_kept(&mut out.clean_cubes, opts.most_listed);
+    finish_kept(&mut out.faults, opts.most_listed);
+    finish_kept(&mut out.unsettled, opts.most_listed);
+    out.clean_omitted = out.counts.clean.saturating_sub(out.clean_cubes.len() as u64);
+    out.faults_omitted = out.counts.faults.saturating_sub(out.faults.len() as u64);
+    out.unsettled_omitted = out.counts.unsettled.saturating_sub(out.unsettled.len() as u64);
     Ok(out)
+}
+
+/// Worst kept cube first: higher proved lower reading, then higher `u`, then level and centre
+/// for total deterministic order.
+fn worst_first(a: &Kept, b: &Kept) -> std::cmp::Ordering {
+    let la = a.sample.map_or(f64::NEG_INFINITY, |s| s.lower);
+    let lb = b.sample.map_or(f64::NEG_INFINITY, |s| s.lower);
+    lb.total_cmp(&la)
+        .then_with(|| b.u.total_cmp(&a.u))
+        .then_with(|| a.level.cmp(&b.level))
+        .then_with(|| a.centre[0].total_cmp(&b.centre[0]))
+        .then_with(|| a.centre[1].total_cmp(&b.centre[1]))
+        .then_with(|| a.centre[2].total_cmp(&b.centre[2]))
+}
+
+/// Keeps at most `cap` worst entries in `list`, compacting at `2 * cap` so peak memory is bounded.
+fn push_kept(list: &mut Vec<Kept>, item: Kept, cap: usize) {
+    if cap == 0 {
+        return;
+    }
+    list.push(item);
+    if list.len() >= cap.saturating_mul(2) {
+        list.sort_by(worst_first);
+        list.truncate(cap);
+    }
+}
+
+fn finish_kept(list: &mut Vec<Kept>, cap: usize) {
+    if cap == 0 {
+        list.clear();
+        return;
+    }
+    list.sort_by(worst_first);
+    list.truncate(cap);
+}
+
+/// Whether the bracket's middle lies within the cube widened by the bracket's reach: by the
+/// triangle inequality, any crossing `z*` inside `Q` satisfies `|m_c − o_c| ≤ g/2 + reach`.
+fn in_cube(sm: &Sample, o: [f64; 3], g: f64) -> bool {
+    let limit = up(g / 2.0 + sm.reach, 1);
+    (0..3).all(|c| (sm.middle[c] - o[c]).abs() <= limit)
 }
 
 /// One cube: its reading, then free, clean, a fault, or split (`true`) or kept unsettled.
@@ -462,25 +556,34 @@ fn visit(field: &Field, a: &ToModel, mesh: &Proximus, opts: &Options, lattice: &
     let (n, eta) = nearest(a, mesh, o, &mut out.counts)?;
     // u(Q) = dist(A o, M) + s_max (√3/2) g + η_M, rounded up.
     let u = up(up(n.distance + eta, 1) + up(s_max * half, 1), 1);
-    let kept = |sample| Kept { centre: o, side: g, level, value, near: n.distance, face: n.face, eta, u, sample };
+    let kept = |sample: Option<Sample>| {
+        let place = sample.map_or(o, |sm| sm.middle);
+        Kept { centre: o, place, side: g, level, value, near: n.distance, face: n.face, eta, u, sample }
+    };
     if u <= opts.t {
         out.counts.clean += 1;
+        out.by_level[level as usize].clean += 1;
         out.clean.count += 1;
         out.clean.extent += g * g;
         out.clean.most_u = out.clean.most_u.max(u);
         out.d_prime = out.d_prime.max(u);
         if opts.list_clean {
-            out.clean_cubes.push(kept(None));
+            push_kept(&mut out.clean_cubes, kept(None), opts.most_listed);
         }
         return Ok(false);
     }
     let mut sample = None;
     if lattice.g_min << s <= lattice.sample {
-        sample = sampled(field, a, mesh, opts, o, value, &mut out.counts)?;
-        if sample.is_some_and(|sm: Sample| sm.lower > opts.t) {
+        // Cap the bracket at the cube's scale: √3 g + 2σ(o) + ρ(o) (`rev-tegmen/1` M1).
+        let width = if value.lo.is_finite() && value.hi.is_finite() { (value.hi - value.lo).max(0.0) } else { 0.0 };
+        let cube_cap = up(up(2.0 * half + width, 1) + rho, 1);
+        let cap = opts.cap.min(cube_cap);
+        sample = sampled(field, a, mesh, cap, o, value, &mut out.counts)?;
+        if sample.is_some_and(|sm: Sample| sm.lower > opts.t && in_cube(&sm, o, g)) {
             out.counts.faults += 1;
+            out.by_level[level as usize].faults += 1;
             out.d_prime = out.d_prime.max(u);
-            out.faults.push(kept(sample));
+            push_kept(&mut out.faults, kept(sample), opts.most_listed);
             return Ok(false);
         }
     }
@@ -489,8 +592,9 @@ fn visit(field: &Field, a: &ToModel, mesh: &Proximus, opts: &Options, lattice: &
         return Ok(true);
     }
     out.counts.unsettled += 1;
+    out.by_level[level as usize].unsettled += 1;
     out.d_prime = out.d_prime.max(u);
-    out.unsettled.push(kept(sample));
+    push_kept(&mut out.unsettled, kept(sample), opts.most_listed);
     Ok(false)
 }
 
@@ -504,8 +608,8 @@ fn nearest(a: &ToModel, mesh: &Proximus, x: [f64; 3], counts: &mut Counts) -> Re
 }
 
 /// The sampler at the centre `o` (field frame) whose reading is `value`: one bracket along the
-/// slope, and its lower reading (the module's text). `None`: no bracket under the cap.
-fn sampled(field: &Field, a: &ToModel, mesh: &Proximus, opts: &Options, o: [f64; 3], value: Value, counts: &mut Counts) -> Result<Option<Sample>, Refused> {
+/// slope under `cap`, and its lower reading (the module's text). `None`: no bracket under the cap.
+fn sampled(field: &Field, a: &ToModel, mesh: &Proximus, cap: f64, o: [f64; 3], value: Value, counts: &mut Counts) -> Result<Option<Sample>, Refused> {
     counts.brackets += 1;
     counts.slope_readings += SLOPE_READINGS;
     let (direction, no_slope) = match (field.slope)(o).and_then(unit) {
@@ -513,7 +617,7 @@ fn sampled(field: &Field, a: &ToModel, mesh: &Proximus, opts: &Options, o: [f64;
         None => ([0.0, 1.0, 0.0], true),
     };
     let mut evals = 0usize;
-    let found = bracket_by(field.read, o, value, direction, opts.cap, &mut evals);
+    let found = bracket_by(field.read, o, value, direction, cap, &mut evals);
     counts.bracket_readings += evals;
     let Some(bracket) = found else { return Ok(None) };
     counts.bracketed += 1;

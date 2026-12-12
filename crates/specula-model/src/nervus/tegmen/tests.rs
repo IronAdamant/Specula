@@ -616,3 +616,241 @@ fn the_seven_bodies_samples_lie_in_their_start_box() {
         println!("(x) {name}: {samples} samples inside B0; faults {}, unsettled {}, D' {:.4e}; {:?}", c.faults.len(), c.unsettled.len(), c.d_prime, c.counts);
     }
 }
+
+// ---- rev-tegmen/1 fixes: M1 (fault place & cube-scale cap), M2 (list ceilings),
+//      m3 (direct cover()), m4 (four rounding terms) -----------------------------------------
+
+/// M1: every reported fault is placed at its bracketed point (`k.place == s.middle`), its bracket
+/// stays under the cube-scale cap (`√3 g + 2σ + ρ`), and its middle lies within the cube widened
+/// by its reach. A cube that holds no point of `Z` (whose nearest surface point lies past `g/2`
+/// along an axis, so the cube is not freed yet does not intersect `Z`) is not marked a fault even
+/// though a bracket from its centre finds the nearby surface outside the cube.
+#[test]
+fn faults_are_placed_at_their_bracketed_point_within_the_cube_scale() {
+    let (r, t, sigma) = (0.005, 1.0e-3, 2.0e-4);
+    let mesh = ball_mesh(r + 2.0e-3, C, 16, 32);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q) + sigma, sigma);
+    let slope = |o: D3| Some(sub(o, C));
+    let cover = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, about(C, r + 3.0e-3), &Options::at(t, 4.0e-3)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!cover.faults.is_empty());
+    for k in &cover.faults {
+        let s = k.sample.unwrap_or_else(|| unreachable!("a fault has a sample"));
+        assert_eq!(k.place, s.middle, "fault place must be sample.middle");
+        let half = up(HALF_ROOT3 * k.side, 3);
+        let width = (k.value.hi - k.value.lo).max(0.0);
+        let cube_cap = up(up(2.0 * half + width, 1) + rounding(k.centre), 1);
+        assert!(s.bracket.reach() < cube_cap, "bracket reach {} >= cube cap {cube_cap}", s.bracket.reach());
+        let limit = up(k.side / 2.0 + s.reach, 1);
+        for c in 0..3 {
+            assert!((k.place[c] - k.centre[c]).abs() <= limit, "fault place {:?} outside cube {:?} (side {}, reach {})", k.place, k.centre, k.side, s.reach);
+        }
+    }
+    // A single cube whose centre sits 0.18 mm from a plane Z along +x (side g = 0.25 mm, so
+    // g/2 = 0.125 mm < 0.18 mm < (√3/2) g = 0.2165 mm): not freed by Lemma C (ii), and a bracket
+    // at e = 0.25 mm crosses Z at x = 0.18 mm outside the cube (|m_x - o_x| ≈ 0.18 > 0.125 + reach).
+    // It must not be marked a fault of this cube; it stays unsettled.
+    let g = 1.0 / ((1u64 << 12) as f64); // 2^-12 ≈ 0.2441 mm, g/2 ≈ 0.1221 mm, half ≈ 0.2114 mm
+    let o = [0.0; 3];
+    let lo = o.map(|x| x - g / 2.0);
+    let hi = o.map(|x| x + g / 2.0);
+    let plane_x = 1.8e-4; // strictly between g/2 (0.1221 mm) and half (0.2114 mm)
+    let read_plane = |q: [f32; 3]| Value::about(f64::from(q[0]) - plane_x, SIGMA_FINE);
+    let slope_x = |_: D3| Some([1.0, 0.0, 0.0]);
+    let w = 0.05f32;
+    let far_x = 0.01f32;
+    let far_mesh = Mesh { pos: vec![[far_x, -w, -w], [far_x, w, -w], [far_x, w, w], [far_x, -w, w]], idx: vec![0, 1, 2, 0, 2, 3] };
+    let far_prox = far_mesh.prox();
+    let opts = Options { t: 1.0e-3, g_min: g, g0: g, g_sample: g, ..Options::at(1.0e-3, g) };
+    let outside = cover_by(&Field { read: &read_plane, slope: &slope_x }, &ToModel::identity(), &far_prox, (lo, hi), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(outside.counts.faults, 0, "cube holding no Z must not be marked a fault: {:?}", outside.faults);
+    assert_eq!(outside.counts.unsettled, 1, "cube must remain unsettled: {:?}", outside.counts);
+}
+
+/// M2: hard ceilings on `clean_cubes`, `faults` and `unsettled` list lengths, worst-first order,
+/// exact omitted and per-level counts, bit-identical `D′`, and refusal of invalid `g_sample` and
+/// `most_listed`.
+#[test]
+fn kept_cube_lists_obey_hard_ceilings_and_keep_worst_first() {
+    let (r, t, sigma) = (0.01, 1.0e-3, 2.0e-4);
+    let mesh = capped_ball(r, C, 12, 24, 4);
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(ball_h(C, r, q) + sigma, sigma);
+    let slope = |o: D3| Some(sub(o, C));
+    let field = Field { read: &read, slope: &slope };
+    let b0 = about(C, r + 2.0e-3);
+    let full = cover_by(&field, &ToModel::identity(), &prox, b0, &Options { list_clean: true, most_listed: MAX_LISTED, ..Options::at(t, 4.0e-3) }).unwrap_or_else(|e| panic!("{e}"));
+    let capped = cover_by(&field, &ToModel::identity(), &prox, b0, &Options { list_clean: true, most_listed: 8, ..Options::at(t, 4.0e-3) }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(full.counts.clean > 8 && full.counts.faults > 8 && full.counts.unsettled > 8, "case must exceed ceiling on all three lists: {:?}", full.counts);
+    assert_eq!(capped.clean_cubes.len(), 8);
+    assert_eq!(capped.faults.len(), 8);
+    assert_eq!(capped.unsettled.len(), 8);
+    assert_eq!(capped.clean_cubes.len() as u64 + capped.clean_omitted, capped.counts.clean);
+    assert_eq!(capped.faults.len() as u64 + capped.faults_omitted, capped.counts.faults);
+    assert_eq!(capped.unsettled.len() as u64 + capped.unsettled_omitted, capped.counts.unsettled);
+    assert_eq!(capped.d_prime, full.d_prime, "list ceiling must not move D'");
+    assert_eq!(capped.counts, full.counts);
+    assert_eq!(capped.by_level, full.by_level);
+    assert_eq!(capped.by_level.iter().map(|l| l.clean).sum::<u64>(), capped.counts.clean);
+    assert_eq!(capped.by_level.iter().map(|l| l.faults).sum::<u64>(), capped.counts.faults);
+    assert_eq!(capped.by_level.iter().map(|l| l.unsettled).sum::<u64>(), capped.counts.unsettled);
+    assert_eq!(capped.faults, full.faults[..8], "capped faults must keep the exact 8 worst");
+    assert_eq!(capped.unsettled, full.unsettled[..8], "capped unsettled must keep the exact 8 worst");
+    assert_eq!(capped.clean_cubes, full.clean_cubes[..8], "capped clean must keep the exact 8 worst");
+    assert!(capped.faults.windows(2).all(|w| w[0].sample.unwrap().lower >= w[1].sample.unwrap().lower));
+    // Zero listing still computes exact counts and D'.
+    let zero = cover_by(&field, &ToModel::identity(), &prox, b0, &Options { list_clean: true, most_listed: 0, ..Options::at(t, 4.0e-3) }).unwrap_or_else(|e| panic!("{e}"));
+    assert!(zero.clean_cubes.is_empty() && zero.faults.is_empty() && zero.unsettled.is_empty());
+    assert_eq!(zero.d_prime, full.d_prime);
+    assert_eq!((zero.clean_omitted, zero.faults_omitted, zero.unsettled_omitted), (full.counts.clean, full.counts.faults, full.counts.unsettled));
+    // Refusals: g_sample < g_min and most_listed > MAX_LISTED.
+    let base = Options::at(t, 4.0e-3);
+    assert_eq!(Lattice::of(b0.0, b0.1, &Options { g_sample: 0.0, ..base }).unwrap_err().code(), "option");
+    assert_eq!(Lattice::of(b0.0, b0.1, &Options { g_sample: base.g_min * 0.5, ..base }).unwrap_err().code(), "option");
+    assert_eq!(Lattice::of(b0.0, b0.1, &Options { most_listed: MAX_LISTED + 1, ..base }).unwrap_err().code(), "option");
+}
+
+/// m4 (1/4): `ρ(o)` in the free test (`visit`). At `o ≈ [600, 600, 600]`, `fl₃₂(o)` rounds down
+/// on all three axes by `3 · 2⁻¹⁷` m (`3.96e-5` m along the cube diagonal), pushing `|H(fl₃₂(o))|`
+/// past `(√3/2) g + σ` even though `Z` cuts strictly inside the cube near its `(+,+,+)` corner.
+/// Dropping `ρ(o)` frees the cube and drops `D′` to 0.
+#[test]
+fn free_test_holds_centre_f32_rounding_at_far_coordinates() {
+    let g = 1.0 / ((1u64 << 12) as f64); // 2^-12
+    let p17 = 1.0 / ((1u64 << 17) as f64);
+    let o = [600.0 + 3.0 * p17; 3];
+    assert_eq!(f32s(o), [600.0f32; 3], "centre must round down to 600 on all axes");
+    let half = up(HALF_ROOT3 * g, 3);
+    let inv_r3 = 1.0 / 3.0f64.sqrt();
+    let n_dir = [inv_r3; 3];
+    // Plane Z at distance `half - 1e-5` from `o` along `n_dir`: strictly inside the cube.
+    let read = |q: [f32; 3]| Value::about(dot(sub(d3(q), o), n_dir) - (half - 1.0e-5), 1.0e-6);
+    let slope = |_: D3| Some(n_dir);
+    let mx = (600.0 + 0.01) as f32;
+    let mesh = Mesh { pos: vec![[mx, 599.9, 599.9], [mx, 600.1, 599.9], [mx, 600.1, 600.1], [mx, 599.9, 600.1]], idx: vec![0, 1, 2, 0, 2, 3] };
+    let prox = mesh.prox();
+    let lo = o.map(|x| x - g / 2.0);
+    let hi = o.map(|x| x + g / 2.0);
+    let opts = Options { t: 1.0e-3, g_min: g, g0: g, g_sample: g, ..Options::at(1.0e-3, g) };
+    let c = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, (lo, hi), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.counts.freed, 0, "cube holding Z must not be freed by f32 centre rounding");
+    assert!(c.d_prime >= 9.0e-3, "D' {} must bound the surface 10 mm from the mesh", c.d_prime);
+}
+
+/// m4 (2/4): `ρ_ends` (`bracket.ends`) in `reach` (`sampled`). At `o = [600 + 3·2⁻¹⁶, 2⁻¹⁴, 0]`,
+/// every `f32` bracket end along `+Y` rounds `x` up by `+2⁻¹⁶ ≈ 15.3 µm` toward a vertical mesh
+/// plane, while bisection along `y` shrinks `w/2` to ~1 nm. Dropping `ρ_ends` puts `s.lower`
+/// above `dist(z*, M)` by ~15 µm.
+#[test]
+fn sampler_reach_holds_bracket_ends_rounding_at_far_coordinates() {
+    let g = 1.0 / ((1u64 << 12) as f64); // 2^-12
+    let p14 = 1.0 / ((1u64 << 14) as f64);
+    let p16 = 1.0 / ((1u64 << 16) as f64);
+    let o = [600.0 + 3.0 * p16, p14, 0.0];
+    let x_end = f64::from(o[0] as f32);
+    assert!((x_end - o[0] - p16).abs() < 1.0e-12, "x must round up by 2^-16: {x_end} vs {}", o[0]);
+    let mx = (x_end + 2.0e-3) as f32;
+    let mesh = Mesh { pos: vec![[mx, -0.1, -0.1], [mx, 0.1, -0.1], [mx, 0.1, 0.1], [mx, -0.1, 0.1]], idx: vec![0, 1, 2, 0, 2, 3] };
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(f64::from(q[1]), 1.0e-9);
+    let slope = |_: D3| Some([0.0, 1.0, 0.0]);
+    let lo = o.map(|x| x - g / 2.0);
+    let hi = o.map(|x| x + g / 2.0);
+    let opts = Options { t: 1.0e-3, g_min: g, g0: g, g_sample: g, ..Options::at(1.0e-3, g) };
+    let c = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, (lo, hi), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.faults.len(), 1, "expected 1 fault: {:?}", c.counts);
+    let s = c.faults[0].sample.unwrap();
+    assert_eq!(s.ends[0][0], s.ends[1][0]);
+    let z_star = [f64::from(s.ends[0][0]), 0.0, 0.0];
+    let hi_dist = prox.nearest(z_star).unwrap_or_else(|e| panic!("{}", e.code())).hi;
+    assert!(s.lower <= hi_dist, "lower {} exceeds true distance {hi_dist} at z* {z_star:?}", s.lower);
+}
+
+/// m4 (3/4): `ρ_A` (`a.apply_rounding(x)`) in `nearest`. With `A = I + [2²³, 0, 0]` and
+/// `o = [2⁻³⁰, 0, 0]` on `Z: x = 2⁻³⁰`, `A o` in `f64` rounds `2²³ + 2⁻³⁰` down to `2²³` (on the
+/// mesh plane `x = 2²³`), so `n.distance == 0` and `n.eta ≈ 5e-18`, while `s_max (√3/2) g` at
+/// `g = 2⁻³³` is ~9 times smaller than the true distance `2⁻³⁰`. Dropping `ρ_A` puts `D′ < 2⁻³⁰`.
+#[test]
+fn cube_bound_holds_transform_apply_rounding() {
+    let g = 1.0 / ((1u64 << 33) as f64); // 2^-33 = 128 * QUANTUM
+    let p30 = 1.0 / ((1u64 << 30) as f64);
+    let o = [p30, 0.0, 0.0];
+    let tx = 8_388_608.0f32; // 2^23, within Proximus::MOST_COORDINATE (2^24)
+    let a = ToModel::of(&crate::math3::Affine { cols: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [tx, 0.0, 0.0] }).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(a.apply(o)[0], f64::from(tx), "2^23 + 2^-30 must round to 2^23 in f64");
+    let w = 1.0f32 / 1024.0;
+    let mesh = Mesh { pos: vec![[tx, -w, -w], [tx, w, -w], [tx, w, w], [tx, -w, w]], idx: vec![0, 1, 2, 0, 2, 3] };
+    let prox = mesh.prox();
+    let read = |q: [f32; 3]| Value::about(f64::from(q[0]) - p30, 1.0e-13);
+    let slope = |_: D3| Some([1.0, 0.0, 0.0]);
+    let lo = o.map(|x| x - g / 2.0);
+    let hi = o.map(|x| x + g / 2.0);
+    let opts = Options { t: 1.0e-6, g_min: g, g0: g, g_sample: g, ..Options::at(1.0e-6, g) };
+    let c = cover_by(&Field { read: &read, slope: &slope }, &a, &prox, (lo, hi), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert!(c.d_prime >= p30, "D' {} under true dist(A o, M) = {p30}", c.d_prime);
+}
+
+/// m4 (4/4): `η_M` in `u(Q)` (`visit`), independent of `ρ_A` (`A = I`, so `ρ_A == 0`). A triangle
+/// with edge `[-2²³, 0, 0] → [0, 0, 0]` read at `o = [2⁻³⁰, 0, 0]` rounds `f = o - a` to `2²³`,
+/// giving `n.distance == 0` while the true distance is `2⁻³⁰` and `s_max (√3/2) g` at `g = 2⁻³³`
+/// is ~9 times smaller. Dropping `η_M` from `u(Q)` puts `D′ < 2⁻³⁰`.
+#[test]
+fn cube_bound_holds_nearest_mesh_eta() {
+    let g = 1.0 / ((1u64 << 33) as f64); // 2^-33 = 128 * QUANTUM
+    let p30 = 1.0 / ((1u64 << 30) as f64);
+    let o = [p30, 0.0, 0.0];
+    let mesh = Mesh { pos: vec![[-8_388_608.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-8_388_608.0, 1.0, 0.0]], idx: vec![0, 1, 2] };
+    let prox = mesh.prox();
+    let n = prox.nearest(o).unwrap_or_else(|e| panic!("{}", e.code()));
+    assert_eq!(n.distance, 0.0, "clamped edge must read 0 by f64 cancellation");
+    assert!(n.eta > p30, "n.eta {} must cover the cancellation {p30}", n.eta);
+    let read = |q: [f32; 3]| Value::about(f64::from(q[0]) - p30, 1.0e-13);
+    let slope = |_: D3| Some([1.0, 0.0, 0.0]);
+    let lo = o.map(|x| x - g / 2.0);
+    let hi = o.map(|x| x + g / 2.0);
+    let opts = Options { t: 1.0e-6, g_min: g, g0: g, g_sample: g, ..Options::at(1.0e-6, g) };
+    let c = cover_by(&Field { read: &read, slope: &slope }, &ToModel::identity(), &prox, (lo, hi), &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert!(c.d_prime >= p30, "D' {} under true dist(o, M) = {p30}", c.d_prime);
+}
+
+/// m3: fast non-ignored test calling public [`cover`] directly on a one-bone capsule [`Flesh`]
+/// at `T = 5 mm`, holding its wiring (`reach_box(0)`, `vinculum::side`, `Flesh::normal_at`),
+/// `D′ ≥` the mesh's sag on a coarse mesh, and every sample inside `B₀` on a shrunk mesh.
+#[test]
+fn public_cover_runs_on_a_one_bone_capsule_flesh_with_samples_inside_reach_box() {
+    let (r, len) = (0.015f32, 0.02f32);
+    let bone = crate::caro::Bone { head: [0.0; 3], tail: [0.0, 0.0, len], side: None, square: 2.0, sections: vec![[0.0, r, r], [1.0, r, r]], forms: Vec::new() };
+    let flesh = Flesh::new(&[bone], &[], 0.0, 0.01).unwrap_or_else(|e| panic!("capsule flesh: {e}"));
+    let (lo, hi) = flesh.reach_box(0.0).unwrap_or_else(|| panic!("no reach_box"));
+    // Coarse mesh on the surface: D' >= sag and <= T = 5 mm.
+    let coarse = capsule_mesh(f64::from(r), [0.0; 3], f64::from(len), 4, 8);
+    let sag_pt = {
+        let (sp, cp) = dmath::sin_cos_f64(std::f64::consts::PI / 8.0);
+        [f64::from(r) * cp, f64::from(r) * sp, f64::from(len) * 0.5]
+    };
+    let coarse_prox = coarse.prox();
+    let truth_sag = coarse_prox.nearest_by_every_face(sag_pt).unwrap_or_else(|e| panic!("{}", e.code())).lo;
+    assert!(truth_sag > 1.0e-3, "coarse capsule sag {truth_sag}");
+    let opts = Options::at(5.0e-3, 0.02);
+    let clean = cover(&flesh, &ToModel::identity(), &coarse_prox, &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert!(clean.d_prime >= truth_sag, "D' {} under sag {truth_sag}", clean.d_prime);
+    assert!(clean.d_prime <= 5.0e-3, "D' {} over T", clean.d_prime);
+    assert!(clean.clean.count > 0 && clean.counts.faults == 0);
+    // Shrunk mesh (7 mm off): produces faults via cover(); every bracket's certified-inside end
+    // (where H <= 0) lies inside reach_box(0), and every sample's middle lies within its reach of B0.
+    let shrunk = capsule_mesh(f64::from(r) - 7.0e-3, [0.0; 3], f64::from(len), 4, 8);
+    let shrunk_prox = shrunk.prox();
+    let c = cover(&flesh, &ToModel::identity(), &shrunk_prox, &opts).unwrap_or_else(|e| panic!("{e}"));
+    assert!(c.d_prime >= 7.0e-3, "D' {} under 7 mm shrink", c.d_prime);
+    assert!(c.counts.faults > 0 && !c.faults.is_empty());
+    let mut checked = 0usize;
+    for k in c.faults.iter().chain(c.unsettled.iter()) {
+        if let Some(s) = k.sample {
+            checked += 1;
+            let inside = s.ends.into_iter().find(|&e| super::super::vinculum::side(&flesh, e).side() == super::super::vinculum::Sided::Inside).expect("a bracket has an inside end");
+            assert!((0..3).all(|i| lo[i] <= inside[i] && inside[i] <= hi[i]), "inside end {inside:?} outside reach_box {lo:?}..{hi:?}");
+            assert!((0..3).all(|i| f64::from(lo[i]) - s.reach <= s.middle[i] && s.middle[i] <= f64::from(hi[i]) + s.reach), "sample middle {:?} more than reach {} outside reach_box {lo:?}..{hi:?}", s.middle, s.reach);
+        }
+    }
+    assert!(checked > 0);
+}
