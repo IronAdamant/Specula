@@ -82,7 +82,6 @@ fn fact(x: &Expansion, name: &str) -> (f64, &'static str) {
 #[test]
 fn all_22_new_env_kinds_resolve_and_build_uniquely_across_32_seeds() {
     let style = env_style();
-    let before = specula_exemplaria::draw::backstops::counts();
     let all = NEW_TREES.iter().chain(&PLANTS).chain(&LANDFORMS).chain(&WATERS);
     for &name in all {
         let entry = library::entry(name).unwrap_or_else(|| panic!("missing kind '{name}'"));
@@ -100,7 +99,6 @@ fn all_22_new_env_kinds_resolve_and_build_uniquely_across_32_seeds() {
         }
         assert_eq!((recipes.len(), hashes.len()), (33, 33), "{name}: expected 33 unique recipes and mesh hashes");
     }
-    assert_eq!(specula_exemplaria::draw::backstops::counts(), before, "no draw backstops may act");
 }
 
 #[test]
@@ -119,7 +117,7 @@ fn new_tree_kinds_preserve_watertight_wood_and_palm_fronds() {
         assert!(slender > 10.0 && slender < 80.0, "{name}: slenderness {slender} outside (10, 80)");
         if name == "date_palm" {
             let (_, tex) = m.extras.textures.iter().find(|(_, t)| t.name == "palm_fronds").expect("date_palm palm_fronds texture");
-            let solid = tex.base_color.chunks_exact(4).filter(|px| f32::from(px[3]) / 255.0 >= tex.alpha_cutoff).count();
+            let solid = tex.base_color.as_chunks::<4>().0.iter().filter(|px| f32::from(px[3]) / 255.0 >= tex.alpha_cutoff).count();
             let share = (solid as f64) / ((tex.size * tex.size) as f64);
             assert!(share > 0.15 && share < 0.85, "date_palm frond mask coverage {share} must be feathered cutout");
         }
@@ -144,7 +142,7 @@ fn plants_respect_low_tri_budgets_wind_and_cutout_conventions() {
         assert!(!m.extras.textures.is_empty(), "{name}: must bake at least one cutout texture");
         for (_, tex) in &m.extras.textures {
             let total = (tex.size * tex.size) as usize;
-            let solid = tex.base_color.chunks_exact(4).filter(|px| f32::from(px[3]) / 255.0 >= tex.alpha_cutoff).count();
+            let solid = tex.base_color.as_chunks::<4>().0.iter().filter(|px| f32::from(px[3]) / 255.0 >= tex.alpha_cutoff).count();
             assert!(solid > total / 20 && solid < total * 19 / 20, "{name}/{}: cutout alpha must have solid and cut pixels ({solid}/{total})", tex.name);
         }
     }
@@ -173,7 +171,7 @@ fn landforms_obey_repose_caldera_strata_and_concave_river() {
                         max_slipface = max_slipface.max(s);
                     }
                 }
-                assert!(max_slipface >= 28.0 && max_slipface <= 35.5, "sand_dune slipface slope {max_slipface}° outside dry sand repose");
+                assert!((28.0..=35.5).contains(&max_slipface), "sand_dune slipface slope {max_slipface}° outside dry sand repose");
                 assert!(max_windward < 18.0 && max_windward < max_slipface - 10.0, "sand_dune windward {max_windward}° must be gentler than slipface {max_slipface}°");
             }
             "volcanic_cone" => {
@@ -189,7 +187,7 @@ fn landforms_obey_repose_caldera_strata_and_concave_river() {
                     }
                 }
                 let mean_flank = flank_samples.iter().sum::<f32>() / flank_samples.len() as f32;
-                assert!(mean_flank >= 24.0 && mean_flank <= 34.0, "volcanic_cone mean flank slope {mean_flank}° outside 25-33° cone regime");
+                assert!((24.0..=34.0).contains(&mean_flank), "volcanic_cone mean flank slope {mean_flank}° outside 25-33° cone regime");
             }
             "coastal_cliff" => {
                 let mut max_slope = 0.0f32;

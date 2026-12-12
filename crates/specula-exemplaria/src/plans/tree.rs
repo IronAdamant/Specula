@@ -250,21 +250,20 @@ pub fn mask(foliage: &str) -> Json {
         ])
     } else if foliage == "fronds" {
         let mut ribs = Vec::new();
-        for k in 0..=16 {
-            ribs.push([f64::from(k) / 16.0, if k % 2 == 1 { 1.0 } else { 0.0 }]);
+        for k in 0..=14 {
+            ribs.push([f64::from(k) / 14.0, if k % 2 == 1 { 1.0 } else { 0.0 }]);
         }
         Json::obj([
             ("across", node(vec![("op", s("gradient")), ("axis", s("u"))])),
             ("along", node(vec![("op", s("gradient")), ("axis", s("v"))])),
-            ("spine", node(vec![("op", s("curve")), ("in", s("across")), ("points", pts(&[[0.0, 0.0], [0.44, 0.0], [0.5, 1.0], [0.56, 0.0], [1.0, 0.0]]))])),
-            ("taper", node(vec![("op", s("curve")), ("in", s("across")), ("points", pts(&[[0.0, 0.0], [0.08, 0.0], [0.32, 1.0], [0.68, 1.0], [0.92, 0.0], [1.0, 0.0]]))])),
-            ("tip", node(vec![("op", s("curve")), ("in", s("along")), ("points", pts(&[[0.0, 0.25], [0.15, 1.0], [0.85, 1.0], [1.0, 0.0]]))])),
-            ("wobble", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(4.0)), ("octaves", num(2.0))])),
-            ("ribs_bent", node(vec![("op", s("warp")), ("in", s("along")), ("by", s("wobble")), ("amount", num(0.035))])),
+            ("wobble", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(5.0)), ("octaves", num(3.0))])),
+            ("cells", node(vec![("op", s("noise")), ("kind", s("worley")), ("scale", num(4.0)), ("octaves", num(1.0))])),
+            ("ribs_bent", node(vec![("op", s("warp")), ("in", s("along")), ("by", s("wobble")), ("amount", num(0.065))])),
             ("leaflets", node(vec![("op", s("curve")), ("in", s("ribs_bent")), ("points", pts(&ribs))])),
-            ("feathers", node(vec![("op", s("blend")), ("a", s("leaflets")), ("b", s("taper")), ("mode", s("multiply"))])),
-            ("blade", node(vec![("op", s("blend")), ("a", s("feathers")), ("b", s("tip")), ("mode", s("multiply"))])),
-            ("fronds", node(vec![("op", s("blend")), ("a", s("blade")), ("b", s("spine")), ("mode", s("max"))])),
+            ("tuft", node(vec![("op", s("curve")), ("in", s("cells")), ("points", pts(&[[0.0, 1.0], [0.46, 1.0], [0.58, 0.0], [1.0, 0.0]]))])),
+            ("spine", node(vec![("op", s("curve")), ("in", s("across")), ("points", pts(&[[0.0, 0.0], [0.44, 0.0], [0.5, 1.0], [0.56, 0.0], [1.0, 0.0]]))])),
+            ("feathers", node(vec![("op", s("blend")), ("a", s("leaflets")), ("b", s("tuft")), ("mode", s("multiply"))])),
+            ("fronds", node(vec![("op", s("blend")), ("a", s("feathers")), ("b", s("spine")), ("mode", s("max"))])),
             ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
             ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#3c6424")]), Json::arr([num(1.0), s("#7ea23c")])]))])),
         ])

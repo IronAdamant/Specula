@@ -259,13 +259,13 @@ impl Plan for Landform {
                 g.push((
                     "layers",
                     Json::arr([
-                        layer("fbm", span * 0.55, strata.clamp(3, 6), relief * 0.55),
-                        layer("billow", span * 0.28, 3, rough),
+                        layer("fbm", span * 0.62, strata.clamp(3, 5), relief * 0.48),
+                        layer("fbm", span * 0.32, 3, rough * 0.7),
                     ]),
                 ));
-                g.push(("warp", m(span * 0.08)));
-                g.push(("erosion", Json::obj([("droplets", Json::from(4000)), ("strength", ratio(erode)), ("steps", Json::from(32))])));
-                g.push(("thermal", Json::obj([("iterations", Json::from(8)), ("talus", ratio(secondary.clamp(22.0, 35.0)))])));
+                g.push(("warp", m(span * 0.06)));
+                g.push(("erosion", Json::obj([("droplets", Json::from(2500)), ("strength", ratio(erode * 0.65)), ("steps", Json::from(28))])));
+                g.push(("thermal", Json::obj([("iterations", Json::from(16)), ("talus", ratio(secondary.clamp(20.0, 28.0)))])));
                 g.push((
                     "splat",
                     Json::arr([

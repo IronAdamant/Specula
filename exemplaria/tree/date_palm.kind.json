@@ -15,7 +15,7 @@
   "numbers": {
     "height": { "mean": 14.0, "exponent": 0.72,
       "own": "mature date palm trunk height (~12-16 m, slenderness 35); exponent is the engine's" },
-    "crown_radius": { "mean": 3.8, "exponent": 0.4,
+    "crown_radius": { "mean": 4.2, "exponent": 0.4,
       "own": "radiating date palm frond reach (~3.5-4.5 m); weak scaling with trunk girth" },
     "crown_depth": { "mean": 3.8, "exponent": 0.45,
       "own": "compact top rosette ratio 0.271 (stays above 0.20 across crown spread so lowest fronds sit cleanly at the crown apex)" },
@@ -46,7 +46,7 @@
     "flare": { "mean": 0.32, "own": "modest fibrous palm root-bole widening at the ground, keeping 21+ trunk sides and 3-5 root lobes" },
     "flare_height": { "mean": 2.4, "own": "three quarters of breast height over trunk diameter" },
     "leaf_cards": { "mean": 540, "own": "180 pinnate frond sprays distributed along the 30 rachises, closing the crown from every bearing" },
-    "leaf_card": { "mean": 1.05, "own": "frond spray card width sized to give lush overlapping feather blades" },
+    "leaf_card": { "mean": 1.15, "own": "frond spray card width sized to give lush overlapping feather blades" },
     "leaf_size": { "mean": 0.14, "own": "pinnate frond leaflet band scale for the code-made palm frond cutout mask" }
   },
   "vary": {

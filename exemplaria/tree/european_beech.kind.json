@@ -19,9 +19,9 @@
       "source": "open-grown: S6 95% quantile, ln cr = 0.0111 + 0.4710 ln d, cr m, d cm (Pretzsch et al. 2015, Table 2, research E1 S6)" },
     "crown_depth": { "mean": 19.7915, "exponent": 0.8607,
       "own": "open-grown beech crown ratio of 0.78 (deep sweeping canopy); no open-grown Fagus sylvatica ratio in research E1" },
-    "branches_1": { "mean": 28, "own": "primary ascending limbs spaced along the tall trunk, inside the near budget" },
-    "branches_2": { "mean": 156, "own": "five to six secondary boughs per primary limb, inside the near budget" },
-    "branches_3": { "mean": 312, "own": "two twigs per secondary bough, for fine beech sprays inside the near budget" },
+    "branches_1": { "mean": 24, "own": "primary ascending limbs spaced along the tall trunk, inside the 16,000-triangle near budget" },
+    "branches_2": { "mean": 132, "own": "five to six secondary boughs per primary limb, inside the near budget" },
+    "branches_3": { "mean": 252, "own": "two twigs per secondary bough, for fine beech sprays inside the near budget" },
     "angle_1": { "mean": 48, "source": "Fagus crenata measured lateral branching angles 10 to 50 degrees (research E1 S4, congener)" },
     "angle_1_top": { "mean": 28, "source": "Fagus crenata measured upper branching angles 10 to 50 degrees (research E1 S4, congener)" },
     "angle_2": { "mean": 40, "source": "Fagus crenata measured lateral branching angles 10 to 50 degrees (research E1 S4, congener)" },
@@ -45,8 +45,8 @@
     "spread": { "mean": 10, "own": "natural angular jitter across limbs and twigs" },
     "flare": { "mean": 0.44, "own": "engine fit inside Wharton 1984 hardwood stump ratios (research E2 7a, Table 3)" },
     "flare_height": { "mean": 1.77, "own": "three quarters of breast height over trunk diameter (no measured flare height in research E2 7)" },
-    "leaf_cards": { "mean": 960, "own": "broad-leaf spray cards closing the tall beech canopy inside the near budget" },
-    "leaf_card": { "mean": 1.35, "own": "spray card width scaled to the 25 m beech canopy so side coverage exceeds 0.75" },
+    "leaf_cards": { "mean": 780, "own": "broad-leaf spray cards closing the tall beech canopy inside the 16,000-triangle near budget" },
+    "leaf_card": { "mean": 1.45, "own": "spray card width scaled to the 25 m beech canopy so side coverage exceeds 0.75" },
     "leaf_size": { "mean": 0.08, "own": "Fagus sylvatica blade length not found in research E2; anchored inside congener F. grandifolia 60-120 mm (research E2 3a)" }
   },
   "vary": {

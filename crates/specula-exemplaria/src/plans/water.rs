@@ -186,11 +186,11 @@ impl Plan for Water {
         let flow_v = manning_velocity(cw, depth, slope, mn);
         let (wave_h, wave_t, flow_speed, preset_code, preset_name) = match form {
             "coastal" => {
-                write_sea(w, span, cw, depth, st, "#184f6e", "#267294", "#dff0f6")?;
+                write_sea(w, span, cw, depth, st, ["#184f6e", "#267294", "#dff0f6"])?;
                 (st.hs, st.tp, st.phase_speed, 2.0, "lake")
             }
             "storm" => {
-                write_sea(w, span, cw, depth, st, "#11283c", "#1d4460", "#ebf4f8")?;
+                write_sea(w, span, cw, depth, st, ["#11283c", "#1d4460", "#ebf4f8"])?;
                 (st.hs, st.tp, st.phase_speed, 3.0, "murk")
             }
             "river" => {
@@ -205,7 +205,7 @@ impl Plan for Water {
                 (0.25 * drop_h.min(2.0), (2.0 * drop_h / GRAVITY).sqrt(), impact_v, 5.0, "lake")
             }
             _ => {
-                write_sea(w, span, cw, depth, st, "#1f5f72", "#318094", "#cce4ea")?;
+                write_sea(w, span, cw, depth, st, ["#1f5f72", "#318094", "#cce4ea"])?;
                 (st.hs, st.tp, st.phase_speed, 1.0, "lake")
             }
         };
@@ -219,21 +219,13 @@ impl Plan for Water {
     }
 }
 
-fn write_sea(
-    w: &mut Writing,
-    span: f64,
-    width: f64,
-    depth: f64,
-    st: SeaState,
-    trough_hex: &str,
-    mid_hex: &str,
-    foam_hex: &str,
-) -> Result<(), Error> {
+fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, palette: [&str; 3]) -> Result<(), Error> {
+    let [trough_hex, mid_hex, foam_hex] = palette;
     let swell_amp = (0.5 * st.hs).clamp(0.012, 4.0);
     let chop_amp = (0.22 * st.hs).clamp(0.005, 1.8);
     let swell_scale = (st.wavelength * 0.28).clamp(2.5, span * 0.85);
     let chop_scale = (st.wavelength * 0.1).clamp(0.8, span * 0.35);
-    let foam_lo = (swell_amp * (1.25 - 4.5 * st.whitecap).clamp(0.35, 1.35)).max(0.02);
+    let foam_lo = (swell_amp * (1.22 - 8.5 * st.whitecap).clamp(0.26, 1.25)).max(0.02);
     let slab_depth = depth.clamp(0.5, 2.5);
 
     let g = Json::obj([
@@ -315,7 +307,7 @@ fn write_river(
     let pts_n = 17usize;
     let mut ribbon_path = Vec::with_capacity(pts_n);
     let mut foam_path = Vec::with_capacity(9);
-    let water_lift = (depth * 0.55).clamp(0.18, incision * 0.65);
+    let water_lift = (depth * 0.72).clamp(0.28, incision * 0.75);
     for k in 0..pts_n {
         let s = (k as f64) / ((pts_n - 1) as f64);
         let z = (-0.48 + 0.96 * s) * span;
@@ -325,10 +317,10 @@ fn write_river(
         let xc = amp * dmath::sin_f64(2.0 * std::f64::consts::PI * z / wavelength + phase);
         ribbon_path.push(v3([xc, y_bed + water_lift, z]));
         if k < 9 {
-            foam_path.push(v3([xc, y_bed + water_lift + 0.14, z]));
+            foam_path.push(v3([xc, y_bed + water_lift + 0.16, z]));
         }
     }
-    let ribbon_thick = (depth * 0.32).clamp(0.12, 0.8);
+    let ribbon_thick = (depth * 0.48).clamp(0.22, 0.9);
     let stream = Json::obj([
         ("op", Json::from("sweep")),
         ("profile", Json::obj([("rect", Json::arr([m(ribbon_thick), m(width * 0.92)]))])),
