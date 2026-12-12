@@ -37,6 +37,26 @@ use std::sync::OnceLock;
 pub(crate) trait Make {
     /// The points and faces a build at `detail` has, exactly, before any work.
     fn count(&self, detail: u32) -> (u64, u64);
+    /// A bound on [`Make::count`] at `detail` with no plan made: the count itself where it is
+    /// known without one (every construction but a raise past its events).
+    fn count_most(&self, detail: u32) -> (u64, u64) {
+        self.count(detail)
+    }
+    /// The fewest points a build at `detail` can have, with no plan made: the count itself where
+    /// it is known without one.
+    fn count_least(&self, detail: u32) -> u64 {
+        self.count(detail).0
+    }
+    /// The same construction with its own budget of steps for the work a count or a build plans
+    /// (a raise past its events: `crate::ultra::Meter`), and its caller's cancel; `None` where
+    /// it plans nothing.
+    fn budgeted(&self, _steps: u64, _cancel: Option<std::rc::Rc<dyn Fn() -> bool>>) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
+    /// The steps its plans have spent so far (0 where it plans nothing).
+    fn spent(&self) -> u64 {
+        0
+    }
     /// The build at `detail`, and the fault its construction found (a section that crosses
     /// itself at this detail), if any. The mesh's own check is the library's.
     fn build(&self, detail: u32) -> (Mesh, Option<SolidFault>);
@@ -59,10 +79,26 @@ pub(crate) trait Make {
     fn limited(&self, _builds: u32) -> Option<std::rc::Rc<dyn Make>> {
         None
     }
+    /// The same construction keeping its points at least `floor` metres apart where it chooses
+    /// where they go (a raise past its events); `None` where it chooses nothing of the kind.
+    fn floored(&self, _floor: f64) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
+    /// The same construction stopping at its first event, as the plain raise did before the raise
+    /// past events was built (the tests hold the two the same wherever the plain one holds).
+    #[cfg(test)]
+    fn plain_only(&self) -> Option<std::rc::Rc<dyn Make>> {
+        None
+    }
     /// Its distance field, where the construction has one of its own, its parametric pieces
     /// sampled at `detail` ([`crate::field`]); `None`: the field is its build's.
     fn field(&self, _detail: u32) -> Option<crate::field::Plan> {
         None
+    }
+    /// Whether its build at `detail` goes past its first event (a raise whose inset closes an
+    /// edge, pinches or ends a region: `crate::ultra`).
+    fn past(&self, _detail: u32) -> bool {
+        false
     }
     /// Whether it has curved surfaces.
     #[cfg_attr(not(test), allow(dead_code, reason = "read by the tests only"))]

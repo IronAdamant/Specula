@@ -677,9 +677,10 @@ large front view: `"views": ["front"], "tile": 512`. For several models in one i
   rotate above. A round solid by name is thousands of triangles unless told: `"detail": 16`
   for a small prop.
 - **A soft edge** on a raised figure: `"raise": {"as": "bevelled", "thickness": T, "width":
-  W}` or `{"as": "pillow", "thickness": T, "rise": R, "inset": I}`. A figure that narrows to a
-  point or has a sharp notch (a heart, a crescent) takes almost no inset (the refusal says how
-  deep it can go): sculpt those (`model_schema '{"of": "sdf"}'`).
+  W, "round": true}` or `{"as": "pillow", "thickness": T, "rise": R, "inset": I}`. Every figure
+  takes it, points and notches too (a heart, a crescent, a star, a dart): a few hundredths of
+  its width. A body rounded all over, with no flat face, is a sculpt
+  (`model_schema '{"of": "sdf"}'`).
 - **A budget**: `"budget": {"max_triangles": N}` in a recipe refuses a build over it, with the
   count.
 - **A body** (bones with flesh): a section may differ front and back, sit off its bone and

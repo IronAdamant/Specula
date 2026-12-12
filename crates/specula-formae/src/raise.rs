@@ -58,7 +58,9 @@ use crate::outline::Outline;
 use crate::solid::Make;
 use crate::spec::Spec;
 use crate::table::{Kind, LEN_MAX, LEN_MIN};
+use crate::ultra::{Meter, Why};
 use crate::Measures;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The names of the raised forms, as a plane figure's kin may name them.
@@ -90,10 +92,29 @@ impl Step {
             Step::Quarter { c, rs, ry, t1, .. } => ell(c, rs, ry, t1),
         }
     }
-    fn k(&self, detail: u32) -> u64 {
-        match self {
+    /// Its segments at `detail`: one for a line; a quarter's segments of a quarter turn, and under
+    /// a caller's floor no more than keep each chord at least two floors long (a pillow's round
+    /// half a millimetre deep at detail 256 has chords of 12 µm: two rings of the profile a
+    /// floor's half apart, in the plain raise as past its events). With no floor, as always.
+    pub(crate) fn k(&self, detail: u32, floor: f64) -> u64 {
+        match *self {
             Step::Line(_) => 1,
-            Step::Quarter { .. } => segments(0.25, detail),
+            Step::Quarter { rs, ry, t0, t1, .. } => {
+                let k = segments(0.25, detail);
+                let r = rs.abs().min(ry.abs());
+                if floor <= 0.0 || r <= 0.0 {
+                    return k;
+                }
+                // (A chord of a turn `h` of the ellipse is at least `2 r sin(h / 2)` for its least
+                // radius `r`: the most segments whose turn keeps that at two floors.)
+                let x = floor / r;
+                if x >= 1.0 {
+                    return 1;
+                }
+                let h = 2.0 * crate::maths::asin(x);
+                let most = crate::maths::floor((t1 - t0).abs() / h).max(1.0);
+                k.min(most as u64)
+            }
         }
     }
 }
@@ -105,7 +126,7 @@ fn ell(c: Pt, rs: f64, ry: f64, t: f64) -> Pt {
 }
 
 /// What a terrace is named by: each step's kind, for its surfaces.
-fn step_name(a: Pt, b: Pt, round: bool) -> &'static str {
+pub(crate) fn step_name(a: Pt, b: Pt, round: bool) -> &'static str {
     if round {
         "round"
     } else if a[0] == b[0] {
@@ -136,6 +157,57 @@ pub(crate) struct Terrace {
     /// The most builds a refusal's search for the deepest inset that holds may make
     /// ([`SEARCH_BUILDS`] unless limited): with none, a refusal names nothing.
     pub search: u32,
+    /// Whether the raise goes past its first event (`crate::ultra`) where the plain raise stops;
+    /// always, but for the tests of the plain raise's refusal.
+    pub past: bool,
+    /// The least distance a caller keeps two points apart (a modeller holding points in `f32`:
+    /// [`crate::ops::Solid::with_floor`]); 0 for none past the library's own.
+    pub floor: f64,
+    /// What a raise past its events may spend, and has spent (shared with the solids its
+    /// refusal builds, and with the same solid's search limited: one budget).
+    pub meter: Rc<Meter>,
+    /// How the raise is made at the details asked for (worked out once and kept, so a count and
+    /// the build that follows make one plan; shared as the meter is).
+    pub routes: Rc<RefCell<Routes>>,
+}
+
+/// What a solid keeps of the routes it worked out: the last few whole, with their meshes; for
+/// every other detail asked, a refusal's cause, or what a plan that was built cost. A plan whose
+/// mesh was let go is made again, the same, for what it cost the first time and charged to no
+/// budget twice: a count and its build agree, and the build costs nothing more, whatever was
+/// asked between them (review of 2026-11-25, finding 6: after counts at two other details, a
+/// build was refused for the work its count had already paid).
+#[derive(Default)]
+pub(crate) struct Routes {
+    last: Vec<(u32, Route)>,
+    refused: std::collections::BTreeMap<u32, Why>,
+    paid: std::collections::BTreeMap<u32, u64>,
+}
+
+/// The most routes a solid keeps whole (the details asked for last): a count and its build, and a
+/// caller that asks again, with no mesh kept for every detail ever asked.
+const ROUTES_KEPT: usize = 2;
+
+/// The steps a raise past its events may spend unless its caller gives a budget of its own
+/// ([`crate::ops::Solid::with_work`]): 7 to 17 s of the development laptop's core at the 6.6
+/// to 17.4 ns a step measured on 2026-11-27 with other builds beside it (the modeller's
+/// `PAST_STEP`), room for every ordinary case and more (a gear of 12 teeth round bevelled both
+/// ways at detail 256 takes 209 million): FORMAE.md, "A raise past its first event".
+pub const PAST_WORK: u64 = 1_000_000_000;
+
+/// The most plans a refusal of a raise past its events makes to name an inset that holds (each
+/// one built before it is named).
+pub const PAST_SEARCH: u32 = 3;
+
+/// How a raise is made at a detail.
+#[derive(Clone)]
+pub(crate) enum Route {
+    /// As the plain raise makes it (or refuses it): the inset passes no event.
+    Plain,
+    /// Past its events (`crate::ultra`): the mesh, made and checked.
+    Past(Rc<Mesh>),
+    /// Past its events and not made: why.
+    Refused(Why),
 }
 
 /// Which raised form a terrace is, with the numbers it was asked for: what sets its deepest inset
@@ -215,15 +287,15 @@ enum Trouble {
 
 /// The sampled figure: its points (rings one after another), each ring's range, each sample's
 /// piece and whether it is curved, and the chord error.
-struct Sampled {
-    q: Vec<Pt>,
-    ranges: Vec<std::ops::Range<usize>>,
-    curved: Vec<bool>,
-    piece: Vec<(usize, usize)>,
-    err: f64,
+pub(crate) struct Sampled {
+    pub q: Vec<Pt>,
+    pub ranges: Vec<std::ops::Range<usize>>,
+    pub curved: Vec<bool>,
+    pub piece: Vec<(usize, usize)>,
+    pub err: f64,
 }
 
-fn sample(rings: &[Vec<Seg>], detail: u32) -> Sampled {
+pub(crate) fn sample(rings: &[Vec<Seg>], detail: u32) -> Sampled {
     let (mut q, mut ranges, mut curved, mut piece) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut err = 0.0f64;
     for (ri, r) in rings.iter().enumerate() {
@@ -339,13 +411,13 @@ fn turn2(a: Pt, b: Pt, c: Pt) -> (f64, f64) {
 impl Terrace {
     /// The profile's points at `detail`, each with the step it ends (`None` for the first) and
     /// whether that step is round.
-    fn profile(&self, detail: u32) -> Vec<(Pt, bool)> {
+    pub(crate) fn profile(&self, detail: u32) -> Vec<(Pt, bool)> {
         let mut out = vec![(self.start, false)];
         for st in &self.steps {
             match *st {
                 Step::Line(p) => out.push((p, false)),
                 Step::Quarter { c, rs, ry, t0, t1 } => {
-                    let k = st.k(detail);
+                    let k = st.k(detail, self.floor);
                     for j in 1..=k {
                         let t = if j == k { t1 } else { t0 + (t1 - t0) * j as f64 / k as f64 };
                         out.push((ell(c, rs, ry, t), true));
@@ -356,7 +428,7 @@ impl Terrace {
         out
     }
     fn levels(&self, detail: u32) -> u64 {
-        1 + self.steps.iter().map(|s| s.k(detail)).sum::<u64>()
+        1 + self.steps.iter().map(|s| s.k(detail, self.floor)).sum::<u64>()
     }
     fn n(&self, detail: u32) -> u64 {
         self.rings.iter().flatten().map(|s| s.k(detail)).sum()
@@ -443,16 +515,67 @@ impl Terrace {
 
 impl Make for Terrace {
     fn count(&self, detail: u32) -> (u64, u64) {
-        let (n, l) = (self.n(detail), self.levels(detail));
-        (n * l, n * (l - 1) + 2 * self.cap_faces(n))
+        match self.route(detail) {
+            Route::Past(mesh) => (mesh.points.len() as u64, mesh.faces.len() as u64),
+            Route::Refused(Why::Over(points, faces)) => (points, faces),
+            _ => self.plain_count(detail),
+        }
+    }
+
+    fn count_most(&self, detail: u32) -> (u64, u64) {
+        if let Some(r) = self.kept(detail) {
+            return match r {
+                Route::Past(mesh) => (mesh.points.len() as u64, mesh.faces.len() as u64),
+                Route::Refused(Why::Over(points, faces)) => (points, faces),
+                _ => self.plain_count(detail),
+            };
+        }
+        match self.may_pass(detail) {
+            None => self.plain_count(detail),
+            // (A closed mesh of `V` points and genus `g` whose faces are polygons has at most
+            // `2V − 4 + 4g` of them, the most when every face is a triangle.)
+            Some((sm, _)) => {
+                let points = crate::ultra::most_points(&sm, self.profile(detail).len() as u64, detail);
+                let (plain_points, plain_faces) = self.plain_count(detail);
+                (points.max(plain_points), (2 * points + 4 * self.genus() as u64).max(plain_faces))
+            }
+        }
+    }
+
+    fn count_least(&self, detail: u32) -> u64 {
+        if let Some(Route::Past(mesh)) = self.kept(detail) {
+            return mesh.points.len() as u64;
+        }
+        let Some((sm, _)) = self.may_pass(detail) else { return self.plain_count(detail).0 };
+        // (Every build past its events has each of the figure's samples, as the floor leaves
+        // them, at each of its profile's points at no inset: no merge reaches them, as they stand
+        // at least twice the merge distance, and the floor, apart.)
+        let n = if self.floor > 0.0 { crate::ultra::simplified_len(&sm, self.floor) } else { sm.q.len() as u64 };
+        let twin = 1e-9 * self.s_max(detail).max(f64::MIN_POSITIVE);
+        let at_none = self.profile(detail).iter().filter(|p| p.0[0] <= twin).count() as u64;
+        n * at_none
     }
 
     fn limited(&self, builds: u32) -> Option<Rc<dyn Make>> {
         self.depth.param()?;
-        Some(Rc::new(Terrace { rings: self.rings.clone(), start: self.start, steps: self.steps.clone(), plane: self.plane, polygon: self.polygon, slab: self.slab, depth: self.depth, search: builds.min(SEARCH_BUILDS) }))
+        // (The same plans and budget: a search limited is the same solid.)
+        Some(Rc::new(Terrace { search: builds.min(SEARCH_BUILDS), ..self.clone() }))
+    }
+
+    fn budgeted(&self, steps: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Option<Rc<dyn Make>> {
+        Some(Rc::new(Terrace { meter: Rc::new(Meter::new(steps, cancel)), routes: Default::default(), ..self.clone() }))
+    }
+
+    fn spent(&self) -> u64 {
+        self.meter.spent()
     }
 
     fn build(&self, detail: u32) -> (Mesh, Option<SolidFault>) {
+        match self.route(detail) {
+            Route::Past(mesh) => return ((*mesh).clone(), None),
+            Route::Refused(why) => return (Mesh { points: Vec::new(), faces: Vec::new(), surfaces: Vec::new(), chord_error: 0.0 }, Some(self.past_refusal(why, detail))),
+            Route::Plain => {}
+        }
         let sm = sample(&self.rings, detail);
         let outline = Outline { rings: sm.ranges.iter().map(|r| sm.q[r.clone()].to_vec()).collect(), chord_error: sm.err };
         let figure = outline.validate().err().map(crate::solid::section_fault);
@@ -501,19 +624,250 @@ impl Make for Terrace {
     fn pieces(&self) -> Vec<Seg> {
         self.rings.iter().flatten().cloned().collect()
     }
+
+    fn past(&self, detail: u32) -> bool {
+        matches!(self.route(detail), Route::Past(_))
+    }
+
+    fn floored(&self, floor: f64) -> Option<Rc<dyn Make>> {
+        Some(Rc::new(Terrace { floor, routes: Default::default(), ..self.clone() }))
+    }
+
+    #[cfg(test)]
+    fn plain_only(&self) -> Option<Rc<dyn Make>> {
+        Some(Rc::new(Terrace { past: false, routes: Default::default(), ..self.clone() }))
+    }
+}
+
+/// Whether a ring of `sm` has an inward corner that turns by more than a step of `detail` and a
+/// millionth of one: a corner the plan joins round ([`crate::ultra`]: by more than the step), less
+/// the corners of a curve sampled at the detail's own step, which turn by a step at most, and
+/// which a rounding of the angle could put an ulp over it.
+pub(crate) fn inward_corner(sm: &Sampled, detail: u32) -> bool {
+    let step = TAU / detail as f64;
+    sm.ranges.iter().any(|r| {
+        let n = r.len();
+        let at = |k: usize| sm.q[r.start + k % n];
+        (0..n).any(|i| {
+            let (u0, u1) = (sub(at(i + n), at(i + n - 1)), sub(at(i + 1), at(i)));
+            let phi = atan2(u0[0] * u1[1] - u0[1] * u1[0], u0[0] * u1[0] + u0[1] * u1[1]);
+            phi < 0.0 && -phi > step * (1.0 + 1e-6)
+        })
+    })
 }
 
 impl Terrace {
+    /// The plain raise's count: a ring of the figure's samples at each of the profile's points.
+    fn plain_count(&self, detail: u32) -> (u64, u64) {
+        let (n, l) = (self.n(detail), self.levels(detail));
+        (n * l, n * (l - 1) + 2 * self.cap_faces(n))
+    }
+
+    /// How the raise is made at `detail` (kept once worked out). Plain where the profile insets
+    /// nothing, where the plain raise's own test of its deepest inset holds (so every raise that
+    /// was built before is built as before, bit for bit), where the figure is not well made, and
+    /// where the plain count is over the ceiling (refused by it before any work); past its events
+    /// otherwise, where that can be made, and plain (refused as before) where it cannot.
+    pub(crate) fn route(&self, detail: u32) -> Route {
+        if let Some(r) = self.kept(detail) {
+            return r;
+        }
+        let paid = self.routes.borrow().paid.get(&detail).copied();
+        let r = match paid {
+            // (Made again for its own cost, from a meter of that budget asking the same cancel.)
+            Some(cost) => Terrace { meter: Rc::new(self.meter.again(cost)), routes: Default::default(), ..self.clone() }.route_at(detail),
+            None => {
+                let before = self.meter.spent();
+                let r = self.route_at(detail);
+                if let Route::Past(_) = r {
+                    self.routes.borrow_mut().paid.insert(detail, self.meter.spent() - before);
+                }
+                r
+            }
+        };
+        let mut kept = self.routes.borrow_mut();
+        if let Route::Refused(why) = r {
+            kept.refused.insert(detail, why);
+        }
+        if kept.last.len() >= ROUTES_KEPT {
+            kept.last.remove(0);
+        }
+        kept.last.push((detail, r.clone()));
+        r
+    }
+
+    /// The route kept for `detail`, if it was worked out lately (or refused).
+    fn kept(&self, detail: u32) -> Option<Route> {
+        let kept = self.routes.borrow();
+        kept.last.iter().find(|(d, _)| *d == detail).map(|(_, r)| r.clone()).or_else(|| kept.refused.get(&detail).map(|&w| Route::Refused(w)))
+    }
+
+    /// The sampled figure where the raise at `detail` may go past its events (its plan is then
+    /// made: `crate::ultra`), `None` where it is the plain raise's (the profile insets nothing,
+    /// the plain raise's own test of its deepest inset holds, the figure is not well made, or the
+    /// plain count is over the ceiling, which refuses it before any work). Work linear in the
+    /// figure's samples (a sampling and an outline's check), and no plan.
+    ///
+    /// Since 2026-11-28 a figure with an inward corner that turns by more than a step of the detail
+    /// (a star's inner corners, a gear's roots, a cross's, an arrow's) goes past its events even
+    /// where the plain raise's inset holds: the plain raise mitres such a corner, so its round runs
+    /// a crease in from the corner along the miter (the first picture check's "five inner corners
+    /// creased"), where the true inset (the points at least `s` from the outline) is an arc about
+    /// the corner, which the plan's round join is. With it the answer says whether the plain
+    /// raise's inset holds.
+    fn may_pass(&self, detail: u32) -> Option<(Sampled, bool)> {
+        let s_max = self.s_max(detail);
+        if !self.past || s_max <= 0.0 || self.plain_count(detail).0 > crate::MAX_POINTS {
+            return None;
+        }
+        let sm = sample(&self.rings, detail);
+        let outline = Outline { rings: sm.ranges.iter().map(|r| sm.q[r.clone()].to_vec()).collect(), chord_error: sm.err };
+        if outline.validate().is_err() {
+            return None;
+        }
+        let holds = miters(&sm.q, &sm.ranges).is_some_and(|m| inset_holds(&sm.q, &m, &sm.ranges, s_max, collapse(&sm.q, &m, &sm.ranges)));
+        if holds && !inward_corner(&sm, detail) {
+            return None;
+        }
+        Some((sm, holds))
+    }
+
+    fn route_at(&self, detail: u32) -> Route {
+        let Some((sm, holds)) = self.may_pass(detail) else { return Route::Plain };
+        match self.raise_past(&sm, detail) {
+            Ok(mesh) => Route::Past(Rc::new(mesh)),
+            // (Where the plain raise's inset holds and only its inward corners sent it past, a plan
+            // that cannot be made leaves it the plain raise, mitred there, as it was before
+            // 2026-11-28; a cancel is still a cancel.)
+            Err(why) if holds && why != Why::Cancelled => {
+                #[cfg(test)]
+                crate::ultra::WHY.with(|w| w.borrow_mut().push(why));
+                Route::Plain
+            }
+            Err(why) => {
+                #[cfg(test)]
+                crate::ultra::WHY.with(|w| w.borrow_mut().push(why));
+                Route::Refused(why)
+            }
+        }
+    }
+
     /// The deepest inset of the profile at `detail`.
     fn s_max(&self, detail: u32) -> f64 {
         self.profile(detail).iter().map(|p| p.0[0]).fold(0.0f64, f64::max)
     }
 
-    /// The same raised form with its inset's parameter `p`.
+    /// The same raised form with its inset's parameter `p` (the same budget: what a refusal's
+    /// search builds is charged to the solid refused).
     fn with(&self, p: f64) -> Terrace {
         let depth = self.depth.with(p);
         let (start, steps) = depth.profile();
-        Terrace { rings: self.rings.clone(), start, steps, plane: self.plane, polygon: self.polygon, slab: self.slab, depth, search: self.search }
+        Terrace { start, steps, depth, routes: Default::default(), ..self.clone() }
+    }
+
+    /// Why a raise past its events was refused, as the library's fault: the cause as a code,
+    /// its numbers, and where one is found, an inset that holds (built before it is named).
+    fn past_refusal(&self, why: Why, detail: u32) -> SolidFault {
+        let s_max = self.s_max(detail);
+        let param = self.depth.param().map_or("inset", |p| p.0);
+        let d = detail as f64;
+        // (Fractions of the middle, for an inset past it; the profile's deepest inset is the
+        // parameter times a constant, so a fraction of the inset is that of the parameter.)
+        let under_middle = |m: f64| [0.9, 0.7, 0.5].map(|f| f * m / s_max);
+        let (ends, parallel);
+        let (code, mut values, tries): (&'static str, Vec<(&'static str, f64)>, &[f64]) = match why {
+            Why::Ends(middle) => {
+                ends = under_middle(middle);
+                ("past_middle", vec![("middle", middle)], &ends)
+            }
+            Why::Parallel(meets) => {
+                // (Under the inset at which the part vanishes: the first of these that builds is named.)
+                parallel = [0.98, 0.9, 0.75, 0.5].map(|f| f * meets / s_max);
+                ("parallel_sides", vec![("meets", meets)], &parallel)
+            }
+            Why::FigureFloor(gap) => {
+                let mut v = vec![("gap", gap), ("floor", self.floor)];
+                // The figure's samples scale with it, so it keeps the floor at this detail from
+                // this size; and its samples draw nearer as the detail grows (FORMAE.md).
+                let size = self.plane.bounds.map_or(0.0, |(lo, hi)| (hi[0] - lo[0]).max(hi[1] - lo[1]));
+                v.push(("size", size));
+                v.push(("size_that_holds", size * self.floor / gap));
+                if let Some(k) = self.coarser_keeping_floor(detail) {
+                    v.push(("detail_that_holds", k as f64));
+                }
+                ("figure_under_floor", v, &[])
+            }
+            Why::Floor(gap) => ("under_floor", vec![("gap", gap), ("floor", self.floor)], &[0.75, 0.5, 0.25]),
+            Why::Near(gap) => ("not_sound", vec![("gap", gap)], &[0.75, 0.5, 0.25]),
+            Why::Turned(face) => ("not_sound", vec![("face_turned_in", face as f64)], &[0.75, 0.5, 0.25]),
+            Why::Work => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64)], &[]),
+            Why::Bound => ("work", vec![("budget", self.meter.budget() as f64), ("spent", self.meter.spent() as f64), ("past_its_own_bounds", 1.0)], &[]),
+            Why::Cancelled => ("cancelled", vec![("spent", self.meter.spent() as f64)], &[]),
+            _ => ("not_sound", Vec::new(), &[0.75, 0.5, 0.25]),
+        };
+        values.push(("detail", d));
+        let holds = self.inset_that_holds(detail, tries);
+        SolidFault::PastRefused { inset: s_max, param, why: code, values, holds }
+    }
+
+    /// The first of the fractions `tries` of the asked parameter at which the same form is
+    /// built at `detail` (by either route), with its deepest inset: at most [`PAST_SEARCH`] plans,
+    /// charged to this solid's budget.
+    fn inset_that_holds(&self, detail: u32, tries: &[f64]) -> Option<(f64, f64)> {
+        let (_, asked) = self.depth.param()?;
+        // (A caller that limits a refusal's search to nothing gets no search here either.)
+        for &f in tries.iter().take(PAST_SEARCH.min(self.search) as usize) {
+            let p = asked * f;
+            if p < LEN_MIN {
+                break;
+            }
+            let t = self.with(p);
+            let built = match t.route(detail) {
+                Route::Past(_) => true,
+                Route::Refused(_) => false,
+                Route::Plain => {
+                    // (A plain raise: linear in its points, charged them before it is made.)
+                    if self.meter.spend(4 * t.plain_count(detail).0).is_err() {
+                        break;
+                    }
+                    let sm = sample(&t.rings, detail);
+                    miters(&sm.q, &sm.ranges).is_some_and(|m| t.raise(&sm, &m, detail).1.is_none())
+                }
+            };
+            if built {
+                return Some((t.s_max(detail), p));
+            }
+            if matches!(t.kept(detail), Some(Route::Refused(Why::Work | Why::Cancelled))) {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The greatest detail under `detail` at which the figure's own samples keep the floor, if
+    /// one does (a halving search on the samples alone: no plan).
+    fn coarser_keeping_floor(&self, detail: u32) -> Option<u32> {
+        let keeps = |k: u32| {
+            if self.meter.spend(4 * self.n(k)).is_err() {
+                return false;
+            }
+            let sm = sample(&self.rings, k);
+            let flat: Vec<crate::maths::P3> = sm.q.iter().map(|p| [p[0], 0.0, p[1]]).collect();
+            crate::ultra::least_gap(&flat, self.floor, &self.meter).is_ok_and(|g| g.is_none())
+        };
+        let (mut lo, mut hi) = (crate::DETAIL_MIN, detail);
+        if !keeps(lo) {
+            return None;
+        }
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if keeps(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Some(lo)
     }
 
     /// The deepest inset that holds at `detail`, and the parameter's value that gives it: the
@@ -530,6 +884,9 @@ impl Terrace {
         if self.search == 0 {
             return None;
         }
+        // (Held by the plain raise: this refusal is the plain raise's, made where no raise past
+        // its events was planned, and a value at which the plain raise holds is built by it. A
+        // plan past events at each halving cost 41 plans: review of 2026-11-24, finding 1.)
         let holds = |p: f64| self.with(p).raise(sm, m, detail).1.is_none();
         let mut lo = LEN_MIN;
         if !(lo < asked && holds(lo)) {
@@ -670,8 +1027,8 @@ impl Terrace {
             if round {
                 // The step's chord sag on the profile's quarter ellipse: at most the greater radius
                 // times the versine of half the step's angle.
-                if let Some(Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
-                    let k = segments(0.25, detail) as f64;
+                if let Some(st @ Step::Quarter { rs, ry, .. }) = self.step_of(j, detail) {
+                    let k = st.k(detail, self.floor) as f64;
                     prof_err = prof_err.max(rs.max(ry) * versin(0.25 * PI / k));
                 }
             }
@@ -701,7 +1058,19 @@ impl Terrace {
                 series: p.series,
             };
         }
+        // Only a polygon's raise has closed forms (curved figures' measures are as built).
         if !self.polygon {
+            return Measures { bounds, ..Measures::default() };
+        }
+        // Past its events the closed forms of an inset polygon's area no longer hold. Whether a
+        // polygon's raise passes an event is the same at every detail (its samples are its
+        // corners, and its profile's deepest inset is exact at every detail), so it is told from
+        // the plain raise's own test of that inset, with no plan: where that fails, the raise is
+        // past its events at every detail it is built at, or refused. Its bounds still hold: a
+        // raise past its events stands from the ground to its top or is not made. (Review of
+        // 2026-11-24, finding 4: told from a plan at the default detail, which failed there and
+        // held at another, 33 values were said for builds past their events, some negative.)
+        if self.past && self.may_pass(crate::DETAIL_MIN).is_some() {
             return Measures { bounds, ..Measures::default() };
         }
         let (Some(a), Some(pp)) = (p.size, p.boundary) else { return Measures { bounds, ..Measures::default() } };
@@ -713,10 +1082,16 @@ impl Terrace {
             (Some(l), Some(ls)) => Some(area_at(self.start[0]) + area_at(top[0]) + pp * l - 2.0 * k * ls),
             _ => None,
         };
-        Measures { size: Some(volume), boundary, centroid: None, bounds, series: None }
+        // (A volume or an area is never negative: one that is says the formula does not hold.)
+        Measures { size: Some(volume).filter(|v| *v > 0.0), boundary: boundary.filter(|b| *b > 0.0), centroid: None, bounds, series: None }
     }
 
     fn error_at(&self, detail: u32) -> Option<f64> {
+        // (A raise past its events kept, or one that may pass them: a plan, whose error is its
+        // build's. The modeller asks for a detail it builds, whose plan is kept.)
+        if let (true, Route::Past(mesh)) = (self.polygon, self.route(detail)) {
+            return Some(mesh.chord_error);
+        }
         if self.polygon {
             let round = self.steps.iter().filter_map(|s| if let Step::Quarter { rs, ry, .. } = s { Some(rs.max(*ry)) } else { None }).fold(0.0f64, f64::max);
             if round == 0.0 {
@@ -734,10 +1109,10 @@ impl Terrace {
     }
 
     /// The step the profile's segment `j` (at `detail`) belongs to.
-    fn step_of(&self, j: usize, detail: u32) -> Option<Step> {
+    pub(crate) fn step_of(&self, j: usize, detail: u32) -> Option<Step> {
         let mut at = 0usize;
         for st in &self.steps {
-            let k = st.k(detail) as usize;
+            let k = st.k(detail, self.floor) as usize;
             if j < at + k {
                 return Some(*st);
             }
@@ -937,7 +1312,7 @@ impl Make for Relief {
 
 // ---------------------------------------------------------------- the functions
 
-fn rings_of(figure: &Spec, operator: &'static str) -> Result<(Vec<Vec<Seg>>, Measures), Error> {
+pub(crate) fn rings_of(figure: &Spec, operator: &'static str) -> Result<(Vec<Vec<Seg>>, Measures), Error> {
     if figure.form.kind != Kind::Plane {
         return Err(Error::Constraint { form: figure.form.name, rule: "plane_figure_only", message: format!("{operator} takes a closed plane figure, and {} is a {}", figure.name(), figure.form.kind.name()), values: Vec::new() });
     }
@@ -959,11 +1334,23 @@ fn polygon(rings: &[Vec<Seg>]) -> bool {
     rings.iter().flatten().all(|s| matches!(s, Seg::Line { .. }))
 }
 
+/// The detail a refusal for a figure under `floor` at `detail` names (`detail_that_holds`: the
+/// greatest at which the figure's own samples keep the floor), as the refusal finds it. For the
+/// tests: the figures that reach that refusal in the library are rare.
+#[cfg(test)]
+pub(crate) fn detail_that_holds(figure: &Spec, floor: f64, detail: u32) -> Option<u32> {
+    let (rings, plane) = rings_of(figure, "slab").ok()?;
+    let depth = Depth::Slab { t: 1.0 };
+    let (start, steps) = depth.profile();
+    let t = Terrace { rings, start, steps, plane, polygon: false, slab: true, depth, search: 0, past: true, floor, meter: Rc::new(Meter::new(PAST_WORK, None)), routes: Default::default() };
+    t.coarser_keeping_floor(detail)
+}
+
 fn terrace(figure: &Spec, operator: &'static str, rings: Vec<Vec<Seg>>, plane: Measures, depth: Depth) -> Solid {
     let polygon = polygon(&rings);
     let (start, steps) = depth.profile();
     let slab = matches!(depth, Depth::Slab { .. });
-    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS }))
+    Solid::new(operator, figure.form.name, Rc::new(Terrace { rings, start, steps, plane, polygon, slab, depth, search: SEARCH_BUILDS, past: true, floor: 0.0, meter: Rc::new(Meter::new(PAST_WORK, None)), routes: Default::default() }))
 }
 
 /// The figure with straight sides `thickness` metres tall (holes go through it: a slab of an
