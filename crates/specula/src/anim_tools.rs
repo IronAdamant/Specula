@@ -394,6 +394,10 @@ fn clip_schema() -> Json {
                 ("damping", n("chain/recoil: damping ratio")),
                 ("gravity", n("chain: downward gravity pull")),
                 ("pose", Json::obj([("type", Json::from("object")), ("description", Json::from("pose/recoil: map of {bone: {rot?: [x,y,z] deg, move?: [x,y,z] m, scale?: n|[x,y,z]}}"))])),
+                ("windup", nr(0.0, 1.0, "swing: windup phase fraction of duration (default 0.35)")),
+                ("strike", nr(0.01, 1.0, "swing: strike phase fraction of duration (default 0.15)")),
+                ("hold", nr(0.0, 1.0, "swing: impact hold phase fraction of duration (default 0.1)")),
+                ("event", s("swing: event name fired at strike impact (default \"hit\")")),
                 ("windup_pose", Json::obj([("type", Json::from("object")), ("description", Json::from("swing: windup bone pose map"))])),
                 ("strike_pose", Json::obj([("type", Json::from("object")), ("description", Json::from("swing: strike/impact bone pose map"))])),
                 ("keys", arr_of(specula_anim::gen::MAX_POSE_KEYS, obj_of(vec![("time", nmin(0.0, "Key time (s)")), ("pose", Json::obj([("type", Json::from("object"))]))], "Timed pose key"), "keys: timed bone pose list [{time (s), pose}]")),
@@ -1442,7 +1446,7 @@ mod tests {
             "preset", "intensity", "onset", "release", "gaze", "jaw_deg", "syllables",
             "wheels", "steer", "rotors", "joints", "pistons",
             "bob", "drift", "bones", "chain", "source", "stiffness", "damping", "gravity",
-            "pose", "windup_pose", "strike_pose", "keys", "interp", "height", "reach", "attack", "frequency", "deg", "scale", "breaths",
+            "pose", "windup", "strike", "hold", "event", "windup_pose", "strike_pose", "keys", "interp", "height", "reach", "attack", "frequency", "deg", "scale", "breaths",
         ] {
             assert!(props.get(field).is_some(), "missing structured clip property '{field}'");
         }
@@ -1529,7 +1533,7 @@ mod tests {
                 }
                 let get7 = e.anim_get("models/grey_wolf.kind.json", Some(7), None, None);
                 assert!(!get7.is_error, "anim_get with seed=7 must hit cache: {:?}", get7.content);
-                let check7 = anim_steps::CheckJob::new(&mut e, Some("models/grey_wolf.kind.json".into()), Some(7), "creature", None, None, Vec::new(), None, 40);
+                let check7 = anim_steps::CheckJob::new(&mut e, Some("models/grey_wolf.kind.json".into()), Some(7), None, "creature", None, None, Vec::new(), None, 40);
                 assert!(check7.is_ok(), "anim_check with seed=7 must hit cache with zero model_building");
                 // Without seed (None), default-seed build was never triggered so it cleanly starts pending.
                 let miss_default = e.anim_get("models/grey_wolf.kind.json", None, None, None);

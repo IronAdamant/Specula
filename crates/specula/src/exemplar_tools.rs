@@ -515,11 +515,16 @@ fn validate_colors(r: &Resolved, colors: &BTreeMap<String, String>, style: Optio
         match style {
             Some(st) if st.color(col).is_some() => {}
             Some(st) => {
+                const MAX_SHOWN: usize = 24;
                 let mut presets: Vec<&str> = st.materials.keys().map(String::as_str).collect();
                 presets.extend(st.palette.keys().map(String::as_str));
+                let shown = if presets.len() > MAX_SHOWN {
+                    format!("{}, ... (+{} more)", presets[..MAX_SHOWN].join(", "), presets.len() - MAX_SHOWN)
+                } else {
+                    presets.join(", ")
+                };
                 return Err(format!(
-                    "'colors.{role}' names unknown style preset '{col}' (available presets: {}; valid roles for '{}': {roles_list}) [error: invalid_color]",
-                    presets.join(", "),
+                    "'colors.{role}' names unknown style preset '{col}' (available presets: {shown}; valid roles for '{}': {roles_list}) [error: invalid_color]",
                     r.kind.name
                 ));
             }

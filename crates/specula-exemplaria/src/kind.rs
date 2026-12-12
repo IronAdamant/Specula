@@ -440,7 +440,9 @@ impl Kind {
                         } else if !c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
                             return Err(err("wrong_type", &at(p, n), "a colour override must be \"#rrggbb\" or a style preset name"));
                         }
-                        kind.colors.insert(n.clone(), c);
+                        if kind.colors.insert(n.clone(), c).is_some() {
+                            return Err(err("duplicate_key", &at(p, n), "this key is given twice"));
+                        }
                     }
                 }
                 "use_kind_colors" => {
