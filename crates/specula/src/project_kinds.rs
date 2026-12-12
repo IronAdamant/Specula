@@ -58,6 +58,50 @@ fn json_syntax(file: &str, text: &str) -> Option<Problem> {
     Json::parse(text).err().map(|e| Problem { file: file.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) })
 }
 
+fn from_fabula_problem(p: specula_fabula::Problem) -> Problem {
+    Problem { file: p.file, severity: p.severity.as_str(), code: p.code, at: p.at, message: p.message, offset: p.offset }
+}
+
+/// Validates a `specula.music_set.v1` file's JSON syntax, format, id, and mood map.
+fn validate_music_set(file: &str, text: &str) -> Vec<Problem> {
+    let err = |code: &str, at: &str, msg: String| Problem { file: file.to_owned(), severity: "error", code: code.to_owned(), at: at.to_owned(), message: msg, offset: None };
+    let doc = match Json::parse(text) {
+        Ok(j) => j,
+        Err(e) => return vec![Problem { file: file.to_owned(), severity: "error", code: "json".into(), at: String::new(), message: e.message, offset: Some(e.offset) }],
+    };
+    let mut out = Vec::new();
+    if doc.as_object().is_none() {
+        return vec![err("not_an_object", "", "music set file must be a JSON object".into())];
+    }
+    if doc.get("format").and_then(Json::as_str) != Some("specula.music_set.v1") {
+        out.push(err("bad_format", "format", "expected \"format\": \"specula.music_set.v1\"".into()));
+    }
+    if !doc.get("id").and_then(Json::as_str).is_some_and(|s| specula_fabula::report::valid_id(s, 64)) {
+        out.push(err("bad_id", "id", "music set \"id\" must match [a-z][a-z0-9_]{0,63}".into()));
+    }
+    match doc.get("moods").and_then(Json::as_object) {
+        None => out.push(err("bad_moods", "moods", "\"moods\" must be an object of 1..=32 mood entries".into())),
+        Some(moods) if moods.is_empty() || moods.len() > 32 => {
+            out.push(err("bad_moods", "moods", "music set must define 1..=32 moods".into()));
+        }
+        Some(moods) => {
+            for (mood, entry) in moods {
+                let at = format!("moods.{mood}");
+                if !specula_fabula::report::valid_id(mood, 32) {
+                    out.push(err("bad_mood", &at, "mood name must match [a-z][a-z0-9_]{0,31}".into()));
+                    continue;
+                }
+                let src = entry.get("source").and_then(Json::as_str).unwrap_or("");
+                let low = src.to_ascii_lowercase();
+                if src.is_empty() || src.starts_with('/') || src.contains('\\') || src.contains(':') || src.contains("..") || !(low.ends_with(".json") || low.ends_with(".ogg")) {
+                    out.push(err("bad_source", &format!("{at}.source"), "mood \"source\" must name a relative .json or .ogg track under assets/".into()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The folder of a project path (`assets/ui` for `assets/ui/hud.json`).
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
@@ -431,6 +475,20 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 out.push(Problem { file: path.to_owned(), severity: "error", code: e.code.into(), at: String::new(), message: e.message, offset: None });
             }
         }
+        // Part 6 optional game systems (docs/design/GAME_SYSTEMS.md).
+        FileKind::Story => match specula_fabula::Story::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(story) => out.extend(story.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::Reputation => match specula_fabula::Reputation::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(rep) => out.extend(rep.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::Rpg => match specula_fabula::Rpg::parse(path, text) {
+            Err(ps) => out.extend(ps.into_iter().map(from_fabula_problem)),
+            Ok(rpg) => out.extend(rpg.validate(path).into_iter().map(from_fabula_problem)),
+        },
+        FileKind::MusicSet => out.extend(validate_music_set(path, text)),
         // Binary files' bytes are checked by project_upload (project_binary::inspect); their
         // store text must name content.
         FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg => {
@@ -670,5 +728,45 @@ mod tests {
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "const X: &str = include_str!(\"C:/Windows/win.ini\");", None, &[]).iter().any(|p| p.code == "source_path"));
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "#[path = \"../../../crates/specula/src/lib.rs\"]\nmod e;", None, &[]).iter().any(|p| p.code == "source_path"));
         assert!(validate("modules/ambulo/src/lib.rs", FileKind::Rust, "const D: &str = include_str!(\"data.txt\");", None, &[]).is_empty());
+    }
+
+    #[test]
+    fn part6_game_system_kinds_validate() {
+        let story = r#"{
+          "format": "specula.story.v1",
+          "id": "main",
+          "title": { "key": "story.title", "text": "Title" },
+          "start": "s1",
+          "speakers": { "n": { "name": { "key": "sp.n", "text": "Narrator" } } },
+          "beats": { "s1": { "speaker": "n", "lines": [{ "key": "story.s1", "text": "End." }], "ending": true } }
+        }"#;
+        assert!(validate("assets/story/main.json", FileKind::Story, story, None, &[]).is_empty());
+        assert!(validate("assets/story/main.json", FileKind::Story, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let rep = r#"{
+          "format": "specula.reputation.v1",
+          "default_bounds": { "min": -10, "max": 10 },
+          "tiers": [{ "id": "all", "label": { "key": "rep.all", "text": "All" }, "min": -10, "max": 10 }],
+          "factions": { "watch": { "name": { "key": "f.watch", "text": "Watch" }, "initial": 0 } }
+        }"#;
+        assert!(validate("assets/reputation.json", FileKind::Reputation, rep, None, &[]).is_empty());
+        assert!(validate("assets/reputation.json", FileKind::Reputation, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let rpg = r#"{
+          "format": "specula.rpg.v1",
+          "max_level": 2,
+          "xp_curve": [0, 100],
+          "attributes": { "grit": { "name": { "key": "s.grit", "text": "Grit" }, "base": 1, "min": 1, "max": 10 } }
+        }"#;
+        assert!(validate("assets/rpg.json", FileKind::Rpg, rpg, None, &[]).is_empty());
+        assert!(validate("assets/rpg.json", FileKind::Rpg, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let mset = r#"{
+          "format": "specula.music_set.v1",
+          "id": "default",
+          "moods": { "explore": { "source": "music/explore.json" } }
+        }"#;
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, mset, None, &[]).is_empty());
+        assert!(validate("assets/music_sets/default.json", FileKind::MusicSet, "{}", None, &[]).iter().any(Problem::is_error));
     }
 }

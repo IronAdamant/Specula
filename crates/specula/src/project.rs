@@ -126,10 +126,22 @@ pub enum FileKind {
     /// library of effects with its numbers or a whole Scintilla effect (docs/design/EFFECTUS.md;
     /// `crate::effectus`).
     Effectus,
+    /// `*.json` in a folder named `story`: storyline tree (`specula_fabula::Story`;
+    /// docs/design/GAME_SYSTEMS.md).
+    Story,
+    /// `reputation.json` at the assets root: factions, NPCs, tiers and 1-hop spillover
+    /// (`specula_fabula::Reputation`; docs/design/GAME_SYSTEMS.md).
+    Reputation,
+    /// `rpg.json` at the assets root: genre-agnostic attributes, XP curve, derived-stat AST,
+    /// perks and equipment bonuses (`specula_fabula::Rpg`; docs/design/GAME_SYSTEMS.md).
+    Rpg,
+    /// `*.json` in a folder named `music_sets`: mood-mapped music sets with crossfade, loop and
+    /// duck rules (docs/design/GAME_SYSTEMS.md).
+    MusicSet,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 26] = [
+    pub const ALL: [FileKind; 30] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -156,6 +168,10 @@ impl FileKind {
         FileKind::Wav,
         FileKind::Ogg,
         FileKind::Effectus,
+        FileKind::Story,
+        FileKind::Reputation,
+        FileKind::Rpg,
+        FileKind::MusicSet,
     ];
 
     pub fn name(self) -> &'static str {
@@ -186,6 +202,10 @@ impl FileKind {
             FileKind::Wav => "wav",
             FileKind::Ogg => "ogg",
             FileKind::Effectus => "effectus",
+            FileKind::Story => "story",
+            FileKind::Reputation => "reputation",
+            FileKind::Rpg => "rpg",
+            FileKind::MusicSet => "music_set",
         }
     }
 
@@ -304,7 +324,7 @@ pub fn room_for_binary(files: &BTreeMap<String, ProjectFile>, path: &str, bytes:
 /// full of screenshots is never copied into the content store.
 pub const PNG_FOLDERS: [&str; 5] = ["textures", "images", "references", "icons", "sprites"];
 pub const MODEL_FOLDERS: [&str; 1] = ["models"];
-pub const WAV_FOLDERS: [&str; 3] = ["audio", "sounds", "music"];
+pub const WAV_FOLDERS: [&str; 4] = ["audio", "sounds", "music", "voices"];
 
 fn binary_kind(folders: &[&str], ext: Option<&str>) -> Option<FileKind> {
     let within = |names: &[&str]| folders.iter().any(|f| names.contains(f));
@@ -640,8 +660,9 @@ pub const RECIPE_DEPTH: usize = 8;
 /// aren't mirrored.
 ///
 /// In the assets mount a `.json` file directly in a folder named `ui`, `sounds`, `music`,
-/// `anims`, `timelines` or `strings` is of that folder's kind, wherever that folder is; any
-/// other `.json` below a folder named `models` or `recipes` is a recipe, down to
+/// `music_sets`, `story`, `anims`, `timelines` or `strings` is of that folder's kind, wherever
+/// that folder is (`reputation.json` and `rpg.json` at the assets root are `Reputation` and
+/// `Rpg`); any other `.json` below a folder named `models` or `recipes` is a recipe, down to
 /// [`RECIPE_DEPTH`] folders (the nearest such folder counts; `models/exports`, where
 /// `model_export` writes, holds no recipes).
 pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
@@ -674,6 +695,12 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
             if name == "style.toml" {
                 return Some(FileKind::StyleRules);
             }
+            if segments.len() == 1 && name == "reputation.json" {
+                return Some(FileKind::Reputation);
+            }
+            if segments.len() == 1 && name == "rpg.json" {
+                return Some(FileKind::Rpg);
+            }
             // The taste folder at the assets root (galleries, picks, boards, onboarding: private),
             // and the style folder (what the human approved from them: tracked).
             if segments.len() >= 2 && segments[0] == "taste" {
@@ -697,6 +724,8 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                 "ui" => Some(FileKind::UiScreen),
                 "sounds" => Some(FileKind::Sound),
                 "music" => Some(FileKind::Music),
+                "music_sets" => Some(FileKind::MusicSet),
+                "story" => Some(FileKind::Story),
                 "anims" => Some(FileKind::AnimSet),
                 "timelines" => Some(FileKind::Timeline),
                 "strings" => Some(FileKind::Strings),
@@ -2426,6 +2455,20 @@ mod tests {
         assert_eq!(kind_for(a, "music/map1.json"), Some(FileKind::Music));
         assert_eq!(kind_for(a, "music/theme.ogg"), Some(FileKind::Ogg));
         assert_eq!(kind_for(a, "audio/rain.ogg"), Some(FileKind::Ogg));
+        assert_eq!(kind_for(a, "voices/en_studio/line01.ogg"), Some(FileKind::Ogg));
+        assert_eq!(kind_for(a, "voices/en_studio/line01.wav"), Some(FileKind::Wav));
+        assert_eq!(kind_for(a, "story/main.json"), Some(FileKind::Story));
+        assert_eq!(kind_for(a, "story/notes.txt"), None);
+        assert_eq!(kind_for(a, "reputation.json"), Some(FileKind::Reputation));
+        assert_eq!(kind_for(a, "models/reputation.json"), Some(FileKind::Recipe));
+        assert_eq!(kind_for(a, "rpg.json"), Some(FileKind::Rpg));
+        assert_eq!(kind_for(a, "recipes/rpg.json"), Some(FileKind::Recipe));
+        assert_eq!(kind_for(a, "music_sets/default.json"), Some(FileKind::MusicSet));
+        for (name, expected) in [("story", FileKind::Story), ("reputation", FileKind::Reputation), ("rpg", FileKind::Rpg), ("music_set", FileKind::MusicSet)] {
+            assert_eq!(FileKind::parse(name), Some(expected));
+            assert!(expected.is_json());
+            assert!(!expected.is_binary());
+        }
         assert_eq!(kind_for(a, "docs/clip.ogg"), None, "audio files only in their folders");
         assert_eq!(kind_for(a, "docs/gallery/shot.png"), None, "binary files only in their folders");
         assert_eq!(kind_for(a, "luts/grade.png"), None);
