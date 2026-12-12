@@ -784,6 +784,10 @@ pub enum CallerThread {
     /// The `effectus_*` tools: the library of effects is read and its entries composed here
     /// (pure: nothing of the world is read).
     Effectus,
+    /// Narrative, speech-honesty and music-set tools (`story_check`, `voice_status`,
+    /// `music_set_check`, `music_set_play`): project files snapshotted via `OfKind`, offline
+    /// checks and live music control on the caller thread.
+    Fabula,
 }
 
 impl CallerThread {
@@ -818,6 +822,7 @@ impl CallerThread {
             n if n.starts_with("tools_") => CallerThread::Scope,
             n if n.starts_with("disk_") => CallerThread::Disk,
             n if n.starts_with("audio_") => CallerThread::Audio,
+            "story_check" | "voice_status" | "music_set_check" | "music_set_play" => CallerThread::Fabula,
             n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
@@ -850,6 +855,7 @@ impl CallerThread {
             CallerThread::Formae => "formae_* tools read the shape library on your connection: look forms up before or after the playtest",
             CallerThread::Exemplar => "exemplar_* tools read the library of sample assets and write a copy into the project on your connection: take kinds before the playtest",
             CallerThread::Effectus => "effectus_* tools read the library of effects on your connection: look entries up before or after the playtest (a step may world_set a vfx component with its args)",
+            CallerThread::Fabula => "story_check, voice_status, music_set_check and music_set_play run outside the engine thread: run narrative, voice and music-set checks before or after the playtest",
         }
     }
 }
@@ -958,6 +964,8 @@ impl Tools {
                 Some(CallerThread::Exemplar) => return crate::exemplar_tools::call(self, session, name, arguments),
                 // The library of effects is pure: its catalogue and its entries are answered on this thread.
                 Some(CallerThread::Effectus) => return crate::effectus_tools::call(self, session, name, arguments),
+                // Narrative, speech-honesty and music-set tools run on the caller thread.
+                Some(CallerThread::Fabula) => return crate::fabula_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -3165,6 +3173,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::project_tools::definitions())
     .chain(crate::disk_tools::definitions())
     .chain(crate::audio_tools::definitions())
+    .chain(crate::fabula_tools::definitions())
     .chain(crate::lex_live::definitions())
     .chain(crate::save_tools::definitions())
     .chain(crate::balance_tools::definitions())

@@ -8,6 +8,7 @@ use crate::audio_service::{self, AudioService};
 use crate::authority::{self, Authority, Site};
 use crate::project::FileKind;
 use crate::tools::{bool_arg, check_keys, int_arg, string_arg, Tools};
+use specula_audio::babble::{self, BabbleOptions, BabbleProfile, Manner};
 use specula_audio::music::{self, Music, MusicSource};
 use specula_audio::{analysis, meter, synth, vorbis, wav, Bus, DuckRule, RenderOptions, StreamSource};
 use specula_core::Json;
@@ -211,10 +212,10 @@ impl Drop for Slot {
 }
 
 fn preview(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
-    check_keys(args, "audio_preview", &[&["path", "recipe", "music", "variation", "seconds", "wav", "png"]])?;
-    let sources = ["path", "recipe", "music"].into_iter().filter(|k| args.get(k).is_some_and(|v| !v.is_null())).count();
+    check_keys(args, "audio_preview", &[&["path", "recipe", "music", "babble", "variation", "seconds", "wav", "png"]])?;
+    let sources = ["path", "recipe", "music", "babble"].into_iter().filter(|k| args.get(k).is_some_and(|v| !v.is_null())).count();
     if sources != 1 {
-        return Err("give exactly one of 'path' (a project file: sounds/*.json, music/*.json, .ogg, .wav), 'recipe' (a sound recipe object) or 'music' (a music object)".into());
+        return Err("give exactly one of 'path' (a project file: sounds/*.json, music/*.json, .ogg, .wav), 'recipe' (a sound recipe object), 'music' (a music object) or 'babble' (a babble voice spec)".into());
     }
     let variation = int_arg(args, "variation", 0, 64)?.unwrap_or(0) as u32;
     let max_s = match args.get("seconds") {
@@ -233,6 +234,8 @@ fn preview(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutp
         render_sound(&synth::Recipe::from_json(recipe).map_err(|e| format!("'recipe': {e}"))?, variation, "inline")?
     } else if let Some(m) = args.get("music").filter(|v| !v.is_null()) {
         render_music(&Music::from_json(m).map_err(|e| format!("'music': {e}"))?, max_s)?
+    } else if let Some(b) = args.get("babble").filter(|v| !v.is_null()) {
+        render_babble(b, max_s)?
     } else {
         let path = crate::project_tools::path_arg(args)?;
         if path.chars().count() > 512 {
@@ -335,6 +338,50 @@ fn render_sound(recipe: &synth::Recipe, variation: u32, kind: &'static str) -> R
         extra.push(("loudness_target", Json::from(t)));
     }
     Ok(Rendered { name: r.name.clone(), kind, rate: r.rate, channels: r.channels as usize, samples: r.samples, cut: false, extra })
+}
+
+fn render_babble(spec: &Json, max_s: f64) -> Result<Rendered, String> {
+    check_keys(spec, "audio_preview.babble", &[&["speaker", "speaker_id", "line_id", "text", "profile", "manner", "lip_flap_fps"]])?;
+    let speaker = string_arg(spec, "speaker_id")?.or(string_arg(spec, "speaker")?).unwrap_or("speaker");
+    let line_id = string_arg(spec, "line_id")?.unwrap_or("preview");
+    let text = string_arg(spec, "text")?.filter(|t| !t.trim().is_empty()).ok_or("'babble.text' must be a non-empty string")?;
+    let profile = match spec.get("profile").filter(|v| !v.is_null()) {
+        None => BabbleProfile::default(),
+        Some(Json::Str(name)) => audio_service::resolve_babble_profile(name).ok_or_else(|| format!("unknown babble preset/timbre '{name}'"))?,
+        Some(obj @ Json::Obj(_)) => BabbleProfile::from_json(obj).map_err(|e| format!("'babble.profile': {e}"))?,
+        Some(_) => return Err("'babble.profile' must be a preset name string or profile object".into()),
+    };
+    let manner = match string_arg(spec, "manner")? {
+        None => Manner::Neutral,
+        Some(m) => Manner::from_story_manner(m).ok_or_else(|| format!("unknown babble manner '{m}'"))?,
+    };
+    let lip_flap_fps = int_arg(spec, "lip_flap_fps", babble::MIN_LIP_FLAP_FPS as i64, babble::MAX_LIP_FLAP_FPS as i64)?.unwrap_or(babble::DEFAULT_LIP_FLAP_FPS as i64) as u32;
+    let opts = BabbleOptions { sample_rate: babble::DEFAULT_SAMPLE_RATE, max_duration_s: (max_s as f32).min(babble::MAX_BABBLE_S), lip_flap_fps };
+    let rendered = babble::synthesize_with_options(speaker, line_id, text, &profile, manner, opts).map_err(|e| format!("'babble': {e}"))?;
+    let peak_open = rendered.envelope.samples.iter().map(|&(_, v)| v).fold(0.0f32, f32::max);
+    let preview_pts: Vec<Json> = rendered
+        .envelope
+        .samples
+        .iter()
+        .take(32)
+        .map(|&(t, v)| Json::arr([Json::from((t as f64 * 1000.0).round() / 1000.0), Json::from((v as f64 * 1000.0).round() / 1000.0)]))
+        .collect();
+    let lip_flap = Json::obj([
+        ("fps", Json::from(rendered.envelope.fps)),
+        ("samples_count", Json::from(rendered.envelope.samples.len())),
+        ("duration_s", Json::from((rendered.envelope.duration_s() as f64 * 1000.0).round() / 1000.0)),
+        ("peak_openness", Json::from((peak_open as f64 * 1000.0).round() / 1000.0)),
+        ("preview", Json::Arr(preview_pts)),
+    ]);
+    let extra = vec![
+        ("bus", Json::from(Bus::Voice.name())),
+        ("seed", Json::from(rendered.seed)),
+        ("profile", profile.to_json()),
+        ("manner", Json::from(manner.as_str())),
+        ("lip_flap", lip_flap),
+    ];
+    let name = format!("babble:{speaker}:{line_id}");
+    Ok(Rendered { name, kind: "babble", rate: rendered.sound.rate(), channels: rendered.sound.channels() as usize, samples: rendered.sound.samples().to_vec(), cut: false, extra })
 }
 
 fn render_music(m: &Music, max_s: f64) -> Result<Rendered, String> {
@@ -457,11 +504,12 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "audio_preview".into(),
-            description: "Renders or decodes a sound offline, without playing it, and measures it: integrated LUFS, peak and true peak, RMS, spectral centroid, clipped samples, active time, DC offset, octave bands; with wav and png, writes a 16-bit WAV and a waveform-over-spectrogram picture to the captures folder (audio/). Give one of: path (a project file: sounds/*.json recipe, music/*.json piece, an .ogg or .wav uploaded with project_upload), recipe (a sound recipe object, as project_write takes), or music (a music piece object). Music previews one lap plus its last notes' tails and reports lap_s, notes, its cost (pieces over the cost limits are refused before rendering) and the loop's measured loudness against its target; .ogg reports the vendor, length, loop points (LOOPSTART/LOOPEND comments) and damaged packets. At most 120 s of stereo at 48 kHz is kept (rates above 48 kHz count as 48 kHz, so they preview shorter; channels fold to stereo; cut_at_s says when cut); two previews run at once (busy, retry).".into(),
+            description: "Renders or decodes a sound offline, without playing it, and measures it: integrated LUFS, peak and true peak, RMS, spectral centroid, clipped samples, active time, DC offset, octave bands; with wav and png, writes a 16-bit WAV and a waveform-over-spectrogram picture to the captures folder (audio/). Give one of: path (a project file: sounds/*.json recipe, music/*.json piece, an .ogg or .wav uploaded with project_upload), recipe (a sound recipe object, as project_write takes), music (a music piece object), or babble (a babble voice spec, also returning a lip_flap envelope summary). Music previews one lap plus its last notes' tails and reports lap_s, notes, its cost (pieces over the cost limits are refused before rendering) and the loop's measured loudness against its target; .ogg reports the vendor, length, loop points (LOOPSTART/LOOPEND comments) and damaged packets. At most 120 s of stereo at 48 kHz is kept (rates above 48 kHz count as 48 kHz, so they preview shorter; channels fold to stereo; cut_at_s says when cut); two previews run at once (busy, retry).".into(),
             input_schema: obj(vec![
                 ("path", t("string", "A project file: assets/sounds/x.json, assets/music/x.json, or an .ogg / .wav under audio/, sounds/ or music/.")),
                 ("recipe", t("object", "An inline sound recipe (the sound format; validated as project_write would).")),
                 ("music", t("object", "An inline music piece (the music format; validated as project_write would).")),
+                ("babble", t("object", "An inline babble voice spec: {text, speaker?, line_id?, profile? (preset name or {pitch_hz, pitch_span, pace_sps, timbre, mood}), manner?, lip_flap_fps?}; returns BS.1770 metrics plus lip_flap envelope summary.")),
                 ("variation", t("integer", "A sound recipe's variation (0 = canonical; 1.. apply its vary ranges), 0..64.")),
                 ("seconds", t("number", "Render or decode at most this much, 0.1..120 (default 120).")),
                 ("wav", t("boolean", "Also write the render as a 16-bit WAV to captures/audio/.")),
@@ -549,5 +597,20 @@ mod tests {
         let ok = settings(&audio, &lead, &change).unwrap();
         assert!(!ok.is_error, "{:?}", ok.content);
         crate::authority::unpublish("audio-settings-lead");
+    }
+
+    #[test]
+    fn babble_preview_renders_lufs_and_lip_flap_summary() {
+        let spec = Json::parse(r#"{"speaker": "warden", "line_id": "intro.01", "text": "Light the watch fires!", "profile": "gruff_baritone", "manner": "urgent"}"#).unwrap();
+        let r = render_babble(&spec, 10.0).unwrap();
+        assert_eq!((r.kind, r.channels, r.rate), ("babble", 1, babble::DEFAULT_SAMPLE_RATE));
+        assert!(!r.samples.is_empty());
+        let lf = r.extra.iter().find(|(k, _)| *k == "lip_flap").map(|(_, v)| v).unwrap();
+        assert!(lf.get("samples_count").and_then(Json::as_u64).unwrap_or(0) > 5, "{lf}");
+        assert!(lf.get("peak_openness").and_then(Json::as_f64).unwrap_or(0.0) > 0.1, "{lf}");
+        let m = analysis::analyze(&r.samples, r.channels, r.rate);
+        assert!(m.lufs.is_finite() && m.lufs > -30.0 && m.lufs < -10.0, "babble LUFS out of expected range: {}", m.lufs);
+        assert!(render_babble(&Json::parse(r#"{"text": ""}"#).unwrap(), 10.0).is_err());
+        assert!(render_babble(&Json::parse(r#"{"text": "hi", "profile": "nope"}"#).unwrap(), 10.0).is_err());
     }
 }

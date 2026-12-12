@@ -220,6 +220,12 @@ pub struct GameFile {
     /// themselves has a Quit too. In a window it closes nothing: the window's game ends by a
     /// button whose action is `quit`, pressed by the person (an agent can drive the rules).
     pub quit: Option<String>,
+    /// Optional music set id (`assets/music_sets/<id>.json` or a built-in starter set such as
+    /// `"fantasy_acoustic"` or `"synth_scifi"`).
+    pub music_set: Option<String>,
+    /// Whether the shell's built-in Caption Bar is enabled by default for new players (default
+    /// `true`; presentation-only, overridden by the player's own persisted `captions` toggle).
+    pub captions: bool,
 }
 
 impl Default for GameFile {
@@ -239,6 +245,8 @@ impl Default for GameFile {
             keep: Vec::new(),
             show: Vec::new(),
             quit: None,
+            music_set: None,
+            captions: true,
         }
     }
 }
@@ -264,7 +272,7 @@ impl GameFile {
     }
 
     pub fn from_json(json: &Json) -> Result<GameFile, Problem> {
-        unknown_keys(json, &["format", "title", "tick_hz", "modules", "start", "screens", "locale", "settings", "outcome", "view", "report", "inputs", "keep", "show", "quit"], "")?;
+        unknown_keys(json, &["format", "title", "tick_hz", "modules", "start", "screens", "locale", "settings", "outcome", "view", "report", "inputs", "keep", "show", "quit", "music_set", "captions"], "")?;
         if json.get("format").and_then(Json::as_str) != Some(FORMAT) {
             return Err(Problem::new("format", "bad_format", format!("a game file says \"format\": \"{FORMAT}\"")));
         }
@@ -390,6 +398,16 @@ impl GameFile {
             let key = quit.as_str().filter(of_a_module).ok_or_else(|| Problem::new("quit", "bad_key", "\"quit\" names what a module keeps, which says when the program is to end: \"gate.quit\""))?;
             game.quit = Some(key.to_owned());
         }
+        if let Some(music_set) = json.get("music_set") {
+            let name = music_set
+                .as_str()
+                .filter(|n| name_ok(n, 64))
+                .ok_or_else(|| Problem::new("music_set", "bad_music_set", "a music set name is a lowercase letter, then lowercase letters, digits and _ (at most 64): e.g. \"fantasy_acoustic\""))?;
+            game.music_set = Some(name.to_owned());
+        }
+        if let Some(captions) = json.get("captions") {
+            game.captions = captions.as_bool().ok_or_else(|| Problem::new("captions", "bad_flag", "\"captions\" is true or false"))?;
+        }
         Ok(game)
     }
 
@@ -466,6 +484,12 @@ impl GameFile {
         }
         if let Some(quit) = &self.quit {
             file.set("quit", Json::Str(quit.clone()));
+        }
+        if let Some(music_set) = &self.music_set {
+            file.set("music_set", Json::Str(music_set.clone()));
+        }
+        if !self.captions {
+            file.set("captions", Json::Bool(false));
         }
         file
     }
@@ -627,5 +651,23 @@ mod tests {
         assert_eq!(at(r#""outcome": {"score": 10}"#), ("outcome.score".to_owned(), "bad_key"));
         assert_eq!(at(r#""outcome": {"draw": "a"}"#).1, "unknown_key");
         assert_eq!(GameFile::parse(&format!(r#"{{"format": "specula.game.v1", "title": "{}"}}"#, "x".repeat(MAX_BYTES))).unwrap_err().code, "too_big");
+    }
+
+    #[test]
+    fn music_set_and_captions_are_optional_validated_and_round_trip() {
+        let bare = GameFile::parse(r#"{"format": "specula.game.v1"}"#).unwrap();
+        assert_eq!((bare.music_set.as_deref(), bare.captions), (None, true));
+        let set = GameFile::parse(r#"{"format": "specula.game.v1", "title": "Chronicle", "music_set": "fantasy_acoustic", "captions": false}"#).unwrap();
+        assert_eq!((set.music_set.as_deref(), set.captions), (Some("fantasy_acoustic"), false));
+        assert_eq!(GameFile::from_json(&set.to_json()).unwrap(), set);
+        let on = GameFile::parse(r#"{"format": "specula.game.v1", "title": "Chronicle", "music_set": "synth_scifi", "captions": true}"#).unwrap();
+        assert_eq!((on.music_set.as_deref(), on.captions), (Some("synth_scifi"), true));
+        assert_eq!(GameFile::from_json(&on.to_json()).unwrap(), on);
+        for bad in [r#""music_set": """#, r#""music_set": "../evil""#, r#""music_set": "BadName""#, r#""music_set": 42"#] {
+            let err = GameFile::parse(&format!(r#"{{"format": "specula.game.v1", {bad}}}"#)).unwrap_err();
+            assert_eq!((err.at.as_str(), err.code), ("music_set", "bad_music_set"), "{bad}");
+        }
+        let err = GameFile::parse(r#"{"format": "specula.game.v1", "captions": "yes"}"#).unwrap_err();
+        assert_eq!((err.at.as_str(), err.code), ("captions", "bad_flag"));
     }
 }

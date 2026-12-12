@@ -29,7 +29,7 @@ pub const MAX_EXTRA: usize = 32;
 /// file: a setting's name has no dot.
 pub const KEPT: &str = "kept.";
 /// What a setting may stand for in the engine (`"is"`).
-pub const MEANINGS: [&str; 3] = ["volume", "ui_scale", "text_size"];
+pub const MEANINGS: [&str; 4] = ["volume", "ui_scale", "text_size", "captions"];
 
 /// What kind of thing a setting is.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,7 +122,11 @@ impl Setting {
             None => None,
             Some(m) => {
                 let word = m.as_str().filter(|w| MEANINGS.contains(w)).ok_or_else(|| Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"is\" is one of: {}", MEANINGS.join(", "))))?;
-                if !matches!(kind, SettingKind::Int { .. }) {
+                if word == "captions" {
+                    if !matches!(kind, SettingKind::Toggle) {
+                        return Err(Problem::new(&format!("{at}.is"), "bad_meaning", "\"captions\" is a toggle: the setting's kind must be \"toggle\""));
+                    }
+                } else if !matches!(kind, SettingKind::Int { .. }) {
                     return Err(Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"{word}\" is a number: the setting's kind must be \"int\"")));
                 }
                 Some(word.to_owned())
@@ -142,6 +146,12 @@ impl Setting {
 
     pub fn volume() -> Setting {
         Setting { name: "volume".to_owned(), kind: SettingKind::Int { min: 0, max: 10 }, default: Some(Val::Num(8.0)), is: Some("volume".to_owned()), sim: false }
+    }
+
+    /// Presentation-only captions toggle, defaulting to `default` (`true` unless `game.json` sets
+    /// `"captions": false`). Never feeds back into simulation (`sim: false`).
+    pub fn captions(default: bool) -> Setting {
+        Setting { name: "captions".to_owned(), kind: SettingKind::Toggle, default: Some(Val::Bool(default)), is: Some("captions".to_owned()), sim: false }
     }
 }
 
@@ -268,6 +278,17 @@ impl Settings {
         s
     }
 
+    /// Settings for a game file: everything [`Settings::new`] makes, plus the presentation-only
+    /// `captions` toggle (defaulting to [`crate::GameFile::captions`]) when the game file does not
+    /// declare its own setting with name `"captions"` or `"is": "captions"`.
+    pub fn for_game(game: &crate::game::GameFile, locales: &[String]) -> Settings {
+        let mut declared = game.settings.clone();
+        if !declared.iter().any(|d| d.is.as_deref() == Some("captions")) && !declared.iter().any(|d| d.name == "captions") {
+            declared.push(Setting::captions(game.captions));
+        }
+        Settings::new(&declared, locales)
+    }
+
     /// Every setting back to its default.
     pub fn reset(&mut self) {
         self.values = self.defs.iter().map(|d| (d.name.clone(), self.default_of(d))).collect();
@@ -292,6 +313,15 @@ impl Settings {
     /// A setting's value now.
     pub fn get(&self, name: &str) -> Option<&Val> {
         self.values.get(name)
+    }
+
+    /// The value of the toggle setting that stands for `meaning` (`"captions"`), if present.
+    pub fn flag(&self, meaning: &str) -> Option<bool> {
+        let def = self.defs.iter().find(|d| d.is.as_deref() == Some(meaning))?;
+        match self.values.get(&def.name)? {
+            Val::Bool(b) => Some(*b),
+            _ => None,
+        }
     }
 
     /// The value of the setting that stands for `meaning` (`"volume"`), as a fraction of its
@@ -584,5 +614,25 @@ mod tests {
         let mut one = Settings::new(&[], &["en".to_owned()]);
         assert_eq!(one.read_text(r#"{"format": "specula.settings.v1", "values": {"language": "es"}}"#).len(), 1);
         assert_eq!(one.locale(), "en");
+    }
+
+    #[test]
+    fn captions_setting_is_presentation_only_and_follows_game_default() {
+        let cap = def(r#"{"name": "subtitles", "kind": "toggle", "default": false, "is": "captions"}"#).unwrap();
+        assert_eq!((cap.is.as_deref(), cap.default, cap.sim), (Some("captions"), Some(Val::Bool(false)), false));
+        assert_eq!(def(r#"{"name": "subtitles", "kind": "int", "min": 0, "max": 1, "is": "captions"}"#).unwrap_err().code, "bad_meaning");
+        let default_game = crate::GameFile::parse(r#"{"format": "specula.game.v1"}"#).unwrap();
+        let mut s = Settings::for_game(&default_game, &["en".to_owned()]);
+        assert_eq!(s.flag("captions"), Some(true));
+        assert!(!s.is_sim("captions"));
+        assert_eq!(s.cycle("captions"), Ok(true));
+        assert_eq!(s.flag("captions"), Some(false));
+        let off_game = crate::GameFile::parse(r#"{"format": "specula.game.v1", "captions": false}"#).unwrap();
+        let s_off = Settings::for_game(&off_game, &["en".to_owned()]);
+        assert_eq!(s_off.flag("captions"), Some(false));
+        let custom_game = crate::GameFile::parse(r#"{"format": "specula.game.v1", "settings": [{"name": "subs", "kind": "toggle", "default": false, "is": "captions"}]}"#).unwrap();
+        let s_custom = Settings::for_game(&custom_game, &["en".to_owned()]);
+        assert_eq!(s_custom.defs().iter().filter(|d| d.is.as_deref() == Some("captions")).count(), 1);
+        assert_eq!(s_custom.flag("captions"), Some(false));
     }
 }

@@ -402,6 +402,72 @@ fn is_key(have: &str, module: &str, key: &str) -> bool {
     have.len() == module.len() + 1 + key.len() && have.starts_with(module) && have.as_bytes()[module.len()] == b'.' && have.ends_with(key)
 }
 
+/// Active caption line exposed by a story or dialogue module (`fabula.caption`,
+/// `colloquium.caption`), resolved through `specula-lingua` for the built-in Caption Bar and
+/// handed to the presentation-only [`crate::audio_service::AudioService`] voice director.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CaptionState {
+    source_module: String,
+    key: String,
+    text: String,
+    speaker: String,
+    speaker_name: String,
+    speaker_name_key: String,
+    manner: String,
+    seq: i64,
+    voice: Option<String>,
+}
+
+impl CaptionState {
+    fn from_value(module: &str, value: &Value) -> Option<CaptionState> {
+        match value {
+            Value::Null => None,
+            Value::Str(s) if !s.is_empty() && s.len() <= MAX_SHOWN_TEXT => Some(CaptionState {
+                source_module: module.to_owned(),
+                key: String::new(),
+                text: s.clone(),
+                speaker: String::new(),
+                speaker_name: String::new(),
+                speaker_name_key: String::new(),
+                manner: "neutral".to_owned(),
+                seq: 0,
+                voice: None,
+            }),
+            Value::Map(map) => {
+                let get_str = |k: &str, max: usize| -> String {
+                    map.get(k)
+                        .and_then(Value::as_str)
+                        .filter(|s| s.len() <= max)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let key = get_str("key", 128);
+                let text = get_str("text", MAX_SHOWN_TEXT);
+                if key.is_empty() && text.is_empty() {
+                    return None;
+                }
+                let speaker = get_str("speaker", 64);
+                let speaker_name = get_str("speaker_name", 128);
+                let speaker_name_key = get_str("speaker_name_key", 128);
+                let manner_raw = get_str("manner", 32);
+                let manner = if manner_raw.is_empty() { "neutral".to_owned() } else { manner_raw };
+                let seq = match map.get("seq") {
+                    Some(Value::Int(n)) => *n,
+                    Some(Value::Num(n)) if n.is_finite() => *n as i64,
+                    _ => 0,
+                };
+                let voice = map.get("voice").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 64).map(str::to_owned);
+                Some(CaptionState { source_module: module.to_owned(), key, text, speaker, speaker_name, speaker_name_key, manner, seq, voice })
+            }
+            _ => None,
+        }
+    }
+
+    fn speech_id(&self) -> (String, String, String, String, i64) {
+        (self.source_module.clone(), self.key.clone(), self.speaker.clone(), self.text.clone(), self.seq)
+    }
+}
+
 /// The interface: the toolkit's instance for the window, a second one for captures (so a
 /// capture never touches what the player sees), and the state both are bound to.
 struct Face {
@@ -475,6 +541,14 @@ pub struct Shell {
     /// file's view changes, and whenever nobody else has the window's camera.
     view_given: Option<specula_ludus::game::View>,
     audio: Option<Arc<crate::audio_service::AudioService>>,
+    /// Active caption line from `fabula.caption` or `colloquium.caption` (presentation only).
+    active_caption: Option<CaptionState>,
+    /// Last caption line dispatched to [`crate::audio_service::AudioService::speak_caption`].
+    last_spoken: Option<(String, String, String, String, i64)>,
+    /// Optional module-driven music mood (`music.mood` / `fabula.music_mood`, presentation only).
+    module_music_mood: Option<String>,
+    /// Optional module-driven music set override (`music.set` / `fabula.music_set`, presentation only).
+    module_music_set: Option<String>,
     ui_events: UiEvents,
 }
 
@@ -536,7 +610,7 @@ impl Shell {
         let mut shell = Shell {
             name: name.to_owned(),
             run: Run::new(&game),
-            settings: Settings::new(&game.settings, std::slice::from_ref(&game.locale)),
+            settings: Settings::for_game(&game, std::slice::from_ref(&game.locale)),
             kept: Kept::default(),
             game,
             problems: Vec::new(),
@@ -569,6 +643,10 @@ impl Shell {
             title_sent: false,
             view_given: None,
             audio: None,
+            active_caption: None,
+            last_spoken: None,
+            module_music_mood: None,
+            module_music_set: None,
             ui_events: UiEvents::default(),
             files: ShellFiles::default(),
         };
@@ -630,7 +708,7 @@ impl Shell {
         // used, and is still theirs.
         let language = self.language_setting();
         let chosen = self.settings.locale().to_owned();
-        let mut settings = Settings::new(&self.game.settings, &locales);
+        let mut settings = Settings::for_game(&self.game, &locales);
         settings.read_text(&self.kept.to_text());
         for def in self.settings.defs() {
             if let Some(value) = self.settings.get(&def.name) {
@@ -756,6 +834,7 @@ impl Shell {
         match def.is.as_deref() {
             Some("volume") => self.apply_volume(),
             Some("text_size") => self.apply_text_size(),
+            Some("captions") => self.stale = true,
             // (The interface's scale is read at every layout.)
             _ => {}
         }
@@ -787,6 +866,7 @@ impl Shell {
         self.load_tables();
         self.apply_language();
         self.apply_volume();
+        self.sync_music();
         if (self.scale_of("text_size") - text_size).abs() > 1e-4 {
             self.apply_text_size();
         }
@@ -846,6 +926,7 @@ impl Shell {
         }
         self.laid_out = None;
         self.stale = true;
+        self.sync_music();
     }
 
     /// A button's word, done. `Err`: what was refused, and why.
@@ -905,8 +986,41 @@ impl Shell {
     fn see_each<'m>(&mut self, each: impl Iterator<Item = (&'m str, &'m BTreeMap<String, Value>)>) {
         let (mut n, mut m) = (0, 0);
         let mut more = false;
+        let mut next_caption: Option<CaptionState> = None;
+        let mut next_music_mood: Option<String> = None;
+        let mut next_music_set: Option<String> = None;
         'all: for (module, store) in each {
             for (key, value) in store {
+                if matches!(module, "fabula" | "colloquium") && key == "caption" {
+                    if let Some(cap) = CaptionState::from_value(module, value) {
+                        let take = match &next_caption {
+                            None => true,
+                            Some(cur) => cap.seq > cur.seq || (cap.seq == cur.seq && module == "fabula" && cur.source_module != "fabula"),
+                        };
+                        if take {
+                            next_caption = Some(cap);
+                        }
+                    }
+                    continue;
+                }
+                if (module == "music" && key == "mood") || (module == "fabula" && key == "music_mood") {
+                    if let Value::Str(s) = value {
+                        if !s.is_empty() && s.len() <= 32 && (next_music_mood.is_none() || module == "music") {
+                            next_music_mood = Some(s.clone());
+                        }
+                    } else if matches!(value, Value::Null) {
+                        continue;
+                    }
+                }
+                if (module == "music" && key == "set") || (module == "fabula" && key == "music_set") {
+                    if let Value::Str(s) = value {
+                        if !s.is_empty() && s.len() <= 64 && (next_music_set.is_none() || module == "music") {
+                            next_music_set = Some(s.clone());
+                        }
+                    } else if matches!(value, Value::Null) {
+                        continue;
+                    }
+                }
                 let past = n >= MAX_SHOWN;
                 let shown = if past {
                     None
@@ -960,6 +1074,84 @@ impl Shell {
         }
         self.unshown.truncate(m);
         self.unshown_more = more;
+        if self.active_caption != next_caption {
+            self.active_caption = next_caption;
+            self.stale = true;
+        }
+        self.module_music_mood = next_music_mood;
+        self.module_music_set = next_music_set;
+        self.sync_voice();
+        self.sync_music();
+    }
+
+    /// Presentation-only captions toggle (never affects simulation or `world_hash`).
+    fn captions_enabled(&self) -> bool {
+        self.settings.flag("captions").unwrap_or(self.game.captions)
+    }
+
+    /// Resolves an active caption's `(text, speaker_display)` through `specula-lingua` string
+    /// tables, falling back to the caption's source strings when no translation exists.
+    fn resolve_caption(&self, cap: &CaptionState) -> (String, String) {
+        let strings = self.strings.iter().find(|(locale, _)| locale == self.settings.locale()).or_else(|| self.strings.first()).map(|(_, s)| s);
+        let text = strings
+            .and_then(|st| (!cap.key.is_empty()).then(|| st.catalog().text(&cap.key, None)).flatten())
+            .unwrap_or(cap.text.as_str())
+            .to_owned();
+        let speaker = if !cap.speaker_name_key.is_empty() {
+            strings
+                .and_then(|st| st.catalog().text(&cap.speaker_name_key, None))
+                .unwrap_or(if !cap.speaker_name.is_empty() { cap.speaker_name.as_str() } else { cap.speaker.as_str() })
+                .to_owned()
+        } else if !cap.speaker.is_empty() {
+            let key = format!("speaker.{}", cap.speaker);
+            strings
+                .and_then(|st| st.catalog().text(&key, None))
+                .unwrap_or(if !cap.speaker_name.is_empty() { cap.speaker_name.as_str() } else { cap.speaker.as_str() })
+                .to_owned()
+        } else {
+            cap.speaker_name.clone()
+        };
+        (text, speaker)
+    }
+
+    /// Dispatches presentation-only voice playback (`VoicePack -> Babble -> Silent`) whenever a
+    /// new caption line arrives.
+    fn sync_voice(&mut self) {
+        let Some(cap) = self.active_caption.clone() else {
+            self.last_spoken = None;
+            return;
+        };
+        let id = cap.speech_id();
+        if self.last_spoken.as_ref() == Some(&id) {
+            return;
+        }
+        self.last_spoken = Some(id);
+        let Some(audio) = self.audio.clone() else { return };
+        let (resolved_text, _) = self.resolve_caption(&cap);
+        let manner = specula_audio::babble::Manner::from_story_manner(&cap.manner).unwrap_or(specula_audio::babble::Manner::Neutral);
+        let req = specula_audio::providers::VoiceRequest::new(&cap.speaker, &cap.key, resolved_text).with_locale(self.settings.locale()).with_manner(manner);
+        audio.speak_caption(&self.name, req, cap.voice.clone());
+    }
+
+    /// Desired `(music_set, mood)` from `game.json`, run phase, and optional module overrides
+    /// (`music.set` / `fabula.music_set`, `music.mood` / `fabula.music_mood`).
+    fn desired_music(&self) -> (Option<String>, String) {
+        let set = self.module_music_set.clone().or_else(|| self.game.music_set.clone());
+        let mood = match self.run.phase() {
+            Phase::Title => "title".to_owned(),
+            Phase::Ended(Ended::Won) => "victory".to_owned(),
+            Phase::Ended(Ended::Lost) => "defeat".to_owned(),
+            Phase::Running | Phase::Paused => self.module_music_mood.clone().unwrap_or_else(|| "explore".to_owned()),
+        };
+        (set, mood)
+    }
+
+    /// Synchronizes the presentation-only [`crate::audio_service::AudioService`] music-set
+    /// director with `game.json`, run phase, and module overrides (off-engine-thread).
+    fn sync_music(&self) {
+        let Some(audio) = &self.audio else { return };
+        let (wanted_set, wanted_mood) = self.desired_music();
+        audio.music_set_sync_shell(&self.name, wanted_set.as_deref(), &wanted_mood);
     }
 
     /// The value a key names, for a condition: a module's (`gate.hp`), a setting's
@@ -1073,6 +1265,31 @@ impl Shell {
         }
         for (key, shown) in &self.shown {
             shown.put(key, s);
+        }
+        let captions_on = self.captions_enabled();
+        match self.active_caption.clone() {
+            Some(cap) => {
+                let (text, speaker) = self.resolve_caption(&cap);
+                let has_line = !text.is_empty();
+                let s = &mut self.state;
+                s.set_bool("caption.visible", captions_on && has_line);
+                s.set_bool("caption.has_line", has_line);
+                s.set_str("caption.text", &text);
+                s.set_str("caption.speaker", &speaker);
+                s.set_bool("caption.has_speaker", !speaker.is_empty());
+                s.set_str("caption.key", &cap.key);
+                s.set_str("caption.manner", &cap.manner);
+            }
+            None => {
+                let s = &mut self.state;
+                s.set_bool("caption.visible", false);
+                s.set_bool("caption.has_line", false);
+                s.set_str("caption.text", "");
+                s.set_str("caption.speaker", "");
+                s.set_bool("caption.has_speaker", false);
+                s.set_str("caption.key", "");
+                s.set_str("caption.manner", "");
+            }
         }
     }
 
@@ -1277,6 +1494,7 @@ impl Game for Shell {
     fn use_audio(&mut self, audio: Arc<crate::audio_service::AudioService>) {
         self.audio = Some(audio);
         self.apply_volume();
+        self.sync_music();
     }
 
     fn start(&mut self, _ctx: &mut Ctx) {
@@ -1472,6 +1690,7 @@ impl Game for Shell {
         }
         self.apply_language();
         self.apply_volume();
+        self.sync_music();
         if (self.scale_of("text_size") - text_size).abs() > 1e-4 {
             self.apply_text_size();
         }
@@ -1792,6 +2011,7 @@ impl Shell {
             self.clock_wish = Some(saved.phase != Phase::Running);
             self.laid_out = None;
             self.stale = true;
+            self.sync_music();
         }
     }
 }
@@ -2774,5 +2994,135 @@ mod tests {
         shell.sync_screens();
         assert!(shell.face.as_ref().unwrap().ui.is_visible("shop"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn captions_bar_resolves_lingua_toggles_persistently_and_keeps_choices_visible() {
+        let game = GAME.replace("\"outcome\"", "\"show\": { \"choices\": \"fabula.has_choices\" }, \"outcome\"");
+        let mut files = ShellFiles::builtin(&game);
+        let en = builtin("assets/strings/en.json").replace("\"hud.pause\": \"Pause\"", "\"hud.pause\": \"Pause\",\n    \"story.intro.01\": \"Light the watch fires.\",\n    \"speaker.warden\": \"Warden\"");
+        let fr = en
+            .replace("\"locale\": \"en\"", "\"locale\": \"fr\"")
+            .replace("\"English\"", "\"Fran\u{e7}ais\"")
+            .replace("\"source\": true,", "")
+            .replace("Light the watch fires.", "Allumez les feux de garde.")
+            .replace("\"Warden\"", "\"Gardien\"");
+        files.tables = vec![("en".into(), en), ("fr".into(), fr)];
+        files.screens.push(("choices".into(), builtin("assets/ui/pause.json").replace("\"name\": \"pause\"", "\"name\": \"choices\"")));
+        let mut shell = Shell::build("gate", files).expect("a shell");
+        shell.use_settings(None, &SettingsStore { kind: "per_user", agents_save: false, problem: None });
+        shell.press("start", true).unwrap();
+        events(&mut shell);
+
+        // Idle Null caption produces zero `not_shown` entries and hides the caption bar.
+        let mut store: BTreeMap<String, Value> = BTreeMap::new();
+        store.insert("caption".into(), Value::Null);
+        store.insert("has_choices".into(), Value::Bool(true));
+        shell.see_each([("fabula", &store)].into_iter());
+        assert!(shell.unshown.is_empty(), "{:?}", shell.unshown);
+        shell.fill();
+        assert_eq!(shell.state.get("caption.visible").map(|v| v.truthy()), Some(false));
+
+        // Active caption resolves through specula-lingua (en -> fr) and appears on the HUD.
+        store.insert(
+            "caption".into(),
+            Value::map()
+                .with("key", "story.intro.01")
+                .with("text", "Fallback text.")
+                .with("speaker", "warden")
+                .with("speaker_name", "Warden Fallback")
+                .with("manner", "urgent")
+                .with("seq", 1i64),
+        );
+        shell.see_each([("fabula", &store)].into_iter());
+        assert!(shell.unshown.is_empty(), "{:?}", shell.unshown);
+        shell.fill();
+        assert_eq!(shell.state.get("caption.visible").map(|v| v.truthy()), Some(true));
+        assert!(format!("{:?}", shell.state.get("caption.text")).contains("Light the watch fires."));
+        assert!(format!("{:?}", shell.state.get("caption.speaker")).contains("Warden"));
+
+        shell.press("set:language:fr", true).unwrap();
+        shell.fill();
+        assert!(format!("{:?}", shell.state.get("caption.text")).contains("Allumez les feux de garde."));
+        assert!(format!("{:?}", shell.state.get("caption.speaker")).contains("Gardien"));
+
+        // Toggling captions off hides the caption strip, keeps choice screen visible, persists
+        // in user settings, and emits ZERO simulation events (world_hash invariant!).
+        let before_save = shell.save_state().unwrap().unwrap();
+        shell.press("cycle:captions", true).unwrap();
+        assert!(events(&mut shell).is_empty(), "captions toggle is presentation-only and must emit zero sim events");
+        assert_eq!(shell.save_state().unwrap().unwrap(), before_save, "captions toggle must not alter simulation save state");
+        shell.fill();
+        assert_eq!(shell.state.get("caption.visible").map(|v| v.truthy()), Some(false));
+        assert_eq!(shell.state.get("setting.captions").map(|v| v.truthy()), Some(false));
+        assert!(shell.up().contains(&"choices".to_owned()), "interactive choice screens stay visible when captions are off");
+        let saved_settings = shell.take_settings().expect("persisted user settings");
+        assert!(saved_settings.contains("\"captions\": false"), "{saved_settings}");
+
+        // Restoring settings into a fresh shell remembers the player's captions preference.
+        let mut restored = Shell::build("gate", ShellFiles::builtin(&game)).unwrap();
+        restored.use_settings(Some(&saved_settings), &SettingsStore { kind: "per_user", agents_save: false, problem: None });
+        assert!(!restored.captions_enabled());
+    }
+
+    #[test]
+    fn shell_drives_voice_and_music_set_directors_without_affecting_sim() {
+        let game = GAME.replace("\"tick_hz\": 60,", "\"tick_hz\": 60, \"music_set\": \"fantasy_acoustic\",");
+        let audio = Arc::new(crate::audio_service::AudioService::with(
+            Some(specula_audio::Audio::start(specula_audio::AudioConfig { backend: specula_audio::Backend::Manual, ..Default::default() }).unwrap()),
+            crate::audio_service::Mode::Null,
+            None,
+        ));
+        let mut with_audio = Shell::build("gate", ShellFiles::builtin(&game)).unwrap();
+        let mut no_audio = Shell::build("gate", ShellFiles::builtin(&game)).unwrap();
+        with_audio.use_audio(Arc::clone(&audio));
+
+        // Title phase activates `title` mood of `fantasy_acoustic`.
+        assert_eq!(audio.music_set_state_json().get("set").and_then(Json::as_str), Some("fantasy_acoustic"));
+        assert_eq!(audio.music_set_state_json().get("mood").and_then(Json::as_str), Some("title"));
+
+        // Starting the run moves music to `explore`; sim events stay identical with/without audio.
+        with_audio.press("start", true).unwrap();
+        no_audio.press("start", true).unwrap();
+        assert_eq!(events(&mut with_audio), events(&mut no_audio));
+        assert_eq!(audio.music_set_state_json().get("mood").and_then(Json::as_str), Some("explore"));
+
+        // Module sets `fabula.music_mood = "combat"` and a babble-voiced caption line.
+        let mut fabula_store: BTreeMap<String, Value> = BTreeMap::new();
+        fabula_store.insert("music_mood".into(), Value::Str("combat".into()));
+        fabula_store.insert(
+            "caption".into(),
+            Value::map()
+                .with("key", "story.combat.01")
+                .with("text", "Hold the line against the breach!")
+                .with("speaker", "warden")
+                .with("manner", "urgent")
+                .with("voice", "gruff_baritone")
+                .with("seq", 1i64),
+        );
+        with_audio.see_each([("fabula", &fabula_store)].into_iter());
+        no_audio.see_each([("fabula", &fabula_store)].into_iter());
+        assert_eq!(audio.music_set_state_json().get("mood").and_then(Json::as_str), Some("combat"));
+
+        // Pump manual audio worker and verify both music & voice logged cleanly + lip-flap extracted.
+        let a = audio.audio().unwrap();
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..30 {
+            a.pull(&mut buf).unwrap();
+            a.service();
+        }
+        assert_eq!(audio.played_json(10.0, Some(specula_audio::Bus::Voice), None, Some("voice:warden:story.combat.01"), 10).get("matched").and_then(Json::as_u64), Some(1));
+        assert_eq!(audio.lip_flap_status_json().get("speaker").and_then(Json::as_str), Some("warden"));
+
+        // Reactive music set swap via `music.set = "synth_scifi"`.
+        let mut music_store: BTreeMap<String, Value> = BTreeMap::new();
+        music_store.insert("set".into(), Value::Str("synth_scifi".into()));
+        with_audio.see_each([("fabula", &fabula_store), ("music", &music_store)].into_iter());
+        no_audio.see_each([("fabula", &fabula_store), ("music", &music_store)].into_iter());
+        assert_eq!(audio.music_set_state_json().get("set").and_then(Json::as_str), Some("synth_scifi"));
+
+        // Sim state and events are bit-for-bit identical whether audio is active or off.
+        assert_eq!(events(&mut with_audio), events(&mut no_audio));
+        assert_eq!(with_audio.save_state().unwrap().unwrap(), no_audio.save_state().unwrap().unwrap());
     }
 }

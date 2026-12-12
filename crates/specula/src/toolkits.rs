@@ -125,9 +125,17 @@ pub const KITS: &[Kit] = &[
         name: "make_sound",
         about: "a sound or music piece from a recipe, heard through the engine's own meters",
         tools: &["project_write", "audio_preview", "audio_played", "audio_levels"],
-        more: &["project_read", "audio_settings"],
+        more: &["project_read", "audio_settings", "music_set_check", "music_set_play"],
         steps: "project_write the recipe; audio_preview renders and measures it offline; once the game plays it (a timeline cue, a module's sound, the game's own), audio_played and audio_levels say what was heard and how loud",
         done: "audio_preview's loudness and peak are inside the game's targets, and audio_played lists the sound where the game should play it",
+    },
+    Kit {
+        name: "write_story",
+        about: "storyline trees, reputation, RPG stats and honest voice coverage",
+        tools: &["project_read", "project_write", "story_check", "voice_status"],
+        more: &["project_patch", "l10n_check", "audio_preview", "music_set_check", "music_set_play"],
+        steps: "project_read existing story, reputation or RPG files; project_write edits under assets/story/, assets/reputation.json, assets/rpg.json or assets/voices/; story_check runs the 4096-state solver; voice_status verifies real speech backing",
+        done: "story_check reports ok with 0 logic-locked endings, and voice_status reports the real speech coverage",
     },
     Kit {
         name: "make_effect",

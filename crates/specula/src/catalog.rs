@@ -588,6 +588,11 @@ fn row(store: &Store, label: &str, e: &Entry, styles: &[&str], built: &BTreeMap<
             let line = match other {
                 FileKind::UiScreen => "an interface screen".to_owned(),
                 FileKind::Strings => format!("a string table ({} strings)", parsed.as_ref().and_then(|s| s.as_object().map(<[(String, Json)]>::len)).unwrap_or(0)),
+                FileKind::Story => "a storyline tree (assets/story: story_check validates it)".to_owned(),
+                FileKind::Reputation => "a reputation config (assets/reputation.json: story_check validates it)".to_owned(),
+                FileKind::Rpg => "an RPG progression config (assets/rpg.json: story_check validates it)".to_owned(),
+                FileKind::MusicSet => "a swappable music set (assets/music_sets: music_set_check audits it)".to_owned(),
+                FileKind::VoicePack => "a voice pack manifest (assets/voices: voice_status checks it)".to_owned(),
                 _ if label == "effects" => "a project's own effect (assets/effects: a vfx component names it)".to_owned(),
                 k => format!("a {} file", k.name()),
             };

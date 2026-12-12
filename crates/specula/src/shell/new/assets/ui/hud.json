@@ -13,6 +13,13 @@
           { "type": "label", "text": "@hud.score", "role": "value", "visible": "game.has_score" },
           { "type": "button", "id": "pause", "style": "compact", "text": "@hud.pause", "action": "pause" }
         ]
+      },
+      {
+        "type": "panel", "id": "caption_bar", "style": "veil", "anchor": "bottom", "margin": [12, 16, 20, 16], "max_width": "86%", "layout": "column", "align": "center", "gap": 4, "visible": "caption.visible",
+        "children": [
+          { "type": "label", "id": "caption_speaker", "text": "{caption.speaker}", "role": "heading", "visible": "caption.has_speaker" },
+          { "type": "label", "id": "caption_text", "text": "{caption.text}", "role": "body", "text_align": "center", "wrap": true }
+        ]
       }
     ]
   }
