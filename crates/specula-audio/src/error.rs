@@ -62,6 +62,8 @@ pub enum ErrorCode {
     VorbisBadPacket,
     /// A seek target is past the end of the stream (`measured` = target, `limit` = frames).
     SeekOutOfRange,
+    /// A referenced audio file or cue asset could not be found.
+    NotFound,
 }
 
 impl ErrorCode {
@@ -95,6 +97,7 @@ impl ErrorCode {
             ErrorCode::VorbisUnsupported => "vorbis_unsupported",
             ErrorCode::VorbisBadPacket => "vorbis_bad_packet",
             ErrorCode::SeekOutOfRange => "seek_out_of_range",
+            ErrorCode::NotFound => "not_found",
         }
     }
 }

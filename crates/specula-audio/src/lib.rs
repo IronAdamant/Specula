@@ -71,24 +71,35 @@
 //!   ([`synth::Rendered::hash`]) on every platform.
 
 pub mod analysis;
+pub mod babble;
 mod backend;
 pub mod dsp;
 pub mod error;
 pub mod meter;
 pub mod mixer;
 pub mod music;
+pub mod music_set;
 pub mod ogg;
+pub mod providers;
 pub mod resample;
 pub mod ring;
 pub mod sound;
+pub mod starter_music;
 pub mod stream;
 pub mod synth;
 pub mod vorbis;
 pub mod wav;
 
+pub use babble::{BabbleMood, BabbleOptions, BabbleProfile, BabbleRender, BabbleTimbre, LipFlapEnvelope, Manner};
 pub use error::{AudioError, ErrorCode, Result};
 pub use mixer::{BackendState, Bus, DuckRule, Listener, PlayParams, Spatial, Stats, VoiceId};
+pub use music_set::{audit_music_set, AuditSeverity, CueAudit, MusicAuditFinding, MusicAuditReport, MusicCue, MusicSet};
+pub use providers::{
+    AudioAssets, BabbleProvider, ChainedVoiceProvider, DefaultMusicSetProvider, DirAssets, MemoryAssets, MusicSetProvider, PatternMusicProvider, SilentCaptionProvider, VoiceClip,
+    VoicePackManifest, VoicePackProvider, VoiceProvider, VoiceRequest, VoiceSourceKind, VorbisPackProvider,
+};
 pub use sound::Sound;
+pub use starter_music::{fantasy_acoustic, starter_set, synth_scifi, StarterMusicSet, STARTER_SET_IDS};
 pub use stream::{StreamHandle, StreamParams, StreamSource, StreamStatus};
 pub use synth::{Recipe, RenderOptions, Rendered};
 
