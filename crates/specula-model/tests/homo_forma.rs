@@ -1,0 +1,692 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::disallowed_methods, reason = "test harness: camera projections and software rasterizer")]
+
+use std::path::PathBuf;
+
+use specula_core::deflate::Level;
+use specula_core::png;
+use specula_corpus::{Body, Sex};
+use specula_model::homo::caput;
+use specula_model::homo::forma::{
+    self, BodyStyleOverrides, BuiltBody, BONE_COUNT, BONE_FOREARM_L, BONE_FOREARM_R, BONE_HEAD,
+    BONE_JAW, BONE_SHIN_L, BONE_SHIN_R, BONE_SPINE, BONE_THIGH_L, BONE_THIGH_R, BONE_UPPERARM_L,
+    BONE_UPPERARM_R,
+};
+use specula_model::homo::{self, Homo, Surface};
+use specula_model::inversa;
+use specula_model::math3::{self, V3};
+use specula_model::mesh::MeshData;
+use specula_model::shape::Shape;
+
+fn typical_homo(sex: Sex) -> Homo {
+    let body = Body::typical(sex);
+    Homo::new(&body, &homo::SHAPING)
+}
+
+fn signed_volume(shape: &Shape) -> f64 {
+    let mut v = 0.0f64;
+    for &[a, b, c] in &shape.tris {
+        let pa = shape.positions[a as usize].map(f64::from);
+        let pb = shape.positions[b as usize].map(f64::from);
+        let pc = shape.positions[c as usize].map(f64::from);
+        let cx = pb[1] * pc[2] - pb[2] * pc[1];
+        let cy = pb[2] * pc[0] - pb[0] * pc[2];
+        let cz = pb[0] * pc[1] - pb[1] * pc[0];
+        v += pa[0] * cx + pa[1] * cy + pa[2] * cz;
+    }
+    v / 6.0
+}
+
+fn dist_point_to_tri(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let sub = |u: [f64; 3], v: [f64; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return dot(ap, ap).sqrt();
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return dot(bp, bp).sqrt();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = [a[0] + ab[0] * v, a[1] + ab[1] * v, a[2] + ab[2] * v];
+        let d = sub(p, q);
+        return dot(d, d).sqrt();
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return dot(cp, cp).sqrt();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w];
+        let d = sub(p, q);
+        return dot(d, d).sqrt();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let q = [b[0] + (c[0] - b[0]) * w, b[1] + (c[1] - b[1]) * w, b[2] + (c[2] - b[2]) * w];
+        let d = sub(p, q);
+        return dot(d, d).sqrt();
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    let q = [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ];
+    let d = sub(p, q);
+    dot(d, d).sqrt()
+}
+
+fn min_dist_to_shapes(p: [f64; 3], shapes: &[&Shape]) -> f64 {
+    let mut best = f64::INFINITY;
+    for s in shapes {
+        for &[a, b, c] in &s.tris {
+            let d = dist_point_to_tri(
+                p,
+                s.positions[a as usize].map(f64::from),
+                s.positions[b as usize].map(f64::from),
+                s.positions[c as usize].map(f64::from),
+            );
+            if d < best {
+                best = d;
+            }
+        }
+    }
+    best
+}
+
+fn assert_body_invariants(label: &str, built: &BuiltBody, check_landmarks: bool) {
+    assert_eq!(built.body.open_edge_count(), 0, "{label}: body has open edges");
+    assert_eq!(built.eyes.open_edge_count(), 0, "{label}: eyes have open edges");
+
+    let bw = inversa::by_winding(&built.body.positions, built.body.tris.as_flattened(), inversa::Nested::Hollow);
+    assert!(bw.holds(), "{label}: body has {} turned, {} unjudged faces", bw.count, bw.unjudged);
+
+    let ew = inversa::by_winding(&built.eyes.positions, built.eyes.tris.as_flattened(), inversa::Nested::Hollow);
+    assert!(ew.holds(), "{label}: eyes have {} turned, {} unjudged faces", ew.count, ew.unjudged);
+
+    let vol = signed_volume(&built.body);
+    assert!(vol > 0.03 && vol < 0.20, "{label}: unexpected signed volume {vol:.4} m^3");
+
+    built.rig.validate().expect("rig validates");
+    assert_eq!(built.rig.bones.len(), BONE_COUNT, "{label}: expected 19 bones");
+    assert_eq!(built.rig.bones[BONE_JAW as usize].name, "jaw");
+
+    assert_eq!(built.body_joints.len(), built.body.positions.len());
+    assert_eq!(built.body_weights.len(), built.body.positions.len());
+    for (i, (j, w)) in built.body_joints.iter().zip(&built.body_weights).enumerate() {
+        let sum: u32 = w.iter().map(|&x| u32::from(x)).sum();
+        assert_eq!(sum, 255, "{label}: body vert {i} weights {w:?} sum to {sum} != 255");
+        for (&b, &wt) in j.iter().zip(w) {
+            if wt > 0 {
+                assert!(b > 0 && (b as usize) < BONE_COUNT, "{label}: body vert {i} invalid bone {b}");
+            }
+        }
+    }
+    for (i, (j, w)) in built.eye_joints.iter().zip(&built.eye_weights).enumerate() {
+        let sum: u32 = w.iter().map(|&x| u32::from(x)).sum();
+        assert_eq!(sum, 255, "{label}: eye vert {i} weights sum != 255");
+        assert_eq!(j[0], BONE_HEAD);
+    }
+
+    let mesh = built.finalize(75.0);
+    mesh.validate().expect("combined MeshData validates");
+    let body_only = built.finalize_body_only(75.0);
+    body_only.validate().expect("body-only MeshData validates");
+
+    if check_landmarks {
+        let mut worst_mm = 0.0f64;
+        let mut worst_name = String::new();
+        for (name, &pt) in &built.head_landmarks.points {
+            let d_mm = min_dist_to_shapes(pt, &[&built.body, &built.eyes]) * 1000.0;
+            if d_mm > worst_mm {
+                worst_mm = d_mm;
+                worst_name = name.clone();
+            }
+        }
+        eprintln!(
+            "[{label}] body tris={}, eyes tris={}, vol={:.4} m^3, worst face landmark={worst_name} ({worst_mm:.2} mm)",
+            built.body.tris.len(),
+            built.eyes.tris.len(),
+            vol
+        );
+        assert!(
+            worst_mm <= 2.0,
+            "{label}: face landmark '{worst_name}' is {worst_mm:.2} mm from surface (> 2.0 mm)"
+        );
+    }
+}
+
+#[test]
+fn forma_body_geometry_invariants_male_female_and_anime() {
+    let male = typical_homo(Sex::Male);
+    let female = typical_homo(Sex::Female);
+
+    let m0 = forma::build(&male, 0).expect("male subdiv 0");
+    let m1 = forma::build(&male, 1).expect("male subdiv 1");
+    let m1_b = forma::build(&male, 1).expect("male subdiv 1 repeat");
+    let f1 = forma::build(&female, 1).expect("female subdiv 1");
+    let a1 = forma::build_styled(&female, 1, &BodyStyleOverrides::anime()).expect("anime subdiv 1");
+
+    assert_body_invariants("male_subdiv0", &m0, false);
+    assert_body_invariants("male_subdiv1", &m1, true);
+    assert_body_invariants("female_subdiv1", &f1, true);
+    assert_body_invariants("anime_subdiv1", &a1, true);
+
+    assert_eq!(m1.content_hash(), m1_b.content_hash(), "build must be deterministic");
+
+    // LOD triangle budgets & identical topology across sex and style morphs.
+    assert!(
+        (2_000..=5_500).contains(&m0.body.tris.len()),
+        "subdiv=0 coarse LOD tris {} out of expected 2k..5.5k",
+        m0.body.tris.len()
+    );
+    assert!(
+        (9_000..=22_000).contains(&m1.body.tris.len()),
+        "subdiv=1 smooth body tris {} out of expected 9k..22k",
+        m1.body.tris.len()
+    );
+    assert_eq!(m1.body.tris.len(), f1.body.tris.len(), "male & female share exact topology");
+    assert_eq!(m1.body.tris.len(), a1.body.tris.len(), "anime morph shares exact topology");
+    assert_eq!(m1.body.positions.len(), a1.body.positions.len(), "anime morph shares exact vertex count");
+
+    // Verify anime morph truly shifts proportions (larger head share, longer leg share).
+    let head_share = |b: &BuiltBody| -> f32 {
+        let head_h = b.rig.bones[BONE_HEAD as usize].tail[1] - b.rig.bones[BONE_HEAD as usize].head[1];
+        let total_h = b.rig.bones[BONE_HEAD as usize].tail[1];
+        head_h / total_h
+    };
+    let leg_share = |b: &BuiltBody| -> f32 {
+        let hip_y = b.rig.bones[BONE_THIGH_L as usize].head[1];
+        let total_h = b.rig.bones[BONE_HEAD as usize].tail[1];
+        hip_y / total_h
+    };
+    assert!(
+        head_share(&a1) > head_share(&f1) * 1.15,
+        "anime head share {:.3} should be > 1.15x female {:.3}",
+        head_share(&a1),
+        head_share(&f1)
+    );
+    assert!(
+        leg_share(&a1) > leg_share(&f1) * 1.04,
+        "anime leg share {:.3} should be > 1.04x female {:.3}",
+        leg_share(&a1),
+        leg_share(&f1)
+    );
+}
+
+#[test]
+fn forma_row8_corpus_proportions_and_girths() {
+    for (label, sex) in [("male", Sex::Male), ("female", Sex::Female)] {
+        let man = typical_homo(sex);
+        let built = forma::build(&man, 1).expect("build body");
+        let surf = Surface {
+            positions: built.body.positions.clone(),
+            tris: built.body.tris.clone(),
+        };
+        let measured = homo::measure(&man.marks(), &surf, None);
+        eprintln!("\n=== Row 8 Corpus Comparison ({label}) ===");
+        for m in &measured {
+            // Skip hanging-arms-only marks when `hanging` is None.
+            if matches!(m.mark.gauge, homo::Gauge::Hanging { .. }) {
+                continue;
+            }
+            let pct = m.off() * 100.0;
+            eprintln!(
+                "  {:28} want={:7.4} m  got={:7.4} m  off={:+6.2}%",
+                m.mark.what, m.mark.want, m.got, pct
+            );
+        }
+        // Assert core game-ready proportion fidelity on key body dimensions (Row 8).
+        let check = |what: &str, max_pct: f32| {
+            let m = measured.iter().find(|x| x.mark.what == what).unwrap_or_else(|| panic!("missing mark {what}"));
+            let pct = m.off().abs() * 100.0;
+            assert!(
+                pct <= max_pct,
+                "{label} '{what}': want={:.4} got={:.4} off={:+.2}% (limit ±{max_pct:.1}%)",
+                m.mark.want,
+                m.got,
+                m.off() * 100.0
+            );
+        };
+        check("stature (as posed)", 2.0);
+        // Note: `homo::marks()`'s `head breadth` (`Gauge::Most`) spans ear-to-ear on a head WITH
+        // sculpted ears (+26% over earless cranium). Check cranial breadth directly above the ears!
+        let ear_top_y = built.head_landmarks.pt("head.ear_l.top")[1] as f32 + 0.008;
+        let cranial_x_max = built
+            .body
+            .positions
+            .iter()
+            .filter(|p| p[1] >= ear_top_y)
+            .map(|p| p[0].abs())
+            .fold(0.0f32, f32::max);
+        let want_hb = (man.body().dimension("head_breadth").expect("head_breadth") / 1000.0) as f32;
+        let hb_off = (2.0 * cranial_x_max / want_hb - 1.0).abs() * 100.0;
+        eprintln!("  {:28} want={:7.4} m  got={:7.4} m  off={:+6.2}%", "cranial breadth (above ears)", want_hb, 2.0 * cranial_x_max, (2.0 * cranial_x_max / want_hb - 1.0) * 100.0);
+        assert!(hb_off <= 5.0, "{label} cranial breadth off {hb_off:.2}% (> 5.0%)");
+        // Similarly, `head length` (`Gauge::Most`) spans nose tip to occiput on a head WITH a nose;
+        // check ANSUR cranial length (glabella-to-occiput) directly at/above glabella!
+        let glabella_y = built.head_landmarks.pt("head.face.glabella")[1] as f32;
+        let (z_min, z_max) = built
+            .body
+            .positions
+            .iter()
+            .filter(|p| p[1] >= glabella_y)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])));
+        let want_hl = (man.body().dimension("head_length").expect("head_length") / 1000.0) as f32;
+        let got_hl = z_max - z_min;
+        let hl_off = (got_hl / want_hl - 1.0).abs() * 100.0;
+        eprintln!("  {:28} want={:7.4} m  got={:7.4} m  off={:+6.2}%", "cranial length (glabella+)", want_hl, got_hl, (got_hl / want_hl - 1.0) * 100.0);
+        assert!(hl_off <= 5.0, "{label} cranial length off {hl_off:.2}% (> 5.0%)");
+        check("head girth", 5.0);
+        check("chest breadth", 5.0);
+        check("chest depth", 6.0);
+        check("waist breadth", 6.0);
+        check("waist depth", 5.0);
+        check("waist girth", 6.0);
+        check("hip breadth", 5.0);
+        check("hip girth", 5.0);
+        check("buttock depth", 6.0);
+        check("thigh girth", 5.0);
+        check("calf girth", 5.0);
+        check("upper-arm girth", 5.0);
+        check("forearm girth", 5.0);
+        check("ankle girth", 6.0);
+        check("wrist girth", 5.0);
+    }
+}
+
+#[test]
+fn forma_bent_poses_and_anime_morph() {
+    let male = typical_homo(Sex::Male);
+    let female = typical_homo(Sex::Female);
+    let m1 = forma::build(&male, 1).expect("male");
+    let a1 = forma::build_styled(&female, 1, &BodyStyleOverrides::anime()).expect("anime");
+
+    type PoseSpec<'a> = (&'a str, &'a [(u8, [f64; 3])]);
+    let poses: [PoseSpec<'_>; 5] = [
+        ("hip90_knee90", &[(BONE_THIGH_L, [-90.0, 0.0, 0.0]), (BONE_SHIN_L, [90.0, 0.0, 0.0])]),
+        ("elbow90_shoulder45", &[(BONE_UPPERARM_L, [0.0, 0.0, 45.0]), (BONE_FOREARM_L, [-90.0, 0.0, 0.0])]),
+        ("spine30", &[(BONE_SPINE, [30.0, 0.0, 0.0])]),
+        ("jaw25", &[(BONE_JAW, [25.0, 0.0, 0.0])]),
+        (
+            "walk_stride",
+            &[
+                (BONE_THIGH_L, [-28.0, 0.0, 0.0]),
+                (BONE_SHIN_L, [18.0, 0.0, 0.0]),
+                (BONE_THIGH_R, [22.0, 0.0, 0.0]),
+                (BONE_SHIN_R, [26.0, 0.0, 0.0]),
+                (BONE_UPPERARM_L, [18.0, 0.0, 0.0]),
+                (BONE_FOREARM_L, [-24.0, 0.0, 0.0]),
+                (BONE_UPPERARM_R, [-22.0, 0.0, 0.0]),
+                (BONE_FOREARM_R, [-34.0, 0.0, 0.0]),
+                (BONE_SPINE, [6.0, 0.0, 0.0]),
+            ],
+        ),
+    ];
+
+    for (who, base) in [("male", &m1), ("anime", &a1)] {
+        let rest_vol = signed_volume(&base.body);
+        for (pname, rots) in poses {
+            let posed = base.pose(rots);
+            assert_eq!(posed.body.open_edge_count(), 0, "{who}/{pname}: open edges");
+            let w = inversa::by_winding(&posed.body.positions, posed.body.tris.as_flattened(), inversa::Nested::Hollow);
+            assert!(w.holds(), "{who}/{pname}: {} turned, {} unjudged faces", w.count, w.unjudged);
+            let vol_ratio = signed_volume(&posed.body) / rest_vol;
+            eprintln!("[pose {who}/{pname}] turned=0, vol_ratio={vol_ratio:.4}");
+            assert!(
+                (0.93..=1.07).contains(&vol_ratio),
+                "{who}/{pname}: volume ratio {vol_ratio:.4} outside 0.93..=1.07"
+            );
+        }
+    }
+
+    // Verify jaw rotation genuinely parts the mouth (lower lip drops cleanly).
+    let jaw_open = m1.pose(&[(BONE_JAW, [25.0, 0.0, 0.0])]);
+    let stomion = m1.head_landmarks.pt("head.mouth.stomion");
+    let mut min_y_rest = f32::INFINITY;
+    let mut min_y_open = f32::INFINITY;
+    for (p0, p1) in m1.body.positions.iter().zip(&jaw_open.body.positions) {
+        if p0[0].abs() < 0.015 && (f64::from(p0[1]) - stomion[1]).abs() < 0.015 && f64::from(p0[2]) > stomion[2] - 0.012 {
+            min_y_rest = min_y_rest.min(p0[1]);
+            min_y_open = min_y_open.min(p1[1]);
+        }
+    }
+    let lip_drop_mm = (min_y_rest - min_y_open) * 1000.0;
+    eprintln!("[forma jaw +25 deg] lower lip drop = {lip_drop_mm:.1} mm");
+    assert!(lip_drop_mm >= 18.0, "expected lower lip drop >= 18 mm, got {lip_drop_mm:.1} mm");
+
+    // Smoke-check caput standalone still matches after collar refactor.
+    let lm = caput::HeadLandmarks::of_default(&male).expect("caput landmarks");
+    let head = caput::build(&lm, 1);
+    assert_eq!(head.head.open_edge_count(), 0);
+}
+
+#[test]
+fn forma_render_visual_captures() {
+    let out_dir = capture_dir();
+    std::fs::create_dir_all(&out_dir).expect("create body capture dir");
+
+    let male = typical_homo(Sex::Male);
+    let female = typical_homo(Sex::Female);
+    let m1 = forma::build(&male, 1).expect("male");
+    let f1 = forma::build(&female, 1).expect("female");
+    let a1 = forma::build_styled(&female, 1, &BodyStyleOverrides::anime()).expect("anime");
+
+    let bent = m1.pose(&[
+        (BONE_THIGH_L, [-90.0, 0.0, 0.0]),
+        (BONE_SHIN_L, [90.0, 0.0, 0.0]),
+        (BONE_UPPERARM_L, [0.0, 0.0, 28.0]),
+        (BONE_FOREARM_L, [-75.0, 0.0, 0.0]),
+    ]);
+    let walk = m1.pose(&[
+        (BONE_THIGH_L, [-28.0, 0.0, 0.0]),
+        (BONE_SHIN_L, [18.0, 0.0, 0.0]),
+        (BONE_THIGH_R, [22.0, 0.0, 0.0]),
+        (BONE_SHIN_R, [26.0, 0.0, 0.0]),
+        (BONE_UPPERARM_L, [18.0, 0.0, 0.0]),
+        (BONE_FOREARM_L, [-24.0, 0.0, 0.0]),
+        (BONE_UPPERARM_R, [-22.0, 0.0, 0.0]),
+        (BONE_FOREARM_R, [-34.0, 0.0, 0.0]),
+        (BONE_SPINE, [6.0, 0.0, 0.0]),
+        (BONE_JAW, [14.0, 0.0, 0.0]),
+    ]);
+
+    let mesh_m = m1.finalize(75.0);
+    let mesh_f = f1.finalize(75.0);
+    let mesh_a = a1.finalize(75.0);
+    let mesh_bent = bent.finalize(75.0);
+    let mesh_walk = walk.finalize(75.0);
+
+    let mut renderer = Renderer::new();
+    let pw = 400u32;
+    let ph = 520u32;
+
+    let write_sheet = |name: &str, panels: &[Vec<u8>], desc: &str| {
+        let sheet = stitch_horizontal(panels, pw, ph);
+        let path = out_dir.join(name);
+        let bytes = png::encode_rgba8(pw * panels.len() as u32, ph, &sheet, Level::Fast);
+        std::fs::write(&path, bytes).expect("write PNG");
+        assert!(path.exists());
+        eprintln!("Screenshot: {} | {desc}", path.display());
+    };
+
+    let render_turnaround = |r: &mut Renderer, mesh: &MeshData, ortho: bool| -> Vec<Vec<u8>> {
+        let b = mesh.bounds();
+        let c = b.center();
+        let h = (b.max[1] - b.min[1]).max(1.0);
+        let d = h * 1.78;
+        let cams = [
+            ([c[0], c[1] + 0.02, c[2] + d], c),                     // front
+            ([c[0] + d * 0.60, c[1] + 0.05, c[2] + d * 0.78], c),   // 3/4
+            ([c[0] + d, c[1] + 0.02, c[2]], c),                     // profile
+            ([c[0], c[1] + 0.02, c[2] - d], c),                     // back
+        ];
+        cams.iter()
+            .map(|&(eye, tgt)| r.render(mesh, eye, tgt, pw, ph, ortho, h * 0.58))
+            .collect()
+    };
+
+    let p_m = render_turnaround(&mut renderer, &mesh_m, false);
+    write_sheet("body_male_turnaround.png", &p_m, "Typical male full body front 3/4 profile back");
+
+    let p_f = render_turnaround(&mut renderer, &mesh_f, false);
+    write_sheet("body_female_turnaround.png", &p_f, "Typical female full body front 3/4 profile back");
+
+    let p_a = render_turnaround(&mut renderer, &mesh_a, false);
+    write_sheet("body_anime_turnaround.png", &p_a, "Stylized anime full body morph same topology");
+
+    // Poses + close-up hand & foot detail sheet.
+    let cm = mesh_m.bounds().center();
+    let hm = (mesh_m.bounds().max[1] - mesh_m.bounds().min[1]).max(1.0);
+    let dm = hm * 1.78;
+    let hand_c = m1.rig.bones[10].tail; // hand_l knuckle
+    let foot_c = m1.rig.bones[16].tail; // foot_l ball
+    let p_detail = vec![
+        renderer.render(&mesh_bent, [cm[0] + dm * 0.74, cm[1] + 0.04, cm[2] + dm * 0.65], cm, pw, ph, false, hm * 0.58),
+        renderer.render(&mesh_walk, [cm[0] + dm * 0.62, cm[1] + 0.05, cm[2] + dm * 0.76], cm, pw, ph, false, hm * 0.58),
+        renderer.render(
+            &mesh_m,
+            [hand_c[0] + 0.30, hand_c[1] + 0.08, hand_c[2] + 0.32],
+            [hand_c[0], hand_c[1] - 0.03, hand_c[2] + 0.01],
+            pw,
+            ph,
+            false,
+            0.18,
+        ),
+        renderer.render(
+            &mesh_m,
+            [foot_c[0] + 0.28, foot_c[1] + 0.24, foot_c[2] + 0.30],
+            [foot_c[0], foot_c[1] + 0.02, foot_c[2] - 0.01],
+            pw,
+            ph,
+            false,
+            0.18,
+        ),
+    ];
+    write_sheet("body_poses_and_detail.png", &p_detail, "Hip knee 90 bend walk pose hand and foot closeups");
+
+    let p_ortho = render_turnaround(&mut renderer, &mesh_m, true);
+    write_sheet("body_ortho_spritesheet.png", &p_ortho, "Orthographic 2D sprite sheet front 3/4 profile back");
+}
+
+fn capture_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("SPECULA_BODY_CAPTURES") {
+        return PathBuf::from(dir);
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/body-captures")
+}
+
+fn stitch_horizontal(panels: &[Vec<u8>], pw: u32, ph: u32) -> Vec<u8> {
+    let n = panels.len();
+    let total_w = pw as usize * n;
+    let h = ph as usize;
+    let mut out = vec![0u8; total_w * h * 4];
+    for (pi, panel) in panels.iter().enumerate() {
+        for y in 0..h {
+            let src = y * pw as usize * 4;
+            let dst = (y * total_w + pi * pw as usize) * 4;
+            out[dst..dst + pw as usize * 4].copy_from_slice(&panel[src..src + pw as usize * 4]);
+        }
+    }
+    out
+}
+
+// =================================================================================================
+// Shared GPU-first renderer with deterministic software fallback.
+
+const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+struct Renderer {
+    gpu: Option<specula_gpu::Gpu>,
+}
+
+impl Renderer {
+    fn new() -> Self {
+        let gpu = if specula_gpu::is_available() {
+            specula_gpu::Gpu::new(&specula_gpu::GpuOptions {
+                adapter: specula_gpu::AdapterPreference::HighPerformance,
+                validation: specula_gpu::Validation::Off,
+                ..Default::default()
+            })
+            .ok()
+        } else {
+            None
+        };
+        Self { gpu }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render(&mut self, mesh: &MeshData, eye: V3, target: V3, w: u32, h: u32, ortho: bool, ortho_half_h: f32) -> Vec<u8> {
+        let aspect = w as f32 / h as f32;
+        let view = look_at_rh(eye, target, [0.0, 1.0, 0.0]);
+        let proj = if ortho {
+            ortho_vk(ortho_half_h * aspect, ortho_half_h, 0.05, 12.0)
+        } else {
+            perspective_vk(36.0f32.to_radians(), aspect, 0.05, 12.0)
+        };
+        let vp = mul_mat4(&proj, &view);
+
+        if let Some(gpu) = self.gpu.as_mut() {
+            let verts: Vec<specula_gpu::Vertex> = mesh
+                .positions
+                .iter()
+                .zip(&mesh.normals)
+                .zip(&mesh.colors)
+                .map(|((&position, &normal), &color)| specula_gpu::Vertex { position, normal, color })
+                .collect();
+            if let (Ok(gm), Ok(rt)) = (gpu.upload_mesh(&verts, &mesh.indices), gpu.create_target(w, h)) {
+                let draws = [specula_gpu::DrawItem::new(gm, IDENTITY, [1.0, 1.0, 1.0, 1.0])];
+                let ok = gpu.render(
+                    rt,
+                    &specula_gpu::FrameDesc {
+                        view_proj: vp,
+                        clear_color: [0.16, 0.19, 0.24, 1.0],
+                        draws: &draws,
+                        reverse_z: false,
+                        ..Default::default()
+                    },
+                );
+                let px = ok.ok().and_then(|()| gpu.read_rgba8(rt).ok());
+                gpu.destroy_target(rt);
+                gpu.destroy_mesh(gm);
+                if let Some(rgba) = px {
+                    return rgba;
+                }
+            }
+        }
+        render_software(mesh, eye, target, &vp, w, h)
+    }
+}
+
+fn mul_mat4(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+fn look_at_rh(eye: V3, target: V3, up: V3) -> [f32; 16] {
+    let f = math3::normalize(math3::sub(target, eye));
+    let s = math3::normalize(math3::cross(f, up));
+    let u = math3::cross(s, f);
+    [
+        s[0], u[0], -f[0], 0.0,
+        s[1], u[1], -f[1], 0.0,
+        s[2], u[2], -f[2], 0.0,
+        -math3::dot(s, eye), -math3::dot(u, eye), math3::dot(f, eye), 1.0,
+    ]
+}
+
+fn perspective_vk(fov_y: f32, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+    let f = 1.0 / (fov_y * 0.5).tan();
+    [
+        f / aspect, 0.0, 0.0, 0.0,
+        0.0, -f, 0.0, 0.0,
+        0.0, 0.0, far / (near - far), -1.0,
+        0.0, 0.0, near * far / (near - far), 0.0,
+    ]
+}
+
+fn ortho_vk(half_w: f32, half_h: f32, near: f32, far: f32) -> [f32; 16] {
+    [
+        1.0 / half_w, 0.0, 0.0, 0.0,
+        0.0, -1.0 / half_h, 0.0, 0.0,
+        0.0, 0.0, 1.0 / (near - far), 0.0,
+        0.0, 0.0, near / (near - far), 1.0,
+    ]
+}
+
+fn render_software(mesh: &MeshData, eye: V3, target: V3, vp: &[f32; 16], w_u: u32, h_u: u32) -> Vec<u8> {
+    let w = w_u as usize;
+    let h = h_u as usize;
+    let mut fb = vec![0u8; w * h * 4];
+    for p in fb.as_chunks_mut::<4>().0 {
+        p.copy_from_slice(&[41, 48, 61, 255]);
+    }
+    let mut zbuf = vec![f32::INFINITY; w * h];
+    let project = |p: V3| -> [f32; 4] {
+        let x = vp[0] * p[0] + vp[4] * p[1] + vp[8] * p[2] + vp[12];
+        let y = vp[1] * p[0] + vp[5] * p[1] + vp[9] * p[2] + vp[13];
+        let z = vp[2] * p[0] + vp[6] * p[1] + vp[10] * p[2] + vp[14];
+        let cw = vp[3] * p[0] + vp[7] * p[1] + vp[11] * p[2] + vp[15];
+        [(x / cw * 0.5 + 0.5) * w_u as f32, (y / cw * 0.5 + 0.5) * h_u as f32, z / cw, cw]
+    };
+    let l_key = math3::normalize([0.45, 0.72, 0.52]);
+    let l_fill = math3::normalize([-0.6, 0.2, 0.4]);
+    let view_dir = math3::normalize(math3::sub(eye, target));
+
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (s0, s1, s2) = (project(mesh.positions[i0]), project(mesh.positions[i1]), project(mesh.positions[i2]));
+        if s0[3] <= 0.0 || s1[3] <= 0.0 || s2[3] <= 0.0 {
+            continue;
+        }
+        let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
+        if area.abs() < 1e-4 {
+            continue;
+        }
+        let min_x = s0[0].min(s1[0]).min(s2[0]).floor().max(0.0) as usize;
+        let max_x = s0[0].max(s1[0]).max(s2[0]).ceil().min((w - 1) as f32) as usize;
+        let min_y = s0[1].min(s1[1]).min(s2[1]).floor().max(0.0) as usize;
+        let max_y = s0[1].max(s1[1]).max(s2[1]).ceil().min((h - 1) as f32) as usize;
+        let inv_a = 1.0 / area;
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+                let w0 = ((s1[0] - x) * (s2[1] - y) - (s1[1] - y) * (s2[0] - x)) * inv_a;
+                let w1 = ((s2[0] - x) * (s0[1] - y) - (s2[1] - y) * (s0[0] - x)) * inv_a;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let z = w0 * s0[2] + w1 * s1[2] + w2 * s2[2];
+                let idx = py * w + px;
+                if z < zbuf[idx] && (0.0..=1.0).contains(&z) {
+                    zbuf[idx] = z;
+                    let n = math3::normalize([
+                        w0 * mesh.normals[i0][0] + w1 * mesh.normals[i1][0] + w2 * mesh.normals[i2][0],
+                        w0 * mesh.normals[i0][1] + w1 * mesh.normals[i1][1] + w2 * mesh.normals[i2][1],
+                        w0 * mesh.normals[i0][2] + w1 * mesh.normals[i1][2] + w2 * mesh.normals[i2][2],
+                    ]);
+                    let mut c = [0.0f32; 3];
+                    for k in 0..3 {
+                        c[k] = (w0 * f32::from(mesh.colors[i0][k])
+                            + w1 * f32::from(mesh.colors[i1][k])
+                            + w2 * f32::from(mesh.colors[i2][k]))
+                            / 255.0;
+                    }
+                    let diff_k = math3::dot(n, l_key).max(0.0);
+                    let diff_f = math3::dot(n, l_fill).max(0.0);
+                    let rim = (1.0 - math3::dot(n, view_dir).abs()).powi(2) * 0.16;
+                    let lit = 0.24 + 0.68 * diff_k + 0.22 * diff_f + rim;
+                    let off = idx * 4;
+                    fb[off] = (c[0] * lit).clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8;
+                    fb[off + 1] = (c[1] * lit).clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8;
+                    fb[off + 2] = (c[2] * lit).clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8;
+                    fb[off + 3] = 255;
+                }
+            }
+        }
+    }
+    fb
+}
