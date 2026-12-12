@@ -35,6 +35,22 @@
       "share": 1.60,
       "source": "Christian and Garland 1996 Table 1 Varanus gouldii hindlimb 176.2 mm (54.4 + 54.4 + 66.4 mm) over 110 mm height (research R7-2B Q9a)"
     },
+    "fore_upper_share": {
+      "share": 0.324,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii upper arm 42.2 / (42.2 + 40.0 + 48.0) mm = 0.324 (research R7-2B Q9a)"
+    },
+    "fore_lower_share": {
+      "share": 0.307,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii forearm 40.0 / (42.2 + 40.0 + 48.0) mm = 0.307; hand = 0.369 (research R7-2B Q9a)"
+    },
+    "hind_upper_share": {
+      "share": 0.311,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii upper leg 54.4 / (54.4 + 54.4 + 66.4) mm = 0.311 (research R7-2B Q9a)"
+    },
+    "hind_lower_share": {
+      "share": 0.311,
+      "source": "Christian and Garland 1996 Table 1 Varanus gouldii lower leg 54.4 / (54.4 + 54.4 + 66.4) mm = 0.311; foot = 0.378 (research R7-2B Q9a)"
+    },
     "leg_girth": { "share": 0.22, "own": "agile muscular monitor limbs" },
     "neck_length": { "share": 0.78, "own": "elongated alert varanid neck" },
     "neck_rise": { "share": 0.15, "own": "slightly raised alert monitor head carriage" },

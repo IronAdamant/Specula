@@ -253,6 +253,88 @@ fn row11_quadruped_wolf_and_fox_from_json_data_only() {
     }
 }
 
+/// Verifies `exemplaria/plans/wolf.plan.json` limb bone lengths and inter-bone ratios against
+/// `docs/research/library/C1-mammal-proportions.md` §1.13(a) (Samuels, Meachen & Sakai 2013 CC0
+/// *Canis lupus*: H 212.12, R 210.94, MC3 89.29, F 229.54, T 233.71, MT3 98.57 mm) and §1.2
+/// (Gatta et al. 2016 Table 3: H 193.5, R 187.6, F 208.5, T 211.0 mm) within <= 2%.
+#[test]
+fn row11_wolf_plan_bones_match_c1_1_13_proportions() {
+    let wolf_text = std::fs::read_to_string(wolf_plan_path()).expect("read exemplaria/plans/wolf.plan.json");
+    let wolf_data = BodyPlanData::from_json_str(&wolf_text).expect("parse wolf BodyPlanData");
+    let built = planum_data::build_body(&wolf_data, Some(1)).expect("build wolf");
+
+    let bone_len = |name: &str| -> f64 {
+        let b = built.rig.bones.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("missing bone '{name}'"));
+        let dx = f64::from(b.tail[0] - b.head[0]);
+        let dy = f64::from(b.tail[1] - b.head[1]);
+        let dz = f64::from(b.tail[2] - b.head[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+
+    // Samuels, Meachen & Sakai 2013 (C1 §1.13a, Verified CC0, metres).
+    const C1_HUMERUS: f64 = 0.212_12;
+    const C1_RADIUS: f64 = 0.210_94;
+    const C1_MC3: f64 = 0.089_29;
+    const C1_FEMUR: f64 = 0.229_54;
+    const C1_TIBIA: f64 = 0.233_71;
+    const C1_MT3: f64 = 0.098_57;
+
+    // Gatta et al. 2016 Table 3 (C1 §1.2, Apennine Canis lupus italicus, inter-bone ratios).
+    const GATTA_F_OVER_H: f64 = 208.5 / 193.5;
+    const GATTA_T_OVER_H: f64 = 211.0 / 193.5;
+    const GATTA_T_OVER_F: f64 = 211.0 / 208.5;
+
+    let assert_rel = |label: &str, got: f64, want: f64, tol: f64| {
+        let err = (got - want).abs() / want;
+        assert!(
+            err <= tol,
+            "{label}: got {got:.5}, expected {want:.5} (rel err {:.2}% > {:.2}%)",
+            err * 100.0,
+            tol * 100.0
+        );
+    };
+
+    for side in ["l", "r"] {
+        let h = bone_len(&format!("front_upper_{side}"));
+        let r = bone_len(&format!("front_lower_{side}"));
+        let fp = bone_len(&format!("front_paw_{side}"));
+        let f = bone_len(&format!("hind_upper_{side}"));
+        let t = bone_len(&format!("hind_lower_{side}"));
+        let hp = bone_len(&format!("hind_paw_{side}"));
+
+        // All 6 limb bones (humerus, radius, MC3, femur, tibia, MT3) match Samuels 2013 C1 §1.13a within <= 1%.
+        assert_rel(&format!("humerus_{side}"), h, C1_HUMERUS, 0.01);
+        assert_rel(&format!("radius_{side}"), r, C1_RADIUS, 0.01);
+        assert_rel(&format!("metacarpal_{side}"), fp, C1_MC3, 0.01);
+        assert_rel(&format!("femur_{side}"), f, C1_FEMUR, 0.01);
+        assert_rel(&format!("tibia_{side}"), t, C1_TIBIA, 0.01);
+        assert_rel(&format!("metatarsal_{side}"), hp, C1_MT3, 0.01);
+
+        // Inter-bone ratios match C1 §1.13a (and Gatta §1.2) within <= 2%.
+        assert_rel(&format!("R/H_{side} vs C1 1.13"), r / h, C1_RADIUS / C1_HUMERUS, 0.01);
+        assert_rel(&format!("F/H_{side} vs C1 1.13"), f / h, C1_FEMUR / C1_HUMERUS, 0.01);
+        assert_rel(&format!("T/H_{side} vs C1 1.13"), t / h, C1_TIBIA / C1_HUMERUS, 0.01);
+        assert_rel(&format!("T/F_{side} vs C1 1.13"), t / f, C1_TIBIA / C1_FEMUR, 0.01);
+        assert_rel(&format!("MT3/MC3_{side} vs C1 1.13"), hp / fp, C1_MT3 / C1_MC3, 0.01);
+        assert_rel(&format!("F/H_{side} vs Gatta 1.2"), f / h, GATTA_F_OVER_H, 0.02);
+        assert_rel(&format!("T/H_{side} vs Gatta 1.2"), t / h, GATTA_T_OVER_H, 0.02);
+        assert_rel(&format!("T/F_{side} vs Gatta 1.2"), t / f, GATTA_T_OVER_F, 0.02);
+    }
+
+    // Grounded wolf standing withers (over chest z in [0.05, 0.25]) lies inside Canis lupus adult band.
+    let mesh = built.finalize(75.0);
+    let withers_y = mesh
+        .positions
+        .iter()
+        .filter(|p| p[2] >= 0.05 && p[2] <= 0.25)
+        .map(|p| f64::from(p[1]))
+        .fold(0.0f64, f64::max);
+    assert!(
+        (0.62..=0.74).contains(&withers_y),
+        "wolf standing withers {withers_y:.4} m outside adult Canis lupus 0.62..=0.74 m band"
+    );
+}
+
 #[test]
 fn row11_render_quadruped_visual_captures() {
     let out_dir = capture_dir();

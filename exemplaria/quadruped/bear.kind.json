@@ -32,6 +32,22 @@
       "share": 0.82,
       "source": "Samuels et al. 2013 Ursus arctos femur 386.06 + tibia 290.40 + MT3 77.29 mm plus sole (research C1 1.13a)"
     },
+    "fore_upper_share": {
+      "share": 0.483,
+      "source": "Samuels, Meachen and Sakai 2013 Ursus arctos humerus 330.65 / (330.65 + 277.55 + 76.76) mm = 0.483 (research C1 1.13a)"
+    },
+    "fore_lower_share": {
+      "share": 0.405,
+      "source": "Samuels, Meachen and Sakai 2013 Ursus arctos radius 277.55 / (330.65 + 277.55 + 76.76) mm = 0.405; MC3 = 0.112 (research C1 1.13a)"
+    },
+    "hind_upper_share": {
+      "share": 0.512,
+      "source": "Samuels, Meachen and Sakai 2013 Ursus arctos femur 386.06 / (386.06 + 290.40 + 77.29) mm = 0.512 (research C1 1.13a)"
+    },
+    "hind_lower_share": {
+      "share": 0.385,
+      "source": "Samuels, Meachen and Sakai 2013 Ursus arctos tibia 290.40 / (386.06 + 290.40 + 77.29) mm = 0.385; MT3 = 0.103 (research C1 1.13a)"
+    },
     "leg_girth": { "share": 0.195, "own": "thick heavily muscled plantigrade ursid limbs" },
     "neck_length": { "share": 0.24, "own": "short massive ursid neck" },
     "neck_rise": { "share": 0.18, "own": "low powerful foraging bear head carriage" },

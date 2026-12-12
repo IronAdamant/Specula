@@ -32,6 +32,22 @@
       "share": 0.78,
       "source": "Dikic et al. 2007 Turopolje Sus scrofa femur 202.0 mm and Guo et al. 2015 limb proportions (research C1 1.8)"
     },
+    "fore_upper_share": {
+      "share": 0.360,
+      "own": "Guo et al. 2015 Table 1 lists sub-adult Sus scrofa humerus and ulna without metapodials (research C1 1.8); stout suid humerus share"
+    },
+    "fore_lower_share": {
+      "share": 0.380,
+      "own": "stout suid forearm share consistent with Guo et al. 2015 ulna/humerus ratio, leaving MC = 0.260 (research C1 1.8)"
+    },
+    "hind_upper_share": {
+      "share": 0.395,
+      "own": "stout suid femur share preserving Guo et al. 2015 F/T = 1.11 (research C1 1.8)"
+    },
+    "hind_lower_share": {
+      "share": 0.355,
+      "own": "stout suid tibia share preserving Guo et al. 2015 F/T = 1.11, leaving MT = 0.250 (research C1 1.8)"
+    },
     "leg_girth": { "share": 0.125, "own": "short stout suid legs" },
     "neck_length": { "share": 0.18, "own": "very short thick neck blending shoulders directly into the skull" },
     "neck_rise": { "share": 0.12, "own": "low rooting head carriage" },

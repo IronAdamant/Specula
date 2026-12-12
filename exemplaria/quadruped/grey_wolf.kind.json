@@ -44,6 +44,22 @@
       "share": 0.90,
       "source": "Gatta et al. 2016 Table 3 F 208.5 + T 211.0 mm and Samuels et al. 2013 MT3 98.57 mm plus paw (research C1 1.2, 1.13a)"
     },
+    "fore_upper_share": {
+      "share": 0.414,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus humerus 212.12 / (212.12 + 210.94 + 89.29) mm = 0.414 (research C1 1.13a)"
+    },
+    "fore_lower_share": {
+      "share": 0.412,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus radius 210.94 / (212.12 + 210.94 + 89.29) mm = 0.412; MC3 = 0.174 (research C1 1.13a)"
+    },
+    "hind_upper_share": {
+      "share": 0.409,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus femur 229.54 / (229.54 + 233.71 + 98.57) mm = 0.409 (research C1 1.13a)"
+    },
+    "hind_lower_share": {
+      "share": 0.416,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus tibia 233.71 / (229.54 + 233.71 + 98.57) mm = 0.416; MT3 = 0.175 (research C1 1.13a)"
+    },
     "leg_girth": {
       "share": 0.115,
       "own": "lean sinewy canid upper-limb thickness"

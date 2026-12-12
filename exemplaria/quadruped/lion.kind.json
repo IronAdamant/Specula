@@ -44,6 +44,22 @@
       "share": 0.90,
       "source": "Samuels et al. 2013 F 324.13 + T 286.84 + MT3 115.42 mm plus paw and Day and Jayne HLL 0.82 m (research C1 1.4, 1.13a)"
     },
+    "fore_upper_share": {
+      "share": 0.440,
+      "source": "Samuels, Meachen and Sakai 2013 Panthera leo humerus 304.84 / (304.84 + 280.56 + 106.83) mm = 0.440 (research C1 1.13a)"
+    },
+    "fore_lower_share": {
+      "share": 0.405,
+      "source": "Samuels, Meachen and Sakai 2013 Panthera leo radius 280.56 / (304.84 + 280.56 + 106.83) mm = 0.405; MC3 = 0.155 (research C1 1.13a)"
+    },
+    "hind_upper_share": {
+      "share": 0.446,
+      "source": "Samuels, Meachen and Sakai 2013 Panthera leo femur 324.13 / (324.13 + 286.84 + 115.42) mm = 0.446 (research C1 1.13a)"
+    },
+    "hind_lower_share": {
+      "share": 0.395,
+      "source": "Samuels, Meachen and Sakai 2013 Panthera leo tibia 286.84 / (324.13 + 286.84 + 115.42) mm = 0.395; MT3 = 0.159 (research C1 1.13a)"
+    },
     "leg_girth": {
       "share": 0.16,
       "own": "heavy muscular big-cat forelegs and thighs"

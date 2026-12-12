@@ -44,6 +44,22 @@
       "share": 1.04,
       "source": "Poradowski et al. 2024 F 10.8 + T 11.4 cm plus tarsus and Day and Jayne 2007 HLL > FLL (research C1 1.3)"
     },
+    "fore_upper_share": {
+      "share": 0.430,
+      "source": "Day and Jayne 2007 Table 3 domestic cat humerus 36.8 / (36.8 + 34.2 + 14.6) = 0.430 excl. phalanges (research C1 1.3)"
+    },
+    "fore_lower_share": {
+      "share": 0.400,
+      "source": "Day and Jayne 2007 Table 3 domestic cat radius 34.2 / (36.8 + 34.2 + 14.6) = 0.400; MC = 0.170 (research C1 1.3)"
+    },
+    "hind_upper_share": {
+      "share": 0.389,
+      "source": "Day and Jayne 2007 Table 3 domestic cat femur 34.7 / (34.7 + 32.4 + 22.1) = 0.389 excl. phalanges (research C1 1.3)"
+    },
+    "hind_lower_share": {
+      "share": 0.363,
+      "source": "Day and Jayne 2007 Table 3 domestic cat tibia 32.4 / (34.7 + 32.4 + 22.1) = 0.363; MT = 0.248 (research C1 1.3)"
+    },
     "leg_girth": {
       "share": 0.125,
       "own": "slender agile feline legs"

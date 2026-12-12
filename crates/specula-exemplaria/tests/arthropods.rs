@@ -204,6 +204,88 @@ fn all_4_arthropods_build_watertight_zero_turned_across_lods() {
     assert!(problems.is_empty(), "arthropod build problems:\n  {}", problems.join("\n  "));
 }
 
+/// Verifies that every built Stage A arthropod specimen's actual rig bone lengths and per-segment
+/// shares match its drawn `.kind.json` numbers (`leg_length`, `femur_share`, `tibia_share`,
+/// `tarsus_share`, `thorax_length`, `abdomen_length`, `head_length`) within <= 1.0% across
+/// smallest, mean, and largest seeds.
+#[test]
+fn all_4_arthropods_match_drawn_bone_lengths_within_1_0_pct() {
+    let mut problems = Vec::new();
+    for &name in ALL_SPECIES {
+        let entry = library::entry(name).unwrap();
+        let resolved = entry.resolved().unwrap();
+        let style = style_for(&resolved);
+
+        for seed in size_extremes(&resolved) {
+            let x = expand(&resolved, seed, &ByStyle(&style), &entry.from())
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} expand: {e}"));
+            let model = build(&x.recipe, &BuildParams { seed, ..BuildParams::new(&style) })
+                .unwrap_or_else(|e| panic!("{name} seed {seed:?} build: {e}"));
+            let rig = model.rig.as_ref().expect("rig");
+            let spec = &x.specimen;
+
+            let bone = |bn: &str| {
+                rig.bones
+                    .iter()
+                    .find(|b| b.name == bn)
+                    .unwrap_or_else(|| panic!("{name}: missing bone '{bn}'"))
+            };
+            let blen = |bn: &str| -> f64 {
+                let b = bone(bn);
+                let dx = f64::from(b.tail[0] - b.head[0]);
+                let dy = f64::from(b.tail[1] - b.head[1]);
+                let dz = f64::from(b.tail[2] - b.head[2]);
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            };
+            let mut check = |metric: &str, got: f64, want: f64| {
+                let err = (got - want).abs() / want.max(1e-9);
+                if err > 0.010 {
+                    problems.push(format!(
+                        "{name} seed {seed:?} {metric}: got {got:.5} vs drawn {want:.5} (err {:.2}% > 1.00%)",
+                        err * 100.0
+                    ));
+                }
+            };
+
+            let pairs = if spec.option("leg_pairs") == "four" { 4 } else { 3 };
+            let f_raw = spec.get("femur_share");
+            let t_raw = spec.get("tibia_share");
+            let ta_raw = spec.get("tarsus_share");
+            let c_raw = (1.0 - f_raw - t_raw - ta_raw).max(0.06);
+            let s_sum = c_raw + f_raw + t_raw + ta_raw;
+            let (want_c, want_f, want_t, want_ta) = (c_raw / s_sum, f_raw / s_sum, t_raw / s_sum, ta_raw / s_sum);
+
+            let mut leg_sum = 0.0;
+            let mut leg_cnt = 0usize;
+            for k in 1..=pairs {
+                for side in ["l", "r"] {
+                    let lc = blen(&format!("coxa_{k}_{side}"));
+                    let lf = blen(&format!("femur_{k}_{side}"));
+                    let lt = blen(&format!("tibia_{k}_{side}"));
+                    let lta = blen(&format!("tarsus_{k}_{side}"));
+                    let ltot = lc + lf + lt + lta;
+                    leg_sum += ltot;
+                    leg_cnt += 1;
+                    check(&format!("leg_{k}_{side}_coxa_share"), lc / ltot, want_c);
+                    check(&format!("leg_{k}_{side}_femur_share"), lf / ltot, want_f);
+                    check(&format!("leg_{k}_{side}_tibia_share"), lt / ltot, want_t);
+                    check(&format!("leg_{k}_{side}_tarsus_share"), lta / ltot, want_ta);
+                }
+            }
+            check("mean_leg_length", leg_sum / leg_cnt as f64, spec.get("leg_length"));
+
+            let head = bone("head");
+            let abd = bone("abdomen");
+            check("head_length", blen("head"), spec.get("head_length"));
+            check("abdomen_length", f64::from(abd.head[2] - abd.tail[2]), spec.get("abdomen_length"));
+            check("thorax_length", f64::from(head.head[2] - abd.head[2]), spec.get("thorax_length"));
+            let want_body = spec.get("abdomen_length") + spec.get("thorax_length") + spec.get("head_length");
+            check("total_body_span", f64::from(head.tail[2] - abd.tail[2]), want_body);
+        }
+    }
+    assert!(problems.is_empty(), "arthropod bone-length fidelity problems ({}):\n  {}", problems.len(), problems.join("\n  "));
+}
+
 #[test]
 fn all_4_arthropods_pass_motion_checks_at_smallest_mean_largest() {
     let rules = MotionRules::default();
