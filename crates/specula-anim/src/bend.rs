@@ -281,7 +281,7 @@ pub fn measure_sweeps(mesh: &MeshData, skel: &Skeleton, sweeps: &[JointSweep], l
 
     for sweep in sweeps {
         let Some(bone_idx) = skel.find(&sweep.bone) else { continue };
-        let steps = sweep.steps.max(1);
+        let steps = sweep.steps.clamp(1, 64);
         let axis = math3::normalize(sweep.axis);
         for step in 1..=steps {
             let angle = sweep.angle_deg * (step as f32 / steps as f32);
@@ -762,7 +762,7 @@ fn count_self_intersections(pos: &[D3], wtris: &[[u32; 3]], sc: &mut EvalScratch
         sc.aabbs.push((lo, hi));
     }
     let mean_ext = sum_ext / nt as f64;
-    let cell = (mean_ext * 1.5).max(max_ext / 32.0).max(1e-4);
+    let cell = (mean_ext * 1.5).max(max_ext / 16.0).max(1e-4);
     let inv_cell = 1.0 / cell;
 
     sc.cell_bounds.clear();

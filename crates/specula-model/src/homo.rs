@@ -1320,8 +1320,12 @@ impl Homo {
                 crate::nervus::vinculum::Got::Point(pt) => {
                     h.write_u8(2);
                     for r in pt {
-                        if let Ok(m) = r {
-                            h.write_u64(m.value().to_bits());
+                        match r {
+                            Ok(m) => {
+                                h.write_u8(1);
+                                h.write_u64(m.value().to_bits());
+                            }
+                            Err(_) => h.write_u8(0),
                         }
                     }
                 }
