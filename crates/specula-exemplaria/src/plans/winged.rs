@@ -256,17 +256,18 @@ impl Plan for Winged {
 
         // Six-limb forelegs share exact ground height `foot_y` AND exact 3D bone sum `== leg_l`.
         let f_sh_x = (0.45 * body_w).max(0.015);
-        let f_sh_y = hip_y + 0.02 * body_d;
+        let f_sh_y = (hip_y + 0.02 * body_d).min(foot_y + 0.99 * leg_l);
         let f_sh_z = 0.30 * body_l;
-        let fore_drop = (f_sh_y - foot_y).min(0.99 * leg_l);
-        let k_bend = ((leg_l / fore_drop).powi(2) - 1.0).max(0.01).sqrt();
+        let fore_drop = (f_sh_y - foot_y).max(1e-4);
+        let r_fore = leg_l / fore_drop;
+        let k_bend = (r_fore * r_fore - 1.0).max(0.01).sqrt();
         let dy_hu = 0.34 * fore_drop;
         let dy_ra = 0.44 * fore_drop;
         let dy_mc = 0.22 * fore_drop;
         let f_sh = [f_sh_x, f_sh_y, f_sh_z];
         let f_el = [f_sh_x, f_sh[1] - dy_hu, f_sh[2] - k_bend * dy_hu];
         let f_wr = [f_sh_x, f_el[1] - dy_ra, f_el[2] + k_bend * dy_ra];
-        let f_paw = [f_sh_x, foot_y, f_wr[2] + k_bend * dy_mc];
+        let f_paw = [f_sh_x, f_wr[1] - dy_mc, f_wr[2] + k_bend * dy_mc];
         let f_tip = [f_paw[0], f_paw[1], f_paw[2] + foot_l];
 
         // --- 3. Torso, curved neck, skull & snout/beak centerline ---
