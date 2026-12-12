@@ -3,8 +3,6 @@
 //! birds, 6-legged insects, and 8-legged arachnids (docs/design/EXEMPLARIA.md lines 46–58 &
 //! A.5; research C2, C3, C6, C7).
 
-#![allow(clippy::disallowed_methods, reason = "integration test harness, not simulation code")]
-
 use specula_anim::checks::{self, MotionRules};
 use specula_anim::clip::{Clip, FootfallSpec, GaitMeta};
 use specula_anim::{measure, AnimSet, Skeleton};
@@ -223,7 +221,7 @@ fn spider_rig() -> Rig {
         ("l4", "r4", -0.03, -55.0_f32.to_radians()),
     ];
     for (ls, rs, z, ang) in pairs {
-        let (dx, dz) = (ang.cos(), ang.sin());
+        let (dz, dx) = specula_core::dmath::sin_cos(ang);
         push_arthropod_leg(&mut bones, 1, ls, [0.06, 0.18, z], [dx, dz], 0.05, 0.13, 0.10, 0.11, 0.14, 0.04);
         push_arthropod_leg(&mut bones, 1, rs, [-0.06, 0.18, z], [-dx, dz], 0.05, 0.13, 0.10, 0.11, 0.14, 0.04);
     }
@@ -511,4 +509,56 @@ fn footfalls_and_stride_checks_catch_faults() {
     let rep = checks::check_footfalls(&drag_set, "wolf", did, &rules, None);
     let ff = find_check(&rep, "footfalls");
     assert!(!ff.passed && ff.value >= 1.0, "frozen/dragging feet must fail footfalls: {ff:?}");
+}
+
+/// Mirrors `exemplaria/plans/wolf.plan.json`'s exact bone layout (`front_upper_l/r` →
+/// `front_lower_l/r` → `front_paw_l/r`, `hind_upper_l/r` → `hind_lower_l/r` → `hind_paw_l/r`,
+/// plus `jaw` and `tail_base`/`tail_tip`), proving `"body": "auto"` and `feet_of` work out of
+/// the box for Wave 1 Track A+B integration.
+fn wolf_plan_rig() -> Rig {
+    let mut bones = vec![
+        bone("root", None, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        bone("pelvis", Some(0), [0.0, 0.70, -0.35], [0.0, 0.71, -0.15]),
+        bone("spine", Some(1), [0.0, 0.71, -0.15], [0.0, 0.70, 0.08]),
+        bone("chest", Some(2), [0.0, 0.70, 0.08], [0.0, 0.74, 0.32]),
+        bone("neck", Some(3), [0.0, 0.74, 0.32], [0.0, 0.85, 0.45]),
+        bone("head", Some(4), [0.0, 0.85, 0.45], [0.0, 0.84, 0.70]),
+        bone("jaw", Some(5), [0.0, 0.83, 0.51], [0.0, 0.81, 0.69]),
+        bone("tail_base", Some(1), [0.0, 0.69, -0.50], [0.0, 0.58, -0.76]),
+        bone("tail_tip", Some(7), [0.0, 0.58, -0.76], [0.0, 0.36, -1.02]),
+    ];
+    for (suf, s) in [("_l", 1.0f32), ("_r", -1.0)] {
+        let i = bones.len();
+        bones.push(bone(&format!("front_upper{suf}"), Some(3), [0.135 * s, 0.62, 0.20], [0.120 * s, 0.44, 0.13]));
+        bones.push(bone(&format!("front_lower{suf}"), Some(i), [0.120 * s, 0.44, 0.13], [0.112 * s, 0.13, 0.16]));
+        bones.push(bone(&format!("front_paw{suf}"), Some(i + 1), [0.112 * s, 0.13, 0.16], [0.112 * s, 0.03, 0.25]));
+    }
+    for (suf, s) in [("_l", 1.0f32), ("_r", -1.0)] {
+        let i = bones.len();
+        bones.push(bone(&format!("hind_upper{suf}"), Some(1), [0.138 * s, 0.63, -0.35], [0.125 * s, 0.45, -0.31]));
+        bones.push(bone(&format!("hind_lower{suf}"), Some(i), [0.125 * s, 0.45, -0.31], [0.114 * s, 0.23, -0.47]));
+        bones.push(bone(&format!("hind_paw{suf}"), Some(i + 1), [0.114 * s, 0.23, -0.47], [0.114 * s, 0.03, -0.38]));
+    }
+    Rig { bones }
+}
+
+#[test]
+fn wolf_plan_bone_layout_auto_detects_and_passes() {
+    let skel = Skeleton::from_rig(&wolf_plan_rig()).unwrap();
+    // Verify `feet_of` fallback finds all four `*_paw_*` bones even on a clip without footstep events.
+    let empty = AnimSet::new(skel.clone());
+    let fallback_feet: Vec<&str> = checks::feet_of(&empty, None, None).into_iter().map(|b| empty.skeleton.names[b].as_str()).collect();
+    assert_eq!(fallback_feet, ["front_paw_l", "front_paw_r", "hind_paw_l", "hind_paw_r"]);
+
+    let json = r#"{
+        "anims": 1,
+        "clips": [
+            { "name": "walk", "kind": "gait", "body": "auto", "pattern": "lateral_walk", "froude": 0.25 },
+            { "name": "trot", "kind": "gait", "body": "auto", "pattern": "trot", "froude": 1.0 }
+        ]
+    }"#;
+    let set = AnimSet::load(json, skel).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(set.clip(set.id("walk").unwrap()).events.len(), 4, "auto_body should detect all 4 wolf.plan.json legs");
+    assert_clean_gait(&set, "wolf_plan", "walk", true);
+    assert_clean_gait(&set, "wolf_plan", "trot", true);
 }

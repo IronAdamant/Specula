@@ -474,28 +474,40 @@ fn auto_body(skel: &Skeleton, has_pattern: bool) -> Vec<(&'static str, Json)> {
         }
         legs.push(Json::obj(leg));
     }
-    // Pass 2: vertebrate legs (`thigh*`, `femur*`, or ground-reaching forelimb `humerus*`).
+    // Pass 2: vertebrate legs (`thigh*`, `femur*`, ground-reaching `humerus*`, and prefixed
+    // quadruped layouts such as `{front|hind|fore|rear|back}_upper{side}` → `*_lower` → `*_paw`).
     for (i, name) in skel.names.iter().enumerate() {
         if used[i] {
             continue;
         }
-        let (side, is_thigh, is_humerus) = if let Some(s) = name.strip_prefix("thigh") {
-            (s, true, false)
+        let (lead, side, is_thigh, is_humerus) = if let Some(s) = name.strip_prefix("thigh") {
+            ("", s, true, false)
         } else if let Some(s) = name.strip_prefix("femur") {
-            (s, false, false)
+            ("", s, false, false)
         } else if let Some(s) = name.strip_prefix("humerus") {
-            (s, false, true)
+            ("", s, false, true)
+        } else if let Some((pref, s)) = ["front_", "hind_", "fore_", "rear_", "back_"].into_iter().find_map(|p| {
+            let rest = name.strip_prefix(p)?;
+            ["upper", "thigh", "femur", "humerus"].into_iter().find_map(|u| rest.strip_prefix(u).map(|s| (p, s)))
+        }) {
+            (pref, s, false, false)
         } else {
             continue;
         };
-        let Some(sh) = find_child(i, &["shin", "tibia", "tibiotarsus", "radius", "ulna"], side) else { continue };
+        let find_seg = |parent: usize, mids: &[&str]| -> Option<usize> {
+            mids.iter().find_map(|m| {
+                let nm = format!("{lead}{m}{side}");
+                skel.find(&nm).filter(|&b| skel.parents[b] == Some(parent as u16))
+            })
+        };
+        let Some(sh) = find_seg(i, &["shin", "lower", "tibia", "tibiotarsus", "radius", "ulna"]) else { continue };
         if used[sh] {
             continue;
         }
-        let meta = find_child(sh, &["metatarsal", "metacarpal", "metapodial", "tarsometatarsus", "cannon", "tarsus"], side).filter(|&m| !used[m]);
+        let meta = find_seg(sh, &["metatarsal", "metacarpal", "metapodial", "tarsometatarsus", "cannon", "tarsus"]).filter(|&m| !used[m]);
         let foot = match meta {
-            Some(m) => find_child(m, &["foot", "paw", "hoof", "digits", "toes", "claw"], side).filter(|&f| !used[f]),
-            None => find_child(sh, &["foot", "paw", "hoof", "digits", "toes"], side).filter(|&f| !used[f]),
+            Some(m) => find_seg(m, &["foot", "paw", "hoof", "digits", "toes", "claw"]).filter(|&f| !used[f]),
+            None => find_seg(sh, &["foot", "paw", "hoof", "digits", "toes"]).filter(|&f| !used[f]),
         };
         // Guard against bird wings (`humerus` → `ulna` → `carpometacarpus`): only treat `humerus*`
         // as a weight-bearing foreleg when its distal end reaches near the ground.

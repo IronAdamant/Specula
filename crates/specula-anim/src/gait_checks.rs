@@ -102,7 +102,8 @@ fn measure_contact(tr: &FootTrack, dt: f32, contact_m: f32, v_thresh: f32) -> Op
     if lift_span < 0.004 || min_h > contact_m {
         return None;
     }
-    let h_thresh = contact_m.min(0.22 * lift_span).max(0.003);
+    let floor_h = min_h.max(0.0);
+    let h_thresh = (floor_h + (0.22 * lift_span).max(0.003)).min(contact_m);
     let mut on = Vec::with_capacity(m);
     let mut on_count = 0usize;
     for k in 0..m {
@@ -381,4 +382,43 @@ pub fn check_stride(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules) -
     let ctx = Ctx { set, rules, subject: format!("{rig}/{}", clip.name), also: Vec::new() };
     stride(&ctx, id, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_track(min_h: f32, lift: f32, td: f32, duty: f32, steps: usize) -> FootTrack {
+        let mut frames = Vec::with_capacity(steps + 1);
+        for k in 0..=steps {
+            let s = k as f32 / steps as f32;
+            let p = frac(s - td);
+            let h = if p < duty {
+                min_h
+            } else {
+                let q = (p - duty) / (1.0 - duty);
+                min_h + lift * specula_core::dmath::sin(std::f32::consts::PI * q)
+            };
+            frames.push(([0.0, h, 0.0], h));
+        }
+        FootTrack { bone: 0, frames }
+    }
+
+    #[test]
+    fn measure_contact_handles_elevated_mesh_sole_and_rejects_hover_or_frozen() {
+        // Real skinned mesh whose lowest sole sits at 1.0 cm above y = 0 with a 4.0 cm lift:
+        // must still measure touchdown phase and duty cleanly (no false missing_contact).
+        let tr = synthetic_track(0.010, 0.040, 0.25, 0.60, 60);
+        let (td, duty) = measure_contact(&tr, 1.0 / 60.0, 0.025, 0.5).expect("elevated valid sole should detect contact");
+        assert!(wrap_half(td - 0.25).abs() < 0.06, "td={td}");
+        assert!((duty - 0.60).abs() < 0.08, "duty={duty}");
+
+        // Hovering foot above contact_m (5.0 cm) must fail contact detection.
+        let hover = synthetic_track(0.050, 0.060, 0.0, 0.60, 60);
+        assert!(measure_contact(&hover, 1.0 / 60.0, 0.025, 0.5).is_none());
+
+        // Frozen foot (lift < 4 mm) must fail contact detection.
+        let frozen = synthetic_track(0.0, 0.001, 0.0, 0.60, 60);
+        assert!(measure_contact(&frozen, 1.0 / 60.0, 0.025, 0.5).is_none());
+    }
 }

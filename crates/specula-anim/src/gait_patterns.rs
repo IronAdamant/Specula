@@ -339,13 +339,37 @@ fn name_key(name: &str, leg_count: usize) -> Option<&'static str> {
             _ => None,
         },
         4 => {
-            if lower.ends_with("_lh") || lower.ends_with("_hl") || lower.ends_with("_bl") || lower.ends_with("_hind_l") || lower.ends_with("_back_l") || lower.ends_with("_rear_l") {
+            if lower.ends_with("_lh")
+                || lower.ends_with("_hl")
+                || lower.ends_with("_bl")
+                || lower.ends_with("_hind_l")
+                || lower.ends_with("_back_l")
+                || lower.ends_with("_rear_l")
+                || ((lower.starts_with("hind_") || lower.starts_with("rear_") || lower.starts_with("back_")) && lower.ends_with("_l"))
+            {
                 Some("lh")
-            } else if lower.ends_with("_lf") || lower.ends_with("_fl") || lower.ends_with("_fore_l") || lower.ends_with("_front_l") {
+            } else if lower.ends_with("_lf")
+                || lower.ends_with("_fl")
+                || lower.ends_with("_fore_l")
+                || lower.ends_with("_front_l")
+                || ((lower.starts_with("front_") || lower.starts_with("fore_")) && lower.ends_with("_l"))
+            {
                 Some("lf")
-            } else if lower.ends_with("_rh") || lower.ends_with("_hr") || lower.ends_with("_br") || lower.ends_with("_hind_r") || lower.ends_with("_back_r") || lower.ends_with("_rear_r") {
+            } else if lower.ends_with("_rh")
+                || lower.ends_with("_hr")
+                || lower.ends_with("_br")
+                || lower.ends_with("_hind_r")
+                || lower.ends_with("_back_r")
+                || lower.ends_with("_rear_r")
+                || ((lower.starts_with("hind_") || lower.starts_with("rear_") || lower.starts_with("back_")) && lower.ends_with("_r"))
+            {
                 Some("rh")
-            } else if lower.ends_with("_rf") || lower.ends_with("_fr") || lower.ends_with("_fore_r") || lower.ends_with("_front_r") {
+            } else if lower.ends_with("_rf")
+                || lower.ends_with("_fr")
+                || lower.ends_with("_fore_r")
+                || lower.ends_with("_front_r")
+                || ((lower.starts_with("front_") || lower.starts_with("fore_")) && lower.ends_with("_r"))
+            {
                 Some("rf")
             } else {
                 None

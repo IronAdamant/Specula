@@ -552,7 +552,15 @@ pub fn feet_of(set: &AnimSet, graph: Option<&AnimGraph>, clip: Option<ClipId>) -
             .names
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.starts_with("paw") || n.starts_with("hoof") || n.starts_with("tarsus") || n.starts_with("tarsometatarsus"))
+            .filter(|(_, n)| {
+                n.starts_with("paw")
+                    || n.starts_with("hoof")
+                    || n.starts_with("tarsus")
+                    || n.starts_with("tarsometatarsus")
+                    || n.contains("_paw")
+                    || n.contains("_hoof")
+                    || n.contains("_foot")
+            })
             .map(|(i, _)| i)
             .collect();
     }
