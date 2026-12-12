@@ -244,6 +244,22 @@ pub enum Set {
         /// The form's parameters it sets.
         targets: &'static [&'static str],
     },
+    /// The word does not take this parameter of its form: what the alias fixes makes it change
+    /// nothing at any value (the tyg's flared wall reads no `turn_ratio`). It is not one of the
+    /// word's numbers, and giving it is refused as any number the word does not take is
+    /// ([`crate::Error::UnknownParam`], naming the word); the form keeps its default.
+    NotTaken(&'static str),
+}
+
+/// A number given that the build does not read at the arguments given: moved alone, it changes
+/// nothing in the shape built ([`crate::Spec::not_used`]). It does change the shape at another
+/// choice (another profile, another part), or it would not be one of the word's numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotUsed {
+    /// The number, by the word's own name for it.
+    pub name: &'static str,
+    /// Which choice makes it unused ("profile 3 (flared) makes the rim the greatest").
+    pub why: String,
 }
 
 /// Another word for a form, perhaps with preset numbers.
@@ -272,6 +288,9 @@ pub(crate) struct Imp {
     pub closed: fn(&Args) -> Measures,
     /// Named points for placing and joining.
     pub anchors: fn(&Args) -> Vec<Anchor>,
+    /// The form's parameters the build does not read at these arguments, each with the choice
+    /// that makes it so ([`crate::Spec::not_used`]). Cheap: no build.
+    pub unused: fn(&Args) -> Vec<(&'static str, String)>,
 }
 
 /// One form of the table.
@@ -350,9 +369,16 @@ const fn rn(form: &'static str, old: &'static str, new: Option<&'static str>, in
 /// The parameters of stage 4's forms renamed or gone at its remake (review 1 of stage 4, finding
 /// 3: one unit for one name; review 2, finding 3: say the new name).
 pub const RENAMED: &[Renamed] = &[
-    rn("bell", "height", Some("height_ratio"), "the height as a share of the lip's radius (a bell 0.6 m tall with a 0.5 m lip is 1.2)"),
-    rn("bell", "crown", None, "the top is a shoulder rounding into a flat crown: waist_ratio (the waist's radius, a share of the lip's) and shoulder_ratio (the shoulder's radius, a share of the waist's) set it"),
-    rn("bell", "curve", None, "the flare is an S of two arcs from the lip up to the waist: flare_ratio (how high it rises, a share of the height) and waist_ratio set it"),
+    rn("bell", "height", Some("crown_ratio"), "the height on the axis as a share of the mouth's diameter (a bell 0.6 m tall with a 1 m mouth is 0.6)"),
+    rn("bell", "crown", None, "the crown is an arc about the mouth's middle: crown_ratio (its radius, a share of the mouth's diameter) sets it"),
+    rn("bell", "curve", None, "the inside is Grimthorpe's quarter ellipse: sweep_ratio (its height) and shoulder_diameter_ratio (the inside's diameter at its top) set it"),
+    // The research's bell (R8-D2, 2026-11-28): every parameter whose meaning moved has a new name.
+    rn("bell", "radius", Some("diameter"), "the mouth's diameter across the lip, twice the old radius"),
+    rn("bell", "height_ratio", Some("crown_ratio"), "the height on the axis as a share of the mouth's diameter, not its radius (1.5 was 0.75)"),
+    rn("bell", "waist_ratio", Some("waist_thickness_ratio"), "the waist is a thickness now, a share of the mouth's diameter (1/39); the inside's breadth at the shoulder is shoulder_diameter_ratio"),
+    rn("bell", "flare_ratio", Some("sweep_ratio"), "the flare is Grimthorpe's inside sweep: its height as a share of the mouth's diameter (14/24)"),
+    rn("bell", "shoulder_ratio", Some("shoulder_diameter_ratio"), "the inside's diameter at the shoulder as a share of the mouth's (a half), not a round's radius"),
+    rn("bell", "wall", Some("sound_bow_ratio"), "the wall is thickest at the sound bow (sound_bow_ratio, 1/13 of the diameter) and thinnest at the waist (waist_thickness_ratio, 1/39)"),
     rn("bottle", "height", Some("height_ratio"), "the height as a share of the body's radius"),
     rn("bottle", "neck", Some("neck_ratio"), "the neck's radius as a share of the body's"),
     rn("bottle", "neck_length", Some("neck_length_ratio"), "the neck's length, with its lip, as a share of the height"),
@@ -361,10 +387,32 @@ pub const RENAMED: &[Renamed] = &[
     rn("vase", "neck", Some("neck_ratio"), "the neck's radius as a share of the belly's"),
     rn("vase", "mouth", Some("mouth_ratio"), "the mouth's radius as a share of the neck's (over 1: a flared lip)"),
     rn("vase", "neck_length", None, "the neck stands at a fixed share of the height: height_ratio (the height, a share of the belly's radius) sets it"),
-    rn("baluster", "base", None, "radius is now the plinth's and the cap's radius (it was the ball's), and bulb_ratio the belly's as a share of it"),
-    rn("baluster", "thickness", None, "the plinth and the cap are moulded, their heights shares of the baluster's: height_ratio (the height, a share of the plinth's radius) sets them"),
-    rn("baluster", "neck", Some("neck_ratio"), "the neck's radius as a share of the belly's"),
-    rn("baluster", "neck_length", None, "the neck runs from the belly to the collar, at fixed shares of the height: height_ratio sets it"),
+    rn("baluster", "base", None, "the baluster's size is its height (m) and its breadth breadth_ratio of it (1/4, Gibbs's)"),
+    rn("baluster", "thickness", None, "the plinth and the cap are moulded bands of the height, Gibbs's or Ware's: pattern chooses them"),
+    rn("baluster", "neck", Some("neck_ratio"), "the neck's breadth as a share of the belly's"),
+    rn("baluster", "neck_length", None, "the neck runs between bands of the height, Gibbs's or Ware's: pattern chooses them"),
+    // The research's cavetto (R8-D1, 2026-11-28).
+    rn("cavetto", "radius", None, "the cove's radius follows from its width and height, (width² + height²) / 2 width, Gibbs's six fifths of the width at the default height"),
+    // The research's baluster (R8-D1, 2026-11-28).
+    rn("baluster", "radius", Some("height"), "the baluster's height in metres (0.54 at the old defaults, 9 radii of 0.06), its breadth breadth_ratio of it"),
+    rn("baluster", "height_ratio", Some("breadth_ratio"), "the breadth (the belly's, the plinth's) as a share of the height, not the height as a share of the radius: 9 was 0.22"),
+    rn("baluster", "bulb_ratio", None, "the belly is the plinth's full breadth, as Gibbs and Ware draw it: breadth_ratio sets both"),
+    // The research's drinking vessels (R8-D3, 2026-11-28). The old cup, taller than wide and with
+    // no handle, is a tumbler or a beaker by the guide (`tumbler`, `beaker`).
+    rn("cup", "radius", Some("base_ratio"), "the base's outside diameter as a share of the greatest (the old radius was the base's, in metres)"),
+    rn("cup", "top", Some("diameter"), "the greatest outside diameter in metres (a flared cup's is its rim's: twice the old top); a cup taller than its rim is a mug (`mug`), one with no handle a tumbler or a beaker"),
+    rn("cup", "height", Some("height_ratio"), "the height as a share of the greatest diameter, under the rim's share (MPRG 6.2: a cup's rim is wider than its height)"),
+    rn("goblet", "radius", Some("diameter"), "the bowl's greatest outside diameter, twice the old radius"),
+    rn("goblet", "stem", Some("stem_diameter_ratio"), "the stem's diameter as a share of the bowl's greatest (0.14)"),
+    rn("goblet", "length", Some("stem_ratio"), "the stem and the foot's height as a share of the whole height (0.35)"),
+    rn("goblet", "foot", Some("foot_ratio"), "the foot's diameter as a share of the bowl's greatest (1)"),
+    rn("goblet", "base", None, "the foot is a twentieth of its diameter thick (the engine's own)"),
+    // A finger's room is a size (the lead's decision of 2026-11-28).
+    rn("mug", "handle_ratio", Some("finger_room"), "the clear gap between the handle's inside and the wall at its grip, in metres (25 mm), not the grip's reach as a share of the body's height"),
+    rn("cup", "handle_ratio", Some("finger_room"), "the clear gap between the handle's inside and the wall at its grip, in metres (19 mm), not the grip's reach as a share of the body's height"),
+    // The pottery guide's bowl took the name (R8-D3, 2026-11-28); the hemispherical shell is `bowl_shell`.
+    rn("bowl", "radius", Some("diameter"), "the bowl is the pottery guide's vessel now, its rim's outside diameter in metres; the old hemispherical shell (radius, thickness) is `bowl_shell`"),
+    rn("bowl", "thickness", Some("wall"), "the wall's thickness; the old hemispherical shell (radius, thickness) is `bowl_shell`"),
     rn("gem", "table", Some("table_ratio"), "the table's circumradius as a share of the girdle's"),
     rn("leaf", "width", Some("width_ratio"), "the blade's width at its widest, as a share of its length"),
     rn("leaf", "widest", Some("widest_ratio"), "how far up the blade it is widest, as a share of its length"),
@@ -379,11 +427,11 @@ pub fn renamed(word: &str, param: &str) -> Option<&'static Renamed> {
 
 /// The families' own lists, in catalogue order. A new family adds its list here; a new form in
 /// a family is one entry in that family's file.
-fn lists() -> [&'static [Form]; 7] {
-    [crate::forms::polygons::FORMS, crate::forms::round::FORMS, crate::forms::ornamenta::FORMS, crate::forms::curves::FORMS, crate::forms::flat::FORMS, crate::forms::curved::FORMS, crate::forms::supellex::FORMS]
+fn lists() -> [&'static [Form]; 8] {
+    [crate::forms::polygons::FORMS, crate::forms::round::FORMS, crate::forms::ornamenta::FORMS, crate::forms::curves::FORMS, crate::forms::flat::FORMS, crate::forms::curved::FORMS, crate::forms::supellex::FORMS, crate::forms::vasa::FORMS]
 }
-fn alias_lists() -> [&'static [Alias]; 7] {
-    [crate::forms::polygons::ALIASES, crate::forms::round::ALIASES, crate::forms::ornamenta::ALIASES, crate::forms::curves::ALIASES, crate::forms::flat::ALIASES, crate::forms::curved::ALIASES, crate::forms::supellex::ALIASES]
+fn alias_lists() -> [&'static [Alias]; 8] {
+    [crate::forms::polygons::ALIASES, crate::forms::round::ALIASES, crate::forms::ornamenta::ALIASES, crate::forms::curves::ALIASES, crate::forms::flat::ALIASES, crate::forms::curved::ALIASES, crate::forms::supellex::ALIASES, crate::forms::vasa::ALIASES]
 }
 
 /// Every form, in catalogue order.

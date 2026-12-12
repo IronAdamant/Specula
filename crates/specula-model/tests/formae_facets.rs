@@ -391,7 +391,7 @@ const PINS: &[(&str, u64, u64)] = &[
     ("superellipsoid", 0x68091465f447b406, 0x1c1ca2b42161d3c6),
     ("rounded_box", 0xe0e8bea034cea1b5, 0x9d17005538ab0a83),
     ("dome", 0xd47c581c64fa478e, 0xdb212798230d94ce),
-    ("bowl", 0xe67be4c407a40a7a, 0x797e906b1ace700a),
+    ("bowl_shell", 0xe67be4c407a40a7a, 0x797e906b1ace700a),
     ("helix", 0x3107ee93a0bf6655, 0x099ce5560b232280),
     ("torus_knot", 0x78207994e0edd05d, 0x2e6e5356fc7b80a6),
     ("mobius_band", 0xd82eca450d2d44d7, 0xe0d2ee62f80f9c7f),

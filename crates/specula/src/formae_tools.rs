@@ -35,7 +35,14 @@ const DEFAULT_LIST: usize = 20;
 pub const MAX_ROWS_BYTES: usize = 8 * 1024;
 /// The ceiling of the first answer (`formae_list` with nothing asked), bytes: held by a test.
 pub const MAX_INDEX_BYTES: usize = 3 * 1024;
-/// What `formae_get` answers without `full` stays under, bytes: held by a test for every word.
+/// What `formae_get` answers without `full` stays under, bytes: held by a test for every word
+/// (with no argument given, every word fits whole; with every argument given, every word and
+/// alias fits at or under this ceiling whenever each non-integer argument prints in at most 11
+/// characters across every profile, part, detail up to `DETAIL_MAX` and view — tightest on `mug`
+/// at `profile = 1`, `part = 0`: 3,053 bytes at 11 chars at `detail = 4096` and
+/// `view = "game_isometric"`, and 3,084 bytes at 12 chars even at default detail and view; 136
+/// chars total across its 12 non-integer arguments, or 8 chars per argument counted uniformly
+/// across all 16).
 pub const MAX_SHORT_BYTES: usize = 3 * 1024;
 /// The ceiling of an answer of either tool, bytes.
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
@@ -92,8 +99,10 @@ fn given(found: &Found, v: Option<&Json>, what: &str) -> Result<Vec<(&'static st
     let mut out = Vec::new();
     for (k, x) in o {
         let Some(p) = params.iter().find(|p| p.name == k) else {
-            let list: Vec<&str> = params.iter().map(|p| p.name).collect();
-            return Err(format!("'{what}.args.{k}': '{}' takes {}", found.form.name, if list.is_empty() { "no parameters".to_string() } else { list.join(", ") }));
+            // The library's own refusal, so that a name the form took before says what became
+            // of it (`formae::RENAMED`) here as in every tool that relays it.
+            let e = Error::UnknownParam { form: found.name(), param: k.clone(), takes: params.iter().map(|p| p.name).collect() };
+            return Err(format!("'{what}.args.{k}': {}", refusal(&e)));
         };
         let x = x.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("'{what}.args.{k}' must be a number"))?;
         out.push((p.name, x));
@@ -115,6 +124,35 @@ fn detail_of(v: Option<&Json>, what: &str) -> Result<u32, String> {
 
 fn refusal(e: &Error) -> String {
     format!("{e} (code {})", e.code())
+}
+
+/// A form's refusal at `detail` with, for a refusal by a rule between its numbers, the value of
+/// each number the rule read that builds at that detail, moved alone
+/// ([`Spec::nearest_passing`]: at most one a parameter the word takes, so the words are bounded
+/// by the form's table). Where no number moved alone builds and the rule bounds two at once
+/// ([`Spec::nearest_together`]), it says so and names the two, with values that build together.
+fn refusal_near(spec: &Spec, e: &Error, detail: u32) -> String {
+    let near = spec.nearest_passing(e, detail);
+    if near.is_empty() {
+        return match spec.nearest_together(e, detail, &|_| true) {
+            Some([(a, x), (b, y)]) => format!("{}. No one number moved alone builds; moved together, these build at detail {detail}: {a} {x}, {b} {y}", refusal(e)),
+            None => refusal(e),
+        };
+    }
+    let list: Vec<String> = near.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    format!("{}. The nearest that builds at detail {detail}, each moved alone: {}", refusal(e), list.join(", "))
+}
+
+/// The same suggestions as an object of numbers under its key: `nearest_passing`
+/// (`{"wall": 0.0123}`, each moved alone) or, where only two moved together build,
+/// `nearest_passing_together` (`{"rim_ratio": 0.99, "base_ratio": 0.99}`), for an answer.
+fn nearest_json(spec: &Spec, e: &Error, detail: u32) -> Option<(&'static str, Json)> {
+    let near = spec.nearest_passing(e, detail);
+    if near.is_empty() {
+        let pair = spec.nearest_together(e, detail, &|_| true)?;
+        return Some(("nearest_passing_together", Json::obj(pair.into_iter().map(|(k, v)| (k, Json::from(v))))));
+    }
+    Some(("nearest_passing", Json::obj(near.into_iter().map(|(k, v)| (k, Json::from(v))))))
 }
 
 /// The canonical `args`: the given parameters in the form's own order.
@@ -617,8 +655,18 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     if let Some(g) = spec.genus() {
         out.push(("genus", Json::from(g)));
     }
-    let count = spec.count(detail).map_err(|e| refusal(&e))?;
+    // The guide's proportion class its numbers make (a jug, a jar, a bowl), as an agent asks by it.
+    if let Some(c) = formae::proportion(&spec) {
+        out.push(("proportion", Json::from(c)));
+    }
+    let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
     out.push(("count", Json::obj([("points", Json::from(count.points)), ("parts", Json::from(count.parts))])));
+    // The numbers given that the build does not read here, and the choice that makes it so (the
+    // shape library's review 1 of stage 5, finding 5; bounded by the words given).
+    let unused = spec.not_used(&given.iter().map(|g| g.0).collect::<Vec<_>>());
+    if !unused.is_empty() {
+        out.push(("not_used", Json::arr(unused.iter().map(|u| Json::obj([("name", Json::from(u.name)), ("why", Json::from(u.why.clone()))])))));
+    }
     if let Ok(Some(e)) = spec.error(detail) {
         out.push(("error_at_detail_m", Json::from(e)));
     }
@@ -639,7 +687,11 @@ fn get_tool(args: &Json) -> Result<Json, String> {
                 Some(b)
             }
             Err(e) => {
-                out.push(("built", Json::obj([("refused", Json::from(refusal(&e)))])));
+                let mut r = vec![("refused", Json::from(refusal(&e)))];
+                if let Some(n) = nearest_json(&spec, &e, detail) {
+                    r.push(n);
+                }
+                out.push(("built", Json::obj(r)));
                 None
             }
         }
@@ -664,42 +716,110 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     Ok(answer)
 }
 
+/// What `args_shortened` says in a short answer shortened to stage 1, 2 or 3 (each under 120
+/// bytes as JSON: held by a test).
+pub const ARGS_SHORTENED: [&str; 3] = [
+    "the about text of each parameter not given is left out; \"full\": true has it",
+    "the about text of every parameter is left out; \"full\": true has it",
+    "only the parameters' names and the values given; \"full\": true has their defaults, units, ranges and about text",
+];
+
+/// A parameter's line in the short answer at a stage of shortening: 0 the whole line (name,
+/// default and unit, range, "whole", ", given X", and its about text); 1 the about text left out
+/// where the parameter was not given; 2 left out everywhere; 3 the name and ", given X" only.
+fn arg_line(p: &formae::Param, given: &[(&'static str, f64)], stage: usize) -> String {
+    let g = given.iter().find(|g| g.0 == p.name);
+    let given = g.map_or(String::new(), |g| format!(", given {}", g.1));
+    if stage >= 3 {
+        return format!("{}{given}", p.name);
+    }
+    let head = format!("{} ({}..{}{}){given}", param_short(p), p.min, p.max, if p.integer { ", whole" } else { "" });
+    if stage == 2 || (stage == 1 && g.is_none()) {
+        head
+    } else {
+        format!("{head}: {}", p.about)
+    }
+}
+
 /// `formae_get`'s answer unless `full` is asked: the snippets first, then the parameters in a
 /// line each (name, default and unit, range), the count at the detail, and what `full` adds.
 /// Nothing is built: the snippets are the name and the numbers.
+///
+/// When the whole answer passes `MAX_SHORT_BYTES`, the parameters' lines shorten by a fixed order
+/// ([`arg_line`]'s stages 1 to 3), the first stage that fits is used, and `args_shortened` says
+/// what was left out. The snippets, `not_used`, `count`, `proportion`, `detail` and `alias_of`
+/// are never shortened. Because each given value is echoed in the snippets and in `args` (four
+/// times for a solid), every word and alias fits at or under `MAX_SHORT_BYTES` whenever each
+/// non-integer given argument prints in at most 11 characters (tightest on `mug` at
+/// `profile = 1`, `part = 0`); past that width (for instance, every argument given as a
+/// long-printing float), stage 3 still passes `MAX_SHORT_BYTES` and the call returns a bounded
+/// refusal directing the caller to `"full": true`.
 fn short_answer(found: Found, given: &[(&'static str, f64)], detail: u32, view: &draw::View) -> Result<Json, String> {
     let f = found.form;
     let spec = match Spec::of(found, given) {
         Ok(s) => s,
         Err(e) => return Ok(Json::obj([("name", Json::from(f.name)), ("refused", Json::from(refusal(&e)))])),
     };
-    let count = spec.count(detail).map_err(|e| refusal(&e))?;
+    let count = spec.count(detail).map_err(|e| refusal_near(&spec, &e, detail))?;
+    let params = formae::params_of(&found);
     let mut out: Vec<(&'static str, Json)> = vec![
         ("name", Json::from(spec.name())),
         ("about", Json::from(f.about)),
         ("snippets", snippets(&spec, &found, given, detail, view, None)),
-        (
-            "args",
-            Json::arr(formae::params_of(&found).iter().map(|p| {
-                let given = given.iter().find(|g| g.0 == p.name).map_or(String::new(), |g| format!(", given {}", g.1));
-                Json::from(format!("{} ({}..{}{}){given}: {}", param_short(p), p.min, p.max, if p.integer { ", whole" } else { "" }, p.about))
-            })),
-        ),
+        ("args", Json::arr(params.iter().map(|p| Json::from(arg_line(p, given, 0))))),
     ];
     if let Some(a) = found.alias {
         out.push(("alias_of", Json::from(a.of)));
+    }
+    let unused = spec.not_used(&given.iter().map(|g| g.0).collect::<Vec<_>>());
+    if !unused.is_empty() {
+        out.push(("not_used", Json::arr(unused.iter().map(|u| Json::from(format!("{}: {}", u.name, u.why))))));
+    }
+    if let Some(c) = formae::proportion(&spec) {
+        out.push(("proportion", Json::from(c)));
     }
     if f.curved {
         out.push(("detail", Json::from(format!("{detail}: segments in a full turn, {}..{}", formae::DETAIL_MIN, formae::DETAIL_MAX))));
     }
     out.push(("count", Json::from(format!("{} points, {} parts", count.points, count.parts))));
     out.push(("full", Json::from("\"full\": true adds the measures in closed form and as built, the error at this detail, the anchors, the kin and a drawing")));
-    let answer = Json::obj(out);
-    // (Its ceiling: every word's short answer is held under it by a test.)
-    if answer.to_string().len() > MAX_SHORT_BYTES {
-        return Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", f.name));
+    // (Its ceiling: every word fits whole with no argument given, and fits at or under
+    // `MAX_SHORT_BYTES` with every argument given up to 11 printed chars per non-integer
+    // argument; hostile long-printing floats hit the bounded refusal below.)
+    match first_fit(&Json::obj(out), &params, given, MAX_SHORT_BYTES) {
+        Some((_, answer)) => Ok(answer),
+        None => Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", f.name)),
     }
-    Ok(answer)
+}
+
+/// The short answer `whole` with its parameters' lines at `stage` ([`arg_line`]) and, past stage
+/// 0, `args_shortened` after them saying what was left out; every other key as it is.
+fn at_stage(whole: &Json, params: &[formae::Param], given: &[(&'static str, f64)], stage: usize) -> Json {
+    let Json::Obj(pairs) = whole else { return whole.clone() };
+    let mut out: Vec<(String, Json)> = Vec::with_capacity(pairs.len() + 1);
+    for (k, v) in pairs {
+        match k.as_str() {
+            "args_shortened" => {}
+            "args" => {
+                out.push((k.clone(), Json::arr(params.iter().map(|p| Json::from(arg_line(p, given, stage))))));
+                if stage > 0 {
+                    out.push(("args_shortened".to_string(), Json::from(ARGS_SHORTENED[stage - 1])));
+                }
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    Json::Obj(out)
+}
+
+/// The first stage of the short answer `whole` (given at stage 0, returned as it is when it fits)
+/// whose whole text, `args_shortened` counted, is at most `ceiling` bytes; `None` when even the
+/// names alone pass it.
+fn first_fit(whole: &Json, params: &[formae::Param], given: &[(&'static str, f64)], ceiling: usize) -> Option<(usize, Json)> {
+    if whole.to_string().len() <= ceiling {
+        return Some((0, whole.clone()));
+    }
+    (1..=ARGS_SHORTENED.len()).map(|s| (s, at_stage(whole, params, given, s))).find(|(_, a)| a.to_string().len() <= ceiling)
 }
 
 /// Snippets ready to paste: the recipe part, the recipe outline, the shape2d item, the raised
@@ -802,8 +922,8 @@ pub fn definitions() -> Vec<ToolDef> {
             description: format!(
                 "One form of the shape library by its name or an alias, short: snippets to paste first (the recipe shape or outline, a \
                  plane figure raised, the shape2d item, a solid drawn in a view or cut into layers), with the arguments given (defaults \
-                 otherwise) and the detail (segments in a full turn, {}..{}); then each parameter's default, unit and range, and the \
-                 point count. full: true adds its measures in closed form and as built, the error at that detail, its anchors, its kin \
+                 otherwise) and the detail (segments in a full turn, {}..{}); then each parameter's default, unit and range (shortened, and said, \
+                 when a long list would pass the answer's size), and the point count. full: true adds its measures in closed form and as built, the error at that detail, its anchors, its kin \
                  in the other dimensions and a drawing (it builds at most {MAX_GET_POINTS} points). An unknown name answers with the \
                  nearest. Read-only.",
                 formae::DETAIL_MIN,

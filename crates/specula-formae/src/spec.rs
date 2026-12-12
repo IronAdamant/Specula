@@ -12,6 +12,20 @@ use crate::mesh::{Mesh, SolidFault};
 use crate::solid::Make;
 use crate::{Built, Count, Measures, MAX_POINTS};
 
+/// [`Spec::nearest_passing`] tries a number's range in this many even steps (and its default).
+pub const NEAREST_STEPS: usize = 32;
+/// [`Spec::nearest_passing`] builds at most this many of those, nearest the given value first,
+/// to find one that builds.
+pub const NEAREST_TRIES: usize = 8;
+
+/// The rules whose bound is on two numbers at once, so that no one number moved alone can mend
+/// a set that breaks both sides ([`Spec::nearest_together`] names the two and moves them
+/// together): a rounded, barrel, necked, carinated or globular wall is widest between its base
+/// and its rim only with its `rim_ratio` and its `base_ratio` both under 1 (`vasa.rs`, the
+/// profiles' rule); a form whose defaults are both 1 (the mug) takes such a profile only with
+/// the two moved.
+pub const TOGETHER: &[(&str, [&str; 2])] = &[("girth_not_widest", ["rim_ratio", "base_ratio"])];
+
 /// A form's parameters, resolved: every parameter of the form has its value (defaults, then an
 /// alias's presets, then what was given).
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +66,7 @@ pub fn params_of(found: &Found) -> Vec<Param> {
         let mut hidden = false;
         for s in alias.set {
             match s {
-                Set::Fixed(n, _) if *n == p.name => hidden = true,
+                Set::Fixed(n, _) | Set::NotTaken(n) if *n == p.name => hidden = true,
                 Set::Tie { name, about, targets } if targets.contains(&p.name) => {
                     hidden = true;
                     if targets[0] == p.name {
@@ -178,6 +192,208 @@ impl Spec {
         self.geom().map(|_| ())
     }
 
+    /// For a refusal by one of the form's rules between its numbers ([`Error::Constraint`] from
+    /// [`Spec::check`], [`Spec::count`] or [`Spec::build`] at `detail`): each number the rule
+    /// read that the caller may give by this word (an alias's own words, never a number it
+    /// fixes) and that is not a whole number, with a value of it, moved alone, at which the
+    /// arguments **build at `detail`**, so that the suggestion passes when it is used. It is
+    /// found by building, not from the rules alone: a rule between lengths has its edge where a
+    /// piece of the shape shrinks to nothing, and a value a hair inside the rule is refused by
+    /// the build (`edge_under_floor`), or crosses at that detail.
+    ///
+    /// How: of the number's default and its range in [`NEAREST_STEPS`] even steps, the values
+    /// that pass the rules are tried nearest the given value first, and the first of at most
+    /// [`NEAREST_TRIES`] that builds is the far end. The value is then halved toward the given
+    /// one 40 times on the rules (where the given value breaks a rule), and where the edge so
+    /// found does not build, 40 times more on the build; where the given value passes the rules
+    /// (the build refused it: a handle's end out of its wall as built), 40 times on the build
+    /// from the given value. So it is the nearest value that builds
+    /// between the given value and that end (to a part in 1e12 of the way), not always the
+    /// nearest of all: a value that builds between two steps of the range, nearer than the end,
+    /// is not searched for. A number with no such value is left out, as is every other refusal
+    /// (so a profile a form takes and refuses at its defaults gets a suggestion where moving
+    /// one number alone mends it; where only two moved together do, [`Spec::nearest_together`]
+    /// names them). So an agent mends a set in one step. Asked for, not made
+    /// with every refusal: it builds the form up to 80 + [`NEAREST_TRIES`] times a number.
+    pub fn nearest_passing(&self, refusal: &Error, detail: u32) -> Vec<(&'static str, f64)> {
+        self.nearest_passing_where(refusal, detail, &|_| true)
+    }
+
+    /// As [`Spec::nearest_passing`], a suggestion also passing `holds` (what the caller does with
+    /// the build after: the modeller's own floor, or a figure raised).
+    pub fn nearest_passing_where(&self, refusal: &Error, detail: u32, holds: &dyn Fn(&Spec) -> bool) -> Vec<(&'static str, f64)> {
+        let Error::Constraint { values, .. } = refusal else { return Vec::new() };
+        let read = |n: &str| values.iter().any(|(v, _)| *v == n);
+        let found = Found { form: self.form, alias: self.alias };
+        let mut out = Vec::new();
+        for word in params_of(&found) {
+            let targets = self.targets_of(word.name);
+            if word.integer || targets.is_empty() || !targets.iter().any(|&i| read(self.args.params[i].name)) {
+                continue;
+            }
+            let given = self.args.vals[targets[0]];
+            let with = |x: f64| {
+                let mut vals = self.args.vals.clone();
+                targets.iter().for_each(|&i| vals[i] = x);
+                Spec { form: self.form, alias: self.alias, args: Args { params: self.args.params, vals } }
+            };
+            let rules = |x: f64| with(x).check().is_ok();
+            let builds = |x: f64| {
+                let s = with(x);
+                s.build(detail).is_ok() && holds(&s)
+            };
+            let steps = (0..=NEAREST_STEPS).map(|k| word.min + (word.max - word.min) * k as f64 / NEAREST_STEPS as f64);
+            let mut tries: Vec<f64> = core::iter::once(word.default).chain(steps).filter(|x| *x != given && rules(*x)).collect();
+            tries.sort_by(|a, b| (a - given).abs().total_cmp(&(b - given).abs()));
+            tries.dedup();
+            let Some(end) = tries.into_iter().take(NEAREST_TRIES).find(|x| builds(*x)) else { continue };
+            let (mut bad, mut good) = (given, end);
+            // (Where the given value passes the rules, it is the build that refused it: the
+            // halving is on the build, from the given value.)
+            let mut on_build = rules(given);
+            if !on_build {
+                for _ in 0..40 {
+                    let mid = 0.5 * (bad + good);
+                    if rules(mid) {
+                        good = mid;
+                    } else {
+                        bad = mid;
+                    }
+                }
+                if !builds(good) {
+                    (bad, good, on_build) = (good, end, true);
+                }
+            }
+            if on_build {
+                for _ in 0..40 {
+                    let mid = 0.5 * (bad + good);
+                    if builds(mid) {
+                        good = mid;
+                    } else {
+                        bad = mid;
+                    }
+                }
+            }
+            out.push((word.name, good));
+        }
+        out
+    }
+
+    /// For a refusal by a rule whose bound is on two numbers at once ([`TOGETHER`]: a rounded
+    /// or barrel wall's girth is the greatest only with its rim *and* its base under it), where
+    /// no one number moved alone builds ([`Spec::nearest_passing_where`] finds none): the two
+    /// numbers, moved together, with values at which the arguments build at `detail` and pass
+    /// `holds`. `None` for any other rule, where either word is one the caller may not give (an
+    /// alias fixes it), or where no pair builds.
+    ///
+    /// How, as for one number: the k-th nearest value of each word's default and its range in
+    /// [`NEAREST_STEPS`] even steps (other than the given value) are paired; of the pairs that
+    /// pass the rules, the first of at most [`NEAREST_TRIES`] that builds is the far end. Both
+    /// are then moved along the line from the given pair to that end, its share halved 40
+    /// times on the rules and, where the edge so found does not build, 40 times on the build.
+    /// It builds the form up to 80 + [`NEAREST_TRIES`] times.
+    pub fn nearest_together(&self, refusal: &Error, detail: u32, holds: &dyn Fn(&Spec) -> bool) -> Option<[(&'static str, f64); 2]> {
+        let Error::Constraint { rule, .. } = refusal else { return None };
+        let pair = TOGETHER.iter().find(|(r, _)| r == rule)?.1;
+        let found = Found { form: self.form, alias: self.alias };
+        let takes = params_of(&found);
+        let words: Vec<Param> = pair.iter().map(|n| takes.iter().find(|p| p.name == *n).copied()).collect::<Option<_>>()?;
+        let targets: Vec<Vec<usize>> = words.iter().map(|w| self.targets_of(w.name)).collect();
+        if targets.iter().any(|t| t.is_empty()) {
+            return None;
+        }
+        let given: Vec<f64> = targets.iter().map(|t| self.args.vals[t[0]]).collect();
+        let with = |x: &[f64]| {
+            let mut vals = self.args.vals.clone();
+            for (t, v) in targets.iter().zip(x) {
+                t.iter().for_each(|&i| vals[i] = *v);
+            }
+            Spec { form: self.form, alias: self.alias, args: Args { params: self.args.params, vals } }
+        };
+        let rules = |x: &[f64]| with(x).check().is_ok();
+        let builds = |x: &[f64]| {
+            let s = with(x);
+            s.build(detail).is_ok() && holds(&s)
+        };
+        let near = |w: &Param, g: f64| {
+            let steps = (0..=NEAREST_STEPS).map(|k| w.min + (w.max - w.min) * k as f64 / NEAREST_STEPS as f64);
+            let mut c: Vec<f64> = core::iter::once(w.default).chain(steps).filter(|x| *x != g).collect();
+            c.sort_by(|a, b| (a - g).abs().total_cmp(&(b - g).abs()));
+            c.dedup();
+            c
+        };
+        let (c0, c1) = (near(&words[0], given[0]), near(&words[1], given[1]));
+        let end = c0.iter().zip(&c1).map(|(a, b)| [*a, *b]).filter(|x| rules(x)).take(NEAREST_TRIES).find(|x| builds(x))?;
+        let at = |t: f64| [given[0] + t * (end[0] - given[0]), given[1] + t * (end[1] - given[1])];
+        let (mut bad, mut good) = (0.0, 1.0);
+        let mut on_build = rules(&given);
+        if !on_build {
+            for _ in 0..40 {
+                let mid = 0.5 * (bad + good);
+                if rules(&at(mid)) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+            if !builds(&at(good)) {
+                (bad, good, on_build) = (good, 1.0, true);
+            }
+        }
+        if on_build {
+            for _ in 0..40 {
+                let mid = 0.5 * (bad + good);
+                if builds(&at(mid)) {
+                    good = mid;
+                } else {
+                    bad = mid;
+                }
+            }
+        }
+        let x = at(good);
+        Some([(words[0].name, x[0]), (words[1].name, x[1])])
+    }
+
+    /// Of the words given (`given`, the names the caller gave, by the word's own names), those
+    /// the build does not read at these arguments, each with the choice that makes it so (a
+    /// cylindrical wall reads no rim or base ratio; part 0, a vessel's body, reads none of its
+    /// handle's numbers), in the word's order: moved alone, each changes nothing in the shape
+    /// built. A number that can never change a word's shape is not one of its numbers at all
+    /// (the tumbler takes no `rim_ratio`; an alias marks its form's such numbers
+    /// [`Set::NotTaken`]), so this lists only numbers some other choice reads. Read from the
+    /// arguments, no build: an answer carries it whether or not it builds. A word tied to
+    /// several of the form's numbers is listed only when none of them is read.
+    pub fn not_used(&self, given: &[&str]) -> Vec<crate::table::NotUsed> {
+        let unread = (self.form.imp.unused)(&self.args);
+        if unread.is_empty() {
+            return Vec::new();
+        }
+        let found = Found { form: self.form, alias: self.alias };
+        let mut out = Vec::new();
+        for word in params_of(&found).into_iter().filter(|w| given.contains(&w.name)) {
+            let targets = self.targets_of(word.name);
+            let why: Vec<&String> = targets.iter().filter_map(|&i| unread.iter().find(|u| u.0 == self.args.params[i].name).map(|u| &u.1)).collect();
+            if !targets.is_empty() && why.len() == targets.len() {
+                out.push(crate::table::NotUsed { name: word.name, why: why[0].clone() });
+            }
+        }
+        out
+    }
+
+    /// The form's parameters the word `name` sets: itself, or the ones an alias ties to it.
+    fn targets_of(&self, name: &str) -> Vec<usize> {
+        let tie = self.alias.and_then(|a| {
+            a.set.iter().find_map(|s| match s {
+                Set::Tie { name: n, targets, .. } if *n == name => Some(*targets),
+                _ => None,
+            })
+        });
+        match tie {
+            Some(ts) => ts.iter().filter_map(|t| self.args.params.iter().position(|p| p.name == *t)).collect(),
+            None => self.args.params.iter().position(|p| p.name == name).into_iter().collect(),
+        }
+    }
+
     /// The points and parts (rings for a plane figure, 1 for a curve) a build at `detail`
     /// will have, exactly, before any work. (It is what the build has when it is made: a
     /// build can still be refused as not well made at that detail, which only sampling shows:
@@ -262,10 +478,22 @@ impl Spec {
     /// the `cos` of the angle to the face's own normal, and the coarsest of `detail × 2`,
     /// `× 4`, ... that holds as `finer_detail_that_holds`). The table's forms are built so that
     /// it cannot happen (each form's construction says why); a tube swept along a curve is
-    /// refused by it where a detail is too coarse for its bends.
+    /// refused by it where a detail is too coarse for its bends. And a vessel's handle (its
+    /// `part` 1 or 2), **`handle_end_out_of_the_wall`**: a point of its end faces is not inside
+    /// the body as the body is built at this detail (its winding number), since the wall's
+    /// chords lie inside the true wall by `r (1 − cos π/n)`; its `point`, the least finer detail
+    /// that holds as `finer_detail_that_holds` (the doubling search's, halved back), and the
+    /// `wall` and `handle_thickness` it read, for [`Spec::nearest_passing`].
     fn solid_not_well_made(&self, g: &Geom, detail: u32, b: &Mesh, f: SolidFault) -> Error {
         let Geom::Solid(m) = g else { unreachable!("a solid's geometry") };
-        solid_refusal(self.form.name, m.as_ref(), detail, b, f)
+        let end = matches!(f, SolidFault::EndOutOfWall { .. });
+        let mut e = solid_refusal(self.form.name, m.as_ref(), detail, b, f);
+        // (A handle's end out of its wall reads the wall and the handle's thickness: named, so
+        // that the nearest value of each that holds at this detail is found for it.)
+        if let (true, Error::Constraint { values, .. }) = (end, &mut e) {
+            values.extend(["wall", "handle_thickness"].into_iter().filter(|w| self.args.has(w)).map(|w| (w, self.args.f(w))));
+        }
+        e
     }
 }
 
@@ -338,6 +566,29 @@ pub(crate) fn solid_refusal(form: &'static str, m: &dyn Make, detail: u32, b: &M
                 None if !searched => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet); the deepest {param} that holds was not searched for (its search builds the form again up to {} times, and the caller's budget had no room for it): ask for a shallower {param}, or for this form alone where its budget allows the search", crate::raise::SEARCH_BUILDS), vec![("inset", inset), ("detail", d)]),
                 None => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet), and so does every inset that may be asked for: no {param} from the least length up holds at this detail (a corner too sharp, or parts too near, for any inset); raise it as a slab, or at another detail"), vec![("inset", inset), ("least_length", crate::table::LEN_MIN), ("detail", d)]),
             },
+            SolidFault::EndOutOfWall { point } => {
+                // A handle's end out of its wall as built: the wall's chords lie inside the true
+                // wall by its sag, which a finer detail makes less.
+                // The sag falls as the detail rises, so the doubling search's first detail that
+                // holds is halved toward the last that did not (at most 12 builds more): the
+                // detail named holds and the one under it does not.
+                let mut v = vec![("point", point as f64), ("detail", d)];
+                let (holds, last) = search(true);
+                if let Some(h) = holds {
+                    let (mut lo, mut hi) = ((h / 2).max(detail), h);
+                    while hi - lo > 1 {
+                        let mid = lo + (hi - lo) / 2;
+                        if class_of_solid(&solid_build(m, mid).1).is_none() {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    v.push(("finer_detail_that_holds", hi as f64));
+                }
+                v.push(("searched_to", last as f64));
+                constraint("handle_end_out_of_the_wall", "a point of the handle's end faces stands out of the wall as the wall is built at this detail (its chords lie inside the true wall, which the handle's sink was laid out against): the least finer detail that holds is named where one holds under the ceiling; or a thinner handle_thickness, or a thicker wall (each named with its nearest value that holds at this detail, where one does)", v)
+            }
             SolidFault::ApexOutside { edge } => constraint("apex_not_over_the_figure", "the apex must see every edge of the figure from inside it (each edge turning counter-clockwise about the origin under the apex), or the faces fold through each other: move the figure so that its origin is inside it and sees all of it", vec![("edge", edge as f64), ("detail", d)]),
             SolidFault::ZeroArea { face, area } => {
                 // A face thinner than the floor (its area over its longest edge): a needle's, whose
@@ -548,7 +799,7 @@ fn class_of_solid(f: &Option<SolidFault>) -> Option<Bad> {
     f.as_ref().map(|f| match f {
         SolidFault::ShortEdge { .. } | SolidFault::SectionShortEdge { .. } | SolidFault::SectionGap { .. } | SolidFault::ZeroArea { .. } => Bad::Short,
         // (A crossing and a normal behind its face are both mended by a finer detail.)
-        SolidFault::Crossing { .. } | SolidFault::SectionCrossing { .. } | SolidFault::NormalBehind { .. } => Bad::Cross,
+        SolidFault::Crossing { .. } | SolidFault::SectionCrossing { .. } | SolidFault::NormalBehind { .. } | SolidFault::EndOutOfWall { .. } => Bad::Cross,
         _ => Bad::Other,
     })
 }

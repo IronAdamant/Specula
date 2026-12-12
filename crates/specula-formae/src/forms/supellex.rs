@@ -1,6 +1,6 @@
-//! Solids of stage 4: a rounded cylinder, hollow vessels (a cup, a bell, a goblet), turned props
-//! (a bottle, a vase, a baluster, a mushroom), a chamfered box, a crystal, a cut stone, a flight
-//! of stairs and a chain link.
+//! Solids of stage 4: a rounded cylinder, hollow vessels (a bell, a bottle, a vase), turned props
+//! (a baluster, a mushroom), a chamfered box, a crystal, a cut stone, a flight of stairs and a
+//! chain link. The drinking vessels are in [`super::vasa`].
 //!
 //! The turned ones are [`Rev`]s: a profile of lines and arcs from the axis to the axis, so their
 //! measures come from the profile exactly, their build is proved not to cross itself by the
@@ -120,7 +120,7 @@ impl El {
         }
     }
     /// The same piece run the other way.
-    fn rev(self) -> El {
+    pub(super) fn rev(self) -> El {
         match self {
             El::Line(a, b) => El::Line(b, a),
             El::Arc { c, r, a, b, ccw } => El::Arc { c, r, a: b, b: a, ccw: !ccw },
@@ -130,7 +130,7 @@ impl El {
     /// runs up the outside with the material on its left): a line moved along its normal, an arc
     /// about the same centre with `t` less radius where it turns left and `t` more where it turns
     /// right. `None` where an arc turning left is no larger than `t`.
-    fn inset(self, t: f64) -> Option<El> {
+    pub(super) fn inset(self, t: f64) -> Option<El> {
         match self {
             El::Line(a, b) => {
                 let d = sub(b, a);
@@ -148,7 +148,7 @@ impl El {
             }
         }
     }
-    fn end(self) -> Pt {
+    pub(super) fn end(self) -> Pt {
         match self {
             El::Line(_, b) | El::Arc { b, .. } => b,
         }
@@ -161,7 +161,7 @@ impl El {
 /// `Err` with the rise and the step across where the rise is less than the step (each arc would
 /// turn past a quarter, and the profile would fold back down) or more than fifty times it (the
 /// arcs' centres so far off that the measures' digits go).
-fn s_join(a: Pt, b: Pt) -> Result<[El; 2], (f64, f64)> {
+pub(super) fn s_join(a: Pt, b: Pt) -> Result<[El; 2], (f64, f64)> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     if !(dy >= dx.abs() && dy <= 50.0 * dx.abs()) {
         return Err((dy, dx.abs()));
@@ -200,216 +200,334 @@ fn inside(outer: &[El], t: f64) -> Result<Vec<El>, f64> {
 }
 
 /// A turned form from named pieces laid out.
-fn turned_els(els: &[(El, &'static str)]) -> Result<Geom, Refusal> {
+pub(super) fn turned_els(els: &[(El, &'static str)]) -> Result<Geom, Refusal> {
     turned(els.iter().map(|&(e, name)| piece(e.seg(), name)).collect())
 }
 
-// ---------------------------------------------------------------- vessels
+// ---------------------------------------------------------------- profiles of arcs
 
-const P_CUP: &[Param] = &[len("radius", "the outside's radius at the bottom", 0.032), len("top", "the outside's radius at the rim", 0.04), len("height", "the height", 0.1), len("wall", "the wall's thickness, measured across the wall", 0.003), len("floor", "the floor's thickness", 0.006)];
-/// A cup's numbers, and the inside's radii at the rim and at the floor. The inside is the
-/// outside's line moved `wall` across it (along its normal), so the wall is `wall` thick
-/// measured across, however the cup flares; level, it is `wall · L / h` (`L` the side's slant
-/// length): review 1 of stage 4 found a level offset, 0.0033 m across where 0.03 was asked.
-fn cup_parts(a: &Args) -> Result<Seven, Refusal> {
-    let (r, t, h, w, f) = (a.f("radius"), a.f("top"), a.f("height"), a.f("wall"), a.f("floor"));
-    if f >= h {
-        return Err(refuse("floor_over_the_rim", "the floor must be thinner than the cup is tall", &[("height", h), ("floor", f)]));
-    }
-    let level = w * ((t - r) * (t - r) + h * h).sqrt() / h;
-    let ti = t - level;
-    let rf = r + (t - r) * (f / h) - level;
-    if rf <= 0.0 || ti <= 0.0 {
-        return Err(refuse("wall_fills_the_cup", "the wall must leave a hole at the floor and at the rim", &[("radius", r), ("top", t), ("height", h), ("wall", w), ("floor", f), ("inside_at_floor", rf)]));
-    }
-    Ok((r, t, h, w, f, ti, rf))
-}
-fn cup_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (r, t, h, _, f, ti, rf) = cup_parts(a)?;
-    turned(vec![
-        piece(line(O, [r, 0.0]), "bottom"),
-        piece(line([r, 0.0], [t, h]), "outside"),
-        piece(line([t, h], [ti, h]), "rim"),
-        piece(line([ti, h], [rf, f]), "inside"),
-        piece(line([rf, f], [0.0, f]), "floor"),
-    ])
-}
-fn frustum_v(h: f64, a: f64, b: f64) -> f64 {
-    PI * h * (a * a + a * b + b * b) / 3.0
-}
-fn cup_closed(a: &Args) -> Measures {
-    let Ok((r, t, h, _, f, ti, rf)) = cup_parts(a) else { return Measures::default() };
-    let v = frustum_v(h, r, t) - frustum_v(h - f, rf, ti);
-    let area = PI * r * r + PI * (r + t) * ((t - r) * (t - r) + h * h).sqrt() + PI * (t + ti) * (t - ti) + PI * (rf + ti) * ((ti - rf) * (ti - rf) + (h - f) * (h - f)).sqrt() + PI * rf * rf;
-    Measures { size: Some(v), boundary: Some(area), centroid: None, bounds: Some(([-r.max(t), 0.0, -r.max(t)], [r.max(t), h, r.max(t)])), series: None }
-}
-fn cup_anchors(a: &Args) -> Vec<Anchor> {
-    let Ok((r, t, h, _, f, ti, _)) = cup_parts(a) else { return Vec::new() };
-    vec![
-        out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary),
-        at3("top", [0.0, h, 0.0], On::Free),
-        out3("rim", [0.5 * (t + ti), h, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("inside_floor", [0.0, f, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("side", [0.5 * (r + t), 0.5 * h, 0.0], [h, r - t, 0.0], On::Boundary),
-    ]
+/// The dot product of two plane vectors.
+pub(super) fn dot2(a: Pt, b: Pt) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
 }
 
-/// The sound bow's share of the bell's S (its convex arc's radius, of the two arcs' sum): the
-/// concave flare above it is the longer, as a cast bell's is.
-const BELL_BOW: f64 = 0.3;
-/// Two arcs from `a` up to `b`, upright at both, the first turning toward `b`'s side and the
-/// second back, as [`s_join`]'s, but of radii `f` and `1 − f` of their sum: both turn by the same
-/// angle `θ`, `tan(θ/2) = step / rise`, and their radii sum to `rise / sin θ`. The same refusals
-/// as [`s_join`]'s (the rise from one to fifty times the step).
-fn s_share(a: Pt, b: Pt, f: f64) -> Result<[El; 2], (f64, f64)> {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    if !(dy >= dx.abs() && dy <= 50.0 * dx.abs()) {
-        return Err((dy, dx.abs()));
-    }
-    let th = 2.0 * atan2(dx.abs(), dy);
-    let (st, ct) = sin_cos(th);
-    let total = dy / st;
-    let (r1, r2) = (f * total, (1.0 - f) * total);
-    let s = if dx > 0.0 { 1.0 } else { -1.0 };
-    let c1 = [a[0] + s * r1, a[1]];
-    let m = [c1[0] - s * r1 * ct, a[1] + r1 * st];
-    let c2 = [b[0] - s * r2, b[1]];
-    Ok([El::Arc { c: c1, r: r1, a, b: m, ccw: s < 0.0 }, El::Arc { c: c2, r: r2, a: m, b, ccw: s > 0.0 }])
+/// A plane vector made a unit long.
+pub(super) fn unit(a: Pt) -> Pt {
+    scale(a, 1.0 / crate::maths::len(a))
 }
+
+/// The arc from `p`, leaving it along the unit direction `t`, to `q`: its centre on `p`'s normal,
+/// as far from `q` as from `p`. A line where `q` lies straight ahead along `t` (to a rounding).
+pub(super) fn arc_to(p: Pt, t: Pt, q: Pt) -> El {
+    let w = sub(q, p);
+    let n = [-t[1], t[0]];
+    let s = 2.0 * dot2(n, w);
+    let ww = dot2(w, w);
+    if s.abs() <= 1e-12 * ww.sqrt() {
+        return El::Line(p, q);
+    }
+    let rs = ww / s;
+    El::Arc { c: add(p, scale(n, rs)), r: rs.abs(), a: p, b: q, ccw: rs > 0.0 }
+}
+
+/// A biarc: two arcs from `p0`, leaving it along the unit direction `t0`, to `p1`, arriving along
+/// `t1`, meeting with one tangent; the join is placed where the two tangent lengths from the ends
+/// are equal (the usual choice, as in Juckett's notes on biarcs). It draws a smooth curve known at
+/// points and their tangents (an ellipse, a founder's faired curve) in lines and arcs only, so
+/// its measures stay exact.
+pub(super) fn biarc(p0: Pt, t0: Pt, p1: Pt, t1: Pt) -> [El; 2] {
+    let v = sub(p1, p0);
+    let t = add(t0, t1);
+    let vt = dot2(v, t);
+    let denom = 2.0 * (1.0 - dot2(t0, t1));
+    let d = if denom <= 1e-12 { dot2(v, v) / (4.0 * dot2(v, t1)) } else { (-vt + (vt * vt + denom * dot2(v, v)).sqrt()) / denom };
+    let m = scale(add(add(p0, scale(t0, d)), sub(p1, scale(t1, d))), 0.5);
+    [arc_to(p0, t0, m), arc_to(p1, scale(t1, -1.0), m).rev()]
+}
+
+/// Biarcs a quarter ellipse is drawn in (between two of its parameters).
+pub(super) const ELLIPSE_BIARCS: usize = 8;
+
+/// The quarter ellipse about `c` with half axes `ax` across and `ay` upright, from its foot
+/// `(c.x, c.y − ay)` (where it runs level, toward the axis: parameter 0) to its side
+/// `(c.x − ax, c.y)` (where it runs upright: parameter π/2), between the parameters `t0` and
+/// `t1`, as [`ELLIPSE_BIARCS`] biarcs through points of the true ellipse with its tangents
+/// there. The ends at 0 and π/2 are exact.
+pub(super) fn ellipse_biarcs(c: Pt, ax: f64, ay: f64, t0: f64, t1: f64) -> Vec<El> {
+    let at = |t: f64| -> (Pt, Pt) {
+        if t == 0.0 {
+            return ([c[0], c[1] - ay], [-1.0, 0.0]);
+        }
+        if t == 0.5 * PI {
+            return ([c[0] - ax, c[1]], [0.0, 1.0]);
+        }
+        let (s, co) = sin_cos(t);
+        ([c[0] - ax * s, c[1] - ay * co], unit([-ax * co, ay * s]))
+    };
+    let k = ELLIPSE_BIARCS;
+    let mut v = Vec::with_capacity(2 * k);
+    for i in 0..k {
+        let ti = |j: usize| if j == 0 { t0 } else if j == k { t1 } else { t0 + (t1 - t0) * j as f64 / k as f64 };
+        let (p0, d0) = at(ti(i));
+        let (p1, d1) = at(ti(i + 1));
+        v.extend(biarc(p0, d0, p1, d1));
+    }
+    v
+}
+
+/// The point a share `f` along a piece (by length on a line, by angle on an arc).
+pub(super) fn el_at(e: El, f: f64) -> Pt {
+    match e.seg() {
+        Seg::Arc { c, r, a0, sweep, ends } => {
+            if f == 0.0 {
+                ends[0]
+            } else if f == 1.0 {
+                ends[1]
+            } else {
+                polar(c, r, a0 + f * sweep)
+            }
+        }
+        _ => match e {
+            El::Line(a, b) => add(a, scale(sub(b, a), f)),
+            El::Arc { a, .. } => a,
+        },
+    }
+}
+
+/// Points along a chain of pieces, `n` a piece, ends included.
+pub(super) fn sample(els: &[El], n: usize) -> Vec<Pt> {
+    let mut v = Vec::new();
+    for e in els {
+        match *e {
+            El::Line(a, b) => (0..=n).for_each(|i| v.push(add(a, scale(sub(b, a), i as f64 / n as f64)))),
+            El::Arc { .. } => {
+                let s = e.seg();
+                let k = n as u64;
+                (0..=k).for_each(|i| v.push(s.at(i, k)));
+            }
+        }
+    }
+    v
+}
+
+/// The distance from `p` to the polyline through `b`.
+fn off_line(p: Pt, b: &[Pt]) -> f64 {
+    let mut least = f64::INFINITY;
+    for w in b.windows(2) {
+        let d = sub(w[1], w[0]);
+        let l2 = dot2(d, d);
+        let k = if l2 > 0.0 { (dot2(sub(p, w[0]), d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        least = least.min(dist(p, add(w[0], scale(d, k))));
+    }
+    least
+}
+
+/// How far a wall's two sides keep apart, sampled: the least, over the points of each side, of
+/// its distance from the other side's polyline over the share it must keep, a tenth of `min(floor, its
+/// distance from the corner `at` where the two sides meet)` (near that corner the sides close in
+/// on each other, as they must). Under 1, the sides come nearer than that. A check before
+/// building, so that a wall that crosses itself is refused by its own name; the build's own
+/// check proves the profile simple at each detail.
+pub(super) fn wall_apart(a: &[Pt], b: &[Pt], at: Pt, floor: f64) -> f64 {
+    let mut least = f64::INFINITY;
+    for (x, y) in [(a, b), (b, a)] {
+        for &p in x {
+            let keep = 0.1 * floor.min(dist(p, at));
+            if keep > 0.0 {
+                least = least.min(off_line(p, y) / keep);
+            }
+        }
+    }
+    least
+}
+
+/// Whether a polyline crosses itself (two segments that are not neighbours meet), sampled.
+pub(super) fn self_crossing(p: &[Pt]) -> bool {
+    let n = p.len();
+    let orient = |a: Pt, b: Pt, c: Pt| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for i in 0..n.saturating_sub(1) {
+        for j in i + 2..n.saturating_sub(1) {
+            let (a, b, c, d) = (p[i], p[i + 1], p[j], p[j + 1]);
+            if orient(a, b, c) * orient(a, b, d) < 0.0 && orient(c, d, a) * orient(c, d, b) < 0.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------- the bell
+
+/// Grimthorpe's bell (R8-D2, from his *Rudimentary Treatise*, 1903, pp. 357-359, Fig. 80), in
+/// parts of the mouth's diameter D, which is 24 of them. The lip's arc: 3½ to 4 parts ("hardly
+/// any difference"): the middle.
+const BELL_LIP: f64 = 3.75;
+/// The outer sweep's level half axis lies ½ part below the inner's.
+const BELL_DROP: f64 = 0.5;
+/// The sound bow's line meets the mouth 4 parts in from the lip.
+const BELL_FOOT: f64 = 4.0;
+/// The outer sweep's upright half axis, as a share of the inner's: 11 parts against 14 (the
+/// foci struck with radius 11 from its side's end; the share is the engine's own reading for
+/// sweeps other than 14).
+const BELL_OUTER: f64 = 11.0 / 14.0;
+/// The faired piece QR, "filled up by hand", meets the outer sweep this many parts above the
+/// sound bow's outside (the engine's own).
+const BELL_FAIR: f64 = 3.0;
+/// The crown's thickness, in parts (the engine's own: Grimthorpe gives none).
+const BELL_CROWN: f64 = 1.0;
+
 const P_BELL: &[Param] = &[
-    len("radius", "the mouth's radius, at the lip", 0.5),
-    ratio("height_ratio", "the height, as a share of the mouth's radius", 1.5, 0.6, 3.0),
-    ratio("waist_ratio", "the waist's radius, as a share of the mouth's", 0.55, 0.25, 0.95),
-    ratio("flare_ratio", "how high the flare rises from the lip to the waist, as a share of the height", 0.7, 0.05, 0.9),
-    ratio("shoulder_ratio", "the shoulder's radius (round from the waist into the crown), as a share of the waist's", 0.4, 0.05, 0.95),
-    len("wall", "the wall's thickness, measured across the wall", 0.025),
+    len("diameter", "the mouth's diameter across the lip (Grimthorpe's D, 24 parts)", 1.0),
+    ratio("sweep_ratio", "the inside sweep's height (its quarter ellipse's upright half axis), a share of the diameter: 14/24 Grimthorpe's, 12/24 the older English and more hollow. It moves the inside and the outer sweep's height; the outline's height is crown_ratio's. At the default crown_ratio a sweep past 0.618 is refused (an edge shrinks under the floor, edge_under_floor; by 0.7, crown_under_the_sweep)", 14.0 / 24.0, 0.3, 1.4),
+    ratio("shoulder_diameter_ratio", "the inside's diameter at the shoulder (the sweep's top), a share of the diameter", 0.5, 0.15, 0.85),
+    ratio("crown_ratio", "the height on the axis to the crown (an arc about the mouth's middle), a share of the diameter: 17/24 Grimthorpe's figure, 1.2 the older rule of the Britannica", 17.0 / 24.0, 0.45, 2.5),
+    ratio("sound_bow_ratio", "the sound bow's thickness (the thickest, where the clapper strikes), a share of the diameter: 1/13 the 13 scale, 1/12 the heavy, 1/15 the thinnest old", 1.0 / 13.0, 0.02, 0.15),
+    ratio("waist_thickness_ratio", "the waist's thickness, a share of the diameter: 1/39, a third of the sound bow's", 1.0 / 39.0, 0.005, 0.08),
 ];
-/// A bell's pieces, up the outside from the lip: the flare, an S of two arcs of one radius from
-/// the lip (upright there) up to the waist (upright there), the lower arc the sound bow, convex,
-/// rounding in from the lip, the upper one concave, curving in to the waist; the waist, straight
-/// up; the shoulder, a quarter round into the flat crown. Its inside is the outside moved `wall`
-/// across it, all the way down to the mouth, a ring `wall` wide. (The engine's own proportions:
-/// the research library holds no bells. Review 2's picture check: a flare that met the lip level
-/// read as a flat flange, "a top hat or a plunger knob".)
+/// A bell (Grimthorpe's construction): the inside a quarter ellipse from the lip up to the
+/// shoulder (its half axes the sweep's height and the lip's radius less the shoulder's), then
+/// straight up to the crown; the outside from the lip an arc of 3¾ parts up to the sound bow's
+/// outside Q (its thickness measured along the line from the outer sweep's lower focus to the
+/// mouth 4 parts in), a faired piece to the outer sweep (a second quarter ellipse ½ part lower,
+/// its level half axis the inside's less the waist's thickness, its upright one 11/14 of the
+/// inside's), up its side, and straight up to the crown's arc about the mouth's middle. Each
+/// ellipse is drawn in biarcs through its own points and tangents ([`ellipse_biarcs`]).
 struct Bell {
     r: f64,
     h: f64,
-    t: f64,
+    hin: f64,
     outer: Vec<El>,
-    rc: f64,
+    inner: Vec<El>,
+    p: Pt,
+    q: Pt,
+    lip_centre: Pt,
 }
 fn bell_parts(a: &Args) -> Result<Bell, Refusal> {
-    let r = a.f("radius");
-    let (h, rw, t) = (a.f("height_ratio") * r, a.f("waist_ratio") * r, a.f("wall"));
-    let yw = a.f("flare_ratio") * h;
-    let s = a.f("shoulder_ratio") * rw;
-    let nums = [("radius", r), ("height_ratio", a.f("height_ratio")), ("waist_ratio", a.f("waist_ratio")), ("flare_ratio", a.f("flare_ratio")), ("shoulder_ratio", a.f("shoulder_ratio")), ("wall", t)];
-    let ys = h - s;
-    if ys <= yw {
-        return Err(refuse("shoulder_under_the_flare", "the shoulder's round must start above the flare: a smaller shoulder_ratio or flare_ratio", &nums));
+    let dm = a.f("diameter");
+    let u = dm / 24.0;
+    let nums = [
+        ("diameter", dm),
+        ("sweep_ratio", a.f("sweep_ratio")),
+        ("shoulder_diameter_ratio", a.f("shoulder_diameter_ratio")),
+        ("crown_ratio", a.f("crown_ratio")),
+        ("sound_bow_ratio", a.f("sound_bow_ratio")),
+        ("waist_thickness_ratio", a.f("waist_thickness_ratio")),
+    ];
+    let r = 0.5 * dm;
+    let s = a.f("sweep_ratio") * dm;
+    let si = 0.5 * a.f("shoulder_diameter_ratio") * dm;
+    let rc = a.f("crown_ratio") * dm;
+    let tb = a.f("sound_bow_ratio") * dm;
+    let w = a.f("waist_thickness_ratio") * dm;
+    let ax = r - si;
+    let bx = ax - w;
+    let ay = s * BELL_OUTER;
+    let cy = s - BELL_DROP * u;
+    if ay <= bx {
+        return Err(refuse("sweep_too_short", "the outer sweep's upright half axis (11/14 of the inside sweep's height) must be longer than its level one (the lip's radius less the shoulder's and the waist's thickness), or it has no foci: a larger sweep_ratio or shoulder_diameter_ratio", &nums));
     }
-    if t >= s {
-        return Err(refuse("wall_past_the_shoulder", "the wall must be thinner than the shoulder's radius", &nums));
-    }
-    // Two rules, one each side of the S's range (review 3 of stage 4, finding 6: a flare 51 times
-    // as tall as its step was named shallow, with advice that made it steeper still).
-    let flare = s_share([r, 0.0], [rw, yw], BELL_BOW).map_err(|x| {
-        if x.0 < x.1 {
-            steep("flare_too_shallow", "the flare from the lip up to the waist is lower than its step in: a larger height_ratio or flare_ratio, or a larger waist_ratio", x, &nums)
+    // The lower focus is above the outer sweep's foot, `cy − ay = s · 3/14 − ½ part`, which is
+    // over 0.06 of the diameter less ½ part at the least sweep: always above the mouth.
+    let sy = cy - (ay * ay - bx * bx).sqrt();
+    let sp = [r, sy];
+    let g = [r - BELL_FOOT * u, 0.0];
+    // P: where the line from the focus down to the mouth crosses the inside sweep as drawn (its
+    // biarcs), so that the sound bow is its thickness on the build itself. The line always
+    // crosses it: the lip `A` lies on one side of it (`side = 4 parts · sy`, positive) and the
+    // shoulder `B` on the other (`side = −4 parts (s − sy) − sy (r − si)`, negative), so the
+    // first piece whose ends lie on its two sides holds the crossing, which a bisection finds.
+    let sweep_in = ellipse_biarcs([r, s], ax, s, 0.0, 0.5 * PI);
+    let side = |q: Pt| {
+        let (d, q) = (sub(g, sp), sub(q, sp));
+        d[0] * q[1] - d[1] * q[0]
+    };
+    let piece = sweep_in.iter().find(|e| side(el_at(**e, 0.0)) * side(el_at(**e, 1.0)) <= 0.0).copied().unwrap_or(sweep_in[0]);
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if side(el_at(piece, lo)) * side(el_at(piece, mid)) <= 0.0 {
+            hi = mid;
         } else {
-            steep("flare_too_steep", "the flare from the lip up to the waist is over fifty times as tall as its step in: a smaller height_ratio or flare_ratio, or a smaller waist_ratio", x, &nums)
-        }
-    })?;
-    // The sound bow's arc turns toward the inside: the wall must be thinner than its radius.
-    if let El::Arc { r: bow, .. } = flare[0] {
-        if t >= bow {
-            let mut v = nums.to_vec();
-            v.push(("arc_radius", bow));
-            return Err(refuse("wall_past_the_sound_bow", "the wall must be thinner than the sound bow's arc: a thinner wall, or a taller flare", &v));
+            lo = mid;
         }
     }
-    let rc = rw - s;
-    let outer = vec![flare[0], flare[1], El::Line([rw, yw], [rw, ys]), El::Arc { c: [rc, ys], r: s, a: [rw, ys], b: [rc, h], ccw: true }];
-    Ok(Bell { r, h, t, outer, rc })
+    let p = el_at(piece, 0.5 * (lo + hi));
+    if tb >= dist(sp, p) {
+        return Err(refuse("sound_bow_past_its_line", "the sound bow is thicker than its line is long from the inside sweep to the outer sweep's focus: a thinner sound_bow_ratio", &nums));
+    }
+    let q = add(p, scale(unit(sub(sp, p)), tb));
+    // The lip: an arc of 3¾ parts from the lip's point A up to Q, bulging out.
+    let lip = BELL_LIP * u;
+    let a0 = [r, 0.0];
+    let ch = sub(q, a0);
+    let c = crate::maths::len(ch);
+    if c >= 2.0 * lip {
+        return Err(refuse("sound_bow_past_the_lip", "the lip's arc (3¾ parts) cannot reach from the lip up to the sound bow's outside: a thinner sound_bow_ratio", &nums));
+    }
+    let dq = scale(ch, 1.0 / c);
+    let k = sub(scale(add(a0, q), 0.5), scale([dq[1], -dq[0]], (lip * lip - 0.25 * c * c).sqrt()));
+    let tq = unit([-(q[1] - k[1]), q[0] - k[0]]);
+    // R: the outer sweep, a few parts above Q; the faired piece QR a biarc.
+    let yr = q[1] + BELL_FAIR * u;
+    if yr <= cy - ay || yr >= cy {
+        return Err(refuse("sound_bow_off_the_outer_sweep", "the faired piece from the sound bow must meet the outer sweep below its side: a larger sweep_ratio or a thinner sound_bow_ratio", &nums));
+    }
+    let tr = acos((cy - yr) / ay);
+    let (st, ct) = sin_cos(tr);
+    let rr = [r - bx * st, yr];
+    let fair = biarc(q, tq, rr, unit([-bx * ct, ay * st]));
+    let xo = si + w;
+    if rc <= xo || (rc * rc - xo * xo).sqrt() <= cy {
+        return Err(refuse("crown_under_the_sweep", "the crown's arc must pass over the outer sweep's top: a larger crown_ratio", &nums));
+    }
+    let yo = (rc * rc - xo * xo).sqrt();
+    let rin = rc - BELL_CROWN * u;
+    if rin <= si || (rin * rin - si * si).sqrt() <= s {
+        return Err(refuse("crown_under_the_sweep", "the crown's inside (a part under its outside) must pass over the inside sweep's top: a larger crown_ratio", &nums));
+    }
+    let yi = (rin * rin - si * si).sqrt();
+    let mut outer = vec![El::Arc { c: k, r: lip, a: a0, b: q, ccw: true }, fair[0], fair[1]];
+    outer.extend(ellipse_biarcs([r, cy], bx, ay, tr, 0.5 * PI));
+    outer.push(El::Line([xo, cy], [xo, yo]));
+    outer.push(El::Arc { c: O, r: rc, a: [xo, yo], b: [0.0, rc], ccw: true });
+    let mut inner = sweep_in;
+    inner.push(El::Line([si, s], [si, yi]));
+    inner.push(El::Arc { c: O, r: rin, a: [si, yi], b: [0.0, rin], ccw: true });
+    // The wall must not cross itself: the outside kept off the inside by a tenth of the waist
+    // (sampled finely; the build's own check proves it at each detail).
+    let (so, sn) = (sample(&outer, 16), sample(&inner, 16));
+    let apart = wall_apart(&so, &sn, a0, w);
+    let mut ring: Vec<Pt> = sn.iter().rev().copied().collect();
+    ring.extend(so.iter().skip(1));
+    if apart.is_nan() || apart <= 1.0 || self_crossing(&ring) {
+        let mut v = nums.to_vec();
+        v.push(("apart", apart));
+        return Err(refuse("wall_crosses_itself", "the outside comes within a tenth of the waist's thickness of the inside, or crosses it: a thicker waist_thickness_ratio, a thinner sound_bow_ratio, or a smaller sweep_ratio", &v));
+    }
+    Ok(Bell { r, h: rc, hin: rin, outer, inner, p, q, lip_centre: k })
 }
 fn bell_geom(a: &Args) -> Result<Geom, Refusal> {
     let b = bell_parts(a)?;
-    let (r, h, t) = (b.r, b.h, b.t);
-    let names = ["sound_bow", "flare", "waist", "shoulder"];
-    // The inside, from the crown down to the mouth: the sound bow's arc turns toward the inside,
-    // so the wall must be thinner than it.
-    let ins = inside(&b.outer, t).map_err(|rad| refuse("wall_past_the_sound_bow", "the wall must be thinner than the sound bow's and the shoulder's arcs: a thinner wall, or a taller flare", &[("wall", t), ("arc_radius", rad)]))?;
-    let mut els: Vec<(El, &'static str)> = vec![(El::Line([0.0, h - t], [b.rc, h - t]), "under_crown")];
-    for (e, n) in ins.iter().zip(["inside_shoulder", "inside_waist", "inside_flare", "inside_sound_bow"]) {
-        els.push((*e, n));
+    let mut els: Vec<(El, &'static str)> = Vec::new();
+    for (i, e) in b.inner.iter().rev().enumerate() {
+        els.push((e.rev(), if i == 0 { "under_crown" } else if i == 1 { "inside_shoulder" } else { "inside_sweep" }));
     }
-    els.push((El::Line([r - t, 0.0], [r, 0.0]), "lip"));
-    for (e, n) in b.outer.iter().zip(names) {
-        els.push((*e, n));
+    let m = b.outer.len();
+    for (i, e) in b.outer.iter().enumerate() {
+        els.push((*e, if i == 0 { "lip" } else if i < 3 { "sound_bow" } else if i + 2 < m { "sweep" } else if i + 1 < m { "waist" } else { "crown" }));
     }
-    els.push((El::Line([b.rc, h], [0.0, h]), "crown"));
     turned_els(&els)
 }
 fn bell_anchors(a: &Args) -> Vec<Anchor> {
     let Ok(b) = bell_parts(a) else { return Vec::new() };
+    let nq = unit(sub(b.q, b.lip_centre));
     vec![
         at3("mouth", [0.0; 3], On::Free),
         out3("top", [0.0, b.h, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("inside_top", [0.0, b.h - b.t, 0.0], [0.0, -1.0, 0.0], On::Boundary),
+        out3("inside_top", [0.0, b.hin, 0.0], [0.0, -1.0, 0.0], On::Boundary),
         at3("lip", [b.r, 0.0, 0.0], On::Vertex),
-    ]
-}
-
-const P_GOBLET: &[Param] = &[
-    len("radius", "the cup's outside radius", 0.04),
-    len("wall", "the cup's wall", 0.003),
-    len("stem", "the stem's radius", 0.005),
-    len("length", "the stem's length", 0.08),
-    len("foot", "the foot's radius", 0.035),
-    len("base", "the foot's thickness", 0.004),
-];
-/// Seven numbers of a turned form, in the order its `_parts` function says.
-type Seven = (f64, f64, f64, f64, f64, f64, f64);
-fn goblet_parts(a: &Args) -> Result<Seven, Refusal> {
-    let (r, t, s, l, f, b) = (a.f("radius"), a.f("wall"), a.f("stem"), a.f("length"), a.f("foot"), a.f("base"));
-    let nums = [("radius", r), ("wall", t), ("stem", s), ("foot", f)];
-    if s >= r || s >= f {
-        return Err(refuse("stem_wider_than_cup_or_foot", "the stem must be narrower than the cup and the foot", &nums));
-    }
-    if t >= r {
-        return Err(refuse("wall_fills_the_cup", "the wall must be thinner than the cup's radius", &nums));
-    }
-    // Where the stem meets the cup's outside, the inside's lowest point must stay above it.
-    let drop = (r - s) * (r + s);
-    let d = drop.sqrt();
-    if r - d >= t {
-        return Err(refuse("wall_too_thin_over_the_stem", "the cup's inside would reach down into the stem: a thicker wall or a thinner stem", &nums));
-    }
-    Ok((r, t, s, l, f, b, d))
-}
-fn goblet_geom(a: &Args) -> Result<Geom, Refusal> {
-    let (r, t, s, l, f, b, d) = goblet_parts(a)?;
-    let yc = b + l + d;
-    let a0 = atan2(-d, s);
-    turned(vec![
-        piece(line(O, [f, 0.0]), "foot_under"),
-        piece(line([f, 0.0], [f, b]), "foot_edge"),
-        piece(line([f, b], [s, b]), "foot_top"),
-        piece(line([s, b], [s, b + l]), "stem"),
-        piece(arc_ends([0.0, yc], r, a0, -a0, [s, b + l], [r, yc]), "cup_outside"),
-        piece(line([r, yc], [r - t, yc]), "rim"),
-        piece(arc([0.0, yc], r - t, 0.0, -0.5 * PI), "cup_inside"),
-    ])
-}
-fn goblet_anchors(a: &Args) -> Vec<Anchor> {
-    let Ok((r, t, _, l, f, b, d)) = goblet_parts(a) else { return Vec::new() };
-    let yc = b + l + d;
-    vec![
-        out3("base", [0.0; 3], [0.0, -1.0, 0.0], On::Boundary),
-        out3("rim", [r - 0.5 * t, yc, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        out3("bowl_bottom", [0.0, yc - r + t, 0.0], [0.0, 1.0, 0.0], On::Boundary),
-        at3("mouth", [0.0, yc, 0.0], On::Free),
-        at3("foot_edge", [f, 0.0, 0.0], On::Boundary),
+        out3("sound_bow", [b.q[0], b.q[1], 0.0], [nq[0], nq[1], 0.0], On::Boundary),
+        at3("sound_bow_inside", [b.p[0], b.p[1], 0.0], On::Boundary),
     ]
 }
 
@@ -555,40 +673,40 @@ fn vase_anchors(a: &Args) -> Vec<Anchor> {
 }
 
 const P_BALUSTER: &[Param] = &[
-    len("radius", "the plinth's and the cap's radius", 0.06),
-    ratio("height_ratio", "the height, as a share of the plinth's radius", 9.0, 6.0, 20.0),
-    ratio("bulb_ratio", "the belly's radius (the vase low down), as a share of the plinth's", 0.95, 0.5, 1.0),
-    ratio("neck_ratio", "the neck's radius (the narrowest, under the collar), as a share of the belly's", 0.36, 0.2, 0.7),
+    len("height", "the baluster's height", 0.7),
+    ratio("breadth_ratio", "the breadth of the belly, the plinth and the cap's block, as a share of the height: 1/4 Gibbs's stone baluster, 1/3 Ware's", 0.25, 0.1, 0.45),
+    ratio("neck_ratio", "the neck's breadth (the narrowest, under the collar), as a share of the belly's: 1/2 Gibbs's, under 1/2 Ware's", 0.5, 0.2, 0.8),
+    count("pattern", "whose bands: 1 Gibbs's (1732: a plinth an eighth, the belly widest at 0.4, a straight neck, a collar, an ovolo and a block an eighth), 2 Ware's (1902: a base and a cap a quarter each, the shaft a cyma reversa widest a quarter up it, turning at its middle)", 1.0, 1.0, 2.0),
 ];
-/// A baluster's heights as shares of its height: the plinth's top, the belly's widest, the neck's
-/// narrowest (under the collar), and the abacus's foot (the cap's flat block). (The engine's own
-/// proportions, after the vase baluster of a stone balustrade: the research library holds no
-/// balusters.)
-const BALUSTER_AT: [f64; 4] = [0.07, 0.27, 0.62, 0.93];
-/// The radii of its mouldings, as shares of the plinth's radius: the torus on the plinth, the
-/// cavetto above it, the bead of the collar.
-const BALUSTER_MOULDINGS: [f64; 3] = [0.16, 0.08, 0.1];
-/// An S of two arcs from `a` up to `b` (`s_join`), or, where `b` is more than forty times as high
-/// above `a` as it is across from it, the S over forty times the step and then straight up: the
-/// profile upright at both ends either way. A step of nothing is a straight line.
-fn s_up(a: Pt, b: Pt) -> Result<Vec<El>, (f64, f64)> {
-    let (dx, dy) = ((b[0] - a[0]).abs(), b[1] - a[1]);
-    if dx == 0.0 && dy > 0.0 {
-        return Ok(vec![El::Line(a, b)]);
-    }
-    if dy > 40.0 * dx {
-        let mid = [b[0], a[1] + 40.0 * dx];
-        let s = s_join(a, mid)?;
-        return Ok(vec![s[0], s[1], El::Line(mid, b)]);
-    }
-    Ok(s_join(a, b)?.to_vec())
-}
-/// A baluster up its outside, every moulding one of the library's profiles turned: a plinth (a
-/// disc) with a torus (a quarter round, convex) on it and a cavetto (concave) rising off that into the
-/// belly; the belly, an S out from the cavetto's foot and an S in, up a long neck, to the collar;
-/// the collar, a bead between two fillets; then a cyma (an S, concave and then convex) out to
-/// the cap's abacus (a disc), and its top. Solid. Review 2's picture check: "a thin spindle with
-/// plain disc ends".
+/// A baluster's bands, from the research (R8-D1). Gibbs (1732, Plate LXII, his stoutest of five,
+/// read from the plate in eighths of the height): the plinth to 1, the base mouldings to 2.4,
+/// the belly widest at 3.2, the neck from 5 to 6, the collar to 6.7, a small ovolo to 7, the
+/// block to 8; the belly an arc about a centre near the axis and the curve in to the neck an arc
+/// about a centre level with the neck's foot, far outside, tangent to it (the plate's dotted
+/// lines; WEAK in the research's check). Ware (1902, p. 39): the base a quarter of the height
+/// and the cap a quarter, the shaft between them a cyma reversa widest a quarter up the shaft and
+/// turning half way between cap and base. Each row: the plinth's top, the base's top (the
+/// mouldings fill it, as far as they are drawn), the belly's widest, the S's turn (Ware's only),
+/// the neck's foot, the neck's top, the collar's top, the ovolo's top, as shares of the height.
+const BALUSTER_BANDS: [[f64; 8]; 2] = [
+    [1.0 / 8.0, 2.4 / 8.0, 3.2 / 8.0, f64::NAN, 5.0 / 8.0, 6.0 / 8.0, 6.7 / 8.0, 7.0 / 8.0],
+    [0.1, 0.25, 0.375, 0.5, 0.75, 0.75, 0.75 + 1.0 / 12.0, 0.75 + 2.0 / 12.0],
+];
+/// The base's mouldings, Gibbs's band in eighths of the height (an eighth of the height is the
+/// unit; the engine's own split of his 1.4, which the plate does not measure): a torus (a half
+/// round on its height) 0.4, a fillet 0.1, a scotia (Gibbs's two-centre hollow) 0.5, a fillet
+/// 0.1, an astragal (a half round) 0.3.
+const BALUSTER_BASE: [f64; 5] = [0.4, 0.1, 0.5, 0.1, 0.3];
+/// The belly's foot, where it rises off the base's astragal, as a share of the belly's radius
+/// (Gibbs's plate: 0.6 of the full breadth's half, where an arc about a centre on the axis at
+/// 3.2 eighths, its radius the belly's, meets the base mouldings' top at 2.4).
+const BALUSTER_FOOT: f64 = 0.6;
+/// A baluster up its outside: a plinth; the base's mouldings (a torus, a fillet, a scotia, a
+/// fillet and an astragal: each the library's moulding turned); the belly; the curve in to the
+/// neck (Gibbs: an arc tangent to the belly's; Ware: the upper half of a cyma reversa, turning
+/// at the middle of the height); the neck; the collar (an astragal and a fillet); a small ovolo
+/// (Gibbs's, less than a quarter round, its centre on its upper line) out to the cap's block;
+/// the block. Solid.
 struct Baluster {
     h: f64,
     rb: f64,
@@ -596,52 +714,114 @@ struct Baluster {
     bulb: (f64, f64),
 }
 fn baluster_parts(a: &Args) -> Result<Baluster, Refusal> {
-    let rb = a.f("radius");
-    let h = a.f("height_ratio") * rb;
-    let rbulb = a.f("bulb_ratio") * rb;
-    let rneck = a.f("neck_ratio") * rbulb;
-    let nums = [("radius", rb), ("height_ratio", a.f("height_ratio")), ("bulb_ratio", a.f("bulb_ratio")), ("neck_ratio", a.f("neck_ratio"))];
-    let [yp, yb, yn, ya] = BALUSTER_AT.map(|k| k * h);
-    let [bt, bc, bk] = BALUSTER_MOULDINGS.map(|k| k * rb);
-    // The plinth's torus: a quarter round (an ovolo) up from a ledge in off the plinth's edge,
-    // over to a fillet running in (the half round of a torus whose lower half the plinth holds).
-    let xt = rb - bt - 0.04 * rb;
-    let yt = yp + bt;
-    // The cavetto: a quarter round from a ledge in off the torus, up to the belly's foot.
-    let r0 = 0.45 * rbulb;
-    let xc = r0 + bc;
-    let yc = yt + bc;
-    // The collar: a fillet, a bead and a fillet over the neck's top, each a fiftieth of the height.
-    let f = 0.02 * h;
-    let (yk0, yk1) = (yn + f, yn + f + 2.0 * bk);
-    let yq = yk1 + f;
-    // The cyma out to the abacus, its foot a ledge in from the cap's edge.
-    let ra = 0.84 * rb;
-    let belly = s_up([r0, yc], [rbulb, yb]).map_err(|x| steep("belly_too_steep", "the curve out from the cavetto to the belly", x, &nums))?;
-    let neck = s_up([rbulb, yb], [rneck, yn]).map_err(|x| steep("neck_too_steep", "the curve in from the belly to the neck", x, &nums))?;
-    let cyma = s_up([rneck, yq], [ra, ya]).map_err(|x| steep("cap_too_steep", "the cyma out from the collar to the cap", x, &nums))?;
-    let mut els: Vec<(El, &'static str)> = vec![
-        (El::Line(O, [rb, 0.0]), "plinth_under"),
-        (El::Line([rb, 0.0], [rb, yp]), "plinth"),
-        (El::Line([rb, yp], [xt + bt, yp]), "plinth_top"),
-        (El::Arc { c: [xt, yp], r: bt, a: [xt + bt, yp], b: [xt, yt], ccw: true }, "torus"),
-        (El::Line([xt, yt], [xc, yt]), "fillet"),
-        (El::Arc { c: [xc, yc], r: bc, a: [xc, yt], b: [r0, yc], ccw: false }, "cavetto"),
-    ];
-    els.extend(belly.into_iter().map(|e| (e, "belly")));
-    els.extend(neck.into_iter().map(|e| (e, "neck")));
-    els.extend([
-        (El::Line([rneck, yn], [rneck, yk0]), "collar"),
-        (El::Arc { c: [rneck, yk0 + bk], r: bk, a: [rneck, yk0], b: [rneck, yk1], ccw: true }, "bead"),
-        (El::Line([rneck, yk1], [rneck, yq]), "collar"),
-    ]);
-    els.extend(cyma.into_iter().map(|e| (e, "cyma")));
-    els.extend([(El::Line([ra, ya], [rb, ya]), "cap_under"), (El::Line([rb, ya], [rb, h]), "abacus"), (El::Line([rb, h], [0.0, h]), "top")]);
-    // (Every moulding has room at every argument: the cavetto's foot is at most 0.53 of the
-    // plinth's radius and the torus's back at 0.80; the collar's bead stands out to at most 0.80
-    // and the abacus's ledge is at 0.84. Each S rises more than its step across everywhere in
-    // the ranges, and one gentler than forty to one goes straight up after: no refusal.)
-    Ok(Baluster { h, rb, els, bulb: (rbulb, yb) })
+    let h = a.f("height");
+    let rb = 0.5 * a.f("breadth_ratio") * h;
+    let n = a.f("neck_ratio") * rb;
+    let pat = a.f("pattern") as usize - 1;
+    let [yp, ybase, yb, yi, yn0, yn1, yk, yo] = BALUSTER_BANDS[pat].map(|k| k * h);
+    let mut els: Vec<(El, &'static str)> = vec![(El::Line(O, [rb, 0.0]), "plinth_under"), (El::Line([rb, 0.0], [rb, yp]), "plinth")];
+    // The base's mouldings, in a unit of Gibbs's eighth of the height, made smaller where the
+    // band or the breadth is (the engine's own): so that they fill Ware's band, and project
+    // inside the plinth of a slender baluster.
+    let total: f64 = BALUSTER_BASE.iter().sum();
+    let mu = ((ybase - yp) / total).min(rb);
+    let [ht, hf1, hs, hf2, ha] = BALUSTER_BASE.map(|k| k * mu);
+    // The torus: a half round on its height (Gibbs), seated so that its centre stands four fifths
+    // of its radius over the plinth (the engine's own: a round resting on the plinth at its very
+    // foot would meet it in a cusp), its face at 0.95 of the plinth's radius.
+    let rt = ht / 1.8;
+    let xt = 0.95 * rb - rt;
+    let mut y = yp;
+    els.push((El::Line([rb, y], [xt + 0.6 * rt, y]), "plinth_top"));
+    els.push((El::Arc { c: [xt, y + 0.8 * rt], r: rt, a: [xt + 0.6 * rt, y], b: [xt, y + ht], ccw: true }, "torus"));
+    y += ht;
+    // A fillet up the torus's back, a ledge in to the scotia.
+    els.push((El::Line([xt, y], [xt, y + hf1]), "fillet"));
+    y += hf1;
+    let xbs = xt - hf1;
+    els.push((El::Line([xt, y], [xbs, y]), "fillet"));
+    // The scotia (Gibbs, p. 20): its small circle's radius three sevenths of its height, its
+    // centre that far under its top; its large arc about a point A three sevenths of the height
+    // out from it and a seventh over the top, of radius 8/7 of the height; the two tangent where
+    // the line from A through the small centre meets the small circle.
+    let (r1, r2) = (3.0 / 7.0 * hs, 8.0 / 7.0 * hs);
+    let xc = xbs - 3.0 / 7.0 * hs;
+    let (cs, ca) = ([xc, y + hs - r1], [xbs, y + hs + hs / 7.0]);
+    let e = add(cs, scale(unit(sub(cs, ca)), r1));
+    els.push((El::Arc { c: ca, r: r2, a: [xbs, y], b: e, ccw: false }, "scotia"));
+    els.push((El::Arc { c: cs, r: r1, a: e, b: [xc, y + hs], ccw: false }, "scotia"));
+    y += hs;
+    let xf2 = xc + hf2;
+    els.push((El::Line([xc, y], [xf2, y]), "fillet"));
+    els.push((El::Line([xf2, y], [xf2, y + hf2]), "fillet"));
+    y += hf2;
+    // The astragal: a half round, its back the further out of the fillet's face and the belly's
+    // foot, so that it is met running out below and left running in above.
+    let x0 = BALUSTER_FOOT * rb;
+    let xa = xf2.max(x0);
+    if xa > xf2 {
+        els.push((El::Line([xf2, y], [xa, y]), "astragal_ledge"));
+    }
+    els.push((El::Arc { c: [xa, y + 0.5 * ha], r: 0.5 * ha, a: [xa, y], b: [xa, y + ha], ccw: true }, "astragal"));
+    y += ha;
+    // The belly: an arc from its foot, upright at its widest. (Its rise is always more than its
+    // step out, so it turns by less than a quarter: the rise is at least a tenth of the height
+    // over Gibbs's bands and an eighth over Ware's, the step at most 0.4 of 0.225 of it.)
+    if xa > x0 {
+        els.push((El::Line([xa, y], [x0, y]), "belly_foot"));
+    }
+    let rho = ((rb - x0) * (rb - x0) + (yb - y) * (yb - y)) / (2.0 * (rb - x0));
+    let cb = [rb - rho, yb];
+    els.push((El::Arc { c: cb, r: rho, a: [x0, y], b: [rb, yb], ccw: true }, "belly"));
+    // In to the neck.
+    // Gibbs: an arc about a centre level with the neck's foot, outside, tangent to the belly's:
+    // its radius `(d² + Δ² − ρ²) / 2 (ρ − d)`, `d` the neck's reach past the belly's centre and
+    // `Δ` the rise between the two centres. On a baluster more slender than about a fifth the
+    // belly's circle is so large that the neck's foot lies inside it and no such arc exists;
+    // there the curve in is an S of two equal arcs, upright at both ends (the engine's own).
+    let (d, dy) = (n - cb[0], yn0 - cb[1]);
+    let rc = (d * d + dy * dy - rho * rho) / (2.0 * (rho - d));
+    if pat == 0 && (rc.is_nan() || rc <= 0.0) {
+        let s = s_join([rb, yb], [n, yn0]).map_err(|x| steep("neck_too_steep", "the curve in from the belly to the neck", x, &[("height", h), ("breadth_ratio", a.f("breadth_ratio")), ("neck_ratio", a.f("neck_ratio"))]))?;
+        els.push((s[0], "belly"));
+        els.push((s[1], "neck_hollow"));
+    } else if pat == 0 {
+        let cc = [n + rc, yn0];
+        let t = add(cb, scale(unit(sub(cc, cb)), rho));
+        els.push((El::Arc { c: cb, r: rho, a: [rb, yb], b: t, ccw: true }, "belly"));
+        els.push((El::Arc { c: cc, r: rc, a: t, b: [n, yn0], ccw: false }, "neck_hollow"));
+    } else {
+        // Ware: the S from the widest to the neck's foot, upright at both, turning at `yi`: two
+        // arcs turning one angle `θ`, `tan(θ/2)` the step in over the rise, their radii the rises
+        // below and above the turn over `sin θ`.
+        let th = 2.0 * atan2(rb - n, yn0 - yb);
+        let st = sin(th);
+        let (q1, q2) = ((yi - yb) / st, (yn0 - yi) / st);
+        let ct = cos(th);
+        let m = [rb - q1 * (1.0 - ct), yi];
+        els.push((El::Arc { c: [rb - q1, yb], r: q1, a: [rb, yb], b: m, ccw: true }, "belly"));
+        els.push((El::Arc { c: [n + q2, yn0], r: q2, a: m, b: [n, yn0], ccw: false }, "neck_hollow"));
+    }
+    if yn1 > yn0 {
+        els.push((El::Line([n, yn0], [n, yn1]), "neck"));
+    }
+    // The collar: a ledge out from the neck, an astragal (a half round, two sevenths of the band
+    // tall, as Gibbs's plate) and a fillet up from its back; then the ovolo out to the block's
+    // underside.
+    let xk = n + 0.25 * (rb - n);
+    let rk = (2.0 / 7.0 * (yk - yn1)).min(0.3 * (rb - n));
+    els.push((El::Line([n, yn1], [xk, yn1]), "collar_ledge"));
+    els.push((El::Arc { c: [xk, yn1 + rk], r: rk, a: [xk, yn1], b: [xk, yn1 + 2.0 * rk], ccw: true }, "collar"));
+    els.push((El::Line([xk, yn1 + 2.0 * rk], [xk, yk]), "collar_fillet"));
+    let xf = xk;
+    // The ovolo (Gibbs, p. 9): from the fillet's top to its upper line, projecting four fifths
+    // of its height (the engine's own: less than a quarter round, as Gibbs makes it), its centre
+    // where the chord's perpendicular bisector meets its upper line.
+    let (ho, wo) = (yo - yk, (0.8 * (yo - yk)).min(0.9 * (rb - xf)));
+    let co = [xf + (wo * wo - ho * ho) / (2.0 * wo), yo];
+    els.push((El::Arc { c: co, r: (wo * wo + ho * ho) / (2.0 * wo), a: [xf, yk], b: [xf + wo, yo], ccw: true }, "ovolo"));
+    els.extend([(El::Line([xf + wo, yo], [rb, yo]), "cap_under"), (El::Line([rb, yo], [rb, h]), "abacus"), (El::Line([rb, h], [0.0, h]), "top")]);
+    Ok(Baluster { h, rb, els, bulb: (rb, yb) })
 }
 fn baluster_geom(a: &Args) -> Result<Geom, Refusal> {
     turned_els(&baluster_parts(a)?.els)
@@ -1111,12 +1291,10 @@ pub(crate) const FORMS: &[Form] = &[
     solid!("rounded_cylinder", Cylinder, "a cylinder with its two rims rounded to a true radius (a puck, a coin, a button, a cushion)", STANDS, P_RCYL, curved: true, kin: &["circle"], rcyl_geom, rcyl_closed, rcyl_anchors),
     solid!("chamfered_box", Block, "a box with every edge cut at 45 degrees and a triangle at each corner (the bevelled cube of modelling tools)", STANDS, P_CBOX, curved: false, kin: &["rectangle"], cbox_geom, cbox_closed, cbox_anchors),
     solid!("stairs", Stair, "a straight flight of steps rising along +x, solid down to the floor", "the middle of its foot, on y = 0", P_STAIRS, curved: false, kin: &["stair_profile"], stairs_geom, stairs_closed, stairs_anchors),
-    solid!("cup", Vessel, "a drinking cup, a beaker with no handle: hollow, open at the top, a floor and a wall of one thickness measured across it, straight or tapered (wider than tall, a bucket or a pot: radius 0.4, top 0.45, height 0.5)", STANDS, P_CUP, curved: true, kin: &["u_section"], cup_geom, cup_closed, cup_anchors),
-    solid!("bell", Vessel, "a hollow bell open below: from the lip a sound bow rounding in and a flare curving in to the waist (an S), a round shoulder and a flat crown, its wall one thickness", "the middle of the mouth, on y = 0", P_BELL, curved: true, kin: &[], bell_geom, super::none, bell_anchors),
-    solid!("goblet", Vessel, "a goblet: a hollow half-ball cup on a stem and a round foot", STANDS, P_GOBLET, curved: true, kin: &[], goblet_geom, super::none, goblet_anchors),
+    solid!("bell", Vessel, "a tower bell on Grimthorpe's construction: the inside a quarter ellipse from the lip to the shoulder, the outside a lip arc, a thick sound bow and a second ellipse up the waist, a crown arc about the mouth's middle; hollow, open below", "the middle of the mouth, on y = 0", P_BELL, curved: true, kin: &[], bell_geom, super::none, bell_anchors),
     solid!("bottle", Vessel, "a hollow bottle open at the mouth: a straight body, a shoulder curving in to the neck (an S, smooth at both ends), a neck and a lip ring; its wall one thickness", STANDS, P_BOTTLE, curved: true, kin: &[], bottle_geom, super::none, bottle_anchors),
     solid!("vase", Vessel, "a hollow vase open at the mouth: a foot, a waist, a belly, a neck and a lip flaring out, every join smooth; its wall one thickness down to a floor at the waist", STANDS, P_VASE, curved: true, kin: &[], vase_geom, super::none, vase_anchors),
-    solid!("baluster", Lathe, "a turned baluster (a balustrade's post, a table's leg): a plinth with a torus and a cavetto, a full belly low down, a long neck, a collar bead, a cyma out to the cap's block", STANDS, P_BALUSTER, curved: true, kin: &[], baluster_geom, super::none, baluster_anchors),
+    solid!("baluster", Lathe, "a turned baluster (a balustrade's post, a table's leg) on Gibbs's bands or Ware's: a plinth, a torus, a scotia and an astragal, a full belly low down, the neck, a collar, an ovolo and the cap's block", STANDS, P_BALUSTER, curved: true, kin: &[], baluster_geom, super::none, baluster_anchors),
     solid!("mushroom", Lathe, "a mushroom: a stem under a spherical cap", STANDS, P_MUSHROOM, curved: true, kin: &[], mushroom_geom, mushroom_closed, mushroom_anchors),
     solid!("crystal", Crystal, "a crystal: a prism on a regular polygon with a pyramid on its top and, if asked, under its foot", "its lowest point, on y = 0", P_CRYSTAL, curved: false, kin: &["regular_polygon"], crystal_geom, crystal_closed, crystal_anchors),
     solid!("gem", Crystal, "a cut stone: a flat table, a crown of triangles, an upright girdle band (or a knife edge) and a pointed pavilion, every facet flat", "the pavilion's point, on y = 0", P_GEM, curved: false, kin: &["regular_polygon"], gem_geom, gem_closed, gem_anchors),
@@ -1130,12 +1308,6 @@ pub(crate) const ALIASES: &[Alias] = &[
     alias!("beveled_box", Solid, "chamfered_box", "a chamfered box", &[]),
     alias!("staircase", Solid, "stairs", "a flight of stairs", &[]),
     alias!("steps", Solid, "stairs", "a flight of stairs", &[]),
-    alias!("bucket", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("pail", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("tumbler", Solid, "cup", "a cup", &[]),
-    alias!("flowerpot", Solid, "cup", "a cup wider at its rim", &[]),
-    alias!("chalice", Solid, "goblet", "a goblet", &[]),
-    alias!("wine_glass", Solid, "goblet", "a goblet", &[]),
     alias!("urn", Solid, "vase", "a vase", &[]),
     alias!("toadstool", Solid, "mushroom", "a mushroom", &[]),
     alias!("gemstone", Solid, "gem", "a cut stone", &[]),
@@ -1210,39 +1382,56 @@ mod tests {
             joins("vase", &v.outer, &[true; 9]);
         }
         let b = baluster_parts(&args("baluster", &[])).unwrap();
-        // The plinth's foot, side and ledge meet at corners, and so do the torus and the ledge;
-        // then smooth up to the collar's bead, whose ends are corners; smooth up the cyma; corners
-        // at the cap's ledge, side and top.
-        let smooth = [false, false, false, true, true, true, true, true, true, true, false, false, true, true, false, false, false];
+        // Gibbs's: the plinth's foot, side and top, the torus and its fillet meet at corners; the
+        // ledge runs smooth into the scotia's large arc, that into its small one and on into the
+        // upper fillet's ledge; the astragal's ledge into it; the belly's two arcs, the hollow in
+        // to the neck and the neck are smooth; the collar's ledge into its astragal; the rest
+        // corners.
+        let smooth = [false, false, false, false, false, true, true, true, false, false, true, false, true, true, true, false, true, false, false, false, false, false];
         let els: Vec<El> = b.els.iter().map(|e| e.0).collect();
         assert_eq!(els.len(), smooth.len() + 1);
         joins("baluster", &els, &smooth);
+        // Ware's: every join meets, and the belly's S turns smooth into the neck.
+        let b = baluster_parts(&args("baluster", &[("pattern", 2.0), ("breadth_ratio", 1.0 / 3.0)])).unwrap();
+        let els: Vec<El> = b.els.iter().map(|e| e.0).collect();
+        let s = b.els.iter().position(|e| e.1 == "neck_hollow").unwrap();
+        let mut smooth = vec![false; els.len() - 1];
+        smooth[s - 2] = true;
+        smooth[s - 1] = true;
+        joins("Ware's baluster", &els, &smooth);
         let b = bell_parts(&args("bell", &[])).unwrap();
-        joins("bell", &b.outer, &[true, true, true]);
-        // The S itself, any way round.
-        for (a, z) in [([1.0, 0.0], [0.4, 2.0]), ([0.4, 0.0], [1.0, 0.6]), ([0.2, 1.0], [0.3, 3.5])] {
-            let s = s_join(a, z).unwrap();
-            joins("an S", &s, &[true]);
-            assert!(dist(start(s[0]), a) == 0.0 && dist(s[1].end(), z) == 0.0);
-            assert!(heading(s[0], false)[1] == 1.0 && heading(s[1], true)[1] == 1.0, "upright at both ends");
+        // The outside is smooth from the lip's arc to the waist's top (the corner is the crown's
+        // shoulder); the inside from the lip to the shoulder.
+        let mut smooth = vec![true; b.outer.len() - 1];
+        *smooth.last_mut().unwrap() = false;
+        joins("bell", &b.outer, &smooth);
+        let mut smooth = vec![true; b.inner.len() - 1];
+        *smooth.last_mut().unwrap() = false;
+        joins("bell inside", &b.inner, &smooth);
+        // A biarc meets its ends along their tangents, and its two arcs meet with one tangent.
+        for (p0, t0, p1, t1) in [([0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]), ([0.0, 0.0], unit([1.0, 2.0]), [1.0, 3.0], unit([-1.0, 2.0])), ([0.5, 0.1], [0.0, 1.0], [0.2, 0.9], [0.0, 1.0])] {
+            let s = biarc(p0, t0, p1, t1);
+            joins("a biarc", &s, &[true]);
+            assert!(dist(start(s[0]), p0) == 0.0 && dist(s[1].end(), p1) == 0.0);
+            let (h0, h1) = (heading(s[0], false), heading(s[1], true));
+            assert!(dist(h0, t0) < 1e-12 && dist(h1, t1) < 1e-12, "{h0:?} {h1:?}");
         }
-        // The bell's S of unequal arcs: smooth, upright at both ends, its radii in the share
-        // asked, and the same as the equal S at a half.
-        for (a, z) in [([1.0, 0.0], [0.4, 2.0]), ([0.4, 0.0], [1.0, 0.6]), ([0.5, 0.0], [0.275, 0.525])] {
-            for f in [0.1, 0.3, 0.5, 0.9] {
-                let s = s_share(a, z, f).unwrap();
-                joins("an S of a share", &s, &[true]);
-                assert!(dist(start(s[0]), a) == 0.0 && dist(s[1].end(), z) == 0.0);
-                assert!((heading(s[0], false)[1] - 1.0).abs() < 1e-15 && (heading(s[1], true)[1] - 1.0).abs() < 1e-15, "upright at both ends");
-                let (El::Arc { r: r1, .. }, El::Arc { r: r2, .. }) = (s[0], s[1]) else { panic!() };
-                assert!((r1 / (r1 + r2) - f).abs() < 1e-12, "{f}: {r1} {r2}");
-                if f == 0.5 {
-                    let e = s_join(a, z).unwrap();
-                    let (El::Arc { r: q, .. }, El::Arc { r: p, .. }) = (e[0], e[1]) else { panic!() };
-                    assert!((q - r1).abs() <= 1e-12 * q && (p - r2).abs() <= 1e-12 * p);
-                }
+        // The bell's ellipses in biarcs stand off the true ellipse by under 1e-4 of its longer
+        // half axis (Grimthorpe's 14 by 6 and 11 by 5.4; and 30 by 2, far past any bell's).
+        for (ax, ay) in [(6.0, 14.0), (2.0, 30.0), (5.4, 11.0)] {
+            let els = ellipse_biarcs([12.0, ay], ax, ay, 0.0, 0.5 * PI);
+            let mut worst: f64 = 0.0;
+            for p in sample(&els, 64) {
+                let (u, v) = ((p[0] - 12.0) / ax, (p[1] - ay) / ay);
+                // The distance to first order: F / |grad F| for F = u² + v² − 1.
+                let g = (4.0 * (u * u / (ax * ax) + v * v / (ay * ay))).sqrt();
+                worst = worst.max((u * u + v * v - 1.0).abs() / g);
             }
+            // (At 15 to 1, which the bell's ranges reach (their narrowest sweep is about 18 to
+            // 1), the biarcs at even steps of the parameter stand off it by 1.3e-3 of the half
+            // axis.)
+            let bound = if ax.max(ay) / ax.min(ay) > 10.0 { 2e-3 } else { 1e-4 };
+            assert!(worst < bound * ax.max(ay), "{ax} by {ay}: {worst}");
         }
-        assert!(s_share([1.0, 0.0], [0.4, 0.5], 0.3).is_err() && s_share([1.0, 0.0], [0.99, 1.0], 0.3).is_err());
     }
 }

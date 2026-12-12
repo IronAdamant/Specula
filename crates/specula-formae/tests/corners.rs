@@ -309,6 +309,13 @@ fn solids(n_sets: usize, least: usize) {
                     Ok(c) if (c.points, c.parts) == (b.points.len() as u64, b.faces.len() as u64) => {}
                     other => gather(&mut faults, w.name(), format!("{what}: counted {other:?}, built {} points, {} faces", b.points.len(), b.faces.len())),
                 }
+                // No face turned in (each face asks the whole surface: at one detail a set).
+                if detail == 9 {
+                    let folds = b.face_turned_in();
+                    if !(folds.holds() && folds.diagnostic_clean()) {
+                        gather(&mut faults, w.name(), format!("{what}: the fold check: {folds:?}"));
+                    }
+                }
                 // The same again is the same.
                 if s.build(detail).ok() != Some(Built::Mesh(b.clone())) {
                     gather(&mut faults, w.name(), format!("{what}: built twice, not the same"));
@@ -378,8 +385,10 @@ fn solids(n_sets: usize, least: usize) {
                         }
                     }
                 }
-                // It stands on y = 0.
-                if o.lo[1].abs() > 2.0 * h + hair {
+                // It stands on y = 0 (a vessel's handle excepted: a part of its own, built in the
+                // body's frame where it is set on the wall).
+                let handle = given.iter().any(|g| g.0 == "part" && g.1 > 0.0) || w.form.name == "handle";
+                if !handle && o.lo[1].abs() > 2.0 * h + hair {
                     gather(&mut faults, w.name(), format!("{what}: its lowest point is at y = {} (error {h})", o.lo[1]));
                 }
                 // A ball's points lie on the ball, and no face sinks deeper than the error.

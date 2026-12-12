@@ -764,6 +764,9 @@ fn t6_names_are_sound() {
                     let p = f.param(n).unwrap_or_else(|| panic!("{} fixes {n}, which {} has not", a.name, f.name));
                     assert!(*v >= p.min && *v <= p.max && (!p.integer || floor(*v) == *v), "{}: {n} = {v} out of range", a.name);
                 }
+                Set::NotTaken(n) => {
+                    assert!(f.param(n).is_some(), "{} does not take {n}, which {} has not", a.name, f.name);
+                }
                 Set::Tie { name, targets, .. } => {
                     assert!(snake(name) && !targets.is_empty(), "{}", a.name);
                     let first = f.param(targets[0]).unwrap();
@@ -910,8 +913,8 @@ const PINNED: u64 = 0x5828_3630_0961_f0e0;
 #[test]
 fn t8_stage_4_builds_are_pinned() {
     let names = [
-        "cavetto", "cyma_recta", "cyma_reversa", "bead", "arch_portal", "stair_profile", "grate", "truss", "banner", "leaf", "koch_snowflake", "sierpinski_carpet", "rounded_cylinder", "chamfered_box", "stairs", "cup",
-        "bell", "goblet", "bottle", "vase", "baluster", "mushroom", "crystal", "gem", "chain_link",
+        "cavetto", "cyma_recta", "cyma_reversa", "bead", "arch_portal", "stair_profile", "grate", "truss", "banner", "leaf", "koch_snowflake", "sierpinski_carpet", "rounded_cylinder", "chamfered_box", "stairs", "tumbler", "beaker", "mug", "cup",
+        "bell", "goblet", "bottle", "vase", "baluster", "mushroom", "crystal", "gem", "chain_link", "bowl", "dish", "jug", "jar", "handle",
     ];
     let bytes_of = |name: &str, d: u32| {
         let b = Spec::new(name, None, &[]).unwrap().build(d).unwrap();
@@ -932,22 +935,70 @@ fn t8_stage_4_builds_are_pinned() {
         bytes
     };
     let mut all = Vec::new();
+    let mut each = Vec::new();
     for name in names {
+        let mut mine = Vec::new();
         for d in [33, DETAIL_DEFAULT] {
             let once = bytes_of(name, d);
             assert_eq!(once, bytes_of(name, d), "{name} at {d}: two builds differ");
-            all.extend(once);
+            mine.extend(once);
         }
+        each.push((name, specula_core::hash::hash_bytes(&mine)));
+        all.extend(mine);
     }
+    // Each form's own pin, so that a change to one form is seen to move that form's bytes and no
+    // other's (the round on the research's numbers, 2026-11-28).
+    let moved: Vec<String> = each.iter().filter(|(n, h)| PINNED_4_EACH.iter().find(|p| p.0 == *n).map(|p| p.1) != Some(*h)).map(|(n, h)| format!("(\"{n}\", {h:#018x})")).collect();
+    assert!(moved.is_empty(), "these stage 4 builds moved: {}", moved.join(", "));
     let h = specula_core::hash::hash_bytes(&all);
     assert_eq!(h, PINNED_4, "the stage 4 builds moved: hash {h:#018x}");
 }
+/// Each stage 4 form's own bytes at its defaults, at details 33 and the default.
+const PINNED_4_EACH: &[(&str, u64)] = &[
+    ("cavetto", 0x08af0a031cd810bc),
+    ("cyma_recta", 0xf85a4c0a14ab8cf6),
+    ("cyma_reversa", 0xe49814eb5a1d65a8),
+    ("bead", 0x9ae32148e83a683c),
+    ("arch_portal", 0xda70d737f146e19e),
+    ("stair_profile", 0xccf9f4222da41ca8),
+    ("grate", 0x8a0cc7b7f78004b4),
+    ("truss", 0x404ee6f54491702a),
+    ("banner", 0xf650cbae53595abb),
+    ("leaf", 0x7f41ea1c031aeb6a),
+    ("koch_snowflake", 0x9130e60003f5cecc),
+    ("sierpinski_carpet", 0x8fa539b4b6bb58f6),
+    ("rounded_cylinder", 0x047c8e6edb5fd33b),
+    ("chamfered_box", 0x1eaf1c461b6e24e8),
+    ("stairs", 0x897f0678b31153d5),
+    ("tumbler", 0x0a9be2fbaa7e93a6),
+    ("beaker", 0x948edce83f8c7b16),
+    ("mug", 0xb8d12669acb0a59f),
+    ("cup", 0xe2be0ad53fb512c9),
+    ("bell", 0x4be1831ec40169a8),
+    ("goblet", 0xc560601f2c279e28),
+    ("bottle", 0x0cfbe650692a5cc6),
+    ("vase", 0xd0da604dd8390d4f),
+    ("baluster", 0xa59c86b33c149b10),
+    ("mushroom", 0x423e8256299abf48),
+    ("crystal", 0xfaccae7007c7be10),
+    ("gem", 0xd12470b5edb987dd),
+    ("chain_link", 0x951ce9e854454ad6),
+    ("bowl", 0x78c2836a81bb4036),
+    ("dish", 0xe45e735498c0cb7a),
+    ("jug", 0x8f5b6ec4d8770935),
+    ("jar", 0xf2f506d3fa1beffa),
+    ("handle", 0x4bf2754e8b930bd6),
+];
 /// (Moved in round 2 of stage 4: the grate and the truss have points on their borders, the cup its
 /// wall across, the bell, the bottle, the vase, the baluster and the leaf are remade, the gem has
 /// a girdle band and the bead is a form of its own. Moved in round 3: the bell's flare is an S
 /// from an upright lip, the baluster is moulded, the cup's defaults are a drinking cup and the
-/// leaf rounds into its stalk.)
-const PINNED_4: u64 = 0xfdc4_a4c6_e7c2_188e;
+/// leaf rounds into its stalk. Moved on 2026-11-28, the research's round: the bell is Grimthorpe's
+/// (R8-D2); then the baluster is Gibbs's or Ware's and the cavetto and the cymas Gibbs's (R8-D1); then the
+/// cup and the goblet are remade on R8-D3, and the tumbler, the beaker and the mug join them.)
+/// Moved again the same day by the bowl, the dish, the jug, the jar and the handle joining the list;
+/// no form already in it moved.
+const PINNED_4: u64 = 0x69dd6ed46b69ca37;
 
 // ---------------------------------------------------------------- particular checks
 

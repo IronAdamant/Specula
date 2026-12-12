@@ -26,12 +26,19 @@ fn refused(name: &str, kind: Kind, given: &[(&str, f64)], rule: &str) {
 #[test]
 fn every_new_rule_is_refused_with_its_numbers() {
     use Kind::{Plane, Solid};
-    refused("cavetto", Plane, &[("width", 0.1), ("height", 0.1), ("radius", 0.1)], "radius_past_the_flats");
-    refused("cyma_recta", Plane, &[("width", 0.05), ("height", 0.1), ("fillet", 0.01)], "taller_than_wide");
-    refused("cyma_recta", Plane, &[("width", 6.0), ("height", 0.1), ("fillet", 0.01)], "too_flat_for_its_arcs");
+    refused("cavetto", Plane, &[("width", 0.2), ("height", 0.1)], "wider_than_tall");
+    refused("ovolo", Plane, &[("width", 0.2), ("height", 0.1)], "wider_than_tall");
+    refused("cavetto", Plane, &[("width", 0.001), ("height", 0.1)], "too_tall_for_its_cove");
+    refused("ovolo", Plane, &[("width", 0.001), ("height", 0.1)], "too_tall_for_its_round");
+    refused("torus_moulding", Plane, &[("width", 0.01), ("height", 0.1)], "narrower_than_its_round");
+    refused("scotia", Plane, &[("height", 0.05), ("fillet", 0.03)], "fillets_past_the_height");
+    refused("scotia", Plane, &[("width", 0.02), ("height", 0.1), ("fillet", 0.005)], "deeper_than_its_width");
+    refused("astragal", Plane, &[("width", 0.005), ("height", 0.03)], "narrower_than_its_bead");
+    refused("cyma_recta", Plane, &[("width", 0.05), ("height", 0.1), ("fillet", 0.01)], "leans_past_upright");
+    refused("cyma_recta", Plane, &[("width", 6.0), ("height", 0.1), ("fillet", 0.01)], "dips_under_level");
     refused("cyma_recta", Plane, &[("width", 0.1), ("height", 0.1), ("fillet", 0.1)], "fillet_past_the_profile");
-    refused("cyma_reversa", Plane, &[("width", 0.12), ("height", 0.1), ("fillet", 0.01)], "wider_than_tall");
-    refused("cyma_reversa", Plane, &[("width", 0.01), ("height", 6.0), ("fillet", 0.001)], "too_tall_for_its_arcs");
+    refused("cyma_reversa", Plane, &[("width", 0.3), ("height", 0.1), ("fillet", 0.01)], "dips_under_level");
+    refused("cyma_reversa", Plane, &[("width", 0.01), ("height", 6.0), ("fillet", 0.001)], "leans_past_upright");
     refused("arch_portal", Plane, &[("width", 1.0), ("opening", 1.0)], "opening_wider_than_the_wall");
     refused("arch_portal", Plane, &[("height", 2.0), ("spring", 1.6), ("opening", 1.0)], "opening_taller_than_the_wall");
     refused("grate", Plane, &[("width", 1.0), ("columns", 8.0), ("bar", 0.12)], "bars_fill_the_grate");
@@ -39,16 +46,13 @@ fn every_new_rule_is_refused_with_its_numbers() {
     refused("truss", Plane, &[("length", 4.0), ("bays", 100.0), ("bar", 0.05)], "bars_fill_a_bay");
     refused("banner", Plane, &[("length", 1.0), ("notch", 1.0)], "notch_past_the_hoist");
     refused("rounded_cylinder", Solid, &[("height", 0.2), ("fillet", 0.1)], "fillet_past_the_flats");
-    refused("cup", Solid, &[("height", 0.5), ("floor", 0.5)], "floor_over_the_rim");
-    refused("cup", Solid, &[("radius", 0.4), ("top", 0.45), ("wall", 0.45)], "wall_fills_the_cup");
-    refused("bell", Solid, &[("waist_ratio", 0.95), ("flare_ratio", 0.05 / 0.75), ("wall", 0.05)], "wall_past_the_sound_bow");
-    refused("bell", Solid, &[("flare_ratio", 0.9), ("shoulder_ratio", 0.95)], "shoulder_under_the_flare");
-    refused("bell", Solid, &[("shoulder_ratio", 0.05), ("wall", 0.025)], "wall_past_the_shoulder");
-    refused("bell", Solid, &[("height_ratio", 0.6), ("flare_ratio", 0.5)], "flare_too_shallow");
-    // A flare 51 times as tall as its step (review 3, finding 6) is too steep, not too shallow.
-    refused("bell", Solid, &[("waist_ratio", 0.95), ("flare_ratio", 0.85), ("height_ratio", 3.0), ("shoulder_ratio", 0.05), ("wall", 0.01)], "flare_too_steep");
-    refused("goblet", Solid, &[("radius", 0.04), ("stem", 0.04)], "stem_wider_than_cup_or_foot");
-    refused("goblet", Solid, &[("wall", 0.0001), ("stem", 0.01)], "wall_too_thin_over_the_stem");
+    refused("tumbler", Solid, &[("height_ratio", 1.2), ("floor", 0.5)], "floor_over_the_rim");
+    refused("tumbler", Solid, &[("wall", 0.05)], "wall_fills_the_vessel");
+    for (given, rule, _) in BELL_REFUSALS {
+        refused("bell", Solid, given, rule);
+    }
+    refused("goblet", Solid, &[("stem_diameter_ratio", 0.5), ("foot_ratio", 0.4)], "stem_wider_than_cup_or_foot");
+    refused("goblet", Solid, &[("turn_ratio", 0.05)], "turns_past_level");
     refused("bottle", Solid, &[("height_ratio", 3.0), ("neck_length_ratio", 0.6), ("shoulder_ratio", 10.0)], "neck_and_shoulder_over_the_height");
     refused("bottle", Solid, &[("wall", 0.02)], "wall_fills_the_neck");
     refused("vase", Solid, &[("wall", 0.05)], "wall_fills_the_vase");
@@ -81,12 +85,12 @@ fn volumes_against_their_own_integrals() {
     let (rr, h, f) = (0.5, 0.2, 0.05);
     let round = |y: f64| rr - f + (f * f - (y - f) * (y - f)).max(0.0).sqrt();
     close("rounded_cylinder", vol("rounded_cylinder"), disc(&round, 0.0, f) + PI * rr * rr * (h - 2.0 * f) + disc(&round, 0.0, f));
-    // The cup: radius 0.032, top 0.04, height 0.1, wall 0.003, floor 0.006.
-    let (r, t, hh, w, fl) = (0.032, 0.04, 0.1, 0.003, 0.006);
+    // The tumbler: diameter 0.075, height 1.21 of it, the base 0.8 of it, wall 0.003, floor 0.006.
+    let (r, t, hh, w, fl) = (0.03, 0.0375, 1.21 * 0.075, 0.003, 0.006);
     let outer = |y: f64| r + (t - r) * y / hh;
     // The inside: the outside's line moved `w` across it, so `w L / h` in, level.
     let inner = |y: f64| outer(y) - w * ((t - r) * (t - r) + hh * hh).sqrt() / hh;
-    close("cup", vol("cup"), disc(&outer, 0.0, hh) - disc(&inner, fl, hh));
+    close("tumbler", vol("tumbler"), disc(&outer, 0.0, hh) - disc(&inner, fl, hh));
     // The mushroom: stem 0.02 to 0.06, a cap of radius 0.06 and height 0.04.
     let (s, hs, c, hc) = (0.02, 0.06, 0.06, 0.04);
     let rho = (c * c + hc * hc) / (2.0 * hc);
@@ -289,24 +293,93 @@ fn the_leaf_builds_every_draw_it_built_before_its_round() {
     assert!(built >= 444, "{built} of 498 built");
 }
 
-/// The bell's flare is refused as too shallow or too steep by which side of the S's range it
-/// falls, and each refusal's advice, taken, builds (review 3 of stage 4, finding 6).
+/// Each of the bell's refusals, the arguments that reach it, and the change its advice names
+/// (the first it names) that builds.
+type Advised = (&'static [(&'static str, f64)], &'static str, (&'static str, f64));
+const BELL_REFUSALS: &[Advised] = &[
+    (&[("sweep_ratio", 0.3), ("shoulder_diameter_ratio", 0.15)], "sweep_too_short", ("sweep_ratio", 0.55)),
+    (&[("sweep_ratio", 0.9165), ("shoulder_diameter_ratio", 0.7057), ("crown_ratio", 1.2526), ("sound_bow_ratio", 0.126), ("waist_thickness_ratio", 0.0191)], "sound_bow_past_its_line", ("sound_bow_ratio", 1.0 / 13.0)),
+    (&[("sweep_ratio", 1.2254), ("shoulder_diameter_ratio", 0.3539), ("crown_ratio", 1.4), ("sound_bow_ratio", 0.0272), ("waist_thickness_ratio", 0.0649)], "sound_bow_off_the_outer_sweep", ("sweep_ratio", 0.9)),
+    (&[("crown_ratio", 0.5)], "crown_under_the_sweep", ("crown_ratio", 17.0 / 24.0)),
+    (&[("sweep_ratio", 1.1741), ("shoulder_diameter_ratio", 0.173), ("crown_ratio", 2.3353), ("sound_bow_ratio", 0.0539), ("waist_thickness_ratio", 0.0147)], "wall_crosses_itself", ("sweep_ratio", 0.9)),
+];
+
+/// Each of the bell's refusals is reached, and the first change its advice names builds.
 #[test]
-fn a_bells_flare_refusals_advise_what_mends_them() {
-    let shallow: &[(&str, f64)] = &[("height_ratio", 0.6), ("flare_ratio", 0.5)];
-    let steep: &[(&str, f64)] = &[("waist_ratio", 0.95), ("flare_ratio", 0.85), ("height_ratio", 3.0), ("shoulder_ratio", 0.05), ("wall", 0.01)];
-    for (given, rule, words, mended) in [
-        (shallow, "flare_too_shallow", "a larger height_ratio", ("height_ratio", 1.0)),
-        (steep, "flare_too_steep", "a smaller height_ratio or flare_ratio", ("flare_ratio", 0.5)),
-    ] {
+fn a_bells_refusals_advise_what_mends_them() {
+    for &(given, rule, mended) in BELL_REFUSALS {
         let e = Spec::new("bell", Some(Kind::Solid), given).and_then(|s| s.build(32)).err().unwrap();
         assert!(matches!(&e, Error::Constraint { rule: r, .. } if *r == rule), "{e}");
-        assert!(e.to_string().contains(words), "{e}");
+        assert!(e.to_string().contains(mended.0), "{rule}: the advice does not name {}: {e}", mended.0);
         let mut v = given.to_vec();
         v.retain(|(k, _)| *k != mended.0);
         v.push(mended);
-        assert!(Spec::new("bell", Some(Kind::Solid), &v).and_then(|s| s.build(32)).is_ok(), "{rule} mended by {mended:?} still refused");
+        if let Err(e) = Spec::new("bell", Some(Kind::Solid), &v).and_then(|s| s.build(32)) {
+            panic!("{rule} mended by {mended:?} still refused: {e}");
+        }
     }
+}
+
+/// The profile of a turned solid as built: the points of its build at the angle 0 (the plane
+/// z = 0, x ≥ 0), in the order of the profile, from the build itself.
+pub(crate) fn built_profile(name: &str, given: &[(&str, f64)], detail: u32) -> Vec<Pt> {
+    match Spec::new(name, Some(Kind::Solid), given).unwrap().build(detail).unwrap() {
+        Built::Mesh(m) => m.points.iter().filter(|p| p[2] == 0.0 && p[0] >= 0.0).map(|p| [p[0], p[1]]).collect(),
+        _ => panic!("{name} is a solid"),
+    }
+}
+
+/// Where the line from `a` to `b` first crosses the polyline `p` (its parameter along a→b).
+fn crossing(a: Pt, b: Pt, p: &[Pt]) -> Option<Pt> {
+    let d = sub(b, a);
+    for w in p.windows(2) {
+        let e = sub(w[1], w[0]);
+        let den = d[0] * e[1] - d[1] * e[0];
+        if den == 0.0 {
+            continue;
+        }
+        let f = sub(w[0], a);
+        let (t, u) = ((f[0] * e[1] - f[1] * e[0]) / den, (f[0] * d[1] - f[1] * d[0]) / den);
+        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+            return Some(add(a, scale(d, t)));
+        }
+    }
+    None
+}
+
+/// The bell at its defaults stands on Grimthorpe's numbers (R8-D2), read from its build: the
+/// mouth D across, the crown 17/24 D high, the inside's diameter ½ D at the sweep's top 14/24 D
+/// up, the waist D/39 thick there, and the sound bow D/13 thick along his line from the outer
+/// sweep's lower focus to the mouth four parts in.
+#[test]
+fn the_bell_stands_on_grimthorpes_numbers() {
+    let d = 2.0;
+    let p = built_profile("bell", &[("diameter", d)], 512);
+    let (xmax, ymax) = p.iter().fold((0.0f64, 0.0f64), |(x, y), q| (x.max(q[0]), y.max(q[1])));
+    assert!((2.0 * xmax - d).abs() < 1e-12 && (ymax - 17.0 / 24.0 * d).abs() < 1e-12, "{xmax} {ymax}");
+    // The lip: the one point at the mouth, the profile's widest; the inside runs to it, the outside
+    // from it.
+    let lip = p.iter().position(|q| q[1] == 0.0).unwrap();
+    let (inside, outside) = (&p[..=lip], &p[lip..]);
+    let s = 14.0 / 24.0 * d;
+    let at_s = |side: &[Pt]| side.iter().filter(|q| (q[1] - s).abs() < 1e-12).map(|q| q[0]).fold(f64::INFINITY, f64::min);
+    assert!((2.0 * at_s(inside) - 0.5 * d).abs() < 1e-12, "the inside's diameter at the shoulder: {}", 2.0 * at_s(inside));
+    // The outside at the sweep's top is on the waist's upright: the waist's thickness there.
+    let outside_at_s = {
+        let up = outside.windows(2).find(|w| (w[0][1] - s) * (w[1][1] - s) <= 0.0 && w[0][1] != w[1][1]).unwrap();
+        up[0][0] + (s - up[0][1]) / (up[1][1] - up[0][1]) * (up[1][0] - up[0][0])
+    };
+    assert!((outside_at_s - at_s(inside) - d / 39.0).abs() < 1e-9, "the waist: {}", outside_at_s - at_s(inside));
+    // The sound bow, along Grimthorpe's line: from the outer sweep's lower focus (its centre ½
+    // part under the inside sweep's top, its half axes 11/14 of 14 parts and 6 parts less the
+    // waist) to the mouth four parts in from the lip.
+    let u = d / 24.0;
+    let (ay, bx) = (11.0 * u, 6.0 * u - d / 39.0);
+    let focus = [0.5 * d, s - 0.5 * u - (ay * ay - bx * bx).sqrt()];
+    let foot = [0.5 * d - 4.0 * u, 0.0];
+    let (pin, qout) = (crossing(foot, focus, inside).unwrap(), crossing(focus, foot, outside).unwrap());
+    let t = dist(pin, qout);
+    assert!((t - d / 13.0).abs() < 1e-5 * d, "the sound bow: {t} against {}", d / 13.0);
 }
 
 /// Grates at the corners of their ranges (one and eight columns and rows; the widest and the
@@ -363,4 +436,75 @@ fn an_old_parameter_name_is_refused_with_the_new_one() {
     assert!(e.renamed().is_none() && !e.to_string().contains("is now"), "{e}");
     let e = Spec::new("petal", Some(Kind::Plane), &[("width", 1.0)]).err().unwrap();
     assert!(e.to_string().contains("\"width\" is now \"width_ratio\""), "{e}");
+}
+
+/// The baluster at its defaults stands on Gibbs's bands (R8-D1, Plate LXII, his stoutest stone
+/// baluster), and with `pattern` 2 and a breadth of a third on Ware's, read from its build: the
+/// breadth a quarter (a third) of the height, the belly widest at 3.2 eighths (three eighths)
+/// of the height, the neck half the belly's breadth (Gibbs: from 5 to 6 eighths), the plinth an
+/// eighth (Ware: the base and the cap a quarter each, the neck's foot at three quarters).
+#[test]
+fn the_baluster_stands_on_gibbss_and_wares_numbers() {
+    for (given, breadth, widest, neck, neck_at) in [
+        (vec![], 0.25, 3.2 / 8.0, 0.5, (5.0 / 8.0, 6.0 / 8.0)),
+        (vec![("pattern", 2.0), ("breadth_ratio", 1.0 / 3.0), ("neck_ratio", 0.45)], 1.0 / 3.0, 0.375, 0.45, (0.75, 0.75)),
+    ] {
+        let mut g: Vec<(&str, f64)> = given.clone();
+        g.push(("height", 2.0));
+        let p = built_profile("baluster", &g, 256);
+        let h = p.iter().fold(0.0f64, |y, q| y.max(q[1]));
+        let rb = p.iter().fold(0.0f64, |x, q| x.max(q[0]));
+        assert!((h - 2.0).abs() < 1e-12 && (2.0 * rb / h - breadth).abs() < 1e-12, "{given:?}: {h} {rb}");
+        // The belly's widest is a vertex of the build, upright there.
+        assert!(p.iter().any(|q| q[0] == rb && (q[1] - widest * h).abs() < 1e-12), "{given:?}: no widest at {}", widest * h);
+        // The narrowest above the belly and under the collar is the neck.
+        let narrowest = p.iter().filter(|q| q[1] > widest * h && q[1] <= neck_at.1 * h + 1e-12 && q[0] > 0.0).fold(f64::INFINITY, |x, q| x.min(q[0]));
+        assert!((narrowest - neck * rb).abs() < 1e-12, "{given:?}: the neck {narrowest}");
+        assert!(p.iter().any(|q| (q[0] - neck * rb).abs() < 1e-12 && (q[1] - neck_at.0 * h).abs() < 1e-12), "{given:?}: the neck's foot");
+    }
+    // Gibbs's plinth: an eighth of the height, the full breadth.
+    let p = built_profile("baluster", &[], 256);
+    assert!(p.iter().any(|q| q[0] == 0.5 * 0.25 * 0.7 && (q[1] - 0.7 / 8.0).abs() < 1e-12));
+}
+
+/// A plane figure's outer ring as built.
+fn built_ring(name: &str, given: &[(&str, f64)], detail: u32) -> Vec<Pt> {
+    match Spec::new(name, Some(Kind::Plane), given).unwrap().build(detail).unwrap() {
+        Built::Outline(o) => o.rings[0].clone(),
+        _ => panic!("{name} is a plane figure"),
+    }
+}
+
+/// The mouldings at their defaults stand on the research's constructions (R8-D1), read from
+/// their builds: the cavetto's cove an arc of six fifths of its width about a centre level with
+/// its foot (Gibbs); the cymas' S level (the recta) and upright (the reversa) at both ends, as
+/// Ware defines them, from Gibbs's arcs of 60 degrees; the scotia's hollow 6/7 of its height in
+/// from its lower ledge; the astragal projecting as much as it is high; the torus a half round
+/// its height across.
+#[test]
+fn the_mouldings_stand_on_gibbss_constructions() {
+    let (w, f) = (0.1, 0.01);
+    let r = built_ring("cavetto", &[], 512);
+    let cove: Vec<Pt> = r.iter().copied().filter(|p| p[0] > f + 1e-9 && p[1] > 1e-9 && p[1] < 0.1183 - 1e-9).collect();
+    assert!(cove.len() > 50 && cove.iter().all(|p| (dist(*p, [f + 1.2 * w, 0.0]) - 1.2 * w).abs() < 1e-12), "the cove is not Gibbs's arc");
+    let heading = |a: Pt, b: Pt| atan2(b[1] - a[1], b[0] - a[0]) * 180.0 / PI;
+    let r = built_ring("cyma_recta", &[], 4096);
+    let i = r.iter().position(|p| *p == [f, 0.0]).unwrap();
+    let j = r.iter().position(|p| *p == [w, 0.061_961_524_227_066_32 - f]).unwrap();
+    assert!(heading(r[i], r[i + 1]).abs() < 0.1 && heading(r[j - 1], r[j]).abs() < 0.1, "the recta's S is not level at its ends: {} {}", heading(r[i], r[i + 1]), heading(r[j - 1], r[j]));
+    let (w, f) = (0.3, 0.04);
+    let r = built_ring("cyma_reversa", &[], 4096);
+    let i = r.iter().position(|p| *p == [f, f]).unwrap();
+    let j = r.iter().position(|p| *p == [w, 0.530_333_209_967_908_3 - f]).unwrap();
+    assert!((heading(r[i], r[i + 1]) - 90.0).abs() < 0.1 && (heading(r[j - 1], r[j]) - 90.0).abs() < 0.1, "the reversa's S is not upright at its ends");
+    // The scotia: width 0.06, height 0.05, fillets 0.005: its hollow 0.04 tall.
+    let r = built_ring("scotia", &[], 4096);
+    let deepest = r.iter().filter(|p| p[0] > 0.0).fold(f64::INFINITY, |x, p| x.min(p[0]));
+    assert!((deepest - (0.06 - 0.005 - 6.0 / 7.0 * 0.04)).abs() < 1e-8, "the scotia's hollow: {deepest}");
+    let r = built_ring("astragal", &[], 512);
+    let (xmax, ymax) = r.iter().fold((0.0f64, 0.0f64), |(x, y), p| (x.max(p[0]), y.max(p[1])));
+    assert!((xmax - ymax).abs() < 1e-12, "the astragal projects {xmax}, {ymax} high");
+    let r = built_ring("torus_moulding", &[("width", 0.08), ("height", 0.05)], 512);
+    let xmax = r.iter().fold(0.0f64, |x, p| x.max(p[0]));
+    assert!((xmax - 0.08).abs() < 1e-12, "the torus: {xmax}");
 }

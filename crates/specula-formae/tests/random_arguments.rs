@@ -70,7 +70,8 @@ fn every_word_with_arguments_drawn_together() {
 }
 
 /// The full run: 300 sets a plane figure's or a curve's word and 40 a solid's
-/// (`FORMAE_PROBE_SOLID_SETS` draws more of a solid's, as a check).
+/// (`FORMAE_PROBE_SOLID_SETS` draws more of a solid's, as a check); a solid that built from none
+/// of its sets is drawn on to 300 before it is called a word that never builds.
 #[test]
 #[ignore = "the full run of the drawn arguments (300 sets a figure, 40 a solid): minutes; run in release at a stage's end"]
 fn every_word_full() {
@@ -93,7 +94,14 @@ fn run(sets: usize, solid_sets: usize, least_builds: usize, every_word_builds: b
         let mut seq = Seq(seed(w.name()));
         let mut ok = 0usize;
         let solid = w.form.kind == Kind::Solid;
-        for set in 0..if solid { solid_sets } else { sets } {
+        // A solid is drawn `solid_sets` times; where none of those built and every word must
+        // build, it is drawn on (built at detail 64 alone, each build held to every demand) until
+        // one builds or `sets` are drawn, so that "never built" means what it says.
+        let drawn = if solid { solid_sets } else { sets };
+        for set in 0..if solid && every_word_builds { sets.max(solid_sets) } else { drawn } {
+            if set >= drawn && ok > 0 {
+                break;
+            }
             let given: Vec<(&str, f64)> = params
                 .iter()
                 .map(|p| {
@@ -115,7 +123,7 @@ fn run(sets: usize, solid_sets: usize, least_builds: usize, every_word_builds: b
             let what = format!("{} {given:?}", w.name());
             let s = Spec::of(w, &given).unwrap_or_else(|e| panic!("{what}: an argument inside its range was refused: {e}"));
             for detail in [8u32, 64, 256] {
-                if solid && detail == 256 && set % 4 != 0 {
+                if (solid && detail == 256 && set % 4 != 0) || (set >= drawn && detail != 64) {
                     continue;
                 }
                 let b = match s.build(detail) {
@@ -170,6 +178,13 @@ fn run(sets: usize, solid_sets: usize, least_builds: usize, every_word_builds: b
                         if mesh.faces.len() <= 10_000 {
                             if let Some(pair) = mesh.self_crossing() {
                                 fault(w.name(), format!("{what} at detail {detail}: faces {pair:?} cross"));
+                                continue;
+                            }
+                        }
+                        if detail == 8 {
+                            let folds = mesh.face_turned_in();
+                            if !(folds.holds() && folds.diagnostic_clean()) {
+                                fault(w.name(), format!("{what} at detail {detail}: the fold check: {folds:?}"));
                                 continue;
                             }
                         }

@@ -77,14 +77,19 @@ mod tests_raise;
 mod tests_stage4;
 #[cfg(test)]
 mod tests_cap;
+#[cfg(test)]
+mod tests_vasa;
+#[cfg(test)]
+mod tests_mend;
 
 pub use anchor::{Anchor, On};
 pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_MIN};
 pub use error::{renamed_words, Error};
-pub use mesh::{Face, Mesh, Round, SolidFault, Surface};
+pub use mesh::{Face, Folds, Mesh, Round, SolidFault, Surface};
 pub use outline::{Curve, Fault, Outline, EDGE_FLOOR};
 pub use spec::{params_of, Args, Spec};
-pub use table::{aliases, find, form, forms, nearest, renamed, Alias, Family, Form, Found, Kind, Param, Renamed, Set, Unit, FACETED_NAMES, RENAMED};
+pub use forms::vasa::proportion;
+pub use table::{aliases, find, form, forms, nearest, renamed, Alias, Family, Form, Found, Kind, NotUsed, Param, Renamed, Set, Unit, FACETED_NAMES, RENAMED};
 
 /// The most points one build may have; a build over it is refused before any work.
 pub const MAX_POINTS: u64 = 262_144;

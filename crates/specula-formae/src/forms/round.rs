@@ -740,7 +740,7 @@ pub(crate) const FORMS: &[Form] = &[
     plane!("sector", Circle, "a circular sector (a pie slice), from +x counter-clockwise", "the circle's centre (the apex)", P_SECTOR, curved: true, kin: &["cylinder_sector", "spherical_wedge"], sector_geom, sector_closed, sector_anchors),
     plane!("circular_segment", Circle, "the part of a disc cut off by a chord", "the circle's centre", P_SECTOR, curved: true, kin: &["spherical_cap"], segment_geom, segment_closed, segment_anchors),
     plane!("annulus", Circle, "a disc with a round hole (a ring)", "the centre", P_ANNULUS, curved: true, kin: &["tube", "torus", "helix", "torus_knot"], annulus_geom, annulus_closed, annulus_anchors),
-    plane!("annular_sector", Circle, "a sector of a ring (a thick arc)", "the circles' centre", P_ASECTOR, curved: true, kin: &["torus_sector", "dome", "bowl"], asector_geom, asector_closed, super::no_anchors),
+    plane!("annular_sector", Circle, "a sector of a ring (a thick arc)", "the circles' centre", P_ASECTOR, curved: true, kin: &["torus_sector", "dome", "bowl_shell"], asector_geom, asector_closed, super::no_anchors),
     plane!("lune", Circle, "a crescent: a disc less an overlapping disc", "the first circle's centre", P_LUNE, curved: true, kin: &[], lune_geom, lune_closed, lune_anchors),
     plane!("lens", Circle, "the common part of two equal discs", "midway between the centres", P_LENS, curved: true, kin: &["biconvex_lens", "spindle"], lens_geom, lens_closed, lens_anchors),
     plane!("stadium", Circle, "a rectangle with half discs on its ends (the plane capsule)", "the centre", P_STADIUM, curved: true, kin: &["capsule", "chain_link"], stadium_geom, stadium_closed, stadium_anchors),
