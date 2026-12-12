@@ -353,6 +353,7 @@ struct MusicDirector {
     manifest: Option<MusicSet>,
     ducks_applied: usize,
     shell_owned: bool,
+    last_shell_want: Option<(Option<String>, String)>,
     last_error: Option<String>,
 }
 
@@ -1228,49 +1229,60 @@ impl AudioService {
 
     /// Presentation-only shell synchronization: keeps the active music set and mood aligned with
     /// `game.json`, run phase, and module `music.mood` / `music.set` state without blocking the
-    /// engine thread (returns in nanoseconds when unchanged).
+    /// engine thread (returns in nanoseconds when unchanged). Preserves a Lead agent's live
+    /// `music_set_play` / `music_set_stop` until the shell's desired `(set, mood)` transitions.
     pub fn music_set_sync_shell(&self, by: &str, wanted_set: Option<&str>, wanted_mood: &str) {
         enum Action {
             None,
             Stop,
             Play { set: String, mood: Option<String> },
         }
+        let want = (wanted_set.map(str::to_owned), wanted_mood.to_owned());
         let action = {
-            let m = lock(&self.music);
-            match wanted_set {
-                None => {
-                    if m.shell_owned && m.voice.is_some() {
-                        Action::Stop
-                    } else {
-                        Action::None
+            let mut m = lock(&self.music);
+            let shell_changed = m.last_shell_want.as_ref() != Some(&want);
+            m.last_shell_want = Some(want);
+            if !m.shell_owned && !shell_changed {
+                Action::None
+            } else {
+                match wanted_set {
+                    None => {
+                        if m.shell_owned && m.voice.is_some() {
+                            Action::Stop
+                        } else {
+                            Action::None
+                        }
                     }
-                }
-                Some(set_name) => {
-                    let same_set = m.active_set.as_deref() == Some(set_name);
-                    if same_set && m.active_mood.as_deref() == Some(wanted_mood) {
-                        // Advance non-looping sting to its declared next_mood once finished.
-                        let finished_next = m
-                            .handle
-                            .as_ref()
-                            .filter(|h| h.status().finished)
-                            .and_then(|_| m.manifest.as_ref())
-                            .and_then(|s| s.cue(wanted_mood))
-                            .and_then(|c| c.next_mood.clone());
-                        if let Some(next) = finished_next {
-                            Action::Play { set: set_name.to_owned(), mood: Some(next) }
-                        } else {
+                    Some(set_name) => {
+                        let same_set = m.active_set.as_deref() == Some(set_name);
+                        if m.shell_owned && !shell_changed && same_set {
+                            // Unchanged shell desire: only advance a finished non-looping sting to
+                            // its declared `next_mood` (never re-trigger an already-finished sting
+                            // or spam retries on a failed set).
+                            let finished_next = m
+                                .handle
+                                .as_ref()
+                                .filter(|h| h.status().finished)
+                                .and_then(|_| m.active_mood.as_deref())
+                                .and_then(|cur| m.manifest.as_ref().and_then(|s| s.cue(cur)))
+                                .and_then(|c| c.next_mood.clone());
+                            if let Some(next) = finished_next {
+                                Action::Play { set: set_name.to_owned(), mood: Some(next) }
+                            } else {
+                                Action::None
+                            }
+                        } else if m.shell_owned && same_set && m.active_mood.as_deref() == Some(wanted_mood) {
                             Action::None
-                        }
-                    } else if same_set && m.manifest.as_ref().is_some_and(|s| s.cue(wanted_mood).is_none()) {
-                        // Requested mood isn't in this set; fall back cleanly to default_mood once.
-                        let def = m.manifest.as_ref().map(|s| s.default_mood.clone());
-                        if m.active_mood == def {
-                            Action::None
+                        } else if m.shell_owned && same_set && m.manifest.as_ref().is_some_and(|s| s.cue(wanted_mood).is_none()) {
+                            let def = m.manifest.as_ref().map(|s| s.default_mood.clone());
+                            if m.active_mood == def {
+                                Action::None
+                            } else {
+                                Action::Play { set: set_name.to_owned(), mood: def }
+                            }
                         } else {
-                            Action::Play { set: set_name.to_owned(), mood: def }
+                            Action::Play { set: set_name.to_owned(), mood: Some(wanted_mood.to_owned()) }
                         }
-                    } else {
-                        Action::Play { set: set_name.to_owned(), mood: Some(wanted_mood.to_owned()) }
                     }
                 }
             }
@@ -1293,6 +1305,7 @@ impl AudioService {
                     let mut m = lock(&self.music);
                     m.active_set = Some(set);
                     m.active_mood = mood;
+                    m.shell_owned = true;
                     m.last_error = Some(e.to_string());
                 }
             }
@@ -1546,6 +1559,36 @@ mod tests {
         assert_eq!(s.music_set_play("game", Some("missing_set"), None, None, None, false).unwrap_err().code, ErrorCode::NotFound);
         let stopped = s.music_set_stop(0.1);
         assert_eq!(stopped.get("playing"), Some(&Json::Bool(false)));
+    }
+
+    #[test]
+    fn shell_music_sync_does_not_clobber_lead_play_or_stop_until_transition() {
+        let s = manual();
+        // Shell starts in title mood of fantasy_acoustic.
+        s.music_set_sync_shell("shell", Some("fantasy_acoustic"), "title");
+        assert_eq!(s.music_set_state_json().get("set").and_then(Json::as_str), Some("fantasy_acoustic"));
+        assert_eq!(s.music_set_state_json().get("mood").and_then(Json::as_str), Some("title"));
+
+        // Lead agent switches live music to synth_scifi combat.
+        s.music_set_play("agent-lead", Some("synth_scifi"), Some("combat"), Some(0.1), None, false).unwrap();
+        // Repeated unchanged shell ticks must NOT overwrite the Lead's live set/mood.
+        s.music_set_sync_shell("shell", Some("fantasy_acoustic"), "title");
+        s.music_set_sync_shell("shell", Some("fantasy_acoustic"), "title");
+        let st = s.music_set_state_json();
+        assert_eq!(st.get("set").and_then(Json::as_str), Some("synth_scifi"));
+        assert_eq!(st.get("mood").and_then(Json::as_str), Some("combat"));
+
+        // Lead agent stops music; unchanged shell ticks must NOT restart it.
+        s.music_set_stop(0.1);
+        s.music_set_sync_shell("shell", Some("fantasy_acoustic"), "title");
+        assert_eq!(s.music_set_state_json().get("playing"), Some(&Json::Bool(false)));
+
+        // When the game actually transitions to a new mood (title -> explore), shell retakes control.
+        s.music_set_sync_shell("shell", Some("fantasy_acoustic"), "explore");
+        let after = s.music_set_state_json();
+        assert_eq!(after.get("playing"), Some(&Json::Bool(true)));
+        assert_eq!(after.get("set").and_then(Json::as_str), Some("fantasy_acoustic"));
+        assert_eq!(after.get("mood").and_then(Json::as_str), Some("explore"));
     }
 
     #[test]

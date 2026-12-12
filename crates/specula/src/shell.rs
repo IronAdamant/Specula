@@ -1115,10 +1115,14 @@ impl Shell {
     }
 
     /// Dispatches presentation-only voice playback (`VoicePack -> Babble -> Silent`) whenever a
-    /// new caption line arrives.
+    /// new caption line arrives, and fades out active speech cleanly when the caption clears.
     fn sync_voice(&mut self) {
         let Some(cap) = self.active_caption.clone() else {
-            self.last_spoken = None;
+            if self.last_spoken.take().is_some() {
+                if let Some(audio) = &self.audio {
+                    audio.stop_voice(0.05);
+                }
+            }
             return;
         };
         let id = cap.speech_id();

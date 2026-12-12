@@ -39,6 +39,13 @@ const MAX_CHECK_SECONDS: f64 = 30.0;
 const MAX_AUDITS: usize = 2;
 /// Seconds of each voice-pack audio file inspected to verify decodability and non-silence.
 const VOICE_VERIFY_SECONDS: f64 = 5.0;
+/// Valid sample rate bounds for voice-pack audio files (matches `specula-audio` `MIN_RATE..=MAX_RATE`).
+const MIN_VOICE_RATE: u32 = 8_000;
+const MAX_VOICE_RATE: u32 = 192_000;
+/// Hard cap on decoded frames per voice-pack file during `voice_status` honesty checks.
+const MAX_VOICE_VERIFY_FRAMES: usize = 240_000;
+/// Maximum channel count accepted in a voice-pack audio file.
+const MAX_VOICE_CHANNELS: usize = 32;
 /// Maximum bytes of an individual JSON catalog scanned for external refs / dialogue lines.
 const MAX_EXTRA_JSON_FILES: usize = 256;
 
@@ -207,9 +214,9 @@ fn check_story_snapshot(
 fn story_report_json(report: &ProjectReport) -> Json {
     let mut j = report.to_json();
     let count_code = |code: &str| report.problems.iter().filter(|p| p.code == code).count();
-    j.set("logic_locked_endings", Json::from(count_code("logic_locked_ending")));
-    j.set("logic_locked_beats", Json::from(count_code("logic_locked_beat")));
-    j.set("logic_locked_choices", Json::from(count_code("logic_locked_choice")));
+    j.set("logic_locked_endings", Json::from(count_code("guard_unreachable_ending")));
+    j.set("logic_locked_beats", Json::from(count_code("guard_unreachable_beat")));
+    j.set("logic_locked_choices", Json::from(count_code("guard_unreachable_choice")));
     j.set("error_count", Json::from(report.error_count()));
     j.set("warning_count", Json::from(report.warning_count()));
     j
@@ -234,22 +241,23 @@ fn collect_external_refs(timeline_paths: &[String], extra_jsons: &[(String, Arc<
     let mut abilities = BTreeSet::new();
     for (path, text) in extra_jsons {
         let rel = path.strip_prefix("assets/").unwrap_or(path);
-        let Some((folder, _)) = rel.split_once('/') else { continue };
-        let target = match folder {
-            "quests" | "quest" => &mut quests,
-            "dialogue" | "dialogues" => &mut dialogues,
-            "items" | "item" => &mut items,
-            "abilities" | "ability" => &mut abilities,
+        let file_name = rel.rsplit('/').next().unwrap_or(rel);
+        let folder = rel.split_once('/').map_or("", |(f, _)| f);
+        let target = match (folder, file_name) {
+            ("quests" | "quest", _) | (_, "quests.json") => &mut quests,
+            ("dialogue" | "dialogues", _) | (_, "dialogue.json") => &mut dialogues,
+            ("items" | "item", _) | (_, "items.json") => &mut items,
+            ("abilities" | "ability", _) | (_, "abilities.json") => &mut abilities,
             _ => continue,
         };
-        if let Some(stem) = rel.rsplit('/').next().and_then(|f| f.strip_suffix(".json")) {
+        if let Some(stem) = file_name.strip_suffix(".json") {
             target.insert(stem.to_owned());
         }
         if let Ok(doc) = Json::parse(text) {
             if let Some(id) = doc.get("id").and_then(Json::as_str) {
                 target.insert(id.to_owned());
             }
-            for list_key in ["quests", "dialogues", "items", "abilities", "entries"] {
+            for list_key in ["quests", "dialogues", "graphs", "items", "abilities", "entries"] {
                 if let Some(arr) = doc.get(list_key).and_then(Json::as_array) {
                     for entry in arr.iter().take(256) {
                         if let Some(id) = entry.get("id").and_then(Json::as_str) {
@@ -451,7 +459,14 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
     let (rate, channels, samples) = match kind {
         FileKind::Wav => {
             let header = specula_audio::wav::decode_frames(bytes, 0).map_err(|e| ("corrupt_voice_file", format!("invalid WAV voice file: {e}")))?;
-            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(header.rate.max(1))) as usize).max(1);
+            if !(MIN_VOICE_RATE..=MAX_VOICE_RATE).contains(&header.rate) {
+                return Err(("corrupt_voice_file", format!("WAV sample rate {} Hz is outside {MIN_VOICE_RATE}..={MAX_VOICE_RATE} Hz", header.rate)));
+            }
+            let hch = header.channels as usize;
+            if hch == 0 || hch > MAX_VOICE_CHANNELS {
+                return Err(("corrupt_voice_file", format!("WAV channel count {hch} is outside 1..={MAX_VOICE_CHANNELS}")));
+            }
+            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(header.rate)) as usize).clamp(1, MAX_VOICE_VERIFY_FRAMES);
             let decoded = specula_audio::wav::decode_frames(bytes, max_frames).map_err(|e| ("corrupt_voice_file", format!("invalid WAV voice file: {e}")))?;
             let ch = decoded.channels.max(1) as usize;
             let (out_ch, samples) = if ch > 2 {
@@ -466,11 +481,17 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
         FileKind::Ogg => {
             let mut dec = specula_audio::vorbis::Decoder::new(bytes.to_vec()).map_err(|e| ("corrupt_voice_file", format!("invalid Ogg Vorbis voice file: {e}")))?;
             let info = dec.info().clone();
+            if !(MIN_VOICE_RATE..=MAX_VOICE_RATE).contains(&info.rate) {
+                return Err(("corrupt_voice_file", format!("Ogg Vorbis sample rate {} Hz is outside {MIN_VOICE_RATE}..={MAX_VOICE_RATE} Hz", info.rate)));
+            }
             let ch = dec.channels();
+            if ch == 0 || ch > MAX_VOICE_CHANNELS {
+                return Err(("corrupt_voice_file", format!("Ogg Vorbis channel count {ch} is outside 1..={MAX_VOICE_CHANNELS}")));
+            }
             let out_ch = ch.clamp(1, 2);
-            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(info.rate.max(1))) as usize).max(1);
+            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(info.rate)) as usize).clamp(1, MAX_VOICE_VERIFY_FRAMES);
             let mut out = Vec::new();
-            let mut buf = vec![0.0f32; 2048 * ch.max(1)];
+            let mut buf = vec![0.0f32; 2048 * ch];
             let mut folded = Vec::new();
             while out.len() / out_ch < max_frames {
                 let n = dec.read(&mut buf).map_err(|e| ("corrupt_voice_file", format!("corrupt Ogg Vorbis packet: {e}")))?;
@@ -504,15 +525,19 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
 }
 
 /// Extracts optional spoken dialogue lines (`(line_key, has_babble)`) from project dialogue JSON
-/// files (`assets/dialogue/*.json` or `assets/dialogues/*.json`), if present.
+/// files (`assets/dialogue/*.json`, `assets/dialogues/*.json`, `dialogue.json`, or
+/// `specula.colloquium.v1` documents with `"graphs"`), if present.
 fn collect_dialogue_lines(extra_jsons: &[(String, Arc<str>)]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for (path, text) in extra_jsons {
         let rel = path.strip_prefix("assets/").unwrap_or(path);
-        if !(rel.starts_with("dialogue/") || rel.starts_with("dialogues/")) {
+        let file_name = rel.rsplit('/').next().unwrap_or(rel);
+        let path_matches = rel.starts_with("dialogue/") || rel.starts_with("dialogues/") || file_name == "dialogue.json";
+        let Ok(doc) = Json::parse(text) else { continue };
+        let is_colloquium = doc.get("format").and_then(Json::as_str) == Some("specula.colloquium.v1");
+        if !path_matches && !is_colloquium {
             continue;
         }
-        let Ok(doc) = Json::parse(text) else { continue };
         let mut speaker_has_voice = BTreeSet::new();
         if let Some(speakers) = doc.get("speakers").and_then(Json::as_object) {
             for (id, entry) in speakers {
@@ -521,44 +546,60 @@ fn collect_dialogue_lines(extra_jsons: &[(String, Arc<str>)]) -> Vec<(String, bo
                 }
             }
         }
-        for key in ["nodes", "lines", "beats"] {
-            if let Some(obj) = doc.get(key).and_then(Json::as_object) {
-                for (_, node) in obj.iter().take(256) {
-                    collect_node_lines(node, &speaker_has_voice, &mut out);
-                }
-            } else if let Some(arr) = doc.get(key).and_then(Json::as_array) {
-                for node in arr.iter().take(256) {
-                    collect_node_lines(node, &speaker_has_voice, &mut out);
-                }
+        if let Some(graphs) = doc.get("graphs").and_then(Json::as_object) {
+            for (_, graph) in graphs.iter().take(64) {
+                collect_container_nodes(graph, &speaker_has_voice, &mut out);
+            }
+        }
+        collect_container_nodes(&doc, &speaker_has_voice, &mut out);
+    }
+    out
+}
+
+fn collect_container_nodes(container: &Json, speaker_has_voice: &BTreeSet<String>, out: &mut Vec<(String, bool)>) {
+    for key in ["nodes", "lines", "beats"] {
+        if let Some(obj) = container.get(key).and_then(Json::as_object) {
+            for (_, node) in obj.iter().take(256) {
+                collect_node_lines(node, speaker_has_voice, out);
+            }
+        } else if let Some(arr) = container.get(key).and_then(Json::as_array) {
+            for node in arr.iter().take(256) {
+                collect_node_lines(node, speaker_has_voice, out);
             }
         }
     }
-    out
 }
 
 fn collect_node_lines(node: &Json, speaker_has_voice: &BTreeSet<String>, out: &mut Vec<(String, bool)>) {
     let sp = node.get("speaker").and_then(Json::as_str);
     let node_voice = node.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) || sp.is_some_and(|id| speaker_has_voice.contains(id));
-    if let Some(k) = node.get("key").and_then(Json::as_str) {
-        if specula_fabula::report::valid_key(k) {
-            out.push((k.to_owned(), node_voice));
-        }
-    }
-    if let Some(line_obj) = node.get("line").and_then(Json::as_object) {
-        if let Some((_, Json::Str(k))) = line_obj.iter().find(|(k, _)| k == "key") {
-            if specula_fabula::report::valid_key(k) {
-                out.push((k.clone(), node_voice));
-            }
-        }
+    // Prefer `line_id` (specula.colloquium.v1), then `line.key`, then top-level `key`.
+    let primary_key = node
+        .get("line_id")
+        .and_then(Json::as_str)
+        .filter(|k| specula_fabula::report::valid_key(k))
+        .or_else(|| {
+            node.get("line")
+                .and_then(Json::as_object)
+                .and_then(|o| o.iter().find(|(k, _)| k == "key"))
+                .and_then(|(_, v)| v.as_str())
+                .filter(|k| specula_fabula::report::valid_key(k))
+        })
+        .or_else(|| node.get("key").and_then(Json::as_str).filter(|k| specula_fabula::report::valid_key(k)));
+    if let Some(k) = primary_key {
+        out.push((k.to_owned(), node_voice));
     }
     if let Some(lines) = node.get("lines").and_then(Json::as_array) {
         for item in lines.iter().take(64) {
-            if let Some(k) = item.get("key").and_then(Json::as_str) {
-                if specula_fabula::report::valid_key(k) {
-                    let line_sp = item.get("speaker").and_then(Json::as_str).or(sp);
-                    let has_b = item.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) || line_sp.is_some_and(|id| speaker_has_voice.contains(id));
-                    out.push((k.to_owned(), has_b));
-                }
+            let k = item
+                .get("line_id")
+                .and_then(Json::as_str)
+                .filter(|k| specula_fabula::report::valid_key(k))
+                .or_else(|| item.get("key").and_then(Json::as_str).filter(|k| specula_fabula::report::valid_key(k)));
+            if let Some(k) = k {
+                let line_sp = item.get("speaker").and_then(Json::as_str).or(sp);
+                let has_b = item.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) || line_sp.is_some_and(|id| speaker_has_voice.contains(id));
+                out.push((k.to_owned(), has_b));
             }
         }
     }
@@ -912,7 +953,41 @@ mod tests {
         assert_eq!(j.get("ok"), Some(&Json::Bool(false)), "{j}");
         assert_eq!(j.get("logic_locked_endings").and_then(Json::as_u64), Some(1), "{j}");
         assert!(j.get("solver_states_explored").and_then(Json::as_u64).unwrap_or(0) >= 2, "{j}");
-        assert!(report.problems.iter().any(|p| p.code == "logic_locked_ending" && p.at == "beats.secret_end"), "{:?}", report.problems);
+        assert!(report.problems.iter().any(|p| p.code == "guard_unreachable_ending" && p.at == "beats.secret_end"), "{:?}", report.problems);
+    }
+
+    #[test]
+    fn colloquium_graphs_and_line_ids_feed_strict_story_check_and_voice_status() {
+        let colloquium = r#"{
+          "format": "specula.colloquium.v1",
+          "speakers": {
+            "warden": { "name": { "key": "sp.warden", "text": "Warden" }, "voice": "gruff_baritone" }
+          },
+          "graphs": {
+            "warden_council": {
+              "start": "open",
+              "nodes": {
+                "open": { "speaker": "warden", "line_id": "council.open.01", "line": { "key": "council.fallback", "text": "Speak." } },
+                "close": { "speaker": "warden", "line": { "key": "council.close.01", "text": "Dismissed." } }
+              }
+            }
+          }
+        }"#;
+        let extra = vec![("modules/colloquium/dialogue.json".to_owned(), Arc::from(colloquium))];
+        let refs = collect_external_refs(&[], &extra);
+        assert!(refs.dialogues.as_ref().is_some_and(|d| d.contains("warden_council")), "{refs:?}");
+        let lines = collect_dialogue_lines(&extra);
+        assert!(lines.contains(&("council.open.01".to_owned(), true)), "{lines:?}");
+        assert!(!lines.iter().any(|(k, _)| k == "council.fallback"), "line_id takes precedence over line.key: {lines:?}");
+        assert!(lines.contains(&("council.close.01".to_owned(), true)), "{lines:?}");
+        // Hostile WAV headers claiming out-of-range sample rates (1 MHz or u32::MAX) are rejected
+        // cleanly before any large frame allocation.
+        for bad_rate in [1_000_000u32, u32::MAX] {
+            let mut hostile_wav = tone_wav(0.25);
+            hostile_wav[24..28].copy_from_slice(&bad_rate.to_le_bytes());
+            let err = verify_voice_bytes(FileKind::Wav, &hostile_wav).unwrap_err();
+            assert_eq!(err.0, "corrupt_voice_file", "rate={bad_rate}: {err:?}");
+        }
     }
 
     #[test]
