@@ -30,19 +30,19 @@ impl Interval {
         Interval { lo: lo.min(hi), hi: lo.max(hi) }
     }
 
-    pub fn add(self, other: Interval) -> Result<Interval, &'static str> {
+    pub fn checked_add(self, other: Interval) -> Result<Interval, &'static str> {
         let lo = self.lo.checked_add(other.lo).ok_or("overflow")?;
         let hi = self.hi.checked_add(other.hi).ok_or("overflow")?;
         Ok(Interval { lo, hi })
     }
 
-    pub fn sub(self, other: Interval) -> Result<Interval, &'static str> {
+    pub fn checked_sub(self, other: Interval) -> Result<Interval, &'static str> {
         let lo = self.lo.checked_sub(other.hi).ok_or("overflow")?;
         let hi = self.hi.checked_sub(other.lo).ok_or("overflow")?;
         Ok(Interval { lo, hi })
     }
 
-    pub fn mul(self, other: Interval) -> Result<Interval, &'static str> {
+    pub fn checked_mul(self, other: Interval) -> Result<Interval, &'static str> {
         let corners = [
             self.lo.checked_mul(other.lo).ok_or("overflow")?,
             self.lo.checked_mul(other.hi).ok_or("overflow")?,
@@ -64,8 +64,11 @@ impl Interval {
     }
 
     pub fn div_or(self, den: Interval, fallback: Interval) -> Result<Interval, &'static str> {
-        let mut lo = i64::MAX;
-        let mut hi = i64::MIN;
+        let (mut lo, mut hi) = if den.lo <= 0 && den.hi >= 0 {
+            (fallback.lo, fallback.hi)
+        } else {
+            (i64::MAX, i64::MIN)
+        };
         let mut push_div = |num: Interval, d_lo: i64, d_hi: i64| -> Result<(), &'static str> {
             for n in [num.lo, num.hi] {
                 for d in [d_lo, d_hi] {
@@ -78,8 +81,6 @@ impl Interval {
         };
 
         if den.lo <= 0 && den.hi >= 0 {
-            lo = lo.min(fallback.lo);
-            hi = hi.max(fallback.hi);
             if den.hi >= 1 {
                 push_div(self, 1, den.hi)?;
             }
@@ -161,9 +162,9 @@ impl Expr {
         match self {
             Expr::Const(n) => Ok(Interval::point(*n)),
             Expr::Var(name) => lookup(name).ok_or("unknown_var"),
-            Expr::Add(a, b) => a.eval_interval(lookup)?.add(b.eval_interval(lookup)?),
-            Expr::Sub(a, b) => a.eval_interval(lookup)?.sub(b.eval_interval(lookup)?),
-            Expr::Mul(a, b) => a.eval_interval(lookup)?.mul(b.eval_interval(lookup)?),
+            Expr::Add(a, b) => a.eval_interval(lookup)?.checked_add(b.eval_interval(lookup)?),
+            Expr::Sub(a, b) => a.eval_interval(lookup)?.checked_sub(b.eval_interval(lookup)?),
+            Expr::Mul(a, b) => a.eval_interval(lookup)?.checked_mul(b.eval_interval(lookup)?),
             Expr::Div(a, d) => a.eval_interval(lookup)?.div_pos_const(*d),
             Expr::DivOr(a, b, fb) => a.eval_interval(lookup)?.div_or(b.eval_interval(lookup)?, fb.eval_interval(lookup)?),
             Expr::Min(a, b) => {

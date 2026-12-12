@@ -446,13 +446,15 @@ impl<'a> Validator<'a> {
     }
 }
 
+type ChoiceSignature<'a> = (Option<&'a str>, Vec<&'a Effect>);
+
 /// Flags pairs/groups of choices on the same beat that share the exact same `next` beat and
 /// identical observable state effects.
 fn check_meaningless_choices(file: &str, beat_id: &str, beat: &Beat, problems: &mut Vec<Problem>) {
     if beat.choices.len() < 2 {
         return;
     }
-    let mut groups: BTreeMap<(Option<&str>, Vec<&Effect>), Vec<(usize, &str)>> = BTreeMap::new();
+    let mut groups: BTreeMap<ChoiceSignature<'_>, Vec<(usize, &str)>> = BTreeMap::new();
     for (idx, choice) in beat.choices.iter().enumerate() {
         let state_effects: Vec<&Effect> = choice.effects.iter().filter(|e| e.is_state_effect()).collect();
         groups.entry((choice.next.as_deref(), state_effects)).or_default().push((idx, choice.id.as_str()));
@@ -569,8 +571,8 @@ pub(crate) fn find_exitless_cycles<'a>(story: &'a Story, reachable: &BTreeSet<&'
     cycles
 }
 
-struct Tarjan<'a> {
-    adj: &'a BTreeMap<&'a str, BTreeSet<&'a str>>,
+struct Tarjan<'g, 'a> {
+    adj: &'g BTreeMap<&'a str, BTreeSet<&'a str>>,
     index: usize,
     indices: BTreeMap<&'a str, usize>,
     lowlink: BTreeMap<&'a str, usize>,
@@ -579,7 +581,7 @@ struct Tarjan<'a> {
     sccs: Vec<Vec<&'a str>>,
 }
 
-impl<'a> Tarjan<'a> {
+impl<'a> Tarjan<'_, 'a> {
     fn strongconnect(&mut self, v: &'a str) {
         let v_idx = self.index;
         self.index += 1;

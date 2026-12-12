@@ -848,7 +848,8 @@ impl<'a> Solver<'a> {
                 .perks
                 .iter()
                 .enumerate()
-                .filter_map(|(i, p)| (state.rpg_perks[i] || self.can_buy_perk(p, state, stat_intervals)).then(|| p.clone()))
+                .filter(|&(i, p)| state.rpg_perks[i] || self.can_buy_perk(p, state, stat_intervals))
+                .map(|(_, p)| p.clone())
                 .collect()
         } else {
             Vec::new()

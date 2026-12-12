@@ -260,7 +260,7 @@ impl Rpg {
             match def.expr.eval_interval(&|k| bounds.get(k).copied()) {
                 Ok(iv) => {
                     let bonus_iv = self.bonus_interval(id, self.max_level);
-                    match iv.add(bonus_iv) {
+                    match iv.checked_add(bonus_iv) {
                         Ok(summed) => {
                             bounds.insert(id, summed.clamp_opt(def.min, def.max));
                         }
