@@ -1887,24 +1887,37 @@ narrower than about `2U` (two fingers joined by a web: each web point lies withi
 until 7.15's G2). The body's area and volume from a mesh (section 4). That a *cube* holds `Z`: a kept
 cube may hold none, and then its `u` makes `D′` loose there, never wrong.
 
-**How tight, and what it costs (estimates).** A cube that holds a point `z` of `Z` has `u(Q) ≤
-dist(A z, M) + s_max √3 g + η_M` (C (i) twice), so `D′` exceeds the truth by at most `s_max √3 g`
-over the cubes that hold `Z`; and by more at kept cubes that hold none (where the reading cannot
-free them: within about `(√3/2) g + 2σ` of `Z` in value, which near a join can be farther in
-distance). A cube is clean once `s_max (√3/2) g + η_M ≤ T − dist(A o, M)` (`η_M` is under a
-micrometre on a person, (c) below, and `s_max` is about 1 on a part with no scale), so where the
-mesh lies half of `T` off the surface the clean cubes have `g ≈ 0.58 T / s_max`; over a smooth
-surface of area `S` the kept cubes number about `√3 S / g²` (those meeting a band of half-width
-`(√3/2) g` about it): at `T` = 1 mm about 5 million a square metre. **Every cube visited is a
-reading**, not only those kept: the freed siblings of kept cubes outnumber them. The reviewer's
-model at `T` = 1 mm: kept cubes 5.1 million a square metre (as above), kept and freed about 14.5
-million, about 16 million with their parents; so about **30 million readings for a person** (about
-1.9 m² of skin), against section 5's ceiling of 50 million a call, plus about six readings a bracket
-at each fault and unsettled cube (5.87 a vertex on the probe of section 1). The work grows as `T⁻²`,
-so at 2 mm about a quarter of that (an estimate by that rule). Past the ceiling the call is refused
-with the share done. On `[E]` a reading costs 41 to 48 µs (7.15), so 30 million readings would take
-about 20 minutes (the reviewer's model again). **These are estimates: 8a.3 measures one person's
-cover, readings counted, before 8a.6 commits to a `T`.**
+**How tight, and what it costs (measured on the median man, `rev-tegmen/1`, 2026-12-11).** A cube
+that holds a point `z` of `Z` has `u(Q) ≤ dist(A z, M) + s_max √3 g + η_M` (C (i) twice), so `D′`
+exceeds the truth by at most `s_max √3 g` over the cubes that hold `Z`; and by more at kept cubes
+that hold none (where the reading cannot free them: within about `(√3/2) g + 2σ` of `Z` in value,
+which near a join can be farther in distance). A cube is clean once `s_max (√3/2) g + η_M ≤ T −
+dist(A o, M)` (`η_M` is under a micrometre on a person, (c) below, and `s_max` is about 1 on a part
+with no scale). **Every cube visited is a reading**, not only those kept: the freed siblings of kept
+cubes outnumber them.
+
+The earlier model estimate (30 million readings for a person at 1 mm, scaling as `T⁻²` to 7.5
+million at 2 mm, assuming the mesh stood `T/2` off) is refuted by measurement. Measured in release
+on the median man (`lods[0]`, 21,112 triangles, cell 15.9 mm, `g₀` = 64 mm, `g_min = T/4`,
+`g_sample = g_min`) under a raised ceiling:
+
+- **Whole-body cover (median man) vs section 5's 50 M ceiling:** **10.4 M** readings at `T` = 5 mm
+  (36.8 s; fits at 0.2× ceiling), **103 M** at `T` = 2 mm (325–468 s; 2.1× ceiling), and **852 M**
+  at `T` = 1 mm (1,552 s; 17× ceiling). The local scaling exponent is 3.05 between 1 and 2 mm and
+  2.50 between 2 and 5 mm (not 2), because with a 15.9 mm cell much of the head and thighs stands
+  1.5 to 2.5 mm off the field: at `T` = 2 mm the unsettled band around `T` takes **53%** of all
+  readings (54.5 M at `g_min`, 3.13 M cubes), freed cubes at `g_min` 21%, upper levels 18%, clean
+  cubes 5%, and faults only 2.1% (145,783 cubes).
+- **Decided: per-part covers only — no whole-body cover and no higher ceiling.** 8a.5 and 8a.6 run
+  per-part covers at a `T` chosen from 8a.1's distances, which fit under section 5's 50 M ceiling:
+  at `T` = 2 mm on the median man, **head 37 M** (37.2 M), **hand 2.4 M** (4.8 M both hands),
+  **foot 3.6 M** (7.3 M both feet), thighs 27.0 M (both), trunk 14.4 M, arms and shins 9.2 M,
+  neck 2.9 M. Past the ceiling the call is refused with the share done.
+- **Owed cost cuts (as text, not yet coded; ~35–40% together at 2 mm):** (a) bracket along the
+  direction from `A⁻¹` of the nearest mesh point already computed for `u` instead of estimating the
+  field's slope (6 readings saved per bracket, ~19%); (b) stop bisection once the decision against
+  `T` is settled (`lower > T` or `d̂(A m) + η + s_max w/2 ≤ T`, ~18%).
+- **On `[E]`** a reading costs 41 to 48 µs (7.15).
 
 **(c) The distance to the mesh in `f64`, and its rounding `η_M`** (8a.1; review 1's finding 9).
 `u = 2⁻⁵³`. The mesh's corners are `f32`, exact in `f64`; a query point `y` is `f64`. Where `y = A o`
@@ -2503,8 +2516,15 @@ and 8a.6 after round 2's fixes (made, and read by the lead from the diff).
   falls under the ball's distance); the bracket's `w/2` dropped from the lower reading (vii: the
   middle lies inside the surface, `|H(m)|` up to `2σ` deep, and so farther than `z*` from a mesh
   outside it); a cube's `u` taken without `s_max` (vi: the seeded `u` is `|ε − g + g_min/32| +
-  (√3/2) g = ε − 0.134 g + g_min/32`, under `ε` at every such cube). Waits for 8a.1 and item 6 (the
-  bracket, `s_max` and `ρ`).
+  (√3/2) g = ε − 0.134 g + g_min/32`, under `ε` at every such cube). *As built (`rev-tegmen/1`
+  fixes):* corners lie on a dyadic lattice (quantum `2⁻⁴⁰` m, past 1,024 m refused) so `ρ(o)` is
+  the `f32` reading only; brackets are capped at the cube's scale (`√3 g + 2σ(o) + ρ(o)`), a fault
+  is counted only when its middle lies within the cube widened by its reach and is reported at
+  `sample.middle` (M1); `clean_cubes`, `faults` and `unsettled` lists carry a hard `most_listed`
+  ceiling (default 4,096, max 65,536, worst first, with exact omitted and per-level counts;
+  `g_sample < g_min` refused, M2); non-ignored tests hold `cover()` directly on a one-bone capsule
+  flesh (m3) and all four rounding terms `ρ(o)`, `ρ_ends`, `ρ_A` and `η_M` (m4). Waits for 8a.1
+  and item 6 (the bracket, `s_max` and `ρ`).
 - **8a.4 Turned faces by class** (part 3). `inversa.rs` (`classify`, beside `against_field`) and
   `inversa/tests.rs`; not the mesher. *Tests:* a slab thinner than a cell, meshed, **with its count
   of turned faces pinned and above 0** (review 1, finding 12: with none the test holds nothing),
