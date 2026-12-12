@@ -11,12 +11,17 @@
 //! - [`two_bone`]: analytic two-joint IK (law of cosines), keeping the chain's current bend
 //!   plane (so knees and elbows bend the way the animation bent them), optionally keeping the end
 //!   bone's model-space rotation (a planted foot, a hand on a handle).
+//! - [`three_bone`]: analytic three-segment leg IK (quadruped digitigrade/unguligrade and avian
+//!   legs: femur/humerus → tibia/radius → metapodial/tarsometatarsus → paw/hoof tip), preserving
+//!   anatomical knee/elbow and hock/wrist flexion directions and exact rest-pose fidelity.
+//! - [`four_bone`]: analytic four-segment arthropod leg IK (coxa → femur → tibia → tarsus: planar
+//!   yaw at the coxa followed by [`three_bone`] elevation/reach in the yawed vertical plane).
 //! - [`plant_feet`]: each foot follows the ground under it ([`Ground`]), the pelvis drops (or
 //!   rises) by the lowest foot's offset so the legs can reach, and lifts stay as animated.
 //! - [`look_at`]: turns a chain (spine → head) so a bone's forward axis points at a target,
 //!   sharing the turn along the chain, clamped to a limit.
 
-use crate::math::{self, inverse, math3, qarc, qaxis_rad, qconj, qmul, qnorm, qrot, qscale, rotation_of, Affine, V3, Q, QID};
+use crate::math::{self, inverse, math3, qarc, qaxis_rad, qconj, qframe, qmul, qnorm, qrot, qscale, rotation_of, Affine, V3, Q, QID};
 use crate::skeleton::{Pose, Skeleton};
 use specula_core::dmath;
 
@@ -141,6 +146,352 @@ pub fn two_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], chain: &
         fk_from(skel, pose, model, ic);
     }
     Reach { miss: math3::length(math3::sub(t, model[ic].t)), stretch: lat_raw / (lab + lcb) }
+}
+
+/// How a limb's distal segment meets the ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FootPosture {
+    /// Whole sole rests flat on the ground (humans, bears, sprawling reptiles).
+    #[default]
+    Plantigrade,
+    /// Walks on toes/paw pads; metapodials held near-upright (dogs, wolves, cats, birds).
+    Digitigrade,
+    /// Walks on hoof tips; metapodials near-vertical (horses, deer, cattle).
+    Unguligrade,
+}
+
+impl FootPosture {
+    pub fn parse(s: &str) -> Option<FootPosture> {
+        match s {
+            "plantigrade" => Some(FootPosture::Plantigrade),
+            "digitigrade" => Some(FootPosture::Digitigrade),
+            "unguligrade" => Some(FootPosture::Unguligrade),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FootPosture::Plantigrade => "plantigrade",
+            FootPosture::Digitigrade => "digitigrade",
+            FootPosture::Unguligrade => "unguligrade",
+        }
+    }
+}
+
+/// Rotates bone `b` so its current bone vector `u_cur` aligns with `u_want` while keeping its
+/// bend-plane normal `n_cur` aligned with `n_want` (falling back to shortest arc if degenerate).
+fn align_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], b: usize, u_cur: V3, n_cur: V3, u_want: V3, n_want: V3) {
+    let lu = math3::length(u_cur);
+    let lw = math3::length(u_want);
+    if lu < 1e-9 || lw < 1e-9 {
+        return;
+    }
+    let c0 = math3::cross(u_cur, n_cur);
+    let c1 = math3::cross(u_want, n_want);
+    let r = if math3::length(c0) > 1e-5 * lu && math3::length(c1) > 1e-5 * lw {
+        qframe(u_cur, n_cur, u_want, n_want)
+    } else {
+        qarc(u_cur, u_want)
+    };
+    turn_model(pose, model, b, r);
+    fk_from(skel, pose, model, b);
+}
+
+/// A three-segment leg chain: `upper` (femur / humerus) → `middle` (tibia / radius /
+/// tibiotarsus) → `lower` (metapodial / metatarsal / metacarpal / tarsometatarsus / tarsus),
+/// optionally followed by `end` (paw / hoof / toes / claw). When `end` is `None`, the end
+/// effector is `lower`'s tail (`skel.tails[lower]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chain3 {
+    pub upper: usize,
+    pub middle: usize,
+    pub lower: usize,
+    pub end: Option<usize>,
+    /// Rest-pose bend plane normal in `upper`'s parent frame (or model space if root).
+    pub hinge: V3,
+    /// Rest-pose bend plane normal in each segment's local rest frame (prevents axial spin).
+    pub hinge_upper: V3,
+    pub hinge_middle: V3,
+    pub hinge_lower: V3,
+    /// Which side of `upper.head → lower.head` the middle joint sits on (`+1` or `-1`)
+    /// along `normalize(ac) × hinge`.
+    pub upper_side: f32,
+    /// Rest-pose signed angle (rad) of `lower.head - tip` from `upper.head - tip` in the bend plane.
+    pub lower_angle: f32,
+    /// Preferred side (`+1` or `-1`) for lower-joint flexion when compressing below rest reach.
+    pub lower_side: f32,
+    /// Rest-pose reach ratio `|tip - upper.head| / (L1 + L2 + L3)`.
+    pub rest_ratio: f32,
+    /// Tip position in `lower`'s local frame (`end` head when `end` is `Some`, else `lower`'s tail).
+    pub lower_tip: V3,
+    pub posture: FootPosture,
+}
+
+impl Chain3 {
+    /// Builds a three-segment leg chain, verifying parent-child links and positive segment lengths.
+    pub fn new(skel: &Skeleton, upper: usize, middle: usize, lower: usize, end: Option<usize>, posture: FootPosture) -> Option<Chain3> {
+        if skel.parents.get(middle).copied().flatten() != Some(upper as u16) || skel.parents.get(lower).copied().flatten() != Some(middle as u16) {
+            return None;
+        }
+        if let Some(e) = end {
+            if skel.parents.get(e).copied().flatten() != Some(lower as u16) {
+                return None;
+            }
+        }
+        let rest_pose = skel.rest_pose();
+        let mut rm = Vec::new();
+        skel.model_space(&rest_pose, &mut rm);
+        let a = rm[upper].t;
+        let b = rm[middle].t;
+        let c = rm[lower].t;
+        let d = match end {
+            Some(e) => rm[e].t,
+            None => skel.tails[lower],
+        };
+        let v1 = math3::sub(b, a);
+        let v2 = math3::sub(c, b);
+        let v3 = math3::sub(d, c);
+        let (l1, l2, l3) = (math3::length(v1), math3::length(v2), math3::length(v3));
+        if l1 < 1e-6 || l2 < 1e-6 || l3 < 1e-6 {
+            return None;
+        }
+        let lower_tip = inverse(&rm[lower])?.apply_point(d);
+        let cr1 = math3::cross(v1, v2);
+        let cr2 = math3::cross(v2, v3);
+        let n_model = if math3::length(cr1) > 1e-4 * l1 * l2 {
+            math3::normalize(cr1)
+        } else if math3::length(cr2) > 1e-4 * l2 * l3 {
+            math3::normalize(cr2)
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let parent_rot = skel.parents[upper].map_or(QID, |p| rotation_of(&rm[p as usize]));
+        let hinge = math3::normalize(qrot(qconj(parent_rot), n_model));
+        let hinge_upper = math3::normalize(qrot(qconj(rotation_of(&rm[upper])), n_model));
+        let hinge_middle = math3::normalize(qrot(qconj(rotation_of(&rm[middle])), n_model));
+        let hinge_lower = math3::normalize(qrot(qconj(rotation_of(&rm[lower])), n_model));
+        let ac = math3::sub(c, a);
+        let upper_side = if math3::length(ac) > 1e-6 {
+            let p_ac = math3::cross(math3::normalize(ac), n_model);
+            let proj = math3::dot(v1, p_ac);
+            if proj.abs() > 1e-4 * l1 {
+                if proj >= 0.0 { 1.0 } else { -1.0 }
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let ad = math3::sub(d, a);
+        let d0 = math3::length(ad);
+        let ltot = l1 + l2 + l3;
+        let rest_ratio = (d0 / ltot).clamp(0.05, 0.995);
+        let lower_angle = if d0 > 1e-6 {
+            let e1 = math3::scale(ad, 1.0 / d0);
+            let n_proj = math3::sub(n_model, math3::scale(e1, math3::dot(n_model, e1)));
+            let n0 = if math3::length(n_proj) > 1e-4 { math3::normalize(n_proj) } else { n_model };
+            let e2 = math3::cross(e1, n0);
+            let v3_up = math3::scale(math3::sub(c, d), 1.0 / l3);
+            dmath::atan2(math3::dot(v3_up, e2), math3::dot(v3_up, math3::scale(e1, -1.0)))
+        } else {
+            0.0
+        };
+        let lower_side = if lower_angle.abs() > 0.02 {
+            if lower_angle >= 0.0 { 1.0 } else { -1.0 }
+        } else {
+            -upper_side
+        };
+        Some(Chain3 { upper, middle, lower, end, hinge, hinge_upper, hinge_middle, hinge_lower, upper_side, lower_angle, lower_side, rest_ratio, lower_tip, posture })
+    }
+
+    /// Current model-space position of the chain's end effector (paw/hoof/claw tip).
+    pub fn tip(&self, model: &[Affine]) -> V3 {
+        match self.end {
+            Some(e) => model[e].t,
+            None => model[self.lower].apply_point(self.lower_tip),
+        }
+    }
+
+    /// Full straightened length (upper + middle + lower) in the rest pose.
+    pub fn rest_length(&self, skel: &Skeleton) -> f32 {
+        let a = skel.heads[self.upper];
+        let b = skel.heads[self.middle];
+        let c = skel.heads[self.lower];
+        let d = self.end.map_or(skel.tails[self.lower], |e| skel.heads[e]);
+        math3::length(math3::sub(b, a)) + math3::length(math3::sub(c, b)) + math3::length(math3::sub(d, c))
+    }
+}
+
+/// Analytic three-segment leg IK: places the tip (`end.head` if `end` is `Some`, else `lower.tail`)
+/// on `target` (model space, blended by `weight`), preserving anatomical knee/elbow and hock/wrist
+/// flexion directions and rest-pose fidelity. With `keep_end` and `end: Some(e)`, `e` keeps its
+/// model-space rotation (a flat paw or hoof). Deterministic (`dmath`-only).
+pub fn three_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], chain: &Chain3, target: V3, weight: f32, keep_end: bool) -> Reach {
+    let (ia, ib, ic) = (chain.upper, chain.middle, chain.lower);
+    let a = model[ia].t;
+    let b = model[ib].t;
+    let c = model[ic].t;
+    let d_cur = chain.tip(model);
+    let (l1, l2, l3) = (math3::length(math3::sub(b, a)), math3::length(math3::sub(c, b)), math3::length(math3::sub(d_cur, c)));
+    let ltot = l1 + l2 + l3;
+    let w = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
+    if w <= 0.0 || l1 < 1e-6 || l2 < 1e-6 || l3 < 1e-6 || !target.iter().all(|v| v.is_finite()) {
+        return Reach { miss: math3::length(math3::sub(target, d_cur)), stretch: math3::length(math3::sub(target, a)) / ltot.max(1e-6) };
+    }
+    let end_rot = chain.end.map(|e| rotation_of(&model[e]));
+    let t = math3::lerp(d_cur, target, w);
+    let eps = 1e-4 * ltot;
+    let d_raw = math3::length(math3::sub(t, a));
+    let d_max = ltot - eps;
+    let d_min = (l1 - l2 - l3).max(l2 - l1 - l3).max(l3 - l1 - l2).max(0.0) + eps;
+    let d = d_raw.clamp(d_min.min(d_max), d_max);
+    let e1 = if d_raw > 1e-6 { math3::scale(math3::sub(t, a), 1.0 / d_raw) } else { [0.0, -1.0, 0.0] };
+    let parent_rot = skel.parents[ia].map_or(QID, |p| rotation_of(&model[p as usize]));
+    let n_pref = qrot(parent_rot, chain.hinge);
+    let n_perp = math3::sub(n_pref, math3::scale(e1, math3::dot(n_pref, e1)));
+    let n = if math3::length(n_perp) > 1e-4 { math3::normalize(n_perp) } else { math3::normalize(math3::perpendicular(e1)) };
+    let e2 = math3::cross(e1, n);
+    let t_clamped = math3::add(a, math3::scale(e1, d));
+    // Closed-form feasible interval of lower-segment angle θ so |C - A| satisfies the
+    // triangle inequality for segments (l1, l2): |C - A|² = d² + l3² - 2 d l3 cos(θ).
+    let r_min = (l1 - l2).abs() + 0.5 * eps;
+    let r_max = (l1 + l2 - 0.5 * eps).max(r_min);
+    let denom = (2.0 * d * l3).max(1e-9);
+    let cos_lo = ((d * d + l3 * l3 - r_max * r_max) / denom).clamp(-1.0, 1.0);
+    let cos_hi = ((d * d + l3 * l3 - r_min * r_min) / denom).clamp(-1.0, 1.0);
+    let (c_lo, c_hi) = (cos_lo.min(cos_hi), cos_lo.max(cos_hi));
+    let theta_min = dmath::acos(c_hi);
+    let theta_max = dmath::acos(c_lo);
+    let s = d / ltot;
+    let s0 = chain.rest_ratio;
+    let flex_gain = match chain.posture {
+        FootPosture::Unguligrade => 0.85,
+        FootPosture::Digitigrade => 1.15,
+        FootPosture::Plantigrade => 1.0,
+    };
+    let theta_want = if s >= s0 {
+        chain.lower_angle * ((1.0 - s).max(0.0) / (1.0 - s0).max(1e-4)).sqrt()
+    } else {
+        let max_pref = chain.lower_angle.abs().max(1.35);
+        (chain.lower_angle + chain.lower_side * flex_gain * (s0 - s)).clamp(-max_pref, max_pref)
+    };
+    let sign = if theta_want.abs() > 1e-6 {
+        if theta_want >= 0.0 { 1.0 } else { -1.0 }
+    } else {
+        chain.lower_side
+    };
+    let theta = sign * theta_want.abs().clamp(theta_min, theta_max);
+    let (sin_th, cos_th) = dmath::sin_cos(theta);
+    let c_new = math3::add(t_clamped, math3::scale(math3::add(math3::scale(e1, -cos_th), math3::scale(e2, sin_th)), l3));
+    // Exact two-bone triangle A → B → C_new in the same plane.
+    let v_ac = math3::sub(c_new, a);
+    let d_ac = math3::length(v_ac).max(1e-6);
+    let u_ac = math3::scale(v_ac, 1.0 / d_ac);
+    let p_ac = math3::cross(u_ac, n);
+    let cos_a = ((l1 * l1 + d_ac * d_ac - l2 * l2) / (2.0 * l1 * d_ac)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    let b_new = math3::add(a, math3::scale(math3::add(math3::scale(u_ac, cos_a), math3::scale(p_ac, chain.upper_side * sin_a)), l1));
+    // Align upper, middle and lower sequentially (each keeps its local bend normal aligned with n).
+    let n_u = qrot(rotation_of(&model[ia]), chain.hinge_upper);
+    align_bone(skel, pose, model, ia, math3::sub(model[ib].t, model[ia].t), n_u, math3::sub(b_new, a), n);
+    let n_m = qrot(rotation_of(&model[ib]), chain.hinge_middle);
+    align_bone(skel, pose, model, ib, math3::sub(model[ic].t, model[ib].t), n_m, math3::sub(c_new, b_new), n);
+    let n_l = qrot(rotation_of(&model[ic]), chain.hinge_lower);
+    align_bone(skel, pose, model, ic, math3::sub(chain.tip(model), model[ic].t), n_l, math3::sub(t_clamped, c_new), n);
+    if keep_end {
+        if let (Some(e), Some(rot)) = (chain.end, end_rot) {
+            set_model_rotation(skel, pose, model, e, rot);
+            fk_from(skel, pose, model, e);
+        }
+    }
+    Reach { miss: math3::length(math3::sub(t, chain.tip(model))), stretch: d_raw / ltot }
+}
+
+/// A four-segment arthropod leg: `coxa` (planar yaw about the body's up axis) → `femur` →
+/// `tibia` → `tarsus` (solved in the yawed vertical plane by [`three_bone`]), optionally ending
+/// in `end` (claw / pretarsus).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chain4 {
+    pub coxa: usize,
+    pub leg: Chain3,
+    /// Yaw axis in `coxa`'s parent rest frame (`+Y` in rest model space).
+    pub yaw_axis: V3,
+    /// Horizontal rest direction from `coxa.head` toward the tip, in `coxa`'s local rest frame.
+    pub coxa_dir: V3,
+}
+
+impl Chain4 {
+    /// Builds a four-segment arthropod chain (`coxa` → `femur` → `tibia` → `tarsus` → optional `end`).
+    pub fn new(skel: &Skeleton, coxa: usize, femur: usize, tibia: usize, tarsus: usize, end: Option<usize>, posture: FootPosture) -> Option<Chain4> {
+        if skel.parents.get(femur).copied().flatten() != Some(coxa as u16) {
+            return None;
+        }
+        let leg = Chain3::new(skel, femur, tibia, tarsus, end, posture)?;
+        let rest_pose = skel.rest_pose();
+        let mut rm = Vec::new();
+        skel.model_space(&rest_pose, &mut rm);
+        let yaw_model = [0.0, 1.0, 0.0];
+        let parent_rot = skel.parents[coxa].map_or(QID, |p| rotation_of(&rm[p as usize]));
+        let yaw_axis = math3::normalize(qrot(qconj(parent_rot), yaw_model));
+        let tip = leg.tip(&rm);
+        let radial = math3::sub(tip, rm[coxa].t);
+        let horiz = math3::sub(radial, math3::scale(yaw_model, math3::dot(radial, yaw_model)));
+        let dir_m = if math3::length(horiz) > 1e-5 {
+            math3::normalize(horiz)
+        } else {
+            let cf = math3::sub(rm[femur].t, rm[coxa].t);
+            let h2 = math3::sub(cf, math3::scale(yaw_model, math3::dot(cf, yaw_model)));
+            if math3::length(h2) > 1e-5 { math3::normalize(h2) } else { [1.0, 0.0, 0.0] }
+        };
+        let coxa_dir = math3::normalize(qrot(qconj(rotation_of(&rm[coxa])), dir_m));
+        Some(Chain4 { coxa, leg, yaw_axis, coxa_dir })
+    }
+
+    /// Current model-space position of the leg's tarsus / claw tip.
+    pub fn tip(&self, model: &[Affine]) -> V3 {
+        self.leg.tip(model)
+    }
+
+    /// Full rest length (coxa + femur + tibia + tarsus).
+    pub fn rest_length(&self, skel: &Skeleton) -> f32 {
+        math3::length(math3::sub(skel.heads[self.leg.upper], skel.heads[self.coxa])) + self.leg.rest_length(skel)
+    }
+}
+
+/// Analytic four-segment arthropod leg IK: planar yaw at `coxa` aligns the leg's vertical plane
+/// with `target`, followed by [`three_bone`] elevation/reach on `femur` → `tibia` → `tarsus`.
+/// Deterministic (`dmath`-only).
+pub fn four_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], chain: &Chain4, target: V3, weight: f32, keep_end: bool) -> Reach {
+    let tip_cur = chain.tip(model);
+    let w = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
+    if w <= 0.0 || !target.iter().all(|v| v.is_finite()) {
+        return Reach { miss: math3::length(math3::sub(target, tip_cur)), stretch: math3::length(math3::sub(target, model[chain.leg.upper].t)) / chain.leg.rest_length(skel).max(1e-6) };
+    }
+    let end_rot = chain.leg.end.map(|e| rotation_of(&model[e]));
+    let t = math3::lerp(tip_cur, target, w);
+    let parent_rot = skel.parents[chain.coxa].map_or(QID, |p| rotation_of(&model[p as usize]));
+    let yaw_model = math3::normalize(qrot(parent_rot, chain.yaw_axis));
+    let h0_raw = qrot(rotation_of(&model[chain.coxa]), chain.coxa_dir);
+    let h0 = math3::sub(h0_raw, math3::scale(yaw_model, math3::dot(h0_raw, yaw_model)));
+    let to_t = math3::sub(t, model[chain.coxa].t);
+    let h1 = math3::sub(to_t, math3::scale(yaw_model, math3::dot(to_t, yaw_model)));
+    if math3::length(h0) > 1e-5 && math3::length(h1) > 1e-5 {
+        let (h0, h1) = (math3::normalize(h0), math3::normalize(h1));
+        let delta = dmath::atan2(math3::dot(yaw_model, math3::cross(h0, h1)), math3::dot(h0, h1).clamp(-1.0, 1.0));
+        if delta.abs() > 1e-7 {
+            turn_model(pose, model, chain.coxa, qaxis_rad(yaw_model, delta));
+            fk_from(skel, pose, model, chain.coxa);
+        }
+    }
+    let r = three_bone(skel, pose, model, &chain.leg, t, 1.0, false);
+    if keep_end {
+        if let (Some(e), Some(rot)) = (chain.leg.end, end_rot) {
+            set_model_rotation(skel, pose, model, e, rot);
+            fk_from(skel, pose, model, e);
+        }
+    }
+    r
 }
 
 /// The ground under a point, in world space: the highest walkable surface at `(x, z)` whose top
@@ -445,5 +796,98 @@ mod tests {
         let (mut p4, mut m4) = posed(&s);
         look_at(&s, &mut p4, &mut m4, &spec, target, 1.0);
         assert_eq!(p4, pose);
+    }
+
+    fn wolf_leg_skel() -> Skeleton {
+        let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+        Skeleton::from_rig(&Rig {
+            bones: vec![
+                b("root", None, [0.0; 3], [0.0; 3]),
+                b("hips", Some(0), [0.0, 0.58, -0.25], [0.0, 0.58, 0.25]),
+                // Digitigrade hindleg: hip -> knee (+Z) -> hock (-Z) -> paw tip (y = 0)
+                b("thigh_lh", Some(1), [0.12, 0.58, -0.25], [0.12, 0.38, -0.17]),
+                b("shin_lh", Some(2), [0.12, 0.38, -0.17], [0.12, 0.16, -0.31]),
+                b("foot_lh", Some(3), [0.12, 0.16, -0.31], [0.12, 0.0, -0.27]),
+                // Digitigrade foreleg: shoulder -> elbow (-Z) -> wrist (+Z) -> paw tip (y = 0)
+                b("thigh_lf", Some(1), [0.12, 0.54, 0.25], [0.12, 0.34, 0.17]),
+                b("shin_lf", Some(5), [0.12, 0.34, 0.17], [0.12, 0.10, 0.20]),
+                b("foot_lf", Some(6), [0.12, 0.10, 0.20], [0.12, 0.0, 0.23]),
+            ],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn three_bone_reaches_keeps_lengths_anatomical_bends_and_rest_fixed_point() {
+        let s = wolf_leg_skel();
+        let hind = Chain3::new(&s, 2, 3, 4, None, FootPosture::Digitigrade).unwrap();
+        let fore = Chain3::new(&s, 5, 6, 7, None, FootPosture::Digitigrade).unwrap();
+        // Rest pose is an exact fixed point.
+        let (mut p0, mut m0) = posed(&s);
+        let tip0 = hind.tip(&m0);
+        let r0 = three_bone(&s, &mut p0, &mut m0, &hind, tip0, 1.0, false);
+        assert!(r0.miss < 1e-4, "{r0:?}");
+        for i in 2..=4 {
+            assert!(close(m0[i].t, s.heads[i], 1e-4), "rest joint {i}: {:?} vs {:?}", m0[i].t, s.heads[i]);
+        }
+        // Moving paw along y = 0 forward, back, and lifted keeps all 3 segment lengths rigid
+        // and keeps hind knee forward (+Z of hip-hock line) and fore elbow back (-Z).
+        let rest_lens = [
+            math3::length(math3::sub(s.heads[3], s.heads[2])),
+            math3::length(math3::sub(s.heads[4], s.heads[3])),
+            math3::length(math3::sub(s.tails[4], s.heads[4])),
+        ];
+        for target in [[0.12, 0.0, -0.05], [0.12, 0.0, -0.48], [0.12, 0.12, -0.25]] {
+            let (mut pose, mut model) = posed(&s);
+            let r = three_bone(&s, &mut pose, &mut model, &hind, target, 1.0, false);
+            assert!(r.miss < 1e-4, "hind {target:?}: {r:?}");
+            assert!(close(hind.tip(&model), target, 1e-4));
+            let l1 = math3::length(math3::sub(model[3].t, model[2].t));
+            let l2 = math3::length(math3::sub(model[4].t, model[3].t));
+            let l3 = math3::length(math3::sub(hind.tip(&model), model[4].t));
+            assert!((l1 - rest_lens[0]).abs() < 1e-4 && (l2 - rest_lens[1]).abs() < 1e-4 && (l3 - rest_lens[2]).abs() < 1e-4);
+            // Hind knee sits ahead (+Z) of the hock, hock stays above ground.
+            assert!(model[3].t[2] > model[4].t[2], "hind knee {:?} behind hock {:?}", model[3].t, model[4].t);
+            assert!(model[4].t[1] > target[1] + 0.05, "hock sank: {:?}", model[4].t);
+        }
+        // Foreleg: elbow bends backward (-Z relative to shoulder-wrist line).
+        let (mut pose, mut model) = posed(&s);
+        let r = three_bone(&s, &mut pose, &mut model, &fore, [0.12, 0.08, 0.35], 1.0, false);
+        assert!(r.miss < 1e-4, "fore: {r:?}");
+        let mid_z = 0.5 * (model[5].t[2] + model[7].t[2]);
+        assert!(model[6].t[2] < mid_z, "elbow {:?} bent forward of {mid_z}", model[6].t);
+        // Determinism.
+        let (mut p2, mut m2) = posed(&s);
+        three_bone(&s, &mut p2, &mut m2, &fore, [0.12, 0.08, 0.35], 1.0, false);
+        assert_eq!(p2, pose);
+    }
+
+    #[test]
+    fn four_bone_yaws_coxa_and_reaches_arthropod_targets() {
+        let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone { name: name.into(), parent, head, tail };
+        let s = Skeleton::from_rig(&Rig {
+            bones: vec![
+                b("root", None, [0.0; 3], [0.0; 3]),
+                b("thorax", Some(0), [0.0, 0.14, 0.0], [0.0, 0.14, 0.1]),
+                b("coxa_l2", Some(1), [0.04, 0.14, 0.0], [0.08, 0.14, 0.0]),
+                b("femur_l2", Some(2), [0.08, 0.14, 0.0], [0.22, 0.28, 0.0]),
+                b("tibia_l2", Some(3), [0.22, 0.28, 0.0], [0.36, 0.14, 0.0]),
+                b("tarsus_l2", Some(4), [0.36, 0.14, 0.0], [0.40, 0.0, 0.0]),
+            ],
+        })
+        .unwrap();
+        let leg = Chain4::new(&s, 2, 3, 4, 5, None, FootPosture::Digitigrade).unwrap();
+        for target in [[0.38, 0.0, 0.14], [0.38, 0.0, -0.14], [0.36, 0.07, 0.05]] {
+            let (mut pose, mut model) = posed(&s);
+            let r = four_bone(&s, &mut pose, &mut model, &leg, target, 1.0, false);
+            assert!(r.miss < 1e-4, "arthropod {target:?}: {r:?}");
+            assert!(close(leg.tip(&model), target, 1e-4));
+            // Femur-tibia arch stays above the thorax.
+            assert!(model[4].t[1] > model[3].t[1], "arch collapsed: femur {:?}, tibia {:?}", model[3].t, model[4].t);
+            // Coxa yawed toward the target's Z sign.
+            if target[2].abs() > 0.05 {
+                assert!(model[4].t[2] * target[2] > 0.0, "coxa didn't yaw toward target {target:?}: tibia {:?}", model[4].t);
+            }
+        }
     }
 }

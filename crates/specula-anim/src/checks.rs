@@ -14,6 +14,8 @@
 //! | `root_drift` | root-motion travel per cycle against the clip's declared `distance` (in-place clips: the root leaving home) | cm |
 //! | `loop_seam` | the joint gap between a looping clip's last and first frame | mm |
 //! | `rolling` | for machines: a rig with bones named `wheel*` ([`check_clip`] runs it there by [`check_rolling`], and not for a rig without wheels): each wheel's point touching the ground, its speed from the hub's velocity and the wheel's angular velocity (read from its rotation across the interval; the chain read in f64 from the stored keys), against the ground the clip travels over, in the ground plane; at each frame against the greater of `rolling_cm_s` (the floor) and `rolling_ratio` times that wheel's hub's ground speed at that frame (a slip ratio), raised by what the keys' rounding and the translations' single precision cannot tell (`precision_cm_s`); the worst frame by its slip over its limit (a roll keyed under about 48 keys a turn slips between its keys as it is played, and this reads it: `keys_per_turn_least` in its detail) | cm/s |
+//! | `footfalls` | for clips carrying gait metadata (`pattern`/`froude`): measured ground-contact intervals per foot against expected contact order, relative phase (`footfalls_phase`, cycles), and duty factor (`footfalls_duty`) | cycle |
+//! | `stride` | for travelling clips carrying gait metadata (`pattern`/`froude`): declared `distance` against hip/leg height for the requested Froude band (Alexander & Jayes C2 §3, `stride_ratio`) or pattern band | ratio |
 //!
 //! Subjects are clips (moving over the ground at their natural speed), graph states held with
 //! parameters (moving at their `match_speed` parameter), and transitions between two parameter
@@ -65,12 +67,14 @@ use crate::play::{self, Entry, GraphPlay, GraphPlayer, Graphed, LayerPlay, Scrat
 use crate::set::{AnimSet, ClipId};
 use crate::skeleton::Pose;
 
+pub use crate::gait_checks::{check_footfalls, check_stride, FOOTFALLS_DUTY, FOOTFALLS_PHASE, STRIDE_RATIO};
+
 /// Most frames one subject is sampled at (40 s at 60 Hz).
 pub const MAX_FRAMES: usize = 2400;
 /// Most notes a report's JSON lists.
 pub const MAX_NOTES: usize = 16;
 /// Check names, in report order.
-pub const CHECKS: [&str; 10] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex", "rolling"];
+pub const CHECKS: [&str; 12] = ["foot_sliding", "floating", "ground_penetration", "joint_limits", "pops", "root_drift", "loop_seam", "hover", "leap_apex", "rolling", "footfalls", "stride"];
 
 /// Thresholds (the `[motion]` table of `style.toml`).
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +93,12 @@ pub struct MotionRules {
     /// `rolling`'s slip ratio: past the floor, the limit at a frame is this share of the wheel's
     /// hub's ground speed at that frame.
     pub rolling_ratio: f32,
+    /// Maximum pairwise relative touchdown phase error (cycles) for `footfalls`.
+    pub footfalls_phase: f32,
+    /// Maximum per-foot duty factor error (fraction of cycle) for `footfalls`.
+    pub footfalls_duty: f32,
+    /// Maximum fractional error against Alexander & Jayes Froude stride prediction (`stride`).
+    pub stride_ratio: f32,
     pub sample_hz: f32,
     /// `(subject pattern, checks it is exempt from)`.
     pub allow: Vec<(String, Vec<String>)>,
@@ -112,6 +122,9 @@ impl Default for MotionRules {
             leap_apex_cm: 5.0,
             rolling_cm_s: ROLLING_CM_S,
             rolling_ratio: ROLLING_RATIO,
+            footfalls_phase: FOOTFALLS_PHASE,
+            footfalls_duty: FOOTFALLS_DUTY,
+            stride_ratio: STRIDE_RATIO,
             sample_hz: 60.0,
             allow: Vec::new(),
             hover: Vec::new(),
@@ -147,6 +160,9 @@ impl MotionRules {
                 "leap_apex_cm" => r.leap_apex_cm = num(0.0, 1e4)?,
                 "rolling_cm_s" => r.rolling_cm_s = num(0.0, 1e4)?,
                 "rolling_ratio" => r.rolling_ratio = num(0.0, 1.0)?,
+                "footfalls_phase" => r.footfalls_phase = num(0.0, 0.5)?,
+                "footfalls_duty" => r.footfalls_duty = num(0.0, 1.0)?,
+                "stride_ratio" => r.stride_ratio = num(0.0, 10.0)?,
                 "sample_hz" => r.sample_hz = num(10.0, 480.0)?,
                 "allow" => {
                     let allow = v.as_object().ok_or_else(|| err(&p, AnimErrorCode::WrongType, "[motion.allow] maps \"rig/subject\" to a list of check names"))?;
@@ -174,7 +190,7 @@ impl MotionRules {
                         r.hover.push((subject.clone(), [lo, hi]));
                     }
                 }
-                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_ratio, sample_hz, allow, hover)"))),
+                other => return Err(err(&p, AnimErrorCode::UnknownField, format!("'{other}' is not a motion rule (contact_m, foot_sliding_cm_s, floating_cm, ground_penetration_cm, joint_limits_deg, pops_cm, root_drift_cm, loop_seam_mm, leap_apex_cm, rolling_cm_s, rolling_ratio, footfalls_phase, footfalls_duty, stride_ratio, sample_hz, allow, hover)"))),
             }
         }
         Ok(r)
@@ -204,6 +220,8 @@ impl MotionRules {
             "hover" => 0.0,
             "leap_apex" => self.leap_apex_cm,
             "rolling" => self.rolling_cm_s,
+            "footfalls" => self.footfalls_phase,
+            "stride" => self.stride_ratio,
             "ground_penetration" => self.ground_penetration_cm,
             "joint_limits" => self.joint_limits_deg,
             "pops" => self.pops_cm,
@@ -226,6 +244,9 @@ impl MotionRules {
             ("leap_apex_cm", Json::Num(self.leap_apex_cm as f64)),
             ("rolling_cm_s", Json::Num(self.rolling_cm_s as f64)),
             ("rolling_ratio", Json::Num(self.rolling_ratio as f64)),
+            ("footfalls_phase", Json::Num(self.footfalls_phase as f64)),
+            ("footfalls_duty", Json::Num(self.footfalls_duty as f64)),
+            ("stride_ratio", Json::Num(self.stride_ratio as f64)),
             ("sample_hz", Json::Num(self.sample_hz as f64)),
             ("allow", Json::obj(self.allow.iter().map(|(p, c)| (p.clone(), Json::arr(c.iter().map(|n| Json::Str(n.clone()))))))),
             ("hover", Json::obj(self.hover.iter().map(|(p, b)| (p.clone(), Json::arr([Json::Num(b[0] as f64), Json::Num(b[1] as f64)]))))),
@@ -387,13 +408,13 @@ impl Report {
 }
 
 /// What a subject did, frame by frame (model space, travel included: the ground is y = 0).
-struct Sampled {
-    dt: f32,
+pub(crate) struct Sampled {
+    pub(crate) dt: f32,
     /// Bone heads and tails per frame, world-ish (model + travel).
-    heads: Vec<Vec<V3>>,
-    tails: Vec<Vec<V3>>,
+    pub(crate) heads: Vec<Vec<V3>>,
+    pub(crate) tails: Vec<Vec<V3>>,
     /// Local poses (joint limits).
-    poses: Vec<Pose>,
+    pub(crate) poses: Vec<Pose>,
 }
 
 fn tails_of(set: &AnimSet, model: &[Affine]) -> Vec<V3> {
@@ -412,7 +433,7 @@ fn frames_for(duration: f32, hz: f32) -> usize {
 }
 
 /// A clip moving over the ground at its natural speed.
-fn sample_clip(set: &AnimSet, id: ClipId, hz: f32) -> Sampled {
+pub(crate) fn sample_clip(set: &AnimSet, id: ClipId, hz: f32) -> Sampled {
     let clip = set.clip(id);
     let n = frames_for(clip.duration, hz);
     let dt = clip.duration / n as f32;
@@ -456,28 +477,28 @@ fn sample_play(g: Graphed, play: &GraphPlay, timing: Timing, t0: f64, t1: f64, h
 }
 
 /// Context every check of a subject shares.
-struct Ctx<'a> {
-    set: &'a AnimSet,
-    rules: &'a MotionRules,
-    subject: String,
+pub(crate) struct Ctx<'a> {
+    pub(crate) set: &'a AnimSet,
+    pub(crate) rules: &'a MotionRules,
+    pub(crate) subject: String,
     /// More subjects whose exemptions apply (a state's clips, `"rig/clip"`).
-    also: Vec<String>,
+    pub(crate) also: Vec<String>,
 }
 
 impl Ctx<'_> {
-    fn allows(&self, check: &str, bone: Option<&str>) -> bool {
+    pub(crate) fn allows(&self, check: &str, bone: Option<&str>) -> bool {
         self.rules.allows(&self.subject, check, bone) || self.also.iter().any(|s| self.rules.allows(s, check, bone))
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn check(&self, out: &mut Report, check: &'static str, value: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
+    pub(crate) fn check(&self, out: &mut Report, check: &'static str, value: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
         self.check_at(out, check, value, self.rules.limit(check), unit, at_s, bone, detail);
     }
 
     /// As [`Ctx::check`], against a limit the check computed itself (`rolling`'s, which follows
     /// each wheel's hub's speed at the frame).
     #[allow(clippy::too_many_arguments)]
-    fn check_at(&self, out: &mut Report, check: &'static str, value: f32, limit: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
+    pub(crate) fn check_at(&self, out: &mut Report, check: &'static str, value: f32, limit: f32, unit: &'static str, at_s: Option<f32>, bone: Option<usize>, detail: Vec<(&'static str, f32)>) {
         let exempt = self.allows(check, None);
         let passed = exempt || (value.is_finite() && value <= limit);
         out.checks.push(Check {
@@ -495,8 +516,8 @@ impl Ctx<'_> {
     }
 }
 
-/// The bones checked as feet: the graph's `feet`, else the clip's footstep bones, else bones
-/// named `foot*`.
+/// The bones checked as feet: the graph's `feet`, else the clip's footstep bones or gait
+/// metadata legs, else bones named `foot*` (or `paw*`/`hoof*`/`tarsus*`/`tarsometatarsus*`).
 pub fn feet_of(set: &AnimSet, graph: Option<&AnimGraph>, clip: Option<ClipId>) -> Vec<usize> {
     if let Some(g) = graph.filter(|g| !g.feet.is_empty()) {
         return g.feet.clone();
@@ -510,9 +531,30 @@ pub fn feet_of(set: &AnimSet, graph: Option<&AnimGraph>, clip: Option<ClipId>) -
                 }
             }
         }
+        if out.is_empty() {
+            if let Some(meta) = &set.clip(id).gait {
+                for l in &meta.legs {
+                    if let Some(b) = set.skeleton.find(&l.bone) {
+                        if !out.contains(&b) {
+                            out.push(b);
+                        }
+                    }
+                }
+            }
+        }
     }
     if out.is_empty() {
         out = set.skeleton.names.iter().enumerate().filter(|(_, n)| n.starts_with("foot")).map(|(i, _)| i).collect();
+    }
+    if out.is_empty() {
+        out = set
+            .skeleton
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.starts_with("paw") || n.starts_with("hoof") || n.starts_with("tarsus") || n.starts_with("tarsometatarsus"))
+            .map(|(i, _)| i)
+            .collect();
     }
     out
 }
@@ -530,15 +572,30 @@ pub fn limits_of(set: &AnimSet) -> Vec<Limit> {
     out
 }
 
-/// Per foot and frame: the ankle (bone head, travel included) and the sole's height above the
-/// ground.
-struct FootTrack {
-    bone: usize,
-    frames: Vec<(V3, f32)>,
+/// Per foot and frame: the ground contact point (bone head for plantigrade flat feet; distal
+/// tip for upright metapodials and arthropod tarsi, travel included) and the sole's height above
+/// the ground.
+pub(crate) struct FootTrack {
+    pub(crate) bone: usize,
+    pub(crate) frames: Vec<(V3, f32)>,
 }
 
-fn foot_tracks(set: &AnimSet, s: &Sampled, feet: &[usize], mesh: Option<&specula_model::MeshData>) -> Vec<FootTrack> {
+pub(crate) fn foot_tracks(set: &AnimSet, s: &Sampled, feet: &[usize], mesh: Option<&specula_model::MeshData>) -> Vec<FootTrack> {
     let skel = &set.skeleton;
+    // Upright digitigrade/unguligrade metapodials and arthropod tarsi pivot over their distal
+    // tip (`tail`) while planted; flat plantigrade feet track their ankle (`head`).
+    let use_tail: Vec<bool> = feet
+        .iter()
+        .map(|&f| {
+            let nm = skel.names[f].as_str();
+            crate::gen::is_upright_metapodial(skel, f)
+                || nm.starts_with("tarsus")
+                || nm.starts_with("tarsometatarsus")
+                || nm.starts_with("metatarsal")
+                || nm.starts_with("metacarpal")
+                || nm.starts_with("cannon")
+        })
+        .collect();
     // Each foot's vertices: those it drives most (at least half the weight).
     let verts: Vec<Vec<u32>> = feet
         .iter()
@@ -562,14 +619,14 @@ fn foot_tracks(set: &AnimSet, s: &Sampled, feet: &[usize], mesh: Option<&specula
             skel.skin_matrices(&model, &mut skin);
         }
         for (i, &f) in feet.iter().enumerate() {
-            let ankle = s.heads[k][f];
+            let contact = if use_tail[i] { s.tails[k][f] } else { s.heads[k][f] };
             let sole = if verts[i].is_empty() {
                 s.heads[k][f][1].min(s.tails[k][f][1]) - clearance
             } else {
                 let m = mesh.expect("verts come from the mesh");
                 verts[i].iter().map(|&vi| skin_vertex(m, &skin, vi as usize)[1]).fold(f32::MAX, f32::min)
             };
-            out[i].frames.push((ankle, sole));
+            out[i].frames.push((contact, sole));
         }
     }
     out
@@ -872,6 +929,12 @@ pub fn check_clip(set: &AnimSet, rig: &str, id: ClipId, rules: &MotionRules, mes
         out.checks.extend(rolled.checks);
         out.notes.extend(rolled.notes);
         out.skipped.extend(rolled.skipped);
+    }
+    // Pattern/Froude gait clips also check footfall timing/order and dynamic-similarity stride;
+    // clips without gait metadata keep their report unchanged.
+    if clip.gait.is_some() {
+        crate::gait_checks::footfalls(&ctx, id, &s, &tracks, mesh, &mut out);
+        crate::gait_checks::stride(&ctx, id, &mut out);
     }
     skip_missing(&mut out, expect);
     out
@@ -1915,6 +1978,7 @@ mod rotation_term_tests {
             curves: Vec::new(),
             events: Vec::new(),
             notes: Vec::new(),
+            gait: None,
         };
         let mut set = AnimSet::new(skel);
         set.clips.push(Bound { clip, bones: vec![1], root_t: None });

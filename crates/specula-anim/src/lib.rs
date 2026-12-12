@@ -34,6 +34,8 @@ pub mod checks;
 pub mod clip;
 pub mod error;
 pub mod film;
+mod gait_checks;
+pub mod gait_patterns;
 pub mod gen;
 pub mod graph;
 pub mod ik;
@@ -45,7 +47,7 @@ pub mod skeleton;
 pub mod skin;
 
 pub use animator::{Animator, FiredEvent, Layer, LayerMode, Playback, RootMotion, MAX_LAYERS};
-pub use clip::{Channel, Clip, Curve, Event, Interp, Keys, LoopMode, Track, Turned};
+pub use clip::{Channel, Clip, Curve, Event, FootfallSpec, GaitMeta, Interp, Keys, LoopMode, Track, Turned};
 pub use error::{AnimError, AnimErrorCode};
 pub use math::Transform;
 pub use set::{AnimSet, ClipId, MaskId};

@@ -52,5 +52,5 @@ pub(super) fn hover(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], du
             f
         })
         .collect();
-    Ok(Out { looping: LoopMode::Loop, distance, events: Vec::new(), curves: Vec::new(), frames })
+    Ok(Out { looping: LoopMode::Loop, distance, events: Vec::new(), curves: Vec::new(), frames, gait: None })
 }

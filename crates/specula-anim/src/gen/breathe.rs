@@ -28,5 +28,5 @@ pub(super) fn breathe(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], 
             f
         })
         .collect();
-    Ok(Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames })
+    Ok(Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None })
 }

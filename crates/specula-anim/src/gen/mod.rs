@@ -41,13 +41,14 @@
 use specula_core::rng::Rng;
 use specula_core::Json;
 
-use crate::clip::{Channel, Clip, Curve, Event, Interp, Keys, LoopMode, Track};
+use crate::clip::{Channel, Clip, Curve, Event, GaitMeta, Interp, Keys, LoopMode, Track};
 use crate::error::{err, num, vecn, AnimError, AnimErrorCode, Obj};
+use crate::ik::{Chain3, Chain4, FootPosture};
 use crate::math::{
     self, cos_turns, frac, inverse, math3, qaxis, qconj, qeuler, qframe, qmul, qnorm, qrot, rotation_of, sin_turns, smoothstep, Affine, Transform, V3, Q, QID,
 };
 use crate::set::AnimSet;
-use crate::skeleton::Skeleton;
+use crate::skeleton::{Pose, Skeleton};
 
 /// Generator kinds.
 pub const KINDS: &[&str] = &["gait", "idle", "hover", "swing", "leap", "collapse", "wobble", "keys", "pose", "recoil", "breathe", "chain", "mechanism"];
@@ -190,24 +191,56 @@ pub(crate) fn generate_counted(spec: &Json, path: &str, set: &AnimSet) -> Result
 // ---------------------------------------------------------------------------------------------
 // Body description
 
+/// True when `bone` descends steeply toward the ground (a digitigrade/unguligrade metapodial
+/// or arthropod tarsus, as opposed to a flat plantigrade foot extending horizontally forward).
+/// The `1.05` threshold keeps every plantigrade human/Sepulcra foot (max `-dy/dh = 1.00`) on the
+/// two-bone plantigrade path.
+pub(crate) fn is_upright_metapodial(skel: &Skeleton, bone: usize) -> bool {
+    let d = math3::sub(skel.tails[bone], skel.heads[bone]);
+    let len = math3::length(d);
+    let horiz = specula_core::dmath::hypot(d[0], d[2]);
+    len > 1e-4 && -d[1] > 1.05 * horiz
+}
+
+#[derive(Clone, Debug)]
+enum LegSolver {
+    TwoBone,
+    ThreeBone(Chain3),
+    FourBone(Chain4),
+}
+
 #[derive(Clone, Debug)]
 struct Leg {
+    coxa: Option<usize>,
     thigh: usize,
     shin: usize,
+    metapodial: Option<usize>,
     foot: Option<usize>,
+    /// Bone whose sole/tip contacts the ground (`foot` if given, else `metapodial`, else `shin`).
+    contact_bone: usize,
+    solver: LegSolver,
+    posture: FootPosture,
     phase: f32,
+    /// True when `phase` was explicitly set in the leg spec (wins over a named `pattern`).
+    phase_explicit: bool,
+    /// Optional per-leg duty factor override.
+    duty: Option<f32>,
     lift: f32,
     foot_pitch: f32,
-    /// Rest model-space ankle.
+    /// Rest model-space IK end point (ankle for two-bone; paw/hoof/tarsus tip for 3-/4-bone).
     ankle: V3,
-    /// Stance centre (model space, root at rest): x of the rest ankle, ankle height, hip z + `z`.
+    /// Stance centre (model space, root at rest).
     plant: V3,
-    /// Rest thigh and shin vectors.
+    /// Rest thigh and shin vectors (used by legacy two-bone IK).
     a: V3,
     b: V3,
-    /// Rest bend-plane normal and which side of the hip–ankle line the knee sits on.
+    /// Rest bend-plane normal and knee side (used by legacy two-bone IK).
     n0: V3,
     side: f32,
+    /// Full straightened length of the solved IK chain (for auto-crouch scaling).
+    reach_len: f32,
+    /// Total rest length of all segments of this leg (reference for sprawling/arthropod bands).
+    total_len: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -240,6 +273,31 @@ struct Body {
     legs: Vec<Leg>,
     arms: Vec<Arm>,
     wobbles: Vec<Wobble>,
+    /// True when multi-segment IK, named gait patterns, explicit postures, Froude scaling or
+    /// per-leg duties are active; false keeps the legacy two-bone path bit-identical.
+    enhanced: bool,
+}
+
+impl Body {
+    /// Mean vertical height of the legs' top joints above the shared rest ground plane (hip /
+    /// withers height for Alexander & Jayes dynamic similarity).
+    fn hip_height(&self, skel: &Skeleton) -> f32 {
+        if self.legs.is_empty() {
+            return self.pelvis.map_or(1.0, |p| skel.heads[p][1].max(0.05));
+        }
+        let ground = self.legs.iter().map(|l| skel.heads[l.contact_bone][1].min(skel.tails[l.contact_bone][1])).fold(f32::MAX, f32::min);
+        let sum: f32 = self.legs.iter().map(|l| (skel.heads[l.coxa.unwrap_or(l.thigh)][1] - ground).max(0.01)).sum();
+        (sum / self.legs.len() as f32).max(0.05)
+    }
+
+    /// Mean total rest length across all legs (reference for sprawling/arthropod gaits).
+    fn mean_leg_length(&self) -> f32 {
+        if self.legs.is_empty() {
+            return 1.0;
+        }
+        let sum: f32 = self.legs.iter().map(|l| l.total_len).sum();
+        (sum / self.legs.len() as f32).max(0.05)
+    }
 }
 
 /// Rest-relative deltas for every bone at one key, plus IK foot targets.
@@ -279,6 +337,35 @@ fn req_bone(o: &mut Obj, k: &str, skel: &Skeleton) -> Result<usize, AnimError> {
     bone_of(skel, o.req_str(k)?, &p)
 }
 
+fn opt_bone_any(o: &mut Obj, keys: &[&'static str], skel: &Skeleton) -> Result<Option<(usize, &'static str)>, AnimError> {
+    let mut found: Option<(usize, &'static str)> = None;
+    for &k in keys {
+        if let Some(b) = opt_bone(o, k, skel)? {
+            if let Some((_, first)) = found {
+                return Err(err(&o.at(k), AnimErrorCode::Duplicate, format!("'{k}' duplicates '{first}'")));
+            }
+            found = Some((b, k));
+        }
+    }
+    Ok(found)
+}
+
+fn req_bone_any(o: &mut Obj, keys: &[&'static str], skel: &Skeleton) -> Result<(usize, &'static str), AnimError> {
+    match opt_bone_any(o, keys, skel)? {
+        Some(found) => Ok(found),
+        None => Err(err(&o.at(keys[0]), AnimErrorCode::MissingField, format!("missing \"{}\"", keys[0]))),
+    }
+}
+
+fn parse_posture(o: &mut Obj, key: &str) -> Result<Option<FootPosture>, AnimError> {
+    match o.str(key)? {
+        None | Some("auto") => Ok(None),
+        Some(s) => FootPosture::parse(s)
+            .map(Some)
+            .ok_or_else(|| err(&o.at(key), AnimErrorCode::UnknownName, format!("foot_posture '{s}' (auto, plantigrade, digitigrade, unguligrade)"))),
+    }
+}
+
 /// Fails with `Limit` (before any work) if a list has more than `max` entries.
 fn capped<'a>(o: &mut Obj<'a>, k: &str, max: usize) -> Result<Option<&'a [Json]>, AnimError> {
     let p = o.at(k);
@@ -311,10 +398,18 @@ fn child_of(skel: &Skeleton, child: usize, parent: usize, path: &str) -> Result<
 }
 
 /// The body parts a rig's bone names suggest (`"body": "auto"`), as spec JSON.
-fn auto_body(skel: &Skeleton) -> Vec<(&'static str, Json)> {
+/// Supports 2-bone humanoids/bipeds, 3-segment digitigrade/unguligrade quadrupeds and birds,
+/// and 4-segment 6- or 8-legged arthropods (`coxa*` → `femur*` → `tibia*` → `tarsus*`).
+fn auto_body(skel: &Skeleton, has_pattern: bool) -> Vec<(&'static str, Json)> {
     let find = |names: &[&str]| names.iter().find_map(|n| skel.find(n));
+    let find_child = |parent: usize, prefixes: &[&str], side: &str| -> Option<usize> {
+        prefixes.iter().find_map(|pref| {
+            let nm = format!("{pref}{side}");
+            skel.find(&nm).filter(|&b| skel.parents[b] == Some(parent as u16))
+        })
+    };
     let mut out: Vec<(&'static str, Json)> = Vec::new();
-    let pelvis = find(&["hips", "pelvis"]);
+    let pelvis = find(&["hips", "pelvis", "thorax", "cephalothorax", "body"]);
     if let Some(p) = pelvis {
         out.push(("pelvis", Json::Str(skel.names[p].clone())));
     }
@@ -338,29 +433,108 @@ fn auto_body(skel: &Skeleton) -> Vec<(&'static str, Json)> {
     if let Some(h) = head {
         out.push(("head", Json::Str(skel.names[h].clone())));
     }
-    // Sides: every suffix a thigh has (`thigh_l` → `_l`).
+    let ground_y = (1..skel.len()).flat_map(|b| [skel.heads[b][1], skel.tails[b][1]]).fold(f32::MAX, f32::min);
+    let top_y = (1..skel.len()).flat_map(|b| [skel.heads[b][1], skel.tails[b][1]]).fold(f32::MIN, f32::max);
+    let skel_height = (top_y - ground_y).max(0.1);
+    let mut used = vec![false; skel.len()];
     let mut legs = Vec::new();
     let mut arms = Vec::new();
+    // Pass 1: 4-segment arthropod legs (`coxa{side}` → `femur{side}` → `tibia{side}` → `tarsus{side}`).
     for (i, name) in skel.names.iter().enumerate() {
-        let Some(side) = name.strip_prefix("thigh") else { continue };
-        let (shin, foot) = (format!("shin{side}"), format!("foot{side}"));
-        let Some(sh) = skel.find(&shin) else { continue };
-        if skel.parents[sh] != Some(i as u16) {
+        if used[i] {
             continue;
         }
+        let Some(side) = name.strip_prefix("coxa") else { continue };
+        let Some(fe) = find_child(i, &["femur", "thigh", "upper"], side) else { continue };
+        let Some(ti) = find_child(fe, &["tibia", "shin", "middle"], side) else { continue };
+        let Some(ta) = find_child(ti, &["tarsus", "metatarsus", "metapodial", "foot"], side) else { continue };
+        let end = find_child(ta, &["claw", "pretarsus", "foot", "paw"], side);
+        if used[fe] || used[ti] || used[ta] || end.is_some_and(|e| used[e]) {
+            continue;
+        }
+        used[i] = true;
+        used[fe] = true;
+        used[ti] = true;
+        used[ta] = true;
+        if let Some(e) = end {
+            used[e] = true;
+        }
         let phase = if legs.len() % 2 == 0 { 0.0 } else { 0.5 };
-        let mut leg = vec![("thigh", Json::Str(name.clone())), ("shin", Json::Str(shin)), ("phase", Json::Num(phase))];
-        if skel.find(&foot).is_some_and(|f| skel.parents[f] == Some(sh as u16)) {
-            leg.push(("foot", Json::Str(foot)));
+        let mut leg = vec![
+            ("coxa", Json::Str(name.clone())),
+            ("thigh", Json::Str(skel.names[fe].clone())),
+            ("shin", Json::Str(skel.names[ti].clone())),
+            ("metapodial", Json::Str(skel.names[ta].clone())),
+        ];
+        if !has_pattern {
+            leg.push(("phase", Json::Num(phase)));
+        }
+        if let Some(e) = end {
+            leg.push(("foot", Json::Str(skel.names[e].clone())));
         }
         legs.push(Json::obj(leg));
-        let (upper, fore) = (format!("upperarm{side}"), format!("forearm{side}"));
-        if let Some(u) = skel.find(&upper) {
-            let mut arm = vec![("upper", Json::Str(upper)), ("phase", Json::Num(if phase == 0.0 { 0.5 } else { 0.0 })), ("swing", Json::Num(12.0)), ("bend", Json::Num(10.0))];
-            if skel.find(&fore).is_some_and(|f| skel.parents[f] == Some(u as u16)) {
-                arm.push(("fore", Json::Str(fore)));
+    }
+    // Pass 2: vertebrate legs (`thigh*`, `femur*`, or ground-reaching forelimb `humerus*`).
+    for (i, name) in skel.names.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        let (side, is_thigh, is_humerus) = if let Some(s) = name.strip_prefix("thigh") {
+            (s, true, false)
+        } else if let Some(s) = name.strip_prefix("femur") {
+            (s, false, false)
+        } else if let Some(s) = name.strip_prefix("humerus") {
+            (s, false, true)
+        } else {
+            continue;
+        };
+        let Some(sh) = find_child(i, &["shin", "tibia", "tibiotarsus", "radius", "ulna"], side) else { continue };
+        if used[sh] {
+            continue;
+        }
+        let meta = find_child(sh, &["metatarsal", "metacarpal", "metapodial", "tarsometatarsus", "cannon", "tarsus"], side).filter(|&m| !used[m]);
+        let foot = match meta {
+            Some(m) => find_child(m, &["foot", "paw", "hoof", "digits", "toes", "claw"], side).filter(|&f| !used[f]),
+            None => find_child(sh, &["foot", "paw", "hoof", "digits", "toes"], side).filter(|&f| !used[f]),
+        };
+        // Guard against bird wings (`humerus` → `ulna` → `carpometacarpus`): only treat `humerus*`
+        // as a weight-bearing foreleg when its distal end reaches near the ground.
+        if is_humerus {
+            let end_b = foot.or(meta).unwrap_or(sh);
+            let tip_y = skel.heads[end_b][1].min(skel.tails[end_b][1]);
+            if tip_y > ground_y + 0.25 * skel_height {
+                continue;
             }
-            arms.push(Json::obj(arm));
+        }
+        used[i] = true;
+        used[sh] = true;
+        if let Some(m) = meta {
+            used[m] = true;
+        }
+        if let Some(f) = foot {
+            used[f] = true;
+        }
+        let phase = if legs.len() % 2 == 0 { 0.0 } else { 0.5 };
+        let mut leg = vec![("thigh", Json::Str(name.clone())), ("shin", Json::Str(skel.names[sh].clone()))];
+        if !has_pattern {
+            leg.push(("phase", Json::Num(phase)));
+        }
+        if let Some(m) = meta {
+            leg.push(("metapodial", Json::Str(skel.names[m].clone())));
+        }
+        if let Some(f) = foot {
+            leg.push(("foot", Json::Str(skel.names[f].clone())));
+        }
+        legs.push(Json::obj(leg));
+        if is_thigh {
+            let (upper, fore) = (format!("upperarm{side}"), format!("forearm{side}"));
+            if let Some(u) = skel.find(&upper) {
+                let mut arm = vec![("upper", Json::Str(upper)), ("phase", Json::Num(if phase == 0.0 { 0.5 } else { 0.0 })), ("swing", Json::Num(12.0)), ("bend", Json::Num(10.0))];
+                if skel.find(&fore).is_some_and(|f| skel.parents[f] == Some(u as u16)) {
+                    arm.push(("fore", Json::Str(fore)));
+                }
+                arms.push(Json::obj(arm));
+            }
         }
     }
     if !legs.is_empty() {
@@ -372,43 +546,114 @@ fn auto_body(skel: &Skeleton) -> Vec<(&'static str, Json)> {
     out
 }
 
-fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool) -> Result<Body, AnimError> {
+fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) -> Result<Body, AnimError> {
+    let top_posture = parse_posture(o, "foot_posture")?;
     let mut body = Body { pelvis: opt_bone(o, "pelvis", skel)?, spine: bone_list(o, "spine", skel)?, head: opt_bone(o, "head", skel)?, ..Body::default() };
+    let mut any_leg_posture = false;
     if let Some(items) = capped(o, "legs", MAX_LIMBS)? {
         let base = o.at("legs");
         let mut explicit_y = Vec::new();
+        let mut explicit_z = Vec::new();
         for (i, v) in items.iter().enumerate() {
             let p = format!("{base}[{i}]");
             let mut lo = Obj::new(v, &p, "a leg")?;
-            let thigh = req_bone(&mut lo, "thigh", skel)?;
-            let shin = req_bone(&mut lo, "shin", skel)?;
-            child_of(skel, shin, thigh, &lo.at("shin"))?;
-            let foot = opt_bone(&mut lo, "foot", skel)?;
-            if let Some(f) = foot {
-                child_of(skel, f, shin, &lo.at("foot"))?;
+            let coxa = opt_bone(&mut lo, "coxa", skel)?;
+            let (thigh, thigh_k) = req_bone_any(&mut lo, &["thigh", "upper", "femur", "humerus"], skel)?;
+            let (shin, shin_k) = req_bone_any(&mut lo, &["shin", "middle", "tibia", "radius", "tibiotarsus"], skel)?;
+            let metapodial = opt_bone_any(&mut lo, &["metapodial", "lower", "metatarsal", "metacarpal", "tarsometatarsus", "cannon", "tarsus"], skel)?;
+            let foot = opt_bone_any(&mut lo, &["foot", "paw", "hoof", "digits", "toes", "claw"], skel)?;
+            if let Some(c) = coxa {
+                child_of(skel, thigh, c, &lo.at(thigh_k))?;
             }
+            child_of(skel, shin, thigh, &lo.at(shin_k))?;
+            if let Some((m, mk)) = metapodial {
+                child_of(skel, m, shin, &lo.at(mk))?;
+                if let Some((f, fk)) = foot {
+                    child_of(skel, f, m, &lo.at(fk))?;
+                }
+            } else if let Some((f, fk)) = foot {
+                child_of(skel, f, shin, &lo.at(fk))?;
+            }
+            let leg_posture = parse_posture(&mut lo, "foot_posture")?;
+            if leg_posture.is_some() {
+                any_leg_posture = true;
+            }
+            let phase_explicit = lo.get("phase").is_some();
             let phase = lo.num("phase", 0.0, 0.0, 1.0)?;
+            let duty = match lo.get("duty") {
+                Some(v) => Some(num(v, &lo.at("duty"), 0.15, 0.95)?),
+                None => None,
+            };
             let lift = lo.num("lift", 1.0, 0.0, 3.0)?;
             let foot_pitch = lo.num("foot_pitch", 0.0, -180.0, 180.0)?;
             let z = lo.num("z", 0.0, -10.0, 10.0)?;
+            explicit_z.push(z);
             explicit_y.push(match lo.get("ankle_y") {
                 Some(v) => Some(num(v, &lo.at("ankle_y"), -10.0, 100.0)?),
                 None => None,
             });
-            lo.finish("thigh, shin, foot, phase, lift, foot_pitch, z, ankle_y")?;
+            lo.finish("coxa, thigh, shin, metapodial, foot, phase, duty, lift, foot_pitch, z, ankle_y, foot_posture")?;
+            let meta_b = metapodial.map(|(b, _)| b);
+            let foot_b = foot.map(|(b, _)| b);
             // Two legs can't drive the same bone (the second solve would overwrite the first).
-            let mine = [Some(thigh), Some(shin), foot];
-            if let Some(other) = body.legs.iter().position(|l| [Some(l.thigh), Some(l.shin), l.foot].iter().flatten().any(|b| mine.contains(&Some(*b)))) {
+            let mine = [coxa, Some(thigh), Some(shin), meta_b, foot_b];
+            if let Some(other) = body.legs.iter().position(|l| [l.coxa, Some(l.thigh), Some(l.shin), l.metapodial, l.foot].iter().flatten().any(|b| mine.contains(&Some(*b)))) {
                 return Err(err(&p, AnimErrorCode::Duplicate, format!("this leg shares a bone with legs[{other}]")));
             }
             let hip = skel.heads[thigh];
             let knee = skel.heads[shin];
-            let ankle = foot.map_or(skel.tails[shin], |f| skel.heads[f]);
+            let ankle_two = foot_b.map_or(skel.tails[shin], |f| skel.heads[f]);
             let a = math3::sub(knee, hip);
-            let b = math3::sub(ankle, knee);
-            if math3::length(a) < 1e-3 || math3::length(b) < 1e-3 {
-                return Err(err(&p, AnimErrorCode::InvalidRig, "thigh and shin must both have length (the shin needs a foot bone or a tail)"));
-            }
+            let b = math3::sub(ankle_two, knee);
+            let chosen_posture = leg_posture.or(top_posture);
+            let (solver, posture, contact_bone, ankle, reach_len, total_len) = if let Some(c) = coxa {
+                let (lower, end) = match (meta_b, foot_b) {
+                    (Some(m), f) => (m, f),
+                    (None, Some(f)) => (f, None),
+                    (None, None) => return Err(err(&p, AnimErrorCode::InvalidRig, "a 4-segment leg with 'coxa' needs a fourth segment ('metapodial'/'tarsus' or 'foot')")),
+                };
+                let posture = chosen_posture.unwrap_or(FootPosture::Digitigrade);
+                let ch = Chain4::new(skel, c, thigh, shin, lower, end, posture)
+                    .ok_or_else(|| err(&p, AnimErrorCode::InvalidRig, "4-segment leg segments must all have positive length"))?;
+                let tip = end.map_or(skel.tails[lower], |e| skel.heads[e]);
+                let reach = ch.leg.rest_length(skel);
+                let tot = ch.rest_length(skel);
+                (LegSolver::FourBone(ch), posture, end.unwrap_or(lower), tip, reach, tot)
+            } else if let Some(m) = meta_b {
+                let posture = chosen_posture.unwrap_or(FootPosture::Digitigrade);
+                let ch = Chain3::new(skel, thigh, shin, m, foot_b, posture)
+                    .ok_or_else(|| err(&p, AnimErrorCode::InvalidRig, "3-segment leg segments must all have positive length"))?;
+                let tip = foot_b.map_or(skel.tails[m], |f| skel.heads[f]);
+                let reach = ch.rest_length(skel);
+                (LegSolver::ThreeBone(ch), posture, foot_b.unwrap_or(m), tip, reach, reach)
+            } else if let Some(f) = foot_b {
+                let use_three = match chosen_posture {
+                    Some(FootPosture::Plantigrade) => false,
+                    Some(FootPosture::Digitigrade | FootPosture::Unguligrade) => true,
+                    None => is_upright_metapodial(skel, f),
+                };
+                if use_three {
+                    let posture = chosen_posture.unwrap_or(FootPosture::Digitigrade);
+                    let ch = Chain3::new(skel, thigh, shin, f, None, posture)
+                        .ok_or_else(|| err(&p, AnimErrorCode::InvalidRig, "3-segment leg segments must all have positive length (thigh, shin and foot need length)"))?;
+                    let tip = skel.tails[f];
+                    let reach = ch.rest_length(skel);
+                    (LegSolver::ThreeBone(ch), posture, f, tip, reach, reach)
+                } else {
+                    if math3::length(a) < 1e-3 || math3::length(b) < 1e-3 {
+                        return Err(err(&p, AnimErrorCode::InvalidRig, "thigh and shin must both have length (the shin needs a foot bone or a tail)"));
+                    }
+                    let reach = math3::length(a) + math3::length(b);
+                    let tot = reach + math3::length(math3::sub(skel.tails[f], skel.heads[f]));
+                    (LegSolver::TwoBone, FootPosture::Plantigrade, f, ankle_two, reach, tot)
+                }
+            } else {
+                if math3::length(a) < 1e-3 || math3::length(b) < 1e-3 {
+                    return Err(err(&p, AnimErrorCode::InvalidRig, "thigh and shin must both have length (the shin needs a foot bone or a tail)"));
+                }
+                let reach = math3::length(a) + math3::length(b);
+                (LegSolver::TwoBone, FootPosture::Plantigrade, shin, ankle_two, reach, reach)
+            };
             let cr = math3::cross(a, b);
             let n0 = if math3::length(cr) > 1e-4 * math3::length(a) * math3::length(b) { math3::normalize(cr) } else { [1.0, 0.0, 0.0] };
             let c = math3::normalize(math3::add(a, b));
@@ -422,13 +667,50 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool) -> Result<Body, AnimE
             } else {
                 -1.0 // a straight rest leg bends its knee forward (+Z)
             };
-            body.legs.push(Leg { thigh, shin, foot, phase, lift, foot_pitch, ankle, plant: [ankle[0], 0.0, hip[2] + z], a, b, n0, side });
+            body.legs.push(Leg {
+                coxa,
+                thigh,
+                shin,
+                metapodial: meta_b,
+                foot: foot_b,
+                contact_bone,
+                solver,
+                posture,
+                phase,
+                phase_explicit,
+                duty,
+                lift,
+                foot_pitch,
+                ankle,
+                plant: [ankle[0], 0.0, hip[2] + z],
+                a,
+                b,
+                n0,
+                side,
+                reach_len,
+                total_len,
+            });
         }
-        // Planted ankle height: explicit, else the lowest rest ankle (feet share one ground).
-        let ground = body.legs.iter().map(|l| l.ankle[1]).fold(f32::MAX, f32::min);
-        for (l, y) in body.legs.iter_mut().zip(explicit_y) {
-            l.plant[1] = y.unwrap_or(ground);
+        body.enhanced = enhanced_hint || top_posture.is_some() || any_leg_posture || body.legs.iter().any(|l| !matches!(l.solver, LegSolver::TwoBone) || l.duty.is_some());
+        if !body.enhanced {
+            // Legacy two-bone plant height: explicit, else lowest rest ankle (bit-identical to prior behaviour).
+            let ground = body.legs.iter().map(|l| l.ankle[1]).fold(f32::MAX, f32::min);
+            for (l, y) in body.legs.iter_mut().zip(explicit_y) {
+                l.plant[1] = y.unwrap_or(ground);
+            }
+        } else {
+            // Enhanced / multi-segment plant position: each leg's sole lands on the shared rest
+            // ground regardless of differing fore/hind wrist vs hock heights, and preserves the
+            // rest footprint Z (essential for radially splayed arthropod and reptile legs).
+            let rest_ground = body.legs.iter().map(|l| skel.heads[l.contact_bone][1].min(skel.tails[l.contact_bone][1])).fold(f32::MAX, f32::min);
+            for ((l, y), z) in body.legs.iter_mut().zip(explicit_y).zip(explicit_z) {
+                let rest_sole = skel.heads[l.contact_bone][1].min(skel.tails[l.contact_bone][1]);
+                let default_y = rest_ground + (l.ankle[1] - rest_sole);
+                l.plant = [l.ankle[0], y.unwrap_or(default_y), l.ankle[2] + z];
+            }
         }
+    } else {
+        body.enhanced = enhanced_hint || top_posture.is_some();
     }
     if let Some(items) = capped(o, "arms", MAX_LIMBS)? {
         let base = o.at("arms");
@@ -550,8 +832,13 @@ fn fk(skel: &Skeleton, d: &[Transform]) -> Vec<Affine> {
 /// Solves every leg with a foot target; returns the largest stretch ratio asked for.
 fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
     let mut worst = 0.0f32;
+    let mut has_multi = false;
     for (li, leg) in body.legs.iter().enumerate() {
         let Some((target, pitch)) = f.feet[li] else { continue };
+        if !matches!(leg.solver, LegSolver::TwoBone) {
+            has_multi = true;
+            continue;
+        }
         let g_root = global(skel, &f.d, 0);
         let q_root = rotation_of(&g_root);
         // Targets are written with the root at rest; carry them with the root.
@@ -591,6 +878,59 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
             f.d[foot].r = qnorm(qmul(qconj(qmul(qp_model, q_shin)), q_foot_model));
         }
     }
+    if has_multi {
+        let mut pose = Pose {
+            local: (0..skel.len())
+                .map(|b| {
+                    let r = skel.rest[b];
+                    Transform { t: math3::add(r.t, f.d[b].t), r: qmul(r.r, f.d[b].r), s: math3::mul(r.s, f.d[b].s) }
+                })
+                .collect(),
+        };
+        let mut model = Vec::with_capacity(skel.len());
+        skel.model_space(&pose, &mut model);
+        let g_root = model[0];
+        let q_root = rotation_of(&g_root);
+        let write_back = |f: &mut Frame, pose: &Pose, b: usize| {
+            f.d[b].r = qnorm(qmul(qconj(skel.rest[b].r), pose.local[b].r));
+        };
+        let set_end = |pose: &mut Pose, model: &mut [Affine], end: usize, q_foot_model: Q| {
+            let p_rot = skel.parents[end].map_or(QID, |p| rotation_of(&model[p as usize]));
+            pose.local[end].r = qnorm(qmul(qconj(p_rot), q_foot_model));
+            crate::ik::fk_from(skel, pose, model, end);
+        };
+        for (li, leg) in body.legs.iter().enumerate() {
+            let Some((target, pitch)) = f.feet[li] else { continue };
+            let target_m = g_root.apply_point(math3::sub(target, skel.heads[0]));
+            let q_foot_model = qmul(q_root, qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch));
+            match &leg.solver {
+                LegSolver::TwoBone => {}
+                LegSolver::ThreeBone(ch) => {
+                    let r = crate::ik::three_bone(skel, &mut pose, &mut model, ch, target_m, 1.0, false);
+                    worst = worst.max(r.stretch);
+                    if let Some(e) = ch.end {
+                        set_end(&mut pose, &mut model, e, q_foot_model);
+                        write_back(f, &pose, e);
+                    }
+                    write_back(f, &pose, ch.upper);
+                    write_back(f, &pose, ch.middle);
+                    write_back(f, &pose, ch.lower);
+                }
+                LegSolver::FourBone(ch) => {
+                    let r = crate::ik::four_bone(skel, &mut pose, &mut model, ch, target_m, 1.0, false);
+                    worst = worst.max(r.stretch);
+                    if let Some(e) = ch.leg.end {
+                        set_end(&mut pose, &mut model, e, q_foot_model);
+                        write_back(f, &pose, e);
+                    }
+                    write_back(f, &pose, ch.coxa);
+                    write_back(f, &pose, ch.leg.upper);
+                    write_back(f, &pose, ch.leg.middle);
+                    write_back(f, &pose, ch.leg.lower);
+                }
+            }
+        }
+    }
     worst
 }
 
@@ -617,12 +957,14 @@ struct Out {
     events: Vec<Event>,
     curves: Vec<Curve>,
     frames: Vec<Frame>,
+    gait: Option<GaitMeta>,
 }
 
 fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result<(Clip, u64), AnimError> {
     if !skel.model_aligned() {
         return Err(err("", AnimErrorCode::InvalidRig, "generators need model-aligned rest frames (recipe rigs)"));
     }
+    let has_pattern = spec.get("pattern").is_some();
     // `body: "auto"`: the parts the bone names suggest, under anything given explicitly.
     let auto;
     let spec = match spec.get("body") {
@@ -631,7 +973,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
             if let Json::Obj(pairs) = &mut j {
                 pairs.retain(|(k, _)| k != "body");
             }
-            for (k, v) in auto_body(skel) {
+            for (k, v) in auto_body(skel, has_pattern) {
                 if j.get(k).is_none() {
                     j.set(k, v);
                 }
@@ -645,6 +987,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
     let mut o = Obj::new(spec, "", "a generator spec")?;
     let name = o.req_str("name")?.to_string();
     let kind = o.req_str("kind")?;
+    let enhanced_hint = kind == "gait" && ["pattern", "froude", "duties", "foot_posture", "spine_flex", "spine_lateral", "hip_height"].iter().any(|k| spec.get(k).is_some());
     // A chain takes its source's duration and loop mode unless told otherwise.
     let source = if kind == "chain" {
         let sp = o.at("source");
@@ -654,12 +997,6 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         Some((set, id))
     } else {
         None
-    };
-    let duration = match (o.get("duration"), source) {
-        (Some(d), _) => num(d, &o.at("duration"), 0.05, 60.0)?,
-        (None, Some((set, id))) => set.clip(id).duration.max(0.05),
-        (None, None) if kind == "pose" => 1.0,
-        (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
     let default_loop = match source {
         Some((set, id)) => set.clip(id).looping,
@@ -672,6 +1009,37 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         Some("once") => LoopMode::Once,
         Some("ping_pong") => LoopMode::PingPong,
         Some(other) => return Err(err("loop", AnimErrorCode::UnknownName, format!("unknown loop mode '{other}'"))),
+    };
+    // When `duration` is omitted on a `gait` with `froude`, compute the period from Alexander &
+    // Jayes dynamic similarity before bounding keys and work.
+    let mut parsed_body: Option<Body> = None;
+    let duration = match (o.get("duration"), source) {
+        (Some(d), _) => num(d, &o.at("duration"), 0.05, 60.0)?,
+        (None, Some((set, id))) => set.clip(id).duration.max(0.05),
+        (None, None) if kind == "pose" => 1.0,
+        (None, None) if kind == "gait" && spec.get("froude").is_some() => {
+            let fp = o.at("froude");
+            let fr = num(o.get("froude").expect("checked"), &fp, 0.01, 20.0)?;
+            let body = parse_body(&mut o, skel, looping == LoopMode::Loop, enhanced_hint)?;
+            let hip_h = match o.get("hip_height") {
+                Some(v) => num(v, &o.at("hip_height"), 0.01, 100.0)?,
+                None => body.hip_height(skel),
+            };
+            let pat = match o.str("pattern")? {
+                Some(pn) => Some(crate::gait_patterns::pattern(pn).ok_or_else(|| err(&o.at("pattern"), AnimErrorCode::UnknownName, format!("unknown gait pattern '{pn}' ({})", crate::gait_patterns::pattern_names())))?),
+                None => None,
+            };
+            let walk = pat.map_or(fr < 0.5, |p| p.walk);
+            let cycle = crate::gait_patterns::froude_cycle(fr, hip_h, walk);
+            let stride = match o.get("stride") {
+                Some(v) => num(v, &o.at("stride"), 0.0, 50.0)?,
+                None => cycle.stride,
+            };
+            let dur = if stride > 0.0 { stride / cycle.speed.max(1e-6) } else { cycle.period };
+            parsed_body = Some(body);
+            dur.clamp(0.05, 60.0)
+        }
+        (None, None) => return Err(err("duration", AnimErrorCode::MissingField, "missing \"duration\"")),
     };
     // At least 48 keys per clip, so fast cycles (a 0.5 s sprint) stay smooth and planted; a
     // mechanism with no `rate` whose wheels travel keys its fastest wheel at least KEYS_A_TURN
@@ -710,7 +1078,10 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         }
     }
     let times: Vec<f32> = (0..=n).map(|k| if k == n { duration } else { duration * k as f32 / n as f32 }).collect();
-    let body = parse_body(&mut o, skel, looping == LoopMode::Loop)?;
+    let body = match parsed_body {
+        Some(b) => b,
+        None => parse_body(&mut o, skel, looping == LoopMode::Loop, enhanced_hint)?,
+    };
     let mut out = match kind {
         "gait" | "idle" => gait(&mut o, skel, &body, &times, duration, kind == "idle")?,
         "hover" => hover(&mut o, skel, &body, &times, duration)?,
@@ -734,7 +1105,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
                     f
                 })
                 .collect();
-            Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames }
+            Out { looping: LoopMode::Loop, distance: 0.0, events: Vec::new(), curves: Vec::new(), frames, gait: None }
         }
         other => return Err(err("kind", AnimErrorCode::UnknownName, format!("unknown generator kind '{other}' ({})", KINDS.join(", ")))),
     };
@@ -748,7 +1119,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
             out.events.push(e);
         }
     }
-    o.finish("name, kind, duration, rate, loop, events, body, pelvis, spine, head, legs, arms, wobble and the kind's parameters")?;
+    o.finish("name, kind, duration, rate, loop, events, body, foot_posture, pelvis, spine, head, legs, arms, wobble and the kind's parameters")?;
     if looping == LoopMode::Loop {
         // A seamless loop: the last key repeats the first exactly.
         let first = out.frames[0].clone();
@@ -763,6 +1134,7 @@ fn generate_inner(spec: &Json, skel: &Skeleton, set: Option<&AnimSet>) -> Result
         curves: out.curves,
         events: out.events,
         notes,
+        gait: out.gait,
     };
     clip.sort_events();
     clip.validate()?;
@@ -809,9 +1181,13 @@ fn bake(skel: &Skeleton, times: &[f32], frames: &[Frame], rounded_once: bool) ->
     tracks
 }
 
-/// The most the pelvis may be lowered: 60% of its height above the planted ankles.
+/// The most the pelvis may be lowered: 60% of its height above the planted ankles/ground.
 fn max_crouch(skel: &Skeleton, body: &Body) -> f32 {
-    let ground = body.legs.iter().map(|l| l.plant[1]).fold(f32::MAX, f32::min);
+    let ground = if body.enhanced {
+        body.legs.iter().map(|l| skel.heads[l.contact_bone][1].min(skel.tails[l.contact_bone][1])).fold(f32::MAX, f32::min)
+    } else {
+        body.legs.iter().map(|l| l.plant[1]).fold(f32::MAX, f32::min)
+    };
     body.pelvis.map_or(0.0, |p| 0.6 * (skel.heads[p][1] - ground).max(0.0))
 }
 
@@ -821,7 +1197,7 @@ fn max_crouch(skel: &Skeleton, body: &Body) -> f32 {
 /// reach the motion needs against the reach the legs have.
 fn solve_all(skel: &Skeleton, body: &Body, make: &dyn Fn(f32, f32) -> Frame, times: &[f32], auto_crouch: bool, path: &str) -> Result<(Vec<Frame>, f32), AnimError> {
     let mut crouch = 0.0f32;
-    let total: f32 = body.legs.iter().map(|l| math3::length(l.a) + math3::length(l.b)).fold(0.0, f32::max);
+    let total: f32 = body.legs.iter().map(|l| l.reach_len).fold(0.0, f32::max);
     let limit = max_crouch(skel, body);
     let mut prev = f32::MAX;
     for _ in 0..16 {
@@ -850,10 +1226,11 @@ fn solve_all(skel: &Skeleton, body: &Body, make: &dyn Fn(f32, f32) -> Frame, tim
     Err(err(path, AnimErrorCode::OutOfRange, "the legs can't reach the foot targets").with_numbers(prev as f64 * total as f64, (MAX_REACH * total) as f64))
 }
 
-fn footstep_events(body: &Body, skel: &Skeleton, duration: f32, name: &str, phase_offset: f32) -> Vec<Event> {
+fn footstep_events(body: &Body, skel: &Skeleton, phases: &[f32], duration: f32, name: &str, phase_offset: f32) -> Vec<Event> {
     body.legs
         .iter()
-        .map(|l| Event { name: name.to_string(), time: frac(l.phase + phase_offset) * duration, data: skel.names[l.foot.unwrap_or(l.shin)].clone() })
+        .enumerate()
+        .map(|(i, l)| Event { name: name.to_string(), time: frac(phases[i] + phase_offset) * duration, data: skel.names[l.contact_bone].clone() })
         .collect()
 }
 

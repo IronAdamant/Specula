@@ -306,9 +306,12 @@ pub fn definitions() -> Vec<ToolDef> {
                           entity of that model at once; new ones add. Validated against the built anim set (errors give \
                           a path and code); without a built model only the structure is checked. \
                           clip: a keyed clip {duration, loop, distance, tracks: [{bone, channel: rotation|translation|scale, \
-                          interp, times, values}], events} or a generator spec {kind, duration, ...}: kinds gait (walk/run \
-                          cycles from legs, stride, duty, lift, bounce, sway; \"body\": \"auto\" finds hips/spine/legs/arms by bone \
-                          names), idle, hover, swing (windup_pose/strike_pose), leap, collapse (topple/crumble/scatter/fade), \
+                          interp, times, values}], events, gait?} or a generator spec {kind, duration?, ...}: kinds gait (walk/run \
+                          cycles from legs, stride, duty/duties, pattern: lateral_walk|trot|pace|canter|transverse_gallop|rotary_gallop|\
+                          bound|sprawl_walk|biped_walk|hop|tripod|tetrapod|wave|spider, froude, foot_posture: auto|plantigrade|\
+                          digitigrade|unguligrade, spine_flex, spine_lateral, lift, bounce, sway; 2-, 3- and 4-segment IK legs; \
+                          \"body\": \"auto\" finds hips/pelvis/thorax/spine/legs/arms by bone names), idle, hover, swing (windup_pose/strike_pose), \
+                          leap, collapse (topple/crumble/scatter/fade), \
                           keys (keys: [{time, pose: {bone: {rot: [x,y,z] deg, move, scale}}}], interp), pose (one held pose), \
                           recoil (pose, attack, frequency, damping: hit reactions for additive layers), breathe, wobble, chain \
                           (secondary motion: source clip + bones, stiffness, damping, gravity: tails, shrouds, cloth strips). \
@@ -364,7 +367,9 @@ pub fn definitions() -> Vec<ToolDef> {
                           ground_penetration (cm below, by skinned vertices), joint_limits (deg past a graph's limits), pops \
                           (cm per frame a transition jumps beyond the states' own motion, at 1.8 m scale), root_drift (cm), \
                           loop_seam (mm), hover (cm a flyer's lowest point leaves its [motion.hover] band), leap_apex (cm a \
-                          leap's apex misses its spec). A value over its limit is an error (in 'errors', with the subject, bone \
+                          leap's apex misses its spec), footfalls (cycle error in foot contact order, relative phase and duty \
+                          against a clip's gait pattern), stride (ratio error of stride against hip/leg height for its Froude \
+                          or pattern band). A value over its limit is an error (in 'errors', with the subject, bone \
                           and time); [motion.allow] exempts deliberate style (a state takes its clips' exemptions); \
                           checks a subject skips are listed in 'skipped'. Subjects: 'recipe' checks every clip and every base-layer \
                           state (or those listed in clips/states, with params) plus listed transitions (parameter changes); \
