@@ -67,7 +67,7 @@ fn style_for_kind(r: &specula_exemplaria::Resolved) -> Style {
     Style::parse(&j.to_string()).expect("probe style parses")
 }
 
-fn build_kind(name: &str, seed: Option<u64>) -> (specula_exemplaria::Expanded, specula_model::BuiltModel, AnimSet) {
+fn build_kind(name: &str, seed: Option<u64>) -> (specula_exemplaria::Expansion, specula_model::Model, AnimSet) {
     let e = library::entry(name).unwrap_or_else(|| panic!("missing library entry '{name}'"));
     let r = e.resolved().unwrap_or_else(|err| panic!("{name} failed to resolve: {err}"));
     let style = style_for_kind(&r);

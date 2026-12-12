@@ -37,7 +37,7 @@
   "roles": { "skin": "#d4a484", "eye": "#5a422b" },
   "motion": {
     "walk": { "froude": 0.18, "source": "Nuckols et al. 2020 1.25 m/s level walk (~Fr 0.17 on 0.93 m hips; H10 CC0) and Senden et al. 2024 comfortable walk 1.22-1.30 m/s (H1 §1)" },
-    "run": { "froude": 0.58, "source": "Nuckols et al. 2020 2.25 m/s level run (~Fr 0.56 on 0.93 m hips; H10 CC0)" },
+    "run": { "froude": 0.56, "own": "derived from Nuckols et al. 2020 2.25 m/s level run (H10 CC0; Fr = v^2/(g*h) = 0.555-0.573 for adult hip height 0.90-0.93 m)" },
     "idle": { "preset": "stand" },
     "turn": { "preset": "right" },
     "stairs": { "preset": "ascent" },

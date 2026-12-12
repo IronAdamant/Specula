@@ -101,8 +101,8 @@ const CROWD_TRAITS: [&str; 12] = [
 
 fn draw_normal_trunc(seed: u64, tag: &str, spread: f64, limit: f64) -> f64 {
     let mut rng = Rng::new(stream_seed(seed, tag), 0);
-    let u = rng.next_f64();
-    let z = normalis::truncated(u, -limit, limit);
+    let u = ((rng.next_u64() >> 11) as f64 + 0.5) * (1.0 / (1u64 << 53) as f64);
+    let z = normalis::truncated(u, [-limit, limit]);
     z * spread
 }
 

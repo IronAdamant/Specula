@@ -1237,7 +1237,7 @@ impl Ctx<'_> {
             for (k, v) in &cmap.fields {
                 if let Val::Str(c) = v {
                     let Some(rgba) = resolve_style_color(self.style, c) else {
-                        return Err(e(&cmap.at(k), ErrorCode::UnknownAsset, format!("unknown color '{c}' for homo_body colors.{k}")));
+                        return Err(e(&cmap.at(k), ErrorCode::UnknownColor, format!("unknown color '{c}' for homo_body colors.{k}")));
                     };
                     match k.as_str() {
                         "skin" => style.head_style.skin_color = Some(rgba),
