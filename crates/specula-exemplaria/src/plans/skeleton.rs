@@ -108,15 +108,18 @@ impl Plan for SkeletonPlan {
         let sex = if s.option("build") == "female" { Sex::Female } else { Sex::Male };
         let warrior = s.option("gear") == "warrior";
 
-        // Read exact ANSUR II landmark ratios directly from `specula-corpus`.
+        // Read exact ANSUR II landmark ratios directly from `specula-corpus` (note: `Body::dimension`
+        // returns millimetres while `Body::stature` and `Frame` return metres).
         let corpus = CorpusBody::typical(sex);
         let cframe = corpus.frame();
         let ch = corpus.stature();
+        let ch_mm = corpus.dimension("stature").unwrap_or(ch * 1000.0);
         let ankle_share = cframe.at(Joint::Ankle(Side::Left))[1] / ch;
-        let head_w_ratio = corpus.dimension("head_breadth").unwrap_or(0.154) / corpus.dimension("head_length").unwrap_or(0.200);
-        let head_l_share = corpus.dimension("head_length").unwrap_or(0.200) / ch;
-        let foot_w_ratio = corpus.dimension("foot_breadth_horizontal").unwrap_or(0.101) / corpus.dimension("foot_length").unwrap_or(0.270);
-        let chest_d_share = corpus.dimension("chest_depth").unwrap_or(0.245) / ch;
+        let head_l_mm = corpus.dimension("head_length").unwrap_or(200.0);
+        let head_w_ratio = corpus.dimension("head_breadth").unwrap_or(154.0) / head_l_mm;
+        let head_l_share = head_l_mm / ch_mm;
+        let foot_w_ratio = corpus.dimension("foot_breadth_horizontal").unwrap_or(101.0) / corpus.dimension("foot_length").unwrap_or(270.0);
+        let chest_d_share = corpus.dimension("chest_depth").unwrap_or(245.0) / ch_mm;
 
         let n = |k: &str| s.get(k);
         let stature = s.size.value;
@@ -437,10 +440,11 @@ impl Plan for SkeletonPlan {
                         clip.push(("spread", Json::from(1.6)));
                         clip.push(("seed", Json::from(7)));
                     } else {
-                        clip.push(("note", Json::from("forward topple collapse onto ground")));
+                        clip.push(("note", Json::from("backward topple collapse onto ground")));
+                        clip.push(("direction", Json::from("back")));
                         clip.push(("fall", Json::from(78.0)));
-                        clip.push(("lie", m(0.10 * stature)));
-                        clip.push(("reach", Json::from(40.0)));
+                        clip.push(("lie", m(0.082 * stature)));
+                        clip.push(("reach", Json::from(20.0)));
                     }
                     w.clip(Json::obj(clip));
                 }

@@ -10,6 +10,7 @@ use specula_model::{build, BuildParams, Style};
 /// (and the trees' `bark` and `leaf`) a preset of the role's own name.
 const STYLE: &str = r##"{ "style": "probe",
   "materials": { "fur": { "color": "#7a6a50" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 },
+    "underside": { "color": "#3a342c" }, "bone": { "color": "#dfd6be" }, "iron": { "color": "#484e56" },
     "bark": { "color": "#6a5a48" }, "leaf": { "color": "#4f7a3a" },
     "hull": { "color": "#8a3a2e" }, "panel": { "color": "#5a5e62" }, "glass": { "color": "#9cb4c4" }, "tyre": { "color": "#26262a" } },
   "roles": { "coat": "fur", "claw": "horn" } }"##;

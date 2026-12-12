@@ -129,8 +129,8 @@ impl Plan for Tracked {
         // Central lower hull tub + bevelled main armoured upper deck + sloped front glacis.
         w.block("hull_tub", "panel", "body", [tub_w, th - cl + 0.05 * hh, 0.90 * hl], [0.0, cl, 0.0])?;
         box_bevel(w, "hull_deck", "hull", "body", [hw, hh, 0.90 * hl], 0.08 * hh, [0.0, th, -0.02 * hl])?;
-        // Sloped front glacis armour nose (angled rearward) and rear engine grille.
-        box_rot(w, "glacis", "hull", "body", [0.96 * hw, 0.72 * hh, 0.18 * hl], [-26.0, 0.0, 0.0], [0.0, th + 0.06 * hh, 0.44 * hl])?;
+        // Sloped front glacis armour nose (angled rearward, flush with upper deck) and rear engine grille.
+        box_rot(w, "glacis", "hull", "body", [0.96 * hw, 0.78 * hh, 0.14 * hl], [-32.0, 0.0, 0.0], [0.0, th + 0.04 * hh, 0.40 * hl])?;
         w.block("engine_grille", "panel", "body", [0.64 * hw, 0.08 * hh, 0.24 * hl], [0.0, hull_top - 0.02 * hh, -0.30 * hl])?;
 
         // Twin continuous track assemblies: ground contact shoe at y = 0.0, upper run, sloped
@@ -191,8 +191,7 @@ impl Plan for Tracked {
         }
 
         // Superstructure by `top` option.
-        let mut built_h = hull_top;
-        match top {
+        let built_h = match top {
             "turret" => {
                 let tz = 0.04 * hl;
                 let tur_w = 0.68 * hw;
@@ -214,7 +213,7 @@ impl Plan for Tracked {
                 cyl_between(w, "barrel", "panel", "cannon", [0.0, gun_y, mantlet_z], [0.0, gun_y, mantlet_z + gun_l], br0, br1, BARREL_SIDES)?;
                 cyl_between(w, "bore_evacuator", "hull", "cannon", [0.0, gun_y, mantlet_z + 0.40 * gun_l], [0.0, gun_y, mantlet_z + 0.56 * gun_l], 1.48 * br0, 1.48 * br0, BARREL_SIDES)?;
                 cyl_between(w, "muzzle_cap", "panel", "cannon", [0.0, gun_y, mantlet_z + 0.94 * gun_l], [0.0, gun_y, mantlet_z + 1.02 * gun_l], 1.24 * br1, 1.18 * br1, BARREL_SIDES)?;
-                built_h = hull_top + 1.24 * top_h;
+                hull_top + 1.24 * top_h
             }
             "bed" => {
                 // Armoured forward cab + rear walled cargo bed.
@@ -233,14 +232,14 @@ impl Plan for Tracked {
                     w.block(name, "hull", "body", [wall_t, wall_h, bed_l], [sx * (0.43 * hw - 0.5 * wall_t), hull_top, bed_z])?;
                 }
                 w.block("bed_wall_back", "hull", "body", [0.86 * hw - 2.2 * wall_t, 0.92 * wall_h, wall_t], [0.0, hull_top, bed_z - 0.5 * bed_l + 0.5 * wall_t])?;
-                built_h = hull_top + 1.04 * top_h;
+                hull_top + 1.04 * top_h
             }
             _ => {
                 // Flat utility deck with central armoured hatch and side rails.
                 w.block("deck_hatch", "panel", "body", [0.46 * hw, 0.22 * top_h, 0.42 * hl], [0.0, hull_top - 0.02 * hh, 0.04 * hl])?;
-                built_h = hull_top + 0.22 * top_h;
+                hull_top + 0.22 * top_h
             }
-        }
+        };
 
         w.fact("length_built", hl, "m");
         w.fact("height_built", built_h, "m");

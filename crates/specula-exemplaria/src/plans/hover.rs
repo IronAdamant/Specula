@@ -169,7 +169,7 @@ fn write_quad(
     cyl_between(w, "camera_lens", "eye", "gimbal", [0.0, gim_y, gim_z + 0.38 * pod_r], [0.0, gim_y, gim_z + 0.72 * pod_r], 0.36 * pod_r, 0.32 * pod_r, 12)?;
 
     // Four diagonal X-arms, motor cans, torus rotor guards, and spinning counter-rotating rotors.
-    let diag = 0.707_106_78 * reach;
+    let diag = std::f64::consts::FRAC_1_SQRT_2 * reach;
     let arm_y = sh + 0.56 * bh;
     let motor_h = (0.34 * bh).max(0.015);
     let motor_r = (0.14 * rr).max(0.012);
@@ -293,12 +293,14 @@ fn write_skiff(
         cyl_between(w, &format!("nacelle_{side}"), "hull", "body", [tx, nac_y, nac_z - 0.5 * nac_l], [tx, nac_y, nac_z + 0.5 * nac_l], rr, 0.92 * rr, 16)?;
         cyl_between(w, &format!("nozzle_{side}"), "eye", "body", [tx, nac_y, nac_z - 0.54 * nac_l], [tx, nac_y, nac_z - 0.32 * nac_l], 0.72 * rr.min(1.4 * pod_r), 0.76 * rr.min(1.4 * pod_r), 12)?;
 
-        // Spinning internal impeller rotor about Z.
+        // Spinning intake impeller rotor about Z (proud of intake face for silhouette clarity).
         let rname = format!("rotor_{side}");
-        w.bone(&rname, Some("body"), [tx, nac_y, nac_z + 0.46 * nac_l], Some([tx, nac_y, nac_z + 0.60 * nac_l]));
-        let bt = (0.08 * rr).max(0.008);
-        w.block(&format!("imp_a_{side}"), "panel", &rname, [1.65 * rr, 0.16 * rr, bt], [tx, nac_y - 0.08 * rr, nac_z + 0.48 * nac_l])?;
-        w.block(&format!("imp_b_{side}"), "panel", &rname, [0.16 * rr, 1.65 * rr, bt], [tx, nac_y - 0.825 * rr, nac_z + 0.48 * nac_l])?;
+        let imp_z = nac_z + 0.52 * nac_l;
+        w.bone(&rname, Some("body"), [tx, nac_y, imp_z], Some([tx, nac_y, imp_z + 0.14 * nac_l]));
+        let bt = (0.10 * rr).max(0.010);
+        cyl_between(w, &format!("imp_hub_{side}"), "eye", &rname, [tx, nac_y, imp_z - 0.04 * nac_l], [tx, nac_y, imp_z + 0.12 * nac_l], 0.34 * rr, 0.12 * rr, 12)?;
+        w.block(&format!("imp_a_{side}"), "panel", &rname, [1.72 * rr, 0.20 * rr, bt], [tx, nac_y - 0.10 * rr, imp_z])?;
+        w.block(&format!("imp_b_{side}"), "panel", &rname, [0.20 * rr, 1.72 * rr, bt], [tx, nac_y - 0.86 * rr, imp_z])?;
         rotors.push(Json::obj([("bone", Json::from(rname)), ("axis", Json::from("z")), ("turns", Json::from(dir * turns))]));
 
         // Articulated rear stabilizer trim fin pitching about X.
