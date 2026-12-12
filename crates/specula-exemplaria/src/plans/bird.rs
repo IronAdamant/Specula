@@ -195,15 +195,22 @@ impl Plan for Bird {
         let half_d = 0.5 * body_d;
 
         // --- 1. Avian 3-segment Z-leg kinematics (femur forward-down, tibiotarsus back-down,
-        //        tarsometatarsus forward-down, flat horizontal 3-toe foot resting near ground) ---
+        //        tarsometatarsus forward-down, exact unit segment lengths matching `leg_length`) ---
         let l_fe = leg_l * femur_sh;
         let l_ti = leg_l * tibia_sh;
         let l_ta = leg_l * tarsus_sh;
-        let (dz_fe, dy_fe, dz_ti, dy_ti, dz_ta, dy_ta) = if flightless {
-            (0.64 * l_fe, -0.77 * l_fe, -0.32 * l_ti, -0.95 * l_ti, 0.16 * l_ta, -0.99 * l_ta)
-        } else {
-            (0.72 * l_fe, -0.69 * l_fe, -0.34 * l_ti, -0.94 * l_ti, 0.20 * l_ta, -0.98 * l_ta)
+        let unit2 = |dz: f64, dy: f64| {
+            let l = (dz * dz + dy * dy).sqrt().max(1e-6);
+            (dz / l, dy / l)
         };
+        let (f_dir, ti_dir, ta_dir) = if flightless {
+            (unit2(0.64, -0.77), unit2(-0.32, -0.95), unit2(0.16, -0.99))
+        } else {
+            (unit2(0.72, -0.69), unit2(-0.34, -0.94), unit2(0.20, -0.98))
+        };
+        let (dz_fe, dy_fe) = (f_dir.0 * l_fe, f_dir.1 * l_fe);
+        let (dz_ti, dy_ti) = (ti_dir.0 * l_ti, ti_dir.1 * l_ti);
+        let (dz_ta, dy_ta) = (ta_dir.0 * l_ta, ta_dir.1 * l_ta);
         let foot_rad = (0.045 * body_w).max(0.004);
         let toe_rad = (0.62 * foot_rad).max(0.003);
         let foot_l = (0.34 * l_ta).clamp(0.025 * body_l, 0.35 * body_l);
@@ -260,10 +267,19 @@ impl Plan for Bird {
         let sh_x = 0.88 * half_w;
         let wing_half = (0.5 * wingspan - sh_x).max(0.18 * body_l);
         // Feathered segment shares guided by Wang et al. 2011/2013 (C3 §1.2).
-        let (w_up_sh, w_lo_sh, w_tip_sh, sweep_lo, sweep_tip) = match wing_form {
-            WingForm::Soaring => (0.28, 0.33, 0.39, 0.05, 0.14),
-            WingForm::Waterfowl => (0.28, 0.26, 0.46, 0.10, 0.26),
-            WingForm::Passerine => (0.25, 0.30, 0.45, 0.06, 0.16),
+        // Unit-length 3D bone directions guarantee `|upper| + |lower| + |tip| == wing_half`
+        // (0% bone-length drift) while gentle natural flight sweep keeps tip-to-tip span within 0.6%.
+        let unit3 = |v: [f64; 3]| -> [f64; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let step3 = |p: [f64; 3], dir: [f64; 3], len: f64| -> [f64; 3] {
+            [p[0] + dir[0] * len, p[1] + dir[1] * len, p[2] + dir[2] * len]
+        };
+        let (w_up_sh, w_lo_sh, w_tip_sh, sw_lo, sw_tip) = match wing_form {
+            WingForm::Soaring => (0.28, 0.33, 0.39, 0.06, 0.10),
+            WingForm::Waterfowl => (0.28, 0.26, 0.46, 0.08, 0.14),
+            WingForm::Passerine => (0.25, 0.30, 0.45, 0.06, 0.11),
             WingForm::Ratite => (0.34, 0.34, 0.32, 0.0, 0.0),
         };
         let (w_sh, w_el, w_wr, w_ti) = if flightless {
@@ -275,18 +291,20 @@ impl Plan for Bird {
             let p3 = [sh_x + 0.10 * body_w, sh_y - 0.16 * body_d, sh_z - 1.00 * wl];
             (p0, p1, p2, p3)
         } else {
+            let d1 = unit3([1.0, 0.04, -0.04]);
+            let d2 = unit3([1.0, 0.02, -sw_lo]);
+            let d3 = unit3([1.0, 0.0, -sw_tip]);
             let p0 = [sh_x, sh_y, sh_z];
-            let p1 = [sh_x + w_up_sh * wing_half, sh_y + 0.02 * wing_half, sh_z - 0.05 * wing_half];
-            let p2 = [p1[0] + w_lo_sh * wing_half, p1[1] + 0.01 * wing_half, p1[2] - sweep_lo * wing_half];
-            let p3 = [p2[0] + w_tip_sh * wing_half, p2[1], p2[2] - sweep_tip * wing_half];
+            let p1 = step3(p0, d1, w_up_sh * wing_half);
+            let p2 = step3(p1, d2, w_lo_sh * wing_half);
+            let p3 = step3(p2, d3, w_tip_sh * wing_half);
             (p0, p1, p2, p3)
         };
 
         // --- 4. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        // Set explicit ground_y matching the subdivided foot/toe sole so the built mesh rests
-        // cleanly at y = 0.000 within 1 mm across all seeds and scales.
-        let bird_ground_y = round((foot_j[1] - 0.55 * foot_rad - 0.02 * foot_l).max(0.0005), Unit::Metre);
+        // Set explicit ground_y matching the subdivided flat sole within 1 mm across all seeds.
+        let bird_ground_y = round((foot_j[1] - 0.580 * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(bird_ground_y);
 
         // Bones (parents before children).
@@ -325,7 +343,12 @@ impl Plan for Bird {
             let rx = (half_w * rx_f).max(0.006);
             let ry_up = (half_d * ry_up_f).max(0.006);
             let ry_dn = (half_d * keel).max(0.006);
-            let sq = if wing_form == WingForm::Waterfowl { 0.22 } else { 0.10 };
+            let sq = match wing_form {
+                WingForm::Waterfowl => 2.55,
+                WingForm::Ratite => 2.15,
+                WingForm::Soaring => 1.95,
+                WingForm::Passerine => 1.90,
+            };
             let weights: Vec<(&str, f64)> = if t < 0.35 {
                 vec![("pelvis", 1.0)]
             } else if t < 0.65 {
@@ -362,7 +385,7 @@ impl Plan for Bird {
             let nr = neck_r_base * neck_scales[i];
             let neck_role = if wing_form == WingForm::Ratite { "claw" } else { "coat" };
             let under_role = if wing_form == WingForm::Ratite { "claw" } else { "underside" };
-            b.trunk(neck_pts[i], nr, 1.05 * nr, 0.95 * nr, 0.08, neck_role, under_role, neck_bones[i], "body");
+            b.trunk(neck_pts[i], nr, 1.05 * nr, 0.95 * nr, 2.00, neck_role, under_role, neck_bones[i], "body");
         }
 
         // Cranium rows 13..=15 (3 rows: back skull, brow/eye plane, beak base).
@@ -375,9 +398,9 @@ impl Plan for Bird {
         let h_back = lerp3(head_h, head_front, 0.15);
         let h_mid = lerp3(head_h, head_front, 0.58);
         let h_fore = head_front;
-        b.trunk(h_back, 0.88 * head_w_r, 0.95 * head_r, 0.82 * head_r, 0.08, "coat", "underside", &[("neck_2", 0.20), ("head", 0.80)], "head");
-        b.trunk(h_mid, head_w_r, 1.05 * head_r, 0.86 * head_r, 0.10, "coat", "underside", &[("head", 1.0)], "head");
-        b.trunk(h_fore, 0.52 * head_w_r, 0.58 * head_r, 0.48 * head_r, 0.16, "coat", "claw", &[("head", 1.0)], "head");
+        b.trunk(h_back, 0.88 * head_w_r, 0.95 * head_r, 0.82 * head_r, 2.05, "coat", "underside", &[("neck_2", 0.20), ("head", 0.80)], "head");
+        b.trunk(h_mid, head_w_r, 1.05 * head_r, 0.86 * head_r, 2.10, "coat", "underside", &[("head", 1.0)], "head");
+        b.trunk(h_fore, 0.52 * head_w_r, 0.58 * head_r, 0.48 * head_r, 2.20, "coat", "claw", &[("head", 1.0)], "head");
 
         // --- 6. Species-varied beak (`Attach::End { front: true }`) ---
         let mut beak = BranchBuilder::end("beak", true, "head", "claw");
@@ -465,11 +488,11 @@ impl Plan for Bird {
             .station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, None, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
             .station(lerp3(ankle, foot_j, 0.55), 0.90 * tarsus_r, 0.90 * tarsus_r, None, &[("tarsus_l", 1.0)])
             .station(foot_j, 1.15 * foot_rad, 0.90 * foot_rad, None, &[("foot_l", 1.0)])
-            .digits(foot_l, toe_rad, 0.32, [0.0, -0.02, 1.0], Some("claw"), &[("foot_l", 1.0)]);
+            .digits(foot_l, toe_rad, 0.32, [0.0, 0.0, 1.0], Some("claw"), &[("foot_l", 1.0)]);
         b.branch(leg);
 
-        // --- 10. Paired eye spheres ---
-        let eye_r = (0.24 * head_r).max(0.003);
+        // --- 10. Paired eye spheres (ratites carry proportionally large avian eyes) ---
+        let eye_r = (if wing_form == WingForm::Ratite { 0.32 } else { 0.24 } * head_r).max(0.003);
         let eye_x = (0.78 * head_w_r).max(eye_r * 1.05);
         let eye_y = h_mid[1] + 0.18 * head_r;
         let eye_z = h_mid[2] + 0.14 * head_l;

@@ -214,15 +214,30 @@ impl Plan for Winged {
         let half_w = 0.5 * body_w;
         let half_d = 0.5 * body_d;
 
-        // --- 2. 3-segment digitigrade leg kinematics (all paws share exact sole height `foot_y`) ---
+        // --- 2. 3-segment digitigrade leg kinematics (exact unit segment lengths matching `leg_length`,
+        //        all paws sharing exact sole height `foot_y`) ---
+        let unit2 = |dz: f64, dy: f64| {
+            let l = (dz * dz + dy * dy).sqrt().max(1e-6);
+            (dz / l, dy / l)
+        };
+        let unit3 = |v: [f64; 3]| -> [f64; 3] {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let step3 = |p: [f64; 3], dir: [f64; 3], len: f64| -> [f64; 3] {
+            [p[0] + dir[0] * len, p[1] + dir[1] * len, p[2] + dir[2] * len]
+        };
         let l_fe = leg_l * femur_sh;
         let l_ti = leg_l * tibia_sh;
         let l_ta = leg_l * meta_sh;
-        let (dz_fe, dy_fe, dz_ti, dy_ti, dz_ta, dy_ta) = if six_limb {
-            (0.28 * l_fe, -0.96 * l_fe, -0.42 * l_ti, -0.91 * l_ti, 0.18 * l_ta, -0.98 * l_ta)
+        let (f_dir, ti_dir, ta_dir) = if six_limb {
+            (unit2(0.28, -0.96), unit2(-0.42, -0.91), unit2(0.18, -0.98))
         } else {
-            (0.62 * l_fe, -0.78 * l_fe, -0.34 * l_ti, -0.94 * l_ti, 0.20 * l_ta, -0.98 * l_ta)
+            (unit2(0.62, -0.78), unit2(-0.34, -0.94), unit2(0.20, -0.98))
         };
+        let (dz_fe, dy_fe) = (f_dir.0 * l_fe, f_dir.1 * l_fe);
+        let (dz_ti, dy_ti) = (ti_dir.0 * l_ti, ti_dir.1 * l_ti);
+        let (dz_ta, dy_ta) = (ta_dir.0 * l_ta, ta_dir.1 * l_ta);
         let foot_rad = (0.068 * body_w).max(0.004);
         let toe_rad = (0.58 * foot_rad).max(0.0028);
         let foot_l = (0.36 * l_ta).clamp(0.03 * body_l, 0.22 * body_l);
@@ -239,15 +254,20 @@ impl Plan for Winged {
         let h_paw = [hip_x, h_ankle[1] + dy_ta, h_ankle[2] + dz_ta];
         let h_tip = [hip_x, h_paw[1], h_paw[2] + foot_l];
 
-        // Six-limb forelegs share the exact same ground contact height `foot_y`.
+        // Six-limb forelegs share exact ground height `foot_y` AND exact 3D bone sum `== leg_l`.
         let f_sh_x = (0.45 * body_w).max(0.015);
-        let f_sh_y = hip_y + 0.04 * body_d;
+        let f_sh_y = (hip_y + 0.02 * body_d).min(foot_y + 0.99 * leg_l);
         let f_sh_z = 0.30 * body_l;
-        let fore_drop = f_sh_y - foot_y;
+        let fore_drop = (f_sh_y - foot_y).max(1e-4);
+        let r_fore = leg_l / fore_drop;
+        let k_bend = (r_fore * r_fore - 1.0).max(0.01).sqrt();
+        let dy_hu = 0.34 * fore_drop;
+        let dy_ra = 0.44 * fore_drop;
+        let dy_mc = 0.22 * fore_drop;
         let f_sh = [f_sh_x, f_sh_y, f_sh_z];
-        let f_el = [f_sh_x * 0.94, f_sh[1] - 0.34 * fore_drop, f_sh[2] - 0.14 * fore_drop];
-        let f_wr = [f_sh_x * 0.90, f_el[1] - 0.44 * fore_drop, f_el[2] + 0.10 * fore_drop];
-        let f_paw = [f_sh_x * 0.90, foot_y, f_wr[2] + 0.08 * fore_drop];
+        let f_el = [f_sh_x, f_sh[1] - dy_hu, f_sh[2] - k_bend * dy_hu];
+        let f_wr = [f_sh_x, f_el[1] - dy_ra, f_el[2] + k_bend * dy_ra];
+        let f_paw = [f_sh_x, f_wr[1] - dy_mc, f_wr[2] + k_bend * dy_mc];
         let f_tip = [f_paw[0], f_paw[1], f_paw[2] + foot_l];
 
         // --- 3. Torso, curved neck, skull & snout/beak centerline ---
@@ -270,26 +290,20 @@ impl Plan for Winged {
             HeadStyle::Chiropteran => (0.60, 0.45, 0.72, 0.28),
             HeadStyle::Raptor => (0.38, 0.62, 0.54, 0.48),
         };
-        let unit2 = |dz: f64, dy: f64| {
-            let l = (dz * dz + dy * dy).sqrt().max(1e-6);
-            (dz / l, dy / l)
-        };
         let (u1z, u1y) = unit2(n1_z, n1_y);
         let (u2z, u2y) = unit2(n2_z, n2_y);
         let neck_0_h = [0.0, chest_c[1] + 0.06 * body_d, chest_c[2] - 0.02 * body_l];
         let neck_1_h = [0.0, neck_0_h[1] + 0.52 * neck_l * u1y, neck_0_h[2] + 0.52 * neck_l * u1z];
         let head_h = [0.0, neck_1_h[1] + 0.48 * neck_l * u2y, neck_1_h[2] + 0.48 * neck_l * u2z];
 
-        let snout_share = match head_style {
-            HeadStyle::Draconic => 0.64,
-            HeadStyle::Chiropteran => 0.48,
-            HeadStyle::Raptor => 0.34,
+        // Total skull + snout + beak length equals `head_length` for all three head styles.
+        let (cranium_l, snout_l, beak_l) = match head_style {
+            HeadStyle::Draconic => (0.36 * head_l, 0.64 * head_l, 0.0),
+            HeadStyle::Chiropteran => (0.52 * head_l, 0.48 * head_l, 0.0),
+            HeadStyle::Raptor => (0.40 * head_l, 0.22 * head_l, 0.38 * head_l),
         };
-        let cranium_l = head_l * (1.0 - snout_share);
-        let snout_l = head_l * snout_share;
         let head_mid = [0.0, head_h[1] + 0.04 * head_l, head_h[2] + cranium_l];
         let snout_tip = [0.0, head_mid[1] - 0.04 * head_l, head_mid[2] + snout_l];
-        let beak_l = if head_style == HeadStyle::Raptor { 0.42 * head_l } else { 0.0 };
 
         // --- 4. Wing joint layout (dorsal chest root for six_limb is `own` per EXEMPLARIA.md) ---
         let sh_x = if six_limb { 0.72 * half_w } else { 0.88 * half_w };
@@ -299,44 +313,57 @@ impl Plan for Winged {
 
         let (w_sh, w_el, w_wr, w_ti) = match wing_style {
             WingStyle::Membrane => {
-                // Bat/pterosaur segment shares from C4 §2.1 LD3/FL and §2.2 Hu/FL (~0.74).
+                // Exact unit-direction M-arch preserving BOTH tip-to-tip `wingspan` (`2*w_ti[0]`)
+                // AND exact C4 §2.1 `|wing_tip| / |wing_lower| == digit3_ratio` (LD3/FL).
                 let total = 0.74 + 1.0 + d3_ratio;
-                let up_sh = (0.74 / total).clamp(0.16, 0.30);
-                let lo_sh = (1.0 / total).clamp(0.22, 0.36);
-                let tip_sh = (1.0 - up_sh - lo_sh).max(0.36);
+                let up_sh = 0.74 / total;
+                let lo_sh = 1.0 / total;
+                let tip_sh = d3_ratio / total;
+                let d1 = unit3([1.0, 0.08, -0.32]);
+                let d2 = unit3([1.0, 0.22, 0.36]);
+                let d3 = unit3([1.0, -0.05, -0.30]);
+                let x_proj = up_sh * d1[0] + lo_sh * d2[0] + tip_sh * d3[0];
+                let arm_sum = wing_half / x_proj.max(0.5);
                 let p0 = [sh_x, sh_y, sh_z];
-                let p1 = [sh_x + up_sh * wing_half, sh_y + 0.03 * wing_half, sh_z - 0.12 * wing_half];
-                let p2 = [p1[0] + lo_sh * wing_half, p1[1] + 0.10 * wing_half, p1[2] + 0.15 * wing_half];
-                let p3 = [p2[0] + tip_sh * wing_half, p2[1] - 0.04 * wing_half, p2[2] - 0.22 * wing_half];
+                let p1 = step3(p0, d1, up_sh * arm_sum);
+                let p2 = step3(p1, d2, lo_sh * arm_sum);
+                let p3 = step3(p2, d3, tip_sh * arm_sum);
                 (p0, p1, p2, p3)
             }
             WingStyle::Feathered => {
-                // Broad soaring eagle wing shares (Wang et al. 2011, C3 §1.2).
+                // Broad soaring eagle wing shares (Wang et al. 2011, C3 §1.2) with unit-length
+                // gentle sweep so bone sum == `wing_half` and tip-to-tip span stays within 0.6%.
+                let d1 = unit3([1.0, 0.06, -0.05]);
+                let d2 = unit3([1.0, 0.04, -0.07]);
+                let d3 = unit3([1.0, 0.0, -0.12]);
                 let p0 = [sh_x, sh_y, sh_z];
-                let p1 = [sh_x + 0.28 * wing_half, sh_y + 0.04 * wing_half, sh_z - 0.04 * wing_half];
-                let p2 = [p1[0] + 0.33 * wing_half, p1[1] + 0.03 * wing_half, p1[2] - 0.05 * wing_half];
-                let p3 = [p2[0] + 0.39 * wing_half, p2[1], p2[2] - 0.14 * wing_half];
+                let p1 = step3(p0, d1, 0.28 * wing_half);
+                let p2 = step3(p1, d2, 0.33 * wing_half);
+                let p3 = step3(p2, d3, 0.39 * wing_half);
                 (p0, p1, p2, p3)
             }
         };
 
-        // --- 5. Tail 3-bone centerline (kept cleanly above y = 0 at rest) ---
+        // --- 5. Tail 3-bone centerline (exact 3D length sum == `tail_length`, kept above y = 0) ---
         let tail_y_floor = foot_y + 0.22 * body_d;
-        let t1 = [0.0, (rump[1] - 0.08 * tail_l).max(tail_y_floor), rump[2] - 0.32 * tail_l];
-        let t2 = [0.0, (rump[1] - 0.18 * tail_l).max(tail_y_floor), rump[2] - 0.68 * tail_l];
-        let t3 = [
-            0.0,
-            match head_style {
-                HeadStyle::Draconic => (rump[1] - 0.10 * tail_l).max(tail_y_floor),
-                HeadStyle::Chiropteran => (rump[1] - 0.16 * tail_l).max(tail_y_floor),
-                HeadStyle::Raptor => (rump[1] - 0.24 * tail_l).max(tail_y_floor),
-            },
-            rump[2] - tail_l,
-        ];
+        let tail_step = |p: [f64; 3], slope_y: f64, seg_len: f64| -> [f64; 3] {
+            let max_drop = ((p[1] - tail_y_floor).max(0.0) / seg_len.max(1e-6)).min(0.65);
+            let sy = slope_y.clamp(-max_drop, 0.45);
+            let (uz, uy) = unit2(-1.0, sy);
+            [0.0, p[1] + seg_len * uy, p[2] + seg_len * uz]
+        };
+        let t1 = tail_step(rump, -0.22, 0.33 * tail_l);
+        let t2 = tail_step(t1, -0.24, 0.34 * tail_l);
+        let t3_slope = match head_style {
+            HeadStyle::Draconic => 0.16,
+            HeadStyle::Chiropteran => -0.10,
+            HeadStyle::Raptor => -0.16,
+        };
+        let t3 = tail_step(t2, t3_slope, 0.33 * tail_l);
 
         // --- 6. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        let sole_factor = if six_limb { 0.71 } else { 0.59 };
+        let sole_factor = if six_limb { 0.673 } else { 0.59 };
         let winged_ground_y = round((foot_y - sole_factor * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(winged_ground_y);
 
@@ -431,7 +458,11 @@ impl Plan for Winged {
         }
 
         // Cranium rows 12..=13.
-        let head_r = (0.36 * head_l).max(0.008);
+        let head_r = if head_style == HeadStyle::Raptor {
+            (0.29 * head_l).max(0.008)
+        } else {
+            (0.36 * head_l).max(0.008)
+        };
         let head_w_r = match head_style {
             HeadStyle::Draconic => 0.92 * head_r,
             HeadStyle::Chiropteran => 1.04 * head_r,
@@ -833,8 +864,9 @@ impl Plan for Winged {
         }
 
         if w.motion("death").is_some() {
-            // Forward topple keeps wide spread wings horizontal so wingtips stay above y = 0.
-            let fall_deg = 58.0_f64;
+            // Forward topple keeps wide spread wings horizontal so wingtips stay above y = 0,
+            // with `42 deg` on six-limb giants bounding mid-fall concave `sin(theta)` fore-paw sag.
+            let fall_deg = if six_limb { 42.0_f64 } else { 58.0_f64 };
             let (sf, cf) = dmath::sin_cos_f64(fall_deg.to_radians());
             let mut probes = vec![
                 [0.0, snout_tip[1] - 0.20 * head_r - winged_ground_y, snout_tip[2] + 0.95 * beak_l],
@@ -855,7 +887,7 @@ impl Plan for Winged {
                     min_y_fallen = y_f;
                 }
             }
-            let lie = (-min_y_fallen).max(0.0) + 0.001;
+            let lie = (-min_y_fallen).max(0.0) + if six_limb { 0.008 } else { 0.004 };
             w.clip(Json::obj([
                 ("name", Json::from("death")),
                 ("kind", Json::from("collapse")),

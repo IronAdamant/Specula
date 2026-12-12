@@ -184,7 +184,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
                 let w = head_w_ratio * tri;
                 let up = 0.62 * (1.0 - 0.55 * h * h);
                 let dn = 0.50 * (1.0 - 0.50 * h * h);
-                (w.max(0.18), up.max(0.18), dn.max(0.16), 0.32)
+                (w.max(0.18), up.max(0.18), dn.max(0.16), 2.40)
             } else {
                 let s = u / snout_start; // 0 = tail tip, 1 = neck behind head
                 let tail_u = tail_share.clamp(0.08, 0.40);
@@ -198,7 +198,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
                     let nk = (s - 0.85) / 0.15;
                     0.84 - 0.18 * nk
                 };
-                (girth, 0.95 * girth, 0.85 * girth, 0.36)
+                (girth, 0.95 * girth, 0.85 * girth, 2.70)
             }
         }
         BodyForm::Eel => {
@@ -206,7 +206,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
             if u >= snout_start {
                 let h = (u - snout_start) / (1.0 - snout_start).max(1e-4);
                 let taper = (1.0 - 0.74 * h * h).max(0.18);
-                (head_w_ratio * taper, 0.82 * taper, 0.72 * taper, 0.12)
+                (head_w_ratio * taper, 0.82 * taper, 0.72 * taper, 2.05)
             } else {
                 let s = u / snout_start;
                 let w = 0.16 + 0.84 * dmath::sin_f64(0.5 * core::f64::consts::PI * s).sqrt();
@@ -214,7 +214,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
                 let ribbon_up = if s < 0.65 { 0.88 + 0.28 * (1.0 - s / 0.65) } else { 0.92 };
                 let ribbon_dn = if s < 0.55 { 0.75 + 0.20 * (1.0 - s / 0.55) } else { 0.85 };
                 let tip_fade = if s < 0.08 { (s / 0.08).max(0.22) } else { 1.0 };
-                (w * tip_fade, ribbon_up * tip_fade, ribbon_dn * tip_fade, 0.08)
+                (w * tip_fade, ribbon_up * tip_fade, ribbon_dn * tip_fade, 1.95)
             }
         }
         BodyForm::Trout => {
@@ -235,7 +235,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
             };
             let up = 1.02 * env;
             let dn = 0.98 * env;
-            (w, up, dn, 0.10)
+            (w, up, dn, 1.85)
         }
         BodyForm::Shark => {
             // Sleek torpedo body peaking near u = 0.62, tapering cleanly to narrow caudal peduncle
@@ -256,7 +256,7 @@ fn profile_at(form: BodyForm, u: f64, head_frac: f64, head_w_ratio: f64, tail_sh
             };
             let up = 1.10 * env;
             let dn = 0.82 * env;
-            (w, up, dn, 0.18)
+            (w, up, dn, 2.25)
         }
     }
 }
@@ -404,8 +404,9 @@ impl Plan for Chain {
             let ry_dn = (half_d * ry_dn_f).max(0.002);
             let y_c = if form == BodyForm::Snake { y_pad + ry_dn } else { cy };
             *slot = (z, y_c, rx, ry_up, ry_dn, sq);
-            // Catmull-Clark subdiv=1 radial contraction on 16-segment superellipse ring (~2.5% along curved belly).
-            let cc = 0.972 + 0.022 * sq;
+            // Catmull-Clark subdiv=1 radial contraction on a 16-segment superellipse ring
+            // (`6/8 + 2/8 * cos(22.5°)^(2/sq)` stencil minus slight axial taper).
+            let cc = 0.746 + 0.25 * crate::draw::pow(0.92388, 2.0 / sq.clamp(1.6, 4.0));
             min_subdiv_y = min_subdiv_y.min(y_c - cc * ry_dn);
         }
         if has_caudal {
@@ -469,7 +470,7 @@ impl Plan for Chain {
         // Mirrored pectoral fins on eel/trout/shark parented to `seg_1`.
         let pec_z = seg_z(1) - 0.15 * (spine_span / n_spine as f64);
         let pec_y = cy - 0.30 * half_d;
-        let pec_len = (0.5 * fin_span - 0.80 * half_w).max(0.02 * len);
+        let pec_len = (0.5 * fin_span - 0.78 * half_w).max(0.02 * len);
         if has_pec {
             let pec_sweep = match form {
                 BodyForm::Shark => 0.42 * pec_len,
