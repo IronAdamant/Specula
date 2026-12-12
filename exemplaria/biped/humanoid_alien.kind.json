@@ -1,0 +1,81 @@
+{
+  "kind": 1,
+  "name": "humanoid_alien",
+  "plan": "biped",
+  "about": "a slender humanoid alien outside_measured_people: elongated limbs, enlarged cranium, oversized dark eyes and 29-bone expressions",
+  "aliases": ["alien", "extraterrestrial"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "alien",
+  "sex": "female",
+  "expressions": "on",
+  "size": {
+    "stature": {
+      "mean": 1.68,
+      "sd": 0.055,
+      "range": [1.54, 1.80],
+      "unit": "m",
+      "own": "base corpus frame stature before outside_measured_people leg_scale 1.18 and head_scale 1.28 lift built height to ~1.91 m"
+    }
+  },
+  "numbers": {
+    "build_factor": {
+      "mean": 0.74,
+      "own": "outside_measured_people slender low-mass extraterrestrial physique"
+    },
+    "head_scale": {
+      "mean": 1.28,
+      "spread": 0.03,
+      "own": "outside_measured_people enlarged domed cranium (EXEMPLARIA.md A.3: alien traits past measured range)"
+    },
+    "leg_scale": {
+      "mean": 1.18,
+      "own": "outside_measured_people elongated lower limbs"
+    },
+    "arm_scale": {
+      "mean": 1.24,
+      "own": "outside_measured_people elongated upper limbs"
+    },
+    "limb_slender": {
+      "mean": 0.72,
+      "own": "outside_measured_people gracile slender limb radii"
+    },
+    "shoulder_scale": {
+      "mean": 0.82,
+      "own": "outside_measured_people narrow gracile shoulders"
+    },
+    "waist_scale": {
+      "mean": 0.76,
+      "own": "outside_measured_people narrow waist"
+    },
+    "eye_scale": {
+      "mean": 1.48,
+      "spread": 0.03,
+      "own": "outside_measured_people oversized dark almond eyes"
+    },
+    "jaw_narrow": {
+      "mean": 0.76,
+      "own": "outside_measured_people tapered narrow V-jaw and chin"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.04, "own": "subtle individual alien slenderness variation" },
+    "limbs": { "spread": 0.03, "own": "subtle individual alien limb-elongation variation" },
+    "frame": { "spread": 0.03, "own": "subtle individual alien shoulder variation" }
+  },
+  "roles": { "skin": "#98aab6", "eye": "#141820" },
+  "motion": {
+    "walk": { "froude": 0.16, "own": "measured bipedal stride adapted to elongated alien leg length" },
+    "run": { "froude": 0.56, "own": "measured bipedal run adapted to elongated alien leg length" },
+    "idle": { "preset": "stand" },
+    "turn": { "preset": "left" },
+    "attack": { "preset": "strike" },
+    "hit": {},
+    "death": { "preset": "topple" },
+    "happy": {},
+    "angry": {},
+    "surprised": {},
+    "blink": {},
+    "talk": {}
+  },
+  "levels": { "near": 16000 }
+}

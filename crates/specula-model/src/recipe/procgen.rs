@@ -225,7 +225,8 @@ pub(super) const HOMO_FIELDS: &[Field] = &[
     o("resolution", Int),
 ];
 /// A person's rig (`"rig": { "homo": { ... } }`): [`HOMO_FIELDS`] plus optional `"jaw": true`
-/// appending the 19th bone (`jaw`, child of `head` at the TMJ pivot).
+/// (19th bone), `"expressions": true` (+10 facial expression bones = 29 bones), `"style"` and
+/// `"overrides"` matching `"op": "homo_body"`.
 pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
@@ -238,7 +239,9 @@ pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     o("smooth", Num),
     o("resolution", Int),
     o("jaw", Bool),
+    o("expressions", Bool),
     o("style", Choice(&["realistic", "anime"])),
+    o("overrides", NumMap),
 ];
 /// A sculpted parametric human head (`"op": "homo_head"`, [`crate::homo::caput`]): closed quad
 /// mesh driven by the 54 face landmarks with eyes and openable mouth.
@@ -254,7 +257,7 @@ pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
     o("part", Choice(&["whole", "head", "eyes"])),
 ];
 /// Complete watertight parametric human body (`"op": "homo_body"`, [`crate::homo::forma`]):
-/// welded bald head, 5-finger hands, 5-toe feet, and eyeballs with analytic 19-bone skinning.
+/// welded bald head, 5-finger hands, 5-toe feet, and eyeballs with analytic 19- or 29-bone skinning.
 pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
@@ -265,6 +268,9 @@ pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     o("style", Choice(&["realistic", "anime"])),
     o("subdiv", Int),
     o("part", Choice(&["whole", "body", "eyes"])),
+    o("expressions", Bool),
+    o("overrides", NumMap),
+    o("colors", ColorMap),
 ];
 /// Species-agnostic data-driven body (`"op": "body_plan"`, [`crate::nervus::planum_data`]):
 /// watertight Catmull-Clark quad mesh with preserved vertex colours and analytic N-bone skinning,
@@ -1143,6 +1149,109 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
+    /// Resolves `style`, `expressions`, `overrides` and optional `colors` for both
+    /// `"op": "homo_body"` and `"rig": { "homo": ... }` so rig and mesh stay bit-aligned.
+    pub(super) fn homo_body_style(
+        &self,
+        n: &Node,
+        man: &crate::homo::Homo,
+    ) -> Result<crate::homo::forma::BodyStyleOverrides, RecipeError> {
+        let style_name = self.str(n, "style", "realistic");
+        let mut style = if style_name == "anime" {
+            crate::homo::forma::BodyStyleOverrides::anime()
+        } else {
+            crate::homo::forma::BodyStyleOverrides::default()
+        };
+        style.expressions = self.bool(n, "expressions", false);
+
+        if let Some(Val::Obj(ov)) = n.get("overrides") {
+            let mut eye_scale: Option<f64> = None;
+            let mut jaw_narrow: Option<f64> = None;
+            let mut nose_scale: Option<f64> = None;
+            let mut ear_scale: Option<f64> = None;
+            let mut brow_ridge: Option<f64> = None;
+            for (k, _) in &ov.fields {
+                match k.as_str() {
+                    "head_scale" => style.head_scale = f64::from(self.ranged(ov, k, style.head_scale, 0.4, 2.0)?),
+                    "trunk_scale" => style.trunk_scale = f64::from(self.ranged(ov, k, style.trunk_scale, 0.4, 2.0)?),
+                    "leg_scale" => style.leg_scale = f64::from(self.ranged(ov, k, style.leg_scale, 0.4, 2.0)?),
+                    "arm_scale" => style.arm_scale = f64::from(self.ranged(ov, k, style.arm_scale, 0.4, 2.0)?),
+                    "limb_slender" => style.limb_slender = f64::from(self.ranged(ov, k, style.limb_slender, 0.4, 2.0)?),
+                    "torso_chest" => style.torso_width[0] = f64::from(self.ranged(ov, k, style.torso_width[0], 0.4, 2.0)?),
+                    "torso_waist" => style.torso_width[1] = f64::from(self.ranged(ov, k, style.torso_width[1], 0.4, 2.0)?),
+                    "torso_hips" => style.torso_width[2] = f64::from(self.ranged(ov, k, style.torso_width[2], 0.4, 2.0)?),
+                    "eye_scale" => eye_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.5, 2.0)?)),
+                    "jaw_narrow" => jaw_narrow = Some(f64::from(self.ranged(ov, k, 1.0, 0.5, 1.5)?)),
+                    "nose_scale" => nose_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.4, 1.8)?)),
+                    "ear_scale" => ear_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.4, 1.8)?)),
+                    "brow_ridge" => brow_ridge = Some(f64::from(self.ranged(ov, k, 1.0, 0.0, 2.0)?)),
+                    "iris_ratio" => style.head_style.iris_ratio = Some(f64::from(self.ranged(ov, k, 0.44, 0.25, 0.65)?)),
+                    other => {
+                        return Err(e(
+                            &ov.at(k),
+                            ErrorCode::UnknownField,
+                            format!("unknown homo override '{other}' (head_scale, trunk_scale, leg_scale, arm_scale, limb_slender, torso_chest, torso_waist, torso_hips, eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio)"),
+                        ));
+                    }
+                }
+            }
+            if eye_scale.is_some() || jaw_narrow.is_some() || nose_scale.is_some() || ear_scale.is_some() || brow_ridge.is_some() {
+                let base0 = crate::homo::facies::Face::of(man)
+                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+                let base = style
+                    .head_style
+                    .face
+                    .apply(&base0)
+                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+                let face = &mut style.head_style.face.numbers;
+                if let Some(es) = eye_scale {
+                    let r = (base.eye_radius * es).clamp(0.0085, 0.026);
+                    let spacing = (base.eye_spacing * (1.0 + 0.35 * (es - 1.0))).clamp(0.048, 0.088);
+                    let max_open = (spacing - 0.014).min(2.45 * r).min(0.056);
+                    let opening = (base.eye_opening * (0.55 + 0.45 * es)).clamp(0.016, max_open);
+                    let height = (base.eye_height * (0.35 + 0.65 * es)).clamp(0.004, (1.75 * r).min(0.036));
+                    face.insert("eye.radius".into(), r);
+                    face.insert("eye.spacing".into(), spacing);
+                    face.insert("eye.opening".into(), opening);
+                    face.insert("eye.height".into(), height);
+                }
+                if let Some(jn) = jaw_narrow {
+                    face.insert("jaw.breadth".into(), (base.jaw_breadth * jn).clamp(0.081, 0.158));
+                    face.insert("chin.breadth".into(), (base.chin_breadth * jn).clamp(0.012, 0.058));
+                }
+                if let Some(ns) = nose_scale {
+                    face.insert("nose.projection".into(), (base.nose_projection * ns).clamp(0.004, 0.038));
+                    face.insert("nose.breadth".into(), (base.nose_breadth * ns).clamp(0.012, 0.058));
+                }
+                if let Some(ea) = ear_scale {
+                    face.insert("ear.length".into(), (base.ear_length * ea).clamp(0.032, 0.088));
+                    face.insert("ear.protrusion".into(), (base.ear_protrusion * ea).clamp(0.006, 0.038));
+                }
+                if let Some(br) = brow_ridge {
+                    face.insert("brow.ridge".into(), (base.brow_ridge * br).clamp(0.0, 0.024));
+                }
+            }
+        }
+
+        if let Some(Val::Obj(cmap)) = n.get("colors") {
+            for (k, v) in &cmap.fields {
+                if let Val::Str(c) = v {
+                    let Some(rgba) = resolve_style_color(self.style, c) else {
+                        return Err(e(&cmap.at(k), ErrorCode::UnknownAsset, format!("unknown color '{c}' for homo_body colors.{k}")));
+                    };
+                    match k.as_str() {
+                        "skin" => style.head_style.skin_color = Some(rgba),
+                        "lip" => style.head_style.lip_color = Some(rgba),
+                        "iris" => style.head_style.iris_color = Some(rgba),
+                        "sclera" => style.head_style.sclera_color = Some(rgba),
+                        other => return Err(e(&cmap.at(k), ErrorCode::UnknownField, format!("unknown homo_body color '{other}' (skin, lip, iris, sclera)"))),
+                    }
+                }
+            }
+        }
+        Ok(style)
+    }
+
     /// Builds a complete watertight parametric human body (`"op": "homo_body"`) via
     /// [`crate::homo::forma`], returning the [`crate::homo::forma::BuiltBody`] and the requested
     /// piece (`"whole"`, `"body"`, `"eyes"`).
@@ -1150,11 +1259,7 @@ impl Ctx<'_> {
         let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
         let man = crate::homo::Homo::new(&body, &shaping);
         let style_name = self.str(n, "style", "realistic");
-        let style = if style_name == "anime" {
-            crate::homo::forma::BodyStyleOverrides::anime()
-        } else {
-            crate::homo::forma::BodyStyleOverrides::default()
-        };
+        let style = self.homo_body_style(n, &man)?;
         let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
         if self.coarse {
             subdiv = subdiv.saturating_sub(1);

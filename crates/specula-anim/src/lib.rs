@@ -38,6 +38,7 @@ mod gait_checks;
 pub mod gait_patterns;
 pub mod gen;
 pub mod graph;
+pub mod human_curves;
 pub mod ik;
 pub mod math;
 pub mod measure;

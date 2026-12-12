@@ -806,9 +806,15 @@ impl Parser<'_> {
                 return Err(e("rig.body_plan", ErrorCode::InvalidRig, "a rig has \"homo\" or \"body_plan\", not both"));
             }
             let mut bones = body_bones("rig.homo");
-            if matches!(homo.get("jaw"), Some(Val::Bool(true))) {
-                let head_idx = bones.iter().position(|b| b.name == "head");
+            let has_expr = matches!(homo.get("expressions"), Some(Val::Bool(true)));
+            let head_idx = bones.iter().position(|b| b.name == "head");
+            if matches!(homo.get("jaw"), Some(Val::Bool(true))) || has_expr {
                 bones.push(BoneDef { path: "rig.homo".to_string(), name: "jaw".to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
+            }
+            if has_expr {
+                for name in crate::homo::forma::EXPRESSION_BONE_NAMES {
+                    bones.push(BoneDef { path: "rig.homo".to_string(), name: name.to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
+                }
             }
             return Ok(RigDef { blend, bones, figure: None, homo: Some(homo), body_plan: None });
         }
@@ -1902,9 +1908,12 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         // stylized proportions like `"anime"`) with zero SDF or mesh work.
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
         let include_jaw = ctx.bool(homo, "jaw", false);
-        if ctx.str(homo, "style", "realistic") == "anime" {
+        let has_expr = ctx.bool(homo, "expressions", false);
+        let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || homo.get("overrides").is_some();
+        if styled {
             let man = crate::homo::Homo::new(&body, &shaping);
-            crate::homo::forma::rig_styled(&man, &crate::homo::forma::BodyStyleOverrides::anime(), include_jaw)
+            let style = ctx.homo_body_style(homo, &man)?;
+            crate::homo::forma::rig_styled(&man, &style, include_jaw)
                 .map_err(|er| e("rig.homo", ErrorCode::InvalidRig, er.to_string()))?
                 .bones
         } else {

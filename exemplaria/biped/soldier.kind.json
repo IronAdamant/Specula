@@ -1,0 +1,66 @@
+{
+  "kind": 1,
+  "name": "soldier",
+  "plan": "biped",
+  "about": "an athletic adult human soldier from ANSUR II corpus proportions with broader shoulders, facial expressions and H10 walk/run",
+  "aliases": ["guard", "trooper", "infantry"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "human",
+  "sex": "mixed",
+  "expressions": "on",
+  "size": {
+    "stature": {
+      "mean": 1.77,
+      "sd": 0.065,
+      "range": [1.60, 1.95],
+      "unit": "m",
+      "source": "ANSUR II US Army personnel stature distribution (NATICK/TR-15/007; male mean 1.7562 m SD 0.0686 m; specula-corpus)"
+    }
+  },
+  "numbers": {
+    "age_years": {
+      "mean": 27.0,
+      "spread": 0.12,
+      "range": [18.0, 42.0],
+      "source": "ANSUR II active-duty adult age range within 17-58 y survey (NATICK/TR-15/007; specula-corpus)"
+    },
+    "build_factor": {
+      "mean": 1.07,
+      "own": "athletic lean-mass build slightly above stature-expected mean within ANSUR II BMI limits"
+    },
+    "shoulder_scale": {
+      "mean": 1.07,
+      "own": "broad athletic upper-frame shoulders for soldier silhouette readability"
+    },
+    "waist_scale": {
+      "mean": 0.94,
+      "own": "trimmed athletic waist taper relative to broader shoulders"
+    },
+    "limb_slender": {
+      "mean": 1.06,
+      "own": "muscular limb volume within natural human proportions"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "athletic build spread across individual soldiers" },
+    "limbs": { "spread": 0.025, "own": "individual limb-length variation" },
+    "frame": { "spread": 0.025, "own": "individual shoulder-frame variation" }
+  },
+  "roles": { "skin": "#c18e6b", "eye": "#4b6982" },
+  "motion": {
+    "walk": { "froude": 0.22, "source": "Senden et al. 2024 brisk adult walk 1.30-1.68 m/s (H1 §1) on Nuckols 2020 H10 curve" },
+    "run": { "froude": 0.72, "source": "Fukuchi et al. 2017 2.5 m/s regular runner (~Fr 0.69 on 0.93 m hips; H7 Table 4) on Nuckols 2020 H10 run curve" },
+    "idle": { "preset": "guard" },
+    "turn": { "preset": "right" },
+    "stairs": { "preset": "ascent" },
+    "attack": { "preset": "strike" },
+    "hit": {},
+    "death": { "preset": "topple" },
+    "happy": {},
+    "angry": {},
+    "surprised": {},
+    "blink": {},
+    "talk": {}
+  },
+  "levels": { "near": 16000 }
+}

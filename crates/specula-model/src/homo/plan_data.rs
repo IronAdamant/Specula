@@ -182,7 +182,7 @@ fn body_style_to_json(s: &BodyStyleOverrides) -> Json {
         Some(v) => Json::arr(v.into_iter().map(|x| Json::Num(f64::from(x)))),
         None => Json::Null,
     };
-    Json::obj([
+    let mut fields = vec![
         ("head_scale", Json::Num(s.head_scale)),
         ("trunk_scale", Json::Num(s.trunk_scale)),
         ("leg_scale", Json::Num(s.leg_scale)),
@@ -206,7 +206,11 @@ fn body_style_to_json(s: &BodyStyleOverrides) -> Json {
                 ),
             ]),
         ),
-    ])
+    ];
+    if s.expressions {
+        fields.push(("expressions", Json::Bool(true)));
+    }
+    Json::obj(fields)
 }
 
 fn body_style_from_json(j: &Json) -> Result<BodyStyleOverrides, PlanDataError> {
@@ -225,6 +229,9 @@ fn body_style_from_json(j: &Json) -> Result<BodyStyleOverrides, PlanDataError> {
     }
     if let Some(v) = j.get("limb_slender").and_then(Json::as_f64) {
         s.limb_slender = v;
+    }
+    if let Some(v) = j.get("expressions").and_then(Json::as_bool) {
+        s.expressions = v;
     }
     if let Some(Json::Arr(tw)) = j.get("torso_width") {
         if tw.len() == 3 {

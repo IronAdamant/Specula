@@ -1,0 +1,55 @@
+{
+  "kind": 1,
+  "name": "humanoid_robot",
+  "plan": "biped",
+  "about": "an articulated rigid humanoid android with bevelled armor shells, rotary joint actuators, optical visor and H10 measured gait",
+  "aliases": ["android", "automaton", "synth"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "robot",
+  "sex": "male",
+  "expressions": "off",
+  "size": {
+    "stature": {
+      "mean": 1.805,
+      "sd": 0.04,
+      "range": [1.65, 1.95],
+      "unit": "m",
+      "source": "Unitree H1 full-size humanoid robot height (1520 + 285) mm = 1.805 m (Unitree H1 product page, research D1-machine-jointing.md row #33, Verified)"
+    }
+  },
+  "numbers": {
+    "shoulder_scale": {
+      "mean": 1.06,
+      "own": "broad actuator housing across shoulders for industrial android silhouette"
+    },
+    "waist_scale": {
+      "mean": 0.90,
+      "own": "compact torso rotary waist column between pelvis and cuirass"
+    },
+    "limb_slender": {
+      "mean": 1.0,
+      "own": "proportional rigid actuator and armor shell thickness"
+    },
+    "head_scale": {
+      "mean": 0.96,
+      "own": "compact optical sensor head housing"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.03, "own": "small armor shell gauge variation across android models" },
+    "limbs": { "spread": 0.02, "own": "small link-length variation across chassis variants" },
+    "frame": { "spread": 0.03, "own": "small shoulder-chassis breadth variation" }
+  },
+  "roles": { "hull": "#cdd4dc", "panel": "#363c44", "eye": "#46d8ff" },
+  "motion": {
+    "walk": { "froude": 0.20, "own": "steady bipedal android walk (~1.35 m/s) driven by H10 human gait curves" },
+    "run": { "froude": 0.58, "own": "bipedal android jog (~2.3 m/s) driven by H10 human running curves" },
+    "idle": { "preset": "stand" },
+    "turn": { "preset": "right" },
+    "stairs": { "preset": "ascent" },
+    "attack": { "preset": "strike" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 6000 }
+}
