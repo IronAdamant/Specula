@@ -10,11 +10,11 @@
   "expressions": "on",
   "size": {
     "stature": {
-      "mean": 1.68,
+      "mean": 1.88,
       "sd": 0.055,
-      "range": [1.54, 1.80],
+      "range": [1.72, 2.04],
       "unit": "m",
-      "own": "base corpus frame stature before outside_measured_people leg_scale 1.18 and head_scale 1.28 lift built height to ~1.91 m"
+      "own": "outside_measured_people tall slender standing height; base corpus stature solved from leg_scale 1.18 and head_scale 1.28 so built height matches drawn stature"
     }
   },
   "numbers": {
@@ -55,6 +55,18 @@
     "jaw_narrow": {
       "mean": 0.76,
       "own": "outside_measured_people tapered narrow V-jaw and chin"
+    },
+    "nose_scale": {
+      "mean": 0.62,
+      "own": "outside_measured_people reduced delicate nasal bridge and alae"
+    },
+    "ear_scale": {
+      "mean": 0.55,
+      "own": "outside_measured_people small close-set ears"
+    },
+    "iris_ratio": {
+      "mean": 0.60,
+      "own": "outside_measured_people oversized dark iris occupying 60% of eyeball radius"
     }
   },
   "vary": {

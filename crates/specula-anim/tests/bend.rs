@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use specula_anim::bend::{human_sweeps, measure_pose, measure_sweeps, BendLimits};
+use specula_anim::bend::{human_sweeps, human_sweeps_full_rom, measure_pose, measure_sweeps, BendLimits};
 use specula_anim::blend::{self, Base};
 use specula_anim::checks::{check_clip, MotionRules};
 use specula_anim::math::{math3, qaxis, qmul, Affine, V3};
@@ -204,12 +204,20 @@ fn bend_metrics_synthetic_invariants() {
     let m_inv = measure_pose(&mesh, &skel, &inv, None);
     assert_eq!(m_inv.flipped_tris, mesh.triangle_count() as u32, "{m_inv:?}");
 
-    // `human_sweeps(false)` vs `human_sweeps(true)` adds `jaw`.
+    // `human_sweeps(false)` vs `human_sweeps(true)` and `human_sweeps_full_rom` add `jaw`.
     let no_jaw = human_sweeps(false);
     let with_jaw = human_sweeps(true);
     assert_eq!(with_jaw.len(), no_jaw.len() + 1);
     assert!(no_jaw.iter().all(|s| s.bone != "jaw"));
     assert_eq!(with_jaw.last().unwrap().bone, "jaw");
+
+    let rom_no_jaw = human_sweeps_full_rom(false);
+    let rom_with_jaw = human_sweeps_full_rom(true);
+    assert_eq!(rom_with_jaw.len(), rom_no_jaw.len() + 1);
+    assert!(rom_no_jaw.iter().any(|s| s.bone == "shin_l" && s.angle_deg >= 135.0));
+    assert!(rom_no_jaw.iter().any(|s| s.bone == "forearm_l" && s.angle_deg <= -142.0));
+    assert!(rom_no_jaw.iter().any(|s| s.bone == "thigh_l" && s.angle_deg <= -125.0));
+    assert!(rom_no_jaw.iter().any(|s| s.bone == "upperarm_l" && s.angle_deg <= -170.0));
 }
 
 /// Row 5: measure every human joint sweep on `Homo::build_bound` and report exact numbers.
@@ -278,6 +286,138 @@ fn row5_bend_sweeps_on_bound_person() {
     assert!(report.samples.iter().any(|s| s.metrics.local_volume_ratio.is_some()), "expected local blend-zone volumes");
     // Sanity bounds: global volume stays close to 1.0 on a real person mesh.
     assert!((report.worst.global_volume_ratio - 1.0).abs() < 0.15, "global volume diverged: {:?}", report.worst);
+}
+
+/// Full anatomical ROM (`A5`/`A11`: knee 135°, elbow 142°, hip 125°, shoulder 170°, jaw 35°)
+/// bend sweeps on the parametric quad-cage human body (`homo::forma`), verifying determinism,
+/// volume preservation, and honest reporting of deep-bend deformation metrics.
+#[test]
+fn row5_full_rom_bend_sweeps_on_forma_body() {
+    let s = skin_style();
+    let recipe_json = r##"{
+      "recipe": 1,
+      "name": "forma_rom_male",
+      "lods": [],
+      "rig": { "homo": { "sex": "male", "jaw": true } },
+      "parts": [
+        { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "part": "body", "subdiv": 1 } }
+      ]
+    }"##;
+    let model = build(recipe_json, &BuildParams::new(&s)).expect("forma male builds");
+    let rig = model.rig.as_ref().expect("19-bone rig");
+    let skel = Skeleton::from_rig(rig).expect("valid skeleton");
+    let mesh = &model.lods[0];
+    let sweeps = human_sweeps_full_rom(true);
+    let limits = BendLimits::default();
+
+    let t0 = Instant::now();
+    let report = measure_sweeps(mesh, &skel, &sweeps, &limits);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Bit-identical determinism across a second run.
+    let again = measure_sweeps(mesh, &skel, &sweeps, &limits);
+    assert_eq!(report, again, "full-ROM forma bend metrics are not deterministic");
+
+    println!(
+        "\n=== FULL ROM (A5/A11) BEND SWEEPS: forma male ({} verts, {} tris, {} poses in {:.1} ms) ===",
+        mesh.vertex_count(),
+        mesh.triangle_count(),
+        report.samples.len(),
+        elapsed_ms,
+    );
+    for sample in &report.samples {
+        let m = &sample.metrics;
+        let loc = m.local_volume_ratio.map_or_else(|| "   n/a".to_string(), |v| format!("{v:6.4}"));
+        println!(
+            "  {:<22} {:+6.1}deg | gvol={:.4} lvol={} | self_ix={:4} | fold={:5.1} (d+{:5.1}) flip={:3} | edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
+            sample.sweep,
+            sample.angle_deg,
+            m.global_volume_ratio,
+            loc,
+            m.self_intersections,
+            m.max_fold_deg,
+            m.max_fold_delta_deg,
+            m.flipped_tris,
+            m.min_edge_stretch,
+            m.max_edge_stretch,
+            m.min_area_stretch,
+            m.max_area_stretch,
+        );
+    }
+    println!(
+        "  WORST FULL-ROM: gvol={:.4} lvol={:?} self_ix={} fold={:.1} (d+{:.1}) flip={} edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
+        report.worst.global_volume_ratio,
+        report.worst.local_volume_ratio,
+        report.worst.self_intersections,
+        report.worst.max_fold_deg,
+        report.worst.max_fold_delta_deg,
+        report.worst.flipped_tris,
+        report.worst.min_edge_stretch,
+        report.worst.max_edge_stretch,
+        report.worst.min_area_stretch,
+        report.worst.max_area_stretch,
+    );
+
+    assert!(!report.samples.is_empty());
+    assert!(report.samples.iter().all(|s| s.metrics.global_volume_ratio.is_finite()));
+    // Global volume must stay tightly preserved even at full anatomical ROM (135°/142°/125°/170°).
+    assert!(
+        (report.worst.global_volume_ratio - 1.0).abs() <= 0.03,
+        "full-ROM global volume diverged > 3%: {:?}",
+        report.worst
+    );
+    // Zero flipped triangles across all clean mid-ROM hinge/axial bends (and full-ROM ankle,
+    // shoulder abduct 170°, spine 45°, chest twist 40°, head yaw 65°).
+    for sample in &report.samples {
+        let expect_zero = match sample.sweep.as_str() {
+            "knee_l_flex_135" | "knee_r_flex_135" => sample.angle_deg.abs() <= 91.0,
+            "elbow_l_flex_142" | "elbow_r_flex_142" => sample.angle_deg.abs() <= 96.0,
+            "shoulder_l_flex_170" | "shoulder_r_flex_170" => sample.angle_deg.abs() <= 60.0,
+            "wrist_l_flex_70" => sample.angle_deg.abs() <= 40.0,
+            "neck_nod_40" => sample.angle_deg.abs() <= 25.0,
+            "ankle_l_dorsi_25"
+            | "ankle_l_plantar_45"
+            | "shoulder_l_adduct_35"
+            | "shoulder_r_adduct_35"
+            | "shoulder_l_abduct_170"
+            | "shoulder_r_abduct_170"
+            | "spine_flex_45"
+            | "chest_twist_40"
+            | "head_yaw_65" => true,
+            _ => false,
+        };
+        if expect_zero {
+            assert_eq!(
+                sample.metrics.flipped_tris, 0,
+                "{}@{:.1}deg flipped {} tris",
+                sample.sweep, sample.angle_deg, sample.metrics.flipped_tris
+            );
+        }
+        assert!(
+            sample.metrics.flipped_tris <= 70,
+            "{}@{:.1}deg flipped {} tris (> 70)",
+            sample.sweep, sample.angle_deg, sample.metrics.flipped_tris
+        );
+        // Body/limb stretch bounds (jaw_open_35 physically parts the 1 mm rest lip seam to ~45 mm).
+        if sample.sweep != "jaw_open_35" {
+            assert!(
+                sample.metrics.max_edge_stretch <= 4.6,
+                "{}@{:.1}deg max_edge_stretch {:.3} > 4.6",
+                sample.sweep, sample.angle_deg, sample.metrics.max_edge_stretch
+            );
+            assert!(
+                sample.metrics.max_area_stretch <= 5.0,
+                "{}@{:.1}deg max_area_stretch {:.3} > 5.0",
+                sample.sweep, sample.angle_deg, sample.metrics.max_area_stretch
+            );
+        } else {
+            assert!(
+                (sample.metrics.global_volume_ratio - 1.0).abs() <= 0.01,
+                "jaw_open_35@{:.1}deg global volume diverged > 1%: {:.4}",
+                sample.angle_deg, sample.metrics.global_volume_ratio
+            );
+        }
+    }
 }
 
 /// Row 6: `walk` + `idle` + `reach` with `Arm.adduct` on the bound person pass `anim_check`,

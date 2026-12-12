@@ -1615,6 +1615,10 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
     tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
     let vars_pre = eval_vars(recipe, params.values)?;
+    if let Some(rig_homo) = recipe.rig.as_ref().and_then(|d| d.homo.as_ref()) {
+        let pre_ctx = Ctx { vars: &vars_pre, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
+        check_homo_rig_consistency(recipe, rig_homo, &pre_ctx)?;
+    }
     let auto_people = recipe
         .parts
         .iter()
@@ -1904,6 +1908,9 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         let (body, shaping) = ctx.figure_body(figure)?;
         crate::figure::bones(&body, &shaping)
     } else if let Some(homo) = &def.homo {
+        // Guard against silent rig/mesh divergence when a recipe declares both `rig.homo` and
+        // any enabled `homo`, `homo_body`, or `homo_head` part.
+        check_homo_rig_consistency(recipe, homo, ctx)?;
         // Fast path: a person's skeleton directly from `figure::bones` (or `forma::rig_styled` for
         // stylized proportions like `"anime"`) with zero SDF or mesh work.
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
@@ -1973,6 +1980,141 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         None => 0.0,
     };
     Ok((rig, blend))
+}
+
+/// Refuses recipes where `"rig": { "homo": ... }` and an enabled `"homo"` / `"homo_body"` /
+/// `"homo_head"` part disagree on body, pose, style, expressions, or proportion overrides, naming
+/// the exact mismatched field and part so bones and skin never silently diverge.
+fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Result<(), RecipeError> {
+    fn collect_homo_nodes<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+        if matches!(node.op.as_str(), "homo" | "homo_body" | "homo_head") {
+            out.push(node);
+        }
+        for (_, v) in &node.fields {
+            collect_val_homo_nodes(v, out);
+        }
+    }
+    fn collect_val_homo_nodes<'a>(v: &'a Val, out: &mut Vec<&'a Node>) {
+        match v {
+            Val::Obj(n) => collect_homo_nodes(n, out),
+            Val::List(items) => items.iter().for_each(|x| collect_val_homo_nodes(x, out)),
+            _ => {}
+        }
+    }
+
+    let mut homo_parts: Vec<&Node> = Vec::new();
+    for p in &recipe.parts {
+        let on = p.when.as_ref().is_none_or(|w| w.eval(&|n| ctx.vars.get(n).copied()) != 0.0);
+        if !on {
+            continue;
+        }
+        if let Source::Shape(n) = &p.source {
+            collect_homo_nodes(n, &mut homo_parts);
+        }
+    }
+    if homo_parts.is_empty() {
+        return Ok(());
+    }
+
+    let (rig_body, rig_shaping) = ctx.figure_body_as(rig_homo, crate::homo::SHAPING)?;
+    let rig_man = crate::homo::Homo::new(&rig_body, &rig_shaping);
+    let rig_style_name = ctx.str(rig_homo, "style", "realistic");
+    let rig_style = ctx.homo_body_style(rig_homo, &rig_man)?;
+
+    let mismatch = |part_node: &Node, field: &str, rig_val: String, part_val: String| -> RecipeError {
+        e(
+            &part_node.path,
+            ErrorCode::InvalidRig,
+            format!(
+                "rig.homo and {} disagree on '{field}' (rig={rig_val}, part={part_val}): keep rig.homo and op '{}' parameters identical",
+                part_node.path, part_node.op
+            ),
+        )
+    };
+
+    for part_node in homo_parts {
+        let (part_body, part_shaping) = ctx.figure_body_as(part_node, crate::homo::SHAPING)?;
+        if rig_body.sex() != part_body.sex() {
+            return Err(mismatch(part_node, "sex", rig_body.sex().name().into(), part_body.sex().name().into()));
+        }
+        if (rig_body.stature() - part_body.stature()).abs() > 1e-4 {
+            return Err(mismatch(part_node, "stature", format!("{:.4}", rig_body.stature()), format!("{:.4}", part_body.stature())));
+        }
+        if (rig_body.weight() - part_body.weight()).abs() > 1e-3 {
+            return Err(mismatch(part_node, "weight", format!("{:.2}", rig_body.weight()), format!("{:.2}", part_body.weight())));
+        }
+        if (rig_body.age() - part_body.age()).abs() > 1e-3 {
+            return Err(mismatch(part_node, "age", format!("{:.1}", rig_body.age()), format!("{:.1}", part_body.age())));
+        }
+        for &(tname, _) in specula_corpus::ansur::traits() {
+            let rv = rig_body.trait_value(tname).unwrap_or(0.0);
+            let pv = part_body.trait_value(tname).unwrap_or(0.0);
+            if (rv - pv).abs() > 1e-3 {
+                return Err(mismatch(part_node, &format!("traits.{tname}"), format!("{rv:.3}"), format!("{pv:.3}")));
+            }
+        }
+        if (rig_shaping.arms - part_shaping.arms).abs() > 1e-3 {
+            return Err(mismatch(part_node, "arms", format!("{:.2}", rig_shaping.arms), format!("{:.2}", part_shaping.arms)));
+        }
+        if (rig_shaping.legs - part_shaping.legs).abs() > 1e-3 {
+            return Err(mismatch(part_node, "legs", format!("{:.2}", rig_shaping.legs), format!("{:.2}", part_shaping.legs)));
+        }
+        if (rig_shaping.smooth - part_shaping.smooth).abs() > 1e-4 {
+            return Err(mismatch(part_node, "smooth", format!("{:.4}", rig_shaping.smooth), format!("{:.4}", part_shaping.smooth)));
+        }
+
+        if part_node.op == "homo" {
+            if rig_style_name != "realistic" {
+                return Err(mismatch(part_node, "style", rig_style_name.into(), "realistic".into()));
+            }
+            if rig_style.expressions {
+                return Err(mismatch(part_node, "expressions", "true".into(), "false".into()));
+            }
+            if rig_homo.get("overrides").is_some() {
+                return Err(mismatch(part_node, "overrides", "set".into(), "none".into()));
+            }
+        }
+        if part_node.op == "homo_body" || part_node.op == "homo_head" {
+            let part_style_name = ctx.str(part_node, "style", "realistic");
+            if rig_style_name != part_style_name {
+                return Err(mismatch(part_node, "style", rig_style_name.into(), part_style_name.into()));
+            }
+        }
+        if part_node.op == "homo_body" {
+            let part_man = crate::homo::Homo::new(&part_body, &part_shaping);
+            let part_style = ctx.homo_body_style(part_node, &part_man)?;
+            if rig_style.expressions != part_style.expressions {
+                return Err(mismatch(part_node, "expressions", rig_style.expressions.to_string(), part_style.expressions.to_string()));
+            }
+            for (field, rv, pv) in [
+                ("overrides.head_scale", rig_style.head_scale, part_style.head_scale),
+                ("overrides.trunk_scale", rig_style.trunk_scale, part_style.trunk_scale),
+                ("overrides.leg_scale", rig_style.leg_scale, part_style.leg_scale),
+                ("overrides.arm_scale", rig_style.arm_scale, part_style.arm_scale),
+                ("overrides.limb_slender", rig_style.limb_slender, part_style.limb_slender),
+                ("overrides.torso_chest", rig_style.torso_width[0], part_style.torso_width[0]),
+                ("overrides.torso_waist", rig_style.torso_width[1], part_style.torso_width[1]),
+                ("overrides.torso_hips", rig_style.torso_width[2], part_style.torso_width[2]),
+            ] {
+                if (rv - pv).abs() > 1e-3 {
+                    return Err(mismatch(part_node, field, format!("{rv:.3}"), format!("{pv:.3}")));
+                }
+            }
+            for (k, &rv) in &rig_style.head_style.face.numbers {
+                let pv = part_style.head_style.face.numbers.get(k).copied();
+                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
+                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
+                }
+            }
+            for (k, &pv) in &part_style.head_style.face.numbers {
+                if !rig_style.head_style.face.numbers.contains_key(k) {
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), "default".into(), format!("{pv:.4}")));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn blend_value(ctx: &Ctx, x: &Expr, path: &str) -> Result<f32, RecipeError> {

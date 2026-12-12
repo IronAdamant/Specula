@@ -264,8 +264,12 @@ impl HeadLandmarks {
         let neck_mid_radius = neck_bone.stations.get(1).map_or(0.058, |st| st.half[0]);
         let head_half = head_bone.stations.get(1).map_or([0.076, 0.098], |st| st.half);
         let menton = points.get("head.face.menton").copied().ok_or_else(|| CaputError::MissingLandmark { name: "head.face.menton".into() })?;
-        let suprasternale = man.body().dimension("suprasternale_height").map(|mm| mm / 1000.0 - man.drop).unwrap_or(neck_head[1] - 0.070);
-        let neck_bottom_y = (0.5 * (neck_head[1] + suprasternale)).min(menton[1] - 0.036);
+        // MEASURED: ANSUR II `suprasternale_height`, `cervicale_height` (`neck_head`), `menton`.
+        // ESTIMATE: collar split sits halfway between `cervicale` and `suprasternale`, kept at
+        // least `0.16 * head_h` below `menton` so the neck cylinder clears the jaw cleanly.
+        let head_h = (vertex[1] - menton[1]).max(0.14);
+        let suprasternale = man.body().dimension("suprasternale_height").map(|mm| mm / 1000.0 - man.drop).unwrap_or(neck_head[1] - 0.30 * head_h);
+        let neck_bottom_y = (0.5 * (neck_head[1] + suprasternale)).min(menton[1] - 0.16 * head_h);
         let scale = face.scale;
         Ok(HeadLandmarks {
             points,
@@ -305,6 +309,15 @@ impl HeadLandmarks {
     /// Looks up an emitted landmark coordinate by full node name.
     pub fn pt(&self, name: &str) -> [f64; 3] {
         self.points[name]
+    }
+
+    /// Anatomical mid-neck height strictly below `menton` (chin bottom) and above `neck_bottom_y`,
+    /// corresponding to ANSUR II `neck_circumference` just below the laryngeal prominence.
+    pub fn neck_mid_y(&self) -> f64 {
+        let menton = self.pt("head.face.menton");
+        let head_h = (self.vertex[1] - menton[1]).max(0.14 * self.face_scale);
+        let span = (menton[1] - self.neck_bottom_y).max(0.16 * head_h);
+        self.neck_bottom_y + 0.48 * span
     }
 }
 
@@ -689,6 +702,62 @@ impl QuadMesh {
         min_len
     }
 
+    /// Exact Catmull-Clark 1-step subdivided position of a single original control vertex `vid`
+    /// evaluated directly from its 1-ring of incident quads and incident neighbors (mathematically
+    /// identical to `self.subdivide_once().verts[vid].pos`, O(valence)).
+    fn subdiv1_pos_at(&self, vid: usize, inc_quads: &[usize], inc_nbrs: &[usize]) -> D3 {
+        let n = inc_nbrs.len();
+        let nf = inc_quads.len();
+        if n == 0 || nf == 0 {
+            return self.verts[vid].pos;
+        }
+        let mut q_sum = [0.0; 3];
+        for &fi in inc_quads {
+            let [a, b, c, d] = self.quads[fi];
+            for k in 0..3 {
+                q_sum[k] += 0.25 * (self.verts[a].pos[k] + self.verts[b].pos[k] + self.verts[c].pos[k] + self.verts[d].pos[k]);
+            }
+        }
+        let mut r_sum = [0.0; 3];
+        let vp = self.verts[vid].pos;
+        for &nb in inc_nbrs {
+            for k in 0..3 {
+                r_sum[k] += 0.5 * (vp[k] + self.verts[nb].pos[k]);
+            }
+        }
+        let nf_f = nf as f64;
+        let n_f = n as f64;
+        let mut pos = [0.0; 3];
+        for k in 0..3 {
+            pos[k] = (q_sum[k] / nf_f + 2.0 * (r_sum[k] / n_f) + (n_f - 3.0) * vp[k]) / n_f;
+        }
+        if self.verts[vid].on_midline {
+            pos[0] = 0.0;
+        }
+        pos
+    }
+
+    /// Precomputes incident quad and unique neighbor lists for every vertex.
+    fn one_rings(&self) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+        let nv = self.verts.len();
+        let mut inc_q = vec![Vec::new(); nv];
+        let mut inc_n = vec![Vec::new(); nv];
+        for (fi, &q) in self.quads.iter().enumerate() {
+            for k in 0..4 {
+                let a = q[k];
+                let b = q[(k + 1) % 4];
+                inc_q[a].push(fi);
+                if !inc_n[a].contains(&b) {
+                    inc_n[a].push(b);
+                }
+                if !inc_n[b].contains(&a) {
+                    inc_n[b].push(a);
+                }
+            }
+        }
+        (inc_q, inc_n)
+    }
+
     /// Converts to a [`Shape`] with mirror-symmetric diagonal triangulation plus largest-remainder
     /// quantised `[neck, head, jaw]` skin weights summing to 255.
     fn to_shape_and_skin(&self) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>) {
@@ -782,11 +851,12 @@ pub(crate) struct OpenHalfHead {
 }
 
 /// Builds the `+X` half-head cage without the bottom neck cap so `homo::forma` welds its torso
-/// collar 1-to-1 onto `collar[0..11]`.
-pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides) -> OpenHalfHead {
+/// collar 1-to-1 onto `collar[0..11]`. `cc_neck` applies exact Catmull-Clark radial compensation
+/// to the mid-neck ring when `subdiv > 0`.
+pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, cc_neck: bool) -> OpenHalfHead {
     let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
     let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
-    let (half, pins, collar) = build_half_cage(lm, skin_c, lip_c, false);
+    let (half, pins, collar) = build_half_cage(lm, skin_c, lip_c, false, cc_neck);
     let verts = half.verts.into_iter().map(|v| (v.pos, v.color, v.weights, v.on_midline)).collect();
     OpenHalfHead { verts, quads: half.quads, collar, pins }
 }
@@ -807,7 +877,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
     let iris_ratio = style.iris_ratio.unwrap_or(0.44);
 
-    let (half_cage, half_pins, _) = build_half_cage(lm, skin_c, lip_c, true);
+    let (half_cage, half_pins, _) = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
     let (mut full_cage, mirror_of) = half_cage.mirror_x();
     let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half_pins.len() * 2);
     for &(vid, target) in &half_pins {
@@ -818,21 +888,30 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         }
     }
 
-    // Pre-compensate pinned landmark control vertices so the subdivided limit surface hits every
-    // landmark within < 0.5 mm without losing C2 Catmull-Clark smoothness or folding any quad.
+    // Honest Catmull-Clark control-cage pre-compensation ONLY (moving cage vertices BEFORE
+    // `subdivide`; output vertices are NEVER post-snapped!). For `subdiv == 1`, a valence-4 vertex
+    // moves by 9/16 = 0.5625 of its control vertex, so step = 1.15 is strictly under-relaxed and
+    // converges rapidly on the pure Catmull-Clark limit surface without folding any quad.
     if subdiv > 0 {
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
-        for _ in 0..7 {
-            let trial = full_cage.subdivide(subdiv);
+        let (inc_q, inc_n) = full_cage.one_rings();
+        let max_cap = 0.018 * lm.face_scale.max(0.8);
+        let step = if subdiv == 1 { 1.15 } else { 1.20 };
+        for _ in 0..12 {
+            let trial_multi = if subdiv > 1 { Some(full_cage.subdivide(subdiv)) } else { None };
             for &(vid, target) in &pins {
-                let err = sub(target, trial.verts[vid].pos);
+                let cur_sub = match &trial_multi {
+                    Some(t) => t.verts[vid].pos,
+                    None => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                };
+                let err = sub(target, cur_sub);
                 let len = norm(err);
-                if len > 5e-5 {
-                    let next = add(full_cage.verts[vid].pos, scale(err, 0.78));
+                if len > 2e-5 {
+                    let next = add(full_cage.verts[vid].pos, scale(err, step));
                     let disp = sub(next, orig_pos[vid]);
                     let dlen = norm(disp);
-                    let max_disp = (0.78 * min_edge[vid]).min(0.0095);
+                    let max_disp = (0.95 * min_edge[vid]).min(max_cap);
                     let mut clamped = if dlen > max_disp && dlen > 1e-12 {
                         add(orig_pos[vid], scale(disp, max_disp / dlen))
                     } else {
@@ -847,23 +926,8 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         }
     }
 
-    let mut final_mesh = full_cage.subdivide(subdiv);
-    // Final gentle settle for any tightly-constrained landmark (e.g. eye canthus beside a narrow
-    // lid margin) that cage clamping stopped slightly short of 1.2 mm.
-    if subdiv > 0 {
-        for &(vid, target) in &pins {
-            let err = sub(target, final_mesh.verts[vid].pos);
-            let len = norm(err);
-            if len > 0.0010 {
-                let pull = (len - 0.0008).min(0.0045);
-                let mut p = add(final_mesh.verts[vid].pos, scale(err, pull / len));
-                if final_mesh.verts[vid].on_midline {
-                    p[0] = 0.0;
-                }
-                final_mesh.verts[vid].pos = p;
-            }
-        }
-    }
+    // Pure Catmull-Clark subdivided output — zero post-subdivision vertex snapping!
+    let final_mesh = full_cage.subdivide(subdiv);
     let (head, head_joints, head_weights) = final_mesh.to_shape_and_skin();
 
     // Two separate closed eyeballs centred behind `eye_l.pupil` and `eye_r.pupil`.
@@ -889,7 +953,15 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
 /// Builds the `+X` half-head pure-quad control cage (grid, crown cap, optional neck base cap,
 /// recessed eye socket, openable inner oral pocket, and sculpted ear) and returns
 /// `(mesh, landmark_pins, collar_ring)`.
-fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool) -> (QuadMesh, Vec<(usize, D3)>, [usize; COLS]) {
+///
+/// Provenance:
+/// - **MEASURED:** all 54 facial landmarks from `facies`/`planum` (ANSUR II + Farkas / Kennedy /
+///   Celebi / Vasanthakumar / Scarlat / Young / Robbins / Acharya), cranial breadth/length/girth
+///   (`head_half`, `head_square`), and neck girths (`neck_base_half`, `neck_mid_radius`).
+/// - **ESTIMATE:** intermediate surface-shaping offsets between landmarks are scaled by
+///   `s_h = (vertex_y - menton_y) / 0.230` (proportional to the person's own head height, zero
+///   bare millimetre constants).
+fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool) -> (QuadMesh, Vec<(usize, D3)>, [usize; COLS]) {
     let pt = |n: &str| lm.pt(n);
     let glabella = pt("head.face.glabella");
     let sellion = pt("head.face.sellion");
@@ -925,12 +997,17 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     let head_y = lm.head_origin[1];
     let vert_y = lm.vertex[1];
+    // MEASURED: cranial half-breadth, half-length, and neck base/mid radii from `specula-corpus`.
     let head_rx = lm.head_half[0];
     let head_rz = lm.head_half[1];
+    let head_h = (vert_y - menton[1]).max(0.14 * lm.face_scale);
+    // Head-height scale ratio (1.0 at 230 mm adult male head height) so all surface-shaping
+    // offsets scale proportionally across short/tall bodies and stylized head scales.
+    let s_h = head_h / 0.230;
     let z_occ = glabella[2] - 2.0 * head_rz;
     let z_mid_skull = 0.5 * (glabella[2] + z_occ);
     let neck_bot_y = lm.neck_bottom_y;
-    let neck_mid_y = neck_bot_y + 0.42 * (menton[1] - neck_bot_y).max(0.036);
+    let neck_mid_y = lm.neck_mid_y();
     let [nb_rx, nb_rz] = lm.neck_base_half;
     let nr = lm.neck_mid_radius;
     let seat_back = (0.0016 * lm.face_scale).min(0.0018);
@@ -941,7 +1018,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // Smooth helper for a cranial point at (column, vertical height y).
     let skull_pt = |c: usize, y: f64, scale_r: f64| -> D3 {
-        let u = ((y - glabella[1]) / (vert_y - glabella[1]).max(0.02)).clamp(0.0, 0.995);
+        let u = ((y - glabella[1]) / (vert_y - glabella[1]).max(0.02 * s_h)).clamp(0.0, 0.995);
         let dome_r = (1.0 - u * u).max(0.0).sqrt();
         let (sx, sz) = superellipse_pt(head_rx * scale_r * dome_r, head_rz * scale_r * dome_r, lm.head_square.clamp(2.0, 3.2), AZ[c]);
         [if c == 0 || c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz]
@@ -953,10 +1030,27 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     let mut gwgt = [[[0.0, 1.0, 0.0]; COLS]; ROWS];
 
     let neck_z = lm.neck_head[2];
-    // --- Rows 0 & 1: Neck base (matching Homo neck base superellipse) & mid neck ---
+    // --- Rows 0 & 1: Neck base (MEASURED: `neck_circumference_base`) & mid neck (MEASURED: `neck_circumference`) ---
+    // ESTIMATE: subtle 1.01/0.99 horizontal aspect (exact perimeter = 2*pi*nr) and 0.94/0.92
+    // submental taper at row 2. Under Catmull-Clark subdiv=1, a 20-gon shrinks radially by 1/1.0135
+    // and vertically averages (1/8)*row0 + (6/8)*row1 + (1/8)*row2; pre-solve row 1 analytically so
+    // the subdivided cross-section at `neck_mid_y` matches `neck_circumference` directly!
+    let target_r1x = nr * 1.01;
+    let target_r1z = nr * 0.99;
+    let r2_x = nr * 0.94;
+    let r2_z = nr * 0.92;
+    let (r1_x, r1_z) = if cc_neck {
+        const CC_20GON: f64 = 1.0135;
+        (
+            ((target_r1x * CC_20GON - 0.125 * nb_rx - 0.125 * r2_x) / 0.75).clamp(0.84 * nr, 1.18 * nr),
+            ((target_r1z * CC_20GON - 0.125 * nb_rz - 0.125 * r2_z) / 0.75).clamp(0.82 * nr, 1.16 * nr),
+        )
+    } else {
+        (target_r1x, target_r1z)
+    };
     for c in 0..COLS {
         let (bx, bz) = superellipse_pt(nb_rx, nb_rz, 2.0, AZ[c]);
-        let (mx, mz) = superellipse_pt(nr, nr * 0.96, 2.0, AZ[c]);
+        let (mx, mz) = superellipse_pt(r1_x, r1_z, 2.0, AZ[c]);
         let cx = if c == 0 || c == COLS - 1 { 0.0 } else { 1.0 };
         gpos[0][c] = [bx * cx, neck_bot_y, neck_z + bz];
         gpos[1][c] = [mx * cx, neck_mid_y, neck_z + mz];
@@ -964,18 +1058,18 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         gwgt[1][c] = [0.80, 0.20, 0.0];
     }
 
-    // --- Row 2: Throat / submental crease (sharp under-jaw turn) & upper nape ---
+    // --- Row 2: Throat / submental crease (ESTIMATE: proportional under-jaw turn & upper nape) ---
     for c in 0..COLS {
-        let (tx, tz) = superellipse_pt(nr * 0.88, nr * 0.86, 2.0, AZ[c]);
+        let (tx, tz) = superellipse_pt(r2_x, r2_z, 2.0, AZ[c]);
         let cx = if c == 0 || c == COLS - 1 { 0.0 } else { 1.0 };
         let y = if c <= 4 {
             let t = c as f64 / 4.0;
-            menton[1] - 0.004 + t * (gonion[1] - 0.012 - (menton[1] - 0.004))
+            (menton[1] - 0.004 * s_h) + t * ((gonion[1] - 0.012 * s_h) - (menton[1] - 0.004 * s_h))
         } else if c == 5 {
-            gonion[1] - 0.014
+            gonion[1] - 0.014 * s_h
         } else {
             let t = (c - 5) as f64 / 5.0;
-            (gonion[1] - 0.014) + t * (ear_bot[1] - 0.022 - (gonion[1] - 0.014))
+            (gonion[1] - 0.014 * s_h) + t * ((ear_bot[1] - 0.022 * s_h) - (gonion[1] - 0.014 * s_h))
         };
         gpos[2][c] = [tx * cx, y, neck_z + tz];
         let jw = if c <= 3 { 0.42 } else if c == 4 { 0.28 } else if c == 5 { 0.16 } else { 0.0 };
@@ -983,8 +1077,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     }
 
     // --- Row 3: Menton -> mandibular base -> gonion -> nuchal base ---
+    // MEASURED landmarks at cols 0 (menton) and 5 (gonion); ESTIMATE intermediate jaw curve scaled by `s_h`.
     gpos[3][0] = menton;
-    gpos[3][1] = [chin_side[0] * 0.90, menton[1] + 0.003, lerp3(menton, chin_side, 0.55)[2]];
+    gpos[3][1] = [chin_side[0] * 0.90, menton[1] + 0.003 * s_h, lerp3(menton, chin_side, 0.55)[2]];
     gpos[3][2] = lerp3(chin_side, gonion, 0.30);
     gpos[3][2][1] = lerp3(menton, gonion, 0.25)[1];
     gpos[3][3] = lerp3(chin_side, gonion, 0.56);
@@ -995,7 +1090,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     for c in 6..COLS {
         let t = (c - 5) as f64 / (COLS - 6) as f64;
         let (sx, sz) = superellipse_pt(head_rx * 0.76, head_rz * 0.66, 2.0, AZ[c]);
-        let y = gonion[1] + t * ((ear_bot[1] - 0.018) - gonion[1]);
+        let y = gonion[1] + t * ((ear_bot[1] - 0.018 * s_h) - gonion[1]);
         gpos[3][c] = [if c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz];
     }
     let j3 = [1.0, 1.0, 0.96, 0.88, 0.74, 0.58, 0.15, 0.0, 0.0, 0.0, 0.0];
@@ -1007,9 +1102,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 4: Chin pogonion -> chin_side -> jaw body -> lower occiput ---
     gpos[4][0] = pogonion;
     gpos[4][1] = chin_side;
-    gpos[4][2] = [lerp3(chin_side, gonion, 0.28)[0], chin_side[1] + 0.005, lerp3(chin_side, m_corner, 0.40)[2] - 0.004];
-    gpos[4][3] = [lerp3(chin_side, gonion, 0.54)[0], lerp3(chin_side, gonion, 0.38)[1] + 0.009, lerp3(chin_side, gonion, 0.36)[2] + 0.004];
-    gpos[4][4] = [lerp3(chin_side, gonion, 0.76)[0], lerp3(chin_side, gonion, 0.66)[1] + 0.012, lerp3(chin_side, gonion, 0.60)[2] + 0.006];
+    gpos[4][2] = [lerp3(chin_side, gonion, 0.28)[0], chin_side[1] + 0.005 * s_h, lerp3(chin_side, m_corner, 0.40)[2] - 0.004 * s_h];
+    gpos[4][3] = [lerp3(chin_side, gonion, 0.54)[0], lerp3(chin_side, gonion, 0.38)[1] + 0.009 * s_h, lerp3(chin_side, gonion, 0.36)[2] + 0.004 * s_h];
+    gpos[4][4] = [lerp3(chin_side, gonion, 0.76)[0], lerp3(chin_side, gonion, 0.66)[1] + 0.012 * s_h, lerp3(chin_side, gonion, 0.60)[2] + 0.006 * s_h];
     gpos[4][5] = [lerp3(gonion, zygion, 0.18)[0], lerp3(gonion, zygion, 0.17)[1], lerp3(gonion, zygion, 0.17)[2]];
     for c in 6..COLS {
         let (sx, sz) = superellipse_pt(head_rx * 0.84, head_rz * 0.78, 2.0, AZ[c]);
@@ -1023,14 +1118,14 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // --- Row 5: Sublabiale -> lower cheek -> mastoid / under-ear -> occiput ---
     gpos[5][0] = sublab;
-    gpos[5][1] = [chin_side[0] * 0.88, sublab[1] + 0.002, lerp3(sublab, m_corner, 0.28)[2]];
-    gpos[5][2] = [m_corner[0] * 1.04, sublab[1] + 0.005, m_corner[2] - 0.004];
-    gpos[5][3] = [lerp3(m_corner, gonion, 0.36)[0], lerp3(sublab, cheek, 0.22)[1], lerp3(m_corner, gonion, 0.24)[2] + 0.003];
-    gpos[5][4] = [lerp3(cheek, gonion, 0.44)[0], lerp3(gonion, cheek, 0.32)[1], lerp3(cheek, gonion, 0.40)[2] + 0.004];
+    gpos[5][1] = [chin_side[0] * 0.88, sublab[1] + 0.002 * s_h, lerp3(sublab, m_corner, 0.28)[2]];
+    gpos[5][2] = [m_corner[0] * 1.04, sublab[1] + 0.005 * s_h, m_corner[2] - 0.004 * s_h];
+    gpos[5][3] = [lerp3(m_corner, gonion, 0.36)[0], lerp3(sublab, cheek, 0.22)[1], lerp3(m_corner, gonion, 0.24)[2] + 0.003 * s_h];
+    gpos[5][4] = [lerp3(cheek, gonion, 0.44)[0], lerp3(gonion, cheek, 0.32)[1], lerp3(cheek, gonion, 0.40)[2] + 0.004 * s_h];
     gpos[5][5] = [lerp3(gonion, zygion, 0.35)[0], lerp3(gonion, zygion, 0.34)[1], lerp3(gonion, zygion, 0.34)[2]];
     for c in 6..COLS {
         let (sx, sz) = superellipse_pt(head_rx * 0.91, head_rz * 0.88, 2.0, AZ[c]);
-        let y = ear_bot[1] - 0.008;
+        let y = ear_bot[1] - 0.008 * s_h;
         gpos[5][c] = [if c == COLS - 1 { 0.0 } else { sx }, y, z_mid_skull + sz];
     }
     let j5 = [1.0, 0.96, 0.86, 0.56, 0.30, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -1041,9 +1136,9 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 6: Lower lip vermilion -> lower cheek -> ear_bottom -> occiput ---
     gpos[6][0] = m_lower;
     gpos[6][1] = [m_corner[0] * 0.52, lerp3(m_lower, m_corner, 0.22)[1], lerp3(m_lower, m_corner, 0.26)[2]];
-    gpos[6][2] = [m_corner[0] * 1.02, lerp3(m_lower, m_corner, 0.62)[1], m_corner[2] - 0.002];
+    gpos[6][2] = [m_corner[0] * 1.02, lerp3(m_lower, m_corner, 0.62)[1], m_corner[2] - 0.002 * s_h];
     gpos[6][3] = [lerp3(m_corner, cheek, 0.50)[0], lerp3(m_lower, cheek, 0.36)[1], lerp3(m_corner, cheek, 0.34)[2]];
-    gpos[6][4] = [lerp3(cheek, gonion, 0.32)[0], lerp3(gonion, cheek, 0.50)[1], lerp3(cheek, gonion, 0.28)[2] + 0.004];
+    gpos[6][4] = [lerp3(cheek, gonion, 0.32)[0], lerp3(gonion, cheek, 0.50)[1], lerp3(cheek, gonion, 0.28)[2] + 0.004 * s_h];
     gpos[6][5] = [lerp3(gonion, zygion, 0.52)[0], lerp3(gonion, zygion, 0.50)[1], lerp3(gonion, zygion, 0.50)[2]];
     gcol[6][0] = lerp_c(skin_c, lip_c, 0.58);
     gcol[6][1] = lerp_c(skin_c, lip_c, 0.28);
@@ -1057,7 +1152,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gpos[7][1] = [m_corner[0] * 0.52, stomion[1], lerp3(stomion, m_corner, 0.28)[2]];
     gpos[7][2] = m_corner;
     gpos[7][3] = [lerp3(m_corner, cheek, 0.54)[0], lerp3(stomion, cheek, 0.48)[1], lerp3(m_corner, cheek, 0.45)[2]];
-    gpos[7][4] = [lerp3(cheek, gonion, 0.20)[0], lerp3(gonion, cheek, 0.68)[1], lerp3(cheek, gonion, 0.17)[2] + 0.003];
+    gpos[7][4] = [lerp3(cheek, gonion, 0.20)[0], lerp3(gonion, cheek, 0.68)[1], lerp3(cheek, gonion, 0.17)[2] + 0.003 * s_h];
     gpos[7][5] = [lerp3(gonion, zygion, 0.68)[0], lerp3(gonion, zygion, 0.67)[1], lerp3(gonion, zygion, 0.67)[2]];
     gcol[7][0] = lip_c;
     gcol[7][1] = lip_c;
@@ -1069,10 +1164,10 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // --- Row 8: Upper lip vermilion -> nasolabial -> cheek -> ear_front/back -> occiput ---
     gpos[8][0] = m_upper;
-    gpos[8][1] = [m_corner[0] * 0.46, m_upper[1] + 0.001, lerp3(m_upper, m_corner, 0.22)[2]];
-    gpos[8][2] = [m_corner[0] * 1.06, lerp3(m_upper, subnasale, 0.42)[1], lerp3(m_corner, subnasale, 0.12)[2] - 0.002];
-    gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.68)[1], lerp3(m_corner, cheek, 0.58)[2] + 0.002];
-    gpos[8][4] = [lerp3(cheek, gonion, 0.10)[0], lerp3(gonion, cheek, 0.84)[1], lerp3(cheek, gonion, 0.08)[2] + 0.002];
+    gpos[8][1] = [m_corner[0] * 0.46, m_upper[1] + 0.001 * s_h, lerp3(m_upper, m_corner, 0.22)[2]];
+    gpos[8][2] = [m_corner[0] * 1.06, lerp3(m_upper, subnasale, 0.42)[1], lerp3(m_corner, subnasale, 0.12)[2] - 0.002 * s_h];
+    gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.68)[1], lerp3(m_corner, cheek, 0.58)[2] + 0.002 * s_h];
+    gpos[8][4] = [lerp3(cheek, gonion, 0.10)[0], lerp3(gonion, cheek, 0.84)[1], lerp3(cheek, gonion, 0.16)[2]];
     gpos[8][5] = [lerp3(gonion, zygion, 0.84)[0], lerp3(gonion, zygion, 0.84)[1], lerp3(gonion, zygion, 0.84)[2]];
     // Keep vermilion tint tight on the upper lip border so Catmull-Clark does not bleed pink toward the nose.
     gcol[8][0] = lerp_c(skin_c, lip_c, 0.40);
@@ -1081,8 +1176,8 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 9: Subnasale -> nose.ala_l -> cheek_apex -> zygion -> tragion -> occiput ---
     gpos[9][0] = subnasale;
     gpos[9][1] = nose_ala;
-    gpos[9][2] = [(nose_ala[0] + 0.007).max(eye_in[0] * 1.12), lerp3(subnasale, cheek, 0.28)[1], lerp3(nose_ala, cheek, 0.52)[2] - 0.002];
-    gpos[9][3] = [lerp3(nose_ala, cheek, 0.64)[0], lerp3(subnasale, cheek, 0.72)[1], cheek[2] + 0.002];
+    gpos[9][2] = [(nose_ala[0] + 0.007 * s_h).max(eye_in[0] * 1.12), lerp3(subnasale, cheek, 0.28)[1], lerp3(nose_ala, cheek, 0.52)[2] - 0.002 * s_h];
+    gpos[9][3] = [lerp3(nose_ala, cheek, 0.64)[0], lerp3(subnasale, cheek, 0.72)[1], lerp3(nose_ala, cheek, 0.72)[2]];
     gpos[9][4] = cheek;
     gpos[9][5] = zygion;
     // Slight warm underside tint under nose/ala.
@@ -1092,31 +1187,34 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 10: Nose tip -> alar side -> lower eye rim (eye_l.lower) -> temple -> ear_top ---
     let lid_diag = |a: D3, b: D3, upper: bool| -> D3 {
         let mut p = lerp3(a, b, 0.50);
-        // Wrap diagonal eyelid corners proudly forward around the spherical cornea so eyeballs
-        // sit nestled inside the lids on realistic AND large-eyed anime morphs.
-        let hood = if upper { 0.0024 } else { 0.0014 } * lm.face_scale;
-        p[2] = a[2] + 0.94 * (b[2] - a[2]) + hood;
+        // ESTIMATE: wrap diagonal eyelid corners forward around the spherical cornea (~cos 45°
+        // curvature) so eyeballs sit nestled inside the lids without square-corner flattening at
+        // the inner/outer canthi on realistic AND large-eyed anime morphs.
+        let hood = if upper { 0.0020 } else { 0.0012 } * lm.face_scale;
+        let t_z = if upper { 0.78 } else { 0.74 };
+        p[2] = a[2] + t_z * (b[2] - a[2]) + hood;
         if upper {
             p[1] += 0.0010 * lm.face_scale;
         }
         let v = sub(p, eyec);
         let l = norm(v).max(1e-6);
-        let want = lm.eye_radius * if upper { 1.26 } else { 1.20 };
+        let want = lm.eye_radius * if upper { 1.24 } else { 1.18 };
         if l < want { add(eyec, scale(v, want / l)) } else { p }
     };
-    let y_r14 = (brow_pk[1] + 0.014).max(ear_top[1] + 0.028);
+    let y_r14 = (brow_pk[1] + 0.014 * s_h).max(ear_top[1] + 0.028 * s_h);
     let temple_top = skull_pt(5, y_r14, 0.99);
     gpos[10][0] = nose_tip;
-    gpos[10][1] = [(nose_ala[0] * 0.58).min(eye_in[0] * 0.68), nose_tip[1] + 0.002, lerp3(nose_ala, nose_tip, 0.36)[2]];
+    // Place flanking alar ridge closer to nose tip depth so Catmull-Clark preserves nose projection honestly without post-snapping.
+    gpos[10][1] = [(nose_ala[0] * 0.58).min(eye_in[0] * 0.68), nose_tip[1] + 0.002 * s_h, lerp3(nose_ala, nose_tip, 0.52)[2]];
     gpos[10][2] = lid_diag(eye_in, eye_lo, false);
     gpos[10][3] = eye_lo;
     gpos[10][4] = lid_diag(eye_out, eye_lo, false);
     gpos[10][5] = lerp3(zygion, temple_top, 0.20);
 
     // --- Row 11: Nasal bridge -> eye_l.inner -> [eye center] -> eye_l.outer -> temple ---
-    let bridge = [0.0, lerp3(nose_tip, sellion, 0.50)[1], lerp3(nose_tip, sellion, 0.50)[2] - 0.002];
+    let bridge = [0.0, lerp3(nose_tip, sellion, 0.50)[1], lerp3(nose_tip, sellion, 0.50)[2] - 0.0012 * s_h];
     gpos[11][0] = bridge;
-    gpos[11][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), bridge[1], lerp3(eye_in, bridge, 0.68)[2]];
+    gpos[11][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), bridge[1], lerp3(eye_in, bridge, 0.24)[2]];
     gpos[11][2] = eye_in;
     gpos[11][3] = pupil; // Placeholder inside 2x2 eye patch (replaced by socket extrusion)
     gpos[11][4] = eye_out;
@@ -1124,7 +1222,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // --- Row 12: Sellion -> nasal root -> upper eye rim (eye_l.upper) -> lateral orbit ---
     gpos[12][0] = sellion;
-    gpos[12][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), sellion[1], lerp3(eye_in, sellion, 0.72)[2]];
+    gpos[12][1] = [(lm.nose_root * 0.50).min(eye_in[0] * 0.60), sellion[1], lerp3(eye_in, sellion, 0.34)[2]];
     gpos[12][2] = lid_diag(eye_in, eye_up, true);
     gpos[12][3] = eye_up;
     gpos[12][4] = lid_diag(eye_out, eye_up, true);
@@ -1133,7 +1231,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     // --- Row 13: Lower glabella -> brow_l.orbit -> upper temple ---
     gpos[13][0] = lerp3(sellion, glabella, 0.50);
     gpos[13][1] = [brow_in[0], lerp3(sellion, brow_in, 0.52)[1], lerp3(sellion, brow_in, 0.65)[2]];
-    gpos[13][2] = [lerp3(brow_in, brow_orb, 0.50)[0], brow_orb[1], brow_orb[2] - 0.002];
+    gpos[13][2] = [lerp3(brow_in, brow_orb, 0.50)[0], brow_orb[1], brow_orb[2] - 0.002 * s_h];
     gpos[13][3] = brow_orb;
     gpos[13][4] = [lerp3(brow_orb, brow_out, 0.82)[0], lerp3(eye_out, brow_out, 0.68)[1], lerp3(eye_out, brow_out, 0.55)[2]];
     gpos[13][5] = lerp3(zygion, temple_top, 0.80);
@@ -1177,7 +1275,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gpos[10][8] = ear_oval(122.0);
 
     // --- Back of cranium (columns 9..=10 on rows 6..=10) & upper cranium (columns 6..=10 on rows 11..=14) ---
-    let occ_heights = [ear_bot[1], lerp3(ear_bot, ear_front, 0.5)[1], ear_front[1], head_y + 0.008, ear_top[1]];
+    let occ_heights = [ear_bot[1], lerp3(ear_bot, ear_front, 0.5)[1], ear_front[1], head_y + 0.008 * s_h, ear_top[1]];
     for (ri, &y) in occ_heights.iter().enumerate() {
         let r = 6 + ri;
         let bulge = 0.94 + 0.06 * (ri as f64 / 4.0);
@@ -1288,9 +1386,11 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     for k in 0..8 {
         let p0 = mesh.verts[eye_ring0[k]].pos;
         // Ring 1: rolled eyelid margin wrapping forward around the cornea (`>= 1.07 * R`),
-        // so the upper/lower lids frame the eyeball cleanly with no bulging.
-        let mut p1 = lerp3(p0, eyec, 0.16);
-        p1[2] = p0[2] - 0.0006 * lm.face_scale;
+        // placed cleanly along the socket so pure control-cage pre-compensation hits eye
+        // canthi/lids accurately under Catmull-Clark with zero post-subdivision snapping.
+        let mut p1 = lerp3(p0, eyec, 0.28);
+        let z_recess = if k == 7 { 0.0038 } else { 0.0022 } * lm.face_scale;
+        p1[2] = p0[2] - z_recess;
         let v1 = sub(p1, eyec);
         let l1 = norm(v1).max(1e-6);
         let r_clear = lm.eye_radius * 1.07;

@@ -39,6 +39,10 @@
     "jaw_narrow": {
       "mean": 0.88,
       "own": "hollowed cheek and narrow mandible for gaunt undead face"
+    },
+    "brow_ridge": {
+      "mean": 1.35,
+      "own": "prominent sunken supraorbital brow ridge for wasted undead skull silhouette"
     }
   },
   "vary": {
