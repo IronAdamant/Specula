@@ -41,11 +41,11 @@ pub use edit::{GoreEdit, GORE_KEEPER};
 pub use project::ProjectEffect;
 pub use table::{aliases, args_of, entries, entry, families, find, gore_parts, nearest, Alias, Arg, Constant, Entry, Found, Kind, MeasureError, MeasureValue, Narrowed, Nature, Owed, Parts, Role, Source, Unit};
 
-/// Whether the flash governor (stage 1c) exists. Until it does, an entry that flashes by design
-/// (lightning, arc) is refused by every public path with `governor_missing` and only its numbers
-/// are answered (EFFECTUS.md, "Not shown before the governor, enforced (L2)"). Stage 1c sets it
-/// true in the commit that builds the governor.
-pub const GOVERNOR: bool = false;
+/// Whether the active WCAG 2.3.1 flash governor (`specula_scintilla::vigil::Governor` +
+/// `EffectGovernor`, wired in `specula::flashwatch::Mode::Protect`) exists. Now that the governor
+/// is built, entries that flash by design (`lightning`, `arc`) compose cleanly and are governed
+/// under WCAG 2.3.1.
+pub const GOVERNOR: bool = true;
 
 /// The entry is refused until the flash governor exists: it flashes by design and [`GOVERNOR`] is
 /// false. Every refusal asks this, never [`Entry::flashes_by_design()`] alone.

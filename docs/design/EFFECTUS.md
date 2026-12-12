@@ -360,6 +360,8 @@ above, this one is what is built:
 | explosion | `explosion` (`blast`, `boom`, `grenade` (radius 1.2, debris 16)) | oneshot | `radius m 2 (0.2..30) physical unsourced`, `smoke ratio 0.6 (0..1) look unsourced`, `debris count 24 (0..200) look unsourced`, `fireball ratio 1 (0..1) look unsourced`, `shockwave bool true choice unsourced`, `scorch bool true choice unsourced`, `scorch_s s 30 (1..3600) look unsourced`, `blast bool false choice own` | `core` #fff4d8, `flame` #ffb347, `ember` #e2801c, `char` #5a2a18, `cloud` #4a4542 (also the smoke's haze × 1.25), `soot` #221c1a, `rubble` #3e3632, `dust` #8a8072 | P L D S B | blast (`blast`) |
 | sparks | `sparks` | loop | `rate /s 90 (1..400) look unsourced`, `speed m/s 3.75 (0.5..12) physical unsourced` | `hot` #fff0b0, `cool` #ff902a | P | none |
 | sparks | `welding` | loop | `rate /s 45 (1..200) look unsourced`, `speed m/s 2.2 (0.5..8) physical unsourced`, `brightness ratio 1 (0.2..2) look unsourced` | `arc` #dce8ff, `hot` #fff0b0, `cool` #ff902a | P L | none |
+| lightning | `lightning` (`sky_lightning` (reach 24, strikes 2, branches 4), `lightning_shot` (reach 10, strikes 1, width 0.025, branches 1)) | oneshot | `reach m 12 (1..80) physical own`, `width m 0.06 (0.005..0.4) look own`, `strikes count 2 (1..3) physical own`, `branches count 3 (0..8) look own`, `jag ratio 0.32 (0..0.6) look own` | `core` #eef6ff, `glow` #7cb4ff | P L | none |
+| lightning | `arc` (`arc_lightning` (reach 4, width 0.03, branches 2), `zap`, `electric` (branches 2), `lightning_stream` (reach 8, width 0.08, branches 3)) | beam | `reach m 2.5 (0.2..30) physical own`, `width m 0.02 (0.002..0.25) look own`, `branches count 1 (0..6) look own`, `jag ratio 0.28 (0..0.6) look own`, `restrike s 1.5 (1..10) look own` | `core` #f0f7ff, `glow` #66aaff | P L | none |
 | fire | `embers` | loop | `rate /s 8 (0.5..60) look unsourced`, `rise m/s 0.7 (0..4) physical unsourced` | `core` #ffd27a, `flame` #ff921f, `ember` #c26f0c | P | none |
 | magic | `motes` (`aura`, `glimmer` (rate 3)) | loop | `radius m 0.55 (0.1..5) look unsourced`, `rate /s 7 (0.5..60) look unsourced` | `glow` #ffffff, `fade` #a8b8c0 | P | none |
 | trail | `trail` (`ghost_trail`) | loop | `width m 0.4 (0.05..3) look unsourced`, `life s 1 (0.2..4) look unsourced` | `wisp` #ffffff, `fade` #9aa4a8 | P | none |
@@ -1042,10 +1044,11 @@ under `MAX_SHORT_BYTES`, 3 KiB; a page of rows under `MAX_ROWS_BYTES`, 8 KiB; an
   constant), and `cursor` without `constants: true` is refused by name. "No constants" above is no
   rows: no constants and no owed rows. The refusal is the tool's error object with `error`
   `cursor_past_end`, `field` `cursor`, `cursor` and `total`. The schema's greatest `cursor` is the
-  most rows any entry has (189, fire's, today), so a cursor past that is refused by the schema's
-  limit and not as `cursor_past_end`. Fire has 188 constants and one owed row, not about 150, in
-  two pages (8,015 and 1,917 bytes as the tool writes them, 161 rows and 28); a page is the same
-  in either response format (`effectus_get` takes none).
+  fixed constant `MAX_CONSTANTS_CURSOR` (1,024; not derived dynamically from today's largest entry),
+  so a cursor past that is refused by the schema's limit and any cursor from an entry's row count up
+  to 1,024 is refused as `cursor_past_end`. Fire has 189 constants (with `fire.law.flame_length_ref`
+  filled at 0.280 m) and no owed rows, in two pages; a page is the same in either response format
+  (`effectus_get` takes none).
 - **The ceiling holds by a test, not by an estimate.** Today's short answer for `fire` is not
   measured here; by counting its parts it is about 1.4 KiB, and the additions (19 argument lines at
   about 12 bytes, 13 measures at about 80, three sources at about 80) about 1.5 KiB more. If a test
@@ -1480,6 +1483,7 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 |---|---|---|---|---|
 | `fire.law.radius_ref` | 0.16 | m |  | own: a brazier's bowl |
 | `fire.law.flame_length_exp` | 0.8 | ratio | s | calculated: Heskestad's L ~ Q^(2/5) (J11-4) with Q ~ area, a larger bed of the same fuel: L ~ s^0.8; with heat_release it serves only height_ratio's natural flame (EFFECTUS.md 2.2) |
+| `fire.law.flame_length_ref` | 0.28 | m |  | own: L0, the drawn default flame's 50% luminous height over black (tau = 0.1, 2.5 mm pixel, nearest texel; EFFECTUS.md 2.5, tests/flamma.rs) |
 | `fire.law.buoyant_exp` | 0.5 | ratio | h | own: the law of buoyancy (Froude): speeds and times as √L |
 | `fire.law.tongue_exp` | 0.48 | ratio | h | own: an exponent fitted by eye, not a law |
 | `fire.law.puff_exp` | 0.3 | ratio | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
@@ -1637,11 +1641,11 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 | `fire.sheets.rate.exp` | 0.5 | ratio | s / scale | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.lifetime` | 0.52, 0.8 | s | √L / puffs | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.disc` | 0.56 | ratio | radius | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.speed` | 0.64, 1.04 | m/s | √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.speed` | 1.4, 2.2 | m/s | √L × puffs | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
 | `fire.sheets.spread_deg` | 6 | deg |  | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.gravity` | 0.9 | m/s2 | height (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.drag` | 5 | /s | 1/√L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
-| `fire.sheets.noise.strength` | 0.12 | m/s | fl^exp × √L | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
+| `fire.sheets.gravity` | 1.6 | m/s2 | height × puffs² (up) | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.drag` | 3 | /s | puffs / √L | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |
+| `fire.sheets.noise.strength` | 0.12 | m/s | fl^exp × √L × puffs | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.noise.strength_exp` | 1.5 | ratio | fl | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.noise.frequency` | 1.2 | /m | 1/h | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
 | `fire.sheets.noise.speed` | 1.6 | /s | 1/√L × eddies | own: E2: held so that the measured flash check passes (the lead's decisions of 2026-11-28) |
@@ -1676,7 +1680,6 @@ Owed (1(b): a number nobody has worked out; no composer reads it):
 
 | Name | Unit | What | By | Replaces |
 |---|---|---|---|---|
-| `fire.law.flame_length_ref` | m | L0, the drawn default flame's 50% height in metres (EFFECTUS.md 2.2): the height the flame's top passes half the time, worked out from the emitters' closed form and measured over seeds; 1 m read from the light's place is not a source | item L | none |
 <!-- effectus-numbers: fire constants end -->
 
 The sheets' own template (in `sheets_of`) is read by B's guard as the others are; its flipbook,

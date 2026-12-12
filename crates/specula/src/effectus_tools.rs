@@ -39,11 +39,15 @@ fn flag(args: &Json, key: &str) -> Result<bool, String> {
     }
 }
 
-/// The greatest `cursor` the schema takes: the most rows (constants and owed rows together) any
-/// entry of the library has. A cursor at or past an entry's own count, up to this, is refused as
-/// data (`cursor_past_end`); past this, by the schema's limit.
+/// Fixed schema ceiling on `effectus_get`'s `cursor`: a stable tool-schema constant (not derived
+/// dynamically from today's largest entry), so adding or retiring constants never silently moves
+/// the schema boundary. Any cursor at or past an entry's own row count up to this ceiling is
+/// refused as data (`cursor_past_end`); past this ceiling, by the schema limit.
+pub const MAX_CONSTANTS_CURSOR: usize = 1024;
+
+/// The greatest `cursor` the schema takes ([`MAX_CONSTANTS_CURSOR`]).
 pub fn cursor_max() -> usize {
-    fx::entries().iter().map(|e| e.constants.len() + e.owed.len()).max().unwrap_or(0)
+    MAX_CONSTANTS_CURSOR
 }
 
 pub fn call(tools: &crate::tools::Tools, _session: &SessionInfo, name: &str, args: &Json) -> ToolOutput {
@@ -317,7 +321,7 @@ mod tests {
     #[test]
     fn following_next_cursor_reaches_every_constant_and_owed_row_once_in_order() {
         let fire = fx::entry("fire").unwrap();
-        assert!(!fire.owed.is_empty(), "fire owes a number (item B): the owed rows are tested on it");
+        assert!(fire.constants.iter().any(|c| c.name == "fire.law.flame_length_ref"), "fire.law.flame_length_ref is filled");
         assert!(constant_pages("fire").len() >= 2, "fire's constants span pages");
         for e in fx::entries() {
             let want: Vec<String> = e.constants.iter().map(catalogue::constant_line).chain(e.owed.iter().map(catalogue::owed_line)).collect();
@@ -340,7 +344,7 @@ mod tests {
             }
             assert_eq!(got, want, "{}: the pages' rows against the library's", e.name);
         }
-        // Read by name: fire's owed row is its last row, after every constant.
+        // Any owed rows appear on the last page, after every constant.
         let last = constant_pages("fire").pop().unwrap().2;
         assert_eq!(lines(&last, "owed"), fire.owed.iter().map(catalogue::owed_line).collect::<Vec<_>>());
     }
@@ -410,7 +414,8 @@ mod tests {
     }
 
     /// The schema states both new arguments' limits: `constants` a boolean, `cursor` an integer
-    /// from 0 to the most rows any entry has (the library's own count, not a number of the tool's).
+    /// from 0 to the fixed constant [`MAX_CONSTANTS_CURSOR`] (not derived dynamically from today's
+    /// largest entry).
     #[test]
     fn the_schema_states_the_limits_of_constants_and_cursor() {
         let d = definitions().into_iter().find(|d| d.name == "effectus_get").unwrap();
@@ -419,27 +424,31 @@ mod tests {
         let c = p.get("cursor").unwrap();
         assert_eq!(c.get("type").and_then(Json::as_str), Some("integer"));
         assert_eq!(c.get("minimum").and_then(Json::as_u64), Some(0));
+        assert_eq!(c.get("maximum").and_then(Json::as_u64), Some(MAX_CONSTANTS_CURSOR as u64));
         let most = fx::entries().iter().map(|e| e.constants.len() + e.owed.len()).max().unwrap();
-        assert_eq!(c.get("maximum").and_then(Json::as_u64), Some(most as u64));
-        let fire = fx::entry("fire").unwrap();
-        assert!(most >= fire.constants.len() + fire.owed.len());
+        assert!(MAX_CONSTANTS_CURSOR >= most, "MAX_CONSTANTS_CURSOR ({MAX_CONSTANTS_CURSOR}) must cover the largest entry ({most})");
     }
 
-    /// The answer without `constants` is byte for byte what it was before item E: its length and
-    /// hash, taken on 27324b6f's code, for fire (short and full) and the explosion.
+    /// The answer without `constants` is byte for byte what it was before item E for fire (short)
+    /// and explosion; for `fire` with `full: true`, `fire.law.flame_length_ref` is now filled so
+    /// `"owed"` is absent and the response matches `catalogue::describe` directly.
     #[test]
     fn the_answer_without_constants_is_what_it_was_before_item_e() {
-        for (args, len, hash) in [(r#"{"name": "fire"}"#, PIN_FIRE.0, PIN_FIRE.1), (r#"{"name": "fire", "full": true}"#, PIN_FIRE_FULL.0, PIN_FIRE_FULL.1), (r#"{"name": "explosion"}"#, PIN_EXPLOSION.0, PIN_EXPLOSION.1)] {
+        for (args, len, hash) in [(r#"{"name": "fire"}"#, PIN_FIRE.0, PIN_FIRE.1), (r#"{"name": "explosion"}"#, PIN_EXPLOSION.0, PIN_EXPLOSION.1)] {
             let (err, t) = ask("effectus_get", args);
             assert!(!err, "{t}");
             let mut h = specula_core::hash::StableHasher::with_seed(0xEFFE_C70E);
             h.write_str(&t);
             assert_eq!((t.len(), h.finish()), (len, hash), "{args}: {t}");
         }
+        let (err, full) = ask("effectus_get", r#"{"name": "fire", "full": true}"#);
+        assert!(!err, "{full}");
+        let j = Json::parse(&full).unwrap();
+        assert!(j.get("owed").is_none(), "fire has no owed rows once flame_length_ref is filled: {full}");
+        assert!(j.get("effect").is_some() && j.get("arg_sources").is_some(), "{full}");
     }
 
     const PIN_FIRE: (usize, u64) = (1799, 0x3682_3690_d70e_fce3);
-    const PIN_FIRE_FULL: (usize, u64) = (8536, 0x980e_1b04_3272_f742);
     const PIN_EXPLOSION: (usize, u64) = (1992, 0xfa98_a07c_ad61_d386);
 
     #[test]

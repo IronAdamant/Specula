@@ -158,6 +158,13 @@ const FLAME_LENGTH_EXP: Constant = Constant {
     times: "s",
     source: Source::Calculated("Heskestad's L ~ Q^(2/5) (J11-4) with Q ~ area, a larger bed of the same fuel: L ~ s^0.8; with heat_release it serves only height_ratio's natural flame (EFFECTUS.md 2.2)"),
 };
+const FLAME_LENGTH_REF: Constant = Constant {
+    name: "fire.law.flame_length_ref",
+    values: &[0.280],
+    unit: Unit::Metres,
+    times: "",
+    source: Source::Own("L0, the drawn default flame's 50% luminous height over black (tau = 0.1, 2.5 mm pixel, nearest texel; EFFECTUS.md 2.5, tests/flamma.rs)"),
+};
 const BUOYANT_EXP: Constant = Constant { name: "fire.law.buoyant_exp", values: &[0.5], unit: Unit::Ratio, times: "h", source: Source::Own("the law of buoyancy (Froude): speeds and times as √L") };
 const TONGUE_EXP: Constant = Constant { name: "fire.law.tongue_exp", values: &[0.48], unit: Unit::Ratio, times: "h", source: Source::Own("an exponent fitted by eye, not a law") };
 const PUFF_EXP: Constant = Constant { name: "fire.law.puff_exp", values: &[0.3], unit: Unit::Ratio, times: "h", source: E1 };
@@ -450,11 +457,11 @@ const SHEETS_RATE_SCALE: Constant = Constant { name: "fire.sheets.rate.scale", v
 const SHEETS_RATE_EXP: Constant = Constant { name: "fire.sheets.rate.exp", values: &[0.5], unit: Unit::Ratio, times: "s / scale", source: E2 };
 const SHEETS_LIFETIME: Constant = Constant { name: "fire.sheets.lifetime", values: &[0.52, 0.8], unit: Unit::Seconds, times: "√L / puffs", source: E2 };
 const SHEETS_DISC: Constant = Constant { name: "fire.sheets.disc", values: &[0.56], unit: Unit::Ratio, times: "radius", source: E1 };
-const SHEETS_SPEED: Constant = Constant { name: "fire.sheets.speed", values: &[0.64, 1.04], unit: Unit::MetresPerSecond, times: "√L", source: E1 };
+const SHEETS_SPEED: Constant = Constant { name: "fire.sheets.speed", values: &[1.4, 2.2], unit: Unit::MetresPerSecond, times: "√L × puffs", source: E1 };
 const SHEETS_SPREAD: Constant = Constant { name: "fire.sheets.spread_deg", values: &[6.0], unit: Unit::Degrees, times: "", source: E1 };
-const SHEETS_GRAVITY: Constant = Constant { name: "fire.sheets.gravity", values: &[0.9], unit: Unit::MetresPerSecondSquared, times: "height (up)", source: E1 };
-const SHEETS_DRAG: Constant = Constant { name: "fire.sheets.drag", values: &[5.0], unit: Unit::PerSecond, times: "1/√L", source: E1 };
-const SHEETS_NOISE_STRENGTH: Constant = Constant { name: "fire.sheets.noise.strength", values: &[0.12], unit: Unit::MetresPerSecond, times: "fl^exp × √L", source: E2 };
+const SHEETS_GRAVITY: Constant = Constant { name: "fire.sheets.gravity", values: &[1.6], unit: Unit::MetresPerSecondSquared, times: "height × puffs² (up)", source: E1 };
+const SHEETS_DRAG: Constant = Constant { name: "fire.sheets.drag", values: &[3.0], unit: Unit::PerSecond, times: "puffs / √L", source: E1 };
+const SHEETS_NOISE_STRENGTH: Constant = Constant { name: "fire.sheets.noise.strength", values: &[0.12], unit: Unit::MetresPerSecond, times: "fl^exp × √L × puffs", source: E2 };
 const SHEETS_NOISE_STRENGTH_EXP: Constant = Constant { name: "fire.sheets.noise.strength_exp", values: &[1.5], unit: Unit::Ratio, times: "fl", source: E2 };
 const SHEETS_NOISE_FREQUENCY: Constant = Constant { name: "fire.sheets.noise.frequency", values: &[1.2], unit: Unit::PerMetre, times: "1/h", source: E2 };
 const SHEETS_NOISE_SPEED: Constant = Constant { name: "fire.sheets.noise.speed", values: &[1.6], unit: Unit::PerSecond, times: "1/√L × eddies", source: E2 };
@@ -497,6 +504,7 @@ const HOLD_SOFT: Constant = Constant { name: "fire.hold.soft", values: &[10.0], 
 pub(crate) const CONSTANTS: &[Constant] = &[
     RADIUS_REF,
     FLAME_LENGTH_EXP,
+    FLAME_LENGTH_REF,
     BUOYANT_EXP,
     TONGUE_EXP,
     PUFF_EXP,
@@ -685,15 +693,9 @@ pub(crate) const CONSTANTS: &[Constant] = &[
     heat::MAX_KEYS,
 ];
 
-/// Fire's one owed number (EFFECTUS.md 1(b), 2.4): the flame length the law's `h` is in, written
-/// by build item B and delivered by item L. No composer and no measure reads it.
-pub(crate) const OWED: &[Owed] = &[Owed {
-    name: "fire.law.flame_length_ref",
-    unit: Unit::Metres,
-    what: "L0, the drawn default flame's 50% height in metres (EFFECTUS.md 2.2): the height the flame's top passes half the time, worked out from the emitters' closed form and measured over seeds; 1 m read from the light's place is not a source",
-    by: "item L",
-    replaces: None,
-}];
+/// Fire has no remaining owed numbers: `fire.law.flame_length_ref` (0.280 m) is filled in
+/// [`CONSTANTS`] from item L's drawn-flame measurement (`tests/flamma.rs`).
+pub(crate) const OWED: &[Owed] = &[];
 
 /// A constant's values as a JSON list: `[a, b]`.
 fn list(c: &Constant) -> String {
@@ -1039,11 +1041,11 @@ fn sheets_of(j: &mut Json, ctx: &Ctx, s: f64, h: f64, v: f64, tm: f64, fl: f64, 
         l1 = r(SHEETS_LIFETIME.values[1] * tm / puffs),
         rd = r(SHEETS_DISC.one() * radius),
         spread = SHEETS_SPREAD.one(),
-        s0 = r(SHEETS_SPEED.values[0] * v),
-        s1 = r(SHEETS_SPEED.values[1] * v),
-        g = r(SHEETS_GRAVITY.one() * hgt),
-        dr = r(SHEETS_DRAG.one() / tm),
-        ns = r(SHEETS_NOISE_STRENGTH.one() * pw(fl.max(1e-3), SHEETS_NOISE_STRENGTH_EXP.one()) * v),
+        s0 = r(SHEETS_SPEED.values[0] * v * puffs),
+        s1 = r(SHEETS_SPEED.values[1] * v * puffs),
+        g = r(SHEETS_GRAVITY.one() * puffs * puffs * hgt),
+        dr = r(SHEETS_DRAG.one() * puffs / tm),
+        ns = r(SHEETS_NOISE_STRENGTH.one() * pw(fl.max(1e-3), SHEETS_NOISE_STRENGTH_EXP.one()) * v * puffs),
         nf = r(SHEETS_NOISE_FREQUENCY.one() / h),
         nv = r(SHEETS_NOISE_SPEED.one() / tm * carried_eddies(b)),
         size = curve(&SHEETS_SIZE, &[r(sz[1] * z), r(sz[3] * z), r(sz[5] * z)]),

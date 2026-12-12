@@ -1258,10 +1258,10 @@ fn pages(e: &Entry) -> Vec<Json> {
     }
 }
 
-/// B's test 4: fire's pages, followed by their cursors, list every constant once, in order, and
-/// then `fire.law.flame_length_ref` as owed with its `what` and `by`; each page is at most
-/// [`MAX_ROWS_BYTES`]; no owed row shares a name with a constant of its entry, and a `replaces`
-/// names a constant of its entry.
+/// B's test 4 (updated after item L filled `fire.law.flame_length_ref = 0.280 m`): fire's pages,
+/// followed by their cursors, list every constant once, in order (including `fire.law.flame_length_ref`),
+/// each page is at most [`MAX_ROWS_BYTES`], owed rows (tested on a synthetic entry) appear after
+/// every constant, no owed row shares a name with a constant, and a `replaces` names a constant.
 #[test]
 fn the_constants_pages_list_every_constant_and_then_the_owed_rows() {
     let fire = entry("fire").unwrap();
@@ -1278,17 +1278,23 @@ fn the_constants_pages_list_every_constant_and_then_the_owed_rows() {
     }
     let want: Vec<String> = fire.constants.iter().map(catalogue::constant_line).collect();
     assert_eq!(consts, want, "every constant once, in order");
-    assert_eq!(owed.len(), 1, "fire's one owed row, after its constants: {owed:?}");
-    let o = fire.owed.iter().find(|o| o.name == "fire.law.flame_length_ref").expect("fire owes fire.law.flame_length_ref");
-    assert!(owed[0].starts_with("fire.law.flame_length_ref owed m: ") && owed[0].contains(o.what) && owed[0].contains("(by item L; replaces none)"), "{}", owed[0]);
+    assert!(owed.is_empty() && fire.owed.is_empty(), "fire.law.flame_length_ref is filled: {owed:?}");
+    let l0 = fire.constants.iter().find(|c| c.name == "fire.law.flame_length_ref").expect("fire.law.flame_length_ref filled");
+    assert_eq!(l0.values, &[0.280]);
     assert!(pages.len() >= 2, "fire's constants are more than a page: {} pages", pages.len());
+    // Owed rows appear after every constant on the last page (tested via a synthetic entry).
+    let syn_owed: &'static [crate::table::Owed] = Box::leak(Box::new([crate::table::Owed { name: "fire.law.example_owed", unit: crate::table::Unit::Metres, what: "example", by: "item X", replaces: None }]));
+    let with_owed = Entry { owed: syn_owed, ..*fire };
+    let last_syn = pages(&with_owed).pop().unwrap();
+    let syn_lines = last_syn.get("owed").and_then(Json::as_array).expect("owed on last page");
+    assert_eq!(syn_lines.len(), 1);
+    assert!(syn_lines[0].as_str().unwrap().starts_with("fire.law.example_owed owed m: example (by item X; replaces none)"));
     // The page's line, exactly, for one constant (1(e)'s form).
     let rate = fire.constants.iter().find(|c| c.name == "fire.flames.rate").unwrap();
     assert_eq!(catalogue::constant_line(rate), "fire.flames.rate 26 /s × nf / √max(√L, 1) × (1 − b) own");
-    // `full` lists the owed rows; the short answer does not.
+    // `full` lists owed rows only when an entry has them; the short answer never does.
     let f = crate::table::find("fire").unwrap();
-    let full = catalogue::describe(&f, &crate::Args::defaults(&f), None, true).unwrap();
-    assert_eq!(full.get("owed").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+    assert!(catalogue::describe(&f, &crate::Args::defaults(&f), None, true).unwrap().get("owed").is_none());
     assert!(catalogue::describe(&f, &crate::Args::defaults(&f), None, false).unwrap().get("owed").is_none());
     for e in entries() {
         assert_eq!(owed_faults(e), Vec::<String>::new(), "{}", e.name);
@@ -1352,7 +1358,7 @@ fn a_constants_cursor_past_the_end_is_refused_with_the_count() {
     }
     let last = catalogue::constants(fire, total - 1).unwrap();
     assert_eq!(last.get("total").and_then(Json::as_u64), Some(total as u64));
-    assert_eq!(last.get("owed").and_then(Json::as_array).map(<[Json]>::len), Some(1), "the last row is the owed row");
+    assert_eq!(last.get("constants").and_then(Json::as_array).map(<[Json]>::len), Some(1), "the last row is the last constant");
     assert_eq!(last.get("next_cursor"), Some(&Json::Null));
     let none = entries().iter().find(|e| e.constants.is_empty() && e.owed.is_empty()).expect("an entry with no constants");
     let page = catalogue::constants(none, 0).unwrap();

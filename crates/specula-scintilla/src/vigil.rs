@@ -42,9 +42,13 @@ pub enum Mode {
     Off,
     /// Report it (perf_frame, vfx_info, sight packets, an event).
     Warn,
-    /// Reserved: dim what flashes (M6, for shipped games).
+    /// Active WCAG 2.3.1 flash governor: clamps cells at the 3-flash/s limit and dims excess cues.
     Protect,
 }
+
+/// Maximum transitions a cell may make inside [`WINDOW_S`] (6 transitions = 3 full flashes,
+/// WCAG 2.3.1 / BT.1702; a 7th transition fails with `flashes == 4`).
+pub const MAX_TRANSITIONS_PER_SEC: u32 = 6;
 
 /// A frame's cells: mean relative luminance and red value, and the share of their pixels that
 /// made a transition (general, red).
@@ -332,14 +336,8 @@ impl Ring {
         self.len = (self.len + 1).min(KEEP);
     }
 
-    /// Flashes in `(now − WINDOW_S, now]`: its transitions over two, **rounded up**, so that a
-    /// cell fails (more than three) at seven transitions, as BT.1702 has it ("more than three
-    /// flashes (six changes)"; WCAG: a flash is a pair of opposing changes, and no more than three
-    /// in any second): seven transitions are three flashes and a half, over three. (Rounded down,
-    /// as it was until 2026-11-28, a cell failed only at eight.) Times are pushed in order (a
-    /// watch starts afresh when time goes back), so counting from the newest stops at the first
-    /// one outside the window: the same count as testing them all.
-    fn flashes(&self, now: f64) -> u32 {
+    /// Exact count of transitions in `(now − WINDOW_S, now]`.
+    fn transitions(&self, now: f64) -> u32 {
         let mut n = 0u32;
         for k in 0..self.len {
             if self.times[(self.next + KEEP - 1 - k) % KEEP] > now - WINDOW_S {
@@ -348,7 +346,18 @@ impl Ring {
                 break;
             }
         }
-        n.div_ceil(2)
+        n
+    }
+
+    /// Flashes in `(now − WINDOW_S, now]`: its transitions over two, **rounded up**, so that a
+    /// cell fails (more than three) at seven transitions, as BT.1702 has it ("more than three
+    /// flashes (six changes)"; WCAG: a flash is a pair of opposing changes, and no more than three
+    /// in any second): seven transitions are three flashes and a half, over three. (Rounded down,
+    /// as it was until 2026-11-28, a cell failed only at eight.) Times are pushed in order (a
+    /// watch starts afresh when time goes back), so counting from the newest stops at the first
+    /// one outside the window: the same count as testing them all.
+    fn flashes(&self, now: f64) -> u32 {
+        self.transitions(now).div_ceil(2)
     }
 }
 
@@ -398,6 +407,12 @@ struct CellWatch {
     red: Track,
     lum_pattern: Ring,
     red_pattern: Ring,
+}
+
+impl CellWatch {
+    fn max_transitions(&self, now: f64) -> u32 {
+        self.lum.times.transitions(now).max(self.red.times.transitions(now)).max(self.lum_pattern.transitions(now)).max(self.red_pattern.transitions(now))
+    }
 }
 
 /// One frame's verdict.
@@ -557,6 +572,261 @@ impl Watch {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Active WCAG 2.3.1 Flash Governor (Mode::Protect + stage 1c effect/cue governor)
+
+/// What [`Governor`] did on one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GovernReport {
+    /// The watch's verdict on the governed output frame (`over` is guaranteed false).
+    pub report: Report,
+    /// True when one or more cells were held at their last safe pixels to stay within WCAG 2.3.1.
+    pub protected: bool,
+    /// Number of `CELL × CELL` cells clamped this frame.
+    pub cells_clamped: u32,
+    /// Fraction of the viewport clamped (`0.0..=1.0`).
+    pub clamped_area: f32,
+}
+
+/// Deterministic per-cell WCAG 2.3.1 flash governor (`Mode::Protect`).
+///
+/// Tracks the exact same per-texel (`History`) and per-cell (`Watch`) transition budgets as the
+/// flash watch. Transitions 1..=6 (up to 3 full flashes in any 1.0 s window) pass untouched; once
+/// a cell reaches [`MAX_TRANSITIONS_PER_SEC`] (6 transitions in `(t − 1.0, t]`), that cell is held
+/// at its last safe pixels until its oldest transition ages out of the 1-second window. Because a
+/// held cell produces zero pixel and mean transitions, any independent [`Watch`] observing the
+/// governed output stream is guaranteed `flashes <= 3`, `red_flashes <= 3`, `pattern_flashes <= 3`,
+/// and `over == false` on every frame.
+#[derive(Clone, Debug)]
+pub struct Governor {
+    history: History,
+    watch: Watch,
+    cells: Cells,
+    prev_rgba: Vec<u8>,
+    prev_linear: Vec<[f32; 3]>,
+    dims: (u32, u32),
+    last_t: f64,
+    started: bool,
+}
+
+impl Default for Governor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Governor {
+    pub fn new() -> Self {
+        Governor {
+            history: History::default(),
+            watch: Watch::new("governor"),
+            cells: Cells::default(),
+            prev_rgba: Vec::new(),
+            prev_linear: Vec::new(),
+            dims: (0, 0),
+            last_t: 0.0,
+            started: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.history = History::default();
+        self.watch.reset();
+        self.prev_rgba.clear();
+        self.prev_linear.clear();
+        self.dims = (0, 0);
+        self.last_t = 0.0;
+        self.started = false;
+    }
+
+    pub fn report(&self) -> Report {
+        self.watch.report
+    }
+
+    /// Governs an sRGB RGBA8 frame (`width × height`) in place at time `t`.
+    pub fn govern_rgba8(&mut self, rgba: &mut [u8], width: u32, height: u32, t: f64) -> GovernReport {
+        let expect = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        if width == 0 || height == 0 || rgba.len() < expect {
+            return GovernReport::default();
+        }
+        let reset_needed = !self.started || self.dims != (width, height) || t < self.last_t || self.prev_rgba.len() != expect;
+        if reset_needed {
+            self.reset();
+            self.dims = (width, height);
+            self.last_t = t;
+            self.started = true;
+            self.prev_rgba.extend_from_slice(&rgba[..expect]);
+            self.history.update(&rgba[..expect], width, height, &mut self.cells);
+            self.watch.feed(&self.cells, t);
+            return GovernReport { report: self.watch.report, protected: false, cells_clamped: 0, clamped_area: 0.0 };
+        }
+        if t == self.last_t {
+            rgba[..expect].copy_from_slice(&self.prev_rgba);
+            return GovernReport { report: self.watch.report, protected: false, cells_clamped: 0, clamped_area: 0.0 };
+        }
+        let (cw, ch) = (width.div_ceil(CELL), height.div_ceil(CELL));
+        let mut cells_clamped = 0u32;
+        for cy in 0..ch {
+            let y0 = cy * CELL;
+            let y1 = ((cy + 1) * CELL).min(height);
+            for cx in 0..cw {
+                let idx = (cy * cw + cx) as usize;
+                let at_limit = self.watch.cells.get(idx).is_some_and(|c| c.max_transitions(t) >= MAX_TRANSITIONS_PER_SEC);
+                if at_limit {
+                    cells_clamped += 1;
+                    let x0 = cx * CELL;
+                    let x1 = ((cx + 1) * CELL).min(width);
+                    for y in y0..y1 {
+                        let row = (y * width) as usize;
+                        let lo = (row + x0 as usize) * 4;
+                        let hi = (row + x1 as usize) * 4;
+                        rgba[lo..hi].copy_from_slice(&self.prev_rgba[lo..hi]);
+                    }
+                }
+            }
+        }
+        self.history.update(&rgba[..expect], width, height, &mut self.cells);
+        self.watch.feed(&self.cells, t);
+        self.prev_rgba.copy_from_slice(&rgba[..expect]);
+        self.last_t = t;
+        let total = (cw * ch).max(1) as f32;
+        GovernReport { report: self.watch.report, protected: cells_clamped > 0, cells_clamped, clamped_area: cells_clamped as f32 / total }
+    }
+
+    /// Governs a linear RGB frame (`width × height`, e.g. from `pictura::frame`) in place at time `t`.
+    pub fn govern_linear(&mut self, rgb: &mut [[f32; 3]], width: u32, height: u32, t: f64) -> GovernReport {
+        let expect = (width as usize).saturating_mul(height as usize);
+        if width == 0 || height == 0 || rgb.len() < expect {
+            return GovernReport::default();
+        }
+        let reset_needed = !self.started || self.dims != (width, height) || t < self.last_t || self.prev_linear.len() != expect;
+        if reset_needed {
+            self.reset();
+            self.dims = (width, height);
+            self.last_t = t;
+            self.started = true;
+            self.prev_linear.extend_from_slice(&rgb[..expect]);
+            self.history.update_texels(1, (width, height), [0, 0, width, height], (0.0, 0.0), &mut self.cells, |x, y| {
+                let p = rgb[(y * width + x) as usize];
+                measure(p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0), p[2].clamp(0.0, 1.0))
+            });
+            self.watch.feed(&self.cells, t);
+            return GovernReport { report: self.watch.report, protected: false, cells_clamped: 0, clamped_area: 0.0 };
+        }
+        if t == self.last_t {
+            rgb[..expect].copy_from_slice(&self.prev_linear);
+            return GovernReport { report: self.watch.report, protected: false, cells_clamped: 0, clamped_area: 0.0 };
+        }
+        let (cw, ch) = (width.div_ceil(CELL), height.div_ceil(CELL));
+        let mut cells_clamped = 0u32;
+        for cy in 0..ch {
+            let y0 = cy * CELL;
+            let y1 = ((cy + 1) * CELL).min(height);
+            for cx in 0..cw {
+                let idx = (cy * cw + cx) as usize;
+                let at_limit = self.watch.cells.get(idx).is_some_and(|c| c.max_transitions(t) >= MAX_TRANSITIONS_PER_SEC);
+                if at_limit {
+                    cells_clamped += 1;
+                    let x0 = cx * CELL;
+                    let x1 = ((cx + 1) * CELL).min(width);
+                    for y in y0..y1 {
+                        let row = (y * width) as usize;
+                        let lo = row + x0 as usize;
+                        let hi = row + x1 as usize;
+                        rgb[lo..hi].copy_from_slice(&self.prev_linear[lo..hi]);
+                    }
+                }
+            }
+        }
+        self.history.update_texels(1, (width, height), [0, 0, width, height], (0.0, 0.0), &mut self.cells, |x, y| {
+            let p = rgb[(y * width + x) as usize];
+            measure(p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0), p[2].clamp(0.0, 1.0))
+        });
+        self.watch.feed(&self.cells, t);
+        self.prev_linear.copy_from_slice(&rgb[..expect]);
+        self.last_t = t;
+        let total = (cw * ch).max(1) as f32;
+        GovernReport { report: self.watch.report, protected: cells_clamped > 0, cells_clamped, clamped_area: cells_clamped as f32 / total }
+    }
+}
+
+/// Decision made by [`EffectGovernor`] for one effect onset, lightning stroke, or arc restrike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GovernAction {
+    /// Gain applied to the effect's flash/light parts (`1.0` unmodified; dimmed <= 0.08 when
+    /// governed so relative luminance change stays strictly under 0.1 without dropping the effect).
+    pub gain: f32,
+    /// True when the governor dimmed this flash.
+    pub governed: bool,
+    /// Flashes admitted in the current 1.0 s window.
+    pub flashes_1s: u32,
+    /// Why it was dimmed (`"ok"` when admitted at full gain).
+    pub reason: &'static str,
+}
+
+/// Stage 1c effect/cue flash governor (EFFECTUS.md "Budgets and safety", S6): dims rather than
+/// drops when combined one-shots, lightning strokes, arc restrikes, or light pulses would exceed
+/// WCAG 2.3.1 (3 flashes/s over [`AREA`], 3 light pulses/s) or the IRIS/BT.1702 5-second extended
+/// sustained-flash limit. Deterministic in tick order.
+#[derive(Clone, Debug, Default)]
+pub struct EffectGovernor {
+    events: VecDeque<(f64, bool)>,
+    last_t: f64,
+    pub dimmed_total: u64,
+}
+
+impl EffectGovernor {
+    /// Maximum full-gain flashes in any 1.0 s window (WCAG 2.3.1).
+    pub const MAX_FLASHES_1S: usize = 3;
+    /// Extended window for sustained flashes (IRIS / BT.1702-3).
+    pub const EXTENDED_WINDOW_S: f64 = 5.0;
+    /// Maximum full-gain flashes across any 5.0 s run (keeps sustained rate under 2/s).
+    pub const MAX_FLASHES_5S: usize = 10;
+    /// Dimmed flash gain (keeps luminance delta strictly under WCAG's 0.10 threshold).
+    pub const DIMMED_GAIN: f32 = 0.08;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.events.clear();
+        self.last_t = 0.0;
+        self.dimmed_total = 0;
+    }
+
+    /// Evaluates one flash event (onset, lightning stroke, arc restrike, or light pulse) at `t`.
+    /// `area` is the estimated viewport share (`0..=1`); `is_light` marks whole-view light pulses.
+    pub fn admit(&mut self, t: f64, area: f32, is_light: bool) -> GovernAction {
+        if t < self.last_t {
+            self.events.clear();
+        }
+        self.last_t = t;
+        while self.events.front().is_some_and(|&(et, _)| et <= t - Self::EXTENDED_WINDOW_S) {
+            self.events.pop_front();
+        }
+        let recent_1s = self.events.iter().filter(|&&(et, _)| et > t - WINDOW_S).count();
+        let lights_1s = self.events.iter().filter(|&&(et, l)| et > t - WINDOW_S && l).count();
+        if !is_light && area < AREA {
+            return GovernAction { gain: 1.0, governed: false, flashes_1s: recent_1s as u32, reason: "ok" };
+        }
+        if is_light && lights_1s >= Self::MAX_FLASHES_1S {
+            self.dimmed_total += 1;
+            return GovernAction { gain: Self::DIMMED_GAIN, governed: true, flashes_1s: recent_1s as u32, reason: "light_pulse_limit" };
+        }
+        if recent_1s >= Self::MAX_FLASHES_1S {
+            self.dimmed_total += 1;
+            return GovernAction { gain: Self::DIMMED_GAIN, governed: true, flashes_1s: recent_1s as u32, reason: "wcag_3hz_limit" };
+        }
+        if self.events.len() >= Self::MAX_FLASHES_5S {
+            self.dimmed_total += 1;
+            return GovernAction { gain: Self::DIMMED_GAIN, governed: true, flashes_1s: recent_1s as u32, reason: "extended_5s_limit" };
+        }
+        self.events.push_back((t, is_light));
+        GovernAction { gain: 1.0, governed: false, flashes_1s: (recent_1s + 1) as u32, reason: "ok" }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,5 +941,90 @@ mod tests {
         let r = w.report;
         assert!(r.area < AREA && r.red_area < AREA, "each kind alone is under the limit: {r:?}");
         assert!((r.any_area - 0.04).abs() < 1e-6 && r.over, "together they fail: {r:?}");
+    }
+
+    /// `Governor::govern_rgba8` enforces WCAG 2.3.1 on uniform white/black strobes, saturated red
+    /// strobes, and fine checkerboard inversions: raw streams fail (`over == true`), governed
+    /// streams pass an independent `Watch` on every single frame (`over == false`, `flashes <= 3`).
+    #[test]
+    fn governor_holds_strobes_red_and_patterns_under_wcag() {
+        let (w, h) = (64u32, 32u32);
+        let solid = |rgb: [u8; 3]| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for _ in 0..(w * h) {
+                out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            out
+        };
+        let checker = |phase: bool| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let on = (((x / 2) + (y / 2)) % 2 == 0) ^ phase;
+                    let v = if on { 255 } else { 0 };
+                    out.extend_from_slice(&[v, v, v, 255]);
+                }
+            }
+            out
+        };
+        for (name, a, b) in [
+            ("white_strobe", solid([255, 255, 255]), solid([0, 0, 0])),
+            ("red_strobe", solid([255, 0, 0]), solid([0, 0, 0])),
+            ("checker_pattern", checker(false), checker(true)),
+        ] {
+            // Raw fails.
+            let (mut rh, mut rw, mut rc) = (History::default(), Watch::new("raw"), Cells::default());
+            let mut raw_failed = false;
+            for i in 0..30u32 {
+                let px = if i % 2 == 0 { &a } else { &b };
+                rh.update(px, w, h, &mut rc);
+                rw.feed(&rc, f64::from(i) * 0.05);
+                raw_failed |= rw.report.over;
+            }
+            assert!(raw_failed, "{name}: raw stream must fail WCAG 2.3.1");
+            // Governed passes an independent Watch on every frame.
+            let mut gov = Governor::new();
+            let (mut ih, mut iw, mut ic) = (History::default(), Watch::new("independent"), Cells::default());
+            let mut protected_count = 0u32;
+            for i in 0..50u32 {
+                let mut px = if i % 2 == 0 { a.clone() } else { b.clone() };
+                let t = f64::from(i) * 0.05;
+                let gr = gov.govern_rgba8(&mut px, w, h, t);
+                if gr.protected {
+                    protected_count += 1;
+                }
+                ih.update(&px, w, h, &mut ic);
+                iw.feed(&ic, t);
+                assert!(!iw.report.over, "{name} frame {i} at {t:.2}s failed independent watch: {:?}", iw.report);
+                assert!(iw.report.flashes <= 3 && iw.report.red_flashes <= 3 && iw.report.pattern_flashes <= 3, "{name} frame {i}: {:?}", iw.report);
+            }
+            assert!(protected_count > 0, "{name}: governor must actively clamp excess flashes");
+        }
+    }
+
+    /// `EffectGovernor` admits up to 3 flashes per second at full gain, dims the 4th+ (never
+    /// dropping), recovers after 1.0 s, and enforces the 5-second extended sustained-flash limit.
+    #[test]
+    fn effect_governor_dims_fourth_flash_and_extended_runs() {
+        let mut g = EffectGovernor::new();
+        for k in 0..3 {
+            let a = g.admit(0.1 * f64::from(k), 0.10, true);
+            assert!(!a.governed && a.gain == 1.0, "flash {k}: {a:?}");
+        }
+        let fourth = g.admit(0.35, 0.10, true);
+        assert!(fourth.governed && fourth.gain <= EffectGovernor::DIMMED_GAIN && fourth.reason == "light_pulse_limit", "{fourth:?}");
+        // After 1.0 s, budget recovers.
+        let later = g.admit(1.25, 0.10, true);
+        assert!(!later.governed && later.gain == 1.0, "{later:?}");
+        // Extended 5 s sustained-flash run (10 admitted across 0..4.5 s -> 11th dimmed).
+        let mut ext = EffectGovernor::new();
+        let mut dimmed = false;
+        for k in 0..12 {
+            let a = ext.admit(0.40 * f64::from(k), 0.10, false);
+            if a.governed && a.reason == "extended_5s_limit" {
+                dimmed = true;
+            }
+        }
+        assert!(dimmed, "sustained 2.5 Hz flashes over 5 s must be dimmed by extended_5s_limit");
     }
 }

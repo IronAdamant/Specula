@@ -432,9 +432,13 @@ pub(crate) fn build(found: &Found, args: &Args, parts: &[&str], colours: &Colour
     }
     let size = args.changed("size");
     if let Some(s) = size {
-        edit::froude(&mut b.json, s, &mut b.notes);
-        if s > 1.0 {
-            thin_clouds(&mut b.json, s);
+        // Lightning and arc scale width, glow and light range inside their own composer so `size`
+        // never alters physical reach or real-time WCAG flash spacing (EFFECTUS.md, "Lightning").
+        if entry.family != "lightning" {
+            edit::froude(&mut b.json, s, &mut b.notes);
+            if s > 1.0 {
+                thin_clouds(&mut b.json, s);
+            }
         }
     }
     if let Some(k) = args.changed("intensity") {

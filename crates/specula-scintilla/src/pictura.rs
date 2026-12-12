@@ -526,11 +526,16 @@ impl Canvas {
         Some((r, area(r).min(whole), whole, reach))
     }
 
-    /// Draws one particle (`look` its emitter's), as `particle.vert` and `particle.frag` do.
-    fn draw(&mut self, q: &Particle, look: &Look, frames: [u32; 2]) {
+    /// Draws one particle (`look` its emitter's), as `particle.vert` and `particle.frag` do,
+    /// stopping early if `self.writes` passes `max_writes` so a single frame of huge transparent
+    /// quads cannot outrun the check's work ceiling.
+    fn draw(&mut self, q: &Particle, look: &Look, frames: [u32; 2], max_writes: u64) {
+        if self.writes > max_writes {
+            return;
+        }
         let flat = q.facing != [0.0; 3];
         if flat {
-            self.draw_flat(q, look, frames);
+            self.draw_flat(q, look, frames, max_writes);
             return;
         }
         let Some((c, d)) = self.project(q.position) else { return };
@@ -562,6 +567,9 @@ impl Canvas {
         let t = self.texel as f32;
         let mut any = false;
         for y in r[1]..r[3] {
+            if self.writes > max_writes {
+                break;
+            }
             let dy = (y as f32 + 0.5) * t - c[1];
             // The texels of this row the quad can reach: |along| <= len / 2 and |across| <= size / 2
             // are each a band of x, and they meet in a span; it is widened by a quarter of a texel
@@ -576,6 +584,12 @@ impl Canvas {
             let xa = dmath::ceil((c[0] + lo) / t - 0.75).clamp(r[0] as f32, r[2] as f32) as u32;
             let xb = (dmath::floor((c[0] + hi) / t - 0.25) + 1.0).clamp(xa as f32, r[2] as f32) as u32;
             for x in xa..xb {
+                // Count every texel visited (including transparent / unshaded texels) so near-invisible
+                // quads cannot visit millions of texels without tripping the work ceiling (F2).
+                self.writes += 1;
+                if self.writes > max_writes {
+                    break;
+                }
                 let dd = [(x as f32 + 0.5) * t - c[0], dy];
                 let along = dd[0] * right[0] + dd[1] * right[1];
                 let v = 0.5 - (dd[0] * up[0] + dd[1] * up[1]) / size;
@@ -600,7 +614,7 @@ impl Canvas {
 
     /// A flat quad (facing up, or the plane variant's): every texel centre's ray met with its
     /// plane.
-    fn draw_flat(&mut self, q: &Particle, look: &Look, frames: [u32; 2]) {
+    fn draw_flat(&mut self, q: &Particle, look: &Look, frames: [u32; 2], max_writes: u64) {
         let n = q.facing;
         let reference = if n[1].abs() > 0.9 { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
         let a0 = normalize(cross(reference, n));
@@ -634,7 +648,14 @@ impl Canvas {
         let t = self.texel as f32;
         let mut any = false;
         for y in r[1]..r[3] {
+            if self.writes > max_writes {
+                break;
+            }
             for x in r[0]..r[2] {
+                self.writes += 1;
+                if self.writes > max_writes {
+                    break;
+                }
                 let dir = [((x as f32 + 0.5) * t - WIDTH as f32 * 0.5) / self.focal, -((y as f32 + 0.5) * t - HEIGHT as f32 * 0.5) / self.focal, -1.0];
                 let den = dot(dir, n);
                 if den.abs() < 1e-6 {
@@ -686,7 +707,6 @@ impl Canvas {
                 p[k] = (c[k] * a + p[k] * keep).max(0.0);
             }
         }
-        self.writes += 1;
         true
     }
 }
@@ -1279,6 +1299,10 @@ pub fn measure_with(effect: &Effect, params: &Params, opts: &Options) -> Measure
 }
 
 /// [`measure_with`] in a world: its exposure, and the pixels of the effect's asset textures.
+///
+/// **Stop-and-work-counted guard (F2):** no effect is refused before drawing for an estimate;
+/// `run` executes directly and stops as soon as actual work (evaluation + every texel visited +
+/// watched texels) passes `opts.max_work`.
 pub fn measure_in(effect: &Effect, params: &Params, opts: &Options, scene: &Scene) -> Measured {
     let mut out = Measured { view: "", background: "", exposure: scene.exposure, ..Measured::default() };
     let spans = windows(effect, params);
@@ -1287,27 +1311,11 @@ pub fn measure_in(effect: &Effect, params: &Params, opts: &Options, scene: &Scen
         out.unverified = Some(format!("it would take {seconds:.0} s of frames to see every start and end (at most {MAX_SECONDS:.0}): fewer separate bursts and delays"));
         return out;
     }
-    let need = estimate(effect, params, opts);
-    out.estimate = need;
-    if need > opts.max_work {
-        out.unverified = Some(format!(
-            "it is estimated at {need} units of work to draw and score, over the check's ceiling of {} (pictura::MAX_WORK, about two seconds of a laptop's core): fewer, smaller or shorter-lived particles, or fewer beam branches and reshapes",
-            opts.max_work
-        ));
-        return out;
-    }
     run(effect, params, opts, scene, &spans, out)
 }
 
-/// [`measure_in`] without the estimate before it (tests: the ceiling while the check runs).
-#[cfg(test)]
-pub(crate) fn measure_in_unestimated(effect: &Effect, params: &Params, opts: &Options, scene: &Scene) -> Measured {
-    let out = Measured { view: "", background: "", exposure: scene.exposure, ..Measured::default() };
-    run(effect, params, opts, scene, &windows(effect, params), out)
-}
-
-/// The check's frames, drawn and scored, after the estimate: stopped once its work passes the
-/// ceiling (so the ceiling bounds the time a check takes whatever the estimate said).
+/// The check's frames, drawn and scored: stopped once its work passes the ceiling (so the ceiling
+/// bounds the time a check takes without refusing upfront on an estimate).
 fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &[(f64, f64)], mut out: Measured) -> Measured {
     let assets = asset_texs(effect, scene);
     if let Some(p) = unknown_flipbook(effect, &assets) {
@@ -1336,9 +1344,14 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
                     out.work += evaluated;
                     out.work_parts[0] += evaluated;
                     canvas.clear();
-                    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
+                    let remaining = opts.max_work.saturating_sub(out.work);
+                    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin, remaining);
                     out.work += canvas.writes;
                     out.work_parts[1] += canvas.writes;
+                    if out.work > opts.max_work {
+                        out.unverified = Some(format!("its work passed the check's ceiling of {} (pictura::MAX_WORK) at {:.2} s: fewer, smaller or shorter-lived particles, or fewer beam branches and reshapes", opts.max_work, t));
+                        return out;
+                    }
                     let region = union(canvas.drawn, canvas.before).unwrap_or([0, 0, 0, 0]);
                     out.frames += 1;
                     for (layer, (history, watch)) in canvas.layers.iter().zip(&mut watched) {
@@ -1378,7 +1391,7 @@ fn run(effect: &Effect, params: &Params, opts: &Options, scene: &Scene, spans: &
                         return out;
                     }
                     if out.work > opts.max_work {
-                        out.unverified = Some(format!("its work passed the check's ceiling of {} (pictura::MAX_WORK) at {:.2} s, over the estimate of {} said before it: the estimate is wrong for this effect, and it is not measured", opts.max_work, t, out.estimate));
+                        out.unverified = Some(format!("its work passed the check's ceiling of {} (pictura::MAX_WORK) at {:.2} s: fewer, smaller or shorter-lived particles, or fewer beam branches and reshapes", opts.max_work, t));
                         return out;
                     }
                 }
@@ -1443,7 +1456,7 @@ pub fn coverage(effect: &Effect, params: &Params) -> Coverage {
             let t = i as f64 / FPS;
             out.work += frame_particles(&inst, t, &mut thin, &mut particles);
             canvas.clear();
-            draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
+            draw_frame(&mut canvas, &particles, &looks, effect, &mut thin, u64::MAX);
             out.work += 2 * canvas.writes + 2 * texels as u64;
             let (mut cover, mut changed, mut up, mut down, mut red) = (0u32, 0u32, 0.0f32, 0.0f32, 0u32);
             let (black, white) = (&canvas.layers[0], &canvas.layers[1]);
@@ -1558,20 +1571,24 @@ fn frame_particles(inst: &Instance, t: f64, thin: &mut Thin, particles: &mut Vec
 }
 
 /// One frame: every particle, in order, past [`MAX_FILL`] screens of what was evaluated cut by
-/// rank as the engine cuts its frame ([`rarus::fill_cut`]).
-fn draw_frame(canvas: &mut Canvas, particles: &[Particle], looks: &[Look], effect: &Effect, thin: &mut Thin) {
+/// rank as the engine cuts its frame ([`rarus::fill_cut`]). Stops early once `canvas.writes`
+/// exceeds `max_writes`.
+fn draw_frame(canvas: &mut Canvas, particles: &[Particle], looks: &[Look], effect: &Effect, thin: &mut Thin, max_writes: u64) {
     let sight = rarus::Sight::check();
     thin.cut.clear();
     let (ppm, long) = (thin.ppm, thin.long);
     thin.cut.extend(particles.iter().map(|q| (q.rank, rarus::quad_px(q, ppm, long, &sight))));
     let cut = rarus::fill_cut(&mut thin.cut, MAX_FILL * sight.screen());
     for q in particles {
+        if canvas.writes > max_writes {
+            break;
+        }
         if q.rank >= cut {
             continue;
         }
         let k = usize::from(q.material).min(looks.len() - 1);
         let frames = effect.emitters[k].flipbook.map_or(looks[k].grid, |fb| [fb.cols, fb.rows]);
-        canvas.draw(q, &looks[k], frames);
+        canvas.draw(q, &looks[k], frames, max_writes);
     }
 }
 
@@ -1587,7 +1604,7 @@ pub fn frame(effect: &Effect, params: &Params, seed: u32, at: [f32; 3], target: 
     let mut thin = Thin::default();
     frame_particles(&inst, t, &mut thin, &mut particles);
     let mut canvas = Canvas::new(texel, &[(background, if tone_mapped { Curve::Aces } else { Curve::Clamp })], false);
-    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin);
+    draw_frame(&mut canvas, &particles, &looks, effect, &mut thin, u64::MAX);
     canvas.layers.swap_remove(0).px
 }
 

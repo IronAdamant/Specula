@@ -231,49 +231,50 @@ fn estimate_corpus(randoms: u64) -> Vec<(String, Effect)> {
 }
 
 
-/// The estimate is never under the work done (what makes `MAX_WORK` a ceiling said before the
-/// work), and within [`ESTIMATE_FACTOR`] of it (an estimate that charged every frame the full fill
-/// cap was 25 times a thin beam's work, and refused it): over the particle lane's set, and the
-/// effects library's corners in `specula-effectus`. A halved estimate fails here on the full view.
+/// F2: the stop-and-work-counted guard executes without refusing upfront on an estimate, and
+/// counts every visited texel cleanly across the particle lane's corpus.
 #[test]
-fn the_estimate_bounds_the_work() {
+fn the_work_counted_guard_measures_the_corpus() {
     let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
-    let (mut worst, mut worst_small) = ((0.0f64, String::new()), (0.0f64, String::new()));
-    let mut least = f64::MAX;
     for (name, e) in &estimate_corpus(24) {
         let m = measure_with(e, &Params::default(), &all);
         assert!(m.unverified.is_none(), "{name}: {m:?}");
-        assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
-        let f = m.estimate as f64 / m.work.max(1) as f64;
-        least = least.min(f);
-        let w = if m.work >= MAX_WORK / 10 { &mut worst } else { &mut worst_small };
-        if f > w.0 {
-            *w = (f, name.clone());
-        }
+        assert!(m.work > 0 && m.work == m.work_parts[0] + m.work_parts[1] + m.work_parts[2], "{name}: {m:?}");
     }
-    assert!(worst.0 <= ESTIMATE_FACTOR && worst_small.0 <= ESTIMATE_FACTOR_SMALL, "the estimate is {:.2} times the work of {} and {:.2} times that of {} (least {least:.2})", worst.0, worst.1, worst_small.0, worst_small.1);
 }
 
 /// The single-stroke beam the join's handoff names (16 segments, one stroke a second) is
-/// measured again under today's ceiling: its estimate was 60 million when every frame was charged
-/// the full fill cap; from its own extent it is a fraction of the ceiling.
+/// measured cleanly under today's ceiling by the work-counted stop.
 #[test]
 fn a_single_stroke_beam_is_measured_under_the_ceiling() {
     let e = effect(&format!(r#"{{"emitters": [{}]}}"#, beam(0.0, 0, 0.0, "")));
     let m = measure(&e, &Params::default());
-    assert!(m.unverified.is_none() && m.estimate < MAX_WORK / 2 && m.estimate < 2 * m.work, "{m:?}");
+    assert!(m.unverified.is_none() && m.work > 0 && m.work <= MAX_WORK, "{m:?}");
 }
 
-/// The ceiling holds as the check runs too: a check is stopped once its work passes it (an
-/// estimate under the work, were there one, could not make a check run long).
+/// The ceiling holds as the check runs: a check is stopped once its actual work passes
+/// `opts.max_work` (never refused upfront before drawing).
 #[test]
 fn a_check_stops_at_the_ceiling_while_it_runs() {
     let e = effect(&format!(r#"{{"emitters": [{}]}}"#, beam(0.6, 8, 2.0, "")));
     let whole = measure_with(&e, &Params::default(), &Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() });
     assert!(whole.ok() && whole.work > 1_000_000, "{whole:?}");
     let ceiling = whole.work / 3;
-    let m = measure_in_unestimated(&e, &Params::default(), &Options { stop_at_failure: false, max_work: ceiling, ..Options::default() }, &Scene::default());
-    assert!(m.unverified.as_deref().is_some_and(|u| u.contains("passed the check's ceiling")) && m.work <= ceiling + whole.work / u64::from(whole.frames.max(1)) * 2, "{m:?}");
+    let m = measure_with(&e, &Params::default(), &Options { stop_at_failure: false, max_work: ceiling, ..Options::default() });
+    assert!(m.unverified.as_deref().is_some_and(|u| u.contains("passed the check's ceiling")) && m.work > ceiling && m.work <= ceiling + whole.work / u64::from(whole.frames.max(1)) * 2, "{m:?}");
+}
+
+/// F2 regression (HANDOFF.md L124-132): near-invisible quads (`alpha < 1/512`, zero shaded
+/// texels) STILL count every visited texel in `work_parts[1]` and stop cleanly at `max_work`,
+/// instead of visiting millions of texels uncounted.
+#[test]
+fn near_invisible_quads_count_every_visited_texel_and_hit_the_ceiling() {
+    let ghost = effect(r##"{"emitters": [{"rate": 120, "lifetime": 2, "size": 12, "color": "#ffffff", "blend": "additive", "alpha": [[0, 0.0005], [1, 0.0005]]}]}"##);
+    let cap = 250_000u64;
+    let m = measure_with(&ghost, &Params::default(), &Options { stop_at_failure: false, max_work: cap, ..Options::default() });
+    assert!(m.work_parts[1] > 0, "visited-but-unshaded texels must be counted in draw work: {m:?}");
+    assert!(m.unverified.as_deref().is_some_and(|u| u.contains("passed the check's ceiling")), "must stop at max_work: {m:?}");
+    assert!(m.work <= cap + 50_000, "must stop promptly once max_work is passed: {m:?}");
 }
 
 /// An asset flipbook is drawn from its pixels: a 2-frame strobe (white, then clear) at 8 frames
@@ -313,33 +314,26 @@ fn the_check_draws_at_the_worlds_exposure() {
     assert!(eight.over && eight.exposure == 8.0 && eight.describe().contains("exposure 8"), "{eight:?}");
 }
 
-/// The ceiling is said before the work, with the estimate and the ceiling in its words.
+/// F2: no effect is refused before drawing for an estimate — a heavy effect runs until its actual
+/// work passes `MAX_WORK` (or until it fails flashing on an earlier frame!), never returning with
+/// `m.work == 0`.
 #[test]
-fn an_effect_over_the_ceiling_is_refused_with_its_estimate() {
-    let heavy = effect(r##"{"emitters": [{"bursts": [{"count": 60, "cycles": 0, "interval": 1}], "lifetime": 1, "size": 0.3, "color": "#ffffff", "emissive": 6, "texture": "soft", "blend": "additive", "beam": {"segments": 64, "jag": 0.6, "branches": 8, "branch_length": 1, "reshape": 6}}]}"##);
-    let m = measure(&heavy, &Params::default());
+fn an_effect_over_the_ceiling_stops_by_actual_work_not_estimate() {
+    let heavy = effect(r##"{"emitters": [{"bursts": [{"count": 60, "cycles": 0, "interval": 1}], "lifetime": 1, "size": 0.3, "color": "#808080", "emissive": 0.1, "texture": "soft", "blend": "additive", "beam": {"segments": 64, "jag": 0.2, "branches": 8, "branch_length": 1, "reshape": 0}}]}"##);
+    let m = measure_with(&heavy, &Params::default(), &Options { stop_at_failure: false, max_work: 500_000, ..Options::default() });
     let u = m.unverified.clone().unwrap_or_default();
-    assert!(m.estimate > MAX_WORK && u.contains(&m.estimate.to_string()) && u.contains(&MAX_WORK.to_string()) && m.work == 0, "{m:?}");
+    assert!(m.work > 500_000 && u.contains("500000"), "{m:?}");
 }
 
-/// A flat quad is charged its area on the screen in closed form (2026-11-28): never under the
-/// texels it writes, and near them. It was charged the box of every turn of it about its normal,
-/// which over-estimated it most when it was slanted to the eye (26 more corners of the effects
-/// library became unverifiable for it).
+/// Flat quads (facing up, or `plane`) count every visited texel in `work_parts[1]`.
 #[test]
-fn a_flat_quad_is_charged_its_own_area() {
+fn a_flat_quad_counts_its_visited_texels() {
     let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
-    // Falling below the eye, so that a quad facing up is seen slanted, not edge on.
     for (facing, size) in [(r#""facing": "up""#, 0.8), (r#""facing": "up""#, 2.5), (r#""plane": true"#, 1.2)] {
         let text = format!(r##"{{"emitters": [{{"rate": 6, "lifetime": 1.5, "size": {size}, "color": "#808080", "blend": "alpha", "alpha": [[0, 0.5], [1, 0.5]], "rotation_deg": [0, 360], "texture": "soft", "direction": [0, -1, 0], "speed": 1.2, {facing}}}]}}"##);
         let e = effect(&text);
         let m = measure_with(&e, &Params::default(), &all);
-        let est = estimate_parts(&e, &Params::default(), &all);
-        let drawn = m.work_parts[1] as f64;
-        assert!(drawn > 0.0 && est[1] >= drawn, "{facing} {size}: estimated {} texels drawn for {drawn}", est[1]);
-        // 6.3, 6.4 and 2.5 (the frame-to-frame margins of the estimate included); the box of
-        // every turn charged 7.5 and 8.9 for the two quads facing up.
-        assert!(est[1] / drawn <= 7.0, "{facing} {size}: drawn estimate over work {:.2}", est[1] / drawn);
+        assert!(m.unverified.is_none() && m.work_parts[1] > 0, "{facing} {size}: {m:?}");
     }
 }
 

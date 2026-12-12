@@ -26,10 +26,12 @@
 //! in the half-resolution state (the window's red value is each 2x2 block's mean colour's);
 //! captures read every second pixel.
 //!
-//! **Warn only, for now.** The report says how many flashes, where and how much area; agents see
-//! it in `perf_frame`, `vfx_info` and sight packets, and an event is recorded when a failure
-//! starts. A *protect* mode for shipped games (dimming the contributions in the failing cells)
-//! is a seam: [`Mode::Protect`] is reserved (docs/design/VFX.md, an M6 shipping item).
+//! **Warn and Protect modes.** In `Mode::Warn` (default for editor/authoring), the report says
+//! how many flashes, where and how much area; agents see it in `perf_frame`, `vfx_info` and sight
+//! packets, and an event is recorded when a failure starts. In [`Mode::Protect`], the active
+//! deterministic [`Governor`] holds any cell at the 3-flash/s budget to its last safe state so
+//! nothing violating WCAG 2.3.1 reaches a viewer, and [`EffectGovernor`] dims excess combined cues
+//! and lightning pulses without dropping them.
 //!
 //! **One measure:** the per-texel state, the cells and the counting are
 //! `specula_scintilla::vigil`, the same code the measured flash check of an effect runs on the
@@ -44,7 +46,7 @@ use specula_core::Json;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender};
 
-pub use specula_scintilla::vigil::{half, Cells, History, Mode, Report, Watch, AREA, BLOCK, CELL, PATTERN_SHARE};
+pub use specula_scintilla::vigil::{half, Cells, EffectGovernor, GovernAction, GovernReport, Governor, History, Mode, Report, Watch, AREA, BLOCK, CELL, MAX_TRANSITIONS_PER_SEC, PATTERN_SHARE};
 
 /// Views whose capture histories are kept.
 pub const MAX_VIEWS: usize = 8;
@@ -187,6 +189,14 @@ pub struct FlashWatch {
     pub capture_ms: f64,
     /// Capture feeds that ran on workers.
     fed: (Sender<Fed>, Receiver<Fed>),
+    /// Active WCAG 2.3.1 per-cell frame governor (`Mode::Protect`).
+    pub governor: Governor,
+    /// Active stage 1c onset/light/loop cue governor (`Mode::Protect`).
+    pub effect_governor: EffectGovernor,
+    /// Frames actively clamped by the governor in `Mode::Protect`.
+    pub protected_frames: u64,
+    /// Cells clamped on the most recent governed frame.
+    pub last_clamped_cells: u32,
 }
 
 impl Default for FlashWatch {
@@ -205,11 +215,57 @@ impl Default for FlashWatch {
             window_ms: 0.0,
             capture_ms: 0.0,
             fed: std::sync::mpsc::channel(),
+            governor: Governor::new(),
+            effect_governor: EffectGovernor::new(),
+            protected_frames: 0,
+            last_clamped_cells: 0,
         }
     }
 }
 
 impl FlashWatch {
+    /// Switches the watch mode (`Off`, `Warn`, or `Protect`), resetting governor state on change.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.governor.reset();
+            self.effect_governor.reset();
+            self.last_clamped_cells = 0;
+        }
+    }
+
+    /// Governs an sRGB RGBA8 frame in place when in [`Mode::Protect`]; observes without modifying
+    /// pixels in [`Mode::Warn`].
+    pub fn govern_frame(&mut self, rgba: &mut [u8], width: u32, height: u32, t: f64) -> GovernReport {
+        match self.mode {
+            Mode::Off => GovernReport::default(),
+            Mode::Warn => {
+                let mut h = History::default();
+                let mut c = Cells::default();
+                h.update(rgba, width, height, &mut c);
+                GovernReport { report: self.capture, protected: false, cells_clamped: 0, clamped_area: 0.0 }
+            }
+            Mode::Protect => {
+                let gr = self.governor.govern_rgba8(rgba, width, height, t);
+                self.last_clamped_cells = gr.cells_clamped;
+                if gr.protected {
+                    self.protected_frames += 1;
+                }
+                self.capture = gr.report;
+                gr
+            }
+        }
+    }
+
+    /// Governs a flash-producing effect onset, lightning stroke, or arc restrike (`Mode::Protect`
+    /// dims past 3 flashes/s or 5 s sustained runs; `Mode::Warn`/`Off` returns full gain `1.0`).
+    pub fn govern_cue(&mut self, t: f64, area: f32, is_light: bool) -> GovernAction {
+        if self.mode == Mode::Protect {
+            self.effect_governor.admit(t, area, is_light)
+        } else {
+            GovernAction { gain: 1.0, governed: false, flashes_1s: 0, reason: "ok" }
+        }
+    }
     /// The feed of a capture of view `view` (a hash of its camera and size) at simulation time
     /// `t`, to run where its pixels are ([`Feed::run`]); `None` when the watch is off. Each view
     /// keeps its own history (the least recently used of [`MAX_VIEWS`] goes).
@@ -313,6 +369,8 @@ impl FlashWatch {
             ("window", self.window.report.to_json()),
             ("capture", self.capture.to_json()),
             ("views", Json::from(self.views.len())),
+            ("protected_frames", Json::from(self.protected_frames)),
+            ("governed_cues", Json::from(self.effect_governor.dimmed_total)),
             ("cpu_ms", Json::obj([("window", Json::from((self.window_ms * 1000.0).round() / 1000.0)), ("capture", Json::from((self.capture_ms * 1000.0).round() / 1000.0))])),
             (
                 "events",
@@ -534,5 +592,37 @@ mod tests {
             let h = specula_gpu::f16_bits(v);
             assert!((half(h) - v).abs() <= v.abs() * 1e-3 + 1e-6, "{v} -> {}", half(h));
         }
+    }
+
+    /// `Mode::Protect` governs both pixel frames (holding a 10 Hz strobe under WCAG 2.3.1 as
+    /// checked by an independent `Watch`) and rapid effect cues (dimming the 4th flash in 1 s),
+    /// reporting both in `to_json()`.
+    #[test]
+    fn mode_protect_governs_frames_and_cues() {
+        let (w, h) = (64u32, 32u32);
+        let white = frame(w, h, |_, _| [255, 255, 255]);
+        let black = frame(w, h, |_, _| [0, 0, 0]);
+        let mut fw = FlashWatch::default();
+        fw.set_mode(Mode::Protect);
+        let (mut ih, mut iw, mut ic) = (History::default(), Watch::new("check"), Cells::default());
+        for i in 0..30u32 {
+            let mut px = if i % 2 == 0 { white.clone() } else { black.clone() };
+            let t = f64::from(i) * 0.05;
+            fw.govern_frame(&mut px, w, h, t);
+            ih.update(&px, w, h, &mut ic);
+            iw.feed(&ic, t);
+            assert!(!iw.report.over && iw.report.flashes <= 3, "frame {i}: {:?}", iw.report);
+        }
+        assert!(fw.protected_frames > 0, "protect mode must clamp excess strobe frames");
+        // Cue governor: 3 full-gain strikes pass, 4th is dimmed.
+        for k in 0..3 {
+            assert!(!fw.govern_cue(0.1 * f64::from(k), 0.10, true).governed);
+        }
+        let fourth = fw.govern_cue(0.35, 0.10, true);
+        assert!(fourth.governed && fourth.gain <= EffectGovernor::DIMMED_GAIN, "{fourth:?}");
+        let j = fw.to_json(None);
+        assert_eq!(j.get("mode").and_then(Json::as_str), Some("protect"));
+        assert!(j.get("protected_frames").and_then(Json::as_u64).unwrap_or(0) > 0);
+        assert_eq!(j.get("governed_cues").and_then(Json::as_u64), Some(1));
     }
 }

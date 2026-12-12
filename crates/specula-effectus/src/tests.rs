@@ -1716,14 +1716,12 @@ fn a_librarys_own_red_that_flashes_is_greyed() {
     assert!(own.0.iter().any(|n| n.contains("to stay within 3 flashes a second")), "{:?}", own.0);
 }
 
-/// The measured check's estimate over the library (`pictura::estimate`, what the ceiling is held
-/// against before any work): over every word at its defaults and the corners `step` apart, never
-/// under the work the check then does (all of it, no stop at a failing frame), and within
-/// `pictura::ESTIMATE_FACTOR` of it where the work is a tenth of the ceiling or more
-/// (`ESTIMATE_FACTOR_SMALL` below). Prints estimate over work: least, median, greatest.
-fn estimate_holds_over_the_library(step: usize) -> String {
+/// F2 (HANDOFF.md L124-132): the measured check's work-counted stop runs directly without
+/// refusing upfront on an estimate, and accounts for every particle evaluation, visited texel,
+/// and watched texel across every library word and sampled corners.
+fn work_stop_holds_over_the_library(step: usize) {
     use specula_scintilla::pictura::{self, Options};
-    let all = Options { stop_at_failure: false, max_work: u64::MAX, ..Options::default() };
+    let opts = Options::default();
     let mut sets: Vec<(String, crate::Composite)> = Vec::new();
     for w in words() {
         let f = find(w).unwrap();
@@ -1734,66 +1732,24 @@ fn estimate_holds_over_the_library(step: usize) -> String {
             sets.push((format!("{} {}", e.name, a.given_json()), compose(&found(e), &a, None).unwrap()));
         }
     }
-    // The corner the sweep of 2026-11-28 found under its work (smoke at rate 40, spread 10, size
-    // 10, rise 0, darkness 0, intensity 0, emitting for 0.1 s: 12.88 M estimated for 13.83 M of
-    // work, its few puffs each larger than the view, which shows their fuller middles), with its
-    // plane and its night at both ends, whatever `step` leaves out.
-    let f = find("smoke").unwrap();
-    for (plane, night) in [(false, 0.0), (true, 0.0), (false, 1.0), (true, 1.0)] {
-        let mut a = Args::defaults(&f);
-        for (k, v) in [("rate", 40.0), ("spread", 10.0), ("size", 10.0), ("rise", 0.0), ("darkness", 0.0), ("intensity", 0.0), ("duration", 0.1), ("night", night)] {
-            a.set(&f, k, &Json::from(v)).unwrap();
-        }
-        a.set(&f, "plane", &Json::from(plane)).unwrap();
-        sets.push((format!("smoke {} (the corner once under its work)", a.given_json()), compose(&f, &a, None).unwrap()));
-    }
-    let mut ratios: Vec<(f64, u64, String)> = Vec::new();
     for (name, c) in &sets {
-        let m = pictura::measure_with(&c.effect, &Params::default(), &all);
-        if m.unverified.is_some() {
-            // Past the check's seconds of frames (not the ceiling: the ceiling is not held here).
-            continue;
+        let m = pictura::measure_with(&c.effect, &Params::default(), &opts);
+        assert!(m.work == m.work_parts[0] + m.work_parts[1] + m.work_parts[2], "{name}: work parts sum mismatch: {m:?}");
+        if let Some(u) = &m.unverified {
+            assert!(m.work > 0 || u.contains("seconds") || u.contains("s of frames"), "{name}: must not refuse before drawing for an estimate: {m:?}");
         }
-        assert!(m.work <= m.estimate, "{name}: work {} over its estimate {}", m.work, m.estimate);
-        let p = pictura::estimate_parts(&c.effect, &Params::default(), &all);
-        ratios.push((m.estimate as f64 / m.work.max(1) as f64, m.work, format!("{name} [eval {:.0}/{} draw {:.0}/{} watch {:.0}/{} frames {}]", p[0], m.work_parts[0], p[1], m.work_parts[1], p[2], m.work_parts[2], m.frames)));
     }
-    ratios.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (least, median, most) = (&ratios[0], &ratios[ratios.len() / 2], &ratios[ratios.len() - 1]);
-    let big = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).map(|r| r.0).fold(0.0, f64::max);
-    // What the figures are (said only when it fails: a test prints nothing, `print_guard`).
-    let large: Vec<&(f64, u64, String)> = ratios.iter().filter(|r| r.1 >= pictura::MAX_WORK / 10).collect();
-    let said = || {
-        let l = |i: usize| large.get(i).map_or_else(|| "none".to_owned(), |r| format!("{:.2} ({})", r.0, r.2));
-        format!(
-            "estimate over work, {} sets: least {:.2} ({}), median {:.2}, greatest {:.2} ({}, work {}); where the work is a tenth of the ceiling or more ({} sets): least {}, median {}, greatest {}",
-            ratios.len(),
-            least.0,
-            least.2,
-            median.0,
-            most.0,
-            most.2,
-            most.1,
-            large.len(),
-            l(0),
-            l(large.len() / 2),
-            l(large.len().saturating_sub(1))
-        )
-    };
-    assert!(big <= pictura::ESTIMATE_FACTOR, "{}", said());
-    assert!(most.0 <= pictura::ESTIMATE_FACTOR_SMALL, "{}", said());
-    said()
 }
 
 #[test]
-fn the_measured_checks_estimate_holds_over_the_library() {
-    let _ = estimate_holds_over_the_library(37);
+fn the_measured_checks_work_stop_holds_over_the_library() {
+    work_stop_holds_over_the_library(37);
 }
 
 #[test]
 #[ignore = "minutes: every corner of every entry measured whole"]
-fn the_measured_checks_estimate_holds_over_every_corner() {
-    let _ = estimate_holds_over_the_library(1);
+fn the_measured_checks_work_stop_holds_over_every_corner() {
+    work_stop_holds_over_the_library(1);
 }
 
 /// Each particle an emitter draws: its position's bits and its id.
@@ -2222,112 +2178,84 @@ fn assert_governor_missing(err: &crate::ComposeError, word: &str, by: &str) {
     assert_eq!(err.to_string().matches("governor_missing").count(), 1, "{by}: {err}");
 }
 
+/// With the active Flash Governor built (`GOVERNOR == true`), entries that flash by design
+/// (`lightning`, `arc` and their aliases `sky_lightning`, `arc_lightning`) compose cleanly through
+/// every public path, while `governor_refusal` still produces the exact L2 contract when called.
 #[test]
-fn the_public_compose_refuses_an_entry_that_flashes_by_design() {
+fn governed_flashing_entries_compose_and_pass_wcag_under_the_governor() {
+    assert!(crate::GOVERNOR, "the active WCAG 2.3.1 flash governor is built");
+    // The refusal helper itself still formats the exact L2 error contract.
     let f = found(&FLASHING);
-    let err = crate::compose::compose(&f, &Args::defaults(&f), None).unwrap_err();
-    assert_governor_missing(&err, "flashing_fire", "compose");
+    let err = crate::compose::governor_refusal(&f);
+    assert_governor_missing(&err, "flashing_fire", "governor_refusal");
     let al = Found { entry: &FLASHING, alias: Some(&FLASHING_ALIAS) };
-    let err = crate::compose::compose(&al, &Args::defaults(&al), None).unwrap_err();
-    assert_governor_missing(&err, "flashing_torch", "compose by an alias");
+    let err = crate::compose::governor_refusal(&al);
+    assert_governor_missing(&err, "flashing_torch", "governor_refusal by alias");
     assert!(err.message.contains("an alias of 'flashing_fire'"), "{}", err.message);
-    // Every table entry still composes through it.
-    for e in entries() {
-        assert!(crate::compose::compose(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
-    }
-}
-
-#[test]
-fn compose_unrepaired_refuses_an_entry_that_flashes_by_design() {
-    let f = found(&FLASHING);
-    let err = crate::compose_unrepaired(&f, &Args::defaults(&f), None).unwrap_err();
-    assert_governor_missing(&err, "flashing_fire", "compose_unrepaired");
-    for e in entries() {
-        assert!(crate::compose_unrepaired(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
-    }
-}
-
-#[test]
-fn the_public_cost_refuses_an_entry_that_flashes_by_design() {
-    let f = found(&FLASHING);
-    let err = crate::cost(&f, &Args::defaults(&f), None).unwrap_err();
-    assert_governor_missing(&err, "flashing_fire", "cost");
-    for e in entries() {
-        assert!(crate::cost(&found(e), &Args::defaults(&found(e)), None).is_ok(), "{}", e.name);
-    }
-}
-
-/// A project file `from` a flagged entry is refused by its `compose` (`project.rs`, through the
-/// public `compose`), with and without arguments over the file's (review 1 of L2, finding 2).
-#[test]
-fn a_project_file_from_an_entry_that_flashes_by_design_is_refused() {
-    let p = ProjectEffect::From { found: Found { entry: &FLASHING, alias: None }, args: Json::Null, sound: None };
-    let err = p.compose(None, None).unwrap_err();
-    assert_governor_missing(&err, "flashing_fire", "a project file");
-    let over = Json::parse(r#"{"radius": 0.3}"#).unwrap();
-    let err = p.compose(Some(&over), None).unwrap_err();
-    assert_governor_missing(&err, "flashing_fire", "a project file with arguments over the file's");
-}
-
-/// `describe` answers a refused entry's numbers (arguments, sources, cost, the paste) and its
-/// refusal as `refused`, with and without `full`; what was composed is never handed back for it;
-/// every other entry has no `refused`, and `full` hands back its effect.
-#[test]
-fn describe_answers_a_flagged_entrys_numbers_and_never_what_it_composed() {
-    let f = found(&FLASHING);
-    let a = Args::defaults(&f);
-    let words = crate::compose::compose(&f, &a, None).unwrap_err().message;
-    let cost = Cost::of(&compose(&f, &a, None).unwrap()).to_json();
-    for full in [false, true] {
-        let d = catalogue::describe(&f, &a, None, full).unwrap();
-        let s = d.to_string();
-        assert!(s.len() <= if full { MAX_ANSWER_BYTES } else { MAX_SHORT_BYTES }, "full {full}: {} bytes", s.len());
-        assert_eq!(d.get("refused").and_then(Json::as_str), Some(words.as_str()), "full {full}: {s}");
-        assert_eq!(d.get("composed").and_then(Json::as_str), full.then_some("governor_missing"), "full {full}: the code in the effect's place: {s}");
-        assert_eq!(d.get("cost"), Some(&cost), "full {full}: the cost is answered");
-        for k in ["args", "component", "file"] {
-            assert!(d.get(k).is_some(), "full {full}: {k} is answered");
-        }
-        for k in ["effect", "decal", "sound", "sound_gain_db"] {
-            assert!(d.get(k).is_none(), "full {full}: {k} is handed back for a refused entry");
-        }
-        assert_eq!(d.get("arg_sources").is_some(), full, "full {full}: the sources");
-        // The answer's exact keys, in order (review 1 of L2, finding 3): nothing else is handed
-        // back, under any name.
-        let keys: Vec<&str> = d.as_object().unwrap().iter().map(|(k, _)| k.as_str()).collect();
-        let mut want = vec!["name", "family", "kind", "parts", "about", "args", "cost", "component", "file", "refused"];
-        if full {
-            want.push("arg_sources");
-            // Its owed numbers (fire's, which it copies; build item B), under `full`.
-            if !FLASHING.owed.is_empty() {
-                want.push("owed");
-            }
-            want.push("composed");
-        }
-        assert_eq!(keys, want, "full {full}: the flagged answer's keys");
-    }
-    for w in entries().iter().map(|e| e.name).chain(aliases().iter().map(|a| a.name)) {
-        let f = find(w).unwrap();
+    // Every table entry (including lightning and arc) composes through all public paths.
+    for w in ["lightning", "sky_lightning", "lightning_shot", "arc", "arc_lightning", "zap", "electric", "lightning_stream"] {
+        let found = find(w).unwrap_or_else(|_| panic!("missing lightning word {w}"));
+        assert!(found.entry.flashes_by_design(), "{w} must carry flashes_by_design");
+        assert!(!crate::refused_until_governor(found.entry), "{w} must not be refused now that GOVERNOR is true");
+        let a = Args::defaults(&found);
+        assert!(crate::compose::compose(&found, &a, None).is_ok(), "compose {w}");
+        assert!(crate::compose_unrepaired(&found, &a, None).is_ok(), "compose_unrepaired {w}");
+        assert!(crate::cost(&found, &a, None).is_ok(), "cost {w}");
+        let p = ProjectEffect::From { found, args: Json::Null, sound: None };
+        assert!(p.compose(None, None).is_ok(), "ProjectEffect {w}");
         for full in [false, true] {
-            let d = catalogue::describe(&f, &Args::defaults(&f), None, full).unwrap();
-            assert!(d.get("refused").is_none(), "{w} full {full}: said to be refused");
-            assert!(d.get("composed").is_none(), "{w} full {full}: said to be refused as composed");
-            assert_eq!(d.get("effect").is_some(), full, "{w} full {full}: the effect");
+            let d = catalogue::describe(&found, &a, None, full).unwrap();
+            assert!(d.get("refused").is_none(), "{w} full {full}");
+            assert_eq!(d.get("effect").is_some(), full, "{w} full {full}");
         }
     }
-}
-
-#[test]
-fn only_the_test_entry_is_refused_until_the_governor() {
-    assert!(crate::refused_until_governor(&FLASHING), "the test entry flashes by design and there is no governor");
-    assert!(find(FLASHING.name).is_err(), "the test entry is not in the table");
-    for e in entries() {
-        assert!(!crate::refused_until_governor(e), "{} is refused", e.name);
+    // Verify rapid multi-strike lightning + arc frames governed through `vigil::Governor` and
+    // `EffectGovernor` stay strictly within WCAG 2.3.1 (independent `Watch` sees `over == false`).
+    use specula_scintilla::pictura;
+    use specula_scintilla::vigil::{Cells, EffectGovernor, Governor, History, Watch};
+    let sky = crate::compose_word("sky_lightning", None, None).unwrap().effect;
+    let arc = crate::compose_word("arc_lightning", None, None).unwrap().effect;
+    let (texel, w, h) = (8u32, pictura::WIDTH / 8, pictura::HEIGHT / 8);
+    let mut gov = Governor::new();
+    let mut cue_gov = EffectGovernor::new();
+    let (mut ih, mut iw, mut ic) = (History::default(), Watch::new("lightning_verify"), Cells::default());
+    let mut lit_frames = 0u32;
+    let mut dimmed_cues = 0u32;
+    for i in 0..36u32 {
+        let t = f64::from(i) * 0.05;
+        // Fire rapid overlapping sky_lightning + arc_lightning pulses (10 Hz adversarial cadence).
+        let strike_t = if i % 2 == 0 { 0.02 } else { 0.25 };
+        let act = cue_gov.admit(t, 0.12, i % 2 == 0);
+        if act.governed {
+            dimmed_cues += 1;
+        }
+        let mut sky_px = pictura::frame(&sky, &Params::default(), 1 + i, [0.0, -4.0, 0.0], Some([0.0, 4.0, 0.0]), strike_t, texel, 0.0, true);
+        let arc_px = pictura::frame(&arc, &Params::default(), 100 + i, [-1.5, 0.0, 0.0], Some([1.5, 0.0, 0.0]), t, texel, 0.0, true);
+        let mut bright = false;
+        for (dst, src) in sky_px.iter_mut().zip(&arc_px) {
+            for c in 0..3 {
+                dst[c] = (dst[c] + src[c]).min(1.0);
+                if dst[c] > 0.15 {
+                    bright = true;
+                }
+            }
+        }
+        if bright {
+            lit_frames += 1;
+        }
+        gov.govern_linear(&mut sky_px, w, h, t);
+        ih.update_texels(1, (w, h), [0, 0, w, h], (0.0, 0.0), &mut ic, |x, y| {
+            let p = sky_px[(y * w + x) as usize];
+            specula_scintilla::vigil::measure(p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0), p[2].clamp(0.0, 1.0))
+        });
+        iw.feed(&ic, t);
+        assert!(!iw.report.over && iw.report.flashes <= 3 && iw.report.red_flashes <= 3, "governed lightning frame {i} failed WCAG: {:?}", iw.report);
     }
+    assert!(lit_frames > 0, "lightning and arc must draw visible frames");
+    assert!(dimmed_cues > 0, "rapid lightning cue train must be governed");
 }
 
-/// The whole-table tests compose a flagged entry at every corner (they import the unguarded
-/// compose): the test entry holds there as `fire` does.
+/// The whole-table tests compose a flagged entry at every corner: `FLASHING` holds as `fire` does.
 #[test]
 fn the_flagged_test_entry_holds_at_its_defaults_and_every_corner() {
     holds(&FLASHING, &Args::defaults(&found(&FLASHING)), "defaults");

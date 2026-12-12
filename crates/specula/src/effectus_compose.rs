@@ -216,8 +216,8 @@ fn asset_image(seen: &Seen, path: &str) -> Option<specula_scintilla::textures::I
 /// its asset textures' own pixels**. Refuses (`photosensitive` with the measured figures, or
 /// `flash_unverified` with the estimate and the ceiling) what flashes there. It says nothing of
 /// several instances, a near camera, scale, bloom or motion: only the governor (stage 1c, not built
-/// yet) can say nothing that flashes is shown. `work_left`: the call's measuring budget
-/// ([`CALLER_MEASURE_WORK`]), spent by each check's estimate.
+/// `work_left`: the call's measuring budget ([`CALLER_MEASURE_WORK`]), charged by the actual work
+/// done (`m.work`), never by an upfront estimate (F2).
 pub(crate) fn caller_flash(name: &str, effect: &Effect, params: &Params, seen: &Seen, work_left: &mut u64) -> Result<Flashed, crate::world::WorldError> {
     use specula_scintilla::pictura;
     #[cfg(test)]
@@ -237,15 +237,18 @@ pub(crate) fn caller_flash(name: &str, effect: &Effect, params: &Params, seen: &
             return r.clone().map(Flashed::Passed).map_err(|e| renamed(e, name));
         }
     }
-    let opts = pictura::Options::default();
-    let estimate = pictura::estimate(effect, &params, &opts);
-    if estimate <= opts.max_work && estimate > *work_left {
+    if *work_left == 0 {
         return Ok(Flashed::Unmeasured);
     }
-    *work_left = work_left.saturating_sub(estimate);
+    let call_limited = *work_left < pictura::MAX_WORK;
+    let opts = pictura::Options { max_work: (*work_left).min(pictura::MAX_WORK), ..pictura::Options::default() };
     let asset = |p: &str| asset_image(seen, p);
     let scene = pictura::Scene { exposure: seen.exposure, asset: Some(&asset) };
     let m = pictura::measure_in(effect, &params, &opts, &scene);
+    *work_left = work_left.saturating_sub(m.work);
+    if call_limited && m.unverified.is_some() && m.work > opts.max_work {
+        return Ok(Flashed::Unmeasured);
+    }
     let r = measured_answer(name, &m);
     let mut g = MEASURED.lock().unwrap_or_else(|p| p.into_inner());
     if g.by_key.len() >= MAX_MEASURED_KEPT {
@@ -286,7 +289,7 @@ fn measured_answer(name: &str, m: &specula_scintilla::pictura::Measured) -> Resu
         return Err(crate::world::WorldError::new("flash_unverified", format!("'{name}': its flashing could not be measured: {u}"))
             .with("effect", name)
             .with("field", "vfx")
-            .with("estimate", m.estimate)
+            .with("work", m.work)
             .with("max_work", pictura::MAX_WORK)
             .with("measured", what));
     }
@@ -313,7 +316,7 @@ fn measured_answer(name: &str, m: &specula_scintilla::pictura::Measured) -> Resu
         ("area_pct", Json::from(pct(worst_area))),
         ("limit_area_pct", Json::from(pct(specula_scintilla::vigil::AREA))),
         ("exposure", Json::from(f64::from(m.exposure))),
-        ("estimate", Json::from(m.estimate)),
+        ("work", Json::from(m.work)),
         ("measured", Json::from(what)),
     ]))
 }
@@ -716,7 +719,7 @@ mod tests {
             let j = e.to_json();
             let n = |k: &str| j.get(k).and_then(Json::as_f64);
             let flashes = e.code == "photosensitive" && (n("flash_hz").is_some_and(|h| h > 3.0) || (n("flashes").is_some_and(|h| h > 3.0) && n("area_pct") >= n("limit_area_pct")));
-            let unmeasurable = e.code == "flash_unverified" && n("estimate") > n("max_work");
+            let unmeasurable = e.code == "flash_unverified" && n("work") > n("max_work");
             assert!(flashes || unmeasurable, "{j}");
         };
         refused_with_figure(&on_caller(&mut spawn("campfire", Some(red)), &published).unwrap_err());
@@ -726,5 +729,29 @@ mod tests {
             assert!(c.notes.iter().any(|n| n.starts_with(fx::RED_GIVEN) && n.contains("given: flame #ff0000")), "the library blames the flame: {:?}", c.notes);
         }
         refused_with_figure(&on_caller(&mut crate::tools::Command::Vfx(VfxCall::Set { name: "red_campfire".into(), effect: Some(Box::new(c.effect)), expect_version: None }), &published).unwrap_err());
+    }
+
+    /// F2: `caller_flash` charges `work_left` by the actual work done (`m.work`), never by an
+    /// upfront estimate, and returns `Flashed::Unmeasured` once the call budget runs out.
+    #[test]
+    fn caller_flash_charges_actual_work_done_not_estimate() {
+        let steady = Effect::parse(&Json::parse(r##"{"emitters": [{"rate": 17, "lifetime": 0.9, "size": 0.37, "emissive": 1.3, "color": "#aabbcc", "alpha": [[0, 0], [0.4, 0.8], [1, 0]]}]}"##).unwrap()).unwrap();
+        let seen = Seen { exposure: 1.0, root: None, assets: Arc::new(BTreeMap::new()) };
+        let start_budget = CALLER_MEASURE_WORK;
+        let mut left = start_budget;
+        let Flashed::Passed(j) = caller_flash("steady_f2_test", &steady, &Params::default(), &seen, &mut left).unwrap() else {
+            panic!("steady effect must be measured");
+        };
+        let work = j.get("work").and_then(Json::as_u64).expect("work reported");
+        assert!(work > 0, "actual work must be positive");
+        assert_eq!(start_budget - left, work, "work_left must decrease by exact m.work, not estimate");
+        // With zero budget left, a fresh effect is returned Unmeasured instead of running.
+        let other = Effect::parse(&Json::parse(r##"{"emitters": [{"rate": 19, "lifetime": 0.8, "size": 0.41, "emissive": 1.1, "color": "#ccddee", "alpha": [[0, 0], [0.4, 0.7], [1, 0]]}]}"##).unwrap()).unwrap();
+        let mut zero = 0u64;
+        assert!(matches!(caller_flash("steady_f2_zero", &other, &Params::default(), &seen, &mut zero).unwrap(), Flashed::Unmeasured));
+        // A tiny budget below the effect's actual work stops cleanly as Unmeasured (never refused as flash_unverified).
+        let mut tiny = 10_000u64;
+        assert!(matches!(caller_flash("steady_f2_tiny", &other, &Params::default(), &seen, &mut tiny).unwrap(), Flashed::Unmeasured));
+        assert_eq!(tiny, 0, "tiny budget spent down to 0 by actual work");
     }
 }

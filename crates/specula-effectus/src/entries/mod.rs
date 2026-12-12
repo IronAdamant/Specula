@@ -7,12 +7,13 @@ use specula_core::Json;
 mod blood;
 mod explosion;
 pub(crate) mod fire;
+mod fulgur;
 mod legacy;
 mod smoke;
 mod sparks;
 
 /// The families' lists, in catalogue order.
-pub(crate) const LISTS: [&[Entry]; 6] = [fire::ENTRIES, smoke::ENTRIES, explosion::ENTRIES, sparks::ENTRIES, legacy::ENTRIES, blood::ENTRIES];
+pub(crate) const LISTS: [&[Entry]; 7] = [fire::ENTRIES, smoke::ENTRIES, explosion::ENTRIES, sparks::ENTRIES, fulgur::ENTRIES, legacy::ENTRIES, blood::ENTRIES];
 
 /// Every alias.
 pub(crate) const ALIASES: &[Alias] = &[
@@ -23,6 +24,12 @@ pub(crate) const ALIASES: &[Alias] = &[
     Alias { name: "blast", of: "explosion", sets: &[] },
     Alias { name: "boom", of: "explosion", sets: &[] },
     Alias { name: "grenade", of: "explosion", sets: &[("radius", 1.2), ("debris", 16.0)] },
+    Alias { name: "sky_lightning", of: "lightning", sets: &[("reach", 24.0), ("strikes", 2.0), ("branches", 4.0)] },
+    Alias { name: "lightning_shot", of: "lightning", sets: &[("reach", 10.0), ("strikes", 1.0), ("width", 0.025), ("branches", 1.0)] },
+    Alias { name: "arc_lightning", of: "arc", sets: &[("reach", 4.0), ("width", 0.03), ("branches", 2.0)] },
+    Alias { name: "zap", of: "arc", sets: &[] },
+    Alias { name: "electric", of: "arc", sets: &[("branches", 2.0)] },
+    Alias { name: "lightning_stream", of: "arc", sets: &[("reach", 8.0), ("width", 0.08), ("branches", 3.0)] },
     Alias { name: "aura", of: "motes", sets: &[] },
     Alias { name: "glimmer", of: "motes", sets: &[("rate", 3.0)] },
     Alias { name: "ghost_trail", of: "trail", sets: &[] },
