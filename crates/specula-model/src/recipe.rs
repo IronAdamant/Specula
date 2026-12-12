@@ -1512,7 +1512,7 @@ pub fn build_rig_only(recipe: &Recipe, params: &BuildParams) -> Result<Option<Ri
     let Some(def) = &recipe.rig else { return Ok(None) };
     let seed = params.seed.unwrap_or(recipe.seed);
     let vars = eval_vars(recipe, params.values)?;
-    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library })?;
+    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?;
     Ok(Some(rig))
 }
 
@@ -1616,7 +1616,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
     let vars_pre = eval_vars(recipe, params.values)?;
     if let Some(rig_homo) = recipe.rig.as_ref().and_then(|d| d.homo.as_ref()) {
-        let pre_ctx = Ctx { vars: &vars_pre, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
+        let pre_ctx = Ctx { vars: &vars_pre, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
         check_homo_rig_consistency(recipe, rig_homo, &pre_ctx)?;
     }
     let auto_people = recipe
@@ -1635,13 +1635,13 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
     let mut notes = Vec::new();
     let rig = match &recipe.rig {
-        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library })?),
+        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?),
         None => None,
     };
     // A figure's rig knows how thick each bone's flesh is: its parts bind by that.
     let flesh: Vec<f32> = match recipe.rig.as_ref().and_then(|def| def.figure.as_ref()) {
         Some(figure) => {
-            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
+            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
             crate::figure::flesh(&ctx.figure_body(figure)?.0)
         }
         None => Vec::new(),
@@ -2945,7 +2945,7 @@ fn build_parts(
     coarse: bool,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
     let vars = eval_vars(recipe, values)?;
-    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library };
+    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
     let smooth_of = |x: &Expr, path: &str| -> Result<f32, RecipeError> {
         let v = ctx.eval(x, path)?;
         if !(0.0..=180.0).contains(&v) {
@@ -3276,6 +3276,8 @@ struct Ctx<'a> {
     paint: std::cell::Cell<Rgba>,
     /// Recipes and `.plan.json` files available in the build's library.
     library: Option<&'a BTreeMap<String, String>>,
+    /// The recipe's own name (used as the species/kind scope when falling back to scoped `style.json` roles).
+    recipe_name: &'a str,
 }
 
 fn axis_index(s: &str) -> usize {
@@ -4112,7 +4114,7 @@ pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String
     let style = Style::default();
     let vars = BTreeMap::new();
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None };
+    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: "" };
     let parser = Parser { style: &style, known: BTreeSet::new() };
     let node = parser.node("shape", shape, "body", caro::BODY_FIELDS, true)?;
     let plan = ctx.body_plan(&node)?;
@@ -4167,7 +4169,7 @@ pub struct Persons {
 pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style: &Style) -> Result<Persons, RecipeError> {
     let vars = eval_vars(recipe, values)?;
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None };
+    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: &recipe.name };
     let (mut people, mut not_built) = (Vec::new(), Vec::new());
     for part in &recipe.parts {
         let Source::Shape(n) = &part.source else { continue };

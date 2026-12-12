@@ -153,7 +153,10 @@ pub const REKEY_SLICE: Duration = Duration::from_millis(2);
 /// The style file looked for next to (and above) a recipe.
 pub const STYLE_FILE: &str = "style.json";
 /// Minimal ready-to-paste `assets/style.json` hinted in `style_not_found` errors.
-pub const MINIMAL_STYLE_HINT: &str = r##"{"style":"project","palette":{"ink":"#202020"},"materials":{"painted":{"color":"#c8b8a8","roughness":0.6},"metal":{"color":"#9aa3ad","roughness":0.4}}}"##;
+/// Maps every common exemplar role (`coat`, `underside`, `eye`, `claw`, `bark`, `leaf`, `stem`,
+/// `blossom`, `ground`, `rock`, `sand`, `water`, `foam`, `bed`, `hull`, `panel`, `glass`, `tyre`,
+/// `bone`, `iron`, `skin`, plus common prop roles) while staying well inside `MAX_ERROR_MESSAGE`.
+pub const MINIMAL_STYLE_HINT: &str = r##"{"style":"project","palette":{"ink":"#202020"},"materials":{"painted":{"color":"#c8b8a8","roughness":0.6},"metal":{"color":"#9aa3ad","roughness":0.35,"metallic":0.7},"matte":{"color":"#787068","roughness":0.85},"eye":{"color":"#202024","roughness":0.25},"leaf":{"color":"#4f7a3a","roughness":0.8},"water":{"color":"#246a8c","roughness":0.2},"glass":{"kind":"glass","color":"#a8c8dc","roughness":0.15,"opacity":0.45}},"roles":{"coat":"matte","underside":"painted","claw":"eye","bark":"matte","stem":"leaf","blossom":"painted","ground":"leaf","rock":"matte","sand":"painted","foam":"painted","bed":"matte","hull":"metal","panel":"painted","tyre":"eye","bone":"painted","iron":"metal","skin":"painted","wood":"matte","stone":"matte","cloth":"painted","accent":"painted","rubber":"eye"}}"##;
 /// Projected bounding-sphere diameter (pixels) at which each coarser LOD takes over: LOD k + 1
 /// below `LOD_PIXELS[k]`.
 pub const LOD_PIXELS: [f32; 3] = [192.0, 64.0, 24.0];
@@ -1405,6 +1408,16 @@ impl Library {
     /// A live handle whose spec names `source` and whose build is ready (the first by handle).
     pub fn handle_for_source(&self, source: &str) -> Option<u32> {
         (0..self.handles.len() as u32).find(|&h| self.handle_spec(h).is_some_and(|s| s.recipe == source) && self.built(h).is_some())
+    }
+
+    /// A live handle whose spec names `source` (and matches `seed` when `Some`) and whose build is
+    /// ready (the first by handle).
+    pub fn handle_for_source_seed(&self, source: &str, seed: Option<u64>) -> Option<u32> {
+        match seed {
+            None => self.handle_for_source(source),
+            Some(want) => (0..self.handles.len() as u32)
+                .find(|&h| self.handle_spec(h).is_some_and(|s| s.recipe == source && s.seed == Some(want)) && self.built(h).is_some()),
+        }
     }
 
     /// `--style FILE`, when the engine was started with one (it governs every recipe).
@@ -5873,6 +5886,21 @@ mod tests {
         assert!(no_style.message.contains("assets/style.json"), "{}", no_style.message);
         assert!(no_style.message.contains(MINIMAL_STYLE_HINT), "{}", no_style.message);
         assert!(crate::bounds::tidy_error(&no_style.message, crate::bounds::MAX_ERROR_MESSAGE).contains(MINIMAL_STYLE_HINT), "hint survives error tidying");
+        // Pasting MINIMAL_STYLE_HINT into a fresh project resolves every core exemplar family
+        // without hitting role_unresolved.
+        let hint_style = Style::parse(MINIMAL_STYLE_HINT).unwrap();
+        for core in ["grey_wolf", "dragon", "spider", "villager", "excavator", "date_palm", "sand_dune", "storm_ocean"] {
+            let entry = specula_exemplaria::library::entry(core).unwrap_or_else(|| panic!("missing exemplar '{core}'"));
+            let mean = crate::exemplar_tools::check_kind(entry.text, &|_| None, &hint_style, entry.path)
+                .unwrap_or_else(|e| panic!("MINIMAL_STYLE_HINT failed role check for '{core}': {e}"));
+            specula_model::Recipe::parse(&mean, &hint_style)
+                .unwrap_or_else(|e| panic!("MINIMAL_STYLE_HINT recipe parse failed for '{core}': {e}"));
+        }
+        for p in specula_exemplaria::plans::PLANS {
+            for r in p.roles() {
+                assert!(hint_style.role(r.name, Some(r.hint)).is_ok(), "MINIMAL_STYLE_HINT missing role '{}' of plan '{}'", r.name, p.name());
+            }
+        }
         // No assets root at all (yet): refused, and nothing cached.
         let mut lib = Library::new(&root.join("not_yet"), None);
         assert_eq!(err(&mut lib, ModelSpec::new("recipes/block.json")).code, "recipe_not_found");

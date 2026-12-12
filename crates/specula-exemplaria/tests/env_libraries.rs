@@ -632,3 +632,59 @@ fn render_panel(sheet: &mut [u8], sheet_w: u32, m: &Model, bounds: specula_model
         }
     }
 }
+
+#[test]
+fn landform_and_water_report_skirt_facts_and_support_skirt_option() {
+    let style = env_style();
+    for &name in LANDFORMS.iter().chain(&WATERS) {
+        let (_, x, _) = build_kind(name, Some(1), &style);
+        let (sd, sd_unit) = fact(&x, "skirt_depth");
+        let (off, off_unit) = fact(&x, "placement_y_offset");
+        assert_eq!((sd_unit, off_unit), ("m", "m"), "{name}");
+        assert!(sd > 0.0, "{name}: default slab skirt_depth must be positive, got {sd}");
+        assert!(off <= 0.0, "{name}: placement_y_offset must be <= 0, got {off}");
+    }
+    // Sea-state water kinds carry exact flush waterline sink offset (-skirt_depth).
+    for &sea in &["calm_lake", "coastal_sea", "storm_ocean"] {
+        let (_, x, _) = build_kind(sea, Some(1), &style);
+        let (sd, _) = fact(&x, "skirt_depth");
+        let (off, _) = fact(&x, "placement_y_offset");
+        assert!((off + sd).abs() < 1e-9, "{sea}: placement_y_offset ({off}) must equal -skirt_depth ({sd})");
+    }
+    // Optional `skirt` option: "slab" matches default byte-for-byte; "thin" minimizes skirt; "none" removes vertical walls.
+    for &name in &["sand_dune", "storm_ocean"] {
+        let entry = library::entry(name).unwrap();
+        let base_r = entry.resolved().unwrap();
+        let base_x = expand(&base_r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
+        let base_m = build(&base_x.recipe, &BuildParams { seed: Some(1), ..BuildParams::new(&style) }).unwrap();
+
+        let mut slab_kind = base_r.kind.clone();
+        slab_kind.options.insert("skirt".into(), "slab".into());
+        let slab_r = specula_exemplaria::resolve(&slab_kind, None).unwrap();
+        let slab_x = expand(&slab_r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
+        assert_eq!(slab_x.recipe, base_x.recipe, "{name}: explicit skirt='slab' must match default recipe byte-for-byte");
+
+        let mut thin_kind = base_r.kind.clone();
+        thin_kind.options.insert("skirt".into(), "thin".into());
+        let thin_r = specula_exemplaria::resolve(&thin_kind, None).unwrap();
+        let thin_x = expand(&thin_r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
+        let (thin_sd, _) = fact(&thin_x, "skirt_depth");
+        assert!(thin_sd > 0.0 && thin_sd <= 0.2, "{name}: thin skirt_depth {thin_sd}");
+        build(&thin_x.recipe, &BuildParams { seed: Some(1), ..BuildParams::new(&style) }).unwrap();
+
+        let mut none_kind = base_r.kind.clone();
+        none_kind.options.insert("skirt".into(), "none".into());
+        let none_r = specula_exemplaria::resolve(&none_kind, None).unwrap();
+        let none_x = expand(&none_r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
+        let (none_sd, _) = fact(&none_x, "skirt_depth");
+        let (none_off, _) = fact(&none_x, "placement_y_offset");
+        assert_eq!((none_sd, none_off), (0.0, 0.0), "{name}: skirt='none' must zero skirt_depth and placement_y_offset");
+        let none_m = build(&none_x.recipe, &BuildParams { seed: Some(1), ..BuildParams::new(&style) }).unwrap();
+        assert!(
+            none_m.lods[0].triangle_count() < base_m.lods[0].triangle_count(),
+            "{name}: skirt='none' ({}) should omit side-wall/floor triangles vs slab ({})",
+            none_m.lods[0].triangle_count(),
+            base_m.lods[0].triangle_count()
+        );
+    }
+}

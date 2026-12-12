@@ -815,7 +815,7 @@ fn job_with(e: &mut crate::Engine, built: &Arc<Built>, ask: &Ask, palette: Optio
         started: Instant::now(),
     };
     let outline = if outline { palette.as_deref().and_then(darkest) } else { None };
-    let look = job::Look { rig: specula_studio::rules::neutral_rig(), light: "neutral".into(), palette, outline, notes: Vec::new() };
+    let look = job::Look { rig: job::neutral_rig(), light: "neutral".into(), palette, outline, notes: Vec::new() };
     let owner = crate::jobs::JobOwner { name: "sprite-test".into(), key: "sprite-test".into() };
     (job::BakeJob::new(e, bake, look, owner, "sprite-test", 1), p, stop)
 }
@@ -1270,4 +1270,17 @@ fn a_caller_is_nameless_by_its_hello_not_by_its_key() {
     assert!(anonymous(&s("sprite-nameless-session")));
     crate::authority::publish_as("sprite-named-first-session", crate::authority::Authority::Agent, None);
     assert!(!anonymous(&s("sprite-named-first-session")), "a named agent's first session is not nameless");
+}
+
+#[test]
+fn sprite_bake_neutral_rig_preserves_skin_highlight_headroom() {
+    let studio = specula_studio::rules::neutral_rig();
+    let bake = job::neutral_rig();
+    assert!(bake.key_intensity < studio.key_intensity * 0.90 && bake.key_intensity >= studio.key_intensity * 0.78, "key_intensity tuned ~10-20% calmer: {}", bake.key_intensity);
+    assert!(bake.ambient_intensity < studio.ambient_intensity && bake.ambient_intensity >= 0.35, "ambient keeps dark/metallic sprites legible: {}", bake.ambient_intensity);
+    assert_eq!(bake.exposure, studio.exposure);
+    let req = bake_of(r#"{"recipe": "recipes/shambler.json", "light": "neutral"}"#);
+    let look = job::read_look(std::path::Path::new("."), std::path::Path::new(""), &req).unwrap();
+    assert_eq!(look.rig, bake);
+    assert_eq!(look.light, "neutral");
 }

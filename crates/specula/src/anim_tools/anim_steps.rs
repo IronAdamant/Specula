@@ -42,19 +42,19 @@ pub(super) struct CheckJob {
 impl CheckJob {
     /// What to check (refusals as the answer, before any check runs).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(e: &mut Engine, source: Option<String>, key: Option<EntityKey>, graph_name: &str, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize) -> Result<CheckJob, ToolOutput> {
-        // An entity: what it plays now, at its own scale.
-        let (source, entity) = match (source, key) {
-            (Some(s), _) => (s, None),
+    pub(super) fn new(e: &mut Engine, source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph_name: &str, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize) -> Result<CheckJob, ToolOutput> {
+        // An entity: what it plays now, at its own scale (and its own model seed).
+        let (source, effective_seed, entity) = match (source, key) {
+            (Some(s), _) => (s, seed, None),
             (None, Some(k)) => {
                 let id = e.world.resolve(&k).map_err(|err| world_error(&err))?;
                 let ent = e.world.get(id).expect("resolved").clone();
                 let Some(m) = ent.model.as_ref() else { return Err(error("not_a_model", format!("{} is not a model entity", e.world.path_of(id)))) };
-                (m.recipe.clone(), Some(ent))
+                (m.recipe.clone(), m.seed, Some(ent))
             }
             (None, None) => return Err(error("invalid_argument", "anim_check takes 'recipe' or the entity")),
         };
-        let src = e.anim_source(&source)?;
+        let src = e.anim_source(&source, effective_seed)?;
         let rules = e.motion_rules(&source)?;
         let rig = stem_of(&source);
         let set = Arc::clone(&src.set);
@@ -263,7 +263,7 @@ const FOV: f32 = 30.0;
 impl FilmJob {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(e: &mut Engine, source: &str, graph_name: &str, rows: Vec<Row>, frames: u32, tile: u32, scale: Option<f32>, with_checks: bool, session: &SessionInfo, call: u64) -> Result<FilmJob, ToolOutput> {
-        let src = e.anim_source(source)?;
+        let src = e.anim_source(source, None)?;
         let rules = e.motion_rules(source)?;
         let rows: Vec<Row> = if rows.is_empty() { src.set.clips().take(MAX_ROWS).map(|(_, c)| Row::Clip(c.name.clone())).collect() } else { rows };
         let n = frames.max(2) as usize;
@@ -790,7 +790,7 @@ impl EntityFilmJob {
     fn start_check(&mut self, e: &mut Engine) {
         let slot: CheckAnswer = std::rc::Rc::default();
         let landed = std::rc::Rc::clone(&slot);
-        match CheckJob::new(e, None, Some(EntityKey::Id(self.id)), "creature", None, None, Vec::new(), None, 12) {
+        match CheckJob::new(e, None, None, Some(EntityKey::Id(self.id)), "creature", None, None, Vec::new(), None, 12) {
             Err(out) => *slot.borrow_mut() = Some(out),
             Ok(job) => {
                 let kind = crate::workers::JobKind::AnimCheck;
@@ -926,11 +926,11 @@ impl Engine {
         let owner = jobs::JobOwner { name: self.swarm.agent_name(&session), key: self.swarm.key(&session) };
         let start = |class| StepStart { owner: owner.clone(), session: session.id.clone(), call: call_id, reply: reply.clone(), deadline, class };
         let job: Result<(Box<dyn StepJob>, schedule::Class), ToolOutput> = match call {
-            AnimCall::Check { source, key, graph, clips, states, transitions, scale, max_checks } => {
+            AnimCall::Check { source, seed, key, graph, clips, states, transitions, scale, max_checks } => {
                 // The checks need nothing of the engine once their subjects are known: they run
                 // on a worker, which answers (one state's three cycles took 30-80 ms of the
                 // engine thread as a step).
-                let job = match CheckJob::new(self, source, key, &graph, clips, states, transitions, scale, max_checks) {
+                let job = match CheckJob::new(self, source, seed, key, &graph, clips, states, transitions, scale, max_checks) {
                     Ok(job) => job,
                     Err(out) => {
                         let _ = reply.send(out);

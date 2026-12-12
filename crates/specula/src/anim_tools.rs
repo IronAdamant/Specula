@@ -64,10 +64,10 @@ pub enum Row {
 }
 
 pub enum AnimCall {
-    Get { source: String, clip: Option<String>, graph: Option<String> },
-    Set { source: String, name: String, what: SetWhat, expect_version: Option<u64> },
+    Get { source: String, seed: Option<u64>, clip: Option<String>, graph: Option<String> },
+    Set { source: String, seed: Option<u64>, name: String, what: SetWhat, expect_version: Option<u64> },
     State { key: EntityKey, time_s: Option<f64>, window_s: f64 },
-    Check { source: Option<String>, key: Option<EntityKey>, graph: String, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize },
+    Check { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize },
     Filmstrip { source: Option<String>, key: Option<EntityKey>, graph: String, rows: Vec<Row>, frames: u32, tile: u32, window_s: f32, scale: Option<f32>, checks: bool },
 }
 
@@ -91,6 +91,10 @@ fn source_arg(args: &Json, required: bool) -> Result<Option<String>, String> {
         None if required => Err("'recipe' is required: the model the animation is for, like \"recipes/shambler.json\"".into()),
         None => Ok(None),
     }
+}
+
+fn seed_arg(args: &Json) -> Result<Option<u64>, String> {
+    tools::int_arg(args, "seed", 0, crate::world::MAX_MODEL_SEED)
 }
 
 fn name_arg(args: &Json, key: &str) -> Result<Option<String>, String> {
@@ -164,12 +168,13 @@ fn list<'a>(args: &'a Json, key: &str, max: usize) -> Result<Option<&'a [Json]>,
 pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
     let r = match name {
         "anim_get" => (|| {
-            tools::check_keys(args, name, &[&["recipe", "clip", "graph"]])?;
-            Ok(AnimCall::Get { source: source_arg(args, true)?.expect("required"), clip: name_arg(args, "clip")?, graph: name_arg(args, "graph")? })
+            tools::check_keys(args, name, &[&["recipe", "seed", "clip", "graph"]])?;
+            Ok(AnimCall::Get { source: source_arg(args, true)?.expect("required"), seed: seed_arg(args)?, clip: name_arg(args, "clip")?, graph: name_arg(args, "graph")? })
         })(),
         "anim_set" => (|| {
-            tools::check_keys(args, name, &[&["recipe", "name", "clip", "graph", "patch", "delete", "expect_version"]])?;
+            tools::check_keys(args, name, &[&["recipe", "seed", "name", "clip", "graph", "patch", "delete", "expect_version"]])?;
             let source = source_arg(args, true)?.expect("required");
+            let seed = seed_arg(args)?;
             let n = name_arg(args, "name")?.ok_or("'name' is required: the clip's or graph's name")?;
             let given: Vec<&str> = ["clip", "graph", "patch", "delete"].into_iter().filter(|k| args.get(k).is_some_and(|v| !v.is_null() && *v != Json::Bool(false))).collect();
             if given.len() != 1 {
@@ -185,7 +190,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
                 },
             };
             let expect_version = tools::int_arg(args, "expect_version", 1, u64::MAX >> 11)?;
-            Ok(AnimCall::Set { source, name: n, what, expect_version })
+            Ok(AnimCall::Set { source, seed, name: n, what, expect_version })
         })(),
         "anim_state" => (|| {
             tools::check_keys(args, name, &[&["id", "path", "entity", "time_s", "window_s"]])?;
@@ -195,17 +200,22 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
             Ok(AnimCall::State { key, time_s, window_s })
         })(),
         "anim_check" => (|| {
-            tools::check_keys(args, name, &[&["recipe", "id", "path", "entity", "graph", "clips", "states", "transitions", "scale", "max_checks"]])?;
+            tools::check_keys(args, name, &[&["recipe", "seed", "id", "path", "entity", "graph", "clips", "states", "transitions", "scale", "max_checks"]])?;
             let source = source_arg(args, false)?;
+            let seed = seed_arg(args)?;
             let key = entity_arg(args, name)?;
             if source.is_some() == key.is_some() {
                 return Err("anim_check takes 'recipe' (check the model's clips and states) or the entity ('id', 'path' or 'entity'), not both".into());
+            }
+            if key.is_some() && seed.is_some() {
+                return Err("'seed' goes with 'recipe' (an entity uses its own model's seed)".into());
             }
             let clips = list(args, "clips", 256)?.map(|l| l.iter().map(|c| c.as_str().map(str::to_string).ok_or("'clips' is a list of clip names")).collect::<Result<Vec<_>, _>>()).transpose()?;
             let states = list(args, "states", 64)?.map(|l| l.iter().enumerate().map(|(i, s)| state_subject(s, &format!("states[{i}]"))).collect::<Result<Vec<_>, _>>()).transpose()?;
             let transitions = list(args, "transitions", 32)?.map(|l| l.iter().enumerate().map(|(i, t)| transition_subject(t, &format!("transitions[{i}]"))).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
             Ok(AnimCall::Check {
                 source,
+                seed,
                 key,
                 graph: name_arg(args, "graph")?.unwrap_or_else(|| "creature".into()),
                 clips,
@@ -265,12 +275,159 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
 // ---------------------------------------------------------------------------------------------
 // Tool definitions
 
+/// Structured JSON Schema for `anim_set.properties.clip`, covering keyed clips and all 17
+/// procedural motion generator kinds (`specula_anim::gen::KINDS`).
+fn clip_schema() -> Json {
+    let s = |d: &str| Json::obj([("type", Json::from("string")), ("description", Json::from(d))]);
+    let b = |d: &str| Json::obj([("type", Json::from("boolean")), ("description", Json::from(d))]);
+    let n = |d: &str| Json::obj([("type", Json::from("number")), ("description", Json::from(d))]);
+    let nr = |lo: f64, hi: f64, d: &str| {
+        Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))])
+    };
+    let nmin = |lo: f64, d: &str| Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("description", Json::from(d))]);
+    let en = |vals: &[&str], d: &str| {
+        Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))])
+    };
+    let obj_of = |props: Vec<(&str, Json)>, d: &str| {
+        Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("description", Json::from(d))])
+    };
+    let arr_of = |max: usize, items: Json, d: &str| {
+        Json::obj([("type", Json::from("array")), ("maxItems", Json::from(max)), ("items", items), ("description", Json::from(d))])
+    };
+    let str_arr = |max: usize, d: &str| arr_of(max, Json::obj([("type", Json::from("string"))]), d);
+    let axis = |d: &str| en(&["x", "y", "z"], d);
+    let mut kinds: Vec<&str> = specula_anim::gen::KINDS.to_vec();
+    kinds.push("clip");
+
+    Json::obj([
+        ("type", Json::from("object")),
+        ("description", Json::from("A keyed clip or a generator spec (e.g. gait: {\"kind\":\"gait\",\"duration\":1.0,\"stride\":1.2,\"body\":\"auto\"}; stride is meters per full cycle, required for gait unless froude is given and omitted by idle).")),
+        (
+            "properties",
+            Json::obj([
+                ("kind", en(&kinds, "Generator kind (or \"clip\"/omitted for a keyed clip)")),
+                ("duration", nr(0.05, 600.0, "Cycle duration in seconds (optional for gait with froude, or flap with mass_kg)")),
+                ("loop", en(&["once", "loop", "ping_pong"], "Loop mode (default depends on kind)")),
+                ("rate", nr(1.0, 960.0, "Generator sampling rate in keys/s (default 30..120; mechanism auto-keys >=48/turn)")),
+                ("distance", nr(0.0, 10000.0, "Metres travelled per cycle for speed matching (keyed clip, leap, mechanism, undulate, flap, glide)")),
+                ("note", s("Optional provenance or authoring note")),
+                // Keyed clip fields (`tracks` items stay free-form so large keyframe arrays up to MAX_KEYS are never capped).
+                ("tracks", arr_of(specula_anim::clip::MAX_TRACKS, Json::obj([("type", Json::from("object")), ("description", Json::from("{bone, channel: rotation|translation|scale, interp?: step|linear|cubic, times: [s...], values: [[x,y,z]|quat|scale...]}"))]), "Keyed clip bone tracks")),
+                ("curves", arr_of(specula_anim::clip::MAX_CURVES, Json::obj([("type", Json::from("object")), ("description", Json::from("{name, interp?, times, values}"))]), "Keyed clip scalar curves (e.g. opacity)")),
+                ("events", arr_of(specula_anim::clip::MAX_EVENTS, obj_of(vec![("name", s("Event name")), ("time", nmin(0.0, "Seconds from clip start")), ("data", s("Optional payload"))], "Timed event"), "Extra timed events [{name, time, data?}]")),
+                ("wobble", arr_of(specula_anim::gen::MAX_WOBBLES, obj_of(vec![("bone", s("Target bone")), ("axis", axis("Rotation/move axis")), ("deg", n("Angle amplitude (deg)")), ("move", n("Translation amplitude (m)")), ("cycles", n("Cycles per loop")), ("phase", n("Phase offset (0..1)"))], "Sine oscillation layer"), "Sine oscillation layers (all generators; primary for kind=wobble)")),
+                // Shared body / gait / idle fields.
+                ("body", en(&["auto"], "\"auto\" discovers pelvis/spine/head/legs/arms/wings by bone names (2-, 3- and 4-segment IK legs)")),
+                ("pelvis", s("Root pelvis/hips bone name")),
+                ("spine", str_arr(32, "Spine bone chain, lower first")),
+                ("head", s("Head bone name")),
+                ("legs", arr_of(specula_anim::gen::MAX_LIMBS, obj_of(vec![("thigh", s("Upper leg bone")), ("shin", s("Lower leg bone")), ("metapodial", s("Optional 3rd limb segment")), ("foot", s("Optional foot bone")), ("phase", nr(0.0, 1.0, "Cycle phase offset 0..1")), ("lift", n("Swing lift (m)")), ("foot_pitch", n("Swing foot pitch (deg)"))], "IK leg"), "IK legs [{thigh, shin, metapodial?, foot?, phase}]")),
+                ("arms", arr_of(specula_anim::gen::MAX_LIMBS, obj_of(vec![("upper", s("Upper arm bone")), ("fore", s("Forearm bone")), ("phase", n("Cycle phase offset 0..1")), ("swing", n("Swing angle (deg)")), ("bend", n("Elbow bend (deg)")), ("roll", n("Arm roll (deg)")), ("lag", n("Forearm lag (cycles)")), ("adduct", n("Adduction angle (deg)"))], "Arm swing spec"), "Arms [{upper, fore, phase, swing, bend, adduct?}]")),
+                ("stride", nr(0.0, 50.0, "gait: metres per full cycle (e.g. 1.2 for human walk; optional when froude given; omitted by idle)")),
+                ("froude", nr(0.01, 20.0, "gait: dimensionless Froude speed v^2/(g*h) auto-sizing duration, stride and duty")),
+                ("pattern", en(&["lateral_walk", "trot", "pace", "canter", "transverse_gallop", "rotary_gallop", "bound", "sprawl_walk", "biped_walk", "biped_run", "hop", "tripod", "tetrapod", "wave", "spider"], "gait: footfall coordination pattern")),
+                ("style", en(&["measured", "human_walk", "human_run", "stairs", "turn", "topple", "crumble", "scatter", "fade"], "gait style (measured|human_walk|human_run|stairs|turn) or collapse style (topple|crumble|scatter|fade)")),
+                ("turn_deg", nr(-360.0, 360.0, "gait(style=turn): in-place pivot angle (deg)")),
+                ("duty", nr(0.2, 0.9, "gait: stance fraction of cycle (default 0.6)")),
+                ("duties", Json::obj([("description", Json::from("gait: per-leg stance fractions [0.2..0.9...] or {fore, hind}"))])),
+                ("foot_posture", en(&["auto", "plantigrade", "digitigrade", "unguligrade"], "gait: stance foot posture")),
+                ("spine_flex", n("gait: sagittal spine flexion amplitude (deg)")),
+                ("spine_lateral", n("gait: lateral spine bend amplitude (deg)")),
+                ("clear", n("gait: minimum swing-foot ground clearance (m)")),
+                ("lift", n("gait: swing foot lift (m); undulate: vertical lift fraction (0..0.25)")),
+                ("bounce", n("gait: vertical pelvis bounce (m)")),
+                ("sway", n("gait/idle: lateral pelvis sway (m)")),
+                ("roll", n("gait/undulate: body or pelvis roll amplitude (deg)")),
+                ("twist", n("gait: pelvis/spine counter-twist (deg)")),
+                ("lean", n("gait: forward trunk lean (deg)")),
+                ("nod", n("gait/idle: head pitch nod amplitude (deg)")),
+                ("limp", n("gait: asymmetric limp factor")),
+                ("crouch", n("gait/idle/leap: pelvis drop (m)")),
+                ("footstep", s("gait: footstep event name (default \"footstep\")")),
+                // undulate fields.
+                ("mode", en(&["anguilliform", "subcarangiform", "carangiform", "thunniform", "lateral_undulation", "concertina", "sidewinding", "rectilinear"], "undulate: swimming or crawling wave mode")),
+                ("wavelength", nr(0.15, 4.0, "undulate: travelling wave length in body lengths")),
+                ("amplitude", nr(0.0, 0.45, "undulate: lateral tail amplitude in body lengths")),
+                ("vertical_phase", n("undulate: vertical-to-horizontal wave phase lag (rad, default 1.51)")),
+                ("heading", nr(-60.0, 60.0, "undulate(sidewinding): oblique heading angle (deg)")),
+                ("ground_align", b("undulate: keep ventral body flush on y=0")),
+                ("head_stabilize", nr(0.0, 1.0, "undulate: head yaw counter-stabilisation fraction")),
+                ("head_bone", s("undulate: explicit head bone to counter-stabilise")),
+                ("fins", arr_of(16, obj_of(vec![("bone", s("Fin bone")), ("axis", axis("Oscillation axis")), ("deg", n("Sweep angle (deg)")), ("phase", n("Phase offset (0..1)"))], "Fin oscillation"), "undulate: pectoral/dorsal fin oscillation specs")),
+                // flap & glide fields.
+                ("wings", arr_of(specula_anim::gen::MAX_LIMBS, obj_of(vec![("upper", s("Upper wing bone")), ("lower", s("Optional forearm wing bone")), ("tip", s("Optional primary/tip bone")), ("side", nr(-1.0, 1.0, "+1 left / -1 right (inferred if omitted)"))], "Wing chain"), "flap/glide: wing chains [{upper, lower?, tip?, side?}] (auto-detected if omitted)")),
+                ("mass_kg", nr(0.002, 500.0, "flap/glide: body mass in kg for Pennycuick wingbeat frequency and cruise speed")),
+                ("wingspan", nr(0.05, 20.0, "flap: wingspan in metres")),
+                ("wing_area", nr(0.0005, 50.0, "flap: wing area in m^2")),
+                ("stroke", nr(0.0, 150.0, "flap: wingbeat stroke angle (deg)")),
+                ("recovery", en(&["flexed", "tip_reversal", "extended"], "flap: upstroke folding recovery style")),
+                ("fold", nr(0.0, 1.0, "flap: avian Z-fold wing tuck (0=flight, 1=folded)")),
+                ("dihedral", nr(-45.0, 45.0, "flap/glide: wing dihedral angle (deg)")),
+                ("bank", nr(-45.0, 45.0, "glide: soaring bank roll amplitude (deg)")),
+                ("pitch", nr(-45.0, 45.0, "flap/glide: body pitch angle (deg)")),
+                ("wrist_sweep", nr(0.0, 60.0, "glide: outer wing sweep angle (deg)")),
+                ("tip_flex", nr(0.0, 25.0, "glide: wingtip flex amplitude (deg)")),
+                ("tuck_legs", b("flap/glide: streamline legs backward in flight")),
+                ("tail", s("flap/glide: tail bone for pitch/bank trim")),
+                // expression fields.
+                ("preset", en(&["neutral", "happy", "angry", "surprised", "sad", "blink", "talk"], "expression: FACS bone-driven facial preset")),
+                ("intensity", nr(0.0, 1.5, "expression: AU intensity multiplier (0..1.5, default 1.0)")),
+                ("onset", nmin(0.0, "expression: envelope onset duration (s)")),
+                ("release", nmin(0.0, "expression: envelope release duration (s)")),
+                ("gaze", arr_of(2, nr(-35.0, 35.0, "Angle (deg)"), "expression: eye gaze [yaw_deg, pitch_deg]")),
+                ("jaw_deg", nr(0.0, 35.0, "expression: explicit jaw opening angle (deg)")),
+                ("syllables", nr(1.0, 32.0, "expression(talk): speech syllable count")),
+                // mechanism fields.
+                ("wheels", arr_of(16, obj_of(vec![("bone", s("Wheel bone")), ("radius", nr(0.0001, 1000.0, "Wheel radius (m)"))], "Rolling wheel"), "mechanism: rolling wheels [{bone, radius (m)}]")),
+                ("steer", obj_of(vec![("deg", nr(0.0, 80.0, "Max lock angle (deg)")), ("cycles", nr(1.0, 16.0, "Whole lock-to-lock cycles")), ("centre", n("Rear-axle Z (m)")), ("reference", n("Steered-axle Z ahead of centre (m)")), ("knuckles", str_arr(16, "Steering knuckle bones"))], "mechanism: Ackermann steering sweep")),
+                ("rotors", arr_of(16, obj_of(vec![("bone", s("Rotor bone")), ("axis", axis("Spin axis (x|y|z, default y)")), ("turns", nr(-64.0, 64.0, "Revolutions per clip (whole when looping)")), ("phase", nr(-1.0, 1.0, "Initial phase (turns)"))], "Spinning rotor"), "mechanism: spinning rotors [{bone, axis, turns, phase?}]")),
+                ("joints", arr_of(16, obj_of(vec![("bone", s("Joint bone")), ("axis", axis("Hinge axis (x|y|z, default x)")), ("from", nr(-360.0, 360.0, "Start angle (deg)")), ("to", nr(-360.0, 360.0, "Peak angle (deg)")), ("cycles", nr(0.5, 16.0, "Cycles per clip")), ("phase", nr(-1.0, 1.0, "Phase offset")), ("wave", en(&["cosine", "sine", "ramp"], "Waveform"))], "Articulated hinge"), "mechanism: articulated hinges [{bone, axis, from (deg), to (deg), cycles?, phase?, wave?}]")),
+                ("pistons", arr_of(16, obj_of(vec![("barrel", s("Cylinder barrel bone")), ("rod", s("Child piston rod bone")), ("target", s("Anchor target bone")), ("pin", arr_of(3, n("Coordinate (m)"), "Optional rest pin [x,y,z] (m)")), ("stroke", arr_of(2, n("Length (m)"), "Optional [min, max] stroke (m)"))], "Hydraulic piston IK"), "mechanism: hydraulic cylinders [{barrel, rod, target, pin?, stroke?}]")),
+                // hover, swing, leap, collapse, keys, pose, recoil, breathe, chain fields.
+                ("bob", nr(0.0, 2.0, "hover/flap/glide: vertical bob amplitude (m)")),
+                ("drift", n("hover: horizontal figure-8 drift (m)")),
+                ("cycles", nr(0.0, 32.0, "undulate/flap/glide/hover: cycles per clip")),
+                ("bones", str_arr(32, "undulate/chain: ordered bone list (alias for chain)")),
+                ("chain", Json::obj([("anyOf", Json::arr([str_arr(32, "undulate/chain: ordered bone list"), obj_of(vec![("bones", str_arr(32, "Trailing chain bones")), ("deg", n("Wave angle (deg)")), ("roll", n("Roll angle (deg)")), ("delay", n("Per-bone phase delay")), ("trail", n("Trailing lean (deg)"))], "hover: trailing wave chain")])), ("description", Json::from("undulate/chain: bone name list; hover: trailing wave object {bones, deg, roll, delay, trail}"))])),
+                ("source", s("chain: earlier clip name driving secondary spring motion")),
+                ("stiffness", n("chain: spring stiffness")),
+                ("damping", n("chain/recoil: damping ratio")),
+                ("gravity", n("chain: downward gravity pull")),
+                ("pose", Json::obj([("type", Json::from("object")), ("description", Json::from("pose/recoil: map of {bone: {rot?: [x,y,z] deg, move?: [x,y,z] m, scale?: n|[x,y,z]}}"))])),
+                ("windup", nr(0.0, 1.0, "swing: windup phase fraction of duration (default 0.35)")),
+                ("strike", nr(0.01, 1.0, "swing: strike phase fraction of duration (default 0.15)")),
+                ("hold", nr(0.0, 1.0, "swing: impact hold phase fraction of duration (default 0.1)")),
+                ("event", s("swing: event name fired at strike impact (default \"hit\")")),
+                ("windup_pose", Json::obj([("type", Json::from("object")), ("description", Json::from("swing: windup bone pose map"))])),
+                ("strike_pose", Json::obj([("type", Json::from("object")), ("description", Json::from("swing: strike/impact bone pose map"))])),
+                ("keys", arr_of(specula_anim::gen::MAX_POSE_KEYS, obj_of(vec![("time", nmin(0.0, "Key time (s)")), ("pose", Json::obj([("type", Json::from("object"))]))], "Timed pose key"), "keys: timed bone pose list [{time (s), pose}]")),
+                ("interp", en(&["step", "linear", "cubic"], "keys: pose interpolation mode")),
+                ("height", n("leap: ballistic jump apex height (m)")),
+                ("reach", n("collapse(topple): forward arm reach angle (deg)")),
+                ("attack", n("recoil: snap-in attack time (s)")),
+                ("frequency", n("recoil: spring oscillation frequency (Hz)")),
+                ("deg", n("breathe: chest pitch amplitude (deg)")),
+                ("scale", n("breathe: ribcage swell factor")),
+                ("breaths", n("breathe: breaths per loop")),
+            ]),
+        ),
+    ])
+}
+
 pub fn definitions() -> Vec<ToolDef> {
     let schema = |props: Vec<(&str, Json)>, required: &[&str]| {
         Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr(required.iter().map(|r| Json::from(*r))))])
     };
     let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
     let recipe = |d: &str| t("string", d);
+    let seed = || {
+        Json::obj([
+            ("type", Json::from("integer")),
+            ("minimum", Json::from(0)),
+            ("maximum", Json::from(crate::world::MAX_MODEL_SEED)),
+            ("description", Json::from("Optional model seed (0..=1000000, matching model_build's seed) to look up a seeded build directly from cache")),
+        ])
+    };
     let entity = || {
         vec![
             ("id", t("integer", "The entity's id")),
@@ -286,11 +443,13 @@ pub fn definitions() -> Vec<ToolDef> {
                           whether each is the recipe's own or a world anim asset) and graphs (parameters with types and \
                           ranges, layers with states and transitions, IK solvers), plus problems with the world's anim \
                           assets for it. Give 'clip' or 'graph' to get that one as JSON (bounded; anim_set takes the same \
-                          form). The model must be built (an entity uses it, or call model_build first)."
+                          form). The model must be built (an entity uses it, or call model_build first; pass 'seed' to match \
+                          a seeded model_build directly)."
                 .into(),
             input_schema: schema(
                 vec![
                     ("recipe", recipe("The model: a recipe path under the assets root (\"recipes/shambler.json\") or a .glb/.gltf")),
+                    ("seed", seed()),
                     ("clip", t("string", "Return this clip as JSON")),
                     ("graph", t("string", "Return this graph as JSON")),
                 ],
@@ -303,47 +462,20 @@ pub fn definitions() -> Vec<ToolDef> {
                           entity at /anims/<recipe stem>/clips/<name> or .../graphs/<name>, tagged anim_asset), journaled \
                           under you, claim-checked (claim /anims/<stem> to own a model's animation), saved with the world \
                           and undone with world_undo. Same-named clips and graphs replace the recipe's own for every \
-                          entity of that model at once; new ones add. Validated against the built anim set (errors give \
-                          a path and code); without a built model only the structure is checked. \
-                          clip: a keyed clip {duration, loop, distance, tracks: [{bone, channel: rotation|translation|scale, \
-                          interp, times, values}], events, gait?} or a generator spec {kind, duration?, ...}: kinds gait (walk/run \
-                          cycles; required: kind, duration [s], stride [m per full cycle, 0..50, e.g. 1.2 for human walk] \
-                          [duration/stride optional when froude given], and \"body\": \"auto\" [finds hips/pelvis/thorax/spine/\
-                          legs/arms by bone names; 2-, 3- and 4-segment IK legs] or explicit pelvis + legs [{thigh, shin, foot?, \
-                          phase}]; optional: duty/duties [0.2..0.9, default 0.6], pattern: lateral_walk|trot|pace|canter|\
-                          transverse_gallop|rotary_gallop|bound|sprawl_walk|biped_walk|biped_run|hop|tripod|tetrapod|wave|spider, \
-                          style: human_walk|human_run|stairs|turn [measured Nuckols H10 human curves; turn uses turn_deg in-place \
-                          pivot], froude, foot_posture: auto|plantigrade|digitigrade|unguligrade, arms: [{upper, fore, phase, swing, \
-                          bend, adduct?}], spine_flex, spine_lateral, clear, lift, bounce, sway, roll, twist, lean, nod, limp, crouch, \
-                          footstep), idle (standing; omits stride), undulate (travelling-wave swim/crawl: bones/chain, mode: \
-                          anguilliform|subcarangiform|carangiform|thunniform|lateral_undulation|concertina|sidewinding|rectilinear, \
-                          duration, amplitude, wavelength, speed/distance, fins?), flap (powered wingbeat: wings or body:\"auto\", \
-                          mass_kg/wingspan_m/wing_area_m2 or duration, stroke_deg, recovery: flexed|tip_reversal|extended, fold: 0..1), \
-                          glide (soaring/banking: wings or body:\"auto\", bank_deg, pitch_deg, fold), expression (FACS bone-driven \
-                          face: preset: neutral|happy|angry|surprised|sad|blink|talk, duration, intensity, rate), mechanism (exact \
-                          rigid kinematics: wheels [{bone, radius}], distance, steer {deg, cycles, centre, reference, knuckles}, \
-                          rotors [{bone, axis, turns}], joints [{bone, axis, from, to, cycles}], pistons [{barrel, rod, target, pin?}]), \
-                          hover, swing (windup_pose/strike_pose), leap, collapse (topple/crumble/scatter/fade), \
-                          keys (keys: [{time, pose: {bone: {rot: [x,y,z] deg, move, scale}}}], interp), pose (one held pose), \
-                          recoil (pose, attack, frequency, damping: hit reactions for additive layers), breathe, wobble, chain \
-                          (secondary motion: source clip + bones, stiffness, damping, gravity: tails, shrouds, cloth strips). \
-                          graph: {params: {name: float{min,max,default}|bool|trigger|enum{values}|vec3}, nodes: {name: \
-                          node}, states: {name: clip | {play: node, speed, match_speed: param, root_motion, ik: {solver: \
-                          weight}, on_enter}}, entry, transitions: [{from: state|[states]|\"*\", to, when: \"speed > 0.1 and \
-                          !hit\", exit: phase|\"end\", blend: s, keep_phase}], layers: [{name, mode: override|additive, \
-                          weight, mask, states, transitions}], ik: [{kind: feet (legs, pelvis, max_step, max_drop) | \
-                          two_bone (chain, target: vec3 param) | look_at (bones, target, limit), weight}], limits: {bone: \
-                          {x: [lo, hi] deg}}, feet: [bones]}. Nodes: a clip, {clip, speed}, {blend1d: param, points: [[x, \
-                          node]...]}, {blend2d: [px, py], points: [[[x, y], node]...]}, {base, add, weight} (additive), \
-                          {external: true} (a pose from outside: ragdolls). patch: a merge patch on the graph as it is now. \
-                          delete: true removes the world's version (the recipe's own, if any, plays again)."
+                          entity of that model at once; new ones add. Validated against the built anim set (pass 'seed' to \
+                          match a seeded model_build; without a built model only the structure is checked). \
+                          clip: keyed clip or generator spec — see clip.properties for all 17 generator kinds and typed fields \
+                          (gait required: kind, duration [s], stride [m per full cycle, omitted by idle], body:\"auto\" or pelvis+legs). \
+                          graph: {params, nodes, states, entry, transitions, layers, ik, limits, feet}. \
+                          patch: RFC 7386 merge patch on the graph as it is now. delete: true removes the world's version."
                 .into(),
             input_schema: schema(
                 vec![
                     ("recipe", recipe("The model the clip or graph is for (\"recipes/shambler.json\")")),
+                    ("seed", seed()),
                     ("name", t("string", "The clip's or graph's name (an identifier)")),
-                    ("clip", t("object", "A keyed clip or a generator spec (e.g. gait: {\"kind\":\"gait\",\"duration\":1.0,\"stride\":1.2,\"body\":\"auto\"}; stride is meters per full cycle, required for gait and omitted by idle; see the description)")),
-                    ("graph", t("object", "A whole graph (see the description)")),
+                    ("clip", clip_schema()),
+                    ("graph", t("object", "A whole graph: {params, nodes, states, entry, transitions, layers, ik, limits, feet}")),
                     ("patch", t("object", "A JSON merge patch on the graph as it is now (null removes a key)")),
                     ("delete", t("boolean", "true: remove the world's version")),
                     ("expect_version", t("integer", "Only if the asset entity is still at this version (another agent hasn't changed it)")),
@@ -389,7 +521,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 .into(),
             input_schema: schema(
                 {
-                    let mut p = vec![("recipe", recipe("The model to check (or give the entity)"))];
+                    let mut p = vec![("recipe", recipe("The model to check (or give the entity)")), ("seed", seed())];
                     p.extend(entity());
                     p.extend([
                         ("graph", t("string", "The graph whose states to check (default \"creature\")")),
@@ -597,8 +729,8 @@ impl Engine {
     pub(crate) fn anim_call(&mut self, call: AnimCall, w: Writer, tick: u64) -> ToolOutput {
         let _z = profile::zone("anim_tool");
         match call {
-            AnimCall::Get { source, clip, graph } => self.anim_get(&source, clip.as_deref(), graph.as_deref()),
-            AnimCall::Set { source, name, what, expect_version } => self.anim_set(&source, &name, what, expect_version, w, tick),
+            AnimCall::Get { source, seed, clip, graph } => self.anim_get(&source, seed, clip.as_deref(), graph.as_deref()),
+            AnimCall::Set { source, seed, name, what, expect_version } => self.anim_set(&source, seed, &name, what, expect_version, w, tick),
             AnimCall::State { key, time_s, window_s } => self.anim_state(&key, time_s, window_s),
             // Step jobs (see `anim_steps`), started by `Engine::handle`.
             AnimCall::Check { .. } | AnimCall::Filmstrip { .. } => error("internal", "anim_check and anim_filmstrip run as step jobs"),
@@ -606,11 +738,11 @@ impl Engine {
     }
 
     /// The build and anim set of a model source (an entity's when one uses it, else built now
-    /// if the build cache has it).
-    fn anim_source(&mut self, source: &str) -> Result<Source, ToolOutput> {
+    /// if the build cache has it). Pass `seed` to match a seeded `model_build` directly.
+    fn anim_source(&mut self, source: &str, seed: Option<u64>) -> Result<Source, ToolOutput> {
         let lib = self.library.lock();
-        if let Some(h) = lib.handle_for_source(source) {
-            let built = Arc::clone(lib.built(h).expect("handle_for_source has a build"));
+        if let Some(h) = lib.handle_for_source_seed(source, seed) {
+            let built = Arc::clone(lib.built(h).expect("handle_for_source_seed has a build"));
             let set = lib.anim_set(h).ok_or_else(|| error("not_rigged", format!("{source} has no rig: nothing to animate")))?;
             let problems = lib.anim_overlay_problems(h);
             return Ok(Source { built, set, problems });
@@ -619,7 +751,8 @@ impl Engine {
         // On the engine thread. A source the library knows (an entity uses it, or a request
         // worked it out) is requested without the disk. One it does not know is requested the
         // old way, which reads its folder here: the answer never depends on a worker.
-        let spec = world::ModelSpec::new(source);
+        let mut spec = world::ModelSpec::new(source);
+        spec.seed = seed;
         let requested = {
             let mut library = self.library.lock();
             match library.request_known(&spec) {
@@ -671,8 +804,8 @@ impl Engine {
         }
     }
 
-    fn anim_get(&mut self, source: &str, clip: Option<&str>, graph: Option<&str>) -> ToolOutput {
-        let src = match self.anim_source(source) {
+    fn anim_get(&mut self, source: &str, seed: Option<u64>, clip: Option<&str>, graph: Option<&str>) -> ToolOutput {
+        let src = match self.anim_source(source, seed) {
             Ok(s) => s,
             Err(e) => return e,
         };
@@ -767,7 +900,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn anim_set(&mut self, source: &str, name: &str, what: SetWhat, expect_version: Option<u64>, w: Writer, tick: u64) -> ToolOutput {
+    fn anim_set(&mut self, source: &str, seed: Option<u64>, name: &str, what: SetWhat, expect_version: Option<u64>, w: Writer, tick: u64) -> ToolOutput {
         let kind = match &what {
             SetWhat::Clip(_) => "clip",
             SetWhat::Delete => {
@@ -795,7 +928,7 @@ impl Engine {
             SetWhat::Patch(p) => {
                 let base = match existing.and_then(|id| self.world.get(id)).and_then(|e| eanim::asset_of(e).ok().map(|a| a.data.clone())) {
                     Some(d) => d,
-                    None => match self.anim_source(source).ok().and_then(|s| s.set.graph(name).map(|g| g.source.clone())) {
+                    None => match self.anim_source(source, seed).ok().and_then(|s| s.set.graph(name).map(|g| g.source.clone())) {
                         Some(d) => d,
                         None => return error("unknown_graph", format!("no graph '{name}' for {source} to patch (give 'graph' to write a new one)")),
                     },
@@ -812,7 +945,7 @@ impl Engine {
         let mut warnings: Vec<String> = Vec::new();
         let mut summary = Json::Null;
         if let Some(d) = &data {
-            match self.anim_source(source) {
+            match self.anim_source(source, seed) {
                 Ok(src) => {
                     let mut assets = self.library.lock().anim_assets_for(source).cloned().unwrap_or_default();
                     let list = if kind == "clip" { &mut assets.clips } else { &mut assets.graphs };
@@ -1269,5 +1402,141 @@ mod tests {
         let long = format!("{}/x.json", "d".repeat(300));
         assert!(folder_of(&long).chars().count() <= crate::world::MAX_NAME_CHARS && folder_of(&long).ends_with("x.json"));
         assert!(crate::world::validate_name(&folder_of("a\\b/ c.json ")).is_ok());
+    }
+
+    #[test]
+    fn anim_tools_accept_optional_seed_and_reject_invalid_combinations() {
+        let ok = |name: &str, a: &str| parse(name, &Json::parse(a).unwrap()).expect("anim tool").unwrap_or_else(|e| panic!("{name} {a}: {e}"));
+        let bad = |name: &str, a: &str| parse(name, &Json::parse(a).unwrap()).expect("anim tool").err().unwrap_or_else(|| panic!("{name} {a} should fail"));
+        assert!(matches!(ok("anim_get", r#"{"recipe": "models/grey_wolf.kind.json", "seed": 7}"#), AnimCall::Get { seed: Some(7), .. }));
+        assert!(matches!(ok("anim_get", r#"{"recipe": "models/grey_wolf.kind.json"}"#), AnimCall::Get { seed: None, .. }));
+        assert!(matches!(ok("anim_check", r#"{"recipe": "models/grey_wolf.kind.json", "seed": 7}"#), AnimCall::Check { seed: Some(7), .. }));
+        assert!(matches!(ok("anim_check", r#"{"recipe": "models/grey_wolf.kind.json"}"#), AnimCall::Check { seed: None, .. }));
+        assert!(matches!(ok("anim_set", r#"{"recipe": "models/grey_wolf.kind.json", "seed": 7, "name": "pose1", "clip": {"kind": "pose", "pose": {}}}"#), AnimCall::Set { seed: Some(7), .. }));
+        assert!(bad("anim_get", r#"{"recipe": "r.json", "seed": 1000001}"#).contains("seed"));
+        assert!(bad("anim_check", r#"{"id": 3, "seed": 7}"#).contains("seed"));
+    }
+
+    #[test]
+    fn anim_set_clip_schema_is_structured_and_bounded() {
+        let mut defs = definitions();
+        crate::bounds::add_to_schemas(&mut defs);
+        let anim_set = defs.into_iter().find(|d| d.name == "anim_set").expect("anim_set");
+        assert!(anim_set.description.len() < 2048, "anim_set description trimmed from prose blob: {} bytes", anim_set.description.len());
+        let clip = anim_set.input_schema.get("properties").and_then(|p| p.get("clip")).expect("clip property");
+        assert_eq!(clip.get("type").and_then(Json::as_str), Some("object"));
+        let props = clip.get("properties").expect("structured clip.properties");
+        let kind_enum: Vec<&str> = props
+            .get("kind")
+            .and_then(|k| k.get("enum"))
+            .and_then(Json::as_array)
+            .expect("kind enum")
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        for &k in specula_anim::gen::KINDS {
+            assert!(kind_enum.contains(&k), "missing generator kind '{k}' from clip.properties.kind.enum");
+        }
+        assert!(kind_enum.contains(&"clip"), "keyed clip kind listed");
+        for field in [
+            "duration", "loop", "rate", "distance", "tracks", "events", "wobble",
+            "body", "pelvis", "spine", "head", "legs", "arms", "stride", "froude", "pattern", "style", "duty", "duties", "foot_posture",
+            "mode", "wavelength", "amplitude", "fins",
+            "wings", "mass_kg", "wingspan", "wing_area", "stroke", "recovery", "fold", "bank", "pitch", "dihedral",
+            "preset", "intensity", "onset", "release", "gaze", "jaw_deg", "syllables",
+            "wheels", "steer", "rotors", "joints", "pistons",
+            "bob", "drift", "bones", "chain", "source", "stiffness", "damping", "gravity",
+            "pose", "windup", "strike", "hold", "event", "windup_pose", "strike_pose", "keys", "interp", "height", "reach", "attack", "frequency", "deg", "scale", "breaths",
+        ] {
+            assert!(props.get(field).is_some(), "missing structured clip property '{field}'");
+        }
+        // Representative calls across generator kinds pass bounds checking cleanly.
+        for sample in [
+            r#"{"recipe": "r.json", "name": "walk", "clip": {"kind": "gait", "duration": 1.0, "stride": 1.2, "body": "auto"}}"#,
+            r#"{"recipe": "r.json", "name": "smile", "clip": {"kind": "expression", "preset": "happy", "duration": 1.0, "intensity": 0.9, "gaze": [10, 0]}}"#,
+            r#"{"recipe": "r.json", "name": "spin", "clip": {"kind": "mechanism", "duration": 1.0, "rotors": [{"bone": "blade", "axis": "y", "turns": 4}]}}"#,
+            r#"{"recipe": "r.json", "name": "soar", "clip": {"kind": "glide", "duration": 2.0, "wings": [{"upper": "wing_l"}], "bank": 15}}"#,
+            r#"{"recipe": "r.json", "name": "swim", "clip": {"kind": "undulate", "duration": 1.2, "mode": "carangiform", "chain": ["spine_0", "spine_1", "tail"]}}"#,
+            r#"{"recipe": "r.json", "name": "float", "clip": {"kind": "hover", "duration": 2.0, "chain": {"bones": ["tail_0", "tail_1"], "deg": 12}}}"#,
+        ] {
+            let v = Json::parse(sample).unwrap();
+            crate::bounds::check_args(&anim_set, &v).unwrap_or_else(|e| panic!("sample rejected by bounds: {sample}: {}", e.message));
+        }
+    }
+
+    #[test]
+    fn seeded_anim_lookup_hits_cached_model_without_cache_miss() {
+        let dir = std::env::temp_dir().join(format!("specula-anim-seed-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("style.json"), crate::models::MINIMAL_STYLE_HINT).unwrap();
+        let wolf = specula_exemplaria::library::entry("grey_wolf").expect("grey_wolf").text;
+        std::fs::write(dir.join("models/grey_wolf.kind.json"), wolf).unwrap();
+
+        // Pure CPU Library check (runs even without Vulkan): seed 7 hits cache directly, while
+        // default seed (None) has its own independent cache slot.
+        let mut lib = crate::models::Library::new(&dir, None);
+        let spec7 = crate::world::ModelSpec { seed: Some(7), ..crate::world::ModelSpec::new("models/grey_wolf.kind.json") };
+        let spec_default = crate::world::ModelSpec::new("models/grey_wolf.kind.json");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let built7 = loop {
+            match lib.request(&spec7).unwrap() {
+                crate::models::BuildRequest::Ready(b, _) => break b,
+                crate::models::BuildRequest::Pending(_) => {
+                    assert!(std::time::Instant::now() < deadline, "seeded build timed out");
+                    let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
+                }
+            }
+        };
+        // Immediate follow-up with seed=7 hits the cached build with zero Pending cache-miss.
+        let hit7 = lib.request_known(&spec7).expect("known recipe").unwrap();
+        match hit7 {
+            crate::models::BuildRequest::Ready(b, cached) => {
+                assert!(cached && b.id == built7.id, "seed 7 must hit cached build directly");
+            }
+            crate::models::BuildRequest::Pending(_) => panic!("spurious model_building cache-miss for seed 7"),
+        }
+        // Default seed (None) parity: builds independently without colliding with seed 7.
+        let built_default = loop {
+            match lib.request(&spec_default).unwrap() {
+                crate::models::BuildRequest::Ready(b, _) => break b,
+                crate::models::BuildRequest::Pending(_) => {
+                    assert!(std::time::Instant::now() < deadline, "default-seed build timed out");
+                    let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
+                }
+            }
+        };
+        assert_ne!(built7.id, built_default.id, "seed 7 and default seed keep distinct cached builds");
+        assert_eq!(lib.handle_for_source_seed("models/grey_wolf.kind.json", Some(7)), None);
+
+        // Full Engine anim_get / anim_check / anim_set round-trip when Vulkan is available.
+        if specula_gpu::is_available() {
+            if let Ok(gpu) = specula_gpu::Gpu::new(&specula_gpu::GpuOptions { validation: specula_gpu::Validation::Auto, ..Default::default() }) {
+                let mut e = Engine::new(gpu, &dir.join("captures"), crate::models::Library::new(&dir, None)).expect("engine");
+                // Pre-build seed 7 only (no entity spawned, default seed NOT built).
+                loop {
+                    let ready = {
+                        let mut l = e.library.lock();
+                        let r = l.request(&spec7).unwrap();
+                        if matches!(r, crate::models::BuildRequest::Pending(_)) {
+                            let _ = l.finish(Some(std::time::Duration::from_millis(50)));
+                        }
+                        matches!(r, crate::models::BuildRequest::Ready(_, _))
+                    };
+                    if ready {
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "engine seed-7 build timed out");
+                }
+                let get7 = e.anim_get("models/grey_wolf.kind.json", Some(7), None, None);
+                assert!(!get7.is_error, "anim_get with seed=7 must hit cache: {:?}", get7.content);
+                let check7 = anim_steps::CheckJob::new(&mut e, Some("models/grey_wolf.kind.json".into()), Some(7), None, "creature", None, None, Vec::new(), None, 40);
+                assert!(check7.is_ok(), "anim_check with seed=7 must hit cache with zero model_building");
+                // Without seed (None), default-seed build was never triggered so it cleanly starts pending.
+                let miss_default = e.anim_get("models/grey_wolf.kind.json", None, None, None);
+                assert!(miss_default.is_error && format!("{:?}", miss_default.content).contains("model_building"), "default seed stays independent: {:?}", miss_default.content);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

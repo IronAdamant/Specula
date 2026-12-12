@@ -437,7 +437,7 @@ mod tests {
         let tree = schema(Some("tree")).unwrap();
         assert_eq!(
             tree.get("line").and_then(|v| v.as_str()),
-            Some("tree: height, dbh, crown_depth, crown_radius; may take crown, orders, pipe, lean, spread, flare, flare_height, leaves, materials")
+            Some("tree: height, dbh, crown_depth, crown_radius; may take crown, orders, pipe, lean, spread, flare, flare_height, leaves, materials, colors")
         );
     }
 

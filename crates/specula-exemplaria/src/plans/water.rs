@@ -127,12 +127,20 @@ static ROLES: [RoleDef; 3] = [
     RoleDef { name: "bed", hint: "#5a564e", about: "riverbed, rocky bank or cliff headwall" },
 ];
 
-static OPTIONS: [OptionDef; 1] = [OptionDef {
-    name: "form",
-    values: &["lake", "coastal", "storm", "river", "waterfall"],
-    default: "lake",
-    about: "water body archetype",
-}];
+static OPTIONS: [OptionDef; 2] = [
+    OptionDef {
+        name: "form",
+        values: &["lake", "coastal", "storm", "river", "waterfall"],
+        default: "lake",
+        about: "water body archetype",
+    },
+    OptionDef {
+        name: "skirt",
+        values: &["slab", "thin", "none"],
+        default: "slab",
+        about: "vertical base skirt thickness: slab (default closed pedestal), thin (0.15-0.2 m lip), or none (open water/headwall sheet)",
+    },
+];
 
 impl Plan for Water {
     fn name(&self) -> &'static str {
@@ -177,6 +185,7 @@ impl Plan for Water {
         let drop_h = s.get("drop_height");
         let bft = s.get("beaufort");
         let form = s.option("form");
+        let skirt = s.option("skirt");
 
         w.category("water");
         let _ = w.material("foam")?;
@@ -184,29 +193,29 @@ impl Plan for Water {
 
         let st = sea_state(wind, fetch);
         let flow_v = manning_velocity(cw, depth, slope, mn);
-        let (wave_h, wave_t, flow_speed, preset_code, preset_name) = match form {
+        let (wave_h, wave_t, flow_speed, preset_code, preset_name, skirt_depth, surface_base_y) = match form {
             "coastal" => {
-                write_sea(w, span, cw, depth, st, ["#184f6e", "#267294", "#dff0f6"])?;
-                (st.hs, st.tp, st.phase_speed, 2.0, "preset:lake")
+                let (sd, sy) = write_sea(w, span, cw, depth, st, ["#184f6e", "#267294", "#dff0f6"], skirt)?;
+                (st.hs, st.tp, st.phase_speed, 2.0, "preset:lake", sd, sy)
             }
             "storm" => {
-                write_sea(w, span, cw, depth, st, ["#11283c", "#1d4460", "#ebf4f8"])?;
-                (st.hs, st.tp, st.phase_speed, 3.0, "preset:murk")
+                let (sd, sy) = write_sea(w, span, cw, depth, st, ["#11283c", "#1d4460", "#ebf4f8"], skirt)?;
+                (st.hs, st.tp, st.phase_speed, 3.0, "preset:murk", sd, sy)
             }
             "river" => {
-                write_river(w, span, cw, depth, slope, flow_v, s.seed.unwrap_or(0))?;
-                (st.hs.min(0.18), st.tp.min(1.5), flow_v, 4.0, "preset:lake")
+                let (sd, sy) = write_river(w, span, cw, depth, slope, flow_v, s.seed.unwrap_or(0), skirt)?;
+                (st.hs.min(0.18), st.tp.min(1.5), flow_v, 4.0, "preset:lake", sd, sy)
             }
             "waterfall" => {
                 let (throw_m, impact_v, seq_ratio) = waterfall_jump(flow_v, drop_h, depth);
-                write_waterfall(w, span, cw, depth, drop_h, flow_v, throw_m, seq_ratio)?;
+                let (sd, sy) = write_waterfall(w, span, cw, depth, drop_h, flow_v, throw_m, seq_ratio, skirt)?;
                 w.fact("throw_m", throw_m, "m");
                 w.fact("sequent_depth_ratio", seq_ratio, "ratio");
-                (0.25 * drop_h.min(2.0), (2.0 * drop_h / GRAVITY).sqrt(), impact_v, 5.0, "preset:lake")
+                (0.25 * drop_h.min(2.0), (2.0 * drop_h / GRAVITY).sqrt(), impact_v, 5.0, "preset:lake", sd, sy)
             }
             _ => {
-                write_sea(w, span, cw, depth, st, ["#1f5f72", "#318094", "#cce4ea"])?;
-                (st.hs, st.tp, st.phase_speed, 1.0, "preset:lake")
+                let (sd, sy) = write_sea(w, span, cw, depth, st, ["#1f5f72", "#318094", "#cce4ea"], skirt)?;
+                (st.hs, st.tp, st.phase_speed, 1.0, "preset:lake", sd, sy)
             }
         };
 
@@ -215,11 +224,13 @@ impl Plan for Water {
         w.fact("flow_speed_m_s", flow_speed, "m/s");
         w.fact("water_preset", preset_code, preset_name);
         w.fact("beaufort", bft, "Bft");
+        w.fact("skirt_depth", skirt_depth, "m");
+        w.fact("placement_y_offset", if surface_base_y == 0.0 { 0.0 } else { -surface_base_y }, "m");
         Ok(())
     }
 }
 
-fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, palette: [&str; 3]) -> Result<(), Error> {
+fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, palette: [&str; 3], skirt: &str) -> Result<(f64, f64), Error> {
     let [trough_hex, mid_hex, foam_hex] = palette;
     let swell_amp = (0.5 * st.hs).clamp(0.012, 4.0);
     let chop_amp = (0.22 * st.hs).clamp(0.005, 1.8);
@@ -227,13 +238,18 @@ fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, p
     let chop_scale = (st.wavelength * 0.1).clamp(0.8, span * 0.35);
     let foam_lo = (swell_amp * (1.22 - 8.5 * st.whitecap).clamp(0.26, 1.25)).max(0.02);
     let slab_depth = depth.clamp(0.5, 2.5);
+    let (surface_y, skirt_depth) = match skirt {
+        "none" => (0.0, 0.0),
+        "thin" => (0.15, 0.15),
+        _ => (slab_depth, slab_depth),
+    };
 
     let g = Json::obj([
         ("op", Json::from("terrain")),
         ("size", Json::arr([m(span), m(width)])),
         ("samples", Json::arr([Json::from(33), Json::from(33)])),
-        ("base", m(slab_depth)),
-        ("depth", m(slab_depth)),
+        ("base", m(surface_y)),
+        ("depth", m(skirt_depth)),
         (
             "layers",
             Json::arr([
@@ -245,15 +261,17 @@ fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, p
         (
             "splat",
             Json::arr([
-                splat("trough", trough_hex, [0.0, 90.0], [-20.0, slab_depth - 0.1 * swell_amp], 0.35),
-                splat("swell", mid_hex, [0.0, 90.0], [slab_depth - 0.25 * swell_amp, slab_depth + foam_lo], 0.35),
-                splat("whitecap", foam_hex, [0.0, 90.0], [slab_depth + foam_lo * 0.78, 80.0], 0.25),
+                splat("trough", trough_hex, [0.0, 90.0], [-20.0, surface_y - 0.1 * swell_amp], 0.35),
+                splat("swell", mid_hex, [0.0, 90.0], [surface_y - 0.25 * swell_amp, surface_y + foam_lo], 0.35),
+                splat("whitecap", foam_hex, [0.0, 90.0], [surface_y + foam_lo * 0.78, 80.0], 0.25),
             ]),
         ),
     ]);
-    w.generated("surface", "water", g, Vec::new())
+    w.generated("surface", "water", g, Vec::new())?;
+    Ok((skirt_depth, surface_y))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_river(
     w: &mut Writing,
     span: f64,
@@ -262,7 +280,8 @@ fn write_river(
     slope: f64,
     flow_v: f64,
     seed: u64,
-) -> Result<(), Error> {
+    skirt: &str,
+) -> Result<(f64, f64), Error> {
     let width = cw.clamp(1.0, span * 0.35);
     let incision = (depth * 2.4).clamp(1.0, 6.0);
     let drop = (span * slope).clamp(0.4, 18.0);
@@ -270,13 +289,18 @@ fn write_river(
     let wavelength = (width * 7.5).clamp(span * 0.55, span * 1.6);
     let amp = (width * 0.85).min(span * 0.16);
     let base = incision + 1.0;
+    let skirt_depth = match skirt {
+        "none" => 0.0,
+        "thin" => 0.2,
+        _ => 1.5,
+    };
 
     let bed = Json::obj([
         ("op", Json::from("terrain")),
         ("size", Json::arr([m(span), m(span)])),
         ("samples", Json::arr([Json::from(49), Json::from(49)])),
         ("base", m(base)),
-        ("depth", m(1.5)),
+        ("depth", m(skirt_depth)),
         ("layers", Json::arr([Json::obj([("kind", Json::from("fbm")), ("scale", m(span * 0.35)), ("octaves", Json::from(3)), ("amplitude", m(0.75))])])),
         (
             "shaper",
@@ -352,7 +376,7 @@ fn write_river(
             Vec::new(),
         )?;
     }
-    Ok(())
+    Ok((skirt_depth, base))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -365,14 +389,20 @@ fn write_waterfall(
     crest_v: f64,
     throw_m: f64,
     seq_ratio: f64,
-) -> Result<(), Error> {
+    skirt: &str,
+) -> Result<(f64, f64), Error> {
     let width = cw.clamp(1.0, span * 0.45);
+    let skirt_depth = match skirt {
+        "none" => 0.0,
+        "thin" => 0.2,
+        _ => 2.0,
+    };
     let cliff = Json::obj([
         ("op", Json::from("terrain")),
         ("size", Json::arr([m(span), m(span)])),
         ("samples", Json::arr([Json::from(33), Json::from(33)])),
         ("base", m(0.0)),
-        ("depth", m(2.0)),
+        ("depth", m(skirt_depth)),
         ("layers", Json::arr([Json::obj([("kind", Json::from("fbm")), ("scale", m(span * 0.3)), ("octaves", Json::from(2)), ("amplitude", m(0.45))])])),
         (
             "shaper",
@@ -464,7 +494,8 @@ fn write_waterfall(
             Json::obj([("op", Json::from("color")), ("color", Json::from("#eef6fa"))]),
         ],
         Vec::new(),
-    )
+    )?;
+    Ok((skirt_depth, 0.0))
 }
 
 fn splat(name: &str, color: &str, slope: [f64; 2], height: [f64; 2], soft: f64) -> Json {

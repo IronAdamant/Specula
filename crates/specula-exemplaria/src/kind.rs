@@ -38,6 +38,8 @@ pub const MAX_TEXT: usize = 400;
 pub const MAX_ENTRIES: usize = 64;
 /// The most roles a kind uses: each is a draw call (ASSET_STUDIO.md: six materials a model).
 pub const MAX_ROLES: usize = 4;
+/// The most explicit per-role colour overrides a kind copy may carry.
+pub const MAX_COLOR_OVERRIDES: usize = 32;
 /// The most triangles a level may name.
 pub const MAX_LEVEL_TRIANGLES: u32 = 200_000;
 /// The levels a kind may name.
@@ -49,7 +51,7 @@ pub const LEVELS_NOT_BUILT: &[&str] = &["mid", "crowd", "far"];
 /// one stays at a tenth of its mean or more.
 pub const MAX_SPREAD: f64 = 0.36;
 /// A kind file's own top-level fields (anything else with a string value is a plan's option).
-pub const FIELDS: &[&str] = &["kind", "name", "plan", "about", "aliases", "base", "licence", "from", "taken", "size", "numbers", "vary", "roles", "motion", "levels"];
+pub const FIELDS: &[&str] = &["kind", "name", "plan", "about", "aliases", "base", "licence", "from", "taken", "size", "numbers", "vary", "roles", "colors", "use_kind_colors", "motion", "levels"];
 /// The engine's licence, which every entry of the library carries.
 pub const LICENCE: &str = "MIT OR Apache-2.0";
 
@@ -168,6 +170,11 @@ pub struct Kind {
     pub vary: BTreeMap<String, Vary>,
     /// Role → hint colour (`#rrggbb`).
     pub roles: BTreeMap<String, String>,
+    /// Explicit per-role colour overrides (`#rrggbb` or a `style.json` palette/material preset).
+    pub colors: BTreeMap<String, String>,
+    /// When `true`, bake each role's natural `.kind.json` / plan hex hint into recipe vertex/palette
+    /// colours while keeping `style.json` material finish.
+    pub use_kind_colors: bool,
     pub motion: BTreeMap<String, Motion>,
     pub levels: BTreeMap<String, u32>,
     /// The plan's options (`foot: digitigrade`).
@@ -416,6 +423,31 @@ impl Kind {
                         kind.roles.insert(n.clone(), h);
                     }
                 }
+                "colors" => {
+                    let o = table(v, p, "{ROLE: \"#rrggbb\" | PRESET}")?;
+                    if o.len() > MAX_COLOR_OVERRIDES {
+                        return Err(err("too_many", p, format!("{} colour overrides; at most {MAX_COLOR_OVERRIDES}", o.len())));
+                    }
+                    for (n, col) in o {
+                        let c = text(col, &at(p, n))?;
+                        if c.is_empty() || c.len() > 64 {
+                            return Err(err("wrong_type", &at(p, n), "a colour override is \"#rrggbb\" or a style preset name (1..=64 bytes)"));
+                        }
+                        if let Some(hex) = c.strip_prefix('#') {
+                            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                return Err(err("wrong_type", &at(p, n), "a hex colour override must be \"#rrggbb\" (six hex digits)"));
+                            }
+                        } else if !c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) {
+                            return Err(err("wrong_type", &at(p, n), "a colour override must be \"#rrggbb\" or a style preset name"));
+                        }
+                        if kind.colors.insert(n.clone(), c).is_some() {
+                            return Err(err("duplicate_key", &at(p, n), "this key is given twice"));
+                        }
+                    }
+                }
+                "use_kind_colors" => {
+                    kind.use_kind_colors = v.as_bool().ok_or_else(|| err("wrong_type", p, "must be true or false"))?;
+                }
                 "motion" => {
                     for (n, row) in table(v, p, "{CLIP: {pattern, preset, froude, source | own}}")? {
                         let rp = at(p, n);
@@ -542,6 +574,12 @@ impl Kind {
         if !self.roles.is_empty() {
             o.push(("roles", Json::obj(self.roles.iter().map(|(k, h)| (k.as_str(), Json::from(h.as_str()))))));
         }
+        if !self.colors.is_empty() {
+            o.push(("colors", Json::obj(self.colors.iter().map(|(k, c)| (k.as_str(), Json::from(c.as_str()))))));
+        }
+        if self.use_kind_colors {
+            o.push(("use_kind_colors", Json::from(true)));
+        }
         if !self.motion.is_empty() {
             o.push((
                 "motion",
@@ -592,6 +630,8 @@ impl Kind {
         k.numbers.extend(self.numbers.clone());
         k.vary.extend(self.vary.clone());
         k.roles.extend(self.roles.clone());
+        k.colors.extend(self.colors.clone());
+        k.use_kind_colors = self.use_kind_colors || base.use_kind_colors;
         k.motion.extend(self.motion.clone());
         k.levels.extend(self.levels.clone());
         k.options.extend(self.options.clone());

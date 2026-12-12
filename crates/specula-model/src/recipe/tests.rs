@@ -909,3 +909,48 @@ fn trees_are_charged_to_the_builds_triangles_and_work() {
     assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[1].generate.orders"), "the second tree is refused for the first's work: {er:?}");
     assert_eq!(er.measured, Some(counted as f64), "{er:?}");
 }
+
+#[test]
+fn body_plan_scoped_style_roles_override_species_and_fallback() {
+    let tundra = Style::parse(
+        r##"{
+          "style": "tundra",
+          "materials": {
+            "fur": { "color": "#605850", "roughness": 0.85 },
+            "snow_fur": { "color": "#f0f4f8", "roughness": 0.85 },
+            "belly": { "color": "#c0b4a0", "roughness": 0.85 },
+            "eye": { "color": "#303038", "roughness": 0.25 }
+          },
+          "roles": {
+            "coat": "fur",
+            "bear.coat": "snow_fur",
+            "underside": "belly"
+          }
+        }"##,
+    )
+    .unwrap();
+    let plan = r#"{
+      "name": "quadruped",
+      "subdiv": 0,
+      "symmetry": { "kind": "none" },
+      "bones": [
+        { "name": "root", "parent": null, "head": [0, 0, 0], "tail": [0, 0, 0], "mirror": false, "scale_group": "trunk" },
+        { "name": "hips", "parent": "root", "head": [0, 0.5, 0], "tail": [0, 0.5, 0.6], "mirror": false, "scale_group": "trunk" }
+      ],
+      "trunk": [
+        { "center": [0, 0.5, 0.0], "rx": 0.2, "ry_up": 0.2, "ry_dn": 0.2, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" },
+        { "center": [0, 0.5, 0.3], "rx": 0.22, "ry_up": 0.22, "ry_dn": 0.22, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" },
+        { "center": [0, 0.5, 0.6], "rx": 0.18, "ry_up": 0.18, "ry_dn": 0.18, "square": 0.0, "role_top": "coat", "role_bottom": "underside", "weights": { "hips": 1.0 }, "scale_group": "trunk" }
+      ]
+    }"#;
+    let make = |name: &str| {
+        format!(
+            r#"{{ "recipe": 1, "name": "{name}", "lods": [], "parts": [{{ "name": "body", "material": "fur", "shape": {{ "op": "body_plan", "plan": {plan} }} }}] }}"#
+        )
+    };
+    let bear = build(&make("bear"), &BuildParams::new(&tundra)).unwrap();
+    let wolf = build(&make("grey_wolf"), &BuildParams::new(&tundra)).unwrap();
+    let max_r = |m: &Model| m.lods[0].colors.iter().map(|c| f32::from(c[0]) / 255.0).fold(0.0f32, f32::max);
+    assert!(max_r(&bear) > 0.90, "bear top should take bear.coat snow_fur: {}", max_r(&bear));
+    assert!(max_r(&wolf) < 0.80, "wolf top should fall back to unscoped coat/underside: {}", max_r(&wolf));
+}

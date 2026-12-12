@@ -63,12 +63,20 @@ static ROLES: [RoleDef; 3] = [
     RoleDef { name: "sand", hint: "#d2b67c", about: "sand, coastal beach, ash or scree" },
 ];
 
-static OPTIONS: [OptionDef; 1] = [OptionDef {
-    name: "form",
-    values: &["hills", "river_valley", "dune", "volcanic_cone", "cliff"],
-    default: "hills",
-    about: "geomorphological landform class",
-}];
+static OPTIONS: [OptionDef; 2] = [
+    OptionDef {
+        name: "form",
+        values: &["hills", "river_valley", "dune", "volcanic_cone", "cliff"],
+        default: "hills",
+        about: "geomorphological landform class",
+    },
+    OptionDef {
+        name: "skirt",
+        values: &["slab", "thin", "none"],
+        default: "slab",
+        about: "vertical base skirt thickness: slab (default closed pedestal), thin (0.2 m lip), or none (open terrain surface sheet)",
+    },
+];
 
 /// Grid samples per side for landform specimen meshes (`65x65` gives crisp slopes under 12k tris).
 pub const GRID_SAMPLES: u32 = 65;
@@ -116,6 +124,12 @@ impl Plan for Landform {
         let strata = dmath::round_f64(s.get("strata_count")).clamp(1.0, 12.0) as u32;
         let erode = s.get("erosion_strength").clamp(0.01, 1.0);
         let form = s.option("form");
+        let skirt = s.option("skirt");
+        let skirt_depth = match skirt {
+            "none" => 0.0,
+            "thin" => 0.2,
+            _ => (span * 0.05).clamp(2.0, 6.0),
+        };
         let yaw_jitter = s.seed.map_or(0.0, |x| ((x.wrapping_mul(19) % 25) as f64) - 12.0);
 
         w.category("terrain");
@@ -127,7 +141,7 @@ impl Plan for Landform {
             ("size", Json::arr([m(span), m(span)])),
             ("samples", Json::arr([Json::from(GRID_SAMPLES), Json::from(GRID_SAMPLES)])),
             ("base", m(0.0)),
-            ("depth", m((span * 0.05).clamp(2.0, 6.0))),
+            ("depth", m(skirt_depth)),
         ];
 
         match form {
@@ -283,6 +297,8 @@ impl Plan for Landform {
         w.fact("slope_deg", slope, "deg");
         w.fact("secondary_deg", secondary, "deg");
         w.fact("concavity", conc, "ratio");
+        w.fact("skirt_depth", skirt_depth, "m");
+        w.fact("placement_y_offset", 0.0, "m");
         Ok(())
     }
 }
