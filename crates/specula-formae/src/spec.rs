@@ -561,10 +561,10 @@ pub(crate) fn solid_refusal(form: &'static str, m: &dyn Make, detail: u32, b: &M
                         "run" => "run_that_holds",
                         _ => "inset_that_holds",
                     };
-                    constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet): a raised form is not built past that; the deepest inset that holds at this detail is named, with the {param} that gives it (the same form built with it was built, and holds)"), vec![("inset", inset), ("deepest_inset_that_holds", s), (named, p), ("detail", d)])
+                    constraint("inset_too_deep", &format!("the figure inset this far leaves nothing to stand at the top (every part of it ends first: an inset past its middle), or its inset could not be made sound at this detail: a raised form is not built past that; the deepest inset that holds at this detail is named, with the {param} that gives it (the same form built with it was built, and holds)"), vec![("inset", inset), ("deepest_inset_that_holds", s), (named, p), ("detail", d)])
                 }
-                None if !searched => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet); the deepest {param} that holds was not searched for (its search builds the form again up to {} times, and the caller's budget had no room for it): ask for a shallower {param}, or for this form alone where its budget allows the search", crate::raise::SEARCH_BUILDS), vec![("inset", inset), ("detail", d)]),
-                None => constraint("inset_too_deep", &format!("the figure's outline, inset this far, collapses an edge or stops being simple (its parts would meet), and so does every inset that may be asked for: no {param} from the least length up holds at this detail (a corner too sharp, or parts too near, for any inset); raise it as a slab, or at another detail"), vec![("inset", inset), ("least_length", crate::table::LEN_MIN), ("detail", d)]),
+                None if !searched => constraint("inset_too_deep", &format!("the figure inset this far leaves nothing to stand at the top (every part of it ends first: an inset past its middle), or its inset could not be made sound at this detail; the deepest {param} that holds was not searched for (its search builds the form again up to {} times, and the caller's budget had no room for it): ask for a shallower {param}, or for this form alone where its budget allows the search", crate::raise::SEARCH_BUILDS), vec![("inset", inset), ("detail", d)]),
+                None => constraint("inset_too_deep", &format!("the figure inset this far leaves nothing to stand at the top (every part of it ends first: an inset past its middle), or its inset could not be made sound at this detail, and so does every inset that may be asked for: no {param} from the least length up holds at this detail (parts too thin, or too near, for any inset); raise it as a slab, or at another detail"), vec![("inset", inset), ("least_length", crate::table::LEN_MIN), ("detail", d)]),
             },
             SolidFault::EndOutOfWall { point } => {
                 // A handle's end out of its wall as built: the wall's chords lie inside the true
@@ -588,6 +588,34 @@ pub(crate) fn solid_refusal(form: &'static str, m: &dyn Make, detail: u32, b: &M
                 }
                 v.push(("searched_to", last as f64));
                 constraint("handle_end_out_of_the_wall", "a point of the handle's end faces stands out of the wall as the wall is built at this detail (its chords lie inside the true wall, which the handle's sink was laid out against): the least finer detail that holds is named where one holds under the ceiling; or a thinner handle_thickness, or a thicker wall (each named with its nearest value that holds at this detail, where one does)", v)
+            }
+            SolidFault::PastRefused { inset, param, why, values, holds } => {
+                let named = match param {
+                    "width" => "width_that_holds",
+                    "run" => "run_that_holds",
+                    _ => "inset_that_holds",
+                };
+                let mut v = vec![("inset", inset)];
+                v.extend(values.iter().copied());
+                let offer = match holds {
+                    Some((s, p)) => {
+                        v.push(("an_inset_that_holds", s));
+                        v.push((named, p));
+                        format!("; the same form with the {param} named was built at this detail and holds (not the deepest that holds: one of a few tried)")
+                    }
+                    None => String::new(),
+                };
+                let (rule, message) = match why {
+                    "past_middle" => ("inset_past_middle", format!("the figure inset this far leaves nothing to stand at the top: every part of it ends first, the last at the inset named `middle` (its middle at this detail); a raise is built only to an inset under that{offer}")),
+                    "parallel_sides" => ("inset_meets_parallel_sides", format!("raised past its events at this detail, two sides of the figure, parallel and facing each other, meet along their length at the inset named `meets`, under the one asked: the part between them vanishes there and the rest goes on, and a raise is not carried past such an event (a later stage); ask for an inset under `meets`, or widen that part of the figure{offer}")),
+                    "figure_under_floor" => ("figure_under_floor", format!("the figure's own samples at this detail are `gap` apart, nearer than the floor its caller keeps points apart (`floor`), so no raise of it keeps the floor at this detail, at any inset: the same figure from `size_that_holds` across keeps it at this detail{}", if values.iter().any(|x| x.0 == "detail_that_holds") { ", and so does a detail of `detail_that_holds` or under at this size (its samples are farther apart; the raise there is not tried here)" } else { "" })),
+                    "under_floor" => ("under_floor", format!("raised past its events at this detail, two points of the build would stand `gap` apart, nearer than the floor its caller keeps points apart (`floor`){offer}")),
+                    "work" if values.iter().any(|x| x.0 == "past_its_own_bounds") => ("too_much_work", format!("raising past its events at this detail would pass a bound of its own on what a plan makes (pairs of an inward corner and a line, corners, a face's points), whatever the budget: a coarser detail, or a figure with fewer inward corners{offer}")),
+                    "work" => ("too_much_work", format!("raising past its events would spend more than the `budget` of steps its caller gave it (it stopped after `spent`): a coarser detail, or a figure with fewer inward corners{offer}")),
+                    "cancelled" => ("cancelled", "its caller cancelled the raise while it was planned".to_string()),
+                    _ => ("inset_not_sound", format!("raised past its events at this detail, no plan of its skeleton passed every check (two events so near that rounding decides their order, at every tolerance tried): another detail, or another {param}{offer}")),
+                };
+                Error::Constraint { form, rule, message, values: v }
             }
             SolidFault::ApexOutside { edge } => constraint("apex_not_over_the_figure", "the apex must see every edge of the figure from inside it (each edge turning counter-clockwise about the origin under the apex), or the faces fold through each other: move the figure so that its origin is inside it and sees all of it", vec![("edge", edge as f64), ("detail", d)]),
             SolidFault::ZeroArea { face, area } => {

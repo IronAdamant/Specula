@@ -225,6 +225,25 @@ pub enum SolidFault {
         /// The point of the handle's build.
         point: usize,
     },
+    /// A raise that goes past its first event (`crate::ultra`) was not made, and why.
+    PastRefused {
+        /// The inset asked for, metres.
+        inset: f64,
+        /// The parameter of the raised form that sets the inset (`width`, `inset` or `run`).
+        param: &'static str,
+        /// Why, as a code: `past_middle` (every part of the figure ends before the inset asked
+        /// for), `figure_under_floor` (the figure's own samples are nearer than the caller's
+        /// floor at this detail), `under_floor` (two points of the build would be), `work` (its
+        /// plan would pass its budget), `cancelled`, `parallel_sides` (two parallel sides facing
+        /// each other meet along their length before the inset asked, and a part goes on past
+        /// them), `not_sound` (no plan passed its checks).
+        why: &'static str,
+        /// The numbers that go with it, by name.
+        values: Vec<(&'static str, f64)>,
+        /// An inset that holds at this detail and the parameter's value that gives it, where one
+        /// was found: the same form built with that value was built, by either route.
+        holds: Option<(f64, f64)>,
+    },
 }
 
 /// How far, as a multiple of the machine epsilon times the solid's reach `R` (its greatest
@@ -353,10 +372,19 @@ impl Mesh {
                 return Err(SolidFault::TooFew { face: fi });
             }
             for (i, &v) in f.verts.iter().enumerate() {
-                if v as usize >= self.points.len() || f.verts[..i].contains(&v) {
+                // (A corner repeated: looked for among those before it in a small face, by a sort
+                // in a large one, a cap's, whose looks would be the square of its corners.)
+                if v as usize >= self.points.len() || (f.verts.len() <= 32 && f.verts[..i].contains(&v)) {
                     return Err(SolidFault::BadIndex { face: fi });
                 }
                 used[v as usize] = true;
+            }
+            if f.verts.len() > 32 {
+                let mut sorted = f.verts.clone();
+                sorted.sort_unstable();
+                if sorted.windows(2).any(|w| w[0] == w[1]) {
+                    return Err(SolidFault::BadIndex { face: fi });
+                }
             }
             if f.surface as usize >= self.surfaces.len() {
                 return Err(SolidFault::BadIndex { face: fi });

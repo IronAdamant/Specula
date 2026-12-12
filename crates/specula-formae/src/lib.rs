@@ -64,9 +64,11 @@ pub mod field;
 pub mod slice;
 mod cap;
 pub mod outline;
+mod plica;
 pub mod spec;
 pub(crate) mod solid;
 pub mod table;
+mod ultra;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -81,12 +83,15 @@ mod tests_cap;
 mod tests_vasa;
 #[cfg(test)]
 mod tests_mend;
+#[cfg(test)]
+mod tests_ultra;
 
 pub use anchor::{Anchor, On};
 pub use detail::{detail_for, sag, segments, DETAIL_DEFAULT, DETAIL_MAX, DETAIL_MIN};
 pub use error::{renamed_words, Error};
 pub use mesh::{Face, Folds, Mesh, Round, SolidFault, Surface};
 pub use outline::{Curve, Fault, Outline, EDGE_FLOOR};
+pub use plica::TurnedIn;
 pub use spec::{params_of, Args, Spec};
 pub use forms::vasa::proportion;
 pub use table::{aliases, find, form, forms, nearest, renamed, Alias, Family, Form, Found, Kind, NotUsed, Param, Renamed, Set, Unit, FACETED_NAMES, RENAMED};

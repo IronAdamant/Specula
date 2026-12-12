@@ -70,6 +70,42 @@ impl Solid {
         let (points, parts) = self.make.count(detail);
         Ok(Count { points, parts })
     }
+    /// A bound on [`Solid::count`] with no plan made, cheap at every detail: the count itself for
+    /// every solid but a raise that may pass its events, whose count is its plan's; for that
+    /// one a bound its plan is held to (FORMAE.md, "A raise past its first event"). What a
+    /// caller that weighs many details uses (the modeller's faceting record), where a count at
+    /// each would plan each.
+    pub fn count_most(&self, detail: u32) -> Result<Count, Error> {
+        Solid::check_detail(detail)?;
+        let (points, parts) = self.make.count_most(detail);
+        Ok(Count { points, parts })
+    }
+    /// The fewest points its build at `detail` can have, cheap at every detail and with no plan
+    /// made: [`Solid::count`]'s points for every solid but a raise that may pass its events, and
+    /// for that one the figure's samples at each of its profile's points at no inset (its bottom
+    /// and its walls there, which every build of it has). What a caller with a limit of its own
+    /// (a part's triangles) holds first, before a count that plans.
+    pub fn count_least(&self, detail: u32) -> Result<u64, Error> {
+        Solid::check_detail(detail)?;
+        Ok(self.make.count_least(detail))
+    }
+    /// The same solid with a budget of `steps` for the work its count and its build plan (a raise
+    /// past its events, and the plans its refusal makes to name an inset that holds: one budget),
+    /// and the caller's `cancel`, asked every few thousand steps. Past the budget, or cancelled,
+    /// the build is refused (`too_much_work`, `cancelled`) with what was spent. Without one, a
+    /// raise past its events has [`crate::raise::PAST_WORK`]. A step is one pass of an inner loop
+    /// of the plan, a few nanoseconds of a reference core. A form that plans nothing is the same.
+    pub fn with_work(&self, steps: u64, cancel: Option<Rc<dyn Fn() -> bool>>) -> Solid {
+        match self.make.budgeted(steps, cancel) {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
+    }
+    /// The steps its count and build have planned so far (0 for a solid that plans nothing):
+    /// what a caller charges for them.
+    pub fn work_spent(&self) -> u64 {
+        self.make.spent()
+    }
     /// Builds it at `detail`: a well-made mesh, or a refusal as data (the ceiling first, then
     /// the same rules as a table form's solid: [`Spec::build`]).
     pub fn build(&self, detail: u32) -> Result<Mesh, Error> {
@@ -92,6 +128,35 @@ impl Solid {
     pub fn error(&self, detail: u32) -> Result<Option<f64>, Error> {
         Solid::check_detail(detail)?;
         Ok(self.make.error(detail))
+    }
+    /// Whether its build at `detail` goes past its first event: a bevel, a pillow or terraces on
+    /// a figure whose inset closes an edge, pinches in two or ends a region before the profile's
+    /// deepest inset (FORMAE.md, "A raise past its first event"). Such a build has no closed
+    /// volume or area ([`Solid::closed`] gives its bounds alone). The answer is worked out once
+    /// a detail and kept.
+    pub fn past_its_events(&self, detail: u32) -> Result<bool, Error> {
+        Solid::check_detail(detail)?;
+        Ok(self.make.past(detail))
+    }
+    /// The same solid, its caller keeping no two points nearer than `floor` metres (a modeller
+    /// that holds points in `f32` and welds those within a few microns): where a raise past its
+    /// events chooses where its points go, it keeps them that far apart (its welds, its merges
+    /// and its events' snap to a level of the profile are at least that). A form that chooses
+    /// nothing of the kind is the same. `floor` is at most a hundredth of a metre.
+    pub fn with_floor(&self, floor: f64) -> Solid {
+        let floor = if floor.is_finite() { floor.clamp(0.0, 0.01) } else { 0.0 };
+        match self.make.floored(floor) {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
+    }
+    /// The same solid stopping at its first event, as the plain raise did (tests only).
+    #[cfg(test)]
+    pub(crate) fn plain_only(&self) -> Solid {
+        match self.make.plain_only() {
+            Some(make) => Solid { operator: self.operator, figure: self.figure, make },
+            None => self.clone(),
+        }
     }
     /// The genus: 0 for a ball, 1 for a ring.
     pub fn genus(&self) -> u32 {

@@ -84,6 +84,18 @@ fn raise_takes(kind: &str) -> (&'static [&'static str], usize) {
 /// the modeller's steps; the Möbius band is weighed apart ([`HEAVY`]).
 pub const FORM_POINT: u64 = 10_000;
 
+/// The work units of one step of a raise that goes past its events (`formae::ops::Solid::with_work`:
+/// one basic operation of its plan, every loop charged before it runs, at least what it does).
+/// Measured 2026-11-27 on the development laptop with other lanes building beside it (release, one
+/// thread), over fifteen plans run twice (hearts of 5 and 30 cm pillowed and bevelled at details
+/// 64 to 256 with and without the modeller's floor, a crescent pillowed at 256, gears of 12, 60
+/// and 200 teeth, a flower of 24 petals and a hypocycloid of 24 cusps): 6.6 to 17.4 ns a step,
+/// the most on the flower and the hypocycloid (277 and 262 million steps, 4.7 and 4.6 s). 20
+/// covers them. (It was 75 from a calibration of 2026-11-24, made before every loop was charged
+/// what it does: a 30 cm heart pillowed 1.5 mm at detail 128 under the floor then spent 20.6
+/// million steps, 0.14 to 0.19 s, and was refused as more than the model's 1.5 s.)
+pub const PAST_STEP: u64 = 20;
+
 /// Forms that cost far more a point than [`FORM_POINT`], with their own weight: the Möbius band
 /// searches its twisted strips for faces that cross (its wedge check does not prove them apart),
 /// measured at 99,000 ns a point at 16,384 points on the same busy machine (the helix and the
@@ -120,13 +132,21 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
         formae::Error::DetailOutOfRange { .. } => e(path, ErrorCode::OutOfRange, er.to_string()),
         // A raise that cannot go as deep as asked: say the way out. (A measured comparison's
         // builder spent nine builds finding that a heart takes no soft edge, then asked for a
-        // tenth of a millimetre and called the square edge rounded.)
-        formae::Error::Constraint { rule, .. } if *rule == "inset_too_deep" => e(
+        // tenth of a millimetre and called the square edge rounded. Since 2026-11-24 a heart, a
+        // crescent, a star and a dart take a soft edge past their points and notches: what is
+        // refused now is an inset past the figure's middle.)
+        // A raise past its events that would spend more than the build's budget has left.
+        formae::Error::Constraint { rule, values, .. } if *rule == "too_much_work" => {
+            let num = |k: &str| values.iter().find(|v| v.0 == k).map_or(0.0, |v| v.1);
+            e(path, ErrorCode::Limit, format!("{er}. The model's work budget (about 1.5 s) is shared by all its parts: a coarser detail for this form")).with_numbers(num("spent"), num("budget"))
+        }
+        formae::Error::Constraint { rule, .. } if *rule == "cancelled" => e(path, ErrorCode::Limit, crate::work::CANCELLED),
+        formae::Error::Constraint { rule, .. } if matches!(*rule, "inset_too_deep" | "inset_past_middle" | "inset_not_sound" | "inset_meets_parallel_sides" | "under_floor" | "figure_under_floor") => e(
             path,
             ErrorCode::Geometry,
             format!(
-                "{er}. What to do: a figure that narrows to a point or has a sharp notch (a heart, a crescent, a thin tooth) takes no deeper inset than the one named, so it cannot be \
-                 given a soft edge this way; for a soft edge on such a figure, sculpt it (model_schema {{\"of\": \"sdf\"}} has a soft heart to start from), or raise it as a slab"
+                "{er}. What to do: ask for the inset named (a soft edge is a few hundredths of the figure's width, and points and notches take it), or another detail; \
+                 a body rounded all over, with no flat top, is a sculpt (model_schema {{\"of\": \"sdf\"}})"
             ),
         ),
         _ => e(path, ErrorCode::Geometry, er.to_string()),
@@ -139,6 +159,10 @@ fn refused(path: &str, er: formae::Error) -> RecipeError {
 /// figure's own rules names the figure's numbers that build. The first suggestion is also the
 /// error's numbers (the given value and the one that builds).
 fn refused_near(spec: &formae::Spec, path: &str, er: formae::Error, detail: u32, holds: &dyn Fn(&formae::Spec) -> bool) -> RecipeError {
+    // Work/cancel refusals must never launch further builds to search for nearby parameters.
+    if matches!(&er, formae::Error::Constraint { rule, .. } if matches!(*rule, "too_much_work" | "cancelled")) {
+        return refused(path, er);
+    }
     let near = spec.nearest_passing_where(&er, detail, holds);
     // (A rule that bounds two numbers at once, which no one number moved alone mends.)
     let together = if near.is_empty() { spec.nearest_together(&er, detail, holds) } else { None };
@@ -604,10 +628,14 @@ impl Ctx<'_> {
     fn holds(&self, spec: &formae::Spec, r: Option<&Node>, detail: u32) -> bool {
         let mesh = match r {
             Some(r) => match self.raise_of(spec, r) {
-                Ok(Ok(s)) => match s.build(detail) {
-                    Ok(m) => m,
-                    Err(_) => return false,
-                },
+                Ok(Ok(s)) => {
+                    let left = procgen::MAX_BUILD_WORK.saturating_sub(self.tally.work.get());
+                    let s = s.with_work(left / PAST_STEP, Some(std::rc::Rc::new(crate::work::cancelled) as std::rc::Rc<dyn Fn() -> bool>));
+                    match s.build(detail) {
+                        Ok(m) => m,
+                        Err(_) => return false,
+                    }
+                }
                 _ => return false,
             },
             None => match spec.build(detail) {
@@ -633,7 +661,13 @@ impl Ctx<'_> {
             }
             _ => raise::relief(spec, num("height")?, num("margin")?, num("plate")?),
         };
-        Ok(made)
+        // (Where a raise past its events chooses where its points go, it keeps them as far apart
+        // as this modeller does: [`floor_at`] at the solid's reach, from its closed bounds, which
+        // need no plan, with room for the step to f32.)
+        Ok(made.map(|s| {
+            let reach = s.closed().bounds.map_or(0.0, |(lo, hi)| lo.iter().chain(hi.iter()).fold(0.0f64, |a, x| a.max(x.abs())));
+            s.with_floor(1.25 * floor_at(reach))
+        }))
     }
 
     /// A shape by name: a solid of the library, or a plane figure raised. Counted (its triangles
@@ -651,8 +685,23 @@ impl Ctx<'_> {
         let spec = formae::Spec::of(found, &given).map_err(|er| refused(&n.at("args"), er))?;
         self.note_unused(&n.path, word, &spec, &given);
         let detail = self.form_detail(n)?;
-        let solid = raise_node.map(|r| self.raised(&spec, r, detail)).transpose()?;
+        // A raise that goes past its events plans its count (and the build reuses the plan): its
+        // plan may spend what is left of the model's work budget and no more, asks whether the
+        // build was cancelled as it goes, and what it spent is charged after (below).
+        let before = self.tally.work.get();
+        let solid = raise_node
+            .map(|r| self.raised(&spec, r, detail))
+            .transpose()?
+            .map(|s| s.with_work(procgen::MAX_BUILD_WORK.saturating_sub(before) / PAST_STEP, Some(std::rc::Rc::new(crate::work::cancelled) as std::rc::Rc<dyn Fn() -> bool>)));
         let holds = |sp: &formae::Spec| self.holds(sp, raise_node, detail);
+        // (The fewest points the raise can have, with no plan, against the part's and the model's
+        // limits first: a raise past them is refused in milliseconds, as before any plan was
+        // made. Review of 2026-11-25, finding 1: a spiral whose plain count was already past the
+        // part's limit planned for 31.6 s before it was refused so.)
+        if let Some(s) = &solid {
+            let least = s.count_least(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?;
+            self.tally.would_grow(&n.path, 0, (2 * least as usize + 4 * s.genus() as usize).saturating_sub(4))?;
+        }
         let (points, genus) = match &solid {
             Some(s) => (s.count(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?.points, s.genus()),
             None => (spec.count(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?.points, spec.genus().unwrap_or(0)),
@@ -670,7 +719,11 @@ impl Ctx<'_> {
             Some(s) => {
                 let left = procgen::MAX_BUILD_WORK.saturating_sub(self.tally.work.get());
                 let room = u32::try_from(left / one.max(1)).unwrap_or(u32::MAX);
-                s.with_search(room.min(s.search_builds())).build(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?
+                let built = s.with_search(room.min(s.search_builds())).build(detail);
+                // (What its plans spent, the count's and the build's and a refusal's search: one
+                // budget, charged whether it built or not.)
+                charge(self.tally, &n.path, s.work_spent().saturating_mul(PAST_STEP))?;
+                built.map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))?
             }
             None => match spec.build(detail).map_err(|er| refused_near(&spec, &n.path, er, detail, &holds))? {
                 Built::Mesh(m) => m,
@@ -679,9 +732,24 @@ impl Ctx<'_> {
         };
         let mut s = to_shape(&mesh, &n.path, solid.is_none() && found.form.faceted())?;
         let what = found.form.name;
+        // (At other details, a raise's bound with no plan: a raise past its events would plan each
+        // detail asked. The record bounds what a build makes, so a bound serves it.)
+        // (Past its events the bound is loose, 4.5 to 112 times the count in the review of
+        // 2026-11-25, finding 7, and a record bounded by it advised almost no detail above the one
+        // built: the exact count at the built detail grown as the bound grows, under the bound.
+        // An estimate, not a bound: a detail it advises is counted again when it is built, and
+        // refused there if it is past a limit.)
+        let built_at = solid.as_ref().and_then(|s| Some((s.count(detail).ok()?.points, s.count_most(detail).ok()?.points)));
         let size = |k: u32| {
             let points = match &solid {
-                Some(s) => s.count(k).ok()?.points,
+                Some(s) if k == detail => s.count(k).ok()?.points,
+                Some(s) => {
+                    let most = s.count_most(k).ok()?.points;
+                    match built_at {
+                        Some((at, most_at)) if most_at > 0 => u64::try_from((u128::from(at) * u128::from(most)).div_ceil(u128::from(most_at))).unwrap_or(u64::MAX).min(most),
+                        _ => most,
+                    }
+                }
                 None => spec.count(k).ok()?.points,
             };
             Some(((2 * points + 4 * u64::from(genus)).saturating_sub(4), points))

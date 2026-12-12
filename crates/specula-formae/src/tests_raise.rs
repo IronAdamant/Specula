@@ -20,10 +20,11 @@ fn size(s: &Spec) -> f64 {
 
 /// For every figure of straight sides, the closed volume and surface of each raised form with
 /// flat steps (slab, chamfer, terraces, relief) are what is built, to rounding (the inset
-/// polygon's area `A − P s + K s²` is exact for it): to 1e-12 of the volume.
+/// polygon's area `A − P s + K s²` is exact for it): to 1e-12 of the volume. A raise past its
+/// first event has none (its inset's area is no longer that polygon's), and says so.
 #[test]
 fn raised_straight_figures_hold_their_closed_forms_exactly() {
-    let mut checked = 0;
+    let (mut checked, mut past) = (0, 0);
     for f in figures().into_iter().filter(straight) {
         let w = size(&f);
         let made = [slab(&f, 0.3), bevelled(&f, 0.3, 0.01 * w, false, false), bevelled(&f, 0.3, 0.01 * w, false, true), stepped(&f, 3, 0.1, 0.01 * w), relief(&f, 0.2, 0.1, 0.05)];
@@ -31,10 +32,15 @@ fn raised_straight_figures_hold_their_closed_forms_exactly() {
             let s = s.unwrap();
             let m = match s.build(64) {
                 Ok(m) => m,
-                Err(Error::Constraint { rule: "inset_too_deep", .. }) => continue,
+                Err(Error::Constraint { rule, .. }) if rule.starts_with("inset") => continue,
                 Err(e) => panic!("{} {}: {e}", s.operator, f.name()),
             };
             let (b, c) = (m.measures(), s.closed());
+            if s.past_its_events(64).unwrap() {
+                assert!(c.size.is_none() && c.boundary.is_none() && c.bounds.is_some(), "{} of {}: past its events, a closed volume is said", s.operator, f.name());
+                past += 1;
+                continue;
+            }
             let (vb, vc) = (b.size.unwrap(), c.size.expect("a closed volume"));
             assert!((vb - vc).abs() <= 1e-12 * vc.abs() + 1e-15, "{} of {}: built {vb}, closed {vc}", s.operator, f.name());
             let (ab, ac) = (b.boundary.unwrap(), c.boundary.expect("a closed area"));
@@ -44,6 +50,7 @@ fn raised_straight_figures_hold_their_closed_forms_exactly() {
         }
     }
     assert!(checked > 60, "only {checked}");
+    assert!(past > 0, "no straight figure went past its events");
 }
 
 /// The same at a needle's corners (review 3, finding 1): a trapezoid 1396 m wide and 6 mm high
@@ -147,7 +154,9 @@ fn round_profiles_converge_and_their_error_bounds_them() {
 }
 
 /// An inset refused as too deep names one that holds: built with it (a hair under), the same
-/// form builds.
+/// form builds. (The plain raise's refusal, `inset_too_deep`, names the deepest inset that holds;
+/// a raise past its events refused for an inset past the figure's middle, `inset_past_middle`,
+/// names the middle and an inset that holds, which was built before it was named.)
 #[test]
 fn an_inset_too_deep_names_one_that_holds() {
     let mut named = 0;
@@ -167,7 +176,16 @@ fn an_inset_too_deep_names_one_that_holds() {
                     named += 1;
                 }
             }
+            Err(Error::Constraint { rule: "inset_past_middle", values, .. }) => {
+                let middle = values.iter().find(|v| v.0 == "middle").unwrap().1;
+                if let Some(&(_, holds)) = values.iter().find(|v| v.0 == "inset_that_holds") {
+                    assert!(holds < middle, "{}: names {holds} past its middle {middle}", f.name());
+                    pillow(&f, 0.1, 0.1, holds).unwrap().build(30).unwrap_or_else(|e| panic!("{}: the named inset {holds}: {e}", f.name()));
+                    named += 1;
+                }
+            }
             Ok(_) => {}
+            Err(e @ Error::Constraint { .. }) => assert!(matches!(&e, Error::Constraint { rule, .. } if rule.starts_with("inset") || rule.contains("floor") || *rule == "too_much_work" || *rule == "edge_under_floor"), "{}: {e}", f.name()),
             Err(e) => panic!("{}: {e}", f.name()),
         }
     }
@@ -212,6 +230,13 @@ fn a_named_inset_holds_and_none_is_named_under_the_least() {
                     }
                 }
             }
+            // (Past its events, the middle and an inset that holds, built before it is named.)
+            Err(Error::Constraint { rule: "inset_past_middle", values, .. }) => {
+                if let Some(&(_, holds)) = values.iter().find(|v| v.0 == "inset_that_holds") {
+                    assert!(holds >= crate::table::LEN_MIN, "at {d} it names {holds}, under the least length");
+                    pillow(&f, t, t, holds).unwrap().build(d).unwrap_or_else(|e| panic!("at {d} the named inset {holds}: {e}"));
+                }
+            }
             other => panic!("at {d}: {:?}", other.map(|_| ())),
         }
     }
@@ -224,6 +249,10 @@ fn a_named_inset_holds_and_none_is_named_under_the_least() {
                 assert!(values.iter().all(|v| v.0 != "deepest_inset_that_holds"), "the needle at {d} names an inset: {values:?}");
                 assert!(values.iter().any(|v| v.0 == "least_length"), "{values:?}");
             }
+            Err(Error::Constraint { rule: "inset_past_middle", values, .. }) => {
+                assert!(values.iter().all(|v| v.0 != "inset_that_holds"), "the needle at {d} names an inset: {values:?}");
+                assert!(values.iter().any(|v| v.0 == "middle" && v.1 < crate::table::LEN_MIN), "{values:?}");
+            }
             other => panic!("the needle at {d}: {:?}", other.map(|_| ())),
         }
     }
@@ -231,8 +260,9 @@ fn a_named_inset_holds_and_none_is_named_under_the_least() {
     for f in figures() {
         let w = size(&f);
         for d in [8u32, 30] {
-            if let Err(Error::Constraint { rule: "inset_too_deep", values, .. }) = pillow(&f, 0.1, 0.1, 0.6 * w).unwrap().build(d) {
-                if let Some(&(_, holds)) = values.iter().find(|v| v.0 == "deepest_inset_that_holds") {
+            if let Err(Error::Constraint { rule, values, .. }) = pillow(&f, 0.1, 0.1, 0.6 * w).unwrap().build(d) {
+                let key = if rule == "inset_too_deep" { "deepest_inset_that_holds" } else { "inset_that_holds" };
+                if let Some(&(_, holds)) = values.iter().find(|v| v.0 == key) {
                     assert!(holds >= crate::table::LEN_MIN, "{} at {d} names {holds}", f.name());
                 }
             }
@@ -368,7 +398,9 @@ fn the_views_draw_their_axes_as_the_rules_say() {
 #[test]
 fn a_refusals_search_is_limited_by_its_caller() {
     let f = Spec::new("circle", Some(Kind::Plane), &[("radius", 1.0)]).unwrap();
-    let s = pillow(&f, 0.1, 0.1, 1.5).unwrap();
+    // (The plain raise's refusal and its search: a raise past its events names an inset by a few
+    // plans of its own, `tests_ultra`.)
+    let s = pillow(&f, 0.1, 0.1, 1.5).unwrap().plain_only();
     assert_eq!(s.search_builds(), crate::raise::SEARCH_BUILDS);
     assert_eq!(slab(&f, 0.1).unwrap().search_builds(), 0);
     assert_eq!(relief(&f, 0.1, 0.1, 0.1).unwrap().search_builds(), 0);
