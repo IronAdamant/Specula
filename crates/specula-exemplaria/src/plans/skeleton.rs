@@ -360,6 +360,8 @@ impl Plan for SkeletonPlan {
                     w.clip(Json::obj([
                         ("name", Json::from("walk")),
                         ("kind", Json::from("gait")),
+                        ("pattern", Json::from("biped_walk")),
+                        ("froude", Json::from(round(fr, Unit::Ratio))),
                         ("duration", Json::from(round(c.period, Unit::Ratio))),
                         ("stride", m(c.stride)),
                         ("duty", Json::from(round(c.duty, Unit::Ratio))),

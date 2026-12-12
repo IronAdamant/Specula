@@ -170,46 +170,54 @@ fn index() -> Json {
         }
     }
     let plans = specula_exemplaria::plans::PLANS;
-    let answer = |cut: Option<usize>| {
+    let also = format!("also: {}", catalog_names::also(&catalog_names::sources(), "exemplar_list"));
+    let ask = "exemplar_get {\"name\": NAME, \"seed\": N}: kind numbers, provenance and drawn specimen. \
+               exemplar_take {\"name\": NAME}: copy into assets/models/NAME.kind.json, then model_build \
+               {\"recipe\": \"models/NAME.kind.json\", \"seed\": N} or spawn {\"shape\": \"model\", ...}. \
+               exemplar_list {\"plan\" | \"word\" | \"role\"}: rows.";
+    let answer = |with_about: bool, cut: Option<usize>| {
         let lines: Vec<Json> = plans
             .iter()
             .map(|p| {
                 let kinds = by_plan.get(p.name()).cloned().unwrap_or_default();
                 let shown = match cut {
+                    Some(0) if !kinds.is_empty() => format!("{} kinds", kinds.len()),
                     Some(n) if kinds.len() > n => format!("{} +{} more", kinds[..n].join(" "), kinds.len() - n),
+                    _ if kinds.is_empty() => "no kinds yet".to_string(),
                     _ => kinds.join(" "),
                 };
-                Json::from(format!("{} ({}): {}", p.name(), p.about(), if shown.is_empty() { "no kinds yet".to_string() } else { shown }))
+                if with_about {
+                    Json::from(format!("{} ({}): {}", p.name(), p.about(), shown))
+                } else {
+                    Json::from(format!("{}: {}", p.name(), shown))
+                }
             })
             .collect();
         Json::obj([
             ("kinds", Json::from(library::ENTRIES.len())),
             // (The other lists first: an agent that wanted a shape is one call from it.)
-            ("also", Json::from(format!("also: {}", catalog_names::also(&catalog_names::sources(), "exemplar_list")))),
+            ("also", Json::from(also.as_str())),
             ("plans", Json::arr(lines)),
-            (
-                "ask",
-                Json::from(
-                    "exemplar_get {\"name\": NAME}: one kind, its numbers and where each came from. With \"seed\": N, the specimen that seed draws (its numbers, bones, parts, clips). \
-                     exemplar_take {\"name\": NAME}: a copy into your project (assets/models/NAME.kind.json, where the project keeps its models), then model_build {\"recipe\": \"models/NAME.kind.json\", \"seed\": N} \
-                     or spawn {\"shape\": \"model\", \"recipe\": ..., \"seed\": N}: each seed is another specimen. exemplar_list {\"plan\" | \"word\" | \"role\"}: rows.",
-                ),
-            ),
+            ("ask", Json::from(ask)),
         ])
     };
     let fits = |j: &Json| j.to_string().len() <= MAX_INDEX_BYTES;
     let widest = by_plan.values().map(Vec::len).max().unwrap_or(0);
-    let all = answer(None);
-    if fits(&all) {
-        return all;
+    // Prefer full plan descriptions when every kind still fits; otherwise keep every kind name
+    // visible in compact `plan: kind1 kind2 ...` lines before trimming per-plan counts.
+    for with_about in [true, false] {
+        let all = answer(with_about, None);
+        if fits(&all) {
+            return all;
+        }
     }
     for n in (0..widest).rev() {
-        let cut = answer(Some(n));
+        let cut = answer(false, Some(n));
         if fits(&cut) {
             return cut;
         }
     }
-    answer(Some(0))
+    answer(false, Some(0))
 }
 
 fn list_tool(args: &Json) -> Result<Json, String> {
@@ -317,18 +325,21 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     out.push(("roles", Json::from(k.roles.iter().map(|(n, h)| format!("{n} {h}")).collect::<Vec<_>>().join(", "))));
     out.push(("clips", Json::from(k.motion.keys().cloned().collect::<Vec<_>>().join(", "))));
     // (How a seed draws, in one line: the window the size is drawn in, without a pile at its ends.)
-    if let Some(b) = r.reach().ok().and_then(|b| b.into_iter().next()) {
+    let draws_window = r.reach().ok().and_then(|b| b.into_iter().next()).map(|b| {
         let (lo, hi) = b.printed();
-        out.push(("draws", Json::from(format!("each residual from a normal truncated to 2.5 spreads (and to a measured range, where one is given), so nothing piles at an end: {} {lo}..{hi} {} over every seed", b.name, b.unit.name()))));
+        (b.name, lo, hi, b.unit.name())
+    });
+    if let Some((bname, lo, hi, unit)) = &draws_window {
+        out.push(("draws", Json::from(format!("each residual from a normal truncated to 2.5 spreads (and to a measured range, where one is given), so nothing piles at an end: {bname} {lo}..{hi} {unit} over every seed"))));
     }
     out.push(("own", Json::from(if own.is_empty() { "none: every number is measured".to_string() } else { own.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(", ") })));
     out.push(("from", Json::from(entry.from())));
     let x = expand(&r, seed, &AsNamed, &entry.from()).map_err(|e| format!("{e}"))?;
+    let drawn_items: Vec<String> = std::iter::once(&x.specimen.size).chain(&x.specimen.numbers).map(|v| format!("{}={}", v.name, v.value)).collect();
     if let Some(s) = seed {
-        let drawn: Vec<String> = std::iter::once(&x.specimen.size).chain(&x.specimen.numbers).map(|v| format!("{}={}", v.name, v.value)).collect();
         let mut sp = vec![
             ("seed", Json::from(s)),
-            ("drawn", Json::from(drawn.join(" "))),
+            ("drawn", Json::from(drawn_items.join(" "))),
             ("traits", Json::from(x.specimen.traits.iter().map(|(t, v)| format!("{t} {v:+}")).collect::<Vec<_>>().join(", "))),
             ("written", Json::from(format!("{} bones, {} parts, {} clips; recipe {} bytes", x.counts.bones, x.counts.parts, x.counts.clips, x.recipe.len()))),
             ("facts", Json::from(x.facts.iter().map(|(n, v, u)| format!("{n} {v:.4} {u}")).collect::<Vec<_>>().join(", "))),
@@ -341,7 +352,33 @@ fn get_tool(args: &Json) -> Result<Json, String> {
     out.push(("use", after_take(&k.name, seed.unwrap_or(1))));
     if !full {
         out.push(("full", Json::from("\"full\": true adds every number with its source or reason, the kind file, and the recipe and clips the seed writes (roles named as roles: your style.json resolves them when it builds)")));
-        let answer = Json::obj(out);
+        let mut answer = Json::obj(out);
+        if answer.to_string().len() > MAX_SHORT_BYTES {
+            // Stage 1: trim verbose boilerplate and repetitive `numbers.` prefixes in `own` while
+            // keeping every drawn value, fact, and usage snippet intact.
+            if let Some((bname, lo, hi, unit)) = &draws_window {
+                answer.set("draws", Json::from(format!("2.5-sd truncated normal: {bname} {lo}..{hi} {unit}")));
+            }
+            if !own.is_empty() {
+                let short_names: Vec<&str> = own.iter().map(|o| o.0.strip_prefix("numbers.").unwrap_or(o.0.as_str())).collect();
+                let show = short_names.len().min(10);
+                let tail = if short_names.len() > show { format!(" +{} more (full: true)", short_names.len() - show) } else { String::new() };
+                answer.set("own", Json::from(format!("{} own: {}{tail}", own.len(), short_names[..show].join(", "))));
+            }
+            answer.set("full", Json::from("\"full\": true adds every number's provenance, the kind file, and the generated recipe/clips"));
+        }
+        if answer.to_string().len() > MAX_SHORT_BYTES {
+            // Stage 2: further compact `own` and cap `specimen.drawn` for very large plans.
+            if !own.is_empty() {
+                answer.set("own", Json::from(format!("{} own entries (see \"full\": true)", own.len())));
+            }
+            if drawn_items.len() > 16 {
+                if let Some(mut sp) = answer.get("specimen").cloned() {
+                    sp.set("drawn", Json::from(format!("{} (+{} more; full: true)", drawn_items[..16].join(" "), drawn_items.len() - 16)));
+                    answer.set("specimen", sp);
+                }
+            }
+        }
         if answer.to_string().len() > MAX_SHORT_BYTES {
             return Err(format!("the short answer for '{}' would pass {MAX_SHORT_BYTES} bytes: ask with \"full\": true", k.name));
         }

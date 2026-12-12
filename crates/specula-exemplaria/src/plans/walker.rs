@@ -173,7 +173,8 @@ fn write_biped(
     for (side, sx) in [("l", 1.0f64), ("r", -1.0)] {
         let p_sh = [sx * sh_x, sh_y, 0.0];
         let p_el = [sx * (sh_x + 0.10 * lt), sh_y - ua_l, -0.04 * arm_l];
-        let p_wr = [sx * (sh_x + 0.10 * lt), sh_y - ua_l - 0.18 * fa_l, 0.85 * fa_l];
+        let fa_dz = (1.0 - 0.18_f64 * 0.18_f64).sqrt() * fa_l;
+        let p_wr = [p_el[0], p_el[1] - 0.18 * fa_l, p_el[2] + fa_dz];
         let ua = format!("upperarm_{side}");
         let fa = format!("forearm_{side}");
         w.bone(&ua, Some("torso"), p_sh, Some(p_el));
@@ -228,6 +229,8 @@ fn write_biped(
                 w.clip(Json::obj([
                     ("name", Json::from("walk")),
                     ("kind", Json::from("gait")),
+                    ("pattern", Json::from("biped_walk")),
+                    ("froude", Json::from(round(fr, Unit::Ratio))),
                     ("duration", Json::from(round(c.period, Unit::Ratio))),
                     ("stride", m(c.stride)),
                     ("duty", Json::from(round(c.duty, Unit::Ratio))),
@@ -367,6 +370,8 @@ fn write_quad(
                 w.clip(Json::obj([
                     ("name", Json::from(def.name)),
                     ("kind", Json::from("gait")),
+                    ("pattern", Json::from(pat)),
+                    ("froude", Json::from(round(fr, Unit::Ratio))),
                     ("foot_posture", Json::from("plantigrade")),
                     ("duration", Json::from(round(c.period, Unit::Ratio))),
                     ("stride", m(c.stride)),

@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit};
 use crate::plans::rigid::{box_bevel, box_between, cyl_along_x, cyl_between, cyl_y, lerp3};
 use crate::write::Writing;
-use specula_core::Json;
+use specula_core::{dmath, Json};
 
 pub struct Arm;
 
@@ -175,10 +175,22 @@ fn write_excavator(
     w.block("boom_clevis", "panel", "house", [1.4 * aw, 0.42 * hh, 0.22 * house_l], [0.0, bh + 0.18 * hh, 0.20 * bl])?;
 
     // Articulated curved goose-neck boom -> stick -> toothed excavator bucket.
+    // Use exact unit vectors so built pin-to-pin `boom` and `stick` lengths match drawn
+    // `boom_length` and `stick_length` directly while keeping the bucket above ground clearance.
+    let (bs, bc) = dmath::sin_cos_f64(43.0_f64.to_radians());
+    let (ss, sc) = dmath::sin_cos_f64(48.0_f64.to_radians());
     let p_boom = [0.0, bh + 0.40 * hh, 0.18 * bl];
     let p_mid = [0.0, p_boom[1] + 0.58 * boom_l, p_boom[2] + 0.38 * boom_l];
-    let p_stick = [0.0, p_boom[1] + 0.68 * boom_l, p_boom[2] + 0.78 * boom_l];
-    let p_bucket = [0.0, (p_stick[1] - 0.72 * stick_l).max(bh + 0.45 * tool_l), p_stick[2] + 0.58 * stick_l];
+    let p_stick = [0.0, p_boom[1] + bs * boom_l, p_boom[2] + bc * boom_l];
+    let bucket_floor = bh + 0.45 * tool_l;
+    let bucket_y = (p_stick[1] - ss * stick_l).max(bucket_floor);
+    let stick_dy = p_stick[1] - bucket_y;
+    let stick_dz = if stick_dy < stick_l {
+        (stick_l * stick_l - stick_dy * stick_dy).sqrt()
+    } else {
+        sc * stick_l
+    };
+    let p_bucket = [0.0, bucket_y, p_stick[2] + stick_dz];
 
     w.bone("boom", Some("house"), p_boom, Some(p_stick));
     box_between(w, "boom_lower", "hull", "boom", p_boom, p_mid, aw, 1.45 * aw)?;
