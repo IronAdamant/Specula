@@ -604,6 +604,7 @@ pub fn plan() -> crate::nervus::planum::Plan {
     Plan { symmetry: Symmetry::Mirror { normal: [1.0, 0.0, 0.0], sides: ["_l".to_owned(), "_r".to_owned()] }, chains: Vec::new(), features: Vec::new(), orders: Vec::new(), rows: None }
 }
 
+pub mod caput;
 pub mod facies;
 pub mod junctura;
 pub mod manus;
