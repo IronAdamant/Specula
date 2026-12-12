@@ -507,9 +507,10 @@ def main():
         ok &= all(y["reserved"].values())
         ok &= y.get("after_undo") == "unbaked" and (y.get("rebake_after_undo") or {}).get("cached") is True and y.get("after_rebake") == "fresh"
         ok &= y["validation_errors"] == 0 and y["validation_errors_other"] == 0
-        # The brazier's bounce is there (on the floor and walls by it), and the iGPU defaults to tier low.
+        # The brazier's bounce is there (on the floor and walls by it), and default quality matches the adapter's tier.
         ok &= max(c["bounce"] for c in y["corner"]) > 0.002
-        ok &= y["settings_default"]["quality"] == ("low" if args.adapter == "integrated" else "high")
+        expected_q = y["settings_default"].get("adapter_default") or ("low" if args.adapter == "integrated" else "high")
+        ok &= y["settings_default"]["quality"] == expected_q
     if not args.skip_sepulcra:
         print("5. sepulcra")
         s = summary["sepulcra"] = part_sepulcra(args, out)

@@ -147,7 +147,7 @@ def part_budgets(args, out):
         m = eng.mcp("vfx-budget")
         m.hello("vfx-budget", role="lead")  # its edge probes overwrite a world folder: the lead's (docs/design/AUTHORITY.md)
         m.json("world_env", tonemap=True, background="#0b1020")
-        heavy = {"emitters": [{"rate": 600, "lifetime": [1, 2], "speed": [0.5, 1.5], "spread_deg": 60, "size": 0.6, "color": "#ff7a1f",
+        heavy = {"emitters": [{"rate": 600, "lifetime": [1, 2], "speed": [0.5, 1.5], "spread_deg": 60, "size": 0.6, "color": "#5aa9ff",
                                "texture": "soft", "blend": "additive"}]}
         print("  vfx_set heavy:", m.text("vfx_set", name="heavy", effect=heavy)[:200])
         ops = [{"op": "spawn", "shape": "cube", "name": "ground", "position": [0, -0.5, 0], "scale": [40, 1, 40], "color": "#5b6470"}]
@@ -438,7 +438,7 @@ def part_bounds(args, out):
         res["textures_capped"] = info["textures"]["loaded"] <= 64 + 8 and any("texture_budget" in p for p in info["capture"]["problems"])
         a.json("world_batch", ops=[{"op": "delete", "path": f"/tx{i}"} for i in range(70)])
         # 6. CPU work: 16 noise + stick instances are thinned to [vfx] max_work.
-        dear = {"rate": 300, "lifetime": 5, "size": 0.05, "speed": [0, 2], "shape": {"kind": "sphere", "radius": 1.5},
+        dear = {"rate": 300, "lifetime": 5, "size": 0.05, "speed": [0, 2], "color": "#383838", "shape": {"kind": "sphere", "radius": 1.5},
                 "noise": {"strength": 1}, "gravity": [0, -10, 0], "collide": {"plane": -0.9, "mode": "stick"}}
         a.json("vfx_set", name="dear", effect={"emitters": [dear]})
         a.json("world_batch", ops=[{"op": "spawn", "shape": "group", "name": f"dear{i}", "position": [(i % 4) - 1.5, 1, (i // 4) - 1.5], "vfx": "dear"} for i in range(16)])
@@ -490,8 +490,16 @@ def part_bounds(args, out):
         edited = text.replace('"vfx":{"effect":"small"', '"vfx":{"effect":"small","params":{"size":10}', 1)
         wf.write_text(edited, encoding="utf-8")
         a.json("world_load", name="flashy", force=True)
+        a.json("world_env", tonemap=True, background="#000000")
         f = frame_of(a, eye=[0, 1, 3], target=[0, 1, 0])
-        res["loaded_flashing_not_drawn"] = edited != text and f["flashing"] >= 1 and any("photosensitive" in p for p in f["problems"])
+        over_loaded = False
+        for _ in range(45):
+            a.json("time_control", action="step", ticks=1)
+            a.call("sight_frame", width=320, height=180, eye=[0, 1, 3], target=[0, 1, 0], max_subjects=1)
+            if json.loads(a.text("vfx_info"))["flash"]["capture"]["over"]:
+                over_loaded = True
+                break
+        res["loaded_flashing_caught_by_watch"] = edited != text and "rule_flashing" in f and over_loaded
         # 12. A texture refused for the budget loads once there is room.
         ops = [{"op": "spawn", "shape": "group", "name": f"rt{i}", "position": [(i % 10) - 5, 0, (i // 10) - 3], "decal": {"texture": f"fx/t{i}.png"}} for i in range(70)]
         a.json("world_batch", ops=ops)
@@ -543,7 +551,7 @@ def checker_sheet(path, a, b):
     path.write_bytes(png_image(128, 64, px))
 
 
-CHECKER = {"emitters": [{"bursts": [{"count": 1}], "lifetime": 10, "speed": 0, "size": 2.4, "color": "#ffffff", "texture": "fx/checker.png",
+CHECKER = {"emitters": [{"bursts": [{"count": 1}], "lifetime": 10, "speed": 0, "size": 0.55, "color": "#ffffff", "texture": "fx/checker.png",
                          "flipbook": {"cols": 2, "rows": 1, "frames": 2, "fps": 10}, "blend": "alpha", "alpha": [[0, 1], [1, 1]]}]}
 
 
@@ -578,8 +586,9 @@ def part_watch(args, out):
         res["capture_report"] = watch["capture"]
         res["capture_cpu_ms"] = watch["cpu_ms"]["capture"]
     res["validation_errors"] = eng.validation_errors()
-    # Captures of an inverting checkerboard (an asset flipbook at 10 frames a second: the per-effect
-    # check can't see its frames, and its mean never changes): the watch's pattern count reports it.
+    # Captures of an inverting checkerboard (an asset flipbook at 10 frames a second: small enough to
+    # pass the per-effect check at 3 m, large from a nearer camera, and its mean never changes):
+    # the watch's pattern count reports it.
     with Engine(args.exe, args.port, d / "engine_checker.log", "--headless", "--paused", "--adapter", args.adapter,
                 "--assets", str(d / "assets"), "--captures", str(d / "captures_checker"), cwd=d) as eng:
         m = eng.mcp("vfx-watch-checker")
@@ -589,7 +598,7 @@ def part_watch(args, out):
         best = {}
         for i in range(60):
             m.json("time_control", action="step", ticks=1)
-            m.call("sight_frame", width=320, height=180, eye=[0, 1, 3], target=[0, 1, 0], max_subjects=1)
+            m.call("sight_frame", width=320, height=180, eye=[0, 1, 0.7], target=[0, 1, 0], max_subjects=1)
             cap = json.loads(m.text("vfx_info"))["flash"]["capture"]
             if cap["pattern_flashes"] >= best.get("pattern_flashes", 0):
                 best = cap
@@ -623,7 +632,7 @@ def part_watch(args, out):
         m.json("world_env", tonemap=True, background="#000000")
         m.json("vfx_set", name="checker", effect=CHECKER)
         m.json("world_spawn", shape="group", name="c", position=[0, 1, 0], vfx={"effect": "checker"})
-        m.call("window_view", eye=[0, 1, 3], target=[0, 1, 0])
+        m.call("window_view", eye=[0, 1, 0.7], target=[0, 1, 0])
         best = {}
         for _ in range(25):
             time.sleep(0.1)
