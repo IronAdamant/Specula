@@ -1,0 +1,37 @@
+{
+  "kind": 1,
+  "name": "tank",
+  "plan": "tracked",
+  "about": "a main battle tank with twin armoured tracks, low hull, slewing turret and heavy elevating cannon",
+  "aliases": ["battle_tank", "mbt", "armoured_tank"],
+  "licence": "MIT OR Apache-2.0",
+  "top": "turret",
+  "size": {
+    "length": { "mean": 7.93, "sd": 0.16, "unit": "m",
+      "own": "M1A1-class hull-only length (GDLS M1A1 sheet, research R7-3b W56, gives 387 in / 9.83 m gun-forward; hull-only length is not on GDM1)" }
+  },
+  "numbers": {
+    "hull_length": { "mean": 7.93, "own": "armoured hull length inside the 9.83 m gun-forward length on GDLS M1A1 sheet (R7-3b W56)" },
+    "hull_width": { "mean": 3.66, "source": "GDLS M1A1 Abrams specification sheet: width 144 in = 12 ft = 3.6576 m (research R7-3b W56)" },
+    "hull_height": { "mean": 0.72, "own": "low-profile armoured upper hull above the 1.05 m tracks, giving ~2.44 m turret roof height (GDLS M1A1 turret height 96 in = 2.44 m, R7-3b W56)" },
+    "clearance": { "mean": 0.48, "source": "GDLS M1A1 Abrams specification sheet: ground clearance 19 in = 0.483 m (research R7-3b W56)" },
+    "track_length": { "mean": 6.40, "own": "track run span along the 7.93 m hull" },
+    "track_width": { "mean": 0.635, "own": "25 in (0.635 m) heavy main battle tank track shoe width" },
+    "track_height": { "mean": 1.05, "own": "track height clearing heavy road wheels and skirts" },
+    "wheel_radius": { "mean": 0.34, "own": "68 cm armoured road wheels" },
+    "top_height": { "mean": 0.66, "own": "low angular turret height reaching ~2.44 m overall (GDLS M1A1 96 in = 2.44 m, R7-3b W56)" },
+    "cannon_length": { "mean": 5.30, "own": "smoothbore main gun barrel extending ahead of the mantlet (GDLS M1A1 387 in / 9.83 m gun-forward, R7-3b W56)" },
+    "turret_sweep": { "mean": 45.0, "own": "45 deg each side patrol sector sweep" }
+  },
+  "vary": {
+    "width": { "spread": 0.02, "own": "tight armour hull width tolerance" },
+    "height": { "spread": 0.02, "own": "tight low-silhouette height tolerance" }
+  },
+  "roles": { "hull": "#5c6248", "panel": "#363a3e", "glass": "#7898b0", "tyre": "#202224" },
+  "motion": {
+    "roll": { "froude": 0.8, "own": "armoured advance pace on 0.34 m road wheels" },
+    "turret_sweep": {},
+    "idle": {}
+  },
+  "levels": { "near": 2400 }
+}

@@ -1,0 +1,35 @@
+{
+  "kind": 1,
+  "name": "quad_drone",
+  "plan": "hover",
+  "about": "a four-rotor X-frame utility quadcopter drone with rotor guards, landing skids and camera gimbal",
+  "aliases": ["drone", "quadcopter", "uav"],
+  "licence": "MIT OR Apache-2.0",
+  "layout": "quad",
+  "size": {
+    "span": { "mean": 1.15, "sd": 0.05, "unit": "m",
+      "own": "medium industrial inspection quadcopter rotor-to-rotor span (no drone table in D1-D3)" }
+  },
+  "numbers": {
+    "body_length": { "mean": 0.44, "own": "central avionics and battery bay length" },
+    "body_width": { "mean": 0.30, "own": "central avionics chassis width" },
+    "body_height": { "mean": 0.14, "own": "avionics shell depth" },
+    "stand_height": { "mean": 0.22, "own": "landing skid height holding the optical gimbal clear of the ground" },
+    "arm_reach": { "mean": 0.48, "own": "diagonal X-arm reach to each brushless motor mount" },
+    "rotor_radius": { "mean": 0.22, "own": "17-inch-class lifting propeller blade radius" },
+    "pod_radius": { "mean": 0.085, "own": "under-slung stabilised camera gimbal housing radius" },
+    "rotor_turns": { "mean": 5.0, "own": "five full propeller revolutions per hover loop" },
+    "vane_deg": { "mean": 28.0, "own": "camera gimbal patrol pan angle" }
+  },
+  "vary": {
+    "width": { "spread": 0.025, "own": "small airframe width variation across drone builds" },
+    "depth": { "spread": 0.025, "own": "small landing-gear and fuselage depth variation" }
+  },
+  "roles": { "hull": "#323842", "panel": "#6c7684", "glass": "#78b8da", "eye": "#ff9e2c" },
+  "motion": {
+    "hover": {},
+    "spin": {},
+    "float": {}
+  },
+  "levels": { "near": 2400 }
+}

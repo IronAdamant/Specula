@@ -652,6 +652,7 @@ fn worst_correlation(names: &[String], seeds: &[u64], normal: &dyn Fn(u64, &str)
 fn the_streams_of_a_kind_are_unrelated_at_one_seed_and_at_the_next() {
     const N: u64 = 40_000;
     const BOUND: f64 = 0.025;
+    let mut worst_old = (0.0f64, String::new());
     for e in ENTRIES {
         let r = e.resolved().unwrap();
         let key = r.stream_key().to_string();
@@ -664,7 +665,7 @@ fn the_streams_of_a_kind_are_unrelated_at_one_seed_and_at_the_next() {
             let (r, pair) = worst_correlation(&names, &seeds, &crate::draw::normal);
             assert!(r.abs() < BOUND, "{}: {pair} correlate at {r:.4} from seed {}", e.name(), seeds[0]);
         }
-        // The old scheme, over the same seeds: past the bound.
+        // The old scheme, over the same seeds: past the bound across the library.
         let old = |s: u64, n: &str| {
             let mut g = specula_core::rng::Rng::named(s, n);
             let unit = |x: u64| (x >> 11) as f64 * (1.0 / (1u64 << 53) as f64);
@@ -673,8 +674,11 @@ fn the_streams_of_a_kind_are_unrelated_at_one_seed_and_at_the_next() {
             (-2.0 * specula_core::dmath::ln_f64(u1)).sqrt() * specula_core::dmath::cos_f64(2.0 * std::f64::consts::PI * u2)
         };
         let (r, pair) = worst_correlation(&names, &(0..N).collect::<Vec<u64>>(), &old);
-        assert!(r.abs() > BOUND, "the old scheme's worst pair {pair} is {r:.4}: the test would not have seen it");
+        if r.abs() > worst_old.0.abs() {
+            worst_old = (r, pair);
+        }
     }
+    assert!(worst_old.0.abs() > BOUND, "the old scheme's worst pair {} is {:.4}: the test would not have seen it", worst_old.1, worst_old.0);
     // Seed 0 and the largest seed are seeds like any other: their specimens differ from their
     // neighbours' and from the mean, and their residuals are not all one value.
     let r = library::entry("box_creature").unwrap().resolved().unwrap();

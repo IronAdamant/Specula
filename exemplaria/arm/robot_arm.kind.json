@@ -1,0 +1,35 @@
+{
+  "kind": 1,
+  "name": "robot_arm",
+  "plan": "arm",
+  "about": "a six-axis articulated industrial robot arm on a bolted pedestal with a parallel-jaw gripper",
+  "aliases": ["cobot", "industrial_arm", "manipulator"],
+  "licence": "MIT OR Apache-2.0",
+  "mount": "pedestal",
+  "size": {
+    "reach": { "mean": 0.85, "sd": 0.02, "unit": "m",
+      "source": "Universal Robots UR5e working reach 0.85 m (research D1 #4-7, D3-1); spread 2.4% is the engine's own" }
+  },
+  "numbers": {
+    "base_length": { "mean": 0.16, "source": "UR5e base footprint diameter 0.151 m (D1 #4-7)" },
+    "base_width": { "mean": 0.151, "source": "UR5e base flange diameter 151 mm = 0.151 m (D1 #4-7, D3-1)" },
+    "base_height": { "mean": 0.1625, "source": "UR5e DH parameter d1 = 0.1625 m (D1 #4-7)" },
+    "house_height": { "mean": 0.11, "own": "shoulder yaw housing above d1 base collar" },
+    "boom_length": { "mean": 0.425, "source": "UR5e upper arm DH link a2 = 0.425 m (D1 #4-7)" },
+    "stick_length": { "mean": 0.3922, "source": "UR5e forearm DH link a3 = 0.3922 m, a2/a3 = 1.08 (D1 #4-7)" },
+    "tool_length": { "mean": 0.20, "source": "UR5e wrist offsets d4+d5+d6 (~0.33 m folded) plus parallel gripper jaws (D1 #4-7)" },
+    "arm_width": { "mean": 0.075, "own": "75 mm collaborative robot aluminium link tube diameter" },
+    "slew_deg": { "mean": 75.0, "source": "within UR5e J1 +/-360 deg and Franka FR3 +/-166 deg range (D1 #4-18)" },
+    "boom_deg": { "mean": 22.0, "source": "within UR5e J2 +/-360 deg and Franka FR3 +/-105 deg range (D1 #4-18)" }
+  },
+  "vary": {
+    "bulk": { "spread": 0.015, "own": "precision-machined industrial robot tolerances" },
+    "base": { "spread": 0.015, "own": "standard ISO mounting flange tolerance" }
+  },
+  "roles": { "hull": "#dce2e8", "panel": "#38404a", "glass": "#56b4e9", "tyre": "#222528" },
+  "motion": {
+    "reach": {},
+    "idle": {}
+  },
+  "levels": { "near": 1800 }
+}

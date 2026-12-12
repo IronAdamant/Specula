@@ -203,6 +203,7 @@ version = "0.3.0"
 dependencies = [
  "specula-anim",
  "specula-core",
+ "specula-corpus",
  "specula-model",
 ]
 
