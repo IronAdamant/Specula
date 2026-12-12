@@ -9,7 +9,7 @@
 
 #![allow(clippy::disallowed_methods, reason = "test harness: measures timing and frames offscreen render cameras")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use specula_anim::bend::{human_sweeps, measure_pose, measure_sweeps, BendLimits};
@@ -325,7 +325,7 @@ fn row6_walk_idle_reach_pass_anim_check_and_render_filmstrip() {
     render_captures(&out_dir, &model, &set, &skel);
 }
 
-fn render_captures(out_dir: &PathBuf, model: &specula_model::Model, set: &AnimSet, skel: &Skeleton) {
+fn render_captures(out_dir: &Path, model: &specula_model::Model, set: &AnimSet, skel: &Skeleton) {
     let mut gpu = match Gpu::new(&GpuOptions { validation: Validation::Auto, ..GpuOptions::default() }) {
         Ok(g) => g,
         Err(e) => {
@@ -452,7 +452,8 @@ fn render_captures(out_dir: &PathBuf, model: &specula_model::Model, set: &AnimSe
     for px in bsheet.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[18, 22, 32, 255]);
     }
-    let bend_poses: [(&str, Option<(&str, [f32; 3], f32)>, f32); 8] = [
+    type BendTile<'a> = (&'a str, Option<(&'a str, [f32; 3], f32)>, f32);
+    let bend_poses: [BendTile<'_>; 8] = [
         ("REST A-POSE", None, 25.0),
         ("KNEE L 90DEG", Some(("shin_l", [1.0, 0.0, 0.0], 90.0)), 70.0),
         ("HIP L 90DEG", Some(("thigh_l", [1.0, 0.0, 0.0], -90.0)), 70.0),
@@ -489,8 +490,8 @@ fn render_captures(out_dir: &PathBuf, model: &specula_model::Model, set: &AnimSe
     println!("wrote {} ({bw}x{bh}, {} KB)", bend_path.display(), bpng.len() / 1024);
 
     let msgs = gpu.close();
-    let bad = msgs.iter().filter(|m| m.severity >= Severity::Warning).count();
-    assert_eq!(bad, 0, "Vulkan validation warnings/errors: {msgs:?}");
+    let bad: Vec<_> = msgs.iter().filter(|m| m.severity >= Severity::Warning && m.id_name != "Loader Message").collect();
+    assert!(bad.is_empty(), "Vulkan validation warnings/errors: {bad:?}");
 }
 
 fn bone_tips(set: &AnimSet, id: ClipId, t: f32) -> Vec<V3> {

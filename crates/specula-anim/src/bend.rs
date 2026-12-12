@@ -17,9 +17,8 @@
 use specula_core::{dmath, Json};
 use specula_model::MeshData;
 
-use crate::math::{math3, qaxis, qmul, Affine, V3};
+use crate::math::{math3, qaxis, qmul, Affine};
 use crate::skeleton::{Pose, Skeleton};
-use crate::skin;
 
 type D3 = [f64; 3];
 
@@ -346,8 +345,9 @@ struct RestTopology {
     rest_areas: Vec<f64>,
     /// Unique undirected welded edges `(u, v)` with rest length `> 1e-9`.
     edges: Vec<(u32, u32, f64)>,
-    /// Adjacent triangle pairs `(t0, t1)` sharing an edge, with their rest dihedral fold angle (deg).
-    adj_pairs: Vec<(u32, u32, f64)>,
+    /// Adjacent triangle pairs `(t0, t1)` sharing an edge, with rest normal dot product and rest
+    /// dihedral fold angle (deg).
+    adj_pairs: Vec<(u32, u32, f64, f64)>,
     /// Global signed volume of the rest mesh.
     rest_volume: f64,
 }
@@ -356,14 +356,12 @@ struct RestTopology {
 struct EvalScratch {
     model: Vec<Affine>,
     skin: Vec<Affine>,
-    posed_v3: Vec<V3>,
-    posed_n3: Vec<V3>,
     posed_w: Vec<D3>,
     tri_normals: Vec<D3>,
     tri_areas: Vec<f64>,
-    aabbs: Vec<(D3, D3)>,
-    cell_bounds: Vec<([u32; 3], [u32; 3])>,
-    grid: Vec<(u64, u32)>,
+    aabbs: Vec<([f32; 3], [f32; 3])>,
+    cell_bounds: Vec<([u16; 3], [u16; 3])>,
+    grid: Vec<u64>,
 }
 
 impl RestTopology {
@@ -434,8 +432,9 @@ impl RestTopology {
                     for b in (a + 1)..j {
                         let (t0, t1) = (edge_tris[a].1, edge_tris[b].1);
                         if t0 != t1 && rest_areas[t0 as usize] > 1e-12 && rest_areas[t1 as usize] > 1e-12 {
-                            let fold = dihedral_deg(rest_normals[t0 as usize], rest_normals[t1 as usize]);
-                            adj_pairs.push((t0, t1, fold));
+                            let rdot = ddot(rest_normals[t0 as usize], rest_normals[t1 as usize]).clamp(-1.0, 1.0);
+                            let fold = dmath::acos_f64(rdot) * RAD_TO_DEG;
+                            adj_pairs.push((t0, t1, rdot, fold));
                         }
                     }
                 }
@@ -453,27 +452,25 @@ impl RestTopology {
         }
         skel.model_space(pose, &mut sc.model);
         skel.skin_matrices(&sc.model, &mut sc.skin);
-        skin::skin_into(mesh, &sc.skin, &mut sc.posed_v3, &mut sc.posed_n3);
-
-        // Welded posed positions in f64 (take the representative vertex for each welded id).
-        sc.posed_w.clear();
-        sc.posed_w.extend(self.rep.iter().map(|&orig| sc.posed_v3[orig as usize].map(f64::from)));
-
-        let posed_volume = signed_volume(&sc.posed_w, &self.wtris);
-        let global_volume_ratio = if self.rest_volume.abs() > 1e-12 { posed_volume / self.rest_volume } else { 1.0 };
+        skin_welded_positions(mesh, &self.rep, &sc.skin, &mut sc.posed_w);
 
         let local_volume_ratio = active_bone.and_then(|b| self.local_zone_volume_ratio(mesh, skel, b, &sc.posed_w));
 
-        // Triangle normals, areas, area stretch, and flipped triangle check.
+        // Triangle normals, areas, global signed volume, area stretch, and flipped triangle check
+        // in one pass over the triangles.
         sc.tri_normals.clear();
         sc.tri_areas.clear();
         let mut max_area_stretch = 0.0f64;
         let mut min_area_stretch = f64::INFINITY;
         let mut flipped_tris = 0u32;
         let skinned = mesh.is_skinned();
+        let vol_origin = sc.posed_w[self.wtris[0][0] as usize];
+        let mut vol6 = 0.0f64;
 
         for (t, &w) in self.wtris.iter().enumerate() {
-            let (pn, pa) = tri_normal_area(sc.posed_w[w[0] as usize], sc.posed_w[w[1] as usize], sc.posed_w[w[2] as usize]);
+            let (p0, p1, p2) = (sc.posed_w[w[0] as usize], sc.posed_w[w[1] as usize], sc.posed_w[w[2] as usize]);
+            vol6 += tet6(vol_origin, p0, p1, p2);
+            let (pn, pa) = tri_normal_area(p0, p1, p2);
             sc.tri_normals.push(pn);
             sc.tri_areas.push(pa);
             let ra = self.rest_areas[t];
@@ -491,6 +488,8 @@ impl RestTopology {
                 }
             }
         }
+        let posed_volume = vol6 / 6.0;
+        let global_volume_ratio = if self.rest_volume.abs() > 1e-12 { posed_volume / self.rest_volume } else { 1.0 };
         if min_area_stretch == f64::INFINITY {
             max_area_stretch = 1.0;
             min_area_stretch = 1.0;
@@ -510,19 +509,29 @@ impl RestTopology {
             min_edge_stretch = 1.0;
         }
 
-        // Dihedral fold angles.
-        let mut max_fold_deg = 0.0f64;
+        // Dihedral fold angles: track minimum dot product (max fold) with one acos at the end,
+        // and only evaluate acos for delta when the crease actually tightened (`pdot < rdot`).
+        let mut min_pdot = 1.0f64;
         let mut max_fold_delta_deg = 0.0f64;
-        for &(t0, t1, rfold) in &self.adj_pairs {
+        for &(t0, t1, rdot, rfold) in &self.adj_pairs {
             if sc.tri_areas[t0 as usize] <= 1e-12 || sc.tri_areas[t1 as usize] <= 1e-12 {
                 continue;
             }
-            let pfold = dihedral_deg(sc.tri_normals[t0 as usize], sc.tri_normals[t1 as usize]);
-            max_fold_deg = max_fold_deg.max(pfold);
-            max_fold_delta_deg = max_fold_delta_deg.max((pfold - rfold).max(0.0));
+            let pdot = ddot(sc.tri_normals[t0 as usize], sc.tri_normals[t1 as usize]).clamp(-1.0, 1.0);
+            if pdot < min_pdot {
+                min_pdot = pdot;
+            }
+            if pdot < rdot - 1e-6 {
+                let pfold = dmath::acos_f64(pdot) * RAD_TO_DEG;
+                let delta = pfold - rfold;
+                if delta > max_fold_delta_deg {
+                    max_fold_delta_deg = delta;
+                }
+            }
         }
+        let max_fold_deg = dmath::acos_f64(min_pdot) * RAD_TO_DEG;
 
-        let self_intersections = count_self_intersections(&sc.posed_w, &self.wtris, sc);
+        let self_intersections = count_self_intersections(&self.wtris, sc);
 
         PoseBendMetrics {
             global_volume_ratio,
@@ -702,9 +711,21 @@ fn expected_tri_normal(mesh: &MeshData, skin: &[Affine], tri: [u32; 3], rest_n: 
         return rest_n;
     }
     let rn = [rest_n[0] as f32, rest_n[1] as f32, rest_n[2] as f32];
+    // Fast path: all three corners rigidly bound to the same bone (>90% of triangles).
+    let (w0, w1, w2) = (mesh.weights[tri[0] as usize], mesh.weights[tri[1] as usize], mesh.weights[tri[2] as usize]);
+    let (j0, j1, j2) = (mesh.joints[tri[0] as usize], mesh.joints[tri[1] as usize], mesh.joints[tri[2] as usize]);
+    if w0[0] == 255 && w1[0] == 255 && w2[0] == 255 && j0[0] == j1[0] && j1[0] == j2[0] {
+        return skin[j0[0] as usize].apply_normal(rn).map(f64::from);
+    }
     let mut sum = [0.0f64; 3];
-    for &vi in &tri {
-        let (j, w) = (mesh.joints[vi as usize], mesh.weights[vi as usize]);
+    for &(j, w) in &[(j0, w0), (j1, w1), (j2, w2)] {
+        if w[0] == 255 {
+            let tn = skin[j[0] as usize].apply_normal(rn);
+            sum[0] += f64::from(tn[0]);
+            sum[1] += f64::from(tn[1]);
+            sum[2] += f64::from(tn[2]);
+            continue;
+        }
         for k in 0..4 {
             if w[k] == 0 {
                 continue;
@@ -720,14 +741,51 @@ fn expected_tri_normal(mesh: &MeshData, skin: &[Affine], tri: [u32; 3], rest_n: 
     if l > 1e-12 { [sum[0] / l, sum[1] / l, sum[2] / l] } else { rest_n }
 }
 
+/// Skins only the unique welded representative vertices' positions directly into `out` (`f64`),
+/// avoiding redundant normal transforms and duplicate split-vertex skinning.
+fn skin_welded_positions(mesh: &MeshData, rep: &[u32], skin_mats: &[Affine], out: &mut Vec<D3>) {
+    out.clear();
+    if !mesh.is_skinned() {
+        out.extend(rep.iter().map(|&orig| mesh.positions[orig as usize].map(f64::from)));
+        return;
+    }
+    for &orig in rep {
+        let i = orig as usize;
+        let p = mesh.positions[i];
+        let (j, w) = (mesh.joints[i], mesh.weights[i]);
+        let q = if w[0] == 255 {
+            skin_mats[j[0] as usize].apply_point(p)
+        } else {
+            let mut acc = [0.0f32; 3];
+            for k in 0..4 {
+                if w[k] == 0 {
+                    continue;
+                }
+                let f = f32::from(w[k]) * (1.0 / 255.0);
+                let pt = skin_mats[j[k] as usize].apply_point(p);
+                acc[0] += pt[0] * f;
+                acc[1] += pt[1] * f;
+                acc[2] += pt[2] * f;
+            }
+            acc
+        };
+        out.push(q.map(f64::from));
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Spatial grid & exact Möller/SAT triangle-triangle intersection in f64
 
-const CELL_MAX: u32 = 0xF_FFFF;
+const CELL_MAX: u16 = 1023;
 
 #[inline]
-fn pack_cell(x: u32, y: u32, z: u32) -> u64 {
-    (u64::from(x) << 40) | (u64::from(y) << 20) | u64::from(z)
+fn pack_cell(x: u16, y: u16, z: u16) -> u32 {
+    (u32::from(x) << 20) | (u32::from(y) << 10) | u32::from(z)
+}
+
+#[inline]
+fn pack_entry(cell: u32, tri: u32) -> u64 {
+    (u64::from(cell) << 32) | u64::from(tri)
 }
 
 #[inline]
@@ -736,53 +794,60 @@ fn shares_vertex(a: [u32; 3], b: [u32; 3]) -> bool {
 }
 
 #[inline]
-fn aabb_overlap(a: &(D3, D3), b: &(D3, D3)) -> bool {
+fn aabb_overlap(a: &([f32; 3], [f32; 3]), b: &([f32; 3], [f32; 3])) -> bool {
     a.0[0] <= b.1[0] && a.1[0] >= b.0[0] && a.0[1] <= b.1[1] && a.1[1] >= b.0[1] && a.0[2] <= b.1[2] && a.1[2] >= b.0[2]
 }
 
-fn count_self_intersections(pos: &[D3], wtris: &[[u32; 3]], sc: &mut EvalScratch) -> u32 {
+fn count_self_intersections(wtris: &[[u32; 3]], sc: &mut EvalScratch) -> u32 {
+    let pos = &sc.posed_w;
     let nt = wtris.len();
     if nt < 2 {
         return 0;
     }
     sc.aabbs.clear();
-    let mut g_min = [f64::INFINITY; 3];
+    let mut g_min = [f32::INFINITY; 3];
+    let mut g_max = [f32::NEG_INFINITY; 3];
     let mut sum_ext = 0.0f64;
     let mut max_ext = 0.0f64;
     for &t in wtris {
-        let (p0, p1, p2) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+        let p0 = [pos[t[0] as usize][0] as f32, pos[t[0] as usize][1] as f32, pos[t[0] as usize][2] as f32];
+        let p1 = [pos[t[1] as usize][0] as f32, pos[t[1] as usize][1] as f32, pos[t[1] as usize][2] as f32];
+        let p2 = [pos[t[2] as usize][0] as f32, pos[t[2] as usize][1] as f32, pos[t[2] as usize][2] as f32];
         let lo = [p0[0].min(p1[0]).min(p2[0]), p0[1].min(p1[1]).min(p2[1]), p0[2].min(p1[2]).min(p2[2])];
         let hi = [p0[0].max(p1[0]).max(p2[0]), p0[1].max(p1[1]).max(p2[1]), p0[2].max(p1[2]).max(p2[2])];
         for k in 0..3 {
             g_min[k] = g_min[k].min(lo[k]);
+            g_max[k] = g_max[k].max(hi[k]);
         }
-        let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
+        let ext = f64::from((hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]));
         sum_ext += ext;
         max_ext = max_ext.max(ext);
         sc.aabbs.push((lo, hi));
     }
+    let mesh_span = f64::from((g_max[0] - g_min[0]).max(g_max[1] - g_min[1]).max(g_max[2] - g_min[2]));
     let mean_ext = sum_ext / nt as f64;
-    let cell = (mean_ext * 1.5).max(max_ext / 16.0).max(1e-4);
-    let inv_cell = 1.0 / cell;
+    let cell = (mean_ext * 2.4).max(max_ext / 16.0).max(mesh_span / 512.0).max(1e-4);
+    let inv_cell = (1.0 / cell) as f32;
 
     sc.cell_bounds.clear();
     sc.grid.clear();
     for (ti, &(lo, hi)) in sc.aabbs.iter().enumerate() {
+        // Non-negative finite float cast truncates identically to floor across all IEEE-754 targets.
         let c0 = [
-            (dmath::floor_f64((lo[0] - g_min[0]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
-            (dmath::floor_f64((lo[1] - g_min[1]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
-            (dmath::floor_f64((lo[2] - g_min[2]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
+            (((lo[0] - g_min[0]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
+            (((lo[1] - g_min[1]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
+            (((lo[2] - g_min[2]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
         ];
         let c1 = [
-            (dmath::floor_f64((hi[0] - g_min[0]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
-            (dmath::floor_f64((hi[1] - g_min[1]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
-            (dmath::floor_f64((hi[2] - g_min[2]) * inv_cell).max(0.0) as u32).min(CELL_MAX),
+            (((hi[0] - g_min[0]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
+            (((hi[1] - g_min[1]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
+            (((hi[2] - g_min[2]) * inv_cell).max(0.0) as u32).min(u32::from(CELL_MAX)) as u16,
         ];
         sc.cell_bounds.push((c0, c1));
         for x in c0[0]..=c1[0] {
             for y in c0[1]..=c1[1] {
                 for z in c0[2]..=c1[2] {
-                    sc.grid.push((pack_cell(x, y, z), ti as u32));
+                    sc.grid.push(pack_entry(pack_cell(x, y, z), ti as u32));
                 }
             }
         }
@@ -792,19 +857,19 @@ fn count_self_intersections(pos: &[D3], wtris: &[[u32; 3]], sc: &mut EvalScratch
     let mut count = 0u32;
     let mut i = 0;
     while i < sc.grid.len() {
-        let key = sc.grid[i].0;
+        let key = (sc.grid[i] >> 32) as u32;
         let mut j = i + 1;
-        while j < sc.grid.len() && sc.grid[j].0 == key {
+        while j < sc.grid.len() && (sc.grid[j] >> 32) as u32 == key {
             j += 1;
         }
         if j - i >= 2 {
             for a in i..j {
-                let t0 = sc.grid[a].1 as usize;
+                let t0 = sc.grid[a] as u32 as usize;
                 let w0 = wtris[t0];
                 let ab0 = &sc.aabbs[t0];
                 let cb0 = sc.cell_bounds[t0].0;
                 for b in (a + 1)..j {
-                    let t1 = sc.grid[b].1 as usize;
+                    let t1 = sc.grid[b] as u32 as usize;
                     if shares_vertex(w0, wtris[t1]) {
                         continue;
                     }
@@ -966,9 +1031,4 @@ fn tri_normal_area(a: D3, b: D3, c: D3) -> (D3, f64) {
     let cr = dcross(dsub(b, a), dsub(c, a));
     let l = dlen(cr);
     if l > 1e-24 { ([cr[0] / l, cr[1] / l, cr[2] / l], 0.5 * l) } else { ([0.0, 0.0, 0.0], 0.0) }
-}
-
-#[inline]
-fn dihedral_deg(n0: D3, n1: D3) -> f64 {
-    dmath::acos_f64(ddot(n0, n1).clamp(-1.0, 1.0)) * RAD_TO_DEG
 }

@@ -2293,7 +2293,7 @@ struct HomoSkin {
 }
 
 impl HomoSkin {
-    fn bind(&self, positions: &[V3], tally: &Tally, path: &str) -> Result<(Vec<[u8; 4]>, Vec<[u8; 4]>), RecipeError> {
+    fn bind(&self, positions: &[V3], tally: &Tally, path: &str) -> Result<crate::cutis::BoundSkin, RecipeError> {
         charge(tally, path, crate::cutis::bind_positions_work(positions.len()))?;
         let map_err = |er: crate::cutis::CutisError| {
             let code = if matches!(er.code, "cancelled" | "work_limit") { ErrorCode::Limit } else { ErrorCode::InvalidRig };

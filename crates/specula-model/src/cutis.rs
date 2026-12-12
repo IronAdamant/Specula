@@ -623,6 +623,9 @@ impl BindScratch {
     }
 }
 
+/// Quantised skinning buffers `(joints, weights)` for a mesh, matching `MeshData`.
+pub type BoundSkin = (Vec<[u8; 4]>, Vec<[u8; 4]>);
+
 /// Species-agnostic skin binding for a mesh's `positions`: evaluates each vertex on `flesh` via
 /// [`caro::Flesh::part_values_undivided`] and propagates masses down `tree` using part→bone `map`.
 ///
@@ -630,7 +633,7 @@ impl BindScratch {
 /// front, before allocating) and polls [`crate::work::cancelled`]. Every returned vertex has
 /// `units` summing to exactly 255, with bone 0 (the root) always having weight 0; results are
 /// bit-identical to calling [`weights`] per vertex.
-pub fn bind_positions(positions: &[V3], flesh: &caro::Flesh, map: &[usize], tree: &Tree) -> Result<(Vec<[u8; 4]>, Vec<[u8; 4]>), CutisError> {
+pub fn bind_positions(positions: &[V3], flesh: &caro::Flesh, map: &[usize], tree: &Tree) -> Result<BoundSkin, CutisError> {
     let faults = faults();
     tree.check_map(map)?;
     if flesh.parts() != map.len() {

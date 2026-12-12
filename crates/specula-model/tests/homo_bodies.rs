@@ -123,9 +123,10 @@ const OUTSIDE: &str = "outside the range its measures are held over";
 /// The design page whose table of measures the median man and woman are held to.
 const PAGE: &str = include_str!("../../../docs/design/FABRICA.md");
 
-/// The median man's and woman's mesh, in debug and in release (moved on 2026-12-06 by the
-/// pelvis and the thighs, derived: FABRICA.md, the trunk under the waist and the thighs' sections).
-const HASHES: [u64; 2] = [0xe8de_2d68_8aae_bfc0, 0xdbfc_f097_ba16_f3c0];
+/// The median man's and woman's mesh, in debug and in release (moved on 2026-12-12 when
+/// `node.op == "homo"` gained `FieldNormals` — DISTANCE_FIELDS.md 7.10 analytical SDF normals;
+/// positions, indices and every body measure are unchanged).
+const HASHES: [u64; 2] = [0x26a2_1752_e14d_65ca, 0x4477_c301_a128_5a43];
 
 /// The four named bodies build into one closed surface each and measure what their bodies do,
 /// each measure within its tolerance; the median man's and woman's measures are the design
