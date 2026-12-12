@@ -170,14 +170,23 @@ fn bird_rig() -> Rig {
     Rig { bones }
 }
 
+struct LegShape {
+    coxa_r: f32,
+    femur_r: f32,
+    femur_up: f32,
+    tibia_r: f32,
+    tibia_drop: f32,
+    tarsus_r: f32,
+}
+
 /// Helper for radially fanned 4-segment arthropod legs (`coxa` → `femur` → `tibia` → `tarsus`).
-fn push_arthropod_leg(bones: &mut Vec<Bone>, parent: usize, side: &str, root: [f32; 3], dir_xz: [f32; 2], coxa_r: f32, femur_r: f32, femur_up: f32, tibia_r: f32, tibia_drop: f32, tarsus_r: f32) {
+fn push_arthropod_leg(bones: &mut Vec<Bone>, parent: usize, side: &str, root: [f32; 3], dir_xz: [f32; 2], s: LegShape) {
     let i = bones.len();
     let p0 = root;
-    let p1 = [p0[0] + dir_xz[0] * coxa_r, p0[1], p0[2] + dir_xz[1] * coxa_r];
-    let p2 = [p1[0] + dir_xz[0] * femur_r, p1[1] + femur_up, p1[2] + dir_xz[1] * femur_r];
-    let p3 = [p2[0] + dir_xz[0] * tibia_r, p2[1] - tibia_drop, p2[2] + dir_xz[1] * tibia_r];
-    let p4 = [p3[0] + dir_xz[0] * tarsus_r, 0.0, p3[2] + dir_xz[1] * tarsus_r];
+    let p1 = [p0[0] + dir_xz[0] * s.coxa_r, p0[1], p0[2] + dir_xz[1] * s.coxa_r];
+    let p2 = [p1[0] + dir_xz[0] * s.femur_r, p1[1] + s.femur_up, p1[2] + dir_xz[1] * s.femur_r];
+    let p3 = [p2[0] + dir_xz[0] * s.tibia_r, p2[1] - s.tibia_drop, p2[2] + dir_xz[1] * s.tibia_r];
+    let p4 = [p3[0] + dir_xz[0] * s.tarsus_r, 0.0, p3[2] + dir_xz[1] * s.tarsus_r];
     bones.push(bone(&format!("coxa_{side}"), Some(parent), p0, p1));
     bones.push(bone(&format!("femur_{side}"), Some(i), p1, p2));
     bones.push(bone(&format!("tibia_{side}"), Some(i + 1), p2, p3));
@@ -201,7 +210,7 @@ fn ant_rig() -> Rig {
         ("r3", [-0.06, 0.16, -0.10], [-0.85, -0.52]),
     ];
     for (side, root, dir) in layout {
-        push_arthropod_leg(&mut bones, 1, side, root, dir, 0.045, 0.115, 0.07, 0.095, 0.11, 0.035);
+        push_arthropod_leg(&mut bones, 1, side, root, dir, LegShape { coxa_r: 0.045, femur_r: 0.115, femur_up: 0.07, tibia_r: 0.095, tibia_drop: 0.11, tarsus_r: 0.035 });
     }
     Rig { bones }
 }
@@ -222,8 +231,9 @@ fn spider_rig() -> Rig {
     ];
     for (ls, rs, z, ang) in pairs {
         let (dz, dx) = specula_core::dmath::sin_cos(ang);
-        push_arthropod_leg(&mut bones, 1, ls, [0.06, 0.18, z], [dx, dz], 0.05, 0.13, 0.10, 0.11, 0.14, 0.04);
-        push_arthropod_leg(&mut bones, 1, rs, [-0.06, 0.18, z], [-dx, dz], 0.05, 0.13, 0.10, 0.11, 0.14, 0.04);
+        let shape = || LegShape { coxa_r: 0.05, femur_r: 0.13, femur_up: 0.10, tibia_r: 0.11, tibia_drop: 0.14, tarsus_r: 0.04 };
+        push_arthropod_leg(&mut bones, 1, ls, [0.06, 0.18, z], [dx, dz], shape());
+        push_arthropod_leg(&mut bones, 1, rs, [-0.06, 0.18, z], [-dx, dz], shape());
     }
     Rig { bones }
 }

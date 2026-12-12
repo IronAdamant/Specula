@@ -204,9 +204,9 @@ pub(crate) fn is_upright_metapodial(skel: &Skeleton, bone: usize) -> bool {
 
 #[derive(Clone, Debug)]
 enum LegSolver {
-    TwoBone,
-    ThreeBone(Chain3),
-    FourBone(Chain4),
+    Two,
+    Three(Chain3),
+    Four(Chain4),
 }
 
 #[derive(Clone, Debug)]
@@ -630,14 +630,14 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
                 let tip = end.map_or(skel.tails[lower], |e| skel.heads[e]);
                 let reach = ch.leg.rest_length(skel);
                 let tot = ch.rest_length(skel);
-                (LegSolver::FourBone(ch), posture, end.unwrap_or(lower), tip, reach, tot)
+                (LegSolver::Four(ch), posture, end.unwrap_or(lower), tip, reach, tot)
             } else if let Some(m) = meta_b {
                 let posture = chosen_posture.unwrap_or(FootPosture::Digitigrade);
                 let ch = Chain3::new(skel, thigh, shin, m, foot_b, posture)
                     .ok_or_else(|| err(&p, AnimErrorCode::InvalidRig, "3-segment leg segments must all have positive length"))?;
                 let tip = foot_b.map_or(skel.tails[m], |f| skel.heads[f]);
                 let reach = ch.rest_length(skel);
-                (LegSolver::ThreeBone(ch), posture, foot_b.unwrap_or(m), tip, reach, reach)
+                (LegSolver::Three(ch), posture, foot_b.unwrap_or(m), tip, reach, reach)
             } else if let Some(f) = foot_b {
                 let use_three = match chosen_posture {
                     Some(FootPosture::Plantigrade) => false,
@@ -650,21 +650,21 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
                         .ok_or_else(|| err(&p, AnimErrorCode::InvalidRig, "3-segment leg segments must all have positive length (thigh, shin and foot need length)"))?;
                     let tip = skel.tails[f];
                     let reach = ch.rest_length(skel);
-                    (LegSolver::ThreeBone(ch), posture, f, tip, reach, reach)
+                    (LegSolver::Three(ch), posture, f, tip, reach, reach)
                 } else {
                     if math3::length(a) < 1e-3 || math3::length(b) < 1e-3 {
                         return Err(err(&p, AnimErrorCode::InvalidRig, "thigh and shin must both have length (the shin needs a foot bone or a tail)"));
                     }
                     let reach = math3::length(a) + math3::length(b);
                     let tot = reach + math3::length(math3::sub(skel.tails[f], skel.heads[f]));
-                    (LegSolver::TwoBone, FootPosture::Plantigrade, f, ankle_two, reach, tot)
+                    (LegSolver::Two, FootPosture::Plantigrade, f, ankle_two, reach, tot)
                 }
             } else {
                 if math3::length(a) < 1e-3 || math3::length(b) < 1e-3 {
                     return Err(err(&p, AnimErrorCode::InvalidRig, "thigh and shin must both have length (the shin needs a foot bone or a tail)"));
                 }
                 let reach = math3::length(a) + math3::length(b);
-                (LegSolver::TwoBone, FootPosture::Plantigrade, shin, ankle_two, reach, reach)
+                (LegSolver::Two, FootPosture::Plantigrade, shin, ankle_two, reach, reach)
             };
             let cr = math3::cross(a, b);
             let n0 = if math3::length(cr) > 1e-4 * math3::length(a) * math3::length(b) { math3::normalize(cr) } else { [1.0, 0.0, 0.0] };
@@ -703,7 +703,7 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
                 total_len,
             });
         }
-        body.enhanced = enhanced_hint || top_posture.is_some() || any_leg_posture || body.legs.iter().any(|l| !matches!(l.solver, LegSolver::TwoBone) || l.duty.is_some());
+        body.enhanced = enhanced_hint || top_posture.is_some() || any_leg_posture || body.legs.iter().any(|l| !matches!(l.solver, LegSolver::Two) || l.duty.is_some());
         if !body.enhanced {
             // Legacy two-bone plant height: explicit, else lowest rest ankle (bit-identical to prior behaviour).
             let ground = body.legs.iter().map(|l| l.ankle[1]).fold(f32::MAX, f32::min);
@@ -847,7 +847,7 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
     let mut has_multi = false;
     for (li, leg) in body.legs.iter().enumerate() {
         let Some((target, pitch)) = f.feet[li] else { continue };
-        if !matches!(leg.solver, LegSolver::TwoBone) {
+        if !matches!(leg.solver, LegSolver::Two) {
             has_multi = true;
             continue;
         }
@@ -916,8 +916,8 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
             let target_m = g_root.apply_point(math3::sub(target, skel.heads[0]));
             let q_foot_model = qmul(q_root, qaxis([1.0, 0.0, 0.0], pitch + leg.foot_pitch));
             match &leg.solver {
-                LegSolver::TwoBone => {}
-                LegSolver::ThreeBone(ch) => {
+                LegSolver::Two => {}
+                LegSolver::Three(ch) => {
                     let r = crate::ik::three_bone(skel, &mut pose, &mut model, ch, target_m, 1.0, false);
                     worst = worst.max(r.stretch);
                     if let Some(e) = ch.end {
@@ -928,7 +928,7 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
                     write_back(f, &pose, ch.middle);
                     write_back(f, &pose, ch.lower);
                 }
-                LegSolver::FourBone(ch) => {
+                LegSolver::Four(ch) => {
                     let r = crate::ik::four_bone(skel, &mut pose, &mut model, ch, target_m, 1.0, false);
                     worst = worst.max(r.stretch);
                     if let Some(e) = ch.leg.end {

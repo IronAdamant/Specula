@@ -124,13 +124,12 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         .legs
         .iter()
         .enumerate()
-        .map(|(i, l)| {
-            if l.phase_explicit || pat.is_none() {
-                l.phase
-            } else {
-                let table = pat.expect("checked").phases_for(body.legs.len());
+        .map(|(i, l)| match pat {
+            Some(p) if !l.phase_explicit => {
+                let table = p.phases_for(body.legs.len());
                 table.iter().find(|&&(k, _)| k == keys[i]).map_or(l.phase, |&(_, ph)| ph)
             }
+            _ => l.phase,
         })
         .collect();
     let duties: Vec<f32> = body
@@ -149,7 +148,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     let mean_duty = if duties.is_empty() { duty_scalar } else { duties.iter().sum::<f32>() / duties.len() as f32 };
     let is_hop = pat.is_some_and(|p| p.name == "hop");
     let is_asym = pat.is_some_and(|p| p.asymmetrical);
-    let is_splayed = pat.is_some_and(GaitPattern::uses_leg_length) || body.legs.iter().any(|l| matches!(l.solver, LegSolver::FourBone(_)));
+    let is_splayed = pat.is_some_and(GaitPattern::uses_leg_length) || body.legs.iter().any(|l| matches!(l.solver, LegSolver::Four(_)));
     let walk = pat.map_or(mean_duty >= 0.5, |p| p.walk);
 
     let clear = o.num("clear", if mean_duty >= 0.5 { 0.10 } else { 0.05 }, 0.0, 0.4)?;
@@ -298,9 +297,9 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 let up = 1.0 - t2 * t2;
                 let z = swing_z(q, stance_i, d_i, clear);
                 let has_end = match &l.solver {
-                    LegSolver::TwoBone => true,
-                    LegSolver::ThreeBone(ch) => ch.end.is_some(),
-                    LegSolver::FourBone(ch) => ch.leg.end.is_some(),
+                    LegSolver::Two => true,
+                    LegSolver::Three(ch) => ch.end.is_some(),
+                    LegSolver::Four(ch) => ch.leg.end.is_some(),
                 };
                 let pitch_deg = if has_end {
                     let base = match l.posture {

@@ -179,9 +179,11 @@ impl FootPosture {
     }
 }
 
-/// Rotates bone `b` so its current bone vector `u_cur` aligns with `u_want` while keeping its
-/// bend-plane normal `n_cur` aligned with `n_want` (falling back to shortest arc if degenerate).
-fn align_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], b: usize, u_cur: V3, n_cur: V3, u_want: V3, n_want: V3) {
+/// Rotates bone `b` so its current frame `(u_cur, n_cur)` aligns with `(u_want, n_want)`
+/// (falling back to shortest arc if degenerate).
+fn align_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], b: usize, cur: (V3, V3), want: (V3, V3)) {
+    let (u_cur, n_cur) = cur;
+    let (u_want, n_want) = want;
     let lu = math3::length(u_cur);
     let lw = math3::length(u_want);
     if lu < 1e-9 || lw < 1e-9 {
@@ -394,11 +396,11 @@ pub fn three_bone(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine], chain:
     let b_new = math3::add(a, math3::scale(math3::add(math3::scale(u_ac, cos_a), math3::scale(p_ac, chain.upper_side * sin_a)), l1));
     // Align upper, middle and lower sequentially (each keeps its local bend normal aligned with n).
     let n_u = qrot(rotation_of(&model[ia]), chain.hinge_upper);
-    align_bone(skel, pose, model, ia, math3::sub(model[ib].t, model[ia].t), n_u, math3::sub(b_new, a), n);
+    align_bone(skel, pose, model, ia, (math3::sub(model[ib].t, model[ia].t), n_u), (math3::sub(b_new, a), n));
     let n_m = qrot(rotation_of(&model[ib]), chain.hinge_middle);
-    align_bone(skel, pose, model, ib, math3::sub(model[ic].t, model[ib].t), n_m, math3::sub(c_new, b_new), n);
+    align_bone(skel, pose, model, ib, (math3::sub(model[ic].t, model[ib].t), n_m), (math3::sub(c_new, b_new), n));
     let n_l = qrot(rotation_of(&model[ic]), chain.hinge_lower);
-    align_bone(skel, pose, model, ic, math3::sub(chain.tip(model), model[ic].t), n_l, math3::sub(t_clamped, c_new), n);
+    align_bone(skel, pose, model, ic, (math3::sub(chain.tip(model), model[ic].t), n_l), (math3::sub(t_clamped, c_new), n));
     if keep_end {
         if let (Some(e), Some(rot)) = (chain.end, end_rot) {
             set_model_rotation(skel, pose, model, e, rot);
