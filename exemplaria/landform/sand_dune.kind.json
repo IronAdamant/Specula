@@ -1,0 +1,31 @@
+{
+  "kind": 1,
+  "name": "sand_dune",
+  "plan": "landform",
+  "about": "barchan desert sand dune: asymmetric ridge with gentle windward slope and leeward slipface at dry sand's angle of repose (33 deg)",
+  "aliases": ["dune", "barchan"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "dune",
+  "size": {
+    "span": { "mean": 64.0, "sd": 5.0, "range": [48.0, 84.0], "unit": "m",
+      "own": "standard 64 m desert dune patch holding the full windward ramp and leeward slipface" }
+  },
+  "numbers": {
+    "relief": { "mean": 8.5, "exponent": 0.85,
+      "own": "medium barchan dune crest height fitting cleanly inside a 64 m terrain patch" },
+    "slope_deg": { "mean": 33.0,
+      "source": "dry sand typical repose 34 deg (USBR HYD-299, F1 L1) and avalanche slipface 29.5-33 deg (Lindsay 1973 in McKee PP 1052, F1 L5)" },
+    "secondary_deg": { "mean": 12.0,
+      "source": "dune windward slope ~6 deg at base to ~15 deg higher up (Lindsay 1973 in McKee PP 1052, research F1 L5)" },
+    "channel_width": { "mean": 6.0, "exponent": 1.0, "own": "unused on dunes; kept inside plan range" },
+    "concavity": { "mean": 0.55, "own": "barchan crescent horn bow factor along the dune crest (research F1 L5)" },
+    "roughness": { "mean": 0.22, "exponent": 0.8, "own": "subtle wind-ripple sand micro-relief preserving repose slope" },
+    "strata_count": { "mean": 2, "own": "smooth wind-swept sand octaves" },
+    "erosion_strength": { "mean": 0.15, "own": "light thermal grain-flow relaxation at sand repose (research F2 T6)" }
+  },
+  "vary": {
+    "steepness": { "spread": 0.04, "own": "tight spread keeping slipface inside 32-34 degree dry sand repose across seeds" }
+  },
+  "roles": { "ground": "#d8be84", "rock": "#b89658", "sand": "#c29e62" },
+  "levels": { "near": 12000 }
+}

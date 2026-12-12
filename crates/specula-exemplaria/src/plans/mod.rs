@@ -5,12 +5,15 @@ pub mod bird;
 pub mod box_creature;
 pub mod chain;
 pub mod hover;
+pub mod landform;
+pub mod plant;
 pub mod quadruped;
 pub mod rigid;
 pub mod skeleton;
 pub mod tracked;
 pub mod tree;
 pub mod walker;
+pub mod water;
 pub mod wheeled;
 
 use crate::plan::Plan;
@@ -28,4 +31,7 @@ pub static PLANS: &[&dyn Plan] = &[
     &quadruped::PLAN,
     &chain::PLAN,
     &bird::PLAN,
+    &plant::PLAN,
+    &landform::PLAN,
+    &water::PLAN,
 ];

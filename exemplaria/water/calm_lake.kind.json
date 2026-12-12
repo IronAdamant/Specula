@@ -1,0 +1,30 @@
+{
+  "kind": 1,
+  "name": "calm_lake",
+  "plan": "water",
+  "about": "sheltered calm lake at Beaufort 1 light air: glassy rippled surface with centimetre-scale fetch-limited waves",
+  "aliases": ["lake", "pond"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "lake",
+  "size": {
+    "span": { "mean": 24.0, "sd": 2.0, "range": [16.0, 32.0], "unit": "m",
+      "own": "24 m calm lake surface specimen patch" }
+  },
+  "numbers": {
+    "channel_width": { "mean": 24.0, "exponent": 0.85, "own": "square open lake surface patch" },
+    "water_depth": { "mean": 2.5, "exponent": 0.5, "own": "typical shallow lake shelf depth" },
+    "wind_speed": { "mean": 1.2,
+      "source": "Beaufort 1 light air 10 m wind speed 0.3-1.5 m/s (JMA / Met Office Beaufort table, research G1 W8)" },
+    "fetch_km": { "mean": 1.5, "own": "sheltered 1.5 km inland lake fetch limiting wave growth (JONSWAP, research G1 W2)" },
+    "channel_slope": { "mean": 0.0005, "own": "near-level lake basin (nominal minimal slope inside plan range)" },
+    "manning_n": { "mean": 0.03, "own": "clean natural lake bed roughness (research G2 Table 2)" },
+    "drop_height": { "mean": 0.1, "own": "unused on flat lakes; kept inside plan range" },
+    "beaufort": { "mean": 1.0,
+      "source": "Beaufort force 1 light air, ripples without foam crests (research G1 Table 1, W8)" }
+  },
+  "vary": {
+    "energy": { "spread": 0.06, "own": "gentle light-air wind variation across seeds" }
+  },
+  "roles": { "water": "#2a7388", "foam": "#cce4ea", "bed": "#5c5950" },
+  "levels": { "near": 4000 }
+}

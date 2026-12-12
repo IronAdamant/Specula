@@ -1,0 +1,33 @@
+{
+  "kind": 1,
+  "name": "waterfall",
+  "plan": "water",
+  "about": "free-falling rock waterfall: stepped headwall cliff, feeding creek, ballistic parabolic water curtain, plunge pool and hydraulic-jump foam collar",
+  "aliases": ["cascade", "falls"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "waterfall",
+  "size": {
+    "span": { "mean": 28.0, "sd": 2.5, "range": [20.0, 38.0], "unit": "m",
+      "own": "28 m waterfall diorama patch holding cliff headwall, cascade throw and plunge pool" }
+  },
+  "numbers": {
+    "channel_width": { "mean": 4.2, "exponent": 0.85,
+      "own": "4.2 m waterfall crest lip width feeding the parabolic curtain" },
+    "water_depth": { "mean": 1.2, "exponent": 0.5,
+      "own": "plunge pool depth and crest approach head driving Peterka hydraulic jump (research G2 R3)" },
+    "wind_speed": { "mean": 2.5, "own": "waterfall downdraft spray breeze" },
+    "fetch_km": { "mean": 0.5, "own": "confined gorge basin fetch" },
+    "channel_slope": { "mean": 0.02,
+      "own": "scenario crest approach slope S = 0.02 fed into SI Manning equation yielding crest V ~2.95 m/s (research G2 R1)" },
+    "manning_n": { "mean": 0.04,
+      "own": "bedrock crest Manning roughness parameter (Chow 1959 Table 5-6 omitted in research G2; engine value for SI Manning formula R1)" },
+    "drop_height": { "mean": 8.0,
+      "own": "scenario 8 m waterfall drop height fed into ballistic throw x = V sqrt(2H/g) and Peterka hydraulic jump ratio (research G2 R3)" },
+    "beaufort": { "mean": 2.0, "own": "spray breeze around the plunge basin" }
+  },
+  "vary": {
+    "energy": { "spread": 0.06, "own": "crest flow speed and splash energy variation across seeds" }
+  },
+  "roles": { "water": "#2c82a4", "foam": "#eef6fa", "bed": "#4a4946" },
+  "levels": { "near": 6000 }
+}

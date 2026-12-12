@@ -1,0 +1,31 @@
+{
+  "kind": 1,
+  "name": "volcanic_cone",
+  "plan": "landform",
+  "about": "basaltic scoria volcanic cone: symmetric 30-degree conical flanks rising to a depressed circular summit caldera",
+  "aliases": ["volcano", "scoria_cone"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "volcanic_cone",
+  "size": {
+    "span": { "mean": 80.0, "sd": 6.0, "range": [60.0, 104.0], "unit": "m",
+      "own": "80 m volcanic edifice footprint holding the entire flank apron and summit caldera" }
+  },
+  "numbers": {
+    "relief": { "mean": 17.5, "exponent": 0.85,
+      "own": "edifice height matching young cinder cone H/W ~0.18-0.22 on an 80 m footprint (Wood 1980, research F1 L8)" },
+    "slope_deg": { "mean": 30.0,
+      "source": "young cinder cone flank slope Merriam 30.8 +/- 3.9 deg (Wood 1980, F1 L8) and stratovolcano median max 27.6 deg (Grosse et al. 2014, F1 L11)" },
+    "secondary_deg": { "mean": 34.0, "own": "pyroclastic tephra thermal talus angle (research F1 L1, L2)" },
+    "channel_width": { "mean": 9.5, "exponent": 1.0,
+      "own": "summit caldera rim radius giving crater width ~0.24-0.35 of base width (inspired by Wood 1980 crater ratios, research F1 L8)" },
+    "concavity": { "mean": 0.28, "own": "caldera floor depression share of edifice relief" },
+    "roughness": { "mean": 0.85, "exponent": 0.8, "own": "ridged lava-flow and tephra flank roughness" },
+    "strata_count": { "mean": 3, "own": "volcanic ridge noise octaves" },
+    "erosion_strength": { "mean": 0.2, "own": "light pyroclastic rill and talus relaxation (research F2)" }
+  },
+  "vary": {
+    "steepness": { "spread": 0.05, "own": "keeps volcanic flank slope inside 25-33 degrees across all seeds" }
+  },
+  "roles": { "ground": "#56524e", "rock": "#3c3836", "sand": "#867e66" },
+  "levels": { "near": 12000 }
+}

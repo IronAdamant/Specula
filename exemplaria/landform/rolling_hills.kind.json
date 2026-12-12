@@ -1,0 +1,29 @@
+{
+  "kind": 1,
+  "name": "rolling_hills",
+  "plan": "landform",
+  "about": "temperate rolling hills: multi-octave fBm swells refined by hydraulic droplets and thermal relaxation well below soil repose",
+  "aliases": ["hills", "downs"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "hills",
+  "size": {
+    "span": { "mean": 64.0, "sd": 5.0, "range": [48.0, 84.0], "unit": "m",
+      "own": "standard 64 m landform terrain patch suitable for tiles and previews" }
+  },
+  "numbers": {
+    "relief": { "mean": 11.5, "exponent": 0.85,
+      "own": "gentle undulating hill relief (~18% of span, slopes staying smoothly below 25 degrees)" },
+    "slope_deg": { "mean": 18.0, "own": "gentle soil-mantled convex hillslope well under repose (research F1 L1, F2 T4)" },
+    "secondary_deg": { "mean": 30.0, "source": "thermal relaxation talus cap below soil repose ~30-35 degrees (research F2 T4, T6)" },
+    "channel_width": { "mean": 6.0, "exponent": 1.0, "own": "unused on rolling hills; kept inside plan range" },
+    "concavity": { "mean": 0.4, "own": "unused on rolling hills; kept inside plan range" },
+    "roughness": { "mean": 2.4, "exponent": 0.8, "own": "secondary billow undulation amplitude across ridges" },
+    "strata_count": { "mean": 4, "own": "four fBm octaves for smooth temperate hill terrain (research F2)" },
+    "erosion_strength": { "mean": 0.45, "own": "engine hydraulic droplet erosion strength smoothing hill hollows (research F2)" }
+  },
+  "vary": {
+    "steepness": { "spread": 0.06, "own": "natural hill relief variation across seeds" }
+  },
+  "roles": { "ground": "#567b3c", "rock": "#848078", "sand": "#806c52" },
+  "levels": { "near": 12000 }
+}

@@ -1,0 +1,29 @@
+{
+  "kind": 1,
+  "name": "meadow_grass",
+  "plan": "plant",
+  "about": "perennial ryegrass tuft (Lolium perenne): three crossed low-triangle alpha-cutout blade cards swaying in wind",
+  "aliases": ["grass", "ryegrass", "lolium_perenne"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "tuft",
+  "size": {
+    "height": { "mean": 0.25, "sd": 0.035, "range": [0.15, 0.36], "unit": "m",
+      "source": "perennial ryegrass typical pasture turf height 10-30 cm (Flora of North America, research E3)" }
+  },
+  "numbers": {
+    "clump_width": { "mean": 0.36, "exponent": 1.0,
+      "own": "tuft footprint ~1.44 times height matching low-tri grass card conventions (FOLIAGE.md)" },
+    "blade_width": { "mean": 0.0032, "exponent": 0.7,
+      "source": "Lolium perenne measured leaf blade width 0.32 cm (research E3 HR16)" },
+    "card_count": { "mean": 3, "own": "three crossed upright cards = 6 triangles per tuft (within 12-24 tri grass budget)" },
+    "arch_angle": { "mean": 10, "own": "subtle outward blade lean across the crossed cards" },
+    "crown_feature": { "mean": 0.04, "exponent": 0.5, "own": "unused on grass tufts; kept inside plan range" },
+    "wind_sway": { "mean": 0.07, "own": "grass tip sway 0.07 m in a strength-1 breeze (docs/design/FOLIAGE.md)" },
+    "leaf_density": { "mean": 1.2, "own": "dense meadow blade coverage across each cutout card" }
+  },
+  "vary": {
+    "fullness": { "spread": 0.08, "own": "natural clump width variation across seeds" }
+  },
+  "roles": { "leaf": "#548234", "stem": "#486f2c", "blossom": "#96a85c" },
+  "levels": { "near": 12 }
+}

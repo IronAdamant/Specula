@@ -12,6 +12,9 @@ const STYLE: &str = r##"{ "style": "probe",
   "materials": { "fur": { "color": "#7a6a50" }, "underside": { "color": "#dcd4c4" }, "horn": { "color": "#302820" }, "eye": { "color": "#d0a040", "emissive": 0.5 },
     "bone": { "color": "#dfd6be" }, "iron": { "color": "#484e56" },
     "bark": { "color": "#6a5a48" }, "leaf": { "color": "#4f7a3a" },
+    "stem": { "color": "#5d7434" }, "blossom": { "color": "#eee9d8" },
+    "ground": { "color": "#58783e" }, "rock": { "color": "#747068" }, "sand": { "color": "#d2b67c" },
+    "water": { "color": "#246a8c" }, "foam": { "color": "#eaf4f8" }, "bed": { "color": "#58564e" },
     "hull": { "color": "#8a3a2e" }, "panel": { "color": "#5a5e62" }, "glass": { "color": "#9cb4c4" }, "tyre": { "color": "#26262a" } },
   "roles": { "coat": "fur", "claw": "horn" } }"##;
 
@@ -99,14 +102,30 @@ fn every_seed_of_a_library_kind_builds_closed() {
             // (A tree's leaf cards are open quads, four edges each, written in whole sprays of three:
             // its wood is closed.)
             let s = &x.specimen;
-            let tree = r.plan.name() == "tree";
-            let cards = if tree && s.option("season") != "bare" { 3 * (specula_core::dmath::round_f64(s.get("leaf_cards") / 3.0).max(1.0) as usize) } else { 0 };
-            assert_eq!(model.open_edges, 4 * cards, "{} seed {seed}: closed but for its {cards} leaf cards", e.name());
+            let plan = r.plan.name();
+            let tree = plan == "tree";
+            let open_want = if tree && s.option("season") != "bare" {
+                4 * 3 * (specula_core::dmath::round_f64(s.get("leaf_cards") / 3.0).max(1.0) as usize)
+            } else if plan == "plant" {
+                let c = specula_core::dmath::round_f64(s.get("card_count")) as usize;
+                match s.option("form") {
+                    "reed" => 4 * (c.clamp(2, 6) + 2),
+                    "fern" => 6 * c.clamp(3, 8),
+                    "flower" => 4 * (c.clamp(2, 5) + 3),
+                    "moss" => 4 * c.clamp(2, 4),
+                    _ => 4 * c.clamp(2, 6),
+                }
+            } else {
+                0
+            };
+            assert_eq!(model.open_edges, open_want, "{} seed {seed}: open edges {} against expected {open_want}", e.name(), model.open_edges);
             // On the ground: a tree's foot is sunk so its lean takes its highest point there and its
             // lowest at most `2 r sin(lean)` below (`r` its widest); a low spray may hang a card below.
+            // Terrain and water slabs carry a solid subterranean skirt below y = 0.
+            let slab = plan == "landform" || plan == "water";
             let sunk = if tree { 2.0 * model.extras.stats.iter().find_map(|(_, j)| j.get("base_radius")).and_then(|v| v.as_f64()).unwrap() * specula_core::dmath::sin_f64(s.get("lean").to_radians()) + if s.option("season") != "bare" { s.get("leaf_card") } else { 0.0 } } else { 0.0 };
             let low = f64::from(model.bounds.min[1]);
-            assert!(model.lods[0].triangle_count() > 0 && low < 1e-3 && low > -sunk - 1e-3, "{} seed {seed}: its lowest point at {low}", e.name());
+            assert!(model.lods[0].triangle_count() > 0 && (slab || (low < 1e-3 && low > -sunk - 1e-3)), "{} seed {seed}: its lowest point at {low}", e.name());
             if let Some(near) = r.kind.levels.get("near") {
                 assert!(model.lods[0].triangle_count() as u32 <= *near, "{} seed {seed}: within its near level", e.name());
             }

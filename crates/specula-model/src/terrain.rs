@@ -187,6 +187,52 @@ pub struct TerrainRender {
     pub grain: f32,
 }
 
+/// A deterministic geomorphological landform modifier applied to a terrain heightfield
+/// (docs/research/library/F1-landform-numbers.md, F2-erosion-algorithms.md).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LandformShaper {
+    /// Meandering sinusoidal channel with a concave-up longitudinal thalweg profile
+    /// (`y_bed(s) = base - depth + drop * (1 - s)^(1 + concavity)`) and V/U banks (F1 L4/L10/T18).
+    /// Applied after erosion so the trunk river keeps its exact concave longitudinal profile.
+    RiverCarve {
+        width: f32,
+        depth: f32,
+        drop: f32,
+        concavity: f32,
+        wavelength: f32,
+        amplitude: f32,
+        valley_width: f32,
+        bank_power: f32,
+    },
+    /// Asymmetric sand dune with gentle windward slope (`windward_deg`) and steep leeward
+    /// slipface at sand's angle of repose (`slipface_deg`, ~32..34°; F1 L1/L5).
+    Dune {
+        height: f32,
+        windward_deg: f32,
+        slipface_deg: f32,
+        azimuth_deg: f32,
+        crescent: f32,
+    },
+    /// Conical volcano (`flank_deg`, ~25..33°; F1 L8/L11) with a summit caldera depression.
+    VolcanicCone {
+        height: f32,
+        flank_deg: f32,
+        crater_radius: f32,
+        crater_depth: f32,
+        center: [f32; 2],
+    },
+    /// Steep stratified escarpment (`cliff_deg`) with stepped horizontal rock ledges and a talus
+    /// apron at rock repose (`talus_deg`, ~35..40°; F1 L2/L17/L18).
+    CliffStrata {
+        height: f32,
+        cliff_deg: f32,
+        strata_count: u32,
+        ledge_width: f32,
+        talus_deg: f32,
+        azimuth_deg: f32,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainSpec {
     pub size: [f32; 2],
@@ -210,6 +256,8 @@ pub struct TerrainSpec {
     pub edge_lock: u32,
     /// Sculpt and paint strokes, applied in order after everything else.
     pub edits: Vec<Edit>,
+    /// Optional shaped landform modifier (backward-compatible default = `None`).
+    pub shaper: Option<LandformShaper>,
 }
 
 /// Why a terrain failed.
@@ -303,6 +351,9 @@ impl TerrainSpec {
                 ));
             }
         }
+        if let Some(sh) = self.shaper {
+            check_shaper(sh, self.size)?;
+        }
         Ok(())
     }
 
@@ -364,6 +415,12 @@ impl TerrainSpec {
                 h[j * cols + i] = y;
             }
         }
+        if let Some(sh) = self.shaper {
+            if !matches!(sh, LandformShaper::RiverCarve { .. }) {
+                charge(n as u64 * 4)?;
+                apply_shaper(&mut h, cols, rows, cell, self.size, self.base, self.seed, sh);
+            }
+        }
         // Erosion eased out at the border: tiles keep the noise's edge heights.
         let before = (self.edge_lock > 0 && (self.hydraulic.is_some() || self.thermal.is_some())).then(|| h.clone());
         if let Some(hy) = self.hydraulic {
@@ -399,6 +456,10 @@ impl TerrainSpec {
                 let tt = t + (s2 - t) * sharp;
                 *y = self.base + (f + tt.clamp(0.0, 1.0)) * step;
             }
+        }
+        if let Some(sh @ LandformShaper::RiverCarve { .. }) = self.shaper {
+            charge(n as u64 * 4)?;
+            apply_shaper(&mut h, cols, rows, cell, self.size, self.base, self.seed, sh);
         }
         // Pads, and the splat weights (a noise lookup per layer).
         charge(n as u64 * (self.pads.len() as u64 + 3 * self.splat.len() as u64 + 1))?;
@@ -554,6 +615,209 @@ fn thermal(h: &mut [f32], cols: usize, rows: usize, cell: [f32; 2], t: &Thermal)
         }
         for (y, d) in h.iter_mut().zip(&delta) {
             *y += d;
+        }
+    }
+}
+
+fn check_shaper(sh: LandformShaper, size: [f32; 2]) -> Result<(), TerrainError> {
+    let span = size[0].max(size[1]);
+    let ok = match sh {
+        LandformShaper::RiverCarve { width, depth, drop, concavity, wavelength, amplitude, valley_width, bank_power } => {
+            [width, depth, drop, concavity, wavelength, amplitude, valley_width, bank_power].iter().all(|v| v.is_finite())
+                && width > 0.0
+                && depth > 0.0
+                && drop >= 0.0
+                && (0.0..=4.0).contains(&concavity)
+                && wavelength > 0.0
+                && amplitude >= 0.0
+                && valley_width > 0.0
+                && (0.5..=4.0).contains(&bank_power)
+        }
+        LandformShaper::Dune { height, windward_deg, slipface_deg, azimuth_deg, crescent } => {
+            [height, windward_deg, slipface_deg, azimuth_deg, crescent].iter().all(|v| v.is_finite())
+                && height > 0.0
+                && (2.0..=30.0).contains(&windward_deg)
+                && (15.0..=45.0).contains(&slipface_deg)
+                && windward_deg < slipface_deg
+                && crescent.abs() <= span
+        }
+        LandformShaper::VolcanicCone { height, flank_deg, crater_radius, crater_depth, center } => {
+            [height, flank_deg, crater_radius, crater_depth, center[0], center[1]].iter().all(|v| v.is_finite())
+                && height > 0.0
+                && (10.0..=45.0).contains(&flank_deg)
+                && crater_radius > 0.0
+                && crater_depth >= 0.0
+                && crater_depth <= height
+        }
+        LandformShaper::CliffStrata { height, cliff_deg, strata_count, ledge_width, talus_deg, azimuth_deg } => {
+            [height, cliff_deg, ledge_width, talus_deg, azimuth_deg].iter().all(|v| v.is_finite())
+                && height > 0.0
+                && (40.0..=88.0).contains(&cliff_deg)
+                && (1..=16).contains(&strata_count)
+                && ledge_width >= 0.0
+                && (15.0..=50.0).contains(&talus_deg)
+        }
+    };
+    if !ok {
+        return Err(TerrainError::bad("shaper", "landform shaper parameters are out of range"));
+    }
+    Ok(())
+}
+
+/// C1 ramp descending from `h` at `d = 0` to `0` at `d = L + r` with exact maximum slope `tan_deg`.
+fn repose_ramp(d: f64, h: f64, tan_slope: f64) -> f64 {
+    if h <= 0.0 || tan_slope <= 1e-6 {
+        return 0.0;
+    }
+    let l = h / tan_slope;
+    let r = 0.08 * l;
+    if d <= 0.0 {
+        h
+    } else if d < r {
+        h - 0.5 * tan_slope * d * d / r
+    } else if d <= l {
+        h + 0.5 * tan_slope * r - tan_slope * d
+    } else if d < l + r {
+        let q = (l + r - d) / r;
+        0.5 * tan_slope * r * q * q
+    } else {
+        0.0
+    }
+}
+
+/// Evaluates the deterministic landform shaper in `f64` through `dmath`.
+#[allow(clippy::too_many_arguments)]
+fn apply_shaper(h: &mut [f32], cols: usize, rows: usize, cell: [f32; 2], size: [f32; 2], base: f32, seed: u64, sh: LandformShaper) {
+    let x0 = -((cols - 1) as f64) * f64::from(cell[0]) * 0.5;
+    let z0 = -((rows - 1) as f64) * f64::from(cell[1]) * 0.5;
+    let d2r = std::f64::consts::PI / 180.0;
+    match sh {
+        LandformShaper::RiverCarve { width, depth, drop, concavity, wavelength, amplitude, valley_width, bank_power } => {
+            let phase = ((seed % 360) as f64) * d2r;
+            let hw = 0.5 * f64::from(width);
+            let vw = f64::from(valley_width).max(1e-3);
+            let dp = f64::from(depth);
+            let dr = f64::from(drop);
+            let cc = f64::from(concavity);
+            let bp = f64::from(bank_power);
+            let wl = f64::from(wavelength);
+            let amp = f64::from(amplitude);
+            let sz = f64::from(size[1]).max(1e-3);
+            let b = f64::from(base);
+            for j in 0..rows {
+                let z = z0 + j as f64 * f64::from(cell[1]);
+                let s = (z / sz + 0.5).clamp(0.0, 1.0);
+                let u_head = 1.0 - s;
+                let long_curve = if u_head <= 0.0 { 0.0 } else { crate::dmath::exp_f64((1.0 + cc) * crate::dmath::ln_f64(u_head)) };
+                let y_bed = b - dp + dr * long_curve;
+                let xc = amp * crate::dmath::sin_f64(2.0 * std::f64::consts::PI * z / wl + phase);
+                for i in 0..cols {
+                    let x = x0 + i as f64 * f64::from(cell[0]);
+                    let k = j * cols + i;
+                    let rim = f64::from(h[k]) + dr * u_head;
+                    let dist = (x - xc).abs();
+                    let y = if dist <= hw {
+                        let t = dist / hw.max(1e-4);
+                        y_bed + 0.06 * dp * t * t
+                    } else if dist < hw + vw {
+                        let u = ((dist - hw) / vw).clamp(0.0, 1.0);
+                        let wall = if u <= 0.0 { 0.0 } else { crate::dmath::exp_f64(bp * crate::dmath::ln_f64(u)) };
+                        let rise = (rim - y_bed).max(0.0);
+                        y_bed + rise * wall
+                    } else {
+                        rim
+                    };
+                    h[k] = y as f32;
+                }
+            }
+        }
+        LandformShaper::Dune { height, windward_deg, slipface_deg, azimuth_deg, crescent } => {
+            let (sa, ca) = crate::dmath::sin_cos_f64(f64::from(azimuth_deg) * d2r);
+            let tan_w = crate::dmath::tan_f64(f64::from(windward_deg) * d2r);
+            let tan_s = crate::dmath::tan_f64(f64::from(slipface_deg) * d2r);
+            let half_span = 0.5 * f64::from(size[0].max(size[1])).max(1.0);
+            let cr = f64::from(crescent);
+            for j in 0..rows {
+                let z = z0 + j as f64 * f64::from(cell[1]);
+                for i in 0..cols {
+                    let x = x0 + i as f64 * f64::from(cell[0]);
+                    let u = x * ca + z * sa;
+                    let v = -x * sa + z * ca;
+                    let vn = (v / half_span).clamp(-1.0, 1.0);
+                    let u_crest = cr * vn * vn;
+                    let h_local = if cr.abs() > 1e-4 {
+                        f64::from(height) * (1.0 - 0.45 * vn * vn).clamp(0.2, 1.0)
+                    } else {
+                        f64::from(height)
+                    };
+                    let du = u - u_crest;
+                    let dy = if du <= 0.0 { repose_ramp(-du, h_local, tan_w) } else { repose_ramp(du, h_local, tan_s) };
+                    h[j * cols + i] += dy as f32;
+                }
+            }
+        }
+        LandformShaper::VolcanicCone { height, flank_deg, crater_radius, crater_depth, center } => {
+            let tan_f = crate::dmath::tan_f64(f64::from(flank_deg) * d2r);
+            let cr = f64::from(crater_radius);
+            let cd = f64::from(crater_depth);
+            let ht = f64::from(height);
+            let (cx, cz) = (f64::from(center[0]), f64::from(center[1]));
+            for j in 0..rows {
+                let z = z0 + j as f64 * f64::from(cell[1]);
+                for i in 0..cols {
+                    let x = x0 + i as f64 * f64::from(cell[0]);
+                    let r = crate::dmath::hypot_f64(x - cx, z - cz);
+                    let dy = if r < cr {
+                        let u = (r / cr).clamp(0.0, 1.0);
+                        let s = u * u * (3.0 - 2.0 * u);
+                        ht - cd * (1.0 - s)
+                    } else {
+                        repose_ramp(r - cr, ht, tan_f)
+                    };
+                    h[j * cols + i] += dy as f32;
+                }
+            }
+        }
+        LandformShaper::CliffStrata { height, cliff_deg, strata_count, ledge_width, talus_deg, azimuth_deg } => {
+            let (sa, ca) = crate::dmath::sin_cos_f64(f64::from(azimuth_deg) * d2r);
+            let tan_c = crate::dmath::tan_f64(f64::from(cliff_deg) * d2r);
+            let tan_t = crate::dmath::tan_f64(f64::from(talus_deg) * d2r);
+            let ht = f64::from(height);
+            let h_face = ht * 0.78;
+            let h_talus = ht - h_face;
+            let n_strata = strata_count.max(1) as f64;
+            let dh = h_face / n_strata;
+            let dx_riser = (dh / tan_c).max(0.05);
+            let stride = dx_riser + f64::from(ledge_width);
+            let face_span = n_strata * stride;
+            let wobble_amp = (ht * 0.12).min(4.0);
+            for j in 0..rows {
+                let z = z0 + j as f64 * f64::from(cell[1]);
+                for i in 0..cols {
+                    let x = x0 + i as f64 * f64::from(cell[0]);
+                    let v = -x * sa + z * ca;
+                    let wobble = f64::from(noise::fbm3(seed ^ 0x434c_4946, [(v * 0.035) as f32, 0.0, 0.0], 2)) * wobble_amp;
+                    let u = x * ca + z * sa + wobble;
+                    let dy = if u <= 0.0 {
+                        ht
+                    } else if u < face_span {
+                        let idx = (crate::dmath::floor_f64(u / stride) as u32).min(strata_count.saturating_sub(1));
+                        let rem = u - f64::from(idx) * stride;
+                        let top = ht - f64::from(idx) * dh;
+                        if rem < dx_riser {
+                            let t = (rem / dx_riser).clamp(0.0, 1.0);
+                            let s = t * t * (3.0 - 2.0 * t);
+                            top - dh * (0.3 * t + 0.7 * s)
+                        } else {
+                            let bt = ((rem - dx_riser) / f64::from(ledge_width).max(1e-4)).clamp(0.0, 1.0);
+                            top - dh - 0.04 * dh * bt
+                        }
+                    } else {
+                        repose_ramp(u - face_span, h_talus, tan_t)
+                    };
+                    h[j * cols + i] += dy as f32;
+                }
+            }
         }
     }
 }
@@ -958,6 +1222,7 @@ mod tests {
             offset: [0.0, 0.0],
             edge_lock: 0,
             edits: Vec::new(),
+            shaper: None,
             splat: vec![
                 SplatLayer { name: "grass".into(), color: [0.3, 0.5, 0.2, 1.0], slope: [0.0, 25.0], height: [-100.0, 100.0], soft: 5.0, noise: 0.0, noise_scale: 1.0 },
                 SplatLayer { name: "rock".into(), color: [0.5, 0.5, 0.5, 1.0], slope: [25.0, 90.0], height: [-100.0, 100.0], soft: 5.0, noise: 0.3, noise_scale: 4.0 },

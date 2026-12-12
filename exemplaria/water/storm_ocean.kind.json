@@ -1,0 +1,31 @@
+{
+  "kind": 1,
+  "name": "storm_ocean",
+  "plan": "water",
+  "about": "open storm ocean at Beaufort 8 gale: towering 5.5 m dark-slate swells and heavy whitecap foam crests",
+  "aliases": ["ocean", "storm_sea"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "storm",
+  "size": {
+    "span": { "mean": 64.0, "sd": 5.0, "range": [48.0, 84.0], "unit": "m",
+      "own": "64 m open-ocean storm patch capturing steep gale wave crests and troughs" }
+  },
+  "numbers": {
+    "channel_width": { "mean": 64.0, "exponent": 0.85, "own": "square open-ocean patch" },
+    "water_depth": { "mean": 40.0, "exponent": 0.5, "own": "deep-water ocean domain (d > lambda/4)" },
+    "wind_speed": { "mean": 19.0,
+      "source": "Beaufort 8 gale 10 m wind speed 17.2-20.7 m/s (JMA / Met Office Beaufort table, research G1 W8)" },
+    "fetch_km": { "mean": 320.0,
+      "own": "scenario 320 km storm fetch fed into JONSWAP growth and Monahan whitecap equations yielding Hs ~5.5 m, Tp ~11.0 s (research G1 W2, W10)" },
+    "channel_slope": { "mean": 0.0005, "own": "unused on deep ocean; kept inside plan range" },
+    "manning_n": { "mean": 0.03, "own": "unused on deep ocean; kept inside plan range" },
+    "drop_height": { "mean": 0.1, "own": "unused on deep ocean; kept inside plan range" },
+    "beaufort": { "mean": 8.0,
+      "source": "Beaufort force 8 gale, moderately high waves of 5.5-7.5 m with spindrift and foam streaks (research G1 W8)" }
+  },
+  "vary": {
+    "energy": { "spread": 0.06, "own": "gale wind variation across seeds" }
+  },
+  "roles": { "water": "#1a3c56", "foam": "#ebf4f8", "bed": "#3a3d42" },
+  "levels": { "near": 4000 }
+}

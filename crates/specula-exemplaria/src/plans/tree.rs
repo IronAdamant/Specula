@@ -121,9 +121,9 @@ static TRAITS: [TraitDef; 1] = [TraitDef { name: "crown", spread: 0.06, about: "
 static ROLES: [RoleDef; 2] = [RoleDef { name: "bark", hint: "#6a5a48", about: "the trunk and branches" }, RoleDef { name: "leaf", hint: "#4f7a3a", about: "the leaf cards" }];
 
 static OPTIONS: [OptionDef; 4] = [
-    OptionDef { name: "crown_shape", values: &["ellipsoid", "dome", "cone", "column"], default: "ellipsoid", about: "the crown envelope's outline" },
+    OptionDef { name: "crown_shape", values: &["ellipsoid", "dome", "cone", "column", "umbrella"], default: "ellipsoid", about: "the crown envelope's outline" },
     OptionDef { name: "orders", values: &["one", "two", "three"], default: "three", about: "orders of branches below the trunk" },
-    OptionDef { name: "foliage", values: &["broad", "needles"], default: "broad", about: "the leaf mask: broad leaves or needle sprays" },
+    OptionDef { name: "foliage", values: &["broad", "needles", "fronds"], default: "broad", about: "the leaf mask: broad leaves, needle sprays or pinnate palm fronds" },
     OptionDef { name: "season", values: &["leaf", "bare"], default: "leaf", about: "in leaf, or bare branches" },
 ];
 
@@ -248,6 +248,25 @@ pub fn mask(foliage: &str) -> Json {
             ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
             ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#2f4a2a")]), Json::arr([num(1.0), s("#56703c")])]))])),
         ])
+    } else if foliage == "fronds" {
+        let mut ribs = Vec::new();
+        for k in 0..=14 {
+            ribs.push([f64::from(k) / 14.0, if k % 2 == 1 { 1.0 } else { 0.0 }]);
+        }
+        Json::obj([
+            ("across", node(vec![("op", s("gradient")), ("axis", s("u"))])),
+            ("along", node(vec![("op", s("gradient")), ("axis", s("v"))])),
+            ("wobble", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(5.0)), ("octaves", num(3.0))])),
+            ("cells", node(vec![("op", s("noise")), ("kind", s("worley")), ("scale", num(4.0)), ("octaves", num(1.0))])),
+            ("ribs_bent", node(vec![("op", s("warp")), ("in", s("along")), ("by", s("wobble")), ("amount", num(0.065))])),
+            ("leaflets", node(vec![("op", s("curve")), ("in", s("ribs_bent")), ("points", pts(&ribs))])),
+            ("tuft", node(vec![("op", s("curve")), ("in", s("cells")), ("points", pts(&[[0.0, 1.0], [0.46, 1.0], [0.58, 0.0], [1.0, 0.0]]))])),
+            ("spine", node(vec![("op", s("curve")), ("in", s("across")), ("points", pts(&[[0.0, 0.0], [0.44, 0.0], [0.5, 1.0], [0.56, 0.0], [1.0, 0.0]]))])),
+            ("feathers", node(vec![("op", s("blend")), ("a", s("leaflets")), ("b", s("tuft")), ("mode", s("multiply"))])),
+            ("fronds", node(vec![("op", s("blend")), ("a", s("feathers")), ("b", s("spine")), ("mode", s("max"))])),
+            ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
+            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#3c6424")]), Json::arr([num(1.0), s("#7ea23c")])]))])),
+        ])
     } else {
         Json::obj([
             ("wobble", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(4.0)), ("octaves", num(3.0))])),
@@ -258,10 +277,19 @@ pub fn mask(foliage: &str) -> Json {
             ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#3f6a2e")]), Json::arr([num(1.0), s("#7aa04a")])]))])),
         ])
     };
-    let opacity = if foliage == "needles" { "needles" } else { "leaves" };
+    let opacity = match foliage {
+        "needles" => "needles",
+        "fronds" => "fronds",
+        _ => "leaves",
+    };
+    let tex_name = match foliage {
+        "needles" => "needle_sprays",
+        "fronds" => "palm_fronds",
+        _ => "broad_leaves",
+    };
     Json::obj([
         ("texgraph", Json::from(1)),
-        ("name", Json::from(if foliage == "needles" { "needle_sprays" } else { "broad_leaves" })),
+        ("name", Json::from(tex_name)),
         ("size", Json::from(128)),
         ("seed", Json::from(1)),
         ("nodes", nodes),

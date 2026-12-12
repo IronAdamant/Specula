@@ -71,6 +71,8 @@ pub struct Writing<'a> {
     rig_body_plan: Option<Json>,
     body_plan_bones: usize,
     smooth_angle: Option<f64>,
+    collider: Option<&'static str>,
+    wind: Option<Json>,
     parts: Vec<Json>,
     clips: Vec<Json>,
     facts: Vec<(String, f64, &'static str)>,
@@ -641,6 +643,26 @@ impl Writing<'_> {
         Ok(())
     }
 
+    /// A static recipe part (no bone): a shape, its ops, and extra part fields (`texture`,
+    /// `uv_scale`, `color`).
+    pub fn static_part(
+        &mut self,
+        name: &str,
+        role: &str,
+        shape: Json,
+        ops: Vec<Json>,
+        more: Vec<(&'static str, Json)>,
+    ) -> Result<(), Error> {
+        let material = self.material(role)?;
+        let mut o = vec![("name", Json::from(name)), ("material", Json::from(material)), ("shape", shape)];
+        if !ops.is_empty() {
+            o.push(("ops", Json::Arr(ops)));
+        }
+        o.extend(more);
+        self.parts.push(Json::obj(o));
+        Ok(())
+    }
+
     /// A part a generator of the modeller makes (`{"op": "tree", ...}`), drawn in a role, with
     /// the part's further fields after it (`texture`, `uv_scale`). It names no bone: a plan
     /// whose parts are all generated writes no rig.
@@ -660,6 +682,21 @@ impl Writing<'_> {
     /// The recipe's top-level `smooth_angle` in degrees (omitted unless set).
     pub fn smooth_angle(&mut self, deg: f64) {
         self.smooth_angle = Some(deg);
+    }
+
+    /// The recipe's top-level `collider` (`"none"`, `"box"`, `"capsule"`, `"hull"`, `"mesh"`).
+    pub fn collider(&mut self, kind: &'static str) {
+        self.collider = Some(kind);
+    }
+
+    /// The recipe's top-level `wind` sway block (`FOLIAGE.md`: amount in `0.005..=1.0`, optional
+    /// height in `0.03..=8.0`).
+    pub fn wind(&mut self, amount: f64, height: Option<f64>) {
+        let mut o = vec![("amount", m(amount.clamp(0.005, 1.0)))];
+        if let Some(h) = height {
+            o.push(("height", m(h.clamp(0.03, 8.0))));
+        }
+        self.wind = Some(Json::obj(o));
     }
 
     /// Declares `"rig": { "body_plan": spec }` (zero-mesh rig extraction) and records `bone_count`.
@@ -918,6 +955,8 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
         rig_body_plan: None,
         body_plan_bones: 0,
         smooth_angle: None,
+        collider: None,
+        wind: None,
         parts: Vec::new(),
         clips: Vec::new(),
         facts: Vec::new(),
@@ -951,6 +990,12 @@ pub fn expand(r: &Resolved, seed: Option<u64>, roles: &dyn Roles, from: &str) ->
     }
     if let Some(sa) = w.smooth_angle {
         top.push(("smooth_angle", Json::from(round(sa, Unit::Degree))));
+    }
+    if let Some(col) = w.collider {
+        top.push(("collider", Json::from(col)));
+    }
+    if let Some(wind) = w.wind {
+        top.push(("wind", wind));
     }
     let counts = Counts {
         bones: if w.rig_body_plan.is_some() { w.body_plan_bones } else { w.bones.len() },

@@ -1,0 +1,32 @@
+{
+  "kind": 1,
+  "name": "coastal_cliff",
+  "plan": "landform",
+  "about": "stratified coastal escarpment: steep 72-degree sedimentary cliff with stepped horizontal rock ledges, talus apron and beach",
+  "aliases": ["cliff", "escarpment"],
+  "licence": "MIT OR Apache-2.0",
+  "form": "cliff",
+  "size": {
+    "span": { "mean": 64.0, "sd": 5.0, "range": [48.0, 84.0], "unit": "m",
+      "own": "64 m coastal headland patch showing upland plateau, stepped strata, talus and shore" }
+  },
+  "numbers": {
+    "relief": { "mean": 18.0, "exponent": 0.85,
+      "own": "18 m sea cliff headwall height resolving five distinct rock beds" },
+    "slope_deg": { "mean": 72.0,
+      "own": "steep resistant sedimentary cliff riser inspired by Grand Canyon cliff-forming limestone beds (research F1 L17, L18)" },
+    "secondary_deg": { "mean": 36.0,
+      "source": "angular gravel and broken rock repose 35-39 deg (USBR HYD-299 Table 15 & Beakawi Al-Hashemi 2018, research F1 L1, L2)" },
+    "channel_width": { "mean": 1.6, "exponent": 1.0,
+      "own": "horizontal bench width between resistant strata inspired by slope-forming shale units (research F1 L17, L18)" },
+    "concavity": { "mean": 0.35, "own": "unused on cliffs; kept inside plan range" },
+    "roughness": { "mean": 0.65, "exponent": 0.8, "own": "gentle upland turf undulation above the escarpment" },
+    "strata_count": { "mean": 5, "own": "five stepped horizontal sedimentary beds along the cliff face (research F1 L18)" },
+    "erosion_strength": { "mean": 0.2, "own": "cliff-face weathering factor" }
+  },
+  "vary": {
+    "steepness": { "spread": 0.05, "own": "headwall height and steepness variation across seeds" }
+  },
+  "roles": { "ground": "#52743b", "rock": "#9c9684", "sand": "#ccb688" },
+  "levels": { "near": 12000 }
+}
