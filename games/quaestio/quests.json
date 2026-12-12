@@ -15,6 +15,18 @@
       ],
       "rewards": [{"give": ["silver_key", 1]}, {"learn": "ward"}],
       "then": null
+    },
+    "watch_fires": {
+      "title": {"key": "quest.watch_fires.title", "text": "The Watch Fires"},
+      "summary": {"key": "quest.watch_fires.summary", "text": "Carry the iron lantern and signal the ridge beacons for the Watch."},
+      "objectives": [
+        {"id": "carry_lantern", "text": {"key": "quest.watch_fires.lantern", "text": "Carry an iron lantern"},
+         "kind": "have_item", "item": "lantern", "count": 1},
+        {"id": "light_beacons", "text": {"key": "quest.watch_fires.signal", "text": "Signal the ridge beacons"},
+         "kind": "signal", "signal": "fires_lit", "after": ["carry_lantern"]}
+      ],
+      "rewards": [{"reputation": ["watch", 15]}, {"xp": 100}],
+      "then": null
     }
   }
 }

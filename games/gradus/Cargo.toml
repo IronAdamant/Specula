@@ -1,0 +1,30 @@
+[package]
+name = "gradus"
+description = "Example Specula gameplay module: genre-agnostic RPG progression (checked integer XP curves, derived-stat AST, perks, equipment bonuses) as data (specula.rpg.v1)"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+# A module is a cdylib the engine loads (logic_build builds and reloads it). The rlib lets
+# workspace integration tests link it beside the other modules with the `linked` feature.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+linked = []
+
+[dependencies]
+specula-sdk = { path = "../../crates/specula-sdk" }
+
+[dev-dependencies]
+specula = { path = "../../crates/specula" }
+specula-logic = { path = "../../crates/specula-logic" }
+specula-core = { path = "../../crates/specula-core" }
+specula-fabula = { path = "../../crates/specula-fabula" }
+
+[lints]
+workspace = true

@@ -36,11 +36,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "fabula"
+version = "0.1.0"
+dependencies = [
+ "colloquium",
+ "facultas",
+ "fama",
+ "gradus",
+ "inventarium",
+ "quaestio",
+ "specula",
+ "specula-core",
+ "specula-fabula",
+ "specula-logic",
+ "specula-sdk",
+]
+
+[[package]]
 name = "facultas"
 version = "0.1.0"
 dependencies = [
  "specula",
  "specula-core",
+ "specula-logic",
+ "specula-sdk",
+]
+
+[[package]]
+name = "fama"
+version = "0.1.0"
+dependencies = [
+ "specula",
+ "specula-core",
+ "specula-fabula",
+ "specula-logic",
+ "specula-sdk",
+]
+
+[[package]]
+name = "gradus"
+version = "0.1.0"
+dependencies = [
+ "specula",
+ "specula-core",
+ "specula-fabula",
  "specula-logic",
  "specula-sdk",
 ]

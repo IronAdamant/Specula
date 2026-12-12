@@ -41,6 +41,11 @@ pub const MAX_FLAGS: usize = 256;
 /// Actors in a talk at once (the per-tick distance check reads each).
 pub const MAX_TALKS: usize = 16;
 pub const FORMAT: i64 = 1;
+pub const MANNERS: &[&str] = &["neutral", "whisper", "shout", "urgent", "warm", "cold", "sad", "happy", "angry", "mysterious"];
+const MIN_INT_ARG: i32 = -1_000_000;
+const MAX_INT_ARG: i32 = 1_000_000;
+const MAX_LEVEL: i32 = 999;
+const MAX_XP: i64 = 1_000_000_000_000;
 
 const ROOT: &str = "/colloquium";
 const DATA: &str = include_str!("../dialogue.json");
@@ -77,11 +82,51 @@ impl Line {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+}
+
+impl CmpOp {
+    pub fn parse_str(s: &str) -> Option<CmpOp> {
+        match s {
+            "eq" => Some(CmpOp::Eq),
+            "ne" => Some(CmpOp::Ne),
+            "lt" => Some(CmpOp::Lt),
+            "lte" => Some(CmpOp::Lte),
+            "gt" => Some(CmpOp::Gt),
+            "gte" => Some(CmpOp::Gte),
+            _ => None,
+        }
+    }
+
+    pub fn eval(self, lhs: i32, rhs: i32) -> bool {
+        match self {
+            CmpOp::Eq => lhs == rhs,
+            CmpOp::Ne => lhs != rhs,
+            CmpOp::Lt => lhs < rhs,
+            CmpOp::Lte => lhs <= rhs,
+            CmpOp::Gt => lhs > rhs,
+            CmpOp::Gte => lhs >= rhs,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cond {
     HasItem(String, u64),
     Quest(String, String),
     Flag(String),
+    Reputation(String, CmpOp, i32),
+    RepTier(String, String),
+    Stat(String, CmpOp, i32),
+    Level(CmpOp, i32),
+    Perk(String),
     All(Vec<Cond>),
     Any(Vec<Cond>),
     Not(Box<Cond>),
@@ -96,6 +141,17 @@ pub enum Effect {
     Learn(String),
     Flag(String),
     Emit(String),
+    Reputation(String, i32),
+    Xp(i64),
+    StoryChoice(String),
+    StoryStart(String),
+}
+
+/// Optional voice/manner metadata for a speaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeakerMeta {
+    pub voice: Option<String>,
+    pub default_manner: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +166,8 @@ pub struct Choice {
 pub struct Node {
     pub speaker: String,
     pub line: Line,
+    pub line_id: Option<String>,
+    pub manner: Option<String>,
     pub effects: Vec<Effect>,
     pub choices: Vec<Choice>,
     pub next: Option<String>,
@@ -126,6 +184,7 @@ pub struct Data {
     pub player: Option<String>,
     pub talk_range_m: f32,
     pub speakers: BTreeMap<String, Line>,
+    pub speaker_meta: BTreeMap<String, SpeakerMeta>,
     pub graphs: BTreeMap<String, Graph>,
 }
 
@@ -140,6 +199,44 @@ fn pair(v: &Value, at: &str) -> Result<(String, u64), SdkError> {
     }
 }
 
+fn parse_i32(v: &Value, at: &str, min: i32, max: i32) -> Result<i32, SdkError> {
+    let raw = v.as_i64().ok_or_else(|| bad(at, &format!("must be an integer {min}..={max}")))?;
+    let val = i32::try_from(raw).map_err(|_| bad(at, &format!("must be {min}..={max}")))?;
+    if !(min..=max).contains(&val) {
+        return Err(bad(at, &format!("must be {min}..={max}")));
+    }
+    Ok(val)
+}
+
+fn parse_cmp_op(v: &Value, at: &str) -> Result<CmpOp, SdkError> {
+    v.as_str().and_then(CmpOp::parse_str).ok_or_else(|| bad(at, "must be eq, ne, lt, lte, gt or gte"))
+}
+
+fn named_cmp(v: &Value, at: &str) -> Result<(String, CmpOp, i32), SdkError> {
+    match v.as_list() {
+        Some([n, op, val]) => Ok((name_of(n, &format!("{at}[0]"))?, parse_cmp_op(op, &format!("{at}[1]"))?, parse_i32(val, &format!("{at}[2]"), MIN_INT_ARG, MAX_INT_ARG)?)),
+        _ => Err(bad(at, "must be [name, op, integer]")),
+    }
+}
+
+fn signed_pair(v: &Value, at: &str) -> Result<(String, i32), SdkError> {
+    match v.as_list() {
+        Some([n, val]) => Ok((name_of(n, &format!("{at}[0]"))?, parse_i32(val, &format!("{at}[1]"), MIN_INT_ARG, MAX_INT_ARG)?)),
+        _ => Err(bad(at, "must be [name, integer]")),
+    }
+}
+
+fn parse_opt_manner(v: Option<&Value>, at: &str) -> Result<Option<String>, SdkError> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(m) => m
+            .as_str()
+            .filter(|s| MANNERS.contains(s))
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| bad(at, &format!("must be one of: {}", MANNERS.join(", ")))),
+    }
+}
+
 fn cond(v: &Value, at: &str, depth: usize, budget: &mut usize) -> Result<Cond, SdkError> {
     if depth > MAX_CONDITION_DEPTH {
         return Err(bad(at, &format!("nests deeper than {MAX_CONDITION_DEPTH}")));
@@ -148,7 +245,7 @@ fn cond(v: &Value, at: &str, depth: usize, budget: &mut usize) -> Result<Cond, S
         return Err(bad(at, &format!("has more than {MAX_CONDITION_NODES} parts")));
     }
     *budget -= 1;
-    let m = v.as_map().filter(|m| m.len() == 1).ok_or_else(|| bad(at, "must be one of {has_item}, {quest}, {flag}, {all}, {any}, {not}"))?;
+    let m = v.as_map().filter(|m| m.len() == 1).ok_or_else(|| bad(at, "must be a single-key condition object"))?;
     let (k, x) = m.iter().next().expect("one entry");
     let at = format!("{at}.{k}");
     Ok(match k.as_str() {
@@ -164,6 +261,24 @@ fn cond(v: &Value, at: &str, depth: usize, budget: &mut usize) -> Result<Cond, S
             _ => return Err(bad(&at, "must be [quest, none|active|done]")),
         },
         "flag" => Cond::Flag(name_of(x, &at)?),
+        "reputation" | "rep" => {
+            let (target, op, val) = named_cmp(x, &at)?;
+            Cond::Reputation(target, op, val)
+        }
+        "rep_tier" => match x.as_list() {
+            Some([t, tier]) => Cond::RepTier(name_of(t, &format!("{at}[0]"))?, name_of(tier, &format!("{at}[1]"))?),
+            _ => return Err(bad(&at, "must be [target, tier]")),
+        },
+        "stat" => {
+            let (stat, op, val) = named_cmp(x, &at)?;
+            Cond::Stat(stat, op, val)
+        }
+        "level" => match x.as_list() {
+            Some([op, val]) => Cond::Level(parse_cmp_op(op, &format!("{at}[0]"))?, parse_i32(val, &format!("{at}[1]"), 0, MAX_LEVEL)?),
+            None => Cond::Level(CmpOp::Gte, parse_i32(x, &at, 0, MAX_LEVEL)?),
+            _ => return Err(bad(&at, "must be [op, level] or minimum level")),
+        },
+        "perk" => Cond::Perk(name_of(x, &at)?),
         "all" | "any" => {
             let list = x.as_list().filter(|l| !l.is_empty()).ok_or_else(|| bad(&at, "must be a non-empty list"))?;
             let parts = list.iter().enumerate().map(|(i, c)| cond(c, &format!("{at}[{i}]"), depth + 1, budget)).collect::<Result<_, _>>()?;
@@ -174,7 +289,7 @@ fn cond(v: &Value, at: &str, depth: usize, budget: &mut usize) -> Result<Cond, S
             }
         }
         "not" => Cond::Not(Box::new(cond(x, &at, depth + 1, budget)?)),
-        _ => return Err(bad(&at, "is not a condition (has_item, quest, flag, all, any, not)")),
+        _ => return Err(bad(&at, "is not a condition (has_item, quest, flag, reputation, rep, rep_tier, stat, level, perk, all, any, not)")),
     })
 }
 
@@ -185,7 +300,7 @@ fn effects(v: Option<&Value>, at: &str) -> Result<Vec<Effect>, SdkError> {
         .enumerate()
         .map(|(i, e)| {
             let at = format!("{at}[{i}]");
-            let m = e.as_map().filter(|m| m.len() == 1).ok_or_else(|| bad(&at, "must be one of {give}, {take}, {quest_start}, {signal}, {learn}, {flag}, {emit}"))?;
+            let m = e.as_map().filter(|m| m.len() == 1).ok_or_else(|| bad(&at, "must be a single-key effect object"))?;
             let (k, x) = m.iter().next().expect("one entry");
             let at = format!("{at}.{k}");
             Ok(match k.as_str() {
@@ -196,6 +311,10 @@ fn effects(v: Option<&Value>, at: &str) -> Result<Vec<Effect>, SdkError> {
                 "learn" => Effect::Learn(name_of(x, &at)?),
                 "flag" => Effect::Flag(name_of(x, &at)?),
                 "emit" => Effect::Emit(name_of(x, &at)?),
+                "reputation" | "rep_add" => signed_pair(x, &at).map(|(t, d)| Effect::Reputation(t, d))?,
+                "xp" | "xp_add" => Effect::Xp(x.as_i64().filter(|n| (1..=MAX_XP).contains(n)).ok_or_else(|| bad(&at, &format!("must be 1..={MAX_XP}")))?),
+                "story_choice" => Effect::StoryChoice(name_of(x, &at)?),
+                "story_start" => Effect::StoryStart(name_of(x, &at)?),
                 _ => return Err(bad(&at, "is not an effect")),
             })
         })
@@ -221,11 +340,18 @@ impl Data {
             return Err(bad("talk_range_m", "must be 0.1..50"));
         }
         let mut speakers = BTreeMap::new();
+        let mut speaker_meta = BTreeMap::new();
         for (id, s) in v.get("speakers").and_then(Value::as_map).ok_or_else(|| bad("speakers", "must be an object"))? {
             if !specula_sdk::valid_name(id, 64) || speakers.len() >= MAX_GRAPHS {
                 return Err(bad(&format!("speakers.{id}"), "is not a name (or there are too many speakers)"));
             }
             speakers.insert(id.clone(), Line::parse(s.get("name"), &format!("speakers.{id}.name"))?);
+            let voice = match s.get("voice") {
+                None | Some(Value::Null) => None,
+                Some(vc) => Some(name_of(vc, &format!("speakers.{id}.voice"))?),
+            };
+            let default_manner = parse_opt_manner(s.get("default_manner"), &format!("speakers.{id}.default_manner"))?.unwrap_or_else(|| "neutral".to_owned());
+            speaker_meta.insert(id.clone(), SpeakerMeta { voice, default_manner });
         }
         let gs = v.get("graphs").and_then(Value::as_map).filter(|g| !g.is_empty() && g.len() <= MAX_GRAPHS).ok_or_else(|| bad("graphs", &format!("must be an object of 1..{MAX_GRAPHS} graphs")))?;
         let mut graphs = BTreeMap::new();
@@ -266,9 +392,19 @@ impl Data {
                 if !choices.is_empty() && n.get("next").is_some_and(|x| !x.is_null()) {
                     return Err(bad(&at, "has both choices and next: a node goes on by one or the other"));
                 }
+                let line_id = match n.get("line_id") {
+                    None | Some(Value::Null) => None,
+                    Some(lid) => Some(
+                        lid.as_str()
+                            .filter(|k| !k.is_empty() && k.len() <= 96 && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')))
+                            .ok_or_else(|| bad(&format!("{at}.line_id"), "must be a line key ([a-z0-9_.-]{1,96})"))?
+                            .to_owned(),
+                    ),
+                };
+                let manner = parse_opt_manner(n.get("manner").or_else(|| n.get("line").and_then(|l| l.get("manner"))), &format!("{at}.manner"))?;
                 nodes.insert(
                     nid.clone(),
-                    Node { speaker, line: Line::parse(n.get("line"), &format!("{at}.line"))?, effects: effects(n.get("do"), &format!("{at}.do"))?, choices, next: next(n.get("next"), &format!("{at}.next"))? },
+                    Node { speaker, line: Line::parse(n.get("line"), &format!("{at}.line"))?, line_id, manner, effects: effects(n.get("do"), &format!("{at}.do"))?, choices, next: next(n.get("next"), &format!("{at}.next"))? },
                 );
             }
             let start = name_of(g.get("start").unwrap_or(&Value::Null), &format!("{at}.start"))?;
@@ -287,7 +423,7 @@ impl Data {
             }
             graphs.insert(gid.clone(), Graph { start, nodes });
         }
-        Ok(Data { player, talk_range_m, speakers, graphs })
+        Ok(Data { player, talk_range_m, speakers, speaker_meta, graphs })
     }
 }
 
@@ -309,11 +445,52 @@ impl Facts<'_> {
         self.actor.prop("colloquium").get("flags").and_then(|fl| fl.get(f)).and_then(Value::as_bool).unwrap_or(false)
     }
 
+    fn reputation(&self, target: &str) -> i32 {
+        let rep = self.actor.prop("reputation");
+        rep.get("scores")
+            .or_else(|| rep.get("standings"))
+            .and_then(|t| t.get(target))
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok())
+            .unwrap_or(0)
+    }
+
+    fn rep_tier(&self, target: &str) -> Option<&str> {
+        self.actor.prop("reputation").get("tiers")?.get(target)?.as_str()
+    }
+
+    fn rpg_level(&self) -> Option<i32> {
+        self.actor.prop("rpg").get("level").and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok())
+    }
+
+    fn rpg_stat(&self, stat: &str) -> Option<i32> {
+        let rpg = self.actor.prop("rpg");
+        let raw = rpg
+            .get("attrs")
+            .and_then(|m| m.get(stat))
+            .or_else(|| rpg.get("derived").and_then(|m| m.get(stat)))
+            .or_else(|| rpg.get("base_attrs").and_then(|m| m.get(stat)))?;
+        raw.as_i64().and_then(|n| i32::try_from(n).ok())
+    }
+
+    fn has_perk(&self, perk: &str) -> bool {
+        self.actor
+            .prop("rpg")
+            .get("perks")
+            .and_then(Value::as_list)
+            .is_some_and(|l| l.iter().any(|v| v.as_str() == Some(perk)))
+    }
+
     pub fn holds(&self, c: &Cond) -> bool {
         match c {
             Cond::HasItem(i, n) => self.items(i) >= *n,
             Cond::Quest(q, s) => self.quest(q) == s,
             Cond::Flag(f) => self.flag(f),
+            Cond::Reputation(t, op, v) => op.eval(self.reputation(t), *v),
+            Cond::RepTier(t, tier) => self.rep_tier(t) == Some(tier.as_str()),
+            Cond::Stat(s, op, v) => self.rpg_stat(s).is_some_and(|x| op.eval(x, *v)),
+            Cond::Level(op, v) => self.rpg_level().is_some_and(|x| op.eval(x, *v)),
+            Cond::Perk(p) => self.has_perk(p),
             Cond::All(cs) => cs.iter().all(|c| self.holds(c)),
             Cond::Any(cs) => cs.iter().any(|c| self.holds(c)),
             Cond::Not(c) => !self.holds(c),
@@ -528,6 +705,7 @@ impl Module for Colloquium {
                 cx.delete(root)?;
             }
             cx.set_state("talking", Value::Null)?;
+            cx.set_state("caption", Value::Null)?;
         }
         Ok(())
     }
@@ -596,8 +774,42 @@ fn enter(cx: &mut Cx, data: &Data, actor: Id, mut t: Talk, nid: &str) -> Result<
     let with = t.with;
     cx.set(actor, Patch::new().props(Value::map().with("colloquium", t.to_value())))?;
     show(cx, data, actor, with, node, &t.choices)?;
+    let line_id = node.line_id.as_deref().unwrap_or(&node.line.key);
+    let meta = data.speaker_meta.get(&node.speaker);
+    let manner = node.manner.as_deref().or_else(|| meta.map(|m| m.default_manner.as_str())).unwrap_or("neutral");
+    publish_caption(cx, data, node, line_id, manner)?;
     cx.sound("talk", None, 0.8)?;
-    cx.emit("colloquium_node", Value::map().with("actor", actor.0).with("graph", gid.as_str()).with("node", nid).with("with", with).with("line", node.line.key.as_str()))
+    cx.emit(
+        "colloquium_node",
+        Value::map()
+            .with("actor", actor.0)
+            .with("graph", gid.as_str())
+            .with("node", nid)
+            .with("with", with)
+            .with("speaker", node.speaker.as_str())
+            .with("line", node.line.key.as_str())
+            .with("line_id", line_id)
+            .with("manner", manner),
+    )
+}
+
+fn publish_caption(cx: &mut Cx, data: &Data, node: &Node, line_id: &str, manner: &str) -> Result<(), SdkError> {
+    let seq = cx.state("caption_seq")?.as_i64().unwrap_or(0).saturating_add(1);
+    cx.set_state("caption_seq", seq)?;
+    let mut cap = Value::map()
+        .with("key", line_id)
+        .with("text", node.line.text.as_str())
+        .with("speaker", node.speaker.as_str())
+        .with("manner", manner)
+        .with("seq", seq);
+    if let Some(sp) = data.speakers.get(&node.speaker) {
+        cap.insert("speaker_name", sp.text.as_str());
+        cap.insert("speaker_name_key", sp.key.as_str());
+    }
+    if let Some(voice) = data.speaker_meta.get(&node.speaker).and_then(|m| m.voice.as_deref()) {
+        cap.insert("voice", voice);
+    }
+    cx.set_state("caption", cap)
 }
 
 /// The actor's props with this talk's flags (so a flag set on entering counts at once).
@@ -627,6 +839,10 @@ fn run(cx: &mut Cx, actor: Id, t: &mut Talk, effects: &[Effect]) -> Result<(), S
                 t.flags.insert(f.clone(), true);
             }
             Effect::Emit(ev) => cx.emit(ev, Value::map().with("actor", a))?,
+            Effect::Reputation(t, d) => cx.emit("fama_change", Value::map().with("actor", a).with("target", t.as_str()).with("delta", *d))?,
+            Effect::Xp(amount) => cx.emit("gradus_xp", Value::map().with("actor", a).with("amount", *amount))?,
+            Effect::StoryChoice(choice) => cx.emit("fabula_choose", Value::map().with("actor", a).with("choice", choice.as_str()))?,
+            Effect::StoryStart(beat) => cx.emit("fabula_start", Value::map().with("actor", a).with("beat", beat.as_str()))?,
         }
     }
     Ok(())
@@ -675,6 +891,7 @@ fn finish(cx: &mut Cx, actor: Id, mut t: Talk, how: &str) -> Result<(), SdkError
     t.choices.clear();
     cx.set(actor, Patch::new().props(Value::map().with("colloquium", t.to_value())))?;
     forget_talker(cx, actor.0)?;
+    cx.set_state("caption", Value::Null)?;
     hide(cx, actor)?;
     cx.emit("colloquium_ended", Value::map().with("actor", actor.0).with("graph", graph).with("node", node).with("how", how))
 }
@@ -746,12 +963,16 @@ fn state_of(cx: &mut Cx, data: &Data, actor: Id) -> Result<Value, SdkError> {
     if let (Some(g), Some(n)) = (&t.graph, &t.node) {
         if let Some(node) = data.graphs.get(g).and_then(|g| g.nodes.get(n)) {
             let choices: Vec<Value> = t.choices.iter().filter_map(|i| node.choices.get(*i)).map(|c| c.line.to_value()).collect();
+            let line_id = node.line_id.as_deref().unwrap_or(&node.line.key);
+            let manner = node.manner.as_deref().or_else(|| data.speaker_meta.get(&node.speaker).map(|m| m.default_manner.as_str())).unwrap_or("neutral");
             out = out
                 .with("graph", g.as_str())
                 .with("node", n.as_str())
                 .with("with", t.with)
                 .with("speaker", data.speakers.get(&node.speaker).map(Line::to_value))
                 .with("line", node.line.to_value())
+                .with("line_id", line_id)
+                .with("manner", manner)
                 .with("choices", choices)
                 .with("waits_for", if node.choices.is_empty() { "next" } else { "choice" });
         }

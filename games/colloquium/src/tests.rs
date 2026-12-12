@@ -174,6 +174,58 @@ fn hooks_drive_a_talk_and_walking_away_ends_it() {
 }
 
 #[test]
+fn additive_reputation_rpg_conditions_effects_and_caption_metadata_work() {
+    let actor = specula_sdk::Entity {
+        id: Id(1),
+        data: Value::parse_json(
+            r#"{"props": {
+                "reputation": {"format": 1, "scores": {"watch": 55}, "tiers": {"watch": "trusted"}},
+                "rpg": {"format": 1, "level": 3, "attrs": {"grit": 8}, "derived": {"max_hp": 145}, "perks": ["iron_nerve"]}
+            }}"#,
+        )
+        .unwrap(),
+    };
+    let f = Facts { actor: &actor };
+    let c = |s: &str| {
+        let mut budget = MAX_CONDITION_NODES;
+        cond(&Value::parse_json(s).unwrap(), "t", 0, &mut budget).unwrap()
+    };
+    assert!(f.holds(&c(r#"{"reputation": ["watch", "gte", 50]}"#)));
+    assert!(!f.holds(&c(r#"{"reputation": ["watch", "gte", 60]}"#)));
+    assert!(f.holds(&c(r#"{"rep_tier": ["watch", "trusted"]}"#)));
+    assert!(f.holds(&c(r#"{"stat": ["grit", "gte", 8]}"#)));
+    assert!(f.holds(&c(r#"{"stat": ["max_hp", "gt", 140]}"#)));
+    assert!(f.holds(&c(r#"{"level": ["gte", 2]}"#)));
+    assert!(f.holds(&c(r#"{"perk": "iron_nerve"}"#)));
+
+    let mut r = Run::new();
+    // Before meeting reputation/RPG thresholds, only the fallback choice is offered.
+    let st0 = r.hook("colloquium/start", r#"{"actor": "/ambulo/player", "graph": "warden_council"}"#).unwrap();
+    assert_eq!(st0.get("choices").and_then(Json::as_array).map(|a| a.len()), Some(1));
+    assert_eq!(st0.get("line_id").and_then(Json::as_str), Some("dialogue.warden.council"));
+    assert_eq!(st0.get("manner").and_then(Json::as_str), Some("urgent"));
+    r.ticks(1);
+    let node_ev = r.events("colloquium_node").last().cloned().unwrap();
+    assert_eq!(node_ev.get("line_id").and_then(Json::as_str), Some("dialogue.warden.council"));
+    assert_eq!(node_ev.get("manner").and_then(Json::as_str), Some("urgent"));
+    r.hook("colloquium/end", r#"{"actor": "/ambulo/player"}"#).unwrap();
+
+    // Grant matching reputation and RPG props -> gated choice unlocks and emits cross-module requests.
+    let up = specula::world::UpdateSpec {
+        props: Some(Json::parse(r#"{"reputation": {"format": 1, "scores": {"watch": 55}, "tiers": {"watch": "trusted"}}, "rpg": {"format": 1, "level": 3, "attrs": {"grit": 8}}}"#).unwrap()),
+        ..Default::default()
+    };
+    r.world.update(&EntityKey::Path("/ambulo/player".into()), up, "tester").unwrap();
+    let st1 = r.hook("colloquium/start", r#"{"actor": "/ambulo/player", "graph": "warden_council"}"#).unwrap();
+    assert_eq!(st1.get("choices").and_then(Json::as_array).map(|a| a.len()), Some(2));
+    r.hook("colloquium/choose", r#"{"actor": "/ambulo/player", "choice": 1}"#).unwrap();
+    r.ticks(1);
+    assert_eq!(r.events("fama_change").last().and_then(|e| e.get("delta")).and_then(Json::as_i64), Some(10));
+    assert_eq!(r.events("gradus_xp").last().and_then(|e| e.get("amount")).and_then(Json::as_i64), Some(30));
+    assert_eq!(r.events("fabula_choose").last().and_then(|e| e.get("choice")).and_then(Json::as_str), Some("hold_the_wall"));
+}
+
+#[test]
 fn twin_runs_match_and_a_saved_talk_continues_exactly() {
     let script = |r: &mut Run| {
         r.press("talk");

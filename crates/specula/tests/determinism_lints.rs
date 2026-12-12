@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Crates whose code runs in (or decides) the simulation: they carry the determinism clippy.toml.
-const SIMULATION: [&str; 28] = [
+const SIMULATION: [&str; 31] = [
     "crates/specula-physics",
     // Cosmetic, but reproducible: captures repeat bit for bit on every platform (docs/design/VFX.md).
     "crates/specula-scintilla",
@@ -57,6 +57,10 @@ const SIMULATION: [&str; 28] = [
     "games/colloquium",
     "games/quaestio",
     "games/exemplum",
+    // Optional RPG game-systems modules (docs/design/GAME_SYSTEMS.md): deterministic across every platform.
+    "games/fama",
+    "games/gradus",
+    "games/fabula",
     // The library of effects: presentation data, reproducible (the same arguments compose the same
     // bytes on every machine), on the safe side as Scintilla is (docs/design/EFFECTUS.md).
     "crates/specula-effectus",
@@ -94,7 +98,7 @@ const NOT_SIMULATION: [&str; 16] = [
 /// Crates with FFI (or other unsafe code, each block with a SAFETY comment): the rest forbid it.
 /// `specula-core` denies it outside its counting allocator; module crates (`ambulo`) deny it
 /// because `export_module!` allows its one exported function.
-const UNSAFE_ALLOWED: [&str; 13] = [
+const UNSAFE_ALLOWED: [&str; 16] = [
     "crates/specula-sys",
     "crates/specula-platform",
     "crates/specula-gpu",
@@ -108,6 +112,9 @@ const UNSAFE_ALLOWED: [&str; 13] = [
     "games/colloquium",
     "games/quaestio",
     "games/exemplum",
+    "games/fama",
+    "games/gradus",
+    "games/fabula",
 ];
 
 /// The reference determinism clippy.toml.

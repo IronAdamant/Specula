@@ -41,6 +41,9 @@ members = [
     "games/colloquium",
     "games/quaestio",
     "games/exemplum",
+    "games/fama",
+    "games/gradus",
+    "games/fabula",
     "tools/examen",
     "crates/specula-effectus",
     "crates/specula-elementa",
@@ -185,6 +188,15 @@ strip = "debuginfo"
 debug = 0
 strip = "debuginfo"
 [profile.dev.package.exemplum]
+debug = 0
+strip = "debuginfo"
+[profile.dev.package.fama]
+debug = 0
+strip = "debuginfo"
+[profile.dev.package.gradus]
+debug = 0
+strip = "debuginfo"
+[profile.dev.package.fabula]
 debug = 0
 strip = "debuginfo"
 
