@@ -46,6 +46,12 @@ use std::path::Path;
 /// 4 bird kinds, 32 rows), Stages T2/P/L/H (7 trees, 5 plants, 5 landforms, 5 water bodies, 88
 /// rows), Stage A (4 arthropod kinds, 16 rows), Stages F & H2 (6 biped/humanoid kinds, 24 rows),
 /// and Stage W (4 winged kinds, 16 rows); none of the 32 existing rows moved.
+/// Sixteen Stage M rows moved on 2026-12-12 (adversarial audit Track 4): `excavator` exact unit-
+/// vector `boom`/`stick` lengths in `plans/arm.rs`, `biped_mech` exact `forearm` length +
+/// `"pattern"`/`"froude"` gait metadata in `plans/walker.rs`, `quad_mech` `"pattern"`/`"froude"`
+/// gait metadata in `plans/walker.rs`, and `skeleton_warrior` `"pattern"`/`"froude"` gait
+/// metadata in `plans/skeleton.rs` so `footfalls` and `stride` execute non-skipped; no other rows
+/// moved.
 const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("box_creature", None, 0x0a1027edc258978b),
     ("box_creature", Some(0), 0x3f639edfc4ea243e),
@@ -87,10 +93,10 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("tank", Some(1), 0x9fc6401d4fec1ad4),
     ("tank", Some(7), 0xe3d2263f9b4b54fe),
     ("tank", Some(42), 0x215fe29d882e3a1f),
-    ("excavator", None, 0x496f2e20d0e3e96d),
-    ("excavator", Some(1), 0xfdae4bc5e2913843),
-    ("excavator", Some(7), 0x718477e209905755),
-    ("excavator", Some(42), 0x665d77e4ecc98266),
+    ("excavator", None, 0x7ac2f6eb5ce6f7a7),
+    ("excavator", Some(1), 0x7131c93962e81716),
+    ("excavator", Some(7), 0x37b8b2748db780b9),
+    ("excavator", Some(42), 0xca258f260acedb9b),
     ("robot_arm", None, 0xf0fc68477e34927c),
     ("robot_arm", Some(1), 0x1ec3a832c0756eab),
     ("robot_arm", Some(7), 0xd80573eef549b60b),
@@ -103,18 +109,18 @@ const TABLE: &[(&str, Option<u64>, u64)] = &[
     ("hover_skiff", Some(1), 0x7ff22b57676f3579),
     ("hover_skiff", Some(7), 0x2d6115d83f35726e),
     ("hover_skiff", Some(42), 0xe626000c63f9e4d1),
-    ("biped_mech", None, 0xb1d27b9359b74dad),
-    ("biped_mech", Some(1), 0xa59c4d6fc74335e0),
-    ("biped_mech", Some(7), 0x607f9ebb4107234c),
-    ("biped_mech", Some(42), 0xfd71bf877ab20db9),
-    ("quad_mech", None, 0x2636be50d3b70f3a),
-    ("quad_mech", Some(1), 0xa609ea2348b6921a),
-    ("quad_mech", Some(7), 0x58091bca0d488bc2),
-    ("quad_mech", Some(42), 0x9308f55073a4a7f5),
-    ("skeleton_warrior", None, 0x08c9256d0fc1f8ec),
-    ("skeleton_warrior", Some(1), 0x0d72930c27149839),
-    ("skeleton_warrior", Some(7), 0xb821ac70dcb80339),
-    ("skeleton_warrior", Some(42), 0x0d6b657b69a52d77),
+    ("biped_mech", None, 0xe856162ed0b31284),
+    ("biped_mech", Some(1), 0xe8b66a458d951190),
+    ("biped_mech", Some(7), 0x8bbb8c08db1dd2bf),
+    ("biped_mech", Some(42), 0x7fca4d2448989d23),
+    ("quad_mech", None, 0x229a9d976717d8a6),
+    ("quad_mech", Some(1), 0xb95ee52f9781ace4),
+    ("quad_mech", Some(7), 0x7199ded1fbfae269),
+    ("quad_mech", Some(42), 0x015624ccda0be5d3),
+    ("skeleton_warrior", None, 0x3a59263e39d60c84),
+    ("skeleton_warrior", Some(1), 0x7c28420bc55b3a1e),
+    ("skeleton_warrior", Some(7), 0x81a53aa21ca59e9c),
+    ("skeleton_warrior", Some(42), 0x034d458fa7a7c15b),
     // Stage Q quadrupeds & sprawling reptiles (added 2026-12-12).
     ("grey_wolf", None, 0x8ddfeb237c0befc7),
     ("grey_wolf", Some(1), 0xa319b513af767e49),
