@@ -1,0 +1,81 @@
+{
+  "kind": 1,
+  "name": "rabbit",
+  "plan": "quadruped",
+  "about": "European rabbit (Oryctolagus cuniculus): compact bounding lagomorph with tall upright ears, long folded hindlegs, plump haunches, and white bob tail",
+  "aliases": ["bunny", "hare", "oryctolagus_cuniculus"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "long",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "bob",
+  "size": {
+    "withers_height": {
+      "mean": 0.18,
+      "sd": 0.018,
+      "range": [0.13, 0.23],
+      "unit": "m",
+      "own": "standing shoulder height consistent with Volf 2023 Oryctolagus cuniculus humerus 64.5-72.6 mm and ulna 70.5-81.6 mm (research R7-5 X8)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.55,
+      "source": "Otsuka et al. 1980 JW-NIBS rabbit head-body 486 +/- 21 mm (M), 503 +/- 14 mm (F) minus head and neck (research C1 1.10)"
+    },
+    "chest_depth": { "share": 0.54, "own": "compact rounded lagomorph torso" },
+    "chest_width": { "share": 0.46, "own": "rounded lagomorph ribcage" },
+    "rump_width": { "share": 0.58, "own": "plump muscular bounding lagomorph haunches wider than the chest" },
+    "fore_leg_length": {
+      "share": 0.84,
+      "source": "Volf 2023 Table 1 wild and domestic Oryctolagus cuniculus H 64.5-72.6 + U 70.5-81.6 mm plus manus (research R7-5 X8)"
+    },
+    "hind_leg_length": {
+      "share": 1.18,
+      "source": "Volf 2023 Table 1 Oryctolagus cuniculus F 82.5-96.0 + T 92.1-104.5 mm plus long jumping metatarsus (research R7-5 X8)"
+    },
+    "leg_girth": { "share": 0.165, "own": "soft furred lagomorph limbs" },
+    "neck_length": { "share": 0.18, "own": "short tucked lagomorph neck" },
+    "neck_rise": { "share": 0.38, "own": "alert compact lagomorph head carriage" },
+    "head_length": {
+      "share": 0.48,
+      "source": "Volf 2023 Table 1 Oryctolagus cuniculus skull LCB 78.4 mm (wild, n=6) to 88.0 mm (domestic NZ, n=6) over 180 mm WH (research R7-5 X8)"
+    },
+    "head_width": { "share": 0.28, "own": "rounded compact lagomorph skull" },
+    "snout_share": { "share": 0.30, "own": "short rounded rabbit nose" },
+    "ear_length": { "share": 0.52, "own": "long upright swept lagomorph ears" },
+    "tail_length": { "share": 0.22, "own": "short fluffy white cotton bob tail" },
+    "tail_girth": { "share": 0.17, "own": "round fluffy cottontail bob" }
+  },
+  "vary": {
+    "build": { "spread": 0.07, "own": "individual lagomorph plumpness variation" },
+    "legs": { "spread": 0.04, "own": "individual limb variation" },
+    "neck": { "spread": 0.04, "own": "individual neck variation" },
+    "head": { "spread": 0.05, "own": "individual skull and ear length variation" },
+    "tail": { "spread": 0.08, "own": "individual bob tail variation" }
+  },
+  "roles": {
+    "coat": "#9c846a",
+    "underside": "#f2ece2",
+    "eye": "#2c1e16",
+    "claw": "#584a40"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.22,
+      "source": "Alexander and Jayes 1983 slow walking Fr 0.22 lateral-sequence locomotion (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "bound",
+      "froude": 2.0,
+      "own": "synchronous lagomorph bounding pattern defined qualitatively in Maes et al. 2008 Table 1 / Renous et al. 2004 (research C2 1f) with own Fr 2.0 from C2 dynamic-similarity transitions"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

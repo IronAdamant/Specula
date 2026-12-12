@@ -1,0 +1,84 @@
+{
+  "kind": 1,
+  "name": "boar",
+  "plan": "quadruped",
+  "about": "wild boar (Sus scrofa): stout barrel-bodied unguligrade suid with heavy wedge head, rooting snout, upturned tusks, and bristled dorsal ridge",
+  "aliases": ["wild_boar", "pig", "sus_scrofa", "hog"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "unguligrade",
+  "ear_style": "pointed",
+  "headgear": "tusks",
+  "mane": "ridge",
+  "tail_carriage": "bob",
+  "size": {
+    "withers_height": {
+      "mean": 0.866,
+      "sd": 0.075,
+      "range": [0.70, 1.04],
+      "unit": "m",
+      "source": "Endresen 2024 Table 1 domestic Sus scrofa sows shoulder height 86.6 +/- 7.53 cm, n=153 (research R7-2A Q1)"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 1.22, "own": "compact muscular suid barrel trunk" },
+    "chest_depth": { "share": 0.54, "own": "deep heavy front-loaded boar shoulders and brisket" },
+    "chest_width": { "share": 0.40, "own": "broad muscular boar shoulders" },
+    "rump_width": { "share": 0.34, "own": "narrower sloping hindquarters typical of wild boar" },
+    "fore_leg_length": {
+      "share": 0.74,
+      "source": "Serio et al. 2024 Sus scrofa humerus 213.0 mm and Dikic et al. 2007 humerus 194.9 mm (research R7-01, C1 1.8)"
+    },
+    "hind_leg_length": {
+      "share": 0.78,
+      "source": "Dikic et al. 2007 Turopolje Sus scrofa femur 202.0 mm and Guo et al. 2015 limb proportions (research C1 1.8)"
+    },
+    "leg_girth": { "share": 0.125, "own": "short stout suid legs" },
+    "neck_length": { "share": 0.18, "own": "very short thick neck blending shoulders directly into the skull" },
+    "neck_rise": { "share": 0.12, "own": "low rooting head carriage" },
+    "head_length": {
+      "share": 0.43,
+      "source": "Serio et al. 2024 Sus scrofa greatest skull length 373.57 +/- 46.96 mm (n=6) over 866 mm withers = 0.431 (research R7-01)"
+    },
+    "head_width": { "share": 0.21, "own": "heavy triangular suid cranium" },
+    "snout_share": { "share": 0.58, "own": "long straight rooting wedge snout ending in a flat nasal disc" },
+    "ear_length": { "share": 0.15, "own": "alert pointed hairy wild-boar ears" },
+    "tail_length": { "share": 0.26, "own": "short slender suid tail" },
+    "tail_girth": { "share": 0.05, "own": "thin cord-like boar tail" },
+    "feature_length": { "share": 0.16, "own": "curved upturned lower canine tusks" }
+  },
+  "vary": {
+    "build": { "spread": 0.08, "own": "seasonal mast-feeding bulk variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck thickness variation" },
+    "head": { "spread": 0.06, "own": "Serio et al. 2024 skull SD 47 / 374 mm (trimmed for proportion coherence; research R7-01)" },
+    "tail": { "spread": 0.07, "own": "individual tail variation" }
+  },
+  "roles": {
+    "coat": "#4a3e36",
+    "underside": "#6e6056",
+    "eye": "#3a281c",
+    "claw": "#e2d8c2"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Alexander and Jayes 1983 walking Fr 0.25 lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Alexander and Jayes 1983 running Fr 1.0 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "transverse_gallop",
+      "froude": 2.4,
+      "source": "Biancardi and Minetti 2012 artiodactyl transverse gallop (research C2 1d)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

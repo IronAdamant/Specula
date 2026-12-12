@@ -3,6 +3,7 @@
 pub mod arm;
 pub mod box_creature;
 pub mod hover;
+pub mod quadruped;
 pub mod rigid;
 pub mod skeleton;
 pub mod tracked;
@@ -22,4 +23,5 @@ pub static PLANS: &[&dyn Plan] = &[
     &hover::PLAN,
     &walker::PLAN,
     &skeleton::PLAN,
+    &quadruped::PLAN,
 ];

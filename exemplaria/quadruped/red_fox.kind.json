@@ -1,0 +1,74 @@
+{
+  "kind": 1,
+  "name": "red_fox",
+  "plan": "quadruped",
+  "about": "red fox (Vulpes vulpes): gracile small canid with sharp pointed ears, long narrow snout, and a thick level brush tail",
+  "aliases": ["fox", "vulpes_vulpes"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "pointed",
+  "headgear": "none",
+  "mane": "none",
+  "tail_carriage": "level",
+  "size": {
+    "withers_height": {
+      "mean": 0.38,
+      "sd": 0.030,
+      "range": [0.32, 0.44],
+      "unit": "m",
+      "own": "Vulpes vulpes is absent from verified C1/R7-01 tables; typical adult shoulder height 35-40 cm for small cursorial canids"
+    }
+  },
+  "numbers": {
+    "body_length": { "share": 1.28, "own": "slender elongated vulpine trunk relative to shoulder height" },
+    "chest_depth": { "share": 0.38, "own": "shallow lithe ribcage for a small cursorial canid" },
+    "chest_width": { "share": 0.28, "own": "narrow gracile chest" },
+    "rump_width": { "share": 0.26, "own": "slender hips matching the narrow chest" },
+    "fore_leg_length": { "share": 0.88, "own": "long delicate cursorial forelimbs" },
+    "hind_leg_length": { "share": 0.92, "own": "springy digitigrade hindlimbs" },
+    "leg_girth": { "share": 0.095, "own": "fine thin legs typical of Vulpes vulpes" },
+    "neck_length": { "share": 0.35, "own": "slender alert neck" },
+    "neck_rise": { "share": 0.45, "own": "alert mid-high vulpine head carriage" },
+    "head_length": { "share": 0.40, "own": "elongated pointed vulpine skull" },
+    "head_width": { "share": 0.19, "own": "narrow delicate cranium" },
+    "snout_share": { "share": 0.55, "own": "sharp narrow vulpine muzzle longer than a wolf's relative to cranium" },
+    "ear_length": { "share": 0.26, "own": "large upright triangular fox ears" },
+    "tail_length": { "share": 1.02, "own": "long counterbalancing brush tail roughly equal to standing height" },
+    "tail_girth": { "share": 0.21, "own": "thick fluffy vulpine brush tail" }
+  },
+  "vary": {
+    "build": { "spread": 0.05, "own": "individual coat and body bulk variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual neck length variation" },
+    "head": { "spread": 0.04, "own": "individual skull size variation" },
+    "tail": { "spread": 0.08, "own": "individual brush length variation" }
+  },
+  "roles": {
+    "coat": "#c45824",
+    "underside": "#ede6da",
+    "eye": "#d89820",
+    "claw": "#221e1c"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Alexander and Jayes 1983 dynamic similarity walking Fr 0.25 with Maes et al. 2008 canid lateral walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Alexander and Jayes 1983 trotting Fr 1.0 with Maes et al. 2008 canid trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.5,
+      "own": "canid rotary gallop from Maes et al. 2008 Table 2 at the ~2.5 trot-gallop transition (research C2 1a, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}

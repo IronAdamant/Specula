@@ -37,6 +37,42 @@ pub const PATTERNS: &[Pattern] = &[
         source: "Maes et al. 2008, J Exp Biol 211:138, Table 2: Malinois trot, 180 sequences (research C2 1a, converted to LH = 0)",
         walk: false,
     },
+    Pattern {
+        name: "pace",
+        phases: &[("lh", 0.0), ("lf", 0.04), ("rh", 0.50), ("rf", 0.55)],
+        source: "Maes et al. 2008, J Exp Biol 211:138, Table 2: Malinois pace, 30 sequences (research C2 1a, converted to LH = 0)",
+        walk: false,
+    },
+    Pattern {
+        name: "canter",
+        phases: &[("lh", 0.0), ("lf", 0.33), ("rh", 0.33), ("rf", 0.60)],
+        source: "Robilliard, Pfau and Wilson 2007, J Exp Biol 210:187, Tables 1 and 4: Icelandic horse right canter (research C2 1c)",
+        walk: false,
+    },
+    Pattern {
+        name: "transverse_gallop",
+        phases: &[("lh", 0.0), ("lf", 0.37), ("rh", 0.20), ("rf", 0.66)],
+        source: "Maes et al. 2008, J Exp Biol 211:138, Table 2: Malinois transverse gallop, 29 sequences (research C2 1a, converted to LH = 0)",
+        walk: false,
+    },
+    Pattern {
+        name: "rotary_gallop",
+        phases: &[("lh", 0.0), ("lf", 0.24), ("rh", 0.82), ("rf", 0.45)],
+        source: "Maes et al. 2008, J Exp Biol 211:138, Table 2: Malinois slow rotary gallop, 39 sequences (research C2 1a, converted to LH = 0)",
+        walk: false,
+    },
+    Pattern {
+        name: "bound",
+        phases: &[("lh", 0.0), ("lf", 0.45), ("rh", 0.0), ("rf", 0.45)],
+        source: "Maes et al. 2008 Table 1 and Renous, Herbin and Gasc 2004: bound with synchronous fore and hind pairs (research C2 1f)",
+        walk: false,
+    },
+    Pattern {
+        name: "sprawl_walk",
+        phases: &[("lh", 0.0), ("lf", 0.43), ("rh", 0.50), ("rf", 0.93)],
+        source: "Ashley-Ross 1994a, J Exp Biol 193:255: sprawling lateral-sequence diagonal-couplet walk (research C6 5)",
+        walk: true,
+    },
 ];
 
 /// The pattern of this name.

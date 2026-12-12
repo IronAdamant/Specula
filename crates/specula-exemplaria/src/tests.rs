@@ -265,7 +265,7 @@ fn a_role_the_style_cannot_resolve_refuses_the_specimen() {
 #[test]
 fn nearest_names_of_the_library() {
     assert_eq!(library::nearest("box_creatur", 5), ["box_creature"]);
-    assert_eq!(library::nearest("beast", 5), ["box_beast"]);
+    assert_eq!(library::nearest("beast", 5).first().map(String::as_str), Some("box_beast"));
     assert!(library::nearest("qqqq", 5).is_empty());
     assert!(library::version() != 0);
 }

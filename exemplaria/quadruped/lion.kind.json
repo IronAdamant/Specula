@@ -1,0 +1,119 @@
+{
+  "kind": 1,
+  "name": "lion",
+  "plan": "quadruped",
+  "about": "African lion (Panthera leo): massive digitigrade big cat with broad blocky skull, rounded ears, full mane collar, and tufted tail",
+  "aliases": ["panthera_leo", "african_lion"],
+  "licence": "MIT OR Apache-2.0",
+  "foot_posture": "digitigrade",
+  "ear_style": "rounded",
+  "headgear": "none",
+  "mane": "full",
+  "tail_carriage": "low",
+  "size": {
+    "withers_height": {
+      "mean": 1.00,
+      "sd": 0.07,
+      "range": [0.85, 1.18],
+      "unit": "m",
+      "own": "standing shoulder height consistent with Day and Jayne 2007 FLL 0.69 m / HLL 0.82 m and Samuels 2013 limb bones (research C1 1.4, 1.13)"
+    }
+  },
+  "numbers": {
+    "body_length": {
+      "share": 1.22,
+      "source": "Day and Jayne 2007 Table 1 lion intergirdle distance 0.90 m plus shoulder and pelvis depth (research C1 1.4)"
+    },
+    "chest_depth": {
+      "share": 0.48,
+      "own": "deep powerful pantherine ribcage"
+    },
+    "chest_width": {
+      "share": 0.38,
+      "own": "broad muscular big-cat shoulders"
+    },
+    "rump_width": {
+      "share": 0.34,
+      "own": "tapered athletic big-cat hindquarters"
+    },
+    "fore_leg_length": {
+      "share": 0.85,
+      "source": "Meachen-Samuels and Van Valkenburgh (n=12) H 322.7 + R 293.7 + MC3 114.8 mm plus paw (research C1 1.13b)"
+    },
+    "hind_leg_length": {
+      "share": 0.90,
+      "source": "Samuels et al. 2013 F 324.13 + T 286.84 + MT3 115.42 mm plus paw and Day and Jayne HLL 0.82 m (research C1 1.4, 1.13a)"
+    },
+    "leg_girth": {
+      "share": 0.16,
+      "own": "heavy muscular big-cat forelegs and thighs"
+    },
+    "neck_length": {
+      "share": 0.28,
+      "own": "thick powerful neck framing the mane"
+    },
+    "neck_rise": {
+      "share": 0.36,
+      "own": "heavy low-to-level stalking pantherine head carriage"
+    },
+    "head_length": {
+      "share": 0.33,
+      "source": "Serio et al. 2024 Panthera leo greatest skull length 327.91 +/- 35.64 mm (n=17) over 1.00 m withers (research R7-01)"
+    },
+    "head_width": {
+      "share": 0.25,
+      "own": "broad blocky pantherine cranium"
+    },
+    "snout_share": {
+      "share": 0.36,
+      "own": "deep square lion muzzle longer than a house cat's"
+    },
+    "ear_length": {
+      "share": 0.10,
+      "own": "short compact rounded pantherine ears"
+    },
+    "tail_length": {
+      "share": 0.88,
+      "own": "long sweeping tail ending in a dark terminal tuft"
+    },
+    "tail_girth": {
+      "share": 0.085,
+      "own": "slender muscular feline tail with dark brush tip"
+    }
+  },
+  "vary": {
+    "build": { "spread": 0.06, "own": "individual lion bulk variation" },
+    "legs": { "spread": 0.04, "own": "individual limb length variation" },
+    "neck": { "spread": 0.05, "own": "individual mane and neck variation" },
+    "head": { "spread": 0.05, "own": "Serio et al. 2024 skull SD 36 mm / 328 mm (trimmed for whole-head coherence; research R7-01)" },
+    "tail": { "spread": 0.07, "own": "individual tail length variation" }
+  },
+  "roles": {
+    "coat": "#c89a50",
+    "underside": "#e6d4a8",
+    "eye": "#d89220",
+    "claw": "#4c2e16"
+  },
+  "motion": {
+    "walk": {
+      "pattern": "lateral_walk",
+      "froude": 0.25,
+      "source": "Alexander and Jayes 1983 walking Fr 0.25 lateral-sequence walk (research C2 1a, 3)"
+    },
+    "trot": {
+      "pattern": "trot",
+      "froude": 1.0,
+      "source": "Alexander and Jayes 1983 running Fr 1.0 symmetrical trot (research C2 1a, 3)"
+    },
+    "gallop": {
+      "pattern": "rotary_gallop",
+      "froude": 2.5,
+      "own": "Biancardi and Minetti 2012 rotary gallop at the ~2.5 trot-gallop transition (research C2 1d, 2)"
+    },
+    "idle": {},
+    "attack": { "preset": "bite" },
+    "hit": {},
+    "death": { "preset": "topple" }
+  },
+  "levels": { "near": 12000 }
+}
