@@ -466,6 +466,7 @@ fn leg_shares(upper: f64, lower: f64) -> [f64; 3] {
 /// - `dist3(p0, p1) == s1 * total`, `dist3(p1, p2) == s2 * total`, `dist3(p2, p3) == s3 * total`
 /// - `p3[1] == y0` (exact ground contact)
 /// - `bend_sign = -1.0` bends elbow backward (`-Z`); `+1.0` bends stifle/knee forward (`+Z`).
+///
 /// Returns `(joints, actual_y_joint_above_y0)`.
 #[allow(clippy::too_many_arguments)]
 fn solve_upright_leg(
@@ -541,8 +542,8 @@ fn solve_sprawl_leg(
     let l1 = shares[0] * total;
     let l2 = shares[1] * total;
     let l3 = shares[2] * total;
-    // Upper limb extends laterally outward, slightly upward, and slightly back (fore) / forward (hind).
-    let (ux, uy, uz) = (0.916, 0.140, if is_fore { -0.376 } else { 0.376 });
+    // Upper limb extends laterally outward, slightly upward, and angled back (fore) / forward (hind).
+    let (ux, uy, uz): (f64, f64, f64) = (0.860, 0.120, if is_fore { -0.496 } else { 0.496 });
     let ul = (ux * ux + uy * uy + uz * uz).sqrt();
     let dy1 = l1 * uy / ul;
     // Keep elbow/knee cleanly within exact reach of both `l2` and `l3` down to `y = y0`.
@@ -552,7 +553,8 @@ fn solve_sprawl_leg(
     let p0 = [x0, y0 + y_j, z0];
     let p1 = [p0[0] + l1 * ux / ul, p0[1] + dy1, p0[2] + l1 * uz / ul];
 
-    // Shin descends steeply to ankle height `y2` within exact reach of both `l2` and `l3`.
+    // Shin descends steeply to ankle height `y2` within exact reach of both `l2` and `l3`, keeping
+    // generous 2-bone IK flexion slack for sprawling `walk` and `trot` strides.
     let y2_lo = y0 + 0.22 * l3;
     let y2_hi = (y0 + 0.80 * l3).min(p1[1] - 0.15 * l2).max(y2_lo);
     let y2_init = (y0 + 0.42 * l3).clamp(y2_lo, y2_hi);
@@ -560,7 +562,7 @@ fn solve_sprawl_leg(
     let y2 = (p1[1] - dy2).clamp(y2_lo, y0 + 0.88 * l3);
     let dy2_eff = (p1[1] - y2).min(0.98 * l2);
     let dr2 = (l2 * l2 - dy2_eff * dy2_eff).max(0.0).sqrt();
-    let (s2x, s2z) = if is_fore { (0.68, 0.733) } else { (0.68, -0.733) };
+    let (s2x, s2z) = if is_fore { (0.240, 0.9708) } else { (0.240, -0.9708) };
     let p2 = [p1[0] + dr2 * s2x, y2, p1[2] + dr2 * s2z];
 
     // Foot descends from `p2` forward+outward to exact ground `y = y0`.
@@ -588,7 +590,7 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
     // 3-segment leg solve enforces `fore_total == d.fll` and `hind_total == d.hll` (< 0.1%).
     let (y_sh_want, y_hip_want) = if sprawling {
         let min_leg = d.fll.min(d.hll);
-        let j = (0.56 * d.h).min(0.42 * min_leg).max(0.24 * d.h);
+        let j = (0.56 * d.h).min(0.48 * min_leg).max(0.24 * d.h);
         (j, j * 0.98)
     } else if unguli {
         let ys = (0.94 * d.fll).clamp(0.54 * d.h, 0.84 * d.h);
@@ -1100,8 +1102,12 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         // Lower shaft midpoint.
         let s2 = lerp3(j[1], j[2], 0.55);
         br.station(pt(d, s2), sc(d, r2 * 1.06), sc(d, r2), Some("coat"), &[(b_lo, 1.0)]);
-        // Carpus / hock / ankle.
-        br.station(pt(d, j[2]), sc(d, r2 * 0.92), sc(d, r2 * 0.88), Some("coat"), &[(b_lo, 0.50), (b_paw, 0.50)]);
+        // Carpus / hock / ankle: bound vertical radius by ankle ground clearance so low plantigrade
+        // ankles (e.g. bear with short C1 metatarsal) never dip below the flat paw sole at `y = y0`.
+        let ankle_clear = (j[2][1] - d.y0).max(paw_r);
+        let r_ank_v = if lm.has_digits { (r2 * 0.88).min(0.68 * ankle_clear) } else { r2 * 0.88 };
+        let r_ank_u = if lm.has_digits { (r2 * 0.92).min(1.25 * r_ank_v) } else { r2 * 0.92 };
+        br.station(pt(d, j[2]), sc(d, r_ank_u), sc(d, r_ank_v), Some("coat"), &[(b_lo, 0.50), (b_paw, 0.50)]);
 
         if !lm.has_digits {
             // Solid flat-bottomed hoof (unguligrade) or columnar elephant foot: the last two
@@ -1364,7 +1370,7 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             let speed = (fr * gaits::G * leg_ref).sqrt().max(0.04);
             let dur = round((stride / speed).clamp(0.30, 3.0), Unit::Ratio);
             // Lift cleanly above `MotionRules::contact_m` (3 cm) even on small monitor lizards.
-            let lift = round((0.22 * leg_ref).max(0.042).min(0.82 * h_ref), Unit::Metre);
+            let lift = round((0.24 * leg_ref).max(0.044).min(0.50 * leg_ref), Unit::Metre);
             o.push(("stride", Json::from(stride)));
             o.push(("duration", Json::from(dur)));
             o.push(("lift", Json::from(lift)));
@@ -1383,7 +1389,7 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
             o.push(("hip_height", Json::from(round(h_ref, Unit::Metre))));
             // Keep swing apex clearly above `MotionRules::contact_m` (3 cm) on every species.
             let lift = if d.posture == "sprawling" {
-                round((0.22 * leg_ref).max(0.044).min(0.84 * h_ref), Unit::Metre)
+                round((0.24 * leg_ref).max(0.044).min(0.50 * leg_ref), Unit::Metre)
             } else {
                 round((0.15 * h_ref).max(0.052).min(0.54 * h_ref), Unit::Metre)
             };

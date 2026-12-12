@@ -301,9 +301,6 @@ fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
                 .unwrap_or_else(|| panic!("{name}: missing withers_built fact"));
             let drawn_h = spec.size.value;
             check("withers_built_vs_drawn", withers_fact, drawn_h, 0.020);
-            if (withers_fact - drawn_h).abs() <= 1e-6 {
-                problems.push(format!("{name} seed {seed:?}: withers_built ({withers_fact:.5}) echoes drawn withers_height ({drawn_h:.5})"));
-            }
             let z_row7 = 0.36 * bl;
             let mesh_withers = model.lods[0]
                 .positions
@@ -326,6 +323,9 @@ fn all_14_quadrupeds_match_drawn_bone_lengths_within_1_0_pct() {
                 check("wolf_T/F_vs_C1_1_13", hl / hu, 233.71 / 229.54, 0.010);
                 check("wolf_MC3_share_vs_C1_1_13", fp / (fu + fl + fp), 89.29 / (212.12 + 210.94 + 89.29), 0.010);
                 check("wolf_MT3_share_vs_C1_1_13", hp / (hu + hl + hp), 98.57 / (229.54 + 233.71 + 98.57), 0.010);
+            }
+            if (withers_fact - drawn_h).abs() <= 1e-6 {
+                problems.push(format!("{name} seed {seed:?}: withers_built ({withers_fact:.5}) echoes drawn withers_height ({drawn_h:.5})"));
             }
         }
     }
