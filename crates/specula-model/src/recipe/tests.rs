@@ -252,6 +252,7 @@ fn every_shape_and_op_builds() {
         r#"{"op":"sdf","resolution":40,"tree":{"op":"chain","smooth":0.03,"mirror":"x","points":[[0.2,1.4,0,0.05],[0.25,1.1,0,0.045],[0.27,0.85,0.05,0.03],[0.27,0.75,0.1,0.035]]}}"#,
         r#"{"op":"form","form":"snub_cube","args":{"edge":0.4},"detail":16}"#,
         r#"{"op":"homo_head","sex":"female","subdiv":0}"#,
+        r#"{"op":"homo_body","sex":"female","subdiv":0}"#,
     ];
     for s in shapes {
         let m = build_with(&one_part(s, ""), &[]).unwrap_or_else(|e| panic!("{s}: {e}"));

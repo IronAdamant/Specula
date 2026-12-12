@@ -340,5 +340,107 @@ fn wave3_homo_head_and_jaw_rig_recipe() {
 
     let first = recipe_schema(None).unwrap().to_string();
     assert!(first.contains("homo_head:"), "schema missing homo_head");
+    assert!(first.contains("homo_body:"), "schema missing homo_body");
     assert!(first.len() <= SCHEMA_FIRST_BYTES, "{} bytes > {SCHEMA_FIRST_BYTES}", first.len());
+}
+
+/// Wave 4B: `"op": "homo_body"` builds the complete watertight 13.3k-tri parametric human
+/// directly through recipes (`specula_model::build`), preserving vertex colours, binding analytic
+/// 19-bone (with `jaw: true`) and deduplicated 18-bone (`jaw: false`) skin weights across QEM
+/// LODs, tracking rigid part ops, and morphing both body & rig under `"style": "anime"`.
+#[test]
+fn recipe_homo_body_builds_rigged_lods_anime_and_18bone_dedup() {
+    let s = style();
+    let male_json = r##"{
+      "recipe": 1,
+      "name": "person_male",
+      "lods": [0.5, 0.25],
+      "rig": { "homo": { "sex": "male", "stature": 1.76, "weight": 78, "jaw": true } },
+      "parts": [
+        {
+          "name": "body",
+          "material": "skin",
+          "shape": { "op": "homo_body", "sex": "male", "stature": 1.76, "weight": 78, "style": "realistic" }
+        }
+      ]
+    }"##;
+    let model = build(male_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(model.open_edges, 0, "homo_body must be watertight");
+    assert_eq!(model.lods.len(), 3, "LOD0 + 0.5 + 0.25");
+    let rig = model.rig.as_ref().expect("19-bone rig");
+    assert_eq!(rig.bones.len(), 19, "18 body bones + jaw");
+    let jaw_idx = rig.find("jaw").expect("jaw bone") as u8;
+    for (li, lod) in model.lods.iter().enumerate() {
+        lod.validate().unwrap_or_else(|e| panic!("LOD {li}: {e}"));
+        assert_eq!(lod.open_edge_count(), 0, "LOD {li} open edges");
+        assert!(lod.is_skinned(), "LOD {li} not skinned");
+        let inv = specula_model::inversa::by_winding(&lod.positions, &lod.indices, specula_model::inversa::Nested::Unknown);
+        assert_eq!(inv.count, 0, "LOD {li}: {} turned faces", inv.count);
+        for (vi, (j, w)) in lod.joints.iter().zip(&lod.weights).enumerate() {
+            assert_eq!(w.iter().map(|&u| u32::from(u)).sum::<u32>(), 255, "LOD {li} v{vi}");
+            for k in 0..4 {
+                assert!(w[k] == 0 || (j[k] as usize) < rig.bones.len(), "LOD {li} v{vi}: bone {} out of range", j[k]);
+                assert!(w[k] == 0 || j[k] != 0, "LOD {li} v{vi}: root bone 0 has weight {}", w[k]);
+            }
+        }
+        let jaw_verts = lod.joints.iter().zip(&lod.weights).filter(|(j, w)| j.iter().zip(w.iter()).any(|(&b, &wt)| b == jaw_idx && wt > 0)).count();
+        assert!(jaw_verts > 10, "LOD {li}: expected jaw-bound vertices, got {jaw_verts}");
+    }
+    let distinct_colors: std::collections::BTreeSet<[u8; 4]> = model.lods[0].colors.iter().copied().collect();
+    assert!(distinct_colors.len() >= 4, "expected preserved skin/lip/eye colours, got {}", distinct_colors.len());
+
+    // 18-bone rig (`jaw: false`): jaw weights merge onto `head` with zero duplicate bone slots
+    // and rigid part ops are tracked in `follow_field`.
+    let no_jaw_json = r##"{
+      "recipe": 1,
+      "name": "person_18",
+      "lods": [0.5],
+      "rig": { "homo": { "sex": "male", "stature": 1.76, "weight": 78, "jaw": false } },
+      "parts": [
+        {
+          "name": "body",
+          "material": "skin",
+          "shape": { "op": "homo_body", "sex": "male", "stature": 1.76, "weight": 78, "subdiv": 0 },
+          "ops": [{ "op": "move", "by": [0.25, 0.0, -0.1] }]
+        }
+      ]
+    }"##;
+    let m18 = build(no_jaw_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(m18.rig.as_ref().unwrap().bones.len(), 18);
+    for (li, lod) in m18.lods.iter().enumerate() {
+        for (vi, (j, w)) in lod.joints.iter().zip(&lod.weights).enumerate() {
+            assert_eq!(w.iter().map(|&u| u32::from(u)).sum::<u32>(), 255, "18-bone LOD {li} v{vi}");
+            let mut seen = [false; 18];
+            for (&b, &wt) in j.iter().zip(w.iter()) {
+                if wt > 0 {
+                    assert!(!seen[b as usize], "18-bone LOD {li} v{vi}: duplicate bone slot {b}");
+                    seen[b as usize] = true;
+                }
+            }
+        }
+    }
+
+    // Anime style morphs BOTH the body and the 19-bone rig cleanly on the exact same topology.
+    let anime_json = r##"{
+      "recipe": 1,
+      "name": "person_anime",
+      "lods": [],
+      "rig": { "homo": { "sex": "male", "stature": 1.76, "weight": 78, "style": "anime", "jaw": true } },
+      "parts": [
+        {
+          "name": "body",
+          "material": "skin",
+          "shape": { "op": "homo_body", "sex": "male", "stature": 1.76, "weight": 78, "style": "anime" }
+        }
+      ]
+    }"##;
+    let anime = build(anime_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(anime.open_edges, 0);
+    assert_eq!(anime.lods[0].triangle_count(), model.lods[0].triangle_count(), "same topology");
+    let anime_rig = anime.rig.as_ref().expect("anime rig");
+    assert_eq!(anime_rig.bones.len(), 19);
+    // Anime has 1.08x longer legs, so hip height is strictly higher than realistic!
+    let hip_real = rig.bones[rig.find("thigh_l").unwrap()].head[1];
+    let hip_anime = anime_rig.bones[anime_rig.find("thigh_l").unwrap()].head[1];
+    assert!(hip_anime > hip_real + 0.03, "anime rig legs should be longer: {hip_anime} vs {hip_real}");
 }

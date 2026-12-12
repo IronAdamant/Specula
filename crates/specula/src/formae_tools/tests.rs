@@ -834,3 +834,149 @@ fn hostile_long_printing_args_hit_bounded_short_refusal() {
         assert!(full.to_string().len() <= MAX_ANSWER_BYTES, "{word}: full answer over ceiling");
     }
 }
+
+/// PART4_EXIT Row 13 (engine tool reachability): starting ONLY from `model_schema`,
+/// `formae_list` and `formae_get`, a cold agent discovers `homo_body` / `homo_head` / `rig.homo`
+/// with a ready-to-paste recipe under every byte ceiling, builds the parametric human, resizes
+/// it by stature & weight, morphs it to `"style": "anime"`, verifies watertightness, 0 turned
+/// faces, 19-bone jaw skinning and QEM LODs, and runs `anim_check` cleanly on walk & idle!
+#[test]
+fn part4_row13_cold_agent_reaches_parametric_human_end_to_end() {
+    // 1. Cold discovery via `model_schema`, `formae_list`, and `formae_get` — all within ceilings.
+    let schema0 = ok("model_schema", "{}").to_string();
+    assert!(schema0.len() <= specula_model::SCHEMA_FIRST_BYTES - specula_model::SCHEMA_FIRST_HEADROOM);
+    assert!(schema0.contains("homo_body:") && schema0.contains("homo_head:"), "{schema0}");
+
+    let index0 = ok("formae_list", "{}").to_string();
+    assert!(index0.len() <= MAX_INDEX_BYTES);
+    assert!(index0.contains("homo_body") && index0.contains("homo_head") && index0.contains("jaw"), "{index0}");
+
+    let figs = ok("formae_list", r#"{"figures": true}"#);
+    let fig_names: Vec<&str> = figs
+        .get("figures")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.get("name").and_then(Json::as_str))
+        .collect();
+    assert_eq!(fig_names, ["figure", "homo_body", "homo_head"]);
+
+    for alias in ["homo_body", "human", "person", "character", "homo_head", "head"] {
+        let got = ok("formae_get", &format!(r#"{{"name": "{alias}"}}"#));
+        let len = got.to_string().len();
+        assert!(len <= MAX_SHORT_BYTES, "{alias}: {len} bytes > {MAX_SHORT_BYTES}");
+        assert!(got.get("snippets").and_then(|s| s.get("recipe")).is_some(), "{alias}: missing recipe snippet");
+    }
+
+    // 2. Build the EXACT recipe snippet returned by `formae_get {"name": "homo_body"}` (and
+    //    verify `model_schema {"of": "homo_body"}` hands out the exact same working example).
+    let got_body = ok("formae_get", r#"{"name": "homo_body"}"#);
+    let snippet_recipe = got_body.get("snippets").and_then(|s| s.get("recipe")).expect("snippets.recipe");
+    let schema_body = ok("model_schema", r#"{"of": "homo_body"}"#);
+    assert_eq!(schema_body.get("example"), Some(snippet_recipe), "formae_get and model_schema examples match");
+
+    let style = specula_model::Style::parse(
+        r##"{ "style": "t", "palette": { "ink": "#202020" }, "materials": { "painted": { "color": "#d4a688", "roughness": 0.6 } } }"##,
+    )
+    .unwrap();
+    let params = specula_model::BuildParams::new(&style);
+    let base = specula_model::build(&snippet_recipe.to_string(), &params).expect("discovered snippet builds");
+    assert_eq!(base.open_edges, 0, "base human must be closed");
+    assert_eq!(base.lods.len(), 3, "LOD0 + 0.5 + 0.25");
+    let base_rig = base.rig.as_ref().expect("base rig");
+    assert_eq!(base_rig.bones.len(), 19, "18 body bones + jaw");
+    assert!(base_rig.find("jaw").is_some());
+    for (li, lod) in base.lods.iter().enumerate() {
+        assert_eq!(lod.open_edge_count(), 0, "base LOD {li} open edges");
+        let inv = specula_model::inversa::by_winding(&lod.positions, &lod.indices, specula_model::inversa::Nested::Unknown);
+        assert_eq!(inv.count, 0, "base LOD {li}: {} turned faces", inv.count);
+        assert_eq!(lod.weights.len(), lod.positions.len());
+        assert!(lod.weights.iter().all(|w| w.iter().map(|&u| u16::from(u)).sum::<u16>() == 255), "base LOD {li} weights != 255");
+    }
+
+    // 3. Resize by stature & weight using the discovered fields.
+    let tall_recipe = r#"{
+      "name": "person_tall",
+      "lods": [0.5],
+      "rig": { "homo": { "sex": "male", "stature": 1.90, "weight": 95, "jaw": true } },
+      "parts": [
+        { "name": "body", "material": "painted", "shape": { "op": "homo_body", "sex": "male", "stature": 1.90, "weight": 95 } }
+      ]
+    }"#;
+    let tall = specula_model::build(tall_recipe, &params).expect("tall human builds");
+    assert_eq!(tall.open_edges, 0);
+    let base_h = base.bounds.max[1] - base.bounds.min[1];
+    let tall_h = tall.bounds.max[1] - tall.bounds.min[1];
+    assert!(tall_h > base_h + 0.10, "expected stature resize +14cm: base {base_h:.3} m vs tall {tall_h:.3} m");
+    let inv_tall = specula_model::inversa::by_winding(&tall.lods[0].positions, &tall.lods[0].indices, specula_model::inversa::Nested::Unknown);
+    assert_eq!(inv_tall.count, 0, "tall human turned faces: {}", inv_tall.count);
+
+    // 4. Morph to `"style": "anime"` on identical topology & matching morphed 19-bone rig.
+    let anime_recipe = r#"{
+      "name": "person_anime",
+      "lods": [0.5],
+      "rig": { "homo": { "sex": "male", "stature": 1.76, "weight": 78, "style": "anime", "jaw": true } },
+      "parts": [
+        { "name": "body", "material": "painted", "shape": { "op": "homo_body", "sex": "male", "stature": 1.76, "weight": 78, "style": "anime" } }
+      ]
+    }"#;
+    let anime = specula_model::build(anime_recipe, &params).expect("anime human builds");
+    assert_eq!(anime.open_edges, 0);
+    assert_eq!(anime.lods[0].triangle_count(), base.lods[0].triangle_count(), "anime shares base topology");
+    let inv_anime = specula_model::inversa::by_winding(&anime.lods[0].positions, &anime.lods[0].indices, specula_model::inversa::Nested::Unknown);
+    assert_eq!(inv_anime.count, 0, "anime turned faces: {}", inv_anime.count);
+
+    // 5. Run `anim_check` (`specula_anim::checks::check_clip` + `anim_tools::parse`) cleanly on
+    //    the built 19-bone rigged parametric human with walk & idle clips.
+    let anim_check_call = crate::anim_tools::parse("anim_check", &j(r#"{"recipe": "models/person.json", "clips": ["walk", "idle"]}"#))
+        .expect("anim_check tool")
+        .expect("valid anim_check args");
+    assert!(matches!(anim_check_call, crate::anim_tools::AnimCall::Check { .. }));
+
+    let anims_json = r#"{
+      "anims": 1,
+      "clips": [
+        {
+          "name": "walk",
+          "kind": "gait",
+          "body": "auto",
+          "duration": 1.0,
+          "stride": 1.25,
+          "duty": 0.62,
+          "lift": 0.08,
+          "bounce": 0.022,
+          "sway": 0.018,
+          "roll": 3.0,
+          "twist": 6.0,
+          "arms": [
+            { "upper": "upperarm_l", "fore": "forearm_l", "phase": 0.5, "swing": 18.0, "bend": 14.0, "adduct": 28.0 },
+            { "upper": "upperarm_r", "fore": "forearm_r", "phase": 0.0, "swing": 18.0, "bend": 14.0, "adduct": 28.0 }
+          ]
+        },
+        {
+          "name": "idle",
+          "kind": "idle",
+          "body": "auto",
+          "duration": 2.4,
+          "bounce": 0.004,
+          "sway": 0.008,
+          "roll": 1.0,
+          "breathe": 2.0,
+          "breathe_scale": 0.012,
+          "look": 10.0,
+          "arms": [
+            { "upper": "upperarm_l", "fore": "forearm_l", "phase": 0.5, "swing": 2.0, "bend": 10.0, "adduct": 30.0 },
+            { "upper": "upperarm_r", "fore": "forearm_r", "phase": 0.0, "swing": 2.0, "bend": 10.0, "adduct": 30.0 }
+          ]
+        }
+      ]
+    }"#;
+    let skel = specula_anim::Skeleton::from_rig(base_rig).expect("skeleton from 19-bone rig");
+    let set = specula_anim::AnimSet::load(anims_json, skel).expect("walk+idle load on 19-bone human");
+    let rules = specula_anim::checks::MotionRules::default();
+    for clip_name in ["walk", "idle"] {
+        let cid = set.id(clip_name).unwrap_or_else(|| panic!("missing clip {clip_name}"));
+        let report = specula_anim::checks::check_clip(&set, "person", cid, &rules, Some(&base.lods[0]));
+        assert!(report.passed(), "anim_check failed on {clip_name}: {}", report.to_json(16));
+    }
+}

@@ -271,6 +271,20 @@ pub fn build(man: &Homo, subdiv: u32) -> Result<BuiltBody, FormaError> {
     build_styled(man, subdiv, &BodyStyleOverrides::default())
 }
 
+/// Builds only the 19-bone (or 18-bone when `include_jaw` is false) skeleton for `man` under
+/// `style`, doing zero mesh or subdivision work. Used by `"rig": {"homo": {...}}`.
+pub fn rig_styled(man: &Homo, style: &BodyStyleOverrides, include_jaw: bool) -> Result<Rig, FormaError> {
+    style.check()?;
+    let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
+    let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
+    let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+    let mut rig = sk.build_rig(&lm);
+    if !include_jaw {
+        rig.bones.pop();
+    }
+    Ok(rig)
+}
+
 /// [`build`] with full-body proportion and style overrides (`style`).
 pub fn build_styled(man: &Homo, subdiv: u32, style: &BodyStyleOverrides) -> Result<BuiltBody, FormaError> {
     style.check()?;

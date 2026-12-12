@@ -72,24 +72,40 @@ pub const SCHEMA_SCULPT_EXAMPLE: &str = r#"{
   ]
 }"#;
 
+/// A rigged parametric human that builds under any style with a material called `painted`:
+/// watertight body, bald head, 5-finger hands, 5-toe feet, eyeballs, 19-bone jaw rig, analytic
+/// skinning, and QEM LODs. (A test builds it.)
+pub const SCHEMA_PERSON_EXAMPLE: &str = r#"{
+  "name": "person",
+  "lods": [0.5, 0.25],
+  "rig": { "homo": { "sex": "male", "stature": 1.76, "weight": 78, "jaw": true } },
+  "parts": [
+    {
+      "name": "body",
+      "material": "painted",
+      "shape": { "op": "homo_body", "sex": "male", "stature": 1.76, "weight": 78, "style": "realistic" }
+    }
+  ]
+}"#;
+
 /// What each of a recipe's own fields is (every name of [`TOP_FIELDS`], held by a test).
 const TOP_ABOUT: &[(&str, &str)] = &[
-    ("recipe", "the format's version, 1 (may be left out)"),
+    ("recipe", "format version, 1 (optional)"),
     ("name", "the model's name (required)"),
     ("about", "one-line summary (at most 400 chars)"),
     ("description", "a line of what it is"),
-    ("category", "its kind in the project's style (budgets and checks go by it)"),
+    ("category", "style category (budgets and checks)"),
     ("seed", "whole number for its random parts (default 0)"),
-    ("params", "{name: {default, min, max}}: caller parameters (usable in expressions)"),
+    ("params", "{name: {default, min, max}}: caller params"),
     ("let", "{name: expression}: named values worked out once"),
-    ("budget", "{max_triangles, min_triangles}: the build is refused outside them"),
-    ("lods", "ratios of further levels of detail, e.g. [0.5, 0.25] (at most 4)"),
+    ("budget", "{max_triangles, min_triangles}: build limits"),
+    ("lods", "LOD ratios, e.g. [0.5, 0.25] (max 4)"),
     ("collider", "none, aabb, capsule or convex_hull (the default)"),
     ("smooth_angle", "max angle (deg) to shade smoothly (default 30; faceted solids keep facets)"),
     ("rig", "bones, figure or homo"),
     ("parts", "parts list (required): shape, include or generator + material"),
-    ("finish", "operations applied to the whole model after its parts, as a part's ops"),
-    ("textures", "{name: a texture graph}: procedural textures a part names by `texture`"),
+    ("finish", "whole-model ops applied after parts"),
+    ("textures", "{name: graph}: procedural textures for `texture`"),
     ("wind", "how foliage sways"),
     ("edits", "painted vertex colours (model_paint writes them)"),
 ];
@@ -249,6 +265,13 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("nodes", Json::arr(SDF_NODES.iter().map(|(n, f)| Json::from(line(n, own(f))))));
                 out.set("every_node_may_take", Json::from(shared.join(", ")));
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
+            }
+            if name == "homo_body" {
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"style\": \"anime\" to match anime proportions)"));
+                out.set("example", Json::parse(SCHEMA_PERSON_EXAMPLE).map_err(|e| format!("the person example is not JSON: {e:?}"))?);
+            }
+            if name == "homo_head" {
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"jaw\": true}} for neck/head/jaw skinning"));
             }
             if name == "body" {
                 out.set(
@@ -459,8 +482,26 @@ mod tests {
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
         assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");
-        for of in ["recipe", "part", "outline", "rotate", "scatter", "sdf"] {
+        for of in ["recipe", "part", "outline", "rotate", "scatter", "sdf", "homo_body", "homo_head"] {
             assert!(schema(Some(of)).is_ok(), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_person_is_said_with_an_example_that_builds_closed_and_rigged() {
+        let info = schema(Some("homo_body")).unwrap();
+        assert!(info.get("example").is_some() && info.to_string().len() <= SCHEMA_OF_BYTES);
+        let style = Style::parse(r##"{ "style": "t", "palette": { "ink": "#202020" }, "materials": { "painted": { "color": "#d4a688", "roughness": 0.6 } } }"##).unwrap();
+        let model = build(SCHEMA_PERSON_EXAMPLE, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("the person example does not build: {e:?}"));
+        assert_eq!(model.open_edges, 0, "the person example is not closed");
+        let rig = model.rig.as_ref().expect("the person example is rigged");
+        assert_eq!(rig.bones.len(), 19, "18 body bones + jaw");
+        assert!(rig.find("jaw").is_some(), "jaw bone present");
+        assert_eq!(model.lods.len(), 3, "LOD0 + 0.5 + 0.25");
+        for (lvl, lod) in model.lods.iter().enumerate() {
+            assert!(lod.is_watertight(), "LOD{lvl} watertight");
+            assert_eq!(lod.weights.len(), lod.positions.len(), "LOD{lvl} skinned");
+            assert!(lod.weights.iter().all(|w| w.iter().map(|&b| u16::from(b)).sum::<u16>() == 255), "LOD{lvl} weights sum to 255");
         }
     }
 }

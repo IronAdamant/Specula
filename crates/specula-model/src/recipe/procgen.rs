@@ -238,6 +238,7 @@ pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     o("smooth", Num),
     o("resolution", Int),
     o("jaw", Bool),
+    o("style", Choice(&["realistic", "anime"])),
 ];
 /// A sculpted parametric human head (`"op": "homo_head"`, [`crate::homo::caput`]): closed quad
 /// mesh driven by the 54 face landmarks with eyes and openable mouth.
@@ -251,6 +252,19 @@ pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
     o("style", Choice(&["realistic", "anime"])),
     o("subdiv", Int),
     o("part", Choice(&["whole", "head", "eyes"])),
+];
+/// Complete watertight parametric human body (`"op": "homo_body"`, [`crate::homo::forma`]):
+/// welded bald head, 5-finger hands, 5-toe feet, and eyeballs with analytic 19-bone skinning.
+pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
+    r("sex", Choice(&["female", "male"])),
+    o("stature", Num),
+    o("build", Num),
+    o("weight", Num),
+    o("age", Num),
+    o("traits", Ranges),
+    o("style", Choice(&["realistic", "anime"])),
+    o("subdiv", Int),
+    o("part", Choice(&["whole", "body", "eyes"])),
 ];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
@@ -555,7 +569,7 @@ impl Ctx<'_> {
     /// A shape node with its own `ops` applied (its triangles keep what they were made as).
     fn shape_and_ops(&self, n: &Node, seed: u64) -> Result<Shape, RecipeError> {
         let mut s = self.shape(n)?;
-        if !matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf") {
+        if !matches!(n.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body") {
             s.set_color(self.paint.get());
         }
         if let Some(Val::List(ops)) = n.get("ops") {
@@ -1036,6 +1050,66 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
+    /// Builds a complete watertight parametric human body (`"op": "homo_body"`) via
+    /// [`crate::homo::forma`], returning the [`crate::homo::forma::BuiltBody`] and the requested
+    /// piece (`"whole"`, `"body"`, `"eyes"`).
+    pub(super) fn homo_body_built(&self, n: &Node) -> Result<(crate::homo::forma::BuiltBody, &'static str), RecipeError> {
+        let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
+        let man = crate::homo::Homo::new(&body, &shaping);
+        let style_name = self.str(n, "style", "realistic");
+        let style = if style_name == "anime" {
+            crate::homo::forma::BodyStyleOverrides::anime()
+        } else {
+            crate::homo::forma::BodyStyleOverrides::default()
+        };
+        let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
+        if self.coarse {
+            subdiv = subdiv.saturating_sub(1);
+        }
+        let built = crate::homo::forma::build_styled(&man, subdiv, &style)
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        let part = match self.str(n, "part", "whole") {
+            "body" => "body",
+            "eyes" => "eyes",
+            _ => "whole",
+        };
+        let tris = match part {
+            "body" => built.body.triangle_count(),
+            "eyes" => built.eyes.triangle_count(),
+            _ => built.body.triangle_count() + built.eyes.triangle_count(),
+        };
+        self.stat(
+            &n.path,
+            Json::obj([
+                ("op", Json::from("homo_body")),
+                ("style", Json::from(style_name)),
+                ("subdiv", Json::from(subdiv)),
+                ("part", Json::from(part)),
+                ("bones", Json::from(built.rig.bones.len())),
+                ("triangles", Json::from(tris)),
+            ]),
+        );
+        Ok((built, part))
+    }
+
+    /// Assembles the requested piece of a `"homo_body"` node into a [`Shape`] and accounts for its
+    /// triangles and extent in the build tally.
+    pub(super) fn homo_body_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
+        let (built, part) = self.homo_body_built(n)?;
+        let shape = match part {
+            "body" => built.body,
+            "eyes" => built.eyes,
+            _ => {
+                let mut s = built.body;
+                s.merge(&built.eyes);
+                s
+            }
+        };
+        self.tally.grow(&n.path, 0, shape.triangle_count())?;
+        check_extent(&shape, &n.path)?;
+        Ok(shape)
+    }
+
     pub(super) fn sdf_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
         let figure = n.op == "figure";
         let mut body = None;
@@ -1484,7 +1558,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None, head_skin: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -1936,7 +2010,7 @@ impl Gen<'_, '_> {
                 s.transform(&t);
                 match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
-                    None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, head_skin: None, ..q.clone() }),
+                    None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, analytic_skin: None, ..q.clone() }),
                 }
             }
         }
