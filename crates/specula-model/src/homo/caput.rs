@@ -306,19 +306,59 @@ impl HeadLandmarks {
         Self::of(man, &face)
     }
 
-    /// Looks up an emitted landmark coordinate by full node name.
-    pub fn pt(&self, name: &str) -> [f64; 3] {
-        self.points[name]
+    /// Looks up an emitted landmark coordinate by full node name, returning `None` if absent.
+    pub fn pt(&self, name: &str) -> Option<[f64; 3]> {
+        self.points.get(name).copied()
+    }
+
+    /// Internal lookup for landmarks guaranteed emitted by `facies::plan_with`, falling back
+    /// safely to `head_origin` if a synthetic `HeadLandmarks` omits a point.
+    #[inline]
+    fn req_pt(&self, name: &str) -> [f64; 3] {
+        self.pt(name).unwrap_or(self.head_origin)
+    }
+
+    /// Single source of truth for the jaw bone endpoints `(jaw_head, jaw_tail)`:
+    /// head at the TMJ (10 mm × `face_scale` anterior to `head.face.tragion_l`, on the midline
+    /// `X = 0`), tail at `head.face.menton`. Returns `None` if either required landmark is absent.
+    pub fn jaw_bone_ends(&self) -> Option<([f64; 3], [f64; 3])> {
+        let tragion = self.pt("head.face.tragion_l")?;
+        let menton = self.pt("head.face.menton")?;
+        let pivot = [0.0, tragion[1], tragion[2] + 0.010 * self.face_scale];
+        Some((pivot, menton))
     }
 
     /// Anatomical mid-neck height strictly below `menton` (chin bottom) and above `neck_bottom_y`,
     /// corresponding to ANSUR II `neck_circumference` just below the laryngeal prominence.
     pub fn neck_mid_y(&self) -> f64 {
-        let menton = self.pt("head.face.menton");
+        let menton = self.req_pt("head.face.menton");
         let head_h = (self.vertex[1] - menton[1]).max(0.14 * self.face_scale);
         let span = (menton[1] - self.neck_bottom_y).max(0.16 * head_h);
         self.neck_bottom_y + 0.48 * span
     }
+}
+
+/// Number of quads on the full mirrored closed head control cage (238 per half × 2).
+const FULL_HEAD_CAGE_QUADS: usize = 476;
+/// Number of triangles on the two polar eyeball spheres (2 × 256).
+pub(crate) const EYEBALL_TRIANGLES: usize = 512;
+
+/// Predicts the exact triangle count of a `"homo_head"` build BEFORE allocating or subdividing
+/// the cage, so callers can enforce triangle and build-work budgets upfront.
+pub fn predict_triangles(subdiv: u32, part: &str) -> usize {
+    let mult = 4usize.saturating_pow(subdiv.min(3));
+    let head = FULL_HEAD_CAGE_QUADS.saturating_mul(mult).saturating_mul(2);
+    match part {
+        "head" => head,
+        "eyes" => EYEBALL_TRIANGLES,
+        _ => head.saturating_add(EYEBALL_TRIANGLES),
+    }
+}
+
+/// Predicts the build work units for `caput::build_styled(subdiv)` before building, matching
+/// `body_plan`'s `whole_tris * TIER1_SUBDIVIDE` accounting.
+pub fn predict_work(subdiv: u32) -> u64 {
+    (predict_triangles(subdiv, "whole") as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE)
 }
 
 /// The built head, separate eyeballs, 3-bone `[neck, head, jaw]` rig, and per-vertex skin weights.
@@ -703,8 +743,8 @@ impl QuadMesh {
     }
 
     /// Exact Catmull-Clark 1-step subdivided position of a single original control vertex `vid`
-    /// evaluated directly from its 1-ring of incident quads and incident neighbors (mathematically
-    /// identical to `self.subdivide_once().verts[vid].pos`, O(valence)).
+    /// evaluated directly from its 1-ring of incident quads and sorted incident neighbors
+    /// (bit-identical to `self.subdivide_once().verts[vid].pos`, O(valence)).
     fn subdiv1_pos_at(&self, vid: usize, inc_quads: &[usize], inc_nbrs: &[usize]) -> D3 {
         let n = inc_nbrs.len();
         let nf = inc_quads.len();
@@ -714,30 +754,180 @@ impl QuadMesh {
         let mut q_sum = [0.0; 3];
         for &fi in inc_quads {
             let [a, b, c, d] = self.quads[fi];
+            let mut fp = [0.0; 3];
+            for v in [a, b, c, d] {
+                let p = self.verts[v].pos;
+                for k in 0..3 {
+                    fp[k] += p[k] * 0.25;
+                }
+            }
+            if self.verts[a].on_midline && self.verts[b].on_midline && self.verts[c].on_midline && self.verts[d].on_midline {
+                fp[0] = 0.0;
+            }
             for k in 0..3 {
-                q_sum[k] += 0.25 * (self.verts[a].pos[k] + self.verts[b].pos[k] + self.verts[c].pos[k] + self.verts[d].pos[k]);
+                q_sum[k] += fp[k];
             }
         }
         let mut r_sum = [0.0; 3];
         let vp = self.verts[vid].pos;
+        let v_mid = self.verts[vid].on_midline;
         for &nb in inc_nbrs {
+            let (lo, hi) = if vid < nb { (vid, nb) } else { (nb, vid) };
+            let mut mp = [0.0; 3];
+            let plo = self.verts[lo].pos;
+            let phi = self.verts[hi].pos;
             for k in 0..3 {
-                r_sum[k] += 0.5 * (vp[k] + self.verts[nb].pos[k]);
+                mp[k] += plo[k] * 0.5;
+                mp[k] += phi[k] * 0.5;
+            }
+            if v_mid && self.verts[nb].on_midline {
+                mp[0] = 0.0;
+            }
+            for k in 0..3 {
+                r_sum[k] += mp[k];
             }
         }
         let nf_f = nf as f64;
         let n_f = n as f64;
         let mut pos = [0.0; 3];
         for k in 0..3 {
-            pos[k] = (q_sum[k] / nf_f + 2.0 * (r_sum[k] / n_f) + (n_f - 3.0) * vp[k]) / n_f;
+            let qk = q_sum[k] / nf_f;
+            let rk = r_sum[k] / n_f;
+            pos[k] = (qk + 2.0 * rk + (n_f - 3.0) * vp[k]) / n_f;
         }
-        if self.verts[vid].on_midline {
+        if v_mid {
             pos[0] = 0.0;
         }
         pos
     }
 
-    /// Precomputes incident quad and unique neighbor lists for every vertex.
+    /// Exact Catmull-Clark 2-step subdivided position of a single original control vertex `vid`
+    /// evaluated directly from its 1-ring of incident quads and sorted incident neighbors
+    /// (mathematically identical to `self.subdivide(2).verts[vid].pos`, O(valence) — eliminates
+    /// running full `subdivide(2)` passes inside landmark pre-compensation).
+    fn subdiv2_pos_at(&self, vid: usize, inc_quads: &[usize], inc_nbrs: &[usize]) -> D3 {
+        let n = inc_nbrs.len();
+        let nf = inc_quads.len();
+        if n == 0 || nf == 0 {
+            return self.verts[vid].pos;
+        }
+        let v1 = self.subdiv1_pos_at(vid, inc_quads, inc_nbrs);
+        let v_mid = self.verts[vid].on_midline;
+        // Level-1 face points for all quads incident to `vid`.
+        let mut f1: Vec<(usize, D3, bool)> = Vec::with_capacity(nf);
+        for &fi in inc_quads {
+            let [a, b, c, d] = self.quads[fi];
+            let mut fp = [0.0; 3];
+            for v in [a, b, c, d] {
+                let p = self.verts[v].pos;
+                for k in 0..3 {
+                    fp[k] += p[k] * 0.25;
+                }
+            }
+            let f_mid = self.verts[a].on_midline && self.verts[b].on_midline && self.verts[c].on_midline && self.verts[d].on_midline;
+            if f_mid {
+                fp[0] = 0.0;
+            }
+            f1.push((fi, fp, f_mid));
+        }
+        // Level-1 edge points for every edge `(vid, nb)` (all adjacent quads are in `inc_quads`).
+        let mut e1: Vec<(usize, D3, bool)> = Vec::with_capacity(n);
+        for &nb in inc_nbrs {
+            let (lo, hi) = if vid < nb { (vid, nb) } else { (nb, vid) };
+            let mut adj = [usize::MAX; 2];
+            let mut adj_n = 0usize;
+            for (idx, &(fi, _, _)) in f1.iter().enumerate() {
+                let q = self.quads[fi];
+                for k in 0..4 {
+                    let ea = q[k];
+                    let eb = q[(k + 1) % 4];
+                    if (ea == vid && eb == nb) || (ea == nb && eb == vid) {
+                        if adj_n < 2 {
+                            adj[adj_n] = idx;
+                        }
+                        adj_n += 1;
+                    }
+                }
+            }
+            let plo = self.verts[lo].pos;
+            let phi = self.verts[hi].pos;
+            let mut ep = [0.0; 3];
+            if adj_n == 2 {
+                let fp0 = f1[adj[0]].1;
+                let fp1 = f1[adj[1]].1;
+                for k in 0..3 {
+                    ep[k] = plo[k] * 0.25 + phi[k] * 0.25 + fp0[k] * 0.25 + fp1[k] * 0.25;
+                }
+            } else {
+                for k in 0..3 {
+                    ep[k] = plo[k] * 0.5 + phi[k] * 0.5;
+                }
+            }
+            let e_mid = v_mid && self.verts[nb].on_midline;
+            if e_mid {
+                ep[0] = 0.0;
+            }
+            e1.push((nb, ep, e_mid));
+        }
+        // Level-2 face average `Q2` over the `nf` child quads incident to `vid` in level 1.
+        let mut q2_sum = [0.0; 3];
+        for &(fi, fp, f_mid) in &f1 {
+            let q = self.quads[fi];
+            let mut adj_nb = [usize::MAX; 2];
+            let mut an = 0usize;
+            for k in 0..4 {
+                if q[k] == vid {
+                    adj_nb[0] = q[(k + 1) % 4];
+                    adj_nb[1] = q[(k + 3) % 4];
+                    an = 2;
+                    break;
+                }
+            }
+            if an == 2 {
+                let (_, ep0, em0) = e1.iter().find(|&&(nb, _, _)| nb == adj_nb[0]).copied().unwrap_or((0, v1, v_mid));
+                let (_, ep1, em1) = e1.iter().find(|&&(nb, _, _)| nb == adj_nb[1]).copied().unwrap_or((0, v1, v_mid));
+                let mut f2 = [0.0; 3];
+                for k in 0..3 {
+                    f2[k] = (v1[k] + ep0[k] + fp[k] + ep1[k]) * 0.25;
+                }
+                if v_mid && em0 && f_mid && em1 {
+                    f2[0] = 0.0;
+                }
+                for k in 0..3 {
+                    q2_sum[k] += f2[k];
+                }
+            }
+        }
+        // Level-2 edge midpoint average `R2` over the `n` edges `(v1, ep)` incident to `vid` in level 1.
+        let mut r2_sum = [0.0; 3];
+        for &(_, ep, e_mid) in &e1 {
+            let mut m2 = [0.0; 3];
+            for k in 0..3 {
+                m2[k] = (v1[k] + ep[k]) * 0.5;
+            }
+            if v_mid && e_mid {
+                m2[0] = 0.0;
+            }
+            for k in 0..3 {
+                r2_sum[k] += m2[k];
+            }
+        }
+        let nf_f = nf as f64;
+        let n_f = n as f64;
+        let mut pos = [0.0; 3];
+        for k in 0..3 {
+            let qk = q2_sum[k] / nf_f;
+            let rk = r2_sum[k] / n_f;
+            pos[k] = (qk + 2.0 * rk + (n_f - 3.0) * v1[k]) / n_f;
+        }
+        if v_mid {
+            pos[0] = 0.0;
+        }
+        pos
+    }
+
+    /// Precomputes incident quad (ascending quad index) and unique neighbor (ascending vertex
+    /// index, matching `subdivide_once`'s `BTreeMap` edge order) lists for every vertex.
     fn one_rings(&self) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
         let nv = self.verts.len();
         let mut inc_q = vec![Vec::new(); nv];
@@ -754,6 +944,9 @@ impl QuadMesh {
                     inc_n[b].push(a);
                 }
             }
+        }
+        for nbrs in &mut inc_n {
+            nbrs.sort_unstable();
         }
         (inc_q, inc_n)
     }
@@ -848,6 +1041,17 @@ pub(crate) struct OpenHalfHead {
     pub collar: [usize; HEAD_COLLAR_COLS],
     /// Landmark pins `(local_vid, target_pos)` on the `+X` half.
     pub pins: Vec<(usize, [f64; 3])>,
+    /// Non-crossing Y-bounds `(local_vid, min_y, max_y)` preventing upper/lower inner-lip control
+    /// vertices from crossing over the mouth seam during Catmull-Clark pre-compensation.
+    pub seam_y_bounds: Vec<(usize, f64, f64)>,
+}
+
+/// Internal result of [`build_half_cage`].
+struct HalfHeadCage {
+    mesh: QuadMesh,
+    pins: Vec<(usize, D3)>,
+    collar: [usize; COLS],
+    seam_y_bounds: Vec<(usize, f64, f64)>,
 }
 
 /// Builds the `+X` half-head cage without the bottom neck cap so `homo::forma` welds its torso
@@ -856,9 +1060,9 @@ pub(crate) struct OpenHalfHead {
 pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, cc_neck: bool) -> OpenHalfHead {
     let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
     let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
-    let (half, pins, collar) = build_half_cage(lm, skin_c, lip_c, false, cc_neck);
-    let verts = half.verts.into_iter().map(|v| (v.pos, v.color, v.weights, v.on_midline)).collect();
-    OpenHalfHead { verts, quads: half.quads, collar, pins }
+    let built = build_half_cage(lm, skin_c, lip_c, false, cc_neck);
+    let verts = built.mesh.verts.into_iter().map(|v| (v.pos, v.color, v.weights, v.on_midline)).collect();
+    OpenHalfHead { verts, quads: built.mesh.quads, collar: built.collar, pins: built.pins, seam_y_bounds: built.seam_y_bounds }
 }
 
 /// Builds the two styled closed eyeballs for `lm`, shared with `homo::forma`.
@@ -877,21 +1081,29 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
     let iris_ratio = style.iris_ratio.unwrap_or(0.44);
 
-    let (half_cage, half_pins, _) = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
-    let (mut full_cage, mirror_of) = half_cage.mirror_x();
-    let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half_pins.len() * 2);
-    for &(vid, target) in &half_pins {
+    let half = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
+    let (mut full_cage, mirror_of) = half.mesh.mirror_x();
+    let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half.pins.len() * 2);
+    for &(vid, target) in &half.pins {
         pins.push((vid, target));
         let mvid = mirror_of[vid];
         if mvid != vid {
             pins.push((mvid, [-target[0], target[1], target[2]]));
         }
     }
+    let mut y_bounds: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY); full_cage.verts.len()];
+    for &(vid, lo, hi) in &half.seam_y_bounds {
+        y_bounds[vid] = (lo, hi);
+        let mvid = mirror_of[vid];
+        if mvid != vid {
+            y_bounds[mvid] = (lo, hi);
+        }
+    }
 
     // Honest Catmull-Clark control-cage pre-compensation ONLY (moving cage vertices BEFORE
-    // `subdivide`; output vertices are NEVER post-snapped!). For `subdiv == 1`, a valence-4 vertex
-    // moves by 9/16 = 0.5625 of its control vertex, so step = 1.15 is strictly under-relaxed and
-    // converges rapidly on the pure Catmull-Clark limit surface without folding any quad.
+    // `subdivide`; output vertices are NEVER post-snapped!). Uses exact O(valence) local 1-ring
+    // evaluators (`subdiv1_pos_at` at subdiv=1, `subdiv2_pos_at` at subdiv=2) so subdiv=2 avoids
+    // running 12 redundant full-mesh subdivisions.
     if subdiv > 0 {
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
@@ -899,11 +1111,12 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
         for _ in 0..12 {
-            let trial_multi = if subdiv > 1 { Some(full_cage.subdivide(subdiv)) } else { None };
+            let trial_multi = if subdiv > 2 { Some(full_cage.subdivide(subdiv)) } else { None };
             for &(vid, target) in &pins {
-                let cur_sub = match &trial_multi {
-                    Some(t) => t.verts[vid].pos,
-                    None => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                let cur_sub = match subdiv {
+                    1 => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                    2 => full_cage.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                    _ => trial_multi.as_ref().map_or(full_cage.verts[vid].pos, |t| t.verts[vid].pos),
                 };
                 let err = sub(target, cur_sub);
                 let len = norm(err);
@@ -920,6 +1133,8 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
                     if full_cage.verts[vid].on_midline {
                         clamped[0] = 0.0;
                     }
+                    let (y_lo, y_hi) = y_bounds[vid];
+                    clamped[1] = clamped[1].clamp(y_lo, y_hi);
                     full_cage.verts[vid].pos = clamped;
                 }
             }
@@ -935,10 +1150,8 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     let eye_joints = vec![[BONE_HEAD, 0, 0, 0]; eyes.positions.len()];
     let eye_weights = vec![[255, 0, 0, 0]; eyes.positions.len()];
 
-    // 3-bone rig: neck -> head -> jaw (jaw pivot at TMJ, 10 mm anterior to tragion).
-    let tragion = lm.pt("head.face.tragion_l");
-    let menton = lm.pt("head.face.menton");
-    let jaw_pivot = [0.0, tragion[1], tragion[2] + 0.010 * lm.face_scale];
+    // 3-bone rig: neck -> head -> jaw (shared TMJ jaw pivot formula via `HeadLandmarks::jaw_bone_ends`).
+    let (jaw_pivot, menton) = lm.jaw_bone_ends().unwrap_or((lm.head_origin, lm.req_pt("head.face.menton")));
     let f3 = |p: D3| [p[0] as f32, p[1] as f32, p[2] as f32];
     let rig = Rig {
         bones: vec![
@@ -961,8 +1174,8 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
 /// - **ESTIMATE:** intermediate surface-shaping offsets between landmarks are scaled by
 ///   `s_h = (vertex_y - menton_y) / 0.230` (proportional to the person's own head height, zero
 ///   bare millimetre constants).
-fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool) -> (QuadMesh, Vec<(usize, D3)>, [usize; COLS]) {
-    let pt = |n: &str| lm.pt(n);
+fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool) -> HalfHeadCage {
+    let pt = |n: &str| lm.req_pt(n);
     let glabella = pt("head.face.glabella");
     let sellion = pt("head.face.sellion");
     let subnasale = pt("head.face.subnasale");
@@ -1157,7 +1370,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gcol[7][0] = lip_c;
     gcol[7][1] = lip_c;
     gcol[7][2] = lerp_c(skin_c, lip_c, 0.18);
-    let j7 = [0.5, 0.5, 0.50, 0.14, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let j7 = [0.5, 0.5, 0.38, 0.22, 0.08, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     for (w, &j) in gwgt[7].iter_mut().zip(&j7) {
         *w = [0.0, 1.0 - j, j];
     }
@@ -1169,6 +1382,12 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     gpos[8][3] = [lerp3(m_corner, cheek, 0.55)[0], lerp3(m_upper, cheek, 0.68)[1], lerp3(m_corner, cheek, 0.58)[2] + 0.002 * s_h];
     gpos[8][4] = [lerp3(cheek, gonion, 0.10)[0], lerp3(gonion, cheek, 0.84)[1], lerp3(cheek, gonion, 0.16)[2]];
     gpos[8][5] = [lerp3(gonion, zygion, 0.84)[0], lerp3(gonion, zygion, 0.84)[1], lerp3(gonion, zygion, 0.84)[2]];
+    // Smooth cheek/modiolus jaw falloff above the mouth corner so wide jaw openings do not shear
+    // the single edge between `m_corner` (row 7 col 2) and row 8 col 2.
+    let j8 = [0.0, 0.0, 0.14, 0.06, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for (w, &j) in gwgt[8].iter_mut().zip(&j8) {
+        *w = [0.0, 1.0 - j, j];
+    }
     // Keep vermilion tint tight on the upper lip border so Catmull-Clark does not bleed pink toward the nose.
     gcol[8][0] = lerp_c(skin_c, lip_c, 0.40);
     gcol[8][1] = lerp_c(skin_c, lip_c, 0.20);
@@ -1321,15 +1540,21 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     }
 
     // Mouth split vertices on row 7, cols 0 and 1:
-    // `gid[7][0..=1]` becomes the LOWER lip inner edge (`l0, l1`), and `u_lip[0..=1]` is the UPPER lip inner edge.
-    let gap = 0.0005 * lm.face_scale;
-    mesh.verts[gid[7][0]].pos[1] -= gap;
+    // `gid[7][0..=1]` becomes the LOWER lip inner edge (`l0, l1`), and `u0..=u1` is the UPPER lip
+    // inner edge. Every lower-lip / lower-pocket control vertex stays strictly below the mouth
+    // seam and every upper-lip / upper-pocket vertex strictly above it, guaranteeing zero rest-pose
+    // mouth self-intersections under Catmull-Clark's convex-hull property.
+    let gap = 0.0006 * lm.face_scale;
+    let seam_pad = 0.0004 * lm.face_scale;
+    let y_c1 = 0.5 * (stomion[1] + m_corner[1]);
+    gpos[7][1][1] = y_c1;
+    mesh.verts[gid[7][0]].pos[1] = stomion[1] - gap;
     mesh.verts[gid[7][0]].weights = [0.0, 0.0, 1.0];
-    mesh.verts[gid[7][1]].pos[1] -= gap * 0.8;
-    mesh.verts[gid[7][1]].weights = [0.0, 0.0, 1.0];
+    mesh.verts[gid[7][1]].pos[1] = y_c1 - gap * 0.85;
+    mesh.verts[gid[7][1]].weights = [0.0, 0.18, 0.82];
 
     let u0 = mesh.push_vert(QVert::new([stomion[0], stomion[1] + gap, stomion[2]], lip_c, [0.0, 1.0, 0.0]));
-    let u1 = mesh.push_vert(QVert::new([gpos[7][1][0], gpos[7][1][1] + gap * 0.8, gpos[7][1][2]], lip_c, [0.0, 1.0, 0.0]));
+    let u1 = mesh.push_vert(QVert::new([gpos[7][1][0], y_c1 + gap * 0.85, gpos[7][1][2]], lip_c, [0.0, 0.95, 0.05]));
 
     // Emit main grid quads, skipping the 2x2 eye patch (c=2..4, r=10..12) and 2x4 ear patch (c=6..8, r=6..10).
     let in_eye = |c: usize, r: usize| (2..4).contains(&c) && (10..12).contains(&r);
@@ -1393,7 +1618,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         p1[2] = p0[2] - z_recess;
         let v1 = sub(p1, eyec);
         let l1 = norm(v1).max(1e-6);
-        let r_clear = lm.eye_radius * 1.07;
+        let r_clear = lm.eye_radius * 1.10;
         if l1 < r_clear {
             p1 = add(eyec, scale(v1, r_clear / l1));
         }
@@ -1417,9 +1642,11 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
     // --- Feature 2: Openable Inner Oral Pocket (on +X half: l0 -> l1 -> corner -> u1 -> u0) ---
     let m_open = [gid[7][0], gid[7][1], gid[7][2], u1, u0];
-    let m_wgts: [[f64; 3]; 5] = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.5, 0.5], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
-    let m_dy1 = [-0.0025, -0.0020, 0.0, 0.0025, 0.0030];
-    let m_dy2 = [-0.0080, -0.0065, 0.0, 0.0070, 0.0080];
+    let m_wgts_r1: [[f64; 3]; 5] = [[0.0, 0.0, 1.0], [0.0, 0.18, 0.82], [0.0, 0.62, 0.38], [0.0, 0.95, 0.05], [0.0, 1.0, 0.0]];
+    let m_wgts_r2: [[f64; 3]; 5] = [[0.0, 0.10, 0.90], [0.0, 0.24, 0.76], [0.0, 0.62, 0.38], [0.0, 0.92, 0.08], [0.0, 0.95, 0.05]];
+    let m_base_y = [stomion[1], y_c1, m_corner[1], y_c1, stomion[1]];
+    let m_dy1 = [-0.0014, -0.0011, 0.0, 0.0011, 0.0014];
+    let m_dy2 = [-0.0065, -0.0052, 0.0, 0.0052, 0.0065];
     let mut m_r1 = [0usize; 5];
     let mut m_r2 = [0usize; 5];
     let mut min_p2_z = f64::INFINITY;
@@ -1427,15 +1654,15 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         let p = mesh.verts[m_open[k]].pos;
         let x1 = if k == 0 || k == 4 { 0.0 } else if k == 2 { p[0] * 0.92 } else { p[0] * 0.96 };
         let x2 = if k == 0 || k == 4 { 0.0 } else if k == 2 { p[0] * 0.80 } else { p[0] * 0.85 };
-        let p1 = [x1, stomion[1] + m_dy1[k] * lm.face_scale, p[2] - 0.006 * lm.face_scale];
+        let p1 = [x1, m_base_y[k] + m_dy1[k] * lm.face_scale, p[2] - 0.006 * lm.face_scale];
         let p2_z = (stomion[2] - 0.022 * lm.face_scale).min(p1[2] - 0.006 * lm.face_scale);
         min_p2_z = min_p2_z.min(p2_z);
-        let p2 = [x2, stomion[1] + m_dy2[k] * lm.face_scale, p2_z];
-        m_r1[k] = mesh.push_vert(QVert::new(p1, lerp_c(lip_c, DEFAULT_ORAL, 0.55), m_wgts[k]));
-        m_r2[k] = mesh.push_vert(QVert::new(p2, DEFAULT_ORAL, m_wgts[k]));
+        let p2 = [x2, m_base_y[k] + m_dy2[k] * lm.face_scale, p2_z];
+        m_r1[k] = mesh.push_vert(QVert::new(p1, lerp_c(lip_c, DEFAULT_ORAL, 0.55), m_wgts_r1[k]));
+        m_r2[k] = mesh.push_vert(QVert::new(p2, DEFAULT_ORAL, m_wgts_r2[k]));
     }
     let throat_z = (stomion[2] - 0.028 * lm.face_scale).min(min_p2_z - 0.005 * lm.face_scale);
-    let throat_back = mesh.push_vert(QVert::new([0.0, stomion[1], throat_z], DEFAULT_ORAL, [0.0, 0.5, 0.5]));
+    let throat_back = mesh.push_vert(QVert::new([0.0, stomion[1], throat_z], DEFAULT_ORAL, [0.0, 0.55, 0.45]));
     for k in 0..4 {
         mesh.push_quad([m_open[k], m_open[k + 1], m_r1[k + 1], m_r1[k]]);
         mesh.push_quad([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]]);
@@ -1537,14 +1764,20 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         (gid[7][0], [stomion[0], stomion[1] - gap, stomion[2]]),
         (u0, [stomion[0], stomion[1] + gap, stomion[2]]),
     ];
-    (mesh, pins, gid[0])
+    // Prevent lower-lip and upper-lip control vertices from crossing the horizontal mouth seam
+    // during Catmull-Clark pre-compensation (eliminating rest-pose inner-mouth self-intersections).
+    let seam_y_bounds = vec![
+        (gid[7][0], f64::NEG_INFINITY, stomion[1] - seam_pad),
+        (u0, stomion[1] + seam_pad, f64::INFINITY),
+    ];
+    HalfHeadCage { mesh, pins, collar: gid[0], seam_y_bounds }
 }
 
 /// Builds two closed `+Z`-oriented polar eyeball spheres with crisp pupil, iris, limbal ring and
 /// sclera rings, placing the `+Z` pole exactly on `eye_l.pupil` and `eye_r.pupil`.
 fn build_eyeballs(lm: &HeadLandmarks, sclera: Rgba, iris: Rgba, iris_ratio: f64) -> Shape {
-    let pupil_l = lm.pt("head.eye_l.pupil");
-    let pupil_r = lm.pt("head.eye_r.pupil");
+    let pupil_l = lm.req_pt("head.eye_l.pupil");
+    let pupil_r = lm.req_pt("head.eye_r.pupil");
     let r = lm.eye_radius;
     let limbal = lerp_c(iris, DEFAULT_PUPIL, 0.58);
     let back_sclera = lerp_c(sclera, [0.76, 0.72, 0.70, 1.0], 0.5);
@@ -1738,4 +1971,82 @@ fn point_tri_dist_sq(p: D3, a: D3, b: D3, c: D3) -> f64 {
     let q = add(a, add(scale(ab, v), scale(ac, w)));
     let d = sub(p, q);
     dot(d, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_corpus::{Body, Sex};
+
+    #[test]
+    fn head_landmarks_pt_returns_none_for_unknown_name() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        assert!(lm.pt("head.face.menton").is_some());
+        assert_eq!(lm.pt("head.does_not_exist"), None);
+        assert_eq!(lm.pt(""), None);
+    }
+
+    #[test]
+    fn jaw_bone_ends_matches_tmj_and_menton() {
+        let body = Body::typical(Sex::Female);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        let (pivot, menton) = lm.jaw_bone_ends().expect("jaw bone ends");
+        let tragion = lm.pt("head.face.tragion_l").unwrap();
+        assert_eq!(pivot[0], 0.0);
+        assert!((pivot[1] - tragion[1]).abs() < 1e-12);
+        assert!((pivot[2] - (tragion[2] + 0.010 * lm.face_scale)).abs() < 1e-12);
+        assert_eq!(menton, lm.pt("head.face.menton").unwrap());
+    }
+
+    #[test]
+    fn subdiv1_pos_at_is_bit_identical_to_subdivide_once() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+        let (full, _) = half.mesh.mirror_x();
+        let (inc_q, inc_n) = full.one_rings();
+        let once = full.subdivide_once();
+        for vid in 0..full.verts.len() {
+            let got = full.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]);
+            let want = once.verts[vid].pos;
+            for k in 0..3 {
+                assert_eq!(got[k].to_bits(), want[k].to_bits(), "caput vert {vid} axis {k}: got={:?} want={:?}", got, want);
+            }
+        }
+    }
+
+    #[test]
+    fn subdiv2_pos_at_matches_subdivide_two_across_full_cage() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+        let (full, _) = half.mesh.mirror_x();
+        let (inc_q, inc_n) = full.one_rings();
+        let two = full.subdivide(2);
+        for vid in 0..full.verts.len() {
+            let got = full.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]);
+            let want = two.verts[vid].pos;
+            for k in 0..3 {
+                assert!((got[k] - want[k]).abs() < 1e-14, "caput subdiv2 vert {vid} axis {k}: got={:?} want={:?}", got, want);
+            }
+        }
+    }
+
+    #[test]
+    fn predict_triangles_matches_actual_head_and_eyes() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        for subdiv in 0..=2u32 {
+            let built = build(&lm, subdiv);
+            assert_eq!(predict_triangles(subdiv, "head"), built.head.triangle_count(), "subdiv={subdiv} head");
+            assert_eq!(predict_triangles(subdiv, "eyes"), built.eyes.triangle_count(), "subdiv={subdiv} eyes");
+            assert_eq!(predict_triangles(subdiv, "whole"), built.head.triangle_count() + built.eyes.triangle_count(), "subdiv={subdiv} whole");
+        }
+    }
 }

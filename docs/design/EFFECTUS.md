@@ -1484,6 +1484,10 @@ Reasons, as the code gives them (a reason the code does not give is not invented
 | `fire.law.radius_ref` | 0.16 | m |  | own: a brazier's bowl |
 | `fire.law.flame_length_exp` | 0.8 | ratio | s | calculated: Heskestad's L ~ Q^(2/5) (J11-4) with Q ~ area, a larger bed of the same fuel: L ~ s^0.8; with heat_release it serves only height_ratio's natural flame (EFFECTUS.md 2.2) |
 | `fire.law.flame_length_ref` | 0.28 | m |  | own: L0, the drawn default flame's 50% luminous height over black (tau = 0.1, 2.5 mm pixel, nearest texel; EFFECTUS.md 2.5, tests/flamma.rs) |
+| `fire.law.heskestad_coeff` | 0.23 | ratio | Q^(2/5), Q in kW | J11-4, row 'Same, simplified' |
+| `fire.law.heskestad_q_exp` | 0.4 | ratio | Q in kW (2/5) | J11-4, row 'Same, simplified' |
+| `fire.law.heskestad_diam` | 1.02 | ratio | D = 2 radius in metres | J11-4, row 'Same, simplified' |
+| `fire.law.heskestad_q_ref` | 79.9 | kW | s² (Q ~ area, 1 MW/m² pool fire at radius 0.16 m) | calculated: Q_ref = ((1.0 + 1.02 * 0.32) / 0.23)^(5/2) = 79.9 kW at D_ref = 0.32 m so L(Q_ref, D_ref) = 1.000 m (J11-4; EFFECTUS.md 2.2) |
 | `fire.law.buoyant_exp` | 0.5 | ratio | h | own: the law of buoyancy (Froude): speeds and times as √L |
 | `fire.law.tongue_exp` | 0.48 | ratio | h | own: an exponent fitted by eye, not a law |
 | `fire.law.puff_exp` | 0.3 | ratio | h | own: E1: a size, time, speed or count of the default fire chosen by eye (fire.rs: the factor of the eddies, the sheets' count and every size are the engine's own) |

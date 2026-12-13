@@ -359,6 +359,10 @@ struct PartQem {
     pos: Vec<D3>,
     col: Vec<Rgba>,
     quad: Vec<Quadric>,
+    /// Total plane weight (m²) accumulated in each vertex's quadric (`area` for triangles,
+    /// `weight * edge_len²` for boundary/crease planes), used to convert `raw_err` (`m⁴`)
+    /// into a weight-normalized RMS plane distance in metres (`sqrt(raw_err / weight)`).
+    quad_weight: Vec<f64>,
     alive_v: Vec<bool>,
     boundary_v: Vec<bool>,
     extreme_v: Vec<u8>,
@@ -408,6 +412,7 @@ impl PartQem {
         let mut tags = Vec::with_capacity(shape.tris.len());
         let mut vtris: Vec<Vec<u32>> = vec![Vec::new(); nv];
         let mut quad = vec![Quadric::default(); nv];
+        let mut quad_weight = vec![0.0f64; nv];
         let mut vol_6 = 0.0f64;
 
         // Track edge -> incident triangles for boundary & crease quadrics.
@@ -428,10 +433,12 @@ impl PartQem {
             vol_6 += tet_vol6(a, b, c);
             let n = if len > 1e-18 { [cr[0] / len, cr[1] / len, cr[2] / len] } else { [0.0; 3] };
             let q = if len > 1e-18 { Quadric::from_plane(n, -ddot(n, a), area) } else { Quadric::default() };
+            let qw = if len > 1e-18 { area } else { 0.0 };
             for &vi in &m {
                 let u = vi as usize;
                 vtris[u].push(fi as u32);
                 quad[u].add_assign(q);
+                quad_weight[u] += qw;
             }
             for k in 0..3 {
                 let (e0, e1) = (m[k], m[(k + 1) % 3]);
@@ -453,9 +460,12 @@ impl PartQem {
                 let bl = dlen(bn);
                 if bl > 1e-12 {
                     let bn = [bn[0] / bl, bn[1] / bl, bn[2] / bl];
-                    let q = Quadric::from_plane(bn, -ddot(bn, pu), BOUNDARY_WEIGHT * elen_sq);
+                    let w = BOUNDARY_WEIGHT * elen_sq;
+                    let q = Quadric::from_plane(bn, -ddot(bn, pu), w);
                     quad[u as usize].add_assign(q);
                     quad[v as usize].add_assign(q);
+                    quad_weight[u as usize] += w;
+                    quad_weight[v as usize] += w;
                 }
             } else if inc.len() == 2 && (inc[0].2 != inc[1].2 || ddot(inc[0].1, inc[1].1) < 0.7) {
                 // Mild crease plane along sharp edges / bevel seams.
@@ -464,9 +474,12 @@ impl PartQem {
                 let cl = dlen(cn);
                 if cl > 1e-12 {
                     let cn = [cn[0] / cl, cn[1] / cl, cn[2] / cl];
-                    let q = Quadric::from_plane(cn, -ddot(cn, pu), CREASE_WEIGHT * elen_sq);
+                    let w = CREASE_WEIGHT * elen_sq;
+                    let q = Quadric::from_plane(cn, -ddot(cn, pu), w);
                     quad[u as usize].add_assign(q);
                     quad[v as usize].add_assign(q);
+                    quad_weight[u as usize] += w;
+                    quad_weight[v as usize] += w;
                 }
             }
         }
@@ -499,6 +512,7 @@ impl PartQem {
             pos,
             col,
             quad,
+            quad_weight,
             alive_v: vec![true; nv],
             boundary_v,
             extreme_v,
@@ -554,8 +568,10 @@ impl PartQem {
         out.dedup();
     }
 
-    /// Attempts to collapse edge `(u, v)` into `u`. Returns `Some((removed_tris, raw_error))`
-    /// if the collapse passed all topology, zero-flip, bounds, and volume guards.
+    /// Attempts to collapse edge `(u, v)` into `u`. Returns `Some((removed_tris, rms_error_m))`
+    /// where `rms_error_m = sqrt(raw_err / total_plane_weight)` is the weight-normalized RMS
+    /// perpendicular plane distance in metres, if the collapse passed all topology, zero-flip,
+    /// bounds, and volume guards.
     fn try_collapse(&mut self, u: u32, v: u32, part: u32, heap: &mut BinaryHeap<EdgeEntry>) -> Option<(usize, f64)> {
         let (ui, vi) = (u as usize, v as usize);
         if u == v || !self.alive_v[ui] || !self.alive_v[vi] {
@@ -725,6 +741,9 @@ impl PartQem {
         }
         self.pos[ui] = p_new;
         self.quad[ui] = q;
+        let merged_weight = self.quad_weight[ui] + self.quad_weight[vi];
+        self.quad_weight[ui] = merged_weight;
+        let rms_err_m = if merged_weight > 1e-18 { (raw_err / merged_weight).sqrt() } else { 0.0 };
         self.boundary_v[ui] |= self.boundary_v[vi];
         self.extreme_v[ui] = ext_mask;
         self.ver[ui] = self.ver[ui].wrapping_add(1);
@@ -761,7 +780,7 @@ impl PartQem {
                 heap.push(EdgeEntry { cost, part, u: a, v: b, ver_u: self.ver[a as usize], ver_v: self.ver[b as usize] });
             }
         }
-        Some((n_shared, raw_err))
+        Some((n_shared, rms_err_m))
     }
 
     fn to_shape(&self) -> Shape {
@@ -829,8 +848,9 @@ pub fn simplify_qem(shape: &Shape, target_tris: usize) -> Shape {
 
 /// Simplifies `parts` toward `ratio` × the original triangle total using deterministic
 /// Garland-Heckbert QEM edge collapses while keeping every part present and within the bounds
-/// and volume tolerances. Returns the simplified shapes and the RMS quadric error (metres,
-/// `> 0`), or `None` if no acceptable simplification saves any triangles.
+/// and volume tolerances. Returns the simplified shapes and the worst accepted collapse's
+/// weight-normalized RMS plane distance (metres, `> 0`), or `None` if no acceptable
+/// simplification saves any triangles.
 pub fn simplify(parts: &[LodInput], ratio: f32, _origin: V3, extent: f32) -> Option<(Vec<Shape>, f32)> {
     let total: usize = parts.iter().map(|p| p.shape.triangle_count()).sum();
     if ratio >= 1.0 || total == 0 {
@@ -856,7 +876,7 @@ pub fn simplify(parts: &[LodInput], ratio: f32, _origin: V3, extent: f32) -> Opt
     }
 
     let mut current_total = total;
-    let mut max_raw_err = 0.0f64;
+    let mut max_rms_m = 0.0f64;
     let mut pops = 0u32;
     while current_total > target {
         pops = pops.wrapping_add(1);
@@ -872,10 +892,10 @@ pub fn simplify(parts: &[LodInput], ratio: f32, _origin: V3, extent: f32) -> Opt
         {
             continue;
         }
-        if let Some((removed, raw_err)) = part.try_collapse(entry.u, entry.v, entry.part, &mut heap) {
+        if let Some((removed, rms_m)) = part.try_collapse(entry.u, entry.v, entry.part, &mut heap) {
             current_total = current_total.saturating_sub(removed);
-            if raw_err > max_raw_err {
-                max_raw_err = raw_err;
+            if rms_m > max_rms_m {
+                max_rms_m = rms_m;
             }
         }
     }
@@ -894,7 +914,7 @@ pub fn simplify(parts: &[LodInput], ratio: f32, _origin: V3, extent: f32) -> Opt
     if !reference.accepts(&shapes) {
         return None;
     }
-    let metric = (max_raw_err.sqrt() as f32).max(extent.max(1e-4) * 1e-6);
+    let metric = (max_rms_m as f32).max(extent.max(1e-4) * 1e-6);
     Some((shapes, metric))
 }
 
@@ -1023,5 +1043,18 @@ mod tests {
             let inv = crate::inversa::by_winding(&m.positions, &m.indices, crate::inversa::Nested::Hollow);
             assert!(inv.holds(), "human @ {ratio}: turned={}, unjudged={}", inv.count, inv.unjudged);
         }
+    }
+
+    #[test]
+    fn simplify_error_metric_scales_linearly_in_metres() {
+        // Power-of-two scale (8x) is exact in IEEE 754 so symmetric sphere edges tie-break
+        // identically, isolating pure unit scaling: metres scale 8x (m² would scale 64x, m⁴ 4096x).
+        let s1 = Shape::sphere(1.0, 3);
+        let s8 = Shape::sphere(8.0, 3);
+        let (_, err1) = simplify(&[LodInput { shape: &s1, cell_scale: 1.0 }], 0.5, [-1.0, 0.0, -1.0], 2.0).unwrap();
+        let (_, err8) = simplify(&[LodInput { shape: &s8, cell_scale: 1.0 }], 0.5, [-8.0, 0.0, -8.0], 16.0).unwrap();
+        assert!(err1 > 0.0 && err1 < 0.1, "1 m sphere RMS distance {err1} m out of range");
+        let ratio = err8 / err1;
+        assert!((ratio - 8.0).abs() < 1e-3, "error metric must scale linearly in metres (8x, not 64x m²): err1={err1}, err8={err8}, ratio={ratio:.6}");
     }
 }

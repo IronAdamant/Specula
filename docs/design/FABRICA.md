@@ -181,7 +181,7 @@ fingertip from 1.5% short to 1% long (a station is at most twice its bone's leng
 | hip breadth | hip_breadth | 35.4 | 35.2 | -0.6% | -1.0% to +1.0% |
 | buttock depth | buttock_depth | 23.3 | 23.4 | +0.3% | -1.1% to +1.1% |
 | hip girth | buttock_circumference | 102.1 | 101.9 | -0.2% | -2.0% to +2.0% |
-| leg length (crotch height) | crotch_height | 77.6 | 77.3 | -0.4% | -3.0% to +1.0% |
+| leg length (crotch height) | crotch_height | 77.6 | 77.4 | -0.3% | -3.0% to +1.0% |
 | thigh girth | thigh_circumference | 61.6 | 61.7 | +0.1% | -2.0% to +2.0% |
 | knee girth (lower thigh) | lower_thigh_circumference | 40.1 | 40.2 | +0.3% | -2.0% to +2.0% |
 | calf girth | calf_circumference | 37.3 | 37.4 | +0.3% | -2.0% to +2.0% |

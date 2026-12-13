@@ -151,8 +151,10 @@ fn jaw_rotation_parts_lips_cleanly_without_bridging_or_turned_faces() {
     let turned = inversa::by_winding(&open.head.positions, open.head.tris.as_flattened(), Nested::Hollow);
     assert!(turned.holds(), "jaw-open head has {} turned / {} unjudged faces", turned.count, turned.unjudged);
 
+    // Verify `HeadLandmarks::pt` returns `None` cleanly on unknown names instead of panicking.
+    assert_eq!(lm.pt("head.unknown.landmark"), None);
     // Verify upper-lip & lower-lip vertices near stomion actually part cleanly (> 15 mm vertical gap).
-    let sto = lm.pt("head.mouth.stomion");
+    let sto = lm.pt("head.mouth.stomion").expect("stomion");
     let mut upper_min_y = f32::INFINITY;
     let mut lower_max_y = f32::NEG_INFINITY;
     for (i, &p0) in rest.head.positions.iter().enumerate() {

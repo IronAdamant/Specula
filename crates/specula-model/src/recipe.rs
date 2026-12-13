@@ -1929,9 +1929,9 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
                 let man = crate::homo::Homo::new(&body, &shaping);
                 let lm = crate::homo::caput::HeadLandmarks::of_default(&man)
                     .map_err(|er| e("rig.homo.jaw", ErrorCode::InvalidRig, er.to_string()))?;
-                let tragion = lm.pt("head.face.tragion_l");
-                let menton = lm.pt("head.face.menton");
-                let jaw_pivot = [0.0, tragion[1], tragion[2] + 0.010 * lm.face_scale];
+                let (jaw_pivot, menton) = lm
+                    .jaw_bone_ends()
+                    .ok_or_else(|| e("rig.homo.jaw", ErrorCode::InvalidRig, "head landmarks missing tragion_l or menton for jaw pivot"))?;
                 let head_idx = bones.iter().position(|b| b.name == "head");
                 bones.push(Bone {
                     name: "jaw".into(),

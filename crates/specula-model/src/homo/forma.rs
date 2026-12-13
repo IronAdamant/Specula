@@ -305,6 +305,27 @@ impl BuiltBody {
     }
 }
 
+/// Number of quads on the full mirrored base-style human body control cage (829 per half × 2).
+const FULL_BODY_CAGE_QUADS: usize = 1658;
+
+/// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
+/// the cage, so callers can enforce triangle and build-work budgets upfront.
+pub fn predict_triangles(subdiv: u32, part: &str) -> usize {
+    let mult = 4usize.saturating_pow(subdiv.min(2));
+    let body = FULL_BODY_CAGE_QUADS.saturating_mul(mult).saturating_mul(2);
+    match part {
+        "body" => body,
+        "eyes" => caput::EYEBALL_TRIANGLES,
+        _ => body.saturating_add(caput::EYEBALL_TRIANGLES),
+    }
+}
+
+/// Predicts the build work units for `forma::build_styled(subdiv)` before building, matching
+/// `body_plan`'s `whole_tris * TIER1_SUBDIVIDE` accounting.
+pub fn predict_work(subdiv: u32) -> u64 {
+    (predict_triangles(subdiv, "whole") as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE)
+}
+
 /// Builds the complete watertight base-style human body for `man` at subdivision `subdiv`
 /// (`0` = coarse LOD cage, `1` = smooth base body).
 pub fn build(man: &Homo, subdiv: u32) -> Result<BuiltBody, FormaError> {
@@ -366,22 +387,31 @@ pub fn build_with_landmarks(
     // 1. Build open-bottom +X half-head from caput, then build +X half-body welded 1-to-1 to collar.
     let open_head = caput::build_half_head_open(&lm, &style.head_style, subdiv > 0);
     let skin_c = style.head_style.skin_color.unwrap_or(DEFAULT_SKIN_COLOR);
-    let (half_cage, half_pins) = build_half_body(man, &sk, &hand, &foot, &lm, &open_head, skin_c, subdiv, style)?;
+    let half = build_half_body(man, &sk, &hand, &foot, &lm, &open_head, skin_c, subdiv, style)?;
 
     // 2. Mirror +X half-body across X = 0 (swapping left/right bone weights cleanly!).
-    let (mut full_cage, mirror_of) = half_cage.mirror_x();
-    let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half_pins.len() * 2);
-    for &(vid, target) in &half_pins {
+    let (mut full_cage, mirror_of) = half.mesh.mirror_x();
+    let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half.pins.len() * 2);
+    for &(vid, target) in &half.pins {
         pins.push((vid, target));
         let mvid = mirror_of[vid];
         if mvid != vid {
             pins.push((mvid, [-target[0], target[1], target[2]]));
         }
     }
+    let mut y_bounds: Vec<(f64, f64)> = vec![(f64::NEG_INFINITY, f64::INFINITY); full_cage.verts.len()];
+    for &(vid, lo, hi) in &half.seam_y_bounds {
+        y_bounds[vid] = (lo, hi);
+        let mvid = mirror_of[vid];
+        if mvid != vid {
+            y_bounds[mvid] = (lo, hi);
+        }
+    }
 
     // 3. Honest Catmull-Clark control-cage pre-compensation ONLY (moving cage vertices BEFORE
-    // `subdivide`; output vertices are NEVER post-snapped!). Using exact O(valence) 1-ring
-    // evaluation for `subdiv == 1` is bit-identical to full subdivision and 500x faster.
+    // `subdivide`; output vertices are NEVER post-snapped!). Exact O(valence) local 1-ring
+    // evaluators handle both `subdiv == 1` (`subdiv1_pos_at`, bit-identical) and `subdiv == 2`
+    // (`subdiv2_pos_at`, exact without running 12 full `subdivide(2)` passes).
     if subdiv > 0 {
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
@@ -389,11 +419,12 @@ pub fn build_with_landmarks(
         let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
         for _ in 0..12 {
-            let trial_multi = if subdiv > 1 { Some(full_cage.subdivide(subdiv)) } else { None };
+            let trial_multi = if subdiv > 2 { Some(full_cage.subdivide(subdiv)) } else { None };
             for &(vid, target) in &pins {
-                let cur_sub = match &trial_multi {
-                    Some(t) => t.verts[vid].pos,
-                    None => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                let cur_sub = match subdiv {
+                    1 => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                    2 => full_cage.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]),
+                    _ => trial_multi.as_ref().map_or(full_cage.verts[vid].pos, |t| t.verts[vid].pos),
                 };
                 let err = sub(target, cur_sub);
                 let len = norm(err);
@@ -410,6 +441,8 @@ pub fn build_with_landmarks(
                     if full_cage.verts[vid].on_midline {
                         clamped[0] = 0.0;
                     }
+                    let (y_lo, y_hi) = y_bounds[vid];
+                    clamped[1] = clamped[1].clamp(y_lo, y_hi);
                     full_cage.verts[vid].pos = clamped;
                 }
             }
@@ -772,7 +805,7 @@ impl BodyQuadMesh {
     }
 
     /// Exact Catmull-Clark 1-step subdivided position of a single original control vertex `vid`
-    /// evaluated directly from its 1-ring of incident quads and neighbors (bit-identical to
+    /// evaluated directly from its 1-ring of incident quads and sorted neighbors (bit-identical to
     /// `self.subdivide_once().verts[vid].pos`, O(valence)).
     fn subdiv1_pos_at(&self, vid: usize, inc_quads: &[usize], inc_nbrs: &[usize]) -> D3 {
         let n = inc_nbrs.len();
@@ -783,15 +816,37 @@ impl BodyQuadMesh {
         let mut q_sum = [0.0; 3];
         for &fi in inc_quads {
             let [a, b, c, d] = self.quads[fi];
+            let mut fp = [0.0; 3];
+            for v in [a, b, c, d] {
+                let p = self.verts[v].pos;
+                for k in 0..3 {
+                    fp[k] += p[k] * 0.25;
+                }
+            }
+            if self.verts[a].on_midline && self.verts[b].on_midline && self.verts[c].on_midline && self.verts[d].on_midline {
+                fp[0] = 0.0;
+            }
             for k in 0..3 {
-                q_sum[k] += 0.25 * (self.verts[a].pos[k] + self.verts[b].pos[k] + self.verts[c].pos[k] + self.verts[d].pos[k]);
+                q_sum[k] += fp[k];
             }
         }
         let mut r_sum = [0.0; 3];
         let vp = self.verts[vid].pos;
+        let v_mid = self.verts[vid].on_midline;
         for &nb in inc_nbrs {
+            let (lo, hi) = if vid < nb { (vid, nb) } else { (nb, vid) };
+            let mut mp = [0.0; 3];
+            let plo = self.verts[lo].pos;
+            let phi = self.verts[hi].pos;
             for k in 0..3 {
-                r_sum[k] += 0.5 * (vp[k] + self.verts[nb].pos[k]);
+                mp[k] += plo[k] * 0.5;
+                mp[k] += phi[k] * 0.5;
+            }
+            if v_mid && self.verts[nb].on_midline {
+                mp[0] = 0.0;
+            }
+            for k in 0..3 {
+                r_sum[k] += mp[k];
             }
         }
         let nf_f = nf as f64;
@@ -800,13 +855,133 @@ impl BodyQuadMesh {
         for k in 0..3 {
             pos[k] = (q_sum[k] / nf_f + 2.0 * (r_sum[k] / n_f) + (n_f - 3.0) * vp[k]) / n_f;
         }
-        if self.verts[vid].on_midline {
+        if v_mid {
             pos[0] = 0.0;
         }
         pos
     }
 
-    /// Precomputes incident quad and unique neighbor lists for every vertex.
+    /// Exact Catmull-Clark 2-step subdivided position of a single original control vertex `vid`
+    /// evaluated directly from its 1-ring of incident quads and sorted neighbors (mathematically
+    /// identical to `self.subdivide(2).verts[vid].pos`, O(valence) — eliminates running 12 full
+    /// `subdivide(2)` passes inside landmark pre-compensation).
+    fn subdiv2_pos_at(&self, vid: usize, inc_quads: &[usize], inc_nbrs: &[usize]) -> D3 {
+        let n = inc_nbrs.len();
+        let nf = inc_quads.len();
+        if n == 0 || nf == 0 {
+            return self.verts[vid].pos;
+        }
+        let v1 = self.subdiv1_pos_at(vid, inc_quads, inc_nbrs);
+        let v_mid = self.verts[vid].on_midline;
+        let mut f1: Vec<(usize, D3, bool)> = Vec::with_capacity(nf);
+        for &fi in inc_quads {
+            let [a, b, c, d] = self.quads[fi];
+            let mut fp = [0.0; 3];
+            for v in [a, b, c, d] {
+                let p = self.verts[v].pos;
+                for k in 0..3 {
+                    fp[k] += p[k] * 0.25;
+                }
+            }
+            let f_mid = self.verts[a].on_midline && self.verts[b].on_midline && self.verts[c].on_midline && self.verts[d].on_midline;
+            if f_mid {
+                fp[0] = 0.0;
+            }
+            f1.push((fi, fp, f_mid));
+        }
+        let mut e1: Vec<(usize, D3, bool)> = Vec::with_capacity(n);
+        for &nb in inc_nbrs {
+            let (lo, hi) = if vid < nb { (vid, nb) } else { (nb, vid) };
+            let mut adj = [usize::MAX; 2];
+            let mut adj_n = 0usize;
+            for (idx, &(fi, _, _)) in f1.iter().enumerate() {
+                let q = self.quads[fi];
+                for k in 0..4 {
+                    let ea = q[k];
+                    let eb = q[(k + 1) % 4];
+                    if (ea == vid && eb == nb) || (ea == nb && eb == vid) {
+                        if adj_n < 2 {
+                            adj[adj_n] = idx;
+                        }
+                        adj_n += 1;
+                    }
+                }
+            }
+            let plo = self.verts[lo].pos;
+            let phi = self.verts[hi].pos;
+            let mut ep = [0.0; 3];
+            if adj_n == 2 {
+                let fp0 = f1[adj[0]].1;
+                let fp1 = f1[adj[1]].1;
+                for k in 0..3 {
+                    ep[k] = plo[k] * 0.25 + phi[k] * 0.25 + fp0[k] * 0.25 + fp1[k] * 0.25;
+                }
+            } else {
+                for k in 0..3 {
+                    ep[k] = plo[k] * 0.5 + phi[k] * 0.5;
+                }
+            }
+            let e_mid = v_mid && self.verts[nb].on_midline;
+            if e_mid {
+                ep[0] = 0.0;
+            }
+            e1.push((nb, ep, e_mid));
+        }
+        let mut q2_sum = [0.0; 3];
+        for &(fi, fp, f_mid) in &f1 {
+            let q = self.quads[fi];
+            let mut adj_nb = [usize::MAX; 2];
+            let mut an = 0usize;
+            for k in 0..4 {
+                if q[k] == vid {
+                    adj_nb[0] = q[(k + 1) % 4];
+                    adj_nb[1] = q[(k + 3) % 4];
+                    an = 2;
+                    break;
+                }
+            }
+            if an == 2 {
+                let (_, ep0, em0) = e1.iter().find(|&&(nb, _, _)| nb == adj_nb[0]).copied().unwrap_or((0, v1, v_mid));
+                let (_, ep1, em1) = e1.iter().find(|&&(nb, _, _)| nb == adj_nb[1]).copied().unwrap_or((0, v1, v_mid));
+                let mut f2 = [0.0; 3];
+                for k in 0..3 {
+                    f2[k] = (v1[k] + ep0[k] + fp[k] + ep1[k]) * 0.25;
+                }
+                if v_mid && em0 && f_mid && em1 {
+                    f2[0] = 0.0;
+                }
+                for k in 0..3 {
+                    q2_sum[k] += f2[k];
+                }
+            }
+        }
+        let mut r2_sum = [0.0; 3];
+        for &(_, ep, e_mid) in &e1 {
+            let mut m2 = [0.0; 3];
+            for k in 0..3 {
+                m2[k] = (v1[k] + ep[k]) * 0.5;
+            }
+            if v_mid && e_mid {
+                m2[0] = 0.0;
+            }
+            for k in 0..3 {
+                r2_sum[k] += m2[k];
+            }
+        }
+        let nf_f = nf as f64;
+        let n_f = n as f64;
+        let mut pos = [0.0; 3];
+        for k in 0..3 {
+            pos[k] = (q2_sum[k] / nf_f + 2.0 * (r2_sum[k] / n_f) + (n_f - 3.0) * v1[k]) / n_f;
+        }
+        if v_mid {
+            pos[0] = 0.0;
+        }
+        pos
+    }
+
+    /// Precomputes incident quad (ascending quad index) and unique neighbor (ascending vertex
+    /// index, matching `subdivide_once`'s `BTreeMap` edge order) lists for every vertex.
     fn one_rings(&self) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
         let nv = self.verts.len();
         let mut inc_q = vec![Vec::new(); nv];
@@ -823,6 +998,9 @@ impl BodyQuadMesh {
                     inc_n[b].push(a);
                 }
             }
+        }
+        for nbrs in &mut inc_n {
+            nbrs.sort_unstable();
         }
         (inc_q, inc_n)
     }
@@ -958,19 +1136,20 @@ fn ellip_dist(p: D3, c: D3, rx: f64, ry: f64, rz: f64) -> f64 {
 fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [[u8; 4]], weights: &mut [[u8; 4]]) {
     let s = lm.face_scale.max(0.25);
     let mir = |p: D3| [-p[0], p[1], p[2]];
-    let tragion = lm.pt("head.face.tragion_l");
-    let menton = lm.pt("head.face.menton");
-    let pupil_l = lm.pt("head.eye_l.pupil");
-    let eye_in_l = lm.pt("head.eye_l.inner");
-    let eye_out_l = lm.pt("head.eye_l.outer");
-    let eye_up_l = lm.pt("head.eye_l.upper");
-    let eye_lo_l = lm.pt("head.eye_l.lower");
-    let brow_in_l = lm.pt("head.brow_l.inner");
-    let brow_pk_l = lm.pt("head.brow_l.peak");
-    let brow_out_l = lm.pt("head.brow_l.outer");
-    let brow_orb_l = lm.pt("head.brow_l.orbit");
-    let cheek_l = lm.pt("head.cheek_l.apex");
-    let m_corner_l = lm.pt("head.mouth.corner_l");
+    let pt = |n: &str| lm.pt(n).unwrap_or(lm.head_origin);
+    let tragion = pt("head.face.tragion_l");
+    let menton = pt("head.face.menton");
+    let pupil_l = pt("head.eye_l.pupil");
+    let eye_in_l = pt("head.eye_l.inner");
+    let eye_out_l = pt("head.eye_l.outer");
+    let eye_up_l = pt("head.eye_l.upper");
+    let eye_lo_l = pt("head.eye_l.lower");
+    let brow_in_l = pt("head.brow_l.inner");
+    let brow_pk_l = pt("head.brow_l.peak");
+    let brow_out_l = pt("head.brow_l.outer");
+    let brow_orb_l = pt("head.brow_l.orbit");
+    let cheek_l = pt("head.cheek_l.apex");
+    let m_corner_l = pt("head.mouth.corner_l");
     let seat_back = (0.0016 * s).min(0.0018);
     let eyec_l = [pupil_l[0], pupil_l[1], pupil_l[2] - lm.eye_radius - seat_back];
 
@@ -1200,9 +1379,8 @@ impl MorphedSkeleton {
     fn build_rig_opts(&self, lm: &HeadLandmarks, include_jaw: bool, expressions: bool) -> Rig {
         let f3 = |p: D3| [p[0] as f32, p[1] as f32, p[2] as f32];
         let mir = |p: D3| [-p[0], p[1], p[2]];
-        let tragion = lm.pt("head.face.tragion_l");
-        let menton = lm.pt("head.face.menton");
-        let jaw_pivot = [0.0, tragion[1], tragion[2] + 0.010 * lm.face_scale];
+        let pt = |n: &str| lm.pt(n).unwrap_or(lm.head_origin);
+        let (jaw_pivot, menton) = lm.jaw_bone_ends().unwrap_or((lm.head_origin, pt("head.face.menton")));
         let ends = |name: &str| -> (D3, D3) {
             match name {
                 "root" => ([0.0; 3], [0.0; 3]),
@@ -1244,16 +1422,16 @@ impl MorphedSkeleton {
         if expressions {
             let s = lm.face_scale.max(0.25);
             let seat_back = (0.0016 * s).min(0.0018);
-            let pupil_l = lm.pt("head.eye_l.pupil");
-            let eye_up_l = lm.pt("head.eye_l.upper");
+            let pupil_l = pt("head.eye_l.pupil");
+            let eye_up_l = pt("head.eye_l.upper");
             let eyec_l = [pupil_l[0], pupil_l[1], pupil_l[2] - lm.eye_radius - seat_back];
-            let brow_in_l = lm.pt("head.brow_l.inner");
-            let brow_pk_l = lm.pt("head.brow_l.peak");
-            let brow_out_l = lm.pt("head.brow_l.outer");
+            let brow_in_l = pt("head.brow_l.inner");
+            let brow_pk_l = pt("head.brow_l.peak");
+            let brow_out_l = pt("head.brow_l.outer");
             let brow_mid_l = [0.5 * (brow_in_l[0] + brow_out_l[0]), brow_pk_l[1], brow_pk_l[2] - 0.010 * s];
-            let cheek_l = lm.pt("head.cheek_l.apex");
+            let cheek_l = pt("head.cheek_l.apex");
             let cheek_h_l = [cheek_l[0], cheek_l[1], cheek_l[2] - 0.015 * s];
-            let mouth_l = lm.pt("head.mouth.corner_l");
+            let mouth_l = pt("head.mouth.corner_l");
             let mouth_h_l = [mouth_l[0], mouth_l[1], mouth_l[2] - 0.014 * s];
             let push_pair = |bones: &mut Vec<RigBone>, nl: &str, nr: &str, hl: D3, tl: D3| {
                 bones.push(RigBone { name: nl.into(), parent: Some(BONE_HEAD as usize), head: f3(hl), tail: f3(tl) });
@@ -1412,6 +1590,107 @@ fn torso_ring_girth(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subd
     hull_perimeter_2d(&sub_pts)
 }
 
+/// ESTIMATE (A13 §3): named oblique soft-tissue contour bounds inside the exact caliper bounding
+/// box `[-chest_rx, +chest_rx] × [-chest_rz, +chest_rz]` for the 11 `+X` torso columns (`AZ`):
+/// anterior pectoral/breast fullness (`c = 1..=4`, sternal notch at `c = 0`) and posterior
+/// latissimus dorsi / scapular fullness (`c = 7..=9`, thoracic spinal furrow at `c = 10`).
+/// Never uses a chest superellipse and keeps cardinal breadth (`c = 5, 6`) and depth within the
+/// measured ribcage calipers.
+const CHEST_SOFT_TISSUE_BOX: [(f64, f64); COLS] = [
+    (0.00, 0.94),  // 0: sternal notch
+    (0.42, 1.00),  // 1: medial pectoral / breast
+    (0.78, 1.00),  // 2: pectoral / breast apex
+    (0.98, 0.98),  // 3: lateral pectoral / breast
+    (1.00, 0.84),  // 4: anterior axillary fold (pectoralis major tail)
+    (1.00, 0.28),  // 5: lateral ribcage (exact caliper breadth)
+    (1.00, -0.08), // 6: lateral ribcage posterior (exact caliper breadth)
+    (1.00, -0.70), // 7: lateral latissimus dorsi
+    (0.98, -0.98), // 8: posterior latissimus / inferior scapula
+    (0.70, -1.00), // 9: paraspinal / scapular ridge
+    (0.00, -0.94), // 10: thoracic spine groove
+];
+
+/// Local orthonormal frame `(axis, fwd_ortho, out)` for an arm segment from `head` to `tail`.
+#[inline]
+fn arm_frame(head: D3, tail: D3) -> (D3, D3, D3) {
+    let ax = unit(sub(tail, head));
+    let fwd = [0.0, 0.0, 1.0];
+    let out = unit(cross(fwd, ax));
+    let fwd_o = unit(cross(ax, out));
+    (ax, fwd_o, out)
+}
+
+/// Predicts the Catmull-Clark subdivided `(breadth, depth, girth)` of chest row 6 (`cur`),
+/// accounting for the actual armhole upper neighbors `arm0_bot[0..3]` at columns `c = 4, 5, 6`
+/// (column 5 has valence 4 connecting directly into `arm0_bot[1]`; columns 4 and 6 have valence 5
+/// sharing both `next[c]` and `arm0_bot`).
+fn chest_ring_metrics(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], arm0_bot: &[D3; 3], subdiv: u32) -> (f64, f64, f64) {
+    const N: usize = 2 * (COLS - 1);
+    let mirror20 = |row: &[D3; COLS]| -> [[f64; 2]; N] {
+        let mut out = [[0.0; 2]; N];
+        for c in 0..COLS {
+            out[c] = [row[c][0], row[c][2]];
+        }
+        for k in 1..(COLS - 1) {
+            let src = row[COLS - 1 - k];
+            out[COLS - 1 + k] = [-src[0], src[2]];
+        }
+        out
+    };
+    let mut top = *next;
+    top[4] = lerp3(next[4], arm0_bot[0], 0.5);
+    top[5] = arm0_bot[1];
+    top[6] = lerp3(next[6], arm0_bot[2], 0.5);
+    let c20 = mirror20(cur);
+    let pts: Vec<[f64; 2]> = if subdiv == 0 {
+        c20.to_vec()
+    } else {
+        let p20 = mirror20(prev);
+        let t20 = mirror20(&top);
+        // 1-step uniform CC vertical stencil: (1/8, 6/8, 1/8); 2-step stencil approaches (3/16, 10/16, 3/16).
+        let (w_nb, w_mid) = if subdiv >= 2 { (0.1875, 0.625) } else { (0.125, 0.75) };
+        let mut ring: Vec<[f64; 2]> = (0..N)
+            .map(|i| [
+                w_nb * p20[i][0] + w_mid * c20[i][0] + w_nb * t20[i][0],
+                w_nb * p20[i][1] + w_mid * c20[i][1] + w_nb * t20[i][1],
+            ])
+            .collect();
+        for _ in 0..subdiv.min(2) {
+            let n = ring.len();
+            let mut next_ring = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let im = (i + n - 1) % n;
+                let ip = (i + 1) % n;
+                next_ring.push([
+                    0.125 * ring[im][0] + 0.75 * ring[i][0] + 0.125 * ring[ip][0],
+                    0.125 * ring[im][1] + 0.75 * ring[i][1] + 0.125 * ring[ip][1],
+                ]);
+                next_ring.push([0.5 * (ring[i][0] + ring[ip][0]), 0.5 * (ring[i][1] + ring[ip][1])]);
+            }
+            ring = next_ring;
+        }
+        ring
+    };
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for &[x, z] in &pts {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+    }
+    (max_x - min_x, max_z - min_z, hull_perimeter_2d(&pts))
+}
+
+/// Internal result of [`build_half_body`].
+struct HalfBodyCage {
+    mesh: BodyQuadMesh,
+    pins: Vec<(usize, D3)>,
+    seam_y_bounds: Vec<(usize, f64, f64)>,
+}
+
 /// Pre-compensates a limb station's target radius `r_mid` for 1-step vertical Catmull-Clark
 /// averaging `(1/8)*r_prev + (6/8)*r_cur + (1/8)*r_next` when `subdiv > 0`.
 #[inline]
@@ -1448,7 +1727,7 @@ fn build_half_body(
     skin_c: Rgba,
     subdiv: u32,
     style: &BodyStyleOverrides,
-) -> Result<(BodyQuadMesh, Vec<(usize, D3)>), FormaError> {
+) -> Result<HalfBodyCage, FormaError> {
     let body = man.body();
     let is_female = body.sex() == Sex::Female;
     // Stature scale factor (1.0 at 1.70 m reference adult) so all surface-shaping offsets scale
@@ -1480,6 +1759,7 @@ fn build_half_body(
         mesh.verts[vid].weights[BONE_NECK as usize] = 0.72;
     }
     let pins: Vec<(usize, D3)> = open_head.pins.iter().map(|&(vid, tgt)| (head_vmap[vid], tgt)).collect();
+    let seam_y_bounds: Vec<(usize, f64, f64)> = open_head.seam_y_bounds.iter().map(|&(vid, lo, hi)| (head_vmap[vid], lo, hi)).collect();
 
     // --- 2. Build Torso Grid (TORSO_ROWS x COLS, row 11 welds directly to `collar`) ---
     // MEASURED: ANSUR II trunk breadths, depths, and circumferences (A3 Table A3-1).
@@ -1493,25 +1773,23 @@ fn build_half_body(
     let waist_girth = dim("waist_circumference")?;
     let chest_girth = dim("chest_circumference")?;
 
-    // Fit superellipse squareness honestly to each trunk station's measured breadth, depth & girth.
+    // Fit superellipse squareness honestly to hip and waist (A13 §1-2).
+    // Per Research A13 §3, NEVER fit a superellipse to the chest and NEVER inflate cardinal
+    // `chest_breadth` / `chest_depth`: keep exact caliper `chest_rx` and `chest_rz` on a pure
+    // elliptical ribcage (`p = 2.0`), then add named `ESTIMATE` pectoral/breast and
+    // latissimus/scapular soft-tissue contour offsets (`CHEST_SOFT_TISSUE_BOX`) bounded inside
+    // the caliper box to absorb the tape's girth surplus cleanly.
     let p_hip = super::squareness(hip_a, seat_b, hip_girth).clamp(2.0, 4.0);
     let p_waist = super::squareness(waist_a, waist_b, waist_girth).clamp(2.0, 4.0);
-    // Research A13 §3: ANSUR II `chest_breadth` is a ribcage caliper while `chest_circumference`
-    // wraps pectorals + latissimus dorsi; a superellipse up to p = 7.5 on the coarse control cage
-    // rounds smoothly under Catmull-Clark into an anatomical pectoral/latissimus contour without
-    // inflating cardinal `chest_breadth` / `chest_depth`, with a bounded fullness scale when
-    // `chest_girth` exceeds even that perimeter.
-    let p_chest = super::squareness(chest_a, chest_b, chest_girth).clamp(2.0, 7.5);
-    let chest_perim_ab = super::perimeter(chest_a, chest_b, p_chest);
-    let chest_full = (chest_girth / chest_perim_ab.max(1e-6)).clamp(1.0, 1.035);
 
     let hip_rx = hip_a * style.torso_width[2];
     let seat_rz = seat_b;
     let waist_rx = waist_a * style.torso_width[1];
     let waist_rz = waist_b;
-    let chest_rx = chest_a * chest_full * style.torso_width[0];
-    let chest_rz = chest_b * chest_full;
+    let chest_rx = chest_a * style.torso_width[0];
+    let chest_rz = chest_b;
     let biacromial_rx = dim("biacromial_breadth")? * 0.5 * style.torso_width[0];
+    let bideltoid_rx = dim("bideltoid_breadth")? * 0.5 * style.torso_width[0];
 
     // Style-adjusted girth targets (exact measured ANSUR II girths whenever `style.torso_width == [1,1,1]`).
     let styled_girth = |a: f64, b: f64, tw: f64, p: f64, measured: f64| -> f64 {
@@ -1524,7 +1802,7 @@ fn build_half_body(
     };
     let target_hip_girth = styled_girth(hip_a, seat_b, style.torso_width[2], p_hip, hip_girth);
     let target_waist_girth = styled_girth(waist_a, waist_b, style.torso_width[1], p_waist, waist_girth);
-    let target_chest_girth = styled_girth(chest_a, chest_b, style.torso_width[0], p_chest, chest_girth);
+    let target_chest_girth = styled_girth(chest_a, chest_b, style.torso_width[0], 2.0, chest_girth);
 
     // MEASURED trunk landmark heights with stature-proportional minimum row spacing.
     let y_crotch = sk.trunk_y(posed_y("crotch_height")?);
@@ -1542,7 +1820,7 @@ fn build_half_body(
     let y_r11 = y_acro_safe + 0.80 * (collar_y - y_acro_safe);
 
     let y_rows: [f64; TORSO_ROWS] = [
-        y_crotch + 0.014 * s_h * style.trunk_scale, // 0: pelvis base / crotch top
+        y_crotch + 0.016 * s_h * style.trunk_scale, // 0: pelvis base / crotch top
         y_seat,                                     // 1: buttock / seat max
         y_hip,                                      // 2: hip breadth max
         0.5 * (y_hip + y_waist),                    // 3: iliac / lower abdomen
@@ -1577,9 +1855,9 @@ fn build_half_body(
             2 => (hip_rx * 1.00, seat_rz * 0.98, seat_rz * 1.04, p_hip, -0.030 * seat_rz),
             3 => (0.50 * hip_rx + 0.50 * waist_rx, 0.48 * seat_rz + 0.52 * waist_rz, 0.48 * seat_rz + 0.52 * waist_rz, p_waist, 0.032 * waist_rz),
             4 => (waist_rx, waist_rz * 1.01, waist_rz * 0.99, p_waist, 0.064 * waist_rz),
-            5 => (0.40 * waist_rx + 0.60 * chest_rx, 0.42 * waist_rz + 0.58 * chest_rz, 0.42 * waist_rz + 0.58 * chest_rz, 0.40 * p_waist + 0.60 * p_chest, 0.046 * chest_rz),
-            6 => (chest_rx, chest_rz - 0.45 * bust_amp, chest_rz, p_chest, 0.038 * chest_rz),
-            7 => (chest_rx * 0.99, chest_rz * 0.96, chest_rz * 0.96, (p_chest * 0.82).clamp(2.2, 4.0), 0.024 * chest_rz),
+            5 => (0.40 * waist_rx + 0.60 * chest_rx, 0.42 * waist_rz + 0.58 * chest_rz, 0.42 * waist_rz + 0.58 * chest_rz, 0.40 * p_waist + 0.60 * 2.0, 0.046 * chest_rz),
+            6 => (chest_rx, chest_rz, chest_rz, 2.0, 0.038 * chest_rz),
+            7 => (chest_rx * 0.99, chest_rz * 0.96, chest_rz * 0.96, 2.0, 0.024 * chest_rz),
             8 => ((biacromial_rx * 0.96).max(chest_rx * 0.98), chest_rz * 0.85, chest_rz * 0.86, 2.2, 0.0),
             9 => (biacromial_rx * 0.84, chest_rz * 0.62, chest_rz * 0.66, 2.1, neck_z * 0.42),
             10 => (0.34 * biacromial_rx + 0.66 * nb_rx * 1.12, 0.34 * chest_rz * 0.62 + 0.66 * nb_rz * 1.05, 0.34 * chest_rz * 0.66 + 0.66 * nb_rz * 1.05, 2.0, neck_z * 0.78),
@@ -1589,40 +1867,69 @@ fn build_half_body(
 
     let torso_wgt = |r: usize, c: usize| -> Vec<(u8, f64)> {
         let on_armhole = (6..=9).contains(&r) && (4..=6).contains(&c);
+        let near_armhole_side = (6..=9).contains(&r) && (c == 3 || c == 7);
         match r {
             0 => {
-                if (1..=9).contains(&c) {
-                    vec![(BONE_HIPS, 0.58), (BONE_THIGH_L, 0.42)]
+                if (2..=8).contains(&c) {
+                    vec![(BONE_HIPS, 0.48), (BONE_THIGH_L, 0.52)]
+                } else if c == 1 || c == 9 {
+                    vec![(BONE_HIPS, 0.60), (BONE_THIGH_L, 0.40)]
                 } else {
-                    vec![(BONE_HIPS, 1.0)]
+                    vec![(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)]
                 }
             }
             1 => {
                 if (2..=8).contains(&c) {
-                    vec![(BONE_HIPS, 0.82), (BONE_THIGH_L, 0.18)]
+                    vec![(BONE_HIPS, 0.70), (BONE_THIGH_L, 0.30)]
+                } else if c == 1 || c == 9 {
+                    vec![(BONE_HIPS, 0.78), (BONE_THIGH_L, 0.22)]
                 } else {
-                    vec![(BONE_HIPS, 1.0)]
+                    vec![(BONE_HIPS, 0.88), (BONE_THIGH_L, 0.06), (BONE_THIGH_R, 0.06)]
                 }
             }
-            2 => vec![(BONE_HIPS, 0.94), (BONE_SPINE, 0.06)],
+            2 => {
+                if (2..=8).contains(&c) {
+                    vec![(BONE_HIPS, 0.86), (BONE_SPINE, 0.04), (BONE_THIGH_L, 0.10)]
+                } else if c == 1 || c == 9 {
+                    vec![(BONE_HIPS, 0.90), (BONE_SPINE, 0.04), (BONE_THIGH_L, 0.06)]
+                } else {
+                    vec![(BONE_HIPS, 0.94), (BONE_SPINE, 0.06)]
+                }
+            }
             3 => vec![(BONE_HIPS, 0.65), (BONE_SPINE, 0.35)],
             4 => vec![(BONE_HIPS, 0.25), (BONE_SPINE, 0.75)],
-            5 => vec![(BONE_SPINE, 0.50), (BONE_CHEST, 0.50)],
+            5 => {
+                if (4..=6).contains(&c) {
+                    vec![(BONE_SPINE, 0.45), (BONE_CHEST, 0.47), (BONE_UPPERARM_L, 0.08)]
+                } else {
+                    vec![(BONE_SPINE, 0.50), (BONE_CHEST, 0.50)]
+                }
+            }
             6 => {
                 if on_armhole {
-                    vec![(BONE_CHEST, 0.78), (BONE_UPPERARM_L, 0.22)]
+                    vec![(BONE_CHEST, 0.68), (BONE_UPPERARM_L, 0.32)]
+                } else if near_armhole_side {
+                    vec![(BONE_SPINE, 0.08), (BONE_CHEST, 0.82), (BONE_UPPERARM_L, 0.10)]
                 } else {
                     vec![(BONE_SPINE, 0.12), (BONE_CHEST, 0.88)]
                 }
             }
             7..=9 => {
                 if on_armhole {
-                    vec![(BONE_CHEST, 0.74), (BONE_UPPERARM_L, 0.26)]
+                    vec![(BONE_CHEST, 0.64), (BONE_UPPERARM_L, 0.36)]
+                } else if near_armhole_side {
+                    vec![(BONE_CHEST, 0.90), (BONE_UPPERARM_L, 0.10)]
                 } else {
                     vec![(BONE_CHEST, 1.0)]
                 }
             }
-            10 => vec![(BONE_CHEST, 0.85), (BONE_NECK, 0.15)],
+            10 => {
+                if (4..=6).contains(&c) {
+                    vec![(BONE_CHEST, 0.77), (BONE_NECK, 0.15), (BONE_UPPERARM_L, 0.08)]
+                } else {
+                    vec![(BONE_CHEST, 0.85), (BONE_NECK, 0.15)]
+                }
+            }
             _ => vec![(BONE_CHEST, 0.55), (BONE_NECK, 0.45)],
         }
     };
@@ -1655,21 +1962,12 @@ fn build_half_body(
                 let bell = dmath::sin_cos_deg(az).0.max(0.0);
                 y_adj -= 0.014 * s_h * style.trunk_scale * bell * bell;
             }
-            // ESTIMATE: proportional chest/bust, lumbar hollow, and gluteal surface relief.
-            if r == 6 && (1..=3).contains(&c) {
+            // ESTIMATE: proportional lumbar hollow, female bust vertical drape, and gluteal relief.
+            // Anterior pectoral/breast and posterior latissimus/scapular horizontal contours on
+            // rows 5..=7 are solved cleanly below via `CHEST_SOFT_TISSUE_BOX` inside caliper bounds.
+            if r == 6 && is_female && (1..=3).contains(&c) {
                 let bell = if c == 2 { 1.0 } else { 0.65 };
-                z += bust_amp * bell;
-                if is_female {
-                    y_adj -= 0.25 * bust_amp * bell;
-                }
-            } else if r == 7 && is_female && (1..=3).contains(&c) {
-                let bell = if c == 2 { 1.0 } else { 0.60 };
-                z += 0.35 * bust_amp * bell;
-            } else if r == 5 && is_female && (1..=3).contains(&c) {
-                let bell = if c == 2 { 1.0 } else { 0.55 };
-                z -= 0.20 * bust_amp * bell;
-            } else if r == 6 && c == 0 {
-                z -= 0.35 * bust_amp;
+                y_adj -= 0.22 * bust_amp * bell;
             } else if r == 4 && c >= 8 {
                 // ESTIMATE: subtle lumbar hollow at small of back.
                 z += if is_female { 0.068 * waist_rz } else { 0.042 * waist_rz };
@@ -1683,63 +1981,146 @@ fn build_half_body(
         }
     }
 
-    // Exact 2-pass Catmull-Clark subdivided convex-hull girth fitting on hip (1), waist (4), and
-    // chest (6). On row 6 (chest), pre-compensate the armhole-bottom vertices (`c = 4..=6`) for
-    // the outward Catmull-Clark pull from `arm_stations[0]`, and fit residual girth by expanding
-    // diagonal pectoral/latissimus flanks slightly more than cardinal breadth/depth so chest
-    // breadth, depth, AND girth hold simultaneously!
-    let arm0_x = lerp3(sk.shoulder, sk.elbow, 0.14)[0];
+    // Precompute the exact 3 medial underside vertices (`k = 0, 1, 2`) of `arm_stations[0]` that
+    // directly adjoin `tgid[6][4..=6]`, plus arm girths shared with `build_arm_and_hand`.
+    let (biceps_rel, forearm_rel) = relaxed_arm_ratios(body.sex());
+    let biceps_r_raw = round("biceps_circumference_flexed")? * biceps_rel * style.limb_slender;
+    let forearm_r_raw = round("forearm_circumference_flexed")? * forearm_rel * style.limb_slender;
+    let wrist_r_raw = round("wrist_circumference")? * style.limb_slender;
+    let palm_hw_raw = dim("hand_breadth")? * 0.5 * style.limb_slender;
+    const ARM0_BOT_ANG: [f64; 3] = [-45.0, -90.0, -135.0];
+    const ARM_ANG_REF: [f64; 10] = [-45.0, -90.0, -135.0, -162.0, 162.0, 135.0, 90.0, 45.0, 18.0, -18.0];
+    let cc_arm_ref = cc_ring_factor(&ARM_ANG_REF, subdiv);
+    let biceps_r_arm = biceps_r_raw * cc_arm_ref;
+    let (_, u_fwd_ref, u_out_ref) = arm_frame(sk.shoulder, sk.elbow);
+    let arm0_center = lerp3(sk.shoulder, sk.elbow, 0.14);
+    let mut arm0_bot = [[0.0; 3]; 3];
+    for (k, &deg) in ARM0_BOT_ANG.iter().enumerate() {
+        let (s, c) = dmath::sin_cos_deg(deg);
+        arm0_bot[k] = add(arm0_center, add(scale(u_fwd_ref, biceps_r_arm * 1.13 * c), scale(u_out_ref, biceps_r_arm * 1.05 * s)));
+    }
+
+    // Vertical Catmull-Clark sag compensation on chest row 6 when `subdiv > 0` so the subdivided
+    // chest ring sits squarely at `y = y_chest` instead of sagging ~8 mm toward lower row 5.
     if subdiv > 0 {
-        for p in &mut tpos[6][4..=6] {
-            let pull = (arm0_x - p[0]).max(0.0);
-            p[0] -= 0.16 * pull;
+        let max_lift = 0.42 * (y_axilla - y_chest).max(0.0);
+        for c in 0..COLS {
+            let y_top = match c {
+                4 => 0.5 * (tpos[7][4][1] + arm0_bot[0][1]),
+                5 => arm0_bot[1][1],
+                6 => 0.5 * (tpos[7][6][1] + arm0_bot[2][1]),
+                _ => tpos[7][c][1],
+            };
+            let y_want = tpos[6][c][1];
+            let y_ctrl = (y_want - 0.125 * tpos[5][c][1] - 0.125 * y_top) / 0.75;
+            tpos[6][c][1] = y_ctrl.clamp(y_want - 0.015 * s_h, y_want + max_lift);
         }
     }
+
+    // 1) Exact 2-pass Catmull-Clark subdivided girth fitting on hip (1) and waist (4).
     let scale_row = |row: &mut [D3; COLS], z_mid: f64, k: f64| {
         for p in row.iter_mut() {
             p[0] *= k;
             p[2] = z_mid + (p[2] - z_mid) * k;
         }
     };
-    let scale_chest_row = |row: &mut [D3; COLS], z_mid: f64, k: f64| {
-        // Weight diagonal pectoral/lat columns (`c = 1..=4, 7..=9`) heavier than cardinal
-        // breadth (`c = 5, 6`) and sternum/spine (`c = 0, 10`) to preserve chest breadth/depth.
-        let dk = k - 1.0;
-        for (c, p) in row.iter_mut().enumerate() {
-            let w_x = if c == 5 || c == 6 { 0.45 } else { 1.15 };
-            let w_z = if c == 0 || c == 10 { 0.45 } else if (1..=3).contains(&c) || (7..=9).contains(&c) { 1.18 } else { 0.85 };
-            p[0] *= 1.0 + dk * w_x;
-            p[2] = z_mid + (p[2] - z_mid) * (1.0 + dk * w_z);
-        }
-    };
     for _ in 0..2 {
         for &(r, target, lo_k, hi_k) in &[
             (1usize, target_hip_girth, 0.96f64, 1.12f64),
             (4usize, target_waist_girth, 0.94f64, 1.14f64),
-            (6usize, target_chest_girth, 0.94f64, 1.08f64),
         ] {
             let got = torso_ring_girth(&tpos[r - 1], &tpos[r], &tpos[r + 1], subdiv);
             if got > 1e-6 {
                 let k = (target / got).clamp(lo_k, hi_k);
-                if r == 6 {
-                    scale_chest_row(&mut tpos[6], row_z_off[6], k);
-                } else {
-                    scale_row(&mut tpos[r], row_z_off[r], k);
-                }
-                // Smoothly follow 35% on immediate non-landmark neighbors so vertical CC stays gentle.
+                scale_row(&mut tpos[r], row_z_off[r], k);
                 let k_nb = 1.0 + 0.35 * (k - 1.0);
                 if r == 1 {
                     scale_row(&mut tpos[0], row_z_off[0], k_nb);
                     scale_row(&mut tpos[2], row_z_off[2], k_nb);
                 } else if r == 4 {
                     scale_row(&mut tpos[3], row_z_off[3], k_nb);
-                } else if r == 6 {
-                    scale_chest_row(&mut tpos[5], row_z_off[5], k_nb);
-                    scale_chest_row(&mut tpos[7], row_z_off[7], k_nb);
                 }
             }
         }
     }
+
+    // 2) Honest A13 §3 chest contour solve: keep pure elliptical ribcage base (`p = 2.0`) with
+    // exact caliper `chest_rx` & `chest_rz`, bisect named `ESTIMATE` soft-tissue fullness
+    // `u in [0.0, 1.0]` (`CHEST_SOFT_TISSUE_BOX`: pectoral/breast anterior, latissimus/scapular
+    // posterior), and pre-compensate Catmull-Clark shrinkage `(sx, sz)` against the exact
+    // subdivided chest breadth & depth (including `arm0_bot` neighbors at the armhole).
+    let base_r5 = tpos[5];
+    let base_r7 = tpos[7];
+    let (r5_rx, r5_rz, _, _, r5_zoff) = row_spec(5);
+    let (r7_rx, r7_rz, _, _, r7_zoff) = row_spec(7);
+    // Oblique Catmull-Clark corner pre-compensation on the control cage only when `subdiv > 0`,
+    // counteracting CC corner rounding so the subdivided pectoral/latissimus contour fills cleanly
+    // up to the exact caliper bounds while `(chest_sx, chest_sz)` enforces exact cardinal breadth
+    // and depth (never inflating cardinal breadth/depth past measured calipers, per A13 §3).
+    let cc_corner = match subdiv {
+        0 => 1.0,
+        1 => 1.07,
+        _ => 1.11,
+    };
+    let write_chest = |tpos: &mut [[D3; COLS]; TORSO_ROWS], u: f64, sx: f64, sz: f64| {
+        for c in 0..COLS {
+            let (xe, ze) = superellipse_pt(chest_rx, chest_rz, 2.0, AZ[c]);
+            let corner_k = match c {
+                3 | 8 => cc_corner,
+                2 | 4 | 7 | 9 => 0.5 * (1.0 + cc_corner),
+                _ => 1.0,
+            };
+            let (xb, zb) = (
+                CHEST_SOFT_TISSUE_BOX[c].0 * chest_rx * corner_k,
+                CHEST_SOFT_TISSUE_BOX[c].1 * chest_rz * corner_k,
+            );
+            let x = xe + (xb - xe) * u;
+            let z = ze + (zb - ze) * u;
+            tpos[6][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { x * sx };
+            tpos[6][c][2] = row_z_off[6] + z * sz;
+            // Smoothly blend 62% / 70% of the soft-tissue contour onto rows 5 (lower ribcage) and 7 (axilla).
+            let u5 = 0.62 * u;
+            let x5b = CHEST_SOFT_TISSUE_BOX[c].0 * r5_rx;
+            let z5b = r5_zoff + CHEST_SOFT_TISSUE_BOX[c].1 * r5_rz;
+            tpos[5][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r5[c][0] + (x5b - base_r5[c][0]) * u5 };
+            tpos[5][c][2] = base_r5[c][2] + (z5b - base_r5[c][2]) * u5;
+            let u7 = 0.70 * u;
+            let x7b = CHEST_SOFT_TISSUE_BOX[c].0 * r7_rx;
+            let z7b = r7_zoff + CHEST_SOFT_TISSUE_BOX[c].1 * r7_rz;
+            tpos[7][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r7[c][0] + (x7b - base_r7[c][0]) * u7 };
+            tpos[7][c][2] = base_r7[c][2] + (z7b - base_r7[c][2]) * u7;
+        }
+    };
+    let bisect_u = |tpos: &mut [[D3; COLS]; TORSO_ROWS], sx: f64, sz: f64| -> f64 {
+        let mut lo = 0.0f64;
+        let mut hi = 1.0f64;
+        for _ in 0..12 {
+            let mid = 0.5 * (lo + hi);
+            write_chest(tpos, mid, sx, sz);
+            let (_, _, g) = chest_ring_metrics(&tpos[5], &tpos[6], &tpos[7], &arm0_bot, subdiv);
+            if g < target_chest_girth {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let u = 0.5 * (lo + hi);
+        write_chest(tpos, u, sx, sz);
+        u
+    };
+    let mut chest_sx = 1.0f64;
+    let mut chest_sz = 1.0f64;
+    for _ in 0..4 {
+        let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
+        let (got_b, got_d, _) = chest_ring_metrics(&tpos[5], &tpos[6], &tpos[7], &arm0_bot, subdiv);
+        if got_b > 1e-6 {
+            chest_sx = (chest_sx * (2.0 * chest_rx / got_b)).clamp(0.84, 1.15);
+        }
+        if got_d > 1e-6 {
+            chest_sz = (chest_sz * (2.0 * chest_rz / got_d)).clamp(0.84, 1.15);
+        }
+    }
+    let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
 
     let mut tgid = [[usize::MAX; COLS]; TORSO_ROWS];
     for r in 0..TORSO_ROWS {
@@ -1767,14 +2148,16 @@ fn build_half_body(
     }
 
     // --- 3. Crotch / Perineum 4-Quad Bridge -> 12-Vertex Left Thigh Loop ---
-    // ESTIMATE: medial thigh clearance scaled proportionally to `hip_rx` and `s_h`.
-    let inner_x = (0.092 * hip_rx).clamp(0.010 * s_h, 0.022 * s_h);
-    let c_f = mesh.push_vert(BVert::new([0.0, y_crotch + 0.002 * s_h, seat_rz * 0.34], skin_c, &[(BONE_HIPS, 1.0)]));
-    let c_m = mesh.push_vert(BVert::new([0.0, y_crotch, 0.0], skin_c, &[(BONE_HIPS, 1.0)]));
-    let c_b = mesh.push_vert(BVert::new([0.0, y_crotch + 0.002 * s_h, -seat_rz * 0.36], skin_c, &[(BONE_HIPS, 1.0)]));
-    let t_f = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.004 * s_h, seat_rz * 0.42], skin_c, &[(BONE_HIPS, 0.62), (BONE_THIGH_L, 0.38)]));
-    let t_m = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.001 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.65), (BONE_THIGH_L, 0.35)]));
-    let t_b = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.004 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.62), (BONE_THIGH_L, 0.38)]));
+    // ESTIMATE: medial thigh clearance and lifted inguinal/gluteal bridge scaled proportionally
+    // to `hip_rx` and `s_h` so clean mid-ROM hip flexion bends smoothly without overtaking or flips.
+    let inner_x = (0.105 * hip_rx).clamp(0.012 * s_h, 0.025 * s_h);
+    let c_wgt = &[(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)];
+    let c_f = mesh.push_vert(BVert::new([0.0, y_crotch + 0.003 * s_h, seat_rz * 0.34], skin_c, c_wgt));
+    let c_m = mesh.push_vert(BVert::new([0.0, y_crotch, 0.0], skin_c, c_wgt));
+    let c_b = mesh.push_vert(BVert::new([0.0, y_crotch + 0.003 * s_h, -seat_rz * 0.36], skin_c, c_wgt));
+    let t_f = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, seat_rz * 0.42], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)]));
+    let t_m = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.003 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)]));
+    let t_b = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)]));
 
     mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f]);
     mesh.push_quad([t_f, c_f, c_m, t_m]);
@@ -1823,23 +2206,21 @@ fn build_half_body(
         tgid[9][5], tgid[9][4],
         tgid[8][4], tgid[7][4],
     ];
-    // MEASURED ANSUR II flexed arm girths transparently converted to relaxed A-pose girths via
-    // `relaxed_arm_ratios` (NHANES 2017–2018 `BMXARMC` OLS vs ANSUR II flexed; A3 Tables A3-1/A3-4).
-    let (biceps_rel, forearm_rel) = relaxed_arm_ratios(body.sex());
     build_arm_and_hand(
         &mut mesh,
         arm_r0,
         sk,
         hand,
         subdiv,
-        round("biceps_circumference_flexed")? * biceps_rel * style.limb_slender,
-        round("forearm_circumference_flexed")? * forearm_rel * style.limb_slender,
-        round("wrist_circumference")? * style.limb_slender,
-        dim("hand_breadth")? * 0.5 * style.limb_slender,
+        bideltoid_rx,
+        biceps_r_raw,
+        forearm_r_raw,
+        wrist_r_raw,
+        palm_hw_raw,
         skin_c,
     );
 
-    Ok((mesh, pins))
+    Ok(HalfBodyCage { mesh, pins, seam_y_bounds })
 }
 
 // =================================================================================================
@@ -1900,7 +2281,7 @@ fn build_leg_and_foot(
     let thigh_at = |t: f64| add(sk.hip, scale(thigh_vec, t));
     let shin_at = |t: f64| add(sk.knee, scale(shin_vec, t));
     let mut t0 = thigh_at(t_furrow);
-    t0[1] = t0[1].min(y_crotch - 0.010 * s_h);
+    t0[1] = t0[1].min(y_crotch - 0.014 * s_h);
     let t_mid = (0.5 * (t_furrow + t_lower)).clamp(t_furrow + 0.14, t_lower - 0.14);
     let mut t1 = thigh_at(t_mid);
     t1[1] = t1[1].min(t0[1] - 0.032 * s_h);
@@ -1917,26 +2298,48 @@ fn build_leg_and_foot(
     // Pre-compensate measured leg stations (`lower_thigh`, `calf`, `ankle`) for vertical CC taper.
     // Note: `stations[2]` (`t_lower`) sits closer axially to `stations[3]` (`knee_r` at 0.93) than
     // to `t1`, so Catmull-Clark pulls its limit height slightly downward toward the narrower knee.
-    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.045 } else { 1.0 };
+    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.072 } else { 1.0 };
     let calf_c = cc_vert_comp(knee_r, calf_r, calf_r * 0.75, subdiv);
     let ankle_c = cc_vert_comp(calf_r * 0.75, ankle_r, 0.5 * (malleoli_rx + ankle_r), subdiv);
 
+    // Emit upper-thigh ring `t0` with gentler medial (`k = 0..3`, right under the crotch bridge
+    // `t_f/t_m/t_b`) hip blending so clean mid-ROM hip flexion bends with zero flips/overtaking.
+    let mut prev = r0;
+    {
+        let mut cur = [0usize; 12];
+        for (k, &deg) in LEG_ANG.iter().enumerate() {
+            let (s, c) = dmath::sin_cos_deg(deg);
+            let rz = if s >= 0.0 { t0_rz * 0.98 } else { t0_rz * 1.02 };
+            let x = (t0[0] + t0_rx * c).max(inner_x * 0.85);
+            let z = t0[2] - 0.02 * thigh_r + rz * s;
+            let wgt: &[(u8, f64)] = if k < 3 {
+                &[(BONE_HIPS, 0.46), (BONE_THIGH_L, 0.54)]
+            } else {
+                &[(BONE_HIPS, 0.30), (BONE_THIGH_L, 0.70)]
+            };
+            cur[k] = mesh.push_vert(BVert::new([x, t0[1], z], skin_c, wgt));
+        }
+        for k in 0..12 {
+            let kn = (k + 1) % 12;
+            mesh.push_quad([prev[k], prev[kn], cur[kn], cur[k]]);
+        }
+        prev = cur;
+    }
+
     type LegStation<'a> = (D3, f64, f64, f64, f64, &'a [(u8, f64)]);
     // ESTIMATE: proportional sagittal muscle-belly offsets (quad/patella forward, gastrocnemius back).
-    let stations: [LegStation<'_>; 10] = [
-        (t0, t0_rx, t0_rz * 0.98, t0_rz * 1.02, -0.02 * thigh_r, &[(BONE_HIPS, 0.16), (BONE_THIGH_L, 0.84)]),
-        (t1, t1_rx, t1_rz * 1.01, t1_rz * 0.99, 0.03 * thigh_r, &[(BONE_THIGH_L, 1.0)]),
-        (thigh_at(t_lower), lt_c * 0.99, lt_c * 1.01, lt_c * 0.99, 0.03 * lower_thigh_r, &[(BONE_THIGH_L, 1.0)]),
-        (thigh_at(0.93), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.80), (BONE_SHIN_L, 0.20)]),
+    let stations: [LegStation<'_>; 9] = [
+        (t1, t1_rx, t1_rz * 1.01, t1_rz * 0.99, 0.03 * thigh_r, &[(BONE_HIPS, 0.04), (BONE_THIGH_L, 0.96)]),
+        (thigh_at(t_lower), lt_c * 0.99, lt_c * 1.01, lt_c * 0.99, 0.03 * lower_thigh_r, &[(BONE_THIGH_L, 0.94), (BONE_SHIN_L, 0.06)]),
+        (thigh_at(0.905), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.76), (BONE_SHIN_L, 0.24)]),
         (sk.knee, knee_r * 0.98, knee_r * 1.04, knee_r * 0.92, 0.08 * knee_r, &[(BONE_THIGH_L, 0.50), (BONE_SHIN_L, 0.50)]),
-        (shin_at(0.08), knee_r * 0.95, knee_r * 0.97, knee_r * 0.95, 0.015 * knee_r, &[(BONE_THIGH_L, 0.20), (BONE_SHIN_L, 0.80)]),
-        (shin_at(0.30), calf_c * 0.97, calf_c * 0.93, calf_c * 1.11, -0.095 * calf_r, &[(BONE_SHIN_L, 1.0)]),
+        (shin_at(0.11), knee_r * 0.95, knee_r * 0.97, knee_r * 0.95, 0.015 * knee_r, &[(BONE_THIGH_L, 0.24), (BONE_SHIN_L, 0.76)]),
+        (shin_at(0.30), calf_c * 0.97, calf_c * 0.93, calf_c * 1.11, -0.095 * calf_r, &[(BONE_THIGH_L, 0.05), (BONE_SHIN_L, 0.95)]),
         (shin_at(0.64), calf_r * 0.75, calf_r * 0.75, calf_r * 0.80, -0.035 * calf_r, &[(BONE_SHIN_L, 1.0)]),
         (shin_at(0.92), ankle_c * 0.98, ankle_c * 1.02, ankle_c * 1.00, 0.0, &[(BONE_SHIN_L, 0.80), (BONE_FOOT_L, 0.20)]),
         (sk.ankle, malleoli_rx, ankle_r * 1.03, ankle_r * 0.97, 0.0, &[(BONE_SHIN_L, 0.45), (BONE_FOOT_L, 0.55)]),
     ];
 
-    let mut prev = r0;
     for (pos, rx, rzf, rzb, zs, wgt) in stations {
         let cur = leg_ring(pos, rx, rzf, rzb, zs, wgt, mesh);
         for k in 0..12 {
@@ -2052,15 +2455,26 @@ fn build_leg_and_foot(
             _ => foot.heights[1] * 0.68,
         };
         let toe_breadth = foot.breadth * toe.share;
-        let hw = (toe_breadth * 0.44).min(0.45 * (x_frac[k + 1] - x_frac[k]).abs());
+        let col_lo = hx + x_frac[k];
+        let col_hi = hx + x_frac[k + 1];
+        let col_w = (col_hi - col_lo).abs();
+        let hw = (toe_breadth * 0.44).min(0.42 * col_w);
+        let tx = tx.clamp(col_lo + hw * 1.02, col_hi - hw * 1.02);
         let hh = th * 0.48;
+        // Start every toe ring strictly forward of its staggered `f_ball` base quad so lateral
+        // toes (especially the 5th toe where `f_ball[4]` lies anterior to `toe[4].joint`) never
+        // fold backward across their own base edge.
+        let z_base_max = mesh.verts[base_q[0]].pos[2].max(mesh.verts[base_q[1]].pos[2]);
+        let z_r0 = (z0 + free * 0.18).max(z_base_max + 0.0025 * foot_s);
+        let z_end = z_tip.max(z_r0 + 0.009 * foot_s);
+        let z_span = z_end - z_r0;
         let u_ax = [1.0, 0.0, 0.0];
         let v_ax = [0.0, 1.0, 0.0];
         let rings = [
-            ([tx, hh + sole_pad, z0 + free * 0.14], u_ax, v_ax, hw * 0.94, hh * 0.94),
-            ([tx, hh + sole_pad, z0 + free * 0.56], u_ax, v_ax, hw * 0.90, hh * 0.88),
-            ([tx, hh * 0.92 + sole_pad, z0 + free * 0.86], u_ax, v_ax, hw * 0.82, hh * 0.80),
-            ([tx, hh * 0.85 + sole_pad, z_tip], u_ax, v_ax, hw * 0.45, hh * 0.48),
+            ([tx, hh + sole_pad, z_r0], u_ax, v_ax, hw * 0.94, hh * 0.94),
+            ([tx, hh + sole_pad, z_r0 + z_span * 0.44], u_ax, v_ax, hw * 0.90, hh * 0.88),
+            ([tx, hh * 0.92 + sole_pad, z_r0 + z_span * 0.78], u_ax, v_ax, hw * 0.82, hh * 0.80),
+            ([tx, hh * 0.85 + sole_pad, z_end], u_ax, v_ax, hw * 0.45, hh * 0.48),
         ];
         extrude_quad_tube(mesh, base_q, &rings, skin_c, fw);
     }
@@ -2076,6 +2490,7 @@ fn build_arm_and_hand(
     sk: &MorphedSkeleton,
     hand: &manus::Hand,
     subdiv: u32,
+    bideltoid_rx: f64,
     biceps_r_raw: f64,
     forearm_r_raw: f64,
     wrist_r_raw: f64,
@@ -2083,7 +2498,7 @@ fn build_arm_and_hand(
     skin_c: Rgba,
 ) {
     // Ring angles matching `arm_r0[0..10]` order:
-    // (fwd_coeff along +Z, out_coeff along dorsal `+out`).
+    // (fwd_coeff along +Z, out_coeff along dorsal/lateral `+out`).
     const ARM_ANG: [f64; 10] = [
         -45.0, -90.0, -135.0, -162.0, 162.0, 135.0, 90.0, 45.0, 18.0, -18.0,
     ];
@@ -2094,19 +2509,12 @@ fn build_arm_and_hand(
     let wrist_r = wrist_r_raw * cc_arm;
     let palm_hw = palm_hw_raw * cc_arm;
 
-    let arm_frame = |head: D3, tail: D3| -> (D3, D3, D3) {
-        let ax = unit(sub(tail, head));
-        let fwd = [0.0, 0.0, 1.0];
-        let out = unit(cross(fwd, ax));
-        let fwd_o = unit(cross(ax, out));
-        (ax, fwd_o, out)
-    };
-
-    let arm_ring = |center: D3, fwd: D3, out: D3, r_fwd: f64, r_out: f64, wgt: &[(u8, f64)], mesh: &mut BodyQuadMesh| -> [usize; 10] {
+    let arm_ring = |center: D3, fwd: D3, out: D3, r_fwd: f64, r_out_in: f64, r_out_lat: f64, wgt: &[(u8, f64)], mesh: &mut BodyQuadMesh| -> [usize; 10] {
         let mut ring = [0usize; 10];
         for (k, &deg) in ARM_ANG.iter().enumerate() {
             let (s, c) = dmath::sin_cos_deg(deg); // c = +fwd, s = +out
-            let p = add(center, add(scale(fwd, r_fwd * c), scale(out, r_out * s)));
+            let ro = if s >= 0.0 { r_out_lat } else { r_out_in };
+            let p = add(center, add(scale(fwd, r_fwd * c), scale(out, ro * s)));
             ring[k] = mesh.push_vert(BVert::new(p, skin_c, wgt));
         }
         ring
@@ -2128,21 +2536,36 @@ fn build_arm_and_hand(
     let wrist_k = (2.0 * dmath::PI * wrist_r) / super::perimeter(1.16, 0.84, 2.0);
     let wrist_c = cc_vert_comp(wrist_k, wrist_k, 0.5 * (palm_hw * 0.96 + palm_hw * 0.38), subdiv);
 
-    type ArmStation<'a> = (D3, D3, D3, f64, f64, &'a [(u8, f64)]);
+    // MEASURED ANSUR II `bideltoid_breadth`: size the lateral deltoid bulge (`s > 0` on
+    // `arm_stations[0]`) from `bideltoid_rx - sk.shoulder[0]` with exact horizontal (10-gon at
+    // k=6: 0.125*sin(135°) + 0.75*1 + 0.125*sin(45°) = 0.92678) and vertical Catmull-Clark
+    // compensation so hanging shoulder breadth hits measured `bideltoid_breadth` directly.
+    let want_deltoid = (bideltoid_rx - sk.shoulder[0]).max(0.25 * biceps_r_raw);
+    let deltoid_lat = if subdiv == 0 {
+        want_deltoid.clamp(0.32 * biceps_r, 2.20 * biceps_r)
+    } else {
+        const H_DELT: f64 = 0.9267766952966369;
+        let prev_out = dot(sub(mesh.verts[r0[6]].pos, sk.shoulder), u_out);
+        let next_out = biceps_c * 0.99;
+        ((want_deltoid - 0.125 * prev_out - 0.125 * H_DELT * next_out) / (0.75 * H_DELT))
+            .clamp(0.32 * biceps_r, 2.20 * biceps_r)
+    };
+
+    type ArmStation<'a> = (D3, D3, D3, f64, f64, f64, &'a [(u8, f64)]);
     let arm_stations: [ArmStation<'_>; 8] = [
-        (ua_at(0.14), u_fwd, u_out, biceps_r * 1.13, biceps_r * 1.11, &[(BONE_CHEST, 0.28), (BONE_UPPERARM_L, 0.72)]),
-        (ua_at(0.45), u_fwd, u_out, biceps_c * 1.01, biceps_c * 0.99, &[(BONE_UPPERARM_L, 1.0)]),
-        (ua_at(0.84), u_fwd, u_out, elbow_r * 1.02, elbow_r * 0.98, &[(BONE_UPPERARM_L, 0.80), (BONE_FOREARM_L, 0.20)]),
-        (sk.elbow, f_fwd, f_out, elbow_r * 0.99, elbow_r * 0.97, &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)]),
-        (fa_at(0.25), f_fwd, f_out, forearm_c * 1.01, forearm_c * 0.99, &[(BONE_UPPERARM_L, 0.12), (BONE_FOREARM_L, 0.88)]),
-        (fa_at(0.65), f_fwd, f_out, fa_mid_r * 1.02, fa_mid_r * 0.98, &[(BONE_FOREARM_L, 1.0)]),
-        (fa_at(0.90), f_fwd, f_out, wrist_k * 1.16, wrist_k * 0.84, &[(BONE_FOREARM_L, 0.82), (BONE_HAND_L, 0.18)]),
-        (sk.wrist, h_fwd, h_out, wrist_c * 1.16, wrist_c * 0.84, &[(BONE_FOREARM_L, 0.42), (BONE_HAND_L, 0.58)]),
+        (ua_at(0.14), u_fwd, u_out, biceps_r * 1.13, biceps_r * 1.05, deltoid_lat, &[(BONE_CHEST, 0.34), (BONE_UPPERARM_L, 0.66)]),
+        (ua_at(0.45), u_fwd, u_out, biceps_c * 1.01, biceps_c * 0.99, biceps_c * 0.99, &[(BONE_CHEST, 0.06), (BONE_UPPERARM_L, 0.94)]),
+        (ua_at(0.84), u_fwd, u_out, elbow_r * 1.02, elbow_r * 0.98, elbow_r * 0.98, &[(BONE_UPPERARM_L, 0.80), (BONE_FOREARM_L, 0.20)]),
+        (sk.elbow, f_fwd, f_out, elbow_r * 0.99, elbow_r * 0.97, elbow_r * 0.97, &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)]),
+        (fa_at(0.25), f_fwd, f_out, forearm_c * 1.01, forearm_c * 0.99, forearm_c * 0.99, &[(BONE_UPPERARM_L, 0.16), (BONE_FOREARM_L, 0.84)]),
+        (fa_at(0.65), f_fwd, f_out, fa_mid_r * 1.02, fa_mid_r * 0.98, fa_mid_r * 0.98, &[(BONE_FOREARM_L, 1.0)]),
+        (fa_at(0.90), f_fwd, f_out, wrist_k * 1.16, wrist_k * 0.84, wrist_k * 0.84, &[(BONE_FOREARM_L, 0.82), (BONE_HAND_L, 0.18)]),
+        (sk.wrist, h_fwd, h_out, wrist_c * 1.16, wrist_c * 0.84, wrist_c * 0.84, &[(BONE_FOREARM_L, 0.42), (BONE_HAND_L, 0.58)]),
     ];
 
     let mut prev = r0;
-    for (pos, fwd, out, rf, ro, wgt) in arm_stations {
-        let cur = arm_ring(pos, fwd, out, rf, ro, wgt, mesh);
+    for (pos, fwd, out, rf, ro_in, ro_lat, wgt) in arm_stations {
+        let cur = arm_ring(pos, fwd, out, rf, ro_in, ro_lat, wgt, mesh);
         for k in 0..10 {
             let kn = (k + 1) % 10;
             mesh.push_quad([prev[k], prev[kn], cur[kn], cur[k]]);
@@ -2346,4 +2769,70 @@ fn finalize_skinned(shape: &Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], smoo
         out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32 });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_corpus::Body;
+
+    #[test]
+    fn subdiv1_pos_at_is_bit_identical_to_subdivide_once() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let style = BodyStyleOverrides::default();
+        let raw_lm = HeadLandmarks::of_default(&man).unwrap();
+        let hand = manus::Hand::of(&man).unwrap();
+        let foot = pes::Foot::of(&man).unwrap();
+        let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
+        let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+        let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
+        let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 1, &style).unwrap();
+        let (full, _) = half.mesh.mirror_x();
+        let (inc_q, inc_n) = full.one_rings();
+        let once = full.subdivide_once();
+        for vid in 0..full.verts.len() {
+            let got = full.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]);
+            let want = once.verts[vid].pos;
+            for k in 0..3 {
+                assert_eq!(got[k].to_bits(), want[k].to_bits(), "forma vert {vid} axis {k}: got={:?} want={:?}", got, want);
+            }
+        }
+    }
+
+    #[test]
+    fn subdiv2_pos_at_matches_subdivide_two_across_full_cage() {
+        let body = Body::typical(Sex::Female);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let style = BodyStyleOverrides::default();
+        let raw_lm = HeadLandmarks::of_default(&man).unwrap();
+        let hand = manus::Hand::of(&man).unwrap();
+        let foot = pes::Foot::of(&man).unwrap();
+        let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
+        let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+        let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
+        let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 2, &style).unwrap();
+        let (full, _) = half.mesh.mirror_x();
+        let (inc_q, inc_n) = full.one_rings();
+        let two = full.subdivide(2);
+        for vid in 0..full.verts.len() {
+            let got = full.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]);
+            let want = two.verts[vid].pos;
+            for k in 0..3 {
+                assert!((got[k] - want[k]).abs() < 1e-14, "forma subdiv2 vert {vid} axis {k}: got={:?} want={:?}", got, want);
+            }
+        }
+    }
+
+    #[test]
+    fn predict_triangles_matches_actual_body_and_eyes() {
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        for subdiv in 0..=2u32 {
+            let built = build(&man, subdiv).unwrap();
+            assert_eq!(predict_triangles(subdiv, "body"), built.body.triangle_count(), "subdiv={subdiv} body");
+            assert_eq!(predict_triangles(subdiv, "eyes"), built.eyes.triangle_count(), "subdiv={subdiv} eyes");
+            assert_eq!(predict_triangles(subdiv, "whole"), built.body.triangle_count() + built.eyes.triangle_count(), "subdiv={subdiv} whole");
+        }
+    }
 }

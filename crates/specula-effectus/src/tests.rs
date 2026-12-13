@@ -511,9 +511,14 @@ fn fires_corners_and_the_torch_are_held_by_a_golden_hash() {
 // with `puffs` (eliminating the r = 1.0 m dip), `fire.law.flame_length_ref` = 0.280 m is filled,
 // and governed `lightning` (`sky_lightning`, `lightning_shot`) + `arc` (`arc_lightning`, `zap`,
 // `electric`, `lightning_stream`) are added to the table under the active WCAG 2.3.1 governor.
-const GOLDEN: u64 = 0x5429_6e5e_bd65_9e10;
+// Re-pinned on purpose (2026-12-13, p6-fix-body F15): restored Heskestad's `-1.02 * D` diameter
+// subtraction (`fire::natural_flame_scale`, J11-4 "Same, simplified"). Non-fire entries and
+// `GOLDEN_CORNERS` are untouched, and default `fire` (`r = 0.16 m`) has `natural_flame_scale(0.16)
+// == 1.0` bit-for-bit; only fire aliases with `radius != 0.16 m` (`campfire`, `bonfire`,
+// `brazier`, `torch`) and fire's non-default-radius corners moved.
+const GOLDEN: u64 = 0xf2ac_19dd_d10b_deb7;
 const GOLDEN_CORNERS: u64 = 0x3fc4_c343_0c48_543e;
-const GOLDEN_FIRE: u64 = 0x497f_39f3_3a87_ce68;
+const GOLDEN_FIRE: u64 = 0x16cf_ebed_d314_5fa0;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -1054,7 +1059,7 @@ fn a_large_fire_puffs_by_its_diameter() {
         let (_, sheets) = light("fire", &[("radius", r), ("smoke", 0.0)]);
         let (rate, life) = sheets.unwrap();
         let s = r / 0.16;
-        let h = specula_core::dmath::exp_f64(0.8 * specula_core::dmath::ln_f64(s));
+        let h = crate::entries::fire::natural_flame_scale(r);
         let stream = 14.0 * (s / 10.0).sqrt() * 0.8 * h.sqrt();
         let want_rate = 14.0 * (s / 10.0).sqrt() * puffing_hz(r) / puffing_hz(0.4);
         assert!((f64::from(rate) - want_rate).abs() < 2e-3, "radius {r}: rate {rate} against {want_rate}");
@@ -2865,9 +2870,10 @@ fn the_narrowing_moves_no_fires_composition() {
     assert_eq!(got, BEFORE_THE_NARROWING, "a fire's composition moved: {got:#018x}");
 }
 
-/// Re-pinned on purpose (2026-12-12, neon-effectus): `sheets_of` puffs-invariant Heskestad scaling
-/// updates fires with radius > 0.4 m (`bonfire` and `INSIDE_THE_NARROWING` rows with sheets).
-const BEFORE_THE_NARROWING: u64 = 0x2475_4de6_adb8_97cc;
+/// Re-pinned on purpose (2026-12-13, p6-fix-body F15): restored Heskestad's `-1.02 * D` diameter
+/// subtraction (`fire::natural_flame_scale`); default `fire` (`r = 0.16 m`) stays bit-identical
+/// while aliases and rows with `radius != 0.16 m` reflect the full Heskestad equation.
+const BEFORE_THE_NARROWING: u64 = 0xd065_4b69_735a_cb2b;
 
 /// Fire's `size` line in `effectus_get` and `effectus_list` carries its narrowed range after its
 /// static one (1(e)), and `full` its reason.
@@ -2883,4 +2889,37 @@ fn fires_size_line_carries_its_narrowed_range() {
     let names: Vec<&str> = args_of(crate::table::entry("fire").unwrap()).iter().map(|a| a.name).collect();
     assert_eq!(names.iter().filter(|n| **n == "size").count(), 1, "{names:?}");
     assert_eq!(names.iter().position(|n| *n == "size"), names.iter().position(|n| *n == "soot").map(|k| k + 1), "{names:?}");
+}
+
+/// F15: Heskestad's full mean flame height equation `L = 0.23 Q^(2/5) − 1.02 D` (J11-4, "Same,
+/// simplified"; R8-C3/C3-3) holds against the ATF worked example (`Q = 1,000 kW, D = 1 m ->
+/// 2.625 m`), stays bit-identical at default `radius = 0.16 m`, and subtracts `−1.02 D` cleanly
+/// across the full `0.03..5.0 m` radius range.
+#[test]
+fn heskestad_flame_length_includes_diameter_subtraction() {
+    use crate::entries::fire::{heskestad_flame_length, natural_flame_scale, pw};
+    // ATF worked example in J11-4: Q = 1,000 kW, D = 1 m -> 0.23 * 1000^0.4 - 1.02 = 2.6253 m.
+    let atf = heskestad_flame_length(1000.0, 1.0);
+    assert!((atf - 2.6253).abs() < 0.001, "ATF 1 MW, 1 m example: got {atf:.4} m, expected 2.6253 m");
+    // Dropping -1.02 D would overestimate by +1.02 m.
+    let without_d = 0.23 * pw(1000.0, 0.4);
+    assert!(((without_d - atf) - 1.02).abs() < 1e-9);
+    // Default brazier (r = 0.16 m) normalises to 1.0 bit-for-bit.
+    assert_eq!(natural_flame_scale(0.16).to_bits(), 1.0f64.to_bits());
+    // Strictly positive, monotonically increasing across the full radius range [0.03, 5.0] m,
+    // and strictly below bare s^0.8 at large diameters due to -1.02 D.
+    let radii = [0.03, 0.08, 0.16, 0.35, 0.70, 1.0, 1.6, 2.5, 5.0];
+    let mut prev = 0.0;
+    for r in radii {
+        let h = natural_flame_scale(r);
+        let s = r / 0.16;
+        let bare = pw(s, 0.8);
+        assert!(h > prev && h > 0.0, "radius {r}: h={h:.4} must exceed prev={prev:.4}");
+        if r > 0.16 {
+            assert!(h < bare, "radius {r}: -1.02 D must reduce h={h:.4} below bare s^0.8={bare:.4}");
+        } else if r < 0.16 {
+            assert!(h > bare, "radius {r}: normalized -1.02 D makes h={h:.4} > bare s^0.8={bare:.4}");
+        }
+        prev = h;
+    }
 }

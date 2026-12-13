@@ -497,8 +497,18 @@ pub enum Gauge {
     /// Where the legs part: the highest level from this one down at which nothing of the mesh
     /// crosses the middle line.
     Parting(f32),
+    /// Genuine mesh-derived crotch parting height: sweeps all triangle intersections with the
+    /// sagittal midline `x = 0` downward from `y_hi` (mid-trunk, stature-derived) without reading
+    /// back `crotch_height`, returning the exact continuous lowest `y` of the contiguous trunk
+    /// midline silhouette above `y_lo`.
+    MeshCrotch { y_lo: f32, y_hi: f32 },
     /// The farthest the mesh reaches from `from` along `dir`.
     Reach { from: [f32; 3], dir: [f32; 3] },
+    /// Genuine mesh-derived arm span from shoulder joint `from`: true 3D Euclidean distance to the
+    /// farthest mesh vertex strictly lateral of the torso and flared lower-leg cone
+    /// (`p[0] >= min_x + (y_hip - p[1]).max(0.0) * leg_flare`) and above `y_lo`, without reading
+    /// back the rig's fingertip coordinates or direction.
+    MeshArmSpan { from: [f32; 3], min_x: f32, y_lo: f32, y_hip: f32, leg_flare: f32 },
     /// The greatest of what is read off the curve across the middle line between two levels (the
     /// survey's hip breadth, head breadth and head length are each the greatest there is).
     Most { lo: f32, hi: f32 },
@@ -1155,12 +1165,19 @@ impl Homo {
             Mark { what, dimension, want, read, gauge, tolerance: (-off, off) }
         };
         let g = |what, dimension, gauge| Mark { what, dimension, want: m(dimension), read: Read::Girth, gauge, tolerance: (-GIRTH_TOLERANCE, GIRTH_TOLERANCE) };
-        let (head_y, crown_y) = { let b = bone("head"); (b.head[1] as f32, (b.head[1] + station("head", "crown") * (b.tail[1] - b.head[1])) as f32) };
+        let head_y = {
+            let b = bone("head");
+            (b.head[1] as f32, (b.head[1] + station("head", "crown") * (b.tail[1] - b.head[1])) as f32)
+        };
+        let posed_stature = (f64::from(m("stature")) - self.drop) as f32;
         let shoulder = at(&self.frame, Joint::Shoulder(Side::Left));
         let fingertip = at(&self.frame, Joint::Fingertip(Side::Left));
         let arm = sub(fingertip, shoulder);
+        let torso_lat_x = (m("hip_breadth") * 0.5).max(m("chest_breadth") * 0.5).max(shoulder[0] as f32) + 0.025;
+        let (s_leg, c_leg) = dmath::sin_cos_deg(self.shaping.legs + 6.0);
+        let leg_flare = (s_leg / c_leg.max(0.1)) as f32;
         vec![
-            l("stature (as posed)", "stature", (f64::from(m("stature")) - self.drop) as f32, Read::Length, Gauge::Stature),
+            l("stature (as posed)", "stature", posed_stature, Read::Length, Gauge::Stature),
             Mark { tolerance: SHOULDER_TOLERANCE, ..l("shoulder breadth", "bideltoid_breadth", m("bideltoid_breadth"), Read::Breadth, Gauge::Hanging { lo: h("axilla_height"), hi: h("acromial_height") + 0.03 }) },
             Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("chest breadth", "chest_breadth", m("chest_breadth"), Read::Breadth, Gauge::Level(h("chest_height"))) },
             Mark { tolerance: (-JOINT_LENGTH_TOLERANCE, JOINT_LENGTH_TOLERANCE), ..l("chest depth", "chest_depth", m("chest_depth"), Read::Depth, Gauge::Level(h("chest_height"))) },
@@ -1171,7 +1188,7 @@ impl Homo {
             l("hip breadth", "hip_breadth", m("hip_breadth"), Read::Breadth, Gauge::Most { lo: h("crotch_height"), hi: h("hip_height") }),
             l("buttock depth", "buttock_depth", m("buttock_depth"), Read::Depth, Gauge::Level(h("buttock_height"))),
             g("hip girth", "buttock_circumference", Gauge::Level(h("buttock_height"))),
-            Mark { tolerance: CROTCH_TOLERANCE, ..l("leg length (crotch height)", "crotch_height", h("crotch_height"), Read::Length, Gauge::Parting(h("crotch_height") + 0.1)) },
+            Mark { tolerance: CROTCH_TOLERANCE, ..l("leg length (crotch height)", "crotch_height", h("crotch_height"), Read::Length, Gauge::MeshCrotch { y_lo: 0.25 * posed_stature, y_hi: 0.62 * posed_stature }) },
             g("thigh girth", "thigh_circumference", across("thigh_l", "thigh")),
             g("knee girth (lower thigh)", "lower_thigh_circumference", across("thigh_l", "knee (lower thigh)")),
             g("calf girth", "calf_circumference", across("shin_l", "calf")),
@@ -1179,12 +1196,47 @@ impl Homo {
             g("upper-arm girth", "biceps_circumference_flexed", across("upperarm_l", "upper arm")),
             g("forearm girth", "forearm_circumference_flexed", across("forearm_l", "forearm")),
             Mark { tolerance: WRIST_TOLERANCE, ..g("wrist girth", "wrist_circumference", across("forearm_l", "wrist")) },
+            // On the jawless SDF (`op: "homo"`), the neck cylinder has no overhanging chin at
+            // `neck.t = 0.3`; on sculpted `forma` heads with a mandible, use [`Homo::forma_marks`]
+            // which slices mid-neck strictly below `head.face.menton`.
             g("neck girth", "neck_circumference", across("neck", "neck")),
-            l("head breadth", "head_breadth", m("head_breadth"), Read::Breadth, Gauge::Most { lo: head_y, hi: crown_y }),
-            l("head length", "head_length", m("head_length"), Read::Depth, Gauge::Most { lo: head_y, hi: crown_y }),
+            // On the earless/noseless SDF (`op: "homo"`), the cranial max over `[head.head.y, crown]`
+            // matches `FABRICA.md`'s pinned ratios; on sculpted `forma` heads with ears and a nose,
+            // use [`Homo::forma_marks`] which slices above `head.ear_l.top` and `head.face.glabella`.
+            l("head breadth", "head_breadth", m("head_breadth"), Read::Breadth, Gauge::Most { lo: head_y.0, hi: head_y.1 }),
+            l("head length", "head_length", m("head_length"), Read::Depth, Gauge::Most { lo: head_y.0, hi: head_y.1 }),
             g("head girth", "head_circumference", across("head", "head")),
-            Mark { tolerance: ARM_TOLERANCE, ..l("arm, shoulder joint to fingertip", "upper_arm + forearm + hand", length(arm) as f32, Read::Length, Gauge::Reach { from: f3(shoulder), dir: f3(arm) }) },
+            Mark { tolerance: ARM_TOLERANCE, ..l("arm, shoulder joint to fingertip", "upper_arm + forearm + hand", length(arm) as f32, Read::Length, Gauge::MeshArmSpan { from: f3(shoulder), min_x: torso_lat_x, y_lo: 0.25 * posed_stature, y_hip: h("hip_height"), leg_flare }) },
         ]
+    }
+
+    /// Reconciled measuring marks for the sculpted full-body mesh (`forma`), using `landmarks` for
+    /// the three head/neck marks where a sculpted jaw, ears, and nose exist:
+    /// - `neck girth`: horizontal mid-neck level strictly below `head.face.menton` (ANSUR II
+    ///   `neck_circumference` below the laryngeal prominence; `marks()` slices `neck.t = 0.3`
+    ///   which sits above the chin on a jawed head).
+    /// - `head breadth`: maximum cranial breadth strictly above `head.ear_l.top` (ANSUR II
+    ///   euryon-to-euryon above the auricles).
+    /// - `head length`: maximum cranial depth from `head.face.glabella` upward (ANSUR II
+    ///   glabella-to-opisthocranion, excluding the projecting nose).
+    ///
+    /// Every other mark — including `shoulder breadth` (`bideltoid_breadth`), `chest`, `waist`,
+    /// `hip`, `leg length` (`MeshCrotch`), and `arm` (`MeshArmSpan`) — is identical to [`Homo::marks`].
+    pub fn forma_marks(&self, landmarks: &caput::HeadLandmarks) -> Vec<Mark> {
+        let mut marks = self.marks();
+        let crown_y = landmarks.vertex[1] as f32;
+        let neck_y = landmarks.neck_mid_y() as f32;
+        let ear_top_y = landmarks.pt("head.ear_l.top").map_or(landmarks.head_origin[1], |p| p[1]) as f32;
+        let glabella_y = landmarks.pt("head.face.glabella").map_or(landmarks.head_origin[1], |p| p[1]) as f32;
+        for mk in &mut marks {
+            match mk.what {
+                "neck girth" => mk.gauge = Gauge::Level(neck_y),
+                "head breadth" => mk.gauge = Gauge::Most { lo: (ear_top_y + 0.002).min(crown_y - 0.004), hi: crown_y },
+                "head length" => mk.gauge = Gauge::Most { lo: (glabella_y - 0.002).min(crown_y - 0.004), hi: crown_y },
+                _ => {}
+            }
+        }
+        marks
     }
 }
 
@@ -1481,6 +1533,7 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
                 }
                 y
             }
+            Gauge::MeshCrotch { y_lo, y_hi } => mesh_crotch_height(posed, y_lo, y_hi),
             Gauge::Reach { from, dir } => {
                 // (Of the mesh near the arm's line only: not the leg below it.)
                 let d = crate::math3::normalize(dir);
@@ -1491,6 +1544,12 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
                 };
                 posed.positions.iter().filter(|p| near(**p)).map(|p| crate::math3::dot(crate::math3::sub(*p, from), d)).fold(f32::MIN, f32::max)
             }
+            Gauge::MeshArmSpan { from, min_x, y_lo, y_hip, leg_flare } => posed
+                .positions
+                .iter()
+                .filter(|p| p[1] >= y_lo && p[0] >= min_x + (y_hip - p[1]).max(0.0) * leg_flare)
+                .map(|p| crate::math3::length(crate::math3::sub(*p, from)))
+                .fold(0.0, f32::max),
             Gauge::Most { lo, hi } => {
                 let steps = 60;
                 (0..=steps).map(|i| middle(posed, lo + (hi - lo) * i as f32 / steps as f32).map_or(0.0, |r| read(r, mark.read))).fold(0.0, f32::max)
@@ -1530,6 +1589,60 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
         out.push(Measured { mark: mark.clone(), got });
     }
     out
+}
+
+/// Exact continuous crotch parting height directly from triangle intersections with the sagittal
+/// midline `x = 0`: sweeps all midline-crossing triangle `[y_lo, y_hi]` spans downward from
+/// `y_hi` (mid-trunk) to the lowest contiguous trunk crossing above `y_lo`.
+fn mesh_crotch_height(posed: &Surface, y_lo: f32, y_hi: f32) -> f32 {
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    for &[i0, i1, i2] in &posed.tris {
+        let p = [posed.positions[i0 as usize], posed.positions[i1 as usize], posed.positions[i2 as usize]];
+        let has_neg = p[0][0] <= 0.0 || p[1][0] <= 0.0 || p[2][0] <= 0.0;
+        let has_pos = p[0][0] >= 0.0 || p[1][0] >= 0.0 || p[2][0] >= 0.0;
+        if !(has_neg && has_pos) {
+            continue;
+        }
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+            if (a[0] <= 0.0 && b[0] >= 0.0) || (b[0] <= 0.0 && a[0] >= 0.0) {
+                let dx = b[0] - a[0];
+                if dx.abs() <= 1e-7 {
+                    lo = lo.min(a[1]).min(b[1]);
+                    hi = hi.max(a[1]).max(b[1]);
+                } else {
+                    let t = (-a[0] / dx).clamp(0.0, 1.0);
+                    let yc = a[1] + t * (b[1] - a[1]);
+                    lo = lo.min(yc);
+                    hi = hi.max(yc);
+                }
+            }
+        }
+        if lo <= hi && hi >= y_lo {
+            spans.push((lo, hi));
+        }
+    }
+    if spans.is_empty() {
+        return 0.0;
+    }
+    // Descending order by upper endpoint `hi`: one pass merges every span connected downward from `y_hi`.
+    spans.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut cur_lo = y_hi;
+    let mut started = false;
+    for &(lo, hi) in &spans {
+        if !started {
+            if hi >= y_hi - 1e-4 && lo <= y_hi + 1e-4 {
+                started = true;
+                cur_lo = cur_lo.min(lo);
+            }
+        } else if hi >= cur_lo - 1e-4 {
+            cur_lo = cur_lo.min(lo);
+        } else {
+            break;
+        }
+    }
+    if started { cur_lo.max(y_lo) } else { 0.0 }
 }
 
 /// The length of the cut of the middle plane (x = 0) under `below`, all of it or (`behind`) only
