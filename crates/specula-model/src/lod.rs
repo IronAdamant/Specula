@@ -1047,12 +1047,14 @@ mod tests {
 
     #[test]
     fn simplify_error_metric_scales_linearly_in_metres() {
+        // Power-of-two scale (8x) is exact in IEEE 754 so symmetric sphere edges tie-break
+        // identically, isolating pure unit scaling: metres scale 8x (m² would scale 64x, m⁴ 4096x).
         let s1 = Shape::sphere(1.0, 3);
-        let s10 = Shape::sphere(10.0, 3);
+        let s8 = Shape::sphere(8.0, 3);
         let (_, err1) = simplify(&[LodInput { shape: &s1, cell_scale: 1.0 }], 0.5, [-1.0, 0.0, -1.0], 2.0).unwrap();
-        let (_, err10) = simplify(&[LodInput { shape: &s10, cell_scale: 1.0 }], 0.5, [-10.0, 0.0, -10.0], 20.0).unwrap();
+        let (_, err8) = simplify(&[LodInput { shape: &s8, cell_scale: 1.0 }], 0.5, [-8.0, 0.0, -8.0], 16.0).unwrap();
         assert!(err1 > 0.0 && err1 < 0.1, "1 m sphere RMS distance {err1} m out of range");
-        let ratio = err10 / err1;
-        assert!((ratio - 10.0).abs() < 0.25, "error metric must scale linearly in metres (10x, not 100x m²): err1={err1}, err10={err10}, ratio={ratio:.3}");
+        let ratio = err8 / err1;
+        assert!((ratio - 8.0).abs() < 1e-3, "error metric must scale linearly in metres (8x, not 64x m²): err1={err1}, err8={err8}, ratio={ratio:.6}");
     }
 }

@@ -517,8 +517,8 @@ fn mesh_crotch_and_arm_span_respond_to_mesh_vertex_shifts() {
     let arm_mk = marks.iter().find(|m| m.what == "arm, shoulder joint to fingertip").cloned().expect("arm mark");
 
     let base_surf = Surface { positions: built.body.positions.clone(), tris: built.body.tris.clone() };
-    let base_crotch = homo::measure(&[crotch_mk.clone()], &base_surf, None)[0].got;
-    let base_arm = homo::measure(&[arm_mk.clone()], &base_surf, None)[0].got;
+    let base_crotch = homo::measure(std::slice::from_ref(&crotch_mk), &base_surf, None)[0].got;
+    let base_arm = homo::measure(std::slice::from_ref(&arm_mk), &base_surf, None)[0].got;
 
     // 1. Shift crotch-region midline vertices by +30 mm and -30 mm in Y.
     for delta in [0.030f32, -0.030f32] {
@@ -529,7 +529,7 @@ fn mesh_crotch_and_arm_span_respond_to_mesh_vertex_shifts() {
             }
         }
         let shifted = Surface { positions: pos, tris: built.body.tris.clone() };
-        let got = homo::measure(&[crotch_mk.clone()], &shifted, None)[0].got;
+        let got = homo::measure(std::slice::from_ref(&crotch_mk), &shifted, None)[0].got;
         let diff = got - base_crotch;
         assert!(
             (diff - delta).abs() < 0.002,
@@ -538,29 +538,30 @@ fn mesh_crotch_and_arm_span_respond_to_mesh_vertex_shifts() {
     }
 
     // 2. Shift left distal hand/finger vertices outward/inward by ±30 mm along shoulder->tip vector.
-    let homo::Gauge::MeshArmSpan { from, min_x, y_lo } = arm_mk.gauge else {
+    let homo::Gauge::MeshArmSpan { from, min_x, y_lo, y_hip, leg_flare } = arm_mk.gauge else {
         panic!("expected Gauge::MeshArmSpan, got {:?}", arm_mk.gauge);
     };
+    let in_arm = |p: &[f32; 3]| p[1] >= y_lo && p[0] >= min_x + (y_hip - p[1]).max(0.0) * leg_flare;
     let tip = built
         .body
         .positions
         .iter()
         .copied()
-        .filter(|p| p[0] >= min_x && p[1] >= y_lo)
+        .filter(|p| in_arm(p))
         .max_by(|a, b| math3::length(math3::sub(*a, from)).total_cmp(&math3::length(math3::sub(*b, from))))
         .expect("arm tip vertex");
     let arm_dir = math3::normalize(math3::sub(tip, from));
     for delta in [0.030f32, -0.030f32] {
         let mut pos = built.body.positions.clone();
         for p in &mut pos {
-            if p[0] >= min_x && math3::length(math3::sub(*p, from)) > base_arm - 0.08 {
+            if in_arm(p) && math3::length(math3::sub(*p, from)) > base_arm - 0.08 {
                 for k in 0..3 {
                     p[k] += arm_dir[k] * delta;
                 }
             }
         }
         let shifted = Surface { positions: pos, tris: built.body.tris.clone() };
-        let got = homo::measure(&[arm_mk.clone()], &shifted, None)[0].got;
+        let got = homo::measure(std::slice::from_ref(&arm_mk), &shifted, None)[0].got;
         let diff = got - base_arm;
         assert!(
             (diff - delta).abs() < 0.002,

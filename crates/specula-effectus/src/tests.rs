@@ -511,9 +511,14 @@ fn fires_corners_and_the_torch_are_held_by_a_golden_hash() {
 // with `puffs` (eliminating the r = 1.0 m dip), `fire.law.flame_length_ref` = 0.280 m is filled,
 // and governed `lightning` (`sky_lightning`, `lightning_shot`) + `arc` (`arc_lightning`, `zap`,
 // `electric`, `lightning_stream`) are added to the table under the active WCAG 2.3.1 governor.
-const GOLDEN: u64 = 0x5429_6e5e_bd65_9e10;
+// Re-pinned on purpose (2026-12-13, p6-fix-body F15): restored Heskestad's `-1.02 * D` diameter
+// subtraction (`fire::natural_flame_scale`, J11-4 "Same, simplified"). Non-fire entries and
+// `GOLDEN_CORNERS` are untouched, and default `fire` (`r = 0.16 m`) has `natural_flame_scale(0.16)
+// == 1.0` bit-for-bit; only fire aliases with `radius != 0.16 m` (`campfire`, `bonfire`,
+// `brazier`, `torch`) and fire's non-default-radius corners moved.
+const GOLDEN: u64 = 0xf2ac_19dd_d10b_deb7;
 const GOLDEN_CORNERS: u64 = 0x3fc4_c343_0c48_543e;
-const GOLDEN_FIRE: u64 = 0x497f_39f3_3a87_ce68;
+const GOLDEN_FIRE: u64 = 0x16cf_ebed_d314_5fa0;
 
 #[test]
 fn words_are_found_and_typos_answered_with_the_nearest() {
@@ -1054,7 +1059,7 @@ fn a_large_fire_puffs_by_its_diameter() {
         let (_, sheets) = light("fire", &[("radius", r), ("smoke", 0.0)]);
         let (rate, life) = sheets.unwrap();
         let s = r / 0.16;
-        let h = specula_core::dmath::exp_f64(0.8 * specula_core::dmath::ln_f64(s));
+        let h = crate::entries::fire::natural_flame_scale(r);
         let stream = 14.0 * (s / 10.0).sqrt() * 0.8 * h.sqrt();
         let want_rate = 14.0 * (s / 10.0).sqrt() * puffing_hz(r) / puffing_hz(0.4);
         assert!((f64::from(rate) - want_rate).abs() < 2e-3, "radius {r}: rate {rate} against {want_rate}");
@@ -2865,9 +2870,10 @@ fn the_narrowing_moves_no_fires_composition() {
     assert_eq!(got, BEFORE_THE_NARROWING, "a fire's composition moved: {got:#018x}");
 }
 
-/// Re-pinned on purpose (2026-12-12, neon-effectus): `sheets_of` puffs-invariant Heskestad scaling
-/// updates fires with radius > 0.4 m (`bonfire` and `INSIDE_THE_NARROWING` rows with sheets).
-const BEFORE_THE_NARROWING: u64 = 0x2475_4de6_adb8_97cc;
+/// Re-pinned on purpose (2026-12-13, p6-fix-body F15): restored Heskestad's `-1.02 * D` diameter
+/// subtraction (`fire::natural_flame_scale`); default `fire` (`r = 0.16 m`) stays bit-identical
+/// while aliases and rows with `radius != 0.16 m` reflect the full Heskestad equation.
+const BEFORE_THE_NARROWING: u64 = 0xd065_4b69_735a_cb2b;
 
 /// Fire's `size` line in `effectus_get` and `effectus_list` carries its narrowed range after its
 /// static one (1(e)), and `full` its reason.

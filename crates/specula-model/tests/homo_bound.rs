@@ -564,11 +564,11 @@ fn homo_body_and_head_charge_work_upfront_by_subdiv() {
             r##"{{ "recipe": 1, "name": "hb_{subdiv}", "lods": [], "parts": [{{ "name": "body", "material": "skin", "shape": {{ "op": "homo_body", "sex": "male", "subdiv": {subdiv} }} }}] }}"##
         );
         let mb = build(&body_json, &BuildParams::new(&s)).expect("homo_body builds");
-        body_work[subdiv as usize] = mb.work;
+        body_work[subdiv as usize] = mb.extras.work;
         assert!(
-            mb.work >= specula_model::homo::forma::predict_work(subdiv),
+            mb.extras.work >= specula_model::homo::forma::predict_work(subdiv),
             "homo_body subdiv={subdiv}: work={} < predicted {}",
-            mb.work,
+            mb.extras.work,
             specula_model::homo::forma::predict_work(subdiv)
         );
 
@@ -576,11 +576,11 @@ fn homo_body_and_head_charge_work_upfront_by_subdiv() {
             r##"{{ "recipe": 1, "name": "hh_{subdiv}", "lods": [], "parts": [{{ "name": "head", "material": "skin", "shape": {{ "op": "homo_head", "sex": "female", "subdiv": {subdiv} }} }}] }}"##
         );
         let mh = build(&head_json, &BuildParams::new(&s)).expect("homo_head builds");
-        head_work[subdiv as usize] = mh.work;
+        head_work[subdiv as usize] = mh.extras.work;
         assert!(
-            mh.work >= specula_model::homo::caput::predict_work(subdiv),
+            mh.extras.work >= specula_model::homo::caput::predict_work(subdiv),
             "homo_head subdiv={subdiv}: work={} < predicted {}",
-            mh.work,
+            mh.extras.work,
             specula_model::homo::caput::predict_work(subdiv)
         );
     }

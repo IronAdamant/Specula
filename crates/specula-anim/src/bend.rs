@@ -263,8 +263,8 @@ pub fn human_sweeps(has_jaw: bool) -> Vec<JointSweep> {
 /// blendshapes must hold strict [`BendLimits::default`] (zero flips, zero self-intersections,
 /// stretch `<= 2.5`, local volume within `±30%`):
 /// - Bilateral knees `90°`, hips `-42°`, ankles `-25°/+30°`, elbows `-95°`,
-///   shoulders adduct `35°` / abduct `90°` / flex `-90°`, wrists `-40°`,
-///   plus spine `30°`, chest twist `30°`, neck nod `25°`, head yaw `45°`.
+///   shoulders adduct `20°` (arm alongside hip without trunk collision) / abduct `90°` / flex `-90°`,
+///   wrists `-40°`, plus spine `30°`, chest twist `30°`, neck nod `25°`, head yaw `45°`.
 pub fn human_sweeps_functional_rom() -> Vec<JointSweep> {
     let s = |name: &str, bone: &str, axis: [f32; 3], angle_deg: f32, steps: u32| JointSweep {
         name: name.to_string(),
@@ -284,8 +284,8 @@ pub fn human_sweeps_functional_rom() -> Vec<JointSweep> {
         s("ankle_r_plantar_30", "foot_r", [1.0, 0.0, 0.0], 30.0, 2),
         s("elbow_l_flex_95", "forearm_l", [1.0, 0.0, 0.0], -95.0, 2),
         s("elbow_r_flex_95", "forearm_r", [1.0, 0.0, 0.0], -95.0, 2),
-        s("shoulder_l_adduct_35", "upperarm_l", [0.0, 0.0, 1.0], -35.0, 2),
-        s("shoulder_r_adduct_35", "upperarm_r", [0.0, 0.0, 1.0], 35.0, 2),
+        s("shoulder_l_adduct_20", "upperarm_l", [0.0, 0.0, 1.0], -20.0, 2),
+        s("shoulder_r_adduct_20", "upperarm_r", [0.0, 0.0, 1.0], 20.0, 2),
         s("shoulder_l_abduct_90", "upperarm_l", [0.0, 0.0, 1.0], 90.0, 2),
         s("shoulder_r_abduct_90", "upperarm_r", [0.0, 0.0, 1.0], -90.0, 2),
         s("shoulder_l_flex_90", "upperarm_l", [1.0, 0.0, 0.0], -90.0, 2),

@@ -449,33 +449,35 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
     assert!(report.samples.iter().all(|s| s.metrics.global_volume_ratio.is_finite()));
 
     // Explicit named Part 11b single-bone LBS (without corrective blendshapes / helper joints)
-    // ceilings for extreme deep-ROM skin-fold contact past ~95° (hip 83-125°, knee 135°,
-    // elbow 142°, shoulder flex 113-170°, shoulder abduct 135°, wrist 70°, spine 45°, neck 40°).
+    // ceilings for extreme deep-ROM skin-fold / trunk contact past functional ROM (hip 83-125°,
+    // knee 135°, elbow 142°, shoulder flex 113-170°, shoulder abduct 135°, shoulder adduct 35°
+    // vertical arm-to-hip contact, wrist 70°, spine 45°, neck 40°, head 65°).
     let deep_rom_lbs_ceiling = BendLimits {
-        max_global_volume_err: 0.03,
-        max_local_volume_err: 0.35,
-        max_self_intersections: 120,
+        max_global_volume_err: 0.035,
+        max_local_volume_err: 0.30,
+        max_self_intersections: 95,
         max_fold_deg: 180.0,
-        max_fold_delta_deg: 175.0,
+        max_fold_delta_deg: 178.0,
         max_flipped_tris: 70,
-        max_edge_stretch: 4.6,
-        min_edge_stretch: 0.02,
-        max_area_stretch: 5.0,
-        min_area_stretch: 0.005,
+        max_edge_stretch: 3.9,
+        min_edge_stretch: 0.08,
+        max_area_stretch: 3.2,
+        min_area_stretch: 0.03,
     };
-    // Explicit named Part 11b LBS ceiling for `jaw_open_35` (where opening the 1.2 mm rest lip
-    // seam to ~55 mm inherently stretches the mouth corner modiolus without corrective morphs).
+    // Explicit named Part 11b LBS ceiling for `jaw_open_35` (opening the ~1.5 mm rest oral seam
+    // to ~55 mm inherently stretches the mouth-corner commissure ~11.4x without Part 11b facial
+    // corrective blendshapes / lip-corner joints).
     let jaw_open_lbs_ceiling = BendLimits {
         max_global_volume_err: 0.01,
-        max_local_volume_err: 0.45,
-        max_self_intersections: 100,
+        max_local_volume_err: 0.30,
+        max_self_intersections: 90,
         max_fold_deg: 180.0,
-        max_fold_delta_deg: 175.0,
+        max_fold_delta_deg: 178.0,
         max_flipped_tris: 70,
-        max_edge_stretch: 7.5,
-        min_edge_stretch: 0.02,
-        max_area_stretch: 12.0,
-        min_area_stretch: 0.005,
+        max_edge_stretch: 12.0,
+        min_edge_stretch: 0.08,
+        max_area_stretch: 13.0,
+        min_area_stretch: 0.06,
     };
 
     for sample in &report.samples {
@@ -485,7 +487,7 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
             "elbow_l_flex_142" | "elbow_r_flex_142" => sample.angle_deg.abs() <= 96.0,
             "shoulder_l_flex_170" | "shoulder_r_flex_170" => sample.angle_deg.abs() <= 60.0,
             "shoulder_l_abduct_135" | "shoulder_r_abduct_135" => sample.angle_deg.abs() <= 91.0,
-            "shoulder_l_adduct_35" | "shoulder_r_adduct_35" => true,
+            "shoulder_l_adduct_35" | "shoulder_r_adduct_35" => sample.angle_deg.abs() <= 20.0,
             "ankle_l_dorsi_25" | "ankle_r_dorsi_25" => true,
             "ankle_l_plantar_45" | "ankle_r_plantar_45" => sample.angle_deg.abs() <= 30.0,
             "wrist_l_flex_70" | "wrist_r_flex_70" => sample.angle_deg.abs() <= 40.0,

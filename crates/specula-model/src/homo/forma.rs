@@ -1598,15 +1598,15 @@ fn torso_ring_girth(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subd
 /// measured ribcage calipers.
 const CHEST_SOFT_TISSUE_BOX: [(f64, f64); COLS] = [
     (0.00, 0.94),  // 0: sternal notch
-    (0.38, 1.00),  // 1: medial pectoral / breast
-    (0.72, 1.00),  // 2: pectoral / breast apex
-    (0.95, 0.97),  // 3: lateral pectoral / breast
-    (1.00, 0.80),  // 4: anterior axillary fold (pectoralis major tail)
-    (1.00, 0.26),  // 5: lateral ribcage (exact caliper breadth)
-    (1.00, -0.06), // 6: lateral ribcage posterior (exact caliper breadth)
-    (1.00, -0.62), // 7: lateral latissimus dorsi
-    (0.95, -0.96), // 8: posterior latissimus / inferior scapula
-    (0.64, -1.00), // 9: paraspinal / scapular ridge
+    (0.42, 1.00),  // 1: medial pectoral / breast
+    (0.78, 1.00),  // 2: pectoral / breast apex
+    (0.98, 0.98),  // 3: lateral pectoral / breast
+    (1.00, 0.84),  // 4: anterior axillary fold (pectoralis major tail)
+    (1.00, 0.28),  // 5: lateral ribcage (exact caliper breadth)
+    (1.00, -0.08), // 6: lateral ribcage posterior (exact caliper breadth)
+    (1.00, -0.70), // 7: lateral latissimus dorsi
+    (0.98, -0.98), // 8: posterior latissimus / inferior scapula
+    (0.70, -1.00), // 9: paraspinal / scapular ridge
     (0.00, -0.94), // 10: thoracic spine groove
 ];
 
@@ -1647,24 +1647,29 @@ fn chest_ring_metrics(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], ar
     } else {
         let p20 = mirror20(prev);
         let t20 = mirror20(&top);
-        let mut v = [[0.0; 2]; N];
-        for i in 0..N {
-            v[i] = [
-                0.125 * p20[i][0] + 0.75 * c20[i][0] + 0.125 * t20[i][0],
-                0.125 * p20[i][1] + 0.75 * c20[i][1] + 0.125 * t20[i][1],
-            ];
+        // 1-step uniform CC vertical stencil: (1/8, 6/8, 1/8); 2-step stencil approaches (3/16, 10/16, 3/16).
+        let (w_nb, w_mid) = if subdiv >= 2 { (0.1875, 0.625) } else { (0.125, 0.75) };
+        let mut ring: Vec<[f64; 2]> = (0..N)
+            .map(|i| [
+                w_nb * p20[i][0] + w_mid * c20[i][0] + w_nb * t20[i][0],
+                w_nb * p20[i][1] + w_mid * c20[i][1] + w_nb * t20[i][1],
+            ])
+            .collect();
+        for _ in 0..subdiv.min(2) {
+            let n = ring.len();
+            let mut next_ring = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let im = (i + n - 1) % n;
+                let ip = (i + 1) % n;
+                next_ring.push([
+                    0.125 * ring[im][0] + 0.75 * ring[i][0] + 0.125 * ring[ip][0],
+                    0.125 * ring[im][1] + 0.75 * ring[i][1] + 0.125 * ring[ip][1],
+                ]);
+                next_ring.push([0.5 * (ring[i][0] + ring[ip][0]), 0.5 * (ring[i][1] + ring[ip][1])]);
+            }
+            ring = next_ring;
         }
-        let mut sub_pts = Vec::with_capacity(N * 2);
-        for i in 0..N {
-            let im = (i + N - 1) % N;
-            let ip = (i + 1) % N;
-            sub_pts.push([
-                0.125 * v[im][0] + 0.75 * v[i][0] + 0.125 * v[ip][0],
-                0.125 * v[im][1] + 0.75 * v[i][1] + 0.125 * v[ip][1],
-            ]);
-            sub_pts.push([0.5 * (v[i][0] + v[ip][0]), 0.5 * (v[i][1] + v[ip][1])]);
-        }
-        sub_pts
+        ring
     };
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -1866,20 +1871,20 @@ fn build_half_body(
         match r {
             0 => {
                 if (2..=8).contains(&c) {
-                    vec![(BONE_HIPS, 0.44), (BONE_THIGH_L, 0.56)]
+                    vec![(BONE_HIPS, 0.48), (BONE_THIGH_L, 0.52)]
                 } else if c == 1 || c == 9 {
-                    vec![(BONE_HIPS, 0.54), (BONE_THIGH_L, 0.46)]
+                    vec![(BONE_HIPS, 0.60), (BONE_THIGH_L, 0.40)]
                 } else {
-                    vec![(BONE_HIPS, 0.84), (BONE_THIGH_L, 0.08), (BONE_THIGH_R, 0.08)]
+                    vec![(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)]
                 }
             }
             1 => {
                 if (2..=8).contains(&c) {
-                    vec![(BONE_HIPS, 0.68), (BONE_THIGH_L, 0.32)]
+                    vec![(BONE_HIPS, 0.70), (BONE_THIGH_L, 0.30)]
                 } else if c == 1 || c == 9 {
                     vec![(BONE_HIPS, 0.78), (BONE_THIGH_L, 0.22)]
                 } else {
-                    vec![(BONE_HIPS, 0.90), (BONE_THIGH_L, 0.05), (BONE_THIGH_R, 0.05)]
+                    vec![(BONE_HIPS, 0.88), (BONE_THIGH_L, 0.06), (BONE_THIGH_R, 0.06)]
                 }
             }
             2 => {
@@ -2048,21 +2053,38 @@ fn build_half_body(
     let base_r7 = tpos[7];
     let (r5_rx, r5_rz, _, _, r5_zoff) = row_spec(5);
     let (r7_rx, r7_rz, _, _, r7_zoff) = row_spec(7);
+    // Oblique Catmull-Clark corner pre-compensation on the control cage only when `subdiv > 0`,
+    // counteracting CC corner rounding so the subdivided pectoral/latissimus contour fills cleanly
+    // up to the exact caliper bounds while `(chest_sx, chest_sz)` enforces exact cardinal breadth
+    // and depth (never inflating cardinal breadth/depth past measured calipers, per A13 §3).
+    let cc_corner = match subdiv {
+        0 => 1.0,
+        1 => 1.07,
+        _ => 1.11,
+    };
     let write_chest = |tpos: &mut [[D3; COLS]; TORSO_ROWS], u: f64, sx: f64, sz: f64| {
         for c in 0..COLS {
             let (xe, ze) = superellipse_pt(chest_rx, chest_rz, 2.0, AZ[c]);
-            let (xb, zb) = (CHEST_SOFT_TISSUE_BOX[c].0 * chest_rx, CHEST_SOFT_TISSUE_BOX[c].1 * chest_rz);
+            let corner_k = match c {
+                3 | 8 => cc_corner,
+                2 | 4 | 7 | 9 => 0.5 * (1.0 + cc_corner),
+                _ => 1.0,
+            };
+            let (xb, zb) = (
+                CHEST_SOFT_TISSUE_BOX[c].0 * chest_rx * corner_k,
+                CHEST_SOFT_TISSUE_BOX[c].1 * chest_rz * corner_k,
+            );
             let x = xe + (xb - xe) * u;
             let z = ze + (zb - ze) * u;
             tpos[6][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { x * sx };
             tpos[6][c][2] = row_z_off[6] + z * sz;
-            // Smoothly blend 45% / 55% of the soft-tissue contour onto rows 5 (lower ribcage) and 7 (axilla).
-            let u5 = 0.45 * u;
+            // Smoothly blend 62% / 70% of the soft-tissue contour onto rows 5 (lower ribcage) and 7 (axilla).
+            let u5 = 0.62 * u;
             let x5b = CHEST_SOFT_TISSUE_BOX[c].0 * r5_rx;
             let z5b = r5_zoff + CHEST_SOFT_TISSUE_BOX[c].1 * r5_rz;
             tpos[5][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r5[c][0] + (x5b - base_r5[c][0]) * u5 };
             tpos[5][c][2] = base_r5[c][2] + (z5b - base_r5[c][2]) * u5;
-            let u7 = 0.55 * u;
+            let u7 = 0.70 * u;
             let x7b = CHEST_SOFT_TISSUE_BOX[c].0 * r7_rx;
             let z7b = r7_zoff + CHEST_SOFT_TISSUE_BOX[c].1 * r7_rz;
             tpos[7][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r7[c][0] + (x7b - base_r7[c][0]) * u7 };
@@ -2088,25 +2110,17 @@ fn build_half_body(
     };
     let mut chest_sx = 1.0f64;
     let mut chest_sz = 1.0f64;
-    for _ in 0..3 {
+    for _ in 0..4 {
         let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
         let (got_b, got_d, _) = chest_ring_metrics(&tpos[5], &tpos[6], &tpos[7], &arm0_bot, subdiv);
         if got_b > 1e-6 {
-            chest_sx = (chest_sx * (2.0 * chest_rx / got_b)).clamp(0.92, 1.15);
+            chest_sx = (chest_sx * (2.0 * chest_rx / got_b)).clamp(0.84, 1.15);
         }
         if got_d > 1e-6 {
-            chest_sz = (chest_sz * (2.0 * chest_rz / got_d)).clamp(0.92, 1.15);
+            chest_sz = (chest_sz * (2.0 * chest_rz / got_d)).clamp(0.84, 1.15);
         }
     }
-    let chest_u = bisect_u(&mut tpos, chest_sx, chest_sz);
-    // Extreme outlier safeguard (A13 §3): only if the measured tape girth geometrically exceeds
-    // the full caliper-box convex hull even at `u = 1.0`, apply a strictly bounded <= +2.5%
-    // residual fullness so both girth and breadth/depth stay tightly bounded across all 4,476 bodies.
-    let (_, _, got_g) = chest_ring_metrics(&tpos[5], &tpos[6], &tpos[7], &arm0_bot, subdiv);
-    if chest_u > 0.995 && got_g > 1e-6 && got_g < target_chest_girth {
-        let k_res = (target_chest_girth / got_g).clamp(1.0, 1.025);
-        write_chest(&mut tpos, 1.0, chest_sx * k_res, chest_sz * k_res);
-    }
+    let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
 
     let mut tgid = [[usize::MAX; COLS]; TORSO_ROWS];
     for r in 0..TORSO_ROWS {
@@ -2137,13 +2151,13 @@ fn build_half_body(
     // ESTIMATE: medial thigh clearance and lifted inguinal/gluteal bridge scaled proportionally
     // to `hip_rx` and `s_h` so clean mid-ROM hip flexion bends smoothly without overtaking or flips.
     let inner_x = (0.105 * hip_rx).clamp(0.012 * s_h, 0.025 * s_h);
-    let c_wgt = &[(BONE_HIPS, 0.86), (BONE_THIGH_L, 0.07), (BONE_THIGH_R, 0.07)];
+    let c_wgt = &[(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)];
     let c_f = mesh.push_vert(BVert::new([0.0, y_crotch + 0.003 * s_h, seat_rz * 0.34], skin_c, c_wgt));
     let c_m = mesh.push_vert(BVert::new([0.0, y_crotch, 0.0], skin_c, c_wgt));
     let c_b = mesh.push_vert(BVert::new([0.0, y_crotch + 0.003 * s_h, -seat_rz * 0.36], skin_c, c_wgt));
-    let t_f = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, seat_rz * 0.42], skin_c, &[(BONE_HIPS, 0.58), (BONE_THIGH_L, 0.42)]));
-    let t_m = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.003 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.62), (BONE_THIGH_L, 0.38)]));
-    let t_b = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.58), (BONE_THIGH_L, 0.42)]));
+    let t_f = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, seat_rz * 0.42], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)]));
+    let t_m = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.003 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)]));
+    let t_b = mesh.push_vert(BVert::new([inner_x, y_crotch + 0.008 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)]));
 
     mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f]);
     mesh.push_quad([t_f, c_f, c_m, t_m]);
@@ -2284,7 +2298,7 @@ fn build_leg_and_foot(
     // Pre-compensate measured leg stations (`lower_thigh`, `calf`, `ankle`) for vertical CC taper.
     // Note: `stations[2]` (`t_lower`) sits closer axially to `stations[3]` (`knee_r` at 0.93) than
     // to `t1`, so Catmull-Clark pulls its limit height slightly downward toward the narrower knee.
-    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.045 } else { 1.0 };
+    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.072 } else { 1.0 };
     let calf_c = cc_vert_comp(knee_r, calf_r, calf_r * 0.75, subdiv);
     let ankle_c = cc_vert_comp(calf_r * 0.75, ankle_r, 0.5 * (malleoli_rx + ankle_r), subdiv);
 
@@ -2299,9 +2313,9 @@ fn build_leg_and_foot(
             let x = (t0[0] + t0_rx * c).max(inner_x * 0.85);
             let z = t0[2] - 0.02 * thigh_r + rz * s;
             let wgt: &[(u8, f64)] = if k < 3 {
-                &[(BONE_HIPS, 0.36), (BONE_THIGH_L, 0.64)]
+                &[(BONE_HIPS, 0.46), (BONE_THIGH_L, 0.54)]
             } else {
-                &[(BONE_HIPS, 0.28), (BONE_THIGH_L, 0.72)]
+                &[(BONE_HIPS, 0.30), (BONE_THIGH_L, 0.70)]
             };
             cur[k] = mesh.push_vert(BVert::new([x, t0[1], z], skin_c, wgt));
         }
@@ -2316,11 +2330,11 @@ fn build_leg_and_foot(
     // ESTIMATE: proportional sagittal muscle-belly offsets (quad/patella forward, gastrocnemius back).
     let stations: [LegStation<'_>; 9] = [
         (t1, t1_rx, t1_rz * 1.01, t1_rz * 0.99, 0.03 * thigh_r, &[(BONE_HIPS, 0.04), (BONE_THIGH_L, 0.96)]),
-        (thigh_at(t_lower), lt_c * 0.99, lt_c * 1.01, lt_c * 0.99, 0.03 * lower_thigh_r, &[(BONE_THIGH_L, 1.0)]),
-        (thigh_at(0.93), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.80), (BONE_SHIN_L, 0.20)]),
+        (thigh_at(t_lower), lt_c * 0.99, lt_c * 1.01, lt_c * 0.99, 0.03 * lower_thigh_r, &[(BONE_THIGH_L, 0.94), (BONE_SHIN_L, 0.06)]),
+        (thigh_at(0.905), knee_r * 1.01, knee_r * 1.03, knee_r * 0.97, 0.06 * knee_r, &[(BONE_THIGH_L, 0.76), (BONE_SHIN_L, 0.24)]),
         (sk.knee, knee_r * 0.98, knee_r * 1.04, knee_r * 0.92, 0.08 * knee_r, &[(BONE_THIGH_L, 0.50), (BONE_SHIN_L, 0.50)]),
-        (shin_at(0.08), knee_r * 0.95, knee_r * 0.97, knee_r * 0.95, 0.015 * knee_r, &[(BONE_THIGH_L, 0.20), (BONE_SHIN_L, 0.80)]),
-        (shin_at(0.30), calf_c * 0.97, calf_c * 0.93, calf_c * 1.11, -0.095 * calf_r, &[(BONE_SHIN_L, 1.0)]),
+        (shin_at(0.11), knee_r * 0.95, knee_r * 0.97, knee_r * 0.95, 0.015 * knee_r, &[(BONE_THIGH_L, 0.24), (BONE_SHIN_L, 0.76)]),
+        (shin_at(0.30), calf_c * 0.97, calf_c * 0.93, calf_c * 1.11, -0.095 * calf_r, &[(BONE_THIGH_L, 0.05), (BONE_SHIN_L, 0.95)]),
         (shin_at(0.64), calf_r * 0.75, calf_r * 0.75, calf_r * 0.80, -0.035 * calf_r, &[(BONE_SHIN_L, 1.0)]),
         (shin_at(0.92), ankle_c * 0.98, ankle_c * 1.02, ankle_c * 1.00, 0.0, &[(BONE_SHIN_L, 0.80), (BONE_FOOT_L, 0.20)]),
         (sk.ankle, malleoli_rx, ankle_r * 1.03, ankle_r * 0.97, 0.0, &[(BONE_SHIN_L, 0.45), (BONE_FOOT_L, 0.55)]),
@@ -2441,15 +2455,26 @@ fn build_leg_and_foot(
             _ => foot.heights[1] * 0.68,
         };
         let toe_breadth = foot.breadth * toe.share;
-        let hw = (toe_breadth * 0.44).min(0.45 * (x_frac[k + 1] - x_frac[k]).abs());
+        let col_lo = hx + x_frac[k];
+        let col_hi = hx + x_frac[k + 1];
+        let col_w = (col_hi - col_lo).abs();
+        let hw = (toe_breadth * 0.44).min(0.42 * col_w);
+        let tx = tx.clamp(col_lo + hw * 1.02, col_hi - hw * 1.02);
         let hh = th * 0.48;
+        // Start every toe ring strictly forward of its staggered `f_ball` base quad so lateral
+        // toes (especially the 5th toe where `f_ball[4]` lies anterior to `toe[4].joint`) never
+        // fold backward across their own base edge.
+        let z_base_max = mesh.verts[base_q[0]].pos[2].max(mesh.verts[base_q[1]].pos[2]);
+        let z_r0 = (z0 + free * 0.18).max(z_base_max + 0.0025 * foot_s);
+        let z_end = z_tip.max(z_r0 + 0.009 * foot_s);
+        let z_span = z_end - z_r0;
         let u_ax = [1.0, 0.0, 0.0];
         let v_ax = [0.0, 1.0, 0.0];
         let rings = [
-            ([tx, hh + sole_pad, z0 + free * 0.14], u_ax, v_ax, hw * 0.94, hh * 0.94),
-            ([tx, hh + sole_pad, z0 + free * 0.56], u_ax, v_ax, hw * 0.90, hh * 0.88),
-            ([tx, hh * 0.92 + sole_pad, z0 + free * 0.86], u_ax, v_ax, hw * 0.82, hh * 0.80),
-            ([tx, hh * 0.85 + sole_pad, z_tip], u_ax, v_ax, hw * 0.45, hh * 0.48),
+            ([tx, hh + sole_pad, z_r0], u_ax, v_ax, hw * 0.94, hh * 0.94),
+            ([tx, hh + sole_pad, z_r0 + z_span * 0.44], u_ax, v_ax, hw * 0.90, hh * 0.88),
+            ([tx, hh * 0.92 + sole_pad, z_r0 + z_span * 0.78], u_ax, v_ax, hw * 0.82, hh * 0.80),
+            ([tx, hh * 0.85 + sole_pad, z_end], u_ax, v_ax, hw * 0.45, hh * 0.48),
         ];
         extrude_quad_tube(mesh, base_q, &rings, skin_c, fw);
     }

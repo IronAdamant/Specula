@@ -505,9 +505,10 @@ pub enum Gauge {
     /// The farthest the mesh reaches from `from` along `dir`.
     Reach { from: [f32; 3], dir: [f32; 3] },
     /// Genuine mesh-derived arm span from shoulder joint `from`: true 3D Euclidean distance to the
-    /// farthest mesh vertex strictly lateral of the torso (`p[0] >= min_x`) and above `y_lo`,
-    /// without reading back the rig's fingertip coordinates or direction.
-    MeshArmSpan { from: [f32; 3], min_x: f32, y_lo: f32 },
+    /// farthest mesh vertex strictly lateral of the torso and flared lower-leg cone
+    /// (`p[0] >= min_x + (y_hip - p[1]).max(0.0) * leg_flare`) and above `y_lo`, without reading
+    /// back the rig's fingertip coordinates or direction.
+    MeshArmSpan { from: [f32; 3], min_x: f32, y_lo: f32, y_hip: f32, leg_flare: f32 },
     /// The greatest of what is read off the curve across the middle line between two levels (the
     /// survey's hip breadth, head breadth and head length are each the greatest there is).
     Most { lo: f32, hi: f32 },
@@ -1164,16 +1165,17 @@ impl Homo {
             Mark { what, dimension, want, read, gauge, tolerance: (-off, off) }
         };
         let g = |what, dimension, gauge| Mark { what, dimension, want: m(dimension), read: Read::Girth, gauge, tolerance: (-GIRTH_TOLERANCE, GIRTH_TOLERANCE) };
-        let (head_widest_y, crown_y) = {
+        let head_y = {
             let b = bone("head");
-            let dy = b.tail[1] - b.head[1];
-            ((b.head[1] + station("head", "head") * dy) as f32, (b.head[1] + station("head", "crown") * dy) as f32)
+            (b.head[1] as f32, (b.head[1] + station("head", "crown") * (b.tail[1] - b.head[1])) as f32)
         };
         let posed_stature = (f64::from(m("stature")) - self.drop) as f32;
         let shoulder = at(&self.frame, Joint::Shoulder(Side::Left));
         let fingertip = at(&self.frame, Joint::Fingertip(Side::Left));
         let arm = sub(fingertip, shoulder);
-        let torso_lat_x = (m("hip_breadth") * 0.5).max(m("chest_breadth") * 0.5).max(shoulder[0] as f32) + 0.02;
+        let torso_lat_x = (m("hip_breadth") * 0.5).max(m("chest_breadth") * 0.5).max(shoulder[0] as f32) + 0.025;
+        let (s_leg, c_leg) = dmath::sin_cos_deg(self.shaping.legs + 6.0);
+        let leg_flare = (s_leg / c_leg.max(0.1)) as f32;
         vec![
             l("stature (as posed)", "stature", posed_stature, Read::Length, Gauge::Stature),
             Mark { tolerance: SHOULDER_TOLERANCE, ..l("shoulder breadth", "bideltoid_breadth", m("bideltoid_breadth"), Read::Breadth, Gauge::Hanging { lo: h("axilla_height"), hi: h("acromial_height") + 0.03 }) },
@@ -1198,12 +1200,13 @@ impl Homo {
             // `neck.t = 0.3`; on sculpted `forma` heads with a mandible, use [`Homo::forma_marks`]
             // which slices mid-neck strictly below `head.face.menton`.
             g("neck girth", "neck_circumference", across("neck", "neck")),
-            // Cranial breadth & length from `t_widest` upward (above sculpted ears and nose per
-            // ANSUR II, and identical to the widest cranial band on the SDF skull).
-            l("head breadth", "head_breadth", m("head_breadth"), Read::Breadth, Gauge::Most { lo: head_widest_y, hi: crown_y }),
-            l("head length", "head_length", m("head_length"), Read::Depth, Gauge::Most { lo: head_widest_y, hi: crown_y }),
+            // On the earless/noseless SDF (`op: "homo"`), the cranial max over `[head.head.y, crown]`
+            // matches `FABRICA.md`'s pinned ratios; on sculpted `forma` heads with ears and a nose,
+            // use [`Homo::forma_marks`] which slices above `head.ear_l.top` and `head.face.glabella`.
+            l("head breadth", "head_breadth", m("head_breadth"), Read::Breadth, Gauge::Most { lo: head_y.0, hi: head_y.1 }),
+            l("head length", "head_length", m("head_length"), Read::Depth, Gauge::Most { lo: head_y.0, hi: head_y.1 }),
             g("head girth", "head_circumference", across("head", "head")),
-            Mark { tolerance: ARM_TOLERANCE, ..l("arm, shoulder joint to fingertip", "upper_arm + forearm + hand", length(arm) as f32, Read::Length, Gauge::MeshArmSpan { from: f3(shoulder), min_x: torso_lat_x, y_lo: 0.25 * posed_stature }) },
+            Mark { tolerance: ARM_TOLERANCE, ..l("arm, shoulder joint to fingertip", "upper_arm + forearm + hand", length(arm) as f32, Read::Length, Gauge::MeshArmSpan { from: f3(shoulder), min_x: torso_lat_x, y_lo: 0.25 * posed_stature, y_hip: h("hip_height"), leg_flare }) },
         ]
     }
 
@@ -1216,6 +1219,7 @@ impl Homo {
     ///   euryon-to-euryon above the auricles).
     /// - `head length`: maximum cranial depth from `head.face.glabella` upward (ANSUR II
     ///   glabella-to-opisthocranion, excluding the projecting nose).
+    ///
     /// Every other mark — including `shoulder breadth` (`bideltoid_breadth`), `chest`, `waist`,
     /// `hip`, `leg length` (`MeshCrotch`), and `arm` (`MeshArmSpan`) — is identical to [`Homo::marks`].
     pub fn forma_marks(&self, landmarks: &caput::HeadLandmarks) -> Vec<Mark> {
@@ -1540,10 +1544,10 @@ pub fn measure(marks: &[Mark], posed: &Surface, hanging: Option<&Surface>) -> Ve
                 };
                 posed.positions.iter().filter(|p| near(**p)).map(|p| crate::math3::dot(crate::math3::sub(*p, from), d)).fold(f32::MIN, f32::max)
             }
-            Gauge::MeshArmSpan { from, min_x, y_lo } => posed
+            Gauge::MeshArmSpan { from, min_x, y_lo, y_hip, leg_flare } => posed
                 .positions
                 .iter()
-                .filter(|p| p[0] >= min_x && p[1] >= y_lo)
+                .filter(|p| p[1] >= y_lo && p[0] >= min_x + (y_hip - p[1]).max(0.0) * leg_flare)
                 .map(|p| crate::math3::length(crate::math3::sub(*p, from)))
                 .fold(0.0, f32::max),
             Gauge::Most { lo, hi } => {
