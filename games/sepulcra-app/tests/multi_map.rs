@@ -118,14 +118,14 @@ fn bottom_face_ray_picking_inverted_anchors_and_full_sphere_orbit_work() {
         assert!(c.orbit.pitch < -45.0 && c.orbit.pitch >= MIN_PITCH_BOTTOM, "{map_id}: bottom snap pitch {}", c.orbit.pitch);
         assert_eq!(c.orbit.current_face(true), Face::Bottom);
 
-        // Dragging further downward clamps cleanly at -84 deg (never flips past -90 deg).
-        let drag = [
+        // Dragging further upward (negative dy lowers pitch) clamps cleanly at -84 deg (never flips past -90 deg).
+        let drag_under = [
             InputEvent::MouseMove { x: 640, y: 360 },
             InputEvent::MouseDown { button: MouseButton::Right, x: 640, y: 360 },
-            InputEvent::MouseMove { x: 640, y: 1200 },
+            InputEvent::MouseMove { x: 640, y: -600 },
         ];
-        c.frame_at(3.0, &drag, &[], 0.016, (1280, 720), &geo, map);
-        assert!(c.orbit.pitch >= MIN_PITCH_BOTTOM - 1e-3 && c.orbit.pitch > -89.0, "{map_id}: non-flipping pitch {}", c.orbit.pitch);
+        c.frame_at(3.0, &drag_under, &[], 0.016, (1280, 720), &geo, map);
+        assert!((c.orbit.pitch - MIN_PITCH_BOTTOM).abs() < 1e-3, "{map_id}: expected bottom clamp {MIN_PITCH_BOTTOM}, got {}", c.orbit.pitch);
 
         // Snap back to top face.
         c.orbit.snap_face(Face::Top, true);
@@ -140,13 +140,13 @@ fn bottom_face_ray_picking_inverted_anchors_and_full_sphere_orbit_work() {
     let geo1 = SlabGeo::new(&m1.map);
     let mut c1 = Controls::new();
     c1.orbit.snap_face(Face::Bottom, false);
-    let drag = [
+    let drag_under = [
         InputEvent::MouseMove { x: 640, y: 360 },
         InputEvent::MouseDown { button: MouseButton::Right, x: 640, y: 360 },
-        InputEvent::MouseMove { x: 640, y: 1200 },
+        InputEvent::MouseMove { x: 640, y: -600 },
     ];
-    c1.frame_at(1.0, &drag, &[], 0.016, (1280, 720), &geo1, &m1.map);
-    assert!(c1.orbit.pitch >= MIN_PITCH - 1e-3, "Map 1 pitch must stay >= {MIN_PITCH}, got {}", c1.orbit.pitch);
+    c1.frame_at(1.0, &drag_under, &[], 0.016, (1280, 720), &geo1, &m1.map);
+    assert!((c1.orbit.pitch - MIN_PITCH).abs() < 1e-3, "Map 1 pitch must clamp at {MIN_PITCH}, got {}", c1.orbit.pitch);
 }
 
 #[test]
