@@ -581,10 +581,18 @@ mod tests {
         let plays = sepulcra_plays();
         assert!(plays.contains("fire") && plays.contains("dust_puff") && plays.len() >= 6, "{plays:?}");
         for name in &plays {
-            let want = before.iter().find(|(n, _)| n == name).and_then(|(_, b)| b.as_str()).unwrap_or_else(|| panic!("Sepulcra plays '{name}', which has no copy pinned here"));
-            let (effect, c) = compose_now(name, None, &lib.effects()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert_eq!(c.entry, "(project effect)", "{name} is Sepulcra's own");
-            assert_eq!(effect.to_json().to_string(), want, "{name}: the same bytes as before the library");
+            if let Some(want) = before.iter().find(|(n, _)| n == name).and_then(|(_, b)| b.as_str()) {
+                let (effect, c) = compose_now(name, None, &lib.effects()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(c.entry, "(project effect)", "{name} is Sepulcra's own");
+                assert_eq!(effect.to_json().to_string(), want, "{name}: the same bytes as before the library");
+            } else {
+                // Map 2/3 elemental effects use Part 4 Effectus library entries directly; verify
+                // each resolves and composes cleanly while Map 1's 8 legacy copies stay pinned.
+                assert!(specula_effectus::find(name).is_ok(), "Sepulcra plays '{name}', which is neither one of the 8 pinned legacy copies nor an Effectus library entry");
+                let (effect, c) = compose_now(name, None, &lib.effects()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_ne!(c.entry, "(project effect)", "{name} comes from the Effectus library");
+                assert!(!effect.emitters.is_empty(), "{name}: Effectus entry composed empty");
+            }
         }
         // Every copy, played or not, is the old built-in's bytes.
         for (name, b) in before {

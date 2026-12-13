@@ -1,9 +1,9 @@
 {
   "format": "specula.ui.screen.v1",
   "name": "subtitles",
-  "input": "none",
+  "input": "hud",
   "layer": 18,
-  "notes": "Cutscene subtitles and sound captions at the bottom centre, over the game and under menus (docs/design/ACCESSIBILITY.md). On screen only while a line is said or a caption shows. State: subtitle_text (the line being said, absent when none), subtitle_speaker (who says it, absent when nobody), captions (rows: text, e.g. \"[A bell tolls, left]\"; at most 3, newest last), has_captions, subtitle_band (a dark band behind them: the Subtitle background setting). Sizes follow the Subtitle size setting (the theme's subtitle_line, speaker and caption roles).",
+  "notes": "Cutscene subtitles, skippable campaign narrator captions and sound captions at the bottom centre, over the game and under menus (docs/design/ACCESSIBILITY.md). On screen only while a line is said or a caption shows. State: subtitle_text (the line being said, absent when none), subtitle_speaker (who says it, absent when nobody), narrator_active (true while a skippable campaign narrator beat is playing), captions (rows: text, e.g. \"[A bell tolls, left]\"; at most 3, newest last), has_captions, subtitle_band (a dark band behind them: the Subtitle background setting). Sizes follow the Subtitle size setting (the theme's subtitle_line, speaker and caption roles).",
   "root": {
     "type": "box",
     "children": [
@@ -33,6 +33,17 @@
               { "type": "label", "text": "{subtitle_speaker}", "role": "speaker", "visible": "has_speaker" },
               { "type": "label", "text": "{subtitle_text}", "role": "subtitle_line", "text_align": "center", "wrap": true, "width": "fill" }
             ]
+          },
+          {
+            "type": "button",
+            "id": "skip_narrator",
+            "style": "compact",
+            "min_height": 44,
+            "text": "@narrator.skip",
+            "action": "skip_narrator",
+            "shortcut": "cancel",
+            "visible": "narrator_active",
+            "overlap_ok": true
           },
           {
             "type": "list",

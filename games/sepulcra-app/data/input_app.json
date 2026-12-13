@@ -25,6 +25,14 @@
         { "source": "Mouse.Middle+Mouse.Motion", "scale": [-0.0016, 0.0016] },
         { "source": "Touch.TwoFingerDrag", "scale": [-0.0016, 0.0016] }
       ]
-    }
+    },
+    { "name": "select_5", "kind": "button", "group": "build", "description": "Select the fifth stone.", "bindings": ["Key.6", "Key.Numpad6"] },
+    { "name": "select_6", "kind": "button", "group": "build", "description": "Select the sixth stone.", "bindings": ["Key.7", "Key.Numpad7"] },
+    { "name": "select_7", "kind": "button", "group": "build", "description": "Select the seventh stone.", "bindings": ["Key.8", "Key.Numpad8"] },
+    { "name": "select_8", "kind": "button", "group": "build", "description": "Select the eighth stone.", "bindings": ["Key.9", "Key.Numpad9"] },
+    { "name": "select_9", "kind": "button", "group": "build", "description": "Select the ninth stone.", "bindings": ["Key.0", "Key.Numpad0"] },
+    { "name": "select_next", "kind": "button", "group": "build", "description": "Cycle to the next stone or wall.", "bindings": ["Key.Tab"] },
+    { "name": "face_top", "kind": "button", "group": "play", "description": "Snap the camera to the top face.", "bindings": ["Key.T", "Key.PageUp", "Pad.LeftBumper+Pad.DpadUp"] },
+    { "name": "face_bottom", "kind": "button", "group": "play", "description": "Snap the camera to the bottom face.", "bindings": ["Key.V", "Key.PageDown", "Pad.LeftBumper+Pad.DpadDown"] }
   ]
 }

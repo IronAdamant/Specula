@@ -325,6 +325,11 @@ impl L10n {
     pub fn source_text(&self, said: &Said) -> String {
         render(&self.source, said, 0)
     }
+
+    /// Whether `key` exists in the source string table.
+    pub fn has_key(&self, key: &str) -> bool {
+        self.tables.iter().any(|t| t.source && t.entries.contains_key(key))
+    }
 }
 
 fn render(c: &Catalog, said: &Said, depth: u8) -> String {
@@ -357,13 +362,30 @@ fn render(c: &Catalog, said: &Said, depth: u8) -> String {
 
 /// The table keys the game's code shows (its screens' `@key` texts are read from the screens),
 /// for `l10n_check`'s unused and undefined checks: the fixed ones, and one per stone, enemy, prop
-/// and input action of the content.
+/// (across the current content and every registered built-in map) and input action.
 pub fn code_keys(content: &sepulcra::Content, actions: &[String]) -> Vec<String> {
     let mut keys: Vec<String> = CODE_KEYS.iter().map(|k| (*k).to_owned()).collect();
-    keys.extend(content.stones.iter().map(|s| format!("stone.{}.name", s.id)));
-    keys.extend(content.enemies.iter().map(|e| format!("enemy.{}.name", e.id)));
-    keys.extend(content.map.props.iter().map(|p| format!("prop.{}.what", p.name)));
+    let mut push_content = |c: &sepulcra::Content| {
+        for s in &c.stones {
+            keys.push(format!("stone.{}.name", s.id));
+            keys.push(format!("stone.{}.short", s.id));
+        }
+        for e in &c.enemies {
+            keys.push(format!("enemy.{}.name", e.id));
+        }
+        for p in &c.map.props {
+            keys.push(format!("prop.{}.what", p.name));
+        }
+    };
+    push_content(content);
+    for id in sepulcra::MapCatalog::map_ids() {
+        if let Some(c) = sepulcra::MapCatalog::load_builtin(id) {
+            push_content(&c);
+        }
+    }
     keys.extend(actions.iter().map(|a| format!("action.{a}")));
+    keys.sort();
+    keys.dedup();
     keys
 }
 
@@ -427,6 +449,14 @@ pub const CODE_KEYS: &[&str] = &[
     "caption.defeat",
     "caption.brazier_whoosh",
     "caption.ui_error",
+    "caption.gelu_freeze",
+    "caption.gelu_shatter",
+    "caption.fulmen_strike",
+    "caption.ventus_gust",
+    "caption.saxum_heave",
+    "caption.tumidus_burst",
+    "caption.sylva_ward",
+    "caption.root_ignite",
     "common.on",
     "common.off",
     "common.text",
@@ -442,9 +472,25 @@ pub const CODE_KEYS: &[&str] = &[
     "stone.role.area_slow",
     "stone.role.splash",
     "stone.role.anti_air",
+    "stone.role.frost",
+    "stone.role.lightning",
+    "stone.role.wind",
+    "stone.role.fire",
+    "stone.role.earth",
+    "stone.role.ward",
     "stone.detail.bolt",
     "stone.detail.lob",
     "stone.detail.pulse",
+    "stone.detail.frost",
+    "stone.detail.strike",
+    "stone.detail.gust",
+    "stone.detail.fire_lob",
+    "stone.detail.heave",
+    "stone.detail.ward",
+    "stone.tip",
+    "stone.gust_ready",
+    "stone.gust_recharging",
+    "radial.slot_detail",
     "stone.upgrade",
     "stone.fully_carved",
     "wall.name",
@@ -455,17 +501,29 @@ pub const CODE_KEYS: &[&str] = &[
     "threat.east",
     "threat.west",
     "threat.south",
+    "threat.bottom",
     "threat.air",
     "face.top",
     "face.north",
     "face.east",
     "face.south",
     "face.west",
+    "face.bottom",
     "hover.cell",
     "hover.stone",
     "hover.wall",
     "hover.rooted",
+    "hover.rooted_immune",
+    "hover.rooted_burning",
+    "hover.rooted_charred",
     "hover.prop",
+    "title.map_1",
+    "title.map_2",
+    "title.map_3",
+    "title.map_chosen",
+    "speaker.warden_elder",
+    "speaker.frost_herald",
+    "speaker.cinder_voice",
     "toast.wave_started",
     "toast.wave_started_early",
     "toast.wave_cleared",

@@ -20,9 +20,10 @@ fn recipes() -> Vec<(String, String)> {
 fn the_set_is_complete() {
     let names: Vec<String> = recipes().into_iter().map(|(n, _)| n).collect();
     for want in [
-        "bolt_fire", "bolt_hit", "pillar_pulse", "brazier_whoosh", "brazier_crackle_loop", "obelisk_zap", "stone_place", "upgrade_chime",
+        "bolt_fire", "bolt_hit", "boss_call", "pillar_pulse", "brazier_whoosh", "brazier_crackle_loop", "obelisk_zap", "stone_place", "upgrade_chime",
         "sell", "wall_place", "wall_hit", "wall_broken", "shambler_death", "runner_death", "wraith_death", "colossus_collapse",
         "tombstone_lost", "wave_start", "wave_cleared", "victory", "defeat", "ui_click", "ui_hover", "ui_error", "night_ambience",
+        "gelu_freeze", "gelu_shatter", "fulmen_strike", "ventus_gust", "saxum_heave", "tumidus_burst", "sylva_ward", "root_ignite",
     ] {
         assert!(names.iter().any(|n| n == want), "missing sound {want}");
     }

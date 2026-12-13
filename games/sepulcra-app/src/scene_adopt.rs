@@ -16,6 +16,11 @@ impl Scene {
         let map = &content.map;
         let geo = SlabGeo::new(map);
         let find = |world: &World, path: &str| world.find_path(path).map_err(|_| format!("the world has no {path}"));
+        let slab = find(world, "/slab")?;
+        let world_map = world.get(slab).and_then(|e| e.props.get("map")).and_then(Json::as_str);
+        if world_map != Some(map.name.as_str()) {
+            return Err(format!("the world holds map {world_map:?}, not {:?}", map.name));
+        }
         let units = find(world, "/units")?;
         let (stones_g, walls_g, roots_g, tombs_g) =
             (find(world, "/units/stones")?, find(world, "/units/walls")?, find(world, "/units/roots")?, find(world, "/units/tombstones")?);
@@ -39,7 +44,7 @@ impl Scene {
             let bucket = ((e.scale.y - 0.4) / 0.15).round().clamp(1.0, 4.0) as u8;
             walls.insert(cell, WallView { id, bucket });
         }
-        let roots: BTreeMap<CellId, u64> = by_cell(world, roots_g).into_iter().collect();
+        let roots: BTreeMap<CellId, (u64, RootVisual)> = by_cell(world, roots_g).into_iter().map(|(c, id)| (c, (id, state.root_visual(c)))).collect();
         // Tombstones in order, with where each stands upright (as build_tombstones placed it).
         let n = content.rules.tombstones.max(0) as usize;
         let [cx, _, cz] = map.graveyard_centre.to_f32();
@@ -68,7 +73,7 @@ impl Scene {
         let live = ents::transient_group(world, agent, "live", Layer::World, &["game", "transient"]);
         let (enemies_g, bolts_g, fx_g) = (sub(world, live, "enemies"), sub(world, live, "bolts"), sub(world, live, "fx"));
         // The map's props: the save's own entities (spawned only if the save predates them).
-        let props = crate::props::Props::build(world, agent, map, &geo);
+        let props = crate::props::Props::build(world, agent, map, &content.theme.props_style, &geo);
         let mut vfx = effects::Effects::new(world, agent, live);
         vfx.sync_stones(world, agent, state, &geo, &stones);
         let ui = ents::transient_group(world, agent, "cursor", Layer::Ui, &["ui"]);

@@ -104,7 +104,7 @@ pub struct SepulcraGame {
     /// When `frame` last ran (window frames follow ticks, so ticks needn't move things too).
     last_frame: Option<Instant>,
     /// The hovered cell and what stood there when its text was made.
-    hover_key: Option<(CellId, Option<Stone>, Option<Wall>)>,
+    hover_key: Option<(CellId, Option<Stone>, Option<Wall>, sepulcra::RootVisual)>,
     hover_said: Option<Said>,
     /// The player's language and the game's words ([`crate::l10n`]).
     pub(crate) l10n: crate::l10n::L10n,
@@ -343,6 +343,9 @@ impl SepulcraGame {
     /// build order.
     pub fn restart(&mut self, world: &mut GameWorld<'_>, agent: &str, content: Arc<Content>, seed: u64, autoplay: Option<(String, Player)>) {
         self.state = State::new(content, seed);
+        if self.selected.is_some_and(|i| usize::from(i) >= self.state.content().stones.len()) {
+            self.selected = Some(0);
+        }
         self.start_lex();
         self.journal.clear();
         self.autoplay = autoplay;
@@ -352,12 +355,32 @@ impl SepulcraGame {
         self.paused = false;
         self.modal_paused = false;
         self.inspect = None;
+        self.skip_narrator();
+        apply_theme(world, &self.state.content().theme);
+        self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.sfx.reset();
         for screen in ["pause", "victory", "defeat", "radial", "confirm"] {
             self.hud.show(screen, false);
         }
         self.rebuild(world, agent);
         self.say(ToastKind::Info, Said::new("toast.new_game").text("seed", seed.to_string()));
+    }
+
+    /// Switches the live map behind the title screen without dismissing the title.
+    pub(crate) fn restart_with_title_kept(&mut self, world: &mut GameWorld<'_>, agent: &str, content: Arc<Content>, seed: u64) {
+        self.state = State::new(content, seed);
+        self.selected = Some(0);
+        self.start_lex();
+        self.journal.clear();
+        self.autoplay = None;
+        self.events.clear();
+        self.pending.clear();
+        self.inspect = None;
+        self.skip_narrator();
+        apply_theme(world, &self.state.content().theme);
+        self.sfx.set_music_set(&self.state.content().theme.music_set);
+        self.sfx.reset();
+        self.rebuild(world, agent);
     }
 
     /// Replaces the state (a loaded replay) and rebuilds the scene.
@@ -376,17 +399,23 @@ impl SepulcraGame {
             };
         }
         self.state = state;
+        if self.selected.is_some_and(|i| usize::from(i) >= self.state.content().stones.len()) {
+            self.selected = Some(0);
+        }
         self.journal = journal;
         self.autoplay = None;
         self.events.clear();
         self.pending.clear();
         self.inspect = None;
+        apply_theme(world, &self.state.content().theme);
+        self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.rebuild(world, agent);
     }
 
     fn rebuild(&mut self, world: &mut GameWorld<'_>, agent: &str) {
         self.hover_key = None;
         let mut scene = Scene::build(world, agent, &self.state);
+        scene.set_reduced_motion(self.reduced_motion);
         scene.set_pace(world, self.pace());
         scene.sync(world, &self.state, &[], self.now);
         scene.animate(world, 1.0, self.now);
@@ -425,6 +454,7 @@ impl SepulcraGame {
 
     /// The pause menu (Escape, the pad's Start): pauses the game under it.
     pub(crate) fn open_menu(&mut self, world: &mut GameWorld<'_>) {
+        self.skip_narrator();
         if self.running() {
             self.set_paused(world, true);
             self.hud.show("pause", true);
@@ -502,7 +532,13 @@ impl SepulcraGame {
         let state = &self.state;
         let anchor = |c: CellId| geo.anchor(&content.map, c).0;
         let stone_at = |c: CellId| state.stone(c).map(|s| s.kind.0);
-        self.sfx.events(events, &content, self.now, &anchor, &stone_at);
+        let enemy_at = |id: u32| {
+            state.enemies().iter().find(|e| e.id == id).map(|e| {
+                let [x, y, z] = e.world_pos_f32();
+                Vec3::new(x, y, z)
+            })
+        };
+        self.sfx.events(events, &content, self.now, &anchor, &stone_at, &enemy_at);
     }
 
     pub(crate) fn content(&self) -> Arc<Content> {
@@ -762,6 +798,37 @@ impl SepulcraGame {
                 self.hud.show("victory", false);
                 self.hud.show("defeat", false);
             }
+            a if a.starts_with("select_slot:") || a.starts_with("build_slot:") => {
+                if let Some(i) = a.split_once(':').and_then(|(_, s)| s.parse::<u8>().ok()) {
+                    if usize::from(i) < content.stones.len() {
+                        self.selected = Some(i);
+                    }
+                }
+                if a.starts_with("build_slot:") {
+                    self.hud.show("radial", false);
+                    if let Some(cell) = self.radial_cell.take() {
+                        if self.state.stone(cell).is_none() && self.state.wall(cell).is_none() {
+                            let cmd = self.build_command(cell);
+                            self.try_command(world, cmd);
+                        }
+                    }
+                }
+                self.inspect = None;
+            }
+            a if a.starts_with("snap_face:") => {
+                let face = match a.split_once(':').map_or("", |(_, f)| f) {
+                    "top" => Some(Face::Top),
+                    "north" => Some(Face::North),
+                    "east" => Some(Face::East),
+                    "south" => Some(Face::South),
+                    "west" => Some(Face::West),
+                    "bottom" => Some(Face::Bottom),
+                    _ => None,
+                };
+                if let Some(f) = face {
+                    self.controls.orbit.snap_face(f, content.map.has_bottom());
+                }
+            }
             a if a.starts_with("select:") || a.starts_with("build:") => {
                 let icon = a.split_once(':').map_or("", |(_, i)| i);
                 self.selected = if icon == "wall" { None } else { stone_of(icon).or(self.selected) };
@@ -790,8 +857,14 @@ impl SepulcraGame {
             Said::new("hover.stone").said("cell", at).said("stone", hud::stone_name(content, s.kind.0, s.tier))
         } else if let Some(w) = self.state.wall(cell) {
             Said::new("hover.wall").said("cell", at).int("hp", w.hp / 1000).int("max_hp", w.max_hp / 1000)
-        } else if self.state.is_rooted(cell) {
-            Said::new("hover.rooted").said("cell", at)
+        } else if self.state.root_visual(cell) != sepulcra::RootVisual::None {
+            let key = match self.state.root_visual(cell) {
+                sepulcra::RootVisual::Immune => "hover.rooted_immune",
+                sepulcra::RootVisual::Burning => "hover.rooted_burning",
+                sepulcra::RootVisual::Charred => "hover.rooted_charred",
+                sepulcra::RootVisual::Normal | sepulcra::RootVisual::None => "hover.rooted",
+            };
+            Said::new(key).said("cell", at)
         } else if let Some(p) = map.blocking_prop(cell).and_then(|i| map.props.get(usize::from(i))) {
             Said::new("hover.prop").said("cell", at).key("prop", format!("prop.{}.what", p.name))
         } else {
@@ -842,7 +915,7 @@ impl SepulcraGame {
             };
             scene.show_range(world, &self.state, ring);
         }
-        let key = (cell, self.state.stone(cell).copied(), self.state.wall(cell).copied());
+        let key = (cell, self.state.stone(cell).copied(), self.state.wall(cell).copied(), self.state.root_visual(cell));
         if self.hover_key != Some(key) {
             self.hover_key = Some(key);
             self.hover_said = Some(self.hover_said(cell));
@@ -863,11 +936,14 @@ impl SepulcraGame {
         let inspect = self.inspect.and_then(|cell| {
             if let Some(st) = s.stone(cell) {
                 let def = content.stone(st.kind);
+                let ready_in_s = matches!(def.attack, sepulcra::content::Attack::Gust)
+                    .then(|| st.ready_at.saturating_sub(s.tick()) as f32 / TICK_HZ as f32);
                 Some(Inspect::Stone {
                     kind: st.kind.0,
                     tier: st.tier,
                     upgrade: def.tiers.get(usize::from(st.tier) + 1).map(|t| t.cost),
                     refund: st.invested * content.rules.refund_percent / 100,
+                    ready_in_s,
                 })
             } else {
                 s.wall(cell).map(|w| Inspect::Wall { hp: w.hp, max_hp: w.max_hp, refund: (w.cost as i64 * i64::from(content.rules.refund_percent) / 100 * i64::from(w.hp) / i64::from(w.max_hp.max(1))) as i32 })
@@ -876,6 +952,20 @@ impl SepulcraGame {
         let running = self.running();
         let next = s.next_wave_tick().filter(|_| running);
         let left = next.map(|t| t.saturating_sub(s.tick()));
+        let mut face_threats = [0usize; 6];
+        for e in s.enemies() {
+            let idx = match e.face(&content) {
+                Some(Face::Top) | None => 0,
+                Some(Face::North) => 1,
+                Some(Face::East) => 2,
+                Some(Face::South) => 3,
+                Some(Face::West) => 4,
+                Some(Face::Bottom) => 5,
+            };
+            face_threats[idx] += 1;
+        }
+        let has_bottom = content.map.has_bottom();
+        let camera_face = self.controls.orbit.current_face(has_bottom);
         let info = HudInfo {
             content: &content,
             wave: s.wave(),
@@ -895,6 +985,10 @@ impl SepulcraGame {
             volume: self.volume,
             reduced_motion: self.reduced_motion,
             glyph_style: GLYPHS[self.glyphs].0,
+            has_bottom,
+            camera_face,
+            face_threats,
+            now: self.now,
         };
         hud::fill(&mut self.hud.state, &info, &mut self.hud_texts);
         hud::fill_scale(&mut self.hud.state, self.hud.user_scale);
@@ -924,9 +1018,15 @@ impl SepulcraGame {
     }
 
     /// Where the dead are, by face: the centre of each group and how many.
-    fn threat_groups(&self) -> [(&'static str, Vec3, usize); 5] {
-        let mut acc: [(&'static str, Vec3, usize); 5] =
-            [("threat.north", Vec3::ZERO, 0), ("threat.east", Vec3::ZERO, 0), ("threat.west", Vec3::ZERO, 0), ("threat.south", Vec3::ZERO, 0), ("threat.air", Vec3::ZERO, 0)];
+    fn threat_groups(&self) -> [(&'static str, Vec3, usize); 6] {
+        let mut acc: [(&'static str, Vec3, usize); 6] = [
+            ("threat.north", Vec3::ZERO, 0),
+            ("threat.east", Vec3::ZERO, 0),
+            ("threat.west", Vec3::ZERO, 0),
+            ("threat.south", Vec3::ZERO, 0),
+            ("threat.air", Vec3::ZERO, 0),
+            ("threat.bottom", Vec3::ZERO, 0),
+        ];
         let content = self.state.content();
         let half = content.map.half_z as f32 / 1000.0;
         for e in self.state.enemies() {
@@ -937,6 +1037,8 @@ impl SepulcraGame {
                 (Some(Face::North), _) => 0,
                 (Some(Face::East), _) => 1,
                 (Some(Face::West), _) => 2,
+                (Some(Face::South), _) => 3,
+                (Some(Face::Bottom), _) => 5,
                 // On the top face: only the gorge mouths along the south rim count as a front.
                 (Some(Face::Top), _) if z > half - 4.0 => 3,
                 _ => continue,
@@ -961,7 +1063,16 @@ impl SepulcraGame {
 
     fn status_core(&self) -> Json {
         let s = &self.state;
+        let (mut roots_immune, mut roots_burning) = (0usize, 0usize);
+        for cell in s.content().map.cells() {
+            match s.root_visual(cell.id) {
+                sepulcra::RootVisual::Immune => roots_immune += 1,
+                sepulcra::RootVisual::Burning => roots_burning += 1,
+                sepulcra::RootVisual::Normal | sepulcra::RootVisual::Charred | sepulcra::RootVisual::None => {}
+            }
+        }
         Json::obj([
+            ("map_id", Json::from(s.content().theme.id.as_str())),
             ("seed", Json::from(s.seed().to_string())),
             ("wave", Json::from(u32::from(s.wave()))),
             ("waves_total", Json::from(u32::from(s.waves_total()))),
@@ -970,6 +1081,8 @@ impl SepulcraGame {
             ("outcome", Json::from(outcome_name(self.outcome()))),
             ("tick", Json::from(s.tick())),
             ("enemies", Json::from(s.enemies().len())),
+            ("roots_immune", Json::from(roots_immune)),
+            ("roots_burning", Json::from(roots_burning)),
             ("paused", Json::from(self.paused)),
             ("speed", Json::from(self.speed)),
             ("cutscene", self.cutscene.to_json()),
@@ -1022,13 +1135,106 @@ impl SepulcraGame {
         Ok(action)
     }
 
-    /// Braziers' flames into `fire_buf`, for their crackle.
+    /// Braziers' and fire cairns' flames into `fire_buf`, for their crackle.
     fn fires(&mut self) {
         self.fire_buf.clear();
         let content = self.state.content();
         let Some(scene) = &self.scene else { return };
-        let fires = self.state.stones().filter(|(_, s)| content.stone(s.kind).id == "brazier");
-        self.fire_buf.extend(fires.map(|(c, _)| (c, scene.geo.anchor(&content.map, c).0 + Vec3::new(0.0, 1.8, 0.0))));
+        let fires = self.state.stones().filter(|(_, s)| matches!(content.stone(s.kind).id.as_str(), "brazier" | "volcanic_brazier" | "rogus"));
+        self.fire_buf.extend(fires.map(|(c, _)| {
+            let (p, n) = scene.geo.anchor(&content.map, c);
+            (c, p + n * 1.8)
+        }));
+    }
+
+    /// Active scene's WCAG 2.3.1 flash governor (for tests).
+    pub fn flash_governor(&self) -> Option<&specula_scintilla::vigil::EffectGovernor> {
+        self.scene.as_ref().map(|s| s.flash_governor())
+    }
+
+    /// Active controls (for tests verifying 6-face orbit pitch & face snapping).
+    pub fn controls_mut(&mut self) -> &mut Controls {
+        &mut self.controls
+    }
+
+    /// Active music set id (e.g. `sepulcra_map1`, `sepulcra_map2_frost`, `sepulcra_map3_volcano`).
+    pub fn sfx_music_set_id(&self) -> &str {
+        self.sfx.music_set_id()
+    }
+}
+
+/// Applies a map's data-driven [`sepulcra::BiomeTheme`] lighting, sky, fog, grading and wind to
+/// `world`. Map 1 (`theme.id == "map_1"`) delegates directly to [`night`] so Map 1's classic look
+/// stays 100% identical.
+pub fn apply_theme(world: &mut GameWorld<'_>, theme: &sepulcra::BiomeTheme) {
+    if theme.id == "map_1" {
+        night(world);
+        return;
+    }
+    let raw = Vec3::new(theme.sky.light_dir[0], theme.sky.light_dir[1], theme.sky.light_dir[2]);
+    let dir = if raw.length() < 1e-6 { Vec3::new(0.75, 0.5, 0.433_012_7) } else { raw.normalize() };
+    let patch = EnvPatch {
+        sun_direction: Some(dir),
+        sun_color: Some(theme.sky.light_color),
+        sun_intensity: Some(theme.sky.light_intensity),
+        ambient_color: Some(theme.ambient.color),
+        ambient_intensity: Some(theme.ambient.intensity),
+        exposure: Some(theme.grade.exposure),
+        tonemap: Some(true),
+        background: Some(theme.sky.top),
+        shadow: Some(ShadowPatch { enabled: Some(true), distance: Some(120.0), softness: Some(1.5), ..Default::default() }),
+        bloom: Some(BloomPatch { enabled: Some(true), threshold: Some(theme.grade.bloom_threshold), intensity: Some(theme.grade.bloom), ..Default::default() }),
+        fxaa: Some(true),
+        sky: Some(SkyPatch {
+            enabled: Some(true),
+            zenith: Some(theme.sky.top),
+            horizon: Some(theme.sky.horizon),
+            ground: Some(theme.sky.void),
+            ..Default::default()
+        }),
+        fog: Some(FogPatch {
+            enabled: Some(true),
+            color: Some(theme.fog.color),
+            density: Some(theme.fog.density),
+            falloff: Some(theme.fog.falloff),
+            height: Some(theme.fog.start_y),
+            sun_scatter: Some(theme.fog.sun_scatter),
+            ..Default::default()
+        }),
+        grading: Some(GradingPatch {
+            fields: GradingFields {
+                enabled: Some(true),
+                saturation: Some(theme.grade.saturation),
+                vibrance: Some(theme.grade.vibrance.clamp(-1.0, 1.0)),
+                lift: Some(theme.grade.lift),
+                gain: Some(theme.grade.gain),
+                vignette: Some(theme.grade.vignette),
+                vignette_radius: Some(0.55),
+                ..Default::default()
+            },
+            lut: None,
+        }),
+        ssao: Some(SsaoPatch {
+            enabled: Some(true),
+            radius: Some(0.6),
+            intensity: Some(1.0),
+            samples: Some(8),
+            resolution: Some(0.5),
+        }),
+        wind: Some(WindPatch {
+            strength: Some(crate::grass::WIND.0),
+            frequency: Some(crate::grass::WIND.1),
+            gust: Some(crate::grass::WIND.2),
+            fade_start: Some(crate::grass::FADE_START),
+            fade_end: Some(crate::grass::FADE_END),
+            shadow_end: Some(crate::grass::SHADOW_END),
+            ..Default::default()
+        }),
+        physics: None,
+        wind_history: None,
+    };
+    if let Err(e) = world.set_env(&patch) {
+        specula_core::trace_event!(&specula::trace_sink::ENGINE, Warn, "sepulcra.biome_lighting", theme = theme.id.as_str(), error = e.to_string().as_str());
     }
 }
 
@@ -1215,6 +1421,12 @@ impl Game for SepulcraGame {
                 let l = it.next().ok_or("--locale needs a value (en, de, qps-ploc...)")?;
                 specula_lingua::Locale::parse(l).map_err(|e| format!("--locale: {}", e.message))?;
                 self.locale_arg = Some(l.clone());
+            } else if a == "--map" {
+                let id = it.next().ok_or("--map needs a value (map_1, map_2 or map_3)")?;
+                let content = sepulcra::MapCatalog::load_builtin(id)
+                    .ok_or_else(|| format!("unknown --map {id:?} (valid: {})", sepulcra::MapCatalog::map_ids().join(", ")))?;
+                let seed = self.seed_arg.unwrap_or_else(|| self.state.seed());
+                self.state = State::new(Arc::new(content), seed);
             } else if a == "--rules" {
                 match it.next().map(String::as_str) {
                     Some("lex") => self.rules_lex = true,
@@ -1346,7 +1558,7 @@ impl Game for SepulcraGame {
     }
 
     fn start(&mut self, ctx: &mut Ctx) {
-        night(&mut ctx.world);
+        apply_theme(&mut ctx.world, &self.state.content().theme);
         // Screens and sounds from the assets folder (agents edit them there), else the built-in
         // copies.
         let assets = self.assets.clone().unwrap_or_else(SepulcraGame::default_assets);
@@ -1363,10 +1575,11 @@ impl Game for SepulcraGame {
         self.autosave_on = self.shell.settings.autosave.unwrap_or(ctx.windowed);
         // Sound and music through the engine's audio: off headless unless the engine was started
         // with `--audio null` (then agents hear a headless run too), never with `--mute`.
+        let music_set = self.state.content().theme.music_set.clone();
         self.sfx = match (&self.engine_audio, self.mute) {
             (_, true) => Sfx::off("muted (--mute)"),
             (None, false) => Sfx::off("no engine audio"),
-            (Some(a), false) => Sfx::start(Arc::clone(a), Some(assets.clone())),
+            (Some(a), false) => Sfx::start_with_set(Arc::clone(a), Some(assets.clone()), &music_set),
         };
         self.sfx.set_volume(self.volume);
         self.rebuild(&mut ctx.world, ctx.agent);
@@ -1412,6 +1625,9 @@ impl Game for SepulcraGame {
         self.messages(&events);
         if events.iter().any(|e| matches!(e, Event::Won)) {
             self.cutscene.victory(ctx.windowed);
+            if ctx.windowed {
+                self.trigger_story_beat("ending_wardens_triumph");
+            }
         }
         // The rotating autosave as a wave starts (the save holds this tick, wave and all).
         if let Some(wave) = wave_started(&events[from_steps..]) {

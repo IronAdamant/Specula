@@ -34,6 +34,10 @@ const CAPTION_MERGE_S: f32 = 2.0;
 const MAX_PLAYS_READ: usize = 64;
 /// The caption table: sound name → words.
 const CAPTIONS: &str = include_str!("../../sepulcra/assets/captions.json");
+/// The three-slab campaign story (`specula.story.v1`, `assets/story/campaign.story.json`).
+const CAMPAIGN_STORY: &str = include_str!("../../sepulcra/assets/story/campaign.story.json");
+/// Most bytes read from disk for the campaign story at start-up.
+const MAX_STORY_FILE: u64 = 256 << 10;
 /// Most caption table entries read.
 const MAX_CAPTION_ENTRIES: usize = 256;
 /// The actions the camera-drag setting switches between hold and toggle.
@@ -49,6 +53,19 @@ pub const MAX_BINDS: usize = 16;
 /// apart each colour theme keeps them for the deficiency it is for.
 pub const MEANING_PAIRS: [(&str, &str); 3] = [("rune", "grave"), ("rune", "fire"), ("grave", "fire")];
 pub const MIN_MEANING_DELTA_E: f32 = 30.0;
+
+/// One queued line from `campaign.story.json` for the optional narrator caption banner + babble.
+#[derive(Clone, Debug)]
+pub(crate) struct NarratorLine {
+    pub speaker_id: String,
+    pub speaker_name: Said,
+    pub line_key: String,
+    pub text: Said,
+    pub raw_text: String,
+    pub voice: Option<String>,
+    pub manner: String,
+    pub duration_s: f32,
+}
 
 /// The shell's state (one field of the game).
 #[derive(Default)]
@@ -77,6 +94,16 @@ pub(crate) struct Shell {
     pub rebind_status: Option<Said>,
     /// The subtitle line on screen: (text, speaker, until).
     subtitle: Option<(Said, Option<Said>, f32)>,
+    /// Parsed `campaign.story.json` (`specula.story.v1`), loaded once at start.
+    pub story: Option<specula_fabula::Story>,
+    /// Remaining lines of the active narrator beat.
+    narrator_queue: std::collections::VecDeque<NarratorLine>,
+    /// Whether `subtitle` is currently showing a skippable campaign narrator beat.
+    pub narrator_active: bool,
+    /// Total campaign narrator beats triggered this session (for tests / `play_state`).
+    pub narrator_beats_shown: u32,
+    /// Total deterministic narrator babble clips dispatched while unmuted (for tests).
+    pub babble_spoken: u32,
     /// Captions on screen: (sound, what it says once, until, count).
     captions: std::collections::VecDeque<(String, Said, f32, u32)>,
     /// The audio log's cursor, and scratch for reading it.
@@ -100,7 +127,7 @@ pub(crate) struct Shell {
     menu_was_open: bool,
     /// Bumped when the settings or the display change: the screens' words are made again.
     rev: u64,
-    texts_key: Option<(u64, specula_ui::Display, u32, usize, Option<super::saves::Slot>)>,
+    texts_key: Option<(u64, specula_ui::Display, u32, usize, Option<super::saves::Slot>, u64)>,
     texts: Vec<(String, Said)>,
     flags: Vec<(String, bool)>,
 }
@@ -260,6 +287,9 @@ impl SepulcraGame {
         self.volume = s.volume();
         self.sfx.set_volume(self.volume);
         self.reduced_motion = s.reduced_motion;
+        if let Some(scene) = &mut self.scene {
+            scene.set_reduced_motion(self.reduced_motion);
+        }
         if let Some(a) = s.autosave {
             self.autosave_on = a;
         }
@@ -397,6 +427,14 @@ impl SepulcraGame {
             }
             "title_start" => self.close_title(world, agent, false),
             "title_continue" => self.close_title(world, agent, true),
+            "select_map" => {
+                if let Some(content) = sepulcra::MapCatalog::load_builtin(arg) {
+                    let seed = self.state.seed();
+                    self.restart_with_title_kept(world, agent, Arc::new(content), seed);
+                    self.shell.rev += 1;
+                }
+            }
+            "skip_narrator" => self.skip_narrator(),
             "quit_game" => {
                 if self.shell.human {
                     self.shell.quit = true;
@@ -424,13 +462,20 @@ impl SepulcraGame {
     pub(crate) fn shell_start(&mut self, windowed: bool) {
         self.shell.caption_table = caption_table(CAPTIONS).unwrap_or_default();
         if let Some(dir) = &self.assets {
-            // Start-up only (like the screens and sounds), at most 64 KiB.
-            let small = std::fs::metadata(dir.join("captions.json")).is_ok_and(|m| m.len() <= 64 << 10);
-            if let Some(t) = small.then(|| std::fs::read_to_string(dir.join("captions.json")).ok()).flatten() {
+            if let Some(t) = read_startup_asset(&dir.join("captions.json"), 64 << 10) {
                 match caption_table(&t) {
                     Ok(c) => self.shell.caption_table = c,
                     Err(e) => self.shell.problems.push(e),
                 }
+            }
+        }
+        let story_text = self.assets.as_ref().and_then(|dir| read_startup_asset(&dir.join("story").join("campaign.story.json"), MAX_STORY_FILE));
+        let story_src = story_text.as_deref().unwrap_or(CAMPAIGN_STORY);
+        match specula_fabula::Story::parse("assets/story/campaign.story.json", story_src) {
+            Ok(story) => self.shell.story = Some(story),
+            Err(probs) => {
+                let first = probs.first().map_or("invalid story", |p| p.message.as_str());
+                self.shell.problems.push(format!("campaign.story.json: {first}"));
             }
         }
         self.apply_settings();
@@ -470,6 +515,10 @@ impl SepulcraGame {
         self.hud.show("hud", true);
         if !resume {
             self.cutscene.intro(true, self.reduced_motion);
+            let beat = self.state.content().theme.story_beat.clone();
+            if !beat.is_empty() {
+                self.trigger_story_beat(&beat);
+            }
         }
     }
 
@@ -479,7 +528,9 @@ impl SepulcraGame {
         if !self.shell.title {
             return;
         }
-        let on_title = pressing.is_some_and(|id| ["start", "title_continue", "title_settings", "title_controls", "quit_game"].contains(&id))
+        let on_title = pressing.is_some_and(|id| {
+            ["start", "title_continue", "title_settings", "title_controls", "quit_game", "title_map_1", "title_map_2", "title_map_3"].contains(&id)
+        })
             || self.hud.visible("settings")
             || self.hud.visible("controls")
             || self.hud.visible("access")
@@ -657,7 +708,99 @@ impl SepulcraGame {
     /// start with `@` (the player's language), else shown as written.
     pub(crate) fn shell_subtitle(&mut self, line: &specula_tempus::Line) {
         let until = self.now + line.duration.clamp(0.0, 60.0) as f32;
+        self.shell.narrator_queue.clear();
+        self.shell.narrator_active = false;
         self.shell.subtitle = Some((subtitle_words(&line.text, 240), line.speaker.as_ref().map(|s| subtitle_words(s, 40)), until));
+    }
+
+    /// Triggers an optional, skippable campaign narrator beat from `campaign.story.json`
+    /// (respecting `subtitles`/`captions` and `mute`, synthesizing deterministic `babble`
+    /// voice when unmuted; presentation-only, zero impact on `State::hash`).
+    pub fn trigger_story_beat(&mut self, beat_id: &str) -> bool {
+        let Some(story) = self.shell.story.clone() else { return false };
+        let norm = beat_id
+            .replace("map_1_", "map1_")
+            .replace("map_2_", "map2_")
+            .replace("map_3_", "map3_");
+        let Some(beat) = story
+            .beats
+            .get(beat_id)
+            .or_else(|| story.beats.get(norm.as_str()))
+            .or_else(|| beat_id.is_empty().then(|| story.beats.get(&story.start)).flatten())
+        else {
+            return false;
+        };
+        if beat.lines.is_empty() {
+            return false;
+        }
+        self.shell.narrator_queue.clear();
+        for cap in &beat.lines {
+            let sp_id = cap.speaker.as_deref().or(beat.speaker.as_deref()).unwrap_or("warden_elder");
+            let sp = story.speakers.get(sp_id);
+            let speaker_name = match sp {
+                Some(s) if self.l10n.has_key(&s.name.key) => Said::new(&s.name.key),
+                Some(s) => Said::new("common.text").text("text", s.name.text.chars().take(40).collect::<String>()),
+                None => Said::new("speaker.warden"),
+            };
+            let text = if self.l10n.has_key(&cap.line.key) {
+                Said::new(&cap.line.key)
+            } else {
+                Said::new("common.text").text("text", cap.line.text.chars().take(240).collect::<String>())
+            };
+            let manner = story.effective_manner(beat, cap).to_owned();
+            let duration_s = (cap.line.text.len() as f32 * 0.055).clamp(3.2, 7.5);
+            self.shell.narrator_queue.push_back(NarratorLine {
+                speaker_id: sp_id.to_owned(),
+                speaker_name,
+                line_key: cap.line.key.clone(),
+                text,
+                raw_text: cap.line.text.clone(),
+                voice: sp.and_then(|s| s.voice.clone()),
+                manner,
+                duration_s,
+            });
+        }
+        self.shell.narrator_beats_shown += 1;
+        self.advance_narrator();
+        true
+    }
+
+    /// Shows the next queued campaign narrator line (and dispatches deterministic babble when unmuted).
+    fn advance_narrator(&mut self) {
+        let Some(next) = self.shell.narrator_queue.pop_front() else {
+            self.shell.narrator_active = false;
+            return;
+        };
+        self.shell.narrator_active = true;
+        self.shell.subtitle = Some((next.text, Some(next.speaker_name), self.now + next.duration_s));
+        if !self.mute && self.volume > 0.0 && self.sfx.enabled() {
+            self.sfx.speak_babble(next.speaker_id, next.line_key, next.raw_text, next.voice, next.manner);
+            self.shell.babble_spoken += 1;
+        }
+    }
+
+    /// Dismisses any active campaign narrator caption banner immediately.
+    pub fn skip_narrator(&mut self) {
+        self.shell.narrator_queue.clear();
+        if self.shell.narrator_active {
+            self.shell.narrator_active = false;
+            self.shell.subtitle = None;
+        }
+    }
+
+    /// Whether `campaign.story.json` parsed cleanly via `specula-fabula`.
+    pub fn campaign_story_loaded(&self) -> bool {
+        self.shell.story.is_some()
+    }
+
+    /// Number of deterministic babble clips triggered for campaign narrator beats.
+    pub fn narrator_babble_count(&self) -> u32 {
+        self.shell.babble_spoken
+    }
+
+    /// Whether a skippable narrator caption banner is currently active.
+    pub fn narrator_active(&self) -> bool {
+        self.shell.narrator_active
     }
 
     /// Captions for what played since the last frame (the engine's audio log).
@@ -698,7 +841,14 @@ impl SepulcraGame {
     /// The settings screens' words, made again only when what they show changed (the settings,
     /// the display, the save list), so a warm frame allocates nothing.
     fn shell_texts(&mut self) {
-        let key = (self.shell.rev, self.hud.display(), self.hud.user_scale.to_bits(), self.slots.len(), self.slots.first().map(|x| x.slot));
+        let key = (
+            self.shell.rev,
+            self.hud.display(),
+            self.hud.user_scale.to_bits(),
+            self.slots.len(),
+            self.slots.first().map(|x| x.slot),
+            self.state.content().hash,
+        );
         if self.shell.texts_key == Some(key) {
             return;
         }
@@ -754,6 +904,14 @@ impl SepulcraGame {
             });
         }
         flags.push(("subtitle_band".into(), s.subtitle_background));
+        let cur_map = self.state.content().theme.id.as_str();
+        for (id, key, label_key) in [("map_1", "title_map_1", "title.map_1"), ("map_2", "title_map_2", "title.map_2"), ("map_3", "title_map_3", "title.map_3")] {
+            if cur_map == id {
+                put(key, Said::new("title.map_chosen").key("map", label_key));
+            } else {
+                put(key, Said::new(label_key));
+            }
+        }
         self.shell.texts = texts;
         self.shell.flags = flags;
     }
@@ -777,19 +935,24 @@ impl SepulcraGame {
                 st.set_str("rebind_status", "");
             }
         }
-        // Subtitles and captions.
+        // Subtitles, campaign narrator lines and sound captions.
         let now = self.now;
         if self.shell.subtitle.as_ref().is_some_and(|x| x.2 < now) {
             self.shell.subtitle = None;
+            if self.shell.narrator_active {
+                self.advance_narrator();
+            }
         }
         while self.shell.captions.front().is_some_and(|c| c.2 < now) {
             self.shell.captions.pop_front();
         }
         let (subtitles, captions) = (self.shell.settings.subtitles, self.shell.settings.captions);
+        let show_sub = if self.shell.narrator_active { subtitles || captions } else { subtitles };
         let st = &mut self.hud.state;
         // (The line before this one may have had a speaker: say whether this one does.)
-        st.set_bool("has_speaker", subtitles && self.shell.subtitle.as_ref().is_some_and(|x| x.1.is_some()));
-        if let (true, Some((text, speaker, _))) = (subtitles, &self.shell.subtitle) {
+        st.set_bool("has_speaker", show_sub && self.shell.subtitle.as_ref().is_some_and(|x| x.1.is_some()));
+        st.set_bool("narrator_active", show_sub && self.shell.narrator_active && self.shell.subtitle.is_some());
+        if let (true, Some((text, speaker, _))) = (show_sub, &self.shell.subtitle) {
             crate::l10n::put(st, "subtitle_text", text);
             if let Some(sp) = speaker {
                 crate::l10n::put(st, "subtitle_speaker", sp);
@@ -812,7 +975,7 @@ impl SepulcraGame {
         self.hud.state.set_bool("has_captions", any);
         // The subtitles screen shows only while it has a line or a caption (it never sits over
         // the HUD empty, and menus stay the top screen).
-        let want = any || (subtitles && self.shell.subtitle.is_some());
+        let want = any || (show_sub && self.shell.subtitle.is_some());
         if self.hud.visible("subtitles") != want {
             self.hud.show("subtitles", want);
         }
@@ -1021,6 +1184,12 @@ impl SepulcraGame {
         }
         Ok(out)
     }
+}
+
+/// Bounded start-up read for small shell assets (`captions.json`, `campaign.story.json`).
+fn read_startup_asset(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= max_bytes);
+    small.then(|| std::fs::read_to_string(path).ok()).flatten()
 }
 
 #[cfg(test)]

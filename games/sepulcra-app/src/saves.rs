@@ -78,13 +78,36 @@ pub(crate) fn parse_saved(content: &Arc<Content>, data: &[u8]) -> Result<Loaded,
     if version == 0 || version > SECTION_VERSION {
         return Err(format!("game section version {version}; this build reads 1..={SECTION_VERSION}"));
     }
-    let state = State::from_bytes(Arc::clone(content), r.blob("state", MAX_STATE_BYTES).map_err(bad)?).map_err(|e| e.to_string())?;
+    let state_blob = r.blob("state", MAX_STATE_BYTES).map_err(bad)?;
+    let (state, active_content) = match State::from_bytes(Arc::clone(content), state_blob) {
+        Ok(s) => (s, Arc::clone(content)),
+        Err(first_err) => {
+            // When running a built-in campaign map, allow loading saves from another built-in
+            // map (map_1 / map_2 / map_3); custom/modded content still refuses mismatched hashes.
+            let builtins: Vec<Content> = sepulcra::MapCatalog::map_ids()
+                .iter()
+                .filter_map(|id| sepulcra::MapCatalog::load_builtin(id))
+                .collect();
+            let host_is_builtin = builtins.iter().any(|c| c.hash == content.hash);
+            let mut found = None;
+            if host_is_builtin {
+                for c in builtins {
+                    let arc = Arc::new(c);
+                    if let Ok(s) = State::from_bytes(Arc::clone(&arc), state_blob) {
+                        found = Some((s, arc));
+                        break;
+                    }
+                }
+            }
+            found.ok_or_else(|| first_err.to_string())?
+        }
+    };
     let rec = r.str("recording", MAX_RECORDING_BYTES).map_err(bad)?;
-    let journal = Recording::from_json(&rec, content, "save").map_err(|e| format!("the run's recording: {e}"))?.journal;
+    let journal = Recording::from_json(&rec, &active_content, "save").map_err(|e| format!("the run's recording: {e}"))?.journal;
     let autoplay = if r.bool("autoplay").map_err(bad)? {
         let name = r.str("autoplay.name", 256).map_err(bad)?;
         let text = r.str("autoplay.script", 1 << 20).map_err(bad)?;
-        let script = Script::parse(&text, content, "save").map_err(|e| format!("the build order being followed: {e}"))?;
+        let script = Script::parse(&text, &active_content, "save").map_err(|e| format!("the build order being followed: {e}"))?;
         let at = r.u64("autoplay.next").map_err(bad)? as usize;
         Some((name, Player::resume(script, at)))
     } else {
@@ -196,6 +219,9 @@ impl SepulcraGame {
             lex.check(&l.state);
         }
         self.state = l.state;
+        if self.selected.is_some_and(|i| usize::from(i) >= self.state.content().stones.len()) {
+            self.selected = Some(0);
+        }
         self.journal = l.journal;
         self.autoplay = l.autoplay;
         self.paused = l.paused;
@@ -210,6 +236,8 @@ impl SepulcraGame {
         self.radial_cell = None;
         self.confirm = None;
         self.hover_key = None;
+        apply_theme(world, &self.state.content().theme);
+        self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.sfx.reset();
         for screen in ["victory", "defeat", "radial", "confirm"] {
             self.hud.show(screen, false);
@@ -226,6 +254,7 @@ impl SepulcraGame {
                 Scene::build(world, agent, &self.state)
             }
         };
+        scene.set_reduced_motion(self.reduced_motion);
         scene.set_pace(world, self.pace());
         scene.sync(world, &self.state, &[], self.now);
         scene.animate(world, 1.0, self.now);

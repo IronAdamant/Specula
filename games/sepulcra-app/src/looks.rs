@@ -6,6 +6,8 @@
 //! Models are in metres, with the origin where the thing stands (feet, base), +Y up and +Z
 //! forward (the way an enemy walks). Gameplay pieces are a little oversized, per the style bible.
 
+use sepulcra::map::Face;
+use sepulcra::theme::{BiomeTheme, ProjectileShape};
 use specula::world::{LightSpec, Look, ModelSpec, Profile, Shape};
 use specula_core::math::Vec3;
 use specula_gpu::{Material, Surface};
@@ -161,6 +163,18 @@ pub fn projectile_model(kind: &str) -> Part {
     }
 }
 
+/// Theme-driven projectile visual for `kind`, falling back to [`projectile_model`].
+pub fn projectile_model_for(theme: &BiomeTheme, kind: &str) -> Part {
+    match theme.stones.get(kind) {
+        Some(vis) => match vis.projectile_shape {
+            ProjectileShape::Orb => Part::sphere("bolt", Vec3::ZERO, s(0.42), vis.projectile_color).glow(4.0),
+            ProjectileShape::Needle => Part::cube("bolt", Vec3::ZERO, v(0.12, 0.12, 1.1), vis.projectile_color).glow(4.0),
+            ProjectileShape::Bolt | ProjectileShape::None => Part::cube("bolt", Vec3::ZERO, v(0.16, 0.16, 0.7), vis.projectile_color).glow(3.5),
+        },
+        None => projectile_model(kind),
+    }
+}
+
 /// The recipe of a stone kind (its id in `stones.json`), carved to `tier` 0..=2.
 pub fn stone_spec(kind: &str, tier: u8) -> ModelSpec {
     let recipe = match kind {
@@ -170,6 +184,14 @@ pub fn stone_spec(kind: &str, tier: u8) -> ModelSpec {
         _ => "recipes/warding_stone.json",
     };
     ModelSpec::new(recipe).with_param("tier", f64::from(tier.min(2)) + 1.0)
+}
+
+/// Theme-driven recipe for stone `kind` at `tier` 0..=2.
+pub fn stone_spec_for(theme: &BiomeTheme, kind: &str, tier: u8) -> ModelSpec {
+    match theme.stones.get(kind) {
+        Some(vis) => ModelSpec::new(vis.recipe.as_str()).with_param("tier", f64::from(tier.min(2)) + 1.0),
+        None => stone_spec(kind, tier),
+    }
 }
 
 /// A stone's own light, if it has one: the brazier's fire (warm, from tier I) and the rune glow
@@ -186,9 +208,33 @@ pub fn stone_light(kind: &str, tier: u8) -> Option<LightSpec> {
     }
 }
 
+/// Theme-driven point light for stone `kind` at `tier` (0-based) standing on `face` (negates Y
+/// offset on `Face::Bottom` so the light sits outside the cube).
+pub fn stone_light_for(theme: &BiomeTheme, kind: &str, tier: u8, face: Face) -> Option<LightSpec> {
+    let flip = if face.is_bottom() { -1.0 } else { 1.0 };
+    match theme.stones.get(kind) {
+        Some(vis) => {
+            let color = vis.light_color?;
+            if tier.saturating_add(1) < vis.light_min_tier || vis.light_intensity <= 0.0 || vis.light_range <= 0.0 {
+                return None;
+            }
+            Some(LightSpec { intensity: vis.light_intensity, range: vis.light_range, color: Some(color), offset: v(0.0, vis.light_y * flip, 0.0) })
+        }
+        None => stone_light(kind, tier).map(|mut l| {
+            l.offset.y *= flip;
+            l
+        }),
+    }
+}
+
 /// A one-cell wall; `seed` varies the stones.
 pub fn wall_spec(seed: u32) -> ModelSpec {
     ModelSpec::new("recipes/wall_segment.json").with_seed(u64::from(seed % 1_000_000))
+}
+
+/// Theme-driven wall recipe (`wall_segment`, `wall_frost`, `wall_volcanic`).
+pub fn wall_spec_for(theme: &BiomeTheme, seed: u32) -> ModelSpec {
+    ModelSpec::new(theme.wall_recipe.as_str()).with_seed(u64::from(seed % 1_000_000))
 }
 
 /// A tombstone of the graveyard; `index` varies its stones and lean. Every other one is a carved
@@ -206,6 +252,11 @@ pub fn tombstone_spec(index: usize) -> ModelSpec {
 /// A 2 m fence segment (along X).
 pub fn fence_spec(index: usize) -> ModelSpec {
     ModelSpec::new("recipes/graveyard_fence.json").with_seed(707 + index as u64)
+}
+
+/// Theme-driven 2 m fence segment.
+pub fn fence_spec_for(theme: &BiomeTheme, index: usize) -> ModelSpec {
+    ModelSpec::new(theme.fence_recipe.as_str()).with_seed(707 + index as u64)
 }
 
 /// A chunk of the slab's underside (about 10 × 10 m, `height` tall, its flat top at `height`).
@@ -269,6 +320,28 @@ pub fn creature(kind: &str) -> Creature {
         "wraith" => Creature { recipe: "recipes/wraith.json", scale: 1.2, special_s: 1.75, death_s: 1.8, look: 0.7, ragdoll: false },
         "colossus" => Creature { recipe: "recipes/bone_colossus.json", scale: 1.0, special_s: 3.0, death_s: 3.4, look: 0.5, ragdoll: false },
         _ => Creature { recipe: "recipes/shambler.json", scale: 1.2, special_s: 1.3, death_s: 2.4, look: 0.5, ragdoll: true },
+    }
+}
+
+/// Owned creature look resolved from [`BiomeTheme`] (or [`creature`] fallback).
+#[derive(Clone, Debug)]
+pub struct CreatureLook {
+    pub recipe: String,
+    pub scale: f32,
+    pub special_s: f32,
+    pub death_s: f32,
+    pub look: f32,
+    pub ragdoll: bool,
+}
+
+/// Theme-driven creature visual for enemy `kind`.
+pub fn creature_for(theme: &BiomeTheme, kind: &str) -> CreatureLook {
+    match theme.creatures.get(kind) {
+        Some(v) => CreatureLook { recipe: v.recipe.clone(), scale: v.scale, special_s: v.special_s, death_s: v.death_s, look: v.look, ragdoll: v.ragdoll },
+        None => {
+            let c = creature(kind);
+            CreatureLook { recipe: c.recipe.to_owned(), scale: c.scale, special_s: c.special_s, death_s: c.death_s, look: c.look, ragdoll: c.ragdoll }
+        }
     }
 }
 
