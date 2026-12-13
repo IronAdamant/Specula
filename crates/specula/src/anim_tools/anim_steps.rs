@@ -262,8 +262,8 @@ const FOV: f32 = 30.0;
 
 impl FilmJob {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn new(e: &mut Engine, source: &str, graph_name: &str, rows: Vec<Row>, frames: u32, tile: u32, scale: Option<f32>, with_checks: bool, session: &SessionInfo, call: u64) -> Result<FilmJob, ToolOutput> {
-        let src = e.anim_source(source, None)?;
+    pub(super) fn new(e: &mut Engine, source: &str, seed: Option<u64>, graph_name: &str, rows: Vec<Row>, frames: u32, tile: u32, scale: Option<f32>, with_checks: bool, session: &SessionInfo, call: u64) -> Result<FilmJob, ToolOutput> {
+        let src = e.anim_source(source, seed)?;
         let rules = e.motion_rules(source)?;
         let rows: Vec<Row> = if rows.is_empty() { src.set.clips().take(MAX_ROWS).map(|(_, c)| Row::Clip(c.name.clone())).collect() } else { rows };
         let n = frames.max(2) as usize;
@@ -952,7 +952,7 @@ impl Engine {
                 }
                 return;
             }
-            AnimCall::Filmstrip { source, key, graph, rows, frames, tile, window_s, scale, checks } => {
+            AnimCall::Filmstrip { source, seed, key, graph, rows, frames, tile, window_s, scale, checks } => {
                 // Its sheet goes to a worker: with no slot free it is refused before it renders.
                 if let Err(e) = self.workers_room(&owner, call_id, u64::from(MAX_SHEET_PX) * u64::from(MAX_SHEET_PX) * 4) {
                     reply.refuse(&e);
@@ -960,7 +960,7 @@ impl Engine {
                 }
                 match (key, source) {
                     (Some(k), _) => EntityFilmJob::new(self, &k, frames, tile, window_s, checks, &session, call_id).map(|j| (Box::new(j) as Box<dyn StepJob>, schedule::Class::Render)),
-                    (None, Some(src)) => FilmJob::new(self, &src, &graph, rows, frames, tile, scale, checks, &session, call_id).map(|j| (Box::new(j) as Box<dyn StepJob>, schedule::Class::Render)),
+                    (None, Some(src)) => FilmJob::new(self, &src, seed, &graph, rows, frames, tile, scale, checks, &session, call_id).map(|j| (Box::new(j) as Box<dyn StepJob>, schedule::Class::Render)),
                     (None, None) => Err(error("invalid_argument", "anim_filmstrip takes 'recipe' or the entity")),
                 }
             }
@@ -1059,7 +1059,7 @@ mod tests {
         let give_up = Instant::now() + std::time::Duration::from_secs(120);
         // (No entity uses the shambler here: its model is built first, as the tool says to.)
         let mut job = loop {
-            match FilmJob::new(e, "recipes/shambler.json", "creature", rows(), 4, 64, None, true, &session, 0) {
+            match FilmJob::new(e, "recipes/shambler.json", None, "creature", rows(), 4, 64, None, true, &session, 0) {
                 Ok(job) => break job,
                 Err(out) => {
                     let building = out.content.iter().any(|c| matches!(c, Content::Text(t) if t.contains("model_building")));

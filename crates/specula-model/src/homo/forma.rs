@@ -1590,12 +1590,15 @@ fn torso_ring_girth(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subd
     hull_perimeter_2d(&sub_pts)
 }
 
-/// ESTIMATE (A13 §3): named oblique soft-tissue contour bounds inside the exact caliper bounding
-/// box `[-chest_rx, +chest_rx] × [-chest_rz, +chest_rz]` for the 11 `+X` torso columns (`AZ`):
+/// ESTIMATE (A13 §3): named oblique soft-tissue contour bounds inside the caliper bounding box
+/// `[-chest_rx, +chest_rx] × [-chest_rz, +chest_rz]` for the 11 `+X` torso columns (`AZ`):
 /// anterior pectoral/breast fullness (`c = 1..=4`, sternal notch at `c = 0`) and posterior
 /// latissimus dorsi / scapular fullness (`c = 7..=9`, thoracic spinal furrow at `c = 10`).
-/// Never uses a chest superellipse and keeps cardinal breadth (`c = 5, 6`) and depth within the
-/// measured ribcage calipers.
+/// Instead of fitting a superellipse exponent directly to the ribcage, `write_chest` linearly
+/// interpolates (`u in [0, 1]`) from the elliptical base (`p = 2.0`) toward this caliper-bounded
+/// rounded-box envelope (with oblique Catmull-Clark corner pre-compensation `cc_corner` for
+/// `subdiv > 0` and `(chest_sx, chest_sz)` clamping) so cardinal breadth (`c = 5, 6`) and depth
+/// stay bounded by the measured ribcage calipers.
 const CHEST_SOFT_TISSUE_BOX: [(f64, f64); COLS] = [
     (0.00, 0.94),  // 0: sternal notch
     (0.42, 1.00),  // 1: medial pectoral / breast
@@ -1774,11 +1777,12 @@ fn build_half_body(
     let chest_girth = dim("chest_circumference")?;
 
     // Fit superellipse squareness honestly to hip and waist (A13 §1-2).
-    // Per Research A13 §3, NEVER fit a superellipse to the chest and NEVER inflate cardinal
-    // `chest_breadth` / `chest_depth`: keep exact caliper `chest_rx` and `chest_rz` on a pure
-    // elliptical ribcage (`p = 2.0`), then add named `ESTIMATE` pectoral/breast and
-    // latissimus/scapular soft-tissue contour offsets (`CHEST_SOFT_TISSUE_BOX`) bounded inside
-    // the caliper box to absorb the tape's girth surplus cleanly.
+    // Per Research A13 §3, avoid fitting a superellipse exponent to the chest or inflating
+    // cardinal `chest_breadth` / `chest_depth`: start from an elliptical ribcage (`p = 2.0`) at
+    // caliper `chest_rx` and `chest_rz`, then bisect a linear blend (`u in [0, 1]`) toward the
+    // named `ESTIMATE` caliper-bounded rounded-box soft-tissue envelope (`CHEST_SOFT_TISSUE_BOX`)
+    // for anterior pectoral/breast and posterior latissimus/scapular fullness to absorb the tape's
+    // girth surplus while holding cardinal breadth and depth to measured calipers.
     let p_hip = super::squareness(hip_a, seat_b, hip_girth).clamp(2.0, 4.0);
     let p_waist = super::squareness(waist_a, waist_b, waist_girth).clamp(2.0, 4.0);
 
@@ -2044,11 +2048,12 @@ fn build_half_body(
         }
     }
 
-    // 2) Honest A13 §3 chest contour solve: keep pure elliptical ribcage base (`p = 2.0`) with
-    // exact caliper `chest_rx` & `chest_rz`, bisect named `ESTIMATE` soft-tissue fullness
-    // `u in [0.0, 1.0]` (`CHEST_SOFT_TISSUE_BOX`: pectoral/breast anterior, latissimus/scapular
-    // posterior), and pre-compensate Catmull-Clark shrinkage `(sx, sz)` against the exact
-    // subdivided chest breadth & depth (including `arm0_bot` neighbors at the armhole).
+    // 2) Caliper-bounded A13 §3 chest contour solve: blend (`u in [0.0, 1.0]`) from the elliptical
+    // ribcage base (`p = 2.0`, caliper `chest_rx` & `chest_rz`) toward the named `ESTIMATE`
+    // soft-tissue rounded-box envelope (`CHEST_SOFT_TISSUE_BOX`: pectoral/breast anterior,
+    // latissimus/scapular posterior) with oblique CC corner pre-compensation `cc_corner` when
+    // `subdiv > 0`, and iterate `(chest_sx, chest_sz)` (clamped to `0.84..=1.15`) to hold the
+    // exact subdivided cardinal breadth & depth (including `arm0_bot` neighbors at the armhole).
     let base_r5 = tpos[5];
     let base_r7 = tpos[7];
     let (r5_rx, r5_rz, _, _, r5_zoff) = row_spec(5);

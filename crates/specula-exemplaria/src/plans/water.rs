@@ -11,7 +11,7 @@
 use crate::draw::Specimen;
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, v3, Writing};
+use crate::write::{m, ratio, shade_hex, v3, Writing};
 use specula_core::{dmath, Json};
 
 pub struct Water;
@@ -241,6 +241,9 @@ impl Plan for Water {
 
 fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, palette: [&str; 3], skirt: &str) -> Result<(f64, f64), Error> {
     let [trough_hex, mid_hex, foam_hex] = palette;
+    let trough_col = w.color_override("water").map(|c| shade_hex(c, -0.30)).unwrap_or_else(|| trough_hex.to_owned());
+    let mid_col = w.color_override("water").unwrap_or(mid_hex).to_owned();
+    let foam_col = w.color_override("foam").unwrap_or(foam_hex).to_owned();
     let swell_amp = (0.5 * st.hs).clamp(0.012, 4.0);
     let chop_amp = (0.22 * st.hs).clamp(0.005, 1.8);
     let swell_scale = (st.wavelength * 0.28).clamp(2.5, span * 0.85);
@@ -270,9 +273,9 @@ fn write_sea(w: &mut Writing, span: f64, width: f64, depth: f64, st: SeaState, p
         (
             "splat",
             Json::arr([
-                splat("trough", trough_hex, [0.0, 90.0], [-20.0, surface_y - 0.1 * swell_amp], 0.35),
-                splat("swell", mid_hex, [0.0, 90.0], [surface_y - 0.25 * swell_amp, surface_y + foam_lo], 0.35),
-                splat("whitecap", foam_hex, [0.0, 90.0], [surface_y + foam_lo * 0.78, 80.0], 0.25),
+                splat("trough", &trough_col, [0.0, 90.0], [-20.0, surface_y - 0.1 * swell_amp], 0.35),
+                splat("swell", &mid_col, [0.0, 90.0], [surface_y - 0.25 * swell_amp, surface_y + foam_lo], 0.35),
+                splat("whitecap", &foam_col, [0.0, 90.0], [surface_y + foam_lo * 0.78, 80.0], 0.25),
             ]),
         ),
     ]);
@@ -297,12 +300,14 @@ fn write_river(
     let concavity = 0.35;
     let wavelength = (width * 7.5).clamp(span * 0.55, span * 1.6);
     let amp = (width * 0.85).min(span * 0.16);
-    let base = incision + 1.0;
-    let skirt_depth = match skirt {
-        "none" => 0.0,
-        "thin" => 0.2,
-        _ => 1.5,
+    let (base, skirt_depth) = match skirt {
+        "none" => (0.0, 0.0),
+        "thin" => (incision + 0.2, 0.2),
+        _ => (incision + 1.0, 1.5),
     };
+    let cobble_col = w.color_override("bed").unwrap_or("#5c5b55").to_owned();
+    let bank_col = w.color_override("bed").map(|c| shade_hex(c, 0.14)).unwrap_or_else(|| "#4c6c3b".to_owned());
+    let boulder_col = w.color_override("bed").map(|c| shade_hex(c, -0.18)).unwrap_or_else(|| "#76726b".to_owned());
 
     let bed = Json::obj([
         ("op", Json::from("terrain")),
@@ -328,9 +333,9 @@ fn write_river(
         (
             "splat",
             Json::arr([
-                splat("cobble", "#5c5b55", [0.0, 26.0], [-20.0, base + drop * 0.35], 1.5),
-                splat("alpine_bank", "#4c6c3b", [0.0, 25.0], [base - 0.5, 80.0], 2.5),
-                splat("boulder", "#76726b", [24.0, 90.0], [-20.0, 80.0], 3.0),
+                splat("cobble", &cobble_col, [0.0, 26.0], [-20.0, base + drop * 0.35], 1.5),
+                splat("alpine_bank", &bank_col, [0.0, 25.0], [base - 0.5, 80.0], 2.5),
+                splat("boulder", &boulder_col, [24.0, 90.0], [-20.0, 80.0], 3.0),
             ]),
         ),
     ]);
@@ -406,6 +411,9 @@ fn write_waterfall(
         "thin" => 0.2,
         _ => 2.0,
     };
+    let wet_rock_col = w.color_override("bed").unwrap_or("#4a4946").to_owned();
+    let basin_col = w.color_override("bed").map(|c| shade_hex(c, 0.14)).unwrap_or_else(|| "#5e5c56".to_owned());
+    let moss_col = w.color_override("bed").map(|c| shade_hex(c, -0.18)).unwrap_or_else(|| "#4a6c38".to_owned());
     let cliff = Json::obj([
         ("op", Json::from("terrain")),
         ("size", Json::arr([m(span), m(span)])),
@@ -428,9 +436,9 @@ fn write_waterfall(
         (
             "splat",
             Json::arr([
-                splat("wet_rock", "#4a4946", [35.0, 90.0], [-10.0, 120.0], 3.0),
-                splat("basin_stone", "#5e5c56", [0.0, 38.0], [-10.0, drop_h * 0.45], 2.5),
-                splat("moss_crest", "#4a6c38", [0.0, 26.0], [drop_h * 0.72, 120.0], 2.0),
+                splat("wet_rock", &wet_rock_col, [35.0, 90.0], [-10.0, 120.0], 3.0),
+                splat("basin_stone", &basin_col, [0.0, 38.0], [-10.0, drop_h * 0.45], 2.5),
+                splat("moss_crest", &moss_col, [0.0, 26.0], [drop_h * 0.72, 120.0], 2.0),
             ]),
         ),
     ]);
@@ -469,11 +477,22 @@ fn write_waterfall(
         ("up", Json::arr([ratio(0.0), ratio(0.0), ratio(1.0)])),
         ("caps", Json::from(true)),
     ]);
+    let cascade_from = w
+        .color_override("foam")
+        .map(str::to_owned)
+        .or_else(|| w.color_override("water").map(|c| shade_hex(c, 0.35)))
+        .unwrap_or_else(|| "#d6edf4".to_owned());
+    let cascade_to = w.color_override("water").unwrap_or("#368eb0").to_owned();
     w.static_part(
         "cascade",
         "water",
         curtain,
-        vec![Json::obj([("op", Json::from("gradient")), ("axis", Json::from("y")), ("from", Json::from("#d6edf4")), ("to", Json::from("#368eb0"))])],
+        vec![Json::obj([
+            ("op", Json::from("gradient")),
+            ("axis", Json::from("y")),
+            ("from", Json::from(cascade_from.as_str())),
+            ("to", Json::from(cascade_to.as_str())),
+        ])],
         Vec::new(),
     )?;
 

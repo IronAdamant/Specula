@@ -175,6 +175,10 @@ pub struct Kind {
     /// When `true`, bake each role's natural `.kind.json` / plan hex hint into recipe vertex/palette
     /// colours while keeping `style.json` material finish.
     pub use_kind_colors: bool,
+    /// Explicit `"use_kind_colors"` setting parsed from the kind file (`Some(true)` / `Some(false)`),
+    /// or `None` when omitted so [`Kind::over`] can distinguish an explicit `false` override from
+    /// inheriting the base kind's `true`.
+    pub use_kind_colors_explicit: Option<bool>,
     pub motion: BTreeMap<String, Motion>,
     pub levels: BTreeMap<String, u32>,
     /// The plan's options (`foot: digitigrade`).
@@ -446,7 +450,9 @@ impl Kind {
                     }
                 }
                 "use_kind_colors" => {
-                    kind.use_kind_colors = v.as_bool().ok_or_else(|| err("wrong_type", p, "must be true or false"))?;
+                    let enabled = v.as_bool().ok_or_else(|| err("wrong_type", p, "must be true or false"))?;
+                    kind.use_kind_colors = enabled;
+                    kind.use_kind_colors_explicit = Some(enabled);
                 }
                 "motion" => {
                     for (n, row) in table(v, p, "{CLIP: {pattern, preset, froude, source | own}}")? {
@@ -579,6 +585,8 @@ impl Kind {
         }
         if self.use_kind_colors {
             o.push(("use_kind_colors", Json::from(true)));
+        } else if self.use_kind_colors_explicit == Some(false) && self.base.is_some() {
+            o.push(("use_kind_colors", Json::from(false)));
         }
         if !self.motion.is_empty() {
             o.push((
@@ -631,7 +639,11 @@ impl Kind {
         k.vary.extend(self.vary.clone());
         k.roles.extend(self.roles.clone());
         k.colors.extend(self.colors.clone());
-        k.use_kind_colors = self.use_kind_colors || base.use_kind_colors;
+        k.use_kind_colors = match self.use_kind_colors_explicit {
+            Some(v) => v,
+            None => self.use_kind_colors || base.use_kind_colors,
+        };
+        k.use_kind_colors_explicit = k.use_kind_colors.then_some(true);
         k.motion.extend(self.motion.clone());
         k.levels.extend(self.levels.clone());
         k.options.extend(self.options.clone());
