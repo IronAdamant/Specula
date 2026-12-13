@@ -152,6 +152,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("project", NoIds("project files by path")),
     ("project_retry", NoIds("a time")),
     ("content", NoIds("file bytes by hash")),
+    ("audio", NoIds("the audio service: buses, streams, music sets, voice/lip-flap state and mirrored project audio files by path (no entity ids)")),
     ("disk_seen", NoIds("revisions")),
     ("disk_last", NoIds("a time")),
     ("evidence", NoIds("paths; re-adopted on load")),

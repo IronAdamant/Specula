@@ -1478,12 +1478,12 @@ mod tests {
         let mut lib = crate::models::Library::new(&dir, None);
         let spec7 = crate::world::ModelSpec { seed: Some(7), ..crate::world::ModelSpec::new("models/grey_wolf.kind.json") };
         let spec_default = crate::world::ModelSpec::new("models/grey_wolf.kind.json");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let started = std::time::Instant::now();
         let built7 = loop {
             match lib.request(&spec7).unwrap() {
                 crate::models::BuildRequest::Ready(b, _) => break b,
                 crate::models::BuildRequest::Pending(_) => {
-                    assert!(std::time::Instant::now() < deadline, "seeded build timed out");
+                    assert!(started.elapsed() < specula_core::HANG_BOUND, "seeded build timed out");
                     let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
                 }
             }
@@ -1497,11 +1497,12 @@ mod tests {
             crate::models::BuildRequest::Pending(_) => panic!("spurious model_building cache-miss for seed 7"),
         }
         // Default seed (None) parity: builds independently without colliding with seed 7.
+        let started = std::time::Instant::now();
         let built_default = loop {
             match lib.request(&spec_default).unwrap() {
                 crate::models::BuildRequest::Ready(b, _) => break b,
                 crate::models::BuildRequest::Pending(_) => {
-                    assert!(std::time::Instant::now() < deadline, "default-seed build timed out");
+                    assert!(started.elapsed() < specula_core::HANG_BOUND, "default-seed build timed out");
                     let _ = lib.finish(Some(std::time::Duration::from_millis(50)));
                 }
             }
@@ -1514,6 +1515,7 @@ mod tests {
             if let Ok(gpu) = specula_gpu::Gpu::new(&specula_gpu::GpuOptions { validation: specula_gpu::Validation::Auto, ..Default::default() }) {
                 let mut e = Engine::new(gpu, &dir.join("captures"), crate::models::Library::new(&dir, None)).expect("engine");
                 // Pre-build seed 7 only (no entity spawned, default seed NOT built).
+                let started = std::time::Instant::now();
                 loop {
                     let ready = {
                         let mut l = e.library.lock();
@@ -1526,7 +1528,7 @@ mod tests {
                     if ready {
                         break;
                     }
-                    assert!(std::time::Instant::now() < deadline, "engine seed-7 build timed out");
+                    assert!(started.elapsed() < specula_core::HANG_BOUND, "engine seed-7 build timed out");
                 }
                 let get7 = e.anim_get("models/grey_wolf.kind.json", Some(7), None, None);
                 assert!(!get7.is_error, "anim_get with seed=7 must hit cache: {:?}", get7.content);
