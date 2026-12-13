@@ -637,6 +637,28 @@ pub fn m(x: f64) -> Json {
     Json::from(round(x, Unit::Metre))
 }
 
+/// Shades a `#rrggbb` colour lighter (`delta > 0`, blending toward white) or darker (`delta < 0`,
+/// scaling toward black) while passing non-hex `style.json` preset names through unchanged.
+pub(crate) fn shade_hex(color: &str, delta: f64) -> String {
+    let Some(hex) = color.strip_prefix('#') else {
+        return color.to_owned();
+    };
+    if hex.len() != 6 {
+        return color.to_owned();
+    }
+    let parse_byte = |s: &str| u8::from_str_radix(s, 16).ok();
+    let (Some(r), Some(g), Some(b)) = (parse_byte(&hex[0..2]), parse_byte(&hex[2..4]), parse_byte(&hex[4..6])) else {
+        return color.to_owned();
+    };
+    let d = delta.clamp(-1.0, 1.0);
+    let adj = |ch: u8| -> u8 {
+        let v = f64::from(ch);
+        let out = if d >= 0.0 { v + (255.0 - v) * d } else { v * (1.0 + d) };
+        specula_core::dmath::round_f64(out.clamp(0.0, 255.0)) as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", adj(r), adj(g), adj(b))
+}
+
 impl Writing<'_> {
     /// The preset a role is drawn with (the kind's hint, else the plan's, to name the nearest).
     pub fn material(&mut self, role: &str) -> Result<String, Error> {
@@ -665,7 +687,7 @@ impl Writing<'_> {
 
     /// Explicit per-role colour override (`kind.colors`), else the kind's/plan's hex hint when
     /// `kind.use_kind_colors` is enabled; `None` keeps pure `style.json` material colours.
-    fn color_override(&self, role: &str) -> Option<&str> {
+    pub(crate) fn color_override(&self, role: &str) -> Option<&str> {
         if let Some(c) = self.resolved.kind.colors.get(role) {
             return Some(c.as_str());
         }
@@ -734,11 +756,20 @@ impl Writing<'_> {
         o.push(("shape", shape));
         let mut ops = ops;
         if let Some(c) = &color_ov {
-            if self.resolved.kind.colors.contains_key(role) {
-                for op in &mut ops {
-                    if op.get("op").and_then(Json::as_str) == Some("color") {
+            for op in &mut ops {
+                match op.get("op").and_then(Json::as_str) {
+                    Some("color") => {
                         op.set("color", Json::from(c.as_str()));
                     }
+                    Some("gradient") => {
+                        let already_set = op.get("to").and_then(Json::as_str) == Some(c.as_str())
+                            || op.get("from").and_then(Json::as_str) == Some(c.as_str());
+                        if !already_set {
+                            op.set("from", Json::from(shade_hex(c, -0.20).as_str()));
+                            op.set("to", Json::from(c.as_str()));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

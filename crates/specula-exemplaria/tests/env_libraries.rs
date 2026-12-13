@@ -690,7 +690,7 @@ fn landform_and_water_report_skirt_facts_and_support_skirt_option() {
         assert!((off + sd).abs() < 1e-9, "{sea}: placement_y_offset ({off}) must equal -skirt_depth ({sd})");
     }
     // Optional `skirt` option: "slab" matches default byte-for-byte; "thin" minimizes skirt; "none" removes vertical walls.
-    for &name in &["sand_dune", "storm_ocean"] {
+    for &name in &["sand_dune", "storm_ocean", "mountain_river", "waterfall"] {
         let entry = library::entry(name).unwrap();
         let base_r = entry.resolved().unwrap();
         let base_x = expand(&base_r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
@@ -724,5 +724,169 @@ fn landform_and_water_report_skirt_facts_and_support_skirt_option() {
             none_m.lods[0].triangle_count(),
             base_m.lods[0].triangle_count()
         );
+        if name == "mountain_river" {
+            let rec = Json::parse(&none_x.recipe).unwrap();
+            let bed = rec
+                .get("parts")
+                .and_then(Json::as_array)
+                .unwrap()
+                .iter()
+                .find(|p| p.get("name").and_then(Json::as_str) == Some("riverbed"))
+                .expect("mountain_river riverbed part");
+            let gen_obj = bed.get("generate").expect("riverbed generate");
+            assert_eq!(gen_obj.get("base").and_then(Json::as_f64), Some(0.0), "mountain_river skirt='none' must flush base to 0.0");
+            assert_eq!(gen_obj.get("depth").and_then(Json::as_f64), Some(0.0), "mountain_river skirt='none' must zero depth");
+            assert!(
+                none_m.bounds.max[1] < base_m.bounds.max[1] - 1.0,
+                "mountain_river skirt='none' max_y ({:.3}) should drop below elevated slab max_y ({:.3})",
+                none_m.bounds.max[1],
+                base_m.bounds.max[1]
+            );
+        }
+    }
+}
+
+/// Regression test for M5: `colors` overrides on all 10 `landform` & `water` kinds (including
+/// terrain `splat` layers and `waterfall`'s `op == "gradient"` cascade) visibly shift built
+/// vertex colours, while omitting overrides stays byte-identical.
+#[test]
+fn landform_and_water_color_overrides_shift_built_mesh_vertex_colors() {
+    let style = env_style();
+    let mean_rgb = |m: &Model| -> [f64; 3] {
+        let cols = &m.lods[0].colors;
+        assert!(!cols.is_empty());
+        let n = cols.len() as f64;
+        let (mut r, mut g, mut b) = (0.0, 0.0, 0.0);
+        for c in cols {
+            r += f64::from(c[0]);
+            g += f64::from(c[1]);
+            b += f64::from(c[2]);
+        }
+        [r / n, g / n, b / n]
+    };
+    let build_with_colors = |name: &str, overrides: &[(&str, &str)]| -> (Expansion, Model) {
+        let entry = library::entry(name).unwrap();
+        let base_r = entry.resolved().unwrap();
+        let mut kind = base_r.kind.clone();
+        for &(role, hex) in overrides {
+            kind.colors.insert(role.into(), hex.into());
+        }
+        let r = specula_exemplaria::resolve(&kind, None).unwrap();
+        let x = expand(&r, Some(1), &ByStyle(&style), &entry.from()).unwrap();
+        let m = build(&x.recipe, &BuildParams { seed: Some(1), ..BuildParams::new(&style) }).unwrap();
+        (x, m)
+    };
+
+    // 1. sand_dune with colors: { sand: "#ff0000" } visibly shifts built mesh into red.
+    let (_, dune_base) = build_with_colors("sand_dune", &[]);
+    let (_, dune_red) = build_with_colors("sand_dune", &[("sand", "#ff0000")]);
+    assert_ne!(dune_red.hash, dune_base.hash, "sand_dune red override must change mesh hash");
+    let dune_base_rgb = mean_rgb(&dune_base);
+    let dune_red_rgb = mean_rgb(&dune_red);
+    assert!(
+        dune_red_rgb[0] > dune_base_rgb[0] + 20.0 && dune_red_rgb[1] + 80.0 < dune_base_rgb[1] && dune_red_rgb[2] + 60.0 < dune_base_rgb[2],
+        "sand_dune red override did not visibly shift vertex RGB: base={dune_base_rgb:?}, red={dune_red_rgb:?}"
+    );
+    assert!(
+        dune_red.lods[0].colors.iter().any(|c| c[0] >= 220 && c[1] <= 45 && c[2] <= 45),
+        "sand_dune red override missing saturated red vertices"
+    );
+
+    // 2. storm_ocean with colors: { water: "#44aa22" } visibly shifts built mesh from blue to green.
+    let (_, storm_base) = build_with_colors("storm_ocean", &[]);
+    let (_, storm_green) = build_with_colors("storm_ocean", &[("water", "#44aa22")]);
+    assert_ne!(storm_green.hash, storm_base.hash, "storm_ocean green override must change mesh hash");
+    let storm_base_rgb = mean_rgb(&storm_base);
+    let storm_green_rgb = mean_rgb(&storm_green);
+    assert!(
+        storm_base_rgb[2] > storm_base_rgb[1],
+        "expected default storm_ocean to be blue-dominant, got {storm_base_rgb:?}"
+    );
+    assert!(
+        storm_green_rgb[1] > storm_green_rgb[2] + 35.0 && storm_green_rgb[1] > storm_base_rgb[1] + 40.0,
+        "storm_ocean green override did not visibly shift vertex RGB: base={storm_base_rgb:?}, green={storm_green_rgb:?}"
+    );
+
+    // 3. waterfall with water and foam overrides rewrites both static color ops AND cascade gradient.
+    let (_, fall_base) = build_with_colors("waterfall", &[]);
+    let (fall_x, fall_ov) = build_with_colors("waterfall", &[("water", "#44aa22"), ("foam", "#ff6600")]);
+    assert_ne!(fall_ov.hash, fall_base.hash, "waterfall override must change mesh hash");
+    let fall_json = Json::parse(&fall_x.recipe).unwrap();
+    let cascade = fall_json
+        .get("parts")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .find(|p| p.get("name").and_then(Json::as_str) == Some("cascade"))
+        .expect("waterfall cascade part");
+    let grad = cascade
+        .get("ops")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .find(|o| o.get("op").and_then(Json::as_str) == Some("gradient"))
+        .expect("cascade gradient op");
+    assert_eq!(grad.get("from").and_then(Json::as_str), Some("#ff6600"), "cascade gradient from must obey foam override");
+    assert_eq!(grad.get("to").and_then(Json::as_str), Some("#44aa22"), "cascade gradient to must obey water override");
+    let water_part = fall_ov.lods[0].parts.iter().find(|p| p.material == "water").expect("built waterfall water part");
+    let w_idx = &fall_ov.lods[0].indices[water_part.first_index as usize..(water_part.first_index + water_part.index_count) as usize];
+    assert!(
+        w_idx.iter().any(|&vi| {
+            let c = fall_ov.lods[0].colors[vi as usize];
+            c[1] > c[2] + 50 && c[1] > c[0] + 30
+        }),
+        "waterfall water/cascade mesh missing green water vertices from override"
+    );
+    // `upper_stream` and `plunge_pool` are purely `#44aa22`; orange vertices inside the `water`
+    // material part can only come from `cascade`'s `op == "gradient"` `from: "#ff6600"`.
+    assert!(
+        w_idx.iter().any(|&vi| {
+            let c = fall_ov.lods[0].colors[vi as usize];
+            c[0] >= 200 && c[1] >= 80 && c[2] <= 45
+        }),
+        "waterfall cascade gradient mesh missing orange foam-end vertices inside water part"
+    );
+    let foam_part = fall_ov.lods[0].parts.iter().find(|p| p.material == "foam").expect("built waterfall foam part");
+    let f_idx = &fall_ov.lods[0].indices[foam_part.first_index as usize..(foam_part.first_index + foam_part.index_count) as usize];
+    assert!(
+        f_idx.iter().any(|&vi| {
+            let c = fall_ov.lods[0].colors[vi as usize];
+            c[0] >= 220 && c[1] >= 80 && c[2] <= 40
+        }),
+        "waterfall foam_pool mesh missing orange vertices from foam override"
+    );
+    // Water-only override (without foam) also shifts cascade gradient green.
+    let (fall_w_x, fall_w) = build_with_colors("waterfall", &[("water", "#44aa22")]);
+    assert_ne!(fall_w.hash, fall_base.hash);
+    let fall_w_json = Json::parse(&fall_w_x.recipe).unwrap();
+    let w_grad = fall_w_json
+        .get("parts")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .find(|p| p.get("name").and_then(Json::as_str) == Some("cascade"))
+        .unwrap()
+        .get("ops")
+        .and_then(Json::as_array)
+        .unwrap()
+        .iter()
+        .find(|o| o.get("op").and_then(Json::as_str) == Some("gradient"))
+        .unwrap();
+    assert_eq!(w_grad.get("to").and_then(Json::as_str), Some("#44aa22"));
+    assert_ne!(w_grad.get("from").and_then(Json::as_str), Some("#d6edf4"));
+
+    // 4. Every one of the remaining 7 landform & water kinds changes built mesh hash under a role colour override.
+    for (name, role, hex) in [
+        ("rolling_hills", "ground", "#cc2244"),
+        ("river_valley", "ground", "#cc2244"),
+        ("volcanic_cone", "rock", "#22cc66"),
+        ("coastal_cliff", "rock", "#2266cc"),
+        ("calm_lake", "water", "#cc4422"),
+        ("coastal_sea", "water", "#44aa22"),
+        ("mountain_river", "bed", "#cc3344"),
+    ] {
+        let (_, base_m) = build_with_colors(name, &[]);
+        let (_, ov_m) = build_with_colors(name, &[(role, hex)]);
+        assert_ne!(ov_m.hash, base_m.hash, "{name}: overriding '{role}' to {hex} must change built mesh colours/hash");
     }
 }

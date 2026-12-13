@@ -812,3 +812,40 @@ fn a_number_that_does_not_follow_the_size_is_absolute() {
         assert!((s.get("height") - height.share * size).abs() < 1e-9 * height.share * size, "a height follows the size: {}", s.get("height"));
     }
 }
+
+/// Regression test for L1: a child kind inheriting from a base with `use_kind_colors: true`
+/// inherits `true` when omitted, and can explicitly override it back to `false`.
+#[test]
+fn kind_over_allows_explicit_false_for_use_kind_colors() {
+    let base = Kind::parse(
+        r#"{"kind": 1, "name": "base_beast", "plan": "box_creature", "about": "base", "use_kind_colors": true,
+            "size": {"height": {"mean": 1.0, "unit": "m", "own": "x"}}}"#,
+    )
+    .unwrap();
+    assert!(base.use_kind_colors);
+    assert_eq!(base.use_kind_colors_explicit, Some(true));
+
+    // Omitting use_kind_colors in child inherits base's true.
+    let child_inherit = Kind::parse(
+        r#"{"kind": 1, "name": "child_inherit", "plan": "box_creature", "about": "inherits", "base": "base_beast"}"#,
+    )
+    .unwrap();
+    assert!(!child_inherit.use_kind_colors);
+    assert_eq!(child_inherit.use_kind_colors_explicit, None);
+    let merged_inherit = child_inherit.over(&base);
+    assert!(merged_inherit.use_kind_colors, "omitted use_kind_colors should inherit base's true");
+
+    // Explicitly setting use_kind_colors: false overrides base's true, and round-trips through to_json().
+    let child_disable = Kind::parse(
+        r#"{"kind": 1, "name": "child_disable", "plan": "box_creature", "about": "disables", "base": "base_beast", "use_kind_colors": false}"#,
+    )
+    .unwrap();
+    assert!(!child_disable.use_kind_colors);
+    assert_eq!(child_disable.use_kind_colors_explicit, Some(false));
+    let rt_child = Kind::parse(&child_disable.to_json().to_pretty()).unwrap();
+    assert_eq!(rt_child, child_disable, "child kind with explicit use_kind_colors: false must round-trip");
+    let merged_disable = child_disable.over(&base);
+    assert!(!merged_disable.use_kind_colors, "explicit use_kind_colors: false must override base's true");
+    let rt_merged = Kind::parse(&merged_disable.to_json().to_pretty()).unwrap();
+    assert_eq!(rt_merged, merged_disable, "merged kind with use_kind_colors: false must round-trip");
+}

@@ -8,7 +8,7 @@
 use crate::draw::Specimen;
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, Writing};
+use crate::write::{m, ratio, shade_hex, Writing};
 use specula_core::{dmath, Json};
 
 pub struct Landform;
@@ -171,12 +171,15 @@ impl Plan for Landform {
                         ("bank_power", ratio(1.4)),
                     ]),
                 ));
+                let bed_col = w.color_override("sand").unwrap_or("#5e625a").to_owned();
+                let meadow_col = w.color_override("ground").unwrap_or("#4f773a").to_owned();
+                let rock_col = w.color_override("rock").unwrap_or("#78736a").to_owned();
                 g.push((
                     "splat",
                     Json::arr([
-                        splat("bed", "#5e625a", [0.0, 18.0], [-50.0, -valley_depth * 0.35], 1.5, 0.15),
-                        splat("meadow", "#4f773a", [0.0, 24.0], [-50.0, 200.0], 4.0, 0.2),
-                        splat("bank_rock", "#78736a", [22.0, 90.0], [-50.0, 200.0], 5.0, 0.25),
+                        splat("bed", &bed_col, [0.0, 18.0], [-50.0, -valley_depth * 0.35], 1.5, 0.15),
+                        splat("meadow", &meadow_col, [0.0, 24.0], [-50.0, 200.0], 4.0, 0.2),
+                        splat("bank_rock", &rock_col, [22.0, 90.0], [-50.0, 200.0], 5.0, 0.25),
                     ]),
                 ));
             }
@@ -199,11 +202,21 @@ impl Plan for Landform {
                         ("crescent", m((conc * span * 0.22).min(span * 0.35))),
                     ]),
                 ));
+                let windward_col = w
+                    .color_override("ground")
+                    .map(str::to_owned)
+                    .or_else(|| w.color_override("sand").map(|c| shade_hex(c, 0.12)))
+                    .unwrap_or_else(|| "#d8be84".to_owned());
+                let slipface_col = w
+                    .color_override("sand")
+                    .map(str::to_owned)
+                    .or_else(|| w.color_override("ground").map(|c| shade_hex(c, -0.14)))
+                    .unwrap_or_else(|| "#c29e62".to_owned());
                 g.push((
                     "splat",
                     Json::arr([
-                        splat("windward_sand", "#d8be84", [0.0, 24.0], [-50.0, 200.0], 4.0, 0.18),
-                        splat("slipface_sand", "#c29e62", [22.0, 90.0], [-50.0, 200.0], 4.0, 0.12),
+                        splat("windward_sand", &windward_col, [0.0, 24.0], [-50.0, 200.0], 4.0, 0.18),
+                        splat("slipface_sand", &slipface_col, [22.0, 90.0], [-50.0, 200.0], 4.0, 0.12),
                     ]),
                 ));
             }
@@ -230,12 +243,15 @@ impl Plan for Landform {
                         ("center", Json::arr([m(0.0), m(0.0)])),
                     ]),
                 ));
+                let ash_col = w.color_override("ground").unwrap_or("#56524e").to_owned();
+                let basalt_col = w.color_override("rock").unwrap_or("#3c3836").to_owned();
+                let sulfur_col = w.color_override("sand").unwrap_or("#867e66").to_owned();
                 g.push((
                     "splat",
                     Json::arr([
-                        splat("apron_ash", "#56524e", [0.0, 18.0], [-20.0, relief * 0.5], 4.0, 0.2),
-                        splat("basalt_flank", "#3c3836", [16.0, 90.0], [-20.0, 250.0], 4.0, 0.22),
-                        splat("caldera_sulfur", "#867e66", [0.0, 22.0], [relief * 0.52, 250.0], 3.0, 0.15),
+                        splat("apron_ash", &ash_col, [0.0, 18.0], [-20.0, relief * 0.5], 4.0, 0.2),
+                        splat("basalt_flank", &basalt_col, [16.0, 90.0], [-20.0, 250.0], 4.0, 0.22),
+                        splat("caldera_sulfur", &sulfur_col, [0.0, 22.0], [relief * 0.52, 250.0], 3.0, 0.15),
                     ]),
                 ));
             }
@@ -259,13 +275,17 @@ impl Plan for Landform {
                         ("azimuth", ratio(yaw_jitter * 0.5)),
                     ]),
                 ));
+                let beach_col = w.color_override("sand").unwrap_or("#ccb688").to_owned();
+                let talus_col = w.color_override("rock").map(|c| shade_hex(c, -0.25)).unwrap_or_else(|| "#6c655c".to_owned());
+                let lime_col = w.color_override("rock").unwrap_or("#9c9684").to_owned();
+                let upland_col = w.color_override("ground").unwrap_or("#52743b").to_owned();
                 g.push((
                     "splat",
                     Json::arr([
-                        splat("beach", "#ccb688", [0.0, 16.0], [-20.0, relief * 0.14], 2.0, 0.15),
-                        splat("talus", "#6c655c", [16.0, 42.0], [-20.0, relief * 0.55], 4.0, 0.25),
-                        splat("limestone", "#9c9684", [38.0, 90.0], [-20.0, 250.0], 4.0, 0.2),
-                        splat("upland", "#52743b", [0.0, 22.0], [relief * 0.72, 250.0], 2.5, 0.18),
+                        splat("beach", &beach_col, [0.0, 16.0], [-20.0, relief * 0.14], 2.0, 0.15),
+                        splat("talus", &talus_col, [16.0, 42.0], [-20.0, relief * 0.55], 4.0, 0.25),
+                        splat("limestone", &lime_col, [38.0, 90.0], [-20.0, 250.0], 4.0, 0.2),
+                        splat("upland", &upland_col, [0.0, 22.0], [relief * 0.72, 250.0], 2.5, 0.18),
                     ]),
                 ));
             }
@@ -280,12 +300,15 @@ impl Plan for Landform {
                 g.push(("warp", m(span * 0.06)));
                 g.push(("erosion", Json::obj([("droplets", Json::from(2500)), ("strength", ratio(erode * 0.65)), ("steps", Json::from(28))])));
                 g.push(("thermal", Json::obj([("iterations", Json::from(16)), ("talus", ratio(secondary.clamp(20.0, 28.0)))])));
+                let meadow_col = w.color_override("ground").unwrap_or("#567b3c").to_owned();
+                let soil_col = w.color_override("sand").unwrap_or("#806c52").to_owned();
+                let outcrop_col = w.color_override("rock").unwrap_or("#848078").to_owned();
                 g.push((
                     "splat",
                     Json::arr([
-                        splat("meadow", "#567b3c", [0.0, 22.0], [-50.0, 200.0], 5.0, 0.22),
-                        splat("soil", "#806c52", [18.0, 36.0], [-50.0, 200.0], 5.0, 0.25),
-                        splat("outcrop", "#848078", [32.0, 90.0], [-50.0, 200.0], 5.0, 0.2),
+                        splat("meadow", &meadow_col, [0.0, 22.0], [-50.0, 200.0], 5.0, 0.22),
+                        splat("soil", &soil_col, [18.0, 36.0], [-50.0, 200.0], 5.0, 0.25),
+                        splat("outcrop", &outcrop_col, [32.0, 90.0], [-50.0, 200.0], 5.0, 0.2),
                     ]),
                 ));
             }
