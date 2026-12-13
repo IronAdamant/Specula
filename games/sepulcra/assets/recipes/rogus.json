@@ -1,0 +1,86 @@
+{
+  "recipe": 1,
+  "name": "rogus",
+  "category": "stone",
+  "description": "Map 3 Rogus, Pyre Stone: slotted iron-and-basalt flame kiln. Heavy basalt base carrying a caged firebox of vertical iron bars around a roaring fire core, topped by a tapered slag chimney. Tier I: basalt firebox, iron ribs, blazing core and front rune; II: slag chimney hood, iron collar and back rune; III: tall iron flue crown, four-face runes and tilted rune halo.",
+  "seed": 3104,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.24",
+    "hearth_h": "0.6",
+    "kiln_y": "plinth + hearth_h",
+    "h": "tier >= 3 ? 3.2 : (tier >= 2 ? 2.85 : 2.5)",
+    "face": "0.52"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 25,
+  "parts": [
+    { "name": "plinth", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "cylinder", "radius": 0.78, "radius_top": 0.7, "height": "plinth", "sides": 8, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.55 } ] },
+    { "name": "hearth_base", "material": "basalt",
+      "shape": { "op": "cylinder", "radius": 0.62, "radius_top": 0.56, "height": "hearth_h", "sides": 8, "bevel": 0.045 },
+      "ops": [
+        { "op": "move", "by": [0, "plinth - 0.02", 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "basalt_mid", "range": [0, 1] }
+      ] },
+    { "name": "fire_core", "material": "fire",
+      "shape": { "op": "cylinder", "radius": 0.38, "radius_top": 0.34, "height": 0.96, "sides": 8, "bevel": 0.03 },
+      "ops": [
+        { "op": "move", "by": [0, "kiln_y - 0.04", 0] },
+        { "op": "gradient", "from": "fire_ember", "to": "fire_core", "range": [0, 1] }
+      ] },
+    { "name": "iron_cage_ribs", "material": "iron",
+      "shape": { "op": "box", "size": [0.1, 1.06, 0.14], "bevel": 0.015 },
+      "ops": [
+        { "op": "move", "by": [0, "kiln_y - 0.06", 0.48] },
+        { "op": "radial", "count": 8, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "iron_dark", "to": "iron", "range": [0, 1] }
+      ] },
+    { "name": "chimney_hood", "material": "slag",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.6 }, "corner_bevel": 0.04,
+                 "stations": [[1.0, 0], [0.95, 0.16], [0.58, 0.58], [0.46, "h - kiln_y - 0.94"]] },
+      "ops": [
+        { "op": "move", "by": [0, "kiln_y + 0.94", 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "slag_crust", "range": [0, 1] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.6 }
+      ] },
+    { "name": "flue_flame", "material": "fire",
+      "shape": { "op": "loft", "outline": { "sides": 5, "radius": 0.2 }, "corner_bevel": 0.02,
+                 "stations": [[1.0, 0], [0.7, 0.26], [0.0, 0.55]] },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.12", 0] },
+        { "op": "gradient", "from": "fire_flame", "to": "fire_core", "range": [0, 1] }
+      ] },
+    { "name": "iron_collar", "material": "iron", "when": "tier >= 2",
+      "shape": { "op": "torus", "radius": 0.6, "tube": 0.06, "segments": 16, "sides": 6 },
+      "ops": [ { "op": "move", "by": [0, "kiln_y + 0.96", 0] } ] },
+    { "name": "baffle_fins", "material": "iron", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [0.1, 0.52, 0.34], "bevel": 0.015 },
+      "ops": [
+        { "op": "move", "by": [0, "kiln_y + 1.15", 0.44] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] }
+      ] },
+    { "name": "flue_crown", "material": "iron", "when": "tier >= 3",
+      "shape": { "op": "box", "size": [0.09, 0.68, 0.12], "bevel": 0.015 },
+      "ops": [
+        { "op": "rotate", "deg": [-14, 0, 0] },
+        { "op": "move", "by": [0, "h - 0.28", 0.3] },
+        { "op": "radial", "count": 6, "axis": [0, 1, 0] }
+      ] },
+    { "name": "rune_front", "include": "rune_column", "params": { "count": 1, "first": 0, "size": 0.3 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 0.42", "face"] } ] },
+    { "name": "rune_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 1, "first": 2, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 0.42", "-face"] } ] },
+    { "name": "rune_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 1, "first": 1, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 0.42", 0] } ] },
+    { "name": "rune_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 1, "first": 3, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 0.42", 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.56, "tube": 0.04, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [-10, 0, 8] }, { "op": "move", "by": [0, "h + 0.05", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.3, "height": 0.45 } ]
+}

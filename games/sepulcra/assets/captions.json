@@ -12,6 +12,14 @@
     "victory": "caption.victory",
     "defeat": "caption.defeat",
     "brazier_whoosh": "caption.brazier_whoosh",
-    "ui_error": "caption.ui_error"
+    "ui_error": "caption.ui_error",
+    "gelu_freeze": "caption.gelu_freeze",
+    "gelu_shatter": "caption.gelu_shatter",
+    "fulmen_strike": "caption.fulmen_strike",
+    "ventus_gust": "caption.ventus_gust",
+    "saxum_heave": "caption.saxum_heave",
+    "tumidus_burst": "caption.tumidus_burst",
+    "sylva_ward": "caption.sylva_ward",
+    "root_ignite": "caption.root_ignite"
   }
 }

@@ -1,0 +1,40 @@
+{
+  "recipe": 1,
+  "name": "wall_frost",
+  "category": "wall",
+  "description": "Map 2 hewn glacial ice-block barrier: 2.0 m long, 0.62 m deep, 0.92 m high. Interlocking bevelled glacial ice blocks over frosted stone footings with wind-packed snow caps.",
+  "seed": 2107,
+  "budget": { "max_triangles": 1000 },
+  "lods": [0.5, 0.25],
+  "collider": "aabb",
+  "smooth_angle": 22,
+  "parts": [
+    { "name": "base_course", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "box", "size": [0.5, 0.28, 0.62], "bevel": 0.04 },
+      "ops": [
+        { "op": "displace", "amount": 0.018, "scale": 0.24 },
+        { "op": "move", "by": [-0.75, 0, 0] },
+        { "op": "array", "count": 4, "offset": [0.5, 0, 0], "jitter": { "offset": [0.01, 0, 0.015], "rotate": [0, 2, 1], "scale": 0.03 } }
+      ] },
+    { "name": "ice_course_mid", "material": "glacial_ice",
+      "shape": { "op": "box", "size": [0.64, 0.36, 0.56], "bevel": 0.045 },
+      "ops": [
+        { "op": "displace", "amount": 0.022, "scale": 0.26 },
+        { "op": "move", "by": [-0.66, 0.27, 0] },
+        { "op": "array", "count": 3, "offset": [0.66, 0, 0], "jitter": { "offset": [0.01, 0, 0.02], "rotate": [1, 3, 1.5], "scale": 0.04 } },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "ice_teeth", "material": "glacial_ice",
+      "shape": { "op": "box", "size": [0.46, 0.3, 0.46], "bevel": 0.04 },
+      "ops": [
+        { "op": "displace", "amount": 0.02, "scale": 0.22 },
+        { "op": "move", "by": [-0.74, 0.6, 0] },
+        { "op": "array", "count": 4, "offset": [0.49, 0, 0], "jitter": { "offset": [0.01, 0.01, 0.015], "rotate": [2, 5, 3], "scale": 0.05 } },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0.2, 1] }
+      ] }
+  ],
+  "finish": [
+    { "op": "bevel_tint", "color": "frost_snow", "amount": 0.55 },
+    { "op": "ground_shade", "amount": 0.25, "height": 0.3 }
+  ]
+}

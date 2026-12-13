@@ -1,0 +1,81 @@
+{
+  "recipe": 1,
+  "name": "volcanic_obelisk",
+  "category": "stone",
+  "description": "Map 3 Cinder Spire: tall forked volcanic anti-air spire of dark basalt and split obsidian tines framing a glowing rune lance. Tier I: basalt base, obsidian fork and front runes; II: slag fins, glowing focus crystal and back runes; III: four-face runes and twin tilted rune halos encircling the forked crown.",
+  "seed": 3103,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.26",
+    "trunk_h": "1.95",
+    "h": "tier >= 3 ? 4.35 : 4.05",
+    "face": "0.4",
+    "runes": "tier >= 2 ? 3 : 2"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 20,
+  "parts": [
+    { "name": "plinth", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "cylinder", "radius": 0.72, "radius_top": 0.56, "height": "plinth", "sides": 6, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.6 } ] },
+    { "name": "trunk", "material": "basalt",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.44 }, "corner_bevel": 0.035,
+                 "stations": [[1.0, 0], [0.88, "trunk_h * 0.65"], [0.96, "trunk_h"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "basalt_mid", "range": [0, 0.8] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.65 }
+      ] },
+    { "name": "tine_left", "material": "obsidian",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.22 }, "corner_bevel": 0.025,
+                 "stations": [[1.0, 0], [0.78, 0.9], [0.0, "h - plinth - trunk_h"]] },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, -7] },
+        { "op": "move", "by": [0.18, "plinth + trunk_h - 0.12", 0] },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0, 1] }
+      ] },
+    { "name": "tine_right", "material": "obsidian",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.22 }, "corner_bevel": 0.025,
+                 "stations": [[1.0, 0], [0.78, 0.9], [0.0, "h - plinth - trunk_h"]] },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, 7] },
+        { "op": "move", "by": [-0.18, "plinth + trunk_h - 0.12", 0] },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0, 1] }
+      ] },
+    { "name": "focus_lance", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.12 },
+                 "stations": [[0.2, 0], [1.0, 0.55], [0.0, 1.45]] },
+      "ops": [ { "op": "move", "by": [0, "plinth + trunk_h + 0.12", 0] } ] },
+    { "name": "slag_collar", "material": "slag", "when": "tier >= 2",
+      "shape": { "op": "cylinder", "radius": 0.54, "radius_top": 0.46, "height": 0.18, "sides": 6, "bevel": 0.035 },
+      "ops": [
+        { "op": "move", "by": [0, "plinth + trunk_h - 0.12", 0] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.7 }
+      ] },
+    { "name": "slag_fins", "material": "slag", "when": "tier >= 2",
+      "shape": { "op": "loft", "outline": { "rect": [0.14, 0.34], "bevel": 0.02 },
+                 "stations": [[1.0, 0], [0.7, 0.7], [0.0, 1.35]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth + 0.55", 0.36] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "slag_crust", "range": [0, 1] }
+      ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": "runes", "first": 2, "size": 0.32 },
+      "ops": [ { "op": "move", "by": [0, "plinth + trunk_h - 0.25", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": "runes", "first": 0, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + trunk_h - 0.25", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 3, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + trunk_h - 0.25", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 1, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + trunk_h - 0.25", 0] } ] },
+    { "name": "halo_upper", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.52, "tube": 0.036, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [14, 0, -10] }, { "op": "move", "by": [0, "h - 0.85", 0] } ] },
+    { "name": "halo_lower", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.64, "tube": 0.032, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [-10, 0, 14] }, { "op": "move", "by": [0, "h - 1.45", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.3, "height": 0.5 } ]
+}

@@ -1,0 +1,119 @@
+{
+  "music": 1,
+  "name": "map2_boss",
+  "notes": "Map 2 Frozen Wasteland boss: heavy glacial brass and sub-drone, pounding timpani, stark frost choir, and urgent crystal war bells across 8 looping bars.",
+  "tempo": 112,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "glacial_brass": {
+      "root": "A2",
+      "release": 0.35,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "glacial_brass", "seed": 409, "duration": 3.6, "channels": 2,
+        "layers": [
+          {
+            "name": "horns", "length": 3.2,
+            "source": { "wave": "saw", "freq": 110.0, "unison": { "voices": 3, "cents": 10 } },
+            "env": { "attack": 0.08, "decay": 0.45, "sustain": 0.82, "release": 0.3 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 1250], [0.5, 900], [3.0, 680]], "curve": "exp" }, "q": 1.1 } ],
+            "fx": [ { "type": "distort", "drive": 1.5, "mix": 0.5 } ]
+          },
+          {
+            "name": "sub", "length": 3.2, "gain_db": -5,
+            "source": { "wave": "sine", "freq": 55.0 },
+            "env": { "attack": 0.06, "decay": 0.3, "sustain": 0.9, "release": 0.3 }
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.65, "damp": 0.5, "mix": 0.2, "width": 1 } ]
+      }
+    },
+    "timpani": {
+      "root": "D2",
+      "release": 0.12,
+      "gain_db": -2,
+      "sound": {
+        "sound": 1, "name": "glacial_timpani", "seed": 410, "duration": 0.75, "channels": 1,
+        "layers": [
+          {
+            "name": "kettle",
+            "source": { "wave": "sine", "freq": { "points": [[0, 108], [0.1, 73.42]], "curve": "exp" }, "partials": [[1, 1, 0.48], [1.5, 0.35, 0.2]] },
+            "env": { "attack": 0.004, "decay": 0.58, "sustain": 0 },
+            "fx": [ { "type": "distort", "drive": 1.6, "mix": 0.5 } ]
+          },
+          {
+            "name": "mallet", "gain_db": -10,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.002, "decay": 0.12, "sustain": 0 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 520, "q": 0.8 }
+            ]
+          }
+        ]
+      }
+    },
+    "urgent_bells": {
+      "root": "D5",
+      "release": 0.25,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "urgent_bells", "seed": 411, "duration": 1.5, "channels": 1,
+        "layers": [
+          {
+            "name": "strike",
+            "source": { "wave": "sine", "freq": 587.33, "partials": [[1, 1, 0.9], [2.01, 0.4, 0.48], [2.76, 0.22, 0.28]] },
+            "env": { "attack": 0.003, "decay": 1.3, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 4200, "q": 0.7 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.6, "damp": 0.4, "mix": 0.25 } ]
+      }
+    },
+    "frost_choir": {
+      "root": "D4",
+      "release": 0.4,
+      "gain_db": -5,
+      "sound": {
+        "sound": 1, "name": "frost_choir", "seed": 412, "duration": 3.6, "channels": 1,
+        "layers": [
+          {
+            "name": "voices", "length": 3.2,
+            "source": { "wave": "triangle", "freq": 293.66, "unison": { "voices": 4, "cents": 13 } },
+            "vibrato": { "rate": 4.8, "depth": 0.14, "delay": 0.3 },
+            "env": { "attack": 0.22, "decay": 0.4, "sustain": 0.8, "release": 0.35 },
+            "filters": [
+              { "type": "bandpass", "cutoff": 900, "q": 0.85 },
+              { "type": "lowpass", "cutoff": 2200, "q": 0.7 }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "patterns": {
+    "brass_dm": { "bars": 2, "notes": [[0, "D2", 16, 0.92], [0, "A2", 16, 0.7], [16, "D2", 12, 0.9], [28, "F2", 4, 0.82]] },
+    "brass_eb": { "bars": 2, "notes": [[0, "Eb2", 16, 0.94], [0, "Bb2", 16, 0.72], [16, "Eb2", 12, 0.9], [28, "D2", 4, 0.84]] },
+    "brass_gm": { "bars": 2, "notes": [[0, "G2", 16, 0.92], [0, "D3", 16, 0.72], [16, "G2", 12, 0.88], [28, "F2", 4, 0.82]] },
+    "brass_a":  { "bars": 2, "notes": [[0, "A2", 16, 0.94], [0, "E2", 16, 0.75], [16, "A2", 12, 0.92], [28, "G2", 4, 0.86]] },
+
+    "timp_dm": { "bars": 2, "notes": [[0, "D2", 4, 0.95], [6, "D2", 2, 0.7], [8, "A2", 4, 0.85], [12, "D2", 4, 0.88], [16, "D2", 4, 0.95], [20, "F2", 2, 0.74], [24, "A2", 4, 0.88], [28, "D2", 2, 0.8], [30, "D2", 2, 0.85]] },
+    "timp_gm": { "bars": 2, "notes": [[0, "G2", 4, 0.94], [6, "G2", 2, 0.72], [8, "D2", 4, 0.86], [12, "G2", 4, 0.88], [16, "A2", 4, 0.95], [20, "E2", 2, 0.76], [24, "A2", 4, 0.9], [28, "A2", 2, 0.82], [30, "G2", 2, 0.85]] },
+
+    "bell_a": { "bars": 2, "notes": [[0, "D5", 4, 0.84], [4, "F5", 4, 0.8], [8, "E5", 4, 0.82], [12, "D5", 4, 0.78], [16, "Eb5", 6, 0.86], [22, "D5", 4, 0.76], [26, "C5", 6, 0.8]] },
+    "bell_b": { "bars": 2, "notes": [[0, "D5", 4, 0.85], [4, "Bb4", 4, 0.78], [8, "C5", 4, 0.8], [12, "D5", 4, 0.82], [16, "C#5", 6, 0.88], [22, "A4", 4, 0.78], [26, "E5", 6, 0.85]] },
+
+    "choir_dm": { "bars": 2, "notes": [[0, "A3", 16, 0.56], [0, "D4", 16, 0.52], [0, "F4", 16, 0.46], [16, "Bb3", 16, 0.56], [16, "Eb4", 16, 0.52], [16, "G4", 16, 0.44]] },
+    "choir_ga": { "bars": 2, "notes": [[0, "Bb3", 16, 0.55], [0, "D4", 16, 0.52], [0, "G4", 16, 0.45], [16, "A3", 16, 0.58], [16, "C#4", 16, 0.54], [16, "E4", 16, 0.48]] }
+  },
+  "tracks": [
+    { "instrument": "glacial_brass", "gain_db": 0,  "pan": 0.0,   "sequence": ["brass_dm", "brass_eb", "brass_gm", "brass_a"] },
+    { "instrument": "timpani",       "gain_db": -1, "pan": -0.1,  "sequence": ["timp_dm", "timp_dm", "timp_gm", "timp_gm"] },
+    { "instrument": "urgent_bells",  "gain_db": -2, "pan": 0.25,  "sequence": ["bell_a", "bell_b", "bell_a", "bell_b"] },
+    { "instrument": "frost_choir",   "gain_db": -2, "pan": -0.22, "sequence": ["choir_dm", "choir_dm", "choir_ga", "choir_ga"] }
+  ]
+}

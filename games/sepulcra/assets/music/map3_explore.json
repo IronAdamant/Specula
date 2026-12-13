@@ -1,0 +1,133 @@
+{
+  "music": 1,
+  "name": "map3_explore",
+  "notes": "Map 3 Volcanic Rift exploration: deep tectonic rumble drone, smoky volcanic haze pad, brooding E Phrygian motif, and sparse forged iron anvil hits across 8 looping bars.",
+  "tempo": 72,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "tectonic_drone": {
+      "root": "E2",
+      "release": 0.7,
+      "gain_db": 0,
+      "sound": {
+        "sound": 1, "name": "tectonic_drone", "seed": 501, "duration": 5.8, "channels": 2,
+        "layers": [
+          {
+            "name": "basalt_saw", "length": 5.2, "pan": -0.2,
+            "source": { "wave": "saw", "freq": 82.41, "unison": { "voices": 3, "cents": 11 } },
+            "env": { "attack": 0.45, "decay": 0.6, "sustain": 0.85, "release": 0.5 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 260], [2.5, 420], [5.2, 300]], "curve": "exp" }, "q": 0.9 } ]
+          },
+          {
+            "name": "sub", "length": 5.2, "gain_db": -5,
+            "source": { "wave": "sine", "freq": 41.2 },
+            "env": { "attack": 0.35, "decay": 0.5, "sustain": 0.9, "release": 0.5 }
+          },
+          {
+            "name": "rumble", "length": 5.2, "gain_db": -14, "pan": 0.2,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.5, "decay": 0.6, "sustain": 0.75, "release": 0.5 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 190, "q": 0.8 }
+            ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.75, "damp": 0.55, "mix": 0.25, "width": 1 } ]
+      }
+    },
+    "smoke_pad": {
+      "root": "E3",
+      "release": 0.6,
+      "gain_db": -5,
+      "sound": {
+        "sound": 1, "name": "smoke_pad", "seed": 502, "duration": 5.5, "channels": 1,
+        "layers": [
+          {
+            "name": "haze", "length": 5.0,
+            "source": { "wave": "triangle", "freq": 164.81, "unison": { "voices": 3, "cents": 12 } },
+            "env": { "attack": 0.6, "decay": 0.6, "sustain": 0.8, "release": 0.5 },
+            "filters": [ { "type": "lowpass", "cutoff": 1100, "q": 0.8 } ]
+          },
+          {
+            "name": "ash_air", "length": 5.0, "gain_db": -18,
+            "source": { "wave": "noise", "color": "pink" },
+            "env": { "attack": 0.6, "decay": 0.8, "sustain": 0.65, "release": 0.5 },
+            "filters": [ { "type": "bandpass", "cutoff": 950, "q": 1.4 } ]
+          }
+        ]
+      }
+    },
+    "phrygian_motif": {
+      "root": "E4",
+      "release": 0.35,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "phrygian_motif", "seed": 503, "duration": 2.6, "channels": 1,
+        "layers": [
+          {
+            "name": "reed",
+            "source": { "wave": "sine", "freq": 329.63, "fm": { "ratio": 2.0, "index": { "points": [[0, 1.4], [0.8, 0.45]], "curve": "exp" } } },
+            "vibrato": { "rate": 4.8, "depth": 0.16, "delay": 0.25 },
+            "env": { "attack": 0.04, "decay": 1.6, "sustain": 0.2, "release": 0.3 },
+            "filters": [ { "type": "lowpass", "cutoff": 1800, "q": 0.85 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.65, "damp": 0.5, "mix": 0.26 } ]
+      }
+    },
+    "iron_anvil": {
+      "root": "E4",
+      "release": 0.25,
+      "gain_db": -6,
+      "sound": {
+        "sound": 1, "name": "iron_anvil", "seed": 504, "duration": 1.3, "channels": 1,
+        "layers": [
+          {
+            "name": "clang",
+            "source": { "wave": "sine", "freq": 329.63, "partials": [[1, 1, 0.8], [2.32, 0.45, 0.4], [3.68, 0.24, 0.2]] },
+            "env": { "attack": 0.002, "decay": 1.05, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 3600, "q": 0.8 } ],
+            "fx": [ { "type": "distort", "drive": 1.5, "mix": 0.5 } ]
+          },
+          {
+            "name": "hammer", "gain_db": -12,
+            "source": { "wave": "noise" },
+            "env": { "attack": 0.001, "decay": 0.04, "sustain": 0 },
+            "filters": [ { "type": "bandpass", "cutoff": 1800, "q": 1.6 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.7, "damp": 0.48, "mix": 0.28 } ]
+      }
+    }
+  },
+  "patterns": {
+    "drone_em": { "bars": 2, "notes": [[0, "E2", 16, 0.9], [16, "E2", 16, 0.86]] },
+    "drone_f":  { "bars": 2, "notes": [[0, "F2", 16, 0.92], [16, "F2", 16, 0.85]] },
+    "drone_dm": { "bars": 2, "notes": [[0, "D2", 16, 0.88], [16, "G2", 16, 0.84]] },
+    "drone_ea": { "bars": 2, "notes": [[0, "A2", 16, 0.88], [16, "E2", 16, 0.9]] },
+
+    "pad_em": { "bars": 2, "notes": [[0, "B2", 16, 0.55], [0, "E3", 16, 0.52], [0, "G3", 16, 0.46], [16, "B2", 16, 0.54], [16, "E3", 16, 0.5], [16, "F3", 16, 0.46]] },
+    "pad_f":  { "bars": 2, "notes": [[0, "C3", 16, 0.55], [0, "F3", 16, 0.52], [0, "G3", 16, 0.44], [16, "C3", 16, 0.52], [16, "E3", 16, 0.48], [16, "F3", 16, 0.46]] },
+    "pad_dm": { "bars": 2, "notes": [[0, "D3", 16, 0.55], [0, "F3", 16, 0.5], [0, "A3", 16, 0.44], [16, "B2", 16, 0.54], [16, "D3", 16, 0.5], [16, "G3", 16, 0.45]] },
+    "pad_ea": { "bars": 2, "notes": [[0, "C3", 16, 0.54], [0, "E3", 16, 0.5], [0, "A3", 16, 0.44], [16, "B2", 16, 0.55], [16, "E3", 16, 0.52], [16, "G3", 16, 0.46]] },
+
+    "motif_a": { "bars": 2, "notes": [[0, "E4", 6, 0.76], [6, "F4", 6, 0.8], [12, "E4", 4, 0.7], [16, "G4", 8, 0.78], [24, "F4", 8, 0.72]] },
+    "motif_b": { "bars": 2, "notes": [[0, "A4", 6, 0.78], [6, "G4", 4, 0.72], [10, "F4", 6, 0.76], [16, "E4", 8, 0.74], [24, "D4", 8, 0.7]] },
+    "motif_c": { "bars": 2, "notes": [[0, "F4", 6, 0.78], [6, "G4", 6, 0.76], [12, "B4", 4, 0.82], [16, "A4", 6, 0.76], [22, "G4", 4, 0.72], [26, "F4", 6, 0.74]] },
+    "motif_d": { "bars": 2, "notes": [[0, "E4", 8, 0.78], [8, "F4", 4, 0.74], [12, "D4", 4, 0.7], [16, "E4", 14, 0.8]] },
+
+    "anvil_a": { "bars": 2, "notes": [[0, "E4", 4, 0.72], [12, "B3", 4, 0.58], [24, "F4", 4, 0.68]] },
+    "anvil_b": { "bars": 2, "notes": [[0, "E4", 4, 0.7], [16, "B3", 4, 0.65], [28, "E4", 4, 0.6]] }
+  },
+  "tracks": [
+    { "instrument": "tectonic_drone", "gain_db": 0,  "pan": 0.0,   "sequence": ["drone_em", "drone_f", "drone_dm", "drone_ea"] },
+    { "instrument": "smoke_pad",      "gain_db": -1, "pan": -0.2,  "sequence": ["pad_em", "pad_f", "pad_dm", "pad_ea"] },
+    { "instrument": "phrygian_motif", "gain_db": -1, "pan": 0.25,  "sequence": ["motif_a", "motif_b", "motif_c", "motif_d"] },
+    { "instrument": "iron_anvil",     "gain_db": -2, "pan": -0.32, "sequence": ["anvil_a", "anvil_b", "anvil_a", "anvil_b"] }
+  ]
+}

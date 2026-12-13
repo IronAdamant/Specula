@@ -1,0 +1,50 @@
+{
+  "recipe": 1,
+  "name": "magma_vent",
+  "category": "prop",
+  "description": "Map 3 volcanic magma vent prop (~1.15 m): jagged specula-formae frustum crater of basalt and slag ribs framing a glowing molten magma throat.",
+  "seed": 3203,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 25,
+  "parts": [
+    { "name": "crater_mound", "material": "basalt",
+      "shape": { "op": "form", "form": "pyramid_frustum", "args": { "sides": 8, "radius": 0.88, "top": 0.46, "height": 0.85 } },
+      "ops": [
+        { "op": "displace", "amount": 0.04, "scale": 0.35, "axes": [1, 0.4, 1] },
+        { "op": "move", "by": [0, -0.04, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "basalt_mid", "range": [0, 1] }
+      ] },
+    { "name": "slag_rim_teeth", "material": "obsidian",
+      "shape": { "op": "form", "form": "pyramid", "args": { "sides": 4, "radius": 0.2, "height": 0.56 } },
+      "ops": [
+        { "op": "rotate", "deg": [14, 0, -10] },
+        { "op": "move", "by": [0.42, 0.58, 0] },
+        { "op": "radial", "count": 6, "axis": [0, 1, 0], "jitter": { "rotate": [8, 12, 8], "scale": 0.2 } },
+        { "op": "gradient", "from": "obsidian", "to": "basalt_ash", "range": [0, 1] }
+      ] },
+    { "name": "slag_ribs", "material": "slag",
+      "shape": { "op": "box", "size": [0.22, 0.65, 0.34], "bevel": 0.03 },
+      "ops": [
+        { "op": "rotate", "deg": [22, 0, 0] },
+        { "op": "move", "by": [0, 0.05, 0.56] },
+        { "op": "radial", "count": 5, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "slag_crust", "range": [0, 1] }
+      ] },
+    { "name": "magma_pool", "material": "fire",
+      "shape": { "op": "cylinder", "radius": 0.38, "radius_top": 0.4, "height": 0.16, "sides": 8, "bevel": 0.02 },
+      "ops": [
+        { "op": "move", "by": [0, 0.72, 0] },
+        { "op": "gradient", "from": "fire_ember", "to": "fire_core", "range": [0, 1] }
+      ] },
+    { "name": "vent_plume", "material": "fire",
+      "shape": { "op": "loft", "outline": { "sides": 5, "radius": 0.22 }, "corner_bevel": 0.02,
+                 "stations": [[1.0, 0], [0.65, 0.22], [0.0, 0.42]] },
+      "ops": [
+        { "op": "move", "by": [0, 0.78, 0] },
+        { "op": "gradient", "from": "fire_flame", "to": "fire_core", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.3, "height": 0.35 } ]
+}

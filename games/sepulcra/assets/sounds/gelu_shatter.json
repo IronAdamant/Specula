@@ -1,0 +1,43 @@
+{
+  "sound": 1,
+  "name": "gelu_shatter",
+  "notes": "Frozen enemy shatters on impact: sharp glass-ice burst, core crack, falling shards, and frost spray.",
+  "bus": "sfx",
+  "seed": 202,
+  "duration": 0.85,
+  "loudness": -22,
+  "vary": { "pitch": [-2, 2], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "burst",
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.001, "decay": 0.14, "sustain": 0 },
+      "filters": [ { "type": "bandpass", "cutoff": 2600, "q": 1.0 } ],
+      "fx": [ { "type": "distort", "drive": 1.8, "mix": 0.7 } ]
+    },
+    {
+      "name": "core_crack",
+      "gain_db": -5,
+      "source": { "wave": "sine", "freq": { "points": [[0, 420], [0.12, 115]], "curve": "exp" } },
+      "env": { "attack": 0.001, "decay": 0.18, "sustain": 0 }
+    },
+    {
+      "name": "shards",
+      "at": 0.02,
+      "gain_db": -3,
+      "source": { "wave": "sine", "freq": { "rand": [1900, 4200] }, "partials": [[1, 1, 0.06], [2.73, 0.55, 0.04], [4.12, 0.28, 0.025]] },
+      "env": { "attack": 0.0005, "decay": { "rand": [0.05, 0.14] }, "sustain": 0 },
+      "filters": [ { "type": "lowpass", "cutoff": 7000, "q": 0.7 } ],
+      "repeat": { "count": 14, "interval": 0.042, "jitter": 0.025, "gain_db_step": -0.9, "pitch_jitter": 5 }
+    },
+    {
+      "name": "frost_spray",
+      "at": 0.01,
+      "gain_db": -8,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.005, "decay": 0.45, "sustain": 0 },
+      "filters": [ { "type": "highpass", "cutoff": 2200, "q": 0.9 } ]
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.4, "damp": 0.35, "mix": 0.18 } ]
+}

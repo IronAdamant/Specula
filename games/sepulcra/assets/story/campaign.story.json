@@ -1,0 +1,345 @@
+{
+  "format": "specula.story.v1",
+  "id": "sepulcra_campaign",
+  "title": { "key": "story.sepulcra_campaign.title", "text": "The Three Slabs of Sepulcra" },
+  "about": "Three-slab campaign from the Graveyard Slab through the Frozen Wasteland to the Volcanic Rift, shaped by the Warden's Oath.",
+  "start": "map1_intro",
+  "flags": [
+    "oath_living_roots",
+    "oath_cleansing_pyre",
+    "spared_frost_cairn",
+    "cracked_glacier_seal"
+  ],
+  "vars": {
+    "warden_resolve": { "default": 0, "min": 0, "max": 10 },
+    "pyre_fervor": { "default": 0, "min": 0, "max": 10 }
+  },
+  "speakers": {
+    "warden_elder": {
+      "name": { "key": "speaker.warden_elder", "text": "Warden Elder" },
+      "voice": "gruff_baritone",
+      "default_manner": "urgent"
+    },
+    "frost_herald": {
+      "name": { "key": "speaker.frost_herald", "text": "Frost Herald" },
+      "voice": "airy_soprano",
+      "default_manner": "cold"
+    },
+    "cinder_voice": {
+      "name": { "key": "speaker.cinder_voice", "text": "Cinder Voice" },
+      "voice": "creature_growl",
+      "default_manner": "angry"
+    }
+  },
+  "beats": {
+    "map1_intro": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.map1_intro.title", "text": "Slab I: The Graveyard Slab" },
+      "on_enter": [
+        { "music_mood": "explore" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.map1_intro.01",
+          "text": "Night settles over the Graveyard Slab, and the dead already claw up the northern cliffs.",
+          "manner": "urgent"
+        },
+        {
+          "key": "story.sepulcra_campaign.map1_intro.02",
+          "text": "Before you carve the first warding stone, swear how you will keep these three shattered slabs."
+        }
+      ],
+      "next": "slab1_oath"
+    },
+    "slab1_oath": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.slab1_oath.title", "text": "The Warden's Oath" },
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.slab1_oath.01",
+          "text": "Swear the Oath of Living Roots to bind the carved stones in sanctuary and wake the earth beneath them.",
+          "manner": "warm"
+        },
+        {
+          "key": "story.sepulcra_campaign.slab1_oath.02",
+          "text": "Or swear the Oath of the Cleansing Pyre to scour every fissure with brazier fire until only ash endures.",
+          "manner": "urgent"
+        }
+      ],
+      "choices": [
+        {
+          "id": "swear_living_roots",
+          "line": { "key": "story.sepulcra_campaign.choice.living_roots", "text": "Swear the Oath of Living Roots and shelter the graves." },
+          "do": [
+            { "flag_set": "oath_living_roots" },
+            { "var_add": ["warden_resolve", 2] },
+            { "emit": "oath_living_roots_sworn" }
+          ],
+          "next": "slab1_battle_roots"
+        },
+        {
+          "id": "swear_cleansing_pyre",
+          "line": { "key": "story.sepulcra_campaign.choice.cleansing_pyre", "text": "Swear the Oath of the Cleansing Pyre and burn the tide clean." },
+          "do": [
+            { "flag_set": "oath_cleansing_pyre" },
+            { "var_add": ["pyre_fervor", 2] },
+            { "emit": "oath_cleansing_pyre_sworn" }
+          ],
+          "next": "slab1_battle_pyre"
+        }
+      ]
+    },
+    "slab1_battle_roots": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.slab1_battle_roots.title", "text": "Roots Over Carved Stone" },
+      "on_enter": [
+        { "music_mood": "combat" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.slab1_battle_roots.01",
+          "text": "Green roots coil out from your rune pillars and catch the shamblers mid-stride across the ring fissure.",
+          "manner": "warm"
+        },
+        {
+          "key": "story.sepulcra_campaign.slab1_battle_roots.02",
+          "text": "The Bone Colossus falls, the tombstones hold, and a bridge of pale rime opens toward the Frozen Wasteland."
+        }
+      ],
+      "next": "map2_intro"
+    },
+    "slab1_battle_pyre": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.slab1_battle_pyre.title", "text": "Pyre Across the Fissures" },
+      "on_enter": [
+        { "music_mood": "combat" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.slab1_battle_pyre.01",
+          "text": "Brazier cairns light the dry lanes until the Bone Colossus collapses in sparks.",
+          "manner": "urgent"
+        },
+        {
+          "key": "story.sepulcra_campaign.slab1_battle_pyre.02",
+          "text": "Your embers melt a crossing into the northern mist, where the Frozen Wasteland awaits."
+        }
+      ],
+      "next": "map2_intro"
+    },
+    "map2_intro": {
+      "speaker": "frost_herald",
+      "title": { "key": "story.sepulcra_campaign.map2_intro.title", "text": "Slab II: The Frozen Wasteland" },
+      "on_enter": [
+        { "music_mood": "explore" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.map2_intro.01",
+          "text": "You step onto ice that remembers every winter before the slab broke, Warden.",
+          "manner": "cold"
+        },
+        {
+          "key": "story.sepulcra_campaign.map2_intro.02",
+          "text": "Frost stalkers leap the glacier fissures while rime husks climb from the underside and wyverns circle overhead. How will you answer the frost?",
+          "manner": "mysterious"
+        }
+      ],
+      "choices": [
+        {
+          "id": "roots_reply_to_herald",
+          "line": { "key": "story.sepulcra_campaign.choice.temper_rime", "text": "Weave Gelu rime with living roots and spare the frost cairns." },
+          "if": { "flag": "oath_living_roots" },
+          "do": [
+            { "flag_set": "spared_frost_cairn" },
+            { "var_add": ["warden_resolve", 2] }
+          ],
+          "next": "slab2_frost_roots_reaction"
+        },
+        {
+          "id": "pyre_reply_to_herald",
+          "line": { "key": "story.sepulcra_campaign.choice.shatter_glacier", "text": "Crack the glacier seal with Fulmen arcs and Ventus gales." },
+          "if": { "flag": "oath_cleansing_pyre" },
+          "do": [
+            { "flag_set": "cracked_glacier_seal" },
+            { "var_add": ["pyre_fervor", 2] }
+          ],
+          "next": "slab2_frost_pyre_reaction"
+        }
+      ]
+    },
+    "slab2_frost_roots_reaction": {
+      "speaker": "frost_herald",
+      "title": { "key": "story.sepulcra_campaign.slab2_frost_roots_reaction.title", "text": "The Tempered Frost" },
+      "on_enter": [
+        { "music_mood": "boss" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.slab2_frost_roots_reaction.01",
+          "text": "Your living roots drink the meltwater without breaking the glacier. Even the rime stones bow to that patience.",
+          "manner": "warm"
+        },
+        {
+          "key": "story.sepulcra_campaign.slab2_frost_roots_reaction.02",
+          "text": "Gelu freezes the Frost Titan's vanguard and Ventus sweeps the cliffs clear. Carry our stillness down to the Volcanic Rift.",
+          "manner": "cold"
+        }
+      ],
+      "next": "map3_intro"
+    },
+    "slab2_frost_pyre_reaction": {
+      "speaker": "frost_herald",
+      "title": { "key": "story.sepulcra_campaign.slab2_frost_pyre_reaction.title", "text": "Storm Over Glacier" },
+      "on_enter": [
+        { "music_mood": "boss" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.slab2_frost_pyre_reaction.01",
+          "text": "You shatter our ancient rime in storm lightning, and your Fulmen menhirs break the Frost Titan into shards.",
+          "manner": "sad"
+        },
+        {
+          "key": "story.sepulcra_campaign.slab2_frost_pyre_reaction.02",
+          "text": "The Frozen Wasteland yields to your fury, yet the fissures you split already call to the Volcanic Rift below.",
+          "manner": "cold"
+        }
+      ],
+      "next": "map3_intro"
+    },
+    "map3_intro": {
+      "speaker": "cinder_voice",
+      "title": { "key": "story.sepulcra_campaign.map3_intro.title", "text": "Slab III: The Volcanic Rift" },
+      "on_enter": [
+        { "music_mood": "boss" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.map3_intro.01",
+          "text": "Basalt splits and bloated Tumidus sappers march from the underside! Every Rogus flame you light will burn your own roots to ash!",
+          "manner": "angry"
+        },
+        {
+          "key": "story.sepulcra_campaign.map3_intro.02",
+          "text": "Hold the final slab, Warden! Raise Sylva to shield the living roots and break the Obsidian Colossus at the rift.",
+          "speaker": "warden_elder",
+          "manner": "urgent"
+        },
+        {
+          "key": "story.sepulcra_campaign.map3_intro.03",
+          "text": "Will you seal the magma with Sylva's living roots and tempered frost, or feed the whole rift to the cleansing pyre?",
+          "speaker": "warden_elder",
+          "manner": "urgent"
+        }
+      ],
+      "choices": [
+        {
+          "id": "seal_rift_with_roots",
+          "line": { "key": "story.sepulcra_campaign.choice.seal_roots", "text": "Bind the Volcanic Rift with living roots and tempered rime." },
+          "if": {
+            "all": [
+              { "flag": "oath_living_roots" },
+              { "var": ["warden_resolve", "gte", 4] }
+            ]
+          },
+          "do": [
+            { "var_add": ["warden_resolve", 2] },
+            { "emit": "rift_sealed_sanctuary" }
+          ],
+          "next": "ending_wardens_triumph"
+        },
+        {
+          "id": "turn_rift_with_resolve",
+          "line": { "key": "story.sepulcra_campaign.choice.turn_resolve", "text": "Quench your pyre in the cracked glacier waters and seal the rift." },
+          "if": {
+            "all": [
+              { "flag": "oath_cleansing_pyre" },
+              { "flag": "cracked_glacier_seal" }
+            ]
+          },
+          "do": [
+            { "var_add": ["warden_resolve", 3] },
+            { "emit": "rift_turned_sanctuary" }
+          ],
+          "next": "ending_wardens_triumph"
+        },
+        {
+          "id": "consume_rift_in_pyre",
+          "line": { "key": "story.sepulcra_campaign.choice.consume_pyre", "text": "Ignite every stone and root across the rift in one final cleansing pyre." },
+          "if": {
+            "any": [
+              {
+                "all": [
+                  { "flag": "oath_cleansing_pyre" },
+                  { "var": ["pyre_fervor", "gte", 4] }
+                ]
+              },
+              { "flag": "spared_frost_cairn" }
+            ]
+          },
+          "do": [
+            { "var_add": ["pyre_fervor", 3] },
+            { "emit": "rift_consumed_ash" }
+          ],
+          "next": "ending_ash_and_ember"
+        }
+      ]
+    },
+    "ending_wardens_triumph": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.ending_wardens_triumph.title", "text": "The Warden's Triumph" },
+      "on_enter": [
+        { "music_mood": "victory" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.ending_wardens_triumph.01",
+          "text": "The basalt cools beneath braided roots and pale frost, sealing the Volcanic Rift without breaking a single grave.",
+          "manner": "happy"
+        },
+        {
+          "key": "story.sepulcra_campaign.ending_wardens_triumph.02",
+          "text": "Across the Graveyard Slab, the Frozen Wasteland, and the quieted Rift, the wind carries peace at last.",
+          "speaker": "frost_herald",
+          "manner": "warm"
+        },
+        {
+          "key": "story.sepulcra_campaign.ending_wardens_triumph.03",
+          "text": "Dawn rises over Sepulcra. The carved stones stand, and the dead rest undisturbed.",
+          "manner": "warm"
+        }
+      ],
+      "ending": true,
+      "ending_kind": "victory"
+    },
+    "ending_ash_and_ember": {
+      "speaker": "cinder_voice",
+      "title": { "key": "story.sepulcra_campaign.ending_ash_and_ember.title", "text": "Ash and Ember" },
+      "on_enter": [
+        { "music_mood": "victory" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.ending_ash_and_ember.01",
+          "text": "Your cleansing pyre swallows my legions and my furnace alike, leaving nothing for the dark to claim!",
+          "manner": "shout"
+        },
+        {
+          "key": "story.sepulcra_campaign.ending_ash_and_ember.02",
+          "text": "The necromancers are broken and the tombstones endure, yet only warm ash and glowing embers remain on the three slabs.",
+          "speaker": "warden_elder",
+          "manner": "sad"
+        },
+        {
+          "key": "story.sepulcra_campaign.ending_ash_and_ember.03",
+          "text": "A harsh victory, Warden. Someday green shoots may return, but tonight the silence belongs to the cinder.",
+          "speaker": "warden_elder",
+          "manner": "mysterious"
+        }
+      ],
+      "ending": true,
+      "ending_kind": "neutral"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "format": "specula.music_set.v1",
+  "id": "map3_volcano_set",
+  "name": "Volcanic Rift",
+  "about": "Map 3 brooding volcanic rift score with tectonic drones, iron anvils, war drums, and fierce Phrygian leads.",
+  "default_mood": "explore",
+  "crossfade_s": 1.5,
+  "target_lufs": -24.0,
+  "lufs_tolerance_lu": 2.0,
+  "peak_ceiling_dbtp": -1.0,
+  "ducks": [
+    { "source": "voice", "target": "music", "depth_db": 12.0, "threshold_db": -40.0, "attack_s": 0.04, "release_s": 0.35 },
+    { "source": "sfx", "target": "music", "depth_db": 4.0, "threshold_db": -30.0, "attack_s": 0.02, "release_s": 0.25 }
+  ],
+  "moods": {
+    "explore": { "source": "music/map3_explore.json", "looping": true,  "gain_db": 0.0 },
+    "combat":  { "source": "music/map3_combat.json",  "looping": true,  "crossfade_s": 0.6, "gain_db": 0.0 },
+    "boss":    { "source": "music/map3_boss.json",    "looping": true,  "crossfade_s": 0.5, "gain_db": 0.0 },
+    "victory": { "source": "music/map3_victory.json", "looping": false, "gain_db": 0.0, "next_mood": "explore" },
+    "defeat":  { "source": "music/map3_defeat.json",  "looping": false, "gain_db": 0.0, "next_mood": "explore" }
+  }
+}

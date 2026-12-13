@@ -1,0 +1,64 @@
+{
+  "sound": 1,
+  "name": "fulmen_strike",
+  "notes": "Fulmen storm menhir chain lightning: crisp electric whip snap, crushed arc, sizzling sparks, and rolling thunder.",
+  "bus": "sfx",
+  "seed": 203,
+  "duration": 1.05,
+  "loudness": -22,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "snap",
+      "gain_db": -9,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.003, "decay": 0.16, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 3200], [0.14, 900]], "curve": "exp" }, "q": 1.1 }
+      ],
+      "fx": [ { "type": "distort", "drive": 1.8, "mix": 0.65 } ]
+    },
+    {
+      "name": "arc",
+      "length": 0.24,
+      "gain_db": -10,
+      "source": { "wave": "square", "freq": { "points": [[0, 260], [0.22, 130]], "curve": "exp" }, "duty": { "rand": [0.22, 0.38] } },
+      "vibrato": { "rate": 38, "depth": 2.5 },
+      "env": { "attack": 0.002, "decay": 0.24, "sustain": 0 },
+      "filters": [
+        { "type": "lowpass", "cutoff": { "points": [[0, 5200], [0.22, 1100]], "curve": "exp" }, "q": 1.4 }
+      ],
+      "fx": [ { "type": "bitcrush", "bits": 6, "rate": 14000 } ]
+    },
+    {
+      "name": "thunder",
+      "at": 0.04,
+      "gain_db": 2,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.04, "decay": 0.85, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 35, "q": 0.7 },
+        { "type": "lowpass", "cutoff": { "points": [[0, 620], [0.75, 160]], "curve": "exp" }, "q": 0.8 }
+      ],
+      "fx": [ { "type": "distort", "drive": 1.8, "mix": 0.6 } ]
+    },
+    {
+      "name": "sub_boom",
+      "at": 0.015,
+      "gain_db": -5,
+      "source": { "wave": "sine", "freq": { "points": [[0, 95], [0.45, 42]], "curve": "exp" } },
+      "env": { "attack": 0.005, "decay": 0.55, "sustain": 0 }
+    },
+    {
+      "name": "sparks",
+      "at": 0.04,
+      "length": 0.008,
+      "gain_db": -10,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.0004, "decay": { "rand": [0.008, 0.022] }, "sustain": 0, "release": 0.003 },
+      "filters": [ { "type": "highpass", "cutoff": { "rand": [2400, 5200] }, "q": 1.4 } ],
+      "repeat": { "count": 8, "interval": 0.035, "jitter": 0.02, "gain_db_step": -1.3 }
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.65, "damp": 0.5, "mix": 0.25 } ]
+}

@@ -1,0 +1,117 @@
+{
+  "music": 1,
+  "name": "map2_explore",
+  "notes": "Map 2 Frozen Wasteland exploration: airy arctic wind pad, deep cold bass, crystalline glass icicle chimes, and sparse D minor harmony across 8 looping bars.",
+  "tempo": 76,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "wind_pad": {
+      "root": "D4",
+      "release": 0.8,
+      "gain_db": -2,
+      "sound": {
+        "sound": 1, "name": "arctic_wind_pad", "seed": 401, "duration": 5.5, "channels": 2,
+        "layers": [
+          {
+            "name": "frost_pad", "length": 5.0, "pan": -0.2,
+            "source": { "wave": "triangle", "freq": 293.66, "unison": { "voices": 3, "cents": 12 } },
+            "vibrato": { "rate": 3.8, "depth": 0.1, "delay": 0.5 },
+            "env": { "attack": 0.7, "decay": 0.6, "sustain": 0.8, "release": 0.5 },
+            "filters": [ { "type": "lowpass", "cutoff": 1400, "q": 0.75 } ]
+          },
+          {
+            "name": "wind_breath", "length": 5.0, "gain_db": -14, "pan": 0.25,
+            "source": { "wave": "noise", "color": "pink" },
+            "env": { "attack": 0.9, "decay": 0.8, "sustain": 0.7, "release": 0.5 },
+            "filters": [ { "type": "bandpass", "cutoff": { "points": [[0, 850], [2.4, 1450], [5.0, 900]], "curve": "exp" }, "q": 2.4 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.75, "damp": 0.4, "mix": 0.3, "width": 1 } ]
+      }
+    },
+    "frost_bass": {
+      "root": "G2",
+      "release": 0.6,
+      "gain_db": 0,
+      "sound": {
+        "sound": 1, "name": "frost_bass", "seed": 402, "duration": 5.2, "channels": 1,
+        "layers": [
+          {
+            "name": "fundamental", "length": 4.8,
+            "source": { "wave": "sine", "freq": 98.0 },
+            "env": { "attack": 0.25, "decay": 0.5, "sustain": 0.85, "release": 0.4 }
+          },
+          {
+            "name": "overtone", "length": 4.8, "gain_db": -9,
+            "source": { "wave": "triangle", "freq": 196.0 },
+            "env": { "attack": 0.35, "decay": 0.5, "sustain": 0.75, "release": 0.4 },
+            "filters": [ { "type": "lowpass", "cutoff": 420, "q": 0.7 } ]
+          }
+        ]
+      }
+    },
+    "icicle_chime": {
+      "root": "D5",
+      "release": 0.4,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "icicle_chime", "seed": 403, "duration": 2.4, "channels": 1,
+        "layers": [
+          {
+            "name": "glass",
+            "source": { "wave": "sine", "freq": 587.33, "partials": [[1, 1, 1.5], [2.01, 0.35, 0.75], [3.02, 0.16, 0.35]] },
+            "env": { "attack": 0.004, "decay": 2.1, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 4600, "q": 0.7 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.65, "damp": 0.35, "mix": 0.28 } ]
+      }
+    },
+    "ice_shimmer": {
+      "root": "A4",
+      "release": 0.35,
+      "gain_db": -8,
+      "sound": {
+        "sound": 1, "name": "ice_shimmer", "seed": 404, "duration": 2.2, "channels": 1,
+        "layers": [
+          {
+            "name": "pluck",
+            "source": { "wave": "triangle", "freq": 440.0 },
+            "vibrato": { "rate": 5.0, "depth": 0.12, "delay": 0.2 },
+            "env": { "attack": 0.01, "decay": 1.6, "sustain": 0.05, "release": 0.3 },
+            "filters": [ { "type": "lowpass", "cutoff": 2600, "q": 0.75 } ]
+          }
+        ]
+      }
+    }
+  },
+  "patterns": {
+    "pad_dm": { "bars": 2, "notes": [[0, "D3", 16, 0.6], [0, "A3", 16, 0.52], [0, "F4", 16, 0.45], [16, "D3", 16, 0.58], [16, "A3", 16, 0.5], [16, "E4", 16, 0.42]] },
+    "pad_bb": { "bars": 2, "notes": [[0, "D3", 16, 0.58], [0, "Bb3", 16, 0.52], [0, "F4", 16, 0.45], [16, "F3", 16, 0.55], [16, "Bb3", 16, 0.5], [16, "D4", 16, 0.44]] },
+    "pad_gm": { "bars": 2, "notes": [[0, "G3", 16, 0.58], [0, "Bb3", 16, 0.5], [0, "D4", 16, 0.46], [16, "G3", 16, 0.56], [16, "C4", 16, 0.48], [16, "D4", 16, 0.44]] },
+    "pad_am": { "bars": 2, "notes": [[0, "E3", 16, 0.58], [0, "A3", 16, 0.52], [0, "C4", 16, 0.45], [16, "E3", 16, 0.56], [16, "A3", 16, 0.5], [16, "E4", 16, 0.42]] },
+
+    "bass_dm": { "bars": 2, "notes": [[0, "D2", 16, 0.85], [16, "D2", 16, 0.8]] },
+    "bass_bb": { "bars": 2, "notes": [[0, "Bb2", 16, 0.82], [16, "F2", 16, 0.8]] },
+    "bass_gm": { "bars": 2, "notes": [[0, "G2", 16, 0.85], [16, "G2", 16, 0.8]] },
+    "bass_am": { "bars": 2, "notes": [[0, "A2", 16, 0.84], [16, "E2", 16, 0.8]] },
+
+    "chime_a": { "bars": 2, "notes": [[0, "A4", 6, 0.72], [8, "D5", 6, 0.78], [16, "F5", 8, 0.75], [24, "E5", 8, 0.68]] },
+    "chime_b": { "bars": 2, "notes": [[0, "D5", 8, 0.74], [10, "C5", 6, 0.65], [16, "Bb4", 8, 0.7], [26, "A4", 6, 0.65]] },
+    "chime_c": { "bars": 2, "notes": [[0, "G4", 8, 0.72], [8, "Bb4", 8, 0.74], [16, "D5", 8, 0.78], [24, "C5", 8, 0.66]] },
+    "chime_d": { "bars": 2, "notes": [[0, "A4", 8, 0.74], [8, "C5", 6, 0.7], [16, "E5", 8, 0.75], [24, "A4", 8, 0.68]] },
+
+    "shim_a": { "bars": 2, "notes": [[4, "F4", 6, 0.55], [12, "A4", 6, 0.5], [20, "D5", 6, 0.55], [28, "C5", 4, 0.48]] },
+    "shim_b": { "bars": 2, "notes": [[4, "D4", 6, 0.52], [12, "F4", 6, 0.5], [20, "Bb4", 6, 0.54], [28, "A4", 4, 0.48]] }
+  },
+  "tracks": [
+    { "instrument": "wind_pad",     "gain_db": 0,  "pan": 0.0,   "sequence": ["pad_dm", "pad_bb", "pad_gm", "pad_am"] },
+    { "instrument": "frost_bass",   "gain_db": -1, "pan": 0.0,   "sequence": ["bass_dm", "bass_bb", "bass_gm", "bass_am"] },
+    { "instrument": "icicle_chime", "gain_db": -2, "pan": -0.3,  "sequence": ["chime_a", "chime_b", "chime_c", "chime_d"] },
+    { "instrument": "ice_shimmer",  "gain_db": -2, "pan": 0.3,   "sequence": ["shim_a", "shim_b", "shim_a", "shim_b"] }
+  ]
+}

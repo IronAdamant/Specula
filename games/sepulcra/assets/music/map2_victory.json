@@ -1,0 +1,104 @@
+{
+  "music": 1,
+  "name": "map2_victory",
+  "notes": "Map 2 Frozen Wasteland victory sting: 4-bar shimmering aurora resolution lifting from Bb and C into radiant D major.",
+  "tempo": 92,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 4,
+  "loudness": -24,
+  "instruments": {
+    "aurora_pad": {
+      "root": "D4",
+      "release": 1.0,
+      "gain_db": -2,
+      "sound": {
+        "sound": 1, "name": "aurora_pad", "seed": 413, "duration": 7.4, "channels": 2,
+        "layers": [
+          {
+            "name": "shimmer_strings", "length": 6.8,
+            "source": { "wave": "triangle", "freq": 293.66, "unison": { "voices": 3, "cents": 11 } },
+            "vibrato": { "rate": 4.4, "depth": 0.1, "delay": 0.4 },
+            "env": { "attack": 0.35, "decay": 0.6, "sustain": 0.85, "release": 0.6 },
+            "filters": [ { "type": "lowpass", "cutoff": 2200, "q": 0.7 } ]
+          },
+          {
+            "name": "warmth", "length": 6.8, "gain_db": -8,
+            "source": { "wave": "sine", "freq": 146.83 },
+            "env": { "attack": 0.3, "decay": 0.4, "sustain": 0.88, "release": 0.6 }
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.8, "damp": 0.38, "mix": 0.32, "width": 1 } ]
+      }
+    },
+    "frost_bass": {
+      "root": "G2",
+      "release": 0.9,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "victory_frost_bass", "seed": 414, "duration": 6.5, "channels": 1,
+        "layers": [
+          {
+            "name": "sub", "length": 6.0,
+            "source": { "wave": "sine", "freq": 98.0 },
+            "env": { "attack": 0.12, "decay": 0.4, "sustain": 0.86, "release": 0.5 }
+          },
+          {
+            "name": "fifth", "length": 6.0, "gain_db": -8,
+            "source": { "wave": "triangle", "freq": 146.83 },
+            "env": { "attack": 0.18, "decay": 0.4, "sustain": 0.78, "release": 0.5 },
+            "filters": [ { "type": "lowpass", "cutoff": 550, "q": 0.7 } ]
+          }
+        ]
+      }
+    },
+    "aurora_bells": {
+      "root": "D5",
+      "release": 0.6,
+      "gain_db": -3,
+      "sound": {
+        "sound": 1, "name": "aurora_bells", "seed": 415, "duration": 3.5, "channels": 1,
+        "layers": [
+          {
+            "name": "chime",
+            "source": { "wave": "sine", "freq": 587.33, "partials": [[1, 1, 2.0], [2, 0.38, 0.9], [3.01, 0.16, 0.45]] },
+            "env": { "attack": 0.004, "decay": 3.1, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 4800, "q": 0.7 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.75, "damp": 0.35, "mix": 0.3 } ]
+      }
+    }
+  },
+  "patterns": {
+    "pad_v": {
+      "bars": 4,
+      "notes": [
+        [0, "Bb3", 16, 0.56], [0, "D4", 16, 0.52], [0, "F4", 16, 0.48],
+        [16, "C4", 16, 0.58], [16, "E4", 16, 0.54], [16, "G4", 16, 0.5],
+        [32, "D3", 28, 0.62], [32, "A3", 28, 0.58], [32, "F#4", 28, 0.55]
+      ]
+    },
+    "bass_v": {
+      "bars": 4,
+      "notes": [
+        [0, "Bb2", 16, 0.85],
+        [16, "C3", 16, 0.88],
+        [32, "D2", 28, 0.92]
+      ]
+    },
+    "bells_v": {
+      "bars": 4,
+      "notes": [
+        [0, "D4", 6, 0.72], [8, "F4", 6, 0.74],
+        [16, "G4", 6, 0.76], [24, "A4", 6, 0.8],
+        [32, "D5", 6, 0.84], [38, "F#5", 6, 0.86], [44, "D5", 16, 0.85]
+      ]
+    }
+  },
+  "tracks": [
+    { "instrument": "aurora_pad",   "gain_db": 0,  "pan": 0.0,   "sequence": ["pad_v"] },
+    { "instrument": "frost_bass",   "gain_db": -1, "pan": 0.0,   "sequence": ["bass_v"] },
+    { "instrument": "aurora_bells", "gain_db": -1, "pan": -0.2,  "sequence": ["bells_v"] }
+  ]
+}

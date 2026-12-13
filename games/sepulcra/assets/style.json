@@ -39,7 +39,21 @@
     "mist": "#2a3448",
     "moon": "#c9d6ff",
     "iron": "#5c6168",
-    "iron_dark": "#3e4248"
+    "iron_dark": "#3e4248",
+    "frost_snow": "#dce6f0",
+    "frost_ice": "#aec2d1",
+    "frost_ice_deep": "#748b9e",
+    "frost_ice_edge": "#cfe0eb",
+    "frost_stone": "#8ea2b3",
+    "frost_shadow": "#596a7a",
+    "frost_pine_needle": "#4e6268",
+    "obsidian": "#222026",
+    "obsidian_edge": "#48444e",
+    "basalt_dark": "#2f2c2b",
+    "basalt_mid": "#4a4340",
+    "basalt_ash": "#766e69",
+    "slag_crust": "#5e4a40",
+    "charred_wood": "#38302c"
   },
   "materials": {
     "slab_stone": { "color": "#5b6470", "roughness": 0.9, "specular": 0.1, "notes": "strata as vertex-colour bands" },
@@ -53,6 +67,14 @@
     "moss": { "color": "#4f6b3a", "roughness": 0.95, "specular": 0.05 },
     "grass": { "color": "#4f6b3a", "roughness": 0.9, "specular": 0.08, "notes": "alpha-cutout grass blades (tex_grass_blades): moss may exceed the saturation rule on map 1" },
     "graveyard_stone": { "color": "#a7a39a", "roughness": 0.85, "specular": 0.15, "notes": "tombstones (extends STYLE.md: Graveyard neutral)" },
-    "wood": { "color": "#5a4632", "roughness": 0.9, "specular": 0.1, "notes": "weathered timber: coffins, grave boards, handles (extends STYLE.md: roots)" }
+    "wood": { "color": "#5a4632", "roughness": 0.9, "specular": 0.1, "notes": "weathered timber: coffins, grave boards, handles (extends STYLE.md: roots)" },
+    "glacial_ice": { "color": "#aec2d1", "roughness": 0.22, "specular": 0.6, "notes": "Map 2 glacial ice crystals, frost towers and ice barriers" },
+    "frost_stone": { "color": "#8ea2b3", "roughness": 0.65, "specular": 0.35, "notes": "Map 2 frosted carved monolith stone" },
+    "frost_snow": { "color": "#dce6f0", "roughness": 0.85, "specular": 0.15, "notes": "Map 2 packed snow caps and frost dusting" },
+    "frost_needle": { "color": "#4e6268", "roughness": 0.88, "specular": 0.1, "notes": "Map 2 frost-bitten spruce needles" },
+    "obsidian": { "color": "#222026", "roughness": 0.25, "metallic": 0.15, "specular": 0.6, "notes": "Map 3 volcanic obsidian spires and golem plates" },
+    "basalt": { "color": "#4a4340", "roughness": 0.85, "specular": 0.18, "notes": "Map 3 dark volcanic basalt monoliths, walls and ruins" },
+    "slag": { "color": "#5e4a40", "roughness": 0.72, "metallic": 0.35, "specular": 0.35, "notes": "Map 3 scorched volcanic slag crust and kiln casing" },
+    "charred_wood": { "color": "#38302c", "roughness": 0.92, "specular": 0.08, "notes": "Map 3 blackened volcanic snag wood" }
   }
 }

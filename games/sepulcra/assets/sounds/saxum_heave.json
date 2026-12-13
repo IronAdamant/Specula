@@ -1,0 +1,52 @@
+{
+  "sound": 1,
+  "name": "saxum_heave",
+  "notes": "Saxum heaving stone raises spikes along a lane: sub-bass seismic rumble, grinding stone crack, and rising rubble.",
+  "bus": "sfx",
+  "seed": 205,
+  "duration": 1.25,
+  "loudness": -22,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "seismic",
+      "gain_db": -3,
+      "source": { "wave": "sine", "freq": { "points": [[0, 78], [0.45, 36]], "curve": "exp" } },
+      "env": { "attack": 0.006, "decay": 0.75, "sustain": 0 },
+      "fx": [ { "type": "distort", "drive": 2.2, "mix": 0.7 } ]
+    },
+    {
+      "name": "rumble",
+      "gain_db": -1,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.02, "decay": 0.95, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 35, "q": 0.7 },
+        { "type": "lowpass", "cutoff": { "points": [[0, 480], [0.85, 140]], "curve": "exp" }, "q": 0.9 }
+      ],
+      "fx": [ { "type": "distort", "drive": 1.6, "mix": 0.5 } ]
+    },
+    {
+      "name": "stone_crack",
+      "at": 0.01,
+      "gain_db": -4,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.001, "decay": 0.18, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 1400], [0.16, 520]], "curve": "exp" }, "q": 1.6 }
+      ],
+      "fx": [ { "type": "distort", "drive": 1.7, "mix": 0.6 } ]
+    },
+    {
+      "name": "grind_rubble",
+      "at": 0.07,
+      "length": 0.015,
+      "gain_db": -3,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.001, "decay": { "rand": [0.025, 0.07] }, "sustain": 0, "release": 0.006 },
+      "filters": [ { "type": "bandpass", "cutoff": { "rand": [320, 1300] }, "q": 2.4 } ],
+      "repeat": { "count": 18, "interval": 0.042, "jitter": 0.022, "gain_db_step": -0.65 }
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.45, "damp": 0.55, "mix": 0.2 } ]
+}

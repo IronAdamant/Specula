@@ -1,0 +1,67 @@
+{
+  "recipe": 1,
+  "name": "volcanic_warding",
+  "category": "stone",
+  "description": "Map 3 Basalt Ward: jagged obsidian-column bolt spire rising from dark fractured basalt steps. Tier I: front runes and dark obsidian column; II: flanking obsidian fangs, slag collar and back runes; III: taller razor peak, four-face runes and tilted rune halo encircling the crown.",
+  "seed": 3101,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.22",
+    "h": "tier >= 3 ? 3.15 : (tier >= 2 ? 2.75 : 2.45)",
+    "shoulder": "h - 0.85",
+    "face": "0.455",
+    "runes": "tier >= 2 ? 3 : 2"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 20,
+  "parts": [
+    { "name": "plinth", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "cylinder", "radius": 0.78, "radius_top": 0.66, "height": "plinth", "sides": 6, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.6 } ] },
+    { "name": "obsidian_column", "material": "obsidian",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.49 }, "corner_bevel": 0.035,
+                 "stations": [[0.96, 0], [1.0, 0.1], [0.92, "shoulder - plinth"], [0.64, "shoulder - plinth + 0.3"], [0.0, "h - plinth"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0.2, 1.0] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.55 }
+      ] },
+    { "name": "side_columns", "material": "basalt",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.2 }, "corner_bevel": 0.025,
+                 "stations": [[1.0, 0], [0.9, 0.8], [0.0, 1.25]] },
+      "ops": [
+        { "op": "move", "by": [0.46, "plinth", 0] },
+        { "op": "radial", "count": 3, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "basalt_mid", "range": [0, 1] }
+      ] },
+    { "name": "slag_collar", "material": "slag", "when": "tier >= 2",
+      "shape": { "op": "cylinder", "radius": 0.58, "radius_top": 0.5, "height": 0.18, "sides": 6, "bevel": 0.035 },
+      "ops": [
+        { "op": "move", "by": [0, "shoulder - 0.16", 0] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.7 }
+      ] },
+    { "name": "obsidian_fangs", "material": "obsidian", "when": "tier >= 2",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.15 }, "corner_bevel": 0.02,
+                 "stations": [[1.0, 0], [0.75, 0.55], [0.0, 1.15]] },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, -12] },
+        { "op": "move", "by": [0.36, "shoulder - 0.15", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "bevel_tint", "color": "obsidian_edge", "amount": 0.8 }
+      ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": "runes", "first": 0, "size": 0.34 },
+      "ops": [ { "op": "move", "by": [0, "shoulder - 0.18", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": "runes", "first": 2, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "shoulder - 0.18", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 1, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "shoulder - 0.18", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 3, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "shoulder - 0.18", 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.56, "tube": 0.042, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [14, 0, -9] }, { "op": "move", "by": [0, "h - 0.3", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.3, "height": 0.45 } ]
+}

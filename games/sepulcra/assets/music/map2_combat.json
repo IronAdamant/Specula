@@ -1,0 +1,113 @@
+{
+  "music": 1,
+  "name": "map2_combat",
+  "notes": "Map 2 Frozen Wasteland combat: driving frosted D minor ostinato, crystalline arpeggios, glacier string pad, and crisp ice percussion across 8 looping bars.",
+  "tempo": 126,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "frost_ostinato": {
+      "root": "D3",
+      "release": 0.08,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "frost_ostinato", "seed": 405, "duration": 0.75, "channels": 1,
+        "layers": [
+          {
+            "name": "saw_pluck",
+            "source": { "wave": "saw", "freq": 146.83, "unison": { "voices": 2, "cents": 7 } },
+            "env": { "attack": 0.004, "decay": 0.35, "sustain": 0.1, "release": 0.08 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 2500], [0.3, 680]], "curve": "exp" }, "q": 0.9 } ]
+          },
+          {
+            "name": "sub", "gain_db": -7,
+            "source": { "wave": "triangle", "freq": 73.42 },
+            "env": { "attack": 0.005, "decay": 0.3, "sustain": 0.15, "release": 0.06 }
+          }
+        ]
+      }
+    },
+    "crystal_arp": {
+      "root": "D5",
+      "release": 0.08,
+      "gain_db": -5,
+      "sound": {
+        "sound": 1, "name": "crystal_arp", "seed": 406, "duration": 0.6, "channels": 1,
+        "layers": [
+          {
+            "name": "bell_core",
+            "source": { "wave": "sine", "freq": 587.33, "partials": [[1, 1, 0.35], [2.01, 0.32, 0.18], [3.01, 0.15, 0.1]] },
+            "env": { "attack": 0.003, "decay": 0.42, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 3800, "q": 0.7 } ]
+          },
+          {
+            "name": "pulse_edge", "gain_db": -9,
+            "source": { "wave": "square", "freq": 587.33, "duty": 0.32 },
+            "env": { "attack": 0.003, "decay": 0.18, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 2600, "q": 0.8 } ]
+          }
+        ]
+      }
+    },
+    "glacier_pad": {
+      "root": "D4",
+      "release": 0.4,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "glacier_pad", "seed": 407, "duration": 3.4, "channels": 2,
+        "layers": [
+          {
+            "name": "strings", "length": 3.0,
+            "source": { "wave": "saw", "freq": 293.66, "unison": { "voices": 3, "cents": 10 } },
+            "env": { "attack": 0.18, "decay": 0.4, "sustain": 0.8, "release": 0.35 },
+            "filters": [ { "type": "lowpass", "cutoff": 1200, "q": 0.75 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.6, "damp": 0.45, "mix": 0.22, "width": 1 } ]
+      }
+    },
+    "ice_perc": {
+      "root": "C3",
+      "release": 0.05,
+      "gain_db": -3,
+      "sound": {
+        "sound": 1, "name": "ice_perc", "seed": 408, "duration": 0.35, "channels": 1,
+        "layers": [
+          {
+            "name": "kick",
+            "source": { "wave": "sine", "freq": { "points": [[0, 125], [0.1, 52]], "curve": "exp" } },
+            "env": { "attack": 0.003, "decay": 0.22, "sustain": 0 },
+            "fx": [ { "type": "distort", "drive": 1.5, "mix": 0.5 } ]
+          },
+          {
+            "name": "rim", "gain_db": -10,
+            "source": { "wave": "noise", "color": "pink" },
+            "env": { "attack": 0.002, "decay": 0.07, "sustain": 0 },
+            "filters": [ { "type": "bandpass", "cutoff": 2600, "q": 1.4 } ]
+          }
+        ]
+      }
+    }
+  },
+  "patterns": {
+    "ost_dm": { "bars": 2, "notes": [[0, "D3", 2, 0.9], [2, "D3", 2, 0.72], [4, "F3", 2, 0.82], [6, "D3", 2, 0.72], [8, "A3", 2, 0.88], [10, "G3", 2, 0.75], [12, "F3", 2, 0.82], [14, "E3", 2, 0.74], [16, "D3", 2, 0.9], [18, "D3", 2, 0.72], [20, "F3", 2, 0.84], [22, "A3", 2, 0.78], [24, "C4", 2, 0.88], [26, "Bb3", 2, 0.76], [28, "A3", 2, 0.84], [30, "G3", 2, 0.75]] },
+    "ost_bb": { "bars": 2, "notes": [[0, "Bb2", 2, 0.9], [2, "Bb2", 2, 0.72], [4, "D3", 2, 0.84], [6, "F3", 2, 0.76], [8, "Bb2", 2, 0.88], [10, "F3", 2, 0.74], [12, "G3", 2, 0.82], [14, "F3", 2, 0.74], [16, "C3", 2, 0.9], [18, "C3", 2, 0.74], [20, "E3", 2, 0.84], [22, "G3", 2, 0.76], [24, "A2", 2, 0.9], [26, "E3", 2, 0.76], [28, "A3", 2, 0.86], [30, "G3", 2, 0.78]] },
+
+    "arp_a": { "bars": 2, "notes": [[0, "D5", 2, 0.76], [2, "A4", 2, 0.65], [4, "F5", 2, 0.78], [6, "D5", 2, 0.68], [8, "E5", 2, 0.75], [10, "C5", 2, 0.66], [12, "D5", 2, 0.76], [14, "A4", 2, 0.65], [16, "D5", 2, 0.78], [18, "F5", 2, 0.72], [20, "E5", 2, 0.76], [22, "D5", 2, 0.68], [24, "C5", 2, 0.74], [26, "A4", 2, 0.65], [28, "D5", 2, 0.76], [30, "E5", 2, 0.7]] },
+    "arp_b": { "bars": 2, "notes": [[0, "Bb4", 2, 0.76], [2, "D5", 2, 0.68], [4, "F5", 2, 0.78], [6, "D5", 2, 0.68], [8, "C5", 2, 0.76], [10, "E5", 2, 0.68], [12, "G5", 2, 0.76], [14, "E5", 2, 0.68], [16, "C5", 2, 0.78], [18, "G4", 2, 0.66], [20, "E5", 2, 0.76], [22, "C5", 2, 0.68], [24, "C#5", 2, 0.8], [26, "A4", 2, 0.68], [28, "E5", 2, 0.78], [30, "C#5", 2, 0.72]] },
+
+    "pad_a": { "bars": 2, "notes": [[0, "D3", 16, 0.55], [0, "A3", 16, 0.48], [0, "F4", 16, 0.42], [16, "D3", 16, 0.55], [16, "A3", 16, 0.48], [16, "F4", 16, 0.44]] },
+    "pad_b": { "bars": 2, "notes": [[0, "Bb3", 16, 0.52], [0, "D4", 16, 0.48], [0, "F4", 16, 0.44], [16, "C4", 16, 0.5], [16, "E4", 16, 0.46], [16, "A3", 16, 0.48]] },
+
+    "perc_a": { "bars": 1, "notes": [[0, "C3", 2, 0.92], [3, "G3", 1, 0.55], [4, "C3", 2, 0.78], [6, "G3", 1, 0.6], [8, "C3", 2, 0.9], [10, "G3", 1, 0.58], [12, "C3", 2, 0.82], [14, "G3", 2, 0.66]] }
+  },
+  "tracks": [
+    { "instrument": "frost_ostinato", "gain_db": 0,  "pan": -0.15, "sequence": ["ost_dm", "ost_bb", "ost_dm", "ost_bb"] },
+    { "instrument": "crystal_arp",    "gain_db": -1, "pan": 0.28,  "sequence": ["arp_a", "arp_b", "arp_a", "arp_b"] },
+    { "instrument": "glacier_pad",    "gain_db": -2, "pan": 0.0,   "sequence": ["pad_a", "pad_b", "pad_a", "pad_b"] },
+    { "instrument": "ice_perc",       "gain_db": -1, "pan": 0.0,   "sequence": ["perc_a", "perc_a", "perc_a", "perc_a", "perc_a", "perc_a", "perc_a", "perc_a"] }
+  ]
+}

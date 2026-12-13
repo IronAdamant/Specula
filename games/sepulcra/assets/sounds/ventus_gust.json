@@ -1,0 +1,48 @@
+{
+  "sound": 1,
+  "name": "ventus_gust",
+  "notes": "Ventus gale cairn shoves the dead back: sweeping resonant wind surge, howling whistle, and forceful air rush.",
+  "bus": "sfx",
+  "seed": 204,
+  "duration": 1.1,
+  "loudness": -21,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "surge",
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.1, "hold": 0.08, "decay": 0.75, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 260], [0.22, 1350], [0.85, 380]], "curve": "exp" }, "q": 1.3 }
+      ]
+    },
+    {
+      "name": "whistle",
+      "at": 0.04,
+      "gain_db": -4,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.12, "decay": 0.72, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 680], [0.25, 1780], [0.8, 920]], "curve": "exp" }, "q": 6.5 }
+      ]
+    },
+    {
+      "name": "air_tone",
+      "gain_db": -13,
+      "source": { "wave": "sine", "freq": { "points": [[0, 440], [0.24, 620], [0.82, 390]], "curve": "exp" } },
+      "vibrato": { "rate": 5.5, "depth": 0.35 },
+      "env": { "attack": 0.14, "decay": 0.68, "sustain": 0 }
+    },
+    {
+      "name": "low_rush",
+      "gain_db": -6,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.08, "decay": 0.7, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 40, "q": 0.7 },
+        { "type": "lowpass", "cutoff": 320, "q": 0.7 }
+      ]
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.5, "damp": 0.45, "mix": 0.18 } ]
+}

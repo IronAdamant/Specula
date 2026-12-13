@@ -1,0 +1,70 @@
+{
+  "sound": 1,
+  "name": "tumidus_burst",
+  "notes": "Tumidus bloated sapper detonates: swelling pressure hiss followed by a wet volcanic ember burst and debris spatter.",
+  "bus": "sfx",
+  "seed": 206,
+  "duration": 1.3,
+  "loudness": -22,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "swell_hiss",
+      "length": 0.34,
+      "gain_db": -5,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "points": [[0, 0], [0.28, 1.0], [0.34, 0]] },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 650], [0.3, 2900]], "curve": "exp" }, "q": 2.2 }
+      ]
+    },
+    {
+      "name": "swell_pitch",
+      "length": 0.32,
+      "gain_db": -10,
+      "source": { "wave": "saw", "freq": { "points": [[0, 110], [0.3, 290]], "curve": "exp" } },
+      "env": { "points": [[0, 0], [0.29, 0.9], [0.32, 0]] },
+      "filters": [ { "type": "lowpass", "cutoff": 750, "q": 1.8 } ]
+    },
+    {
+      "name": "detonation_boom",
+      "at": 0.3,
+      "source": { "wave": "sine", "freq": { "points": [[0, 135], [0.32, 38]], "curve": "exp" } },
+      "env": { "attack": 0.003, "decay": 0.65, "sustain": 0 },
+      "fx": [ { "type": "distort", "drive": 2.8, "mix": 0.8 } ]
+    },
+    {
+      "name": "wet_splat",
+      "at": 0.3,
+      "gain_db": -2,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.004, "decay": 0.42, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 1900], [0.12, 620], [0.38, 1200]], "curve": "exp" }, "q": 2.0 }
+      ]
+    },
+    {
+      "name": "ember_roar",
+      "at": 0.31,
+      "gain_db": -3,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.015, "decay": 0.78, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 35, "q": 0.7 },
+        { "type": "lowpass", "cutoff": { "points": [[0, 950], [0.75, 220]], "curve": "exp" }, "q": 0.8 }
+      ],
+      "fx": [ { "type": "distort", "drive": 2.0, "mix": 0.6 } ]
+    },
+    {
+      "name": "spatter_embers",
+      "at": 0.34,
+      "length": 0.008,
+      "gain_db": -8,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.0005, "decay": { "rand": [0.01, 0.032] }, "sustain": 0, "release": 0.004 },
+      "filters": [ { "type": "bandpass", "cutoff": { "rand": [1400, 4200] }, "q": 2.2 } ],
+      "repeat": { "count": 14, "interval": 0.045, "jitter": 0.025, "gain_db_step": -0.8 }
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.5, "damp": 0.55, "mix": 0.2 } ]
+}

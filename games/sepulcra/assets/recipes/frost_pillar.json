@@ -1,0 +1,76 @@
+{
+  "recipe": 1,
+  "name": "frost_pillar",
+  "category": "stone",
+  "description": "Map 2 Rime Pillar: frosted hexagonal monolith crowned by an ice ring and radiating frost crown. Tier I: frosted hex shaft, rime ring and front runes; II: carved ice cornice, crown spikes and back runes; III: elevated crystalline crest, four-face runes and a tilted rune halo.",
+  "seed": 2102,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.2",
+    "h": "tier >= 3 ? 2.85 : (tier >= 2 ? 2.6 : 2.4)",
+    "ring_y": "h - 0.65",
+    "face": "0.46",
+    "runes": "tier >= 2 ? 3 : 2"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 24,
+  "parts": [
+    { "name": "plinth", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "cylinder", "radius": 0.78, "radius_top": 0.68, "height": "plinth", "sides": 6, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "frost_snow", "amount": 0.65 } ] },
+    { "name": "shaft", "material": "frost_stone",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.5 }, "corner_bevel": 0.04,
+                 "stations": [[0.96, 0], [1.0, 0.08], [0.96, "h - plinth - 0.14"], [1.08, "h - plinth - 0.04"], [0.95, "h - plinth"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_stone", "range": [0, 0.65] },
+        { "op": "bevel_tint", "color": "frost_snow", "amount": 0.75 },
+        { "op": "noise_tint", "amount": 0.06, "scale": 0.35 }
+      ] },
+    { "name": "rime_ring", "material": "glacial_ice", "lod_detail": 0.3,
+      "shape": { "op": "torus", "radius": 0.66, "tube": 0.095, "segments": 12, "sides": 6 },
+      "ops": [
+        { "op": "move", "by": [0, "ring_y", 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "ice_crown", "material": "glacial_ice",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.14 }, "corner_bevel": 0.02,
+                 "stations": [[1.0, 0], [0.75, 0.25], [0.0, 0.55]] },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, -14] },
+        { "op": "move", "by": [0.36, "h - 0.06", 0] },
+        { "op": "radial", "count": 6, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "snow_cap", "material": "frost_snow",
+      "shape": { "op": "cylinder", "radius": 0.48, "radius_top": 0.38, "height": 0.12, "sides": 6, "bevel": 0.03 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.03", 0] } ] },
+    { "name": "capstone", "material": "frost_stone", "when": "tier >= 2",
+      "shape": { "op": "cylinder", "radius": 0.66, "radius_top": 0.6, "height": 0.18, "sides": 6, "bevel": 0.04 },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.22", 0] },
+        { "op": "bevel_tint", "color": "frost_snow", "amount": 0.85 }
+      ] },
+    { "name": "frost_crest", "material": "glacial_ice", "when": "tier >= 3",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.22 }, "corner_bevel": 0.02,
+                 "stations": [[0.85, 0], [1.0, 0.25], [0.0, 0.78]] },
+      "ops": [
+        { "op": "move", "by": [0, "h + 0.04", 0] },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": "runes", "first": 1, "size": 0.34 },
+      "ops": [ { "op": "move", "by": [0, "ring_y - 0.18", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": "runes", "first": 3, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "ring_y - 0.18", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 0, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "ring_y - 0.18", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 2, "size": 0.34 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "ring_y - 0.18", 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.62, "tube": 0.042, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [-9, 0, 7] }, { "op": "move", "by": [0, "h + 0.42", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.45 } ]
+}

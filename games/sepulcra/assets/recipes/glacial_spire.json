@@ -1,0 +1,49 @@
+{
+  "recipe": 1,
+  "name": "glacial_spire",
+  "category": "prop",
+  "description": "Map 2 glacial spire prop (~3.2 m): clustered faceted ice columns and pyramids built with specula-formae solids rising from a snow-packed frost-stone outcrop.",
+  "seed": 2202,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 18,
+  "parts": [
+    { "name": "snow_mound", "material": "frost_snow",
+      "shape": { "op": "form", "form": "prism", "args": { "sides": 7, "radius": 0.92, "height": 0.32 } },
+      "ops": [
+        { "op": "taper", "axis": "y", "from": 1.0, "to": 0.72 },
+        { "op": "move", "by": [0, -0.04, 0] },
+        { "op": "gradient", "from": "frost_stone", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "main_spire", "material": "glacial_ice",
+      "shape": { "op": "form", "form": "pyramid", "args": { "sides": 6, "radius": 0.54, "height": 3.2 } },
+      "ops": [
+        { "op": "rotate", "deg": [4, 15, -5] },
+        { "op": "move", "by": [0, -0.02, 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_snow", "range": [0, 0.95] }
+      ] },
+    { "name": "side_spire_a", "material": "glacial_ice",
+      "shape": { "op": "form", "form": "pyramid", "args": { "sides": 5, "radius": 0.36, "height": 2.15 } },
+      "ops": [
+        { "op": "rotate", "deg": [-6, 35, 16] },
+        { "op": "move", "by": [-0.36, -0.02, 0.22] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "side_spire_b", "material": "glacial_ice",
+      "shape": { "op": "form", "form": "pyramid", "args": { "sides": 5, "radius": 0.32, "height": 1.75 } },
+      "ops": [
+        { "op": "rotate", "deg": [12, -20, -18] },
+        { "op": "move", "by": [0.38, -0.02, -0.18] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "low_shard", "material": "frost_stone",
+      "shape": { "op": "form", "form": "pyramid", "args": { "sides": 4, "radius": 0.28, "height": 1.05 } },
+      "ops": [
+        { "op": "rotate", "deg": [-15, 10, -14] },
+        { "op": "move", "by": [0.28, -0.02, 0.34] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_snow", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.22, "height": 0.4 } ]
+}
