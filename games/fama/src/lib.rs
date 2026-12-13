@@ -21,6 +21,7 @@ pub use data::{
 pub use state::{Outcome, StandingChange, State, TierChange, FORMAT};
 
 use specula_sdk::{Cx, HookDef, Id, Module, ModuleInfo, Patch, SdkError, Value};
+use std::collections::BTreeSet;
 
 pub const MAX_EVENTS_PER_TICK: usize = 128;
 pub const DATA: &str = include_str!("../reputation.json");
@@ -49,6 +50,7 @@ impl Module for Fama {
             order: 45,
             actions: "",
             hooks: vec![
+                HookDef { name: "init", doc: "Initializes props.reputation with configured initial scores and tiers for actor if uninitialized.", args: ACTOR_SCHEMA },
                 HookDef { name: "change", doc: "Applies an integer delta to target (and 1-hop rational spillover) for actor.", args: CHANGE_SCHEMA },
                 HookDef { name: "set", doc: "Sets actor's standing with target directly (clamped to bounds, no spillover).", args: SET_SCHEMA },
                 HookDef { name: "state", doc: "Reads actor's reputation scores and resolved tiers (changes nothing).", args: ACTOR_SCHEMA },
@@ -63,29 +65,57 @@ impl Module for Fama {
     }
 
     fn tick(&self, cx: &mut Cx) -> Result<(), SdkError> {
-        if cx.events().is_empty() {
+        let needs_boot = cx.state("init_done")? != Value::Bool(true);
+        let relevant = !cx.events().is_empty()
+            && cx.events().iter().any(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "fama_init" | "fama_change" | "fama_add" | "fama_set" | "fama_changed" | "fama_tier_changed" | "fama_initialized"
+                )
+            });
+        if !needs_boot && !relevant {
             return Ok(());
         }
-        let relevant = cx.events().iter().any(|e| matches!(e.name.as_str(), "fama_change" | "fama_add" | "fama_set" | "fama_changed" | "fama_tier_changed"));
+        let data = Data::parse(DATA)?;
+        if needs_boot {
+            // Seed configured initial scores & resolved tiers for known player actors on first
+            // tick so cross-module readers never observe uninitialized `0`/missing-tier drift.
+            let mut actors = BTreeSet::new();
+            for id in cx.query(Some("player"), None, 32)? {
+                actors.insert(id.0);
+            }
+            if let Some(id) = cx.find("/ambulo/player")? {
+                actors.insert(id.0);
+            }
+            for raw_id in actors {
+                init_actor(cx, &data, Id(raw_id))?;
+            }
+            cx.set_state("init_done", true)?;
+        }
         if !relevant {
             return Ok(());
         }
         let events: Vec<_> = cx
             .events()
             .iter()
-            .filter(|e| matches!(e.name.as_str(), "fama_change" | "fama_add" | "fama_set" | "fama_changed" | "fama_tier_changed"))
+            .filter(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "fama_init" | "fama_change" | "fama_add" | "fama_set" | "fama_changed" | "fama_tier_changed" | "fama_initialized"
+                )
+            })
             .take(MAX_EVENTS_PER_TICK)
             .cloned()
             .collect();
-        let data = Data::parse(DATA)?;
         for e in &events {
-            if matches!(e.name.as_str(), "fama_changed" | "fama_tier_changed") {
+            if matches!(e.name.as_str(), "fama_changed" | "fama_tier_changed" | "fama_initialized") {
                 if e.from != "fama" {
                     cx.emit("fama_refused", Value::map().with("event", e.name.as_str()).with("code", "forged").with("from", short(&e.from)))?;
                 }
                 continue;
             }
             let r = match e.name.as_str() {
+                "fama_init" => handle_init(cx, &data, &e.data),
                 "fama_change" | "fama_add" => handle_change(cx, &data, &e.data),
                 "fama_set" => handle_set(cx, &data, &e.data),
                 _ => Ok(()),
@@ -100,6 +130,11 @@ impl Module for Fama {
     fn hook(&self, cx: &mut Cx, name: &str, args: &Value) -> Result<Value, SdkError> {
         let data = Data::parse(DATA)?;
         match name {
+            "init" => {
+                let actor = actor_id(cx, args.get("actor"))?;
+                init_actor(cx, &data, actor)?;
+                state_view(cx, &data, actor)
+            }
             "change" => {
                 let actor = actor_id(cx, args.get("actor"))?;
                 handle_change(cx, &data, args)?;
@@ -115,7 +150,7 @@ impl Module for Fama {
                 state_view(cx, &data, actor)
             }
             "status" => status_view(cx, &data, args.get("actor").filter(|v| !v.is_null())),
-            other => Err(SdkError::new("unknown_hook", format!("fama has no hook '{}' (it has: change, set, state, status)", short(other)))),
+            other => Err(SdkError::new("unknown_hook", format!("fama has no hook '{}' (it has: init, change, set, state, status)", short(other)))),
         }
     }
 }
@@ -152,6 +187,22 @@ fn int_arg(args: &Value, key: &str) -> Result<i32, SdkError> {
 
 fn reason_arg(args: &Value) -> Option<String> {
     args.get("reason").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| s.chars().take(128).collect())
+}
+
+fn handle_init(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> {
+    let actor = actor_id(cx, args.get("actor"))?;
+    init_actor(cx, data, actor)
+}
+
+fn init_actor(cx: &mut Cx, data: &Data, actor: Id) -> Result<(), SdkError> {
+    let Some(e) = cx.entity(actor)? else { return Ok(()) };
+    if !e.prop("reputation").is_null() {
+        return Ok(());
+    }
+    let st = State::from_data(data);
+    let val = st.to_value(data);
+    cx.set(actor, Patch::new().props(Value::map().with("reputation", val)))?;
+    cx.emit("fama_initialized", Value::map().with("actor", actor.0))
 }
 
 fn handle_change(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> {

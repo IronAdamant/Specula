@@ -26,6 +26,22 @@ use std::sync::Arc;
 pub const MAX_JSON_ASSET_BYTES: usize = 512 * 1024;
 /// Maximum binary audio asset (`.ogg` / `.wav`) size loaded by built-in providers (`64 MiB`).
 pub const MAX_BINARY_ASSET_BYTES: usize = 64 * 1024 * 1024;
+/// Minimum combined voice gain (`pack.gain_db + line.gain_db`) in dB (`-24 + -24 = -48 dB`).
+pub const MIN_COMBINED_VOICE_GAIN_DB: f32 = -48.0;
+/// Maximum combined voice gain (`pack.gain_db + line.gain_db`) in dB (`+12 + +12 = +24 dB`).
+pub const MAX_COMBINED_VOICE_GAIN_DB: f32 = 24.0;
+
+/// Combines pack-level and line-level voice gain in dB and clamps to
+/// [`MIN_COMBINED_VOICE_GAIN_DB`]..=[`MAX_COMBINED_VOICE_GAIN_DB`] (`-48..=+24 dB`), protecting
+/// against programmatic out-of-range or non-finite values.
+pub fn effective_voice_gain_db(pack_gain_db: f32, line_gain_db: f32) -> f32 {
+    let sum = pack_gain_db + line_gain_db;
+    if sum.is_finite() {
+        sum.clamp(MIN_COMBINED_VOICE_GAIN_DB, MAX_COMBINED_VOICE_GAIN_DB)
+    } else {
+        0.0
+    }
+}
 
 /// Read-only asset byte loader shared by built-in voice and music providers.
 pub trait AudioAssets: Send + Sync {
@@ -241,7 +257,7 @@ impl VoiceProvider for VoicePackProvider {
                 return Ok(Some(VoiceClip {
                     sound,
                     envelope,
-                    gain_db: pack.gain_db + line.gain_db,
+                    gain_db: effective_voice_gain_db(pack.gain_db, line.gain_db),
                     source: VoiceSourceKind::VoicePack,
                     provider_id: pack.id.clone(),
                 }));

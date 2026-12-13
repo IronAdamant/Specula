@@ -148,7 +148,12 @@ fn reputation_state_one_hop_spillover_clamping_and_tier_notices() {
     assert_eq!(set_out.tier_changes[0].new_tier, "hostile");
 
     assert_eq!(state.apply_delta(&rep, "ghost", 5).unwrap_err().code, "unknown_subject");
-    assert_eq!(state.to_json().get("format").and_then(specula_core::Json::as_i64), Some(1));
+    let json = state.to_json(&rep);
+    assert_eq!(json.get("format").and_then(specula_core::Json::as_i64), Some(1));
+    assert_eq!(json.get("scores").and_then(|s| s.get("watch")).and_then(specula_core::Json::as_i64), Some(-100));
+    assert_eq!(json.get("scores").and_then(|s| s.get("warden")).and_then(specula_core::Json::as_i64), Some(0));
+    assert_eq!(json.get("tiers").and_then(|t| t.get("watch")).and_then(specula_core::Json::as_str), Some("hostile"));
+    assert_eq!(json.get("tiers").and_then(|t| t.get("warden")).and_then(specula_core::Json::as_str), Some("cool"));
 }
 
 #[test]

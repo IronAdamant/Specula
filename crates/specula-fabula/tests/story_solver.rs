@@ -602,3 +602,153 @@ fn solver_allows_externally_completed_story_started_quest_and_catches_premature_
     assert!(reach.unreachable_endings.contains(&"premature_end".to_owned()), "{reach:?}");
     assert!(reach.unreachable_endings.contains(&"never_started_end".to_owned()), "{reach:?}");
 }
+
+#[test]
+fn solver_avoids_false_positives_on_external_quest_hooks_chained_hooks_and_cross_system_channels() {
+    // 1. Externally started quest_hook (no `Effect::QuestStart` in story.json):
+    //    - `quest: ["ext_raid", "active"]` stays `Unknown` (not `False`)
+    //    - `raid_beat` is entered from reachable mid-story state where `met_elder == true`
+    //    -> 0 errors, 0 warnings, all endings reachable!
+    let ext_hook_story = r#"{
+      "format": "specula.story.v1",
+      "id": "ext_hook",
+      "title": { "key": "s.eh", "text": "External Hook" },
+      "start": "intro",
+      "quest_hooks": { "ext_raid": "raid_beat" },
+      "flags": ["met_elder"],
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "Elder" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "lines": [{ "key": "s.eh.1", "text": "Speak with the elder." }],
+          "choices": [
+            { "id": "greet", "line": { "key": "s.eh.g", "text": "Meet elder." }, "do": [{ "flag_set": "met_elder" }], "next": "town" },
+            { "id": "leave", "line": { "key": "s.eh.l", "text": "Depart." }, "next": "quiet_end" }
+          ]
+        },
+        "town": {
+          "speaker": "n",
+          "lines": [{ "key": "s.eh.2", "text": "Wait in town." }],
+          "choices": [
+            { "id": "retire", "line": { "key": "s.eh.r", "text": "Retire." }, "next": "quiet_end" }
+          ]
+        },
+        "raid_beat": {
+          "speaker": "n",
+          "lines": [{ "key": "s.eh.3", "text": "The alarm rings!" }],
+          "choices": [
+            {
+              "id": "rally_elder",
+              "line": { "key": "s.eh.rally", "text": "Rally with the elder." },
+              "if": { "all": [{ "flag": "met_elder" }, { "quest": ["ext_raid", "active"] }] },
+              "next": "raid_victory"
+            },
+            { "id": "flee", "line": { "key": "s.eh.flee", "text": "Flee." }, "next": "quiet_end" }
+          ]
+        },
+        "raid_victory": { "speaker": "n", "lines": [{ "key": "s.eh.v", "text": "Victory!" }], "ending": true, "ending_kind": "victory" },
+        "quiet_end": { "speaker": "n", "lines": [{ "key": "s.eh.q", "text": "Quiet." }], "ending": true }
+      }
+    }"#;
+    let ext_proj = check_project(&[("assets/story/ext_hook.json", ext_hook_story)], None, None);
+    assert!(ext_proj.ok, "external quest hook must have 0 errors: {:?}", ext_proj.problems);
+    assert_eq!(ext_proj.error_count(), 0, "{:?}", ext_proj.problems);
+    assert_eq!(ext_proj.warning_count(), 0, "{:?}", ext_proj.problems);
+    assert_eq!((ext_proj.endings_total, ext_proj.endings_reachable), (2, 2));
+
+    // 2. Chained `QuestStart` hooks in `on_enter` (`q1 -> b1 (on_enter: quest_start q2) -> b2`)
+    //    must not be discarded in `transition_to`.
+    let chained_story = r#"{
+      "format": "specula.story.v1",
+      "id": "chained_hooks",
+      "title": { "key": "s.ch", "text": "Chained" },
+      "start": "intro",
+      "quest_hooks": { "q1": "b1", "q2": "b2" },
+      "flags": ["armed"],
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "N" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "choices": [
+            { "id": "go", "line": { "key": "s.ch.go", "text": "Go." }, "do": [{ "flag_set": "armed" }, { "quest_start": "q1" }], "next": "fallback_end" }
+          ]
+        },
+        "b1": {
+          "speaker": "n",
+          "on_enter": [{ "quest_start": "q2" }],
+          "next": "fallback_end"
+        },
+        "b2": {
+          "speaker": "n",
+          "choices": [
+            { "id": "finish", "line": { "key": "s.ch.fin", "text": "Finish." }, "if": { "flag": "armed" }, "next": "chained_end" }
+          ]
+        },
+        "fallback_end": { "speaker": "n", "ending": true },
+        "chained_end": { "speaker": "n", "ending": true, "ending_kind": "victory" }
+      }
+    }"#;
+    let chained = check_project(&[("assets/story/chained.json", chained_story)], None, None);
+    assert!(chained.ok, "chained quest hooks must reach chained_end: {:?}", chained.problems);
+    assert_eq!((chained.endings_total, chained.endings_reachable), (2, 2));
+
+    // 3. Cross-system story with `Effect::Dialogue` where reputation/RPG/colloquium flag can be
+    //    granted externally -> downgraded to Warning (0 Errors, ok == true), WHILE a provably
+    //    closed-world impossible `var` guard in the same story is STILL caught as Error!
+    let cross_ok_story = r#"{
+      "format": "specula.story.v1",
+      "id": "cross_dialogue",
+      "title": { "key": "s.cd", "text": "Cross Dialogue" },
+      "start": "intro",
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "Envoy" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "on_enter": [{ "dialogue": "council_talk" }],
+          "choices": [
+            { "id": "ally", "line": { "key": "s.cd.a", "text": "Claim alliance." }, "if": { "all": [{ "rep": ["council", "gte", 40] }, { "flag": "helped_in_dialogue" }] }, "next": "ally_end" },
+            { "id": "leave", "line": { "key": "s.cd.l", "text": "Leave." }, "next": "plain_end" }
+          ]
+        },
+        "ally_end": { "speaker": "n", "ending": true, "ending_kind": "victory" },
+        "plain_end": { "speaker": "n", "ending": true }
+      }
+    }"#;
+    let cross_ok = check_project(&[("assets/story/cross.json", cross_ok_story)], Some(("assets/reputation.json", COUNCIL_REP)), None);
+    assert!(cross_ok.ok, "external-channel rep/flag guard must not produce false-positive Error: {:?}", cross_ok.problems);
+    assert_eq!(cross_ok.error_count(), 0, "{:?}", cross_ok.problems);
+    assert!(
+        cross_ok.problems.iter().any(|p| p.code == "guard_unreachable_ending" && p.severity == Severity::Warning && p.message.contains("external channels")),
+        "{:?}",
+        cross_ok.problems
+    );
+
+    // Closed-world story-internal `var` impossibility is STILL an Error even with `dialogue` present.
+    let cross_var_locked = r#"{
+      "format": "specula.story.v1",
+      "id": "cross_var_locked",
+      "title": { "key": "s.cv", "text": "Cross Var Locked" },
+      "start": "intro",
+      "vars": { "tokens": { "default": 0, "min": 0, "max": 5 } },
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "Envoy" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "on_enter": [{ "dialogue": "council_talk" }],
+          "choices": [
+            { "id": "bad_var", "line": { "key": "s.cv.b", "text": "Impossible." }, "if": { "var": ["tokens", "gte", 5] }, "next": "locked_end" },
+            { "id": "leave", "line": { "key": "s.cv.l", "text": "Leave." }, "next": "plain_end" }
+          ]
+        },
+        "locked_end": { "speaker": "n", "ending": true, "ending_kind": "secret" },
+        "plain_end": { "speaker": "n", "ending": true }
+      }
+    }"#;
+    let cross_err = check_project(&[("assets/story/cross_var.json", cross_var_locked)], None, None);
+    assert!(!cross_err.ok, "closed-world story var lock must still fail with Error: {:?}", cross_err.problems);
+    assert!(
+        cross_err.problems.iter().any(|p| p.code == "guard_unreachable_ending" && p.severity == Severity::Error && p.at == "beats.locked_end"),
+        "{:?}",
+        cross_err.problems
+    );
+}

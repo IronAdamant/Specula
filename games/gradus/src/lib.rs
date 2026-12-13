@@ -107,12 +107,26 @@ impl Module for Gradus {
                 }
                 continue;
             }
+            if matches!(e.name.as_str(), "gradus_perk" | "gradus_unlock_perk")
+                && e.data.get("free").and_then(Value::as_bool) == Some(true)
+                && e.from != "fabula"
+            {
+                cx.emit(
+                    "gradus_refused",
+                    Value::map()
+                        .with("event", e.name.as_str())
+                        .with("code", "forged")
+                        .with("from", short(&e.from))
+                        .with("message", "free perk grants are only trusted from fabula"),
+                )?;
+                continue;
+            }
             let r = match e.name.as_str() {
                 "gradus_xp" => handle_xp(cx, &data, &e.data),
                 "gradus_spend" | "gradus_spend_attr" => handle_spend(cx, &data, &e.data),
                 "gradus_equip" => handle_equip(cx, &data, &e.data),
                 "gradus_unequip" => handle_unequip(cx, &data, &e.data),
-                "gradus_perk" | "gradus_unlock_perk" => handle_perk(cx, &data, &e.data),
+                "gradus_perk" | "gradus_unlock_perk" => handle_perk(cx, &data, &e.data, e.from == "fabula"),
                 _ => Ok(()),
             };
             if let Err(err) = r {
@@ -147,7 +161,7 @@ impl Module for Gradus {
             }
             "perk" => {
                 let actor = actor_id(cx, args.get("actor"))?;
-                handle_perk(cx, &data, args)?;
+                handle_perk(cx, &data, args, true)?;
                 state_view(cx, &data, actor)
             }
             "state" => {
@@ -282,10 +296,13 @@ fn handle_unequip(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError
     write_and_emit(cx, data, actor, &st, "unequip", Value::map().with("slot", slot).with("item", removed))
 }
 
-fn handle_perk(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> {
+fn handle_perk(cx: &mut Cx, data: &Data, args: &Value, allow_free: bool) -> Result<(), SdkError> {
     let actor = actor_id(cx, args.get("actor"))?;
     let perk = id_arg(args, "perk")?;
     let free = args.get("free").and_then(Value::as_bool).unwrap_or(false);
+    if free && !allow_free {
+        return Err(SdkError::new("forged", "free perk grants are only trusted from fabula"));
+    }
     let e = cx.entity(actor)?.ok_or_else(|| SdkError::new("not_found", "no actor"))?;
     let mut st = State::from_value(e.prop("rpg"), data)?;
     let out = if free { st.grant_perk_free(data, perk)? } else { st.unlock_perk(data, perk)? };

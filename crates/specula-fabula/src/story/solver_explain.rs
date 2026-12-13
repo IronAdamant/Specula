@@ -2,7 +2,7 @@
 //! found by the bounded behavioral reachability solver.
 
 use super::solver::{BeatMetrics, ReachabilityReport};
-use super::{Choice, CmpOp, Cond, QuestStatus, Story};
+use super::{Choice, CmpOp, Cond, Effect, QuestStatus, Story};
 use crate::report::Problem;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -10,6 +10,7 @@ pub(super) fn build_unreachable_diagnostics(
     story: &Story,
     file: &str,
     metrics: &BTreeMap<String, BeatMetrics>,
+    external_channels: &BTreeSet<&'static str>,
     report: &mut ReachabilityReport,
 ) {
     let static_reach = story.statically_reachable();
@@ -63,15 +64,44 @@ pub(super) fn build_unreachable_diagnostics(
         let at = format!("beats.{beat_id}");
         if beat.ending {
             report.unreachable_endings.push(beat_id.clone());
-            report.problems.push(
-                Problem::error(
-                    file,
-                    "guard_unreachable_ending",
-                    &at,
-                    format!("ending \"{beat_id}\" can never be reached: {detail}"),
-                )
-                .with_hint("Adjust the blocking guard threshold or provide enough story effects along reachable paths to satisfy it."),
-            );
+            // When the story invokes external channels (dialogue, quests, emit, quest_hooks),
+            // guards that fail ONLY on external-mutable dimensions (reputation, RPG level/stat/perk,
+            // colloquium flags) may be satisfied outside story.json -> downgrade to Warning.
+            // Provably closed-world violations (no external channels, or blocked by story-internal
+            // var/visited/driven-quest guards) remain hard Errors.
+            let open_world_possible = !external_channels.is_empty()
+                && match frontier {
+                    Some((fb_id, choice)) => match (&choice.guard, metrics.get(fb_id)) {
+                        (Some(guard), Some(bm)) => could_hold_with_external_channels(guard, bm),
+                        _ => false,
+                    },
+                    None => false,
+                };
+            if open_world_possible {
+                let channels: Vec<&str> = external_channels.iter().copied().collect();
+                report.problems.push(
+                    Problem::warning(
+                        file,
+                        "guard_unreachable_ending",
+                        &at,
+                        format!(
+                            "ending \"{beat_id}\" was not reached from story.json alone: {detail} (note: story uses external channels [{}] that may satisfy this guard externally)",
+                            channels.join(", ")
+                        ),
+                    )
+                    .with_hint("Verify in a live run that external modules grant the required reputation, RPG, or dialogue flag state, or adjust the guard threshold."),
+                );
+            } else {
+                report.problems.push(
+                    Problem::error(
+                        file,
+                        "guard_unreachable_ending",
+                        &at,
+                        format!("ending \"{beat_id}\" can never be reached: {detail}"),
+                    )
+                    .with_hint("Adjust the blocking guard threshold or provide enough story effects along reachable paths to satisfy it."),
+                );
+            }
         } else {
             report.unreachable_beats.push(beat_id.clone());
             report.problems.push(
@@ -101,9 +131,23 @@ fn find_blocking_frontier_choice<'a>(
         if let Some(next) = &beat.next {
             rev_linear.entry(next.as_str()).or_default().push(id.as_str());
         }
+        for eff in &beat.on_enter {
+            if let Effect::QuestStart(q) = eff {
+                if let Some(hook_beat) = story.quest_hooks.get(q) {
+                    rev_linear.entry(hook_beat.as_str()).or_default().push(id.as_str());
+                }
+            }
+        }
         for choice in &beat.choices {
             if let Some(next) = &choice.next {
                 rev_choices.entry(next.as_str()).or_default().push((id.as_str(), choice));
+            }
+            for eff in &choice.effects {
+                if let Effect::QuestStart(q) = eff {
+                    if let Some(hook_beat) = story.quest_hooks.get(q) {
+                        rev_choices.entry(hook_beat.as_str()).or_default().push((id.as_str(), choice));
+                    }
+                }
             }
         }
     }
@@ -258,5 +302,22 @@ fn range_can_satisfy(lo: i32, hi: i32, op: CmpOp, value: i32) -> bool {
         CmpOp::Lte => lo <= value,
         CmpOp::Gt => hi > value,
         CmpOp::Gte => hi >= value,
+    }
+}
+
+/// Returns `true` if `cond` could plausibly be satisfied when external modules (`colloquium`,
+/// `quaestio`, `fama`, `gradus`) mutate external-mutable dimensions (`reputation`, `rpg_level`,
+/// `rpg_stat`, `rpg_perk`, or `colloquium.flags`), while keeping strictly story-internal
+/// dimensions (`var`, `beat_visited`, story-driven `quest`) closed-world.
+fn could_hold_with_external_channels(cond: &Cond, m: &BeatMetrics) -> bool {
+    match cond {
+        Cond::Flag(_) | Cond::Rep { .. } | Cond::RepTier { .. } | Cond::Level { .. } | Cond::Stat { .. } | Cond::Perk(_) | Cond::HasItem { .. } => true,
+        Cond::Var { .. } | Cond::BeatVisited(_) | Cond::Quest { .. } => atom_can_hold(cond, m),
+        Cond::Not(inner) => match inner.as_ref() {
+            Cond::Rep { .. } | Cond::RepTier { .. } | Cond::Level { .. } | Cond::Stat { .. } | Cond::Perk(_) | Cond::HasItem { .. } => true,
+            _ => atom_can_hold(cond, m),
+        },
+        Cond::All(parts) => parts.iter().all(|p| could_hold_with_external_channels(p, m)),
+        Cond::Any(parts) => parts.iter().any(|p| could_hold_with_external_channels(p, m)),
     }
 }

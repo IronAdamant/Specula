@@ -52,7 +52,20 @@ const STATUS_SCHEMA: &str = r#"{"type": "object", "properties": {"actor": {"oneO
 fn watched_event(name: &str) -> bool {
     matches!(
         name,
-        "fabula_start" | "fabula_choose" | "fabula_advance" | "quaestio_started" | "fabula_beat" | "fabula_choice" | "fabula_line" | "fabula_ending"
+        "fabula_start"
+            | "fabula_choose"
+            | "fabula_advance"
+            | "quaestio_started"
+            | "quaestio_completed"
+            | "fama_changed"
+            | "fama_initialized"
+            | "gradus_leveled"
+            | "gradus_stat_changed"
+            | "inventarium_changed"
+            | "fabula_beat"
+            | "fabula_choice"
+            | "fabula_line"
+            | "fabula_ending"
     )
 }
 
@@ -86,16 +99,42 @@ impl Module for Fabula {
         let events: Vec<_> = cx.events().iter().filter(|e| watched_event(&e.name)).take(MAX_EVENTS_PER_TICK).cloned().collect();
         let data = Data::parse(DATA)?;
         for e in &events {
-            if matches!(e.name.as_str(), "quaestio_started" | "fabula_beat" | "fabula_choice" | "fabula_line" | "fabula_ending") {
+            if matches!(
+                e.name.as_str(),
+                "quaestio_started"
+                    | "quaestio_completed"
+                    | "fama_changed"
+                    | "fama_initialized"
+                    | "gradus_leveled"
+                    | "gradus_stat_changed"
+                    | "inventarium_changed"
+                    | "fabula_beat"
+                    | "fabula_choice"
+                    | "fabula_line"
+                    | "fabula_ending"
+            ) {
                 let owner = e.name.split_once('_').map(|(m, _)| m).unwrap_or("");
                 if e.from != owner {
                     cx.emit("fabula_refused", Value::map().with("event", e.name.as_str()).with("code", "forged").with("from", short(&e.from)))?;
                     continue;
                 }
-                if e.name == "quaestio_started" {
-                    if let Err(err) = handle_quest_started(cx, &data, &e.data) {
-                        cx.emit("fabula_refused", Value::map().with("event", "quaestio_started").with("code", err.code.as_str()).with("message", short(&err.message)))?;
+                match e.name.as_str() {
+                    "quaestio_started" => match handle_quest_started(cx, &data, &e.data) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let _ = refresh_choices_for_event(cx, &data, e.data.get("actor"));
+                        }
+                        Err(err) => {
+                            cx.emit("fabula_refused", Value::map().with("event", "quaestio_started").with("code", err.code.as_str()).with("message", short(&err.message)))?;
+                        }
+                    },
+                    "quaestio_completed" | "fama_changed" | "fama_initialized" | "gradus_leveled" | "gradus_stat_changed" => {
+                        let _ = refresh_choices_for_event(cx, &data, e.data.get("actor"));
                     }
+                    "inventarium_changed" => {
+                        let _ = refresh_choices_for_event(cx, &data, e.data.get("owner"));
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -169,6 +208,9 @@ fn handle_start(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> 
         return Err(SdkError::new("unknown_beat", format!("story '{}' has no beat '{}'", data.id, short(beat_id))));
     }
     let e = cx.entity(actor)?.ok_or_else(|| SdkError::new("not_found", "no actor"))?;
+    if e.prop("reputation").is_null() {
+        cx.emit("fama_init", Value::map().with("actor", actor.0))?;
+    }
     // Jumping to a specific beat preserves existing story flags/vars if a run is active; starting
     // without an explicit beat (or after ending) begins a fresh run.
     let mut st = match StoryState::from_value(e.prop("story"), data)? {
@@ -178,16 +220,45 @@ fn handle_start(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> 
     enter_beat(cx, data, actor, &mut st, beat_id)
 }
 
-fn handle_quest_started(cx: &mut Cx, data: &Data, ev: &Value) -> Result<(), SdkError> {
-    let Some(quest) = ev.get("quest").and_then(Value::as_str) else { return Ok(()) };
-    let Some(target_beat) = data.quest_hooks.get(quest) else { return Ok(()) };
+/// Returns `Ok(true)` if the quest hook entered a new beat, or `Ok(false)` if no transition occurred.
+fn handle_quest_started(cx: &mut Cx, data: &Data, ev: &Value) -> Result<bool, SdkError> {
+    let Some(quest) = ev.get("quest").and_then(Value::as_str) else { return Ok(false) };
+    let Some(target_beat) = data.quest_hooks.get(quest) else { return Ok(false) };
     let actor = actor_id(cx, ev.get("actor"))?;
     let e = cx.entity(actor)?.ok_or_else(|| SdkError::new("not_found", "no actor"))?;
+    if e.prop("reputation").is_null() {
+        cx.emit("fama_init", Value::map().with("actor", actor.0))?;
+    }
     let mut st = StoryState::from_value(e.prop("story"), data)?.unwrap_or_else(|| StoryState::fresh(data));
     if st.ended || st.beat == *target_beat {
+        return Ok(false);
+    }
+    enter_beat(cx, data, actor, &mut st, target_beat)?;
+    Ok(true)
+}
+
+/// Re-evaluates `props.story.choices` for an active non-ended story actor after cross-module
+/// state updates (`fama`, `gradus`, `quaestio`, `inventarium`), ensuring choices unlocked by
+/// `on_enter` or external side effects appear immediately in `props.story.choices`.
+fn refresh_choices_for_event(cx: &mut Cx, data: &Data, actor_val: Option<&Value>) -> Result<(), SdkError> {
+    let Ok(actor) = actor_id(cx, actor_val) else { return Ok(()) };
+    let Some(e) = cx.entity(actor)? else { return Ok(()) };
+    let Some(mut st) = StoryState::from_value(e.prop("story"), data)? else { return Ok(()) };
+    if st.ended {
         return Ok(());
     }
-    enter_beat(cx, data, actor, &mut st, target_beat)
+    let Some(beat) = data.beats.get(&st.beat) else { return Ok(()) };
+    let facts = Facts { actor: &e, story: &st };
+    let updated: Vec<String> = if beat.ending {
+        Vec::new()
+    } else {
+        beat.choices.iter().filter(|c| c.guard.as_ref().is_none_or(|g| facts.holds(g))).map(|c| c.id.clone()).collect()
+    };
+    if updated != st.choices {
+        st.choices = updated;
+        cx.set(actor, Patch::new().props(Value::map().with("story", st.to_value())))?;
+    }
+    Ok(())
 }
 
 fn handle_choose(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> {

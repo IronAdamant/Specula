@@ -168,6 +168,8 @@ const MAX_LIP_FLAP_SPEAKERS: usize = 32;
 struct VoiceIndex {
     pack_lines: BTreeSet<String>,
     speaker_profiles: BTreeMap<String, BabbleProfile>,
+    #[cfg(test)]
+    built_on_thread: Option<std::thread::ThreadId>,
 }
 
 /// Read-only snapshot of project audio, story, music-set and voice-pack files mirrored from the
@@ -181,7 +183,7 @@ pub struct ProjectAudioSnapshot {
     /// Optional in-memory binary bytes (used by unit tests without an on-disk `ContentStore`).
     pub raw_bytes: BTreeMap<String, Arc<[u8]>>,
     pub content: Option<Arc<crate::blobs::ContentStore>>,
-    voice_index: OnceLock<VoiceIndex>,
+    voice_index: Arc<OnceLock<VoiceIndex>>,
 }
 
 impl Clone for ProjectAudioSnapshot {
@@ -192,7 +194,7 @@ impl Clone for ProjectAudioSnapshot {
             blobs: self.blobs.clone(),
             raw_bytes: self.raw_bytes.clone(),
             content: self.content.clone(),
-            voice_index: OnceLock::new(),
+            voice_index: Arc::clone(&self.voice_index),
         }
     }
 }
@@ -206,7 +208,7 @@ impl ProjectAudioSnapshot {
         blobs: BTreeMap<String, crate::blobs::BlobId>,
         content: Option<Arc<crate::blobs::ContentStore>>,
     ) -> ProjectAudioSnapshot {
-        ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: OnceLock::new() }
+        ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: Arc::new(OnceLock::new()) }
     }
 
     /// Builds a snapshot from `(path, FileKind, text)` tuples returned by `ProjectCall::Snapshot`.
@@ -234,6 +236,10 @@ impl ProjectAudioSnapshot {
     fn voice_index(&self) -> &VoiceIndex {
         self.voice_index.get_or_init(|| {
             let mut idx = VoiceIndex::default();
+            #[cfg(test)]
+            {
+                idx.built_on_thread = Some(std::thread::current().id());
+            }
             for (rel, text) in &self.texts {
                 if let Some(dir) = rel.strip_prefix("voices/").and_then(|r| r.strip_suffix("/pack.json")).filter(|d| !d.contains('/')) {
                     if let Ok(manifest) = VoicePackManifest::parse(text) {
@@ -257,14 +263,30 @@ impl ProjectAudioSnapshot {
         })
     }
 
-    /// True if `req` has any voice-pack line mapping or babble profile configured in this snapshot
-    /// (false for pure captions-only speakers).
-    fn has_voice_candidate(&self, req: &VoiceRequest, voice_preset: Option<&str>) -> bool {
+    /// True once the lazy [`VoiceIndex`] has been populated (always done off the engine thread).
+    pub fn voice_index_ready(&self) -> bool {
+        self.voice_index.get().is_some()
+    }
+
+    /// Cheap O(files) key check without parsing any JSON (safe on the engine thread).
+    fn has_voice_or_story_texts(&self) -> bool {
+        self.texts
+            .keys()
+            .any(|rel| (rel.starts_with("voices/") && rel.ends_with("/pack.json")) || (rel.starts_with("story/") && rel.ends_with(".json")))
+    }
+
+    /// Non-blocking engine-thread check: returns `false` immediately when `req` is provably
+    /// captions-only (using any already-built worker index or empty-text check), and `true` when
+    /// `req` has an explicit profile/preset OR project voice/story files need off-thread lookup.
+    /// Never parses multi-MiB JSON on the calling thread.
+    fn has_voice_candidate_nonblocking(&self, req: &VoiceRequest, voice_preset: Option<&str>) -> bool {
         if req.profile.is_some() || voice_preset.and_then(resolve_babble_profile).is_some() {
             return true;
         }
-        let idx = self.voice_index();
-        idx.pack_lines.contains(&req.line_id) || idx.speaker_profiles.contains_key(&req.speaker_id)
+        if let Some(idx) = self.voice_index.get() {
+            return idx.pack_lines.contains(&req.line_id) || idx.speaker_profiles.contains_key(&req.speaker_id);
+        }
+        self.has_voice_or_story_texts()
     }
 }
 
@@ -343,8 +365,14 @@ pub struct ActiveLipFlap {
     pub envelope: LipFlapEnvelope,
 }
 
+struct PendingDucks {
+    by: String,
+    slots: Vec<(usize, Option<DuckRule>)>,
+}
+
 #[derive(Default)]
 struct MusicDirector {
+    generation: u64,
     active_set: Option<String>,
     source: Option<&'static str>,
     active_mood: Option<String>,
@@ -352,6 +380,7 @@ struct MusicDirector {
     handle: Option<StreamHandle>,
     manifest: Option<MusicSet>,
     ducks_applied: usize,
+    pending_ducks: Option<PendingDucks>,
     shell_owned: bool,
     last_shell_want: Option<(Option<String>, String)>,
     last_error: Option<String>,
@@ -408,13 +437,31 @@ impl StreamSource for NamedStream {
     }
 }
 
-/// Off-engine-thread music cue stream: defers pattern rendering / Vorbis opening to the first
-/// `read()` on `specula-audio-worker` and presents fixed 48 kHz stereo to the stream ring.
+enum LazyMusicTarget {
+    Resolved {
+        cue: MusicCue,
+        assets: Arc<dyn AudioAssets>,
+    },
+    Deferred {
+        set_id: String,
+        wanted_mood: Option<String>,
+        by: String,
+        snapshot: Arc<ProjectAudioSnapshot>,
+        generation: u64,
+        music_state: Arc<Mutex<MusicDirector>>,
+    },
+}
+
+/// Off-engine-thread music cue stream: defers `MusicSet::parse`, pattern rendering, and Vorbis
+/// opening to the first `read()` on `specula-audio-worker`, routing through any registered custom
+/// [`MusicSetProvider`] and presenting fixed 48 kHz stereo to the stream ring.
 struct LazyMusicStream {
     name: String,
-    cue: MusicCue,
-    assets: Arc<dyn AudioAssets>,
+    target: LazyMusicTarget,
+    custom_provider: Option<Arc<dyn MusicSetProvider>>,
     inner: Option<Box<dyn StreamSource>>,
+    cue_gain: f32,
+    looping: bool,
     failed: bool,
     scratch: Vec<f32>,
     in_buf: Vec<f32>,
@@ -423,16 +470,107 @@ struct LazyMusicStream {
 }
 
 impl LazyMusicStream {
-    fn new(name: String, cue: MusicCue, assets: Arc<dyn AudioAssets>) -> LazyMusicStream {
-        LazyMusicStream { name, cue, assets, inner: None, failed: false, scratch: Vec::new(), in_buf: Vec::new(), in_pos: 0.0, in_eof: false }
+    #[allow(dead_code)]
+    fn resolved(name: String, cue: MusicCue, assets: Arc<dyn AudioAssets>, custom_provider: Option<Arc<dyn MusicSetProvider>>) -> LazyMusicStream {
+        let looping = cue.looping;
+        LazyMusicStream {
+            name,
+            target: LazyMusicTarget::Resolved { cue, assets },
+            custom_provider,
+            inner: None,
+            cue_gain: 1.0,
+            looping,
+            failed: false,
+            scratch: Vec::new(),
+            in_buf: Vec::new(),
+            in_pos: 0.0,
+            in_eof: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deferred(
+        name: String,
+        set_id: String,
+        wanted_mood: Option<String>,
+        by: String,
+        snapshot: Arc<ProjectAudioSnapshot>,
+        custom_provider: Option<Arc<dyn MusicSetProvider>>,
+        generation: u64,
+        music_state: Arc<Mutex<MusicDirector>>,
+    ) -> LazyMusicStream {
+        LazyMusicStream {
+            name,
+            target: LazyMusicTarget::Deferred { set_id, wanted_mood, by, snapshot, generation, music_state },
+            custom_provider,
+            inner: None,
+            cue_gain: 1.0,
+            looping: false,
+            failed: false,
+            scratch: Vec::new(),
+            in_buf: Vec::new(),
+            in_pos: 0.0,
+            in_eof: false,
+        }
     }
 
     fn ensure_open(&mut self) -> Result<(), AudioError> {
         if self.failed || self.inner.is_some() {
             return Ok(());
         }
-        let provider = DefaultMusicSetProvider::new(Arc::clone(&self.assets));
-        match provider.open_cue(&self.cue) {
+        let opened = match &self.target {
+            LazyMusicTarget::Resolved { cue, assets } => match &self.custom_provider {
+                Some(p) => p.open_cue(cue),
+                None => DefaultMusicSetProvider::new(Arc::clone(assets)).open_cue(cue),
+            },
+            LazyMusicTarget::Deferred { set_id, wanted_mood, by, snapshot, generation, music_state } => {
+                match resolve_music_set(set_id, snapshot) {
+                    Err(e) => {
+                        let mut m = lock(music_state);
+                        if m.generation == *generation {
+                            m.last_error = Some(e.to_string());
+                        }
+                        Err(e)
+                    }
+                    Ok((set, assets, src_kind)) => {
+                        let chosen_mood = wanted_mood
+                            .as_deref()
+                            .filter(|mood| set.cue(mood).is_some())
+                            .unwrap_or(&set.default_mood)
+                            .to_owned();
+                        let Some(cue) = set.cue(&chosen_mood).cloned() else {
+                            let e = AudioError::at(ErrorCode::UnknownName, "mood", format!("mood '{chosen_mood}' is not in music set '{}'", set.id));
+                            let mut m = lock(music_state);
+                            if m.generation == *generation {
+                                m.last_error = Some(e.to_string());
+                            }
+                            self.failed = true;
+                            return Err(e);
+                        };
+                        self.cue_gain = specula_audio::dsp::db_to_gain(f64::from(cue.gain_db)) as f32;
+                        self.looping = cue.looping;
+                        let src_res = match &self.custom_provider {
+                            Some(p) => p.open_cue(&cue),
+                            None => DefaultMusicSetProvider::new(assets).open_cue(&cue),
+                        };
+                        let duck_slots = set.duck_slots().to_vec();
+                        let ducks_applied = set.ducks.len();
+                        let mut m = lock(music_state);
+                        if m.generation == *generation {
+                            m.active_set = Some(set.id.clone());
+                            m.source = Some(src_kind);
+                            m.active_mood = Some(chosen_mood);
+                            m.manifest = Some(set);
+                            m.ducks_applied = ducks_applied;
+                            m.pending_ducks = src_res.is_ok().then(|| PendingDucks { by: by.clone(), slots: duck_slots });
+                            m.last_error = src_res.as_ref().err().map(ToString::to_string);
+                        }
+                        src_res
+                    }
+                }
+            }
+        };
+        match opened {
             Ok(src) => {
                 self.inner = Some(src);
                 Ok(())
@@ -440,6 +578,23 @@ impl LazyMusicStream {
             Err(e) => {
                 self.failed = true;
                 Err(e)
+            }
+        }
+    }
+
+    fn read_inner(src: &mut dyn StreamSource, buf: &mut [f32], looping: bool) -> Result<usize, AudioError> {
+        let n = src.read(buf)?;
+        if n > 0 || !looping {
+            return Ok(n);
+        }
+        src.seek(0)?;
+        src.read(buf)
+    }
+
+    fn apply_gain(&self, samples: &mut [f32]) {
+        if (self.cue_gain - 1.0).abs() > 1e-6 {
+            for s in samples {
+                *s *= self.cue_gain;
             }
         }
     }
@@ -461,6 +616,7 @@ impl StreamSource for LazyMusicStream {
             return Ok(0);
         }
         self.ensure_open()?;
+        let looping = self.looping;
         let Some(src) = self.inner.as_mut() else {
             return Ok(0);
         };
@@ -468,13 +624,16 @@ impl StreamSource for LazyMusicStream {
         let src_ch = src.channels();
         if src_rate == LAZY_STREAM_RATE {
             if src_ch == 2 {
-                return src.read(out);
+                let n = Self::read_inner(src.as_mut(), out, looping)?;
+                self.apply_gain(&mut out[..n.min(want) * 2]);
+                return Ok(n.min(want));
             }
             self.scratch.resize(want, 0.0);
-            let n = src.read(&mut self.scratch[..want])?;
+            let n = Self::read_inner(src.as_mut(), &mut self.scratch[..want], looping)?.min(want);
             for (dst, &s) in out.as_chunks_mut::<2>().0.iter_mut().zip(&self.scratch[..n]) {
                 *dst = [s, s];
             }
+            self.apply_gain(&mut out[..n * 2]);
             return Ok(n);
         }
         // Linear resampling fallback when a music .ogg differs from 48 kHz.
@@ -494,7 +653,7 @@ impl StreamSource for LazyMusicStream {
                 }
                 let chunk = 1024usize;
                 self.scratch.resize(chunk * src_ch, 0.0);
-                let n = src.read(&mut self.scratch[..chunk * src_ch])?;
+                let n = Self::read_inner(src.as_mut(), &mut self.scratch[..chunk * src_ch], looping)?.min(chunk);
                 if n == 0 {
                     self.in_eof = true;
                     continue;
@@ -519,6 +678,7 @@ impl StreamSource for LazyMusicStream {
             self.in_pos += step;
             written += 1;
         }
+        self.apply_gain(&mut out[..written * 2]);
         Ok(written)
     }
     fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
@@ -540,14 +700,16 @@ impl StreamSource for LazyMusicStream {
     }
 }
 
-/// Off-engine-thread voice playback stream: resolves `VoicePackProvider -> BabbleProvider ->
-/// SilentCaptionProvider` on `specula-audio-worker`, publishes the presentation-only
-/// [`LipFlapEnvelope`] to [`VoiceDirector`], and streams mono 48 kHz PCM onto `Bus::Voice`.
+/// Off-engine-thread voice playback stream: checks any registered custom [`VoiceProvider`] first,
+/// then falls back to `VoicePackProvider -> BabbleProvider -> SilentCaptionProvider` on
+/// `specula-audio-worker`, publishes the presentation-only [`LipFlapEnvelope`] to
+/// [`VoiceDirector`], and streams mono 48 kHz PCM onto `Bus::Voice`.
 struct LazyVoiceStream {
     name: String,
     req: VoiceRequest,
     voice_preset: Option<String>,
     snapshot: Arc<ProjectAudioSnapshot>,
+    custom_provider: Option<Arc<dyn VoiceProvider>>,
     voice_state: Arc<Mutex<VoiceDirector>>,
     started_s: f64,
     pcm: Vec<f32>,
@@ -558,32 +720,42 @@ struct LazyVoiceStream {
 impl LazyVoiceStream {
     fn resolve_on_worker(&mut self) -> Result<(), AudioError> {
         self.resolved = true;
-        let assets: Arc<dyn AudioAssets> = self.snapshot.clone();
-        let mut pack_provider = VoicePackProvider::new(assets);
-        for (rel, text) in &self.snapshot.texts {
-            if let Some(prefix) = rel.strip_suffix("/pack.json").filter(|p| p.starts_with("voices/")) {
-                let dir = prefix.strip_prefix("voices/").unwrap_or("");
-                if !dir.contains('/') {
-                    if let Ok(manifest) = VoicePackManifest::parse(text) {
-                        if manifest.id == dir {
-                            pack_provider.add_pack(prefix, manifest);
-                        }
-                    }
-                }
-            }
-        }
-        let mut babble_provider = BabbleProvider::new();
-        for (speaker_id, profile) in &self.snapshot.voice_index().speaker_profiles {
-            babble_provider.register_speaker(speaker_id.clone(), *profile);
-        }
         let mut req = self.req.clone();
         if req.profile.is_none() {
             if let Some(p) = self.voice_preset.as_deref().and_then(resolve_babble_profile) {
                 req.profile = Some(p);
             }
         }
-        let chain = ChainedVoiceProvider::new(vec![Box::new(pack_provider), Box::new(babble_provider), Box::new(SilentCaptionProvider)]);
-        let Some(clip) = chain.resolve(&req)? else {
+        let custom_clip = match &self.custom_provider {
+            Some(p) => p.resolve(&req)?,
+            None => None,
+        };
+        let clip = match custom_clip {
+            Some(clip) => Some(clip),
+            None => {
+                let assets: Arc<dyn AudioAssets> = self.snapshot.clone();
+                let mut pack_provider = VoicePackProvider::new(assets);
+                for (rel, text) in &self.snapshot.texts {
+                    if let Some(prefix) = rel.strip_suffix("/pack.json").filter(|p| p.starts_with("voices/")) {
+                        let dir = prefix.strip_prefix("voices/").unwrap_or("");
+                        if !dir.contains('/') {
+                            if let Ok(manifest) = VoicePackManifest::parse(text) {
+                                if manifest.id == dir {
+                                    pack_provider.add_pack(prefix, manifest);
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut babble_provider = BabbleProvider::new();
+                for (speaker_id, profile) in &self.snapshot.voice_index().speaker_profiles {
+                    babble_provider.register_speaker(speaker_id.clone(), *profile);
+                }
+                let chain = ChainedVoiceProvider::new(vec![Box::new(pack_provider), Box::new(babble_provider), Box::new(SilentCaptionProvider)]);
+                chain.resolve(&req)?
+            }
+        };
+        let Some(clip) = clip else {
             return Ok(());
         };
         let source_name = match clip.source {
@@ -666,8 +838,10 @@ pub struct AudioService {
     settings: Mutex<Settings>,
     content: Mutex<Option<Arc<crate::blobs::ContentStore>>>,
     project: Mutex<Arc<ProjectAudioSnapshot>>,
-    music: Mutex<MusicDirector>,
+    music: Arc<Mutex<MusicDirector>>,
     voice: Arc<Mutex<VoiceDirector>>,
+    custom_voice_provider: Mutex<Option<Arc<dyn VoiceProvider>>>,
+    custom_music_set_provider: Mutex<Option<Arc<dyn MusicSetProvider>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -708,9 +882,23 @@ impl AudioService {
             settings: Mutex::new(Settings { gains: std::array::from_fn(|_| (1.0, Arc::clone(&none))), ducks: [None, None, None, None] }),
             content: Mutex::new(None),
             project: Mutex::new(Arc::new(ProjectAudioSnapshot::default())),
-            music: Mutex::new(MusicDirector::default()),
+            music: Arc::new(Mutex::new(MusicDirector::default())),
             voice: Arc::new(Mutex::new(VoiceDirector::default())),
+            custom_voice_provider: Mutex::new(None),
+            custom_music_set_provider: Mutex::new(None),
         }
+    }
+
+    /// Registers (or clears when `None`) a custom downstream [`VoiceProvider`] consulted ahead of
+    /// the built-in `VoicePackProvider -> BabbleProvider -> SilentCaptionProvider` chain.
+    pub fn set_voice_provider(&self, provider: Option<Arc<dyn VoiceProvider>>) {
+        *lock(&self.custom_voice_provider) = provider;
+    }
+
+    /// Registers (or clears when `None`) a custom downstream [`MusicSetProvider`] used to open
+    /// music-set cues in place of [`DefaultMusicSetProvider`].
+    pub fn set_music_set_provider(&self, provider: Option<Arc<dyn MusicSetProvider>>) {
+        *lock(&self.custom_music_set_provider) = provider;
     }
 
     /// A service with no audio (`reason` says why).
@@ -953,7 +1141,7 @@ impl AudioService {
             buses.push((meter::Meter::track_name(t).to_owned(), report_json(&r)));
         }
         let streams: Vec<Json> = lock(&self.streams).iter().rev().map(|s| self.stream_json(s)).collect();
-        Json::obj([
+        let mut fields = vec![
             ("enabled", Json::Bool(true)),
             ("mode", Json::from(self.mode.name())),
             ("clock_s", Json::from((self.clock_s() * 1000.0).round() / 1000.0)),
@@ -987,7 +1175,12 @@ impl AudioService {
                     ("meter_dropped_blocks", Json::from(stats.tap_dropped)),
                 ]),
             ),
-        ])
+        ];
+        let lf = self.lip_flap_status_json();
+        if lf.get("active") == Some(&Json::Bool(true)) {
+            fields.push(("voice_lip_flap", lf));
+        }
+        Json::obj(fields)
     }
 
     fn stream_json(&self, s: &StreamRecord) -> Json {
@@ -1092,7 +1285,7 @@ impl AudioService {
             }
         }
         let content = lock(&self.content).clone();
-        *lock(&self.project) = Arc::new(ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: OnceLock::new() });
+        *lock(&self.project) = Arc::new(ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: Arc::new(OnceLock::new()) });
     }
 
     /// Replaces the mirrored project audio snapshot directly (for unit tests).
@@ -1129,6 +1322,68 @@ impl AudioService {
                 .ok_or_else(|| AudioError::at(ErrorCode::MissingField, "set", "no active music set: pass `set` (e.g. `fantasy_acoustic`, `synth_scifi`, or a project set under assets/music_sets/)"))?,
         };
         let snapshot = snapshot_override.unwrap_or_else(|| self.project_snapshot());
+        let custom_music = lock(&self.custom_music_set_provider).clone();
+
+        if lazy {
+            // Engine-thread shell path: never parse `music_sets/*.json` synchronously on the engine
+            // thread. Defer manifest parsing, cue lookup, duck installation, and audio opening to
+            // `specula-audio-worker` inside `LazyMusicStream::ensure_open`.
+            let (prev_voice, generation, fade_s, resolved_mood_label) = {
+                let mut m = lock(&self.music);
+                m.generation = m.generation.wrapping_add(1);
+                let fade = crossfade_s
+                    .or_else(|| {
+                        m.manifest
+                            .as_ref()
+                            .filter(|s| s.id == target_set)
+                            .map(|s| s.effective_crossfade_s(mood.unwrap_or(&s.default_mood)))
+                    })
+                    .unwrap_or(2.0)
+                    .clamp(0.0, MAX_CROSSFADE_S);
+                let mood_label = mood
+                    .map(str::to_owned)
+                    .or_else(|| m.manifest.as_ref().filter(|s| s.id == target_set).map(|s| s.default_mood.clone()))
+                    .unwrap_or_else(|| "explore".to_owned());
+                (m.voice, m.generation, fade, mood_label)
+            };
+            let stream_name = format!("music_set:{target_set}:{resolved_mood_label}");
+            let params = StreamParams { bus: Bus::Music, gain: 1.0, pan: 0.0, fade_in_s: fade_s, looping: false, loop_start: 0, loop_end: None, start_at: 0 };
+            let (voice, handle) = if self.enabled() {
+                let source: Box<dyn StreamSource> = Box::new(LazyMusicStream::deferred(
+                    stream_name,
+                    target_set.clone(),
+                    mood.map(str::to_owned),
+                    by.to_owned(),
+                    snapshot,
+                    custom_music,
+                    generation,
+                    Arc::clone(&self.music),
+                ));
+                let (v, h) = self.crossfade(by, prev_voice, source, params, fade_s)?;
+                (Some(v), Some(h))
+            } else {
+                (None, None)
+            };
+            {
+                let mut m = lock(&self.music);
+                if m.generation == generation {
+                    if m.active_set.as_deref() != Some(target_set.as_str()) {
+                        m.manifest = None;
+                        m.source = None;
+                        m.ducks_applied = 0;
+                    }
+                    m.active_set = Some(target_set);
+                    m.active_mood = Some(resolved_mood_label);
+                    m.voice = voice;
+                    m.handle = handle;
+                    m.shell_owned = true;
+                    m.pending_ducks = None;
+                    m.last_error = None;
+                }
+            }
+            return Ok(self.music_set_state_json());
+        }
+
         let (set, assets, src_kind) = resolve_music_set(&target_set, &snapshot)?;
         let target_mood = mood.unwrap_or(&set.default_mood);
         let cue = set.cue(target_mood).ok_or_else(|| {
@@ -1145,13 +1400,11 @@ impl AudioService {
         let params = cue.stream_params(fade_s);
         let prev_voice = lock(&self.music).voice;
         let (voice, handle) = if self.enabled() {
-            let source: Box<dyn StreamSource> = if lazy {
-                Box::new(LazyMusicStream::new(stream_name, cue.clone(), assets))
-            } else {
-                let provider = DefaultMusicSetProvider::new(assets);
-                let inner = provider.open_cue(cue)?;
-                Box::new(NamedStream { name: stream_name, inner })
+            let inner = match &custom_music {
+                Some(p) => p.open_cue(cue)?,
+                None => DefaultMusicSetProvider::new(assets).open_cue(cue)?,
             };
+            let source: Box<dyn StreamSource> = Box::new(NamedStream { name: stream_name, inner });
             let (v, h) = self.crossfade(by, prev_voice, source, params, fade_s)?;
             (Some(v), Some(h))
         } else {
@@ -1159,6 +1412,7 @@ impl AudioService {
         };
         {
             let mut m = lock(&self.music);
+            m.generation = m.generation.wrapping_add(1);
             m.active_set = Some(set.id.clone());
             m.source = Some(src_kind);
             m.active_mood = Some(target_mood.to_owned());
@@ -1166,7 +1420,8 @@ impl AudioService {
             m.handle = handle;
             m.manifest = Some(set);
             m.ducks_applied = ducks_applied;
-            m.shell_owned = lazy;
+            m.shell_owned = false;
+            m.pending_ducks = None;
             m.last_error = None;
         }
         Ok(self.music_set_state_json())
@@ -1177,9 +1432,11 @@ impl AudioService {
         let fade_s = fade_s.clamp(0.0, MAX_CROSSFADE_S);
         let prev = {
             let mut m = lock(&self.music);
+            m.generation = m.generation.wrapping_add(1);
             m.active_mood = None;
             m.handle = None;
             m.shell_owned = false;
+            m.pending_ducks = None;
             m.voice.take()
         };
         if let Some(v) = prev {
@@ -1232,6 +1489,11 @@ impl AudioService {
     /// engine thread (returns in nanoseconds when unchanged). Preserves a Lead agent's live
     /// `music_set_play` / `music_set_stop` until the shell's desired `(set, mood)` transitions.
     pub fn music_set_sync_shell(&self, by: &str, wanted_set: Option<&str>, wanted_mood: &str) {
+        if let Some(pending) = lock(&self.music).pending_ducks.take() {
+            if let Err(e) = self.apply_settings(&pending.by, &[], &pending.slots, 0.0) {
+                specula_core::trace_event!(&specula_audio::TRACE, Warn, "music_set.ducks_failed", error = e.to_string());
+            }
+        }
         enum Action {
             None,
             Stop,
@@ -1312,19 +1574,25 @@ impl AudioService {
         }
     }
 
-    /// Presentation-only caption voice playback (`VoicePackProvider -> BabbleProvider ->
-    /// SilentCaptionProvider`) on `Bus::Voice` with automatic off-thread decoding/synthesis and
-    /// lip-flap envelope extraction. Returns `true` if a voiced stream was queued.
+    /// Presentation-only caption voice playback (`custom VoiceProvider -> VoicePackProvider ->
+    /// BabbleProvider -> SilentCaptionProvider`) on `Bus::Voice` with automatic off-thread
+    /// decoding/synthesis and lip-flap envelope extraction. Never parses multi-MiB JSON on the
+    /// engine thread. Returns `true` if a voiced stream was queued.
     pub fn speak_caption(&self, by: &str, req: VoiceRequest, voice_preset: Option<String>) -> bool {
-        let prev = lock(&self.voice).active_voice.take();
+        let prev = {
+            let mut v = lock(&self.voice);
+            v.latest = None;
+            v.active_voice.take()
+        };
         if let Some(v) = prev {
             self.stop(v, 0.03);
         }
         if !self.enabled() {
             return false;
         }
+        let custom_voice = lock(&self.custom_voice_provider).clone();
         let snapshot = self.project_snapshot();
-        if !snapshot.has_voice_candidate(&req, voice_preset.as_deref()) {
+        if custom_voice.is_none() && !snapshot.has_voice_candidate_nonblocking(&req, voice_preset.as_deref()) {
             return false;
         }
         let stream_name = format!(
@@ -1337,6 +1605,7 @@ impl AudioService {
             req,
             voice_preset,
             snapshot,
+            custom_provider: custom_voice,
             voice_state: Arc::clone(&self.voice),
             started_s: self.clock_s(),
             pcm: Vec::new(),
@@ -1356,9 +1625,14 @@ impl AudioService {
         }
     }
 
-    /// Stops any active voice line cleanly.
+    /// Stops any active voice line cleanly and resets live lip-flap state.
     pub fn stop_voice(&self, fade_s: f32) {
-        let prev = lock(&self.voice).active_voice.take();
+        let prev = {
+            let mut v = lock(&self.voice);
+            v.latest = None;
+            v.envelopes.clear();
+            v.active_voice.take()
+        };
         if let Some(v) = prev {
             self.stop(v, fade_s.clamp(0.0, 2.0));
         }
@@ -1615,5 +1889,136 @@ mod tests {
             max_open = max_open.max(s.sample_lip_flap("warden"));
         }
         assert!(max_open > 0.05, "expected non-zero jaw openness during babble playback, got {max_open}");
+    }
+
+    #[test]
+    fn custom_voice_and_music_set_providers_plug_into_audio_service_and_fallback_when_cleared() {
+        use specula_audio::providers::VoiceClip;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CustomVoice {
+            calls: Arc<AtomicUsize>,
+        }
+        impl VoiceProvider for CustomVoice {
+            fn name(&self) -> &str {
+                "studio_tts"
+            }
+            fn resolve(&self, req: &VoiceRequest) -> Result<Option<VoiceClip>, AudioError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if req.line_id == "story.custom.01" {
+                    let sound = tone("custom_voice", 0.35, 0.4);
+                    let envelope = LipFlapEnvelope::from_pcm(sound.samples(), sound.rate(), sound.channels());
+                    return Ok(Some(VoiceClip {
+                        sound,
+                        envelope,
+                        gain_db: 0.0,
+                        source: VoiceSourceKind::External,
+                        provider_id: "studio_tts".to_owned(),
+                    }));
+                }
+                Ok(None)
+            }
+        }
+
+        struct CustomMusic {
+            opens: Arc<AtomicUsize>,
+        }
+        impl MusicSetProvider for CustomMusic {
+            fn name(&self) -> &str {
+                "studio_music"
+            }
+            fn open_cue(&self, cue: &MusicCue) -> Result<Box<dyn StreamSource>, AudioError> {
+                self.opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(SoundSource::new(tone(&format!("custom:{}", cue.mood), 0.2, 2.0))))
+            }
+        }
+
+        let s = manual();
+        let voice_calls = Arc::new(AtomicUsize::new(0));
+        let music_opens = Arc::new(AtomicUsize::new(0));
+        s.set_voice_provider(Some(Arc::new(CustomVoice { calls: Arc::clone(&voice_calls) })));
+        s.set_music_set_provider(Some(Arc::new(CustomMusic { opens: Arc::clone(&music_opens) })));
+
+        // Custom VoiceProvider handles a speaker with NO built-in babble profile or voice pack.
+        let req = VoiceRequest::new("silent_npc", "story.custom.01", "Custom line.");
+        assert!(s.speak_caption("game", req, None));
+        run(&s, 0.15);
+        assert_eq!(voice_calls.load(Ordering::Relaxed), 1);
+        let lf = s.lip_flap_status_json();
+        assert_eq!(lf.get("active"), Some(&Json::Bool(true)), "{lf}");
+        assert_eq!(lf.get("source").and_then(Json::as_str), Some("external"), "{lf}");
+        assert_eq!(lf.get("provider").and_then(Json::as_str), Some("studio_tts"), "{lf}");
+        // Active voice lip-flap appears in levels_json.
+        let levels = s.levels_json(1.0, &[Bus::Voice as usize], false);
+        assert_eq!(levels.get("voice_lip_flap").and_then(|v| v.get("provider")).and_then(Json::as_str), Some("studio_tts"), "{levels}");
+
+        // Custom MusicSetProvider opens cues on both lazy (shell) and eager (tool) paths.
+        s.music_set_play("shell", Some("fantasy_acoustic"), Some("explore"), Some(0.1), None, true).unwrap();
+        run(&s, 0.15);
+        assert_eq!(music_opens.load(Ordering::Relaxed), 1);
+        s.music_set_play("lead", Some("fantasy_acoustic"), Some("combat"), Some(0.1), None, false).unwrap();
+        assert_eq!(music_opens.load(Ordering::Relaxed), 2);
+
+        // Clearing providers falls back cleanly to built-in zero-dep providers.
+        s.set_voice_provider(None);
+        s.set_music_set_provider(None);
+        s.stop_voice(0.0);
+        assert_eq!(s.lip_flap_status_json().get("active"), Some(&Json::Bool(false)));
+        assert!(s.levels_json(1.0, &[Bus::Voice as usize], false).get("voice_lip_flap").is_none());
+        assert!(!s.speak_caption("game", VoiceRequest::new("silent_npc", "story.custom.01", "Back to silent."), None));
+        s.music_set_play("lead", Some("fantasy_acoustic"), Some("title"), Some(0.1), None, false).unwrap();
+        assert_eq!(music_opens.load(Ordering::Relaxed), 2, "built-in provider took over after clearing custom provider");
+    }
+
+    #[test]
+    fn speak_caption_defers_project_voice_index_parsing_off_calling_thread() {
+        // Use the real null backend (`Worker::Thread`) rather than `Backend::Manual`, whose
+        // synchronous test harness intentionally pumps `Worker::Manual::step()` inline.
+        let s = AudioService::start(Mode::Null);
+        assert!(s.enabled(), "Mode::Null must start the background audio worker");
+        let mut texts = BTreeMap::new();
+        texts.insert(
+            "story/main.json".to_owned(),
+            Arc::from(
+                r#"{
+                  "format": "specula.story.v1",
+                  "id": "main",
+                  "title": { "key": "s.t", "text": "T" },
+                  "start": "s1",
+                  "speakers": { "warden": { "name": { "key": "sp.w", "text": "Warden" }, "voice": "gruff_baritone" } },
+                  "beats": { "s1": { "speaker": "warden", "lines": [{ "key": "s.1", "text": "Hold." }], "ending": true } }
+                }"#,
+            ),
+        );
+        s.set_project_snapshot(ProjectAudioSnapshot::new(1, texts, BTreeMap::new(), None));
+        let snap = s.project_snapshot();
+        assert!(!snap.voice_index_ready());
+
+        // Non-blocking check on the calling (engine) thread must NOT trigger JSON parsing.
+        let req = VoiceRequest::new("warden", "s.1", "Hold the line!");
+        assert!(snap.has_voice_candidate_nonblocking(&req, None));
+        assert!(!snap.voice_index_ready(), "non-blocking candidate check must never parse story/pack JSON");
+
+        // Calling speak_caption without an inline preset parses the index on specula-audio-worker,
+        // NEVER on the calling (engine) thread.
+        let caller_tid = std::thread::current().id();
+        assert!(s.speak_caption("shell", req, None));
+        let wait_start = std::time::Instant::now();
+        while !snap.voice_index_ready() || s.lip_flap_status_json().get("speaker").and_then(Json::as_str) != Some("warden") {
+            assert!(
+                wait_start.elapsed() < specula_core::HANG_BOUND,
+                "timed out waiting for specula-audio-worker to resolve LazyVoiceStream"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let built_tid = snap.voice_index.get().and_then(|i| i.built_on_thread);
+        assert!(built_tid.is_some(), "voice index should record its builder thread");
+        assert_ne!(
+            built_tid,
+            Some(caller_tid),
+            "voice index must be parsed on the audio worker thread, never on the engine/calling thread"
+        );
+        assert_eq!(s.lip_flap_status_json().get("speaker").and_then(Json::as_str), Some("warden"));
+        assert_eq!(s.lip_flap_status_json().get("source").and_then(Json::as_str), Some("babble"));
     }
 }

@@ -111,6 +111,9 @@ fn levels(audio: &AudioService, args: &Json) -> Result<ToolOutput, String> {
     if !detailed(args)? {
         if let Json::Obj(pairs) = &mut j {
             pairs.retain(|(k, _)| k != "device");
+            if let Some((_, Json::Obj(lf_pairs))) = pairs.iter_mut().find(|(k, _)| k == "voice_lip_flap") {
+                lf_pairs.retain(|(k, _)| matches!(k.as_str(), "active" | "speaker" | "openness"));
+            }
         }
     }
     Ok(ToolOutput::text(j.to_string()))
@@ -630,5 +633,46 @@ mod tests {
         let bad_manner = render_babble(&Json::parse(r#"{"text": "hi", "manner": "bogus_manner"}"#).unwrap(), 10.0).err().unwrap();
         assert_eq!(crate::tools::argument_error(&bad_manner).get("field"), Some(&Json::from("babble.manner")), "{bad_manner}");
         assert!(bad_manner.contains("urgent") && bad_manner.contains("whisper"), "{bad_manner}");
+    }
+
+    #[test]
+    fn audio_levels_exposes_voice_lip_flap_respecting_concise_and_detailed() {
+        let a = specula_audio::Audio::start(specula_audio::AudioConfig { backend: specula_audio::Backend::Manual, ..Default::default() }).unwrap();
+        let svc = AudioService::with(Some(a), audio_service::Mode::Null, None);
+
+        let parse_out = |out: ToolOutput| match &out.content[0] {
+            specula_protocol::Content::Text(t) => Json::parse(t).unwrap(),
+            _ => panic!("expected text"),
+        };
+
+        // No voice active -> voice_lip_flap omitted cleanly.
+        let idle = parse_out(levels(&svc, &Json::obj::<&str>([])).unwrap());
+        assert!(idle.get("voice_lip_flap").is_none(), "{idle}");
+
+        // Start babble voice and advance manual audio worker so envelope is active.
+        let req = specula_audio::providers::VoiceRequest::new("warden", "story.01", "Light the beacons along the ridge!");
+        assert!(svc.speak_caption("game", req, Some("gruff_baritone".to_owned())));
+        let audio = svc.audio().unwrap();
+        let mut buf = vec![0.0f32; 480 * 2];
+        for _ in 0..15 {
+            audio.pull(&mut buf).unwrap();
+            audio.service();
+        }
+
+        // Concise (default): compact voice_lip_flap with active, speaker, openness only.
+        let concise = parse_out(levels(&svc, &Json::obj::<&str>([])).unwrap());
+        let lf_c = concise.get("voice_lip_flap").expect("active voice_lip_flap in concise audio_levels");
+        assert_eq!(lf_c.get("active"), Some(&Json::Bool(true)), "{lf_c}");
+        assert_eq!(lf_c.get("speaker").and_then(Json::as_str), Some("warden"), "{lf_c}");
+        assert!(lf_c.get("openness").and_then(Json::as_f64).is_some(), "{lf_c}");
+        assert!(lf_c.get("provider").is_none(), "concise form keeps voice_lip_flap compact: {lf_c}");
+
+        // Detailed: full lip_flap_status_json fields (line_id, source, provider, duration_s).
+        let det = parse_out(levels(&svc, &Json::parse(r#"{"response_format": "detailed"}"#).unwrap()).unwrap());
+        let lf_d = det.get("voice_lip_flap").expect("active voice_lip_flap in detailed audio_levels");
+        assert_eq!(lf_d.get("line_id").and_then(Json::as_str), Some("story.01"), "{lf_d}");
+        assert_eq!(lf_d.get("source").and_then(Json::as_str), Some("babble"), "{lf_d}");
+        assert_eq!(lf_d.get("provider").and_then(Json::as_str), Some("babble"), "{lf_d}");
+        assert!(lf_d.get("duration_s").and_then(Json::as_f64).unwrap_or(0.0) > 0.1, "{lf_d}");
     }
 }
