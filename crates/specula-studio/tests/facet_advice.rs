@@ -299,7 +299,7 @@ fn every_kind_is_told_only_counts_that_build_at_a_parts_limit() {
 }
 
 /// **The whole check's advice work is bounded** ([`MOST_ADVICE_WORK`] faces and rim corners
-/// measured, all of one check's advice together; past it no count is named). Sepulcra's 56 at
+/// measured, all of one check's advice together; past it no count is named). Sepulcra's 85 at
 /// limits of 20°, 5° and 1° spend a small share of it (their figures are in FORM.md); a recipe
 /// made to spend as much as the limits on a part allow (a torus of 21 copies each stretched its
 /// own way, so 21 maps, and a profile of three edges, whose segments can be built up to 512)
@@ -327,7 +327,7 @@ fn the_advice_work_is_bounded_for_the_whole_check() {
             most = most.max(faceting_advice_work(&f, limit));
         }
     }
-    assert!(assets == 56 && most > 0 && most < MOST_ADVICE_WORK / 10, "{assets} assets; the most one check's advice measured: {most}");
+    assert!(assets == 85 && most > 0 && most < MOST_ADVICE_WORK / 10, "{assets} assets; the most one check's advice measured: {most}");
     let heavy = one(r#"{"op":"torus","radius":0.6,"tube":0.2,"segments":3,"sides":3}"#, r#"{"op":"array","count":21,"offset":[0,0,0],"jitter":{"rotate":[40,30,50],"scale":0.4}},{"op":"scale","by":[1,2.5,0.4]}"#);
     let f = facts(&heavy);
     let r = f.round.iter().find(|r| r.count == "segments").unwrap();

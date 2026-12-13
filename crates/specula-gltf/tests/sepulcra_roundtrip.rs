@@ -200,7 +200,7 @@ fn every_sepulcra_asset_round_trips_through_glb() {
             assert_eq!(imp.model.lods[0].content_hash(), carried(model, lod).content_hash(), "{label} lod {lod}");
         }
     }
-    assert_eq!(rigged, 5, "rigged creatures with anim sets");
+    assert_eq!(rigged, 14, "rigged creatures with anim sets");
 }
 
 #[test]

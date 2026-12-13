@@ -9657,8 +9657,10 @@ mod tests {
     /// crease; with the slope at the centroid alone the totals were 542 before and 436 after
     /// (DISTANCE_FIELDS.md 7.11). See `every_body_at_full_detail_has_no_turned_face` for the
     /// bodies.
-    const TURNED_LEFT: [(&str, usize, usize, usize); 15] = [
+    const TURNED_LEFT: [(&str, usize, usize, usize); 17] = [
         ("chest_tomb", 0, 0, 0),
+        ("ember_wyvern", 0, 0, 0),
+        ("glacial_wyvern", 0, 0, 0),
         ("grave_rock", 0, 0, 0),
         ("ruined_wall", 3, 2, 0),
         ("statue_angel", 15, 13, 2),
@@ -9740,8 +9742,10 @@ mod tests {
     /// `±h`: thin 292, sliver 29, other split 27, unclassed 70; own counts 292, 58, 50). The
     /// fidelity skeleton's mesh 14 holds 228 of them, all thin (200 thin, 4 other split, 24
     /// unclassed under the four). No turned face of the 52 meshes has a tied longest edge.
-    const TURNED_BY_CLASS: [(&str, [usize; 4], [usize; 3]); 15] = [
+    const TURNED_BY_CLASS: [(&str, [usize; 4], [usize; 3]); 17] = [
         ("chest_tomb", [0, 0, 0, 0], [0, 0, 0]),
+        ("ember_wyvern", [0, 0, 0, 0], [0, 0, 0]),
+        ("glacial_wyvern", [0, 0, 0, 0], [0, 0, 0]),
         ("grave_rock", [0, 0, 0, 0], [0, 0, 0]),
         ("ruined_wall", [0, 0, 1, 1], [0, 0, 1]),
         ("statue_angel", [6, 0, 1, 6], [6, 0, 1]),
