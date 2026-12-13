@@ -683,7 +683,9 @@ impl SepulcraGame {
                 return;
             }
             Action::Cancel => {
-                if self.inspect.take().is_none() {
+                if self.shell.narrator_active {
+                    self.skip_narrator();
+                } else if self.inspect.take().is_none() {
                     self.open_menu(world);
                 }
                 return;

@@ -689,7 +689,7 @@ pub fn icon_of(stone_id: &str) -> &'static str {
         "sky_obelisk" | "frost_obelisk" | "volcanic_obelisk" => "obelisk",
         "gelu" => "diamond",
         "fulmen" => "chevron",
-        "ventus" => "wave",
+        "ventus" => "gust",
         "rogus" => "ring",
         "saxum" => "triangle",
         "sylva" => "rune",
@@ -1005,18 +1005,21 @@ pub fn fill_threats_with_slab(s: &mut StateMap, camera: &Camera, size: (u32, u32
         };
         if occluded_bottom {
             x = x.clamp(margin, (w as f32 - margin).max(margin));
-            y = h as f32;
-            behind = true;
+            // Push strictly past the bottom edge with `behind = false` so `threat_arrow` keeps it
+            // pinned to the bottom edge pointing down (never flipping 180 deg to the top edge).
+            y = h as f32 * 1.5 + 64.0;
+            behind = false;
         } else if occluded_cliff && !behind && x > margin && y > margin && x < w as f32 - margin && y < h as f32 - margin {
-            // Back-facing cliff behind the slab: push arrow to the nearest screen edge along its direction.
+            // Back-facing cliff behind the slab: push strictly past its own edge with `behind = false`
+            // so `threat_arrow` places the arrow on that cliff's side pointing toward it.
             let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
             let (dx, dy) = (x - cx, y - cy);
-            if dx.abs() >= dy.abs() {
-                x = if dx >= 0.0 { w as f32 } else { 0.0 };
+            if dx.abs() * h as f32 >= dy.abs() * w as f32 {
+                x = if dx >= 0.0 { w as f32 * 1.5 + 64.0 } else { -(w as f32 * 0.5 + 64.0) };
             } else {
-                y = if dy >= 0.0 { h as f32 } else { 0.0 };
+                y = if dy >= 0.0 { h as f32 * 1.5 + 64.0 } else { -(h as f32 * 0.5 + 64.0) };
             }
-            behind = true;
+            behind = false;
         }
         let inside = !occluded_bottom && !occluded_cliff && !behind && x > margin && y > margin && x < w as f32 - margin && y < h as f32 - margin;
         if inside {

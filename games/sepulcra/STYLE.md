@@ -171,7 +171,7 @@ Volcanic stone stays dark, desaturated charcoal-basalt (`< 18%` saturation) so w
 | Caldera cliffs | 4 dark hexagonal-basalt cliff faces | strata `#2d2827` / `#383230`, fissure floor `#1b1818` |
 | Graveyard | ash-dusted sanctuary slabs | stone `#7a7470`, rim `#5e5854` |
 | Volcanic sky & mist | smoke-dark zenith, warm ash horizon, soot void | sky `#160d0c`, horizon `#3d2620`, void `#0a0606` |
-| Key & ambient light | smoky amber-pale rift light (`28°` up), cool-charcoal fill | key `#e8cdb8` (0.65), ambient `#3b3033` (1.45) |
+| Key & ambient light | smoky amber-pale rift light (`28°` up), warm copper fill (`#ff9a62`, `0.62`) | key `#e8cdb8` (0.65), fill `#ff9a62` (0.62), ambient `#3b3033` (1.45) |
 | Wave-5 roots (4 states) | normal, `Sylva`-immunized, burning, charred soot | normal `#5a4632`; **immune veins `#3fe0d0` over emerald bark `#2a8f7a`**; burning `#ff7a1f`; charred `#1e1c1b` |
 
 ### Immunized-root readability rule (Closed Decision B)

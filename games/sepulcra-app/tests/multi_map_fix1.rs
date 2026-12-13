@@ -92,6 +92,8 @@ fn p7_c1_and_s3_dynamic_radial_navigation_and_sequential_hotkeys() {
     assert!(icons.contains(&"brazier".to_owned()), "Map 3 has fire brazier icons: {icons:?}");
     assert!(icons.contains(&"obelisk".to_owned()), "Map 3 has obelisk icon: {icons:?}");
     assert!(icons.contains(&"rune".to_owned()), "Map 3 has Sylva rune icon: {icons:?}");
+    assert!(icons.contains(&"gust".to_owned()) && !icons.contains(&"wave".to_owned()), "R2-M1: Ventus uses distinct gust icon, not wave flag: {icons:?}");
+    assert_eq!(hud::icon_of("ventus"), "gust");
     let unique: std::collections::BTreeSet<&String> = icons.iter().collect();
     assert_eq!(unique.len(), 7, "Map 3 has 7 distinct vector stone icons: {icons:?}");
 
@@ -186,8 +188,9 @@ fn p7_h2_and_h3_lightning_endpoint_and_killing_elemental_events_resolve_pos() {
     assert!(found_shatter, "P7-H3: killing Shattered spawned gelu_shatter");
 }
 
-/// P7-H4: From the Top camera, `threat.bottom` and back-facing cliff groups that project inside the
-/// viewport are occluded by the opaque slab and emit screen-edge threat arrows.
+/// P7-H4 + R2-H1: From the Top camera, `threat.bottom` and back-facing cliff groups that project
+/// inside the viewport are occluded by the opaque slab and emit screen-edge threat arrows that
+/// `specula_ui::geom::threat_arrow` renders on the TRUE edge (never inverted 180 deg).
 #[test]
 fn p7_h4_occluded_bottom_and_back_cliff_threats_emit_edge_arrows() {
     let cam = Camera::new(Vec3::new(0.0, 35.0, 40.0), Vec3::new(0.0, -2.0, 0.0), 45.0);
@@ -199,16 +202,36 @@ fn p7_h4_occluded_bottom_and_back_cliff_threats_emit_edge_arrows() {
     ];
     hud::fill_threats_with_slab(&mut st, &cam, (1280, 800), Some(14.0), &groups);
     let rows = st.list("threats").expect("threats list").rows();
-    let keys: Vec<String> = rows
-        .iter()
-        .filter_map(|r| match r.get("label") {
-            Some(Value::Msg(m)) => Some(m.key.clone()),
-            _ => None,
+    let bounds = specula_ui::Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let find_arrow = |key: &str| {
+        rows.iter().find_map(|r| {
+            let k = match r.get("label") {
+                Some(Value::Msg(m)) => m.key.as_str(),
+                _ => return None,
+            };
+            if k != key {
+                return None;
+            }
+            let x = r.get("x").and_then(Value::as_f64)? as f32;
+            let y = r.get("y").and_then(Value::as_f64)? as f32;
+            let behind = r.get("behind").is_some_and(Value::truthy);
+            Some((behind, specula_ui::geom::threat_arrow(bounds, 32.0, [x, y], behind)))
         })
-        .collect();
-    assert!(keys.iter().any(|k| k == "threat.bottom"), "P7-H4: underside threat must emit arrow from Top view: {keys:?}");
-    assert!(keys.iter().any(|k| k == "threat.north"), "P7-H4: back-facing north cliff threat must emit arrow from South view: {keys:?}");
-    assert!(!keys.iter().any(|k| k == "threat.south"), "front-facing south cliff is visible and needs no off-screen arrow: {keys:?}");
+    };
+
+    let (bot_behind, bot_arrow) = find_arrow("threat.bottom").expect("P7-H4: underside threat emitted");
+    assert!(!bot_behind, "R2-H1: occluded bottom threat must have behind=false");
+    let (bpos, bang) = bot_arrow.expect("R2-H1: threat_arrow renders bottom threat");
+    assert!(bpos[1] > 800.0 * 0.85, "R2-H1: threat.bottom must render on bottom edge, got {bpos:?}");
+    assert!((bang - std::f32::consts::FRAC_PI_2).abs() < 0.25, "R2-H1: threat.bottom points down (+pi/2), got {bang}");
+
+    let (n_behind, n_arrow) = find_arrow("threat.north").expect("P7-H4: back-facing north cliff emitted");
+    assert!(!n_behind, "R2-H1: occluded cliff threat must have behind=false");
+    let (npos, nang) = n_arrow.expect("R2-H1: threat_arrow renders north cliff threat");
+    assert!(npos[1] < 800.0 * 0.15, "R2-H1: back-facing north cliff must render on top edge, got {npos:?}");
+    assert!((nang + std::f32::consts::FRAC_PI_2).abs() < 0.25, "R2-H1: north cliff arrow points up (-pi/2), got {nang}");
+
+    assert!(find_arrow("threat.south").is_none(), "front-facing south cliff is visible and needs no edge arrow");
 }
 
 /// P7-H5 + P7-M3 + P7-L3: Map 1's `intro.json` subtitle does not wipe an active campaign narrator
@@ -228,7 +251,19 @@ fn p7_h5_m3_l3_narrator_protection_babble_cancel_and_music_set_error() {
     );
     assert!(game.narrator_active(), "P7-H5: intro.json subtitle must not wipe active campaign narrator beat");
 
-    // Loading a save cancels any active narrator beat.
+    // R2-H2: Action::Cancel (Esc / Gamepad B) dismisses an active narrator beat without opening pause!
+    let esc = [InputEvent::KeyDown { code: specula_platform::keys::ESCAPE, repeat: false }];
+    let mut cam = None;
+    let mut title = None;
+    let mut f = Frame { input: &esc, size: (1280, 800), alpha: 1.0, dt_s: 0.016, camera: &mut cam, agent_view: false, title: &mut title, pads: &[], synthetic: false };
+    game.frame(&mut Ctx { world: GameWorld::new(&mut world), clock: &clock, agent: "sepulcra", windowed: false }, &mut f);
+    assert!(!game.narrator_active(), "R2-H2: Action::Cancel (Esc / Gamepad B) skips active narrator beat");
+    if let Some(g) = game.ui(UiPick::Live) {
+        assert!(!g.ui.is_visible("pause"), "R2-H2: skipping narrator does not open pause menu");
+    }
+
+    // Re-trigger narrator and verify loading a save also cancels any active narrator beat.
+    assert!(game.trigger_story_beat("map2_intro"));
     let saved = game.save_state().unwrap().unwrap();
     let parsed = game.parse_state(&saved).unwrap();
     assert!(game.narrator_active());
@@ -316,6 +351,7 @@ fn s4_s5_p7_m1_m4_camera_face_slab_clamp_and_sky_reset() {
     orb.snap_face(Face::Bottom, true);
     assert!(orb.dist >= 60.0, "S5: bottom snap pulls back to clear HUD, got {}", orb.dist);
     for pitch in [-10.0_f32, -25.0, -45.0, -70.0, -84.0] {
+        orb.target = Vec3::new(0.0, -2.0, 0.0);
         orb.pitch = pitch;
         orb.dist = MIN_DIST;
         orb.clamp_for_slab(true, &geo2);
@@ -324,6 +360,15 @@ fn s4_s5_p7_m1_m4_camera_face_slab_clamp_and_sky_reset() {
         let inside_y = eye.y < 1.0 && eye.y > -(geo2.depth + 1.0);
         assert!(!(inside_xz && inside_y), "P7-M4: camera at pitch {pitch} clipped inside slab AABB: eye={eye:?}");
     }
+    // R2-L1: extreme pan near PAN_LIMIT at shallow negative pitch also stays outside slab AABB.
+    orb.target = Vec3::new(25.0, -2.0, 25.0);
+    orb.pitch = -10.0;
+    orb.dist = MIN_DIST;
+    orb.clamp_for_slab(true, &geo2);
+    let eye = orb.camera().eye;
+    let inside_xz = eye.x.abs() < geo2.half_x + 1.0 && eye.z.abs() < geo2.half_z + 1.0;
+    let inside_y = eye.y < 1.0 && eye.y > -(geo2.depth + 1.0);
+    assert!(!(inside_xz && inside_y), "R2-L1: panned camera at shallow pitch clipped inside slab AABB: eye={eye:?}");
 
     // Map 2 -> Map 1 switch resets sky zenith/horizon and clamps negative pitch.
     let (mut game, mut world, clock) = start_game("map_2", 3, false, false);

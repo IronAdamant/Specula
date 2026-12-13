@@ -134,9 +134,10 @@ pub enum Shape {
     Check,
     Pause,
     Play,
+    Gust,
 }
 
-pub const SHAPES: [(&str, Shape); 19] = [
+pub const SHAPES: [(&str, Shape); 20] = [
     ("circle", Shape::Circle),
     ("ring", Shape::Ring),
     ("diamond", Shape::Diamond),
@@ -156,6 +157,7 @@ pub const SHAPES: [(&str, Shape); 19] = [
     ("check", Shape::Check),
     ("pause", Shape::Pause),
     ("play", Shape::Play),
+    ("gust", Shape::Gust),
 ];
 
 #[derive(Clone, Debug, PartialEq)]

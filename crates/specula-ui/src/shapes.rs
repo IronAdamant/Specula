@@ -179,6 +179,15 @@ pub fn draw_shape(out: &mut Vec<Vertex>, s: &mut Scratch, shape: Shape, rect: Re
             p.rect(0.58, 0.12, 0.78, 0.88);
         }
         Shape::Play => p.poly(&[[0.22, 0.1], [0.88, 0.5], [0.22, 0.9]]),
+        Shape::Gust => {
+            // Three wind-gust streaks with upper/lower air curls (distinct from the Wave banner).
+            p.stroke([0.10, 0.28], [0.68, 0.28], 0.11);
+            p.band([0.68, 0.20], 0.05, 0.14, -PI * 0.65, PI * 0.55);
+            p.stroke([0.08, 0.52], [0.86, 0.52], 0.11);
+            p.poly(&[[0.76, 0.42], [0.92, 0.52], [0.76, 0.62]]);
+            p.stroke([0.16, 0.76], [0.66, 0.76], 0.11);
+            p.band([0.66, 0.84], 0.05, 0.14, -PI * 0.55, PI * 0.65);
+        }
     }
 }
 

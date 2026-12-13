@@ -207,7 +207,7 @@ impl Orbit {
         let pad_y = 3.5;
         let (hx, hz) = (geo.half_x + pad_xz, geo.half_z + pad_xz);
         let (y_min, y_max) = (-geo.depth - pad_y, pad_y);
-        for _ in 0..8 {
+        for _ in 0..24 {
             let e = self.camera().eye;
             if e.x.abs() < hx && e.z.abs() < hz && e.y > y_min && e.y < y_max && self.dist < MAX_DIST {
                 self.dist = (self.dist + 4.0).min(MAX_DIST);
@@ -372,7 +372,7 @@ impl Controls {
                 self.orbit.pitch_goal = None;
             }
         }
-        if map.has_bottom() && (ox != 0.0 || oy != 0.0 || zoom != 0.0 || self.orbit.pitch_goal.is_some() || self.orbit.pitch < 0.0) {
+        if map.has_bottom() && (px != 0.0 || py != 0.0 || ox != 0.0 || oy != 0.0 || zoom != 0.0 || self.orbit.pitch_goal.is_some() || self.orbit.pitch < 0.0) {
             self.orbit.clamp_for_slab(true, geo);
         }
         // The cursor: the pointer (mouse, touch), or the gamepad's own cursor. A minimized window
