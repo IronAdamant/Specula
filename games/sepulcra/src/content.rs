@@ -23,6 +23,40 @@ pub const WAVES_JSON: &str = include_str!("../data/waves.json");
 pub const PROVING_STONES_JSON: &str = include_str!("../data/proving/stones.json");
 pub const PROVING_ENEMIES_JSON: &str = include_str!("../data/proving/enemies.json");
 pub const PROVING_WAVES_JSON: &str = include_str!("../data/proving/waves.json");
+/// Built-in Map 2 (Frozen Wasteland) data bundle (`data/maps/map_2/`).
+pub const MAP_2_MAP_JSON: &str = include_str!("../data/maps/map_2/map.json");
+pub const MAP_2_STONES_JSON: &str = include_str!("../data/maps/map_2/stones.json");
+pub const MAP_2_ENEMIES_JSON: &str = include_str!("../data/maps/map_2/enemies.json");
+pub const MAP_2_WAVES_JSON: &str = include_str!("../data/maps/map_2/waves.json");
+pub const MAP_2_THEME_JSON: &str = include_str!("../data/maps/map_2/theme.json");
+/// Built-in Map 3 (Volcanic Rift) data bundle (`data/maps/map_3/`).
+pub const MAP_3_MAP_JSON: &str = include_str!("../data/maps/map_3/map.json");
+pub const MAP_3_STONES_JSON: &str = include_str!("../data/maps/map_3/stones.json");
+pub const MAP_3_ENEMIES_JSON: &str = include_str!("../data/maps/map_3/enemies.json");
+pub const MAP_3_WAVES_JSON: &str = include_str!("../data/maps/map_3/waves.json");
+pub const MAP_3_THEME_JSON: &str = include_str!("../data/maps/map_3/theme.json");
+
+const MAP_1_LAYOUTS: [(&str, &str); 4] = [
+    ("centre", include_str!("../data/layouts/centre.json")),
+    ("no_air", include_str!("../data/layouts/no_air.json")),
+    ("full_block", include_str!("../data/layouts/full_block.json")),
+    ("none", include_str!("../data/layouts/none.json")),
+];
+
+const MAP_2_LAYOUTS: [(&str, &str); 4] = [
+    ("default", include_str!("../data/maps/map_2/layouts/default.json")),
+    ("no_air", include_str!("../data/maps/map_2/layouts/no_air.json")),
+    ("full_block", include_str!("../data/maps/map_2/layouts/full_block.json")),
+    ("none", include_str!("../data/maps/map_2/layouts/none.json")),
+];
+
+const MAP_3_LAYOUTS: [(&str, &str); 5] = [
+    ("default", include_str!("../data/maps/map_3/layouts/default.json")),
+    ("no_air", include_str!("../data/maps/map_3/layouts/no_air.json")),
+    ("full_block", include_str!("../data/maps/map_3/layouts/full_block.json")),
+    ("none", include_str!("../data/maps/map_3/layouts/none.json")),
+    ("no_sylva", include_str!("../data/maps/map_3/layouts/no_sylva.json")),
+];
 
 /// Index into [`Content::stones`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -422,17 +456,18 @@ pub struct MapEntry {
     pub subtitle: &'static str,
 }
 
-/// Registry of built-in Sepulcra maps (`map_1`, and Wave 1B's `map_2` and `map_3`).
+/// Registry of built-in Sepulcra maps (`map_1`, `map_2`, and `map_3`).
 pub struct MapCatalog;
 
 impl MapCatalog {
     pub const ENTRIES: &'static [MapEntry] = &[
         MapEntry { id: MAP_1, name: "The Graveyard", subtitle: "I · The Graveyard" },
-        // Wave 1B registers "map_2" (Frozen Wasteland) and "map_3" (Volcanic Rift) here.
+        MapEntry { id: MAP_2, name: "Frozen Wasteland", subtitle: "II · Frozen Wasteland" },
+        MapEntry { id: MAP_3, name: "Volcanic Rift", subtitle: "III · Volcanic Rift" },
     ];
 
     pub fn map_ids() -> &'static [&'static str] {
-        &[MAP_1]
+        &[MAP_1, MAP_2, MAP_3]
     }
 
     pub fn entries() -> &'static [MapEntry] {
@@ -442,6 +477,33 @@ impl MapCatalog {
     pub fn load_builtin(id: &str) -> Option<Content> {
         match id {
             MAP_1 => Some(Content::builtin()),
+            MAP_2 => Some(
+                Content::from_texts_with_theme(MAP_2_MAP_JSON, MAP_2_STONES_JSON, MAP_2_ENEMIES_JSON, MAP_2_WAVES_JSON, "map.json", Some(MAP_2_THEME_JSON))
+                    .expect("built-in map_2 content is valid"),
+            ),
+            MAP_3 => Some(
+                Content::from_texts_with_theme(MAP_3_MAP_JSON, MAP_3_STONES_JSON, MAP_3_ENEMIES_JSON, MAP_3_WAVES_JSON, "map.json", Some(MAP_3_THEME_JSON))
+                    .expect("built-in map_3 content is valid"),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Built-in scripted layouts for a registered map (`(name, json)` pairs).
+    pub fn builtin_layouts(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+        match id {
+            MAP_1 => Some(&MAP_1_LAYOUTS),
+            MAP_2 => Some(&MAP_2_LAYOUTS),
+            MAP_3 => Some(&MAP_3_LAYOUTS),
+            _ => None,
+        }
+    }
+
+    /// Default layout name for a registered built-in map (`"centre"` on `map_1`, `"default"` on `map_2`/`map_3`).
+    pub fn default_layout(id: &str) -> Option<&'static str> {
+        match id {
+            MAP_1 => Some("centre"),
+            MAP_2 | MAP_3 => Some("default"),
             _ => None,
         }
     }
@@ -624,6 +686,10 @@ impl Content {
 
 /// The name a `stones.json` gives map 1's built-in slab (`"slab": "map_1"`).
 pub const MAP_1: &str = "map_1";
+/// Built-in Map 2 id (Frozen Wasteland).
+pub const MAP_2: &str = "map_2";
+/// Built-in Map 3 id (Volcanic Rift).
+pub const MAP_3: &str = "map_3";
 
 /// Does this `stones.json` say it plays on map 1's built-in slab?
 fn names_map_1(stones: &str) -> Result<bool, DataError> {
@@ -1618,12 +1684,30 @@ mod tests {
 
     #[test]
     fn map_catalog_and_load_dir_support_map_json_and_theme_without_moving_hash() {
-        assert_eq!(MapCatalog::map_ids(), &[MAP_1]);
-        assert_eq!(MapCatalog::entries().len(), 1);
+        assert_eq!(MapCatalog::map_ids(), &[MAP_1, MAP_2, MAP_3]);
+        assert_eq!(MapCatalog::entries().len(), 3);
         let m1 = MapCatalog::load_builtin("map_1").expect("map_1 registered");
         assert_eq!(m1.hash, Content::builtin().hash);
         assert_eq!(m1.theme.id, "map_1");
         assert!(MapCatalog::load_builtin("no_such_map").is_none());
+
+        let m2 = MapCatalog::load_builtin(MAP_2).expect("map_2 registered");
+        assert!(m2.map.has_bottom() && m2.map.faces().len() == 6);
+        assert_eq!(m2.theme.id, MAP_2);
+        assert!(!m2.rules.elements.roots_burn);
+        assert_eq!(m2.stones.len(), 6);
+        assert_eq!(m2.enemies.len(), 4);
+        assert_eq!(m2.waves.len(), 10);
+        assert_eq!(MapCatalog::builtin_layouts(MAP_2).unwrap().len(), 4);
+
+        let m3 = MapCatalog::load_builtin(MAP_3).expect("map_3 registered");
+        assert!(m3.map.has_bottom() && m3.map.faces().len() == 6);
+        assert_eq!(m3.theme.id, MAP_3);
+        assert!(m3.rules.elements.roots_burn);
+        assert_eq!(m3.stones.len(), 7);
+        assert_eq!(m3.enemies.len(), 5);
+        assert_eq!(m3.waves.len(), 10);
+        assert_eq!(MapCatalog::builtin_layouts(MAP_3).unwrap().len(), 5);
 
         // Temporary directory with map.json + theme.json loads cleanly; theme never affects content_hash.
         let dir = std::env::temp_dir().join(format!("sepulcra_load_dir_test_{}", std::process::id()));

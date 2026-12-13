@@ -1,0 +1,105 @@
+{
+  "notes": "Map 3 Volcanic Rift stones: Basalt Ward (bolt), Caldera Cairn (splash lob), Cinder Spire (anti-air), Rogus (fire lob spreading to ash-bramble fuel and un-warded Wave-5 roots), Saxum (earth spikes + temporary rubble), Ventus (wind shove + 1.6x flame fan), and Sylva (Verdant Ward: pulse slow + ward_roots fire immunity).",
+  "edge_reach_m": 3.0,
+  "sell_refund": 0.7,
+  "wall": { "cost": 15, "hp": 300, "breach_penalty_m": 8.0 },
+  "nature": { "from_wave": 5, "min_tier": 2, "radius_m": 2.9, "slow": 0.15 },
+  "elements": {
+    "notes": "Volcanic Rift elemental rules: roots_burn is true (6 s burn, 15 s regrow) so Wave-5 roots catch fire from Rogus splashes, burning enemies, and Tumidus 3 m blasts unless protected by Sylva (ward_roots). Ash-bramble fuel runs line the caldera canyons with stone firebreaks between sectors; Ventus leans fire 1.6x downwind.",
+    "spread_s": 0.5,
+    "mob_reach_m": 1.2,
+    "cell_reach_m": 2.9,
+    "cell_heat": 0.35,
+    "cell_burn_s": 8.0,
+    "catch_dps": 3.0,
+    "catch_s": 2.5,
+    "wet_s": 4.0,
+    "lean": 0.6,
+    "gust_s": 4.0,
+    "chill_fade_s": 4.0,
+    "shove_fade": 0.25,
+    "roots_burn": true,
+    "root_burn_s": 6.0,
+    "root_regrow_s": 15.0,
+    "fuel": [
+      "top:10,14..top:10,18",
+      "top:6,14..top:6,17",
+      "top:3,17..top:5,17",
+      "top:13,14..top:13,17",
+      "top:14,17..top:16,17",
+      "top:6,1..top:6,3",
+      "top:13,1..top:13,3",
+      "top:5,9..top:6,9",
+      "top:13,10..top:14,10"
+    ]
+  },
+  "stones": [
+    {
+      "id": "volcanic_warding", "name": "Basalt Ward", "glyph": "W",
+      "targets": "ground", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 50, "range_m": 7.0, "cooldown_s": 0.8, "damage": 11, "projectile_mps": 20 },
+        { "cost": 60, "range_m": 7.5, "cooldown_s": 0.7, "damage": 20, "projectile_mps": 22 },
+        { "cost": 90, "range_m": 8.0, "cooldown_s": 0.6, "damage": 33, "projectile_mps": 24 }
+      ]
+    },
+    {
+      "id": "volcanic_brazier", "name": "Caldera Cairn", "glyph": "F",
+      "targets": "ground", "policy": "first", "attack": "lob",
+      "tiers": [
+        { "cost": 80, "range_m": 6.0, "cooldown_s": 1.6, "damage": 18, "projectile_mps": 10, "splash_m": 1.9 },
+        { "cost": 80, "range_m": 6.5, "cooldown_s": 1.5, "damage": 30, "projectile_mps": 11, "splash_m": 2.1 },
+        { "cost": 110, "range_m": 7.0, "cooldown_s": 1.4, "damage": 48, "projectile_mps": 12, "splash_m": 2.4 }
+      ]
+    },
+    {
+      "id": "volcanic_obelisk", "name": "Cinder Spire", "glyph": "O",
+      "targets": "air", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 70, "range_m": 9.0, "cooldown_s": 0.9, "damage": 24, "projectile_mps": 30 },
+        { "cost": 70, "range_m": 9.5, "cooldown_s": 0.8, "damage": 44, "projectile_mps": 32 },
+        { "cost": 100, "range_m": 10.0, "cooldown_s": 0.7, "damage": 72, "projectile_mps": 34 }
+      ]
+    },
+    {
+      "id": "rogus", "name": "Rogus, the pyre stone", "glyph": "R",
+      "notes": "Fire lob igniting mobs, ash-bramble fuel lanes, and un-warded Wave-5 roots; pair with Sylva to keep roots alive inside the fire.",
+      "targets": "ground", "policy": "first", "attack": "lob",
+      "tiers": [
+        { "cost": 85, "range_m": 6.5, "cooldown_s": 1.7, "damage": 10, "projectile_mps": 11, "splash_m": 2.0, "burn_dps": 5, "burn_s": 3.5 },
+        { "cost": 80, "range_m": 7.0, "cooldown_s": 1.6, "damage": 15, "projectile_mps": 12, "splash_m": 2.2, "burn_dps": 7, "burn_s": 4.0 },
+        { "cost": 110, "range_m": 7.5, "cooldown_s": 1.5, "damage": 22, "projectile_mps": 13, "splash_m": 2.5, "burn_dps": 10, "burn_s": 4.5 }
+      ]
+    },
+    {
+      "id": "saxum", "name": "Saxum, the heaving stone", "glyph": "E",
+      "notes": "Earth spikes erupting along the lane: damages, staggers, smothers flames, and raises temporary rubble barriers at tiers II-III.",
+      "targets": "ground", "policy": "first", "attack": "heave",
+      "tiers": [
+        { "cost": 90, "range_m": 6.0, "cooldown_s": 2.9, "damage": 18, "line": 2, "stagger_s": 0.8 },
+        { "cost": 80, "range_m": 6.5, "cooldown_s": 2.7, "damage": 28, "line": 3, "stagger_s": 1.0, "rubble": { "hp": 130, "s": 6.0 } },
+        { "cost": 110, "range_m": 7.0, "cooldown_s": 2.5, "damage": 42, "line": 4, "stagger_s": 1.2, "rubble": { "hp": 220, "s": 8.0 } }
+      ]
+    },
+    {
+      "id": "ventus", "name": "Ventus, the gale cairn", "glyph": "V",
+      "notes": "Non-damage wind gust shoving columns back into burning ash-bramble and fanning flames 1.6x downwind.",
+      "targets": "ground", "policy": "first", "attack": "gust",
+      "tiers": [
+        { "cost": 70, "range_m": 5.5, "cooldown_s": 5.5, "push_m": 3.0, "push_s": 0.5 },
+        { "cost": 70, "range_m": 6.0, "cooldown_s": 4.8, "push_m": 4.0, "push_s": 0.5 },
+        { "cost": 90, "range_m": 6.5, "cooldown_s": 4.0, "push_m": 5.0, "push_s": 0.6 }
+      ]
+    },
+    {
+      "id": "sylva", "name": "Sylva, the verdant ward", "glyph": "Y",
+      "notes": "Sanctuary stone pulsing an entangling slow while immunizing all Wave-5 roots within range against fire and immediately extinguishing burning roots.",
+      "targets": "ground", "policy": "first", "attack": "pulse",
+      "tiers": [
+        { "cost": 65, "range_m": 5.5, "cooldown_s": 1.1, "damage": 2, "slow": 0.30, "slow_s": 1.6, "ward_roots": true },
+        { "cost": 65, "range_m": 6.5, "cooldown_s": 1.0, "damage": 4, "slow": 0.40, "slow_s": 1.7, "ward_roots": true },
+        { "cost": 90, "range_m": 7.5, "cooldown_s": 1.0, "damage": 6, "slow": 0.50, "slow_s": 1.8, "ward_roots": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "notes": "Map 3 Volcanic Rift: 10 escalating waves across Bottom, Cliffs, Gorges, and Air (~11-12 min run), introducing Tumidus sappers from Wave 3 and culminating in the Wave-10 Obsidian Colossus boss.",
+  "start_dust": 235,
+  "tombstones": 10,
+  "build_time_s": 30,
+  "early_call_dust_per_s": 0.5,
+  "waves": [
+    { "duration_s": 55, "income": 0, "groups": [
+      { "enemy": "ash_crawler", "count": 6, "from": "ground", "start_s": 0, "every_s": 3.0 }
+    ]},
+    { "duration_s": 60, "income": 45, "groups": [
+      { "enemy": "ash_crawler", "count": 6, "from": "bottom", "start_s": 0, "every_s": 2.8 },
+      { "enemy": "cinder_hound", "count": 6, "from": "gorges", "start_s": 10, "every_s": 2.0 }
+    ]},
+    { "duration_s": 65, "income": 55, "hp": 1.1, "groups": [
+      { "enemy": "ash_crawler", "count": 8, "from": "cliffs", "start_s": 0, "every_s": 2.5 },
+      { "enemy": "tumidus", "count": 2, "from": "gorges", "start_s": 5, "every_s": 5.0 },
+      { "enemy": "cinder_hound", "count": 7, "from": "bottom", "start_s": 8, "every_s": 2.2 },
+      { "enemy": "cinder_hound", "count": 6, "from": "gorges", "start_s": 14, "every_s": 1.8 }
+    ]},
+    { "duration_s": 65, "income": 65, "hp": 1.2, "groups": [
+      { "enemy": "ash_crawler", "count": 8, "from": "bottom", "start_s": 0, "every_s": 2.6 },
+      { "enemy": "ember_wyvern", "count": 5, "from": "air", "start_s": 8, "every_s": 3.5 },
+      { "enemy": "tumidus", "count": 4, "from": "gorges", "start_s": 10, "every_s": 3.5 },
+      { "enemy": "cinder_hound", "count": 8, "from": "gorges", "start_s": 18, "every_s": 1.6 }
+    ]},
+    { "duration_s": 70, "income": 75, "hp": 1.48, "groups": [
+      { "enemy": "ash_crawler", "count": 14, "from": "bottom", "start_s": 0, "every_s": 1.9 },
+      { "enemy": "tumidus", "count": 7, "from": "gorges", "start_s": 4, "every_s": 2.6 },
+      { "enemy": "cinder_hound", "count": 20, "from": "gorges", "start_s": 8, "every_s": 0.95 }
+    ]},
+    { "duration_s": 70, "income": 85, "hp": 1.85, "groups": [
+      { "enemy": "ember_wyvern", "count": 10, "from": "air", "start_s": 0, "every_s": 2.4 },
+      { "enemy": "cinder_hound", "count": 22, "from": "bottom", "start_s": 4, "every_s": 1.0 },
+      { "enemy": "tumidus", "count": 7, "from": "gorges", "start_s": 8, "every_s": 2.6 },
+      { "enemy": "ash_crawler", "count": 14, "from": "cliffs", "start_s": 12, "every_s": 1.8 }
+    ]},
+    { "duration_s": 75, "income": 95, "hp": 2.2, "groups": [
+      { "enemy": "ash_crawler", "count": 18, "from": "bottom", "start_s": 0, "every_s": 1.7 },
+      { "enemy": "tumidus", "count": 8, "from": "gorges", "start_s": 5, "every_s": 2.4 },
+      { "enemy": "cinder_hound", "count": 30, "from": "gorges", "start_s": 8, "every_s": 0.8 },
+      { "enemy": "ember_wyvern", "count": 9, "from": "air", "start_s": 16, "every_s": 2.4 }
+    ]},
+    { "duration_s": 75, "income": 105, "hp": 2.6, "groups": [
+      { "enemy": "ash_crawler", "count": 18, "from": "ground", "start_s": 0, "every_s": 1.6 },
+      { "enemy": "tumidus", "count": 9, "from": "gorges", "start_s": 6, "every_s": 2.2 },
+      { "enemy": "ember_wyvern", "count": 12, "from": "air", "start_s": 10, "every_s": 2.1 },
+      { "enemy": "cinder_hound", "count": 26, "from": "bottom", "start_s": 16, "every_s": 0.9 }
+    ]},
+    { "duration_s": 80, "income": 115, "hp": 2.95, "groups": [
+      { "enemy": "cinder_hound", "count": 36, "from": "gorges", "start_s": 0, "every_s": 0.7 },
+      { "enemy": "tumidus", "count": 10, "from": "gorges", "start_s": 4, "every_s": 2.0 },
+      { "enemy": "ash_crawler", "count": 20, "from": "bottom", "start_s": 8, "every_s": 1.6 },
+      { "enemy": "ember_wyvern", "count": 12, "from": "air", "start_s": 15, "every_s": 2.1 }
+    ]},
+    { "duration_s": 120, "income": 125, "hp": 3.15, "groups": [
+      { "enemy": "obsidian_colossus", "count": 1, "from": "gorge_caldera", "start_s": 0 },
+      { "enemy": "tumidus", "count": 8, "from": "gorges", "start_s": 4, "every_s": 2.4 },
+      { "enemy": "cinder_hound", "count": 22, "from": "gorges", "start_s": 8, "every_s": 1.0 },
+      { "enemy": "ash_crawler", "count": 16, "from": "bottom", "start_s": 10, "every_s": 1.8 },
+      { "enemy": "ember_wyvern", "count": 10, "from": "air", "start_s": 22, "every_s": 2.2 }
+    ]}
+  ]
+}

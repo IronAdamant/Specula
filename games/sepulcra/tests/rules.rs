@@ -676,3 +676,141 @@ fn bottom_stones_shoot_bottom_and_rim_cliffs_never_through_cube_core() {
     });
     assert!(ledge_shot_on_bottom, "cliff bottom-row ledge must reach onto Face::Bottom");
 }
+
+// ---- Map 2 (Frozen Wasteland) & Map 3 (Volcanic Rift) 6-face & Sylva tests ----
+
+#[test]
+fn map_2_and_map_3_six_face_cubes_props_and_rosters_hold() {
+    use sepulcra::content::{MapCatalog, MAP_2, MAP_3};
+    use sepulcra::CellKind;
+
+    assert_eq!(MapCatalog::map_ids(), &["map_1", MAP_2, MAP_3]);
+    for (id, want_stones, want_enemies, want_roots_burn, want_music, want_beat) in [
+        (MAP_2, 6usize, 4usize, false, "music/map2_frost_set.json", "map2_intro"),
+        (MAP_3, 7usize, 5usize, true, "music/map3_volcano_set.json", "map3_intro"),
+    ] {
+        let c = MapCatalog::load_builtin(id).unwrap_or_else(|| panic!("{id} registered"));
+        assert!(c.map.has_bottom(), "{id} has Face::Bottom");
+        assert_eq!(c.map.faces().len(), 6, "{id} has all 6 cube faces");
+        assert_eq!(c.map.depth_mm(), 15_000, "{id} cliffs are 6x2.5 m = 15 m deep");
+        assert_eq!(c.stones.len(), want_stones, "{id} stone count");
+        assert_eq!(c.enemies.len(), want_enemies, "{id} enemy count");
+        assert_eq!(c.waves.len(), 10, "{id} wave count");
+        assert_eq!(c.rules.elements.roots_burn, want_roots_burn, "{id} roots_burn");
+        assert_eq!(c.theme.id, id);
+        assert_eq!(c.theme.music_set, want_music);
+        assert_eq!(c.theme.story_beat, want_beat);
+        assert!(!c.theme.slab.has_grass);
+        // Bottom spawns exist and are climbers_only; jump pairs exist on Top and Bottom.
+        let bottom_spawns: Vec<_> = c.map.spawns.iter().filter(|s| c.map.cell(s.cell).face == Face::Bottom).collect();
+        assert!(bottom_spawns.len() >= 4, "{id} needs underside spawns across directions");
+        assert!(bottom_spawns.iter().all(|s| s.climbers_only));
+        let jumps = c.map.jump_pairs();
+        assert!(jumps.iter().any(|&(a, _)| c.map.cell(a).face == Face::Top), "{id} top jump pairs");
+        assert!(jumps.iter().any(|&(a, _)| c.map.cell(a).face == Face::Bottom), "{id} bottom jump pairs");
+        // Every prop sits strictly on Top fragments.
+        assert!(!c.map.props.is_empty(), "{id} has biome props");
+        for p in &c.map.props {
+            for &at in &p.cells {
+                let cell = c.map.cell(at);
+                assert_eq!((cell.face, cell.kind), (Face::Top, CellKind::Fragment), "{id} prop {}", p.name);
+            }
+        }
+        // Theme covers every stone and creature in the map's roster.
+        for s in &c.stones {
+            assert!(c.theme.stones.contains_key(&s.id), "{id} theme missing stone {}", s.id);
+        }
+        for e in &c.enemies {
+            assert!(c.theme.creatures.contains_key(&e.id), "{id} theme missing creature {}", e.id);
+        }
+    }
+
+    // Closed Decision A: Tumidus blast radius is locked at 3.0 m; Closed Decision B: roots burn 6 s / regrow 15 s & Sylva wards roots.
+    let m3 = MapCatalog::load_builtin(MAP_3).unwrap();
+    let tumidus = m3.enemy(m3.enemy_kind("tumidus").unwrap());
+    assert!(tumidus.sapper);
+    assert_eq!(tumidus.burst.expect("tumidus explodes").radius, 3_000, "Tumidus blast radius locked at 3.0 m");
+    assert_eq!((m3.rules.elements.root_burn_ticks, m3.rules.elements.root_regrow_ticks), (180, 450));
+    let sylva = m3.stone(m3.stone_kind("sylva").unwrap());
+    assert!(sylva.tiers.iter().all(|t| t.el.ward_roots), "every Sylva tier immunizes roots");
+    assert!(!m3.fuel.is_empty(), "Map 3 has ash-bramble fuel lanes");
+}
+
+#[test]
+fn map_2_uses_bottom_ambush_stones_and_frost_lightning_wind_combos() {
+    use sepulcra::content::{MapCatalog, MAP_2};
+    use sepulcra::script::{run, Script};
+
+    let c = Arc::new(MapCatalog::load_builtin(MAP_2).unwrap());
+    let layout = MapCatalog::builtin_layouts(MAP_2).unwrap().iter().find(|(n, _)| *n == "default").unwrap().1;
+    let script = Script::parse(layout, &c, "map_2/default").unwrap();
+    let (mut bottom_shots, mut frozen, mut shattered, mut struck, mut gusted, mut jumped, mut root_ignited, mut furor) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let r = run(c.clone(), 1, &script, None, |_, ev| {
+        for e in ev {
+            match e {
+                Event::Shot { stone, .. } | Event::Struck { stone, .. } if c.map.cell(*stone).face == Face::Bottom => bottom_shots += 1,
+                Event::Frozen { .. } => frozen += 1,
+                Event::Shattered { .. } => shattered += 1,
+                Event::Gusted { .. } => gusted += 1,
+                Event::Jumped { .. } => jumped += 1,
+                Event::RootIgnited(_) => root_ignited += 1,
+                Event::Furor { .. } => furor += 1,
+                _ => {}
+            }
+            if matches!(e, Event::Struck { .. }) {
+                struck += 1;
+            }
+        }
+    });
+    assert_eq!(r.outcome, Outcome::Won);
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!((r.stranded(), furor, root_ignited), (0, 0, 0));
+    assert!(bottom_shots > 20, "underside Bottom stones actively engage climbers: {bottom_shots}");
+    assert!(frozen > 10 && shattered > 10 && struck > 50 && gusted > 5 && jumped > 0, "elements active: frozen={frozen} shattered={shattered} struck={struck} gusted={gusted} jumped={jumped}");
+}
+
+#[test]
+fn map_3_sylva_protects_wave_5_roots_against_rogus_and_tumidus() {
+    use sepulcra::content::{MapCatalog, MAP_3};
+    use sepulcra::script::{run, Script};
+    use sepulcra::sim::RootVisual;
+
+    let c = Arc::new(MapCatalog::load_builtin(MAP_3).unwrap());
+    let layouts = MapCatalog::builtin_layouts(MAP_3).unwrap();
+    let def_s = Script::parse(layouts.iter().find(|(n, _)| *n == "default").unwrap().1, &c, "default").unwrap();
+    let no_sylva_s = Script::parse(layouts.iter().find(|(n, _)| *n == "no_sylva").unwrap().1, &c, "no_sylva").unwrap();
+
+    let probe = |script: &Script| {
+        let (mut root_ignited, mut immune_ticks, mut bottom_shots, mut fuel_caught, mut detonated, mut rubble, mut gusted, mut furor) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+        let watched = cell(&c, "top:10,13");
+        let r = run(c.clone(), 1, script, None, |st, ev| {
+            if st.root_visual(watched) == RootVisual::Immune {
+                immune_ticks += 1;
+            }
+            for e in ev {
+                match e {
+                    Event::RootIgnited(_) => root_ignited += 1,
+                    Event::Shot { stone, .. } if c.map.cell(*stone).face == Face::Bottom => bottom_shots += 1,
+                    Event::CellCaught { .. } => fuel_caught += 1,
+                    Event::Detonated { .. } => detonated += 1,
+                    Event::RubbleRaised { .. } => rubble += 1,
+                    Event::Gusted { .. } => gusted += 1,
+                    Event::Furor { .. } => furor += 1,
+                    _ => {}
+                }
+            }
+        });
+        (r, root_ignited, immune_ticks, bottom_shots, fuel_caught, detonated, rubble, gusted, furor)
+    };
+
+    let (r_def, ri_def, imm_def, bot_def, fuel_def, det_def, rub_def, gust_def, fur_def) = probe(&def_s);
+    let (r_no, ri_no, imm_no, _, _, _, _, _, fur_no) = probe(&no_sylva_s);
+
+    assert_eq!(r_def.outcome, Outcome::Won, "default with Sylva wins seed 1");
+    assert_eq!(r_no.outcome, Outcome::Lost, "no_sylva loses seed 1");
+    assert!(r_def.tombstones > r_no.tombstones, "Sylva preserves tombstones: {} vs {}", r_def.tombstones, r_no.tombstones);
+    assert!(imm_def > 1000 && imm_no == 0, "Sylva holds top:10,13 immune ({imm_def} ticks vs {imm_no})");
+    assert!(ri_no >= ri_def * 4, "no_sylva suffers far more root ignitions: {ri_no} vs {ri_def}");
+    assert_eq!((r_def.stranded(), r_no.stranded(), fur_def, fur_no), (0, 0, 0, 0));
+    assert!(bot_def > 20 && fuel_def > 5 && det_def > 10 && rub_def > 0 && gust_def > 5, "all Map 3 systems active: bot={bot_def} fuel={fuel_def} det={det_def} rub={rub_def} gust={gust_def}");
+}

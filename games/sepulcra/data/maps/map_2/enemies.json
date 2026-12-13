@@ -1,0 +1,27 @@
+{
+  "notes": "Map 2 Frozen Wasteland enemies: Frost Stalker (fast quadruped climber & lane-jumper), Rime Husk (tough frozen climber ascending cliffs & bottom), Glacial Wyvern (air flyer), and Frost Titan (Wave-10 walker boss summoning Rime Husks).",
+  "enemies": [
+    {
+      "id": "frost_stalker", "name": "Frost stalker", "glyph": "f",
+      "hp": 32, "speed_mps": 2.15, "movement": "climber", "climb_speed": 0.72, "mass": 0.65,
+      "jump": { "chance": 0.45, "max_detour_m": 4.0 },
+      "dust": [3, 4], "tombstones": 1, "wall_dps": 8
+    },
+    {
+      "id": "rime_husk", "name": "Rime husk", "glyph": "h",
+      "hp": 65, "speed_mps": 0.88, "movement": "climber", "climb_speed": 0.68, "mass": 1.15,
+      "dust": [3, 5], "tombstones": 1, "wall_dps": 14
+    },
+    {
+      "id": "glacial_wyvern", "name": "Glacial wyvern", "glyph": "y",
+      "hp": 54, "speed_mps": 2.4, "movement": "flyer", "circle_points": [6, 14],
+      "dust": [5, 7], "tombstones": 1
+    },
+    {
+      "id": "frost_titan", "name": "Frost titan", "glyph": "T",
+      "hp": 1250, "speed_mps": 0.42, "movement": "walker", "mass": 8.0,
+      "dust": [160, 160], "tombstones": 5, "wall_dps": 160,
+      "summon": { "enemy": "rime_husk", "every_s": 7.5, "count": 2 }
+    }
+  ]
+}

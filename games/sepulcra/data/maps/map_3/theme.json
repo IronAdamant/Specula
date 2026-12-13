@@ -1,0 +1,180 @@
+{
+  "id": "map_3",
+  "name": "Volcanic Rift",
+  "subtitle": "III · Volcanic Rift",
+  "story_beat": "map3_intro",
+  "music_set": "music/map3_volcano_set.json",
+  "sky": {
+    "top": "#160d0c",
+    "horizon": "#3d2620",
+    "void": "#0a0606",
+    "light_color": "#e8cdb8",
+    "disc_color": "#ffd2a8",
+    "light_dir": [0.76, 0.4694716, 0.449],
+    "light_intensity": 0.65
+  },
+  "ambient": { "color": "#3b3033", "intensity": 1.45 },
+  "fill": { "color": "#3d2620", "intensity": 0.28 },
+  "fog": {
+    "color": "#3d2620",
+    "start_y": -14.0,
+    "end_y": -32.0,
+    "density": 0.085,
+    "falloff": 0.38,
+    "sun_scatter": 0.2
+  },
+  "grade": {
+    "exposure": 1.02,
+    "saturation": 0.88,
+    "vibrance": -0.5,
+    "bloom": 0.65,
+    "bloom_threshold": 0.95,
+    "lift": [0.008, -0.005, -0.008],
+    "gain": [1.05, 0.99, 0.94],
+    "vignette": 0.28
+  },
+  "slab": {
+    "top": "#423e3d",
+    "cliff_a": "#2d2827",
+    "cliff_b": "#383230",
+    "fissure": "#1b1818",
+    "bottom": "#2b2726",
+    "graveyard": "#7a7470",
+    "chalk": "#b8a99a",
+    "root_normal": "#5a4632",
+    "root_immune": "#3fe0d0",
+    "root_burn": "#ff7a1f",
+    "root_charred": "#1e1c1b",
+    "has_grass": false
+  },
+  "wall_recipe": "recipes/wall_volcanic.json",
+  "tombstone_recipe": "recipes/tombstone.json",
+  "fence_recipe": "recipes/graveyard_fence.json",
+  "props_style": "volcanic",
+  "stones": {
+    "volcanic_warding": {
+      "recipe": "recipes/volcanic_warding.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.9,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "bolt",
+      "icon_id": "volcanic_warding"
+    },
+    "volcanic_brazier": {
+      "recipe": "recipes/volcanic_brazier.json",
+      "light_color": "#ff7a1f",
+      "light_y": 1.9,
+      "light_intensity": 2.2,
+      "light_range": 4.5,
+      "light_min_tier": 1,
+      "projectile_color": "#ffd27a",
+      "projectile_shape": "orb",
+      "icon_id": "volcanic_brazier"
+    },
+    "volcanic_obelisk": {
+      "recipe": "recipes/volcanic_obelisk.json",
+      "light_color": "#3fe0d0",
+      "light_y": 3.6,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "needle",
+      "icon_id": "volcanic_obelisk"
+    },
+    "rogus": {
+      "recipe": "recipes/rogus.json",
+      "light_color": "#ff7a1f",
+      "light_y": 2.1,
+      "light_intensity": 2.2,
+      "light_range": 4.5,
+      "light_min_tier": 1,
+      "projectile_color": "#ff7a1f",
+      "projectile_shape": "orb",
+      "icon_id": "rogus"
+    },
+    "saxum": {
+      "recipe": "recipes/saxum.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.6,
+      "light_intensity": 1.2,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "saxum"
+    },
+    "ventus": {
+      "recipe": "recipes/ventus.json",
+      "light_color": null,
+      "light_y": 2.5,
+      "light_intensity": 0.0,
+      "light_range": 0.0,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "ventus"
+    },
+    "sylva": {
+      "recipe": "recipes/sylva.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.8,
+      "light_intensity": 1.7,
+      "light_range": 4.2,
+      "light_min_tier": 1,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "sylva"
+    }
+  },
+  "creatures": {
+    "cinder_hound": {
+      "recipe": "recipes/cinder_hound.json",
+      "anim_set": "anims/cinder_hound.json",
+      "scale": 1.15,
+      "special_s": 1.0,
+      "death_s": 1.55,
+      "look": 0.45,
+      "ragdoll": false
+    },
+    "ash_crawler": {
+      "recipe": "recipes/ash_crawler.json",
+      "anim_set": "anims/ash_crawler.json",
+      "scale": 1.15,
+      "special_s": 1.2,
+      "death_s": 1.6,
+      "look": 0.45,
+      "ragdoll": false
+    },
+    "tumidus": {
+      "recipe": "recipes/tumidus.json",
+      "anim_set": "anims/tumidus.json",
+      "scale": 1.2,
+      "special_s": 1.2,
+      "death_s": 1.6,
+      "look": 0.5,
+      "ragdoll": false
+    },
+    "ember_wyvern": {
+      "recipe": "recipes/ember_wyvern.json",
+      "anim_set": "anims/ember_wyvern.json",
+      "scale": 1.2,
+      "special_s": 1.65,
+      "death_s": 1.75,
+      "look": 0.65,
+      "ragdoll": false
+    },
+    "obsidian_colossus": {
+      "recipe": "recipes/obsidian_colossus.json",
+      "anim_set": "anims/obsidian_colossus.json",
+      "scale": 1.0,
+      "special_s": 3.1,
+      "death_s": 3.5,
+      "look": 0.5,
+      "ragdoll": false
+    }
+  }
+}

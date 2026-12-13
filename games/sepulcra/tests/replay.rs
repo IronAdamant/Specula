@@ -283,3 +283,95 @@ fn pinned_runs() {
     }
     assert!(ok, "pinned runs changed; now:\n{report}");
 }
+
+#[test]
+fn map_2_and_map_3_layouts_reach_expected_outcomes_and_round_trip() {
+    use sepulcra::content::{MapCatalog, MAP_2, MAP_3};
+
+    for (map_id, flyer_id) in [(MAP_2, "glacial_wyvern"), (MAP_3, "ember_wyvern")] {
+        let c = Arc::new(MapCatalog::load_builtin(map_id).unwrap());
+        let layouts = MapCatalog::builtin_layouts(map_id).unwrap();
+        let get = |name: &str| layouts.iter().find(|(n, _)| *n == name).unwrap().1;
+
+        // Every built-in layout round-trips through JSON.
+        for &(name, text) in layouts {
+            let s = script(&c, text);
+            let again = Script::parse(&s.to_json(&c).to_pretty(), &c, name).unwrap();
+            assert_eq!(s, again, "{map_id}/{name}");
+        }
+
+        // `none` loses early.
+        let r_none = play(&c, get("none"), 3);
+        assert_eq!(r_none.outcome, Outcome::Lost, "{map_id} none");
+        assert!(r_none.wave <= 2, "{map_id} none wave {}", r_none.wave);
+
+        // `full_block` makes enemies break walls and loses.
+        let (mut attacks, mut broken) = (0u32, 0u32);
+        let r_fb = run(c.clone(), 1, &script(&c, get("full_block")), None, |_, ev| {
+            for e in ev {
+                match e {
+                    Event::AttackingWall { .. } => attacks += 1,
+                    Event::WallBroken { .. } => broken += 1,
+                    _ => {}
+                }
+            }
+        });
+        assert_eq!(r_fb.outcome, Outcome::Lost, "{map_id} full_block");
+        assert!(attacks > 0 && broken > 0, "{map_id} full_block: attacks={attacks} broken={broken}");
+
+        // `no_air` loses to wyverns by wave 6.
+        let flyer = c.enemy_kind(flyer_id).unwrap();
+        let mut lost_to_flyers = 0i32;
+        let r_na = run(c.clone(), 7, &script(&c, get("no_air")), None, |_, ev| {
+            for e in ev {
+                if let Event::TombstonesLost { kind, lost, .. } = e {
+                    if *kind == flyer {
+                        lost_to_flyers += lost;
+                    }
+                }
+            }
+        });
+        assert_eq!(r_na.outcome, Outcome::Lost, "{map_id} no_air");
+        assert!((4..=6).contains(&r_na.wave), "{map_id} no_air wave {}", r_na.wave);
+        assert!(lost_to_flyers >= 6, "{map_id} no_air lost {lost_to_flyers} tombstones to {flyer_id}");
+
+        // `default` wins seed 1 cleanly within 11..13.5 game-minutes and recording verifies bit-for-bit.
+        let r_def = play(&c, get("default"), 1);
+        assert_eq!(r_def.outcome, Outcome::Won, "{map_id} default seed 1");
+        assert_eq!((r_def.wave, r_def.stranded()), (10, 0));
+        let minutes = f64::from(r_def.ticks) / f64::from(TICK_HZ) / 60.0;
+        assert!((11.0..13.5).contains(&minutes), "{map_id} game time {minutes:.2} min");
+        let rec = r_def.recording(&c);
+        let back = Recording::from_json(&rec.to_json(&c).to_pretty(), &c, "rec.json").unwrap();
+        assert_eq!(back, rec, "{map_id} recording round-trip");
+        let done = back.verify(c.clone()).expect("replay verified");
+        assert_eq!(done.status, ReplayStatus::Verified);
+        assert_eq!((done.state.tick(), done.state.hash()), (r_def.ticks, r_def.hash));
+    }
+}
+
+/// Pinned deterministic runs for Map 2 (Frozen Wasteland) and Map 3 (Volcanic Rift).
+#[test]
+fn map_2_and_map_3_pinned_runs() {
+    use sepulcra::content::{MapCatalog, MAP_2, MAP_3};
+
+    let cases: [(&str, &str, u64, Outcome, u32, i32, u64); 7] = [
+        (MAP_2, "default", 1, Outcome::Won, 22299, 10, 0xab70_37d8_e96b_e57e),
+        (MAP_2, "no_air", 7, Outcome::Lost, 11431, 0, 0xe6cc_cda3_3079_b6fe),
+        (MAP_2, "none", 3, Outcome::Lost, 3509, 0, 0xe91d_76df_e884_f028),
+        (MAP_3, "default", 1, Outcome::Won, 22290, 6, 0x5b76_a888_4b4e_990b),
+        (MAP_3, "no_sylva", 1, Outcome::Lost, 21248, 0, 0x98e8_35b7_33c7_7791),
+        (MAP_3, "no_air", 7, Outcome::Lost, 11135, 0, 0x9c64_f355_78fd_4d65),
+        (MAP_3, "none", 3, Outcome::Lost, 3464, 0, 0x2e76_ed58_cef4_fa6b),
+    ];
+    let mut report = String::new();
+    let mut ok = true;
+    for (map_id, layout_name, seed, outcome, ticks, tombs, hash) in cases {
+        let c = Arc::new(MapCatalog::load_builtin(map_id).unwrap());
+        let text = MapCatalog::builtin_layouts(map_id).unwrap().iter().find(|(n, _)| *n == layout_name).unwrap().1;
+        let r = play(&c, text, seed);
+        report.push_str(&format!("(\"{map_id}\", \"{layout_name}\", {seed}, Outcome::{:?}, {}, {}, 0x{:016x}),\n", r.outcome, r.ticks, r.tombstones, r.hash));
+        ok &= (r.outcome, r.ticks, r.tombstones, r.hash) == (outcome, ticks, tombs, hash);
+    }
+    assert!(ok, "Map 2/3 pinned runs changed; now:\n{report}");
+}

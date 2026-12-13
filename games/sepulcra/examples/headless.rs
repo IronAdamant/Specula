@@ -8,8 +8,8 @@
 //! ```
 //!
 //! Flags: `--seed N` (default 1; the first seed of a sweep), `--layout NAME|FILE` (built-ins:
-//! centre, no_air, full_block, none, or `all` for each built-in in turn; default centre), `--waves N` (stop before wave N+1),
-//! `--sweep N` (N seeds, outcome stats), `--map ID` (built-in map id from `MapCatalog`, e.g. `map_1`; bare `--map` or `--print-map` prints the slab),
+//! map-specific layouts — e.g. `centre`/`default`, `no_air`, `full_block`, `none`, `no_sylva` — or `all` for each built-in in turn), `--waves N` (stop before wave N+1),
+//! `--sweep N` (N seeds, outcome stats), `--map ID` (built-in map id from `MapCatalog`: `map_1`, `map_2`, `map_3`; bare `--map` or `--print-map` prints the slab),
 //! `--data DIR` (custom content files), `--ground proving` (the proving ground of the elemental stones, with its own layouts: baseline, fire, lightning, frost, wind,
 //! earth and their ten pairs such as fire_wind; DESIGN.md, "Elemental stones"),
 //! `--ascii` (print the final state), `--journal FILE` (write a self-checking replay
@@ -55,7 +55,7 @@ const PROVING: [(&str, &str); 16] = [
 
 struct Args {
     seed: u64,
-    layout: String,
+    layout: Option<String>,
     waves: Option<u16>,
     sweep: Option<u64>,
     data: Option<String>,
@@ -68,13 +68,13 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { seed: 1, layout: "centre".into(), waves: None, sweep: None, data: None, map_id: None, proving: false, print_map: false, ascii: false, journal: None, replay: None };
+    let mut a = Args { seed: 1, layout: None, waves: None, sweep: None, data: None, map_id: None, proving: false, print_map: false, ascii: false, journal: None, replay: None };
     let mut it = std::env::args().skip(1).peekable();
     while let Some(flag) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match flag.as_str() {
             "--seed" => a.seed = val("--seed")?.parse().map_err(|e| format!("--seed: {e}"))?,
-            "--layout" => a.layout = val("--layout")?,
+            "--layout" => a.layout = Some(val("--layout")?),
             "--waves" => a.waves = Some(val("--waves")?.parse().map_err(|e| format!("--waves: {e}"))?),
             "--sweep" => a.sweep = Some(val("--sweep")?.parse().map_err(|e| format!("--sweep: {e}"))?),
             "--data" => a.data = Some(val("--data")?),
@@ -126,9 +126,17 @@ fn real_main() -> Result<(), String> {
         (None, None) if args.proving => Content::proving(),
         (None, None) => Content::builtin(),
     });
-    let layout = if args.proving && args.layout == "centre" { "baseline".to_owned() } else { args.layout.clone() };
-    let layouts: &[(&str, &str)] = if args.proving { &PROVING } else { &LAYOUTS };
-    let dir = if args.proving { "proving/layouts" } else { "layouts" };
+    let (layouts, default_layout, dir): (&[(&str, &str)], &str, String) = if args.proving {
+        (&PROVING, "baseline", "proving/layouts".to_owned())
+    } else if let Some(id) = args.map_id.as_deref() {
+        let ls = MapCatalog::builtin_layouts(id).unwrap_or(&LAYOUTS);
+        let def = MapCatalog::default_layout(id).unwrap_or("centre");
+        let d = if id == "map_1" { "layouts".to_owned() } else { format!("maps/{id}/layouts") };
+        (ls, def, d)
+    } else {
+        (&LAYOUTS, "centre", "layouts".to_owned())
+    };
+    let layout = args.layout.as_deref().unwrap_or(default_layout).to_owned();
     if args.print_map {
         println!("{}", content.map.ascii());
     }
@@ -177,9 +185,9 @@ fn single(content: &Arc<Content>, script: &Script, args: &Args) -> Result<(), St
     let mut starts: Vec<(u32, i32, i32)> = Vec::new();
     let mut jumps = 0u32;
     let mut walls_broken = 0u32;
-    // The elements (proving ground): ignited, frozen, shattered, struck, gusts, heaves, bursts (the
-    // `Detonated` events: the same count as the waves' `detonated`), fuel cells caught.
-    let mut el = [0u32; 8];
+    // The elements: ignited, frozen, shattered, struck, gusts, heaves, bursts, fuel cells caught,
+    // roots ignited, roots extinguished, furor events.
+    let mut el = [0u32; 11];
     let mut last_ascii = String::new();
     let t0 = Instant::now();
     let report = run(Arc::clone(content), args.seed, script, args.waves, |s, ev| {
@@ -196,6 +204,9 @@ fn single(content: &Arc<Content>, script: &Script, args: &Args) -> Result<(), St
                 Event::Heaved { .. } => el[5] += 1,
                 Event::Detonated { .. } => el[6] += 1,
                 Event::CellCaught { .. } => el[7] += 1,
+                Event::RootIgnited(_) => el[8] += 1,
+                Event::RootExtinguished(_) => el[9] += 1,
+                Event::Furor { .. } => el[10] += 1,
                 _ => {}
             }
         }
@@ -241,6 +252,9 @@ fn single(content: &Arc<Content>, script: &Script, args: &Args) -> Result<(), St
             "elements: ignited {}, frozen {}, shattered {}, strikes {}, gusts {}, heaves {}, bursts {}, fuel cells caught {}",
             el[0], el[1], el[2], el[3], el[4], el[5], el[6], el[7]
         );
+        if content.rules.elements.roots_burn || el[8] > 0 || el[10] > 0 {
+            println!("roots: ignited {}, extinguished {}; furor {}", el[8], el[9], el[10]);
+        }
     }
     for (i, r) in &report.skipped {
         println!("skipped layout entry {i}: {r}");
@@ -266,24 +280,52 @@ fn single(content: &Arc<Content>, script: &Script, args: &Args) -> Result<(), St
 fn sweep(content: &Arc<Content>, script: &Script, first: u64, n: u64, waves: Option<u16>) -> Result<u64, String> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(n.max(1) as usize);
     let t0 = Instant::now();
-    let mut reports: Vec<RunReport> = std::thread::scope(|s| {
+    let mut results: Vec<(RunReport, u32, u32)> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..threads)
             .map(|k| {
                 let content = Arc::clone(content);
                 s.spawn(move || {
-                    (first + k as u64..first + n).step_by(threads).map(|seed| run(Arc::clone(&content), seed, script, waves, |_, _| {})).collect::<Vec<_>>()
+                    (first + k as u64..first + n)
+                        .step_by(threads)
+                        .map(|seed| {
+                            let (mut root_ignited, mut furor) = (0u32, 0u32);
+                            let report = run(Arc::clone(&content), seed, script, waves, |_, ev| {
+                                for e in ev {
+                                    match e {
+                                        Event::RootIgnited(_) => root_ignited += 1,
+                                        Event::Furor { .. } => furor += 1,
+                                        _ => {}
+                                    }
+                                }
+                            });
+                            (report, root_ignited, furor)
+                        })
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
         handles.into_iter().flat_map(|h| h.join().expect("sweep thread")).collect()
     });
     let elapsed = t0.elapsed();
-    reports.sort_by_key(|r| r.seed);
+    results.sort_by_key(|(r, _, _)| r.seed);
+    let total_root_ignited: u64 = results.iter().map(|(_, ri, _)| u64::from(*ri)).sum();
+    let total_furor: u64 = results.iter().map(|(_, _, f)| u64::from(*f)).sum();
+    let furor_runs: usize = results.iter().filter(|(_, _, f)| *f > 0).count();
+    let reports: Vec<RunReport> = results.into_iter().map(|(r, _, _)| r).collect();
     println!("Sepulcra sweep: layout {:?}, seeds {}..{}, {} threads", script.name, first, first + n - 1, threads);
     // The summary's lines come from the library (`sweep_lines`), where a test holds that content
     // without the elements gets the lines it got before them.
     for line in sweep_lines(content, &reports) {
         println!("{line}");
+    }
+    if content.rules.elements.roots_burn || total_furor > 0 {
+        println!(
+            "roots ignited: mean {:.2} (total {}); furor events: {} in {} runs",
+            total_root_ignited as f64 / reports.len().max(1) as f64,
+            total_root_ignited,
+            total_furor,
+            furor_runs
+        );
     }
     let stranded_runs = reports.iter().filter(|r| r.stranded() > 0).count() as u64;
     let ticks: u64 = reports.iter().map(|r| u64::from(r.ticks)).sum();
