@@ -15,6 +15,27 @@ use super::*;
 use crate::blaze::{dir, BlazeEvent, Zone};
 use crate::content::{TierEl, WAVE_HOUR_TICKS};
 
+/// A rooted cell's fire state when `elements.roots_burn` is enabled (Map 3 Volcanic Rift).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RootFire {
+    /// Burning: loses the 15% root slow and ignites ground enemies within `elements.cell_reach`.
+    Burning { until: u32 },
+    /// Charred soot: no slow and cannot re-ignite until `regrow_at`.
+    Charred { regrow_at: u32 },
+}
+
+/// True when a target cell stands within `range` (3D) of a stone cell `c`, honouring
+/// `edge_reach` across shared cube rims (Top↔Cliff and Cliff↔Bottom, never Top↔Bottom).
+pub(super) fn cell_in_range(content: &Content, c: &Cell, range: i32, target: &Cell) -> bool {
+    if c.pos.dist2(target.pos) > i64::from(range) * i64::from(range) {
+        return false;
+    }
+    if target.face == c.face {
+        return true;
+    }
+    content.map.rim_distance(c.pos, c.face, target.face).is_some_and(|d| d <= content.rules.edge_reach)
+}
+
 /// What the elements did to an enemy. All zero on the shipped maps. Ticks are absolute
 /// (`0`: not set), so a save holds them as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -346,17 +367,73 @@ impl World {
         let mut out = Vec::new();
         self.blaze.cover(content, cell, until, self.tick, &mut out);
         ev.extend(out.into_iter().map(blaze_event));
+        if content.rules.elements.roots_burn && matches!(self.root_fire.get(&cell), Some(RootFire::Burning { .. })) {
+            self.root_fire.remove(&cell);
+            ev.push(Event::RootExtinguished(cell));
+        }
+    }
+
+    /// Ignites every un-immunized, un-charred, uncovered rooted cell within `radius` (mm) of `at`
+    /// when `elements.roots_burn` is enabled.
+    pub(super) fn ignite_roots_in(&mut self, content: &Content, at: Pos, radius: i32, ev: &mut Vec<Event>) {
+        if !content.rules.elements.roots_burn {
+            return;
+        }
+        let tick = self.tick;
+        let burn_ticks = content.rules.elements.root_burn_ticks.max(1);
+        let r2 = i64::from(radius) * i64::from(radius);
+        for c in content.map.cells() {
+            let idx = c.id.index();
+            if !self.rooted[idx] || self.root_immune[idx] || self.root_fire.contains_key(&c.id) {
+                continue;
+            }
+            if self.blaze.cell(content, c.id).is_some_and(|fc| tick < fc.covered_until) {
+                continue;
+            }
+            if c.pos.dist2(at) <= r2 {
+                self.root_fire.insert(c.id, RootFire::Burning { until: tick.saturating_add(burn_ticks) });
+                ev.push(Event::RootIgnited(c.id));
+            }
+        }
+    }
+
+    /// Advances burning/charred roots: burning roots char when their timer expires, and charred
+    /// roots regrow cleanly when their regrowth timer expires.
+    fn step_root_fire(&mut self, content: &Content, ev: &mut Vec<Event>) {
+        if !content.rules.elements.roots_burn || self.root_fire.is_empty() {
+            return;
+        }
+        let tick = self.tick;
+        let regrow_ticks = content.rules.elements.root_regrow_ticks.max(1);
+        let mut to_char = Vec::new();
+        let mut to_regrow = Vec::new();
+        for (&cell, &rf) in &self.root_fire {
+            match rf {
+                RootFire::Burning { until } if tick >= until => to_char.push(cell),
+                RootFire::Charred { regrow_at } if tick >= regrow_at => to_regrow.push(cell),
+                _ => {}
+            }
+        }
+        for cell in to_char {
+            self.root_fire.insert(cell, RootFire::Charred { regrow_at: tick.saturating_add(regrow_ticks) });
+            ev.push(Event::RootExtinguished(cell));
+        }
+        for cell in to_regrow {
+            self.root_fire.remove(&cell);
+        }
     }
 
     /// A fire lob landed: the fuel under its splash takes a full heat (it catches at the next
-    /// spread step unless covered).
-    pub(super) fn splash_fire(&mut self, content: &Content, at: Pos, radius: i32) {
+    /// spread step unless covered), and un-immunized roots under the splash catch fire when
+    /// `elements.roots_burn` is enabled.
+    pub(super) fn splash_fire(&mut self, content: &Content, at: Pos, radius: i32, ev: &mut Vec<Event>) {
         let r2 = i64::from(radius) * i64::from(radius);
         for &f in &content.fuel {
             if content.map.cell(f).pos.dist2(at) <= r2 {
                 self.blaze.heat(content, f, 1000, self.tick);
             }
         }
+        self.ignite_roots_in(content, at, radius, ev);
     }
 
     /// Lightning: the target, then up to `chain` jumps to the nearest others not yet struck
@@ -367,7 +444,7 @@ impl World {
         let (el, tick) = (t.el, self.tick);
         let r2 = i64::from(el.chain_range) * i64::from(el.chain_range);
         let mut struck: Vec<usize> = Vec::with_capacity(usize::from(el.chain) + 1);
-        let (mut idx, mut from, mut dmg) = (first, c.pos.up(MUZZLE), t.damage);
+        let (mut idx, mut from, mut dmg) = (first, muzzle(c), t.damage);
         for link in 0..=el.chain {
             let e = self.enemies[idx];
             let d = if e.el.wet(tick) { (i64::from(dmg) * (1000 + i64::from(el.wet_bonus)) / 1000).min(i64::from(i32::MAX)) as i32 } else { dmg };
@@ -556,6 +633,7 @@ impl World {
                     self.blaze.heat(content, f, 1000, self.tick);
                 }
             }
+            self.ignite_roots_in(content, e.pos, b.radius, ev);
         }
         self.bursts.clear();
     }
@@ -616,6 +694,9 @@ impl World {
             let oldest = self.enemies.iter().filter(|e| e.alive).map(|e| e.id).min();
             self.spent.retain(|_, bar| oldest.is_some_and(|o| o < *bar));
         }
+        if els.roots_burn {
+            self.step_root_fire(content, ev);
+        }
         if els.on && tick.is_multiple_of(els.spread_ticks.max(1)) {
             self.spread_on_the_dead(content, ev);
         }
@@ -624,13 +705,22 @@ impl World {
         ev.extend(out.into_iter().map(blaze_event));
     }
 
-    /// A spread step's part for the dead: a burning enemy heats the fuel near it, and an enemy
-    /// near a burning one (`mob_reach`) or a burning cell (`cell_reach`) catches. Decided from
-    /// the state before the step (collected first, then applied), so order changes nothing.
+    /// A spread step's part for the dead: a burning enemy heats the fuel (and un-immunized roots,
+    /// when `roots_burn` is enabled) near it, and an enemy near a burning one (`mob_reach`) or a
+    /// burning fuel/root cell (`cell_reach`) catches. Decided from the state before the step
+    /// (collected first, then applied), so order changes nothing.
     fn spread_on_the_dead(&mut self, content: &Content, ev: &mut Vec<Event>) {
         let (tick, els, map) = (self.tick, content.rules.elements, &content.map);
         let burning: Vec<(usize, Pos)> = self.enemies.iter().enumerate().filter(|(_, e)| e.alive && e.el.burning(tick)).map(|(i, e)| (i, e.pos)).collect();
-        let cells: Vec<Pos> = self.blaze.burning(content).map(|c| map.cell(c).pos).collect();
+        let mut cells: Vec<Pos> = self.blaze.burning(content).map(|c| map.cell(c).pos).collect();
+        if els.roots_burn {
+            cells.extend(
+                self.root_fire
+                    .iter()
+                    .filter(|(_, rf)| matches!(rf, RootFire::Burning { .. }))
+                    .map(|(&c, _)| map.cell(c).pos),
+            );
+        }
         if burning.is_empty() && cells.is_empty() {
             return;
         }
@@ -642,6 +732,7 @@ impl World {
                     self.blaze.heat(content, f, els.cell_heat, tick);
                 }
             }
+            self.ignite_roots_in(content, p, els.cell_reach, ev);
         }
         let catch: Vec<usize> = (0..self.enemies.len())
             .filter(|&j| {
@@ -657,7 +748,7 @@ impl World {
         }
     }
 
-    pub(super) fn hash_elements(&self, h: &mut StableHasher) {
+    pub(super) fn hash_elements(&self, content: &Content, h: &mut StableHasher) {
         h.write_str("elements");
         for e in &self.enemies {
             let x = &e.el;
@@ -684,6 +775,23 @@ impl World {
             h.write_u32(s.detonated);
         }
         self.blaze.hash_into(h);
+        if content.rules.elements.roots_burn {
+            h.write_str("root_fire");
+            h.write_u64(self.root_fire.len() as u64);
+            for (c, rf) in &self.root_fire {
+                h.write_u32(u32::from(c.0));
+                match *rf {
+                    RootFire::Burning { until } => {
+                        h.write_u8(1);
+                        h.write_u32(until);
+                    }
+                    RootFire::Charred { regrow_at } => {
+                        h.write_u8(2);
+                        h.write_u32(regrow_at);
+                    }
+                }
+            }
+        }
     }
 }
 

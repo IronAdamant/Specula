@@ -7,15 +7,18 @@
 //! face's (north/south cliffs: column = top column, +X; east/west cliffs: column = top row, +Z).
 //!
 //! ```text
-//! top:   #  fragment (stones go here)   .  fissure (a lane)    j  jump point (cracked ledge)
-//!        G  graveyard (the goal)        S  gorge (ground spawn) x  void (broken away)
-//! cliff: -  rock    |  climbable lane   #  ledge (stones go here)
-//!        B  cliff base (climber spawn)  x  void
+//! top:    #  fragment (stones go here)   .  fissure (a lane)    j  jump point (cracked ledge)
+//!         G  graveyard (the goal)        S  gorge (ground spawn) x  void (broken away)
+//! cliff:  -  rock    |  climbable lane   #  ledge (stones go here)
+//!         B  cliff base (climber spawn)  x  void
+//! bottom: #  underside fragment          .  underside lane      j  jump point
+//!         B/S bottom spawn (climbers)    x  void
 //! ```
 //!
-//! Cells are linked to their four neighbours on the same face, and a cliff's row-0 lane cells to
-//! the top-face cell on the rim above them. Two `j` cells two apart in a straight line, with an
-//! unwalkable cell between, form a lane-jump pair.
+//! Cells are linked to their four neighbours on the same face, a cliff's row-0 lane cells to
+//! the top-face cell on the rim above them, and (when `"bottom"` is present) a cliff's bottom-row
+//! lane cells to the bottom-face cell on the rim below them. Two `j` cells two apart in a straight
+//! line, with an unwalkable cell between, form a lane-jump pair.
 
 use specula_core::Json;
 
@@ -23,8 +26,8 @@ use crate::error::{DataError, ErrorCode, Obj};
 use crate::fixed::{mm, Pos};
 use crate::props::Prop;
 
-/// Index into [`Map::cells`]. Ids are assigned face by face (top, north, east, south, west),
-/// row-major, so they are stable for a given map file and order every tie-break.
+/// Index into [`Map::cells`]. Ids are assigned face by face (top, north, east, south, west,
+/// bottom), row-major, so they are stable for a given map file and order every tie-break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellId(pub u16);
 
@@ -41,10 +44,11 @@ pub enum Face {
     East,
     South,
     West,
+    Bottom,
 }
 
 impl Face {
-    pub const ALL: [Face; 5] = [Face::Top, Face::North, Face::East, Face::South, Face::West];
+    pub const ALL: [Face; 6] = [Face::Top, Face::North, Face::East, Face::South, Face::West, Face::Bottom];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +57,7 @@ impl Face {
             Face::East => "east",
             Face::South => "south",
             Face::West => "west",
+            Face::Bottom => "bottom",
         }
     }
 
@@ -61,7 +66,11 @@ impl Face {
     }
 
     pub fn is_cliff(self) -> bool {
-        self != Face::Top
+        matches!(self, Face::North | Face::East | Face::South | Face::West)
+    }
+
+    pub fn is_bottom(self) -> bool {
+        self == Face::Bottom
     }
 }
 
@@ -111,6 +120,18 @@ impl CellKind {
         })
     }
 
+    fn from_bottom(c: char) -> Option<CellKind> {
+        Some(match c {
+            '#' => CellKind::Fragment,
+            '.' => CellKind::Fissure,
+            'j' => CellKind::Jump,
+            'B' => CellKind::Base,
+            'S' => CellKind::Gorge,
+            'x' => CellKind::Void,
+            _ => return None,
+        })
+    }
+
     /// The character the map file uses for this kind.
     pub fn glyph(self) -> char {
         match self {
@@ -139,8 +160,8 @@ impl CellKind {
         matches!(self, CellKind::Fragment | CellKind::Ledge)
     }
 
-    /// Low walls go on top-face lanes only **(proposal)**: walls on cliffs would hide the
-    /// reroute from a player looking at the top.
+    /// Low walls (and Saxum rubble) go on flat fissure lanes (top and bottom), never on cliffs,
+    /// spawns, or the graveyard.
     pub fn wallable(self) -> bool {
         matches!(self, CellKind::Fissure | CellKind::Jump)
     }
@@ -165,6 +186,12 @@ impl Cell {
     /// Metres, for presentation.
     pub fn world_pos_f32(&self) -> [f32; 3] {
         self.pos.to_f32()
+    }
+
+    /// True when traversing this cell uses an enemy's cliff-climbing pace: only on cliff faces
+    /// (walking on the flat bottom face uses normal ground speed even off a `'B'` spawn).
+    pub fn is_cliff_climb(&self) -> bool {
+        self.face.is_cliff() && self.kind.is_climb()
     }
 }
 
@@ -226,7 +253,7 @@ pub struct Map {
     blocker: Vec<Option<u16>>,
 }
 
-const MAP_KEYS: [&str; 9] = ["name", "notes", "cell_m", "cliff_row_m", "top", "cliffs", "spawns", "air", "props"];
+const MAP_KEYS: [&str; 10] = ["name", "notes", "cell_m", "cliff_row_m", "top", "cliffs", "bottom", "spawns", "air", "props"];
 
 impl Map {
     /// Parses and validates a map file. `file` names it in errors.
@@ -247,13 +274,21 @@ impl Map {
 
         let mut faces = Vec::new();
         let mut cells = Vec::new();
-        let mut add_face = |face: Face, g: &[Vec<char>], path: &str| -> Result<(), DataError> {
+        let mut add_face = |face: Face, g: &[Vec<char>], path: &str, depth_mm: i32| -> Result<(), DataError> {
             let first = cells.len();
             for (r, line) in g.iter().enumerate() {
                 for (c, &ch) in line.iter().enumerate() {
-                    let kind = if face == Face::Top { CellKind::from_top(ch) } else { CellKind::from_cliff(ch) };
+                    let kind = match face {
+                        Face::Top => CellKind::from_top(ch),
+                        Face::Bottom => CellKind::from_bottom(ch),
+                        _ => CellKind::from_cliff(ch),
+                    };
                     let kind = kind.ok_or_else(|| {
-                        let legend = if face == Face::Top { "# . j G S x" } else { "- | # B x" };
+                        let legend = match face {
+                            Face::Top => "# . j G S x",
+                            Face::Bottom => "# . j B S x",
+                            _ => "- | # B x",
+                        };
                         DataError::new(file, format!("{path}[{r}][{c}]"), ErrorCode::BadGrid, format!("unknown cell '{ch}' (legend: {legend})"))
                     })?;
                     let y = -(r as i32 * cliff_row_mm + cliff_row_mm / 2);
@@ -263,6 +298,7 @@ impl Map {
                         Face::South => Pos::new(col_x(c), y, half_z),
                         Face::East => Pos::new(half_x, y, row_z(c)),
                         Face::West => Pos::new(-half_x, y, row_z(c)),
+                        Face::Bottom => Pos::new(col_x(c), -depth_mm, row_z(r)),
                     };
                     if cells.len() >= usize::from(u16::MAX) {
                         return Err(DataError::new(file, path, ErrorCode::OutOfRange, "too many cells"));
@@ -274,7 +310,9 @@ impl Map {
             faces.push(FaceGrid { face, cols: g[0].len() as u8, rows: g.len() as u8, first: first as u16 });
             Ok(())
         };
-        add_face(Face::Top, &top, "top")?;
+        add_face(Face::Top, &top, "top", 0)?;
+        let mut cliff_rows: Option<usize> = None;
+        let mut uneven_cliffs = false;
         if let Some(cliffs_json) = root.get("cliffs") {
             let cliffs = Obj::new(cliffs_json, file, "cliffs")?;
             cliffs.only(&["north", "east", "south", "west"])?;
@@ -287,8 +325,27 @@ impl Map {
                 if g[0].len() != along {
                     return Err(cliffs.err(face.name(), ErrorCode::BadGrid, format!("must be {along} columns wide (the length of its rim)")));
                 }
-                add_face(face, &g, &cliffs.path(face.name()))?;
+                match cliff_rows {
+                    None => cliff_rows = Some(g.len()),
+                    Some(prev) if prev != g.len() => uneven_cliffs = true,
+                    Some(_) => {}
+                }
+                add_face(face, &g, &cliffs.path(face.name()), 0)?;
             }
+        }
+        if root.get("bottom").is_some() {
+            let Some(rows) = cliff_rows else {
+                return Err(root.err("bottom", ErrorCode::Invalid, "a bottom face needs at least one cliff face"));
+            };
+            if uneven_cliffs {
+                return Err(root.err("bottom", ErrorCode::BadGrid, "all cliffs must have the same height when \"bottom\" is present"));
+            }
+            let bottom = grid(&root, "bottom", 2, 64)?;
+            if bottom.len() != top_rows || bottom[0].len() != top_cols {
+                return Err(root.err("bottom", ErrorCode::BadGrid, format!("must match top ({top_cols}x{top_rows}), got {}x{}", bottom[0].len(), bottom.len())));
+            }
+            let depth_mm = rows as i32 * cliff_row_mm;
+            add_face(Face::Bottom, &bottom, "bottom", depth_mm)?;
         }
 
         let mut map = Map {
@@ -355,7 +412,7 @@ impl Map {
         }
         // Rim links: a cliff lane's top cell meets the top-face cell on the rim above it.
         let top = self.faces[0];
-        for g in self.faces[1..].iter().copied() {
+        for g in self.faces.iter().copied().filter(|g| g.face.is_cliff()) {
             for c in 0..g.cols {
                 let a = self.id_in(&g, c, 0);
                 if !self.cell(a).kind.walkable(true) {
@@ -365,7 +422,8 @@ impl Map {
                     Face::North => (c, 0),
                     Face::South => (c, top.rows - 1),
                     Face::East => (top.cols - 1, c),
-                    _ => (0, c),
+                    Face::West => (0, c),
+                    _ => continue,
                 };
                 let b = self.id_in(&top, tc, tr);
                 if !self.cell(b).kind.walkable(false) {
@@ -377,6 +435,30 @@ impl Map {
                     ));
                 }
                 pairs.push((a, b));
+            }
+        }
+        // Bottom rim links: when the map has a bottom face, each cliff's bottom row links to the
+        // matching bottom-face rim cell wherever both are walkable.
+        if let Some(bottom) = self.face(Face::Bottom).copied() {
+            for g in self.faces.iter().copied().filter(|g| g.face.is_cliff()) {
+                let br = g.rows - 1;
+                for c in 0..g.cols {
+                    let a = self.id_in(&g, c, br);
+                    if !self.cell(a).kind.walkable(true) {
+                        continue;
+                    }
+                    let (bc, brow) = match g.face {
+                        Face::North => (c, 0),
+                        Face::South => (c, bottom.rows - 1),
+                        Face::East => (bottom.cols - 1, c),
+                        Face::West => (0, c),
+                        _ => continue,
+                    };
+                    let b = self.id_in(&bottom, bc, brow);
+                    if self.cell(b).kind.walkable(true) {
+                        pairs.push((a, b));
+                    }
+                }
             }
         }
         for (a, b) in pairs {
@@ -436,7 +518,10 @@ impl Map {
             if self.spawns.iter().any(|s| s.cell == cell) {
                 return Err(spawns.err(name, ErrorCode::Duplicate, format!("{r} already has a name")));
             }
-            self.spawns.push(Spawn { name: name.clone(), cell, climbers_only: kind == CellKind::Base });
+            // Cliff bases and all bottom-face spawns admit climbers only (reaching the top
+            // graveyard from the bottom face always requires climbing a cliff).
+            let climbers_only = kind == CellKind::Base || self.cell(cell).face.is_bottom();
+            self.spawns.push(Spawn { name: name.clone(), cell, climbers_only });
         }
         for c in &self.cells {
             if matches!(c.kind, CellKind::Gorge | CellKind::Base) && !self.spawns.iter().any(|s| s.cell == c.id) {
@@ -529,6 +614,16 @@ impl Map {
         self.faces.iter().find(|g| g.face == face)
     }
 
+    /// True when the slab defines a playable 6th underside face (`"bottom"`).
+    pub fn has_bottom(&self) -> bool {
+        self.face(Face::Bottom).is_some()
+    }
+
+    /// Depth of the slab from top (`y = 0`) to the bottom face (`y = -depth_mm`), in mm.
+    pub fn depth_mm(&self) -> i32 {
+        self.faces.iter().filter(|g| g.face.is_cliff()).map(|g| i32::from(g.rows)).max().unwrap_or(0) * self.cliff_row_mm
+    }
+
     /// The cell at `col, row` on `face`.
     pub fn at(&self, face: Face, col: u8, row: u8) -> Option<CellId> {
         let g = self.face(face)?;
@@ -617,15 +712,16 @@ impl Map {
     }
 
     /// How far a point on `face` is from the rim it shares with `other`, or `None` when the two
-    /// faces share no rim (two cliffs, or the same face). This is what "near an edge" means for
-    /// a stone's range across faces.
+    /// faces share no rim (two cliffs, top and bottom across the cube core, or the same face).
+    /// This is what "near an edge" means for a stone's range across faces.
     pub fn rim_distance(&self, pos: Pos, face: Face, other: Face) -> Option<i32> {
         match (face, other) {
-            (Face::Top, Face::North) => Some(pos.z + self.half_z),
-            (Face::Top, Face::South) => Some(self.half_z - pos.z),
-            (Face::Top, Face::East) => Some(self.half_x - pos.x),
-            (Face::Top, Face::West) => Some(pos.x + self.half_x),
+            (Face::Top | Face::Bottom, Face::North) => Some(pos.z + self.half_z),
+            (Face::Top | Face::Bottom, Face::South) => Some(self.half_z - pos.z),
+            (Face::Top | Face::Bottom, Face::East) => Some(self.half_x - pos.x),
+            (Face::Top | Face::Bottom, Face::West) => Some(pos.x + self.half_x),
             (f, Face::Top) if f.is_cliff() => Some(-pos.y),
+            (f, Face::Bottom) if f.is_cliff() && self.has_bottom() => Some(pos.y + self.depth_mm()),
             _ => None,
         }
     }
@@ -679,8 +775,19 @@ impl Map {
         for r in 0..rows_of(Face::South) as u8 {
             cliff_line(&mut out, Face::South, r);
         }
+        if let Some(bottom) = self.face(Face::Bottom).copied() {
+            for r in 0..bottom.rows {
+                out.push_str(&format!("B{r:<2}"));
+                out.push_str(&" ".repeat(pad.len() - 3));
+                out.extend((0..bottom.cols).map(|c| glyph(self.id_in(&bottom, c, r))));
+                out.push('\n');
+            }
+        }
         out.push_str("top:   # fragment  . fissure  j jump point  G graveyard  S gorge spawn  x void\n");
         out.push_str("cliff: - rock  | climb lane  # ledge  B cliff-base spawn  (N/S rows and W/E columns count from the rim)\n");
+        if self.has_bottom() {
+            out.push_str("bottom: # fragment  . fissure  j jump point  B/S bottom spawn  x void (row 0 meets north cliff, row N-1 meets south)\n");
+        }
         out
     }
 }
@@ -834,5 +941,121 @@ mod tests {
     fn metres_print_exactly() {
         assert_eq!((metres(2000), metres(2500), metres(1250), metres(20_000)), ("2".into(), "2.5".into(), "1.25".into(), "20".into()));
         assert!(Map::parse(SLAB_01_JSON, "slab_01.json").unwrap().ascii().starts_with("Shattered Slab I (2 m cells, cliffs 2.5 m per row)"));
+    }
+
+    const CUBE_6FACE: &str = r####"{
+      "name": "Cube Test",
+      "cell_m": 2.0,
+      "cliff_row_m": 2.5,
+      "top": [
+        "##.###",
+        "##.###",
+        "..G...",
+        "##.###",
+        "##.###",
+        "##S###"
+      ],
+      "cliffs": {
+        "north": ["--|---", "--|---", "--#---", "--|---"],
+        "east":  ["--|---", "--|---", "--|---", "--|---"],
+        "south": ["--|---", "--|---", "--|---", "--|---"],
+        "west":  ["--|---", "--|---", "--|---", "--|#--"]
+      },
+      "bottom": [
+        "##.###",
+        "##.###",
+        "..B...",
+        "#j#j##",
+        "##.###",
+        "##S###"
+      ],
+      "spawns": {
+        "top_south": "top:2,5",
+        "bot_mid": "bottom:2,2",
+        "bot_south": "bottom:2,5"
+      },
+      "air": { "altitude_m": 4.0, "margin_m": 2.0, "points": 8, "entries": [0, 4] }
+    }"####;
+
+    #[test]
+    fn six_face_cube_parses_links_and_rim_distances() {
+        let m = Map::parse(CUBE_6FACE, "cube.json").expect("6-face cube parses");
+        assert!(m.has_bottom());
+        assert_eq!(m.faces().len(), 6);
+        assert_eq!(m.depth_mm(), 10_000, "4 cliff rows * 2.5 m = 10 m");
+        let r = |s: &str| m.cell_ref(s).unwrap_or_else(|| panic!("no cell {s}"));
+
+        // Bottom coordinates sit at y = -depth and mirror Top (col -> +X, row -> +Z).
+        assert_eq!(m.cell(r("bottom:0,0")).pos, Pos::new(-5_000, -10_000, -5_000));
+        assert_eq!(m.cell(r("bottom:5,5")).pos, Pos::new(5_000, -10_000, 5_000));
+        assert_eq!(m.cell(r("bottom:2,2")).pos.x, m.cell(r("top:2,2")).pos.x);
+        assert_eq!(m.cell(r("bottom:2,2")).pos.z, m.cell(r("top:2,2")).pos.z);
+
+        // All 4 Cliff <-> Bottom rim links exist with symmetric 1600 mm Euclidean step.
+        for (cliff, bot) in [
+            ("north:2,3", "bottom:2,0"),
+            ("east:2,3", "bottom:5,2"),
+            ("south:2,3", "bottom:2,5"),
+            ("west:2,3", "bottom:0,2"),
+        ] {
+            assert!(m.links(r(cliff)).iter().any(|l| l.to == r(bot) && l.cost == 1600), "{cliff} -> {bot}");
+            assert!(m.links(r(bot)).iter().any(|l| l.to == r(cliff) && l.cost == 1600), "{bot} -> {cliff}");
+        }
+
+        // Bottom spawns are always climbers_only (both B and S).
+        assert!(m.spawn("bot_mid").unwrap().climbers_only);
+        assert!(m.spawn("bot_south").unwrap().climbers_only);
+        assert!(!m.spawn("top_south").unwrap().climbers_only);
+
+        // Bottom jump pair detected.
+        assert_eq!(m.jump_pairs(), vec![(r("bottom:1,3"), r("bottom:3,3"))]);
+
+        // Cross-rim distances: Bottom <-> adjacent cliffs, Cliff <-> Bottom, never Top <-> Bottom.
+        let d = |s: &str, other: Face| {
+            let c = *m.cell(r(s));
+            m.rim_distance(c.pos, c.face, other)
+        };
+        assert_eq!(d("bottom:2,0", Face::North), Some(1_000));
+        assert_eq!(d("bottom:2,1", Face::North), Some(3_000));
+        assert_eq!(d("bottom:2,5", Face::South), Some(1_000));
+        assert_eq!(d("bottom:5,2", Face::East), Some(1_000));
+        assert_eq!(d("bottom:0,2", Face::West), Some(1_000));
+        assert_eq!(d("north:2,3", Face::Bottom), Some(1_250));
+        assert_eq!(d("north:2,2", Face::Bottom), Some(3_750));
+        assert_eq!(d("top:2,2", Face::Bottom), None, "Top and Bottom never share a rim");
+        assert_eq!(d("bottom:2,2", Face::Top), None, "Bottom and Top never share a rim");
+        assert_eq!(d("north:2,3", Face::East), None, "two cliffs share no rim");
+
+        // ASCII dump renders B0..B5 and bottom legend when bottom is present.
+        let ascii = m.ascii();
+        assert!(ascii.contains("B0 ") && ascii.contains("B5 ") && ascii.contains("bottom:"), "{ascii}");
+        // Map 1 (no bottom) omits bottom lines completely.
+        assert!(!slab().ascii().contains("bottom:"));
+    }
+
+    #[test]
+    fn six_face_validation_rejects_bad_bottom_and_stranded_bottom_spawns() {
+        use ErrorCode::*;
+        // Stranded bottom spawn (cut off from all 4 cliff links).
+        let stranded = CUBE_6FACE
+            .replace("\"##.###\",\n        \"##.###\",\n        \"..B...\"", "\"######\",\n        \"######\",\n        \"##B###\"");
+        assert_ne!(stranded, CUBE_6FACE);
+        let e = Map::parse(&stranded, "cube.json").unwrap_err();
+        assert_eq!((e.field.as_str(), e.code), ("spawns.bot_mid", Unreachable), "{e}");
+
+        // Wrong bottom dimensions.
+        let bad_dim = CUBE_6FACE.replace("\"##S###\"\n      ],\n      \"spawns\"", "\"##S###\",\n        \"######\"\n      ],\n      \"spawns\"");
+        let e = Map::parse(&bad_dim, "cube.json").unwrap_err();
+        assert_eq!((e.field.as_str(), e.code), ("bottom", BadGrid), "{e}");
+
+        // Unknown character on bottom.
+        let bad_ch = CUBE_6FACE.replace("\"..B...\"", "\".GB...\"");
+        let e = Map::parse(&bad_ch, "cube.json").unwrap_err();
+        assert_eq!((e.field.as_str(), e.code), ("bottom[2][1]", BadGrid), "{e}");
+
+        // Uneven cliff heights with bottom present.
+        let uneven = CUBE_6FACE.replace("\"north\": [\"--|---\", \"--|---\", \"--#---\", \"--|---\"]", "\"north\": [\"--|---\", \"--|---\"]");
+        let e = Map::parse(&uneven, "cube.json").unwrap_err();
+        assert_eq!((e.field.as_str(), e.code), ("bottom", BadGrid), "{e}");
     }
 }

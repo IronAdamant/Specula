@@ -72,6 +72,7 @@ impl SlabGeo {
             Face::South => Vec3::Z,
             Face::East => Vec3::X,
             Face::West => Vec3::new(-1.0, 0.0, 0.0),
+            Face::Bottom => -Vec3::Y,
         }
     }
 

@@ -38,7 +38,8 @@ use crate::path::{Class, Fields, Route, UNREACHABLE};
 mod save;
 #[path = "sim_elements.rs"]
 mod elements;
-pub use elements::EnemyEl;
+use elements::cell_in_range;
+pub use elements::{EnemyEl, RootFire};
 pub use save::{StateError, STATE_VERSION};
 
 pub type EnemyId = u32;
@@ -46,6 +47,27 @@ pub type ProjectileId = u32;
 
 /// Height of a stone's muzzle above its cell, where projectiles start.
 const MUZZLE: i32 = 1500;
+
+/// Muzzle position for a stone standing on `c`: `+MUZZLE` along `+Y` on Top/Cliffs, and
+/// `-MUZZLE` along `-Y` on the underside (`Face::Bottom`) so projectiles spawn outside the cube.
+pub(crate) fn muzzle(c: &Cell) -> Pos {
+    if c.face.is_bottom() { c.pos.up(-MUZZLE) } else { c.pos.up(MUZZLE) }
+}
+
+/// Visual and gameplay state of nature roots on a cell, for presentation (`sepulcra-app`) and tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RootVisual {
+    /// No roots on this cell.
+    None,
+    /// Normal Wave-5 roots (15% slow active).
+    Normal,
+    /// Fire-immunized by a nearby `ward_roots` stone (`Sylva`): 15% slow active, cannot burn.
+    Immune,
+    /// Catching fire: 15% slow lost, ignites ground enemies within `elements.cell_reach_m`.
+    Burning,
+    /// Burnt to soot: 15% slow lost until it regrows.
+    Charred,
+}
 
 /// How long an enemy may stand with no route at all before it is removed ([`Event::Stranded`]).
 pub const STRANDED_TICKS: u32 = 5 * TICK_HZ;
@@ -208,6 +230,11 @@ pub enum Event {
     CellCaught { cell: CellId },
     CellSpent { cell: CellId },
     CellSmothered { cell: CellId },
+    /// A Wave-5 nature root caught fire (only when `elements.roots_burn` is enabled).
+    RootIgnited(CellId),
+    /// A burning root went out (extinguished by `Sylva` ward, frost/earth cover, burn expiry to
+    /// char, or the rooting stone being sold).
+    RootExtinguished(CellId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -422,12 +449,16 @@ struct World {
     /// [`World::next_enemy`] of the tick it went: while any living enemy's id is below it, no
     /// rubble rises on that cell again (DESIGN.md, "Saxum": rubble is temporary).
     spent: BTreeMap<CellId, EnemyId>,
+    /// Burning or charred Wave-5 nature roots (only populated when `elements.roots_burn` is true).
+    root_fire: BTreeMap<CellId, RootFire>,
     /// Exploding enemies to burst before this tick ends (always empty between ticks).
     bursts: Vec<EnemyId>,
     // Derived from the state above (so not hashed), refreshed eagerly when it changes.
     blocked: Vec<bool>,
     fields: Fields,
     rooted: Vec<bool>,
+    /// Rooted cells protected against fire by a placed `ward_roots` stone (`Sylva`).
+    root_immune: Vec<bool>,
     /// Tests only: furor switched off, so a test can hold what another rule holds by itself.
     #[cfg(test)]
     no_furor: bool,
@@ -466,10 +497,12 @@ impl State {
             blaze: Blaze::new(&content),
             rubble: BTreeMap::new(),
             spent: BTreeMap::new(),
+            root_fire: BTreeMap::new(),
             bursts: Vec::new(),
             blocked,
             fields,
             rooted: vec![false; n],
+            root_immune: vec![false; n],
             #[cfg(test)]
             no_furor: false,
         };
@@ -579,6 +612,24 @@ impl State {
     /// Lane cells slowed by roots (nature, from the wave in `stones.json`).
     pub fn is_rooted(&self, cell: CellId) -> bool {
         self.w.rooted[cell.index()]
+    }
+
+    /// True when `cell` has nature roots protected against fire by a placed `ward_roots` stone.
+    pub fn is_root_immune(&self, cell: CellId) -> bool {
+        self.w.rooted[cell.index()] && self.w.root_immune[cell.index()]
+    }
+
+    /// Current visual/gameplay state of nature roots on `cell`.
+    pub fn root_visual(&self, cell: CellId) -> RootVisual {
+        if !self.w.rooted[cell.index()] {
+            return RootVisual::None;
+        }
+        match self.w.root_fire.get(&cell).copied() {
+            Some(RootFire::Burning { .. }) => RootVisual::Burning,
+            Some(RootFire::Charred { .. }) => RootVisual::Charred,
+            None if self.w.root_immune[cell.index()] => RootVisual::Immune,
+            None => RootVisual::Normal,
+        }
     }
 
     /// The current flow fields (for debug overlays and tests).
@@ -710,7 +761,7 @@ impl World {
                 self.spend(cost, ev);
                 self.stones.insert(cell, Stone { kind: stone, tier: 0, invested: cost, ready_at: self.tick });
                 ev.push(Event::StonePlaced { cell, stone });
-                self.refresh_roots(content);
+                self.refresh_roots(content, ev);
             }
             Command::Upgrade { cell } => {
                 let s = self.stones[&cell];
@@ -720,14 +771,14 @@ impl World {
                 s.tier += 1;
                 s.invested += cost;
                 ev.push(Event::StoneUpgraded { cell, tier: s.tier });
-                self.refresh_roots(content);
+                self.refresh_roots(content, ev);
             }
             Command::Sell { cell } => {
                 let s = self.stones.remove(&cell).expect("checked");
                 let refund = s.invested * rules.refund_percent / 100;
                 self.gain(refund, DustSource::Refund, ev);
                 ev.push(Event::StoneSold { cell, refund });
-                self.refresh_roots(content);
+                self.refresh_roots(content, ev);
             }
             Command::PlaceWall { cell } => {
                 self.spend(rules.wall.cost, ev);
@@ -768,9 +819,12 @@ impl World {
         self.fields = Fields::build(&content.map, &self.blocked, content.rules.wall.breach_penalty);
     }
 
-    fn refresh_roots(&mut self, content: &Content) {
+    /// Recomputes derived `rooted` and `root_immune` masks from placed stones and current wave
+    /// without mutating `root_fire` or emitting events (used on load).
+    fn refresh_roots_derived(&mut self, content: &Content) {
         let nat = content.rules.nature;
         self.rooted.iter_mut().for_each(|r| *r = false);
+        self.root_immune.iter_mut().for_each(|r| *r = false);
         if self.wave < nat.from_wave || nat.slow == 0 {
             return;
         }
@@ -786,6 +840,46 @@ impl World {
                 }
             }
         }
+        for (cell, s) in &self.stones {
+            let tier = &content.stone(s.kind).tiers[usize::from(s.tier)];
+            if !tier.el.ward_roots {
+                continue;
+            }
+            let c = content.map.cell(*cell);
+            for other in content.map.cells() {
+                if self.rooted[other.id.index()] && cell_in_range(content, c, tier.range, other) {
+                    self.root_immune[other.id.index()] = true;
+                }
+            }
+        }
+    }
+
+    fn refresh_roots(&mut self, content: &Content, ev: &mut Vec<Event>) {
+        self.refresh_roots_derived(content);
+        if self.root_fire.is_empty() {
+            return;
+        }
+        // Clear any root fire on cells that lost their roots, and immediately extinguish burning
+        // roots that just came under a `ward_roots` stone's protection.
+        let mut drop_cells = Vec::new();
+        for (&cell, &rf) in &self.root_fire {
+            let idx = cell.index();
+            if !self.rooted[idx] {
+                drop_cells.push((cell, matches!(rf, RootFire::Burning { .. })));
+            } else if self.root_immune[idx] && matches!(rf, RootFire::Burning { .. }) {
+                drop_cells.push((cell, true));
+            }
+        }
+        for (cell, was_burning) in drop_cells {
+            self.root_fire.remove(&cell);
+            if was_burning {
+                ev.push(Event::RootExtinguished(cell));
+            }
+        }
+    }
+
+    fn root_slows(&self, cell: CellId) -> bool {
+        self.rooted[cell.index()] && !self.root_fire.contains_key(&cell)
     }
 
     // ---- the tick ----
@@ -868,7 +962,7 @@ impl World {
         self.pending.sort_by_key(|p| Reverse((p.tick, p.seq)));
         self.next_wave_tick = (usize::from(self.wave) < content.waves.len()).then(|| self.tick + def.duration);
         if self.wave == content.rules.nature.from_wave {
-            self.refresh_roots(content);
+            self.refresh_roots(content, ev);
         }
     }
 
@@ -979,7 +1073,7 @@ impl World {
             f = f * i64::from(1000 - e.slow) / 1000;
         }
         if let (true, Some(c)) = (held, e.cell()) {
-            if self.rooted[c.index()] {
+            if self.root_slows(c) {
                 f = f * i64::from(1000 - content.rules.nature.slow) / 1000;
             }
         }
@@ -1028,7 +1122,7 @@ impl World {
             e.attacking = None;
             return;
         }
-        let climbing = map.cell(from).kind.is_climb() || map.cell(to).kind.is_climb();
+        let climbing = map.cell(from).is_cliff_climb() || map.cell(to).is_cliff_climb();
         let mut left = World::budget(e, def.speed, self.speed_permille(content, e, climbing));
         let was_attacking = e.attacking.take();
         // A few edges per tick at most; the bound only guards against zero-length loops.
@@ -1266,7 +1360,7 @@ impl World {
                         let target = self.enemies[i];
                         let id = self.next_projectile;
                         self.next_projectile += 1;
-                        let origin = c.pos.up(MUZZLE);
+                        let origin = muzzle(c);
                         self.projectiles.push(Projectile {
                             id,
                             stone: s.kind,
@@ -1383,7 +1477,7 @@ impl World {
                 }
             }
             if t.el.burn > 0 {
-                self.splash_fire(content, p.aim, t.splash);
+                self.splash_fire(content, p.aim, t.splash, ev);
             }
             return;
         }
@@ -1544,7 +1638,7 @@ impl World {
         // The elements' state, only where the content has elements (the shipped maps hash as
         // they did before the elements existed).
         if content.elemental() {
-            self.hash_elements(&mut h);
+            self.hash_elements(content, &mut h);
         }
         h.finish()
     }

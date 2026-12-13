@@ -649,8 +649,7 @@ ninth of the hour (`no_stock_run_reaches_a_waves_hour`).
 - **"Detonated"** (a wave's `detonated`, the sweep's "bursts", the single run's "bursts") counts a
   burst that went off, on a wall or where it was killed, when it goes off; never after the game is
   lost, since no burst goes off then.
-- **The blast:** radius 3 m from where it stands (the owner has not said whether it should reach
-  the next lane's walls: [open](../../HANDOFF.md#open-owner-decisions); it stays 3 m until they do). **Every wall and rubble whose cell centre is in
+- **The blast:** radius 3 m from where it stands (locked by the owner on 2026-12-13, Decision A: destroys the struck wall and double-stacked adjacent walls without breaking unrelated neighbouring lanes). **Every wall and rubble whose cell centre is in
   the radius is destroyed**, with no refund: the wall it hit and any other within 3 m, which on map 1
   is the cell beside it in a lane two walls thick, or a wall across the neighbouring lane where two
   lanes run side by side (the reading "walls placed in the other lane" is a radius of about 4 to
@@ -696,8 +695,11 @@ elements (wraiths are the obelisk's, as the owner decided, so every elemental st
 ground); frost turning wet ground to ice that the dead slide on, and earth to hard ground that
 cracks (both need bodies that slide: the physics hand-over); stones that burn or crack (stones have
 no hit points); fire on the graveyard's grass (hallowed ground: those who reach it are past every
-stone); the dead catching fire from rooted cells (the roots of nature are the player's own and
-would burn the player's slow: [with the owner](../../HANDOFF.md#open-owner-decisions)).
+stone). Fire on Wave-5 nature roots was resolved by the owner on 2026-12-13 (Decision B): disabled
+on Map 1 and the proving ground (`roots_burn: false`) so existing hashes never move, and enabled
+on volcanic maps (`roots_burn: true`), paired with **`Sylva` (the Verdant Ward)** whose
+`ward_roots` aura immunizes roots in range against fire (see
+[docs/design/SEPULCRA_MAPS.md](../../docs/design/SEPULCRA_MAPS.md)).
 
 ### What burns on the slab (fire's spread)
 
@@ -1075,10 +1077,13 @@ Five of the lane's seven questions, and the owner's answers:
 5. **The stones go on the shipped maps** ("Yes, these stones go on the shipped maps"): the next
    round, as said at the top of this section.
 
-Not answered yet, and kept in [the one list of open decisions](../../HANDOFF.md#open-owner-decisions):
-the blast's radius (3 m as built, or wide enough to reach the next lane's walls; it stays 3 m
-until they say), and fire on the roots of nature (the player's own slow: not burnt, as built,
-until they say).
+### What the owner decided (2026-12-13, M6 Part 7)
+
+Both open elemental questions from 2026-11-24 are now closed, and Maps 2 & 3 are specified in [docs/design/SEPULCRA_MAPS.md](../../docs/design/SEPULCRA_MAPS.md):
+
+1. **Decision A — `Tumidus` blast radius locked at `3.0 m`.** Destroys the struck wall and double-stacked adjacent walls within `3.0 m` without tearing down unrelated neighbouring lanes.
+2. **Decision B — Burning Wave-5 roots + `Sylva` (`ward_roots`) sanctuary stone.** Controlled by `"roots_burn": true` under `elements` (`false` on Map 1 and `data/proving/` so their hashes and saves stay bit-identical): un-immunized roots caught by fire splash, burning enemies (`2.9 m`), or `Tumidus` blasts burn for `6.0 s` (losing their 15% slow and igniting ground enemies at `3 dmg/s` for `2.5 s`), then char and regrow after `15.0 s`, or extinguish immediately under frost/earth cover. **`Sylva` (the Verdant Ward)** pulses a gentle slow and immunizes every rooted cell in its ward radius (`"ward_roots": true`, immediately extinguishing burning roots on place/upgrade and rendering with a player-cyan `#3fe0d0` emissive rune-veined living-bark highlight).
+3. **Six-face cube maps & `BiomeTheme`.** Map 1 (`slab_01`) stays untouched as the 5-face, 4-stone Dark Graveyard. Map 2 (**Frozen Wasteland**, 6 frost stones + `wall_frost`, 4 frost mobs) and Map 3 (**Volcanic Rift**, 7 volcanic stones including `Sylva` + `wall_volcanic`, 5 volcanic mobs including `Tumidus`) use all six faces (`Top`, four cliffs, and `Face::Bottom`) with data-driven `theme.json` and `MapCatalog`.
 
 ## Camera and controls
 

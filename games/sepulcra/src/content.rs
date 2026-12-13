@@ -13,6 +13,7 @@ use specula_core::Json;
 use crate::error::{DataError, ErrorCode, Obj};
 use crate::fixed::{milli, mm, permille, ticks, TICK_HZ};
 use crate::map::{CellId, Map};
+use crate::theme::BiomeTheme;
 
 pub const SLAB_01_JSON: &str = include_str!("../data/slab_01.json");
 pub const STONES_JSON: &str = include_str!("../data/stones.json");
@@ -116,6 +117,10 @@ pub struct TierEl {
     pub stagger_ticks: u32,
     pub rubble_hp: i32,
     pub rubble_ticks: u32,
+    /// Sanctuary ward (Sylva): immunizes rooted cells within this tier's range (and
+    /// `edge_reach_m` across shared rims) against fire ignition, extinguishing burning roots
+    /// immediately on placement or upgrade.
+    pub ward_roots: bool,
 }
 
 impl TierEl {
@@ -333,6 +338,13 @@ pub struct Elements {
     /// what the wind takes from one enemy is a geometric series that ends (the first sweep found
     /// a stall without it). What ends any hold for good is furor (DESIGN.md, "Furor").
     pub shove_fade: i32,
+    /// Wave-5 nature roots can catch fire from fire splashes, burning enemies, or `Tumidus`
+    /// blasts (closed Owner Decision B, 2026-12-13; false on Map 1 and proving ground).
+    pub roots_burn: bool,
+    /// Ticks a burning root burns before charring (default 6 s = 180 ticks).
+    pub root_burn_ticks: u32,
+    /// Ticks a charred root takes to regrow (default 15 s = 450 ticks).
+    pub root_regrow_ticks: u32,
 }
 
 /// How far the shove an enemy takes after `n` others moves it (mm): `push` (mm, on mass 1)
@@ -398,6 +410,41 @@ pub struct Content {
     /// Stable hash of the parsed content (see [`content_hash`]): part of every state hash, so a
     /// replay can tell when it is run against different content.
     pub hash: u64,
+    /// Data-driven visual, audio and story theme (`theme.json`; presentation-only, not hashed).
+    pub theme: BiomeTheme,
+}
+
+/// Metadata for a registered built-in map in [`MapCatalog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub subtitle: &'static str,
+}
+
+/// Registry of built-in Sepulcra maps (`map_1`, and Wave 1B's `map_2` and `map_3`).
+pub struct MapCatalog;
+
+impl MapCatalog {
+    pub const ENTRIES: &'static [MapEntry] = &[
+        MapEntry { id: MAP_1, name: "The Graveyard", subtitle: "I · The Graveyard" },
+        // Wave 1B registers "map_2" (Frozen Wasteland) and "map_3" (Volcanic Rift) here.
+    ];
+
+    pub fn map_ids() -> &'static [&'static str] {
+        &[MAP_1]
+    }
+
+    pub fn entries() -> &'static [MapEntry] {
+        Self::ENTRIES
+    }
+
+    pub fn load_builtin(id: &str) -> Option<Content> {
+        match id {
+            MAP_1 => Some(Content::builtin()),
+            _ => None,
+        }
+    }
 }
 
 impl Content {
@@ -408,12 +455,21 @@ impl Content {
     }
 
     pub fn from_texts(map: &str, stones: &str, enemies: &str, waves: &str) -> Result<Content, DataError> {
-        let map_v = Map::parse(map, "slab_01.json")?;
+        Content::from_texts_with_theme(map, stones, enemies, waves, "slab_01.json", None)
+    }
+
+    /// Parses content texts plus an optional `theme.json` (defaults to [`BiomeTheme::map_1`]).
+    pub fn from_texts_with_theme(map: &str, stones: &str, enemies: &str, waves: &str, map_file: &str, theme_json: Option<&str>) -> Result<Content, DataError> {
+        let map_v = Map::parse(map, map_file)?;
         let (stone_defs, mut rules, fuel) = parse_stones(stones, &map_v)?;
         let enemy_defs = parse_enemies(enemies)?;
         check_summons(&map_v, &enemy_defs)?;
         let wave_defs = parse_waves(waves, &map_v, &enemy_defs, &mut rules)?;
-        let mut c = Content { map: map_v, stones: stone_defs, enemies: enemy_defs, waves: wave_defs, rules, fuel, uses_elements: false, hash: 0 };
+        let theme = match theme_json {
+            Some(t) => BiomeTheme::parse(t, "theme.json")?,
+            None => BiomeTheme::map_1(),
+        };
+        let mut c = Content { map: map_v, stones: stone_defs, enemies: enemy_defs, waves: wave_defs, rules, fuel, uses_elements: false, hash: 0, theme };
         c.uses_elements = c.compute_elemental();
         check_elements(&c)?;
         c.hash = content_hash(&c);
@@ -511,26 +567,37 @@ impl Content {
         self.fuel.binary_search(&cell).is_ok()
     }
 
-    /// Reads `slab_01.json`, `stones.json`, `enemies.json` and `waves.json` from `dir`. A folder
-    /// plays on map 1's built-in slab only when its `stones.json` says so by a line of its own,
-    /// `"slab": "map_1"` (the proving ground's case: `data/proving` holds only its stones,
-    /// enemies and waves); otherwise a missing `slab_01.json` is an error naming it, as before,
-    /// and a folder that says both is refused.
+    /// Reads `map.json` or `slab_01.json`, `stones.json`, `enemies.json`, `waves.json`, and
+    /// optional `theme.json` from `dir`. A folder plays on map 1's built-in slab only when its
+    /// `stones.json` says `"slab": "map_1"` (the proving ground's case: `data/proving` holds
+    /// only its stones, enemies and waves); otherwise a missing map file is an error naming
+    /// `slab_01.json`, and having both `map.json` and `slab_01.json` (or both `"slab": "map_1"`
+    /// and a local map file) is refused.
     pub fn load_dir(dir: &Path) -> Result<Content, DataError> {
         let read = |name: &str| {
             std::fs::read_to_string(dir.join(name)).map_err(|e| DataError::new(name, "", ErrorCode::Io, format!("cannot read {}: {e}", dir.join(name).display())))
         };
         let stones = read("stones.json")?;
         let says_map_1 = names_map_1(&stones)?;
-        let own = dir.join("slab_01.json").is_file();
-        let map = match (own, says_map_1) {
-            (true, true) => {
+        let has_map = dir.join("map.json").is_file();
+        let has_slab = dir.join("slab_01.json").is_file();
+        if has_map && has_slab {
+            return Err(DataError::new("map.json", "", ErrorCode::Invalid, format!("{} has both map.json and slab_01.json: keep one", dir.display())));
+        }
+        let (map, map_file) = match (has_map, has_slab, says_map_1) {
+            (true, false, true) => {
+                return Err(DataError::new("stones.json", "slab", ErrorCode::Invalid, format!("says \"{MAP_1}\", but {} has a map.json of its own: keep one", dir.display())));
+            }
+            (false, true, true) => {
                 return Err(DataError::new("stones.json", "slab", ErrorCode::Invalid, format!("says \"{MAP_1}\", but {} has a slab_01.json of its own: keep one", dir.display())));
             }
-            (false, true) => SLAB_01_JSON.to_owned(),
-            _ => read("slab_01.json")?,
+            (true, false, false) => (read("map.json")?, "map.json"),
+            (false, true, false) => (read("slab_01.json")?, "slab_01.json"),
+            (false, false, true) => (SLAB_01_JSON.to_owned(), "slab_01.json"),
+            _ => (read("slab_01.json")?, "slab_01.json"),
         };
-        Content::from_texts(&map, &stones, &read("enemies.json")?, &read("waves.json")?)
+        let theme = if dir.join("theme.json").is_file() { Some(read("theme.json")?) } else { None };
+        Content::from_texts_with_theme(&map, &stones, &read("enemies.json")?, &read("waves.json")?, map_file, theme.as_deref())
     }
 
     pub fn stone_kind(&self, id: &str) -> Option<StoneKind> {
@@ -665,8 +732,23 @@ fn parse_stones(text: &str, map: &Map) -> Result<(Vec<StoneDef>, Rules, Vec<Cell
         }
         for (t, tj) in tiers_json.iter().enumerate() {
             let to = Obj::new(tj, F, o.path(&format!("tiers[{t}]")))?;
-            const EL_KEYS: [&str; 14] =
-                ["burn_dps", "burn_s", "chain", "chain_m", "chain_keep", "wet_bonus", "chill", "freeze_s", "shatter", "push_m", "push_s", "line", "stagger_s", "rubble"];
+            const EL_KEYS: [&str; 15] = [
+                "burn_dps",
+                "burn_s",
+                "chain",
+                "chain_m",
+                "chain_keep",
+                "wet_bonus",
+                "chill",
+                "freeze_s",
+                "shatter",
+                "push_m",
+                "push_s",
+                "line",
+                "stagger_s",
+                "rubble",
+                "ward_roots",
+            ];
             let mut keys = vec!["cost", "range_m", "cooldown_s", "damage", "projectile_mps", "splash_m", "slow", "slow_s"];
             if elements.on {
                 keys.extend(EL_KEYS);
@@ -788,8 +870,8 @@ fn check_tier(to: &Obj, attack: Attack, tier: &Tier) -> Result<(), DataError> {
             }
         }
         _ => {
-            if tier.damage == 0 && tier.slow == 0 && el.chill == 0 && el.burn == 0 {
-                return Err(to.err("damage", ErrorCode::Invalid, "a tier must deal damage or slow"));
+            if tier.damage == 0 && tier.slow == 0 && el.chill == 0 && el.burn == 0 && !el.ward_roots {
+                return Err(to.err("damage", ErrorCode::Invalid, "a tier must deal damage, slow or ward roots"));
             }
         }
     }
@@ -830,14 +912,36 @@ fn parse_tier_el(to: &Obj) -> Result<TierEl, DataError> {
         stagger_ticks: ticks(to.num_or("stagger_s", 0.0, 0.0, 10.0)?),
         rubble_hp: rubble.0,
         rubble_ticks: rubble.1,
+        ward_roots: to.bool_or("ward_roots", false)?,
     })
 }
 
 /// `stones.json` `elements`: the elements' rules and the cells that burn.
 fn parse_elements(o: &Obj, map: &Map) -> Result<(Elements, Vec<CellId>), DataError> {
-    o.only(&["notes", "spread_s", "mob_reach_m", "cell_reach_m", "cell_heat", "cell_burn_s", "catch_dps", "catch_s", "wet_s", "lean", "gust_s", "chill_fade_s", "shove_fade", "fuel"])?;
+    o.only(&[
+        "notes",
+        "spread_s",
+        "mob_reach_m",
+        "cell_reach_m",
+        "cell_heat",
+        "cell_burn_s",
+        "catch_dps",
+        "catch_s",
+        "wet_s",
+        "lean",
+        "gust_s",
+        "chill_fade_s",
+        "shove_fade",
+        "roots_burn",
+        "root_burn_s",
+        "root_regrow_s",
+        "fuel",
+    ])?;
     let spread_ticks = ticks(o.num("spread_s", 0.1, 10.0)?).max(1);
     let fade = ticks(o.num("chill_fade_s", 0.5, 60.0)?).max(1);
+    let roots_burn = o.bool_or("roots_burn", false)?;
+    let root_burn_ticks = ticks(o.num_or("root_burn_s", 6.0, 0.1, 600.0)?).max(1);
+    let root_regrow_ticks = ticks(o.num_or("root_regrow_s", 15.0, 0.1, 600.0)?).max(1);
     let el = Elements {
         on: true,
         spread_ticks,
@@ -855,6 +959,9 @@ fn parse_elements(o: &Obj, map: &Map) -> Result<(Elements, Vec<CellId>), DataErr
         // proving sweep's stall), so a file that leaves it out gets the proving ground's 0.25;
         // at 1 an enemy feels only its first shove.
         shove_fade: permille(o.num_or("shove_fade", 0.25, 0.05, 1.0)?),
+        roots_burn,
+        root_burn_ticks,
+        root_regrow_ticks,
     };
     let mut fuel = Vec::new();
     for (i, f) in o.arr("fuel")?.iter().enumerate() {
@@ -1280,16 +1387,30 @@ fn hash_of(c: &Content, props: bool) -> u64 {
                 h.write_u32(b.fuse);
             }
         }
+        // Only hashed when active, so Map 1 and the proving ground keep their exact content hashes.
+        if e.roots_burn {
+            h.write_str("roots_burn");
+            h.write_u32(e.root_burn_ticks);
+            h.write_u32(e.root_regrow_ticks);
+        }
+        if c.stones.iter().any(|s| s.tiers.iter().any(|t| t.el.ward_roots)) {
+            h.write_str("ward_roots");
+            for s in &c.stones {
+                for t in &s.tiers {
+                    h.write_bool(t.el.ward_roots);
+                }
+            }
+        }
     }
     h.finish()
 }
 
-/// `"from"`: `"gorges"`, `"cliffs"`, `"ground"` (both), `"air"`, a spawn name, or a list of names.
+/// `"from"`: `"gorges"`, `"cliffs"`, `"bottom"`, `"ground"` (all), `"air"`, a spawn name, or a list of names.
 fn spawn_points(go: &Obj, map: &Map, def: &EnemyDef) -> Result<Vec<SpawnPoint>, DataError> {
     let names: Vec<&str> = match go.req("from")? {
         Json::Str(s) => vec![s.as_str()],
         Json::Arr(a) => a.iter().map(|v| v.as_str().ok_or_else(|| go.err("from", ErrorCode::BadType, "expected spawn names"))).collect::<Result<_, _>>()?,
-        _ => return Err(go.err("from", ErrorCode::BadType, "expected a spawn name, a list of names, \"gorges\", \"cliffs\", \"ground\" or \"air\"")),
+        _ => return Err(go.err("from", ErrorCode::BadType, "expected a spawn name, a list of names, \"gorges\", \"cliffs\", \"bottom\", \"ground\" or \"air\"")),
     };
     if def.flies() {
         if names != ["air"] {
@@ -1299,10 +1420,11 @@ fn spawn_points(go: &Obj, map: &Map, def: &EnemyDef) -> Result<Vec<SpawnPoint>, 
     }
     let mut out = Vec::new();
     for n in names {
-        let pick = |f: &dyn Fn(bool) -> bool| map.spawns.iter().enumerate().filter(|(_, s)| f(s.climbers_only)).map(|(i, _)| SpawnPoint::Ground(i as u16)).collect::<Vec<_>>();
+        let pick = |f: &dyn Fn(&crate::map::Spawn) -> bool| map.spawns.iter().enumerate().filter(|(_, s)| f(s)).map(|(i, _)| SpawnPoint::Ground(i as u16)).collect::<Vec<_>>();
         match n {
-            "gorges" => out.extend(pick(&|c| !c)),
-            "cliffs" => out.extend(pick(&|c| c)),
+            "gorges" => out.extend(pick(&|s| !s.climbers_only)),
+            "cliffs" => out.extend(pick(&|s| map.cell(s.cell).face.is_cliff())),
+            "bottom" => out.extend(pick(&|s| map.cell(s.cell).face.is_bottom())),
             "ground" => out.extend(pick(&|_| true)),
             "air" => return Err(go.err("from", ErrorCode::Invalid, format!("{} doesn't fly", def.id))),
             name => {
@@ -1313,7 +1435,9 @@ fn spawn_points(go: &Obj, map: &Map, def: &EnemyDef) -> Result<Vec<SpawnPoint>, 
     }
     if !def.climbs() {
         if let Some(SpawnPoint::Ground(i)) = out.iter().find(|p| matches!(p, SpawnPoint::Ground(i) if map.spawns[usize::from(*i)].climbers_only)) {
-            return Err(go.err("from", ErrorCode::Invalid, format!("{} can't climb, but {} is a cliff base", def.id, map.spawns[usize::from(*i)].name)));
+            let sp = &map.spawns[usize::from(*i)];
+            let where_is = if map.cell(sp.cell).face.is_bottom() { "is on the bottom face (requires climbing)" } else { "is a cliff base" };
+            return Err(go.err("from", ErrorCode::Invalid, format!("{} can't climb, but {} {where_is}", def.id, sp.name)));
         }
     }
     if out.is_empty() {
@@ -1490,5 +1614,71 @@ mod tests {
         assert_eq!(a.hash, b.hash);
         let c = with("waves.json", "\"start_dust\": 150", "\"start_dust\": 151").unwrap();
         assert_ne!(a.hash, c.hash);
+    }
+
+    #[test]
+    fn map_catalog_and_load_dir_support_map_json_and_theme_without_moving_hash() {
+        assert_eq!(MapCatalog::map_ids(), &[MAP_1]);
+        assert_eq!(MapCatalog::entries().len(), 1);
+        let m1 = MapCatalog::load_builtin("map_1").expect("map_1 registered");
+        assert_eq!(m1.hash, Content::builtin().hash);
+        assert_eq!(m1.theme.id, "map_1");
+        assert!(MapCatalog::load_builtin("no_such_map").is_none());
+
+        // Temporary directory with map.json + theme.json loads cleanly; theme never affects content_hash.
+        let dir = std::env::temp_dir().join(format!("sepulcra_load_dir_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("map.json"), SLAB_01_JSON).unwrap();
+        std::fs::write(dir.join("stones.json"), STONES_JSON).unwrap();
+        std::fs::write(dir.join("enemies.json"), ENEMIES_JSON).unwrap();
+        std::fs::write(dir.join("waves.json"), WAVES_JSON).unwrap();
+        let loaded_no_theme = Content::load_dir(&dir).expect("map.json accepted");
+        assert_eq!(loaded_no_theme.hash, m1.hash);
+        assert_eq!(loaded_no_theme.theme.id, "map_1");
+
+        let custom_theme = r##"{
+          "id": "custom_test", "name": "Custom", "subtitle": "Test", "story_beat": "", "music_set": "music/map1_set.json",
+          "sky": { "top": "#101010", "horizon": "#202020", "void": "#050505", "light_color": "#ffffff", "light_dir": [0, 1, 0], "light_intensity": 1.0 },
+          "ambient": { "color": "#202020", "intensity": 1.0 },
+          "fill": { "color": "#202020", "intensity": 0.2 },
+          "fog": { "color": "#202020", "start_y": -10.0, "end_y": -25.0, "density": 0.05 },
+          "grade": { "exposure": 1.0, "saturation": 1.0, "vibrance": 0.0, "bloom": 0.5 },
+          "slab": { "top": "#555555", "cliff_a": "#333333", "cliff_b": "#444444", "fissure": "#222222", "bottom": "#333333", "graveyard": "#aaaaaa", "chalk": "#dddddd", "root_normal": "#5a4632", "root_immune": "#3fe0d0", "root_burn": "#ff7a1f", "root_charred": "#1e1c1b", "has_grass": false },
+          "wall_recipe": "recipes/wall_segment.json", "tombstone_recipe": "recipes/tombstone.json", "fence_recipe": "recipes/graveyard_fence.json", "props_style": "custom",
+          "stones": {}, "creatures": {}
+        }"##;
+        std::fs::write(dir.join("theme.json"), custom_theme).unwrap();
+        let loaded_with_theme = Content::load_dir(&dir).expect("theme.json loaded");
+        assert_eq!(loaded_with_theme.hash, m1.hash, "theme.json must never change content_hash");
+        assert_eq!(loaded_with_theme.theme.id, "custom_test");
+        assert!(!loaded_with_theme.theme.slab.has_grass);
+
+        // Having both map.json and slab_01.json is refused loudly.
+        std::fs::write(dir.join("slab_01.json"), SLAB_01_JSON).unwrap();
+        let e = Content::load_dir(&dir).unwrap_err();
+        assert_eq!((e.file.as_str(), e.code), ("map.json", ErrorCode::Invalid));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roots_burn_and_ward_roots_hash_isolation() {
+        let base = Content::proving();
+        // Explicit roots_burn: false and ward_roots: false must leave proving hash identical.
+        let stones_false = PROVING_STONES_JSON
+            .replace("\"shove_fade\": 0.25,", "\"shove_fade\": 0.25, \"roots_burn\": false,")
+            .replace("\"slow_s\": 1.5 }", "\"slow_s\": 1.5, \"ward_roots\": false }");
+        let same = Content::from_texts(SLAB_01_JSON, &stones_false, PROVING_ENEMIES_JSON, PROVING_WAVES_JSON).unwrap();
+        assert_eq!(same.hash, base.hash, "disabled roots_burn/ward_roots must not change proving hash");
+
+        // Enabling roots_burn or ward_roots changes the content hash.
+        let stones_burn = PROVING_STONES_JSON.replace("\"shove_fade\": 0.25,", "\"shove_fade\": 0.25, \"roots_burn\": true, \"root_burn_s\": 6.0, \"root_regrow_s\": 15.0,");
+        let burn = Content::from_texts(SLAB_01_JSON, &stones_burn, PROVING_ENEMIES_JSON, PROVING_WAVES_JSON).unwrap();
+        assert_ne!(burn.hash, base.hash);
+        assert!(burn.rules.elements.roots_burn);
+
+        let stones_ward = PROVING_STONES_JSON.replacen("\"slow_s\": 1.5 }", "\"slow_s\": 1.5, \"ward_roots\": true }", 1);
+        let ward = Content::from_texts(SLAB_01_JSON, &stones_ward, PROVING_ENEMIES_JSON, PROVING_WAVES_JSON).unwrap();
+        assert_ne!(ward.hash, base.hash);
     }
 }

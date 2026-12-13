@@ -173,6 +173,17 @@ impl<'a> Obj<'a> {
         self.req(key)?.as_str().ok_or_else(|| self.err(key, ErrorCode::BadType, "expected a string"))
     }
 
+    pub fn bool(&self, key: &str) -> Result<bool, DataError> {
+        self.req(key)?.as_bool().ok_or_else(|| self.err(key, ErrorCode::BadType, "expected true or false"))
+    }
+
+    pub fn bool_or(&self, key: &str, default: bool) -> Result<bool, DataError> {
+        if self.get(key).is_none() {
+            return Ok(default);
+        }
+        self.bool(key)
+    }
+
     pub fn arr(&self, key: &str) -> Result<&'a [Json], DataError> {
         self.req(key)?.as_array().ok_or_else(|| self.err(key, ErrorCode::BadType, "expected an array"))
     }

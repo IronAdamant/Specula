@@ -527,3 +527,152 @@ fn prop_data_errors_name_the_field() {
     assert_eq!(e.code, "content_changed");
     assert!(e.message.contains("before this map's props"), "{e}");
 }
+
+// ---- 6-face cube (Face::Bottom) gameplay tests ----
+
+const CUBE_MAP: &str = r####"{
+  "name": "Cube Integration",
+  "cell_m": 2.0,
+  "cliff_row_m": 2.5,
+  "top": [
+    "##.###",
+    "##.###",
+    "..G...",
+    "##.###",
+    "##.###",
+    "##S###"
+  ],
+  "cliffs": {
+    "north": ["--|---", "--|---", "--|---", "-#|---"],
+    "east":  ["--|---", "--|---", "--|---", "--|---"],
+    "south": ["--|---", "--|---", "--|---", "--|---"],
+    "west":  ["--|---", "--|---", "--|---", "--|---"]
+  },
+  "bottom": [
+    "##.###",
+    "##.###",
+    "..B...",
+    "##.###",
+    "##.###",
+    "##.###"
+  ],
+  "spawns": {
+    "top_south": "top:2,5",
+    "bot_mid": "bottom:2,2"
+  },
+  "air": { "altitude_m": 4.0, "margin_m": 2.0, "points": 8, "entries": [0, 4] }
+}"####;
+
+fn cube_content(groups: &str) -> Arc<Content> {
+    let waves = format!(r#"{{"start_dust": 2000, "tombstones": 10, "build_time_s": 0, "waves": [{{"duration_s": 600, "groups": [{groups}]}}]}}"#);
+    Arc::new(Content::from_texts(CUBE_MAP, STONES_JSON, ENEMIES_JSON, &waves).expect("6-face content"))
+}
+
+#[test]
+fn bottom_spawn_climbs_cliff_onto_top_and_walls_on_bottom_reroute() {
+    let c = cube_content(r#"{"enemy": "shambler", "count": 1, "from": "bottom"}"#);
+    assert!(c.run_bound().walk > 0);
+    // Walkers cannot spawn on bottom (requires climbing).
+    let walker_waves = r#"{"start_dust": 2000, "tombstones": 10, "build_time_s": 0, "waves": [{"duration_s": 600, "groups": [{"enemy": "runner", "count": 1, "from": "bottom"}]}]}"#;
+    let err = Content::from_texts(CUBE_MAP, STONES_JSON, ENEMIES_JSON, walker_waves).unwrap_err();
+    assert_eq!(err.code, sepulcra::ErrorCode::Invalid);
+
+    // Unwalled: shambler goes Bottom -> North cliff -> Top -> Graveyard (lowest tie-break id).
+    let mut s = State::new(c.clone(), 1);
+    let mut faces = Vec::new();
+    let ev = run_for(&mut s, 6000, |s, ev| {
+        if let Some(f) = s.enemies().first().and_then(|e| e.face(s.content())) {
+            if faces.last() != Some(&f) {
+                faces.push(f);
+            }
+        }
+        leaked(ev) > 0
+    });
+    assert_eq!(leaked(&ev), 1);
+    assert_eq!(faces, vec![Face::Bottom, Face::North, Face::Top]);
+
+    // Wall off bottom:2,1 (blocking North route) -> reroutes via West cliff (2 steps away vs 3 for East/South)!
+    let mut s = State::new(c.clone(), 1);
+    apply(&mut s, Command::PlaceWall { cell: cell(&c, "bottom:2,1") });
+    let mut faces = Vec::new();
+    let ev = run_for(&mut s, 6000, |s, ev| {
+        if let Some(f) = s.enemies().first().and_then(|e| e.face(s.content())) {
+            if faces.last() != Some(&f) {
+                faces.push(f);
+            }
+        }
+        leaked(ev) > 0
+    });
+    assert_eq!(leaked(&ev), 1);
+    assert_eq!(faces, vec![Face::Bottom, Face::West, Face::Top], "bottom wall reroutes climber to West cliff");
+
+    // Wall off both North (bottom:2,1) and West (bottom:1,2) -> reroutes to East cliff!
+    let mut s = State::new(c.clone(), 1);
+    apply(&mut s, Command::PlaceWall { cell: cell(&c, "bottom:2,1") });
+    apply(&mut s, Command::PlaceWall { cell: cell(&c, "bottom:1,2") });
+    let mut faces = Vec::new();
+    let ev = run_for(&mut s, 6000, |s, ev| {
+        if let Some(f) = s.enemies().first().and_then(|e| e.face(s.content())) {
+            if faces.last() != Some(&f) {
+                faces.push(f);
+            }
+        }
+        leaked(ev) > 0
+    });
+    assert_eq!(leaked(&ev), 1);
+    assert_eq!(faces, vec![Face::Bottom, Face::East, Face::Top], "two bottom walls reroute climber to East cliff");
+}
+
+#[test]
+fn bottom_stones_shoot_bottom_and_rim_cliffs_never_through_cube_core() {
+    // 1. Stone carved on Bottom shoots climber on Bottom, with muzzle below the slab (-depth - 1.5 m).
+    let c = cube_content(r#"{"enemy": "shambler", "count": 1, "from": "bottom"}"#);
+    let mut s = State::new(c.clone(), 1);
+    let bot_spot = cell(&c, "bottom:1,1");
+    apply(&mut s, Command::PlaceStone { cell: bot_spot, stone: c.stone_kind("warding").unwrap() });
+    let mut saw_bot_muzzle = false;
+    let ev = run_for(&mut s, 3000, |s, _| {
+        for p in s.projectiles() {
+            if p.origin.y == -c.map.depth_mm() - 1500 {
+                saw_bot_muzzle = true;
+            }
+        }
+        s.wave_stats()[0].cleared_at.is_some()
+    });
+    assert!(saw_bot_muzzle, "bottom stone muzzle must sit outside underside at y = -depth - 1.5 m");
+    assert!(ev.iter().any(|e| matches!(e, Event::Shot { stone, .. } if *stone == bot_spot)));
+
+    // 2. Bottom rim stone (bottom:1,0 is 1 m from North rim) reaches climber on North cliff;
+    //    Top stone (even with 50 m range!) NEVER reaches Bottom across the cube core!
+    let long_stones = STONES_JSON.replace("\"range_m\": 7.0", "\"range_m\": 50.0");
+    let waves = r#"{"start_dust": 2000, "tombstones": 10, "build_time_s": 0, "waves": [{"duration_s": 600, "groups": [{"enemy": "shambler", "count": 1, "from": "bottom"}]}]}"#;
+    let c_long = Arc::new(Content::from_texts(CUBE_MAP, &long_stones, ENEMIES_JSON, waves).unwrap());
+    let mut s = State::new(c_long.clone(), 1);
+    // Place stone in middle of Top (5 m from every rim, > 3 m edge_reach) with 50 m range:
+    // cannot hit climber while it is on Bottom (nor on North cliff far from rim).
+    let top_mid = cell(&c_long, "top:3,3");
+    apply(&mut s, Command::PlaceStone { cell: top_mid, stone: c_long.stone_kind("warding").unwrap() });
+    let mut shot_while_on_bottom = false;
+    run_for(&mut s, 600, |s, ev| {
+        let on_bottom = s.enemies().first().and_then(|e| e.face(s.content())) == Some(Face::Bottom);
+        if on_bottom && ev.iter().any(|e| matches!(e, Event::Shot { stone, .. } if *stone == top_mid)) {
+            shot_while_on_bottom = true;
+        }
+        !on_bottom && s.tick() > 2
+    });
+    assert!(!shot_while_on_bottom, "Top stone must never shoot Bottom through the cube core");
+
+    // 3. Cliff ledge on bottom row (north:1,3 is 1.25 m from Bottom rim <= 3 m) reaches onto Bottom!
+    let mut s = State::new(c.clone(), 1);
+    let ledge = cell(&c, "north:1,3");
+    apply(&mut s, Command::PlaceStone { cell: ledge, stone: c.stone_kind("warding").unwrap() });
+    let mut ledge_shot_on_bottom = false;
+    run_for(&mut s, 600, |s, ev| {
+        let on_bottom = s.enemies().first().and_then(|e| e.face(s.content())) == Some(Face::Bottom);
+        if on_bottom && ev.iter().any(|e| matches!(e, Event::Shot { stone, .. } if *stone == ledge)) {
+            ledge_shot_on_bottom = true;
+        }
+        ledge_shot_on_bottom
+    });
+    assert!(ledge_shot_on_bottom, "cliff bottom-row ledge must reach onto Face::Bottom");
+}

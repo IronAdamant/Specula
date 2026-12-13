@@ -9,10 +9,10 @@
 //!
 //! Flags: `--seed N` (default 1; the first seed of a sweep), `--layout NAME|FILE` (built-ins:
 //! centre, no_air, full_block, none, or `all` for each built-in in turn; default centre), `--waves N` (stop before wave N+1),
-//! `--sweep N` (N seeds, outcome stats), `--data DIR` (custom content files), `--ground proving` (the
-//! proving ground of the elemental stones, with its own layouts: baseline, fire, lightning, frost, wind,
-//! earth and their ten pairs such as fire_wind; DESIGN.md, "Elemental stones"), `--map` (print
-//! the slab), `--ascii` (print the final state), `--journal FILE` (write a self-checking replay
+//! `--sweep N` (N seeds, outcome stats), `--map ID` (built-in map id from `MapCatalog`, e.g. `map_1`; bare `--map` or `--print-map` prints the slab),
+//! `--data DIR` (custom content files), `--ground proving` (the proving ground of the elemental stones, with its own layouts: baseline, fire, lightning, frost, wind,
+//! earth and their ten pairs such as fire_wind; DESIGN.md, "Elemental stones"),
+//! `--ascii` (print the final state), `--journal FILE` (write a self-checking replay
 //! recording), `--replay FILE` (replay a recording and verify its final tick and hash).
 
 #![allow(clippy::disallowed_methods, reason = "a test and benchmark harness: wall-clock timings and parallel runs, each run deterministic on its own")]
@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use sepulcra::content::Content;
+use sepulcra::content::{Content, MapCatalog};
 use sepulcra::script::{run, sweep_lines, Recording, ReplayStatus, RunReport, Script};
 use sepulcra::sim::{Event, Outcome};
 use sepulcra::TICK_HZ;
@@ -59,16 +59,17 @@ struct Args {
     waves: Option<u16>,
     sweep: Option<u64>,
     data: Option<String>,
+    map_id: Option<String>,
     proving: bool,
-    map: bool,
+    print_map: bool,
     ascii: bool,
     journal: Option<String>,
     replay: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { seed: 1, layout: "centre".into(), waves: None, sweep: None, data: None, proving: false, map: false, ascii: false, journal: None, replay: None };
-    let mut it = std::env::args().skip(1);
+    let mut a = Args { seed: 1, layout: "centre".into(), waves: None, sweep: None, data: None, map_id: None, proving: false, print_map: false, ascii: false, journal: None, replay: None };
+    let mut it = std::env::args().skip(1).peekable();
     while let Some(flag) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match flag.as_str() {
@@ -79,15 +80,25 @@ fn parse_args() -> Result<Args, String> {
             "--data" => a.data = Some(val("--data")?),
             "--ground" => match val("--ground")?.as_str() {
                 "proving" => a.proving = true,
-                "slab_01" | "map1" => a.proving = false,
+                "slab_01" | "map1" | "map_1" => a.proving = false,
                 other => return Err(format!("--ground: {other:?} (proving or slab_01)")),
             },
             "--journal" => a.journal = Some(val("--journal")?),
             "--replay" => a.replay = Some(val("--replay")?),
-            "--map" => a.map = true,
+            "--map" => {
+                if it.peek().is_some_and(|next| !next.starts_with("--")) {
+                    a.map_id = it.next();
+                } else {
+                    a.print_map = true;
+                }
+            }
+            "--print-map" => a.print_map = true,
             "--ascii" => a.ascii = true,
             other => return Err(format!("unknown flag {other} (see the doc comment in examples/headless.rs)")),
         }
+    }
+    if a.map_id.is_some() && (a.data.is_some() || a.proving) {
+        return Err("use only one of --map <id>, --data DIR or --ground proving".into());
     }
     Ok(a)
 }
@@ -109,15 +120,16 @@ fn main() -> ExitCode {
 
 fn real_main() -> Result<(), String> {
     let args = parse_args()?;
-    let content = Arc::new(match &args.data {
-        Some(dir) => Content::load_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
-        None if args.proving => Content::proving(),
-        None => Content::builtin(),
+    let content = Arc::new(match (&args.data, &args.map_id) {
+        (Some(dir), _) => Content::load_dir(std::path::Path::new(dir)).map_err(|e| e.to_string())?,
+        (None, Some(id)) => MapCatalog::load_builtin(id).ok_or_else(|| format!("unknown --map {id:?} (built-in maps: {})", MapCatalog::map_ids().join(", ")))?,
+        (None, None) if args.proving => Content::proving(),
+        (None, None) => Content::builtin(),
     });
     let layout = if args.proving && args.layout == "centre" { "baseline".to_owned() } else { args.layout.clone() };
     let layouts: &[(&str, &str)] = if args.proving { &PROVING } else { &LAYOUTS };
     let dir = if args.proving { "proving/layouts" } else { "layouts" };
-    if args.map {
+    if args.print_map {
         println!("{}", content.map.ascii());
     }
     if let Some(path) = &args.replay {
