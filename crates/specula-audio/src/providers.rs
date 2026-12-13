@@ -18,7 +18,6 @@ use crate::music_set::{is_safe_rel_path, MusicCue};
 use crate::sound::Sound;
 use crate::stream::{StreamSource, VorbisSource};
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -87,7 +86,7 @@ impl AudioAssets for DirAssets {
         for seg in rel_path.split('/') {
             full.push(seg);
         }
-        let file = match File::open(&full) {
+        let file = match std::fs::File::open(&full) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(AudioError::at(ErrorCode::Os, rel_path, format!("could not open `{rel_path}`: {e}"))),

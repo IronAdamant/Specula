@@ -514,7 +514,11 @@ fn stage_f_people_pass_homo_measure_body_proportions() {
                     mk.gauge = match mk.gauge {
                         homo::Gauge::Level(y) => homo::Gauge::Level(map_y(y)),
                         homo::Gauge::Most { lo, hi } => homo::Gauge::Most { lo: map_y(lo), hi: map_y(hi) },
+                        homo::Gauge::Hanging { lo, hi } => homo::Gauge::Hanging { lo: map_y(lo), hi: map_y(hi) },
                         homo::Gauge::Parting(from) => homo::Gauge::Parting(map_y(from)),
+                        homo::Gauge::MeshCrotch { y_lo, y_hi } => {
+                            homo::Gauge::MeshCrotch { y_lo: map_y(y_lo), y_hi: map_y(y_hi) }
+                        }
                         homo::Gauge::Across { at, axis, toward } => {
                             let mapped = if is_arm { map_arm_pt(at) } else { [at[0], map_y(at[1]), at[2]] };
                             homo::Gauge::Across { at: mapped, axis, toward }
@@ -522,6 +526,16 @@ fn stage_f_people_pass_homo_measure_body_proportions() {
                         homo::Gauge::Reach { from, dir } => {
                             let mapped = if is_arm { map_arm_pt(from) } else { [from[0], map_y(from[1]), from[2]] };
                             homo::Gauge::Reach { from: mapped, dir }
+                        }
+                        homo::Gauge::MeshArmSpan { from, min_x, y_lo, y_hip, leg_flare } => {
+                            let mapped = if is_arm { map_arm_pt(from) } else { [from[0], map_y(from[1]), from[2]] };
+                            homo::Gauge::MeshArmSpan {
+                                from: mapped,
+                                min_x: min_x * chest_s.max(waist_s).max(1.0),
+                                y_lo: map_y(y_lo),
+                                y_hip: map_y(y_hip),
+                                leg_flare,
+                            }
                         }
                         other => other,
                     };
