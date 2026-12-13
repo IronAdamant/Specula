@@ -388,6 +388,7 @@ struct MusicDirector {
 
 #[derive(Default)]
 struct VoiceDirector {
+    generation: u64,
     active_voice: Option<VoiceId>,
     envelopes: BTreeMap<String, ActiveLipFlap>,
     latest: Option<ActiveLipFlap>,
@@ -462,6 +463,9 @@ struct LazyMusicStream {
     inner: Option<Box<dyn StreamSource>>,
     cue_gain: f32,
     looping: bool,
+    loop_start: u64,
+    loop_end: Option<u64>,
+    src_frame: u64,
     failed: bool,
     scratch: Vec<f32>,
     in_buf: Vec<f32>,
@@ -473,6 +477,8 @@ impl LazyMusicStream {
     #[allow(dead_code)]
     fn resolved(name: String, cue: MusicCue, assets: Arc<dyn AudioAssets>, custom_provider: Option<Arc<dyn MusicSetProvider>>) -> LazyMusicStream {
         let looping = cue.looping;
+        let loop_start = cue.loop_start_frame.unwrap_or(0);
+        let loop_end = cue.loop_end_frame.filter(|&e| e > loop_start);
         LazyMusicStream {
             name,
             target: LazyMusicTarget::Resolved { cue, assets },
@@ -480,6 +486,9 @@ impl LazyMusicStream {
             inner: None,
             cue_gain: 1.0,
             looping,
+            loop_start,
+            loop_end,
+            src_frame: 0,
             failed: false,
             scratch: Vec::new(),
             in_buf: Vec::new(),
@@ -506,6 +515,9 @@ impl LazyMusicStream {
             inner: None,
             cue_gain: 1.0,
             looping: false,
+            loop_start: 0,
+            loop_end: None,
+            src_frame: 0,
             failed: false,
             scratch: Vec::new(),
             in_buf: Vec::new(),
@@ -518,11 +530,15 @@ impl LazyMusicStream {
         if self.failed || self.inner.is_some() {
             return Ok(());
         }
+        let mut explicit_loop_points = false;
         let opened = match &self.target {
-            LazyMusicTarget::Resolved { cue, assets } => match &self.custom_provider {
-                Some(p) => p.open_cue(cue),
-                None => DefaultMusicSetProvider::new(Arc::clone(assets)).open_cue(cue),
-            },
+            LazyMusicTarget::Resolved { cue, assets } => {
+                explicit_loop_points = cue.loop_start_frame.is_some() || cue.loop_end_frame.is_some();
+                match &self.custom_provider {
+                    Some(p) => p.open_cue(cue),
+                    None => DefaultMusicSetProvider::new(Arc::clone(assets)).open_cue(cue),
+                }
+            }
             LazyMusicTarget::Deferred { set_id, wanted_mood, by, snapshot, generation, music_state } => {
                 match resolve_music_set(set_id, snapshot) {
                     Err(e) => {
@@ -549,6 +565,9 @@ impl LazyMusicStream {
                         };
                         self.cue_gain = specula_audio::dsp::db_to_gain(f64::from(cue.gain_db)) as f32;
                         self.looping = cue.looping;
+                        self.loop_start = cue.loop_start_frame.unwrap_or(0);
+                        self.loop_end = cue.loop_end_frame.filter(|&e| e > self.loop_start);
+                        explicit_loop_points = cue.loop_start_frame.is_some() || cue.loop_end_frame.is_some();
                         let src_res = match &self.custom_provider {
                             Some(p) => p.open_cue(&cue),
                             None => DefaultMusicSetProvider::new(assets).open_cue(&cue),
@@ -572,6 +591,15 @@ impl LazyMusicStream {
         };
         match opened {
             Ok(src) => {
+                if self.looping && !explicit_loop_points {
+                    if let Some((s, e)) = src.loop_points() {
+                        if e > s {
+                            self.loop_start = s;
+                            self.loop_end = Some(e);
+                        }
+                    }
+                }
+                self.src_frame = 0;
                 self.inner = Some(src);
                 Ok(())
             }
@@ -582,13 +610,54 @@ impl LazyMusicStream {
         }
     }
 
-    fn read_inner(src: &mut dyn StreamSource, buf: &mut [f32], looping: bool) -> Result<usize, AudioError> {
-        let n = src.read(buf)?;
-        if n > 0 || !looping {
-            return Ok(n);
+    fn read_inner(
+        src: &mut dyn StreamSource,
+        buf: &mut [f32],
+        ch: usize,
+        looping: bool,
+        loop_start: u64,
+        loop_end: Option<u64>,
+        src_frame: &mut u64,
+    ) -> Result<usize, AudioError> {
+        let ch = ch.max(1);
+        let want = buf.len() / ch;
+        if want == 0 {
+            return Ok(0);
         }
-        src.seek(0)?;
-        src.read(buf)
+        if looping {
+            if let Some(end) = loop_end.filter(|&e| e > loop_start) {
+                if *src_frame >= end {
+                    src.seek(loop_start)?;
+                    *src_frame = loop_start;
+                }
+                let avail = (end - *src_frame) as usize;
+                let take = want.min(avail);
+                let n = src.read(&mut buf[..take * ch])?.min(take);
+                if n > 0 {
+                    *src_frame += n as u64;
+                    return Ok(n);
+                }
+                src.seek(loop_start)?;
+                *src_frame = loop_start;
+                let retry_take = want.min((end - loop_start) as usize);
+                let n2 = src.read(&mut buf[..retry_take * ch])?.min(retry_take);
+                *src_frame += n2 as u64;
+                return Ok(n2);
+            }
+            let n = src.read(&mut buf[..want * ch])?.min(want);
+            if n > 0 {
+                *src_frame += n as u64;
+                return Ok(n);
+            }
+            src.seek(loop_start)?;
+            *src_frame = loop_start;
+            let n2 = src.read(&mut buf[..want * ch])?.min(want);
+            *src_frame += n2 as u64;
+            return Ok(n2);
+        }
+        let n = src.read(&mut buf[..want * ch])?.min(want);
+        *src_frame += n as u64;
+        Ok(n)
     }
 
     fn apply_gain(&self, samples: &mut [f32]) {
@@ -617,6 +686,8 @@ impl StreamSource for LazyMusicStream {
         }
         self.ensure_open()?;
         let looping = self.looping;
+        let loop_start = self.loop_start;
+        let loop_end = self.loop_end;
         let Some(src) = self.inner.as_mut() else {
             return Ok(0);
         };
@@ -624,12 +695,12 @@ impl StreamSource for LazyMusicStream {
         let src_ch = src.channels();
         if src_rate == LAZY_STREAM_RATE {
             if src_ch == 2 {
-                let n = Self::read_inner(src.as_mut(), out, looping)?;
+                let n = Self::read_inner(src.as_mut(), out, 2, looping, loop_start, loop_end, &mut self.src_frame)?;
                 self.apply_gain(&mut out[..n.min(want) * 2]);
                 return Ok(n.min(want));
             }
             self.scratch.resize(want, 0.0);
-            let n = Self::read_inner(src.as_mut(), &mut self.scratch[..want], looping)?.min(want);
+            let n = Self::read_inner(src.as_mut(), &mut self.scratch[..want], 1, looping, loop_start, loop_end, &mut self.src_frame)?.min(want);
             for (dst, &s) in out.as_chunks_mut::<2>().0.iter_mut().zip(&self.scratch[..n]) {
                 *dst = [s, s];
             }
@@ -653,7 +724,7 @@ impl StreamSource for LazyMusicStream {
                 }
                 let chunk = 1024usize;
                 self.scratch.resize(chunk * src_ch, 0.0);
-                let n = Self::read_inner(src.as_mut(), &mut self.scratch[..chunk * src_ch], looping)?.min(chunk);
+                let n = Self::read_inner(src.as_mut(), &mut self.scratch[..chunk * src_ch], src_ch, looping, loop_start, loop_end, &mut self.src_frame)?.min(chunk);
                 if n == 0 {
                     self.in_eof = true;
                     continue;
@@ -692,6 +763,7 @@ impl StreamSource for LazyMusicStream {
                 ((frame as f64) * f64::from(src.rate()) / f64::from(LAZY_STREAM_RATE)) as u64
             };
             src.seek(scaled)?;
+            self.src_frame = scaled;
         }
         Ok(())
     }
@@ -711,6 +783,7 @@ struct LazyVoiceStream {
     snapshot: Arc<ProjectAudioSnapshot>,
     custom_provider: Option<Arc<dyn VoiceProvider>>,
     voice_state: Arc<Mutex<VoiceDirector>>,
+    generation: u64,
     started_s: f64,
     pcm: Vec<f32>,
     pos: usize,
@@ -720,6 +793,9 @@ struct LazyVoiceStream {
 impl LazyVoiceStream {
     fn resolve_on_worker(&mut self) -> Result<(), AudioError> {
         self.resolved = true;
+        if lock(&self.voice_state).generation != self.generation {
+            return Ok(());
+        }
         let mut req = self.req.clone();
         if req.profile.is_none() {
             if let Some(p) = self.voice_preset.as_deref().and_then(resolve_babble_profile) {
@@ -763,14 +839,21 @@ impl LazyVoiceStream {
             VoiceSourceKind::Babble => "babble",
             VoiceSourceKind::External => "external",
         };
-        lock(&self.voice_state).record_envelope(ActiveLipFlap {
-            speaker_id: req.speaker_id.clone(),
-            line_id: req.line_id.clone(),
-            source: source_name,
-            provider_id: clip.provider_id.clone(),
-            started_s: self.started_s,
-            envelope: clip.envelope.clone(),
-        });
+        {
+            let mut v = lock(&self.voice_state);
+            if v.generation != self.generation {
+                // Preempted by a newer caption or `stop_voice` while resolving off-thread (`R2-M4`).
+                return Ok(());
+            }
+            v.record_envelope(ActiveLipFlap {
+                speaker_id: req.speaker_id.clone(),
+                line_id: req.line_id.clone(),
+                source: source_name,
+                provider_id: clip.provider_id.clone(),
+                started_s: self.started_s,
+                envelope: clip.envelope.clone(),
+            });
+        }
         let gain = clip.linear_gain();
         let ch = clip.sound.channels().max(1) as usize;
         let src_rate = clip.sound.rate().max(1);
@@ -1326,8 +1409,9 @@ impl AudioService {
 
         if lazy {
             // Engine-thread shell path: never parse `music_sets/*.json` synchronously on the engine
-            // thread. Defer manifest parsing, cue lookup, duck installation, and audio opening to
-            // `specula-audio-worker` inside `LazyMusicStream::ensure_open`.
+            // thread. Commit baseline state inside the FIRST lock BEFORE dispatching the worker
+            // stream (`R2-H4`), so a fast `LazyMusicStream::ensure_open()` can never have its
+            // `pending_ducks`, `last_error`, `manifest`, or fallback `active_mood` clobbered.
             let (prev_voice, generation, fade_s, resolved_mood_label) = {
                 let mut m = lock(&self.music);
                 m.generation = m.generation.wrapping_add(1);
@@ -1344,14 +1428,26 @@ impl AudioService {
                     .map(str::to_owned)
                     .or_else(|| m.manifest.as_ref().filter(|s| s.id == target_set).map(|s| s.default_mood.clone()))
                     .unwrap_or_else(|| "explore".to_owned());
-                (m.voice, m.generation, fade, mood_label)
+                let prev = m.voice.take();
+                m.handle = None;
+                if m.active_set.as_deref() != Some(target_set.as_str()) {
+                    m.manifest = None;
+                    m.source = None;
+                    m.ducks_applied = 0;
+                }
+                m.active_set = Some(target_set.clone());
+                m.active_mood = Some(mood_label.clone());
+                m.shell_owned = true;
+                m.pending_ducks = None;
+                m.last_error = None;
+                (prev, m.generation, fade, mood_label)
             };
             let stream_name = format!("music_set:{target_set}:{resolved_mood_label}");
             let params = StreamParams { bus: Bus::Music, gain: 1.0, pan: 0.0, fade_in_s: fade_s, looping: false, loop_start: 0, loop_end: None, start_at: 0 };
             let (voice, handle) = if self.enabled() {
                 let source: Box<dyn StreamSource> = Box::new(LazyMusicStream::deferred(
                     stream_name,
-                    target_set.clone(),
+                    target_set,
                     mood.map(str::to_owned),
                     by.to_owned(),
                     snapshot,
@@ -1367,18 +1463,8 @@ impl AudioService {
             {
                 let mut m = lock(&self.music);
                 if m.generation == generation {
-                    if m.active_set.as_deref() != Some(target_set.as_str()) {
-                        m.manifest = None;
-                        m.source = None;
-                        m.ducks_applied = 0;
-                    }
-                    m.active_set = Some(target_set);
-                    m.active_mood = Some(resolved_mood_label);
                     m.voice = voice;
                     m.handle = handle;
-                    m.shell_owned = true;
-                    m.pending_ducks = None;
-                    m.last_error = None;
                 }
             }
             return Ok(self.music_set_state_json());
@@ -1579,10 +1665,12 @@ impl AudioService {
     /// decoding/synthesis and lip-flap envelope extraction. Never parses multi-MiB JSON on the
     /// engine thread. Returns `true` if a voiced stream was queued.
     pub fn speak_caption(&self, by: &str, req: VoiceRequest, voice_preset: Option<String>) -> bool {
-        let prev = {
+        let (prev, generation) = {
             let mut v = lock(&self.voice);
+            v.generation = v.generation.wrapping_add(1);
             v.latest = None;
-            v.active_voice.take()
+            v.envelopes.clear();
+            (v.active_voice.take(), v.generation)
         };
         if let Some(v) = prev {
             self.stop(v, 0.03);
@@ -1607,6 +1695,7 @@ impl AudioService {
             snapshot,
             custom_provider: custom_voice,
             voice_state: Arc::clone(&self.voice),
+            generation,
             started_s: self.clock_s(),
             pcm: Vec::new(),
             pos: 0,
@@ -1615,8 +1704,15 @@ impl AudioService {
         let params = StreamParams { bus: Bus::Voice, gain: 1.0, pan: 0.0, fade_in_s: 0.0, looping: false, loop_start: 0, loop_end: None, start_at: 0 };
         match self.play_stream(by, Box::new(lazy), params) {
             Ok((id, _)) => {
-                lock(&self.voice).active_voice = Some(id);
-                true
+                let mut v = lock(&self.voice);
+                if v.generation == generation {
+                    v.active_voice = Some(id);
+                    true
+                } else {
+                    drop(v);
+                    self.stop(id, 0.0);
+                    false
+                }
             }
             Err(e) => {
                 specula_core::trace_event!(&specula_audio::TRACE, Warn, "voice.play_failed", error = e.to_string());
@@ -1629,6 +1725,7 @@ impl AudioService {
     pub fn stop_voice(&self, fade_s: f32) {
         let prev = {
             let mut v = lock(&self.voice);
+            v.generation = v.generation.wrapping_add(1);
             v.latest = None;
             v.envelopes.clear();
             v.active_voice.take()
@@ -2020,5 +2117,139 @@ mod tests {
         );
         assert_eq!(s.lip_flap_status_json().get("speaker").and_then(Json::as_str), Some("warden"));
         assert_eq!(s.lip_flap_status_json().get("source").and_then(Json::as_str), Some("babble"));
+    }
+
+    #[test]
+    fn lazy_music_preserves_worker_state_and_loop_points_and_voice_clears_stale_envelopes() {
+        // R2-H4(a): Even on Mode::Null where specula-audio-worker can finish `ensure_open()`
+        // immediately after `self.crossfade(...)`, `music_set_play(..., lazy=true)` must NOT
+        // clobber `pending_ducks`, `last_error`, or fallback `active_mood`.
+        let s = AudioService::start(Mode::Null);
+        s.music_set_play("shell", Some("fantasy_acoustic"), Some("nonexistent_mood"), Some(0.1), None, true).unwrap();
+        let wait_start = std::time::Instant::now();
+        while lock(&s.music).manifest.is_none() {
+            assert!(wait_start.elapsed() < specula_core::HANG_BOUND, "worker did not open fantasy_acoustic");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        {
+            let m = lock(&s.music);
+            assert_eq!(m.active_mood.as_deref(), Some("explore"), "fallback default_mood must survive");
+            assert!(m.pending_ducks.is_some(), "pending_ducks written by worker must not be clobbered");
+            assert_eq!(m.ducks_applied, 2);
+            assert!(m.last_error.is_none());
+        }
+        // Invalid music set records `last_error` without being wiped by the calling thread.
+        s.music_set_play("shell", Some("missing_music_set"), Some("explore"), Some(0.1), None, true).unwrap();
+        let err_wait = std::time::Instant::now();
+        while lock(&s.music).last_error.is_none() {
+            assert!(err_wait.elapsed() < specula_core::HANG_BOUND, "worker error was clobbered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(s.music_set_state_json().get("error").is_some());
+
+        // R2-H4(b): `LazyMusicStream` honors `cue.loop_start_frame` and `cue.loop_end_frame`.
+        struct RampSource {
+            pos: u64,
+            len: u64,
+        }
+        impl StreamSource for RampSource {
+            fn name(&self) -> &str {
+                "ramp"
+            }
+            fn rate(&self) -> u32 {
+                LAZY_STREAM_RATE
+            }
+            fn channels(&self) -> usize {
+                1
+            }
+            fn read(&mut self, out: &mut [f32]) -> Result<usize, AudioError> {
+                let mut n = 0usize;
+                for slot in out.iter_mut() {
+                    if self.pos >= self.len {
+                        break;
+                    }
+                    *slot = self.pos as f32;
+                    self.pos += 1;
+                    n += 1;
+                }
+                Ok(n)
+            }
+            fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
+                self.pos = frame.min(self.len);
+                Ok(())
+            }
+            fn total_frames(&self) -> Option<u64> {
+                Some(self.len)
+            }
+        }
+        struct RampProvider;
+        impl MusicSetProvider for RampProvider {
+            fn name(&self) -> &str {
+                "ramp"
+            }
+            fn open_cue(&self, _cue: &MusicCue) -> Result<Box<dyn StreamSource>, AudioError> {
+                Ok(Box::new(RampSource { pos: 0, len: 20 }))
+            }
+        }
+        let cue = MusicCue {
+            mood: "explore".into(),
+            source: "music/loop.ogg".into(),
+            looping: true,
+            crossfade_s: None,
+            gain_db: 0.0,
+            loop_start_frame: Some(4),
+            loop_end_frame: Some(8),
+            next_mood: None,
+        };
+        let mut lazy = LazyMusicStream::resolved(
+            "loop_test".into(),
+            cue,
+            Arc::new(specula_audio::providers::MemoryAssets::new()),
+            Some(Arc::new(RampProvider)),
+        );
+        // First read reaches loop_end_frame (8): frames 0..8; next reads wrap to [4, 5, 6, 7]!
+        let mut got = Vec::new();
+        let mut tmp = vec![0.0f32; 8 * 2];
+        while got.len() < 16 {
+            let n = lazy.read(&mut tmp).unwrap();
+            assert!(n > 0);
+            for i in 0..n {
+                got.push(tmp[i * 2] as u64);
+            }
+        }
+        assert_eq!(got, vec![0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7]);
+
+        // R2-M4: Interrupting a voiced speaker with an unvoiced caption immediately clears
+        // `v.envelopes`, and a preempted `LazyVoiceStream` cannot record a stale envelope.
+        let m = manual();
+        let voiced = VoiceRequest::new("warden", "l.1", "Stand ready along the northern gate!");
+        assert!(m.speak_caption("shell", voiced, Some("gruff_baritone".into())));
+        run(&m, 0.12);
+        assert!(m.sample_lip_flap("warden") > 0.0 || m.lip_flap_status_json().get("active") == Some(&Json::Bool(true)));
+        // Interrupt with an unvoiced caption (returns false) -> warden's stale envelope must be gone!
+        assert!(!m.speak_caption("shell", VoiceRequest::new("silent", "l.2", "Quiet."), None));
+        assert_eq!(m.sample_lip_flap("warden"), 0.0);
+        assert_eq!(m.lip_flap_status_json().get("active"), Some(&Json::Bool(false)));
+
+        // Preempted generation guard: simulate a late `LazyVoiceStream` resolving after `stop_voice`.
+        let stale_gen = lock(&m.voice).generation;
+        let mut stale_stream = LazyVoiceStream {
+            name: "stale".into(),
+            req: VoiceRequest::new("warden", "l.stale", "Should never publish."),
+            voice_preset: Some("gruff_baritone".into()),
+            snapshot: m.project_snapshot(),
+            custom_provider: None,
+            voice_state: Arc::clone(&m.voice),
+            generation: stale_gen,
+            started_s: m.clock_s(),
+            pcm: Vec::new(),
+            pos: 0,
+            resolved: false,
+        };
+        m.stop_voice(0.0); // bumps generation!
+        let mut out = vec![0.0f32; 64];
+        assert_eq!(stale_stream.read(&mut out).unwrap(), 0);
+        assert_eq!(m.sample_lip_flap("warden"), 0.0);
+        assert_eq!(m.lip_flap_status_json().get("active"), Some(&Json::Bool(false)));
     }
 }

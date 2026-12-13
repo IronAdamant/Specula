@@ -39,7 +39,7 @@
 use crate::draw::Specimen;
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, Writing};
+use crate::write::{m, shade_hex, Writing};
 use specula_core::{dmath, Json};
 
 pub struct Tree;
@@ -209,7 +209,7 @@ impl Plan for Tree {
             g.push(("leaves", Json::obj([("cards", Json::from(sprays(s.get("leaf_cards")))), ("size", m(v("leaf_card")))])));
             let bark = w.material("bark")?;
             g.push(("materials", Json::obj([("bark", Json::from(bark))])));
-            w.texture("leafage", mask(s.option("foliage")));
+            w.texture("leafage", mask_with_color(s.option("foliage"), w.color_override("leaf")));
             w.generated("tree", "leaf", Json::obj(g), vec![("texture", Json::from("leafage")), ("uv_scale", m(LEAVES_A_REPEAT * v("leaf_size")))])?;
         } else {
             w.generated("tree", "bark", Json::obj(g), Vec::new())?;
@@ -228,10 +228,23 @@ impl Plan for Tree {
 /// needles as fine bent stripes broken into lengths. The outline is the engine's own simple
 /// one, not the shape library's leaf form: the modeller's texture graphs take no plane figure.
 pub fn mask(foliage: &str) -> Json {
+    mask_with_color(foliage, None)
+}
+
+fn mask_with_color(foliage: &str, leaf_override: Option<&str>) -> Json {
     let node = |pairs: Vec<(&str, Json)>| Json::obj(pairs);
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
     let pts = |p: &[[f64; 2]]| Json::arr(p.iter().map(|[a, b]| Json::arr([num(*a), num(*b)])));
+    let stops = |default_lo: &str, default_hi: &str| -> Json {
+        match leaf_override {
+            None => Json::arr([Json::arr([num(0.0), s(default_lo)]), Json::arr([num(1.0), s(default_hi)])]),
+            Some(c) => Json::arr([
+                Json::arr([num(0.0), Json::from(shade_hex(c, -0.25))]),
+                Json::arr([num(1.0), Json::from(shade_hex(c, 0.18))]),
+            ]),
+        }
+    };
     let nodes = if foliage == "needles" {
         let mut stripes = Vec::new();
         for k in 0..=12 {
@@ -246,7 +259,7 @@ pub fn mask(foliage: &str) -> Json {
             ("lengths", node(vec![("op", s("curve")), ("in", s("breaks")), ("points", pts(&[[0.0, 0.0], [0.3, 0.0], [0.4, 1.0], [1.0, 1.0]]))])),
             ("needles", node(vec![("op", s("blend")), ("a", s("lines")), ("b", s("lengths")), ("mode", s("multiply"))])),
             ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
-            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#2f4a2a")]), Json::arr([num(1.0), s("#56703c")])]))])),
+            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", stops("#2f4a2a", "#56703c"))])),
         ])
     } else if foliage == "fronds" {
         let mut ribs = Vec::new();
@@ -265,7 +278,7 @@ pub fn mask(foliage: &str) -> Json {
             ("feathers", node(vec![("op", s("blend")), ("a", s("leaflets")), ("b", s("tuft")), ("mode", s("multiply"))])),
             ("fronds", node(vec![("op", s("blend")), ("a", s("feathers")), ("b", s("spine")), ("mode", s("max"))])),
             ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
-            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#3c6424")]), Json::arr([num(1.0), s("#7ea23c")])]))])),
+            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", stops("#3c6424", "#7ea23c"))])),
         ])
     } else {
         Json::obj([
@@ -274,7 +287,7 @@ pub fn mask(foliage: &str) -> Json {
             ("bent", node(vec![("op", s("warp")), ("in", s("cells")), ("by", s("wobble")), ("amount", num(0.04))])),
             ("leaves", node(vec![("op", s("curve")), ("in", s("bent")), ("points", pts(&[[0.0, 1.0], [0.4, 1.0], [0.48, 0.0], [1.0, 0.0]]))])),
             ("tone", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(8.0)), ("octaves", num(2.0))])),
-            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", Json::arr([Json::arr([num(0.0), s("#3f6a2e")]), Json::arr([num(1.0), s("#7aa04a")])]))])),
+            ("colour", node(vec![("op", s("gradient_map")), ("in", s("tone")), ("stops", stops("#3f6a2e", "#7aa04a"))])),
         ])
     };
     let opacity = match foliage {

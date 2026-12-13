@@ -59,9 +59,13 @@ fn watched_event(name: &str) -> bool {
             | "quaestio_completed"
             | "fama_changed"
             | "fama_initialized"
+            | "gradus_initialized"
             | "gradus_leveled"
             | "gradus_stat_changed"
             | "inventarium_changed"
+            | "colloquium_node"
+            | "colloquium_choice"
+            | "colloquium_ended"
             | "fabula_beat"
             | "fabula_choice"
             | "fabula_line"
@@ -105,9 +109,13 @@ impl Module for Fabula {
                     | "quaestio_completed"
                     | "fama_changed"
                     | "fama_initialized"
+                    | "gradus_initialized"
                     | "gradus_leveled"
                     | "gradus_stat_changed"
                     | "inventarium_changed"
+                    | "colloquium_node"
+                    | "colloquium_choice"
+                    | "colloquium_ended"
                     | "fabula_beat"
                     | "fabula_choice"
                     | "fabula_line"
@@ -128,7 +136,15 @@ impl Module for Fabula {
                             cx.emit("fabula_refused", Value::map().with("event", "quaestio_started").with("code", err.code.as_str()).with("message", short(&err.message)))?;
                         }
                     },
-                    "quaestio_completed" | "fama_changed" | "fama_initialized" | "gradus_leveled" | "gradus_stat_changed" => {
+                    "quaestio_completed"
+                    | "fama_changed"
+                    | "fama_initialized"
+                    | "gradus_initialized"
+                    | "gradus_leveled"
+                    | "gradus_stat_changed"
+                    | "colloquium_node"
+                    | "colloquium_choice"
+                    | "colloquium_ended" => {
                         let _ = refresh_choices_for_event(cx, &data, e.data.get("actor"));
                     }
                     "inventarium_changed" => {
@@ -211,6 +227,9 @@ fn handle_start(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> 
     if e.prop("reputation").is_null() {
         cx.emit("fama_init", Value::map().with("actor", actor.0))?;
     }
+    if e.prop("rpg").is_null() {
+        cx.emit("gradus_init", Value::map().with("actor", actor.0))?;
+    }
     // Jumping to a specific beat preserves existing story flags/vars if a run is active; starting
     // without an explicit beat (or after ending) begins a fresh run.
     let mut st = match StoryState::from_value(e.prop("story"), data)? {
@@ -228,6 +247,9 @@ fn handle_quest_started(cx: &mut Cx, data: &Data, ev: &Value) -> Result<bool, Sd
     let e = cx.entity(actor)?.ok_or_else(|| SdkError::new("not_found", "no actor"))?;
     if e.prop("reputation").is_null() {
         cx.emit("fama_init", Value::map().with("actor", actor.0))?;
+    }
+    if e.prop("rpg").is_null() {
+        cx.emit("gradus_init", Value::map().with("actor", actor.0))?;
     }
     let mut st = StoryState::from_value(e.prop("story"), data)?.unwrap_or_else(|| StoryState::fresh(data));
     if st.ended || st.beat == *target_beat {

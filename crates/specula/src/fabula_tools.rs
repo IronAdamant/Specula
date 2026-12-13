@@ -19,8 +19,9 @@ use specula_audio::music_set::{audit_music_set, MusicSet, MAX_CROSSFADE_S, SILEN
 use specula_audio::providers::{AudioAssets, DefaultMusicSetProvider};
 use specula_audio::starter_music::{starter_set, STARTER_SET_IDS};
 use specula_core::Json;
+use specula_fabula::voice::{collect_story_speech_lines, evaluate_speech, locale_specificity};
 use specula_fabula::{
-    evaluate_project_speech, validate_project, ExternalRefs, Problem, ProjectInput, ProjectReport, ProjectVoiceInput, Severity, SpeechReport, Story, VoicePack, MAX_STORY_FILES, MAX_VOICE_PACKS,
+    validate_project, ExternalRefs, Problem, ProjectInput, ProjectReport, ProjectVoiceInput, Severity, SpeechReport, Story, VoicePack, MAX_STORY_FILES, MAX_VOICE_PACKS,
 };
 use specula_protocol::{SessionInfo, ToolDef, ToolOutput};
 use std::collections::{BTreeMap, BTreeSet};
@@ -446,6 +447,13 @@ fn evaluate_voice_snapshot_scoped(
         }
     }
 
+    // Collect target lines FIRST so the 256-file decode budget is spent exclusively on packs
+    // matching `locale` and files referenced by target story / dialogue line keys (`R2-H2`).
+    let dialogue_lines = if include_dialogue { collect_dialogue_lines(extra_jsons, &mut extra_problems) } else { Vec::new() };
+    let story_refs: Vec<&Story> = parsed_stories.iter().collect();
+    let target_lines = collect_story_speech_lines(&story_refs, &dialogue_lines, None);
+    let needed_line_keys: BTreeSet<&str> = target_lines.iter().map(|(k, _)| k.as_str()).collect();
+
     // Index voice files by (pack_id, relative path) WITHOUT decoding any unreferenced files.
     let mut audio_by_pack: BTreeMap<&str, BTreeMap<&str, (&str, FileKind, &str)>> = BTreeMap::new();
     for (path, kind, text) in audio_entries {
@@ -454,10 +462,9 @@ fn evaluate_voice_snapshot_scoped(
         audio_by_pack.entry(pack_id).or_default().insert(rel, (path.as_str(), *kind, text.as_ref()));
     }
 
-    let mut files_decoded = 0usize;
-    let mut cap_warned = false;
-    let mut verified_packs: Vec<(VoicePack, BTreeSet<String>)> = Vec::new();
-
+    // Parse all packs first, validate non-matching-locale manifests without decoding audio, and
+    // rank locale-matching packs by BCP 47 specificity so exact locales decode first.
+    let mut matching_packs: Vec<(usize, &str, &str, Option<&str>, VoicePack)> = Vec::new();
     for (file, text) in voice_packs.iter().take(MAX_VOICE_PACKS) {
         match VoicePack::parse(file, text) {
             Err(ps) => extra_problems.extend(ps),
@@ -468,138 +475,161 @@ fn evaluate_voice_snapshot_scoped(
                     extra_problems.extend(pack.validate(file, None));
                     continue;
                 }
-                let manifest = specula_audio::providers::VoicePackManifest::parse(text).ok();
-                let pack_gain_db = manifest.as_ref().map_or(0.0, |m| m.gain_db);
-                let pack_files = dir.and_then(|d| audio_by_pack.get(d));
-
-                // Group mapped lines by relative audio path so each referenced file is decoded at
-                // most once while every mapped line is checked with its own trim & gain.
-                let mut lines_by_rel: BTreeMap<&str, Vec<(&str, specula_audio::providers::VoicePackLine)>> = BTreeMap::new();
-                for (line_key, rel) in &pack.lines {
-                    let cfg = manifest
-                        .as_ref()
-                        .and_then(|m| m.lines.get(line_key))
-                        .cloned()
-                        .unwrap_or_else(|| specula_audio::providers::VoicePackLine {
-                            file: rel.clone(),
-                            gain_db: 0.0,
-                            trim_start_s: None,
-                            trim_end_s: None,
-                        });
-                    lines_by_rel.entry(rel.as_str()).or_default().push((line_key.as_str(), cfg));
-                }
-
-                // `known_present`: files that exist in the project/store (for `missing_voice_file`).
-                // `verified_lines`: subset of `pack.lines` that actually passed per-line audio honesty.
-                let mut known_present: BTreeSet<String> = BTreeSet::new();
-                let mut verified_lines: BTreeMap<String, String> = BTreeMap::new();
-                let mut verified_present: BTreeSet<String> = BTreeSet::new();
-
-                for (rel, mapped_lines) in lines_by_rel {
-                    let Some(&(full_path, kind, ptr_text)) = pack_files.and_then(|m| m.get(rel)) else {
-                        // Genuinely missing from the project -> reported by `pack.validate`.
-                        continue;
-                    };
-                    let Some((blob_id, size)) = crate::blobs::parse_pointer(ptr_text) else {
-                        extra_problems.push(Problem::warning(full_path, "invalid_voice_pointer", "", "voice audio entry does not name a valid binary content blob"));
-                        known_present.insert(rel.to_owned());
-                        continue;
-                    };
-                    if size == 0 {
-                        extra_problems.push(Problem::warning(full_path, "empty_voice_file", "", "voice audio file is 0 bytes and cannot count as voiced"));
-                        known_present.insert(rel.to_owned());
-                        continue;
-                    }
-                    let Some(store) = content else {
-                        known_present.insert(rel.to_owned());
-                        verified_present.insert(rel.to_owned());
-                        for (line_key, _) in mapped_lines {
-                            verified_lines.insert(line_key.to_owned(), rel.to_owned());
-                        }
-                        continue;
-                    };
-                    if !store.has(blob_id) {
-                        extra_problems.push(Problem::warning(full_path, "missing_voice_blob", "", "voice audio blob is missing from the content store"));
-                        known_present.insert(rel.to_owned());
-                        continue;
-                    }
-                    known_present.insert(rel.to_owned());
-
-                    if files_decoded >= MAX_VOICE_VERIFY_FILES {
-                        if !cap_warned {
-                            cap_warned = true;
-                            extra_problems.push(Problem::warning(
-                                file,
-                                "voice_verify_limit",
-                                "lines",
-                                format!("voice_status decoded the maximum of {MAX_VOICE_VERIFY_FILES} unique audio files in one call; remaining files were not verified and cannot count as voiced"),
-                            ));
-                        }
-                        continue;
-                    }
-                    files_decoded += 1;
-
-                    let bytes = match store.get(blob_id) {
-                        Err(e) => {
-                            extra_problems.push(Problem::warning(full_path, "unreadable_voice_file", "", format!("voice audio file could not be read: {}", e.message)));
-                            continue;
-                        }
-                        Ok(b) => b,
-                    };
-                    if bytes.len() > specula_audio::providers::MAX_BINARY_ASSET_BYTES {
-                        extra_problems.push(Problem::warning(
-                            full_path,
-                            "corrupt_voice_file",
-                            "",
-                            format!("voice audio file exceeds {} byte cap", specula_audio::providers::MAX_BINARY_ASSET_BYTES),
-                        ));
-                        continue;
-                    }
-
-                    let max_needed_s = mapped_lines
-                        .iter()
-                        .map(|(_, cfg)| cfg.trim_end_s.unwrap_or_else(|| cfg.trim_start_s.unwrap_or(0.0) + VOICE_VERIFY_SECONDS))
-                        .fold(VOICE_VERIFY_SECONDS, f64::max)
-                        .clamp(VOICE_VERIFY_SECONDS, specula_audio::providers::MAX_VOICE_LINE_S);
-
-                    let decoded = match decode_voice_for_verify(kind, &bytes, max_needed_s) {
-                        Ok(d) => d,
-                        Err((code, msg)) => {
-                            extra_problems.push(Problem::warning(full_path, code, "", msg));
-                            continue;
-                        }
-                    };
-
-                    for (line_key, cfg) in mapped_lines {
-                        match verify_voice_line_pcm(line_key, decoded.0, decoded.1, &decoded.2, pack_gain_db, &cfg) {
-                            Ok(()) => {
-                                verified_lines.insert(line_key.to_owned(), rel.to_owned());
-                                verified_present.insert(rel.to_owned());
-                            }
-                            Err((code, msg)) => {
-                                extra_problems.push(Problem::warning(file, code, &format!("lines.{line_key}"), msg));
-                            }
-                        }
+                match locale_specificity(&pack.locale, locale) {
+                    Some(rank) => matching_packs.push((rank, file.as_str(), text.as_ref(), dir, pack)),
+                    None => {
+                        // Other locales do not cover `locale` and must never spend the decode budget.
+                        extra_problems.extend(pack.validate(file, None));
                     }
                 }
-
-                extra_problems.extend(pack.validate(file, Some(&known_present)));
-                let verified_pack = VoicePack {
-                    id: pack.id,
-                    locale: pack.locale,
-                    licence: pack.licence,
-                    source: pack.source,
-                    lines: verified_lines,
-                };
-                verified_packs.push((verified_pack, verified_present));
             }
         }
     }
+    matching_packs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.4.id.cmp(&b.4.id)));
 
-    let dialogue_lines = if include_dialogue { collect_dialogue_lines(extra_jsons, &mut extra_problems) } else { Vec::new() };
-    let story_refs: Vec<&Story> = parsed_stories.iter().collect();
+    let mut files_decoded = 0usize;
+    let mut cap_warned = false;
+    let mut verified_packs: Vec<(VoicePack, BTreeSet<String>)> = Vec::new();
+
+    for (_rank, file, text, dir, pack) in matching_packs {
+        let manifest = specula_audio::providers::VoicePackManifest::parse(text).ok();
+        let pack_gain_db = manifest.as_ref().map_or(0.0, |m| m.gain_db);
+        let pack_files = dir.and_then(|d| audio_by_pack.get(d));
+
+        // Group mapped lines by relative audio path so each referenced file is decoded at most
+        // once while every mapped line is checked with its own trim & gain.
+        let mut lines_by_rel: BTreeMap<&str, Vec<(&str, specula_audio::providers::VoicePackLine)>> = BTreeMap::new();
+        for (line_key, rel) in &pack.lines {
+            let cfg = manifest
+                .as_ref()
+                .and_then(|m| m.lines.get(line_key))
+                .cloned()
+                .unwrap_or_else(|| specula_audio::providers::VoicePackLine {
+                    file: rel.clone(),
+                    gain_db: 0.0,
+                    trim_start_s: None,
+                    trim_end_s: None,
+                });
+            lines_by_rel.entry(rel.as_str()).or_default().push((line_key.as_str(), cfg));
+        }
+
+        // `known_present`: files that exist in the project/store (for `missing_voice_file`).
+        // `verified_lines`: subset of `pack.lines` that actually passed per-line audio honesty.
+        let mut known_present: BTreeSet<String> = BTreeSet::new();
+        let mut verified_lines: BTreeMap<String, String> = BTreeMap::new();
+        let mut verified_present: BTreeSet<String> = BTreeSet::new();
+
+        for (rel, mapped_lines) in lines_by_rel {
+            let Some(&(full_path, kind, ptr_text)) = pack_files.and_then(|m| m.get(rel)) else {
+                // Genuinely missing from the project -> reported by `pack.validate`.
+                continue;
+            };
+            let needed_here: Vec<(&str, specula_audio::providers::VoicePackLine)> = mapped_lines
+                .into_iter()
+                .filter(|(line_key, _)| needed_line_keys.contains(*line_key))
+                .collect();
+            if needed_here.is_empty() {
+                // File exists for another story/chapter not targeted by this call: keep
+                // `known_present` accurate without decoding or spending the per-call budget.
+                known_present.insert(rel.to_owned());
+                continue;
+            }
+            let Some((blob_id, size)) = crate::blobs::parse_pointer(ptr_text) else {
+                extra_problems.push(Problem::warning(full_path, "invalid_voice_pointer", "", "voice audio entry does not name a valid binary content blob"));
+                known_present.insert(rel.to_owned());
+                continue;
+            };
+            if size == 0 {
+                extra_problems.push(Problem::warning(full_path, "empty_voice_file", "", "voice audio file is 0 bytes and cannot count as voiced"));
+                known_present.insert(rel.to_owned());
+                continue;
+            }
+            let Some(store) = content else {
+                known_present.insert(rel.to_owned());
+                verified_present.insert(rel.to_owned());
+                for (line_key, _) in needed_here {
+                    verified_lines.insert(line_key.to_owned(), rel.to_owned());
+                }
+                continue;
+            };
+            if !store.has(blob_id) {
+                extra_problems.push(Problem::warning(full_path, "missing_voice_blob", "", "voice audio blob is missing from the content store"));
+                known_present.insert(rel.to_owned());
+                continue;
+            }
+            known_present.insert(rel.to_owned());
+
+            if files_decoded >= MAX_VOICE_VERIFY_FILES {
+                if !cap_warned {
+                    cap_warned = true;
+                    extra_problems.push(Problem::warning(
+                        file,
+                        "voice_verify_limit",
+                        "lines",
+                        format!("voice_status decoded the maximum of {MAX_VOICE_VERIFY_FILES} unique audio files in one call; remaining files were not verified and cannot count as voiced"),
+                    ));
+                }
+                continue;
+            }
+            files_decoded += 1;
+
+            let bytes = match store.get(blob_id) {
+                Err(e) => {
+                    extra_problems.push(Problem::warning(full_path, "unreadable_voice_file", "", format!("voice audio file could not be read: {}", e.message)));
+                    continue;
+                }
+                Ok(b) => b,
+            };
+            if bytes.len() > specula_audio::providers::MAX_BINARY_ASSET_BYTES {
+                extra_problems.push(Problem::warning(
+                    full_path,
+                    "corrupt_voice_file",
+                    "",
+                    format!("voice audio file exceeds {} byte cap", specula_audio::providers::MAX_BINARY_ASSET_BYTES),
+                ));
+                continue;
+            }
+
+            let max_needed_s = needed_here
+                .iter()
+                .map(|(_, cfg)| cfg.trim_end_s.unwrap_or_else(|| cfg.trim_start_s.unwrap_or(0.0) + VOICE_VERIFY_SECONDS))
+                .fold(VOICE_VERIFY_SECONDS, f64::max)
+                .clamp(VOICE_VERIFY_SECONDS, specula_audio::providers::MAX_VOICE_LINE_S);
+
+            let decoded = match decode_voice_for_verify(kind, &bytes, max_needed_s) {
+                Ok(d) => d,
+                Err((code, msg)) => {
+                    extra_problems.push(Problem::warning(full_path, code, "", msg));
+                    continue;
+                }
+            };
+
+            for (line_key, cfg) in needed_here {
+                match verify_voice_line_pcm(line_key, decoded.0, decoded.1, &decoded.2, pack_gain_db, &cfg) {
+                    Ok(()) => {
+                        verified_lines.insert(line_key.to_owned(), rel.to_owned());
+                        verified_present.insert(rel.to_owned());
+                    }
+                    Err((code, msg)) => {
+                        extra_problems.push(Problem::warning(file, code, &format!("lines.{line_key}"), msg));
+                    }
+                }
+            }
+        }
+
+        extra_problems.extend(pack.validate(file, Some(&known_present)));
+        let verified_pack = VoicePack {
+            id: pack.id,
+            locale: pack.locale,
+            licence: pack.licence,
+            source: pack.source,
+            lines: verified_lines,
+        };
+        verified_packs.push((verified_pack, verified_present));
+    }
+
     let pack_refs: Vec<(&VoicePack, &BTreeSet<String>)> = verified_packs.iter().map(|(p, set)| (p, set)).collect();
-    let mut report = evaluate_project_speech(locale, &story_refs, &dialogue_lines, None, &pack_refs);
+    let mut report = evaluate_speech(locale, &target_lines, &pack_refs);
     report.problems.extend(extra_problems);
     report.problems.sort_by_key(|p| p.severity);
     let mut seen_problems = BTreeSet::new();
@@ -647,6 +677,70 @@ fn collect_present_voice_files(
     (by_pack, problems)
 }
 
+/// Maximum playable frames accepted by `VoicePackProvider::resolve` for `(rate, channels)`
+/// (matches `crates/specula-audio/src/providers/pack.rs::voice_max_frames`).
+fn voice_max_playable_frames(rate: u32, channels: usize) -> usize {
+    let by_duration = specula_audio::providers::MAX_VOICE_LINE_S * f64::from(rate);
+    let by_samples = (MAX_VOICE_VERIFY_SAMPLES / channels.max(1)) as f64;
+    (specula_core::dmath::floor_f64(by_duration.min(by_samples)) as usize).max(1)
+}
+
+/// Computes actual WAV data-chunk frame count from the RIFF/WAVE header without allocating PCM.
+fn wav_total_frames(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut align: Option<usize> = None;
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let body = pos + 8;
+        let available = bytes.len() - body;
+        if id == b"fmt " && size >= 16 && size <= available {
+            let a = u16::from_le_bytes([bytes[body + 12], bytes[body + 13]]) as usize;
+            if a > 0 {
+                align = Some(a);
+            }
+        } else if id == b"data" {
+            let a = align?;
+            return Some(size.min(available) / a);
+        }
+        let next = body.checked_add(size).and_then(|n| n.checked_add(size & 1));
+        match next {
+            Some(n) if n > pos => pos = n,
+            _ => break,
+        }
+    }
+    None
+}
+
+/// Scans Ogg page headers of the first logical stream (bounded, zero PCM decode) to recover the
+/// highest valid granule position when `Decoder::info().total_frames` is unavailable.
+fn ogg_max_granule(bytes: &[u8]) -> Option<u64> {
+    const MAX_SCAN_PAGES: usize = 16_384;
+    let mut pos = 0usize;
+    let mut stream_serial: Option<u32> = None;
+    let mut max_granule: Option<u64> = None;
+    for _ in 0..MAX_SCAN_PAGES {
+        if pos >= bytes.len() {
+            break;
+        }
+        let Ok(page) = specula_audio::ogg::parse_page(bytes, pos) else {
+            break;
+        };
+        let serial = *stream_serial.get_or_insert(page.serial);
+        if page.serial == serial && page.granule != specula_audio::ogg::NO_GRANULE {
+            max_granule = Some(max_granule.map_or(page.granule, |g| g.max(page.granule)));
+        }
+        pos = pos.saturating_add(page.len);
+        if page.serial == serial && (page.flags & specula_audio::ogg::FLAG_EOS) != 0 {
+            break;
+        }
+    }
+    max_granule
+}
+
 fn decode_voice_for_verify(kind: FileKind, bytes: &[u8], max_seconds: f64) -> Result<(u32, usize, Vec<f32>), (&'static str, String)> {
     if bytes.is_empty() {
         return Err(("empty_voice_file", "voice audio file is empty".to_owned()));
@@ -665,6 +759,19 @@ fn decode_voice_for_verify(kind: FileKind, bytes: &[u8], max_seconds: f64) -> Re
             let hch = header.channels as usize;
             if hch == 0 || hch > MAX_VOICE_CHANNELS {
                 return Err(("corrupt_voice_file", format!("WAV channel count {hch} is outside 1..={MAX_VOICE_CHANNELS}")));
+            }
+            let playable_limit = voice_max_playable_frames(header.rate, hch);
+            if let Some(total_frames) = wav_total_frames(bytes) {
+                if total_frames > playable_limit {
+                    return Err((
+                        "voice_too_long",
+                        format!(
+                            "WAV voice file duration ({:.1} s) exceeds the {:.0} s / sample playback cap and will fail at runtime",
+                            total_frames as f64 / f64::from(header.rate),
+                            specula_audio::providers::MAX_VOICE_LINE_S
+                        ),
+                    ));
+                }
             }
             let max_frames = frame_cap(header.rate, hch);
             let decoded = specula_audio::wav::decode_frames(bytes, max_frames).map_err(|e| ("corrupt_voice_file", format!("invalid WAV voice file: {e}")))?;
@@ -689,6 +796,19 @@ fn decode_voice_for_verify(kind: FileKind, bytes: &[u8], max_seconds: f64) -> Re
                 return Err(("corrupt_voice_file", format!("Ogg Vorbis channel count {ch} is outside 1..={MAX_VOICE_CHANNELS}")));
             }
             let out_ch = ch.clamp(1, 2);
+            let playable_limit = voice_max_playable_frames(info.rate, out_ch);
+            if let Some(total_frames) = info.total_frames.or_else(|| ogg_max_granule(bytes)) {
+                if total_frames > playable_limit as u64 {
+                    return Err((
+                        "voice_too_long",
+                        format!(
+                            "Ogg Vorbis voice file duration ({:.1} s) exceeds the {:.0} s / sample playback cap and will fail at runtime",
+                            total_frames as f64 / f64::from(info.rate),
+                            specula_audio::providers::MAX_VOICE_LINE_S
+                        ),
+                    ));
+                }
+            }
             let max_frames = frame_cap(info.rate, out_ch);
             let mut out = Vec::new();
             let mut buf = vec![0.0f32; 2048 * ch];
@@ -751,29 +871,74 @@ fn verify_voice_pcm(rate: u32, channels: usize, samples: &[f32]) -> Result<(), (
     if samples.is_empty() || channels == 0 || rate == 0 {
         return Err(("empty_voice_file", "voice audio file contains 0 decoded frames".to_owned()));
     }
-    let m = specula_audio::analysis::analyze(samples, channels, rate);
+    let frames = samples.len() / channels;
+    if frames == 0 {
+        return Err(("empty_voice_file", "voice audio file contains 0 decoded frames".to_owned()));
+    }
+    // Subtract per-channel DC mean before loudness/peak analysis so pure-DC silent WAVs (which
+    // would otherwise ring K-weighting's zero-initialized 38 Hz HPF on t=0) cannot pass (`R2-H1`).
+    let mut dc_means = vec![0.0f64; channels];
+    for frame in samples.chunks_exact(channels) {
+        for (c, &s) in frame.iter().enumerate() {
+            if s.is_finite() {
+                dc_means[c] += f64::from(s);
+            }
+        }
+    }
+    for m in &mut dc_means {
+        *m /= frames as f64;
+    }
+    let mut ac_samples = Vec::with_capacity(frames * channels);
+    let mut ac_peak = 0.0f32;
+    for frame in samples.chunks_exact(channels) {
+        for (c, &s) in frame.iter().enumerate() {
+            let v = if s.is_finite() { (f64::from(s) - dc_means[c]) as f32 } else { 0.0 };
+            ac_peak = ac_peak.max(v.abs());
+            ac_samples.push(v);
+        }
+    }
+    let m = specula_audio::analysis::analyze(&ac_samples, channels, rate);
     if !m.duration_s.is_finite() || m.duration_s < MIN_VOICE_DURATION_S {
         return Err((
             "short_voice_file",
             format!("voice audio clip is too short ({:.3} s < {MIN_VOICE_DURATION_S:.2} s minimum) and cannot count as voiced", m.duration_s),
         ));
     }
-    let peak = samples.iter().copied().filter(|s| s.is_finite()).map(f32::abs).fold(0.0f32, f32::max);
-    if peak < 1e-4 {
-        return Err(("silent_voice_file", "voice audio file is silent (peak < -80 dBFS) and cannot count as voiced".to_owned()));
+    if ac_peak < 1e-4 {
+        return Err(("silent_voice_file", "voice audio file is silent or constant DC (AC peak < -80 dBFS) and cannot count as voiced".to_owned()));
     }
     if !m.lufs.is_finite() || m.lufs <= SILENCE_LUFS {
         let detail = if m.lufs.is_finite() { format!("{:.1} LUFS", m.lufs) } else { "below -70 LUFS (silent)".to_owned() };
         return Err(("silent_voice_file", format!("voice audio file measures {detail} (<= {SILENCE_LUFS:.0} LUFS silence floor)")));
     }
-    // Count total active 10 ms RMS windows (> -40 dBFS) in addition to `m.active_s` span so both
-    // single impulses and separated click pairs inside silence are rejected.
+    // Count total active 10 ms AC-RMS windows (>= -40 dBFS around each window's mean) in addition
+    // to `m.active_s` span so clicks, impulses, and DC offsets/steps inside silence are rejected.
     let win = (rate as usize / 100).max(1);
-    let active_windows = samples
+    let active_windows = ac_samples
         .chunks(win * channels)
         .filter(|chunk| {
-            let p = chunk.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / chunk.len().max(1) as f64;
-            p > 1e-4 // > -40 dBFS RMS
+            let win_frames = chunk.len() / channels;
+            if win_frames == 0 {
+                return false;
+            }
+            let mut w_means = vec![0.0f64; channels];
+            for frame in chunk.chunks_exact(channels) {
+                for (c, &s) in frame.iter().enumerate() {
+                    w_means[c] += f64::from(s);
+                }
+            }
+            for wm in &mut w_means {
+                *wm /= win_frames as f64;
+            }
+            let mut sq = 0.0f64;
+            for frame in chunk.chunks_exact(channels) {
+                for (c, &s) in frame.iter().enumerate() {
+                    let d = f64::from(s) - w_means[c];
+                    sq += d * d;
+                }
+            }
+            let p = sq / (win_frames * channels) as f64;
+            p >= 1e-4 // >= -40 dBFS AC RMS
         })
         .count();
     let active_time_s = (active_windows * win) as f64 / f64::from(rate);
@@ -781,7 +946,7 @@ fn verify_voice_pcm(rate: u32, channels: usize, samples: &[f32]) -> Result<(), (
         return Err((
             "silent_voice_file",
             format!(
-                "voice audio file has only {:.3} s of active speech (< {MIN_VOICE_ACTIVE_S:.2} s minimum); brief spikes or clicks cannot count as voiced",
+                "voice audio file has only {:.3} s of active speech (< {MIN_VOICE_ACTIVE_S:.2} s minimum); brief spikes, DC offsets, or clicks cannot count as voiced",
                 m.active_s.min(active_time_s)
             ),
         ));
@@ -1719,6 +1884,92 @@ mod tests {
         let bj = text_json(&busy);
         assert_eq!(bj.get("error").and_then(Json::as_str), Some("busy"), "{bj}");
         assert_eq!(bj.get("retry"), Some(&Json::Bool(true)), "{bj}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_status_blocks_pure_dc_and_overlong_files_and_scopes_decode_budget_by_locale_and_story() {
+        // R2-H1(a): Constant-DC silent WAV (0.5 flat and 0.05 flat) must be strictly rejected!
+        let dc_loud = specula_audio::wav::encode(&vec![0.5f32; 48_000], 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        let dc_err = verify_voice_bytes(FileKind::Wav, &dc_loud).unwrap_err();
+        assert_eq!(dc_err.0, "silent_voice_file", "{dc_err:?}");
+
+        let dc_quiet = specula_audio::wav::encode(&vec![0.05f32; 48_000], 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        let dc_q_err = verify_voice_bytes(FileKind::Wav, &dc_quiet).unwrap_err();
+        assert_eq!(dc_q_err.0, "silent_voice_file", "{dc_q_err:?}");
+
+        // R2-H1(b): >120 s WAV (121 s at 8 kHz 8-bit PCM = ~968 KB) must be rejected as voice_too_long!
+        let long_pcm: Vec<f32> = (0..(121 * 8_000)).map(|i| 0.3 * (i as f32 * 0.25).sin()).collect();
+        let long_wav = specula_audio::wav::encode(&long_pcm, 1, 8_000, specula_audio::wav::WavFormat::Pcm8).unwrap();
+        let long_err = verify_voice_bytes(FileKind::Wav, &long_wav).unwrap_err();
+        assert_eq!(long_err.0, "voice_too_long", "{long_err:?}");
+
+        // R2-H2: 260-line German pack + 2-line English pack -> `locale: "en"` must report 2/2 voiced
+        // without burning the 256-file budget on `de` files!
+        let en_story = r#"{
+          "format": "specula.story.v1",
+          "id": "ch6",
+          "title": { "key": "story.ch6.t", "text": "Chapter 6" },
+          "start": "s1",
+          "speakers": { "n": { "name": { "key": "sp.n", "text": "Narrator" } } },
+          "beats": {
+            "s1": {
+              "speaker": "n",
+              "lines": [
+                { "key": "story.ch6.01", "text": "First English line." },
+                { "key": "story.ch6.02", "text": "Second English line." }
+              ],
+              "ending": true
+            }
+          }
+        }"#;
+        let mut de_lines = String::new();
+        for i in 0..260 {
+            if i > 0 {
+                de_lines.push(',');
+            }
+            de_lines.push_str(&format!(r#""story.de.{i:03}": "de_{i:03}.wav""#));
+        }
+        let de_pack = format!(
+            r#"{{"format":"specula.voice_pack.v1","id":"de_big","locale":"de","licence":"CC0","lines":{{{de_lines}}}}}"#
+        );
+        // Also put 260 unrelated chapter lines in the English pack before ch6's 2 lines!
+        let mut en_lines = String::new();
+        for i in 0..260 {
+            en_lines.push_str(&format!(r#""story.ch1.{i:03}": "ch1_{i:03}.wav","#));
+        }
+        en_lines.push_str(r#""story.ch6.01": "ch6_01.wav", "story.ch6.02": "ch6_02.wav""#);
+        let en_pack = format!(
+            r#"{{"format":"specula.voice_pack.v1","id":"en_main","locale":"en","licence":"CC0","lines":{{{en_lines}}}}}"#
+        );
+
+        let (dir, store) = temp_store("voice-r2-h2-budget");
+        let real = tone_wav(0.25);
+        let real_id = store.put(&real).unwrap();
+        let ptr = Arc::from(crate::blobs::pointer(real_id, real.len() as u64));
+        let mut entries = Vec::new();
+        for i in 0..260 {
+            entries.push((format!("assets/voices/de_big/de_{i:03}.wav"), FileKind::Wav, Arc::clone(&ptr)));
+            entries.push((format!("assets/voices/en_main/ch1_{i:03}.wav"), FileKind::Wav, Arc::clone(&ptr)));
+        }
+        entries.push(("assets/voices/en_main/ch6_01.wav".into(), FileKind::Wav, Arc::clone(&ptr)));
+        entries.push(("assets/voices/en_main/ch6_02.wav".into(), FileKind::Wav, Arc::clone(&ptr)));
+
+        let rep = evaluate_voice_snapshot_scoped(
+            "en",
+            &[("assets/story/ch6.json".into(), Arc::from(en_story))],
+            &[
+                ("assets/voices/de_big/pack.json".into(), Arc::from(de_pack)),
+                ("assets/voices/en_main/pack.json".into(), Arc::from(en_pack)),
+            ],
+            &entries,
+            Some(&store),
+            &[],
+            false,
+        );
+        assert_eq!(rep.mode, specula_fabula::SpeechMode::VoicePack, "{rep:?}");
+        assert_eq!((rep.total_lines, rep.voiced_count, rep.unvoiced_count), (2, 2, 0), "{rep:?}");
+        assert!(rep.problems.is_empty(), "unrelated de/ch1 files must not exhaust budget or emit warnings: {:?}", rep.problems);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

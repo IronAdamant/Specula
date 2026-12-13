@@ -4,16 +4,21 @@
 use super::solver::{BeatMetrics, ReachabilityReport};
 use super::{Choice, CmpOp, Cond, Effect, QuestStatus, Story};
 use crate::report::Problem;
+use crate::reputation::Reputation;
+use crate::rpg::Rpg;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) fn build_unreachable_diagnostics(
     story: &Story,
     file: &str,
+    reputation: Option<&Reputation>,
+    rpg: Option<&Rpg>,
     metrics: &BTreeMap<String, BeatMetrics>,
     external_channels: &BTreeSet<&'static str>,
     report: &mut ReachabilityReport,
 ) {
     let static_reach = story.statically_reachable();
+    let stat_bounds: BTreeMap<String, (i32, i32)> = rpg.map(Rpg::stat_bounds_map).unwrap_or_default();
 
     // 1. Statically reachable choices on behaviorally reached beats that could never be taken.
     for (beat_id, beat) in &story.beats {
@@ -48,8 +53,20 @@ pub(super) fn build_unreachable_diagnostics(
         if !static_reach.contains(beat_id.as_str()) || report.reachable_beats.contains(beat_id) {
             continue;
         }
-        let frontier = find_blocking_frontier_choice(story, beat_id, &report.reachable_beats, &report.reachable_choices);
-        let detail = match frontier {
+        let frontiers = find_blocking_frontier_choices(story, beat_id, &report.reachable_beats, &report.reachable_choices);
+        let ext_frontier = if !external_channels.is_empty() {
+            frontiers
+                .iter()
+                .copied()
+                .find(|&(fb_id, choice)| match (&choice.guard, metrics.get(fb_id)) {
+                    (Some(guard), Some(bm)) => could_hold_with_external_channels(guard, bm, external_channels, reputation, rpg, &stat_bounds),
+                    _ => false,
+                })
+        } else {
+            None
+        };
+        let shown_frontier = ext_frontier.or_else(|| frontiers.first().copied());
+        let detail = match shown_frontier {
             Some((fb_id, choice)) => {
                 let why = match (&choice.guard, metrics.get(fb_id)) {
                     (Some(guard), Some(bm)) => explain_guard(guard, bm, "from start"),
@@ -65,19 +82,12 @@ pub(super) fn build_unreachable_diagnostics(
         if beat.ending {
             report.unreachable_endings.push(beat_id.clone());
             // When the story invokes external channels (dialogue, quests, emit, quest_hooks),
-            // guards that fail ONLY on external-mutable dimensions (reputation, RPG level/stat/perk,
-            // colloquium flags) may be satisfied outside story.json -> downgrade to Warning.
-            // Provably closed-world violations (no external channels, or blocked by story-internal
-            // var/visited/driven-quest guards) remain hard Errors.
-            let open_world_possible = !external_channels.is_empty()
-                && match frontier {
-                    Some((fb_id, choice)) => match (&choice.guard, metrics.get(fb_id)) {
-                        (Some(guard), Some(bm)) => could_hold_with_external_channels(guard, bm),
-                        _ => false,
-                    },
-                    None => false,
-                };
-            if open_world_possible {
+            // check EVERY frontier choice leading to this ending (`R2-M1`). If ANY frontier choice
+            // is plausibly satisfiable within configured `reputation`/`rpg` limits (and dialogue
+            // channel presence for `Flag`), downgrade to Warning. Provably impossible bounds (e.g.,
+            // `Rep >= 500` over `max = 100`, `Level >= 50` over `max_level = 20`) or closed-world
+            // violations (`var`/`visited`/driven `quest`) remain hard Errors.
+            if ext_frontier.is_some() {
                 let channels: Vec<&str> = external_channels.iter().copied().collect();
                 report.problems.push(
                     Problem::warning(
@@ -117,14 +127,14 @@ pub(super) fn build_unreachable_diagnostics(
     }
 }
 
-/// Walks backwards in the static beat graph from `target` through unreached beats to locate a
-/// deterministic frontier choice `(reached_beat_id, blocked_choice)` gating access to `target`.
-fn find_blocking_frontier_choice<'a>(
+/// Walks backwards in the static beat graph from `target` through unreached beats to collect ALL
+/// deterministic frontier choices `(reached_beat_id, blocked_choice)` gating access to `target`.
+fn find_blocking_frontier_choices<'a>(
     story: &'a Story,
     target: &'a str,
     reachable_beats: &BTreeSet<String>,
     reachable_choices: &BTreeSet<(String, String)>,
-) -> Option<(&'a str, &'a Choice)> {
+) -> Vec<(&'a str, &'a Choice)> {
     let mut rev_linear: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     let mut rev_choices: BTreeMap<&'a str, Vec<(&'a str, &'a Choice)>> = BTreeMap::new();
     for (id, beat) in &story.beats {
@@ -153,6 +163,8 @@ fn find_blocking_frontier_choice<'a>(
     }
 
     let mut seen: BTreeSet<&'a str> = BTreeSet::new();
+    let mut seen_frontiers: BTreeSet<(&'a str, &'a str)> = BTreeSet::new();
+    let mut out: Vec<(&'a str, &'a Choice)> = Vec::new();
     let mut queue: VecDeque<&'a str> = VecDeque::new();
     seen.insert(target);
     queue.push_back(target);
@@ -161,9 +173,10 @@ fn find_blocking_frontier_choice<'a>(
         if let Some(incoming) = rev_choices.get(node) {
             for &(from_id, choice) in incoming {
                 if reachable_beats.contains(from_id) && !reachable_choices.contains(&(from_id.to_owned(), choice.id.clone())) {
-                    return Some((from_id, choice));
-                }
-                if !reachable_beats.contains(from_id) && seen.insert(from_id) {
+                    if seen_frontiers.insert((from_id, choice.id.as_str())) {
+                        out.push((from_id, choice));
+                    }
+                } else if !reachable_beats.contains(from_id) && seen.insert(from_id) {
                     queue.push_back(from_id);
                 }
             }
@@ -176,7 +189,7 @@ fn find_blocking_frontier_choice<'a>(
             }
         }
     }
-    None
+    out
 }
 
 /// Explains why `cond` could not be satisfied given the best/worst values observed in `m`.
@@ -305,19 +318,79 @@ fn range_can_satisfy(lo: i32, hi: i32, op: CmpOp, value: i32) -> bool {
     }
 }
 
+fn negate_cmp(op: CmpOp) -> CmpOp {
+    match op {
+        CmpOp::Eq => CmpOp::Ne,
+        CmpOp::Ne => CmpOp::Eq,
+        CmpOp::Lt => CmpOp::Gte,
+        CmpOp::Lte => CmpOp::Gt,
+        CmpOp::Gt => CmpOp::Lte,
+        CmpOp::Gte => CmpOp::Lt,
+    }
+}
+
 /// Returns `true` if `cond` could plausibly be satisfied when external modules (`colloquium`,
-/// `quaestio`, `fama`, `gradus`) mutate external-mutable dimensions (`reputation`, `rpg_level`,
-/// `rpg_stat`, `rpg_perk`, or `colloquium.flags`), while keeping strictly story-internal
-/// dimensions (`var`, `beat_visited`, story-driven `quest`) closed-world.
-fn could_hold_with_external_channels(cond: &Cond, m: &BeatMetrics) -> bool {
+/// `quaestio`, `fama`, `gradus`) mutate external-mutable dimensions within configured
+/// `reputation`/`rpg` bounds (`R2-M1`), while keeping strictly story-internal dimensions (`var`,
+/// `beat_visited`, story-driven `quest`) and provably out-of-bounds thresholds closed-world.
+fn could_hold_with_external_channels(
+    cond: &Cond,
+    m: &BeatMetrics,
+    external_channels: &BTreeSet<&'static str>,
+    reputation: Option<&Reputation>,
+    rpg: Option<&Rpg>,
+    stat_bounds: &BTreeMap<String, (i32, i32)>,
+) -> bool {
+    let check_rep = |target: &str, op: CmpOp, value: i32| -> bool {
+        match reputation {
+            Some(rep) => rep.subject(target).is_some_and(|s| range_can_satisfy(s.bounds.min, s.bounds.max, op, value)),
+            None => true,
+        }
+    };
+    let check_level = |op: CmpOp, value: i32| -> bool {
+        match rpg {
+            Some(r) => range_can_satisfy(1, r.max_level.max(1), op, value),
+            None => true,
+        }
+    };
+    let check_stat = |stat: &str, op: CmpOp, value: i32| -> bool {
+        if rpg.is_some() {
+            stat_bounds.get(stat).is_some_and(|&(lo, hi)| range_can_satisfy(lo, hi, op, value))
+        } else {
+            true
+        }
+    };
     match cond {
-        Cond::Flag(_) | Cond::Rep { .. } | Cond::RepTier { .. } | Cond::Level { .. } | Cond::Stat { .. } | Cond::Perk(_) | Cond::HasItem { .. } => true,
+        // External dialogue (`colloquium`) can set `colloquium.flags`; without a `dialogue`
+        // channel, flags stay closed-world inside `story.json`.
+        Cond::Flag(_) => atom_can_hold(cond, m) || external_channels.contains("dialogue"),
+        Cond::Rep { target, op, value } => check_rep(target, *op, *value),
+        Cond::RepTier { target, tier } => match reputation {
+            Some(rep) => rep.tiers_for(target).is_some_and(|ts| ts.iter().any(|t| t.id == *tier)),
+            None => true,
+        },
+        Cond::Level { op, value } => check_level(*op, *value),
+        Cond::Stat { stat, op, value } => check_stat(stat, *op, *value),
+        Cond::Perk(perk) => match rpg {
+            Some(r) => r.perks.get(perk).is_some_and(|p| {
+                p.min_level <= r.max_level && p.attr_req.iter().all(|(a, &req)| r.attributes.get(a).is_some_and(|def| req <= def.max))
+            }),
+            None => true,
+        },
+        Cond::HasItem { .. } => true,
         Cond::Var { .. } | Cond::BeatVisited(_) | Cond::Quest { .. } => atom_can_hold(cond, m),
         Cond::Not(inner) => match inner.as_ref() {
-            Cond::Rep { .. } | Cond::RepTier { .. } | Cond::Level { .. } | Cond::Stat { .. } | Cond::Perk(_) | Cond::HasItem { .. } => true,
+            Cond::Rep { target, op, value } => check_rep(target, negate_cmp(*op), *value),
+            Cond::RepTier { target, tier } => match reputation {
+                Some(rep) => rep.tiers_for(target).is_some_and(|ts| ts.iter().any(|t| t.id != *tier)),
+                None => true,
+            },
+            Cond::Level { op, value } => check_level(negate_cmp(*op), *value),
+            Cond::Stat { stat, op, value } => check_stat(stat, negate_cmp(*op), *value),
+            Cond::Perk(_) | Cond::HasItem { .. } => true,
             _ => atom_can_hold(cond, m),
         },
-        Cond::All(parts) => parts.iter().all(|p| could_hold_with_external_channels(p, m)),
-        Cond::Any(parts) => parts.iter().any(|p| could_hold_with_external_channels(p, m)),
+        Cond::All(parts) => parts.iter().all(|p| could_hold_with_external_channels(p, m, external_channels, reputation, rpg, stat_bounds)),
+        Cond::Any(parts) => parts.iter().any(|p| could_hold_with_external_channels(p, m, external_channels, reputation, rpg, stat_bounds)),
     }
 }

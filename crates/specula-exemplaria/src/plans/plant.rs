@@ -9,7 +9,7 @@
 use crate::draw::Specimen;
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, v3, Writing};
+use crate::write::{m, ratio, shade_hex, v3, Writing};
 use specula_core::{dmath, Json};
 
 pub struct Plant;
@@ -165,9 +165,17 @@ fn mv(by: [f64; 3]) -> Json {
     Json::obj([("op", Json::from("move")), ("by", v3(by))])
 }
 
+fn stop_pair(ov: Option<&str>, default_dark: &str, default_light: &str) -> (String, String) {
+    match ov {
+        None => (default_dark.to_owned(), default_light.to_owned()),
+        Some(c) => (shade_hex(c, -0.25), shade_hex(c, 0.18)),
+    }
+}
+
 fn write_tuft(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
     let PlantDims { h, cw, cards, arch, density, uv_scale, seed_yaw, .. } = p;
-    w.texture("blades", blades_tex("grass_blades", density, "#355d24", "#7ea644", 0.36));
+    let (dark, light) = stop_pair(w.color_override("leaf"), "#355d24", "#7ea644");
+    w.texture("blades", blades_tex("grass_blades", density, &dark, &light, 0.36));
     let n = cards.clamp(2, 6);
     for k in 0..n {
         let yaw = seed_yaw + 180.0 * (k as f64) / (n as f64);
@@ -188,8 +196,9 @@ fn write_reed(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
     let PlantDims { h, cw, cards, arch, feat, density, uv_scale, seed_yaw } = p;
     let plume_h = feat.min(0.35 * h).max(0.05 * h);
     let stalk_h = (h - 0.55 * plume_h).max(0.5 * h);
-    w.texture("culms", blades_tex("reed_culms", density, "#3d622a", "#7f9645", 0.42));
-    w.texture("plumes", plume_tex());
+    let (s_dark, s_light) = stop_pair(w.color_override("stem"), "#3d622a", "#7f9645");
+    w.texture("culms", blades_tex("reed_culms", density, &s_dark, &s_light, 0.42));
+    w.texture("plumes", plume_tex(w.color_override("blossom")));
     let n = cards.clamp(2, 6);
     for k in 0..n {
         let yaw = seed_yaw + 180.0 * (k as f64) / (n as f64);
@@ -222,7 +231,7 @@ fn write_reed(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
 
 fn write_fern(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
     let PlantDims { h, cw, cards, arch, density, uv_scale, seed_yaw, .. } = p;
-    w.texture("frond", fern_tex(density));
+    w.texture("frond", fern_tex(density, w.color_override("leaf")));
     let n = cards.clamp(3, 8);
     let frond_w = (cw * 0.38).max(0.04);
     let splay = (arch * 0.58).clamp(10.0, 26.0);
@@ -254,8 +263,9 @@ fn write_flower(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
     let PlantDims { h, cw, cards, arch, feat, density, uv_scale, seed_yaw } = p;
     let head = feat.clamp(0.02, 0.4 * h);
     let stem_h = (h - 0.35 * head).max(0.5 * h);
-    w.texture("stems", blades_tex("flower_stems", density, "#2f5f24", "#649238", 0.46));
-    w.texture("heads", blossom_tex());
+    let (l_dark, l_light) = stop_pair(w.color_override("leaf"), "#2f5f24", "#649238");
+    w.texture("stems", blades_tex("flower_stems", density, &l_dark, &l_light, 0.46));
+    w.texture("heads", blossom_tex(w.color_override("blossom"), w.color_override("leaf")));
     let n = cards.clamp(2, 5);
     for k in 0..n {
         let yaw = seed_yaw + 180.0 * (k as f64) / (n as f64);
@@ -309,7 +319,8 @@ fn write_moss(w: &mut Writing, p: PlantDims) -> Result<(), Error> {
     ];
     w.static_part("cushion", "stem", cushion, ops, Vec::new())?;
 
-    w.texture("shoots", blades_tex("moss_shoots", (density * 1.3).min(2.5), "#3a6e24", "#78ad3e", 0.30));
+    let (m_dark, m_light) = stop_pair(w.color_override("leaf"), "#3a6e24", "#78ad3e");
+    w.texture("shoots", blades_tex("moss_shoots", (density * 1.3).min(2.5), &m_dark, &m_light, 0.30));
     let n = cards.clamp(2, 4);
     let uv = (h * 1.12).clamp(0.02, 100.0);
     for k in 0..n {
@@ -366,9 +377,13 @@ fn blades_tex(name: &str, density: f64, dark: &str, light: &str, cutoff_lo: f64)
 }
 
 /// Pinnate bracken fern frond cutout texture graph (feathered tapered leaflet silhouette).
-fn fern_tex(density: f64) -> Json {
+fn fern_tex(density: f64, leaf_override: Option<&str>) -> Json {
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
+    let (c_light, c_mid, c_dark) = match leaf_override {
+        None => ("#74a842".to_owned(), "#3e742c".to_owned(), "#264c1d".to_owned()),
+        Some(c) => (shade_hex(c, 0.18), c.to_owned(), shade_hex(c, -0.30)),
+    };
     let pairs = (dmath::round_f64(11.0 * density) as usize).clamp(8, 15);
     let mut ribs = Vec::with_capacity(pairs * 2 + 1);
     for k in 0..=(pairs * 2) {
@@ -387,7 +402,7 @@ fn fern_tex(density: f64) -> Json {
         ("shaped", node(vec![("op", s("blend")), ("a", s("pinnae")), ("b", s("u_taper")), ("mode", s("multiply"))])),
         ("feathered", node(vec![("op", s("blend")), ("a", s("shaped")), ("b", s("envelope")), ("mode", s("multiply"))])),
         ("frond", node(vec![("op", s("blend")), ("a", s("feathered")), ("b", s("rachis")), ("mode", s("max"))])),
-        ("colour", node(vec![("op", s("gradient_map")), ("in", s("up")), ("stops", Json::arr([Json::arr([num(0.0), s("#74a842")]), Json::arr([num(0.55), s("#3e742c")]), Json::arr([num(1.0), s("#264c1d")])]))])),
+        ("colour", node(vec![("op", s("gradient_map")), ("in", s("up")), ("stops", Json::arr([Json::arr([num(0.0), s(&c_light)]), Json::arr([num(0.55), s(&c_mid)]), Json::arr([num(1.0), s(&c_dark)])]))])),
     ]);
     Json::obj([
         ("texgraph", Json::from(1)),
@@ -400,9 +415,10 @@ fn fern_tex(density: f64) -> Json {
 }
 
 /// Feathery reed panicle plume cutout texture graph (tapered oval plume centred at `u = 0/1`).
-fn plume_tex() -> Json {
+fn plume_tex(blossom_override: Option<&str>) -> Json {
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
+    let (p_dark, p_light) = stop_pair(blossom_override, "#9c8c6c", "#dfd3b4");
     let nodes = Json::obj([
         ("across", node(vec![("op", s("gradient")), ("axis", s("u"))])),
         ("up", node(vec![("op", s("gradient")), ("axis", s("v"))])),
@@ -412,7 +428,7 @@ fn plume_tex() -> Json {
         ("oval", node(vec![("op", s("blend")), ("a", s("u_taper")), ("b", s("v_taper")), ("mode", s("multiply"))])),
         ("mask", node(vec![("op", s("blend")), ("a", s("wisps")), ("b", s("oval")), ("mode", s("multiply"))])),
         ("cover", node(vec![("op", s("levels")), ("in", s("mask")), ("in_range", Json::arr([num(0.18), num(0.36)]))])),
-        ("colour", node(vec![("op", s("gradient_map")), ("in", s("wisps")), ("stops", Json::arr([Json::arr([num(0.0), s("#9c8c6c")]), Json::arr([num(1.0), s("#dfd3b4")])]))])),
+        ("colour", node(vec![("op", s("gradient_map")), ("in", s("wisps")), ("stops", Json::arr([Json::arr([num(0.0), s(&p_dark)]), Json::arr([num(1.0), s(&p_light)])]))])),
     ]);
     Json::obj([
         ("texgraph", Json::from(1)),
@@ -425,15 +441,23 @@ fn plume_tex() -> Json {
 }
 
 /// Daisy wildflower head cutout texture graph (tiling Worley blossom clusters with golden disc centres).
-fn blossom_tex() -> Json {
+fn blossom_tex(blossom_override: Option<&str>, leaf_override: Option<&str>) -> Json {
     let s = |x: &str| Json::from(x);
     let num = |x: f64| Json::from(x);
+    let (petal_hi, petal_lo) = match blossom_override {
+        None => ("#f4f2ea".to_owned(), "#e8e4d8".to_owned()),
+        Some(c) => (shade_hex(c, 0.12), shade_hex(c, -0.15)),
+    };
+    let outer_leaf = match leaf_override {
+        None => "#4f7a32".to_owned(),
+        Some(c) => shade_hex(c, -0.15),
+    };
     let nodes = Json::obj([
         ("cells", node(vec![("op", s("noise")), ("kind", s("worley")), ("scale", num(3.0)), ("octaves", num(1.0))])),
         ("wobble", node(vec![("op", s("noise")), ("kind", s("fbm")), ("scale", num(6.0)), ("octaves", num(2.0))])),
         ("petals", node(vec![("op", s("warp")), ("in", s("cells")), ("by", s("wobble")), ("amount", num(0.04))])),
         ("cover", node(vec![("op", s("curve")), ("in", s("petals")), ("points", pts(&[[0.0, 1.0], [0.36, 1.0], [0.44, 0.0], [1.0, 0.0]]))])),
-        ("colour", node(vec![("op", s("gradient_map")), ("in", s("petals")), ("stops", Json::arr([Json::arr([num(0.0), s("#e8b620")]), Json::arr([num(0.15), s("#e8b620")]), Json::arr([num(0.20), s("#f4f2ea")]), Json::arr([num(0.45), s("#e8e4d8")]), Json::arr([num(1.0), s("#4f7a32")])]))])),
+        ("colour", node(vec![("op", s("gradient_map")), ("in", s("petals")), ("stops", Json::arr([Json::arr([num(0.0), s("#e8b620")]), Json::arr([num(0.15), s("#e8b620")]), Json::arr([num(0.20), s(&petal_hi)]), Json::arr([num(0.45), s(&petal_lo)]), Json::arr([num(1.0), s(&outer_leaf)])]))])),
     ]);
     Json::obj([
         ("texgraph", Json::from(1)),

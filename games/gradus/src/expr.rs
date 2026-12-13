@@ -88,7 +88,7 @@ impl Interval {
     }
 
     pub fn clamp_bounds(self, lo_b: Interval, hi_b: Interval) -> Result<Interval, &'static str> {
-        if lo_b.lo > hi_b.hi {
+        if lo_b.hi > hi_b.lo {
             return Err("bad_clamp_bounds");
         }
         let lo = self.lo.max(lo_b.lo).min(hi_b.lo);

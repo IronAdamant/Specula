@@ -890,3 +890,89 @@ fn landform_and_water_color_overrides_shift_built_mesh_vertex_colors() {
         assert_ne!(ov_m.hash, base_m.hash, "{name}: overriding '{role}' to {hex} must change built mesh colours/hash");
     }
 }
+
+#[test]
+fn tree_and_plant_color_overrides_shift_baked_texgraph_pixels() {
+    let style = env_style();
+    let roles = ByStyle(&style);
+
+    let build_model = |name: &str, use_kind: bool, colors: &[(&str, &str)]| -> Model {
+        let entry = library::entry(name).unwrap_or_else(|| panic!("missing library entry {name}"));
+        let mut kind = entry.resolved().unwrap().kind.clone();
+        kind.use_kind_colors = use_kind;
+        for &(role, val) in colors {
+            kind.colors.insert(role.to_owned(), val.to_owned());
+        }
+        let r = specula_exemplaria::resolve(&kind, None).unwrap_or_else(|e| panic!("resolve {name}: {e}"));
+        let x = expand(&r, Some(1), &roles, &entry.from()).unwrap_or_else(|e| panic!("expand {name}: {e}"));
+        build(&x.recipe, &BuildParams { seed: Some(1), ..BuildParams::new(&style) }).unwrap_or_else(|e| panic!("build {name}: {e}"))
+    };
+
+    let mean_opaque_rgb = |m: &Model, tex_substr: &str| -> [f64; 3] {
+        let (_, ts) = m
+            .extras
+            .textures
+            .iter()
+            .find(|(k, ts)| k.contains(tex_substr) || ts.name.contains(tex_substr))
+            .unwrap_or_else(|| panic!("texture matching '{tex_substr}' missing"));
+        let mut sum = [0.0f64; 3];
+        let mut n = 0usize;
+        for px in ts.base_color.as_chunks::<4>().0 {
+            if px[3] >= 128 {
+                sum[0] += f64::from(px[0]);
+                sum[1] += f64::from(px[1]);
+                sum[2] += f64::from(px[2]);
+                n += 1;
+            }
+        }
+        assert!(n > 0, "texture '{tex_substr}' had no opaque pixels");
+        [sum[0] / n as f64, sum[1] / n as f64, sum[2] / n as f64]
+    };
+
+    // 1. `red_maple`: default leafage is green (`G > R`); `use_kind_colors: true` (crimson `#b83a24`)
+    //    AND explicit `colors: { leaf: "#cc3344" }` must shift baked `leafage` texture to red-dominant!
+    let maple_base = build_model("red_maple", false, &[]);
+    let maple_kind = build_model("red_maple", true, &[]);
+    let maple_ov = build_model("red_maple", false, &[("leaf", "#cc3344")]);
+    let mb = mean_opaque_rgb(&maple_base, "leafage");
+    let mk = mean_opaque_rgb(&maple_kind, "leafage");
+    let mo = mean_opaque_rgb(&maple_ov, "leafage");
+    assert!(mb[1] > mb[0], "default red_maple leafage should be green-dominant: {mb:?}");
+    assert!(mk[0] > mk[1] + 50.0, "use_kind_colors red_maple leafage must turn autumn red: {mk:?}");
+    assert!(mo[0] > mo[1] + 50.0, "explicit leaf override on red_maple must shift baked texture red: {mo:?}");
+
+    // Also verify needle & frond tree forms shift baked texture pixels.
+    for (tree, hex) in [("norway_spruce", "#4466cc"), ("date_palm", "#cc4422")] {
+        let base_m = build_model(tree, false, &[]);
+        let ov_m = build_model(tree, false, &[("leaf", hex)]);
+        let b_rgb = mean_opaque_rgb(&base_m, "leafage");
+        let o_rgb = mean_opaque_rgb(&ov_m, "leafage");
+        let diff = (b_rgb[0] - o_rgb[0]).abs() + (b_rgb[1] - o_rgb[1]).abs() + (b_rgb[2] - o_rgb[2]).abs();
+        assert!(diff > 40.0, "{tree}: leaf override {hex} did not shift baked leafage texture: {b_rgb:?} -> {o_rgb:?}");
+    }
+
+    // 2. All 5 `plant` kinds: overriding `leaf`/`stem`/`blossom` visibly shifts baked texgraph RGB!
+    let wf_base = build_model("wildflower", false, &[]);
+    let wf_ov = build_model("wildflower", false, &[("blossom", "#ff44aa"), ("leaf", "#4488cc")]);
+    let wf_head_b = mean_opaque_rgb(&wf_base, "heads");
+    let wf_head_o = mean_opaque_rgb(&wf_ov, "heads");
+    assert!(wf_head_o[0] > wf_head_o[1] + 40.0, "wildflower blossom #ff44aa must shift baked heads magenta/pink: {wf_head_b:?} -> {wf_head_o:?}");
+    let wf_stem_b = mean_opaque_rgb(&wf_base, "stems");
+    let wf_stem_o = mean_opaque_rgb(&wf_ov, "stems");
+    assert!(wf_stem_o[2] > wf_stem_o[1] + 20.0, "wildflower leaf #4488cc must shift baked stems blue: {wf_stem_b:?} -> {wf_stem_o:?}");
+
+    for (plant, role, tex, hex) in [
+        ("meadow_grass", "leaf", "blades", "#cc3344"),
+        ("tall_reed", "stem", "culms", "#4466cc"),
+        ("tall_reed", "blossom", "plumes", "#cc33aa"),
+        ("forest_fern", "leaf", "frond", "#cc4422"),
+        ("ground_moss", "leaf", "shoots", "#4466cc"),
+    ] {
+        let base_m = build_model(plant, false, &[]);
+        let ov_m = build_model(plant, false, &[(role, hex)]);
+        let b_rgb = mean_opaque_rgb(&base_m, tex);
+        let o_rgb = mean_opaque_rgb(&ov_m, tex);
+        let diff = (b_rgb[0] - o_rgb[0]).abs() + (b_rgb[1] - o_rgb[1]).abs() + (b_rgb[2] - o_rgb[2]).abs();
+        assert!(diff > 40.0, "{plant} ({role}={hex}): baked texture '{tex}' RGB did not shift: {b_rgb:?} -> {o_rgb:?}");
+    }
+}

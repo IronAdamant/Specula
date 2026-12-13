@@ -25,6 +25,7 @@ pub use expr::{Expr, Interval, MAX_EXPR_DEPTH, MAX_EXPR_NODES};
 pub use state::{PerkOutcome, State, XpOutcome, FORMAT};
 
 use specula_sdk::{Cx, Entity, HookDef, Id, Module, ModuleInfo, Patch, SdkError, Value};
+use std::collections::BTreeSet;
 
 pub const MAX_EVENTS_PER_TICK: usize = 128;
 pub const DATA: &str = include_str!("../rpg.json");
@@ -50,7 +51,9 @@ const STATUS_SCHEMA: &str = r#"{"type": "object", "properties": {"actor": {"oneO
 fn watched_event(name: &str) -> bool {
     matches!(
         name,
-        "gradus_xp"
+        "gradus_init"
+            | "gradus_initialized"
+            | "gradus_xp"
             | "gradus_spend"
             | "gradus_spend_attr"
             | "gradus_equip"
@@ -72,6 +75,7 @@ impl Module for Gradus {
             order: 50,
             actions: "",
             hooks: vec![
+                HookDef { name: "init", doc: "Initializes props.rpg with configured start_level, attributes, and derived stats for actor if uninitialized.", args: ACTOR_SCHEMA },
                 HookDef { name: "xp", doc: "Grants checked integer XP to actor (supports multi-level-up).", args: XP_SCHEMA },
                 HookDef { name: "spend", doc: "Allocates unspent attribute points into attr for actor.", args: SPEND_SCHEMA },
                 HookDef { name: "equip", doc: "Equips item into its slot (verifying props.inventory when inventarium is present), or unequips if item is null.", args: EQUIP_SCHEMA },
@@ -89,14 +93,34 @@ impl Module for Gradus {
     }
 
     fn tick(&self, cx: &mut Cx) -> Result<(), SdkError> {
-        if cx.events().is_empty() || !cx.events().iter().any(|e| watched_event(&e.name)) {
+        let needs_boot = cx.state("init_done")? != Value::Bool(true);
+        let relevant = !cx.events().is_empty() && cx.events().iter().any(|e| watched_event(&e.name));
+        if !needs_boot && !relevant {
+            return Ok(());
+        }
+        let data = Data::parse(DATA)?;
+        if needs_boot {
+            // Seed configured start_level, base attributes, and derived stats for known player
+            // actors on first tick so cross-module readers never observe uninitialized `Null` drift (`R2-H3`).
+            let mut actors = BTreeSet::new();
+            for id in cx.query(Some("player"), None, 32)? {
+                actors.insert(id.0);
+            }
+            if let Some(id) = cx.find("/ambulo/player")? {
+                actors.insert(id.0);
+            }
+            for raw_id in actors {
+                init_actor(cx, &data, Id(raw_id))?;
+            }
+            cx.set_state("init_done", true)?;
+        }
+        if !relevant {
             return Ok(());
         }
         let events: Vec<_> = cx.events().iter().filter(|e| watched_event(&e.name)).take(MAX_EVENTS_PER_TICK).cloned().collect();
-        let data = Data::parse(DATA)?;
         for e in &events {
             // Notices are trusted only from the module their name begins with.
-            if matches!(e.name.as_str(), "inventarium_changed" | "gradus_leveled" | "gradus_stat_changed") {
+            if matches!(e.name.as_str(), "inventarium_changed" | "gradus_initialized" | "gradus_leveled" | "gradus_stat_changed") {
                 let owner = e.name.split_once('_').map(|(m, _)| m).unwrap_or("");
                 if e.from != owner {
                     cx.emit("gradus_refused", Value::map().with("event", e.name.as_str()).with("code", "forged").with("from", short(&e.from)))?;
@@ -122,6 +146,7 @@ impl Module for Gradus {
                 continue;
             }
             let r = match e.name.as_str() {
+                "gradus_init" => handle_init(cx, &data, &e.data),
                 "gradus_xp" => handle_xp(cx, &data, &e.data),
                 "gradus_spend" | "gradus_spend_attr" => handle_spend(cx, &data, &e.data),
                 "gradus_equip" => handle_equip(cx, &data, &e.data),
@@ -139,6 +164,11 @@ impl Module for Gradus {
     fn hook(&self, cx: &mut Cx, name: &str, args: &Value) -> Result<Value, SdkError> {
         let data = Data::parse(DATA)?;
         match name {
+            "init" => {
+                let actor = actor_id(cx, args.get("actor"))?;
+                init_actor(cx, &data, actor)?;
+                state_view(cx, &data, actor)
+            }
             "xp" => {
                 let actor = actor_id(cx, args.get("actor"))?;
                 handle_xp(cx, &data, args)?;
@@ -169,9 +199,25 @@ impl Module for Gradus {
                 state_view(cx, &data, actor)
             }
             "status" => status_view(cx, &data, args.get("actor").filter(|v| !v.is_null())),
-            other => Err(SdkError::new("unknown_hook", format!("gradus has no hook '{}' (it has: xp, spend, equip, unequip, perk, state, status)", short(other)))),
+            other => Err(SdkError::new("unknown_hook", format!("gradus has no hook '{}' (it has: init, xp, spend, equip, unequip, perk, state, status)", short(other)))),
         }
     }
+}
+
+fn handle_init(cx: &mut Cx, data: &Data, args: &Value) -> Result<(), SdkError> {
+    let actor = actor_id(cx, args.get("actor"))?;
+    init_actor(cx, data, actor)
+}
+
+fn init_actor(cx: &mut Cx, data: &Data, actor: Id) -> Result<(), SdkError> {
+    let Some(e) = cx.entity(actor)? else { return Ok(()) };
+    if !e.prop("rpg").is_null() {
+        return Ok(());
+    }
+    let st = State::from_data(data);
+    let val = st.to_value(data);
+    cx.set(actor, Patch::new().props(Value::map().with("rpg", val)))?;
+    cx.emit("gradus_initialized", Value::map().with("actor", actor.0))
 }
 
 fn actor_id(cx: &mut Cx, v: Option<&Value>) -> Result<Id, SdkError> {

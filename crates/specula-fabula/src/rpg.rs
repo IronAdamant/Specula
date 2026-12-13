@@ -284,7 +284,7 @@ impl Rpg {
                     file,
                     "bad_clamp_bounds",
                     &format!("derived.{id}.expr"),
-                    format!("derived stat \"{id}\" has clamp bounds where the lower bound always exceeds the upper bound"),
+                    format!("derived stat \"{id}\" has clamp bounds where the lower bound can exceed the upper bound"),
                 )),
                 Err("div_by_zero") => problems.push(Problem::error(
                     file,
@@ -295,6 +295,45 @@ impl Rpg {
                 Err(_) => {}
             }
         }
+    }
+
+    /// Computes sound global `[min, max]` bounds for every configured attribute and derived stat
+    /// across `level in [1, max_level]` and all legal attribute/perk/equipment ranges.
+    pub(crate) fn stat_bounds_map(&self) -> BTreeMap<String, (i32, i32)> {
+        let mut bounds: BTreeMap<&str, Interval> = BTreeMap::new();
+        bounds.insert("level", Interval::new(1, i64::from(self.max_level.max(1))));
+        for (id, attr) in &self.attributes {
+            bounds.insert(id.as_str(), Interval::new(i64::from(attr.min), i64::from(attr.max)));
+        }
+        let mut deps: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (id, def) in &self.derived {
+            let mut refs = BTreeSet::new();
+            def.expr.vars(&mut refs);
+            let list = refs.into_iter().filter_map(|v| self.derived.get_key_value(v.as_str()).map(|(k, _)| k.as_str())).collect();
+            deps.insert(id.as_str(), list);
+        }
+        if let Ok(order) = topo_sort(&deps) {
+            for id in order {
+                if let Some(def) = self.derived.get(id) {
+                    let iv = def
+                        .expr
+                        .eval_interval(&|k| bounds.get(k).copied())
+                        .and_then(|v| v.checked_add(self.bonus_interval(id, self.max_level)))
+                        .map(|v| v.clamp_opt(def.min, def.max))
+                        .unwrap_or_else(|_| Interval::new(i64::from(def.min.unwrap_or(i32::MIN)), i64::from(def.max.unwrap_or(i32::MAX))));
+                    bounds.insert(id, iv);
+                }
+            }
+        }
+        bounds
+            .into_iter()
+            .filter(|&(k, _)| k != "level")
+            .map(|(k, iv)| {
+                let lo = iv.lo.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                let hi = iv.hi.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                (k.to_owned(), (lo.min(hi), lo.max(hi)))
+            })
+            .collect()
     }
 
     /// Computes the `[min_bonus, max_bonus]` envelope across all perks and at most one item per

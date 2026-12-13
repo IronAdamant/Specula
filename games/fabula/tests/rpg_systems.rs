@@ -433,6 +433,7 @@ fn forged_events_across_all_new_modules_are_refused() {
         ("fama_changed", format!(r#"{{"actor": {pid}, "target": "watch", "new_score": 100}}"#)),
         ("inventarium_changed", format!(r#"{{"owner": {pid}, "item": "lantern", "delta": -1, "count": 0}}"#)),
         ("gradus_leveled", format!(r#"{{"actor": {pid}, "new_level": 5}}"#)),
+        ("gradus_initialized", format!(r#"{{"actor": {pid}}}"#)),
         ("gradus_perk", format!(r#"{{"actor": {pid}, "perk": "keen_eye", "free": true}}"#)),
         ("gradus_unlock_perk", format!(r#"{{"actor": {pid}, "perk": "iron_nerve", "free": true}}"#)),
     ] {
@@ -467,24 +468,74 @@ fn reputation_initial_scores_and_on_enter_choice_refresh_work_end_to_end() {
     let mut r = RpgRun::new();
 
     // 1. Fresh player after boot tick immediately has configured initial reputation (`warden = 10`,
-    //    `neutral` tier) before any `fama_change` ever occurs.
+    //    `neutral` tier) AND initial RPG progression (`level = 1`, `grit = 5`) before any
+    //    `fama_change` or `gradus_xp` ever occurs (`H4`, `R2-H3`).
     let rep = r.player().props.get("reputation").expect("fama initializes props.reputation on boot");
     assert_eq!(rep.get("scores").and_then(|s| s.get("warden")).and_then(Json::as_i64), Some(10), "{rep}");
     assert_eq!(rep.get("tiers").and_then(|t| t.get("warden")).and_then(Json::as_str), Some("neutral"), "{rep}");
     assert_eq!(rep.get("scores").and_then(|s| s.get("watch")).and_then(Json::as_i64), Some(0), "{rep}");
     assert_eq!(rep.get("tiers").and_then(|t| t.get("watch")).and_then(Json::as_str), Some("neutral"), "{rep}");
+    let rpg = r.player().props.get("rpg").expect("gradus initializes props.rpg on boot");
+    assert_eq!(rpg.get("level").and_then(Json::as_i64), Some(1), "{rpg}");
+    assert_eq!(rpg.get("attrs").and_then(|a| a.get("grit")).and_then(Json::as_i64), Some(5), "{rpg}");
 
-    // 2. A late-spawned secondary actor gets `props.reputation` initialized via `fama_init` on
-    //    `fabula/start` so `warden.initial = 10` never drifts to 0 / absent tier.
+    // Verify `level >= 1` and `stat >= base` guards evaluate true at tick 0 without prior XP!
+    let player_ent = r.player().clone();
+    let e_val = specula_sdk::Value::map().with(
+        "props",
+        specula_sdk::Value::map()
+            .with("reputation", specula_sdk::Value::map().with("scores", specula_sdk::Value::map().with("warden", 10)).with("tiers", specula_sdk::Value::map().with("warden", "neutral")))
+            .with(
+                "rpg",
+                specula_sdk::Value::map()
+                    .with("format", 1)
+                    .with("level", rpg.get("level").and_then(Json::as_i64).unwrap())
+                    .with("attrs", specula_sdk::Value::map().with("grit", rpg.get("attrs").and_then(|a| a.get("grit")).and_then(Json::as_i64).unwrap())),
+            ),
+    );
+    let sdk_ent = specula_sdk::Entity { id: specula_sdk::Id(player_ent.id), data: e_val };
+    let story_data = fabula::Data::parse(fabula::DATA).unwrap();
+    let fresh_st = fabula::StoryState::fresh(&story_data);
+    let facts = fabula::Facts { actor: &sdk_ent, story: &fresh_st };
+    assert!(facts.holds(&fabula::Cond::Level { op: fabula::CmpOp::Gte, value: 1 }));
+    assert!(facts.holds(&fabula::Cond::Stat { stat: "grit".into(), op: fabula::CmpOp::Gte, value: 5 }));
+
+    // 2. A late-spawned secondary actor gets BOTH `props.reputation` and `props.rpg` initialized
+    //    via `fama_init`/`gradus_init` on `fabula/start` so neither drifts to null/0.
     let mut late = SpawnSpec::new(Shape::Sphere);
     late.name = Some("late_hero".into());
     let late_id = r.world.spawn(late, "tester").unwrap().id;
     assert!(r.world.get(late_id).unwrap().props.get("reputation").is_none());
+    assert!(r.world.get(late_id).unwrap().props.get("rpg").is_none());
     r.hook("fabula/start", &format!(r#"{{"actor": {late_id}}}"#)).unwrap();
     r.ticks(1);
     let late_rep = r.world.get(late_id).unwrap().props.get("reputation").expect("fabula_start triggers fama_init");
     assert_eq!(late_rep.get("scores").and_then(|s| s.get("warden")).and_then(Json::as_i64), Some(10), "{late_rep}");
     assert_eq!(late_rep.get("tiers").and_then(|t| t.get("warden")).and_then(Json::as_str), Some("neutral"), "{late_rep}");
+    let late_rpg = r.world.get(late_id).unwrap().props.get("rpg").expect("fabula_start triggers gradus_init");
+    assert_eq!(late_rpg.get("level").and_then(Json::as_i64), Some(1), "{late_rpg}");
+    assert_eq!(late_rpg.get("attrs").and_then(|a| a.get("grit")).and_then(Json::as_i64), Some(5), "{late_rpg}");
+
+    // 2b. A second late actor starting `colloquium/start` on `warden_council` initializes both
+    //     `reputation` and `rpg` via `fama_init`/`gradus_init`. Initially only choice `[1]`
+    //     ("prepare") is offered; once `fama_change` (`watch +50`) and `gradus_xp`/`spend`
+    //     satisfy `watch >= 50, level >= 2, grit >= 7`, `colloquium` refreshes `choices` to
+    //     `[0, 1]` automatically without re-entering the node (`R2-H3`)!
+    let mut late2 = SpawnSpec::new(Shape::Sphere);
+    late2.name = Some("late_talker".into());
+    let late2_id = r.world.spawn(late2, "tester").unwrap().id;
+    r.hook("colloquium/start", &format!(r#"{{"actor": {late2_id}, "graph": "warden_council"}}"#)).unwrap();
+    r.ticks(2);
+    assert!(r.world.get(late2_id).unwrap().props.get("reputation").is_some(), "colloquium/start must initialize props.reputation");
+    assert!(r.world.get(late2_id).unwrap().props.get("rpg").is_some(), "colloquium/start must initialize props.rpg");
+    let before_talk_choices = r.world.get(late2_id).unwrap().props.get("colloquium").and_then(|c| c.get("choices")).cloned();
+    assert_eq!(before_talk_choices, Some(Json::parse("[1]").unwrap()), "before rep/rpg gains only choice 1 is offered");
+    r.hook("fama/change", &format!(r#"{{"actor": {late2_id}, "target": "watch", "delta": 50}}"#)).unwrap();
+    r.hook("gradus/xp", &format!(r#"{{"actor": {late2_id}, "amount": 100}}"#)).unwrap();
+    r.hook("gradus/spend", &format!(r#"{{"actor": {late2_id}, "attr": "grit", "points": 2}}"#)).unwrap();
+    r.ticks(2);
+    let after_talk_choices = r.world.get(late2_id).unwrap().props.get("colloquium").and_then(|c| c.get("choices")).cloned();
+    assert_eq!(after_talk_choices, Some(Json::parse("[0, 1]").unwrap()), "colloquium must refresh offered choices when fama/gradus state updates");
 
     // 3. Entering `guild_hall` emits `on_enter` `rep_add` (`broker +30` -> spillover `guild +15`,
     //    total `guild = 55 trusted`) and `xp_add` (`+150`, total level 3). Before cross-module

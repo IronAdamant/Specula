@@ -299,3 +299,26 @@ fn inverted_programmatic_bounds_never_panic_on_clamp() {
     let iv = specula_fabula::rpg::Interval::new(0, 1000).clamp_opt(Some(500), Some(100));
     assert_eq!((iv.lo, iv.hi), (100, 500));
 }
+
+#[test]
+fn dynamic_crossing_clamp_bounds_are_rejected_at_validation() {
+    // R2-M3: `clamp(x, grit, 10)` where `grit` spans [1, 50] can have lo > hi at runtime and
+    // must be rejected by `Interval::clamp_bounds` & `Rpg::validate()`.
+    let bad_clamp = RPG_DOC.replace(
+        r#"{ "div": [{ "mul": [{ "var": "focus" }, { "const": 25 }] }, 2] }"#,
+        r#"{ "clamp": [{ "var": "focus" }, { "var": "grit" }, { "const": 10 }] }"#,
+    );
+    let rpg = Rpg::parse("g.json", &bad_clamp).unwrap();
+    let probs = rpg.validate("g.json");
+    assert!(
+        probs.iter().any(|p| p.code == "bad_clamp_bounds" && p.at == "derived.crit_milli.expr"),
+        "crossing dynamic clamp bounds must fail validation: {probs:?}"
+    );
+    // Sound non-crossing dynamic clamp (`grit` [1..50] vs `const 60`) still passes!
+    let good_clamp = RPG_DOC.replace(
+        r#"{ "div": [{ "mul": [{ "var": "focus" }, { "const": 25 }] }, 2] }"#,
+        r#"{ "clamp": [{ "var": "focus" }, { "var": "grit" }, { "const": 60 }] }"#,
+    );
+    let ok_rpg = Rpg::parse("g.json", &good_clamp).unwrap();
+    assert!(ok_rpg.validate("g.json").is_empty(), "{:?}", ok_rpg.validate("g.json"));
+}

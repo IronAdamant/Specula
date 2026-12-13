@@ -752,3 +752,95 @@ fn solver_avoids_false_positives_on_external_quest_hooks_chained_hooks_and_cross
         cross_err.problems
     );
 }
+
+#[test]
+fn solver_keeps_impossible_bounds_as_errors_and_checks_all_frontiers_for_open_world_endings() {
+    // R2-M1(a): Provably impossible bounds (`rep >= 500` over max=100, `level >= 50` over
+    // max_level=3, `stat >= 500` over max=50, or unset `flag` with NO `dialogue` channel) must
+    // STAY hard Errors even when external channels exist!
+    let impossible_bounds_story = r#"{
+      "format": "specula.story.v1",
+      "id": "impossible_bounds",
+      "title": { "key": "s.ib", "text": "Impossible Bounds" },
+      "start": "intro",
+      "flags": ["never_set"],
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "N" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "on_enter": [{ "emit": "external_ping" }],
+          "choices": [
+            { "id": "bad_rep", "line": { "key": "s.ib.1", "text": "Rep 500." }, "if": { "rep": ["council", "gte", 500] }, "next": "end_rep" },
+            { "id": "bad_lvl", "line": { "key": "s.ib.2", "text": "Lvl 50." }, "if": { "level": ["gte", 50] }, "next": "end_lvl" },
+            { "id": "bad_stat", "line": { "key": "s.ib.3", "text": "Grit 500." }, "if": { "stat": ["grit", "gte", 500] }, "next": "end_stat" },
+            { "id": "bad_flag", "line": { "key": "s.ib.4", "text": "No dialogue flag." }, "if": { "flag": "never_set" }, "next": "end_flag" },
+            { "id": "ok", "line": { "key": "s.ib.5", "text": "Leave." }, "next": "end_ok" }
+          ]
+        },
+        "end_rep": { "speaker": "n", "ending": true },
+        "end_lvl": { "speaker": "n", "ending": true },
+        "end_stat": { "speaker": "n", "ending": true },
+        "end_flag": { "speaker": "n", "ending": true },
+        "end_ok": { "speaker": "n", "ending": true }
+      }
+    }"#;
+    let rep = check_project(
+        &[("assets/story/ib.json", impossible_bounds_story)],
+        Some(("assets/reputation.json", COUNCIL_REP)),
+        Some(("assets/rpg.json", HERO_RPG)),
+    );
+    assert!(!rep.ok, "provably impossible bounds must stay Errors: {:?}", rep.problems);
+    for ending in ["beats.end_rep", "beats.end_lvl", "beats.end_stat", "beats.end_flag"] {
+        assert!(
+            rep.problems.iter().any(|p| p.code == "guard_unreachable_ending" && p.severity == Severity::Error && p.at == ending),
+            "expected hard Error for {ending}: {:?}",
+            rep.problems
+        );
+    }
+
+    // R2-M1(b): Multi-frontier ending with `a_bad` (closed-world impossible var guard sorting
+    // first alphabetically) AND `b_good` (externally satisfiable rep guard within bounds) must
+    // inspect ALL frontiers and downgrade cleanly to Warning!
+    let multi_frontier_story = r#"{
+      "format": "specula.story.v1",
+      "id": "multi_frontier",
+      "title": { "key": "s.mf", "text": "Multi Frontier" },
+      "start": "intro",
+      "vars": { "tokens": { "default": 0, "min": 0, "max": 5 } },
+      "speakers": { "n": { "name": { "key": "sp.n", "text": "N" } } },
+      "beats": {
+        "intro": {
+          "speaker": "n",
+          "on_enter": [{ "dialogue": "council_talk" }],
+          "choices": [
+            { "id": "go_a", "line": { "key": "s.mf.a", "text": "Path A." }, "next": "a_bad" },
+            { "id": "go_b", "line": { "key": "s.mf.b", "text": "Path B." }, "next": "b_good" }
+          ]
+        },
+        "a_bad": {
+          "speaker": "n",
+          "choices": [
+            { "id": "locked_var", "line": { "key": "s.mf.av", "text": "Locked." }, "if": { "var": ["tokens", "gte", 5] }, "next": "shared_end" },
+            { "id": "retire_a", "line": { "key": "s.mf.ar", "text": "Retire." }, "next": "plain_end" }
+          ]
+        },
+        "b_good": {
+          "speaker": "n",
+          "choices": [
+            { "id": "ext_rep", "line": { "key": "s.mf.br", "text": "External Rep." }, "if": { "rep": ["council", "gte", 40] }, "next": "shared_end" },
+            { "id": "retire_b", "line": { "key": "s.mf.bl", "text": "Retire." }, "next": "plain_end" }
+          ]
+        },
+        "shared_end": { "speaker": "n", "ending": true, "ending_kind": "victory" },
+        "plain_end": { "speaker": "n", "ending": true }
+      }
+    }"#;
+    let mf = check_project(&[("assets/story/mf.json", multi_frontier_story)], Some(("assets/reputation.json", COUNCIL_REP)), None);
+    assert!(mf.ok, "multi-frontier ending reachable via b_good external rep must downgrade to Warning: {:?}", mf.problems);
+    assert_eq!(mf.error_count(), 0, "{:?}", mf.problems);
+    assert!(
+        mf.problems.iter().any(|p| p.code == "guard_unreachable_ending" && p.severity == Severity::Warning && p.at == "beats.shared_end"),
+        "{:?}",
+        mf.problems
+    );
+}

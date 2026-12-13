@@ -509,7 +509,15 @@ impl<'a> Solver<'a> {
         };
 
         if !self.truncated {
-            build_unreachable_diagnostics(self.story, self.file, &self.metrics, &self.scope.external_channels, &mut report);
+            build_unreachable_diagnostics(
+                self.story,
+                self.file,
+                self.reputation,
+                self.rpg,
+                &self.metrics,
+                &self.scope.external_channels,
+                &mut report,
+            );
         }
         report
     }

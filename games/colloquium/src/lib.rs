@@ -602,11 +602,23 @@ impl Module for Colloquium {
 
     fn tick(&self, cx: &mut Cx) -> Result<(), SdkError> {
         let starts: Vec<_> = cx.events().iter().filter(|e| e.name == "colloquium_start").take(MAX_TALKS).cloned().collect();
+        let refresh_events: Vec<_> = cx
+            .events()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "fama_initialized" | "fama_changed" | "gradus_initialized" | "gradus_leveled" | "gradus_stat_changed"
+                )
+            })
+            .take(MAX_TALKS * 4)
+            .cloned()
+            .collect();
         let talk = cx.action("talk").pressed;
         let choice = (1..=MAX_CHOICES).find(|n| cx.action(&format!("choice_{n}")).pressed);
         let talking = cx.state("talking")?;
         let talking: Vec<u64> = talking.as_list().unwrap_or_default().iter().filter_map(Value::as_u64).collect();
-        if starts.is_empty() && !talk && choice.is_none() && talking.is_empty() {
+        if starts.is_empty() && refresh_events.is_empty() && !talk && choice.is_none() && talking.is_empty() {
             return Ok(());
         }
         let data = Data::parse(DATA)?;
@@ -618,6 +630,15 @@ impl Module for Colloquium {
             });
             if let Err(err) = r {
                 cx.log(&format!("colloquium_start from {} refused: {err}", e.from))?;
+            }
+        }
+        for e in &refresh_events {
+            let owner = e.name.split_once('_').map(|(m, _)| m).unwrap_or("");
+            if e.from != owner {
+                continue;
+            }
+            if let Ok(a) = actor_id(cx, e.data.get("actor")) {
+                let _ = refresh_choices(cx, &data, a);
             }
         }
         // Talks end when the actor walks away from whom it talks to.
@@ -755,11 +776,38 @@ fn begin(cx: &mut Cx, data: &Data, actor: Id, gid: &str, with: Option<Id>) -> Re
     if e.prop("reputation").is_null() {
         cx.emit("fama_init", Value::map().with("actor", actor.0))?;
     }
+    if e.prop("rpg").is_null() {
+        cx.emit("gradus_init", Value::map().with("actor", actor.0))?;
+    }
     let mut t = Talk::from_value(e.prop("colloquium"))?;
     t.graph = Some(gid.to_owned());
     t.with = with.map(|w| w.0);
     remember_talker(cx, actor.0)?;
     enter(cx, data, actor, t, &g.start.clone())
+}
+
+/// Re-evaluates offered choices on an active dialogue node when cross-module reputation/RPG
+/// state arrives (`fama_initialized`, `fama_changed`, `gradus_initialized`, `gradus_leveled`,
+/// `gradus_stat_changed`; `R2-H3`).
+fn refresh_choices(cx: &mut Cx, data: &Data, actor: Id) -> Result<(), SdkError> {
+    let Some(e) = cx.entity(actor)? else { return Ok(()) };
+    let mut t = Talk::from_value(e.prop("colloquium"))?;
+    if !t.talking() {
+        return Ok(());
+    }
+    let Some(gid) = t.graph.as_deref() else { return Ok(()) };
+    let Some(nid) = t.node.as_deref() else { return Ok(()) };
+    let Some(node) = data.graphs.get(gid).and_then(|g| g.nodes.get(nid)) else { return Ok(()) };
+    let e_with_flags = specula_sdk::Entity { id: e.id, data: e.data.clone().with("props", props_with_flags(&e, &t)) };
+    let facts = Facts { actor: &e_with_flags };
+    let updated: Vec<usize> = node.choices.iter().enumerate().filter(|(_, c)| c.cond.as_ref().is_none_or(|c| facts.holds(c))).map(|(i, _)| i).collect();
+    if updated != t.choices {
+        t.choices = updated;
+        let with = t.with;
+        cx.set(actor, Patch::new().props(Value::map().with("colloquium", t.to_value())))?;
+        show(cx, data, actor, with, node, &t.choices)?;
+    }
+    Ok(())
 }
 
 /// Enters node `nid`: runs its effects, works out the choices on offer, shows it.
