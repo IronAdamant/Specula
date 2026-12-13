@@ -17,10 +17,10 @@
   "fill": { "color": "#253c56", "intensity": 0.3 },
   "fog": {
     "color": "#253c56",
-    "start_y": -16.0,
-    "end_y": -34.0,
-    "density": 0.07,
-    "falloff": 0.35,
+    "start_y": -120.0,
+    "end_y": -180.0,
+    "density": 0.005,
+    "falloff": 0.02,
     "sun_scatter": 0.18
   },
   "grade": {
@@ -38,7 +38,7 @@
     "cliff_a": "#3e4c5e",
     "cliff_b": "#4e6075",
     "fissure": "#1f2836",
-    "bottom": "#475566",
+    "bottom": "#5b6d80",
     "graveyard": "#b8c4d0",
     "chalk": "#e4edf5",
     "root_normal": "#5a4632",

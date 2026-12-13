@@ -661,6 +661,29 @@ fn build_bottom_face(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &
             ents::part_named(world, agent, lanes, &format!("{name}_glow"), &Part::cube("", gpos, gscale, GRAVE_DEEP).glow(1.25));
         }
     }
+
+    // Underside fill light so Face::Bottom fragments, inverted stones and climbers catch crisp
+    // directional bounce lighting when the camera orbits beneath the 6-face cube (the top
+    // directional sun/moon never reaches outward normal -Y).
+    let fill_max = theme.fill.color[0].max(theme.fill.color[1]).max(theme.fill.color[2]).max(1e-3);
+    let fill_norm = [theme.fill.color[0] / fill_max, theme.fill.color[1] / fill_max, theme.fill.color[2] / fill_max];
+    let fill_col = [
+        (theme.sky.light_color[0] * 0.65 + fill_norm[0] * 0.35).clamp(0.0, 1.0),
+        (theme.sky.light_color[1] * 0.65 + fill_norm[1] * 0.35).clamp(0.0, 1.0),
+        (theme.sky.light_color[2] * 0.65 + fill_norm[2] * 0.35).clamp(0.0, 1.0),
+    ];
+    let mut light_spec = specula::world::SpawnSpec::new(specula::world::Shape::Group);
+    light_spec.name = Some("fill_light".to_owned());
+    light_spec.parent = (bg != 0).then_some(specula::world::EntityKey::Id(bg));
+    light_spec.position = Vec3::new(10.0, -geo.depth - 22.0, 12.0);
+    light_spec.light = Some(specula::world::LightSpec {
+        intensity: (theme.fill.intensity.max(0.25) * 1450.0).clamp(250.0, 900.0),
+        range: 80.0,
+        color: Some(fill_col),
+        offset: Vec3::ZERO,
+    });
+    light_spec.tags = ents::tags(&["bottom"]);
+    ents::spawn(world, agent, light_spec);
 }
 
 /// Emits glowing cross-edge path markers and directional chevrons along cube rims where walkable
