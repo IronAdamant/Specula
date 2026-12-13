@@ -752,6 +752,9 @@ fn forget_talker(cx: &mut Cx, a: u64) -> Result<(), SdkError> {
 fn begin(cx: &mut Cx, data: &Data, actor: Id, gid: &str, with: Option<Id>) -> Result<(), SdkError> {
     let g = graph(data, gid)?;
     let e = cx.entity(actor)?.ok_or_else(|| SdkError::new("not_found", "no actor"))?;
+    if e.prop("reputation").is_null() {
+        cx.emit("fama_init", Value::map().with("actor", actor.0))?;
+    }
     let mut t = Talk::from_value(e.prop("colloquium"))?;
     t.graph = Some(gid.to_owned());
     t.with = with.map(|w| w.0);

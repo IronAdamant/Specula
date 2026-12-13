@@ -136,6 +136,9 @@ struct Scope {
     watched_stats: Vec<String>,
     quests: Vec<String>,
     quest_idx: BTreeMap<String, usize>,
+    driven_quests: BTreeSet<String>,
+    external_hook_targets: Vec<usize>,
+    external_channels: BTreeSet<&'static str>,
 }
 
 #[derive(Default)]
@@ -148,6 +151,7 @@ struct ScopeCollector {
     perks: BTreeSet<String>,
     guard_quests: BTreeSet<String>,
     driven_quests: BTreeSet<String>,
+    external_channels: BTreeSet<&'static str>,
     uses_rpg: bool,
 }
 
@@ -157,6 +161,16 @@ impl ScopeCollector {
             match eff {
                 Effect::QuestStart(q) => {
                     self.driven_quests.insert(q.clone());
+                    self.external_channels.insert("quest_start");
+                }
+                Effect::QuestSignal(_) => {
+                    self.external_channels.insert("quest_signal");
+                }
+                Effect::Dialogue(_) => {
+                    self.external_channels.insert("dialogue");
+                }
+                Effect::Emit(_) => {
+                    self.external_channels.insert("emit");
                 }
                 Effect::PerkUnlock(p) => {
                     self.perks.insert(p.clone());
@@ -210,10 +224,13 @@ impl Scope {
         let beats: Vec<String> = story.beats.keys().cloned().collect();
         let beat_idx = index_map(&beats);
 
-        let mut col = ScopeCollector {
-            driven_quests: story.quest_hooks.keys().cloned().collect(),
-            ..ScopeCollector::default()
-        };
+        // Only quests started by an `Effect::QuestStart` inside this story belong in
+        // `driven_quests`; externally started `quest_hooks` stay `Unknown` in guards instead of
+        // assuming `False`.
+        let mut col = ScopeCollector::default();
+        if !story.quest_hooks.is_empty() {
+            col.external_channels.insert("quest_hooks");
+        }
         for beat in story.beats.values() {
             col.collect_effects(&beat.on_enter);
             for choice in &beat.choices {
@@ -252,6 +269,14 @@ impl Scope {
             _ => Vec::new(),
         };
         let quests: Vec<String> = col.guard_quests.into_iter().filter(|q| col.driven_quests.contains(q)).collect();
+        let external_hook_targets: Vec<usize> = story
+            .quest_hooks
+            .iter()
+            .filter(|(q, _)| !col.driven_quests.contains(*q))
+            .filter_map(|(_, target)| beat_idx.get(target).copied())
+            .collect::<BTreeSet<usize>>()
+            .into_iter()
+            .collect();
 
         Scope {
             beat_idx,
@@ -271,6 +296,9 @@ impl Scope {
             perks,
             watched_stats,
             quests,
+            driven_quests: col.driven_quests,
+            external_hook_targets,
+            external_channels: col.external_channels,
         }
     }
 }
@@ -383,19 +411,7 @@ impl<'a> Solver<'a> {
                 st.quests_active[q_idx] = true;
             }
         }
-        let hooks = self.enter_beat(&mut st, idx);
-        if !self.enqueue(st.clone()) {
-            return;
-        }
-        for hook_beat in hooks {
-            if hook_beat != idx {
-                let mut h_st = st.clone();
-                let _ = self.enter_beat(&mut h_st, hook_beat);
-                if !self.enqueue(h_st) {
-                    return;
-                }
-            }
-        }
+        let _ = self.enter_and_follow_hooks(st, idx, false);
     }
 
     fn run(&mut self) -> ReachabilityReport {
@@ -403,7 +419,8 @@ impl<'a> Solver<'a> {
         self.seed_entry(&story.start, None);
         if !self.truncated {
             for (quest, target) in &story.quest_hooks {
-                self.seed_entry(target, Some(quest));
+                let active = self.scope.driven_quests.contains(quest).then_some(quest.as_str());
+                self.seed_entry(target, active);
                 if self.truncated {
                     break;
                 }
@@ -425,6 +442,19 @@ impl<'a> Solver<'a> {
 
             if beat.ending {
                 continue;
+            }
+
+            // Externally started `quest_hooks` can fire from any reachable non-ending state,
+            // preserving flags, vars, visited beats, reputation, and RPG progress earned so far.
+            let ext_hook_count = self.scope.external_hook_targets.len();
+            for hi in 0..ext_hook_count {
+                let hook_idx = self.scope.external_hook_targets[hi];
+                if hook_idx != state.beat && !self.transition_to(&state, hook_idx) {
+                    break;
+                }
+            }
+            if self.truncated {
+                break;
             }
 
             if !beat.choices.is_empty() {
@@ -479,33 +509,38 @@ impl<'a> Solver<'a> {
         };
 
         if !self.truncated {
-            build_unreachable_diagnostics(self.story, self.file, &self.metrics, &mut report);
+            build_unreachable_diagnostics(self.story, self.file, &self.metrics, &self.scope.external_channels, &mut report);
         }
         report
     }
 
     fn transition_to(&mut self, base: &AbsState, target_idx: usize) -> bool {
-        if self.edges_explored >= self.max_edges {
-            self.truncated = true;
-            return false;
-        }
-        self.edges_explored += 1;
-        let mut next = base.clone();
-        let hooks = self.enter_beat(&mut next, target_idx);
-        if !self.enqueue(next.clone()) {
-            return false;
-        }
-        for hook_idx in hooks {
-            if hook_idx != target_idx {
+        self.enter_and_follow_hooks(base.clone(), target_idx, true)
+    }
+
+    /// Enters `target_idx` from `base`, enqueues the resulting state, and follows arbitrarily
+    /// chained `on_enter` `QuestStart` hooks via a bounded worklist without discarding hooks.
+    fn enter_and_follow_hooks(&mut self, base: AbsState, target_idx: usize, count_initial_edge: bool) -> bool {
+        let mut pending: VecDeque<(AbsState, usize, bool)> = VecDeque::new();
+        pending.push_back((base, target_idx, count_initial_edge));
+        while let Some((mut next, idx, count_edge)) = pending.pop_front() {
+            if count_edge {
                 if self.edges_explored >= self.max_edges {
                     self.truncated = true;
                     return false;
                 }
                 self.edges_explored += 1;
-                let mut h_st = next.clone();
-                let _ = self.enter_beat(&mut h_st, hook_idx);
-                if !self.enqueue(h_st) {
-                    return false;
+            }
+            let hooks = self.enter_beat(&mut next, idx);
+            if self.visited.contains(&next) {
+                continue;
+            }
+            if !self.enqueue(next.clone()) {
+                return false;
+            }
+            for hook_idx in hooks {
+                if hook_idx != idx {
+                    pending.push_back((next.clone(), hook_idx, true));
                 }
             }
         }

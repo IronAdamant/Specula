@@ -37,25 +37,44 @@ const DEFAULT_CHECK_SECONDS: f64 = 12.0;
 const MAX_CHECK_SECONDS: f64 = 30.0;
 /// Concurrent `music_set_check` audits allowed at once (bounds CPU/RAM under parallel calls).
 const MAX_AUDITS: usize = 2;
-/// Seconds of each voice-pack audio file inspected to verify decodability and non-silence.
+/// Concurrent `voice_status` audits allowed at once (bounds audio decode CPU/RAM under parallel calls).
+const MAX_VOICE_AUDITS: usize = 2;
+/// Maximum unique referenced voice audio files decoded in a single `voice_status` call.
+const MAX_VOICE_VERIFY_FILES: usize = 256;
+/// Seconds of each voice-pack audio file inspected per line to verify decodability and non-silence.
 const VOICE_VERIFY_SECONDS: f64 = 5.0;
+/// Minimum speech clip duration (seconds) required to count as voiced (blocks 1-sample clicks).
+const MIN_VOICE_DURATION_S: f64 = 0.08;
+/// Minimum active speech duration (seconds above -40 dBFS RMS) required to count as voiced
+/// (blocks 1-sample full-scale impulses inside silence).
+const MIN_VOICE_ACTIVE_S: f64 = 0.05;
 /// Valid sample rate bounds for voice-pack audio files (matches `specula-audio` `MIN_RATE..=MAX_RATE`).
 const MIN_VOICE_RATE: u32 = 8_000;
 const MAX_VOICE_RATE: u32 = 192_000;
-/// Hard cap on decoded frames per voice-pack file during `voice_status` honesty checks.
-const MAX_VOICE_VERIFY_FRAMES: usize = 240_000;
+/// Hard cap on decoded samples per voice-pack file during `voice_status` honesty checks (matches
+/// `specula-audio` `MAX_VOICE_LINE_S` at 48 kHz stereo).
+const MAX_VOICE_VERIFY_SAMPLES: usize = (specula_audio::providers::MAX_VOICE_LINE_S as usize) * 48_000 * 2;
 /// Maximum channel count accepted in a voice-pack audio file.
 const MAX_VOICE_CHANNELS: usize = 32;
 /// Maximum bytes of an individual JSON catalog scanned for external refs / dialogue lines.
 const MAX_EXTRA_JSON_FILES: usize = 256;
 
 static AUDITS: AtomicUsize = AtomicUsize::new(0);
+static VOICE_AUDITS: AtomicUsize = AtomicUsize::new(0);
 
 struct AuditSlot;
 
 impl Drop for AuditSlot {
     fn drop(&mut self) {
         AUDITS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct VoiceAuditSlot;
+
+impl Drop for VoiceAuditSlot {
+    fn drop(&mut self) {
+        VOICE_AUDITS.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -198,7 +217,7 @@ fn check_story_snapshot(
     extra_jsons: &[(String, Arc<str>)],
 ) -> ProjectReport {
     let story_refs: Vec<(&str, &str)> = stories.iter().map(|(p, t)| (p.as_str(), t.as_ref())).collect();
-    let present_by_pack = collect_present_voice_files(audio_entries, content, false).0;
+    let present_by_pack = collect_present_voice_files(audio_entries, content).0;
     let vp_inputs: Vec<ProjectVoiceInput<'_>> = voice_packs
         .iter()
         .map(|(file, text)| {
@@ -214,7 +233,8 @@ fn check_story_snapshot(
 fn story_report_json(report: &ProjectReport) -> Json {
     let mut j = report.to_json();
     let count_code = |code: &str| report.problems.iter().filter(|p| p.code == code).count();
-    j.set("logic_locked_endings", Json::from(count_code("guard_unreachable_ending")));
+    let locked_endings = report.problems.iter().filter(|p| p.code == "guard_unreachable_ending" && p.is_error()).count();
+    j.set("logic_locked_endings", Json::from(locked_endings));
     j.set("logic_locked_beats", Json::from(count_code("guard_unreachable_beat")));
     j.set("logic_locked_choices", Json::from(count_code("guard_unreachable_choice")));
     j.set("error_count", Json::from(report.error_count()));
@@ -302,6 +322,19 @@ fn voice_status_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Resul
         }
     }
 
+    if VOICE_AUDITS.fetch_add(1, Ordering::AcqRel) >= MAX_VOICE_AUDITS {
+        VOICE_AUDITS.fetch_sub(1, Ordering::AcqRel);
+        return Ok(ToolOutput::error(
+            Json::obj([
+                ("error", Json::from("busy")),
+                ("message", Json::from(format!("{MAX_VOICE_AUDITS} voice status audits are already running; try again shortly"))),
+                ("retry", Json::Bool(true)),
+            ])
+            .to_string(),
+        ));
+    }
+    let _voice_slot = VoiceAuditSlot;
+
     let stories = match files_of(tools, session, FileKind::Story, MAX_STORY_FILES + 1) {
         Ok(v) => v,
         Err(out) => return Ok(out),
@@ -318,9 +351,14 @@ fn voice_status_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Resul
         Ok(v) => v,
         Err(out) => return Ok(out),
     };
-    let extra_jsons = match files_of(tools, session, FileKind::Json, MAX_EXTRA_JSON_FILES) {
-        Ok(v) => v,
-        Err(out) => return Ok(out),
+    // When scoped to a specific story, skip external dialogue catalogs entirely.
+    let extra_jsons = if filter_story.is_none() {
+        match files_of(tools, session, FileKind::Json, MAX_EXTRA_JSON_FILES) {
+            Ok(v) => v,
+            Err(out) => return Ok(out),
+        }
+    } else {
+        Vec::new()
     };
 
     let selected_stories: Vec<(String, Arc<str>)> = stories
@@ -345,10 +383,19 @@ fn voice_status_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Resul
         .collect();
     let json_files: Vec<(String, Arc<str>)> = extra_jsons.into_iter().map(|(p, _, t)| (p, t)).collect();
 
-    let report = evaluate_voice_snapshot(&locale, &selected_stories, &vp_list, &audio_entries, tools.content.as_deref(), &json_files);
+    let report = evaluate_voice_snapshot_scoped(
+        &locale,
+        &selected_stories,
+        &vp_list,
+        &audio_entries,
+        tools.content.as_deref(),
+        &json_files,
+        filter_story.is_none(),
+    );
     Ok(ToolOutput::text(voice_report_json(&report).to_string()))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn evaluate_voice_snapshot(
     locale: &str,
     stories: &[(String, Arc<str>)],
@@ -356,6 +403,18 @@ fn evaluate_voice_snapshot(
     audio_entries: &[(String, FileKind, Arc<str>)],
     content: Option<&crate::blobs::ContentStore>,
     extra_jsons: &[(String, Arc<str>)],
+) -> SpeechReport {
+    evaluate_voice_snapshot_scoped(locale, stories, voice_packs, audio_entries, content, extra_jsons, true)
+}
+
+fn evaluate_voice_snapshot_scoped(
+    locale: &str,
+    stories: &[(String, Arc<str>)],
+    voice_packs: &[(String, Arc<str>)],
+    audio_entries: &[(String, FileKind, Arc<str>)],
+    content: Option<&crate::blobs::ContentStore>,
+    extra_jsons: &[(String, Arc<str>)],
+    include_dialogue: bool,
 ) -> SpeechReport {
     let mut parsed_stories: Vec<Story> = Vec::new();
     let mut extra_problems: Vec<Problem> = Vec::new();
@@ -387,29 +446,159 @@ fn evaluate_voice_snapshot(
         }
     }
 
-    let (present_by_pack, audio_problems) = collect_present_voice_files(audio_entries, content, true);
-    extra_problems.extend(audio_problems);
+    // Index voice files by (pack_id, relative path) WITHOUT decoding any unreferenced files.
+    let mut audio_by_pack: BTreeMap<&str, BTreeMap<&str, (&str, FileKind, &str)>> = BTreeMap::new();
+    for (path, kind, text) in audio_entries {
+        let Some(rest) = path.strip_prefix("assets/voices/") else { continue };
+        let Some((pack_id, rel)) = rest.split_once('/') else { continue };
+        audio_by_pack.entry(pack_id).or_default().insert(rel, (path.as_str(), *kind, text.as_ref()));
+    }
 
-    let mut parsed_packs: Vec<(VoicePack, BTreeSet<String>)> = Vec::new();
+    let mut files_decoded = 0usize;
+    let mut cap_warned = false;
+    let mut verified_packs: Vec<(VoicePack, BTreeSet<String>)> = Vec::new();
+
     for (file, text) in voice_packs.iter().take(MAX_VOICE_PACKS) {
         match VoicePack::parse(file, text) {
             Err(ps) => extra_problems.extend(ps),
             Ok(pack) => {
                 let dir = file.strip_prefix("assets/voices/").and_then(|r| r.strip_suffix("/pack.json"));
-                let present = dir.and_then(|d| present_by_pack.get(d)).cloned().unwrap_or_default();
-                extra_problems.extend(pack.validate(file, Some(&present)));
-                // Never trust a pack whose id mismatches its folder.
+                // Never trust or decode files for a pack whose id mismatches its folder.
                 if dir.is_some_and(|d| !d.contains('/') && d != pack.id) {
+                    extra_problems.extend(pack.validate(file, None));
                     continue;
                 }
-                parsed_packs.push((pack, present));
+                let manifest = specula_audio::providers::VoicePackManifest::parse(text).ok();
+                let pack_gain_db = manifest.as_ref().map_or(0.0, |m| m.gain_db);
+                let pack_files = dir.and_then(|d| audio_by_pack.get(d));
+
+                // Group mapped lines by relative audio path so each referenced file is decoded at
+                // most once while every mapped line is checked with its own trim & gain.
+                let mut lines_by_rel: BTreeMap<&str, Vec<(&str, specula_audio::providers::VoicePackLine)>> = BTreeMap::new();
+                for (line_key, rel) in &pack.lines {
+                    let cfg = manifest
+                        .as_ref()
+                        .and_then(|m| m.lines.get(line_key))
+                        .cloned()
+                        .unwrap_or_else(|| specula_audio::providers::VoicePackLine {
+                            file: rel.clone(),
+                            gain_db: 0.0,
+                            trim_start_s: None,
+                            trim_end_s: None,
+                        });
+                    lines_by_rel.entry(rel.as_str()).or_default().push((line_key.as_str(), cfg));
+                }
+
+                // `known_present`: files that exist in the project/store (for `missing_voice_file`).
+                // `verified_lines`: subset of `pack.lines` that actually passed per-line audio honesty.
+                let mut known_present: BTreeSet<String> = BTreeSet::new();
+                let mut verified_lines: BTreeMap<String, String> = BTreeMap::new();
+                let mut verified_present: BTreeSet<String> = BTreeSet::new();
+
+                for (rel, mapped_lines) in lines_by_rel {
+                    let Some(&(full_path, kind, ptr_text)) = pack_files.and_then(|m| m.get(rel)) else {
+                        // Genuinely missing from the project -> reported by `pack.validate`.
+                        continue;
+                    };
+                    let Some((blob_id, size)) = crate::blobs::parse_pointer(ptr_text) else {
+                        extra_problems.push(Problem::warning(full_path, "invalid_voice_pointer", "", "voice audio entry does not name a valid binary content blob"));
+                        known_present.insert(rel.to_owned());
+                        continue;
+                    };
+                    if size == 0 {
+                        extra_problems.push(Problem::warning(full_path, "empty_voice_file", "", "voice audio file is 0 bytes and cannot count as voiced"));
+                        known_present.insert(rel.to_owned());
+                        continue;
+                    }
+                    let Some(store) = content else {
+                        known_present.insert(rel.to_owned());
+                        verified_present.insert(rel.to_owned());
+                        for (line_key, _) in mapped_lines {
+                            verified_lines.insert(line_key.to_owned(), rel.to_owned());
+                        }
+                        continue;
+                    };
+                    if !store.has(blob_id) {
+                        extra_problems.push(Problem::warning(full_path, "missing_voice_blob", "", "voice audio blob is missing from the content store"));
+                        known_present.insert(rel.to_owned());
+                        continue;
+                    }
+                    known_present.insert(rel.to_owned());
+
+                    if files_decoded >= MAX_VOICE_VERIFY_FILES {
+                        if !cap_warned {
+                            cap_warned = true;
+                            extra_problems.push(Problem::warning(
+                                file,
+                                "voice_verify_limit",
+                                "lines",
+                                format!("voice_status decoded the maximum of {MAX_VOICE_VERIFY_FILES} unique audio files in one call; remaining files were not verified and cannot count as voiced"),
+                            ));
+                        }
+                        continue;
+                    }
+                    files_decoded += 1;
+
+                    let bytes = match store.get(blob_id) {
+                        Err(e) => {
+                            extra_problems.push(Problem::warning(full_path, "unreadable_voice_file", "", format!("voice audio file could not be read: {}", e.message)));
+                            continue;
+                        }
+                        Ok(b) => b,
+                    };
+                    if bytes.len() > specula_audio::providers::MAX_BINARY_ASSET_BYTES {
+                        extra_problems.push(Problem::warning(
+                            full_path,
+                            "corrupt_voice_file",
+                            "",
+                            format!("voice audio file exceeds {} byte cap", specula_audio::providers::MAX_BINARY_ASSET_BYTES),
+                        ));
+                        continue;
+                    }
+
+                    let max_needed_s = mapped_lines
+                        .iter()
+                        .map(|(_, cfg)| cfg.trim_end_s.unwrap_or_else(|| cfg.trim_start_s.unwrap_or(0.0) + VOICE_VERIFY_SECONDS))
+                        .fold(VOICE_VERIFY_SECONDS, f64::max)
+                        .clamp(VOICE_VERIFY_SECONDS, specula_audio::providers::MAX_VOICE_LINE_S);
+
+                    let decoded = match decode_voice_for_verify(kind, &bytes, max_needed_s) {
+                        Ok(d) => d,
+                        Err((code, msg)) => {
+                            extra_problems.push(Problem::warning(full_path, code, "", msg));
+                            continue;
+                        }
+                    };
+
+                    for (line_key, cfg) in mapped_lines {
+                        match verify_voice_line_pcm(line_key, decoded.0, decoded.1, &decoded.2, pack_gain_db, &cfg) {
+                            Ok(()) => {
+                                verified_lines.insert(line_key.to_owned(), rel.to_owned());
+                                verified_present.insert(rel.to_owned());
+                            }
+                            Err((code, msg)) => {
+                                extra_problems.push(Problem::warning(file, code, &format!("lines.{line_key}"), msg));
+                            }
+                        }
+                    }
+                }
+
+                extra_problems.extend(pack.validate(file, Some(&known_present)));
+                let verified_pack = VoicePack {
+                    id: pack.id,
+                    locale: pack.locale,
+                    licence: pack.licence,
+                    source: pack.source,
+                    lines: verified_lines,
+                };
+                verified_packs.push((verified_pack, verified_present));
             }
         }
     }
 
-    let dialogue_lines = collect_dialogue_lines(extra_jsons, &mut extra_problems);
+    let dialogue_lines = if include_dialogue { collect_dialogue_lines(extra_jsons, &mut extra_problems) } else { Vec::new() };
     let story_refs: Vec<&Story> = parsed_stories.iter().collect();
-    let pack_refs: Vec<(&VoicePack, &BTreeSet<String>)> = parsed_packs.iter().map(|(p, set)| (p, set)).collect();
+    let pack_refs: Vec<(&VoicePack, &BTreeSet<String>)> = verified_packs.iter().map(|(p, set)| (p, set)).collect();
     let mut report = evaluate_project_speech(locale, &story_refs, &dialogue_lines, None, &pack_refs);
     report.problems.extend(extra_problems);
     report.problems.sort_by_key(|p| p.severity);
@@ -428,18 +617,15 @@ fn voice_report_json(report: &SpeechReport) -> Json {
     j
 }
 
-/// Maps each `assets/voices/<pack>/...` binary entry to verified relative files inside `<pack>`.
-/// When `verify_audio` is `true` and a `ContentStore` is available, decodes up to
-/// [`VOICE_VERIFY_SECONDS`] of each file and rejects empty, corrupt, or silent (`<= -70 LUFS`)
-/// recordings so missing or fake audio files can never report as voiced.
+/// Maps each `assets/voices/<pack>/...` binary entry to present non-empty relative files inside
+/// `<pack>` without decoding audio bytes (used by `story_check`).
 fn collect_present_voice_files(
     audio_entries: &[(String, FileKind, Arc<str>)],
     content: Option<&crate::blobs::ContentStore>,
-    verify_audio: bool,
 ) -> (BTreeMap<String, BTreeSet<String>>, Vec<Problem>) {
     let mut by_pack: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut problems: Vec<Problem> = Vec::new();
-    for (path, kind, text) in audio_entries {
+    for (path, _kind, text) in audio_entries {
         let Some(rest) = path.strip_prefix("assets/voices/") else { continue };
         let Some((pack_id, rel)) = rest.split_once('/') else { continue };
         let Some((blob_id, size)) = crate::blobs::parse_pointer(text) else {
@@ -455,30 +641,21 @@ fn collect_present_voice_files(
                 problems.push(Problem::warning(path, "missing_voice_blob", "", "voice audio blob is missing from the content store"));
                 continue;
             }
-            if verify_audio {
-                match store.get(blob_id) {
-                    Err(e) => {
-                        problems.push(Problem::warning(path, "unreadable_voice_file", "", format!("voice audio file could not be read: {}", e.message)));
-                        continue;
-                    }
-                    Ok(bytes) => {
-                        if let Err((code, msg)) = verify_voice_bytes(*kind, &bytes) {
-                            problems.push(Problem::warning(path, code, "", msg));
-                            continue;
-                        }
-                    }
-                }
-            }
         }
         by_pack.entry(pack_id.to_owned()).or_default().insert(rel.to_owned());
     }
     (by_pack, problems)
 }
 
-fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str, String)> {
+fn decode_voice_for_verify(kind: FileKind, bytes: &[u8], max_seconds: f64) -> Result<(u32, usize, Vec<f32>), (&'static str, String)> {
     if bytes.is_empty() {
         return Err(("empty_voice_file", "voice audio file is empty".to_owned()));
     }
+    let frame_cap = |rate: u32, out_ch: usize| -> usize {
+        let by_sec = (max_seconds * f64::from(rate)).ceil() as usize;
+        let by_mem = MAX_VOICE_VERIFY_SAMPLES / out_ch.max(1);
+        by_sec.clamp(1, by_mem.max(1))
+    };
     let (rate, channels, samples) = match kind {
         FileKind::Wav => {
             let header = specula_audio::wav::decode_frames(bytes, 0).map_err(|e| ("corrupt_voice_file", format!("invalid WAV voice file: {e}")))?;
@@ -489,7 +666,7 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
             if hch == 0 || hch > MAX_VOICE_CHANNELS {
                 return Err(("corrupt_voice_file", format!("WAV channel count {hch} is outside 1..={MAX_VOICE_CHANNELS}")));
             }
-            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(header.rate)) as usize).clamp(1, MAX_VOICE_VERIFY_FRAMES);
+            let max_frames = frame_cap(header.rate, hch);
             let decoded = specula_audio::wav::decode_frames(bytes, max_frames).map_err(|e| ("corrupt_voice_file", format!("invalid WAV voice file: {e}")))?;
             let ch = decoded.channels.max(1) as usize;
             let (out_ch, samples) = if ch > 2 {
@@ -512,7 +689,7 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
                 return Err(("corrupt_voice_file", format!("Ogg Vorbis channel count {ch} is outside 1..={MAX_VOICE_CHANNELS}")));
             }
             let out_ch = ch.clamp(1, 2);
-            let max_frames = ((VOICE_VERIFY_SECONDS * f64::from(info.rate)) as usize).clamp(1, MAX_VOICE_VERIFY_FRAMES);
+            let max_frames = frame_cap(info.rate, out_ch);
             let mut out = Vec::new();
             let mut buf = vec![0.0f32; 2048 * ch];
             let mut folded = Vec::new();
@@ -536,16 +713,86 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
     if samples.is_empty() || channels == 0 || rate == 0 {
         return Err(("empty_voice_file", "voice audio file contains 0 decoded frames".to_owned()));
     }
+    Ok((rate, channels, samples))
+}
+
+fn verify_voice_line_pcm(
+    line_key: &str,
+    rate: u32,
+    channels: usize,
+    samples: &[f32],
+    pack_gain_db: f32,
+    line: &specula_audio::providers::VoicePackLine,
+) -> Result<(), (&'static str, String)> {
+    let ch = channels.max(1);
+    let total_frames = samples.len() / ch;
+    let start_frame = line.trim_start_s.map_or(0, |s| (specula_core::dmath::round_f64(s * f64::from(rate)) as usize).min(total_frames));
+    let end_frame = line.trim_end_s.map_or(total_frames, |e| (specula_core::dmath::round_f64(e * f64::from(rate)) as usize).min(total_frames));
+    if start_frame >= end_frame {
+        return Err((
+            "bad_voice_trim",
+            format!("voice line \"{line_key}\" trim range yields 0 frames (clip duration is {:.3} s)", total_frames as f64 / f64::from(rate)),
+        ));
+    }
+    let window_frames = ((VOICE_VERIFY_SECONDS * f64::from(rate)).ceil() as usize).max(1);
+    let analyze_end = end_frame.min(start_frame.saturating_add(window_frames));
+    let slice = &samples[start_frame * ch..analyze_end * ch];
+    let eff_db = specula_audio::providers::effective_voice_gain_db(pack_gain_db, line.gain_db);
+    if eff_db.abs() < 1e-6 {
+        verify_voice_pcm(rate, ch, slice)
+    } else {
+        let gain = specula_audio::dsp::db_to_gain(f64::from(eff_db)) as f32;
+        let scaled: Vec<f32> = slice.iter().map(|&s| s * gain).collect();
+        verify_voice_pcm(rate, ch, &scaled)
+    }
+}
+
+fn verify_voice_pcm(rate: u32, channels: usize, samples: &[f32]) -> Result<(), (&'static str, String)> {
+    if samples.is_empty() || channels == 0 || rate == 0 {
+        return Err(("empty_voice_file", "voice audio file contains 0 decoded frames".to_owned()));
+    }
+    let m = specula_audio::analysis::analyze(samples, channels, rate);
+    if !m.duration_s.is_finite() || m.duration_s < MIN_VOICE_DURATION_S {
+        return Err((
+            "short_voice_file",
+            format!("voice audio clip is too short ({:.3} s < {MIN_VOICE_DURATION_S:.2} s minimum) and cannot count as voiced", m.duration_s),
+        ));
+    }
     let peak = samples.iter().copied().filter(|s| s.is_finite()).map(f32::abs).fold(0.0f32, f32::max);
     if peak < 1e-4 {
         return Err(("silent_voice_file", "voice audio file is silent (peak < -80 dBFS) and cannot count as voiced".to_owned()));
     }
-    let m = specula_audio::analysis::analyze(&samples, channels, rate);
     if !m.lufs.is_finite() || m.lufs <= SILENCE_LUFS {
         let detail = if m.lufs.is_finite() { format!("{:.1} LUFS", m.lufs) } else { "below -70 LUFS (silent)".to_owned() };
         return Err(("silent_voice_file", format!("voice audio file measures {detail} (<= {SILENCE_LUFS:.0} LUFS silence floor)")));
     }
+    // Count total active 10 ms RMS windows (> -40 dBFS) in addition to `m.active_s` span so both
+    // single impulses and separated click pairs inside silence are rejected.
+    let win = (rate as usize / 100).max(1);
+    let active_windows = samples
+        .chunks(win * channels)
+        .filter(|chunk| {
+            let p = chunk.iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>() / chunk.len().max(1) as f64;
+            p > 1e-4 // > -40 dBFS RMS
+        })
+        .count();
+    let active_time_s = (active_windows * win) as f64 / f64::from(rate);
+    if !m.active_s.is_finite() || m.active_s < MIN_VOICE_ACTIVE_S || active_time_s < MIN_VOICE_ACTIVE_S {
+        return Err((
+            "silent_voice_file",
+            format!(
+                "voice audio file has only {:.3} s of active speech (< {MIN_VOICE_ACTIVE_S:.2} s minimum); brief spikes or clicks cannot count as voiced",
+                m.active_s.min(active_time_s)
+            ),
+        ));
+    }
     Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str, String)> {
+    let (rate, channels, samples) = decode_voice_for_verify(kind, bytes, VOICE_VERIFY_SECONDS)?;
+    verify_voice_pcm(rate, channels, &samples)
 }
 
 /// Extracts optional spoken dialogue lines (`(line_key, has_babble)`) from project dialogue JSON
@@ -1285,5 +1532,193 @@ mod tests {
         assert!(!stop.is_error);
         assert_eq!(text_json(&stop).get("playing"), Some(&Json::Bool(false)));
         authority::unpublish(lead_id);
+    }
+
+    #[test]
+    fn voice_status_blocks_all_three_h1_speech_honesty_bypasses() {
+        // (a) 46-byte 1-sample [0.5] WAV at 48 kHz (20.8 us) must be rejected as too short.
+        let click_wav = specula_audio::wav::encode(&[0.5f32], 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        assert_eq!(click_wav.len(), 46, "expected 46-byte 1-sample PCM16 WAV");
+        let click_err = verify_voice_bytes(FileKind::Wav, &click_wav).unwrap_err();
+        assert_eq!(click_err.0, "short_voice_file", "{click_err:?}");
+
+        // (b) 1-sample 0.99 full-scale impulse in 48,000 zeros (~ -39.5 LUFS, active_s == 0.01 s)
+        //     AND two separated 1-sample impulses 100 ms apart must both be rejected!
+        let mut impulse_samples = vec![0.0f32; 48_000];
+        impulse_samples[4_800] = 0.99;
+        let impulse_wav = specula_audio::wav::encode(&impulse_samples, 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        let impulse_err = verify_voice_bytes(FileKind::Wav, &impulse_wav).unwrap_err();
+        assert_eq!(impulse_err.0, "silent_voice_file", "{impulse_err:?}");
+
+        let mut twin_impulses = vec![0.0f32; 48_000];
+        twin_impulses[4_800] = 0.99;
+        twin_impulses[9_600] = 0.99;
+        let twin_wav = specula_audio::wav::encode(&twin_impulses, 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        let twin_err = verify_voice_bytes(FileKind::Wav, &twin_wav).unwrap_err();
+        assert_eq!(twin_err.0, "silent_voice_file", "{twin_err:?}");
+
+        // (c) Valid 1.0 s ~ -30 LUFS WAV shared by:
+        //     - `story.h1.ok`: valid trim (0.0..0.5 s) + gain 0 dB (with pack gain_db -24? Use separate pack or +12 line gain)
+        //     - `story.h1.bad_trim`: trim_start_s: 5.0 past clip end (rejected!)
+        //     - `story.h1.silenced`: pack gain_db -24 + line gain_db -24 = -48 dB pushing -30 LUFS -> -78 LUFS (rejected!)
+        let quiet_tone: Vec<f32> = (0..24_000).map(|i| 0.045 * (i as f32 * 0.08).sin()).collect();
+        let quiet_wav = specula_audio::wav::encode(&quiet_tone, 1, 24_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        // Verify raw quiet_wav is indeed ~ -30 LUFS and passes unattenuated.
+        verify_voice_bytes(FileKind::Wav, &quiet_wav).expect("raw -30 LUFS tone is audible");
+
+        let story = r#"{
+          "format": "specula.story.v1",
+          "id": "h1_test",
+          "title": { "key": "story.h1.title", "text": "H1" },
+          "start": "s1",
+          "speakers": { "n": { "name": { "key": "sp.n", "text": "Narrator" } } },
+          "beats": {
+            "s1": {
+              "speaker": "n",
+              "lines": [
+                { "key": "story.h1.click", "text": "Click spoof." },
+                { "key": "story.h1.impulse", "text": "Impulse spoof." },
+                { "key": "story.h1.bad_trim", "text": "Out of range trim." },
+                { "key": "story.h1.silenced", "text": "Attenuated below -70 LUFS." },
+                { "key": "story.h1.valid", "text": "Genuine spoken line." }
+              ],
+              "ending": true
+            }
+          }
+        }"#;
+        let pack_bad = r#"{
+          "format": "specula.voice_pack.v1",
+          "id": "en_spoof",
+          "locale": "en",
+          "licence": "CC0",
+          "gain_db": -24.0,
+          "lines": {
+            "story.h1.click": "click.wav",
+            "story.h1.impulse": "impulse.wav",
+            "story.h1.bad_trim": { "file": "quiet.wav", "trim_start_s": 5.0, "trim_end_s": 6.0, "gain_db": 12.0 },
+            "story.h1.silenced": { "file": "quiet.wav", "gain_db": -24.0 }
+          }
+        }"#;
+        let pack_good = r#"{
+          "format": "specula.voice_pack.v1",
+          "id": "en_good",
+          "locale": "en",
+          "licence": "CC0",
+          "lines": {
+            "story.h1.valid": { "file": "quiet.wav", "trim_start_s": 0.05, "trim_end_s": 0.65, "gain_db": 0.0 }
+          }
+        }"#;
+
+        let (dir, store) = temp_store("voice-h1-bypasses");
+        let click_id = store.put(&click_wav).unwrap();
+        let imp_id = store.put(&impulse_wav).unwrap();
+        let quiet_id = store.put(&quiet_wav).unwrap();
+        let entries = vec![
+            ("assets/voices/en_spoof/click.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(click_id, click_wav.len() as u64))),
+            ("assets/voices/en_spoof/impulse.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(imp_id, impulse_wav.len() as u64))),
+            ("assets/voices/en_spoof/quiet.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(quiet_id, quiet_wav.len() as u64))),
+            ("assets/voices/en_good/quiet.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(quiet_id, quiet_wav.len() as u64))),
+        ];
+
+        let rep = evaluate_voice_snapshot(
+            "en",
+            &[("assets/story/h1.json".into(), Arc::from(story))],
+            &[
+                ("assets/voices/en_spoof/pack.json".into(), Arc::from(pack_bad)),
+                ("assets/voices/en_good/pack.json".into(), Arc::from(pack_good)),
+            ],
+            &entries,
+            Some(&store),
+            &[],
+        );
+        assert_eq!(rep.mode, specula_fabula::SpeechMode::Mixed, "{rep:?}");
+        assert_eq!((rep.total_lines, rep.voiced_count, rep.unvoiced_count), (5, 1, 4), "ONLY story.h1.valid may count as voiced: {rep:?}");
+        assert!(rep.problems.iter().any(|p| p.code == "short_voice_file" && p.at == "lines.story.h1.click"), "{:?}", rep.problems);
+        assert!(rep.problems.iter().any(|p| p.code == "silent_voice_file" && p.at == "lines.story.h1.impulse"), "{:?}", rep.problems);
+        assert!(rep.problems.iter().any(|p| p.code == "bad_voice_trim" && p.at == "lines.story.h1.bad_trim"), "{:?}", rep.problems);
+        assert!(rep.problems.iter().any(|p| p.code == "silent_voice_file" && p.at == "lines.story.h1.silenced"), "{:?}", rep.problems);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_status_skips_unreferenced_files_scopes_story_filter_and_enforces_concurrency_cap() {
+        let story = r#"{
+          "format": "specula.story.v1",
+          "id": "scoped",
+          "title": { "key": "story.sc.title", "text": "Scoped" },
+          "start": "s1",
+          "speakers": { "n": { "name": { "key": "sp.n", "text": "Narrator" } } },
+          "beats": {
+            "s1": { "speaker": "n", "lines": [{ "key": "story.sc.01", "text": "Only story line." }], "ending": true }
+          }
+        }"#;
+        let pack = r#"{
+          "format": "specula.voice_pack.v1",
+          "id": "en_sc",
+          "locale": "en",
+          "licence": "CC0",
+          "lines": { "story.sc.01": "real.wav" }
+        }"#;
+        let dialogue = r#"{
+          "format": "specula.colloquium.v1",
+          "speakers": { "w": { "name": { "key": "sp.w", "text": "Warden" }, "voice": "gruff_baritone" } },
+          "graphs": {
+            "g": { "start": "n1", "nodes": { "n1": { "speaker": "w", "line": { "key": "dlg.extra.01", "text": "Extra dialogue line." } } } }
+          }
+        }"#;
+
+        let (dir, store) = temp_store("voice-m4-scope");
+        let real = tone_wav(0.25);
+        let real_id = store.put(&real).unwrap();
+        let garbage_id = store.put(b"corrupt unreferenced junk bytes").unwrap();
+        let entries = vec![
+            ("assets/voices/en_sc/real.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(real_id, real.len() as u64))),
+            ("assets/voices/en_sc/unreferenced_garbage.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(garbage_id, 31))),
+        ];
+        let extra = vec![("assets/dialogue/g.json".to_owned(), Arc::from(dialogue))];
+
+        // 1. Unscoped includes dialogue line (2 total) and NEVER decodes unreferenced_garbage.wav!
+        let all = evaluate_voice_snapshot_scoped(
+            "en",
+            &[("assets/story/scoped.json".into(), Arc::from(story))],
+            &[("assets/voices/en_sc/pack.json".into(), Arc::from(pack))],
+            &entries,
+            Some(&store),
+            &extra,
+            true,
+        );
+        assert_eq!((all.total_lines, all.voiced_count, all.babble_count), (2, 1, 1), "{all:?}");
+        assert!(all.problems.is_empty(), "unreferenced garbage file must never be decoded: {:?}", all.problems);
+
+        // 2. Story-filtered call (`include_dialogue = false`) skips dialogue lines cleanly -> 1/1 VoicePack!
+        let scoped = evaluate_voice_snapshot_scoped(
+            "en",
+            &[("assets/story/scoped.json".into(), Arc::from(story))],
+            &[("assets/voices/en_sc/pack.json".into(), Arc::from(pack))],
+            &entries,
+            Some(&store),
+            &extra,
+            false,
+        );
+        assert_eq!((scoped.total_lines, scoped.voiced_count, scoped.babble_count), (1, 1, 0), "{scoped:?}");
+        assert_eq!(scoped.mode, specula_fabula::SpeechMode::VoicePack, "{scoped:?}");
+
+        // 3. Concurrency cap (`MAX_VOICE_AUDITS = 2`) returns busy + retry: true when saturated.
+        let (tx, _rx) = mpsc::channel();
+        let tools = Tools::new(tx, Vec::new());
+        let s = session("voice-cap-agent");
+        let busy = {
+            let mut guards = Vec::new();
+            for _ in 0..MAX_VOICE_AUDITS {
+                VOICE_AUDITS.fetch_add(1, Ordering::AcqRel);
+                guards.push(VoiceAuditSlot);
+            }
+            voice_status_tool(&tools, &s, &Json::obj::<&str>([])).unwrap()
+        };
+        assert!(busy.is_error, "{:?}", busy.content);
+        let bj = text_json(&busy);
+        assert_eq!(bj.get("error").and_then(Json::as_str), Some("busy"), "{bj}");
+        assert_eq!(bj.get("retry"), Some(&Json::Bool(true)), "{bj}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

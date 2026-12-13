@@ -433,6 +433,8 @@ fn forged_events_across_all_new_modules_are_refused() {
         ("fama_changed", format!(r#"{{"actor": {pid}, "target": "watch", "new_score": 100}}"#)),
         ("inventarium_changed", format!(r#"{{"owner": {pid}, "item": "lantern", "delta": -1, "count": 0}}"#)),
         ("gradus_leveled", format!(r#"{{"actor": {pid}, "new_level": 5}}"#)),
+        ("gradus_perk", format!(r#"{{"actor": {pid}, "perk": "keen_eye", "free": true}}"#)),
+        ("gradus_unlock_perk", format!(r#"{{"actor": {pid}, "perk": "iron_nerve", "free": true}}"#)),
     ] {
         r.hook("forger/emit", &format!(r#"{{"name": "{ev}", "data": {data}}}"#)).unwrap();
     }
@@ -440,10 +442,66 @@ fn forged_events_across_all_new_modules_are_refused() {
 
     assert!(r.events("fabula_refused").iter().any(|e| e.get("code").and_then(Json::as_str) == Some("forged")));
     assert!(r.events("fama_refused").iter().any(|e| e.get("code").and_then(Json::as_str) == Some("forged")));
-    assert!(r.events("gradus_refused").iter().any(|e| e.get("code").and_then(Json::as_str) == Some("forged")));
+    let gradus_refused = r.events("gradus_refused");
+    assert!(
+        gradus_refused.iter().any(|e| e.get("event").and_then(Json::as_str) == Some("gradus_perk") && e.get("code").and_then(Json::as_str) == Some("forged")),
+        "forged free:true gradus_perk must be refused: {gradus_refused:?}"
+    );
+    assert!(
+        gradus_refused.iter().any(|e| e.get("event").and_then(Json::as_str) == Some("gradus_unlock_perk") && e.get("code").and_then(Json::as_str) == Some("forged")),
+        "forged free:true gradus_unlock_perk must be refused: {gradus_refused:?}"
+    );
 
-    // State remained completely untouched by all forged notices.
+    // State remained completely untouched by all forged notices (initial reputation preserved,
+    // no perks granted, lantern still equipped, beat unchanged).
     assert_eq!(r.player().props.get("story").and_then(|s| s.get("beat")).and_then(Json::as_str), Some("arrival"));
     assert_eq!(r.player().props.get("rpg").and_then(|x| x.get("equipped")).and_then(|e| e.get("tool")).and_then(Json::as_str), Some("lantern"));
-    assert!(r.player().props.get("reputation").is_none());
+    assert_eq!(r.player().props.get("rpg").and_then(|x| x.get("perks")).and_then(Json::as_array).map(<[Json]>::len), Some(0));
+    assert_eq!(r.player().props.get("reputation").and_then(|x| x.get("scores")).and_then(|s| s.get("watch")).and_then(Json::as_i64), Some(0));
+    assert_eq!(r.player().props.get("reputation").and_then(|x| x.get("scores")).and_then(|s| s.get("warden")).and_then(Json::as_i64), Some(10));
+    assert_eq!(r.player().props.get("reputation").and_then(|x| x.get("tiers")).and_then(|t| t.get("warden")).and_then(Json::as_str), Some("neutral"));
+}
+
+#[test]
+fn reputation_initial_scores_and_on_enter_choice_refresh_work_end_to_end() {
+    let mut r = RpgRun::new();
+
+    // 1. Fresh player after boot tick immediately has configured initial reputation (`warden = 10`,
+    //    `neutral` tier) before any `fama_change` ever occurs.
+    let rep = r.player().props.get("reputation").expect("fama initializes props.reputation on boot");
+    assert_eq!(rep.get("scores").and_then(|s| s.get("warden")).and_then(Json::as_i64), Some(10), "{rep}");
+    assert_eq!(rep.get("tiers").and_then(|t| t.get("warden")).and_then(Json::as_str), Some("neutral"), "{rep}");
+    assert_eq!(rep.get("scores").and_then(|s| s.get("watch")).and_then(Json::as_i64), Some(0), "{rep}");
+    assert_eq!(rep.get("tiers").and_then(|t| t.get("watch")).and_then(Json::as_str), Some("neutral"), "{rep}");
+
+    // 2. A late-spawned secondary actor gets `props.reputation` initialized via `fama_init` on
+    //    `fabula/start` so `warden.initial = 10` never drifts to 0 / absent tier.
+    let mut late = SpawnSpec::new(Shape::Sphere);
+    late.name = Some("late_hero".into());
+    let late_id = r.world.spawn(late, "tester").unwrap().id;
+    assert!(r.world.get(late_id).unwrap().props.get("reputation").is_none());
+    r.hook("fabula/start", &format!(r#"{{"actor": {late_id}}}"#)).unwrap();
+    r.ticks(1);
+    let late_rep = r.world.get(late_id).unwrap().props.get("reputation").expect("fabula_start triggers fama_init");
+    assert_eq!(late_rep.get("scores").and_then(|s| s.get("warden")).and_then(Json::as_i64), Some(10), "{late_rep}");
+    assert_eq!(late_rep.get("tiers").and_then(|t| t.get("warden")).and_then(Json::as_str), Some("neutral"), "{late_rep}");
+
+    // 3. Entering `guild_hall` emits `on_enter` `rep_add` (`broker +30` -> spillover `guild +15`,
+    //    total `guild = 55 trusted`) and `xp_add` (`+150`, total level 3). Before cross-module
+    //    effects land, `props.story.choices` does NOT include `seal_monopoly`; once `fama_changed`
+    //    and `gradus_leveled` reach `fabula`, `props.story.choices` refreshes automatically!
+    r.hook("fabula/start", r#"{"actor": "/ambulo/player"}"#).unwrap();
+    r.hook("fabula/choose", r#"{"actor": "/ambulo/player", "choice": "pact_guild"}"#).unwrap();
+    let before = r.player().props.get("story").and_then(|s| s.get("choices")).cloned().unwrap();
+    assert_eq!(before, Json::parse(r#"["broker_truce"]"#).unwrap(), "before cross-module tick, seal_monopoly is not yet unlocked");
+
+    // Tick 1: fama applies rep_add and emits fama_changed; gradus applies xp_add and emits gradus_leveled/stat_changed.
+    // Tick 2: fabula sees fama_changed / gradus_leveled and refreshes props.story.choices automatically!
+    r.ticks(2);
+    let after = r.player().props.get("story").and_then(|s| s.get("choices")).cloned().unwrap();
+    assert_eq!(
+        after,
+        Json::parse(r#"["seal_monopoly", "broker_truce"]"#).unwrap(),
+        "props.story.choices must automatically unlock seal_monopoly after on_enter rep_add/xp_add"
+    );
 }

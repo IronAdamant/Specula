@@ -547,3 +547,73 @@ fn both_starter_music_sets_render_and_pass_bs1770_audit_on_every_cue() {
     // Also verify synth_scifi constructor directly.
     assert_eq!(synth_scifi().id, "synth_scifi");
 }
+
+#[test]
+fn audit_clamps_overreporting_stream_source_and_voice_gain_clamps_combined_db() {
+    use specula_audio::providers::{effective_voice_gain_db, VoicePackLine, MAX_COMBINED_VOICE_GAIN_DB, MIN_COMBINED_VOICE_GAIN_DB};
+    use std::collections::BTreeMap;
+
+    // 1. A custom StreamSource whose read() returns n > want must never panic audit_music_set.
+    struct OverReportingSource {
+        calls: usize,
+    }
+    impl specula_audio::StreamSource for OverReportingSource {
+        fn name(&self) -> &str {
+            "over_reporter"
+        }
+        fn rate(&self) -> u32 {
+            48_000
+        }
+        fn channels(&self) -> usize {
+            2
+        }
+        fn read(&mut self, out: &mut [f32]) -> specula_audio::Result<usize> {
+            if self.calls >= 2 {
+                return Ok(0);
+            }
+            self.calls += 1;
+            for (i, s) in out.iter_mut().enumerate() {
+                *s = 0.08 * specula_core::dmath::sin(i as f32 * 0.03);
+            }
+            // Deliberately claim far more frames than out.len() / 2.
+            Ok(out.len() * 4)
+        }
+        fn seek(&mut self, _frame: u64) -> specula_audio::Result<()> {
+            self.calls = 0;
+            Ok(())
+        }
+        fn total_frames(&self) -> Option<u64> {
+            None
+        }
+    }
+    struct OverProvider;
+    impl MusicSetProvider for OverProvider {
+        fn name(&self) -> &str {
+            "over"
+        }
+        fn open_cue(&self, _cue: &MusicCue) -> specula_audio::Result<Box<dyn specula_audio::StreamSource>> {
+            Ok(Box::new(OverReportingSource { calls: 0 }))
+        }
+    }
+    let set = MusicSet::parse(r#"{"format":"specula.music_set.v1","id":"over_set","target_lufs":-24.0,"moods":{"explore":{"source":"music/x.ogg","looping":false}}}"#).unwrap();
+    let report = audit_music_set(&set, &OverProvider, 1.0).unwrap();
+    assert!(report.cues["explore"].duration_s > 0.0);
+
+    // 2. Combined pack + line gain clamps cleanly to [-48, +24] dB even for programmatic manifests.
+    assert_eq!(effective_voice_gain_db(-40.0, -40.0), MIN_COMBINED_VOICE_GAIN_DB);
+    assert_eq!(effective_voice_gain_db(20.0, 20.0), MAX_COMBINED_VOICE_GAIN_DB);
+    assert_eq!(effective_voice_gain_db(f32::NAN, 0.0), 0.0);
+    let tone: Vec<f32> = (0..12_000).map(|i| 0.25 * specula_core::dmath::sin(i as f32 * 0.08)).collect();
+    let wav_bytes = wav::encode(&tone, 1, 24_000, wav::WavFormat::Pcm16).unwrap();
+    let mut mem = MemoryAssets::new();
+    mem.insert_bytes("en/line.wav", wav_bytes);
+    let mut pack = VoicePackProvider::new(Arc::new(mem));
+    let mut lines = BTreeMap::new();
+    lines.insert("l.hi".into(), VoicePackLine { file: "line.wav".into(), gain_db: 50.0, trim_start_s: None, trim_end_s: None });
+    lines.insert("l.lo".into(), VoicePackLine { file: "line.wav".into(), gain_db: -50.0, trim_start_s: None, trim_end_s: None });
+    pack.add_pack("en", VoicePackManifest { id: "en".into(), locale: "en".into(), licence: "CC0".into(), source: None, gain_db: 20.0, lines });
+    let hi = pack.resolve(&VoiceRequest::new("s", "l.hi", "hi")).unwrap().unwrap();
+    assert_eq!(hi.gain_db, MAX_COMBINED_VOICE_GAIN_DB);
+    let lo = pack.resolve(&VoiceRequest::new("s", "l.lo", "lo")).unwrap().unwrap();
+    assert_eq!(lo.gain_db, -30.0); // 20 + -50 = -30 inside [-48, +24]
+}

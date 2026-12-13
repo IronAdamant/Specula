@@ -1008,18 +1008,16 @@ impl Shell {
                         if !s.is_empty() && s.len() <= 32 && (next_music_mood.is_none() || module == "music") {
                             next_music_mood = Some(s.clone());
                         }
-                    } else if matches!(value, Value::Null) {
-                        continue;
                     }
+                    continue;
                 }
                 if (module == "music" && key == "set") || (module == "fabula" && key == "music_set") {
                     if let Value::Str(s) = value {
                         if !s.is_empty() && s.len() <= 64 && (next_music_set.is_none() || module == "music") {
                             next_music_set = Some(s.clone());
                         }
-                    } else if matches!(value, Value::Null) {
-                        continue;
                     }
+                    continue;
                 }
                 let past = n >= MAX_SHOWN;
                 let shown = if past {
@@ -1173,12 +1171,31 @@ impl Shell {
     }
 
     /// The state filled and the screens shown, when something they show has changed since the
-    /// last time (a frame of a game that stands still fills nothing).
+    /// last time (a frame of a game that stands still fills nothing except live presentation-only
+    /// lip-flap openness while a caption is playing).
     fn refresh(&mut self) {
         if self.stale {
             self.fill();
             self.sync_screens();
             self.stale = false;
+        } else {
+            self.sync_lip_flap();
+        }
+    }
+
+    /// Presentation-only live mouth openness (`0.0..=1.0`) sampled from [`AudioService::sample_lip_flap`]
+    /// for the active caption speaker; never enters simulation state or `world_hash`.
+    fn live_lip_flap(&self) -> f32 {
+        let (Some(audio), Some(cap)) = (&self.audio, &self.active_caption) else {
+            return 0.0;
+        };
+        audio.sample_lip_flap(&cap.speaker).clamp(0.0, 1.0)
+    }
+
+    fn sync_lip_flap(&mut self) {
+        if self.active_caption.is_some() && self.audio.is_some() {
+            let openness = self.live_lip_flap();
+            self.state.set_num("caption.lip_flap", f64::from(openness));
         }
     }
 
@@ -1271,6 +1288,7 @@ impl Shell {
             shown.put(key, s);
         }
         let captions_on = self.captions_enabled();
+        let lip_flap = self.live_lip_flap();
         match self.active_caption.clone() {
             Some(cap) => {
                 let (text, speaker) = self.resolve_caption(&cap);
@@ -1283,6 +1301,7 @@ impl Shell {
                 s.set_bool("caption.has_speaker", !speaker.is_empty());
                 s.set_str("caption.key", &cap.key);
                 s.set_str("caption.manner", &cap.manner);
+                s.set_num("caption.lip_flap", f64::from(lip_flap));
             }
             None => {
                 let s = &mut self.state;
@@ -1293,6 +1312,7 @@ impl Shell {
                 s.set_bool("caption.has_speaker", false);
                 s.set_str("caption.key", "");
                 s.set_str("caption.manner", "");
+                s.set_num("caption.lip_flap", 0.0);
             }
         }
     }
@@ -3107,23 +3127,48 @@ mod tests {
         with_audio.see_each([("fabula", &fabula_store)].into_iter());
         no_audio.see_each([("fabula", &fabula_store)].into_iter());
         assert_eq!(audio.music_set_state_json().get("mood").and_then(Json::as_str), Some("combat"));
+        // Control keys (`fabula.music_mood`, `music.set`, `music.mood`, `fabula.music_set`) must
+        // NEVER leak into `shown` or `unshown`!
+        assert!(with_audio.shown.is_empty(), "music_mood must not leak into shell.shown: {:?}", with_audio.shown);
+        assert!(with_audio.unshown.is_empty(), "music_mood must not leak into shell.unshown: {:?}", with_audio.unshown);
 
-        // Pump manual audio worker and verify both music & voice logged cleanly + lip-flap extracted.
+        // Initial refresh fills caption UI state (stale -> false); subsequent live frames update
+        // `caption.lip_flap` in-place via `sync_lip_flap()` without touching simulation state.
+        with_audio.refresh();
         let a = audio.audio().unwrap();
         let mut buf = vec![0.0f32; 480 * 2];
-        for _ in 0..30 {
+        let mut max_ui_lip_flap = 0.0f64;
+        for _ in 0..40 {
             a.pull(&mut buf).unwrap();
             a.service();
+            with_audio.refresh();
+            if let Some(specula_ui::Value::Num(v)) = with_audio.state.get("caption.lip_flap") {
+                assert!((0.0..=1.0).contains(v), "caption.lip_flap out of range: {v}");
+                max_ui_lip_flap = max_ui_lip_flap.max(*v);
+            }
         }
+        assert!(max_ui_lip_flap > 0.05, "shell UI state caption.lip_flap should track live mouth openness, got {max_ui_lip_flap}");
         assert_eq!(audio.played_json(10.0, Some(specula_audio::Bus::Voice), None, Some("voice:warden:story.combat.01"), 10).get("matched").and_then(Json::as_u64), Some(1));
         assert_eq!(audio.lip_flap_status_json().get("speaker").and_then(Json::as_str), Some("warden"));
 
-        // Reactive music set swap via `music.set = "synth_scifi"`.
+        // Reactive music set swap via `music.set = "synth_scifi"` and `music.mood = "victory"`
+        // must also NOT leak into `shown` or `unshown`.
         let mut music_store: BTreeMap<String, Value> = BTreeMap::new();
         music_store.insert("set".into(), Value::Str("synth_scifi".into()));
+        music_store.insert("mood".into(), Value::Str("victory".into()));
         with_audio.see_each([("fabula", &fabula_store), ("music", &music_store)].into_iter());
         no_audio.see_each([("fabula", &fabula_store), ("music", &music_store)].into_iter());
         assert_eq!(audio.music_set_state_json().get("set").and_then(Json::as_str), Some("synth_scifi"));
+        assert_eq!(audio.music_set_state_json().get("mood").and_then(Json::as_str), Some("victory"));
+        assert!(with_audio.shown.is_empty(), "music.set/mood must not leak into shown: {:?}", with_audio.shown);
+        assert!(with_audio.unshown.is_empty(), "music.set/mood must not leak into unshown: {:?}", with_audio.unshown);
+
+        // Clearing caption resets `caption.lip_flap` back to 0.0 cleanly.
+        fabula_store.insert("caption".into(), Value::Null);
+        with_audio.see_each([("fabula", &fabula_store)].into_iter());
+        no_audio.see_each([("fabula", &fabula_store)].into_iter());
+        with_audio.refresh();
+        assert_eq!(with_audio.state.get("caption.lip_flap"), Some(&specula_ui::Value::Num(0.0)));
 
         // Sim state and events are bit-for-bit identical whether audio is active or off.
         assert_eq!(events(&mut with_audio), events(&mut no_audio));

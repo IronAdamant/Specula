@@ -84,6 +84,11 @@ fn mount_of(path: &str) -> &str {
 /// out of fixing the file (review R2 of m5-l10n, minor 5). And a game file that is not one: the
 /// project would not open at its next start (review R1 of M6 part 3: any agent could store a
 /// draft that stopped it).
+///
+/// `Story`, `Reputation`, `Rpg`, `MusicSet`, and `VoicePack` intentionally stay outside
+/// `never_allowed` so authors and agents can save work-in-progress drafts with `allow_errors: true`
+/// (matching `Recipe`, `UiScreen`, `Music`, and `Timeline`), while `Strings`, `Game`, and
+/// `Elements` remain hard-gated.
 pub fn never_allowed(kind: FileKind, code: &str) -> bool {
     matches!(kind, FileKind::Strings | FileKind::Game | FileKind::Elements) || (matches!(kind, FileKind::Cargo | FileKind::Rust) && matches!(code, "not_a_module" | "third_party_crate" | "build_script" | "not_allowed" | "source_path"))
 }

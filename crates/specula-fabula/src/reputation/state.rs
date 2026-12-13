@@ -153,10 +153,18 @@ impl ReputationState {
         record_change(rep, &subject.id, old_score, new_score, from_spillover, outcome);
     }
 
-    /// Serializes to the `props.reputation` world-state shape (`format: 1`, `standings`).
-    pub fn to_json(&self) -> Json {
-        let standings = Json::obj(self.standings.iter().map(|(k, &v)| (k.as_str(), Json::from(v))));
-        Json::obj([("format", Json::from(1i32)), ("standings", standings)])
+    /// Serializes to the canonical `props.reputation` world-state shape (`format: 1`, `scores`,
+    /// `tiers`), matching `games/fama`.
+    pub fn to_json(&self, rep: &Reputation) -> Json {
+        let mut scores = Vec::with_capacity(self.standings.len());
+        let mut tiers = Vec::with_capacity(self.standings.len());
+        for (k, &v) in &self.standings {
+            scores.push((k.clone(), Json::from(v)));
+            if let Some(tier) = rep.tier_for(k, v) {
+                tiers.push((k.clone(), Json::from(tier.id.as_str())));
+            }
+        }
+        Json::obj([("format", Json::from(1i32)), ("scores", Json::Obj(scores)), ("tiers", Json::Obj(tiers))])
     }
 
     /// Feeds the canonical sorted standings into a deterministic [`StableHasher`].

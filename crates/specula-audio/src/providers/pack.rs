@@ -192,8 +192,20 @@ pub(super) fn decode_voice_bytes(line_id: &str, path: &str, bytes: &[u8], trim_s
 
     let ch = channels.max(1) as usize;
     let total_frames = samples.len() / ch;
-    let start_frame = trim_start_s.map_or(0, |s| (dmath::round_f64(s * rate as f64) as usize).min(total_frames));
-    let end_frame = trim_end_s.map_or(total_frames, |e| (dmath::round_f64(e * rate as f64) as usize).min(total_frames));
+    let start_frame = match trim_start_s {
+        None => 0,
+        Some(s) if !s.is_finite() || s < 0.0 => {
+            return Err(AudioError::at(ErrorCode::OutOfRange, path, "trim_start_s must be finite and >= 0"));
+        }
+        Some(s) => (dmath::round_f64(s * rate as f64) as usize).min(total_frames),
+    };
+    let end_frame = match trim_end_s {
+        None => total_frames,
+        Some(e) if !e.is_finite() || e <= 0.0 => {
+            return Err(AudioError::at(ErrorCode::OutOfRange, path, "trim_end_s must be finite and > 0"));
+        }
+        Some(e) => (dmath::round_f64(e * rate as f64) as usize).min(total_frames),
+    };
     if start_frame >= end_frame {
         return Err(AudioError::at(ErrorCode::BadSound, path, "trimmed voice clip has zero frames"));
     }

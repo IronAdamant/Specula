@@ -179,6 +179,7 @@ pub fn audit_music_set(set: &MusicSet, provider: &dyn MusicSetProvider, max_audi
             match src.read(&mut chunk[..want * ch]) {
                 Ok(0) => break,
                 Ok(n) => {
+                    let n = n.min(want);
                     if ch == 1 {
                         for &s in &chunk[..n] {
                             let v = s * gain;
@@ -222,13 +223,13 @@ pub fn audit_music_set(set: &MusicSet, provider: &dyn MusicSetProvider, max_audi
         let duration_s = frames_read as f64 / rate as f64;
         let mut cue_ok = true;
 
-        if !lufs.is_finite() || lufs < SILENCE_LUFS {
+        if !lufs.is_finite() || lufs <= SILENCE_LUFS {
             cue_ok = false;
             findings.push(MusicAuditFinding {
                 mood: Some(mood.clone()),
                 severity: AuditSeverity::Error,
                 code: "silent_track".into(),
-                message: format!("Music mood '{mood}' ('{}') is silent (integrated loudness below {SILENCE_LUFS:.0} LUFS).", cue.source),
+                message: format!("Music mood '{mood}' ('{}') is silent (integrated loudness at or below {SILENCE_LUFS:.0} LUFS).", cue.source),
                 measured: lufs.is_finite().then_some(lufs),
                 limit: Some(SILENCE_LUFS),
             });
