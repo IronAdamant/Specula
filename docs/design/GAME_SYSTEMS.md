@@ -607,9 +607,9 @@ see [GAMEPLAY_MODULES.md](GAMEPLAY_MODULES.md)), plus additive backwards-compati
 
 | Module (folder) | Data | World state (sole writer) | Listens to (requests / notices) | Emits (notices / requests) |
 |---|---|---|---|---|
-| `fabula` (`games/fabula`) | `story.json` (`specula.story.v1`) | `props.story` | `fabula_start`, `fabula_choose`, `fabula_advance`; genuine notices `quaestio_started`, `quaestio_completed`, `fama_changed`, `fama_initialized`, `gradus_leveled`, `gradus_stat_changed`, `inventarium_changed` | `fabula_beat`, `fabula_choice`, `fabula_line`, `fabula_ending`, `fabula_refused` + effect events (`fama_init`, `fama_add`, `gradus_xp`, `gradus_perk`, etc.) |
-| `fama` (`games/fama`) | `reputation.json` (`specula.reputation.v1`) | `props.reputation` | `fama_init`, `fama_change` (`fama_add`), `fama_set` | `fama_initialized`, `fama_changed`, `fama_tier_changed`, `fama_refused` |
-| `gradus` (`games/gradus`) | `rpg.json` (`specula.rpg.v1`) | `props.rpg` | `gradus_xp`, `gradus_spend` (`gradus_spend_attr`), `gradus_perk` (`gradus_unlock_perk`; `"free": true` trusted strictly from `e.from == "fabula"`), `gradus_equip`, `gradus_unequip`, `inventarium_changed` | `gradus_leveled`, `gradus_stat_changed`, `facultas_learn`, `gradus_refused` |
+| `fabula` (`games/fabula`) | `story.json` (`specula.story.v1`) | `props.story` | `fabula_start`, `fabula_choose`, `fabula_advance`; genuine notices `quaestio_started`, `quaestio_completed`, `fama_changed`, `fama_initialized`, `gradus_initialized`, `gradus_leveled`, `gradus_stat_changed`, `inventarium_changed`, `colloquium_node`, `colloquium_choice`, `colloquium_ended` | `fabula_beat`, `fabula_choice`, `fabula_line`, `fabula_ending`, `fabula_refused` + effect events (`fama_init`, `fama_change`, `gradus_init`, `gradus_xp`, `gradus_perk`, etc.) |
+| `fama` (`games/fama`) | `reputation.json` (`specula.reputation.v1`) | `props.reputation` | `fama_init`, `fama_change` (`fama_add` alias), `fama_set` | `fama_initialized`, `fama_changed`, `fama_tier_changed`, `fama_refused` |
+| `gradus` (`games/gradus`) | `rpg.json` (`specula.rpg.v1`) | `props.rpg` | `gradus_init`, `gradus_xp`, `gradus_spend` (`gradus_spend_attr`), `gradus_perk` (`gradus_unlock_perk`; `"free": true` trusted strictly from `e.from == "fabula"`), `gradus_equip`, `gradus_unequip`, `inventarium_changed` | `gradus_initialized`, `gradus_leveled`, `gradus_stat_changed`, `facultas_learn`, `gradus_refused` |
 
 - **Strict SDK-only boundary:** `games/{fabula,fama,gradus}` depend **ONLY** on `specula-sdk` (ABI v1 unchanged — no
   new C ABI opcodes required), declare `#![deny(unsafe_code)]`, and carry the identical simulation `clippy.toml`.
@@ -622,7 +622,7 @@ see [GAMEPLAY_MODULES.md](GAMEPLAY_MODULES.md)), plus additive backwards-compati
   - `colloquium` optionally accepts `rep`, `rep_tier`, `level`, `stat`, `perk` in `if` guards (read-only over
     `props.reputation` / `props.rpg`), optional `manner` on dialogue lines, and optional `rep_add`, `xp_add`,
     `story_start` in `do` effects. Existing `specula.colloquium.v1` files behave identically.
-  - `quaestio` optionally accepts `rep_add` and `xp_add` in quest `rewards`, emitting `fama_add` / `gradus_xp`. Existing
+  - `quaestio` optionally accepts `rep_add` and `xp_add` in quest `rewards`, emitting `fama_change` / `gradus_xp` (`fama` also accepts `fama_add` as an alias). Existing
     `specula.quaestio.v1` files behave identically.
 - **Schema lock (golden round-trip tests):** because gameplay modules cannot depend on `specula-fabula`, workspace
   tests load shared valid and invalid golden JSON fixtures through both `specula-fabula` and `games/{fabula,fama,gradus}`

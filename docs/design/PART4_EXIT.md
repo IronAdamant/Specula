@@ -66,7 +66,7 @@ same nodes.
 
 | # | Must be true | How it is shown | Status (2026-12-13, post-review `bdb64a94` on `m6-part6`) |
 |---|---|---|---|
-| 16 | The full gate with `--all` passes, and the live checks pass whole | their summaries | **Met** (`91a6f826`, `195e4e52`, `ca4ed071`, `bdb64a94`): re-verified at `ca4ed071` (`examen gate --all` **EXIT 0**: `rustc 1.100.0`, `5,372` passed / `0` failed, `5/5` 16-thread repeats `0` flakes, `slow-workers` `1,579/1,579`, `44/44` speed budgets across 12 crates, `clippy` + `clippy-linux` `0` warnings, debug + release builds) and through `bdb64a94` (`examen live` **74/74 PASS**, `0` Vulkan validation errors) |
+| 16 | The full gate with `--all` passes, and the live checks pass whole | their summaries | **Met** (`91a6f826`, `195e4e52`, `ca4ed071`, `bdb64a94`, `737a1f45`): re-verified at `737a1f45` (`examen gate --all` **EXIT 0**: `rustc 1.100.0`, `5,387` passed / `0` failed, `5/5` 16-thread repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed budgets across 12 crates, `clippy` + `clippy-linux` `0` warnings, debug + release builds) plus `14/14` affected `examen live` re-run at `737a1f45` on top of full `74/74` `examen live` PASS through `bdb64a94` (`0` Vulkan validation errors) |
 | 17 | No lane is open, the "owed a review" list is empty, and every "known wrong" of part 4 is mended or moved to a named later part by the owner's word | [HANDOFF.md](../../HANDOFF.md) | **Met** (`7249bcbb..195e4e52`): all 14 Part 4 lanes and 4 integration commits merged on `m6-first-hour` with independent reviewer approval; the 3 pre-session commits (`8a12dc39`, `828a6165`, `48cdc945`) audited; base-style form/silhouette realism polish deferred to the pre-launch polish pass near the end of M6 per owner word (2026-12-12) |
 
 ## I. A style is a change of numbers
@@ -88,23 +88,25 @@ mesher: step 2. Rows 7 and 8 are the form: step 3. Rows 11 and 12 are step 4. Ro
 are the lanes beside. Row 18 follows step 3. Each row needs a number where it says "stated": those are the owner's to
 set or to leave to the lead.
 
-### Post-review hardening summary (2026-12-13, at `bdb64a94` on `m6-part6`)
+### Post-review hardening summary (2026-12-13, at `737a1f45` on `m6-part6`)
 
 All **18 of 18 rows** are met and re-verified after closing every remaining Part 4 external review
-finding (`N1`–`N3`, `F8`, `F9`, `F11`/`N12`, `F12`–`F15` in commit `247c8aea` merged at `05dacad6`):
-A13 §3 chest without superellipse or `k_res` cardinal inflation (`+1.32%/+0.94%` breadth,
-`+0.01%/-0.09%` depth, `-1.34%/-0.06%` girth; 4,476 worsts `+2.29%/+0.34%/-5.76%`), zero rest-pose
-self-intersections (`self_ix=0, flip=0, fold=152.5°`) with **44/44 functional-ROM poses** passing
-strict `BendLimits::default()` and **56 full-ROM poses** measured/bounded under explicit Part 11b
-ceilings (`shoulder_*_abduct_135`), explicit `Homo::forma_marks()` vs `Homo::marks()` gauge
-documentation with bideltoid `+1.20%/+1.55%` (worst `+5.37%`) and genuine mesh-derived
-`MeshCrotch` (`+0.20%`, worst `+0.23%`) & `MeshArmSpan` (`+0.01%/+0.08%`, worst `+0.13%`), `F8`
-`subdiv1_pos_at` bit-identity, `F9` single `jaw_bone_ends()`, `F11`/`N12`/`F14` O(valence)
-`subdiv2_pos_at` (`72–150 ms`) + upfront work charging, `F12` exact linear-metre QEM error metric,
-`F13` non-panicking `HeadLandmarks::pt -> Option`, and `F15` Heskestad `-1.02 * D` flame-length
-restoration. Full `examen gate --all` passed at `ca4ed071` (`5,372/5,372`, 5/5 repeats `0` flakes,
-`slow-workers` `1,579/1,579`, `44/44` speed budgets, `clippy` + `clippy-linux` `0` warnings, debug
-+ release builds) and `examen live` passed **74/74** through `bdb64a94`; see
+finding (`N1`–`N3`, `F8`, `F9`, `F11`/`N12`, `F12`–`F15` in `247c8aea`, plus Adversarial Rounds 1 & 2
+through `737a1f45`): A13 §3 chest removing `k_res` cardinal inflation via exact caliper breadth/depth +
+caliper-bounded box-lerp contour (`+1.32%/+0.94%` breadth, `+0.01%/-0.09%` depth, `-1.34%/-0.06%`
+girth; 4,476 worsts `+2.29%/+0.34%/-5.76%`), zero rest-pose self-intersections (`self_ix=0, flip=0`,
+fold `152.5°` M / `151.2°` F) with **44/44 strict functional-ROM poses on Male** and **0 self-ix /
+0 flips on 44/44 (42/44 strict + `167.72°` hip fold <= `168.5°`) on Female**, plus **56 full-ROM
+poses per sex** measured/bounded under explicit Part 11b ceilings (`shoulder_*_abduct_135`), explicit
+`Homo::forma_marks()` vs `Homo::marks()` gauge documentation with bideltoid `+1.20%/+1.55%` (worst
+`+5.37%`) and genuine mesh-derived `MeshCrotch` (`+0.20%`, worst `+0.23%`) & `MeshArmSpan`
+(`+0.01%/+0.08%`, worst `+0.13%`), `F8` `subdiv1_pos_at` bit-identity, `F9` single `jaw_bone_ends()`,
+`F11`/`N12`/`F14` O(valence) `subdiv2_pos_at` (`72–150 ms`) + upfront work charging, `F12` exact
+linear-metre QEM error metric, `F13` non-panicking `HeadLandmarks::pt -> Option`, and `F15` Heskestad
+`-1.02 * D` flame-length restoration. Full `examen gate --all` passed at `737a1f45` (`5,387/5,387`,
+5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed budgets, `clippy` +
+`clippy-linux` `0` warnings, debug + release builds) and `examen live` passed **74/74** (`ca4ed071`/
+`bdb64a94`) plus **14/14** affected checks re-verified at `737a1f45`; see
 [PART5_EXIT.md](PART5_EXIT.md) and [PART6_EXIT.md](PART6_EXIT.md).
 
 ### Historical post-adversarial summary (2026-12-13, at `2975a423`, merged to `origin/main` at `841b5c05`)

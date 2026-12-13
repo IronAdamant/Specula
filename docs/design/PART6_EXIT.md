@@ -1,18 +1,19 @@
 # Part 6's exit verification (2026-12-13)
 
 Verification record for ROADMAP M6 Part 6, "Game systems, the rest"
-([GAME_SYSTEMS.md](GAME_SYSTEMS.md)), on local branch `m6-part6` through `2d253346` (branched off
-`main` at `841b5c05`; **not yet pushed**; Adversarial Review Round 1 closed, Round 2 & final
-`examen gate --all` / `examen live` pending). Every metric below is taken directly from checked
-builds, test logs, BS.1770 audio renders and blind cold-agent MCP runs — never estimated.
+([GAME_SYSTEMS.md](GAME_SYSTEMS.md)), on local branch `m6-part6` through `737a1f45` (branched off
+`main` at `841b5c05`; **not yet pushed**; Adversarial Review Rounds 1 & 2 closed and verified via
+final `examen gate --all` and affected `examen live` on `737a1f45`). Every metric below is taken
+directly from checked builds, test logs, BS.1770 audio renders and blind cold-agent MCP runs —
+never estimated.
 
 ## A. Core data & solver crate (`crates/specula-fabula`)
 
 - **Zero dependencies & determinism:** depends only on `specula-core`, `#![forbid(unsafe_code)]`,
   `[lints] workspace = true`, classified in `SIMULATION` in `crates/specula/tests/determinism_lints.rs`
   with a byte-identical copy of `crates/specula-physics/clippy.toml`; `BTreeMap`/`BTreeSet` and
-  checked integer/fixed-point arithmetic throughout (**35/35 tests PASS** across `lib` 14,
-  `story_solver` 9, `reputation_rpg` 6, `voice_report` 6; twin-run `StableHasher` determinism verified).
+  checked integer/fixed-point arithmetic throughout (**37/37 tests PASS** across `lib` 14,
+  `story_solver` 10, `reputation_rpg` 7, `voice_report` 6; twin-run `StableHasher` determinism verified).
 - **Storyline tree & bounded behavioral reachability solver (`story.rs` + `story/*`):**
   - `specula.story.v1` parser, strongly typed `Cond` (13 variants, capped at 32 nodes / depth 6)
     and `Effect` (17 variants, capped at 16; unknown/bad effects & guards list all valid names),
@@ -162,14 +163,17 @@ builds, test logs, BS.1770 audio renders and blind cold-agent MCP runs — never
   actionable defect surfaced (`voice_status` `-inf` silence check, bogus speaker voice presets,
   duplicate `missing_voice_file`, `babble.profile`/`manner` field errors, valid-effects listing,
   `project_upload` `voices/` doc) was fixed and unit-tested in Wave 3C (`a60bd97b`).
-- **Full workspace gate & live checks:**
-  - `examen gate --all` (`ca4ed071`, `rustc 1.100.0`, RTX 4090 Laptop GPU): **PASSED (`exit 0`,
-    1h21m25s)** — **5,372 passed, 0 failed**, `repeat-1..5` (`1,579/1,579` each, `0` flakes),
-    `slow-workers` (`1,579/1,579`), `speed` (`44/44` across 12 crates, factor `1.25×–1.50×`),
-    `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` (`exit 0`).
-  - `examen live` (`ca4ed071` `C:/lv/p6-live` 72/74 + `bdb64a94` `C:/lv/p6-live2` 2/2): **74/74
-    PASS (`exit 0`)**, including `toolscope_check` (`244` tools in 1 page, `17,661 B`) and
-    `edswarm_check` (`cpu_frame_p95_ms` `0.475 -> 0.549 ms`, `0` validation errors).
+- **Full workspace gate & live checks (`737a1f45`):**
+  - `examen gate --all` (`737a1f45`, `rustc 1.100.0`, RTX 4090 Laptop GPU): **PASSED (`exit 0`,
+    2h14m27s)** — **5,387 passed, 0 failed** (`drivers_not_loaded: 0`), `repeat-1..5` (`1,586/1,586`
+    each, `0` flakes), `slow-workers` (`1,586/1,586`), `speed` (`44/44` across 12 crates, factor
+    `1.36×–1.56×`), `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` (`exit 0`).
+  - `examen live`: full **74/74 PASS** (`ca4ed071` `C:/lv/p6-live` 72/74 + `bdb64a94` `C:/lv/p6-live2`
+    2/2, incl. `toolscope_check` `244` tools in 1 page `17,661 B` & `edswarm_check` `+0.074 ms`),
+    plus **14/14 PASS** (`exit 0`, `12m12s`) affected live re-run on final code commit `737a1f45`
+    (`C:/lv/p6-live-final`: `a11y_check`, `anim_check`, `audio_check`, `determinism_check`,
+    `foliage_check`, `gmods_check`, `grass_check`, `model_gallery`, `project_check`, `save_check`,
+    `toolscope_check`, `ui_check`, `new_project_check`, `sprite_check`).
 - **Non-blocking future UX follow-ups (honestly recorded, not Part 6 blockers):**
   1. `orient.rs` `initialize.instructions` still prints `"No project is open"` when launched with
      `--project <dir>` (while `tools_catalog {}` immediately reports `"Project: one is open"`).
@@ -184,9 +188,8 @@ builds, test logs, BS.1770 audio renders and blind cold-agent MCP runs — never
 
 An independent read-only adversarial audit of `6691830e` found **0 Critical, 4 High (`H1`–`H4`),
 7 Medium (`M1`–`M7`), and 5 Low (`L1`–`L5`)** defects. Every single finding was fixed at root cause
-with regression tests and landed on `m6-part6` (`66c1ee94` Round 1B + `2d253346` Round 1A + this
-doc reconciliation commit); **Adversarial Review Round 2** and final `examen gate --all` /
-`examen live` re-verification are pending before merge/push:
+with regression tests and landed on `m6-part6` (`66c1ee94` Round 1B + `2d253346` Round 1A + `a7373e19`
+doc reconciliation), then audited by Adversarial Reviewer #2 (`#470`, Section G below):
 
 | ID | Summary | Closure |
 |---|---|---|
@@ -206,3 +209,24 @@ doc reconciliation commit); **Adversarial Review Round 2** and final `examen gat
 | `L3` | `audit.rs` `<` vs `<=` silence, over-reporting `StreamSource::read`, unclamped voice gain | Fixed `<= SILENCE_LUFS`, clamped `n.min(want)`, added `effective_voice_gain_db` `-48..=+24 dB` clamp |
 | `L4` | `PART5_EXIT.md:111` `specula-anim` `144` vs `145` tests | Corrected to exact `145/145` |
 | `L5` | `FileKind::{Story, Reputation, Rpg, MusicSet, VoicePack}` omitted from `never_allowed` | Confirmed & documented intentional draft-save `allow_errors: true` behaviour in `project_kinds.rs` |
+
+## G. Adversarial Review Round 2 (`#470`) Closure (`737a1f45`)
+
+A second independent read-only adversarial audit of `841b5c05..a7373e19` verified all Round 1 closures
+and surfaced **0 Critical, 4 High (`R2-H1`–`R2-H4`), 4 Medium (`R2-M1`–`R2-M4`), and 2 Low
+(`R2-L1`–`R2-L2`)** residual/new defects. All 8 code findings were fixed with targeted regression
+tests in `737a1f45` (passing final `examen gate --all` `5,387/5,387` and `14/14` affected live checks)
+and both doc findings were closed in this final doc commit:
+
+| ID | Summary | Closure (`737a1f45` + final docs) |
+|---|---|---|
+| `R2-H1` | `voice_status` pure-DC silent WAV bypass & `>120 s` unplayable files | Subtracted per-channel DC mean & enforced per-10ms AC-RMS (`>= 1e-4`); checked WAV/Ogg total frame count against `MAX_VOICE_LINE_S` (`120 s`) playback cap before decoding (`fabula_tools.rs`) |
+| `R2-H2` | `voice_status` 256-file budget spent across all locales/lines before filtering | Collected target `needed_line_keys` first, ranked packs by `locale_specificity`, skipped non-matching locales and unrelated lines without spending decode budget (`fabula_tools.rs`) |
+| `R2-H3` | `props.rpg` uninitialized drift + stale `colloquium`/`fabula` choices | Seeded `props.rpg` on boot & `gradus_init` in `games/gradus` (emitted by `fabula`/`colloquium`); refreshed `colloquium` choices on genuine `fama_*`/`gradus_*` and `fabula` choices on `colloquium_*`/`gradus_initialized` |
+| `R2-H4` | TOCTOU race in `music_set_play(lazy=true)` + dropped loop points | Committed baseline state in first `self.music` lock before `self.crossfade(...)`, writing only `voice`/`handle` after; honored `cue.loop_start_frame`/`loop_end_frame` in `LazyMusicStream` (`audio_service.rs`) |
+| `R2-M1` | `solver_explain` over-downgraded impossible bounds & checked only first frontier | Bounds-checked `Rep`/`RepTier`/`Level`/`Stat`/`Perk` against `reputation`/`rpg` limits, gated `Flag` on `dialogue` channel, and inspected ALL frontier choices reaching an ending (`solver_explain.rs`, `rpg.rs`) |
+| `R2-M2` | `exemplar_take { colors, use_kind_colors }` GPU no-op on `tree` leaves & 5 `plant` kinds | Wired `w.color_override("leaf"\|"stem"\|"blossom")` into `tree::mask` & all 5 `plant` texgraphs (byte-identical when omitted; 315 default pins intact; baked `TextureSet.base_color` RGB verified in `env_libraries.rs`) |
+| `R2-M3` | `Interval::clamp_bounds` allowed dynamic crossing `clamp` bounds (`lo_b.lo > hi_b.hi`) | Tightened to reject `lo_b.hi > hi_b.lo` in both `crates/specula-fabula/src/rpg/expr.rs` and `games/gradus/src/expr.rs` |
+| `R2-M4` | `AudioService::speak_caption` left stale `v.envelopes` & lacked generation guard | Cleared `v.envelopes` on `speak_caption` and added `VoiceDirector.generation` checked by `LazyVoiceStream` (`audio_service.rs`) |
+| `R2-L1` | `GAME_SYSTEMS.md` listed `fama_add` instead of emitted `fama_change` | Reconciled `docs/design/GAME_SYSTEMS.md` §8 table & `quaestio` note (`fama_change`, noting `fama_add` alias) |
+| `R2-L2` | Stale test counts & unqualified `44/44` bend summary in 4 doc spots | Reconciled `CHANGELOG.md`, `PART4_EXIT.md`, `HANDOFF.md`, and `ROADMAP.md` with exact `737a1f45` counts and Male `44/44` / Female `42/44` (+ `167.72°` hip fold) bend results |

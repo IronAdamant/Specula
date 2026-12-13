@@ -2,9 +2,9 @@
 
 Verification record for ROADMAP M6 Part 5, "The libraries, for any game"
 ([EXEMPLARIA.md](EXEMPLARIA.md)), originally merged and pushed to `origin/main` at `841b5c05` and
-review-hardened on local branch `m6-part6` through `2d253346` (closing every Part 5 external review
+review-hardened on local branch `m6-part6` through `737a1f45` (closing every Part 5 external review
 finding `N4`–`N11`, Stage Q/P/F/H2 & `§11` closures, all 5 Bucket A cold-agent UX items, and
-Adversarial Review Round 1 findings `M5`, `M7`, `L1`, `L2`, `L4`).
+Adversarial Review Rounds 1 & 2 findings `M5`, `M7`, `L1`, `L2`, `L4`, `R2-M2`).
 Every figure below is taken directly from checked builds, test logs and live engine captures —
 never estimated.
 
@@ -144,10 +144,12 @@ cold agent (`0` repo files read, driving compiled `specula.exe` over MCP on RTX 
    optional `colors` (max 32, validated against plan roles and `#rrggbb`/style presets) plus
    `use_kind_colors: bool` (default `false`, preserving default parity; `Kind::over` tracks
    `use_kind_colors_explicit` so child kinds can explicitly override a base kind's `true` back to
-   `false`, `L1`). Round 1B (`M5`) also wired `color_override` into terrain `splat` layers across
-   all 10 `landform`/`water` kinds and `waterfall`'s cascade gradient (100% byte-identical when
-   omitted, keeping all 315 default pins untouched; verified by vertex-color shifts in
-   `tests/env_libraries.rs`). Live cold-agent render `p6_cold_variants.png` proved 10 color-distinct
+   `false`, `L1`). Round 1B (`M5`) and Round 2 (`R2-M2`, `737a1f45`) also wired `color_override`
+   into terrain `splat` layers across all 10 `landform`/`water` kinds, `waterfall`'s cascade
+   gradient, `tree` leafage texgraphs (`needles`, `fronds`, `broad_leaves`), and all 5 `plant`
+   texgraphs (100% byte-identical when omitted, keeping all 315 default pins untouched; verified by
+   vertex-color & baked `TextureSet.base_color` RGB pixel shifts in `tests/env_libraries.rs`, 9/9
+   PASS). Live cold-agent render `p6_cold_variants.png` proved 10 color-distinct
    variants in one project (`arctic_wolf` `#eceff2`, `black_wolf` `#1d1f24`, `snow_bear` `#f0f2f5`,
    `crimson_dragon`, `brown_spider`, `tiger`, `leopard`, `pig`, `rat`, `villager`; distinct build
    hashes `54cc0c31a5148f76` vs `b5cd982379846e72`).
@@ -174,9 +176,9 @@ cold agent (`0` repo files read, driving compiled `specula.exe` over MCP on RTX 
 - **Discovery ceiling with 78 kinds:** `exemplar_list {}` returned **2,886 UTF-8 B** (`3,066 B`
   HTTP, `<= 3,072 B`), exposing all **17 plans** and **78 kinds** in one call.
 
-## D. Gate & live check status (`ca4ed071` / `bdb64a94`)
+## D. Gate & live check status (`737a1f45`)
 
 | Check | Result | Exact metrics |
 |---|---|---|
-| `examen gate --all` (`ca4ed071`, `rustc 1.100.0`, RTX 4090 Laptop GPU) | **PASSED (`exit 0`, 1h21m25s)** | Workspace `tests`: **5,372 passed, 0 failed** (`drivers_not_loaded: 0`); `repeat` (5× `specula --lib` @ 16 threads): **5/5 PASS**, **1,579** tests each, **0 flakes**; `slow` (30 ms worker delay): **1,579/1,579 PASS**; `speed`: **44/44** named speed tests (12/12 packages, load factor `1.25×–1.50×`); `clippy` + `clippy-linux` (`-Dwarnings`): **exit 0**; `build-debug` + `build-release`: **exit 0** |
-| `examen live` (`ca4ed071` `C:/lv/p6-live` 72/74 + `bdb64a94` `C:/lv/p6-live2` 2/2) | **74/74 PASS (`exit 0`), 0 failures** | Full unsandboxed RTX 4090 desktop run including `gmods_check`, `audio_check`, `gallery_check`, `new_project_check`, `launcher_check` (86/86), `sprite_check`, `form_sheet_check`, `light_window_check`, `search_check`, `toolscope_check` (`244` tools in 1 page, `17,661 B`), and `edswarm_check` (`cpu_frame_p95_ms` `0.475 -> 0.549 ms`, `0` validation errors) |
+| `examen gate --all` (`737a1f45`, `rustc 1.100.0`, RTX 4090 Laptop GPU) | **PASSED (`exit 0`, 2h14m27s)** | Workspace `tests`: **5,387 passed, 0 failed** (`drivers_not_loaded: 0`); `repeat` (5× `specula --lib` @ 16 threads): **5/5 PASS**, **1,586** tests each, **0 flakes**; `slow` (30 ms worker delay): **1,586/1,586 PASS**; `speed`: **44/44** named speed tests (12/12 packages, load factor `1.36×–1.56×`); `clippy` + `clippy-linux` (`-Dwarnings`): **exit 0**; `build-debug` + `build-release`: **exit 0** |
+| `examen live` (`ca4ed071`/`bdb64a94` 74/74 + `737a1f45` `C:/lv/p6-live-final` 14/14 affected) | **74/74 full + 14/14 final affected PASS (`exit 0`)** | Full unsandboxed RTX 4090 desktop run (`74/74`) plus final `737a1f45` re-run (`12m12s`) of `a11y_check`, `anim_check`, `audio_check`, `determinism_check`, `foliage_check`, `gmods_check`, `grass_check`, `model_gallery`, `project_check`, `save_check`, `toolscope_check`, `ui_check`, `new_project_check`, and `sprite_check` (`0` failures) |
