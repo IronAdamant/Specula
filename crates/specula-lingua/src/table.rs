@@ -36,7 +36,7 @@ pub const FORMAT: &str = "specula.strings.v1";
 /// Largest table file (the project file limit).
 pub const MAX_TABLE_BYTES: usize = 1 << 20;
 /// Most keys in one table.
-pub const MAX_KEYS: usize = 4096;
+pub const MAX_KEYS: usize = 8192;
 /// Longest key.
 pub const MAX_KEY_BYTES: usize = 96;
 /// Longest text (one plural form counts alone).

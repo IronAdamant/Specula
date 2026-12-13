@@ -2,10 +2,10 @@
   "format": "specula.music_set.v1",
   "id": "map1_set",
   "name": "Graveyard Slab",
-  "about": "Map 1 dark graveyard nocturne calibrated to -24 LUFS for the three-slab campaign.",
+  "about": "Map 1 dark graveyard nocturne calibrated to -29 LUFS so SFX stand clearly above the music bed.",
   "default_mood": "explore",
   "crossfade_s": 1.5,
-  "target_lufs": -24.0,
+  "target_lufs": -29.0,
   "lufs_tolerance_lu": 2.0,
   "peak_ceiling_dbtp": -1.0,
   "ducks": [
@@ -13,10 +13,10 @@
     { "source": "sfx", "target": "music", "depth_db": 4.0, "threshold_db": -30.0, "attack_s": 0.02, "release_s": 0.25 }
   ],
   "moods": {
-    "title":   { "source": "music/map1.json",    "looping": true,  "gain_db": 5.0 },
-    "explore": { "source": "music/map1.json",    "looping": true,  "gain_db": 5.0 },
-    "combat":  { "source": "music/map1.json",    "looping": true,  "crossfade_s": 0.8, "gain_db": 5.5 },
-    "victory": { "source": "music/victory.json", "looping": false, "gain_db": -2.0, "next_mood": "explore" },
-    "defeat":  { "source": "music/defeat.json",  "looping": false, "gain_db": 0.0,  "next_mood": "title" }
+    "title":   { "source": "music/map1.json",    "looping": true,  "gain_db": 0.0 },
+    "explore": { "source": "music/map1.json",    "looping": true,  "gain_db": 0.0 },
+    "combat":  { "source": "music/map1.json",    "looping": true,  "crossfade_s": 0.8, "gain_db": 0.0 },
+    "victory": { "source": "music/victory.json", "looping": false, "gain_db": -7.0, "next_mood": "explore" },
+    "defeat":  { "source": "music/defeat.json",  "looping": false, "gain_db": -4.5, "next_mood": "title" }
   }
 }

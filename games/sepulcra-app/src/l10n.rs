@@ -14,7 +14,7 @@
 use specula_lingua::{Arg, Catalog, Locale, Table};
 use specula_ui::{StateMap, Strings};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, OnceLock};
 
 /// The English source table, built in (the assets folder's copy wins when it is there).
 pub const EN: &str = include_str!("../../sepulcra/assets/strings/en.json");
@@ -141,6 +141,8 @@ fn read_tables(dir: Option<&Path>, problems: &mut Vec<String>) -> Vec<Arc<Table>
 impl L10n {
     /// The tables in `dir` (else the built-in English one), showing `wanted` (else English).
     pub fn load(dir: Option<&Path>, wanted: Option<&str>) -> L10n {
+        // Pre-warm static built-in map/story key list once off the steady-state engine tick path.
+        let _ = builtin_code_keys();
         let mut problems = Vec::new();
         let tables = read_tables(dir, &mut problems);
         let en = Locale::parse("en").unwrap_or_else(|_| unreachable!("a valid id"));
@@ -360,45 +362,64 @@ fn render(c: &Catalog, said: &Said, depth: u8) -> String {
     out
 }
 
+/// Static code keys derived once from built-in campaign maps (`map_1..map_3`) and
+/// `campaign.story.json` so `Game::locale()` never reparses JSON or rebuilds flow fields on the
+/// engine thread (staying well under the 4 ms read budget).
+fn builtin_code_keys() -> &'static [String] {
+    static BUILTIN: OnceLock<Vec<String>> = OnceLock::new();
+    BUILTIN.get_or_init(|| {
+        let mut keys: Vec<String> = CODE_KEYS.iter().map(|k| (*k).to_owned()).collect();
+        for id in sepulcra::MapCatalog::map_ids() {
+            if let Some(c) = sepulcra::MapCatalog::load_builtin(id) {
+                for s in &c.stones {
+                    keys.push(format!("stone.{}.name", s.id));
+                    keys.push(format!("stone.{}.short", s.id));
+                }
+                for e in &c.enemies {
+                    keys.push(format!("enemy.{}.name", e.id));
+                }
+                for p in &c.map.props {
+                    keys.push(format!("prop.{}.what", p.name));
+                }
+            }
+        }
+        if let Ok(story) = specula_fabula::Story::parse("assets/story/campaign.story.json", include_str!("../../sepulcra/assets/story/campaign.story.json")) {
+            keys.push(story.title.key.clone());
+            for sp in story.speakers.values() {
+                keys.push(sp.name.key.clone());
+            }
+            for beat in story.beats.values() {
+                if let Some(t) = &beat.title {
+                    keys.push(t.key.clone());
+                }
+                for cap in &beat.lines {
+                    keys.push(cap.line.key.clone());
+                }
+                for ch in &beat.choices {
+                    keys.push(ch.line.key.clone());
+                }
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        keys
+    })
+}
+
 /// The table keys the game's code shows (its screens' `@key` texts are read from the screens),
 /// for `l10n_check`'s unused and undefined checks: the fixed ones, and one per stone, enemy, prop
 /// (across the current content and every registered built-in map) and input action.
 pub fn code_keys(content: &sepulcra::Content, actions: &[String]) -> Vec<String> {
-    let mut keys: Vec<String> = CODE_KEYS.iter().map(|k| (*k).to_owned()).collect();
-    let mut push_content = |c: &sepulcra::Content| {
-        for s in &c.stones {
-            keys.push(format!("stone.{}.name", s.id));
-            keys.push(format!("stone.{}.short", s.id));
-        }
-        for e in &c.enemies {
-            keys.push(format!("enemy.{}.name", e.id));
-        }
-        for p in &c.map.props {
-            keys.push(format!("prop.{}.what", p.name));
-        }
-    };
-    push_content(content);
-    for id in sepulcra::MapCatalog::map_ids() {
-        if let Some(c) = sepulcra::MapCatalog::load_builtin(id) {
-            push_content(&c);
-        }
+    let mut keys: Vec<String> = builtin_code_keys().to_vec();
+    for s in &content.stones {
+        keys.push(format!("stone.{}.name", s.id));
+        keys.push(format!("stone.{}.short", s.id));
     }
-    if let Ok(story) = specula_fabula::Story::parse("assets/story/campaign.story.json", include_str!("../../sepulcra/assets/story/campaign.story.json")) {
-        keys.push(story.title.key.clone());
-        for sp in story.speakers.values() {
-            keys.push(sp.name.key.clone());
-        }
-        for beat in story.beats.values() {
-            if let Some(t) = &beat.title {
-                keys.push(t.key.clone());
-            }
-            for cap in &beat.lines {
-                keys.push(cap.line.key.clone());
-            }
-            for ch in &beat.choices {
-                keys.push(ch.line.key.clone());
-            }
-        }
+    for e in &content.enemies {
+        keys.push(format!("enemy.{}.name", e.id));
+    }
+    for p in &content.map.props {
+        keys.push(format!("prop.{}.what", p.name));
     }
     keys.extend(actions.iter().map(|a| format!("action.{a}")));
     keys.sort();

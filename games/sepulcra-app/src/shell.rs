@@ -515,9 +515,13 @@ impl SepulcraGame {
         self.hud.show("hud", true);
         if !resume {
             self.cutscene.intro(true, self.reduced_motion);
-            let beat = self.state.content().theme.story_beat.clone();
-            if !beat.is_empty() {
-                self.trigger_story_beat(&beat);
+            // Map 1's intro flyover (`assets/timelines/intro.json`) carries its own title + Warden
+            // subtitles; only trigger the campaign narrator beat on Maps 2/3 or when the flyover is off.
+            if self.state.content().theme.id != "map_1" || self.cutscene.playing().is_none() {
+                let beat = self.state.content().theme.story_beat.clone();
+                if !beat.is_empty() {
+                    self.trigger_story_beat(&beat);
+                }
             }
         }
     }

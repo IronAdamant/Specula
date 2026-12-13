@@ -18,8 +18,8 @@ pub const MAX_SUBJECTS: usize = 12;
 /// Subjects one contact sheet shows (a batch for the review queue: the M4 exit set is 33 props).
 /// Their blocks wrap into columns; tiles (`MAX_TILES`) and renders still bound the work.
 pub const MAX_SHEET_SUBJECTS: usize = 48;
-/// Subjects one `style_check` covers (variants included).
-pub const MAX_STYLE_SUBJECTS: usize = 96;
+/// Subjects one `style_check` covers (variants included; holds a multi-map recipe library).
+pub const MAX_STYLE_SUBJECTS: usize = 256;
 /// Recipes one `model_build_all` builds (a line each, each under [`MAX_BUILD_ALL_ROW`] bytes).
 pub const MAX_BUILD_ALL: usize = 48;
 /// The most one of `model_build_all`'s lines is, as JSON.
