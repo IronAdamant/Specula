@@ -1,0 +1,66 @@
+{
+  "recipe": 1,
+  "name": "ventus",
+  "category": "stone",
+  "description": "Map 2/3 Ventus, Gale Cairn: sculpted helical wind-vane stone spiral topped by a sweeping crest vane. Tier I: twisted stone shaft, sweeping vane crest and front runes; II: radial gale blades, sculpted collar and back runes; III: taller spiral finial, four-face runes and tilted rune halo.",
+  "seed": 2106,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.2",
+    "h": "tier >= 3 ? 3.2 : (tier >= 2 ? 2.85 : 2.5)",
+    "face": "0.39"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "cylinder", "radius": 0.72, "radius_top": 0.62, "height": "plinth", "sides": 8, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "frost_snow", "amount": 0.6 } ] },
+    { "name": "spiral_core", "material": "frost_stone",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.48 }, "corner_bevel": 0.045,
+                 "stations": [[1.0, 0], [0.92, 0.55], [0.8, 1.15], [0.66, 1.75], [0.46, "h - plinth - 0.15"], [0.22, "h - plinth"]] },
+      "ops": [
+        { "op": "twist", "deg_per_m": 48 },
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_snow", "range": [0, 0.9] },
+        { "op": "bevel_tint", "color": "frost_ice_edge", "amount": 0.7 }
+      ] },
+    { "name": "spiral_ribbon", "material": "glacial_ice",
+      "shape": { "op": "sweep", "profile": { "sides": 4, "radius": 0.085 },
+                 "path": [[0.46, 0.32, 0], [0.28, 0.85, 0.36], [-0.28, 1.4, 0.26], [-0.36, 1.95, -0.18], [0.0, "h - 0.22", -0.26]],
+                 "scales": [1.0, 1.0, 0.9, 0.8, 0.5], "smooth": 2 },
+      "ops": [ { "op": "gradient", "from": "frost_ice_deep", "to": "frost_snow", "range": [0, 1] } ] },
+    { "name": "vane_fin", "material": "frost_stone",
+      "shape": { "op": "box", "size": [0.1, 0.46, 0.96], "bevel": 0.015 },
+      "ops": [
+        { "op": "rotate", "deg": [12, 25, 0] },
+        { "op": "move", "by": [0, "h - 0.38", 0.08] },
+        { "op": "bevel_tint", "color": "frost_snow", "amount": 0.85 }
+      ] },
+    { "name": "gale_blades", "material": "glacial_ice", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [0.12, 0.56, 0.36], "bevel": 0.02 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 26, -18] },
+        { "op": "move", "by": [0.38, "h - 1.05", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "vane_glow", "material": "rune_glow", "when": "tier >= 2", "lod_detail": 0,
+      "shape": { "op": "torus", "radius": 0.38, "tube": 0.032, "segments": 18, "sides": 5 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.72", 0] } ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": 2, "first": 0, "size": 0.3 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 0.95", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 2, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 0.95", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 1, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 0.95", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 3, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 0.95", 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.58, "tube": 0.04, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [-14, 0, 11] }, { "op": "move", "by": [0, "h - 0.25", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.45 } ]
+}

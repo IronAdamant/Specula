@@ -1,0 +1,50 @@
+{
+  "sound": 1,
+  "name": "sylva_ward",
+  "notes": "Living roots awaken around carved stones: warm resonant verdant chimes over a grounded living root hum and leaf rustle.",
+  "bus": "sfx",
+  "seed": 207,
+  "duration": 1.45,
+  "loudness": -22,
+  "vary": { "pitch": [-1, 1], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "root_hum",
+      "gain_db": -3,
+      "source": { "wave": "sine", "freq": 110, "partials": [[1, 1], [1.5, 0.42], [2, 0.25], [3, 0.1]] },
+      "vibrato": { "rate": 3.6, "depth": 0.12 },
+      "env": { "attack": 0.14, "hold": 0.12, "decay": 0.95, "sustain": 0 }
+    },
+    {
+      "name": "verdant_chime1",
+      "at": 0.02,
+      "gain_db": -4,
+      "source": { "wave": "sine", "freq": 440, "partials": [[1, 1, 0.7], [2, 0.38, 0.35], [3, 0.16, 0.2], [4.02, 0.08, 0.12]] },
+      "env": { "attack": 0.006, "decay": 0.95, "sustain": 0 }
+    },
+    {
+      "name": "verdant_chime2",
+      "at": 0.1,
+      "gain_db": -6,
+      "source": { "wave": "sine", "freq": 659.25, "partials": [[1, 1, 0.65], [2, 0.32, 0.3], [3, 0.14, 0.18]] },
+      "env": { "attack": 0.008, "decay": 0.95, "sustain": 0 }
+    },
+    {
+      "name": "verdant_chime3",
+      "at": 0.18,
+      "gain_db": -7,
+      "source": { "wave": "sine", "freq": 554.37, "partials": [[1, 1, 0.65], [2, 0.3, 0.28]] },
+      "env": { "attack": 0.01, "decay": 0.9, "sustain": 0 }
+    },
+    {
+      "name": "leaf_rustle",
+      "gain_db": -14,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.08, "decay": 0.85, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 900], [0.3, 2100], [0.85, 1100]], "curve": "exp" }, "q": 1.4 }
+      ]
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.65, "damp": 0.45, "mix": 0.28 } ]
+}

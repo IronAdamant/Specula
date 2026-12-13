@@ -1,0 +1,73 @@
+{
+  "recipe": 1,
+  "name": "frost_obelisk",
+  "category": "stone",
+  "description": "Map 2 Aurora Spire: tall crystalline anti-air needle built of frosted stone and a long six-sided glacier crystal lance. Tier I: front runes and slender crystal needle; II: flared ice vanes, glowing tip and back runes; III: four-face runes and twin tilted aurora halos encircling the needle.",
+  "seed": 2103,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.26",
+    "h": "tier >= 3 ? 4.35 : 4.05",
+    "straight": "1.45",
+    "face": "0.395",
+    "runes": "tier >= 2 ? 3 : 2"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 20,
+  "parts": [
+    { "name": "plinth", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "cylinder", "radius": 0.72, "radius_top": 0.56, "height": "plinth", "sides": 6, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "frost_snow", "amount": 0.7 } ] },
+    { "name": "base_shaft", "material": "frost_stone",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.44 }, "corner_bevel": 0.035,
+                 "stations": [[1.0, 0], [0.95, "straight"], [0.72, "straight + 0.25"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_stone", "range": [0, 0.6] },
+        { "op": "bevel_tint", "color": "frost_snow", "amount": 0.75 }
+      ] },
+    { "name": "aurora_needle", "material": "glacial_ice", "lod_detail": 0.5,
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.34 }, "corner_bevel": 0.03,
+                 "stations": [[1.0, 0], [0.88, 0.5], [0.42, "h - plinth - straight - 0.55"], [0.0, "h - plinth - straight"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth + straight", 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_snow", "range": [0, 1] },
+        { "op": "bevel_tint", "color": "frost_ice_edge", "amount": 0.8 }
+      ] },
+    { "name": "ice_vanes", "material": "glacial_ice", "when": "tier >= 2",
+      "shape": { "op": "loft", "outline": { "rect": [0.14, 0.34], "bevel": 0.02 },
+                 "stations": [[1.0, 0], [0.8, 0.65], [0.0, 1.35]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth + straight - 0.35", 0.36] },
+        { "op": "radial", "count": 3, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "collar", "material": "frost_stone", "when": "tier >= 2",
+      "shape": { "op": "cylinder", "radius": 0.52, "radius_top": 0.44, "height": 0.16, "sides": 6, "bevel": 0.03 },
+      "ops": [
+        { "op": "move", "by": [0, "plinth + straight - 0.06", 0] },
+        { "op": "bevel_tint", "color": "frost_snow", "amount": 0.85 }
+      ] },
+    { "name": "tip_glow", "material": "rune_glow", "when": "tier >= 2", "lod_detail": 0,
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.11 },
+                 "stations": [[1.0, 0], [0.0, 0.48]] },
+      "ops": [ { "op": "move", "by": [0, "h - 0.38", 0] } ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": "runes", "first": 2, "size": 0.32 },
+      "ops": [ { "op": "move", "by": [0, "plinth + straight - 0.12", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": "runes", "first": 0, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + straight - 0.12", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 3, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + straight - 0.12", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 3, "first": 1, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + straight - 0.12", 0] } ] },
+    { "name": "halo_upper", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.48, "tube": 0.036, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [15, 0, -10] }, { "op": "move", "by": [0, "h - 0.95", 0] } ] },
+    { "name": "halo_lower", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.62, "tube": 0.032, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [-12, 0, 14] }, { "op": "move", "by": [0, "h - 1.5", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.5 } ]
+}

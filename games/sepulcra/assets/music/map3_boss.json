@@ -1,0 +1,125 @@
+{
+  "music": 1,
+  "name": "map3_boss",
+  "notes": "Map 3 Volcanic Rift boss: massive volcanic war drums, brassy distorted tectonic drone, forged anvil strikes, and fierce E Phrygian brass lead across 8 looping bars.",
+  "tempo": 118,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "volcanic_drone": {
+      "root": "E2",
+      "release": 0.35,
+      "gain_db": 0,
+      "sound": {
+        "sound": 1, "name": "volcanic_boss_drone", "seed": 509, "duration": 3.6, "channels": 2,
+        "layers": [
+          {
+            "name": "brass_saw", "length": 3.2,
+            "source": { "wave": "saw", "freq": 82.41, "unison": { "voices": 3, "cents": 12 } },
+            "env": { "attack": 0.06, "decay": 0.4, "sustain": 0.85, "release": 0.3 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 1200], [0.6, 700], [3.0, 560]], "curve": "exp" }, "q": 1.2 } ],
+            "fx": [ { "type": "distort", "drive": 2.4, "mix": 0.65 } ]
+          },
+          {
+            "name": "sub", "length": 3.2, "gain_db": -5,
+            "source": { "wave": "sine", "freq": 41.2 },
+            "env": { "attack": 0.05, "decay": 0.3, "sustain": 0.9, "release": 0.3 }
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.6, "damp": 0.5, "mix": 0.2, "width": 1 } ]
+      }
+    },
+    "war_drums": {
+      "root": "E2",
+      "release": 0.08,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "volcanic_war_drums", "seed": 510, "duration": 0.6, "channels": 1,
+        "layers": [
+          {
+            "name": "boom",
+            "source": { "wave": "sine", "freq": { "points": [[0, 125], [0.14, 48]], "curve": "exp" } },
+            "env": { "attack": 0.003, "decay": 0.42, "sustain": 0 },
+            "fx": [ { "type": "distort", "drive": 2.0, "mix": 0.6 } ]
+          },
+          {
+            "name": "shell", "gain_db": -7,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.002, "decay": 0.14, "sustain": 0 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 420, "q": 0.9 }
+            ]
+          }
+        ]
+      }
+    },
+    "phrygian_lead": {
+      "root": "E4",
+      "release": 0.25,
+      "gain_db": -3,
+      "sound": {
+        "sound": 1, "name": "phrygian_boss_lead", "seed": 511, "duration": 2.6, "channels": 1,
+        "layers": [
+          {
+            "name": "horn_saw", "length": 2.2,
+            "source": { "wave": "saw", "freq": 329.63, "unison": { "voices": 2, "cents": 8 } },
+            "vibrato": { "rate": 5.5, "depth": 0.18, "delay": 0.2 },
+            "env": { "attack": 0.02, "decay": 0.4, "sustain": 0.75, "release": 0.22 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 2600], [0.5, 1150]], "curve": "exp" }, "q": 1.1 } ],
+            "fx": [ { "type": "distort", "drive": 1.8, "mix": 0.5 } ]
+          },
+          {
+            "name": "bite", "length": 2.2, "gain_db": -6,
+            "source": { "wave": "square", "freq": 329.63, "duty": 0.35 },
+            "env": { "attack": 0.02, "decay": 0.35, "sustain": 0.65, "release": 0.2 },
+            "filters": [ { "type": "lowpass", "cutoff": 1800, "q": 0.9 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.55, "damp": 0.5, "mix": 0.22 } ]
+      }
+    },
+    "forge_anvil": {
+      "root": "E4",
+      "release": 0.08,
+      "gain_db": -7,
+      "sound": {
+        "sound": 1, "name": "forge_anvil", "seed": 512, "duration": 0.55, "channels": 1,
+        "layers": [
+          {
+            "name": "strike",
+            "source": { "wave": "sine", "freq": 329.63, "partials": [[1, 1, 0.3], [2.36, 0.45, 0.18], [3.72, 0.22, 0.1]] },
+            "env": { "attack": 0.002, "decay": 0.4, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 3200, "q": 0.8 } ],
+            "fx": [ { "type": "distort", "drive": 1.6, "mix": 0.5 } ]
+          }
+        ]
+      }
+    }
+  },
+  "patterns": {
+    "drone_a": { "bars": 2, "notes": [[0, "E2", 16, 0.95], [16, "F2", 16, 0.95]] },
+    "drone_b": { "bars": 2, "notes": [[0, "G2", 16, 0.92], [16, "F2", 12, 0.92], [28, "E2", 4, 0.88]] },
+    "drone_c": { "bars": 2, "notes": [[0, "E2", 16, 0.95], [16, "A2", 16, 0.94]] },
+    "drone_d": { "bars": 2, "notes": [[0, "D2", 16, 0.92], [16, "F2", 8, 0.94], [24, "E2", 8, 0.96]] },
+
+    "drums_a": { "bars": 2, "notes": [[0, "E2", 4, 0.98], [4, "E2", 2, 0.78], [6, "B2", 2, 0.72], [8, "E2", 4, 0.95], [12, "F2", 2, 0.84], [14, "E2", 2, 0.82], [16, "F2", 4, 0.98], [20, "E2", 2, 0.8], [22, "B2", 2, 0.76], [24, "F2", 4, 0.94], [28, "E2", 2, 0.86], [30, "E2", 2, 0.9]] },
+    "drums_b": { "bars": 2, "notes": [[0, "E2", 4, 0.98], [3, "B2", 1, 0.7], [4, "E2", 4, 0.9], [8, "F2", 4, 0.95], [12, "B2", 2, 0.8], [14, "E2", 2, 0.88], [16, "E2", 4, 0.98], [20, "F2", 4, 0.92], [24, "E2", 2, 0.88], [26, "E2", 2, 0.84], [28, "F2", 2, 0.92], [30, "E2", 2, 0.95]] },
+
+    "lead_a": { "bars": 2, "notes": [[0, "E4", 6, 0.88], [6, "F4", 4, 0.9], [10, "B4", 6, 0.92], [16, "C5", 6, 0.92], [22, "B4", 4, 0.84], [26, "A4", 6, 0.86]] },
+    "lead_b": { "bars": 2, "notes": [[0, "G4", 6, 0.88], [6, "A4", 4, 0.86], [10, "B4", 6, 0.9], [16, "A4", 4, 0.84], [20, "G4", 4, 0.82], [24, "F4", 4, 0.88], [28, "E4", 4, 0.86]] },
+    "lead_c": { "bars": 2, "notes": [[0, "B4", 6, 0.92], [6, "C5", 4, 0.92], [10, "B4", 6, 0.88], [16, "A4", 6, 0.88], [22, "G4", 4, 0.84], [26, "F4", 6, 0.86]] },
+    "lead_d": { "bars": 2, "notes": [[0, "A4", 6, 0.9], [6, "G4", 4, 0.84], [10, "F4", 6, 0.88], [16, "F4", 6, 0.92], [22, "G4", 4, 0.88], [26, "E4", 6, 0.92]] },
+
+    "anvil_a": { "bars": 2, "notes": [[0, "E4", 2, 0.82], [8, "B4", 2, 0.76], [16, "F4", 2, 0.84], [24, "B4", 2, 0.78], [30, "E4", 2, 0.8]] }
+  },
+  "tracks": [
+    { "instrument": "volcanic_drone", "gain_db": 0,  "pan": 0.0,   "sequence": ["drone_a", "drone_b", "drone_c", "drone_d"] },
+    { "instrument": "war_drums",      "gain_db": -1, "pan": -0.1,  "sequence": ["drums_a", "drums_b", "drums_a", "drums_b"] },
+    { "instrument": "phrygian_lead",  "gain_db": -1, "pan": 0.2,   "sequence": ["lead_a", "lead_b", "lead_c", "lead_d"] },
+    { "instrument": "forge_anvil",    "gain_db": -2, "pan": -0.28, "sequence": ["anvil_a", "anvil_a", "anvil_a", "anvil_a"] }
+  ]
+}

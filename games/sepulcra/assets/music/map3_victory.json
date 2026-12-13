@@ -1,0 +1,107 @@
+{
+  "music": 1,
+  "name": "map3_victory",
+  "notes": "Map 3 Volcanic Rift victory sting: 4-bar triumphant forge fanfare lifting from C and D into a warm E major brass chord.",
+  "tempo": 96,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 4,
+  "loudness": -24,
+  "instruments": {
+    "forge_brass": {
+      "root": "G#3",
+      "release": 1.0,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "forge_brass", "seed": 513, "duration": 7.4, "channels": 2,
+        "layers": [
+          {
+            "name": "horns", "length": 6.8,
+            "source": { "wave": "saw", "freq": 207.65, "unison": { "voices": 3, "cents": 9 } },
+            "env": { "attack": 0.14, "decay": 0.5, "sustain": 0.85, "release": 0.6 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 1400], [1.2, 1800], [6.5, 1150]], "curve": "exp" }, "q": 0.85 } ],
+            "fx": [ { "type": "distort", "drive": 1.4, "mix": 0.4 } ]
+          },
+          {
+            "name": "warm_body", "length": 6.8, "gain_db": -7,
+            "source": { "wave": "triangle", "freq": 207.65 },
+            "env": { "attack": 0.16, "decay": 0.5, "sustain": 0.82, "release": 0.6 },
+            "filters": [ { "type": "lowpass", "cutoff": 1400, "q": 0.7 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.72, "damp": 0.45, "mix": 0.3, "width": 1 } ]
+      }
+    },
+    "forge_bass": {
+      "root": "E2",
+      "release": 0.9,
+      "gain_db": -1,
+      "sound": {
+        "sound": 1, "name": "forge_bass", "seed": 514, "duration": 6.5, "channels": 1,
+        "layers": [
+          {
+            "name": "sub", "length": 6.0,
+            "source": { "wave": "sine", "freq": 82.41 },
+            "env": { "attack": 0.08, "decay": 0.4, "sustain": 0.88, "release": 0.5 }
+          },
+          {
+            "name": "low_brass", "length": 6.0, "gain_db": -6,
+            "source": { "wave": "saw", "freq": 82.41 },
+            "env": { "attack": 0.1, "decay": 0.4, "sustain": 0.78, "release": 0.5 },
+            "filters": [ { "type": "lowpass", "cutoff": 420, "q": 0.8 } ]
+          }
+        ]
+      }
+    },
+    "fanfare_horn": {
+      "root": "B4",
+      "release": 0.6,
+      "gain_db": -3,
+      "sound": {
+        "sound": 1, "name": "fanfare_horn", "seed": 515, "duration": 5.5, "channels": 1,
+        "layers": [
+          {
+            "name": "lead_horn", "length": 5.0,
+            "source": { "wave": "saw", "freq": 493.88, "unison": { "voices": 2, "cents": 7 } },
+            "vibrato": { "rate": 4.8, "depth": 0.12, "delay": 0.35 },
+            "env": { "attack": 0.04, "decay": 0.35, "sustain": 0.82, "release": 0.45 },
+            "filters": [ { "type": "lowpass", "cutoff": 2200, "q": 0.85 } ],
+            "fx": [ { "type": "distort", "drive": 1.35, "mix": 0.35 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.7, "damp": 0.42, "mix": 0.28 } ]
+      }
+    }
+  },
+  "patterns": {
+    "brass_v": {
+      "bars": 4,
+      "notes": [
+        [0, "C3", 16, 0.58], [0, "E3", 16, 0.54], [0, "G3", 16, 0.5],
+        [16, "D3", 16, 0.6], [16, "F#3", 16, 0.56], [16, "A3", 16, 0.52],
+        [32, "E3", 28, 0.65], [32, "G#3", 28, 0.6], [32, "B3", 28, 0.56]
+      ]
+    },
+    "bass_v": {
+      "bars": 4,
+      "notes": [
+        [0, "C2", 16, 0.86],
+        [16, "D2", 16, 0.9],
+        [32, "E2", 28, 0.94]
+      ]
+    },
+    "horn_v": {
+      "bars": 4,
+      "notes": [
+        [0, "B3", 6, 0.76], [8, "E4", 6, 0.8],
+        [16, "F#4", 6, 0.82], [24, "A4", 6, 0.84],
+        [32, "B4", 8, 0.88], [40, "E5", 20, 0.9]
+      ]
+    }
+  },
+  "tracks": [
+    { "instrument": "forge_brass",  "gain_db": 0,  "pan": 0.0,  "sequence": ["brass_v"] },
+    { "instrument": "forge_bass",   "gain_db": -1, "pan": 0.0,  "sequence": ["bass_v"] },
+    { "instrument": "fanfare_horn", "gain_db": -1, "pan": 0.18, "sequence": ["horn_v"] }
+  ]
+}

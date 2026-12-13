@@ -1,0 +1,117 @@
+{
+  "music": 1,
+  "name": "map3_defeat",
+  "notes": "Map 3 Volcanic Rift defeat sting: 4-bar collapsing sub-boom and dying embers sinking from F and D minor into low basalt E.",
+  "tempo": 68,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 4,
+  "loudness": -24,
+  "instruments": {
+    "collapse_drone": {
+      "root": "E2",
+      "release": 1.2,
+      "gain_db": 0,
+      "sound": {
+        "sound": 1, "name": "collapse_drone", "seed": 516, "duration": 8.4, "channels": 2,
+        "layers": [
+          {
+            "name": "basalt", "length": 7.6,
+            "source": { "wave": "saw", "freq": 82.41, "unison": { "voices": 3, "cents": 12 } },
+            "env": { "attack": 0.25, "decay": 0.9, "sustain": 0.78, "release": 0.7 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 480], [4.0, 260], [7.6, 180]], "curve": "exp" }, "q": 0.85 } ]
+          },
+          {
+            "name": "sub", "length": 7.6, "gain_db": -4,
+            "source": { "wave": "sine", "freq": 41.2 },
+            "env": { "attack": 0.2, "decay": 0.6, "sustain": 0.86, "release": 0.7 }
+          },
+          {
+            "name": "ash_rumble", "length": 7.6, "gain_db": -12,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.3, "decay": 1.2, "sustain": 0.6, "release": 0.7 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 220, "q": 0.8 }
+            ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.78, "damp": 0.55, "mix": 0.3, "width": 1 } ]
+      }
+    },
+    "dying_embers": {
+      "root": "E4",
+      "release": 0.7,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "dying_embers", "seed": 517, "duration": 3.6, "channels": 1,
+        "layers": [
+          {
+            "name": "chime",
+            "source": { "wave": "sine", "freq": 329.63, "partials": [[1, 1, 2.0], [2.01, 0.34, 0.85], [3.02, 0.16, 0.4]] },
+            "env": { "attack": 0.006, "decay": 3.1, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 3200, "q": 0.75 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.72, "damp": 0.48, "mix": 0.28 } ]
+      }
+    },
+    "ash_boom": {
+      "root": "E2",
+      "release": 0.3,
+      "gain_db": -3,
+      "sound": {
+        "sound": 1, "name": "ash_boom", "seed": 518, "duration": 1.8, "channels": 1,
+        "layers": [
+          {
+            "name": "collapse",
+            "source": { "wave": "sine", "freq": { "points": [[0, 110], [0.45, 41.2]], "curve": "exp" } },
+            "env": { "attack": 0.005, "decay": 1.4, "sustain": 0 },
+            "fx": [ { "type": "distort", "drive": 1.8, "mix": 0.6 } ]
+          },
+          {
+            "name": "cinder_thud", "gain_db": -8,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.004, "decay": 0.45, "sustain": 0 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 340, "q": 0.8 }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "patterns": {
+    "drone_d": {
+      "bars": 4,
+      "notes": [
+        [0, "F2", 16, 0.86],
+        [16, "D2", 16, 0.84],
+        [32, "E2", 28, 0.88], [32, "E1", 28, 0.72]
+      ]
+    },
+    "embers_d": {
+      "bars": 4,
+      "notes": [
+        [0, "G4", 8, 0.72], [8, "F4", 8, 0.68],
+        [16, "E4", 8, 0.64], [24, "D4", 8, 0.6],
+        [32, "B3", 8, 0.58], [40, "E3", 20, 0.62]
+      ]
+    },
+    "boom_d": {
+      "bars": 4,
+      "notes": [
+        [0, "F2", 6, 0.9],
+        [16, "D2", 6, 0.86],
+        [32, "E2", 12, 0.92],
+        [48, "E1", 12, 0.76]
+      ]
+    }
+  },
+  "tracks": [
+    { "instrument": "collapse_drone", "gain_db": 0,  "pan": 0.0,   "sequence": ["drone_d"] },
+    { "instrument": "dying_embers",   "gain_db": -2, "pan": -0.22, "sequence": ["embers_d"] },
+    { "instrument": "ash_boom",       "gain_db": -1, "pan": 0.1,   "sequence": ["boom_d"] }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "sound": 1,
+  "name": "root_ignite",
+  "notes": "Dry roots and grass catch fire: brisk dry timber crackles flaring into a rising flame whoosh and blazing roar.",
+  "bus": "sfx",
+  "seed": 208,
+  "duration": 1.05,
+  "loudness": -21,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "timber_crackles",
+      "length": 0.007,
+      "gain_db": -4,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.0004, "decay": { "rand": [0.006, 0.02] }, "sustain": 0, "release": 0.003 },
+      "filters": [ { "type": "bandpass", "cutoff": { "rand": [1800, 4400] }, "q": 1.8 } ],
+      "repeat": { "count": 14, "interval": 0.032, "jitter": 0.018, "gain_db_step": -0.4 }
+    },
+    {
+      "name": "flare_whoosh",
+      "at": 0.12,
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.08, "hold": 0.06, "decay": 0.68, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 340], [0.16, 2100], [0.68, 520]], "curve": "exp" }, "q": 1.0 }
+      ]
+    },
+    {
+      "name": "flame_roar",
+      "at": 0.14,
+      "gain_db": -3,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.06, "decay": 0.65, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 35, "q": 0.7 },
+        { "type": "lowpass", "cutoff": 320, "q": 0.8 }
+      ],
+      "fx": [ { "type": "distort", "drive": 2.0, "mix": 0.7 } ]
+    },
+    {
+      "name": "ember_pops",
+      "at": 0.22,
+      "length": 0.008,
+      "gain_db": -8,
+      "source": { "wave": "noise" },
+      "env": { "attack": 0.0005, "decay": { "rand": [0.012, 0.03] }, "sustain": 0, "release": 0.004 },
+      "filters": [ { "type": "bandpass", "cutoff": { "rand": [700, 1800] }, "q": 2.5 } ],
+      "repeat": { "count": 7, "interval": 0.085, "jitter": 0.04, "gain_db_step": -0.9 }
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.35, "damp": 0.55, "mix": 0.15 } ]
+}

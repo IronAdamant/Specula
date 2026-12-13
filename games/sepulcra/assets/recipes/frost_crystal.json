@@ -1,0 +1,43 @@
+{
+  "recipe": 1,
+  "name": "frost_crystal",
+  "category": "prop",
+  "description": "Map 2 frost crystal cluster prop (~1.25 m): radiating cluster of specula-formae bipyramid and octahedron ice crystals rooted in a frosted stone shelf.",
+  "seed": 2203,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 15,
+  "parts": [
+    { "name": "stone_bed", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "form", "form": "prism", "args": { "sides": 6, "radius": 0.64, "height": 0.24 } },
+      "ops": [
+        { "op": "taper", "axis": "y", "from": 1.0, "to": 0.78 },
+        { "op": "move", "by": [0, -0.04, 0] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "center_crystal", "material": "glacial_ice",
+      "shape": { "op": "form", "form": "bipyramid", "args": { "sides": 6, "radius": 0.28, "height": 1.4 } },
+      "ops": [
+        { "op": "rotate", "deg": [5, 0, -6] },
+        { "op": "move", "by": [0, -0.14, 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_snow", "range": [0.2, 1] }
+      ] },
+    { "name": "shard_ring", "material": "glacial_ice",
+      "shape": { "op": "form", "form": "bipyramid", "args": { "sides": 5, "radius": 0.19, "height": 0.96 } },
+      "ops": [
+        { "op": "rotate", "deg": [22, 0, 18] },
+        { "op": "move", "by": [0.26, -0.1, 0.1] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0], "jitter": { "rotate": [8, 12, 8], "scale": 0.16 } },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_ice_edge", "range": [0.1, 1] }
+      ] },
+    { "name": "facet_gem", "material": "frost_snow",
+      "shape": { "op": "form", "form": "octahedron", "args": { "edge": 0.34 } },
+      "ops": [
+        { "op": "rotate", "deg": [14, 28, 10] },
+        { "op": "move", "by": [-0.26, 0.04, -0.22] },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.22, "height": 0.3 } ]
+}

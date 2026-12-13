@@ -31,12 +31,22 @@ sample_hz = 60
 "skeleton_runner/*death" = ["joint_limits"]
 # Wraiths rise away and fade when destroyed: their death leaves the hover band on purpose.
 "wraith/*death" = ["hover"]
+# Map 2/3 cliff climbers: feet scrabble against the vertical cliff rock during climb, not on flat ground.
+"rime_husk/climb" = ["foot_sliding"]
+"ash_crawler/climb" = ["foot_sliding"]
+# Map 2/3 wyvern flyers dissolve/fall out of their hover band on death.
+"glacial_wyvern/*death" = ["hover"]
+"ember_wyvern/*death" = ["hover"]
+# Tumidus bursts apart when it detonates (scatter death, like skeleton_runner).
+"tumidus/*death" = ["joint_limits"]
 
 [motion.hover]
 # Flyers have no feet on the ground: instead of foot sliding and floating, their lowest point
 # (the shroud's hem) keeps to a band above the ground, in cm (STYLE.md: the shroud floats a hand
 # over the ground and never drags through it, even in a dive).
 "wraith/*" = [3, 90]
+"glacial_wyvern/*" = [3, 90]
+"ember_wyvern/*" = [3, 90]
 
 # ---------------------------------------------------------------------------------------------
 # The asset studio's rules (docs/design/ASSET_STUDIO.md), from STYLE.md. Read by specula-studio:
@@ -200,6 +210,15 @@ height_m = [1.7, 2.3]
 float_m = [0.1, 0.5]
 
 [[scale]]
+# Map 2/3 hovering wyvern flyers: body hovers 0.1..0.5 m clear of the ground at rest.
+name = "glacial_wyvern"
+float_m = [0.1, 0.5]
+
+[[scale]]
+name = "ember_wyvern"
+float_m = [0.1, 0.5]
+
+[[scale]]
 category = "boss"
 height_m = [6.5, 9.5]
 
@@ -279,8 +298,9 @@ neutral_max_chroma = 0.05
 forbid = { stone = ["enemy"], wall = ["enemy"], enemy = ["player"], boss = ["player"], ui = ["enemy"] }
 # Fire is "brazier cairn flames and splash only; the single warm accent in the scene". The owner's
 # decision of 2026-10-22, "fire colour is for fire only", lets real flames carry it: map 1's candles
-# and lanterns (Claude's proposal, 2026-10-30, M4 exit set; confirmed by the owner 2026-11-06). Nothing else is warm.
-reserve = { fire = ["brazier_*", "candle_*", "lantern_*"] }
+# and lanterns (Claude's proposal, 2026-10-30, M4 exit set; confirmed by the owner 2026-11-06),
+# and Map 3 Volcanic Rift's real lava/flame stones, vents and molten volcanic creatures.
+reserve = { fire = ["brazier_*", "candle_*", "lantern_*", "volcanic_brazier", "rogus", "magma_vent", "tumidus", "ember_wyvern", "obsidian_colossus", "cinder_hound"] }
 # "Emissive only for gameplay meaning": runes, eyes, bolts, fire.
 emissive = ["rune_glow", "grave_glow", "fire", "wraith"]
 

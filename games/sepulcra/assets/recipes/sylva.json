@@ -1,0 +1,84 @@
+{
+  "recipe": 1,
+  "name": "sylva",
+  "category": "stone",
+  "description": "Map 3 Sylva, Verdant Ward: living-stone sanctuary monolith wreathed in cyan-veined emerald moss roots and a glowing rune halo that shields rooted lanes against fire. Tier I: mossy living-stone plinth, helical root coils, cyan sap veins and front runes; II: broader emerald root canopy, moss collar and back runes; III: sanctuary crown arch, four-face runes and tilted rune halo.",
+  "seed": 3106,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.22",
+    "h": "tier >= 3 ? 3.2 : (tier >= 2 ? 2.8 : 2.5)",
+    "face": "0.455"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "carved_stone", "color": "carved_shadow",
+      "shape": { "op": "cylinder", "radius": 0.76, "radius_top": 0.66, "height": "plinth", "sides": 8, "bevel": 0.04 },
+      "ops": [
+        { "op": "gradient", "from": "moss", "to": "carved_stone", "range": [0, 0.8] },
+        { "op": "bevel_tint", "color": "carved_highlight", "amount": 0.6 }
+      ] },
+    { "name": "sanctuary_shaft", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.46 }, "corner_bevel": 0.04,
+                 "stations": [[0.96, 0], [1.0, 0.14], [0.92, "h - plinth - 0.55"], [0.68, "h - plinth - 0.15"], [0.0, "h - plinth"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 0.85] },
+        { "op": "noise_tint", "amount": 0.06, "scale": 0.35 }
+      ] },
+    { "name": "emerald_roots", "material": "moss",
+      "shape": { "op": "sweep", "profile": { "sides": 5, "radius": 0.095 },
+                 "path": [[0.62, 0.05, 0], [0.48, 0.55, 0.28], [0.16, 1.15, 0.48], [-0.32, 1.7, 0.3], [-0.28, "h - 0.42", -0.18]],
+                 "scales": [1.2, 1.0, 0.9, 0.8, 0.45], "smooth": 2 },
+      "ops": [
+        { "op": "radial", "count": 3, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "moss", "to": "moss_light", "range": [0.1, 0.9] }
+      ] },
+    { "name": "wood_buttresses", "material": "wood",
+      "shape": { "op": "sweep", "profile": { "sides": 5, "radius": 0.08 },
+                 "path": [[0.68, 0.04, 0.12], [0.54, 0.34, 0.08], [0.42, 0.82, 0.04]],
+                 "scales": [1.15, 0.95, 0.55] },
+      "ops": [ { "op": "radial", "count": 4, "axis": [0, 1, 0] } ] },
+    { "name": "cyan_sap_veins", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "sweep", "profile": { "sides": 4, "radius": 0.032 },
+                 "path": [[0.54, 0.18, 0.14], [0.44, 0.78, 0.32], [0.06, 1.42, 0.44], [-0.24, "h - 0.52", 0.22]],
+                 "scales": [1.0, 0.9, 0.85, 0.5], "smooth": 2 },
+      "ops": [ { "op": "radial", "count": 2, "axis": [0, 1, 0] } ] },
+    { "name": "verdant_collar", "material": "moss", "when": "tier >= 2",
+      "shape": { "op": "torus", "radius": 0.52, "tube": 0.1, "segments": 14, "sides": 5 },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.82", 0] },
+        { "op": "gradient", "from": "moss", "to": "moss_light", "range": [0, 1] }
+      ] },
+    { "name": "canopy_crest", "material": "moss", "when": "tier >= 2",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.24 }, "corner_bevel": 0.025,
+                 "stations": [[0.85, 0], [1.1, 0.22], [0.0, 0.62]] },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.3", 0] },
+        { "op": "gradient", "from": "moss", "to": "moss_light", "range": [0, 1] }
+      ] },
+    { "name": "sanctuary_arches", "material": "moss", "when": "tier >= 3",
+      "shape": { "op": "sweep", "profile": { "sides": 5, "radius": 0.07 },
+                 "path": [[0.46, "h - 0.88", 0], [0.58, "h - 0.35", 0], [0.22, "h + 0.18", 0], [0, "h + 0.32", 0]],
+                 "scales": [1.0, 0.9, 0.75, 0.5], "smooth": 2 },
+      "ops": [
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "moss", "to": "moss_light", "range": [0, 1] }
+      ] },
+    { "name": "rune_front", "include": "rune_column", "params": { "count": 2, "first": 0, "size": 0.32 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 1.15", "face"] } ] },
+    { "name": "rune_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 2, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 1.15", "-face"] } ] },
+    { "name": "rune_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 1, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 1.15", 0] } ] },
+    { "name": "rune_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 3, "size": 0.32 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 1.15", 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.62, "tube": 0.044, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [11, 0, -9] }, { "op": "move", "by": [0, "h + 0.02", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.28, "height": 0.45 } ]
+}

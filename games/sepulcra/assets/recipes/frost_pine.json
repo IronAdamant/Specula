@@ -1,0 +1,67 @@
+{
+  "recipe": 1,
+  "name": "frost_pine",
+  "category": "foliage",
+  "description": "Map 2 frost-laden subarctic pine derived from exemplaria scots_pine and norway_spruce proportions (flared trunk, four tiered conifer bough whorls dusted with packed frost snow, swaying gently in arctic wind).",
+  "seed": 2201,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 32,
+  "wind": { "amount": 0.045, "height": 3.4 },
+  "parts": [
+    { "name": "trunk", "material": "wood",
+      "shape": { "op": "loft", "outline": { "sides": 7, "radius": 0.19 }, "corner_bevel": 0.02,
+                 "stations": [[1.45, 0], [1.0, 0.45], [0.76, 1.5], [0.46, 2.6], [0.16, 3.25]] },
+      "ops": [
+        { "op": "lean", "x": 0.08, "z": 0.04 },
+        { "op": "gradient", "from": "roots", "to": "frost_shadow", "range": [0.2, 1.0], "strength": 0.5 }
+      ] },
+    { "name": "whorl_1_needles", "material": "frost_needle",
+      "shape": { "op": "cone", "radius": 1.15, "height": 1.05, "sides": 8 },
+      "ops": [
+        { "op": "displace", "amount": 0.07, "scale": 0.45, "axes": [1, 0.35, 1] },
+        { "op": "move", "by": [0.03, 0.85, 0.01] },
+        { "op": "gradient", "from": "frost_pine_needle", "to": "frost_shadow", "range": [0, 1] }
+      ] },
+    { "name": "whorl_1_snow", "material": "frost_snow",
+      "shape": { "op": "cone", "radius": 1.02, "height": 0.65, "sides": 8 },
+      "ops": [
+        { "op": "displace", "amount": 0.05, "scale": 0.4, "axes": [1, 0.3, 1] },
+        { "op": "move", "by": [0.03, 1.32, 0.01] }
+      ] },
+    { "name": "whorl_2_needles", "material": "frost_needle",
+      "shape": { "op": "cone", "radius": 0.92, "height": 0.95, "sides": 8 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 22, 0] },
+        { "op": "displace", "amount": 0.06, "scale": 0.4, "axes": [1, 0.35, 1] },
+        { "op": "move", "by": [0.05, 1.55, 0.02] },
+        { "op": "gradient", "from": "frost_pine_needle", "to": "frost_stone", "range": [0, 1] }
+      ] },
+    { "name": "whorl_2_snow", "material": "frost_snow",
+      "shape": { "op": "cone", "radius": 0.82, "height": 0.58, "sides": 8 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 22, 0] },
+        { "op": "move", "by": [0.05, 1.98, 0.02] }
+      ] },
+    { "name": "whorl_3_needles", "material": "frost_needle",
+      "shape": { "op": "cone", "radius": 0.68, "height": 0.82, "sides": 7 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 45, 0] },
+        { "op": "move", "by": [0.06, 2.22, 0.03] }
+      ] },
+    { "name": "whorl_3_snow", "material": "frost_snow",
+      "shape": { "op": "cone", "radius": 0.58, "height": 0.5, "sides": 7 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 45, 0] },
+        { "op": "move", "by": [0.06, 2.58, 0.03] }
+      ] },
+    { "name": "crown_tip", "material": "frost_snow",
+      "shape": { "op": "cone", "radius": 0.36, "height": 0.72, "sides": 6 },
+      "ops": [
+        { "op": "move", "by": [0.08, 2.82, 0.04] },
+        { "op": "gradient", "from": "frost_ice_edge", "to": "frost_snow", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.5 } ]
+}

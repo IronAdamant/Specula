@@ -1,0 +1,37 @@
+{
+  "sound": 1,
+  "name": "gelu_freeze",
+  "notes": "Gelu rime stone freezes an enemy: crystalline glaze sweep, brittle ice chimes, and a cold tonal body.",
+  "bus": "sfx",
+  "seed": 201,
+  "duration": 0.9,
+  "loudness": -21,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "glaze",
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.03, "decay": 0.55, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 900], [0.2, 4200], [0.65, 2400]], "curve": "exp" }, "q": 2.2 }
+      ]
+    },
+    {
+      "name": "chimes",
+      "at": 0.015,
+      "gain_db": -3,
+      "source": { "wave": "sine", "freq": { "rand": [1760, 2640] }, "partials": [[1, 1, 0.25], [2.41, 0.55, 0.16], [3.87, 0.3, 0.1]] },
+      "env": { "attack": 0.002, "decay": 0.32, "sustain": 0 },
+      "filters": [ { "type": "lowpass", "cutoff": 6500, "q": 0.7 } ],
+      "repeat": { "count": 6, "interval": 0.045, "jitter": 0.02, "gain_db_step": -1.2, "pitch_jitter": 3 }
+    },
+    {
+      "name": "chill_bed",
+      "gain_db": -8,
+      "source": { "wave": "triangle", "freq": { "points": [[0, 349.23], [0.5, 293.66]], "curve": "exp" }, "unison": { "voices": 2, "cents": 10 } },
+      "env": { "attack": 0.025, "decay": 0.55, "sustain": 0 },
+      "filters": [ { "type": "lowpass", "cutoff": 1400, "q": 0.8 } ]
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.45, "damp": 0.35, "mix": 0.22 } ]
+}

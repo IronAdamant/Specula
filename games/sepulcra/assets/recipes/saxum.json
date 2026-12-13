@@ -1,0 +1,84 @@
+{
+  "recipe": 1,
+  "name": "saxum",
+  "category": "stone",
+  "description": "Map 3 Saxum, Heaving Stone: tiered seismic basalt plinth built of massive stepped volcanic slabs laced with cyan fault seams. Tier I: three stepped basalt tiers, fault bands and front runes; II: cantilevered seismic anvil collar and back runes; III: raised tectonic monolith crown, four-face runes and tilted rune halo.",
+  "seed": 3105,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "h": "tier >= 3 ? 3.1 : (tier >= 2 ? 2.7 : 2.35)",
+    "face": "0.555"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 24,
+  "parts": [
+    { "name": "tier_1_slab", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "box", "size": [1.34, 0.42, 1.34], "bevel": 0.05 },
+      "ops": [
+        { "op": "displace", "amount": 0.018, "scale": 0.4, "axes": [1, 0.2, 1] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.6 }
+      ] },
+    { "name": "fault_band_low", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "box", "size": [1.14, 0.08, 1.14] },
+      "ops": [ { "op": "move", "by": [0, 0.4, 0] } ] },
+    { "name": "tier_2_slab", "material": "basalt",
+      "shape": { "op": "box", "size": [1.12, 0.68, 1.12], "bevel": 0.055 },
+      "ops": [
+        { "op": "move", "by": [0, 0.46, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "basalt_mid", "range": [0, 1] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.65 }
+      ] },
+    { "name": "fault_band_mid", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "box", "size": [0.96, 0.08, 0.96] },
+      "ops": [ { "op": "move", "by": [0, 1.12, 0] } ] },
+    { "name": "tier_3_block", "material": "slag",
+      "shape": { "op": "box", "size": [0.92, 0.72, 0.92], "bevel": 0.05 },
+      "ops": [
+        { "op": "move", "by": [0, 1.18, 0] },
+        { "op": "gradient", "from": "basalt_mid", "to": "slag_crust", "range": [0, 1] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.7 }
+      ] },
+    { "name": "crown_hammer", "material": "obsidian",
+      "shape": { "op": "loft", "outline": { "rect": [0.78, 0.78], "bevel": 0.05 },
+                 "stations": [[0.9, 0], [1.08, 0.28], [0.86, "h - 1.88"]] },
+      "ops": [
+        { "op": "move", "by": [0, 1.88, 0] },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0, 1] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.7 }
+      ] },
+    { "name": "seismic_anvil", "material": "basalt", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [1.18, 0.22, 1.18], "bevel": 0.045 },
+      "ops": [
+        { "op": "move", "by": [0, 1.74, 0] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.8 }
+      ] },
+    { "name": "corner_buttresses", "material": "basalt", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [0.24, 1.2, 0.24], "bevel": 0.03 },
+      "ops": [
+        { "op": "move", "by": [0.54, 0.24, 0.54] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "bevel_tint", "color": "basalt_ash", "amount": 0.6 }
+      ] },
+    { "name": "tectonic_finial", "material": "obsidian", "when": "tier >= 3",
+      "shape": { "op": "loft", "outline": { "rect": [0.42, 0.42], "bevel": 0.035 },
+                 "stations": [[1.0, 0], [0.85, 0.35], [0.0, 0.65]] },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.12", 0] },
+        { "op": "bevel_tint", "color": "obsidian_edge", "amount": 0.85 }
+      ] },
+    { "name": "rune_front", "include": "rune_column", "params": { "count": 2, "first": 0, "size": 0.3 },
+      "ops": [ { "op": "move", "by": [0, 1.05, "face"] } ] },
+    { "name": "rune_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 2, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, 1.05, "-face"] } ] },
+    { "name": "rune_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 1, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", 1.05, 0] } ] },
+    { "name": "rune_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 3, "size": 0.3 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", 1.05, 0] } ] },
+    { "name": "halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.64, "tube": 0.044, "segments": 24, "sides": 6 },
+      "ops": [ { "op": "rotate", "deg": [10, 0, -8] }, { "op": "move", "by": [0, "h + 0.14", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.3, "height": 0.45 } ]
+}

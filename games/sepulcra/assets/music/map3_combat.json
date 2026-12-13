@@ -1,0 +1,111 @@
+{
+  "music": 1,
+  "name": "map3_combat",
+  "notes": "Map 3 Volcanic Rift combat: driving taiko and iron anvil percussion, gritty E Phrygian saw bass ostinato, and urgent ember synth lead across 8 looping bars.",
+  "tempo": 132,
+  "beats_per_bar": 4,
+  "steps_per_beat": 4,
+  "bars": 8,
+  "loop_from_bar": 0,
+  "loudness": -24,
+  "instruments": {
+    "saw_bass": {
+      "root": "E2",
+      "release": 0.08,
+      "gain_db": 0,
+      "sound": {
+        "sound": 1, "name": "volcanic_saw_bass", "seed": 505, "duration": 0.65, "channels": 1,
+        "layers": [
+          {
+            "name": "grit_saw",
+            "source": { "wave": "saw", "freq": 82.41, "unison": { "voices": 2, "cents": 7 } },
+            "env": { "attack": 0.004, "decay": 0.28, "sustain": 0.25, "release": 0.06 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 1600], [0.24, 360]], "curve": "exp" }, "q": 1.1 } ],
+            "fx": [ { "type": "distort", "drive": 2.0, "mix": 0.6 } ]
+          },
+          {
+            "name": "sub", "gain_db": -6,
+            "source": { "wave": "sine", "freq": 82.41 },
+            "env": { "attack": 0.004, "decay": 0.26, "sustain": 0.3, "release": 0.06 }
+          }
+        ]
+      }
+    },
+    "taiko": {
+      "root": "E2",
+      "release": 0.06,
+      "gain_db": -2,
+      "sound": {
+        "sound": 1, "name": "volcanic_taiko", "seed": 506, "duration": 0.5, "channels": 1,
+        "layers": [
+          {
+            "name": "head",
+            "source": { "wave": "sine", "freq": { "points": [[0, 135], [0.11, 58]], "curve": "exp" } },
+            "env": { "attack": 0.003, "decay": 0.32, "sustain": 0 },
+            "fx": [ { "type": "distort", "drive": 1.7, "mix": 0.5 } ]
+          },
+          {
+            "name": "stick", "gain_db": -8,
+            "source": { "wave": "noise", "color": "brown" },
+            "env": { "attack": 0.002, "decay": 0.09, "sustain": 0 },
+            "filters": [
+              { "type": "highpass", "cutoff": 35, "q": 0.7 },
+              { "type": "lowpass", "cutoff": 650, "q": 0.8 }
+            ]
+          }
+        ]
+      }
+    },
+    "anvil_perc": {
+      "root": "E4",
+      "release": 0.06,
+      "gain_db": -6,
+      "sound": {
+        "sound": 1, "name": "anvil_perc", "seed": 507, "duration": 0.5, "channels": 1,
+        "layers": [
+          {
+            "name": "ring",
+            "source": { "wave": "sine", "freq": 329.63, "partials": [[1, 1, 0.25], [2.41, 0.45, 0.14], [3.75, 0.2, 0.08]] },
+            "env": { "attack": 0.002, "decay": 0.34, "sustain": 0 },
+            "filters": [ { "type": "lowpass", "cutoff": 3500, "q": 0.8 } ],
+            "fx": [ { "type": "distort", "drive": 1.5, "mix": 0.5 } ]
+          }
+        ]
+      }
+    },
+    "ember_synth": {
+      "root": "E4",
+      "release": 0.2,
+      "gain_db": -4,
+      "sound": {
+        "sound": 1, "name": "ember_synth", "seed": 508, "duration": 2.0, "channels": 2,
+        "layers": [
+          {
+            "name": "lead", "length": 1.7,
+            "source": { "wave": "saw", "freq": 329.63, "unison": { "voices": 2, "cents": 9 } },
+            "env": { "attack": 0.012, "decay": 0.4, "sustain": 0.65, "release": 0.18 },
+            "filters": [ { "type": "lowpass", "cutoff": { "points": [[0, 2400], [0.5, 950]], "curve": "exp" }, "q": 1.1 } ],
+            "fx": [ { "type": "distort", "drive": 1.5, "mix": 0.45 } ]
+          }
+        ],
+        "fx": [ { "type": "reverb", "room": 0.55, "damp": 0.5, "mix": 0.2, "width": 1 } ]
+      }
+    }
+  },
+  "patterns": {
+    "bass_a": { "bars": 2, "notes": [[0, "E2", 2, 0.94], [2, "E2", 2, 0.76], [4, "F2", 2, 0.9], [6, "E2", 2, 0.78], [8, "G2", 2, 0.92], [10, "F2", 2, 0.8], [12, "E2", 2, 0.88], [14, "D2", 2, 0.78], [16, "E2", 2, 0.94], [18, "E2", 2, 0.76], [20, "F2", 2, 0.9], [22, "G2", 2, 0.84], [24, "A2", 2, 0.92], [26, "G2", 2, 0.82], [28, "F2", 2, 0.88], [30, "E2", 2, 0.8]] },
+    "bass_b": { "bars": 2, "notes": [[0, "F2", 2, 0.94], [2, "F2", 2, 0.78], [4, "G2", 2, 0.9], [6, "F2", 2, 0.78], [8, "A2", 2, 0.92], [10, "G2", 2, 0.82], [12, "F2", 2, 0.88], [14, "E2", 2, 0.8], [16, "D2", 2, 0.92], [18, "D2", 2, 0.76], [20, "F2", 2, 0.88], [22, "E2", 2, 0.8], [24, "F2", 2, 0.92], [26, "E2", 2, 0.84], [28, "D2", 2, 0.88], [30, "E2", 2, 0.86]] },
+
+    "taiko_a": { "bars": 1, "notes": [[0, "E2", 2, 0.96], [3, "B2", 2, 0.65], [6, "E2", 2, 0.84], [8, "E2", 2, 0.94], [10, "B2", 2, 0.68], [12, "E2", 2, 0.88], [14, "B2", 2, 0.74]] },
+    "anvil_a": { "bars": 1, "notes": [[4, "E4", 2, 0.8], [12, "B4", 2, 0.76], [15, "E4", 1, 0.62]] },
+
+    "lead_a": { "bars": 2, "notes": [[0, "E4", 4, 0.82], [4, "F4", 4, 0.85], [8, "G4", 4, 0.84], [12, "F4", 4, 0.78], [16, "B4", 6, 0.88], [22, "A4", 4, 0.8], [26, "G4", 6, 0.82]] },
+    "lead_b": { "bars": 2, "notes": [[0, "C5", 4, 0.86], [4, "B4", 4, 0.82], [8, "A4", 4, 0.84], [12, "G4", 4, 0.78], [16, "F4", 6, 0.86], [22, "G4", 4, 0.82], [26, "E4", 6, 0.84]] }
+  },
+  "tracks": [
+    { "instrument": "saw_bass",    "gain_db": 0,  "pan": -0.1,  "sequence": ["bass_a", "bass_b", "bass_a", "bass_b"] },
+    { "instrument": "taiko",       "gain_db": -1, "pan": 0.0,   "sequence": ["taiko_a", "taiko_a", "taiko_a", "taiko_a", "taiko_a", "taiko_a", "taiko_a", "taiko_a"] },
+    { "instrument": "anvil_perc",  "gain_db": -2, "pan": -0.32, "sequence": ["anvil_a", "anvil_a", "anvil_a", "anvil_a", "anvil_a", "anvil_a", "anvil_a", "anvil_a"] },
+    { "instrument": "ember_synth", "gain_db": -1, "pan": 0.24,  "sequence": ["lead_a", "lead_b", "lead_a", "lead_b"] }
+  ]
+}
