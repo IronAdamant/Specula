@@ -1,0 +1,26 @@
+{
+  "name": "no anti-air",
+  "notes": "Same build order as default with every Aurora Spire replaced by ground stones. Expected: holds the ground but loses 100% to Glacial Wyverns.",
+  "commands": [
+    { "wave": 0, "place": "frost_warding", "at": "top:8,7" },
+    { "wave": 0, "place": "frost_warding", "at": "top:12,10" },
+    { "wave": 0, "place": "gelu", "at": "top:9,12" },
+    { "wave": 1, "place": "frost_pillar", "at": "top:7,9" },
+    { "wave": 1, "place": "frost_warding", "at": "bottom:11,9" },
+    { "wave": 2, "place": "fulmen", "at": "top:11,12" },
+    { "wave": 2, "place": "gelu", "at": "bottom:8,9" },
+    { "wave": 3, "place": "frost_warding", "at": "top:12,11" },
+    { "wave": 3, "place": "frost_warding", "at": "top:7,7" },
+    { "wave": 4, "place": "ventus", "at": "top:9,14" },
+    { "wave": 4, "upgrade": "top:8,7" },
+    { "wave": 4, "upgrade": "top:12,10" },
+    { "wave": 5, "place": "fulmen", "at": "top:11,7" },
+    { "wave": 5, "upgrade": "top:9,12" },
+    { "wave": 5, "upgrade": "top:11,12" },
+    { "wave": 5, "upgrade": "top:12,11" },
+    { "wave": 5, "upgrade": "top:7,7" },
+    { "wave": 6, "place": "fulmen", "at": "bottom:11,11" },
+    { "wave": 6, "upgrade": "top:7,9" },
+    { "wave": 7, "upgrade": "top:8,7" }
+  ]
+}

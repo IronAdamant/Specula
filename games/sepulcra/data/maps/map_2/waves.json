@@ -1,0 +1,58 @@
+{
+  "notes": "Map 2 Frozen Wasteland: 10 escalating waves across Bottom, Cliffs, Gorges, and Air (~11-12 min run), culminating in the Wave-10 Frost Titan boss.",
+  "start_dust": 200,
+  "tombstones": 10,
+  "build_time_s": 30,
+  "early_call_dust_per_s": 0.5,
+  "waves": [
+    { "duration_s": 55, "income": 0, "groups": [
+      { "enemy": "rime_husk", "count": 6, "from": "ground", "start_s": 0, "every_s": 3.0 }
+    ]},
+    { "duration_s": 60, "income": 45, "groups": [
+      { "enemy": "rime_husk", "count": 6, "from": "bottom", "start_s": 0, "every_s": 3.0 },
+      { "enemy": "frost_stalker", "count": 6, "from": "gorges", "start_s": 10, "every_s": 2.0 }
+    ]},
+    { "duration_s": 65, "income": 60, "hp": 1.1, "groups": [
+      { "enemy": "rime_husk", "count": 8, "from": "cliffs", "start_s": 0, "every_s": 2.5 },
+      { "enemy": "frost_stalker", "count": 8, "from": "bottom", "start_s": 6, "every_s": 2.2 },
+      { "enemy": "frost_stalker", "count": 6, "from": "gorges", "start_s": 14, "every_s": 1.8 }
+    ]},
+    { "duration_s": 65, "income": 70, "hp": 1.2, "groups": [
+      { "enemy": "rime_husk", "count": 8, "from": "bottom", "start_s": 0, "every_s": 2.6 },
+      { "enemy": "glacial_wyvern", "count": 5, "from": "air", "start_s": 8, "every_s": 3.5 },
+      { "enemy": "frost_stalker", "count": 10, "from": "gorges", "start_s": 14, "every_s": 1.5 }
+    ]},
+    { "duration_s": 70, "income": 75, "hp": 1.45, "groups": [
+      { "enemy": "rime_husk", "count": 12, "from": "bottom", "start_s": 0, "every_s": 2.0 },
+      { "enemy": "rime_husk", "count": 10, "from": "cliffs", "start_s": 6, "every_s": 2.2 },
+      { "enemy": "frost_stalker", "count": 18, "from": "gorges", "start_s": 10, "every_s": 1.0 }
+    ]},
+    { "duration_s": 70, "income": 80, "hp": 1.75, "groups": [
+      { "enemy": "glacial_wyvern", "count": 10, "from": "air", "start_s": 0, "every_s": 2.4 },
+      { "enemy": "frost_stalker", "count": 20, "from": "bottom", "start_s": 4, "every_s": 1.1 },
+      { "enemy": "rime_husk", "count": 14, "from": "cliffs", "start_s": 10, "every_s": 2.0 }
+    ]},
+    { "duration_s": 75, "income": 90, "hp": 2.15, "groups": [
+      { "enemy": "rime_husk", "count": 16, "from": "bottom", "start_s": 0, "every_s": 1.8 },
+      { "enemy": "frost_stalker", "count": 26, "from": "gorges", "start_s": 6, "every_s": 0.9 },
+      { "enemy": "glacial_wyvern", "count": 9, "from": "air", "start_s": 16, "every_s": 2.3 }
+    ]},
+    { "duration_s": 75, "income": 100, "hp": 2.6, "groups": [
+      { "enemy": "rime_husk", "count": 18, "from": "ground", "start_s": 0, "every_s": 1.6 },
+      { "enemy": "glacial_wyvern", "count": 13, "from": "air", "start_s": 8, "every_s": 2.0 },
+      { "enemy": "frost_stalker", "count": 22, "from": "bottom", "start_s": 14, "every_s": 1.0 }
+    ]},
+    { "duration_s": 80, "income": 110, "hp": 2.95, "groups": [
+      { "enemy": "frost_stalker", "count": 30, "from": "gorges", "start_s": 0, "every_s": 0.85 },
+      { "enemy": "rime_husk", "count": 16, "from": "bottom", "start_s": 4, "every_s": 1.7 },
+      { "enemy": "rime_husk", "count": 12, "from": "cliffs", "start_s": 10, "every_s": 1.9 },
+      { "enemy": "glacial_wyvern", "count": 13, "from": "air", "start_s": 15, "every_s": 2.0 }
+    ]},
+    { "duration_s": 120, "income": 120, "hp": 2.7, "groups": [
+      { "enemy": "frost_titan", "count": 1, "from": "gorge_south", "start_s": 0 },
+      { "enemy": "rime_husk", "count": 14, "from": "bottom", "start_s": 4, "every_s": 2.1 },
+      { "enemy": "frost_stalker", "count": 16, "from": "cliffs", "start_s": 14, "every_s": 1.5 },
+      { "enemy": "glacial_wyvern", "count": 10, "from": "air", "start_s": 22, "every_s": 2.2 }
+    ]}
+  ]
+}

@@ -217,3 +217,93 @@ fn a_runs_trace_replays_it_without_the_policy() {
         assert_eq!(sim.resource("dust").unwrap() as f64, dust, "{} seed {}", policy.name, r.seed);
     }
 }
+
+/// Parallel sweep helper for Map 2 & Map 3 balance regression checks: returns
+/// `(wins, mean_tombstones_all, total_stranded, total_furor, total_root_ignited)`.
+fn sweep_map(map_id: &str, layout_name: &str, seeds: u64) -> (usize, f64, u32, u32, u32) {
+    use sepulcra::content::{Content, MapCatalog};
+    use sepulcra::script::{run, Script};
+    use sepulcra::sim::{Event, Outcome};
+    use std::sync::Arc;
+
+    let c: Arc<Content> = Arc::new(MapCatalog::load_builtin(map_id).unwrap_or_else(|| panic!("unknown map {map_id}")));
+    let text = MapCatalog::builtin_layouts(map_id)
+        .unwrap()
+        .iter()
+        .find(|(n, _)| *n == layout_name)
+        .unwrap_or_else(|| panic!("unknown layout {map_id}/{layout_name}"))
+        .1;
+    let script = Script::parse(text, &c, layout_name).expect("layout parses");
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(seeds.max(1) as usize);
+    let results: Vec<(Outcome, i32, u32, u32, u32)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|k| {
+                let c = Arc::clone(&c);
+                let script = script.clone();
+                s.spawn(move || {
+                    (1 + k as u64..=seeds)
+                        .step_by(threads)
+                        .map(|seed| {
+                            let (mut furor, mut root_ignited) = (0u32, 0u32);
+                            let r = run(Arc::clone(&c), seed, &script, None, |_, ev| {
+                                for e in ev {
+                                    match e {
+                                        Event::Furor { .. } => furor += 1,
+                                        Event::RootIgnited(_) => root_ignited += 1,
+                                        _ => {}
+                                    }
+                                }
+                            });
+                            assert!(r.skipped.is_empty(), "{map_id}/{layout_name} seed {seed} skipped {:?}", r.skipped);
+                            (r.outcome, r.tombstones, r.stranded(), furor, root_ignited)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().expect("sweep worker")).collect()
+    });
+    let wins = results.iter().filter(|r| r.0 == Outcome::Won).count();
+    let mean_tombs = results.iter().map(|r| f64::from(r.1)).sum::<f64>() / seeds.max(1) as f64;
+    let stranded = results.iter().map(|r| r.2).sum();
+    let furor = results.iter().map(|r| r.3).sum();
+    let root_ignited = results.iter().map(|r| r.4).sum();
+    (wins, mean_tombs, stranded, furor, root_ignited)
+}
+
+#[test]
+fn map_2_frozen_wasteland_balance_invariants() {
+    use sepulcra::content::MAP_2;
+    const N: u64 = 40;
+    let (wins, tombs, stranded, furor, ri) = sweep_map(MAP_2, "default", N);
+    assert!(wins >= 32 && wins < N as usize, "map_2 default should be engaging/risky (~85-95%): won {wins}/{N}");
+    assert!((2.0..9.0).contains(&tombs), "map_2 default mean tombstones left should show tension: {tombs:.2}");
+    assert_eq!((stranded, furor, ri), (0, 0, 0));
+
+    for lose in ["no_air", "full_block", "none"] {
+        let (w, _, st, fu, _) = sweep_map(MAP_2, lose, N);
+        assert_eq!((w, st, fu), (0, 0, 0), "map_2 {lose} must lose 100% with 0 stranded and 0 furor");
+    }
+}
+
+#[test]
+fn map_3_volcanic_rift_balance_and_sylva_lever() {
+    use sepulcra::content::MAP_3;
+    const N: u64 = 40;
+    let (w_def, t_def, st_def, fu_def, ri_def) = sweep_map(MAP_3, "default", N);
+    let (w_no, t_no, st_no, fu_no, ri_no) = sweep_map(MAP_3, "no_sylva", N);
+
+    assert!(w_def >= 32 && w_def < N as usize, "map_3 default should be engaging/risky (~85-95%): won {w_def}/{N}");
+    assert!((2.5..9.0).contains(&t_def), "map_3 default mean tombstones left should show tension: {t_def:.2}");
+    assert_eq!((st_def, fu_def, st_no, fu_no), (0, 0, 0, 0));
+
+    // Sylva root-immunity lever: omitting Sylva produces far more root ignitions, fewer tombstones left, and lower win rate.
+    assert!(ri_no > ri_def * 3, "no_sylva must ignite far more roots: {ri_no} vs {ri_def}");
+    assert!(t_no + 1.5 < t_def, "no_sylva must leave measurably fewer tombstones: {t_no:.2} vs {t_def:.2}");
+    assert!(w_no < w_def, "no_sylva must have lower win rate than default: {w_no}/{N} vs {w_def}/{N}");
+
+    for lose in ["no_air", "full_block", "none"] {
+        let (w, _, st, fu, _) = sweep_map(MAP_3, lose, N);
+        assert_eq!((w, st, fu), (0, 0, 0), "map_3 {lose} must lose 100% with 0 stranded and 0 furor");
+    }
+}

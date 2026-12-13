@@ -1,0 +1,23 @@
+{
+  "name": "no anti-air",
+  "notes": "Same build order as default with every Cinder Spire replaced by ground stones. Expected: holds the ground but loses 100% to Ember Wyverns.",
+  "commands": [
+    { "wave": 0, "place": "volcanic_warding", "at": "top:9,7" },
+    { "wave": 0, "place": "volcanic_warding", "at": "top:7,10" },
+    { "wave": 0, "place": "volcanic_warding", "at": "top:12,11" },
+    { "wave": 0, "place": "rogus", "at": "top:11,14" },
+    { "wave": 1, "place": "volcanic_warding", "at": "bottom:11,9" },
+    { "wave": 2, "place": "volcanic_brazier", "at": "top:8,12" },
+    { "wave": 2, "place": "saxum", "at": "top:12,9" },
+    { "wave": 3, "place": "volcanic_warding", "at": "top:7,7" },
+    { "wave": 3, "place": "volcanic_warding", "at": "top:12,7" },
+    { "wave": 4, "place": "sylva", "at": "top:10,12" },
+    { "wave": 4, "place": "ventus", "at": "top:9,14" },
+    { "wave": 4, "upgrade": "top:9,7" },
+    { "wave": 4, "upgrade": "top:7,10" },
+    { "wave": 4, "upgrade": "top:10,12" },
+    { "wave": 5, "place": "volcanic_brazier", "at": "top:12,12" },
+    { "wave": 5, "upgrade": "top:11,14" },
+    { "wave": 5, "upgrade": "top:12,11" }
+  ]
+}

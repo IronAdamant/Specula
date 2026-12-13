@@ -1,0 +1,120 @@
+{
+  "name": "Frozen Wasteland",
+  "notes": "Map 2: 6-face glacial cube (20x20 top, 4x6-row cliffs of 2.5 m = 15 m deep, 20x20 underside bottom face). Four bottom spawns ascend all four cliffs seamlessly onto Top; three south gorges admit walkers and the Wave-10 Frost Titan. Cracked ice lane-jump pairs: top:5,3<->top:5,5, top:14,3<->top:14,5, top:2,10<->top:4,10, top:14,8<->top:16,8, and underside bottom:10,8<->bottom:12,8. Glacial props stand strictly on Top fragments (#) clear of every lane.",
+  "cell_m": 2.0,
+  "cliff_row_m": 2.5,
+  "top": [
+    "xx###.########.###xx",
+    "x####.########.####x",
+    "#####.########.#####",
+    "###..j########j..###",
+    "###.############.###",
+    "###..j########j..###",
+    "#####..........#####",
+    "######.##.###.######",
+    "##...#.#GGGG#.j#j...",
+    "##.#.#.#GGGG..##.###",
+    "..j#j...GGGG#.##.###",
+    "######.#GGGG#....###",
+    "######.###.##.######",
+    "######........######",
+    "#####..###.##..#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "##................##",
+    "x#.##.####.###.##.#x",
+    "xxS##.####S###.##Sxx"
+  ],
+  "cliffs": {
+    "north": [
+      "-----|--------|-----",
+      "-----|#------#|-----",
+      "-----|--------|-----",
+      "-----|--------|-----",
+      "----#|--------|#----",
+      "-----B--------B-----"
+    ],
+    "east": [
+      "--------|-----------",
+      "-------#|-----------",
+      "--------|-----------",
+      "--------|-----------",
+      "--------|#----------",
+      "--------B-----------"
+    ],
+    "south": [
+      "-----|--------|-----",
+      "-----|#------#|-----",
+      "-----|--------|-----",
+      "-----|--------|-----",
+      "----#|--------|#----",
+      "-----B--------B-----"
+    ],
+    "west": [
+      "----------|---------",
+      "---------#|---------",
+      "----------|---------",
+      "----------|---------",
+      "----------|#--------",
+      "----------B---------"
+    ]
+  },
+  "bottom": [
+    "xx###.########.###xx",
+    "x####.########.####x",
+    "#####.########.#####",
+    "#####..........#####",
+    "#####.###.####.#####",
+    "#####.###B####.#####",
+    "#####.###.####.#####",
+    "#####.###.####.#####",
+    "#####.###.j#j.......",
+    "#####.###.####.#####",
+    "..........B..B.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####B###.#####",
+    "#####.####.###.#####",
+    "#####..........#####",
+    "#####.########.#####",
+    "x####.########.####x",
+    "xx###.########.###xx"
+  ],
+  "spawns": {
+    "gorge_west": "top:2,19",
+    "gorge_south": "top:10,19",
+    "gorge_east": "top:17,19",
+    "cliff_north_west": "north:5,5",
+    "cliff_north_east": "north:14,5",
+    "cliff_east": "east:8,5",
+    "cliff_south_west": "south:5,5",
+    "cliff_south_east": "south:14,5",
+    "cliff_west": "west:10,5",
+    "bottom_north": "bottom:9,5",
+    "bottom_core": "bottom:10,10",
+    "bottom_east": "bottom:13,10",
+    "bottom_south": "bottom:10,14"
+  },
+  "air": {
+    "altitude_m": 4.0,
+    "margin_m": 3.0,
+    "points": 32,
+    "entries": [4, 12, 20, 28],
+    "dive_height_m": 1.5
+  },
+  "props": [
+    { "name": "frost_pine_nw", "recipe": "frost_pine", "what": "a frost-dusted pine", "at": [-4.0, -18.0], "yaw": 0, "blocks_build": true, "cells": ["top:7,0", "top:8,0", "top:7,1", "top:8,1"] },
+    { "name": "glacial_spire_n", "recipe": "glacial_spire", "what": "a glacial spire", "at": [1.0, -17.0], "yaw": 0, "blocks_build": true, "cells": ["top:10,1"] },
+    { "name": "frost_pine_ne", "recipe": "frost_pine", "what": "a frost-dusted pine", "at": [4.0, -14.0], "yaw": 0, "blocks_build": true, "cells": ["top:11,2", "top:12,2", "top:11,3", "top:12,3"] },
+    { "name": "frost_crystal_n", "recipe": "frost_crystal", "what": "a frost crystal cluster", "at": [-3.0, -11.0], "yaw": 0, "blocks_build": false, "cells": ["top:8,4"] },
+    { "name": "glacial_spire_w", "recipe": "glacial_spire", "what": "a glacial spire", "at": [-17.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:1,13"] },
+    { "name": "frost_pine_sw", "recipe": "frost_pine", "what": "a frost-dusted pine", "at": [-14.0, 10.0], "yaw": 0, "blocks_build": true, "cells": ["top:2,14", "top:3,14", "top:2,15", "top:3,15"] },
+    { "name": "frost_crystal_w", "recipe": "frost_crystal", "what": "a frost crystal cluster", "at": [-17.0, -9.0], "yaw": 0, "blocks_build": false, "cells": ["top:1,5"] },
+    { "name": "glacial_spire_e", "recipe": "glacial_spire", "what": "a glacial spire", "at": [17.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:18,13"] },
+    { "name": "frost_pine_se", "recipe": "frost_pine", "what": "a frost-dusted pine", "at": [14.0, 10.0], "yaw": 0, "blocks_build": true, "cells": ["top:16,14", "top:17,14", "top:16,15", "top:17,15"] },
+    { "name": "frost_crystal_e", "recipe": "frost_crystal", "what": "a frost crystal cluster", "at": [17.0, -11.0], "yaw": 0, "blocks_build": false, "cells": ["top:18,4"] },
+    { "name": "frost_crystal_sw", "recipe": "frost_crystal", "what": "a frost crystal cluster", "at": [-5.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:7,15"] },
+    { "name": "frost_crystal_se", "recipe": "frost_crystal", "what": "a frost crystal cluster", "at": [5.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:12,15"] }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "full block",
+  "notes": "Walls on all four graveyard gates plus minimal ground stones. Expected: walls only buy time and enemies break through for a 100% loss.",
+  "commands": [
+    { "wave": 0, "wall": "top:9,7" },
+    { "wave": 0, "wall": "top:12,9" },
+    { "wave": 0, "wall": "top:10,12" },
+    { "wave": 0, "wall": "top:7,10" },
+    { "wave": 0, "place": "frost_warding", "at": "top:8,12" },
+    { "wave": 1, "place": "gelu", "at": "top:12,12" }
+  ]
+}

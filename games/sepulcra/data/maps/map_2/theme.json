@@ -1,0 +1,160 @@
+{
+  "id": "map_2",
+  "name": "Frozen Wasteland",
+  "subtitle": "II · Frozen Wasteland",
+  "story_beat": "map2_intro",
+  "music_set": "music/map2_frost_set.json",
+  "sky": {
+    "top": "#081324",
+    "horizon": "#253c56",
+    "void": "#040812",
+    "light_color": "#dceaff",
+    "disc_color": "#e8f4ff",
+    "light_dir": [0.58, 0.5735764, 0.578],
+    "light_intensity": 0.7
+  },
+  "ambient": { "color": "#38506e", "intensity": 1.55 },
+  "fill": { "color": "#253c56", "intensity": 0.3 },
+  "fog": {
+    "color": "#253c56",
+    "start_y": -16.0,
+    "end_y": -34.0,
+    "density": 0.07,
+    "falloff": 0.35,
+    "sun_scatter": 0.18
+  },
+  "grade": {
+    "exposure": 1.05,
+    "saturation": 0.85,
+    "vibrance": -0.6,
+    "bloom": 0.55,
+    "bloom_threshold": 1.0,
+    "lift": [-0.012, -0.004, 0.014],
+    "gain": [0.97, 1.01, 1.05],
+    "vignette": 0.22
+  },
+  "slab": {
+    "top": "#6d7d8f",
+    "cliff_a": "#3e4c5e",
+    "cliff_b": "#4e6075",
+    "fissure": "#1f2836",
+    "bottom": "#475566",
+    "graveyard": "#b8c4d0",
+    "chalk": "#e4edf5",
+    "root_normal": "#5a4632",
+    "root_immune": "#3fe0d0",
+    "root_burn": "#ff7a1f",
+    "root_charred": "#1e1c1b",
+    "has_grass": false
+  },
+  "wall_recipe": "recipes/wall_frost.json",
+  "tombstone_recipe": "recipes/tombstone.json",
+  "fence_recipe": "recipes/graveyard_fence.json",
+  "props_style": "frozen",
+  "stones": {
+    "frost_warding": {
+      "recipe": "recipes/frost_warding.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.9,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "bolt",
+      "icon_id": "frost_warding"
+    },
+    "frost_pillar": {
+      "recipe": "recipes/frost_pillar.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.9,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "frost_pillar"
+    },
+    "frost_obelisk": {
+      "recipe": "recipes/frost_obelisk.json",
+      "light_color": "#3fe0d0",
+      "light_y": 3.6,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "needle",
+      "icon_id": "frost_obelisk"
+    },
+    "gelu": {
+      "recipe": "recipes/gelu.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.8,
+      "light_intensity": 1.4,
+      "light_range": 3.5,
+      "light_min_tier": 3,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "bolt",
+      "icon_id": "gelu"
+    },
+    "fulmen": {
+      "recipe": "recipes/fulmen.json",
+      "light_color": "#3fe0d0",
+      "light_y": 3.1,
+      "light_intensity": 1.6,
+      "light_range": 4.0,
+      "light_min_tier": 3,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "none",
+      "icon_id": "fulmen"
+    },
+    "ventus": {
+      "recipe": "recipes/ventus.json",
+      "light_color": null,
+      "light_y": 2.5,
+      "light_intensity": 0.0,
+      "light_range": 0.0,
+      "light_min_tier": 3,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "ventus"
+    }
+  },
+  "creatures": {
+    "frost_stalker": {
+      "recipe": "recipes/frost_stalker.json",
+      "anim_set": "anims/frost_stalker.json",
+      "scale": 1.15,
+      "special_s": 1.0,
+      "death_s": 1.7,
+      "look": 0.45,
+      "ragdoll": false
+    },
+    "rime_husk": {
+      "recipe": "recipes/rime_husk.json",
+      "anim_set": "anims/rime_husk.json",
+      "scale": 1.2,
+      "special_s": 1.25,
+      "death_s": 2.2,
+      "look": 0.5,
+      "ragdoll": true
+    },
+    "glacial_wyvern": {
+      "recipe": "recipes/glacial_wyvern.json",
+      "anim_set": "anims/glacial_wyvern.json",
+      "scale": 1.2,
+      "special_s": 1.7,
+      "death_s": 1.8,
+      "look": 0.65,
+      "ragdoll": false
+    },
+    "frost_titan": {
+      "recipe": "recipes/frost_titan.json",
+      "anim_set": "anims/frost_titan.json",
+      "scale": 1.0,
+      "special_s": 3.0,
+      "death_s": 3.3,
+      "look": 0.5,
+      "ragdoll": false
+    }
+  }
+}

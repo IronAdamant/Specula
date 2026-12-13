@@ -1,0 +1,120 @@
+{
+  "name": "Volcanic Rift",
+  "notes": "Map 3: 6-face volcanic caldera cube (20x20 top, 4x6-row basalt cliffs of 2.5 m = 15 m deep, 20x20 magma underside bottom face). Four magma-bottom spawns climb all four cliffs onto Top; three south caldera gorges admit walkers, Tumidus sappers, and the Wave-10 Obsidian Colossus. Cracked basalt jump pairs: top:6,3<->top:6,5, top:13,3<->top:13,5, top:2,9<->top:4,9, top:15,10<->top:17,10, and underside bottom:7,10<->bottom:9,10. Volcanic props stand strictly on Top fragments (#) clear of every lane.",
+  "cell_m": 2.0,
+  "cliff_row_m": 2.5,
+  "top": [
+    "xx####.######.####xx",
+    "x#####.######.#####x",
+    "######.######.######",
+    "####..j######j..####",
+    "####.##########.####",
+    "####..j######j..####",
+    "######........######",
+    "######.#.####.######",
+    "######.#GGGG..#...##",
+    "..j#j..#GGGG#.#.#.##",
+    "##.#.#.#GGGG#..j#j..",
+    "##...#..GGGG#.######",
+    "######.####.#.######",
+    "######........######",
+    "######.###.##.######",
+    "######.###.##.######",
+    "######.###.##.######",
+    "##................##",
+    "x#.###.###.##.###.#x",
+    "xxS###.###S##.###Sxx"
+  ],
+  "cliffs": {
+    "north": [
+      "------|------|------",
+      "------|#----#|------",
+      "------|------|------",
+      "------|------|------",
+      "-----#|------|#-----",
+      "------B------B------"
+    ],
+    "east": [
+      "----------|---------",
+      "---------#|---------",
+      "----------|---------",
+      "----------|---------",
+      "----------|#--------",
+      "----------B---------"
+    ],
+    "south": [
+      "------|------|------",
+      "------|#----#|------",
+      "------|------|------",
+      "------|------|------",
+      "-----#|------|#-----",
+      "------B------B------"
+    ],
+    "west": [
+      "---------|----------",
+      "--------#|----------",
+      "---------|----------",
+      "---------|----------",
+      "---------|#---------",
+      "---------B----------"
+    ]
+  },
+  "bottom": [
+    "xx####.######.####xx",
+    "x#####.######.#####x",
+    "######.######.######",
+    "######........######",
+    "######.###.##.######",
+    "######.###B##.######",
+    "######.###.##.######",
+    "######.###.##.######",
+    "######.###.##.######",
+    ".......###.##.######",
+    "######.j#jB.........",
+    "######B###.##.######",
+    "######.###.##.######",
+    "######.###.##.######",
+    "######.###B##.######",
+    "######.###.##.######",
+    "######........######",
+    "######.######.######",
+    "x#####.######.#####x",
+    "xx####.######.####xx"
+  ],
+  "spawns": {
+    "gorge_west": "top:2,19",
+    "gorge_caldera": "top:10,19",
+    "gorge_east": "top:17,19",
+    "cliff_north_west": "north:6,5",
+    "cliff_north_east": "north:13,5",
+    "cliff_east": "east:10,5",
+    "cliff_south_west": "south:6,5",
+    "cliff_south_east": "south:13,5",
+    "cliff_west": "west:9,5",
+    "bottom_vent_north": "bottom:10,5",
+    "bottom_caldera": "bottom:10,10",
+    "bottom_vent_west": "bottom:6,11",
+    "bottom_vent_south": "bottom:10,14"
+  },
+  "air": {
+    "altitude_m": 4.0,
+    "margin_m": 3.0,
+    "points": 32,
+    "entries": [4, 12, 20, 28],
+    "dive_height_m": 1.5
+  },
+  "props": [
+    { "name": "basalt_arch_n", "recipe": "basalt_arch", "what": "a basalt caldera arch", "at": [0.0, -17.0], "yaw": 0, "blocks_build": true, "cells": ["top:9,1", "top:10,1"] },
+    { "name": "magma_vent_nw", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [-3.0, -13.0], "yaw": 0, "blocks_build": true, "cells": ["top:8,3"] },
+    { "name": "volcanic_snag_n", "recipe": "volcanic_snag", "what": "a scorched volcanic snag", "at": [2.0, -11.0], "yaw": 0, "blocks_build": true, "cells": ["top:10,4", "top:11,4"] },
+    { "name": "volcanic_snag_nw", "recipe": "volcanic_snag", "what": "a scorched volcanic snag", "at": [-16.0, -11.0], "yaw": 0, "blocks_build": true, "cells": ["top:1,4", "top:2,4"] },
+    { "name": "magma_vent_w", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [-17.0, -7.0], "yaw": 0, "blocks_build": false, "cells": ["top:1,6"] },
+    { "name": "basalt_arch_sw", "recipe": "basalt_arch", "what": "a basalt caldera arch", "at": [-16.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:1,13", "top:2,13"] },
+    { "name": "magma_vent_sw", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [-13.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:3,15"] },
+    { "name": "volcanic_snag_ne", "recipe": "volcanic_snag", "what": "a scorched volcanic snag", "at": [16.0, -11.0], "yaw": 0, "blocks_build": true, "cells": ["top:17,4", "top:18,4"] },
+    { "name": "magma_vent_ne", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [17.0, -7.0], "yaw": 0, "blocks_build": false, "cells": ["top:18,6"] },
+    { "name": "basalt_arch_se", "recipe": "basalt_arch", "what": "a basalt caldera arch", "at": [16.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:17,13", "top:18,13"] },
+    { "name": "magma_vent_se", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [13.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:16,15"] },
+    { "name": "magma_vent_s", "recipe": "magma_vent", "what": "a smouldering magma vent", "at": [-3.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:8,15"] }
+  ]
+}

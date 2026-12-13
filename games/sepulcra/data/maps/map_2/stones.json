@@ -1,0 +1,83 @@
+{
+  "notes": "Map 2 Frozen Wasteland stones: Glacial Ward (bolt), Rime Pillar (slow pulse), Aurora Spire (anti-air), Gelu (frost chill/freeze/shatter), Fulmen (chaining lightning with wet +55..60% bonus), and Ventus (non-damage wind shove, shove_fade 0.25). No grass fuel and roots_burn is false.",
+  "edge_reach_m": 3.0,
+  "sell_refund": 0.7,
+  "wall": { "cost": 15, "hp": 300, "breach_penalty_m": 8.0 },
+  "nature": { "from_wave": 5, "min_tier": 2, "radius_m": 2.9, "slow": 0.15 },
+  "elements": {
+    "notes": "Frozen Wasteland elemental rules: thawed enemies stay wet for 5 s so Fulmen deals +55..60% chain damage; gusts shove enemies back with 0.25 geometric fade; no flammable fuel and roots never burn.",
+    "spread_s": 0.5,
+    "mob_reach_m": 1.2,
+    "cell_reach_m": 2.9,
+    "cell_heat": 0.35,
+    "cell_burn_s": 8.0,
+    "catch_dps": 3.0,
+    "catch_s": 2.5,
+    "wet_s": 5.0,
+    "lean": 0.6,
+    "gust_s": 4.0,
+    "chill_fade_s": 4.0,
+    "shove_fade": 0.25,
+    "roots_burn": false,
+    "fuel": []
+  },
+  "stones": [
+    {
+      "id": "frost_warding", "name": "Glacial Ward", "glyph": "W",
+      "targets": "ground", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 50, "range_m": 7.0, "cooldown_s": 0.8, "damage": 11, "projectile_mps": 22 },
+        { "cost": 60, "range_m": 7.5, "cooldown_s": 0.7, "damage": 20, "projectile_mps": 24 },
+        { "cost": 90, "range_m": 8.0, "cooldown_s": 0.6, "damage": 34, "projectile_mps": 26 }
+      ]
+    },
+    {
+      "id": "frost_pillar", "name": "Rime Pillar", "glyph": "P",
+      "targets": "ground", "policy": "first", "attack": "pulse",
+      "tiers": [
+        { "cost": 60, "range_m": 5.0, "cooldown_s": 1.0, "damage": 3, "slow": 0.35, "slow_s": 1.5 },
+        { "cost": 60, "range_m": 5.5, "cooldown_s": 1.0, "damage": 5, "slow": 0.45, "slow_s": 1.6 },
+        { "cost": 90, "range_m": 6.0, "cooldown_s": 1.0, "damage": 8, "slow": 0.55, "slow_s": 1.8 }
+      ]
+    },
+    {
+      "id": "frost_obelisk", "name": "Aurora Spire", "glyph": "O",
+      "targets": "air", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 70, "range_m": 9.0, "cooldown_s": 0.9, "damage": 24, "projectile_mps": 30 },
+        { "cost": 70, "range_m": 9.5, "cooldown_s": 0.8, "damage": 44, "projectile_mps": 32 },
+        { "cost": 100, "range_m": 10.0, "cooldown_s": 0.7, "damage": 70, "projectile_mps": 34 }
+      ]
+    },
+    {
+      "id": "gelu", "name": "Gelu, the rime stone", "glyph": "I",
+      "notes": "Frost bolt that chills and freezes; shattering hits deal +100..200% damage and thawing leaves enemies wet for Fulmen.",
+      "targets": "ground", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 75, "range_m": 6.5, "cooldown_s": 1.0, "damage": 7, "projectile_mps": 18, "slow": 0.25, "slow_s": 1.5, "chill": 0.4, "freeze_s": 2.0, "shatter": 1.0 },
+        { "cost": 70, "range_m": 7.0, "cooldown_s": 1.0, "damage": 11, "projectile_mps": 19, "slow": 0.3, "slow_s": 1.5, "chill": 0.5, "freeze_s": 2.5, "shatter": 1.5 },
+        { "cost": 100, "range_m": 7.5, "cooldown_s": 0.9, "damage": 16, "projectile_mps": 20, "slow": 0.35, "slow_s": 1.5, "chill": 0.6, "freeze_s": 3.0, "shatter": 2.0 }
+      ]
+    },
+    {
+      "id": "fulmen", "name": "Fulmen, the storm menhir", "glyph": "L",
+      "notes": "Instant chaining lightning strike dealing +55..60% bonus damage against wet enemies thawed from Gelu frost.",
+      "targets": "ground", "policy": "first", "attack": "strike",
+      "tiers": [
+        { "cost": 90, "range_m": 7.0, "cooldown_s": 1.4, "damage": 16, "chain": 2, "chain_m": 2.8, "chain_keep": 0.72, "wet_bonus": 0.55 },
+        { "cost": 80, "range_m": 7.5, "cooldown_s": 1.3, "damage": 26, "chain": 3, "chain_m": 3.2, "chain_keep": 0.75, "wet_bonus": 0.55 },
+        { "cost": 120, "range_m": 8.0, "cooldown_s": 1.2, "damage": 40, "chain": 4, "chain_m": 3.6, "chain_keep": 0.78, "wet_bonus": 0.6 }
+      ]
+    },
+    {
+      "id": "ventus", "name": "Ventus, the gale cairn", "glyph": "V",
+      "notes": "Non-damage wind gust shoving columns back along glacial switchbacks and underside lanes; fades geometrically (shove_fade 0.25).",
+      "targets": "ground", "policy": "first", "attack": "gust",
+      "tiers": [
+        { "cost": 70, "range_m": 5.5, "cooldown_s": 5.5, "push_m": 3.0, "push_s": 0.5 },
+        { "cost": 70, "range_m": 6.0, "cooldown_s": 4.8, "push_m": 4.0, "push_s": 0.5 },
+        { "cost": 90, "range_m": 6.5, "cooldown_s": 4.0, "push_m": 5.0, "push_s": 0.6 }
+      ]
+    }
+  ]
+}
