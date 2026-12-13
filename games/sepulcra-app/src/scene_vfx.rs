@@ -14,6 +14,7 @@
 
 use super::*;
 use specula::world::{DecalSpec, Shape, VfxSpec};
+use specula_scintilla::vigil::{EffectGovernor, GovernAction};
 use specula_scintilla::Params;
 
 /// One-shot effects alive at once (the oldest goes first past this).
@@ -21,12 +22,21 @@ const MAX_ONESHOTS: usize = 64;
 /// How high a brazier's bowl is above its cell (where the fire sits).
 const BOWL: f32 = 1.72;
 
-/// The game's effects: the entities it made and when the one-shots end.
+/// The game's effects: the entities it made, persistent fuel/root fires, active WCAG 2.3.1
+/// flash governor, and when the one-shots end.
 #[derive(Clone, Default)]
 pub struct Effects {
     group: u64,
     /// Ambient effects of each stone, with the tier they were made for.
     stones: BTreeMap<CellId, (u8, Vec<u64>)>,
+    /// Persistent fire emitters on burning fuel cells.
+    burning_cells: BTreeMap<CellId, u64>,
+    /// Persistent fire/ember emitters on burning Wave-5 roots.
+    burning_roots: BTreeMap<CellId, u64>,
+    /// Active WCAG 2.3.1 Flash Governor (`<= 3` full flashes/sec across all Fulmen/blast cues).
+    governor: EffectGovernor,
+    /// Player accessibility flag: dims flashes aggressively under reduced motion.
+    reduced_motion: bool,
     /// `(entity, presentation time it ends)`.
     oneshots: Vec<(u64, f32)>,
     next: u64,
@@ -51,6 +61,25 @@ impl Effects {
         Effects { group, ..Effects::default() }
     }
 
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+    }
+
+    pub fn governor(&self) -> &EffectGovernor {
+        &self.governor
+    }
+
+    /// Evaluates a flash cue against the active WCAG 2.3.1 Flash Governor (and reduced motion).
+    /// Excess flashes (> 3/s or > 10/5s) are dimmed to [`EffectGovernor::DIMMED_GAIN`] (`0.08`)
+    /// rather than dropped.
+    pub fn admit_flash(&mut self, now: f32, area: f32, is_light: bool) -> GovernAction {
+        if self.reduced_motion {
+            self.governor.dimmed_total += 1;
+            return GovernAction { gain: EffectGovernor::DIMMED_GAIN, governed: true, flashes_1s: 0, reason: "reduced_motion" };
+        }
+        self.governor.admit(f64::from(now), area, is_light)
+    }
+
     fn name(&mut self, what: &str) -> String {
         self.next += 1;
         format!("{what}_{}", self.next)
@@ -73,7 +102,8 @@ impl Effects {
                 ids.into_iter().for_each(|id| ents::delete(world, id));
             }
             let kind = content.stone(sepulcra::StoneKind(v.kind)).id.as_str();
-            let (anchor, _) = geo.anchor(&content.map, *cell);
+            let (anchor, normal) = geo.anchor(&content.map, *cell);
+            let up = if normal.y < -0.5 { -Vec3::Y } else { Vec3::Y };
             let mut made = Vec::new();
             let mut add = |world: &mut GameWorld<'_>, name: String, pos: Vec3, vfx: VfxSpec| {
                 let mut s = spec(self.group, name, pos);
@@ -84,18 +114,25 @@ impl Effects {
                 }
             };
             match kind {
-                "brazier" => {
+                "brazier" | "volcanic_brazier" | "rogus" => {
                     // The stone carries the fire's steady light: the effect's own stays off.
                     let fire = VfxSpec { params: Params { light: false, size: 1.0 + 0.15 * f32::from(v.tier), ..Params::default() }, ..VfxSpec::new("fire") };
                     let n = self.next + 1;
-                    add(world, format!("fire_{n}"), anchor + Vec3::new(0.0, BOWL, 0.0), fire);
-                    add(world, format!("embers_{n}"), anchor + Vec3::new(0.0, BOWL + 0.1, 0.0), VfxSpec::new("embers"));
+                    add(world, format!("fire_{n}"), anchor + up * BOWL, fire);
+                    add(world, format!("embers_{n}"), anchor + up * (BOWL + 0.1), VfxSpec::new("embers"));
+                    self.next += 1;
+                }
+                "sylva" => {
+                    // Sylva sanctuary stone emits living cyan ward motes from tier I onward.
+                    let n = self.next + 1;
+                    let motes = VfxSpec { params: Params { tint: RUNE_GLOW, rate: 0.75 + 0.25 * f32::from(v.tier), ..Params::default() }, ..VfxSpec::new("motes") };
+                    add(world, format!("ward_motes_{n}"), anchor + up * 1.4, motes);
                     self.next += 1;
                 }
                 _ if v.tier >= 1 => {
                     let n = self.next + 1;
                     let motes = VfxSpec { params: Params { tint: RUNE_GLOW, rate: 0.5 + 0.25 * f32::from(v.tier), ..Params::default() }, ..VfxSpec::new("motes") };
-                    add(world, format!("motes_{n}"), anchor + Vec3::new(0.0, 1.3, 0.0), motes);
+                    add(world, format!("motes_{n}"), anchor + up * 1.3, motes);
                     self.next += 1;
                 }
                 _ => {}
@@ -131,7 +168,7 @@ impl Effects {
 
     /// Where something died: dust and a soot mark that fades.
     pub fn died(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3, big: f32) {
-        let ground = Vec3::new(pos.x, pos.y.max(0.0), pos.z);
+        let ground = Vec3::new(pos.x, pos.y, pos.z);
         let dust = VfxSpec { params: Params { size: big, rate: big.min(2.0), ..Params::default() }, ..VfxSpec::new("dust_puff") };
         self.oneshot(world, agent, now, 1.6, "dust", ground, Some(dust), None, 1.0);
         let scorch = DecalSpec { size: [1.6, 0.5, 1.6], opacity: 0.7, life: Some(8.0), fade_out: 3.0, ..DecalSpec::parse(&Json::from("scorch")).expect("a built-in decal") };
@@ -178,6 +215,126 @@ impl Effects {
         self.oneshot(world, agent, now, 10.5, "cracks", pos, None, Some(cracks), 1.0);
     }
 
+    /// `Fulmen` lightning discharge: Part 4 Effectus `lightning`, gated by the active WCAG 2.3.1
+    /// Flash Governor (`<= 3` full-gain flashes/s even when multiple Fulmen menhirs fire at once).
+    pub fn lightning_strike(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, from: Vec3, to: Vec3, link: u8) -> GovernAction {
+        let action = self.admit_flash(now, 0.30, true);
+        let reach = (to - from).length().clamp(1.0, 40.0);
+        let branches = if link == 0 { 3.0 } else { 1.0 };
+        let args = Json::obj([
+            ("reach", Json::from(reach)),
+            ("strikes", Json::from(1.0)),
+            ("branches", Json::from(branches)),
+            ("core", Json::from("#eef6ff")),
+            ("glow", Json::from("#3fe0d0")),
+        ]);
+        let vfx = VfxSpec {
+            args: Some(args),
+            params: Params { light: !action.governed, intensity: action.gain, ..Params::default() },
+            ..VfxSpec::new("lightning")
+        };
+        self.oneshot(world, agent, now, 0.35, "lightning", from, Some(vfx), None, 1.0);
+        action
+    }
+
+    /// `Gelu` freeze encasement burst.
+    pub fn frost_freeze(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3) {
+        let impact = VfxSpec { params: Params { tint: RUNE_PALE, size: 0.75, rate: 0.8, intensity: 0.7, light: false, ..Params::default() }, ..VfxSpec::new("impact") };
+        self.oneshot(world, agent, now, 0.7, "freeze", pos, Some(impact), None, 1.0);
+    }
+
+    /// `Gelu` frozen shatter burst: sharp ice shards/sparks.
+    pub fn frost_shatter(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3) {
+        let sparks = VfxSpec { params: Params { tint: RUNE_PALE, size: 0.9, rate: 1.4, intensity: 1.0, light: false, ..Params::default() }, ..VfxSpec::new("sparks") };
+        self.oneshot(world, agent, now, 0.75, "shatter", pos, Some(sparks), None, 1.0);
+    }
+
+    /// Thermal thaw: pale steam plume when thawed by fire, light mist on time expiry.
+    pub fn thermal_thaw(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3, steam: bool) {
+        let vfx = if steam {
+            VfxSpec { params: Params { tint: RUNE_PALE, size: 0.95, rate: 1.1, light: false, ..Params::default() }, ..VfxSpec::new("smoke") }
+        } else {
+            VfxSpec { params: Params { tint: RUNE_PALE, size: 0.5, rate: 0.5, light: false, ..Params::default() }, ..VfxSpec::new("motes") }
+        };
+        self.oneshot(world, agent, now, 1.2, "thaw", pos, Some(vfx), None, 1.0);
+    }
+
+    /// `Ventus` directional wind gust streaks.
+    pub fn wind_gust(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3) {
+        let gust = VfxSpec { params: Params { tint: RUNE_PALE, size: 1.2, rate: 1.4, light: false, ..Params::default() }, ..VfxSpec::new("dust_puff") };
+        self.oneshot(world, agent, now, 0.9, "gust", pos, Some(gust), None, 1.2);
+    }
+
+    /// `Tumidus` 3.0 m fiery blast: Part 4 Effectus `explosion`, gated by WCAG 2.3.1 Flash Governor.
+    pub fn tumidus_detonate(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3) -> GovernAction {
+        let action = self.admit_flash(now, 0.35, true);
+        let args = Json::obj([("radius", Json::from(3.0)), ("scorch_s", Json::from(12.0))]);
+        let vfx = VfxSpec {
+            args: Some(args),
+            params: Params { light: !action.governed, intensity: action.gain, ..Params::default() },
+            ..VfxSpec::new("explosion")
+        };
+        self.oneshot(world, agent, now, 2.4, "detonate", pos, Some(vfx), None, 1.0);
+        action
+    }
+
+    /// `Sylva` cyan sanctuary ward pulse decal + motes.
+    pub fn ward_pulse(&mut self, world: &mut GameWorld<'_>, agent: &str, now: f32, pos: Vec3, radius: f32) {
+        let rune = DecalSpec {
+            size: [radius.clamp(2.0, 12.0), 0.6, radius.clamp(2.0, 12.0)],
+            color: RUNE_GLOW,
+            emissive: 1.6,
+            life: Some(1.6),
+            fade_in: 0.1,
+            fade_out: 1.0,
+            ..DecalSpec::parse(&Json::from("rune_circle")).expect("a built-in decal")
+        };
+        self.oneshot(world, agent, now, 1.8, "sylva_ward", pos, None, Some(rune), 1.0);
+    }
+
+    /// Persistent fire on a burning fuel cell (`Event::CellCaught`).
+    pub fn fuel_caught(&mut self, world: &mut GameWorld<'_>, agent: &str, cell: CellId, pos: Vec3) {
+        if self.burning_cells.contains_key(&cell) {
+            return;
+        }
+        let name = self.name("fuel_fire");
+        let mut s = spec(self.group, name, pos);
+        s.vfx = Some(VfxSpec { params: Params { light: false, size: 0.85, ..Params::default() }, ..VfxSpec::new("fire") });
+        let id = ents::spawn(world, agent, s);
+        if id != 0 {
+            self.burning_cells.insert(cell, id);
+        }
+    }
+
+    /// Ends a burning fuel cell (`Event::CellSpent` / `Event::CellSmothered`).
+    pub fn fuel_ended(&mut self, world: &mut GameWorld<'_>, agent: &str, cell: CellId, now: f32, pos: Vec3, smothered: bool) {
+        if let Some(id) = self.burning_cells.remove(&cell) {
+            ents::delete(world, id);
+        }
+        if smothered {
+            let smoke = VfxSpec { params: Params { size: 0.9, rate: 0.9, light: false, ..Params::default() }, ..VfxSpec::new("smoke") };
+            self.oneshot(world, agent, now, 1.4, "smother", pos, Some(smoke), None, 1.0);
+        }
+    }
+
+    /// Persistent fire/ember emitter on a burning Wave-5 root (or removes it when out).
+    pub fn root_burning(&mut self, world: &mut GameWorld<'_>, agent: &str, cell: CellId, pos: Vec3, on: bool) {
+        if on {
+            if self.burning_roots.contains_key(&cell) {
+                return;
+            }
+            let name = self.name("root_fire");
+            let mut s = spec(self.group, name, pos);
+            s.vfx = Some(VfxSpec { params: Params { light: false, size: 0.72, ..Params::default() }, ..VfxSpec::new("fire") });
+            let id = ents::spawn(world, agent, s);
+            if id != 0 {
+                self.burning_roots.insert(cell, id);
+            }
+        } else if let Some(id) = self.burning_roots.remove(&cell) {
+            ents::delete(world, id);
+        }
+    }
+
     /// Removes the one-shots that are over.
     pub fn expire(&mut self, world: &mut GameWorld<'_>, now: f32) {
         self.oneshots.retain(|&(id, until)| {
@@ -191,7 +348,7 @@ impl Effects {
 
     /// Effect entities alive, for play_state and tests.
     pub fn count(&self) -> usize {
-        self.stones.values().map(|(_, v)| v.len()).sum::<usize>() + self.oneshots.len()
+        self.stones.values().map(|(_, v)| v.len()).sum::<usize>() + self.burning_cells.len() + self.burning_roots.len() + self.oneshots.len()
     }
 }
 

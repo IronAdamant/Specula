@@ -47,8 +47,8 @@ fn schema(props: Vec<(&str, Json)>, required: &[&str]) -> Json {
 fn command_props() -> Vec<(&'static str, Json)> {
     vec![
         ("action", obj([("type", Json::from("string")), ("enum", Json::arr(ACTIONS.map(Json::from)))])),
-        ("cell", prop("string", "Cell as \"face:col,row\", e.g. \"top:12,9\" or \"north:7,2\" (see play_map)")),
-        ("stone", prop("string", "For place: warding, rune_pillar, brazier or sky_obelisk")),
+        ("cell", prop("string", "Cell as \"face:col,row\", e.g. \"top:12,9\", \"north:7,2\" or \"bottom:10,5\" (see play_map)")),
+        ("stone", prop("string", "For place: active map's stone id (e.g. warding, gelu, fulmen, ventus, rogus, saxum, sylva)")),
     ]
 }
 
@@ -108,15 +108,16 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "play_new".into(),
-            description: "Start a new run: seed (integer or decimal string), optional layout (a build order the game then \
-                          follows: centre, no_air, full_block, none, or a JSON file path under the working directory) and \
-                          optional data (a directory with modified slab_01/stones/enemies/waves.json)."
+            description: "Start a new run: seed (integer or decimal string), optional map (map_1, map_2 or map_3), \
+                          optional layout (a built-in build order or a JSON file path under the working directory) \
+                          and optional data (a directory with modified map/stones/enemies/waves.json)."
                 .into(),
             input_schema: schema(
                 vec![
                     ("seed", prop("string", "u64 seed (a number or a decimal string)")),
+                    ("map", prop("string", "Built-in map id: map_1, map_2 or map_3")),
                     ("layout", prop("string", "Built-in layout name or a JSON file path")),
-                    ("data", prop("string", "Content directory (default: the built-in data)")),
+                    ("data", prop("string", "Content directory (mutually exclusive with map)")),
                 ],
                 &["seed"],
             ),
@@ -392,7 +393,7 @@ fn parse_command(content: &Content, item: &Json, allowed: &[&str]) -> Result<Com
     let cell = || -> Result<sepulcra::CellId, ToolOutput> {
         let name = str_arg(item, "cell")?.ok_or_else(|| error("bad_argument", format!("'{action}' needs a 'cell' like \"top:12,9\""), vec![("field", Json::from("cell"))]))?;
         content.map.cell_ref(name).ok_or_else(|| {
-            error("unknown_cell", format!("no cell {name:?}: expected \"face:col,row\" (faces: top, north, east, west), see play_map"), vec![("cell", Json::from(name))])
+            error("unknown_cell", format!("no cell {name:?}: expected \"face:col,row\" (faces: top, north, east, south, west, bottom), see play_map"), vec![("cell", Json::from(name))])
         })
     };
     Ok(match action {
@@ -665,21 +666,32 @@ fn map(game: &SepulcraGame, args: &Json) -> Result<ToolOutput, ToolOutput> {
 }
 
 fn new(game: &mut SepulcraGame, ctx: &mut Ctx, args: &Json) -> Result<ToolOutput, ToolOutput> {
-    check_keys(args, &["seed", "layout", "data"])?;
+    check_keys(args, &["seed", "map", "layout", "data"])?;
     let seed = seed_arg(args)?;
-    let content = match str_arg(args, "data")? {
-        Some(dir) => Arc::new(Content::load_dir(&safe_path(dir, false)?).map_err(|e| data_error(&e))?),
-        None => game.content(),
+    let map_arg = str_arg(args, "map")?;
+    let data_arg = str_arg(args, "data")?;
+    if map_arg.is_some() && data_arg.is_some() {
+        return Err(error("bad_argument", "give either 'map' or 'data', not both", vec![("field", Json::from("map"))]));
+    }
+    let content = match (map_arg, data_arg) {
+        (Some(id), None) => Arc::new(sepulcra::MapCatalog::load_builtin(id).ok_or_else(|| {
+            let ids: Vec<Json> = sepulcra::MapCatalog::map_ids().iter().map(|m| Json::from(*m)).collect();
+            error("unknown_map", format!("no built-in map {id:?}"), vec![("maps", Json::Arr(ids))])
+        })?),
+        (None, Some(dir)) => Arc::new(Content::load_dir(&safe_path(dir, false)?).map_err(|e| data_error(&e))?),
+        (None, None) => game.content(),
+        (Some(_), Some(_)) => unreachable!(),
     };
+    let map_layouts = sepulcra::MapCatalog::builtin_layouts(&content.theme.id).unwrap_or(&LAYOUTS);
     let autoplay = match str_arg(args, "layout")? {
         None => None,
         Some(name) => {
-            let (text, file) = match LAYOUTS.iter().find(|(n, _)| *n == name) {
+            let (text, file) = match map_layouts.iter().find(|(n, _)| *n == name).or_else(|| LAYOUTS.iter().find(|(n, _)| *n == name)) {
                 Some((n, t)) => ((*t).to_owned(), format!("layouts/{n}.json")),
                 None => {
                     let path = safe_path(name, false)?;
                     let text = std::fs::read_to_string(&path).map_err(|e| {
-                        let names: Vec<Json> = LAYOUTS.iter().map(|(n, _)| Json::from(*n)).collect();
+                        let names: Vec<Json> = map_layouts.iter().map(|(n, _)| Json::from(*n)).collect();
                         error("io", format!("layout '{name}' is not built in and can't be read: {e}"), vec![("layouts", Json::Arr(names))])
                     })?;
                     (text, name.to_owned())

@@ -656,20 +656,43 @@ pub struct HudInfo<'a> {
     pub reduced_motion: bool,
     /// The button-prompt style's table key (`glyphs.auto`).
     pub glyph_style: &'a str,
+    /// Six-face cube mode (`map.has_bottom()`): shows the compact 6-face indicator.
+    pub has_bottom: bool,
+    /// Face the camera currently looks at (highlighted cyan on the 6-face indicator).
+    pub camera_face: sepulcra::Face,
+    /// Active enemies per cube face, in order `[Top, North, East, South, West, Bottom]`.
+    pub face_threats: [usize; 6],
+    /// Presentation time in seconds (pulses the 6-face threat dots when not reduced motion).
+    pub now: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Inspect {
-    Stone { kind: u8, tier: u8, upgrade: Option<i32>, refund: i32 },
+    Stone { kind: u8, tier: u8, upgrade: Option<i32>, refund: i32, ready_in_s: Option<f32> },
     Wall { hp: i32, max_hp: i32, refund: i32 },
 }
 
-/// The HUD's name for a stone kind (icons, build buttons, the radial menu).
+/// Whether `content` uses Map 1's classic 4-stone roster (keeps Map 1's exact HUD/radial widget IDs).
+pub fn is_classic_bar(content: &Content) -> bool {
+    content.stones.len() == 4
+        && content.stones[0].id == "warding"
+        && content.stones[1].id == "rune_pillar"
+        && content.stones[2].id == "brazier"
+        && content.stones[3].id == "sky_obelisk"
+}
+
+/// The HUD's icon shape name for a stone kind (icons, build buttons, the radial menu).
 pub fn icon_of(stone_id: &str) -> &'static str {
     match stone_id {
-        "rune_pillar" => "pillar",
-        "brazier" => "brazier",
-        "sky_obelisk" => "obelisk",
+        "rune_pillar" | "frost_pillar" => "pillar",
+        "brazier" | "volcanic_brazier" => "brazier",
+        "sky_obelisk" | "frost_obelisk" | "volcanic_obelisk" => "obelisk",
+        "gelu" => "diamond",
+        "fulmen" => "chevron",
+        "ventus" => "wave",
+        "rogus" => "ring",
+        "saxum" => "triangle",
+        "sylva" => "rune",
         _ => "warding",
     }
 }
@@ -691,33 +714,86 @@ pub fn stone_detail(content: &Content, kind: u8, tier: u8) -> Said {
     let range = t.range as f64 / 1000.0;
     let dmg = t.damage as f64 / 1000.0;
     let s = match def.attack {
+        Attack::Bolt if t.el.chill > 0 => Said::new("stone.detail.frost")
+            .int("chill", i64::from(t.el.chill / 10))
+            .num("freeze_s", secs(t.el.freeze_ticks))
+            .int("shatter", i64::from(t.el.shatter / 10)),
         Attack::Bolt => Said::new("stone.detail.bolt"),
+        Attack::Lob if t.el.burn > 0 => Said::new("stone.detail.fire_lob")
+            .num("splash", t.splash as f64 / 1000.0)
+            .num("burn_dps", f64::from(t.el.burn) * f64::from(sepulcra::TICK_HZ) / 1000.0)
+            .num("burn_s", secs(t.el.burn_ticks)),
         Attack::Lob => Said::new("stone.detail.lob").num("splash", t.splash as f64 / 1000.0),
-        Attack::Pulse => Said::new("stone.detail.pulse").int("slow", t.slow / 10).num("slow_time", secs(t.slow_ticks)),
-        // PLACEHOLDER: the elemental stones (proving ground only) are said as the nearest shipped
-        // attack until their own strings are written in every language.
-        Attack::Strike | Attack::Heave => Said::new("stone.detail.bolt"),
-        Attack::Gust => Said::new("stone.detail.pulse").int("slow", 0).num("slow_time", 0.0),
+        Attack::Pulse if t.el.ward_roots => Said::new("stone.detail.ward").int("slow", i64::from(t.slow / 10)).num("slow_time", secs(t.slow_ticks)),
+        Attack::Pulse => Said::new("stone.detail.pulse").int("slow", i64::from(t.slow / 10)).num("slow_time", secs(t.slow_ticks)),
+        Attack::Strike => Said::new("stone.detail.strike").int("chain", i64::from(t.el.chain)).int("wet_bonus", i64::from(t.el.wet_bonus / 10)),
+        Attack::Gust => Said::new("stone.detail.gust").num("push", t.el.push as f64 / 1000.0),
+        Attack::Heave => Said::new("stone.detail.heave").int("line", i64::from(t.el.line)).num("stagger", secs(t.el.stagger_ticks)),
     };
     s.num("damage", dmg).num("cooldown", secs(t.cooldown)).num("range", range)
 }
 
 fn role(content: &Content, kind: u8) -> Said {
     let def = &content.stones[usize::from(kind)];
+    let t0 = def.tiers.first();
     Said::new(match (def.attack, def.targets) {
         (_, Targets::Air) => "stone.role.anti_air",
+        (Attack::Strike, _) => "stone.role.lightning",
+        (Attack::Gust, _) => "stone.role.wind",
+        (Attack::Heave, _) => "stone.role.earth",
+        (Attack::Bolt, _) if t0.is_some_and(|t| t.el.chill > 0) => "stone.role.frost",
+        (Attack::Lob, _) if t0.is_some_and(|t| t.el.burn > 0) => "stone.role.fire",
+        (Attack::Pulse, _) if t0.is_some_and(|t| t.el.ward_roots) => "stone.role.ward",
         (Attack::Pulse, _) => "stone.role.area_slow",
         (Attack::Lob, _) => "stone.role.splash",
         _ => "stone.role.single",
     })
 }
 
-/// The build bar's state keys per icon: selected, cost, affordable.
+/// The classic build bar's state keys per icon: selected, cost, affordable.
 const BAR_KEYS: [(&str, &str, &str, &str); 4] = [
     ("warding", "sel_warding", "cost_warding", "can_warding"),
     ("pillar", "sel_pillar", "cost_pillar", "can_pillar"),
     ("brazier", "sel_brazier", "cost_brazier", "can_brazier"),
     ("obelisk", "sel_obelisk", "cost_obelisk", "can_obelisk"),
+];
+
+/// Most stone kinds supported by the dynamic build bar and radial menu (4–9 stones + wall).
+pub const MAX_STONE_SLOTS: usize = 9;
+
+/// Static state keys for each dynamic stone slot (0 allocations per warm frame).
+#[derive(Clone, Copy)]
+struct SlotKeys {
+    has: &'static str,
+    sel: &'static str,
+    cost: &'static str,
+    can: &'static str,
+    glyph: &'static str,
+    short: &'static str,
+    tip: &'static str,
+    radial: &'static str,
+}
+
+const SLOT_KEYS: [SlotKeys; MAX_STONE_SLOTS] = [
+    SlotKeys { has: "has_stone_0", sel: "sel_stone_0", cost: "cost_stone_0", can: "can_stone_0", glyph: "glyph_stone_0", short: "stone_0_short", tip: "stone_0_tip", radial: "stone_0_radial" },
+    SlotKeys { has: "has_stone_1", sel: "sel_stone_1", cost: "cost_stone_1", can: "can_stone_1", glyph: "glyph_stone_1", short: "stone_1_short", tip: "stone_1_tip", radial: "stone_1_radial" },
+    SlotKeys { has: "has_stone_2", sel: "sel_stone_2", cost: "cost_stone_2", can: "can_stone_2", glyph: "glyph_stone_2", short: "stone_2_short", tip: "stone_2_tip", radial: "stone_2_radial" },
+    SlotKeys { has: "has_stone_3", sel: "sel_stone_3", cost: "cost_stone_3", can: "can_stone_3", glyph: "glyph_stone_3", short: "stone_3_short", tip: "stone_3_tip", radial: "stone_3_radial" },
+    SlotKeys { has: "has_stone_4", sel: "sel_stone_4", cost: "cost_stone_4", can: "can_stone_4", glyph: "glyph_stone_4", short: "stone_4_short", tip: "stone_4_tip", radial: "stone_4_radial" },
+    SlotKeys { has: "has_stone_5", sel: "sel_stone_5", cost: "cost_stone_5", can: "can_stone_5", glyph: "glyph_stone_5", short: "stone_5_short", tip: "stone_5_tip", radial: "stone_5_radial" },
+    SlotKeys { has: "has_stone_6", sel: "sel_stone_6", cost: "cost_stone_6", can: "can_stone_6", glyph: "glyph_stone_6", short: "stone_6_short", tip: "stone_6_tip", radial: "stone_6_radial" },
+    SlotKeys { has: "has_stone_7", sel: "sel_stone_7", cost: "cost_stone_7", can: "can_stone_7", glyph: "glyph_stone_7", short: "stone_7_short", tip: "stone_7_tip", radial: "stone_7_radial" },
+    SlotKeys { has: "has_stone_8", sel: "sel_stone_8", cost: "cost_stone_8", can: "can_stone_8", glyph: "glyph_stone_8", short: "stone_8_short", tip: "stone_8_tip", radial: "stone_8_radial" },
+];
+
+/// Static state keys for the 6-face cube threat indicator (in `[Top, North, East, South, West, Bottom]` order).
+const FACE_KEYS: [(sepulcra::Face, &str, &str, &str); 6] = [
+    (sepulcra::Face::Top, "cam_face_top", "threat_face_top", "pulse_face_top"),
+    (sepulcra::Face::North, "cam_face_north", "threat_face_north", "pulse_face_north"),
+    (sepulcra::Face::East, "cam_face_east", "threat_face_east", "pulse_face_east"),
+    (sepulcra::Face::South, "cam_face_south", "threat_face_south", "pulse_face_south"),
+    (sepulcra::Face::West, "cam_face_west", "threat_face_west", "pulse_face_west"),
+    (sepulcra::Face::Bottom, "cam_face_bottom", "threat_face_bottom", "pulse_face_bottom"),
 ];
 
 /// The HUD's messages that change only with the content, made once and reused: a frame's fill
@@ -730,6 +806,11 @@ pub struct Texts {
     details: Vec<[Said; 3]>,
     upgrades: Vec<[Said; 3]>,
     roles: Vec<Said>,
+    /// Per stone kind: short radial label, build-bar tooltip, radial detail, and 1-letter glyph.
+    shorts: Vec<Said>,
+    tips: Vec<Said>,
+    radials: Vec<Said>,
+    glyphs: Vec<String>,
 }
 
 impl Texts {
@@ -745,7 +826,20 @@ impl Texts {
             .clone()
             .map(|k| [0u8, 1, 2].map(|t| if t < 2 { Said::new("stone.upgrade").key("tier", format!("tier.{}", t + 2)).said("detail", stone_detail(content, k, t + 1)) } else { Said::new("stone.fully_carved") }))
             .collect();
-        self.roles = kinds.map(|k| role(content, k)).collect();
+        self.roles = kinds.clone().map(|k| role(content, k)).collect();
+        self.shorts = content.stones.iter().map(|d| Said::new(format!("stone.{}.short", d.id))).collect();
+        self.tips = content
+            .stones
+            .iter()
+            .enumerate()
+            .map(|(k, d)| Said::new("stone.tip").key("name", format!("stone.{}.name", d.id)).said("role", self.roles[k].clone()))
+            .collect();
+        self.radials = content
+            .stones
+            .iter()
+            .map(|d| Said::new("radial.slot_detail").key("name", format!("stone.{}.name", d.id)).int("cost", i64::from(d.tiers[0].cost)))
+            .collect();
+        self.glyphs = content.stones.iter().map(|d| d.glyph.to_string()).collect();
     }
 }
 
@@ -764,7 +858,18 @@ pub fn fill(s: &mut StateMap, info: &HudInfo, texts: &mut Texts) {
     s.set_int("tombstones_max", i64::from(content.rules.tombstones));
     s.set_bool("paused", info.paused).set_int("speed", i64::from(info.speed));
     s.set_bool("running", info.outcome == Outcome::Running);
-    // The selection and the build bar.
+    let classic = is_classic_bar(content);
+    s.set_bool("classic_bar", classic);
+    // Six-face cube threat indicator (Maps 2 & 3).
+    s.set_bool("has_bottom", info.has_bottom);
+    let pulse_on = info.reduced_motion || ((info.now * 1.4).fract() < 0.65);
+    for (idx, &(face, cam_k, threat_k, pulse_k)) in FACE_KEYS.iter().enumerate() {
+        let threatened = info.face_threats[idx] > 0;
+        s.set_bool(cam_k, info.camera_face == face);
+        s.set_bool(threat_k, threatened);
+        s.set_bool(pulse_k, threatened && pulse_on);
+    }
+    // Classic 4-stone build bar state keys (preserved verbatim for Map 1).
     for (i, def) in content.stones.iter().enumerate() {
         let icon = icon_of(&def.id);
         let Some(&(_, sel, cost_key, can)) = BAR_KEYS.iter().find(|k| k.0 == icon) else { continue };
@@ -772,6 +877,24 @@ pub fn fill(s: &mut StateMap, info: &HudInfo, texts: &mut Texts) {
         s.set_bool(sel, info.selected == Some(i as u8));
         s.set_int(cost_key, i64::from(cost));
         s.set_bool(can, info.dust >= cost);
+    }
+    // Dynamic 4–9 stone build bar & radial state keys.
+    for (i, keys) in SLOT_KEYS.iter().enumerate() {
+        if let Some(def) = content.stones.get(i) {
+            let cost = def.tiers[0].cost;
+            s.set_bool(keys.has, true);
+            s.set_bool(keys.sel, info.selected == Some(i as u8));
+            s.set_int(keys.cost, i64::from(cost));
+            s.set_bool(keys.can, info.dust >= cost);
+            s.set_str(keys.glyph, &texts.glyphs[i]);
+            put(s, keys.short, &texts.shorts[i]);
+            put(s, keys.tip, &texts.tips[i]);
+            put(s, keys.radial, &texts.radials[i]);
+        } else {
+            s.set_bool(keys.has, false);
+            s.set_bool(keys.sel, false);
+            s.set_bool(keys.can, false);
+        }
     }
     let wall_cost = content.rules.wall.cost;
     s.set_bool("sel_wall", info.selected.is_none()).set_int("cost_wall", i64::from(wall_cost)).set_bool("can_wall", info.dust >= wall_cost);
@@ -797,12 +920,19 @@ pub fn fill(s: &mut StateMap, info: &HudInfo, texts: &mut Texts) {
         put(s, "hover", h);
     }
     match info.inspect {
-        Some(Inspect::Stone { kind, tier, upgrade, refund }) => {
+        Some(Inspect::Stone { kind, tier, upgrade, refund, ready_in_s }) => {
             let def = &content.stones[usize::from(kind)];
             let (k, t) = (usize::from(kind), usize::from(tier.min(2)));
             put(s, "inspect", &texts.names[k][t]);
             s.set_str("inspect_icon", icon_of(&def.id));
             put(s, "inspect_detail", &texts.details[k][t]);
+            if let Some(rem) = ready_in_s {
+                if rem <= 0.05 {
+                    s.set_msg("inspect_charge", "stone.gust_ready");
+                } else {
+                    s.set_msg("inspect_charge", "stone.gust_recharging").set_num("seconds", f64::from(rem));
+                }
+            }
             if let Some(cost) = upgrade {
                 s.set_int("upgrade_cost", i64::from(cost)).set_bool("can_upgrade", info.dust >= cost);
             }
@@ -981,13 +1111,17 @@ mod tests {
             speed: 1,
             selected: Some(0),
             hover: None,
-            inspect: Some(Inspect::Stone { kind: 2, tier: 1, upgrade: Some(110), refund: 112 }),
+            inspect: Some(Inspect::Stone { kind: 2, tier: 1, upgrade: Some(110), refund: 112, ready_in_s: None }),
             kills: 40,
             run_time_s: 200.0,
             outcome: Outcome::Running,
             volume: 0.75,
             reduced_motion: false,
             glyph_style: "glyphs.auto",
+            has_bottom: false,
+            camera_face: sepulcra::Face::Top,
+            face_threats: [0; 6],
+            now: 0.0,
         }
     }
 

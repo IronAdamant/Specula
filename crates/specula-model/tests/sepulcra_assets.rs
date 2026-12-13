@@ -34,6 +34,21 @@ const STONES: [&str; 4] = ["warding_stone", "rune_pillar", "brazier_cairn", "sky
 const ENEMIES: [(&str, f32); 3] = [("shambler", 1.7), ("skeleton_runner", 1.8), ("wraith", 2.2)];
 const OTHERS: [&str; 6] = ["wall_segment", "tombstone", "graveyard_fence", "brazier_fire", "bone_colossus", "slab_cliff"];
 
+/// Map 2 (Frozen Wasteland) and Map 3 (Volcanic Rift) procedural assets (29 recipes total).
+const MAP23_STONES: [&str; 12] = [
+    "frost_warding", "frost_pillar", "frost_obelisk", "gelu", "fulmen", "ventus",
+    "volcanic_warding", "volcanic_brazier", "volcanic_obelisk", "rogus", "saxum", "sylva",
+];
+const MAP23_WALLS: [&str; 2] = ["wall_frost", "wall_volcanic"];
+const MAP23_PROPS: [(&str, usize); 6] = [
+    ("frost_pine", 1500), ("glacial_spire", 1500), ("frost_crystal", 1500),
+    ("basalt_arch", 1500), ("magma_vent", 1500), ("volcanic_snag", 1500),
+];
+const MAP23_ENEMIES: [(&str, usize); 9] = [
+    ("frost_stalker", 1200), ("rime_husk", 1200), ("glacial_wyvern", 1200), ("frost_titan", 2500),
+    ("cinder_hound", 1200), ("ash_crawler", 1200), ("tumidus", 1200), ("ember_wyvern", 1200), ("obsidian_colossus", 2500),
+];
+
 /// Every asset (stones at each tier) with its STYLE.md triangle budget.
 fn all(style: &Style, lib: &BTreeMap<String, String>) -> Vec<(String, Model, usize, usize)> {
     let mut out = Vec::new();
@@ -59,6 +74,10 @@ fn every_recipe_in_the_folder_is_covered() {
         let known = STONES.contains(&name.as_str())
             || ENEMIES.iter().any(|(e, _)| e == name)
             || OTHERS.contains(&name.as_str())
+            || MAP23_STONES.contains(&name.as_str())
+            || MAP23_WALLS.contains(&name.as_str())
+            || MAP23_PROPS.iter().any(|(p, _)| p == name)
+            || MAP23_ENEMIES.iter().any(|(e, _)| e == name)
             || ["rune_glyph", "rune_column"].contains(&name.as_str())
             || PROCGEN.iter().any(|(p, _, _)| p == name)
             || M4_PROPS.iter().any(|(p, _)| p == name)
@@ -479,3 +498,70 @@ fn m4_exit_props_build_in_budget_and_pinned() {
 // (And on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
 // edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
 const M4_PINNED: &str = "e7a42cd05bfff20b";
+
+/// Map 2 & Map 3 biome recipes (12 stones × 3 tiers, 2 walls, 6 props, 9 rigged mobs) build
+/// deterministically within triangle budgets, produce valid LODs, obey player/enemy colour
+/// separation, and carry valid crowd-budgeted skeletal rigs for every mob.
+#[test]
+fn map23_assets_build_in_budget_and_rigged() {
+    let (style, lib) = load();
+    for s in MAP23_STONES {
+        for t in 1..=3 {
+            let max = if t == 3 { 3000 } else { 1500 };
+            let m = model(&style, &lib, s, Some(t as f64));
+            let again = model(&style, &lib, s, Some(t as f64));
+            assert_eq!(m.hash, again.hash, "{s} tier {t}: build is not deterministic");
+            let n0 = m.lods[0].triangle_count();
+            assert!(n0 > 0 && n0 <= max, "{s} tier {t}: {n0} triangles, budget <= {max}");
+            assert!(m.lods.len() >= 2, "{s} tier {t}: needs LODs");
+            for (i, l) in m.lods.iter().enumerate() {
+                l.validate().unwrap_or_else(|e| panic!("{s} tier {t} LOD{i}: {e}"));
+            }
+            assert!(!m.materials.iter().any(|(n, _)| n == "grave_glow"), "{s} tier {t}: no enemy grave_glow on player stone");
+            assert!(!m.report().to_string().contains("bevel_failed"), "{s} tier {t}: bevel_failed");
+        }
+    }
+    for w in MAP23_WALLS {
+        let m = model(&style, &lib, w, None);
+        let n0 = m.lods[0].triangle_count();
+        assert!(n0 > 0 && n0 <= 1000, "{w}: {n0} triangles, budget <= 1000");
+        assert!(m.lods.len() >= 2, "{w}: needs LODs");
+        for (i, l) in m.lods.iter().enumerate() {
+            l.validate().unwrap_or_else(|e| panic!("{w} LOD{i}: {e}"));
+        }
+    }
+    for (p, max) in MAP23_PROPS {
+        let m = model(&style, &lib, p, None);
+        let n0 = m.lods[0].triangle_count();
+        assert!(n0 > 0 && n0 <= max, "{p}: {n0} triangles, budget <= {max}");
+        assert!(m.lods.len() >= 2, "{p}: needs LODs");
+        for (i, l) in m.lods.iter().enumerate() {
+            l.validate().unwrap_or_else(|e| panic!("{p} LOD{i}: {e}"));
+        }
+        let b = m.lods[0].bounds();
+        assert!(b.min[1] > -0.35 && b.min[1] < 0.1, "{p}: lowest point {} m (stands on ground)", b.min[1]);
+        assert!(!m.report().to_string().contains("bevel_failed"), "{p}: bevel_failed");
+    }
+    for (e, max) in MAP23_ENEMIES {
+        let m = model(&style, &lib, e, None);
+        let again = model(&style, &lib, e, None);
+        assert_eq!(m.hash, again.hash, "{e}: build is not deterministic");
+        let n0 = m.lods[0].triangle_count();
+        assert!(n0 >= 100 && n0 <= max, "{e}: {n0} triangles, budget 100..={max}");
+        assert!(m.lods.len() >= 2, "{e}: needs LODs");
+        assert!(!m.materials.iter().any(|(n, _)| n == "rune_glow"), "{e}: no player rune_glow on enemy");
+        let rig = m.rig.as_ref().unwrap_or_else(|| panic!("{e} has no rig"));
+        rig.validate().unwrap();
+        assert!(rig.len() <= 24, "{e}: {} bones exceeds crowd budget", rig.len());
+        for (i, l) in m.lods.iter().enumerate() {
+            l.validate().unwrap_or_else(|err| panic!("{e} LOD{i}: {err}"));
+            assert!(l.is_skinned(), "{e} LOD{i} is not skinned");
+            assert!(l.joints.iter().flatten().all(|j| (*j as usize) < rig.len()));
+        }
+        let l0 = &m.lods[0];
+        for (b, bone) in rig.bones.iter().enumerate().skip(1) {
+            let used = l0.joints.iter().zip(&l0.weights).any(|(j, w)| (0..4).any(|k| w[k] > 0 && j[k] as usize == b));
+            assert!(used, "{e}: bone {} binds no vertices", bone.name);
+        }
+    }
+}

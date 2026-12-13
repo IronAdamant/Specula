@@ -62,3 +62,30 @@ fn cues_play_once_at_their_targets() {
         assert!(last_second.iter().any(|s| s.abs() > 1e-3), "{name} holds no trailing silence");
     }
 }
+
+/// All three swappable `specula.music_set.v1` manifests (Graveyard, Frozen Wasteland, Volcanic
+/// Rift) parse cleanly, declare their moods, and pass BS.1770 loudness & true-peak auditing.
+#[test]
+fn all_three_music_sets_parse_and_pass_loudness_audit() {
+    use specula_audio::music_set::{audit_music_set, MusicSet};
+    use specula_audio::providers::{DefaultMusicSetProvider, DirAssets};
+
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets");
+    let provider = DefaultMusicSetProvider::new(Arc::new(DirAssets::new(&assets)));
+    for (file, required_moods) in [
+        ("music/map1_set.json", &["explore", "combat", "victory", "defeat"][..]),
+        ("music/map2_frost_set.json", &["explore", "combat", "boss", "victory", "defeat"][..]),
+        ("music/map3_volcano_set.json", &["explore", "combat", "boss", "victory", "defeat"][..]),
+    ] {
+        let text = std::fs::read_to_string(assets.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let set = MusicSet::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+        for mood in required_moods {
+            assert!(set.cue(mood).is_some(), "{file}: missing required mood '{mood}'");
+        }
+        let report = audit_music_set(&set, &provider, 60.0).unwrap_or_else(|e| panic!("{file} audit: {e}"));
+        assert!(report.ok, "{file} audit failed: {} ({:?})", report.summary, report.findings);
+        for (mood, cue) in &report.cues {
+            assert_eq!(cue.clipped_samples, 0, "{file}/{mood} clipped");
+        }
+    }
+}

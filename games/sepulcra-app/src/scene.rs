@@ -27,11 +27,11 @@
 //! the creature does (or how fast) changes.
 
 use crate::ents;
-use crate::looks::{self, highlight, palette::*, Act, Creature, Part};
+use crate::looks::{self, hex, highlight, palette::*, Act, CreatureLook, Part};
 use crate::slab::{self, SlabGeo};
 use sepulcra::content::Attack;
 use sepulcra::map::{CellKind, Face};
-use sepulcra::sim::{EnemyId, ProjectileId};
+use sepulcra::sim::{EnemyId, ProjectileId, RootVisual};
 use sepulcra::{CellId, Enemy, Event, Motion, Projectile, State};
 use specula::game::GameWorld;
 use specula::world::{AnimSpec, EntityKey, Layer, LookPatch, SpawnSpec, UpdateSpec, World};
@@ -63,7 +63,7 @@ const LINGER_S: f32 = 0.6;
 #[derive(Clone)]
 struct Mob {
     id: u64,
-    creature: Creature,
+    creature: CreatureLook,
     prev: Vec3,
     cur: Vec3,
     prev_rot: Vec3,
@@ -71,6 +71,7 @@ struct Mob {
     /// What was last written to the world.
     written: Option<(Vec3, Vec3)>,
     flies: bool,
+    summoner: bool,
     /// What its graph was last told: `act` and ground speed (m/s).
     act: Act,
     speed: f32,
@@ -295,7 +296,13 @@ pub fn bar_quads(bars: &[(BarRects, f32)]) -> Vec<specula_gpu::OverlayQuad> {
 /// The bars of rubble on `cells` (each with the share it shows), [`BAR_Y`] over each cell's
 /// anchor, laid out clear of one another ([`lay_out_bars`]); those off the image are left out.
 pub fn rubble_bars(geo: &SlabGeo, map: &sepulcra::map::Map, cells: impl Iterator<Item = (CellId, f32)>, view_proj: &specula_core::math::Mat4, size: (u32, u32)) -> Vec<(BarRects, f32)> {
-    let mut out: Vec<(BarRects, f32)> = cells.filter_map(|(cell, f)| bar_rects(view_proj, size, geo.anchor(map, cell).0 + Vec3::new(0.0, BAR_Y, 0.0), f).map(|b| (b, f))).collect();
+    let mut out: Vec<(BarRects, f32)> = cells
+        .filter_map(|(cell, f)| {
+            let (anchor, normal) = geo.anchor(map, cell);
+            let up = if normal.y < -0.5 { Vec3::new(0.0, -BAR_Y, 0.0) } else { Vec3::new(0.0, BAR_Y, 0.0) };
+            bar_rects(view_proj, size, anchor + up, f).map(|b| (b, f))
+        })
+        .collect();
     let mut rects: Vec<BarRects> = out.iter().map(|b| b.0).collect();
     lay_out_bars(&mut rects);
     for (o, r) in out.iter_mut().zip(rects) {
@@ -338,7 +345,7 @@ pub struct Scene {
     fx_g: u64,
     stones: BTreeMap<CellId, StoneView>,
     walls: BTreeMap<CellId, WallView>,
-    roots: BTreeMap<CellId, u64>,
+    roots: BTreeMap<CellId, (u64, RootVisual)>,
     enemies: BTreeMap<EnemyId, Mob>,
     corpses: Vec<Corpse>,
     bolts: BTreeMap<ProjectileId, Bolt>,
@@ -386,10 +393,12 @@ fn tint(c: [f32; 3], k: f32) -> [f32; 3] {
 impl Scene {
     /// Builds the slab and the empty groups the game fills (replacing any from an earlier run).
     pub fn build(world: &mut GameWorld<'_>, agent: &str, state: &State) -> Scene {
-        let map = &state.content().map;
+        let content = state.content();
+        let map = &content.map;
+        let theme = &content.theme;
         let geo = SlabGeo::new(map);
-        slab::build(world, agent, map, &state.content().fuel, &geo);
-        let props = crate::props::Props::build(world, agent, map, &geo);
+        slab::build(world, agent, map, &content.fuel, theme, &geo);
+        let props = crate::props::Props::build(world, agent, map, &theme.props_style, &geo);
         // `fx` and `ui` are where earlier versions kept their pools.
         for name in ["units", "live", "cursor", "fx", "ui"] {
             if let Some(old) = ents::top_level(world, name) {
@@ -465,7 +474,17 @@ impl Scene {
         }
         // The map's name, cut into a stone behind the graveyard.
         let back = cz - (rows as f32 * 2.2) / 2.0 - 1.4;
-        crate::epitaphs::title_stone(world, &self.agent, self.tombs_g, Vec3::new(cx, slab::GRAVEYARD_HEIGHT, back), 0.0, "I · The Graveyard");
+        crate::epitaphs::title_stone(world, &self.agent, self.tombs_g, Vec3::new(cx, slab::GRAVEYARD_HEIGHT, back), 0.0, &state.content().theme.subtitle);
+    }
+
+    /// Propagates the player's reduced-motion setting into the active WCAG 2.3.1 Flash Governor.
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.vfx.set_reduced_motion(reduced);
+    }
+
+    /// Active WCAG 2.3.1 Flash Governor state (for telemetry and tests).
+    pub fn flash_governor(&self) -> &specula_scintilla::vigil::EffectGovernor {
+        self.vfx.governor()
     }
 
     // ---- per tick ----
@@ -508,15 +527,16 @@ impl Scene {
                 continue;
             }
             let def = content.stone(s.kind);
+            let face = content.map.cell(cell).face;
             let lights = self.stones.iter().filter(|(c, v)| **c != cell && v.lit).count();
-            let light = looks::stone_light(&def.id, s.tier).filter(|_| lights < MAX_GAME_LIGHTS);
+            let light = looks::stone_light_for(&content.theme, &def.id, s.tier, face).filter(|_| lights < MAX_GAME_LIGHTS);
             let name = content.map.cell_name(cell);
             let props = Json::obj([
                 ("cell", Json::from(name.as_str())),
                 ("stone", Json::from(def.id.as_str())),
                 ("tier", Json::from(u32::from(s.tier) + 1)),
             ]);
-            let model = looks::stone_spec(&def.id, s.tier);
+            let model = looks::stone_spec_for(&content.theme, &def.id, s.tier);
             if let Some(v) = self.stones.get_mut(&cell) {
                 // Carved further: the same entity, a new tier (its history stays in the journal).
                 let change = UpdateSpec { params: Some(model.params.clone()), light: Some(light), props: Some(props), ..UpdateSpec::default() };
@@ -524,10 +544,11 @@ impl Scene {
                 (v.tier, v.lit) = (s.tier, light.is_some());
                 continue;
             }
-            let (anchor, _) = self.geo.anchor(&content.map, cell);
+            let (anchor, normal) = self.geo.anchor(&content.map, cell);
             // A little turn per cell, so rows of stones don't look stamped.
             let yaw = ((cell.0 as u32 * 7919) % 11) as f32 - 5.0;
-            let mut spec = ents::model_spec(self.stones_g, &name, model, anchor, Vec3::new(0.0, yaw, 0.0), 1.0, &["stone", &def.id], props);
+            let rot = if normal.y < -0.5 { Vec3::new(180.0, yaw, 0.0) } else { Vec3::new(0.0, yaw, 0.0) };
+            let mut spec = ents::model_spec(self.stones_g, &name, model, anchor, rot, 1.0, &["stone", &def.id], props);
             spec.light = light;
             let id = ents::spawn(world, &self.agent, spec);
             self.stones.insert(cell, StoneView { id, kind: s.kind.0, tier: s.tier, lit: light.is_some() });
@@ -566,12 +587,12 @@ impl Scene {
             };
             // The lane runs along X when its neighbours are east/west: the wall spans it along Z.
             let along_x = (walk(1, 0) || walk(-1, 0)) && !(walk(0, 1) || walk(0, -1));
-            let rot = Vec3::new(0.0, if along_x { 90.0 } else { 0.0 }, 0.0);
-            let (anchor, _) = self.geo.anchor(map, cell);
+            let (anchor, normal) = self.geo.anchor(map, cell);
+            let rot = Vec3::new(if normal.y < -0.5 { 180.0 } else { 0.0 }, if along_x { 90.0 } else { 0.0 }, 0.0);
             let name = map.cell_name(cell);
             let mut props = props;
             props.set("cell", Json::from(name.as_str()));
-            let mut spec = ents::model_spec(self.walls_g, &name, looks::wall_spec(u32::from(cell.0) * 13 + 5), anchor, rot, 1.0, &["wall"], props);
+            let mut spec = ents::model_spec(self.walls_g, &name, looks::wall_spec_for(&state.content().theme, u32::from(cell.0) * 13 + 5), anchor, rot, 1.0, &["wall"], props);
             spec.scale = scale;
             spec.color = color;
             let id = ents::spawn(world, &self.agent, spec);
@@ -592,30 +613,103 @@ impl Scene {
     }
 
     fn sync_roots(&mut self, world: &mut GameWorld<'_>, state: &State) {
-        let map = &state.content().map;
-        let gone: Vec<CellId> = self.roots.keys().copied().filter(|c| !state.is_rooted(*c)).collect();
+        let content = state.content();
+        let map = &content.map;
+        let st = &content.theme.slab;
+        let gone: Vec<CellId> = self.roots.keys().copied().filter(|c| state.root_visual(*c) == RootVisual::None).collect();
         for c in gone {
-            if let Some(id) = self.roots.remove(&c) {
+            if let Some((id, _)) = self.roots.remove(&c) {
                 ents::delete(world, id);
             }
+            self.vfx.root_burning(world, &self.agent, c, Vec3::ZERO, false);
         }
         for c in map.cells() {
-            if c.face != Face::Top || self.roots.contains_key(&c.id) || !state.is_rooted(c.id) {
+            if !matches!(c.face, Face::Top | Face::Bottom) {
                 continue;
             }
-            let (anchor, _) = self.geo.anchor(map, c.id);
+            let vis = state.root_visual(c.id);
+            if vis == RootVisual::None {
+                continue;
+            }
+            if self.roots.get(&c.id).is_some_and(|(_, old)| *old == vis) {
+                continue;
+            }
+            if let Some((old_id, _)) = self.roots.remove(&c.id) {
+                ents::delete(world, old_id);
+            }
+            let (anchor, normal) = self.geo.anchor(map, c.id);
+            let flip_x = if normal.y < -0.5 { 180.0 } else { 0.0 };
             let k = (c.id.0 % 7) as f32;
             let size = Vec3::new(1.7, 0.06, 1.7);
-            let p = Part::cube("", anchor + Vec3::new(0.0, 0.03, 0.0), size, MOSS).rot(0.0, k * 9.0, 0.0).rough(1.0);
+            let vis_name = root_visual_name(vis);
+            let base_pos = anchor + normal * 0.03;
+            let (base_color, base_glow) = match vis {
+                RootVisual::Normal => (if st.has_grass { MOSS } else { st.root_normal }, 0.0),
+                // Sylva-protected roots: living emerald-teal bark with glowing player-cyan rune
+                // veins + outer cyan ward ring, unmistakably legible from orbit and colourblind-safe.
+                RootVisual::Immune => (hex(0x2a8f7a), 0.28),
+                RootVisual::Burning => (st.root_burn, 1.5),
+                RootVisual::Charred => (st.root_charred, 0.0),
+                RootVisual::None => continue,
+            };
+            let p = Part::cube("", base_pos, size, base_color).rot(flip_x, k * 9.0, 0.0).rough(1.0).glow(base_glow);
             let g = ents::part_named(world, &self.agent, self.roots_g, &map.cell_name(c.id), &p);
-            // Real grass on the moss (its child, undoing the patch's flat scale).
-            crate::grass::on_root(world, &self.agent, g, size, c.id);
-            // Thin roots creeping over the moss (children of the flat patch: its scale flattens them).
-            for (name, a, off) in [("root_a", 25.0, -0.18), ("root_b", 80.0, 0.12), ("root_c", 140.0, 0.25)] {
-                let root = Part::cube(name, Vec3::new(off, 0.9, 0.05), Vec3::new(0.06, 1.0, 0.85), ROOTS).rot(0.0, a + k * 23.0, 0.0).rough(1.0);
-                ents::part(world, &self.agent, g, &root);
+            ents::update(
+                world,
+                &self.agent,
+                g,
+                UpdateSpec {
+                    add_tags: vec!["root".into(), vis_name.into()],
+                    props: Some(Json::obj([("root_visual", Json::from(vis_name))])),
+                    ..UpdateSpec::default()
+                },
+            );
+            match vis {
+                RootVisual::Normal => {
+                    if st.has_grass {
+                        crate::grass::on_root(world, &self.agent, g, size, c.id);
+                    }
+                    let tendril_color = if st.has_grass { ROOTS } else { st.root_normal };
+                    for (name, a, off) in [("root_a", 25.0, -0.18), ("root_b", 80.0, 0.12), ("root_c", 140.0, 0.25)] {
+                        let root = Part::cube(name, Vec3::new(off, 0.9, 0.05), Vec3::new(0.06, 1.0, 0.85), tendril_color).rot(0.0, a + k * 23.0, 0.0).rough(1.0);
+                        ents::part(world, &self.agent, g, &root);
+                    }
+                    self.vfx.root_burning(world, &self.agent, c.id, base_pos, false);
+                }
+                RootVisual::Immune => {
+                    // Glowing player-cyan rune veins over emerald bark + four cyan ward frame bars.
+                    for (name, a, off) in [("vein_a", 25.0, -0.18), ("vein_b", 80.0, 0.12), ("vein_c", 140.0, 0.25)] {
+                        let vein = Part::cube(name, Vec3::new(off, 1.0, 0.05), Vec3::new(0.08, 1.15, 0.88), st.root_immune).rot(0.0, a + k * 23.0, 0.0).rough(0.4).glow(1.85);
+                        ents::part(world, &self.agent, g, &vein);
+                    }
+                    for (name, pos, sc) in [
+                        ("ward_n", Vec3::new(0.0, 1.05, -0.46), Vec3::new(0.96, 1.2, 0.07)),
+                        ("ward_s", Vec3::new(0.0, 1.05, 0.46), Vec3::new(0.96, 1.2, 0.07)),
+                        ("ward_e", Vec3::new(0.46, 1.05, 0.0), Vec3::new(0.07, 1.2, 0.96)),
+                        ("ward_w", Vec3::new(-0.46, 1.05, 0.0), Vec3::new(0.07, 1.2, 0.96)),
+                    ] {
+                        let rim = Part::cube(name, pos, sc, st.root_immune).rough(0.35).glow(1.9);
+                        ents::part(world, &self.agent, g, &rim);
+                    }
+                    self.vfx.root_burning(world, &self.agent, c.id, base_pos, false);
+                }
+                RootVisual::Burning => {
+                    for (name, a, off) in [("burn_a", 25.0, -0.18), ("burn_b", 80.0, 0.12), ("burn_c", 140.0, 0.25)] {
+                        let flame = Part::cube(name, Vec3::new(off, 1.0, 0.05), Vec3::new(0.08, 1.1, 0.86), FIRE_CORE).rot(0.0, a + k * 23.0, 0.0).rough(0.4).glow(2.2);
+                        ents::part(world, &self.agent, g, &flame);
+                    }
+                    self.vfx.root_burning(world, &self.agent, c.id, anchor + normal * 0.12, true);
+                }
+                RootVisual::Charred => {
+                    for (name, a, off) in [("char_a", 25.0, -0.18), ("char_b", 80.0, 0.12), ("char_c", 140.0, 0.25)] {
+                        let ash = Part::cube(name, Vec3::new(off, 0.85, 0.05), Vec3::new(0.05, 0.8, 0.80), tint(st.root_charred, 0.8)).rot(0.0, a + k * 23.0, 0.0).rough(1.0);
+                        ents::part(world, &self.agent, g, &ash);
+                    }
+                    self.vfx.root_burning(world, &self.agent, c.id, base_pos, false);
+                }
+                RootVisual::None => {}
             }
-            self.roots.insert(c.id, g);
+            self.roots.insert(c.id, (g, vis));
         }
     }
 
@@ -640,22 +734,33 @@ impl Scene {
         }
     }
 
-    fn enemy_pos(&self, e: &Enemy) -> Vec3 {
+    fn enemy_pos(&self, content: &sepulcra::Content, e: &Enemy) -> Vec3 {
         let [x, y, z] = e.world_pos_f32();
         let mut p = Vec3::new(x, y, z);
+        let face = e.face(content);
         if let Motion::Ground { progress, len, leap, .. } = e.motion {
-            if y < -0.01 {
-                // On a cliff: stand on the rock, not inside it.
-                let out = if x.abs() - self.geo.half_x > z.abs() - self.geo.half_z { Vec3::new(x.signum(), 0.0, 0.0) } else { Vec3::new(0.0, 0.0, z.signum()) };
-                p = p + out * (0.6 * (-y).min(1.0));
-            }
-            if leap && len > 0 {
-                let t = progress as f32 / len as f32;
-                p.y += 1.8 * 4.0 * t * (1.0 - t);
-            }
-            if y > -0.01 {
-                if let Some(c) = e.cell() {
-                    p.y += self.geo.surface[c.index()].min(slab::GRAVEYARD_HEIGHT);
+            match face {
+                Some(Face::Bottom) if content.map.has_bottom() => {
+                    if leap && len > 0 {
+                        let t = progress as f32 / len as f32;
+                        p.y -= 1.8 * 4.0 * t * (1.0 - t);
+                    }
+                }
+                Some(f) if f.is_cliff() => {
+                    let out = SlabGeo::outward(f);
+                    let edge = if content.map.has_bottom() { (-y).min((self.geo.depth + y).max(0.0)).min(1.0) } else { (-y).min(1.0) };
+                    p = p + out * (0.6 * edge.max(0.0));
+                }
+                _ => {
+                    if leap && len > 0 {
+                        let t = progress as f32 / len as f32;
+                        p.y += 1.8 * 4.0 * t * (1.0 - t);
+                    }
+                    if y > -0.01 {
+                        if let Some(c) = e.cell() {
+                            p.y += self.geo.surface[c.index()].min(slab::GRAVEYARD_HEIGHT);
+                        }
+                    }
                 }
             }
         }
@@ -686,13 +791,13 @@ impl Scene {
                 ents::delete(world, m.id);
             }
         }
-        // The colossus raises shamblers: it plays its summon while they climb out.
+        // Bosses raise minions: play their summon clip while minions climb out.
         for ev in events {
             if let Event::Spawned { pos, .. } = *ev {
                 let [x, _, z] = pos.to_f32();
                 for m in self.enemies.values_mut() {
                     let d = m.cur - Vec3::new(x, m.cur.y, z);
-                    if m.creature.recipe == looks::creature("colossus").recipe && d.length() < 5.0 {
+                    if m.summoner && d.length() < 5.0 {
                         m.busy_until = now + m.creature.special_s / self.pace.max(0.1);
                     }
                 }
@@ -701,17 +806,19 @@ impl Scene {
         let tick = state.tick();
         let world_now = world.world_time();
         for e in state.enemies() {
-            let pos = self.enemy_pos(e);
+            let pos = self.enemy_pos(content, e);
+            let on_bottom = content.map.has_bottom() && e.face(content) == Some(Face::Bottom);
+            let on_cliff = e.face(content).is_some_and(Face::is_cliff);
             if !self.enemies.contains_key(&e.id) {
                 let def = content.enemy(e.kind);
-                let creature = looks::creature(&def.id);
+                let creature = looks::creature_for(&content.theme, &def.id);
                 let phase = (e.id % 17) as f32 * 0.137;
                 let act = Scene::act_of(e, &content.map);
-                let speed = Scene::ground_speed(state, e, pos, tick);
-                let yaw = facing(Vec3::ZERO - pos, 0.0);
+                let speed = Scene::ground_speed(state, e, tick);
+                let yaw = if on_bottom { facing(pos, 0.0) } else { facing(Vec3::ZERO - pos, 0.0) };
                 let props = Json::obj([("enemy", Json::from(e.id)), ("kind", Json::from(def.id.as_str()))]);
-                let model = specula::world::ModelSpec::new(creature.recipe);
-                let rot = Vec3::new(0.0, yaw, 0.0);
+                let model = specula::world::ModelSpec::new(creature.recipe.as_str());
+                let rot = Vec3::new(if on_bottom && !def.flies() { 180.0 } else { 0.0 }, yaw, 0.0);
                 let mut spec = ents::model_spec(self.enemies_g, &format!("{}_{}", def.id, e.id), model, pos, rot, creature.scale, &["enemy", &def.id], props);
                 // Anchored `phase` seconds back, so a pack doesn't walk in step.
                 let mut play = graph_params(act, speed, false);
@@ -720,15 +827,16 @@ impl Scene {
                 spec.anim = Some(AnimSpec { speed: self.pace, start: Some(world_now - phase as f64), ..AnimSpec::graph(play) });
                 let id = ents::spawn(world, &self.agent, spec);
                 let flies = def.flies();
+                let summoner = def.summon.is_some();
                 if flies && id != 0 {
                     self.vfx.trail(world, &self.agent, id);
                 }
-                self.enemies.insert(e.id, Mob { id, creature, prev: pos, cur: pos, prev_rot: rot, rot, written: Some((pos, rot)), flies, act, speed, busy_until: 0.0 });
+                self.enemies.insert(e.id, Mob { id, creature, prev: pos, cur: pos, prev_rot: rot, rot, written: Some((pos, rot)), flies, summoner, act, speed, busy_until: 0.0 });
                 continue;
             }
             let busy = self.enemies.get(&e.id).is_some_and(|m| m.busy_until > now);
             let act = if busy { Act::Special } else { Scene::act_of(e, &content.map) };
-            let speed = Scene::ground_speed(state, e, pos, tick);
+            let speed = Scene::ground_speed(state, e, tick);
             let pace = self.pace;
             let Some(m) = self.enemies.get_mut(&e.id) else { continue };
             m.prev = m.cur;
@@ -737,12 +845,15 @@ impl Scene {
             let d = m.cur - m.prev;
             let mut yaw = m.rot.y;
             if (d.x * d.x + d.z * d.z) > 1e-6 {
-                yaw = facing(d, yaw);
-            } else if pos.y < -0.5 && !m.flies {
+                // On Face::Bottom, Rx(180) inverts +Z -> -Z before Ry(yaw), so facing(-d) points
+                // the creature's front along its travel direction `d` while standing into -Y.
+                yaw = if on_bottom && !m.flies { facing(-d, yaw) } else { facing(d, yaw) };
+            } else if on_cliff && !m.flies {
                 // Climbing: face the rock.
-                yaw = facing(Vec3::new(-pos.x.signum() * f32::from(pos.x.abs() > pos.z.abs()), 0.0, -pos.z.signum() * f32::from(pos.z.abs() >= pos.x.abs())), yaw);
+                let inward = -SlabGeo::outward(e.face(content).unwrap_or(Face::North));
+                yaw = facing(inward, yaw);
             }
-            m.rot = Vec3::new(0.0, yaw, 0.0);
+            m.rot = Vec3::new(if on_bottom && !m.flies { 180.0 } else { 0.0 }, yaw, 0.0);
             if act != m.act || (speed - m.speed).abs() > SPEED_STEP {
                 tell(world, &self.agent, m, act, speed, false, pace);
             }
@@ -751,10 +862,13 @@ impl Scene {
 
     /// An enemy's ground speed in m/s as the simulation moves it (slowed, climbing): the graph
     /// picks the gait and rate that keep its feet planted at it.
-    fn ground_speed(state: &State, e: &Enemy, pos: Vec3, tick: u32) -> f32 {
-        let def = state.content().enemy(e.kind);
+    fn ground_speed(state: &State, e: &Enemy, tick: u32) -> f32 {
+        let content = state.content();
+        let def = content.enemy(e.kind);
         let slow = if e.is_slowed(tick) { (1000 - e.slow.clamp(0, 900)) as f32 / 1000.0 } else { 1.0 };
-        let climb = if pos.y < -0.5 && !def.flies() { def.climb_speed as f32 / 1000.0 } else { 1.0 };
+        let climbing = !def.flies()
+            && matches!(e.motion, Motion::Ground { from, to, len, .. } if len > 0 && (content.map.cell(from).kind.is_climb() || content.map.cell(to).kind.is_climb()));
+        let climb = if climbing { def.climb_speed as f32 / 1000.0 } else { 1.0 };
         def.speed as f32 / 1000.0 * slow * climb
     }
 
@@ -791,8 +905,10 @@ impl Scene {
                 ents::delete(world, b.id);
             }
         }
+        let has_bottom = content.map.has_bottom();
+        let depth = self.geo.depth;
         for p in live {
-            let pos = bolt_pos(p);
+            let pos = bolt_pos(p, has_bottom, depth);
             if let Some(b) = self.bolts.get_mut(&p.id) {
                 b.prev = b.cur;
                 b.prev_rot = b.rot;
@@ -807,7 +923,7 @@ impl Scene {
             let [ox, oy, oz] = p.origin.to_f32();
             let from = Vec3::new(ox, oy, oz);
             let rot = aim(pos - from);
-            let mut part = looks::projectile_model(&def.id);
+            let mut part = looks::projectile_model_for(&content.theme, &def.id);
             part.pos = from;
             part.rot = rot;
             let id = ents::part_named(world, &self.agent, self.bolts_g, &format!("{}_{}", def.id, p.id), &part);
@@ -822,10 +938,13 @@ impl Scene {
             match *ev {
                 Event::Died { enemy, pos, kind } => {
                     let [x, y, z] = pos.to_f32();
-                    let big = if content.enemy(kind).id == "colossus" { 4.0 } else { 1.0 };
-                    self.flash(world, now, Vec3::new(x, y + 0.9 * big, z), 0.2 * big, 1.1 * big, 0.35, GRAVE_GLOW, 1.0, Some(0.25));
-                    if !content.enemy(kind).flies() {
-                        self.vfx.died(world, &self.agent, now, Vec3::new(x, y, z), big);
+                    let edef = content.enemy(kind);
+                    let big = if edef.tombstones >= 3 || edef.summon.is_some() { 4.0 } else { 1.0 };
+                    let y_sign = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                    self.flash(world, now, Vec3::new(x, y + 0.9 * big * y_sign, z), 0.2 * big, 1.1 * big, 0.35, GRAVE_GLOW, 1.0, Some(0.25));
+                    if !edef.flies() {
+                        let gy = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -self.geo.depth } else { y.max(0.0) };
+                        self.vfx.died(world, &self.agent, now, Vec3::new(x, gy, z), big);
                     }
                     // The body plays its death where it fell (or falls as a ragdoll), then goes.
                     if let Some(mut m) = self.enemies.remove(&enemy) {
@@ -868,70 +987,179 @@ impl Scene {
                 }
                 Event::Pulsed { stone, .. } => {
                     if let Some(s) = state.stone(stone) {
-                        let range = content.stone(s.kind).tiers.get(usize::from(s.tier)).map_or(5.0, |t| t.range as f32 / 1000.0);
-                        let (a, _) = self.geo.anchor(map, stone);
-                        self.disc(world, now, a + Vec3::new(0.0, 0.25, 0.0), range, 0.45);
+                        let tier = content.stone(s.kind).tiers.get(usize::from(s.tier));
+                        let range = tier.map_or(5.0, |t| t.range as f32 / 1000.0);
+                        let (a, n) = self.geo.anchor(map, stone);
+                        self.disc(world, now, a + n * 0.25, range, 0.45);
+                        if tier.is_some_and(|t| t.el.ward_roots) {
+                            self.vfx.ward_pulse(world, &self.agent, now, a + n * 0.08, range);
+                        }
                     }
                 }
-                Event::StonePlaced { cell, .. } | Event::StoneUpgraded { cell, .. } => {
-                    let (a, _) = self.geo.anchor(map, cell);
-                    self.disc(world, now, a + Vec3::new(0.0, 0.15, 0.0), 1.6, 0.5);
+                Event::StonePlaced { cell, stone } => {
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.disc(world, now, a + n * 0.15, 1.6, 0.5);
+                    if let Some(tier) = content.stone(stone).tiers.first().filter(|t| t.el.ward_roots) {
+                        self.vfx.ward_pulse(world, &self.agent, now, a + n * 0.08, tier.range as f32 / 1000.0);
+                    }
+                }
+                Event::StoneUpgraded { cell, tier } => {
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.disc(world, now, a + n * 0.15, 1.6, 0.5);
+                    if let Some(st) = state.stone(cell) {
+                        if let Some(t) = content.stone(st.kind).tiers.get(usize::from(tier)).filter(|t| t.el.ward_roots) {
+                            self.vfx.ward_pulse(world, &self.agent, now, a + n * 0.08, t.range as f32 / 1000.0);
+                        }
+                    }
                 }
                 Event::WallPlaced { cell } => {
                     let (a, _) = self.geo.anchor(map, cell);
                     self.vfx.wall_built(world, &self.agent, now, a);
                 }
                 Event::WallBroken { cell } => {
-                    let (a, _) = self.geo.anchor(map, cell);
+                    let (a, n) = self.geo.anchor(map, cell);
                     self.vfx.wall_broken(world, &self.agent, now, a);
-                    self.flash(world, now, a + Vec3::new(0.0, 0.5, 0.0), 0.6, 2.4, 0.5, BONE_SHADOW, 0.3, Some(0.6));
+                    self.flash(world, now, a + n * 0.5, 0.6, 2.4, 0.5, BONE_SHADOW, 0.3, Some(0.6));
                 }
                 Event::TombstonesLost { .. } => {
                     let [x, _, z] = map.graveyard_centre.to_f32();
                     self.flash(world, now, Vec3::new(x, 1.5, z), 1.0, 6.0, 0.7, GRAVE_GLOW, 1.0, Some(0.2));
                 }
-                // ---- The elements (proving ground). PLACEHOLDER looks, made only of what the
-                // working line has (glow spheres, the old built-in effects and decals), so that
-                // a person can see that each rule fired; what each will look like is DESIGN.md,
-                // "Elemental stones", and waits for the effects library (Effectus). ----
-                Event::Struck { enemy, .. } | Event::Shattered { enemy, .. } => {
+                // ---- Part 4 Effectus + elemental visuals (WCAG 2.3.1 flash-governed) ----
+                Event::Struck { enemy, from, link, .. } => {
+                    if let Some(e) = state.enemy(enemy) {
+                        let [fx, fy, fz] = from.to_f32();
+                        let [tx, ty, tz] = e.pos.to_f32();
+                        let up = if map.has_bottom() && ty <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                        let from_v = Vec3::new(fx, fy, fz);
+                        let to_v = Vec3::new(tx, ty + up, tz);
+                        let action = self.vfx.lightning_strike(world, &self.agent, now, from_v, to_v, link);
+                        // Crisp plasma bolt beam between `from_v` and `to_v`, scaled strictly by
+                        // the WCAG 2.3.1 governor's gain so simultaneous strikes never flash > 3/s.
+                        let d = to_v - from_v;
+                        let len = d.length().max(0.2);
+                        let mid = (from_v + to_v) * 0.5;
+                        let beam_w = if link == 0 { 0.18 } else { 0.12 };
+                        let emissive = (4.0 * action.gain).max(0.25);
+                        self.beam_fx(world, now, mid, aim(d), Vec3::new(beam_w, beam_w, len), Vec3::new(0.03, 0.03, len), 0.22, RUNE_PALE, emissive);
+                        if !action.governed {
+                            self.flash(world, now, to_v, 0.18, 0.85, 0.18, RUNE_PALE, 2.2 * action.gain, None);
+                        }
+                    }
+                }
+                Event::Shattered { enemy, .. } => {
                     if let Some(e) = state.enemy(enemy) {
                         let [x, y, z] = e.pos.to_f32();
-                        let p = Vec3::new(x, y + 1.0, z);
-                        self.vfx.hit(world, &self.agent, now, p);
-                        self.flash(world, now, p, 0.2, 0.9, 0.2, RUNE_PALE, 2.0, None);
+                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                        let p = Vec3::new(x, y + up, z);
+                        self.vfx.frost_shatter(world, &self.agent, now, p);
+                        self.flash(world, now, p, 0.25, 1.35, 0.24, RUNE_PALE, 2.2, Some(0.55));
                     }
                 }
                 Event::Ignited { enemy } => {
                     if let Some(e) = state.enemy(enemy) {
                         let [x, y, z] = e.pos.to_f32();
-                        self.flash(world, now, Vec3::new(x, y + 0.9, z), 0.3, 1.0, 0.4, FIRE_FLAME, 1.6, Some(0.4));
+                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        self.flash(world, now, Vec3::new(x, y + up, z), 0.3, 1.0, 0.4, FIRE_FLAME, 1.6, Some(0.4));
                     }
                 }
-                Event::Frozen { enemy } | Event::Thawed { enemy, .. } | Event::Extinguished { enemy } => {
+                Event::Frozen { enemy } => {
                     if let Some(e) = state.enemy(enemy) {
                         let [x, y, z] = e.pos.to_f32();
-                        self.flash(world, now, Vec3::new(x, y + 0.9, z), 0.6, 1.3, 0.6, RUNE_PALE, 0.6, Some(0.35));
+                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        let p = Vec3::new(x, y + up, z);
+                        self.vfx.frost_freeze(world, &self.agent, now, p);
+                        self.cube_fx(world, now, p, Vec3::new(0.75, 1.15, 0.75), Vec3::new(1.05, 1.55, 1.05), 0.55, RUNE_PALE, 0.8, Some(0.42));
                     }
                 }
-                Event::Gusted { stone, .. } => {
-                    let (a, _) = self.geo.anchor(map, stone);
-                    self.disc(world, now, a + Vec3::new(0.0, 0.4, 0.0), 4.0, 0.5);
+                Event::Thawed { enemy, steam } => {
+                    if let Some(e) = state.enemy(enemy) {
+                        let [x, y, z] = e.pos.to_f32();
+                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        let p = Vec3::new(x, y + up, z);
+                        self.vfx.thermal_thaw(world, &self.agent, now, p, steam);
+                    }
                 }
-                Event::Heaved { at, .. } | Event::RubbleRaised { cell: at } | Event::WallCrumbled { cell: at } => {
+                Event::Extinguished { enemy } => {
+                    if let Some(e) = state.enemy(enemy) {
+                        let [x, y, z] = e.pos.to_f32();
+                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        self.vfx.thermal_thaw(world, &self.agent, now, Vec3::new(x, y + up, z), true);
+                    }
+                }
+                Event::Gusted { stone, dir, .. } => {
+                    let (a, n) = self.geo.anchor(map, stone);
+                    self.disc(world, now, a + n * 0.4, 4.2, 0.45);
+                    self.vfx.wind_gust(world, &self.agent, now, a + n * 0.6);
+                    // Directional wind streaks shooting outward along `dir`.
+                    let d = Vec3::new(dir.0 as f32 / 1000.0, 0.0, dir.1 as f32 / 1000.0);
+                    if d.length() > 0.05 {
+                        let dn = d.normalize();
+                        let side = Vec3::new(-dn.z, 0.0, dn.x);
+                        let rot = aim(dn);
+                        for off in [-0.7f32, 0.0, 0.7] {
+                            let pos = a + n * 0.8 + dn * 2.2 + side * off;
+                            self.beam_fx(world, now, pos, rot, Vec3::new(0.08, 0.08, 1.0), Vec3::new(0.05, 0.05, 4.2), 0.35, RUNE_PALE, 1.3);
+                        }
+                    }
+                }
+                Event::Heaved { at, cells, .. } => {
+                    // Transient procedural basalt spike prisms rising and sinking cleanly along
+                    // the heaved lane cells.
+                    let (a, n) = self.geo.anchor(map, at);
+                    self.vfx.wall_broken(world, &self.agent, now, a);
+                    let spike_color = content.theme.slab.cliff_b;
+                    let mut erupted = vec![at];
+                    for link in map.links(at) {
+                        if erupted.len() >= usize::from(cells.max(1)) {
+                            break;
+                        }
+                        if map.cell(link.to).kind.wallable() && !erupted.contains(&link.to) {
+                            erupted.push(link.to);
+                        }
+                    }
+                    for (idx, cell) in erupted.into_iter().enumerate() {
+                        let (ca, cn) = self.geo.anchor(map, cell);
+                        let h = 1.45 - 0.15 * (idx as f32).min(3.0);
+                        self.cube_fx(world, now, ca + cn * (h * 0.45), Vec3::new(0.62, 0.08, 0.62), Vec3::new(0.48, h, 0.48), 0.48, spike_color, 0.0, None);
+                    }
+                    self.disc(world, now, a + n * 0.15, 2.2, 0.35);
+                }
+                Event::RubbleRaised { cell: at } | Event::WallCrumbled { cell: at } => {
                     let (a, _) = self.geo.anchor(map, at);
                     self.vfx.wall_broken(world, &self.agent, now, a);
                 }
                 Event::Detonated { pos, .. } => {
                     let [x, y, z] = pos.to_f32();
-                    let p = Vec3::new(x, y + 0.5, z);
-                    self.flash(world, now, p, 0.5, 6.0, 0.45, FIRE_FLAME, 2.0, Some(0.35));
-                    self.vfx.splash(world, &self.agent, now, Vec3::new(x, y, z), 3.0);
+                    let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.5 } else { 0.5 };
+                    let ground = Vec3::new(x, y, z);
+                    let action = self.vfx.tumidus_detonate(world, &self.agent, now, ground);
+                    self.vfx.splash(world, &self.agent, now, ground, 3.0);
+                    self.flash(world, now, Vec3::new(x, y + up, z), 0.6, 6.0, 0.45, FIRE_FLAME, (2.2 * action.gain).max(0.18), Some(0.35));
                 }
                 Event::CellCaught { cell } => {
-                    let (a, _) = self.geo.anchor(map, cell);
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.vfx.fuel_caught(world, &self.agent, cell, a + n * 0.1);
                     self.vfx.splash(world, &self.agent, now, a, 1.0);
-                    self.flash(world, now, a + Vec3::new(0.0, 0.3, 0.0), 0.4, 1.6, 0.6, FIRE_FLAME, 1.4, Some(0.4));
+                    self.flash(world, now, a + n * 0.3, 0.4, 1.5, 0.55, FIRE_FLAME, 1.3, Some(0.38));
+                }
+                Event::CellSpent { cell } => {
+                    let (a, _) = self.geo.anchor(map, cell);
+                    self.vfx.fuel_ended(world, &self.agent, cell, now, a, false);
+                }
+                Event::CellSmothered { cell } => {
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.vfx.fuel_ended(world, &self.agent, cell, now, a + n * 0.2, true);
+                }
+                Event::RootIgnited(cell) => {
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.vfx.root_burning(world, &self.agent, cell, a + n * 0.12, true);
+                    self.flash(world, now, a + n * 0.35, 0.35, 1.3, 0.5, FIRE_FLAME, 1.4, Some(0.4));
+                }
+                Event::RootExtinguished(cell) => {
+                    let (a, n) = self.geo.anchor(map, cell);
+                    self.vfx.root_burning(world, &self.agent, cell, a, false);
+                    self.vfx.thermal_thaw(world, &self.agent, now, a + n * 0.25, true);
                 }
                 _ => {}
             }
@@ -953,7 +1181,22 @@ impl Scene {
 
     #[allow(clippy::too_many_arguments)]
     fn effect(&mut self, world: &mut GameWorld<'_>, now: f32, pos: Vec3, from: Vec3, to: Vec3, dur: f32, color: [f32; 3], emissive: f32, opacity: Option<f32>) {
-        let mut part = Part::sphere("", pos, from, color).glow(emissive);
+        self.shape_fx(world, now, specula::world::Shape::Sphere, pos, Vec3::ZERO, from, to, dur, color, emissive, opacity);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cube_fx(&mut self, world: &mut GameWorld<'_>, now: f32, pos: Vec3, from: Vec3, to: Vec3, dur: f32, color: [f32; 3], emissive: f32, opacity: Option<f32>) {
+        self.shape_fx(world, now, specula::world::Shape::Cube, pos, Vec3::ZERO, from, to, dur, color, emissive, opacity);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn beam_fx(&mut self, world: &mut GameWorld<'_>, now: f32, pos: Vec3, rot: Vec3, from: Vec3, to: Vec3, dur: f32, color: [f32; 3], emissive: f32) {
+        self.shape_fx(world, now, specula::world::Shape::Cube, pos, rot, from, to, dur, color, emissive, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn shape_fx(&mut self, world: &mut GameWorld<'_>, now: f32, shape: specula::world::Shape, pos: Vec3, rot: Vec3, from: Vec3, to: Vec3, dur: f32, color: [f32; 3], emissive: f32, opacity: Option<f32>) {
+        let mut part = Part::new("", shape, pos, from, color).glow(emissive);
         if let Some(o) = opacity {
             part = part.glass(o);
         }
@@ -968,12 +1211,13 @@ impl Scene {
                 emissive: Some(emissive),
                 ..LookPatch::default()
             };
-            ents::update(world, &self.agent, f.id, UpdateSpec { position: Some(pos), scale: Some(from), color: Some(color), look, ..UpdateSpec::default() });
+            ents::update(world, &self.agent, f.id, UpdateSpec { position: Some(pos), rotation_deg: Some(rot), scale: Some(from), color: Some(color), look, ..UpdateSpec::default() });
             return;
         }
         let mut spec = SpawnSpec::new(part.shape);
         spec.parent = Some(EntityKey::Id(self.fx_g));
         spec.position = pos;
+        spec.rotation_deg = rot;
         spec.scale = from;
         spec.color = color;
         spec.look = part.look;
@@ -1045,8 +1289,8 @@ impl Scene {
         let (anchor, normal) = self.geo.anchor(map, cell);
         let c = map.cell(cell);
         let w = self.geo.cell * 0.94;
-        let (pos, scale) = if normal.y > 0.5 {
-            (anchor + Vec3::new(0.0, 0.03, 0.0), Vec3::new(w, 0.06, w))
+        let (pos, scale) = if normal.y.abs() > 0.5 {
+            (anchor + normal * 0.03, Vec3::new(w, 0.06, w))
         } else {
             let h = self.geo.row * 0.94;
             match c.face {
@@ -1076,12 +1320,13 @@ impl Scene {
             ents::show(world, &self.agent, self.ring_g, false);
             return;
         };
-        let (anchor, _) = self.geo.anchor(&state.content().map, cell);
+        let (anchor, normal) = self.geo.anchor(&state.content().map, cell);
+        let y_off = if normal.y < -0.5 { -0.25 } else { 0.25 };
         let change = UpdateSpec { position: Some(anchor), visible: Some(true), ..UpdateSpec::default() };
         ents::update(world, &self.agent, self.ring_g, change);
         for (i, &d) in self.ring.iter().enumerate() {
             let a = i as f32 / RING_DOTS as f32 * std::f32::consts::TAU;
-            let p = Vec3::new(a.cos() * radius, 0.25, a.sin() * radius);
+            let p = Vec3::new(a.cos() * radius, y_off, a.sin() * radius);
             ents::place(world, &self.agent, d, Some(p), Some(Vec3::new(0.0, -a.to_degrees(), 0.0)), None);
         }
     }
@@ -1177,21 +1422,37 @@ fn aim(d: Vec3) -> Vec3 {
     Vec3::new(-d.y.atan2(horiz).to_degrees(), facing(d, 0.0), 0.0)
 }
 
-/// Where to draw a projectile: lobs arc over their straight simulated path.
-fn bolt_pos(p: &Projectile) -> Vec3 {
+/// Where to draw a projectile: lobs arc over their straight simulated path (and outward along -Y
+/// when fired on `Face::Bottom`).
+fn bolt_pos(p: &Projectile, has_bottom: bool, depth: f32) -> Vec3 {
     let [x, y, z] = p.world_pos_f32();
     let mut pos = Vec3::new(x, y, z);
     if !p.homing {
-        let [ox, _, oz] = p.origin.to_f32();
-        let [ax, _, az] = p.aim.to_f32();
+        let [ox, oy, oz] = p.origin.to_f32();
+        let [ax, ay, az] = p.aim.to_f32();
         let total = ((ax - ox).powi(2) + (az - oz).powi(2)).sqrt();
         if total > 0.1 {
             let done = ((x - ox).powi(2) + (z - oz).powi(2)).sqrt();
             let t = (done / total).clamp(0.0, 1.0);
-            pos.y += 0.35 * total * 4.0 * t * (1.0 - t);
+            let arc = 0.35 * total * 4.0 * t * (1.0 - t);
+            if has_bottom && oy <= -depth + 0.5 && ay <= -depth + 0.5 {
+                pos.y -= arc;
+            } else {
+                pos.y += arc;
+            }
         }
     }
     pos
+}
+
+fn root_visual_name(vis: RootVisual) -> &'static str {
+    match vis {
+        RootVisual::None => "none",
+        RootVisual::Normal => "normal",
+        RootVisual::Immune => "immune",
+        RootVisual::Burning => "burning",
+        RootVisual::Charred => "charred",
+    }
 }
 
 #[cfg(test)]

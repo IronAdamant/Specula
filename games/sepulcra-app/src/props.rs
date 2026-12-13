@@ -49,13 +49,18 @@ pub struct Props {
 pub fn place_of(map: &Map, geo: &SlabGeo, i: usize) -> (Vec3, Vec3) {
     let p = &map.props[i];
     let [x, _, z] = p.at.to_f32();
-    let y = p.cells.iter().find(|c| {
+    let hit = p.cells.iter().find(|c| {
         let cell = map.cell(**c);
         let half = map.cell_mm / 2;
         (cell.pos.x - p.at.x).abs() <= half && (cell.pos.z - p.at.z).abs() <= half
     });
-    let y = y.map_or(0.0, |c| geo.surface[c.index()]);
-    (Vec3::new(x, y, z), Vec3::new(0.0, p.yaw_deg(), 0.0))
+    match hit {
+        Some(c) if map.cell(*c).face == sepulcra::map::Face::Bottom => {
+            (Vec3::new(x, -geo.depth - geo.surface[c.index()], z), Vec3::new(180.0, p.yaw_deg(), 0.0))
+        }
+        Some(c) => (Vec3::new(x, geo.surface[c.index()], z), Vec3::new(0.0, p.yaw_deg(), 0.0)),
+        None => (Vec3::new(x, 0.0, z), Vec3::new(0.0, p.yaw_deg(), 0.0)),
+    }
 }
 
 fn facts(map: &Map, i: usize) -> Json {
@@ -76,19 +81,31 @@ fn group_at(world: &mut GameWorld<'_>, agent: &str, parent: Option<u64>, path: &
 }
 
 impl Props {
-    /// The map's props in `world`: found where they already stand (kept, moved back to their data
-    /// place if they strayed), spawned where missing.
-    pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, geo: &SlabGeo) -> Props {
+    /// The map's props in `world` under `/props/<style>`: found where they already stand (kept,
+    /// moved back to their data place if they strayed), spawned where missing. Sibling biome prop
+    /// groups from a previous map are cleared so switching maps leaves no stale props behind.
+    pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, style: &str, geo: &SlabGeo) -> Props {
+        let style = if style.is_empty() { "graveyard" } else { style };
+        let root_path = format!("/props/{style}");
+        if let Ok(top) = world.find_path("/props") {
+            let stale: Vec<u64> = world
+                .children_of(Some(top))
+                .filter(|&id| world.get(id).is_some_and(|e| e.name != style))
+                .collect();
+            for id in stale {
+                ents::delete(world, id);
+            }
+        }
         if map.props.is_empty() {
             return Props::default();
         }
         let top = group_at(world, agent, None, "/props", "props");
-        let root = group_at(world, agent, Some(top), ROOT, "graveyard");
+        let root = group_at(world, agent, Some(top), &root_path, style);
         let mut ids = Vec::with_capacity(map.props.len());
         for (i, p) in map.props.iter().enumerate() {
             let (pos, rot) = place_of(map, geo, i);
             let recipe = format!("recipes/{}.json", p.recipe);
-            let path = format!("{ROOT}/{}", p.name);
+            let path = format!("{root_path}/{}", p.name);
             let found = world.find_path(&path).ok().filter(|id| world.get(*id).and_then(|e| e.model.as_ref()).is_some_and(|m| m.recipe == recipe));
             let id = match found {
                 Some(id) => {

@@ -15,12 +15,33 @@
         "anchor": "center",
         "radius": 146,
         "inner_radius": 62,
+        "visible": "classic_bar",
         "items": [
           { "id": "warding", "label": "@radial.warding", "icon": "warding", "action": "build:warding", "enabled": "dust >= 50", "detail": "@radial.warding_detail" },
           { "id": "pillar", "label": "@radial.pillar", "icon": "pillar", "action": "build:pillar", "enabled": "dust >= 60", "detail": "@radial.pillar_detail" },
           { "id": "brazier", "label": "@radial.brazier", "icon": "brazier", "action": "build:brazier", "enabled": "dust >= 80", "detail": "@radial.brazier_detail" },
           { "id": "obelisk", "label": "@radial.obelisk", "icon": "obelisk", "action": "build:obelisk", "enabled": "dust >= 70", "detail": "@radial.obelisk_detail" },
           { "id": "wall", "label": "@radial.wall", "icon": "wall", "action": "build:wall", "enabled": "dust >= 15", "detail": "@radial.wall_detail" }
+        ]
+      },
+      {
+        "type": "radial",
+        "id": "build_dyn",
+        "anchor": "center",
+        "radius": 146,
+        "inner_radius": 62,
+        "visible": "!classic_bar",
+        "items": [
+          { "id": "slot_0", "label": "{stone_0_short}", "icon": "warding", "action": "build_slot:0", "visible": "has_stone_0", "enabled": "can_stone_0", "detail": "{stone_0_radial}" },
+          { "id": "slot_1", "label": "{stone_1_short}", "icon": "pillar", "action": "build_slot:1", "visible": "has_stone_1", "enabled": "can_stone_1", "detail": "{stone_1_radial}" },
+          { "id": "slot_2", "label": "{stone_2_short}", "icon": "obelisk", "action": "build_slot:2", "visible": "has_stone_2", "enabled": "can_stone_2", "detail": "{stone_2_radial}" },
+          { "id": "slot_3", "label": "{stone_3_short}", "icon": "diamond", "action": "build_slot:3", "visible": "has_stone_3", "enabled": "can_stone_3", "detail": "{stone_3_radial}" },
+          { "id": "slot_4", "label": "{stone_4_short}", "icon": "chevron", "action": "build_slot:4", "visible": "has_stone_4", "enabled": "can_stone_4", "detail": "{stone_4_radial}" },
+          { "id": "slot_5", "label": "{stone_5_short}", "icon": "wave", "action": "build_slot:5", "visible": "has_stone_5", "enabled": "can_stone_5", "detail": "{stone_5_radial}" },
+          { "id": "slot_6", "label": "{stone_6_short}", "icon": "rune", "action": "build_slot:6", "visible": "has_stone_6", "enabled": "can_stone_6", "detail": "{stone_6_radial}" },
+          { "id": "slot_7", "label": "{stone_7_short}", "icon": "triangle", "action": "build_slot:7", "visible": "has_stone_7", "enabled": "can_stone_7", "detail": "{stone_7_radial}" },
+          { "id": "slot_8", "label": "{stone_8_short}", "icon": "ring", "action": "build_slot:8", "visible": "has_stone_8", "enabled": "can_stone_8", "detail": "{stone_8_radial}" },
+          { "id": "dyn_wall", "label": "@radial.wall", "icon": "wall", "action": "build:wall", "enabled": "can_wall", "detail": "@radial.wall_detail" }
         ]
       },
       {

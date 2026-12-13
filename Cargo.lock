@@ -122,6 +122,7 @@ dependencies = [
  "specula-anim",
  "specula-audio",
  "specula-core",
+ "specula-fabula",
  "specula-gpu",
  "specula-input",
  "specula-lex",

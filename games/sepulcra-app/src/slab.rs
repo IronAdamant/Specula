@@ -8,6 +8,7 @@
 use crate::ents;
 use crate::looks::{self, hex, palette::*, Part};
 use sepulcra::map::{CellKind, Face, Map};
+use sepulcra::theme::BiomeTheme;
 use sepulcra::CellId;
 use specula::game::GameWorld;
 use specula_core::math::Vec3;
@@ -32,7 +33,8 @@ pub struct SlabGeo {
     pub cell: f32,
     pub row: f32,
     pub depth: f32,
-    /// Surface height per top-face cell id (other cells: 0).
+    /// Surface protrusion height per top- or bottom-face cell id (other cells: 0).
+    /// On `Face::Top` it rises along `+Y`; on `Face::Bottom` it protrudes outward along `-Y`.
     pub surface: Vec<f32>,
 }
 
@@ -43,10 +45,19 @@ impl SlabGeo {
         let mut surface = vec![0.0; map.cells().len()];
         // Fragments: each connected piece of rock gets its own height and shade.
         let mut rng = Rng::named(0x5e9_c1a, "slab");
-        for cells in fragment_pieces(map) {
+        for cells in fragment_pieces(map, Face::Top) {
             let h = FRAGMENT_HEIGHT + FRAGMENT_JITTER * rng.f32();
             for c in cells {
                 surface[c.index()] = h;
+            }
+        }
+        if map.has_bottom() {
+            let mut brng = Rng::named(0x5e9_c1a, "slab_bottom");
+            for cells in fragment_pieces(map, Face::Bottom) {
+                let h = FRAGMENT_HEIGHT + FRAGMENT_JITTER * brng.f32();
+                for c in cells {
+                    surface[c.index()] = h;
+                }
             }
         }
         for c in map.cells() {
@@ -84,6 +95,9 @@ impl SlabGeo {
         if c.face == Face::Top {
             return (Vec3::new(x, self.surface[id.index()], z), Vec3::Y);
         }
+        if c.face == Face::Bottom {
+            return (Vec3::new(x, -self.depth - self.surface[id.index()], z), -Vec3::Y);
+        }
         let out = SlabGeo::outward(c.face);
         let p = Vec3::new(x, y, z);
         if c.kind == CellKind::Ledge {
@@ -104,29 +118,48 @@ impl SlabGeo {
                 }
             }
         };
-        // Top face: try the fragment height first (a raised fragment hides the lane behind it),
-        // then the lane floor.
-        let top_at = |h: f32| -> Option<(f32, CellId)> {
+        // Top face: only from above. Try the fragment height first (a raised fragment hides the
+        // lane behind it), then the lane floor.
+        let plane_cell = |face: Face, h: f32| -> Option<(f32, CellId)> {
             if dir.y.abs() < 1e-6 {
                 return None;
             }
             let t = (h - origin.y) / dir.y;
+            if t <= 0.0 {
+                return None;
+            }
             let p = origin + dir * t;
             let col = ((p.x + self.half_x) / self.cell).floor();
             let row = ((p.z + self.half_z) / self.cell).floor();
             if col < 0.0 || row < 0.0 {
                 return None;
             }
-            let id = map.at(Face::Top, col as u8, row as u8).filter(|_| col < 256.0 && row < 256.0)?;
+            let id = map.at(face, col as u8, row as u8).filter(|_| col < 256.0 && row < 256.0)?;
             Some((t, id))
         };
         let high = FRAGMENT_HEIGHT + FRAGMENT_JITTER * 0.5;
-        match top_at(high) {
-            Some((t, id)) if map.cell(id).kind == CellKind::Fragment => consider(t, Some(id)),
-            _ => {
-                if let Some((t, id)) = top_at(0.0) {
-                    if map.cell(id).kind != CellKind::Void {
-                        consider(t, Some(id));
+        if origin.y > -0.01 && dir.y < -1e-6 {
+            match plane_cell(Face::Top, high) {
+                Some((t, id)) if map.cell(id).kind == CellKind::Fragment => consider(t, Some(id)),
+                _ => {
+                    if let Some((t, id)) = plane_cell(Face::Top, 0.0) {
+                        if map.cell(id).kind != CellKind::Void {
+                            consider(t, Some(id));
+                        }
+                    }
+                }
+            }
+        }
+        // Bottom face (6-face cubes): only when looking from underneath; raised bottom fragments
+        // protrude outward along -Y before the recessed bottom lane floor at y = -depth.
+        if map.has_bottom() && origin.y < -self.depth + 0.01 && dir.y > 1e-6 {
+            match plane_cell(Face::Bottom, -self.depth - high) {
+                Some((t, id)) if map.cell(id).kind == CellKind::Fragment => consider(t, Some(id)),
+                _ => {
+                    if let Some((t, id)) = plane_cell(Face::Bottom, -self.depth) {
+                        if map.cell(id).kind != CellKind::Void {
+                            consider(t, Some(id));
+                        }
                     }
                 }
             }
@@ -175,15 +208,15 @@ impl SlabGeo {
     }
 }
 
-/// Connected pieces of fragment cells on the top face, in cell-id order.
-fn fragment_pieces(map: &Map) -> Vec<Vec<CellId>> {
-    let Some(top) = map.face(Face::Top) else { return Vec::new() };
-    let (cols, rows) = (top.cols, top.rows);
+/// Connected pieces of fragment cells on `face` (`Top` or `Bottom`), in cell-id order.
+fn fragment_pieces(map: &Map, face: Face) -> Vec<Vec<CellId>> {
+    let Some(grid) = map.face(face) else { return Vec::new() };
+    let (cols, rows) = (grid.cols, grid.rows);
     let mut seen = vec![false; map.cells().len()];
     let mut pieces = Vec::new();
     for r in 0..rows {
         for c in 0..cols {
-            let Some(start) = map.at(Face::Top, c, r) else { continue };
+            let Some(start) = map.at(face, c, r) else { continue };
             if seen[start.index()] || map.cell(start).kind != CellKind::Fragment {
                 continue;
             }
@@ -199,7 +232,7 @@ fn fragment_pieces(map: &Map) -> Vec<Vec<CellId>> {
                     if nc < 0 || nr < 0 {
                         continue;
                     }
-                    if let Some(n) = map.at(Face::Top, nc as u8, nr as u8) {
+                    if let Some(n) = map.at(face, nc as u8, nr as u8) {
                         if !seen[n.index()] && map.cell(n).kind == CellKind::Fragment {
                             seen[n.index()] = true;
                             stack.push(n);
@@ -268,8 +301,8 @@ fn ground(world: &mut GameWorld<'_>, agent: &str, id: u64) {
     }
 }
 
-/// Builds the slab under `/slab` (replacing an old one). Returns the group's id.
-pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId], geo: &SlabGeo) -> u64 {
+/// Builds the slab under `/slab` (replacing an old one), styled by `theme`. Returns the group's id.
+pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId], theme: &BiomeTheme, geo: &SlabGeo) -> u64 {
     if let Some(old) = ents::top_level(world, "slab") {
         ents::delete(world, old);
     }
@@ -281,13 +314,14 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
     let x_of = |c: f32| -geo.half_x + c * geo.cell;
     let z_of = |r: f32| -geo.half_z + r * geo.cell;
     let mut rng = Rng::named(0x5e9_c1a, "slab_looks");
+    let st = &theme.slab;
 
     // The body: rock under every cell that isn't broken away. Its top is the lane floor.
     let body = ents::group(world, agent, Some(slab), "body", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
     for (i, (c, r, w, h, _)) in rectangles(cols, rows, |c, r| (kind_at(c, r) != Some(CellKind::Void)).then_some(0)).into_iter().enumerate() {
         let pos = Vec3::new(x_of(c as f32 + w as f32 / 2.0), -geo.depth / 2.0, z_of(r as f32 + h as f32 / 2.0));
         let scale = Vec3::new(w as f32 * geo.cell, geo.depth, h as f32 * geo.cell);
-        let p = Part::cube("", pos, scale, FISSURE).rough(0.95);
+        let p = Part::cube("", pos, scale, st.fissure).rough(0.95);
         let id = ents::part_named(world, agent, body, &format!("rock_{i:02}"), &p);
         ground(world, agent, id);
     }
@@ -297,29 +331,35 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
             if kind_at(c, r) == Some(CellKind::Void) {
                 let top_y = -geo.row - 0.6 * rng.f32();
                 let pos = Vec3::new(x_of(c as f32 + 0.5), (top_y - geo.depth) / 2.0, z_of(r as f32 + 0.5));
-                let p = Part::cube("", pos, Vec3::new(geo.cell, top_y + geo.depth, geo.cell), CLIFF_A).rough(0.95);
+                let p = Part::cube("", pos, Vec3::new(geo.cell, top_y + geo.depth, geo.cell), st.cliff_a).rough(0.95);
                 ents::part_named(world, agent, body, &format!("broken_{c}_{r}"), &p);
             }
         }
     }
-    // A jagged underside fading into the mist: chunks of broken slab (the `slab_cliff` recipe),
-    // each a different seed and depth, hanging below the body.
-    let under = ents::group(world, agent, Some(slab), "underside", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
-    let chunks = [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0)];
-    for (i, (cx, cz)) in chunks.into_iter().enumerate() {
-        let height = 9.0 + 6.0 * f64::from(rng.f32());
-        let spread = if i == 4 { 0.0 } else { geo.half_x * 0.45 };
-        let size = if i == 4 { 2.2 } else { 1.5 + 0.3 * rng.f32() };
-        // The chunk's flat top is at `height` (times its scale): sink it so the top hides a metre
-        // inside the body.
-        let pos = Vec3::new(cx * spread, -geo.depth + 1.0 - height as f32 * size, cz * spread);
-        let spec = ents::model_spec(under, &format!("chunk_{i}"), looks::underside_spec(1212 + i as u64 * 31, height), pos, Vec3::new(0.0, 90.0 * i as f32 + 20.0 * rng.f32(), 0.0), size, &[], Json::Null);
-        ents::spawn(world, agent, spec);
+    if !map.has_bottom() {
+        // Map 1: a jagged underside fading into the mist: chunks of broken slab (the `slab_cliff`
+        // recipe), each a different seed and depth, hanging below the body.
+        let under = ents::group(world, agent, Some(slab), "underside", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
+        let chunks = [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0)];
+        for (i, (cx, cz)) in chunks.into_iter().enumerate() {
+            let height = 9.0 + 6.0 * f64::from(rng.f32());
+            let spread = if i == 4 { 0.0 } else { geo.half_x * 0.45 };
+            let size = if i == 4 { 2.2 } else { 1.5 + 0.3 * rng.f32() };
+            // The chunk's flat top is at `height` (times its scale): sink it so the top hides a
+            // metre inside the body.
+            let pos = Vec3::new(cx * spread, -geo.depth + 1.0 - height as f32 * size, cz * spread);
+            let spec = ents::model_spec(under, &format!("chunk_{i}"), looks::underside_spec(1212 + i as u64 * 31, height), pos, Vec3::new(0.0, 90.0 * i as f32 + 20.0 * rng.f32(), 0.0), size, &[], Json::Null);
+            ents::spawn(world, agent, spec);
+        }
+    } else {
+        // 6-face cube: render `Face::Bottom` fragments, recessed lanes and bottom spawns facing
+        // outward along -Y at y = -geo.depth.
+        build_bottom_face(world, agent, map, theme, geo, slab);
     }
 
     // Fragments: raised rock, one shade per piece.
     let frags = ents::group(world, agent, Some(slab), "fragments", Vec3::ZERO, Vec3::ZERO, &["buildable"], Json::Null);
-    let pieces = fragment_pieces(map);
+    let pieces = fragment_pieces(map, Face::Top);
     let mut piece_of = vec![u32::MAX; map.cells().len()];
     for (i, cells) in pieces.iter().enumerate() {
         for c in cells {
@@ -354,27 +394,29 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
         let (z0, z1) = (z_of(r as f32) + north, z_of((r + h) as f32) - south);
         let pos = Vec3::new((x0 + x1) / 2.0, (top_y - 0.1) / 2.0, (z0 + z1) / 2.0);
         let scale = Vec3::new(x1 - x0, top_y + 0.1, z1 - z0);
-        let p = Part::cube("", pos, scale, shade(SLAB_TOP, piece_shade[piece as usize])).rough(0.9);
+        let p = Part::cube("", pos, scale, shade(st.top, piece_shade[piece as usize])).rough(0.9);
         let id = ents::part_named(world, agent, frags, &format!("piece{piece:02}_{c}_{r}"), &p);
         ground(world, agent, id);
     }
 
-    // Lane-jump points: a pale chalk scar across the fragment between each pair.
+    // Lane-jump points: a pale chalk scar across the fragment between each pair (top & bottom).
     let marks = ents::group(world, agent, Some(slab), "jump_ledges", Vec3::ZERO, Vec3::ZERO, &["lane_jump"], Json::Null);
     for (a, b) in map.jump_pairs() {
+        let face = map.cell(a).face;
         let (pa, pb) = (map.cell(a).world_pos_f32(), map.cell(b).world_pos_f32());
-        let mid = map.cell(map.at(Face::Top, (map.cell(a).col + map.cell(b).col) / 2, (map.cell(a).row + map.cell(b).row) / 2).unwrap_or(a));
+        let mid = map.cell(map.at(face, (map.cell(a).col + map.cell(b).col) / 2, (map.cell(a).row + map.cell(b).row) / 2).unwrap_or(a));
         let h = geo.surface[mid.id.index()].max(0.05) + 0.015;
         let along_x = (pa[0] - pb[0]).abs() > (pa[2] - pb[2]).abs();
         let len = ((pa[0] - pb[0]).abs() + (pa[2] - pb[2]).abs()).max(geo.cell);
         let scale = if along_x { Vec3::new(len, 0.03, 0.32) } else { Vec3::new(0.32, 0.03, len) };
-        let pos = Vec3::new((pa[0] + pb[0]) / 2.0, h, (pa[2] + pb[2]) / 2.0);
+        let (scar_y, end_y) = if face == Face::Bottom { (-geo.depth - h, -geo.depth - 0.02) } else { (h, 0.02) };
+        let pos = Vec3::new((pa[0] + pb[0]) / 2.0, scar_y, (pa[2] + pb[2]) / 2.0);
         let name = format!("{}-{}", map.cell_name(a), map.cell_name(b));
         let g = ents::group(world, agent, Some(marks), &name, Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
-        ents::part(world, agent, g, &Part::cube("scar", pos, scale, CHALK).rough(1.0));
+        ents::part(world, agent, g, &Part::cube("scar", pos, scale, st.chalk).rough(1.0));
         for (end, p) in [("end_a", pa), ("end_b", pb)] {
             let cross = if along_x { Vec3::new(0.25, 0.04, 1.4) } else { Vec3::new(1.4, 0.04, 0.25) };
-            ents::part(world, agent, g, &Part::cube(end, Vec3::new(p[0], 0.02, p[2]), cross, CHALK).rough(1.0));
+            ents::part(world, agent, g, &Part::cube(end, Vec3::new(p[0], end_y, p[2]), cross, st.chalk).rough(1.0));
         }
     }
 
@@ -390,11 +432,11 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
         let half = geo.cell / 2.0;
         let (lo, hi) = (lo - Vec3::new(half, 0.0, half), hi + Vec3::new(half, 0.0, half));
         let centre = (lo + hi) * 0.5;
-        let ground = Part::cube("ground", Vec3::new(centre.x, GRAVEYARD_HEIGHT / 2.0, centre.z), Vec3::new(hi.x - lo.x - 0.1, GRAVEYARD_HEIGHT, hi.z - lo.z - 0.1), shade(GRAVE_STONE, 0.62)).rough(1.0);
+        let ground = Part::cube("ground", Vec3::new(centre.x, GRAVEYARD_HEIGHT / 2.0, centre.z), Vec3::new(hi.x - lo.x - 0.1, GRAVEYARD_HEIGHT, hi.z - lo.z - 0.1), shade(st.graveyard, 0.62)).rough(1.0);
         let id = ents::part(world, agent, gy, &ground);
         self::ground(world, agent, id);
-        // A low wrought-iron fence (the `graveyard_fence` recipe, 2 m a segment) round the
-        // graveyard, open where a lane comes in: the dead walk through the gaps.
+        // A low wrought-iron fence (2 m a segment) round the graveyard, open where a lane comes
+        // in: the dead walk through the gaps.
         let fence = ents::group(world, agent, Some(gy), "fence", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
         let mut n = 0;
         for &g in &map.graveyard {
@@ -410,15 +452,25 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
                 }
                 let half = geo.cell / 2.0;
                 let pos = Vec3::new(x + dc as f32 * half, GRAVEYARD_HEIGHT, z + dr as f32 * half);
-                let spec = ents::model_spec(fence, &format!("segment_{n:02}"), looks::fence_spec(n), pos, Vec3::new(0.0, yaw, 0.0), 1.0, &[], Json::Null);
+                let spec = ents::model_spec(fence, &format!("segment_{n:02}"), looks::fence_spec_for(theme, n), pos, Vec3::new(0.0, yaw, 0.0), 1.0, &[], Json::Null);
                 ents::spawn(world, agent, spec);
                 n += 1;
             }
         }
     }
 
-    // Real grass on the graveyard and the rock's edges (alpha-cutout tufts swaying in the wind).
-    crate::grass::build(world, agent, map, fuel, geo, slab);
+    // Real grass on biomes with grass; on grassless volcanic maps with flammable ash-bramble fuel
+    // cells, lay visible dark-charred bramble patches so players can read what can catch fire.
+    if st.has_grass {
+        crate::grass::build(world, agent, map, fuel, geo, slab);
+    } else if !fuel.is_empty() {
+        let fg = ents::group(world, agent, Some(slab), "fuel", Vec3::ZERO, Vec3::ZERO, &["fuel"], Json::Null);
+        for &cell in fuel {
+            let (anchor, normal) = geo.anchor(map, cell);
+            let p = Part::cube("", anchor + normal * 0.025, Vec3::new(geo.cell * 0.82, 0.05, geo.cell * 0.82), shade(st.root_normal, 0.72)).rough(1.0);
+            ents::part_named(world, agent, fg, &map.cell_name(cell), &p);
+        }
+    }
 
     // Cliffs: strata bands of rock, recessed climbing lanes, ledges with shelves, dark mouths
     // at the base where climbers come from. The south face has no cells: plain strata.
@@ -487,12 +539,12 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
         };
         for (c, r, w, h, k) in rectangles(len, cliff_rows, key) {
             let (depth, color, glow) = match k {
-                2 => (LANE_PANEL, shade(FISSURE, 1.15), 0.0),
+                2 => (LANE_PANEL, shade(st.fissure, 1.15), 0.0),
                 3 => (LANE_PANEL, hex(0x15181d), 0.0),
                 4 => (PANEL + 0.02, hex(0x15181d), 0.0),
                 _ => {
                     let (v, odd) = (((k - 10) / 2) as usize, (k - 10) % 2 == 1);
-                    let base = if odd { CLIFF_B } else { CLIFF_A };
+                    let base = if odd { st.cliff_b } else { st.cliff_a };
                     (PANEL + [0.0, 0.14, -0.1][v], shade(base, [1.0, 1.08, 0.92][v]), 0.0)
                 }
             };
@@ -523,14 +575,181 @@ pub fn build(world: &mut GameWorld<'_>, agent: &str, map: &Map, fuel: &[CellId],
                             _ => Vec3::new(SHELF_OUT, 0.3, geo.cell),
                         };
                         let name = format!("ledge_{c}_{r}");
-                        ents::part_named(world, agent, fg, &name, &Part::cube("", pos, scale, SLAB_TOP).rough(0.9));
+                        ents::part_named(world, agent, fg, &name, &Part::cube("", pos, scale, st.top).rough(0.9));
                     }
                 }
             }
         }
     }
 
+    if map.has_bottom() {
+        build_edge_guides(world, agent, map, theme, geo, slab);
+    }
+
     slab
+}
+
+/// Renders `Face::Bottom` of a 6-face cube: raised buildable fragments protruding outward along
+/// `-Y`, recessed lanes, and bottom spawn mouths with necromantic glow strips.
+fn build_bottom_face(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &BiomeTheme, geo: &SlabGeo, slab: u64) {
+    let Some(bottom) = map.face(Face::Bottom).copied() else { return };
+    let (cols, rows) = (usize::from(bottom.cols), usize::from(bottom.rows));
+    let x_of = |c: f32| -geo.half_x + c * geo.cell;
+    let z_of = |r: f32| -geo.half_z + r * geo.cell;
+    let mut rng = Rng::named(0x5e9_c1a, "slab_bottom_looks");
+    let st = &theme.slab;
+    let bg = ents::group(world, agent, Some(slab), "bottom", Vec3::ZERO, Vec3::ZERO, &["bottom"], Json::Null);
+
+    // Raised bottom fragments extruded outward along -Y from y = -geo.depth.
+    let frags = ents::group(world, agent, Some(bg), "fragments", Vec3::ZERO, Vec3::ZERO, &["buildable", "bottom"], Json::Null);
+    let pieces = fragment_pieces(map, Face::Bottom);
+    let mut piece_of = vec![u32::MAX; map.cells().len()];
+    for (i, cells) in pieces.iter().enumerate() {
+        for c in cells {
+            piece_of[c.index()] = i as u32;
+        }
+    }
+    let piece_shade: Vec<f32> = (0..pieces.len()).map(|_| 0.9 + 0.18 * rng.f32()).collect();
+    let rects = rectangles(cols, rows, |c, r| {
+        let id = map.at(Face::Bottom, c as u8, r as u8)?;
+        (map.cell(id).kind == CellKind::Fragment).then_some(piece_of[id.index()])
+    });
+    let piece_at = |c: i32, r: i32| -> Option<u32> {
+        if c < 0 || r < 0 {
+            return None;
+        }
+        let id = map.at(Face::Bottom, c as u8, r as u8)?;
+        (map.cell(id).kind == CellKind::Fragment).then_some(piece_of[id.index()])
+    };
+    for (c, r, w, h, piece) in rects {
+        let id = map.at(Face::Bottom, c as u8, r as u8).expect("in the grid");
+        let bot_h = geo.surface[id.index()];
+        let (ci, ri, wi, hi) = (c as i32, r as i32, w as i32, h as i32);
+        let other = |cells: Vec<(i32, i32)>| cells.into_iter().any(|(cc, rr)| piece_at(cc, rr) != Some(piece));
+        let seam = 0.04;
+        let west = if other((ri..ri + hi).map(|rr| (ci - 1, rr)).collect()) { seam } else { 0.0 };
+        let east = if other((ri..ri + hi).map(|rr| (ci + wi, rr)).collect()) { seam } else { 0.0 };
+        let north = if other((ci..ci + wi).map(|cc| (cc, ri - 1)).collect()) { seam } else { 0.0 };
+        let south = if other((ci..ci + wi).map(|cc| (cc, ri + hi)).collect()) { seam } else { 0.0 };
+        let (x0, x1) = (x_of(c as f32) + west, x_of((c + w) as f32) - east);
+        let (z0, z1) = (z_of(r as f32) + north, z_of((r + h) as f32) - south);
+        let pos = Vec3::new((x0 + x1) / 2.0, -geo.depth - (bot_h - 0.1) / 2.0, (z0 + z1) / 2.0);
+        let scale = Vec3::new(x1 - x0, bot_h + 0.1, z1 - z0);
+        let p = Part::cube("", pos, scale, shade(st.bottom, piece_shade[piece as usize])).rough(0.9);
+        let ent = ents::part_named(world, agent, frags, &format!("piece{piece:02}_{c}_{r}"), &p);
+        ground(world, agent, ent);
+    }
+
+    // Recessed bottom lanes and bottom spawns (with necromantic glow).
+    let lanes = ents::group(world, agent, Some(bg), "lanes", Vec3::ZERO, Vec3::ZERO, &["bottom"], Json::Null);
+    for (c, r, w, h, k) in rectangles(cols, rows, |c, r| {
+        let id = map.at(Face::Bottom, c as u8, r as u8)?;
+        match map.cell(id).kind {
+            CellKind::Fissure | CellKind::Jump => Some(1),
+            CellKind::Base | CellKind::Gorge => Some(2),
+            _ => None,
+        }
+    }) {
+        let pos = Vec3::new(x_of(c as f32 + w as f32 / 2.0), -geo.depth - 0.02, z_of(r as f32 + h as f32 / 2.0));
+        let scale = Vec3::new(w as f32 * geo.cell - 0.06, 0.04, h as f32 * geo.cell - 0.06);
+        let color = if k == 2 { hex(0x15181d) } else { shade(st.fissure, 1.18) };
+        let name = if k == 2 { format!("spawn_{c}_{r}") } else { format!("lane_{c}_{r}") };
+        ents::part_named(world, agent, lanes, &name, &Part::cube("", pos, scale, color).rough(0.95));
+        if k == 2 {
+            let gpos = Vec3::new(pos.x, -geo.depth - 0.055, pos.z);
+            let gscale = Vec3::new((w as f32 * geo.cell - 0.4).max(0.4), 0.04, (h as f32 * geo.cell - 0.4).max(0.4));
+            ents::part_named(world, agent, lanes, &format!("{name}_glow"), &Part::cube("", gpos, gscale, GRAVE_DEEP).glow(1.25));
+        }
+    }
+}
+
+/// Emits glowing cross-edge path markers and directional chevrons along cube rims where walkable
+/// lanes cross `Top↔Cliff` and `Cliff↔Bottom` so players trace enemy routes across faces easily.
+fn build_edge_guides(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &BiomeTheme, geo: &SlabGeo, slab: u64) {
+    let guides = ents::group(world, agent, Some(slab), "edge_guides", Vec3::ZERO, Vec3::ZERO, &["edge_guide"], Json::Null);
+    let Some(top) = map.face(Face::Top).copied() else { return };
+    let bottom = map.face(Face::Bottom).copied();
+    let guide_color = [
+        (theme.slab.chalk[0] * 0.35 + RUNE_GLOW[0] * 0.65).min(1.0),
+        (theme.slab.chalk[1] * 0.35 + RUNE_GLOW[1] * 0.65).min(1.0),
+        (theme.slab.chalk[2] * 0.35 + RUNE_GLOW[2] * 0.65).min(1.0),
+    ];
+    let mut idx = 0usize;
+    for face in [Face::North, Face::East, Face::South, Face::West] {
+        let Some(grid) = map.face(face).copied() else { continue };
+        let out = SlabGeo::outward(face);
+        let along_x = matches!(face, Face::North | Face::South);
+        let plane = if along_x { geo.half_z } else { geo.half_x };
+        // Helper: emits a rim glow bar + two angled chevron arms at a crossing.
+        let mut emit_crossing = |tag: &str, rim: Vec3, y_sign: f32| {
+            let bar_scale = if along_x { Vec3::new(geo.cell * 0.72, 0.08, 0.22) } else { Vec3::new(0.22, 0.08, geo.cell * 0.72) };
+            let bar_pos = rim + out * (PANEL * 0.5) + Vec3::new(0.0, y_sign * 0.05, 0.0);
+            ents::part_named(world, agent, guides, &format!("{tag}_bar_{idx:02}"), &Part::cube("", bar_pos, bar_scale, guide_color).glow(1.35));
+            // Two chevron wings pointing inward on the horizontal face (top or bottom) and a
+            // matching tick on the cliff rim so the crossing reads from either side.
+            let inward = -out;
+            let perp = if along_x { Vec3::X } else { Vec3::Z };
+            let yaw_base = match face {
+                Face::North => 0.0,
+                Face::South => 180.0,
+                Face::East => 270.0,
+                Face::West => 90.0,
+                _ => 0.0,
+            };
+            for (side, sgn) in [("l", -1.0f32), ("r", 1.0f32)] {
+                let cpos = rim + inward * 0.55 + perp * (sgn * 0.26) + Vec3::new(0.0, y_sign * 0.05, 0.0);
+                let wing = Part::cube("", cpos, Vec3::new(0.12, 0.06, 0.56), guide_color).rot(0.0, yaw_base + sgn * 35.0, 0.0).glow(1.5);
+                ents::part_named(world, agent, guides, &format!("{tag}_chev_{side}_{idx:02}"), &wing);
+            }
+            // Vertical cliff chevron tick just beside the rim on the cliff lane.
+            let vpos = rim + out * (LANE_PANEL + 0.05) + Vec3::new(0.0, -y_sign * 0.45, 0.0);
+            let vscale = if along_x { Vec3::new(0.62, 0.1, 0.08) } else { Vec3::new(0.08, 0.1, 0.62) };
+            ents::part_named(world, agent, guides, &format!("{tag}_cliff_{idx:02}"), &Part::cube("", vpos, vscale, guide_color).glow(1.35));
+            idx += 1;
+        };
+
+        // Top <-> Cliff crossings (row 0).
+        for c in 0..grid.cols {
+            let Some(cid) = map.at(face, c, 0) else { continue };
+            if !map.cell(cid).kind.walkable(true) {
+                continue;
+            }
+            let (tc, tr) = match face {
+                Face::North => (c, 0),
+                Face::South => (c, top.rows - 1),
+                Face::East => (top.cols - 1, c),
+                Face::West => (0, c),
+                _ => continue,
+            };
+            if map.at(Face::Top, tc, tr).is_some_and(|tid| map.cell(tid).kind.walkable(false)) {
+                let [cx, _, cz] = map.cell(cid).world_pos_f32();
+                let rim = if along_x { Vec3::new(cx, 0.0, out.z * plane) } else { Vec3::new(out.x * plane, 0.0, cz) };
+                emit_crossing(&format!("top_{}", face.name()), rim, 1.0);
+            }
+        }
+        // Cliff <-> Bottom crossings (bottom row).
+        if let Some(bot) = bottom {
+            let br = grid.rows - 1;
+            for c in 0..grid.cols {
+                let Some(cid) = map.at(face, c, br) else { continue };
+                if !map.cell(cid).kind.walkable(true) {
+                    continue;
+                }
+                let (bc, brow) = match face {
+                    Face::North => (c, 0),
+                    Face::South => (c, bot.rows - 1),
+                    Face::East => (bot.cols - 1, c),
+                    Face::West => (0, c),
+                    _ => continue,
+                };
+                if map.at(Face::Bottom, bc, brow).is_some_and(|bid| map.cell(bid).kind.walkable(true)) {
+                    let [cx, _, cz] = map.cell(cid).world_pos_f32();
+                    let rim = if along_x { Vec3::new(cx, -geo.depth, out.z * plane) } else { Vec3::new(out.x * plane, -geo.depth, cz) };
+                    emit_crossing(&format!("bot_{}", face.name()), rim, -1.0);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

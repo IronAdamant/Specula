@@ -94,11 +94,9 @@ fn stone_yaw(id: u16) -> f32 {
     ((u32::from(id) * 7919) % 11) as f32 - 5.0
 }
 
-#[test]
-fn declared_cells_are_the_fragments_a_stone_would_meet() {
-    let content = Content::builtin();
+fn check_map_props(label: &str, content: &Content) {
     let map = &content.map;
-    let feet = footprints(&content);
+    let feet = footprints(content);
     let top = map.face(Face::Top).copied().unwrap();
     let mut wrong = Vec::new();
     let mut on_lanes = Vec::new();
@@ -121,7 +119,7 @@ fn declared_cells_are_the_fragments_a_stone_would_meet() {
                         let half = map.cell_mm as f32 / 2000.0 - LANE_KEEP_OFF_M;
                         let lane = square(cx, cz, half, 0.0);
                         if tris.iter().any(|t| overlap(t, &lane, 1e-3)) {
-                            on_lanes.push(format!("{} reaches into lane {}", p.name, map.cell_name(id)));
+                            on_lanes.push(format!("{label}: {} reaches into lane {}", p.name, map.cell_name(id)));
                         }
                     }
                     _ => {}
@@ -131,10 +129,29 @@ fn declared_cells_are_the_fragments_a_stone_would_meet() {
         let declared: BTreeSet<_> = p.cells.iter().copied().collect();
         if met != declared {
             let names = |s: &BTreeSet<sepulcra::CellId>| s.iter().map(|c| map.cell_name(*c)).collect::<Vec<_>>();
-            wrong.push(format!("{}: declared {:?}, meets {:?}", p.name, names(&declared), names(&met)));
+            wrong.push(format!("{label}/{}: declared {:?}, meets {:?}", p.name, names(&declared), names(&met)));
         }
     }
-    assert!(wrong.is_empty() && on_lanes.is_empty(), "props whose cells differ from what their meshes cover:\n{}\nprops on lanes:\n{}", wrong.join("\n"), on_lanes.join("\n"));
+    assert!(
+        wrong.is_empty() && on_lanes.is_empty(),
+        "{label}: props whose cells differ from what their meshes cover:\n{}\nprops on lanes:\n{}",
+        wrong.join("\n"),
+        on_lanes.join("\n")
+    );
+}
+
+#[test]
+fn declared_cells_are_the_fragments_a_stone_would_meet() {
+    check_map_props("map_1", &Content::builtin());
+}
+
+#[test]
+fn declared_cells_are_the_fragments_a_stone_would_meet_on_maps_2_and_3() {
+    for map_id in ["map_2", "map_3"] {
+        let content = sepulcra::MapCatalog::load_builtin(map_id).unwrap();
+        assert!(!content.map.props.is_empty(), "{map_id} has biome props");
+        check_map_props(map_id, &content);
+    }
 }
 
 /// DESIGN.md says how many fragments the big props block; it must be the data's count (lane

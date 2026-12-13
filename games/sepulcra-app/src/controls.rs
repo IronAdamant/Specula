@@ -8,7 +8,7 @@
 //! sees [`Action`]s and the hovered cell.
 
 use crate::slab::SlabGeo;
-use sepulcra::map::Map;
+use sepulcra::map::{Face, Map};
 use sepulcra::CellId;
 use specula::sight::Camera;
 use specula_core::math::Vec3;
@@ -72,19 +72,22 @@ pub struct Orbit {
     pub dist: f32,
     /// Where the next/previous-face buttons are turning to.
     pub yaw_goal: Option<f32>,
+    /// Where the top/bottom/face-snap actions are tilting to.
+    pub pitch_goal: Option<f32>,
     pub fov_y_deg: f32,
 }
 
 pub const MIN_DIST: f32 = 16.0;
 pub const MAX_DIST: f32 = 130.0;
-const MIN_PITCH: f32 = 6.0;
-const MAX_PITCH: f32 = 86.0;
+pub const MIN_PITCH: f32 = 6.0;
+pub const MIN_PITCH_BOTTOM: f32 = -84.0;
+pub const MAX_PITCH: f32 = 86.0;
 const PAN_LIMIT: f32 = 30.0;
 
 impl Default for Orbit {
     /// A three-quarter view from the south-east that shows the top and the east cliff.
     fn default() -> Self {
-        Orbit { target: Vec3::new(0.0, -2.0, 1.0), yaw: 35.0, pitch: 42.0, dist: 56.0, yaw_goal: None, fov_y_deg: 45.0 }
+        Orbit { target: Vec3::new(0.0, -2.0, 1.0), yaw: 35.0, pitch: 42.0, dist: 56.0, yaw_goal: None, pitch_goal: None, fov_y_deg: 45.0 }
     }
 }
 
@@ -101,7 +104,7 @@ impl Orbit {
         let dist = off.length().clamp(MIN_DIST * 0.5, MAX_DIST * 2.0);
         let pitch = (off.y / off.length().max(1e-6)).clamp(-1.0, 1.0).asin().to_degrees();
         let yaw = off.x.atan2(off.z).to_degrees();
-        Orbit { target: cam.target, yaw, pitch, dist, yaw_goal: None, fov_y_deg: cam.fov_y_deg }
+        Orbit { target: cam.target, yaw, pitch, dist, yaw_goal: None, pitch_goal: None, fov_y_deg: cam.fov_y_deg }
     }
 
     fn pan(&mut self, right: f32, forward: f32) {
@@ -118,6 +121,66 @@ impl Orbit {
         let from = self.yaw_goal.unwrap_or(self.yaw);
         let snapped = if step < 0.0 { ((from - 1.0) / 90.0).floor() * 90.0 } else { ((from + 1.0) / 90.0).ceil() * 90.0 };
         self.yaw_goal = Some(if (snapped - from).abs() < 1.0 { from + 90.0 * step } else { snapped });
+    }
+
+    /// Starts turning/tilting smoothly to view `face`. Non-flipping: keeps pitch inside
+    /// `[MIN_PITCH_BOTTOM, MAX_PITCH]` (`[MIN_PITCH, MAX_PITCH]` on maps without a bottom face).
+    pub fn snap_face(&mut self, face: Face, has_bottom: bool) {
+        let min_pitch = if has_bottom { MIN_PITCH_BOTTOM } else { MIN_PITCH };
+        let set_yaw = |orbit: &mut Orbit, target_deg: f32| {
+            let cur = orbit.yaw.rem_euclid(360.0);
+            let mut diff = (target_deg - cur).rem_euclid(360.0);
+            if diff > 180.0 {
+                diff -= 360.0;
+            }
+            orbit.yaw_goal = Some(orbit.yaw + diff);
+        };
+        match face {
+            Face::Top => {
+                self.pitch_goal = Some(62.0f32.clamp(min_pitch, MAX_PITCH));
+            }
+            Face::Bottom => {
+                if has_bottom {
+                    self.pitch_goal = Some((-62.0f32).clamp(MIN_PITCH_BOTTOM, MAX_PITCH));
+                }
+            }
+            Face::South => {
+                set_yaw(self, 0.0);
+                self.pitch_goal = Some(18.0f32.clamp(min_pitch, MAX_PITCH));
+            }
+            Face::East => {
+                set_yaw(self, 90.0);
+                self.pitch_goal = Some(18.0f32.clamp(min_pitch, MAX_PITCH));
+            }
+            Face::North => {
+                set_yaw(self, 180.0);
+                self.pitch_goal = Some(18.0f32.clamp(min_pitch, MAX_PITCH));
+            }
+            Face::West => {
+                set_yaw(self, 270.0);
+                self.pitch_goal = Some(18.0f32.clamp(min_pitch, MAX_PITCH));
+            }
+        }
+    }
+
+    /// The face the camera is primarily looking at now (for the 6-face cube indicator).
+    pub fn current_face(&self, has_bottom: bool) -> Face {
+        if self.pitch >= 45.0 {
+            return Face::Top;
+        }
+        if has_bottom && self.pitch <= -35.0 {
+            return Face::Bottom;
+        }
+        let y = self.yaw.rem_euclid(360.0);
+        if (45.0..135.0).contains(&y) {
+            Face::East
+        } else if (135.0..225.0).contains(&y) {
+            Face::North
+        } else if (225.0..315.0).contains(&y) {
+            Face::West
+        } else {
+            Face::South
+        }
     }
 }
 
@@ -217,11 +280,13 @@ impl Controls {
         let pointer_taken = taken.pointer && !pad;
         let buttons_taken = taken.navigation;
         // Camera.
+        let min_pitch = if map.has_bottom() { MIN_PITCH_BOTTOM } else { MIN_PITCH };
         let [ox, oy] = if pointer_taken { [0.0; 2] } else { input.value2("orbit") };
         if ox != 0.0 || oy != 0.0 {
             self.orbit.yaw -= ox * 0.3;
-            self.orbit.pitch = (self.orbit.pitch + oy * 0.25).clamp(MIN_PITCH, MAX_PITCH);
+            self.orbit.pitch = (self.orbit.pitch + oy * 0.25).clamp(min_pitch, MAX_PITCH);
             self.orbit.yaw_goal = None;
+            self.orbit.pitch_goal = None;
         }
         let zoom = if pointer_taken { 0.0 } else { input.value("zoom") };
         if zoom != 0.0 {
@@ -238,12 +303,27 @@ impl Controls {
         if input.pressed("next_face") {
             self.orbit.turn(1.0);
         }
+        if input.pressed("face_top") {
+            self.orbit.snap_face(Face::Top, map.has_bottom());
+        }
+        if input.pressed("face_bottom") && map.has_bottom() {
+            self.orbit.snap_face(Face::Bottom, true);
+        }
         if let Some(goal) = self.orbit.yaw_goal {
             let k = 1.0 - (-dt * 9.0).exp();
             self.orbit.yaw += (goal - self.orbit.yaw) * k;
             if (goal - self.orbit.yaw).abs() < 0.05 {
                 self.orbit.yaw = goal.rem_euclid(360.0);
                 self.orbit.yaw_goal = None;
+            }
+        }
+        if let Some(goal) = self.orbit.pitch_goal {
+            let goal = goal.clamp(min_pitch, MAX_PITCH);
+            let k = 1.0 - (-dt * 9.0).exp();
+            self.orbit.pitch += (goal - self.orbit.pitch) * k;
+            if (goal - self.orbit.pitch).abs() < 0.05 {
+                self.orbit.pitch = goal;
+                self.orbit.pitch_goal = None;
             }
         }
         // The cursor: the pointer (mouse, touch), or the gamepad's own cursor. A minimized window
@@ -270,13 +350,14 @@ impl Controls {
         if buttons_taken {
             return actions;
         }
-        for (i, name) in ["select_1", "select_2", "select_3", "select_4"].iter().enumerate() {
+        for (i, name) in ["select_1", "select_2", "select_3", "select_4", "select_5", "select_6", "select_7", "select_8", "select_9"].iter().enumerate() {
             if input.pressed(name) {
                 actions.push(Action::Select(Some(i as u8)));
             }
         }
         let simple = [
             ("select_wall", Action::Select(None)),
+            ("select_next", Action::SelectNext),
             ("build_menu", Action::BuildMenu),
             ("call_wave", Action::CallWave),
             // A pad's Start opens the menu (console habit); P toggles active pause.
@@ -346,7 +427,7 @@ mod tests {
 
     #[test]
     fn adopting_a_camera_round_trips() {
-        let o = Orbit { target: Vec3::new(1.0, -2.0, 3.0), yaw: 120.0, pitch: 30.0, dist: 50.0, yaw_goal: None, fov_y_deg: 45.0 };
+        let o = Orbit { target: Vec3::new(1.0, -2.0, 3.0), yaw: 120.0, pitch: 30.0, dist: 50.0, yaw_goal: None, pitch_goal: None, fov_y_deg: 45.0 };
         let back = Orbit::adopt(&o.camera());
         assert!((back.yaw - 120.0).abs() < 1e-3 && (back.pitch - 30.0).abs() < 1e-3 && (back.dist - 50.0).abs() < 1e-3);
     }
