@@ -236,6 +236,7 @@ impl SepulcraGame {
         self.radial_cell = None;
         self.confirm = None;
         self.hover_key = None;
+        self.skip_narrator();
         apply_theme(world, &self.state.content().theme);
         self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.sfx.reset();
@@ -258,6 +259,7 @@ impl SepulcraGame {
         scene.set_pace(world, self.pace());
         scene.sync(world, &self.state, &[], self.now);
         scene.animate(world, 1.0, self.now);
+        self.controls.sync_for_map(&self.state.content().map, &scene.geo);
         self.scene = Some(scene);
         // A Lex run that disagrees with the reference (as saved, or found at the load's check)
         // stops the game, and says so: the dialog only shows on a change otherwise.

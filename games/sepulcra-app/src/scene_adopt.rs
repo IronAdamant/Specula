@@ -44,7 +44,18 @@ impl Scene {
             let bucket = ((e.scale.y - 0.4) / 0.15).round().clamp(1.0, 4.0) as u8;
             walls.insert(cell, WallView { id, bucket });
         }
-        let roots: BTreeMap<CellId, (u64, RootVisual)> = by_cell(world, roots_g).into_iter().map(|(c, id)| (c, (id, state.root_visual(c)))).collect();
+        let roots: BTreeMap<CellId, (u64, RootVisual)> = by_cell(world, roots_g)
+            .into_iter()
+            .map(|(c, id)| {
+                let saved_vis = world
+                    .get(id)
+                    .and_then(|e| e.props.get("root_visual"))
+                    .and_then(Json::as_str)
+                    .map(parse_root_visual)
+                    .unwrap_or(RootVisual::Normal);
+                (c, (id, saved_vis))
+            })
+            .collect();
         // Tombstones in order, with where each stands upright (as build_tombstones placed it).
         let n = content.rules.tombstones.max(0) as usize;
         let [cx, _, cz] = map.graveyard_centre.to_f32();
@@ -76,6 +87,13 @@ impl Scene {
         let props = crate::props::Props::build(world, agent, map, &content.theme.props_style, &geo);
         let mut vfx = effects::Effects::new(world, agent, live);
         vfx.sync_stones(world, agent, state, &geo, &stones);
+        vfx.sync_fuel(world, agent, state, &geo);
+        for (&c, &(_, vis)) in &roots {
+            if vis == RootVisual::Burning && state.root_visual(c) == RootVisual::Burning {
+                let (anchor, normal) = geo.anchor(map, c);
+                vfx.root_burning(world, agent, c, anchor + normal * 0.12, true);
+            }
+        }
         let ui = ents::transient_group(world, agent, "cursor", Layer::Ui, &["ui"]);
         let cursor_part = Part::cube("cell", Vec3::ZERO, Vec3::ONE, highlight::VALID.color).glow(highlight::VALID.emissive);
         let cursor = ents::part(world, agent, ui, &cursor_part);

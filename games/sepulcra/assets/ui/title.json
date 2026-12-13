@@ -32,9 +32,12 @@
               {
                 "type": "box", "id": "title_maps", "layout": "row", "gap": 4,
                 "children": [
-                  { "type": "button", "id": "title_map_1", "style": "compact", "width": "fill", "min_height": 44, "text": "{title_map_1}", "action": "select_map:map_1", "tooltip": "@map.map_1.name" },
-                  { "type": "button", "id": "title_map_2", "style": "compact", "width": "fill", "min_height": 44, "text": "{title_map_2}", "action": "select_map:map_2", "tooltip": "@map.map_2.name" },
-                  { "type": "button", "id": "title_map_3", "style": "compact", "width": "fill", "min_height": 44, "text": "{title_map_3}", "action": "select_map:map_3", "tooltip": "@map.map_3.name" }
+                  { "type": "button", "id": "title_map_1_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "title_map_1_on", "tooltip": "@map.map_1.name" },
+                  { "type": "button", "id": "title_map_1", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "!title_map_1_on", "tooltip": "@map.map_1.name" },
+                  { "type": "button", "id": "title_map_2_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "title_map_2_on", "tooltip": "@map.map_2.name" },
+                  { "type": "button", "id": "title_map_2", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "!title_map_2_on", "tooltip": "@map.map_2.name" },
+                  { "type": "button", "id": "title_map_3_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "title_map_3_on", "tooltip": "@map.map_3.name" },
+                  { "type": "button", "id": "title_map_3", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "!title_map_3_on", "tooltip": "@map.map_3.name" }
                 ]
               },
               { "type": "button", "id": "start", "style": "primary", "text": "@title.new_run", "action": "title_start" },

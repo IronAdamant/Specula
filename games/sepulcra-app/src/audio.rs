@@ -118,7 +118,7 @@ type Pieces = Vec<(String, Result<Arc<music::Rendered>, String>)>;
 enum Loaded {
     Sounds(Rendered),
     Music(Pieces),
-    Babble(Result<Sound, String>),
+    Babble(u64, Result<Sound, String>),
 }
 
 fn arr(v: Vec3) -> [f32; 3] {
@@ -133,9 +133,8 @@ fn parse_music_set(rel_path: &str) -> Result<MusicSet, String> {
     let text = MUSIC_SETS
         .iter()
         .find(|(p, _)| *p == rel_path)
-        .or_else(|| MUSIC_SETS.first())
         .map(|(_, t)| *t)
-        .ok_or_else(|| format!("no music set {rel_path}"))?;
+        .ok_or_else(|| format!("unknown music set {rel_path:?}"))?;
     MusicSet::parse(text).map_err(|e| e.to_string())
 }
 
@@ -184,6 +183,11 @@ pub struct Sfx {
     /// The music voice and its piece stem, and the desired mood (pending piece render).
     music: Option<(VoiceId, String, bool)>,
     music_want: Option<(String, f32)>,
+    /// Active narrator babble voice and generation counter (stale worker results are dropped).
+    babble_voice: Option<VoiceId>,
+    babble_gen: u64,
+    /// Number of duck-rule slots currently installed on the audio service (cleared on shrink).
+    duck_slots: usize,
     /// Plays started, and plays skipped (too soon after the same sound, or not loaded yet).
     played: u64,
     skipped: u64,
@@ -219,6 +223,9 @@ impl Sfx {
             crackles: BTreeMap::new(),
             music: None,
             music_want: None,
+            babble_voice: None,
+            babble_gen: 0,
+            duck_slots: 0,
             played: 0,
             skipped: 0,
             problem: Some(why.to_owned()),
@@ -286,6 +293,11 @@ impl Sfx {
         if !self.music_set.ducks.iter().any(|d| d.source == Bus::Voice && d.target == Bus::Ambience) {
             ducks.push((ducks.len(), Some(voice_amb)));
         }
+        let active = ducks.len();
+        for slot in active..self.duck_slots {
+            ducks.push((slot, None));
+        }
+        self.duck_slots = active;
         if let Err(e) = audio.apply_settings(BY, &[], &ducks, 0.0) {
             self.problem = Some(format!("duck rules: {e}"));
         }
@@ -340,17 +352,32 @@ impl Sfx {
         &self.current_mood
     }
 
+    /// Stops any playing narrator babble voice and invalidates in-flight babble synthesis jobs.
+    pub fn stop_babble(&mut self) {
+        self.babble_gen = self.babble_gen.wrapping_add(1);
+        if let (Some(a), Some(v)) = (&self.audio, self.babble_voice.take()) {
+            a.stop(v, 0.1);
+        }
+    }
+
+    /// Current babble generation (monotonic; bumped on every speak/stop/reset).
+    pub fn babble_generation(&self) -> u64 {
+        self.babble_gen
+    }
+
     /// Synthesises deterministic narrator babble off the engine thread and plays it on
     /// `Bus::Voice` when ready (respects mute / disabled audio; zero simulation impact).
     pub fn speak_babble(&mut self, speaker_id: String, line_id: String, text: String, voice: Option<String>, manner: String) {
+        self.stop_babble();
         if self.audio.is_none() || text.is_empty() {
             return;
         }
+        let generation = self.babble_gen;
         self.spawn_worker("sepulcra-babble", move |tx| {
             let profile = voice.as_deref().and_then(BabbleProfile::preset).unwrap_or_default();
             let m = Manner::from_story_manner(&manner).unwrap_or(Manner::Neutral);
             let res = babble::synthesize(&speaker_id, &line_id, &text, &profile, m).map(|r| r.sound).map_err(|e| e.to_string());
-            let _ = tx.send(Loaded::Babble(res));
+            let _ = tx.send(Loaded::Babble(generation, res));
         });
     }
 
@@ -438,16 +465,22 @@ impl Sfx {
                         self.play_mood(&mood, Some(BACK_TO_THEME), true);
                     }
                 }
-                Ok(Loaded::Babble(r)) => match r {
-                    Ok(sound) => {
-                        if let Some(a) = &self.audio {
-                            if a.play(BY, &sound, PlayParams { bus: Bus::Voice, gain: 0.75, ..PlayParams::default() }).is_some() {
-                                self.played += 1;
+                Ok(Loaded::Babble(generation, r)) => {
+                    if generation != self.babble_gen {
+                        continue;
+                    }
+                    match r {
+                        Ok(sound) => {
+                            if let Some(a) = &self.audio {
+                                if let Some(v) = a.play(BY, &sound, PlayParams { bus: Bus::Voice, gain: 0.75, ..PlayParams::default() }) {
+                                    self.babble_voice = Some(v);
+                                    self.played += 1;
+                                }
                             }
                         }
+                        Err(e) => self.problem = Some(format!("babble: {e}")),
                     }
-                    Err(e) => self.problem = Some(format!("babble: {e}")),
-                },
+                }
                 Err(mpsc::TryRecvError::Empty) => {
                     i += 1;
                     continue;
@@ -694,6 +727,7 @@ impl Sfx {
 
     /// Stops every sound but the ambience, and brings the current music set's explore mood back.
     pub fn reset(&mut self) {
+        self.stop_babble();
         if let Some(a) = &self.audio {
             for (_, v) in std::mem::take(&mut self.crackles) {
                 a.stop(v, 0.2);

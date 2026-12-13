@@ -383,6 +383,23 @@ pub fn code_keys(content: &sepulcra::Content, actions: &[String]) -> Vec<String>
             push_content(&c);
         }
     }
+    if let Ok(story) = specula_fabula::Story::parse("assets/story/campaign.story.json", include_str!("../../sepulcra/assets/story/campaign.story.json")) {
+        keys.push(story.title.key.clone());
+        for sp in story.speakers.values() {
+            keys.push(sp.name.key.clone());
+        }
+        for beat in story.beats.values() {
+            if let Some(t) = &beat.title {
+                keys.push(t.key.clone());
+            }
+            for cap in &beat.lines {
+                keys.push(cap.line.key.clone());
+            }
+            for ch in &beat.choices {
+                keys.push(ch.line.key.clone());
+            }
+        }
+    }
     keys.extend(actions.iter().map(|a| format!("action.{a}")));
     keys.sort();
     keys.dedup();

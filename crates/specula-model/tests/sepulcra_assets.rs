@@ -44,9 +44,9 @@ const MAP23_PROPS: [(&str, usize); 6] = [
     ("frost_pine", 1500), ("glacial_spire", 1500), ("frost_crystal", 1500),
     ("basalt_arch", 1500), ("magma_vent", 1500), ("volcanic_snag", 1500),
 ];
-const MAP23_ENEMIES: [(&str, usize); 9] = [
-    ("frost_stalker", 1200), ("rime_husk", 1200), ("glacial_wyvern", 1200), ("frost_titan", 2500),
-    ("cinder_hound", 1200), ("ash_crawler", 1200), ("tumidus", 1200), ("ember_wyvern", 1200), ("obsidian_colossus", 2500),
+const MAP23_ENEMIES: [(&str, usize, usize); 9] = [
+    ("frost_stalker", 300, 800), ("rime_husk", 300, 800), ("glacial_wyvern", 300, 800), ("frost_titan", 300, 2500),
+    ("cinder_hound", 300, 800), ("ash_crawler", 300, 800), ("tumidus", 300, 800), ("ember_wyvern", 300, 800), ("obsidian_colossus", 300, 2500),
 ];
 
 /// Every asset (stones at each tier) with its STYLE.md triangle budget.
@@ -77,7 +77,7 @@ fn every_recipe_in_the_folder_is_covered() {
             || MAP23_STONES.contains(&name.as_str())
             || MAP23_WALLS.contains(&name.as_str())
             || MAP23_PROPS.iter().any(|(p, _)| p == name)
-            || MAP23_ENEMIES.iter().any(|(e, _)| e == name)
+            || MAP23_ENEMIES.iter().any(|(e, _, _)| e == name)
             || ["rune_glyph", "rune_column"].contains(&name.as_str())
             || PROCGEN.iter().any(|(p, _, _)| p == name)
             || M4_PROPS.iter().any(|(p, _)| p == name)
@@ -302,7 +302,7 @@ fn neutrals_stay_desaturated() {
 #[test]
 fn no_grave_green_on_player_stones() {
     let (style, lib) = load();
-    for s in STONES {
+    for s in STONES.iter().chain(MAP23_STONES.iter()) {
         for t in 1..=3 {
             let m = model(&style, &lib, s, Some(t as f64));
             assert!(!m.materials.iter().any(|(n, _)| n == "grave_glow"), "{s} {t}");
@@ -542,12 +542,12 @@ fn map23_assets_build_in_budget_and_rigged() {
         assert!(b.min[1] > -0.35 && b.min[1] < 0.1, "{p}: lowest point {} m (stands on ground)", b.min[1]);
         assert!(!m.report().to_string().contains("bevel_failed"), "{p}: bevel_failed");
     }
-    for (e, max) in MAP23_ENEMIES {
+    for (e, min, max) in MAP23_ENEMIES {
         let m = model(&style, &lib, e, None);
         let again = model(&style, &lib, e, None);
         assert_eq!(m.hash, again.hash, "{e}: build is not deterministic");
         let n0 = m.lods[0].triangle_count();
-        assert!(n0 >= 100 && n0 <= max, "{e}: {n0} triangles, budget 100..={max}");
+        assert!(n0 >= min && n0 <= max, "{e}: {n0} triangles, budget {min}..={max}");
         assert!(m.lods.len() >= 2, "{e}: needs LODs");
         assert!(!m.materials.iter().any(|(n, _)| n == "rune_glow"), "{e}: no player rune_glow on enemy");
         let rig = m.rig.as_ref().unwrap_or_else(|| panic!("{e} has no rig"));

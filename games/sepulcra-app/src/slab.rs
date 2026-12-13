@@ -656,9 +656,64 @@ fn build_bottom_face(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &
         let name = if k == 2 { format!("spawn_{c}_{r}") } else { format!("lane_{c}_{r}") };
         ents::part_named(world, agent, lanes, &name, &Part::cube("", pos, scale, color).rough(0.95));
         if k == 2 {
-            let gpos = Vec3::new(pos.x, -geo.depth - 0.055, pos.z);
-            let gscale = Vec3::new((w as f32 * geo.cell - 0.4).max(0.4), 0.04, (h as f32 * geo.cell - 0.4).max(0.4));
-            ents::part_named(world, agent, lanes, &format!("{name}_glow"), &Part::cube("", gpos, gscale, GRAVE_DEEP).glow(1.25));
+            // Framed necromantic rift mouth (inset dark socket + glowing grave-green fissure slit)
+            // matching the slim cliff mouth aesthetic rather than a flat full-cell green quad.
+            let cw = (w as f32 * geo.cell - 0.35).max(0.5);
+            let ch = (h as f32 * geo.cell - 0.35).max(0.5);
+            let frame_col = shade(st.bottom, 0.72);
+            let fpos = Vec3::new(pos.x, -geo.depth - 0.05, pos.z);
+            ents::part_named(world, agent, lanes, &format!("{name}_rim"), &Part::cube("", fpos, Vec3::new(cw, 0.06, ch), frame_col).rough(0.95));
+            let core_pos = Vec3::new(pos.x, -geo.depth - 0.065, pos.z);
+            ents::part_named(world, agent, lanes, &format!("{name}_pit"), &Part::cube("", core_pos, Vec3::new(cw * 0.76, 0.06, ch * 0.76), hex(0x0c0f14)).rough(0.98));
+            let slit_pos = Vec3::new(pos.x, -geo.depth - 0.085, pos.z);
+            ents::part_named(world, agent, lanes, &format!("{name}_glow_a"), &Part::cube("", slit_pos, Vec3::new(cw * 0.68, 0.05, 0.24), GRAVE_DEEP).glow(1.35));
+            ents::part_named(world, agent, lanes, &format!("{name}_glow_b"), &Part::cube("", slit_pos, Vec3::new(0.24, 0.05, ch * 0.56), GRAVE_DEEP).glow(1.15));
+        }
+    }
+
+    // Subtle underside biome spires (hanging icicles on frozen slabs, basalt stalactites on volcanic slabs)
+    // placed on outer perimeter fragments so the cube's underside carries natural silhouette dressing.
+    let spires = ents::group(world, agent, Some(bg), "spires", Vec3::ZERO, Vec3::ZERO, &["bottom"], Json::Null);
+    let frozen = theme.props_style == "frozen";
+    let spire_col = if frozen { hex(0x9ad6e8) } else { shade(st.bottom, 0.85) };
+    let tip_col = if frozen { hex(0xdceaff) } else { hex(0x9c4824) };
+    let mut spire_rng = Rng::named(0x5e9_c1a, "bottom_spires");
+    let mut spire_i = 0usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            let on_rim = c == 1 || c + 2 == cols || r == 1 || r + 2 == rows;
+            if !on_rim || ((c + r * 3) % 5) != 0 {
+                continue;
+            }
+            let Some(id) = map.at(Face::Bottom, c as u8, r as u8) else { continue };
+            if map.cell(id).kind != CellKind::Fragment {
+                continue;
+            }
+            let bot_h = geo.surface[id.index()];
+            let cx = x_of(c as f32 + 0.5) + (spire_rng.f32() - 0.5) * 0.5;
+            let cz = z_of(r as f32 + 0.5) + (spire_rng.f32() - 0.5) * 0.5;
+            let len = 1.0 + spire_rng.f32() * 1.1;
+            let base_y = -geo.depth - bot_h;
+            let base_w = 0.48 + spire_rng.f32() * 0.24;
+            ents::part_named(
+                world,
+                agent,
+                spires,
+                &format!("spire_{spire_i:02}_a"),
+                &Part::cube("", Vec3::new(cx, base_y - len * 0.3, cz), Vec3::new(base_w, len * 0.6, base_w), spire_col).rot(0.0, spire_rng.f32() * 45.0, 0.0).rough(if frozen { 0.35 } else { 0.9 }),
+            );
+            let mut tip = Part::cube("", Vec3::new(cx, base_y - len * 0.78, cz), Vec3::new(base_w * 0.45, len * 0.5, base_w * 0.45), tip_col).rot(0.0, 45.0, 0.0).rough(if frozen { 0.25 } else { 0.8 });
+            if !frozen && spire_i.is_multiple_of(3) {
+                tip = tip.glow(0.65);
+            }
+            ents::part_named(world, agent, spires, &format!("spire_{spire_i:02}_b"), &tip);
+            spire_i += 1;
+            if spire_i >= 14 {
+                break;
+            }
+        }
+        if spire_i >= 14 {
+            break;
         }
     }
 
@@ -668,17 +723,17 @@ fn build_bottom_face(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &
     let fill_max = theme.fill.color[0].max(theme.fill.color[1]).max(theme.fill.color[2]).max(1e-3);
     let fill_norm = [theme.fill.color[0] / fill_max, theme.fill.color[1] / fill_max, theme.fill.color[2] / fill_max];
     let fill_col = [
-        (theme.sky.light_color[0] * 0.65 + fill_norm[0] * 0.35).clamp(0.0, 1.0),
-        (theme.sky.light_color[1] * 0.65 + fill_norm[1] * 0.35).clamp(0.0, 1.0),
-        (theme.sky.light_color[2] * 0.65 + fill_norm[2] * 0.35).clamp(0.0, 1.0),
+        (theme.sky.light_color[0] * 0.45 + fill_norm[0] * 0.55).clamp(0.0, 1.0),
+        (theme.sky.light_color[1] * 0.45 + fill_norm[1] * 0.55).clamp(0.0, 1.0),
+        (theme.sky.light_color[2] * 0.45 + fill_norm[2] * 0.55).clamp(0.0, 1.0),
     ];
     let mut light_spec = specula::world::SpawnSpec::new(specula::world::Shape::Group);
     light_spec.name = Some("fill_light".to_owned());
     light_spec.parent = (bg != 0).then_some(specula::world::EntityKey::Id(bg));
     light_spec.position = Vec3::new(10.0, -geo.depth - 22.0, 12.0);
     light_spec.light = Some(specula::world::LightSpec {
-        intensity: (theme.fill.intensity.max(0.25) * 1450.0).clamp(250.0, 900.0),
-        range: 80.0,
+        intensity: (theme.fill.intensity.max(0.25) * 1450.0).clamp(250.0, 1400.0),
+        range: 85.0,
         color: Some(fill_col),
         offset: Vec3::ZERO,
     });
@@ -711,7 +766,7 @@ fn build_edge_guides(world: &mut GameWorld<'_>, agent: &str, map: &Map, theme: &
             // Two chevron wings pointing inward on the horizontal face (top or bottom) and a
             // matching tick on the cliff rim so the crossing reads from either side.
             let inward = -out;
-            let perp = if along_x { Vec3::X } else { Vec3::Z };
+            let perp = Vec3::Y.cross(inward);
             let yaw_base = match face {
                 Face::North => 0.0,
                 Face::South => 180.0,

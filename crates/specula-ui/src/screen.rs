@@ -158,9 +158,11 @@ pub const SHAPES: [(&str, Shape); 19] = [
     ("play", Shape::Play),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum IconSource {
     Shape(Shape),
+    /// A shape name read from a state key (`"{stone_0_icon}"`), falling back to `Shape::Diamond`.
+    DynamicShape(Key),
     /// A region of a texture the renderer knows by id; `uv` is `[u0, v0, u1, v1]`.
     Image { texture: u32, uv: [f32; 4] },
 }
@@ -807,8 +809,8 @@ impl Parser<'_> {
                 let i = self.push(n, path)?;
                 self.navs(&mut o, i)?;
                 if let Some(ic) = o.get("icon") {
-                    let shape = shape(ic, &o.field_path("icon"))?;
-                    let mut icon = self.blank(Kind::Icon { icon: IconSource::Shape(shape), color: None, rotation: 0.0 }, Some(i), &o.field_path("icon"), item);
+                    let src = shape_or_key(ic, &o.field_path("icon"))?;
+                    let mut icon = self.blank(Kind::Icon { icon: src, color: None, rotation: 0.0 }, Some(i), &o.field_path("icon"), item);
                     icon.width = Size::Fixed(Len::Em(1.2));
                     icon.height = Size::Fixed(Len::Em(1.2));
                     let k = self.push(icon, path)?;
@@ -831,7 +833,7 @@ impl Parser<'_> {
             "icon" => {
                 extra.extend(["shape", "image", "color", "rotation"]);
                 let icon = match (o.get("shape"), o.get("image")) {
-                    (Some(s), None) => IconSource::Shape(shape(s, &o.field_path("shape"))?),
+                    (Some(s), None) => shape_or_key(s, &o.field_path("shape"))?,
                     (None, Some(img)) => {
                         let p = o.field_path("image");
                         let mut io = Obj::new(img, &p)?;
@@ -985,7 +987,7 @@ impl Parser<'_> {
                         None => None,
                     };
                     let icon = match io.get("icon") {
-                        Some(s) => Some(shape(s, &io.field_path("icon"))?),
+                        Some(s) => Some(shape_or_key(s, &io.field_path("icon"))?),
                         None => None,
                     };
                     io.finish(&["id", "label", "detail", "action", "enabled", "visible", "icon", "tooltip"])?;
@@ -1002,7 +1004,7 @@ impl Parser<'_> {
                     item_node.gap = Len::Px(2.0);
                     let ii = self.push(item_node, &p)?;
                     if let Some(s) = icon {
-                        let mut ic = self.blank(Kind::Icon { icon: IconSource::Shape(s), color: None, rotation: 0.0 }, Some(ii), &format!("{p}.icon"), item);
+                        let mut ic = self.blank(Kind::Icon { icon: s, color: None, rotation: 0.0 }, Some(ii), &format!("{p}.icon"), item);
                         ic.width = Size::Fixed(Len::Em(1.9));
                         ic.height = Size::Fixed(Len::Em(1.9));
                         let k = self.push(ic, &p)?;
@@ -1116,12 +1118,25 @@ impl Parser<'_> {
     }
 }
 
+pub(crate) fn shape_by_name(name: &str) -> Option<Shape> {
+    SHAPES.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
 fn shape(j: &Json, path: &str) -> Result<Shape, UiError> {
     let s = j.as_str().ok_or_else(|| wrong(path, "a shape name", j))?;
-    SHAPES.iter().find(|(n, _)| *n == s).map(|(_, v)| *v).ok_or_else(|| {
+    shape_by_name(s).ok_or_else(|| {
         let names: Vec<&str> = SHAPES.iter().map(|(n, _)| *n).collect();
         bad(path, format!("unknown shape \"{s}\"{}; shapes: {}", crate::error::suggest(s, names.iter().copied()), names.join(", ")))
     })
+}
+
+fn shape_or_key(j: &Json, path: &str) -> Result<IconSource, UiError> {
+    let s = j.as_str().ok_or_else(|| wrong(path, "a shape name or \"{state_key}\"", j))?;
+    if let Some(inner) = s.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) {
+        let key = Key::parse(inner).ok_or_else(|| bad(path, format!("invalid state key \"{inner}\"")))?;
+        return Ok(IconSource::DynamicShape(key));
+    }
+    shape(j, path).map(IconSource::Shape)
 }
 
 #[cfg(test)]

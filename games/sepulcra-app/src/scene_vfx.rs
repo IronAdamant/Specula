@@ -230,6 +230,7 @@ impl Effects {
         ]);
         let vfx = VfxSpec {
             args: Some(args),
+            to: Some([to.x, to.y, to.z]),
             params: Params { light: !action.governed, intensity: action.gain, ..Params::default() },
             ..VfxSpec::new("lightning")
         };
@@ -274,7 +275,8 @@ impl Effects {
             params: Params { light: !action.governed, intensity: action.gain, ..Params::default() },
             ..VfxSpec::new("explosion")
         };
-        self.oneshot(world, agent, now, 2.4, "detonate", pos, Some(vfx), None, 1.0);
+        // Covers the full 12 s scorch decal + fade-out and lingering volcanic smoke.
+        self.oneshot(world, agent, now, 16.5, "detonate", pos, Some(vfx), None, 1.0);
         action
     }
 
@@ -317,6 +319,39 @@ impl Effects {
         }
     }
 
+    /// Reconciles persistent burning-fuel emitters with `state.blaze()` (used on build, adopt and
+    /// structure sync so save/load restores active fuel fire VFX). Zero allocations when steady.
+    pub fn sync_fuel(&mut self, world: &mut GameWorld<'_>, agent: &str, state: &State, geo: &SlabGeo) {
+        let content = state.content();
+        let mut any_burning = false;
+        for cell in state.blaze().burning(content) {
+            any_burning = true;
+            if !self.burning_cells.contains_key(&cell) {
+                let (a, n) = geo.anchor(&content.map, cell);
+                self.fuel_caught(world, agent, cell, a + n * 0.12);
+            }
+        }
+        if !self.burning_cells.is_empty() {
+            if !any_burning {
+                for (_, id) in std::mem::take(&mut self.burning_cells) {
+                    ents::delete(world, id);
+                }
+            } else if self.burning_cells.keys().any(|c| !state.blaze().burning(content).any(|b| b == *c)) {
+                let stale: Vec<CellId> = self
+                    .burning_cells
+                    .keys()
+                    .copied()
+                    .filter(|c| !state.blaze().burning(content).any(|b| b == *c))
+                    .collect();
+                for c in stale {
+                    if let Some(id) = self.burning_cells.remove(&c) {
+                        ents::delete(world, id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Persistent fire/ember emitter on a burning Wave-5 root (or removes it when out).
     pub fn root_burning(&mut self, world: &mut GameWorld<'_>, agent: &str, cell: CellId, pos: Vec3, on: bool) {
         if on {
@@ -325,7 +360,7 @@ impl Effects {
             }
             let name = self.name("root_fire");
             let mut s = spec(self.group, name, pos);
-            s.vfx = Some(VfxSpec { params: Params { light: false, size: 0.72, ..Params::default() }, ..VfxSpec::new("fire") });
+            s.vfx = Some(VfxSpec { params: Params { light: false, size: 0.55, ..Params::default() }, ..VfxSpec::new("fire") });
             let id = ents::spawn(world, agent, s);
             if id != 0 {
                 self.burning_roots.insert(cell, id);

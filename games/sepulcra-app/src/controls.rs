@@ -141,7 +141,9 @@ impl Orbit {
             }
             Face::Bottom => {
                 if has_bottom {
-                    self.pitch_goal = Some((-62.0f32).clamp(MIN_PITCH_BOTTOM, MAX_PITCH));
+                    self.pitch_goal = Some((-56.0f32).clamp(MIN_PITCH_BOTTOM, MAX_PITCH));
+                    // Pull back enough that the underside cube and rim chevrons clear the top HUD bar.
+                    self.dist = self.dist.max(68.0);
                 }
             }
             Face::South => {
@@ -165,7 +167,7 @@ impl Orbit {
 
     /// The face the camera is primarily looking at now (for the 6-face cube indicator).
     pub fn current_face(&self, has_bottom: bool) -> Face {
-        if self.pitch >= 45.0 {
+        if self.pitch >= 35.0 {
             return Face::Top;
         }
         if has_bottom && self.pitch <= -35.0 {
@@ -180,6 +182,38 @@ impl Orbit {
             Face::West
         } else {
             Face::South
+        }
+    }
+
+    /// Clamps pitch, target Y and distance so the camera respects `has_bottom` and never enters
+    /// the opaque rock slab when orbiting or zooming on a 6-face cube.
+    pub fn clamp_for_slab(&mut self, has_bottom: bool, geo: &SlabGeo) {
+        if !has_bottom {
+            self.pitch = self.pitch.clamp(MIN_PITCH, MAX_PITCH);
+            if self.pitch_goal.is_some_and(|g| g < MIN_PITCH) {
+                self.pitch_goal = None;
+            }
+            self.target.y = -2.0;
+            return;
+        }
+        self.pitch = self.pitch.clamp(MIN_PITCH_BOTTOM, MAX_PITCH);
+        // Smoothly centre target.y toward the cube's underside as pitch dips negative so zooming in
+        // on Face::Bottom stays well outside the rock volume and frames the underside cleanly.
+        let t = ((-self.pitch) / 45.0).clamp(0.0, 1.0);
+        let desired_y = -2.0 + (-geo.depth * 0.55 - (-2.0)) * t;
+        self.target.y = desired_y;
+        // Keep the camera eye strictly outside the expanded slab AABB at all zoom levels.
+        let pad_xz = 2.5;
+        let pad_y = 3.5;
+        let (hx, hz) = (geo.half_x + pad_xz, geo.half_z + pad_xz);
+        let (y_min, y_max) = (-geo.depth - pad_y, pad_y);
+        for _ in 0..8 {
+            let e = self.camera().eye;
+            if e.x.abs() < hx && e.z.abs() < hz && e.y > y_min && e.y < y_max && self.dist < MAX_DIST {
+                self.dist = (self.dist + 4.0).min(MAX_DIST);
+            } else {
+                break;
+            }
         }
     }
 }
@@ -218,6 +252,18 @@ impl Controls {
             written: None,
             hover: None,
         }
+    }
+
+    /// Clamps orbit pitch / target cleanly when switching maps (e.g. Map 2/3 -> Map 1).
+    pub fn sync_for_map(&mut self, map: &Map, geo: &SlabGeo) {
+        if !map.has_bottom() {
+            self.orbit.pitch = self.orbit.pitch.clamp(MIN_PITCH, MAX_PITCH);
+            self.orbit.pitch_goal = None;
+            self.orbit.target.y = -2.0;
+        } else {
+            self.orbit.clamp_for_slab(true, geo);
+        }
+        self.written = None;
     }
 
     /// Reads this frame's events and the pads the engine handed the frame (`Frame::pads`: all
@@ -325,6 +371,9 @@ impl Controls {
                 self.orbit.pitch = goal;
                 self.orbit.pitch_goal = None;
             }
+        }
+        if map.has_bottom() && (ox != 0.0 || oy != 0.0 || zoom != 0.0 || self.orbit.pitch_goal.is_some() || self.orbit.pitch < 0.0) {
+            self.orbit.clamp_for_slab(true, geo);
         }
         // The cursor: the pointer (mouse, touch), or the gamepad's own cursor. A minimized window
         // is 0x0: there is nothing to point at, so the cursor and the hovered cell stay as they are.

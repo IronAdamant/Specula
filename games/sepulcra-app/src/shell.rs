@@ -529,7 +529,11 @@ impl SepulcraGame {
             return;
         }
         let on_title = pressing.is_some_and(|id| {
-            ["start", "title_continue", "title_settings", "title_controls", "quit_game", "title_map_1", "title_map_2", "title_map_3"].contains(&id)
+            [
+                "start", "title_continue", "title_settings", "title_controls", "quit_game",
+                "title_map_1", "title_map_1_on", "title_map_2", "title_map_2_on", "title_map_3", "title_map_3_on",
+            ]
+            .contains(&id)
         })
             || self.hud.visible("settings")
             || self.hud.visible("controls")
@@ -707,9 +711,16 @@ impl SepulcraGame {
     /// A timeline's subtitle line starts. Its text and speaker are string-table keys when they
     /// start with `@` (the player's language), else shown as written.
     pub(crate) fn shell_subtitle(&mut self, line: &specula_tempus::Line) {
+        // An active campaign narrator beat owns the subtitle slot until it finishes or the player
+        // skips it; never let Map 1's intro/victory timeline subtitles wipe the narrator queue,
+        // nor show Map 1's `@subtitle.intro.*` lines on Maps 2 or 3 even after skipping.
+        if self.shell.narrator_active {
+            return;
+        }
+        if self.state.content().theme.id != "map_1" && line.text.starts_with("@subtitle.intro") {
+            return;
+        }
         let until = self.now + line.duration.clamp(0.0, 60.0) as f32;
-        self.shell.narrator_queue.clear();
-        self.shell.narrator_active = false;
         self.shell.subtitle = Some((subtitle_words(&line.text, 240), line.speaker.as_ref().map(|s| subtitle_words(s, 40)), until));
     }
 
@@ -779,9 +790,10 @@ impl SepulcraGame {
         }
     }
 
-    /// Dismisses any active campaign narrator caption banner immediately.
+    /// Dismisses any active campaign narrator caption banner immediately and stops its babble voice.
     pub fn skip_narrator(&mut self) {
         self.shell.narrator_queue.clear();
+        self.sfx.stop_babble();
         if self.shell.narrator_active {
             self.shell.narrator_active = false;
             self.shell.subtitle = None;
@@ -905,12 +917,8 @@ impl SepulcraGame {
         }
         flags.push(("subtitle_band".into(), s.subtitle_background));
         let cur_map = self.state.content().theme.id.as_str();
-        for (id, key, label_key) in [("map_1", "title_map_1", "title.map_1"), ("map_2", "title_map_2", "title.map_2"), ("map_3", "title_map_3", "title.map_3")] {
-            if cur_map == id {
-                put(key, Said::new("title.map_chosen").key("map", label_key));
-            } else {
-                put(key, Said::new(label_key));
-            }
+        for (id, flag_key) in [("map_1", "title_map_1_on"), ("map_2", "title_map_2_on"), ("map_3", "title_map_3_on")] {
+            flags.push((flag_key.into(), cur_map == id));
         }
         self.shell.texts = texts;
         self.shell.flags = flags;

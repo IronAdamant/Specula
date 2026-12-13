@@ -243,6 +243,12 @@ pub fn lay_out_bars(bars: &mut [BarRects]) {
 /// it covers neither the rubble nor the dead clawing at it; its stem and mark reach down to the
 /// rubble ([`RUBBLE_MARK_Y`] over the anchor). `None` behind the camera or off the image.
 pub fn bar_rects(view_proj: &specula_core::math::Mat4, size: (u32, u32), at: Vec3, fraction: f32) -> Option<BarRects> {
+    bar_rects_with_normal(view_proj, size, at, 1.0, fraction)
+}
+
+/// Projects a rubble health/life bar at `at` whose anchor foot lies along `-up_sign * Y`
+/// (`+1.0` for `Face::Top` / ledges, `-1.0` for `Face::Bottom`).
+pub fn bar_rects_with_normal(view_proj: &specula_core::math::Mat4, size: (u32, u32), at: Vec3, up_sign: f32, fraction: f32) -> Option<BarRects> {
     use specula_core::math::project_to_screen;
     let (w, h) = (size.0.max(1), size.1.max(1));
     let (x, y, _) = project_to_screen(view_proj, at, w, h)?;
@@ -260,9 +266,8 @@ pub fn bar_rects(view_proj: &specula_core::math::Mat4, size: (u32, u32), at: Vec
     if back[0] > w as f32 || back[1] > h as f32 || back[0] + back[2] < 0.0 || back[1] + back[3] < 0.0 {
         return None;
     }
-    // The foot is straight below the bar point, on the rubble (under the point if it does not
-    // project).
-    let foot = project_to_screen(view_proj, at - Vec3::new(0.0, BAR_Y - RUBBLE_MARK_Y, 0.0), w, h).map_or((x, y), |p| (p.0, p.1));
+    // The foot sits between the bar point and the rubble along `-up_sign * Y`.
+    let foot = project_to_screen(view_proj, at - Vec3::new(0.0, (BAR_Y - RUBBLE_MARK_Y) * up_sign, 0.0), w, h).map_or((x, y), |p| (p.0, p.1));
     let m = (high * 0.7).max(4.0);
     let mut b = BarRects { back, fill: [left, top, len * fraction.clamp(0.0, 1.0), high], stem: [0.0; 4], mark: [foot.0 - m / 2.0, foot.1 - m / 2.0, m, m] };
     b.set_stem();
@@ -299,8 +304,8 @@ pub fn rubble_bars(geo: &SlabGeo, map: &sepulcra::map::Map, cells: impl Iterator
     let mut out: Vec<(BarRects, f32)> = cells
         .filter_map(|(cell, f)| {
             let (anchor, normal) = geo.anchor(map, cell);
-            let up = if normal.y < -0.5 { Vec3::new(0.0, -BAR_Y, 0.0) } else { Vec3::new(0.0, BAR_Y, 0.0) };
-            bar_rects(view_proj, size, anchor + up, f).map(|b| (b, f))
+            let up_sign = if normal.y < -0.5 { -1.0 } else { 1.0 };
+            bar_rects_with_normal(view_proj, size, anchor + Vec3::new(0.0, BAR_Y * up_sign, 0.0), up_sign, f).map(|b| (b, f))
         })
         .collect();
     let mut rects: Vec<BarRects> = out.iter().map(|b| b.0).collect();
@@ -450,6 +455,7 @@ impl Scene {
             props,
         };
         scene.build_tombstones(world, state);
+        scene.vfx.sync_fuel(world, agent, state, &scene.geo);
         scene
     }
 
@@ -487,6 +493,12 @@ impl Scene {
         self.vfx.governor()
     }
 
+    /// Last known world position of enemy `id` in the scene (for audio/VFX when an enemy dies
+    /// mid-tick before `sync_enemies` runs).
+    pub fn enemy_world_pos(&self, id: u32) -> Option<Vec3> {
+        self.enemies.get(&id).map(|m| m.cur)
+    }
+
     // ---- per tick ----
 
     /// Brings the world in line with `state` (structure and the motion targets), and turns this
@@ -506,6 +518,7 @@ impl Scene {
         self.props.sync(world, &self.agent, state);
         self.sync_walls(world, state);
         self.sync_roots(world, state);
+        self.vfx.sync_fuel(world, &self.agent, state, &self.geo);
         self.sync_tombstones(world, state);
     }
 
@@ -583,7 +596,7 @@ impl Scene {
             let c = map.cell(cell);
             let walk = |dc: i32, dr: i32| {
                 let (nc, nr) = (i32::from(c.col) + dc, i32::from(c.row) + dr);
-                nc >= 0 && nr >= 0 && map.at(c.face, nc as u8, nr as u8).is_some_and(|n| map.cell(n).kind.walkable(false))
+                nc >= 0 && nr >= 0 && map.at(c.face, nc as u8, nr as u8).is_some_and(|n| map.cell(n).kind.walkable(true))
             };
             // The lane runs along X when its neighbours are east/west: the wall spans it along Z.
             let along_x = (walk(1, 0) || walk(-1, 0)) && !(walk(0, 1) || walk(0, -1));
@@ -648,7 +661,9 @@ impl Scene {
                 // Sylva-protected roots: living emerald-teal bark with glowing player-cyan rune
                 // veins + outer cyan ward ring, unmistakably legible from orbit and colourblind-safe.
                 RootVisual::Immune => (hex(0x2a8f7a), 0.28),
-                RootVisual::Burning => (st.root_burn, 1.5),
+                // Burning roots: dark scorched bark under crisp saturated #ff7a1f ember veins &
+                // frame (avoids white-out bloom clipping so burning roots contrast against cyan).
+                RootVisual::Burning => (hex(0x4a1d0a), 0.35),
                 RootVisual::Charred => (st.root_charred, 0.0),
                 RootVisual::None => continue,
             };
@@ -695,8 +710,17 @@ impl Scene {
                 }
                 RootVisual::Burning => {
                     for (name, a, off) in [("burn_a", 25.0, -0.18), ("burn_b", 80.0, 0.12), ("burn_c", 140.0, 0.25)] {
-                        let flame = Part::cube(name, Vec3::new(off, 1.0, 0.05), Vec3::new(0.08, 1.1, 0.86), FIRE_CORE).rot(0.0, a + k * 23.0, 0.0).rough(0.4).glow(2.2);
+                        let flame = Part::cube(name, Vec3::new(off, 1.0, 0.05), Vec3::new(0.08, 1.12, 0.88), st.root_burn).rot(0.0, a + k * 23.0, 0.0).rough(0.4).glow(1.25);
                         ents::part(world, &self.agent, g, &flame);
+                    }
+                    for (name, pos, sc) in [
+                        ("burn_n", Vec3::new(0.0, 1.05, -0.46), Vec3::new(0.96, 1.15, 0.07)),
+                        ("burn_s", Vec3::new(0.0, 1.05, 0.46), Vec3::new(0.96, 1.15, 0.07)),
+                        ("burn_e", Vec3::new(0.46, 1.05, 0.0), Vec3::new(0.07, 1.15, 0.96)),
+                        ("burn_w", Vec3::new(-0.46, 1.05, 0.0), Vec3::new(0.07, 1.15, 0.96)),
+                    ] {
+                        let rim = Part::cube(name, pos, sc, st.root_burn).rough(0.4).glow(1.2);
+                        ents::part(world, &self.agent, g, &rim);
                     }
                     self.vfx.root_burning(world, &self.agent, c.id, anchor + normal * 0.12, true);
                 }
@@ -774,8 +798,8 @@ impl Scene {
             Motion::Ground { leap: true, .. } => Act::Special,
             Motion::Air { diving: true, .. } => Act::Special,
             _ if e.attacking.is_some() => Act::Attack,
-            // The same test the simulation's climb speed uses.
-            Motion::Ground { from, to, len, .. } if len > 0 && (map.cell(from).kind.is_climb() || map.cell(to).kind.is_climb()) => Act::Special,
+            // The same test the simulation's climb speed uses (flat Face::Bottom 'B' spawns walk).
+            Motion::Ground { from, to, len, .. } if len > 0 && (map.cell(from).is_cliff_climb() || map.cell(to).is_cliff_climb()) => Act::Special,
             Motion::Ground { len: 0, .. } => Act::Idle,
             _ => Act::Move,
         }
@@ -867,7 +891,7 @@ impl Scene {
         let def = content.enemy(e.kind);
         let slow = if e.is_slowed(tick) { (1000 - e.slow.clamp(0, 900)) as f32 / 1000.0 } else { 1.0 };
         let climbing = !def.flies()
-            && matches!(e.motion, Motion::Ground { from, to, len, .. } if len > 0 && (content.map.cell(from).kind.is_climb() || content.map.cell(to).kind.is_climb()));
+            && matches!(e.motion, Motion::Ground { from, to, len, .. } if len > 0 && (content.map.cell(from).is_cliff_climb() || content.map.cell(to).is_cliff_climb()));
         let climb = if climbing { def.climb_speed as f32 / 1000.0 } else { 1.0 };
         def.speed as f32 / 1000.0 * slow * climb
     }
@@ -934,27 +958,46 @@ impl Scene {
     fn flourishes(&mut self, world: &mut GameWorld<'_>, state: &State, events: &[Event], now: f32) {
         let content = state.content();
         let map = &content.map;
+        let resolve_enemy_pos = |id: u32, mobs: &BTreeMap<u32, Mob>| -> Option<Vec3> {
+            if let Some(e) = state.enemy(id) {
+                let [x, y, z] = e.pos.to_f32();
+                return Some(Vec3::new(x, y, z));
+            }
+            if let Some(m) = mobs.get(&id) {
+                return Some(m.cur);
+            }
+            events.iter().find_map(|ev| match *ev {
+                Event::Died { enemy, pos, .. } if enemy == id => {
+                    let [x, y, z] = pos.to_f32();
+                    Some(Vec3::new(x, y, z))
+                }
+                _ => None,
+            })
+        };
         for ev in events {
             match *ev {
                 Event::Died { enemy, pos, kind } => {
                     let [x, y, z] = pos.to_f32();
                     let edef = content.enemy(kind);
                     let big = if edef.tombstones >= 3 || edef.summon.is_some() { 4.0 } else { 1.0 };
-                    let y_sign = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                    let on_bottom = map.has_bottom() && y <= -self.geo.depth + 0.5;
+                    let y_sign = if on_bottom { -1.0 } else { 1.0 };
                     self.flash(world, now, Vec3::new(x, y + 0.9 * big * y_sign, z), 0.2 * big, 1.1 * big, 0.35, GRAVE_GLOW, 1.0, Some(0.25));
                     if !edef.flies() {
-                        let gy = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -self.geo.depth } else { y.max(0.0) };
+                        let gy = if on_bottom { -self.geo.depth } else { y.max(0.0) };
                         self.vfx.died(world, &self.agent, now, Vec3::new(x, gy, z), big);
                     }
-                    // The body plays its death where it fell (or falls as a ragdoll), then goes.
+                    // The body plays its death where it fell (or falls as a ragdoll on top/cliffs;
+                    // upside-down Face::Bottom corpses use their death clip instead of dropping into space).
                     if let Some(mut m) = self.enemies.remove(&enemy) {
                         let pace = self.pace.max(1.0);
-                        if !m.creature.ragdoll {
+                        let use_ragdoll = m.creature.ragdoll && !on_bottom;
+                        if !use_ragdoll {
                             tell(world, &self.agent, &mut m, Act::Death, 0.0, false, pace);
                         }
                         ents::place(world, &self.agent, m.id, Some(m.cur), Some(m.rot), None);
                         ents::update(world, &self.agent, m.id, UpdateSpec { add_tags: vec!["dead".into()], ..UpdateSpec::default() });
-                        if m.creature.ragdoll {
+                        if use_ragdoll {
                             ragdoll_death(world, &self.agent, &m, pace);
                         }
                         self.corpses.push(Corpse { id: m.id, until: now + m.creature.death_s / pace + LINGER_S });
@@ -962,7 +1005,8 @@ impl Scene {
                 }
                 Event::Hit { enemy, .. } => {
                     if let Some(m) = self.enemies.get_mut(&enemy) {
-                        let p = m.cur + Vec3::new(0.0, 1.1, 0.0);
+                        let y_sign = if map.has_bottom() && m.cur.y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                        let p = m.cur + Vec3::new(0.0, 1.1 * y_sign, 0.0);
                         // The flinch layer: a trigger the graph consumes.
                         let (act, speed, pace) = (m.act, m.speed, self.pace);
                         tell(world, &self.agent, m, act, speed, true, pace);
@@ -979,10 +1023,11 @@ impl Scene {
                         .and_then(|s| s.tiers.get(usize::from(tier)))
                         .map_or(1.8, |t| t.splash as f32 / 1000.0);
                     let [x, y, z] = pos.to_f32();
-                    // A low burst of fire over the splash: wide and flat, a hot core that dies fast.
+                    let y_sign = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                    // A low burst of fire over the splash: wide and flat, warm core that dies fast.
                     let flat = |k: f32| Vec3::new(k, k * 0.35, k);
-                    self.effect(world, now, Vec3::new(x, y + 0.15, z), flat(0.5), flat(splash * 2.0), 0.3, FIRE_FLAME, 1.6, Some(0.3));
-                    self.effect(world, now, Vec3::new(x, y + 0.1, z), flat(0.3), flat(splash * 0.9), 0.18, FIRE_CORE, 3.5, None);
+                    self.effect(world, now, Vec3::new(x, y + 0.15 * y_sign, z), flat(0.5), flat(splash * 2.0), 0.3, FIRE_FLAME, 1.4, Some(0.3));
+                    self.effect(world, now, Vec3::new(x, y + 0.1 * y_sign, z), flat(0.3), flat(splash * 0.9), 0.18, FIRE_CORE, 2.2, None);
                     self.vfx.splash(world, &self.agent, now, Vec3::new(x, y, z), splash);
                 }
                 Event::Pulsed { stone, .. } => {
@@ -1027,12 +1072,11 @@ impl Scene {
                 }
                 // ---- Part 4 Effectus + elemental visuals (WCAG 2.3.1 flash-governed) ----
                 Event::Struck { enemy, from, link, .. } => {
-                    if let Some(e) = state.enemy(enemy) {
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
                         let [fx, fy, fz] = from.to_f32();
-                        let [tx, ty, tz] = e.pos.to_f32();
-                        let up = if map.has_bottom() && ty <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
                         let from_v = Vec3::new(fx, fy, fz);
-                        let to_v = Vec3::new(tx, ty + up, tz);
+                        let to_v = Vec3::new(ep.x, ep.y + up, ep.z);
                         let action = self.vfx.lightning_strike(world, &self.agent, now, from_v, to_v, link);
                         // Crisp plasma bolt beam between `from_v` and `to_v`, scaled strictly by
                         // the WCAG 2.3.1 governor's gain so simultaneous strikes never flash > 3/s.
@@ -1048,43 +1092,38 @@ impl Scene {
                     }
                 }
                 Event::Shattered { enemy, .. } => {
-                    if let Some(e) = state.enemy(enemy) {
-                        let [x, y, z] = e.pos.to_f32();
-                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
-                        let p = Vec3::new(x, y + up, z);
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -1.0 } else { 1.0 };
+                        let p = Vec3::new(ep.x, ep.y + up, ep.z);
                         self.vfx.frost_shatter(world, &self.agent, now, p);
                         self.flash(world, now, p, 0.25, 1.35, 0.24, RUNE_PALE, 2.2, Some(0.55));
                     }
                 }
                 Event::Ignited { enemy } => {
-                    if let Some(e) = state.enemy(enemy) {
-                        let [x, y, z] = e.pos.to_f32();
-                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
-                        self.flash(world, now, Vec3::new(x, y + up, z), 0.3, 1.0, 0.4, FIRE_FLAME, 1.6, Some(0.4));
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        self.flash(world, now, Vec3::new(ep.x, ep.y + up, ep.z), 0.3, 1.0, 0.4, FIRE_FLAME, 1.6, Some(0.4));
                     }
                 }
                 Event::Frozen { enemy } => {
-                    if let Some(e) = state.enemy(enemy) {
-                        let [x, y, z] = e.pos.to_f32();
-                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
-                        let p = Vec3::new(x, y + up, z);
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        let p = Vec3::new(ep.x, ep.y + up, ep.z);
                         self.vfx.frost_freeze(world, &self.agent, now, p);
                         self.cube_fx(world, now, p, Vec3::new(0.75, 1.15, 0.75), Vec3::new(1.05, 1.55, 1.05), 0.55, RUNE_PALE, 0.8, Some(0.42));
                     }
                 }
                 Event::Thawed { enemy, steam } => {
-                    if let Some(e) = state.enemy(enemy) {
-                        let [x, y, z] = e.pos.to_f32();
-                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
-                        let p = Vec3::new(x, y + up, z);
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        let p = Vec3::new(ep.x, ep.y + up, ep.z);
                         self.vfx.thermal_thaw(world, &self.agent, now, p, steam);
                     }
                 }
                 Event::Extinguished { enemy } => {
-                    if let Some(e) = state.enemy(enemy) {
-                        let [x, y, z] = e.pos.to_f32();
-                        let up = if map.has_bottom() && y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
-                        self.vfx.thermal_thaw(world, &self.agent, now, Vec3::new(x, y + up, z), true);
+                    if let Some(ep) = resolve_enemy_pos(enemy, &self.enemies) {
+                        let up = if map.has_bottom() && ep.y <= -self.geo.depth + 0.5 { -0.9 } else { 0.9 };
+                        self.vfx.thermal_thaw(world, &self.agent, now, Vec3::new(ep.x, ep.y + up, ep.z), true);
                     }
                 }
                 Event::Gusted { stone, dir, .. } => {
@@ -1452,6 +1491,16 @@ fn root_visual_name(vis: RootVisual) -> &'static str {
         RootVisual::Immune => "immune",
         RootVisual::Burning => "burning",
         RootVisual::Charred => "charred",
+    }
+}
+
+fn parse_root_visual(name: &str) -> RootVisual {
+    match name {
+        "normal" => RootVisual::Normal,
+        "immune" => RootVisual::Immune,
+        "burning" => RootVisual::Burning,
+        "charred" => RootVisual::Charred,
+        _ => RootVisual::None,
     }
 }
 

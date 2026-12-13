@@ -769,21 +769,22 @@ struct SlotKeys {
     cost: &'static str,
     can: &'static str,
     glyph: &'static str,
+    icon: &'static str,
     short: &'static str,
     tip: &'static str,
     radial: &'static str,
 }
 
 const SLOT_KEYS: [SlotKeys; MAX_STONE_SLOTS] = [
-    SlotKeys { has: "has_stone_0", sel: "sel_stone_0", cost: "cost_stone_0", can: "can_stone_0", glyph: "glyph_stone_0", short: "stone_0_short", tip: "stone_0_tip", radial: "stone_0_radial" },
-    SlotKeys { has: "has_stone_1", sel: "sel_stone_1", cost: "cost_stone_1", can: "can_stone_1", glyph: "glyph_stone_1", short: "stone_1_short", tip: "stone_1_tip", radial: "stone_1_radial" },
-    SlotKeys { has: "has_stone_2", sel: "sel_stone_2", cost: "cost_stone_2", can: "can_stone_2", glyph: "glyph_stone_2", short: "stone_2_short", tip: "stone_2_tip", radial: "stone_2_radial" },
-    SlotKeys { has: "has_stone_3", sel: "sel_stone_3", cost: "cost_stone_3", can: "can_stone_3", glyph: "glyph_stone_3", short: "stone_3_short", tip: "stone_3_tip", radial: "stone_3_radial" },
-    SlotKeys { has: "has_stone_4", sel: "sel_stone_4", cost: "cost_stone_4", can: "can_stone_4", glyph: "glyph_stone_4", short: "stone_4_short", tip: "stone_4_tip", radial: "stone_4_radial" },
-    SlotKeys { has: "has_stone_5", sel: "sel_stone_5", cost: "cost_stone_5", can: "can_stone_5", glyph: "glyph_stone_5", short: "stone_5_short", tip: "stone_5_tip", radial: "stone_5_radial" },
-    SlotKeys { has: "has_stone_6", sel: "sel_stone_6", cost: "cost_stone_6", can: "can_stone_6", glyph: "glyph_stone_6", short: "stone_6_short", tip: "stone_6_tip", radial: "stone_6_radial" },
-    SlotKeys { has: "has_stone_7", sel: "sel_stone_7", cost: "cost_stone_7", can: "can_stone_7", glyph: "glyph_stone_7", short: "stone_7_short", tip: "stone_7_tip", radial: "stone_7_radial" },
-    SlotKeys { has: "has_stone_8", sel: "sel_stone_8", cost: "cost_stone_8", can: "can_stone_8", glyph: "glyph_stone_8", short: "stone_8_short", tip: "stone_8_tip", radial: "stone_8_radial" },
+    SlotKeys { has: "has_stone_0", sel: "sel_stone_0", cost: "cost_stone_0", can: "can_stone_0", glyph: "glyph_stone_0", icon: "stone_0_icon", short: "stone_0_short", tip: "stone_0_tip", radial: "stone_0_radial" },
+    SlotKeys { has: "has_stone_1", sel: "sel_stone_1", cost: "cost_stone_1", can: "can_stone_1", glyph: "glyph_stone_1", icon: "stone_1_icon", short: "stone_1_short", tip: "stone_1_tip", radial: "stone_1_radial" },
+    SlotKeys { has: "has_stone_2", sel: "sel_stone_2", cost: "cost_stone_2", can: "can_stone_2", glyph: "glyph_stone_2", icon: "stone_2_icon", short: "stone_2_short", tip: "stone_2_tip", radial: "stone_2_radial" },
+    SlotKeys { has: "has_stone_3", sel: "sel_stone_3", cost: "cost_stone_3", can: "can_stone_3", glyph: "glyph_stone_3", icon: "stone_3_icon", short: "stone_3_short", tip: "stone_3_tip", radial: "stone_3_radial" },
+    SlotKeys { has: "has_stone_4", sel: "sel_stone_4", cost: "cost_stone_4", can: "can_stone_4", glyph: "glyph_stone_4", icon: "stone_4_icon", short: "stone_4_short", tip: "stone_4_tip", radial: "stone_4_radial" },
+    SlotKeys { has: "has_stone_5", sel: "sel_stone_5", cost: "cost_stone_5", can: "can_stone_5", glyph: "glyph_stone_5", icon: "stone_5_icon", short: "stone_5_short", tip: "stone_5_tip", radial: "stone_5_radial" },
+    SlotKeys { has: "has_stone_6", sel: "sel_stone_6", cost: "cost_stone_6", can: "can_stone_6", glyph: "glyph_stone_6", icon: "stone_6_icon", short: "stone_6_short", tip: "stone_6_tip", radial: "stone_6_radial" },
+    SlotKeys { has: "has_stone_7", sel: "sel_stone_7", cost: "cost_stone_7", can: "can_stone_7", glyph: "glyph_stone_7", icon: "stone_7_icon", short: "stone_7_short", tip: "stone_7_tip", radial: "stone_7_radial" },
+    SlotKeys { has: "has_stone_8", sel: "sel_stone_8", cost: "cost_stone_8", can: "can_stone_8", glyph: "glyph_stone_8", icon: "stone_8_icon", short: "stone_8_short", tip: "stone_8_tip", radial: "stone_8_radial" },
 ];
 
 /// Static state keys for the 6-face cube threat indicator (in `[Top, North, East, South, West, Bottom]` order).
@@ -887,6 +888,7 @@ pub fn fill(s: &mut StateMap, info: &HudInfo, texts: &mut Texts) {
             s.set_int(keys.cost, i64::from(cost));
             s.set_bool(keys.can, info.dust >= cost);
             s.set_str(keys.glyph, &texts.glyphs[i]);
+            s.set_str(keys.icon, icon_of(&def.id));
             put(s, keys.short, &texts.shorts[i]);
             put(s, keys.tip, &texts.tips[i]);
             put(s, keys.radial, &texts.radials[i]);
@@ -894,6 +896,7 @@ pub fn fill(s: &mut StateMap, info: &HudInfo, texts: &mut Texts) {
             s.set_bool(keys.has, false);
             s.set_bool(keys.sel, false);
             s.set_bool(keys.can, false);
+            s.set_str(keys.icon, "warding");
         }
     }
     let wall_cost = content.rules.wall.cost;
@@ -964,6 +967,12 @@ pub fn fill_scale(s: &mut StateMap, scale: f32) {
 /// screen-edge arrows (STYLE.md: grave green, pointing at the face under attack). `groups` are
 /// `(label key, centre of its enemies, count)`.
 pub fn fill_threats(s: &mut StateMap, camera: &Camera, size: (u32, u32), groups: &[(&str, Vec3, usize)]) {
+    fill_threats_with_slab(s, camera, size, None, groups);
+}
+
+/// Like [`fill_threats`], also marking enemies on `Face::Bottom` or back-facing cliffs as occluded
+/// behind the opaque rock slab when `slab_depth` is provided.
+pub fn fill_threats_with_slab(s: &mut StateMap, camera: &Camera, size: (u32, u32), slab_depth: Option<f32>, groups: &[(&str, Vec3, usize)]) {
     let rows = s.list_mut("threats");
     rows.clear();
     let (w, h) = (size.0.max(1), size.1.max(1));
@@ -973,8 +982,18 @@ pub fn fill_threats(s: &mut StateMap, camera: &Camera, size: (u32, u32), groups:
         if count == 0 {
             continue;
         }
+        let occluded_bottom = slab_depth.is_some_and(|d| label == "threat.bottom" && camera.eye.y >= -d);
+        let occluded_cliff = slab_depth.is_some()
+            && at.y < -0.5
+            && match label {
+                "threat.north" => (camera.eye - at).dot(Vec3::new(0.0, 0.0, -1.0)) <= 0.0,
+                "threat.south" => (camera.eye - at).dot(Vec3::Z) <= 0.0,
+                "threat.east" => (camera.eye - at).dot(Vec3::X) <= 0.0,
+                "threat.west" => (camera.eye - at).dot(Vec3::new(-1.0, 0.0, 0.0)) <= 0.0,
+                _ => false,
+            };
         // Behind the camera: mirror the direction so the arrow points the way to turn.
-        let (x, y, behind) = match project_to_screen(&vp, at, w, h) {
+        let (mut x, mut y, mut behind) = match project_to_screen(&vp, at, w, h) {
             Some((x, y, _)) => (x, y, false),
             None => {
                 let back = camera.eye + (camera.eye - at);
@@ -984,7 +1003,22 @@ pub fn fill_threats(s: &mut StateMap, camera: &Camera, size: (u32, u32), groups:
                 }
             }
         };
-        let inside = !behind && x > margin && y > margin && x < w as f32 - margin && y < h as f32 - margin;
+        if occluded_bottom {
+            x = x.clamp(margin, (w as f32 - margin).max(margin));
+            y = h as f32;
+            behind = true;
+        } else if occluded_cliff && !behind && x > margin && y > margin && x < w as f32 - margin && y < h as f32 - margin {
+            // Back-facing cliff behind the slab: push arrow to the nearest screen edge along its direction.
+            let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+            let (dx, dy) = (x - cx, y - cy);
+            if dx.abs() >= dy.abs() {
+                x = if dx >= 0.0 { w as f32 } else { 0.0 };
+            } else {
+                y = if dy >= 0.0 { h as f32 } else { 0.0 };
+            }
+            behind = true;
+        }
+        let inside = !occluded_bottom && !occluded_cliff && !behind && x > margin && y > margin && x < w as f32 - margin && y < h as f32 - margin;
         if inside {
             continue;
         }

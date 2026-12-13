@@ -345,3 +345,73 @@ fn a_copy_takes_the_players_focus_by_screen() {
     other.copy_interaction_from(&live, 1.0);
     assert_eq!(other.focused().and_then(|w| other.widget_id(w)), Some("z"));
 }
+
+/// P7-C1 + S3 regression: when a screen contains two `Kind::Radial` nodes (one hidden, one
+/// visible), radial navigation and `focus_route` must target the visible radial, and `{state_key}`
+/// icons on radial items and icon nodes must resolve dynamically from `StateMap`.
+#[test]
+fn visible_radial_and_dynamic_shape_icons_work() {
+    let mut u = ui();
+    let json = r#"{
+        "format": "specula.ui.screen.v1",
+        "name": "radial_dual",
+        "input": "menu",
+        "modal": true,
+        "layer": 10,
+        "back": "close",
+        "root": {
+            "type": "box",
+            "children": [
+                {
+                    "type": "radial",
+                    "id": "rad_classic",
+                    "anchor": "center",
+                    "visible": "classic",
+                    "radius": 110,
+                    "inner_radius": 40,
+                    "items": [
+                        { "id": "c_0", "icon": "warding", "label": "Classic 0", "action": "c:0" },
+                        { "id": "c_1", "icon": "brazier", "label": "Classic 1", "action": "c:1" }
+                    ]
+                },
+                {
+                    "type": "radial",
+                    "id": "rad_dyn",
+                    "anchor": "center",
+                    "visible": "!classic",
+                    "radius": 110,
+                    "inner_radius": 40,
+                    "items": [
+                        { "id": "d_0", "icon": "{slot_0_icon}", "label": "Dyn 0", "action": "d:0" },
+                        { "id": "d_1", "icon": "{slot_1_icon}", "label": "Dyn 1", "action": "d:1" },
+                        { "id": "d_2", "icon": "{slot_2_icon}", "label": "Dyn 2", "action": "d:2" }
+                    ]
+                }
+            ]
+        }
+    }"#;
+    u.load_screen(json).unwrap();
+    u.show("radial_dual").unwrap();
+    let v = view(1280, 800);
+    let mut st = StateMap::new();
+    st.set_bool("classic", false).set_str("slot_0_icon", "warding").set_str("slot_1_icon", "brazier").set_str("slot_2_icon", "obelisk");
+    let mut h = Harness::new();
+    h.frame(&mut u, &[], &st, &v);
+
+    // The visible second radial starts focused on `d_0` and steps cleanly around its ring!
+    let start = u.focused().expect("visible radial starts focused");
+    assert_eq!(u.widget_id(start), Some("d_0"), "P7-C1: skips hidden first radial and focuses visible second radial");
+    let d1 = u.widget_shown("d_1").expect("d_1 shown");
+    let d2 = u.widget_shown("d_2").expect("d_2 shown");
+    assert_eq!(u.focus_step(start.screen, start.node, Dir::Right), Some(d1.node));
+    assert_eq!(u.focus_step(start.screen, start.node, Dir::Left), Some(d2.node));
+    assert_eq!(u.focus_route(d1).unwrap().len(), 1);
+    assert_eq!(u.focus_route(d2).unwrap().len(), 1);
+
+    // Changing `{slot_0_icon}` in state changes the rendered icon mesh vertices.
+    let v1: Vec<[f32; 2]> = u.draw_list().vertices.iter().map(|vtx| vtx.pos).collect();
+    st.set_str("slot_0_icon", "wall");
+    h.frame(&mut u, &[], &st, &v);
+    let v2: Vec<[f32; 2]> = u.draw_list().vertices.iter().map(|vtx| vtx.pos).collect();
+    assert_ne!(v1, v2, "S3: dynamic shape icon must reflect updated state key");
+}

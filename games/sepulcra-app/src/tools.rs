@@ -654,10 +654,16 @@ fn map(game: &SepulcraGame, args: &Json) -> Result<ToolOutput, ToolOutput> {
     let text = if plain { content.map.ascii() } else { game.state.ascii() };
     let stones: Vec<String> = content.stones.iter().map(|s| format!("{} {}", s.glyph, s.id)).collect();
     let enemies: Vec<String> = content.enemies.iter().map(|e| format!("{} {}", e.glyph, e.id)).collect();
+    let bottom_legend = if content.map.has_bottom() {
+        "bottom: # fragment (stones)  . fissure lane (walls)  j jump point  B bottom spawn  x void (cells: bottom:col,row)\n"
+    } else {
+        ""
+    };
     let legend = format!(
-        "top:   # fragment (stones)  . fissure lane (walls)  j jump point  G graveyard  S gorge spawn  x void\n\
-         cliff: - rock  | climb lane  # ledge (stones)  B cliff-base spawn\n\
-         drawn: stones {}; = wall; enemies {} (a digit = several on one cell)\n\
+        "top:    # fragment (stones)  . fissure lane (walls)  j jump point  G graveyard  S gorge spawn  x void\n\
+         cliff:  - rock  | climb lane  # ledge (stones)  B cliff-base spawn\n\
+         {bottom_legend}\
+         drawn:  stones {}; = wall; enemies {} (a digit = several on one cell)\n\
          cells are named face:col,row; the top face's col runs west to east, row north to south; cliffs' row 0 is at the rim",
         stones.join(", "),
         enemies.join(", ")

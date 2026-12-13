@@ -130,7 +130,7 @@ The three gameplay families stay intact (`#3fe0d0` player cyan, `#9cff4f` enemy 
 
 | Role | Use | Colours (sRGB) |
 |---|---|---|
-| Glacial slab top | top-face fragments, bottom underside fragments | top `#6d7d8f`, bottom `#475566`, chalk `#e4edf5` |
+| Glacial slab top | top-face fragments, bottom underside fragments | top `#6d7d8f`, bottom `#5b6d80`, chalk `#e4edf5`, frost roots `#6e8499` |
 | Frozen cliff strata | 4 vertical ice-sheathed cliffs | strata `#3e4c5e` / `#4e6075`, fissure floor `#1f2836` |
 | Graveyard | frost-rimmed sanctuary centre | stone `#b8c4d0`, ice-rim `#90a8c0` |
 | Polar sky & mist | arctic dusk zenith, icy horizon, deep void | sky `#081324`, horizon `#253c56`, void `#040812` |
@@ -167,7 +167,7 @@ Volcanic stone stays dark, desaturated charcoal-basalt (`< 18%` saturation) so w
 
 | Role | Use | Colours (sRGB) |
 |---|---|---|
-| Basalt slab | top-face fragments, bottom underside fragments | top `#423e3d`, bottom `#2b2726`, chalk `#b8a99a` |
+| Basalt slab | top-face fragments, bottom underside fragments | top `#524946`, bottom `#5e4b45`, chalk `#b8a99a` |
 | Caldera cliffs | 4 dark hexagonal-basalt cliff faces | strata `#2d2827` / `#383230`, fissure floor `#1b1818` |
 | Graveyard | ash-dusted sanctuary slabs | stone `#7a7470`, rim `#5e5854` |
 | Volcanic sky & mist | smoke-dark zenith, warm ash horizon, soot void | sky `#160d0c`, horizon `#3d2620`, void `#0a0606` |

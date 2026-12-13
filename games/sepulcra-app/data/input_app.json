@@ -6,7 +6,7 @@
     { "name": "select_2", "kind": "button", "group": "build", "description": "Select the second stone (Rune pillar).", "bindings": ["Key.2", "Key.Numpad2"] },
     { "name": "select_3", "kind": "button", "group": "build", "description": "Select the third stone (Brazier cairn).", "bindings": ["Key.3", "Key.Numpad3"] },
     { "name": "select_4", "kind": "button", "group": "build", "description": "Select the fourth stone (Sky obelisk).", "bindings": ["Key.4", "Key.Numpad4"] },
-    { "name": "select_wall", "kind": "button", "group": "build", "description": "Select the wall.", "bindings": ["Key.5", "Key.Numpad5"] },
+    { "name": "select_wall", "kind": "button", "group": "build", "description": "Select the wall.", "bindings": ["Key.0", "Key.Numpad0"] },
     { "name": "upgrade", "kind": "button", "group": "build", "description": "Carve the next tier into the stone under the cursor.", "bindings": ["Key.U", "Pad.West"] },
     { "name": "sell", "kind": "button", "group": "build", "description": "Sell the stone under the cursor (70% back).", "bindings": ["Key.X", "Pad.Back"] },
     { "name": "unwall", "kind": "button", "group": "build", "description": "Remove the wall under the cursor.", "bindings": ["Key.R", "Pad.RightStickClick"] },
@@ -26,11 +26,11 @@
         { "source": "Touch.TwoFingerDrag", "scale": [-0.0016, 0.0016] }
       ]
     },
-    { "name": "select_5", "kind": "button", "group": "build", "description": "Select the fifth stone.", "bindings": ["Key.6", "Key.Numpad6"] },
-    { "name": "select_6", "kind": "button", "group": "build", "description": "Select the sixth stone.", "bindings": ["Key.7", "Key.Numpad7"] },
-    { "name": "select_7", "kind": "button", "group": "build", "description": "Select the seventh stone.", "bindings": ["Key.8", "Key.Numpad8"] },
-    { "name": "select_8", "kind": "button", "group": "build", "description": "Select the eighth stone.", "bindings": ["Key.9", "Key.Numpad9"] },
-    { "name": "select_9", "kind": "button", "group": "build", "description": "Select the ninth stone.", "bindings": ["Key.0", "Key.Numpad0"] },
+    { "name": "select_5", "kind": "button", "group": "build", "description": "Select the fifth stone (or wall on 4-stone maps).", "bindings": ["Key.5", "Key.Numpad5"] },
+    { "name": "select_6", "kind": "button", "group": "build", "description": "Select the sixth stone.", "bindings": ["Key.6", "Key.Numpad6"] },
+    { "name": "select_7", "kind": "button", "group": "build", "description": "Select the seventh stone.", "bindings": ["Key.7", "Key.Numpad7"] },
+    { "name": "select_8", "kind": "button", "group": "build", "description": "Select the eighth stone.", "bindings": ["Key.8", "Key.Numpad8"] },
+    { "name": "select_9", "kind": "button", "group": "build", "description": "Select the ninth stone.", "bindings": ["Key.9", "Key.Numpad9"] },
     { "name": "select_next", "kind": "button", "group": "build", "description": "Cycle to the next stone or wall.", "bindings": ["Key.Tab"] },
     { "name": "face_top", "kind": "button", "group": "play", "description": "Snap the camera to the top face.", "bindings": ["Key.T", "Key.PageUp", "Pad.LeftBumper+Pad.DpadUp"] },
     { "name": "face_bottom", "kind": "button", "group": "play", "description": "Snap the camera to the bottom face.", "bindings": ["Key.V", "Key.PageDown", "Pad.LeftBumper+Pad.DpadDown"] }

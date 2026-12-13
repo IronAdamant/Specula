@@ -1315,26 +1315,40 @@ impl Ui {
             }
             Shallow::Label => self.draw_label(s, i, content, scale),
             Shallow::Icon => {
-                let (icon, c, rotation) = match &self.screens[s].screen.nodes[i].kind {
+                let (shape_or_img, c, rotation) = match &self.screens[s].screen.nodes[i].kind {
                     Kind::Icon { icon, color, rotation } => {
                         let c = match color {
                             Some(c) => self.color_ref(c),
                             None => self.text_color_for(s, i).unwrap_or(self.theme.role(self.theme.role_index("body").unwrap_or(0)).color),
                         };
-                        (*icon, c, *rotation)
+                        let resolved = match icon {
+                            IconSource::Shape(shape) => Some(Ok(*shape)),
+                            IconSource::DynamicShape(key) => {
+                                let node = &self.screens[s].screen.nodes[i];
+                                let scope = scope_for(&self.screens[s].screen, node, state, &self.env, None).unwrap_or(Scope::new(state).with_env(&self.env));
+                                let shape = match scope.get(key) {
+                                    Some(crate::state::Lookup::Value(Value::Str(name))) => crate::screen::shape_by_name(name).unwrap_or(crate::screen::Shape::Diamond),
+                                    _ => crate::screen::Shape::Diamond,
+                                };
+                                Some(Ok(shape))
+                            }
+                            IconSource::Image { texture, uv } => Some(Err((*texture, *uv))),
+                        };
+                        (resolved, c, *rotation)
                     }
                     _ => return,
                 };
-                match icon {
-                    IconSource::Shape(shape) => {
+                match shape_or_img {
+                    Some(Ok(shape)) => {
                         let start = self.draw.begin_mesh();
                         shapes::draw_shape(&mut self.draw.vertices, &mut self.scratch, shape, content, rotation.to_radians(), c);
                         self.draw.end_mesh(start);
                     }
-                    IconSource::Image { texture, uv } => {
+                    Some(Err((texture, uv))) => {
                         let owner = crate::draw::Owner { screen: s as u32, node: i as u32 };
                         self.draw.cmds.push(crate::draw::DrawCmd::Image { rect: content, uv, texture, color: c, owner });
                     }
+                    None => {}
                 }
             }
             Shallow::Bar => {
@@ -1864,12 +1878,16 @@ fn radial_children(sr: &ScreenRt, r: u32) -> ([u32; 12], usize) {
 }
 
 pub(crate) fn radial_items(sr: &ScreenRt) -> Option<([u32; 12], usize)> {
-    let r = sr.screen.nodes.iter().position(|n| matches!(n.kind, Kind::Radial { .. }))? as u32;
-    if !sr.comp[r as usize].visible {
-        return None;
+    for (i, n) in sr.screen.nodes.iter().enumerate() {
+        if !matches!(n.kind, Kind::Radial { .. }) || !sr.comp[i].visible {
+            continue;
+        }
+        let (items, count) = radial_children(sr, i as u32);
+        if count > 0 {
+            return Some((items, count));
+        }
     }
-    let (items, n) = radial_children(sr, r);
-    (n > 0).then_some((items, n))
+    None
 }
 
 /// If `p` is over a visible radial menu: (radial node, picked item).

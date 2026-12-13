@@ -208,22 +208,19 @@ pub fn stone_light(kind: &str, tier: u8) -> Option<LightSpec> {
     }
 }
 
-/// Theme-driven point light for stone `kind` at `tier` (0-based) standing on `face` (negates Y
-/// offset on `Face::Bottom` so the light sits outside the cube).
-pub fn stone_light_for(theme: &BiomeTheme, kind: &str, tier: u8, face: Face) -> Option<LightSpec> {
-    let flip = if face.is_bottom() { -1.0 } else { 1.0 };
+/// Theme-driven point light for stone `kind` at `tier` (0-based) standing on `face`.
+/// Offsets stay in the stone's local `+Y` space because `Face::Bottom` stones are rotated `180°`
+/// around X (`Rx(180°)` transforms local `+light_y` into world `-light_y` outside the slab).
+pub fn stone_light_for(theme: &BiomeTheme, kind: &str, tier: u8, _face: Face) -> Option<LightSpec> {
     match theme.stones.get(kind) {
         Some(vis) => {
             let color = vis.light_color?;
             if tier.saturating_add(1) < vis.light_min_tier || vis.light_intensity <= 0.0 || vis.light_range <= 0.0 {
                 return None;
             }
-            Some(LightSpec { intensity: vis.light_intensity, range: vis.light_range, color: Some(color), offset: v(0.0, vis.light_y * flip, 0.0) })
+            Some(LightSpec { intensity: vis.light_intensity, range: vis.light_range, color: Some(color), offset: v(0.0, vis.light_y, 0.0) })
         }
-        None => stone_light(kind, tier).map(|mut l| {
-            l.offset.y *= flip;
-            l
-        }),
+        None => stone_light(kind, tier),
     }
 }
 

@@ -363,6 +363,9 @@ impl SepulcraGame {
             self.hud.show(screen, false);
         }
         self.rebuild(world, agent);
+        if let Some(scene) = &self.scene {
+            self.controls.sync_for_map(&self.state.content().map, &scene.geo);
+        }
         self.say(ToastKind::Info, Said::new("toast.new_game").text("seed", seed.to_string()));
     }
 
@@ -381,6 +384,9 @@ impl SepulcraGame {
         self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.sfx.reset();
         self.rebuild(world, agent);
+        if let Some(scene) = &self.scene {
+            self.controls.sync_for_map(&self.state.content().map, &scene.geo);
+        }
     }
 
     /// Replaces the state (a loaded replay) and rebuilds the scene.
@@ -407,9 +413,13 @@ impl SepulcraGame {
         self.events.clear();
         self.pending.clear();
         self.inspect = None;
+        self.skip_narrator();
         apply_theme(world, &self.state.content().theme);
         self.sfx.set_music_set(&self.state.content().theme.music_set);
         self.rebuild(world, agent);
+        if let Some(scene) = &self.scene {
+            self.controls.sync_for_map(&self.state.content().map, &scene.geo);
+        }
     }
 
     fn rebuild(&mut self, world: &mut GameWorld<'_>, agent: &str) {
@@ -533,10 +543,24 @@ impl SepulcraGame {
         let anchor = |c: CellId| geo.anchor(&content.map, c).0;
         let stone_at = |c: CellId| state.stone(c).map(|s| s.kind.0);
         let enemy_at = |id: u32| {
-            state.enemies().iter().find(|e| e.id == id).map(|e| {
-                let [x, y, z] = e.world_pos_f32();
-                Vec3::new(x, y, z)
-            })
+            state
+                .enemies()
+                .iter()
+                .find(|e| e.id == id)
+                .map(|e| {
+                    let [x, y, z] = e.world_pos_f32();
+                    Vec3::new(x, y, z)
+                })
+                .or_else(|| scene.enemy_world_pos(id))
+                .or_else(|| {
+                    events.iter().find_map(|ev| match *ev {
+                        Event::Died { enemy, pos, .. } if enemy == id => {
+                            let [x, y, z] = pos.to_f32();
+                            Some(Vec3::new(x, y, z))
+                        }
+                        _ => None,
+                    })
+                })
         };
         self.sfx.events(events, &content, self.now, &anchor, &stone_at, &enemy_at);
     }
@@ -609,7 +633,13 @@ impl SepulcraGame {
         let n = self.state.content().stones.len() as u8;
         let cmd = match action {
             Action::Select(i) => {
-                self.selected = i.filter(|&i| i < n).or(if i.is_some() { self.selected } else { None });
+                self.selected = match i {
+                    None => None,
+                    // Classic 4-stone Map 1 keeps Key 5 (`select_5`) selecting Wall alongside Key 0.
+                    Some(4) if n == 4 => None,
+                    Some(idx) if idx < n => Some(idx),
+                    Some(_) => self.selected,
+                };
                 self.inspect = None;
                 return;
             }
@@ -1011,7 +1041,8 @@ impl SepulcraGame {
         }
         if let Some(cam) = camera {
             let groups = self.threat_groups();
-            hud::fill_threats(&mut self.hud.state, cam, size, &groups);
+            let depth = self.scene.as_ref().map(|sc| sc.geo.depth).unwrap_or(15.0);
+            hud::fill_threats_with_slab(&mut self.hud.state, cam, size, Some(depth), &groups);
         }
         // Settings, the title, the controls list (rebinding), subtitles and captions.
         self.fill_shell();
@@ -1272,8 +1303,14 @@ pub fn night(world: &mut GameWorld<'_>) {
         bloom: Some(BloomPatch { enabled: Some(true), threshold: Some(1.0), intensity: Some(0.6), ..Default::default() }),
         fxaa: Some(true),
         // A moonlit gradient with the moon's disc in the light's direction; below the horizon the
-        // void stays near-black so the slab floats.
-        sky: Some(SkyPatch { enabled: Some(true), ground: Some(palette::VOID), ..Default::default() }),
+        // void stays near-black so the slab floats. Explicit zenith/horizon clear any Map 2/3 sky.
+        sky: Some(SkyPatch {
+            enabled: Some(true),
+            zenith: Some(specula_gpu::SkySettings::default().zenith),
+            horizon: Some(specula_gpu::SkySettings::default().horizon),
+            ground: Some(palette::VOID),
+            ..Default::default()
+        }),
         // The slab floats over mist: thick below the cliffs, almost none on the top face. The
         // mist is the night's blue (STYLE.md MIST), a shade lighter than the shadowed cliffs, so
         // the slab stands out against it and the dead climbing out of it read as silhouettes.
@@ -1786,13 +1823,18 @@ impl Game for SepulcraGame {
     }
 
     fn timeline_event(&mut self, _ctx: &mut Ctx, event: &specula::game::TimelineEvent) {
+        if let specula::game::TimelineWhat::Subtitle(line) = &event.what {
+            if self.shell.narrator_active || (self.state.content().theme.id != "map_1" && line.text.starts_with("@subtitle.intro")) {
+                return;
+            }
+            if let Some(said) = self.cutscene.event(event) {
+                self.say(ToastKind::Info, said);
+            }
+            self.shell_subtitle(line);
+            return;
+        }
         if let Some(line) = self.cutscene.event(event) {
             self.say(ToastKind::Info, line);
-        }
-        // Subtitle lines are drawn (the subtitles screen); the engine plays audio cues itself
-        // (specula::timeline_audio, as `timeline:<path>`).
-        if let specula::game::TimelineWhat::Subtitle(line) = &event.what {
-            self.shell_subtitle(line);
         }
     }
 
