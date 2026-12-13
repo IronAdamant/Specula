@@ -12,9 +12,12 @@ use super::*;
 use specula_core::bytes::{ByteReader, ByteWriter, DecodeError};
 
 /// Bumped when the layout changes; older layouts get a migration in [`State::from_bytes`].
+/// 4: adds `root_fire` state (written only when `content.rules.elements.roots_burn` is true).
 /// 3: rubble keeps the tick it rose, and the cells whose rubble has gone are saved (a version 2
 /// save loads with each rubble's life counted from its load and no cell spent).
-pub const STATE_VERSION: u32 = 3;
+pub const STATE_VERSION: u32 = 4;
+/// The elements' layout before burning Wave-5 roots (still read).
+const STATE_VERSION_3: u32 = 3;
 /// The elements' layout before rubble was temporary by its own rules (still read).
 const STATE_VERSION_2: u32 = 2;
 /// The layout of content without the elements (the shipped maps), still written for it: a save of
@@ -140,7 +143,7 @@ fn r_enemy_el(r: &mut ByteReader<'_>) -> Result<EnemyEl, StateError> {
     Ok(el)
 }
 
-fn w_elements(w: &mut ByteWriter, w0: &World) {
+fn w_elements(w: &mut ByteWriter, content: &Content, w0: &World) {
     w.len_u32(w0.rubble.len());
     for (c, &(raised, until)) in &w0.rubble {
         w.u16(c.0);
@@ -169,10 +172,26 @@ fn w_elements(w: &mut ByteWriter, w0: &World) {
         w.i32(z.dir.1);
         w.u32(z.until);
     }
+    if content.rules.elements.roots_burn {
+        w.len_u32(w0.root_fire.len());
+        for (c, rf) in &w0.root_fire {
+            w.u16(c.0);
+            match *rf {
+                RootFire::Burning { until } => {
+                    w.u8(1);
+                    w.u32(until);
+                }
+                RootFire::Charred { regrow_at } => {
+                    w.u8(2);
+                    w.u32(regrow_at);
+                }
+            }
+        }
+    }
 }
 
-/// What the elements' part of a save holds besides the enemies' own: rubble, spent cells, fire.
-type ElementsPart = (BTreeMap<CellId, (u32, u32)>, BTreeMap<CellId, EnemyId>, Blaze);
+/// What the elements' part of a save holds besides the enemies' own: rubble, spent cells, fire, root fire.
+type ElementsPart = (BTreeMap<CellId, (u32, u32)>, BTreeMap<CellId, EnemyId>, Blaze, BTreeMap<CellId, RootFire>);
 
 fn r_elements(r: &mut ByteReader<'_>, content: &Content, b: &Bounds, version: u32, tick: u32) -> Result<ElementsPart, StateError> {
     use crate::blaze::{FireCell, Phase, Zone, MAX_ZONES};
@@ -224,7 +243,20 @@ fn r_elements(r: &mut ByteReader<'_>, content: &Content, b: &Bounds, version: u3
         }
         blaze.zones.push(Zone { at, radius, dir: (dx, dz), until: counter(r, "zone.until")? });
     }
-    Ok((rubble, spent, blaze))
+    let mut root_fire = BTreeMap::new();
+    if version >= STATE_VERSION && content.rules.elements.roots_burn {
+        let n = r.count("root_fire", b.cells, 7).map_err(d)?;
+        for _ in 0..n {
+            let cell = b.cell(r)?;
+            let rf = match r.u8("root_fire.state").map_err(d)? {
+                1 => RootFire::Burning { until: counter(r, "root_fire.until")? },
+                2 => RootFire::Charred { regrow_at: counter(r, "root_fire.regrow_at")? },
+                v => return Err(invalid(r, format!("root_fire state {v}"))),
+            };
+            root_fire.insert(cell, rf);
+        }
+    }
+    Ok((rubble, spent, blaze, root_fire))
 }
 
 /// Bounds checks against the content.
@@ -417,7 +449,7 @@ impl State {
             }
         }
         if el {
-            w_elements(&mut w, w0);
+            w_elements(&mut w, &self.content, w0);
         }
         w.into_bytes()
     }
@@ -427,10 +459,10 @@ impl State {
     pub fn from_bytes(content: Arc<Content>, bytes: &[u8]) -> Result<State, StateError> {
         let mut r = ByteReader::new(bytes);
         let version = r.u32("version").map_err(decode)?;
-        if ![STATE_VERSION, STATE_VERSION_2, STATE_VERSION_PLAIN].contains(&version) {
+        if ![STATE_VERSION, STATE_VERSION_3, STATE_VERSION_2, STATE_VERSION_PLAIN].contains(&version) {
             return Err(StateError {
                 code: "unsupported_version",
-                message: format!("game state version {version}; this build reads {STATE_VERSION_PLAIN}, {STATE_VERSION_2} and {STATE_VERSION}"),
+                message: format!("game state version {version}; this build reads {STATE_VERSION_PLAIN}, {STATE_VERSION_2}, {STATE_VERSION_3} and {STATE_VERSION}"),
                 offset: Some(0),
             });
         }
@@ -591,7 +623,11 @@ impl State {
                 detonated: if el { counter(&mut r, "detonated")? } else { 0 },
             });
         }
-        let (rubble, spent, blaze) = if el { r_elements(&mut r, &content, &b, version, tick)? } else { (BTreeMap::new(), BTreeMap::new(), Blaze::new(&content)) };
+        let (rubble, spent, blaze, root_fire) = if el {
+            r_elements(&mut r, &content, &b, version, tick)?
+        } else {
+            (BTreeMap::new(), BTreeMap::new(), Blaze::new(&content), BTreeMap::new())
+        };
         r.finish().map_err(d)?;
         // Cross-checks: ids below the next ids, and every counter the tick counts down agrees with
         // the lists it counts (the tick subtracts from them).
@@ -644,14 +680,25 @@ impl State {
             blaze,
             rubble,
             spent,
+            root_fire,
             bursts: Vec::new(),
             blocked,
             fields,
             rooted: vec![false; cells],
+            root_immune: vec![false; cells],
             #[cfg(test)]
             no_furor: false,
         };
-        w.refresh_roots(&content);
+        w.refresh_roots_derived(&content);
+        for (&cell, &rf) in &w.root_fire {
+            let idx = cell.index();
+            if !w.rooted[idx] {
+                return Err(invalid(&r, format!("root_fire on unrooted cell {}", cell.0)));
+            }
+            if matches!(rf, RootFire::Burning { .. }) && w.root_immune[idx] {
+                return Err(invalid(&r, format!("burning root on fire-immune cell {}", cell.0)));
+            }
+        }
         Ok(State { content, w })
     }
 }

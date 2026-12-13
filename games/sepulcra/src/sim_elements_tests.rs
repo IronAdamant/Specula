@@ -2141,3 +2141,249 @@ fn every_run_ends_inside_its_stated_length_at_length() {
     let near = what.lines().next().unwrap_or("");
     assert!(nearest.ticks <= nearest.figure, "{runs} runs, {furious} reached furor; the nearest passed its figure: {nearest:?} ({near})");
 }
+
+// ---- Burning Wave-5 roots + Sylva (ward_roots) + save v4 tests ----
+
+/// Proving ground with `roots_burn: true` (6 s burn, 15 s regrow), empty fuel (so root ignition
+/// is tested in isolation), and a `sylva` sanctuary stone (`ward_roots: true`).
+fn volcanic_roots_content() -> Arc<Content> {
+    let stones = PROVING_STONES_JSON.replace("\r\n", "\n");
+    let stones = stones
+        .replacen(
+            "\"shove_fade\": 0.25,",
+            "\"shove_fade\": 0.25, \"roots_burn\": true, \"root_burn_s\": 6.0, \"root_regrow_s\": 15.0,",
+            1,
+        )
+        .replacen(
+            "\"fuel\": [\"grass\", \"top:9,14..top:9,16\", \"top:5,17..top:8,17\"]",
+            "\"fuel\": []",
+            1,
+        )
+        .replacen(
+            "    }\n  ]\n}",
+            "    },\n    {\n      \"id\": \"sylva\", \"name\": \"Sylva, the verdant ward\", \"glyph\": \"Y\",\n      \"targets\": \"ground\", \"policy\": \"first\", \"attack\": \"pulse\",\n      \"tiers\": [\n        { \"cost\": 75, \"range_m\": 4.5, \"cooldown_s\": 1.2, \"damage\": 0, \"slow\": 0.2, \"slow_s\": 1.0, \"ward_roots\": true },\n        { \"cost\": 75, \"range_m\": 7.0, \"cooldown_s\": 1.1, \"damage\": 0, \"slow\": 0.25, \"slow_s\": 1.0, \"ward_roots\": true }\n      ]\n    }\n  ]\n}",
+            1,
+        );
+    Arc::new(Content::from_texts(SLAB_01_JSON, &stones, PROVING_ENEMIES_JSON, PROVING_WAVES_JSON).expect("volcanic roots content"))
+}
+
+/// Quiet state already at wave 5 so Wave-5 nature roots are active.
+fn quiet_wave5(c: &Arc<Content>) -> State {
+    let mut s = quiet(c);
+    s.w.wave = 5;
+    s.w.wave_stats[4].started_at = Some(0);
+    s
+}
+
+#[test]
+fn burning_roots_ignite_from_rogus_lose_slow_ignite_enemies_char_and_regrow() {
+    let c = volcanic_roots_content();
+    let mut s = quiet_wave5(&c);
+    // Tier II warding on top:8,15 roots top:9,15 (2 m away, <= 2.9 m).
+    place(&mut s, "warding", "top:8,15", 1);
+    let root_cell = at(&c, "top:9,15");
+    assert!(s.is_rooted(root_cell));
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+    assert!(!s.is_root_immune(root_cell));
+
+    // Normal root applies 15% slow.
+    let e_check = plant(&mut s, "shambler", "top:9,15");
+    assert_eq!(s.w.speed_permille(&c, s.enemy(e_check).unwrap(), false), 850);
+
+    // Rogus fire splash lands on top:9,15 -> ignites the un-immunized root!
+    let mut ev = Vec::new();
+    s.w.splash_fire(&c, c.map.cell(root_cell).pos, 1_800, &mut ev);
+    assert!(ev.contains(&Event::RootIgnited(root_cell)), "{ev:?}");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Burning);
+    // Burning root loses its 15% slow!
+    assert_eq!(s.w.speed_permille(&c, s.enemy(e_check).unwrap(), false), 1000);
+
+    // Ground enemy standing near the burning root catches fire on the next spread step (3 dmg/s, 2.5 s).
+    hold_still(&mut s);
+    let ev = steps(&mut s, c.rules.elements.spread_ticks + 1);
+    assert!(ev.contains(&Event::Ignited { enemy: e_check }), "burning root ignites ground enemy: {ev:?}");
+    let burning_e = s.enemy(e_check).unwrap();
+    assert_eq!(burning_e.el.burn, c.rules.elements.cell_burn);
+
+    // Advance until 6.0 s burn timer expires -> extinguishes into Charred (still no slow).
+    let burn_ticks = c.rules.elements.root_burn_ticks;
+    let ev = steps(&mut s, burn_ticks);
+    assert!(ev.contains(&Event::RootExtinguished(root_cell)), "burn expiry emits RootExtinguished: {ev:?}");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Charred);
+    let e_charred = plant(&mut s, "shambler", "top:9,15");
+    assert_eq!(s.w.speed_permille(&c, s.enemy(e_charred).unwrap(), false), 1000, "charred root gives no slow");
+
+    // Charred root cannot re-ignite while charred.
+    let mut ev = Vec::new();
+    s.w.splash_fire(&c, c.map.cell(root_cell).pos, 1_800, &mut ev);
+    assert!(ev.is_empty() && s.root_visual(root_cell) == RootVisual::Charred);
+
+    // Advance 15.0 s regrowth timer -> regrows cleanly to Normal and restores 15% slow!
+    let regrow_ticks = c.rules.elements.root_regrow_ticks;
+    steps(&mut s, regrow_ticks);
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+    let e_regrown = plant(&mut s, "shambler", "top:9,15");
+    assert_eq!(s.w.speed_permille(&c, s.enemy(e_regrown).unwrap(), false), 850, "regrown root restores 15% slow");
+}
+
+#[test]
+fn burning_enemy_and_tumidus_blast_ignite_roots_and_frost_earth_extinguish_them() {
+    let c = volcanic_roots_content();
+    let root_cell = at(&c, "top:9,15");
+
+    // 1. Burning enemy within 2.9 m ignites an un-immunized root on a spread step.
+    let mut s = quiet_wave5(&c);
+    place(&mut s, "warding", "top:8,15", 1);
+    let walker = plant(&mut s, "shambler", "top:9,16");
+    hold_still(&mut s);
+    let (i, mut ev) = (idx(&s, walker), Vec::new());
+    s.w.ignite(&c, i, 100, 120, &mut ev);
+    let ev = steps(&mut s, c.rules.elements.spread_ticks + 1);
+    assert!(ev.contains(&Event::RootIgnited(root_cell)), "burning enemy 2 m away ignites root: {ev:?}");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Burning);
+
+    // Frost/earth cover immediately extinguishes a burning root back to Normal.
+    let mut ev = Vec::new();
+    let until = s.tick() + c.rules.elements.wet_ticks;
+    s.w.cover(&c, root_cell, until, &mut ev);
+    assert_eq!(ev, vec![Event::RootExtinguished(root_cell)]);
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+
+    // 2. Tumidus blast (3.0 m radius) ignites roots in range.
+    let mut s = quiet_wave5(&c);
+    place(&mut s, "warding", "top:8,15", 1);
+    let bomb = plant(&mut s, "tumidus", "top:9,16");
+    hold_still(&mut s);
+    let (i, mut ev) = (idx(&s, bomb), Vec::new());
+    s.w.kill(&c, i, true, &mut ev);
+    s.w.run_bursts(&c, &mut ev);
+    assert!(ev.contains(&Event::RootIgnited(root_cell)), "Tumidus 3 m blast ignites root: {ev:?}");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Burning);
+
+    // Saxum heave covers the lane cell and immediately extinguishes the burning root.
+    let target = plant(&mut s, "shambler", "top:9,15");
+    hold_still_but_shove(&mut s);
+    let _ = target;
+    place(&mut s, "saxum", "top:10,15", 0);
+    let ev = steps(&mut s, 1);
+    assert!(ev.contains(&Event::RootExtinguished(root_cell)), "Saxum heave extinguishes burning root: {ev:?}");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+}
+
+#[test]
+fn sylva_immunizes_roots_extinguishes_on_place_and_upgrade_and_respects_furor() {
+    let c = volcanic_roots_content();
+    let mut s = quiet_wave5(&c);
+    place(&mut s, "warding", "top:8,15", 1);
+    let root_cell = at(&c, "top:9,15");
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+
+    // Ignite root first.
+    let mut ev = Vec::new();
+    s.w.splash_fire(&c, c.map.cell(root_cell).pos, 1_800, &mut ev);
+    assert_eq!(s.root_visual(root_cell), RootVisual::Burning);
+
+    // Placing Sylva within 4.5 m (top:10,15 is 2 m from top:9,15) immediately extinguishes to Immune!
+    ev.clear();
+    s.w.dust = 10_000;
+    s.apply(&Command::PlaceStone { cell: at(&c, "top:10,15"), stone: c.stone_kind("sylva").unwrap() }, &mut ev).unwrap();
+    assert!(ev.contains(&Event::RootExtinguished(root_cell)), "placing Sylva extinguishes burning root: {ev:?}");
+    assert!(s.is_root_immune(root_cell));
+    assert_eq!(s.root_visual(root_cell), RootVisual::Immune);
+
+    // Fire splash and Tumidus blast CANNOT ignite an immunized root!
+    ev.clear();
+    s.w.splash_fire(&c, c.map.cell(root_cell).pos, 2_500, &mut ev);
+    assert!(!ev.iter().any(|e| matches!(e, Event::RootIgnited(_))));
+    assert_eq!(s.root_visual(root_cell), RootVisual::Immune);
+
+    let bomb = plant(&mut s, "tumidus", "top:9,15");
+    let bi = idx(&s, bomb);
+    s.w.kill(&c, bi, true, &mut ev);
+    s.w.run_bursts(&c, &mut ev);
+    assert!(!ev.iter().any(|e| matches!(e, Event::RootIgnited(cell) if *cell == root_cell)));
+    assert_eq!(s.root_visual(root_cell), RootVisual::Immune);
+
+    // Immunized root still applies 15% slow, EXCEPT to enemies in Furor!
+    let foe = plant(&mut s, "shambler", "top:9,15");
+    assert_eq!(s.w.speed_permille(&c, s.enemy(foe).unwrap(), false), 850);
+    s.w.tick = s.w.hour_of(&c, 1).unwrap();
+    assert_eq!(s.w.speed_permille(&c, s.enemy(foe).unwrap(), false), 1000, "Furor ignores even immunized root slow");
+    s.w.tick = 0;
+
+    // Upgrading Sylva expands its ward radius (4.5 m -> 7.0 m), immediately extinguishing a burning
+    // root 6 m away (top:9,12, rooted by a tier II warding on top:8,12)!
+    place(&mut s, "warding", "top:8,12", 1);
+    let far_root = at(&c, "top:9,12");
+    assert!(s.is_rooted(far_root) && !s.is_root_immune(far_root), "6 m > tier I range 4.5 m");
+    ev.clear();
+    s.w.splash_fire(&c, c.map.cell(far_root).pos, 1_800, &mut ev);
+    assert_eq!(s.root_visual(far_root), RootVisual::Burning);
+    ev.clear();
+    s.apply(&Command::Upgrade { cell: at(&c, "top:10,15") }, &mut ev).unwrap();
+    assert!(ev.contains(&Event::RootExtinguished(far_root)), "upgrading Sylva extinguishes far burning root: {ev:?}");
+    assert_eq!(s.root_visual(far_root), RootVisual::Immune);
+
+    // Selling Sylva reverts root to Normal; selling the rooting stone clears burning roots cleanly.
+    ev.clear();
+    s.apply(&Command::Sell { cell: at(&c, "top:10,15") }, &mut ev).unwrap();
+    assert_eq!(s.root_visual(root_cell), RootVisual::Normal);
+    s.w.splash_fire(&c, c.map.cell(root_cell).pos, 1_800, &mut ev);
+    assert_eq!(s.root_visual(root_cell), RootVisual::Burning);
+    ev.clear();
+    s.apply(&Command::Sell { cell: at(&c, "top:8,15") }, &mut ev).unwrap();
+    assert!(ev.contains(&Event::RootExtinguished(root_cell)));
+    assert_eq!(s.root_visual(root_cell), RootVisual::None);
+}
+
+#[test]
+fn save_v4_round_trips_root_fire_and_reads_v3_proving_saves() {
+    let c = volcanic_roots_content();
+    let mut s = quiet_wave5(&c);
+    place(&mut s, "warding", "top:8,15", 1);
+    place(&mut s, "warding", "top:8,12", 1);
+    let burn_cell = at(&c, "top:9,15");
+    let char_cell = at(&c, "top:9,12");
+    let mut ev = Vec::new();
+    s.w.splash_fire(&c, c.map.cell(char_cell).pos, 1_800, &mut ev);
+    steps(&mut s, c.rules.elements.root_burn_ticks + 1);
+    assert_eq!(s.root_visual(char_cell), RootVisual::Charred);
+    ev.clear();
+    s.w.splash_fire(&c, c.map.cell(burn_cell).pos, 1_800, &mut ev);
+    assert_eq!(s.root_visual(burn_cell), RootVisual::Burning);
+
+    // Round-trip v4 with both Burning and Charred roots present.
+    let bytes = s.to_bytes();
+    assert_eq!(bytes[..4], STATE_VERSION.to_le_bytes());
+    let mut loaded = State::from_bytes(Arc::clone(&c), &bytes).expect("v4 loads");
+    assert_eq!(loaded.hash(), s.hash());
+    assert_eq!(loaded.to_bytes(), bytes, "canonical v4 bytes");
+    assert_eq!(loaded.root_visual(burn_cell), RootVisual::Burning);
+    assert_eq!(loaded.root_visual(char_cell), RootVisual::Charred);
+
+    // Both step identically through burn expiry and regrowth.
+    let mut orig = s.clone();
+    let (mut ea, mut eb) = (Vec::new(), Vec::new());
+    for t in 0..(c.rules.elements.root_burn_ticks + c.rules.elements.root_regrow_ticks + 30) {
+        ea.clear();
+        eb.clear();
+        orig.step_into(&[], &mut ea);
+        loaded.step_into(&[], &mut eb);
+        assert_eq!((orig.hash(), &ea), (loaded.hash(), &eb), "diverged at step {t}");
+    }
+    assert_eq!(loaded.root_visual(burn_cell), RootVisual::Normal);
+    assert_eq!(loaded.root_visual(char_cell), RootVisual::Normal);
+
+    // Corrupting v4: a Burning root on an unrooted cell is refused.
+    let mut bad = s.clone();
+    bad.w.root_fire.insert(at(&c, "top:4,19"), RootFire::Burning { until: bad.tick() + 50 });
+    assert_eq!(State::from_bytes(Arc::clone(&c), &bad.to_bytes()).unwrap_err().code, "bad_state");
+
+    // Backward-compatible v3 load on proving content (same layout as v4 when roots_burn == false).
+    let p = proving();
+    let ps = State::new(Arc::clone(&p), 7);
+    let mut v3_bytes = ps.to_bytes();
+    v3_bytes[..4].copy_from_slice(&3u32.to_le_bytes());
+    let from_v3 = State::from_bytes(Arc::clone(&p), &v3_bytes).expect("v3 proving save loads cleanly");
+    assert_eq!(from_v3.hash(), ps.hash());
+}

@@ -120,7 +120,91 @@ colour and roughness alone (procedural tier 1).
 | Point lights on screen | 16 maximum (engine limit); prefer emissive without lights |
 | Draw calls | under 300 per frame after instancing |
 
-## Decided (owner, 2026-10-22)
+## Map 2: Frozen Wasteland (6-face cube)
+
+**A wind-scoured glacial cube adrift in polar twilight; frost-faceted wards glow rune-cyan, undead ice-walkers burn grave-green, and lightning snaps crisp white-cyan over rimed stone.**
+
+### Colour families and neutrals (Map 2)
+
+The three gameplay families stay intact (`#3fe0d0` player cyan, `#9cff4f` enemy grave green, `#ff7a1f` fire warm — unused by Map 2's frost roster so no enemy or environment surface ever imitates fire). Neutrals shift to colder polar slate and deep glacier blue while staying low-saturation and darker than the glowing families so cyan and green remain legible at 40 m:
+
+| Role | Use | Colours (sRGB) |
+|---|---|---|
+| Glacial slab top | top-face fragments, bottom underside fragments | top `#6d7d8f`, bottom `#475566`, chalk `#e4edf5` |
+| Frozen cliff strata | 4 vertical ice-sheathed cliffs | strata `#3e4c5e` / `#4e6075`, fissure floor `#1f2836` |
+| Graveyard | frost-rimmed sanctuary centre | stone `#b8c4d0`, ice-rim `#90a8c0` |
+| Polar sky & mist | arctic dusk zenith, icy horizon, deep void | sky `#081324`, horizon `#253c56`, void `#040812` |
+| Key & ambient light | pale polar moon/sun (`35°` up), crisp blue-grey ambient | key `#dceaff` (0.70), ambient `#38506e` (1.55) |
+| Glacier accents | faceted ice cores on Frost stones & spires (non-emissive or low-emissive crystal) | `#9ad6e8`, deep glacier `#2d647c` |
+| Cross-edge paths | glowing rim guide chevrons (`Top↔Cliff`, `Cliff↔Bottom`) | rune cyan `#3fe0d0` (emissive 1.2) |
+
+### Shape language and roster (Map 2)
+
+- **Six frost stones + `wall_frost` (all chamfered crystal-and-slate monoliths, tier I–III progression visible via rune count, ice crowns, and floating T3 rings):**
+  - `frost_warding` (Glacial Ward): faceted ice-crystal obelisk.
+  - `frost_pillar` (Rime Pillar): frosted hexagonal monolith with an ice crown.
+  - `frost_obelisk` (Aurora Spire): tall crystalline anti-air needle.
+  - `gelu` (Gelu, Rime Stone): glacial prism chiller/freezer with angular frost ribs.
+  - `fulmen` (Fulmen, Storm Menhir): twin-horned lightning conductor (flashes strictly gated by the WCAG 2.3.1 Flash Governor).
+  - `ventus` (Ventus, Gale Cairn): sculpted wind-vane stone spiral.
+  - `wall_frost`: hewn glacial ice-block barrier (`<= 1,000` tris), knee-to-waist high.
+- **Four frost mobs (derived from `specula-exemplaria`, `300–800` tris; boss `<= 2,500` tris):**
+  - `frost_stalker` (quadruped wolf-derived): low, ice-maned climber and lane-jumper.
+  - `rime_husk` (skeleton-derived): broad rime-encrusted climber with grave-green eye sockets.
+  - `glacial_wyvern` (winged wyvern-derived): angular ice-winged flyer gliding above the rim.
+  - `frost_titan` (biped giant-derived Wave-10 boss): ~7.5 m ice-crowned colossus summoning `rime_husk`.
+- **Props (`has_grass: false`):** frost-dusted spruce pines (`frost_pine`), glacial ice spires (`glacial_spire`), frost crystal clusters (`frost_crystal`).
+
+---
+
+## Map 3: Volcanic Rift (6-face cube)
+
+**A cracked basalt caldera floating over ash and dull crimson mist; obsidian-and-basalt wards carve dark silhouettes, `Rogus` and `Tumidus` blaze warm fire-orange, and `Sylva`'s cyan-veined emerald roots shine unmistakable inside the firestorm.**
+
+### Colour families and neutrals (Map 3)
+
+Volcanic stone stays dark, desaturated charcoal-basalt (`< 18%` saturation) so warm fire (`#ff7a1f` / `#ffd27a`) belongs strictly to active gameplay heat (`Rogus`, burning grass/roots, `Tumidus` core, magma vents kept muted below fire emissive) while player rune cyan (`#3fe0d0`) and enemy grave green (`#9cff4f`) cut cleanly through the ash haze:
+
+| Role | Use | Colours (sRGB) |
+|---|---|---|
+| Basalt slab | top-face fragments, bottom underside fragments | top `#423e3d`, bottom `#2b2726`, chalk `#b8a99a` |
+| Caldera cliffs | 4 dark hexagonal-basalt cliff faces | strata `#2d2827` / `#383230`, fissure floor `#1b1818` |
+| Graveyard | ash-dusted sanctuary slabs | stone `#7a7470`, rim `#5e5854` |
+| Volcanic sky & mist | smoke-dark zenith, warm ash horizon, soot void | sky `#160d0c`, horizon `#3d2620`, void `#0a0606` |
+| Key & ambient light | smoky amber-pale rift light (`28°` up), cool-charcoal fill | key `#e8cdb8` (0.65), ambient `#3b3033` (1.45) |
+| Wave-5 roots (4 states) | normal, `Sylva`-immunized, burning, charred soot | normal `#5a4632`; **immune veins `#3fe0d0` over emerald bark `#2a8f7a`**; burning `#ff7a1f`; charred `#1e1c1b` |
+
+### Immunized-root readability rule (Closed Decision B)
+
+When `roots_burn` is enabled, a player must tell all four root states apart at 40 m and under every colorblind filter in `vision.json`:
+
+1. **Normal root (`#5a4632`):** matte earthy brown bark, non-emissive.
+2. **`Sylva`-immunized root (`#3fe0d0` rune veins over `#2a8f7a` living emerald bark):** player-cyan emissive veins (`emissive 1.6`) tracing along the root strands — reads immediately as player magic by both hue and luminance.
+3. **Burning root (`#ff7a1f` flame + embers):** bright warm flame-orange emissive + animated embers/smoke; signals lost slow and ground-ignition hazard.
+4. **Charred soot (`#1e1c1b`):** flat near-black burnt stubble until regrowth completes (`15 s`).
+
+### Shape language and roster (Map 3)
+
+- **Seven volcanic stones + `wall_volcanic` (angular hexagonal basalt columns & iron-bound rims, tier I–III progression):**
+  - `volcanic_warding` (Basalt Ward): jagged obsidian-column bolt spire.
+  - `volcanic_brazier` (Caldera Cairn): molten basalt splash bowl.
+  - `volcanic_obelisk` (Cinder Spire): forked volcanic anti-air spire.
+  - `rogus` (Rogus, Pyre Stone): slotted iron-and-basalt flame kiln.
+  - `saxum` (Saxum, Heaving Stone): tiered seismic basalt plinth raising temporary rubble with screen-space health bars.
+  - `ventus` (Ventus, Gale Cairn): sculpted wind-vane stone spiral fanning flames 1.6× downwind.
+  - `sylva` (Sylva, Verdant Ward): living-stone sanctuary monolith wreathed in cyan-veined emerald roots and a glowing rune halo.
+  - `wall_volcanic`: jagged basalt-and-slag barricade (`<= 1,000` tris).
+- **Five volcanic mobs (derived from `specula-exemplaria`, `300–800` tris; boss `<= 2,500` tris):**
+  - `cinder_hound` (quadruped-derived): lean scorched ember lane-jumper and climber.
+  - `ash_crawler` (arthropod-derived): 6-legged basalt-shelled cliff and underside climber.
+  - `tumidus` (biped-derived sapper): unmistakably bloated silhouette with glowing magma belly cracks (`3.0 m` blast radius).
+  - `ember_wyvern` (winged dragon-derived): jagged horned volcanic flyer.
+  - `obsidian_colossus` (biped giant-derived Wave-10 boss): ~8 m magma-seamed obsidian titan summoning `ash_crawler`.
+- **Props:** scorched dead snags (`volcanic_snag`), basalt arches (`basalt_arch`), muted magma vents (`magma_vent`).
+
+---
+
+## Decided (owner, 2026-10-22 & 2026-12-13)
 
 - **Night:** readable moonlight. Fire and runes carry the mood, and enemies must always be visible.
 - **The setting:** the floating slab over mist, made stylish.
@@ -129,8 +213,7 @@ colour and roughness alone (procedural tier 1).
 - **Moss:** may exceed the saturation rule on map 1, and real grass blades should replace flat green patches.
 - **The fence:** iron.
 - **Fonts:** open licence (SIL OFL).
-- **Maps for v1.0:** map 1 is the dark graveyard; map 2 is a frozen wasteland with unique mobs and frost versions
-  of the towers; map 3 is volcanic, a mix of light and fire. Each map gets a style section of its own when it's
-  built.
+- **Maps for v1.0:** map 1 is the dark graveyard (preserved untouched); map 2 is a 6-face frozen wasteland with unique mobs and frost versions
+  of the towers; map 3 is a 6-face volcanic rift with `Tumidus` (`3.0 m` blast, Decision A), burning Wave-5 roots, and `Sylva` fire-immunizing cyan-veined roots (Decision B). Full multi-map schema: [docs/design/SEPULCRA_MAPS.md](../../docs/design/SEPULCRA_MAPS.md).
 
 Anything still undecided is in [HANDOFF.md](../../HANDOFF.md#open-owner-decisions).

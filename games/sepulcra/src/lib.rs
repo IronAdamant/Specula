@@ -35,10 +35,12 @@ pub mod path;
 pub mod props;
 pub mod script;
 pub mod sim;
+pub mod theme;
 
-pub use content::{Content, EnemyKind, StoneKind};
+pub use content::{Content, EnemyKind, MapCatalog, MapEntry, StoneKind};
 pub use error::{DataError, ErrorCode};
 pub use fixed::{Pos, TICK_HZ};
 pub use map::{CellId, CellKind, Face, Map};
 pub use script::{run, Player, RunReport, Script};
-pub use sim::{step, Command, Enemy, Event, Motion, Outcome, Projectile, Rejection, RubbleStand, State};
+pub use sim::{step, Command, Enemy, Event, Motion, Outcome, Projectile, Rejection, RootVisual, RubbleStand, State};
+pub use theme::BiomeTheme;

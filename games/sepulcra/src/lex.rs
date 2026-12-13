@@ -192,6 +192,7 @@ fn face_index(f: Face) -> i64 {
         Face::East => 2,
         Face::South => 3,
         Face::West => 4,
+        Face::Bottom => 5,
     }
 }
 
