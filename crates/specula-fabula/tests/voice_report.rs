@@ -287,3 +287,25 @@ fn voice_pack_validate_prioritizes_bad_audio_path_over_100_missing_warnings() {
     assert_eq!(probs[0].code, "bad_audio_path");
     assert_eq!(probs[0].at, "lines.story.zzz_evil");
 }
+
+#[test]
+fn bogus_speaker_voice_preset_warns_and_is_not_counted_as_babble_and_unknown_effect_lists_valid() {
+    let bogus_story = VOICE_STORY.replace(r#""voice": "gruff""#, r#""voice": "bogus_fake_voice_xyz""#);
+    let story = Story::parse("assets/story/main.json", &bogus_story).unwrap();
+    let probs = story.validate("assets/story/main.json");
+    assert!(
+        probs.iter().any(|p| p.code == "unknown_voice_preset" && p.at == "speakers.warden.voice"),
+        "{probs:?}"
+    );
+    let speech = evaluate_project_speech("en", &[&story], &[], None, &[]);
+    assert_eq!(speech.mode, SpeechMode::CaptionsOnly);
+    assert_eq!((speech.babble_count, speech.captions_only_count()), (0, 2));
+
+    let bad_eff = VOICE_STORY.replace(
+        r#""ending": true"#,
+        r#""on_enter": [{"make_soup": ["x", 1]}], "ending": true"#,
+    );
+    let errs = Story::parse("assets/story/main.json", &bad_eff).unwrap_err();
+    let unk = errs.iter().find(|p| p.code == "unknown_effect").expect("unknown_effect");
+    assert!(unk.message.contains("rep_add") && unk.message.contains("flag_set") && unk.message.contains("xp_add"), "{}", unk.message);
+}

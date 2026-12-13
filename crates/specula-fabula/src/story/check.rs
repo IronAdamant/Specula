@@ -77,6 +77,26 @@ impl<'a> Validator<'a> {
             }
         }
 
+        for (sp_id, sp) in &self.story.speakers {
+            if let Some(voice) = &sp.voice {
+                if !crate::voice::is_builtin_voice_preset(voice) {
+                    self.problems.push(
+                        Problem::warning(
+                            self.file,
+                            "unknown_voice_preset",
+                            &format!("speakers.{sp_id}.voice"),
+                            format!(
+                                "speaker \"{sp_id}\" names unknown babble voice preset \"{voice}\"; runtime babble will stay silent unless a custom VoiceProvider handles it (built-in presets: {}; timbres: {})",
+                                crate::voice::BUILTIN_VOICE_PRESETS.join(", "),
+                                crate::voice::BUILTIN_VOICE_TIMBRES.join(", "),
+                            ),
+                        )
+                        .with_hint("Use a built-in babble preset or timbre shorthand, or omit \"voice\" for captions-only."),
+                    );
+                }
+            }
+        }
+
         for (beat_id, beat) in &self.story.beats {
             self.validate_beat(beat_id, beat);
         }

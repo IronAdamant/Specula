@@ -482,7 +482,7 @@ pub fn definitions() -> Vec<specula_protocol::ToolDef> {
     vec![specula_protocol::ToolDef {
         name: "project_upload".into(),
         description: format!(
-            "Writes a binary project file: a PNG image (under a folder named {}), a GLB/glTF model (under models/), or WAV or Ogg Vorbis audio (under audio/, sounds/ or music/) in the assets mount, up to 32 MiB. \
+            "Writes a binary project file: a PNG image (under a folder named {}), a GLB/glTF model (under models/), or WAV or Ogg Vorbis audio (under audio/, sounds/, music/ or voices/) in the assets mount, up to 32 MiB. \
              Small files in one call: {{path, data (base64)}}. Larger ones in chunks: start with {{path, bytes, crc32}} (the whole file's size and CRC-32), send {{upload, offset, data}} chunks of up to {} bytes \
              (1 MiB suggested; chunk_crc32 checks each), then {{upload, commit: true}}. An interrupted upload resumes: {{upload}} answers next_offset. \
              Before anything changes the file is checked by kind (a PNG decodes, a WAV parses, an .ogg decodes whole as Vorbis, a model imports as model_build would import it) and its CRC-32 must match. \

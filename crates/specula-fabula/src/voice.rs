@@ -267,6 +267,25 @@ pub fn locale_matches(pack_locale: &str, want: &str) -> bool {
     locale_specificity(pack_locale, want).is_some()
 }
 
+/// Built-in babble voice preset names supported by `specula-audio`.
+pub const BUILTIN_VOICE_PRESETS: &[&str] = &[
+    "warm_alto",
+    "gruff_baritone",
+    "bright_tenor",
+    "nasal_trickster",
+    "airy_soprano",
+    "robotic_drone",
+    "creature_growl",
+];
+
+/// Built-in babble timbre shorthands supported by `specula-audio`.
+pub const BUILTIN_VOICE_TIMBRES: &[&str] = &["warm", "bright", "nasal", "gruff", "airy", "robotic", "creature"];
+
+/// Returns `true` if `name` is a built-in babble voice preset or timbre shorthand.
+pub fn is_builtin_voice_preset(name: &str) -> bool {
+    BUILTIN_VOICE_PRESETS.contains(&name) || BUILTIN_VOICE_TIMBRES.contains(&name)
+}
+
 /// Collects deduplicated `(line_key, has_babble_profile)` entries in deterministic sorted order
 /// across all project stories plus optional external dialogue lines and speaker babble profiles.
 pub fn collect_story_speech_lines(
@@ -277,7 +296,7 @@ pub fn collect_story_speech_lines(
     let mut merged: BTreeMap<String, bool> = BTreeMap::new();
     for story in stories {
         for (line_key, speaker_id) in story.line_keys() {
-            let speaker_has_voice = story.speakers.get(&speaker_id).is_some_and(|sp| sp.voice.is_some());
+            let speaker_has_voice = story.speakers.get(&speaker_id).is_some_and(|sp| sp.voice.as_deref().is_some_and(is_builtin_voice_preset));
             let ext_has_babble = babble_speakers.is_some_and(|set| set.contains(&speaker_id));
             let has_babble = speaker_has_voice || ext_has_babble;
             merged.entry(line_key).and_modify(|b| *b |= has_babble).or_insert(has_babble);

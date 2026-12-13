@@ -241,11 +241,15 @@ impl BabbleProfile {
         }
         if let Some(v) = doc.get("timbre") {
             let s = v.as_str().ok_or_else(|| AudioError::at(ErrorCode::WrongType, "timbre", "expected a timbre name"))?;
-            p.timbre = BabbleTimbre::from_name(s).ok_or_else(|| AudioError::at(ErrorCode::UnknownName, "timbre", format!("unknown timbre `{s}`")))?;
+            let valid: Vec<&str> = BabbleTimbre::ALL.iter().map(|t| t.as_str()).collect();
+            p.timbre = BabbleTimbre::from_name(s)
+                .ok_or_else(|| AudioError::at(ErrorCode::UnknownName, "timbre", format!("unknown timbre `{s}` (valid: {})", valid.join(", "))))?;
         }
         if let Some(v) = doc.get("mood") {
             let s = v.as_str().ok_or_else(|| AudioError::at(ErrorCode::WrongType, "mood", "expected a mood name"))?;
-            p.mood = BabbleMood::from_name(s).ok_or_else(|| AudioError::at(ErrorCode::UnknownName, "mood", format!("unknown mood `{s}`")))?;
+            let valid: Vec<&str> = BabbleMood::ALL.iter().map(|m| m.as_str()).collect();
+            p.mood = BabbleMood::from_name(s)
+                .ok_or_else(|| AudioError::at(ErrorCode::UnknownName, "mood", format!("unknown mood `{s}` (valid: {})", valid.join(", "))))?;
         }
         p.validate()?;
         Ok(p)

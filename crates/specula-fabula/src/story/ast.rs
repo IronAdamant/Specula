@@ -196,6 +196,9 @@ impl Effect {
     }
 }
 
+const VALID_GUARDS: &str = "flag, var, beat_visited, quest, has_item, rep, rep_tier, level, stat, perk, all, any, not";
+const VALID_EFFECTS: &str = "flag_set, flag_clear, var_set, var_add, quest_start, quest_signal, dialogue, give, take, learn, rep_add, rep_set, xp_add, perk_unlock, emit, timeline, music_mood";
+
 pub(crate) fn parse_cond(file: &str, at: &str, v: &Json, depth: usize, budget: &mut usize) -> Result<Cond, Box<Problem>> {
     if depth > MAX_COND_DEPTH {
         return Err(Box::new(Problem::error(file, "cond_too_deep", at, format!("guard condition nests deeper than {MAX_COND_DEPTH} levels"))));
@@ -273,7 +276,7 @@ pub(crate) fn parse_cond(file: &str, at: &str, v: &Json, depth: usize, budget: &
             Ok(if key == "all" { Cond::All(parts) } else { Cond::Any(parts) })
         }
         "not" => Ok(Cond::Not(Box::new(parse_cond(file, &key_at, arg, depth + 1, budget)?))),
-        other => Err(Box::new(Problem::error(file, "unknown_guard", &key_at, format!("unknown guard condition \"{other}\"")))),
+        other => Err(Box::new(Problem::error(file, "unknown_guard", &key_at, format!("unknown guard condition \"{other}\" (valid guards: {VALID_GUARDS})")))),
     }
 }
 
@@ -296,7 +299,7 @@ pub(crate) fn parse_effects(file: &str, v: Option<&Json>, at: &str, problems: &m
 
 fn parse_effect(file: &str, at: &str, v: &Json) -> Result<Effect, Box<Problem>> {
     let Some(pairs) = v.as_object().filter(|o| o.len() == 1) else {
-        return Err(Box::new(Problem::error(file, "bad_effect", at, "each effect must be a single-key JSON object")));
+        return Err(Box::new(Problem::error(file, "bad_effect", at, format!("each effect must be a single-key JSON object (valid effects: {VALID_EFFECTS})"))));
     };
     let (key, arg) = &pairs[0];
     let key_at = join_path(at, key);
@@ -354,7 +357,7 @@ fn parse_effect(file: &str, at: &str, v: &Json) -> Result<Effect, Box<Problem>> 
                 .ok_or_else(|| Box::new(Problem::error(file, "bad_mood", &key_at, "\"music_mood\" must match [a-z][a-z0-9_]{0,31}")))?;
             Ok(Effect::MusicMood(mood.to_owned()))
         }
-        other => Err(Box::new(Problem::error(file, "unknown_effect", &key_at, format!("unknown story effect \"{other}\"")))),
+        other => Err(Box::new(Problem::error(file, "unknown_effect", &key_at, format!("unknown story effect \"{other}\" (valid effects: {VALID_EFFECTS})")))),
     }
 }
 

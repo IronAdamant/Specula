@@ -361,7 +361,28 @@ fn evaluate_voice_snapshot(
     let mut extra_problems: Vec<Problem> = Vec::new();
     for (file, text) in stories.iter().take(MAX_STORY_FILES) {
         match Story::parse(file, text) {
-            Ok(s) => parsed_stories.push(s),
+            Ok(s) => {
+                for (sp_id, sp) in &s.speakers {
+                    if let Some(voice) = &sp.voice {
+                        if crate::audio_service::resolve_babble_profile(voice).is_none() {
+                            extra_problems.push(
+                                Problem::warning(
+                                    file,
+                                    "unknown_voice_preset",
+                                    &format!("speakers.{sp_id}.voice"),
+                                    format!(
+                                        "speaker \"{sp_id}\" names unknown babble voice preset \"{voice}\"; runtime babble will stay silent unless a custom VoiceProvider handles it (built-in presets: {}; timbres: {})",
+                                        specula_fabula::voice::BUILTIN_VOICE_PRESETS.join(", "),
+                                        specula_fabula::voice::BUILTIN_VOICE_TIMBRES.join(", "),
+                                    ),
+                                )
+                                .with_hint("Use a built-in babble preset or timbre shorthand, or omit \"voice\" for captions-only."),
+                            );
+                        }
+                    }
+                }
+                parsed_stories.push(s);
+            }
             Err(ps) => extra_problems.extend(ps),
         }
     }
@@ -386,12 +407,14 @@ fn evaluate_voice_snapshot(
         }
     }
 
-    let dialogue_lines = collect_dialogue_lines(extra_jsons);
+    let dialogue_lines = collect_dialogue_lines(extra_jsons, &mut extra_problems);
     let story_refs: Vec<&Story> = parsed_stories.iter().collect();
     let pack_refs: Vec<(&VoicePack, &BTreeSet<String>)> = parsed_packs.iter().map(|(p, set)| (p, set)).collect();
     let mut report = evaluate_project_speech(locale, &story_refs, &dialogue_lines, None, &pack_refs);
     report.problems.extend(extra_problems);
     report.problems.sort_by_key(|p| p.severity);
+    let mut seen_problems = BTreeSet::new();
+    report.problems.retain(|p| seen_problems.insert((p.file.clone(), p.code.clone(), p.at.clone())));
     report.problems.truncate(specula_fabula::voice::MAX_REPORT_PROBLEMS);
     report
 }
@@ -518,8 +541,9 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
         return Err(("silent_voice_file", "voice audio file is silent (peak < -80 dBFS) and cannot count as voiced".to_owned()));
     }
     let m = specula_audio::analysis::analyze(&samples, channels, rate);
-    if m.lufs.is_finite() && m.lufs <= SILENCE_LUFS {
-        return Err(("silent_voice_file", format!("voice audio file measures {:.1} LUFS (<= {SILENCE_LUFS:.0} LUFS silence floor)", m.lufs)));
+    if !m.lufs.is_finite() || m.lufs <= SILENCE_LUFS {
+        let detail = if m.lufs.is_finite() { format!("{:.1} LUFS", m.lufs) } else { "below -70 LUFS (silent)".to_owned() };
+        return Err(("silent_voice_file", format!("voice audio file measures {detail} (<= {SILENCE_LUFS:.0} LUFS silence floor)")));
     }
     Ok(())
 }
@@ -527,7 +551,7 @@ fn verify_voice_bytes(kind: FileKind, bytes: &[u8]) -> Result<(), (&'static str,
 /// Extracts optional spoken dialogue lines (`(line_key, has_babble)`) from project dialogue JSON
 /// files (`assets/dialogue/*.json`, `assets/dialogues/*.json`, `dialogue.json`, or
 /// `specula.colloquium.v1` documents with `"graphs"`), if present.
-fn collect_dialogue_lines(extra_jsons: &[(String, Arc<str>)]) -> Vec<(String, bool)> {
+fn collect_dialogue_lines(extra_jsons: &[(String, Arc<str>)], problems: &mut Vec<Problem>) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for (path, text) in extra_jsons {
         let rel = path.strip_prefix("assets/").unwrap_or(path);
@@ -541,38 +565,83 @@ fn collect_dialogue_lines(extra_jsons: &[(String, Arc<str>)]) -> Vec<(String, bo
         let mut speaker_has_voice = BTreeSet::new();
         if let Some(speakers) = doc.get("speakers").and_then(Json::as_object) {
             for (id, entry) in speakers {
-                if entry.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) {
-                    speaker_has_voice.insert(id.clone());
+                if let Some(v) = entry.get("voice").and_then(Json::as_str).filter(|v| !v.is_empty()) {
+                    if crate::audio_service::resolve_babble_profile(v).is_some() {
+                        speaker_has_voice.insert(id.clone());
+                    } else {
+                        problems.push(Problem::warning(
+                            path,
+                            "unknown_voice_preset",
+                            &format!("speakers.{id}.voice"),
+                            format!(
+                                "dialogue speaker \"{id}\" names unknown babble voice preset \"{v}\" (built-in presets: {}; timbres: {})",
+                                specula_fabula::voice::BUILTIN_VOICE_PRESETS.join(", "),
+                                specula_fabula::voice::BUILTIN_VOICE_TIMBRES.join(", "),
+                            ),
+                        ));
+                    }
                 }
             }
         }
         if let Some(graphs) = doc.get("graphs").and_then(Json::as_object) {
             for (_, graph) in graphs.iter().take(64) {
-                collect_container_nodes(graph, &speaker_has_voice, &mut out);
+                collect_container_nodes(path, graph, &speaker_has_voice, &mut out, problems);
             }
         }
-        collect_container_nodes(&doc, &speaker_has_voice, &mut out);
+        collect_container_nodes(path, &doc, &speaker_has_voice, &mut out, problems);
     }
     out
 }
 
-fn collect_container_nodes(container: &Json, speaker_has_voice: &BTreeSet<String>, out: &mut Vec<(String, bool)>) {
+fn collect_container_nodes(
+    file: &str,
+    container: &Json,
+    speaker_has_voice: &BTreeSet<String>,
+    out: &mut Vec<(String, bool)>,
+    problems: &mut Vec<Problem>,
+) {
     for key in ["nodes", "lines", "beats"] {
         if let Some(obj) = container.get(key).and_then(Json::as_object) {
             for (_, node) in obj.iter().take(256) {
-                collect_node_lines(node, speaker_has_voice, out);
+                collect_node_lines(file, node, speaker_has_voice, out, problems);
             }
         } else if let Some(arr) = container.get(key).and_then(Json::as_array) {
             for node in arr.iter().take(256) {
-                collect_node_lines(node, speaker_has_voice, out);
+                collect_node_lines(file, node, speaker_has_voice, out, problems);
             }
         }
     }
 }
 
-fn collect_node_lines(node: &Json, speaker_has_voice: &BTreeSet<String>, out: &mut Vec<(String, bool)>) {
+fn voice_resolves(file: &str, at: &str, voice: Option<&str>, problems: &mut Vec<Problem>) -> bool {
+    let Some(v) = voice.filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if crate::audio_service::resolve_babble_profile(v).is_some() {
+        true
+    } else {
+        problems.push(Problem::warning(
+            file,
+            "unknown_voice_preset",
+            at,
+            format!(
+                "unknown babble voice preset \"{v}\" (built-in presets: {}; timbres: {})",
+                specula_fabula::voice::BUILTIN_VOICE_PRESETS.join(", "),
+                specula_fabula::voice::BUILTIN_VOICE_TIMBRES.join(", "),
+            ),
+        ));
+        false
+    }
+}
+
+fn collect_node_lines(
+    file: &str,
+    node: &Json,
+    speaker_has_voice: &BTreeSet<String>,
+    out: &mut Vec<(String, bool)>,
+    problems: &mut Vec<Problem>,
+) {
     let sp = node.get("speaker").and_then(Json::as_str);
-    let node_voice = node.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) || sp.is_some_and(|id| speaker_has_voice.contains(id));
     // Prefer `line_id` (specula.colloquium.v1), then `line.key`, then top-level `key`.
     let primary_key = node
         .get("line_id")
@@ -587,6 +656,8 @@ fn collect_node_lines(node: &Json, speaker_has_voice: &BTreeSet<String>, out: &m
         })
         .or_else(|| node.get("key").and_then(Json::as_str).filter(|k| specula_fabula::report::valid_key(k)));
     if let Some(k) = primary_key {
+        let node_voice = voice_resolves(file, &format!("lines.{k}.voice"), node.get("voice").and_then(Json::as_str), problems)
+            || sp.is_some_and(|id| speaker_has_voice.contains(id));
         out.push((k.to_owned(), node_voice));
     }
     if let Some(lines) = node.get("lines").and_then(Json::as_array) {
@@ -598,7 +669,8 @@ fn collect_node_lines(node: &Json, speaker_has_voice: &BTreeSet<String>, out: &m
                 .or_else(|| item.get("key").and_then(Json::as_str).filter(|k| specula_fabula::report::valid_key(k)));
             if let Some(k) = k {
                 let line_sp = item.get("speaker").and_then(Json::as_str).or(sp);
-                let has_b = item.get("voice").and_then(Json::as_str).is_some_and(|v| !v.is_empty()) || line_sp.is_some_and(|id| speaker_has_voice.contains(id));
+                let has_b = voice_resolves(file, &format!("lines.{k}.voice"), item.get("voice").and_then(Json::as_str), problems)
+                    || line_sp.is_some_and(|id| speaker_has_voice.contains(id));
                 out.push((k.to_owned(), has_b));
             }
         }
@@ -976,7 +1048,9 @@ mod tests {
         let extra = vec![("modules/colloquium/dialogue.json".to_owned(), Arc::from(colloquium))];
         let refs = collect_external_refs(&[], &extra);
         assert!(refs.dialogues.as_ref().is_some_and(|d| d.contains("warden_council")), "{refs:?}");
-        let lines = collect_dialogue_lines(&extra);
+        let mut diag_problems = Vec::new();
+        let lines = collect_dialogue_lines(&extra, &mut diag_problems);
+        assert!(diag_problems.is_empty(), "{diag_problems:?}");
         assert!(lines.contains(&("council.open.01".to_owned(), true)), "{lines:?}");
         assert!(!lines.iter().any(|(k, _)| k == "council.fallback"), "line_id takes precedence over line.key: {lines:?}");
         assert!(lines.contains(&("council.close.01".to_owned(), true)), "{lines:?}");
@@ -1054,6 +1128,100 @@ mod tests {
         assert!(verified.problems.iter().any(|p| p.code == "corrupt_voice_file"), "{:?}", verified.problems);
         assert!(verified.problems.iter().any(|p| p.code == "silent_voice_file"), "{:?}", verified.problems);
         assert_eq!(j.get("missing_lines").and_then(Json::as_array).map(<[Json]>::len), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_status_blocks_spike_spoof_bogus_voice_presets_and_dedups_missing_warnings() {
+        // 1. Parity between specula-fabula's built-in voice preset list and specula-audio's resolver.
+        for name in specula_fabula::voice::BUILTIN_VOICE_PRESETS.iter().chain(specula_fabula::voice::BUILTIN_VOICE_TIMBRES) {
+            assert!(crate::audio_service::resolve_babble_profile(name).is_some(), "missing resolver for {name}");
+            assert!(specula_fabula::voice::is_builtin_voice_preset(name));
+        }
+        assert!(!specula_fabula::voice::is_builtin_voice_preset("bogus_fake_voice_xyz"));
+        assert!(crate::audio_service::resolve_babble_profile("bogus_fake_voice_xyz").is_none());
+
+        // 2. 1-sample spike in zeros (peak >= 1e-4, integrated LUFS = -inf) cannot pass as voiced.
+        let mut spike_samples = vec![0.0f32; 48_000];
+        spike_samples[1000] = 0.0005;
+        let spike_wav = specula_audio::wav::encode(&spike_samples, 1, 48_000, specula_audio::wav::WavFormat::Pcm16).unwrap();
+        let spike_err = verify_voice_bytes(FileKind::Wav, &spike_wav).unwrap_err();
+        assert_eq!(spike_err.0, "silent_voice_file", "{spike_err:?}");
+
+        let story = r#"{
+          "format": "specula.story.v1",
+          "id": "honesty",
+          "title": { "key": "story.h.title", "text": "Honesty" },
+          "start": "s1",
+          "speakers": {
+            "fake_sp": { "name": { "key": "sp.fake", "text": "Fake" }, "voice": "bogus_fake_voice_xyz" }
+          },
+          "beats": {
+            "s1": {
+              "speaker": "fake_sp",
+              "lines": [
+                { "key": "story.h.spike", "text": "Spike line." },
+                { "key": "story.h.missing", "text": "Missing line." }
+              ],
+              "ending": true
+            }
+          }
+        }"#;
+        let pack = r#"{
+          "format": "specula.voice_pack.v1",
+          "id": "en_studio",
+          "locale": "en",
+          "licence": "CC0",
+          "lines": {
+            "story.h.spike": "spike.wav",
+            "story.h.missing": "missing_fake.wav",
+            "story.h.unreferenced": "unreferenced_missing.wav"
+          }
+        }"#;
+        let (dir, store) = temp_store("voice-spike-and-preset");
+        let spike_id = store.put(&spike_wav).unwrap();
+        let entries = vec![("assets/voices/en_studio/spike.wav".into(), FileKind::Wav, Arc::from(crate::blobs::pointer(spike_id, spike_wav.len() as u64)))];
+
+        // story_check flags unknown_voice_preset warning on bogus speaker voice.
+        let story_rep = check_story_snapshot(
+            &[("assets/story/honesty.json".into(), Arc::from(story))],
+            None,
+            None,
+            &[("assets/voices/en_studio/pack.json".into(), Arc::from(pack))],
+            &entries,
+            Some(&store),
+            true,
+            &[],
+            &[],
+        );
+        assert!(
+            story_rep.problems.iter().any(|p| p.code == "unknown_voice_preset" && p.at == "speakers.fake_sp.voice"),
+            "{:?}",
+            story_rep.problems
+        );
+
+        // voice_status rejects spike WAV, refuses to count bogus preset as babble (captions_only!),
+        // and emits missing_voice_file exactly ONCE per missing key (keeping unreferenced warning too).
+        let rep = evaluate_voice_snapshot(
+            "en",
+            &[("assets/story/honesty.json".into(), Arc::from(story))],
+            &[("assets/voices/en_studio/pack.json".into(), Arc::from(pack))],
+            &entries,
+            Some(&store),
+            &[],
+        );
+        assert_eq!(rep.mode, specula_fabula::SpeechMode::CaptionsOnly, "{rep:?}");
+        assert_eq!((rep.voiced_count, rep.babble_count, rep.captions_only_count()), (0, 0, 2), "{rep:?}");
+        assert!(rep.problems.iter().any(|p| p.code == "silent_voice_file"), "{:?}", rep.problems);
+        assert!(
+            rep.problems.iter().any(|p| p.code == "unknown_voice_preset" && p.at == "speakers.fake_sp.voice"),
+            "{:?}",
+            rep.problems
+        );
+        let missing_ref = rep.problems.iter().filter(|p| p.code == "missing_voice_file" && p.at == "lines.story.h.missing").count();
+        let missing_unref = rep.problems.iter().filter(|p| p.code == "missing_voice_file" && p.at == "lines.story.h.unreferenced").count();
+        assert_eq!(missing_ref, 1, "referenced missing WAV must emit exactly 1 warning: {:?}", rep.problems);
+        assert_eq!(missing_unref, 1, "unreferenced missing WAV must still be reported once: {:?}", rep.problems);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

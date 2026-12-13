@@ -347,13 +347,22 @@ fn render_babble(spec: &Json, max_s: f64) -> Result<Rendered, String> {
     let text = string_arg(spec, "text")?.filter(|t| !t.trim().is_empty()).ok_or("'babble.text' must be a non-empty string")?;
     let profile = match spec.get("profile").filter(|v| !v.is_null()) {
         None => BabbleProfile::default(),
-        Some(Json::Str(name)) => audio_service::resolve_babble_profile(name).ok_or_else(|| format!("unknown babble preset/timbre '{name}'"))?,
+        Some(Json::Str(name)) => audio_service::resolve_babble_profile(name).ok_or_else(|| {
+            format!(
+                "'babble.profile': unknown babble preset/timbre \"{name}\" (presets: {}; timbres: {})",
+                specula_fabula::voice::BUILTIN_VOICE_PRESETS.join(", "),
+                specula_fabula::voice::BUILTIN_VOICE_TIMBRES.join(", "),
+            )
+        })?,
         Some(obj @ Json::Obj(_)) => BabbleProfile::from_json(obj).map_err(|e| format!("'babble.profile': {e}"))?,
         Some(_) => return Err("'babble.profile' must be a preset name string or profile object".into()),
     };
     let manner = match string_arg(spec, "manner")? {
         None => Manner::Neutral,
-        Some(m) => Manner::from_story_manner(m).ok_or_else(|| format!("unknown babble manner '{m}'"))?,
+        Some(m) => Manner::from_story_manner(m).ok_or_else(|| {
+            let manners: Vec<&str> = Manner::ALL.iter().map(|x| x.as_str()).collect();
+            format!("'babble.manner': unknown babble manner \"{m}\" (valid: {}, shout, happy, warm, cold, mysterious)", manners.join(", "))
+        })?,
     };
     let lip_flap_fps = int_arg(spec, "lip_flap_fps", babble::MIN_LIP_FLAP_FPS as u64, babble::MAX_LIP_FLAP_FPS as u64)?.unwrap_or(babble::DEFAULT_LIP_FLAP_FPS as u64) as u32;
     let opts = BabbleOptions { sample_rate: babble::DEFAULT_SAMPLE_RATE, max_duration_s: (max_s as f32).min(babble::MAX_BABBLE_S), lip_flap_fps };
@@ -611,6 +620,15 @@ mod tests {
         let m = analysis::analyze(&r.samples, r.channels, r.rate);
         assert!(m.lufs.is_finite() && m.lufs > -30.0 && m.lufs < -10.0, "babble LUFS out of expected range: {}", m.lufs);
         assert!(render_babble(&Json::parse(r#"{"text": ""}"#).unwrap(), 10.0).is_err());
-        assert!(render_babble(&Json::parse(r#"{"text": "hi", "profile": "nope"}"#).unwrap(), 10.0).is_err());
+        let bad_preset = render_babble(&Json::parse(r#"{"text": "hi", "profile": "not_a_real_preset"}"#).unwrap(), 10.0).err().unwrap();
+        let bad_preset_err = crate::tools::argument_error(&bad_preset);
+        assert_eq!(bad_preset_err.get("field"), Some(&Json::from("babble.profile")), "{bad_preset_err}");
+        assert!(bad_preset.contains("gruff_baritone") && bad_preset.contains("warm"), "{bad_preset}");
+        let bad_mood = render_babble(&Json::parse(r#"{"text": "hi", "profile": {"mood": "grave"}}"#).unwrap(), 10.0).err().unwrap();
+        assert_eq!(crate::tools::argument_error(&bad_mood).get("field"), Some(&Json::from("babble.profile")), "{bad_mood}");
+        assert!(bad_mood.contains("solemn") && bad_mood.contains("cheerful"), "{bad_mood}");
+        let bad_manner = render_babble(&Json::parse(r#"{"text": "hi", "manner": "bogus_manner"}"#).unwrap(), 10.0).err().unwrap();
+        assert_eq!(crate::tools::argument_error(&bad_manner).get("field"), Some(&Json::from("babble.manner")), "{bad_manner}");
+        assert!(bad_manner.contains("urgent") && bad_manner.contains("whisper"), "{bad_manner}");
     }
 }
