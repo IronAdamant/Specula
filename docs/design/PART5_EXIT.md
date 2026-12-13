@@ -2,8 +2,9 @@
 
 Verification record for ROADMAP M6 Part 5, "The libraries, for any game"
 ([EXEMPLARIA.md](EXEMPLARIA.md)), originally merged and pushed to `origin/main` at `841b5c05` and
-review-hardened on local branch `m6-part6` through `bdb64a94` (closing every Part 5 external review
-finding `N4`–`N11`, Stage Q/P/F/H2 & `§11` closures, and all 5 Bucket A cold-agent UX items).
+review-hardened on local branch `m6-part6` through `2d253346` (closing every Part 5 external review
+finding `N4`–`N11`, Stage Q/P/F/H2 & `§11` closures, all 5 Bucket A cold-agent UX items, and
+Adversarial Review Round 1 findings `M5`, `M7`, `L1`, `L2`, `L4`).
 Every figure below is taken directly from checked builds, test logs and live engine captures —
 never estimated.
 
@@ -62,20 +63,31 @@ primary-source citations or explicit `"own"` provenance on every number:
     label corrected from `preset:murk` to **`preset:open_sea`**.
   - `meadow_grass` (Stage P): tightened tuft triangle count to **`<= 6` triangles**
     (`levels.near: 6`), with `E3` plant blade-size verification in `tests/env_libraries.rs`.
-- **§11 verification closures (`crates/specula/tests/exemplaria_section11.rs` & `people_and_humanoids.rs`):**
-  - **§11.1 Volume × density mass check:** closed-mesh signed volume × biological tissue bulk
-    density across all **39 animal kinds** (`1030 kg/m³` fleshed mammals/reptiles/fish: `biped`
-    `0.81–1.04×`, `quadruped` `0.42–1.58×`, `chain` `0.67–1.28×`; `1050` arthropods `1.10–1.98×`;
-    `825` flightless `ostrich` `0.98×`; `220` feathered/membrane flight envelopes `1.01–1.49×`; `85`
-    C4 §5 hyper-pneumatic fantasy winged `0.81–1.23×`).
-  - **§11.2 `FORM.md` checks & §11.5 ceilings (78/78):** `specula_studio::form::measure` verified
-    across all **78 kinds** (`0` unread, `78/78` shaded, `0` tangled, `loose_count == Some(0)` on
-    all non-foliage, `open_m == 0` on all 39 creatures, max `razor_share = 0.380 <= 0.45`, max
-    `seam_m / size = 1.081 <= 1.20`); all 78 kinds pass `<= 64` bones, `<= 4` material roles,
-    triangle budgets and `MAX_BUILD_WORK`.
-  - **§11.4 / Stage F (`people_and_humanoids.rs`):** upgraded to `[smallest, mean, largest]` extreme
-    seeds with 24-mark `homo::measure` verification (including `Gauge::Hanging`, `Gauge::MeshCrotch`,
-    `Gauge::MeshArmSpan`) on `villager`, `soldier` and `elder`.
+- **§11 verification closures (`crates/specula/tests/exemplaria_section11.rs`, `people_and_humanoids.rs` & `homo_forma.rs`):**
+  - **§11.1 Volume × density mass check (mean seed `None`):** computes closed-mesh signed volume ×
+    outer-envelope bulk density across all **39 animal kinds** at library mean (`seed = None`),
+    comparing against drawn `weight_kg`/`mass_kg` (`biped`, `bird`, `winged`) or tabulated adult
+    reference masses in `animal_mass_spec` (`quadruped`, `chain`, `arthropod`): `1030 kg/m³`
+    fleshed vertebrates (`biped` `0.81–1.04×` vs `0.75–1.35×` band; `quadruped` `0.42–1.58×` and
+    `chain` `0.67–1.28×` vs `0.35–2.00×` band), `1050 kg/m³` arthropods (`1.10–1.98×` vs
+    `0.50–2.50×`), `825 kg/m³` flightless `ostrich` (`0.98×`), `220 kg/m³` outer-envelope bulk
+    density for feathered/membrane flight meshes (`1.01–1.49×` vs `0.50–2.00×`), and `85 kg/m³`
+    C4 §5 hyper-pneumatic fantasy winged (`0.81–1.23×` vs `0.50–2.00×`).
+  - **§11.2 `FORM.md` checks & §11.5 ceilings (78/78, mean seed `None`):** `specula_studio::form::measure`
+    verified across all **78 kinds** at library mean (`seed = None`; multi-seed draw convergence
+    across 1,000 seeds is checked in `§11.6`, keeping `exemplaria_section11` fast at ~8 s): `0`
+    unread, `78/78` shaded, `0` tangled and `loose_count == Some(0)` on all non-foliage plans
+    (foliage `tree`/`plant` intentionally emit crossed/billboard leaf cards and frond tufts), and
+    on all 39 organic creature kinds `open_m == 0`, max `razor_share = 0.380 <= 0.45`, max
+    `seam_m / size = 1.081 <= 1.20` (machines, env, `skeleton`, and `humanoid_robot` intentionally
+    carry sharp bevels, multi-piece assemblies, or open water/terrain boundaries). All 78 kinds
+    pass `<= 64` bones, `<= 4` material roles, triangle budgets and `MAX_BUILD_WORK`.
+  - **§11.4 / Stage F (`people_and_humanoids.rs` & `homo_forma.rs`):** `people_and_humanoids.rs`
+    checks `[smallest, mean, largest]` extreme seeds on `villager`, `soldier` and `elder` across
+    **18** `homo::measure` marks (`hanging = None`, skipping the 6 naked torso/head/neck caliper
+    marks; `assert!(checked >= 15)`), while full **24-mark** `homo::measure` verification (including
+    `Gauge::Hanging`, `Gauge::MeshCrotch`, `Gauge::MeshArmSpan` across all 4,476 corpus bodies) is
+    proved in `crates/specula-model/tests/homo_forma.rs`.
   - **Honest scope notes for §11.3 & §11.5:** **§11.3** visual review used representative
     multi-family contact sheets and blind cold-agent Vulkan/sprite captures rather than 78 individual
     `studio_sheet` PNGs; **§11.5** asset ceilings are enforced on all 78 kinds and live Vulkan
@@ -107,8 +119,14 @@ primary-source citations or explicit `"own"` provenance on every number:
     `blink`, `talk`, with `talk` driving speech jaw motion) and visemes.
   - `mechanism`: wheeled rolling with Ackermann steering, rotors, articulated arm joints and 3D
     law-of-cosines pistons.
-- **Motion checks & `Clip::off_ground` integrity (`N6`):**
-  - `footfalls`, `stride`, and `rolling` run on every gait/wheeled clip (`specula-anim` 144/144 PASS).
+- **Motion checks, bend sweeps & `Clip::off_ground` integrity (`N2`, `N6`, `M7`, `L4`):**
+  - `footfalls`, `stride`, and `rolling` run on every gait/wheeled clip (`specula-anim` **145/145**
+    `#[test]` items).
+  - `crates/specula-anim/tests/bend.rs` sweeps **both `Sex::Male` and `Sex::Female`** through rest
+    pose (`0` self-ix, `0` flips; fold `152.5°` M / `151.2°` F), 44 functional-ROM poses (`44/44`
+    strict `BendLimits::default()` on Male; `0` self-ix / `0` flips on `44/44` and `42/44` strict
+    defaults on Female, with `hip_{l,r}_flex_42@-42°` at `fold=167.72° <= 168.5°`), and 56 full-ROM
+    poses (`87` default-limit violations Male / `76` Female under documented Part 11b LBS ceilings).
   - `Clip::off_ground` is strictly **engine-derived** — set ONLY by airborne `flap` (strictly when
     `!is_grounded`, fixing `!is_grounded || tuck_legs`), `glide`, and aquatic `undulate`, and
     propagated by `chain`. `Clip::from_json` rejects `"off_ground"` (`UnknownName`) and `Clip::to_json`
@@ -117,30 +135,39 @@ primary-source citations or explicit `"own"` provenance on every number:
 
 ## C. Cold-agent UX upgrades (all 5 Bucket A items CLOSED) & 2D/3D parity
 
-All 5 Part 5 cold-agent UX backlog items were closed in `871cb6ac` (merged at `e6365303`) and
-verified by a second independent blind cold agent (`0` repo files read, driving compiled `specula.exe`
-over MCP on RTX 4090):
+All 5 Part 5 cold-agent UX backlog items were closed in `871cb6ac` (merged at `e6365303`), hardened in
+Adversarial Round 1B (`f2053a78`, merged at `66c1ee94`), and verified by a second independent blind
+cold agent (`0` repo files read, driving compiled `specula.exe` over MCP on RTX 4090):
 
 1. **Multi-species / biome variant colors (CLOSED):** `Style` supports scoped role fallback
    (`"{scope}.{role}"` -> `"{role}"`, e.g. `bear.coat` vs `coat`), and `exemplar_take` adds
    optional `colors` (max 32, validated against plan roles and `#rrggbb`/style presets) plus
-   `use_kind_colors: bool` (default `false`, preserving default parity). Live cold-agent render
-   `p6_cold_variants.png` proved 10 color-distinct variants in one project (`arctic_wolf` `#eceff2`,
-   `black_wolf` `#1d1f24`, `snow_bear` `#f0f2f5`, `crimson_dragon`, `brown_spider`, `tiger`,
-   `leopard`, `pig`, `rat`, `villager`; distinct build hashes `54cc0c31a5148f76` vs `b5cd982379846e72`).
+   `use_kind_colors: bool` (default `false`, preserving default parity; `Kind::over` tracks
+   `use_kind_colors_explicit` so child kinds can explicitly override a base kind's `true` back to
+   `false`, `L1`). Round 1B (`M5`) also wired `color_override` into terrain `splat` layers across
+   all 10 `landform`/`water` kinds and `waterfall`'s cascade gradient (100% byte-identical when
+   omitted, keeping all 315 default pins untouched; verified by vertex-color shifts in
+   `tests/env_libraries.rs`). Live cold-agent render `p6_cold_variants.png` proved 10 color-distinct
+   variants in one project (`arctic_wolf` `#eceff2`, `black_wolf` `#1d1f24`, `snow_bear` `#f0f2f5`,
+   `crimson_dragon`, `brown_spider`, `tiger`, `leopard`, `pig`, `rat`, `villager`; distinct build
+   hashes `54cc0c31a5148f76` vs `b5cd982379846e72`).
 2. **Empty-project starter `style.json` hint (CLOSED):** `MINIMAL_STYLE_HINT` (~782 B, inside
    `MAX_ERROR_MESSAGE` and surviving `tidy_error`) maps all 21 exemplar plan roles + common prop
    roles; blind cold agent pasted it verbatim from `style_not_found` and built `grey_wolf`,
    `dragon`, `spider`, `villager`, `tiger`, `leopard`, `pig` and `rat` on the **first try** (`0`
    `role_unresolved`).
-3. **Optional `seed` on `anim_get`, `anim_check`, `anim_set` (CLOSED):** `model_build {recipe, seed: 7}`
-   followed immediately by `anim_check {recipe, seed: 7}` hits the cached seed-7 build directly with
-   zero spurious `model_building` cache-miss (verified in unit tests and live blind cold-agent run).
+3. **Optional `seed` on `anim_get`, `anim_check`, `anim_set`, `anim_filmstrip` (CLOSED):**
+   `model_build {recipe, seed: 7}` followed immediately by `anim_check {recipe, seed: 7}` or
+   `anim_filmstrip {recipe, seed: 7}` (`L1`) hits the cached seed-7 build directly with zero
+   spurious `model_building` cache-miss (verified in unit tests and live blind cold-agent run).
 4. **Structured JSON sub-schemas on `anim_set.properties.clip` (CLOSED):** replaced untyped object
-   + 5.4 KB prose blob with typed `clip_schema()` covering keyed clips and all 17 generator kinds.
+   + 5.4 KB prose blob with typed `clip_schema()` covering keyed clips and all 17 generator kinds
+   (including `stride_law`, `hip_height`, `legs[].{coxa,duty,z,ankle_y,foot_posture}`, and
+   `wobble[].scale` added in Round 1B `L1`).
 5. **Terrain/water skirts & neutral sprite-bake rig (CLOSED):** `Landform` and `Water` emit
    `skirt_depth`/`placement_y_offset` facts and support optional default-preserved `skirt`
-   (`"slab" | "thin" | "none"`); `sprite_bake::job::neutral_rig()` tuned (`key_intensity: 1.32`,
+   (`"slab" | "thin" | "none"`, including `mountain_river` flushing `base` & `placement_y_offset` to
+   `0.0` under `"none"` in Round 1B `L2`); `sprite_bake::job::neutral_rig()` tuned (`key_intensity: 1.32`,
    `ambient_intensity: 0.40`), verified cold on `sprite_villager_8dir_p6.png` (`768×1024`, 8×6 walk
    cells, clean alpha and uniform lighting across all 8 angles; minor non-blocking polish note:
    `walk` arms retain ~35–40° A-pose abduction for future biped gait refinement).

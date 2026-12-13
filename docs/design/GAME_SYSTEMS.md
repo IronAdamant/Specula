@@ -243,36 +243,37 @@ A studio with human recordings or externally produced audio drops a pack folder 
 ### 3.3 Zero-dep formant/prosody babble voice profiles
 
 When a studio has no voice pack, speakers may declare a babble profile (synthesized inside `specula-audio` with zero
-dependencies, deterministic per `(speaker_id, line_key, manner, seed)`):
+dependencies, deterministic per `(speaker_id, line_id, text, profile, manner)`, normalized via BS.1770 to `-20.0 LUFS`
+with a `-1.0 dBFS` / `-1.0 dBTP` ceiling):
 
-- **Profile fields (`VoiceProfile`):**
-  - `base_hz`: fundamental frequency in `70.0..=500.0` Hz (default `165.0`)
-  - `timbre`: named formant preset (`warm | bright | gruff | airy | nasal | reedy`, default `warm`) or explicit
-    `formants_hz: [f1, f2, f3]` (`200..=4000` Hz, `f1 < f2 < f3`)
-  - `pace_sps`: syllables per second in `2.0..=9.0` (default `4.5`, aligned with the 2–7 Hz human syllable band used in
-    `specula-anim`'s `expression` `talk` preset)
-  - `pitch_range_st`: prosody contour excursion in `0.0..=12.0` semitones (default `3.5`)
-  - `breathiness`: filtered noise ratio in `0.0..=1.0` (default `0.15`)
-  - `jitter`: micro-pitch variation in `0.0..=0.5` (default `0.05`)
-- **Manner modulation:** `whisper` raises breathiness and lowers voicing/level; `shout` raises level, `base_hz`, and
-  pitch excursion; `urgent` accelerates `pace_sps`; `sad` slows pace with downward contour; `happy` widens rising
-  contour; `angry` sharpens formant Q and adds mild saturation.
+- **Profile fields (`BabbleProfile` in `crates/specula-audio/src/babble.rs`):**
+  - `pitch_hz`: fundamental frequency in `75.0..=420.0` Hz (default `165.0`)
+  - `pitch_span`: prosodic pitch excursion scale in `0.0..=1.0` (default `0.4`)
+  - `pace_sps`: syllables per second in `3.0..=11.0` (default `5.5`)
+  - `timbre` (`BabbleTimbre`): 7 named vocal-tract formant presets (`warm | bright | nasal | gruff | airy | robotic | creature`, default `warm`)
+  - `mood` (`BabbleMood`): 6 speaker baseline emotional colourings (`neutral | cheerful | solemn | angry | fearful | sly`, default `neutral`)
+- **Manner modulation (`Manner`):** 8 canonical per-line delivery modifiers (`neutral | calm | excited | angry | sad | whisper | urgent | question`); `Manner::from_story_manner` also maps story caption manners (`shout`/`happy` -> `excited`, `warm`/`cold` -> `calm`, `mysterious` -> `whisper`). `whisper` lowers voicing/level with breathy noise; `excited`/`urgent` raises pitch excursion and speaking pace; `sad` slows pace with downward contour; `angry` sharpens formant emphasis; `question` applies a rising terminal contour.
 - Babble is explicitly non-language vocalisation (never translation-dependent, never reported as human or TTS speech).
 
 ### 3.4 Presentation-only lip-flap envelope for Part 5's 29-bone facial rig
 
-Both `BabbleVoiceProvider` and `VoicePackProvider` (via lightweight RMS/syllable-band envelope extraction on the audio
-worker) produce a presentation-only **`LipFlapEnvelope`**:
+Both `BabbleProvider` and `VoicePackProvider` (via lightweight RMS/syllable-band envelope extraction on the audio
+worker, `LipFlapEnvelope::from_pcm`) produce a presentation-only **`LipFlapEnvelope`**:
 
 - Representation: monotonic sequence of `(time_s: f32, openness: f32)` samples, `time_s >= 0.0`, `openness` in
-  `[0.0, 1.0]`, sampled at `30..=60 Hz`, capped at `4,096` samples (`<= 120 s`).
-- Rig mapping (aligns with `crates/specula-anim/src/gen/expression.rs`, [FIGURE.md](FIGURE.md)):
+  `[0.0, 1.0]`, sampled at `15..=60 Hz` (`DEFAULT_LIP_FLAP_FPS = 30`), capped at `4,096` samples (`<= 120 s`).
+- **Live engine & UI exposure:** `AudioService` samples the active speaker's envelope (`sample_lip_flap`,
+  `lip_flap_status_json`), exposes active `voice_lip_flap` in `audio_levels` (compact in concise form, full metadata in
+  detailed form), and `shell.rs` updates presentation-only UI state `caption.lip_flap` (`0.0..=1.0`) every frame while
+  a caption plays.
+- **Target rig mapping (ready for future entity-speaker rig binding; aligns with `crates/specula-anim/src/gen/expression.rs`, [FIGURE.md](FIGURE.md)):**
   - `jaw`: `+X` pitch rotation `0°..=18°` proportional to `openness` (anatomical speech opening well within the `35°`
     full jaw ROM).
   - Optional facial bones on the 29-bone expressive rig (`mouth_l`, `mouth_r`, `brow_l`, `brow_r`, `cheek_l`,
     `cheek_r`, `eyelid_l`, `eyelid_r`, `eye_l`, `eye_r` beneath `head`): subtle mouth width/vertical modulation paired
     with the line's `manner` mapped to `expression` presets (`happy`, `angry`, `sad`, `surprised`, `neutral`).
-  - On 19-bone jaw-only rigs or non-humanoid rigs without `jaw`, missing bones are skipped cleanly with zero errors.
+  - Direct auto-binding of `AudioService::sample_lip_flap` onto live scene entity rigs is deferred (no entity-to-speaker
+    rig link exists in the scene protocol yet); when bound, rigs without `jaw` skip cleanly with zero errors.
 - **Strictly presentation-only:** never writes world transforms or entity props, never enters `world_hash`, saves, or
   deterministic replays.
 
@@ -299,7 +300,10 @@ requested locale (falling back along the `specula-lingua` parent locale chain) a
 | `mixed` | At least one line has a verified voice-pack file and at least one line falls back to babble or captions only |
 
 The report always names `total_lines`, `voiced_count`, `babble_count`, `unvoiced_count`, up to `64` unvoiced line keys
-in `unvoiced_lines`, any missing/unreadable/silent audio files (`< -70 LUFS`), and a plain-English `summary`.
+in `unvoiced_lines`, any missing/unreadable/short/silent audio files (evaluated per mapped line after `trim_start_s`/
+`trim_end_s` slicing and clamped `pack.gain_db + line.gain_db` in `-48..=+24 dB`, requiring duration `>= 0.08 s`,
+active speech `>= 0.05 s` in span and 10 ms RMS windows `> -40 dBFS`, peak `>= -80 dBFS`, and finite integrated
+loudness `> -70.0 LUFS`), and a plain-English `summary`.
 
 ---
 
@@ -364,8 +368,7 @@ in `unvoiced_lines`, any missing/unreadable/silent audio files (`< -70 LUFS`), a
     truncation toward zero) to `B`, clamped to `B`'s bounds.
   - **Strictly 1-hop:** spillover changes on `B` never trigger `B`'s own spillover links, preventing feedback cycles
     and guaranteeing O(k) deterministic updates.
-- **World state (`props.reputation`):** `{ "format": 1, "standings": { "<subject_id>": int } }` on the actor entity,
-  written solely by `games/fama`, readable by any module (`fabula`, `colloquium`, `quaestio`).
+- **World state (`props.reputation`):** `{ "format": 1, "scores": { "<subject_id>": int }, "tiers": { "<subject_id>": "<tier_id>" } }` on the actor entity (matching `specula_fabula::ReputationState::to_json(&rep)`), initialized on boot / `fama_init` with configured `initial` scores and resolved tiers, written solely by `games/fama`, and readable by any module (`fabula`, `colloquium`, `quaestio`).
 
 | Limit | Cap |
 |---|---|
@@ -479,7 +482,7 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   - Equipping an item in `equipment_bonuses` checks ownership via read-only inspection of `props.inventory` (when
     present), verifies `min_level` and slot existence, and recomputes `props.rpg.derived`.
 - **World state (`props.rpg`):**
-  `{ "format": 1, "level": int, "xp": int, "unspent_points": int, "unspent_perk_points": int, "spent": {...}, "perks": [...], "equipped": {...}, "attrs": {...}, "derived": {...} }`,
+  `{ "format": 1, "level": int, "xp": int, "unspent_points": int, "unspent_perk_points": int, "base_attrs": {...}, "spent": {...}, "attrs": {...}, "derived": {...}, "equipped": {...}, "perks": [...] }`,
   written solely by `games/gradus`.
 
 | Limit | Cap |
@@ -508,7 +511,7 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   "about": "Warm plucked strings, woodwinds and soft percussion.",
   "default_mood": "explore",
   "crossfade_s": 1.5,
-  "target_lufs": -18.0,
+  "target_lufs": -24.0,
   "lufs_tolerance_lu": 2.0,
   "peak_ceiling_dbtp": -1.0,
   "ducks": [
@@ -518,10 +521,7 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   "moods": {
     "title":   { "source": "music/fantasy_title.json",   "looping": true },
     "explore": { "source": "music/fantasy_explore.json", "looping": true },
-    "town":    { "source": "music/fantasy_town.json",    "looping": true },
-    "tension": { "source": "music/fantasy_tension.json", "looping": true },
     "combat":  { "source": "music/fantasy_combat.json",  "looping": true, "crossfade_s": 0.6 },
-    "boss":    { "source": "music/fantasy_boss.json",    "looping": true, "crossfade_s": 0.5 },
     "victory": { "source": "music/fantasy_victory.json", "looping": false, "next_mood": "explore" },
     "defeat":  { "source": "music/fantasy_defeat.json",  "looping": false, "next_mood": "title" }
   }
@@ -530,11 +530,12 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
 
 ### 6.2 Moods, BS.1770 checks, live hot-swap, and starter sets
 
-- **Mood map:** standard mood keys are `title`, `explore`, `town`, `tension`, `combat`, `boss`, `victory`, `defeat`;
-  custom mood keys matching `[a-z][a-z0-9_]{0,31}` are also supported (1..=32 moods total).
+- **Mood map:** built-in starter sets cover 5 core moods (`title`, `explore`, `combat`, `victory`, `defeat`); project
+  sets may define additional standard moods (`town`, `tension`, `boss`) or any custom mood keys matching
+  `[a-z][a-z0-9_]{0,31}` (`1..=32` moods total).
 - **Sources:** each mood's `source` is a relative path under `assets/` naming either a pattern piece (`music/*.json`,
   `FileKind::Music`) or an Ogg Vorbis stream (`music/*.ogg` or `audio/*.ogg`, `FileKind::Ogg`). Optional per-mood
-  `gain_db` (`-24.0..=12.0`), `crossfade_s` (`0.0..=15.0`), `looping` (default `true`), `loop_start_frame` /
+  `gain_db` (`-24.0..=12.0`), `crossfade_s` (`0.0..=10.0`), `looping` (default `true`), `loop_start_frame` /
   `loop_end_frame` (`start < end`), and `next_mood` (for non-looping stings).
 - **Duck rules:** `0..=4` entries validated identically to `specula_audio::DuckRule` (`target != master`, finite
   ranges; applied atomically via `Audio::apply_settings`).
@@ -542,7 +543,7 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   `audio_preview`: max 120 s stereo at 48 kHz per track) using `specula_audio::meter` (ITU-R BS.1770-4 gated integrated
   LUFS + 4x oversampled true peak `dBTP`):
   - Flags `missing_source` / `invalid_source` (error)
-  - Flags `silent_track` when integrated LUFS is `null` or `< -70.0` (error)
+  - Flags `silent_track` when integrated LUFS is non-finite or `<= -70.0` (error)
   - Flags `peak_exceeded` when `true_peak_dbtp > peak_ceiling_dbtp` (error)
   - Flags `loudness_off_target` when `|integrated_lufs - target_lufs| > lufs_tolerance_lu` (warning with exact dB
     adjustment hint)
@@ -550,18 +551,20 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
   re-renders/re-opens on the audio worker and crossfades smoothly via `Audio::crossfade` into the new track; switching
   the active set or mood via `music_set_play` or story `music_mood` cues requires zero Rust edits or module rebuilds.
 - **Two tiny procedural starter sets (built into `specula-audio`, zero third-party deps):**
-  1. `fantasy_acoustic` — plucked strings, airy woodwind pad, warm bells, frame percussion; covers all 8 standard moods.
-  2. `synth_scifi` — analog saw/sine pads, pulse arpeggio, sub bass, crisp noise percussion; covers all 8 standard moods.
-  Both stay comfortably inside `specula_audio::music::Cost` budgets and pass `music_set_check` at `-18.0 LUFS` ± `2.0 LU`,
-  `<= -1.0 dBTP`.
+  1. `fantasy_acoustic` — plucked harp, airy woodwind flute, warm frame drum; covers the 5 core moods (`title`,
+     `explore`, `combat`, `victory`, `defeat`).
+  2. `synth_scifi` — analog saw pad, pulse arpeggio, sub bass, synth percussion; covers the 5 core moods (`title`,
+     `explore`, `combat`, `victory`, `defeat`).
+  Both stay comfortably inside `specula_audio::music::Cost` budgets and pass `music_set_check` near `-24.0 LUFS` ±
+  `2.0 LU` (`-24.00..-23.81 LUFS`), `<= -1.0 dBTP`.
 
 | Limit | Cap |
 |---|---|
 | Max file size | `256 KiB` |
 | Max moods per set | `32` |
 | Max duck rules per set | `4` |
-| `crossfade_s` | `0.0..=15.0` s |
-| `target_lufs` / `lufs_tolerance_lu` | `-40.0..=-6.0` LUFS / `0.5..=6.0` LU |
+| `crossfade_s` | `0.0..=10.0` s (`MAX_CROSSFADE_S`) |
+| `target_lufs` / `lufs_tolerance_lu` | `-36.0..=-10.0` LUFS (default `-24.0`) / `0.5..=6.0` LU |
 | `peak_ceiling_dbtp` | `-6.0..=0.0` dBTP |
 
 ---
@@ -570,23 +573,30 @@ slots fit their genre (fantasy, sci-fi, racing crew, cosy craft, etc.).
 
 Specula ships with **zero third-party crates** (`crates/specula/tests/zero_dep.rs`). External studios embedding Specula
 crates may still plug in third-party backends (e.g. external TTS engines, middleware banks, or custom story state
-stores) on their own side via three clean extension traits:
+stores) on their own side via three clean, object-safe extension traits:
 
-1. **`VoiceProvider` (`specula-audio`):**
-   - Resolves `(speaker_id, line_key, locale, manner)` into `Option<VoicePlayback>` (`Sound` or `Box<dyn StreamSource>`
-     plus optional presentation-only `LipFlapEnvelope`) and reports honest line coverage for `voice_status`.
-   - Built-in implementations: `VoicePackProvider` (reads `assets/voices/<pack>/pack.json` + `.ogg`/`.wav`) and
-     `BabbleVoiceProvider` (zero-dep formant/prosody synthesis).
-2. **`MusicSetProvider` (`specula-audio`):**
-   - Resolves `(set_id, mood)` into `Result<MusicTrack, AudioError>` (`Box<dyn StreamSource>`, `StreamParams`,
-     crossfade seconds, duck rules) and enumerates available sets and moods.
-   - Built-in implementation: `ProjectMusicSetProvider` (loads project `assets/music_sets/*.json` plus built-in
-     `fantasy_acoustic` and `synth_scifi` starter sets).
+1. **`VoiceProvider` (`specula-audio::providers`):**
+   - Trait methods: `name(&self) -> &str` and `resolve(&self, req: &VoiceRequest) -> Result<Option<VoiceClip>>`, where
+     `VoiceClip` carries `sound: Sound`, `envelope: LipFlapEnvelope`, `gain_db: f32`, `source: VoiceSourceKind`, and
+     `provider_id: String`. Returning `Ok(None)` cleanly falls through to the next provider or captions-only.
+   - Built-in implementations: `VoicePackProvider` (reads `assets/voices/<pack>/pack.json` + `.ogg`/`.wav` via
+     `AudioAssets` with BCP 47 fallback), `BabbleProvider` (zero-dep formant/prosody synthesis),
+     `SilentCaptionProvider`, and `ChainedVoiceProvider`.
+   - Host injection: `AudioService::set_voice_provider(Option<Arc<dyn VoiceProvider>>)` registers a custom provider
+     consulted ahead of the built-in chain (`voice_status` coverage remains computed strictly from real project files).
+2. **`MusicSetProvider` (`specula-audio::providers`):**
+   - Trait methods: `name(&self) -> &str` and `open_cue(&self, cue: &MusicCue) -> Result<Box<dyn StreamSource>>`.
+   - Built-in implementations: `PatternMusicProvider` (renders `music/*.json`), `VorbisPackProvider` (streams `.ogg`),
+     and `DefaultMusicSetProvider` (dispatches `.json`/`.ogg` over `AudioAssets` — `MemoryAssets` or `DirAssets` — for
+     project sets and built-in `fantasy_acoustic`/`synth_scifi` starter sets).
+   - Host injection: `AudioService::set_music_set_provider(Option<Arc<dyn MusicSetProvider>>)` routes both eager
+     (`music_set_play`) and off-thread lazy (`shell.rs`) music playback through a custom downstream provider.
 3. **`StoryLookup` (`specula-fabula`):**
    - Read-only trait querying flags, integer vars, visited beats, quest states, item counts, reputation scores/tiers,
      RPG level/stats, and perks.
-   - Lets `specula-fabula`'s condition evaluator and bounded reachability solver run purely on `specula-core` without
-     depending on `World` or `specula-sdk`, while allowing downstream hosts to supply custom state backends.
+   - Lets `specula-fabula`'s condition evaluator (`eval_cond`) run purely on `specula-core` against any downstream host
+     state backend without depending on `World` or `specula-sdk`, while `solve_reachability(&Story, Option<&Reputation>, Option<&Rpg>)`
+     verifies reachability deterministically over pure data.
 
 ---
 
@@ -597,9 +607,9 @@ see [GAMEPLAY_MODULES.md](GAMEPLAY_MODULES.md)), plus additive backwards-compati
 
 | Module (folder) | Data | World state (sole writer) | Listens to (requests / notices) | Emits (notices / requests) |
 |---|---|---|---|---|
-| `fabula` (`games/fabula`) | `story.json` (`specula.story.v1`) | `props.story` | `fabula_start`, `fabula_choose`, `fabula_advance`, `quaestio_started` | `fabula_started`, `fabula_beat`, `fabula_choice`, `fabula_line`, `fabula_ended`, `fabula_refused` + effect events |
-| `fama` (`games/fama`) | `reputation.json` (`specula.reputation.v1`) | `props.reputation` | `fama_add`, `fama_set` | `fama_changed`, `fama_tier_changed`, `fama_refused` |
-| `gradus` (`games/gradus`) | `rpg.json` (`specula.rpg.v1`) | `props.rpg` | `gradus_xp`, `gradus_spend_attr`, `gradus_unlock_perk`, `gradus_equip`, `gradus_unequip` | `gradus_xp_gained`, `gradus_level_up`, `gradus_perk_unlocked`, `gradus_equipped`, `gradus_refused`, `facultas_learn` |
+| `fabula` (`games/fabula`) | `story.json` (`specula.story.v1`) | `props.story` | `fabula_start`, `fabula_choose`, `fabula_advance`; genuine notices `quaestio_started`, `quaestio_completed`, `fama_changed`, `fama_initialized`, `gradus_leveled`, `gradus_stat_changed`, `inventarium_changed` | `fabula_beat`, `fabula_choice`, `fabula_line`, `fabula_ending`, `fabula_refused` + effect events (`fama_init`, `fama_add`, `gradus_xp`, `gradus_perk`, etc.) |
+| `fama` (`games/fama`) | `reputation.json` (`specula.reputation.v1`) | `props.reputation` | `fama_init`, `fama_change` (`fama_add`), `fama_set` | `fama_initialized`, `fama_changed`, `fama_tier_changed`, `fama_refused` |
+| `gradus` (`games/gradus`) | `rpg.json` (`specula.rpg.v1`) | `props.rpg` | `gradus_xp`, `gradus_spend` (`gradus_spend_attr`), `gradus_perk` (`gradus_unlock_perk`; `"free": true` trusted strictly from `e.from == "fabula"`), `gradus_equip`, `gradus_unequip`, `inventarium_changed` | `gradus_leveled`, `gradus_stat_changed`, `facultas_learn`, `gradus_refused` |
 
 - **Strict SDK-only boundary:** `games/{fabula,fama,gradus}` depend **ONLY** on `specula-sdk` (ABI v1 unchanged — no
   new C ABI opcodes required), declare `#![deny(unsafe_code)]`, and carry the identical simulation `clippy.toml`.
@@ -631,7 +641,7 @@ non-technical developer can act on immediately without knowing JSON Schema jargo
 - *"Ending 'secret_escape' can never be reached: no path from the start beat leads there."*
 - *"Choice 'bribe_guard' and 'threaten_guard' on beat 'gate' both go to 'cell' with no different effect."*
 - *"Line 'story.main.arrival.01' has no voice file in pack 'en_studio' — players will see captions only."*
-- *"Music mood 'combat' measures -11.2 LUFS (target -18.0 ± 2.0 LUFS); reduce gain_db by about 6.8 dB."*
+- *"Music mood 'combat' measures -17.2 LUFS (target -24.0 ± 2.0 LUFS); reduce gain_db by about 6.8 dB."*
 
 ### 9.2 MCP tool surface
 
