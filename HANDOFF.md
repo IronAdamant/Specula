@@ -14,12 +14,34 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-13: M6 Part 5 & Part 4/5 Adversarial Hardening complete on local `m6-part5`)
+## Right now (2026-12-13: M6 Part 6 + Part 4/5 review hardening complete on local `m6-part6`)
 
-### 2026-12-13 — M6 Part 5 & Part 4/5 Adversarial Hardening handback (local branch `m6-part5`, unpushed)
+### 2026-12-13 — M6 Part 6 & Part 4/5 review hardening handback (local branch `m6-part6`, unpushed)
 
-**What changed & why (local branch `m6-part5` branched from `main` at `b93ad098`, through `2975a423` + doc reconciliation):**
-All M6 Part 5 asset libraries, motion generators & checks, Part 11b research pack import, and the 4-track Part 4/5 adversarial hardening wave are implemented, independently code- and image-reviewed, verified through `examen gate --all` (`5,260/5,260`) and `examen live` (`74/74`), and merged onto local branch `m6-part5` (**not yet pushed**; awaiting owner merge/push word):
+**What changed & why (local branch `m6-part6` branched from `origin/main` at `841b5c05`, through `bdb64a94` + exit docs):**
+Part 5 was merged and pushed to `origin/main` at `841b5c05` (resolving `N13`). On top of `841b5c05`, all M6 Part 6 optional game systems ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md), [docs/design/PART6_EXIT.md](docs/design/PART6_EXIT.md)), all Part 4/5 external review findings (`N1`–`N12`, `F8`, `F9`, `F11`–`F15`, Stage Q/P/F/H2 & `§11` closures), and all 5 Bucket A Part 5 UX backlog items are implemented, independently reviewed, verified through `examen gate --all` (`5,372/5,372`) and `examen live` (`74/74`), and landed on local branch `m6-part6` (**not yet pushed**; awaiting owner merge/push word):
+- **Part 6 core & solver (`685b2772`, `cec4eca9` — `crates/specula-fabula`):** zero-dep (`specula-core` only), `#![forbid(unsafe_code)]`, `SIMULATION` deterministic (`clippy.toml` byte-identical): `specula.story.v1` + Tarjan exitless-cycle/meaningless-choice analyzer + bounded **4,096-state Story+Reputation+RPG behavioral reachability solver** (`solve_reachability`, Kleene 3-valued external guards, plain-English "best reachable value" diagnostics, honest `truncated: true`), `specula.reputation.v1` (contiguous tiers + exact 1-hop integer rational spillover), `specula.rpg.v1` (overflow-checked monotonic XP curve + safe derived-stat AST + perks/equipment), `specula.voice_pack.v1` (BCP 47 `rsplit_once('-')` fallback + honest `evaluate_project_speech`), and zero-dep `StoryLookup` trait (34/34 tests PASS).
+- **Part 6 audio (`a7bc2ac0` — `crates/specula-audio`):** pure safe zero-dep formant/prosody babble synthesizer (`[-20.00, -20.00] LUFS`, max `-2.76 dBTP`, `0` clips across 7 timbres × 6 moods × 8 manners) + presentation-only `LipFlapEnvelope` (and `from_pcm`), downstream `VoiceProvider` & `MusicSetProvider` traits, `MusicSet` BS.1770 auditor, and 2 calibrated procedural starter sets `fantasy_acoustic` (`0.11 LU` spread) & `synth_scifi` (`0.19 LU` spread) (140/140 tests PASS).
+- **Part 6 engine host & `specula-sdk`-only modules (`9752d82c`, `c5e6fec7`, `8298acab`, `a60bd97b`, `ca4ed071`, `bdb64a94`):** registered `FileKind::{Story, Reputation, Rpg, MusicSet, VoicePack}`; added 4 bounded off-thread MCP tools (`story_check`, `voice_status` enforcing the owner's 2026-11-16 speech honesty rule + Wave 3C `-inf` LUFS / bogus-preset / dedup hardening, `music_set_check`, `music_set_play`) + `audio_preview` babble; added `specula-ludus` `music_set`/`captions` + `shell.rs` Caption Bar/toggle & presentation-only Voice/Music Directors (`world_hash` invariant); added optional `specula-sdk`-only modules `games/{fama,gradus,fabula}` (47 workspace crates total, C ABI v1 untouched) + additive backwards-compatible `colloquium`/`quaestio` seams + 7-module multi-ending RPG host proof (`31/31` module tests PASS, `exemplum` 5/5 PASS); tightened `toolscope.rs` family briefs so all 244 hosted-game tools stay on 1 catalog page (`17,661 B`, `1,216 B` headroom under `16,384 B`).
+- **Part 4/5 review hardening & 5/5 Bucket A UX closures (`e6365303`, `d8635328`, `05dacad6`):** closed all 5 Bucket A UX items (scoped `style.json` roles + `exemplar_take` `colors`/`use_kind_colors`, `MINIMAL_STYLE_HINT` covering all 21 plan roles, seeded `anim_*` cache hits, structured `anim_set.properties.clip` sub-schemas, tuned `neutral_rig()` + landform/water `skirt` option/facts); closed Part 4 findings (`N1` A13 §3 chest `+1.32%/+0.94%` breadth / `+0.01%/-0.09%` depth / `-1.34%/-0.06%` girth & 4,476 worsts `+2.29%/+0.34%/-5.76%`; `N2` rest `self_ix=0, flip=0, fold=152.5°` + 44/44 functional-ROM strict `BendLimits::default()` + honest `shoulder_*_abduct_135`; `N3` `Homo::forma_marks()` + bideltoid + genuine mesh-derived `MeshCrotch`/`MeshArmSpan`; `F8`, `F9`, `F11`/`N12`/`F14` O(valence) `subdiv2_pos_at` `72–150 ms`, `F12` linear-metre `lod.rs`, `F13` `HeadLandmarks::pt -> Option`, `F15` Heskestad `-1.02*D`); closed Part 5 findings (`N4` H10 `<= 1.14 SD`, `67%–92%` in `±1 SD`; `N5` tarantula `C7 1.15–1.17`; `N6` `Clip::off_ground` JSON spoof rejection; `N7` primary-skeleton anatomy tests; `N8` `grey_wolf` Samuels 2013 unification; `N9` `223.7 N/m²`; `N10` derived Beaufort & `preset:open_sea`; `N11` C2 non-cursorial & elephant stride laws; 4 missing Stage Q species `tiger`/`leopard`/`pig`/`rat` -> **78 kinds / 315 pinned rows**; `meadow_grass <= 6` tris + E3 blades; `§11.1`/`§11.2`/`§11.4`/`§11.6` closures).
+
+**What was verified & how:**
+- **Full workspace gate (`examen gate --all` on `ca4ed071`, `rustc 1.100.0`, RTX 4090 Laptop GPU, exit `0`, 1h21m25s):** `tests` **5,372 passed / 0 failed** (`drivers_not_loaded: 0`); `repeat-1..5` (16 threads) **5/5 exit 0**, **1,579** tests each, **0 flakes**; `slow-workers` (30 ms delay) **1,579/1,579 exit 0**; `speed` **44/44** named speed tests across 12 crates **exit 0** (load factor `1.25×–1.50×`); `clippy` + `clippy-linux` (`-Dwarnings`) **exit 0**; `build-debug` + `build-release` **exit 0**.
+- **Full GPU/desktop live checks (`examen live`, 74/74 PASS, 0 failures):** `C:/lv/p6-live` on `ca4ed071` (**72/74 PASS**) + `C:/lv/p6-live2` on `bdb64a94` (**2/2 PASS**: `toolscope_check` `244` tools on 1 page `17,661 B`, `edswarm_check` `cpu_frame_p95_ms` `0.475 -> 0.549 ms`, `0` validation errors).
+- **Blind cold-agent proof (`0` repo files read; `--audio null` + RTX 4090):** proved `story_check` 4,096-state solver, `voice_status` honesty (real 48 kHz WAV vs missing file), `audio_preview` babble (`-20.0 LUFS` + `lip_flap`), `music_set_check` & live `music_set_play` hot-swap, all 5 Bucket A UX items, `off_ground` spoof rejection, and 2 cold-reviewed RTX 4090 PNGs (`p6_cold_variants.png`, `sprite_villager_8dir_p6.png`). Every actionable finding surfaced was closed and unit-tested in Wave 3C (`a60bd97b`).
+
+**What was NOT verified, named limits & deferred items:**
+- **Local branch `m6-part6` is NOT pushed** (awaiting final adversarial review rounds and owner merge/push approval).
+- **Single-GPU host limit:** Intel iGPU 20-specimen `perf_frame` (`§11.5`) and `gi_check` iGPU tier-low default remain pending a dual-GPU / Linux / macOS host; `§11.3` visual review used representative sheets and cold-agent captures rather than 78 individual `studio_sheet` PNGs.
+- **Minor non-blocking UX follow-ups:** `orient.rs` `initialize.instructions` still prints `"No project is open"` under `--project <dir>` (while `tools_catalog {}` reports it open); optional `story_schema` helper tool; biped `walk` ~35–40° A-pose arm carry (tracked for Part 11b).
+
+**Where things stand & next step:**
+Local branch `m6-part6` holds complete M6 Part 6 + Part 4/5 review hardening + 5/5 Bucket A UX closures with `examen gate --all` (`5,372/5,372`) and `examen live` (`74/74`) green. Next: complete final Wave 4 adversarial review rounds, then merge `m6-part6` into `main` & push on owner approval and proceed to **M6 Part 7** (*Sepulcra*'s maps 2 and 3).
+
+### 2026-12-13 — M6 Part 5 & Part 4/5 Adversarial Hardening handback (merged & pushed to `origin/main` at `841b5c05`)
+
+**What changed & why (originally local branch `m6-part5`, merged & pushed to `origin/main` at `841b5c05`):**
+All M6 Part 5 asset libraries, motion generators & checks, Part 11b research pack import, and the 4-track Part 4/5 adversarial hardening wave were implemented, independently code- and image-reviewed, verified through `examen gate --all` (`5,260/5,260`) and `examen live` (`74/74`), and pushed to `origin/main` at `841b5c05` (superseded by Part 6 review hardening on `m6-part6` above):
 - **Wave 0 & Part 11b research pack (`2a256a46`, `156f632f`, `8e5968c6`):** bridge & multi-segment IK gait foundation (`specula-anim` + `anim_tools.rs`), plus unpacked Part 11b reference supplements (`B6b-hair-fur-physics-supplement.md`, `B13-female-cross-sections.md`, `C11-quadruped-cross-sections.md` in [docs/research/library/](docs/research/library/README.md)).
 - **Part 5 libraries (`bf66549f`, `bcc4b5ca`, `823fcec7`, `50108151`, `94477bbc`, `c07f7792`, `76b6b074`):** **17 plans, 74 seeded kinds (67 new Part 5 + 7 Part 4/S0), 300 pinned hash rows** (`tests/library.rs` bit-for-bit) across machines (`arm`, `hover`, `tracked`, `walker`, `wheeled`), quadrupeds (`quadruped`, 14 kinds), chains & birds (`chain`, `bird`), arthropods (`arthropod`), winged creatures (`winged`: `bat`, `dragon`, `griffin`, `wyvern`), bipeds/undead/humanoids (`biped`, `skeleton`, 29-bone FACS expressions, H10 Nuckols `human_walk`/`human_run`/`stairs`/`turn`), and environments (`tree` 10 total, `plant` 5, `landform` 5 with terrain shapers, `water` 5 with JONSWAP/Beaufort/Manning physics). Full breakdown in [docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md).
 - **Part 4/5 adversarial hardening (`fad1c068`, `a2d9f5bd`, `9551acf1`, `8fd17b27`):** closed every finding from the independent Part 4 & Part 5 adversarial audits:
@@ -32,40 +54,10 @@ All M6 Part 5 asset libraries, motion generators & checks, Part 11b research pac
 - **Full GPU/desktop live checks (`examen live` on `2975a423`): 74/74 PASS (`exit 0`), 0 failures** — 66/74 passed in Standard Sandbox Mode (`target/lv` + `target/lv-rest`, incl. `form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`), and the remaining 8 sandbox-restricted checks (`anim_check` 53 s, `budget_check` 54 s, `disk_check` 201 s, `m2_exit` 74 s, `model_gallery` 12 s, `text_check` 23 s, `window_check` 25 s, `launcher_check` 85 s / 86 expectations) passed **8/8 exit 0** unsandboxed (`C:/lv/live` + `C:/lv/p5-launch`).
 - **Blind cold-agent proof (`0` source/doc files read; live MCP against `specula.exe`):** `exemplar_list {}` `2,864 B <= 3,072 B` exposing all 17 plans & 74 kinds; `exemplar_get` `1,388–2,519 B <= 3,072 B`; 8/8 families (`grey_wolf`, `dragon`, `spider`, `villager`, `excavator`, `date_palm`, `sand_dune`, `storm_ocean`) built & checked (`footfalls`/`stride` active on every gait clip; `dragon [fly, glide, walk]` 13/13 PASS on `2975a423` under default rules); 5/5 RGBA 8-dir `sprite_bake` sheets + sunlit 8-family Vulkan showcase independently approved cold by `sight-skeptic`.
 
-**What was NOT verified, named limits & non-blocking backlog:**
-- **Local branch `m6-part5` is NOT pushed** (awaiting owner review & push approval).
-- **Non-blocking cold-agent UX backlog (deferred to post-Part 5 / Part 11b):** multi-species shared-role palette tinting (`coat`/`eye` across wolf/dragon/spider in one `style.json`), empty-project starter `style.json` hint naming exemplar roles, optional `seed` argument on `anim_get`/`anim_check`/`anim_set`, structured sub-schema on `anim_set.properties.clip`, terrain/water side-skirt placement hint and bright neutral-rig `villager` sprite lighting.
+**What was NOT verified, named limits & non-blocking backlog (resolved on `m6-part6`):**
+- Merged and pushed to `origin/main` at `841b5c05`; all 5 Bucket A cold-agent UX backlog items and all external review findings (`N1`–`N13`, `F8`, `F9`, `F11`–`F15`, `§11` closures) were subsequently closed on `m6-part6` (see top section above).
 
-**Where things stand & next step:**
-Local branch `m6-part5` holds complete M6 Part 5 + Part 4/5 adversarial hardening with `examen gate --all` PASSED (`5,260/5,260`) and `examen live` PASSED (`74/74`). Next: merge `m6-part5` into `main` & push on owner approval, then proceed to **M6 Part 6** (with **Part 11b** scheduled near the end of M6 before Part 12).
-
-### 2026-12-12 — Gemini 4 Neon handback (M6 Part 4, libraries & plans-as-data complete)
-
-**What changed & why (local branch `m6-first-hour`, 14 reviewed merges + 4 integration commits from `3816961f` to `195e4e52`):**
-Every Part 4 library, mesh instrument, parametric human stage and plans-as-data milestone in [docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md) (18/18 rows) was finished, independently code- and image-reviewed, and merged onto local branch `m6-first-hour`:
-- **Libraries & mesh instruments (Waves 1A–1B & 4):** `elementa` (`7249bcbb`: `--run` `mount_error` surfacing, headless pump-order docs, `elements.json` delete `ClaimsCheck`), `inversa` (`b1b244f7`: `rev-inversa/1` text/seed fixes), `tegmen` (`8bc47530`: cube-scale fault cap, list ceilings, `cover()` + rounding tests), `arbor` (`eea2523f`: closed 60 m max limits, thin/oversized pole refusals, 3 tree species), `formae5` (`7f7b862a`: girth-handle normal fix & `formae_get` 11-char short-answer bound), `machina` (`5f84a79b`: wheeled rolling fixes, `anim_check` keys, 3 vehicles), `effectus` (`b786a246`: fixed `MAX_CONSTANTS_CURSOR = 1024`, Heskestad flame-height scaling removing the `r = 1.0 m` dip, work-counted F2 `pictura` stop, active WCAG 2.3.1 `Governor`/`EffectGovernor`, governed `lightning` & `arc` with `streak` core), and `margo` (`a2038b29`: `MAX_FIRST_VERTS = 16_384`, high-frequency sawtooth guard, 5 soft-raised 2.5D shapes).
-- **Parametric human & LODs (Waves 2A–3B & 4B):** `caput` head (`565769d6`: 54 landmarks `<= 1.70 mm`, eyelid hood, jaw +25° `35.0 mm` oral cavity, 0 open edges / 0 turned faces), `homo_rig` & `bend` (`0e5f93a2`: 19-bone rig, fused volume/angle/spatial-grid bend checks, `FieldNormals`, walk/idle/reach), full `homo::forma` body (`2fadda1b`: watertight male/female/anime on identical topology, 5 fingers + thumb, 5 toes, corpus dimensions within `±4.14%`, 0 turned faces across rest & 5 bent poses), QEM `lod.rs` & short-room fix (`d7bcacc4`: resolved all 48 short-waist bodies across the 4,476-body grid, LOD0-only `FieldNormals` for `homo`), and `homo_body` tool wiring (`ad01316e`: 1-call `formae_get` -> `model_build` reachability for Row 13).
-- **Plans as data (Wave 4A):** `1f110823` added the lossless JSON plan codec and species-agnostic body generator (`plans_as_data`: 100% byte-for-byte parity for `typical_male`, `typical_female` and `anime_morph`; pure-JSON `exemplaria/plans/wolf.plan.json` and numbers-only `red_fox`, 21-bone rig, watertight, 0 turned faces across rest/walk/trot/jaw-open).
-- **Integration & gate fixes:** `b431e136` (recognize `exemplaria/plans/*.plan.json` in `specula-exemplaria` library guard); `b475233f` (sync 4 `hand_cart` hash pins for `arbor`'s `exponent == 0.0` absolute-unit rule); `91a6f826` (resolved all 13 Wave 5 full-gate findings, including two real engine defects: `vfx.rs` missing `!near_view` cull when a distant effect's texture is still loading, and `lod.rs` `extreme_v` thin-axis collapse clamp `(self.tol * 0.9).min(0.25 * extent)`, plus `FieldNormals::all_lods`, `mount_hold_guard` `effectus.rs` `AfterStart` entries, `print_guard` cleanups, `scaffold.rs` note sizes, `streaming_gpu` budget, LOD hash pins and [docs/design/FABRICA.md](docs/design/FABRICA.md) unheld-table sync); `195e4e52` (aligned `scripts/gi_check.py` single-GPU `adapter_default` check and 4 `scripts/vfx_check.py` fixtures with `neon-effectus`'s WCAG 2.3.1 flash scorer & `rule_flashing` — zero `.rs` edits so `91a6f826`'s full gate pass holds).
-
-**What was verified & how:**
-- **Full workspace gate (`examen gate --all` on `91a6f826`, `rustc 1.100.0`, RTX 4090 Laptop GPU, exit `0`, 1h29m47s):** `tests` **5,190 passed / 0 failed**; `repeat-1..5` (16 threads) **5/5 exit 0, 0 flakes**; `slow-workers` (30 ms delay) **exit 0**; `speed` **44/44** speed-budget tests across 12 crates **exit 0** (load factor `1.35×–1.72×`); `clippy` + `clippy-linux` **exit 0 (0 warnings)**; `build-debug` + `build-release` **exit 0**.
-- **Full GPU/desktop live checks (`examen live`, 74/74 PASS, 0 Vulkan validation errors):** full run passed **71/74** (1h10m11s); solo re-run of `size_prewarm_check` passed **exit 0 (10 s)** (initial 12.87 ms vs 10 ms read-budget stall was transient machine load, 0 heap stalls); clean-checkout `--only vfx_check,gi_check` on `195e4e52` passed **2/2 exit 0** (`gi_check` 67 s `ok=True`; `vfx_check` 104 s `VFX CHECK PASSED`, 0 validation errors across all 14 Vulkan sessions, calm Sepulcra `over: false`).
-- **Blind Row 13 live proof:** a cold agent with `0` source/doc files read completed `12` MCP calls against `specula` (`formae_list` -> `formae_get {name:"homo_body"}` -> `model_build` realistic `1.76 m` & resized anime `1.88 m` -> `anim_set` -> `anim_check` **8/8 PASS**, `foot_sliding 0.06 cm/s` -> live Vulkan `sight_frame`).
-- **Cold visual & code audit:** independent `reviewer` + `sight-skeptic` signed off on all 14 merges, all 4 integration commits, the 3 pre-session commits (`8a12dc39`, `828a6165`, `48cdc945`), and **25+ rendered PNGs** inspected cold (3 trees, 3 vehicles, 5 Margo 2.5D shapes, 6 effect filmstrips, 10 human head/rig/body/anime/live sheets, 3 wolf & red fox sheets). Document guards (`cargo test -p specula-examen --test docs_links --test line_endings --test private_paths` and `--lib` with `-Dwarnings`) exit `0`.
-
-**What was NOT verified, named limits & deferred items:**
-- **Pushed to `origin/main` (2026-12-12, owner word):** fast-forwarded `main` to `7ac4a04a` and pushed (`3816961f..7ac4a04a`), followed by adding **Part 11b** in [docs/ROADMAP.md](docs/ROADMAP.md) (anatomical polish, base silhouettes for humans & creatures, plus parametric hair/fur and deterministic hair mechanics near the end of M6 before Part 12).
-- **Form/realism polish scheduled in Part 11b (owner word, 2026-12-12):** minor base-style visual notes (mild cheek/zygoma crease, central ear convexity, lower-pelvis crease, straight rest thumb, wolf continuous-wall jaw slit rather than split lips, tall anime `smooth_angle: 30°` jaw/shoulder shading, 10–12% bare top tips on spruce/birch, coarse 8-px `pictura` preview dotted lightning side-leaders) are non-blocking for Part 4 and tracked in **M6 Part 11b** ([docs/ROADMAP.md](docs/ROADMAP.md)) alongside parametric hair/fur and hair mechanics.
-- **Single-GPU host limit:** this laptop exposes only the discrete RTX 4090 (no active Intel iGPU), so `gi_check --adapter integrated` validated discrete fallback (`adapter_default: "high"`); re-verify iGPU tier-low default on a dual-GPU, macOS or Linux host.
-- **Long-running `#[ignore]` tests not re-run:** `the_skin_widths_over_review_4s_grid` (~1.7 h release), `measure_l0`, and `doc_table` writers were not re-run.
-- **Minor cold-agent UX notes:** an empty `--project` could emit a clearer `style.json` hint on first build, and `anim_set` docs could spell out `gait.stride` expectations explicitly.
-- **Untouched local state:** all pre-existing scratch folders, caches and worktrees were left untouched.
-
-**Where things stand & next step:**
-`main` is pushed and clean through Part 4 exit (`7ac4a04a` + the Part 11b roadmap update). Next: start **M6 Part 5** (with **Part 11b** scheduled near the end of M6 for human/creature anatomical polish, base silhouettes, and parametric hair & hair mechanics).
-
-*(The superseded 2026-12-11 paused-lane state was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-13.)*
+*(The superseded 2026-12-11 paused-lane state and 2026-12-12 Part 4 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-13.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -124,23 +116,34 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   to 1.61, 1.22 and 1.47 (LEVERAGE.md).
 - **Part 2** (a script is ported to Rust before it is changed, never edited): 81 scripts are
   left in `scripts/`.
-- **Part 4, form within an agent's reach: done 2026-12-12, post-adversarial hardened 2026-12-13**
+- **Part 4, form within an agent's reach: done 2026-12-12, review-hardened 2026-12-13**
   ([docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md), 18/18 rows verified): body tables
   (`specula-corpus`, [docs/design/CORPUS.md](docs/design/CORPUS.md)), form views & checks
   ([docs/design/FORM.md](docs/design/FORM.md)), light report ([docs/design/LIGHT.md](docs/design/LIGHT.md)),
   SDF proofs ([docs/design/DISTANCE_FIELDS.md](docs/design/DISTANCE_FIELDS.md)), shape library
   (`specula-formae`, [docs/design/FORMAE.md](docs/design/FORMAE.md)), effects library + active WCAG 2.3.1
-  Flash Governor (`specula-effectus`), parametric human (`caput`, `forma`, `bend`, QEM `lod.rs`,
-  `homo_body` across all 4,476 corpus bodies & 23 measurements, un-snapped CC control-cage landmarks
-  `<= 1.60 mm`, full A5/A11 ROM bends), and species-agnostic plans-as-data (`body_plan`, byte-for-byte
-  human parity, Samuels 2013 `wolf.plan.json` & `red_fox`).
-- **Part 5, the libraries for any game: done 2026-12-13 on local `m6-part5`**
+  Flash Governor + Heskestad `-1.02*D` (`specula-effectus`), parametric human (`caput`, `forma` A13 §3
+  chest & O(valence) `subdiv2_pos_at`, 0-ix rest & 44/44 strict functional-ROM `bend`, linear-metre QEM
+  `lod.rs`, `homo_body` across all 4,476 corpus bodies & 24 measurements incl. `Homo::forma_marks()` +
+  `MeshCrotch`/`MeshArmSpan`), and species-agnostic plans-as-data (`body_plan`, byte-for-byte human
+  parity, Samuels 2013 `wolf.plan.json` & `red_fox`).
+- **Part 5, the libraries for any game: pushed to `origin/main` at `841b5c05`, review-hardened 2026-12-13 on `m6-part6`**
   ([docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md), [docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md)):
-  17 plans, 74 seeded kinds, 300 pinned hash rows across people/undead/humanoids, quadrupeds, chains,
-  birds, arthropods, winged creatures, machines, trees, plants, landforms and water; procedural motion
-  generators (`gait`, `undulate`, `flap`/`glide`, `expression`, `mechanism`, H10 human locomotion) and
-  motion checks (`footfalls`, `stride`, `rolling`, `Clip::off_ground`); 2D `sprite_bake` & 3D parity;
-  blind cold-agent verified (`exemplar_list` `2,864 B <= 3,072 B`).
+  17 plans, **78** seeded kinds (**315** pinned hash rows, adding `tiger`/`leopard`/`pig`/`rat`),
+  measured primary-skeleton anatomy tests, H10 human motion `<= 1.14 SD`, non-spoofable engine-derived
+  `Clip::off_ground`, C2 non-cursorial/elephant stride laws, Witton `223.7 N/m²` winged ceiling, derived
+  Beaufort & `preset:open_sea`, `meadow_grass <= 6` tris + E3 blades, `§11.1`/`§11.2`/`§11.4`/`§11.6`
+  closures, and all 5 Bucket A cold-agent UX upgrades closed.
+- **Part 6, game systems (the rest): done 2026-12-13 on local `m6-part6`**
+  ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md), [docs/design/PART6_EXIT.md](docs/design/PART6_EXIT.md)):
+  `specula-fabula` (storyline trees + 4,096-state behavioral solver, 1-hop rational spillover reputation,
+  overflow-checked RPG progression & derived-stat AST, BCP 47 voice packs, `StoryLookup`), `specula-audio`
+  zero-dep babble synth (`-20.00 LUFS`) + 29-bone lip-flap envelope + `VoiceProvider`/`MusicSetProvider`
+  extension traits + BS.1770 `MusicSet` auditor + `fantasy_acoustic`/`synth_scifi` starter sets, engine
+  MCP tools (`story_check`, honest `voice_status`, `music_set_check`, `music_set_play`, `audio_preview`
+  babble), `specula-ludus` + `shell.rs` Caption Bar/toggle & Voice/Music Directors, and optional
+  `specula-sdk`-only modules `games/{fama,gradus,fabula}` + additive `colloquium`/`quaestio` seams +
+  7-module multi-ending RPG proof (47 workspace crates total).
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its

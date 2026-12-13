@@ -1,9 +1,10 @@
 # Design: the libraries of sample assets (`exemplaria`)
 
-Status: **designed 2026-11-24; M6 Part 5 complete 2026-12-13** (17 plans, 74 kinds, 300 pinned
-hash rows on local branch `m6-part5`; exit verification in [PART5_EXIT.md](PART5_EXIT.md)). The
-design note and staged plan for ROADMAP M6 part 5, "A library of sample assets, for any game";
-what S0 settled for the other stages is in "For the plans' lanes" (section B).
+Status: **designed 2026-11-24; M6 Part 5 complete & pushed to `main` (`841b5c05`), review-hardened
+2026-12-13** (17 plans, 78 kinds, 315 pinned hash rows on local branch `m6-part6`; exit verification
+in [PART5_EXIT.md](PART5_EXIT.md)). The design note and staged plan for ROADMAP M6 part 5, "A
+library of sample assets, for any game"; what S0 settled for the other stages is in "For the plans'
+lanes" (section B).
 
 The owner (2026-11-16): "Build up the assets of animals, fantasy creatures like dragons, undead, and both
 tech and living assets, and tech like robots. Set up animation. Keep them as sample, along side actually

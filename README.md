@@ -11,9 +11,12 @@ in real time. The agent protocol is the engine's primary interface; the human ed
 - **2D and 3D**, hot-reloaded Rust game logic, text-first world files.
 
 **Status (2026-12-13):** milestones M0 to M5 are done; M6 (tuning, testing and the first release, on Windows and
-macOS, under a 0.x number) is under way with **Parts 1, 3, 4 and 5 complete** (Rust tooling & sized gate, first-hour
-project shell/memory/SDK, parametric human & plans-as-data + 6 libraries, and the 17-plan / 74-kind `exemplaria`
-library with procedural motion generators, motion checks and 2D sprite baking). In the engine today: rendering with true
+macOS, under a 0.x number) is under way with **Parts 1, 3, 4, 5 and 6 complete** across **47 zero-dependency
+workspace crates** (Rust tooling & sized gate, first-hour project shell/memory/SDK, parametric human &
+plans-as-data + 6 libraries, the 17-plan / 78-kind `exemplaria` library with procedural motion generators,
+motion checks & 2D sprite baking, and optional game systems: storyline trees with a 4,096-state behavioral
+solver, captions, zero-dep babble voices + voice-pack slot, reputation, RPG progression and swappable music
+sets). In the engine today: rendering with true
 sight, 2D and 3D, physics, animation, gameplay as data (Lex) and hot-reloaded modules, swarm coordination, an asset
 studio with review and galleries, audio, text, an interface toolkit, localisation, accessibility, a human editor built
 on the agents' protocol, a launcher and asset export. The first game, *Sepulcra*, is its dogfood. It runs on Windows

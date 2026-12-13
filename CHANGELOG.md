@@ -705,7 +705,7 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
   anatomical silhouette polish and parametric hair/fur mechanics.
 - **Part 5 complete & Part 4/5 adversarial hardening (2026-12-13)**
   ([docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md), [docs/design/EXEMPLARIA.md](docs/design/EXEMPLARIA.md),
-  local branch `m6-part5` at `2975a423`):
+  merged & pushed to `origin/main` at `841b5c05`):
   - **17 plans, 74 seeded kinds, 300 pinned hash rows** (`specula-exemplaria` + `exemplaria/`): 67 new
     Part 5 kinds across quadrupeds (14), trees (10 total), bipeds/undead/humanoids (6), landforms (5),
     plants (5), water (5), arthropods (4), birds (4), chains (4), winged creatures (4), wheeled (3
@@ -729,6 +729,46 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     flakes, `slow-workers` `1,557/1,557`, `44/44` speed budgets, `clippy` + `clippy-linux` `0`
     warnings, debug + release); `examen live` **74/74 PASS** (`66/74` in Standard Sandbox Mode +
     `8/8` remaining checks unsandboxed, `0` failures).
+- **Part 6 complete, Part 4/5 review hardening & Bucket A UX closures (2026-12-13)**
+  ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md),
+  [docs/design/PART6_EXIT.md](docs/design/PART6_EXIT.md),
+  [docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md),
+  [docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md), local branch `m6-part6` through `bdb64a94`):
+  - **Core data & solver (`specula-fabula`, 34/34 tests):** zero-dep deterministic storyline tree
+    (`specula.story.v1`) with Tarjan exitless-cycle/meaningless-choice checks and a bounded
+    4,096-state Story+Reputation+RPG behavioral reachability solver; `specula.reputation.v1` with
+    contiguous tiers and exact 1-hop integer rational spillover; `specula.rpg.v1` with overflow-checked
+    monotonic XP curves, safe derived-stat AST, perks and equipment bonuses; `specula.voice_pack.v1`
+    with BCP 47 parent-tag fallback and honest `evaluate_project_speech`; and zero-dep `StoryLookup`.
+  - **Zero-dep babble, lip-flap, extension traits & music sets (`specula-audio`, 140/140 tests):**
+    deterministic formant/prosody babble synth (`[-20.00, -20.00] LUFS`, `0` clips across 7 timbres
+    × 6 moods × 8 manners) with presentation-only `LipFlapEnvelope` (and `from_pcm`); downstream
+    `VoiceProvider` & `MusicSetProvider` traits; `specula.music_set.v1` BS.1770 auditor; and 2
+    calibrated procedural starter sets (`fantasy_acoustic`, `synth_scifi`).
+  - **Host tools, shell integration & optional SDK modules (47 workspace crates):** registered
+    `FileKind::{Story, Reputation, Rpg, MusicSet, VoicePack}`; added `story_check`, honest
+    `voice_status` (verifying real `.ogg`/`.wav` loudness/peaks and babble presets), `music_set_check`,
+    `music_set_play` and `audio_preview` babble; wired `specula-ludus` `music_set`/`captions` and
+    `shell.rs` Caption Bar/toggle & presentation-only Voice/Music Directors (`world_hash` invariant);
+    added optional `specula-sdk`-only modules `games/{fama,gradus,fabula}` (C ABI v1 untouched) +
+    additive `colloquium`/`quaestio` seams + 7-module multi-ending RPG proof; tightened `toolscope.rs`
+    family briefs so all 244 hosted-game tools stay on 1 catalog page (`17,661 B`).
+  - **Part 4/5 review hardening & 5/5 Bucket A UX closures:** A13 §3 chest (breadth `+1.32%/+0.94%`,
+    4,476 worst `+2.29%`), 0-ix rest pose + 44/44 functional-ROM strict `BendLimits::default()`,
+    `Homo::forma_marks()` + bideltoid + genuine mesh-derived `MeshCrotch`/`MeshArmSpan`, O(valence)
+    `subdiv2_pos_at` (`72–150 ms`) + upfront work charge, linear-metre `lod.rs`, non-panicking
+    `HeadLandmarks::pt`, Heskestad `-1.02*D` flame length; 4 Stage Q species (`tiger`, `leopard`,
+    `pig`, `rat` -> 78 kinds / 315 pinned rows), H10 `<= 1.14 SD`, non-spoofable engine-derived
+    `Clip::off_ground`, tarantula `C7 1.15–1.17`, `grey_wolf` Samuels 2013 unification, `223.7 N/m²`
+    winged cap, derived Beaufort & `preset:open_sea`, C2 non-cursorial/elephant stride laws,
+    `meadow_grass <= 6` tris + E3 blades, §11.1/§11.2/§11.4/§11.6 closures, and all 5 Bucket A UX
+    items (scoped `style.json` + `exemplar_take` `colors`/`use_kind_colors`, `MINIMAL_STYLE_HINT`,
+    seeded `anim_*`, structured `anim_set.properties.clip`, tuned `neutral_rig()` + skirts).
+  - **Verification:** blind cold-agent proof (`0` repo files read; `--audio null` + RTX 4090) +
+    Wave 3C speech-honesty hardening; `examen gate --all` **PASSED** (`ca4ed071`: `5,372/5,372`,
+    5/5 repeats `0` flakes, `slow-workers` `1,579/1,579`, `44/44` speed budgets, `clippy` +
+    `clippy-linux` `0` warnings, debug + release); `examen live` **74/74 PASS** (`ca4ed071` +
+    `bdb64a94`, `0` failures).
 
 ### M5, done (2026-11-06 to 2026-11-15)
 

@@ -1,16 +1,18 @@
-# Part 5's exit verification (2026-12-13)
+# Part 5's exit verification (2026-12-13, review-hardened on `m6-part6`)
 
 Verification record for ROADMAP M6 Part 5, "The libraries, for any game"
-([EXEMPLARIA.md](EXEMPLARIA.md)), on local branch `m6-part5` at `2975a423` (following M6 Part 4
-and the Part 4/5 adversarial hardening wave). Every figure below is taken directly from checked
-builds, test logs and live engine captures — never estimated.
+([EXEMPLARIA.md](EXEMPLARIA.md)), originally merged and pushed to `origin/main` at `841b5c05` and
+review-hardened on local branch `m6-part6` through `bdb64a94` (closing every Part 5 external review
+finding `N4`–`N11`, Stage Q/P/F/H2 & `§11` closures, and all 5 Bucket A cold-agent UX items).
+Every figure below is taken directly from checked builds, test logs and live engine captures —
+never estimated.
 
-## A. Library coverage: 17 plans, 74 kinds, 300 pinned rows
+## A. Library coverage: 17 plans, 78 kinds, 315 pinned rows
 
-All 17 built-in plans in `crates/specula-exemplaria/src/plans/` and all 74 data-driven kinds in
+All 17 built-in plans in `crates/specula-exemplaria/src/plans/` and all **78** data-driven kinds in
 `exemplaria/<plan>/<name>.kind.json` resolve, draw deterministically across seeds, build closed
-across LOD0–LOD2 (cutout foliage/palm leaf cards explicitly marked open where expected), and
-carry primary-source citations or explicit `"own"` provenance on every number:
+across LOD0–LOD2 (cutout foliage/palm leaf cards explicitly marked open where expected), and carry
+primary-source citations or explicit `"own"` provenance on every number:
 
 | Plan | Kinds | Names |
 |---|---:|---|
@@ -23,7 +25,7 @@ carry primary-source citations or explicit `"own"` provenance on every number:
 | `hover` | 2 | `hover_skiff`, `quad_drone` |
 | `landform` | 5 | `coastal_cliff`, `river_valley`, `rolling_hills`, `sand_dune`, `volcanic_cone` |
 | `plant` | 5 | `forest_fern`, `ground_moss`, `meadow_grass`, `tall_reed`, `wildflower` |
-| `quadruped` | 14 | `bear`, `boar`, `cattle`, `crocodile`, `deer`, `dog`, `elephant`, `grey_wolf`, `horse`, `house_cat`, `lion`, `lizard`, `rabbit`, `red_fox` |
+| `quadruped` | 18 | `bear`, `boar`, `cattle`, `crocodile`, `deer`, `dog`, `elephant`, `grey_wolf`, `horse`, `house_cat`, `leopard`, `lion`, `lizard`, `pig`, `rabbit`, `rat`, `red_fox`, `tiger` |
 | `skeleton` | 1 | `skeleton_warrior` |
 | `tracked` | 2 | `tank`, `tracked_hauler` |
 | `tree` | 10 | `date_palm`, `european_beech`, `norway_spruce`, `pedunculate_oak`, `red_maple`, `scots_pine`, `silver_birch`, `umbrella_acacia`, `weeping_willow`, `woodland_shrub` |
@@ -31,19 +33,54 @@ carry primary-source citations or explicit `"own"` provenance on every number:
 | `water` | 5 | `calm_lake`, `coastal_sea`, `mountain_river`, `storm_ocean`, `waterfall` |
 | `wheeled` | 3 | `flatbed_truck`, `hand_cart`, `small_car` |
 | `winged` | 4 | `bat`, `dragon`, `griffin`, `wyvern` |
-| **Total** | **74** | **17 plans, 74 kinds (7 Part 4/S0 + 67 Part 5), 300 pinned hash rows** |
+| **Total** | **78** | **17 plans, 78 kinds (7 Part 4/S0 + 67 initial Part 5 + 4 Stage Q `tiger`/`leopard`/`pig`/`rat`), 315 pinned hash rows** |
 
-- **Determinism & library parity (`crates/specula-exemplaria/tests/library.rs`):** 3/3 PASS —
-  all 74 kinds and 300 pinned rows reproduce bit-for-bit identically across runs and machines;
-  `box_creature` stress coverage spans 2,368 models.
-- **Mesh & anatomical integrity across `[min, mean, max]` seeds:** dedicated integration suites
-  (`quadrupeds`, `chains_and_birds`, `arthropods`, `winged`, `machines_and_skeleton`,
-  `people_and_humanoids`, `env_libraries`) verify LOD0–LOD2 watertightness (`0` open edges, `0`
-  turned faces on closed solids), exact rig-bone length agreement (`<= 1.0%` on quadrupeds,
-  chains, birds, arthropods, winged creatures and machines; `<= 1.5%` on `biped` stature/rig in
-  `people_and_humanoids`), superellipse trunk/limb cross-sections, terrain shapers (repose,
-  caldera, strata, concave river) and water physics (JONSWAP sea states, Beaufort force `Bft`,
-  Manning flow, `preset:lake`/`preset:murk` labels).
+- **Determinism, library parity & §11.6 spread (`crates/specula-exemplaria/tests/library.rs`):** 4/4 PASS —
+  all 78 kinds and **315 pinned rows** (`7` `box_creature` + `77 × 4`) reproduce bit-for-bit identically
+  across runs and machines; `every_library_kind_1000_seed_spread_converges_within_10_pct` (**§11.6**)
+  verifies deterministic 1,000-seed drawn size & trait means/SDs converge within 10% of nominal
+  truncated-normal expectations across all 78 kinds.
+- **Self-consistency vs. measured primary-skeleton anatomy (`N5`, `N7`, `N8`):**
+  - *Rig-vs-kind self-consistency:* across `[min, mean, max]` seeds, integration suites verify
+    built bone lengths match each kind's own drawn recipe targets (`<= 1.0%` on quadrupeds, chains,
+    birds, arthropods, winged creatures and machines; `<= 1.5%` on `biped` stature/rig), LOD0–LOD2
+    watertightness (`0` open edges, `0` turned faces on closed solids), and real superellipse
+    trunk/limb cross-sections.
+  - *Measured primary-anatomy tests (`N7`):* dedicated regression assertions verify built rig
+    proportions directly against filed primary skeleton measurements in
+    [docs/research/library/](../research/library/README.md) (`C1`, `C7`, `C11`) for `grey_wolf`
+    (fore/hind unified on Samuels 2013 `C1 §1.13a` with explicit `own` paw-pad add-on, `N8`),
+    `lion`, `tiger`, `leopard`, `bear`, `house_cat`, `horse`, `dog`, `rat`, and `spider`
+    (switched from jumping-spider values to filed tarantula *Eupalaestrus weijenberghi* shares
+    `0.276 / 0.330 / 0.394` citing `C7 1.15–1.17`, `N5`).
+- **Physics & environment hardening (`N9`, `N10`, Stage P):**
+  - `winged.rs` (`N9`): `C4_MAX_WING_LOADING` aligned to Witton 2008 (`223.7 N/m²`); silent
+    `min_lift_area * 0.85` inflation removed in favour of explicit `outside_plan` refusal on
+    overloaded nominal kinds and `wing_loading_over_c4_ceiling` facts on extreme seeded corners.
+  - `water.rs` (`N10`): Beaufort force derived directly from drawn wind speed
+    `B = (U10 / 0.836)^(2/3)` (removing independent `beaufort` input), and `storm_ocean` preset
+    label corrected from `preset:murk` to **`preset:open_sea`**.
+  - `meadow_grass` (Stage P): tightened tuft triangle count to **`<= 6` triangles**
+    (`levels.near: 6`), with `E3` plant blade-size verification in `tests/env_libraries.rs`.
+- **§11 verification closures (`crates/specula/tests/exemplaria_section11.rs` & `people_and_humanoids.rs`):**
+  - **§11.1 Volume × density mass check:** closed-mesh signed volume × biological tissue bulk
+    density across all **39 animal kinds** (`1030 kg/m³` fleshed mammals/reptiles/fish: `biped`
+    `0.81–1.04×`, `quadruped` `0.42–1.58×`, `chain` `0.67–1.28×`; `1050` arthropods `1.10–1.98×`;
+    `825` flightless `ostrich` `0.98×`; `220` feathered/membrane flight envelopes `1.01–1.49×`; `85`
+    C4 §5 hyper-pneumatic fantasy winged `0.81–1.23×`).
+  - **§11.2 `FORM.md` checks & §11.5 ceilings (78/78):** `specula_studio::form::measure` verified
+    across all **78 kinds** (`0` unread, `78/78` shaded, `0` tangled, `loose_count == Some(0)` on
+    all non-foliage, `open_m == 0` on all 39 creatures, max `razor_share = 0.380 <= 0.45`, max
+    `seam_m / size = 1.081 <= 1.20`); all 78 kinds pass `<= 64` bones, `<= 4` material roles,
+    triangle budgets and `MAX_BUILD_WORK`.
+  - **§11.4 / Stage F (`people_and_humanoids.rs`):** upgraded to `[smallest, mean, largest]` extreme
+    seeds with 24-mark `homo::measure` verification (including `Gauge::Hanging`, `Gauge::MeshCrotch`,
+    `Gauge::MeshArmSpan`) on `villager`, `soldier` and `elder`.
+  - **Honest scope notes for §11.3 & §11.5:** **§11.3** visual review used representative
+    multi-family contact sheets and blind cold-agent Vulkan/sprite captures rather than 78 individual
+    `studio_sheet` PNGs; **§11.5** asset ceilings are enforced on all 78 kinds and live Vulkan
+    renders verified on RTX 4090, while a 20-specimen `perf_frame` check on an Intel iGPU awaits a
+    dual-GPU / Linux / macOS host (this laptop exposes discrete RTX 4090 only).
 - **Part 11b research pack unpacked:** `B6b-hair-fur-physics-supplement.md`,
   `B13-female-cross-sections.md` and `C11-quadruped-cross-sections.md` added under
   [docs/research/library/](../research/library/README.md) with zero doc-guard errors.
@@ -52,66 +89,67 @@ carry primary-source citations or explicit `"own"` provenance on every number:
 
 - **Generators:**
   - `gait`: 2-, 3- and 4-segment analytical IK (`plantigrade`, `digitigrade`, `unguligrade`,
-    `sprawling`, `arthropod`), 15 named gait patterns with Alexander–Jayes Froude scaling, plus
-    H10 measured human locomotion (`style: human_walk`, `human_run`, `stairs`, `turn`).
-  - `undulate`: 8 modes (4 aquatic swim modes `anguilliform`, `subcarangiform`, `carangiform`,
-    `thunniform`; 4 terrestrial snake modes `lateral_undulation`, `concertina`, `sidewinding`,
-    `rectilinear`).
-  - `flap` & `glide`: Pennycuick (1996) wingbeat scaling, downstroke/upstroke wing fold
-    (`flexed`, `tip_reversal`, `extended`), grounded perched Z-fold (`fold: 1.0`), and Alerstam
-    soaring glide with banking and head stabilisation.
+    `sprawling`, `arthropod`), 15 named gait patterns with Alexander–Jayes cursorial
+    (`1.9 * Fr^0.40`), C2 `NonCursorial` (`2.7 * Fr^0.28`, `bear`/`rat`), and Hutchinson 2006
+    `Elephant` (`2.0 * Fr^0.175`) stride laws (`N11`), plus H10 Nuckols 2020 human locomotion
+    (`style: human_walk`, `human_run`, `stairs`, `turn`).
+  - **H10 Nuckols 2020 spread fidelity (`N4`):** all 27 kind × seed (`[min, mean, max]`) × gait
+    runs pass **`mean |z| <= 1.25 SD`** (actual worst **`1.14 SD`**, down from `3.2–4.5 SD`) and
+    **`>= 65%` within `±1 SD`** (actual **`67%–92%`**) across hip, knee and ankle (`villager` mean
+    walk `0.87 / 1.07 / 0.75 SD`, run `0.70 / 0.42 / 0.95 SD`; `soldier` walk `1.03 / 1.10 / 0.84`,
+    run `0.82 / 0.40 / 0.97`; `elder` walk `0.63 / 0.94 / 0.62`; `humanoid_robot` walk
+    `0.91 / 1.03 / 0.95`, run `0.71 / 0.43 / 1.04`; `humanoid_alien` walk `0.64 / 0.87 / 0.51`,
+    run `0.61 / 0.34 / 0.78`).
+  - `undulate`: 8 modes (4 aquatic swim modes; 4 terrestrial snake modes).
+  - `flap` & `glide`: Pennycuick (1996) wingbeat scaling, downstroke/upstroke wing fold, grounded
+    perched Z-fold, and Alerstam soaring glide with banking and head stabilisation.
   - `expression`: 29-bone FACS facial presets (`neutral`, `happy`, `angry`, `surprised`, `sad`,
     `blink`, `talk`, with `talk` driving speech jaw motion) and visemes.
   - `mechanism`: wheeled rolling with Ackermann steering, rotors, articulated arm joints and 3D
     law-of-cosines pistons.
-- **Motion checks (`checks.rs`):**
-  - `footfalls` (phase, duty, footfall order) and `stride` (Froude stride-length accuracy) run on
-    every gait clip; `rolling` verifies wheeled contact slip in `f64`.
-  - `Clip::off_ground` (`2975a423`): airborne `flap`/`glide` and aquatic `undulate` clips skip
-    grounded `foot_sliding`/`floating` with an explicit off-ground reason under
-    `MotionRules::default()` while still running `ground_penetration`, `joint_limits`,
-    `loop_seam`, `root_drift`, and honoring explicit `[motion.hover]` bands (`specula-anim`
-    141/141 PASS across 17 targets; `chains_and_birds` 6/6 and `winged` 6/6 test default rules
-    directly with zero hover masks).
+- **Motion checks & `Clip::off_ground` integrity (`N6`):**
+  - `footfalls`, `stride`, and `rolling` run on every gait/wheeled clip (`specula-anim` 144/144 PASS).
+  - `Clip::off_ground` is strictly **engine-derived** — set ONLY by airborne `flap` (strictly when
+    `!is_grounded`, fixing `!is_grounded || tuck_legs`), `glide`, and aquatic `undulate`, and
+    propagated by `chain`. `Clip::from_json` rejects `"off_ground"` (`UnknownName`) and `Clip::to_json`
+    omits it so hand-keyed or gait clips can never spoof off-ground to bypass `foot_sliding`/`floating`
+    (verified in `tests/undulate_flap.rs` and live in the Part 6 blind cold-agent run).
 
-## C. Blind cold-agent leverage proof & 2D/3D parity
+## C. Cold-agent UX upgrades (all 5 Bucket A items CLOSED) & 2D/3D parity
 
-Verified by an independent blind cold agent (`0` source, doc, config or JSON files read inside
-the repository; zero `cargo` calls) driving the compiled `specula.exe` over MCP on an isolated
-scratch project:
+All 5 Part 5 cold-agent UX backlog items were closed in `871cb6ac` (merged at `e6365303`) and
+verified by a second independent blind cold agent (`0` repo files read, driving compiled `specula.exe`
+over MCP on RTX 4090):
 
-- **Discovery ceilings:** `exemplar_list {}` returned **2,864 UTF-8 B** (`<= 3,072 B`), exposing
-  all **17 plans** and **74 kinds** in one call; `exemplar_get` across 8 representative families
-  returned **1,388–2,519 B** (`<= 3,072 B`); `initialize.instructions` mentions `formae_list`
-  once alongside `exemplar_list`/`exemplar_get`/`exemplar_take` and `sprite_bake` (`2975a423`).
-- **End-to-end 3D build & motion (`seed: 7`):** 8/8 families (`grey_wolf`, `dragon`, `spider`,
-  `villager`, `excavator`, `date_palm`, `sand_dune`, `storm_ocean`) succeeded through
-  `exemplar_take` -> `model_build` -> `anim_check`:
-  - `grey_wolf/walk` & `trot`, `dragon/walk`, `spider/walk`, `villager/walk`: all 7/7 PASS with
-    `footfalls` and `stride` actively executed (never skipped); `villager/happy` 2/2 PASS.
-  - `dragon/fly` & `dragon/glide`: re-checked live on `2975a423` under default rules — **PASS**
-    (`dragon [fly, glide, walk]` 13/13 checks, `0` failed; `ground_penetration 0 cm`,
-    `loop_seam 0 mm`, `root_drift <= 0.001 cm`).
-  - `storm_ocean` facts cleanly print `water_preset 3.0000 preset:murk, beaufort 8.0000 Bft`.
-- **2D `sprite_bake` & live Vulkan showcase:** 5/5 animated families (`grey_wolf`, `dragon`,
-  `spider`, `villager`, `excavator`) baked into crisp `256×2048` 8-direction RGBA sprite sheets
-  with genuine alpha transparency and zero clipped cells, plus a combined sunlit 8-family Vulkan
-  showcase — all 6 PNGs independently approved cold by `sight-skeptic`.
+1. **Multi-species / biome variant colors (CLOSED):** `Style` supports scoped role fallback
+   (`"{scope}.{role}"` -> `"{role}"`, e.g. `bear.coat` vs `coat`), and `exemplar_take` adds
+   optional `colors` (max 32, validated against plan roles and `#rrggbb`/style presets) plus
+   `use_kind_colors: bool` (default `false`, preserving default parity). Live cold-agent render
+   `p6_cold_variants.png` proved 10 color-distinct variants in one project (`arctic_wolf` `#eceff2`,
+   `black_wolf` `#1d1f24`, `snow_bear` `#f0f2f5`, `crimson_dragon`, `brown_spider`, `tiger`,
+   `leopard`, `pig`, `rat`, `villager`; distinct build hashes `54cc0c31a5148f76` vs `b5cd982379846e72`).
+2. **Empty-project starter `style.json` hint (CLOSED):** `MINIMAL_STYLE_HINT` (~782 B, inside
+   `MAX_ERROR_MESSAGE` and surviving `tidy_error`) maps all 21 exemplar plan roles + common prop
+   roles; blind cold agent pasted it verbatim from `style_not_found` and built `grey_wolf`,
+   `dragon`, `spider`, `villager`, `tiger`, `leopard`, `pig` and `rat` on the **first try** (`0`
+   `role_unresolved`).
+3. **Optional `seed` on `anim_get`, `anim_check`, `anim_set` (CLOSED):** `model_build {recipe, seed: 7}`
+   followed immediately by `anim_check {recipe, seed: 7}` hits the cached seed-7 build directly with
+   zero spurious `model_building` cache-miss (verified in unit tests and live blind cold-agent run).
+4. **Structured JSON sub-schemas on `anim_set.properties.clip` (CLOSED):** replaced untyped object
+   + 5.4 KB prose blob with typed `clip_schema()` covering keyed clips and all 17 generator kinds.
+5. **Terrain/water skirts & neutral sprite-bake rig (CLOSED):** `Landform` and `Water` emit
+   `skirt_depth`/`placement_y_offset` facts and support optional default-preserved `skirt`
+   (`"slab" | "thin" | "none"`); `sprite_bake::job::neutral_rig()` tuned (`key_intensity: 1.32`,
+   `ambient_intensity: 0.40`), verified cold on `sprite_villager_8dir_p6.png` (`768×1024`, 8×6 walk
+   cells, clean alpha and uniform lighting across all 8 angles; minor non-blocking polish note:
+   `walk` arms retain ~35–40° A-pose abduction for future biped gait refinement).
+- **Discovery ceiling with 78 kinds:** `exemplar_list {}` returned **2,886 UTF-8 B** (`3,066 B`
+  HTTP, `<= 3,072 B`), exposing all **17 plans** and **78 kinds** in one call.
 
-**Non-blocking UX backlog (recorded honestly for post-Part 5 / Part 11b):**
-1. Multi-species shared-role color collapse when several creature kinds (`coat`/`eye`) resolve
-   against one project `assets/style.json` without per-entity/per-kind tinting.
-2. Empty `--project` starter `style.json` hint suggests `painted`/`metal` rather than naming
-   exemplar material roles (`coat`/`bark`/`leaf`/`water`).
-3. Optional `seed` parameter on `anim_get`/`anim_check`/`anim_set` to avoid cache miss right
-   after a seeded `model_build {seed}`.
-4. Structured JSON sub-schemas on `anim_set.properties.clip` (currently documented via prose).
-5. Terrain/water vertical side skirts visible unless placed flush/sunk below `y = 0`, and bright
-   neutral-rig skin lighting on `villager` sprites.
-
-## D. Gate & live check status (`2975a423`)
+## D. Gate & live check status (`ca4ed071` / `bdb64a94`)
 
 | Check | Result | Exact metrics |
 |---|---|---|
-| `examen gate --all` (`rustc 1.100.0`, RTX 4090 Laptop GPU) | **PASSED (`exit 0`, 1h14m15s)** | Workspace `tests`: **5,260 passed, 0 failed** (`drivers_not_loaded: 0`); `repeat` (5× `specula --lib` @ 16 threads): **5/5 PASS**, **1,557** tests each, **0 flakes**; `slow` (30 ms worker delay): **1,557/1,557 PASS**; `speed`: **44/44** named speed tests (12/12 packages, load factor `1.20×–1.43×`); `clippy` + `clippy-linux` (`-Dwarnings`): **exit 0**; `build-debug` + `build-release`: **exit 0** |
-| `examen live` (66/74 sandboxed `target/lv` + `target/lv-rest`; remaining 8/8 unsandboxed `C:/lv/live` + `C:/lv/p5-launch`) | **74/74 PASS (`exit 0`), 0 failures** | 62/69 scripted + `new_project_check` + 4/4 final native checks (`form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`) passed in Standard Sandbox Mode; the 8 sandbox-restricted checks (`anim_check` 53 s, `budget_check` 54 s, `disk_check` 201 s, `m2_exit` 74 s, `model_gallery` 12 s, `text_check` 23 s, `window_check` 25 s, `launcher_check` 85 s / 86 expectations) then passed **8/8 exit 0** unsandboxed |
+| `examen gate --all` (`ca4ed071`, `rustc 1.100.0`, RTX 4090 Laptop GPU) | **PASSED (`exit 0`, 1h21m25s)** | Workspace `tests`: **5,372 passed, 0 failed** (`drivers_not_loaded: 0`); `repeat` (5× `specula --lib` @ 16 threads): **5/5 PASS**, **1,579** tests each, **0 flakes**; `slow` (30 ms worker delay): **1,579/1,579 PASS**; `speed`: **44/44** named speed tests (12/12 packages, load factor `1.25×–1.50×`); `clippy` + `clippy-linux` (`-Dwarnings`): **exit 0**; `build-debug` + `build-release`: **exit 0** |
+| `examen live` (`ca4ed071` `C:/lv/p6-live` 72/74 + `bdb64a94` `C:/lv/p6-live2` 2/2) | **74/74 PASS (`exit 0`), 0 failures** | Full unsandboxed RTX 4090 desktop run including `gmods_check`, `audio_check`, `gallery_check`, `new_project_check`, `launcher_check` (86/86), `sprite_check`, `form_sheet_check`, `light_window_check`, `search_check`, `toolscope_check` (`244` tools in 1 page, `17,661 B`), and `edswarm_check` (`cpu_frame_p95_ms` `0.475 -> 0.549 ms`, `0` validation errors) |
