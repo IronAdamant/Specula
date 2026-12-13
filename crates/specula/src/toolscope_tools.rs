@@ -1114,8 +1114,20 @@ mod tests {
         let (err, cat) = call_json(&t, &session("a"), "tools_catalog", "{}");
         assert!(!err);
         let bytes = cat.to_string().len();
-        println!("tools_catalog: {bytes} bytes, one page: {}", cat.get("next_cursor").is_none());
+        let families_bytes: usize = cat
+            .get("families")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(fname, entry)| entry.to_string().len() + fname.len() + 4)
+            .sum();
+        println!("tools_catalog: {bytes} bytes (families: {families_bytes} / {MAX_CATALOG_BYTES}), one page: {}", cat.get("next_cursor").is_none());
         assert!(bytes <= MAX_CATALOG_BYTES + 2048, "{bytes}");
+        assert!(
+            families_bytes <= MAX_CATALOG_BYTES - 768,
+            "families catalog ({families_bytes} B) leaves < 768 B headroom under MAX_CATALOG_BYTES ({MAX_CATALOG_BYTES} B) for hosted game tools"
+        );
         assert!(cat.get("next_cursor").is_none(), "the whole catalog fits one page");
         let names: usize = cat.get("families").unwrap().as_object().unwrap().iter().map(|(_, f)| f.get("tools").unwrap().as_object().unwrap().len()).sum();
         assert_eq!(names, c.len(), "every tool is in the catalog");
