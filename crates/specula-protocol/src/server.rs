@@ -49,23 +49,42 @@ const REJECT_QUEUE: usize = 64;
 /// How long a rejected connection's close lingers while the client finishes sending.
 const REJECT_LINGER: Duration = Duration::from_millis(500);
 
-/// `TcpStream` wrapper that enforces a cumulative deadline on reads/writes during a TLS
-/// handshake (updating socket timeouts to the remaining budget on every call), then switches to
-/// direct pass-through once `clear_deadline()` is called after handshake completion.
+/// `TcpStream` wrapper that enforces cumulative deadlines, server shutdown, and the remote kill
+/// switch on every underlying TLS socket read (handshake, `Head`, `Body`, and `Linger`) so a
+/// trickled or empty-record TLS peer can never hold a connection past its deadline.
 struct DeadlineTcpStream {
     stream: TcpStream,
     deadline: Option<Instant>,
-    stopping: Option<Arc<AtomicBool>>,
+    write_deadline: Option<Instant>,
+    stopping: Arc<AtomicBool>,
+    remote_killed: Arc<AtomicBool>,
+    entry: Arc<ConnEntry>,
 }
 
 impl DeadlineTcpStream {
-    fn new_for_handshake(stream: TcpStream, deadline: Instant, stopping: Arc<AtomicBool>) -> Self {
-        Self { stream, deadline: Some(deadline), stopping: Some(stopping) }
+    fn new(
+        stream: TcpStream,
+        handshake_deadline: Instant,
+        stopping: Arc<AtomicBool>,
+        remote_killed: Arc<AtomicBool>,
+        entry: Arc<ConnEntry>,
+    ) -> Self {
+        Self {
+            stream,
+            deadline: Some(handshake_deadline),
+            write_deadline: Some(handshake_deadline),
+            stopping,
+            remote_killed,
+            entry,
+        }
     }
 
-    fn clear_deadline(&mut self) {
-        self.deadline = None;
-        self.stopping = None;
+    fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    fn clear_write_deadline(&mut self) {
+        self.write_deadline = None;
     }
 
     fn get_ref(&self) -> &TcpStream {
@@ -75,17 +94,21 @@ impl DeadlineTcpStream {
 
 impl Read for DeadlineTcpStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(deadline) = self.deadline else {
-            return self.stream.read(buf);
-        };
         loop {
-            if self.stopping.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            if self.stopping.load(Ordering::SeqCst) {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
             }
-            let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
-            };
-            let _ = self.stream.set_read_timeout(Some(rem.min(POLL_STEP)));
+            if self.entry.is_remote() && self.remote_killed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "remote access killed"));
+            }
+            if let Some(deadline) = self.deadline {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "connection deadline exceeded"));
+                };
+                let _ = self.stream.set_read_timeout(Some(POLL_STEP.min(rem)));
+            } else {
+                let _ = self.stream.set_read_timeout(Some(POLL_STEP));
+            }
             match self.stream.read(buf) {
                 Err(e)
                     if matches!(
@@ -93,6 +116,9 @@ impl Read for DeadlineTcpStream {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
                     ) =>
                 {
+                    if self.deadline.is_none() {
+                        return Err(e);
+                    }
                     continue;
                 }
                 other => return other,
@@ -103,7 +129,13 @@ impl Read for DeadlineTcpStream {
 
 impl Write for DeadlineTcpStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(deadline) = self.deadline {
+        if let Some(deadline) = self.write_deadline {
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
+            }
+            if self.entry.is_remote() && self.remote_killed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "remote access killed"));
+            }
             let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
             };
@@ -113,7 +145,13 @@ impl Write for DeadlineTcpStream {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if let Some(deadline) = self.deadline {
+        if let Some(deadline) = self.write_deadline {
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
+            }
+            if self.entry.is_remote() && self.remote_killed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "remote access killed"));
+            }
             let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
             };
@@ -130,6 +168,12 @@ enum ConnStream {
 }
 
 impl ConnStream {
+    fn set_deadline(&mut self, deadline: Option<Instant>) {
+        if let ConnStream::Tls(t) = self {
+            t.get_mut().set_deadline(deadline);
+        }
+    }
+
     fn set_read_timeout(&self, timeout: Option<Duration>) {
         match self {
             ConnStream::Plain(s) => {
@@ -586,7 +630,9 @@ struct ConnReader<'a> {
 
 impl ConnReader<'_> {
     fn expect(&mut self, part: Part, within: Duration) {
-        self.deadline = (part, Instant::now() + within);
+        let deadline = Instant::now() + within;
+        self.deadline = (part, deadline);
+        self.stream.set_deadline(Some(deadline));
         self.received = 0;
     }
 }
@@ -630,10 +676,17 @@ fn serve_connection(shared: &Shared, stream: TcpStream, conn_id: u64, entry: Arc
     let _ = stream.set_nodelay(true);
     let conn_stream = if let Some(acceptor) = &shared.tls {
         let deadline = Instant::now() + shared.tls_handshake_timeout;
-        let wrapped = DeadlineTcpStream::new_for_handshake(stream, deadline, Arc::clone(&shared.stopping));
+        let wrapped = DeadlineTcpStream::new(
+            stream,
+            deadline,
+            Arc::clone(&shared.stopping),
+            Arc::clone(&shared.remote_killed),
+            Arc::clone(&entry),
+        );
         match acceptor.accept_with_deadline(wrapped, Some(deadline)) {
             Ok(mut tls_stream) => {
-                tls_stream.get_mut().clear_deadline();
+                tls_stream.get_mut().clear_write_deadline();
+                tls_stream.get_mut().set_deadline(Some(Instant::now() + shared.deadlines.0));
                 let _ = tls_stream.get_ref().get_ref().set_read_timeout(Some(POLL_STEP));
                 let _ = tls_stream.get_ref().get_ref().set_write_timeout(Some(WRITE_TIMEOUT));
                 ConnStream::Tls(tls_stream)
@@ -801,8 +854,12 @@ fn send_http_error(stream: &mut ConnStream, e: http::HttpError, bare: bool, stop
 /// final close doesn't reset the connection before the client has read the response.
 fn linger(stream: &mut ConnStream, how_long: Duration, stopping: Option<&AtomicBool>) {
     stream.shutdown_write();
-    stream.set_read_timeout(Some(LINGER_STEP));
     let deadline = Instant::now() + how_long;
+    stream.set_deadline(Some(deadline));
+    let step = LINGER_STEP.min(how_long);
+    if !step.is_zero() {
+        stream.set_read_timeout(Some(step));
+    }
     let mut sink = [0u8; 16 * 1024];
     while Instant::now() < deadline && !stopping.is_some_and(|s| s.load(Ordering::SeqCst)) {
         match stream.read(&mut sink) {
@@ -978,5 +1035,236 @@ mod tests {
             elapsed < specula_core::speed_budget(Duration::from_secs(3)),
             "TLS handshake took {elapsed:?} despite 250ms cumulative deadline"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trickled_post_handshake_tls_records_terminate_at_head_and_linger_deadlines() {
+        use specula_sys::tls::{ServerCertConfig, TlsClientConfig, TlsServerAcceptor, TlsStream};
+
+        let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+            common_name: "localhost".into(),
+        })
+        .expect("ephemeral SChannel acceptor");
+
+        // Sub-case 1: Post-handshake partial HTTP head followed by a trickled 1-byte/50ms
+        // incomplete TLS record must still expire at the 300ms Head deadline (408) instead of
+        // hanging inside SChannel's DecryptMessage loop.
+        {
+            let config = ServerConfig {
+                bind: "127.0.0.1:0".into(),
+                server_name: "t".into(),
+                server_version: "0".into(),
+                ..Default::default()
+            };
+            let mut s = Shared::new_with_limits(
+                State::new(config, Arc::new(NoTools)),
+                Some(acceptor.clone()),
+                crate::DEFAULT_MAX_CONNS_PER_IP,
+                false,
+                crate::DEFAULT_MAX_CONNS_PER_TOKEN,
+                Arc::new(AtomicBool::new(false)),
+            );
+            s.deadlines = (Duration::from_millis(300), Duration::from_millis(300));
+            let s = Arc::new(s);
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut raw_writer = tcp.try_clone().unwrap();
+            let (conn, peer) = listener.accept().unwrap();
+            let entry = Arc::new(ConnEntry::new(conn.try_clone().unwrap(), peer.ip()));
+            let server = thread::spawn({
+                let s = Arc::clone(&s);
+                move || serve_connection(&s, conn, 0, entry)
+            });
+
+            let mut tls = TlsStream::connect_client(
+                tcp,
+                &TlsClientConfig {
+                    server_name: Some("localhost".into()),
+                    accept_invalid_certs_for_test: true,
+                },
+            )
+            .expect("client TLS handshake");
+            tls.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Slow: ").unwrap();
+            tls.flush().unwrap();
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_trickle = Arc::clone(&stop);
+            // Trickle 1 byte every 50ms of an incomplete 16 KiB TLS application-data record.
+            let trickle = thread::spawn(move || {
+                let hdr = [0x17u8, 0x03, 0x03, 0x40, 0x00];
+                for i in 0..400usize {
+                    if stop_trickle.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let b = hdr.get(i).copied().unwrap_or(0);
+                    if raw_writer.write_all(&[b]).is_err() {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                true
+            });
+
+            let start = Instant::now();
+            tls.get_ref().set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut answer = Vec::new();
+            let _ = tls.read_to_end(&mut answer);
+            let elapsed = start.elapsed();
+            stop.store(true, Ordering::SeqCst);
+            let ran_out = trickle.join().unwrap();
+            server.join().unwrap();
+
+            let answer = String::from_utf8_lossy(&answer);
+            assert!(!ran_out, "post-handshake TLS trickler should have been cut off at Head deadline: {answer:?}");
+            assert!(
+                answer.starts_with("HTTP/1.1 408"),
+                "expected encrypted 408 timeout response, got: {answer:?}"
+            );
+            assert!(
+                answer.contains("request deadline: the request's head was not whole"),
+                "unexpected 408 body: {answer:?}"
+            );
+            assert!(
+                elapsed < specula_core::speed_budget(Duration::from_secs(3)),
+                "post-handshake trickled TLS head took {elapsed:?} despite 300ms deadline"
+            );
+        }
+
+        // Sub-case 2: Post-handshake immediate 1-byte/50ms trickled incomplete TLS record (0 HTTP
+        // bytes sent) must also terminate promptly at the 300ms Head deadline.
+        {
+            let config = ServerConfig {
+                bind: "127.0.0.1:0".into(),
+                server_name: "t".into(),
+                server_version: "0".into(),
+                ..Default::default()
+            };
+            let mut s = Shared::new_with_limits(
+                State::new(config, Arc::new(NoTools)),
+                Some(acceptor.clone()),
+                crate::DEFAULT_MAX_CONNS_PER_IP,
+                false,
+                crate::DEFAULT_MAX_CONNS_PER_TOKEN,
+                Arc::new(AtomicBool::new(false)),
+            );
+            s.deadlines = (Duration::from_millis(300), Duration::from_millis(300));
+            let s = Arc::new(s);
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (conn, peer) = listener.accept().unwrap();
+            let entry = Arc::new(ConnEntry::new(conn.try_clone().unwrap(), peer.ip()));
+            let server = thread::spawn({
+                let s = Arc::clone(&s);
+                move || serve_connection(&s, conn, 0, entry)
+            });
+
+            let tls = TlsStream::connect_client(
+                tcp,
+                &TlsClientConfig {
+                    server_name: Some("localhost".into()),
+                    accept_invalid_certs_for_test: true,
+                },
+            )
+            .expect("client TLS handshake");
+            let mut raw = tls.into_inner();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_trickle = Arc::clone(&stop);
+            let trickle = thread::spawn(move || {
+                let hdr = [0x17u8, 0x03, 0x03, 0x40, 0x00];
+                for i in 0..400usize {
+                    if stop_trickle.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let b = hdr.get(i).copied().unwrap_or(0);
+                    if raw.write_all(&[b]).is_err() {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                true
+            });
+
+            let start = Instant::now();
+            server.join().unwrap();
+            let elapsed = start.elapsed();
+            stop.store(true, Ordering::SeqCst);
+            let ran_out = trickle.join().unwrap();
+            assert!(!ran_out, "trickler must be cut off before exhausting writes");
+            assert!(
+                elapsed < specula_core::speed_budget(Duration::from_secs(3)),
+                "post-handshake trickled TLS connection took {elapsed:?} despite 300ms deadline"
+            );
+        }
+
+        // Sub-case 3: Malformed HTTP triggering `linger()` over TLS while client trickles
+        // 1-byte/50ms incomplete TLS records must terminate at the LINGER deadline instead of hanging.
+        {
+            let config = ServerConfig {
+                bind: "127.0.0.1:0".into(),
+                server_name: "t".into(),
+                server_version: "0".into(),
+                ..Default::default()
+            };
+            let s = Arc::new(Shared::new_with_limits(
+                State::new(config, Arc::new(NoTools)),
+                Some(acceptor),
+                crate::DEFAULT_MAX_CONNS_PER_IP,
+                false,
+                crate::DEFAULT_MAX_CONNS_PER_TOKEN,
+                Arc::new(AtomicBool::new(false)),
+            ));
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut raw_writer = tcp.try_clone().unwrap();
+            let (conn, peer) = listener.accept().unwrap();
+            let entry = Arc::new(ConnEntry::new(conn.try_clone().unwrap(), peer.ip()));
+            let server = thread::spawn({
+                let s = Arc::clone(&s);
+                move || serve_connection(&s, conn, 0, entry)
+            });
+
+            let mut tls = TlsStream::connect_client(
+                tcp,
+                &TlsClientConfig {
+                    server_name: Some("localhost".into()),
+                    accept_invalid_certs_for_test: true,
+                },
+            )
+            .expect("client TLS handshake");
+            tls.write_all(b"THIS IS NOT HTTP\r\n\r\n").unwrap();
+            tls.flush().unwrap();
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_trickle = Arc::clone(&stop);
+            let trickle = thread::spawn(move || {
+                let hdr = [0x17u8, 0x03, 0x03, 0x40, 0x00];
+                for i in 0..400usize {
+                    if stop_trickle.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    let b = hdr.get(i).copied().unwrap_or(0);
+                    if raw_writer.write_all(&[b]).is_err() {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                true
+            });
+
+            let start = Instant::now();
+            server.join().unwrap();
+            let elapsed = start.elapsed();
+            stop.store(true, Ordering::SeqCst);
+            let ran_out = trickle.join().unwrap();
+            assert!(!ran_out, "linger trickler must be cut off at LINGER deadline");
+            assert!(
+                elapsed < specula_core::speed_budget(Duration::from_secs(5)),
+                "TLS linger took {elapsed:?} despite 2s LINGER deadline"
+            );
+        }
     }
 }

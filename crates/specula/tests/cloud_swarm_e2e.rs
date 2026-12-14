@@ -740,10 +740,16 @@ fn adversarial_round1_regressions_c2_c3_c8_c10_h8_m3() {
     let txt = std::fs::read_to_string(&tok_file).unwrap();
     let downgraded = txt.replacen(&format!("\"role\": \"{ROLE_LEAD}\""), "\"role\": \"agent\"", 1);
     std::fs::write(&tok_file, downgraded).unwrap();
-    // Protocol layer immediately refuses the old lead-privileged session with 403 (role mismatch).
+    // Protocol layer immediately refreshes the live session's dynamic policy (granted_role = null)
+    // on the very next call without requiring a reconnect.
     let call_old = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)], CALL_BODY);
-    assert_eq!(call_old.status, 403, "old lead session must be refused after role downgrade");
-    // Re-initializing with the same token gets the downgraded role (granted_role = null).
+    assert_eq!(call_old.status, 200);
+    assert_eq!(
+        call_old.tool_json().get("granted_role"),
+        Some(&Json::Null),
+        "live session must immediately see downgraded granted_role=null after hot-reload"
+    );
+    // Re-initializing with the same token also gets the downgraded role (granted_role = null).
     let init2 = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr)], INIT_BODY);
     assert_eq!(init2.status, 200);
     let sid2 = init2.header("Mcp-Session-Id").expect("sid2").to_owned();
@@ -761,4 +767,183 @@ fn adversarial_round1_regressions_c2_c3_c8_c10_h8_m3() {
     let h_a = reg.put_for("token:c1c1c1c1c1c1", "application/json", "pkt", b"{\"ok\":true}".to_vec()).unwrap();
     assert!(reg.get_for("token:c1c1c1c1c1c1", &h_a).is_some());
     assert!(reg.get_for("token:d2d2d2d2d2d2", &h_a).is_none());
+}
+
+/// Adversarial Review Round #2 Track A regressions:
+/// - R2-C1: `playtest_run` blocked from invoking `window_view`/`logic_unload` without caps,
+///   gated on `caps.disk` + `is_disk_write_call` when carrying `record`/`path`/`replay`
+/// - R2-C2: `world_batch` Delete-to-Disambiguate and Spawn-then-Rename rolled back atomically
+///   by structural `write_policy` `world_scopes`, and `save_read` blocked without `caps.disk`/scope
+/// - R2-H4: `world_spawn {path: "/courtyard/pillar"}` and numeric `parent` succeed in scope
+/// - R2-M3: `timeline_pause`/`timeline_scrub`/`timeline_stop`/`game_act` require `caps.window`
+#[test]
+fn adversarial_round2_regressions_c1_c2_h4_m3() {
+    use specula::journal::{Kind, Writer};
+    use specula::playtest::Spec;
+    use specula::ratelimit::is_disk_write_call;
+    use specula::swarm::Swarm;
+    use specula::world::{EntityKey, Shape, SpawnSpec, UpdateSpec, World};
+    use specula::write_policy::{self, Rule};
+
+    let mut scoped_session = SessionInfo { id: "r2-sess".into(), ..Default::default() };
+    scoped_session.auth.remote = true;
+    scoped_session.auth.token_id = Some("tok-r2".into());
+    scoped_session.auth.bound_name = Some("scout".into());
+    scoped_session.auth.capabilities = Capabilities::none();
+    scoped_session.auth.world_scopes = vec!["/courtyard".into()];
+
+    // R2-C1: playtest_run specs calling window_view / logic_unload without capabilities are refused.
+    let wv_spec = Spec::parse(&Json::parse(r#"{"name":"wv","steps":[{"at":0,"call":"window_view"}]}"#).unwrap()).unwrap();
+    assert_eq!(
+        specula::validate_playtest_spec_auth(&scoped_session, &wv_spec).unwrap_err().code,
+        "capability_denied"
+    );
+    let lu_spec = Spec::parse(&Json::parse(r#"{"name":"lu","steps":[{"at":0,"call":"logic_unload"}]}"#).unwrap()).unwrap();
+    assert_eq!(
+        specula::validate_playtest_spec_auth(&scoped_session, &lu_spec).unwrap_err().code,
+        "capability_denied"
+    );
+    // playtest_run carrying record / path / replay requires caps.disk and counts as disk write.
+    for key in ["record", "path", "replay"] {
+        let a = Json::obj([(key, Json::from("run.json"))]);
+        assert_eq!(
+            specula::check_token_capability(&scoped_session, "playtest_run", &a).unwrap_err().code,
+            "capability_denied"
+        );
+        assert!(is_disk_write_call("playtest_run", &a));
+    }
+    assert!(specula::check_token_capability(&scoped_session, "playtest_run", &Json::obj([("spec", Json::obj::<&str>([]))])).is_ok());
+    assert!(!is_disk_write_call("playtest_run", &Json::obj([("spec", Json::obj::<&str>([]))])));
+
+    // R2-M3: timeline_pause/scrub/stop and game_act require caps.window.
+    for tool in ["timeline_pause", "timeline_scrub", "timeline_stop", "game_act"] {
+        assert_eq!(
+            specula::check_token_capability(&scoped_session, tool, &Json::obj::<&str>([])).unwrap_err().code,
+            "capability_denied",
+            "{tool} must require caps.window"
+        );
+    }
+
+    // R2-C2: save_read blocked without caps.disk AND blocked without root world_scope.
+    assert_eq!(
+        specula::check_token_capability(&scoped_session, "save_read", &Json::obj::<&str>([])).unwrap_err().code,
+        "capability_denied"
+    );
+    assert_eq!(
+        specula::check_world_scope_args(&scoped_session, "save_read", &Json::obj::<&str>([])).unwrap_err().code,
+        "world_scope_denied"
+    );
+
+    // R2-C2: structural write_policy rollback on world_batch Delete-to-Disambiguate & Spawn-then-Rename.
+    let mut world = World::default();
+    world.set_recording(specula::world::Recording::Full);
+    let mut swarm = Swarm::default();
+    let setup = Writer::new("setup", Some("setup-sess"));
+    let (cy_id, _) = write_policy::commit(&mut world, &mut swarm, 0, setup, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.name = Some("courtyard".into());
+        wd.spawn(s, "setup").map(|e| e.id)
+    })
+    .unwrap();
+    let (sec_id, _) = write_policy::commit(&mut world, &mut swarm, 0, setup, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Group);
+        s.name = Some("secret".into());
+        wd.spawn(s, "setup").map(|e| e.id)
+    })
+    .unwrap();
+    let (_cy_foo, _) = write_policy::commit(&mut world, &mut swarm, 0, setup, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.name = Some("foo".into());
+        s.parent = Some(EntityKey::Id(cy_id));
+        wd.spawn(s, "setup").map(|e| e.id)
+    })
+    .unwrap();
+    let (sec_foo, _) = write_policy::commit(&mut world, &mut swarm, 0, setup, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.name = Some("foo".into());
+        s.parent = Some(EntityKey::Id(sec_id));
+        s.color = [0.2, 0.3, 0.4];
+        wd.spawn(s, "setup").map(|e| e.id)
+    })
+    .unwrap();
+
+    // Sync scoped session into Swarm so write_policy enforces ["/courtyard"] structurally.
+    swarm.sync_session_auth(&scoped_session);
+    let key = swarm.key(&scoped_session);
+    let w = Writer::new("scout", Some(&key));
+
+    // Bypass 1: Delete-to-Disambiguate (delete /courtyard/foo so bare name "foo" resolves to /secret/foo).
+    let dtd_err = write_policy::commit(&mut world, &mut swarm, 1, w, Kind::Batch, Rule::World, |wd| {
+        wd.delete(&EntityKey::Path("/courtyard/foo".into()), None)?;
+        wd.update(
+            &EntityKey::Name("foo".into()),
+            UpdateSpec { color: Some([1.0, 0.0, 0.0]), ..Default::default() },
+            "scout",
+        )?;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(dtd_err.code, "world_scope_denied");
+    // Atomic rollback: /courtyard/foo is still alive and /secret/foo is untouched.
+    assert!(world.find_path("/courtyard/foo").is_ok(), "Delete-to-Disambiguate must roll back delete");
+    assert_eq!(world.get(sec_foo).unwrap().color, [0.2, 0.3, 0.4]);
+
+    // Bypass 2: Spawn-then-Rename (spawn /courtyard/tmp then move/rename to root /escaped).
+    let str_err = write_policy::commit(&mut world, &mut swarm, 2, w, Kind::Batch, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.name = Some("tmp".into());
+        s.parent = Some(EntityKey::Id(cy_id));
+        let spawned = wd.spawn(s, "scout")?.id;
+        wd.update(
+            &EntityKey::Id(spawned),
+            UpdateSpec { parent: Some(None), name: Some("escaped".into()), ..Default::default() },
+            "scout",
+        )?;
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(str_err.code, "world_scope_denied");
+    assert!(world.find_path("/courtyard/tmp").is_err(), "Spawn-then-Rename must roll back spawn");
+    assert!(world.find_path("/escaped").is_err(), "Spawn-then-Rename must not escape scope");
+
+    // R2-H4: world_spawn with `path: "/courtyard/pillar"` and numeric `parent` succeed in scope,
+    // while out-of-scope paths and root spawns are still refused.
+    assert!(specula::check_world_scope_args(
+        &scoped_session,
+        "world_spawn",
+        &Json::parse(r#"{"path":"/courtyard/pillar","shape":"cube"}"#).unwrap(),
+    )
+    .is_ok());
+    assert!(specula::check_world_scope_args(
+        &scoped_session,
+        "world_spawn",
+        &Json::parse(r#"{"parent":42,"name":"pillar","shape":"cube"}"#).unwrap(),
+    )
+    .is_ok());
+    assert!(specula::check_world_scope_args(
+        &scoped_session,
+        "world_batch",
+        &Json::parse(r#"{"ops":[{"op":"spawn","parent":42,"name":"pillar","shape":"cube"}]}"#).unwrap(),
+    )
+    .is_ok());
+    assert_eq!(
+        specula::check_world_scope_args(
+            &scoped_session,
+            "world_spawn",
+            &Json::parse(r#"{"path":"/secret/pillar","shape":"cube"}"#).unwrap(),
+        )
+        .unwrap_err()
+        .code,
+        "world_scope_denied"
+    );
+    assert_eq!(
+        specula::check_world_scope_args(
+            &scoped_session,
+            "world_spawn",
+            &Json::parse(r#"{"name":"root_escape","shape":"cube"}"#).unwrap(),
+        )
+        .unwrap_err()
+        .code,
+        "world_scope_denied"
+    );
 }

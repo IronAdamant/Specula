@@ -480,6 +480,16 @@ pub fn is_disk_write_tool(tool: &str) -> bool {
         )
 }
 
+/// Whether `tool` with `args` writes persistent/capture/export files on disk for `disk_quota_mb`
+/// (including `playtest_run` carrying `record`, `path`, or `replay`).
+pub fn is_disk_write_call(tool: &str, args: &Json) -> bool {
+    is_disk_write_tool(tool)
+        || (tool == "playtest_run"
+            && ["record", "path", "replay"]
+                .iter()
+                .any(|k| args.get(k).is_some_and(|v| !v.is_null())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

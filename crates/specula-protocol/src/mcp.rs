@@ -52,7 +52,7 @@ pub(crate) struct HeadCheck {
 
 pub(crate) struct State {
     config: ServerConfig,
-    has_authenticator: bool,
+    has_custom_auth: bool,
     authenticator: Arc<dyn Authenticator>,
     handler: Arc<dyn ToolHandler>,
     sessions: Mutex<Sessions>,
@@ -115,11 +115,11 @@ impl State {
         bound_ip: Option<IpAddr>,
         remote_killed: Arc<AtomicBool>,
     ) -> State {
-        let has_authenticator = config.authenticator.is_some();
+        let has_custom_auth = config.authenticator.is_some();
         let authenticator = config.authenticator.clone().unwrap_or_else(|| Arc::new(LoopbackOpen));
         State {
             config,
-            has_authenticator,
+            has_custom_auth,
             authenticator,
             handler,
             sessions: Mutex::new(Sessions::default()),
@@ -158,23 +158,46 @@ impl State {
     }
 
     /// Evicts any sessions belonging to revoked/expired tokens.
-    fn prune_inactive_sessions(&self) {
-        let mut stale: Vec<(String, String)> = Vec::new();
-        {
+    ///
+    /// Called on protocol worker threads (request entry, `initialize`, `DELETE`) — NEVER on the
+    /// engine thread (`sessions()` / `all_sessions()`) so custom authenticators cannot acquire
+    /// disk locks or block the 60 FPS frame loop.
+    pub fn prune_revoked_sessions(&self) {
+        if !self.has_custom_auth {
+            return;
+        }
+        let token_ids: Vec<String> = {
+            let sessions = lock(&self.sessions);
+            let mut unique = HashSet::new();
+            for open in sessions.map.values() {
+                if let Some(tid) = open.info.auth.token_id.as_deref() {
+                    unique.insert(tid.to_owned());
+                }
+            }
+            unique.into_iter().collect()
+        };
+        if token_ids.is_empty() {
+            return;
+        }
+        let inactive: HashSet<String> = token_ids.into_iter().filter(|tid| !self.token_active(tid)).collect();
+        if inactive.is_empty() {
+            return;
+        }
+        let stale: Vec<(String, String)> = {
             let mut sessions = lock(&self.sessions);
             let to_drop: Vec<(String, String)> = sessions
                 .map
                 .iter()
                 .filter_map(|(sid, open)| {
                     let tid = open.info.auth.token_id.as_deref()?;
-                    (!self.token_active(tid)).then(|| (sid.clone(), tid.to_owned()))
+                    inactive.contains(tid).then(|| (sid.clone(), tid.to_owned()))
                 })
                 .collect();
-            for (sid, tid) in to_drop {
-                sessions.map.remove(&sid);
-                stale.push((sid, tid));
+            for (sid, _) in &to_drop {
+                sessions.map.remove(sid);
             }
-        }
+            to_drop
+        };
         for (sid, tid) in stale {
             self.closed(&sid);
             self.emit_door(DoorEventKind::TokenRevoked, None, Some(tid), "session evicted: token inactive");
@@ -225,8 +248,10 @@ impl State {
     }
 
     /// Sessions used within [`SESSION_IDLE_TIMEOUT`], oldest first.
+    ///
+    /// Strictly in-memory (never invokes `Authenticator::is_token_active`) so 60 FPS engine-thread
+    /// callers never block on disk or external auth locks.
     pub fn sessions(&self) -> Vec<SessionInfo> {
-        self.prune_inactive_sessions();
         let sessions = lock(&self.sessions);
         let now = Instant::now();
         let mut list: Vec<&Open> =
@@ -236,8 +261,10 @@ impl State {
     }
 
     /// Every open session, idle ones included (they stay usable), oldest first.
+    ///
+    /// Strictly in-memory (never invokes `Authenticator::is_token_active`) so 60 FPS engine-thread
+    /// callers never block on disk or external auth locks.
     pub fn all_sessions(&self) -> Vec<SessionInfo> {
-        self.prune_inactive_sessions();
         let sessions = lock(&self.sessions);
         let mut list: Vec<&Open> = sessions.map.values().collect();
         list.sort_by_key(|o| o.seq);
@@ -289,18 +316,17 @@ impl State {
         // 3. Pre-body authentication:
         //    - When `require_auth_before_route` is true, ALWAYS runs BEFORE Host/Origin, framing,
         //      and body reading, returning bare HTTP 401/403 with zero engine info or Host oracle.
-        //    - When an authenticator is configured without `require_auth_before_route`, still runs
-        //      pre-body when `Authorization` is carried or the request targets `POST`/`DELETE /mcp`
-        //      so unauthenticated requests cannot trigger 100-Continue or 16 MiB body reads and so
-        //      `register_token_conn` can enforce `max_conns_per_token` before execution.
-        let should_pre_auth = self.config.require_auth_before_route
-            || (self.has_authenticator
-                && (head.header("authorization").is_some()
-                    || (head.path() == ENDPOINT && matches!(head.method.as_str(), "POST" | "DELETE"))));
+        //    - Whenever a custom `authenticator` is configured (`has_custom_auth`), ALSO runs
+        //      pre-body on every method and route so unauthenticated callers never trigger
+        //      100-Continue or buffer up to 16 MiB before returning 401/404/405.
+        //    - Under `LoopbackOpen` (`!require_auth_before_route && !has_custom_auth`), behavior
+        //      is unchanged.
+        let should_pre_auth = self.config.require_auth_before_route || self.has_custom_auth;
         let pre_auth = if should_pre_auth {
             let bare = self.config.require_auth_before_route;
             let auth = self.authenticate_head(head, peer_ip, bare)?;
             self.check_active_and_kill(&auth, peer_ip, peer_remote, bare)?;
+            self.prune_revoked_sessions();
             Some(auth)
         } else {
             None
@@ -464,21 +490,16 @@ impl State {
         }
     }
 
-    /// Evicts `sid` if its bound token is no longer active.
+    /// Evicts all sessions of `sid`'s bound token if that token is no longer active.
     fn evict_if_session_token_inactive(&self, sid: &str, peer_ip: Option<IpAddr>) {
-        let evicted_tid = {
-            let mut sessions = lock(&self.sessions);
-            let tid = sessions.map.get(sid).and_then(|o| o.info.auth.token_id.clone());
-            if let Some(tid) = tid.filter(|t| !self.token_active(t)) {
-                sessions.map.remove(sid);
-                Some(tid)
-            } else {
-                None
-            }
+        let tid = {
+            let sessions = lock(&self.sessions);
+            sessions.map.get(sid).and_then(|o| o.info.auth.token_id.clone())
         };
-        if let Some(tid) = evicted_tid {
-            self.closed(sid);
-            self.emit_door(DoorEventKind::TokenRevoked, peer_ip, Some(tid), "session evicted: token revoked");
+        if let Some(tid) = tid {
+            if !self.token_active(&tid) {
+                self.evict_token_sessions(&tid, peer_ip);
+            }
         }
     }
 
@@ -501,23 +522,30 @@ impl State {
                 Err(resp) => return resp,
             },
         };
+        self.prune_revoked_sessions();
         let Some(id) = req.header("mcp-session-id") else {
             return error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header");
         };
+        let session_tid = {
+            let sessions = lock(&self.sessions);
+            sessions.map.get(id).and_then(|o| o.info.auth.token_id.clone())
+        };
+        if let Some(tid) = session_tid {
+            if !self.token_active(&tid) {
+                self.evict_token_sessions(&tid, peer_ip);
+                return error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
+                    .header("WWW-Authenticate", "Bearer");
+            }
+        }
         let outcome = {
             let mut sessions = lock(&self.sessions);
             match sessions.map.get(id) {
-                Some(open) if open.info.auth.token_id.as_deref().is_some_and(|t| !self.token_active(t)) => {
-                    let tid = open.info.auth.token_id.clone();
-                    sessions.map.remove(id);
-                    Err((401u16, tid))
-                }
-                Some(open) if !open.info.auth.same_identity(&auth) => Err((403u16, None)),
+                Some(open) if !open.info.auth.same_identity(&auth) => Err(403u16),
                 Some(_) => {
                     sessions.map.remove(id);
                     Ok(())
                 }
-                None => Err((404u16, None)),
+                None => Err(404u16),
             }
         };
         match outcome {
@@ -525,13 +553,7 @@ impl State {
                 self.closed(id);
                 Response::new(200)
             }
-            Err((401, tid)) => {
-                self.closed(id);
-                self.emit_door(DoorEventKind::TokenRevoked, peer_ip, tid, "session evicted: token revoked");
-                error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
-                    .header("WWW-Authenticate", "Bearer")
-            }
-            Err((403, _)) => error_response(
+            Err(403) => error_response(
                 403,
                 TRANSPORT_ERROR,
                 "Forbidden: credentials do not match the session's authenticated identity",
@@ -642,48 +664,40 @@ impl State {
                 "Bad Request: Mcp-Session-Id header is required (send initialize first)",
             ));
         };
+        let session_tid = {
+            let sessions = lock(&self.sessions);
+            sessions.map.get(id).and_then(|o| o.info.auth.token_id.clone())
+        };
+        if let Some(tid) = session_tid {
+            if !self.token_active(&tid) {
+                self.evict_token_sessions(&tid, peer_ip);
+                return Err(error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
+                    .header("WWW-Authenticate", "Bearer"));
+            }
+        }
         enum Lookup {
             Ok(Box<SessionInfo>),
-            Revoked(Option<String>),
             Forbidden,
             NotFound,
         }
         let found = {
             let mut sessions = lock(&self.sessions);
             match sessions.map.get_mut(id) {
+                Some(open) if !open.info.auth.same_identity(auth) => Lookup::Forbidden,
                 Some(open) => {
-                    if let Some(tid) = open.info.auth.token_id.as_deref() {
-                        if !self.token_active(tid) {
-                            let tid = Some(tid.to_owned());
-                            sessions.map.remove(id);
-                            Lookup::Revoked(tid)
-                        } else if !open.info.auth.same_identity(auth) {
-                            Lookup::Forbidden
-                        } else {
-                            open.used = Instant::now();
-                            // Refresh dynamic token policy (quotas/scopes/capabilities) live.
-                            open.info.auth = auth.clone();
-                            Lookup::Ok(Box::new(open.info.clone()))
-                        }
-                    } else if !open.info.auth.same_identity(auth) {
-                        Lookup::Forbidden
-                    } else {
-                        open.used = Instant::now();
-                        open.info.auth = auth.clone();
-                        Lookup::Ok(Box::new(open.info.clone()))
+                    open.used = Instant::now();
+                    // Refresh dynamic token policy (role/bound_name/quotas/scopes/capabilities) live.
+                    open.info.auth = auth.clone();
+                    if auth.remote {
+                        open.remote = true;
                     }
+                    Lookup::Ok(Box::new(open.info.clone()))
                 }
                 None => Lookup::NotFound,
             }
         };
         let session = match found {
             Lookup::Ok(s) => *s,
-            Lookup::Revoked(tid) => {
-                self.closed(id);
-                self.emit_door(DoorEventKind::TokenRevoked, peer_ip, tid, "session evicted: token revoked");
-                return Err(error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
-                    .header("WWW-Authenticate", "Bearer"));
-            }
             Lookup::Forbidden => {
                 return Err(error_response(
                     403,
@@ -723,6 +737,8 @@ impl State {
             let reply = rpc_error(id.clone(), INVALID_PARAMS, "initialize: params.protocolVersion (string) is required");
             return json_response(200, &reply);
         };
+        // Prune revoked sessions on the protocol thread before checking per-token `max_sessions`.
+        self.prune_revoked_sessions();
         // Enforce per-token max_sessions BEFORE allocating handler state for this session.
         if let (Some(tid), Some(cap)) = (auth.token_id.as_deref(), auth.max_sessions.filter(|&c| c > 0)) {
             let existing = {
@@ -1122,7 +1138,7 @@ pub(crate) fn origin_allowed(origin: &str) -> bool {
     };
     let port_ok = match port.strip_prefix(':') {
         None => port.is_empty(),
-        Some(p) => !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()),
+        Some(p) => !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0),
     };
     port_ok && matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
@@ -1222,6 +1238,8 @@ mod tests {
         for ok in [
             "http://localhost",
             "http://localhost:3000",
+            "http://localhost:1",
+            "http://localhost:65535",
             "https://127.0.0.1:7471",
             "http://[::1]:8080",
             "HTTP://LOCALHOST",
@@ -1236,6 +1254,12 @@ mod tests {
             "http://127.0.0.1.nip.io",
             "http://localhost:",
             "http://localhost:80x",
+            "http://localhost:0",
+            "http://localhost:00000",
+            "http://localhost:080",
+            "http://localhost:+80",
+            "http://localhost:65536",
+            "http://localhost:99999",
             "file://localhost",
             "http://[::1]evil",
             "http://localhost@evil.com",
@@ -1631,5 +1655,65 @@ mod tests {
         let ping = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
         let r2 = post(Some(&sid), sse, ping);
         assert!(r2.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"));
+    }
+
+    /// R2-H1: Engine-thread `sessions()` / `all_sessions()` must stay strictly in-memory and NEVER
+    /// invoke `Authenticator::is_token_active`; revocation pruning runs on protocol threads via
+    /// `prune_revoked_sessions()`.
+    #[test]
+    fn sessions_and_all_sessions_never_call_authenticator_on_engine_thread() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountingAuth {
+            active: AtomicBool,
+            active_checks: AtomicUsize,
+        }
+        impl Authenticator for CountingAuth {
+            fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+                if authorization == Some("Bearer tok") && self.active.load(Ordering::SeqCst) {
+                    Ok(SessionAuth { token_id: Some("tok-c".into()), remote: true, ..Default::default() })
+                } else {
+                    Err(AuthError::unauthorized("revoked"))
+                }
+            }
+            fn is_token_active(&self, token_id: &str) -> bool {
+                self.active_checks.fetch_add(1, Ordering::SeqCst);
+                token_id == "tok-c" && self.active.load(Ordering::SeqCst)
+            }
+        }
+
+        let auth = Arc::new(CountingAuth { active: AtomicBool::new(true), active_checks: AtomicUsize::new(0) });
+        let config = ServerConfig { authenticator: Some(auth.clone()), ..Default::default() };
+        let state = State::new(config, Arc::new(NoTools));
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
+        let head = crate::http::Head {
+            method: "POST".into(),
+            target: ENDPOINT.into(),
+            minor_version: 1,
+            headers: vec![
+                ("Host".into(), "127.0.0.1".into()),
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer tok".into()),
+            ],
+        };
+        assert_eq!(state.handle(&Request { head, body: init.as_bytes().to_vec() }).status, 200);
+
+        // Reset counter and simulate 60 FPS engine-thread polling: ZERO authenticator calls!
+        auth.active_checks.store(0, Ordering::SeqCst);
+        assert_eq!(state.sessions().len(), 1);
+        assert_eq!(state.all_sessions().len(), 1);
+        assert_eq!(
+            auth.active_checks.load(Ordering::SeqCst),
+            0,
+            "sessions()/all_sessions() must never invoke Authenticator::is_token_active"
+        );
+
+        // Explicit protocol-thread pruning evicts revoked tokens cleanly.
+        auth.active.store(false, Ordering::SeqCst);
+        state.prune_revoked_sessions();
+        assert!(auth.active_checks.load(Ordering::SeqCst) >= 1);
+        auth.active_checks.store(0, Ordering::SeqCst);
+        assert!(state.all_sessions().is_empty());
+        assert_eq!(auth.active_checks.load(Ordering::SeqCst), 0);
     }
 }

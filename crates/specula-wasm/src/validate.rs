@@ -310,16 +310,16 @@ impl<'a> FuncValidator<'a> {
         Ok(self.ctrls.pop().unwrap())
     }
 
-    fn label_types(&self, depth: u32) -> WasmResult<Vec<ValType>> {
+    fn label_types(&self, depth: u32) -> WasmResult<&[ValType]> {
         let d = depth as usize;
         if d >= self.ctrls.len() {
             return Err(WasmError::new("invalid_label", format!("branch depth {depth} out of range ({})", self.ctrls.len())));
         }
         let frame = &self.ctrls[self.ctrls.len() - 1 - d];
         if frame.opcode == CtrlOp::Loop {
-            Ok(frame.start_types.clone())
+            Ok(&frame.start_types)
         } else {
-            Ok(frame.end_types.clone())
+            Ok(&frame.end_types)
         }
     }
 
@@ -509,26 +509,26 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                 }
             }
             Instruction::Br(depth) => {
-                let lt = v.label_types(*depth)?;
+                let lt = v.label_types(*depth)?.to_vec();
                 v.pop_vals(&lt)?;
                 v.mark_unreachable()?;
             }
             Instruction::BrIf(depth) => {
                 v.pop_known(ValType::I32)?;
-                let lt = v.label_types(*depth)?;
+                let lt = v.label_types(*depth)?.to_vec();
                 v.pop_vals(&lt)?;
                 v.push_vals(&lt);
             }
             Instruction::BrTable(bt) => {
                 v.pop_known(ValType::I32)?;
-                let def_types = v.label_types(bt.default)?;
+                let def_types = v.label_types(bt.default)?.to_vec();
                 for &t in &bt.targets {
-                    let lt = v.label_types(t)?;
-                    if lt.len() != def_types.len() {
-                        return Err(WasmError::new("type_mismatch", "br_table targets have different arities"));
+                    if v.label_types(t)? != def_types.as_slice() {
+                        return Err(WasmError::new(
+                            "type_mismatch",
+                            "br_table targets have mismatched label types",
+                        ));
                     }
-                    v.pop_vals(&lt)?;
-                    v.push_vals(&lt);
                 }
                 v.pop_vals(&def_types)?;
                 v.mark_unreachable()?;

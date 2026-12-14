@@ -132,6 +132,12 @@ impl Engine {
         self.security.kill_switch = Some(ks);
     }
 
+    /// True when the remote kill switch has been tripped (via protocol `KillSwitch` or monitor state).
+    pub(crate) fn security_remote_killed(&self) -> bool {
+        self.security.kill_switch.as_ref().is_some_and(specula_protocol::KillSwitch::is_remote_killed)
+            || inputguard::state_json().get("remote_disabled") == Some(&Json::Bool(true))
+    }
+
     /// `agent_hello` from a session that isn't frozen (a frozen identity it resumes stays frozen
     /// in it: the answer says so).
     pub(crate) fn hello_unfrozen(&mut self, session: &SessionInfo, name: String, role: String, resume: Option<String>, live: &[SessionInfo]) -> ToolOutput {
@@ -360,6 +366,11 @@ impl Engine {
                     return fail(&e);
                 }
                 let killed_sessions = self.security.kill_switch.as_ref().map_or(0, |ks| ks.kill_remote_sessions());
+                // Immediately cancel any active remote playtest so it cannot keep executing ticks
+                // or tool steps after remote traffic is cut off.
+                if let Some(was_paused) = self.playtests.cancel_remote() {
+                    self.playtest_clock_back(was_paused);
+                }
                 // Release claims, leases, and input holds of ALL remote identities: active, idle,
                 // AND already-disconnected remote sessions tracked by the swarm.
                 let mut targets: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();

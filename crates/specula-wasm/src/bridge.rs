@@ -250,12 +250,14 @@ impl WasmModule {
         // Release the host-allocated input buffer inside the guest (poison & report trap if it fails).
         if input_len > 0 {
             let free_budget = budget.saturating_sub(total_fuel).max(DEALLOC_MIN_FUEL);
-            if let Err(trap) = inst.call_func_root(
+            let dealloc_res = inst.call_func_root(
                 self.dealloc_fn,
                 &[Val::I32(input_ptr as i32), Val::I32(input_len as i32)],
                 free_budget,
                 &mut NoHost,
-            ) {
+            );
+            total_fuel = total_fuel.saturating_add(inst.fuel_used());
+            if let Err(trap) = dealloc_res {
                 self.instance = None;
                 return trap_outcome(trap, bridge.requests, total_fuel);
             }

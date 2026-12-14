@@ -17,6 +17,7 @@ pub(crate) fn decode_instructions(
     while depth > 0 {
         let at = r.pos();
         let op = r.read_u8()?;
+        let mut ins_cost: usize = 1;
         let ins = match op {
             // Control flow
             0x00 => Instruction::Unreachable,
@@ -62,6 +63,14 @@ pub(crate) fn decode_instructions(
                         "limit_exceeded",
                         n_at,
                         format!("br_table target count {count} exceeds {MAX_BR_TABLE_TARGETS}"),
+                    ));
+                }
+                ins_cost = 1usize.saturating_add(count);
+                if total_instructions.saturating_add(ins_cost) > MAX_INSTRUCTIONS {
+                    return Err(WasmError::at(
+                        "limit_exceeded",
+                        n_at,
+                        format!("module instruction count exceeds cap {MAX_INSTRUCTIONS}"),
                     ));
                 }
                 let mut targets = Vec::with_capacity(count);
@@ -147,7 +156,7 @@ pub(crate) fn decode_instructions(
             }
         };
 
-        *total_instructions += 1;
+        *total_instructions = total_instructions.saturating_add(ins_cost);
         if *total_instructions > MAX_INSTRUCTIONS {
             return Err(WasmError::at(
                 "limit_exceeded",

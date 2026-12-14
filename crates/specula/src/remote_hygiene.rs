@@ -109,11 +109,13 @@ fn replace_path_prefix_runs(input: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(idx) = find_ascii_ci(rest, prefix) {
-        // Pull back across an immediately preceding `file:///` or `file://` URI scheme.
+        // Pull back across an immediately preceding `file:///` or `file://` URI scheme using
+        // raw byte slices so multi-byte UTF-8 characters before the path never panic on slicing.
         let mut match_start = idx;
-        if match_start >= 8 && rest[match_start - 8..match_start].eq_ignore_ascii_case("file:///") {
+        let rest_bytes = rest.as_bytes();
+        if match_start >= 8 && rest_bytes[match_start - 8..match_start].eq_ignore_ascii_case(b"file:///") {
             match_start -= 8;
-        } else if match_start >= 7 && rest[match_start - 7..match_start].eq_ignore_ascii_case("file://") {
+        } else if match_start >= 7 && rest_bytes[match_start - 7..match_start].eq_ignore_ascii_case(b"file://") {
             match_start -= 7;
         }
         out.push_str(&rest[..match_start]);
@@ -716,5 +718,19 @@ mod tests {
         assert!(reg.get_for("token:aaa", &a1).is_some());
         assert!(reg.get_for("token:aaa", &a3).is_some());
         assert!(reg.get_for("token:bbb", &b1).is_some());
+    }
+
+    #[test]
+    fn scrubs_multibyte_utf8_prefix_without_char_boundary_panic() {
+        let roots = vec![PathBuf::from(r"C:\Proj")];
+        // 9 bytes of multi-byte UTF-8 before C:\Proj so match_start - 8 and match_start - 7
+        // both land inside a 2-byte UTF-8 character (`é`).
+        let input = "éaéééC:\\Proj\\a.txt";
+        let scrubbed = scrub_host_paths(input, &roots);
+        assert_eq!(scrubbed, format!("éaééé{REDACTED_HOST_PATH}"));
+
+        let uri_input = "éaéééfile:///C:\\Proj\\a.txt";
+        let scrubbed_uri = scrub_host_paths(uri_input, &roots);
+        assert_eq!(scrubbed_uri, format!("éaééé{REDACTED_HOST_PATH}"));
     }
 }

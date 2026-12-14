@@ -191,12 +191,42 @@ pub(crate) trait Host {
     /// Writes playtest `id`'s replay file: `Some(result)` when written now (tests), `None` when a
     /// worker writes it and the engine calls [`Playtests::replay_written`] after.
     fn write_replay(&mut self, id: u64, path: PathBuf, text: String) -> Option<Result<(), Json>>;
-    /// Whether `session` may call `tool` (the lead's cap; see `toolscope`): a playtest calls only
-    /// what its starter may.
+    /// Whether `session` may call `tool` (the lead's cap and token tool cap; see `toolscope`):
+    /// a playtest calls only what its starter may.
     fn in_scope(&self, _session: &SessionInfo, _tool: &str) -> bool {
         true
     }
+    /// Refreshes `session.auth` from the protocol server's live session table for remote runs
+    /// and returns `Err(reason)` if the remote kill switch tripped or the session was revoked/evicted.
+    fn refresh_remote(&self, _session: &mut SessionInfo) -> Result<(), &'static str> {
+        Ok(())
+    }
+    /// Charges the token's per-token rate limiter on a remote playtest step (`Ok(())` when unlimited).
+    fn charge_remote_step(&self, _session: &SessionInfo, _tool: &str, _args: &Json) -> Result<(), ToolOutput> {
+        Ok(())
+    }
 }
+
+/// Validates every call (`steps`, `end`, `until`) in `spec` against `session`'s token
+/// capabilities and `world_scopes`. Called by [`Playtests::start`] and exposed for security tests.
+pub fn validate_spec_auth(session: &SessionInfo, spec: &Spec) -> Result<(), crate::world::WorldError> {
+    let all_calls = spec
+        .steps
+        .iter()
+        .map(|s| (s.call.as_str(), &s.args))
+        .chain(spec.end.iter().map(|s| (s.call.as_str(), &s.args)))
+        .chain(spec.until.iter().map(|u| (u.call.as_str(), &u.args)));
+    for (tool, args) in all_calls {
+        crate::tools::check_token_capability(session, tool, args)?;
+        crate::tools::check_world_scope_args(session, tool, args)?;
+    }
+    Ok(())
+}
+
+/// Hard step/capture/write caps on remote playtest runs (in addition to live `RateLimiter` buckets).
+const REMOTE_MAX_STEPS: usize = 64;
+const REMOTE_MAX_CAPTURES: usize = 16;
+const REMOTE_MAX_WRITES: usize = 64;
 
 /// time_control is refused while a playtest runs, except `info`.
 pub fn clock_refused(op: TimeOp, running: bool) -> bool {
@@ -232,6 +262,10 @@ struct Active {
     cancel: Option<String>,
     /// Calls that write files so far.
     file_calls: usize,
+    /// Remote playtest step / capture / write counters (enforced when `session.auth.remote`).
+    remote_steps: usize,
+    remote_captures: usize,
+    remote_writes: usize,
     /// The game modules' builds as the run began (written to the replay file).
     modules: Vec<(String, u64)>,
     /// A replay allowed to run with other module builds: how they differ.
@@ -269,12 +303,17 @@ struct Pending {
 }
 
 impl Pending {
-    /// As an agent gets it over MCP (shaped, compact, errors coded).
-    fn answer(&self, out: ToolOutput) -> ToolOutput {
-        crate::response::tidy(match self.format {
+    /// As an agent gets it over MCP (shaped, compact, scoped, errors coded).
+    fn answer(&self, out: ToolOutput, world_scopes: &[String]) -> ToolOutput {
+        let out = crate::response::tidy(match self.format {
             Some(f) => crate::response::shape(&self.tool, f, out),
             None => out,
-        })
+        });
+        if world_scopes.is_empty() {
+            out
+        } else {
+            crate::tools::filter_sight_output(&self.tool, out, world_scopes)
+        }
     }
 }
 
@@ -369,6 +408,32 @@ impl Playtests {
         self.active.as_ref().is_some_and(|a| a.waiting.is_some())
     }
 
+    /// Immediately cancels any active remote playtest (called when `security_kill_remote` trips).
+    /// Returns `Some(was_paused)` when a running remote playtest was cancelled so the caller
+    /// restores the engine clock immediately.
+    pub(crate) fn cancel_remote(&mut self) -> Option<bool> {
+        // Also cancel any remote playtest waiting for a replay file write.
+        let mut keep_writing = Vec::new();
+        for (a, bytes) in std::mem::take(&mut self.writing) {
+            if a.session.auth.remote {
+                self.complete(a, None);
+            } else {
+                keep_writing.push((a, bytes));
+            }
+        }
+        self.writing = keep_writing;
+        if !self.active.as_ref().is_some_and(|a| a.session.auth.remote) {
+            return None;
+        }
+        let mut a = self.active.take()?;
+        let was_paused = a.was_paused;
+        a.waiting = None;
+        a.cancel = Some("security_kill_remote".to_owned());
+        a.run.stop(Status::Cancelled, "cancelled by security_kill_remote");
+        self.complete(a, None);
+        Some(was_paused)
+    }
+
     /// playtest_run and playtest_report (answered now or once the playtest ends).
     pub(crate) fn call(&mut self, host: &mut dyn Host, call: PlaytestCall, session: &SessionInfo, reply: crate::jobs::Reply) {
         match call {
@@ -427,6 +492,19 @@ impl Playtests {
     }
 
     fn start(&mut self, host: &mut dyn Host, source: Source, record: Option<String>, overwrite: bool, allow_module_mismatch: bool, session: &SessionInfo) -> Result<(), ToolOutput> {
+        let mut session = session.clone();
+        if session.auth.remote {
+            if let Err(why) = host.refresh_remote(&mut session) {
+                return Err(error("remote_disabled", why, vec![]));
+            }
+            // Defense-in-depth: also enforce `caps.disk` on the engine thread when reading/writing
+            // replay/spec files on disk.
+            if record.is_some() || matches!(source, Source::File(_) | Source::Replay(_)) {
+                crate::authority::require_capability(session.auth.capabilities.disk, "disk", "playtest_run")
+                    .map_err(|e| ToolOutput::error(e.to_json().to_string()))?;
+            }
+        }
+        let session = &session;
         if let Some(a) = &self.active {
             return Err(error(
                 "playtest_busy",
@@ -484,12 +562,33 @@ impl Playtests {
         if let Some(unknown) = spec.calls().find(|c| !game_tools.iter().any(|t| t == c) && !engine_tools.iter().any(|t| t == c)) {
             return Err(error("unknown_tool", format!("the spec calls '{unknown}', which this engine doesn't have (tools/list shows them)"), vec![("call", Json::from(unknown))]));
         }
-        if let Some(beyond) = spec.calls().find(|c| !host.in_scope(session, c)) {
+        if session.auth.remote && spec.steps.len().saturating_add(spec.end.len()) > REMOTE_MAX_STEPS {
             return Err(error(
-                "not_in_scope",
-                format!("the spec calls '{beyond}', beyond the tools the lead capped you to (tools_request asks for it)"),
-                vec![("call", Json::from(beyond))],
+                "rate_limited",
+                format!("remote playtest specs may declare at most {REMOTE_MAX_STEPS} total steps"),
+                vec![("max", Json::from(REMOTE_MAX_STEPS))],
             ));
+        }
+        let all_calls = spec
+            .steps
+            .iter()
+            .map(|s| (s.call.as_str(), &s.args))
+            .chain(spec.end.iter().map(|s| (s.call.as_str(), &s.args)))
+            .chain(spec.until.iter().map(|u| (u.call.as_str(), &u.args)));
+        for (tool, args) in all_calls {
+            if !host.in_scope(session, tool) {
+                return Err(error(
+                    "not_in_scope",
+                    format!("the spec calls '{tool}', beyond the tools allowed for this session (tools_request asks for it)"),
+                    vec![("call", Json::from(tool))],
+                ));
+            }
+            if let Err(e) = crate::tools::check_token_capability(session, tool, args) {
+                return Err(ToolOutput::error(e.to_json().to_string()));
+            }
+            if let Err(e) = crate::tools::check_world_scope_args(session, tool, args) {
+                return Err(ToolOutput::error(e.to_json().to_string()));
+            }
         }
         let record = match record {
             Some(rel) => {
@@ -533,6 +632,9 @@ impl Playtests {
             waiters: Vec::new(),
             cancel: None,
             file_calls: 0,
+            remote_steps: 0,
+            remote_captures: 0,
+            remote_writes: 0,
             modules,
             module_mismatch: mismatch,
         });
@@ -546,6 +648,11 @@ impl Playtests {
         // Fewer ticks between time checks with a window (its frames come first).
         let chunk = if host.windowed() { 16 } else { 64 };
         loop {
+            if a.session.auth.remote {
+                if let Err(why) = host.refresh_remote(&mut a.session) {
+                    a.run.stop(Status::Cancelled, why);
+                }
+            }
             if let Some(by) = &a.cancel {
                 a.run.stop(Status::Cancelled, format!("cancelled by {by}"));
             }
@@ -558,7 +665,7 @@ impl Playtests {
             }
             if let Some(p) = &a.waiting {
                 match p.rx.try_recv() {
-                    Ok(out) => a.run.complete(&p.answer(out)),
+                    Ok(out) => a.run.complete(&p.answer(out, &a.session.auth.world_scopes)),
                     Err(TryRecvError::Empty) if Instant::now() < p.deadline => break,
                     Err(_) => a.run.complete(&error("no_answer", format!("the call wasn't answered within {} s", CALL_WAIT.as_secs()), vec![])),
                 }
@@ -570,7 +677,7 @@ impl Playtests {
                     let (tool, args) = (tool.to_owned(), args.clone());
                     match Self::dispatch(host, &mut a, &tool, &args) {
                         Ok(p) => match p.rx.try_recv() {
-                            Ok(out) => a.run.complete(&p.answer(out)),
+                            Ok(out) => a.run.complete(&p.answer(out, &a.session.auth.world_scopes)),
                             Err(TryRecvError::Empty) => a.waiting = Some(p),
                             Err(TryRecvError::Disconnected) => a.run.complete(&error("no_answer", "the call was dropped unanswered", vec![])),
                         },
@@ -616,13 +723,66 @@ impl Playtests {
         if let Some(why) = playtest::forbidden(tool) {
             return Err(error("forbidden", format!("a playtest can't call {tool}: {why}"), vec![]));
         }
-        // Checked at every step, not only at the start: the lead may cap the starter mid-run.
+        // Checked at every step, not only at the start: the lead or hot-reloaded token may
+        // narrow tool caps, capabilities, or world scopes mid-run.
         if !host.in_scope(&a.session, tool) {
             return Err(error(
                 "not_in_scope",
-                format!("'{tool}' is beyond the tools the lead capped you to (tools_request asks for it)"),
+                format!("'{tool}' is beyond the tools allowed for this session (tools_request asks for it)"),
                 vec![("call", Json::from(tool))],
             ));
+        }
+        if let Err(e) = crate::tools::check_token_capability(&a.session, tool, args) {
+            return Err(ToolOutput::error(e.to_json().to_string()));
+        }
+        if let Err(e) = crate::tools::check_world_scope_args(&a.session, tool, args) {
+            return Err(ToolOutput::error(e.to_json().to_string()));
+        }
+        if a.session.auth.remote {
+            if a.remote_steps >= REMOTE_MAX_STEPS {
+                return Err(error(
+                    "rate_limited",
+                    format!("remote playtest exceeded {REMOTE_MAX_STEPS} dispatched steps"),
+                    vec![("max", Json::from(REMOTE_MAX_STEPS))],
+                ));
+            }
+            let rate = &a.session.auth.rate;
+            if crate::ratelimit::is_capture_tool(tool) {
+                let cap_limit = if rate.captures_per_min > 0 {
+                    (rate.captures_per_min as usize).min(REMOTE_MAX_CAPTURES)
+                } else {
+                    REMOTE_MAX_CAPTURES
+                };
+                if a.remote_captures >= cap_limit {
+                    return Err(error(
+                        "rate_limited",
+                        format!("remote playtest exceeded {cap_limit} capture step(s)"),
+                        vec![("max", Json::from(cap_limit))],
+                    ));
+                }
+            }
+            if !crate::inputguard::is_read(tool) {
+                let write_limit = if rate.write_ops_per_min > 0 {
+                    (rate.write_ops_per_min as usize).min(REMOTE_MAX_WRITES)
+                } else {
+                    REMOTE_MAX_WRITES
+                };
+                if a.remote_writes >= write_limit {
+                    return Err(error(
+                        "rate_limited",
+                        format!("remote playtest exceeded {write_limit} write step(s)"),
+                        vec![("max", Json::from(write_limit))],
+                    ));
+                }
+            }
+            host.charge_remote_step(&a.session, tool, args)?;
+            a.remote_steps += 1;
+            if crate::ratelimit::is_capture_tool(tool) {
+                a.remote_captures += 1;
+            }
+            if !crate::inputguard::is_read(tool) {
+                a.remote_writes += 1;
+            }
         }
         if a.file_tools.iter().any(|t| t == tool) {
             if a.file_calls >= playtest::MAX_CAPTURES {
@@ -646,6 +806,10 @@ impl Playtests {
 
     fn finish(&mut self, host: &mut dyn Host, a: Active) {
         host.release_clock(a.was_paused);
+        if a.session.auth.remote && a.run.status() == Some(Status::Cancelled) {
+            self.complete(a, None);
+            return;
+        }
         let Some((_, path)) = a.record.clone() else {
             self.complete(a, None);
             return;
@@ -719,7 +883,32 @@ impl Host for EngineHost<'_> {
     }
 
     fn in_scope(&self, session: &SessionInfo, tool: &str) -> bool {
-        self.e.scopes.as_ref().is_none_or(|s| s.allowed_name(&session.id, tool))
+        self.e.scopes.as_ref().is_none_or(|s| s.allowed_with_auth(session, tool))
+    }
+
+    fn refresh_remote(&self, session: &mut SessionInfo) -> Result<(), &'static str> {
+        if !session.auth.remote {
+            return Ok(());
+        }
+        if self.e.security_remote_killed() || self.server.kill_switch().is_remote_killed() {
+            return Err("remote traffic disabled by kill switch");
+        }
+        let live = self.server.all_sessions();
+        match live.into_iter().find(|s| s.id == session.id) {
+            Some(current) => {
+                session.auth = current.auth;
+                Ok(())
+            }
+            None if session.auth.token_id.is_some() => Err("remote session was revoked or disconnected"),
+            None => Ok(()),
+        }
+    }
+
+    fn charge_remote_step(&self, session: &SessionInfo, tool: &str, args: &Json) -> Result<(), ToolOutput> {
+        if let Some(tools) = self.e.tools.as_ref().and_then(std::sync::Weak::upgrade) {
+            let _guard = tools.acquire_subcall_rate_limit(session, tool, args)?;
+        }
+        Ok(())
     }
 
     fn native_format_tools(&self) -> Vec<String> {
@@ -806,6 +995,21 @@ impl Host for EngineHost<'_> {
     }
 
     fn dispatch(&mut self, session: &SessionInfo, tool: &str, args: &Json, game_tool: bool) -> Result<Receiver<ToolOutput>, ToolOutput> {
+        // Defense-in-depth: validate live token tool caps, capabilities, and world_scopes on
+        // every dispatched playtest step.
+        if !self.in_scope(session, tool) {
+            return Err(error(
+                "not_in_scope",
+                format!("'{tool}' is beyond the tools allowed for this session (tools_request asks for it)"),
+                vec![("call", Json::from(tool))],
+            ));
+        }
+        if let Err(e) = crate::tools::check_token_capability(session, tool, args) {
+            return Err(ToolOutput::error(e.to_json().to_string()));
+        }
+        if let Err(e) = crate::tools::check_world_scope_args(session, tool, args) {
+            return Err(ToolOutput::error(e.to_json().to_string()));
+        }
         // A step's arguments within the tool's schema limits, as an agent's call is (see `bounds`).
         if let Some(Err(e)) = self.e.scopes.as_ref().and_then(|s| s.catalog.index(tool).map(|i| crate::bounds::check_args(s.catalog.def(i), args))) {
             return Err(e.to_output());
@@ -822,7 +1026,11 @@ impl Host for EngineHost<'_> {
             self.e.vfx_preview_start(call, session, reply, deadline, true);
             return Ok(answer);
         }
-        let request = Request { session: session.clone(), call: 0, command, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None };
+        // Remote playtest steps carry a fresh non-zero call id so `Workers::room` enforces
+        // `MAX_PER_OWNER` / `MAX_AGENT_JOBS` / `MAX_PENDING_BYTES` and `CallCommits` counts
+        // each step independently.
+        let call = if session.auth.remote { crate::tools::next_call_id() } else { 0 };
+        let request = Request { session: session.clone(), call, command, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None };
         self.e.handle(request, self.server);
         Ok(answer)
     }
@@ -896,6 +1104,8 @@ mod tests {
         modules: Vec<(String, u64)>,
         /// Tools beyond the starter's cap from a tick on (a cap the lead sets mid-run).
         deny: Vec<(String, u64)>,
+        /// Simulates remote kill switch / revocation mid-run.
+        remote_killed: bool,
     }
 
     impl Fake {
@@ -903,7 +1113,7 @@ mod tests {
             let root = std::env::temp_dir().join(format!("specula-playtest-engine-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
-            Fake { root, tick: 0, paused: false, calls: Vec::new(), logs: Vec::new(), held: Vec::new(), format: Format::Concise, args: Vec::new(), modules: Vec::new(), deny: Vec::new() }
+            Fake { root, tick: 0, paused: false, calls: Vec::new(), logs: Vec::new(), held: Vec::new(), format: Format::Concise, args: Vec::new(), modules: Vec::new(), deny: Vec::new(), remote_killed: false }
         }
     }
 
@@ -924,7 +1134,7 @@ mod tests {
             Some(("g".into(), vec!["play_state".into(), "play_record".into()]))
         }
         fn engine_tools(&self) -> Vec<String> {
-            ["world_query", "world_spawn", "sight_frame", "time_control", "never", "logic_status"].map(String::from).to_vec()
+            ["world_query", "world_spawn", "sight_frame", "time_control", "never", "logic_status", "window_view", "logic_unload"].map(String::from).to_vec()
         }
         fn native_format_tools(&self) -> Vec<String> {
             vec!["play_state".into(), "logic_status".into()]
@@ -983,6 +1193,13 @@ mod tests {
         }
         fn in_scope(&self, _: &SessionInfo, tool: &str) -> bool {
             !self.deny.iter().any(|(d, from)| d == tool && self.tick >= *from)
+        }
+        fn refresh_remote(&self, _session: &mut SessionInfo) -> Result<(), &'static str> {
+            if self.remote_killed {
+                Err("remote traffic disabled by kill switch")
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -1219,5 +1436,54 @@ mod tests {
         assert!(f.concise.to_string().len() < 16 * 1024, "{}", f.concise.to_string().len());
         assert!(f.detailed.to_string().len() <= playtest::MAX_REPORT_BYTES + 4096, "{}", f.detailed.to_string().len());
         assert_eq!(f.detailed.get("failures_total").and_then(Json::as_u64), Some(48));
+    }
+
+    #[test]
+    fn remote_playtest_blocks_missing_capabilities_and_cancels_on_kill_remote() {
+        let (mut p, mut h, mut remote) = (Playtests::default(), Fake::new("r2c1"), session("rem"));
+        remote.auth.remote = true;
+        remote.auth.token_id = Some("tok-r2c1".into());
+        remote.auth.capabilities = specula_protocol::Capabilities::none();
+
+        // 1. window_view without caps.window is refused before starting.
+        let (_, ans) = ask(&mut p, &mut h, run_call(r#"{"name": "wv", "steps": [{"at": 0, "call": "window_view"}]}"#, None, false), &remote);
+        assert_eq!(code(&ans.unwrap()), Some("capability_denied"));
+        assert!(!p.running());
+
+        // 2. logic_unload without caps.native is refused before starting.
+        let (_, ans) = ask(&mut p, &mut h, run_call(r#"{"name": "lu", "steps": [{"at": 0, "call": "logic_unload"}]}"#, None, false), &remote);
+        assert_eq!(code(&ans.unwrap()), Some("capability_denied"));
+        assert!(!p.running());
+
+        // 3. playtest_run {record} without caps.disk is refused on engine thread too.
+        let (_, ans) = ask(&mut p, &mut h, run_call(r#"{"name": "rec", "ticks": 5}"#, Some("r.json"), false), &remote);
+        assert_eq!(code(&ans.unwrap()), Some("capability_denied"));
+        assert!(!p.running());
+
+        // 4. Active remote playtest is immediately cancelled by cancel_remote() (KillRemote),
+        //    and any waiting caller receives the cancelled report immediately.
+        ask(&mut p, &mut h, run_call(r#"{"name": "long", "ticks": 5000}"#, None, false), &remote);
+        assert!(p.running());
+        let (rx_wait, immediate) = ask(&mut p, &mut h, report_call(false, false, Duration::from_secs(10)), &remote);
+        assert!(immediate.is_none());
+        let was_paused = p.cancel_remote().expect("remote playtest cancelled");
+        assert!(!was_paused);
+        assert!(!p.running());
+        let out = rx_wait.try_recv().expect("waiter answered on cancel_remote");
+        let text = match &out.content[0] {
+            specula_protocol::Content::Text(t) => t.as_str(),
+            _ => "",
+        };
+        let final_report = Json::parse(text).unwrap();
+        assert_eq!(final_report.get("status").and_then(Json::as_str), Some("cancelled"));
+
+        // 5. Active remote playtest is also cancelled on next pump when refresh_remote reports killed.
+        ask(&mut p, &mut h, run_call(r#"{"name": "kill_pump", "ticks": 5000}"#, None, false), &remote);
+        assert!(p.running());
+        h.remote_killed = true;
+        p.pump(&mut h, Duration::from_millis(50));
+        assert!(!p.running());
+        let f = p.done.back().unwrap();
+        assert_eq!(f.concise.get("status").and_then(Json::as_str), Some("cancelled"));
     }
 }

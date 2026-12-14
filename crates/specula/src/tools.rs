@@ -372,13 +372,34 @@ pub struct Tools {
     artifacts: crate::remote_hygiene::ArtifactRegistry,
     /// Host filesystem root paths scrubbed from remote session answers and errors.
     scrub_roots: Vec<std::path::PathBuf>,
+    /// Confined captures root directory allowed for `packet_path` ingestion in remote artifacts.
+    captures_dir: Option<std::path::PathBuf>,
+    /// This run's capture subfolder inside `captures_dir`.
+    captures_run_dir: Option<std::path::PathBuf>,
     /// Actual project root used by opt-in mod inspection (`mod_list`, `mod_conflicts`).
     project_root: Option<std::path::PathBuf>,
     /// Safe-mode flag (`--no-mods`): disables opt-in mod mounting in `mod_list` / `mod_conflicts`.
     no_mods: bool,
 }
 
+/// Opaque receiver returned by [`Tools::new_detached`] so integration tests can drive the real
+/// [`Tools`] handler without spawning a GPU engine.
+pub struct DetachedRx(std::sync::mpsc::Receiver<Request>);
+
+impl DetachedRx {
+    /// Waits for one engine-bound request (up to `timeout`) and answers it with `out`.
+    pub fn recv_and_reply(&self, out: ToolOutput, timeout: Duration) -> bool {
+        self.0.recv_timeout(timeout).ok().is_some_and(|r| r.reply.send(out))
+    }
+}
+
 impl Tools {
+    /// Creates a [`Tools`] handler paired with a detached [`DetachedRx`] for headless testing.
+    pub fn new_detached(game_tools: Vec<ToolDef>) -> (Tools, DetachedRx) {
+        let (tx, rx) = mpsc::channel();
+        (Tools::new(tx, game_tools), DetachedRx(rx))
+    }
+
     /// Game tools whose names clash with an engine tool are dropped, with a message.
     pub fn new(to_engine: Sender<Request>, game_tools: Vec<ToolDef>) -> Tools {
         let engine: Vec<String> = definitions().into_iter().chain(crate::toolscope_tools::definitions()).map(|t| t.name).collect();
@@ -422,6 +443,8 @@ impl Tools {
             ratelimit: crate::ratelimit::RateLimiter::new(),
             artifacts: crate::remote_hygiene::ArtifactRegistry::new(),
             scrub_roots: Vec::new(),
+            captures_dir: None,
+            captures_run_dir: None,
             project_root: None,
             no_mods: false,
         }
@@ -430,6 +453,16 @@ impl Tools {
     /// Configures host filesystem roots scrubbed from answers returned to remote sessions.
     pub fn with_scrub_roots(mut self, roots: Vec<std::path::PathBuf>) -> Tools {
         self.scrub_roots = roots;
+        self
+    }
+
+    /// Configures the confined captures root directory permitted for remote `packet_path` artifact
+    /// ingestion. When unset (`None`), `packet_path` is never read from disk.
+    pub fn with_captures_dir(mut self, dir: std::path::PathBuf) -> Tools {
+        if self.captures_run_dir.is_none() {
+            self.captures_run_dir = Some(dir.clone());
+        }
+        self.captures_dir = Some(dir);
         self
     }
 
@@ -552,6 +585,10 @@ impl Tools {
     /// The engine's captures folder (`lex_export` writes big documents there) and the folders
     /// agents may name files in (`lex_import {file}`: captures first; see [`crate::safe_path`]).
     pub(crate) fn with_capture_dir(mut self, dir: std::path::PathBuf, roots: crate::safe_path::Roots) -> Tools {
+        self.captures_run_dir = Some(dir.clone());
+        if self.captures_dir.is_none() {
+            self.captures_dir = Some(dir.clone());
+        }
         self.lex_exports.dir = Some(dir);
         self.lex_exports.roots = roots;
         self
@@ -812,6 +849,11 @@ std::thread_local! {
 }
 static NEXT_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Allocates a fresh non-zero call id (used by `Tools::call` and remote playtest dispatches).
+pub(crate) fn next_call_id() -> u64 {
+    NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The tool call this thread serves (0 outside one).
 pub(crate) fn current_call() -> u64 {
     CALL.with(std::cell::Cell::get)
@@ -838,8 +880,13 @@ impl ToolHandler for Tools {
     }
 
     fn call(&self, session: &SessionInfo, name: &str, arguments: &Json) -> ToolOutput {
-        let id = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = next_call_id();
         let outer = CALL.with(|c| c.replace(id));
+        // Keep session tool caps synchronized with hot-reloaded token grants before routing
+        // so `tools_status`, `playtest_run`, and every scope check see live token caps.
+        if session.auth.token_id.is_some() {
+            self.scopes.sync_token_cap(&session.id, session.auth.allowed_tools.as_deref());
+        }
         // Every call gets an id its work carries everywhere (docs/design/TRACE.md).
         let call = crate::trace_sink::begin_call(session, name, arguments);
         let _ctx = specula_core::trace::Ctx { call, span: 0 }.enter();
@@ -913,7 +960,7 @@ impl ToolHandler for Tools {
                         return Some(ToolOutput::error(e.to_json().to_string()));
                     }
                 }
-                if session.auth.rate.disk_quota_mb > 0 && crate::ratelimit::is_disk_write_tool(answered_by) {
+                if session.auth.rate.disk_quota_mb > 0 && crate::ratelimit::is_disk_write_call(answered_by, effective_args) {
                     let charge = req_bytes.max(crate::ratelimit::MIN_DISK_WRITE_CHARGE);
                     if let Err(e) = self.ratelimit.charge_disk_bytes(rl_key, &session.auth.rate, charge) {
                         crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
@@ -943,6 +990,9 @@ impl ToolHandler for Tools {
         let capped = crate::bounds::cap_answer(answered_by, crate::response::tidy(crate::toolscope_tools::call(self, session, name, arguments)));
         let capped = self.orient.annotate(&session.id, capped, crate::bounds::answer_ceiling(answered_by));
         let mut out = crate::disk::book().annotate(&session.id, capped);
+        if !session.auth.world_scopes.is_empty() {
+            out = filter_sight_output(answered_by, out, &session.auth.world_scopes);
+        }
         let mut artifact_bytes = 0u64;
         if session.auth.remote {
             let (attached, stored_bytes) = self.attach_remote_artifacts(session, answered_by, out);
@@ -960,7 +1010,7 @@ impl ToolHandler for Tools {
                 .sum();
             self.ratelimit.record_response_bytes(rl_key, &session.auth.rate, resp_bytes);
             if session.auth.rate.disk_quota_mb > 0 && !out.is_error {
-                let extra = if crate::ratelimit::is_disk_write_tool(answered_by) {
+                let extra = if crate::ratelimit::is_disk_write_call(answered_by, effective_args) {
                     resp_bytes.saturating_sub(pre_charged_disk_bytes).saturating_add(artifact_bytes)
                 } else {
                     artifact_bytes
@@ -3010,7 +3060,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
 
 /// Checks per-token capabilities (`native`, `window`, `source`, `disk`) for every gated tool,
 /// derived from [`crate::authority::access`] plus explicit capability classes.
-pub(crate) fn check_token_capability(
+pub fn check_token_capability(
     session: &SessionInfo,
     tool: &str,
     arguments: &Json,
@@ -3070,25 +3120,35 @@ pub(crate) fn check_token_capability(
             | "ui_act"
             | "stream_fly"
             | "timeline_play"
+            | "timeline_pause"
+            | "timeline_scrub"
+            | "timeline_stop"
+            | "game_act"
             | "security_allow_lead"
     ) || (tool == "text_edit" && arguments.get("window_focus") == Some(&Json::Bool(true)));
     if needs_window {
         crate::authority::require_capability(caps.window, "window", tool)?;
     }
     // 4. Direct disk / persistence / export / scratch-lease operations (`disk`).
+    let playtest_touches_disk = tool == "playtest_run"
+        && ["record", "path", "replay"]
+            .iter()
+            .any(|k| arguments.get(k).is_some_and(|v| !v.is_null()));
     let needs_disk = matches!(
         tool,
         "disk_prune"
             | "world_save"
             | "world_load"
             | "save_write"
+            | "save_read"
             | "save_delete"
             | "model_export"
             | "desync_trace"
             | "perf_capture"
             | "lex_export"
-    ) || (tool == "lease_take"
-        && arguments.get("want").and_then(Json::as_str) == Some("scratch"));
+    ) || playtest_touches_disk
+        || (tool == "lease_take"
+            && arguments.get("want").and_then(Json::as_str) == Some("scratch"));
     if needs_disk {
         crate::authority::require_capability(caps.disk, "disk", tool)?;
     }
@@ -3096,16 +3156,39 @@ pub(crate) fn check_token_capability(
 }
 
 /// Enforces `session.auth.world_scopes` on tool arguments carrying world entity paths
-/// (fast caller-thread pre-check; the engine thread structurally enforces resolved IDs/names
-/// and read filtering too).
-fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Result<(), crate::world::WorldError> {
+/// (fast caller-thread pre-check; the engine thread and structural `write_policy` enforce
+/// resolved IDs/names and read filtering too).
+pub fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Result<(), crate::world::WorldError> {
     let scopes = &session.auth.world_scopes;
     if scopes.is_empty() {
         return Ok(());
     }
     let check = |p: &str| crate::authority::require_world_scope(scopes, p, tool);
+    let check_spawn_like = |obj: &Json| -> Result<(), crate::world::WorldError> {
+        if let Some(p) = obj.get("path").and_then(Json::as_str) {
+            return check(p);
+        }
+        match obj.get("parent") {
+            None | Some(Json::Null) => {
+                let name = obj.get("name").and_then(Json::as_str).unwrap_or("");
+                check(&format!("/{name}"))
+            }
+            Some(Json::Str(p)) if p.starts_with('/') => {
+                let name = obj.get("name").and_then(Json::as_str).unwrap_or("");
+                let full = if p == "/" {
+                    format!("/{name}")
+                } else {
+                    format!("{}/{}", p.trim_end_matches('/'), name)
+                };
+                check(&full)
+            }
+            // Numeric entity ID or bare unique name: defer to engine-thread resolution +
+            // structural `write_policy` check so valid in-scope parents aren't falsely refused.
+            Some(_) => Ok(()),
+        }
+    };
     match tool {
-        "world_load" | "world_env" => {
+        "world_load" | "world_env" | "save_read" => {
             check("/")?;
         }
         "world_list" | "world_query" | "world_history" | "world_changes" | "claim_list" => {
@@ -3114,20 +3197,13 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
             }
         }
         "world_spawn" => {
-            let parent = args.get("parent").and_then(Json::as_str).unwrap_or("");
-            let name = args.get("name").and_then(Json::as_str).unwrap_or("");
-            let path = if parent.is_empty() || parent == "/" {
-                format!("/{name}")
-            } else {
-                format!("{}/{}", parent.trim_end_matches('/'), name)
-            };
-            check(&path)?;
+            check_spawn_like(args)?;
         }
         "world_set" | "world_delete" | "tilemap_set" | "tilemap_get" | "text_edit" | "claim_take" | "sight_query" => {
             if let Some(p) = args.get("path").and_then(Json::as_str) {
                 check(p)?;
             }
-            if let Some(p) = args.get("parent").and_then(Json::as_str) {
+            if let Some(p) = args.get("parent").and_then(Json::as_str).filter(|p| p.starts_with('/')) {
                 check(p)?;
             }
         }
@@ -3136,27 +3212,20 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
                 check(p)?;
             }
             if let Some(spawn) = args.get("spawn") {
-                let parent = spawn.get("parent").and_then(Json::as_str).unwrap_or("");
-                let name = spawn.get("name").and_then(Json::as_str).unwrap_or("");
-                let full = if parent.is_empty() || parent == "/" {
-                    format!("/{name}")
-                } else {
-                    format!("{}/{}", parent.trim_end_matches('/'), name)
-                };
-                check(&full)?;
+                check_spawn_like(spawn)?;
             }
         }
         "world_batch" => {
             if let Some(ops) = args.get("ops").and_then(Json::as_array) {
                 for op in ops {
                     let has_path = op.get("path").and_then(Json::as_str).is_some();
-                    let has_parent = op.get("parent").and_then(Json::as_str).is_some();
+                    let has_parent = op.get("parent").is_some_and(|v| !v.is_null());
                     if let Some(p) = op.get("path").and_then(Json::as_str) {
                         check(p)?;
                     }
-                    if let Some(p) = op.get("parent").and_then(Json::as_str) {
+                    if let Some(p) = op.get("parent").and_then(Json::as_str).filter(|p| p.starts_with('/')) {
                         let name = op.get("name").and_then(Json::as_str).unwrap_or("");
-                        let full = if p.is_empty() || p == "/" {
+                        let full = if p == "/" {
                             format!("/{name}")
                         } else {
                             format!("{}/{}", p.trim_end_matches('/'), name)
@@ -3174,6 +3243,95 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
     Ok(())
 }
 
+/// Filters out-of-scope entity subjects from `sight_frame`, `sight_orbit`, and `sight_compare`
+/// JSON payloads when `scopes` (`SessionAuth::world_scopes`) is non-empty.
+pub(crate) fn filter_sight_json(v: &mut Json, tool: &str, scopes: &[String]) {
+    if scopes.is_empty() {
+        return;
+    }
+    let in_scope = |p: &str| crate::authority::path_in_world_scopes(scopes, p);
+    let item_in_scope = |it: &Json| -> bool {
+        it.as_str()
+            .or_else(|| it.get("path").and_then(Json::as_str))
+            .or_else(|| it.get("entity").and_then(Json::as_str))
+            .is_some_and(&in_scope)
+    };
+    match tool {
+        "sight_frame" => {
+            if let Some(Json::Arr(subs)) = v.get("subjects").cloned() {
+                let kept: Vec<Json> = subs.into_iter().filter(item_in_scope).collect();
+                let on_screen = kept
+                    .iter()
+                    .filter(|s| s.get("on_screen").and_then(Json::as_bool).unwrap_or(true))
+                    .count();
+                v.set("subjects_total", Json::from(kept.len()));
+                v.set("subjects_on_screen", Json::from(on_screen));
+                v.set("subjects", Json::Arr(kept));
+                v.set("subjects_omitted", Json::from(0u64));
+            }
+            if let Some(mut fx) = v.get("effects").cloned() {
+                for key in ["effects", "decals"] {
+                    if let Some(Json::Arr(list)) = fx.get(key).cloned() {
+                        let kept: Vec<Json> = list.into_iter().filter(item_in_scope).collect();
+                        fx.set(key, Json::Arr(kept));
+                    }
+                }
+                v.set("effects", fx);
+            }
+        }
+        "sight_orbit" => {
+            if let Some(Json::Arr(views)) = v.get("views").cloned() {
+                let mut filtered_views = Vec::with_capacity(views.len());
+                for mut view in views {
+                    if let Some(Json::Arr(subs)) = view.get("subjects").cloned() {
+                        let kept: Vec<Json> = subs.into_iter().filter(item_in_scope).collect();
+                        view.set("subjects_on_screen", Json::from(kept.len()));
+                        view.set("subjects", Json::Arr(kept));
+                        view.set("subjects_omitted", Json::from(0u64));
+                    }
+                    filtered_views.push(view);
+                }
+                v.set("views", Json::Arr(filtered_views));
+            }
+        }
+        "sight_compare" => {
+            if let Some(mut subs) = v.get("subjects").cloned() {
+                if subs.as_object().is_some() {
+                    for bucket in ["added", "removed", "moved", "became_visible", "became_hidden"] {
+                        if let Some(mut b) = subs.get(bucket).cloned() {
+                            if let Some(Json::Arr(items)) = b.get("items").cloned() {
+                                let kept: Vec<Json> = items.into_iter().filter(item_in_scope).collect();
+                                b.set("count", Json::from(kept.len()));
+                                b.set("items", Json::Arr(kept));
+                                subs.set(bucket, b);
+                            }
+                        }
+                    }
+                    v.set("subjects", subs);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Applies [`filter_sight_json`] to the JSON text payload of a `sight_frame`, `sight_orbit`, or
+/// `sight_compare` [`ToolOutput`].
+pub(crate) fn filter_sight_output(tool: &str, mut out: ToolOutput, scopes: &[String]) -> ToolOutput {
+    if out.is_error || scopes.is_empty() || !matches!(tool, "sight_frame" | "sight_orbit" | "sight_compare") {
+        return out;
+    }
+    for c in &mut out.content {
+        if let specula_protocol::Content::Text(t) = c {
+            if let Ok(mut v) = Json::parse(t) {
+                filter_sight_json(&mut v, tool, scopes);
+                *t = v.to_string();
+            }
+        }
+    }
+    out
+}
+
 /// Stable tenant key owning opaque remote artifacts (`token:<id>` or `session:<id>`).
 pub(crate) fn artifact_owner_key(session: &SessionInfo) -> String {
     match session.auth.token_id.as_deref() {
@@ -3182,40 +3340,30 @@ pub(crate) fn artifact_owner_key(session: &SessionInfo) -> String {
     }
 }
 
-/// Reads the opt-in mod policy for a project or exported release root: honors `release.json`
-/// when present (failing closed on symlinks or invalid manifests), and falls back to `game.json`'s
-/// `GameFile::mods` policy when `release.json` is absent.
+/// Reads the opt-in mod policy for a project or exported release root via
+/// [`crate::pack_source::read_project_mods_policy`].
 pub(crate) fn read_project_mods_policy(root: &std::path::Path) -> Result<specula_pack::ModPolicy, String> {
-    let release_policy = crate::pack_source::read_release_mods_policy(root)?;
-    if crate::pack_source::check_confined_regular_file(root, "release.json", "release manifest").is_ok() {
-        return Ok(release_policy);
-    }
-    let game_path = match crate::pack_source::check_confined_regular_file(root, specula_ludus::game::FILE, "game.json") {
-        Ok(p) => p,
-        Err(why) => {
-            if why.contains("symlinks") || why.contains("reparse") || why.contains("outside") {
-                return Err(why);
-            }
-            return Ok(release_policy);
-        }
-    };
-    let text = crate::safe_path::read_bounded(&game_path, specula_ludus::game::MAX_BYTES, "game.json")
-        .map_err(|e| e.message)?;
-    let game = specula_ludus::GameFile::parse(&text)
-        .map_err(|e| format!("{}: {e}", game_path.display()))?;
-    Ok(specula_pack::ModPolicy {
-        enabled: game.mods.enabled,
-        allow_code_mods: game.mods.allow_code_mods,
-        allow_native_code_mods: game.mods.allow_native_code_mods,
-        mod_api_version: game.mods.mod_api_version,
-    })
+    crate::pack_source::read_project_mods_policy(root)
 }
+
+/// Only capture tools whose own outputs produce a companion JSON packet on disk may have
+/// `packet_path` ingested into [`Tools::artifacts`]. Arbitrary tools returning user-controlled
+/// data (e.g. `world_query` props) are never read from disk.
+const PACKET_CAPTURE_TOOLS: &[&str] = &[
+    "sight_frame",
+    "sight_orbit",
+    "sight_compare",
+    "ui_frame",
+    "studio_stage",
+    "studio_sheet",
+    "gallery_round",
+];
 
 impl Tools {
     /// Stores any image payloads and capture JSON packets produced for a remote session in
     /// [`Tools::artifacts`] scoped to the caller's tenant key, attaching opaque handles
     /// (`art_<16-hex>`) to the answer JSON before host-path scrubbing runs. Returns `(out, stored_bytes)`.
-    fn attach_remote_artifacts(&self, session: &SessionInfo, label: &str, mut out: ToolOutput) -> (ToolOutput, u64) {
+    pub fn attach_remote_artifacts(&self, session: &SessionInfo, label: &str, mut out: ToolOutput) -> (ToolOutput, u64) {
         if out.is_error || label == "artifact_read" {
             return (out, 0);
         }
@@ -3233,42 +3381,54 @@ impl Tools {
                 }
             }
         }
-        // Also capture any non-image JSON packet written on disk (`packet_path` or
-        // `image.packet_path`) before host paths are scrubbed so remote agents can read the
-        // full packet payload via `artifact_read`.
+        // Only capture tools explicitly listed in `PACKET_CAPTURE_TOOLS` with a configured
+        // captures root may ingest `packet_path`, and every path is strictly confined via
+        // `safe_path::capture_file` (refusing UNC paths, symlinks, NTFS reparse points, and
+        // escapes before touching disk).
+        let allow_packet = PACKET_CAPTURE_TOOLS.contains(&label);
         let mut packet_handle: Option<String> = None;
         for c in &mut out.content {
             if let specula_protocol::Content::Text(t) = c {
                 if let Ok(mut v) = Json::parse(t) {
                     if v.as_object().is_some() {
-                        let pkt_path = v
-                            .get("packet_path")
-                            .and_then(Json::as_str)
-                            .or_else(|| v.get("image").and_then(|img| img.get("packet_path")).and_then(Json::as_str))
-                            .map(str::to_owned);
-                        if let Some(p) = pkt_path.filter(|p| !p.is_empty() && p != crate::remote_hygiene::REDACTED_HOST_PATH) {
-                            if let Ok(raw) = crate::safe_path::read_bounded(
-                                std::path::Path::new(&p),
-                                crate::remote_hygiene::MAX_BYTES_PER_OWNER,
-                                "packet",
-                            ) {
-                                let scrubbed = match Json::parse(&raw) {
-                                    Ok(mut pj) => {
-                                        crate::remote_hygiene::scrub_json(&mut pj, &self.scrub_roots);
-                                        pj.to_string()
+                        if allow_packet {
+                            if let Some(cap_root) = self.captures_dir.as_deref() {
+                                let cap_run = self.captures_run_dir.as_deref().unwrap_or(cap_root);
+                                let pkt_path = v
+                                    .get("packet_path")
+                                    .and_then(Json::as_str)
+                                    .or_else(|| v.get("image").and_then(|img| img.get("packet_path")).and_then(Json::as_str))
+                                    .map(str::to_owned);
+                                if let Some(p) = pkt_path.filter(|p| !p.is_empty() && p != crate::remote_hygiene::REDACTED_HOST_PATH) {
+                                    if let Ok(safe_pkt) = crate::safe_path::capture_file(cap_root, cap_run, &p, "packet_path") {
+                                        if let Ok(raw) = crate::safe_path::read_bounded(
+                                            &safe_pkt,
+                                            crate::remote_hygiene::MAX_BYTES_PER_OWNER,
+                                            "packet",
+                                        ) {
+                                            let scrubbed = match Json::parse(&raw) {
+                                                Ok(mut pj) => {
+                                                    if !session.auth.world_scopes.is_empty() {
+                                                        filter_sight_json(&mut pj, label, &session.auth.world_scopes);
+                                                    }
+                                                    crate::remote_hygiene::scrub_json(&mut pj, &self.scrub_roots);
+                                                    pj.to_string()
+                                                }
+                                                Err(_) => crate::remote_hygiene::scrub_host_paths(&raw, &self.scrub_roots),
+                                            };
+                                            let bytes = scrubbed.into_bytes();
+                                            let len = bytes.len() as u64;
+                                            if let Ok(h) = self.artifacts.put_for(
+                                                &owner_key,
+                                                "application/json",
+                                                format!("{label}.packet"),
+                                                bytes,
+                                            ) {
+                                                stored_bytes = stored_bytes.saturating_add(len);
+                                                packet_handle = Some(h);
+                                            }
+                                        }
                                     }
-                                    Err(_) => crate::remote_hygiene::scrub_host_paths(&raw, &self.scrub_roots),
-                                };
-                                let bytes = scrubbed.into_bytes();
-                                let len = bytes.len() as u64;
-                                if let Ok(h) = self.artifacts.put_for(
-                                    &owner_key,
-                                    "application/json",
-                                    format!("{label}.packet"),
-                                    bytes,
-                                ) {
-                                    stored_bytes = stored_bytes.saturating_add(len);
-                                    packet_handle = Some(h);
                                 }
                             }
                         }
@@ -4111,7 +4271,7 @@ mod tests {
                         content: vec![
                             Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(b"FAKEPNG") },
                             Content::Text(
-                                r#"{"image":{"path":"C:\\Work\\host\\captures\\frame.png"},"subjects":[{"path":"/slab/stones/ward_01"}]}"#
+                                r#"{"image":{"path":"C:\\Work\\host\\captures\\frame.png"},"subjects":[{"path":"/courtyard/pillar_01"},{"path":"/slab/stones/ward_01"}]}"#
                                     .into(),
                             ),
                         ],
@@ -4200,14 +4360,16 @@ mod tests {
             Some("world_scope_denied")
         );
 
-        // 3. Remote sight_frame attaches an opaque artifact_handle AND scrubs host paths while
-        //    preserving world entity paths, and artifact_read fetches the payload by handle.
+        // 3. Remote sight_frame attaches an opaque artifact_handle, filters out-of-scope subjects
+        //    (R2-C2), and scrubs host paths while preserving in-scope world entity paths; artifact_read
+        //    fetches the payload by handle.
         let shot = ToolHandler::call(&tools, &remote_session, "sight_frame", &Json::Obj(Vec::new()));
         assert!(!shot.is_error, "{}", text_of(&shot));
         let shot_text = text_of(&shot);
-        assert!(!shot_text.contains(r"C:\Users"), "host path leaked: {shot_text}");
+        assert!(!shot_text.contains(r"C:\Work"), "host path leaked: {shot_text}");
         assert!(shot_text.contains("<host-path>"), "{shot_text}");
-        assert!(shot_text.contains("/slab/stones/ward_01"), "world path lost: {shot_text}");
+        assert!(shot_text.contains("/courtyard/pillar_01"), "in-scope world path lost: {shot_text}");
+        assert!(!shot_text.contains("/slab/stones/ward_01"), "out-of-scope subject leaked: {shot_text}");
         let shot_json = Json::parse(&shot_text).unwrap();
         let handle = shot_json.get("artifact_handle").and_then(Json::as_str).expect("artifact_handle").to_owned();
         assert!(handle.starts_with("art_"));

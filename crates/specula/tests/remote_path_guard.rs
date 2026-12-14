@@ -464,3 +464,94 @@ fn artifact_read_tool_serves_png_json_and_structured_not_found_over_mcp() {
 
     server.shutdown();
 }
+
+/// Adversarial Review Round #2 R2-H3 regression: multi-byte UTF-8 before a configured root or
+/// `file:///` URI must never panic on UTF-8 char-boundary slicing in `scrub_host_paths`.
+#[test]
+fn r2_h3_multibyte_utf8_before_file_uri_and_root_never_panics() {
+    let roots = vec![PathBuf::from(r"C:\Proj")];
+    let raw = "éaéééC:\\Proj\\a.txt";
+    assert_eq!(scrub_host_paths(raw, &roots), format!("éaééé{REDACTED_HOST_PATH}"));
+
+    let uri = "éaéééfile:///C:\\Proj\\a.txt";
+    assert_eq!(scrub_host_paths(uri, &roots), format!("éaééé{REDACTED_HOST_PATH}"));
+}
+
+/// Adversarial Review Round #2 R2-C4 regression: `attach_remote_artifacts` must NEVER ingest
+/// `packet_path` from non-capture tools (e.g. `world_query`), from unset `captures_dir`, or from
+/// paths outside `captures_dir` / UNC paths — while still ingesting valid capture packets inside
+/// `captures_dir`.
+#[test]
+fn r2_c4_packet_path_ingestion_restricted_to_capture_tools_inside_captures_dir() {
+    let base = std::env::temp_dir().join(format!("specula-r2c4-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let captures_dir = base.join("captures");
+    let secret_dir = base.join("secrets");
+    std::fs::create_dir_all(&captures_dir).unwrap();
+    std::fs::create_dir_all(&secret_dir).unwrap();
+
+    let secret_file = secret_dir.join("tokens.json");
+    std::fs::write(&secret_file, r#"{"secret":"do-not-read"}"#).unwrap();
+    let capture_pkt = captures_dir.join("frame_00001.json");
+    std::fs::write(&capture_pkt, r#"{"schema":1,"subjects":[{"path":"/courtyard/a"}]}"#).unwrap();
+
+    let mut session = SessionInfo { id: "r2c4-sess".into(), ..Default::default() };
+    session.auth.remote = true;
+    session.auth.token_id = Some("tok-r2c4".into());
+
+    let output_text = |out: &ToolOutput| -> String {
+        out.content
+            .iter()
+            .find_map(|c| match c {
+                Content::Text(t) => Some(t.clone()),
+                Content::Image { .. } => None,
+            })
+            .unwrap_or_default()
+    };
+
+    // 1. Tools without captures_dir configured NEVER reads packet_path from disk, even on sight_frame.
+    let (tools_no_dir, _rx0) = specula::Tools::new_detached(Vec::new());
+    let payload_in_cap = Json::obj([("packet_path", Json::from(capture_pkt.display().to_string()))]).to_string();
+    let (out0, bytes0) = tools_no_dir.attach_remote_artifacts(&session, "sight_frame", ToolOutput::text(payload_in_cap.clone()));
+    assert_eq!(bytes0, 0);
+    assert_eq!(tools_no_dir.artifacts().len(), 0);
+    assert!(!output_text(&out0).contains("packet_artifact_handle"));
+
+    // 2. Tools WITH captures_dir configured:
+    let (tools, _rx) = specula::Tools::new_detached(Vec::new());
+    let tools = tools.with_captures_dir(captures_dir.clone()).with_scrub_roots(vec![base.clone()]);
+
+    // 2a. Non-capture tool (`world_query`) returning `packet_path` pointing at secret OR capture file is NEVER ingested.
+    let payload_secret = Json::obj([("packet_path", Json::from(secret_file.display().to_string()))]).to_string();
+    let (out_wq, bytes_wq) = tools.attach_remote_artifacts(&session, "world_query", ToolOutput::text(payload_secret.clone()));
+    assert_eq!(bytes_wq, 0);
+    assert_eq!(tools.artifacts().len(), 0);
+    assert!(!output_text(&out_wq).contains("packet_artifact_handle"));
+
+    let (out_wq2, bytes_wq2) = tools.attach_remote_artifacts(&session, "world_query", ToolOutput::text(payload_in_cap.clone()));
+    assert_eq!(bytes_wq2, 0);
+    assert_eq!(tools.artifacts().len(), 0);
+    assert!(!output_text(&out_wq2).contains("packet_artifact_handle"));
+
+    // 2b. Capture tool (`sight_frame`) returning `packet_path` OUTSIDE captures_dir or UNC is refused.
+    let (out_esc, bytes_esc) = tools.attach_remote_artifacts(&session, "sight_frame", ToolOutput::text(payload_secret));
+    assert_eq!(bytes_esc, 0);
+    assert_eq!(tools.artifacts().len(), 0);
+    assert!(!output_text(&out_esc).contains("packet_artifact_handle"));
+
+    let payload_unc = Json::obj([("packet_path", Json::from(r"\\attacker-smb\share\leak.json"))]).to_string();
+    let (out_unc, bytes_unc) = tools.attach_remote_artifacts(&session, "sight_frame", ToolOutput::text(payload_unc));
+    assert_eq!(bytes_unc, 0);
+    assert_eq!(tools.artifacts().len(), 0);
+    assert!(!output_text(&out_unc).contains("packet_artifact_handle"));
+
+    // 2c. Capture tool (`sight_frame`) returning a real packet INSIDE captures_dir IS ingested safely.
+    let (out_ok, bytes_ok) = tools.attach_remote_artifacts(&session, "sight_frame", ToolOutput::text(payload_in_cap));
+    assert!(bytes_ok > 0);
+    assert_eq!(tools.artifacts().len(), 1);
+    let j_ok = Json::parse(&output_text(&out_ok)).unwrap();
+    let handle = j_ok.get("packet_artifact_handle").and_then(Json::as_str).expect("packet handle");
+    assert!(is_valid_artifact_handle(handle));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

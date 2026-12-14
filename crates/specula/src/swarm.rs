@@ -93,6 +93,9 @@ pub struct Swarm {
     pub grants: crate::authority::Grants,
     /// Verified protocol token authority per open session before `agent_hello` (`P9-B`).
     session_auth: BTreeMap<String, crate::authority::Authority>,
+    /// Verified entity path-prefix `world_scopes` (`SessionAuth::world_scopes`) per identity key
+    /// and session id (bounded by [`MAX_AGENTS`]), enforced structurally in [`crate::write_policy`].
+    session_world_scopes: BTreeMap<String, Vec<String>>,
     /// Remote identity keys (`token:<id>` or session id) ever seen with `session.auth.remote`,
     /// mapped to their last known agent name (bounded by [`MAX_AGENTS`]): ensures
     /// `security_kill_remote` releases claims, leases, and holds of idle or disconnected remotes.
@@ -262,8 +265,20 @@ impl Swarm {
     /// token-authenticated session carries its verified authority both before AND after
     /// `agent_hello`, and hot-reloaded role downgrades in `tokens.json` take effect immediately.
     /// Under `LoopbackOpen` (`token_id: None`, `granted_role: None`), this is a no-op.
-    pub(crate) fn sync_session_auth(&mut self, session: &SessionInfo) {
+    pub fn sync_session_auth(&mut self, session: &SessionInfo) {
         let key = self.key(session);
+        if session.auth.world_scopes.is_empty() {
+            self.session_world_scopes.remove(&session.id);
+            self.session_world_scopes.remove(&key);
+        } else {
+            if self.session_world_scopes.len() >= MAX_AGENTS * 2
+                && !self.session_world_scopes.contains_key(&key)
+            {
+                self.session_world_scopes.pop_first();
+            }
+            self.session_world_scopes.insert(session.id.clone(), session.auth.world_scopes.clone());
+            self.session_world_scopes.insert(key.clone(), session.auth.world_scopes.clone());
+        }
         if session.auth.remote {
             let name = self.agent_name(session);
             self.record_remote_identity(&key, &name);
@@ -327,6 +342,12 @@ impl Swarm {
                 }
             }
         }
+    }
+
+    /// Verified entity path-prefix scopes (`SessionAuth::world_scopes`) for identity `key`
+    /// (`&[]` when unrestricted).
+    pub(crate) fn world_scopes_of_key(&self, key: &str) -> &[String] {
+        self.session_world_scopes.get(key).map_or(&[], Vec::as_slice)
     }
 
     /// The authority of the identity `key` (its session's, when one is open; else none).

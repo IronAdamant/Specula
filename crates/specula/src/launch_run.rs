@@ -315,7 +315,7 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
                         Err(e) => return refusal("mod_list_failed", format!("cannot read current directory: {e}")),
                     },
                 };
-                let policy = match crate::tools::read_project_mods_policy(&root) {
+                let policy = match crate::pack_source::read_project_mods_policy(&root) {
                     Ok(p) => p,
                     Err(why) => return refusal("mod_list_failed", why),
                 };

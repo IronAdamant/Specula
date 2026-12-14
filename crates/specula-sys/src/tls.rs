@@ -19,6 +19,11 @@ use std::io::{self, Read, Write};
 pub const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
 /// Maximum handshake round-trip iterations before aborting a stalled/hostile peer.
 pub const MAX_HANDSHAKE_STEPS: usize = 32;
+/// Maximum consecutive zero-plaintext TLS records allowed before aborting the stream.
+pub const MAX_EMPTY_RECORDS: usize = 8;
+/// Maximum incomplete-record read steps per `read()` call before yielding `WouldBlock` so
+/// callers always regain control to check deadlines and shutdown flags.
+pub const MAX_INCOMPLETE_STEPS: usize = 16;
 
 /// Structured error from OS TLS setup, handshake, or stream I/O.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,7 +329,10 @@ impl<S: Read + Write> Write for TlsStream<S> {
 
 #[cfg(windows)]
 mod windows {
-    use super::{parse_thumbprint_hex, CertStore, ServerCertConfig, TlsClientConfig, TlsError, MAX_HANDSHAKE_BYTES, MAX_HANDSHAKE_STEPS};
+    use super::{
+        parse_thumbprint_hex, CertStore, ServerCertConfig, TlsClientConfig, TlsError, MAX_EMPTY_RECORDS,
+        MAX_HANDSHAKE_BYTES, MAX_HANDSHAKE_STEPS, MAX_INCOMPLETE_STEPS,
+    };
     use crate::dynlib::Library;
     use crate::random::constant_time_eq;
     use crate::wide;
@@ -1164,6 +1172,8 @@ mod windows {
         /// True after `SEC_E_INCOMPLETE_MESSAGE` until more encrypted bytes are appended so
         /// retrying `read()` after a short socket timeout does not spin on `DecryptMessage`.
         need_more_input: bool,
+        /// Consecutive `SEC_E_OK` records that yielded zero plaintext bytes (reset on any plaintext).
+        consecutive_empty_records: usize,
         /// Decrypted plaintext awaiting `Read::read`.
         dec_buf: Vec<u8>,
         dec_pos: usize,
@@ -1298,6 +1308,7 @@ mod windows {
                             sizes,
                             enc_buf,
                             need_more_input: false,
+                            consecutive_empty_records: 0,
                             dec_buf: Vec::new(),
                             dec_pos: 0,
                             eof: false,
@@ -1439,6 +1450,7 @@ mod windows {
                             sizes,
                             enc_buf,
                             need_more_input: false,
+                            consecutive_empty_records: 0,
                             dec_buf: Vec::new(),
                             dec_pos: 0,
                             eof: false,
@@ -1539,34 +1551,39 @@ mod windows {
             };
             let mut attrs = 0u32;
             let mut expiry = 0i64;
+            // Derive a single raw context pointer so we never form two aliasing `&mut self.ctx`
+            // references in the same FFI call.
+            let ctx_ptr: *mut SecHandle = &mut self.ctx;
             let status = if self.creds.is_server() {
-                // SAFETY: generates the TLS `close_notify` alert token for an active server context.
+                // SAFETY: generates the TLS `close_notify` alert token for an active server
+                // context; `ctx_ptr` is derived once and valid for the duration of the call.
                 unsafe {
                     (a.accept_ctx)(
                         self.creds.handle_ptr(),
-                        &mut self.ctx,
+                        ctx_ptr,
                         std::ptr::null_mut(),
                         ASC_REQ_ALLOCATE_MEMORY | ASC_REQ_STREAM,
                         SECURITY_NATIVE_DREP,
-                        &mut self.ctx,
+                        ctx_ptr,
                         &mut out_desc,
                         &mut attrs,
                         &mut expiry,
                     )
                 }
             } else {
-                // SAFETY: generates the TLS `close_notify` alert token for an active client context.
+                // SAFETY: generates the TLS `close_notify` alert token for an active client
+                // context; `ctx_ptr` is derived once and valid for the duration of the call.
                 unsafe {
                     (a.init_ctx)(
                         self.creds.handle_ptr(),
-                        &mut self.ctx,
+                        ctx_ptr,
                         std::ptr::null(),
                         ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM,
                         0,
                         SECURITY_NATIVE_DREP,
                         std::ptr::null_mut(),
                         0,
-                        &mut self.ctx,
+                        ctx_ptr,
                         &mut out_desc,
                         &mut attrs,
                         &mut expiry,
@@ -1586,6 +1603,7 @@ mod windows {
             if out.is_empty() {
                 return Ok(0);
             }
+            let mut incomplete_steps: usize = 0;
             loop {
                 if self.dec_pos < self.dec_buf.len() {
                     let avail = self.dec_buf.len() - self.dec_pos;
@@ -1647,28 +1665,47 @@ mod windows {
                 match status {
                     SEC_E_OK => {
                         let mut extra_range: Option<(usize, usize)> = None;
+                        let mut produced_plain: usize = 0;
                         let base = self.enc_buf.as_ptr() as usize;
+                        let buf_len = self.enc_buf.len();
                         for b in &bufs {
-                            if b.buffer_type == SECBUFFER_DATA && b.cb_buffer > 0 && !b.pv_buffer.is_null() {
-                                // SAFETY: `DecryptMessage` decrypts in-place inside `self.enc_buf`.
-                                let plain = unsafe {
-                                    std::slice::from_raw_parts(b.pv_buffer.cast::<u8>(), b.cb_buffer as usize)
+                            if b.buffer_type == SECBUFFER_DATA && b.cb_buffer > 0 {
+                                let Some((off, end)) = checked_subslice_range(base, buf_len, b.pv_buffer, b.cb_buffer)
+                                else {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "SChannel DecryptMessage returned out-of-range SECBUFFER_DATA buffer",
+                                    ));
                                 };
-                                self.dec_buf.extend_from_slice(plain);
-                            } else if b.buffer_type == SECBUFFER_EXTRA && b.cb_buffer > 0 && !b.pv_buffer.is_null() {
-                                let off = (b.pv_buffer as usize).saturating_sub(base);
-                                extra_range = Some((off, b.cb_buffer as usize));
+                                self.dec_buf.extend_from_slice(&self.enc_buf[off..end]);
+                                produced_plain += end - off;
+                            } else if b.buffer_type == SECBUFFER_EXTRA && b.cb_buffer > 0 {
+                                let Some((off, end)) = checked_subslice_range(base, buf_len, b.pv_buffer, b.cb_buffer)
+                                else {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "SChannel DecryptMessage returned out-of-range SECBUFFER_EXTRA buffer",
+                                    ));
+                                };
+                                extra_range = Some((off, end - off));
                             }
                         }
                         if let Some((off, len)) = extra_range {
-                            if off + len <= self.enc_buf.len() {
-                                self.enc_buf.copy_within(off..off + len, 0);
-                                self.enc_buf.truncate(len);
-                            } else {
-                                self.enc_buf.clear();
-                            }
+                            self.enc_buf.copy_within(off..off + len, 0);
+                            self.enc_buf.truncate(len);
                         } else {
                             self.enc_buf.clear();
+                        }
+                        if produced_plain > 0 {
+                            self.consecutive_empty_records = 0;
+                        } else {
+                            self.consecutive_empty_records += 1;
+                            if self.consecutive_empty_records > MAX_EMPTY_RECORDS {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "too many consecutive empty TLS records",
+                                ));
+                            }
                         }
                     }
                     SEC_E_INCOMPLETE_MESSAGE => {
@@ -1679,6 +1716,13 @@ mod windows {
                             ));
                         }
                         self.need_more_input = true;
+                        incomplete_steps += 1;
+                        if incomplete_steps >= MAX_INCOMPLETE_STEPS {
+                            return Err(io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "incomplete TLS record; yield for deadline check",
+                            ));
+                        }
                     }
                     SEC_I_CONTEXT_EXPIRED => {
                         self.enc_buf.clear();
@@ -1762,6 +1806,70 @@ mod windows {
         pub(super) fn flush(&mut self) -> io::Result<()> {
             self.stream.flush()
         }
+
+        #[cfg(test)]
+        pub(super) fn write_empty_record_for_test(&mut self) -> io::Result<()> {
+            let a = api().map_err(|e| io::Error::other(e.to_string()))?;
+            let hdr = self.sizes.cb_header as usize;
+            let trl = self.sizes.cb_trailer as usize;
+            let mut frame = vec![0u8; hdr + trl];
+            let mut bufs = [
+                SecBuffer {
+                    cb_buffer: hdr as u32,
+                    buffer_type: SECBUFFER_STREAM_HEADER,
+                    pv_buffer: frame.as_mut_ptr().cast(),
+                },
+                SecBuffer {
+                    cb_buffer: 0,
+                    buffer_type: SECBUFFER_DATA,
+                    // SAFETY: `hdr <= frame.len()`.
+                    pv_buffer: unsafe { frame.as_mut_ptr().add(hdr) }.cast(),
+                },
+                SecBuffer {
+                    cb_buffer: trl as u32,
+                    buffer_type: SECBUFFER_STREAM_TRAILER,
+                    // SAFETY: `hdr <= frame.len()`.
+                    pv_buffer: unsafe { frame.as_mut_ptr().add(hdr) }.cast(),
+                },
+                SecBuffer::EMPTY,
+            ];
+            let mut desc = SecBufferDesc {
+                ul_version: SECBUFFER_VERSION,
+                c_buffers: 4,
+                p_buffers: bufs.as_mut_ptr(),
+            };
+            // SAFETY: `self.ctx` is established; the 3 buffers partition `frame` with header/0-byte data/trailer.
+            let status = unsafe { (a.encrypt)(&mut self.ctx, 0, &mut desc, 0) };
+            if status != SEC_E_OK {
+                return Err(io::Error::other(format!("SChannel EncryptMessage(empty) failed ({status:#x})")));
+            }
+            let b0 = bufs[0].cb_buffer as usize;
+            let b1 = bufs[1].cb_buffer as usize;
+            let b2 = bufs[2].cb_buffer as usize;
+            if b0 > hdr || b1 > 0 || b2 > trl {
+                return Err(io::Error::other("SChannel EncryptMessage(empty) returned out-of-bounds buffer length"));
+            }
+            self.stream.write_all(&frame[..b0])?;
+            self.stream.write_all(&frame[hdr..hdr + b2])?;
+            self.stream.flush()
+        }
+    }
+
+    /// Validates that an in-place SSPI buffer pointer/length lies completely within
+    /// `[base, base + buf_len]` without overflow, returning `(offset, end)` for safe slicing.
+    pub(super) fn checked_subslice_range(
+        base: usize,
+        buf_len: usize,
+        pv_buffer: *mut c_void,
+        cb_buffer: u32,
+    ) -> Option<(usize, usize)> {
+        if pv_buffer.is_null() {
+            return None;
+        }
+        let len = cb_buffer as usize;
+        let off = (pv_buffer as usize).checked_sub(base)?;
+        let end = off.checked_add(len)?;
+        (end <= buf_len).then_some((off, end))
     }
 
     fn check_deadline(deadline: Option<Instant>) -> Result<(), TlsError> {
@@ -2059,5 +2167,140 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         assert_eq!(err.code, "handshake_timeout", "unexpected error: {err}");
         let _ = client.join();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_subslice_range_validates_bounds() {
+        use std::ffi::c_void;
+
+        let buf = [0u8; 64];
+        let base = buf.as_ptr() as usize;
+        assert_eq!(windows::checked_subslice_range(base, 64, (base + 8) as *mut c_void, 16), Some((8, 24)));
+        assert_eq!(windows::checked_subslice_range(base, 64, base as *mut c_void, 64), Some((0, 64)));
+        assert_eq!(windows::checked_subslice_range(base, 64, std::ptr::null_mut(), 4), None);
+        assert_eq!(windows::checked_subslice_range(base, 64, (base - 1) as *mut c_void, 4), None);
+        assert_eq!(windows::checked_subslice_range(base, 64, (base + 60) as *mut c_void, 5), None);
+        assert_eq!(windows::checked_subslice_range(base, 64, usize::MAX as *mut c_void, 16), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn schannel_rejects_excessive_consecutive_empty_tls_records() {
+        use std::net::{TcpListener, TcpStream};
+        use std::thread;
+        use std::time::Duration;
+
+        let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+            common_name: "localhost".into(),
+        })
+        .expect("ephemeral SChannel acceptor");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut tls = acceptor.accept(tcp).expect("server accept");
+            let mut buf = [0u8; 64];
+            tls.read(&mut buf)
+        });
+
+        let tcp = TcpStream::connect(addr).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        tcp.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut client = TlsStream::connect_client(
+            tcp,
+            &TlsClientConfig {
+                server_name: Some("localhost".into()),
+                accept_invalid_certs_for_test: true,
+            },
+        )
+        .expect("client connect");
+        for _ in 0..=MAX_EMPTY_RECORDS + 2 {
+            if client.inner.write_empty_record_for_test().is_err() {
+                break;
+            }
+        }
+        let err = server.join().unwrap().expect_err("consecutive empty TLS records must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "unexpected error: {err}");
+        assert!(err.to_string().contains("empty TLS records"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn schannel_yields_would_block_after_max_incomplete_steps_and_resumes() {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        struct DripStream {
+            inner: TcpStream,
+            drip: Arc<AtomicBool>,
+        }
+        impl Read for DripStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let take = if self.drip.load(Ordering::SeqCst) { buf.len().min(1) } else { buf.len() };
+                self.inner.read(&mut buf[..take])
+            }
+        }
+        impl Write for DripStream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.inner.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.inner.flush()
+            }
+        }
+
+        let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+            common_name: "localhost".into(),
+        })
+        .expect("ephemeral SChannel acceptor");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = b"hello after incomplete TLS yield!";
+
+        let server = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let drip = Arc::new(AtomicBool::new(false));
+            let mut tls = acceptor
+                .accept(DripStream { inner: tcp, drip: Arc::clone(&drip) })
+                .expect("server accept");
+            drip.store(true, Ordering::SeqCst);
+
+            let mut out = [0u8; 64];
+            let first = tls.read(&mut out).expect_err("first drip read must yield WouldBlock");
+            assert_eq!(first.kind(), io::ErrorKind::WouldBlock, "unexpected error: {first}");
+
+            let mut got = Vec::new();
+            while got.len() < payload.len() {
+                match tls.read(&mut out) {
+                    Ok(0) => break,
+                    Ok(n) => got.extend_from_slice(&out[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => panic!("unexpected read error: {e}"),
+                }
+            }
+            got
+        });
+
+        let tcp = TcpStream::connect(addr).unwrap();
+        let mut client = TlsStream::connect_client(
+            tcp,
+            &TlsClientConfig {
+                server_name: Some("localhost".into()),
+                accept_invalid_certs_for_test: true,
+            },
+        )
+        .expect("client connect");
+        client.write_all(payload).unwrap();
+        client.flush().unwrap();
+        let got = server.join().unwrap();
+        assert_eq!(got, payload);
+        let _ = client.shutdown();
     }
 }

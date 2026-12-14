@@ -1116,3 +1116,148 @@ fn oversized_host_request_max_requests_and_start_fuel_cap_are_enforced() {
     assert_eq!(start_err.code, "start_trapped");
     assert!(start_err.message.contains("out of fuel"), "unexpected message: {start_err}");
 }
+
+#[test]
+fn br_table_targets_charge_instruction_cap_and_reject_mismatched_types() {
+    use crate::module::{MAX_BR_TABLE_TARGETS, MAX_INSTRUCTIONS};
+
+    // 1. Smuggling > MAX_INSTRUCTIONS targets across multiple `br_table` instructions must fail
+    //    decoding with `limit_exceeded` instead of slipping past as ~62 instructions.
+    let mut b = WasmBuilder::new();
+    let ty = b.add_type(&[], &[]);
+    let tables_needed = (MAX_INSTRUCTIONS / MAX_BR_TABLE_TARGETS) + 2;
+    let mut c = Code::new();
+    for _ in 0..tables_needed {
+        c = c.op(0x02).op(0x40); // block ()
+        c = c.i32_const(0).op(0x0E).u32(MAX_BR_TABLE_TARGETS as u32);
+        for _ in 0..MAX_BR_TABLE_TARGETS {
+            c = c.u32(0);
+        }
+        c = c.u32(0); // default
+        c = c.end();
+    }
+    let f = b.add_func(ty, vec![], c.finish());
+    b.export_func("bomb", f);
+    let err = Module::from_bytes(&b.finish()).unwrap_err();
+    assert_eq!(err.code, "limit_exceeded", "expected br_table target cap limit_exceeded, got {err}");
+
+    // 2. Mismatched target label types in `br_table` (same arity 1, different types i32 vs i64)
+    //    must be rejected cleanly by slice equality check.
+    let mut b2 = WasmBuilder::new();
+    let t_i32 = b2.add_type(&[], &[ValType::I32]);
+    let c2 = Code::new()
+        .op(0x02)
+        .op(0x7E) // outer block -> i64 (depth 1)
+        .op(0x02)
+        .op(0x7F) // inner block -> i32 (depth 0)
+        .i32_const(0)
+        .i32_const(0)
+        .op(0x0E)
+        .u32(1)
+        .u32(1) // target 0 -> outer (i64)
+        .u32(0) // default -> inner (i32)
+        .end()
+        .op(0x1A) // drop i32
+        .i64_const(0)
+        .end()
+        .op(0x1A) // drop i64
+        .i32_const(0)
+        .finish();
+    b2.add_func(t_i32, vec![], c2);
+    let err2 = Module::from_bytes(&b2.finish()).unwrap_err();
+    assert_eq!(err2.code, "type_mismatch", "expected type_mismatch for i32 vs i64 br_table targets, got {err2}");
+}
+
+#[test]
+fn dispatch_call_locals_and_multivalue_branch_charge_proportional_fuel() {
+    use crate::module::MAX_LOCALS;
+
+    // 1. Calling a function with 4,096 locals must charge >= 256 fuel per call.
+    let mut b = WasmBuilder::new();
+    let ty = b.add_type(&[], &[]);
+    let f_heavy = b.add_func(ty, vec![(MAX_LOCALS as u32, ValType::I32)], Code::new().finish());
+    b.export_func("heavy", f_heavy);
+    let m = Arc::new(Module::from_bytes(&b.finish()).expect("valid 4096-local module"));
+    let mut inst = Instance::instantiate(m, ExecConfig::default(), &HostImports::default()).unwrap();
+
+    inst.call_export("heavy", &[], 10_000, &mut NoHost).expect("heavy call succeeds with ample fuel");
+    let expected_local_cost = (MAX_LOCALS.div_ceil(16)) as u64;
+    assert!(
+        inst.fuel_used() >= expected_local_cost,
+        "4096-local call must charge >= {expected_local_cost} fuel, used {}",
+        inst.fuel_used()
+    );
+    assert_eq!(
+        inst.call_export("heavy", &[], expected_local_cost - 1, &mut NoHost).unwrap_err(),
+        Trap::OutOfFuel,
+        "4096-local call must trap OutOfFuel when budget < {expected_local_cost}"
+    );
+
+    // 2. Multi-value branch (`arity = 64`) charges `64.div_ceil(16) == 4` extra fuel in do_branch.
+    let mut b2 = WasmBuilder::new();
+    let results_64 = vec![ValType::I32; 64];
+    let t_block64 = b2.add_type(&[], &results_64);
+    let t_void = b2.add_type(&[], &[]);
+    let mut c = Code::new().op(0x02).u32(t_block64);
+    for _ in 0..64 {
+        c = c.i32_const(1);
+    }
+    c = c.op(0x0C).u32(0).end(); // br 0 carrying 64 values
+    for _ in 0..64 {
+        c = c.op(0x1A); // drop
+    }
+    let f_br = b2.add_func(t_void, vec![], c.finish());
+    b2.export_func("mv_br", f_br);
+    let m2 = Arc::new(Module::from_bytes(&b2.finish()).expect("valid 64-result block"));
+    let mut inst2 = Instance::instantiate(m2, ExecConfig::default(), &HostImports::default()).unwrap();
+    inst2.call_export("mv_br", &[], 10_000, &mut NoHost).expect("mv_br");
+    // Instructions: block(1) + 64*i32.const(64) + br(1) + 64*drop(64) + end(1) = 131, plus 4 for 64-arity branch = 135.
+    assert!(
+        inst2.fuel_used() >= 135,
+        "64-arity do_branch must charge arity.div_ceil(16) = 4 fuel, used {}",
+        inst2.fuel_used()
+    );
+}
+
+#[test]
+fn wasm_module_call_accounts_for_dealloc_fuel() {
+    // Build two identical modules differing only in `specula_wasm_dealloc` work (0 nops vs 25 nops).
+    let make_mod = |dealloc_nops: usize| -> Vec<u8> {
+        let mut b = WasmBuilder::new();
+        let t_req = b.add_type(&[ValType::I32, ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+        let t_reply = b.add_type(&[ValType::I32, ValType::I32], &[]);
+        let t_ver = b.add_type(&[], &[ValType::I32]);
+        let t_alloc = b.add_type(&[ValType::I32], &[ValType::I32]);
+        let t_call = b.add_type(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+        let _ = b.import_func("specula", "host_request", t_req);
+        let _ = b.import_func("specula", "host_reply", t_reply);
+        b.add_memory(1, Some(2));
+        let f_ver = b.add_func(t_ver, vec![], Code::new().i32_const(specula_sdk::abi::ABI_VERSION as i32).finish());
+        let f_alloc = b.add_func(t_alloc, vec![], Code::new().i32_const(1024).finish());
+        let mut dc = Code::new();
+        for _ in 0..dealloc_nops {
+            dc = dc.op(0x01); // nop
+        }
+        let f_dealloc = b.add_func(t_reply, vec![], dc.finish());
+        let f_call = b.add_func(t_call, vec![], Code::new().i32_const(0).finish());
+        b.export_memory("memory", 0);
+        b.export_func("specula_wasm_abi_version", f_ver);
+        b.export_func("specula_wasm_alloc", f_alloc);
+        b.export_func("specula_wasm_dealloc", f_dealloc);
+        b.export_func("specula_wasm_call", f_call);
+        b.finish()
+    };
+
+    let mut m_lean = WasmModule::from_bytes(&make_mod(0)).unwrap();
+    let mut m_busy = WasmModule::from_bytes(&make_mod(25)).unwrap();
+    let mut engine = MockEngine::new();
+    let input = SdkValue::map().with("k", 1i64);
+    let out_lean = m_lean.call(entry::TICK, &input, &mut engine, None);
+    let out_busy = m_busy.call(entry::TICK, &input, &mut engine, None);
+    assert!(out_lean.ok() && out_busy.ok());
+    assert_eq!(
+        out_busy.fuel_used - out_lean.fuel_used,
+        25,
+        "dealloc fuel must be accounted in WasmCallOutcome::fuel_used"
+    );
+}

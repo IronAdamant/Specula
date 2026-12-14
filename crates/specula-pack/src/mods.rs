@@ -717,19 +717,38 @@ fn check_output_pack_path(dir: &Path, out_spak: &Path) -> Result<(), PackError> 
             });
         }
     }
-    if let (Ok(canon_dir), Some(parent)) = (fs::canonicalize(dir), out_spak.parent()) {
-        let check_parent = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if let Ok(canon_parent) = fs::canonicalize(check_parent) {
-            if canon_parent.starts_with(&canon_dir) {
-                return Err(PackError::InvalidPath {
-                    path: out_spak.display().to_string(),
-                    reason: "output .spak must not be written inside the source mod directory".into(),
-                });
+    let check_parent = match out_spak.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut first_existing: Option<&Path> = None;
+    for anc in check_parent.ancestors() {
+        let probe = if anc.as_os_str().is_empty() { Path::new(".") } else { anc };
+        match fs::symlink_metadata(probe) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) {
+                    return Err(PackError::InvalidPath {
+                        path: out_spak.display().to_string(),
+                        reason: format!(
+                            "output .spak ancestor {} must not be a symlink or reparse point",
+                            probe.display()
+                        ),
+                    });
+                }
+                first_existing = Some(probe);
+                break;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(PackError::io(Some(probe), e)),
+        }
+    }
+    if let (Ok(canon_dir), Some(existing)) = (fs::canonicalize(dir), first_existing) {
+        let canon_ancestor = fs::canonicalize(existing).map_err(|e| PackError::io(Some(existing), e))?;
+        if canon_ancestor.starts_with(&canon_dir) {
+            return Err(PackError::InvalidPath {
+                path: out_spak.display().to_string(),
+                reason: "output .spak must not be written inside the source mod directory".into(),
+            });
         }
     }
     Ok(())
@@ -1577,12 +1596,18 @@ mod tests {
         pb.write_file(&bad_spak).unwrap();
         assert_eq!(inspect_mod_pack(&bad_spak).unwrap_err().code(), "not_found");
 
-        // Writing output .spak inside source mod_dir is refused.
+        // Writing output .spak inside source mod_dir (including under a non-existent subdir) is refused.
         fs::write(mod_dir.join("code/mod.wasm"), b"\0asm\x01\0\0\0").unwrap();
         assert_eq!(
             pack_mod_dir(&mod_dir, &mod_dir.join("self.spak")).unwrap_err().code(),
             "invalid_path"
         );
+        let nested_out = mod_dir.join("new_sub/nested/self.spak");
+        assert_eq!(
+            pack_mod_dir(&mod_dir, &nested_out).unwrap_err().code(),
+            "invalid_path"
+        );
+        assert!(!mod_dir.join("new_sub").exists(), "refused nested output must not create subdir");
 
         // Oversized mod.json inside a .spak is rejected before inflating.
         let mut big_pb = PackBuilder::new();
@@ -1655,5 +1680,26 @@ mod tests {
         assert_eq!(conflicts[0].path, "strings/en.json");
         assert_eq!(conflicts[0].mods, vec!["mod_a", "mod_b"]);
         assert_eq!(conflicts[0].winner, Some(PackOrigin::Mod("mod_b".to_owned())));
+
+        // Case-variant MOD.JSON inside PackOrigin::Mod(_) layers is also filtered out of VFS/conflicts.
+        let mut pb_upper_a = PackBuilder::new();
+        pb_upper_a.add_bytes("MOD.JSON", b"{}".to_vec()).unwrap();
+        pb_upper_a.add_bytes("data/a.txt", b"a".to_vec()).unwrap();
+        let mut pb_upper_b = PackBuilder::new();
+        pb_upper_b.add_bytes("MOD.JSON", b"{}".to_vec()).unwrap();
+        pb_upper_b.add_bytes("data/b.txt", b"b".to_vec()).unwrap();
+        let mut case_stack = PackStack::new();
+        case_stack.push(
+            PackOrigin::Mod("upper_a".into()),
+            PackReader::from_bytes(pb_upper_a.build_bytes().unwrap().0).unwrap(),
+        );
+        case_stack.push(
+            PackOrigin::Mod("upper_b".into()),
+            PackReader::from_bytes(pb_upper_b.build_bytes().unwrap().0).unwrap(),
+        );
+        assert!(!case_stack.exists("MOD.JSON"));
+        assert!(case_stack.history_of("MOD.JSON").is_empty());
+        assert!(case_stack.overrides().is_empty());
+        assert!(case_stack.mod_conflicts().is_empty());
     }
 }

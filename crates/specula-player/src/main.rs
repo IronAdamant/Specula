@@ -19,7 +19,7 @@ use specula_core::Json;
 use specula_logic::abi::entry;
 use specula_logic::sandbox::{OsProcessSandboxHost, SandboxHost, SandboxLimits, WasmSandboxHost};
 use specula_logic::{Handler, Value};
-use specula_pack::{AssetSource, ModKind, ModPolicy, PackOrigin, PackReader, PackStack};
+use specula_pack::{AssetSource, ModKind, ModPolicy, PackOrigin, PackStack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -354,22 +354,57 @@ impl Drop for StagingDirGuard {
     }
 }
 
+fn find_failed_dependency(
+    id: &str,
+    depends_by_id: &BTreeMap<String, Vec<String>>,
+    failed_ids: &BTreeSet<String>,
+) -> Option<String> {
+    let mut stack: Vec<&str> = depends_by_id
+        .get(id)
+        .map(|deps| deps.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    while let Some(dep) = stack.pop() {
+        if !visited.insert(dep) {
+            continue;
+        }
+        if failed_ids.contains(dep) {
+            return Some(dep.to_owned());
+        }
+        if let Some(next) = depends_by_id.get(dep) {
+            for parent in next {
+                stack.push(parent.as_str());
+            }
+        }
+    }
+    None
+}
+
+type ActiveCodeHosts = Vec<(String, Box<dyn SandboxHost>)>;
+
 /// Instantiates permitted sandboxed code mods (`WasmSandboxHost` by default, `OsProcessSandboxHost`
 /// when `allow_native_code_mods` is opted in), runs `DESCRIBE` + `START`, and quarantines any
-/// failing mod cleanly without crashing the player.
+/// failing mod (cascading immediately to dependent code mods before spawning them) cleanly without
+/// crashing the player.
 ///
-/// Returns `(started_hosts, failed_mod_ids)` so callers can ensure quarantined code mods never
-/// have their data layers mounted onto the live VFS stack.
+/// Returns `(started_hosts, failed_mod_ids)` keyed by mod ID so callers can prune hosts after
+/// cascading checks and guarantee quarantined code mods never mount data layers onto the live VFS.
 fn activate_sandboxed_code_mods(
     report: &mut MountedModsReport,
     policy: &ModPolicy,
     staging_dir: &Path,
-) -> (Vec<Box<dyn SandboxHost>>, BTreeSet<String>) {
-    let mut active_hosts: Vec<Box<dyn SandboxHost>> = Vec::new();
+) -> (ActiveCodeHosts, BTreeSet<String>) {
+    let mut active_hosts: ActiveCodeHosts = Vec::new();
     let mut failed_ids: BTreeSet<String> = BTreeSet::new();
     if !policy.allow_code_mods || report.code_mods.is_empty() {
         return (active_hosts, failed_ids);
     }
+
+    let depends_by_id: BTreeMap<String, Vec<String>> = report
+        .active
+        .iter()
+        .map(|m| (m.manifest.id.clone(), m.manifest.depends.clone()))
+        .collect();
 
     let limits = SandboxLimits::default();
     let start_input = Value::map()
@@ -380,6 +415,16 @@ fn activate_sandboxed_code_mods(
         .with("generation", 1i64);
 
     for entry in &report.code_mods {
+        if let Some(dep) = find_failed_dependency(&entry.id, &depends_by_id, &failed_ids) {
+            failed_ids.insert(entry.id.clone());
+            report.quarantined.push(QuarantinedMod {
+                id: entry.id.clone(),
+                file: entry.file.clone(),
+                code: specula_pack::REJ_MISSING_DEPENDENCY,
+                message: format!("dependency {dep:?} was quarantined during code-mod activation"),
+            });
+            continue;
+        }
         if !policy.permits(entry.kind) {
             let code = match entry.kind {
                 ModKind::Native => specula_pack::REJ_NATIVE_CODE_MODS_DISABLED,
@@ -500,32 +545,34 @@ fn activate_sandboxed_code_mods(
             backend = host.backend().as_str(),
             isolation = host.isolation_label()
         );
-        active_hosts.push(host);
+        active_hosts.push((entry.id.clone(), host));
     }
 
     (active_hosts, failed_ids)
 }
 
-/// Validates and activates opt-in code mods BEFORE pushing any mod `.spak` data layers onto
-/// `stack`, guaranteeing that a quarantined code mod (and any mod depending on it) leaves ZERO
-/// data assets mounted in the live VFS stack.
+/// Validates and activates opt-in code mods BEFORE pushing already-opened, already-validated mod
+/// `.spak` readers onto `stack` (zero second disk open), guaranteeing that a quarantined code mod
+/// (and any mod depending on it) leaves ZERO live [`SandboxHost`] instances and ZERO data assets
+/// mounted in the live VFS stack.
 fn mount_and_activate_mods(
     stack: &mut PackStack,
     bundle_dir: &Path,
     policy: &ModPolicy,
     no_mods: bool,
     staging_dir: &Path,
-) -> Result<(MountedModsReport, Vec<Box<dyn SandboxHost>>), String> {
-    let mut probe_stack = PackStack::new();
-    let mut report = pack_source::mount_opt_in_mods(&mut probe_stack, bundle_dir, policy, no_mods)?;
-    if report.active.is_empty() {
+) -> Result<(MountedModsReport, ActiveCodeHosts), String> {
+    let (mut report, prepared) = pack_source::prepare_opt_in_mods(bundle_dir, policy, no_mods)?;
+    if prepared.is_empty() {
         return Ok((report, Vec::new()));
     }
 
-    let (active_hosts, mut failed_ids) = activate_sandboxed_code_mods(&mut report, policy, staging_dir);
+    let (mut active_hosts, mut failed_ids) =
+        activate_sandboxed_code_mods(&mut report, policy, staging_dir);
 
-    let mut surviving = Vec::with_capacity(report.active.len());
-    for m in report.active.drain(..) {
+    let mut surviving = Vec::with_capacity(prepared.len());
+    for item in prepared {
+        let m = item.mounted;
         if failed_ids.contains(&m.manifest.id) {
             continue;
         }
@@ -539,23 +586,11 @@ fn mount_and_activate_mods(
             });
             continue;
         }
-        match PackReader::open(&m.path) {
-            Ok(reader) => {
-                stack.push(PackOrigin::Mod(m.manifest.id.clone()), reader);
-                surviving.push(m);
-            }
-            Err(e) => {
-                failed_ids.insert(m.manifest.id.clone());
-                report.quarantined.push(QuarantinedMod {
-                    id: m.manifest.id,
-                    file: m.file,
-                    code: "invalid_pack",
-                    message: e.to_string(),
-                });
-            }
-        }
+        stack.push(PackOrigin::Mod(m.manifest.id.clone()), item.reader);
+        surviving.push(m);
     }
 
+    active_hosts.retain(|(id, _)| !failed_ids.contains(id));
     report.active = surviving;
     report.code_mods.retain(|c| !failed_ids.contains(&c.id));
     report.quarantined.sort_by(|a, b| {
@@ -712,8 +747,10 @@ mod tests {
         out.extend_from_slice(payload);
     }
 
-    /// Minimal Specula-ABI `.wasm` module: returns OK (0) for every entry, or traps if `trap` is true.
-    fn minimal_wasm_mod(trap: bool) -> Vec<u8> {
+    /// Minimal Specula-ABI `.wasm` module: returns OK (0) for every entry, traps unconditionally
+    /// when `trap_entry == Some(u32::MAX)`, or traps specifically on `entry == e` when
+    /// `trap_entry == Some(e)`.
+    fn minimal_wasm_mod_with_trap(trap_entry: Option<u32>) -> Vec<u8> {
         let mut wasm = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let mut types = Vec::new();
         push_u32_leb(&mut types, 4);
@@ -741,10 +778,16 @@ mod tests {
         let b_abi = vec![0x00, 0x41, 0x01, 0x0B];
         let b_alloc = vec![0x00, 0x41, 0x80, 0x08, 0x0B]; // returns 1024
         let b_dealloc = vec![0x00, 0x0B];
-        let b_call = if trap {
-            vec![0x00, 0x00, 0x0B] // unreachable
-        } else {
-            vec![0x00, 0x41, 0x00, 0x0B] // return status::OK
+        let b_call = match trap_entry {
+            None => vec![0x00, 0x41, 0x00, 0x0B], // return status::OK
+            Some(u32::MAX) => vec![0x00, 0x00, 0x0B], // unreachable
+            Some(e) => {
+                // local.get 0; i32.const e; i32.eq; if () unreachable; end; i32.const 0; end
+                let mut body = vec![0x00, 0x20, 0x00, 0x41];
+                push_u32_leb(&mut body, e); // small non-negative entry id fits signed LEB too
+                body.extend_from_slice(&[0x46, 0x04, 0x40, 0x00, 0x0B, 0x41, 0x00, 0x0B]);
+                body
+            }
         };
         let mut code = Vec::new();
         push_u32_leb(&mut code, 4);
@@ -754,6 +797,11 @@ mod tests {
         }
         push_section(&mut wasm, 10, &code);
         wasm
+    }
+
+    /// Minimal Specula-ABI `.wasm` module: returns OK (0) for every entry, or traps if `trap` is true.
+    fn minimal_wasm_mod(trap: bool) -> Vec<u8> {
+        minimal_wasm_mod_with_trap(if trap { Some(u32::MAX) } else { None })
     }
 
     #[test]
@@ -860,6 +908,7 @@ mod tests {
             file: "good.spak".to_owned(),
             entry_path: "code/good.wasm".to_owned(),
             crc32: specula_core::checksum::crc32(&good_bytes),
+            bytes_len: good_bytes.len(),
             bytes: good_bytes,
             sha256: None,
         });
@@ -869,6 +918,7 @@ mod tests {
             file: "trap.spak".to_owned(),
             entry_path: "code/trap.wasm".to_owned(),
             crc32: specula_core::checksum::crc32(&bad_bytes),
+            bytes_len: bad_bytes.len(),
             bytes: bad_bytes,
             sha256: None,
         });
@@ -878,6 +928,7 @@ mod tests {
             file: "corrupt.spak".to_owned(),
             entry_path: "code/corrupt.wasm".to_owned(),
             crc32: 0,
+            bytes_len: 8,
             bytes: b"not wasm".to_vec(),
             sha256: None,
         });
@@ -885,7 +936,8 @@ mod tests {
         let staging = StagingDirGuard::create(None).expect("create unique staging dir");
         let (hosts, failed_ids) = activate_sandboxed_code_mods(&mut report, &policy, staging.path());
         assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].isolation_label(), "wasm32");
+        assert_eq!(hosts[0].0, "good_wasm");
+        assert_eq!(hosts[0].1.isolation_label(), "wasm32");
         assert!(failed_ids.contains("trap_wasm"));
         assert!(failed_ids.contains("corrupt_wasm"));
         let q_codes: Vec<(&str, &str)> = report
@@ -993,6 +1045,107 @@ mod tests {
             vec![
                 ("bad_code", "describe_failed"),
                 ("dep_on_bad", specula_pack::REJ_MISSING_DEPENDENCY),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_code_mod_start_cascades_to_dependent_code_mod_without_leaking_host() {
+        use specula_pack::PackBuilder;
+
+        let staging = StagingDirGuard::create(None).expect("staging");
+        let bundle = staging.path().join("bundle");
+        let mods_dir = bundle.join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+
+        let write_spak = |path: &Path, entries: &[(&str, &[u8])]| {
+            let mut pb = PackBuilder::new();
+            for (rel, bytes) in entries {
+                pb.add_bytes(*rel, bytes.to_vec()).unwrap();
+            }
+            pb.write_file(path).unwrap();
+        };
+
+        let base_spak = bundle.join("base.spak");
+        write_spak(&base_spak, &[("assets/strings/en.json", br#"{"title":"Base"}"#)]);
+
+        // Code mod A succeeds DESCRIBE, traps on START -> must quarantine as start_failed.
+        let mod_a_manifest = r#"{"format":"specula.mod.v1","id":"mod_a","name":"Mod A","version":"1.0","mod_api_version":1,"kind":"wasm","entry":"code/a.wasm"}"#;
+        let mod_a_wasm = minimal_wasm_mod_with_trap(Some(entry::START));
+        write_spak(
+            &mods_dir.join("mod_a.spak"),
+            &[
+                ("mod.json", mod_a_manifest.as_bytes()),
+                ("code/a.wasm", &mod_a_wasm),
+                ("assets/a_data.json", br#"{"from":"a"}"#),
+            ],
+        );
+
+        // Code mod B is healthy WASM depending directly on mod_a -> MUST NOT survive in active_hosts or stack!
+        let mod_b_manifest = r#"{"format":"specula.mod.v1","id":"mod_b","name":"Mod B","version":"1.0","mod_api_version":1,"kind":"wasm","depends":["mod_a"],"entry":"code/b.wasm"}"#;
+        let mod_b_wasm = minimal_wasm_mod(false);
+        write_spak(
+            &mods_dir.join("mod_b.spak"),
+            &[
+                ("mod.json", mod_b_manifest.as_bytes()),
+                ("code/b.wasm", &mod_b_wasm),
+                ("assets/b_data.json", br#"{"from":"b"}"#),
+            ],
+        );
+
+        // Intermediate data mod depending on mod_a, and code mod C depending on that data mod ->
+        // transitive cascade MUST also keep mod_c out of active_hosts and stack!
+        let mid_manifest = r#"{"format":"specula.mod.v1","id":"mid_data","name":"Mid","version":"1.0","mod_api_version":1,"kind":"data","depends":["mod_a"]}"#;
+        write_spak(
+            &mods_dir.join("mid_data.spak"),
+            &[
+                ("mod.json", mid_manifest.as_bytes()),
+                ("assets/mid_data.json", br#"{"from":"mid"}"#),
+            ],
+        );
+        let mod_c_manifest = r#"{"format":"specula.mod.v1","id":"mod_c","name":"Mod C","version":"1.0","mod_api_version":1,"kind":"wasm","depends":["mid_data"],"entry":"code/c.wasm"}"#;
+        write_spak(
+            &mods_dir.join("mod_c.spak"),
+            &[
+                ("mod.json", mod_c_manifest.as_bytes()),
+                ("code/c.wasm", &mod_b_wasm),
+                ("assets/c_data.json", br#"{"from":"c"}"#),
+            ],
+        );
+
+        let policy = ModPolicy {
+            enabled: true,
+            allow_code_mods: true,
+            allow_native_code_mods: false,
+            mod_api_version: 1,
+        };
+        let mut stack = pack_source::open_pack_stack(&[base_spak]).expect("open base");
+        let (report, hosts) = mount_and_activate_mods(&mut stack, &bundle, &policy, false, staging.path())
+            .expect("mount and activate");
+
+        assert!(
+            hosts.is_empty(),
+            "dependent code mods B/C must NEVER leak a live SandboxHost: {:?}",
+            hosts.iter().map(|(id, _)| id).collect::<Vec<_>>()
+        );
+        assert!(report.active.is_empty());
+        assert!(report.code_mods.is_empty());
+        assert!(!stack.exists("assets/a_data.json"));
+        assert!(!stack.exists("assets/b_data.json"));
+        assert!(!stack.exists("assets/mid_data.json"));
+        assert!(!stack.exists("assets/c_data.json"));
+        let q_codes: Vec<(&str, &str)> = report
+            .quarantined
+            .iter()
+            .map(|q| (q.id.as_str(), q.code))
+            .collect();
+        assert_eq!(
+            q_codes,
+            vec![
+                ("mid_data", specula_pack::REJ_MISSING_DEPENDENCY),
+                ("mod_a", "start_failed"),
+                ("mod_b", specula_pack::REJ_MISSING_DEPENDENCY),
+                ("mod_c", specula_pack::REJ_MISSING_DEPENDENCY),
             ]
         );
     }

@@ -97,11 +97,14 @@ pub struct SessionAuth {
 
 impl SessionAuth {
     /// Identity key equality for session ownership checks (`Mcp-Session-Id` belongs to the same
-    /// authenticated identity even if token quotas/capabilities hot-reload).
+    /// authenticated identity even when a token's role, bound name, quotas, or capabilities
+    /// hot-reload).
     pub(crate) fn same_identity(&self, other: &SessionAuth) -> bool {
-        self.token_id == other.token_id
-            && self.granted_role == other.granted_role
-            && self.bound_name == other.bound_name
+        if self.token_id.is_some() || other.token_id.is_some() {
+            self.token_id == other.token_id
+        } else {
+            self.granted_role == other.granted_role && self.bound_name == other.bound_name
+        }
     }
 }
 

@@ -9,6 +9,12 @@
 
 use crate::launch_list::{Marker, Project, ProjectList, LIST_FILE, MARKER, MAX_LIST_BYTES, MAX_MARKER_BYTES};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Monotonic sequence appended to temporary filenames in [`write_whole`] so concurrent writers
+/// inside the same process never collide on temp paths.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Where the list is kept.
 #[derive(Clone, Debug)]
@@ -84,13 +90,71 @@ pub(crate) fn create_small(path: &Path, text: &str) -> std::io::Result<bool> {
 /// Writes `text` to `path` through a temporary file beside it: a reader sees the old file or
 /// the new one, never half of one.
 pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
     write_small(&tmp, text)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
-        if let Some(dir) = tmp.parent() {
+        if let Some(dir) = tmp.parent().filter(|p| !p.as_os_str().is_empty()).or(Some(Path::new("."))) {
             remove_inside(dir, &tmp);
         }
     })
+}
+
+/// Exclusive sibling lock file (`<file>.lock`) protecting CLI read-modify-write operations on
+/// shared files (such as `tokens.json`). Released automatically on drop.
+pub(crate) struct FileLock {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        remove_inside(&self.dir, &self.path);
+    }
+}
+
+/// Acquires an exclusive sibling lock file (`<target>.lock`) with short retries and stale-lock
+/// cleanup (dead owner PID on Windows, or lock older than 60 s).
+pub(crate) fn acquire_lock(target: &Path, now_s: u64) -> Result<FileLock, String> {
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    make_dir(&dir).map_err(|e| format!("cannot create lock directory {}: {e}", dir.display()))?;
+    let mut name = target
+        .file_name()
+        .ok_or_else(|| format!("target path {} has no file name", target.display()))?
+        .to_os_string();
+    name.push(".lock");
+    let lock_path = dir.join(name);
+    let payload = format!("{}:{now_s}\n", std::process::id());
+    const MAX_ATTEMPTS: usize = 40;
+    const STALE_LOCK_AGE_S: u64 = 60;
+    for attempt in 0..MAX_ATTEMPTS {
+        match create_small(&lock_path, &payload) {
+            Ok(true) => return Ok(FileLock { dir, path: lock_path }),
+            Ok(false) => {
+                if let Ok(Some(text)) = read_small(&lock_path, 256) {
+                    let mut parts = text.trim().split(':');
+                    let pid = parts.next().and_then(|s| s.parse::<u32>().ok());
+                    let ts = parts.next().and_then(|s| s.parse::<u64>().ok());
+                    let dead_owner = cfg!(windows)
+                        && pid.is_some_and(|p| p != std::process::id() && !specula_sys::process_is_running(p));
+                    let expired = ts.is_some_and(|t| now_s.saturating_sub(t) >= STALE_LOCK_AGE_S);
+                    if dead_owner || expired {
+                        remove_inside(&dir, &lock_path);
+                        continue;
+                    }
+                }
+                if attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            }
+            Err(e) => return Err(format!("cannot acquire lock {}: {e}", lock_path.display())),
+        }
+    }
+    Err(format!("timed out waiting for lock {}", lock_path.display()))
 }
 
 impl Store {

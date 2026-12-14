@@ -357,8 +357,11 @@ impl TokenStore {
 
     /// Atomically reloads the token file when its content changes on disk.
     ///
+    /// Runs strictly on protocol connection threads during `authenticate`. Transient Windows
+    /// sharing/access errors (e.g. concurrent atomic rename on NTFS) are retried briefly before
+    /// failing closed so live sessions are never spuriously evicted by a token CLI edit.
     /// Fails closed (clears the active table and emits a trace warning) if the file disappears,
-    /// becomes unreadable, exceeds the size cap, or fails JSON/record validation so revoked tokens
+    /// remains unreadable, exceeds the size cap, or fails JSON/record validation so revoked tokens
     /// can never survive a broken or deleted token file.
     fn reload_if_changed(&self, inner: &mut StoreInner) {
         let Some(path) = inner.path.as_deref() else { return };
@@ -374,26 +377,45 @@ impl TokenStore {
             inner.records.clear();
             inner.last_bytes = None;
         };
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => m,
-            Err(e) => {
-                fail_closed(inner, format!("cannot stat token file: {e}"));
-                return;
+        const MAX_RETRIES: usize = 5;
+        let mut last_err: Option<String> = None;
+        let mut loaded: Option<Vec<u8>> = None;
+        for attempt in 0..MAX_RETRIES {
+            let meta = match std::fs::metadata(path) {
+                Ok(m) => m,
+                Err(e) if is_transient_sharing_error(&e) && attempt + 1 < MAX_RETRIES => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => {
+                    last_err = Some(format!("cannot stat token file: {e}"));
+                    break;
+                }
+            };
+            if !meta.is_file() || meta.len() > MAX_TOKENS_FILE_BYTES {
+                last_err = Some(format!(
+                    "token file is not a regular file or exceeds {MAX_TOKENS_FILE_BYTES} bytes"
+                ));
+                break;
             }
-        };
-        if !meta.is_file() || meta.len() > MAX_TOKENS_FILE_BYTES {
-            fail_closed(
-                inner,
-                format!("token file is not a regular file or exceeds {MAX_TOKENS_FILE_BYTES} bytes"),
-            );
-            return;
+            match std::fs::read(path) {
+                Ok(b) => {
+                    loaded = Some(b);
+                    break;
+                }
+                Err(e) if is_transient_sharing_error(&e) && attempt + 1 < MAX_RETRIES => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => {
+                    last_err = Some(format!("cannot read token file: {e}"));
+                    break;
+                }
+            }
         }
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) => {
-                fail_closed(inner, format!("cannot read token file: {e}"));
-                return;
-            }
+        let Some(bytes) = loaded else {
+            fail_closed(inner, last_err.unwrap_or_else(|| "cannot read token file".to_owned()));
+            return;
         };
         if inner.last_bytes.as_deref() == Some(bytes.as_slice()) {
             return;
@@ -450,9 +472,12 @@ impl TokenStore {
     }
 
     /// Checks whether `token_id` is still active at an explicit Unix timestamp (seconds).
+    ///
+    /// Purely in-memory (zero disk I/O) so engine-thread callers (such as `Server::sessions`)
+    /// never block on filesystem operations. Protocol threads refresh the in-memory table via
+    /// [`TokenStore::authenticate_at`].
     pub fn is_token_active_at(&self, token_id: &str, now_s: u64) -> bool {
-        let mut inner = self.lock();
-        self.reload_if_changed(&mut inner);
+        let inner = self.lock();
         let Some(rec) = inner.records.iter().find(|r| r.id == token_id) else {
             return false;
         };
@@ -500,6 +525,7 @@ impl Authenticator for TokenStore {
 /// Returns JSON containing the one-time raw secret `"token"` and sanitized metadata.
 pub fn cli_token_new(file: &Path, spec: &NewTokenSpec) -> Result<Json, String> {
     let now_s = unix_now_s();
+    let _lock = crate::launch_store::acquire_lock(file, now_s)?;
     let mut records = read_tokens_file_optional(file)?.unwrap_or_default();
     let issued = issue_token(spec, now_s)?;
     if records.iter().any(|r| r.id == issued.record.id) {
@@ -529,6 +555,8 @@ pub fn cli_token_list(file: &Path) -> Result<Json, String> {
 
 /// Marks the token with `id` as revoked atomically in `file`.
 pub fn cli_token_revoke(file: &Path, id: &str) -> Result<Json, String> {
+    let now_s = unix_now_s();
+    let _lock = crate::launch_store::acquire_lock(file, now_s)?;
     let mut records = read_tokens_file(file)?.0;
     let rec = records
         .iter_mut()
@@ -545,6 +573,13 @@ pub fn cli_token_revoke(file: &Path, id: &str) -> Result<Json, String> {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
+
+/// True for transient OS sharing/access violations (Windows ERROR_ACCESS_DENIED=5,
+/// ERROR_SHARING_VIOLATION=32, ERROR_LOCK_VIOLATION=33) during concurrent atomic renames.
+fn is_transient_sharing_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
 
 pub fn unix_now_s() -> u64 {
     SystemTime::now()
@@ -853,13 +888,16 @@ mod tests {
         assert_eq!(auth.max_sessions, Some(3));
         assert!(store.is_token_active(&id));
 
-        // Revoke on disk -> hot-reload immediately flips active -> false and refuses authenticate.
+        // Revoke on disk -> next protocol-thread authenticate hot-reloads, refuses authenticate,
+        // and updates the in-memory table so is_token_active (zero disk I/O) flips to false.
         let rev = cli_token_revoke(&file, &id).unwrap();
         assert_eq!(rev.get("revoked"), Some(&Json::Bool(true)));
-        assert!(!store.is_token_active(&id));
+        // Before any protocol reload, is_token_active reads purely from memory (zero disk I/O).
+        assert!(store.is_token_active(&id));
         let err = store.authenticate(Some(&format!("Bearer {raw}"))).unwrap_err();
         assert_eq!(err.status, 401);
         assert!(!err.message.contains(&raw), "secret leaked");
+        assert!(!store.is_token_active(&id));
 
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

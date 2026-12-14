@@ -10,8 +10,9 @@
 use specula_logic::abi::status;
 use specula_logic::loader::{self, Handler, ModuleCode};
 use specula_logic::sandbox::ipc::{
-    decode_call, encode_init_err, encode_outcome, read_frame, write_frame, FrameError, TAG_CALL,
-    TAG_HOST_ERR, TAG_HOST_OK, TAG_INIT_ERR, TAG_OUTCOME, TAG_READY, TAG_REQUEST, TAG_SHUTDOWN,
+    decode_call, encode_init_err, encode_outcome, read_frame, write_frame, FrameError, TAG_BOOT,
+    TAG_CALL, TAG_HOST_ERR, TAG_HOST_OK, TAG_INIT_ERR, TAG_OUTCOME, TAG_READY, TAG_REQUEST,
+    TAG_SHUTDOWN,
 };
 use specula_logic::sandbox::{DEFAULT_MAX_REQUESTS, MAX_FRAME_BYTES};
 use specula_logic::Value;
@@ -192,8 +193,20 @@ fn serve_module<R: Read, W: Write>(code: &ModuleCode, reader: &mut R, writer: &m
 
 #[cfg(debug_assertions)]
 fn serve_test_mode<R: Read, W: Write>(kind: &str, arg: Option<&str>, reader: &mut R, writer: &mut W) -> ExitCode {
+    if kind == "exit_before_ready" {
+        // TAG_BOOT was already emitted at the top of main(); exit before TAG_READY so tests can
+        // verify the host NEVER downgrades from AppContainer to RestrictedLowIl after TAG_BOOT.
+        return ExitCode::from(4);
+    }
     if write_frame(writer, TAG_READY, &[]).is_err() {
         return ExitCode::from(1);
+    }
+    if kind == "stall_stdin" {
+        // Deliberately stop draining stdin so a >4 KiB TAG_CALL fills the Windows pipe buffer;
+        // host must time out via async IPC writer, terminate the JobObject, and quarantine cleanly.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
     }
     loop {
         let frame = match read_frame(reader, MAX_FRAME_BYTES) {
@@ -297,6 +310,20 @@ fn serve_test_mode<R: Read, W: Write>(kind: &str, arg: Option<&str>, reader: &mu
                     return ExitCode::from(3);
                 }
             }
+            "corrupt_reply" => {
+                // Send TAG_OUTCOME claiming status::OK with undecodable reply bytes (MEDIUM-1).
+                let payload = encode_outcome(status::OK, 999_999, &[0xFF, 0xFF, 0xFF]);
+                if write_frame(writer, TAG_OUTCOME, &payload).is_err() {
+                    return ExitCode::from(3);
+                }
+            }
+            "spoof_reqs" => {
+                // Send TAG_OUTCOME with a spoofed worker request count (999_999) despite making 0
+                // host requests; host must report authoritative host_requests == 0 (MEDIUM-1).
+                if !send_outcome(writer, status::OK, 999_999, &Value::Null) {
+                    return ExitCode::from(3);
+                }
+            }
             "crash" => {
                 std::process::abort();
             }
@@ -395,6 +422,13 @@ fn main() -> ExitCode {
     let stdout_handle = stdout();
     let mut reader = BufReader::new(stdin_handle.lock());
     let mut writer = BufWriter::new(stdout_handle.lock());
+
+    // Emit TAG_BOOT immediately BEFORE parsing args or touching any untrusted mod DLL so the host
+    // knows the OS launched this worker cleanly under its chosen isolation tier (AppContainer vs
+    // RestrictedLowIl) and will NEVER downgrade if an untrusted DLL later exits/aborts.
+    if write_frame(&mut writer, TAG_BOOT, &[]).is_err() {
+        return ExitCode::from(1);
+    }
 
     let mode = match parse_args() {
         Ok(m) => m,

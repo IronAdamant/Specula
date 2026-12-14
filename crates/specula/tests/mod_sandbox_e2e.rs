@@ -16,8 +16,8 @@
 
 use specula::mods::{cli_mod_check, cli_mod_list, cli_mod_pack, mod_conflicts_json};
 use specula::pack_source::{
-    mount_opt_in_mods, open_pack_stack, read_release_mods_policy, AssetSource, ModKind, ModPolicy,
-    PackOrigin,
+    mount_opt_in_mods, open_pack_stack, read_project_mods_policy, read_release_mods_policy,
+    AssetSource, ModKind, ModPolicy, PackOrigin, MAX_WASM_MOD_BYTES,
 };
 use specula_core::Json;
 use specula_logic::sandbox::{SandboxBackend, SandboxHost, SandboxLimits, WasmSandboxHost};
@@ -854,4 +854,33 @@ fn reserved_root_files_quarantined_and_cli_pack_check_conflicts_hardening() {
             "expected 'tampered' problem, got {probs:?}"
         );
     }
+
+    // 8. cli_mod_check rejects oversized >16 MiB WASM code entry BEFORE inflating, and
+    //    read_project_mods_policy falls back cleanly to game.json when release.json is absent.
+    let oversized_spak = stage.join("oversized_wasm.spak");
+    write_spak(
+        &oversized_spak,
+        &[
+            ("mod.json", mod_manifest_json("oversized_wasm", "wasm", &[], Some("code/big.wasm")).as_bytes()),
+            ("code/big.wasm", &vec![0u8; (MAX_WASM_MOD_BYTES as usize) + 1]),
+        ],
+    );
+    let (big_code, big_json) = cli_mod_check(&oversized_spak);
+    assert_eq!(big_code, 1, "oversized wasm mod must fail cli_mod_check: {big_json}");
+    let big_probs = big_json.get("problems").and_then(Json::as_array).unwrap();
+    assert!(
+        big_probs
+            .iter()
+            .any(|p| p.get("code").and_then(Json::as_str) == Some("code_entry_too_large")),
+        "expected 'code_entry_too_large' problem, got {big_probs:?}"
+    );
+
+    let proj_dir = stage.join("game_fallback_proj");
+    write_file(
+        &proj_dir,
+        "game.json",
+        br#"{"format":"specula.game.v1","title":"Fallback","mods":{"enabled":true,"allow_code_mods":true,"allow_native_code_mods":false,"mod_api_version":1}}"#,
+    );
+    let fallback_policy = read_project_mods_policy(&proj_dir).expect("game.json fallback");
+    assert!(fallback_policy.enabled && fallback_policy.allow_code_mods && !fallback_policy.allow_native_code_mods);
 }

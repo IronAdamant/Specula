@@ -539,16 +539,61 @@ fn fire_step(fire: Option<&specula_elementa::Config>, claims: &Claims, world: &W
     }
 }
 
-/// The decision for what an agent caused through the game, a module or live Lex
-/// ([`game_commit`]): the changes recorded since `mark`, made for `w`. Reserved data and the
-/// effect rules first (the whole set), then claims and the joint rules step by step (each change against the world as it
-/// was right after it: a later step can't hide what an earlier one did). Claims only run when one
-/// could refuse `w` (a world without other agents' claims examines nothing more). On refusal
-/// everything since `mark` is rolled back.
+/// Structural entity path-prefix scope check (`SessionAuth::world_scopes`): every world mutation
+/// recorded in `changes` (entity spawns, deletes, poses, sets including rename/reparent `prev_path`,
+/// world env changes, and camera follow targets) must fall within `scopes`. Project files
+/// (`/project/...`) are gated separately by `caps.source`.
 #[cfg(feature = "agent")]
-fn check_game(world: &mut World, claims: &Claims, fire: Option<&specula_elementa::Config>, mark: Mark, w: Writer) -> Result<(), WorldError> {
+fn check_world_scopes(changes: &[Change], scopes: &[String], tool: &str) -> Result<(), WorldError> {
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    for change in changes {
+        match change {
+            Change::Spawn { path, .. } | Change::Delete { path, .. } | Change::Pose { path, .. } => {
+                crate::authority::require_world_scope(scopes, path, tool)?;
+            }
+            Change::Set { path, prev_path, .. } => {
+                crate::authority::require_world_scope(scopes, path, tool)?;
+                if let Some(prev) = prev_path {
+                    crate::authority::require_world_scope(scopes, prev, tool)?;
+                }
+            }
+            Change::Env { .. } => {
+                crate::authority::require_world_scope(scopes, "/", tool)?;
+            }
+            Change::Camera { after, .. } => {
+                if let Some(cam) = after {
+                    if let Some(follow) = &cam.spec.follow {
+                        crate::authority::require_world_scope(scopes, &follow.path, tool)?;
+                    }
+                }
+            }
+            Change::File { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// The decision for what an agent caused through the game, a module or live Lex
+/// ([`game_commit`]): the changes recorded since `mark`, made for `w`. Reserved data, effect
+/// rules, and structural `world_scopes` first (the whole set), then claims and the joint rules
+/// step by step (each change against the world as it was right after it: a later step can't hide
+/// what an earlier one did). Claims only run when one could refuse `w` (a world without other
+/// agents' claims examines nothing more). On refusal everything since `mark` is rolled back.
+#[cfg(feature = "agent")]
+fn check_game(
+    world: &mut World,
+    claims: &Claims,
+    fire: Option<&specula_elementa::Config>,
+    world_scopes: &[String],
+    mark: Mark,
+    w: Writer,
+) -> Result<(), WorldError> {
     let start = world.mark_changes(mark);
-    let rules = reserved(&world.pending_changes()[start..], Reserved::GAME).and_then(|()| crate::vfx::write_rules(world, &world.pending_changes()[start..]));
+    let rules = reserved(&world.pending_changes()[start..], Reserved::GAME)
+        .and_then(|()| crate::vfx::write_rules(world, &world.pending_changes()[start..]))
+        .and_then(|()| check_world_scopes(&world.pending_changes()[start..], world_scopes, "game_tool"));
     if let Err(e) = rules {
         world.rollback_to(mark);
         return Err(e);
@@ -656,6 +701,7 @@ pub fn commit<T>(
     let world = world.policy_world(&KEY);
     let now = Instant::now();
     let fire = fire_rule_for(swarm, w);
+    let world_scopes = swarm.world_scopes_of_key(w.session.unwrap_or(w.name)).to_vec();
     let (claims, journal) = swarm.claims_and_journal(&KEY);
     // Taste state is reserved (only the taste tools write it, and only it): no agent's claim
     // applies to it, so a builder's claim can't lock the human's picks out (F5; taste review 2).
@@ -667,6 +713,7 @@ pub fn commit<T>(
         let changes = &wd.pending_changes()[start..];
         reserved(changes, Reserved::agent(rule))?;
         crate::vfx::write_rules(wd, changes)?;
+        check_world_scopes(changes, &world_scopes, rule.name())?;
         // Removing a joint, or a body a joint links, lets go of the joint's other bodies: allowed
         // with the right to change them (physics_joint checks its own writes).
         if rule != Rule::Joint && blocks {
@@ -724,10 +771,18 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
     let world = world.policy_world(&KEY);
     let now = Instant::now();
     let fire = fire_rule_for(swarm, w);
+    let world_scopes = swarm.world_scopes_of_key(w.session.unwrap_or(w.name)).to_vec();
     let undo_authority = crate::authority::WriterAuthority::of_writer(swarm, w);
     let (claims, journal) = swarm.claims_and_journal(&KEY);
-    let mut check = |world: &World, change: &Change| claims_step(claims, fire.as_deref(), world, change, w, now, true);
-    let check: Option<&mut journal::Check> = if claims.could_block(w, now) { Some(&mut check) } else { None };
+    let claims_block = claims.could_block(w, now);
+    let mut check = |world: &World, change: &Change| {
+        check_world_scopes(std::slice::from_ref(change), &world_scopes, "world_undo")?;
+        if claims_block {
+            claims_step(claims, fire.as_deref(), world, change, w, now, true)?;
+        }
+        Ok(())
+    };
+    let check: Option<&mut journal::Check> = if !world_scopes.is_empty() || claims_block { Some(&mut check) } else { None };
     let result = journaling(world, |world| journal.undo_with_authority(world, tick, w, undo_authority, req, check));
     after_journaled(world, swarm);
     match &result {
@@ -754,7 +809,8 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
 pub fn game_commit(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark, tick: u64, game: &str, w: Writer) -> Result<(), WorldError> {
     let world = world.policy_world(&KEY);
     let fire = fire_rule_for(swarm, w);
-    if let Err(e) = journaling(world, |world| check_game(world, &swarm.claims, fire.as_deref(), mark, w)) {
+    let world_scopes = swarm.world_scopes_of_key(w.session.unwrap_or(w.name)).to_vec();
+    if let Err(e) = journaling(world, |world| check_game(world, &swarm.claims, fire.as_deref(), &world_scopes, mark, w)) {
         swarm.journal_mut(&KEY).note_next_id(world.next_id());
         swarm.count_rejection(w, &e);
         crate::trace_engine::write_refused(w, "game", &e);

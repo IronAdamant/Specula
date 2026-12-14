@@ -230,7 +230,7 @@ impl PackStack {
         let idx = self.layers.len();
         let is_mod = matches!(origin, PackOrigin::Mod(_));
         for entry in reader.entries() {
-            if is_mod && entry.path == crate::mods::MOD_MANIFEST_PATH {
+            if is_mod && entry.path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
                 continue;
             }
             match entry.op {
@@ -267,7 +267,7 @@ impl PackStack {
         }
         let mut out = Vec::new();
         for layer in &self.layers {
-            if matches!(layer.origin, PackOrigin::Mod(_)) && path == crate::mods::MOD_MANIFEST_PATH {
+            if matches!(layer.origin, PackOrigin::Mod(_)) && path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
                 continue;
             }
             if let Some(entry) = layer.reader.entry(path) {
@@ -284,7 +284,7 @@ impl PackStack {
         for path in all_paths {
             let mut prev: Option<(PackOrigin, EntryOp)> = None;
             for layer in &self.layers {
-                if matches!(layer.origin, PackOrigin::Mod(_)) && path == crate::mods::MOD_MANIFEST_PATH {
+                if matches!(layer.origin, PackOrigin::Mod(_)) && path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
                     continue;
                 }
                 let Some(entry) = layer.reader.entry(&path) else {
@@ -318,7 +318,7 @@ impl PackStack {
         let all_paths = self.all_touched_paths();
         let mut out = Vec::new();
         for path in all_paths {
-            if path == crate::mods::MOD_MANIFEST_PATH {
+            if path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
                 continue;
             }
             let mut mods = Vec::new();
@@ -342,7 +342,7 @@ impl PackStack {
         for layer in &self.layers {
             let is_mod = matches!(layer.origin, PackOrigin::Mod(_));
             for entry in layer.reader.entries() {
-                if is_mod && entry.path == crate::mods::MOD_MANIFEST_PATH {
+                if is_mod && entry.path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
                     continue;
                 }
                 paths.insert(entry.path.clone());

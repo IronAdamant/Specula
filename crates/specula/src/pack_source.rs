@@ -272,6 +272,17 @@ pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String
     Ok(Some(seals))
 }
 
+fn parse_release_mods_field(path: &Path, root: &Json) -> Result<ModPolicy, String> {
+    let Some(mods_val) = root.get("mods") else {
+        return Ok(ModPolicy::default());
+    };
+    if matches!(mods_val, Json::Null) {
+        return Ok(ModPolicy::default());
+    }
+    ModPolicy::from_json(mods_val)
+        .map_err(|e| format!("{}: invalid \"mods\" policy: {e}", path.display()))
+}
+
 /// Reads the opt-in `"mods"` [`ModPolicy`] from `dir/release.json` when present.
 ///
 /// - Returns `Ok(ModPolicy::default())` (`enabled: false`) when no `release.json` exists or when
@@ -282,14 +293,34 @@ pub fn read_release_mods_policy(dir: &Path) -> Result<ModPolicy, String> {
     let Some((path, root)) = read_release_json_root(dir)? else {
         return Ok(ModPolicy::default());
     };
-    let Some(mods_val) = root.get("mods") else {
-        return Ok(ModPolicy::default());
-    };
-    if matches!(mods_val, Json::Null) {
-        return Ok(ModPolicy::default());
+    parse_release_mods_field(&path, &root)
+}
+
+/// Reads the opt-in `"mods"` [`ModPolicy`] for a project or exported release directory.
+///
+/// Checks `dir/release.json` first; only when `release.json` is genuinely absent (`NotFound`)
+/// falls back to `dir/game.json` (`GameFile::mods`). Returns `Ok(ModPolicy::default())` only
+/// when both files are genuinely absent, failing closed on any symlink, reparse point,
+/// directory, IO error, size limit, or parse error.
+pub fn read_project_mods_policy(dir: &Path) -> Result<ModPolicy, String> {
+    if let Some((path, root)) = read_release_json_root(dir)? {
+        return parse_release_mods_field(&path, &root);
     }
-    ModPolicy::from_json(mods_val)
-        .map_err(|e| format!("{}: invalid \"mods\" policy: {e}", path.display()))
+    let game_path = match check_confined_entry(dir, specula_ludus::game::FILE, "game.json", false) {
+        Ok(p) => p,
+        Err(ConfineErr::NotFound(_)) => return Ok(ModPolicy::default()),
+        Err(ConfineErr::Invalid(msg)) => return Err(msg),
+    };
+    let text = crate::safe_path::read_bounded(&game_path, specula_ludus::game::MAX_BYTES, "game.json")
+        .map_err(|e| e.message)?;
+    let game = specula_ludus::GameFile::parse(&text)
+        .map_err(|e| format!("{}: {e}", game_path.display()))?;
+    Ok(ModPolicy {
+        enabled: game.mods.enabled,
+        allow_code_mods: game.mods.allow_code_mods,
+        allow_native_code_mods: game.mods.allow_native_code_mods,
+        mod_api_version: game.mods.mod_api_version,
+    })
 }
 
 /// Active validated mod mounted onto a [`PackStack`].
@@ -331,9 +362,19 @@ pub struct CodeModEntry {
     pub kind: ModKind,
     pub file: String,
     pub entry_path: String,
+    /// Raw code payload bytes (empty when collected via [`mount_opt_in_mods_metadata`]).
     pub bytes: Vec<u8>,
+    /// Verified uncompressed byte length of the code entry (always populated even in metadata mode).
+    pub bytes_len: usize,
     pub crc32: u32,
     pub sha256: Option<String>,
+}
+
+/// Already-opened, validated mod archive ready to be pushed onto a [`PackStack`] without
+/// re-opening the `.spak` file from disk.
+pub struct PreparedMod {
+    pub mounted: MountedMod,
+    pub reader: PackReader,
 }
 
 /// Complete deterministic report from [`mount_opt_in_mods`].
@@ -364,27 +405,55 @@ impl MountedModsReport {
 const MAX_MOD_JSON_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum cumulative uncompressed bytes validated across all JSON assets in one mod pack (64 MiB).
 const MAX_MOD_VALIDATED_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum uncompressed size accepted for a `.wasm` code-mod entry (16 MiB, matching `specula-wasm`).
+pub const MAX_WASM_MOD_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum uncompressed size accepted for an opt-in native code-mod entry (64 MiB).
+pub const MAX_NATIVE_MOD_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum cumulative uncompressed bytes inflated across all code mods in one session (128 MiB).
+pub const MAX_TOTAL_CODE_MOD_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Returns the per-entry uncompressed byte cap for a code mod of `kind`.
+pub fn max_code_mod_entry_bytes(kind: ModKind) -> u64 {
+    match kind {
+        ModKind::Wasm => MAX_WASM_MOD_BYTES,
+        ModKind::Native => MAX_NATIVE_MOD_BYTES,
+        ModKind::Data => 0,
+    }
+}
 
 /// Validates data assets inside an already-opened mod [`PackReader`] against `manifest`.
 ///
 /// Checks:
 /// - Rejects any `Put` or `Tombstone` targeting reserved engine/release files (`game.json`,
-///   `release.json`, `licenses.json`);
+///   `release.json`, `licenses.json`, `mods.json`, with or without an `assets/` prefix,
+///   case-insensitively), as well as non-canonical `MOD.JSON` or tombstones on `mod.json`;
 /// - Enforces per-entry (`4 MiB`) and cumulative (`64 MiB`) uncompressed byte caps before
 ///   inflating or parsing JSON assets;
-/// - Every `Put` `.json` asset (outside `mod.json` and `manifest.entry`) decodes as valid UTF-8
-///   and parses as valid [`Json`] (covering `assets/lex/*.json`, `assets/recipes/*.json`, UI,
-///   strings, sounds, captions, etc.);
-/// - `assets/story/*.json` (or `story/*.json`) passes [`specula_fabula::Story::parse`];
-/// - `assets/reputation.json` (or `reputation.json`) passes [`specula_fabula::Reputation::parse`];
-/// - `assets/rpg.json` (or `rpg.json`) passes [`specula_fabula::Rpg::parse`].
+/// - Every `Put` `.json` asset (case-insensitive, outside `mod.json` and `manifest.entry`) decodes
+///   as valid UTF-8 and parses as valid [`Json`];
+/// - `assets/story/*.json` (or `story/*.json`, case-insensitive) passes [`specula_fabula::Story::parse`];
+/// - `assets/reputation.json` (or `reputation.json`, case-insensitive) passes [`specula_fabula::Reputation::parse`];
+/// - `assets/rpg.json` (or `rpg.json`, case-insensitive) passes [`specula_fabula::Rpg::parse`].
 pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Result<(), String> {
     let mut validated_bytes: u64 = 0;
     for entry in reader.entries() {
         let lower = entry.path.to_ascii_lowercase();
-        if matches!(lower.as_str(), "game.json" | "release.json" | "licenses.json") {
+        let lower_norm = lower.strip_prefix("assets/").unwrap_or(&lower);
+        if matches!(
+            lower_norm,
+            "game.json" | "release.json" | "licenses.json" | "mods.json"
+        ) {
             return Err(format!(
                 "{}: mods may not override or tombstone reserved engine file",
+                entry.path
+            ));
+        }
+        if lower == specula_pack::MOD_MANIFEST_PATH
+            && (entry.path != specula_pack::MOD_MANIFEST_PATH
+                || entry.op != specula_pack::EntryOp::Put)
+        {
+            return Err(format!(
+                "{}: non-canonical or tombstoned mod manifest entry is not permitted",
                 entry.path
             ));
         }
@@ -397,7 +466,7 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
         if manifest.entry.as_deref() == Some(entry.path.as_str()) {
             continue;
         }
-        if !entry.path.ends_with(".json") {
+        if !lower_norm.ends_with(".json") {
             continue;
         }
         if entry.raw_len > MAX_MOD_JSON_ENTRY_BYTES {
@@ -420,8 +489,7 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
             .map_err(|e| format!("{}: {e}", entry.path))?;
         Json::parse(&text).map_err(|e| format!("{}: invalid JSON: {e}", entry.path))?;
 
-        let norm = entry.path.strip_prefix("assets/").unwrap_or(&entry.path);
-        if norm.starts_with("story/") {
+        if lower_norm.starts_with("story/") {
             if let Err(problems) = specula_fabula::Story::parse(&entry.path, &text) {
                 let first = problems
                     .first()
@@ -429,7 +497,7 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
                     .unwrap_or_else(|| "invalid story file".to_owned());
                 return Err(format!("{}: {first}", entry.path));
             }
-        } else if norm == "reputation.json" {
+        } else if lower_norm == "reputation.json" {
             if let Err(problems) = specula_fabula::Reputation::parse(&entry.path, &text) {
                 let first = problems
                     .first()
@@ -437,7 +505,7 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
                     .unwrap_or_else(|| "invalid reputation file".to_owned());
                 return Err(format!("{}: {first}", entry.path));
             }
-        } else if norm == "rpg.json" {
+        } else if lower_norm == "rpg.json" {
             if let Err(problems) = specula_fabula::Rpg::parse(&entry.path, &text) {
                 let first = problems
                     .first()
@@ -450,28 +518,73 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
     Ok(())
 }
 
+/// Discovers, resolves, and validates opt-in `.spak` mods from `dir/mods/`, returning the
+/// deterministic [`MountedModsReport`] alongside already-opened, validated [`PreparedMod`] readers
+/// in topological mount order so callers (such as `specula-player`) can activate code mods first
+/// and push surviving readers directly onto their live [`PackStack`] without re-opening from disk.
+pub fn prepare_opt_in_mods(
+    dir: &Path,
+    policy: &ModPolicy,
+    no_mods: bool,
+) -> Result<(MountedModsReport, Vec<PreparedMod>), String> {
+    prepare_opt_in_mods_inner(dir, policy, no_mods, true)
+}
+
 /// Discovers, resolves, validates, quarantines, and mounts opt-in `.spak` mods from `dir/mods/`
 /// onto `stack`.
 ///
 /// - When `no_mods || !policy.enabled`, mounts ZERO mods and returns an empty report without
 ///   touching `dir/mods/`.
-/// - Invalid packs, policy-disallowed code mods, dependency/conflict rejections, and mods whose
-///   data assets fail validation are recorded in [`MountedModsReport::quarantined`] and never
-///   mounted, leaving the base game and all healthy mods intact.
+/// - Invalid packs, policy-disallowed code mods, dependency/conflict rejections, oversized code
+///   entries, and mods whose data assets fail validation are recorded in
+///   [`MountedModsReport::quarantined`] and never mounted, leaving the base game and healthy mods
+///   intact.
 pub fn mount_opt_in_mods(
     stack: &mut PackStack,
     dir: &Path,
     policy: &ModPolicy,
     no_mods: bool,
 ) -> Result<MountedModsReport, String> {
+    let (mut report, prepared) = prepare_opt_in_mods_inner(dir, policy, no_mods, true)?;
+    for item in prepared {
+        stack.push(PackOrigin::Mod(item.mounted.manifest.id.clone()), item.reader);
+    }
+    report.conflicts = stack.mod_conflicts();
+    Ok(report)
+}
+
+/// Same as [`mount_opt_in_mods`], but drops raw code-mod byte buffers immediately after size
+/// checks and hashing (preserving [`CodeModEntry::bytes_len`], `crc32`, and `sha256`) so read-only
+/// diagnostics (`specula mod list`) never retain large code payloads in memory.
+pub fn mount_opt_in_mods_metadata(
+    stack: &mut PackStack,
+    dir: &Path,
+    policy: &ModPolicy,
+    no_mods: bool,
+) -> Result<MountedModsReport, String> {
+    let (mut report, prepared) = prepare_opt_in_mods_inner(dir, policy, no_mods, false)?;
+    for item in prepared {
+        stack.push(PackOrigin::Mod(item.mounted.manifest.id.clone()), item.reader);
+    }
+    report.conflicts = stack.mod_conflicts();
+    Ok(report)
+}
+
+fn prepare_opt_in_mods_inner(
+    dir: &Path,
+    policy: &ModPolicy,
+    no_mods: bool,
+    retain_code_bytes: bool,
+) -> Result<(MountedModsReport, Vec<PreparedMod>), String> {
     let mut report = MountedModsReport::empty(*policy, no_mods);
+    let mut prepared = Vec::new();
     if no_mods || !policy.enabled {
-        return Ok(report);
+        return Ok((report, prepared));
     }
 
     let mods_dir = match check_confined_entry(dir, "mods", "mods", true) {
         Ok(p) => p,
-        Err(ConfineErr::NotFound(_)) => return Ok(report),
+        Err(ConfineErr::NotFound(_)) => return Ok((report, prepared)),
         Err(ConfineErr::Invalid(msg)) => return Err(msg),
     };
 
@@ -507,8 +620,10 @@ pub fn mount_opt_in_mods(
     let mut manifests = Vec::new();
     let mut by_id: BTreeMap<String, Vec<DiscoveredMod>> = BTreeMap::new();
     for (file, spak_path) in spak_files {
-        let manifest = match specula_pack::inspect_mod_pack(&spak_path) {
-            Ok(m) => m,
+        // Open each confined regular .spak archive ONCE and inspect the opened reader directly
+        // to avoid double-open TOCTOU between manifest inspection and asset/code loading.
+        let reader = match PackReader::open(&spak_path) {
+            Ok(r) => r,
             Err(e) => {
                 report.quarantined.push(QuarantinedMod {
                     id: file.clone(),
@@ -519,11 +634,11 @@ pub fn mount_opt_in_mods(
                 continue;
             }
         };
-        let reader = match PackReader::open(&spak_path) {
-            Ok(r) => r,
+        let manifest = match specula_pack::inspect_mod_reader(&reader) {
+            Ok(m) => m,
             Err(e) => {
                 report.quarantined.push(QuarantinedMod {
-                    id: manifest.id.clone(),
+                    id: file.clone(),
                     file,
                     code: "invalid_pack",
                     message: e.to_string(),
@@ -555,6 +670,7 @@ pub fn mount_opt_in_mods(
     }
 
     let mut quarantined_ids: BTreeSet<String> = BTreeSet::new();
+    let mut total_code_mod_bytes: u64 = 0;
     for manifest in plan.active {
         let Some(mut entries) = by_id.remove(&manifest.id) else {
             continue;
@@ -604,6 +720,55 @@ pub fn mount_opt_in_mods(
                 });
                 continue;
             };
+            let Some(toc_entry) = discovered
+                .reader
+                .entries()
+                .iter()
+                .find(|e| e.path == entry_path && e.op == specula_pack::EntryOp::Put)
+            else {
+                quarantined_ids.insert(manifest.id.clone());
+                report.quarantined.push(QuarantinedMod {
+                    id: manifest.id,
+                    file: discovered.file,
+                    code: "read_failed",
+                    message: format!("code entry {entry_path:?} missing from archive"),
+                });
+                continue;
+            };
+            let per_mod_cap = max_code_mod_entry_bytes(manifest.kind);
+            if toc_entry.raw_len > per_mod_cap {
+                quarantined_ids.insert(manifest.id.clone());
+                report.quarantined.push(QuarantinedMod {
+                    id: manifest.id,
+                    file: discovered.file,
+                    code: "code_entry_too_large",
+                    message: format!(
+                        "code entry {entry_path:?} is {} bytes; maximum allowed for {} mod is {} bytes",
+                        toc_entry.raw_len,
+                        manifest.kind.as_str(),
+                        per_mod_cap
+                    ),
+                });
+                continue;
+            }
+            let next_total = match total_code_mod_bytes.checked_add(toc_entry.raw_len) {
+                Some(n) if n <= MAX_TOTAL_CODE_MOD_BYTES => n,
+                _ => {
+                    quarantined_ids.insert(manifest.id.clone());
+                    report.quarantined.push(QuarantinedMod {
+                        id: manifest.id,
+                        file: discovered.file,
+                        code: "code_budget_exceeded",
+                        message: format!(
+                            "code entry {entry_path:?} ({} bytes) exceeds cumulative code-mod cap of {} bytes",
+                            toc_entry.raw_len, MAX_TOTAL_CODE_MOD_BYTES
+                        ),
+                    });
+                    continue;
+                }
+            };
+            total_code_mod_bytes = next_total;
+
             let bytes = match discovered.reader.read_bytes(&entry_path) {
                 Ok(b) => b,
                 Err(e) => {
@@ -617,6 +782,7 @@ pub fn mount_opt_in_mods(
                     continue;
                 }
             };
+            let bytes_len = bytes.len();
             let crc32 = specula_core::checksum::crc32(&bytes);
             let sha256 = match specula_sys::digest::sha256(&bytes) {
                 Ok(raw) => {
@@ -654,7 +820,8 @@ pub fn mount_opt_in_mods(
                 kind: manifest.kind,
                 file: discovered.file.clone(),
                 entry_path,
-                bytes,
+                bytes: if retain_code_bytes { bytes } else { Vec::new() },
+                bytes_len,
                 crc32,
                 sha256,
             })
@@ -663,12 +830,16 @@ pub fn mount_opt_in_mods(
         };
 
         let asset_count = discovered.reader.entries().len();
-        stack.push(PackOrigin::Mod(manifest.id.clone()), discovered.reader);
-        report.active.push(MountedMod {
+        let mounted = MountedMod {
             manifest,
             file: discovered.file,
             path: discovered.path,
             asset_count,
+        };
+        report.active.push(mounted.clone());
+        prepared.push(PreparedMod {
+            mounted,
+            reader: discovered.reader,
         });
         if let Some(ce) = code_entry {
             report.code_mods.push(ce);
@@ -680,8 +851,7 @@ pub fn mount_opt_in_mods(
             .then_with(|| a.code.cmp(b.code))
             .then_with(|| a.file.cmp(&b.file))
     });
-    report.conflicts = stack.mod_conflicts();
-    Ok(report)
+    Ok((report, prepared))
 }
 
 /// Opens ordered `.spak` files into a [`PackStack`] (`paths[0]` as [`PackOrigin::Base`],
@@ -1180,5 +1350,133 @@ mod tests {
             vec![("nmod", ModKind::Native), ("wmod", ModKind::Wasm)]
         );
         assert!(rep2.quarantined.is_empty());
+
+        // Metadata mode preserves bytes_len/crc32 while dropping raw code-mod byte buffers.
+        let mut stack3 = base_stack(tmp.path());
+        let rep3 = mount_opt_in_mods_metadata(&mut stack3, tmp.path(), &allow_all, false)
+            .expect("metadata mount");
+        assert_eq!(rep3.code_mods.len(), 2);
+        for ce in &rep3.code_mods {
+            assert!(ce.bytes.is_empty(), "metadata mode must drop raw code bytes for {}", ce.id);
+            assert!(ce.bytes_len > 0, "metadata mode must preserve bytes_len for {}", ce.id);
+        }
+    }
+
+    #[test]
+    fn read_project_mods_policy_falls_back_to_game_json_and_fails_closed_structurally() {
+        let tmp = TempDir::new("proj_policy");
+
+        // 1. Neither release.json nor game.json -> default disabled.
+        assert_eq!(
+            read_project_mods_policy(tmp.path()).expect("both absent"),
+            ModPolicy::default()
+        );
+
+        // 2. game.json present (no release.json) -> honors game.json mods block.
+        std::fs::write(
+            tmp.path().join("game.json"),
+            r#"{"format":"specula.game.v1","title":"Demo","mods":{"enabled":true,"allow_code_mods":true,"allow_native_code_mods":false,"mod_api_version":1}}"#,
+        )
+        .unwrap();
+        let gp = read_project_mods_policy(tmp.path()).expect("game.json fallback");
+        assert!(gp.enabled && gp.allow_code_mods && !gp.allow_native_code_mods);
+
+        // 3. release.json present without "mods" overrides game.json (stays disabled!).
+        std::fs::write(
+            tmp.path().join("release.json"),
+            r#"{"format":"specula.release.v1","packs":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_project_mods_policy(tmp.path()).expect("release wins over game.json"),
+            ModPolicy::default()
+        );
+        std::fs::remove_file(tmp.path().join("release.json")).unwrap();
+
+        // 4. Malformed game.json fails closed.
+        std::fs::write(tmp.path().join("game.json"), "{broken").unwrap();
+        assert!(read_project_mods_policy(tmp.path()).is_err());
+
+        // 5. game.json replaced by a directory -> fails closed structurally (not treated as NotFound).
+        std::fs::remove_file(tmp.path().join("game.json")).unwrap();
+        std::fs::create_dir(tmp.path().join("game.json")).unwrap();
+        let err = read_project_mods_policy(tmp.path()).unwrap_err();
+        assert!(
+            err.contains("not a regular file"),
+            "expected structural non-file error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn validate_mod_reader_blocks_assets_aliases_case_variants_and_mod_manifest_tricks() {
+        let m_data = ModManifest::parse(&mod_manifest("case_mod", "data", None)).unwrap();
+
+        let bad_cases: &[(&str, &[u8])] = &[
+            ("assets/game.json", br#"{"format":"specula.game.v1"}"#),
+            ("ASSETS/RELEASE.JSON", br#"{"format":"specula.release.v1"}"#),
+            ("assets/licenses.json", br#"{"format":"specula.licenses.v1"}"#),
+            ("mods.json", br#"{"format":"specula.mods_order.v1"}"#),
+            ("assets/MODS.JSON", br#"{"format":"specula.mods_order.v1"}"#),
+            ("MOD.JSON", br#"{}"#),
+            ("assets/broken.JSON", b"{{not json"),
+            ("ASSETS/STORY/BAD.JSON", br#"{"format":"wrong"}"#),
+            ("assets/REPUTATION.JSON", br#"{"format":"wrong"}"#),
+            ("RPG.JSON", br#"{"format":"wrong"}"#),
+        ];
+
+        for &(path, payload) in bad_cases {
+            let mut pb = PackBuilder::new();
+            pb.add_bytes("mod.json", m_data.to_json().to_string().into_bytes())
+                .unwrap();
+            pb.add_bytes(path, payload.to_vec()).unwrap();
+            let reader = PackReader::from_bytes(pb.build_bytes().unwrap().0).unwrap();
+            assert!(
+                validate_mod_reader(&reader, &m_data).is_err(),
+                "validate_mod_reader must reject {path}"
+            );
+        }
+
+        // Tombstoning mod.json or assets/game.json must also be rejected.
+        for tomb in ["mod.json", "assets/game.json", "assets/mods.json"] {
+            let mut pb = PackBuilder::new_delta();
+            if tomb != "mod.json" {
+                pb.add_bytes("mod.json", m_data.to_json().to_string().into_bytes())
+                    .unwrap();
+            }
+            pb.add_tombstone(tomb).unwrap();
+            let reader = PackReader::from_bytes(pb.build_bytes().unwrap().0).unwrap();
+            assert!(
+                validate_mod_reader(&reader, &m_data).is_err(),
+                "validate_mod_reader must reject tombstone on {tomb}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_wasm_code_mod_is_quarantined_before_inflating() {
+        let tmp = TempDir::new("oversized_wasm");
+        let mods_dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+
+        let m_big = mod_manifest("huge_wasm", "wasm", Some("code/huge.wasm"));
+        let mut pb = PackBuilder::new();
+        pb.add_bytes("mod.json", m_big.into_bytes()).unwrap();
+        pb.add_bytes("code/huge.wasm", vec![0u8; (MAX_WASM_MOD_BYTES as usize) + 1])
+            .unwrap();
+        pb.write_file(&mods_dir.join("huge.spak")).unwrap();
+
+        let policy = ModPolicy {
+            enabled: true,
+            allow_code_mods: true,
+            allow_native_code_mods: false,
+            mod_api_version: 1,
+        };
+        let mut stack = base_stack(tmp.path());
+        let report = mount_opt_in_mods(&mut stack, tmp.path(), &policy, false).expect("mount");
+        assert!(report.active.is_empty());
+        assert!(report.code_mods.is_empty());
+        assert_eq!(report.quarantined.len(), 1);
+        assert_eq!(report.quarantined[0].id, "huge_wasm");
+        assert_eq!(report.quarantined[0].code, "code_entry_too_large");
     }
 }

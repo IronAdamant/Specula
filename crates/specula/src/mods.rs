@@ -114,11 +114,41 @@ pub fn cli_mod_check(spak: &Path) -> (i32, Json) {
     };
 
     let mut problems: Vec<Json> = Vec::new();
-    if let Err(err) = reader.verify_all() {
-        problems.push(Json::obj([
-            ("code", Json::from(err.code())),
-            ("message", Json::from(err.to_string())),
-        ]));
+    let mut code_entry_too_large = false;
+    if manifest.kind != ModKind::Data {
+        if let Some(entry_path) = manifest.entry.as_deref() {
+            if let Some(toc_entry) = reader
+                .entries()
+                .iter()
+                .find(|e| e.path == entry_path && e.op == specula_pack::EntryOp::Put)
+            {
+                let cap = crate::pack_source::max_code_mod_entry_bytes(manifest.kind);
+                if toc_entry.raw_len > cap {
+                    code_entry_too_large = true;
+                    problems.push(Json::obj([
+                        ("code", Json::from("code_entry_too_large")),
+                        (
+                            "message",
+                            Json::from(format!(
+                                "code entry {entry_path:?} is {} bytes; maximum allowed for {} mod is {} bytes",
+                                toc_entry.raw_len,
+                                manifest.kind.as_str(),
+                                cap
+                            )),
+                        ),
+                    ]));
+                }
+            }
+        }
+    }
+
+    if !code_entry_too_large {
+        if let Err(err) = reader.verify_all() {
+            problems.push(Json::obj([
+                ("code", Json::from(err.code())),
+                ("message", Json::from(err.to_string())),
+            ]));
+        }
     }
     if let Err(reason) = crate::pack_source::validate_mod_reader(&reader, &manifest) {
         problems.push(Json::obj([
@@ -127,7 +157,7 @@ pub fn cli_mod_check(spak: &Path) -> (i32, Json) {
         ]));
     }
 
-    if manifest.kind != ModKind::Data {
+    if manifest.kind != ModKind::Data && !code_entry_too_large {
         if let Some(entry_path) = manifest.entry.as_deref() {
             match reader.read_bytes(entry_path) {
                 Ok(bytes) => {
@@ -197,7 +227,7 @@ pub fn cli_mod_check(spak: &Path) -> (i32, Json) {
 /// and `no_mods`, returning the deterministic active, quarantined, and conflict summary.
 pub fn cli_mod_list(dir: &Path, policy: &ModPolicy, no_mods: bool) -> (i32, Json) {
     let mut stack = PackStack::new();
-    match crate::pack_source::mount_opt_in_mods(&mut stack, dir, policy, no_mods) {
+    match crate::pack_source::mount_opt_in_mods_metadata(&mut stack, dir, policy, no_mods) {
         Ok(report) => (0, mod_list_json(&report)),
         Err(err) => (
             1,
@@ -243,7 +273,7 @@ pub fn mod_list_json(report: &MountedModsReport) -> Json {
                 ("kind", Json::from(c.kind.as_str())),
                 ("file", Json::from(c.file.as_str())),
                 ("entry", Json::from(c.entry_path.as_str())),
-                ("bytes", Json::from(c.bytes.len())),
+                ("bytes", Json::from(c.bytes_len)),
                 ("crc32", Json::from(c.crc32)),
                 ("sha256", c.sha256.as_deref().map_or(Json::Null, Json::from)),
             ])

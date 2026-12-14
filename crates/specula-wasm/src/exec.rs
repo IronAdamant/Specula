@@ -514,6 +514,7 @@ impl Instance {
         let def_idx = idx - imported_count;
         let func = &module.funcs[def_idx];
         let ft = &module.types[func.type_idx as usize];
+        self.consume_fuel((ft.params.len() + func.locals.len()).div_ceil(16) as u64)?;
         let locals_base = self.locals.len();
         let arg_start = self.value_stack.len() - ft.params.len();
         self.locals.extend_from_slice(&self.value_stack[arg_start..]);
@@ -533,9 +534,10 @@ impl Instance {
         Ok(())
     }
 
-    fn do_branch(&mut self, depth: u32) {
+    fn do_branch(&mut self, depth: u32) -> Result<(), Trap> {
         let target_idx = self.labels.len() - 1 - (depth as usize);
         let target = self.labels[target_idx];
+        self.consume_fuel(target.arity.div_ceil(16) as u64)?;
         let keep_from = self.value_stack.len() - target.arity;
         if keep_from > target.stack_height {
             self.value_stack.copy_within(keep_from.., target.stack_height);
@@ -554,6 +556,7 @@ impl Instance {
                 self.call_stack.last_mut().unwrap().pc = target.branch_pc;
             }
         }
+        Ok(())
     }
 
     fn run_until(&mut self, module: &Module, target_depth: usize, host: &mut dyn Host) -> Result<(), Trap> {
@@ -626,10 +629,10 @@ impl Instance {
                         self.call_stack.last_mut().unwrap().pc = frame.pc + 1;
                     }
                 }
-                Instruction::Br(depth) => self.do_branch(*depth),
+                Instruction::Br(depth) => self.do_branch(*depth)?,
                 Instruction::BrIf(depth) => {
                     if self.pop_i32()? != 0 {
-                        self.do_branch(*depth);
+                        self.do_branch(*depth)?;
                     } else {
                         self.call_stack.last_mut().unwrap().pc = frame.pc + 1;
                     }
@@ -637,11 +640,11 @@ impl Instance {
                 Instruction::BrTable(bt) => {
                     let idx = self.pop_i32()? as u32 as usize;
                     let depth = bt.targets.get(idx).copied().unwrap_or(bt.default);
-                    self.do_branch(depth);
+                    self.do_branch(depth)?;
                 }
                 Instruction::Return => {
                     let depth = (self.labels.len() - 1 - frame.label_base) as u32;
-                    self.do_branch(depth);
+                    self.do_branch(depth)?;
                 }
                 Instruction::Call(fidx) => {
                     self.call_stack.last_mut().unwrap().pc = frame.pc + 1;

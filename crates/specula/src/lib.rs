@@ -408,6 +408,10 @@ mod world_parse;
 pub mod write_policy;
 
 pub use specula_gpu::AdapterPreference;
+#[cfg(feature = "agent")]
+pub use playtest_engine::validate_spec_auth as validate_playtest_spec_auth;
+#[cfg(feature = "agent")]
+pub use tools::{check_token_capability, check_world_scope_args, DetachedRx, Tools};
 
 #[cfg(feature = "agent")]
 use game::Ctx;
@@ -903,29 +907,39 @@ fn validate_bind_security(
     Ok((resolved, is_non_loopback))
 }
 
-/// Refuses placing `--tokens FILE` inside the project or assets folder where agent tools can read
-/// or mirror project files.
+/// Refuses placing `--tokens FILE` inside the project, assets, working directory, worlds, saves,
+/// or captures roots where agent tools or world/save/capture operations could reach or mirror it.
 #[cfg(feature = "agent")]
-fn check_tokens_outside_roots(tokens_path: &Path, project_root: Option<&Path>, assets_root: &Path) -> Result<(), String> {
+fn check_tokens_outside_roots(
+    tokens_path: &Path,
+    project_root: Option<&Path>,
+    assets_root: &Path,
+    worlds_dir: &Path,
+    saves_dir: &Path,
+    captures_root: &Path,
+) -> Result<(), String> {
     let tok = disk::canonical(tokens_path);
-    if let Some(proj) = project_root {
-        let proj_c = disk::canonical(proj);
-        if tok.starts_with(&proj_c) {
+    let check_root = |root: &Path, label: &str| -> Result<(), String> {
+        let root_c = disk::canonical(root);
+        if tok.starts_with(&root_c) {
             return Err(format!(
-                "--tokens {} must not live inside the project folder {} (store tokens.json in an operator-only directory outside the project)",
+                "--tokens {} must not live inside the {label} folder {} (store tokens.json in an operator-only directory outside project, cwd, assets, worlds, saves, and captures)",
                 tokens_path.display(),
-                proj.display()
+                root.display()
             ));
         }
+        Ok(())
+    };
+    if let Some(proj) = project_root {
+        check_root(proj, "project")?;
     }
-    let assets_c = disk::canonical(assets_root);
-    if tok.starts_with(&assets_c) {
-        return Err(format!(
-            "--tokens {} must not live inside the assets folder {} (store tokens.json in an operator-only directory outside project and assets)",
-            tokens_path.display(),
-            assets_root.display()
-        ));
+    check_root(assets_root, "assets")?;
+    if let Ok(cwd) = std::env::current_dir() {
+        check_root(&cwd, "working directory")?;
     }
+    check_root(worlds_dir, "worlds")?;
+    check_root(saves_dir, "saves")?;
+    check_root(captures_root, "captures")?;
     Ok(())
 }
 
@@ -1731,6 +1745,8 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     let remote_mode = is_non_loopback || args.require_tokens || args.tokens.is_some();
     if let Some(threshold) = args.remote_pause_threshold {
         inputguard::set_remote_pause_threshold(threshold);
+    } else if remote_mode {
+        inputguard::set_remote_pause_threshold(3);
     }
     let project_root = project
         .as_ref()
@@ -1739,7 +1755,14 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from("."));
     let authenticator: Option<Arc<dyn specula_protocol::Authenticator>> = match &args.tokens {
         Some(path) => {
-            check_tokens_outside_roots(path, project.as_ref().map(|p| p.path.as_path()), &assets)?;
+            check_tokens_outside_roots(
+                path,
+                project.as_ref().map(|p| p.path.as_path()),
+                &assets,
+                &engine.worlds_dir,
+                &engine.saves_dir,
+                &captures_root,
+            )?;
             let store = tokens::TokenStore::open(path.clone(), remote_mode, args.allow_remote_owner)
                 .map_err(|e| format!("--tokens: {e}"))?;
             Some(Arc::new(store))
@@ -1795,6 +1818,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_formats(Arc::clone(&engine.formats))
                 .with_lex_natives(engine.lex_natives.clone())
                 .with_capture_dir(engine.capture_dir.clone(), safe_path::Roots::for_files(&engine.capture_dir, &captures_root, &engine.worlds_dir, named_assets.as_deref()))
+                .with_captures_dir(captures_root.clone())
                 .with_studio(Arc::clone(&engine.studio.shared))
                 .with_content(Arc::clone(&content))
                 .with_audio(Arc::clone(&audio))
@@ -4917,6 +4941,12 @@ impl Engine {
                 return;
             }
             Command::Vfx(call @ vfx_tools::VfxCall::Preview { .. }) => {
+                if let vfx_tools::VfxCall::Preview { subject: vfx_tools::Subject::Entity(ref key), .. } = call {
+                    if let Err(e) = self.check_entity_key_scope(&request.session.auth.world_scopes, key, "vfx_preview") {
+                        let _ = request.reply.send(world_error(&e));
+                        return;
+                    }
+                }
                 // Rendered a frame per step within the studio's budget (see `vfx_tools`).
                 self.vfx_preview_start(call, &request.session, request.reply, request.deadline, false);
                 return;
@@ -4938,8 +4968,23 @@ impl Engine {
             command => Request { command, ..request },
         };
         if matches!(request.command, Command::Frame(_) | Command::Sight(_)) {
-            if let Command::Sight(sight_tools::SightCall::Query(ref q)) = request.command {
-                if let Err(e) = self.check_entity_key_scope(&request.session.auth.world_scopes, &q.key, "sight_query") {
+            let scopes = &request.session.auth.world_scopes;
+            if !scopes.is_empty() {
+                let scope_check = match &request.command {
+                    Command::Sight(sight_tools::SightCall::Query(q)) => {
+                        self.check_entity_key_scope(scopes, &q.key, "sight_query")
+                    }
+                    Command::Sight(sight_tools::SightCall::Orbit(o)) => match &o.target {
+                        sight_tools::OrbitTarget::Entity(k) => self.check_entity_key_scope(scopes, k, "sight_orbit"),
+                        sight_tools::OrbitTarget::Point(_) => Ok(()),
+                    },
+                    Command::Sight(sight_tools::SightCall::CameraSet(spec)) => match &spec.follow {
+                        Some(f) => authority::require_world_scope(scopes, &f.path, "camera_set"),
+                        None => Ok(()),
+                    },
+                    _ => Ok(()),
+                };
+                if let Err(e) = scope_check {
                     let _ = request.reply.send(world_error(&e));
                     return;
                 }
@@ -4948,6 +4993,22 @@ impl Engine {
             return;
         }
         if matches!(request.command, Command::SaveGame(save_tools::SaveCall::Write { .. } | save_tools::SaveCall::Read { .. })) {
+            if matches!(request.command, Command::SaveGame(save_tools::SaveCall::Read { .. })) {
+                if let Err(e) = authority::require_capability(
+                    request.session.auth.capabilities.disk,
+                    "disk",
+                    "save_read",
+                ) {
+                    let _ = request.reply.send(world_error(&e));
+                    return;
+                }
+                if !request.session.auth.world_scopes.is_empty() {
+                    if let Err(e) = authority::require_world_scope(&request.session.auth.world_scopes, "/", "save_read") {
+                        let _ = request.reply.send(world_error(&e));
+                        return;
+                    }
+                }
+            }
             self.handle_save_request(request);
             return;
         }
@@ -4968,6 +5029,19 @@ impl Engine {
             return;
         }
         if matches!(request.command, Command::Anim(anim_tools::AnimCall::Check { .. } | anim_tools::AnimCall::Filmstrip { .. })) {
+            if !request.session.auth.world_scopes.is_empty() {
+                let entity_key = match &request.command {
+                    Command::Anim(anim_tools::AnimCall::Check { key, .. }) => key.as_ref().map(|k| (k, "anim_check")),
+                    Command::Anim(anim_tools::AnimCall::Filmstrip { key, .. }) => key.as_ref().map(|k| (k, "anim_filmstrip")),
+                    _ => None,
+                };
+                if let Some((k, tool)) = entity_key {
+                    if let Err(e) = self.check_entity_key_scope(&request.session.auth.world_scopes, k, tool) {
+                        let _ = request.reply.send(world_error(&e));
+                        return;
+                    }
+                }
+            }
             // A check or a tile per step; a filmstrip's sheet is encoded on a worker (see `anim_steps`).
             self.start_anim_job(request);
             return;
@@ -5449,9 +5523,9 @@ impl Engine {
                 }
                 ToolOutput::text(list.to_string())
             }
-            Command::Physics(call) => self.physics_call(call, w, tick),
-            Command::Elementa(call) => self.elementa_call(call, w, &request.session),
-            Command::Nav(call) => self.nav_call(call, w, tick),
+            Command::Physics(call) => self.scoped_physics_call(call, w, tick, world_scopes),
+            Command::Elementa(call) => self.scoped_elementa_call(call, w, &request.session, world_scopes),
+            Command::Nav(call) => self.scoped_nav_call(call, w, tick, world_scopes),
             Command::Place(call) => match self.check_place_scope(world_scopes, &call) {
                 Err(e) => world_error(&e),
                 Ok(()) => self.place_call(call, w, tick),
@@ -5464,21 +5538,61 @@ impl Engine {
             Command::SpriteBake(_) => unreachable!("a step job (start_sprite_bake)"),
             // An agent's hold on an action the human is using takes their input over: judged by
             // the input monitor first (docs/design/SECURITY.md).
-            Command::Logic(call) => match self.security_logic_input(&call, &request.session) {
-                Some(refused) => refused,
-                None => {
-                    self.lend_physics();
-                    self.lend_elementa();
-                    let out = sim_writes::logic_tools(&mut self.world, &mut self.swarm, &mut self.logic, &self.clock, call, w);
-                    self.return_elementa();
-                    self.return_physics();
-                    self.journal_module_events(Some(w));
-                    out
+            Command::Logic(call) => {
+                if matches!(call, logic::tools::LogicCall::Unload { .. }) {
+                    if let Err(e) = authority::require_capability(
+                        request.session.auth.capabilities.native,
+                        "native",
+                        "logic_unload",
+                    ) {
+                        world_error(&e)
+                    } else {
+                        self.lend_physics();
+                        self.lend_elementa();
+                        let out = sim_writes::logic_tools(&mut self.world, &mut self.swarm, &mut self.logic, &self.clock, call, w);
+                        self.return_elementa();
+                        self.return_physics();
+                        self.journal_module_events(Some(w));
+                        out
+                    }
+                } else {
+                    match self.security_logic_input(&call, &request.session) {
+                        Some(refused) => refused,
+                        None => {
+                            self.lend_physics();
+                            self.lend_elementa();
+                            let out = sim_writes::logic_tools(&mut self.world, &mut self.swarm, &mut self.logic, &self.clock, call, w);
+                            self.return_elementa();
+                            self.return_physics();
+                            self.journal_module_events(Some(w));
+                            out
+                        }
+                    }
                 }
-            },
-            Command::Anim(call) => self.anim_call(call, w, tick),
+            }
+            Command::Anim(call) => {
+                if let anim_tools::AnimCall::State { ref key, .. } = call {
+                    if let Err(e) = self.check_entity_key_scope(world_scopes, key, "anim_state") {
+                        world_error(&e)
+                    } else {
+                        self.anim_call(call, w, tick)
+                    }
+                } else {
+                    self.anim_call(call, w, tick)
+                }
+            }
             Command::StudioRender(_) | Command::StudioDone(_) => unreachable!("queued by studio_enqueue"),
-            Command::Vfx(call) => self.vfx_call(call, w, tick),
+            Command::Vfx(call) => {
+                if let vfx_tools::VfxCall::Check { subject: vfx_tools::Subject::Entity(ref key), .. } = call {
+                    if let Err(e) = self.check_entity_key_scope(world_scopes, key, "vfx_check") {
+                        world_error(&e)
+                    } else {
+                        self.vfx_call(call, w, tick)
+                    }
+                } else {
+                    self.vfx_call(call, w, tick)
+                }
+            }
             Command::Timeline(call) => self.timeline_call(call, &request.session, w),
             Command::Gi(call) => self.gi_call(call, w, tick, &request.session),
             Command::Project(call) => self.project_call(call, w, &by),
@@ -5799,7 +5913,424 @@ impl Engine {
                 self.check_spawn_scope(scopes, &spec, "world_place")?;
             }
         }
+        let check_spot = |spot: &locus::Spot| -> Result<(), WorldError> {
+            match spot {
+                locus::Spot::Point(_) => Ok(()),
+                locus::Spot::Entity(k) => self.check_entity_key_scope(scopes, k, "world_place"),
+            }
+        };
+        for (rel, _) in &call.relations {
+            match rel {
+                locus::RelSpec::On { target: Some(k) }
+                | locus::RelSpec::Inside { target: Some(k), .. }
+                | locus::RelSpec::Avoid { target: Some(k), .. } => {
+                    self.check_entity_key_scope(scopes, k, "world_place")?;
+                }
+                locus::RelSpec::Against { target, .. } => {
+                    self.check_entity_key_scope(scopes, target, "world_place")?;
+                }
+                locus::RelSpec::Along { target, from, to, .. } => {
+                    if let Some(k) = target {
+                        self.check_entity_key_scope(scopes, k, "world_place")?;
+                    }
+                    if let Some(s) = from {
+                        check_spot(s)?;
+                    }
+                    if let Some(s) = to {
+                        check_spot(s)?;
+                    }
+                }
+                locus::RelSpec::Between { a, b, .. } => {
+                    check_spot(a)?;
+                    check_spot(b)?;
+                }
+                locus::RelSpec::Near { target, .. } => {
+                    check_spot(target)?;
+                }
+                locus::RelSpec::Facing { target: Some(s), .. }
+                | locus::RelSpec::OnNavmesh { reachable_from: Some(s), .. } => {
+                    check_spot(s)?;
+                }
+                locus::RelSpec::On { target: None }
+                | locus::RelSpec::Inside { target: None, .. }
+                | locus::RelSpec::Avoid { target: None, .. }
+                | locus::RelSpec::Facing { target: None, .. }
+                | locus::RelSpec::OnNavmesh { reachable_from: None, .. }
+                | locus::RelSpec::Spacing { .. } => {}
+            }
+        }
+        for key in &call.ignore {
+            self.check_entity_key_scope(scopes, key, "world_place")?;
+        }
         Ok(())
+    }
+
+    /// Enforces `world_scopes` on physics reads and queries (refusing out-of-scope target entities
+    /// and filtering hit/overlap/contact/event/joint lists to in-scope entities).
+    #[cfg(feature = "agent")]
+    fn scoped_physics_call(
+        &mut self,
+        call: physics_tools::PhysicsCall,
+        w: Writer,
+        tick: u64,
+        scopes: &[String],
+    ) -> ToolOutput {
+        if scopes.is_empty() {
+            return self.physics_call(call, w, tick);
+        }
+        use joint_tools::JointCall;
+        use physics_tools::{CheckSpec, PhysicsCall, Scope};
+        use ragdoll_tools::RagdollCall;
+        enum PostFilter {
+            None,
+            Hits,
+            Overlap,
+            Contacts,
+            Events,
+            Joints,
+        }
+        let post = match &call {
+            PhysicsCall::Raycast { filter, .. } | PhysicsCall::Cast { filter, .. } => {
+                if let Some(ref k) = filter.exclude {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_query") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::Hits
+            }
+            PhysicsCall::Overlap { filter, .. } => {
+                if let Some(ref k) = filter.exclude {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_overlap") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::Overlap
+            }
+            PhysicsCall::Contacts { entity, .. } => {
+                if let Some(ref k) = entity {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_contacts") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::Contacts
+            }
+            PhysicsCall::Events { entity, .. } => {
+                if let Some(ref k) = entity {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_events") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::Events
+            }
+            PhysicsCall::Explain { entity } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "physics_explain") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Impulse { entity, .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "physics_impulse") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Check { checks, .. } => {
+                for chk in checks {
+                    let res = match chk {
+                        CheckSpec::AtRest { scope: Scope::All, .. } => {
+                            authority::require_world_scope(scopes, "/", "physics_check")
+                        }
+                        CheckSpec::AtRest { scope: Scope::Under(p), .. } => {
+                            authority::require_world_scope(scopes, p, "physics_check")
+                        }
+                        CheckSpec::Touching { a, b, .. } => self
+                            .check_entity_key_scope(scopes, a, "physics_check")
+                            .and_then(|()| self.check_entity_key_scope(scopes, b, "physics_check")),
+                        CheckSpec::Inside { entity, .. } => {
+                            self.check_entity_key_scope(scopes, entity, "physics_check")
+                        }
+                        CheckSpec::NoPenetration { .. }
+                        | CheckSpec::NoTunnelling
+                        | CheckSpec::Energy { .. }
+                        | CheckSpec::Joint { .. } => Ok(()),
+                    };
+                    if let Err(e) = res {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Joint(JointCall::Write(jw)) => {
+                for k in [jw.target.as_ref(), jw.b.as_ref(), jw.parent.as_ref()].into_iter().flatten() {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_joint") {
+                        return world_error(&e);
+                    }
+                }
+                if let Some(Some(ref k)) = jw.a {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_joint") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Joint(JointCall::List { entity, .. }) => {
+                if let Some(ref k) = entity {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "physics_joints") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::Joints
+            }
+            PhysicsCall::Ragdoll(RagdollCall::Set { entity, .. }) => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "ragdoll_set") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Ragdoll(RagdollCall::Info { entity, .. }) => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "ragdoll_info") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            PhysicsCall::Info => PostFilter::None,
+        };
+        let mut out = self.physics_call(call, w, tick);
+        if out.is_error || matches!(post, PostFilter::None) {
+            return out;
+        }
+        let path_ok = |j: &Json| -> bool {
+            j.get("path")
+                .and_then(Json::as_str)
+                .is_some_and(|p| authority::path_in_world_scopes(scopes, p))
+        };
+        let side_ok = |j: &Json, key: &str| -> bool {
+            match j.get(key) {
+                None | Some(Json::Null) => true,
+                Some(side) => path_ok(side),
+            }
+        };
+        for c in &mut out.content {
+            if let specula_protocol::Content::Text(t) = c {
+                if let Ok(mut v) = Json::parse(t) {
+                    match post {
+                        PostFilter::Hits => {
+                            if let Some(Json::Arr(hits)) = v.get("hits").cloned() {
+                                let kept: Vec<Json> = hits.into_iter().filter(path_ok).collect();
+                                v.set("total", Json::from(kept.len()));
+                                v.set("hits", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::Overlap => {
+                            if let Some(Json::Arr(ents)) = v.get("entities").cloned() {
+                                let kept: Vec<Json> = ents.into_iter().filter(path_ok).collect();
+                                v.set("total", Json::from(kept.len()));
+                                v.set("entities", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::Contacts => {
+                            if let Some(Json::Arr(pairs)) = v.get("pairs").cloned() {
+                                let kept: Vec<Json> = pairs
+                                    .into_iter()
+                                    .filter(|p| side_ok(p, "a") && side_ok(p, "b"))
+                                    .collect();
+                                v.set("total", Json::from(kept.len()));
+                                v.set("pairs", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::Events => {
+                            if let Some(Json::Arr(events)) = v.get("events").cloned() {
+                                let kept: Vec<Json> = events
+                                    .into_iter()
+                                    .filter(|ev| side_ok(ev, "a") && side_ok(ev, "b"))
+                                    .collect();
+                                v.set("events", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::Joints => {
+                            if let Some(Json::Arr(joints)) = v.get("joints").cloned() {
+                                let kept: Vec<Json> = joints
+                                    .into_iter()
+                                    .filter(|j| path_ok(j) && side_ok(j, "a") && side_ok(j, "b"))
+                                    .collect();
+                                v.set("total", Json::from(kept.len()));
+                                v.set("joints", Json::Arr(kept));
+                            }
+                            if let Some(Json::Arr(probs)) = v.get("not_simulated").cloned() {
+                                let kept: Vec<Json> = probs
+                                    .into_iter()
+                                    .filter(|p| p.get("path").and_then(Json::as_str).is_none_or(|s| authority::path_in_world_scopes(scopes, s)))
+                                    .collect();
+                                v.set("not_simulated", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::None => {}
+                    }
+                    *t = v.to_string();
+                }
+            }
+        }
+        out
+    }
+
+    /// Enforces `world_scopes` on navigation and AI tools (`nav_*`, `ai_*`).
+    #[cfg(feature = "agent")]
+    fn scoped_nav_call(
+        &mut self,
+        call: nav_tools::NavCall,
+        w: Writer,
+        tick: u64,
+        scopes: &[String],
+    ) -> ToolOutput {
+        if scopes.is_empty() {
+            return self.nav_call(call, w, tick);
+        }
+        use nav_tools::{NavCall, Spot};
+        enum PostFilter {
+            None,
+            Info,
+            StatusList,
+        }
+        let post = match &call {
+            NavCall::Path { from, to, .. } => {
+                if let Spot::Entity(k) = from {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "nav_path") {
+                        return world_error(&e);
+                    }
+                }
+                if let Spot::Entity(k) = to {
+                    if let Err(e) = self.check_entity_key_scope(scopes, k, "nav_path") {
+                        return world_error(&e);
+                    }
+                }
+                PostFilter::None
+            }
+            NavCall::Point { at: Some(Spot::Entity(k)), .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, k, "nav_point") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            NavCall::Agent { entity, .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "nav_agent") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            NavCall::SetMind { entity, .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "ai_set") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            NavCall::ModelCollider { entity, .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, entity, "model_collider") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            NavCall::Status { entity: Some(k), .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, k, "ai_status") {
+                    return world_error(&e);
+                }
+                PostFilter::None
+            }
+            NavCall::Status { entity: None, .. } => PostFilter::StatusList,
+            NavCall::Info { .. } => PostFilter::Info,
+            NavCall::Build { .. } | NavCall::Point { .. } | NavCall::Check { .. } => PostFilter::None,
+        };
+        let mut out = self.nav_call(call, w, tick);
+        if out.is_error || matches!(post, PostFilter::None) {
+            return out;
+        }
+        let item_ok = |j: &Json| -> bool {
+            j.get("path")
+                .or_else(|| j.get("entity"))
+                .and_then(Json::as_str)
+                .is_some_and(|p| authority::path_in_world_scopes(scopes, p))
+        };
+        for c in &mut out.content {
+            if let specula_protocol::Content::Text(t) = c {
+                if let Ok(mut v) = Json::parse(t) {
+                    match post {
+                        PostFilter::Info => {
+                            if let Some(Json::Arr(list)) = v.get("agent_list").cloned() {
+                                let kept: Vec<Json> = list.into_iter().filter(item_ok).collect();
+                                v.set("agent_list", Json::Arr(kept));
+                            }
+                            if let Some(Json::Arr(list)) = v.get("problem_list").cloned() {
+                                let kept: Vec<Json> = list.into_iter().filter(item_ok).collect();
+                                v.set("problem_list", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::StatusList => {
+                            if let Some(Json::Arr(minds)) = v.get("minds").cloned() {
+                                let kept: Vec<Json> = minds.into_iter().filter(item_ok).collect();
+                                v.set("total", Json::from(kept.len()));
+                                v.set("minds", Json::Arr(kept));
+                            }
+                        }
+                        PostFilter::None => {}
+                    }
+                    *t = v.to_string();
+                }
+            }
+        }
+        out
+    }
+
+    /// Enforces `world_scopes` on `elementa_info` (rejecting out-of-scope `id` queries and
+    /// filtering returned entity lists and `problems_first` to in-scope paths).
+    #[cfg(feature = "agent")]
+    fn scoped_elementa_call(
+        &mut self,
+        call: elementa_tools::ElementaCall,
+        w: Writer,
+        session: &SessionInfo,
+        scopes: &[String],
+    ) -> ToolOutput {
+        if scopes.is_empty() {
+            return self.elementa_call(call, w, session);
+        }
+        let filter_list = match &call {
+            elementa_tools::ElementaCall::Info { id: Some(id), .. } => {
+                if let Err(e) = self.check_entity_key_scope(scopes, &world::EntityKey::Id(*id), "elementa_info") {
+                    return world_error(&e);
+                }
+                false
+            }
+            elementa_tools::ElementaCall::Info { id: None, .. } => true,
+            _ => false,
+        };
+        let mut out = self.elementa_call(call, w, session);
+        if out.is_error || !filter_list {
+            return out;
+        }
+        let item_ok = |j: &Json| -> bool {
+            j.get("entity")
+                .or_else(|| j.get("path"))
+                .and_then(Json::as_str)
+                .is_some_and(|p| authority::path_in_world_scopes(scopes, p))
+        };
+        for c in &mut out.content {
+            if let specula_protocol::Content::Text(t) = c {
+                if let Ok(mut v) = Json::parse(t) {
+                    if let Some(Json::Arr(probs)) = v.get("problems_first").cloned() {
+                        let kept: Vec<Json> = probs.into_iter().filter(item_ok).collect();
+                        v.set("problems_first", Json::Arr(kept));
+                    }
+                    if let Some(mut list) = v.get("list").cloned() {
+                        if let Some(Json::Arr(items)) = list.get("items").cloned() {
+                            let kept: Vec<Json> = items.into_iter().filter(item_ok).collect();
+                            list.set("items", Json::Arr(kept));
+                            v.set("list", list);
+                        }
+                    }
+                    *t = v.to_string();
+                }
+            }
+        }
+        out
     }
 
     #[cfg(feature = "agent")]
@@ -5857,15 +6388,23 @@ impl Engine {
         if scopes.is_empty() {
             return self.swarm.journal().changes_text(q);
         }
+        let journal = self.swarm.journal();
         let mut cur = q.clone();
         let mut collected: Vec<Json> = Vec::new();
         let mut next_token = q.since.token();
         let mut gap = false;
-        let mut last_id = self.swarm.journal().last_seq();
+        let mut last_id = journal.last_seq();
         let mut more = false;
         let want = q.limit.max(1);
+        let change_matches_prefix = |c: &world::Change, prefix: &str| -> bool {
+            let prev = match c {
+                world::Change::Set { prev_path: Some(p), .. } => Some(p.as_str()),
+                _ => None,
+            };
+            journal::path_under(c.path(), prefix) || prev.is_some_and(|p| journal::path_under(p, prefix))
+        };
         for _ in 0..64 {
-            let page = self.swarm.journal().changes(&cur);
+            let page = journal.changes(&cur);
             if page.get("gap").and_then(Json::as_bool) == Some(true) {
                 gap = true;
             }
@@ -5874,8 +6413,26 @@ impl Engine {
             }
             let page_next = page.get("next").and_then(Json::as_str).unwrap_or("").to_owned();
             let page_more = page.get("more").and_then(Json::as_bool).unwrap_or(false);
+            let mut at = cur.since;
+            let mut hit_limit = false;
             if let Some(Json::Arr(items)) = page.get("changes") {
                 for item in items {
+                    if let Some(seq) = item.get("seq").and_then(Json::as_u64) {
+                        if seq > at.seq {
+                            at = journal::Cursor { seq, index: 0 };
+                        }
+                        if let Some(entry) = journal.get(seq) {
+                            if let Some(prefix) = cur.path_prefix.as_deref() {
+                                while let Some(c) = entry.changes.get(at.index) {
+                                    if change_matches_prefix(c, prefix) {
+                                        break;
+                                    }
+                                    at.index += 1;
+                                }
+                            }
+                        }
+                    }
+                    let item_cursor = at;
                     let path_ok = item
                         .get("path")
                         .and_then(Json::as_str)
@@ -5887,19 +6444,40 @@ impl Engine {
                     if path_ok && prev_ok {
                         if collected.len() == want {
                             more = true;
+                            next_token = item_cursor.token();
+                            hit_limit = true;
                             break;
                         }
                         collected.push(item.clone());
                     }
+                    if let Some(entry) = journal.get(at.seq) {
+                        if at.index + 1 < entry.changes.len() {
+                            at.index += 1;
+                        } else {
+                            at = journal::Cursor { seq: at.seq + 1, index: 0 };
+                        }
+                    } else {
+                        at.index += 1;
+                    }
                 }
             }
+            if hit_limit {
+                break;
+            }
             next_token = page_next.clone();
-            if more || !page_more {
+            if !page_more {
+                more = false;
                 break;
             }
             match journal::Cursor::parse(&page_next) {
-                Some(c) if c != cur.since => cur.since = c,
-                _ => break,
+                Some(c) if c != cur.since => {
+                    cur.since = c;
+                    more = true;
+                }
+                _ => {
+                    more = false;
+                    break;
+                }
             }
         }
         Json::obj([
@@ -5978,8 +6556,14 @@ impl Engine {
                 }
             }
             match page_next {
-                Some(b) if cur.before != Some(b) => cur.before = Some(b),
-                _ => break,
+                Some(b) if cur.before != Some(b) => {
+                    cur.before = Some(b);
+                    next_cursor = Some(b);
+                }
+                _ => {
+                    next_cursor = None;
+                    break;
+                }
             }
         }
         Json::obj([
@@ -6757,10 +7341,19 @@ mod tests {
         let base = std::env::temp_dir().join(format!("specula-tok-root-{}", std::process::id()));
         let proj = base.join("proj");
         let assets = proj.join("assets");
+        let worlds = base.join("worlds");
+        let saves = base.join("saves");
+        let captures = base.join("captures");
         let outside = base.join("operator-secrets");
-        assert!(check_tokens_outside_roots(&proj.join("tokens.json"), Some(&proj), &assets).is_err());
-        assert!(check_tokens_outside_roots(&assets.join("tokens.json"), Some(&proj), &assets).is_err());
-        assert!(check_tokens_outside_roots(&outside.join("tokens.json"), Some(&proj), &assets).is_ok());
+        assert!(check_tokens_outside_roots(&proj.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        assert!(check_tokens_outside_roots(&assets.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        assert!(check_tokens_outside_roots(&worlds.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        assert!(check_tokens_outside_roots(&saves.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        assert!(check_tokens_outside_roots(&captures.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        if let Ok(cwd) = std::env::current_dir() {
+            assert!(check_tokens_outside_roots(&cwd.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        }
+        assert!(check_tokens_outside_roots(&outside.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_ok());
     }
 
     #[test]
@@ -6914,6 +7507,28 @@ mod tests {
         let hist_str = hist.to_string();
         assert!(!hist_str.contains("aaa_out") && !hist_str.contains("secret_"), "{hist_str}");
         assert!(hist_str.contains("/courtyard"), "{hist_str}");
+
+        // 6. R2-H5: scoped_changes with limit=1 mid-page resumes at exact next item (zero drops).
+        let mut cursor = journal::Cursor { seq: 1, index: 0 };
+        let mut seen_paths = Vec::new();
+        for _ in 0..16 {
+            let txt = e.scoped_changes(
+                &journal::ChangesQuery { since: cursor, path_prefix: None, game: false, limit: 1 },
+                &scopes,
+            );
+            let page = Json::parse(&txt).unwrap();
+            let items = page.get("changes").and_then(Json::as_array).unwrap();
+            for it in items {
+                seen_paths.push(it.get("path").and_then(Json::as_str).unwrap().to_owned());
+            }
+            let more = page.get("more").and_then(Json::as_bool).unwrap();
+            let next = page.get("next").and_then(Json::as_str).unwrap();
+            if !more {
+                break;
+            }
+            cursor = journal::Cursor::parse(next).unwrap();
+        }
+        assert_eq!(seen_paths, vec!["/courtyard", "/courtyard/pillar_0", "/courtyard/pillar_1"]);
     }
 
     #[test]

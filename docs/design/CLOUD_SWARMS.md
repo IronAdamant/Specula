@@ -72,9 +72,9 @@ the engine could protect.
 public (logs, the security monitor, the journal); the secret never appears again.
 
 ```
-specula token new --name ann --role builder --tools world,sight,models --expires 8h
-specula token list
-specula token revoke <id>
+specula token new --tokens ../tokens.json --name ann --role agent --tools world,sight,model --expires-days 1
+specula token list --tokens ../tokens.json
+specula token revoke --tokens ../tokens.json --id <id>
 ```
 
 **What the engine keeps** is a tokens file the operator names (`--tokens FILE`), holding each token's id, the
@@ -90,7 +90,7 @@ and rereads the file when it changes (so a revoke takes effect without a restart
 | `role` | builder, reviewer, lead or owner: the authority grant, bound to this token (not to whoever says a name first) |
 | `tools` | the ceiling of its tool list (families from `toolscope`); the lead's `tools_scope` can only narrow it |
 | `capabilities` | the dangerous things, each off unless named: `native` (module code), `window` (the human's keyboard, screens and input), `source` (module source files), `disk` (prune) |
-| `world` | optional: the subtrees and regions it may write (enforced as standing claims) |
+| `world_scopes` | optional: the entity path prefixes (e.g. `/courtyard`) it may touch, enforced structurally by `write_policy` on every mutation/undo and filtered on scoped reads |
 | `rate` | its rate class (section 3) |
 | `expires` | required for remote tokens; at most 30 days |
 | `sessions` | how many sessions it may hold at once (default 2) |

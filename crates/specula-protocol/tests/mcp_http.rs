@@ -1583,3 +1583,329 @@ fn token_switching_on_keep_alive_socket_is_rejected_before_execution() {
 
     server.shutdown();
 }
+
+// ── Adversarial Review Round #2 regression tests (R2-C3, R2-C5, R2-M4, R2-L1) ─
+
+/// R2-C3: Hot-reloading a token's `granted_role` (live role downgrade) or `bound_name` on an
+/// active session MUST refresh `SessionInfo::auth` smoothly (200, NO 403), allow `DELETE /mcp`
+/// for the token owner, and NEVER brick `max_sessions`.
+#[test]
+fn live_role_downgrade_refreshes_session_without_403_or_bricking_max_sessions() {
+    use std::sync::Mutex;
+
+    struct LivePolicyAuth {
+        role: Mutex<Option<String>>,
+        bound_name: Mutex<Option<String>>,
+    }
+    impl Authenticator for LivePolicyAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            if authorization == Some("Bearer live-tok") {
+                Ok(SessionAuth {
+                    token_id: Some("tok-live-1".into()),
+                    granted_role: self.role.lock().unwrap().clone(),
+                    bound_name: self.bound_name.lock().unwrap().clone(),
+                    remote: true,
+                    max_sessions: Some(1),
+                    ..Default::default()
+                })
+            } else {
+                Err(AuthError::unauthorized("unauthorized"))
+            }
+        }
+    }
+
+    struct RoleEcho;
+    impl ToolHandler for RoleEcho {
+        fn tools(&self) -> Vec<ToolDef> {
+            vec![ToolDef {
+                name: "role_info".into(),
+                description: "Reports current verified SessionAuth role and bound_name".into(),
+                input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj::<&str>([]))]),
+            }]
+        }
+        fn call(&self, session: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            ToolOutput::text(
+                Json::obj([
+                    ("token_id", session.auth.token_id.as_deref().map_or(Json::Null, Json::from)),
+                    ("granted_role", session.auth.granted_role.as_deref().map_or(Json::Null, Json::from)),
+                    ("bound_name", session.auth.bound_name.as_deref().map_or(Json::Null, Json::from)),
+                ])
+                .to_string(),
+            )
+        }
+    }
+
+    let auth = Arc::new(LivePolicyAuth {
+        role: Mutex::new(Some("lead".into())),
+        bound_name: Mutex::new(Some("lee".into())),
+    });
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "r2-c3-test".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(auth.clone()),
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(RoleEcho)).expect("server starts");
+    let addr = server.local_addr();
+    let mut c = Client::connect(addr);
+    let base = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+        ("Authorization", "Bearer live-tok"),
+    ];
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"a","version":"1"}}}"#;
+    let role_call = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"role_info","arguments":{}}}"#;
+
+    let r_init = c.request("POST", &base, init);
+    assert_eq!(r_init.status, 200);
+    let sid = r_init.header("Mcp-Session-Id").expect("session id").to_owned();
+
+    // Confirm max_sessions = 1 is enforced while the session is open.
+    let capped = c.request("POST", &base, init);
+    assert_eq!(capped.status, 429);
+
+    // Before downgrade: role is "lead", bound_name is "lee".
+    let r1 = c.request("POST", &[base[0], base[1], base[2], ("Mcp-Session-Id", &sid)], role_call);
+    assert_eq!(r1.status, 200);
+    let t1 = r1.json().get("result").unwrap().get("content").unwrap().as_array().unwrap()[0]
+        .get("text")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let j1 = Json::parse(&t1).unwrap();
+    assert_eq!(j1.get("granted_role").and_then(Json::as_str), Some("lead"));
+    assert_eq!(j1.get("bound_name").and_then(Json::as_str), Some("lee"));
+
+    // Hot-reload live role downgrade (`lead` -> `None`) and `bound_name` update (`lee` -> `lee_v2`).
+    *auth.role.lock().unwrap() = None;
+    *auth.bound_name.lock().unwrap() = Some("lee_v2".into());
+
+    // Active session MUST continue working (200, NO 403!) and immediately reflect the downgraded role!
+    let r2 = c.request("POST", &[base[0], base[1], base[2], ("Mcp-Session-Id", &sid)], role_call);
+    assert_eq!(r2.status, 200, "live role downgrade must not return 403: {:?}", String::from_utf8_lossy(&r2.body));
+    let t2 = r2.json().get("result").unwrap().get("content").unwrap().as_array().unwrap()[0]
+        .get("text")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let j2 = Json::parse(&t2).unwrap();
+    assert_eq!(j2.get("token_id").and_then(Json::as_str), Some("tok-live-1"));
+    assert_eq!(j2.get("granted_role"), Some(&Json::Null));
+    assert_eq!(j2.get("bound_name").and_then(Json::as_str), Some("lee_v2"));
+
+    // Server session snapshot ALSO reflects the downgraded role.
+    let live = server.sessions();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].auth.granted_role, None);
+    assert_eq!(live[0].auth.bound_name.as_deref(), Some("lee_v2"));
+
+    // DELETE /mcp MUST succeed (200) for the token owner after role downgrade.
+    let del = c.request("DELETE", &[("Authorization", "Bearer live-tok"), ("Mcp-Session-Id", &sid)], b"");
+    assert_eq!(del.status, 200, "DELETE must succeed after role downgrade");
+    assert!(server.all_sessions().is_empty());
+
+    // And max_sessions = 1 is NOT bricked: a fresh initialize succeeds cleanly.
+    let r_reinit = c.request("POST", &base, init);
+    assert_eq!(r_reinit.status, 200, "max_sessions slot must be free after DELETE");
+
+    server.shutdown();
+}
+
+/// R2-L1: Out-of-range and zero/leading-zero ports in `Origin` (e.g. `:99999`, `:00000`) MUST be
+/// rejected with bare `403`.
+#[test]
+fn origin_rejects_invalid_and_zero_ports() {
+    let server = start();
+    let addr = server.local_addr();
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
+
+    for bad_origin in [
+        "http://localhost:99999",
+        "http://localhost:00000",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://localhost:080",
+        "http://localhost:+80",
+        "https://127.0.0.1:99999",
+        "http://[::1]:00000",
+    ] {
+        let mut c = Client::connect(addr);
+        let resp = c.request("POST", &[("Origin", bad_origin)], init.as_bytes());
+        assert_eq!(resp.status, 403, "expected 403 for invalid Origin {bad_origin:?}");
+        assert!(resp.body.is_empty(), "expected bare 403 for {bad_origin:?}");
+        assert!(c.is_closed());
+    }
+
+    let mut c = Client::connect(addr);
+    let ok = c.request("POST", &[("Origin", "http://localhost:65535")], init.as_bytes());
+    assert_eq!(ok.status, 200);
+
+    server.shutdown();
+}
+
+/// R2-M4: Whenever a custom `Authenticator` is configured (even with `require_auth_before_route:
+/// false`), pre-body auth runs on ALL methods and paths so unauthenticated callers cannot trigger
+/// `100 Continue` or buffer 16 MiB before getting `401`.
+#[test]
+fn custom_authenticator_enforces_pre_body_auth_on_all_routes() {
+    struct CustomAuth;
+    impl Authenticator for CustomAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            if authorization == Some("Bearer ok") {
+                Ok(SessionAuth { token_id: Some("tok-1".into()), ..Default::default() })
+            } else {
+                Err(AuthError::unauthorized("missing or invalid token"))
+            }
+        }
+    }
+
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "r2-m4-test".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(CustomAuth)),
+        require_auth_before_route: false,
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("server starts");
+    let addr = server.local_addr();
+
+    // Unauthenticated POST to a non-/mcp route declaring 10 MiB + Expect: 100-continue (body NEVER
+    // sent!): MUST immediately get 401 before waiting for body bytes or answering 100/404.
+    let mut c = Client::connect(addr);
+    c.write(
+        b"POST /not-the-mcp-route HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 10000000\r\n\r\n",
+    );
+    let resp = c.read_response();
+    assert_eq!(resp.status, 401, "expected pre-body 401, got {:?}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(resp.header("WWW-Authenticate"), Some("Bearer"));
+    assert!(c.is_closed());
+
+    // Unauthenticated GET to unknown route also returns 401 pre-body.
+    let mut c2 = Client::connect(addr);
+    c2.write(b"GET /anything HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert_eq!(c2.read_response().status, 401);
+
+    server.shutdown();
+}
+
+/// R2-C5 (integration): A remote SChannel TLS peer that trickles 1 raw byte every 50ms of an
+/// incomplete TLS record post-handshake MUST be cut off promptly when `kill_remote_sessions()`
+/// or `server.shutdown()` fires (never stuck inside SChannel's `DecryptMessage` loop).
+#[cfg(windows)]
+#[test]
+fn schannel_trickled_tls_record_is_interrupted_promptly_on_kill_and_shutdown() {
+    use specula_sys::tls::{ServerCertConfig, TlsClientConfig, TlsServerAcceptor, TlsStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RemoteAuth;
+    impl Authenticator for RemoteAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            if authorization == Some("Bearer remote-tls") {
+                Ok(SessionAuth { token_id: Some("tok-rtls".into()), remote: true, ..Default::default() })
+            } else {
+                Err(AuthError::unauthorized("unauthorized"))
+            }
+        }
+    }
+
+    let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+        common_name: "localhost".into(),
+    })
+    .expect("create ephemeral SChannel TLS acceptor");
+
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "r2-c5-tls".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(RemoteAuth)),
+        tls: Some(acceptor),
+        require_auth_before_route: true,
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("TLS server starts");
+    let addr = server.local_addr();
+
+    let tcp = TcpStream::connect(addr).expect("tcp connect");
+    let mut raw_writer = tcp.try_clone().expect("clone tcp");
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    tcp.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut tls = TlsStream::connect_client(
+        tcp,
+        &TlsClientConfig {
+            server_name: Some("localhost".into()),
+            accept_invalid_certs_for_test: true,
+        },
+    )
+    .expect("client TLS handshake");
+
+    // Authenticate once over TLS so this connection is bound as remote, then start trickling an
+    // incomplete 16 KiB TLS application-data record at 1 byte / 50ms.
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"slow","version":"1"}}}"#;
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer remote-tls\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        init.len()
+    );
+    tls.write_all(req.as_bytes()).unwrap();
+    tls.write_all(init).unwrap();
+    tls.flush().unwrap();
+    let mut reader = BufReader::new(tls);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    assert!(status_line.contains("200"), "unexpected init status: {status_line:?}");
+    let mut content_len = 0usize;
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).unwrap();
+        let trimmed = h.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap();
+            }
+        }
+    }
+    let mut body = vec![0u8; content_len];
+    reader.read_exact(&mut body).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_trickle = Arc::clone(&stop);
+    let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+    let trickle = std::thread::spawn(move || {
+        let hdr = [0x17u8, 0x03, 0x03, 0x40, 0x00];
+        for i in 0..400usize {
+            if stop_trickle.load(Ordering::SeqCst) {
+                return false;
+            }
+            let b = hdr.get(i).copied().unwrap_or(0);
+            if raw_writer.write_all(&[b]).is_err() {
+                return false;
+            }
+            if i == 4 {
+                let _ = sent_tx.send(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    });
+
+    // Wait deterministically for the 5-byte TLS record header to enter `SchannelStream::read`.
+    let _ = sent_rx.recv_timeout(Duration::from_secs(5));
+    let t = Instant::now();
+    let evicted = server.kill_remote_sessions();
+    assert_eq!(evicted, 1);
+    server.shutdown();
+    let elapsed = t.elapsed();
+    stop.store(true, Ordering::SeqCst);
+    let ran_out = trickle.join().unwrap();
+    assert!(!ran_out, "trickled TLS peer must be terminated immediately rather than hanging");
+    assert!(
+        elapsed < specula_core::speed_budget(Duration::from_secs(3)),
+        "kill + shutdown of trickled TLS peer took {elapsed:?}"
+    );
+}

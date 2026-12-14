@@ -19,7 +19,6 @@ use specula_sdk::Value;
 use specula_sys::sandbox::{IsolationLevel, SandboxConfig, SandboxedChild};
 use specula_wasm::{WasmConfig, WasmHandler, WasmModule, PAGE_SIZE};
 use std::fmt;
-use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,6 +180,9 @@ pub mod ipc {
     pub const TAG_READY: u8 = 7;
     /// Child -> Host: `[code_len: u32 LE][code_utf8][message_utf8]` when module init failed.
     pub const TAG_INIT_ERR: u8 = 8;
+    /// Child -> Host: empty payload emitted immediately on worker startup before parsing args or
+    /// touching any untrusted module binary, proving the OS launched the worker under this tier.
+    pub const TAG_BOOT: u8 = 9;
 
     /// One framed binary IPC packet: `[tag: u8][len: u32 LE][payload: len bytes]`.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -420,7 +422,7 @@ impl fmt::Debug for WasmSandboxHost {
 impl WasmSandboxHost {
     /// Loads, validates, and instantiates a `.wasm` code mod under `limits`.
     pub fn from_bytes(bytes: &[u8], limits: SandboxLimits) -> Result<WasmSandboxHost, SandboxError> {
-        let max_memory_pages = ((limits.max_memory_bytes / PAGE_SIZE) as u32).clamp(1, 256);
+        let max_memory_pages = (limits.max_memory_bytes / PAGE_SIZE).clamp(1, 256) as u32;
         let cfg = WasmConfig {
             max_memory_pages,
             max_call_depth: 256,
@@ -566,15 +568,20 @@ pub fn locate_mod_host_exe() -> Option<PathBuf> {
     None
 }
 
+type WriteRequest = (u8, Vec<u8>, mpsc::SyncSender<Result<(), String>>);
+
 /// Out-of-process OS-sandboxed host running `specula-mod-host` under [`SandboxedChild`].
 ///
 /// Any timeout, crash, OOM kill, or IPC protocol violation immediately terminates the entire OS
 /// `JobObject` and permanently quarantines this host so the engine/player survives untouched.
 pub struct OsProcessSandboxHost {
     child: SandboxedChild,
-    stdin: Option<std::fs::File>,
+    write_tx: Option<mpsc::SyncSender<WriteRequest>>,
+    writer: Option<JoinHandle<()>>,
+    writer_done: Option<Receiver<()>>,
     rx: Option<Receiver<Result<ipc::Frame, ipc::FrameError>>>,
     reader: Option<JoinHandle<()>>,
+    reader_done: Option<Receiver<()>>,
     limits: SandboxLimits,
     max_requests: u64,
     quarantined: bool,
@@ -758,37 +765,12 @@ impl OsProcessSandboxHost {
         })?;
         let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
         let rand_hex = random_hex_16()?;
-        let unique_dir = staging_dir.join(format!("mod-{}-{seq}-{rand_hex}", std::process::id()));
-        match std::fs::symlink_metadata(&unique_dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => {
-                return Err(SandboxError::new(
-                    "stage_failed",
-                    format!("unique staging folder {} already exists", unique_dir.display()),
-                ));
-            }
-        }
-        disk::make_dir(DiskKind::Modules, &unique_dir).map_err(|e| {
-            SandboxError::new(
-                "stage_failed",
-                format!("cannot create unique native mod folder {}: {e}", unique_dir.display()),
-            )
-        })?;
-        let dir_meta = std::fs::symlink_metadata(&unique_dir).map_err(|e| {
-            SandboxError::new(
-                "stage_failed",
-                format!("cannot verify unique staging folder {}: {e}", unique_dir.display()),
-            )
-        })?;
-        if is_reparse_or_symlink(&dir_meta) || !dir_meta.is_dir() {
-            return Err(SandboxError::new(
-                "stage_failed",
-                format!("unique staging folder {} is not a real directory", unique_dir.display()),
-            ));
-        }
-
         let ext = if cfg!(windows) { "dll" } else { "so" };
-        let staged = unique_dir.join(format!("{}.{ext}", sanitize_mod_stem(mod_id)));
+        let staged = staging_dir.join(format!(
+            "{}-{}-{seq}-{rand_hex}.{ext}",
+            sanitize_mod_stem(mod_id),
+            std::process::id()
+        ));
         match std::fs::symlink_metadata(&staged) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             _ => {
@@ -901,37 +883,123 @@ impl OsProcessSandboxHost {
         // a pipe buffer and deadlock the child.
         drop(child.take_stderr());
 
-        let (tx, rx) = mpsc::sync_channel::<Result<ipc::Frame, ipc::FrameError>>(8);
-        let reader = std::thread::Builder::new()
-            .name("specula-mod-ipc".to_owned())
-            .spawn(move || loop {
-                let res = ipc::read_frame(&mut stdout, MAX_FRAME_BYTES);
-                let stop = res.is_err();
-                if tx.send(res).is_err() || stop {
-                    break;
+        let (write_tx, write_rx) = mpsc::sync_channel::<WriteRequest>(1);
+        let (writer_done_tx, writer_done_rx) = mpsc::sync_channel::<()>(0);
+        let writer = std::thread::Builder::new()
+            .name("specula-mod-ipc-w".to_owned())
+            .spawn(move || {
+                let _done = writer_done_tx;
+                let mut stdin = stdin;
+                while let Ok((tag, payload, ack)) = write_rx.recv() {
+                    let res = ipc::write_frame(&mut stdin, tag, &payload).map_err(|e| e.to_string());
+                    let failed = res.is_err();
+                    let _ = ack.send(res);
+                    if failed {
+                        break;
+                    }
                 }
             })
             .map_err(|e| {
                 let _ = child.kill();
-                (SandboxError::new("thread_failed", format!("cannot spawn IPC reader thread: {e}")), false)
+                let _ = child.wait();
+                (SandboxError::new("thread_failed", format!("cannot spawn IPC writer thread: {e}")), false)
             })?;
+
+        let (tx, rx) = mpsc::sync_channel::<Result<ipc::Frame, ipc::FrameError>>(8);
+        let (reader_done_tx, reader_done_rx) = mpsc::sync_channel::<()>(0);
+        let reader = match std::thread::Builder::new()
+            .name("specula-mod-ipc".to_owned())
+            .spawn(move || {
+                let _done = reader_done_tx;
+                loop {
+                    let res = ipc::read_frame(&mut stdout, MAX_FRAME_BYTES);
+                    let stop = res.is_err();
+                    if tx.send(res).is_err() || stop {
+                        break;
+                    }
+                }
+            }) {
+            Ok(h) => h,
+            Err(e) => {
+                drop(write_tx);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                return Err((
+                    SandboxError::new("thread_failed", format!("cannot spawn IPC reader thread: {e}")),
+                    false,
+                ));
+            }
+        };
 
         let mut host = OsProcessSandboxHost {
             child,
-            stdin: Some(stdin),
+            write_tx: Some(write_tx),
+            writer: Some(writer),
+            writer_done: Some(writer_done_rx),
             rx: Some(rx),
             reader: Some(reader),
+            reader_done: Some(reader_done_rx),
             limits,
             max_requests: DEFAULT_MAX_REQUESTS,
             quarantined: false,
             staged_file,
         };
 
-        let handshake_timeout = limits.call_timeout.max(STARTUP_HANDSHAKE_FLOOR);
-        let handshake = match host.rx.as_ref() {
-            Some(rx) => rx.recv_timeout(handshake_timeout),
-            None => Err(RecvTimeoutError::Disconnected),
-        };
+        let handshake_deadline = Instant::now() + limits.call_timeout.max(STARTUP_HANDSHAKE_FLOOR);
+
+        // Phase 1: wait for TAG_BOOT emitted at the very top of specula-mod-host::main() before
+        // any untrusted DLL is touched. ONLY an EOF/disconnect BEFORE TAG_BOOT may fall back from
+        // AppContainer to RestrictedLowIl (indicating OS loader ACL failure on the worker binary).
+        let boot = host.recv_frame_or_exit(handshake_deadline);
+        match boot {
+            Ok(Ok(frame)) if frame.tag == ipc::TAG_BOOT => {}
+            Ok(Ok(other)) => {
+                host.kill_and_reap();
+                return Err((
+                    SandboxError::new(
+                        "protocol_error",
+                        format!("expected startup TAG_BOOT from specula-mod-host, got tag {}", other.tag),
+                    ),
+                    false,
+                ));
+            }
+            Ok(Err(ipc::FrameError::Eof)) | Err(RecvTimeoutError::Disconnected) => {
+                let was_appcontainer = host.child.isolation() == IsolationLevel::AppContainer;
+                host.kill_and_reap();
+                return Err((
+                    SandboxError::new(
+                        "crashed",
+                        "specula-mod-host exited before emitting startup TAG_BOOT",
+                    ),
+                    was_appcontainer,
+                ));
+            }
+            Ok(Err(ipc::FrameError::TooLarge { len, max })) => {
+                host.kill_and_reap();
+                return Err((
+                    SandboxError::new(
+                        "protocol_error",
+                        format!("startup IPC frame too large ({len} bytes, max {max})"),
+                    ),
+                    false,
+                ));
+            }
+            Ok(Err(ipc::FrameError::Io(e))) => {
+                host.kill_and_reap();
+                return Err((SandboxError::new("crashed", format!("startup IPC read error: {e}")), false));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                host.kill_and_reap();
+                return Err((
+                    SandboxError::new("timeout", "specula-mod-host timed out before startup TAG_BOOT"),
+                    false,
+                ));
+            }
+        }
+
+        // Phase 2: TAG_BOOT succeeded — NEVER downgrade to RestrictedLowIl on any subsequent fault.
+        let handshake = host.recv_frame_or_exit(handshake_deadline);
         match handshake {
             Ok(Ok(frame)) if frame.tag == ipc::TAG_READY => Ok(host),
             Ok(Ok(frame)) if frame.tag == ipc::TAG_INIT_ERR => {
@@ -951,14 +1019,13 @@ impl OsProcessSandboxHost {
                 ))
             }
             Ok(Err(ipc::FrameError::Eof)) | Err(RecvTimeoutError::Disconnected) => {
-                let was_appcontainer = host.child.isolation() == IsolationLevel::AppContainer;
                 host.kill_and_reap();
                 Err((
                     SandboxError::new(
                         "crashed",
-                        "specula-mod-host exited before completing startup handshake",
+                        "specula-mod-host exited after TAG_BOOT before completing startup handshake",
                     ),
-                    was_appcontainer,
+                    false,
                 ))
             }
             Ok(Err(ipc::FrameError::TooLarge { len, max })) => {
@@ -999,28 +1066,123 @@ impl OsProcessSandboxHost {
         self.kill_and_reap();
     }
 
-    fn kill_and_reap(&mut self) {
-        self.stdin = None;
-        // Drop the receiver BEFORE joining the reader thread so a thread blocked in
-        // `sync_channel::SyncSender::send` from a stdout-flooding child unblocks immediately.
-        self.rx = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(handle) = self.reader.take() {
-            let _ = handle.join();
+    fn recv_frame_or_exit(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Result<ipc::Frame, ipc::FrameError>, RecvTimeoutError> {
+        const POLL_SLICE: Duration = Duration::from_millis(25);
+        const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(100);
+        loop {
+            let now = Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            let wait = remaining.min(POLL_SLICE);
+            let res = match self.rx.as_ref() {
+                Some(rx) => rx.recv_timeout(wait),
+                None => return Err(RecvTimeoutError::Disconnected),
+            };
+            match res {
+                Ok(frame_res) => return Ok(frame_res),
+                Err(RecvTimeoutError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+                Err(RecvTimeoutError::Timeout) => {
+                    // If the worker process has already exited (crash/abort) while an unrelated
+                    // sibling process in the host transiently inherited a pipe handle, detect the
+                    // exit promptly after a brief drain grace for any already-buffered final frame.
+                    if matches!(self.child.try_wait(), Ok(Some(_))) {
+                        let drain = deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(EXIT_DRAIN_GRACE);
+                        if let Some(rx) = self.rx.as_ref() {
+                            match rx.recv_timeout(drain) {
+                                Ok(frame_res) => return Ok(frame_res),
+                                Err(RecvTimeoutError::Disconnected) => {
+                                    return Err(RecvTimeoutError::Disconnected);
+                                }
+                                Err(RecvTimeoutError::Timeout) => {}
+                            }
+                        }
+                        return Ok(Err(ipc::FrameError::Eof));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(RecvTimeoutError::Timeout);
+                    }
+                }
+            }
         }
     }
 
-    fn write_to_child(&mut self, tag: u8, payload: &[u8]) -> Result<(), SandboxError> {
-        let Some(stdin) = self.stdin.as_mut() else {
+    fn kill_and_reap(&mut self) {
+        const JOIN_GRACE: Duration = Duration::from_millis(250);
+        // Drop channels BEFORE killing/joining so an idle writer exits and a reader blocked in
+        // `sync_channel::SyncSender::send` from a stdout-flooding child unblocks immediately.
+        self.write_tx = None;
+        self.rx = None;
+        // Terminate the JobObject immediately so any writer thread blocked in `WriteFile` on a
+        // full 4 KiB stdin pipe (or reader blocked in `ReadFile`) unblocks with BrokenPipe/EOF.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = self.writer.take() {
+            let exited = self
+                .writer_done
+                .take()
+                .is_none_or(|done| !matches!(done.recv_timeout(JOIN_GRACE), Err(RecvTimeoutError::Timeout)));
+            if exited {
+                let _ = handle.join();
+            }
+        }
+        if let Some(handle) = self.reader.take() {
+            let exited = self
+                .reader_done
+                .take()
+                .is_none_or(|done| !matches!(done.recv_timeout(JOIN_GRACE), Err(RecvTimeoutError::Timeout)));
+            if exited {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn write_to_child(&mut self, tag: u8, payload: Vec<u8>, deadline: Instant) -> Result<(), SandboxError> {
+        let now = Instant::now();
+        if now >= deadline {
+            self.quarantine();
+            return Err(SandboxError::new(
+                "timeout",
+                format!(
+                    "native mod exceeded call timeout ({} ms) while writing IPC frame; worker job terminated and quarantined",
+                    self.limits.call_timeout.as_millis()
+                ),
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let Some(tx) = self.write_tx.as_ref() else {
             self.quarantine();
             return Err(SandboxError::new("crashed", "sandbox worker stdin pipe is closed"));
         };
-        if let Err(e) = ipc::write_frame(stdin, tag, payload) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if tx.try_send((tag, payload, ack_tx)).is_err() {
             self.quarantine();
-            return Err(SandboxError::new("crashed", format!("failed writing IPC frame to worker: {e}")));
+            return Err(SandboxError::new("crashed", "sandbox worker stdin IPC writer is unavailable"));
         }
-        Ok(())
+        match ack_rx.recv_timeout(remaining) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(msg)) => {
+                self.quarantine();
+                Err(SandboxError::new("crashed", format!("failed writing IPC frame to worker: {msg}")))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.quarantine();
+                Err(SandboxError::new(
+                    "timeout",
+                    format!(
+                        "native mod exceeded call timeout ({} ms) while writing IPC frame; worker job terminated and quarantined",
+                        self.limits.call_timeout.as_millis()
+                    ),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.quarantine();
+                Err(SandboxError::new("crashed", "sandbox worker stdin IPC writer disconnected"))
+            }
+        }
     }
 }
 
@@ -1049,9 +1211,9 @@ impl SandboxHost for OsProcessSandboxHost {
                 format!("call payload {} bytes exceeds IPC limit {MAX_FRAME_BYTES}", call_payload.len()),
             ));
         }
-        self.write_to_child(ipc::TAG_CALL, &call_payload)?;
-
         let deadline = Instant::now() + self.limits.call_timeout;
+        self.write_to_child(ipc::TAG_CALL, call_payload, deadline)?;
+
         let mut host_requests: u64 = 0;
 
         loop {
@@ -1066,11 +1228,7 @@ impl SandboxHost for OsProcessSandboxHost {
                     ),
                 ));
             }
-            let remaining = deadline.saturating_duration_since(now);
-            let recv_res = match self.rx.as_ref() {
-                Some(rx) => rx.recv_timeout(remaining),
-                None => Err(RecvTimeoutError::Disconnected),
-            };
+            let recv_res = self.recv_frame_or_exit(deadline);
             let frame = match recv_res {
                 Ok(Ok(f)) => f,
                 Err(RecvTimeoutError::Timeout) => {
@@ -1149,13 +1307,13 @@ impl SandboxHost for OsProcessSandboxHost {
                     let bytes = if ans.is_null() { Vec::new() } else { ans.encode() };
                     if bytes.len() > loader::MAX_REPLY_BYTES {
                         let fallback = loader::error("answer_too_large", "host answer exceeded IPC frame limit").encode();
-                        self.write_to_child(ipc::TAG_HOST_ERR, &fallback)?;
+                        self.write_to_child(ipc::TAG_HOST_ERR, fallback, deadline)?;
                     } else {
-                        self.write_to_child(tag, &bytes)?;
+                        self.write_to_child(tag, bytes, deadline)?;
                     }
                 }
                 ipc::TAG_OUTCOME => {
-                    let Some((st, worker_reqs, reply_bytes)) = ipc::decode_outcome(&frame.payload) else {
+                    let Some((st, _worker_reqs, reply_bytes)) = ipc::decode_outcome(&frame.payload) else {
                         self.quarantine();
                         return Err(SandboxError::new(
                             "protocol_error",
@@ -1170,7 +1328,7 @@ impl SandboxHost for OsProcessSandboxHost {
                                 "reply_too_big",
                                 &format!("native mod replied {} bytes; the limit is {max_reply}", reply_bytes.len()),
                             ),
-                            requests: host_requests.max(worker_reqs),
+                            requests: host_requests,
                             fp_changed: None,
                             fp_before: None,
                         });
@@ -1178,14 +1336,21 @@ impl SandboxHost for OsProcessSandboxHost {
                     let reply = if reply_bytes.is_empty() {
                         Value::Null
                     } else {
-                        Value::decode(reply_bytes).unwrap_or_else(|e| {
-                            loader::error("bad_reply", &format!("native mod reply was not a value: {e}"))
-                        })
+                        match Value::decode(reply_bytes) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                self.quarantine();
+                                return Err(SandboxError::new(
+                                    "protocol_error",
+                                    format!("native mod sent undecodable reply value: {e}; quarantined"),
+                                ));
+                            }
+                        }
                     };
                     return Ok(CallOutcome {
                         status: st,
                         reply,
-                        requests: host_requests.max(worker_reqs),
+                        requests: host_requests,
                         fp_changed: None,
                         fp_before: None,
                     });
@@ -1209,12 +1374,10 @@ impl SandboxHost for OsProcessSandboxHost {
 impl Drop for OsProcessSandboxHost {
     fn drop(&mut self) {
         if !self.quarantined {
-            if let Some(mut stdin) = self.stdin.take() {
-                let _ = ipc::write_frame(&mut stdin, ipc::TAG_SHUTDOWN, &[]);
-                let _ = stdin.flush();
-            }
-            // Give a healthy worker a brief grace window to exit on TAG_SHUTDOWN/EOF before
-            // forcefully terminating the JobObject.
+            // Never issue an unbounded blocking stdin write on the dropping thread: dropping
+            // `write_tx` signals the writer thread to close stdin so a healthy worker exits cleanly
+            // via FrameError::Eof within the brief grace window before JobObject termination.
+            self.write_tx = None;
             if let Some(rx) = self.rx.as_ref() {
                 let _ = rx.recv_timeout(Duration::from_millis(50));
             }
@@ -1586,6 +1749,22 @@ mod tests {
         assert!(out.fp_changed.is_none());
     }
 
+    #[test]
+    fn wasm_sandbox_host_clamps_huge_memory_limit_without_u32_truncation() {
+        let wasm = build_specula_test_wasm(vec![0x41, 0x00], &[]);
+        // On 64-bit targets, `(1usize << 32) * PAGE_SIZE` truncates to 0 if cast to u32 before clamp.
+        let huge = usize::MAX;
+        let host = WasmSandboxHost::from_bytes(
+            &wasm,
+            SandboxLimits {
+                max_memory_bytes: huge,
+                ..SandboxLimits::default()
+            },
+        )
+        .expect("load wasm with huge max_memory_bytes");
+        assert_eq!(host.module.config().max_memory_pages, 256);
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn os_process_sandbox_returns_unsupported_off_windows() {
@@ -1847,7 +2026,10 @@ mod tests {
                 fn request(&mut self, _req: &Value) -> Result<Value, Value> {
                     if !self.slept {
                         self.slept = true;
-                        std::thread::sleep(Duration::from_millis(180));
+                        let start = Instant::now();
+                        while start.elapsed() < Duration::from_millis(180) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
                     }
                     Ok(Value::Null)
                 }
@@ -1908,6 +2090,135 @@ mod tests {
             assert_eq!(err.code, "too_many_requests", "{err}");
             assert!(host.is_quarantined());
             assert!(!specula_sys::process_is_running(pid));
+        }
+
+        #[test]
+        fn os_process_sandbox_stalled_stdin_large_write_times_out_never_deadlocks() {
+            // Regression test for CRITICAL-1: child sends TAG_BOOT + TAG_READY then never reads
+            // stdin. Sending a >16 KiB TAG_CALL payload fills Windows' 4 KiB pipe buffer, so the
+            // async IPC writer MUST fire call_timeout, terminate the JobObject, quarantine, and
+            // join both worker threads without ever deadlocking.
+            let mut limits = test_limits();
+            limits.call_timeout = Duration::from_millis(150);
+            let mut host = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "stall_stdin",
+                None,
+                limits,
+            )
+            .expect("spawn stall_stdin worker");
+            let pid = host.pid();
+            let mut h = MockHandler::default();
+
+            let big_input = Value::Str("X".repeat(20 * 1024));
+            let err = host.call(entry::HOOK, &big_input, &mut h).unwrap_err();
+            assert_eq!(err.code, "timeout", "{err}");
+            assert!(host.is_quarantined());
+            assert!(
+                !specula_sys::process_is_running(pid),
+                "stalled-stdin worker pid {pid} must be terminated on write timeout"
+            );
+        }
+
+        #[test]
+        fn os_process_sandbox_never_downgrades_after_tag_boot() {
+            // Regression test for CRITICAL-2: once TAG_BOOT arrives from specula-mod-host, any
+            // subsequent exit before TAG_READY MUST fail closed with retry_restricted = false
+            // (never downgrading from AppContainer to RestrictedLowIl).
+            let args = vec!["--test-mode".to_owned(), "exit_before_ready".to_owned()];
+
+            // Direct RestrictedLowIl launch always reaches TAG_BOOT then exits -> must NOT retry.
+            let (err_r, retry_r) =
+                OsProcessSandboxHost::spawn_once(&mod_host_exe(), &args, test_limits(), true, None)
+                    .unwrap_err();
+            assert_eq!(err_r.code, "crashed", "{err_r}");
+            assert!(err_r.message.contains("after TAG_BOOT"), "{err_r}");
+            assert!(!retry_r, "spawn_once must never request downgrade after TAG_BOOT");
+
+            // Default launch (AppContainer if ACLs permit, else OS loader fails pre-TAG_BOOT):
+            // if TAG_BOOT was received under AppContainer, retry_restricted MUST be false!
+            let (err_ac, retry_ac) =
+                OsProcessSandboxHost::spawn_once(&mod_host_exe(), &args, test_limits(), false, None)
+                    .unwrap_err();
+            assert_eq!(err_ac.code, "crashed", "{err_ac}");
+            if err_ac.message.contains("after TAG_BOOT") {
+                assert!(
+                    !retry_ac,
+                    "AppContainer worker that already emitted TAG_BOOT must NEVER downgrade to RestrictedLowIl"
+                );
+            }
+
+            // End-to-end spawn_test_mode also fails closed cleanly.
+            let final_err = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "exit_before_ready",
+                None,
+                test_limits(),
+            )
+            .unwrap_err();
+            assert_eq!(final_err.code, "crashed", "{final_err}");
+            assert!(final_err.message.contains("after TAG_BOOT"), "{final_err}");
+        }
+
+        #[test]
+        fn os_process_sandbox_quarantines_corrupt_reply_and_ignores_spoofed_request_count() {
+            // Regression test for MEDIUM-1: undecodable TAG_OUTCOME reply bytes must NEVER return
+            // status::OK (must fail with protocol_error + quarantine), and worker-claimed request
+            // counts must never override authoritative host_requests.
+            let mut host = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "corrupt_reply",
+                None,
+                test_limits(),
+            )
+            .expect("spawn corrupt_reply worker");
+            let mut h = MockHandler::default();
+            let err = host.call(entry::TICK, &Value::Null, &mut h).unwrap_err();
+            assert_eq!(err.code, "protocol_error", "{err}");
+            assert!(host.is_quarantined());
+
+            let mut spoof = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "spoof_reqs",
+                None,
+                test_limits(),
+            )
+            .expect("spawn spoof_reqs worker");
+            let out = spoof.call(entry::TICK, &Value::Null, &mut h).expect("spoof_reqs call");
+            assert!(out.ok(), "{out:?}");
+            assert_eq!(out.requests, 0, "must report authoritative host_requests, not spoofed worker_reqs");
+        }
+
+        #[test]
+        fn os_process_sandbox_spawn_from_bytes_failure_leaves_zero_leaked_staging_entries() {
+            // Regression test for MEDIUM-1: when staging + spawning a bad native DLL fails, the
+            // staging directory must contain ZERO leftover staged files or empty subdirectories.
+            let dir = std::env::temp_dir().join(format!(
+                "specula-sandbox-stage-clean-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+
+            let err = OsProcessSandboxHost::spawn_from_bytes(
+                "bad_mod",
+                b"not a valid PE dll",
+                None,
+                &dir,
+                test_limits(),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "load_failed", "{err}");
+
+            let leftovers: Vec<_> = std::fs::read_dir(&dir)
+                .expect("read staging dir")
+                .map(|e| e.unwrap().path())
+                .collect();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(
+                leftovers.is_empty(),
+                "failed spawn_from_bytes leaked staging entries: {leftovers:?}"
+            );
         }
     }
 }
