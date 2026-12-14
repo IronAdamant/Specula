@@ -73,7 +73,7 @@ const SIMULATION: [&str; 31] = [
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose
 /// simulated parts are checked by review and the replay tests rather than one crate-wide config).
-const NOT_SIMULATION: [&str; 16] = [
+const NOT_SIMULATION: [&str; 17] = [
     "crates/specula-sys",
     "crates/specula-core",
     "crates/specula-gltf",
@@ -93,12 +93,14 @@ const NOT_SIMULATION: [&str; 16] = [
     "tools/examen",
     // A project's notes: read by agents, never by the simulation.
     "crates/specula-memoria",
+    // Optional runtime-loaded Steamworks platform integration (never runs in deterministic simulation).
+    "crates/specula-steam",
 ];
 
 /// Crates with FFI (or other unsafe code, each block with a SAFETY comment): the rest forbid it.
 /// `specula-core` denies it outside its counting allocator; module crates (`ambulo`) deny it
 /// because `export_module!` allows its one exported function.
-const UNSAFE_ALLOWED: [&str; 16] = [
+const UNSAFE_ALLOWED: [&str; 17] = [
     "crates/specula-sys",
     "crates/specula-platform",
     "crates/specula-gpu",
@@ -106,6 +108,7 @@ const UNSAFE_ALLOWED: [&str; 16] = [
     "crates/specula-logic",
     "crates/specula-sdk",
     "crates/specula-core",
+    "crates/specula-steam",
     "games/ambulo",
     "games/inventarium",
     "games/facultas",
