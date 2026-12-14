@@ -405,6 +405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "specula-steam"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
+ "specula-input",
+ "specula-platform",
+ "specula-sys",
+]
+
+[[package]]
 name = "specula-studio"
 version = "0.3.0"
 dependencies = [

@@ -1,0 +1,22 @@
+[package]
+name = "specula-steam"
+description = "Optional runtime-loaded Steamworks integration (flat C ABI, offline-first achievements, cloud saves, Steam Input)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+specula-core = { workspace = true }
+specula-input = { workspace = true }
+specula-platform = { workspace = true }
+
+# Runtime DLL loading (`open_beside_exe`, `open_path`) is Windows-only; non-Windows compiles
+# cleanly and reports `SteamStatus::UnsupportedPlatform` at runtime.
+[target.'cfg(windows)'.dependencies]
+specula-sys = { workspace = true }
+
+[lints]
+workspace = true
