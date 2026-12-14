@@ -24,7 +24,7 @@ pub mod settings;
 
 pub use action::Action;
 pub use cond::{Cond, Lookup, Val};
-pub use game::{Ended, GameFile, Outcome, Screens, Start};
+pub use game::{Ended, GameFile, ModsPolicy, Outcome, Screens, Start};
 pub use run::{Effect, Phase, Refused, Run};
 pub use settings::{Kept, Setting, SettingKind, Settings};
 

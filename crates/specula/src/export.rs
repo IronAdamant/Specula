@@ -14,7 +14,7 @@ use crate::perf::PerfConfig;
 use specula_core::checksum::crc32;
 use specula_core::Json;
 use specula_logic::build::{BuildRequest, BuildService};
-use specula_ludus::GameFile;
+use specula_ludus::{GameFile, ModsPolicy};
 use specula_pack::{
     audit_manifest_rules, diff_to_delta_bytes, render_notices, seal_bytes, verify_licenses,
     walk_shippable_files, DeltaStats, EntryOp, LicenseAudit, LicenseManifest, PackBuilder,
@@ -720,12 +720,16 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
 
     let lic_summary = license_summary_json(&audit);
     let perf_summary = perf_budget_summary_json(&plan.project_dir);
+    let mods_policy = plan.game_file.as_ref().map_or_else(ModsPolicy::default, |g| g.mods);
+    let mods_json = mods_policy.to_json();
 
     if args.check {
         let mut out = Json::obj([
             ("ok", Json::from(true)),
             ("dry_run", Json::from(true)),
             ("game", Json::obj([("name", Json::from(plan.name.as_str())), ("kind", Json::from(plan.kind.as_str()))])),
+            ("mod_api_version", Json::from(MOD_API_VERSION)),
+            ("mods", mods_json),
             ("stripped_runtime", Json::from(true)),
             ("steam_optional", Json::from(true)),
             ("steam_enabled", Json::from(args.steam)),
@@ -853,6 +857,7 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
         ("engine_version", Json::from(env!("CARGO_PKG_VERSION"))),
         ("module_abi_version", Json::from(crate::logic::ABI_VERSION)),
         ("mod_api_version", Json::from(MOD_API_VERSION)),
+        ("mods", mods_json),
         ("stripped_runtime", Json::from(true)),
         ("steam_optional", Json::from(true)),
         ("steam_enabled", Json::from(args.steam)),
@@ -882,4 +887,155 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
             ("release", release_json),
         ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_pack::{ModKind, ModPolicy};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> TempDir {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "specula_export_mods_{label}_{}_{}",
+                std::process::id(),
+                n
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_args(out: Option<PathBuf>, check: bool) -> ExportArgs {
+        ExportArgs {
+            which: None,
+            out,
+            patch_against: None,
+            steam: false,
+            steam_dll: None,
+            check,
+            hosted_bin: None,
+            skip_build: true,
+        }
+    }
+
+    fn write_minimal_licenses(project_dir: &Path) {
+        let licenses = r#"{
+  "format": "specula.licenses.v1",
+  "entries": [
+    { "path": "data.json", "spdx": "MIT", "author": "Specula Tests", "source": "unit test", "generated_by_engine": true }
+  ]
+}"#;
+        std::fs::write(project_dir.join("licenses.json"), licenses).unwrap();
+        let assets = project_dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("data.json"), r#"{"ok":true}"#).unwrap();
+    }
+
+    #[test]
+    fn export_propagates_default_disabled_mods_policy_for_hosted_project() {
+        let tmp = TempDir::new("hosted_default");
+        let proj = tmp.0.join("hosted_game");
+        let out = tmp.0.join("out");
+        std::fs::create_dir_all(&proj).unwrap();
+        write_minimal_licenses(&proj);
+
+        let (code, answer) = run(&proj, &base_args(Some(out.clone()), false));
+        assert_eq!(code, 0, "export failed: {answer}");
+
+        let rel = Json::parse(&std::fs::read_to_string(out.join("release.json")).unwrap()).unwrap();
+        assert_eq!(rel.get("mod_api_version").and_then(Json::as_u64), Some(1));
+        let policy = ModPolicy::from_json(rel.get("mods").expect("release.json must carry mods policy")).unwrap();
+        assert_eq!(policy, ModPolicy::default());
+        assert!(!policy.permits(ModKind::Data));
+    }
+
+    #[test]
+    fn export_propagates_game_file_mods_policy_into_release_json_and_check() {
+        let tmp = TempDir::new("shell_opt_in");
+        let proj = tmp.0.join("shell_game");
+        let out = tmp.0.join("out");
+        std::fs::create_dir_all(&proj).unwrap();
+        write_minimal_licenses(&proj);
+        std::fs::write(
+            proj.join("game.json"),
+            r#"{
+  "format": "specula.game.v1",
+  "title": "Moddable Test",
+  "mods": {
+    "enabled": true,
+    "allow_code_mods": true,
+    "allow_native_code_mods": false,
+    "mod_api_version": 1
+  }
+}"#,
+        )
+        .unwrap();
+
+        let (check_code, check_ans) = run(&proj, &base_args(None, true));
+        assert_eq!(check_code, 0, "check failed: {check_ans}");
+        let check_policy = ModPolicy::from_json(check_ans.get("mods").expect("check must carry mods policy")).unwrap();
+        assert_eq!(
+            check_policy,
+            ModPolicy {
+                enabled: true,
+                allow_code_mods: true,
+                allow_native_code_mods: false,
+                mod_api_version: 1,
+            }
+        );
+
+        let (code, answer) = run(&proj, &base_args(Some(out.clone()), false));
+        assert_eq!(code, 0, "export failed: {answer}");
+
+        let rel = Json::parse(&std::fs::read_to_string(out.join("release.json")).unwrap()).unwrap();
+        assert_eq!(rel.get("mod_api_version").and_then(Json::as_u64), Some(1));
+        let policy = ModPolicy::from_json(rel.get("mods").expect("release.json must carry mods policy")).unwrap();
+        assert_eq!(policy, check_policy);
+        assert!(policy.permits(ModKind::Data));
+        assert!(policy.permits(ModKind::Wasm));
+        assert!(!policy.permits(ModKind::Native));
+    }
+
+    #[test]
+    fn export_propagates_disabled_policy_when_omitted_and_refuses_misconfigured_game_file() {
+        let tmp = TempDir::new("shell_omitted_and_bad");
+        let proj = tmp.0.join("omitted");
+        let out = tmp.0.join("out");
+        std::fs::create_dir_all(&proj).unwrap();
+        write_minimal_licenses(&proj);
+        std::fs::write(proj.join("game.json"), r#"{"format": "specula.game.v1", "title": "Default"}"#).unwrap();
+
+        let (code, answer) = run(&proj, &base_args(Some(out.clone()), false));
+        assert_eq!(code, 0, "export failed: {answer}");
+        let rel = Json::parse(&std::fs::read_to_string(out.join("release.json")).unwrap()).unwrap();
+        let policy = ModPolicy::from_json(rel.get("mods").unwrap()).unwrap();
+        assert_eq!(policy, ModPolicy::default());
+
+        // Misconfigured mods policy in game.json is refused cleanly at export time.
+        let bad_proj = tmp.0.join("bad");
+        std::fs::create_dir_all(&bad_proj).unwrap();
+        write_minimal_licenses(&bad_proj);
+        std::fs::write(
+            bad_proj.join("game.json"),
+            r#"{"format": "specula.game.v1", "mods": {"enabled": true, "allow_code_mods": false, "allow_native_code_mods": true}}"#,
+        )
+        .unwrap();
+        let (bad_code, bad_ans) = run(&bad_proj, &base_args(None, true));
+        assert_eq!(bad_code, 1);
+        assert_eq!(bad_ans.get("error").and_then(Json::as_str), Some("invalid_game_file"));
+    }
 }

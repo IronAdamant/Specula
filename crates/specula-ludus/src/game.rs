@@ -34,6 +34,103 @@ pub const MAX_MODULES: usize = 32;
 pub const MAX_TITLE: usize = 80;
 /// The largest game file read.
 pub const MAX_BYTES: usize = 256 * 1024;
+/// Default modding API contract version declared when `"mods"` or `"mods.mod_api_version"` is omitted.
+pub const DEFAULT_MOD_API_VERSION: u32 = 1;
+
+/// Opt-in mod support policy declared in `game.json` (`"mods"`).
+///
+/// Mods are disabled by default: whether a game accepts mods — and whether sandboxed WASM code
+/// mods or OS-sandboxed native code mods are allowed — is always the game developer's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModsPolicy {
+    pub enabled: bool,
+    pub allow_code_mods: bool,
+    pub allow_native_code_mods: bool,
+    pub mod_api_version: u32,
+}
+
+impl Default for ModsPolicy {
+    fn default() -> ModsPolicy {
+        ModsPolicy {
+            enabled: false,
+            allow_code_mods: false,
+            allow_native_code_mods: false,
+            mod_api_version: DEFAULT_MOD_API_VERSION,
+        }
+    }
+}
+
+impl ModsPolicy {
+    fn parse(json: &Json) -> Result<ModsPolicy, Problem> {
+        unknown_keys(
+            json,
+            &["enabled", "allow_code_mods", "allow_native_code_mods", "mod_api_version"],
+            "mods",
+        )?;
+        let mut policy = ModsPolicy::default();
+        if let Some(v) = json.get("enabled") {
+            policy.enabled = v.as_bool().ok_or_else(|| {
+                Problem::new("mods.enabled", "bad_flag", "\"mods.enabled\" is true or false")
+            })?;
+        }
+        if let Some(v) = json.get("allow_code_mods") {
+            policy.allow_code_mods = v.as_bool().ok_or_else(|| {
+                Problem::new(
+                    "mods.allow_code_mods",
+                    "bad_flag",
+                    "\"mods.allow_code_mods\" is true or false",
+                )
+            })?;
+        }
+        if let Some(v) = json.get("allow_native_code_mods") {
+            policy.allow_native_code_mods = v.as_bool().ok_or_else(|| {
+                Problem::new(
+                    "mods.allow_native_code_mods",
+                    "bad_flag",
+                    "\"mods.allow_native_code_mods\" is true or false",
+                )
+            })?;
+        }
+        if let Some(v) = json.get("mod_api_version") {
+            let api = v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| {
+                    Problem::new(
+                        "mods.mod_api_version",
+                        "bad_mod_api_version",
+                        "\"mods.mod_api_version\" is a whole number of at least 1 (1 when left out)",
+                    )
+                })?;
+            policy.mod_api_version = api;
+        }
+        if policy.allow_native_code_mods && (!policy.enabled || !policy.allow_code_mods) {
+            return Err(Problem::new(
+                "mods.allow_native_code_mods",
+                "bad_mods_policy",
+                "\"mods.allow_native_code_mods\" requires both \"mods.enabled\": true and \"mods.allow_code_mods\": true",
+            ));
+        }
+        if policy.allow_code_mods && !policy.enabled {
+            return Err(Problem::new(
+                "mods.allow_code_mods",
+                "bad_mods_policy",
+                "\"mods.allow_code_mods\" requires \"mods.enabled\": true",
+            ));
+        }
+        Ok(policy)
+    }
+
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("enabled", Json::Bool(self.enabled)),
+            ("allow_code_mods", Json::Bool(self.allow_code_mods)),
+            ("allow_native_code_mods", Json::Bool(self.allow_native_code_mods)),
+            ("mod_api_version", Json::Num(f64::from(self.mod_api_version))),
+        ])
+    }
+}
 
 /// How a run begins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -226,6 +323,8 @@ pub struct GameFile {
     /// Whether the shell's built-in Caption Bar is enabled by default for new players (default
     /// `true`; presentation-only, overridden by the player's own persisted `captions` toggle).
     pub captions: bool,
+    /// Opt-in modding policy propagated into `release.json` (disabled by default).
+    pub mods: ModsPolicy,
 }
 
 impl Default for GameFile {
@@ -247,6 +346,7 @@ impl Default for GameFile {
             quit: None,
             music_set: None,
             captions: true,
+            mods: ModsPolicy::default(),
         }
     }
 }
@@ -272,7 +372,7 @@ impl GameFile {
     }
 
     pub fn from_json(json: &Json) -> Result<GameFile, Problem> {
-        unknown_keys(json, &["format", "title", "tick_hz", "modules", "start", "screens", "locale", "settings", "outcome", "view", "report", "inputs", "keep", "show", "quit", "music_set", "captions"], "")?;
+        unknown_keys(json, &["format", "title", "tick_hz", "modules", "start", "screens", "locale", "settings", "outcome", "view", "report", "inputs", "keep", "show", "quit", "music_set", "captions", "mods"], "")?;
         if json.get("format").and_then(Json::as_str) != Some(FORMAT) {
             return Err(Problem::new("format", "bad_format", format!("a game file says \"format\": \"{FORMAT}\"")));
         }
@@ -408,6 +508,9 @@ impl GameFile {
         if let Some(captions) = json.get("captions") {
             game.captions = captions.as_bool().ok_or_else(|| Problem::new("captions", "bad_flag", "\"captions\" is true or false"))?;
         }
+        if let Some(mods) = json.get("mods") {
+            game.mods = ModsPolicy::parse(mods)?;
+        }
         Ok(game)
     }
 
@@ -490,6 +593,9 @@ impl GameFile {
         }
         if !self.captions {
             file.set("captions", Json::Bool(false));
+        }
+        if self.mods != ModsPolicy::default() {
+            file.set("mods", self.mods.to_json());
         }
         file
     }
@@ -669,5 +775,62 @@ mod tests {
         }
         let err = GameFile::parse(r#"{"format": "specula.game.v1", "captions": "yes"}"#).unwrap_err();
         assert_eq!((err.at.as_str(), err.code), ("captions", "bad_flag"));
+    }
+
+    #[test]
+    fn mods_policy_is_opt_in_validated_and_round_trips() {
+        let bare = GameFile::parse(r#"{"format": "specula.game.v1"}"#).unwrap();
+        assert_eq!(bare.mods, ModsPolicy::default());
+        assert_eq!(
+            (bare.mods.enabled, bare.mods.allow_code_mods, bare.mods.allow_native_code_mods, bare.mods.mod_api_version),
+            (false, false, false, 1)
+        );
+        assert!(bare.to_json().get("mods").is_none());
+
+        let data_only = GameFile::parse(r#"{"format": "specula.game.v1", "title": "Moddable", "mods": {"enabled": true}}"#).unwrap();
+        assert_eq!(
+            data_only.mods,
+            ModsPolicy { enabled: true, allow_code_mods: false, allow_native_code_mods: false, mod_api_version: 1 }
+        );
+        assert_eq!(GameFile::from_json(&data_only.to_json()).unwrap(), data_only);
+
+        let all = GameFile::parse(
+            r#"{"format": "specula.game.v1", "title": "Moddable", "mods": {"enabled": true, "allow_code_mods": true, "allow_native_code_mods": true, "mod_api_version": 2}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            all.mods,
+            ModsPolicy { enabled: true, allow_code_mods: true, allow_native_code_mods: true, mod_api_version: 2 }
+        );
+        assert_eq!(GameFile::from_json(&all.to_json()).unwrap(), all);
+
+        // Misconfigured combinations are refused at validation time.
+        let native_no_code = GameFile::parse(
+            r#"{"format": "specula.game.v1", "mods": {"enabled": true, "allow_code_mods": false, "allow_native_code_mods": true}}"#,
+        )
+        .unwrap_err();
+        assert_eq!((native_no_code.at.as_str(), native_no_code.code), ("mods.allow_native_code_mods", "bad_mods_policy"));
+
+        let native_disabled = GameFile::parse(
+            r#"{"format": "specula.game.v1", "mods": {"enabled": false, "allow_code_mods": true, "allow_native_code_mods": true}}"#,
+        )
+        .unwrap_err();
+        assert_eq!((native_disabled.at.as_str(), native_disabled.code), ("mods.allow_native_code_mods", "bad_mods_policy"));
+
+        let code_disabled = GameFile::parse(
+            r#"{"format": "specula.game.v1", "mods": {"enabled": false, "allow_code_mods": true}}"#,
+        )
+        .unwrap_err();
+        assert_eq!((code_disabled.at.as_str(), code_disabled.code), ("mods.allow_code_mods", "bad_mods_policy"));
+
+        // Unknown keys and invalid types/versions are refused.
+        let unknown = GameFile::parse(r#"{"format": "specula.game.v1", "mods": {"sandbox": true}}"#).unwrap_err();
+        assert_eq!((unknown.at.as_str(), unknown.code), ("mods.sandbox", "unknown_key"));
+
+        let bad_flag = GameFile::parse(r#"{"format": "specula.game.v1", "mods": {"enabled": "yes"}}"#).unwrap_err();
+        assert_eq!((bad_flag.at.as_str(), bad_flag.code), ("mods.enabled", "bad_flag"));
+
+        let bad_api = GameFile::parse(r#"{"format": "specula.game.v1", "mods": {"mod_api_version": 0}}"#).unwrap_err();
+        assert_eq!((bad_api.at.as_str(), bad_api.code), ("mods.mod_api_version", "bad_mod_api_version"));
     }
 }

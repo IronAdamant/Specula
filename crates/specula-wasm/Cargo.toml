@@ -1,0 +1,16 @@
+[package]
+name = "specula-wasm"
+description = "Zero-dependency, safe, deterministic WebAssembly interpreter for sandboxed Specula modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+specula-core = { path = "../specula-core" }
+specula-sdk = { path = "../specula-sdk" }
+
+[lints]
+workspace = true

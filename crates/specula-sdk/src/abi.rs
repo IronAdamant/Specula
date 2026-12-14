@@ -287,9 +287,13 @@ pub(crate) fn request(host: &HostApi, req: &Value) -> Result<Value, SdkError> {
 }
 
 /// Exports module type `$ty` (which implements [`crate::Module`] and `Default`) from a
-/// `cdylib`. Use it once per library. It expands to one `#[no_mangle]` function marked
+/// `cdylib`. Use it once per library. It expands to `#[no_mangle]` functions marked
 /// `#[allow(unsafe_code)]`, so module crates use `#![deny(unsafe_code)]` (which that allow
 /// overrides), not `forbid` (which it can't: E0453).
+///
+/// On native targets this exports [`ENTRY_SYMBOL`]. On `wasm32` it exports
+/// `specula_wasm_abi_version`, `specula_wasm_alloc`, `specula_wasm_dealloc` and
+/// `specula_wasm_call`.
 ///
 /// ```text
 /// #[derive(Default)]
@@ -300,14 +304,176 @@ pub(crate) fn request(host: &HostApi, req: &Value) -> Result<Value, SdkError> {
 #[macro_export]
 macro_rules! export_module {
     ($ty:ty) => {
-        /// The module's ABI table (see `specula_sdk::abi`).
+        /// The module's native ABI table (see `specula_sdk::abi`).
+        #[cfg(not(target_arch = "wasm32"))]
         #[allow(unsafe_code)]
         #[no_mangle]
         pub extern "C" fn specula_module_entry() -> *const $crate::abi::ModuleApi {
             static API: $crate::abi::ModuleApi = $crate::abi::module_api::<$ty>();
             &API
         }
+
+        /// The module's WebAssembly ABI version (see `specula_sdk::abi`).
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[no_mangle]
+        pub extern "C" fn specula_wasm_abi_version() -> u32 {
+            $crate::abi::ABI_VERSION
+        }
+
+        /// Allocates `len` bytes in linear memory for host-to-guest messages.
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[no_mangle]
+        pub extern "C" fn specula_wasm_alloc(len: u32) -> u32 {
+            $crate::abi::wasm_alloc(len)
+        }
+
+        /// Frees a buffer previously allocated by `specula_wasm_alloc`.
+        ///
+        /// # Safety
+        /// `ptr` must have been returned by `specula_wasm_alloc(len)` and not freed yet.
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[no_mangle]
+        pub unsafe extern "C" fn specula_wasm_dealloc(ptr: u32, len: u32) {
+            // SAFETY: the WASM host only passes buffers returned by `specula_wasm_alloc` with the same `len`.
+            unsafe { $crate::abi::wasm_dealloc(ptr, len) }
+        }
+
+        /// Dispatches one module entry call from the WebAssembly host.
+        ///
+        /// # Safety
+        /// When `input_len > 0`, `input_ptr` must point to `input_len` readable bytes in linear
+        /// memory for the duration of this call.
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[no_mangle]
+        pub unsafe extern "C" fn specula_wasm_call(entry: u32, input_ptr: u32, input_len: u32) -> u32 {
+            // SAFETY: the WASM host guarantees `input_len` readable bytes at `input_ptr` for this call.
+            unsafe { $crate::abi::wasm_call::<$ty>(entry, input_ptr, input_len) }
+        }
     };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "specula")]
+extern "C" {
+    fn host_request(req_ptr: u32, req_len: u32, out_ptr: *mut u32, out_len: *mut u32) -> u32;
+    fn host_reply(ptr: u32, len: u32);
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WasmCallCtx {
+    last_answer: Option<(u32, u32)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for WasmCallCtx {
+    fn drop(&mut self) {
+        if let Some((ptr, len)) = self.last_answer.take() {
+            // SAFETY: `ptr` and `len` were allocated via `specula_wasm_alloc` by the host during `host_request`.
+            unsafe { wasm_dealloc(ptr, len) };
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+unsafe extern "C" fn wasm_host_request(ctx: *mut c_void, req: *const u8, req_len: usize, out: *mut Slice) -> u32 {
+    // SAFETY: `ctx` points to the live `WasmCallCtx` constructed in `wasm_call` for this call.
+    let call_ctx = unsafe { &mut *ctx.cast::<WasmCallCtx>() };
+    if let Some((prev_ptr, prev_len)) = call_ctx.last_answer.take() {
+        // SAFETY: `prev_ptr` and `prev_len` came from `specula_wasm_alloc` on the previous request;
+        // the `HostApi::request` contract says the previous slice expires on the next request.
+        unsafe { wasm_dealloc(prev_ptr, prev_len) };
+    }
+    let mut ans_ptr: u32 = 0;
+    let mut ans_len: u32 = 0;
+    // SAFETY: `req` has `req_len` readable bytes and `ans_ptr`/`ans_len` are valid writable pointers
+    // in linear memory for the duration of the host import call.
+    let st = unsafe { host_request(req as usize as u32, req_len as u32, &mut ans_ptr, &mut ans_len) };
+    let slice = if ans_ptr != 0 && ans_len != 0 {
+        call_ctx.last_answer = Some((ans_ptr, ans_len));
+        Slice { ptr: ans_ptr as usize as *const u8, len: ans_len as usize }
+    } else {
+        Slice::EMPTY
+    };
+    // SAFETY: `out` is a valid writable `Slice` pointer passed by `abi::request`.
+    unsafe { *out = slice };
+    st
+}
+
+#[cfg(target_arch = "wasm32")]
+unsafe extern "C" fn wasm_host_reply(_ctx: *mut c_void, bytes: *const u8, len: usize) {
+    // SAFETY: `bytes` has `len` readable bytes for the duration of the host import call.
+    unsafe { host_reply(bytes as usize as u32, len as u32) };
+}
+
+/// Allocates `len` bytes in WASM linear memory (returns `0` when `len == 0` or on allocation
+/// failure).
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_alloc(len: u32) -> u32 {
+    let len = len as usize;
+    if len == 0 {
+        return 0;
+    }
+    let Ok(layout) = std::alloc::Layout::from_size_align(len, 1) else {
+        return 0;
+    };
+    // SAFETY: `len > 0` and alignment `1` is a valid non-zero power of two.
+    let ptr = unsafe { std::alloc::alloc(layout) };
+    ptr as usize as u32
+}
+
+/// Releases a buffer previously allocated by [`wasm_alloc`].
+///
+/// # Safety
+/// When `ptr != 0` and `len != 0`, `ptr` must have been returned by [`wasm_alloc`] with the same
+/// `len` and must not have been freed already.
+#[cfg(target_arch = "wasm32")]
+pub unsafe fn wasm_dealloc(ptr: u32, len: u32) {
+    let len = len as usize;
+    if ptr == 0 || len == 0 {
+        return;
+    }
+    let Ok(layout) = std::alloc::Layout::from_size_align(len, 1) else {
+        return;
+    };
+    // SAFETY: caller guarantees `ptr` was allocated by `wasm_alloc` with the exact same `len` and alignment `1`.
+    unsafe { std::alloc::dealloc(ptr as usize as *mut u8, layout) };
+}
+
+/// The WebAssembly module side of a host entry call for module type `M`.
+///
+/// # Safety
+/// When `input_len > 0`, `input_ptr` must point to `input_len` readable bytes in linear memory
+/// that remain valid for the duration of this call.
+#[cfg(target_arch = "wasm32")]
+pub unsafe fn wasm_call<M: Module>(entry: u32, input_ptr: u32, input_len: u32) -> u32 {
+    let input: &[u8] = if input_len == 0 {
+        &[]
+    } else if input_ptr == 0 {
+        return status::BAD_INPUT;
+    } else {
+        // SAFETY: caller guarantees `input_len` readable bytes at `input_ptr` for this call.
+        unsafe { std::slice::from_raw_parts(input_ptr as usize as *const u8, input_len as usize) }
+    };
+    let mut call_ctx = WasmCallCtx { last_answer: None };
+    let host = HostApi {
+        abi_version: ABI_VERSION,
+        api_size: std::mem::size_of::<HostApi>() as u32,
+        ctx: (&mut call_ctx as *mut WasmCallCtx).cast::<c_void>(),
+        request: wasm_host_request,
+        reply: wasm_host_reply,
+    };
+    let (st, reply) = match dispatch::<M>(&host, entry, input) {
+        Ok(v) => (status::OK, v),
+        Err((st, e)) => (st, e.to_value()),
+    };
+    let bytes = reply.encode();
+    // SAFETY: `bytes` is a live buffer for the duration of the `host_reply` import call.
+    unsafe { host_reply(bytes.as_ptr() as usize as u32, bytes.len() as u32) };
+    st
 }
 
 #[cfg(test)]

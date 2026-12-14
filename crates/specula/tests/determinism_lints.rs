@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Crates whose code runs in (or decides) the simulation: they carry the determinism clippy.toml.
-const SIMULATION: [&str; 31] = [
+const SIMULATION: [&str; 32] = [
     "crates/specula-physics",
     // Cosmetic, but reproducible: captures repeat bit for bit on every platform (docs/design/VFX.md).
     "crates/specula-scintilla",
@@ -69,6 +69,9 @@ const SIMULATION: [&str; 31] = [
     // Fabula: storyline trees, reputation, RPG progression and bounded reachability checks
     // (docs/design/GAME_SYSTEMS.md): deterministic across every platform.
     "crates/specula-fabula",
+    // Sandboxed WebAssembly interpreter for game modules: bit-exact deterministic execution
+    // (canonical NaNs, software IEEE-754 rounding/sqrt, fuel metering) across every platform.
+    "crates/specula-wasm",
 ];
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose

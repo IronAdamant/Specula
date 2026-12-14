@@ -28,6 +28,9 @@
 
 pub mod fpenv;
 pub mod job;
+pub mod random;
+pub mod sandbox;
+pub mod tls;
 
 #[cfg(windows)]
 pub mod kernel32 {
@@ -67,7 +70,73 @@ pub mod kernel32 {
         pub fn SetHandleInformation(object: *mut c_void, mask: u32, flags: u32) -> i32;
         pub fn GetHandleInformation(object: *mut c_void, flags: *mut u32) -> i32;
         pub fn GetCurrentThread() -> *mut c_void;
+        pub fn GetCurrentProcess() -> *mut c_void;
         pub fn QueryThreadCycleTime(thread: *mut c_void, cycles: *mut u64) -> i32;
+        pub fn CreatePipe(
+            read_pipe: *mut *mut c_void,
+            write_pipe: *mut *mut c_void,
+            pipe_attributes: *const SecurityAttributes,
+            size: u32,
+        ) -> i32;
+        pub fn CreateProcessW(
+            application_name: *const u16,
+            command_line: *mut u16,
+            process_attributes: *const c_void,
+            thread_attributes: *const c_void,
+            inherit_handles: i32,
+            creation_flags: u32,
+            environment: *const c_void,
+            current_directory: *const u16,
+            startup_info: *const c_void,
+            process_information: *mut ProcessInformation,
+        ) -> i32;
+        pub fn ResumeThread(thread: *mut c_void) -> u32;
+        pub fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+        pub fn InitializeProcThreadAttributeList(
+            attribute_list: *mut c_void,
+            attribute_count: u32,
+            flags: u32,
+            size: *mut usize,
+        ) -> i32;
+        pub fn UpdateProcThreadAttribute(
+            attribute_list: *mut c_void,
+            flags: u32,
+            attribute: usize,
+            value: *mut c_void,
+            size: usize,
+            previous_value: *mut c_void,
+            return_size: *mut usize,
+        ) -> i32;
+        pub fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
+        pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    }
+
+    /// `SECURITY_ATTRIBUTES`.
+    #[repr(C)]
+    pub struct SecurityAttributes {
+        pub n_length: u32,
+        pub lp_security_descriptor: *mut c_void,
+        pub b_inherit_handle: i32,
+    }
+
+    /// `PROCESS_INFORMATION`.
+    #[repr(C)]
+    pub struct ProcessInformation {
+        pub h_process: *mut c_void,
+        pub h_thread: *mut c_void,
+        pub dw_process_id: u32,
+        pub dw_thread_id: u32,
+    }
+
+    impl Default for ProcessInformation {
+        fn default() -> ProcessInformation {
+            ProcessInformation {
+                h_process: std::ptr::null_mut(),
+                h_thread: std::ptr::null_mut(),
+                dw_process_id: 0,
+                dw_thread_id: 0,
+            }
+        }
     }
 
     /// `GMEM_MOVEABLE`: what clipboard data must be allocated as.

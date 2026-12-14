@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install Rust 1.100.0
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+        run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target wasm32-unknown-unknown
       # A push to main is measured from the last commit of main whose builds and tests all
       # passed (the `green` job below writes it), not from the commit before the push: a push of
       # documents on top of a push that failed would otherwise skip the builds and go green over
@@ -88,7 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust 1.100.0
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+        run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target wasm32-unknown-unknown
       - name: Test
         run: cargo test -p specula-examen --no-fail-fast
 
@@ -110,7 +110,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install Rust 1.100.0
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy
+        run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target wasm32-unknown-unknown
       # The last passing run's build folder, with the commit it was built at. Cargo tells a
       # changed source by its time, and a fresh checkout gives every file the time of the
       # checkout, so `examen kept` gives the files that have not changed since that commit an
@@ -161,7 +161,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install Rust 1.100.0
-        run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android
+        run: rustup toolchain install 1.100.0 --profile minimal --component clippy --target aarch64-linux-android --target wasm32-unknown-unknown
       - name: Check
         run: cargo check --workspace --all-targets --target aarch64-linux-android
 
@@ -184,7 +184,7 @@ jobs:
       - name: Install Rust 1.100.0 for windows-gnu
         run: |
           rustup set default-host x86_64-pc-windows-gnu
-          rustup toolchain install 1.100.0 --profile minimal --component clippy
+          rustup toolchain install 1.100.0 --profile minimal --component clippy --target wasm32-unknown-unknown
           rustc -vV
       - uses: actions/cache/restore@v4
         with:

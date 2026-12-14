@@ -42,10 +42,11 @@
 //!
 //! See `docs/design/MODULES.md` for the lifecycle, the ABI and the build loop.
 
-// The SDK catches a module's panics at the C ABI boundary and reports them as data; with
-// `panic = "abort"` the first panic (even the SDK's own, ending a runaway call) would abort the
-// whole engine. `logic_build` passes `--config profile.<dev|release>.panic="unwind"` as well.
-#[cfg(not(panic = "unwind"))]
+// On native targets the SDK catches a module's panics at the C ABI boundary and reports them as
+// data; with `panic = "abort"` the first panic (even the SDK's own, ending a runaway call) would
+// abort the whole engine. `logic_build` passes `--config profile.<dev|release>.panic="unwind"` as
+// well. On `wasm32`, panics trap cleanly at the WebAssembly VM boundary instead of unwinding.
+#[cfg(all(not(target_arch = "wasm32"), not(panic = "unwind")))]
 compile_error!(
     "specula modules must be built with panic = \"unwind\": a panic in a module built with \
      panic = \"abort\" would kill the engine (remove panic = \"abort\" from the profile)"

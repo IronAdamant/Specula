@@ -135,6 +135,13 @@ impl JobObject {
         self.inner.assign_pid(pid)
     }
 
+    /// Assigns a raw Win32 process handle (e.g. a freshly created suspended child) directly to
+    /// this job without a PID lookup race.
+    #[cfg(windows)]
+    pub(crate) fn assign_raw_handle(&self, process: *mut std::ffi::c_void) -> Result<(), JobError> {
+        self.inner.assign_raw_handle(process)
+    }
+
     /// Terminates every process currently in this job with `exit_code`.
     pub fn terminate(&self, exit_code: u32) -> Result<(), JobError> {
         self.inner.terminate(exit_code)
@@ -295,6 +302,21 @@ mod windows {
             }
 
             Ok(job)
+        }
+
+        pub(super) fn assign_raw_handle(&self, proc_handle: *mut c_void) -> Result<(), JobError> {
+            // SAFETY: `self.handle` is a live job handle and caller passes a live process handle.
+            let ok = unsafe { kernel32::AssignProcessToJobObject(self.handle, proc_handle) };
+            if ok == 0 {
+                // SAFETY: reads the calling thread's last-error value; no preconditions.
+                let code = unsafe { kernel32::GetLastError() };
+                return Err(JobError {
+                    code: "assign_failed",
+                    message: "AssignProcessToJobObject failed for process handle".into(),
+                    os_code: Some(code),
+                });
+            }
+            Ok(())
         }
 
         pub(super) fn assign_child(&self, child: &Child) -> Result<(), JobError> {

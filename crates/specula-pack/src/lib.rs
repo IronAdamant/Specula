@@ -8,6 +8,7 @@
 pub mod error;
 pub mod format;
 pub mod license;
+pub mod mods;
 pub mod path;
 pub mod reader;
 pub mod seal;
@@ -24,6 +25,15 @@ pub use license::{
     audit_licenses, audit_manifest_rules, render_notices, verify_licenses, CoveredAsset,
     LicenseAudit, LicenseEntry, LicenseInfo, LicenseIssue, LicenseIssueKind, LicenseManifest,
     LicenseMatcher, LICENSE_MANIFEST_FORMAT,
+};
+pub use mods::{
+    inspect_mod_pack, inspect_mod_reader, is_valid_mod_id, pack_mod_dir, resolve_load_order,
+    ModKind, ModManifest, ModOrderConfig, ModPlan, ModPolicy, ModRejection, MAX_MODS,
+    MAX_MOD_CONFLICTS, MAX_MOD_DEPENDS, MAX_MOD_MANIFEST_BYTES, MOD_API_VERSION,
+    MOD_MANIFEST_FORMAT, MOD_MANIFEST_PATH, MOD_ORDER_FORMAT, MOD_ORDER_PATH, REJ_API_MISMATCH,
+    REJ_CODE_MODS_DISABLED, REJ_CONFLICT, REJ_DEPENDENCY_CYCLE, REJ_DISABLED_BY_CONFIG,
+    REJ_DUPLICATE_ID, REJ_INVALID_MANIFEST, REJ_MISSING_DEPENDENCY, REJ_MODS_DISABLED,
+    REJ_NATIVE_CODE_MODS_DISABLED,
 };
 pub use path::{
     is_ignored_component, is_shippable_asset_path, should_store_uncompressed, validate_asset_path,

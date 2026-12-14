@@ -473,3 +473,11 @@ version = "0.3.0"
 dependencies = [
  "specula-core",
 ]
+
+[[package]]
+name = "specula-wasm"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
+ "specula-sdk",
+]
