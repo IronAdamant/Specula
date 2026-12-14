@@ -1,6 +1,7 @@
 //! The shape library's tools and items, tested in-process.
 
 use super::*;
+use crate::formae_items::{MAX_ITEM_LAYERS, MAX_ITEM_SOLID_POINTS};
 
 fn j(text: &str) -> Json {
     Json::parse(text).unwrap()

@@ -22,7 +22,7 @@ const WRITERS: &[Rule] = &[
     Rule { pattern: "fs::write", allowed: &["engine:disk.rs", "logic:disk.rs"], why: "writes go through disk::book().write (admitted, accounted)" },
     Rule {
         pattern: "File::create",
-        allowed: &["engine:disk.rs", "engine:blobs.rs", "engine:project.rs", "engine:save_tools.rs", "engine:swarm_engine.rs", "engine:review_engine.rs"],
+        allowed: &["engine:disk.rs", "engine:blobs.rs", "engine:project.rs", "engine:save_runtime.rs", "engine:swarm_engine.rs", "engine:review_engine.rs"],
         why: "atomic writers (temporary file, then rename) admit with disk::book().admit and account with wrote/replaced",
     },
     Rule { pattern: "File>::", allowed: &[], why: "call File's functions by their path (File::create), so this guard sees them" },
@@ -31,7 +31,7 @@ const WRITERS: &[Rule] = &[
     Rule { pattern: "fs::copy", allowed: &["engine:disk.rs"], why: "copies are writes: through the book" },
     Rule {
         pattern: "fs::rename",
-        allowed: &["engine:blobs.rs", "engine:project.rs", "engine:persist.rs", "engine:save_tools.rs", "engine:swarm_engine.rs", "engine:review_engine.rs", "engine:disk.rs", "engine:user_settings.rs", "engine:launch_store.rs"],
+        allowed: &["engine:blobs.rs", "engine:project.rs", "engine:persist.rs", "engine:save_runtime.rs", "engine:swarm_engine.rs", "engine:review_engine.rs", "engine:disk.rs", "engine:user_settings.rs", "engine:launch_store.rs"],
         why: "a rename moves bytes the budget hasn't seen: only atomic writers renaming their own admitted temporary files (and moving an unreadable file aside), and disk::move_to_trash (a folder moved within its own root, still counted there until a worker empties it)",
     },
     Rule { pattern: "fs::hard_link", allowed: &[], why: "links are writes the budget can't see: never" },
@@ -40,10 +40,10 @@ const WRITERS: &[Rule] = &[
     Rule { pattern: "symlink_file", allowed: &[], why: "links are writes the budget can't see: never" },
     Rule {
         pattern: "create_dir_all",
-        allowed: &["engine:disk.rs", "engine:project.rs", "engine:persist.rs", "engine:save_tools.rs", "logic:disk.rs"],
+        allowed: &["engine:disk.rs", "engine:project.rs", "engine:persist.rs", "engine:save_runtime.rs", "logic:disk.rs"],
         why: "folders are made by disk::book().make_dir or right after an admit",
     },
-    Rule { pattern: "fs::create_dir", allowed: &["engine:disk.rs", "engine:project.rs", "engine:persist.rs", "engine:save_tools.rs", "logic:disk.rs"], why: "folders are made by disk::book().make_dir" },
+    Rule { pattern: "fs::create_dir", allowed: &["engine:disk.rs", "engine:project.rs", "engine:persist.rs", "engine:save_runtime.rs", "logic:disk.rs"], why: "folders are made by disk::book().make_dir" },
     Rule {
         pattern: "fs::remove_dir",
         allowed: &["engine:disk.rs"],
@@ -58,8 +58,8 @@ const WRITERS: &[Rule] = &[
     // its output is the modules category the walker measures (and admitted before each build).
     Rule {
         pattern: "Command::new",
-        allowed: &["logic:build.rs", "engine:lex_live.rs", "engine:playtest_engine.rs", "engine:models.rs", "engine:launch_run.rs"],
-        why: "processes the engine starts write where they like: only Cargo (admitted before the build), the engine re-running itself for a playtest, and the command line starting an engine on a project (`specula open`: that engine admits its own writes)",
+        allowed: &["logic:build.rs", "engine:lex_live.rs", "engine:playtest_engine.rs", "engine:models.rs", "engine:launch_run.rs", "engine:export.rs"],
+        why: "processes the engine starts write where they like: only Cargo (admitted before the build), the engine re-running itself for a playtest, the command line starting an engine on a project (`specula open`: that engine admits its own writes), and the command line's export process (`specula export` building stripped release binaries)",
     },
     // Spelled in full, so the patterns above see every call: no imports of std::fs items or groups.
     Rule { pattern: "usestd::fs::", allowed: &[], why: "call std::fs functions by their path (fs::write), so this guard sees them" },
@@ -77,7 +77,7 @@ const REMOVERS: &[&str] = &[
     "engine:blobs.rs",
     "engine:project.rs",
     "engine:persist.rs",
-    "engine:save_tools.rs",
+    "engine:save_runtime.rs",
     "logic:disk.rs",
 ];
 

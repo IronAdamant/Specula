@@ -1080,6 +1080,7 @@ pub struct Host {
     pub destroy_refused: u64,
     /// Predictions in flight (`elementa_check`): kept across a reset, each answers about the
     /// state it was asked from.
+    #[cfg(feature = "agent")]
     pub checks: crate::elementa_tools::Checks,
     /// [`Host::config`] shared with the write policy's fire rule (`None`: to be made again, after
     /// the file was read, a load or a reset).
@@ -1143,9 +1144,13 @@ const MAX_DIRTY: usize = 1 << 24;
 impl Host {
     /// Forgets everything (a new world).
     pub fn reset(&mut self) {
+        #[cfg(feature = "agent")]
         let checks = std::mem::take(&mut self.checks);
         *self = Host::default();
-        self.checks = checks;
+        #[cfg(feature = "agent")]
+        {
+            self.checks = checks;
+        }
     }
 
     /// Whether anything runs.
@@ -1799,6 +1804,7 @@ impl Host {
     /// a thing under another agent's live claim ([`fire_newly_reaches`]): refused (`claimed`,
     /// naming the first such thing's claim and how many things), else `Ok`. The whole check at
     /// once ([`ClaimsCheck`] in steps is what a write runs, off the engine thread's budget).
+    #[cfg(feature = "agent")]
     pub fn check_file_claims(&self, world: &World, claims: &crate::claims::Claims, w: crate::journal::Writer, now: std::time::Instant, text: &str) -> Result<(), WorldError> {
         let generation = self.synced.map_or(0, |(g, _)| g);
         let Some(mut check) = ClaimsCheck::start(self, world, generation, claims, w, now, Some(text)) else { return Ok(()) };
@@ -1809,6 +1815,7 @@ impl Host {
     /// What a claims check reads against: the world's generation, the claims, the file Elementa
     /// runs and its restarts. A check over several steps starts again when this moves (what
     /// changes within one world is re-read by the entities' changes instead).
+    #[cfg(feature = "agent")]
     pub fn claims_key(&self, generation: u64, claims: &crate::claims::Claims) -> (u64, u64, Option<u64>, u64) {
         (generation, claims.fingerprint(), self.file, self.restarts)
     }
@@ -2317,6 +2324,7 @@ pub const FIRE_RULE_READS: usize = MAX_WALK;
 /// holder and the claimed thing. The thing itself, and what is above it, are the claims check's
 /// own. Spawns are not looked at: a new thing has nothing below it. A lead and the owner are not
 /// asked (the write policy does not call it for them), as for an `elements.json` write.
+#[cfg(feature = "agent")]
 pub(crate) fn fire_rule(config: &Config, claims: &crate::claims::Claims, world: &World, change: &crate::world::Change, w: crate::journal::Writer, now: std::time::Instant) -> Result<(), WorldError> {
     let crate::world::Change::Set { before, after, .. } = change else { return Ok(()) };
     if world.get(after.id).is_none() || !(taken_whole(config, after) || under_taken(config, world, after.parent)) {
@@ -2356,6 +2364,7 @@ pub const CLAIM_READS_PER_STEP: usize = 2_048;
 pub const MAX_CLAIM_READS: usize = 1 << 20;
 
 /// Where a claims check finds the things a new file could reach.
+#[cfg(feature = "agent")]
 enum Source {
     /// Things whose `element` is wrong under the running file (it may be right under the new).
     Ids(Vec<u64>),
@@ -2378,6 +2387,7 @@ enum Source {
 /// thing's position). What changes in the world between two steps is decided again
 /// ([`ClaimsCheck::decide`] for each changed id), so the verdict is of the world as it is when
 /// the write is applied.
+#[cfg(feature = "agent")]
 pub struct ClaimsCheck {
     old: Config,
     new: Config,
@@ -2406,6 +2416,7 @@ pub struct ClaimsCheck {
     pub ceiling: bool,
 }
 
+#[cfg(feature = "agent")]
 impl ClaimsCheck {
     /// The check of `text` written by `w` (or `None` when deleting `elements.json`, which reverts
     /// Elementa to [`Config::default`]), or `None` when there is nothing to check: no claim
@@ -2813,9 +2824,12 @@ impl crate::Engine {
     /// to date after each of Elementa's ticks, a load and a reset (a pointer compared when nothing
     /// changed).
     pub(crate) fn elementa_share_config(&mut self) {
-        let c = self.elementa.shared_config();
-        if !std::sync::Arc::ptr_eq(&c, &self.swarm.fire) {
-            self.swarm.fire = c;
+        #[cfg(feature = "agent")]
+        {
+            let c = self.elementa.shared_config();
+            if !std::sync::Arc::ptr_eq(&c, &self.swarm.fire) {
+                self.swarm.fire = c;
+            }
         }
     }
 
@@ -2868,8 +2882,11 @@ impl crate::Engine {
         // that tick. An entity goes in an entry after everything below it: a tick makes one
         // entry a holder and a kind, and more only where holders alternate down one subtree.
         // (Which entry a deletion is in is the journal's; the simulation never reads a claim.)
+        #[cfg(feature = "agent")]
         let now = std::time::Instant::now();
+        #[cfg(feature = "agent")]
         let any_claims = !self.swarm.claims.is_empty();
+        #[cfg(feature = "agent")]
         let holder = |world: &World, claims: &crate::claims::Claims, id: u64| -> Option<String> {
             if !any_claims {
                 return None;
@@ -2877,6 +2894,8 @@ impl crate::Engine {
             let e = world.get(id)?;
             claims.blocking_entity(&world.path_of(id), e.world_position(), crate::journal::Writer::new(AGENT, None), now).map(|c| c.owner.clone())
         };
+        #[cfg(not(feature = "agent"))]
+        let holder = |_world: &World, _claims: &(), _id: u64| -> Option<String> { None };
         // The plan, read from the world before any of it goes: each entity with the thing it is
         // taken for, its holder, its parent and how deep it lies; the things taken whole, told as
         // they go (their path and place before); the chars by holder.
@@ -2895,7 +2914,11 @@ impl crate::Engine {
                     all
                 }
                 (true, _) => {
-                    chars.entry(holder(&self.world, &self.swarm.claims, t.id)).or_default().push(t.id);
+                    #[cfg(feature = "agent")]
+                    let h = holder(&self.world, &self.swarm.claims, t.id);
+                    #[cfg(not(feature = "agent"))]
+                    let h = holder(&self.world, &self.swarm, t.id);
+                    chars.entry(h).or_default().push(t.id);
                     continue;
                 }
             };
@@ -2909,7 +2932,11 @@ impl crate::Engine {
                     depth += 1;
                     at = self.world.get(p).and_then(|x| x.parent);
                 }
-                plan.insert(id, Planned { root: t.id, part: !t.whole, holder: holder(&self.world, &self.swarm.claims, id), parent: e.parent, depth, below: 0 });
+                #[cfg(feature = "agent")]
+                let h = holder(&self.world, &self.swarm.claims, id);
+                #[cfg(not(feature = "agent"))]
+                let h = holder(&self.world, &self.swarm, id);
+                plan.insert(id, Planned { root: t.id, part: !t.whole, holder: h, parent: e.parent, depth, below: 0 });
             }
         }
         // Each one's count of what is below it in the plan (it goes only after them).
@@ -2953,15 +2980,18 @@ impl crate::Engine {
                 // Its holder could not undo this entry alone if a thing in it lies below one
                 // that goes in another entry (it comes back only under its parent): the notices
                 // then say so instead of promising the undo.
-                let mut alone = None;
-                let members: BTreeSet<u64> = batch.iter().copied().collect();
-                for id in &batch {
-                    if let Some(parent) = plan.get(id).and_then(|p| p.parent).filter(|x| plan.contains_key(x) && !members.contains(x)) {
-                        alone = Some(format!("{} went with {}, which fire took in another entry: it comes back only once that is back", self.world.path_of(*id), self.world.path_of(parent)));
-                        break;
+                #[cfg(feature = "agent")]
+                {
+                    let mut alone = None;
+                    let members: BTreeSet<u64> = batch.iter().copied().collect();
+                    for id in &batch {
+                        if let Some(parent) = plan.get(id).and_then(|p| p.parent).filter(|x| plan.contains_key(x) && !members.contains(x)) {
+                            alone = Some(format!("{} went with {}, which fire took in another entry: it comes back only once that is back", self.world.path_of(*id), self.world.path_of(parent)));
+                            break;
+                        }
                     }
+                    self.swarm.fire_unrestorable = alone;
                 }
-                self.swarm.fire_unrestorable = alone;
                 let mut taken: Vec<u64> = Vec::new();
                 let mut blocked: Vec<(u64, WorldError)> = Vec::new();
                 self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Elementa { kind: Kind::Delete }, |wd| {
@@ -2976,7 +3006,10 @@ impl crate::Engine {
                         }
                     }
                 });
-                self.swarm.fire_unrestorable = None;
+                #[cfg(feature = "agent")]
+                {
+                    self.swarm.fire_unrestorable = None;
+                }
                 for id in taken {
                     deleted.push(id);
                     let Some(p) = plan.get(&id) else { continue };
@@ -3047,6 +3080,7 @@ impl crate::Engine {
 
     /// Whether `req` undoes only fire's entries, each on things inside claims `w` holds: the
     /// holder may undo those without `force` and without being a lead (the lead, 2026-11-25).
+    #[cfg(feature = "agent")]
     pub(crate) fn fire_undo_by_holder(&self, req: &crate::journal::UndoRequest, w: crate::journal::Writer) -> bool {
         let Some(ids) = &req.ids else { return false };
         let now = std::time::Instant::now();

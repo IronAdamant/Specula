@@ -72,6 +72,7 @@ enum Entry {
 pub struct TimelineAudio {
     audio: Option<Arc<AudioService>>,
     assets: PathBuf,
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     cache: BTreeMap<String, Entry>,
     clock: u64,
     pub played: u64,
@@ -84,16 +85,26 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Finds, reads and renders `assets/sounds/<name>.json` (on a worker).
-fn render(assets: &Path, name: &str) -> Result<Sound, String> {
-    let path = assets.join("sounds").join(format!("{name}.json"));
-    let meta = std::fs::metadata(&path).map_err(|_| format!("no sound recipe sounds/{name}.json under the assets"))?;
-    if !meta.is_file() {
-        return Err(format!("sounds/{name}.json isn't a file"));
-    }
-    if meta.len() > MAX_RECIPE_BYTES {
-        return Err(format!("sounds/{name}.json is {} bytes; a cue's recipe is at most {} KiB", meta.len(), MAX_RECIPE_BYTES >> 10));
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("sounds/{name}.json: {e}"))?;
+fn render(assets: &Path, source: Option<&dyn crate::pack_source::AssetSource>, name: &str) -> Result<Sound, String> {
+    let text = if let Some(src) = source {
+        let rel = format!("sounds/{name}.json");
+        let text = crate::pack_source::read_text_compat(src, &rel)
+            .ok_or_else(|| format!("no sound recipe {rel} in mounted .spak archive"))?;
+        if text.len() as u64 > MAX_RECIPE_BYTES {
+            return Err(format!("{rel} is {} bytes; a cue's recipe is at most {} KiB", text.len(), MAX_RECIPE_BYTES >> 10));
+        }
+        text
+    } else {
+        let path = assets.join("sounds").join(format!("{name}.json"));
+        let meta = std::fs::metadata(&path).map_err(|_| format!("no sound recipe sounds/{name}.json under the assets"))?;
+        if !meta.is_file() {
+            return Err(format!("sounds/{name}.json isn't a file"));
+        }
+        if meta.len() > MAX_RECIPE_BYTES {
+            return Err(format!("sounds/{name}.json is {} bytes; a cue's recipe is at most {} KiB", meta.len(), MAX_RECIPE_BYTES >> 10));
+        }
+        std::fs::read_to_string(&path).map_err(|e| format!("sounds/{name}.json: {e}"))?
+    };
     let sound = specula_audio::load_recipe(&text, &RenderOptions::default()).map_err(|e| format!("sounds/{name}.json: {e}"))?;
     if sound.duration_s() > MAX_SOUND_S {
         return Err(format!("sounds/{name}.json renders {:.1} s; a cue is at most {MAX_SOUND_S} s", sound.duration_s()));
@@ -110,6 +121,10 @@ impl TimelineAudio {
     pub fn configure(&mut self, assets: &Path, audio: Arc<AudioService>) {
         self.assets = assets.to_owned();
         self.audio = Some(audio);
+    }
+
+    pub fn set_asset_source(&mut self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        self.asset_source = source;
     }
 
     fn enabled(&self) -> bool {
@@ -258,12 +273,12 @@ impl Engine {
             ta.skip(&p, "busy");
             return;
         }
-        let (assets, name) = (ta.assets.clone(), p.sound.clone());
+        let (assets, source, name) = (ta.assets.clone(), ta.asset_source.clone(), p.sound.clone());
         ta.cache.insert(name.clone(), Entry::Loading { waiting: vec![(p, Instant::now())] });
         let key = name.clone();
         let refused = name.clone();
         let job = crate::workers::Offload::engine(crate::workers::JobKind::TimelineSound).class(crate::schedule::Class::Disk);
-        let started = self.offload(job, move |_| render(&assets, &name), move |e: &mut Engine, r| {
+        let started = self.offload(job, move |_| render(&assets, source.as_deref(), &name), move |e: &mut Engine, r| {
             let result = r.map_err(|f| format!("{f:?}")).and_then(|r| r);
             let ta = &mut e.timeline_audio;
             let Some(Entry::Loading { waiting }) = ta.cache.remove(&key) else { return };
@@ -358,11 +373,11 @@ mod tests {
     fn missing_big_and_long_recipes_are_refused() {
         let dir = std::env::temp_dir().join(format!("specula-timeline-audio-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sounds")).unwrap();
-        assert!(render(&dir, "nope").unwrap_err().contains("no sound recipe"));
+        assert!(render(&dir, None, "nope").unwrap_err().contains("no sound recipe"));
         std::fs::write(dir.join("sounds/big.json"), vec![b' '; (MAX_RECIPE_BYTES + 1) as usize]).unwrap();
-        assert!(render(&dir, "big").unwrap_err().contains("at most"));
+        assert!(render(&dir, None, "big").unwrap_err().contains("at most"));
         std::fs::write(dir.join("sounds/bad.json"), "{\"sound\": 2}").unwrap();
-        assert!(render(&dir, "bad").is_err());
+        assert!(render(&dir, None, "bad").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

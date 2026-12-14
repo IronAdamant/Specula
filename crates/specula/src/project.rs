@@ -745,7 +745,7 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                 "strings" => Some(FileKind::Strings),
                 // A baked sheet's frame data only (`sprite_bake`): any other JSON in a sprites
                 // folder (a hand-made sheet's own) is the project's to keep as it is, unread.
-                "sprites" if name.ends_with(crate::sprite_bake::FRAMES_SUFFIX) => Some(FileKind::SpriteSheet),
+                "sprites" if name.ends_with(".frames.json") => Some(FileKind::SpriteSheet),
                 // A project's own effects, flat at the assets root (`effects/<name>.json`).
                 "effects" if segments.len() == 2 => Some(FileKind::Effectus),
                 // A new project keeps its models in `models/` (scaffold.rs, notes/models.md) and
@@ -767,6 +767,7 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
         MountKind::Root => match segments.as_slice() {
             [GAME_FILE] => Some(FileKind::Game),
             [crate::elementa::FILE] => Some(FileKind::Elements),
+            #[cfg(feature = "agent")]
             [NOTES, file] => file.strip_suffix(".md").is_some_and(specula_memoria::id_ok).then_some(FileKind::Note),
             _ => None,
         },
@@ -1011,11 +1012,15 @@ fn take_file(mount: &Mount, rel: String, lossy: bool, meta: Option<Meta>, out: &
     out.files.push((rel, kind, meta.unwrap_or((0, None))));
 }
 
+#[cfg(feature = "agent")]
 fn tally(t: &mut Tally, mount: &Mount, rel: &str, kind: FileKind, why: Unmirrored) {
     if let Some(label) = crate::orient::left_out_label(&mount.path_of(rel), kind) {
         *t.entry((label, why)).or_default() += 1;
     }
 }
+
+#[cfg(not(feature = "agent"))]
+fn tally(_t: &mut Tally, _mount: &Mount, _rel: &str, _kind: FileKind, _why: Unmirrored) {}
 
 /// Lists the files of known kinds under `mount` (see the module docs for what is skipped), and
 /// counts those of a listed kind it cannot mirror ([`Scanned::unlisted`]).
@@ -1668,6 +1673,7 @@ impl SyncPlan {
             }
             // A module folder being built is left alone until its build has loaded (the write
             // is retried): the sources a build digests are the sources it compiles.
+            #[cfg(feature = "agent")]
             if specula_logic::build::building(&disk) {
                 outcomes.push((path, Outcome::Failed(BUILDING.into())));
                 continue;
@@ -1755,6 +1761,7 @@ pub struct Disk {
     /// one at a time, with no thread and no clock.
     by_hand: Option<(Sender<Event>, WatchState)>,
     /// A mount in progress, whose disk work runs on a worker (`project_engine`): one at a time.
+    #[cfg(feature = "agent")]
     pub mounting: MountJob,
 }
 
@@ -1762,11 +1769,13 @@ pub struct Disk {
 /// told of (`job_busy`) and who alone may cancel it, and the reads still on a worker (a
 /// cancelled mount's may be): while any is, no sync starts. While the job runs, the project
 /// calls that read the store wait for it.
+#[cfg(feature = "agent")]
 pub struct MountJob {
     pub slot: crate::jobs::Slot<Mounting>,
     pub reads: usize,
 }
 
+#[cfg(feature = "agent")]
 impl Default for MountJob {
     fn default() -> MountJob {
         MountJob { slot: crate::jobs::Slot::new(crate::jobs::Kind::ProjectMount), reads: 0 }
@@ -1774,6 +1783,7 @@ impl Default for MountJob {
 }
 
 /// A mount job's own state.
+#[cfg(feature = "agent")]
 pub struct Mounting {
     /// Set by its owner's cancel: the worker stops reading, and what it read is dropped.
     pub stop: Arc<AtomicBool>,
@@ -2301,6 +2311,7 @@ impl Disk {
     /// `path` (of `kind`) was found on disk and not taken into the store, for `why`: counted by
     /// its label until it is mirrored or removed ([`Disk::admitted`]). `meta`: its size and time
     /// as found, so the watcher reports it again only once it changes on disk.
+    #[cfg(feature = "agent")]
     pub fn refuse(&mut self, path: &str, kind: FileKind, why: Unmirrored, meta: Option<(u64, Option<SystemTime>)>) {
         if let Some(m) = meta {
             self.shared.refused.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_owned(), m);
@@ -2316,6 +2327,13 @@ impl Disk {
         self.refused.insert(path.to_owned(), (label, why));
         *self.refused_tally.entry((label, why)).or_default() += 1;
         self.unlisted_rev += 1;
+    }
+
+    #[cfg(not(feature = "agent"))]
+    pub fn refuse(&mut self, path: &str, _kind: FileKind, _why: Unmirrored, meta: Option<(u64, Option<SystemTime>)>) {
+        if let Some(m) = meta {
+            self.shared.refused.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_owned(), m);
+        }
     }
 
     /// `path` is in the store now, or gone from the disk: no longer counted as refused.

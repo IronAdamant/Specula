@@ -129,7 +129,12 @@ fn piece_stem(source: &str) -> &str {
     source.strip_prefix("music/").unwrap_or(source).strip_suffix(".json").unwrap_or(source)
 }
 
-fn parse_music_set(rel_path: &str) -> Result<MusicSet, String> {
+fn parse_music_set(rel_path: &str, source: Option<&dyn specula_pack::AssetSource>) -> Result<MusicSet, String> {
+    if let Some(src) = source {
+        if let Some(text) = specula::pack_source::read_text_compat(src, rel_path) {
+            return MusicSet::parse(&text).map_err(|e| e.to_string());
+        }
+    }
     let text = MUSIC_SETS
         .iter()
         .find(|(p, _)| *p == rel_path)
@@ -145,14 +150,17 @@ fn set_piece_names(set: &MusicSet) -> Vec<String> {
     names
 }
 
-/// Renders the music pieces named (from `dir` when it has them, else the built-in copies).
-fn render_pieces(dir: Option<&PathBuf>, names: &[String]) -> Pieces {
+/// Renders the music pieces named (from `source` or `dir` when present, else the built-in copies).
+fn render_pieces(dir: Option<&PathBuf>, source: Option<&dyn specula_pack::AssetSource>, names: &[String]) -> Pieces {
     names
         .iter()
         .map(|name| {
             let builtin = PIECES.iter().find(|(n, _)| *n == name.as_str()).map(|(_, t)| *t);
-            let from_disk = dir.and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok());
-            let r = match from_disk.as_deref().or(builtin) {
+            let from_src = match source {
+                Some(src) => specula::pack_source::read_text_compat(src, &format!("music/{name}.json")),
+                None => dir.and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok()),
+            };
+            let r = match from_src.as_deref().or(builtin) {
                 None => Err(format!("no music piece {name}")),
                 Some(text) => Music::parse(text).and_then(|m| music::render(&m)).map(Arc::new).map_err(|e| e.to_string()),
             };
@@ -166,6 +174,7 @@ fn render_pieces(dir: Option<&PathBuf>, names: &[String]) -> Pieces {
 pub struct Sfx {
     audio: Option<Arc<AudioService>>,
     assets: Option<PathBuf>,
+    asset_source: Option<Arc<dyn specula_pack::AssetSource>>,
     music_set: MusicSet,
     music_set_path: String,
     current_mood: String,
@@ -209,6 +218,7 @@ impl Sfx {
         Sfx {
             audio: None,
             assets: None,
+            asset_source: None,
             music_set,
             music_set_path: MUSIC_SETS[0].0.to_owned(),
             current_mood: "explore".to_owned(),
@@ -242,13 +252,25 @@ impl Sfx {
     /// Plays through the engine's audio service (off when the service is off), rendering the
     /// sound set and the active `music_set` pieces on a worker thread.
     pub fn start_with_set(audio: Arc<AudioService>, assets: Option<PathBuf>, music_set_path: &str) -> Sfx {
+        Sfx::start_with_source(audio, assets, None, music_set_path)
+    }
+
+    /// Plays through the engine's audio service, reading sound/music JSON from `asset_source`
+    /// (`.spak`) when present, else loose `assets`, else the built-in copies.
+    pub fn start_with_source(
+        audio: Arc<AudioService>,
+        assets: Option<PathBuf>,
+        asset_source: Option<Arc<dyn specula_pack::AssetSource>>,
+        music_set_path: &str,
+    ) -> Sfx {
         if !audio.enabled() {
             return Sfx::off("the engine's audio is off (--audio off, the headless default)");
         }
         let mut sfx = Sfx::off("loading");
         sfx.problem = None;
         sfx.assets = assets.clone();
-        match parse_music_set(music_set_path) {
+        sfx.asset_source = asset_source.clone();
+        match parse_music_set(music_set_path, asset_source.as_deref()) {
             Ok(set) => {
                 sfx.music_set = set;
                 sfx.music_set_path = music_set_path.to_owned();
@@ -262,8 +284,11 @@ impl Sfx {
         let spawned = std::thread::Builder::new().name("sepulcra-sounds".into()).spawn(move || {
             let mut out: Rendered = Vec::new();
             for (name, builtin) in RECIPES {
-                let from_disk = sound_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok());
-                let text = from_disk.as_deref().unwrap_or(builtin);
+                let from_src = match &asset_source {
+                    Some(src) => specula::pack_source::read_text_compat(src.as_ref(), &format!("sounds/{name}.json")),
+                    None => sound_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(format!("{name}.json"))).ok()),
+                };
+                let text = from_src.as_deref().unwrap_or(builtin);
                 let n = if VARIED.contains(&name) { VARIATIONS } else { 1 };
                 for variation in 0..n {
                     let r = specula_audio::load_recipe(text, &RenderOptions { variation, ..RenderOptions::default() }).map_err(|e| e.to_string());
@@ -272,7 +297,7 @@ impl Sfx {
             }
             // Sounds first (the game needs them at once); the music takes longer to render.
             let _ = tx.send(Loaded::Sounds(out));
-            let _ = tx.send(Loaded::Music(render_pieces(music_dir.as_ref(), &piece_names)));
+            let _ = tx.send(Loaded::Music(render_pieces(music_dir.as_ref(), asset_source.as_deref(), &piece_names)));
         });
         let start_mood = sfx.music_set.default_mood.clone();
         sfx.current_mood = start_mood.clone();
@@ -317,7 +342,7 @@ impl Sfx {
         if self.music_set_path == music_set_path {
             return;
         }
-        match parse_music_set(music_set_path) {
+        match parse_music_set(music_set_path, self.asset_source.as_deref()) {
             Ok(set) => {
                 self.music_set = set;
                 self.music_set_path = music_set_path.to_owned();
@@ -334,8 +359,9 @@ impl Sfx {
         let missing: Vec<String> = set_piece_names(&self.music_set).into_iter().filter(|p| !self.pieces.contains_key(p)).collect();
         if !missing.is_empty() {
             let music_dir = self.assets.as_ref().map(|a| a.join("music"));
+            let asset_source = self.asset_source.clone();
             self.spawn_worker("sepulcra-music", move |tx| {
-                let _ = tx.send(Loaded::Music(render_pieces(music_dir.as_ref(), &missing)));
+                let _ = tx.send(Loaded::Music(render_pieces(music_dir.as_ref(), asset_source.as_deref(), &missing)));
             });
         }
         let default_mood = self.music_set.default_mood.clone();
@@ -416,7 +442,7 @@ impl Sfx {
                 let _ = tx.send(Loaded::Sounds(out));
             }
             if !pieces.is_empty() {
-                let _ = tx.send(Loaded::Music(render_pieces(Some(&assets.join("music")), &pieces)));
+                let _ = tx.send(Loaded::Music(render_pieces(Some(&assets.join("music")), None, &pieces)));
             }
         });
     }

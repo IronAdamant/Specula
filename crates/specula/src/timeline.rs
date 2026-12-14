@@ -31,6 +31,7 @@
 
 use super::*;
 use crate::game::{TimelineEvent, TimelineRequest, TimelineWhat};
+#[cfg(feature = "agent")]
 use crate::project_kinds::Problem;
 use crate::world::{EntityKey, LookPatch, Op, UpdateSpec};
 use crate::write_policy::Rule;
@@ -377,6 +378,7 @@ pub(crate) fn camera_of(p: &specula_tempus::Pose) -> Camera {
 /// A timeline file's problems (project_kinds): the format, then what the engine plays: anim
 /// and vfx values as `world_set` takes them. Whether targets exist is checked when it plays
 /// (the world changes; `timeline_validate` reports them now).
+#[cfg(feature = "agent")]
 pub(crate) fn validate_file(path: &str, text: &str) -> Vec<Problem> {
     let ready = match ready(text, crate::project::text_hash(text)) {
         Ok(r) => r,
@@ -924,13 +926,17 @@ impl Engine {
             }
         }
         // Review 7, finding 6: the refusal says what is true when it is made, a mount running or not.
-        let why = if self.project.mounting.slot.is_busy() { "were waiting for the project's mount to land" } else { "were waiting to be served (the game asked for more than are served at a time)" };
+        #[cfg(feature = "agent")]
+        let mounting = self.project.mounting.slot.is_busy();
+        #[cfg(not(feature = "agent"))]
+        let mounting = false;
+        let why = if mounting { "were waiting for the project's mount to land" } else { "were waiting to be served (the game asked for more than are served at a time)" };
         for r in refused {
             if let TimelineRequest::Play { path, .. } = r {
                 self.timeline.push(TimelineEvent { path, t: 0.0, what: TimelineWhat::Ended { how: "refused", error: Some(format!("more than {MAX_KEPT} timeline requests {why}")) } });
             }
         }
-        if self.project.mounting.slot.is_busy() {
+        if mounting {
             self.timeline_deliver();
             return;
         }
@@ -991,6 +997,7 @@ impl Engine {
     /// Ends playbacks whose starter's last session closed (`session_closed`, as step jobs do) and
     /// paused or blocked ones untouched for [`IDLE_LEASE`] (`expired`), so none holds a slot for
     /// good (lead review: four abandoned paused playbacks starved every agent).
+    #[cfg(feature = "agent")]
     pub(crate) fn timeline_sweep(&mut self, server: &specula_protocol::Server) {
         let now = std::time::Instant::now();
         if self.timeline.playing.is_empty() || self.timeline.last_sweep.is_some_and(|t| now - t < SWEEP_EVERY) {

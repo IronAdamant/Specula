@@ -1,0 +1,28 @@
+[package]
+name = "specula-player"
+description = "Standalone stripped runtime executable for exported Specula game.json + pre-compiled module projects (zero MCP, zero TCP, zero Cargo)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "specula-player"
+path = "src/main.rs"
+
+[features]
+default = []
+steam = ["specula/steam", "dep:specula-steam"]
+
+[dependencies]
+specula = { workspace = true, default-features = false }
+specula-core = { workspace = true }
+specula-pack = { workspace = true }
+specula-steam = { workspace = true, optional = true }
+specula-sys = { workspace = true }
+
+[lints]
+workspace = true

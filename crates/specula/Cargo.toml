@@ -8,6 +8,30 @@ repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["agent", "editor"]
+# MCP world server, swarm coordination, agent tools, playtesting, and live module building.
+agent = [
+    "dep:specula-protocol",
+    "dep:specula-memoria",
+    "dep:specula-balance",
+    "dep:specula-locus",
+    "specula-logic/build",
+]
+# In-window human/agent editor, asset studio, taste direction, and review screens.
+editor = [
+    "agent",
+    "dep:specula-studio",
+    "dep:specula-gustus",
+]
+# Optional Steamworks runtime bridge (disabled by default; ships zero Steam dependency when off).
+steam = ["dep:specula-steam"]
+
+[[bin]]
+name = "specula"
+path = "src/main.rs"
+required-features = ["agent"]
+
 [dependencies]
 specula-core = { workspace = true }
 specula-platform = { workspace = true }
@@ -18,7 +42,9 @@ specula-exemplaria = { workspace = true }
 specula-effectus = { workspace = true }
 specula-anim = { workspace = true }
 specula-gltf = { workspace = true }
-specula-protocol = { workspace = true }
+specula-pack = { workspace = true }
+specula-steam = { workspace = true, optional = true }
+specula-protocol = { workspace = true, optional = true }
 specula-sys = { workspace = true }
 specula-text = { workspace = true }
 specula-input = { workspace = true }
@@ -27,19 +53,19 @@ specula-sdk = { workspace = true }
 specula-physics = { workspace = true }
 specula-via = { workspace = true }
 specula-mens = { workspace = true }
-specula-locus = { workspace = true }
+specula-locus = { workspace = true, optional = true }
 specula-lex = { workspace = true }
 specula-ui = { workspace = true }
 specula-audio = { workspace = true }
-specula-balance = { workspace = true }
-specula-studio = { workspace = true }
+specula-balance = { workspace = true, optional = true }
+specula-studio = { workspace = true, optional = true }
 specula-scintilla = { workspace = true }
-specula-gustus = { workspace = true }
+specula-gustus = { workspace = true, optional = true }
 specula-lux = { workspace = true }
 specula-tempus = { workspace = true }
 specula-lingua = { workspace = true }
 specula-ludus = { workspace = true }
-specula-memoria = { workspace = true }
+specula-memoria = { workspace = true, optional = true }
 specula-elementa = { workspace = true }
 specula-fabula = { workspace = true }
 

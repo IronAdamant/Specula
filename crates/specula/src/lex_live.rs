@@ -44,7 +44,7 @@ pub(crate) use save::{parse_state, LiveSnapshot};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::journal::{Kind, Writer};
 use crate::logic::LogicHost;
@@ -71,23 +71,7 @@ const MAX_JOURNAL: usize = 100_000;
 const MAX_PRESENT: usize = 32;
 /// Lex ticks one engine tick may step (a fast set under a slow engine catches up gradually).
 const MAX_STEPS_PER_TICK: u32 = 64;
-/// What live runs may spend (see the module docs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// Lex work all runs together may do in one engine tick (deterministic).
-    pub work_per_tick: u64,
-    /// Lex work one Lex tick may do before its run halts with `work_limit` (deterministic).
-    pub step_work: u64,
-    /// Wall time one Lex tick may take before its run halts (a backstop: not deterministic).
-    pub backstop: Duration,
-}
-
-/// The engine's limits, calibrated to a frame on the reference iGPU laptop (see LEX.md, "Live
-/// Lex", for the measurement: 40-60 ns a unit in release): 50k units an engine tick is about
-/// 3 ms, and one Lex tick may do 250k (about 10-15 ms, a frame) before the run halts (a step
-/// that overspends leaves a debt that pauses the run for the engine ticks that pay it
-/// back). perf.toml `[lex_live]` changes them.
-pub const LIMITS: Limits = Limits { work_per_tick: 50_000, step_work: 250_000, backstop: Duration::from_secs(1) };
+pub use crate::perf::{LexLiveLimits as Limits, LEX_LIVE_LIMITS as LIMITS};
 /// Refusals and hook failures kept for `status`.
 const RECENT: usize = 16;
 /// `journal` pages (default, most), and the most bytes of commands one page lists.
@@ -270,39 +254,7 @@ impl Default for Live {
     }
 }
 
-impl Limits {
-    /// perf.toml `[lex_live]`: `work_per_tick`, `step_work`, `backstop_ms`. One setting for every
-    /// adapter: the work limits decide which engine tick a step lands on (in the world hash),
-    /// so a world must step the same on every machine.
-    pub fn parse(v: &Json) -> Result<Limits, String> {
-        let mut l = LIMITS;
-        let max_step = specula_lex::sim::MAX_WORK_PER_TICK;
-        for (k, x) in v.as_object().ok_or("[lex_live] must be a table")? {
-            let n = x.as_u64();
-            match k.as_str() {
-                "work_per_tick" => {
-                    l.work_per_tick = n.filter(|n| (1..=1_000_000_000).contains(n)).ok_or("[lex_live] work_per_tick must be a whole number of work units from 1 to 1000000000")?;
-                }
-                "step_work" => {
-                    l.step_work = n.filter(|n| (1..=max_step).contains(n)).ok_or(format!("[lex_live] step_work must be a whole number of work units from 1 to {max_step} (Lex's own cap)"))?;
-                }
-                "backstop_ms" => {
-                    l.backstop = Duration::from_millis(n.filter(|n| (10..=600_000).contains(n)).ok_or("[lex_live] backstop_ms must be a whole number of milliseconds from 10 to 600000")?);
-                }
-                other => return Err(format!("unknown key '{other}' in [lex_live] (known: work_per_tick, step_work, backstop_ms)")),
-            }
-        }
-        Ok(l)
-    }
 
-    pub fn to_json(self) -> Json {
-        Json::obj([
-            ("work_per_tick", Json::from(self.work_per_tick)),
-            ("step_work", Json::from(self.step_work)),
-            ("backstop_ms", Json::from(self.backstop.as_millis() as u64)),
-        ])
-    }
-}
 
 impl Live {
     pub(crate) fn set_limits(&mut self, limits: Limits) {
@@ -1555,6 +1507,7 @@ pub fn definitions() -> Vec<ToolDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const ANN: Writer = Writer { name: "ann", session: Some("aaaaaa11"), via: None };
 

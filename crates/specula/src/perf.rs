@@ -10,6 +10,7 @@
 use specula_core::profile::{self, Collector, FrameProfile, RollingZone};
 use specula_core::{alloc, Json};
 use specula_gpu::{CacheRejection, FramePath, FrameStats, Gpu, GraphInfo, MemoryKind, PipelineCacheLoad};
+#[cfg(feature = "agent")]
 use specula_protocol::ToolOutput;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -475,6 +476,52 @@ fn shape_budget(key: &str, v: &Json) -> Result<usize, String> {
         .ok_or_else(|| format!("[budgets] {key} must be a whole number of vertices from 1 to 100000000"))
 }
 
+/// What live Lex runs may spend (`perf.toml` `[lex_live]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LexLiveLimits {
+    /// Lex work all runs together may do in one engine tick (deterministic).
+    pub work_per_tick: u64,
+    /// Lex work one Lex tick may do before its run halts with `work_limit` (deterministic).
+    pub step_work: u64,
+    /// Wall time one Lex tick may take before its run halts (a backstop: not deterministic).
+    pub backstop: Duration,
+}
+
+/// Default live Lex work limits, calibrated to a frame on the reference iGPU laptop.
+pub const LEX_LIVE_LIMITS: LexLiveLimits = LexLiveLimits { work_per_tick: 50_000, step_work: 250_000, backstop: Duration::from_secs(1) };
+
+impl LexLiveLimits {
+    /// perf.toml `[lex_live]`: `work_per_tick`, `step_work`, `backstop_ms`.
+    pub fn parse(v: &Json) -> Result<LexLiveLimits, String> {
+        let mut l = LEX_LIVE_LIMITS;
+        let max_step = specula_lex::sim::MAX_WORK_PER_TICK;
+        for (k, x) in v.as_object().ok_or("[lex_live] must be a table")? {
+            let n = x.as_u64();
+            match k.as_str() {
+                "work_per_tick" => {
+                    l.work_per_tick = n.filter(|n| (1..=1_000_000_000).contains(n)).ok_or("[lex_live] work_per_tick must be a whole number of work units from 1 to 1000000000")?;
+                }
+                "step_work" => {
+                    l.step_work = n.filter(|n| (1..=max_step).contains(n)).ok_or(format!("[lex_live] step_work must be a whole number of work units from 1 to {max_step} (Lex's own cap)"))?;
+                }
+                "backstop_ms" => {
+                    l.backstop = Duration::from_millis(n.filter(|n| (10..=600_000).contains(n)).ok_or("[lex_live] backstop_ms must be a whole number of milliseconds from 10 to 600000")?);
+                }
+                other => return Err(format!("unknown key '{other}' in [lex_live] (known: work_per_tick, step_work, backstop_ms)")),
+            }
+        }
+        Ok(l)
+    }
+
+    pub fn to_json(self) -> Json {
+        Json::obj([
+            ("work_per_tick", Json::from(self.work_per_tick)),
+            ("step_work", Json::from(self.step_work)),
+            ("backstop_ms", Json::from(self.backstop.as_millis() as u64)),
+        ])
+    }
+}
+
 /// Adapter kinds a `[adapter.<kind>]` section may name.
 const ADAPTER_KINDS: [&str; 5] = ["integrated", "discrete", "virtual", "cpu", "other"];
 
@@ -495,8 +542,8 @@ pub struct PerfConfig {
     pub swarm: SwarmConfig,
     /// `[window]`: the window's own settings (see [`WindowConfig`]).
     pub window: WindowConfig,
-    /// `[lex_live]`: live Lex runs' work limits (see [`crate::lex_live::Limits`]).
-    pub lex_live: crate::lex_live::Limits,
+    /// `[lex_live]`: live Lex runs' work limits ([`LexLiveLimits`]).
+    pub lex_live: LexLiveLimits,
     /// `[streaming]`: upload and memory budgets, cells, HLOD (see [`crate::streaming`]).
     pub streaming: crate::streaming::StreamTable,
     /// `[vfx]`: particle, emitter, decal, fill and light budgets of effects (see [`crate::vfx`]).
@@ -516,7 +563,7 @@ impl Default for PerfConfig {
             shapes: crate::two_d::ShapeLimits::default(),
             swarm: SwarmConfig::default(),
             window: WindowConfig::default(),
-            lex_live: crate::lex_live::LIMITS,
+            lex_live: LEX_LIVE_LIMITS,
             streaming: crate::streaming::StreamTable::default(),
             vfx: crate::vfx::VfxTable::default(),
             disk: crate::disk::DiskConfig::default(),
@@ -576,7 +623,7 @@ impl PerfConfig {
                 }
                 "swarm" => cfg.swarm = SwarmConfig::parse(v)?,
                 "window" => cfg.window = WindowConfig::parse(v)?,
-                "lex_live" => cfg.lex_live = crate::lex_live::Limits::parse(v)?,
+                "lex_live" => cfg.lex_live = LexLiveLimits::parse(v)?,
                 "streaming" => cfg.streaming = crate::streaming::StreamTable::parse(v)?,
                 "vfx" => cfg.vfx = crate::vfx::VfxTable::parse(v)?,
                 "disk" => cfg.disk = crate::disk::DiskConfig::parse(v)?,
@@ -871,6 +918,7 @@ struct CapturedFrame {
     dt_ms: f64,
 }
 
+#[cfg(feature = "agent")]
 pub(crate) struct PendingCapture {
     spec: CaptureSpec,
     /// Reply by then whatever was recorded (the caller gives up soon after).
@@ -890,28 +938,50 @@ pub struct Profiler {
     frame: u64,
     last_collect: Instant,
     /// The capture recording (one at a time, owned by the agent that started it; see `jobs`).
+    #[cfg(feature = "agent")]
     capture: crate::jobs::Slot<PendingCapture>,
+    #[cfg(feature = "agent")]
     captures: u32,
     /// Captures that ended, waiting to be written on a worker.
+    #[cfg(feature = "agent")]
     finished: Vec<FinishedCapture>,
 }
 
 impl Profiler {
     pub fn new(history_frames: usize) -> Profiler {
-        Profiler { collector: Collector::new(history_frames), frame: 0, last_collect: Instant::now(), capture: crate::jobs::Slot::new(crate::jobs::Kind::PerfCapture), captures: 0, finished: Vec::new() }
+        Profiler {
+            collector: Collector::new(history_frames),
+            frame: 0,
+            last_collect: Instant::now(),
+            #[cfg(feature = "agent")]
+            capture: crate::jobs::Slot::new(crate::jobs::Kind::PerfCapture),
+            #[cfg(feature = "agent")]
+            captures: 0,
+            #[cfg(feature = "agent")]
+            finished: Vec::new(),
+        }
     }
 
     pub fn capturing(&self) -> bool {
-        self.capture.is_busy()
+        #[cfg(feature = "agent")]
+        {
+            self.capture.is_busy()
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            false
+        }
     }
 
     /// The capture recording, as a job listing item.
+    #[cfg(feature = "agent")]
     pub fn capture_job(&self) -> Option<Json> {
         self.capture.get().map(crate::jobs::Job::json)
     }
 
     /// Who is capturing, when someone other than `owner` is (perf_zones may not switch the
     /// profiler under their capture).
+    #[cfg(feature = "agent")]
     pub fn captured_by_other(&self, owner: &crate::jobs::JobOwner) -> Option<crate::world::WorldError> {
         let job = self.capture.get().filter(|_| self.capture.held_by_other(owner))?;
         Some(
@@ -960,28 +1030,32 @@ impl Profiler {
 
     fn end_frame_with(&mut self, gpu_stats: impl FnOnce() -> Option<FrameStats>) {
         let now = Instant::now();
-        let dt_ms = (now - self.last_collect).as_secs_f64() * 1000.0;
+        let _dt_ms = (now - self.last_collect).as_secs_f64() * 1000.0;
         self.last_collect = now;
         self.frame += 1;
-        let fp = self.collector.collect(self.frame);
-        let Some(cap) = self.capture.get_mut().map(|j| &mut j.state) else { return };
-        // The capture's own copies are not the frames' allocations.
-        let before = alloc::thread_counts();
-        cap.frames.push(CapturedFrame { profile: fp.clone(), gpu: gpu_stats(), dt_ms });
-        let after = alloc::thread_counts();
-        self.collector.discount_allocations(after.0 - before.0, after.1 - before.1);
-        let done = cap.frames.len() as u64 >= cap.spec.frames;
-        if done || now >= cap.deadline {
-            let job = self.capture.take().expect("checked above");
-            self.captures += 1;
-            end_capture_flags(&job.state);
-            // Written and answered on a worker (`Engine::pump_perf_writes`).
-            self.finished.push((job, self.captures, (!done).then_some("time_limit")));
+        let _fp = self.collector.collect(self.frame);
+        #[cfg(feature = "agent")]
+        {
+            let Some(cap) = self.capture.get_mut().map(|j| &mut j.state) else { return };
+            let before = alloc::thread_counts();
+            cap.frames.push(CapturedFrame { profile: _fp.clone(), gpu: gpu_stats(), dt_ms: _dt_ms });
+            let after = alloc::thread_counts();
+            self.collector.discount_allocations(after.0 - before.0, after.1 - before.1);
+            let done = cap.frames.len() as u64 >= cap.spec.frames;
+            if done || now >= cap.deadline {
+                let job = self.capture.take().expect("checked above");
+                self.captures += 1;
+                end_capture_flags(&job.state);
+                self.finished.push((job, self.captures, (!done).then_some("time_limit")));
+            }
         }
+        #[cfg(not(feature = "agent"))]
+        let _ = gpu_stats;
     }
 
     /// Captures that ended, to write and answer off the engine thread (review of 998af3d: a long
     /// capture's files were written on it).
+    #[cfg(feature = "agent")]
     pub(crate) fn take_finished(&mut self) -> Vec<FinishedCapture> {
         std::mem::take(&mut self.finished)
     }
@@ -990,18 +1064,22 @@ impl Profiler {
     /// drops its reply channel), so neither its caller nor the server's connection thread waits
     /// out the timeout.
     pub fn abort_capture(&mut self) {
-        for (job, n, s) in std::mem::take(&mut self.finished) {
-            write_capture(job, n, s);
-        }
-        if let Some(job) = self.capture.take() {
-            self.captures += 1;
-            end_capture_flags(&job.state);
-            write_capture(job, self.captures, Some("shutting_down"));
+        #[cfg(feature = "agent")]
+        {
+            for (job, n, s) in std::mem::take(&mut self.finished) {
+                write_capture(job, n, s);
+            }
+            if let Some(job) = self.capture.take() {
+                self.captures += 1;
+                end_capture_flags(&job.state);
+                write_capture(job, self.captures, Some("shutting_down"));
+            }
         }
     }
 
     /// Starts perf_capture for `owner`; the reply is sent when it finishes. Refused while
     /// another agent's runs (naming it); the owner's own new capture replaces the old one.
+    #[cfg(feature = "agent")]
     pub fn start_capture(&mut self, spec: CaptureSpec, owner: crate::jobs::JobOwner, reply: crate::jobs::Reply, deadline: Instant, ctx: CaptureContext) {
         let busy = self.capture.is_busy();
         let was_disabled = if busy { self.capture.get().is_some_and(|j| j.state.was_disabled) } else { !profile::enabled() };
@@ -1176,9 +1254,11 @@ fn image_heap_json(h: &specula_gpu::ImageHeapStats) -> Json {
 }
 
 /// A capture that ended: the job, its number, and why it stopped early.
+#[cfg(feature = "agent")]
 pub(crate) type FinishedCapture = (crate::jobs::Job<PendingCapture>, u32, Option<&'static str>);
 
 /// Profiling back as it was before the capture (on the engine thread, the moment it ends).
+#[cfg(feature = "agent")]
 fn end_capture_flags(cap: &PendingCapture) {
     if cap.spec.trace {
         profile::set_tracing(false);
@@ -1189,6 +1269,7 @@ fn end_capture_flags(cap: &PendingCapture) {
 }
 
 /// Writes a finished capture and answers its caller (on a worker).
+#[cfg(feature = "agent")]
 pub(crate) fn write_capture(job: crate::jobs::Job<PendingCapture>, n: u32, stopped_early: Option<&'static str>) {
     let cap = &job.state;
     let label = cap.spec.label.as_deref().map(|l| format!("-{l}")).unwrap_or_default();
@@ -1243,6 +1324,7 @@ fn capture_parts(frames: &[CapturedFrame]) -> CaptureParts {
     CaptureParts { zones, pacing, cpu, tick, game, allocs }
 }
 
+#[cfg(feature = "agent")]
 fn capture_summary(cap: &PendingCapture, stopped_early: Option<&'static str>) -> Json {
     let frames = &cap.frames;
     let CaptureParts { zones, pacing, cpu, tick, game, allocs } = capture_parts(frames);
@@ -1353,6 +1435,7 @@ fn capture_stats(frames: &[CapturedFrame]) -> Option<FrameStats> {
 }
 
 /// The capture file: per frame, every thread's zones as rows plus GPU passes and memory.
+#[cfg(feature = "agent")]
 fn capture_json(cap: &PendingCapture) -> Json {
     let frames = cap.frames.iter().map(|f| {
         let threads = f.profile.threads.iter().map(|t| {

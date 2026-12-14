@@ -75,7 +75,7 @@ const PLACES: &[Place] = &[
     Place { file: "timeline.rs", counts: &[(".files()", 2)], class: Kept("timeline_load: an agent's timeline tools are calls and are held by store_use; a hosted game's requests made while the start reads are kept and served by the release, before tick 1") },
     Place { file: "timeline_tools.rs", counts: &[(".files()", 2)], class: Held("the timeline tools are held") },
     Place { file: "world.rs", counts: &[("adopt_files(", 1), ("files_snapshot(", 1), ("lend_files(", 1), (".put_file_raw(", 2), ("return_files(", 1), ("take_files(", 1)], class: Own("the world's own store: its accessors, apply and rollback of journal entries") },
-    Place { file: "write_policy.rs", counts: &[(".files_revision()", 4), (".undo_with_authority(", 1), ("adopt_files(", 3), ("files_snapshot(", 1), ("lend_files(", 1), ("::put_file_raw(", 1), ("return_files(", 1), ("take_files(", 1)], class: Own("the write policy: every write to the store goes through it; a replacement hands the store to the next world (read again)") },
+    Place { file: "write_policy.rs", counts: &[(".files_revision()", 5), (".undo_with_authority(", 1), ("adopt_files(", 4), ("files_snapshot(", 1), ("lend_files(", 1), ("::put_file_raw(", 1), ("return_files(", 1), ("take_files(", 1)], class: Own("the write policy: every write to the store goes through it; a replacement hands the store to the next world (read again); load_pack_files installs read-only .spak text files once at start-up before any mount or agent exists") },
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -1361,6 +1361,7 @@ impl TextGpu {
 // ---------------------------------------------------------------------------------------------
 
 /// `text_edit`'s schema: the agent's documentation.
+#[cfg(feature = "agent")]
 pub fn tool_def() -> specula_protocol::ToolDef {
     use specula_protocol::ToolDef;
     let t = |ty: &str, d: &str| Json::obj([("type", Json::from(ty)), ("description", Json::from(d))]);
@@ -1445,6 +1446,7 @@ const EDIT_TRIES: usize = 3;
 /// `text_edit`, on the calling agent's connection thread: the text is read from the engine, the
 /// ops are applied and laid out here (within the cost model), and the engine only commits the
 /// result (no layout on the engine thread, whatever the script).
+#[cfg(feature = "agent")]
 pub fn call(tools: &crate::tools::Tools, session: &specula_protocol::SessionInfo, args: &Json) -> specula_protocol::ToolOutput {
     use crate::tools::{bool_arg, check_keys, entity_key, version_arg, Command};
     use specula_protocol::ToolOutput;
@@ -1505,6 +1507,7 @@ pub fn call(tools: &crate::tools::Tools, session: &specula_protocol::SessionInfo
 
 const WINDOW_FOCUS_WHAT: &str = "text_edit window_focus (pointing the human's keyboard and clipboard at a text; a click never does: the human types into world texts through the editor's Text field)";
 
+#[cfg(feature = "agent")]
 impl crate::Engine {
     /// The text entity `key`'s component, for `text_edit` on the caller's thread: its id,
     /// version and `text` JSON (no layout here).

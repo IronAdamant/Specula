@@ -62,6 +62,7 @@ enum Entry {
 pub struct ModuleSounds {
     audio: Option<Arc<crate::audio_service::AudioService>>,
     assets: PathBuf,
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     /// By `<module>/<name>` (a module's own recipe may differ from another's of the same name).
     cache: BTreeMap<String, Entry>,
     /// Running totals over `cache` (never walked to count): ready samples, loading and failed entries.
@@ -100,11 +101,15 @@ pub const MAX_ORDER: usize = 512;
 
 impl ModuleSounds {
     pub fn new(assets: &Path) -> ModuleSounds {
-        ModuleSounds { audio: None, assets: assets.to_owned(), cache: BTreeMap::new(), samples: 0, loading: 0, failed: 0, clock: 0, played: 0, skipped: 0, asked: BTreeMap::new(), asked_more: 0, order: std::collections::VecDeque::new(), order_more: 0, heard: std::collections::VecDeque::new() }
+        ModuleSounds { audio: None, assets: assets.to_owned(), asset_source: None, cache: BTreeMap::new(), samples: 0, loading: 0, failed: 0, clock: 0, played: 0, skipped: 0, asked: BTreeMap::new(), asked_more: 0, order: std::collections::VecDeque::new(), order_more: 0, heard: std::collections::VecDeque::new() }
     }
 
     pub fn set_audio(&mut self, audio: Arc<crate::audio_service::AudioService>) {
         self.audio = Some(audio);
+    }
+
+    pub fn set_asset_source(&mut self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        self.asset_source = source;
     }
 
     fn enabled(&self) -> bool {
@@ -274,7 +279,21 @@ fn candidates(module_dir: Option<&Path>, assets: &Path, name: &str) -> Vec<PathB
 }
 
 /// Finds, reads and renders a recipe (on a worker).
-fn render(paths: &[PathBuf]) -> Result<Sound, String> {
+fn render(paths: &[PathBuf], source: Option<&dyn crate::pack_source::AssetSource>, name: &str) -> Result<Sound, String> {
+    if let Some(src) = source {
+        let rel = format!("sounds/{name}.json");
+        if let Some(text) = crate::pack_source::read_text_compat(src, &rel) {
+            if text.len() as u64 > MAX_RECIPE_BYTES {
+                return Err(format!("{rel} is {} bytes; a module sound recipe is at most {} KiB", text.len(), MAX_RECIPE_BYTES >> 10));
+            }
+            let recipe = specula_audio::Recipe::parse(&text).map_err(|e| format!("{rel}: {e}"))?;
+            if recipe.rendered_seconds() > MAX_SOUND_S {
+                return Err(format!("{rel} is {:.1} s long; a module sound is at most {MAX_SOUND_S} s (refused before rendering)", recipe.rendered_seconds()));
+            }
+            return specula_audio::synth::render(&recipe, &RenderOptions::default()).and_then(|r| r.to_sound()).map_err(|e| format!("{rel}: {e}"));
+        }
+        return Err(format!("no recipe {rel} in mounted .spak archive"));
+    }
     for p in paths {
         let Ok(meta) = std::fs::metadata(p) else { continue };
         if !meta.is_file() {
@@ -368,10 +387,12 @@ impl Engine {
             }
             let dir = self.logic.origin(&cue.module).and_then(|o| o.dir.clone());
             let paths = candidates(dir.as_deref(), &self.module_sounds.assets, &cue.name);
+            let source = self.module_sounds.asset_source.clone();
+            let cue_name = cue.name.clone();
             self.module_sounds.insert(key.clone(), Entry::Loading { waiting: vec![(cue, now)] });
             let job = crate::workers::Offload::engine(crate::workers::JobKind::ModuleSound).class(crate::schedule::Class::Disk);
             let key2 = key.clone();
-            let started = self.offload(job, move |_| render(&paths), move |e: &mut Engine, r| {
+            let started = self.offload(job, move |_| render(&paths, source.as_deref(), &cue_name), move |e: &mut Engine, r| {
                 let result = match r {
                     Ok(r) => r,
                     Err(f) => Err(format!("{f:?}")),
@@ -464,13 +485,13 @@ mod tests {
     fn missing_big_and_long_recipes_are_refused_before_or_after_rendering() {
         let dir = std::env::temp_dir().join(format!("specula-module-sounds-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(render(&[dir.join("nope.json")]).unwrap_err().contains("no recipe"));
+        assert!(render(&[dir.join("nope.json")], None, "nope").unwrap_err().contains("no recipe"));
         let big = dir.join("big.json");
         std::fs::write(&big, vec![b' '; (MAX_RECIPE_BYTES + 1) as usize]).unwrap();
-        assert!(render(&[big]).unwrap_err().contains("at most"));
+        assert!(render(&[big], None, "big").unwrap_err().contains("at most"));
         let bad = dir.join("bad.json");
         std::fs::write(&bad, "{\"sound\": 2}").unwrap();
-        assert!(render(&[bad]).is_err());
+        assert!(render(&[bad], None, "bad").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -521,7 +542,7 @@ mod tests {
         let long = dir.join("long.json");
         std::fs::write(&long, r#"{"sound": 1, "name": "long", "duration": 60, "layers": [{"source": {"wave": "noise"}}]}"#).unwrap();
         let t = Instant::now();
-        let e = render(&[long]).unwrap_err();
+        let e = render(&[long], None, "long").unwrap_err();
         assert!(e.contains("refused before rendering"), "{e}");
         assert!(t.elapsed() < specula_core::speed_budget(std::time::Duration::from_secs(1)), "no 60 s render first: {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&dir);

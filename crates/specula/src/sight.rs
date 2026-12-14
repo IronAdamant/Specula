@@ -1337,6 +1337,7 @@ pub struct FrameRecord {
     proxy_of: BTreeMap<u64, u64>,
     not_resident: std::collections::BTreeSet<u64>,
     /// What the nodes overlay drew ([`crate::nodes_view`]), when one was asked.
+    #[cfg(feature = "agent")]
     nodes: Option<crate::nodes_view::NodesDrawn>,
 }
 
@@ -1422,11 +1423,13 @@ impl FrameRecord {
 
     /// A water surface (its pass draws outside the mesh lists when it isn't one of them).
     /// What the nodes overlay drew in this frame.
+    #[cfg(feature = "agent")]
     pub fn set_nodes(&mut self, drawn: crate::nodes_view::NodesDrawn) {
         self.nodes = Some(drawn);
     }
 
     /// What the nodes overlay drew, if one was asked.
+    #[cfg(feature = "agent")]
     pub fn nodes(&self) -> Option<&crate::nodes_view::NodesDrawn> {
         self.nodes.as_ref()
     }

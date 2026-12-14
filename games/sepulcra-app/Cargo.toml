@@ -17,18 +17,26 @@ path = "src/lib.rs"
 name = "sepulcra"
 path = "src/main.rs"
 
+[features]
+default = ["agent", "editor"]
+agent = ["specula/agent", "dep:specula-protocol"]
+editor = ["agent", "specula/editor"]
+steam = ["specula/steam", "dep:specula-steam"]
+
 [dependencies]
 sepulcra = { path = "../sepulcra" }
-specula = { path = "../../crates/specula" }
+specula = { path = "../../crates/specula", default-features = false }
 specula-anim = { workspace = true }
 specula-audio = { workspace = true }
 specula-core = { workspace = true }
 specula-lex = { workspace = true }
 specula-gpu = { workspace = true }
 specula-input = { workspace = true }
+specula-pack = { workspace = true }
 specula-platform = { workspace = true }
-specula-protocol = { workspace = true }
+specula-protocol = { workspace = true, optional = true }
 specula-scintilla = { workspace = true }
+specula-steam = { workspace = true, optional = true }
 specula-tempus = { workspace = true }
 specula-text = { workspace = true }
 specula-ui = { workspace = true }

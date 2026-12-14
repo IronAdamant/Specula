@@ -183,6 +183,7 @@ pub struct ProjectAudioSnapshot {
     /// Optional in-memory binary bytes (used by unit tests without an on-disk `ContentStore`).
     pub raw_bytes: BTreeMap<String, Arc<[u8]>>,
     pub content: Option<Arc<crate::blobs::ContentStore>>,
+    pub asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     voice_index: Arc<OnceLock<VoiceIndex>>,
 }
 
@@ -194,6 +195,7 @@ impl Clone for ProjectAudioSnapshot {
             blobs: self.blobs.clone(),
             raw_bytes: self.raw_bytes.clone(),
             content: self.content.clone(),
+            asset_source: self.asset_source.clone(),
             voice_index: Arc::clone(&self.voice_index),
         }
     }
@@ -208,7 +210,7 @@ impl ProjectAudioSnapshot {
         blobs: BTreeMap<String, crate::blobs::BlobId>,
         content: Option<Arc<crate::blobs::ContentStore>>,
     ) -> ProjectAudioSnapshot {
-        ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: Arc::new(OnceLock::new()) }
+        ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, asset_source: None, voice_index: Arc::new(OnceLock::new()) }
     }
 
     /// Builds a snapshot from `(path, FileKind, text)` tuples returned by `ProjectCall::Snapshot`.
@@ -306,6 +308,9 @@ impl AudioAssets for ProjectAudioSnapshot {
                     .map(Some)
                     .map_err(|e| AudioError::at(ErrorCode::Os, rel, format!("could not read content blob for `{rel}`: {}", e.message)));
             }
+        }
+        if let Some(src) = &self.asset_source {
+            return Ok(crate::pack_source::read_bytes_compat(src.as_ref(), rel));
         }
         Ok(None)
     }
@@ -920,6 +925,7 @@ pub struct AudioService {
     streams: Mutex<Vec<StreamRecord>>,
     settings: Mutex<Settings>,
     content: Mutex<Option<Arc<crate::blobs::ContentStore>>>,
+    asset_source: Mutex<Option<Arc<dyn crate::pack_source::AssetSource>>>,
     project: Mutex<Arc<ProjectAudioSnapshot>>,
     music: Arc<Mutex<MusicDirector>>,
     voice: Arc<Mutex<VoiceDirector>>,
@@ -964,6 +970,7 @@ impl AudioService {
             streams: Mutex::new(Vec::new()),
             settings: Mutex::new(Settings { gains: std::array::from_fn(|_| (1.0, Arc::clone(&none))), ducks: [None, None, None, None] }),
             content: Mutex::new(None),
+            asset_source: Mutex::new(None),
             project: Mutex::new(Arc::new(ProjectAudioSnapshot::default())),
             music: Arc::new(Mutex::new(MusicDirector::default())),
             voice: Arc::new(Mutex::new(VoiceDirector::default())),
@@ -1332,6 +1339,16 @@ impl AudioService {
         }
     }
 
+    /// Attaches a read-only `.spak` [`crate::pack_source::AssetSource`] so shipped games resolve audio,
+    /// music, story and voice assets without a loose `assets/` folder on disk.
+    pub fn set_asset_source(&self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        *lock(&self.asset_source) = source.clone();
+        let mut p = lock(&self.project);
+        let mut next = (**p).clone();
+        next.asset_source = source;
+        *p = Arc::new(next);
+    }
+
     /// Attaches the engine's content store once at startup so music/voice streams opened on the
     /// audio worker can read mirrored `.ogg` and `.wav` blobs without touching the engine thread.
     pub fn set_content(&self, store: Arc<crate::blobs::ContentStore>) {
@@ -1368,7 +1385,8 @@ impl AudioService {
             }
         }
         let content = lock(&self.content).clone();
-        *lock(&self.project) = Arc::new(ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, voice_index: Arc::new(OnceLock::new()) });
+        let asset_source = lock(&self.asset_source).clone();
+        *lock(&self.project) = Arc::new(ProjectAudioSnapshot { revision, texts, blobs, raw_bytes: BTreeMap::new(), content, asset_source, voice_index: Arc::new(OnceLock::new()) });
     }
 
     /// Replaces the mirrored project audio snapshot directly (for unit tests).

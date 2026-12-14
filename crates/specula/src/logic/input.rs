@@ -29,6 +29,7 @@ struct Hold {
     fresh: bool,
     /// Who placed it (`None`: restored from a save): a freeze of that identity releases it, and
     /// the human taking the action back is reported under it (docs/design/SECURITY.md).
+    #[cfg(feature = "agent")]
     by: Option<crate::inputguard::Actor>,
 }
 
@@ -52,6 +53,7 @@ pub struct ModuleInput {
     human_at: Vec<f64>,
     /// Holds the window's human ended by using the held action (the window wins): `(action,
     /// holder)`, until [`ModuleInput::take_ended`].
+    #[cfg(feature = "agent")]
     ended: Vec<(String, Option<crate::inputguard::Actor>)>,
     /// Per action: an agent's hold that was placed and let go again before a tick read it (a
     /// script's `1:put,1:next_good` lets `put` go for `next_good`). The next tick reports it
@@ -93,6 +95,7 @@ impl ModuleInput {
             holds: BTreeMap::new(),
             time_s: 0.0,
             human_at: vec![f64::NEG_INFINITY; n],
+            #[cfg(feature = "agent")]
             ended: Vec::new(),
             tapped: vec![false; n],
             presses: Vec::new(),
@@ -199,7 +202,16 @@ impl ModuleInput {
             let ticks_left = r.u64("holds.ticks")?;
             let fresh = if v2 { r.bool("holds.fresh")? } else { false };
             if self.map.index_of(&name).is_some() {
-                holds.insert(name, Hold { value, ticks_left, fresh, by: None });
+                holds.insert(
+                name,
+                Hold {
+                    value,
+                    ticks_left,
+                    fresh,
+                    #[cfg(feature = "agent")]
+                    by: None,
+                },
+            );
             }
         }
         // (An action's record is its name and two states: 4 + the name + 22 bytes. The least is
@@ -288,6 +300,7 @@ impl ModuleInput {
 
     /// `logic_input`: hold each named action for `ticks` (0 releases it), as `by`. Values:
     /// `true`/`false` for buttons, a number for axes, `[x, y]` for 2D axes.
+    #[cfg(feature = "agent")]
     pub fn hold(&mut self, actions: &Json, ticks: u64, by: Option<crate::inputguard::Actor>) -> Result<Json, String> {
         let Some(obj) = actions.as_object() else {
             return Err("'actions' must be an object: {\"action\": true | number | [x, y]}".into());
@@ -345,6 +358,7 @@ impl ModuleInput {
     }
 
     /// Ends every hold the identity `key` placed (its session froze); how many.
+    #[cfg(feature = "agent")]
     pub fn release_holds_of(&mut self, key: &str) -> usize {
         let before = self.holds.len();
         self.holds.retain(|_, h| h.by.as_ref().and_then(crate::inputguard::Actor::key) != Some(key));
@@ -352,6 +366,7 @@ impl ModuleInput {
     }
 
     /// Holds the window's human took back since the last call: `(action, holder)`.
+    #[cfg(feature = "agent")]
     pub fn take_ended(&mut self) -> Vec<(String, Option<crate::inputguard::Actor>)> {
         std::mem::take(&mut self.ended)
     }
@@ -389,9 +404,10 @@ impl ModuleInput {
             // reports the window's state), and the engine reports who held it.
             let human = touched || w.held || w.pressed || w.released || w.value != [0.0, 0.0];
             if human {
-                if let Some(h) = self.holds.remove(&a.name) {
+                if let Some(_h) = self.holds.remove(&a.name) {
+                    #[cfg(feature = "agent")]
                     if self.ended.len() < MAX_ENDED {
-                        self.ended.push((a.name.clone(), h.by));
+                        self.ended.push((a.name.clone(), _h.by));
                     }
                 }
             }

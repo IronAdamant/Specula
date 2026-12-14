@@ -196,6 +196,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("landing_slice", NoIds("a count")),
     ("steps", Keyed("a job that holds an entity id records world_generation and stops (changed_during_job)")),
     ("elementa", Reset("self.elementa.reset()")),
+    ("asset_source", NoIds("mounted read-only .spak archive (paths, no entity ids)")),
 ];
 
 fn engine_fields(lib: &str) -> Vec<String> {

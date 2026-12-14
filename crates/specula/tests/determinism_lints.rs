@@ -73,7 +73,7 @@ const SIMULATION: [&str; 31] = [
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose
 /// simulated parts are checked by review and the replay tests rather than one crate-wide config).
-const NOT_SIMULATION: [&str; 18] = [
+const NOT_SIMULATION: [&str; 19] = [
     "crates/specula-sys",
     "crates/specula-core",
     "crates/specula-gltf",
@@ -98,6 +98,8 @@ const NOT_SIMULATION: [&str; 18] = [
     "crates/specula-pack",
     // Optional runtime-loaded Steamworks platform integration (never runs in deterministic simulation).
     "crates/specula-steam",
+    // Stripped standalone shipping runtime executable for game.json + pre-compiled module projects.
+    "crates/specula-player",
 ];
 
 /// Crates with FFI (or other unsafe code, each block with a SAFETY comment): the rest forbid it.

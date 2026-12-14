@@ -1141,7 +1141,7 @@ impl Shape2dSpec {
             let mut pieces: Vec<(Path, Option<f32>)> = Vec::new();
             let mut open = kind == "polyline";
             if by_name {
-                let (made, fields) = crate::formae_tools::items(item, &what, &mut budget)?;
+                let (made, fields) = crate::formae_items::items(item, &what, &mut budget)?;
                 canon.extend(fields);
                 open = made.iter().any(|p| !p.closed);
                 for p in made {
@@ -1561,7 +1561,27 @@ pub const MAX_TEXTURE_SIDE: u32 = 8192;
 
 /// Reads and decodes a PNG, refusing one larger than [`MAX_TEXTURE_SIDE`] from its header alone.
 /// `hash`: the hash of the bytes read (up to [`MAX_HASHED_FILE`]), even if they don't decode.
-fn read_texture(key: &str, file: &FsPath, hash: &mut Option<u64>) -> Result<png::Image, String> {
+fn decode_texture_bytes(key: &str, bytes: &[u8], hash: &mut Option<u64>) -> Result<png::Image, String> {
+    if bytes.len() < 24 || bytes[..8] != *b"\x89PNG\r\n\x1a\n" || bytes[12..16] != *b"IHDR" {
+        return Err(format!("{key}: not a PNG"));
+    }
+    let (w, h) = (
+        u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+        u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+    );
+    if w > MAX_TEXTURE_SIDE || h > MAX_TEXTURE_SIDE {
+        return Err(format!("{key}: {w}x{h} pixels; sprite and tileset textures may be at most {MAX_TEXTURE_SIDE} per side"));
+    }
+    *hash = (bytes.len() as u64 <= MAX_HASHED_FILE).then(|| specula_core::hash::hash_bytes(bytes));
+    png::decode(bytes).map_err(|e| format!("{key}: not a readable PNG ({e:?})"))
+}
+
+fn read_texture(key: &str, file: &FsPath, source: Option<&dyn crate::pack_source::AssetSource>, hash: &mut Option<u64>) -> Result<png::Image, String> {
+    if let Some(src) = source {
+        let bytes = crate::pack_source::read_bytes_compat(src, key)
+            .ok_or_else(|| format!("{key}: not found in mounted .spak archive"))?;
+        return decode_texture_bytes(key, &bytes, hash);
+    }
     use std::io::Read as _;
     let mut head = [0u8; 24];
     let mut f = std::fs::File::open(file).map_err(|e| format!("{key}: {e}"))?;
@@ -1595,7 +1615,7 @@ struct TexEntry {
 /// Work for the loader thread.
 enum Job {
     /// Read and decode a texture.
-    Load { key: String, file: PathBuf },
+    Load { key: String, file: PathBuf, source: Option<Arc<dyn crate::pack_source::AssetSource>> },
     /// Reload a texture only if its file changed since `stamp` / `hash` (see [`file_changed`]).
     Check { key: String, file: PathBuf, stamp: Stamp, hash: Option<u64> },
     /// Tessellate a deferred shape.
@@ -1691,6 +1711,7 @@ const TEXTURE_POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(1
 ///   frame allocates nothing, problems or not.
 pub struct TwoDGpu {
     assets: PathBuf,
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     textures: BTreeMap<String, TexEntry>,
     cells: BTreeMap<(u64, usize), LayerTexture>,
     /// Shape meshes by key; each key's distinct shapes (almost always one) told apart by JSON.
@@ -1725,6 +1746,7 @@ impl TwoDGpu {
     pub fn new(assets: &FsPath) -> TwoDGpu {
         TwoDGpu {
             assets: assets.to_path_buf(),
+            asset_source: None,
             textures: BTreeMap::new(),
             cells: BTreeMap::new(),
             shapes: BTreeMap::new(),
@@ -1742,6 +1764,10 @@ impl TwoDGpu {
             held: None,
             text: Default::default(),
         }
+    }
+
+    pub fn set_asset_source(&mut self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        self.asset_source = source;
     }
 
     /// Starts a frame's draws: the problems list empties (finished loads are uploaded by
@@ -1768,16 +1794,16 @@ impl TwoDGpu {
             let spawned = std::thread::Builder::new().name("specula-2d-loader".into()).spawn(move || {
                 for job in job_rx {
                     let done = match job {
-                        Job::Load { key, file } => {
-                            let (stamp, mut hash) = (stamp_of(&file), None);
-                            let image = guarded(&key, || read_texture(&key, &file, &mut hash));
+                        Job::Load { key, file, source } => {
+                            let (stamp, mut hash) = if source.is_some() { (None, None) } else { (stamp_of(&file), None) };
+                            let image = guarded(&key, || read_texture(&key, &file, source.as_deref(), &mut hash));
                             Done::Texture { stamp, hash, image, key }
                         }
                         Job::Check { key, file, stamp, hash } => {
                             let now = stamp_of(&file);
                             if file_changed(&file, now, stamp, hash) {
                                 let mut hash = None;
-                                let image = guarded(&key, || read_texture(&key, &file, &mut hash));
+                                let image = guarded(&key, || read_texture(&key, &file, None, &mut hash));
                                 Done::Texture { stamp: now, hash, image, key }
                             } else {
                                 Done::Unchanged(key)
@@ -1805,9 +1831,10 @@ impl TwoDGpu {
     /// Queues `path` for loading on the loader thread (started on first use).
     fn start_load(&mut self, path: &str) {
         let file = self.assets.join(path);
+        let source = self.asset_source.clone();
         let entry = self.textures.entry(path.to_owned()).or_insert(TexEntry { current: None, loading: false, checking: false, stamp: None, hash: None, recheck: false });
         entry.loading = true;
-        if !self.send(Job::Load { key: path.to_owned(), file }) {
+        if !self.send(Job::Load { key: path.to_owned(), file, source }) {
             if let Some(e) = self.textures.get_mut(path) {
                 e.loading = false;
             }
@@ -1830,6 +1857,9 @@ impl TwoDGpu {
     ///   without `stat_here`) the loader checks it, hashing the contents if the stamp is too
     ///   recent to trust.
     pub fn check_now(&mut self, path: &str, stat_here: bool) {
+        if self.asset_source.is_some() {
+            return;
+        }
         let Some(t) = self.textures.get_mut(path) else { return };
         self.fresh_checks += 1;
         if t.loading || t.checking {
@@ -1987,6 +2017,9 @@ impl TwoDGpu {
     /// Asks the loader thread to check every texture in use for changes (it stats the files;
     /// changed ones are reloaded, failed ones retried), at most every second.
     pub fn poll_files(&mut self, force: bool) {
+        if self.asset_source.is_some() {
+            return;
+        }
         if !force && self.last_poll.elapsed() < TEXTURE_POLL_EVERY {
             return;
         }

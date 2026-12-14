@@ -31,9 +31,11 @@
 pub mod character;
 mod handler;
 pub mod input;
+#[cfg(feature = "agent")]
 pub mod proposals;
 mod save;
 pub use save::LogicSnapshot;
+#[cfg(feature = "agent")]
 pub mod tools;
 
 use crate::write_policy::WorldWrite;
@@ -45,8 +47,9 @@ use handler::ModuleHandler;
 use input::ModuleInput;
 use specula_core::rng::Rng;
 use specula_core::Json;
+pub use specula_logic::abi::ABI_VERSION;
 use specula_logic::abi::{entry, status};
-use specula_logic::ModuleCode;
+pub use specula_logic::{LoadError, ModuleCode};
 use specula_platform::Event;
 use specula_sdk::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -432,6 +435,7 @@ pub struct LogicHost {
     /// Elementa, lent by the engine around the modules' calls (`Cx::element`).
     elementa: Option<Box<specula_elementa::Elementa>>,
     /// Builders' modules waiting for the owner or a granted lead ([`proposals`]).
+    #[cfg(feature = "agent")]
     pub(crate) proposals: proposals::Proposals,
     /// Numbers a run was given for its rules to read (`specula run --set friction=0.3`;
     /// `Cx::param`): the run's, as its script and its seed are, set once before a module loads
@@ -478,6 +482,7 @@ impl Default for LogicHost {
             sounds_dropped: 0,
             acts: Vec::new(),
             elementa: None,
+            #[cfg(feature = "agent")]
             proposals: proposals::Proposals::default(),
         }
     }
@@ -485,7 +490,7 @@ impl Default for LogicHost {
 
 /// `module:<name>`: attribution of a module's world changes.
 pub fn agent_of(module: &str) -> String {
-    format!("{}{module}", crate::swarm::MODULE_PREFIX)
+    format!("module:{module}")
 }
 
 /// The path a module's things live under by convention, and the one a claim protects it by:
@@ -1109,6 +1114,7 @@ impl LogicHost {
 
     /// `logic_input`: an agent (`by`, recorded on each hold) holds actions of module `name` for
     /// `ticks` ticks.
+    #[cfg(feature = "agent")]
     pub fn hold(&mut self, name: &str, actions: &Json, ticks: u64, by: Option<crate::inputguard::Actor>) -> Result<Json, WorldError> {
         let Some(slot) = self.slots.get_mut(name) else { return Err(self.no_module(name)) };
         let held = slot.input.hold(actions, ticks, by).map_err(|m| WorldError::new("invalid_field", m).with("field", "actions"))?;
@@ -1116,12 +1122,14 @@ impl LogicHost {
     }
 
     /// Ends every hold the identity `key` placed, in every module (its session froze); how many.
+    #[cfg(feature = "agent")]
     pub fn release_holds_of(&mut self, key: &str) -> usize {
         self.slots.values_mut().map(|s| s.input.release_holds_of(key)).sum()
     }
 
     /// Holds the window's human took back since the last call (their own input on a held action
     /// ends the hold): `(module, action, holder)`.
+    #[cfg(feature = "agent")]
     pub fn take_holds_ended(&mut self) -> Vec<(String, String, Option<crate::inputguard::Actor>)> {
         let mut out = Vec::new();
         for (name, s) in &mut self.slots {

@@ -8,10 +8,20 @@ repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["build"]
+# Cargo build service, diagnostics, source digesting, lints, and SDK template emission.
+# Stripped shipping runtimes disable this so zero `Command::new("cargo")` code compiles in.
+build = []
+
 [dependencies]
 specula-core = { workspace = true }
 specula-sdk = { workspace = true }
 specula-sys = { workspace = true }
+
+[[test]]
+name = "hostile_modules"
+required-features = ["build"]
 
 [lints]
 workspace = true

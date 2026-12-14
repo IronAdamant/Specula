@@ -6,10 +6,16 @@
 //! says whose write it is.
 
 use crate::game::{Clock, Ctx, Frame, Game, GameRequest, GameWorld, Overlay};
-use crate::journal::{Kind, Writer};
+use crate::journal::Kind;
+#[cfg(feature = "agent")]
+use crate::journal::Writer;
 use crate::logic::LogicHost;
+#[cfg(feature = "agent")]
 use crate::swarm::Swarm;
+#[cfg(not(feature = "agent"))]
+type Swarm = ();
 use crate::write_policy::{self, Exempt, Live, Opener};
+#[cfg(feature = "agent")]
 use specula_protocol::ToolOutput;
 use specula_core::Json;
 use std::any::Any;
@@ -92,6 +98,21 @@ pub(crate) fn module_tick(world: &mut Live, swarm: &mut Swarm, logic: &mut Logic
     let _ = world.session(swarm, tick, Opener::Modules, |w, swarm| logic.tick(w, tick, hz, &mut write_policy::module_tick_commit(swarm, tick)));
 }
 
+/// Loads a pre-compiled, verified gameplay module at standalone startup (never invokes Cargo).
+pub(crate) fn module_preload(
+    world: &mut Live,
+    swarm: &mut Swarm,
+    logic: &mut LogicHost,
+    code: crate::logic::ModuleCode,
+    origin: crate::logic::Origin,
+    tick: u64,
+    hz: u32,
+) -> Result<Json, crate::world::WorldError> {
+    world.session(swarm, tick, Opener::Modules, |w, swarm| {
+        logic.load(code, origin, None, w, tick, hz, &mut write_policy::module_tick_commit(swarm, tick))
+    })?
+}
+
 /// Anim sets changed on disk resettle the graphs that use them ([`Exempt::AnimReload`]).
 pub(crate) fn anim_reload(world: &mut Live, swarm: &mut Swarm, tick: u64, handles: &BTreeSet<u32>) {
     world.exempt(swarm, tick, Exempt::AnimReload, |w| crate::anim::resettle(w, handles));
@@ -99,11 +120,13 @@ pub(crate) fn anim_reload(world: &mut Live, swarm: &mut Swarm, tick: u64, handle
 
 /// The logic_* tools an agent `w` calls: loads, unloads and hooks commit as `w`'s
 /// (`module_agent_commit`, claims checked).
+#[cfg(feature = "agent")]
 pub(crate) fn logic_tools(world: &mut Live, swarm: &mut Swarm, logic: &mut LogicHost, clock: &Clock, call: crate::logic::tools::LogicCall, w: Writer) -> ToolOutput {
     world.session(swarm, clock.tick(), Opener::Modules, |wd, swarm| crate::logic::tools::handle(logic, call, wd, clock, swarm, w)).unwrap_or_else(|e| ToolOutput::error(e.to_json().to_pretty()))
 }
 
 /// The lex_* tools an agent `w` calls: they commit with `Rule::Lex` as `w`'s.
+#[cfg(feature = "agent")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lex_tools(world: &mut Live, swarm: &mut Swarm, tick: u64, call: crate::lex_tools::LexCall, w: Writer, by: &str, hooks: &[String], in_process: &[String]) -> ToolOutput {
     world.session(swarm, tick, Opener::LexTools, |wd, swarm| crate::lex_tools::handle(call, wd, swarm, tick, w, by, hooks, in_process)).unwrap_or_else(|e| ToolOutput::error(e.to_json().to_pretty()))

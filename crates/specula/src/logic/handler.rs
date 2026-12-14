@@ -176,7 +176,7 @@ impl ModuleHandler<'_> {
             }
             "spawn" => {
                 let spec = req.get("spec").map(Value::to_json).unwrap_or(Json::Null);
-                let spec = crate::tools::parse_spawn(&spec).map_err(|m| refuse("invalid_field", m))?;
+                let spec = crate::world_parse::parse_spawn(&spec).map_err(|m| refuse("invalid_field", m))?;
                 self.world.spawn(spec, self.agent).map(|e| Value::from(e.id)).map_err(|e| error_value(&e))
             }
             "set" => {
@@ -189,7 +189,7 @@ impl ModuleHandler<'_> {
                     return Err(refuse("invalid_field", "the patch names no entity (the id is given separately); to rename use 'rename'"));
                 }
                 patch.set("id", Json::from(id));
-                let (key, change) = crate::tools::parse_set(&patch).map_err(|m| refuse("invalid_field", m))?;
+                let (key, change) = crate::world_parse::parse_set(&patch).map_err(|m| refuse("invalid_field", m))?;
                 self.world.update(&key, change, self.agent).map(|e| Value::from(e.version)).map_err(|e| error_value(&e))
             }
             "delete" => {

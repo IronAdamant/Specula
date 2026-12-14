@@ -95,6 +95,7 @@ type Made = (Locale, Arc<Strings>, Vec<(String, String)>);
 /// The game's languages.
 pub struct L10n {
     dir: Option<PathBuf>,
+    asset_source: Option<Arc<dyn specula_pack::AssetSource>>,
     tables: Vec<Arc<Table>>,
     locale: Locale,
     active: Arc<Strings>,
@@ -112,9 +113,23 @@ pub struct L10n {
     pub problems: Vec<String>,
 }
 
-fn read_tables(dir: Option<&Path>, problems: &mut Vec<String>) -> Vec<Arc<Table>> {
+fn read_tables(dir: Option<&Path>, source: Option<&dyn specula_pack::AssetSource>, problems: &mut Vec<String>) -> Vec<Arc<Table>> {
     let mut tables: Vec<Arc<Table>> = Vec::new();
-    if let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) {
+    if let Some(src) = source {
+        let mut paths: Vec<String> = specula::pack_source::list_dir_compat(src, "strings/").into_iter().filter(|p| p.ends_with(".json")).collect();
+        paths.sort();
+        for p in paths.into_iter().take(MAX_TABLES) {
+            let name = p.rsplit('/').next().unwrap_or(p.as_str());
+            let r = specula::pack_source::read_text_compat(src, &p)
+                .ok_or_else(|| "missing from pack".to_owned())
+                .and_then(|t| Table::parse(&t).map_err(|e| e.to_string()));
+            match r {
+                Ok(t) if tables.iter().any(|x| x.locale == t.locale) => problems.push(format!("strings/{name}: a second table for {}", t.locale)),
+                Ok(t) => tables.push(Arc::new(t)),
+                Err(e) => problems.push(format!("strings/{name}: {e}")),
+            }
+        }
+    } else if let Some(entries) = dir.and_then(|d| std::fs::read_dir(d).ok()) {
         let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         paths.sort();
         for p in paths.into_iter().take(MAX_TABLES) {
@@ -141,10 +156,16 @@ fn read_tables(dir: Option<&Path>, problems: &mut Vec<String>) -> Vec<Arc<Table>
 impl L10n {
     /// The tables in `dir` (else the built-in English one), showing `wanted` (else English).
     pub fn load(dir: Option<&Path>, wanted: Option<&str>) -> L10n {
+        L10n::load_with_source(dir, None, wanted)
+    }
+
+    /// Loads string tables from a mounted `.spak` `asset_source` when present, else loose `dir`,
+    /// else the built-in English table.
+    pub fn load_with_source(dir: Option<&Path>, asset_source: Option<Arc<dyn specula_pack::AssetSource>>, wanted: Option<&str>) -> L10n {
         // Pre-warm static built-in map/story key list once off the steady-state engine tick path.
         let _ = builtin_code_keys();
         let mut problems = Vec::new();
-        let tables = read_tables(dir, &mut problems);
+        let tables = read_tables(dir, asset_source.as_deref(), &mut problems);
         let en = Locale::parse("en").unwrap_or_else(|_| unreachable!("a valid id"));
         let source_locale = tables.iter().find(|t| t.source).map_or(en, |t| t.locale.clone());
         let refs: Vec<&Table> = tables.iter().map(|t| &**t).collect();
@@ -169,7 +190,7 @@ impl L10n {
                 Arc::new(s)
             }
         };
-        let mut l = L10n { dir: dir.map(Path::to_path_buf), tables, locale: source_locale, active, source, built, faces: None, reloading: None, problems };
+        let mut l = L10n { dir: dir.map(Path::to_path_buf), asset_source, tables, locale: source_locale, active, source, built, faces: None, reloading: None, problems };
         if let Some(w) = wanted {
             if let Err(e) = Locale::parse(w).map_err(|e| e.to_string()).and_then(|loc| l.set_locale(&loc)) {
                 l.problems.push(format!("--locale {w}: {e}"));
@@ -184,9 +205,10 @@ impl L10n {
     pub fn reload(&mut self) {
         let (tx, rx) = mpsc::channel();
         let dir = self.dir.clone();
+        let src = self.asset_source.clone();
         let wanted = self.locale.clone();
         let spawned = std::thread::Builder::new().name("sepulcra-strings".into()).spawn(move || {
-            let mut fresh = L10n::load(dir.as_deref(), None);
+            let mut fresh = L10n::load_with_source(dir.as_deref(), src, None);
             if fresh.set_locale(&wanted).is_err() {
                 fresh.problems.push(format!("{wanted} has no table any more: showing {}", fresh.locale));
             }

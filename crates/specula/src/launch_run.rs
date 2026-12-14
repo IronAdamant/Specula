@@ -275,6 +275,21 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             };
             write_sdk(&std::path::absolute(&folder).unwrap_or(folder))
         }
+        Cli::Export(args) => {
+            let folder = match &args.which {
+                None => match std::env::current_dir() {
+                    Ok(here) => here,
+                    Err(e) => return refusal("no_folder", format!("the folder this was run in can't be read ({e}): name the project")),
+                },
+                Some(word) if Path::new(word).is_dir() => PathBuf::from(word),
+                Some(word) => match pick_project(&ctx.store.load().0, &Which::Word(word.clone())) {
+                    Ok(p) => p.path.clone(),
+                    Err(no) => return no,
+                },
+            };
+            let abs = std::path::absolute(&folder).unwrap_or(folder);
+            crate::export::run(&abs, &args)
+        }
         Cli::Open { which, front, engine_args } => {
             let (code, j) = open(ctx, &which, front, &engine_args);
             if code != 0 {

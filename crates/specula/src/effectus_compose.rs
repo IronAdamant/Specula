@@ -17,9 +17,12 @@
 //! engine thread may read it), so a composition the agent's thread made is found by the engine,
 //! and the same inputs give the same composition wherever they were made: only the cost moves.
 
-use crate::effectus::{check, clean, key, split, Effects, Is, Made, Published, Refusal, Seen, FOLDER};
+#[cfg(feature = "agent")]
+use crate::effectus::{check, Is};
+use crate::effectus::{clean, key, split, Effects, Made, Published, Refusal, Seen, FOLDER};
 use specula_core::Json;
 use specula_effectus as fx;
+#[cfg(feature = "agent")]
 use specula_scintilla::check::{self as fxcheck, Limits};
 use specula_scintilla::{Effect, Params};
 use std::collections::BTreeMap;
@@ -360,6 +363,7 @@ struct Spec<'a> {
 /// or project effect by name (composed here into the shared store), or a world effect by name.
 /// `None`: an entity's (its component is the engine's to read), or a name that does not compose
 /// (the engine says why).
+#[cfg(feature = "agent")]
 fn subject_effect(subject: &crate::vfx_tools::Subject, fx: &Arc<Effects>, world: &crate::effectus::WorldEffects) -> Option<(String, Arc<Effect>)> {
     use crate::vfx_tools::Subject;
     match subject {
@@ -385,6 +389,7 @@ fn subject_effect(subject: &crate::vfx_tools::Subject, fx: &Arc<Effects>, world:
 /// call (`flash_measured` of the answer). `Ok(Some(note))`: what the answer adds
 /// (`effect_note`): an overdraw past vfx_check's error at its reference view, the gore setting's
 /// words, and for a batch, or a call past a budget, how many were checked and how many were not.
+#[cfg(feature = "agent")]
 pub(crate) fn on_caller(command: &mut crate::tools::Command, published: &Published) -> Result<Option<Json>, crate::world::WorldError> {
     use crate::tools::Command;
     use crate::vfx_tools::VfxCall;
