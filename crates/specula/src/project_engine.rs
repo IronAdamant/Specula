@@ -51,14 +51,14 @@ enum CommitStep {
 
 /// Whether a project call reads or writes the disk (so waits for a sync in progress).
 fn waits_for_sync(call: &ProjectCall) -> bool {
-    matches!(call, ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFiles { .. })
+    matches!(call, ProjectCall::RefreshPlan { .. } | ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFiles { .. })
 }
 
 /// Whether a project call reads the store or its mounts (so waits for a mount in progress: at a
 /// start, the store is not the project's until its mount has landed). A second mount is refused
 /// instead (`job_busy`), and a cancel is answered at once.
 fn waits_for_mount(call: &ProjectCall) -> bool {
-    matches!(call, ProjectCall::List { .. } | ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } | ProjectCall::CommitFiles { .. })
+    matches!(call, ProjectCall::List { .. } | ProjectCall::RefreshPlan { .. } | ProjectCall::Snapshot { .. } | ProjectCall::Commit { .. } | ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } | ProjectCall::CommitFiles { .. })
 }
 
 /// Whether a call reads or writes the project's store, with or without a [`ProjectCall`], so is
@@ -107,7 +107,7 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         }
         C::Taste(_) | C::ModelBuild(_) | C::ModelExport(..) | C::ModelReload | C::Timeline(_) | C::Undo(_) => Held,
         C::Swarm(crate::swarm_tools::SwarmCall::TaskPost(spec, _)) if spec.parts.iter().any(|p| matches!(p.kind, crate::ask::PartKind::Rail { .. })) => Held,
-        C::Review(crate::review_tools::ReviewCall::Decide { .. }) => Held,
+        C::Review(crate::review_tools::ReviewCall::Decide { .. } | crate::review_tools::ReviewCall::DecidePrep { .. }) => Held,
         // elementa_info names the store's elements.json (`Elementa::info_json`).
         C::Elementa(crate::elementa_tools::ElementaCall::Info { .. }) => Held,
         C::Load { .. } | C::SaveGame(crate::save_tools::SaveCall::Read { .. }) => ReadAgain,
@@ -459,8 +459,46 @@ fn note_guard(files: &std::collections::BTreeMap<String, ProjectFile>, path: &st
 }
 
 /// One file's new text from its current one (`None`: it doesn't exist yet), for
-/// [`Engine::project_put_all`].
+/// [`Engine::project_put_all`] and caller-thread [`validate_batch`].
 pub(crate) type PutEdit<'a> = Box<dyn FnOnce(Option<&str>) -> Result<String, WorldError> + 'a>;
+
+/// One file in a pre-validated multi-file commit ([`Engine::project_commit_batch`]): its path,
+/// the `(version, hash)` base it was validated against, and its new `(kind, text)` (`None` when
+/// the edit left the text unchanged, which still checks `base` and answers `unchanged: true`).
+#[derive(Clone, Debug)]
+pub struct PreparedPut {
+    pub path: String,
+    pub base: (u64, u64),
+    pub file: Option<(FileKind, Arc<str>)>,
+}
+
+/// Runs edits and `project_kinds::validate` (including theme-vs-every-screen checks) on the
+/// **caller's connection thread** against snapshots taken by [`Engine::project_batch_snapshot`],
+/// producing a pre-validated batch for [`Engine::project_commit_batch`].
+pub(crate) fn validate_batch(paths: &[String], snaps: &[Snap], edits: Vec<PutEdit<'_>>) -> Result<Vec<PreparedPut>, WorldError> {
+    let mut out = Vec::with_capacity(paths.len());
+    for ((path, snap), edit) in paths.iter().zip(snaps).zip(edits) {
+        if let Some(e) = &snap.error {
+            return Err(e.clone());
+        }
+        let Some(kind) = snap.kind else {
+            return Err(WorldError::new("not_mirrored", format!("{path} isn't a kind of file the project mirrors")).with("path", path.as_str()));
+        };
+        let old = snap.current.as_ref().map(|f| Arc::clone(&f.text));
+        let base = snap.current.as_ref().map_or((0, 0), |f| (f.version, f.hash));
+        let text = edit(old.as_deref())?;
+        if old.as_deref() == Some(text.as_str()) {
+            out.push(PreparedPut { path: path.clone(), base, file: None });
+            continue;
+        }
+        let problems = crate::project_kinds::validate(path, kind, &text, old.as_deref(), &snap.context);
+        if let Some(p) = problems.iter().find(|p| p.is_error()) {
+            return Err(WorldError::new("invalid_file", format!("{path}: {} ({}); nothing was changed", p.message, p.code)).with("path", path.as_str()).with("problem", p.to_json()));
+        }
+        out.push(PreparedPut { path: path.clone(), base, file: Some((kind, Arc::from(text))) });
+    }
+    Ok(out)
+}
 
 /// [`Engine::project_put_all`]'s checks of a batch's paths before anything is read: no two fold
 /// to one name (`duplicate_path`, `case_clash`), and under `Rule::TasteResult` taste state only
@@ -587,13 +625,31 @@ impl Engine {
                 let _ = reply.send(ToolOutput::text(self.project_list(prefix.as_deref(), kind, after.as_deref(), limit).to_string()));
                 ToolOutput::text("{}")
             }
-            ProjectCall::Snapshot { path, version, context, reply } => {
-                let mut snap = self.project_snapshot(&path, version, context);
+            ProjectCall::RefreshPlan { mut paths, module_dir, reply } => {
+                if let Some(dir) = module_dir {
+                    if let Some((_, _, mod_paths)) = self.project_module_paths(&dir) {
+                        paths.extend(mod_paths);
+                    }
+                }
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                let _ = reply.send(self.project.refresh_plan(&refs));
+                ToolOutput::text("{}")
+            }
+            ProjectCall::Snapshot { path, version, context, refresh, reply } => {
+                let skip_refresh = refresh.is_some();
+                if let Some(done) = refresh {
+                    self.project_refresh_apply(done);
+                }
+                let mut snap = self.project_snapshot_with(&path, version, context, skip_refresh);
                 snap.claimed = self.swarm.claims.check_path(&project::journal_path(&path), w, Instant::now(), "writing it").err();
                 let _ = reply.send(snap);
                 ToolOutput::text("{}")
             }
-            ProjectCall::Commit { path, base, file, replace_unreadable, also, reply } => {
+            ProjectCall::Commit { path, base, file, replace_unreadable, also, refresh, reply } => {
+                let skip_refresh = refresh.is_some();
+                if let Some(done) = refresh {
+                    self.project_refresh_apply(done);
+                }
                 // An elements.json that would let fire newly take or alter things under another
                 // agent's claim is refused, unless a lead or the owner writes it (the lead,
                 // 2026-11-25 and 2026-11-28). The check reads in the steps of a step job (rule
@@ -604,12 +660,12 @@ impl Engine {
                     let text = file.as_ref().map(|(_, t)| t.as_ref());
                     let check = if lead { None } else { crate::elementa::ClaimsCheck::start(&self.elementa, &self.world, self.world_generation, &self.swarm.claims, w, Instant::now(), text) };
                     if let Some(check) = check {
-                        let job = ElementsCommit::new(self, check, ElementsWrite { path, base, file, replace_unreadable, also, name: w.name.to_owned(), session: w.session.map(str::to_owned), by: by.to_owned() }, reply);
+                        let job = ElementsCommit::new(self, check, ElementsWrite { path, base, file, replace_unreadable, also, skip_refresh, name: w.name.to_owned(), session: w.session.map(str::to_owned), by: by.to_owned() }, reply);
                         self.start_elements_commit(job, w);
                         return ToolOutput::text("{}");
                     }
                 }
-                self.project_commit_answer(path, base, file, replace_unreadable, also, w, by, reply);
+                self.project_commit_answer(path, base, file, replace_unreadable, also, skip_refresh, w, by, reply);
                 ToolOutput::text("{}")
             }
             ProjectCall::Mount { dir, name, cancel, session, reply } => {
@@ -627,8 +683,8 @@ impl Engine {
                 ToolOutput::text("{}")
             }
             ProjectCall::FixGate { dir } => self.project_fix_gate(&dir, w),
-            ProjectCall::ModuleTexts { dir, reply } => {
-                let texts = self.project_module_texts(&dir);
+            ProjectCall::ModuleTexts { dir, refresh, reply } => {
+                let texts = self.project_module_texts(&dir, refresh);
                 let _ = reply.send(texts);
                 ToolOutput::text("{}")
             }
@@ -686,8 +742,8 @@ impl Engine {
                 }
                 ToolOutput::text("{}")
             }
-            ProjectCall::CommitFixes { files, reply } => {
-                let (mut done, written) = self.project_commit_fixes(files, w, by);
+            ProjectCall::CommitFixes { files, refresh, reply } => {
+                let (mut done, written) = self.project_commit_fixes(files, refresh, w, by);
                 match written {
                     None => {
                         let _ = reply.send(done);
@@ -705,7 +761,20 @@ impl Engine {
         }
     }
 
+    /// Applies disk checks completed on the caller's thread ([`project::RefreshPlan::execute`])
+    /// into the store without touching the disk on the engine thread.
+    pub(crate) fn project_refresh_apply(&mut self, done: project::RefreshDone) {
+        let events = self.project.refresh_apply(done);
+        if !events.is_empty() {
+            self.project_import_as(events, false);
+        }
+    }
+
     fn project_snapshot(&mut self, path: &str, version: Option<u64>, context: bool) -> Snap {
+        self.project_snapshot_with(path, version, context, false)
+    }
+
+    fn project_snapshot_with(&mut self, path: &str, version: Option<u64>, context: bool, skip_refresh: bool) -> Snap {
         if let Err(e) = project::check_path(path) {
             return Snap { error: Some(e), ..Snap::default() };
         }
@@ -714,9 +783,12 @@ impl Engine {
         if let Some(e) = self.project_case_clash(path) {
             return Snap { error: Some(e), ..Snap::default() };
         }
-        // Fresh from disk: an edit made outside shows before anyone builds on the old text.
-        if let Some(ev) = self.project.refresh(path) {
-            self.project_import(vec![ev]);
+        // Fresh from disk: caller-thread paths refresh off-thread via `RefreshPlan::execute`
+        // (`skip_refresh = true`); direct engine callers fall back to `refresh`.
+        if !skip_refresh {
+            if let Some(ev) = self.project.refresh(path) {
+                self.project_import(vec![ev]);
+            }
         }
         let located = self.project.locate(path);
         let kind = located.as_ref().and_then(|(m, rel)| project::kind_for(m.kind, rel));
@@ -741,8 +813,8 @@ impl Engine {
 
     /// A project write made and answered on `reply`: at once, or once the file is on disk.
     #[allow(clippy::too_many_arguments, reason = "a commit's own fields, whose it is, and its answer")]
-    fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, reply: crate::jobs::Reply<Committed>) {
-        match self.project_commit(&path, base, file, replace_unreadable, also, w, by, crate::write_policy::Rule::Project) {
+    fn project_commit_answer(&mut self, path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, skip_refresh: bool, w: Writer, by: &str, reply: crate::jobs::Reply<Committed>) {
+        match self.project_commit_with(&path, base, file, replace_unreadable, also, skip_refresh, w, by, crate::write_policy::Rule::Project) {
             CommitStep::Now(done) => {
                 let _ = reply.send(done);
             }
@@ -795,7 +867,12 @@ impl Engine {
     /// for taste state (`Rule::Taste`, through [`Engine::project_put`]).
     #[allow(clippy::too_many_arguments)]
     fn project_commit(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> CommitStep {
-        match self.project_commit_now(path, base, file, replace_unreadable, also, w, by, rule) {
+        self.project_commit_with(path, base, file, replace_unreadable, also, false, w, by, rule)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_commit_with(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, skip_refresh: bool, w: Writer, by: &str, rule: crate::write_policy::Rule) -> CommitStep {
+        match self.project_commit_now(path, base, file, replace_unreadable, also, skip_refresh, w, by, rule) {
             Ok((seq, backup)) => CommitStep::Synced { seq, backup },
             Err(c) => CommitStep::Now(c),
         }
@@ -803,8 +880,8 @@ impl Engine {
 
     /// The commit itself: `Ok((journal entry, backup))`, or why not.
     #[allow(clippy::too_many_arguments)]
-    fn project_commit_now(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> Result<(Option<u64>, Option<String>), Committed> {
-        let (new, backup) = self.project_prepare(path, base, file, replace_unreadable, by)?;
+    fn project_commit_now(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, skip_refresh: bool, w: Writer, by: &str, rule: crate::write_policy::Rule) -> Result<(Option<u64>, Option<String>), Committed> {
+        let (new, backup) = self.project_prepare_with(path, base, file, replace_unreadable, by, skip_refresh)?;
         let tick = self.clock.tick();
         match self.world.commit(&mut self.swarm, tick, w, crate::journal::Kind::File, rule, |wd| file_commit(wd, path, new, also, by)) {
             Err(e) => Err(Committed::Refused(e)),
@@ -851,11 +928,17 @@ impl Engine {
     /// Everything a project commit checks before it commits: the file `path` becomes (`None`:
     /// deleted) and where a replaced unreadable file's bytes went, or why not.
     fn project_prepare(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, by: &str) -> Result<(Option<ProjectFile>, Option<String>), Committed> {
+        self.project_prepare_with(path, base, file, replace_unreadable, by, false)
+    }
+
+    fn project_prepare_with(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, by: &str, skip_refresh: bool) -> Result<(Option<ProjectFile>, Option<String>), Committed> {
         if let Some(e) = self.project_case_clash(path) {
             return Err(Committed::Refused(e));
         }
-        if let Some(ev) = self.project.refresh(path) {
-            self.project_import(vec![ev]);
+        if !skip_refresh {
+            if let Some(ev) = self.project.refresh(path) {
+                self.project_import(vec![ev]);
+            }
         }
         let cur = self.world.files().get(path);
         if (cur.map_or(0, |f| f.version), cur.map_or(0, |f| f.hash)) != base {
@@ -936,6 +1019,117 @@ impl Engine {
         Ok((new, backup))
     }
 
+    /// Snapshots target files and their validation contexts (`project_kinds::context`: e.g. every
+    /// UI screen for a theme) without running edits or `project_kinds::validate` on the engine
+    /// thread. Run [`validate_batch`] on the caller's thread, then commit atomically via
+    /// [`Engine::project_commit_batch`].
+    pub(crate) fn project_batch_snapshot(&mut self, paths: &[String], refresh: Option<project::RefreshDone>, skip_refresh: bool, rule: crate::write_policy::Rule, records: &[&str]) -> Result<Vec<Snap>, WorldError> {
+        if let Some(p) = paths.first() {
+            self.store_mounting(p)?;
+        }
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        check_batch(&refs, rule, records)?;
+        let no_disk = skip_refresh || refresh.is_some();
+        if let Some(done) = refresh {
+            self.project_refresh_apply(done);
+        }
+        let mut snaps = Vec::with_capacity(paths.len());
+        for path in paths {
+            let snap = self.project_snapshot_with(path, None, true, no_disk);
+            if let Some(e) = snap.error {
+                return Err(e);
+            }
+            if snap.kind.is_none() {
+                return Err(WorldError::new("not_mirrored", format!("{path} isn't a kind of file the project mirrors")).with("path", path.as_str()));
+            }
+            snaps.push(snap);
+        }
+        Ok(snaps)
+    }
+
+    /// Verifies that every `(path, (version, hash))` base still matches the live store (returning
+    /// `busy` if any changed in between). Used before recording a review decision so a stale
+    /// pre-validated taste batch fails cleanly before marking the submission decided.
+    pub(crate) fn project_bases_match(&self, bases: &[(String, (u64, u64))]) -> Result<(), WorldError> {
+        for (path, base) in bases {
+            let cur = self.world.files().get(path);
+            if (cur.map_or(0, |f| f.version), cur.map_or(0, |f| f.hash)) != *base {
+                return Err(WorldError::new("busy", format!("{path} changed while it was being written; nothing was changed (try again)")).with("path", path.as_str()).with("stale_base", true));
+            }
+        }
+        Ok(())
+    }
+
+    /// Commits a caller-thread pre-validated batch (`Vec<PreparedPut>`) atomically in **one**
+    /// `World::commit` under `rule`: zero disk refresh, zero edits and zero
+    /// `project_kinds::validate` on the engine thread. Returns `busy` if any file's
+    /// `(version, hash)` base changed since snapshot, while preserving `check_batch`, case-clash
+    /// checks, `records` confinement, room/disk checks and `unchanged` semantics.
+    pub(crate) fn project_commit_batch(&mut self, batch: Vec<PreparedPut>, w: Writer, by: &str, rule: crate::write_policy::Rule, records: &[&str]) -> Result<Vec<Json>, WorldError> {
+        if let Some(first) = batch.first() {
+            self.store_mounting(&first.path)?;
+        }
+        let refs: Vec<&str> = batch.iter().map(|p| p.path.as_str()).collect();
+        check_batch(&refs, rule, records)?;
+        let mut files: Vec<(String, Option<ProjectFile>)> = Vec::with_capacity(batch.len());
+        let mut answers: Vec<Option<Json>> = Vec::with_capacity(batch.len());
+        for PreparedPut { path, base, file } in batch {
+            match file {
+                None => {
+                    if let Some(e) = self.project_case_clash(&path) {
+                        return Err(e);
+                    }
+                    let cur = self.world.files().get(&path);
+                    if (cur.map_or(0, |f| f.version), cur.map_or(0, |f| f.hash)) != base {
+                        return Err(WorldError::new("busy", format!("{path} changed while it was being written; nothing was changed (try again)")).with("path", path.as_str()).with("stale_base", true));
+                    }
+                    answers.push(Some(Json::obj([("path", Json::from(path.as_str())), ("version", Json::from(cur.map(|f| f.version))), ("unchanged", Json::Bool(true))])));
+                }
+                Some((kind, text)) => {
+                    let new = match self.project_prepare_with(&path, base, Some((kind, text)), false, by, true) {
+                        Ok((new, _)) => new,
+                        Err(Committed::Refused(e)) => return Err(e),
+                        Err(Committed::Changed | Committed::Done(_)) => {
+                            return Err(WorldError::new("busy", format!("{path} changed while it was being written; nothing was changed (try again)")).with("path", path.as_str()).with("stale_base", true))
+                        }
+                    };
+                    answers.push(None);
+                    files.push((path, new));
+                }
+            }
+        }
+        if files.len() > 1 {
+            let mut view = self.world.files().clone();
+            let mut disk_bytes = 0u64;
+            for (p, f) in files.iter().filter_map(|(p, f)| f.as_ref().map(|f| (p, f))) {
+                project::room_for(&view, p, f.kind, f.text.len())?;
+                let bytes = if f.kind.is_binary() { project::binary_bytes(f) } else { f.text.len() as u64 };
+                if f.kind.is_binary() {
+                    project::room_for_binary(&view, p, bytes)?;
+                }
+                disk_bytes += bytes;
+                view.insert(p.clone(), f.clone());
+            }
+            crate::disk::book().admit(crate::disk::Category::Project, disk_bytes, crate::disk::Need::Agent).map_err(|e| e.to_world())?;
+        }
+        if !files.is_empty() {
+            let tick = self.clock.tick();
+            let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+            let seq = self
+                .world
+                .commit(&mut self.swarm, tick, w, crate::journal::Kind::File, rule, |wd| files_commit(wd, files))?
+                .1;
+            self.project_sync_then(None, |_, _, _| {});
+            let mut written = paths.into_iter();
+            for a in answers.iter_mut().filter(|a| a.is_none()) {
+                let path = written.next().unwrap_or_default();
+                let version = self.world.files().get(&path).map(|f| f.version);
+                *a = Some(Json::obj([("path", Json::from(path.as_str())), ("version", Json::from(version)), ("journal", Json::from(seq)), ("disk", Json::from("syncing"))]));
+            }
+        }
+        Ok(answers.into_iter().flatten().collect())
+    }
+
     /// Several project files written as `w` in **one** commit under `rule` (one tool call, one
     /// commit, AGENTS rule 14: a taste decision and the results it writes, or a gallery with the
     /// configurator state that names it). Each `(path, edit)` is validated as
@@ -949,60 +1143,10 @@ impl Engine {
     /// suggestions.json, onboarding.json); any other taste-state path is refused `reserved` (the
     /// M4 final review: an apply target spelled `taſte/...` reached taste state).
     pub(crate) fn project_put_all(&mut self, puts: Vec<(String, PutEdit<'_>)>, w: Writer, by: &str, rule: crate::write_policy::Rule, records: &[&str]) -> Result<Vec<Json>, WorldError> {
-        if let Some((p, _)) = puts.first() {
-            self.store_mounting(p)?;
-        }
-        check_batch(&puts.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), rule, records)?;
-        let mut files: Vec<(String, Option<ProjectFile>)> = Vec::with_capacity(puts.len());
-        let mut answers: Vec<Option<Json>> = Vec::with_capacity(puts.len());
-        for (path, edit) in puts {
-            let snap = self.project_snapshot(&path, None, true);
-            if let Some(e) = snap.error {
-                return Err(e);
-            }
-            let Some(kind) = snap.kind else {
-                return Err(WorldError::new("not_mirrored", format!("{path} isn't a kind of file the project mirrors")).with("path", path.as_str()));
-            };
-            let old = snap.current.as_ref().map(|f| Arc::clone(&f.text));
-            let text = edit(old.as_deref())?;
-            if old.as_deref() == Some(text.as_str()) {
-                answers.push(Some(Json::obj([("path", Json::from(path.as_str())), ("version", Json::from(snap.current.as_ref().map(|f| f.version))), ("unchanged", Json::Bool(true))])));
-                continue;
-            }
-            let problems = crate::project_kinds::validate(&path, kind, &text, old.as_deref(), &snap.context);
-            if let Some(p) = problems.iter().find(|p| p.is_error()) {
-                return Err(WorldError::new("invalid_file", format!("{path}: {} ({}); nothing was changed", p.message, p.code)).with("path", path.as_str()).with("problem", p.to_json()));
-            }
-            let base = snap.current.as_ref().map_or((0, 0), |f| (f.version, f.hash));
-            let new = match self.project_prepare(&path, base, Some((kind, Arc::from(text))), false, by) {
-                Ok((new, _)) => new,
-                Err(Committed::Refused(e)) => return Err(e),
-                Err(Committed::Changed | Committed::Done(_)) => return Err(WorldError::new("busy", format!("{path} changed while it was being written; nothing was changed (try again)")).with("path", path.as_str())),
-            };
-            answers.push(None);
-            files.push((path, new));
-        }
-        if !files.is_empty() {
-            let tick = self.clock.tick();
-            let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
-            let seq = self
-                .world
-                .commit(&mut self.swarm, tick, w, crate::journal::Kind::File, rule, |wd| {
-                    for (path, file) in files {
-                        wd.put_file(&path, file, false);
-                    }
-                    Ok(())
-                })?
-                .1;
-            self.project_sync_then(None, |_, _, _| {});
-            let mut written = paths.into_iter();
-            for a in answers.iter_mut().filter(|a| a.is_none()) {
-                let path = written.next().unwrap_or_default();
-                let version = self.world.files().get(&path).map(|f| f.version);
-                *a = Some(Json::obj([("path", Json::from(path.as_str())), ("version", Json::from(version)), ("journal", Json::from(seq)), ("disk", Json::from("syncing"))]));
-            }
-        }
-        Ok(answers.into_iter().flatten().collect())
+        let (paths, edits): (Vec<String>, Vec<PutEdit<'_>>) = puts.into_iter().unzip();
+        let snaps = self.project_batch_snapshot(&paths, None, false, rule, records)?;
+        let batch = validate_batch(&paths, &snaps, edits)?;
+        self.project_commit_batch(batch, w, by, rule, records)
     }
 
     /// Writes project file `path` as `w` from its current text (`None`: it doesn't exist yet),
@@ -1467,6 +1611,14 @@ impl Engine {
         self.project.mounts().into_iter().find(|m| m.kind == MountKind::Module && specula_logic::fix::canonical(&m.root) == dir)
     }
 
+    /// A mounted module's mount, path prefix (`<name>/`) and all mirrored store paths under it.
+    fn project_module_paths(&self, dir: &std::path::Path) -> Option<(Mount, String, Vec<String>)> {
+        let m = self.project_module_mount(dir)?;
+        let prefix = format!("{}/", m.name);
+        let paths: Vec<String> = self.world.files().range(prefix.clone()..).take_while(|(p, _)| p.starts_with(&prefix)).map(|(p, _)| p.clone()).collect();
+        Some((m, prefix, paths))
+    }
+
     /// `logic_build {fix: true}` on a mounted module: refused while another agent holds a claim
     /// on any of its files (the fixes would write them).
     fn project_fix_gate(&mut self, dir: &std::path::Path, w: Writer) -> ToolOutput {
@@ -1483,13 +1635,15 @@ impl Engine {
     /// Refused (`disk_out_of_sync`, naming the files) while any of them is held, has a write
     /// pending, or isn't on disk as the store has it: Cargo compiles the disk, and fixes worked
     /// out against other text would cut into it.
-    fn project_module_texts(&mut self, dir: &std::path::Path) -> Result<Vec<ModuleText>, Json> {
-        let Some(m) = self.project_module_mount(dir) else { return Ok(Vec::new()) };
-        let prefix = format!("{}/", m.name);
-        let paths: Vec<String> = self.world.files().range(prefix.clone()..).take_while(|(p, _)| p.starts_with(&prefix)).map(|(p, _)| p.clone()).collect();
-        let events: Vec<Event> = paths.iter().filter_map(|p| self.project.refresh(p)).collect();
-        if !events.is_empty() {
-            self.project_import(events);
+    fn project_module_texts(&mut self, dir: &std::path::Path, refresh: Option<project::RefreshDone>) -> Result<Vec<ModuleText>, Json> {
+        let Some((m, prefix, paths)) = self.project_module_paths(dir) else { return Ok(Vec::new()) };
+        if let Some(done) = refresh {
+            self.project_refresh_apply(done);
+        } else {
+            let events: Vec<Event> = paths.iter().filter_map(|p| self.project.refresh(p)).collect();
+            if !events.is_empty() {
+                self.project_import(events);
+            }
         }
         let out_of_sync: Vec<Json> = self
             .world
@@ -1531,12 +1685,18 @@ impl Engine {
     /// offsets belong to the old text.
     /// The fixes committed now; `Some(paths)` when they were (the caller answers once the disk has
     /// them).
-    fn project_commit_fixes(&mut self, files: Vec<(String, u64, u64, String)>, w: Writer, by: &str) -> (FixesCommitted, Option<Vec<String>>) {
+    fn project_commit_fixes(&mut self, files: Vec<(String, u64, u64, String)>, refresh: Option<project::RefreshDone>, w: Writer, by: &str) -> (FixesCommitted, Option<Vec<String>>) {
+        let skip_refresh = refresh.is_some();
+        if let Some(done) = refresh {
+            self.project_refresh_apply(done);
+        }
         let mut out = FixesCommitted::default();
         let mut puts = Vec::new();
         for (path, version, hash, text) in files {
-            if let Some(ev) = self.project.refresh(&path) {
-                self.project_import(vec![ev]);
+            if !skip_refresh {
+                if let Some(ev) = self.project.refresh(&path) {
+                    self.project_import(vec![ev]);
+                }
             }
             // The disk must still hold exactly the text the fixes were planned from.
             let on_disk = !self.project.held.contains_key(&path) && !self.project.pending.contains_key(&path) && self.project.stamp_of(&path).map(|s| s.hash) == Some(hash);
@@ -1727,6 +1887,11 @@ impl Engine {
 
     /// Imports what the disk holds (edits made outside the engine, mounts, races found while
     /// writing) as one journal entry by `disk`. Returns the paths whose text changed.
+    #[cfg(test)]
+    pub(crate) fn project_import_for_test(&mut self, events: Vec<Event>) {
+        self.project_import_as(events, false);
+    }
+
     fn project_import(&mut self, events: Vec<Event>) -> Vec<String> {
         self.project_import_as(events, true)
     }
@@ -2126,6 +2291,7 @@ pub(crate) struct ElementsWrite {
     file: Option<(FileKind, Arc<str>)>,
     replace_unreadable: bool,
     also: Option<crate::project_tools::Also>,
+    skip_refresh: bool,
     name: String,
     session: Option<String>,
     by: String,
@@ -2280,7 +2446,7 @@ impl crate::steps::StepJob for ElementsCommit {
         }
         self.leave(e);
         let (Some(w), Some(reply)) = (self.write.take(), self.reply.take()) else { return crate::steps::Step::Done(ToolOutput::text("{}")) };
-        e.project_commit_answer(w.path, w.base, w.file, w.replace_unreadable, w.also, Writer::new(&w.name, w.session.as_deref()), &w.by, reply);
+        e.project_commit_answer(w.path, w.base, w.file, w.replace_unreadable, w.also, w.skip_refresh, Writer::new(&w.name, w.session.as_deref()), &w.by, reply);
         crate::steps::Step::Done(ToolOutput::text("{}"))
     }
 }
@@ -2687,7 +2853,7 @@ mod elements_commit_tests {
     fn job_of(e: &mut Engine, mallory: Writer) -> (ElementsCommit, std::sync::mpsc::Receiver<Committed>) {
         let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), Some(FILE_TEXT)).expect("bob's claim stops mallory");
         let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
-        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
+        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into(), skip_refresh: false };
         let write = ElementsWrite { name: mallory.name.into(), session: mallory.session.map(str::to_owned), by: mallory.name.into(), ..write };
         let (tx, rx) = crate::jobs::channel();
         let mut job = ElementsCommit::new(e, check, write, tx);
@@ -2800,7 +2966,7 @@ mod elements_commit_tests {
         let commit = |e: &mut Engine, w: Writer| {
             let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
             let (tx, rx) = crate::jobs::channel();
-            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, reply: tx };
+            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: Some((FileKind::Elements, Arc::from(FILE_TEXT))), replace_unreadable: false, also: None, refresh: None, reply: tx };
             e.project_call(call, w, w.name);
             rx
         };
@@ -2877,7 +3043,7 @@ mod elements_commit_tests {
         let delete = |e: &mut Engine, w: Writer| {
             let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
             let (tx, rx) = crate::jobs::channel();
-            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, reply: tx };
+            let call = ProjectCall::Commit { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, refresh: None, reply: tx };
             e.project_call(call, w, w.name);
             rx
         };
@@ -2910,7 +3076,7 @@ mod elements_commit_tests {
         // and still refuses `claimed`.
         let check = crate::elementa::ClaimsCheck::start(&e.elementa, &e.world, e.world_generation, &e.swarm.claims, mallory, Instant::now(), None).expect("bob's claim stops mallory's delete");
         let base = e.world.files().get(crate::elementa::FILE).map_or((0, 0), |f| (f.version, f.hash));
-        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into() };
+        let write = ElementsWrite { path: crate::elementa::FILE.into(), base, file: None, replace_unreadable: false, also: None, name: "mallory".into(), session: Some("mallory".into()), by: "mallory".into(), skip_refresh: false };
         let (tx, rx) = crate::jobs::channel();
         let mut job = ElementsCommit::new(&e, check, write, tx);
         job.enter(&mut e, mallory);
@@ -3161,7 +3327,7 @@ mod mount_tests {
         e.project_mount_start(root.join("assets"), Some(&root));
         let (snap_tx, snap) = channel();
         let w = Writer::new("ann", Some("ann"));
-        let _ = e.project_call(ProjectCall::Snapshot { path: "game.json".into(), version: None, context: false, reply: snap_tx }, w, "ann");
+        let _ = e.project_call(ProjectCall::Snapshot { path: "game.json".into(), version: None, context: false, refresh: None, reply: snap_tx }, w, "ann");
         let (list_tx, list) = crate::jobs::channel();
         let _ = e.project_call(ProjectCall::List { prefix: None, kind: None, after: None, limit: 50, reply: list_tx }, w, "ann");
         let busy = asked(&mut e, &module(&root.join("m")), "ann", false);
@@ -3662,7 +3828,7 @@ mod mount_tests {
         }
         assert!(e.project_landing.is_some(), "the landing began");
         let rev = e.world.files_revision();
-        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: "no".into(), revert: true, decisions: Vec::new(), promote: false, force: false });
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: "no".into(), revert: true, decisions: Vec::new(), promote: false, force: false, prepared_taste: Default::default() });
         let file = ProjectCall::List { prefix: None, kind: None, after: None, limit: 10, reply: crate::jobs::channel().0 };
         let taste = Command::Taste(crate::taste::TasteCall::BoardPut { board: "b".into(), text: "{}".into() });
         let mut answers = Vec::new();
@@ -3896,7 +4062,7 @@ mod mount_tests {
         use super::{store_use, StoreUse};
         use crate::tools::Command;
         assert_eq!(store_use(&undo(1)), StoreUse::Held);
-        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: String::new(), revert: false, decisions: Vec::new(), promote: false, force: false });
+        let decide = Command::Review(crate::review_tools::ReviewCall::Decide { which: None, verdict: None, note: String::new(), revert: false, decisions: Vec::new(), promote: false, force: false, prepared_taste: Default::default() });
         assert_eq!(store_use(&decide), StoreUse::Held);
         assert_eq!(store_use(&Command::Load { name: "w".into(), force: false }), StoreUse::ReadAgain);
         assert_eq!(store_use(&Command::Info), StoreUse::None);
@@ -3916,5 +4082,126 @@ mod mount_tests {
         assert_eq!(store_use(&taste), StoreUse::Held, "a taste command");
         let read = Command::SaveGame(crate::save_tools::SaveCall::Read { name: "s".into(), force: false, inspect: false });
         assert_eq!(store_use(&read), StoreUse::ReadAgain, "a save's read replaces the world");
+    }
+
+    /// Follow-up #4 (ROADMAP.md:903): `project_read`, `project_write`, `project_patch`,
+    /// `project_delete`, `project_module_texts` and `project_commit_fixes` plan their refresh on
+    /// the engine thread (zero disk IO), execute stat + read + fresh-mtime content hash on the
+    /// caller's thread, and apply the result on the engine thread with zero engine-thread disk IO.
+    #[test]
+    fn project_tools_and_module_fixes_refresh_off_engine_thread() {
+        use crate::project::{self, Event, Mount, MountKind};
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+        let Some((mut e, root)) = engine("refresh_off_thread") else { return };
+        let assets = root.join("assets");
+        let note_file = root.join("notes/plan.md");
+        put(&root, "notes/plan.md", "---\nkind: brief\ntitle: AAAA\n---\nbody1\n");
+        let mod_dir = module(&root);
+        e.project.watch_by_hand();
+        let mounts = vec![
+            Mount { name: crate::project::ASSETS.into(), root: assets.clone(), kind: MountKind::Assets },
+            Mount { name: crate::project::ROOT_MOUNT.into(), root: root.clone(), kind: MountKind::Root },
+            Mount { name: format!("{}/{NAME}", crate::project::MODULES), root: mod_dir.clone(), kind: MountKind::Module },
+        ];
+        let found = e.project.mount_all(mounts, e.world.files());
+        let evs = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
+        e.project_import_as(evs, false);
+
+        let session = specula_protocol::SessionInfo { id: "caller01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        e.swarm.hello(&session, "caller".into(), "builder".into(), None, std::slice::from_ref(&session)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<crate::tools::Request>();
+        let tools = std::sync::Arc::new(crate::tools::Tools::new(tx, Vec::new()));
+
+        let engine_tid = std::thread::current().id();
+        let engine_io = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let caller_io = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (eio, cio) = (std::sync::Arc::clone(&engine_io), std::sync::Arc::clone(&caller_io));
+        let _watch = project::watch_disk_io(&root, move |_| {
+            if std::thread::current().id() == engine_tid {
+                eio.fetch_add(1, Ordering::Relaxed);
+            } else {
+                cio.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let run_tool = |e: &mut Engine, name: &'static str, args: Json| -> ToolOutput {
+            let (t, s) = (std::sync::Arc::clone(&tools), session.clone());
+            let handle = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, name, &args));
+            let give_up = Instant::now() + Duration::from_secs(60);
+            while !handle.is_finished() {
+                if let Ok(req) = rx.recv_timeout(Duration::from_millis(2)) {
+                    let by = e.swarm.agent_name(&req.session);
+                    let key = e.swarm.key(&req.session);
+                    let out = match req.command {
+                        crate::tools::Command::Project(call) => e.project_call(call, Writer::new(&by, Some(&key)), &by),
+                        _ => panic!("unexpected command"),
+                    };
+                    let _ = req.reply.send(out);
+                }
+                e.pump_workers(None);
+                assert!(Instant::now() < give_up, "{name} timed out");
+            }
+            handle.join().unwrap()
+        };
+
+        // Outside same-size same-tick overwrite on disk before `project_read`: seen immediately with
+        // ZERO engine-thread disk IO!
+        let fixed_mtime = std::fs::symlink_metadata(&note_file).unwrap().modified().unwrap();
+        let updated_disk = "---\nkind: brief\ntitle: BBBB\n---\nbody2\n";
+        std::fs::write(&note_file, updated_disk).unwrap();
+        std::fs::File::options().write(true).open(&note_file).unwrap().set_modified(fixed_mtime).unwrap();
+
+        let read = run_tool(&mut e, "project_read", Json::parse(r#"{"path":"notes/plan.md"}"#).unwrap());
+        assert!(!read.is_error, "{read:?}");
+        assert!(format!("{read:?}").contains("BBBB"), "external edit must be imported off-thread: {read:?}");
+        assert_eq!(engine_io.load(Ordering::Relaxed), 0, "project_read touched disk on engine thread");
+        assert!(caller_io.load(Ordering::Relaxed) > 0, "project_read must refresh on caller thread");
+
+        let write = run_tool(&mut e, "project_write", Json::parse(r#"{"path":"notes/plan.md","text":"---\nkind: brief\ntitle: CCCC\n---\nbody3\n"}"#).unwrap());
+        assert!(!write.is_error, "{write:?}");
+        let patch = run_tool(&mut e, "project_patch", Json::parse(r#"{"path":"notes/plan.md","ops":[{"find":"body3","replace":"body4"}]}"#).unwrap());
+        assert!(!patch.is_error, "{patch:?}");
+        let del = run_tool(&mut e, "project_delete", Json::parse(r#"{"path":"notes/plan.md"}"#).unwrap());
+        assert!(!del.is_error, "{del:?}");
+        assert_eq!(engine_io.load(Ordering::Relaxed), 0, "project_write/patch/delete touched disk on engine thread");
+
+        // ModuleTexts & CommitFixes with off-thread RefreshPlan/execute: zero engine-thread disk IO!
+        let lib_rs = mod_dir.join("src/lib.rs");
+        let mod_mtime = std::fs::symlink_metadata(&lib_rs).unwrap().modified().unwrap();
+        let old_src = std::fs::read_to_string(&lib_rs).unwrap();
+        let new_src = format!("{old_src} ");
+        std::fs::write(&lib_rs, &new_src).unwrap();
+        std::fs::File::options().write(true).open(&lib_rs).unwrap().set_modified(mod_mtime).unwrap();
+
+        let w = Writer::new("caller", Some("caller01"));
+        let (ptx, prx) = channel();
+        let _ = e.project_call(ProjectCall::RefreshPlan { paths: Vec::new(), module_dir: Some(mod_dir.clone()), reply: ptx }, w, "caller");
+        let plan = prx.recv().unwrap();
+        let done = std::thread::spawn(move || plan.execute()).join().unwrap();
+        let (mtx, mrx) = channel();
+        let _ = e.project_call(ProjectCall::ModuleTexts { dir: mod_dir.clone(), refresh: Some(done), reply: mtx }, w, "caller");
+        let texts = mrx.recv().unwrap().expect("module texts");
+        let entry = texts.iter().find(|t| t.path.ends_with("src/lib.rs")).expect("lib.rs");
+        assert_eq!(&*entry.text, new_src.as_str(), "ModuleTexts imported off-thread refresh");
+
+        let (ptx, prx) = channel();
+        let _ = e.project_call(ProjectCall::RefreshPlan { paths: vec![entry.path.clone()], module_dir: None, reply: ptx }, w, "caller");
+        let plan = prx.recv().unwrap();
+        let done = std::thread::spawn(move || plan.execute()).join().unwrap();
+        let (ftx, frx) = channel();
+        let _ = e.project_call(ProjectCall::CommitFixes { files: vec![(entry.path.clone(), entry.version, entry.hash, format!("{new_src}\n"))], refresh: Some(done), reply: ftx }, w, "caller");
+        let give_up = Instant::now() + Duration::from_secs(60);
+        let committed = loop {
+            if let Ok(c) = frx.try_recv() {
+                break c;
+            }
+            e.pump_workers(None);
+            assert!(Instant::now() < give_up, "CommitFixes timed out");
+        };
+        assert_eq!(committed.committed, vec![entry.path.clone()]);
+        assert_eq!(engine_io.load(Ordering::Relaxed), 0, "ModuleTexts/CommitFixes touched disk on engine thread");
+        drop(e);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

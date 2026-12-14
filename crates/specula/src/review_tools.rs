@@ -67,8 +67,27 @@ pub enum ScreenOp {
 pub enum ReviewCall {
     Submit(SubmitArgs),
     List { query: SubmissionQuery, id: Option<u64>, detailed: bool },
-    /// `which` + one verdict, or explicit decisions.
-    Decide { which: Option<Which>, verdict: Option<Status>, note: String, revert: bool, decisions: Vec<DecideOne>, promote: bool, force: bool },
+    /// Snapshots target files and validation contexts for any approved taste submissions in a
+    /// `review_decide` call so the caller thread validates them off the engine thread.
+    DecidePrep {
+        which: Option<Which>,
+        verdict: Option<Status>,
+        decisions: Vec<DecideOne>,
+        refresh: Option<crate::project::RefreshDone>,
+        reply: std::sync::mpsc::Sender<Result<Vec<crate::taste::TasteDecisionPrep>, crate::world::WorldError>>,
+    },
+    /// `which` + one verdict, or explicit decisions (`prepared_taste`: caller-validated taste
+    /// batches by submission id).
+    Decide {
+        which: Option<Which>,
+        verdict: Option<Status>,
+        note: String,
+        revert: bool,
+        decisions: Vec<DecideOne>,
+        promote: bool,
+        force: bool,
+        prepared_taste: std::collections::BTreeMap<u64, crate::taste::PreparedTaste>,
+    },
     Screen(ScreenOp),
     CritiqueAdd(Vec<(CritiqueSpec, Option<String>)>),
     CritiqueList(CritiqueQuery),
@@ -98,14 +117,12 @@ pub struct PlanArgs {
 impl ReviewCall {
     pub fn class(&self) -> Class {
         match self {
-            ReviewCall::List { .. } | ReviewCall::CritiqueList(_) | ReviewCall::Progress { .. } | ReviewCall::Screen(ScreenOp::Status) => Class::Read,
+            ReviewCall::List { .. } | ReviewCall::CritiqueList(_) | ReviewCall::Progress { .. } | ReviewCall::Screen(ScreenOp::Status) | ReviewCall::DecidePrep { .. } => Class::Read,
             ReviewCall::Submit(_) | ReviewCall::Plan(PlanArgs { source: PlanSource::File { .. }, .. }) => Class::Disk,
-            // A decision is a batch: each submission decided may promote its files, revert its
-            // entries, or have a taste result written (project files checked and committed here,
-            // then reloaded). One a human decision, never a stream of them: the big budget.
-            // (The style configurator's approval is 8 ms on the iGPU laptop, most of it the
-            // interface theme checked against every screen: performance pass, 2026-11-14.)
-            ReviewCall::Decide { .. } => Class::Big,
+            // Follow-up #2 (ROADMAP.md:883): taste results applied by `review_decide` are
+            // validated (including theme-vs-every-screen checks) on the caller's thread before
+            // the atomic commit -> back in Class::Edit.
+            ReviewCall::Decide { .. } => Class::Edit,
             _ => Class::Edit,
         }
     }
@@ -445,6 +462,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<ReviewCall, String>> {
                 decisions,
                 promote: bool_arg(args, "promote")?.unwrap_or(true),
                 force: bool_arg(args, "force")?.unwrap_or(false),
+                prepared_taste: Default::default(),
             })
         })(),
         "review_screen" => (|| {
@@ -819,12 +837,12 @@ pub fn definitions() -> Vec<ToolDef> {
 mod tests {
     use super::*;
 
-    /// Performance pass, 2026-11-14: a decision applies a batch (files promoted, entries
-    /// reverted, a taste result written); listing and reading the queue stay small calls.
+    /// Follow-up #2 (ROADMAP.md:883): `review_decide` validates taste results off the engine
+    /// thread and returns to `Class::Edit`; listing and reading the queue stay `Class::Read`.
     #[test]
-    fn a_decision_has_the_batch_budget_and_reading_the_queue_does_not() {
+    fn a_decision_has_the_edit_budget_and_reading_the_queue_does_not() {
         let call = |name: &str, args: &str| parse(name, &Json::parse(args).unwrap()).expect("a review tool").unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(call("review_decide", r#"{"ids": [1], "verdict": "approve", "note": "yes"}"#).class(), Class::Big);
+        assert_eq!(call("review_decide", r#"{"ids": [1], "verdict": "approve", "note": "yes"}"#).class(), Class::Edit);
         assert_eq!(call("review_list", r#"{"status": "pending"}"#).class(), Class::Read);
     }
 

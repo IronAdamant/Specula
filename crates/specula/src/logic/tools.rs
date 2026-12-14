@@ -938,9 +938,15 @@ fn fix_mounted(to_engine: &Sender<Request>, session: &SessionInfo, req: &BuildRe
     let mut refused = None;
     let mut round = 0;
     let typed = |call: ProjectCall| tools_call(to_engine, session, call);
+    let refresh_off_thread = |paths: Vec<String>, module_dir: Option<PathBuf>| -> Option<crate::project::RefreshDone> {
+        let (tx, rx) = mpsc::channel::<crate::project::RefreshPlan>();
+        typed(ProjectCall::RefreshPlan { paths, module_dir, reply: tx });
+        rx.recv_timeout(crate::project_tools::DEFERRED_WAIT).ok().map(|plan| plan.execute())
+    };
     let report = loop {
+        let refresh = refresh_off_thread(Vec::new(), Some(req.dir.clone()));
         let (tx, rx) = mpsc::channel::<Result<Vec<ModuleText>, Json>>();
-        typed(ProjectCall::ModuleTexts { dir: req.dir.clone(), reply: tx });
+        typed(ProjectCall::ModuleTexts { dir: req.dir.clone(), refresh, reply: tx });
         let texts = match rx.recv_timeout(crate::project_tools::DEFERRED_WAIT) {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => {
@@ -973,8 +979,10 @@ fn fix_mounted(to_engine: &Sender<Request>, session: &SessionInfo, req: &BuildRe
         if files.is_empty() {
             break report;
         }
+        let fix_paths: Vec<String> = files.iter().map(|(p, _, _, _)| p.clone()).collect();
+        let refresh = refresh_off_thread(fix_paths, None);
         let (tx, rx) = mpsc::channel::<FixesCommitted>();
-        typed(ProjectCall::CommitFixes { files, reply: tx });
+        typed(ProjectCall::CommitFixes { files, refresh, reply: tx });
         let done = rx.recv_timeout(crate::project_tools::DEFERRED_WAIT).unwrap_or_default();
         skipped.extend(done.skipped.iter().map(|(p, why)| Json::obj([("path", Json::from(p.as_str())), ("why", Json::from(why.as_str()))])));
         if let Some(e) = done.error {

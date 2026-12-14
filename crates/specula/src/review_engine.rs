@@ -246,6 +246,15 @@ impl Engine {
     }
 
     pub(crate) fn handle_review(&mut self, call: ReviewCall, session: &SessionInfo, server: &Server) -> ToolOutput {
+        self.handle_review_with(call, session, Some(server))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_review_no_server(&mut self, call: ReviewCall, session: &SessionInfo) -> ToolOutput {
+        self.handle_review_with(call, session, None)
+    }
+
+    fn handle_review_with(&mut self, call: ReviewCall, session: &SessionInfo, server: Option<&Server>) -> ToolOutput {
         let by = self.swarm.agent_name(session);
         let key = self.swarm.key(session);
         let w = Writer::new(&by, Some(&key));
@@ -297,12 +306,48 @@ impl Engine {
                 j.set("screen", self.review_ui.status_json(&self.swarm.review));
                 out(j)
             }
-            ReviewCall::Decide { which, verdict, note, revert, decisions, promote, force } => {
+            ReviewCall::DecidePrep { which, verdict, decisions, mut refresh, reply } => {
+                if !named {
+                    let _ = reply.send(Ok(Vec::new()));
+                    return ToolOutput::text("{}");
+                }
+                let list = match self.decisions_of(which, verdict, String::new(), false, decisions) {
+                    Ok(l) => l,
+                    Err(_) => {
+                        let _ = reply.send(Ok(Vec::new()));
+                        return ToolOutput::text("{}");
+                    }
+                };
+                if let Some(done) = refresh.take() {
+                    self.project_refresh_apply(done);
+                }
+                let mut preps = Vec::new();
+                let mut seen = BTreeSet::new();
+                for d in list {
+                    if d.verdict != Status::Approved || !seen.insert(d.id) {
+                        continue;
+                    }
+                    let Ok(s) = self.swarm.review.check_decide(w, authority, d.id, d.verdict) else { continue };
+                    let batch = s.batch.clone();
+                    if batch.as_deref().is_some_and(crate::taste::is_taste_batch)
+                        && w.name != review::WINDOW_OWNER
+                        && crate::taste::taste_authority(authority) != crate::taste::TasteAuthority::Owner
+                    {
+                        continue;
+                    }
+                    if let Some(prep) = self.taste_decision_prep(batch.as_deref(), d.id, w, &mut refresh) {
+                        preps.push(prep);
+                    }
+                }
+                let _ = reply.send(Ok(preps));
+                ToolOutput::text("{}")
+            }
+            ReviewCall::Decide { which, verdict, note, revert, decisions, promote, force, prepared_taste } => {
                 let list = match self.decisions_of(which, verdict, note, revert, decisions) {
                     Ok(l) => l,
                     Err(e) => return fail(&e),
                 };
-                let mut j = self.decide_all(w, authority, list, promote, force);
+                let mut j = self.decide_all_prepared(w, authority, list, promote, force, prepared_taste);
                 // Every one refused: an error (some decided: the answer lists the refusals).
                 if j.get("decided").and_then(Json::as_u64) == Some(0) {
                     let code = j.get("results").and_then(Json::as_array).and_then(|r| r.first()).and_then(|r| r.get("error")).cloned();
@@ -430,7 +475,7 @@ impl Engine {
                     out(j)
                 }
             }
-            ReviewCall::Plan(a) => match self.plan(w, a, server) {
+            ReviewCall::Plan(a) => match self.plan(w, a, server.expect("review_plan requires server")) {
                 Ok(j) => out(j),
                 Err(e) => fail(&e),
             },
@@ -742,6 +787,18 @@ impl Engine {
     /// Decides each submission (one refused doesn't stop the others). `authority`: the agent's
     /// ([`crate::authority::authority`]), or the owner's for the human at the window.
     pub(crate) fn decide_all(&mut self, w: Writer, authority: Authority, list: Vec<DecideOne>, promote: bool, force: bool) -> Json {
+        self.decide_all_prepared(w, authority, list, promote, force, BTreeMap::new())
+    }
+
+    pub(crate) fn decide_all_prepared(
+        &mut self,
+        w: Writer,
+        authority: Authority,
+        list: Vec<DecideOne>,
+        promote: bool,
+        force: bool,
+        mut prepared_taste: BTreeMap<u64, crate::taste::PreparedTaste>,
+    ) -> Json {
         self.sync_critiques();
         let mut results = Vec::with_capacity(list.len());
         let (mut ok, mut refused) = (0usize, 0usize);
@@ -751,7 +808,7 @@ impl Engine {
                 continue;
             }
             let id = d.id;
-            match self.decide_one(w, authority, d, promote, force) {
+            match self.decide_one(w, authority, d, promote, force, &mut prepared_taste) {
                 Ok(j) => {
                     ok += 1;
                     results.push(j);
@@ -798,7 +855,15 @@ impl Engine {
             .collect()
     }
 
-    fn decide_one(&mut self, w: Writer, authority: Authority, d: DecideOne, promote: bool, force: bool) -> Result<Json, WorldError> {
+    fn decide_one(
+        &mut self,
+        w: Writer,
+        authority: Authority,
+        d: DecideOne,
+        promote: bool,
+        force: bool,
+        prepared_taste: &mut BTreeMap<u64, crate::taste::PreparedTaste>,
+    ) -> Result<Json, WorldError> {
         let tick = self.clock.tick();
         let s = self.swarm.review.check_decide(w, authority, d.id, d.verdict)?;
         // Taste results are the human's to approve or turn down: the window, or an agent the
@@ -881,6 +946,13 @@ impl Engine {
         let decision_reverted = decision.reverted.is_some();
         let batch = self.swarm.review.get(d.id).and_then(|s| s.batch.clone());
         let verdict = d.verdict;
+        // Verify pre-validated taste bases BEFORE recording the decision, so a stale base fails
+        // cleanly (`busy`, `stale_base: true`) without marking the submission decided.
+        if verdict == Status::Approved {
+            if let Some(prep) = prepared_taste.get(&d.id) {
+                self.project_bases_match(&prep.bases())?;
+            }
+        }
         let epoch = self.swarm.journal().epoch().to_owned();
         let s = self.swarm.review.decide(d.id, decision)?;
         let mut j = s.summary_json(0, &epoch);
@@ -899,8 +971,9 @@ impl Engine {
         let text = format!("{} #{} ({kind}){reverted}: {}", d.verdict.name(), d.id, cut(&title, 120));
         self.swarm.board.log(w.name, tick, "review", task, text);
         // Taste results waiting for approval (a suggestion, the style configurator's) are written
-        // as the decider (docs/design/GALLERIES.md).
-        if let Some(applied) = self.taste_review_decided(batch.as_deref(), d.id, verdict == Status::Approved, w) {
+        // as the decider (docs/design/GALLERIES.md), using the caller-validated batch when present.
+        let prep = prepared_taste.remove(&d.id);
+        if let Some(applied) = self.taste_review_decided(batch.as_deref(), d.id, verdict == Status::Approved, w, prep) {
             j.set(if verdict == Status::Approved { "applied" } else { "taste" }, applied);
         }
         Ok(j)
@@ -1420,14 +1493,14 @@ mod tests {
         for id in &pending {
             for (promote, force) in [(false, false), (false, true), (true, false), (true, true)] {
                 let d = DecideOne { id: *id, verdict: Status::Approved, note: String::new(), revert: false };
-                let refused = e.decide_one(owner, Authority::Owner, d, promote, force).unwrap_err();
+                let refused = e.decide_one(owner, Authority::Owner, d, promote, force, &mut BTreeMap::new()).unwrap_err();
                 assert_eq!(refused.code, "root_gone", "submission {id}, promote {promote}, force {force}: {}", refused.message);
             }
         }
         assert_eq!(e.swarm.review.pending().count(), 2, "nothing was decided");
         // Turning it down needs no root.
         let d = DecideOne { id: pending[0], verdict: Status::Rejected, note: "its entity is gone".into(), revert: false };
-        e.decide_one(owner, Authority::Owner, d, false, false).unwrap();
+        e.decide_one(owner, Authority::Owner, d, false, false, &mut BTreeMap::new()).unwrap();
         assert_eq!(e.swarm.review.pending().count(), 1);
     }
 

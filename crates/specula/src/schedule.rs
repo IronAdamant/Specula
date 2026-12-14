@@ -200,14 +200,15 @@ fn decayed((cost, at): (Duration, Option<Instant>), floor: Duration, now: Instan
 pub enum Class {
     /// Reads: queries, listings, history, info, perf.
     Read,
-    /// Edits: spawns, sets, deletes, small batches, undo, claims, environment, the window camera.
+    /// Edits: spawns, sets, deletes, small batches, undo, claims, environment, the window camera,
+    /// `review_decide` and `gallery_apply` (whose file edits and validations run off the engine
+    /// thread before the atomic commit).
     Edit,
     /// Renders: captures and every other sight call.
     Render,
     /// Disk: saves, loads, model builds and reloads.
     Disk,
-    /// Big work: large batches, a journal replay check, a decision applied (`review_decide`,
-    /// `gallery_apply`: several project files checked, committed and reloaded in one call).
+    /// Big work: large batches, a journal replay check, heavy animation checks.
     Big,
     /// Simulation: stepping the clock.
     Sim,

@@ -44,15 +44,20 @@ pub const LIST_LIMITS: (usize, usize) = (200, 500);
 pub enum ProjectCall {
     /// Files and mounts, paged.
     List { prefix: Option<String>, kind: Option<FileKind>, after: Option<String>, limit: usize, reply: crate::jobs::Reply },
-    /// A file now (re-read from disk first if it changed there), the text it had at `version`
-    /// and the changes since, and (`context`) the files validating it needs.
-    Snapshot { path: String, version: Option<u64>, context: bool, reply: Sender<Snap> },
+    /// Pure in-memory mount & stamp lookup for `paths` (and/or every store path under
+    /// `module_dir`): the caller runs `plan.execute()` off the engine thread and passes the
+    /// resulting `RefreshDone` back into `Snapshot`, `Commit`, `ModuleTexts` or `CommitFixes`.
+    RefreshPlan { paths: Vec<String>, module_dir: Option<PathBuf>, reply: Sender<crate::project::RefreshPlan> },
+    /// A file now (re-read from disk first if it changed there; `refresh`: pre-executed off the
+    /// engine thread), the text it had at `version` and the changes since, and (`context`) the
+    /// files validating it needs.
+    Snapshot { path: String, version: Option<u64>, context: bool, refresh: Option<crate::project::RefreshDone>, reply: Sender<Snap> },
     /// Writes `file` (`None`: deletes) if the file is still at `base` (version, hash; version 0 =
     /// absent), then syncs the disk and hot-reloads. `replace_unreadable`: replace a file held
     /// because the disk holds something that can't be mirrored (its bytes are backed up first).
     /// `also`: an entity change committed with the file in the same journal entry (claims
     /// checked on both, one undo takes both back): terrain_edit's collider.
-    Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, reply: crate::jobs::Reply<Committed> },
+    Commit { path: String, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<Also>, refresh: Option<crate::project::RefreshDone>, reply: crate::jobs::Reply<Committed> },
     /// Mirrors a module crate's folder as `modules/<name>`: its folder listed and its files read
     /// on a worker, taken into the store when they are back, and answered then (`reply`).
     /// `cancel`: the caller's mount in progress stops (its owner only); nothing is mounted.
@@ -62,10 +67,10 @@ pub enum ProjectCall {
     /// claims any of its files (when it is mounted).
     FixGate { dir: PathBuf },
     /// A mounted module's files as the store holds them (what a fix build compiles).
-    ModuleTexts { dir: PathBuf, reply: Sender<Result<Vec<ModuleText>, Json>> },
+    ModuleTexts { dir: PathBuf, refresh: Option<crate::project::RefreshDone>, reply: Sender<Result<Vec<ModuleText>, Json>> },
     /// A fix build's fixed texts `(path, version, hash it was worked out from, new text)`,
     /// committed as the caller's change; files changed since are skipped.
-    CommitFixes { files: Vec<(String, u64, u64, String)>, reply: Sender<FixesCommitted> },
+    CommitFixes { files: Vec<(String, u64, u64, String)>, refresh: Option<crate::project::RefreshDone>, reply: Sender<FixesCommitted> },
     /// Who the caller is (its identity key): uploads belong to it.
     Owner { reply: Sender<String> },
     /// Every file of one kind as the store holds it now (`(path, version, text)`, at most
@@ -119,7 +124,7 @@ pub struct FixesCommitted {
 impl ProjectCall {
     pub fn class(&self) -> Class {
         match self {
-            ProjectCall::List { .. } | ProjectCall::Snapshot { .. } => Class::Read,
+            ProjectCall::List { .. } | ProjectCall::RefreshPlan { .. } | ProjectCall::Snapshot { .. } => Class::Read,
             ProjectCall::FixGate { .. } | ProjectCall::ModuleTexts { .. } | ProjectCall::Owner { .. } | ProjectCall::OfKind { .. } | ProjectCall::Catalog { .. } => Class::Read,
             ProjectCall::Commit { .. } | ProjectCall::Mount { .. } | ProjectCall::CommitFixes { .. } | ProjectCall::CommitFiles { .. } => Class::Disk,
         }
@@ -202,9 +207,22 @@ fn uint(args: &Json, key: &str, lo: u64, hi: u64) -> Result<Option<u64>, String>
     }
 }
 
-pub(crate) fn snapshot(tools: &Tools, session: &SessionInfo, path: &str, version: Option<u64>, context: bool) -> Result<Snap, ToolOutput> {
+/// Plans an in-memory disk refresh on the engine thread, then runs stat + read + fresh-mtime
+/// hash comparison on this caller's thread (never on the engine thread).
+pub(crate) fn refresh_paths(tools: &Tools, session: &SessionInfo, paths: Vec<String>) -> Result<crate::project::RefreshDone, ToolOutput> {
     let (tx, rx) = mpsc::channel();
-    let out = tools.send(session, Command::Project(ProjectCall::Snapshot { path: path.to_owned(), version, context, reply: tx }));
+    let out = tools.send(session, Command::Project(ProjectCall::RefreshPlan { paths, module_dir: None, reply: tx }));
+    if out.is_error {
+        return Err(out);
+    }
+    let plan = rx.recv_timeout(DEFERRED_WAIT).map_err(|_| err("no_answer", "the engine didn't answer the refresh plan; nothing was changed"))?;
+    Ok(plan.execute())
+}
+
+pub(crate) fn snapshot(tools: &Tools, session: &SessionInfo, path: &str, version: Option<u64>, context: bool) -> Result<Snap, ToolOutput> {
+    let refresh = refresh_paths(tools, session, vec![path.to_owned()])?;
+    let (tx, rx) = mpsc::channel();
+    let out = tools.send(session, Command::Project(ProjectCall::Snapshot { path: path.to_owned(), version, context, refresh: Some(refresh), reply: tx }));
     if out.is_error {
         return Err(out);
     }
@@ -697,9 +715,13 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
             }
             return Ok(ToolOutput::text(Json::obj(j).to_string()));
         }
+        let refresh = match refresh_paths(tools, session, vec![path.clone()]) {
+            Ok(done) => done,
+            Err(out) => return Ok(out),
+        };
         let (tx, rx) = crate::jobs::channel();
         let file = next.map(|n| (kind, Arc::<str>::from(n)));
-        let out = tools.send(session, Command::Project(ProjectCall::Commit { path: path.clone(), base: (current_version, current_hash), file, replace_unreadable, also, reply: tx }));
+        let out = tools.send(session, Command::Project(ProjectCall::Commit { path: path.clone(), base: (current_version, current_hash), file, replace_unreadable, also, refresh: Some(refresh), reply: tx }));
         if out.is_error {
             return Ok(out);
         }

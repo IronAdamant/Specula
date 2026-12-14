@@ -1566,4 +1566,64 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Follow-up #1 (ROADMAP.md:876): the first `anim_get` of an uncached rigged model prepares
+    /// its recipe on the caller's thread (`Tools::send` -> `SharedLibrary::prepare_specs`), so
+    /// `anim_source` hits `request_known` with zero engine-thread disk reads.
+    #[test]
+    fn first_anim_get_of_uncached_rigged_model_performs_zero_engine_thread_disk_reads() {
+        let dir = std::env::temp_dir().join(format!("specula-anim-no-engine-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("style.json"), crate::models::MINIMAL_STYLE_HINT).unwrap();
+        let wolf = specula_exemplaria::library::entry("grey_wolf").expect("grey_wolf").text;
+        std::fs::write(dir.join("models/grey_wolf.kind.json"), wolf).unwrap();
+
+        let shared = Arc::new(crate::models::SharedLibrary::new(crate::models::Library::new(&dir, None)));
+        let (tx, rx) = std::sync::mpsc::channel::<crate::tools::Request>();
+        let tools = Arc::new(crate::tools::Tools::new(tx, Vec::new()).with_library(Arc::clone(&shared)));
+        let engine_tid = std::thread::current().id();
+        let engine_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let caller_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (er, cr) = (Arc::clone(&engine_reads), Arc::clone(&caller_reads));
+        let _watch = crate::models::watch_disk_reads(&dir, move || {
+            if std::thread::current().id() == engine_tid {
+                er.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                cr.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        let session = specula_protocol::SessionInfo { id: "caller".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        let (t, s) = (Arc::clone(&tools), session.clone());
+        let args = Json::parse(r#"{"recipe":"models/grey_wolf.kind.json"}"#).unwrap();
+        let caller = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, "anim_get", &args));
+        let req = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("engine receives anim_get");
+        let crate::tools::Command::Anim(AnimCall::Get { source, seed, .. }) = req.command else { panic!("expected AnimCall::Get") };
+        let mut spec = crate::world::ModelSpec::new(&source);
+        spec.seed = seed;
+        // `request_known` must answer without falling back to `library.request`!
+        let known = shared.lock().request_known(&spec).expect("caller-prepared rigged model must hit request_known");
+        assert!(known.is_ok(), "unexpected error: {:?}", known.err());
+        let _ = req.reply.send(ToolOutput::text("{}"));
+        let out = caller.join().unwrap();
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(engine_reads.load(std::sync::atomic::Ordering::Relaxed), 0, "engine thread read disk on first anim_get");
+        assert!(caller_reads.load(std::sync::atomic::Ordering::Relaxed) > 0, "caller thread prepared the uncached model");
+
+        // Also test a missing model through `anim_get`: `request_known` answers with the prepared
+        // error instead of falling back to a synchronous engine-thread folder scan.
+        let (t, s) = (Arc::clone(&tools), session);
+        let missing_args = Json::parse(r#"{"recipe":"models/does_not_exist.json"}"#).unwrap();
+        let caller = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, "anim_get", &missing_args));
+        let req = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("engine receives missing anim_get");
+        let crate::tools::Command::Anim(AnimCall::Get { source, seed, .. }) = req.command else { panic!("expected AnimCall::Get") };
+        let mut spec = crate::world::ModelSpec::new(&source);
+        spec.seed = seed;
+        let known = shared.lock().request_known(&spec).expect("caller-prepared missing model must not fall back to disk");
+        assert_eq!(known.err().map(|e| e.code), Some("recipe_not_found"));
+        let _ = req.reply.send(ToolOutput::text("{}"));
+        let _ = caller.join().unwrap();
+        assert_eq!(engine_reads.load(std::sync::atomic::Ordering::Relaxed), 0, "engine thread read disk on missing anim_get");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

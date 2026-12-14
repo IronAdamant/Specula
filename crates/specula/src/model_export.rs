@@ -554,6 +554,9 @@ mod tests {
         std::thread::spawn(move || {
             for r in rx {
                 match r.command {
+                    Command::Project(ProjectCall::RefreshPlan { reply, .. }) => {
+                        let _ = reply.send(Default::default());
+                    }
                     Command::Project(ProjectCall::Snapshot { reply, .. }) => {
                         let current = seen.lock().unwrap().clone();
                         let claimed = current.is_some().then(|| claim.clone());

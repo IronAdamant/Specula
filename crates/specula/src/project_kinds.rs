@@ -271,11 +271,46 @@ fn screen(file: &str, text: &str, theme: &specula_ui::Theme) -> Option<Problem> 
     specula_ui::Screen::parse(text, theme).err().map(|e| from_json_error(file, &e.to_json()))
 }
 
+#[cfg(test)]
+type ValidateHook = std::sync::Arc<dyn Fn(&str, FileKind) + Send + Sync>;
+#[cfg(test)]
+static VALIDATE_HOOKS: std::sync::Mutex<Vec<(u64, ValidateHook)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static VALIDATE_HOOK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(test)]
+fn validate_hook(path: &str, kind: FileKind) {
+    let hooks: Vec<ValidateHook> = VALIDATE_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(_, f)| std::sync::Arc::clone(f)).collect();
+    for f in hooks {
+        f(path, kind);
+    }
+}
+
+/// Tests only: observes every call to [`validate`] on whichever thread runs it.
+#[cfg(test)]
+pub(crate) fn watch_validate(hook: impl Fn(&str, FileKind) + Send + Sync + 'static) -> ValidateWatch {
+    let id = VALIDATE_HOOK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    VALIDATE_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).push((id, std::sync::Arc::new(hook)));
+    ValidateWatch(id)
+}
+
+#[cfg(test)]
+pub(crate) struct ValidateWatch(u64);
+
+#[cfg(test)]
+impl Drop for ValidateWatch {
+    fn drop(&mut self) {
+        VALIDATE_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(id, _)| *id != self.0);
+    }
+}
+
 /// Everything validation says about `text` as file `path` of `kind`, given the files it depends
 /// on or that depend on it (`context`, from [`context`]). For a style or a theme, a dependent that
 /// is broken now *and was fine with `old`* (the file's text before the edit) is an error; one that
 /// was already broken is a warning, so fixing it isn't blocked.
 pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, context: &[(String, FileKind, Arc<str>)]) -> Vec<Problem> {
+    #[cfg(test)]
+    validate_hook(path, kind);
     let mut out = Vec::new();
     match kind {
         FileKind::Recipe => match context.iter().find(|c| c.1 == FileKind::Style) {

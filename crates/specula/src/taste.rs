@@ -149,7 +149,11 @@ pub enum TasteCall {
     Close,
     Decide { id: String, round: usize, decision: Decision, user: String },
     Round { id: String, after: usize, points: Vec<Vec<f64>> },
-    Apply { id: String },
+    /// Snapshots target files and validation contexts for `gallery_apply` without validating on
+    /// the engine thread (`taste_tools` runs edits + `project_kinds::validate` on the caller thread).
+    ApplyPrep { id: String, refresh: Option<crate::project::RefreshDone>, reply: std::sync::mpsc::Sender<Result<ApplyPrepData, WorldError>> },
+    /// Commits a `gallery_apply` (pre-validated on the caller's thread when `prepared` is `Some`).
+    Apply { id: String, prepared: Option<Box<PreparedApply>> },
     Query(preferences::Query),
     Suggest { action: String, id: Option<String> },
     BoardPut { board: String, text: String },
@@ -184,14 +188,142 @@ pub struct Rendered {
     pub warning: Option<Json>,
 }
 
+/// Pure in-memory snapshot returned by `TasteCall::ApplyPrep` so `taste_tools` can refresh,
+/// apply edits and run `project_kinds::validate` (including theme-vs-every-screen checks) on the
+/// caller's connection thread before sending `TasteCall::Apply`.
+pub struct ApplyPrepData {
+    pub(crate) gallery: Gallery,
+    pub(crate) round: usize,
+    pub(crate) variant: usize,
+    pub(crate) by_file: FileEdits,
+    pub(crate) decider: String,
+    pub(crate) paths: Vec<String>,
+    pub(crate) snaps: Vec<crate::project_tools::Snap>,
+    pub(crate) refresh_plan: crate::project::RefreshPlan,
+}
+
+/// Pre-validated `gallery_apply` batch produced on the caller's connection thread.
+pub struct PreparedApply {
+    pub(crate) gallery: Gallery,
+    pub(crate) round: usize,
+    pub(crate) variant: usize,
+    pub(crate) batch: Vec<crate::project_engine::PreparedPut>,
+}
+
+/// Runs `gallery_apply`'s edits and `project_kinds::validate` on the **caller's thread**.
+pub(crate) fn validate_apply(mut data: ApplyPrepData) -> Result<PreparedApply, WorldError> {
+    data.gallery.applied = Some(data.decider);
+    let text = data.gallery.to_text();
+    let mut edits: Vec<crate::project_engine::PutEdit<'_>> = data
+        .by_file
+        .into_values()
+        .map(|es| Box::new(move |old: Option<&str>| apply_edits(old, &es)) as crate::project_engine::PutEdit<'_>)
+        .collect();
+    edits.push(Box::new(move |_| Ok(text)));
+    let batch = crate::project_engine::validate_batch(&data.paths, &data.snaps, edits)?;
+    Ok(PreparedApply { gallery: data.gallery, round: data.round, variant: data.variant, batch })
+}
+
+/// What a caller thread needs to validate one approved taste submission off the engine thread.
+pub(crate) enum TasteDecisionKind {
+    Suggestion {
+        id: String,
+        apply: Option<specula_gustus::space::Apply>,
+        value: Value,
+        priors_text: Option<String>,
+        log_text: String,
+    },
+    Onboarding {
+        preset: &'static presets::Preset,
+        steps: Vec<presets::StepResult>,
+        project: String,
+        quote_notes: bool,
+        onboarding_text: String,
+    },
+}
+
+/// Snapshot returned by `ReviewCall::DecidePrep` for one approved taste submission.
+pub struct TasteDecisionPrep {
+    pub(crate) submission: u64,
+    pub(crate) kind: TasteDecisionKind,
+    pub(crate) paths: Vec<String>,
+    pub(crate) snaps: Vec<crate::project_tools::Snap>,
+    pub(crate) refresh_plan: crate::project::RefreshPlan,
+}
+
+/// Pre-validated taste result for one approved submission in `ReviewCall::Decide`.
+#[derive(Clone, Debug)]
+pub enum PreparedTaste {
+    Suggestion { id: String, batch: Vec<crate::project_engine::PreparedPut> },
+    Onboarding { batch: Vec<crate::project_engine::PreparedPut> },
+    /// Validation failed off-thread against `bases`: return `error` once bases still match.
+    Invalid { bases: Vec<(String, (u64, u64))>, error: WorldError },
+}
+
+impl PreparedTaste {
+    /// Every `(path, (version, hash))` base that must still match before deciding & committing.
+    pub(crate) fn bases(&self) -> Vec<(String, (u64, u64))> {
+        match self {
+            PreparedTaste::Suggestion { batch, .. } | PreparedTaste::Onboarding { batch } => batch.iter().map(|p| (p.path.clone(), p.base)).collect(),
+            PreparedTaste::Invalid { bases, .. } => bases.clone(),
+        }
+    }
+}
+
+/// Runs edits (including `presets::compose`) and `project_kinds::validate` for one approved
+/// taste submission on the **caller's connection thread**.
+pub(crate) fn validate_taste_decision(prep: TasteDecisionPrep) -> (u64, PreparedTaste) {
+    let bases: Vec<(String, (u64, u64))> = prep
+        .paths
+        .iter()
+        .zip(&prep.snaps)
+        .map(|(p, s)| (p.clone(), s.current.as_ref().map_or((0, 0), |f| (f.version, f.hash))))
+        .collect();
+    let result = match prep.kind {
+        TasteDecisionKind::Suggestion { id, apply, value, priors_text, log_text } => {
+            let first: crate::project_engine::PutEdit<'_> = match apply {
+                Some(a) => {
+                    let edits = vec![(a.at, value)];
+                    Box::new(move |old: Option<&str>| apply_edits(old, &edits))
+                }
+                None => {
+                    let text = priors_text.unwrap_or_default();
+                    Box::new(move |_| Ok(text))
+                }
+            };
+            let edits: Vec<crate::project_engine::PutEdit<'_>> = vec![first, Box::new(move |_| Ok(log_text))];
+            match crate::project_engine::validate_batch(&prep.paths, &prep.snaps, edits) {
+                Ok(batch) => PreparedTaste::Suggestion { id, batch },
+                Err(error) => PreparedTaste::Invalid { bases, error },
+            }
+        }
+        TasteDecisionKind::Onboarding { preset, steps, project, quote_notes, onboarding_text } => {
+            let notes_out = std::cell::RefCell::new(String::new());
+            let edits: Vec<crate::project_engine::PutEdit<'_>> = vec![
+                Box::new(|old: Option<&str>| {
+                    let (toml, notes) = presets::compose(preset, old, &steps, &project, quote_notes).map_err(taste_err)?;
+                    *notes_out.borrow_mut() = notes;
+                    Ok(toml)
+                }),
+                Box::new(|_| Ok(std::mem::take(&mut *notes_out.borrow_mut()))),
+                Box::new(move |_| Ok(onboarding_text)),
+            ];
+            match crate::project_engine::validate_batch(&prep.paths, &prep.snaps, edits) {
+                Ok(batch) => PreparedTaste::Onboarding { batch },
+                Err(error) => PreparedTaste::Invalid { bases, error },
+            }
+        }
+    };
+    (prep.submission, result)
+}
+
 impl TasteCall {
     pub fn class(&self) -> Class {
         match self {
-            TasteCall::Get { .. } | TasteCall::List { .. } | TasteCall::Query(_) | TasteCall::BoardGet { .. } | TasteCall::Camera { .. } => Class::Read,
-            // An accepted pick written into the project: every file the gallery names is checked
-            // and committed in this call, then reloaded (a theme against every screen: 5 ms on
-            // the iGPU laptop). Once a decision, like a review's: the big budget.
-            TasteCall::Apply { .. } => Class::Big,
+            TasteCall::Get { .. } | TasteCall::List { .. } | TasteCall::Query(_) | TasteCall::BoardGet { .. } | TasteCall::Camera { .. } | TasteCall::ApplyPrep { .. } => Class::Read,
+            // Follow-up #2 (ROADMAP.md:883): `gallery_apply` runs edits and `project_kinds::validate`
+            // on the caller's thread and commits one pre-validated batch atomically -> Class::Edit.
+            TasteCall::Apply { .. } => Class::Edit,
             _ => Class::Edit,
         }
     }
@@ -804,6 +936,39 @@ impl Engine {
         Ok(j)
     }
 
+    /// Snapshots target files and validation contexts for `gallery_apply` without running edits
+    /// or `project_kinds::validate` on the engine thread.
+    pub(crate) fn taste_apply_prep(&mut self, id: &str, refresh: Option<crate::project::RefreshDone>, by: &str) -> Result<ApplyPrepData, WorldError> {
+        self.taste_refresh();
+        let g = self.taste.get(id).cloned().ok_or_else(|| WorldError::new("gallery_not_found", format!("there is no gallery '{id}'")).with("id", id))?;
+        let (round, variant, by_file) = apply_plan(&g, id)?;
+        let record = gallery_path(&g.id);
+        let mut paths: Vec<String> = by_file.keys().cloned().collect();
+        paths.push(record.clone());
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let refresh_plan = self.project.refresh_plan(&refs);
+        let snaps = self.project_batch_snapshot(&paths, refresh, true, DECIDED_RULE, &[record.as_str()])?;
+        Ok(ApplyPrepData { gallery: g, round, variant, by_file, decider: by.to_owned(), paths, snaps, refresh_plan })
+    }
+
+    /// Commits a pre-validated `gallery_apply` batch in one atomic `World::commit` under
+    /// `Rule::TasteResult` (zero edits and zero validation on the engine thread).
+    pub(crate) fn taste_apply_prepared(&mut self, id: &str, prep: PreparedApply, w: Writer) -> Result<Json, WorldError> {
+        self.taste_refresh();
+        if self.taste.get(id).is_none() {
+            return Err(WorldError::new("gallery_not_found", format!("there is no gallery '{id}'")).with("id", id));
+        }
+        let record = gallery_path(id);
+        let mut out = self.project_commit_batch(prep.batch, w, w.name, DECIDED_RULE, &[record.as_str()])?;
+        out.pop();
+        self.taste_saved(&prep.gallery);
+        let written: Vec<Json> = out
+            .into_iter()
+            .map(|a| Json::obj([("file", a.get("path").cloned().unwrap_or(Json::Null)), ("version", a.get("version").cloned().unwrap_or(Json::Null))]))
+            .collect();
+        Ok(Json::obj([("round", Json::from(prep.round)), ("variant", Json::from(prep.variant)), ("files", Json::Arr(written))]))
+    }
+
     /// Writes an accepted gallery's values to their `apply` targets as `w`, with the gallery's
     /// record that they were applied: one commit, all or nothing.
     pub(crate) fn taste_apply(&mut self, id: &str, w: Writer) -> Result<Json, WorldError> {
@@ -890,11 +1055,77 @@ impl Engine {
         self.taste.screen.overlay(&mut self.gpu, size, capture, room, out);
     }
 
+    /// Prepares an in-memory snapshot for one approved taste submission so `tools.rs` can run
+    /// edits and `project_kinds::validate` (including theme-vs-every-screen checks) off the engine
+    /// thread before sending `ReviewCall::Decide`. Returns `None` for non-taste submissions or
+    /// invalid/missing taste records (which `taste_review_decided` rejects cleanly in microseconds).
+    pub(crate) fn taste_decision_prep(&mut self, batch: Option<&str>, submission: u64, w: Writer, refresh: &mut Option<crate::project::RefreshDone>) -> Option<TasteDecisionPrep> {
+        let b = batch?;
+        if let Some(sid) = b.strip_prefix(SUGGESTION_BATCH) {
+            let log = self.suggestion_log();
+            let ours = log.entries.get(sid).is_some_and(|(state, _, detail)| state == "submitted" && detail == &format!("review {submission}"));
+            if !ours {
+                return None;
+            }
+            let s = self.taste_suggestions().into_iter().find(|s| s.id == sid)?;
+            let (target_path, apply, priors_text) = match &s.apply {
+                Some(a) => {
+                    if specula_gustus::space::is_taste_file(&a.file) {
+                        return None;
+                    }
+                    (format!("assets/{}", a.file), Some(a.clone()), None)
+                }
+                None => {
+                    let mut priors = self.world.files().get(PRIORS).and_then(|f| Priors::parse(&f.text).ok()).unwrap_or_default();
+                    priors.by_target.insert(s.target.clone(), s.value.to_json());
+                    (PRIORS.to_owned(), None, Some(priors.to_text()))
+                }
+            };
+            let mut log = self.suggestion_log();
+            log.entries.insert(sid.to_owned(), ("applied".to_owned(), w.name.to_owned(), s.to_json().get("what").and_then(Json::as_str).unwrap_or("").to_owned()));
+            let log_text = log.to_text();
+            let paths = vec![target_path, SUGGESTIONS.to_owned()];
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let refresh_plan = self.project.refresh_plan(&refs);
+            let snaps = self.project_batch_snapshot(&paths, refresh.take(), true, DECIDED_RULE, &[SUGGESTIONS]).ok()?;
+            return Some(TasteDecisionPrep {
+                submission,
+                kind: TasteDecisionKind::Suggestion { id: sid.to_owned(), apply, value: s.value, priors_text, log_text },
+                paths,
+                snaps,
+                refresh_plan,
+            });
+        }
+        if b != ONBOARDING_BATCH {
+            return None;
+        }
+        let mut o = self.onboarding().filter(|o| o.state == "proposed" && o.submission == Some(submission))?;
+        let steps = self.onboard_results(&o, None);
+        let preset = presets::find(&o.preset).unwrap_or(&presets::PRESETS[0]);
+        let project = if self.game_name.is_empty() { "The game".to_owned() } else { self.game_name.clone() };
+        let quote_notes = o.quote_notes;
+        o.state = "approved".into();
+        let onboarding_text = o.to_text();
+        let paths = vec![STYLE_TOML.to_owned(), NOTES.to_owned(), ONBOARDING.to_owned()];
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let refresh_plan = self.project.refresh_plan(&refs);
+        let snaps = self.project_batch_snapshot(&paths, refresh.take(), true, DECIDED_RULE, &[ONBOARDING]).ok()?;
+        Some(TasteDecisionPrep {
+            submission,
+            kind: TasteDecisionKind::Onboarding { preset, steps, project, quote_notes, onboarding_text },
+            paths,
+            snaps,
+            refresh_plan,
+        })
+    }
+
     /// A review submission was approved: taste results it carries are written as the decider.
     /// A taste submission was decided: approved, its result is written as the decider; turned
     /// down, the suggestion is dismissed (the configurator's proposal goes back to running). Only
-    /// the submission the taste tools made counts (its id is recorded with it).
-    pub(crate) fn taste_review_decided(&mut self, batch: Option<&str>, submission: u64, approved: bool, w: Writer) -> Option<Json> {
+    /// the submission the taste tools made counts (its id is recorded with it). When `prepared`
+    /// is `Some`, its pre-validated batch is committed atomically without re-validating on the
+    /// engine thread.
+    pub(crate) fn taste_review_decided(&mut self, batch: Option<&str>, submission: u64, approved: bool, w: Writer, prepared: Option<PreparedTaste>) -> Option<Json> {
         let b = batch?;
         if let Some(sid) = b.strip_prefix(SUGGESTION_BATCH) {
             let log = self.suggestion_log();
@@ -903,7 +1134,15 @@ impl Engine {
                 return Some(WorldError::new("not_this_submission", format!("suggestion {sid} wasn't submitted as review {submission}; nothing was written")).to_json());
             }
             return Some(if approved {
-                self.suggestion_apply(sid, w).unwrap_or_else(|e| e.to_json())
+                let res = match prepared {
+                    Some(PreparedTaste::Suggestion { id, batch }) if id == sid => self.project_commit_batch(batch, w, w.name, DECIDED_RULE, &[SUGGESTIONS]).map(|mut out| {
+                        let written = if out.is_empty() { Json::Null } else { out.swap_remove(0) };
+                        Json::obj([("id", Json::from(sid)), ("state", Json::from("applied")), ("written", written)])
+                    }),
+                    Some(PreparedTaste::Invalid { error, .. }) => Err(error),
+                    _ => self.suggestion_apply(sid, w),
+                };
+                res.unwrap_or_else(|e| e.to_json())
             } else {
                 self.suggestion_log_set(sid, "dismissed", w, &format!("turned down in review {submission}")).map(|_| Json::obj([("dismissed", Json::from(sid))])).unwrap_or_else(|e| e.to_json())
             });
@@ -916,7 +1155,16 @@ impl Engine {
             return Some(WorldError::new("not_this_submission", format!("review {submission} isn't the style configurator's proposal; nothing was written")).to_json());
         };
         Some(if approved {
-            self.onboard_write(w).unwrap_or_else(|e| e.to_json())
+            let res = match prepared {
+                Some(PreparedTaste::Onboarding { batch }) => self.project_commit_batch(batch, w, w.name, DECIDED_RULE, &[ONBOARDING]).map(|out| {
+                    let mut it = out.into_iter();
+                    let (a, b) = (it.next().unwrap_or(Json::Null), it.next().unwrap_or(Json::Null));
+                    Json::obj([("style_toml", a), ("notes", b)])
+                }),
+                Some(PreparedTaste::Invalid { error, .. }) => Err(error),
+                _ => self.onboard_write(w),
+            };
+            res.unwrap_or_else(|e| e.to_json())
         } else {
             // Turned down: the configurator goes on (pick again, then finish).
             o.state = "running".into();
@@ -1011,10 +1259,25 @@ impl Engine {
                 self.taste.screen.changed();
                 ToolOutput::text(Json::obj([("id", Json::from(id.as_str())), ("status", Json::from("rendering")), ("round", Json::from(after + 1))]).to_string())
             }
-            TasteCall::Apply { id } => match self.taste_apply(&id, w) {
-                Ok(j) => ToolOutput::text(j.to_string()),
-                Err(e) => fail(&e),
-            },
+            TasteCall::ApplyPrep { id, refresh, reply } => {
+                let res = if !named {
+                    Err(WorldError::new("hello_required", "say agent_hello first: galleries, applied values, boards and onboarding are attributed to agents by name"))
+                } else {
+                    self.taste_apply_prep(&id, refresh, &by)
+                };
+                let _ = reply.send(res);
+                ToolOutput::text("{}")
+            }
+            TasteCall::Apply { id, prepared } => {
+                let res = match prepared {
+                    Some(prep) => self.taste_apply_prepared(&id, *prep, w),
+                    None => self.taste_apply(&id, w),
+                };
+                match res {
+                    Ok(j) => ToolOutput::text(j.to_string()),
+                    Err(e) => fail(&e),
+                }
+            }
             TasteCall::Query(q) => {
                 let pending = self.taste_suggestions().len();
                 let (page, total) = preferences::query_records(self.taste.records(), &q);
@@ -1860,5 +2123,157 @@ mod tests {
         assert_eq!(toml, "[stage.game]\nkey_color = \"#bfcce6\"\n");
         let json = apply_edits(Some("{\n  \"colors\": {\n    \"fire\": \"#ffd27a\"\n  }\n}\n"), &[(ApplyAt::Json("colors.cant_afford".into()), Value::Colour([0.5, 0.5, 0.5]))]).unwrap();
         assert!(json.contains("\"cant_afford\": \"#808080\"") && json.contains("\"fire\": \"#ffd27a\""), "{json}");
+    }
+
+    /// Follow-up #2 (ROADMAP.md:883): `gallery_apply` returns to `Class::Edit` and its snapshot
+    /// prep call classifies as `Class::Read`.
+    #[test]
+    fn gallery_apply_is_classed_as_edit() {
+        assert_eq!(TasteCall::Apply { id: "g1".into(), prepared: None }.class(), Class::Edit);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        assert_eq!(TasteCall::ApplyPrep { id: "g1".into(), refresh: None, reply: tx }.class(), Class::Read);
+    }
+
+    /// Follow-up #2 (ROADMAP.md:883): `gallery_apply` and `review_decide` validate UI themes
+    /// against every dependent screen **on the caller's connection thread** (zero engine-thread
+    /// calls to `project_kinds::validate`), commit atomically under `Rule::TasteResult`, and
+    /// reject stale bases cleanly without marking a review submission decided.
+    #[test]
+    fn gallery_apply_and_review_decide_validate_themes_off_engine_thread_and_reject_stale_bases() {
+        let root = std::env::temp_dir().join(format!("specula-m5perf-f2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets");
+        std::fs::create_dir_all(assets.join("ui")).unwrap();
+        let sep = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets");
+        let theme_src = std::fs::read_to_string(sep.join("ui/theme.json")).unwrap();
+        let hud_src = std::fs::read_to_string(sep.join("ui/hud.json")).unwrap();
+        std::fs::write(assets.join("ui/theme.json"), &theme_src).unwrap();
+        std::fs::write(assets.join("ui/hud.json"), &hud_src).unwrap();
+
+        let Some(mut e) = crate::workers::charge_tests::engine_at(&assets) else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        e.project.watch_by_hand();
+        let found = e.project.mount(crate::project::Mount { name: crate::project::ASSETS.into(), root: assets.clone(), kind: crate::project::MountKind::Assets }, e.world.files());
+        let evs = found.into_iter().map(|(path, kind, text, stamp)| crate::project::Event::Changed { path, kind, text, stamp }).collect();
+        e.project_import_for_test(evs);
+
+        let owner_session = SessionInfo { id: "owner01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        e.swarm.grants.grant("owner_agent", crate::authority::Authority::Owner).unwrap();
+        e.swarm.hello(&owner_session, "owner_agent".into(), "owner".into(), None, std::slice::from_ref(&owner_session)).unwrap();
+        let w = Writer::new("owner_agent", Some("owner01"));
+
+        // Helper: build an accepted gallery targeting `ui/theme.json` -> `colors.<key>`.
+        let make_theme_gallery = |id: &str, key: &str, base_hex: &str| -> Gallery {
+            let space_json = Json::parse(&format!(
+                r#"[{{"name":"{key}","target":"ui.{key}","kind":"colour","base":"{base_hex}","apply":{{"file":"ui/theme.json","json":"colors.{key}"}}}}]"#
+            ))
+            .unwrap();
+            let space = specula_gustus::space::Space::parse(&space_json).unwrap();
+            let mut g = Gallery::new(id, "theme color", Json::obj([("stage", Json::obj::<String>([]))]), space, specula_gustus::gallery::Mode::Tune, 1, 2, "owner_agent").unwrap();
+            let mut plan = g.first_round(None);
+            plan.points = vec![vec![0.5, 0.5, 0.5], vec![0.2, 0.3, 0.4]];
+            g.push_round(plan, Some("sheet.png".into()), vec![]).unwrap();
+            g.decide(1, Kind::Accept { variant: 0 }, "owner_agent", "owner").unwrap();
+            g
+        };
+
+        let g1 = make_theme_gallery("g_theme", "fire", "#cc6633");
+        e.taste_save(&g1, w).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel::<crate::tools::Request>();
+        let tools = std::sync::Arc::new(crate::tools::Tools::new(tx, Vec::new()));
+        let engine_tid = std::thread::current().id();
+        let engine_val = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let caller_val = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (ev_cnt, cv_cnt) = (std::sync::Arc::clone(&engine_val), std::sync::Arc::clone(&caller_val));
+        let _watch = crate::project_kinds::watch_validate(move |path, kind| {
+            if kind == crate::project::FileKind::UiTheme && path == "assets/ui/theme.json" {
+                if std::thread::current().id() == engine_tid {
+                    ev_cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    cv_cnt.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+
+        let run_tool = |e: &mut Engine, name: &'static str, args: Json| -> ToolOutput {
+            let (t, s) = (std::sync::Arc::clone(&tools), owner_session.clone());
+            let handle = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, name, &args));
+            let give_up = Instant::now() + Duration::from_secs(60);
+            while !handle.is_finished() {
+                if let Ok(req) = rx.recv_timeout(Duration::from_millis(2)) {
+                    let out = match req.command {
+                        crate::tools::Command::Taste(call) => e.handle_taste(call, &req.session),
+                        crate::tools::Command::Review(call) => e.handle_review_no_server(call, &req.session),
+                        crate::tools::Command::Project(call) => {
+                            let by = e.swarm.agent_name(&req.session);
+                            let key = e.swarm.key(&req.session);
+                            e.project_call(call, Writer::new(&by, Some(&key)), &by)
+                        }
+                        other => panic!("unexpected command: {}", std::any::type_name_of_val(&other)),
+                    };
+                    let _ = req.reply.send(out);
+                }
+                e.pump_workers(None);
+                assert!(Instant::now() < give_up, "{name} timed out");
+            }
+            handle.join().unwrap()
+        };
+
+        // 1. `gallery_apply` validates `assets/ui/theme.json` off the engine thread and commits atomically.
+        let out = run_tool(&mut e, "gallery_apply", Json::parse(r#"{"id":"g_theme"}"#).unwrap());
+        assert!(!out.is_error, "gallery_apply failed: {out:?}");
+        assert_eq!(engine_val.load(std::sync::atomic::Ordering::Relaxed), 0, "gallery_apply validated theme on the engine thread");
+        assert!(caller_val.load(std::sync::atomic::Ordering::Relaxed) >= 1, "gallery_apply must validate theme on caller thread");
+        assert!(e.world.files()["assets/ui/theme.json"].text.contains("#cc6633"), "theme color written");
+
+        // 2. Stale-base rejection on `taste_apply_prepared`: if theme.json changed after prep, returns `busy`.
+        let g2 = make_theme_gallery("g_stale", "fire", "#4080c0");
+        e.taste_save(&g2, w).unwrap();
+        let prep = e.taste_apply_prep("g_stale", None, "owner_agent").unwrap();
+        let validated = validate_apply(prep).unwrap();
+        // Mutate theme.json before commit to invalidate the base version/hash.
+        e.project_put("assets/ui/theme.json", |old| apply_edits(old, &[(ApplyAt::Json("colors.fire".into()), Value::Colour([0.1, 0.2, 0.3]))]), w, "owner_agent", crate::write_policy::Rule::Project).unwrap();
+        let err = e.taste_apply_prepared("g_stale", validated, w).expect_err("stale base must be rejected");
+        assert_eq!(err.code, "busy");
+        assert_eq!(err.detail("stale_base"), Some(&Json::Bool(true)));
+
+        // 3. `review_decide` approving a taste suggestion editing `assets/ui/theme.json` validates off the engine thread.
+        for i in 0..preferences::MIN_PICKS {
+            let gs = make_theme_gallery(&format!("g_sug_{i}"), "flame", "#6699cc");
+            e.taste_save(&gs, w).unwrap();
+        }
+        let sugs = e.taste_suggestions();
+        let sid = sugs.iter().find(|s| s.apply.as_ref().is_some_and(|a| a.file == "ui/theme.json")).expect("theme suggestion").id.clone();
+        let maker = Writer::new("maker", Some("maker01"));
+        let submitted = e.suggest("submit", Some(&sid), maker, TasteAuthority::Agent, true).unwrap();
+        let sub_id = submitted.get("submission").and_then(Json::as_u64).unwrap();
+
+        // 3a. Stale-base rejection BEFORE marking submission decided: submission stays pending!
+        let mut no_refresh = None;
+        let dec_prep = e.taste_decision_prep(Some(&format!("{SUGGESTION_BATCH}{sid}")), sub_id, w, &mut no_refresh).expect("taste decision prep");
+        let (prep_sub, prep_val) = validate_taste_decision(dec_prep);
+        assert_eq!(prep_sub, sub_id);
+        e.project_put("assets/ui/theme.json", |old| apply_edits(old, &[(ApplyAt::Json("colors.fire".into()), Value::Colour([0.2, 0.2, 0.2]))]), w, "owner_agent", crate::write_policy::Rule::Project).unwrap();
+        let mut stale_map = BTreeMap::new();
+        stale_map.insert(sub_id, prep_val);
+        let stale_res = e.decide_all_prepared(w, crate::authority::Authority::Owner, vec![crate::review_tools::DecideOne { id: sub_id, verdict: crate::review::Status::Approved, note: String::new(), revert: false }], true, false, stale_map);
+        assert_eq!(stale_res.get("decided").and_then(Json::as_u64), Some(0), "stale base must refuse decision: {stale_res}");
+        assert_eq!(e.swarm.review.get(sub_id).unwrap().status, crate::review::Status::Pending, "submission must remain pending on stale base");
+
+        // 3b. Real `review_decide` through `Tools`: validates theme on caller thread, zero engine-thread validations!
+        engine_val.store(0, std::sync::atomic::Ordering::Relaxed);
+        caller_val.store(0, std::sync::atomic::Ordering::Relaxed);
+        let out = run_tool(&mut e, "review_decide", Json::parse(&format!(r#"{{"ids":[{sub_id}],"verdict":"approve"}}"#)).unwrap());
+        assert!(!out.is_error, "review_decide failed: {out:?}");
+        assert_eq!(engine_val.load(std::sync::atomic::Ordering::Relaxed), 0, "review_decide validated theme on the engine thread");
+        assert!(caller_val.load(std::sync::atomic::Ordering::Relaxed) >= 1, "review_decide must validate theme on caller thread");
+        assert_eq!(e.swarm.review.get(sub_id).unwrap().status, crate::review::Status::Approved);
+        assert!(e.world.files()["assets/ui/theme.json"].text.contains("#6699cc"), "approved suggestion color written");
+
+        drop(e);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
