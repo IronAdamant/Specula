@@ -674,8 +674,10 @@ mod tests {
         let audio = sample_report("panic", "wasapi mixer underrun panic", Some("crates/specula-audio/src/mixer.rs:88"), "specula-audio", 16 << 20, vec![]);
         assert_eq!(triage_report(&audio, None).unwrap().subsystem, "audio");
 
-        let pack = sample_report("panic", "specpak digest mismatch for base.specpak", Some("crates/specula-pack/src/reader.rs:12"), "specula-engine", 16 << 20, vec![]);
-        assert_eq!(triage_report(&pack, None).unwrap().subsystem, "pack");
+        let pack = sample_report("engine_error", "pack seal mismatch for base.spak", None, "specula-engine", 16 << 20, vec![]);
+        let t_pack = triage_report(&pack, None).unwrap();
+        assert!(t_pack.schema_valid, "{:?}", t_pack.schema_issues);
+        assert_eq!(t_pack.subsystem, "pack");
 
         let engine = sample_report("panic", "unexpected state invariant", Some("crates/specula/src/schedule.rs:20"), "specula-engine", 16 << 20, vec![]);
         assert_eq!(triage_report(&engine, None).unwrap().subsystem, "engine");
@@ -706,10 +708,12 @@ mod tests {
         assert_eq!(t.host_path_leaks[0].get("path").and_then(Json::as_str), Some("$.message"));
         assert_eq!(t.host_path_leaks[0].get("kind").and_then(Json::as_str), Some("windows_user_path"));
 
-        // Unix home & Windows data folder leaks are detected too; scrubbed placeholders are clean.
+        // Unix home (including leading `_`/`.` service accounts) & Windows data folder leaks are detected; scrubbed placeholders are clean.
         let unix_leak = format!("cannot stat /{}/bob/game", "home");
         assert_eq!(find_leaked_host_path(&unix_leak), Some("unix_user_path"));
-        let mac_leak = format!("cannot stat /{}/carol/Library", "Users");
+        let unix_dot_leak = format!("cannot stat /{}/.ci/work", "home");
+        assert_eq!(find_leaked_host_path(&unix_dot_leak), Some("unix_user_path"));
+        let mac_leak = format!("cannot stat /{}/_service/Library", "Users");
         assert_eq!(find_leaked_host_path(&mac_leak), Some("unix_user_path"));
         let data_leak = format!("<user_home>\\{}\\Roaming\\Specula", concat!("App", "Data"));
         assert_eq!(find_leaked_host_path(&data_leak), Some("windows_data_dir"));

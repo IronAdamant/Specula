@@ -198,18 +198,18 @@ fn split_dir_arg(argv: impl Iterator<Item = String>) -> Result<(Option<PathBuf>,
 
 fn read_release_if_present(dir: &Path) -> Result<Option<ReleaseManifest>, String> {
     let path = dir.join(RELEASE_FILE);
-    let meta = match std::fs::metadata(&path) {
-        Ok(m) => m,
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    if !meta.is_file() {
-        return Err(format!("{} is not a regular file", path.display()));
     }
+    let confined = pack_source::check_confined_regular_file(dir, RELEASE_FILE, RELEASE_FILE)?;
+    let meta = std::fs::symlink_metadata(&confined)
+        .map_err(|e| format!("cannot stat {}: {e}", confined.display()))?;
     if meta.len() > MAX_RELEASE_BYTES {
-        return Err(format!("{} is {} bytes (limit {MAX_RELEASE_BYTES})", path.display(), meta.len()));
+        return Err(format!("{} is {} bytes (limit {MAX_RELEASE_BYTES})", confined.display(), meta.len()));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&confined).map_err(|e| format!("cannot read {}: {e}", confined.display()))?;
     parse_release_manifest(&text).map(Some)
 }
 
@@ -222,8 +222,7 @@ fn verify_and_load_modules(bundle_dir: &Path, modules: &[ReleaseModule]) -> Resu
                 m.name, m.abi_version, ABI_VERSION
             ));
         }
-        let rel = validate_relative_file(&m.file, &format!("module {}", m.name))?;
-        let full = bundle_dir.join(rel);
+        let full = pack_source::check_confined_regular_file(bundle_dir, &m.file, &format!("module {}", m.name))?;
         let code = ModuleCode::open_verified(&full, m.crc32, m.sha256.as_deref())
             .map_err(|e| format!("module {:?} failed verification ({}): {e}", m.name, full.display()))?;
         loaded.push((code, full));
@@ -250,17 +249,12 @@ fn run_player() -> Result<(), String> {
     if !opts.packs.is_empty() {
         pack_paths = opts.packs.clone();
     } else if let Some(ref rel) = manifest {
+        // When `release.json` is present, mount ONLY the packs explicitly declared (and sealed)
+        // in it; unlisted `patch_*.spak` files dropped beside the executable are never auto-mounted.
         for p in &rel.packs {
-            let safe = validate_relative_file(&p.file, "release.packs")?;
-            let full = bundle_dir.join(safe);
+            let full = pack_source::check_confined_regular_file(&bundle_dir, &p.file, "release.packs")?;
             pack_paths.push(full);
             expected_seals.push((p.file.clone(), p.sha256.clone()));
-        }
-        // Also pick up any additional sorted patch_*.spak dropped beside the executable.
-        for extra in pack_source::discover_pack_paths(&bundle_dir) {
-            if !pack_paths.iter().any(|p| p == &extra) {
-                pack_paths.push(extra);
-            }
         }
     } else {
         pack_paths = pack_source::discover_pack_paths(&bundle_dir);

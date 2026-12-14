@@ -1002,23 +1002,41 @@ pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Resul
     profile::set_enabled(perf_cfg.profiler);
     let cache_dir = opts.cache.clone().unwrap_or_else(|| cwd.join(".specula-cache"));
 
-    // Resolve read-only `.spak` AssetSource (explicit source -> explicit --pack -> auto-discover
-    // beside exe, enforcing `release.json` OS SHA-256 pack seals whenever `release.json` exists).
+    // Resolve read-only `.spak` AssetSource (explicit source -> explicit --pack -> release.json
+    // declared packs with OS SHA-256 seals -> dev auto-discovery beside exe). When `release.json`
+    // is present, ONLY its declared packs are mounted so unlisted `patch_*.spak` files cannot
+    // bypass seal verification.
     let mut pack_digests = opts.pack_digests;
     let asset_source: Option<Arc<dyn pack_source::AssetSource>> = match opts.asset_source {
         Some(src) => Some(src),
         None if !opts.packs.is_empty() => Some(pack_source::mount_packs(&opts.packs)?),
         None => {
             if let Some(dir) = &exe_dir {
-                let discovered = pack_source::discover_pack_paths(dir);
-                if discovered.is_empty() {
-                    None
-                } else {
-                    let seals = pack_source::read_release_seals(dir)?;
-                    let (stack, verified_digests) =
-                        pack_source::open_pack_stack_verified_in(Some(dir), &discovered, &seals)?;
-                    pack_digests.extend(verified_digests);
-                    Some(Arc::new(stack) as Arc<dyn pack_source::AssetSource>)
+                match pack_source::read_release_seals(dir)? {
+                    Some(seals) => {
+                        if seals.is_empty() {
+                            return Err(format!("{}: release.json lists no .spak packs", dir.join("release.json").display()));
+                        }
+                        let mut paths = Vec::with_capacity(seals.len());
+                        for (file, _) in &seals {
+                            paths.push(pack_source::check_confined_regular_file(dir, file, "release.packs")?);
+                        }
+                        let (stack, verified_digests) =
+                            pack_source::open_pack_stack_verified_in(Some(dir), &paths, &seals)?;
+                        pack_digests.extend(verified_digests);
+                        Some(Arc::new(stack) as Arc<dyn pack_source::AssetSource>)
+                    }
+                    None => {
+                        let discovered = pack_source::discover_pack_paths(dir);
+                        if discovered.is_empty() {
+                            None
+                        } else {
+                            let (stack, verified_digests) =
+                                pack_source::open_pack_stack_verified_in(Some(dir), &discovered, &[])?;
+                            pack_digests.extend(verified_digests);
+                            Some(Arc::new(stack) as Arc<dyn pack_source::AssetSource>)
+                        }
+                    }
                 }
             } else {
                 None

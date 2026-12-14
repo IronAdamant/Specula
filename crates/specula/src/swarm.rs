@@ -47,6 +47,9 @@ pub struct Agent {
     pub key: String,
     /// Proves a later session is this agent (`agent_hello {resume_token}`).
     pub token: String,
+    /// Verified protocol token identifier (`SessionAuth::token_id`) that created this identity
+    /// (`None` under `LoopbackOpen`). Prevents cross-token identity hijack via `resume_token`.
+    pub auth_token_id: Option<String>,
 }
 
 /// 32 hex characters from randomly keyed SipHash (std only), like protocol session ids.
@@ -234,10 +237,14 @@ impl Swarm {
                 self.session_auth.insert(session.id.clone(), a);
                 if !self.agents.contains_key(&session.id) {
                     self.grants.set_token_grant(&session.id, Some(a));
+                    crate::authority::publish_as(&session.id, a, Some(a));
                 }
             }
             None => {
-                self.session_auth.remove(&session.id);
+                if self.session_auth.remove(&session.id).is_some() && !self.agents.contains_key(&session.id) {
+                    self.grants.set_token_grant(&session.id, None);
+                    crate::authority::unpublish(&session.id);
+                }
             }
         }
     }
@@ -307,7 +314,7 @@ impl Swarm {
         self.reserve(&name);
         let authority = crate::authority::Authority::Owner;
         crate::authority::publish_as(session_id, authority, Some(authority));
-        let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex() };
+        let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex(), auth_token_id: None };
         self.agents.insert(session_id.to_owned(), agent);
     }
 
@@ -322,7 +329,7 @@ impl Swarm {
         self.reserve(&name);
         let authority = crate::authority::Authority::Owner;
         crate::authority::publish_as(session_id, authority, Some(authority));
-        let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex() };
+        let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex(), auth_token_id: None };
         self.agents.insert(session_id.to_owned(), agent);
     }
 
@@ -419,14 +426,21 @@ impl Swarm {
             ("note", Json::from("keep resume_token private; a later session continues as this agent (claims and undo included) with agent_hello {name, resume_token}")),
         ]);
         crate::authority::publish_as(&session.id, authority, self.grants.grant_of_key(&key));
-        self.agents.insert(session.id.clone(), Agent { name, role, authority, key, token });
+        self.agents.insert(
+            session.id.clone(),
+            Agent { name, role, authority, key, token, auth_token_id: session.auth.token_id.clone() },
+        );
         Ok(reply)
     }
 
     /// `agent_hello {name, resume_token}`: this session becomes the agent the token belongs to.
     fn resume(&mut self, session: &SessionInfo, name: String, role: String, token: &str) -> Result<Json, WorldError> {
-        let found = self.agents.iter().find(|(_, a)| a.token == token).map(|(sid, a)| (sid.clone(), a.name.clone()));
-        let Some((old_sid, old_name)) = found else {
+        let found = self
+            .agents
+            .iter()
+            .find(|(_, a)| a.token == token)
+            .map(|(sid, a)| (sid.clone(), a.name.clone(), a.auth_token_id.clone()));
+        let Some((old_sid, old_name, old_token_id)) = found else {
             return Err(WorldError::new(
                 "bad_resume_token",
                 "no agent has this resume_token (it is from another engine run, or was mistyped); say agent_hello without it to start a new identity",
@@ -436,6 +450,13 @@ impl Swarm {
             return Err(WorldError::new(
                 "bad_resume_token",
                 format!("this resume_token belongs to '{old_name}', not '{name}'"),
+            )
+            .with("name", name.as_str()));
+        }
+        if old_token_id != session.auth.token_id {
+            return Err(WorldError::new(
+                "bad_resume_token",
+                "this resume_token belongs to a different authenticated token identity",
             )
             .with("name", name.as_str()));
         }
@@ -1336,5 +1357,62 @@ mod tests {
         assert!(sw.usage().contains_key("aaa") && sw.usage().contains_key("zzz"), "the busy name and the new one stay");
         assert!(!sw.usage().contains_key("n00000"), "the one heard from longest ago went");
         assert_eq!(sw.usage()["aaa"].calls, 2);
+    }
+
+    /// Adversarial Round 2 (R2-2 / P9-B): pre-hello `sync_session_auth` propagates token authority
+    /// to caller threads, and a different authenticated token (`tok-bob`) cannot hijack another
+    /// token's (`tok-alice`) agent identity using a leaked `resume_token`.
+    #[test]
+    fn token_auth_syncs_caller_threads_and_blocks_cross_token_resume_hijack() {
+        use crate::authority::{of_session, trusted_of_session, Authority, ROLE_LEAD};
+        use specula_protocol::SessionAuth;
+
+        let mut sw = Swarm::default();
+        sw.grants.grant("alice", Authority::Lead).unwrap();
+
+        let mut s_alice = session("tok-s-alice-1", "client");
+        s_alice.auth = SessionAuth {
+            token_id: Some("tok-alice".into()),
+            granted_role: Some(ROLE_LEAD.into()),
+            bound_name: Some("alice".into()),
+        };
+        // Before `agent_hello`, sync_session_auth must publish verified token authority for caller threads.
+        sw.sync_session_auth(&s_alice);
+        assert_eq!(of_session("tok-s-alice-1"), Authority::Lead);
+        assert_eq!(trusted_of_session("tok-s-alice-1"), Authority::Lead);
+
+        let tok = sw
+            .hello(&s_alice, "alice".into(), ROLE_LEAD.into(), None, std::slice::from_ref(&s_alice))
+            .expect("alice hello")
+            .get("resume_token")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_owned();
+
+        // Attacker with a different verified token (or no token) tries to hijack alice's resume_token.
+        let mut s_bob = session("tok-s-bob-1", "client");
+        s_bob.auth = SessionAuth {
+            token_id: Some("tok-bob".into()),
+            granted_role: Some("agent".into()),
+            bound_name: None,
+        };
+        let err = sw
+            .hello(&s_bob, "alice".into(), "builder".into(), Some(tok.clone()), &[s_alice.clone(), s_bob.clone()])
+            .expect_err("cross-token resume must be rejected");
+        assert_eq!(err.code, "bad_resume_token");
+
+        let s_anon = session("tok-s-anon-1", "client");
+        let err2 = sw
+            .hello(&s_anon, "alice".into(), "builder".into(), Some(tok.clone()), &[s_alice.clone(), s_anon.clone()])
+            .expect_err("unauthenticated session cannot resume token-bound identity");
+        assert_eq!(err2.code, "bad_resume_token");
+
+        // Same verified token_id resumes cleanly.
+        let mut s_alice_2 = session("tok-s-alice-2", "client");
+        s_alice_2.auth = s_alice.auth.clone();
+        sw.hello(&s_alice_2, "alice".into(), ROLE_LEAD.into(), Some(tok), std::slice::from_ref(&s_alice_2))
+            .expect("same token_id resumes cleanly");
+        assert_eq!(of_session("tok-s-alice-2"), Authority::Lead);
+        assert_eq!(of_session("tok-s-alice-1"), Authority::Agent);
     }
 }

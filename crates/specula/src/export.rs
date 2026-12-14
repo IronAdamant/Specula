@@ -355,16 +355,28 @@ fn cargo_package_name(toml_text: &str) -> Option<String> {
 fn build_cargo_binary(workspace: &Path, package: &str, no_default_features: bool, steam: bool) -> Result<PathBuf, (i32, Json)> {
     let mut cmd = Command::new("cargo");
     cmd.current_dir(workspace)
-        .args(["build", "--release", "--message-format=json", "-p", package]);
+        .args(["build", "--release", "--message-format=json", "-p", package])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if no_default_features {
         cmd.arg("--no-default-features");
     }
     if steam {
         cmd.args(["--features", "steam"]);
     }
-    let out = cmd
-        .output()
+    specula_sys::job::prepare_command(&mut cmd);
+    let child = cmd
+        .spawn()
         .map_err(|e| refusal("cargo_failed", format!("cannot run cargo for {package}: {e}")))?;
+    let _job = specula_sys::job::JobObject::new(specula_sys::job::JobLimits::kill_on_close())
+        .ok()
+        .inspect(|j| {
+            let _ = j.assign_child(&child);
+        });
+    let out = child
+        .wait_with_output()
+        .map_err(|e| refusal("cargo_failed", format!("cannot wait on cargo for {package}: {e}")))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let tail: String = stderr.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -582,6 +594,33 @@ fn stage_modules(plan: &ProjectPlan, args: &ExportArgs, out_dir: &Path) -> Resul
     Ok(staged)
 }
 
+fn validate_output_dir(plan: &ProjectPlan, out_dir: &Path) -> Result<(), (i32, Json)> {
+    let canon_proj = crate::disk::canonical(&plan.project_dir);
+    let canon_out = crate::disk::canonical(out_dir);
+    if canon_out == canon_proj || canon_proj.starts_with(&canon_out) {
+        return Err(refusal(
+            "invalid_out",
+            format!(
+                "--out {} must not be the project directory itself or an ancestor of it",
+                out_dir.display()
+            ),
+        ));
+    }
+    if let Some(assets_dir) = &plan.assets_dir {
+        let canon_assets = crate::disk::canonical(assets_dir);
+        if canon_out.starts_with(&canon_assets) || canon_assets.starts_with(&canon_out) {
+            return Err(refusal(
+                "invalid_out",
+                format!(
+                    "--out {} must not overlap the project's assets/ directory",
+                    out_dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_output_hygiene(root: &Path) -> Result<(), (i32, Json)> {
     let mut violations = Vec::new();
     walk_hygiene(root, root, &mut violations)?;
@@ -723,6 +762,9 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
     let Some(out_dir) = &args.out else {
         return refusal("usage", "'specula export' needs --out DIR (or --check / --dry-run)");
     };
+    if let Err(e) = validate_output_dir(&plan, out_dir) {
+        return e;
+    }
     if let Err(e) = disk::book().make_dir(Category::Project, out_dir, Need::Essential) {
         return refusal("io", format!("cannot create output folder {}: {e}", out_dir.display()));
     }

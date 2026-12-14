@@ -307,6 +307,45 @@ fn export_hard_refuses_unlicensed_or_missing_license_manifest() {
     let json2 = Json::parse(&String::from_utf8_lossy(&res2.stdout)).expect("structured JSON refusal");
     assert_eq!(json2.get("error").and_then(Json::as_str), Some("license_missing"), "{json2}");
     assert!(!out_missing.join("base.spak").exists());
+
+    // 3. Adversarial R2-3 proof: restore valid licenses.json, verify `--check` writes 0 files,
+    //    and verify `--out` equal to project dir or inside `assets/` is refused with `invalid_out`.
+    std::fs::write(proj.join("licenses.json"), orig_lic).expect("restore licenses.json");
+    let dry_out = tmp.path().join("should_not_exist");
+    let res_check = Command::new(specula_bin())
+        .args([
+            "export",
+            &proj.to_string_lossy(),
+            "--out",
+            &dry_out.to_string_lossy(),
+            "--check",
+            "--settings",
+            &settings.to_string_lossy(),
+        ])
+        .output()
+        .expect("run specula export --check");
+    assert!(res_check.status.success(), "export --check failed: {}", String::from_utf8_lossy(&res_check.stdout));
+    assert!(!dry_out.exists(), "export --check must not create --out directory");
+    assert!(!proj.join("base.spak").exists());
+
+    for bad_out in [proj.clone(), proj.join("assets").join("nested_out")] {
+        let res_overlap = Command::new(specula_bin())
+            .args([
+                "export",
+                &proj.to_string_lossy(),
+                "--out",
+                &bad_out.to_string_lossy(),
+                "--skip-build",
+                "--settings",
+                &settings.to_string_lossy(),
+            ])
+            .output()
+            .expect("run specula export with overlapping --out");
+        assert!(!res_overlap.status.success(), "export MUST refuse overlapping --out {}", bad_out.display());
+        let j = Json::parse(&String::from_utf8_lossy(&res_overlap.stdout)).expect("invalid_out JSON");
+        assert_eq!(j.get("error").and_then(Json::as_str), Some("invalid_out"), "{j}");
+    }
+    assert!(!proj.join("base.spak").exists(), "overlapping --out must never write base.spak into project");
 }
 
 #[test]
@@ -480,6 +519,17 @@ fn export_and_launch_sepulcra_standalone_zero_loose_assets_and_zero_tcp_ports() 
         std::fs::write(&pack_path, &orig_pack).expect("restore valid base.spak");
     }
 
+    // Adversarial R2-1 proof: dropping an unlisted, unsealed `patch_000.spak` beside a valid
+    // `release.json` + `base.spak` MUST be ignored (never auto-mounted to poison sealed assets).
+    let poison_sep = out.join("patch_000.spak");
+    {
+        let mut pb = specula_pack::PackBuilder::new_delta();
+        pb.add_bytes("ui/hud.json", b"NOT VALID JSON {{{".to_vec()).expect("add poison hud");
+        pb.add_bytes("ui/title.json", b"NOT VALID JSON {{{".to_vec()).expect("add poison title");
+        let (bytes, _) = pb.build_bytes().expect("build poison patch");
+        std::fs::write(&poison_sep, &bytes).expect("write unlisted patch_000.spak");
+    }
+
     let saves = tmp.path().join("saves");
     let cache = tmp.path().join("cache");
     let crash = tmp.path().join("crash");
@@ -500,6 +550,7 @@ fn export_and_launch_sepulcra_standalone_zero_loose_assets_and_zero_tcp_ports() 
             &crash.to_string_lossy(),
         ],
     );
+    let _ = std::fs::remove_file(&poison_sep);
     if code != 0 && stderr.contains("GPU init failed") {
         eprintln!("skipped Sepulcra headless launch: Vulkan GPU unavailable ({stderr})");
         return;
@@ -630,7 +681,18 @@ fn export_and_launch_shell_project_with_module_and_refuse_tampered_module() {
         std::fs::write(&pack_path, &orig_pack).expect("restore valid base.spak");
     }
 
-    // 3. Clean headless launch of exported `specula-player` with ZERO loose assets & ZERO TCP ports!
+    // 3. Adversarial R2-1 proof: dropping an unlisted `patch_000.spak` poisoning `game.json`
+    //    beside `release.json` + `base.spak` MUST be ignored by `specula-player` (otherwise
+    //    `Shell::open_from_source` would immediately fail parsing the poisoned `game.json`!).
+    let poison_player = out.join("patch_000.spak");
+    {
+        let mut pb = specula_pack::PackBuilder::new_delta();
+        pb.add_bytes("game.json", b"POISONED UNSEALED PATCH {{{".to_vec()).expect("add poison game.json");
+        let (bytes, _) = pb.build_bytes().expect("build poison patch");
+        std::fs::write(&poison_player, &bytes).expect("write unlisted patch_000.spak");
+    }
+
+    // 4. Clean headless launch of exported `specula-player` with ZERO loose assets & ZERO TCP ports!
     let saves = tmp.path().join("saves");
     let cache = tmp.path().join("cache");
     let crash = tmp.path().join("crash");
@@ -651,6 +713,7 @@ fn export_and_launch_shell_project_with_module_and_refuse_tampered_module() {
             &crash.to_string_lossy(),
         ],
     );
+    let _ = std::fs::remove_file(&poison_player);
     if code != 0 && stderr.contains("GPU init failed") {
         eprintln!("skipped specula-player headless launch: Vulkan GPU unavailable ({stderr})");
         return;

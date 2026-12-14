@@ -322,8 +322,7 @@ fn run_gpu_preflight(cfg: &ShipConfig) -> Result<(ReleaseInputs, Vec<String>, Js
         }
 
         // Open pause menu via gamepad Start for visual capture.
-        let _ = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "ui_act", r#"{"actions":[{"kind":"press","button":"Start"}]}"#);
-        let _ = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "play_ui", r#"{"press":"menu_button"}"#);
+        specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "ui_act", r#"{"steps":[{"press":"Pad.Start","device":"gamepad"}]}"#)?;
         if let Ok(shot) = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "sight_frame", r#"{"width":1280,"height":800,"include_ui":true}"#) {
             if let Some(p) = save_capture(&shot, &cfg.out.join("sepulcra-800p-pause.png")) {
                 saved_shots.push(p);

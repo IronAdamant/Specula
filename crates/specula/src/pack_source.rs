@@ -11,11 +11,61 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Discovers `base.spak` followed by lexicographically sorted `patch_*.spak` files inside `dir`.
-/// Returns an empty list if `base.spak` is not present.
+/// True when `meta` (from `symlink_metadata`) is a symlink or, on Windows, any NTFS reparse point
+/// (such as a directory junction, which `FileType::is_symlink` does not report).
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Validates a relative bundle file path (`rel`), walks every segment from `root` verifying no
+/// symlink or Windows NTFS reparse point exists along the path, and confirms the target is a
+/// regular file inside `root`.
+pub fn check_confined_regular_file(root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
+    if rel.is_empty() || rel.len() > 260 {
+        return Err(format!("{label}: invalid relative path length"));
+    }
+    if rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') || rel.contains('\0') {
+        return Err(format!("{label}: path {rel:?} must be relative without drive prefixes"));
+    }
+    let mut cur = root.to_path_buf();
+    let segments: Vec<&str> = rel.split(['/', '\\']).collect();
+    for (idx, seg) in segments.iter().enumerate() {
+        if seg.is_empty() || *seg == "." || *seg == ".." {
+            return Err(format!("{label}: path {rel:?} contains invalid segment {seg:?}"));
+        }
+        cur.push(seg);
+        let meta = std::fs::symlink_metadata(&cur)
+            .map_err(|e| format!("{label}: cannot stat {}: {e}", cur.display()))?;
+        if is_reparse_or_symlink(&meta) {
+            return Err(format!("{label}: symlinks and reparse points are not permitted ({})", cur.display()));
+        }
+        if idx + 1 == segments.len() {
+            if !meta.is_file() {
+                return Err(format!("{label}: {} is not a regular file", cur.display()));
+            }
+        } else if !meta.is_dir() {
+            return Err(format!("{label}: {} is not a directory", cur.display()));
+        }
+    }
+    Ok(cur)
+}
+
+/// Discovers `base.spak` followed by lexicographically sorted `patch_*.spak` regular non-link
+/// files inside `dir`. Returns an empty list if `base.spak` is not present.
 pub fn discover_pack_paths(dir: &Path) -> Vec<PathBuf> {
     let base = dir.join("base.spak");
-    if !base.is_file() {
+    let Ok(base_meta) = std::fs::symlink_metadata(&base) else {
+        return Vec::new();
+    };
+    if is_reparse_or_symlink(&base_meta) || !base_meta.is_file() {
         return Vec::new();
     }
     let mut out = vec![base];
@@ -23,7 +73,10 @@ pub fn discover_pack_paths(dir: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) || !meta.is_file() {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -49,17 +102,29 @@ pub fn discover_packs_beside_exe() -> Vec<PathBuf> {
 
 /// Maximum size of a `release.json` manifest read beside an executable.
 const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+/// Maximum number of `.spak` archives declared in `release.json`.
+const MAX_RELEASE_PACKS: usize = 64;
+
+/// One `(relative_pack_file, optional_sha256_hex)` seal entry declared in `release.json`.
+pub type ReleaseSeal = (String, Option<String>);
 
 /// Reads expected `(pack_file, sha256)` seal entries from `dir/release.json` when present.
-/// Returns `Ok(Vec::new())` if no `release.json` sits in `dir`, and `Err` if `release.json`
-/// exists but is malformed (failing closed instead of silently skipping seal verification).
-pub fn read_release_seals(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+///
+/// - Returns `Ok(None)` if no `release.json` sits in `dir`.
+/// - Returns `Ok(Some(seals))` when `release.json` is present and valid (the caller must mount
+///   **only** the declared packs so unlisted `patch_*.spak` files cannot bypass seal checks).
+/// - Returns `Err` if `release.json` is a symlink/reparse point, malformed, or declares invalid
+///   pack paths (failing closed instead of silently skipping seal verification).
+pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String> {
     let path = dir.join("release.json");
-    let meta = match std::fs::metadata(&path) {
+    let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot stat {}: {e}", path.display())),
     };
+    if is_reparse_or_symlink(&meta) {
+        return Err(format!("{}: symlinks and reparse points are not permitted", path.display()));
+    }
     if !meta.is_file() || meta.len() > MAX_RELEASE_JSON_BYTES {
         return Err(format!("{} is not a valid release manifest file", path.display()));
     }
@@ -71,11 +136,15 @@ pub fn read_release_seals(dir: &Path) -> Result<Vec<(String, Option<String>)>, S
     let mut seals = Vec::new();
     if let Some(arr) = root.get("packs") {
         let items = arr.as_array().ok_or_else(|| format!("{}: \"packs\" must be an array", path.display()))?;
+        if items.len() > MAX_RELEASE_PACKS {
+            return Err(format!("{}: too many packs ({}, max {MAX_RELEASE_PACKS})", path.display(), items.len()));
+        }
         for (idx, item) in items.iter().enumerate() {
             let file = item
                 .get("file")
                 .and_then(Json::as_str)
                 .ok_or_else(|| format!("{}: packs[{idx}] missing string \"file\"", path.display()))?;
+            let _ = check_confined_regular_file(dir, file, &format!("release.packs[{idx}]"))?;
             let sha256 = match item.get("sha256") {
                 None | Some(Json::Null) => None,
                 Some(v) => Some(
@@ -87,7 +156,7 @@ pub fn read_release_seals(dir: &Path) -> Result<Vec<(String, Option<String>)>, S
             seals.push((file.replace('\\', "/"), sha256));
         }
     }
-    Ok(seals)
+    Ok(Some(seals))
 }
 
 /// Opens ordered `.spak` files into a [`PackStack`] (`paths[0]` as [`PackOrigin::Base`],
@@ -119,6 +188,13 @@ pub fn open_pack_stack_verified_in(
         let rel_key = base_dir
             .and_then(|root| path.strip_prefix(root).ok())
             .map(|r| r.to_string_lossy().replace('\\', "/"));
+        if let (Some(root), Some(rel)) = (base_dir, rel_key.as_deref()) {
+            let _ = check_confined_regular_file(root, rel, "pack")?;
+        } else if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if is_reparse_or_symlink(&meta) {
+                return Err(format!("pack {}: symlinks and reparse points are not permitted", path.display()));
+            }
+        }
         let name_key = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let lookup_key = rel_key.as_deref().or(name_key.as_deref());
         let expected = expected_seals.iter().find(|(k, _)| {
