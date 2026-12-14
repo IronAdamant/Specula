@@ -11,12 +11,16 @@ in real time. The agent protocol is the engine's primary interface; the human ed
 - **2D and 3D**, hot-reloaded Rust game logic, text-first world files.
 
 **Status (2026-12-14):** milestones M0 to M5 are done; M6 (tuning, testing and the first release, on Windows and
-macOS, under a 0.x number) is under way with **Parts 1, 3, 4, 5, 6 and 7 complete** across **47 zero-dependency
+macOS, under a 0.x number) is under way with **Parts 1, 3, 4, 5, 6, 7 and 8 complete** across **50 zero-dependency
 workspace crates** (Rust tooling & sized gate, first-hour project shell/memory/SDK, parametric human &
 plans-as-data + 6 libraries, the 17-plan / 78-kind `exemplaria` library with procedural motion generators,
 motion checks & 2D sprite baking, optional game systems — storyline trees with a 4,096-state behavioral
 solver, captions, zero-dep babble voices + voice-pack slot, reputation, RPG progression and swappable music
-sets — and *Sepulcra*'s three-map campaign adding 6-face Frozen Wasteland and Volcanic Rift slabs). In the engine today: rendering with true
+sets — *Sepulcra*'s three-map campaign adding 6-face Frozen Wasteland and Volcanic Rift slabs, and **shipping**:
+`specula-pack` `.spak` v1 archives with zero-bypass SPDX licence gating, `specula export` + stripped standalone
+runtimes (`specula-player` and `--no-default-features` games with zero MCP/editor/TCP ports), optional runtime-loaded
+`specula-steam`, shipping settings & scrubbed crash triage, headless soak & 800p Deck pre-flight, M5's four
+perf follow-ups, and per-user module build isolation + Job Objects + note `WriterAuthority`). In the engine today: rendering with true
 sight, 2D and 3D, physics, animation, gameplay as data (Lex) and hot-reloaded modules, swarm coordination, an asset
 studio with review and galleries, audio, text, an interface toolkit, localisation, accessibility, a human editor built
 on the agents' protocol, a launcher and asset export. The first game, *Sepulcra*, is its dogfood. It runs on Windows

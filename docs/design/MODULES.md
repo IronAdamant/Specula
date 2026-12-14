@@ -88,18 +88,15 @@ boundary is **who may load a module**, and the checks below are lints behind it 
     after the review with the module's digest unchanged: such a module is not recorded, the lead's build says
     so (`at_start`), and `--run` loads nothing of it. It is the rule a proposed module already keeps
     (`unpinned_sources`). Not built: a record that also pins such crates, for modules that share one.
-  - **What `--run` loads is built in the operator's own folder** (review R3). Cargo takes a library it finds
-    in a build folder as built from the sources when the file times say so, and a module's usual build folder
-    is under the cache, which by default lies in the project's folder: it can come with a project. So the
-    start-up build has a folder of its own that no project brings: `<settings>/run-builds` when the operator
-    named the settings folder, otherwise (Windows) `Specula\r` under the user's local application data; the
-    engine's short folder when that would be too deep to link. Counted with the other module builds
-    (`disk_status`).
-    - **Not covered, said plainly:** an owner's or a lead's own `logic_build` still builds under the cache. A
-      project someone sends should come without its `.specula-cache` (`specula new`'s `.gitignore` leaves it
-      out); delete one that came with a project before building it. Moving every module build out of the
-      project's folder needs whole build folders pruned by age first (ROADMAP M6, with the remote agents'
-      security work).
+  - **Every module build runs in the operator's own folder** (review R3 for `--run`; closed for every
+    default `logic_build`, `--run-as-is`, `specula run`, and `specula export` in M6 Part 8, 2026-12-14).
+    Cargo takes a library it finds in a build folder as built from the sources when the file times say
+    so, so builds never trust a project's own `.specula-cache`: `--run` uses `<settings>/run-builds`
+    (or Windows `Specula\r` under local application data), and all other builds default to the per-user
+    operator folder (`Specula\b` on Windows, `~/Library/Caches/Specula/builds` on macOS,
+    `$XDG_CACHE_HOME/specula/builds` on Linux). Each target writes `.specula-used` so `disk.rs`
+    whole-folder `Category::Modules` age-pruning bounds total size while sparing active/loaded builds.
+    Counted with the other module builds (`disk_status`).
   - **The record is the operator's, not the project's**: kept in the per-user settings folder (`--settings
     DIR`, by default the user's own), by the project's folder. No tool writes there for an agent, and a
     project someone sends carries none. With `--settings off` there is no record and `--run` loads nothing.
@@ -479,5 +476,5 @@ one agent's headless call rate (`scripts/call_rate.py`) `world_set` 1,289 → 1,
   returns `unsupported` there (linked-in modules work everywhere).
 - ~~A journal entry kind for loads~~: kind `module`, 2026-10-22.
 - Preempting a runaway module (it would need a watchdog thread and a cooperative check in the SDK).
-- Building in a folder of any depth on Windows: today a build folder too deep for the toolchain's linker is
-  refused by name (`build_path_too_long`, above), not built (ROADMAP M6).
+- ~~Building in a folder of any depth on Windows~~: done via per-user short operator build folders
+  (`operator_targets_root` / `short_targets_root`, M6 Parts 3 & 8).

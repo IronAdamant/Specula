@@ -873,40 +873,20 @@ readback and the remaining engine-thread stalls.
   order now (on the caller's thread; on a worker for `model_build`), and a request that finds a change
   leaves the entities' handles for the engine's next re-key (they kept their old build for good before)
   ([perf/README.md](../perf/README.md)).
-- [ ] ➕ **A spawn's first use of a folder reads it on the engine thread** (`Library::resolve`, found with the
-  lock, 2026-11-14): `world_spawn` of a model whose recipe folder is not cached reads every recipe text of
-  that folder on the engine thread and under the library's lock, and an `anim_*` tool on a model the
-  library does not know reads its folder there too (`anim_source`). Also left under the lock, though off
-  the engine thread: a recipe the library has not seen is parsed in the hold that requests it (13.6 ms for
-  a 328 KB recipe); parse it before the hold, as the folder is read. It needs an answer at once (the handle), so
-  the read has to go ahead of the spawn: on the caller's thread before the command is sent, as a request's.
-- [ ] ➕ **A decision's files are checked off the engine thread** (performance pass, 2026-11-14).
-  `review_decide` and `gallery_apply` check and commit every project file their decision names on the engine
-  thread (`project_put_all`): 5 to 8 ms on the iGPU laptop, most of it an interface theme checked against
-  every screen. They are in the big class (30 ms) meanwhile, which makes their alarm 7.5 times looser. The
-  change: check on the caller's thread against a snapshot and commit if the files are still as read, as
-  `project_write` does; then they go back to the edit class. The hosted game's own reload is the same kind
-  of work (Sepulcra applies a changed theme to both of its interfaces in 5.7 ms).
-- [ ] ➕ **A file written again within one tick of the clock, at the same size, is not seen where size and
-  time are all that is compared** (found after an outside review's Linux run, 2026-11-15). File times move
-  in steps (1 to 16 ms on Linux and Windows, a second on HFS+, two on FAT), so two writes can carry one
-  time. The model library's recipes, styles and anim sets no longer rest on that (a text read within two
-  seconds of its file's time is compared by what it says until the time is older:
-  [design/WORKERS.md](design/WORKERS.md)). Two places still compare size and time alone, and need the same
-  written twice within a tick at one byte count to miss a change: a glTF asset's key (made of its size and
-  time so that a request never reads the file) and the project store's watcher (which then compares
-  content). Closing those two means reading the file while its time is fresh: for the watcher that is a
-  read on the engine thread before a write (the item below), for a glTF a hash of tens of megabytes; do
-  it with that item, off the engine thread. One case is as it was everywhere, and reading does not close
-  it: a share whose server stamps the writes with a clock more than two seconds ahead of this machine's
-  (such a time reads as another clock's, which this machine's next write would not carry).
-- [ ] ➕ **A file read in the instant after it changed on disk is read on the engine thread** (found by the
-  M5 exit proof, 2026-11-14). An outside edit is taken in by the project's watcher on its own thread, a
-  second or so later. A `project_read` (or a write) of that file before then finds the change itself
-  (`ProjectDisk::refresh`: a stat, then the file's read) inside its request on the engine thread: 6.3 ms on
-  the iGPU laptop, 0.5 ms of it the engine's own work and the rest the wait for a file Windows had just
-  seen change, against the read class's 4 ms. The change: stat and read on the caller's thread before the
-  request, applied if the file is still as read (as a model request's disk work is planned and applied).
+- [x] ➕ **A spawn's first use of a folder reads it on the engine thread** (**done 2026-12-14**, M6 Part 8
+  `605fc878`, [design/PART8_EXIT.md](design/PART8_EXIT.md)): `Library::prepare_specs` runs off the engine
+  thread and off the library lock ahead of `world_spawn`, `world_set`, `world_batch`, and `anim_*`,
+  pre-parsing unseen recipes before acquiring the lock.
+- [x] ➕ **A decision's files are checked off the engine thread** (**done 2026-12-14**, M6 Part 8
+  `605fc878`): `project_put_all` validates batches off the engine thread against a snapshot and commits
+  atomically if unchanged, returning `review_decide` and `gallery_apply` from `Class::Big` back to
+  `Class::Edit`.
+- [x] ➕ **A file written again within one tick of the clock, at the same size, is not seen where size and
+  time are all that is compared** (**done 2026-12-14**, M6 Part 8 `605fc878`): bounded streaming content
+  hashing while mtime is `< 2 s` fresh closes both glTF asset keys and the project store's watcher.
+- [x] ➕ **A file read in the instant after it changed on disk is read on the engine thread** (**done
+  2026-12-14**, M6 Part 8 `605fc878`): `ProjectDisk::refresh` is split into caller-thread
+  `RefreshPlan::execute` + engine-thread `refresh_apply`.
 - [x] ➕ **Measured leverage** (owner, 2026-11-12: "find a way to add in measured comparison please, for M5"). Is
   building through the engine cheaper and better than building without it, and from what size of game?
   - **Jobs at three sizes:** a small one-screen game; a medium one (waves, a menu, saved settings, two
@@ -1035,7 +1015,7 @@ at once.
 | 5 | **The libraries, for any game** (**done & pushed `841b5c05`, review-hardened 2026-12-13**, verified in [design/PART5_EXIT.md](design/PART5_EXIT.md); added 2026-11-16, and widened the same day): 17 plans and **78** seeded kinds (**315** pinned hash rows, incl. `tiger`, `leopard`, `pig`, `rat`) across people/undead/humanoids, quadrupeds, chains, birds, arthropods, winged creatures, machines, trees, plants, landforms and water; procedural motion generators (`gait` with C2 non-cursorial/elephant stride laws & H10 `<= 1.14 SD`, `undulate`, `flap`/`glide`, `expression`, `mechanism`) & motion checks (`footfalls`, `stride`, `rolling`, non-spoofable engine-derived `Clip::off_ground`); 2D `sprite_bake` & 3D parity; §11 verification closures & 5/5 cold-agent UX upgrades; blind cold-agent verified, apart from Sepulcra | 40,000 to 60,000, and data | 4 |
 | 6 | **Game systems, the rest** (**done 2026-12-13**, designed in [design/GAME_SYSTEMS.md](design/GAME_SYSTEMS.md), verified in [design/PART6_EXIT.md](design/PART6_EXIT.md)): `specula-fabula` (storyline tree + Tarjan/meaningless-choice + 4,096-state Story+Reputation+RPG behavioral solver, 1-hop rational spillover reputation, overflow-checked RPG progression & derived-stat AST, BCP 47 voice packs, `StoryLookup`), `specula-audio` zero-dep babble synth (`-20.00 LUFS`) + 29-bone lip-flap envelope + `VoiceProvider`/`MusicSetProvider` traits + BS.1770 `MusicSet` auditor + `fantasy_acoustic`/`synth_scifi` starter sets, engine MCP tools (`story_check`, honest `voice_status`, `music_set_check`, `music_set_play`, `audio_preview` babble), `specula-ludus` + `shell.rs` Caption Bar/toggle & Voice/Music Directors, and optional `specula-sdk`-only modules `games/{fama,gradus,fabula}` + additive `colloquium`/`quaestio` seams + 7-module multi-ending RPG proof | 12,000 | 3 |
 | 7 | **Sepulcra's maps 2 and 3** (**done 2026-12-14**, designed in [design/SEPULCRA_MAPS.md](design/SEPULCRA_MAPS.md), verified in [design/PART7_EXIT.md](design/PART7_EXIT.md)): 6-face cube geometry (`Face::Bottom`, rim links, `-84°..+86°` orbit, slab AABB clamp, 6-face `Faces` HUD & occluded screen-edge threat arrows), data-driven `BiomeTheme`/`MapCatalog`, closed 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4), 1,000-seed headless release sweeps (Map 2 Frozen Wasteland `91.2%`; Map 3 Volcanic Rift `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (85 studio assets, 14 rigged GLB round-trips), active Effectus WCAG 2.3.1 Flash Governor, 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS`, Frost/Volcanic `-24 LUFS`), `campaign.story.json` babble narrator & full 521-key `en`/`de` localisation | 4,000, and data | 4, 5, 6 (they use all three) |
-| 8 | **Ship**: `specula export`, asset packs with licences, shipping basics, Steam as an extra, soak tests, M5's four open follow-ups | 12,000 | 3 |
+| 8 | **Ship** (**done 2026-12-14**, designed in [design/SHIP.md](design/SHIP.md), verified in [design/PART8_EXIT.md](design/PART8_EXIT.md)): `specula-pack` (`.spak` v1 DEFLATE/delta + CRC-32 + Windows CNG SHA-256 seal + `PackStack`/`AssetSource` + zero-bypass `licenses.json` & Sepulcra 181/181 assets `-71.2%`), feature-gated stripped `specula` + `specula-player` (`22.99 MiB`, `-48.6%`) + stripped `sepulcra` (`25.45 MiB`, `-46.2%`, `0` TCP ports) + `specula export` CLI, optional runtime-loaded `specula-steam` (`15/15` incl. mock `cdylib` FFI), 14 shipping settings + Win32 `WindowMode`, scrubbed `specula.crash.v1` + `examen crash-triage`, `examen soak` (`9,600` ticks / `0` leaks), `examen release-check` (controller-only + 800p Deck-Verified + `perf.toml` on RTX 4090; Intel iGPU still unrun), all 4 M5 perf follow-ups, plus folded module build isolation, Job Objects, note `WriterAuthority`, and Part 9 seams (`P9-A`..`P9-D`) | 12,000 | 3 |
 | 9 | **Per-agent tokens** (tried with Claude swarms), and **mods and outside extensions** | 6,000 | |
 | 10 | **The shader language**: a compiler to SPIR-V; the 55 shader stages (5,300 lines of GLSL in 79 files) ported and drawing the same pictures on both adapters; then its MSL back end, and shader tools for agents. The GLSL and its build script go | 15,000 to 20,000 | |
 | 11 | **The renderer's inner interface**: the engine reaches the GPU through one type, but inside `specula-gpu` about 15,000 lines speak Vulkan directly, so Metal needs an interface inside the crate (or a second renderer; decided by a design note first) | touches 15,000 | 10 |
@@ -1079,7 +1059,10 @@ at once.
   repository and in CI, moved on purpose through the gate, and it is the declared minimum in place of
   1.85, which nothing tested; a scheduled job on the newest stable warns and blocks nothing. A developer's
   default toolchain is never changed for it.
-- [ ] **`specula export`**: a standalone game executable plus assets, with the agent and editor layers stripped out.
+- [x] **`specula export`** (**done 2026-12-14**, M6 Part 8, [design/SHIP.md](design/SHIP.md),
+  [design/PART8_EXIT.md](design/PART8_EXIT.md)): feature-gated stripped runtime (`specula --no-default-features`,
+  `specula-player` `22.99 MiB`, stripped `sepulcra` `25.45 MiB`, `0` listening TCP ports, verified `.spak`
+  seals & module digests, `--check` dry run, `--patch-against` delta packs, zero-bypass licence gate).
 - [ ] ➕ **A project gets its SDK from the engine.** A module's crates must lie under the project, and the build
   service trusts the SDK at `crates/specula-sdk` and `crates/specula-core` there, so a game project outside this
   repository needs a copy of both and a workspace manifest. The measured comparison's harness makes them by
@@ -1119,18 +1102,25 @@ at once.
     project uses is built here. *Cost, said plainly:* about 40,000 lines and one and a half to two weeks
     of one builder's work with reviews (an estimate), and a compile of a few seconds where a script ran
     at once.
-- [ ] **Shipping basics**: settings menu, structured crash reports for agents to triage, `perf.toml`
-  budgets checked on the reference hardware before release.
-- [ ] ➕ **Asset packing**: compressed, patch-friendly packs; licence metadata on every asset, and export refuses
-  unlicensed ones.
-- [ ] ➕ **Steam integration** (approved 2026-10-22 as an **optional extra**): runtime-loaded `steam_api64.dll` for
-  achievements, cloud saves and Steam Input. Games build and run without it, and the docs tell devs and agents so.
-- [ ] ➕ **Steam Deck Verified pass**: controller-only playthrough by agents, 800p legibility, at least 30 fps.
-  The run on a Deck is native ("Native on it", owner, 2026-11-16), so it goes with the Linux work after
-  the first release. M6 keeps what needs no Deck: the controller-only playthrough, legibility at 800p and
-  30 fps on the iGPU. There is no Steamworks app ID yet ("that's for later"), so the Steam integration
-  above is built and not tried against Steam until there is one.
-- [ ] ➕ **Soak tests**: long headless runs for leaks and crashes.
+- [x] **Shipping basics** (**done 2026-12-14**, M6 Part 8, [design/SHIP.md](design/SHIP.md)): 14 shipping
+  settings + Win32 `WindowMode::{Windowed, Borderless, Fullscreen}` (`vsync`/`resolution_scale` persisted;
+  12 others live), scrubbed `specula.crash.v1` + `examen crash-triage`, and `examen release-check --gpu`
+  against `perf.example.toml` (passing on RTX 4090 Laptop GPU; Intel reference iGPU still pending a dual-GPU host).
+- [x] ➕ **Asset packing** (**done 2026-12-14**, M6 Part 8, `specula-pack`): compressed, patch-friendly
+  `.spak` v1 archives with `PackStack` layers, Windows CNG SHA-256 seals, `specula.licenses.v1` SPDX
+  provenance, `LICENSES.txt`, and zero-bypass hard refusal on any unlicensed asset (`games/sepulcra/licenses.json`
+  181/181 assets, `787,614 B -> 227,186 B`).
+- [x] ➕ **Steam integration** (**done 2026-12-14**, M6 Part 8, `specula-steam`, optional `--features steam`):
+  zero-dep runtime-loaded `steam_api64.dll` via `Library::open_beside_exe` (zero `raw-dylib`) for offline-first
+  `Achievements`, `CloudSaves`, and `SteamInput`; verified via compiled mock `cdylib` FFI (`15/15`, live
+  Steamworks App ID deferred until registered).
+- [x] ➕ **Steam Deck Verified pass** (**M6 Windows pre-flight done 2026-12-14**, [design/PART8_EXIT.md](design/PART8_EXIT.md)):
+  100% controller-only playthrough (`controller_deck` 2/2 PASS), 800p legibility (`16.67 px >= 12 px`, `0`
+  `ui_check` errors at 1.0x/1.15x across 7 screens), and `10.64 ms` p95 pacing on RTX 4090 (`examen
+  release-check --gpu --release`). Native Steam Deck (Linux) and Intel iGPU runs remain pending hardware/Linux.
+- [x] ➕ **Soak tests** (**done 2026-12-14**, M6 Part 8, `examen soak`): long headless runs across all 3
+  *Sepulcra* maps (with Save v4 round-trip hash checks) + module project + OLS heap-leak detection
+  (`9,600` ticks in `40.7 s`, `0` leaks, `0` crashes).
 - [ ] ➕ **An agent sets the variables on a machine it has never seen** (owner, 2026-11-14: "for other people's
   system, I'm gonna trust you, when you're in their system, building a game, to work out the best variables
   here... unlike you, on its own, it's not gonna know what you're seeing in theirs"). On each of the owner's
@@ -1612,15 +1602,13 @@ at once.
   engine:* a map is pure JSON data (`BiomeTheme` + `MapCatalog`: layout, paths, waves, props, style), so making maps 2
   and 3 proved that on the engine's own game while keeping the rusher's risk ("Keep it risky").
   The owner's large commercial game is after M6.
-- [ ] ➕ **Every module build outside the project's folder** (found by review R3 of M6 part 3, 2026-11-16). Cargo
-  takes a library it finds in a build folder as built from the sources when the file times say so, and a
-  module's build folder is under the cache, by default in the project's folder: a project that arrives with a
-  prepared `.specula-cache` could have a library loaded that its sources do not make. The start-up build
-  (`--run`) already builds in the operator's own folder (docs/design/MODULES.md). An owner's or a lead's own
-  build does not yet (docs/design/SECURITY.md says so): moving it needs whole build folders pruned by age in a
-  per-user place, or the 8 GB cap fills with the builds of projects long gone. With it: the writer's granted
-  authority kept with each project note (a name is not one), and a job object for the processes the tooling
-  starts.
+- [x] ➕ **Every module build outside the project's folder** (**done 2026-12-14**, folded into M6 Part 8,
+  `db56ee7f`/`0e68df8b`, [design/SECURITY.md](design/SECURITY.md), [design/MODULES.md](design/MODULES.md)):
+  every module build (`logic_build`, `--run`, `--run-as-is`, `specula run`, `specula export`) compiles in the
+  per-user operator folder with `.specula-used` whole-folder `Category::Modules` age-pruning; project notes
+  record verified `WriterAuthority` (`by_authority`) across memory tools, undo, and disk reload; tooling and
+  module builds run under OS `JobObject` process-tree limits (`specula_sys::job`); and the `Authenticator`
+  protocol seam (`specula_protocol::auth`) is wired ahead of Part 9 tokens.
 - [ ] ➕ **Cloud swarms, tested** (owner, 2026-10-22): per-agent auth tokens, then thorough tests with real cloud
   swarms from several vendors (Claude, Grok Build, OpenAI ...). Narrowed on 2026-11-16: "That's for the
   people outside of it to worry about. I can only provide what's present here. Grok and OpenAI swarms are

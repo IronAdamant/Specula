@@ -813,6 +813,44 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     via `--only speed` after transient laptop throttle cleared; single-shot `gate --all` `exit 0` on
     `a87ac860`); **26/26** Sepulcra/UI/core `examen live` checks PASS (`22/26` on `a87ac860` + `7/7`
     affected re-run on `f69cc432`, `0` failures).
+- **Part 8 complete — Ship, M5 follow-ups, module build isolation & Part 9 seams (2026-12-14)**
+  ([docs/design/SHIP.md](docs/design/SHIP.md),
+  [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md), local branch `m6-part8` through `d3874b3c`):
+  - **Asset packs & zero-bypass licence gate (`crates/specula-pack`, 19/19 tests):** deterministic
+    `.spak` v1 archives (DEFLATE/Stored auto-selection, IEEE CRC-32, Windows CNG SHA-256 seals,
+    delta patches with tombstones, NTFS reparse-point refusal), `PackStack` (`Base`/`Patch`/`Mod`/`Loose`)
+    & `AssetSource` VFS (`P9-A`), `specula.licenses.v1` SPDX validator + `LICENSES.txt`, and
+    `games/sepulcra/licenses.json` (181/181 assets, `787,614 B -> 227,186 B`, `-71.2%`).
+  - **Stripped runtimes & `specula export` (`crates/specula-player`, feature-gated `specula`, `specula-logic`,
+    `sepulcra-app`, `P9-D`):** `specula --no-default-features` excludes all MCP/HTTP/editor/studio crates
+    (`sepulcra.exe` `47.27 -> 25.45 MiB`, `-46.2%`; `specula-player.exe` `22.99 MiB` vs `44.77 MiB` full
+    `specula.exe`, `-48.6%`; `0` listening TCP ports verified via OS TCP table); `specula export` CLI
+    with zero-bypass licence refusal, `--check` zero-write dry run, `--patch-against` delta packs,
+    `release.json` (`specula.release.v1`, `mod_api_version: 1`), strict `release.json` seal enforcement
+    (unlisted `patch_*.spak` ignored), non-link file confinement, and module builds isolated outside the
+    project folder.
+  - **Optional Steamworks (`crates/specula-steam`, 15/15 tests):** zero-dep runtime-loaded
+    `steam_api64.dll` via `Library::open_beside_exe` (zero `raw-dylib`) with offline-first `Achievements`,
+    `CloudSaves`, and `SteamInput`, verified against a real compiled mock `cdylib` (`+34 KB` when enabled).
+  - **Shipping basics, soak & Deck pre-flight:** Win32 `WindowMode::{Windowed, Borderless, Fullscreen}`,
+    14 shipping settings (`specula-ludus`/`shell.rs`/`user_settings.rs`, 12 live + `vsync`/`resolution_scale`
+    persisted), scrubbed `specula.crash.v1` + `examen crash-triage`, 100% gamepad `controller_deck` (2/2),
+    `examen soak` (`9,600` ticks across Maps 1–3 + `soakmod`, `save_roundtrip_exact: true`, `0` leaks),
+    and `examen release-check --gpu --release` (`0` perf budget errors, `0` UI errors, `16.67 px` min font
+    at 800p, `0.397 ms` window GPU, `10.64 ms` p95 pacing on RTX 4090; Intel iGPU still unverified).
+  - **M5 follow-ups & folded security items (`605fc878`, `db56ee7f`, `0e68df8b`):** all 4 M5 perf
+    follow-ups closed (`Library::prepare_specs` off-lock, off-thread `project_put_all` returning
+    `review_decide`/`gallery_apply` to `Class::Edit`, fresh `< 2 s` content hashes on glTF & project
+    watcher, split `ProjectDisk::refresh`); every module build in per-user operator folder + `.specula-used`
+    whole-folder `Category::Modules` age-pruning; `specula_sys::job::JobObject` (`P9-C`); project-note
+    `WriterAuthority` (`by_authority`); and `specula_protocol::auth::Authenticator` (`P9-B`) with
+    cross-token `resume_token` hijack blocking.
+  - **Verification:** 2 independent Adversarial Review rounds (`7` Round 1 + `5` Round 2 findings closed)
+    + gate-caught `SPRITE_SHEET_SUFFIX` fix (`d3874b3c`); `examen gate --all --jobs 6` (`5,518/5,518` tests,
+    5/5 repeats `1,611/1,611` `0` flakes, `slow-workers` `1,611/1,611`, `clippy` + `clippy-linux` `0`
+    warnings + 6 stripped/Steam clippy permutations `0` warnings, debug + release, plus `44/44` speed
+    budgets `1.16×–1.24×` via `--only speed`), `ship_strip` 5/5 unsandboxed, all 12 guard suites `44/44`,
+    and `examen live --only new_project_check,launcher_check` `2/2` (**50** zero-dep workspace crates).
 
 ### M5, done (2026-11-06 to 2026-11-15)
 
