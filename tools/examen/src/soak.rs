@@ -194,7 +194,27 @@ impl Harness {
         let file = File::create(&log).and_then(|f| Ok((f.try_clone()?, f))).map_err(|e| format!("{}: {e}", log.display()))?;
         let own = |n: &str| self.out.join(n).to_string_lossy().into_owned();
         let mut cmd = Command::new(exe);
-        cmd.args(["--headless", "--port", &port.to_string(), "--lead", "soak", "--settings", &self.settings, "--captures", &own("captures"), "--cache", &own("cache"), "--trace", &own("trace")]);
+        cmd.args([
+            "--headless",
+            "--port",
+            &port.to_string(),
+            "--lead",
+            "soak",
+            "--settings",
+            &self.settings,
+            "--captures",
+            &own("captures"),
+            "--cache",
+            &own("cache"),
+            "--trace",
+            &own("trace"),
+            "--saves",
+            &own("saves"),
+            "--worlds",
+            &own("worlds"),
+            "--crash-dir",
+            &own("crashes"),
+        ]);
         cmd.args(extra).current_dir(cwd).stdin(Stdio::null()).stdout(file.0).stderr(file.1);
         let mut child = cmd.spawn().map_err(|e| format!("spawn {}: {e}", exe.display()))?;
         let job = JobObject::new(JobLimits::kill_on_close()).ok();
@@ -240,24 +260,25 @@ impl Harness {
         }
     }
 
-    fn step_ticks(&self, port: u64, ticks: u64) -> Result<u64, String> {
+    fn step_ticks(&self, port: u64, ticks: u64, allow_early_stop: bool) -> Result<(u64, u64), String> {
         let stepped = self.call(port, "time_control", &format!(r#"{{"action":"step","ticks":{ticks}}}"#))?;
         let ran = at(&stepped, "ran").and_then(Json::as_u64).unwrap_or(0);
         let queued = at(&stepped, "queued").and_then(Json::as_u64).unwrap_or(0);
         let cur = at(&stepped, "tick").and_then(Json::as_u64).unwrap_or(0);
         let target = cur + queued;
-        if ran + queued < ticks {
+        if !allow_early_stop && ran + queued < ticks {
             return Err(format!("time_control step {ticks} only scheduled {} ticks: {stepped}", ran + queued));
         }
         if queued == 0 {
-            return Ok(cur);
+            return Ok((cur, ran));
         }
         let began = Instant::now();
         loop {
             let info = self.call(port, "time_control", r#"{"action":"info"}"#)?;
             let now = at(&info, "tick").and_then(Json::as_u64).unwrap_or(0);
-            if now >= target {
-                return Ok(now);
+            let paused = at(&info, "paused").and_then(Json::as_bool).unwrap_or(false);
+            if now >= target || (allow_early_stop && paused && now > cur) {
+                return Ok((now, ran + now.saturating_sub(cur)));
             }
             if began.elapsed() > Duration::from_secs(120) {
                 return Err(format!("time_control step stuck at tick {now}/{target}"));
@@ -309,6 +330,14 @@ const MAPS: [MapPlan; 3] = [
     },
 ];
 
+fn require_hash(json: &Json, label: &str) -> Result<String, String> {
+    let h = at(json, "state_hash").and_then(Json::as_str).unwrap_or("");
+    if h.is_empty() {
+        return Err(format!("{label} missing non-empty state_hash: {json}"));
+    }
+    Ok(h.to_owned())
+}
+
 fn run_map_soak(h: &Harness, port: u64, plan: &MapPlan, ticks: u64, seed: u64) -> Result<Json, String> {
     h.call(port, "time_control", r#"{"action":"pause"}"#)?;
     h.call(port, "play_new", &format!(r#"{{"seed":"{seed}","map":"{}"}}"#, plan.id))?;
@@ -328,7 +357,7 @@ fn run_map_soak(h: &Harness, port: u64, plan: &MapPlan, ticks: u64, seed: u64) -
     samples.push(h.sample_memory(port, 0)?);
     while ran_ticks < ticks {
         let step = (ticks - ran_ticks).min(CHUNK_TICKS);
-        h.step_ticks(port, step)?;
+        h.step_ticks(port, step, false)?;
         ran_ticks += step;
 
         // Churn build -> upgrade -> sell on the map's dedicated churn cell (game refusals like
@@ -347,28 +376,28 @@ fn run_map_soak(h: &Harness, port: u64, plan: &MapPlan, ticks: u64, seed: u64) -
         // Mid-run Save v4 write + deterministic reload verification.
         if !save_roundtrip_exact && ran_ticks >= save_at {
             let save_name = format!("soak_{}", plan.id);
-            h.call(port, "save_write", &format!(r#"{{"name":"{save_name}","overwrite":true}}"#))?;
+            h.call(port, "save_write", &format!(r#"{{"name":"{save_name}","overwrite":true,"force":true}}"#))?;
             let st0 = h.call(port, "play_state", "{}")?;
             let tick0 = at(&st0, "tick").and_then(Json::as_u64).unwrap_or(0);
-            let hash0 = at(&st0, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
-            h.step_ticks(port, 150)?;
+            let hash0 = require_hash(&st0, "play_state(save)")?;
+            h.step_ticks(port, 150, false)?;
             let st1 = h.call(port, "play_state", "{}")?;
             let wh1 = h.call(port, "world_hash", "{}")?;
-            let hash1 = at(&st1, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
-            let world1 = at(&wh1, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
+            let hash1 = require_hash(&st1, "play_state(pre-reload)")?;
+            let world1 = require_hash(&wh1, "world_hash(pre-reload)")?;
 
             h.call(port, "save_read", &format!(r#"{{"name":"{save_name}","force":true}}"#))?;
             let st_re = h.call(port, "play_state", "{}")?;
             let tick_re = at(&st_re, "tick").and_then(Json::as_u64).unwrap_or(u64::MAX);
-            let hash_re = at(&st_re, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
+            let hash_re = require_hash(&st_re, "play_state(restored)")?;
             if tick_re != tick0 || hash_re != hash0 {
                 return Err(format!("{}: save_read restored tick={tick_re}/hash={hash_re}, expected tick={tick0}/hash={hash0}", plan.id));
             }
-            h.step_ticks(port, 150)?;
+            h.step_ticks(port, 150, false)?;
             let st2 = h.call(port, "play_state", "{}")?;
             let wh2 = h.call(port, "world_hash", "{}")?;
-            let hash2 = at(&st2, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
-            let world2 = at(&wh2, "hash").and_then(Json::as_str).unwrap_or("").to_owned();
+            let hash2 = require_hash(&st2, "play_state(post-reload)")?;
+            let world2 = require_hash(&wh2, "world_hash(post-reload)")?;
             if hash2 != hash1 || world2 != world1 {
                 return Err(format!("{}: post-reload determinism diverged: state {hash2} vs {hash1}, world {world2} vs {world1}", plan.id));
             }
@@ -391,6 +420,8 @@ fn run_map_soak(h: &Harness, port: u64, plan: &MapPlan, ticks: u64, seed: u64) -
 
     let final_state = h.call(port, "play_state", "{}")?;
     let final_world = h.call(port, "world_hash", "{}")?;
+    let final_state_hash = require_hash(&final_state, "play_state(final)")?;
+    let final_world_hash = require_hash(&final_world, "world_hash(final)")?;
     let leak = analyze_leak(&samples, WARMUP_SAMPLES, MAX_SLOPE_MB_PER_1K, MAX_NET_GROWTH_MB);
     Ok(Json::obj([
         ("map", Json::from(plan.id)),
@@ -398,8 +429,8 @@ fn run_map_soak(h: &Harness, port: u64, plan: &MapPlan, ticks: u64, seed: u64) -
         ("restarts", Json::from(restarts)),
         ("churn_ops", Json::from(churn_ops)),
         ("save_roundtrip_exact", Json::from(save_roundtrip_exact)),
-        ("final_state_hash", Json::from(at(&final_state, "hash").and_then(Json::as_str).unwrap_or(""))),
-        ("final_world_hash", Json::from(at(&final_world, "hash").and_then(Json::as_str).unwrap_or(""))),
+        ("final_state_hash", Json::from(final_state_hash)),
+        ("final_world_hash", Json::from(final_world_hash)),
         ("leak", leak_json(&leak)),
     ]))
 }
@@ -424,18 +455,31 @@ fn run_module_soak(h: &Harness, port: u64) -> Result<Json, String> {
         h.call(port, "game_act", r#"{"action":"start"}"#)?;
         h.call(port, "time_control", r#"{"action":"pause"}"#)?;
         let mut samples = Vec::new();
+        let mut total_ran = 0u64;
+        let mut rounds = 1u64;
         samples.push(h.sample_memory(port, 0)?);
-        for chunk in 1..=6 {
-            h.step_ticks(port, MODULE_TICKS / 6)?;
+        while total_ran < MODULE_TICKS {
+            let chunk = (MODULE_TICKS - total_ran).min(100);
+            let (_, ran) = h.step_ticks(port, chunk, true)?;
+            total_ran += ran.max(1);
             let _ = h.call_raw(port, "game_act", r#"{"action":"tap"}"#)?;
-            samples.push(h.sample_memory(port, chunk * (MODULE_TICKS / 6))?);
+            let gs = h.call(port, "game_state", "{}")?;
+            if at(&gs, "phase").and_then(Json::as_str) != Some("running") && total_ran < MODULE_TICKS {
+                h.call(port, "game_act", r#"{"action":"title"}"#)?;
+                h.call(port, "game_act", r#"{"action":"start"}"#)?;
+                h.call(port, "time_control", r#"{"action":"pause"}"#)?;
+                rounds += 1;
+            }
+            samples.push(h.sample_memory(port, total_ran)?);
         }
         let wh = h.call(port, "world_hash", "{}")?;
+        let world_hash = require_hash(&wh, "world_hash(module)")?;
         let leak = analyze_leak(&samples, 1, MAX_SLOPE_MB_PER_1K, MAX_NET_GROWTH_MB);
         Ok(Json::obj([
             ("project", Json::from("soakmod")),
-            ("ticks", Json::from(MODULE_TICKS)),
-            ("world_hash", Json::from(at(&wh, "hash").and_then(Json::as_str).unwrap_or(""))),
+            ("ticks", Json::from(total_ran)),
+            ("rounds", Json::from(rounds)),
+            ("world_hash", Json::from(world_hash)),
             ("leak", leak_json(&leak)),
         ]))
     })();
