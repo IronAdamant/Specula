@@ -294,7 +294,7 @@ fn run(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> Result<
         }
         "gallery_apply" => {
             keys(&["id"])?;
-            send(tools, session, TasteCall::Apply { id: need(args, "id")? })
+            apply_tool(tools, session, &need(args, "id")?)
         }
         "taste_query" => {
             keys(&["subject", "target", "user", "kind", "text", "gallery", "offset", "limit"])?;
@@ -408,16 +408,53 @@ fn run(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> Result<
     })
 }
 
+/// Tries before `gallery_apply` gives up on a file others keep changing between snapshot and commit.
+const APPLY_ATTEMPTS: usize = 4;
+
+/// `gallery_apply`: snapshots target files + validation contexts from the engine, refreshes disk
+/// and runs edits + `project_kinds::validate` (including theme-vs-every-screen checks) on this
+/// caller's thread, then sends one pre-validated batch to the engine thread for an atomic commit
+/// (`Class::Edit`), retrying cleanly if any base changed in between.
+fn apply_tool(tools: &Tools, session: &SessionInfo, id: &str) -> ToolOutput {
+    let ask_prep = |refresh: Option<crate::project::RefreshDone>| -> Result<crate::taste::ApplyPrepData, ToolOutput> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = send(tools, session, TasteCall::ApplyPrep { id: id.to_owned(), refresh, reply: tx });
+        if out.is_error {
+            return Err(out);
+        }
+        let res = rx.recv_timeout(crate::project_tools::DEFERRED_WAIT).map_err(|_| err("no_answer", "the engine didn't answer gallery_apply preparation"))?;
+        res.map_err(|e| ToolOutput::error(e.to_json().to_string()))
+    };
+    for _ in 0..APPLY_ATTEMPTS {
+        let mut prep = match ask_prep(None) {
+            Ok(p) => p,
+            Err(out) => return out,
+        };
+        let done = prep.refresh_plan.execute();
+        if done.has_changes() {
+            prep = match ask_prep(Some(done)) {
+                Ok(p) => p,
+                Err(out) => return out,
+            };
+        }
+        let prepared = match crate::taste::validate_apply(prep) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(e.to_json().to_string()),
+        };
+        let out = send(tools, session, TasteCall::Apply { id: id.to_owned(), prepared: Some(Box::new(prepared)) });
+        let stale = out.is_error
+            && text(&out).is_some_and(|j| j.get("error").and_then(Json::as_str) == Some("busy") && j.get("stale_base").and_then(Json::as_bool) == Some(true));
+        if stale {
+            continue;
+        }
+        return out;
+    }
+    err("busy", format!("others kept changing files applied by gallery '{id}' ({APPLY_ATTEMPTS} tries); try again"))
+}
+
 /// A gallery's file, parsed (the space and rounds an agent's round is planned from).
 fn read_gallery(tools: &Tools, session: &SessionInfo, id: &str) -> Result<Gallery, ToolOutput> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let out = tools.send(session, Command::Project(crate::project_tools::ProjectCall::Snapshot { path: crate::taste::gallery_path(id), version: None, context: false, reply: tx }));
-    if out.is_error {
-        return Err(out);
-    }
-    // The engine may queue the snapshot behind a project sync and answer it later: wait for it
-    // (a `try_recv` here failed one gallery call in three under back-to-back calls).
-    let snap = rx.recv_timeout(crate::project_tools::DEFERRED_WAIT).map_err(|_| err("no_answer", "the engine didn't answer the gallery read; nothing was changed"))?;
+    let snap = crate::project_tools::snapshot(tools, session, &crate::taste::gallery_path(id), None, false)?;
     let f = snap.current.ok_or_else(|| err("gallery_not_found", format!("there is no gallery '{id}'")))?;
     Gallery::parse(&f.text).map_err(|e| ToolOutput::error(e.to_json().to_string()))
 }

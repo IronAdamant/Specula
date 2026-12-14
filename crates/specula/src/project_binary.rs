@@ -449,8 +449,12 @@ pub(crate) fn commit_upload(tools: &Tools, session: &SessionInfo, store: &Conten
             ups.finish(store, by, &u.id);
             return Ok(ToolOutput::text(Json::obj([("path", Json::from(path.as_str())), ("version", Json::from(cur_v)), ("unchanged", Json::Bool(true)), ("content", Json::from(id.hex()))]).to_string()));
         }
+        let refresh = match crate::project_tools::refresh_paths(tools, session, vec![path.clone()]) {
+            Ok(done) => done,
+            Err(out) => return Ok(out),
+        };
         let (tx, rx) = crate::jobs::channel();
-        let out = tools.send(session, Command::Project(ProjectCall::Commit { path: path.clone(), base: (cur_v, cur_h), file: Some((kind, Arc::from(text))), replace_unreadable: false, also: None, reply: tx }));
+        let out = tools.send(session, Command::Project(ProjectCall::Commit { path: path.clone(), base: (cur_v, cur_h), file: Some((kind, Arc::from(text))), replace_unreadable: false, also: None, refresh: Some(refresh), reply: tx }));
         if out.is_error {
             return Ok(out);
         }

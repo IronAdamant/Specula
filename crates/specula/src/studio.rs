@@ -387,6 +387,11 @@ impl Shared {
         }
     }
 
+    /// The engine's shared model library (for caller-thread preparation and studio builds).
+    pub(crate) fn library(&self) -> &Arc<SharedLibrary> {
+        &self.library
+    }
+
     /// The engine's records of results (checks, captures): see [`crate::records`].
     pub(crate) fn records(&self) -> std::sync::MutexGuard<'_, crate::records::Records> {
         locked(&self.records)

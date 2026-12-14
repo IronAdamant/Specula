@@ -430,6 +430,8 @@ pub struct Tools {
     native_format: Vec<String>,
     /// The asset studio's state shared with the engine (its calls run on this side).
     studio: Option<std::sync::Arc<crate::studio::Shared>>,
+    /// Direct model library handle when `studio` is not attached (e.g. headless unit tests).
+    library: Option<std::sync::Arc<crate::models::SharedLibrary>>,
     /// Every tool (built once) and each session's scope (see [`crate::toolscope`]).
     scopes: std::sync::Arc<crate::toolscope::Scopes>,
     /// Binary project files' content store and the uploads in progress (see [`crate::blobs`]).
@@ -482,6 +484,7 @@ impl Tools {
             formats: crate::response::Defaults::new(crate::response::Format::Concise),
             native_format,
             studio: None,
+            library: None,
             scopes,
             content: None,
             uploads: Default::default(),
@@ -612,6 +615,19 @@ impl Tools {
         &self.to_engine
     }
 
+    /// The model library shared with the engine (for caller-thread preparation when `with_studio`
+    /// is not used, e.g. unit tests).
+    #[cfg(test)]
+    pub(crate) fn with_library(mut self, library: std::sync::Arc<crate::models::SharedLibrary>) -> Tools {
+        self.library = Some(library);
+        self
+    }
+
+    /// The engine's shared model library (from `with_library` or `studio`).
+    pub(crate) fn library(&self) -> Option<&std::sync::Arc<crate::models::SharedLibrary>> {
+        self.library.as_ref().or_else(|| self.studio.as_ref().map(|s| s.library()))
+    }
+
     /// Sends a command to the main thread and waits for its answer.
     /// A refused call's evidence copies go back to collection (see `evidence::Made`).
     fn evidence_refused(&self, session: &SessionInfo, made: Option<crate::evidence::Made>) {
@@ -620,7 +636,112 @@ impl Tools {
         }
     }
 
+    /// `review_decide` on the caller's thread: if any submission being approved carries a taste
+    /// result (suggestion or style-configurator approval), refreshes and validates its target
+    /// files (including theme-vs-every-screen checks) here off the engine thread, then sends
+    /// `ReviewCall::Decide` with pre-validated batches (`Class::Edit`), retrying cleanly if a
+    /// base changed before the decision committed.
+    fn send_review_decide(&self, session: &SessionInfo, command: Command) -> ToolOutput {
+        const DECIDE_ATTEMPTS: usize = 4;
+        let Command::Review(crate::review_tools::ReviewCall::Decide { which, verdict, note, revert, decisions, promote, force, .. }) = command else {
+            return self.send(session, command);
+        };
+        let ask_prep = |refresh: Option<crate::project::RefreshDone>| -> Result<Vec<crate::taste::TasteDecisionPrep>, ToolOutput> {
+            let (tx, rx) = mpsc::channel();
+            let out = self.send(
+                session,
+                Command::Review(crate::review_tools::ReviewCall::DecidePrep {
+                    which: which.clone(),
+                    verdict,
+                    decisions: decisions.clone(),
+                    refresh,
+                    reply: tx,
+                }),
+            );
+            if out.is_error {
+                return Err(out);
+            }
+            match rx.recv_timeout(crate::project_tools::DEFERRED_WAIT) {
+                Ok(Ok(preps)) => Ok(preps),
+                Ok(Err(e)) => Err(ToolOutput::error(e.to_json().to_string())),
+                Err(_) => Ok(Vec::new()),
+            }
+        };
+        for _ in 0..DECIDE_ATTEMPTS {
+            let mut preps = match ask_prep(None) {
+                Ok(p) => p,
+                Err(out) => return out,
+            };
+            if !preps.is_empty() {
+                let mut combined = crate::project::RefreshDone::default();
+                for p in &preps {
+                    combined.extend(p.refresh_plan.execute());
+                }
+                if combined.has_changes() {
+                    preps = match ask_prep(Some(combined)) {
+                        Ok(p) => p,
+                        Err(out) => return out,
+                    };
+                }
+            }
+            let mut prepared_taste = std::collections::BTreeMap::new();
+            for p in preps {
+                let (id, validated) = crate::taste::validate_taste_decision(p);
+                prepared_taste.insert(id, validated);
+            }
+            let had_prepared = !prepared_taste.is_empty();
+            let out = self.send(
+                session,
+                Command::Review(crate::review_tools::ReviewCall::Decide {
+                    which: which.clone(),
+                    verdict,
+                    note: note.clone(),
+                    revert,
+                    decisions: decisions.clone(),
+                    promote,
+                    force,
+                    prepared_taste,
+                }),
+            );
+            let stale = had_prepared
+                && out.is_error
+                && out.content.iter().find_map(|c| match c {
+                    specula_protocol::Content::Text(t) => Json::parse(t).ok(),
+                    specula_protocol::Content::Image { .. } => None,
+                }).is_some_and(|j| {
+                    j.get("decided").and_then(Json::as_u64) == Some(0)
+                        && j.get("results").and_then(Json::as_array).is_some_and(|rs| {
+                            !rs.is_empty()
+                                && rs.iter().all(|r| {
+                                    r.get("error").and_then(Json::as_str) == Some("busy")
+                                        && r.get("stale_base").and_then(Json::as_bool) == Some(true)
+                                })
+                        })
+                });
+            if stale {
+                continue;
+            }
+            return out;
+        }
+        ToolOutput::error(
+            Json::obj([
+                ("error", Json::from("busy")),
+                ("message", Json::from("others kept changing files written by this review decision (4 tries); try again")),
+            ])
+            .to_string(),
+        )
+    }
+
     pub(crate) fn send(&self, session: &SessionInfo, command: Command) -> ToolOutput {
+        // Prepare any unseen/unverified model specs on this caller's thread (outside the library's
+        // lock and off the engine thread) before the command reaches the engine, keeping the
+        // preparation pin alive across the engine round-trip so GC cannot drop them meanwhile.
+        let specs = command_model_specs(&command);
+        let _prepared_models = if specs.is_empty() {
+            None
+        } else {
+            self.library().map(|lib| lib.prepare_specs(&specs))
+        };
         let (reply, answer) = crate::jobs::channel();
         let deadline = Instant::now() + APPLY_DEADLINE;
         let via = VIA.with(|v| v.borrow().clone());
@@ -645,6 +766,58 @@ impl Tools {
             }
         })
     }
+}
+
+/// Model specs a command may resolve or animate on the engine thread, so `Tools::send` can
+/// prepare their folders, styles, anims, glTF headers and parsed recipes on the caller's thread
+/// (outside the library's lock) before sending the command.
+fn command_model_specs(command: &Command) -> Vec<crate::world::ModelSpec> {
+    let mut out = Vec::new();
+    let push_update = |upd: &crate::world::UpdateSpec, out: &mut Vec<crate::world::ModelSpec>| {
+        if let Some(recipe) = &upd.recipe {
+            let mut spec = crate::world::ModelSpec::new(recipe.clone());
+            if let Some(params) = &upd.params {
+                spec.params = params.clone();
+            }
+            out.push(spec);
+        }
+    };
+    match command {
+        Command::Spawn(spec) => {
+            if let Some(model) = &spec.model {
+                out.push(model.clone());
+            }
+        }
+        Command::Set(_, upd) => push_update(upd, &mut out),
+        Command::Batch(ops) => {
+            for op in ops {
+                match op {
+                    crate::world::Op::Spawn(spec) => {
+                        if let Some(model) = &spec.model {
+                            out.push(model.clone());
+                        }
+                    }
+                    crate::world::Op::Set(_, upd) => push_update(upd, &mut out),
+                    crate::world::Op::Delete(_, _) => {}
+                }
+            }
+        }
+        Command::Anim(call) => {
+            use crate::anim_tools::AnimCall;
+            let src = match call {
+                AnimCall::Get { source, seed, .. } | AnimCall::Set { source, seed, .. } => Some((source.as_str(), *seed)),
+                AnimCall::Check { source: Some(source), seed, .. } | AnimCall::Filmstrip { source: Some(source), seed, .. } => Some((source.as_str(), *seed)),
+                AnimCall::State { .. } | AnimCall::Check { source: None, .. } | AnimCall::Filmstrip { source: None, .. } => None,
+            };
+            if let Some((source, seed)) = src {
+                let mut spec = crate::world::ModelSpec::new(source);
+                spec.seed = seed;
+                out.push(spec);
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 std::thread_local! {
@@ -988,7 +1161,11 @@ impl Tools {
             }
         };
         let entity_check = matches!(&command, Command::Vfx(crate::vfx_tools::VfxCall::Check { subject: crate::vfx_tools::Subject::Entity(_), .. }));
-        let mut out = self.send(session, command);
+        let mut out = if matches!(&command, Command::Review(crate::review_tools::ReviewCall::Decide { .. })) {
+            self.send_review_decide(session, command)
+        } else {
+            self.send(session, command)
+        };
         if entity_check {
             out = crate::vfx_tools::finish_entity_check(out, &self.effects);
         }

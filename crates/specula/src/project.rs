@@ -1094,6 +1094,60 @@ pub fn scan_within(mount: &Mount, budget: usize) -> Scanned {
     out
 }
 
+/// How close to now a file's modification time may be and still not be trusted alone to tell
+/// one write from a second write of identical byte length (see `models::FRESH` and
+/// `docs/design/WORKERS.md`). While fresh (`< 2 s` old), the file is read and compared by hash.
+const FRESH: Duration = Duration::from_secs(2);
+
+fn now() -> SystemTime {
+    #[cfg(test)]
+    if let Some(now) = NOW.get() {
+        return now;
+    }
+    SystemTime::now()
+}
+
+fn old_enough(time: SystemTime, before: SystemTime, after: SystemTime) -> bool {
+    before.duration_since(time).is_ok_and(|d| d > FRESH) || time.duration_since(after).is_ok_and(|d| d > FRESH)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: clock override for `old_enough`, so tests exercise fresh vs settled mtimes with
+    /// zero sleeps.
+    static NOW: std::cell::Cell<Option<SystemTime>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+type IoHook = Arc<dyn Fn(&Path) + Send + Sync>;
+#[cfg(test)]
+static IO_HOOKS: Mutex<Vec<(PathBuf, IoHook)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn io_hook(path: &Path) {
+    let hooks: Vec<IoHook> = IO_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|(r, _)| path.starts_with(r)).map(|(_, f)| Arc::clone(f)).collect();
+    for f in hooks {
+        f(path);
+    }
+}
+
+/// Tests only: observes every `stat` / `read_bytes` under `root` on whichever thread runs it.
+#[cfg(test)]
+pub(crate) fn watch_disk_io(root: &Path, hook: impl Fn(&Path) + Send + Sync + 'static) -> IoWatch {
+    IO_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).push((root.to_owned(), Arc::new(hook)));
+    IoWatch(root.to_owned())
+}
+
+#[cfg(test)]
+pub(crate) struct IoWatch(PathBuf);
+
+#[cfg(test)]
+impl Drop for IoWatch {
+    fn drop(&mut self) {
+        IO_HOOKS.lock().unwrap_or_else(|p| p.into_inner()).retain(|(r, _)| *r != self.0);
+    }
+}
+
 /// What the engine last saw of a file on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -1107,12 +1161,31 @@ impl Stamp {
     fn same_file(&self, meta: (u64, Option<SystemTime>)) -> bool {
         (self.len, self.mtime) == meta
     }
+
+    /// Whether `meta` matches this stamp and its mtime is older than [`FRESH`] (`settled`), so
+    /// two same-size writes within one OS clock tick cannot share it and content reading can be
+    /// skipped. A `hash == 0` sentinel (written by [`Disk::back_up_and_release`] for a backed-up
+    /// unreadable file about to be overwritten) is trusted at once while `(len, mtime)` matches.
+    fn trusted_same(&self, meta: (u64, Option<SystemTime>), settled: bool) -> bool {
+        self.same_file(meta) && (self.hash == 0 || (settled && self.mtime.is_some()))
+    }
 }
 
 /// Size and modification time of a regular file (links and folders are `None`).
 fn stat(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    #[cfg(test)]
+    io_hook(path);
     let m = std::fs::symlink_metadata(path).ok()?;
     m.file_type().is_file().then(|| (m.len(), m.modified().ok()))
+}
+
+/// [`stat`] together with whether the modification time is older than [`FRESH`] (`settled`).
+fn stat_checked(path: &Path) -> Option<(Meta, bool)> {
+    let before = now();
+    let meta = stat(path)?;
+    let after = now();
+    let settled = meta.1.is_some_and(|t| old_enough(t, before, after));
+    Some((meta, settled))
 }
 
 /// Reads a mirrored file: at most [`MAX_FILE_BYTES`], UTF-8 (a byte-order mark is kept: it is
@@ -1544,16 +1617,17 @@ impl SyncPlan {
                 continue;
             };
             let disk = mount.disk_path(&rel);
-            // What changed on disk since it was last synced (Disk::refresh's rule).
+            // What changed on disk since it was last synced (Disk::refresh's rule: fresh mtimes
+            // `< FRESH` are read and compared by hash so same-tick same-size overwrites show up).
             let known = shared.stamps.lock().unwrap_or_else(|p| p.into_inner()).get(&path).copied();
-            let event = match (kind_for(mount.kind, &rel), stat(&disk), known) {
+            let event = match (kind_for(mount.kind, &rel), stat_checked(&disk), known) {
                 (None, _, _) | (_, None, None) => None,
                 (Some(_), None, Some(_)) => Some(Event::Removed { path: path.clone() }),
-                (Some(_), Some(meta), Some(s)) if s.same_file(meta) => None,
-                (Some(kind), Some(meta), _) => match read_entry(&disk, kind, content) {
+                (Some(_), Some((meta, settled)), Some(s)) if s.trusted_same(meta, settled) => None,
+                (Some(kind), Some((meta, _)), _) => match read_entry(&disk, kind, content) {
                     Ok((text, st)) if Some(st.hash) != known.map(|s| s.hash) => Some(Event::Changed { path: path.clone(), kind, text, stamp: st }),
                     Ok((_, st)) => {
-                        // Touched, same text: remember the new time; readable again, so not held.
+                        // Touched (or fresh with identical content): remember the time; readable again.
                         readable.push(path.clone());
                         stamp(&path, st);
                         None
@@ -1699,11 +1773,100 @@ pub struct Mounting {
     pub stop: Arc<AtomicBool>,
 }
 
+/// One path scheduled for an off-engine-thread disk refresh ([`Disk::refresh_plan`]).
+struct RefreshItem {
+    path: String,
+    disk: PathBuf,
+    kind: FileKind,
+    known: Option<Stamp>,
+    held: bool,
+}
+
+/// Pure in-memory plan of mounted paths to stat/read off the engine thread ([`Disk::refresh_plan`]).
+/// Execute on the caller's thread via [`RefreshPlan::execute`], then apply on the engine thread
+/// via `Engine::project_refresh_apply` (which calls [`Disk::refresh_apply`]).
+#[derive(Default)]
+pub struct RefreshPlan {
+    items: Vec<RefreshItem>,
+    content: Option<Arc<crate::blobs::ContentStore>>,
+}
+
+impl RefreshPlan {
+    /// Whether there are no mounted paths to inspect on disk.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Runs stat, read and fresh-mtime (`< 2 s`) content-hash comparison on the caller's thread.
+    pub fn execute(&self) -> RefreshDone {
+        let mut items = Vec::new();
+        for item in &self.items {
+            match (stat_checked(&item.disk), item.known) {
+                (None, Some(_)) => {
+                    items.push((item.path.clone(), item.known, RefreshOutcome::Event(Event::Removed { path: item.path.clone() })));
+                }
+                (None, None) => {}
+                (Some((meta, settled)), Some(s)) if s.trusted_same(meta, settled) => {}
+                (Some((meta, _)), _) => match read_entry(&item.disk, item.kind, self.content.as_deref()) {
+                    Ok((text, stamp)) if Some(stamp.hash) != item.known.map(|s| s.hash) => {
+                        items.push((item.path.clone(), item.known, RefreshOutcome::Event(Event::Changed { path: item.path.clone(), kind: item.kind, text, stamp })));
+                    }
+                    Ok((_, stamp)) => {
+                        if item.held || item.known != Some(stamp) {
+                            items.push((item.path.clone(), item.known, RefreshOutcome::Touched(stamp)));
+                        }
+                    }
+                    Err(why) => {
+                        items.push((item.path.clone(), item.known, RefreshOutcome::Event(Event::Unreadable { path: item.path.clone(), len: meta.0, mtime: meta.1, why })));
+                    }
+                },
+            }
+        }
+        RefreshDone { items }
+    }
+}
+
+enum RefreshOutcome {
+    Event(Event),
+    Touched(Stamp),
+}
+
+/// Result of [`RefreshPlan::execute`], ready for [`Disk::refresh_apply`] on the engine thread.
+#[derive(Default)]
+pub struct RefreshDone {
+    items: Vec<(String, Option<Stamp>, RefreshOutcome)>,
+}
+
+impl std::fmt::Debug for RefreshDone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshDone").field("items", &self.items.len()).finish()
+    }
+}
+
+impl RefreshDone {
+    /// Whether any file changed, became unreadable, was removed or had its stamp/held state move.
+    pub fn has_changes(&self) -> bool {
+        !self.items.is_empty()
+    }
+
+    /// Combines another refresh result into this one (e.g. multiple submissions in one call).
+    pub fn extend(&mut self, other: RefreshDone) {
+        self.items.extend(other.items);
+    }
+}
+
+/// What the watcher last reported for a path: its `(len, mtime)` and, when readable, its hash.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sent {
+    meta: Meta,
+    hash: Option<u64>,
+}
+
 /// What the watcher remembers from one round to the next.
 #[derive(Default)]
 struct WatchState {
     /// Path → what was reported of it last.
-    sent: BTreeMap<String, Meta>,
+    sent: BTreeMap<String, Sent>,
     /// What was last told of each mount's files the store cannot mirror.
     told: BTreeMap<String, (Tally, bool, Vec<&'static str>)>,
 }
@@ -2178,28 +2341,56 @@ impl Disk {
         self.capped.values().flatten().copied().collect()
     }
 
-    /// What changed on disk at `path` since it was last synced, as the event to import (`None`:
-    /// nothing, or `path` isn't mounted).
-    pub fn refresh(&mut self, path: &str) -> Option<Event> {
-        let (mount, rel) = self.locate(path)?;
-        let kind = kind_for(mount.kind, &rel)?;
-        let disk = mount.disk_path(&rel);
-        let known = self.stamp_of(path);
-        match (stat(&disk), known) {
-            (None, Some(_)) => Some(Event::Removed { path: path.to_owned() }),
-            (None, None) => None,
-            (Some(meta), Some(s)) if s.same_file(meta) => None,
-            (Some(meta), _) => match read_entry(&disk, kind, self.content().map(|c| &**c)) {
-                Ok((text, stamp)) if Some(stamp.hash) != known.map(|s| s.hash) => Some(Event::Changed { path: path.to_owned(), kind, text, stamp }),
-                Ok((_, stamp)) => {
-                    // Touched, same text: remember the new time; readable again, so not held.
-                    self.held.remove(path);
-                    self.stamp(path, stamp);
-                    None
-                }
-                Err(why) => Some(Event::Unreadable { path: path.to_owned(), len: meta.0, mtime: meta.1, why }),
-            },
+    /// Pure in-memory mount & stamp lookup for `paths` (zero disk I/O): run
+    /// [`RefreshPlan::execute`] on the caller's thread, then apply with [`Disk::refresh_apply`]
+    /// (or `Engine::project_refresh_apply`).
+    pub fn refresh_plan(&self, paths: &[&str]) -> RefreshPlan {
+        let mut items = Vec::with_capacity(paths.len());
+        let mut seen = BTreeSet::new();
+        for &path in paths {
+            if !seen.insert(path) {
+                continue;
+            }
+            let Some((mount, rel)) = self.locate(path) else { continue };
+            let Some(kind) = kind_for(mount.kind, &rel) else { continue };
+            items.push(RefreshItem {
+                path: path.to_owned(),
+                disk: mount.disk_path(&rel),
+                kind,
+                known: self.stamp_of(path),
+                held: self.held.contains_key(path),
+            });
         }
+        RefreshPlan { items, content: self.content().cloned() }
+    }
+
+    /// Applies [`RefreshPlan::execute`] on the engine thread (zero disk I/O): updates stamps and
+    /// releases `held` for touched-same-text files whose stamp still matches what was planned, and
+    /// returns changed/removed/unreadable events for import.
+    pub fn refresh_apply(&mut self, done: RefreshDone) -> Vec<Event> {
+        let mut events = Vec::new();
+        for (path, planned, outcome) in done.items {
+            if self.stamp_of(&path) != planned {
+                continue;
+            }
+            match outcome {
+                RefreshOutcome::Event(ev) => events.push(ev),
+                RefreshOutcome::Touched(stamp) => {
+                    self.held.remove(&path);
+                    self.stamp(&path, stamp);
+                }
+            }
+        }
+        events
+    }
+
+    /// What changed on disk at `path` since it was last synced, as the event to import (`None`:
+    /// nothing, or `path` isn't mounted). Runs plan + execute + apply together (for tests and
+    /// direct engine-side fallbacks); caller-thread tools use [`Disk::refresh_plan`] +
+    /// [`RefreshPlan::execute`] off the engine thread.
+    pub fn refresh(&mut self, path: &str) -> Option<Event> {
+        let done = self.refresh_plan(&[path]).execute();
+        self.refresh_apply(done).into_iter().next()
     }
 
     /// Whether `event` still describes the disk (a newer write may have overtaken it).
@@ -2349,23 +2540,51 @@ fn watch_round(shared: &Shared, tx: &Sender<Event>, st: &mut WatchState, walk: b
         let refused = shared.refused.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut check = |path: String, kind: FileKind, disk: PathBuf, stamp: Option<Stamp>| -> bool {
-            let meta = stat(&disk);
-            match (meta, stamp) {
+            let max_bytes = if kind.is_binary() { crate::blobs::MAX_BLOB_BYTES } else { MAX_FILE_BYTES as u64 };
+            match (stat_checked(&disk), stamp) {
                 (None, Some(_)) => {
-                    if sent.get(&path) != Some(&(u64::MAX, None)) {
-                        sent.insert(path.clone(), (u64::MAX, None));
+                    if sent.get(&path).map(|x| x.meta) != Some((u64::MAX, None)) {
+                        sent.insert(path.clone(), Sent { meta: (u64::MAX, None), hash: None });
                         return tx.send(Event::Removed { path }).is_ok();
                     }
                 }
-                (Some(m), s) if s.is_none_or(|s| !s.same_file(m)) && sent.get(&path) != Some(&m) && (s.is_some() || refused.get(&path) != Some(&m)) => {
-                    sent.insert(path.clone(), m);
+                (Some((m, settled)), s) => {
+                    if s.is_some_and(|s| s.trusted_same(m, settled)) {
+                        return true;
+                    }
+                    if settled && sent.get(&path).is_some_and(|x| x.meta == m) {
+                        return true;
+                    }
+                    if s.is_none() && refused.get(&path) == Some(&m) && (settled || m.0 > max_bytes) {
+                        return true;
+                    }
                     match read_entry(&disk, kind, shared.content.get().map(|c| &**c)) {
-                        // Same text as synced still goes in: the engine stamps the new time, and a
-                        // file held as unreadable is released once the disk is readable again.
-                        Ok((text, st)) => return tx.send(Event::Changed { path, kind, text, stamp: st }).is_ok(),
-                        // Mirrored files that turn unreadable are held; new ones are counted.
-                        Err(why) if s.is_some() => return tx.send(Event::Unreadable { path, len: m.0, mtime: m.1, why }).is_ok(),
-                        Err(_) => return tx.send(Event::Unmirrored { path, kind, len: m.0, mtime: m.1 }).is_ok(),
+                        Ok((text, st)) => {
+                            let was_unreadable = sent.get(&path).is_some_and(|x| x.hash.is_none());
+                            // When we only read because `mtime` is fresh (`< 2 s`), skip unchanged bytes.
+                            if s.is_some_and(|s| s.same_file(m) && s.hash == st.hash) && !was_unreadable {
+                                return true;
+                            }
+                            let now_sent = Sent { meta: m, hash: Some(st.hash) };
+                            if sent.get(&path) == Some(&now_sent) {
+                                return true;
+                            }
+                            sent.insert(path.clone(), now_sent);
+                            // Same text as synced with a moved mtime still goes in: the engine stamps
+                            // the new time, and a file held as unreadable is released once readable again.
+                            return tx.send(Event::Changed { path, kind, text, stamp: st }).is_ok();
+                        }
+                        Err(why) => {
+                            let now_sent = Sent { meta: m, hash: None };
+                            if sent.get(&path) == Some(&now_sent) {
+                                return true;
+                            }
+                            sent.insert(path.clone(), now_sent);
+                            if s.is_some() {
+                                return tx.send(Event::Unreadable { path, len: m.0, mtime: m.1, why }).is_ok();
+                            }
+                            return tx.send(Event::Unmirrored { path, kind, len: m.0, mtime: m.1 }).is_ok();
+                        }
                     }
                 }
                 _ => {}
@@ -2413,7 +2632,7 @@ fn watch_round(shared: &Shared, tx: &Sender<Event>, st: &mut WatchState, walk: b
                 }
             }
             if whole {
-                let mut gone: Vec<String> = sent.iter().filter(|(p, m)| m.0 != u64::MAX && !stamps.contains_key(*p) && !found.contains(*p)).map(|(p, _)| p.clone()).collect();
+                let mut gone: Vec<String> = sent.iter().filter(|(p, x)| x.meta.0 != u64::MAX && !stamps.contains_key(*p) && !found.contains(*p)).map(|(p, _)| p.clone()).collect();
                 gone.extend(refused.keys().filter(|p| !stamps.contains_key(*p) && !found.contains(*p) && !sent.contains_key(*p)).cloned());
                 for path in gone {
                     sent.remove(&path);
@@ -2424,7 +2643,10 @@ fn watch_round(shared: &Shared, tx: &Sender<Event>, st: &mut WatchState, walk: b
             }
         }
         // Forget what was reported once the main thread caught up.
-        sent.retain(|p, m| stamps.get(p).is_none_or(|s| !s.same_file(*m)) && (m.0 != u64::MAX || stamps.contains_key(p)));
+        sent.retain(|p, x| {
+            let caught_up = stamps.get(p).is_some_and(|s| s.same_file(x.meta) && x.hash.is_some_and(|h| s.hash == h));
+            !caught_up && (x.meta.0 != u64::MAX || stamps.contains_key(p))
+        });
     }
     true
 }
@@ -3524,5 +3746,102 @@ mod tests {
         assert!(store.contains_key("notes/renamed.md") && !store.contains_key("notes/n3.md"), "{:?}", store.keys().collect::<Vec<_>>());
         assert!(disk.unlisted_tally().is_empty(), "{:?}", disk.unlisted_tally());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Follow-up #3 (ROADMAP.md:890) & #4 (ROADMAP.md:903): two same-size overwrites within one
+    /// OS clock tick (identical length and identical mtime while `< 2 s` fresh) are detected
+    /// immediately by both the watcher (`watch_now`) and the split `refresh_plan` / `execute` /
+    /// `refresh_apply` pipeline — with zero `thread::sleep`, and zero disk I/O during
+    /// `refresh_plan` and `refresh_apply`.
+    #[test]
+    fn same_tick_same_size_overwrite_detected_by_watcher_and_refresh() {
+        let root = scratch("same_tick_same_size");
+        let file = root.join("ui/hud.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let v1 = r#"{"title":"aaaa"}"#;
+        let v2 = r#"{"title":"bbbb"}"#;
+        let v3 = r#"{"title":"cccc"}"#;
+        assert_eq!(v1.len(), v2.len());
+        assert_eq!(v2.len(), v3.len());
+        std::fs::write(&file, v1).unwrap();
+        let fixed_mtime = std::fs::symlink_metadata(&file).unwrap().modified().unwrap();
+
+        let mut disk = Disk::default();
+        disk.watch_by_hand();
+        let found = disk.mount(Mount { name: ASSETS.into(), root: root.clone(), kind: MountKind::Assets }, &BTreeMap::new());
+        let mut store = BTreeMap::new();
+        let imp = disk.import(&store, |_| 0, found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect());
+        apply(&mut disk, &mut store, imp);
+        let path = "assets/ui/hud.json";
+        assert_eq!(&*store[path].text, v1);
+
+        // 1. Overwrite with identical byte length and exact same mtime -> watcher detects it immediately.
+        std::fs::write(&file, v2).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(fixed_mtime).unwrap();
+        disk.watch_now();
+        let evs = disk.drain();
+        assert_eq!(evs.len(), 1, "watcher must detect same-tick same-size overwrite immediately");
+        match &evs[0] {
+            Event::Changed { text, .. } => assert_eq!(&**text, v2),
+            other => panic!("expected Changed, got {other:?}"),
+        }
+        let imp = disk.import(&store, |p| store.get(p).map_or(0, |f| f.version), evs);
+        apply(&mut disk, &mut store, imp);
+        assert_eq!(&*store[path].text, v2);
+
+        // Unchanged fresh file emits zero spurious watcher events.
+        disk.watch_now();
+        assert!(disk.drain().is_empty(), "unchanged fresh file must not emit spurious events");
+
+        // 2. Overwrite again with identical byte length and exact same mtime -> split refresh detects it,
+        //    with ZERO disk I/O in `refresh_plan` and `refresh_apply` (all I/O happens in `execute`).
+        std::fs::write(&file, v3).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(fixed_mtime).unwrap();
+        let io_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = Arc::clone(&io_hits);
+        let _watch = watch_disk_io(&root, move |_| {
+            hits.fetch_add(1, Ordering::Relaxed);
+        });
+        let plan = disk.refresh_plan(&[path]);
+        assert_eq!(io_hits.load(Ordering::Relaxed), 0, "refresh_plan must perform zero disk I/O");
+        let done = plan.execute();
+        assert!(io_hits.load(Ordering::Relaxed) > 0, "RefreshPlan::execute performs the disk I/O");
+        assert!(done.has_changes(), "RefreshPlan::execute must detect same-tick same-size overwrite");
+        io_hits.store(0, Ordering::Relaxed);
+        let events = disk.refresh_apply(done);
+        assert_eq!(io_hits.load(Ordering::Relaxed), 0, "refresh_apply must perform zero disk I/O");
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::Changed { text, .. } => assert_eq!(&**text, v3),
+            other => panic!("expected Changed, got {other:?}"),
+        }
+        let imp = disk.import_with(&store, |p| store.get(p).map_or(0, |f| f.version), events, false);
+        apply(&mut disk, &mut store, imp);
+        assert_eq!(&*store[path].text, v3);
+
+        // 3. Stale `RefreshDone` is ignored if the stamp moved between `refresh_plan` and `refresh_apply`.
+        let stale_plan = disk.refresh_plan(&[path]);
+        std::fs::write(&file, v1).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(fixed_mtime).unwrap();
+        let stale_done = stale_plan.execute();
+        // Simulate another commit advancing the stored stamp before `refresh_apply` runs.
+        disk.stamp(path, Stamp { len: v2.len() as u64, mtime: Some(fixed_mtime), hash: text_hash(v2) });
+        assert!(disk.refresh_apply(stale_done).is_empty(), "stale RefreshDone must be ignored when stamp moved");
+
+        // 4. Once mtime is >= 2 s old and unchanged, fast (len, mtime) skips content reads.
+        struct ResetNow;
+        impl Drop for ResetNow {
+            fn drop(&mut self) {
+                NOW.set(None);
+            }
+        }
+        let _reset = ResetNow;
+        disk.stamp(path, Stamp { len: v1.len() as u64, mtime: Some(fixed_mtime), hash: text_hash(v1) });
+        NOW.set(Some(fixed_mtime + Duration::from_secs(10)));
+        let settled_done = disk.refresh_plan(&[path]).execute();
+        assert!(!settled_done.has_changes(), "settled unchanged file needs no import");
+        disk.watch_now();
+        assert!(disk.drain().is_empty(), "settled unchanged file emits no watcher event");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

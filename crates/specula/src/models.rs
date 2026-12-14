@@ -293,6 +293,7 @@ struct Folder {
     mtime: Option<SystemTime>,
 }
 
+#[derive(Clone)]
 struct StyleFile {
     parsed: Result<Arc<Style>, RecipeError>,
     mtime: Option<SystemTime>,
@@ -918,7 +919,7 @@ pub fn asset_streams(root: &Path) -> (bool, bool) {
                 *found = (true, true);
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "json") && e.metadata().is_ok_and(|m| m.len() < 1 << 20) {
                 // A recipe with procedural textures draws textured.
-                if std::fs::read_to_string(&path).is_ok_and(|t| t.contains("\"textures\"")) {
+                if read_text_file(&path).is_ok_and(|t| t.contains("\"textures\"")) {
                     found.1 = true;
                 }
             }
@@ -933,11 +934,26 @@ pub fn asset_streams(root: &Path) -> (bool, bool) {
 }
 
 /// What a glTF source's key was made from (checked again by [`Library::poll`]).
+#[derive(Clone)]
 struct GltfInfo {
     path: PathBuf,
+    /// Modification time once proven older than [`FRESH`] (`None` while fresh or unavailable:
+    /// compared by bounded streaming content hash until the time settles).
     mtime: Option<SystemTime>,
+    /// Raw modification time seen at the last stat (checked by [`Library::base_source`]).
+    raw_mtime: Option<SystemTime>,
     len: u64,
+    /// Bounded streaming hash of the file's bytes when read while fresh (or without mtime).
+    bytes_hash: Option<u64>,
     content: u64,
+}
+
+/// Active caller-thread preparation pin for one model source (`SharedLibrary::prepare_specs`).
+/// Keeps freshly prepared folders, recipes, glTF info and errors alive across a concurrent
+/// `collect_garbage` while the caller's command is on its way to the engine thread.
+struct PreparedPin {
+    count: usize,
+    error: Option<WorldError>,
 }
 
 /// Recipe files, styles, builds and handles (see the module docs).
@@ -1003,6 +1019,8 @@ pub struct Library {
     anim_overlays: RefCell<BTreeMap<u64, AnimOverlay>>,
     /// The anim sets graph writes settle against (see [`Library::write_set`]).
     writes: WriteSets,
+    /// Sources currently pinned by in-flight caller-thread preparations (`SharedLibrary::prepare_specs`).
+    prepared_pins: BTreeMap<String, PreparedPin>,
 }
 
 /// Most anim sets kept for graph writes, bases and overlays together (rebuilt when needed again:
@@ -1102,8 +1120,20 @@ struct AnimOverlay {
     problems: Vec<String>,
 }
 
+fn symlink_meta(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    disk_hook(path);
+    std::fs::symlink_metadata(path)
+}
+
+fn read_text_file(path: &Path) -> std::io::Result<String> {
+    #[cfg(test)]
+    disk_hook(path);
+    std::fs::read_to_string(path)
+}
+
 fn mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok()
+    symlink_meta(path).and_then(|m| m.modified()).ok()
 }
 
 /// How close to now a file's time may be and still not be taken as telling this read of it from
@@ -1151,7 +1181,7 @@ thread_local! {
 
 /// A regular file (not a link, not a folder).
 fn is_regular(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+    symlink_meta(path).is_ok_and(|m| m.file_type().is_file())
 }
 
 fn not_found(spec: &ModelSpec, root: &Path) -> WorldError {
@@ -1212,6 +1242,7 @@ impl Library {
             anim_assets: Arc::new(crate::anim::Assets::new()),
             anim_overlays: RefCell::new(BTreeMap::new()),
             writes: WriteSets::default(),
+            prepared_pins: BTreeMap::new(),
         }
     }
 
@@ -1314,8 +1345,8 @@ impl Library {
     fn base_source(&self, spec: &ModelSpec, key: &BuildKey) -> Result<(u64, BaseSource), String> {
         if is_gltf_path(&spec.recipe) {
             let g = self.gltfs.get(&spec.recipe).filter(|g| g.content == key.0).ok_or("the glTF file changed")?;
-            let meta = std::fs::symlink_metadata(&g.path).map_err(|e| e.to_string())?;
-            if meta.len() != g.len || meta.modified().ok() != g.mtime {
+            let meta = symlink_meta(&g.path).map_err(|e| e.to_string())?;
+            if meta.len() != g.len || meta.modified().ok() != g.raw_mtime {
                 return Err("the glTF file changed since the library last looked at it: it takes effect at the next poll".into());
             }
             return Ok((g.content, BaseSource::Gltf(g.path.clone())));
@@ -1522,8 +1553,21 @@ impl Library {
         spec.check()?;
         let folder = Path::new(&spec.recipe).parent().unwrap_or(Path::new("")).to_owned();
         self.refresh_folder(&folder);
-        // A glTF source is looked at afresh (its size and time).
-        self.forget_gltf(&spec.recipe);
+        // A glTF source is looked at afresh (reusing cached content if settled/unchanged,
+        // stream-hashing when its mtime is `< FRESH` so same-tick same-size overwrites show up).
+        if is_gltf_path(&spec.recipe) {
+            let folder = Path::new(&spec.recipe).parent().unwrap_or(Path::new("")).to_owned();
+            self.check_inside(&folder, spec)?;
+            match gltf_info(&self.root, &spec.recipe, self.gltfs.get(&spec.recipe)) {
+                Some(info) => {
+                    if self.gltfs.get(&spec.recipe).is_none_or(|g| g.content != info.content) {
+                        self.forget_gltf(&spec.recipe);
+                    }
+                    self.gltfs.insert(spec.recipe.clone(), info);
+                }
+                None => self.forget_gltf(&spec.recipe),
+            }
+        }
         // retry: a recipe new on disk is found even when its folder's time didn't move.
         let key = self.key_for(spec, true, true)?;
         Ok(self.request_key(spec, key))
@@ -1566,35 +1610,66 @@ impl Library {
         let rel = Path::new(&spec.recipe);
         let folder = rel.parent().unwrap_or(Path::new("")).to_owned();
         let gltf = is_gltf_path(&spec.recipe);
-        if !gltf {
-            let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let parse = if !gltf {
+            let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
             match self.folders.get(&folder) {
-                None => scan.missing.push(folder),
+                None => scan.missing.push(folder.clone()),
                 Some(cached) => {
                     let mut old = cached.clone();
-                    if !old.files.contains_key(stem) {
+                    if !old.files.contains_key(&stem) {
                         // (No time matches: the folder is read again.)
                         old.mtime = None;
                     }
-                    scan.folders.push((folder, old));
+                    scan.folders.push((folder.clone(), old));
                 }
             }
-        }
+            let mut cached_styles = BTreeMap::new();
+            if let Some(p) = &self.style_override {
+                if let Some(sf) = self.styles.get(p) {
+                    cached_styles.insert(p.clone(), sf.clone());
+                }
+            } else {
+                let mut at = Some(folder.as_path());
+                while let Some(r) = at {
+                    let candidate = self.root.join(r).join(STYLE_FILE);
+                    if let Some(sf) = self.styles.get(&candidate) {
+                        cached_styles.insert(candidate, sf.clone());
+                    }
+                    at = r.parent();
+                }
+            }
+            let known = self.recipes.get(&spec.recipe).map(|r| (Arc::clone(&r.text), r.includes.clone(), Arc::clone(&r.library)));
+            let failed = self.failed.contains_key(&spec.recipe);
+            Some(RecipeParsePlan {
+                spec: spec.clone(),
+                folder,
+                stem,
+                style_override: self.style_override.clone(),
+                cached_styles,
+                known,
+                failed,
+            })
+        } else {
+            None
+        };
         let from_cache = !scan.folders.is_empty();
-        RequestPlan { scan, gltf: gltf.then(|| spec.recipe.clone()), from_cache }
+        let gltf_plan = gltf.then(|| (spec.recipe.clone(), self.gltfs.get(&spec.recipe).cloned()));
+        RequestPlan { scan, gltf: gltf_plan, parse, from_cache }
     }
 
     /// Applies what a request's plan read: its folder (never over a newer read of it, and
-    /// files the store wrote since the plan keep the cache's text), a glTF source's size and
-    /// time. An error when the source leads outside the assets root.
+    /// files the store wrote since the plan keep the cache's text), a glTF source's size, time
+    /// and fresh-mtime hash, and any pre-parsed `RecipeInfo` + `StyleFile` prepared off-lock.
+    /// An error when the source leads outside the assets root.
     ///
     /// `Err(Stale)`: the read was planned from a cached folder that is no longer cached (a
     /// collection dropped it while the disk was read), so it found only what changed, and
     /// nothing here knows the folder now. The request reads again, whole
     /// ([`SharedLibrary::request`]); answering "not found" from it would say of a recipe that is
     /// on the disk that it is not, when a collection ran at the wrong moment (review R2).
-    fn apply_request_read(&mut self, spec: &ModelSpec, read: RequestRead) -> Result<(), ReadError> {
-        let RequestRead { scanned, gltf, from_cache } = read;
+    fn apply_request_read(&mut self, spec: &ModelSpec, read: RequestRead) -> Result<Option<WorldError>, ReadError> {
+        let RequestRead { scanned, gltf, prepared, from_cache } = read;
+        let plan = scanned.seq;
         let folder = Path::new(&spec.recipe).parent().unwrap_or(Path::new(""));
         let outside = scanned.outside.iter().any(|f| f == folder);
         self.apply_folder_scan(scanned);
@@ -1615,32 +1690,91 @@ impl Library {
         if outside {
             return Err(ReadError::Is(outside_assets(spec)));
         }
-        Ok(())
+        let mut prepared_err = None;
+        if let Some(prep) = prepared {
+            if let Some((sp, sf)) = prep.loaded_style {
+                if !self.styles.contains_key(&sp) && !self.notes.get(&sp).is_some_and(|&n| n > plan) {
+                    self.styles.insert(sp, sf);
+                }
+            }
+            let style_noted = self.notes.iter().any(|(p, &n)| n > plan && p.file_name().is_some_and(|f| f == STYLE_FILE));
+            if !self.recipes.contains_key(&spec.recipe) && !style_noted {
+                if let Some(live_folder) = self.folders.get(&prep.folder) {
+                    match prep.info {
+                        Ok(info) => {
+                            let text_matches = live_folder.files.get(&prep.stem).and_then(|f| f.text.as_ref().ok()).is_some_and(|t| **t == *info.text);
+                            let includes_match = info.includes.iter().all(|inc| {
+                                live_folder.files.get(inc).and_then(|f| f.text.as_deref().ok()) == info.library.get(inc).map(String::as_str)
+                            });
+                            let style_matches = self.styles.get(&info.style_path).is_some_and(|s| Some(s.hash) == prep.style_hash);
+                            if text_matches && includes_match && style_matches {
+                                self.recipes.insert(spec.recipe.clone(), info);
+                                self.failed.remove(&spec.recipe);
+                            }
+                        }
+                        Err(e) => {
+                            let same_source = live_folder.files.get(&prep.stem).and_then(|f| f.text.as_ref().ok()) == prep.source_text.as_ref();
+                            if same_source {
+                                if !matches!(e.code, "recipe_not_found" | "recipe_unreadable" | "style_not_found") {
+                                    self.failed.insert(spec.recipe.clone(), e.clone());
+                                }
+                                prepared_err = Some(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(prepared_err)
     }
 
     /// [`Library::request`] with what its plan read from the disk, applied and answered in one
-    /// hold of the lock (no other read lands in between). The folder is not looked at on disk
-    /// here; working out a recipe this library has not seen may look for its style and anim
-    /// set (a few files): for a caller's own thread or a worker, never the engine's.
+    /// hold of the lock (no other read lands in between). Unseen recipes (their style, anim set
+    /// and parse) are prepared off-lock in [`RequestPlan::run`], so this hold only installs the
+    /// pre-parsed info and checks parameters.
     /// `Err(Stale)`: read again (see [`Library::apply_request_read`]).
     pub fn request_read(&mut self, spec: &ModelSpec, read: RequestRead) -> Result<BuildRequest, ReadError> {
         spec.check()?;
-        self.apply_request_read(spec, read)?;
+        let _ = self.apply_request_read(spec, read)?;
         let key = self.key_for(spec, false, false)?;
         Ok(self.request_key(spec, key))
     }
 
-    /// A build request of a source the library **knows** (an entity uses it, or a request
-    /// worked it out), without the disk: for the engine thread. `None`: not known; the caller
-    /// asks the old way ([`Library::request`]), which reads the disk.
+    /// Whether `spec` needs a caller-thread preparation pass before reaching the engine thread
+    /// (`SharedLibrary::prepare_specs`). Already-cached, verified sources skip all disk I/O.
+    fn needs_prepare(&self, spec: &ModelSpec) -> bool {
+        let verify = self.by_spec.get(&spec.key()).and_then(|&h| self.handles[h as usize].as_ref()).is_some_and(|s| s.verify);
+        if verify {
+            return true;
+        }
+        if is_gltf_path(&spec.recipe) {
+            return !self.gltfs.contains_key(&spec.recipe);
+        }
+        let folder = Path::new(&spec.recipe).parent().unwrap_or(Path::new(""));
+        !self.folders.contains_key(folder) || (!self.recipes.contains_key(&spec.recipe) && !self.failed.contains_key(&spec.recipe))
+    }
+
+    /// A build request of a source the library **knows** (an entity uses it, a request or
+    /// caller-thread `prepare_specs` worked it out), without the disk: for the engine thread.
+    /// `None`: not known and not caller-prepared; the caller asks the old way
+    /// ([`Library::request`]), which reads the disk.
     pub fn request_known(&mut self, spec: &ModelSpec) -> Option<Result<BuildRequest, WorldError>> {
         if let Err(e) = spec.check() {
             return Some(Err(e));
         }
-        if !self.known(&spec.recipe) {
-            return None;
+        if self.known(&spec.recipe) {
+            return Some(self.key_for(spec, false, false).map(|key| self.request_key(spec, key)));
         }
-        Some(self.key_for(spec, false, false).map(|key| self.request_key(spec, key)))
+        if let Some(e) = self.failed.get(&spec.recipe) {
+            return Some(Err(e.clone()));
+        }
+        if let Some(pin) = self.prepared_pins.get(&spec.recipe) {
+            if let Some(e) = &pin.error {
+                return Some(Err(e.clone()));
+            }
+            return Some(self.key_for(spec, false, false).map(|key| self.request_key(spec, key)));
+        }
+        None
     }
 
     /// The texts `spec` would build from now: its recipe, the recipes it includes and its style
@@ -1658,7 +1792,7 @@ impl Library {
     /// [`Library::current_texts`] with what its plan read from the disk ([`Library::request_plan`]).
     pub fn current_texts_read(&mut self, spec: &ModelSpec, read: RequestRead) -> Result<RecipeTexts, ReadError> {
         spec.check()?;
-        self.apply_request_read(spec, read)?;
+        let _ = self.apply_request_read(spec, read)?;
         Ok(self.texts_for(spec, false)?)
     }
 
@@ -1816,6 +1950,11 @@ impl Library {
         if is_gltf_path(&spec.recipe) {
             return self.gltf_key(spec, disk);
         }
+        if !self.recipes.contains_key(&spec.recipe) {
+            if let Some(e) = self.prepared_pins.get(&spec.recipe).and_then(|p| p.error.as_ref()) {
+                return Err(e.clone());
+            }
+        }
         let rel = Path::new(&spec.recipe);
         let folder = rel.parent().unwrap_or(Path::new("")).to_owned();
         let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
@@ -1877,13 +2016,16 @@ impl Library {
         if let Some(g) = self.gltfs.get(&spec.recipe) {
             return Ok((g.content, String::new(), None));
         }
+        if let Some(e) = self.prepared_pins.get(&spec.recipe).and_then(|p| p.error.as_ref()) {
+            return Err(e.clone());
+        }
         if !disk {
             return Err(not_found(spec, &self.root));
         }
         let rel = Path::new(&spec.recipe);
         let folder = rel.parent().unwrap_or(Path::new("")).to_owned();
         self.check_inside(&folder, spec)?;
-        let info = gltf_info(&self.root, &spec.recipe).ok_or_else(|| not_found(spec, &self.root))?;
+        let info = gltf_info(&self.root, &spec.recipe, None).ok_or_else(|| not_found(spec, &self.root))?;
         let content = info.content;
         self.gltfs.insert(spec.recipe.clone(), info);
         Ok((content, String::new(), None))
@@ -1894,114 +2036,14 @@ impl Library {
         self.recipes.contains_key(recipe) || self.gltfs.contains_key(recipe)
     }
 
-    /// Where a recipe's anim set lives: `anims/<stem>.json` beside the recipe's folder (or inside
-    /// it, for a recipe at the assets root).
-    fn anims_path(&self, folder: &Path, stem: &str) -> PathBuf {
-        self.root.join(folder.parent().unwrap_or(Path::new(""))).join("anims").join(format!("{stem}.json"))
-    }
-
     /// Reads, parses and hashes a recipe with its transitive includes and style.
     fn recipe_info(&mut self, recipe: &str, folder: &Path, stem: &str, spec: &ModelSpec) -> Result<RecipeInfo, WorldError> {
         let files = &self.folders[folder].files;
-        let text = match files.get(stem).map(|f| &f.text) {
-            Some(Ok(t)) => Arc::clone(t),
-            Some(Err(e)) => {
-                return Err(WorldError::new("recipe_unreadable", format!("{recipe}: {e}")).with("field", "recipe").with("recipe", recipe))
-            }
-            None => return Err(not_found(spec, &self.root)),
-        };
-        let style_path = self.style_path(folder).ok_or_else(|| {
-            WorldError::new(
-                "style_not_found",
-                format!(
-                    "no {STYLE_FILE} next to {recipe} or above it inside the assets root {}; write assets/{STYLE_FILE} (minimal: {MINIMAL_STYLE_HINT}) or start the engine with --style",
-                    self.root.display()
-                ),
-            )
-            .with("field", "recipe")
-            .with("recipe", recipe)
-        })?;
-        let (style, style_hash) = self.style(&style_path, recipe)?;
-        // A kind is checked by writing its mean in this style (its base read from the folder),
-        // and parsed as the recipe that writes; its base is its one include.
-        let kind = crate::exemplar_tools::is_kind(stem);
-        let parsed = if kind {
-            let files = &self.folders[folder].files;
-            let base = |b: &str| files.get(&format!("{b}.kind")).and_then(|f| f.text.as_ref().ok()).map(|t| t.to_string());
-            let mean = crate::exemplar_tools::check_kind(&text, &base, &style, recipe).map_err(|e| recipe_error(recipe, &e))?;
-            Recipe::parse(&mean, &style).map_err(|e| recipe_error(recipe, &e))?
-        } else {
-            Recipe::parse(&text, &style).map_err(|e| recipe_error(recipe, &e))?
-        };
-        // The files it includes, transitively; a missing one is left for the build to report.
-        let files = &self.folders[folder].files;
-        let mut library = BTreeMap::new();
-        let mut includes = BTreeSet::new();
-        if kind {
-            if let Some(b) = specula_exemplaria::Kind::parse(&text).ok().and_then(|k| k.base) {
-                let stem = format!("{b}.kind");
-                if let Some(Ok(t)) = files.get(&stem).map(|f| &f.text) {
-                    library.insert(stem.clone(), t.to_string());
-                }
-                includes.insert(stem);
-            }
+        let prepared = parse_recipe_info(&self.root, self.style_override.as_deref(), recipe, folder, stem, spec, files, &self.styles);
+        if let Some((path, file)) = prepared.loaded_style {
+            self.styles.entry(path).or_insert(file);
         }
-        let mut todo = parsed.includes();
-        while let Some(name) = todo.pop() {
-            if !includes.insert(name.clone()) || library.contains_key(&name) {
-                continue;
-            }
-            let Some(Ok(t)) = files.get(&name).map(|f| &f.text) else { continue };
-            if crate::exemplar_tools::is_kind(&name) {
-                // A kind a scatter item names: its base comes with it.
-                todo.extend(specula_exemplaria::Kind::parse(t).ok().and_then(|k| k.base).map(|b| format!("{b}.kind")));
-            } else if let Ok(inner) = Recipe::parse(t, &style) {
-                todo.extend(inner.includes());
-            }
-            library.insert(name, t.to_string());
-        }
-        let mut h = StableHasher::with_seed(0x6d6f_6465_6c00_0001);
-        h.write_str(&text);
-        h.write_u64(library.len() as u64);
-        for (name, t) in &library {
-            h.write_str(name);
-            h.write_str(t);
-        }
-        h.write_u64(style_hash);
-        // A rig's anim set is part of the build (generated clips depend on the skeleton).
-        let anims_path = self.anims_path(folder, stem);
-        let (_, anims_mtime) = stamp_of(&anims_path);
-        // (A kind writes its own clips: no anims file is read for it.)
-        let anims = (!kind && is_regular(&anims_path))
-            .then(|| std::fs::read_to_string(&anims_path).ok())
-            .flatten()
-            .map(|t| (Arc::<str>::from(t), anims_path.clone()));
-        match &anims {
-            Some((t, _)) => {
-                h.write_str("anims");
-                h.write_str(t);
-            }
-            None => h.write_u8(0),
-        }
-        if kind {
-            h.write_str("kind");
-        }
-        let heavy = procedural(&text) || library.values().any(|t| procedural(t));
-        Ok(RecipeInfo {
-            folder: folder.to_owned(),
-            content: h.finish(),
-            heavy,
-            text,
-            library: Arc::new(library),
-            includes,
-            style,
-            style_path,
-            recipe: parsed,
-            anims_path,
-            anims_mtime,
-            anims: anims.map(|(t, _)| t),
-            kind,
-        })
+        prepared.info
     }
 
     /// Refuses a folder that leads outside the assets root (through a link, say).
@@ -2081,37 +2123,6 @@ impl Library {
         changed
     }
 
-    /// `--style`, or the nearest `style.json` from the recipe's folder up to the root.
-    fn style_path(&self, folder_rel: &Path) -> Option<PathBuf> {
-        if let Some(p) = &self.style_override {
-            return Some(p.clone());
-        }
-        let mut at = Some(folder_rel);
-        while let Some(rel) = at {
-            let candidate = self.root.join(rel).join(STYLE_FILE);
-            if is_regular(&candidate) {
-                return Some(candidate);
-            }
-            at = rel.parent();
-        }
-        None
-    }
-
-    fn style(&mut self, path: &Path, recipe: &str) -> Result<(Arc<Style>, u64), WorldError> {
-        if !self.styles.contains_key(path) {
-            let file = read_style(path);
-            self.styles.insert(path.to_owned(), file);
-        }
-        let s = &self.styles[path];
-        match &s.parsed {
-            Ok(style) => Ok((Arc::clone(style), s.hash)),
-            Err(e) => Err(WorldError::new("style_invalid", format!("{} (style for {recipe}): {e}", path.display()))
-                .with("field", "recipe")
-                .with("style", path.display().to_string())
-                .with("recipe_error", e.to_json())),
-        }
-    }
-
     /// Re-reads changed recipe folders and styles (at most once per [`POLL_EVERY`] unless
     /// `force`) and re-keys the handles whose recipe content changed: an unchanged key is left
     /// alone, a cached one is taken at once, anything else is queued. `None` when nothing was
@@ -2168,7 +2179,12 @@ impl Library {
         for r in self.recipes.values() {
             *anims.entry(r.anims_path.clone()).or_default() |= r.anims_mtime.is_none();
         }
-        let gltfs: BTreeSet<PathBuf> = self.gltfs.values().map(|g| g.path.clone()).collect();
+        // Each glTF file, and whether its cached time is still fresh (`mtime.is_none()`):
+        // fresh ones are stream-hashed on the scan worker to catch same-tick same-size overwrites.
+        let mut gltfs: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for g in self.gltfs.values() {
+            *gltfs.entry(g.path.clone()).or_default() |= g.mtime.is_none();
+        }
         let styles = self.styles.iter().map(|(p, s)| (p.clone(), s.mtime)).collect();
         // Folders handles need that weren't there (removed, or not made yet): back now?
         let missing: BTreeSet<PathBuf> = self
@@ -2263,7 +2279,28 @@ impl Library {
                 }
             }
         });
-        self.gltfs.retain(|_, g| scanned.gltfs.get(&g.path).is_none_or(|m| *m == Some((g.mtime, g.len))));
+        self.gltfs.retain(|_, g| {
+            let Some(seen) = scanned.gltfs.get(&g.path) else { return true };
+            let Some(seen) = seen else { return false };
+            if seen.len != g.len {
+                return false;
+            }
+            match g.mtime {
+                // Old enough when cached: fast (len, mtime) comparison.
+                Some(_) => seen.raw_mtime == g.mtime,
+                // Added after this scan was planned without hashing: the next scan checks it.
+                None if !seen.hashed => true,
+                // Fresh when cached: compare bounded streaming content hash; adopt stamp once old enough.
+                None => {
+                    let same = seen.bytes_hash.is_some() && seen.bytes_hash == g.bytes_hash;
+                    if same {
+                        g.mtime = seen.stamp;
+                        g.raw_mtime = seen.raw_mtime;
+                    }
+                    same
+                }
+            }
+        });
         files_changed += before - self.recipes.len() - self.gltfs.len();
         for (p, file) in scanned.styles {
             if self.notes.get(&p).is_some_and(|&n| n > plan) {
@@ -2385,8 +2422,18 @@ impl Library {
                 }
                 self.recipes.retain(|_, r| r.style_path != path);
                 self.failed.clear();
+                for pin in self.prepared_pins.values_mut() {
+                    pin.error = None;
+                }
                 any = true;
                 continue;
+            }
+            // Clear any cached caller-prepared error for this recipe (e.g. a concurrent write
+            // just created a file another caller had prepared as missing).
+            for (r, pin) in &mut self.prepared_pins {
+                if Path::new(r).parent().unwrap_or(Path::new("")) == folder {
+                    pin.error = None;
+                }
             }
             let Some(f) = self.folders.get_mut(&folder) else { continue };
             match text {
@@ -2712,8 +2759,8 @@ impl Library {
         let handles: Vec<&Handle> = self.handles.iter().flatten().collect();
         let kept: BTreeSet<u64> = handles.iter().filter_map(|h| h.built.as_ref().map(|b| b.id)).chain(self.recent.iter().copied()).collect();
         self.builds.retain(|_, b| kept.contains(&b.id));
-        // Folders, recipes and styles only live handles need (one path per recipe, not per handle).
-        let recipes: BTreeSet<&str> = handles.iter().map(|h| h.spec.recipe.as_str()).collect();
+        // Folders, recipes and styles only live handles (or active caller-thread preparations) need.
+        let recipes: BTreeSet<&str> = handles.iter().map(|h| h.spec.recipe.as_str()).chain(self.prepared_pins.keys().map(String::as_str)).collect();
         let folders: BTreeSet<&Path> = recipes.iter().map(|r| Path::new(*r).parent().unwrap_or(Path::new(""))).collect();
         self.recipes.retain(|r, _| recipes.contains(r.as_str()));
         self.gltfs.retain(|r, _| recipes.contains(r.as_str()));
@@ -2811,7 +2858,8 @@ pub struct ScanPlan {
     folders: Vec<(PathBuf, Folder)>,
     /// Each anim-set file, and whether its text is to be read (the cache has no time for it).
     anims: Vec<(PathBuf, bool)>,
-    gltfs: Vec<PathBuf>,
+    /// Each glTF file, and whether its cached time was fresh (needs streaming content hash).
+    gltfs: Vec<(PathBuf, bool)>,
     styles: Vec<(PathBuf, Option<SystemTime>)>,
     missing: Vec<PathBuf>,
 }
@@ -2826,8 +2874,8 @@ pub struct Scanned {
     folders: Vec<(PathBuf, Option<Folder>)>,
     /// Every anim-set file as it is now.
     anims: BTreeMap<PathBuf, AnimSeen>,
-    /// Every glTF file's (time, length) now (`None`: gone).
-    gltfs: BTreeMap<PathBuf, Option<(Option<SystemTime>, u64)>>,
+    /// Every glTF file as the scan saw it (`None`: gone).
+    gltfs: BTreeMap<PathBuf, Option<GltfSeen>>,
     /// Styles whose time changed, read again.
     styles: Vec<(PathBuf, StyleFile)>,
     /// Folders that weren't cached and exist now (inside the root).
@@ -2848,11 +2896,48 @@ struct AnimSeen {
     text: Option<Arc<str>>,
 }
 
+/// A glTF file as a scan found it.
+struct GltfSeen {
+    raw_mtime: Option<SystemTime>,
+    stamp: Option<SystemTime>,
+    len: u64,
+    hashed: bool,
+    bytes_hash: Option<u64>,
+}
+
+/// Cached recipe text, transitive includes and folder texts captured under the lock.
+type KnownRecipeText = (Arc<str>, BTreeSet<String>, Arc<BTreeMap<String, String>>);
+
+/// Inputs captured under the lock so [`RequestPlan::run`] can parse an unseen (or changed)
+/// recipe off-lock and off the engine thread.
+struct RecipeParsePlan {
+    spec: ModelSpec,
+    folder: PathBuf,
+    stem: String,
+    style_override: Option<PathBuf>,
+    cached_styles: BTreeMap<PathBuf, StyleFile>,
+    known: Option<KnownRecipeText>,
+    failed: bool,
+}
+
+/// A recipe parsed off-lock by [`RequestPlan::run`], ready for microsecond insertion in
+/// [`Library::apply_request_read`].
+struct PreparedRecipe {
+    folder: PathBuf,
+    stem: String,
+    source_text: Option<Arc<str>>,
+    style_hash: Option<u64>,
+    loaded_style: Option<(PathBuf, StyleFile)>,
+    info: Result<RecipeInfo, WorldError>,
+}
+
 /// What a build request reads from the disk ([`Library::request_plan`]).
 pub struct RequestPlan {
     scan: ScanPlan,
-    /// A glTF source (its recipe path): its size and time.
-    gltf: Option<String>,
+    /// A glTF source (its recipe path and cached info, if any): size, time and fresh hash.
+    gltf: Option<(String, Option<GltfInfo>)>,
+    /// A recipe source to parse off-lock once its folder is read.
+    parse: Option<RecipeParsePlan>,
     /// The folder was cached when this was planned: the read brings only what changed.
     from_cache: bool,
 }
@@ -2861,6 +2946,7 @@ pub struct RequestPlan {
 pub struct RequestRead {
     scanned: Scanned,
     gltf: Option<Result<GltfInfo, GltfMiss>>,
+    prepared: Option<PreparedRecipe>,
     from_cache: bool,
 }
 
@@ -2871,32 +2957,314 @@ enum GltfMiss {
 }
 
 impl RequestPlan {
-    /// Reads the disk: never under the library's lock, never on the engine thread.
+    /// Reads the disk and parses unseen/changed recipes: never under the library's lock, never on
+    /// the engine thread.
     pub fn run(self) -> RequestRead {
-        let gltf = self.gltf.as_deref().map(|recipe| {
-            let root = &self.scan.root;
+        let root = self.scan.root.clone();
+        let gltf = self.gltf.as_ref().map(|(recipe, cached)| {
             let folder = Path::new(recipe).parent().unwrap_or(Path::new(""));
             let canonical = self.scan.canonical_root.clone().or_else(|| root.canonicalize().ok());
             match (canonical, root.join(folder).canonicalize()) {
                 (Some(c), Ok(full)) if !full.starts_with(&c) => Err(GltfMiss::Outside),
-                (Some(_), Ok(_)) => gltf_info(root, recipe).ok_or(GltfMiss::NotFound),
+                (Some(_), Ok(_)) => gltf_info(&root, recipe, cached.as_ref()).ok_or(GltfMiss::NotFound),
                 _ => Err(GltfMiss::NotFound),
             }
         });
-        RequestRead { scanned: self.scan.run(), gltf, from_cache: self.from_cache }
+        let cached_files = self
+            .parse
+            .as_ref()
+            .filter(|p| p.known.is_none())
+            .and_then(|_| self.scan.folders.first().map(|(_, f)| f.files.clone()));
+        let scanned = self.scan.run();
+        let prepared = self.parse.and_then(|p| {
+            let mut folder_changed = false;
+            let active: Option<&BTreeMap<String, SourceFile>> = if let Some((_, f)) = scanned.missing.iter().find(|(rel, _)| *rel == p.folder) {
+                folder_changed = true;
+                Some(&f.files)
+            } else if let Some((_, f)) = scanned.folders.iter().find(|(rel, _)| *rel == p.folder) {
+                folder_changed = true;
+                f.as_ref().map(|f| &f.files)
+            } else {
+                cached_files.as_ref()
+            };
+            let files = active?;
+            let need_parse = match &p.known {
+                None => !p.failed || folder_changed,
+                Some((old_text, old_includes, old_lib)) => {
+                    folder_changed
+                        && (files.get(&p.stem).and_then(|f| f.text.as_ref().ok()) != Some(old_text)
+                            || old_includes.iter().any(|inc| files.get(inc).and_then(|f| f.text.as_deref().ok()) != old_lib.get(inc).map(String::as_str)))
+                }
+            };
+            need_parse.then(|| {
+                parse_recipe_info(&root, p.style_override.as_deref(), &p.spec.recipe, &p.folder, &p.stem, &p.spec, files, &p.cached_styles)
+            })
+        });
+        RequestRead { scanned, gltf, prepared, from_cache: self.from_cache }
     }
 }
 
-/// A glTF file's size and time under `root`, as its key is made of them (`None`: no such file).
-fn gltf_info(root: &Path, recipe: &str) -> Option<GltfInfo> {
-    let path = root.join(recipe);
-    let meta = std::fs::symlink_metadata(&path).ok().filter(|m| m.file_type().is_file())?;
-    let mtime = meta.modified().ok();
+/// Maximum bytes hashed for a fresh glTF/GLB (matches the project store's binary limit).
+const MAX_GLTF_HASH_BYTES: u64 = crate::blobs::MAX_BLOB_BYTES;
+
+/// Bounded streaming content hash for a file whose mtime is `< FRESH` (or unavailable).
+/// Reads fixed-size blocks so short OS `read()` calls never alter the length-prefixed hash.
+fn hash_file_bounded(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    #[cfg(test)]
+    disk_hook(path);
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut h = StableHasher::with_seed(0x6d6f_6465_6c00_0004);
+    let mut buf = [0u8; 16 * 1024];
+    let mut left = MAX_GLTF_HASH_BYTES;
+    while left > 0 {
+        let want = (buf.len() as u64).min(left) as usize;
+        let mut filled = 0;
+        while filled < want {
+            match file.read(&mut buf[filled..want]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        if filled == 0 {
+            break;
+        }
+        h.write_bytes(&buf[..filled]);
+        left -= filled as u64;
+        if filled < want {
+            break;
+        }
+    }
+    Some(h.finish())
+}
+
+fn gltf_meta_and_stamp(path: &Path) -> Option<(u64, Option<SystemTime>, Option<SystemTime>)> {
+    let before = now();
+    let meta = symlink_meta(path).ok().filter(|m| m.file_type().is_file())?;
+    let raw_mtime = meta.modified().ok();
+    let after = now();
+    let stamp = raw_mtime.filter(|t| old_enough(*t, before, after));
+    Some((meta.len(), raw_mtime, stamp))
+}
+
+fn gltf_content_hash(recipe: &str, len: u64, raw_mtime: Option<SystemTime>, bytes_hash: Option<u64>) -> u64 {
     let mut h = StableHasher::with_seed(0x6d6f_6465_6c00_0002);
     h.write_str(recipe);
-    h.write_u64(meta.len());
-    h.write_u64(mtime.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64));
-    Some(GltfInfo { path, mtime, len: meta.len(), content: h.finish() })
+    h.write_u64(len);
+    h.write_u64(raw_mtime.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64));
+    if let Some(bh) = bytes_hash {
+        h.write_u8(1);
+        h.write_u64(bh);
+    }
+    h.finish()
+}
+
+/// A glTF file's size, time and (while fresh `< FRESH` or without mtime) bounded streaming content
+/// hash under `root` (`None`: no such file). Reuses `cached.content` when unchanged so settling
+/// from fresh to old-enough never triggers a spurious rebuild.
+fn gltf_info(root: &Path, recipe: &str, cached: Option<&GltfInfo>) -> Option<GltfInfo> {
+    let path = root.join(recipe);
+    let (len, raw_mtime, stamp) = gltf_meta_and_stamp(&path)?;
+    if let Some(old) = cached {
+        if old.mtime.is_some() && old.mtime == raw_mtime && old.len == len {
+            return Some(old.clone());
+        }
+        if old.mtime.is_none() && old.len == len {
+            let bytes_hash = hash_file_bounded(&path)?;
+            if old.bytes_hash == Some(bytes_hash) {
+                return Some(GltfInfo { path, mtime: stamp, raw_mtime, len, bytes_hash: Some(bytes_hash), content: old.content });
+            }
+            let content = gltf_content_hash(recipe, len, raw_mtime, Some(bytes_hash));
+            return Some(GltfInfo { path, mtime: stamp, raw_mtime, len, bytes_hash: Some(bytes_hash), content });
+        }
+    }
+    let bytes_hash = if stamp.is_none() { Some(hash_file_bounded(&path)?) } else { None };
+    let content = gltf_content_hash(recipe, len, raw_mtime, bytes_hash);
+    Some(GltfInfo { path, mtime: stamp, raw_mtime, len, bytes_hash, content })
+}
+
+/// `--style`, or the nearest `style.json` from the recipe's folder up to the root.
+fn style_path_at(root: &Path, style_override: Option<&Path>, folder_rel: &Path) -> Option<PathBuf> {
+    if let Some(p) = style_override {
+        return Some(p.to_owned());
+    }
+    let mut at = Some(folder_rel);
+    while let Some(rel) = at {
+        let candidate = root.join(rel).join(STYLE_FILE);
+        if is_regular(&candidate) {
+            return Some(candidate);
+        }
+        at = rel.parent();
+    }
+    None
+}
+
+/// Where a recipe's anim set lives: `anims/<stem>.json` beside the recipe's folder (or inside
+/// it, for a recipe at the assets root).
+fn anims_path_at(root: &Path, folder: &Path, stem: &str) -> PathBuf {
+    root.join(folder.parent().unwrap_or(Path::new(""))).join("anims").join(format!("{stem}.json"))
+}
+
+/// Parses and hashes a recipe with its transitive includes, style and anims file. Pure of
+/// `Library` state so [`RequestPlan::run`] executes it off the engine thread and outside the lock.
+#[allow(clippy::too_many_arguments)]
+fn parse_recipe_info(
+    root: &Path,
+    style_override: Option<&Path>,
+    recipe: &str,
+    folder: &Path,
+    stem: &str,
+    spec: &ModelSpec,
+    files: &BTreeMap<String, SourceFile>,
+    cached_styles: &BTreeMap<PathBuf, StyleFile>,
+) -> PreparedRecipe {
+    let mut loaded_style: Option<(PathBuf, StyleFile)> = None;
+    let source_text = files.get(stem).and_then(|f| f.text.as_ref().ok()).map(Arc::clone);
+    let fail = |e: WorldError, loaded_style: Option<(PathBuf, StyleFile)>| PreparedRecipe {
+        folder: folder.to_owned(),
+        stem: stem.to_owned(),
+        source_text: source_text.clone(),
+        style_hash: None,
+        loaded_style,
+        info: Err(e),
+    };
+    let text = match files.get(stem).map(|f| &f.text) {
+        Some(Ok(t)) => Arc::clone(t),
+        Some(Err(e)) => {
+            return fail(WorldError::new("recipe_unreadable", format!("{recipe}: {e}")).with("field", "recipe").with("recipe", recipe), None);
+        }
+        None => return fail(not_found(spec, root), None),
+    };
+    let Some(style_path) = style_path_at(root, style_override, folder) else {
+        return fail(
+            WorldError::new(
+                "style_not_found",
+                format!(
+                    "no {STYLE_FILE} next to {recipe} or above it inside the assets root {}; write assets/{STYLE_FILE} (minimal: {MINIMAL_STYLE_HINT}) or start the engine with --style",
+                    root.display()
+                ),
+            )
+            .with("field", "recipe")
+            .with("recipe", recipe),
+            None,
+        );
+    };
+    let style_file = match cached_styles.get(&style_path) {
+        Some(s) => s.clone(),
+        None => {
+            let f = read_style(&style_path);
+            loaded_style = Some((style_path.clone(), f.clone()));
+            f
+        }
+    };
+    let style_hash = style_file.hash;
+    let style = match &style_file.parsed {
+        Ok(s) => Arc::clone(s),
+        Err(e) => {
+            return fail(
+                WorldError::new("style_invalid", format!("{} (style for {recipe}): {e}", style_path.display()))
+                    .with("field", "recipe")
+                    .with("style", style_path.display().to_string())
+                    .with("recipe_error", e.to_json()),
+                loaded_style,
+            );
+        }
+    };
+    #[cfg(test)]
+    parse_hook(root);
+    // A kind is checked by writing its mean in this style (its base read from the folder),
+    // and parsed as the recipe that writes; its base is its one include.
+    let kind = crate::exemplar_tools::is_kind(stem);
+    let parsed = if kind {
+        let base = |b: &str| files.get(&format!("{b}.kind")).and_then(|f| f.text.as_ref().ok()).map(|t| t.to_string());
+        let mean = match crate::exemplar_tools::check_kind(&text, &base, &style, recipe) {
+            Ok(m) => m,
+            Err(e) => return fail(recipe_error(recipe, &e), loaded_style),
+        };
+        match Recipe::parse(&mean, &style) {
+            Ok(r) => r,
+            Err(e) => return fail(recipe_error(recipe, &e), loaded_style),
+        }
+    } else {
+        match Recipe::parse(&text, &style) {
+            Ok(r) => r,
+            Err(e) => return fail(recipe_error(recipe, &e), loaded_style),
+        }
+    };
+    // The files it includes, transitively; a missing one is left for the build to report.
+    let mut library = BTreeMap::new();
+    let mut includes = BTreeSet::new();
+    if kind {
+        if let Some(b) = specula_exemplaria::Kind::parse(&text).ok().and_then(|k| k.base) {
+            let bstem = format!("{b}.kind");
+            if let Some(Ok(t)) = files.get(&bstem).map(|f| &f.text) {
+                library.insert(bstem.clone(), t.to_string());
+            }
+            includes.insert(bstem);
+        }
+    }
+    let mut todo = parsed.includes();
+    while let Some(name) = todo.pop() {
+        if !includes.insert(name.clone()) || library.contains_key(&name) {
+            continue;
+        }
+        let Some(Ok(t)) = files.get(&name).map(|f| &f.text) else { continue };
+        if crate::exemplar_tools::is_kind(&name) {
+            // A kind a scatter item names: its base comes with it.
+            todo.extend(specula_exemplaria::Kind::parse(t).ok().and_then(|k| k.base).map(|b| format!("{b}.kind")));
+        } else if let Ok(inner) = Recipe::parse(t, &style) {
+            todo.extend(inner.includes());
+        }
+        library.insert(name, t.to_string());
+    }
+    let mut h = StableHasher::with_seed(0x6d6f_6465_6c00_0001);
+    h.write_str(&text);
+    h.write_u64(library.len() as u64);
+    for (name, t) in &library {
+        h.write_str(name);
+        h.write_str(t);
+    }
+    h.write_u64(style_hash);
+    // A rig's anim set is part of the build (generated clips depend on the skeleton).
+    let anims_path = anims_path_at(root, folder, stem);
+    let (_, anims_mtime) = stamp_of(&anims_path);
+    // (A kind writes its own clips: no anims file is read for it.)
+    let anims = (!kind && is_regular(&anims_path)).then(|| read_text_file(&anims_path).ok()).flatten().map(|t| (Arc::<str>::from(t), anims_path.clone()));
+    match &anims {
+        Some((t, _)) => {
+            h.write_str("anims");
+            h.write_str(t);
+        }
+        None => h.write_u8(0),
+    }
+    if kind {
+        h.write_str("kind");
+    }
+    let heavy = procedural(&text) || library.values().any(|t| procedural(t));
+    PreparedRecipe {
+        folder: folder.to_owned(),
+        stem: stem.to_owned(),
+        source_text: Some(Arc::clone(&text)),
+        style_hash: Some(style_hash),
+        loaded_style,
+        info: Ok(RecipeInfo {
+            folder: folder.to_owned(),
+            content: h.finish(),
+            heavy,
+            text,
+            library: Arc::new(library),
+            includes,
+            style,
+            style_path,
+            recipe: parsed,
+            anims_path,
+            anims_mtime,
+            anims: anims.map(|(t, _)| t),
+            kind,
+        }),
+    }
 }
 
 fn outside_assets(spec: &ModelSpec) -> WorldError {
@@ -2935,6 +3303,62 @@ impl Drop for ScanWatch {
     }
 }
 
+/// Tests only: called right before parsing an unseen/changed recipe inside `parse_recipe_info`.
+#[cfg(test)]
+static PARSE_HOOKS: Mutex<Vec<(PathBuf, ScanHook)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn parse_hook(root: &Path) {
+    let hooks: Vec<ScanHook> = PARSE_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(r, _)| r == root).map(|(_, f)| Arc::clone(f)).collect();
+    for f in hooks {
+        f();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn watch_parses(root: &Path, hook: impl Fn() + Send + Sync + 'static) -> ParseWatch {
+    PARSE_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_owned(), Arc::new(hook)));
+    ParseWatch(root.to_owned())
+}
+
+#[cfg(test)]
+pub(crate) struct ParseWatch(PathBuf);
+
+#[cfg(test)]
+impl Drop for ParseWatch {
+    fn drop(&mut self) {
+        PARSE_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(r, _)| *r != self.0);
+    }
+}
+
+/// Tests only: called on every disk stat/read under a watched assets root (on whichever thread runs it).
+#[cfg(test)]
+static DISK_HOOKS: Mutex<Vec<(PathBuf, ScanHook)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn disk_hook(path: &Path) {
+    let hooks: Vec<ScanHook> = DISK_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(r, _)| path.starts_with(r)).map(|(_, f)| Arc::clone(f)).collect();
+    for f in hooks {
+        f();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn watch_disk_reads(root: &Path, hook: impl Fn() + Send + Sync + 'static) -> DiskWatch {
+    DISK_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_owned(), Arc::new(hook)));
+    DiskWatch(root.to_owned())
+}
+
+#[cfg(test)]
+pub(crate) struct DiskWatch(PathBuf);
+
+#[cfg(test)]
+impl Drop for DiskWatch {
+    fn drop(&mut self) {
+        DISK_HOOKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(r, _)| *r != self.0);
+    }
+}
+
 impl ScanPlan {
     /// Reads the disk: `stat`s every cached file, re-reads folders and styles that changed (the
     /// unchanged texts reused). Holds no lock; meant for a worker thread.
@@ -2961,12 +3385,16 @@ impl ScanPlan {
         }
         for (p, read) in self.anims {
             let (m, stamp) = stamp_of(&p);
-            let text = (read && m.is_some() && is_regular(&p)).then(|| std::fs::read_to_string(&p).ok()).flatten().map(Arc::<str>::from);
+            let text = (read && m.is_some() && is_regular(&p)).then(|| read_text_file(&p).ok()).flatten().map(Arc::<str>::from);
             out.anims.insert(p, AnimSeen { mtime: m, stamp, read, text });
         }
-        for p in self.gltfs {
-            let meta = std::fs::symlink_metadata(&p).ok().map(|m| (m.modified().ok(), m.len()));
-            out.gltfs.insert(p, meta);
+        for (p, fresh) in self.gltfs {
+            let seen = gltf_meta_and_stamp(&p).map(|(len, raw_mtime, stamp)| {
+                let hashed = fresh || stamp.is_none();
+                let bytes_hash = if hashed { hash_file_bounded(&p) } else { None };
+                GltfSeen { raw_mtime, stamp, len, hashed, bytes_hash }
+            });
+            out.gltfs.insert(p, seen);
         }
         for (p, was) in self.styles {
             // (A style whose time is not known is read every time: what it says is compared.)
@@ -2997,6 +3425,8 @@ fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>) -> Option<Folde
     // (Its time before its listing: a file added while it is listed moves a time this read has
     // not taken.)
     let (_, dir_stamp) = stamp_of(&dir);
+    #[cfg(test)]
+    disk_hook(&dir);
     let entries = std::fs::read_dir(&dir).ok()?;
     let mut files = BTreeMap::new();
     for e in entries.flatten() {
@@ -3012,7 +3442,7 @@ fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>) -> Option<Folde
         let reuse = old.and_then(|o| o.files.get(stem)).filter(|f| f.mtime == modified && modified.is_some());
         let text = match reuse {
             Some(f) => f.text.clone(),
-            None => std::fs::read_to_string(&path).map(Arc::from).map_err(|e| e.to_string()),
+            None => read_text_file(&path).map(Arc::from).map_err(|e| e.to_string()),
         };
         files.insert(stem.to_owned(), SourceFile { text, mtime: stamp });
     }
@@ -3021,7 +3451,7 @@ fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>) -> Option<Folde
 
 fn read_style(path: &Path) -> StyleFile {
     let (_, stamp) = stamp_of(path);
-    let text = if is_regular(path) || path.is_file() { std::fs::read_to_string(path) } else { Err(std::io::ErrorKind::NotFound.into()) };
+    let text = if is_regular(path) || path.is_file() { read_text_file(path) } else { Err(std::io::ErrorKind::NotFound.into()) };
     style_file(path, text, stamp)
 }
 
@@ -3174,6 +3604,88 @@ impl SharedLibrary {
             }
         }
         self.lock().current_texts(spec)
+    }
+
+    /// Prepares one model source on the caller's thread before sending a spawn/set/batch or
+    /// `anim_*` command to the engine thread (reads uncached folders, styles, anims and glTF
+    /// headers, and parses unseen recipes **outside the library lock**). Keep the returned guard
+    /// alive across the engine call so a concurrent `collect_garbage` cannot evict the prepared
+    /// source before the engine thread resolves it.
+    #[track_caller]
+    pub fn prepare_spec(&self, spec: &ModelSpec) -> PreparedSpecs<'_> {
+        self.prepare_specs(std::slice::from_ref(spec))
+    }
+
+    /// Prepares a batch of model sources on the caller's thread (deduplicating by recipe path;
+    /// sources already cached and verified skip disk I/O). See [`SharedLibrary::prepare_spec`].
+    #[track_caller]
+    pub fn prepare_specs(&self, specs: &[ModelSpec]) -> PreparedSpecs<'_> {
+        let mut guard = PreparedSpecs { library: self, pinned: Vec::new() };
+        let mut seen = BTreeSet::new();
+        for spec in specs {
+            if spec.check().is_err() || !seen.insert(spec.recipe.as_str()) {
+                continue;
+            }
+            let needs = {
+                let mut lib = self.lock();
+                lib.prepared_pins.entry(spec.recipe.clone()).or_insert(PreparedPin { count: 0, error: None }).count += 1;
+                guard.pinned.push(spec.recipe.clone());
+                lib.needs_prepare(spec)
+            };
+            if !needs {
+                continue;
+            }
+            for _ in 0..READ_AGAIN {
+                let read = self.read_for(spec);
+                let mut lib = self.lock();
+                match lib.apply_request_read(spec, read) {
+                    Err(ReadError::Stale) => continue,
+                    Err(ReadError::Is(e)) => {
+                        if !lib.known(&spec.recipe) {
+                            if let Some(pin) = lib.prepared_pins.get_mut(&spec.recipe) {
+                                pin.error = Some(e);
+                            }
+                        }
+                        break;
+                    }
+                    Ok(prep_err) => {
+                        let pin_err = if lib.known(&spec.recipe) || lib.failed.contains_key(&spec.recipe) {
+                            None
+                        } else {
+                            Some(prep_err.unwrap_or_else(|| not_found(spec, &lib.root)))
+                        };
+                        if let Some(pin) = lib.prepared_pins.get_mut(&spec.recipe) {
+                            pin.error = pin_err;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        guard
+    }
+}
+
+/// RAII pin returned by [`SharedLibrary::prepare_specs`]: releases the preparation pins on drop.
+pub struct PreparedSpecs<'a> {
+    library: &'a SharedLibrary,
+    pinned: Vec<String>,
+}
+
+impl Drop for PreparedSpecs<'_> {
+    fn drop(&mut self) {
+        if self.pinned.is_empty() {
+            return;
+        }
+        let mut lib = self.library.lock();
+        for recipe in &self.pinned {
+            if let Some(pin) = lib.prepared_pins.get_mut(recipe) {
+                pin.count = pin.count.saturating_sub(1);
+                if pin.count == 0 {
+                    lib.prepared_pins.remove(recipe);
+                }
+            }
+        }
     }
 }
 
@@ -6841,6 +7353,175 @@ mod tests {
         assert!((b.2[1] - 1.9).abs() < 0.01 && (t.2[1] - b.2[1] - 1.0).abs() < 0.01, "tier 1 and its own height each: {b:?} {t:?}");
         assert!(b.0 > 0 && b.0 == t.0, "{b:?} {t:?}");
         assert_eq!(lib.built_facts(&both[..1]).keys().collect::<Vec<_>>(), [&both[0].to_owned()], "only what was asked");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Follow-up #1 (ROADMAP.md:876): parsing an unseen recipe runs in `RequestPlan::run`
+    /// outside `Library`'s mutex, both for an uncached folder and for a second unseen recipe
+    /// inside an already-cached folder, and during `SharedLibrary::prepare_spec`.
+    #[test]
+    fn unseen_recipe_parses_outside_the_library_lock() {
+        let root = scratch("parse_outside_lock", &[("block", &block(1.0)), ("second", &block(2.0))]);
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(root.join("other/third.json"), block(3.0)).unwrap();
+        let shared = Arc::new(SharedLibrary::new(Library::new(&root, None)));
+        let (at_parse_tx, at_parse) = mpsc::channel::<()>();
+        let (go_tx, go) = mpsc::channel::<()>();
+        let (at_parse_tx, go) = (Mutex::new(at_parse_tx), Mutex::new(go));
+        let here = std::thread::current().id();
+        let _watch = watch_parses(&root, move || {
+            if std::thread::current().id() == here {
+                return;
+            }
+            at_parse_tx.lock().unwrap().send(()).unwrap();
+            go.lock().unwrap().recv_timeout(Duration::from_secs(60)).expect("test releases parse hook");
+        });
+        let check_request = |recipe: &str, what: &str| {
+            let (s, spec) = (Arc::clone(&shared), ModelSpec::new(recipe));
+            let worker = std::thread::spawn(move || s.request(&spec).map(|_| ()).map_err(|e| e.code));
+            at_parse.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("{what}: parse hook did not fire"));
+            assert!(shared.0.try_lock().is_ok(), "{what}: library lock was held while parsing unseen recipe");
+            go_tx.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), Ok(()), "{what}");
+            assert!(shared.lock().recipes.contains_key(recipe), "{what}: pre-parsed recipe installed");
+        };
+        check_request("recipes/block.json", "uncached folder");
+        check_request("recipes/second.json", "second unseen recipe in cached folder");
+        // And `prepare_spec` parses unseen recipes outside the library lock too.
+        let s = Arc::clone(&shared);
+        let worker = std::thread::spawn(move || {
+            let _pin = s.prepare_spec(&ModelSpec::new("other/third.json"));
+        });
+        at_parse.recv_timeout(Duration::from_secs(60)).expect("prepare_spec parse hook");
+        assert!(shared.0.try_lock().is_ok(), "prepare_spec: library lock held during parse");
+        go_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(shared.lock().recipes.contains_key("other/third.json"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Follow-up #1 (ROADMAP.md:876): the very first `world_spawn`, `world_set` and `world_batch`
+    /// of uncached recipe folders perform zero disk reads on the engine thread because `Tools`
+    /// prepares their specs on the caller's thread beforehand.
+    #[test]
+    fn first_world_spawn_set_and_batch_perform_zero_engine_thread_disk_reads() {
+        let root = scratch("spawn_no_engine_disk", &[("block", &block(1.0))]);
+        std::fs::create_dir_all(root.join("extra_a")).unwrap();
+        std::fs::write(root.join("extra_a/tall.json"), block(2.0)).unwrap();
+        std::fs::create_dir_all(root.join("extra_b")).unwrap();
+        std::fs::write(root.join("extra_b/wide.json"), block(3.0)).unwrap();
+        let shared = Arc::new(SharedLibrary::new(Library::new(&root, None)));
+        let mut world = World::default();
+        world.set_model_source(Some(Arc::clone(&shared) as Arc<dyn ModelSource>));
+        let (tx, rx) = mpsc::channel::<crate::tools::Request>();
+        let tools = Arc::new(crate::tools::Tools::new(tx, Vec::new()).with_library(Arc::clone(&shared)));
+        let engine_tid = std::thread::current().id();
+        let engine_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let caller_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (er, cr) = (Arc::clone(&engine_reads), Arc::clone(&caller_reads));
+        let _watch = watch_disk_reads(&root, move || {
+            if std::thread::current().id() == engine_tid {
+                er.fetch_add(1, Ordering::Relaxed);
+            } else {
+                cr.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let session = specula_protocol::SessionInfo { id: "caller".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        let run_call = |world: &mut World, tool: &'static str, args: Json| -> specula_protocol::ToolOutput {
+            let (t, s) = (Arc::clone(&tools), session.clone());
+            let caller = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, tool, &args));
+            let req = rx.recv_timeout(Duration::from_secs(60)).expect("engine receives request");
+            let out = match req.command {
+                crate::tools::Command::Spawn(spec) => match world.spawn(spec, "caller") {
+                    Ok(r) => specula_protocol::ToolOutput::text(Json::obj([("id", Json::from(r.id))]).to_string()),
+                    Err(e) => specula_protocol::ToolOutput::error(e.to_json().to_string()),
+                },
+                crate::tools::Command::Set(key, upd) => match world.update(&key, upd, "caller") {
+                    Ok(r) => specula_protocol::ToolOutput::text(Json::obj([("id", Json::from(r.id))]).to_string()),
+                    Err(e) => specula_protocol::ToolOutput::error(e.to_json().to_string()),
+                },
+                crate::tools::Command::Batch(ops) => match world.apply_batch(ops, "caller") {
+                    Ok(r) => specula_protocol::ToolOutput::text(Json::obj([("applied", Json::from(r.len()))]).to_string()),
+                    Err((_, e)) => specula_protocol::ToolOutput::error(e.to_json().to_string()),
+                },
+                _ => panic!("unexpected command"),
+            };
+            let _ = req.reply.send(out);
+            caller.join().unwrap()
+        };
+        let spawned = run_call(&mut world, "world_spawn", Json::parse(r#"{"shape":"model","name":"b1","recipe":"recipes/block.json"}"#).unwrap());
+        assert!(!spawned.is_error, "{spawned:?}");
+        let set = run_call(&mut world, "world_set", Json::parse(r#"{"path":"/b1","recipe":"extra_a/tall.json"}"#).unwrap());
+        assert!(!set.is_error, "{set:?}");
+        let batched = run_call(&mut world, "world_batch", Json::parse(r#"{"ops":[{"op":"spawn","shape":"model","name":"b2","recipe":"extra_b/wide.json"}]}"#).unwrap());
+        assert!(!batched.is_error, "{batched:?}");
+        assert_eq!(engine_reads.load(Ordering::Relaxed), 0, "engine thread performed disk reads on caller-prepped spawn/set/batch");
+        assert!(caller_reads.load(Ordering::Relaxed) > 0, "caller thread should have read the uncached folders");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Follow-up #3 (ROADMAP.md:890): overwriting a `.glb` twice back-to-back with identical
+    /// byte length and identical mtime while fresh (`< 2 s`) is detected immediately by both
+    /// `ScanPlan`/`apply_scan` and `SharedLibrary::request` (zero `thread::sleep`).
+    #[test]
+    fn same_tick_same_size_glb_overwrite_is_detected_immediately() {
+        let root = scratch("glb_fresh", &[]);
+        let style = Style::parse(&std::fs::read_to_string(root.join(STYLE_FILE)).unwrap()).unwrap();
+        let make_glb = |height: f32| {
+            let model = build(&block(height), &BuildParams::new(&style)).unwrap();
+            specula_gltf::export_glb(&specula_gltf::ExportInput { model: &model, lod: 0, skeleton: None, clips: &[] }).unwrap()
+        };
+        let glb_a = make_glb(1.0);
+        let glb_b = make_glb(2.0);
+        assert_eq!(glb_a.len(), glb_b.len(), "test requires identical byte length");
+        assert_ne!(glb_a, glb_b, "test requires distinct GLB content");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        let file = root.join("assets/prop.glb");
+        std::fs::write(&file, &glb_a).unwrap();
+        let fixed_mtime = std::fs::symlink_metadata(&file).unwrap().modified().unwrap();
+        let shared = SharedLibrary::new(Library::new(&root, None));
+        let spec = ModelSpec::new("assets/prop.glb");
+        let h = shared.lock().resolve(&spec).unwrap().handle;
+        settle(&mut shared.lock());
+        let first = shared.lock().built(h).unwrap().clone();
+        assert!((first.bounds().1.y - 1.9).abs() < 1e-2, "{:?}", first.bounds());
+        assert!(shared.lock().gltfs["assets/prop.glb"].mtime.is_none(), "fresh glTF keeps mtime unset until >= 2 s old");
+        // Overwrite immediately with identical byte length and exact same mtime (simulating same OS clock tick).
+        std::fs::write(&file, &glb_b).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(fixed_mtime).unwrap();
+        let scanned = shared.lock().scan_plan().run();
+        let reload = shared.lock().apply_scan(scanned, false).expect("same-tick same-size GLB overwrite must be detected by poll");
+        assert!(reload.files_changed >= 1, "{}", reload.to_json());
+        settle(&mut shared.lock());
+        let second = shared.lock().built(h).unwrap().clone();
+        assert_ne!(second.id, first.id, "GLB rebuilt after same-tick same-size overwrite");
+        assert!((second.bounds().1.y - 2.9).abs() < 1e-2, "{:?}", second.bounds());
+        // Overwrite back to glb_a at the exact same mtime and check `SharedLibrary::request` detects it immediately.
+        std::fs::write(&file, &glb_a).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(fixed_mtime).unwrap();
+        let req = shared.request(&spec).unwrap();
+        match req {
+            BuildRequest::Ready(b, _) => assert_eq!(b.id, first.id, "content matches first build again"),
+            BuildRequest::Pending(_) => {
+                settle(&mut shared.lock());
+                let third = shared.lock().built(h).unwrap().clone();
+                assert_ne!(third.id, second.id);
+            }
+        }
+        // Once the file's mtime is >= 2 s old and unchanged, a poll settles `mtime` without rebuilding.
+        struct ResetNow;
+        impl Drop for ResetNow {
+            fn drop(&mut self) {
+                NOW.set(None);
+            }
+        }
+        let _reset = ResetNow;
+        NOW.set(Some(fixed_mtime + Duration::from_secs(10)));
+        let before_id = shared.lock().gltfs["assets/prop.glb"].content;
+        let scanned = shared.lock().scan_plan().run();
+        assert!(shared.lock().apply_scan(scanned, false).is_none(), "settling an unchanged glTF triggers no rebuild");
+        assert_eq!(shared.lock().gltfs["assets/prop.glb"].mtime, Some(fixed_mtime));
+        assert_eq!(shared.lock().gltfs["assets/prop.glb"].content, before_id);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
