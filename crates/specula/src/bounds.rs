@@ -21,6 +21,7 @@
 //!   apart): past it the call answers `answer_too_large`, saying that the call itself completed.
 
 use specula_core::Json;
+#[cfg(feature = "agent")]
 use specula_protocol::{Content, ToolDef, ToolOutput};
 
 /// An echoed value in an error: at most this many characters, then its size.
@@ -231,12 +232,14 @@ pub fn answer_ceiling(tool: &str) -> usize {
 }
 
 /// The text bytes of an answer (images apart: a capture's PNG is bounded by its size cap).
+#[cfg(feature = "agent")]
 pub(crate) fn text_bytes(out: &ToolOutput) -> usize {
     out.content.iter().map(|c| if let Content::Text(t) = c { t.len() } else { 0 }).sum()
 }
 
 /// The one choke point every answer leaves through (after `response::tidy`): errors bounded
 /// ([`tidy_error`]), and answers past their tool's ceiling replaced by `answer_too_large`.
+#[cfg(feature = "agent")]
 pub fn cap_answer(tool: &str, mut out: ToolOutput) -> ToolOutput {
     if out.is_error {
         for c in &mut out.content {
@@ -345,6 +348,7 @@ pub struct BoundsError {
 }
 
 impl BoundsError {
+    #[cfg(feature = "agent")]
     pub fn to_output(&self) -> ToolOutput {
         ToolOutput::error(
             Json::obj([
@@ -383,6 +387,7 @@ fn free_form(schema: Option<&Json>) -> bool {
 
 /// Writes the limits into every string and array a schema describes (the defaults, or the
 /// tool's [`OVERRIDES`]), so what a client reads is what [`check_args`] enforces.
+#[cfg(feature = "agent")]
 pub fn add_to_schemas(defs: &mut [ToolDef]) {
     for d in defs.iter_mut() {
         let name = d.name.clone();
@@ -444,6 +449,7 @@ fn annotate(schema: &mut Json, tool: &str, path: &str, depth: usize) {
 /// Checks `args` against `def`'s schema (as [`add_to_schemas`] left it) before any parser sees
 /// them: strings, arrays and keys within their limits, sets without repeats. Cheap: lengths are
 /// compared before anything is looked at, so a 1 MB string or a million items costs nothing.
+#[cfg(feature = "agent")]
 pub fn check_args(def: &ToolDef, args: &Json) -> Result<(), BoundsError> {
     let mut c = Checker { tool: &def.name };
     c.value(Some(&def.input_schema), args, "", 0)

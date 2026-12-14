@@ -182,7 +182,15 @@ fn put_text(texts: &mut Vec<(String, String)>, name: &str, text: String) {
     }
 }
 
-fn read(dir: Option<&Path>, name: &str, builtin: &'static str) -> String {
+fn read(dir: Option<&Path>, source: Option<&dyn specula_pack::AssetSource>, rel: &str, name: &str, builtin: &'static str) -> String {
+    if let Some(src) = source {
+        if let Some(text) = specula::pack_source::read_text_compat(src, rel) {
+            if text.len() as u64 <= MAX_UI_FILE {
+                return text;
+            }
+        }
+        return builtin.to_owned();
+    }
     dir.map(|d| d.join(format!("{name}.json")))
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_UI_FILE))
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -193,6 +201,12 @@ impl Hud {
     /// Loads fonts, the theme and the screens (from `ui_dir` when given, else the built-in
     /// copies). `map` is the game's input map (prompts show its bindings).
     pub fn new(ui_dir: Option<&Path>, map: ActionMap) -> Hud {
+        Hud::new_with_source(ui_dir, None, map)
+    }
+
+    /// Loads fonts, the theme and the screens from a mounted `.spak` `source` when present,
+    /// else loose `ui_dir`, else the built-in copies.
+    pub fn new_with_source(ui_dir: Option<&Path>, source: Option<&dyn specula_pack::AssetSource>, map: ActionMap) -> Hud {
         let idle = Input::new(map);
         let mut hud = Hud {
             ui: None,
@@ -205,11 +219,11 @@ impl Hud {
             recent: std::collections::VecDeque::new(),
             capture: None,
             dir: ui_dir.map(Path::to_path_buf),
-            texts: Hud::read_texts(ui_dir),
+            texts: Hud::read_texts(ui_dir, source),
             display: Display::new([1280, 720]),
             strings: None,
             look: Look::default(),
-            theme_src: Hud::read_theme_sources(ui_dir),
+            theme_src: Hud::read_theme_sources(ui_dir, source),
         };
         match Hud::load(&hud.texts) {
             Ok(ui) => hud.ui = Some(ui),
@@ -222,9 +236,16 @@ impl Hud {
     }
 
     /// The interface's files (`theme` first, then each screen), read once at start: from
-    /// `dir` where it has them, no larger than [`MAX_UI_FILE`], else the built-in copies.
-    fn read_texts(dir: Option<&Path>) -> Vec<(String, String)> {
-        std::iter::once(("theme", THEME)).chain(SCREENS.iter().copied()).chain([("confirm", CONFIRM)]).map(|(name, builtin)| (name.to_owned(), read(dir, name, builtin))).collect()
+    /// `source` or `dir` where present, no larger than [`MAX_UI_FILE`], else the built-in copies.
+    fn read_texts(dir: Option<&Path>, source: Option<&dyn specula_pack::AssetSource>) -> Vec<(String, String)> {
+        std::iter::once(("theme", THEME))
+            .chain(SCREENS.iter().copied())
+            .chain([("confirm", CONFIRM)])
+            .map(|(name, builtin)| {
+                let rel = format!("ui/{name}.json");
+                (name.to_owned(), read(dir, source, &rel, name, builtin))
+            })
+            .collect()
     }
 
     fn load(texts: &[(String, String)]) -> Result<Ui, String> {
@@ -242,11 +263,11 @@ impl Hud {
         Ok(ui)
     }
 
-    /// The assets' theme and colour themes, read from the disk and parsed: at start only
-    /// ([`Hud::new`]).
-    fn read_theme_sources(dir: Option<&Path>) -> (Result<Json, String>, Result<Json, String>) {
-        let base = Json::parse(&read(dir, "theme", THEME)).map_err(|e| format!("ui/theme.json: {}", e.message));
-        let vision = Json::parse(&read(dir.and_then(Path::parent), "vision", VISION)).map_err(|e| format!("vision.json: {}", e.message));
+    /// The assets' theme and colour themes, read from `source` or disk and parsed: at start only
+    /// ([`Hud::new_with_source`]).
+    fn read_theme_sources(dir: Option<&Path>, source: Option<&dyn specula_pack::AssetSource>) -> (Result<Json, String>, Result<Json, String>) {
+        let base = Json::parse(&read(dir, source, "ui/theme.json", "theme", THEME)).map_err(|e| format!("ui/theme.json: {}", e.message));
+        let vision = Json::parse(&read(dir.and_then(Path::parent), source, "vision.json", "vision", VISION)).map_err(|e| format!("vision.json: {}", e.message));
         (base, vision)
     }
 

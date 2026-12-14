@@ -72,7 +72,7 @@
 //! read, hashed and hot-reloaded as a recipe is (its `base`, another `<name>.kind.json` of the
 //! folder, counts as an include), checked at spawn by writing its mean in the recipe's style
 //! (every role resolved), and on the build worker written at the spec's seed into the recipe and
-//! the anims text it builds from ([`crate::exemplar_tools::expand_for_build`]). So each seed is a
+//! the anims text it builds from ([`crate::exemplar_expand::expand_for_build`]). So each seed is a
 //! specimen of its own, cached by its seed as any recipe's variant is.
 //!
 //! # glTF assets
@@ -375,6 +375,8 @@ struct Job {
     seed: Option<u64>,
     /// A glTF asset to import (its full path) instead of a recipe to build.
     gltf: Option<PathBuf>,
+    /// Optional read-only `.spak` archive backing packed glTF assets.
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     /// A rigged recipe's anim-set file text.
     anims: Option<Arc<str>>,
     /// `text` is a kind: written at `seed` into its recipe and anims first.
@@ -664,12 +666,12 @@ type BuildFn = fn(&str, &BuildParams) -> Result<Model, RecipeError>;
 fn run(job: &Job, build: BuildFn) -> Outcome {
     let values: Vec<(&str, f64)> = job.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     // (A scatter item may name a kind of the recipe's folder: each variant a specimen.)
-    let kinds = crate::exemplar_tools::FolderKinds { library: &job.library, from: &job.recipe };
+    let kinds = crate::exemplar_expand::FolderKinds { library: &job.library, from: &job.recipe };
     let params = BuildParams { values: &values, seed: job.seed, library: Some(&job.library), specimens: Some(&kinds), ..BuildParams::new(&job.style) };
     let built = specula_core::trace::catch_unwind(std::panic::AssertUnwindSafe(|| match &job.gltf {
-        Some(path) => import_gltf(path),
+        Some(path) => import_gltf(path, &job.recipe, job.asset_source.as_deref()),
         // A kind: its recipe and clips at this seed, written here on the worker.
-        None if job.kind => crate::exemplar_tools::expand_for_build(&job.text, &job.library, job.seed, &job.style, &job.recipe).and_then(|(recipe, anims)| {
+        None if job.kind => crate::exemplar_expand::expand_for_build(&job.text, &job.library, job.seed, &job.style, &job.recipe).and_then(|(recipe, anims)| {
             build(&recipe, &params).map(|model| {
                 let extras = recipe_extras(&model, anims.as_deref());
                 (model, extras)
@@ -814,10 +816,19 @@ const MAX_WARNINGS: usize = 16;
 
 /// Imports a glTF asset: the model, its anim set, its material textures (mip chains made here)
 /// and materials.
-fn import_gltf(path: &Path) -> Result<(Model, Extras), RecipeError> {
+fn import_gltf(path: &Path, recipe: &str, source: Option<&dyn crate::pack_source::AssetSource>) -> Result<(Model, Extras), RecipeError> {
     let opts = specula_gltf::ImportOptions { bake_texture_colors: false, ..Default::default() };
-    let mut import = specula_gltf::import_file(path, &opts)
-        .map_err(|e| RecipeError::new(&e.path, ErrorCode::Geometry, format!("glTF import: {e}")))?;
+    let mut import = if let Some(src) = source {
+        let bytes = crate::pack_source::read_bytes_compat(src, recipe)
+            .ok_or_else(|| RecipeError::new(recipe, ErrorCode::Geometry, format!("glTF asset '{recipe}' not found in mounted .spak archive")))?;
+        let mut opts = opts;
+        opts.name = Path::new(recipe).file_stem().map(|s| s.to_string_lossy().into_owned());
+        specula_gltf::import_bytes(&bytes, None, &opts)
+            .map_err(|e| RecipeError::new(&e.path, ErrorCode::Geometry, format!("glTF import: {e}")))?
+    } else {
+        specula_gltf::import_file(path, &opts)
+            .map_err(|e| RecipeError::new(&e.path, ErrorCode::Geometry, format!("glTF import: {e}")))?
+    };
     let mut x = Extras { warnings: import.warnings.iter().take(MAX_WARNINGS).map(|w| format!("{}: {}", w.code, w.message)).collect(), ..Default::default() };
     match import.anim_set() {
         Some(Ok(set)) => x.anims = Some(set),
@@ -933,6 +944,35 @@ pub fn asset_streams(root: &Path) -> (bool, bool) {
     found
 }
 
+/// [`asset_streams`] over a mounted read-only `.spak` [`crate::pack_source::AssetSource`].
+pub fn asset_streams_from_source(source: &dyn crate::pack_source::AssetSource) -> (bool, bool) {
+    let mut found = (false, false);
+    let Ok(entries) = source.list_prefix("") else {
+        return found;
+    };
+    for raw in entries {
+        let norm = raw.replace('\\', "/");
+        let rel = norm.strip_prefix("assets/").unwrap_or(&norm);
+        if rel.starts_with("anims/") || rel.contains("/anims/") {
+            found.0 = true;
+        }
+        if is_gltf_path(rel) {
+            return (true, true);
+        }
+        if !found.1 && rel.ends_with(".json") {
+            if let Ok(text) = source.read_text(&norm) {
+                if text.len() < (1 << 20) && text.contains("\"textures\"") {
+                    found.1 = true;
+                }
+            }
+        }
+        if found == (true, true) {
+            return found;
+        }
+    }
+    found
+}
+
 /// What a glTF source's key was made from (checked again by [`Library::poll`]).
 #[derive(Clone)]
 struct GltfInfo {
@@ -959,6 +999,8 @@ struct PreparedPin {
 /// Recipe files, styles, builds and handles (see the module docs).
 pub struct Library {
     root: PathBuf,
+    /// Optional read-only `.spak` archive backing shipped games (zero loose `assets/` needed).
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     /// `root`, canonicalized (worked out when first needed: the folder may appear later).
     canonical_root: Option<PathBuf>,
     style_override: Option<PathBuf>,
@@ -1089,9 +1131,15 @@ impl WriteSets {
 /// generators' budget, see `specula_anim::gen::MAX_SET_WORK`).
 fn build_base(src: BaseSource) -> Result<Arc<AnimSet>, String> {
     match src {
-        BaseSource::Gltf(path) => {
+        BaseSource::Gltf(path, recipe, source) => {
             let opts = specula_gltf::ImportOptions { decode_images: false, bake_texture_colors: false, ..Default::default() };
-            let import = specula_gltf::import_file(&path, &opts).map_err(|e| e.to_string())?;
+            let import = if let Some(src) = source {
+                let bytes = crate::pack_source::read_bytes_compat(src.as_ref(), &recipe)
+                    .ok_or_else(|| format!("glTF asset '{recipe}' not found in mounted .spak archive"))?;
+                specula_gltf::import_bytes(&bytes, None, &opts).map_err(|e| e.to_string())?
+            } else {
+                specula_gltf::import_file(&path, &opts).map_err(|e| e.to_string())?
+            };
             match import.anim_set() {
                 None => Err("the glTF asset has no skin".into()),
                 Some(r) => r.map(Arc::new).map_err(|e| e.to_string()),
@@ -1110,7 +1158,7 @@ fn build_base(src: BaseSource) -> Result<Arc<AnimSet>, String> {
 /// What a base anim set is built from.
 enum BaseSource {
     Rig(specula_model::Rig, Option<Arc<str>>),
-    Gltf(PathBuf),
+    Gltf(PathBuf, String, Option<Arc<dyn crate::pack_source::AssetSource>>),
 }
 
 /// A build's anim set with the world's assets laid over it.
@@ -1207,10 +1255,22 @@ impl Library {
         Library::with_workers(root, style, WORKERS)
     }
 
+    /// Mounts a read-only `.spak` [`crate::pack_source::AssetSource`] so recipes, includes, styles, anim
+    /// sets, and glTF assets load directly from the pack without a loose `assets/` folder on disk.
+    pub fn set_asset_source(&mut self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        self.asset_source = source;
+        self.folders.clear();
+        self.styles.clear();
+        self.recipes.clear();
+        self.failed.clear();
+        self.gltfs.clear();
+    }
+
     /// With `workers` build threads (0 in tests that deliver results by hand).
     fn with_workers(root: &Path, style: Option<&Path>, workers: usize) -> Library {
         Library {
             root: root.to_owned(),
+            asset_source: None,
             canonical_root: None,
             style_override: style.map(Path::to_owned),
             folders: BTreeMap::new(),
@@ -1349,7 +1409,7 @@ impl Library {
             if meta.len() != g.len || meta.modified().ok() != g.raw_mtime {
                 return Err("the glTF file changed since the library last looked at it: it takes effect at the next poll".into());
             }
-            return Ok((g.content, BaseSource::Gltf(g.path.clone())));
+            return Ok((g.content, BaseSource::Gltf(g.path.clone(), spec.recipe.clone(), self.asset_source.clone())));
         }
         let info = self.recipes.get(&spec.recipe).filter(|i| i.content == key.0).ok_or("the recipe changed")?;
         let values: Vec<(&str, f64)> = spec.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
@@ -1357,7 +1417,7 @@ impl Library {
         // A kind's rig and clips are its specimen's at this seed (each seed its own bones), not
         // its mean's; written as its build writes them (a few dozen bones: bounded by the format).
         let (rig, anims) = if info.kind {
-            let (text, anims) = crate::exemplar_tools::expand_for_build(&info.text, &info.library, spec.seed, &info.style, &spec.recipe).map_err(|e| e.to_string())?;
+            let (text, anims) = crate::exemplar_expand::expand_for_build(&info.text, &info.library, spec.seed, &info.style, &spec.recipe).map_err(|e| e.to_string())?;
             let recipe = Recipe::parse(&text, &info.style).map_err(|e| e.to_string())?;
             (specula_model::recipe::build_rig_only(&recipe, &params).map_err(|e| e.to_string())?, anims.map(Arc::<str>::from))
         } else {
@@ -1558,7 +1618,7 @@ impl Library {
         if is_gltf_path(&spec.recipe) {
             let folder = Path::new(&spec.recipe).parent().unwrap_or(Path::new("")).to_owned();
             self.check_inside(&folder, spec)?;
-            match gltf_info(&self.root, &spec.recipe, self.gltfs.get(&spec.recipe)) {
+            match gltf_info(&self.root, &spec.recipe, self.gltfs.get(&spec.recipe), self.asset_source.as_deref()) {
                 Some(info) => {
                     if self.gltfs.get(&spec.recipe).is_none_or(|g| g.content != info.content) {
                         self.forget_gltf(&spec.recipe);
@@ -1600,6 +1660,7 @@ impl Library {
         let mut scan = ScanPlan {
             seq: self.scan_seq,
             root: self.root.clone(),
+            asset_source: self.asset_source.clone(),
             canonical_root: self.canonical_root.clone(),
             folders: Vec::new(),
             anims: Vec::new(),
@@ -1907,6 +1968,7 @@ impl Library {
                 params: Vec::new(),
                 seed: None,
                 gltf: Some(g.path.clone()),
+                asset_source: self.asset_source.clone(),
                 anims: None,
                 kind: false,
                 cancel: Arc::clone(&cancel),
@@ -1926,6 +1988,7 @@ impl Library {
                     params: spec.params.clone(),
                     seed: spec.seed,
                     gltf: None,
+                    asset_source: None,
                     anims: info.anims.clone(),
                     kind: info.kind,
                     cancel: Arc::clone(&cancel),
@@ -2025,7 +2088,7 @@ impl Library {
         let rel = Path::new(&spec.recipe);
         let folder = rel.parent().unwrap_or(Path::new("")).to_owned();
         self.check_inside(&folder, spec)?;
-        let info = gltf_info(&self.root, &spec.recipe, None).ok_or_else(|| not_found(spec, &self.root))?;
+        let info = gltf_info(&self.root, &spec.recipe, None, self.asset_source.as_deref()).ok_or_else(|| not_found(spec, &self.root))?;
         let content = info.content;
         self.gltfs.insert(spec.recipe.clone(), info);
         Ok((content, String::new(), None))
@@ -2039,7 +2102,7 @@ impl Library {
     /// Reads, parses and hashes a recipe with its transitive includes and style.
     fn recipe_info(&mut self, recipe: &str, folder: &Path, stem: &str, spec: &ModelSpec) -> Result<RecipeInfo, WorldError> {
         let files = &self.folders[folder].files;
-        let prepared = parse_recipe_info(&self.root, self.style_override.as_deref(), recipe, folder, stem, spec, files, &self.styles);
+        let prepared = parse_recipe_info(&self.root, self.style_override.as_deref(), recipe, folder, stem, spec, files, &self.styles, self.asset_source.as_deref());
         if let Some((path, file)) = prepared.loaded_style {
             self.styles.entry(path).or_insert(file);
         }
@@ -2049,6 +2112,9 @@ impl Library {
     /// Refuses a folder that leads outside the assets root (through a link, say).
     /// Whether `folder` exists inside the assets root (links resolved).
     fn folder_inside(&mut self, folder: &Path) -> bool {
+        if self.asset_source.is_some() {
+            return true;
+        }
         if self.canonical_root.is_none() {
             self.canonical_root = self.root.canonicalize().ok();
         }
@@ -2057,6 +2123,9 @@ impl Library {
     }
 
     fn check_inside(&mut self, folder: &Path, spec: &ModelSpec) -> Result<(), WorldError> {
+        if self.asset_source.is_some() {
+            return Ok(());
+        }
         if self.canonical_root.is_none() {
             self.canonical_root = self.root.canonicalize().ok();
         }
@@ -2079,12 +2148,15 @@ impl Library {
 
     /// Like [`Library::read_folder`], reusing files from `old` whose modification time is the same.
     fn read_folder_from(&self, rel: &Path, old: Option<&Folder>) -> Option<Folder> {
-        read_folder_at(&self.root, rel, old)
+        read_folder_at(&self.root, rel, old, self.asset_source.as_deref())
     }
 
     /// Re-reads one cached folder when it changed; forgets the recipes there whose text changed.
     /// Returns how many files changed (a folder that vanished counts its files).
     fn refresh_folder(&mut self, rel: &Path) -> usize {
+        if self.asset_source.is_some() {
+            return 0;
+        }
         let Some(old) = self.folders.get(rel) else { return 0 };
         let dir = self.root.join(rel);
         let unchanged = old.mtime.is_some()
@@ -2128,6 +2200,9 @@ impl Library {
     /// alone, a cached one is taken at once, anything else is queued. `None` when nothing was
     /// checked or nothing changed.
     pub fn poll(&mut self, force: bool) -> Option<Reload> {
+        if self.asset_source.is_some() {
+            return None;
+        }
         if !force && !self.poll_due() {
             return None;
         }
@@ -2197,6 +2272,7 @@ impl Library {
         ScanPlan {
             seq: self.scan_seq,
             root: self.root.clone(),
+            asset_source: self.asset_source.clone(),
             canonical_root: self.canonical_root.clone(),
             folders,
             anims: anims.into_iter().collect(),
@@ -2854,6 +2930,7 @@ impl Library {
 pub struct ScanPlan {
     seq: u64,
     root: PathBuf,
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     canonical_root: Option<PathBuf>,
     folders: Vec<(PathBuf, Folder)>,
     /// Each anim-set file, and whether its text is to be read (the cache has no time for it).
@@ -2961,12 +3038,16 @@ impl RequestPlan {
     /// the engine thread.
     pub fn run(self) -> RequestRead {
         let root = self.scan.root.clone();
+        let source = self.scan.asset_source.clone();
         let gltf = self.gltf.as_ref().map(|(recipe, cached)| {
+            if let Some(src) = source.as_deref() {
+                return gltf_info(&root, recipe, cached.as_ref(), Some(src)).ok_or(GltfMiss::NotFound);
+            }
             let folder = Path::new(recipe).parent().unwrap_or(Path::new(""));
             let canonical = self.scan.canonical_root.clone().or_else(|| root.canonicalize().ok());
             match (canonical, root.join(folder).canonicalize()) {
                 (Some(c), Ok(full)) if !full.starts_with(&c) => Err(GltfMiss::Outside),
-                (Some(_), Ok(_)) => gltf_info(&root, recipe, cached.as_ref()).ok_or(GltfMiss::NotFound),
+                (Some(_), Ok(_)) => gltf_info(&root, recipe, cached.as_ref(), None).ok_or(GltfMiss::NotFound),
                 _ => Err(GltfMiss::NotFound),
             }
         });
@@ -2997,7 +3078,7 @@ impl RequestPlan {
                 }
             };
             need_parse.then(|| {
-                parse_recipe_info(&root, p.style_override.as_deref(), &p.spec.recipe, &p.folder, &p.stem, &p.spec, files, &p.cached_styles)
+                parse_recipe_info(&root, p.style_override.as_deref(), &p.spec.recipe, &p.folder, &p.stem, &p.spec, files, &p.cached_styles, source.as_deref())
             })
         });
         RequestRead { scanned, gltf, prepared, from_cache: self.from_cache }
@@ -3064,8 +3145,21 @@ fn gltf_content_hash(recipe: &str, len: u64, raw_mtime: Option<SystemTime>, byte
 /// A glTF file's size, time and (while fresh `< FRESH` or without mtime) bounded streaming content
 /// hash under `root` (`None`: no such file). Reuses `cached.content` when unchanged so settling
 /// from fresh to old-enough never triggers a spurious rebuild.
-fn gltf_info(root: &Path, recipe: &str, cached: Option<&GltfInfo>) -> Option<GltfInfo> {
+fn gltf_info(root: &Path, recipe: &str, cached: Option<&GltfInfo>, source: Option<&dyn crate::pack_source::AssetSource>) -> Option<GltfInfo> {
     let path = root.join(recipe);
+    if let Some(src) = source {
+        if let Some(old) = cached {
+            return Some(old.clone());
+        }
+        let bytes = crate::pack_source::read_bytes_compat(src, recipe)?;
+        let len = bytes.len() as u64;
+        let mut h = StableHasher::with_seed(0x6d6f_6465_6c00_0004);
+        let cap = (len.min(MAX_GLTF_HASH_BYTES)) as usize;
+        h.write_bytes(&bytes[..cap]);
+        let bytes_hash = h.finish();
+        let content = gltf_content_hash(recipe, len, None, Some(bytes_hash));
+        return Some(GltfInfo { path, mtime: None, raw_mtime: None, len, bytes_hash: Some(bytes_hash), content });
+    }
     let (len, raw_mtime, stamp) = gltf_meta_and_stamp(&path)?;
     if let Some(old) = cached {
         if old.mtime.is_some() && old.mtime == raw_mtime && old.len == len {
@@ -3086,9 +3180,22 @@ fn gltf_info(root: &Path, recipe: &str, cached: Option<&GltfInfo>) -> Option<Glt
 }
 
 /// `--style`, or the nearest `style.json` from the recipe's folder up to the root.
-fn style_path_at(root: &Path, style_override: Option<&Path>, folder_rel: &Path) -> Option<PathBuf> {
+fn style_path_at(root: &Path, style_override: Option<&Path>, folder_rel: &Path, source: Option<&dyn crate::pack_source::AssetSource>) -> Option<PathBuf> {
     if let Some(p) = style_override {
         return Some(p.to_owned());
+    }
+    if let Some(src) = source {
+        let mut at = Some(folder_rel);
+        while let Some(rel) = at {
+            let rel_s = rel.to_string_lossy().replace('\\', "/");
+            let rel_s = rel_s.trim_matches('/');
+            let cand_rel = if rel_s.is_empty() { STYLE_FILE.to_owned() } else { format!("{rel_s}/{STYLE_FILE}") };
+            if crate::pack_source::exists_compat(src, &cand_rel) {
+                return Some(root.join(rel).join(STYLE_FILE));
+            }
+            at = rel.parent();
+        }
+        return None;
     }
     let mut at = Some(folder_rel);
     while let Some(rel) = at {
@@ -3119,6 +3226,7 @@ fn parse_recipe_info(
     spec: &ModelSpec,
     files: &BTreeMap<String, SourceFile>,
     cached_styles: &BTreeMap<PathBuf, StyleFile>,
+    source: Option<&dyn crate::pack_source::AssetSource>,
 ) -> PreparedRecipe {
     let mut loaded_style: Option<(PathBuf, StyleFile)> = None;
     let source_text = files.get(stem).and_then(|f| f.text.as_ref().ok()).map(Arc::clone);
@@ -3137,7 +3245,7 @@ fn parse_recipe_info(
         }
         None => return fail(not_found(spec, root), None),
     };
-    let Some(style_path) = style_path_at(root, style_override, folder) else {
+    let Some(style_path) = style_path_at(root, style_override, folder, source) else {
         return fail(
             WorldError::new(
                 "style_not_found",
@@ -3154,7 +3262,7 @@ fn parse_recipe_info(
     let style_file = match cached_styles.get(&style_path) {
         Some(s) => s.clone(),
         None => {
-            let f = read_style(&style_path);
+            let f = read_style(&style_path, root, source);
             loaded_style = Some((style_path.clone(), f.clone()));
             f
         }
@@ -3176,10 +3284,10 @@ fn parse_recipe_info(
     parse_hook(root);
     // A kind is checked by writing its mean in this style (its base read from the folder),
     // and parsed as the recipe that writes; its base is its one include.
-    let kind = crate::exemplar_tools::is_kind(stem);
+    let kind = crate::exemplar_expand::is_kind(stem);
     let parsed = if kind {
         let base = |b: &str| files.get(&format!("{b}.kind")).and_then(|f| f.text.as_ref().ok()).map(|t| t.to_string());
-        let mean = match crate::exemplar_tools::check_kind(&text, &base, &style, recipe) {
+        let mean = match crate::exemplar_expand::check_kind(&text, &base, &style, recipe) {
             Ok(m) => m,
             Err(e) => return fail(recipe_error(recipe, &e), loaded_style),
         };
@@ -3211,7 +3319,7 @@ fn parse_recipe_info(
             continue;
         }
         let Some(Ok(t)) = files.get(&name).map(|f| &f.text) else { continue };
-        if crate::exemplar_tools::is_kind(&name) {
+        if crate::exemplar_expand::is_kind(&name) {
             // A kind a scatter item names: its base comes with it.
             todo.extend(specula_exemplaria::Kind::parse(t).ok().and_then(|k| k.base).map(|b| format!("{b}.kind")));
         } else if let Ok(inner) = Recipe::parse(t, &style) {
@@ -3229,9 +3337,22 @@ fn parse_recipe_info(
     h.write_u64(style_hash);
     // A rig's anim set is part of the build (generated clips depend on the skeleton).
     let anims_path = anims_path_at(root, folder, stem);
-    let (_, anims_mtime) = stamp_of(&anims_path);
-    // (A kind writes its own clips: no anims file is read for it.)
-    let anims = (!kind && is_regular(&anims_path)).then(|| read_text_file(&anims_path).ok()).flatten().map(|t| (Arc::<str>::from(t), anims_path.clone()));
+    let (anims_mtime, anims) = if let Some(src) = source {
+        let parent = folder.parent().unwrap_or(Path::new(""));
+        let parent_s = parent.to_string_lossy().replace('\\', "/");
+        let parent_s = parent_s.trim_matches('/');
+        let anims_rel = if parent_s.is_empty() { format!("anims/{stem}.json") } else { format!("{parent_s}/anims/{stem}.json") };
+        let loaded = (!kind)
+            .then(|| crate::pack_source::read_text_compat(src, &anims_rel))
+            .flatten()
+            .map(|t| (Arc::<str>::from(t), anims_path.clone()));
+        (None, loaded)
+    } else {
+        let (_, m) = stamp_of(&anims_path);
+        // (A kind writes its own clips: no anims file is read for it.)
+        let loaded = (!kind && is_regular(&anims_path)).then(|| read_text_file(&anims_path).ok()).flatten().map(|t| (Arc::<str>::from(t), anims_path.clone()));
+        (m, loaded)
+    };
     match &anims {
         Some((t, _)) => {
             h.write_str("anims");
@@ -3366,6 +3487,15 @@ impl ScanPlan {
         let _z = specula_core::profile::zone("models.scan");
         #[cfg(test)]
         scan_hook(&self.root);
+        if let Some(src) = self.asset_source.as_deref() {
+            let mut out = Scanned { seq: self.seq, canonical_root: self.canonical_root.clone(), ..Scanned::default() };
+            for f in self.missing {
+                if let Some(folder) = read_folder_at(&self.root, &f, None, Some(src)) {
+                    out.missing.push((f, folder));
+                }
+            }
+            return out;
+        }
         let canonical_root = self.canonical_root.clone().or_else(|| self.root.canonicalize().ok());
         let inside = |rel: &Path| canonical_root.as_ref().is_some_and(|root| self.root.join(rel).canonicalize().is_ok_and(|full| full.starts_with(root)));
         let mut out = Scanned { seq: self.seq, canonical_root: canonical_root.clone(), ..Scanned::default() };
@@ -3380,7 +3510,7 @@ impl ScanPlan {
                 continue;
             }
             // Re-read only while it still lies inside the root (it may have become a link).
-            let new = if inside(rel) { read_folder_at(&self.root, rel, Some(old)) } else { None };
+            let new = if inside(rel) { read_folder_at(&self.root, rel, Some(old), None) } else { None };
             out.folders.push((rel.clone(), new));
         }
         for (p, read) in self.anims {
@@ -3399,7 +3529,7 @@ impl ScanPlan {
         for (p, was) in self.styles {
             // (A style whose time is not known is read every time: what it says is compared.)
             if was.is_none() || mtime(&p) != was {
-                let file = read_style(&p);
+                let file = read_style(&p, &self.root, None);
                 out.styles.push((p, file));
             }
         }
@@ -3410,7 +3540,7 @@ impl ScanPlan {
                 }
                 continue;
             }
-            if let Some(folder) = read_folder_at(&self.root, &f, None) {
+            if let Some(folder) = read_folder_at(&self.root, &f, None, None) {
                 out.missing.push((f, folder));
             }
         }
@@ -3420,7 +3550,32 @@ impl ScanPlan {
 
 /// The folder's regular `*.json` files under `root` (links are not followed), reusing files from
 /// `old` whose modification time is the same; `None` if it doesn't exist.
-fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>) -> Option<Folder> {
+fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>, source: Option<&dyn crate::pack_source::AssetSource>) -> Option<Folder> {
+    if let Some(src) = source {
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
+        let rel_s = rel_s.trim_matches('/');
+        let prefix = if rel_s.is_empty() { String::new() } else { format!("{rel_s}/") };
+        let entries = crate::pack_source::list_dir_compat(src, &prefix);
+        if entries.is_empty() {
+            return None;
+        }
+        let mut files = BTreeMap::new();
+        for entry in entries {
+            let rest = entry.strip_prefix(&prefix).unwrap_or(&entry);
+            if rest.contains('/') {
+                continue;
+            }
+            let Some(stem) = rest.strip_suffix(".json") else { continue };
+            if stem == "style" {
+                continue;
+            }
+            let text = crate::pack_source::read_text_compat(src, &entry)
+                .map(Arc::from)
+                .ok_or_else(|| format!("{entry}: unreadable in .spak archive"));
+            files.insert(stem.to_owned(), SourceFile { text, mtime: None });
+        }
+        return Some(Folder { files, mtime: None });
+    }
     let dir = root.join(rel);
     // (Its time before its listing: a file added while it is listed moves a time this read has
     // not taken.)
@@ -3449,7 +3604,14 @@ fn read_folder_at(root: &Path, rel: &Path, old: Option<&Folder>) -> Option<Folde
     Some(Folder { files, mtime: dir_stamp })
 }
 
-fn read_style(path: &Path) -> StyleFile {
+fn read_style(path: &Path, root: &Path, source: Option<&dyn crate::pack_source::AssetSource>) -> StyleFile {
+    if let Some(src) = source {
+        let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let rel = rel.trim_start_matches('/');
+        let text = crate::pack_source::read_text_compat(src, rel)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{rel} not in .spak archive")));
+        return style_file(path, text, None);
+    }
     let (_, stamp) = stamp_of(path);
     let text = if is_regular(path) || path.is_file() { read_text_file(path) } else { Err(std::io::ErrorKind::NotFound.into()) };
     style_file(path, text, stamp)
@@ -5598,7 +5760,7 @@ mod tests {
         let levels_of = |model: &Model, file: &str| -> Vec<Vec<u8>> {
             let glb = specula_gltf::export_glb(&specula_gltf::ExportInput::new(model)).unwrap();
             std::fs::write(root.join("assets").join(file), &glb).unwrap();
-            let (_, x) = import_gltf(&root.join("assets").join(file)).unwrap();
+            let (_, x) = import_gltf(&root.join("assets").join(file), file, None).unwrap();
             let base = x.materials.values().find_map(|m| m.base.filter(|_| m.alpha_cutoff > 0.0)).expect("a masked material with a base colour texture");
             let levels = x.textures[base].levels.lock().unwrap().clone();
             levels
@@ -6403,7 +6565,7 @@ mod tests {
         let hint_style = Style::parse(MINIMAL_STYLE_HINT).unwrap();
         for core in ["grey_wolf", "dragon", "spider", "villager", "excavator", "date_palm", "sand_dune", "storm_ocean"] {
             let entry = specula_exemplaria::library::entry(core).unwrap_or_else(|| panic!("missing exemplar '{core}'"));
-            let mean = crate::exemplar_tools::check_kind(entry.text, &|_| None, &hint_style, entry.path)
+            let mean = crate::exemplar_expand::check_kind(entry.text, &|_| None, &hint_style, entry.path)
                 .unwrap_or_else(|e| panic!("MINIMAL_STYLE_HINT failed role check for '{core}': {e}"));
             specula_model::Recipe::parse(&mean, &hint_style)
                 .unwrap_or_else(|e| panic!("MINIMAL_STYLE_HINT recipe parse failed for '{core}': {e}"));
@@ -6574,6 +6736,7 @@ mod tests {
             params: Vec::new(),
             seed: None,
             gltf: None,
+            asset_source: None,
             anims: None,
             kind: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -6777,6 +6940,7 @@ mod tests {
             params: Vec::new(),
             seed: None,
             gltf: None,
+            asset_source: None,
             anims: None,
             kind: false,
             cancel: Arc::new(AtomicBool::new(false)),

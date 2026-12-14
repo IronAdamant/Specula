@@ -454,47 +454,6 @@ fn stage() -> specula_gpu::Environment {
 }
 
 impl Engine {
-    /// Parses the built-in effects on a worker (once per run; the engine thread waits for the
-    /// result only if it needs them before the worker is done).
-    pub(crate) fn warm_effects(&mut self) {
-        let o = crate::workers::Offload::engine(crate::workers::JobKind::Warm);
-        let _ = self.offload(o, |_| library::builtins().len(), |_, _| {});
-    }
-
-    /// Builds the frame's effects (and effect lights) for `view` at `t`.
-    pub(crate) fn build_effects(&mut self, view: &View, t: f64, include_ui: bool, lights: &mut Vec<specula_gpu::PointLight>, window: bool) {
-        let _z = profile::zone("vfx");
-        let ground = self.models.ground().cloned();
-        self.vfx.build(&mut self.gpu, &self.world, self.world_generation, ground.as_deref(), view, t, include_ui, lights, window);
-        self.compose_effects_later();
-    }
-
-    /// Hands the compositions the effect library asked for to the workers (each answer comes
-    /// back to [`crate::vfx::Library::arrived`] on the engine thread, with the analytic flash
-    /// rule's figure for it). Composing an entry with its arguments (0.7 to 17 ms) never runs on
-    /// the engine thread; at most [`crate::vfx::MAX_IN_FLIGHT`] are on the workers at once.
-    /// Until an instance's are back it is not drawn (a frame or two), and a capture waits for it
-    /// ([`Engine::vfx_textures_waiting`]).
-    pub(crate) fn compose_effects_later(&mut self) {
-        for w in self.vfx.library.take_wanted() {
-            let o = crate::workers::Offload::engine(crate::workers::JobKind::Warm);
-            let r = match w {
-                crate::vfx::Wanted::Compose { epoch, slot, name, args, effects } => {
-                    let label = name.clone();
-                    self.offload(
-                        o,
-                        move |_| crate::effectus_compose::job(&name, args.as_ref(), &effects),
-                        move |e, made| {
-                            let (made, hz) = made.unwrap_or_else(|f| (Err(crate::effectus::Refusal { code: "internal", field: "vfx.effect", message: format!("composing '{label}' failed on a worker: {f:?}"), project_says: None }), 0.0));
-                            e.vfx.library.arrived(epoch, slot, made, hz);
-                        },
-                    )
-                }
-            };
-            debug_assert!(r.is_ok(), "an engine job is never refused");
-        }
-    }
-
     /// A tool's subject by name (`{effect, args}`) that nobody composed (an agent's call
     /// composes it on its own thread before it gets here; a playtest's step does not): composed
     /// on a worker now, so the call asked again finds it. Never composed here.

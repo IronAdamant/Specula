@@ -2979,6 +2979,17 @@ pub fn yaw_quat(yaw: f32) -> Quat {
     Quat::from_euler_xyz_deg(0.0, yaw, 0.0)
 }
 
+impl crate::Engine {
+    /// Navigation's fixed tick (before physics): journaled as `nav`.
+    pub(crate) fn nav_tick(&mut self) {
+        let tick = self.clock.tick();
+        let hz = self.clock.hz();
+        let _z = specula_core::profile::zone("nav");
+        let (navs, physics, generation) = (&mut self.nav, &mut self.physics, self.world_generation);
+        self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Nav, |w| navs.tick(w, physics, generation, tick, 1.0 / hz as f32, hz));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

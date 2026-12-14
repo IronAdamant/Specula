@@ -136,6 +136,7 @@ impl WriterAuthority {
 
     /// Resolves the verified writer authority of `w` in `swarm` (never from `w.name` unless `w`
     /// is one of the engine's reserved internal writers).
+    #[cfg(feature = "agent")]
     pub fn of_writer(swarm: &crate::swarm::Swarm, w: crate::journal::Writer<'_>) -> WriterAuthority {
         if w.name == crate::project::DISK_AGENT && w.session.is_none() {
             return WriterAuthority::Disk;
@@ -441,6 +442,7 @@ pub fn reserved_writer(name: &str) -> bool {
 
 /// Authority granted by a protocol-verified [`specula_protocol::SessionAuth`], if any.
 /// Under [`specula_protocol::LoopbackOpen`] (`granted_role: None`), returns `None`.
+#[cfg(feature = "agent")]
 pub fn auth_grant(auth: &specula_protocol::SessionAuth) -> Option<Authority> {
     auth.granted_role.as_deref().and_then(Authority::of_role)
 }
@@ -529,6 +531,7 @@ impl Grants {
     }
 
     /// [`Grants::role_word`], also allowing a name explicitly bound by a verified token.
+    #[cfg(feature = "agent")]
     pub fn role_word_with_auth(&self, name: &str, auth: &specula_protocol::SessionAuth) -> bool {
         if auth.bound_name.as_deref().is_some_and(|b| skeleton(b) == skeleton(name)) {
             return false;
@@ -538,6 +541,7 @@ impl Grants {
 
     /// The authority `name` (identity `key`) gets by saying `role`, or why it can't say it.
     /// Only a successful admission binds a granted name to `key`.
+    #[cfg(feature = "agent")]
     pub fn admit(&mut self, name: &str, key: &str, role: &str) -> Result<Authority, WorldError> {
         self.admit_with_auth(name, key, role, &specula_protocol::SessionAuth::default())
     }
@@ -545,6 +549,7 @@ impl Grants {
     /// [`Grants::admit`], also honoring verified [`specula_protocol::SessionAuth`] when present.
     /// Under [`specula_protocol::LoopbackOpen`] (`auth` all `None`), behavior is identical to
     /// [`Grants::admit`].
+    #[cfg(feature = "agent")]
     pub fn admit_with_auth(&mut self, name: &str, key: &str, role: &str, auth: &specula_protocol::SessionAuth) -> Result<Authority, WorldError> {
         if let Some(bound) = auth.bound_name.as_deref() {
             if skeleton(name) != skeleton(bound) {
@@ -581,6 +586,7 @@ impl Grants {
         Ok(out)
     }
 
+    #[cfg(feature = "agent")]
     fn admit_role(&mut self, name: &str, key: &str, role: &str, granted: Option<Authority>) -> Result<Authority, WorldError> {
         let Some(asked) = Authority::of_role(role) else { return Ok(Authority::Agent) };
         if granted.is_some_and(|g| g >= asked) {
@@ -613,6 +619,7 @@ impl Grants {
 }
 
 /// The one authority function: what the session `session_id` may do.
+#[cfg(feature = "agent")]
 pub fn authority(swarm: &crate::swarm::Swarm, session_id: &str) -> Authority {
     swarm.authority_of(session_id)
 }
@@ -662,6 +669,7 @@ pub fn trust(a: Authority, granted: bool) -> Authority {
 }
 
 /// [`authority`] as the operator's grants alone give it ([`trust`]), on the engine thread.
+#[cfg(feature = "agent")]
 pub fn trusted(swarm: &crate::swarm::Swarm, session_id: &str) -> Authority {
     swarm.trusted_authority_of(session_id)
 }
@@ -969,17 +977,21 @@ impl Access {
 /// The table never changes while the engine runs: it is built once (about 1 ms for some 230
 /// tools, which was half of every `engine_info` on the engine thread: performance pass,
 /// 2026-11-14) and copied from then on. [`warm_access_json`] builds it at start-up.
+#[cfg(feature = "agent")]
 pub fn access_json() -> Json {
     ACCESS_TABLE.get_or_init(build_access_json).clone()
 }
 
+#[cfg(feature = "agent")]
 static ACCESS_TABLE: std::sync::OnceLock<Json> = std::sync::OnceLock::new();
 
 /// Builds the table now (start-up), so the first `engine_info` does not.
+#[cfg(feature = "agent")]
 pub fn warm_access_json() {
     ACCESS_TABLE.get_or_init(build_access_json);
 }
 
+#[cfg(feature = "agent")]
 fn build_access_json() -> Json {
     let mut tools: Vec<(String, Json)> = Vec::new();
     for name in crate::tools::engine_tool_names() {

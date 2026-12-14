@@ -12,50 +12,81 @@
 //! pumped by its own thread (see `ui`), so dragging it never stalls agents.
 
 #![forbid(unsafe_code)]
+// Shared runtime modules expose internal `pub(crate)` helpers consumed by `agent` tools; default
+// builds keep `-D dead_code` strictly active while stripped standalone builds omit agent callers.
+#![cfg_attr(not(feature = "agent"), allow(dead_code))]
 
 pub mod authority;
 pub mod audio_service;
+#[cfg(feature = "agent")]
 mod audio_tools;
+#[cfg(feature = "agent")]
 mod fabula_tools;
+#[cfg(feature = "agent")]
 pub mod jobs;
+#[cfg(feature = "agent")]
 mod balance_tools;
+#[cfg(feature = "agent")]
 mod approved;
 mod bounds;
+#[cfg(feature = "agent")]
 pub mod board;
+#[cfg(feature = "agent")]
 pub mod ask;
 pub mod anim;
+#[cfg(feature = "agent")]
 mod anim_tools;
 pub mod cameras;
+#[cfg(feature = "agent")]
 mod capture;
+#[cfg(feature = "agent")]
 pub mod claims;
+#[cfg(feature = "agent")]
 pub mod compare;
+#[cfg(feature = "agent")]
 pub mod conflict;
 pub mod crash;
+#[cfg(feature = "agent")]
 pub mod desync;
 pub mod disk;
+#[cfg(feature = "agent")]
 mod disk_tools;
+#[cfg(feature = "agent")]
 mod evidence;
 pub mod blobs;
+#[cfg(feature = "agent")]
 mod project_binary;
+#[cfg(feature = "agent")]
 mod director;
 pub mod effects;
 pub mod entity_ref;
+mod exemplar_expand;
+#[cfg(feature = "agent")]
+pub mod export;
 pub mod fpguard;
 pub mod game;
 pub mod hlod;
+#[cfg(feature = "agent")]
 pub mod intents;
+#[cfg(feature = "agent")]
 pub mod inputguard;
+#[cfg(feature = "agent")]
 mod inputguard_engine;
+#[cfg(feature = "agent")]
 mod inputguard_tools;
 pub mod journal;
+#[cfg(feature = "agent")]
 pub mod leases;
 pub mod logic;
 pub mod module_sounds;
+#[cfg(feature = "agent")]
 mod lex_live;
 /// Live Lex runs' work limits (perf.toml `[lex_live]`), for games that size their sets to them.
-pub use lex_live::{Limits as LexLiveLimits, LIMITS as LEX_LIVE_LIMITS};
+pub use perf::{LexLiveLimits, LEX_LIVE_LIMITS};
+#[cfg(feature = "agent")]
 mod lex_tools;
 mod luts;
+#[cfg(feature = "agent")]
 pub mod merge;
 pub mod meshes;
 pub mod models;
@@ -63,165 +94,378 @@ pub mod orbit;
 pub mod outline;
 mod perf;
 pub mod persist;
+#[cfg(feature = "agent")]
 pub mod rollup;
+#[cfg(feature = "agent")]
 mod run_modules;
+#[cfg(feature = "agent")]
 mod run_checks;
+#[cfg(feature = "agent")]
 mod script_run;
+mod save_runtime;
+#[cfg(feature = "agent")]
 mod save_tools;
+#[cfg(feature = "agent")]
 mod scaffold;
 mod safe_path;
 pub mod savegame;
 pub mod physics;
 pub mod physics_told;
 pub mod elementa;
+#[cfg(feature = "agent")]
 mod elementa_tools;
+#[cfg(feature = "agent")]
 mod physics_tools;
+#[cfg(feature = "agent")]
 mod joint_tools;
+#[cfg(feature = "agent")]
 mod ragdoll_tools;
 pub mod nav;
+#[cfg(feature = "agent")]
 mod nav_tools;
 mod lockwait;
+#[cfg(feature = "agent")]
 mod locus;
+#[cfg(feature = "agent")]
 pub mod playtest;
+#[cfg(feature = "agent")]
 mod playtest_engine;
+#[cfg(feature = "agent")]
 mod procgen_tools;
+#[cfg(feature = "agent")]
 mod nodes_view;
 pub mod project;
+#[cfg(feature = "agent")]
 mod project_engine;
+#[cfg(feature = "agent")]
 pub mod orient;
+#[cfg(feature = "agent")]
 mod catalog;
+#[cfg(feature = "agent")]
 mod asset_scan;
+#[cfg(feature = "agent")]
 mod project_kinds;
+#[cfg(feature = "agent")]
 mod project_text;
+#[cfg(feature = "agent")]
 mod project_tools;
+#[cfg(feature = "agent")]
 mod response;
+#[cfg(feature = "agent")]
 pub mod records;
+#[cfg(feature = "editor")]
 pub mod review;
+#[cfg(feature = "editor")]
 mod review_engine;
+#[cfg(feature = "editor")]
 mod review_screen;
+#[cfg(feature = "editor")]
 mod gallery_screen;
+#[cfg(feature = "editor")]
 mod editor;
+#[cfg(feature = "editor")]
 mod editor_ask;
+#[cfg(feature = "editor")]
 mod editor_brush;
+#[cfg(feature = "editor")]
 mod editor_engine;
+#[cfg(feature = "editor")]
 mod editor_swarm;
+#[cfg(feature = "editor")]
 mod editor_gizmo;
+#[cfg(feature = "editor")]
 mod editor_tools;
+#[cfg(feature = "editor")]
 mod taste;
+#[cfg(feature = "editor")]
 mod taste_tools;
+#[cfg(feature = "editor")]
 mod review_tools;
 mod schedule;
 pub mod shell;
 pub mod sight;
 pub mod sight_overlay;
+#[cfg(feature = "agent")]
 mod sight_tools;
+#[cfg(feature = "agent")]
 mod stream_tools;
+#[cfg(feature = "editor")]
 mod studio;
+#[cfg(feature = "editor")]
 mod studio_tools;
 pub mod streaming;
+#[cfg(feature = "agent")]
 pub mod swarm;
+#[cfg(feature = "agent")]
 mod swarm_engine;
+#[cfg(feature = "agent")]
 mod swarm_tools;
+#[cfg(feature = "agent")]
 mod tools;
+#[cfg(feature = "agent")]
 pub mod incidents;
+#[cfg(feature = "agent")]
 mod trace_engine;
+#[cfg(not(feature = "agent"))]
+mod trace_engine {
+    use crate::trace_sink;
+    use std::time::Duration;
+
+    #[derive(Default)]
+    pub(crate) struct Watch {
+        pub strict: bool,
+    }
+
+    pub(crate) struct JobSpan;
+
+    impl Drop for JobSpan {
+        fn drop(&mut self) {}
+    }
+
+    impl JobSpan {
+        pub(crate) fn field<T>(&mut self, _name: &'static str, _value: T) {}
+    }
+
+    pub(crate) fn job_span(_name: &'static str) -> JobSpan {
+        JobSpan
+    }
+
+    pub(crate) fn module_disabled(_name: &str, _why: &specula_core::Json, _tick: u64) {}
+
+    pub(crate) fn device_lost(where_: &str, error: &str) {
+        trace_sink::write_crash("device_lost", &format!("{where_}: {error}"), None, specula_core::Json::Null);
+    }
+
+    pub(crate) fn gpu_message(is_error: bool, id_name: &str, message: &str) {
+        if is_error {
+            specula_core::trace_event!(&trace_sink::GPU, Error, "gpu.validation", id = id_name, message = message);
+        } else {
+            specula_core::trace_event!(&trace_sink::GPU, Warn, "gpu.validation", id = id_name, message = message);
+        }
+    }
+
+    impl crate::Engine {
+        pub(crate) fn engine_work_done(&mut self, _id: u64, _class: Option<crate::schedule::Class>, _name: &'static str, _took: Duration) {}
+        pub(crate) fn frame_stall_named(&mut self) {}
+        pub(crate) fn trace_frame(&mut self, _frame_no: u64, _frame_cpu: Duration, _frame_ran: Option<Duration>) {}
+    }
+}
 pub mod trace_sink;
+#[cfg(feature = "agent")]
 mod trace_tools;
+#[cfg(feature = "agent")]
 mod toolkits;
+#[cfg(feature = "agent")]
 mod toolscope;
+#[cfg(feature = "agent")]
 mod toolscope_tools;
 pub mod two_d;
+#[cfg(feature = "agent")]
 pub mod text_window;
 pub mod text_world;
 mod ui;
+#[cfg(feature = "agent")]
 mod ui_engine;
+#[cfg(not(feature = "agent"))]
+mod ui_engine {
+    use specula_ui::Display;
+    use std::time::{Duration, Instant};
+
+    pub(crate) const HEADLESS_SIZE: [u32; 2] = [1280, 800];
+    const OS_SCALE_EVERY: Duration = Duration::from_millis(250);
+
+    #[derive(Default)]
+    pub(crate) struct UiState {
+        told: Option<Display>,
+        window: Option<([u32; 2], Option<f32>, Instant)>,
+        panel: Option<specula_ui::Panel>,
+    }
+
+    impl crate::Engine {
+        pub(crate) fn ui_tell_display(&mut self) {
+            let d = if self.windowed {
+                match self.ui_state.window {
+                    Some((size, os, _)) => Display { os_scale: os, panel: self.ui_state.panel, ..Display::new(size) },
+                    None => Display::new(HEADLESS_SIZE),
+                }
+            } else {
+                Display::new(HEADLESS_SIZE)
+            };
+            if self.ui_state.told == Some(d) {
+                return;
+            }
+            self.ui_state.told = Some(d);
+            if let Some(game) = self.game.as_mut() {
+                game.display(&d);
+            }
+        }
+
+        pub(crate) fn ui_window(&mut self, raw: specula_platform::RawWindow, size: (u32, u32)) {
+            if size.0 == 0 || size.1 == 0 {
+                return;
+            }
+            let now = Instant::now();
+            let os = match self.ui_state.window {
+                Some((_, os, at)) if now - at < OS_SCALE_EVERY => (os, at),
+                _ => {
+                    self.ui_state.panel = specula_platform::monitor_of(raw)
+                        .and_then(|m| m.diagonal_in().map(|diagonal_in| specula_ui::Panel { size: m.size, diagonal_in, touch: m.touch }));
+                    (specula_platform::os_scale_of(raw), now)
+                }
+            };
+            self.ui_state.window = Some(([size.0, size.1], os.0, os.1));
+            self.ui_tell_display();
+        }
+    }
+}
+#[cfg(feature = "agent")]
 mod ui_tools;
 pub mod user_settings;
 pub mod flashwatch;
 pub mod vfx;
+pub mod pack_source;
+#[cfg(feature = "agent")]
 mod vfx_tools;
 mod timeline;
+#[cfg(feature = "agent")]
 mod timeline_tools;
+#[cfg(feature = "agent")]
 mod l10n_tools;
+#[cfg(feature = "agent")]
 mod memory_tools;
+mod formae_items;
+#[cfg(feature = "agent")]
 mod formae_tools;
+#[cfg(feature = "agent")]
 mod exemplar_tools;
+#[cfg(feature = "agent")]
 mod catalog_names;
 pub mod effectus;
 mod effectus_compose;
+#[cfg(feature = "agent")]
 mod effectus_tools;
+#[cfg(feature = "agent")]
 pub mod launch_cli;
+#[cfg(feature = "agent")]
 pub mod launch_client;
+#[cfg(feature = "agent")]
 pub mod launch_engine;
+#[cfg(feature = "agent")]
 pub mod launch_instances;
+#[cfg(feature = "agent")]
 pub mod launch_list;
+#[cfg(feature = "agent")]
 pub mod launch_run;
+#[cfg(feature = "agent")]
 mod launch_screen;
+#[cfg(feature = "agent")]
 mod launch_window;
+#[cfg(feature = "agent")]
 pub mod launch_store;
 pub mod timeline_audio;
 mod gi;
+#[cfg(feature = "agent")]
 mod gi_tools;
+#[cfg(feature = "agent")]
 mod light_noise;
+#[cfg(feature = "agent")]
 mod light_tools;
 pub mod terrain;
+#[cfg(feature = "agent")]
 mod model_export;
+#[cfg(feature = "agent")]
 mod sprite_bake;
+#[cfg(feature = "agent")]
 mod paint_tools;
+#[cfg(feature = "agent")]
 mod path_tools;
+#[cfg(feature = "agent")]
 mod terrain_tools;
 pub mod water;
 mod sim_writes;
 mod startgate;
+#[cfg(feature = "agent")]
 #[cfg(test)]
 mod start_tests;
+#[cfg(feature = "agent")]
 mod hash_verify;
+#[cfg(feature = "agent")]
 mod steps;
 mod workers;
+#[cfg(feature = "agent")]
 mod world_save;
+#[cfg(feature = "agent")]
 mod world_load;
 pub mod world;
+mod world_parse;
 pub mod write_policy;
 
-use game::{Clock, Ctx, Game, MAX_GAME_OVERLAY_QUADS};
+pub use specula_gpu::AdapterPreference;
+
+#[cfg(feature = "agent")]
+use game::Ctx;
+use game::{Clock, Game, MAX_GAME_OVERLAY_QUADS};
 use journal::{Kind, Writer};
 use meshes::{LatheMeshes, ShapeMeshes};
 use models::{GpuModels, Library, LodChoice, LodStats, SharedLibrary};
+#[cfg(feature = "agent")]
 use schedule::{Class, Schedule, Served};
 use sight::{Camera, Meshes, View};
+#[cfg(feature = "agent")]
 use specula_core::deflate::Level;
 use specula_core::math::Mat4;
-use specula_core::{base64, png, profile, Json};
-use specula_gpu::{AdapterPreference, Draw2d, DrawItem, FrameDesc, FramePath, Gpu, GpuOptions, OverlayQuad, Severity, TargetId, Validation};
+#[cfg(feature = "agent")]
+use specula_core::{base64, png};
+use specula_core::{profile, Json};
+#[cfg(feature = "agent")]
+use specula_gpu::{FramePath, TargetId};
+use specula_gpu::{Draw2d, DrawItem, FrameDesc, Gpu, GpuOptions, OverlayQuad, Severity, Validation};
 use specula_platform::{client_size_of, Event, WindowDesc};
+#[cfg(feature = "agent")]
 use specula_protocol::{Content, Server, ServerConfig, SessionInfo, ToolOutput};
 use specula_sys::interrupt;
-use std::collections::{BTreeSet, VecDeque};
+#[cfg(feature = "agent")]
+use std::collections::BTreeSet;
+use std::collections::VecDeque;
+#[cfg(feature = "agent")]
 use swarm::Swarm;
+#[cfg(not(feature = "agent"))]
+type Swarm = ();
 use std::path::{Path, PathBuf};
+#[cfg(feature = "agent")]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "agent")]
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+#[cfg(feature = "agent")]
 use tools::{Command, FrameSpec, QuerySpec, Request, TimeOp};
 use ui::UiThread;
 use world::{World, WorldError};
 
+#[cfg(feature = "agent")]
 const DEFAULT_PORT: u16 = 7471;
 
 /// Offscreen render targets kept for reuse (one per capture size, least recently used evicted).
+#[cfg(feature = "agent")]
 const MAX_CACHED_TARGETS: usize = 4;
 /// Capture runs kept in the captures directory (older `run-*` folders are deleted at start-up).
+#[cfg(feature = "agent")]
 const MAX_CAPTURE_RUNS: usize = 20;
 /// How often a changed world is written to its world files.
+#[cfg(feature = "agent")]
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(10);
 /// Listings stop adding items past this many bytes (compact JSON) and hand back a cursor, so a
 /// page of huge entities still fits in an agent's context.
+#[cfg(feature = "agent")]
 const MAX_LISTING_BYTES: usize = 128 * 1024;
 /// Pages of world_query / world_list at least this long are listed on a worker.
+#[cfg(feature = "agent")]
 const QUERY_OFFLOAD_ITEMS: usize = 64;
 
 /// A world_query page detached from the world: the entities with their paths, and per entity
 /// its parent's path and child count when the fields list them.
+#[cfg(feature = "agent")]
 struct OwnedPage {
     total: usize,
     more: bool,
@@ -230,6 +474,7 @@ struct OwnedPage {
     key: &'static str,
 }
 
+#[cfg(feature = "agent")]
 impl OwnedPage {
     /// The answer: items within the listing's byte cap, then the cursor. Pure.
     fn render(&self) -> ToolOutput {
@@ -255,18 +500,22 @@ impl OwnedPage {
     }
 }
 /// world_batch lists per-op results up to this many bytes, then summarises the rest.
+#[cfg(feature = "agent")]
 const MAX_BATCH_RESULT_BYTES: usize = 32 * 1024;
 
+#[cfg(feature = "agent")]
 const USAGE: &str = "usage: specula [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
-[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--style FILE] [--perf FILE] \
+[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--style FILE] [--perf FILE] \
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
-commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}']";
+commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR";
 
 /// How long a capture waits (parked, the engine serving others) for models still building.
+#[cfg(feature = "agent")]
 const CAPTURE_BUILD_WAIT: Duration = Duration::from_secs(10);
 
 /// Distinct in-view texture files a capture stats on the engine thread (more go to the loader).
+#[cfg(feature = "agent")]
 const MAX_CAPTURE_STATS: usize = 256;
 /// The model library forgets what no entity uses at most this often (after the world's models
 /// changed).
@@ -280,12 +529,16 @@ const DEFAULT_TICK_HZ: u32 = 30;
 /// Per-tick state hashes kept for world_hash.
 const TICK_HASHES: usize = 1024;
 /// How often claims of vanished sessions are dropped.
+#[cfg(feature = "agent")]
 const CLAIM_SWEEP_EVERY: Duration = Duration::from_secs(1);
 /// world_batch calls with more ops than this are big work for the window's schedule.
+#[cfg(feature = "agent")]
 const HEAVY_BATCH_OPS: usize = 256;
 /// How often the windowed loop asks for its display's refresh rate.
+#[cfg(feature = "agent")]
 const REFRESH_ASK_EVERY: Duration = Duration::from_secs(1);
 
+#[cfg(feature = "agent")]
 struct Args {
     port: u16,
     headless: bool,
@@ -359,12 +612,16 @@ struct Args {
     /// The engine's audio (`--audio device|null|off`; default device with a window, off
     /// headless, so headless runs stay silent): see [`audio_service`].
     audio: Option<audio_service::Mode>,
+    /// Ordered `.spak` archives (`--pack PATH`, repeatable) to mount as a read-only VFS.
+    packs: Vec<PathBuf>,
 }
 
+#[cfg(feature = "agent")]
 fn parse_args() -> Result<Args, String> {
     parse_args_from(std::env::args().skip(1))
 }
 
+#[cfg(feature = "agent")]
 fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         port: DEFAULT_PORT,
@@ -400,6 +657,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         trace_file: true,
         strict_budget: false,
         audio: None,
+        packs: Vec::new(),
     };
     let mut it = argv;
     while let Some(flag) = it.next() {
@@ -410,6 +668,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         let mut value = || it.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"));
         match flag.as_str() {
             "--assets" => args.assets = Some(PathBuf::from(value()?)),
+            "--pack" => args.packs.push(PathBuf::from(value()?)),
             "--style" => args.style = Some(PathBuf::from(value()?)),
             "--port" => args.port = value()?.parse().map_err(|_| format!("bad port\n{USAGE}"))?,
             "--headless" => args.headless = true,
@@ -526,20 +785,382 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(args)
 }
 
+/// Configuration for running a standalone (shipping, zero-MCP, zero-TCP) game executable.
+pub struct StandaloneOptions {
+    pub headless: bool,
+    /// When headless, exit cleanly after this many loop ticks (`None` runs until Ctrl+C / quit).
+    pub ticks: Option<u64>,
+    pub window_size: (u32, u32),
+    pub adapter: AdapterPreference,
+    pub audio: Option<audio_service::Mode>,
+    pub assets: Option<PathBuf>,
+    pub packs: Vec<PathBuf>,
+    pub asset_source: Option<Arc<dyn pack_source::AssetSource>>,
+    pub saves: Option<PathBuf>,
+    pub settings: Option<String>,
+    pub crash_dir: Option<PathBuf>,
+    pub cache: Option<PathBuf>,
+    pub perf: Option<PathBuf>,
+    pub max_fps: Option<u32>,
+    pub vfx: bool,
+    pub terrain: bool,
+    pub physics_threads: usize,
+    pub game_args: Vec<String>,
+    /// Pre-compiled, verified gameplay modules loaded before `Game::start` (never invokes Cargo).
+    pub preloaded_modules: Vec<(logic::ModuleCode, PathBuf)>,
+    /// Optional Steam AppID for `SteamAPI_RestartAppIfNecessary` when compiled with `steam`.
+    pub steam_app_id: Option<u32>,
+}
+
+impl Default for StandaloneOptions {
+    fn default() -> StandaloneOptions {
+        StandaloneOptions {
+            headless: false,
+            ticks: None,
+            window_size: (1280, 720),
+            adapter: AdapterPreference::HighPerformance,
+            audio: None,
+            assets: None,
+            packs: Vec::new(),
+            asset_source: None,
+            saves: None,
+            settings: None,
+            crash_dir: None,
+            cache: None,
+            perf: None,
+            max_fps: None,
+            vfx: true,
+            terrain: true,
+            physics_threads: 1,
+            game_args: Vec::new(),
+            preloaded_modules: Vec::new(),
+            steam_app_id: None,
+        }
+    }
+}
+
+const STANDALONE_USAGE: &str = "usage: <game> [--pack FILE] [--headless] [--ticks N] [--size WxH] \
+[--adapter discrete|integrated|<index>] [--audio device|null|off] [--assets DIR] \
+[--settings DIR|off] [--saves DIR] [--crash-dir DIR] [--cache DIR] [--perf FILE] \
+[--max-fps N] [--vfx on|off] [--terrain on|off] [--physics-threads N] [-- GAME ARGS...]";
+
+/// Parses command-line arguments for a stripped standalone executable or `specula-player`.
+pub fn parse_standalone_args(argv: impl Iterator<Item = String>) -> Result<StandaloneOptions, String> {
+    let mut opts = StandaloneOptions::default();
+    let mut it = argv;
+    while let Some(flag) = it.next() {
+        if flag == "--" || flag == "--game-args" {
+            opts.game_args = it.by_ref().collect();
+            break;
+        }
+        let mut value = || it.next().ok_or_else(|| format!("{flag} needs a value\n{STANDALONE_USAGE}"));
+        match flag.as_str() {
+            "--pack" => opts.packs.push(PathBuf::from(value()?)),
+            "--headless" => opts.headless = true,
+            "--ticks" => {
+                opts.ticks = Some(value()?.parse().map_err(|_| format!("bad --ticks value\n{STANDALONE_USAGE}"))?);
+            }
+            "--size" => {
+                let v = value()?;
+                let parsed = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                opts.window_size = parsed.ok_or_else(|| format!("bad size '{v}'\n{STANDALONE_USAGE}"))?;
+            }
+            "--adapter" => {
+                let v = value()?;
+                opts.adapter = match v.as_str() {
+                    "discrete" => AdapterPreference::HighPerformance,
+                    "integrated" => AdapterPreference::LowPower,
+                    n => AdapterPreference::Index(n.parse().map_err(|_| format!("bad adapter\n{STANDALONE_USAGE}"))?),
+                };
+            }
+            "--audio" => {
+                let v = value()?;
+                opts.audio = Some(
+                    audio_service::Mode::parse(&v)
+                        .ok_or_else(|| format!("--audio must be device, null or off, not '{v}'\n{STANDALONE_USAGE}"))?,
+                );
+            }
+            "--assets" => opts.assets = Some(PathBuf::from(value()?)),
+            "--settings" => opts.settings = Some(value()?),
+            "--saves" => opts.saves = Some(PathBuf::from(value()?)),
+            "--crash-dir" => opts.crash_dir = Some(PathBuf::from(value()?)),
+            "--cache" => opts.cache = Some(PathBuf::from(value()?)),
+            "--perf" => opts.perf = Some(PathBuf::from(value()?)),
+            "--max-fps" => {
+                let range = schedule::MIN_MAX_FPS..=schedule::MAX_MAX_FPS;
+                opts.max_fps = Some(
+                    value()?
+                        .parse()
+                        .ok()
+                        .filter(|n| range.contains(n))
+                        .ok_or_else(|| format!("--max-fps must be {}..{}\n{STANDALONE_USAGE}", schedule::MIN_MAX_FPS, schedule::MAX_MAX_FPS))?,
+                );
+            }
+            "--vfx" => {
+                opts.vfx = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--vfx must be on or off, not '{other}'\n{STANDALONE_USAGE}")),
+                };
+            }
+            "--terrain" => {
+                opts.terrain = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--terrain must be on or off, not '{other}'\n{STANDALONE_USAGE}")),
+                };
+            }
+            "--physics-threads" => {
+                opts.physics_threads = value()?
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=64).contains(n))
+                    .ok_or_else(|| format!("--physics-threads must be 1..64\n{STANDALONE_USAGE}"))?;
+            }
+            "-h" | "--help" => return Err(STANDALONE_USAGE.to_owned()),
+            other => return Err(format!("unknown argument '{other}' (game arguments go after --)\n{STANDALONE_USAGE}")),
+        }
+    }
+    Ok(opts)
+}
+
 /// Runs the engine with the command-line arguments until it is closed or interrupted.
+#[cfg(feature = "agent")]
 pub fn run() -> Result<(), String> {
     run_with(None)
 }
 
 /// Runs the engine hosting `game` (see [`game::Game`]).
+#[cfg(feature = "agent")]
 pub fn run_game(game: Box<dyn Game>) -> Result<(), String> {
     run_with(Some(game))
+}
+
+/// Runs the stripped standalone runtime hosting `game` (zero MCP server, zero TCP listener).
+#[cfg(not(feature = "agent"))]
+pub fn run_game(game: Box<dyn Game>) -> Result<(), String> {
+    let opts = parse_standalone_args(std::env::args().skip(1))?;
+    run_standalone(game, opts)
+}
+
+/// Saves the Vulkan pipeline cache through the disk budget book (shared by dev & standalone runs).
+fn save_pipeline_cache(gpu: &Gpu, cache_path: &Path) {
+    match gpu.pipeline_cache_data() {
+        Ok(blob) => {
+            if let Err(e) = disk::book().write(disk::Category::Cache, "pipeline", cache_path, &blob, disk::Need::Agent) {
+                specula_core::trace_event!(&trace_sink::ENGINE, Warn, "pipeline_cache.save_failed", path = cache_path.display().to_string(), error = e.to_string());
+            }
+        }
+        Err(e) => {
+            specula_core::trace_event!(&trace_sink::ENGINE, Warn, "pipeline_cache.read_failed", error = e.to_string());
+        }
+    }
+}
+
+/// Runs `game` in standalone mode with zero MCP server and zero listening TCP sockets.
+///
+/// Auto-discovers `base.spak` + sorted `patch_*.spak` beside the executable when neither
+/// `opts.asset_source` nor `opts.packs` is provided. Loads any verified `opts.preloaded_modules`
+/// directly into [`logic::LogicHost`] without ever invoking Cargo.
+pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Result<(), String> {
+    #[cfg(feature = "steam")]
+    let mut steam = {
+        let mut client = specula_steam::SteamClient::load_beside_exe();
+        if client.status() == specula_steam::SteamStatus::Loaded {
+            if let Some(app_id) = opts.steam_app_id {
+                if matches!(client.restart_app_if_necessary(app_id), Ok(true)) {
+                    return Ok(());
+                }
+            }
+            let _ = client.init();
+        }
+        client
+    };
+
+    game.configure(&opts.game_args).map_err(|e| format!("{}: {e}", game.name()))?;
+    if let Err(e) = interrupt::install() {
+        specula_core::trace_event!(&trace_sink::ENGINE, Warn, "interrupt.install_failed", error = e.to_string());
+    }
+
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let crash_dir = opts.crash_dir.clone().unwrap_or_else(|| cwd.join(".specula-trace"));
+    trace_sink::start(&crash_dir, false, 0);
+    trace_sink::configure_crash(crash::resolve_crash_dir(
+        opts.crash_dir.as_deref(),
+        None,
+        opts.settings.as_deref(),
+        !opts.headless,
+        Some(game.name()),
+        |k| std::env::var(k).ok(),
+    ));
+
+    let perf_cfg = perf::PerfConfig::load(opts.perf.as_deref(), &cwd).map_err(|e| format!("perf budgets: {e}"))?;
+    profile::set_enabled(perf_cfg.profiler);
+    let cache_dir = opts.cache.clone().unwrap_or_else(|| cwd.join(".specula-cache"));
+
+    // Resolve read-only `.spak` AssetSource (explicit source -> explicit --pack -> auto-discover beside exe).
+    let asset_source: Option<Arc<dyn pack_source::AssetSource>> = match opts.asset_source {
+        Some(src) => Some(src),
+        None if !opts.packs.is_empty() => Some(pack_source::mount_packs(&opts.packs)?),
+        None => {
+            let discovered = pack_source::discover_packs_beside_exe();
+            if discovered.is_empty() {
+                None
+            } else {
+                Some(pack_source::mount_packs(&discovered)?)
+            }
+        }
+    };
+
+    let gpu = Gpu::new(&GpuOptions {
+        validation: Validation::Auto,
+        adapter: opts.adapter,
+        pipeline_cache: None,
+        pipeline_cache_dir: Some(cache_dir.clone()),
+    })
+    .map_err(|e| format!("GPU init failed: {e}"))?;
+    let cache_path = perf::pipeline_cache_path(&cache_dir, gpu.adapter());
+
+    if let Some(src) = &asset_source {
+        game.use_asset_source(Arc::clone(src));
+    }
+    let assets = opts
+        .assets
+        .clone()
+        .or_else(|| if asset_source.is_some() { exe_dir.clone() } else { game.assets_root().or_else(|| exe_dir.clone()) })
+        .unwrap_or_else(|| cwd.clone());
+    game.use_assets(&assets);
+
+    let audio = audio_service::AudioService::start(
+        opts.audio.unwrap_or(if opts.headless { audio_service::Mode::Off } else { audio_service::Mode::Device }),
+    );
+    game.use_audio(Arc::clone(&audio));
+
+    let library = Library::new(&assets, None);
+    let captures_root = cwd.join("captures");
+    let mut engine = Engine::new(gpu, &captures_root, library)?;
+    engine.windowed = !opts.headless;
+    engine.timeline_audio.configure(&assets, Arc::clone(&audio));
+    engine.physics.threads = opts.physics_threads;
+    engine.profiler = perf::Profiler::new(perf_cfg.history_frames);
+    let kind = perf::adapter_kind(engine.gpu.adapter().kind);
+    trace_sink::set_crash_context(crash::CrashContext {
+        build: crash::BuildInfo {
+            game: Some(game.name().to_owned()),
+            stripped_runtime: !cfg!(feature = "agent"),
+            ..crash::BuildInfo::default()
+        },
+        hardware: crash::HardwareInfo {
+            adapter_name: Some(engine.gpu.adapter().name.clone()),
+            adapter_kind: Some(kind.to_owned()),
+            window_size: engine.windowed.then_some([opts.window_size.0, opts.window_size.1]),
+            ..crash::HardwareInfo::default()
+        },
+    });
+    engine.world.set_shape_limits(perf_cfg.shape_limits());
+    engine.max_fps = opts.max_fps.or(perf_cfg.window.max_fps);
+    engine.stream = streaming::Streamer::new(perf_cfg.streaming.clone(), kind);
+    engine.vfx.budget = perf_cfg.vfx.budget(kind);
+    engine.vfx.enabled = opts.vfx;
+    engine.module_sounds.set_audio(Arc::clone(&audio));
+    engine.gi.store.dir = cache_dir.join("gi");
+    engine.gi.quality = gi::Quality::default_for(engine.gpu.adapter().kind == specula_gpu::AdapterKind::Integrated);
+    engine.terrain.disabled = !opts.terrain;
+    engine.perf_cfg = perf_cfg;
+    engine.saves_dir = opts.saves.clone().unwrap_or_else(|| cwd.join("saves"));
+    engine.user_settings = user_settings::UserSettings::resolve(opts.settings.as_deref(), !opts.headless, game.name());
+
+    let mut roots = vec![
+        (disk::Category::Cache, cache_dir.clone()),
+        (disk::Category::Cache, crash_dir.clone()),
+        (disk::Category::Saves, engine.saves_dir.clone()),
+        (disk::Category::Project, assets.clone()),
+    ];
+    if let Some(d) = engine.user_settings.dir() {
+        roots.push((disk::Category::Settings, d.to_path_buf()));
+    }
+    disk::book().configure(engine.perf_cfg.disk.clone(), roots, None);
+
+    engine.audio = Some(Arc::clone(&audio));
+    if let Some(src) = asset_source {
+        engine.attach_asset_source(src);
+    }
+
+    engine.clock = Clock::new(game.tick_hz());
+    engine.game_name = game.name().to_owned();
+    engine.lex_natives = game.lex_natives();
+
+    let window = if opts.headless {
+        None
+    } else {
+        let (width, height) = opts.window_size;
+        let ui = UiThread::spawn(WindowDesc { title: game.name().into(), width, height, activate: true, ..WindowDesc::default() })
+            .map_err(|e| format!("window: {e}"))?;
+        let (w, h) = client_size_of(ui.raw);
+        engine.gpu.attach_window(ui.raw.hinstance, ui.raw.hwnd, w, h).map_err(|e| format!("swapchain: {e}"))?;
+        Some(ui)
+    };
+
+    let (skinned, textured) = match &engine.asset_source {
+        Some(src) => models::asset_streams_from_source(src.as_ref()),
+        None => models::asset_streams(engine.library.lock().root()),
+    };
+    engine.gpu.prepare_variants(skinned, textured).map_err(|e| format!("pipelines: {e}"))?;
+    engine.gpu.mark_warm();
+
+    // Load pre-compiled verified modules (zero Cargo invocations).
+    for (code, path) in opts.preloaded_modules {
+        let origin = logic::Origin { dir: None, library: Some(path) };
+        engine.preload_module(code, origin)?;
+    }
+
+    engine.game = Some(game);
+    engine.start_game();
+    engine.warm_effects();
+
+    #[cfg(feature = "steam")]
+    let mut on_frame = || steam.run_callbacks();
+    #[cfg(not(feature = "steam"))]
+    let mut on_frame = || {};
+
+    let result = match &window {
+        Some(ui) => engine.run_standalone_windowed(ui, &mut on_frame),
+        None => engine.run_standalone_headless(opts.ticks, &mut on_frame),
+    };
+
+    if let Err(e) = &result {
+        if e.contains("DEVICE_LOST") {
+            trace_engine::device_lost("present", e);
+            trace_sink::report_gpu_device_lost("present", e);
+        } else {
+            trace_sink::write_crash("engine_error", e, None, Json::Null);
+        }
+    }
+
+    engine.workers_drain(Duration::from_secs(10));
+    engine.finish_settings();
+    engine.join_saves();
+    save_pipeline_cache(&engine.gpu, &cache_path);
+    let leftover = engine.gpu.close();
+    if let Some(ui) = window {
+        ui.close();
+    }
+    for m in leftover.iter().filter(|m| m.severity >= Severity::Warning) {
+        trace_engine::gpu_message(m.severity == Severity::Error, &m.id_name, &m.message);
+    }
+    #[cfg(feature = "steam")]
+    steam.shutdown();
+    trace_sink::finish();
+    interrupt::finished();
+    result
 }
 
 /// Start-up, stage by stage: what the engine thread did before its loop began, and how long
 /// each part took. One `engine.started` trace event says it (`listening_ms`: when the port
 /// answered; `ready_ms`: when the first call could be served), so a slow start is read from the
 /// trace rather than guessed at.
+#[cfg(feature = "agent")]
 struct Startup {
     began: Instant,
     last: Instant,
@@ -547,6 +1168,7 @@ struct Startup {
     listening_ms: f64,
 }
 
+#[cfg(feature = "agent")]
 impl Startup {
     fn begin() -> Startup {
         let now = Instant::now();
@@ -578,6 +1200,7 @@ impl Startup {
     }
 }
 
+#[cfg(feature = "agent")]
 fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // The command line's words (docs/design/LAUNCH.md): `specula projects`, `open`, `list`,
     // `tools`, `call`... answer and end here, in a process that never becomes an engine.
@@ -700,16 +1323,22 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // (The file is the adapter's own, whatever `--adapter` called it: perf::pipeline_cache_path.)
     let cache_path = perf::pipeline_cache_path(&cache_dir, gpu.adapter());
     let captures_root = args.captures.unwrap_or_else(|| cwd.join("captures"));
+    let pack_source = if !args.packs.is_empty() {
+        Some(pack_source::mount_packs(&args.packs)?)
+    } else {
+        None
+    };
+    if let (Some(g), Some(src)) = (game.as_mut(), &pack_source) {
+        g.use_asset_source(Arc::clone(src));
+    }
     // `--assets`, else the project's own assets folder, else the hosted game's own folder, else
     // the working directory.
     let named_assets = args.assets.or_else(|| project.as_ref().and_then(|p| p.assets.clone())).or_else(|| game.as_ref().and_then(|g| g.assets_root()));
     let assets = named_assets.clone().unwrap_or_else(|| cwd.clone());
-    if let Some(g) = game.as_mut() {
-        g.use_assets(&assets);
-    }
     // One audio device for the engine and its game (headless: none unless asked for).
     let audio = audio_service::AudioService::start(args.audio.unwrap_or(if args.headless { audio_service::Mode::Off } else { audio_service::Mode::Device }));
     if let Some(g) = game.as_mut() {
+        g.use_assets(&assets);
         g.use_audio(Arc::clone(&audio));
     }
     let library = Library::new(&assets, args.style.as_deref());
@@ -812,6 +1441,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     disk::book().add_pruner(disk::Category::Content, content.pruner());
     audio.set_content(Arc::clone(&content));
     engine.audio = Some(Arc::clone(&audio));
+    if let Some(src) = pack_source {
+        engine.attach_asset_source(src);
+    }
     engine.project.set_content(Arc::clone(&content));
     engine.content = Some(Arc::clone(&content));
     if let Some(name) = args.world {
@@ -1115,15 +1747,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     }
     // Tear the GPU down (window surface included) before the window itself, and report any
     // validation messages raised during shutdown.
-    match engine.gpu.pipeline_cache_data() {
-        Ok(blob) => {
-            let saved = disk::book().write(disk::Category::Cache, "pipeline", &cache_path, &blob, disk::Need::Agent);
-            if let Err(e) = saved {
-                eprintln!("specula: pipeline cache not saved to {}: {e}", cache_path.display());
-            }
-        }
-        Err(e) => eprintln!("specula: pipeline cache not saved: {e}"),
-    }
+    save_pipeline_cache(&engine.gpu, &cache_path);
     let leftover = engine.gpu.close();
     if let Some(ui) = window {
         ui.close();
@@ -1159,6 +1783,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
 /// `Err` with every message that applies, in this order, joined by "; ": the loop's error; a
 /// failed start mount's; a chosen project that was not started (`respawn`); the
 /// `--strict-budget` error, only when the loop ended `Ok`.
+#[cfg(feature = "agent")]
 fn run_end(result: Result<(), String>, mount: Option<String>, respawn: Option<String>, strict: Option<String>) -> Result<(), String> {
     let ok = result.is_ok();
     let mut said: Vec<String> = result.err().into_iter().collect();
@@ -1180,6 +1805,7 @@ fn run_end(result: Result<(), String>, mount: Option<String>, respawn: Option<St
 
 /// The start's hold (docs/design/WORKERS.md, "The start mount lands before tick 1", section 2):
 /// while it is there no tick runs and no call passes the start gate.
+#[cfg(feature = "agent")]
 #[derive(Debug)]
 enum StartHold {
     /// The start mount reads the disk (`landed`: its files are in the store, and the release
@@ -1196,10 +1822,13 @@ struct Engine {
     lathes: LatheMeshes,
     /// Model recipes and builds (also the world's model source).
     library: Arc<SharedLibrary>,
+    /// Mounted read-only `.spak` VFS (standalone / shipped games, or `--pack`).
+    asset_source: Option<Arc<dyn pack_source::AssetSource>>,
     /// Uploaded model builds.
     models: GpuModels,
     /// How models were drawn in the last window frame and the last capture.
     lod_window: LodStats,
+    #[cfg(feature = "agent")]
     lod_capture: LodStats,
     /// The window frame's draw list (reused: no allocation per frame once warm).
     draws: Vec<DrawItem>,
@@ -1220,22 +1849,29 @@ struct Engine {
     /// A human's window is open.
     windowed: bool,
     /// Calls waiting for model builds.
+    #[cfg(feature = "agent")]
     build_waiters: Vec<BuildWaiter>,
     /// Captures waiting for models they show.
+    #[cfg(feature = "agent")]
     capture_waiters: Vec<capture::CaptureWaiter>,
     /// The capture view on the GPU and the captures waiting for it (`capture/flight.rs`).
+    #[cfg(feature = "agent")]
     captures: capture::flight::CaptureQueue,
     /// Every entity's sight subject data, kept from the world's change record (`sight::SubjectCache`).
+    #[cfg(feature = "agent")]
     subject_cache: sight::SubjectCache,
     /// The trace watchdogs' state (docs/design/TRACE.md).
     watch: trace_engine::Watch,
     /// Agents' named cameras (camera_set).
     cameras: cameras::Cameras,
     /// sight_compare's "before" captures.
+    #[cfg(feature = "agent")]
     marks: compare::Marks,
     /// The asset studio: marks, queued calls and their renders (see `studio`).
+    #[cfg(feature = "editor")]
     studio: studio::Studio,
     /// Font and glyph atlas for overlay text.
+    #[cfg(feature = "agent")]
     labeler: sight_overlay::Labeler,
     /// When the model library last dropped what no entity uses, at which world mesh epoch.
     last_gc: (Instant, u64),
@@ -1254,47 +1890,61 @@ struct Engine {
     /// (`Frame::agent_view`) and can't take it.
     window_released_by: Option<&'static str>,
     /// Offscreen targets by size, most recently used last; at most [`MAX_CACHED_TARGETS`].
+    #[cfg(feature = "agent")]
     targets: Vec<((u32, u32), TargetId)>,
+    #[cfg(feature = "agent")]
     frames_captured: u64,
     /// This run's folder: `<captures root>/run-<unix seconds>-<pid>`.
+    #[cfg(feature = "agent")]
     capture_dir: PathBuf,
     /// Where world files live (`--worlds`, default `./worlds`).
+    #[cfg(feature = "agent")]
     worlds_dir: PathBuf,
-    /// Where save games live (`--saves`, default `./saves`; see `save_tools`).
+    /// Where save games live (`--saves`, default `./saves`; see `save_runtime`).
     saves_dir: PathBuf,
     /// Save games being written on worker threads.
-    save_writes: Vec<save_tools::Writing>,
+    save_writes: Vec<save_runtime::Writing>,
     /// A save game being read and checked on a worker thread (one at a time).
-    save_load: Option<save_tools::Loading>,
+    save_load: Option<save_runtime::Loading>,
     /// The game's saves refused for a moment (`nav_building`), retried when due: (due, tries,
     /// request). A wave-start autosave isn't lost to a navmesh switching settings.
-    game_save_retry: Vec<save_tools::RetrySave>,
+    game_save_retry: Vec<save_runtime::RetrySave>,
     /// Retried game saves under way, noted on their answers (requested tick, tries).
-    game_save_notes: Vec<(game::GameRequest, save_tools::RetryInfo)>,
+    game_save_notes: Vec<(game::GameRequest, save_runtime::RetryInfo)>,
     /// The world autosave writes to: `--world`, or the last world_save / world_load.
+    #[cfg(feature = "agent")]
     world_name: Option<String>,
     /// The project this engine has open: its folder and name (docs/design/LAUNCH.md).
+    #[cfg(feature = "agent")]
     opened_project: Option<(PathBuf, String)>,
     /// The start screen of an engine opened with no project (`launch_window`).
+    #[cfg(feature = "agent")]
     start: launch_window::Start,
     /// `world.revision()` as last saved or loaded.
+    #[cfg(feature = "agent")]
     saved_revision: u64,
     /// The journal's last entry when the world was last written to its files or a save
     /// (`saved_revision`'s): whose work a forced load would discard ([`Engine::others_unsaved`]).
     saved_seq: u64,
     /// The journal's last entry when a save game last captured the state (`begin_save`).
     checkpoint_seq: u64,
+    #[cfg(feature = "agent")]
     last_autosave: Instant,
     /// What was last written to or read from the current world's folder, so saves only rewrite
     /// what changed.
+    #[cfg(feature = "agent")]
     saved: Option<persist::Saved>,
     /// Exclusive ownership of the current world's folder.
+    #[cfg(feature = "agent")]
     world_lock: Option<persist::WorldLock>,
     /// An autosave being written on a worker thread.
+    #[cfg(feature = "agent")]
     autosave_job: Option<AutosaveJob>,
     /// The last autosave failure (cleared by the next success), shown in engine_info.
+    #[cfg(feature = "agent")]
     autosave_error: Option<Json>,
     /// Old world files the last save committed past but couldn't remove.
+    #[cfg(feature = "agent")]
     leftovers: Vec<String>,
     /// Simulation time: the hosted game's fixed tick (or the default rate without a game).
     clock: Clock,
@@ -1311,6 +1961,7 @@ struct Engine {
     pacing: perf::Pacing,
     /// With a window: when agents are served between presents (see `schedule`); a copy of the
     /// loop's, as the current serve window began, for perf_frame.
+    #[cfg(feature = "agent")]
     schedule: Schedule,
     /// CPU zones per frame and perf_capture (see [`specula_core::profile`]).
     profiler: perf::Profiler,
@@ -1321,6 +1972,7 @@ struct Engine {
     /// Window input gathered for the game each frame (reused).
     input: Vec<Event>,
     /// Where the window's keyboard types (a text entity; see text_world).
+    #[cfg(feature = "agent")]
     text_typing: text_window::WindowTyping,
     /// Sounds modules ask for (presentation only; docs/design/GAMEPLAY_MODULES.md).
     module_sounds: module_sounds::ModuleSounds,
@@ -1328,6 +1980,7 @@ struct Engine {
     game_title: Option<String>,
     /// The input monitor's engine side: the toast, and the clock a swarm pause stopped
     /// (docs/design/SECURITY.md).
+    #[cfg(feature = "agent")]
     security: inputguard_engine::Guard,
     /// The game's interface quads for the window frame (reused).
     game_quads: Vec<OverlayQuad>,
@@ -1343,15 +1996,20 @@ struct Engine {
     hash_cache: Option<(u64, u64, u64)>,
     /// Bumped whenever the world is replaced (a revision number alone could repeat).
     world_generation: u64,
+    #[cfg(feature = "agent")]
     last_claim_sweep: Instant,
     /// Per-tick hashes for the desync detector (see [`desync`]).
+    #[cfg(feature = "agent")]
     trace: desync::TickLog,
     /// desync_trace files written by this run.
+    #[cfg(feature = "agent")]
     traces_written: u64,
     /// Writing the task board next to the world (see `swarm_engine`).
+    #[cfg(feature = "agent")]
     board_io: swarm_engine::BoardSaver,
     /// The window's frame floor under a swarm's backlog, and who set it (`None`: perf.toml or the
     /// default); see `schedule` and `swarm_settings`.
+    #[cfg(feature = "agent")]
     frame_floor: (u32, Option<String>),
     /// The window's frame cap (`--max-fps`, `perf.toml` `[window] max_fps`; `None`: every vblank).
     max_fps: Option<u32>,
@@ -1367,6 +2025,7 @@ struct Engine {
     /// Navmeshes, nav agents and minds (see [`nav`]).
     nav: nav::Nav,
     /// Lex rule sets the engine steps live on its tick (see [`lex_live`]).
+    #[cfg(feature = "agent")]
     lex_live: lex_live::Live,
     /// The hosted game's in-process Lex hooks ([`game::Game::lex_natives`]).
     lex_natives: specula_lex::Natives,
@@ -1375,10 +2034,12 @@ struct Engine {
     /// Terrains drawn by the terrain renderer, and water surfaces (see [`terrain`]).
     terrain: terrain::Terrains,
     /// A stream_fly flight of the window camera in progress.
+    #[cfg(feature = "agent")]
     fly: jobs::Slot<stream_tools::Fly>,
     /// The claims check of an `elements.json` write by an agent below a lead: one at a time, its
     /// owner named when busy, cancelled by its owner (`elementa_check {"cancel": true}`); the state
     /// says when its step job has gone.
+    #[cfg(feature = "agent")]
     elements_check: jobs::Slot<std::sync::Arc<std::sync::atomic::AtomicBool>, crate::project_tools::Committed>,
     /// Who last paused, resumed, stepped or scaled the clock, and how (time_control is open to
     /// every agent on purpose; its answer says who moved it last: provenance, not a lock).
@@ -1390,51 +2051,66 @@ struct Engine {
     game_clock_told: Option<bool>,
     /// A playtest is serving its own steps and ticks right now (its slot is lent to it for the
     /// span, so `playtests.running()` does not say so): see [`Engine::playtest_owns_clock`].
+    #[cfg(feature = "agent")]
     playtest_pumping: bool,
     /// The hosted game's last wish for the clock from while a playtest had it.
+    #[cfg(feature = "agent")]
     game_clock_held: Option<bool>,
     /// A script has the clock (`specula run`: the engine was started with `--script`): whether
     /// the hosted game has its
     /// run's clock running, by its own last wish. The clock itself stands still but for the
     /// script's ticks.
+    #[cfg(feature = "agent")]
     script_clock: Option<bool>,
     /// Under a script: the game asked to quit (its Quit, or its rules' `quit`) and no tick has
     /// run since. Told to the script with its next ticks, which do not run ([`Engine::play_ticks`]).
+    #[cfg(feature = "agent")]
     script_quit: bool,
     /// The hosted game's own last wish for the clock, whoever has it: true while its title,
     /// its pause or an ended run hold it ([`Engine::serve_game_clock`]). Window input fed then
     /// presses nothing in the game ([`logic::LogicHost::feed_window`]).
     game_holds_clock: bool,
     /// What the start-up build (`--run`) could not load, for the hosted game to show.
+    #[cfg(feature = "agent")]
     run_reports: run_modules::Reports,
     /// The start's hold on the simulation clock and the start gate, from the start mount's
     /// begin to its release (docs/design/WORKERS.md, "The start mount lands before tick 1").
     /// Never the clock's `paused`: neither touches the other.
+    #[cfg(feature = "agent")]
     start_hold: Option<StartHold>,
     /// The start gate, kept until the release opens it or a failed start mount fails it (taken
     /// then: told once); `None` for an engine a test makes without one.
+    #[cfg(feature = "agent")]
     start_gate: Option<Arc<startgate::StartGate>>,
     /// The start mount's job's answer, read once: the error a failed start mount is told with.
+    #[cfg(feature = "agent")]
     start_answer: Option<mpsc::Receiver<ToolOutput>>,
     /// A headless engine with no script whose start mount failed ends (the headless loop's
     /// condition reads it).
+    #[cfg(feature = "agent")]
     start_stop: bool,
     /// World folders saved in this run, and the identity key that first saved each (its creator
     /// may overwrite it; anyone else needs the lead).
+    #[cfg(feature = "agent")]
     world_folders: std::collections::BTreeMap<String, String>,
     /// Agents' commits per tool call: one call, one commit (see [`authority::CallCommits`]).
+    #[cfg(feature = "agent")]
     commits: authority::CallCommits,
     /// Tool calls that committed more than once outside a session (each a bug: a call that
     /// can fail halfway). In engine_info.
+    #[cfg(feature = "agent")]
     multi_commit_calls: u64,
     /// The tool call being dispatched (0 outside one): deferred work started now (a worker's
     /// continuation, a project call held during a sync) records it, so its commits are charged to
     /// that call when it runs, never to whichever request happens to pump it ([`Engine::run_charged`]).
+    #[cfg(feature = "agent")]
     pub(crate) dispatch_call: u64,
     /// The protocol session of the tool call being dispatched (`None` outside one): a step job a
     /// call starts is dropped when that session closes ([`Engine::step_job`]).
+    #[cfg(feature = "agent")]
     pub(crate) dispatch_session: Option<String>,
     /// Headless playtests: the running one and recent reports (see [`playtest`]).
+    #[cfg(feature = "agent")]
     playtests: playtest_engine::Playtests,
     /// Particles, effects and decals (see [`vfx`]): cosmetic, never simulation.
     vfx: vfx::Vfx,
@@ -1447,45 +2123,62 @@ struct Engine {
     /// Zero of the window flash watch's clock.
     flash_epoch: Instant,
     /// Default response formats (`--response-format`, `agent_hello`), shared with the tools.
+    #[cfg(feature = "agent")]
     formats: Arc<response::Defaults>,
     /// Each session's tool scope, shared with the tools: a playtest calls only what its starter
     /// may (see `toolscope`).
+    #[cfg(feature = "agent")]
     scopes: Option<Arc<toolscope::Scopes>>,
     /// The orientation's facts, shared with the tools (see [`orient`]), and what they were made
     /// at: the store's files revision, the mounts, the count of what is not in the store, and
     /// whether a project is open.
+    #[cfg(feature = "agent")]
     pub(crate) orient: Arc<orient::Shared>,
+    #[cfg(feature = "agent")]
     pub(crate) orient_seen: Option<(u64, usize, u64, bool)>,
     /// The store as the catalogue and the orientation read it, kept by the files that change
     /// (`catalog::mirror`), and the counts of what is not in the store as last made.
+    #[cfg(feature = "agent")]
     pub(crate) catalog_mirror: catalog::mirror::Mirror,
+    #[cfg(feature = "agent")]
     pub(crate) orient_unlisted: Option<(u64, project::Tally)>,
     /// The protocol's tool handler, for the editor's draw tools (`Engine::editor_tool`); `None`
     /// in an engine no server was started for.
+    #[cfg(feature = "agent")]
     tools: Option<std::sync::Weak<tools::Tools>>,
     /// Project files on disk: mounts, the watcher, failed writes (see [`project`]).
+    #[cfg(feature = "agent")]
     project: project::Disk,
     /// When failed project writes were last tried.
+    #[cfg(feature = "agent")]
     project_retry: Instant,
     /// Binary project files' bytes (see [`blobs`]); set at start.
+    #[cfg(feature = "agent")]
     content: Option<Arc<blobs::ContentStore>>,
     /// The engine's audio service (shared with the hosted game and audio/music-set tools).
     audio: Option<Arc<audio_service::AudioService>>,
     /// The disk budget's view of the project store and what the content store must keep, as last
     /// worked out: (files revision, last journal entry), and when.
+    #[cfg(feature = "agent")]
     disk_seen: Option<(u64, u64)>,
+    #[cfg(feature = "agent")]
     disk_last: Instant,
     /// Review evidence kept beside the queue (see [`evidence`]).
+    #[cfg(feature = "agent")]
     evidence: evidence::EvidenceState,
     /// The window's review screen (see `review_screen`).
+    #[cfg(feature = "editor")]
     review_ui: review_screen::ReviewUi,
     /// The window's editor (docs/design/EDITOR.md; see `editor_engine`).
+    #[cfg(feature = "editor")]
     editor: editor_engine::Editor,
     /// The window's draw owners while an editor drag previews (kept to reuse its allocation).
+    #[cfg(feature = "editor")]
     editor_owners: Vec<u64>,
     /// The display the interface lays out for, and what the `ui_*` tools set (see `ui_engine`).
     ui_state: ui_engine::UiState,
     /// Galleries, the preference store, boards and the style configurator (see `taste`).
+    #[cfg(feature = "editor")]
     taste: taste::Taste,
     /// An engine screen (review, gallery) held the window's input at the last frame.
     modal_open: bool,
@@ -1497,33 +2190,47 @@ struct Engine {
     workers: workers::Workers,
     /// An explicit world_save is being written on a worker, and the saves waiting for it (see
     /// [`world_save`]).
+    #[cfg(feature = "agent")]
     world_save_running: bool,
     /// The explicit save whose plan is being taken off the world (`world_save.rs`).
+    #[cfg(feature = "agent")]
     save_planning: Option<world_save::SavePlanning>,
+    #[cfg(feature = "agent")]
     waiting_saves: VecDeque<world_save::WaitingSave>,
     /// A world_load parked behind a save, or reading on a worker (`world_load.rs`).
+    #[cfg(feature = "agent")]
     loading: Option<world_load::Loading>,
     /// A project sync is writing on a worker; calls that read the disk wait for it (in order),
     /// and so do the calls waiting for the next sync's result (see `project_engine`).
+    #[cfg(feature = "agent")]
     project_syncing: bool,
     /// The model library's disk scan on a worker ([`asset_scan`]).
+    #[cfg(feature = "agent")]
     assets_scan: asset_scan::ScanState,
+    #[cfg(feature = "agent")]
     project_deferred: VecDeque<project_engine::Deferred>,
     /// Calls that read or write the project's store, held while a mount reads the disk and
     /// handled in order once it has landed ([`project_engine::waits_for_store`]).
+    #[cfg(feature = "agent")]
     store_held: VecDeque<tools::Request>,
     /// Set while the held calls are handled again: they are not held behind themselves.
+    #[cfg(feature = "agent")]
     store_releasing: bool,
     /// A mount's read being taken in a slice a pass ([`project_engine::Landing`]).
+    #[cfg(feature = "agent")]
     project_landing: Option<project_engine::Landing>,
     /// Files a landing looks at in one pass ([`project_engine::LANDING_SLICE`]; tests make it small).
+    #[cfg(feature = "agent")]
     landing_slice: usize,
+    #[cfg(feature = "agent")]
     project_waiters: Vec<project_engine::SyncWaiter>,
     /// Work that needs the engine, in budgeted slices (see [`steps`]).
+    #[cfg(feature = "agent")]
     steps: steps::Steps,
 }
 
 /// A model_build or model_reload call waiting for builds on the worker threads.
+#[cfg(feature = "agent")]
 struct BuildWaiter {
     /// Jobs still running.
     jobs: BTreeSet<u64>,
@@ -1542,8 +2249,10 @@ struct BuildWaiter {
 }
 
 /// Counts model_build's reads on workers (a waiter is found again by its read's number).
+#[cfg(feature = "agent")]
 static BUILD_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(feature = "agent")]
 impl BuildWaiter {
     /// model_export: the built model for the caller's thread (a model_build lends nothing).
     fn lend_built(&self, built: &Arc<models::Built>) {
@@ -1553,6 +2262,7 @@ impl BuildWaiter {
     }
 }
 
+#[cfg(feature = "agent")]
 struct AutosaveJob {
     /// The world revision the job is writing, and the journal's last entry then.
     revision: u64,
@@ -1564,16 +2274,20 @@ struct AutosaveJob {
 
 impl Engine {
     fn new(mut gpu: Gpu, captures_root: &Path, mut library: Library) -> Result<Engine, String> {
+        let _ = captures_root;
         // Re-keys on the engine thread run in slices (the rest next pass: poll_assets_async).
         library.set_rekey_slice(Some(models::REKEY_SLICE));
         let meshes = ShapeMeshes::upload(&mut gpu).map_err(|e| format!("mesh upload: {e}"))?;
         let two_d = two_d::TwoDGpu::new(library.root());
         let vfx = vfx::Vfx::new(library.root());
         let assets_root = library.root().to_path_buf();
+        #[cfg(feature = "agent")]
         let started = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        #[cfg(feature = "agent")]
         let capture_dir = captures_root.join(format!("run-{started}-{}", std::process::id()));
         let luts = luts::Luts::new(library.root());
         let library = Arc::new(SharedLibrary::new(library));
+        #[cfg(feature = "editor")]
         let studio = studio::Studio::new(Arc::clone(&library), capture_dir.clone());
         let mut world = World::default();
         world.set_model_source(Some(Arc::clone(&library) as Arc<dyn world::ModelSource>));
@@ -1582,9 +2296,11 @@ impl Engine {
             meshes,
             lathes: LatheMeshes::default(),
             library,
+            asset_source: None,
             luts,
             models: GpuModels::default(),
             lod_window: LodStats::default(),
+            #[cfg(feature = "agent")]
             lod_capture: LodStats::default(),
             draws: Vec::new(),
             lights: Vec::new(),
@@ -1594,14 +2310,21 @@ impl Engine {
             draws_2d: Vec::new(),
             last_2d_gc: (Instant::now(), 0),
             windowed: false,
+            #[cfg(feature = "agent")]
             build_waiters: Vec::new(),
+            #[cfg(feature = "agent")]
             capture_waiters: Vec::new(),
+            #[cfg(feature = "agent")]
             captures: Default::default(),
+            #[cfg(feature = "agent")]
             subject_cache: Default::default(),
             watch: trace_engine::Watch::default(),
             cameras: cameras::Cameras::default(),
+            #[cfg(feature = "agent")]
             marks: compare::Marks::default(),
+            #[cfg(feature = "editor")]
             studio,
+            #[cfg(feature = "agent")]
             labeler: sight_overlay::Labeler::default(),
             last_gc: (Instant::now(), 0),
             last_unwanted: (Instant::now(), 0),
@@ -1609,26 +2332,40 @@ impl Engine {
             window_camera: None,
             window_follow: None,
             window_released_by: None,
+            #[cfg(feature = "agent")]
             targets: Vec::new(),
+            #[cfg(feature = "agent")]
             frames_captured: 0,
+            #[cfg(feature = "agent")]
             capture_dir,
+            #[cfg(feature = "agent")]
             worlds_dir: PathBuf::from("worlds"),
             saves_dir: PathBuf::from("saves"),
             save_writes: Vec::new(),
             save_load: None,
             game_save_retry: Vec::new(),
             game_save_notes: Vec::new(),
+            #[cfg(feature = "agent")]
             world_name: None,
+            #[cfg(feature = "agent")]
             opened_project: None,
+            #[cfg(feature = "agent")]
             start: launch_window::Start::default(),
+            #[cfg(feature = "agent")]
             saved_revision: 0,
             saved_seq: 0,
             checkpoint_seq: 0,
+            #[cfg(feature = "agent")]
             last_autosave: Instant::now(),
+            #[cfg(feature = "agent")]
             saved: None,
+            #[cfg(feature = "agent")]
             world_lock: None,
+            #[cfg(feature = "agent")]
             autosave_job: None,
+            #[cfg(feature = "agent")]
             autosave_error: None,
+            #[cfg(feature = "agent")]
             leftovers: Vec::new(),
             clock: Clock::new(DEFAULT_TICK_HZ),
             game: None,
@@ -1637,25 +2374,36 @@ impl Engine {
             timeline_audio: timeline_audio::TimelineAudio::default(),
             game_quit: false,
             pacing: perf::Pacing::default(),
+            #[cfg(feature = "agent")]
             schedule: Schedule::default(),
             profiler: perf::Profiler::new(120),
             perf_cfg: perf::PerfConfig::default(),
             last_advance: Instant::now(),
             input: Vec::new(),
+            #[cfg(feature = "agent")]
             text_typing: Default::default(),
             module_sounds: module_sounds::ModuleSounds::new(&assets_root),
             game_title: None,
+            #[cfg(feature = "agent")]
             security: inputguard_engine::Guard::default(),
             game_quads: Vec::new(),
             game_overlay_stats: (0, 0),
+            #[cfg(feature = "agent")]
             swarm: Swarm::default(),
+            #[cfg(not(feature = "agent"))]
+            swarm: (),
             tick_hashes: VecDeque::new(),
             hash_cache: None,
             world_generation: 0,
+            #[cfg(feature = "agent")]
             last_claim_sweep: Instant::now(),
+            #[cfg(feature = "agent")]
             trace: desync::TickLog::default(),
+            #[cfg(feature = "agent")]
             traces_written: 0,
+            #[cfg(feature = "agent")]
             board_io: swarm_engine::BoardSaver::default(),
+            #[cfg(feature = "agent")]
             frame_floor: (schedule::DEFAULT_FRAME_FLOOR_FPS, None),
             max_fps: None,
             logic: {
@@ -1674,73 +2422,153 @@ impl Engine {
             physics: physics::Physics::default(),
             elementa: elementa::Host::default(),
             nav: nav::Nav::default(),
+            #[cfg(feature = "agent")]
             lex_live: lex_live::Live::default(),
             lex_natives: specula_lex::Natives::new(),
             stream: streaming::Streamer::default(),
             terrain: terrain::Terrains::default(),
+            #[cfg(feature = "agent")]
             fly: jobs::Slot::new(jobs::Kind::StreamFly),
+            #[cfg(feature = "agent")]
             elements_check: jobs::Slot::new(jobs::Kind::ElementsCheck),
             clock_set_by: None,
             game_module_events: Vec::new(),
             game_clock_told: None,
+            #[cfg(feature = "agent")]
             playtest_pumping: false,
+            #[cfg(feature = "agent")]
             game_clock_held: None,
+            #[cfg(feature = "agent")]
             script_clock: None,
+            #[cfg(feature = "agent")]
             script_quit: false,
             game_holds_clock: false,
+            #[cfg(feature = "agent")]
             run_reports: run_modules::Reports::default(),
+            #[cfg(feature = "agent")]
             start_hold: None,
+            #[cfg(feature = "agent")]
             start_gate: None,
+            #[cfg(feature = "agent")]
             start_answer: None,
+            #[cfg(feature = "agent")]
             start_stop: false,
+            #[cfg(feature = "agent")]
             world_folders: std::collections::BTreeMap::new(),
+            #[cfg(feature = "agent")]
             commits: authority::CallCommits::default(),
+            #[cfg(feature = "agent")]
             multi_commit_calls: 0,
+            #[cfg(feature = "agent")]
             dispatch_call: 0,
+            #[cfg(feature = "agent")]
             dispatch_session: None,
+            #[cfg(feature = "agent")]
             playtests: Default::default(),
             vfx,
             timeline: timeline::Player::default(),
             gi: gi::Gi::new(std::env::temp_dir().join("specula-gi")),
             flash: flashwatch::FlashWatch::default(),
             flash_epoch: Instant::now(),
+            #[cfg(feature = "agent")]
             formats: response::Defaults::new(response::Format::Concise),
+            #[cfg(feature = "agent")]
             scopes: None,
+            #[cfg(feature = "agent")]
             orient: Default::default(),
+            #[cfg(feature = "agent")]
             orient_seen: None,
+            #[cfg(feature = "agent")]
             catalog_mirror: Default::default(),
+            #[cfg(feature = "agent")]
             orient_unlisted: None,
+            #[cfg(feature = "agent")]
             tools: None,
+            #[cfg(feature = "agent")]
             project: project::Disk::default(),
+            #[cfg(feature = "agent")]
             project_retry: Instant::now(),
+            #[cfg(feature = "agent")]
             content: None,
             audio: None,
+            #[cfg(feature = "agent")]
             disk_seen: None,
+            #[cfg(feature = "agent")]
             disk_last: Instant::now(),
+            #[cfg(feature = "agent")]
             evidence: Default::default(),
+            #[cfg(feature = "editor")]
             review_ui: review_screen::ReviewUi::with_captures(captures_root),
+            #[cfg(feature = "editor")]
             editor: editor_engine::Editor::default(),
+            #[cfg(feature = "editor")]
             editor_owners: Vec::new(),
             ui_state: ui_engine::UiState::default(),
+            #[cfg(feature = "editor")]
             taste: taste::Taste::default(),
             modal_open: false,
             game_pads: Vec::new(),
             pad_gate: game::PadGate::default(),
             workers: workers::Workers::default(),
+            #[cfg(feature = "agent")]
             world_save_running: false,
+            #[cfg(feature = "agent")]
             save_planning: None,
+            #[cfg(feature = "agent")]
             waiting_saves: VecDeque::new(),
+            #[cfg(feature = "agent")]
             loading: None,
+            #[cfg(feature = "agent")]
             project_syncing: false,
+            #[cfg(feature = "agent")]
             assets_scan: asset_scan::ScanState::default(),
+            #[cfg(feature = "agent")]
             project_deferred: VecDeque::new(),
+            #[cfg(feature = "agent")]
             store_held: VecDeque::new(),
+            #[cfg(feature = "agent")]
             store_releasing: false,
+            #[cfg(feature = "agent")]
             project_landing: None,
+            #[cfg(feature = "agent")]
             landing_slice: project_engine::LANDING_SLICE,
+            #[cfg(feature = "agent")]
             project_waiters: Vec::new(),
+            #[cfg(feature = "agent")]
             steps: steps::Steps::default(),
         })
+    }
+
+    /// Wires a mounted read-only `.spak` [`pack_source::AssetSource`] into the engine's asset readers and
+    /// read-only project file store (called once at startup before the loop begins).
+    fn attach_asset_source(&mut self, source: Arc<dyn pack_source::AssetSource>) {
+        self.library.lock().set_asset_source(Some(Arc::clone(&source)));
+        self.two_d.set_asset_source(Some(Arc::clone(&source)));
+        self.vfx.set_asset_source(Some(Arc::clone(&source)));
+        self.luts.set_asset_source(Some(Arc::clone(&source)));
+        self.timeline_audio.set_asset_source(Some(Arc::clone(&source)));
+        self.module_sounds.set_asset_source(Some(Arc::clone(&source)));
+        if let Some(audio) = &self.audio {
+            audio.set_asset_source(Some(Arc::clone(&source)));
+        }
+        let files = pack_source::project_files_from_source(source.as_ref());
+        if !files.is_empty() {
+            self.world.load_pack_files(files);
+            self.sync_audio_project();
+        }
+        self.asset_source = Some(source);
+    }
+
+    /// Loads a pre-compiled, verified module into `LogicHost` at standalone startup.
+    fn preload_module(&mut self, code: logic::ModuleCode, origin: logic::Origin) -> Result<(), String> {
+        let tick = self.clock.tick();
+        let hz = self.clock.hz();
+        self.lend_physics();
+        self.lend_elementa();
+        let res = sim_writes::module_preload(&mut self.world, &mut self.swarm, &mut self.logic, code, origin, tick, hz);
+        self.return_elementa();
+        self.return_physics();
+        res.map(|_| ()).map_err(|e| format!("preload module failed: {e}"))
     }
 
     /// Makes a loaded world the live one: it records changes, builds its models with the
@@ -1753,12 +2581,16 @@ impl Engine {
         let models = Some(Arc::clone(&self.library) as Arc<dyn world::ModelSource>);
         // Notes, critiques and tasks hold entities by identity; the ones the loaded world lacks
         // show where their entities last were: here, once (docs/design/EDITOR.md).
+        #[cfg(feature = "agent")]
         self.swarm.remember_entity_paths(&self.world);
         let failed = self.world.replace(may, &mut self.swarm, world, &format!("world:{name}"), self.clock.seconds(), models);
         // The journal starts over: what a forced load would discard is counted from here.
-        let last = self.swarm.journal().last_seq();
-        self.saved_seq = self.saved_seq.min(last);
-        self.checkpoint_seq = last;
+        #[cfg(feature = "agent")]
+        {
+            let last = self.swarm.journal().last_seq();
+            self.saved_seq = self.saved_seq.min(last);
+            self.checkpoint_seq = last;
+        }
         let problems =
             failed.iter().map(|(id, e)| format!("model {} ({id}) not built: {e}", self.world.path_of(*id))).collect();
         self.world_changed_wholesale();
@@ -1779,6 +2611,7 @@ impl Engine {
         self.world_generation += 1;
         self.hash_cache = None;
         self.tick_hashes.clear();
+        #[cfg(feature = "agent")]
         self.trace.clear();
         self.physics.reset();
         self.elementa.reset();
@@ -1791,21 +2624,27 @@ impl Engine {
         self.timeline_world_replaced();
         self.gi.reset();
         // The editor's selection, drag, pick, outliner and undo history name the old world.
+        #[cfg(feature = "editor")]
         self.editor_world_replaced();
         // The window's keyboard focus and the texts the operator opened to the human's click name
         // the old world's entities.
+        #[cfg(feature = "agent")]
         self.text_typing.world_replaced();
         // Merged distant proxies show the old world and cover ids the new one reuses.
         self.stream.world_replaced(&mut self.gpu, &mut self.models);
         // A decision press right after must not decide what the human hasn't seen.
+        #[cfg(feature = "editor")]
         self.review_ui.world_replaced(&self.swarm.review);
         // Notes, critiques and tasks on entities need nothing: they hold identities, which
         // attach only to the very entities (`entity_ref`; the swarm's row in wholesale_guard).
         // Live Lex runs presented into the old world (world_load and save_read stop them first and
         // say so in their answers; a recovered writer's bug is traced).
-        let stopped = self.lex_live.stop_all();
-        if !stopped.is_empty() {
-            specula_core::trace_event!(&trace_sink::ENGINE, Warn, "world.replaced", lex_runs_stopped = stopped.len() as u64);
+        #[cfg(feature = "agent")]
+        {
+            let stopped = self.lex_live.stop_all();
+            if !stopped.is_empty() {
+                specula_core::trace_event!(&trace_sink::ENGINE, Warn, "world.replaced", lex_runs_stopped = stopped.len() as u64);
+            }
         }
         // Navigation reads the loaded world now: its navmeshes are built (in slices, the clock
         // held) before the first tick, as they were in the run that saved it.
@@ -1818,12 +2657,16 @@ impl Engine {
         if self.world.take_replaced() {
             self.world_changed_wholesale();
             // The world files on disk describe a world that is gone: the next save rewrites them.
-            self.saved = None;
+            #[cfg(feature = "agent")]
+            {
+                self.saved = None;
+            }
         }
     }
 
     /// The world undid a refused game tool's (or `ui_act` frames') changes: the game goes back
     /// with it, to its checkpoint, or (none taken) repairs itself as its own write.
+    #[cfg(feature = "agent")]
     pub(crate) fn game_rolled_back(&mut self, checkpoint: Option<Box<dyn std::any::Any>>) {
         let Some(game) = self.game.as_mut() else { return };
         match checkpoint {
@@ -1858,6 +2701,7 @@ impl Engine {
     /// Journals module loads, reloads, unloads and disables (kind `module`, DETERMINISM.md rule 8)
     /// and notes them for the desync detector's traces. `by`: the agent whose call caused them
     /// (`None`: they happened during a tick, e.g. a module disabled after a panic).
+    #[cfg(feature = "agent")]
     fn journal_module_events(&mut self, by: Option<Writer>) {
         for ev in self.logic.take_module_events() {
             self.trace.note_module(&ev);
@@ -1872,12 +2716,16 @@ impl Engine {
 
     /// Records the hash as a tick begins.
     fn record_tick_hash(&mut self) {
+        #[cfg(feature = "agent")]
         self.journal_module_events(None);
+        #[cfg(not(feature = "agent"))]
+        let _ = self.logic.take_module_events();
         let h = self.state_hash();
         if self.tick_hashes.len() == TICK_HASHES {
             self.tick_hashes.pop_front();
         }
         self.tick_hashes.push_back((self.clock.tick(), h));
+        #[cfg(feature = "agent")]
         self.record_trace(self.clock.tick(), h);
         // Full verbosity only (off by default): every tick's hash, checked never to change it.
         specula_core::trace_event!(&trace_sink::WORLD, Trace, "world.tick", hash = journal::hex(h));
@@ -1889,6 +2737,7 @@ impl Engine {
     /// ends. What belongs to a session that is not among these is dropped (a worker's job, a
     /// stepped job, an interface's state): a headless run's frame was, one run in four, when
     /// the look for closed sessions fell between its render and its encode.
+    #[cfg(feature = "agent")]
     pub(crate) fn open_session_ids(&self, connections: Vec<SessionInfo>) -> BTreeSet<String> {
         let mut ids: BTreeSet<String> = connections.into_iter().map(|s| s.id).collect();
         if self.swarm.introduced(run_modules::RUN_SESSION) {
@@ -1898,6 +2747,7 @@ impl Engine {
     }
 
     /// Drops claims whose session is gone (at most once per [`CLAIM_SWEEP_EVERY`]).
+    #[cfg(feature = "agent")]
     fn sweep_claims(&mut self, server: &Server) {
         if self.swarm.claims.is_empty() || self.last_claim_sweep.elapsed() < CLAIM_SWEEP_EVERY {
             return;
@@ -1939,6 +2789,7 @@ impl Engine {
     }
 
     /// The structured answer for a call that needs ticks while a load still builds.
+    #[cfg(feature = "agent")]
     fn nav_loading_error(&self) -> ToolOutput {
         let mut e = WorldError::new("loading", "the loaded world's navmeshes are still being built (the simulation clock is held until they are): call again shortly")
             .with("retry", true);
@@ -1951,6 +2802,7 @@ impl Engine {
     /// Once a pass, in each loop, just before its `advance_clock`: whether the start's hold was
     /// there as the pass began (docs/design/WORKERS.md, "The start mount lands before tick 1",
     /// section 2). `true` holds the window's input for the rest of the pass.
+    #[cfg(feature = "agent")]
     fn start_pass(&mut self) -> bool {
         let held = self.start_hold.is_some();
         if held && self.start_hook_lets_go() {
@@ -1964,6 +2816,7 @@ impl Engine {
     /// says it, and a headless engine with no script ends (with a script, its own thread asks
     /// for the stop after its answer; with a window, the window stays to say why). An engine
     /// without a gate (a test's) has nobody to tell.
+    #[cfg(feature = "agent")]
     fn start_release_pump(&mut self) {
         match &self.start_hold {
             Some(StartHold::Reading { landed: true, .. }) => self.start_release(),
@@ -1983,6 +2836,7 @@ impl Engine {
     /// Tests only (`SPECULA_TEST_START_READ`, tests/start_fail.rs; inert when unset): no release
     /// pump runs until a call waits at the gate or a minute has passed (so a read that panics
     /// cannot race the engine's exit); then `held` and `late` ask for the engine's stop.
+    #[cfg(feature = "agent")]
     fn start_hook_lets_go(&self) -> bool {
         let Some(test) = project_engine::start_read() else { return true };
         let since = match &self.start_hold {
@@ -2003,6 +2857,7 @@ impl Engine {
     /// error if the start mount failed, and fails the gate if it is still closed, so that its
     /// waiting calls are told at once (`engine_start_failed`: the engine is stopping) and the
     /// server's drop does not wait out their two minutes. A stop during the read gives `None`.
+    #[cfg(feature = "agent")]
     fn start_end(&mut self) -> Option<String> {
         let hold = self.start_hold.take();
         if let Some(gate) = self.start_gate.take() {
@@ -2031,8 +2886,10 @@ impl Engine {
     /// aren't counted toward one call, one commit.
     fn advance_clock(&mut self) {
         self.sync_audio_project();
+        #[cfg(feature = "agent")]
         let paused = self.swarm.pause_dispatch();
         self.advance_clock_ticks();
+        #[cfg(feature = "agent")]
         self.swarm.resume_dispatch(paused);
     }
 
@@ -2058,6 +2915,7 @@ impl Engine {
         }
         // The start's hold: no tick until the start mount's release, which sets `last_advance`
         // (docs/design/WORKERS.md, "The start mount lands before tick 1").
+        #[cfg(feature = "agent")]
         if self.start_hold.is_some() {
             return;
         }
@@ -2103,6 +2961,7 @@ impl Engine {
                 self.return_elementa();
                 self.return_physics();
                 // Holds the window's human took back this tick, on the monitor's record.
+                #[cfg(feature = "agent")]
                 self.security_holds();
             }
             // The game reads what its modules keep now (and may decide the run has ended).
@@ -2111,6 +2970,7 @@ impl Engine {
                 sim_writes::game(&mut self.world, &mut self.swarm, game.as_mut(), &self.clock, &self.game_name, self.windowed, sim_writes::GameCall::AfterModules(&modules));
             }
             // Live Lex rule sets step on the same tick, after the modules (whose hooks they call).
+            #[cfg(feature = "agent")]
             if !self.lex_live.is_empty() {
                 let _l = profile::zone("lex_live");
                 self.lend_elementa();
@@ -2147,7 +3007,10 @@ impl Engine {
             // further tick either, and the quit is taken on this tick whatever the clock does: a
             // run that ended, or paused, on the tick it quit on quit on it (a reviewer,
             // 2026-11-24: taken after the clock's stop, it was seen a call later).
+            #[cfg(feature = "agent")]
             let quit = self.script_quit_asked();
+            #[cfg(not(feature = "agent"))]
+            let quit = false;
             let held = self.serve_game_clock() == Some(true);
             if quit || held {
                 self.clock.cancel_steps();
@@ -2166,6 +3029,7 @@ impl Engine {
 
     /// `game_state`: how the hosted game's run stands, as the game says it, with the tick and
     /// whether the clock runs.
+    #[cfg(feature = "agent")]
     fn game_state(&mut self) -> ToolOutput {
         self.game_sees();
         let Some(mut state) = self.game.as_ref().and_then(|g| g.game_state()) else {
@@ -2186,10 +3050,12 @@ impl Engine {
 
     /// `game_act`: a button's word pressed by an agent, as a press on one of the game's screens
     /// would do it; answers with how the run stands after it.
+    #[cfg(feature = "agent")]
     fn game_act(&mut self, session: &SessionInfo, action: &str) -> ToolOutput {
         // An engine screen has the window (the review or the gallery screen): a player could
         // not reach the game now, and the game paused itself for the person who is deciding.
         // An agent's press is held to the same (as `ui_act` on the game is).
+        #[cfg(feature = "editor")]
         if let Some(open) = [(self.review_ui.is_open(), "review"), (self.taste.screen.is_open(), "gallery")].iter().find(|(o, _)| *o).map(|(_, n)| *n) {
             return world_error(&WorldError::new("engine_screen_open", format!("the {open} screen is open on the window and takes all its input: a player couldn't reach the game now (the owner closes it)")));
         }
@@ -2221,6 +3087,7 @@ impl Engine {
     }
 
     /// Whether a playtest has the clock: one is running, between its slices or inside one.
+    #[cfg(feature = "agent")]
     pub(crate) fn playtest_owns_clock(&self) -> bool {
         self.playtest_pumping || self.playtests.running()
     }
@@ -2239,6 +3106,7 @@ impl Engine {
         // playtest gives the clock back ([`Engine::playtest_clock_back`]): thrown away,
         // it left a run under way with its clock stopped, or a run that had ended with its
         // clock running (review R1 of M6 part 3).
+        #[cfg(feature = "agent")]
         if self.playtest_owns_clock() {
             self.game_clock_held = Some(paused);
             return None;
@@ -2246,6 +3114,7 @@ impl Engine {
         // A script has the clock (`specula run`): the game's wish is the run's own state, and
         // the script runs a tick only while it says "running". The clock itself stays still, so
         // no time of this machine becomes a tick.
+        #[cfg(feature = "agent")]
         if let Some(running) = self.script_clock.as_mut() {
             *running = !paused;
             self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
@@ -2260,6 +3129,7 @@ impl Engine {
     /// game has its run's clock running, none while the game holds it (the title, a pause, a
     /// run that ended). Returns how many ran. Only an engine started for a script plays any
     /// (`--script`): the clock is the script's from the start, and stands still but for these.
+    #[cfg(feature = "agent")]
     pub(crate) fn play_ticks(&mut self, n: u64) -> u64 {
         // A press since the last tick may have started, paused or ended the run.
         self.serve_game_clock();
@@ -2286,6 +3156,7 @@ impl Engine {
     /// script was last told ([`Game::take_quit`]: its Quit, pressed by the script that stands
     /// in for the player, or its rules' `quit`). Anywhere else a quit is not taken here: a
     /// window's is the window loop's, and a served engine's is nobody's.
+    #[cfg(feature = "agent")]
     fn script_quit_asked(&mut self) -> bool {
         if self.script_clock.is_some() && !self.script_quit && self.game.as_mut().is_some_and(|g| g.take_quit()) {
             specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "game.quit", game = self.game_name.as_str(), tick = self.clock.tick());
@@ -2303,13 +3174,18 @@ impl Engine {
         }
         // (Said even when the clock stood still already: a step cut short by the run's end
         // says who ended it.)
-        self.clock_set_by = Some((format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME)), if paused { "pause" } else { "resume" }));
+        #[cfg(feature = "agent")]
+        let tag = format!("game:{}", crate::catalog::token(&self.game_name, crate::catalog::MAX_NAME));
+        #[cfg(not(feature = "agent"))]
+        let tag = format!("game:{}", self.game_name);
+        self.clock_set_by = Some((tag, if paused { "pause" } else { "resume" }));
         self.game_clock_told = Some(paused);
     }
 
     /// A playtest gives the clock back: as it was before the playtest took it, and then as the
     /// hosted game last wished while the playtest had it (a run that began, or ended, in it),
     /// so the clock is as the run stands.
+    #[cfg(feature = "agent")]
     pub(crate) fn playtest_clock_back(&mut self, was_paused: bool) {
         if !was_paused {
             self.clock.set_paused(false);
@@ -2328,12 +3204,17 @@ impl Engine {
         let Some(game) = self.game.as_mut() else { return };
         // (Under a script the clock stands still by the script's doing, and the game's own wish
         // is what it is told: nobody else stopped its run.)
-        if self.script_clock.is_none() && self.game_clock_told != Some(paused) {
+        #[cfg(feature = "agent")]
+        let scripted = self.script_clock.is_some();
+        #[cfg(not(feature = "agent"))]
+        let scripted = false;
+        if !scripted && self.game_clock_told != Some(paused) {
             self.game_clock_told = Some(paused);
             game.clock_seen(paused);
         }
         // What the start-up build (`--run`) could not load (never waited for: its thread
         // holds the lock for one push).
+        #[cfg(feature = "agent")]
         if let Ok(mut reports) = self.run_reports.try_lock() {
             for problem in reports.drain(..) {
                 game.told(&problem);
@@ -2354,6 +3235,31 @@ impl Engine {
             self.input.clear();
         }
     }
+
+    #[cfg(not(feature = "agent"))]
+    fn security_toast_input(&mut self) {}
+    #[cfg(not(feature = "agent"))]
+    fn text_window_screens(&mut self) {}
+    #[cfg(not(feature = "agent"))]
+    fn launch_frame(&mut self, _size: (u32, u32)) -> bool {
+        false
+    }
+    #[cfg(not(feature = "editor"))]
+    fn review_frame(&mut self, _size: (u32, u32)) -> bool {
+        false
+    }
+    #[cfg(not(feature = "editor"))]
+    fn gallery_frame(&mut self, _size: (u32, u32), _blocked: bool) -> bool {
+        false
+    }
+    #[cfg(not(feature = "editor"))]
+    fn editor_frame(&mut self, _size: (u32, u32), _blocked: bool) -> bool {
+        false
+    }
+    #[cfg(not(feature = "agent"))]
+    fn text_window_modal(&mut self) {}
+    #[cfg(not(feature = "agent"))]
+    fn text_window_input(&mut self) {}
 
     /// The game's per-frame update: input, camera, title. `held`: the start's hold was there as
     /// this pass began ([`Engine::start_pass`]): the window's input reaches the security toast
@@ -2407,6 +3313,7 @@ impl Engine {
             let game_held = self.game_holds_clock;
             self.logic.feed_window(&self.input, dt.as_secs_f32(), game_held);
         }
+        #[cfg(feature = "agent")]
         if self.lex_live.has_input() {
             if gated {
                 self.lex_live.feed_window(&self.input, &[], dt.as_secs_f32());
@@ -2493,6 +3400,7 @@ impl Engine {
     }
 
     /// Whether the world changed since it was last saved or loaded.
+    #[cfg(feature = "agent")]
     fn dirty(&self) -> bool {
         self.world.revision() != self.saved_revision
     }
@@ -2502,6 +3410,7 @@ impl Engine {
     /// itself, or that a game, module or live Lex run made because it asked. The simulation's
     /// own writers (physics, ticks) and the caller's entries don't count; an entry the journal
     /// no longer holds does (conservatively).
+    #[cfg(feature = "agent")]
     fn others_unsaved(&self, key: &str) -> Option<String> {
         let journal = self.swarm.journal();
         let last = journal.last_seq();
@@ -2520,6 +3429,7 @@ impl Engine {
     /// Saves the current world, if there is one and it changed. The engine thread only takes the
     /// changed subtrees off the world ([`persist::plan`]); rendering and writing happen on a worker
     /// thread, unless `wait` (shutdown).
+    #[cfg(feature = "agent")]
     fn autosave(&mut self, wait: bool) {
         self.last_autosave = Instant::now();
         self.finish_autosave(false);
@@ -2555,6 +3465,7 @@ impl Engine {
     }
 
     /// Collects a finished autosave (or waits for it with `block`).
+    #[cfg(feature = "agent")]
     fn finish_autosave(&mut self, block: bool) {
         let Some(job) = &self.autosave_job else { return };
         let received = if block {
@@ -2602,6 +3513,7 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "agent")]
     fn autosave_if_due(&mut self) {
         let _z = profile::zone("autosave");
         self.finish_autosave(false);
@@ -2612,6 +3524,7 @@ impl Engine {
     }
 
     /// Remembers old files a successful save couldn't remove (shown by engine_info).
+    #[cfg(feature = "agent")]
     fn note_leftovers(&mut self, report: &persist::SaveReport) {
         if !report.leftovers.is_empty() {
             eprintln!("specula: saved, but could not remove old files {:?}; the next save retries", report.leftovers);
@@ -2621,6 +3534,7 @@ impl Engine {
 
     /// `window_view {camera}`: the window camera follows that named camera. When the camera is
     /// gone (deleted, undone, another world loaded) the window keeps its last view.
+    #[cfg(feature = "agent")]
     fn follow_window_camera(&mut self) {
         let Some((owner, name)) = &self.window_follow else { return };
         match self.cameras.resolve(owner, name, Some(owner), &self.world) {
@@ -2635,13 +3549,17 @@ impl Engine {
     /// Stops following an agent's camera (the window keeps its current view).
     fn release_window_camera(&mut self, by: &'static str) {
         if let Some((owner, name)) = self.window_follow.take() {
+            #[cfg(feature = "agent")]
             eprintln!("specula: the window stops following {owner}'s camera '{name}' (taken back by the {by})");
+            #[cfg(not(feature = "agent"))]
+            let _ = (owner, name);
             self.window_released_by = Some(by);
         }
     }
 
     /// The human's window camera, for engine_info: where it looks now and what it looks through
     /// (`window_view {camera}`), so agents and humans can confirm they see the same thing.
+    #[cfg(feature = "agent")]
     fn window_json(&mut self) -> Json {
         self.follow_window_camera();
         let through = self.window_follow.as_ref().map_or(Json::Null, |(owner, name)| {
@@ -2667,6 +3585,7 @@ impl Engine {
     /// The simulation clock, plus `world_time_s`: the world's time (what animation starts and
     /// sight_frame's default time_s are in; it carries on across world_save / world_load, while
     /// the clock's seconds count from this engine's start).
+    #[cfg(feature = "agent")]
     fn clock_json(&self) -> Json {
         let mut j = self.clock.to_json();
         j.set("world_time_s", Json::from(self.world.world_time()));
@@ -2676,6 +3595,7 @@ impl Engine {
         j
     }
 
+    #[cfg(feature = "agent")]
     fn time_s(&self) -> f64 {
         self.world.world_time()
     }
@@ -2706,6 +3626,7 @@ impl Engine {
     /// `force`: now). Returns the reload report when something was checked and changed.
     /// Synchronous (disk on this thread): `model_reload`, which answers with the result. The
     /// window and headless loops scan on a worker ([`Engine::poll_assets_async`]).
+    #[cfg(feature = "agent")]
     fn poll_assets(&mut self, force: bool) -> Option<models::Reload> {
         let reload = self.library.lock().poll(force);
         self.assets_upkeep(force);
@@ -2756,6 +3677,7 @@ impl Engine {
     }
 
     /// What a library poll changed reaches the world: models refreshed, anim sets reloaded.
+    #[cfg(feature = "agent")]
     fn assets_reloaded(&mut self, reload: Option<models::Reload>) -> Option<models::Reload> {
         let reload = reload?;
         if reload.files_changed > 0 || !reload.rebuilt.is_empty() || !reload.errors.is_empty() {
@@ -2785,6 +3707,10 @@ impl Engine {
         if !changed.is_empty() {
             self.world.refresh_model_handles(&changed, false);
         }
+        #[cfg(not(feature = "agent"))]
+        let _ = finished;
+        #[cfg(feature = "agent")]
+        {
         let now = Instant::now();
         let mut waiters = std::mem::take(&mut self.build_waiters);
         waiters.retain_mut(|w| {
@@ -2837,6 +3763,7 @@ impl Engine {
             }
         });
         self.build_waiters.extend(waiters);
+        }
     }
 
     /// The 2D draws of shown entities (`ui` ones when `include_ui`) in view of `view_proj` (and
@@ -2875,6 +3802,7 @@ impl Engine {
     /// off screen neither hold it up nor appear in its warnings. `fresh` (when the capture is
     /// asked for): their texture files are checked for changes now and the capture waits for
     /// that, so it shows the files as they are at the request, whatever the periodic poll did.
+    #[cfg(feature = "agent")]
     fn two_d_loading(&mut self, view_proj: &Mat4, include_ui: bool, fresh: bool) -> usize {
         // Within what is left of the frame's upload budget (a texture held back counts as loading).
         let allowance = self.stream.allowance();
@@ -2927,6 +3855,7 @@ impl Engine {
     }
 
     /// tilemap_get: rows of run-length cell tokens.
+    #[cfg(feature = "agent")]
     fn tile_get(&self, key: &world::EntityKey, layer: Option<&str>, region: Option<[u32; 4]>) -> ToolOutput {
         let id = match self.world.resolve(key) {
             Ok(id) => id,
@@ -2961,6 +3890,7 @@ impl Engine {
     }
 
     /// Answers every parked call: the engine is stopping.
+    #[cfg(feature = "agent")]
     fn answer_waiters_shutting_down(&mut self) {
         self.captures_shutting_down();
         let out = || ToolOutput::error("the engine is shutting down; the call was not completed");
@@ -2976,6 +3906,7 @@ impl Engine {
         if let Some(f) = self.fly.take() {
             stream_tools::Fly::abort(f);
         }
+        #[cfg(feature = "editor")]
         self.studio_shutting_down();
         // Step jobs give back what they hold (targets, pins) and are answered.
         self.steps_shutting_down();
@@ -2987,6 +3918,7 @@ impl Engine {
     /// every model call. A job that finished before this ran (its result was taken by an
     /// earlier pass) is answered from the library's kept results: nothing depends on which of
     /// the two got there first.
+    #[cfg(feature = "agent")]
     fn model_build_requested(&mut self, token: u64, spec: &world::ModelSpec, requested: Result<models::BuildRequest, WorldError>) {
         // (Claimed first, whoever is still waiting: what the library kept for this request is
         // released.)
@@ -3017,6 +3949,7 @@ impl Engine {
     }
 
     /// model_build and model_reload: answered when their builds finish (other calls go on).
+    #[cfg(feature = "agent")]
     fn handle_model_call(&mut self, request: Request) {
         let Request { command, reply, deadline, .. } = request;
         let mut waiter = BuildWaiter { jobs: BTreeSet::new(), spec: None, lend: None, reload: models::Reload::default(), reply, deadline, answer: None, checking: None };
@@ -3157,6 +4090,158 @@ impl Engine {
         (stats, errors)
     }
 
+    /// Standalone windowed frame loop (zero MCP server, zero TCP listener).
+    fn run_standalone_windowed(&mut self, ui: &UiThread, on_frame: &mut dyn FnMut()) -> Result<(), String> {
+        let _timer = specula_platform::timer::FineTimer::request();
+        let mut title = String::new();
+        if let Some(mode) = self.user_settings.take_window_mode() {
+            ui.set_window_mode(mode);
+        }
+        let mut size = client_size_of(ui.raw);
+        let mut last_frame = Instant::now();
+        while !interrupt::requested() && !ui.close_requested() && !self.game_quit {
+            self.profiler.end_frame(&self.gpu);
+            let frame_zone = profile::zone("frame");
+            let frame_started = Instant::now();
+            self.assets_upkeep(false);
+            self.pump_builds(None);
+            self.poll_saves();
+            self.sync_audio_project();
+            #[cfg(feature = "agent")]
+            self.pump_workers(None);
+            #[cfg(not(feature = "agent"))]
+            self.pump_workers();
+            on_frame();
+            self.advance_clock();
+            let now = Instant::now();
+            let dt = now - last_frame;
+            last_frame = now;
+            self.game_frame(ui, size, dt, false);
+            let next = self.game_title.clone().unwrap_or_else(|| self.game_name.clone());
+            if next != title {
+                ui.set_title(&next);
+                title = next;
+            }
+            let cur = client_size_of(ui.raw);
+            if cur != size {
+                size = cur;
+                self.gpu.resize_window(size.0, size.1).map_err(|e| format!("resize: {e}"))?;
+            }
+            if size.0 == 0 || size.1 == 0 {
+                self.stream_tick(None);
+                if let Err(e) = self.gpu.flush_uploads() {
+                    specula_core::trace_event!(&trace_sink::GPU, Warn, "upload.flush_failed", error = e.to_string());
+                }
+                drop(frame_zone);
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            }
+            let camera = self.window_camera.unwrap_or_else(|| sight::auto_camera(&self.world, 50.0));
+            self.stream_tick(Some((camera, size.0, size.1)));
+            let mut game_quads = std::mem::take(&mut self.game_quads);
+            self.game_overlay(size, camera, false, &mut game_quads);
+            let mut draws = std::mem::take(&mut self.draws);
+            let time_s = self.window_time_s();
+            let (stats, errors) = self.build_draws(camera, size.1, true, None, true, time_s, &mut draws, None);
+            for e in errors {
+                specula_core::trace_event!(&trace_sink::GPU, Warn, "mesh.upload_failed", error = e.as_str());
+            }
+            self.lod_window = stats;
+            let mut lights = std::mem::take(&mut self.lights);
+            sight::lights(&self.world, true, &mut lights);
+            let view_proj = camera.view_proj(size.0, size.1);
+            let mut draws_2d = std::mem::take(&mut self.draws_2d);
+            self.two_d.text.prep_words = Some(text_world::WINDOW_PREP_WORDS);
+            self.build_draws_2d(&view_proj, true, time_s as f32, &mut draws_2d, None);
+            self.two_d.text.prep_words = None;
+            let fx_view = vfx::View::of(&camera, size.0, size.1);
+            self.build_effects(&fx_view, time_s, true, &mut lights, true);
+            let fx = self.vfx.take_frame();
+            let bones = self.models.take_bones();
+            self.gi.update(&self.world, camera.eye, false);
+            if self.gi.wants_pipelines() {
+                self.gpu.request_gi_variants(self.gi.quality.gpu());
+            }
+            let (gi_volumes, gi_count) = self.gi.volumes();
+            let terrains = std::mem::take(&mut self.terrain.frame);
+            let mut frame = FrameDesc {
+                bones: &bones,
+                draws_2d: &draws_2d,
+                overlay: &game_quads,
+                effects: fx.effects(),
+                gi: self.gi.frame(&gi_volumes[..gi_count], gi::CaptureView::Lit),
+                terrains: &terrains,
+                ..sight::frame(&self.world, &view_proj, &draws, &lights, time_s as f32)
+            };
+            self.luts.apply(&mut self.gpu, self.world.env(), &mut frame, false);
+            frame.text = self.two_d.text.frame();
+            let presented = self.gpu.present(&frame).map_err(|e| format!("present: {e}"));
+            self.flash.feed_window(self.gpu.flash_grid(), self.flash_epoch.elapsed().as_secs_f64());
+            self.models.put_bones(bones);
+            self.vfx.put_frame(fx);
+            self.terrain.frame = terrains;
+            self.draws = draws;
+            self.lights = lights;
+            self.draws_2d = draws_2d;
+            self.game_quads = game_quads;
+            presented?;
+            self.pacing.frame.push(dt);
+            drop(frame_zone);
+            if let Some(cap) = self.max_fps {
+                let target = Duration::from_secs_f64(1.0 / f64::from(cap));
+                if let Some(rem) = target.checked_sub(frame_started.elapsed()) {
+                    std::thread::sleep(rem);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Standalone headless loop for automated smoke/soak runs (zero MCP server, zero TCP listener).
+    fn run_standalone_headless(&mut self, ticks: Option<u64>, on_frame: &mut dyn FnMut()) -> Result<(), String> {
+        let step_dt = Duration::from_secs_f64(1.0 / f64::from(self.clock.hz().max(1)));
+        let mut ran = 0u64;
+        while !interrupt::requested() && !self.game_quit {
+            if let Some(limit) = ticks {
+                if ran >= limit {
+                    break;
+                }
+            }
+            self.profiler.end_frame(&self.gpu);
+            let _frame = profile::zone("frame");
+            if ticks.is_some() {
+                // Deterministic stepped headless advance: never stalls on wall-clock sleeps or title pauses.
+                self.last_advance = Instant::now().checked_sub(step_dt).unwrap_or_else(Instant::now);
+                ran += 1;
+            }
+            self.advance_clock();
+            self.assets_upkeep(false);
+            self.pump_builds(None);
+            self.stream_tick(None);
+            if let Err(e) = self.gpu.flush_uploads() {
+                specula_core::trace_event!(&trace_sink::GPU, Warn, "upload.flush_failed", error = e.to_string());
+            }
+            self.poll_saves();
+            self.sync_audio_project();
+            #[cfg(feature = "agent")]
+            self.pump_workers(None);
+            #[cfg(not(feature = "agent"))]
+            self.pump_workers();
+            on_frame();
+            if self.game.as_mut().is_some_and(|g| g.take_quit()) {
+                self.game_quit = true;
+            }
+            if ticks.is_none() {
+                let wait = self.clock.until_next().min(Duration::from_millis(16));
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
     fn run_windowed(&mut self, ui: &UiThread, requests: &Receiver<Request>, server: &Server) -> Result<(), String> {
         // Timed waits end within about a millisecond instead of on Windows' default 15.6 ms tick,
         // so a serve window ends when the frame is due.
@@ -3417,6 +4502,7 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(feature = "agent")]
     fn run_headless(&mut self, requests: &Receiver<Request>, server: &Server) -> Result<(), String> {
         // While captures are busy (and a second after), the system timer at 1 ms: the short waits
         // below end on time instead of the 15.6 ms default tick (a capture's view lands a pass
@@ -3513,6 +4599,7 @@ impl Engine {
         Ok(())
     }
 
+    #[cfg(feature = "agent")]
     fn handle(&mut self, request: Request, server: &Server) {
         if Instant::now() > request.deadline {
             // The caller is about to give up; applying the command now would surprise it.
@@ -4120,6 +5207,7 @@ impl Engine {
 
     /// Charges `made` commits to tool call `call` (one call, one commit): a breach is counted,
     /// traced (`write.multi_commit`) and, in debug builds, a panic.
+    #[cfg(feature = "agent")]
     fn charge_commits(&mut self, call: u64, made: u64, independent: bool, by: &str) {
         self.swarm.count_commits(by, made);
         if let Some(total) = self.commits.count(call, made, independent) {
@@ -4134,6 +5222,7 @@ impl Engine {
     /// request being dispatched when it runs (the M4 final review: other agents' held writes
     /// pumped by a `project_mount` were charged to the mount). Work no tool call started
     /// (`call` 0: the engine's own) is charged to nothing, as before.
+    #[cfg(feature = "agent")]
     pub(crate) fn run_charged<R>(&mut self, call: u64, by: &str, f: impl FnOnce(&mut Engine) -> R) -> R {
         let outer = self.swarm.pause_dispatch();
         self.swarm.begin_dispatch(by);
@@ -4148,6 +5237,7 @@ impl Engine {
         r
     }
 
+    #[cfg(feature = "agent")]
     fn entity_output(&self, id: u64, journal: Option<u64>) -> ToolOutput {
         let e = self.world.get(id).expect("just written");
         let mut out = e.to_json(&self.world.path_of(id));
@@ -4159,6 +5249,7 @@ impl Engine {
     }
 
     /// world_hash's answer.
+    #[cfg(feature = "agent")]
     fn hash_report(&mut self, recent: usize, tick: Option<u64>) -> ToolOutput {
         let hash = self.state_hash();
         let pair = |(t, h): &(u64, u64)| Json::arr([Json::from(*t), Json::from(journal::hex(*h))]);
@@ -4197,6 +5288,7 @@ impl Engine {
     }
 
     /// One page of world_list / world_query, cut short at [`MAX_LISTING_BYTES`].
+    #[cfg(feature = "agent")]
     fn query(&self, spec: &QuerySpec) -> ToolOutput {
         match self.query_page(spec) {
             Ok(page) => page.render(),
@@ -4206,6 +5298,7 @@ impl Engine {
 
     /// A query's page as owned copies (what each listed field reads of the world included), to
     /// list here or on a worker.
+    #[cfg(feature = "agent")]
     fn query_page(&self, spec: &QuerySpec) -> Result<OwnedPage, ToolOutput> {
         let page = self.world.query(&spec.query).map_err(|e| world_error(&e))?;
         let world_fields = spec.fields.as_ref().is_some_and(|f| f.iter().any(|x| x == "parent" || x == "children"));
@@ -4223,6 +5316,7 @@ impl Engine {
     /// world_query and world_list: a big page is listed (each item made and measured) on a
     /// worker, which answers (500 items with every field took 10-20 ms of the engine thread);
     /// a small one here.
+    #[cfg(feature = "agent")]
     fn start_query(&mut self, request: Request) {
         let Request { command: Command::Query(spec), session, reply, call, .. } = request else { unreachable!("only queries come here") };
         let page = match self.query_page(&spec) {
@@ -4252,6 +5346,7 @@ impl Engine {
     }
 
     /// The lock for `dir` if this engine doesn't hold it yet (`None` when it already does).
+    #[cfg(feature = "agent")]
     fn lock_for(&self, dir: &Path) -> Result<Option<persist::WorldLock>, persist::PersistError> {
         if self.world_lock.as_ref().is_some_and(|l| l.dir() == dir) {
             return Ok(None);
@@ -4261,6 +5356,7 @@ impl Engine {
 
     /// The hosted game's `before_capture`: presentation up to the current tick (a headless engine
     /// never runs its per-frame update). Returns the tick it ran at (`None` without a game).
+    #[cfg(feature = "agent")]
     fn before_capture(&mut self) -> Option<u64> {
         if !self.game_call(sim_writes::GameCall::BeforeCapture) {
             return None;
@@ -4269,6 +5365,7 @@ impl Engine {
     }
 
     /// A cached offscreen target of `w` × `h` (most recently used last).
+    #[cfg(feature = "agent")]
     fn offscreen_target(&mut self, w: u32, h: u32) -> Result<TargetId, String> {
         // A capture view in flight may use one of these targets and the ID buffers: landed first.
         self.land_capture_flight();
@@ -4290,6 +5387,7 @@ impl Engine {
         })
     }
 
+    #[cfg(feature = "agent")]
     fn perf(&self, budget_ms: Option<f64>, graph: bool) -> ToolOutput {
         let kind = perf::adapter_kind(self.gpu.adapter().kind);
         let mut budgets = self.perf_cfg.budgets(kind);
@@ -4389,6 +5487,7 @@ impl Engine {
     }
 
     /// Model drawing and caching, for perf_frame and engine_info.
+    #[cfg(feature = "agent")]
     fn models_json(&self) -> Json {
         let mut gpu = self.models.stats_json();
         gpu.set("lathe_meshes", Json::from(self.lathes.count()));
@@ -4401,6 +5500,7 @@ impl Engine {
         ])
     }
 
+    #[cfg(feature = "agent")]
     fn info(&mut self, sessions: &[SessionInfo]) -> ToolOutput {
         let a = self.gpu.adapter();
         let gpu = Json::obj([
@@ -4509,6 +5609,7 @@ impl Engine {
 /// call, one commit): review_decide (each submission is decided, promoted or reverted by
 /// itself; refusals are per item in `results`), and logic_build's fix rounds (each round's
 /// fixes are one commit; the answer lists what was applied and skipped).
+#[cfg(feature = "agent")]
 fn commits_independently(command: &Command) -> bool {
     matches!(
         command,
@@ -4519,12 +5620,14 @@ fn commits_independently(command: &Command) -> bool {
 /// The engine as the window's schedule serves and steps it ([`schedule::Window`]): each method
 /// does one thing. When a pulse runs, with which deadline, and what the frame's own pump leaves
 /// alone are the schedule's, held by its tests on a simulated clock.
+#[cfg(feature = "agent")]
 struct WindowSide<'a> {
     engine: &'a mut Engine,
     server: &'a Server,
     ui: &'a UiThread,
 }
 
+#[cfg(feature = "agent")]
 impl schedule::Window<Request> for WindowSide<'_> {
     fn class(&self, call: &Request) -> Class {
         call_class(&call.command)
@@ -4552,6 +5655,7 @@ impl schedule::Window<Request> for WindowSide<'_> {
     }
 }
 
+#[cfg(feature = "agent")]
 fn call_class(command: &Command) -> Class {
     match command {
         Command::Frame(_) | Command::Sight(_) => Class::Render,
@@ -4628,6 +5732,7 @@ fn human_took_controls(input: &[Event]) -> bool {
 /// world_batch's answer: counts per kind, every op's result while they fit in
 /// [`MAX_BATCH_RESULT_BYTES`], then how many were left out. `omitted_spawned_ids` gives the first
 /// and last id of left-out spawns (a batch's spawns take consecutive ids, so that's all of them).
+#[cfg(feature = "agent")]
 fn batch_summary(results: &[world::OpResult]) -> Json {
     use world::OpResult::{Deleted, Spawned, Updated};
     let count = |rs: &[world::OpResult], f: fn(&world::OpResult) -> bool| rs.iter().filter(|r| f(r)).count();
@@ -4667,15 +5772,18 @@ fn batch_summary(results: &[world::OpResult]) -> Json {
 /// Of the `due` ticks of a step (its own, and any an earlier step left queued), how many were
 /// dropped: the ones that neither `ran` in the call nor are still `queued` (the hosted game
 /// stopped the clock on a tick). A tick still queued is not dropped: it runs in a frame after.
+#[cfg(feature = "agent")]
 fn stepped_dropped(due: u64, ran: u64, queued: u64) -> u64 {
     due.saturating_sub(ran).saturating_sub(queued)
 }
 
+#[cfg(feature = "agent")]
 fn world_error(e: &WorldError) -> ToolOutput {
     ToolOutput::error(e.to_json().to_pretty())
 }
 
 /// `run-<unix seconds>-<pid>` → `(seconds, pid)`; anything else → `None`.
+#[cfg(feature = "agent")]
 fn parse_run_name(name: &str) -> Option<(u64, u32)> {
     let (secs, pid) = name.strip_prefix("run-")?.split_once('-')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -4688,6 +5796,7 @@ fn parse_run_name(name: &str) -> Option<(u64, u32)> {
 /// Keep only the newest `keep` finished capture runs under `root`. Only folders named exactly
 /// `run-<digits>-<digits>` are considered; `current` and runs whose engine process is still running
 /// are never deleted; everything else in `root` is left alone.
+#[cfg(feature = "agent")]
 fn prune_capture_runs(root: &Path, keep: usize, current: &Path) {
     // Deleted inside the captures root only, never through a link (see `disk`).
     let root = &disk::canonical(root);
@@ -4720,6 +5829,7 @@ pub(crate) fn skip_test(test: &str, why: &str) {
 }
 
 #[cfg(test)]
+#[cfg(feature = "agent")]
 mod tests {
     use super::*;
 

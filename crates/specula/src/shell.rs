@@ -185,6 +185,24 @@ impl ShellFiles {
         files.with_defaults()
     }
 
+    /// Reads `game.json`, `ui/*.json` (including `ui/theme.json`), and `strings/*.json` from a
+    /// mounted read-only `.spak` [`crate::pack_source::AssetSource`] with zero loose files on disk.
+    pub fn read_from_source(source: &dyn crate::pack_source::AssetSource) -> Result<ShellFiles, String> {
+        let game = crate::pack_source::read_text_compat(source, specula_ludus::game::FILE)
+            .ok_or_else(|| format!("missing {} in mounted .spak archive", specula_ludus::game::FILE))?;
+        let mut texts: Vec<(String, Arc<str>)> = Vec::new();
+        for prefix in ["ui/", "strings/"] {
+            for rel in crate::pack_source::list_dir_compat(source, prefix) {
+                if rel.ends_with(".json") {
+                    if let Some(t) = crate::pack_source::read_text_compat(source, &rel) {
+                        texts.push((rel, Arc::from(t)));
+                    }
+                }
+            }
+        }
+        Ok(ShellFiles::of_texts(game, &texts))
+    }
+
     /// These files with the built-in ones for what a project lacks: the theme, the default
     /// screens (by name), and the English words when it has no table at all.
     pub fn with_defaults(mut self) -> ShellFiles {
@@ -603,6 +621,12 @@ impl Shell {
     /// game it cannot read.
     pub fn open(name: &str, project: &Path, assets: &Path) -> Result<Shell, String> {
         Shell::build(name, ShellFiles::read(project, assets))
+    }
+
+    /// Opens the project shell from a mounted read-only `.spak` [`crate::pack_source::AssetSource`].
+    pub fn open_from_source(name: &str, source: &dyn crate::pack_source::AssetSource) -> Result<Shell, String> {
+        let files = ShellFiles::read_from_source(source)?;
+        Shell::build(name, files)
     }
 
     /// The shell made from `files`.

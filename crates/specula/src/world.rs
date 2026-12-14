@@ -2193,6 +2193,12 @@ pub(crate) struct ProjectFiles {
     floor_all: u64,
 }
 
+impl ProjectFiles {
+    pub(crate) fn from_map(files: BTreeMap<String, crate::project::ProjectFile>) -> ProjectFiles {
+        ProjectFiles { files, floor: BTreeMap::new(), order: BTreeMap::new(), seq: 0, floor_all: 0 }
+    }
+}
+
 /// A deleted file's last version, and when it was deleted (oldest tombstones go first).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FileTombstone {

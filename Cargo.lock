@@ -128,9 +128,11 @@ dependencies = [
  "specula-lex",
  "specula-lingua",
  "specula-model",
+ "specula-pack",
  "specula-platform",
  "specula-protocol",
  "specula-scintilla",
+ "specula-steam",
  "specula-tempus",
  "specula-text",
  "specula-ui",
@@ -163,11 +165,13 @@ dependencies = [
  "specula-memoria",
  "specula-mens",
  "specula-model",
+ "specula-pack",
  "specula-physics",
  "specula-platform",
  "specula-protocol",
  "specula-scintilla",
  "specula-sdk",
+ "specula-steam",
  "specula-studio",
  "specula-sys",
  "specula-tempus",
@@ -380,6 +384,17 @@ dependencies = [
 name = "specula-platform"
 version = "0.3.0"
 dependencies = [
+ "specula-sys",
+]
+
+[[package]]
+name = "specula-player"
+version = "0.3.0"
+dependencies = [
+ "specula",
+ "specula-core",
+ "specula-pack",
+ "specula-steam",
  "specula-sys",
 ]
 

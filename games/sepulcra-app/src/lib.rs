@@ -18,6 +18,7 @@
 //! [`tools`] (agents).
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "agent"), allow(dead_code))]
 
 pub mod audio;
 pub mod controls;
@@ -34,6 +35,7 @@ pub mod scene;
 pub mod settings;
 pub mod slab;
 pub mod grass;
+#[cfg(feature = "agent")]
 pub mod tools;
 
 pub use game::SepulcraGame;

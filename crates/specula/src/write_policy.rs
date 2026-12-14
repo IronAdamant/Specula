@@ -43,14 +43,24 @@
 //! version) are the world's own invariants: [`World::update`], [`World::delete`] and the journal's
 //! undo enforce them for every world, so the policy relies on them rather than re-checking.
 
+#[cfg(feature = "agent")]
 use crate::claims::Claims;
+#[cfg(feature = "agent")]
 use crate::game::GameWorld;
-use crate::journal::{self, Kind, UndoRequest, Undone, Writer};
+#[cfg(feature = "agent")]
+use crate::journal::{self, UndoRequest, Undone};
+use crate::journal::{Kind, Writer};
 use crate::logic::Phase;
+#[cfg(feature = "agent")]
 use crate::swarm::Swarm;
-use crate::world::{Change, Mark, ModelSource, Recording, World, WorldError};
+#[cfg(not(feature = "agent"))]
+type Swarm = ();
+#[cfg(feature = "agent")]
+use crate::world::Change;
+use crate::world::{Mark, ModelSource, Recording, World, WorldError};
 use std::ops::Deref;
 use std::sync::Arc;
+#[cfg(feature = "agent")]
 use std::time::Instant;
 
 /// Drops what a world of your own recorded: a "journal" that keeps nothing, for tests and tools
@@ -364,12 +374,14 @@ pub enum Opener {
 /// What a write may do with reserved data: the reserved kind it owns (if any), and whether joint
 /// data counts (agents only; games and modules may make joints, whose bodies the joint rules
 /// check).
+#[cfg(feature = "agent")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Reserved {
     owns: Option<Rule>,
     joints: bool,
 }
 
+#[cfg(feature = "agent")]
 impl Reserved {
     /// An agent's tool under `rule`.
     fn agent(rule: Rule) -> Reserved {
@@ -385,6 +397,7 @@ impl Reserved {
 /// entity there), `/nav` and navmesh settings only through the nav tools, the effect library
 /// (`/vfx`, the `vfx_effect` tag) only through vfx_set, and (for agents) joint data only through
 /// physics_joint.
+#[cfg(feature = "agent")]
 fn reserved(changes: &[Change], r: Reserved) -> Result<(), WorldError> {
     let owns = |rule| r.owns == Some(rule);
     // The /lex subtree is Lex rule data, written only through the lex_* tools, and /lex_live
@@ -484,6 +497,7 @@ fn reserved(changes: &[Change], r: Reserved) -> Result<(), WorldError> {
 /// The joint rules for one change ([`crate::claims::joint_rule_changes`]): every body it moves
 /// through a joint must be one `w` may change. An index lookup per change (nothing in a world
 /// without joints).
+#[cfg(feature = "agent")]
 fn joint_rules(claims: &Claims, world: &World, change: &Change, w: Writer, now: Instant) -> Result<(), WorldError> {
     for body in crate::claims::joint_rule_changes(world, change) {
         claims.check(world, std::slice::from_ref(&body), w, now).map_err(|e| {
@@ -495,6 +509,7 @@ fn joint_rules(claims: &Claims, world: &World, change: &Change, w: Writer, now: 
 
 /// Claims, the joint rules and the fire rule for one step of a write by `w` (see
 /// [`check_changes`]).
+#[cfg(feature = "agent")]
 fn claims_step(claims: &Claims, fire: Option<&specula_elementa::Config>, world: &World, change: &Change, w: Writer, now: Instant, joints: bool) -> Result<(), WorldError> {
     claims.check(world, std::slice::from_ref(change), w, now)?;
     if joints {
@@ -507,6 +522,7 @@ fn claims_step(claims: &Claims, fire: Option<&specula_elementa::Config>, world: 
 /// a lead or the owner, who may turn fire on another agent's claimed things as they may write an
 /// `elements.json` that does (the lead, 2026-11-25; AUTHORITY.md: authority from the operator's
 /// grants, never from a role string).
+#[cfg(feature = "agent")]
 fn fire_rule_for(swarm: &Swarm, w: Writer) -> Option<Arc<specula_elementa::Config>> {
     let lead = swarm.authority_of_key(w.session.unwrap_or(w.name)) >= crate::authority::Authority::Lead;
     (!lead).then(|| Arc::clone(&swarm.fire))
@@ -515,6 +531,7 @@ fn fire_rule_for(swarm: &Swarm, w: Writer) -> Option<Arc<specula_elementa::Confi
 /// The fire rule for one step ([`crate::elementa::fire_rule`]): a write after which fire newly
 /// takes a thing whole may not take another agent's claimed thing below it (review 3 of the
 /// elements lane, M1). Only called where a claim could stop `w`.
+#[cfg(feature = "agent")]
 fn fire_step(fire: Option<&specula_elementa::Config>, claims: &Claims, world: &World, change: &Change, w: Writer, now: Instant) -> Result<(), WorldError> {
     match fire {
         Some(config) => crate::elementa::fire_rule(config, claims, world, change, w, now),
@@ -528,6 +545,7 @@ fn fire_step(fire: Option<&specula_elementa::Config>, claims: &Claims, world: &W
 /// was right after it: a later step can't hide what an earlier one did). Claims only run when one
 /// could refuse `w` (a world without other agents' claims examines nothing more). On refusal
 /// everything since `mark` is rolled back.
+#[cfg(feature = "agent")]
 fn check_game(world: &mut World, claims: &Claims, fire: Option<&specula_elementa::Config>, mark: Mark, w: Writer) -> Result<(), WorldError> {
     let start = world.mark_changes(mark);
     let rules = reserved(&world.pending_changes()[start..], Reserved::GAME).and_then(|()| crate::vfx::write_rules(world, &world.pending_changes()[start..]));
@@ -625,6 +643,7 @@ pub(crate) fn recording_full<T>(world: &mut dyn WorldWrite, f: impl FnOnce(&mut 
 /// step. Journaled under `w` (undoable). A failing command or check changes nothing. Returns the
 /// command's result and the journal id (`None` when nothing changed). With no claim that could
 /// refuse `w`, only the reserved-data and transient rules run (O(changes)).
+#[cfg(feature = "agent")]
 pub fn commit<T>(
     world: &mut dyn WorldWrite,
     swarm: &mut Swarm,
@@ -690,6 +709,7 @@ pub fn commit<T>(
 /// Project files read from disk (edits made outside the engine, mounts), journaled as
 /// [`crate::project::DISK_AGENT`]'s. **Exempt from claims:** a human's edit can't be refused
 /// (F5), so it is recorded instead, and agents see it in history and the feed.
+#[cfg(feature = "agent")]
 pub fn disk<T>(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, command: impl FnOnce(&mut dyn WorldWrite) -> Result<T, WorldError>) -> Result<(T, Option<u64>), WorldError> {
     let world = world.policy_world(&KEY);
     journaling(world, |world| journal::commit(world, swarm.journal_mut(&KEY), tick, crate::project::DISK_AGENT, Kind::File, None, |wd| checked(wd, |w| command(w))))
@@ -699,6 +719,7 @@ pub fn disk<T>(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, command
 /// by step like any write (undoing a joint's removal ties its bodies again, restoring a jointed
 /// body pulls the others), journaled as `w`'s undo. The journal itself puts the old states back:
 /// no writer's code runs.
+#[cfg(feature = "agent")]
 pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer, req: &UndoRequest) -> Result<Undone, WorldError> {
     let world = world.policy_world(&KEY);
     let now = Instant::now();
@@ -729,6 +750,7 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
 /// `w`'s, step by step; journaled under `game` via `w`. On refusal the world is back at `mark`
 /// (ids it used are never handed out again; the journal notes them) and the caller rolls its own
 /// state back too.
+#[cfg(feature = "agent")]
 pub fn game_commit(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark, tick: u64, game: &str, w: Writer) -> Result<(), WorldError> {
     let world = world.policy_world(&KEY);
     let fire = fire_rule_for(swarm, w);
@@ -758,6 +780,7 @@ pub fn game_commit(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark, ti
 /// its world changes pass [`game_commit`]. On refusal only the **world** is rolled back: the
 /// caller must roll the game back too ([`crate::game::Game::restore`] from a checkpoint taken
 /// before the call, or [`crate::game::Game::world_rolled_back`] for games without checkpoints).
+#[cfg(feature = "agent")]
 pub fn game_tool<T>(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, game: &str, w: Writer, call: impl FnOnce(&mut GameWorld) -> T) -> Result<T, WorldError> {
     let world = world.policy_world(&KEY);
     let mark = world.mark();
@@ -769,6 +792,7 @@ pub fn game_tool<T>(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, ga
 /// and effect rules on the changes since `mark`; on refusal they are rolled back (the ids they used are
 /// never handed out again) and the module gets the error. The call as a whole is committed by
 /// the module host's commit ([`module_tick_commit`], [`module_agent_commit`]).
+#[cfg(feature = "agent")]
 pub fn module_request(world: &mut dyn WorldWrite, mark: Mark) -> Result<(), WorldError> {
     let world = world.policy_world(&KEY);
     let start = world.mark_changes(mark);
@@ -780,12 +804,18 @@ pub fn module_request(world: &mut dyn WorldWrite, mark: Mark) -> Result<(), Worl
     Ok(())
 }
 
-/// Journals what an [`Exempt`] writer changed (pending since its last journal): replay-only,
-/// under its name. A game's per-tick entries are coalesced to one change per entity by the
-/// [`Recording::Snapshot`] they were recorded with. Returns the reserved-data rule the writer's
-/// changes broke, if any (exempt writers aren't refused: the caller reports it). Writes a module
-/// or a live Lex run made to another agent's claimed entities are reported to the claim's
-/// holder ([`Swarm::note_claim_crossings`]).
+#[cfg(not(feature = "agent"))]
+pub fn module_request(world: &mut dyn WorldWrite, mark: Mark) -> Result<(), WorldError> {
+    let world = world.policy_world(&KEY);
+    let start = world.mark_changes(mark);
+    if let Err(e) = crate::vfx::write_rules(world, &world.pending_changes()[start..]) {
+        world.rollback_to(mark);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "agent")]
 pub fn journal_exempt(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, why: Exempt) -> Option<WorldError> {
     let world = world.policy_world(&KEY);
     let changes = journaling(world, World::take_changes);
@@ -804,6 +834,7 @@ pub fn journal_exempt(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, 
 
 /// After a writer rolled the world back itself (to a mark it took): ids the rolled-back changes
 /// used are never handed out again, and the journal notes it so replays agree.
+#[cfg(feature = "agent")]
 pub fn rolled_back(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark) {
     let world = world.policy_world(&KEY);
     journaling(world, |world| world.rollback_to(mark));
@@ -812,6 +843,7 @@ pub fn rolled_back(world: &mut dyn WorldWrite, swarm: &mut Swarm, mark: Mark) {
 
 /// What a module call commits during a tick: journaled under the module, exempt from claims
 /// ([`Exempt::Module`]).
+#[cfg(feature = "agent")]
 pub fn module_tick_commit<'a>(swarm: &'a mut Swarm, tick: u64) -> impl FnMut(&mut dyn WorldWrite, Mark, &str, Phase) -> Result<(), WorldError> + 'a {
     move |world: &mut dyn WorldWrite, _: Mark, agent: &str, phase: Phase| {
         journal_exempt(world, swarm, tick, Exempt::Module { agent, kind: crate::logic::tools::kind(phase) });
@@ -819,45 +851,44 @@ pub fn module_tick_commit<'a>(swarm: &'a mut Swarm, tick: u64) -> impl FnMut(&mu
     }
 }
 
-/// What an agent's module load, unload or hook commits: the module's changes checked as `w`'s
-/// and journaled under the module's name via `w` ([`game_commit`]).
+#[cfg(not(feature = "agent"))]
+pub fn module_tick_commit<'a>(_swarm: &'a mut (), _tick: u64) -> impl FnMut(&mut dyn WorldWrite, Mark, &str, Phase) -> Result<(), WorldError> + 'a {
+    move |world: &mut dyn WorldWrite, _: Mark, _: &str, _: Phase| {
+        let w = world.policy_world(&KEY);
+        let _ = journaling(w, World::take_changes);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "agent")]
 pub fn module_agent_commit<'a>(swarm: &'a mut Swarm, tick: u64, w: Writer<'a>) -> impl FnMut(&mut dyn WorldWrite, Mark, &str, Phase) -> Result<(), WorldError> + 'a {
     move |world: &mut dyn WorldWrite, mark: Mark, agent: &str, _: Phase| game_commit(world, swarm, mark, tick, agent, w)
 }
 
-/// Module events (loads, reloads, unloads, disables) are journaled as records of code
-/// ([`Kind::Module`]), with no world changes.
+#[cfg(feature = "agent")]
 pub fn module_event(world: &World, swarm: &mut Swarm, by: Writer, via: Option<&str>, event: journal::ModuleEvent) -> u64 {
     swarm.journal_mut(&KEY).append_module(by, via, event, world.next_id())
 }
 
-/// After every journaled write: the removed-entity record is pruned ([`prune_retired`]), and
-/// references (notes, tasks, critiques, submission roots) to entities the write deleted take the
-/// path each had then ([`Swarm::note_deletes`]).
+#[cfg(feature = "agent")]
 fn after_journaled(world: &mut World, swarm: &mut Swarm) {
     prune_retired(world, swarm);
     swarm.note_deletes();
 }
 
-/// What the input monitor did (a freeze, a swarm pause, a clear, an allowance) is journaled as a
-/// record ([`Kind::Security`]) under `by`, with no world changes (docs/design/SECURITY.md).
-/// `record` is the monitor's small, bounded object.
+#[cfg(feature = "agent")]
 pub fn security_event(world: &World, swarm: &mut Swarm, tick: u64, by: &str, record: specula_core::Json) -> u64 {
     swarm.journal_mut(&KEY).append_security(tick, Writer::from(by), record, world.next_id())
 }
 
-/// Keeps the world's record of removed entities' versions (what restores go past, see
-/// [`World::version_floor`]) to what the journal can still restore: once it has grown past twice
-/// what was kept last time (and [`crate::swarm::RETIRED_PRUNE_MIN`]), ids no entry in the ring
-/// touches go. Amortized: each prune costs about the ring's ids, and runs only after as many
-/// deletes. Runs after every journaled write.
+#[cfg(feature = "agent")]
 pub fn prune_retired(world: &mut World, swarm: &mut Swarm) {
     if world.retired_len() > swarm.retired_prune_at.max(crate::swarm::RETIRED_PRUNE_MIN) {
         prune_retired_now(world, swarm);
     }
 }
 
-/// [`prune_retired`] at once.
+#[cfg(feature = "agent")]
 pub fn prune_retired_now(world: &mut World, swarm: &mut Swarm) {
     let keep = swarm.journal().ids_in_ring();
     world.retain_retired(|id| keep.contains(&id));
@@ -887,6 +918,7 @@ pub(crate) struct MayReplace(());
 /// nobody can reproduce), and `w` only while no other agent holds a live claim (a load replaces
 /// everything they claimed). Checked when the request comes in, and again when a save game
 /// swaps in. The playtests are read here, not told.
+#[cfg(feature = "agent")]
 pub(crate) fn may_replace(swarm: &Swarm, w: Writer, playtests: &crate::playtest_engine::Playtests) -> Result<MayReplace, WorldError> {
     if playtests.running() {
         return Err(WorldError::new("playtest_running", "a playtest is running (it owns the clock and the world); load after it ends (playtest_report waits for it) or cancel it")
@@ -894,6 +926,12 @@ pub(crate) fn may_replace(swarm: &Swarm, w: Writer, playtests: &crate::playtest_
     }
     swarm.check_replace_world(w)?;
     Ok(MayReplace(()))
+}
+
+/// Proof for standalone (non-agent) save loads, where no playtest or swarm claims exist.
+#[cfg(not(feature = "agent"))]
+pub(crate) fn may_replace_standalone() -> MayReplace {
+    MayReplace(())
 }
 
 /// The engine's live world: read it like a [`World`]; write it only through the entry points
@@ -1014,6 +1052,7 @@ impl Live {
     /// also checked here: a world left in place of the marked one is recovered
     /// ([`Live::recover`]); a change made unrecorded (or, for [`Records::Full`] writers, one per
     /// entity) is a hidden write; the engine's settings it moved are put back.
+    #[cfg(feature = "agent")]
     fn guarded<T>(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, files: Files, records: Records, f: impl FnOnce(&mut dyn WorldWrite, &mut Swarm) -> T) -> (T, Found) {
         let (epochs, clock, files_revision, moves) = (self.world.epochs(), self.world.clock_parts(), self.world.files_revision(), self.world.moves());
         // The project's effect files and palette stay readable to the effect rules
@@ -1081,6 +1120,7 @@ impl Live {
     /// revision, a subtree stamp, an epoch or a files revision, and the journal starts over from
     /// it (so replay stays exact). Reported as an error (engine_info `swarm.world_replacements`,
     /// a log line, a debug assertion) and counted with the strays.
+    #[cfg(feature = "agent")]
     fn recover(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, epochs: crate::world::Epochs, clock: crate::world::ClockParts, files: (crate::world::ProjectFiles, u64)) {
         self.strays += 1;
         self.replaced += 1;
@@ -1115,6 +1155,7 @@ impl Live {
     /// settings). With `agent`, as that agent's command in [`Live::commit`] (claims checked,
     /// full changes required); else as an exempt writer. Whether it was clean and allowed.
     #[cfg(test)]
+    #[cfg(feature = "agent")]
     pub(crate) fn raw_writer_for_test(&mut self, swarm: &mut Swarm, tick: u64, agent: Option<Writer>, f: impl FnOnce(&mut World)) -> bool {
         match agent {
             Some(w) => self.raw_commit_for_test(swarm, tick, w, Rule::World, f),
@@ -1125,6 +1166,7 @@ impl Live {
     /// Tests: [`Live::raw_writer_for_test`] as an agent's command under `rule` (the project
     /// tools keep the files), or (`None`) as a disk import.
     #[cfg(test)]
+    #[cfg(feature = "agent")]
     pub(crate) fn raw_commit_for_test(&mut self, swarm: &mut Swarm, tick: u64, w: Writer, rule: Rule, f: impl FnOnce(&mut World)) -> bool {
         let files = if matches!(rule, Rule::Project | Rule::Taste | Rule::TasteResult) { Files::Kept } else { Files::Lent };
         let kind = if matches!(rule, Rule::Project | Rule::Taste | Rule::TasteResult) { Kind::File } else { Kind::Set };
@@ -1139,6 +1181,7 @@ impl Live {
 
     /// Tests: [`Live::raw_writer_for_test`] as a disk import.
     #[cfg(test)]
+    #[cfg(feature = "agent")]
     pub(crate) fn raw_disk_for_test(&mut self, swarm: &mut Swarm, tick: u64, f: impl FnOnce(&mut World)) -> bool {
         let (out, clean) = self.run(swarm, tick, "raw writer (test)", Files::Kept, Records::Full, |world, swarm| {
             disk(world, swarm, tick, |h| {
@@ -1166,6 +1209,7 @@ impl Live {
     ///
     /// Each is a bug: reported, counted, a debug assertion; the entry point refuses
     /// (`unjournaled_write`) when its caller can be told. Returns whether all was clean.
+    #[cfg(feature = "agent")]
     fn settle(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, found: &Found) -> bool {
         let w = &mut self.world;
         let pending = w.has_unjournaled();
@@ -1209,6 +1253,7 @@ impl Live {
     }
 
     /// Runs a writer guarded, settles, reports seal breaks: whether it was all clean.
+    #[cfg(feature = "agent")]
     fn run<T>(&mut self, swarm: &mut Swarm, tick: u64, entry: &str, files: Files, records: Records, f: impl FnOnce(&mut dyn WorldWrite, &mut Swarm) -> T) -> (T, bool) {
         let breaks = self.world.seal_breaks();
         let (out, found) = self.guarded(swarm, tick, entry, files, records, f);
@@ -1218,6 +1263,7 @@ impl Live {
     }
 
     /// [`commit`] on the live world: an agent's tool, under `rule`.
+    #[cfg(feature = "agent")]
     pub(crate) fn commit<T>(
         &mut self,
         swarm: &mut Swarm,
@@ -1235,7 +1281,29 @@ impl Live {
         out
     }
 
+    /// Standalone (non-agent) commit for timelines and startup pack files.
+    #[cfg(not(feature = "agent"))]
+    pub(crate) fn commit<T>(
+        &mut self,
+        _swarm: &mut (),
+        _tick: u64,
+        _w: Writer,
+        _kind: Kind,
+        _rule: Rule,
+        command: impl FnOnce(&mut dyn WorldWrite) -> Result<T, WorldError>,
+    ) -> Result<(T, Option<u64>), WorldError> {
+        let mark = self.world.mark();
+        let out = command(&mut self.world);
+        if out.is_err() {
+            journaling(&mut self.world, |w| w.rollback_to(mark));
+        } else {
+            let _ = journaling(&mut self.world, World::take_changes);
+        }
+        out.map(|v| (v, None))
+    }
+
     /// [`disk`] on the live world.
+    #[cfg(feature = "agent")]
     pub(crate) fn disk<T>(&mut self, swarm: &mut Swarm, tick: u64, command: impl FnOnce(&mut dyn WorldWrite) -> Result<T, WorldError>) -> Result<(T, Option<u64>), WorldError> {
         let (out, clean) = self.run(swarm, tick, "disk", Files::Kept, Records::Full, |world, swarm| disk(world, swarm, tick, command));
         if !clean {
@@ -1245,6 +1313,7 @@ impl Live {
     }
 
     /// [`undo`] on the live world (the journal puts states back; no writer's code runs).
+    #[cfg(feature = "agent")]
     pub(crate) fn undo(&mut self, swarm: &mut Swarm, tick: u64, w: Writer, req: &UndoRequest) -> Result<Undone, WorldError> {
         let (out, clean) = self.run(swarm, tick, "undo", Files::Kept, Records::Full, |world, swarm| undo(world, swarm, tick, w, req));
         if !clean {
@@ -1255,6 +1324,7 @@ impl Live {
 
     /// [`game_tool`] on the live world. The game gets a GameWorld: it can't replace the world or
     /// hide what it records.
+    #[cfg(feature = "agent")]
     pub(crate) fn game_tool<T>(&mut self, swarm: &mut Swarm, tick: u64, game: &str, w: Writer, call: impl FnOnce(&mut GameWorld) -> T) -> Result<T, WorldError> {
         let (out, clean) = self.run(swarm, tick, "game_tool", Files::Lent, Records::Full, |world, swarm| game_tool(world, swarm, tick, game, w, call));
         if !clean {
@@ -1278,6 +1348,7 @@ impl Live {
     /// guarded), and what it changed is journaled under the writer's name ([`journal_exempt`]).
     /// The hosted game's own reserved-data writes are reported and counted (not refused: a tick
     /// can't be refused halfway).
+    #[cfg(feature = "agent")]
     pub(crate) fn exempt<T>(&mut self, swarm: &mut Swarm, tick: u64, why: Exempt, f: impl FnOnce(&mut dyn WorldWrite) -> T) -> T {
         let ((out, broke), _) = self.run(swarm, tick, "exempt", Files::Lent, Records::AsTheyDo, |world, swarm| {
             let out = recording_as(world, why.recording(), f);
@@ -1291,11 +1362,18 @@ impl Live {
         out
     }
 
-    /// A writer that commits as it goes ([`Opener`]): `f` gets a handle on the world (sealed and
-    /// guarded) and the swarm, and must journal or roll back everything it changes through this
-    /// module's functions before it returns ([`Live::settle`] checks, and fails closed). `Err`
-    /// when it didn't (what it left was rolled back, or the journal started over): callers that
-    /// answer an agent refuse with it.
+    #[cfg(not(feature = "agent"))]
+    pub(crate) fn exempt<T>(&mut self, _swarm: &mut (), _tick: u64, why: Exempt, f: impl FnOnce(&mut dyn WorldWrite) -> T) -> T {
+        if crate::effectus::Effects::current(&mut self.effects, &self.world) {
+            self.effects_reads += 1;
+        }
+        let _effects = crate::effectus::lend(self.effects.clone().unwrap_or_default());
+        let out = recording_as(&mut self.world, why.recording(), f);
+        let _ = journaling(&mut self.world, World::take_changes);
+        out
+    }
+
+    #[cfg(feature = "agent")]
     pub(crate) fn session<T>(&mut self, swarm: &mut Swarm, tick: u64, opener: Opener, f: impl FnOnce(&mut dyn WorldWrite, &mut Swarm) -> T) -> Result<T, WorldError> {
         let entry = match opener {
             Opener::Modules => "session(modules)",
@@ -1310,29 +1388,44 @@ impl Live {
         }
     }
 
-    /// Makes `world` the live one (world_load, save_read, `--world` at startup): it records
-    /// changes, joins the engine clock at `clock_s` (world time resumes where it was saved),
-    /// builds its models with `models`, keeps the current project files (they are the project's,
-    /// not the world's), and the journal starts over from it. Who may replace the world (claims,
-    /// a running playtest) was checked: `_may` proves it ([`may_replace`]). Returns the model
-    /// entities whose recipe failed.
+    #[cfg(not(feature = "agent"))]
+    pub(crate) fn session<T>(&mut self, swarm: &mut (), _tick: u64, _opener: Opener, f: impl FnOnce(&mut dyn WorldWrite, &mut ()) -> T) -> Result<T, WorldError> {
+        if crate::effectus::Effects::current(&mut self.effects, &self.world) {
+            self.effects_reads += 1;
+        }
+        let _effects = crate::effectus::lend(self.effects.clone().unwrap_or_default());
+        let out = f(&mut self.world, swarm);
+        let _ = journaling(&mut self.world, World::take_changes);
+        Ok(out)
+    }
+
+    /// Makes `world` the live one (world_load, save_read, `--world` at startup).
     pub(crate) fn replace(&mut self, _may: MayReplace, swarm: &mut Swarm, mut world: World, label: &str, clock_s: f64, models: Option<Arc<dyn ModelSource>>) -> Vec<(u64, WorldError)> {
         world.adopt_clock(clock_s);
         world.set_recording(Recording::Full);
         let failed = world.set_model_source(models);
         let files_revision = self.world.files_revision();
         world.adopt_files(self.world.take_files(), files_revision);
-        // A loaded world's id counter is the file's: entities spawned from now on are born in a
-        // new lineage, so none can take an identity a note or critique holds, whatever was read
-        // in whatever order (docs/design/EDITOR.md, "Stable entity identity").
         world.fork_lineage();
+        #[cfg(feature = "agent")]
         swarm.journal_mut(&KEY).rebase(&world, label);
+        #[cfg(not(feature = "agent"))]
+        let _ = (swarm, label);
         world.mark_live();
         world.set_sealed(true);
         self.models = world.model_source().cloned();
         self.limits = world.shape_limits();
         self.world = world;
         failed
+    }
+
+    /// Adopts read-only project files mounted from a `.spak` archive at startup (timelines,
+    /// effects, music sets, story graphs) so runtime subsystems find them without `project_mount`.
+    pub(crate) fn load_pack_files(&mut self, files: std::collections::BTreeMap<String, crate::project::ProjectFile>) {
+        let rev = self.world.files_revision().saturating_add(1);
+        journaling(&mut self.world, |w| {
+            w.adopt_files(crate::world::ProjectFiles::from_map(files), rev);
+        });
     }
 
     // Engine state that is not world state: never recorded, journaled or hashed.
@@ -1358,9 +1451,11 @@ impl Live {
 /// Swarm's write methods: the policy for a world the caller holds itself (tests and detached
 /// worlds; the engine's live world is a [`Live`] and goes through its entry points). Each is
 /// this module's function of the same rules.
+#[cfg(feature = "agent")]
 impl Swarm {
     /// [`commit`] with [`Rule::World`].
-    pub fn commit<T>(&mut self, world: &mut World, tick: u64, w: Writer, kind: Kind, command: impl FnOnce(&mut World) -> Result<T, WorldError>) -> Result<(T, Option<u64>), WorldError> {
+    #[cfg(feature = "agent")]
+pub fn commit<T>(&mut self, world: &mut World, tick: u64, w: Writer, kind: Kind, command: impl FnOnce(&mut World) -> Result<T, WorldError>) -> Result<(T, Option<u64>), WorldError> {
         commit(world, self, tick, w, kind, Rule::World, |wd| command(wd.policy_world(&KEY)))
     }
 

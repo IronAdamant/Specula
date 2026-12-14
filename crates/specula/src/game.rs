@@ -13,6 +13,7 @@ use crate::world::World;
 use specula_core::Json;
 use specula_gpu::{OverlayQuad, OverlayTextures};
 use specula_platform::{Event, GamepadState, MAX_GAMEPADS};
+#[cfg(feature = "agent")]
 use specula_protocol::{ToolDef, ToolOutput};
 use std::any::Any;
 use std::path::PathBuf;
@@ -54,6 +55,12 @@ pub trait Game {
     /// sounds) from here too, so one flag points the engine and the game at the same folder.
     fn use_assets(&mut self, _root: &std::path::Path) {}
 
+    /// Read-only `.spak` asset source mounted at startup (when `base.spak` + `patch_*.spak` are
+    /// present or passed via `--pack`), called once before [`Game::start`]. Shipped games read
+    /// their UI, localisation, audio, captions, and story files from this source instead of loose
+    /// `assets/` directories on disk. Default: nothing.
+    fn use_asset_source(&mut self, _source: std::sync::Arc<dyn specula_pack::AssetSource>) {}
+
     /// The engine's audio service, once, before [`Game::start`]: play sounds and music through
     /// it (naming the game as who played them) instead of opening a device of your own, so
     /// agents hear what the game plays (`audio_played`, `audio_levels`). It may be off (headless
@@ -93,15 +100,18 @@ pub trait Game {
 
     /// The game's tools (of [`Game::tools`]) that write files, such as recordings: a playtest
     /// counts their calls toward its cap on file writes. Default: none.
+    #[cfg(feature = "agent")]
     fn file_tools(&self) -> &[&str] {
         &[]
     }
 
     /// Extra MCP tools (by convention `play_*`), answered by [`Game::call_tool`].
+    #[cfg(feature = "agent")]
     fn tools(&self) -> Vec<ToolDef> {
         Vec::new()
     }
 
+    #[cfg(feature = "agent")]
     fn call_tool(&mut self, _ctx: &mut Ctx, name: &str, _args: &Json) -> ToolOutput {
         ToolOutput::error(format!("unknown game tool '{name}'"))
     }

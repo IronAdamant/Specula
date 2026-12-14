@@ -12,9 +12,11 @@
 
 use crate::effects::AssetPath;
 use crate::world::{Env, WorldError};
+#[cfg(feature = "agent")]
 use specula_core::Json;
 use specula_gpu::{FrameDesc, Gpu, TextureFormat, TextureId, MAX_LUT_SIZE};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Largest LUT file read (a 64³ strip is about 1 MB as PNG at worst).
@@ -52,12 +54,25 @@ pub fn load(root: &Path, path: &AssetPath) -> Result<Lut, WorldError> {
         return Err(lut_error("lut_invalid", path, format!("{} is {} bytes; a LUT file is at most {MAX_FILE_BYTES}", path.as_str(), meta.len())));
     }
     let bytes = std::fs::read(&full).map_err(|e| lut_error("lut_not_found", path, format!("{}: {e}", path.as_str())))?;
+    decode_bytes(path, &bytes)
+}
+
+fn decode_bytes(path: &AssetPath, bytes: &[u8]) -> Result<Lut, WorldError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(lut_error("lut_invalid", path, format!("{} is {} bytes; a LUT file is at most {MAX_FILE_BYTES}", path.as_str(), bytes.len())));
+    }
     let invalid = |e: String| lut_error("lut_invalid", path, format!("{}: {e}", path.as_str()));
-    let (width, height) = header_size(&bytes).ok_or_else(|| invalid("not a PNG file".into()))?;
+    let (width, height) = header_size(bytes).ok_or_else(|| invalid("not a PNG file".into()))?;
     check_size(path, width, height)?;
-    let image = specula_core::png::decode(&bytes).map_err(|e| invalid(e.to_string()))?;
+    let image = specula_core::png::decode(bytes).map_err(|e| invalid(e.to_string()))?;
     check_size(path, image.width, image.height)?;
     Ok(Lut { width: image.width, height: image.height, rgba: image.rgba })
+}
+
+fn load_from_source(source: &dyn crate::pack_source::AssetSource, path: &AssetPath) -> Result<Lut, WorldError> {
+    let bytes = crate::pack_source::read_bytes_compat(source, path.as_str())
+        .ok_or_else(|| lut_error("lut_not_found", path, format!("no LUT file {} in mounted .spak archive", path.as_str())))?;
+    decode_bytes(path, &bytes)
 }
 
 /// The strip's size from the PNG header, before anything is decoded: a small file can claim a
@@ -133,6 +148,7 @@ struct Current {
 /// again.
 pub struct Luts {
     root: PathBuf,
+    asset_source: Option<Arc<dyn crate::pack_source::AssetSource>>,
     current: Option<Current>,
     /// Decoded by `check` (a `world_env` naming it), uploaded by the next frame: one decode.
     pending: Option<(AssetPath, Version, Lut)>,
@@ -141,17 +157,24 @@ pub struct Luts {
 
 impl Luts {
     pub fn new(root: &Path) -> Luts {
-        Luts { root: root.to_path_buf(), current: None, pending: None, last_poll: Instant::now() }
+        Luts { root: root.to_path_buf(), asset_source: None, current: None, pending: None, last_poll: Instant::now() }
+    }
+
+    pub fn set_asset_source(&mut self, source: Option<Arc<dyn crate::pack_source::AssetSource>>) {
+        self.asset_source = source;
     }
 
     /// Check a LUT a `world_env` call names before the change is committed. The decoded LUT is
     /// kept for the next frame (naming the same path again reloads it: an explicit retry).
+    #[cfg(feature = "agent")]
     pub fn check(&mut self, path: &AssetPath) -> Result<(), WorldError> {
         if path.is_none() {
             return Ok(());
         }
-        let version = version(&self.root, path);
-        let lut = load(&self.root, path)?;
+        let (version, lut) = match &self.asset_source {
+            Some(src) => (Version { stamp: None, hash: None }, load_from_source(src.as_ref(), path)?),
+            None => (version(&self.root, path), load(&self.root, path)?),
+        };
         self.pending = Some((*path, version, lut));
         Ok(())
     }
@@ -170,6 +193,8 @@ impl Luts {
             self.install(gpu, path, version, Ok(lut));
         } else if self.current.as_ref().is_none_or(|c| c.path != want) {
             self.reload(gpu, want);
+        } else if self.asset_source.is_some() {
+            // Read-only .spak archives never mutate on disk.
         } else if capture {
             let changed = self.current.as_ref().is_some_and(|c| c.version != version(&self.root, &want));
             if changed {
@@ -189,6 +214,7 @@ impl Luts {
     }
 
     /// Why the world's LUT isn't applied, if it isn't (a structured error as JSON).
+    #[cfg(feature = "agent")]
     pub fn warning(&self, env: &Env) -> Option<Json> {
         match &self.current {
             Some(Current { path, state: State::Failed(e), .. }) if *path == env.grading_lut => Some(e.to_json()),
@@ -197,8 +223,10 @@ impl Luts {
     }
 
     fn reload(&mut self, gpu: &mut Gpu, path: AssetPath) {
-        let version = version(&self.root, &path);
-        let lut = load(&self.root, &path);
+        let (version, lut) = match &self.asset_source {
+            Some(src) => (Version { stamp: None, hash: None }, load_from_source(src.as_ref(), &path)),
+            None => (version(&self.root, &path), load(&self.root, &path)),
+        };
         self.install(gpu, path, version, lut);
     }
 

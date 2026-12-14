@@ -255,6 +255,7 @@ mod tests {
     use super::*;
     use sepulcra::script::{run, Script};
 
+    #[cfg(feature = "agent")]
     #[test]
     fn the_lex_rules_follow_a_whole_game_and_replay_it() {
         let content = Arc::new(Content::builtin());
@@ -285,6 +286,7 @@ mod tests {
     /// Sepulcra's rule set, run live (`lex_live`), keeps pace with the engine at the default
     /// live limits: every Lex tick of a whole game (the work it does, plus one per entity) is
     /// replayed through the live credit model at 30 and 60 engine ticks a second.
+    #[cfg(feature = "agent")]
     #[test]
     fn sepulcra_keeps_pace_live_at_the_default_limits() {
         let limits = specula::LEX_LIVE_LIMITS;

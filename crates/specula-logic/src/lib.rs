@@ -15,18 +15,26 @@
 //! The engine (`specula::logic`) owns the world, the modules' state and the tick; this crate
 //! knows nothing about either. All of the module host's `unsafe` lives in [`loader`].
 
+#[cfg(feature = "build")]
 pub mod build;
+#[cfg(feature = "build")]
 pub mod diag;
+#[cfg(feature = "build")]
 pub mod digest;
 pub mod disk;
+#[cfg(feature = "build")]
 pub mod fix;
+#[cfg(feature = "build")]
 pub mod lint;
+#[cfg(feature = "build")]
 pub mod paths;
+#[cfg(feature = "build")]
 pub mod sdk_source;
 #[doc(hidden)]
 pub mod fixtures;
 pub mod loader;
 
+#[cfg(feature = "build")]
 pub use build::{BuildReport, BuildRequest, BuildService};
 pub use loader::{CallOutcome, Handler, LoadError, ModuleCode};
 pub use specula_sdk::{abi, Value};

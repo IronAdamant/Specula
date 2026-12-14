@@ -550,15 +550,6 @@ fn r3(v: Vec3) -> Json {
 }
 
 impl crate::Engine {
-    /// Navigation's fixed tick (before physics): journaled as `nav`.
-    pub(crate) fn nav_tick(&mut self) {
-        let tick = self.clock.tick();
-        let hz = self.clock.hz();
-        let _z = specula_core::profile::zone("nav");
-        let (navs, physics, generation) = (&mut self.nav, &mut self.physics, self.world_generation);
-        self.world.exempt(&mut self.swarm, tick, crate::write_policy::Exempt::Nav, |w| navs.tick(w, physics, generation, tick, 1.0 / hz as f32, hz));
-    }
-
     fn spot(&self, s: &Spot) -> Result<Vec3, WorldError> {
         match s {
             Spot::Point(p) => Ok(*p),

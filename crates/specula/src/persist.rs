@@ -34,7 +34,7 @@
 //! and writes it.
 
 use crate::two_d::ShapeLimits;
-use crate::tools::{check_keys, parse_env, parse_spawn_fields, ENV_KEYS};
+use crate::world_parse::{check_keys, parse_env, parse_spawn_fields, ENV_KEYS};
 use crate::world::{color_json_exact, material_name, vec3_json, Entity, Layer, Look, World, WorldError};
 use specula_core::hash::hash_str;
 use specula_core::Json;

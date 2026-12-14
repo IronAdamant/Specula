@@ -461,15 +461,20 @@ impl SepulcraGame {
     /// At start: the title (windowed, unless `--title off`), else the intro straight away.
     pub(crate) fn shell_start(&mut self, windowed: bool) {
         self.shell.caption_table = caption_table(CAPTIONS).unwrap_or_default();
-        if let Some(dir) = &self.assets {
-            if let Some(t) = read_startup_asset(&dir.join("captions.json"), 64 << 10) {
-                match caption_table(&t) {
-                    Ok(c) => self.shell.caption_table = c,
-                    Err(e) => self.shell.problems.push(e),
-                }
+        let captions_text = match &self.asset_source {
+            Some(src) => specula::pack_source::read_text_compat(src.as_ref(), "captions.json").filter(|t| (t.len() as u64) <= (64 << 10)),
+            None => self.assets.as_ref().and_then(|dir| read_startup_asset(&dir.join("captions.json"), 64 << 10)),
+        };
+        if let Some(t) = captions_text {
+            match caption_table(&t) {
+                Ok(c) => self.shell.caption_table = c,
+                Err(e) => self.shell.problems.push(e),
             }
         }
-        let story_text = self.assets.as_ref().and_then(|dir| read_startup_asset(&dir.join("story").join("campaign.story.json"), MAX_STORY_FILE));
+        let story_text = match &self.asset_source {
+            Some(src) => specula::pack_source::read_text_compat(src.as_ref(), "story/campaign.story.json").filter(|t| (t.len() as u64) <= MAX_STORY_FILE),
+            None => self.assets.as_ref().and_then(|dir| read_startup_asset(&dir.join("story").join("campaign.story.json"), MAX_STORY_FILE)),
+        };
         let story_src = story_text.as_deref().unwrap_or(CAMPAIGN_STORY);
         match specula_fabula::Story::parse("assets/story/campaign.story.json", story_src) {
             Ok(story) => self.shell.story = Some(story),

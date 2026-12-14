@@ -105,8 +105,61 @@ impl NamedCamera {
         if let Json::Obj(o) = &mut args {
             o.retain(|(k, _)| k != "version");
         }
-        let spec = crate::sight_tools::parse_camera_set(&args)?;
+        let spec = parse_camera_set(&args)?;
         Ok(NamedCamera { spec, version, persisted: true })
+    }
+}
+
+/// Parses a `camera_set` / persisted camera JSON object into a validated [`CameraSpec`].
+pub(crate) fn parse_camera_set(args: &Json) -> Result<CameraSpec, String> {
+    use crate::world_parse::{bool_arg, check_keys, num_in, position_arg, string_arg};
+    check_keys(args, "camera_set", &[&["name", "eye", "target", "fov_y_deg", "follow", "offset", "look_offset", "local", "ortho"]])?;
+    let name = match string_arg(args, "name")? {
+        Some(n) if (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) => n.to_owned(),
+        Some(_) => return Err("'name' must be 1..64 characters of A-Z a-z 0-9 _ - .".into()),
+        None => return Err("'name' is required".into()),
+    };
+    let fov_y_deg = num_in(args, "fov_y_deg", 10.0..=120.0)?.unwrap_or(50.0);
+    let ortho = match args.get("ortho").filter(|v| !v.is_null()) {
+        None => None,
+        Some(o) => {
+            check_keys(o, "'ortho'", &[&["height_m"]])?;
+            Some(num_in(o, "height_m", 0.01..=1.0e5)?.ok_or("'ortho' needs 'height_m': metres of the view's height")?)
+        }
+    };
+    let (eye, target) = (position_arg(args, "eye")?, position_arg(args, "target")?);
+    let offset = position_arg(args, "offset")?;
+    let look_offset = position_arg(args, "look_offset")?;
+    let local = bool_arg(args, "local")?;
+    match string_arg(args, "follow")? {
+        Some(path) => {
+            if eye.is_some() || target.is_some() {
+                return Err("a follow camera takes 'offset' and 'look_offset' (from the entity), not 'eye'/'target'".into());
+            }
+            if !path.starts_with('/') {
+                return Err("'follow' must be an entity path like \"/wave/runner_3\"".into());
+            }
+            let follow = Follow {
+                path: path.to_owned(),
+                offset: offset.unwrap_or(Follow::DEFAULT_OFFSET),
+                look_offset: look_offset.unwrap_or(Vec3::ZERO),
+                local: local.unwrap_or(false),
+            };
+            if (follow.offset - follow.look_offset).length() < 1e-4 {
+                return Err("'offset' and 'look_offset' must differ (the camera would look at itself)".into());
+            }
+            Ok(CameraSpec { name, eye: None, target: None, fov_y_deg, follow: Some(follow), ortho })
+        }
+        None => {
+            if offset.is_some() || look_offset.is_some() || local.is_some() {
+                return Err("'offset', 'look_offset' and 'local' are for follow cameras (give 'follow')".into());
+            }
+            match (eye, target) {
+                (Some(e), Some(t)) if (t - e).length() >= 1e-4 => Ok(CameraSpec { name, eye, target, fov_y_deg, follow: None, ortho }),
+                (Some(_), Some(_)) => Err("'eye' and 'target' must be different points".into()),
+                _ => Err("camera_set needs 'eye' and 'target', or 'follow' (an entity path)".into()),
+            }
+        }
     }
 }
 

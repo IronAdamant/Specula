@@ -253,6 +253,7 @@ impl ContentStore {
         let path = self.path_of(id);
         let old = ix.blobs.get(&id).map_or(0, |m| m.bytes);
         // A repaired slot's old check no longer describes it.
+        #[cfg(feature = "agent")]
         crate::project_binary::forget_checked(id);
         disk::book().admit(Category::Content, (bytes.len() as u64).saturating_sub(old), Need::Agent)?;
         let tmp = self.dir.join(format!(".{}.tmp-{}", id.hex(), TMP.fetch_add(1, Ordering::Relaxed)));
@@ -284,6 +285,7 @@ impl ContentStore {
         if let Some(m) = ix.blobs.remove(&id) {
             disk::book().wrote(Category::Content, "content", -(m.bytes as i64), -1);
         }
+        #[cfg(feature = "agent")]
         crate::project_binary::forget_checked(id);
         true
     }
@@ -348,7 +350,8 @@ impl ContentStore {
                     continue;
                 }
                 ix.blobs.remove(&id);
-                crate::project_binary::forget_checked(id);
+                #[cfg(feature = "agent")]
+        crate::project_binary::forget_checked(id);
             }
             n += 1;
             b += bytes;

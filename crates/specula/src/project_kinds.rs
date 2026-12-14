@@ -132,9 +132,9 @@ pub fn context(path: &str, kind: FileKind, files: &BTreeMap<String, ProjectFile>
                 None => style_for(path, files).and_then(|s| get(&s)).into_iter().collect(),
             };
             // A kind's base is another kind beside it: the folder's kinds go with it.
-            if crate::exemplar_tools::is_kind(path) {
+            if crate::exemplar_expand::is_kind(path) {
                 let dir = folder(path);
-                out.extend(files.iter().filter(|(p, f)| f.kind == FileKind::Recipe && *p != path && folder(p) == dir && crate::exemplar_tools::is_kind(p)).map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))));
+                out.extend(files.iter().filter(|(p, f)| f.kind == FileKind::Recipe && *p != path && folder(p) == dir && crate::exemplar_expand::is_kind(p)).map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))));
             }
             out
         }
@@ -257,12 +257,12 @@ pub fn check_module_manifest(file: &str, text: &str) -> Vec<Problem> {
 /// checked as the model library reads it: parsed, over its base (a `<name>.kind.json` beside it,
 /// found in `context`), and written at its mean with every role resolved by the style.
 fn recipe(file: &str, text: &str, style: &specula_model::Style, context: &[(String, FileKind, Arc<str>)]) -> Option<Problem> {
-    if crate::exemplar_tools::is_kind(file) {
+    if crate::exemplar_expand::is_kind(file) {
         let base = |b: &str| {
             let want = format!("{}/{b}.kind.json", folder(file));
             context.iter().find(|c| c.0 == want).map(|c| c.2.to_string())
         };
-        return crate::exemplar_tools::check_kind(text, &base, style, file).err().map(|e| from_json_error(file, &e.to_json()));
+        return crate::exemplar_expand::check_kind(text, &base, style, file).err().map(|e| from_json_error(file, &e.to_json()));
     }
     specula_model::Recipe::parse(text, style).err().map(|e| from_json_error(file, &e.to_json()))
 }

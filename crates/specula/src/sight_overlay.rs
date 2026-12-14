@@ -122,12 +122,20 @@ pub struct Spec {
     pub ui_display: Option<Box<specula_ui::Display>>,
     /// A person's named nodes to draw (`sight_nodes` with a picture; never from `sight_frame`'s
     /// own arguments): see [`crate::nodes_view::paint_on`].
+    #[cfg(feature = "agent")]
     pub nodes: Option<std::sync::Arc<crate::nodes_view::NodesOverlay>>,
 }
 
 impl Spec {
     pub fn is_empty(&self) -> bool {
-        self.kinds.is_empty() && self.nodes.is_none()
+        #[cfg(feature = "agent")]
+        {
+            self.kinds.is_empty() && self.nodes.is_none()
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            self.kinds.is_empty()
+        }
     }
 
     pub fn has(&self, k: Kind) -> bool {

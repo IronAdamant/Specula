@@ -662,6 +662,7 @@ impl DiskBook {
     }
 
     /// Adds the current disk warning to a tool's answer (its JSON object), once per session.
+    #[cfg(feature = "agent")]
     pub fn annotate(&self, session: &str, mut out: specula_protocol::ToolOutput) -> specula_protocol::ToolOutput {
         // Nothing to tell this session: the answer goes out untouched (no parse, no copy).
         {
@@ -1730,7 +1731,13 @@ fn expired_scratch(root: &Path, now_unix: u64, grace_s: u64) -> Vec<PathBuf> {
         let Ok(text) = crate::safe_path::read_bounded(&p.join(LEASE_MARKER), 4096, "marker") else { continue };
         let Ok(j) = Json::parse(&text) else { continue };
         let Some((owner, lease, pid)) = e.file_name().to_str().and_then(parse_scratch_name).map(|(o, l, p)| (o.to_owned(), l, p)) else { continue };
+        #[cfg(feature = "agent")]
         let marker_owner = j.get("owner").and_then(Json::as_str).map(crate::leases::folder_safe);
+        #[cfg(not(feature = "agent"))]
+        let marker_owner = j.get("owner").and_then(Json::as_str).map(|name| {
+            let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
+            if s.is_empty() { "agent".into() } else { s }
+        });
         if j.get("lease").and_then(Json::as_u64) != Some(lease) || j.get("pid").and_then(Json::as_u64) != Some(u64::from(pid)) || marker_owner.as_deref() != Some(owner.as_str()) {
             continue;
         }

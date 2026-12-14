@@ -86,6 +86,27 @@ pub struct CheckArgs {
     pub only: Option<String>,
 }
 
+/// What `specula export` was asked (M6 Part 8 / P9-D).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExportArgs {
+    /// Project name or folder (`None`: current working directory).
+    pub which: Option<String>,
+    /// Output bundle directory (`--out DIR`). Optional when `--check` / `--dry-run` is set.
+    pub out: Option<PathBuf>,
+    /// Base `.spak` archive to produce a delta `patch.spak` against (`--patch-against BASE.spak`).
+    pub patch_against: Option<PathBuf>,
+    /// Enable optional Steam support (`--steam [DLL_PATH]`).
+    pub steam: bool,
+    /// Optional Steamworks DLL (`steam_api64.dll`) to copy beside the exported executable.
+    pub steam_dll: Option<PathBuf>,
+    /// Validate licences & assets without writing output (`--check` or `--dry-run`).
+    pub check: bool,
+    /// Pre-built stripped executable to stage instead of invoking Cargo (`--hosted-bin PATH`).
+    pub hosted_bin: Option<PathBuf>,
+    /// Skip invoking Cargo to build the runtime/modules (`--skip-build`).
+    pub skip_build: bool,
+}
+
 /// One command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cli {
@@ -109,6 +130,9 @@ pub enum Cli {
     /// folder the command is run in), so that its modules build against the engine that runs
     /// them (docs/design/FIRST_HOUR.md).
     Sdk { which: Option<String> },
+    /// Bundles a project into a stripped standalone release folder with `.spak` archives,
+    /// `LICENSES.txt`, and `release.json` (hard licence enforcement, zero bypass).
+    Export(ExportArgs),
     /// Plays a project's game with no window, by a script of inputs, and prints how it stands
     /// (docs/design/FIRST_HOUR.md, "A headless run").
     Run(RunArgs),
@@ -232,6 +256,12 @@ specula new NAME [--in FOLDER] [--bare]
 specula forget NAME|FOLDER       take a project off the list (its folder stays)
 specula sdk [NAME|FOLDER]        write this engine's SDK into a project (no word: the folder
                                  you are in), so its modules build against this engine
+specula export [NAME|FOLDER] --out DIR [--patch-against BASE.spak] [--steam [DLL_PATH]]
+               [--check | --dry-run] [--hosted-bin PATH] [--skip-build]
+                                 bundle a project into a stripped standalone release folder
+                                 (base.spak or delta patch.spak, LICENSES.txt, release.json,
+                                 stripped runtime and verified modules; hard-refuses export on
+                                 any missing or invalid licence with zero bypass)
 specula list                     the engines running on this machine (JSON)
 specula stop [--port N | --project NAME]
                                  ask a running engine to stop (it saves and shuts down cleanly)
@@ -245,7 +275,7 @@ specula call TOOL ['{json}' | @FILE] [--port N | --project NAME] [--as NAME [--r
                                  started with --lead NAME)
 specula --help                   the engine's own flags";
 
-const WORDS: [&str; 13] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "list", "stop", "tools", "call", "help"];
+const WORDS: [&str; 14] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "list", "stop", "tools", "call", "help"];
 
 /// The flags a command takes after its own words: `--port N`, `--project NAME`, `--as NAME`,
 /// `--in FOLDER`, `--last`. Returns what is left (the command's own words, in order).
@@ -566,6 +596,68 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
             }
             Cli::Sdk { which: f.rest.first().cloned() }
         }
+        "export" => {
+            let mut exp = ExportArgs::default();
+            let mut i = 0;
+            while i < rest.len() {
+                let w = rest[i].as_str();
+                if let Some(dll) = w.strip_prefix("--steam=") {
+                    if dll.is_empty() {
+                        return Err("'--steam=' needs a DLL path".to_owned());
+                    }
+                    exp.steam = true;
+                    exp.steam_dll = Some(PathBuf::from(dll));
+                    i += 1;
+                    continue;
+                }
+                if !w.starts_with("--") {
+                    if exp.which.replace(w.to_owned()).is_some() {
+                        return Err("'specula export' takes at most one project: its name or folder (none: the folder you are in)".to_owned());
+                    }
+                    i += 1;
+                    continue;
+                }
+                match w {
+                    "--check" | "--dry-run" => {
+                        exp.check = true;
+                        i += 1;
+                    }
+                    "--skip-build" => {
+                        exp.skip_build = true;
+                        i += 1;
+                    }
+                    "--steam" => {
+                        exp.steam = true;
+                        if let Some(next) = rest.get(i + 1).filter(|v| !v.starts_with("--")) {
+                            let lower = next.to_ascii_lowercase();
+                            let looks_like_dll = lower.ends_with(".dll") || lower.ends_with(".so") || lower.ends_with(".dylib") || lower.contains("steam_api");
+                            if exp.which.is_some() || looks_like_dll {
+                                exp.steam_dll = Some(PathBuf::from(next));
+                                i += 2;
+                                continue;
+                            }
+                        }
+                        i += 1;
+                    }
+                    "--out" | "--patch-against" | "--hosted-bin" => {
+                        let val = rest.get(i + 1).filter(|v| !v.starts_with("--")).ok_or_else(|| format!("'{w}' needs a path"))?;
+                        match w {
+                            "--out" => exp.out = Some(PathBuf::from(val)),
+                            "--patch-against" => exp.patch_against = Some(PathBuf::from(val)),
+                            _ => exp.hosted_bin = Some(PathBuf::from(val)),
+                        }
+                        i += 2;
+                    }
+                    _ => {
+                        return Err(format!("'{w}' is not a flag of 'specula export' (takes: --out DIR, --patch-against BASE.spak, --steam [DLL_PATH], --check, --dry-run, --hosted-bin PATH, --skip-build, --settings FOLDER)"));
+                    }
+                }
+            }
+            if exp.out.is_none() && !exp.check {
+                return Err("'specula export' needs --out DIR (or --check / --dry-run to validate without writing)".to_owned());
+            }
+            Cli::Export(exp)
+        }
         "open" => {
             // Everything after `--` is the engine's (`specula open crypt -- --headless`).
             let split = rest.iter().position(|w| w == "--").unwrap_or(rest.len());
@@ -646,6 +738,7 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn p(line: &str) -> Result<Option<Cli>, String> {
         parse(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
@@ -846,6 +939,35 @@ mod tests {
         assert!(take_settings(&words("projects --settings")).unwrap_err().contains("needs a folder"));
         assert!(take_settings(&words("projects --settings --port")).unwrap_err().contains("needs a folder"));
         assert!(take_settings(&words("projects --settings off")).unwrap_err().contains("nothing to read"));
+    }
+
+    #[test]
+    fn export_parses_flags_and_has_no_license_bypass() {
+        let Ok(Some(Cli::Export(e))) = p("export games/sepulcra --out dist/sep --steam libs/steam_api64.dll --hosted-bin target/release/sepulcra.exe --skip-build") else {
+            panic!("not export");
+        };
+        assert_eq!(e.which.as_deref(), Some("games/sepulcra"));
+        assert_eq!(e.out.as_deref(), Some(Path::new("dist/sep")));
+        assert!(e.steam);
+        assert_eq!(e.steam_dll.as_deref(), Some(Path::new("libs/steam_api64.dll")));
+        assert_eq!(e.hosted_bin.as_deref(), Some(Path::new("target/release/sepulcra.exe")));
+        assert!(e.skip_build);
+        assert!(!e.check);
+
+        let Ok(Some(Cli::Export(dry))) = p("export games/sepulcra --dry-run --patch-against old/base.spak") else {
+            panic!("not dry-run export");
+        };
+        assert!(dry.check);
+        assert_eq!(dry.patch_against.as_deref(), Some(Path::new("old/base.spak")));
+
+        let Ok(Some(Cli::Export(steam_only))) = p("export --steam --check games/sepulcra") else {
+            panic!("not steam-only export");
+        };
+        assert!(steam_only.steam && steam_only.steam_dll.is_none() && steam_only.which.as_deref() == Some("games/sepulcra"));
+
+        assert!(p("export games/sepulcra").unwrap_err().contains("--out DIR"));
+        assert!(p("export games/sepulcra --out dist --skip-licenses").unwrap_err().contains("not a flag"));
+        assert!(p("export games/sepulcra --out dist --no-licenses").unwrap_err().contains("not a flag"));
     }
 
     #[test]

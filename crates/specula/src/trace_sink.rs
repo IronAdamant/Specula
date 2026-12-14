@@ -17,6 +17,7 @@ use crate::disk::{self, Category, Need};
 use crate::schedule::Class;
 use specula_core::trace::{self, Event, Level, Subsystem};
 use specula_core::Json;
+#[cfg(feature = "agent")]
 use specula_protocol::{Content, SessionInfo, ToolOutput};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
@@ -350,6 +351,7 @@ pub fn digest(args: &Json) -> String {
     out
 }
 
+#[cfg(feature = "agent")]
 fn agent_of_session(session: &SessionInfo) -> Arc<str> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     names.map.get(&session.id).map_or_else(|| Arc::from(crate::swarm::default_name(session)), |n| Arc::clone(&n.agent))
@@ -357,6 +359,7 @@ fn agent_of_session(session: &SessionInfo) -> Arc<str> {
 
 /// A call starts: its id, recorded with its session's agent, the tool and its arguments' digest
 /// (built before any lock).
+#[cfg(feature = "agent")]
 pub fn begin_call(session: &SessionInfo, tool: &str, args: &Json) -> u64 {
     let args: Arc<str> = Arc::from(digest(args));
     let agent = agent_of_session(session);
@@ -385,6 +388,7 @@ pub fn invoked(id: u64, tool: &str, args: &Json) {
 }
 
 /// A call ends with `out`: its duration and error code go on its record.
+#[cfg(feature = "agent")]
 pub fn end_call(id: u64, out: &ToolOutput) {
     let error = out.is_error.then(|| error_code(out));
     let now = trace::now_us();
@@ -401,6 +405,7 @@ pub fn end_call(id: u64, out: &ToolOutput) {
 }
 
 /// The error code of a tool's error answer (compact JSON `{error, message}`; else `error`).
+#[cfg(feature = "agent")]
 fn error_code(out: &ToolOutput) -> String {
     out.content
         .iter()

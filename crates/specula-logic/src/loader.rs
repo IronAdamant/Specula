@@ -26,8 +26,8 @@ pub const MAX_REPLY_BYTES: usize = 256 << 10;
 /// Why a library couldn't become a module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadError {
-    /// `missing`, `copy_failed`, `load_failed`, `no_entry`, `bad_table`, `abi_mismatch`,
-    /// `unsupported`.
+    /// `missing`, `tampered`, `hash_failed`, `copy_failed`, `load_failed`, `no_entry`,
+    /// `bad_table`, `abi_mismatch`, `unsupported`.
     pub code: &'static str,
     pub message: String,
     pub path: PathBuf,
@@ -126,19 +126,66 @@ impl ModuleCode {
             let _ = crate::disk::remove_file(crate::disk::Kind::Modules, &copy);
             e
         };
-        let copy_str = copy.to_str().ok_or_else(|| fail(LoadError::new("copy_failed", &copy, "the copy's path is not UTF-8")))?;
-        // The engine wrote this copy itself: loaded by its full path (its dependencies from its
-        // folder and System32 only, docs/design/SECURITY.md).
-        let lib = Library::open_path(std::path::Path::new(copy_str)).map_err(|e| {
-            fail(LoadError { os_code: e.os_code, ..LoadError::new("load_failed", path, format!("the OS refused the library: {}", e.message)) })
+        if copy.to_str().is_none() {
+            return Err(fail(LoadError::new("copy_failed", &copy, "the copy's path is not UTF-8")));
+        }
+        Self::open_loaded(path, &copy, &bytes, build_hash, Some(copy.clone())).map_err(fail)
+    }
+
+    /// Loads a pre-compiled shipped module library directly from `path` (no temp copy, no Cargo)
+    /// after verifying its IEEE CRC-32 and, when `expected_sha256` is given and the OS provides
+    /// SHA-256 (Windows CNG), its SHA-256 digest. Refuses tampered libraries before loading.
+    pub fn open_verified(path: &Path, expected_crc32: u32, expected_sha256: Option<&str>) -> Result<ModuleCode, LoadError> {
+        let bytes = std::fs::read(path).map_err(|e| LoadError::new("missing", path, format!("cannot read the library: {e}")))?;
+        let got_crc = specula_core::checksum::crc32(&bytes);
+        if got_crc != expected_crc32 {
+            return Err(LoadError::new(
+                "tampered",
+                path,
+                format!("module CRC-32 mismatch: expected {expected_crc32:#010x}, got {got_crc:#010x}"),
+            ));
+        }
+        if let Some(want_sha) = expected_sha256 {
+            match specula_sys::digest::sha256(&bytes) {
+                Ok(digest) => {
+                    let got_sha = specula_sys::digest::hex(&digest);
+                    if !got_sha.eq_ignore_ascii_case(want_sha) {
+                        return Err(LoadError::new(
+                            "tampered",
+                            path,
+                            format!("module SHA-256 mismatch: expected {want_sha}, got {got_sha}"),
+                        ));
+                    }
+                }
+                Err(e) if e.code == "unsupported" => {}
+                Err(e) => {
+                    return Err(LoadError {
+                        os_code: e.os_code,
+                        ..LoadError::new("hash_failed", path, format!("cannot verify module SHA-256: {}", e.message))
+                    });
+                }
+            }
+        }
+        if !cfg!(windows) {
+            return Err(LoadError::new("unsupported", path, "loading module libraries is not implemented on this platform yet"));
+        }
+        let build_hash = build_hash_of(&bytes);
+        Self::open_loaded(path, path, &bytes, build_hash, None)
+    }
+
+    fn open_loaded(path: &Path, load_path: &Path, bytes: &[u8], build_hash: u64, copy: Option<PathBuf>) -> Result<ModuleCode, LoadError> {
+        // Loaded by its full path (its dependencies from its folder and System32 only,
+        // docs/design/SECURITY.md).
+        let lib = Library::open_path(load_path).map_err(|e| {
+            LoadError { os_code: e.os_code, ..LoadError::new("load_failed", path, format!("the OS refused the library: {}", e.message)) }
         })?;
         let Some(sym) = lib.symbol(abi::ENTRY_SYMBOL) else {
             drop(lib);
-            return Err(fail(LoadError::new(
+            return Err(LoadError::new(
                 "no_entry",
                 path,
                 format!("the library exports no '{}': call specula_sdk::export_module!(YourModule) in it", abi::ENTRY_SYMBOL),
-            )));
+            ));
         };
         // SAFETY: the symbol is the SDK's `extern "C" fn() -> *const ModuleApi` (its name is
         // reserved for that by the ABI); a library exporting it with another signature breaks the
@@ -147,14 +194,14 @@ impl ModuleCode {
         let table = entry();
         if table.is_null() {
             drop(lib);
-            return Err(fail(LoadError::new("bad_table", path, "the entry returned no ABI table")));
+            return Err(LoadError::new("bad_table", path, "the entry returned no ABI table"));
         }
         // SAFETY: the entry returns a pointer to a static `ModuleApi` in the library, valid while
         // it stays loaded; only the first two `u32`s are read before the version is checked.
         let (version, size) = unsafe { ((*table).abi_version, (*table).api_size) };
         if version != abi::ABI_VERSION {
             drop(lib);
-            return Err(fail(LoadError {
+            return Err(LoadError {
                 module_abi: Some(version),
                 ..LoadError::new(
                     "abi_mismatch",
@@ -164,11 +211,11 @@ impl ModuleCode {
                         abi::ABI_VERSION
                     ),
                 )
-            }));
+            });
         }
         if (size as usize) < std::mem::size_of::<ModuleApi>() {
             drop(lib);
-            return Err(fail(LoadError::new("bad_table", path, format!("the ABI table is {size} bytes, expected at least {}", std::mem::size_of::<ModuleApi>()))));
+            return Err(LoadError::new("bad_table", path, format!("the ABI table is {size} bytes, expected at least {}", std::mem::size_of::<ModuleApi>())));
         }
         // SAFETY: same table, version and size checked: it is a whole `ModuleApi`.
         let (call, sdk) = unsafe { ((*table).call, (*table).sdk_version) };
@@ -178,7 +225,7 @@ impl ModuleCode {
             build_hash,
             bytes: bytes.len() as u64,
             source: path.to_owned(),
-            copy: Some(copy),
+            copy,
             lib: Some(lib),
         })
     }
@@ -636,6 +683,31 @@ mod tests {
         sweep_stale_copies(&dir);
         assert_eq!(dead.exists(), !cfg!(windows), "only Windows can tell a process is gone");
         assert!(live.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_verified_refuses_tampered_crc_and_sha256() {
+        let dir = std::env::temp_dir().join(format!("specula-logic-verify-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("mod.dll");
+        let payload = b"not a real dll payload";
+        std::fs::write(&fake, payload).unwrap();
+        let crc = specula_core::checksum::crc32(payload);
+        // Wrong CRC-32 refused before touching OS loader.
+        let err = ModuleCode::open_verified(&fake, crc ^ 1, None).unwrap_err();
+        assert_eq!(err.code, "tampered", "{err}");
+        // Right CRC-32, wrong SHA-256 refused on Windows before touching OS loader.
+        if cfg!(windows) {
+            let bad_sha = "0".repeat(64);
+            let err = ModuleCode::open_verified(&fake, crc, Some(&bad_sha)).unwrap_err();
+            assert_eq!(err.code, "tampered", "{err}");
+            // Right CRC-32 and right SHA-256 reaches the OS loader (fails load_failed on bogus bytes).
+            let good_sha = specula_sys::digest::hex(&specula_sys::digest::sha256(payload).unwrap());
+            let err = ModuleCode::open_verified(&fake, crc, Some(&good_sha)).unwrap_err();
+            assert_eq!(err.code, "load_failed", "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

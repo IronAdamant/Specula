@@ -2,6 +2,8 @@
 //! project takes, and a kind read as a recipe (by the model library and the project's checks).
 
 use super::*;
+use crate::exemplar_expand::{check_kind, expand_for_build, is_kind};
+use specula_model::{ErrorCode, RecipeError};
 
 fn j(s: &str) -> Json {
     Json::parse(s).unwrap()

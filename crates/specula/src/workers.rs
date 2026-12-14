@@ -8,11 +8,13 @@
 //! [`crate::jobs::Reply`] and answers through it; dropping it unanswered (shutdown) closes the
 //! channel, which answers the caller "shutting down".
 
+#[cfg(feature = "agent")]
 use crate::jobs::JobOwner;
 use crate::schedule::Class;
 use crate::world::WorldError;
 use crate::Engine;
 use specula_core::Json;
+#[cfg(feature = "agent")]
 use specula_protocol::ToolOutput;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -158,6 +160,7 @@ pub enum Failed {
 
 impl Failed {
     /// The answer a caller gets for it.
+    #[cfg(feature = "agent")]
     pub fn to_output(&self, kind: JobKind) -> ToolOutput {
         let (code, message) = match self {
             Failed::Cancelled => ("session_closed", format!("the session closed before its {} ran", kind.name())),
@@ -171,6 +174,7 @@ impl Failed {
 pub struct Offload {
     kind: JobKind,
     /// The agent (and its session id) for agents' jobs; `None` for the engine's own.
+    #[cfg(feature = "agent")]
     owner: Option<(JobOwner, String)>,
     lane: Lane,
     class: Class,
@@ -186,13 +190,23 @@ pub struct Offload {
 impl Offload {
     /// An agent's job. `call`: the request's call id (0 for a playtest step, which isn't cancelled
     /// with its starter's session).
+    #[cfg(feature = "agent")]
     pub fn agent(kind: JobKind, owner: JobOwner, session: &str, call: u64) -> Offload {
         Offload { kind, owner: Some((owner, session.to_owned())), lane: Lane::Any, class: Class::Render, cancel_on_close: call != 0, bytes: 0, outlives_session: false }
     }
 
     /// The engine's own job (a write it owes): never refused, never cancelled.
     pub fn engine(kind: JobKind) -> Offload {
-        Offload { kind, owner: None, lane: Lane::Any, class: Class::Disk, cancel_on_close: false, bytes: 0, outlives_session: false }
+        Offload {
+            kind,
+            #[cfg(feature = "agent")]
+            owner: None,
+            lane: Lane::Any,
+            class: Class::Disk,
+            cancel_on_close: false,
+            bytes: 0,
+            outlives_session: false,
+        }
     }
 
     pub fn lane(mut self, lane: Lane) -> Offload {
@@ -246,11 +260,16 @@ struct Shared {
 
 struct Pending {
     kind: JobKind,
+    #[cfg(feature = "agent")]
     owner: Option<(JobOwner, String)>,
+    #[cfg(feature = "agent")]
     cancel: Cancel,
+    #[cfg(feature = "agent")]
     cancel_on_close: bool,
     /// Counted as the agent's, but not cancelled when its session closes ([`Offload::outlives_session`]).
+    #[cfg(feature = "agent")]
     kept: bool,
+    #[cfg(feature = "agent")]
     bytes: u64,
     then: Then,
     class: Class,
@@ -391,20 +410,36 @@ impl Workers {
     }
 
     /// Agents' jobs that count against their slots (not a playtest's: call 0).
+    #[cfg(feature = "agent")]
     fn counted(&self) -> impl Iterator<Item = &Pending> {
         self.pending.values().filter(|p| p.owner.is_some() && p.cancel_on_close)
     }
 
     fn agent_jobs(&self) -> usize {
-        self.counted().count()
+        #[cfg(feature = "agent")]
+        {
+            self.counted().count()
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            0
+        }
     }
 
     fn engine_jobs(&self) -> usize {
-        self.pending.values().filter(|p| p.owner.is_none()).count()
+        #[cfg(feature = "agent")]
+        {
+            self.pending.values().filter(|p| p.owner.is_none()).count()
+        }
+        #[cfg(not(feature = "agent"))]
+        {
+            self.pending.len()
+        }
     }
 
     /// Whether `owner` may offload another job holding `bytes` (`job_busy` naming whose jobs fill
     /// the queue). A playtest's job (`call` 0) always may.
+    #[cfg(feature = "agent")]
     pub fn room(&self, owner: &JobOwner, call: u64, bytes: u64) -> Result<(), WorldError> {
         if call == 0 {
             return Ok(());
@@ -468,6 +503,7 @@ impl Engine {
     /// answers with the refusal. The engine's own jobs are never refused, and run inline only when
     /// no worker thread could be started.
     pub(crate) fn offload<R: Send + 'static>(&mut self, o: Offload, work: impl FnOnce(&Cancel) -> R + Send + 'static, then: impl FnOnce(&mut Engine, Result<R, Failed>) + 'static) -> Result<(), WorldError> {
+        #[cfg(feature = "agent")]
         if let Some((owner, _)) = &o.owner {
             self.workers.room(owner, u64::from(o.cancel_on_close), o.bytes)?;
         }
@@ -483,7 +519,31 @@ impl Engine {
         let cancel = Cancel::default();
         let trace = specula_core::trace::Ctx::current();
         let then: Then = Box::new(move |e, r| then(e, r.map(|b| *b.downcast::<R>().unwrap_or_else(|_| unreachable!("a job's payload is its own type")))));
-        self.workers.pending.insert(id, Pending { kind: o.kind, owner: o.owner, cancel: cancel.clone(), cancel_on_close: o.cancel_on_close, kept: o.outlives_session, bytes: o.bytes, then, class: o.class, trace, started: Instant::now(), call: self.dispatch_call });
+        #[cfg(feature = "agent")]
+        let call = self.dispatch_call;
+        #[cfg(not(feature = "agent"))]
+        let call = 0;
+        self.workers.pending.insert(
+            id,
+            Pending {
+                kind: o.kind,
+                #[cfg(feature = "agent")]
+                owner: o.owner,
+                #[cfg(feature = "agent")]
+                cancel: cancel.clone(),
+                #[cfg(feature = "agent")]
+                cancel_on_close: o.cancel_on_close,
+                #[cfg(feature = "agent")]
+                kept: o.outlives_session,
+                #[cfg(feature = "agent")]
+                bytes: o.bytes,
+                then,
+                class: o.class,
+                trace,
+                started: Instant::now(),
+                call,
+            },
+        );
         let task = Task { id, lane: o.lane, cancel, work: Box::new(move |c| Box::new(work(c)) as Payload), trace };
         self.workers.shared.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).tasks.push_back(task);
         self.workers.shared.wake.notify_one();
@@ -492,12 +552,14 @@ impl Engine {
 
     /// Whether an agent may offload another job now (asked before expensive work whose end is an
     /// offload, such as a capture's render).
+    #[cfg(feature = "agent")]
     pub(crate) fn workers_room(&self, owner: &JobOwner, call: u64, bytes: u64) -> Result<(), WorldError> {
         self.workers.room(owner, call, bytes)
     }
 
     /// Runs the continuations of finished jobs; cancels jobs of closed sessions (`alive`: the
     /// open sessions' ids, looked up at most every [`SESSION_CHECK`]).
+    #[cfg(feature = "agent")]
     pub(crate) fn pump_workers(&mut self, server: Option<&specula_protocol::Server>) {
         if self.workers.pending.is_empty() {
             return;
@@ -511,6 +573,18 @@ impl Engine {
                 }
             }
         }
+        self.pump_workers_done();
+    }
+
+    /// Runs continuations of finished engine worker jobs (standalone / non-agent mode).
+    #[cfg(not(feature = "agent"))]
+    pub(crate) fn pump_workers(&mut self) {
+        if !self.workers.pending.is_empty() {
+            self.pump_workers_done();
+        }
+    }
+
+    fn pump_workers_done(&mut self) {
         let done: Vec<(u64, Result<Payload, Failed>)> = self.workers.done_rx.try_iter().collect();
         for (id, result) in done {
             let Some(p) = self.workers.pending.remove(&id) else { continue };
@@ -524,11 +598,16 @@ impl Engine {
             }
             let _c = p.trace.enter();
             let started = Instant::now();
-            // Charged to the call that started the job, whichever request is pumping now (a
-            // mount waiting for a sync, a load flushing saves).
+            #[cfg(feature = "agent")]
             let by = p.owner.as_ref().map_or_else(|| p.kind.name().to_owned(), |(o, _)| o.name.clone());
             let then = p.then;
+            #[cfg(feature = "agent")]
             self.run_charged(p.call, &by, move |e| then(e, result));
+            #[cfg(not(feature = "agent"))]
+            {
+                let _ = p.call;
+                then(self, result);
+            }
             let took = started.elapsed();
             specula_core::trace_event!(&crate::trace_sink::ENGINE, Debug, "worker.done", kind = p.kind.name(), ms = p.started.elapsed().as_secs_f64() * 1000.0);
             self.engine_work_done(p.trace.call, Some(p.class), "worker_then", took);
@@ -584,6 +663,7 @@ impl Engine {
     }
 
     /// perf_capture files of captures that ended this frame, written (and answered) on a worker.
+    #[cfg(feature = "agent")]
     pub(crate) fn pump_perf_writes(&mut self) {
         for (job, n, stopped) in self.profiler.take_finished() {
             let o = Offload::engine(JobKind::PerfWrite).class(Class::Read);
@@ -592,12 +672,14 @@ impl Engine {
     }
 
     /// Whether worker threads run (else offloaded work runs inline).
+    #[cfg(feature = "agent")]
     pub(crate) fn workers_threaded(&mut self) -> bool {
         self.workers.ensure_threads();
         !self.workers.no_threads
     }
 
     /// At start: what an earlier run left in the scratch root's trash is emptied (on a worker).
+    #[cfg(feature = "agent")]
     pub(crate) fn sweep_trash(&mut self) {
         let root = crate::disk::canonical(&self.scratch_root());
         if !crate::disk::trash_left(&root).is_empty() {
@@ -607,6 +689,7 @@ impl Engine {
 
     /// Waits up to `limit` for one job to finish and runs the finished ones' continuations (a
     /// load waiting for a save it must not overtake).
+    #[cfg(feature = "agent")]
     pub(crate) fn workers_wait_one(&mut self, limit: Duration) {
         if let Ok(msg) = self.workers.done_rx.recv_timeout(limit) {
             let _ = self.workers.done_tx.send(msg);
@@ -623,7 +706,10 @@ impl Engine {
                 Ok(msg) => {
                     // Put it back for pump_workers to handle with the others.
                     let _ = self.workers.done_tx.send(msg);
+                    #[cfg(feature = "agent")]
                     self.pump_workers(None);
+                    #[cfg(not(feature = "agent"))]
+                    self.pump_workers();
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,

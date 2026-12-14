@@ -50,6 +50,7 @@ members = [
     "crates/specula-fabula",
     "crates/specula-pack",
     "crates/specula-steam",
+    "crates/specula-player",
 ]
 
 # Lints every member inherits (`[lints] workspace = true` in its Cargo.toml; crates/specula/tests/
@@ -73,6 +74,7 @@ rust-version = "1.100.0"
 # Zero third-party crates: only path dependencies on workspace members are allowed.
 # Enforced by crates/specula/tests/zero_dep.rs (runs in CI).
 [workspace.dependencies]
+specula = { path = "crates/specula", default-features = false }
 specula-sys = { path = "crates/specula-sys" }
 specula-core = { path = "crates/specula-core" }
 specula-model = { path = "crates/specula-model" }
@@ -86,7 +88,7 @@ specula-text = { path = "crates/specula-text" }
 specula-audio = { path = "crates/specula-audio" }
 specula-ui = { path = "crates/specula-ui" }
 specula-sdk = { path = "crates/specula-sdk" }
-specula-logic = { path = "crates/specula-logic" }
+specula-logic = { path = "crates/specula-logic", default-features = false }
 specula-physics = { path = "crates/specula-physics" }
 specula-via = { path = "crates/specula-via" }
 specula-mens = { path = "crates/specula-mens" }
@@ -173,6 +175,8 @@ opt-level = 2
 [profile.dev.package.specula-steam]
 opt-level = 2
 [profile.dev.package.specula]
+opt-level = 2
+[profile.dev.package.specula-player]
 opt-level = 2
 
 # Game modules (hot-reloaded cdylibs, docs/design/MODULES.md): no debug info, so an edit links

@@ -196,7 +196,7 @@ const OWNERS: &[Rule] = &[
     Rule { pattern: "Exempt::Module", allowed: &["write_policy.rs"], why: "module ticks commit through write_policy::module_tick_commit" },
     Rule { pattern: "Exempt::LexLive", allowed: &["lex_live.rs", "write_policy.rs"], why: "live Lex runs' own ticks and input" },
     Rule { pattern: "Exempt::Physics", allowed: &["physics.rs", "write_policy.rs"], why: "the physics tick" },
-    Rule { pattern: "Exempt::Nav", allowed: &["nav_tools.rs", "write_policy.rs"], why: "the navigation tick" },
+    Rule { pattern: "Exempt::Nav", allowed: &["nav.rs", "write_policy.rs"], why: "the navigation tick" },
     Rule { pattern: "Exempt::Elementa", allowed: &["elementa.rs", "write_policy.rs"], why: "fire destroying what burnt out, after Elementa's step" },
     Rule { pattern: "Exempt::AnimReload", allowed: &["sim_writes.rs", "write_policy.rs"], why: "anim sets reloaded from disk" },
     Rule { pattern: "Rule::Joint", allowed: &["joint_tools.rs", "write_policy.rs"], why: "joint data is physics_joint's" },
@@ -221,9 +221,10 @@ const OWNERS: &[Rule] = &[
     Rule { pattern: "sim_writes::game_start(", allowed: &["lib.rs"], why: "the hosted game's start" },
     Rule { pattern: "sim_writes::module_tick(", allowed: &["lib.rs"], why: "module ticks, from the engine's tick loop" },
     Rule { pattern: "sim_writes::anim_reload(", allowed: &["lib.rs"], why: "anim sets reloaded from disk" },
+    Rule { pattern: "sim_writes::module_preload(", allowed: &["lib.rs"], why: "verified pre-compiled modules loaded at standalone start-up" },
     Rule { pattern: "sim_writes::logic_tools(", allowed: &["lib.rs"], why: "the logic_* tools' dispatch" },
     Rule { pattern: "sim_writes::lex_tools(", allowed: &["lib.rs"], why: "the lex_* tools' dispatch" },
-    Rule { pattern: "game_call(", allowed: &["lib.rs", "project_engine.rs", "save_tools.rs", "timeline.rs"], why: "the hosted game's own calls (a GameCall: tick, frame, overlay, before_capture, assets_changed, apply_state, request_done, a timeline's events)" },
+    Rule { pattern: "game_call(", allowed: &["lib.rs", "project_engine.rs", "save_runtime.rs", "timeline.rs"], why: "the hosted game's own calls (a GameCall: tick, frame, overlay, before_capture, assets_changed, apply_state, request_done, a timeline's events)" },
     Rule { pattern: "Live::new(", allowed: &["lib.rs"], why: "the live world is made once, in Engine::new; later worlds come in through Live::replace (MayReplace)" },
     // Variants are named where they are used: importing them bare would hide the owner check.
     Rule { pattern: "Exempt::*", allowed: &["write_policy.rs"], why: "name Exempt variants in full where they are used" },
@@ -259,7 +260,7 @@ const SWARM_WRITES: &[&str] = &[
 const WORLD_FIELDS: &[(&str, &str)] = &[
     ("write_policy.rs", "Live: the engine's live world"),
     ("journal.rs", "the journal's base (a detached copy replays start from)"),
-    ("save_tools.rs", "a save game read and checked off the engine thread (detached until Live::replace)"),
+    ("save_runtime.rs", "a save game read and checked off the engine thread (detached until Live::replace)"),
 ];
 
 fn src() -> PathBuf {

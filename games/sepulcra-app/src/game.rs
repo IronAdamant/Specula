@@ -18,7 +18,9 @@ use crate::controls::{Action, Controls};
 use crate::hud::{self, Hud, HudInfo, Inspect, UI_SCALES};
 use crate::l10n::{put, Said};
 use crate::scene::{CursorLook, Scene};
-use crate::{looks::palette, tools};
+use crate::looks::palette;
+#[cfg(feature = "agent")]
+use crate::tools;
 use sepulcra::map::Face;
 use sepulcra::script::{Journal, Player};
 use sepulcra::sim::{DustSource, Stone, Wall};
@@ -30,6 +32,7 @@ use specula::world::EnvPatch;
 use specula_core::math::Vec3;
 use specula_core::Json;
 use specula_input::PadStyle;
+#[cfg(feature = "agent")]
 use specula_protocol::{ToolDef, ToolOutput};
 use specula_ui::{ToastKind, UiEvent, UiEvents};
 use std::any::Any;
@@ -120,6 +123,8 @@ pub struct SepulcraGame {
     engine_audio: Option<Arc<specula::audio_service::AudioService>>,
     /// Where the game's assets are (recipes, anim sets, sounds, screens).
     assets: Option<PathBuf>,
+    /// Mounted read-only `.spak` archive when shipped as a standalone bundle.
+    asset_source: Option<Arc<dyn specula_pack::AssetSource>>,
     /// Settings (the settings screen).
     ui_scale: usize,
     volume: f32,
@@ -213,6 +218,7 @@ impl SepulcraGame {
             mute: false,
             engine_audio: None,
             assets: None,
+            asset_source: None,
             ui_scale: 2,
             volume: 0.8,
             reduced_motion: false,
@@ -1585,11 +1591,18 @@ impl Game for SepulcraGame {
     }
 
     fn assets_root(&self) -> Option<PathBuf> {
+        if self.asset_source.is_some() {
+            return None;
+        }
         Some(self.assets.clone().unwrap_or_else(SepulcraGame::default_assets))
     }
 
     fn use_assets(&mut self, root: &std::path::Path) {
         self.assets = Some(root.to_path_buf());
+    }
+
+    fn use_asset_source(&mut self, source: Arc<dyn specula_pack::AssetSource>) {
+        self.asset_source = Some(source);
     }
 
     fn use_audio(&mut self, audio: Arc<specula::audio_service::AudioService>) {
@@ -1598,13 +1611,22 @@ impl Game for SepulcraGame {
 
     fn start(&mut self, ctx: &mut Ctx) {
         apply_theme(&mut ctx.world, &self.state.content().theme);
-        // Screens and sounds from the assets folder (agents edit them there), else the built-in
-        // copies.
-        let assets = self.assets.clone().unwrap_or_else(SepulcraGame::default_assets);
-        let ui_dir = assets.join("ui");
-        self.hud = Hud::new(Some(&ui_dir), crate::controls::bindings().expect("the built-in bindings are valid (tested)"));
+        // Screens and sounds from a mounted `.spak` pack when present, else loose assets, else
+        // the built-in copies.
+        let loose_assets = if self.asset_source.is_some() {
+            None
+        } else {
+            Some(self.assets.clone().unwrap_or_else(SepulcraGame::default_assets))
+        };
+        let ui_dir = loose_assets.as_ref().map(|a| a.join("ui"));
+        let strings_dir = loose_assets.as_ref().map(|a| a.join("strings"));
+        self.hud = Hud::new_with_source(
+            ui_dir.as_deref(),
+            self.asset_source.as_deref(),
+            crate::controls::bindings().expect("the built-in bindings are valid (tested)"),
+        );
         // The string tables (assets/strings; English is built in) and the player's language.
-        self.l10n = crate::l10n::L10n::load(Some(&assets.join("strings")), self.locale_arg.as_deref());
+        self.l10n = crate::l10n::L10n::load_with_source(strings_dir.as_deref(), self.asset_source.clone(), self.locale_arg.as_deref());
         for p in self.l10n.problems.iter().take(16) {
             specula_core::trace_event!(&specula::trace_sink::ENGINE, Warn, "sepulcra.strings_problem", problem = p.as_str());
         }
@@ -1618,7 +1640,7 @@ impl Game for SepulcraGame {
         self.sfx = match (&self.engine_audio, self.mute) {
             (_, true) => Sfx::off("muted (--mute)"),
             (None, false) => Sfx::off("no engine audio"),
-            (Some(a), false) => Sfx::start_with_set(Arc::clone(a), Some(assets.clone()), &music_set),
+            (Some(a), false) => Sfx::start_with_source(Arc::clone(a), loose_assets.clone(), self.asset_source.clone(), &music_set),
         };
         self.sfx.set_volume(self.volume);
         self.rebuild(&mut ctx.world, ctx.agent);
@@ -1796,15 +1818,18 @@ impl Game for SepulcraGame {
         }
     }
 
+    #[cfg(feature = "agent")]
     fn tools(&self) -> Vec<ToolDef> {
         tools::defs()
     }
 
     /// play_record writes a recording file (a playtest counts it toward its file cap).
+    #[cfg(feature = "agent")]
     fn file_tools(&self) -> &[&str] {
         &["play_record"]
     }
 
+    #[cfg(feature = "agent")]
     fn call_tool(&mut self, ctx: &mut Ctx, name: &str, args: &Json) -> ToolOutput {
         // An agent acting on the run is never held by a cutscene.
         if matches!(name, "play_new" | "play_command" | "play_control" | "play_ui" | "play_replay") {
