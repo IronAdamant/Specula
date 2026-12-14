@@ -89,6 +89,70 @@ impl Authority {
     }
 }
 
+/// Verified authority of the writer that last produced a project file (`ROADMAP.md:1621-1622`).
+///
+/// Stored on [`crate::project::ProjectFile`] and reported alongside `by` as `by_authority` on
+/// project notes (`agent_hello`'s `project_memory`, `memory_get`, `memory_list`, `memory_why`),
+/// so an agent can distinguish a plain agent with a suggestive name (e.g. `"Operator."` ->
+/// `"agent"`) or an unverified edit imported from disk (`"disk"`) from a note written by an
+/// operator-granted reviewer, lead, or owner / window human.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WriterAuthority {
+    /// No verified writer provenance (default/legacy).
+    #[default]
+    Unverified,
+    /// Imported from disk outside the engine (a person's editor, git, or a shipped project archive).
+    Disk,
+    /// Plain agent without an operator grant.
+    Agent,
+    /// Operator-granted reviewer.
+    Reviewer,
+    /// Operator-granted lead.
+    Lead,
+    /// The human at the window, `--run`, or an operator-granted owner.
+    Owner,
+}
+
+impl WriterAuthority {
+    pub fn name(self) -> &'static str {
+        match self {
+            WriterAuthority::Owner => ROLE_OWNER,
+            WriterAuthority::Lead => ROLE_LEAD,
+            WriterAuthority::Reviewer => ROLE_REVIEWER,
+            WriterAuthority::Agent => "agent",
+            WriterAuthority::Disk => crate::project::DISK_AGENT,
+            WriterAuthority::Unverified => "unverified",
+        }
+    }
+
+    pub fn from_authority(a: Authority) -> WriterAuthority {
+        match a {
+            Authority::Owner => WriterAuthority::Owner,
+            Authority::Lead => WriterAuthority::Lead,
+            Authority::Reviewer => WriterAuthority::Reviewer,
+            Authority::Agent => WriterAuthority::Agent,
+        }
+    }
+
+    /// Resolves the verified writer authority of `w` in `swarm` (never from `w.name` unless `w`
+    /// is one of the engine's reserved internal writers).
+    pub fn of_writer(swarm: &crate::swarm::Swarm, w: crate::journal::Writer<'_>) -> WriterAuthority {
+        if w.name == crate::project::DISK_AGENT && w.session.is_none() {
+            return WriterAuthority::Disk;
+        }
+        if w.name == WINDOW_OWNER || w.name == RUN_OPERATOR {
+            return WriterAuthority::Owner;
+        }
+        if let Some(key) = w.session {
+            if key == WINDOW_OWNER || key == RUN_OPERATOR {
+                return WriterAuthority::Owner;
+            }
+            return WriterAuthority::from_authority(swarm.trusted_authority_of_key(key));
+        }
+        of_writer_name(w.name).map(WriterAuthority::from_authority).unwrap_or(WriterAuthority::Unverified)
+    }
+}
+
 /// Where a refusal came from: one stable code per site, so tracing can hook every refusal at
 /// [`refusal`] and agents can branch on the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +163,8 @@ pub enum Site {
     HelloGrantBound,
     /// agent_hello took a name an engine writer uses.
     HelloReservedName,
+    /// agent_hello took a name other than the one its verified token is bound to.
+    HelloTokenName,
     /// swarm_settings frame_floor_fps.
     FrameFloor,
     /// stream_settings with changes.
@@ -165,6 +231,7 @@ impl Site {
             Site::HelloRole => "role_not_granted",
             Site::HelloGrantBound => "grant_bound",
             Site::HelloReservedName => "name_reserved",
+            Site::HelloTokenName => "token_name_mismatch",
             Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode => "lead_only",
             Site::SecurityKept => "owner_kept",
             Site::WindowScreen => "not_allowed",
@@ -187,6 +254,7 @@ impl Site {
             Site::HelloRole => "agent_hello.role",
             Site::HelloGrantBound => "agent_hello.grant",
             Site::HelloReservedName => "agent_hello.name",
+            Site::HelloTokenName => "agent_hello.token_name",
             Site::FrameFloor => "swarm_settings.frame_floor_fps",
             Site::StreamSettings => "stream_settings",
             Site::ReviewDecide => "review_decide",
@@ -371,6 +439,12 @@ pub fn reserved_writer(name: &str) -> bool {
     NAMES.iter().chain([&WINDOW_OWNER, &RUN_OPERATOR]).chain(VOICE_NAMES.iter()).any(|n| skeleton(n) == sk) || RESERVED_PREFIXES.iter().any(|p| sk.starts_with(p))
 }
 
+/// Authority granted by a protocol-verified [`specula_protocol::SessionAuth`], if any.
+/// Under [`specula_protocol::LoopbackOpen`] (`granted_role: None`), returns `None`.
+pub fn auth_grant(auth: &specula_protocol::SessionAuth) -> Option<Authority> {
+    auth.granted_role.as_deref().and_then(Authority::of_role)
+}
+
 /// The authority roles the operator granted, and who holds them. Names are keyed by their
 /// [`skeleton`], so a look-alike of a granted name is that name.
 #[derive(Clone, Debug, Default)]
@@ -380,6 +454,8 @@ pub struct Grants {
     /// Skeleton of a granted name → the identity key that took it first (it keeps it; resumes
     /// carry the key).
     bound: BTreeMap<String, String>,
+    /// Identity key → authority verified from its protocol [`specula_protocol::SessionAuth`].
+    token_grants: BTreeMap<String, Authority>,
 }
 
 /// Operator grants at most (flags are typed by a human; this bounds a script's mistake).
@@ -406,7 +482,7 @@ impl Grants {
     /// Whether the operator granted anyone lead (or owner) authority: without one, nobody in
     /// this run can force over claims, set tool scopes or clear security incidents.
     pub fn lead_granted(&self) -> bool {
-        self.operator.values().any(|(_, a)| *a >= Authority::Lead)
+        self.operator.values().any(|(_, a)| *a >= Authority::Lead) || self.token_grants.values().any(|a| *a >= Authority::Lead)
     }
 
     /// Whether `name` (or a look-alike) is granted and bound to an identity other than `key`.
@@ -419,14 +495,31 @@ impl Grants {
         self.granted_key(key)
     }
 
-    /// Whether the identity `key` holds a name the operator granted.
+    /// Whether the identity `key` holds an operator or token-verified grant.
     pub fn granted_key(&self, key: &str) -> bool {
-        self.bound.values().any(|k| k == key)
+        self.bound.values().any(|k| k == key) || self.token_grants.contains_key(key)
     }
 
-    /// What the operator granted the name the identity `key` holds (none: no grant).
+    /// What the operator (or a verified protocol token) granted the identity `key` (none: no grant).
     pub fn grant_of_key(&self, key: &str) -> Option<Authority> {
-        self.bound.iter().find(|(_, k)| *k == key).and_then(|(sk, _)| self.operator.get(sk)).map(|g| g.1)
+        let op = self.bound.iter().find(|(_, k)| *k == key).and_then(|(sk, _)| self.operator.get(sk)).map(|g| g.1);
+        let tok = self.token_grants.get(key).copied();
+        match (op, tok) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Records (or clears) a protocol-verified token grant for `key`.
+    pub fn set_token_grant(&mut self, key: &str, grant: Option<Authority>) {
+        match grant {
+            Some(a) => {
+                self.token_grants.insert(key.to_owned(), a);
+            }
+            None => {
+                self.token_grants.remove(key);
+            }
+        }
     }
 
     /// Whether `name` (or a look-alike) is a role word the operator didn't grant as a name.
@@ -435,9 +528,34 @@ impl Grants {
         ROLE_WORDS.iter().any(|w| skeleton(w) == sk) && !self.operator.contains_key(&sk)
     }
 
+    /// [`Grants::role_word`], also allowing a name explicitly bound by a verified token.
+    pub fn role_word_with_auth(&self, name: &str, auth: &specula_protocol::SessionAuth) -> bool {
+        if auth.bound_name.as_deref().is_some_and(|b| skeleton(b) == skeleton(name)) {
+            return false;
+        }
+        self.role_word(name)
+    }
+
     /// The authority `name` (identity `key`) gets by saying `role`, or why it can't say it.
     /// Only a successful admission binds a granted name to `key`.
     pub fn admit(&mut self, name: &str, key: &str, role: &str) -> Result<Authority, WorldError> {
+        self.admit_with_auth(name, key, role, &specula_protocol::SessionAuth::default())
+    }
+
+    /// [`Grants::admit`], also honoring verified [`specula_protocol::SessionAuth`] when present.
+    /// Under [`specula_protocol::LoopbackOpen`] (`auth` all `None`), behavior is identical to
+    /// [`Grants::admit`].
+    pub fn admit_with_auth(&mut self, name: &str, key: &str, role: &str, auth: &specula_protocol::SessionAuth) -> Result<Authority, WorldError> {
+        if let Some(bound) = auth.bound_name.as_deref() {
+            if skeleton(name) != skeleton(bound) {
+                return Err(refusal(
+                    Site::HelloTokenName,
+                    format!("this session's verified token is bound to '{bound}', not '{name}'"),
+                )
+                .with("name", name)
+                .with("bound_name", bound));
+            }
+        }
         if self.bound_elsewhere(name, key) {
             return Err(refusal(
                 Site::HelloGrantBound,
@@ -446,11 +564,20 @@ impl Grants {
             .with("name", name));
         }
         let sk = skeleton(name);
-        let granted = self.operator.get(&sk).map(|g| g.1);
-        let out = self.admit_role(name, key, role, granted)?;
-        if granted.is_some() {
+        let op_grant = self.operator.get(&sk).map(|g| g.1);
+        let tok_grant = auth_grant(auth);
+        let granted = match (op_grant, tok_grant) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let out = match Authority::of_role(role) {
+            Some(_) => self.admit_role(name, key, role, granted)?,
+            None => tok_grant.unwrap_or(Authority::Agent),
+        };
+        if op_grant.is_some() {
             self.bound.insert(sk, key.to_owned());
         }
+        self.set_token_grant(key, tok_grant);
         Ok(out)
     }
 
@@ -991,5 +1118,51 @@ mod tests {
         assert_eq!(e.code, "lead_only");
         assert_eq!(e.detail("needs"), Some(&Json::from("lead")));
         assert_eq!(e.detail("refused_at"), Some(&Json::from("swarm_settings.frame_floor_fps")));
+    }
+
+    #[test]
+    fn verified_session_auth_grants_authority_and_enforces_bound_name() {
+        use specula_protocol::SessionAuth;
+
+        let mut g = Grants::default();
+        // Default LoopbackOpen (empty SessionAuth): identical to plain admit.
+        assert_eq!(g.admit_with_auth("ann", "k0", ROLE_LEAD, &SessionAuth::default()).unwrap_err().code, "role_not_granted");
+
+        // Token granting lead authority bound to "lee".
+        let lead_auth = SessionAuth {
+            token_id: Some("tok-1".into()),
+            granted_role: Some(ROLE_LEAD.into()),
+            bound_name: Some("lee".into()),
+        };
+        assert_eq!(auth_grant(&lead_auth), Some(Authority::Lead));
+        // Wrong name refused with token_name_mismatch.
+        let mismatch = g.admit_with_auth("mallory", "k1", ROLE_LEAD, &lead_auth).unwrap_err();
+        assert_eq!(mismatch.code, "token_name_mismatch");
+        // Asking for higher role than token grants is refused.
+        assert_eq!(g.admit_with_auth("lee", "k1", ROLE_OWNER, &lead_auth).unwrap_err().code, "role_not_granted");
+        // Bound name with lead role (or plain job role) gets verified Lead authority & grant.
+        assert_eq!(g.admit_with_auth("lee", "k1", ROLE_LEAD, &lead_auth).unwrap(), Authority::Lead);
+        assert_eq!(g.grant_of_key("k1"), Some(Authority::Lead));
+        assert!(g.granted_key("k1") && g.lead_granted());
+        assert!(may_load_native(Authority::Lead, g.grant_of_key("k1"), "logic_build").is_ok());
+        assert_eq!(g.admit_with_auth("lee", "k1", "builder", &lead_auth).unwrap(), Authority::Lead);
+
+        // Re-admitting without token clears the token grant (no escalation via resume).
+        assert_eq!(g.admit_with_auth("lee", "k1", "builder", &SessionAuth::default()).unwrap(), Authority::Agent);
+        assert_eq!(g.grant_of_key("k1"), None);
+    }
+
+    #[test]
+    fn writer_authority_maps_each_source_accurately() {
+        assert_eq!(WriterAuthority::Owner.name(), ROLE_OWNER);
+        assert_eq!(WriterAuthority::Lead.name(), ROLE_LEAD);
+        assert_eq!(WriterAuthority::Reviewer.name(), ROLE_REVIEWER);
+        assert_eq!(WriterAuthority::Agent.name(), "agent");
+        assert_eq!(WriterAuthority::Disk.name(), crate::project::DISK_AGENT);
+        assert_eq!(WriterAuthority::Unverified.name(), "unverified");
+        assert_eq!(WriterAuthority::from_authority(Authority::Owner), WriterAuthority::Owner);
+        assert_eq!(WriterAuthority::from_authority(Authority::Lead), WriterAuthority::Lead);
+        assert_eq!(WriterAuthority::from_authority(Authority::Reviewer), WriterAuthority::Reviewer);
+        assert_eq!(WriterAuthority::from_authority(Authority::Agent), WriterAuthority::Agent);
     }
 }

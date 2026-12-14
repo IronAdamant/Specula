@@ -1031,7 +1031,7 @@ mod tests {
     #[test]
     fn scatter_spec_errors_are_structured() {
         let tools = Tools::new(std::sync::mpsc::channel().0, Vec::new());
-        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let out = scatter_tool(&tools, &s, &ctx(), &Json::parse(r#"{"area": {"rect": [10, 10]}, "items": []}"#).unwrap());
         assert!(out.is_error);
         // No spawn: placements only, deterministic.
@@ -1051,7 +1051,7 @@ mod tests {
     #[test]
     fn nested_typos_and_fractional_seeds_are_refused() {
         let tools = Tools::new(std::sync::mpsc::channel().0, Vec::new());
-        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let base = r#""min_distance": 1.5, "items": [{"model": {"recipe": "recipes/tombstone.json"}}]"#;
         for (bad, field) in [
             (r#"{"area": {"rect": [10, 6], "radius": 3}, MIN}"#, "area"),
@@ -1089,7 +1089,7 @@ mod tests {
         }
         let c = Context { assets: dir.clone(), style: None, captures: dir.join("captures") };
         let tools = Tools::new(std::sync::mpsc::channel().0, Vec::new());
-        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = SessionInfo { id: "t".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let scat = |g: &str| {
             let a = Json::parse(&format!(r#"{{"area": {{"rect": [6, 6]}}, "min_distance": 1.5, "seed": 3, "ground": {{"recipe": "recipes/{g}.json"}}, "items": [{{"model": {{"recipe": "recipes/flat.json"}}}}]}}"#)).unwrap();
             scatter_tool(&tools, &s, &c, &a)

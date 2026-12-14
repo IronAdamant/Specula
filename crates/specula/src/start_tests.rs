@@ -79,7 +79,7 @@ fn landed(e: &mut Engine, go: Sender<()>) {
 }
 
 fn session(id: &str) -> SessionInfo {
-    SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+    SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
 }
 
 /// Introduces agents on their sessions (named as their sessions are), every one live.
@@ -143,7 +143,7 @@ impl ToolHandler for NoTools {
 }
 
 fn server() -> specula_protocol::Server {
-    let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "start-tests".into(), server_version: "0".into(), instructions: None };
+    let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "start-tests".into(), server_version: "0".into(), instructions: None, authenticator: None };
     specula_protocol::Server::start(config, Arc::new(NoTools)).expect("a loopback server")
 }
 

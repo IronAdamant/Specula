@@ -703,10 +703,11 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
     let world = world.policy_world(&KEY);
     let now = Instant::now();
     let fire = fire_rule_for(swarm, w);
+    let undo_authority = crate::authority::WriterAuthority::of_writer(swarm, w);
     let (claims, journal) = swarm.claims_and_journal(&KEY);
     let mut check = |world: &World, change: &Change| claims_step(claims, fire.as_deref(), world, change, w, now, true);
     let check: Option<&mut journal::Check> = if claims.could_block(w, now) { Some(&mut check) } else { None };
-    let result = journaling(world, |world| journal.undo(world, tick, w, req, check));
+    let result = journaling(world, |world| journal.undo_with_authority(world, tick, w, undo_authority, req, check));
     after_journaled(world, swarm);
     match &result {
         Err(e) => {

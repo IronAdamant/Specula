@@ -426,7 +426,7 @@ fn press_of(word: &str) -> Option<&str> {
 }
 
 fn session() -> SessionInfo {
-    SessionInfo { id: crate::run_modules::RUN_SESSION.into(), client_name: "specula run".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new() }
+    SessionInfo { id: crate::run_modules::RUN_SESSION.into(), client_name: "specula run".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new(), ..Default::default() }
 }
 
 fn refusal(code: &str, message: impl Into<String>) -> Json {

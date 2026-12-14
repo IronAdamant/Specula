@@ -1802,7 +1802,7 @@ mod tests {
     const BOB: Writer = Writer { name: "bob", session: Some("bbbbbb22"), via: None };
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn setup() -> (World, Swarm) {

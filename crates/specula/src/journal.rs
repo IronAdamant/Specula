@@ -1191,6 +1191,24 @@ impl Journal {
         check: Option<&mut Check>,
     ) -> Result<Undone, WorldError> {
         let by: Writer = by.into();
+        let authority = crate::authority::of_writer_name(by.name)
+            .map(crate::authority::WriterAuthority::from_authority)
+            .unwrap_or(crate::authority::WriterAuthority::Unverified);
+        self.undo_with_authority(world, tick, by, authority, req, check)
+    }
+
+    /// [`Journal::undo`] carrying the undoer's engine-verified [`crate::authority::WriterAuthority`]
+    /// onto any restored [`crate::project::ProjectFile`].
+    pub fn undo_with_authority<'w>(
+        &mut self,
+        world: &mut World,
+        tick: u64,
+        by: impl Into<Writer<'w>>,
+        authority: crate::authority::WriterAuthority,
+        req: &UndoRequest,
+        check: Option<&mut Check>,
+    ) -> Result<Undone, WorldError> {
+        let by: Writer = by.into();
         let targets = self.select(by, req)?;
         if !req.force {
             self.check_conflicts(world, by, &targets)?;
@@ -1206,7 +1224,7 @@ impl Journal {
         let mut result = Ok(());
         for &seq in &targets {
             let entry = self.get(seq).expect("selected above");
-            if let Err(e) = undo_entry(world, entry, by.name, req.force) {
+            if let Err(e) = undo_entry(world, entry, by.name, authority, req.force) {
                 result = Err(e.with("entry", seq));
                 break;
             }
@@ -1413,7 +1431,7 @@ impl Journal {
 }
 
 /// Puts back the state before each of `entry`'s changes, newest change first.
-fn undo_entry(world: &mut World, entry: &Entry, by: &str, force: bool) -> Result<(), WorldError> {
+fn undo_entry(world: &mut World, entry: &Entry, by: &str, authority: crate::authority::WriterAuthority, force: bool) -> Result<(), WorldError> {
     let by: Arc<str> = Arc::from(by);
     // A restored entity is a new version of whatever is there now, and of anything it was
     // before it was deleted (a version never names two states: caches key on them).
@@ -1491,7 +1509,7 @@ fn undo_entry(world: &mut World, entry: &Entry, by: &str, force: bool) -> Result
                 }
                 // A restored file is a new version of whatever is (or was) there, within the store's limits.
                 let current = world.file_version_floor(p);
-                let restored = before.as_deref().map(|b| crate::project::ProjectFile { version: current.max(b.version) + 1, modified_by: Arc::clone(&by), ..b.clone() });
+                let restored = before.as_deref().map(|b| crate::project::ProjectFile { version: current.max(b.version) + 1, modified_by: Arc::clone(&by), modified_authority: authority, ..b.clone() });
                 if let Some(f) = &restored {
                     crate::project::room_for(world.files(), p, f.kind, f.text.len())?;
                 }

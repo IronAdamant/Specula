@@ -1252,7 +1252,7 @@ mod tests {
     }
 
     fn session() -> SessionInfo {
-        SessionInfo { id: "flight-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() }
+        SessionInfo { id: "flight-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..SessionInfo::default() }
     }
 
     /// Sends a sight call (`tool` with `args`) as an agent's request would come; its answer.

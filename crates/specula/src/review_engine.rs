@@ -639,7 +639,7 @@ impl Engine {
                 let token = records.take_token(session, rec.id);
                 (rec, records.epoch().to_owned(), token)
             };
-            let maker = SessionInfo { id: rec.session.clone(), client_name: String::new(), client_version: String::new(), protocol_version: String::new() };
+            let maker = SessionInfo { id: rec.session.clone(), client_name: String::new(), client_version: String::new(), protocol_version: String::new(), ..Default::default() };
             if Some(self.swarm.key(&maker).as_str()) != w.session {
                 let by = self.swarm.agent_name(&maker);
                 return Err(WorldError::new(
@@ -1315,7 +1315,7 @@ mod tests {
     use specula_protocol::SessionInfo;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn spawn(world: &mut World, swarm: &mut Swarm, w: Writer, name: &str, parent: Option<&str>, tags: &[&str]) -> u64 {

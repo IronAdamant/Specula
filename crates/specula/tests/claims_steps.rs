@@ -12,7 +12,7 @@ const ANN: Writer = Writer { name: "ann", session: Some("aaaaaa11"), via: None }
 const BOB: Writer = Writer { name: "bob", session: Some("bbbbbb22"), via: None };
 
 fn session(id: &str) -> SessionInfo {
-    SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+    SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
 }
 
 fn spec(path: &str, pos: Vec3) -> SpawnSpec {

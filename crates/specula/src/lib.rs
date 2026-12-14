@@ -738,16 +738,20 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         engine.user_settings = user_settings::UserSettings::resolve(args.settings.as_deref(), !args.headless, g.name());
     }
     let settings_root: Vec<(disk::Category, PathBuf)> = engine.user_settings.dir().map(|d| (disk::Category::Settings, d.to_path_buf())).into_iter().collect();
-    // Module builds too deep for the linker under the cache go to a short folder of the
-    // engine's own (docs/design/FIRST_HOUR.md, slice 2): counted and pruned like the cache's.
+    // Module builds always live outside the project folder (ROADMAP.md:1615-1621): by default in
+    // the per-user operator folder (`Specula\b` on Windows, XDG/Caches elsewhere), never inside a
+    // `<project>/.specula-cache/modules` folder that could have arrived with the project.
     let short_modules = logic::tools::short_targets_root();
+    let module_targets = logic::tools::default_targets_root(args.cache.as_deref(), &cwd);
     // The start-up build (`--run`) builds what it loads in a folder of the operator's own, which no
-    // project can bring with it (logic::tools::run_targets_root): counted with the other builds.
+    // project can bring with it (logic::tools::run_targets_root): counted with the other builds,
+    // and kept strictly separate from ordinary builds.
     let run_builds = logic::tools::run_targets_root(launch_engine::store_for(args.settings.as_deref(), |k| std::env::var(k).ok()).as_ref().map(|s| s.dir.as_path()), args.settings.is_some());
     disk::book().configure(
         engine.perf_cfg.disk.clone(),
         settings_root
             .into_iter()
+            .chain(std::iter::once((disk::Category::Modules, module_targets.clone())))
             .chain(short_modules.clone().map(|dir| (disk::Category::Modules, dir)))
             .chain(run_builds.clone().map(|dir| (disk::Category::Modules, dir)))
             // (The start-up build's own short folder, when it is not its usual one already.)
@@ -759,7 +763,6 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             // count), never pruned by the book (a crash report must survive until it is read).
             (disk::Category::Cache, trace_dir.clone()),
             (disk::Category::Content, cache_dir.join(blobs::CONTENT_DIR)),
-            (disk::Category::Modules, cache_dir.join(logic::tools::MODULE_TARGETS)),
             (disk::Category::Scratch, scratch_root),
             (disk::Category::Saves, engine.saves_dir.clone()),
             (disk::Category::Worlds, engine.worlds_dir.clone()),
@@ -774,7 +777,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     );
     // Finished runs' unsaved review queues died with their engines: their evidence goes.
     evidence::clean_unsaved(&engine.worlds_dir, &engine.capture_dir);
-    logic::tools::set_module_targets(cache_dir.join(logic::tools::MODULE_TARGETS), short_modules);
+    logic::tools::set_module_targets(module_targets, short_modules);
     logic::tools::set_run_targets(run_builds);
     // The module host's own writes (library copies, fixes, a restored Cargo.lock) go through the book too.
     specula_logic::disk::set_hook(disk::logic_admit, disk::logic_wrote);
@@ -889,6 +892,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             server_name: "specula".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             instructions: Some(tools::INSTRUCTIONS.into()),
+            authenticator: None,
         },
         {
             let tools = tools::Tools::new(to_engine, game_tools)
@@ -3480,6 +3484,7 @@ impl Engine {
             let _ = request.reply.send(ToolOutput::error("skipped: the engine was busy too long; the command was not applied"));
             return;
         }
+        self.swarm.sync_session_auth(&request.session);
         // The input monitor first: what an incident halted is applied, and a frozen session's or
         // a paused swarm's request is refused here too (calls in flight, playtest steps).
         self.security_pump();

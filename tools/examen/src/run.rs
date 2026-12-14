@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::testlog::Exit;
+use specula_sys::job::{JobLimits, JobObject};
 
 /// The repository's root: two folders above this crate.
 pub fn root() -> PathBuf {
@@ -59,8 +60,25 @@ pub fn stop_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Terminates a timed-out process tree via its [`JobObject`] when attached, falling back to
+/// [`stop_tree`] if no job was attached or the child did not exit promptly.
+fn stop_with_job(child: &mut Child, job: Option<&JobObject>) {
+    if let Some(j) = job {
+        if j.terminate(1).is_ok() {
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+    stop_tree(child);
+}
+
 /// Waits for `child` until `limit` has passed since `started`.
-fn wait(child: &mut Child, started: Instant, limit: Duration) -> Exit {
+fn wait(child: &mut Child, job: Option<&JobObject>, started: Instant, limit: Duration) -> Exit {
     loop {
         match child.try_wait() {
             // (A process ended by a signal has no code.)
@@ -69,7 +87,7 @@ fn wait(child: &mut Child, started: Instant, limit: Duration) -> Exit {
             Err(_) => return Exit::Code(-1),
         }
         if started.elapsed() >= limit {
-            stop_tree(child);
+            stop_with_job(child, job);
             return Exit::TimedOut;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -91,7 +109,11 @@ pub fn run(cmd: &[String], cwd: &Path, log: &Path, env: &[(&str, String)], limit
     let started = Instant::now();
     let exit = match File::create(log).and_then(|f| Ok((f.try_clone()?, f))) {
         Ok((out, err)) => match command(cmd, cwd, env).stdout(out).stderr(err).spawn() {
-            Ok(mut child) => wait(&mut child, started, limit),
+            Ok(mut child) => {
+                let job = JobObject::new(JobLimits::kill_on_close()).ok();
+                let assigned = job.as_ref().filter(|j| j.assign_child(&child).is_ok());
+                wait(&mut child, assigned, started, limit)
+            }
             Err(e) => {
                 let _ = std::fs::write(log, format!("could not start {:?}: {e}\n", cmd[0]));
                 Exit::Code(127)
@@ -108,6 +130,8 @@ pub fn run(cmd: &[String], cwd: &Path, log: &Path, env: &[(&str, String)], limit
 pub fn said(cmd: &[&str], cwd: &Path, limit: Duration) -> Option<(i32, Vec<u8>)> {
     let owned: Vec<String> = cmd.iter().map(|s| (*s).to_owned()).collect();
     let mut child = command(&owned, cwd, &[]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let job = JobObject::new(JobLimits::kill_on_close()).ok();
+    let assigned = job.as_ref().filter(|j| j.assign_child(&child).is_ok());
     let mut pipe = child.stdout.take()?;
     // Read on a thread: a child that writes more than a pipe holds would never end otherwise.
     let reader = std::thread::spawn(move || {
@@ -115,7 +139,9 @@ pub fn said(cmd: &[&str], cwd: &Path, limit: Duration) -> Option<(i32, Vec<u8>)>
         let _ = pipe.read_to_end(&mut bytes);
         bytes
     });
-    match wait(&mut child, Instant::now(), limit) {
+    let exit = wait(&mut child, assigned, Instant::now(), limit);
+    drop(job);
+    match exit {
         Exit::Code(code) => reader.join().ok().map(|bytes| (code, bytes)),
         Exit::TimedOut => None,
     }

@@ -581,7 +581,7 @@ mod tests {
         let op = crate::world::Op::Spawn(crate::tools::parse_spawn(&Json::parse(r#"{"name": "c", "shape": "cube"}"#).unwrap()).unwrap());
         e.world.commit(&mut e.swarm, 0, w, journal::Kind::Batch, crate::write_policy::Rule::World, |wd| wd.apply_batch(vec![op], "t").map(|_| ()).map_err(|(_, err)| err)).unwrap();
         let revision = e.saved_revision;
-        let session = specula_protocol::SessionInfo { id: "save-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() };
+        let session = specula_protocol::SessionInfo { id: "save-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() };
         let (reply, rx) = jobs::channel();
         let deadline = Instant::now() + Duration::from_secs(60);
         e.handle_world_save(Request { session, call: 1, command: Command::Save { name: Some("small".into()), overwrite: false }, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None });
@@ -635,7 +635,7 @@ mod tests {
                 .collect();
             e.world.commit(&mut e.swarm, 0, w, journal::Kind::Batch, crate::write_policy::Rule::World, |wd| wd.apply_batch(ops, "t").map(|_| ()).map_err(|(_, err)| err)).unwrap();
         }
-        let session = specula_protocol::SessionInfo { id: "save-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() };
+        let session = specula_protocol::SessionInfo { id: "save-test".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() };
         let (reply, rx) = jobs::channel();
         let deadline = Instant::now() + Duration::from_secs(60);
         e.handle_world_save(Request { session, call: 1, command: Command::Save { name: Some("big".into()), overwrite: false }, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None });

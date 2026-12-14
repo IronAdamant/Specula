@@ -66,7 +66,7 @@ const ACT_ANSWER_MARGIN: Duration = Duration::from_millis(400);
 
 /// The window operator's session.
 pub fn window_session() -> SessionInfo {
-    SessionInfo { id: WINDOW_SESSION.into(), client_name: "window".into(), client_version: String::new(), protocol_version: String::new() }
+    SessionInfo { id: WINDOW_SESSION.into(), client_name: "window".into(), client_version: String::new(), protocol_version: String::new(), ..Default::default() }
 }
 
 /// Why the editor sent a command (what its answer means).
@@ -3112,7 +3112,7 @@ mod tests {
         use crate::journal::{Kind, UndoRequest};
         use crate::swarm::Swarm;
         use crate::write_policy::{Live, Rule};
-        let alice = SessionInfo { id: "aaaaaa11".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() };
+        let alice = SessionInfo { id: "aaaaaa11".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() };
         let mut sw = Swarm::default();
         sw.admit_window_operator(WINDOW_SESSION);
         sw.hello(&alice, "alice".into(), "builder".into(), None, std::slice::from_ref(&alice)).unwrap();
@@ -3580,7 +3580,7 @@ mod tests {
         assert_eq!(e.editor.ui.swarm.highlight, vec![a]);
         assert!(e.editor.ui.swarm.detail.contains("by ann"), "{}", e.editor.ui.swarm.detail);
         // Claims, with their holders.
-        let s = SessionInfo { id: "c".repeat(32), client_name: "c".into(), client_version: String::new(), protocol_version: String::new() };
+        let s = SessionInfo { id: "c".repeat(32), client_name: "c".into(), client_version: String::new(), protocol_version: String::new(), ..Default::default() };
         e.swarm.hello(&s, "carol".into(), "builder".into(), None, std::slice::from_ref(&s)).unwrap();
         let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::path("/b").unwrap(), lease: Duration::from_secs(60), note: String::new() };
         e.swarm.take_claim(&e.world, &s, spec).unwrap();

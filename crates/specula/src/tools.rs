@@ -723,7 +723,11 @@ impl ToolHandler for Tools {
     }
 
     fn session_opened(&self, session: &SessionInfo, query: &str) -> Result<(), String> {
-        self.scopes.opened(&session.id, query)
+        self.scopes.opened(&session.id, query)?;
+        if let Some(a) = crate::authority::auth_grant(&session.auth) {
+            crate::authority::publish_as(&session.id, a, Some(a));
+        }
+        Ok(())
     }
 
     fn list_version(&self, session: &SessionInfo) -> u64 {
@@ -733,6 +737,7 @@ impl ToolHandler for Tools {
     fn session_closed(&self, session_id: &str) {
         self.scopes.closed(session_id);
         self.orient.forget(session_id);
+        crate::authority::unpublish(session_id);
     }
 
     /// Where everything is, made now (docs/design/ORIENTATION.md), then the engine's fixed
@@ -3767,7 +3772,7 @@ mod tests {
         });
         let gate = crate::startgate::StartGate::closed();
         let tools = std::sync::Arc::new(Tools::new(tx, Vec::new()).with_start_gate(std::sync::Arc::clone(&gate)));
-        let session = SessionInfo { id: "start001".into(), client_name: "early".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = SessionInfo { id: "start001".into(), client_name: "early".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let caller = {
             let (tools, session) = (std::sync::Arc::clone(&tools), session.clone());
             std::thread::spawn(move || ToolHandler::call(&*tools, &session, "engine_info", &Json::Obj(Vec::new())))
@@ -3818,7 +3823,7 @@ mod tests {
             }
         });
         let tools = Tools::new(tx, Vec::new());
-        let session = SessionInfo { id: "fuzz0001".into(), client_name: "fuzz".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = SessionInfo { id: "fuzz0001".into(), client_name: "fuzz".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let defs = ToolHandler::tools(&tools);
         assert!(defs.len() > 150, "{} tools", defs.len());
         let mut string = Json::from("s".repeat(1 << 20));

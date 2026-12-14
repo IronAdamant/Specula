@@ -27,6 +27,7 @@
 //! [`fpenv`] checks and restores the CPU's floating-point control register (determinism rule 6).
 
 pub mod fpenv;
+pub mod job;
 
 #[cfg(windows)]
 pub mod kernel32 {
@@ -49,6 +50,10 @@ pub mod kernel32 {
         pub fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
         pub fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
         pub fn CloseHandle(handle: *mut c_void) -> i32;
+        pub fn CreateJobObjectW(job_attributes: *mut c_void, name: *const u16) -> *mut c_void;
+        pub fn SetInformationJobObject(job: *mut c_void, info_class: u32, info: *const c_void, info_length: u32) -> i32;
+        pub fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        pub fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
         pub fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
         pub fn GetDiskFreeSpaceExW(directory: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
         pub fn GetVolumePathNameW(file_name: *const u16, volume_path: *mut u16, length: u32) -> i32;

@@ -2,8 +2,8 @@
 
 use specula_core::Json;
 use specula_protocol::{
-    Content, Server, ServerConfig, SessionInfo, ToolDef, ToolHandler, ToolOutput, LATEST_PROTOCOL_VERSION,
-    SUPPORTED_PROTOCOL_VERSIONS,
+    AuthError, Authenticator, Content, Server, ServerConfig, SessionAuth, SessionInfo, ToolDef, ToolHandler, ToolOutput,
+    LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -61,6 +61,7 @@ fn start() -> Server {
         server_name: "specula-test".into(),
         server_version: "9.9.9".into(),
         instructions: Some("Be nice.".into()),
+        authenticator: None,
     };
     Server::start(config, Arc::new(TestTools)).expect("server starts")
 }
@@ -613,7 +614,7 @@ impl ToolHandler for Held {
 fn a_call_running_when_the_server_stops_gets_its_answer() {
     let (began_tx, began) = std::sync::mpsc::channel();
     let (go_on, go_on_rx) = std::sync::mpsc::channel();
-    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "specula-test".into(), server_version: "9.9.9".into(), instructions: None };
+    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "specula-test".into(), server_version: "9.9.9".into(), instructions: None, authenticator: None };
     let server = Server::start(config, Arc::new(Held { began: std::sync::Mutex::new(began_tx), go_on: std::sync::Mutex::new(go_on_rx) })).expect("server starts");
     let addr = server.local_addr();
     let mut c = Client::connect(addr);
@@ -671,12 +672,18 @@ fn rejects_non_loopback_bind() {
             server_name: "x".into(),
             server_version: "0".into(),
             instructions: None,
+            authenticator: None,
         };
         let err = Server::start(config, Arc::new(TestTools)).err().expect("non-loopback bind must fail");
         assert!(err.message.contains("loopback"), "{err}");
     }
-    let config =
-        ServerConfig { bind: "not an address".into(), server_name: "x".into(), server_version: "0".into(), instructions: None };
+    let config = ServerConfig {
+        bind: "not an address".into(),
+        server_name: "x".into(),
+        server_version: "0".into(),
+        instructions: None,
+        authenticator: None,
+    };
     assert!(Server::start(config, Arc::new(TestTools)).is_err());
 }
 
@@ -806,7 +813,7 @@ fn events(r: &Resp) -> Vec<Json> {
 
 #[test]
 fn scoped_lists_options_and_list_changed() {
-    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
     let handler = Arc::new(ScopedTools { wide: Default::default(), closed: Default::default() });
     let server = Server::start(config, handler.clone()).unwrap();
     let mut c = Client::connect(server.local_addr());
@@ -867,5 +874,106 @@ fn scoped_lists_options_and_list_changed() {
     assert_eq!(gone.status, 200);
     assert_eq!(*handler.closed.lock().unwrap(), std::slice::from_ref(&narrow));
     assert!(!handler.wide.lock().unwrap().contains_key(&narrow));
+    server.shutdown();
+}
+
+/// Part-9 Auth Seam (`P9-B`): a custom `Authenticator` verifies the HTTP `Authorization` header,
+/// rejects missing/invalid tokens with 401 without echoing secrets, binds `SessionAuth` to the
+/// created `SessionInfo`, and blocks cross-token session reuse/deletion with 403.
+#[test]
+fn custom_authenticator_grants_and_rejects_over_http() {
+    struct MockAuth;
+    impl Authenticator for MockAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            match authorization {
+                Some("Bearer secret-lead-token-xyz") => Ok(SessionAuth {
+                    token_id: Some("tok-lead-1".into()),
+                    granted_role: Some("lead".into()),
+                    bound_name: Some("lee".into()),
+                }),
+                Some("Bearer secret-agent-token-abc") => Ok(SessionAuth {
+                    token_id: Some("tok-agent-2".into()),
+                    granted_role: None,
+                    bound_name: Some("ann".into()),
+                }),
+                Some(_) => Err(AuthError::unauthorized("invalid bearer token")),
+                None => Err(AuthError::unauthorized("Authorization header required")),
+            }
+        }
+    }
+
+    struct AuthEcho;
+    impl ToolHandler for AuthEcho {
+        fn tools(&self) -> Vec<ToolDef> {
+            vec![ToolDef {
+                name: "auth_info".into(),
+                description: "Returns verified SessionAuth fields".into(),
+                input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj::<&str>([]))]),
+            }]
+        }
+        fn call(&self, session: &SessionInfo, name: &str, _: &Json) -> ToolOutput {
+            assert_eq!(name, "auth_info");
+            ToolOutput::text(
+                Json::obj([
+                    ("token_id", session.auth.token_id.as_deref().map_or(Json::Null, Json::from)),
+                    ("granted_role", session.auth.granted_role.as_deref().map_or(Json::Null, Json::from)),
+                    ("bound_name", session.auth.bound_name.as_deref().map_or(Json::Null, Json::from)),
+                ])
+                .to_string(),
+            )
+        }
+    }
+
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "auth-test".into(),
+        server_version: "1.0".into(),
+        instructions: None,
+        authenticator: Some(Arc::new(MockAuth)),
+    };
+    let server = Server::start(config, Arc::new(AuthEcho)).expect("auth server starts");
+    let mut c = Client::connect(server.local_addr());
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"c","version":"1"}}}"#;
+    let base = [("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+
+    // 1. Missing Authorization header -> 401 with WWW-Authenticate: Bearer.
+    let no_auth = c.request("POST", &base, init);
+    assert_eq!(no_auth.status, 401);
+    assert_eq!(no_auth.header("WWW-Authenticate"), Some("Bearer"));
+    assert!(no_auth.header("Mcp-Session-Id").is_none());
+
+    // 2. Wrong secret -> 401 and raw secret is never echoed back.
+    let bad_secret = "Bearer super-secret-wrong-token-999";
+    let bad = c.request("POST", &[base[0], base[1], ("Authorization", bad_secret)], init);
+    assert_eq!(bad.status, 401);
+    let bad_body = String::from_utf8_lossy(&bad.body);
+    assert!(!bad_body.contains("super-secret-wrong-token-999"), "secret must never be echoed: {bad_body}");
+
+    // 3. Valid lead token -> initialize succeeds and propagates SessionAuth into tools/call.
+    let lead_hdr = ("Authorization", "Bearer secret-lead-token-xyz");
+    let ok = c.request("POST", &[base[0], base[1], lead_hdr], init);
+    assert_eq!(ok.status, 200);
+    let sid = ok.header("Mcp-Session-Id").expect("session id").to_owned();
+
+    let call_body = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"auth_info","arguments":{}}}"#;
+    let called = c.request("POST", &[base[0], base[1], lead_hdr, ("Mcp-Session-Id", &sid)], call_body);
+    assert_eq!(called.status, 200);
+    let text = called.json().get("result").unwrap().get("content").unwrap().as_array().unwrap()[0].get("text").unwrap().as_str().unwrap().to_owned();
+    let info = Json::parse(&text).unwrap();
+    assert_eq!(info.get("token_id").and_then(Json::as_str), Some("tok-lead-1"));
+    assert_eq!(info.get("granted_role").and_then(Json::as_str), Some("lead"));
+    assert_eq!(info.get("bound_name").and_then(Json::as_str), Some("lee"));
+
+    // 4. Different valid token cannot hijack the lead's session via POST or DELETE -> 403.
+    let agent_hdr = ("Authorization", "Bearer secret-agent-token-abc");
+    let hijack_post = c.request("POST", &[base[0], base[1], agent_hdr, ("Mcp-Session-Id", &sid)], call_body);
+    assert_eq!(hijack_post.status, 403);
+    let hijack_del = c.request("DELETE", &[agent_hdr, ("Mcp-Session-Id", &sid)], b"");
+    assert_eq!(hijack_del.status, 403);
+
+    // 5. Same lead token can DELETE its own session -> 200.
+    let closed = c.request("DELETE", &[lead_hdr, ("Mcp-Session-Id", &sid)], b"");
+    assert_eq!(closed.status, 200);
+
     server.shutdown();
 }

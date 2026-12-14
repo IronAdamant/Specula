@@ -313,6 +313,8 @@ mod tests {
             ("crates/specula/src/project_engine.rs", "brief.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "half-written.md", "a note in a test's own project"),
             ("crates/specula/src/project_engine.rs", "readme.md", "a path no mount holds, asked for in a test"),
+            ("crates/specula/src/memory_tools.rs", "brief.md", "a note in a test's own project"),
+            ("crates/specula/src/memory_tools.rs", "how.md", "a note in a test's own project"),
             ("crates/specula-anim/examples/filmstrip.rs", "docs/fidelity/sepulcra_anim_filmstrip.png", "a picture the example writes"),
             ("crates/specula-model/examples/preview.rs", "docs/fidelity/sepulcra_t1_contact.png", "a picture the example writes"),
             ("crates/specula-model/src/homo.rs", "FABRICA.md", "a word the note to a caller must carry, held by a test; no file is read by it"),

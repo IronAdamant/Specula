@@ -245,19 +245,25 @@ pub struct ProjectFile {
     /// 1 when created or first imported, +1 per change (undo included).
     pub version: u64,
     pub modified_by: Arc<str>,
+    /// Engine-verified authority of the writer that produced this version (`ROADMAP.md:1621-1622`).
+    pub modified_authority: crate::authority::WriterAuthority,
 }
 
 impl ProjectFile {
     pub fn new(kind: FileKind, text: Arc<str>, version: u64, by: Arc<str>) -> ProjectFile {
-        ProjectFile { kind, hash: text_hash(&text), text, version, modified_by: by }
+        Self::with_authority(kind, text, version, by, crate::authority::WriterAuthority::Unverified)
     }
 
-    /// [`ProjectFile::new`] with the text's hash as its read worked it out ([`Stamp::hash`] is
-    /// [`text_hash`] of the very text read): a mount's landing hashes nothing again on the
-    /// engine thread.
-    fn read(kind: FileKind, text: Arc<str>, stamp: &Stamp, version: u64, by: Arc<str>) -> ProjectFile {
+    pub fn with_authority(kind: FileKind, text: Arc<str>, version: u64, by: Arc<str>, authority: crate::authority::WriterAuthority) -> ProjectFile {
+        ProjectFile { kind, hash: text_hash(&text), text, version, modified_by: by, modified_authority: authority }
+    }
+
+    /// [`ProjectFile::with_authority`] with the text's hash as its read worked it out
+    /// ([`Stamp::hash`] is [`text_hash`] of the very text read): a mount's landing hashes nothing
+    /// again on the engine thread.
+    fn read(kind: FileKind, text: Arc<str>, stamp: &Stamp, version: u64, by: Arc<str>, authority: crate::authority::WriterAuthority) -> ProjectFile {
         debug_assert_eq!(stamp.hash, text_hash(&text), "a read's stamp holds its text's hash");
-        ProjectFile { kind, hash: stamp.hash, text, version, modified_by: by }
+        ProjectFile { kind, hash: stamp.hash, text, version, modified_by: by, modified_authority: authority }
     }
 }
 
@@ -2003,7 +2009,11 @@ impl Disk {
                     self.held.remove(&path);
                     let version = floor(&path) + 1;
                     // (A mount's files were hashed where they were read, on its worker.)
-                    let file = if ask_disk { ProjectFile::new(kind, text, version, Arc::from(DISK_AGENT)) } else { ProjectFile::read(kind, text, &stamp, version, Arc::from(DISK_AGENT)) };
+                    let file = if ask_disk {
+                        ProjectFile::with_authority(kind, text, version, Arc::from(DISK_AGENT), crate::authority::WriterAuthority::Disk)
+                    } else {
+                        ProjectFile::read(kind, text, &stamp, version, Arc::from(DISK_AGENT), crate::authority::WriterAuthority::Disk)
+                    };
                     out.puts.push((path.clone(), Some(file), cur.is_none()));
                     out.stamps.push((path, Some(stamp)));
                 }

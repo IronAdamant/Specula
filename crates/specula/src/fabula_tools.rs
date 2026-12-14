@@ -89,7 +89,8 @@ fn files_of(tools: &Tools, session: &SessionInfo, kind: FileKind, max: usize) ->
     if out.is_error {
         return Err(out);
     }
-    rx.recv_timeout(DEFERRED_WAIT).map_err(|_| tool_err("no_answer", "the engine did not return the project file snapshot; nothing was changed"))
+    let files = rx.recv_timeout(DEFERRED_WAIT).map_err(|_| tool_err("no_answer", "the engine did not return the project file snapshot; nothing was changed"))?;
+    Ok(files.into_iter().map(|(p, v, t, _, _)| (p, v, t)).collect())
 }
 
 /// Dispatches `story_check`, `voice_status`, `music_set_check`, and `music_set_play` on the caller
@@ -1375,7 +1376,7 @@ mod tests {
     }
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "tester".into(), client_version: "1".into(), protocol_version: "2025-11-25".into() }
+        SessionInfo { id: id.into(), client_name: "tester".into(), client_version: "1".into(), protocol_version: "2025-11-25".into(), ..Default::default() }
     }
 
     fn manual_audio() -> Arc<AudioService> {

@@ -1231,7 +1231,7 @@ pub(crate) mod tests {
     const CAROL: Writer = Writer { name: "carol", session: Some("cccccc33"), via: None };
 
     pub(crate) fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     pub(crate) fn engine(test: &str) -> Option<crate::Engine> {

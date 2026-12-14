@@ -725,7 +725,7 @@ mod tests {
     use super::*;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn answer(out: ToolOutput) -> Json {

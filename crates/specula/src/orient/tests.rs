@@ -5,7 +5,7 @@ use specula_protocol::{Content, SessionInfo, ToolHandler, ToolOutput};
 use std::sync::mpsc;
 
 fn session(id: &str) -> SessionInfo {
-    SessionInfo { id: id.into(), client_name: "test".into(), client_version: "0".into(), protocol_version: "2025-11-25".into() }
+    SessionInfo { id: id.into(), client_name: "test".into(), client_version: "0".into(), protocol_version: "2025-11-25".into(), ..Default::default() }
 }
 
 fn facts(project: bool, list: &[(String, FileKind)]) -> Facts {

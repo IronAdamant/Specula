@@ -88,6 +88,8 @@ pub struct Swarm {
     pub review: crate::review::Review,
     /// The authority roles the operator granted, and who holds them (see [`crate::authority`]).
     pub grants: crate::authority::Grants,
+    /// Verified protocol token authority per open session before `agent_hello` (`P9-B`).
+    session_auth: BTreeMap<String, crate::authority::Authority>,
     /// Agent name → refused writes by error code, for roll-ups (at most [`MAX_AGENTS`] names).
     refused: BTreeMap<String, BTreeMap<&'static str, u64>>,
     /// Prune the world's removed-entity versions once there are more than this (twice what the
@@ -223,9 +225,32 @@ impl Swarm {
         self.dispatch = paused.0;
     }
 
+    /// Synchronizes protocol-verified [`specula_protocol::SessionAuth`] for `session` so a
+    /// token-authenticated session carries its verified authority even before `agent_hello`.
+    /// Under `LoopbackOpen` (`granted_role: None`), this is a no-op.
+    pub(crate) fn sync_session_auth(&mut self, session: &SessionInfo) {
+        match crate::authority::auth_grant(&session.auth) {
+            Some(a) => {
+                self.session_auth.insert(session.id.clone(), a);
+                if !self.agents.contains_key(&session.id) {
+                    self.grants.set_token_grant(&session.id, Some(a));
+                }
+            }
+            None => {
+                self.session_auth.remove(&session.id);
+            }
+        }
+    }
+
     /// The authority of the identity `key` (its session's, when one is open; else none).
     pub(crate) fn authority_of_key(&self, key: &str) -> crate::authority::Authority {
-        self.agents.values().filter(|a| a.key == key).map(|a| a.authority).max().unwrap_or_default()
+        self.agents
+            .values()
+            .filter(|a| a.key == key)
+            .map(|a| a.authority)
+            .max()
+            .or_else(|| self.session_auth.get(key).copied())
+            .unwrap_or_default()
     }
 
     /// Whether the identity `key` may load native module code ([`crate::authority::may_load_native`]):
@@ -237,7 +262,10 @@ impl Swarm {
     /// The session's authority as the operator's grants alone give it (read through
     /// [`crate::authority::trusted`]): a lead nobody granted would be a plain agent here.
     pub(crate) fn trusted_authority_of(&self, session_id: &str) -> crate::authority::Authority {
-        self.agents.get(session_id).map_or(crate::authority::Authority::Agent, |a| crate::authority::trust(a.authority, self.grants.granted_key(&a.key)))
+        match self.agents.get(session_id) {
+            Some(a) => crate::authority::trust(a.authority, self.grants.granted_key(&a.key)),
+            None => self.session_auth.get(session_id).copied().unwrap_or(crate::authority::Authority::Agent),
+        }
     }
 
     /// Whether the identity `key` holds the operator's lead (or owner) grant, whatever role its
@@ -258,7 +286,10 @@ impl Swarm {
 
     /// What the session may do (read through [`crate::authority::authority`]).
     pub(crate) fn authority_of(&self, session_id: &str) -> crate::authority::Authority {
-        self.agents.get(session_id).map_or(crate::authority::Authority::Agent, |a| a.authority)
+        match self.agents.get(session_id) {
+            Some(a) => a.authority,
+            None => self.session_auth.get(session_id).copied().unwrap_or(crate::authority::Authority::Agent),
+        }
     }
 
     /// Whether the session said agent_hello.
@@ -318,7 +349,10 @@ impl Swarm {
         // Compared as they look (`authority::skeleton`): `Physics` or `DISK` is the writer's
         // name, and a role word is the role's unless the operator granted that name.
         let sk = crate::authority::skeleton(&name);
-        let reserved = self.reserved.iter().any(|r| crate::authority::skeleton(r) == sk) || sk.starts_with(MODULE_PREFIX) || crate::authority::reserved_writer(&name) || self.grants.role_word(&name);
+        let reserved = self.reserved.iter().any(|r| crate::authority::skeleton(r) == sk)
+            || sk.starts_with(MODULE_PREFIX)
+            || crate::authority::reserved_writer(&name)
+            || self.grants.role_word_with_auth(&name, &session.auth);
         if reserved {
             return Err(crate::authority::refusal(
                 crate::authority::Site::HelloReservedName,
@@ -376,7 +410,7 @@ impl Swarm {
             // unnamed session was already keyed by); a resume carries the key to later sessions.
             _ => (session.id.clone(), random_hex()),
         };
-        let authority = self.grants.admit(&name, &key, &role)?;
+        let authority = self.grants.admit_with_auth(&name, &key, &role, &session.auth)?;
         let reply = Json::obj([
             ("agent", Json::from(name.as_str())),
             ("role", Json::from(role.as_str())),
@@ -416,7 +450,8 @@ impl Swarm {
             )
             .with("name", current.as_str()));
         }
-        let authority = self.grants.admit(&name, &self.agents[&old_sid].key.clone(), &role)?;
+        let old_key = self.agents[&old_sid].key.clone();
+        let authority = self.grants.admit_with_auth(&name, &old_key, &role, &session.auth)?;
         let mut agent = self.agents.remove(&old_sid).expect("found above");
         agent.role = role;
         agent.authority = authority;
@@ -771,7 +806,7 @@ mod tests {
     use crate::world::{EntityKey, Recording, Shape, SpawnSpec, UpdateSpec};
 
     fn session(id: &str, client: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: client.into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: client.into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn world() -> World {

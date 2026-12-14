@@ -624,7 +624,7 @@ fn a_prop_may_not_turn_fire_on_another_agents_claimed_thing_below() {
     set(&mut e, ann, Json::Bool(false)).expect("taking it away");
     // A lead's is (as for an elements.json write).
     e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
-    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
     e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
     set(&mut e, Writer::new("lea", Some("lea001")), wood()).expect("a lead may");
 }
@@ -699,7 +699,7 @@ fn fire_journals_each_thing_by_its_own_holder_and_promises_only_undos_that_hold(
     assert_eq!(err.code, "parent_gone", "{}", err.message);
     assert!(e.world.get(nest).is_none(), "nothing came back");
     e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
-    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+    let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
     e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
     undo(&mut e, Writer::new("lea", Some("lea001")), anns.0).map_err(|x| x.to_json().to_string()).expect("the lead brings /t0 back");
     let u = undo(&mut e, bob, bobs.0).map_err(|x| x.to_json().to_string()).expect("bob's undo");

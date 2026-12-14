@@ -635,7 +635,14 @@ impl Engine {
             ProjectCall::OfKind { kind, max, reply } => {
                 // The store, as it is now (the watcher imports outside edits within a second):
                 // a filter over at most MAX_FILES entries, sharing the texts.
-                let files: Vec<(String, u64, Arc<str>)> = self.world.files().iter().filter(|(_, f)| f.kind == kind).take(max).map(|(p, f)| (p.clone(), f.version, Arc::clone(&f.text))).collect();
+                let files: Vec<crate::project_tools::KindFile> = self
+                    .world
+                    .files()
+                    .iter()
+                    .filter(|(_, f)| f.kind == kind)
+                    .take(max)
+                    .map(|(p, f)| (p.clone(), f.version, Arc::clone(&f.text), Arc::clone(&f.modified_by), f.modified_authority))
+                    .collect();
                 let _ = reply.send(files);
                 ToolOutput::text("{}")
             }
@@ -804,7 +811,8 @@ impl Engine {
     /// The commit itself: `Ok((journal entry, backup))`, or why not.
     #[allow(clippy::too_many_arguments)]
     fn project_commit_now(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> Result<(Option<u64>, Option<String>), Committed> {
-        let (new, backup) = self.project_prepare(path, base, file, replace_unreadable, by)?;
+        let authority = crate::authority::WriterAuthority::of_writer(&self.swarm, w);
+        let (new, backup) = self.project_prepare(path, base, file, replace_unreadable, by, authority)?;
         let tick = self.clock.tick();
         match self.world.commit(&mut self.swarm, tick, w, crate::journal::Kind::File, rule, |wd| file_commit(wd, path, new, also, by)) {
             Err(e) => Err(Committed::Refused(e)),
@@ -819,9 +827,10 @@ impl Engine {
         // Two spellings of one file in one commit (one file on Windows and macOS): refused, as
         // a batch of the taste tools' is.
         check_batch(&files.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), crate::write_policy::Rule::Project, &[]).map_err(Committed::Refused)?;
+        let authority = crate::authority::WriterAuthority::of_writer(&self.swarm, w);
         let mut puts = Vec::with_capacity(files.len());
         for (path, base, file) in files {
-            let (new, _) = self.project_prepare(&path, base, Some(file), false, by)?;
+            let (new, _) = self.project_prepare(&path, base, Some(file), false, by, authority)?;
             puts.push((path, new));
         }
         // Each file was checked against the store as it is; together they must fit too (the
@@ -850,7 +859,7 @@ impl Engine {
 
     /// Everything a project commit checks before it commits: the file `path` becomes (`None`:
     /// deleted) and where a replaced unreadable file's bytes went, or why not.
-    fn project_prepare(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, by: &str) -> Result<(Option<ProjectFile>, Option<String>), Committed> {
+    fn project_prepare(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, by: &str, authority: crate::authority::WriterAuthority) -> Result<(Option<ProjectFile>, Option<String>), Committed> {
         if let Some(e) = self.project_case_clash(path) {
             return Err(Committed::Refused(e));
         }
@@ -928,7 +937,7 @@ impl Engine {
                     }
                 }
                 // Versions never repeat at a path, even across a delete (no ABA for expect_version).
-                Some(ProjectFile::new(kind, text, self.world.file_version_floor(path).max(base.0) + 1, Arc::from(by)))
+                Some(ProjectFile::with_authority(kind, text, self.world.file_version_floor(path).max(base.0) + 1, Arc::from(by), authority))
             }
             None if cur.is_none() => return Err(Committed::Refused(WorldError::new("not_found", format!("there is no project file {path}")).with("path", path))),
             None => None,
@@ -974,7 +983,8 @@ impl Engine {
                 return Err(WorldError::new("invalid_file", format!("{path}: {} ({}); nothing was changed", p.message, p.code)).with("path", path.as_str()).with("problem", p.to_json()));
             }
             let base = snap.current.as_ref().map_or((0, 0), |f| (f.version, f.hash));
-            let new = match self.project_prepare(&path, base, Some((kind, Arc::from(text))), false, by) {
+            let authority = crate::authority::WriterAuthority::of_writer(&self.swarm, w);
+            let new = match self.project_prepare(&path, base, Some((kind, Arc::from(text))), false, by, authority) {
                 Ok((new, _)) => new,
                 Err(Committed::Refused(e)) => return Err(e),
                 Err(Committed::Changed | Committed::Done(_)) => return Err(WorldError::new("busy", format!("{path} changed while it was being written; nothing was changed (try again)")).with("path", path.as_str())),
@@ -1547,7 +1557,8 @@ impl Engine {
                         out.skipped.push((path, "the fixed file would pass 1 MiB".into()));
                         continue;
                     }
-                    let next = ProjectFile::new(f.kind, Arc::from(text), self.world.file_version_floor(&path) + 1, Arc::from(by));
+                    let authority = crate::authority::WriterAuthority::of_writer(&self.swarm, w);
+                    let next = ProjectFile::with_authority(f.kind, Arc::from(text), self.world.file_version_floor(&path) + 1, Arc::from(by), authority);
                     puts.push((path, next));
                 }
                 Some(f) => out.skipped.push((path, format!("changed during the build (now version {} by {}): its fixes belong to the old text", f.version, f.modified_by))),
@@ -2338,7 +2349,7 @@ mod tests {
     use std::sync::Arc;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn file(text: &str, version: u64, by: &str) -> Option<ProjectFile> {
@@ -2766,7 +2777,7 @@ mod elements_commit_tests {
             Ok(Committed::Refused(err)) => assert_eq!((err.code, err.detail("owner").and_then(Json::as_str)), ("job_busy", Some("mallory")), "{}", err.message),
             _ => panic!("eve's write is refused while mallory's check runs"),
         }
-        let session = |id: &str| specula_protocol::SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = |id: &str| specula_protocol::SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let said = |o: &ToolOutput| o.content.iter().find_map(|c| match c {
             specula_protocol::Content::Text(t) => Some(t.clone()),
             _ => None,
@@ -2830,7 +2841,7 @@ mod elements_commit_tests {
         let spec = crate::claims::ClaimSpec { scope: crate::claims::Scope::region(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 5.0, 5.0)).unwrap(), lease: crate::claims::DEFAULT_LEASE, note: String::new() };
         e.swarm.claims.take(&e.world, "bob", "bob", spec, Instant::now()).unwrap();
         e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
-        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
         let queued = e.steps_queued();
         let rx = commit(&mut e, Writer::new("lea", Some("lea001")));
@@ -2923,7 +2934,7 @@ mod elements_commit_tests {
         assert!(e.world.files().contains_key(crate::elementa::FILE), "elements.json still present after restarted refusal");
         // A lead may still delete elements.json without being held by the check.
         e.swarm.grants.grant("lea", crate::authority::Authority::Lead).unwrap();
-        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = specula_protocol::SessionInfo { id: "lea001".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         e.swarm.hello(&s, "lea".into(), crate::authority::ROLE_LEAD.into(), None, std::slice::from_ref(&s)).unwrap();
         let queued = e.steps_queued();
         let rx = delete(&mut e, Writer::new("lea", Some("lea001")));
@@ -3305,7 +3316,7 @@ mod mount_tests {
         put(&root, "assets/ui/hud.json", "{}");
         let request = |command: crate::tools::Command| {
             let (reply, rx) = crate::jobs::channel();
-            let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+            let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
             let deadline = std::time::Instant::now() + Duration::from_secs(60);
             (crate::tools::Request { session, call: 0, command, reply, deadline, trace: specula_core::trace::Ctx::current(), via: None }, rx)
         };
@@ -3379,7 +3390,7 @@ mod mount_tests {
         assert_eq!(progress(&e), Some((2, 9)), "the read's return took its first slice only");
         let found = |e: &Engine| e.world.files().keys().filter(|p| p.starts_with("assets/ui/s")).count();
         let (reply, _rx) = crate::jobs::channel();
-        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let reload = crate::tools::Request { session, call: 0, command: crate::tools::Command::ModelReload, reply, deadline: std::time::Instant::now() + Duration::from_secs(60), trace: specula_core::trace::Ctx::current(), via: None };
         assert!(e.store_hold(reload).is_none(), "a call to the store is held while the mount lands");
         e.project_landing_pump();
@@ -3574,14 +3585,14 @@ mod mount_tests {
     }
 
     fn server() -> specula_protocol::Server {
-        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None };
+        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None, authenticator: None };
         specula_protocol::Server::start(config, std::sync::Arc::new(NoTools)).expect("a loopback server")
     }
 
     /// An agent's call as the engine receives it, from session `who`, and where its answer goes.
     fn request(command: crate::tools::Command, who: &str, within: Duration) -> (crate::tools::Request, Receiver<ToolOutput>) {
         let (reply, rx) = crate::jobs::channel();
-        let session = specula_protocol::SessionInfo { id: who.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = specula_protocol::SessionInfo { id: who.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         (crate::tools::Request { session, call: 0, command, reply, deadline: std::time::Instant::now() + within, trace: specula_core::trace::Ctx::current(), via: None }, rx)
     }
 
@@ -3614,7 +3625,7 @@ mod mount_tests {
         assert!(!asked(&mut e, &dir, "ann", false).is_error);
         let path = format!("{NAME}/src/lib.rs");
         // ann, as her session names her and keys her (an undo is the caller's own).
-        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = specula_protocol::SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let (name, key) = (e.swarm.agent_name(&session), e.swarm.key(&session));
         e.project_put(&path, |_| Ok("// B\n".into()), Writer::new(&name, Some(&key)), &name, crate::write_policy::Rule::Project).expect("ann's write");
         synced(&mut e);

@@ -126,7 +126,8 @@ fn files_of(tools: &Tools, session: &SessionInfo, kind: FileKind, max: usize) ->
     if out.is_error {
         return Err(out);
     }
-    rx.recv_timeout(DEFERRED_WAIT).map_err(|_| err("no_answer", "the engine didn't lend the project's files; nothing was changed"))
+    let files = rx.recv_timeout(DEFERRED_WAIT).map_err(|_| err("no_answer", "the engine didn't lend the project's files; nothing was changed"))?;
+    Ok(files.into_iter().map(|(p, v, t, _, _)| (p, v, t)).collect())
 }
 
 impl Tables {
@@ -1275,7 +1276,7 @@ mod tests {
     use super::*;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     const DE: &str = r#"{"format": "specula.strings.v1", "locale": "de", "strings": {"a": {"text": "A", "status": "reviewed"}, "b": "B"}}"#;

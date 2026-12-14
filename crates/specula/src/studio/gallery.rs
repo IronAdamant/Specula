@@ -345,7 +345,7 @@ pub(crate) const WORKER_SESSION: &str = "gallery-worker";
 
 /// The gallery worker's session (studio admission and round-robin).
 pub(crate) fn worker_session() -> SessionInfo {
-    SessionInfo { id: WORKER_SESSION.into(), client_name: "specula".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new() }
+    SessionInfo { id: WORKER_SESSION.into(), client_name: "specula".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new(), ..Default::default() }
 }
 
 /// The sheet's file name for a round.

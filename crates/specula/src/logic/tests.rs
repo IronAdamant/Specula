@@ -481,7 +481,7 @@ fn claims_guard_module_loads_unloads_and_hooks() {
     use crate::journal::Writer;
     use crate::swarm::Swarm;
     use specula_protocol::{Content, SessionInfo, ToolOutput};
-    let session = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() };
+    let session = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
     let (so, si) = (session("owner0001"), session("intrud002"));
     let live = vec![so.clone(), si.clone()];
     let mut swarm = Swarm::default();
@@ -787,7 +787,7 @@ fn only_the_owner_or_a_granted_lead_loads_native_code() {
     use crate::journal::Writer;
     use crate::swarm::Swarm;
     use specula_protocol::{Content, SessionInfo, ToolOutput};
-    let session = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() };
+    let session = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
     let text = |o: &ToolOutput| match &o.content[0] {
         Content::Text(t) => t.clone(),
         _ => String::new(),

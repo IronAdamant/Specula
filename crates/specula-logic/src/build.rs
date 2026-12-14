@@ -339,7 +339,15 @@ pub fn vet(req: &BuildRequest) -> Result<(), (&'static str, String)> {
         .arg(dir.join("Cargo.toml"))
         .current_dir(&dir)
         .stdin(Stdio::null())
-        .output();
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|child| {
+            let _job = specula_sys::job::JobObject::new(specula_sys::job::JobLimits::kill_on_close())
+                .ok()
+                .filter(|j| j.assign_child(&child).is_ok());
+            child.wait_with_output()
+        });
     let out = match out {
         Ok(o) => o,
         Err(e) => {
@@ -693,6 +701,7 @@ pub fn cargo_command() -> Command {
             cmd.env("RUSTC", rustc);
         }
     }
+    specula_sys::job::prepare_command(&mut cmd);
     cmd
 }
 
@@ -944,6 +953,9 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
             return report;
         }
     };
+    let job = specula_sys::job::JobObject::new(specula_sys::job::JobLimits::kill_on_close())
+        .ok()
+        .filter(|j| j.assign_child(&child).is_ok());
     // Both pipes drain on their own threads, so neither can fill up and stall Cargo.
     let stdout = child.stdout.take().expect("piped");
     let stderr = child.stderr.take().expect("piped");
@@ -958,6 +970,9 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
         match child.try_wait() {
             Ok(Some(s)) => break Some(s),
             Ok(None) if Instant::now() >= deadline => {
+                if let Some(ref j) = job {
+                    let _ = j.terminate(1);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -966,6 +981,9 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
             Err(_) => break None,
         }
     };
+    // Close the job before joining pipe readers so any orphaned rustc/linker grandchild is killed
+    // and cannot hold stdout/stderr open.
+    drop(job);
     let lines = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
     let mut errors = Vec::new();
