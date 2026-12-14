@@ -94,7 +94,7 @@ pub fn frames_path(png: &str) -> String {
 
 /// The frame data's suffix ([`frames_path`]); the file kind `sprite_sheet` is a file of this
 /// name directly in a folder named `sprites` under assets/.
-pub const FRAMES_SUFFIX: &str = ".sheet.json";
+pub const FRAMES_SUFFIX: &str = crate::project::SPRITE_SHEET_SUFFIX;
 
 /// Where a bake's atlas may go, said the same way by the schema, the parser and the refusals:
 /// the one rule ([`sprite_path_ok`]), which is the project's file kinds' (`project::kind_for`).

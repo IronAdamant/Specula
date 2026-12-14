@@ -674,6 +674,11 @@ pub const RECIPE_DEPTH: usize = 8;
 /// `music_sets`, `story`, `anims`, `timelines` or `strings` is of that folder's kind, wherever
 /// that folder is (`reputation.json` and `rpg.json` at the assets root are `Reputation` and
 /// `Rpg`, and `voices/<pack>/pack.json` is `VoicePack`); any other `.json` below a folder named
+/// Suffix of baked sprite-sheet frame-data JSON files mirrored under `sprites/` (`sprite_bake`).
+/// Kept in `project` (not gated behind `feature = "agent"`) so `project::kind_for` and
+/// `sprite_bake::FRAMES_SUFFIX` always share one single source of truth.
+pub const SPRITE_SHEET_SUFFIX: &str = ".sheet.json";
+
 /// `models` or `recipes` is a recipe, down to [`RECIPE_DEPTH`] folders (the nearest such folder
 /// counts; `models/exports`, where `model_export` writes, holds no recipes).
 pub fn kind_for(mount: MountKind, rel: &str) -> Option<FileKind> {
@@ -745,7 +750,7 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                 "strings" => Some(FileKind::Strings),
                 // A baked sheet's frame data only (`sprite_bake`): any other JSON in a sprites
                 // folder (a hand-made sheet's own) is the project's to keep as it is, unread.
-                "sprites" if name.ends_with(".frames.json") => Some(FileKind::SpriteSheet),
+                "sprites" if name.ends_with(SPRITE_SHEET_SUFFIX) => Some(FileKind::SpriteSheet),
                 // A project's own effects, flat at the assets root (`effects/<name>.json`).
                 "effects" if segments.len() == 2 => Some(FileKind::Effectus),
                 // A new project keeps its models in `models/` (scaffold.rs, notes/models.md) and
