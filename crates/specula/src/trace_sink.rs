@@ -768,7 +768,7 @@ mod tests {
     use super::*;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "client".into(), client_version: "0".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "client".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     #[test]

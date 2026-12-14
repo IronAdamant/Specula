@@ -58,6 +58,9 @@ const PRUNE_LOG: usize = 32;
 const MAX_TOLD: usize = 1024;
 /// A scratch folder's marker file (its lease and when it ends).
 pub const LEASE_MARKER: &str = ".specula-lease";
+/// A module build folder's marker file (touched on every build so age-based pruning knows when
+/// a target was last used, including across engine processes).
+pub const MODULE_USED_MARKER: &str = ".specula-used";
 /// Where a hosted game writes its recordings, under the engine's working directory (Sepulcra's
 /// `play_record`): the `recordings` category, with playtest replays.
 pub const RECORDINGS_DIR: &str = "recordings";
@@ -125,7 +128,7 @@ impl Category {
 
     /// Whether the engine may delete what it wrote here when over budget.
     pub fn prunable(self) -> bool {
-        matches!(self, Category::Captures | Category::Content | Category::Scratch)
+        matches!(self, Category::Captures | Category::Content | Category::Modules | Category::Scratch)
     }
 
     /// What an agent can do about this category's bytes.
@@ -134,7 +137,7 @@ impl Category {
             Category::Captures => "disk_prune removes the oldest captures (never ones a review names)",
             Category::Cache => "the pipeline cache is rebuilt when missing: delete the cache folder's files by hand if it must go (never pruned)",
             Category::Content => "disk_prune removes content no file or kept journal entry needs",
-            Category::Modules => "logic_build drops a module's stale artefacts; delete a module's target under the cache's modules folder when it is no longer built",
+            Category::Modules => "logic_build drops a module's stale artefacts; disk_prune removes the oldest unused module build folders under the operator cache (never active or loaded modules)",
             Category::Scratch => "lease_release {delete: true} removes your scratch folders; expired ones go after their grace period",
             Category::Saves => "save_delete removes save games you no longer need (never pruned)",
             Category::Worlds => "world folders are never pruned: delete worlds you no longer need by hand",
@@ -170,6 +173,9 @@ pub struct DiskConfig {
     /// `capture_min_age_s`: captures younger than this are never pruned (default 5 minutes: an
     /// agent is still looking at them, or about to name them in a review).
     pub capture_min_age_s: u64,
+    /// `module_min_age_s`: module build folders used more recently than this are never pruned
+    /// (default 5 minutes: another engine process or build may still be using them).
+    pub module_min_age_s: u64,
 }
 
 impl Default for DiskConfig {
@@ -181,6 +187,7 @@ impl Default for DiskConfig {
             caps_mb: [(Category::Captures, 4 * 1024), (Category::Cache, 1024), (Category::Content, 2 * 1024), (Category::Modules, 8 * 1024), (Category::Scratch, 8 * 1024)].into(),
             scratch_grace_s: 3600,
             capture_min_age_s: 300,
+            module_min_age_s: 300,
         }
     }
 }
@@ -196,13 +203,14 @@ impl DiskConfig {
                 "warn_percent" => cfg.warn_percent = x.as_u64().filter(|n| (50..=99).contains(n)).ok_or("[disk] warn_percent must be 50..99")?,
                 "scratch_grace_s" => cfg.scratch_grace_s = x.as_u64().filter(|n| *n <= 7 * 86_400).ok_or("[disk] scratch_grace_s must be 0..604800 seconds")?,
                 "capture_min_age_s" => cfg.capture_min_age_s = x.as_u64().filter(|n| *n <= 86_400).ok_or("[disk] capture_min_age_s must be 0..86400 seconds")?,
+                "module_min_age_s" => cfg.module_min_age_s = x.as_u64().filter(|n| *n <= 86_400).ok_or("[disk] module_min_age_s must be 0..86400 seconds")?,
                 other => match other.strip_suffix("_mb").and_then(Category::parse) {
                     Some(c) => {
                         cfg.caps_mb.insert(c, mb(k, x)?);
                     }
                     None => {
                         return Err(format!(
-                            "unknown key '{other}' in [disk] (known: total_mb, free_floor_mb, warn_percent, scratch_grace_s, capture_min_age_s, and a cap per category: {})",
+                            "unknown key '{other}' in [disk] (known: total_mb, free_floor_mb, warn_percent, scratch_grace_s, capture_min_age_s, module_min_age_s, and a cap per category: {})",
                             Category::ALL.map(|c| format!("{}_mb", c.name())).join(", ")
                         ))
                     }
@@ -315,6 +323,10 @@ struct State {
     unhelped_at: Option<u64>,
     /// Scratch folders whose lease is live in this engine (never removed, whatever their marker says).
     live_scratch: BTreeSet<PathBuf>,
+    /// Loaded module library or target paths in this engine (canonical; never pruned).
+    live_modules: BTreeSet<PathBuf>,
+    /// Module target folders currently being built or loaded (canonical, ref-counted; never pruned).
+    building_modules: BTreeMap<PathBuf, usize>,
     /// When an agent last pruned (`disk_prune`).
     last_agent_prune: Option<Instant>,
     /// This run's capture folder.
@@ -436,6 +448,21 @@ impl DiskBook {
     /// The scratch folders leased now in this engine (canonical): never removed.
     pub fn set_live_scratch(&self, dirs: BTreeSet<PathBuf>) {
         self.lock().live_scratch = dirs;
+    }
+
+    /// Loaded module library or target paths in this engine (canonical): never pruned.
+    /// Does no disk IO so engine-thread callers (`LogicHost`) may call it freely.
+    pub fn set_live_modules(&self, paths: BTreeSet<PathBuf>) {
+        self.lock().live_modules = paths;
+    }
+
+    /// Pins a module target folder while a build or load is in flight so background pruning
+    /// spares it until the returned [`ModuleTargetPin`] drops.
+    pub fn pin_module_target<'a>(&'a self, dir: &Path) -> ModuleTargetPin<'a> {
+        let dir = canonical(dir);
+        let mut st = self.lock();
+        *st.building_modules.entry(dir.clone()).or_insert(0) += 1;
+        ModuleTargetPin { book: self, dir }
     }
 
     /// Reads free space for `roots` whose reading is stale (or all, `force`), outside the book's
@@ -790,22 +817,24 @@ impl DiskBook {
         let cap_bytes: u64 = caps.iter().map(|c| c.3).sum();
         let pruners: Vec<Pruner> = self.lock().pruners.iter().filter(|(c, _)| *c == Category::Content).map(|(_, p)| Arc::clone(p)).collect();
         let content_bytes: u64 = pruners.iter().map(|p| p(u64::MAX, true).1).sum();
+        let mods = self.module_candidates();
+        let mod_bytes: u64 = mods.iter().map(|m| m.3.1).sum();
         let scratch = self.scratch_candidates();
         let scratch_bytes: u64 = scratch.iter().map(|(_, (_, b))| *b).sum();
-        let prunable = cap_bytes + content_bytes + scratch_bytes;
+        let prunable = cap_bytes + content_bytes + mod_bytes + scratch_bytes;
         let mut plan = {
             let mut st = self.lock();
             if !dry_run {
                 st.prune_wanted = false;
             }
-            st.prune_plan(prunable, &[(Category::Captures, cap_bytes), (Category::Content, content_bytes), (Category::Scratch, scratch_bytes)].into())
+            st.prune_plan(prunable, &[(Category::Captures, cap_bytes), (Category::Content, content_bytes), (Category::Modules, mod_bytes), (Category::Scratch, scratch_bytes)].into())
         };
         plan.need = plan.need.max(at_least.min(prunable));
         let mut by_category = Vec::new();
         let (mut files, mut bytes) = (0u64, 0u64);
         let mut items = Vec::new();
         let mut need = plan.need;
-        for cat in [Category::Captures, Category::Content, Category::Scratch] {
+        for cat in [Category::Captures, Category::Content, Category::Modules, Category::Scratch] {
             let want = need.max(plan.per_cat.get(&cat).copied().unwrap_or(0));
             // Expired scratch always goes (it is past its grace); the rest only when needed.
             if want == 0 && cat != Category::Scratch {
@@ -813,6 +842,7 @@ impl DiskBook {
             }
             let (n, b) = match cat {
                 Category::Captures => self.prune_captures(&caps, want, dry_run, &mut items),
+                Category::Modules => self.prune_modules(&mods, want, dry_run, &mut items),
                 Category::Scratch => self.prune_scratch(&scratch, dry_run, &mut items),
                 _ => pruners.iter().fold((0, 0), |(n, b), p| {
                     let (pn, pb) = p(want.saturating_sub(b), dry_run);
@@ -925,6 +955,88 @@ impl DiskBook {
             let size = tree_size(&d);
             (d, size)
         }).collect()
+    }
+
+    /// Unused module target folders directly under `Category::Modules` roots, oldest-used first:
+    /// `(last_used, dir, root, (files, bytes))`. Only real folders (never links) carrying a
+    /// regular [`MODULE_USED_MARKER`] or matching `<name>-<8hex>` with Cargo target artefacts;
+    /// spares any folder active/loaded/pinned in this engine or used within `module_min_age_s`.
+    fn module_candidates(&self) -> Vec<(SystemTime, PathBuf, PathBuf, (u64, u64))> {
+        let (roots, skip, active, min_age) = {
+            let st = self.lock();
+            let mut active: Vec<PathBuf> = st.live_modules.iter().cloned().collect();
+            active.extend(st.building_modules.keys().cloned());
+            (
+                st.roots.get(&Category::Modules).cloned().unwrap_or_default(),
+                st.other_roots(Category::Modules),
+                active,
+                Duration::from_secs(st.config.module_min_age_s),
+            )
+        };
+        let young = SystemTime::now().checked_sub(min_age).unwrap_or(UNIX_EPOCH);
+        let mut cands = Vec::new();
+        for root in &roots {
+            let Ok(entries) = std::fs::read_dir(root) else { continue };
+            for e in entries.flatten().take(10_000) {
+                let dir = root.join(e.file_name());
+                let Ok(m) = std::fs::symlink_metadata(&dir) else { continue };
+                if !m.is_dir() || is_link(&m) || skip.contains(&dir) {
+                    continue;
+                }
+                if active.iter().any(|a| *a == dir || a.starts_with(&dir)) {
+                    continue;
+                }
+                let Some(last_used) = module_target_last_used(&dir, &e.file_name().to_string_lossy()) else {
+                    continue;
+                };
+                if !min_age.is_zero() && last_used >= young {
+                    continue;
+                }
+                let size = tree_size(&dir);
+                cands.push((last_used, dir, root.clone(), size));
+            }
+        }
+        cands.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        cands
+    }
+
+    fn prune_modules(&self, cands: &[(SystemTime, PathBuf, PathBuf, (u64, u64))], want: u64, dry_run: bool, items: &mut Vec<Json>) -> (u64, u64) {
+        let min_age = Duration::from_secs(self.lock().config.module_min_age_s);
+        let (mut n, mut b) = (0u64, 0u64);
+        for (_, dir, root, size) in cands {
+            if b >= want {
+                break;
+            }
+            // Re-check under the lock right before removing in case a build or load began.
+            if self.lock().module_dir_active(dir) {
+                continue;
+            }
+            if !dry_run && !min_age.is_zero() {
+                if let Ok(mm) = std::fs::symlink_metadata(dir.join(MODULE_USED_MARKER)) {
+                    if mm.is_file() && !is_link(&mm) && mm.modified().is_ok_and(|mt| mt >= SystemTime::now().checked_sub(min_age).unwrap_or(UNIX_EPOCH)) {
+                        continue;
+                    }
+                }
+            }
+            let removed = if dry_run {
+                *size
+            } else {
+                match remove_tree_inside(root, dir) {
+                    Ok(sz) => sz,
+                    Err(_) => continue,
+                }
+            };
+            if items.len() < 20 {
+                items.push(Json::obj([
+                    ("path", Json::from(dir.display().to_string())),
+                    ("kb", Json::from(removed.1 / 1024)),
+                    ("why", Json::from("unused module build folder")),
+                ]));
+            }
+            n += removed.0.max(1);
+            b += removed.1;
+        }
+        (n, b)
     }
 
     fn prune_captures(&self, cands: &[(SystemTime, PathBuf, PathBuf, u64)], want: u64, dry_run: bool, items: &mut Vec<Json>) -> (u64, u64) {
@@ -1242,7 +1354,7 @@ impl State {
             ("message", Json::from(crossed.iter().map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("; "))),
             ("crossed", Json::arr(keys.iter().map(|k| Json::from(k.as_str())))),
             ("biggest", biggest),
-            ("hint", Json::from("the engine prunes old captures, unreferenced cache entries and expired scratch when over budget; disk_status shows the details and disk_prune {dry_run: true} what would go")),
+            ("hint", Json::from("the engine prunes old captures, unreferenced cache entries, oldest unused module builds and expired scratch when over budget; disk_status shows the details and disk_prune {dry_run: true} what would go")),
         ]);
         self.warning = Some((self.warn_seq, text, keys));
     }
@@ -1280,7 +1392,7 @@ impl State {
                 ("floor_mb", Json::from(cfg.free_floor_mb)),
                 ("engine_use_mb", mb(self.total_used())),
                 ("what_to_delete", self.biggest()),
-                ("prune", Json::from("disk_prune frees what the engine may delete (old captures, unreferenced cache, expired scratch)")),
+                ("prune", Json::from("disk_prune frees what the engine may delete (old captures, unreferenced cache, unused module builds, expired scratch)")),
             ],
         }
     }
@@ -1329,6 +1441,70 @@ impl State {
         u.delta_files = 0;
         self.walk = Some(Walk { cat, stack: roots.into_iter().map(|r| (r, 0)).collect(), bytes: 0, files: 0, entries: 0, truncated: false });
     }
+
+    fn module_dir_active(&self, dir: &Path) -> bool {
+        self.building_modules.keys().any(|b| b == dir || b.starts_with(dir))
+            || self.live_modules.iter().any(|l| l == dir || l.starts_with(dir))
+    }
+}
+
+/// RAII pin protecting a module target folder from whole-folder pruning while a build or load
+/// runs against it ([`DiskBook::pin_module_target`]).
+pub struct ModuleTargetPin<'a> {
+    book: &'a DiskBook,
+    dir: PathBuf,
+}
+
+impl Drop for ModuleTargetPin<'_> {
+    fn drop(&mut self) {
+        let mut st = self.book.lock();
+        if let Some(count) = st.building_modules.get_mut(&self.dir) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                st.building_modules.remove(&self.dir);
+            }
+        }
+    }
+}
+
+/// Whether `name` matches `<module>-<8 hex>`, as `logic::tools::pick_target` names module target folders.
+fn is_module_target_name(name: &str) -> bool {
+    let Some((prefix, hash)) = name.rsplit_once('-') else { return false };
+    !prefix.is_empty() && hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// When a folder under a `Category::Modules` root was last used, if it is a Specula module build
+/// folder (either it holds a regular non-link [`MODULE_USED_MARKER`], or its name matches
+/// `<name>-<8hex>` and it holds Cargo target artefacts). Unrelated folders return `None` and are
+/// never pruned.
+fn module_target_last_used(dir: &Path, name: &str) -> Option<SystemTime> {
+    let marker = dir.join(MODULE_USED_MARKER);
+    if let Ok(mm) = std::fs::symlink_metadata(&marker) {
+        if mm.is_file() && !is_link(&mm) {
+            return mm.modified().ok();
+        }
+        return None;
+    }
+    if !is_module_target_name(name) {
+        return None;
+    }
+    let cargo_clues = ["CACHEDIR.TAG", ".rustc_info.json", "debug", "release"];
+    let mut newest: Option<SystemTime> = None;
+    let mut looks_like_target = false;
+    for clue in cargo_clues {
+        if let Ok(cm) = std::fs::symlink_metadata(dir.join(clue)) {
+            if !is_link(&cm) {
+                looks_like_target = true;
+                if let Ok(t) = cm.modified() {
+                    newest = Some(newest.map_or(t, |cur| cur.max(t)));
+                }
+            }
+        }
+    }
+    if !looks_like_target {
+        return None;
+    }
+    newest.or_else(|| std::fs::symlink_metadata(dir).ok().and_then(|m| m.modified().ok()))
 }
 
 fn logic_category(kind: specula_logic::disk::Kind) -> Category {
@@ -2075,6 +2251,70 @@ mod tests {
         assert!(base.join("keep.txt").exists());
         assert_eq!(parse_run_name("run-12-34"), Some((12, 34)));
         assert_eq!(parse_run_name("run-12-34x"), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ROADMAP.md:1615-1621: whole-folder age-pruning of operator module targets under cap
+    /// reclaims the oldest unused targets first while sparing loaded, in-flight (pinned),
+    /// fresh, unrelated, and symlink/junction folders.
+    #[test]
+    fn module_target_age_pruning_reclaims_oldest_dead_and_spares_active() {
+        let base = scratch("modprune");
+        let root = base.join("operator-builds");
+        std::fs::create_dir_all(&root).unwrap();
+        let make_target = |name: &str, age_s: u64, payload_kb: usize| {
+            let d = root.join(name);
+            std::fs::create_dir_all(d.join("debug")).unwrap();
+            std::fs::write(d.join("debug").join("mod.dll"), vec![0x5Au8; payload_kb << 10]).unwrap();
+            let marker = d.join(MODULE_USED_MARKER);
+            std::fs::write(&marker, "{\"used_unix\":1}\n").unwrap();
+            if age_s > 0 {
+                let t = std::fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(age_s));
+                std::fs::File::options().write(true).open(&marker).unwrap().set_times(t).unwrap();
+            }
+            canonical(&d)
+        };
+
+        let oldest = make_target("alpha-11111111", 7200, 600);
+        let middle = make_target("beta-22222222", 3600, 600);
+        let loaded = make_target("gamma-33333333", 10800, 600);
+        let building = make_target("delta-44444444", 10800, 600);
+        let fresh = make_target("eps-55555555", 0, 600);
+        // Unrelated folder without marker or <name>-<8hex> layout must never be pruned.
+        let unrelated = root.join("someone-elses-notes");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::write(unrelated.join("keep.txt"), vec![1u8; 600 << 10]).unwrap();
+
+        let book = DiskBook::default();
+        let mut cfg = DiskConfig { free_floor_mb: 0, total_mb: 100, module_min_age_s: 300, ..DiskConfig::default() };
+        cfg.caps_mb.insert(Category::Modules, 1);
+        book.configure_local(cfg, vec![(Category::Modules, root.clone())], None);
+        assert!(Category::Modules.prunable());
+
+        // Mark `loaded` as having a live DLL inside it, and pin `building` as in flight.
+        book.set_live_modules([canonical(&loaded.join("debug").join("mod.dll"))].into());
+        let pin = book.pin_module_target(&building);
+        book.measure_now();
+
+        let dry = book.prune(true, "test-dry", 0);
+        assert!(dry.get("by_category").and_then(|c| c.get("modules")).is_some(), "dry run plans modules prune: {dry}");
+        assert!(oldest.exists() && middle.exists(), "dry run deletes nothing");
+
+        let r = book.prune(false, "test", 0);
+        assert!(!oldest.exists(), "oldest dead module target must be reclaimed: {r}");
+        assert!(!middle.exists(), "second-oldest dead target must be reclaimed under 1 MB cap: {r}");
+        assert!(loaded.exists(), "loaded module target must be spared");
+        assert!(building.exists(), "in-flight pinned module target must be spared");
+        assert!(fresh.exists(), "fresh module target younger than module_min_age_s must be spared");
+        assert!(unrelated.exists(), "unrelated folder without marker/layout must be spared");
+
+        // Once unloaded and unpinned, those old targets become reclaimable too.
+        drop(pin);
+        book.set_live_modules(BTreeSet::new());
+        let r2 = book.prune(false, "test-after-unload", 0);
+        assert!(!loaded.exists() && !building.exists(), "unloaded/unpinned old targets are now reclaimed: {r2}");
+        assert!(fresh.exists() && unrelated.exists(), "fresh and unrelated folders still stay");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

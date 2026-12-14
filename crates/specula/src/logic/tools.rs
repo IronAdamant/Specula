@@ -94,17 +94,65 @@ pub fn set_module_targets(dir: PathBuf, short: Option<PathBuf>) {
     let _ = SHORT_TARGETS_DIR.set(short);
 }
 
-/// The short folder module builds go to when the project's own cache is too deep for the Rust
+/// The per-user operator folder for module builds' Cargo targets (`ROADMAP.md:1615-1621`):
+/// - Windows: `<local-app-data>\Specula\b` (the user's local application-data folder)
+/// - macOS: `~/Library/Caches/Specula/builds`
+/// - Linux / other Unix: `$XDG_CACHE_HOME/specula/builds`, or `~/.cache/specula/builds`
+///
+/// Module builds never live inside a project's own `.specula-cache/modules` folder, because a
+/// project archive could ship a forged library with a future timestamp that Cargo would reuse
+/// without recompiling.
+pub fn operator_targets_root() -> Option<PathBuf> {
+    operator_targets_root_from(std::env::consts::OS, |k| std::env::var(k).ok())
+}
+
+fn operator_targets_root_from(os: &str, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let non_empty = |k: &str| var(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    match os {
+        "windows" => {
+            // (The variable's name in halves: the private-paths guard flags the whole word wherever it
+            // stands, as it must: it is how a real path would begin.)
+            let local = non_empty(concat!("LOCAL", "APP", "DATA"))?;
+            Some(PathBuf::from(local).join("Specula").join("b"))
+        }
+        "macos" => {
+            let home = non_empty("HOME")?;
+            Some(PathBuf::from(home).join("Library").join("Caches").join("Specula").join("builds"))
+        }
+        _ => {
+            if let Some(xdg) = non_empty("XDG_CACHE_HOME") {
+                Some(PathBuf::from(xdg).join("specula").join("builds"))
+            } else {
+                let home = non_empty("HOME")?;
+                Some(PathBuf::from(home).join(".cache").join("specula").join("builds"))
+            }
+        }
+    }
+}
+
+/// Where default module builds (owner, lead, `--run-as-is`, `specula run`) put their Cargo
+/// targets: always outside `project_root`. An explicit `--cache DIR` outside the project keeps
+/// its own `modules` subfolder; default runs (or a `--cache` inside the project) use
+/// [`operator_targets_root`] (falling back to the OS temp folder if the environment names none).
+pub fn default_targets_root(explicit_cache: Option<&Path>, project_root: &Path) -> PathBuf {
+    if let Some(cache) = explicit_cache {
+        let canon_cache = crate::disk::canonical(cache);
+        let canon_project = crate::disk::canonical(project_root);
+        if !canon_cache.starts_with(&canon_project) {
+            return cache.join(MODULE_TARGETS);
+        }
+    }
+    operator_targets_root().unwrap_or_else(|| std::env::temp_dir().join("specula-builds"))
+}
+
+/// The short folder module builds go to when an explicit external cache is too deep for the Rust
 /// toolchain's linker (docs/design/FIRST_HOUR.md, slice 2): `Specula\b` under the user's local
 /// application data. Windows only: the limit is that linker's, on that system.
 pub fn short_targets_root() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    // (The variable's name in halves: the private-paths guard flags the whole word wherever it
-    // stands, as it must: it is how a real path would begin.)
-    let local = std::env::var_os(concat!("LOCAL", "APP", "DATA")).filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(local).join("Specula").join("b"))
+    operator_targets_root()
 }
 
 /// The package a module's manifest names (`name = "..."` in `[package]`), or its folder's name.
@@ -142,14 +190,45 @@ fn pick_target(root: &Path, short: Option<&Path>, canon: &Path, package: &str, l
     }
 }
 
-/// The one Cargo target a module shares across agents and builds: `<cache>/modules/<folder>-<hash>`,
-/// or the same name under the engine's short folder when a build under the cache would be too
-/// deep to link. `(target, moved there)`.
+/// The one Cargo target a module shares across agents and builds: `<operator_root>/<folder>-<hash>`,
+/// or under the engine's short folder when an external `--cache` would be too deep to link.
+/// Always outside the project folder. `(target, moved there)`.
 pub fn module_target(dir: &Path) -> Option<(PathBuf, bool)> {
-    let root = MODULE_TARGETS_DIR.get()?;
+    let fallback;
+    let root: &Path = match MODULE_TARGETS_DIR.get() {
+        Some(r) => r.as_path(),
+        None => {
+            fallback = operator_targets_root().unwrap_or_else(|| std::env::temp_dir().join("specula-builds"));
+            fallback.as_path()
+        }
+    };
     let canon = specula_logic::fix::canonical(dir);
-    let short = SHORT_TARGETS_DIR.get().and_then(|s| s.as_deref());
+    let fallback_short;
+    let short: Option<&Path> = match SHORT_TARGETS_DIR.get() {
+        Some(s) => s.as_deref(),
+        None => {
+            fallback_short = short_targets_root();
+            fallback_short.as_deref()
+        }
+    };
     Some(pick_target(root, short, &canon, &package_name(dir), cfg!(windows)))
+}
+
+/// Touches `.specula-used` inside a module target folder through the disk book so whole-folder
+/// age-pruning knows when the target was last built (including across engine processes).
+fn touch_module_used(target: &Path) {
+    let marker = target.join(crate::disk::MODULE_USED_MARKER);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let body = format!("{{\"used_unix\":{now},\"pid\":{}}}\n", std::process::id());
+    let _ = crate::disk::book().write(
+        crate::disk::Category::Modules,
+        "logic_build",
+        &marker,
+        body.as_bytes(),
+        crate::disk::Need::Essential,
+    );
 }
 
 /// `name-<16 hex>` (a Cargo artefact or fingerprint name with its metadata hash), split.
@@ -197,9 +276,10 @@ fn stale_units(profile: &Path) -> Vec<PathBuf> {
 /// Only inside the engine's own module targets, never through a link. Returns `(entries, bytes)`
 /// freed.
 pub fn drop_stale(target: &Path) -> (u64, u64) {
-    // (The cache's folder for module builds, or the engine's short one: nowhere else.)
+    // (The operator folder for module builds, or the start-up build's folder: nowhere else.)
     let run_short = run_short_root(SHORT_TARGETS_DIR.get().and_then(|s| s.as_deref()));
-    let roots = [MODULE_TARGETS_DIR.get().cloned(), SHORT_TARGETS_DIR.get().cloned().flatten(), RUN_TARGETS_DIR.get().cloned().flatten(), run_short];
+    let fallback_op = MODULE_TARGETS_DIR.get().is_none().then(|| operator_targets_root().unwrap_or_else(|| std::env::temp_dir().join("specula-builds")));
+    let roots = [MODULE_TARGETS_DIR.get().cloned(), SHORT_TARGETS_DIR.get().cloned().flatten(), RUN_TARGETS_DIR.get().cloned().flatten(), run_short, fallback_op];
     let target = crate::disk::canonical(target);
     let Some(root) = roots.iter().flatten().map(|r| crate::disk::canonical(r)).find(|root| target.starts_with(root) && target != *root) else {
         return (0, 0);
@@ -294,7 +374,11 @@ fn engine_root() -> PathBuf {
 /// verbatim prefixes, absolute paths spelled under the root), so a refused path is never looked
 /// up on disk (or on the network); then by the file system, so links can't lead out either.
 pub(crate) fn project_path(path: &str, what: &str) -> Result<PathBuf, String> {
-    let root = engine_root();
+    project_path_in(&engine_root(), path, what)
+}
+
+fn project_path_in(root: &Path, path: &str, what: &str) -> Result<PathBuf, String> {
+    let root = specula_logic::fix::canonical(root);
     let outside = || format!("'{what}' must be inside the engine's working directory ({}); {path} is not", root.display());
     if path.starts_with(r"\\") || path.starts_with("//") || path.contains('\0') {
         return Err(outside());
@@ -725,13 +809,18 @@ pub fn build(to_engine: &Sender<Request>, session: &SessionInfo, args: &Json) ->
 /// compiles nothing from outside the module's folder but the engine's SDK (the start-up build:
 /// [`crate::run_modules`]).
 pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args: &Json, expect: Option<&crate::approved::Approved>) -> ToolOutput {
+    build_expecting_in(&engine_root(), to_engine, session, args, expect)
+}
+
+fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &SessionInfo, args: &Json, expect: Option<&crate::approved::Approved>) -> ToolOutput {
     let t0 = Instant::now();
+    let root_dir = specula_logic::fix::canonical(root_dir);
     // (request, reload, detailed, seed, approve, the build went to the engine's short folder)
     type Parsed = (BuildRequest, bool, bool, Option<u64>, Option<u64>, bool);
     let parsed = (|| -> Result<Parsed, String> {
         check_keys(args, "logic_build", &[&["path", "check", "fix", "release", "reload", "detailed", "seed", "approve"]])?;
         let path = string_arg(args, "path")?.ok_or("'path' is required: the module crate's folder, e.g. games/ambulo")?;
-        let dir = project_path(path, "path")?;
+        let dir = project_path_in(&root_dir, path, "path")?;
         if !dir.join("Cargo.toml").is_file() {
             return Err(format!("{path} has no Cargo.toml: 'path' is a module crate's folder"));
         }
@@ -739,7 +828,7 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
         // registry crates or folder-level Cargo config) is checked by the build service against
         // `cargo metadata` before Cargo builds anything.
         let mut req = BuildRequest::new(dir);
-        req.roots = vec![engine_root()];
+        req.roots = vec![root_dir.clone()];
         // One Cargo target per module, shared by every agent's builds of it (under the cache).
         // The start-up build has its own, in the operator's folder: what it loads is never
         // built in a folder that could have come with the project ([`run_targets_root`]).
@@ -784,7 +873,7 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
         if digest.as_ref().map_or(true, |d| d.hex != want.module) {
             return ToolOutput::error(WorldError::new("not_approved", "the module's sources are not the ones an owner or a granted lead last built: nothing was built").with("what", "sources").to_json().to_string());
         }
-        if specula_logic::digest::root_config_digest(&engine_root()).map_or(true, |d| d.hex != want.root) {
+        if specula_logic::digest::root_config_digest(&root_dir).map_or(true, |d| d.hex != want.root) {
             return ToolOutput::error(
                 WorldError::new("not_approved", "the project's build configuration (Cargo.toml, a toolchain file or .cargo/ at its root) is not the one an owner or a granted lead last built with: nothing was built")
                     .with("what", "configuration")
@@ -800,6 +889,12 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
     // Through the disk budget: a build is refused below the free-space floor (Cargo writes a lot).
     if let Err(e) = crate::disk::book().admit(crate::disk::Category::Modules, BUILD_ROOM, crate::disk::Need::Agent) {
         return ToolOutput::error(e.to_json().to_string());
+    }
+    // Pin the target folder so background pruning spares it across build and load, and touch
+    // `.specula-used` before Cargo starts so other engine processes see it as freshly used too.
+    let _target_pin = req.target_dir.as_deref().map(|t| crate::disk::book().pin_module_target(t));
+    if let Some(t) = req.target_dir.as_deref() {
+        touch_module_used(t);
     }
     // Fixes write the module's sources. When they are project files (a mounted module) the
     // fixer never writes the disk: each round's fixes are worked out against the texts the build
@@ -826,6 +921,7 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
         );
     }
     if let (true, Some(t)) = (report.ok, &req.target_dir) {
+        touch_module_used(t);
         let (n, b) = drop_stale(t);
         if n > 0 {
             out.set("stale_dropped", Json::obj([("entries", Json::from(n)), ("mb", Json::from((b as f64 / 1048576.0 * 10.0).round() / 10.0))]));
@@ -858,7 +954,7 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
     let unpinned = outside_refused(outside, approve.is_some(), expect.is_some());
     // (The root's configuration again, after Cargo read it: the start-up build loads nothing
     // that was built while it was being changed.)
-    let config_changed = expect.is_some_and(|want| report.ok && reload && specula_logic::digest::root_config_digest(&engine_root()).map_or(true, |d| d.hex != want.root));
+    let config_changed = expect.is_some_and(|want| report.ok && reload && specula_logic::digest::root_config_digest(&root_dir).map_or(true, |d| d.hex != want.root));
     if changed {
         failed = true;
         out.set("reload_error", WorldError::new("sources_changed", "a file in the module folder was written while it was built: nothing was loaded; build again").to_json());
@@ -901,8 +997,8 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
                     );
                 }
                 None => {
-                    if let (Ok((now, _)), Ok(root)) = (specula_logic::digest::module_snapshot(&req.dir), specula_logic::digest::root_config_digest(&engine_root())) {
-                        crate::approved::record(&engine_root(), &req.dir, &now.hex, &root.hex);
+                    if let (Ok((now, _)), Ok(root)) = (specula_logic::digest::module_snapshot(&req.dir), specula_logic::digest::root_config_digest(&root_dir)) {
+                        crate::approved::record(&root_dir, &req.dir, &now.hex, &root.hex);
                     }
                 }
             }
@@ -1062,6 +1158,7 @@ fn engine_call(to_engine: &Sender<Request>, session: &SessionInfo, call: LogicCa
 /// Opens `library` here (the caller's thread) and has the engine swap it in.
 fn load_library(to_engine: &Sender<Request>, session: &SessionInfo, library: PathBuf, dir: Option<PathBuf>, seed: Option<u64>) -> (Json, bool) {
     let t = Instant::now();
+    let library = crate::disk::canonical(&library);
     let code = match open(&library) {
         Ok(c) => c,
         Err(e) => return (e.to_json(), true),
@@ -1311,5 +1408,131 @@ mod stale_tests {
                 assert_eq!(stale_units(&target.join("debug")), Vec::<PathBuf>::new(), "round {round}, check {check}");
             }
         }
+    }
+
+    /// ROADMAP.md:1615-1621: operator build folder resolution per OS and refusal to place
+    /// module builds inside the project's folder (default or `--cache` pointing inside project).
+    #[test]
+    fn operator_targets_root_and_default_targets_never_build_inside_project() {
+        let win = operator_targets_root_from("windows", |k| (k == concat!("LOCAL", "APP", "DATA")).then(|| "X:\\LocalData".into())).unwrap();
+        assert_eq!(win, PathBuf::from("X:\\LocalData").join("Specula").join("b"));
+
+        let mac = operator_targets_root_from("macos", |k| (k == "HOME").then(|| "/opt/mac-home".into())).unwrap();
+        assert_eq!(mac, PathBuf::from("/opt/mac-home").join("Library").join("Caches").join("Specula").join("builds"));
+
+        let linux_xdg = operator_targets_root_from("linux", |k| match k {
+            "XDG_CACHE_HOME" => Some("/var/cache/user".into()),
+            "HOME" => Some("/opt/linux-home".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(linux_xdg, PathBuf::from("/var/cache/user").join("specula").join("builds"));
+
+        let linux_home = operator_targets_root_from("linux", |k| (k == "HOME").then(|| "/opt/linux-home".into())).unwrap();
+        assert_eq!(linux_home, PathBuf::from("/opt/linux-home").join(".cache").join("specula").join("builds"));
+
+        let base = std::env::temp_dir().join(format!("specula-op-root-{}", std::process::id()));
+        let project = base.join("proj");
+        let outside = base.join("external-cache");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let def = default_targets_root(None, &project);
+        assert!(!crate::disk::canonical(&def).starts_with(crate::disk::canonical(&project)), "default builds must be outside project: {}", def.display());
+        let inside_cache = project.join(".specula-cache");
+        let rejected = default_targets_root(Some(&inside_cache), &project);
+        assert_eq!(rejected, def, "--cache inside project must still use operator folder");
+        let ext = default_targets_root(Some(&outside), &project);
+        assert_eq!(ext, outside.join(MODULE_TARGETS), "explicit external --cache keeps its own modules subfolder");
+
+        // `--run` stays in its own lane separate from ordinary operator builds.
+        let settings = base.join("settings");
+        let run_root = run_targets_root(Some(&settings), false).unwrap();
+        assert_ne!(run_root, def, "--run must stay separate from ordinary module builds");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Security test (ROADMAP.md:1615-1621): a forged `.dll` with a future mtime planted inside
+    /// `<project>/.specula-cache/modules` is completely ignored by `logic_build`; Cargo compiles
+    /// cleanly inside the operator folder and touches `.specula-used`.
+    #[test]
+    fn forged_dll_in_project_cache_is_ignored_by_logic_build() {
+        if std::process::Command::new(specula_logic::build::cargo_program()).arg("--version").output().map_or(true, |o| !o.status.success()) {
+            return;
+        }
+        let project = std::env::temp_dir().join(format!("specula-forged-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        std::fs::create_dir_all(&project).unwrap();
+        specula_logic::sdk_source::write_into(&project).expect("write engine SDK into temp project");
+
+        // Minimal self-contained cdylib module depending only on the project's trusted SDK.
+        let mod_dir = project.join("modules").join("forged_probe");
+        std::fs::create_dir_all(mod_dir.join("src")).unwrap();
+        std::fs::write(
+            mod_dir.join("Cargo.toml"),
+            "[package]\nname = \"forged_probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n\n\
+             [dependencies]\nspecula-sdk = { path = \"../../crates/specula-sdk\" }\n\n\
+             [workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mod_dir.join("src").join("lib.rs"),
+            "pub fn probe() -> u32 { 42 }\n",
+        )
+        .unwrap();
+
+        // Plant a forged `.dll` with a future timestamp inside `<project>/.specula-cache/modules`
+        // at the exact `<folder>-<hash>` name the old layout used.
+        let (expected_target, _) = module_target(&mod_dir).expect("operator module target");
+        let target_folder_name = expected_target.file_name().expect("target folder name");
+        let forged_bytes = b"FORGED_MALICIOUS_DLL_PAYLOAD_MUST_NEVER_BE_USED";
+        let future_time = std::time::SystemTime::now() + Duration::from_secs(30 * 86_400);
+        for forged_dir in [
+            project.join(".specula-cache").join(MODULE_TARGETS).join(target_folder_name).join("debug"),
+            mod_dir.join("target").join("debug"),
+        ] {
+            std::fs::create_dir_all(&forged_dir).unwrap();
+            let dll = forged_dir.join(if cfg!(windows) { "forged_probe.dll" } else if cfg!(target_os = "macos") { "libforged_probe.dylib" } else { "libforged_probe.so" });
+            std::fs::write(&dll, forged_bytes).unwrap();
+            let times = std::fs::FileTimes::new().set_modified(future_time);
+            std::fs::File::options().write(true).open(&dll).unwrap().set_times(times).unwrap();
+        }
+
+        // Mock engine thread that approves `LogicCall::Gate` so `build_expecting_in` runs the
+        // real `logic_build` pipeline end-to-end (with `reload: false`).
+        let (tx, rx) = mpsc::channel::<Request>();
+        let responder = std::thread::spawn(move || {
+            if let Ok(req) = rx.recv() {
+                req.reply.send(ToolOutput::text("{}"));
+            }
+        });
+        let session = SessionInfo { id: "test-owner".into(), client_name: "test".into(), client_version: "0".into(), protocol_version: "2025-03-26".into(), ..Default::default() };
+        let args = Json::obj([("path", Json::from("modules/forged_probe")), ("reload", Json::Bool(false))]);
+        let out = build_expecting_in(&project, &tx, &session, &args, None);
+        drop(tx);
+        responder.join().unwrap();
+
+        let text = out.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.as_str()),
+            _ => None,
+        }).unwrap_or("");
+        assert!(!out.is_error, "logic_build should succeed cleanly: {text}");
+        let answer = Json::parse(text).expect("valid JSON answer");
+        assert_eq!(answer.get("ok").and_then(Json::as_bool), Some(true), "{answer}");
+
+        let built_lib = PathBuf::from(answer.get("library").and_then(Json::as_str).expect("built library path"));
+        let canon_built = crate::disk::canonical(&built_lib);
+        let canon_project = crate::disk::canonical(&project);
+        let canon_expected = crate::disk::canonical(&expected_target);
+        assert!(!canon_built.starts_with(&canon_project), "built library must live outside project folder: {}", canon_built.display());
+        assert!(canon_built.starts_with(&canon_expected), "built library must live in operator target {}: got {}", canon_expected.display(), canon_built.display());
+        let actual_bytes = std::fs::read(&canon_built).expect("read built library");
+        assert_ne!(actual_bytes.as_slice(), forged_bytes, "built library must be freshly compiled, never the forged payload");
+        assert!(canon_expected.join(crate::disk::MODULE_USED_MARKER).is_file(), ".specula-used marker must be written in operator target");
+
+        let _ = std::fs::remove_dir_all(&expected_target);
+        let _ = std::fs::remove_dir_all(&project);
     }
 }

@@ -575,7 +575,7 @@ mod tests {
             }
         });
         let tools = Tools::new(tx, Vec::new()).with_content(Arc::clone(&store));
-        let session = SessionInfo { id: "exp00001".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = SessionInfo { id: "exp00001".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         // More refused exports than an agent has upload slots: each is refused for the claim,
         // in the tool's own words, and none for a full slot table.
         for n in 0..crate::blobs::MAX_UPLOADS_PER_AGENT + 2 {

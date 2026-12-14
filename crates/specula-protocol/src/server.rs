@@ -452,7 +452,7 @@ mod tests {
     }
 
     fn shared() -> Arc<Shared> {
-        let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+        let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
         Arc::new(Shared::new(State::new(config, Arc::new(NoTools))))
     }
 
@@ -511,7 +511,7 @@ mod tests {
             ("body", b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n"),
         ];
         for (part, first) in cases {
-            let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+            let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
             let mut s = Shared::new(State::new(config, Arc::new(NoTools)));
             s.deadlines = (Duration::from_millis(300), Duration::from_millis(300));
             let s = Arc::new(s);

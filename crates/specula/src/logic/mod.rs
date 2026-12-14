@@ -938,6 +938,7 @@ impl LogicHost {
                 input,
             },
         );
+        self.sync_live_modules();
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let event = if reloaded { "reload" } else { "load" };
         let record = Json::obj([
@@ -989,6 +990,7 @@ impl LogicHost {
             }
         }
         let slot = self.slots.remove(name).expect("checked");
+        self.sync_live_modules();
         if forget {
             self.shared.remove(name);
         }
@@ -1016,6 +1018,13 @@ impl LogicHost {
             out.push(("stop_error", e));
         }
         Ok(Json::obj(out))
+    }
+
+    /// Tells the disk book which module library paths are currently loaded so whole-folder
+    /// age-pruning spares their target folders. Pure in-memory update (no disk IO).
+    fn sync_live_modules(&self) {
+        let live: std::collections::BTreeSet<PathBuf> = self.slots.values().filter_map(|s| s.origin.library.clone()).collect();
+        crate::disk::book().set_live_modules(live);
     }
 
     fn no_module(&self, name: &str) -> WorldError {

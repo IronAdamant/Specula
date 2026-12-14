@@ -987,7 +987,7 @@ mod tests {
     }
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn run_call(spec: &str, record: Option<&str>, overwrite: bool) -> PlaytestCall {

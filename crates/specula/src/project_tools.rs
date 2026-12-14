@@ -73,9 +73,9 @@ pub enum ProjectCall {
     CommitFixes { files: Vec<(String, u64, u64, String)>, refresh: Option<crate::project::RefreshDone>, reply: Sender<FixesCommitted> },
     /// Who the caller is (its identity key): uploads belong to it.
     Owner { reply: Sender<String> },
-    /// Every file of one kind as the store holds it now (`(path, version, text)`, at most
-    /// `max`; text shared, not copied): the string tables `l10n_*` read together.
-    OfKind { kind: FileKind, max: usize, reply: Sender<Vec<(String, u64, Arc<str>)>> },
+    /// Every file of one kind as the store holds it now (`(path, version, text, modified_by,
+    /// modified_authority)`, at most `max`; text shared, not copied): string tables and notes.
+    OfKind { kind: FileKind, max: usize, reply: Sender<Vec<KindFile>> },
     /// What the project catalogue reads: the store's mirror as of now (one shared copy of the
     /// entries, lent by a pointer: `catalog::mirror`), whether a project is open, the counts of
     /// what is not in the store, and the model library, which the caller's thread asks what is
@@ -86,6 +86,9 @@ pub enum ProjectCall {
     /// (`sprite_bake`'s atlas and its frame data).
     CommitFiles { files: Vec<FileWrite>, reply: Sender<Committed> },
 }
+
+/// One file returned by [`ProjectCall::OfKind`]: `(path, version, text, modified_by, modified_authority)`.
+pub type KindFile = (String, u64, Arc<str>, Arc<str>, crate::authority::WriterAuthority);
 
 /// One file of a multi-file commit ([`ProjectCall::CommitFiles`]): its path, the base
 /// (version, hash) it must still be at, and its kind and text.
@@ -906,7 +909,7 @@ mod mount_tool_tests {
     fn a_cancel_needs_no_module_folder() {
         let (to_engine, from_tools) = mpsc::channel::<crate::tools::Request>();
         let tools = Tools::new(to_engine, Vec::new());
-        let session = SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = SessionInfo { id: "ann".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let engine = std::thread::spawn(move || {
             let r = from_tools.recv().expect("the tool asks the engine");
             let Command::Project(ProjectCall::Mount { dir, cancel, session, reply, .. }) = r.command else { panic!("not a mount") };

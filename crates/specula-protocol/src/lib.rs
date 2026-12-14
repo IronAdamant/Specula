@@ -32,9 +32,12 @@
 
 #![forbid(unsafe_code)]
 
+mod auth;
 mod http;
 mod mcp;
 mod server;
+
+pub use auth::{AuthError, Authenticator, LoopbackOpen, SessionAuth};
 
 use specula_core::Json;
 use std::fmt;
@@ -53,7 +56,7 @@ pub fn is_valid_tool_name(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct ServerConfig {
     /// e.g. `127.0.0.1:7471`. Use port 0 in tests for an ephemeral port.
     pub bind: String,
@@ -61,6 +64,20 @@ pub struct ServerConfig {
     pub server_version: String,
     /// Sent in the `initialize` result to guide agents.
     pub instructions: Option<String>,
+    /// Optional HTTP request authenticator (`None` defaults to [`LoopbackOpen`]).
+    pub authenticator: Option<Arc<dyn Authenticator>>,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("bind", &self.bind)
+            .field("server_name", &self.server_name)
+            .field("server_version", &self.server_version)
+            .field("instructions", &self.instructions)
+            .field("authenticator", &self.authenticator.as_ref().map(|_| "<authenticator>"))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,13 +113,15 @@ impl ToolOutput {
 }
 
 /// One connected agent (created by `initialize`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionInfo {
     pub id: String,
     pub client_name: String,
     pub client_version: String,
     /// Negotiated MCP protocol version.
     pub protocol_version: String,
+    /// Verified authentication attributes from the server's [`Authenticator`] (default: empty).
+    pub auth: SessionAuth,
 }
 
 /// Implemented by the engine. Called from server threads, possibly concurrently.

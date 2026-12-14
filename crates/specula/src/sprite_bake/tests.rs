@@ -1266,7 +1266,7 @@ fn a_bake_dropped_while_its_atlas_is_encoded_leaves_nothing_stored() {
 /// named first call refused `needs_a_name`).
 #[test]
 fn a_caller_is_nameless_by_its_hello_not_by_its_key() {
-    let s = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "0".into() };
+    let s = |id: &str| SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "0".into(), ..Default::default() };
     assert!(anonymous(&s("sprite-nameless-session")));
     crate::authority::publish_as("sprite-named-first-session", crate::authority::Authority::Agent, None);
     assert!(!anonymous(&s("sprite-named-first-session")), "a named agent's first session is not nameless");

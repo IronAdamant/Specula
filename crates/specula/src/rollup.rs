@@ -375,7 +375,7 @@ mod tests {
     use specula_protocol::SessionInfo;
 
     fn session(id: &str) -> SessionInfo {
-        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() }
+        SessionInfo { id: id.into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn spawn(sw: &mut Swarm, w: &mut World, who: Writer, path: &str) -> Result<(), crate::world::WorldError> {

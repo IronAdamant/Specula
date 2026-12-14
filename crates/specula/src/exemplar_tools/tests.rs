@@ -18,7 +18,7 @@ fn err(name: &str, args: &str) -> String {
 }
 
 fn session() -> SessionInfo {
-    SessionInfo { id: "exemplar-test".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() }
+    SessionInfo { id: "exemplar-test".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() }
 }
 
 const STYLE: &str = r##"{ "materials": { "matte": { "color": "#8c96a3" }, "claw": { "color": "#202020" } }, "roles": { "coat": "matte", "eye": "matte" } }"##;

@@ -51,7 +51,7 @@ const MAX_REPORT: usize = 400;
 pub type Reports = Arc<Mutex<Vec<String>>>;
 
 fn session() -> SessionInfo {
-    SessionInfo { id: RUN_SESSION.into(), client_name: "specula --run".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new() }
+    SessionInfo { id: RUN_SESSION.into(), client_name: "specula --run".into(), client_version: env!("CARGO_PKG_VERSION").into(), protocol_version: String::new(), ..Default::default() }
 }
 
 /// What to do about a module `--run` will not load, for a person or an agent.

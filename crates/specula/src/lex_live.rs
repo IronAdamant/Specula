@@ -1707,7 +1707,7 @@ mod tests {
     fn another_agents_claim_on_the_run_holds_its_commands() {
         use crate::claims::{ClaimSpec, Scope, DEFAULT_LEASE};
         let mut rig = Rig::new(30);
-        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let (ann, bob) = (session("aaaaaa11"), session("bbbbbb22"));
         let live = vec![ann.clone(), bob.clone()];
         rig.swarm.hello(&ann, "ann".into(), "builder".into(), None, &live).unwrap();
@@ -1721,7 +1721,7 @@ mod tests {
     }
 
     fn two_agents(rig: &mut Rig) -> (SessionInfo, SessionInfo) {
-        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let (ann, bob) = (session("aaaaaa11"), session("bbbbbb22"));
         let live = vec![ann.clone(), bob.clone()];
         rig.swarm.hello(&ann, "ann".into(), "builder".into(), None, &live).unwrap();
@@ -2730,7 +2730,7 @@ mod presentation_tests {
 
     #[test]
     fn a_present_rule_cant_carry_reserved_data() {
-        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = |id: &str| SessionInfo { id: id.into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let (alice, bob) = (session("aaaaaa11"), session("bbbbbb22"));
         let all = vec![alice.clone(), bob.clone()];
         let mut swarm = Swarm::default();

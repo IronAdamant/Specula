@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     fn ask(name: &str, args: &str) -> (bool, String) {
-        let session = SessionInfo { id: "t".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "0".into() };
+        let session = SessionInfo { id: "t".into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "0".into(), ..Default::default() };
         let (tx, _rx) = std::sync::mpsc::channel();
         let tools = crate::tools::Tools::new(tx, Vec::new());
         let out = call(&tools, &session, name, &Json::parse(args).unwrap());

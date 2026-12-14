@@ -4,7 +4,7 @@
 //! sockets, which keeps the protocol logic testable and the connection loop small.
 
 use crate::http::{Request, Response};
-use crate::{is_valid_tool_name, Content, ServerConfig, SessionInfo, ToolHandler, ToolOutput};
+use crate::{is_valid_tool_name, Authenticator, Content, LoopbackOpen, ServerConfig, SessionAuth, SessionInfo, ToolHandler, ToolOutput};
 use crate::{LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 use specula_core::Json;
 use std::collections::hash_map::RandomState;
@@ -42,6 +42,7 @@ const SESSION_NOT_FOUND: i64 = -32001;
 
 pub(crate) struct State {
     config: ServerConfig,
+    authenticator: Arc<dyn Authenticator>,
     handler: Arc<dyn ToolHandler>,
     sessions: Mutex<Sessions>,
     /// Tool names already reported as invalid (warn once, not on every `tools/list`).
@@ -89,8 +90,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl State {
     pub fn new(config: ServerConfig, handler: Arc<dyn ToolHandler>) -> State {
+        let authenticator = config.authenticator.clone().unwrap_or_else(|| Arc::new(LoopbackOpen));
         State {
             config,
+            authenticator,
             handler,
             sessions: Mutex::new(Sessions::default()),
             warned_names: Mutex::new(HashSet::new()),
@@ -145,17 +148,51 @@ impl State {
         }
     }
 
+    /// Authenticates `req` via the configured [`Authenticator`]. Never logs or echoes the
+    /// `Authorization` header (including if a custom authenticator panics).
+    fn authenticate(&self, req: &Request) -> Result<SessionAuth, Response> {
+        let header = req.header("authorization");
+        let outcome = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.authenticator.authenticate(header)));
+        match outcome {
+            Ok(Ok(auth)) => Ok(auth),
+            Ok(Err(e)) => {
+                let status = if (400..=599).contains(&e.status) { e.status } else { 401 };
+                let mut resp = error_response(status, TRANSPORT_ERROR, &e.message);
+                if status == 401 {
+                    resp = resp.header("WWW-Authenticate", "Bearer");
+                }
+                Err(resp)
+            }
+            Err(_) => Err(error_response(500, INTERNAL_ERROR, "Internal error: authentication failed")),
+        }
+    }
+
     fn delete(&self, req: &Request) -> Response {
+        let auth = match self.authenticate(req) {
+            Ok(auth) => auth,
+            Err(resp) => return resp,
+        };
         let Some(id) = req.header("mcp-session-id") else {
             return error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header");
         };
-        let removed = lock(&self.sessions).map.remove(id);
-        match removed {
-            Some(_) => {
+        let outcome = {
+            let mut sessions = lock(&self.sessions);
+            match sessions.map.get(id) {
+                Some(open) if open.info.auth != auth => Err(403u16),
+                Some(_) => {
+                    sessions.map.remove(id);
+                    Ok(())
+                }
+                None => Err(404u16),
+            }
+        };
+        match outcome {
+            Ok(()) => {
                 self.closed(id);
                 Response::new(200)
             }
-            None => error_response(404, SESSION_NOT_FOUND, "Session not found"),
+            Err(403) => error_response(403, TRANSPORT_ERROR, "Forbidden: credentials do not match the session's authenticated identity"),
+            Err(_) => error_response(404, SESSION_NOT_FOUND, "Session not found"),
         }
     }
 
@@ -166,6 +203,10 @@ impl State {
     }
 
     fn post(&self, req: &Request) -> Response {
+        let auth = match self.authenticate(req) {
+            Ok(auth) => auth,
+            Err(resp) => return resp,
+        };
         if let Some(ct) = req.header("content-type") {
             if !media_type_is(ct, "application/json") {
                 return error_response(
@@ -203,9 +244,9 @@ impl State {
 
         if let Message::Request { id, method: "initialize", params } = message {
             let query = req.head.target.split_once('?').map_or("", |(_, q)| q);
-            return self.initialize(id, params, query);
+            return self.initialize(id, params, query, auth);
         }
-        let session = match self.session_for(req) {
+        let session = match self.session_for(req, &auth) {
             Ok(s) => s,
             Err(resp) => return resp,
         };
@@ -232,7 +273,7 @@ impl State {
     }
 
     /// Session and protocol-version checks for everything but `initialize`.
-    fn session_for(&self, req: &Request) -> Result<SessionInfo, Response> {
+    fn session_for(&self, req: &Request, auth: &SessionAuth) -> Result<SessionInfo, Response> {
         let Some(id) = req.header("mcp-session-id") else {
             return Err(error_response(
                 400,
@@ -244,6 +285,13 @@ impl State {
             let mut sessions = lock(&self.sessions);
             match sessions.map.get_mut(id) {
                 Some(open) => {
+                    if open.info.auth != *auth {
+                        return Err(error_response(
+                            403,
+                            TRANSPORT_ERROR,
+                            "Forbidden: credentials do not match the session's authenticated identity",
+                        ));
+                    }
                     open.used = Instant::now();
                     open.info.clone()
                 }
@@ -265,7 +313,7 @@ impl State {
         Ok(session)
     }
 
-    fn initialize(&self, id: &Json, params: Option<&Json>, query: &str) -> Response {
+    fn initialize(&self, id: &Json, params: Option<&Json>, query: &str, auth: SessionAuth) -> Response {
         let empty = Json::obj::<&str>([]);
         let params = params.unwrap_or(&empty);
         let Some(requested) = params.get("protocolVersion").and_then(Json::as_str) else {
@@ -280,6 +328,7 @@ impl State {
             client_name: field("name"),
             client_version: field("version"),
             protocol_version: negotiated.to_owned(),
+            auth,
         };
         let opened = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.handler.session_opened(&info, query)))
             .unwrap_or_else(|p| Err(format!("Internal error: session_opened panicked: {}", panic_message(&*p))));
@@ -658,7 +707,7 @@ mod tests {
                 ToolOutput::text("")
             }
         }
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
         let state = State::new(config, Arc::new(NoTools));
         let post = |session: Option<&str>, body: &str| {
             let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
@@ -704,7 +753,7 @@ mod tests {
         }
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"probe","version":"1"}}}"#;
         for (kind, want) in [(0u8, "fixed"), (1, "made for probe"), (2, "fixed")] {
-            let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()) };
+            let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()), authenticator: None };
             let state = State::new(config, Arc::new(Made(kind)));
             let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers: vec![("Content-Type".to_string(), "application/json".to_string())] };
             let r = state.handle(&Request { head, body: init.as_bytes().to_vec() });
@@ -731,7 +780,7 @@ mod tests {
             }
         }
         let handler = Arc::new(Closes::default());
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
         let state = State::new(config, handler.clone());
         let request = |method: &str, session: Option<&str>, body: &str| {
             let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
@@ -769,7 +818,7 @@ mod tests {
                 ToolOutput::text("")
             }
         }
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None };
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
         let state = State::new(config, Arc::new(NoTools));
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
         let head = crate::http::Head {
@@ -808,6 +857,7 @@ mod tests {
             server_name: "t".into(),
             server_version: "0".into(),
             instructions: None,
+            authenticator: None,
         };
         let state = State::new(config, Arc::new(NoTools));
         let ids: HashSet<String> = (0..1000).map(|_| state.new_session_id()).collect();

@@ -325,7 +325,7 @@ mod tests {
     }
 
     fn session(id: &str) -> specula_protocol::SessionInfo {
-        specula_protocol::SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into() }
+        specula_protocol::SessionInfo { id: id.into(), client_name: "t".into(), client_version: "0".into(), protocol_version: "x".into(), ..Default::default() }
     }
 
     fn request(by: &str, command: Command, reply: jobs::Reply) -> Request {

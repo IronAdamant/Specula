@@ -1210,11 +1210,16 @@ fn run_in(ctx: &Ctx, folder: &Path, args: &crate::launch_cli::RunArgs, kept: Kep
             // begins with a mark, and are passed on below as this command's output: never on
             // the engine's standard output, where what a module prints would land between them.
             command.stdin(std::process::Stdio::inherit());
+        } else {
+            specula_sys::job::prepare_command(&mut command);
         }
         let mut child = match command.spawn() {
             Ok(c) => c,
             Err(e) => return done(refusal("not_started", format!("{} could not be started ({e})", ctx.exe.display()))),
         };
+        let job = specula_sys::job::JobObject::new(specula_sys::job::JobLimits::kill_on_close())
+            .ok()
+            .filter(|j| j.assign_child(&child).is_ok());
         // (Set when a state could not be passed on: whoever followed the run has gone.)
         let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let said = child.stderr.take().map(|mut pipe| {
@@ -1272,12 +1277,18 @@ fn run_in(ctx: &Ctx, folder: &Path, args: &crate::launch_cli::RunArgs, kept: Kep
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if began.elapsed() < RUN_WALL && !gone.load(std::sync::atomic::Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(20)),
                 _ => {
+                    if let Some(ref j) = job {
+                        let _ = j.terminate(1);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break None;
                 }
             }
         };
+        // Closing the job ends any grandchild the child engine started (Cargo, rustc) so it
+        // cannot hold stderr open across the join below.
+        drop(job);
         // (The engine has ended: its last words, and its last state, are read to their end
         // before this command says anything of its own.)
         let said = said.and_then(|s| s.join().ok()).unwrap_or_default();

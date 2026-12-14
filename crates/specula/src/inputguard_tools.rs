@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn only_the_lead_or_the_owner_reads_the_log() {
-        let s = SessionInfo { id: "inputguard-test-nobody".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let s = SessionInfo { id: "inputguard-test-nobody".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let out = incidents(&s, &Json::parse(r#"{"wait_s": 0}"#).unwrap());
         assert!(out.is_error);
         let bad = incidents(&s, &Json::parse(r#"{"wait_s": 61}"#).unwrap());

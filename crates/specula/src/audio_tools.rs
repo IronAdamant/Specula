@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn a_non_lead_is_refused_settings_changes() {
         let audio = AudioService::off("test");
-        let session = SessionInfo { id: "audio-settings-agent".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let session = SessionInfo { id: "audio-settings-agent".into(), client_name: "c".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         let read = settings(&audio, &session, &Json::Null).unwrap();
         assert!(!read.is_error);
         let change = Json::parse(r#"{"buses": {"music": 0.5}}"#).unwrap();

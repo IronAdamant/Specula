@@ -2630,7 +2630,7 @@ mod tests {
             specula_protocol::Content::Text(t) => Json::parse(t).unwrap().get("phase").and_then(Json::as_str).map(str::to_owned),
             specula_protocol::Content::Image { .. } => None,
         };
-        let who = specula_protocol::SessionInfo { id: "script-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let who = specula_protocol::SessionInfo { id: "script-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         e.game_name = "gate".into();
         e.game = Some(Box::new(shell()));
         // As `--script` starts an engine: the clock is the script's before the game's first wish.
@@ -2783,7 +2783,7 @@ mod tests {
     #[test]
     fn the_game_holds_the_clock_by_its_own_wish_and_an_agents_pause_is_not_it() {
         let Some(mut e) = crate::workers::charge_tests::engine() else { return };
-        let who = specula_protocol::SessionInfo { id: "held-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let who = specula_protocol::SessionInfo { id: "held-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         e.game_name = "gate".into();
         e.game = Some(Box::new(shell()));
         e.start_game();
@@ -2815,7 +2815,7 @@ mod tests {
             specula_protocol::Content::Text(t) => Json::parse(t).unwrap(),
             specula_protocol::Content::Image { .. } => Json::Null,
         };
-        let who = specula_protocol::SessionInfo { id: "shell-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into() };
+        let who = specula_protocol::SessionInfo { id: "shell-test".into(), client_name: "t".into(), client_version: "1".into(), protocol_version: "x".into(), ..Default::default() };
         e.game_name = "gate".into();
         e.game = Some(Box::new(shell()));
         e.clock.set_paused(true);
