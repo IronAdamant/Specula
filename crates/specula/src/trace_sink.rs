@@ -51,7 +51,7 @@ pub const MAX_CALL_ENTRIES: usize = 64;
 /// Sessions whose agent names are kept.
 const MAX_SESSIONS: usize = 1024;
 /// Events a crash report keeps.
-pub const CRASH_EVENTS: usize = 256;
+pub const CRASH_EVENTS: usize = crate::crash::REPORT_EVENTS;
 /// Crash reports kept in the trace folder, and reports of panics that were caught (a structured
 /// error, the engine ran on: kept apart so they never push a real crash out).
 pub const CRASH_KEPT: usize = 8;
@@ -551,8 +551,18 @@ impl Identity {
 // ── sinks ───────────────────────────────────────────────────────────────────
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Standalone crash destination (defaults to following `DIR`, or `<per_user>/crashes/`, `--crash-dir`, or `Disabled`).
+static CRASH_DEST: Mutex<crate::crash::CrashDest> = Mutex::new(crate::crash::CrashDest::InheritTrace);
+/// Build and hardware metadata embedded in every `specula.crash.v1` report.
+static CRASH_CONTEXT: Mutex<Option<crate::crash::CrashContext>> = Mutex::new(None);
 /// This run's trace file stem (`trace-<unix ms>-<pid>`) and its part number.
 static FILE_STEM: Mutex<Option<(String, u32)>> = Mutex::new(None);
+
+fn ensure_dir(dir: &Path) {
+    if let Err(e) = disk::book().make_dir(Category::Cache, dir, Need::Essential) {
+        specula_core::trace_event!(&TRACE, Warn, "trace.dir_unavailable", error = e.to_string());
+    }
+}
 
 /// Starts the sinks: the JSONL file in `dir` (when `file` is on) and stderr, written by a thread
 /// of their own every 100 ms; and the panic hook that writes crash reports to `dir`. `port`
@@ -566,9 +576,7 @@ pub fn start(dir: &Path, file: bool, port: u16) {
         s.file = None;
         set_settings(s);
     }
-    if let Err(e) = disk::book().make_dir(Category::Cache, dir, Need::Essential) {
-        specula_core::trace_event!(&TRACE, Warn, "trace.dir_unavailable", error = e.to_string());
-    }
+    ensure_dir(dir);
     install_panic_hook();
     let spawned = std::thread::Builder::new().name("specula-trace-sink".into()).spawn(|| loop {
         std::thread::sleep(SINK_EVERY);
@@ -576,6 +584,56 @@ pub fn start(dir: &Path, file: bool, port: u16) {
     });
     if let Err(e) = spawned {
         specula_core::trace_event!(&TRACE, Warn, "trace.sink_not_started", error = e.to_string());
+    }
+}
+
+/// Configures where crash reports are written and arms the panic hook even when `--trace` is not
+/// used (e.g. standalone windowed runs defaulting to `<per_user_dir(game)>/crashes/` or `--crash-dir`).
+pub fn configure_crash(dest: crate::crash::CrashDest) {
+    let resolved = match dest {
+        crate::crash::CrashDest::Dir(dir) => {
+            let canon = disk::canonical(&dir);
+            ensure_dir(&canon);
+            crate::crash::CrashDest::Dir(canon)
+        }
+        other => other,
+    };
+    let arm = !matches!(resolved, crate::crash::CrashDest::Disabled);
+    *lock(&CRASH_DEST) = resolved;
+    if arm {
+        install_panic_hook();
+    }
+}
+
+/// Updates the build and hardware context embedded in `specula.crash.v1` reports.
+pub fn set_crash_context(ctx: crate::crash::CrashContext) {
+    *lock(&CRASH_CONTEXT) = Some(ctx);
+}
+
+/// Updates the recorded window size in the active crash context (e.g. after a resize).
+pub fn set_crash_window_size(width: u32, height: u32) {
+    let mut guard = lock(&CRASH_CONTEXT);
+    let ctx = guard.get_or_insert_with(crate::crash::CrashContext::default);
+    ctx.hardware.window_size = Some([width, height]);
+}
+
+/// The active crash report folder (`None` if crash reporting is disabled or unconfigured).
+pub fn crash_dir() -> Option<PathBuf> {
+    match &*lock(&CRASH_DEST) {
+        crate::crash::CrashDest::Dir(d) => Some(d.clone()),
+        crate::crash::CrashDest::InheritTrace => dir(),
+        crate::crash::CrashDest::Disabled => None,
+    }
+}
+
+fn crash_dir_nonblocking() -> Option<PathBuf> {
+    match CRASH_DEST.try_lock() {
+        Ok(guard) => match &*guard {
+            crate::crash::CrashDest::Dir(d) => Some(d.clone()),
+            crate::crash::CrashDest::InheritTrace => DIR.try_lock().ok().and_then(|d| d.clone()),
+            crate::crash::CrashDest::Disabled => None,
+        },
+        Err(_) => DIR.try_lock().ok().and_then(|d| d.clone()),
     }
 }
 
@@ -676,34 +734,35 @@ fn append_rotated(dir: &Path, text: &str) {
 
 // ── crash reports ───────────────────────────────────────────────────────────
 
-/// Writes a crash report (the reason, the message, where, the context, this engine's identity and
-/// the last [`CRASH_EVENTS`] events) to the trace folder; the newest [`CRASH_KEPT`] are kept
-/// ([`CAUGHT_KEPT`] of `caught_panic`, kept apart). Never blocks on the trace's locks or the disk
-/// book (it may run in a panic hook): the files are a reserved budget, bounded by count. Returns
-/// its path.
+/// Writes a scrubbed `specula.crash.v1` crash report (reason, message, location, build, hardware,
+/// memory stats, active call, and the last [`CRASH_EVENTS`] events) to the crash folder; the newest
+/// [`CRASH_KEPT`] are kept ([`CAUGHT_KEPT`] of `caught_panic`, kept apart). Never blocks on the
+/// trace's locks or the disk book (it may run in a panic hook): the files are a reserved budget,
+/// bounded by count. Returns its path.
 pub fn write_crash(reason: &str, message: &str, location: Option<&str>, extra: Json) -> Option<PathBuf> {
-    let dir = DIR.try_lock().ok().and_then(|d| d.clone())?;
+    let dir = crash_dir_nonblocking()?;
     let ctx = trace::Ctx::current();
     let (tick, frame) = trace::now();
     let unix_ms = trace::epoch_unix_ms() + trace::now_us() / 1000;
-    let events = trace::last_nonblocking(CRASH_EVENTS);
-    let call = CALLS.try_lock().ok().and_then(|c| c.index(ctx.call).map(|i| c.ring[i].to_json()));
-    let report = Json::obj([
-        ("reason", Json::from(reason)),
-        ("message", Json::from(message.chars().take(4096).collect::<String>())),
-        ("location", Json::from(location)),
-        ("thread", Json::from(std::thread::current().name().unwrap_or("unnamed"))),
-        ("unix_ms", Json::from(unix_ms)),
-        ("engine", identity().map_or(Json::Null, Identity::to_json)),
-        ("tick", Json::from(tick)),
-        ("frame", Json::from(frame)),
-        ("call", call.unwrap_or(Json::Null)),
-        ("engine_version", Json::from(env!("CARGO_PKG_VERSION"))),
-        ("extra", extra),
-        ("events_kept", Json::from(events.len())),
-        ("events", Json::arr(events.iter().map(Event::to_json))),
-    ]);
-    let (prefix, keep) = if reason == "caught_panic" { (CAUGHT_PREFIX, CAUGHT_KEPT) } else { (CRASH_PREFIX, CRASH_KEPT) };
+    let events: Vec<Json> = trace::last_nonblocking(CRASH_EVENTS).iter().map(Event::to_json).collect();
+    let call = CALLS.try_lock().ok().and_then(|c| c.index(ctx.call).map(|i| c.ring[i].to_json())).unwrap_or(Json::Null);
+    let crash_ctx = CRASH_CONTEXT.try_lock().ok().and_then(|c| c.clone()).unwrap_or_default();
+    let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
+    let report = crate::crash::build_report(
+        reason,
+        message,
+        location,
+        &thread,
+        unix_ms,
+        tick,
+        frame,
+        identity().map_or(Json::Null, Identity::to_json),
+        call,
+        extra,
+        &events,
+        &crash_ctx,
+    );
+    let (prefix, keep) = if reason == crate::crash::REASON_CAUGHT_PANIC { (CAUGHT_PREFIX, CAUGHT_KEPT) } else { (CRASH_PREFIX, CRASH_KEPT) };
     // Reports are named by time; two in one millisecond get a suffix.
     let mut path = dir.join(format!("{prefix}{unix_ms}.json"));
     for n in 1..100 {
@@ -719,6 +778,26 @@ pub fn write_crash(reason: &str, message: &str, location: Option<&str>, extra: J
         }
     }
     Some(path)
+}
+
+/// Emits a structured `specula.crash.v1` report for a permanent GPU device-lost fault.
+pub fn report_gpu_device_lost(step: &str, message: &str) -> Option<PathBuf> {
+    write_crash(
+        crate::crash::REASON_GPU_DEVICE_LOST,
+        &format!("GPU device lost during {step}: {message}"),
+        None,
+        Json::obj([("step", Json::from(step))]),
+    )
+}
+
+/// Emits a structured `specula.crash.v1` report for a game-logic module fault/panic.
+pub fn report_module_fault(module: &str, tick: u64, message: &str, location: Option<&str>, why: Json) -> Option<PathBuf> {
+    write_crash(
+        crate::crash::REASON_MODULE_FAULT,
+        &format!("module '{module}': {message}"),
+        location,
+        Json::obj([("module", Json::from(module)), ("tick", Json::from(tick)), ("why", why)]),
+    )
 }
 
 /// Report files with `prefix` in `dir`, newest first.
@@ -936,15 +1015,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    static CRASH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn crash_reports_persist_the_last_events_and_caught_panics_keep_apart() {
+        let _guard = lock(&CRASH_TEST_LOCK);
         static SUB: Subsystem = Subsystem::new("test.crash");
         let dir = temp_dir("crash");
         *lock(&DIR) = Some(dir.clone());
+        *lock(&CRASH_DEST) = crate::crash::CrashDest::InheritTrace;
         specula_core::trace_event!(&SUB, Error, "test.before_crash", n = 1u64);
-        // At once (other tests' events would soon push it out of the last 256).
+        // At once (other tests' events would soon push it out of the last 64).
         let first = write_crash("panic", "boom", Some("here.rs:1"), Json::Null).expect("written");
         let report = Json::parse(&std::fs::read_to_string(&first).unwrap()).unwrap();
+        assert_eq!(report.get("format").and_then(Json::as_str), Some(crate::crash::FORMAT));
         assert_eq!(report.get("reason").and_then(Json::as_str), Some("panic"));
         let events = report.get("events").and_then(Json::as_array).unwrap();
         assert!(events.iter().any(|e| e.get("code").and_then(Json::as_str) == Some("test.before_crash")));
@@ -961,6 +1045,48 @@ mod tests {
         assert_eq!(crashes[0], *paths.last().unwrap(), "newest first");
         assert!(!crashes.contains(&first), "the oldest went");
         assert_eq!(crash_files(&dir, CAUGHT_PREFIX).len(), CAUGHT_KEPT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standalone_crash_reports_emit_v1_gpu_and_module_faults_and_scrub_host_paths() {
+        let _guard = lock(&CRASH_TEST_LOCK);
+        let dir = temp_dir("crash-v1");
+        let mut ctx = crate::crash::CrashContext::default();
+        ctx.build.game = Some("sepulcra".into());
+        ctx.hardware.adapter_name = Some("Intel UHD".into());
+        ctx.hardware.adapter_kind = Some("integrated".into());
+        ctx.hardware.window_size = Some([1280, 800]);
+        set_crash_context(ctx);
+        configure_crash(crate::crash::CrashDest::Dir(dir.clone()));
+
+        let gpu_msg = format!("VK_ERROR_DEVICE_LOST reading {}:\\{}\\player1\\shader.spv", "C", "Users");
+        let gpu_path = report_gpu_device_lost("present", &gpu_msg).expect("gpu crash report");
+        let gpu_text = std::fs::read_to_string(&gpu_path).unwrap();
+        assert!(!gpu_text.contains("player1"), "host username leaked: {gpu_text}");
+        let gpu_json = Json::parse(&gpu_text).unwrap();
+        assert_eq!(gpu_json.get("format").and_then(Json::as_str), Some(crate::crash::FORMAT));
+        assert_eq!(gpu_json.get("reason").and_then(Json::as_str), Some(crate::crash::REASON_GPU_DEVICE_LOST));
+        assert_eq!(gpu_json.get("build").and_then(|b| b.get("game")).and_then(Json::as_str), Some("sepulcra"));
+        assert_eq!(gpu_json.get("hardware").and_then(|h| h.get("adapter_name")).and_then(Json::as_str), Some("Intel UHD"));
+        assert!(gpu_json.get("memory").and_then(|m| m.get("live_bytes")).and_then(Json::as_u64).is_some());
+
+        let mod_loc = format!("/{}/player2/games/sepulcra/src/lib.rs:88", "home");
+        let mod_path = report_module_fault("combat", 123, "index out of bounds", Some(&mod_loc), Json::obj([("code", Json::from("panic"))])).expect("module fault report");
+        let mod_text = std::fs::read_to_string(&mod_path).unwrap();
+        assert!(!mod_text.contains("player2"), "unix username leaked: {mod_text}");
+        let mod_json = Json::parse(&mod_text).unwrap();
+        assert_eq!(mod_json.get("format").and_then(Json::as_str), Some(crate::crash::FORMAT));
+        assert_eq!(mod_json.get("reason").and_then(Json::as_str), Some(crate::crash::REASON_MODULE_FAULT));
+        assert_eq!(mod_json.get("extra").and_then(|e| e.get("module")).and_then(Json::as_str), Some("combat"));
+
+        // Disabled crash destination writes nothing to disk.
+        configure_crash(crate::crash::CrashDest::Disabled);
+        assert!(crash_dir().is_none());
+        assert!(report_gpu_device_lost("render", "ignored").is_none());
+
+        // Restore default destination for other tests.
+        *lock(&CRASH_DEST) = crate::crash::CrashDest::InheritTrace;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

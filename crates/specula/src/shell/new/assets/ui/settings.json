@@ -6,18 +6,53 @@
   "modal": true,
   "focus": "volume",
   "back": "back",
-  "notes": "Each button moves a setting to its next value (cycle:NAME; step:NAME:+1 and step:NAME:-1 stop at the ends; set:NAME:VALUE). The game file (game.json) declares the game's own settings; language and volume are always there. Settings are kept for the player between runs. State: setting.NAME (its value), setting.NAME.text (the value as words: a language by its own name).",
+  "notes": "Each button moves a setting to its next value (cycle:NAME; step:NAME:+1 and step:NAME:-1 stop at the ends; set:NAME:VALUE). Built-in shipping settings cover Audio, Display, Accessibility, and Controls (all presentation-only, sim: false); game.json may declare extra settings. Settings are kept for the player between runs. State: setting.NAME (its value), setting.NAME.text (the value as words: a language by its own name).",
   "root": {
     "type": "box",
     "children": [
       {
-        "type": "panel", "style": "menu", "anchor": "center", "width": "22em", "max_width": "96%", "layout": "column", "align": "stretch", "gap": 10,
+        "type": "panel", "style": "menu", "anchor": "center", "width": "44em", "max_width": "96%", "padding": [12, 20], "layout": "column", "align": "stretch", "gap": 6,
         "children": [
-          { "type": "label", "text": "@settings.settings", "role": "title", "text_align": "center" },
-          { "type": "button", "id": "volume", "text": "@settings.volume", "action": "cycle:volume" },
-          { "type": "button", "id": "language", "text": "@settings.language", "action": "cycle:language" },
-          { "type": "button", "id": "captions", "text": "@settings.captions", "action": "cycle:captions" },
-          { "type": "button", "id": "settings_back", "text": "@settings.back", "action": "back" }
+          { "type": "label", "text": "@settings.settings", "role": "subtitle", "text_align": "center" },
+          {
+            "type": "box", "layout": "row", "align": "start", "gap": 14,
+            "children": [
+              {
+                "type": "box", "width": "fill", "layout": "column", "align": "stretch", "gap": 5,
+                "children": [
+                  { "type": "label", "text": "@settings.section.audio", "role": "heading" },
+                  { "type": "button", "id": "volume", "style": "compact", "text": "@settings.volume", "action": "cycle:volume" },
+                  { "type": "button", "id": "music_volume", "style": "compact", "text": "@settings.music_volume", "action": "cycle:music_volume" },
+                  { "type": "button", "id": "sfx_volume", "style": "compact", "text": "@settings.sfx_volume", "action": "cycle:sfx_volume" },
+                  { "type": "button", "id": "voice_volume", "style": "compact", "text": "@settings.voice_volume", "action": "cycle:voice_volume" },
+                  { "type": "label", "text": "@settings.section.accessibility", "role": "heading" },
+                  { "type": "button", "id": "language", "style": "compact", "text": "@settings.language", "action": "cycle:language" },
+                  { "type": "button", "id": "captions", "style": "compact", "text": "@settings.captions", "action": "cycle:captions" },
+                  { "type": "button", "id": "text_size", "style": "compact", "text": "@settings.text_size", "action": "cycle:text_size" }
+                ]
+              },
+              {
+                "type": "box", "width": "fill", "layout": "column", "align": "stretch", "gap": 5,
+                "children": [
+                  { "type": "label", "text": "@settings.section.display", "role": "heading" },
+                  { "type": "button", "id": "window_mode", "style": "compact", "text": "@settings.window_mode", "action": "cycle:window_mode" },
+                  { "type": "button", "id": "resolution_scale", "style": "compact", "text": "@settings.resolution_scale", "action": "cycle:resolution_scale" },
+                  { "type": "button", "id": "vsync", "style": "compact", "text": "@settings.vsync", "action": "cycle:vsync" },
+                  { "type": "button", "id": "fps_cap", "style": "compact", "text": "@settings.fps_cap", "action": "cycle:fps_cap" },
+                  { "type": "button", "id": "quality", "style": "compact", "text": "@settings.quality", "action": "cycle:quality" },
+                  { "type": "label", "text": "@settings.section.controls", "role": "heading" },
+                  { "type": "button", "id": "ui_scale", "style": "compact", "text": "@settings.ui_scale", "action": "cycle:ui_scale" },
+                  { "type": "button", "id": "controller_sensitivity", "style": "compact", "text": "@settings.controller_sensitivity", "action": "cycle:controller_sensitivity" }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "box", "layout": "row", "justify": "center", "gap": 10,
+            "children": [
+              { "type": "button", "id": "settings_back", "style": "compact", "width": "14em", "text": "@settings.back", "action": "back" }
+            ]
+          }
         ]
       }
     ]
