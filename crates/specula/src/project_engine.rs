@@ -791,8 +791,11 @@ impl Engine {
             return Snap { error: Some(e), ..Snap::default() };
         }
         // Fresh from disk: caller-thread paths refresh off-thread via `RefreshPlan::execute`
-        // (`skip_refresh = true`); direct engine callers fall back to `refresh`.
-        if !skip_refresh {
+        // (`skip_refresh = true`); direct engine callers fall back to `refresh`, except while a
+        // background `ProjectSync` is in flight (`self.project_syncing`), where `SyncPlan::execute`
+        // already owns disk-race detection (`Raced` / `WriteRaced`) and a concurrent `refresh`
+        // could observe our own pending write between `write_entry` and `stamp`.
+        if !skip_refresh && !self.project_syncing {
             if let Some(ev) = self.project.refresh(path) {
                 self.project_import(vec![ev]);
             }
@@ -870,11 +873,13 @@ impl Engine {
         self.step_job(start, Box::new(job));
     }
 
-    /// One file's commit under `rule`: the project tools' (`Rule::Project`), or the taste tools'
-    /// for taste state (`Rule::Taste`, through [`Engine::project_put`]).
+    /// One file's commit under `rule` for synchronous engine-thread callers (`project_put`,
+    /// `project_remove`) that already refreshed immediately before in `project_snapshot`.
+    /// Passes `skip_refresh = true` so a second refresh inside the same `&mut Engine` call cannot
+    /// race an in-flight background `ProjectSync`.
     #[allow(clippy::too_many_arguments)]
     fn project_commit(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, also: Option<crate::project_tools::Also>, w: Writer, by: &str, rule: crate::write_policy::Rule) -> CommitStep {
-        self.project_commit_with(path, base, file, replace_unreadable, also, false, w, by, rule)
+        self.project_commit_with(path, base, file, replace_unreadable, also, true, w, by, rule)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -945,7 +950,7 @@ impl Engine {
         if let Some(e) = self.project_case_clash(path) {
             return Err(Committed::Refused(e));
         }
-        if !skip_refresh {
+        if !skip_refresh && !self.project_syncing {
             if let Some(ev) = self.project.refresh(path) {
                 self.project_import(vec![ev]);
             }
@@ -1155,7 +1160,7 @@ impl Engine {
     /// M4 final review: an apply target spelled `taſte/...` reached taste state).
     pub(crate) fn project_put_all(&mut self, puts: Vec<(String, PutEdit<'_>)>, w: Writer, by: &str, rule: crate::write_policy::Rule, records: &[&str]) -> Result<Vec<Json>, WorldError> {
         let (paths, edits): (Vec<String>, Vec<PutEdit<'_>>) = puts.into_iter().unzip();
-        let snaps = self.project_batch_snapshot(&paths, None, false, rule, records)?;
+        let snaps = self.project_batch_snapshot(&paths, None, self.project_syncing, rule, records)?;
         let batch = validate_batch(&paths, &snaps, edits)?;
         self.project_commit_batch(batch, w, by, rule, records)
     }

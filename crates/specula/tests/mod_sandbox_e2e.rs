@@ -23,7 +23,7 @@ use specula_core::Json;
 use specula_logic::sandbox::{SandboxBackend, SandboxHost, SandboxLimits, WasmSandboxHost};
 use specula_logic::Handler;
 use specula_pack::{PackBuilder, REJ_DEPENDENCY_CYCLE, REJ_NATIVE_CODE_MODS_DISABLED};
-use specula_sdk::abi::{entry, status};
+use specula_sdk::abi::entry;
 use specula_sdk::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -593,7 +593,7 @@ fn opt_in_native_code_mods_policy_and_os_process_sandbox_isolation() {
         let mut esc = OsProcessSandboxHost::spawn_test_mode(&host_exe, "spawn_escape", None, limits)
             .expect("spawn spawn_escape worker");
         let esc_out = esc.call(entry::TICK, &Value::Null, &mut handler).expect("spawn_escape outcome");
-        assert_eq!(esc_out.status, status::ERROR);
+        assert_eq!(esc_out.status, specula_sdk::abi::status::ERROR);
         assert_eq!(esc_out.reply.get("escaped"), Some(&Value::Bool(false)));
     }
 }
