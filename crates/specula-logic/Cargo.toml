@@ -18,6 +18,11 @@ build = []
 specula-core = { workspace = true }
 specula-sdk = { workspace = true }
 specula-sys = { workspace = true }
+specula-wasm = { workspace = true }
+
+[[bin]]
+name = "specula-mod-host"
+path = "src/bin/specula_mod_host.rs"
 
 [[test]]
 name = "hostile_modules"

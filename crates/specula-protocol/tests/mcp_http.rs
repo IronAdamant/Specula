@@ -62,6 +62,7 @@ fn start() -> Server {
         server_version: "9.9.9".into(),
         instructions: Some("Be nice.".into()),
         authenticator: None,
+        ..Default::default()
     };
     Server::start(config, Arc::new(TestTools)).expect("server starts")
 }
@@ -614,7 +615,7 @@ impl ToolHandler for Held {
 fn a_call_running_when_the_server_stops_gets_its_answer() {
     let (began_tx, began) = std::sync::mpsc::channel();
     let (go_on, go_on_rx) = std::sync::mpsc::channel();
-    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "specula-test".into(), server_version: "9.9.9".into(), instructions: None, authenticator: None };
+    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "specula-test".into(), server_version: "9.9.9".into(), instructions: None, authenticator: None, ..Default::default() };
     let server = Server::start(config, Arc::new(Held { began: std::sync::Mutex::new(began_tx), go_on: std::sync::Mutex::new(go_on_rx) })).expect("server starts");
     let addr = server.local_addr();
     let mut c = Client::connect(addr);
@@ -673,6 +674,7 @@ fn rejects_non_loopback_bind() {
             server_version: "0".into(),
             instructions: None,
             authenticator: None,
+            ..Default::default()
         };
         let err = Server::start(config, Arc::new(TestTools)).err().expect("non-loopback bind must fail");
         assert!(err.message.contains("loopback"), "{err}");
@@ -683,6 +685,7 @@ fn rejects_non_loopback_bind() {
         server_version: "0".into(),
         instructions: None,
         authenticator: None,
+        ..Default::default()
     };
     assert!(Server::start(config, Arc::new(TestTools)).is_err());
 }
@@ -813,7 +816,7 @@ fn events(r: &Resp) -> Vec<Json> {
 
 #[test]
 fn scoped_lists_options_and_list_changed() {
-    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
+    let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None, ..Default::default() };
     let handler = Arc::new(ScopedTools { wide: Default::default(), closed: Default::default() });
     let server = Server::start(config, handler.clone()).unwrap();
     let mut c = Client::connect(server.local_addr());
@@ -890,11 +893,13 @@ fn custom_authenticator_grants_and_rejects_over_http() {
                     token_id: Some("tok-lead-1".into()),
                     granted_role: Some("lead".into()),
                     bound_name: Some("lee".into()),
+                    ..Default::default()
                 }),
                 Some("Bearer secret-agent-token-abc") => Ok(SessionAuth {
                     token_id: Some("tok-agent-2".into()),
                     granted_role: None,
                     bound_name: Some("ann".into()),
+                    ..Default::default()
                 }),
                 Some(_) => Err(AuthError::unauthorized("invalid bearer token")),
                 None => Err(AuthError::unauthorized("Authorization header required")),
@@ -930,6 +935,7 @@ fn custom_authenticator_grants_and_rejects_over_http() {
         server_version: "1.0".into(),
         instructions: None,
         authenticator: Some(Arc::new(MockAuth)),
+        ..Default::default()
     };
     let server = Server::start(config, Arc::new(AuthEcho)).expect("auth server starts");
     let mut c = Client::connect(server.local_addr());
@@ -974,6 +980,269 @@ fn custom_authenticator_grants_and_rejects_over_http() {
     // 5. Same lead token can DELETE its own session -> 200.
     let closed = c.request("DELETE", &[lead_hdr, ("Mcp-Session-Id", &sid)], b"");
     assert_eq!(closed.status, 200);
+
+    server.shutdown();
+}
+
+#[test]
+fn host_allow_list_and_bare_pre_auth_401_over_http() {
+    use specula_protocol::{DoorEvent, DoorEventKind};
+    use std::sync::Mutex;
+
+    struct StrictAuth;
+    impl Authenticator for StrictAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            match authorization {
+                Some("Bearer valid-token") => Ok(SessionAuth {
+                    token_id: Some("tok-ok".into()),
+                    remote: true,
+                    max_sessions: Some(2),
+                    ..Default::default()
+                }),
+                _ => Err(AuthError::unauthorized("unauthorized")),
+            }
+        }
+    }
+
+    let events: Arc<Mutex<Vec<DoorEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&events);
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "hidden-engine".into(),
+        server_version: "0.0.1".into(),
+        authenticator: Some(Arc::new(StrictAuth)),
+        allowed_hosts: vec!["swarm.internal".into()],
+        require_auth_before_route: true,
+        door_hook: Some(Arc::new(move |ev| hook.lock().unwrap().push(ev))),
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("server starts");
+    let addr = server.local_addr();
+
+    // 1. Disallowed Host header -> 403 + DoorEventKind::BadHost.
+    let mut c = Client::connect(addr);
+    c.write(b"POST /mcp HTTP/1.1\r\nHost: evil.attacker.example:7471\r\nContent-Length: 2\r\n\r\n{}");
+    let bad_host = c.read_response();
+    assert_eq!(bad_host.status, 403);
+
+    // 2. Unauthenticated request on unknown path & method -> bare 401 with zero body leak.
+    let mut c = Client::connect(addr);
+    c.write(b"GET /secret-probe HTTP/1.1\r\nHost: swarm.internal\r\n\r\n");
+    let unauth = c.read_response();
+    assert_eq!(unauth.status, 401);
+    assert_eq!(unauth.header("WWW-Authenticate"), Some("Bearer"));
+    assert!(unauth.body.is_empty(), "bare 401 leaked body: {:?}", String::from_utf8_lossy(&unauth.body));
+
+    // 3. Authenticated request with configured allowed Host succeeds.
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"c","version":"1"}}}"#;
+    let mut c = Client::connect(addr);
+    c.write(
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: swarm.internal:7471\r\nAuthorization: Bearer valid-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            init.len()
+        )
+        .as_bytes(),
+    );
+    c.write(init);
+    let ok = c.read_response();
+    assert_eq!(ok.status, 200);
+    assert!(ok.header("Mcp-Session-Id").is_some());
+
+    let recorded = events.lock().unwrap();
+    assert!(recorded.iter().any(|e| e.kind == DoorEventKind::BadHost), "{recorded:?}");
+    assert!(recorded.iter().any(|e| e.kind == DoorEventKind::AuthFailed), "{recorded:?}");
+    server.shutdown();
+}
+
+#[test]
+fn per_token_session_cap_live_revocation_and_kill_switch_over_http() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DualAuth {
+        remote_active: AtomicBool,
+    }
+    impl Authenticator for DualAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            match authorization {
+                Some("Bearer remote-1") if self.remote_active.load(Ordering::SeqCst) => Ok(SessionAuth {
+                    token_id: Some("tok-r1".into()),
+                    remote: true,
+                    max_sessions: Some(2),
+                    ..Default::default()
+                }),
+                Some("Bearer remote-2") => Ok(SessionAuth {
+                    token_id: Some("tok-r2".into()),
+                    remote: true,
+                    max_sessions: Some(2),
+                    ..Default::default()
+                }),
+                Some("Bearer local-human") => Ok(SessionAuth {
+                    token_id: Some("tok-local".into()),
+                    remote: false,
+                    max_sessions: Some(2),
+                    ..Default::default()
+                }),
+                _ => Err(AuthError::unauthorized("invalid or revoked token")),
+            }
+        }
+        fn is_token_active(&self, token_id: &str) -> bool {
+            token_id != "tok-r1" || self.remote_active.load(Ordering::SeqCst)
+        }
+    }
+
+    let auth = Arc::new(DualAuth { remote_active: AtomicBool::new(true) });
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "kill-test".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(auth.clone()),
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("server starts");
+    let kill = server.kill_switch();
+    let addr = server.local_addr();
+    let mut c = Client::connect(addr);
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"a","version":"1"}}}"#;
+    let ping = br#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+    let base = [("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
+    let r1 = ("Authorization", "Bearer remote-1");
+    let r2 = ("Authorization", "Bearer remote-2");
+    let loc = ("Authorization", "Bearer local-human");
+
+    // Per-token session cap (max_sessions = 2): 3rd initialize returns 429.
+    let s1 = c.request("POST", &[base[0], base[1], r1], init);
+    assert_eq!(s1.status, 200);
+    let sid1 = s1.header("Mcp-Session-Id").unwrap().to_owned();
+    let s2 = c.request("POST", &[base[0], base[1], r1], init);
+    assert_eq!(s2.status, 200);
+    let s3 = c.request("POST", &[base[0], base[1], r1], init);
+    assert_eq!(s3.status, 429);
+
+    // Live revocation evicts active sessions immediately.
+    auth.remote_active.store(false, Ordering::SeqCst);
+    let revoked_resp = c.request("POST", &[base[0], base[1], r1, ("Mcp-Session-Id", &sid1)], ping);
+    assert_eq!(revoked_resp.status, 401);
+    assert!(server.all_sessions().is_empty());
+
+    // Open one remote session (remote-2) and one local session (local-human).
+    let rem = c.request("POST", &[base[0], base[1], r2], init);
+    assert_eq!(rem.status, 200);
+    let rem_sid = rem.header("Mcp-Session-Id").unwrap().to_owned();
+
+    let mut local_c = Client::connect(addr);
+    let loc_init = local_c.request("POST", &[base[0], base[1], loc], init);
+    assert_eq!(loc_init.status, 200);
+    let loc_sid = loc_init.header("Mcp-Session-Id").unwrap().to_owned();
+
+    // Trip kill switch: remote session evicted & further remote traffic gets 503; local survives!
+    let evicted = kill.kill_remote_sessions();
+    assert_eq!(evicted, 1);
+    assert!(kill.is_remote_killed());
+
+    let mut c2 = Client::connect(addr);
+    let blocked = c2.request("POST", &[base[0], base[1], r2, ("Mcp-Session-Id", &rem_sid)], ping);
+    assert_eq!(blocked.status, 503);
+
+    let local_alive = local_c.request("POST", &[base[0], base[1], loc, ("Mcp-Session-Id", &loc_sid)], ping);
+    assert_eq!(local_alive.status, 200, "local non-remote session must remain alive after kill switch");
+
+    server.shutdown();
+}
+
+#[cfg(windows)]
+#[test]
+fn schannel_tls_mcp_initialize_and_tools_list_roundtrip() {
+    use specula_sys::tls::{ServerCertConfig, TlsClientConfig, TlsServerAcceptor, TlsStream};
+
+    let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+        common_name: "localhost".into(),
+    })
+    .expect("create ephemeral SChannel TLS acceptor");
+
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "specula-tls-test".into(),
+        server_version: "1.0".into(),
+        tls: Some(acceptor),
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("TLS server starts");
+    let addr = server.local_addr();
+
+    let tcp = TcpStream::connect(addr).expect("tcp connect");
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    tcp.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+    let tls = TlsStream::connect_client(
+        tcp,
+        &TlsClientConfig {
+            server_name: Some("localhost".into()),
+            accept_invalid_certs_for_test: true,
+        },
+    )
+    .expect("SChannel TLS client handshake");
+
+    fn send_tls_req(
+        reader: &mut BufReader<TlsStream<TcpStream>>,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Resp {
+        let mut head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        for (k, v) in headers {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        head.push_str("\r\n");
+        reader.get_mut().write_all(head.as_bytes()).expect("tls write head");
+        reader.get_mut().write_all(body).expect("tls write body");
+        reader.get_mut().flush().expect("tls flush");
+
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("tls status");
+        let status: u16 = line.split(' ').nth(1).and_then(|s| s.parse().ok()).expect("status");
+        let mut resp_headers = Vec::new();
+        loop {
+            let mut h = String::new();
+            reader.read_line(&mut h).expect("tls header");
+            let h = h.trim_end();
+            if h.is_empty() {
+                break;
+            }
+            let (k, v) = h.split_once(':').expect("header colon");
+            resp_headers.push((k.trim().to_owned(), v.trim().to_owned()));
+        }
+        let len: usize = resp_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .map(|(_, v)| v.parse().expect("cl"))
+            .expect("content-length");
+        let mut resp_body = vec![0u8; len];
+        reader.read_exact(&mut resp_body).expect("tls body");
+        Resp { status, headers: resp_headers, body: resp_body }
+    }
+
+    let mut reader = BufReader::new(tls);
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"tls-agent","version":"1.0"}}}"#;
+    let init_resp = send_tls_req(&mut reader, &[], init);
+    assert_eq!(init_resp.status, 200);
+    let sid = init_resp.header("Mcp-Session-Id").expect("session id over TLS").to_owned();
+    assert_eq!(
+        init_resp.json().get("result").and_then(|r| r.get("serverInfo")).and_then(|s| s.get("name")).and_then(Json::as_str),
+        Some("specula-tls-test")
+    );
+
+    let list = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+    let list_resp = send_tls_req(&mut reader, &[("Mcp-Session-Id", &sid)], list);
+    assert_eq!(list_resp.status, 200);
+    let list_json = list_resp.json();
+    let tools = list_json.get("result").unwrap().get("tools").unwrap().as_array().unwrap();
+    assert!(tools.iter().any(|t| t.get("name").and_then(Json::as_str) == Some("echo")));
+
+    let call = br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"text":"over-schannel"}}}"#;
+    let call_resp = send_tls_req(&mut reader, &[("Mcp-Session-Id", &sid)], call);
+    assert_eq!(call_resp.status, 200);
+    assert!(String::from_utf8_lossy(&call_resp.body).contains("over-schannel"));
 
     server.shutdown();
 }

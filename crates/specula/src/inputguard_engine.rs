@@ -37,6 +37,8 @@ pub struct Guard {
     /// clock since).
     paused_clock: bool,
     toast: Toast,
+    /// Protocol server kill switch for cutting off remote/token traffic at runtime.
+    kill_switch: Option<specula_protocol::KillSwitch>,
 }
 
 /// What a toast button does.
@@ -125,6 +127,11 @@ fn bookkeeping(c: &Command) -> bool {
 }
 
 impl Engine {
+    /// Attaches the protocol server's remote kill switch so `security_kill_remote` can trip it.
+    pub(crate) fn set_kill_switch(&mut self, ks: specula_protocol::KillSwitch) {
+        self.security.kill_switch = Some(ks);
+    }
+
     /// `agent_hello` from a session that isn't frozen (a frozen identity it resumes stays frozen
     /// in it: the answer says so).
     pub(crate) fn hello_unfrozen(&mut self, session: &SessionInfo, name: String, role: String, resume: Option<String>, live: &[SessionInfo]) -> ToolOutput {
@@ -206,6 +213,27 @@ impl Engine {
                         ("event", Json::from(if revoked { "lead_allowance_revoked" } else { "lead_allowed" })),
                         ("by", Json::from(by.as_str())),
                         ("agent", Json::from(lead.as_str())),
+                        ("monitor_event", Json::from(event)),
+                    ]),
+                ),
+                Pending::Door { kind, peer_ip, token_id, detail, event } => (
+                    event,
+                    Json::obj([
+                        ("event", Json::from("door")),
+                        ("kind", Json::from(kind.as_str())),
+                        ("peer_ip", peer_ip.as_deref().map_or(Json::Null, Json::from)),
+                        ("token_id", token_id.as_deref().map_or(Json::Null, Json::from)),
+                        ("detail", Json::from(detail.as_str())),
+                        ("monitor_event", Json::from(event)),
+                    ]),
+                ),
+                Pending::RemoteKilled { by, killed_sessions, event } => (
+                    event,
+                    Json::obj([
+                        ("event", Json::from("remote_killed")),
+                        ("by", Json::from(by.as_str())),
+                        ("killed_sessions", Json::from(killed_sessions)),
+                        ("remote_disabled", Json::Bool(true)),
                         ("monitor_event", Json::from(event)),
                     ]),
                 ),
@@ -322,6 +350,31 @@ impl Engine {
                     events.push(Json::from(inputguard::allow_lead(s, &lead, actor.name(), revoke)));
                 }
                 Json::obj([("agent", Json::from(lead.as_str())), ("allowed", Json::Bool(!revoke)), ("sessions", Json::from(sessions.len())), ("events", Json::Arr(events))])
+            }
+            SecurityCall::KillRemote => {
+                if let Err(e) = authority::require(have, Authority::Owner, authority::Site::SecurityKillRemote, "security_kill_remote (tripping the remote kill switch)") {
+                    return fail(&e);
+                }
+                let killed_sessions = self.security.kill_switch.as_ref().map_or(0, |ks| ks.kill_remote_sessions());
+                // Release claims, leases, and input holds of remote sessions currently connected.
+                let mut claims_released = 0usize;
+                let mut holds_released = 0usize;
+                for s in live.iter().filter(|s| s.auth.remote) {
+                    let key = self.swarm.key(s);
+                    let name = self.swarm.agent_name(s);
+                    let w = Writer::new(&name, Some(&key));
+                    claims_released += self.swarm.claims.release_all(w).len();
+                    let _ = self.swarm.leases.release_for_delete(w, None, Instant::now());
+                    holds_released += self.logic.release_holds_of(&key) + self.lex_live.release_holds_of(&key);
+                }
+                let event = inputguard::record_remote_killed(&actor, killed_sessions);
+                Json::obj([
+                    ("killed_sessions", Json::from(killed_sessions)),
+                    ("remote_disabled", Json::Bool(true)),
+                    ("claims_released", Json::from(claims_released)),
+                    ("holds_released", Json::from(holds_released)),
+                    ("event", Json::from(event)),
+                ])
             }
         };
         // Journaled now, so the answer can name the records.

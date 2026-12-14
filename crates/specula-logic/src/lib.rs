@@ -33,8 +33,13 @@ pub mod sdk_source;
 #[doc(hidden)]
 pub mod fixtures;
 pub mod loader;
+pub mod sandbox;
 
 #[cfg(feature = "build")]
 pub use build::{BuildReport, BuildRequest, BuildService};
 pub use loader::{CallOutcome, Handler, LoadError, ModuleCode};
+pub use sandbox::{
+    InProcessSandbox, OsProcessSandboxHost, SandboxBackend, SandboxError, SandboxHost,
+    SandboxLimits, WasmSandboxHost,
+};
 pub use specula_sdk::{abi, Value};

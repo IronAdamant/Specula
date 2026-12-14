@@ -4,21 +4,18 @@
 //! waits for every request that is running to be answered, shuts down every open connection
 //! socket (unblocking their reads) and joins the workers.
 //!
-//! A request that began before the stop is answered: what its tool did was done, and its
-//! caller is told. (The sockets were shut first, and the workers joined after: the server
-//! waited for a running call all the same and then had nowhere to write what it said. A call
-//! refused because the engine's start failed lost its refusal that way whenever its thread
-//! was the slower of the two.) A request that is whole only after the stop is not begun,
-//! and is told so (503) where its socket still takes it.
-//! The stop waits for a handler as long as it takes, which is what joining its thread always
-//! waited, and for the write of an answer no longer than [`STOP_WRITE_TIMEOUT`]: a caller
-//! that does not read does not hold a stopping server.
+//! Supports optional OS TLS via [`specula_sys::tls::TlsServerAcceptor`] (`ConnStream::Tls`),
+//! per-IP and per-token concurrent connection caps, and an operator kill switch
+//! ([`Shared::kill_remote_sessions`]) that cuts off remote traffic while leaving local loopback
+//! traffic alive.
 
 use crate::http::{self, ReadError, Request, Response};
 use crate::mcp::{self, State};
+use crate::DoorEventKind;
+use specula_sys::tls::{TlsServerAcceptor, TlsStream};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -31,19 +28,16 @@ pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 /// server began to wait for it, however its bytes come: a peer that sends a byte now and then
 /// cannot hold a connection past it (a deadline, not an idle limit that every byte restarts).
 const HEAD_DEADLINE: Duration = Duration::from_secs(60);
-/// A request's body must be whole this long after its head was. The largest body
-/// ([`MAX_BODY`], 16 MiB) arrives in it at 140 KB/s; the server is reached over loopback, where
-/// it arrives in well under a second. Answers are not read under a deadline: an event stream
-/// is an answer, so no stream is cut by it.
+/// A request's body must be whole this long after its head was.
 const BODY_DEADLINE: Duration = Duration::from_secs(120);
-/// Granularity at which blocked reads re-check the shutdown flag.
+/// Maximum time allowed for a TLS server handshake before dropping the socket.
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Granularity at which blocked reads re-check the shutdown / kill-switch flag.
 const POLL_STEP: Duration = Duration::from_millis(100);
 /// A client that stops reading its response for this long is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a stopping server waits for answers to be written, once every handler has
-/// returned. An answer goes into the socket at once unless its reader has stopped reading
-/// (on Windows the loopback took 12 MB unread), so this is the wait for a caller that does not
-/// read; then its socket is shut, as every socket was before answers were waited for.
+/// returned.
 const STOP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an erroring connection keeps draining client input before closing.
 const LINGER: Duration = Duration::from_secs(2);
@@ -55,8 +49,95 @@ const REJECT_QUEUE: usize = 64;
 /// How long a rejected connection's close lingers while the client finishes sending.
 const REJECT_LINGER: Duration = Duration::from_millis(500);
 
+/// Transport stream for one accepted connection (plaintext TCP or OS SChannel TLS).
+enum ConnStream {
+    Plain(TcpStream),
+    Tls(TlsStream<TcpStream>),
+}
+
+impl ConnStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) {
+        match self {
+            ConnStream::Plain(s) => {
+                let _ = s.set_read_timeout(timeout);
+            }
+            ConnStream::Tls(t) => {
+                let _ = t.get_ref().set_read_timeout(timeout);
+            }
+        }
+    }
+
+    fn shutdown_write(&mut self) {
+        match self {
+            ConnStream::Plain(s) => {
+                let _ = s.shutdown(Shutdown::Write);
+            }
+            ConnStream::Tls(t) => {
+                let _ = t.shutdown();
+                let _ = t.get_ref().shutdown(Shutdown::Write);
+            }
+        }
+    }
+}
+
+impl Read for ConnStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            ConnStream::Plain(s) => s.read(buf),
+            ConnStream::Tls(t) => t.read(buf),
+        }
+    }
+}
+
+impl Write for ConnStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            ConnStream::Plain(s) => s.write(buf),
+            ConnStream::Tls(t) => t.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            ConnStream::Plain(s) => s.flush(),
+            ConnStream::Tls(t) => t.flush(),
+        }
+    }
+}
+
+/// Metadata kept per active connection for shutdown, per-IP/token caps, and remote kill switch.
+struct ConnEntry {
+    /// Cloned raw socket handle so shutdown and kill switch can unblock reads cleanly.
+    stream: TcpStream,
+    peer_ip: IpAddr,
+    /// True once the connection came from a non-loopback peer or authenticated as remote.
+    remote: AtomicBool,
+    /// Authenticated token id bound to this connection, if any.
+    token_id: Mutex<Option<String>>,
+}
+
+impl ConnEntry {
+    fn new(stream: TcpStream, peer_ip: IpAddr) -> ConnEntry {
+        ConnEntry {
+            stream,
+            peer_ip,
+            remote: AtomicBool::new(!peer_ip.is_loopback()),
+            token_id: Mutex::new(None),
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        !self.peer_ip.is_loopback() || self.remote.load(Ordering::SeqCst)
+    }
+}
+
 pub(crate) struct Shared {
     pub state: State,
+    tls: Option<TlsServerAcceptor>,
+    max_conns_per_ip: usize,
+    enforce_loopback_ip_cap: bool,
+    max_conns_per_token: usize,
+    remote_killed: Arc<AtomicBool>,
     /// (Set with `running` held, so that a request either began before the stop and is
     /// counted, or does not begin.)
     stopping: AtomicBool,
@@ -64,23 +145,98 @@ pub(crate) struct Shared {
     running: Mutex<(usize, usize)>,
     /// A request moved on (to its write, or out).
     moved: Condvar,
-    /// Socket handles of live connections, so shutdown can unblock their reads.
-    conns: Mutex<HashMap<u64, TcpStream>>,
+    /// Live connections, so shutdown and the kill switch can unblock their reads.
+    conns: Mutex<HashMap<u64, Arc<ConnEntry>>>,
     /// How long a request's head and its body may take ([`HEAD_DEADLINE`], [`BODY_DEADLINE`];
     /// tests set them short).
     deadlines: (Duration, Duration),
 }
 
 impl Shared {
+    #[cfg(test)]
     pub fn new(state: State) -> Shared {
+        Shared::new_with_limits(
+            state,
+            None,
+            crate::DEFAULT_MAX_CONNS_PER_IP,
+            false,
+            crate::DEFAULT_MAX_CONNS_PER_TOKEN,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    pub fn new_with_limits(
+        state: State,
+        tls: Option<TlsServerAcceptor>,
+        max_conns_per_ip: usize,
+        enforce_loopback_ip_cap: bool,
+        max_conns_per_token: usize,
+        remote_killed: Arc<AtomicBool>,
+    ) -> Shared {
         Shared {
             state,
+            tls,
+            max_conns_per_ip,
+            enforce_loopback_ip_cap,
+            max_conns_per_token,
+            remote_killed,
             stopping: AtomicBool::new(false),
             running: Mutex::new((0, 0)),
             moved: Condvar::new(),
             conns: Mutex::new(HashMap::new()),
             deadlines: (HEAD_DEADLINE, BODY_DEADLINE),
         }
+    }
+
+    pub fn is_remote_killed(&self) -> bool {
+        self.remote_killed.load(Ordering::SeqCst)
+    }
+
+    /// Sets the remote kill switch, closes all remote/non-loopback sockets, and evicts all
+    /// remote MCP sessions while leaving local loopback traffic alive.
+    pub fn kill_remote_sessions(&self) -> usize {
+        self.remote_killed.store(true, Ordering::SeqCst);
+        let to_close: Vec<TcpStream> = {
+            let conns = self.conns();
+            conns
+                .values()
+                .filter(|entry| entry.is_remote())
+                .filter_map(|entry| entry.stream.try_clone().ok())
+                .collect()
+        };
+        for s in to_close {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        let evicted = self.state.evict_remote_sessions();
+        self.state.emit_door(
+            DoorEventKind::RemoteKilled,
+            None,
+            None,
+            format!("remote kill switch tripped ({evicted} session(s) evicted)"),
+        );
+        evicted
+    }
+
+    /// Binds `token_id` to connection `conn_id` and checks `max_conns_per_token`.
+    /// Returns `false` if binding would exceed the per-token concurrent connection cap.
+    fn register_token_conn(&self, conn_id: u64, entry: &Arc<ConnEntry>, token_id: &str) -> bool {
+        if self.max_conns_per_token == 0 {
+            *entry.token_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(token_id.to_owned());
+            return true;
+        }
+        let conns = self.conns();
+        let others = conns
+            .iter()
+            .filter(|(&id, other)| {
+                id != conn_id
+                    && other.token_id.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(token_id)
+            })
+            .count();
+        if others >= self.max_conns_per_token {
+            return false;
+        }
+        *entry.token_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(token_id.to_owned());
+        true
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, (usize, usize)> {
@@ -118,7 +274,7 @@ impl Shared {
         }
     }
 
-    fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<u64, TcpStream>> {
+    fn conns(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<ConnEntry>>> {
         self.conns.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -131,8 +287,16 @@ pub(crate) fn spawn_accept(listener: TcpListener, shared: Arc<Shared>) -> std::i
 pub(crate) fn stop(shared: &Shared, addr: SocketAddr, accept: JoinHandle<()>) {
     shared.stop_beginning();
     // Wake the blocked accept(); retry briefly in case the backlog is momentarily full.
+    let wake_addr = if addr.ip().is_unspecified() {
+        match addr {
+            SocketAddr::V4(v4) => SocketAddr::from((Ipv4Addr::LOCALHOST, v4.port())),
+            SocketAddr::V6(v6) => SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, v6.port())),
+        }
+    } else {
+        addr
+    };
     for _ in 0..50 {
-        if accept.is_finished() || TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+        if accept.is_finished() || TcpStream::connect_timeout(&wake_addr, Duration::from_millis(200)).is_ok() {
             break;
         }
         thread::sleep(Duration::from_millis(10));
@@ -144,15 +308,11 @@ pub(crate) fn stop(shared: &Shared, addr: SocketAddr, accept: JoinHandle<()>) {
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     let mut next_id: u64 = 0;
-    // Over the limit, connections get their 503 on a separate thread: answering properly means
-    // reading what the client already sent (or closing resets the connection and the client sees
-    // an error instead of the 503), and that must not hold up accepting.
     let (reject, rejected) = mpsc::sync_channel::<TcpStream>(REJECT_QUEUE);
     let rejecter = thread::Builder::new()
         .name("specula-mcp-reject".into())
         .spawn({
             let shared = Arc::clone(&shared);
-            // Shutting down: queued connections are just closed.
             move || rejected.into_iter().for_each(|stream| answer_busy(&shared.stopping, stream))
         })
         .ok();
@@ -163,28 +323,63 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         let stream = match incoming {
             Ok(stream) => stream,
             Err(e) => {
-                // Transient (ECONNABORTED, EMFILE…): back off instead of spinning.
                 eprintln!("specula-protocol: accept failed: {e}");
                 thread::sleep(Duration::from_millis(20));
                 continue;
             }
         };
+        let peer_ip = stream
+            .peer_addr()
+            .map(|a| a.ip())
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // If remote kill switch is tripped, refuse non-loopback sockets before TLS handshake.
+        if !peer_ip.is_loopback() && shared.is_remote_killed() {
+            shared.state.emit_door(
+                DoorEventKind::RemoteKilled,
+                Some(peer_ip),
+                None,
+                "rejected non-loopback connection: remote kill switch active",
+            );
+            continue;
+        }
         workers.retain(|h| !h.is_finished());
         if workers.len() >= MAX_CONNECTIONS {
-            if let Err(TrySendError::Full(stream) | TrySendError::Disconnected(stream)) = reject.try_send(stream) {
-                // Swamped: answer without lingering.
-                let _ = (&stream).write_all(&busy_response().to_bytes(false));
+            if shared.tls.is_none() {
+                if let Err(TrySendError::Full(stream) | TrySendError::Disconnected(stream)) = reject.try_send(stream) {
+                    let _ = (&stream).write_all(&busy_response().to_bytes(false));
+                }
             }
             continue;
+        }
+        // Per-IP concurrent connection cap (always enforced for non-loopback peers, and on
+        // loopback when auth is enabled or a custom cap was configured).
+        if shared.max_conns_per_ip > 0 && (!peer_ip.is_loopback() || shared.enforce_loopback_ip_cap) {
+            let ip_count = shared.conns().values().filter(|e| e.peer_ip == peer_ip).count();
+            if ip_count >= shared.max_conns_per_ip {
+                shared.state.emit_door(
+                    DoorEventKind::ConnCap,
+                    Some(peer_ip),
+                    None,
+                    format!("per-IP connection cap reached ({})", shared.max_conns_per_ip),
+                );
+                if shared.tls.is_none() {
+                    if let Err(TrySendError::Full(stream) | TrySendError::Disconnected(stream)) = reject.try_send(stream)
+                    {
+                        let _ = (&stream).write_all(&busy_response().to_bytes(false));
+                    }
+                }
+                continue;
+            }
         }
         let Ok(handle) = stream.try_clone() else { continue };
         let id = next_id;
         next_id += 1;
-        shared.conns().insert(id, handle);
+        let entry = Arc::new(ConnEntry::new(handle, peer_ip));
+        shared.conns().insert(id, Arc::clone(&entry));
         let worker_shared = Arc::clone(&shared);
         let spawned = thread::Builder::new().name(format!("specula-mcp-conn-{id}")).spawn(move || {
             let _guard = ConnGuard { shared: &worker_shared, id };
-            serve_connection(&worker_shared, stream);
+            serve_connection(&worker_shared, stream, id, entry);
         });
         match spawned {
             Ok(h) => workers.push(h),
@@ -198,12 +393,10 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     if let Some(r) = rejecter {
         let _ = r.join();
     }
-    // Stopping. The requests that are running are answered first; then every connection
-    // thread is unblocked (a write to a caller that is not reading with them) and waited for.
     shared.wait_answered(STOP_WRITE_TIMEOUT);
-    let open: Vec<TcpStream> = shared.conns().drain().map(|(_, s)| s).collect();
+    let open: Vec<Arc<ConnEntry>> = shared.conns().drain().map(|(_, s)| s).collect();
     for s in open {
-        let _ = s.shutdown(Shutdown::Both);
+        let _ = s.stream.shutdown(Shutdown::Both);
     }
     for h in workers {
         let _ = h.join();
@@ -217,7 +410,11 @@ fn busy_response() -> Response {
 /// What a request that was whole only after the stop began is told, where it can still be
 /// told (review R3: it was closed on with nothing said): it was not begun.
 fn stopping_response() -> Response {
-    mcp::error_response(503, -32000, "Service Unavailable: the server is stopping; the request was not begun and nothing was applied")
+    mcp::error_response(
+        503,
+        -32000,
+        "Service Unavailable: the server is stopping; the request was not begun and nothing was applied",
+    )
 }
 
 /// Answers a connection over the limit with 503, then closes it gently (see [`send_http_error`]).
@@ -226,14 +423,14 @@ fn answer_busy(stopping: &AtomicBool, stream: TcpStream) {
         return;
     }
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    // Give the request a moment to arrive, so the response follows it rather than racing it.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
     let mut head = [0u8; 16 * 1024];
     let _ = (&stream).read(&mut head);
-    if !send(&stream, &busy_response(), false) {
+    let mut plain = ConnStream::Plain(stream);
+    if !send(&mut plain, &busy_response(), false) {
         return;
     }
-    linger(&stream, REJECT_LINGER, Some(stopping));
+    linger(&mut plain, REJECT_LINGER, Some(stopping));
 }
 
 /// A request that began and is not yet answered ([`Shared::begin`]): with its handler, then
@@ -244,8 +441,6 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
-    /// The handler returned: what is left is the write. (One step under the lock: a request
-    /// is in one count or the other, never in neither.)
     fn answered(&mut self) {
         let mut running = self.shared.running();
         running.0 -= 1;
@@ -286,12 +481,12 @@ enum Part {
     Body,
 }
 
-/// The connection's read side. Reads poll in short steps so a blocked read notices shutdown
-/// (on Windows, `shutdown()` from another thread does not wake a blocked `recv`) and so a
-/// request that is not whole by its deadline is dropped, however its bytes trickle in.
+/// The connection's read side. Reads poll in short steps so a blocked read notices shutdown or
+/// remote kill switch and enforces whole-head / whole-body deadlines.
 struct ConnReader<'a> {
-    stream: TcpStream,
+    stream: ConnStream,
     shared: &'a Shared,
+    entry: Arc<ConnEntry>,
     /// The part being read, and by when it must be whole.
     deadline: (Part, Instant),
     /// Set when a read found the deadline passed.
@@ -313,8 +508,9 @@ impl Read for ConnReader<'_> {
             if self.shared.stopping.load(Ordering::SeqCst) {
                 return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
             }
-            // Before every read, not only after a silent one: bytes that keep coming do not
-            // move the deadline.
+            if self.entry.is_remote() && self.shared.is_remote_killed() {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "remote access killed"));
+            }
             if Instant::now() >= self.deadline.1 {
                 self.expired = Some(self.deadline.0);
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "request deadline passed"));
@@ -341,58 +537,111 @@ fn deadline_error(part: Part, within: Duration) -> http::HttpError {
     http::HttpError::new(408, format!("request deadline: the request's {what} was not whole within {} ms", within.as_millis()))
 }
 
-fn serve_connection(shared: &Shared, stream: TcpStream) {
-    let _ = stream.set_read_timeout(Some(POLL_STEP));
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+fn serve_connection(shared: &Shared, stream: TcpStream, conn_id: u64, entry: Arc<ConnEntry>) {
     let _ = stream.set_nodelay(true);
+    let conn_stream = if let Some(acceptor) = &shared.tls {
+        let _ = stream.set_read_timeout(Some(TLS_HANDSHAKE_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(TLS_HANDSHAKE_TIMEOUT));
+        match acceptor.accept(stream) {
+            Ok(tls_stream) => {
+                let _ = tls_stream.get_ref().set_read_timeout(Some(POLL_STEP));
+                let _ = tls_stream.get_ref().set_write_timeout(Some(WRITE_TIMEOUT));
+                ConnStream::Tls(tls_stream)
+            }
+            Err(_) => return,
+        }
+    } else {
+        let _ = stream.set_read_timeout(Some(POLL_STEP));
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        ConnStream::Plain(stream)
+    };
+
     let (head_within, body_within) = shared.deadlines;
     let deadline = (Part::Head, Instant::now() + head_within);
-    let mut reader = BufReader::new(ConnReader { stream, shared, deadline, expired: None, received: 0 });
+    let mut reader = BufReader::new(ConnReader {
+        stream: conn_stream,
+        shared,
+        entry: Arc::clone(&entry),
+        deadline,
+        expired: None,
+        received: 0,
+    });
     while !shared.stopping.load(Ordering::SeqCst) {
+        if entry.is_remote() && shared.is_remote_killed() {
+            return;
+        }
         reader.get_mut().expect(Part::Head, head_within);
         let head = match http::read_head(&mut reader) {
             Ok(Some(head)) => head,
-            // A peer that sent nothing of a next request is closed on without a word.
             Ok(None) => return,
             Err(ReadError::Closed) => {
                 if reader.get_ref().expired.is_some() && reader.get_ref().received > 0 {
-                    return send_http_error(&reader.get_ref().stream, deadline_error(Part::Head, head_within));
+                    return send_http_error(&mut reader.get_mut().stream, deadline_error(Part::Head, head_within));
                 }
                 return;
             }
-            Err(ReadError::Http(e)) => return send_http_error(&reader.get_ref().stream, e),
+            Err(ReadError::Http(e)) => return send_http_error(&mut reader.get_mut().stream, e),
         };
         reader.get_mut().expect(Part::Body, body_within);
         let framing = match http::framing(&head, MAX_BODY) {
             Ok(f) => f,
-            Err(e) => return send_http_error(&reader.get_ref().stream, e),
+            Err(e) => return send_http_error(&mut reader.get_mut().stream, e),
         };
-        let stream = &reader.get_ref().stream;
         if head.expects_continue() && framing != http::Framing::Length(0) {
-            let mut w: &TcpStream = stream;
-            if w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
+            if reader.get_mut().stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
                 return;
             }
+            let _ = reader.get_mut().stream.flush();
         }
         let body = match http::read_body(&mut reader, framing, MAX_BODY) {
             Ok(body) => body,
             Err(ReadError::Closed) if reader.get_ref().expired == Some(Part::Body) => {
-                return send_http_error(&reader.get_ref().stream, deadline_error(Part::Body, body_within));
+                return send_http_error(&mut reader.get_mut().stream, deadline_error(Part::Body, body_within));
             }
             Err(ReadError::Closed) => return,
-            Err(ReadError::Http(e)) => return send_http_error(&reader.get_ref().stream, e),
+            Err(ReadError::Http(e)) => return send_http_error(&mut reader.get_mut().stream, e),
         };
         let req = Request { head, body };
-        // (Whole only after the stop: not begun, nothing was applied. It is told so if its
-        // socket still takes the words, and the connection closes.)
         let Some(mut running) = shared.begin() else {
-            send(&reader.get_ref().stream, &stopping_response(), false);
+            send(&mut reader.get_mut().stream, &stopping_response(), false);
             return;
         };
-        let response = shared.state.handle(&req);
+        let outcome = shared.state.handle_with_peer(&req, Some(entry.peer_ip));
+        if outcome.is_remote {
+            entry.remote.store(true, Ordering::SeqCst);
+        }
+        let (response, force_close) = if let Some(tid) = outcome.token_id.as_deref() {
+            if !shared.register_token_conn(conn_id, &entry, tid) {
+                shared.state.emit_door(
+                    DoorEventKind::ConnCap,
+                    Some(entry.peer_ip),
+                    Some(tid.to_owned()),
+                    format!("per-token connection cap reached ({})", shared.max_conns_per_token),
+                );
+                (
+                    mcp::error_response(
+                        429,
+                        -32000,
+                        format!(
+                            "Too Many Requests: token already holds {} concurrent connection(s)",
+                            shared.max_conns_per_token
+                        ),
+                    )
+                    .header("Retry-After", "1"),
+                    true,
+                )
+            } else {
+                (outcome.response, false)
+            }
+        } else {
+            (outcome.response, false)
+        };
         running.answered();
-        let keep_alive = req.head.keep_alive() && !shared.stopping.load(Ordering::SeqCst);
-        let sent = send(&reader.get_ref().stream, &response, keep_alive);
+        let keep_alive = !force_close
+            && req.head.keep_alive()
+            && !shared.stopping.load(Ordering::SeqCst)
+            && !(entry.is_remote() && shared.is_remote_killed());
+        let sent = send(&mut reader.get_mut().stream, &response, keep_alive);
         drop(running);
         if !sent || !keep_alive {
             return;
@@ -400,16 +649,12 @@ fn serve_connection(shared: &Shared, stream: TcpStream) {
     }
 }
 
-fn send(mut stream: &TcpStream, response: &Response, keep_alive: bool) -> bool {
+fn send(stream: &mut ConnStream, response: &Response, keep_alive: bool) -> bool {
     stream.write_all(&response.to_bytes(keep_alive)).and_then(|_| stream.flush()).is_ok()
 }
 
 /// Answers a framing-level error and closes: the rest of the stream cannot be trusted.
-///
-/// The close "lingers": after the response we half-close and discard what the client is still
-/// sending (e.g. the rest of an oversized body) for a moment. Closing a socket with unread input
-/// makes the OS send RST, which can destroy the response before the client reads it.
-fn send_http_error(stream: &TcpStream, e: http::HttpError) {
+fn send_http_error(stream: &mut ConnStream, e: http::HttpError) {
     let resp = mcp::error_response(e.status, -32000, format!("{}: {}", http::reason(e.status), e.message));
     if !send(stream, &resp, false) {
         return;
@@ -419,9 +664,9 @@ fn send_http_error(stream: &TcpStream, e: http::HttpError) {
 
 /// Half-closes `stream` and discards what the client still sends for up to `how_long`, so the
 /// final close doesn't reset the connection before the client has read the response.
-fn linger(mut stream: &TcpStream, how_long: Duration, stopping: Option<&AtomicBool>) {
-    let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(LINGER_STEP));
+fn linger(stream: &mut ConnStream, how_long: Duration, stopping: Option<&AtomicBool>) {
+    stream.shutdown_write();
+    stream.set_read_timeout(Some(LINGER_STEP));
     let deadline = Instant::now() + how_long;
     let mut sink = [0u8; 16 * 1024];
     while Instant::now() < deadline && !stopping.is_some_and(|s| s.load(Ordering::SeqCst)) {
@@ -452,21 +697,16 @@ mod tests {
     }
 
     fn shared() -> Arc<Shared> {
-        let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
+        let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
         Arc::new(Shared::new(State::new(config, Arc::new(NoTools))))
     }
 
-    /// What a stop waits for: a request with its handler, without limit (here until the
-    /// request is let go, however long the wait was told to give writes); a request whose
-    /// answer is being written, the limit it was given and no longer; and nothing that had not
-    /// begun when the stop came.
     #[test]
     fn a_stop_waits_for_handlers_and_gives_writes_their_limit() {
         let s = shared();
         let handled = s.begin().expect("the server runs: a request begins");
         s.stop_beginning();
         assert!(s.begin().is_none(), "nothing begins once the server is stopping");
-        // With its handler: the wait ends when the request does, not at the writes' limit.
         let (done_tx, done) = mpsc::channel();
         let waiter = thread::spawn({
             let s = Arc::clone(&s);
@@ -479,7 +719,6 @@ mod tests {
         drop(handled);
         done.recv_timeout(Duration::from_secs(30)).expect("the wait ends when the request does");
         waiter.join().unwrap();
-        // Being written: counted, and waited for the limit only.
         let s = shared();
         let mut written = s.begin().unwrap();
         written.answered();
@@ -489,21 +728,12 @@ mod tests {
         assert!(asked.elapsed() >= Duration::from_millis(50), "the write was given its limit: {:?}", asked.elapsed());
         drop(written);
         assert_eq!(*s.running(), (0, 0));
-        // Nothing running: no wait at all, whatever the limit.
         s.wait_answered(Duration::from_secs(3600));
-        // What a request that came too late is told.
         let late = stopping_response();
         assert_eq!(late.status, 503);
         assert!(String::from_utf8_lossy(&late.body).contains("not begun"), "{}", String::from_utf8_lossy(&late.body));
     }
 
-    /// A request whose bytes trickle in (one every 20 ms, never whole) is closed by the
-    /// deadline of the part it is in, head or body, with a 408 that names the part: the bytes
-    /// do not move the deadline. (Before, every byte started the idle wait again, so a peer
-    /// sending a byte a minute held its connection for ever, and 256 of them every
-    /// connection.) The deadlines are set short here; what is asserted is the answer and its
-    /// reason, never how long it took: the request can never be whole, so only the deadline
-    /// can end it.
     #[test]
     fn a_trickled_request_is_closed_by_its_deadline() {
         let cases: [(&str, &[u8]); 2] = [
@@ -511,25 +741,19 @@ mod tests {
             ("body", b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n"),
         ];
         for (part, first) in cases {
-            let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
+            let config = ServerConfig { bind: "127.0.0.1:0".into(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
             let mut s = Shared::new(State::new(config, Arc::new(NoTools)));
             s.deadlines = (Duration::from_millis(300), Duration::from_millis(300));
             let s = Arc::new(s);
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            let (conn, _) = listener.accept().unwrap();
-            // The first bytes are in the socket before the server starts its wait, so however
-            // late this thread runs the server has something of the request (a head that never
-            // began is closed on without a word, which is not what is tested). In the body
-            // case the 408 does not depend on any body byte arriving.
+            let (conn, peer) = listener.accept().unwrap();
+            let entry = Arc::new(ConnEntry::new(conn.try_clone().unwrap(), peer.ip()));
             client.write_all(first).unwrap();
             let server = thread::spawn({
                 let s = Arc::clone(&s);
-                move || serve_connection(&s, conn)
+                move || serve_connection(&s, conn, 0, entry)
             });
-            // The trickle: one byte every 20 ms until the server has answered (at most 60 s of
-            // it). It says whether it ran out first: then the answer came only once the bytes
-            // stopped, which is the idle rule, not the deadline.
             let mut writer = client.try_clone().unwrap();
             let answered = Arc::new(AtomicBool::new(false));
             let trickle = thread::spawn({

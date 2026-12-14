@@ -249,7 +249,7 @@ const PLAIN_ERRORS: [(&str, &str); 5] = [
 /// needs for now (another agent's claim, a busy worker or GPU, a load or build in progress).
 /// Every other refusal is lasting: the call fails again until the caller changes something.
 /// An error may also say so itself (`retry` set where it is made), which wins.
-pub const TRANSIENT: [&str; 18] = [
+pub const TRANSIENT: [&str; 19] = [
     "claimed",
     "claims_overlap",
     "busy",
@@ -268,6 +268,7 @@ pub const TRANSIENT: [&str; 18] = [
     "too_soon",
     "syncing",
     "window_held",
+    "rate_limited",
 ];
 
 /// Whether a refusal is worth retrying unchanged: its own `retry` flag, else its code's class
@@ -306,6 +307,23 @@ pub fn tidy(mut out: ToolOutput) -> ToolOutput {
             Err(_) => {}
         }
         break;
+    }
+    out
+}
+
+/// Scrubs host filesystem paths from every text block of `out` for remote sessions.
+pub fn scrub_remote(mut out: ToolOutput, roots: &[std::path::PathBuf]) -> ToolOutput {
+    for c in &mut out.content {
+        let Content::Text(t) = c else { continue };
+        match Json::parse(t) {
+            Ok(mut v) => {
+                crate::remote_hygiene::scrub_json(&mut v, roots);
+                *t = v.to_string();
+            }
+            Err(_) => {
+                *t = crate::remote_hygiene::scrub_host_paths(t, roots);
+            }
+        }
     }
     out
 }

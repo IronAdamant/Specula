@@ -107,6 +107,22 @@ pub struct ExportArgs {
     pub skip_build: bool,
 }
 
+/// Subcommands of `specula token new | list | revoke` (docs/design/CLOUD_SWARMS.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenCmd {
+    New { file: PathBuf, spec: crate::tokens::NewTokenSpec },
+    List { file: PathBuf },
+    Revoke { file: PathBuf, id: String },
+}
+
+/// Subcommands of `specula mod pack | check | list` (docs/design/MODS.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModCmd {
+    Pack { dir: PathBuf, out: PathBuf },
+    Check { spak: PathBuf },
+    List { dir: Option<PathBuf>, no_mods: bool },
+}
+
 /// One command.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cli {
@@ -133,6 +149,10 @@ pub enum Cli {
     /// Bundles a project into a stripped standalone release folder with `.spak` archives,
     /// `LICENSES.txt`, and `release.json` (hard licence enforcement, zero bypass).
     Export(ExportArgs),
+    /// Per-agent bearer token management (`specula token new | list | revoke`).
+    Token(TokenCmd),
+    /// Opt-in mod packaging and diagnostics (`specula mod pack | check | list`).
+    Mod(ModCmd),
     /// Plays a project's game with no window, by a script of inputs, and prints how it stands
     /// (docs/design/FIRST_HOUR.md, "A headless run").
     Run(RunArgs),
@@ -273,9 +293,17 @@ specula call TOOL ['{json}' | @FILE] [--port N | --project NAME] [--as NAME [--r
                                  (@FILE: the arguments, one JSON object, read from that file;
                                  --role: the role NAME says, such as lead when the engine was
                                  started with --lead NAME)
+specula token new --tokens FILE --name NAME [--role agent|reviewer|lead|owner]
+                  [--tools FAM,...] [--cap native|window|source|disk]...
+                  [--world-scope PREFIX]... [--expires-days N] [--rate-calls N] [--max-sessions N]
+                                 issue a new bearer token (prints raw secret once, stores SHA-256 hash only)
+specula token list --tokens FILE
+                                 list tokens in FILE without exposing secrets or hashes
+specula token revoke --tokens FILE --id ID
+                                 revoke token ID atomically in FILE
 specula --help                   the engine's own flags";
 
-const WORDS: [&str; 14] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "list", "stop", "tools", "call", "help"];
+const WORDS: [&str; 15] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "list", "stop", "tools", "call", "help"];
 
 /// The flags a command takes after its own words: `--port N`, `--project NAME`, `--as NAME`,
 /// `--in FOLDER`, `--last`. Returns what is left (the command's own words, in order).
@@ -658,6 +686,8 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
             }
             Cli::Export(exp)
         }
+        "token" => Cli::Token(parse_token_cmd(rest)?),
+        "mod" => Cli::Mod(parse_mod_cmd(rest)?),
         "open" => {
             // Everything after `--` is the engine's (`specula open crypt -- --headless`).
             let split = rest.iter().position(|w| w == "--").unwrap_or(rest.len());
@@ -733,6 +763,202 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
         other => return Err(format!("'{other}' is not a command (the commands: {}; flags start the engine: specula --help)", WORDS.join(", "))),
     };
     Ok(Some(cli))
+}
+
+fn parse_token_cmd(rest: &[String]) -> Result<TokenCmd, String> {
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err("'specula token' needs a subcommand: new, list, or revoke".to_owned());
+    };
+    let tail = &rest[1..];
+    match sub {
+        "new" => {
+            let mut file: Option<PathBuf> = None;
+            let mut spec = crate::tokens::NewTokenSpec::default();
+            let mut i = 0;
+            while i < tail.len() {
+                let w = tail[i].as_str();
+                let val = tail
+                    .get(i + 1)
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| format!("'{w}' needs a value"))?;
+                match w {
+                    "--tokens" => file = Some(PathBuf::from(val)),
+                    "--name" => spec.name = val.clone(),
+                    "--role" => spec.role = crate::tokens::normalize_role(val)?,
+                    "--tools" => {
+                        let list = spec.tools.get_or_insert_with(Vec::new);
+                        for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            list.push(part.to_owned());
+                        }
+                    }
+                    "--cap" => {
+                        for cap in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            match cap {
+                                "native" => spec.capabilities.native = true,
+                                "window" => spec.capabilities.window = true,
+                                "source" => spec.capabilities.source = true,
+                                "disk" => spec.capabilities.disk = true,
+                                other => return Err(format!("unknown capability '{other}' (expected native, window, source, or disk)")),
+                            }
+                        }
+                    }
+                    "--world-scope" => {
+                        for scope in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            spec.world_scopes.push(scope.to_owned());
+                        }
+                    }
+                    "--expires-days" => {
+                        let d = val.parse::<u32>().map_err(|_| format!("'--expires-days' must be a whole number 1..={} (got '{val}')", crate::tokens::MAX_EXPIRES_DAYS))?;
+                        if d == 0 || d > crate::tokens::MAX_EXPIRES_DAYS {
+                            return Err(format!("'--expires-days' must be 1..={} (got {d})", crate::tokens::MAX_EXPIRES_DAYS));
+                        }
+                        spec.expires_days = d;
+                    }
+                    "--rate-calls" => {
+                        spec.rate.calls_per_sec = val.parse::<u32>().map_err(|_| format!("'--rate-calls' must be a whole number (got '{val}')"))?;
+                    }
+                    "--max-in-flight" => {
+                        spec.rate.max_in_flight = val.parse::<u32>().map_err(|_| format!("'--max-in-flight' must be a whole number (got '{val}')"))?;
+                    }
+                    "--rate-bytes" => {
+                        spec.rate.bytes_per_min = val.parse::<u64>().map_err(|_| format!("'--rate-bytes' must be a whole number (got '{val}')"))?;
+                    }
+                    "--rate-captures" => {
+                        spec.rate.captures_per_min = val.parse::<u32>().map_err(|_| format!("'--rate-captures' must be a whole number (got '{val}')"))?;
+                    }
+                    "--rate-writes" => {
+                        spec.rate.write_ops_per_min = val.parse::<u32>().map_err(|_| format!("'--rate-writes' must be a whole number (got '{val}')"))?;
+                    }
+                    "--disk-quota-mb" => {
+                        spec.rate.disk_quota_mb = val.parse::<u64>().map_err(|_| format!("'--disk-quota-mb' must be a whole number (got '{val}')"))?;
+                    }
+                    "--max-sessions" => {
+                        let n = val.parse::<usize>().map_err(|_| format!("'--max-sessions' must be a whole number >= 1 (got '{val}')"))?;
+                        if n == 0 {
+                            return Err("'--max-sessions' must be at least 1".to_owned());
+                        }
+                        spec.max_sessions = n;
+                    }
+                    other => {
+                        return Err(format!(
+                            "'{other}' is not a flag of 'specula token new' (takes: --tokens FILE, --name NAME, --role ROLE, --tools FAM,..., --cap native|window|source|disk, --world-scope PREFIX, --expires-days N, --rate-calls N, --max-sessions N)"
+                        ));
+                    }
+                }
+                i += 2;
+            }
+            let file = file.ok_or_else(|| "'specula token new' requires --tokens FILE".to_owned())?;
+            if spec.name.is_empty() {
+                return Err("'specula token new' requires --name NAME".to_owned());
+            }
+            Ok(TokenCmd::New { file, spec })
+        }
+        "list" => {
+            let mut file: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < tail.len() {
+                let w = tail[i].as_str();
+                if w == "--tokens" {
+                    let val = tail.get(i + 1).filter(|v| !v.starts_with("--")).ok_or("'--tokens' needs a file path")?;
+                    file = Some(PathBuf::from(val));
+                    i += 2;
+                } else {
+                    return Err(format!("'{w}' is not a flag of 'specula token list' (takes: --tokens FILE)"));
+                }
+            }
+            let file = file.ok_or_else(|| "'specula token list' requires --tokens FILE".to_owned())?;
+            Ok(TokenCmd::List { file })
+        }
+        "revoke" => {
+            let mut file: Option<PathBuf> = None;
+            let mut id: Option<String> = None;
+            let mut i = 0;
+            while i < tail.len() {
+                let w = tail[i].as_str();
+                let val = tail
+                    .get(i + 1)
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(|| format!("'{w}' needs a value"))?;
+                match w {
+                    "--tokens" => file = Some(PathBuf::from(val)),
+                    "--id" => id = Some(val.clone()),
+                    other => return Err(format!("'{other}' is not a flag of 'specula token revoke' (takes: --tokens FILE, --id ID)")),
+                }
+                i += 2;
+            }
+            let file = file.ok_or_else(|| "'specula token revoke' requires --tokens FILE".to_owned())?;
+            let id = id.ok_or_else(|| "'specula token revoke' requires --id ID".to_owned())?;
+            Ok(TokenCmd::Revoke { file, id })
+        }
+        other => Err(format!("unknown 'specula token' subcommand '{other}' (expected new, list, or revoke)")),
+    }
+}
+
+fn parse_mod_cmd(rest: &[String]) -> Result<ModCmd, String> {
+    let Some(sub) = rest.first().map(String::as_str) else {
+        return Err("'specula mod' needs a subcommand: pack, check, or list".to_owned());
+    };
+    let tail = &rest[1..];
+    match sub {
+        "pack" => {
+            let mut dir: Option<PathBuf> = None;
+            let mut out: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < tail.len() {
+                let w = tail[i].as_str();
+                if w == "--out" {
+                    let val = tail.get(i + 1).filter(|v| !v.starts_with("--")).ok_or("'--out' needs a file path")?;
+                    out = Some(PathBuf::from(val));
+                    i += 2;
+                } else if w.starts_with("--") {
+                    return Err(format!("'{w}' is not a flag of 'specula mod pack' (takes: DIR --out FILE.spak)"));
+                } else if dir.is_none() {
+                    dir = Some(PathBuf::from(w));
+                    i += 1;
+                } else {
+                    return Err("'specula mod pack' takes one mod folder and --out FILE.spak".to_owned());
+                }
+            }
+            let dir = dir.ok_or_else(|| "'specula mod pack' requires a mod directory".to_owned())?;
+            let out = out.ok_or_else(|| "'specula mod pack' requires --out FILE.spak".to_owned())?;
+            Ok(ModCmd::Pack { dir, out })
+        }
+        "check" => {
+            if tail.len() != 1 || tail[0].starts_with("--") {
+                return Err("'specula mod check' takes exactly one .spak file path".to_owned());
+            }
+            Ok(ModCmd::Check { spak: PathBuf::from(&tail[0]) })
+        }
+        "list" => {
+            let mut dir: Option<PathBuf> = None;
+            let mut no_mods = false;
+            let mut i = 0;
+            while i < tail.len() {
+                let w = tail[i].as_str();
+                match w {
+                    "--dir" => {
+                        let val = tail.get(i + 1).filter(|v| !v.starts_with("--")).ok_or("'--dir' needs a folder path")?;
+                        dir = Some(PathBuf::from(val));
+                        i += 2;
+                    }
+                    "--no-mods" => {
+                        no_mods = true;
+                        i += 1;
+                    }
+                    other if other.starts_with("--") => {
+                        return Err(format!("'{other}' is not a flag of 'specula mod list' (takes: [--dir DIR] [--no-mods])"));
+                    }
+                    other if dir.is_none() => {
+                        dir = Some(PathBuf::from(other));
+                        i += 1;
+                    }
+                    _ => return Err("'specula mod list' takes at most one folder path".to_owned()),
+                }
+            }
+            Ok(ModCmd::List { dir, no_mods })
+        }
+        other => Err(format!("unknown 'specula mod' subcommand '{other}' (expected pack, check, or list)")),
+    }
 }
 
 #[cfg(test)]
@@ -968,6 +1194,38 @@ mod tests {
         assert!(p("export games/sepulcra").unwrap_err().contains("--out DIR"));
         assert!(p("export games/sepulcra --out dist --skip-licenses").unwrap_err().contains("not a flag"));
         assert!(p("export games/sepulcra --out dist --no-licenses").unwrap_err().contains("not a flag"));
+    }
+
+    #[test]
+    fn token_subcommands_parse_new_list_and_revoke() {
+        let Ok(Some(Cli::Token(TokenCmd::New { file, spec }))) = p(
+            "token new --tokens tokens.json --name scout --role reviewer --tools world,sight --cap disk --cap window --world-scope /courtyard --expires-days 14 --rate-calls 20 --max-sessions 3",
+        ) else {
+            panic!("not token new");
+        };
+        assert_eq!(file, PathBuf::from("tokens.json"));
+        assert_eq!(spec.name, "scout");
+        assert_eq!(spec.role, crate::authority::ROLE_REVIEWER);
+        assert_eq!(spec.tools, Some(vec!["world".into(), "sight".into()]));
+        assert!(spec.capabilities.disk && spec.capabilities.window && !spec.capabilities.native && !spec.capabilities.source);
+        assert_eq!(spec.world_scopes, ["/courtyard"]);
+        assert_eq!(spec.expires_days, 14);
+        assert_eq!(spec.rate.calls_per_sec, 20);
+        assert_eq!(spec.max_sessions, 3);
+
+        assert!(p("token new --tokens t.json --name a --expires-days 31").is_err());
+        assert!(p("token new --tokens t.json --name a --expires-days 0").is_err());
+        assert_eq!(
+            p("token list --tokens tokens.json"),
+            Ok(Some(Cli::Token(TokenCmd::List { file: PathBuf::from("tokens.json") })))
+        );
+        assert_eq!(
+            p("token revoke --tokens tokens.json --id aabbccddeeff"),
+            Ok(Some(Cli::Token(TokenCmd::Revoke {
+                file: PathBuf::from("tokens.json"),
+                id: "aabbccddeeff".into(),
+            })))
+        );
     }
 
     #[test]

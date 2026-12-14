@@ -30,7 +30,8 @@ use crate::authority::{skeleton, Authority, WINDOW_OWNER};
 use specula_core::trace::{Level, Subsystem, Value};
 use specula_core::Json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -68,6 +69,16 @@ pub const MAX_ALERT_TOASTS: usize = 16;
 /// Offender numbers handed out (they tell identities with the same name apart in trace
 /// incidents without showing their keys); past it they share number 0.
 const MAX_ORDINALS: usize = 4096;
+/// Distinct peer IPs tracked in the door exponential backoff table.
+pub const MAX_DOOR_IPS: usize = 1024;
+/// Maximum per-IP exponential backoff duration in seconds (`1 -> 2 -> 4 -> ... -> 60`).
+pub const MAX_DOOR_BACKOFF_S: u64 = 60;
+/// Idle window (seconds) after which a peer IP's consecutive failure count decays back to 0.
+const DOOR_IP_DECAY_S: u64 = 120;
+/// Maximum pending engine-thread actions queued from door/monitor events (bounds flood memory).
+const MAX_PENDING: usize = 1024;
+/// Default number of distinct offending identities that trigger a swarm pause.
+pub const DEFAULT_PAUSE_THRESHOLD: usize = 2;
 
 /// What an event was about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,10 +100,23 @@ pub enum Channel {
     NativeCode,
     /// The monitor's own records: a clear, a lead allowed or no longer allowed, a flood.
     Monitor,
+    /// The HTTP/TLS transport door: auth failures, bad Host/Origin, rate limits, token revocations,
+    /// per-IP caps, and the remote kill switch (docs/design/CLOUD_SWARMS.md).
+    Door,
 }
 
 impl Channel {
-    pub const ALL: [Channel; 8] = [Channel::Keyboard, Channel::Clipboard, Channel::Screen, Channel::EditorInput, Channel::ScreenInput, Channel::ModuleInput, Channel::NativeCode, Channel::Monitor];
+    pub const ALL: [Channel; 9] = [
+        Channel::Keyboard,
+        Channel::Clipboard,
+        Channel::Screen,
+        Channel::EditorInput,
+        Channel::ScreenInput,
+        Channel::ModuleInput,
+        Channel::NativeCode,
+        Channel::Monitor,
+        Channel::Door,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -104,6 +128,7 @@ impl Channel {
             Channel::ModuleInput => "module_input",
             Channel::NativeCode => "native_code",
             Channel::Monitor => "monitor",
+            Channel::Door => "door",
         }
     }
 }
@@ -365,6 +390,18 @@ pub enum Pending {
     Cleared { by: String, incidents: Vec<u64>, unpaused: bool, event: u64 },
     /// Journal an allowance (or its revocation).
     Allowed { by: String, lead: String, revoked: bool, event: u64 },
+    /// Journal a transport-door security event (token ids only, never secrets).
+    Door { kind: String, peer_ip: Option<String>, token_id: Option<String>, detail: String, event: u64 },
+    /// Journal an operator invocation of `security_kill_remote`.
+    RemoteKilled { by: String, killed_sessions: usize, event: u64 },
+}
+
+/// Per-IP exponential backoff state for [`Channel::Door`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DoorIpState {
+    failures: u32,
+    backed_off_until_s: u64,
+    last_seen_s: u64,
 }
 
 /// An incident not cleared yet.
@@ -429,6 +466,10 @@ struct State {
     toasts_dropped: u64,
     /// Counters by class.
     counts: BTreeMap<Class, u64>,
+    /// Per-IP exponential backoff state for [`Channel::Door`] (bounded by [`MAX_DOOR_IPS`]).
+    door_ips: BTreeMap<IpAddr, DoorIpState>,
+    /// Whether the operator tripped `security_kill_remote`.
+    remote_disabled: bool,
     /// Tests: a waiting call's thread name → the newest event it had seen when it last
     /// looked, so that a test knows a waiter has looked since an event, by its state.
     #[cfg(test)]
@@ -455,6 +496,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     toast_alerts: VecDeque::new(),
     toasts_dropped: 0,
     counts: BTreeMap::new(),
+    door_ips: BTreeMap::new(),
+    remote_disabled: false,
     #[cfg(test)]
     looked: BTreeMap::new(),
 });
@@ -465,6 +508,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// The engine is shutting down: waiting calls answer now ([`stopping`]).
 static STOPPING: AtomicBool = AtomicBool::new(false);
+/// Distinct offending identities required to pause the swarm (`0` disables count-based pause).
+static PAUSE_THRESHOLD: AtomicUsize = AtomicUsize::new(DEFAULT_PAUSE_THRESHOLD);
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -534,7 +579,8 @@ impl State {
 
     /// Whether `e` belongs to the lead's feed (else the quiet log).
     fn in_feed(e: &Event) -> bool {
-        matches!(e.class, Class::Alert | Class::Incident | Class::Allowed) || e.channel == Channel::Monitor
+        matches!(e.class, Class::Alert | Class::Incident | Class::Allowed)
+            || matches!(e.channel, Channel::Monitor | Channel::Door)
     }
 
     fn event_mut(&mut self, seq: u64) -> Option<&mut Event> {
@@ -721,7 +767,6 @@ fn record(channel: Channel, what: &str, actor: &Actor, outcome: Outcome<'_>, det
     let mut s = state();
     let seq = s.seq + 1;
     if let (Class::Incident, Some(id), Actor::Agent { session, key, name, .. }) = (class, event.incident, actor) {
-        let others = s.offenders().into_iter().any(|o| o != key);
         let open = s.open.entry(id).or_default();
         open.offenders.insert(key.clone(), name.clone());
         if let Some(sess) = session {
@@ -733,9 +778,12 @@ fn record(channel: Channel, what: &str, actor: &Actor, outcome: Outcome<'_>, det
         s.frozen_keys.insert(key.clone(), (name.clone(), id));
         s.pending.push_back(Pending::Freeze { key: key.clone(), name: name.clone(), incident: id, event: seq });
         event.halted = Some("session_frozen");
-        // A second distinct identity while an incident is open pauses the whole swarm; so does a
-        // flood past MAX_OPEN / MAX_FROZEN (it fails closed: never forgets a freeze to make room).
-        if (others || s.flooded()) && s.pause(id, seq) {
+        // Distinct offenders past the configured threshold (default 2 locally; configurable via
+        // --remote-pause-threshold N, with 0 disabling threshold pause) or a flood past
+        // MAX_OPEN / MAX_FROZEN pause the whole swarm.
+        let threshold = PAUSE_THRESHOLD.load(Relaxed);
+        let distinct = s.offenders().len();
+        if ((threshold > 0 && distinct >= threshold) || s.flooded()) && s.pause(id, seq) {
             event.halted = Some("swarm_paused");
         }
     }
@@ -820,7 +868,13 @@ pub fn gate(session: &specula_protocol::SessionInfo, tool: &str, args: &Json) ->
     // tools_invoke is judged by the tool it invokes.
     let tool = if tool == "tools_invoke" { args.get("tool").and_then(Json::as_str).unwrap_or(tool) } else { tool };
     let read = is_read(tool);
-    let key = key_of(&session.id).unwrap_or_else(|| session.id.clone());
+    let key = session
+        .auth
+        .token_id
+        .as_deref()
+        .map(crate::swarm::token_identity_key)
+        .or_else(|| key_of(&session.id))
+        .unwrap_or_else(|| session.id.clone());
     refusal(&session.id, Some(&key), crate::authority::trusted_of_session(&session.id), Some(tool), read)
 }
 
@@ -976,7 +1030,8 @@ pub fn clear(incident: Option<u64>, by: &Actor, note: &str) -> Result<Cleared, c
         s.frozen_sessions.clear();
         s.frozen_keys.clear();
     }
-    let unpaused = s.paused.is_some() && (incident.is_none() || s.offenders().len() < 2);
+    let threshold = PAUSE_THRESHOLD.load(Relaxed);
+    let unpaused = s.paused.is_some() && (incident.is_none() || threshold == 0 || s.offenders().len() < threshold);
     if unpaused {
         s.paused = None;
     }
@@ -1104,8 +1159,167 @@ pub fn state_json() -> Json {
         ("allowed_leads", Json::arr(s.allowed.values().map(|n| Json::from(n.as_str())))),
         ("toasts", Json::obj([("incidents", Json::from(s.toast_incidents.len())), ("alerts", Json::from(s.toast_alerts.len())), ("alerts_dropped", Json::from(s.toasts_dropped))])),
         ("counts", Json::obj(s.counts.iter().map(|(c, n)| (c.name(), Json::from(*n))))),
+        ("door_tracked_ips", Json::from(s.door_ips.len())),
+        ("remote_disabled", Json::Bool(s.remote_disabled)),
+        ("remote_pause_threshold", Json::from(PAUSE_THRESHOLD.load(Relaxed))),
         ("last_seq", Json::from(s.seq)),
     ])
+}
+
+/// Sets the number of distinct offending identities that trigger a swarm-wide pause
+/// (`--remote-pause-threshold N`; `0` disables count-based swarm pause while keeping per-identity
+/// freezes and flood fail-closed protection).
+pub fn set_remote_pause_threshold(threshold: usize) {
+    PAUSE_THRESHOLD.store(threshold, Relaxed);
+}
+
+/// Current distinct-offender threshold for swarm pause.
+pub fn remote_pause_threshold() -> usize {
+    PAUSE_THRESHOLD.load(Relaxed)
+}
+
+/// Remaining backoff seconds for `ip` at the current wall-clock time (`None` when not backed off).
+pub fn door_backoff_s(ip: IpAddr) -> Option<u64> {
+    door_backoff_s_at(ip, crate::tokens::unix_now_s())
+}
+
+/// Deterministic variant of [`door_backoff_s`] at explicit Unix timestamp `now_s`.
+pub fn door_backoff_s_at(ip: IpAddr, now_s: u64) -> Option<u64> {
+    let s = state();
+    let entry = s.door_ips.get(&ip)?;
+    (entry.backed_off_until_s > now_s).then(|| entry.backed_off_until_s - now_s)
+}
+
+/// Records a transport-door event (auth failure, bad Host/Origin, rate limit, revoked token,
+/// per-IP cap, remote kill) into [`Channel::Door`], updates per-IP exponential backoff
+/// (`1s -> 2s -> 4s -> ... -> 60s` after repeated failures), wakes `security_incidents` waiters,
+/// and queues a `kind: security` journal entry (token ids only, NEVER raw secrets).
+pub fn record_door_event(ev: &specula_protocol::DoorEvent) -> u64 {
+    record_door_event_at(ev, crate::tokens::unix_now_s())
+}
+
+/// Deterministic variant of [`record_door_event`] at explicit Unix timestamp `now_s`.
+pub fn record_door_event_at(ev: &specula_protocol::DoorEvent, now_s: u64) -> u64 {
+    use specula_protocol::DoorEventKind;
+    let at = crate::incidents::Stamp::now();
+    let kind_name = ev.kind.name();
+    let detail_text = match (&ev.peer_ip, &ev.token_id) {
+        (Some(ip), Some(tid)) => format!("peer={ip} token={tid}: {}", ev.detail),
+        (Some(ip), None) => format!("peer={ip}: {}", ev.detail),
+        (None, Some(tid)) => format!("token={tid}: {}", ev.detail),
+        (None, None) => ev.detail.clone(),
+    };
+    let agent = ev
+        .token_id
+        .as_deref()
+        .map(|tid| format!("token:{tid}"))
+        .unwrap_or_else(|| "door".to_owned());
+    let detail = cut(&detail_text);
+    let backoff_applies = matches!(
+        ev.kind,
+        DoorEventKind::AuthFailed
+            | DoorEventKind::BadHost
+            | DoorEventKind::BadOrigin
+            | DoorEventKind::ConnCap
+            | DoorEventKind::RateLimited
+    );
+    let mut s = state();
+    let mut backoff_applied = 0u64;
+    if backoff_applies {
+        if let Some(ip) = ev.peer_ip {
+            if !s.door_ips.contains_key(&ip) && s.door_ips.len() >= MAX_DOOR_IPS {
+                if let Some(oldest) = s
+                    .door_ips
+                    .iter()
+                    .min_by_key(|(_, st)| st.last_seen_s)
+                    .map(|(k, _)| *k)
+                {
+                    s.door_ips.remove(&oldest);
+                }
+            }
+            let entry = s.door_ips.entry(ip).or_default();
+            if entry.last_seen_s > 0 && now_s.saturating_sub(entry.last_seen_s) >= DOOR_IP_DECAY_S {
+                entry.failures = 0;
+            }
+            entry.failures = entry.failures.saturating_add(1);
+            entry.last_seen_s = now_s;
+            // After 3 repeated failures from the same IP: 1s -> 2s -> 4s -> 8s -> 16s -> 32s -> 60s.
+            if entry.failures >= 3 {
+                let shift = (entry.failures - 3).min(6);
+                backoff_applied = (1u64 << shift).min(MAX_DOOR_BACKOFF_S);
+                entry.backed_off_until_s = now_s.saturating_add(backoff_applied);
+            }
+        }
+    }
+    let event = Event {
+        seq: 0,
+        class: Class::Alert,
+        channel: Channel::Door,
+        what: cut(kind_name),
+        agent: agent.clone(),
+        authority: Authority::Agent,
+        refused: Some(kind_name.to_owned()),
+        detail: detail.clone(),
+        halted: None,
+        incident: None,
+        trace_event: None,
+        journal: Vec::new(),
+        at,
+        session: None,
+        key: ev.token_id.as_deref().map(|t| format!("token:{t}")),
+    };
+    let seq = s.push(event);
+    if s.pending.len() < MAX_PENDING {
+        s.pending.push_back(Pending::Door {
+            kind: kind_name.to_owned(),
+            peer_ip: ev.peer_ip.map(|ip| ip.to_string()),
+            token_id: ev.token_id.clone(),
+            detail,
+            event: seq,
+        });
+    }
+    s.refresh_flags();
+    drop(s);
+    specula_core::trace_event!(
+        &SECURITY,
+        Warn,
+        "security.door",
+        kind = kind_name,
+        agent = agent.as_str(),
+        backoff_s = backoff_applied,
+        event = seq
+    );
+    WAKE.notify_all();
+    seq
+}
+
+/// Records an operator invocation of `security_kill_remote` and queues its security journal entry.
+pub fn record_remote_killed(by: &Actor, killed_sessions: usize) -> u64 {
+    let detail = format!("remote traffic disabled; {killed_sessions} session(s) evicted");
+    let mut s = state();
+    s.remote_disabled = true;
+    let mut e = Event::fine("security_kill_remote", by.name(), by.authority(), &detail, None);
+    e.channel = Channel::Door;
+    let seq = s.push(e);
+    if s.pending.len() < MAX_PENDING {
+        s.pending.push_back(Pending::RemoteKilled {
+            by: by.name().to_owned(),
+            killed_sessions,
+            event: seq,
+        });
+    }
+    s.refresh_flags();
+    drop(s);
+    specula_core::trace_event!(
+        &SECURITY,
+        Warn,
+        "security.remote_killed",
+        by = by.name(),
+        killed_sessions = killed_sessions as u64,
+        event = seq
+    );
+    WAKE.notify_all();
+    seq
 }
 
 /// What a `security_incidents` call reads.
@@ -1177,6 +1391,7 @@ pub(crate) fn reset_for_test() {
     *s = State::default();
     s.refresh_flags();
     STOPPING.store(false, Relaxed);
+    PAUSE_THRESHOLD.store(DEFAULT_PAUSE_THRESHOLD, Relaxed);
 }
 
 /// Tests that touch the global monitor run one at a time.
@@ -1185,3 +1400,76 @@ pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod door_tests {
+    use super::*;
+    use specula_protocol::{DoorEvent, DoorEventKind};
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn door_channel_and_exponential_ip_backoff_are_bounded() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_for_test();
+        assert_eq!(Channel::ALL.len(), 9);
+        assert_eq!(Channel::Door.name(), "door");
+
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let ev = |kind| DoorEvent {
+            kind,
+            peer_ip: Some(ip),
+            token_id: Some("a1b2c3d4e5f6".into()),
+            detail: "bad bearer".into(),
+        };
+        let t0 = 1_700_000_000;
+        // First 2 failures: recorded in Door channel feed, no IP backoff yet.
+        record_door_event_at(&ev(DoorEventKind::AuthFailed), t0);
+        assert_eq!(door_backoff_s_at(ip, t0), None);
+        record_door_event_at(&ev(DoorEventKind::AuthFailed), t0);
+        assert_eq!(door_backoff_s_at(ip, t0), None);
+
+        // Failures 3..=10 escalate 1s -> 2s -> 4s -> 8s -> 16s -> 32s -> 60s -> 60s.
+        let expected = [1u64, 2, 4, 8, 16, 32, 60, 60];
+        for (i, want) in expected.iter().enumerate() {
+            let now = t0 + i as u64;
+            record_door_event_at(&ev(DoorEventKind::AuthFailed), now);
+            assert_eq!(door_backoff_s_at(ip, now), Some(*want), "step {i}");
+        }
+        // Events are visible in security_incidents under channel "door".
+        let page = wait_events(0, false, 20, Duration::ZERO);
+        assert!(page.events.iter().any(|e| e.get("channel").and_then(Json::as_str) == Some("door")));
+
+        // Map stays bounded at MAX_DOOR_IPS even under flood from distinct IPs.
+        for i in 0..(MAX_DOOR_IPS + 50) {
+            let flood_ip = IpAddr::V4(Ipv4Addr::new(10, ((i >> 16) & 0xff) as u8, ((i >> 8) & 0xff) as u8, (i & 0xff) as u8));
+            record_door_event_at(
+                &DoorEvent { kind: DoorEventKind::BadHost, peer_ip: Some(flood_ip), token_id: None, detail: "bad host".into() },
+                t0 + i as u64,
+            );
+        }
+        assert!(state().door_ips.len() <= MAX_DOOR_IPS);
+        reset_for_test();
+    }
+
+    #[test]
+    fn remote_pause_threshold_controls_multi_offender_swarm_pause() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        reset_for_test();
+        set_remote_pause_threshold(3);
+        assert_eq!(remote_pause_threshold(), 3);
+        refused(Channel::Keyboard, "x", &Actor::agent("s1", "a1", Authority::Agent), "lead_only", "");
+        refused(Channel::Keyboard, "x", &Actor::agent("s2", "a2", Authority::Agent), "lead_only", "");
+        assert_eq!(paused(), None, "2 offenders must not pause when threshold is 3");
+        refused(Channel::Keyboard, "x", &Actor::agent("s3", "a3", Authority::Agent), "lead_only", "");
+        assert!(paused().is_some(), "3rd distinct offender hits threshold=3 and pauses");
+        clear(None, &Actor::Human, "").unwrap();
+
+        // Threshold 0 disables count-based swarm pause while still freezing individual offenders.
+        set_remote_pause_threshold(0);
+        refused(Channel::Keyboard, "x", &Actor::agent("s4", "a4", Authority::Agent), "lead_only", "");
+        refused(Channel::Keyboard, "x", &Actor::agent("s5", "a5", Authority::Agent), "lead_only", "");
+        assert!(frozen("s4", None).is_some() && frozen("s5", None).is_some());
+        assert_eq!(paused(), None);
+        reset_for_test();
+    }
+}

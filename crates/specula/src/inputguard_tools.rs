@@ -19,6 +19,8 @@ pub enum SecurityCall {
     /// `incident: None`: every open one.
     Clear { incident: Option<u64>, note: String },
     AllowLead { lead: String, revoke: bool },
+    /// Immediately kills all remote sessions, closes remote sockets, and disables remote traffic.
+    KillRemote,
 }
 
 fn u64_arg(args: &Json, key: &str, max: u64) -> Result<Option<u64>, String> {
@@ -60,6 +62,10 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<SecurityCall, String>> {
             check_keys(args, name, &[&["agent", "revoke"]])?;
             let lead = crate::tools::name_arg(args.get("agent"))?.ok_or("'agent' is required: the granted lead's agent name")?;
             Ok(SecurityCall::AllowLead { lead, revoke: flag(args, "revoke")? })
+        })(),
+        "security_kill_remote" => (|| {
+            check_keys(args, name, &[&[]])?;
+            Ok(SecurityCall::KillRemote)
         })(),
         _ => return None,
     })
@@ -150,6 +156,15 @@ pub fn definitions() -> Vec<ToolDef> {
                           has no live session (no_live_lead). Journaled as a kind security record."
                 .into(),
             input_schema: schema(vec![("agent", string("The granted lead's agent name", 64)), ("revoke", boolean("Take the allowance back"))]),
+        },
+        ToolDef {
+            name: "security_kill_remote".into(),
+            description: "Operator kill switch (docs/design/CLOUD_SWARMS.md): immediately evicts all active remote/token sessions, \
+                          closes their sockets, releases their claims/leases/holds, and refuses further remote requests with 503 \
+                          while keeping the local window human and local loopback traffic alive. Owner / window-only. Journaled as \
+                          a kind security record."
+                .into(),
+            input_schema: schema(vec![]),
         },
     ]
 }

@@ -143,7 +143,7 @@ impl ToolHandler for NoTools {
 }
 
 fn server() -> specula_protocol::Server {
-    let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "start-tests".into(), server_version: "0".into(), instructions: None, authenticator: None };
+    let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "start-tests".into(), server_version: "0".into(), instructions: None, authenticator: None, ..Default::default() };
     specula_protocol::Server::start(config, Arc::new(NoTools)).expect("a loopback server")
 }
 

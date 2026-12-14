@@ -81,7 +81,7 @@
 //! in the tests, which run the whole loop against a simulated display deterministically.
 
 use specula_core::Json;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,11 @@ const LOOK_FLOOR: Duration = Duration::from_micros(50);
 pub trait Window<R> {
     /// What a call costs, roughly.
     fn class(&self, call: &R) -> Class;
+    /// Stable identity key of the caller (token id or session id) for per-identity round-robin
+    /// fairness. Defaults to `""` (single FIFO lane).
+    fn identity<'a>(&self, _call: &'a R) -> &'a str {
+        ""
+    }
     /// Applies a call.
     fn call(&mut self, call: R);
     /// One pass of the step pump. `leave_pulsed`: leave alone the jobs pulses are for (a job
@@ -273,6 +278,167 @@ impl<R> Inbox<R> for &Receiver<R> {
 
     fn recv_timeout(&mut self, timeout: Duration) -> Result<R, RecvTimeoutError> {
         Receiver::recv_timeout(self, timeout)
+    }
+}
+
+/// Maximum messages drained from an [`Inbox`] into [`FairQueue`] in one batch so burst floods
+/// sort into per-identity queues without starving other identities.
+pub const MAX_FAIR_DRAIN: usize = 4096;
+
+/// Bounded per-identity round-robin queue (docs/design/CLOUD_SWARMS.md, Step 3).
+///
+/// Preserves strict FIFO order within each identity while round-robining across all identities
+/// with pending calls, so one flooding token cannot starve well-behaved agents or the window.
+#[derive(Debug)]
+pub struct FairQueue<R> {
+    queues: BTreeMap<String, VecDeque<R>>,
+    order: VecDeque<String>,
+    /// A single call that was popped, didn't fit the serve window's remaining budget, and must
+    /// run next so ordering stays predictable.
+    held_front: Option<R>,
+    #[cfg(test)]
+    max_per_identity: usize,
+    total_len: usize,
+}
+
+impl<R> Default for FairQueue<R> {
+    fn default() -> FairQueue<R> {
+        FairQueue::new()
+    }
+}
+
+impl<R> FairQueue<R> {
+    /// Creates an unbounded-per-identity fair queue (for engine request draining where every
+    /// accepted request already carries a reply channel and was bounded at the HTTP/rate layer).
+    pub fn new() -> FairQueue<R> {
+        FairQueue {
+            queues: BTreeMap::new(),
+            order: VecDeque::new(),
+            held_front: None,
+            #[cfg(test)]
+            max_per_identity: usize::MAX,
+            total_len: 0,
+        }
+    }
+
+    /// Creates a fair queue capping pending calls per identity at `max_per_identity`.
+    #[cfg(test)]
+    pub fn with_max_per_identity(max_per_identity: usize) -> FairQueue<R> {
+        FairQueue {
+            queues: BTreeMap::new(),
+            order: VecDeque::new(),
+            held_front: None,
+            max_per_identity: max_per_identity.max(1),
+            total_len: 0,
+        }
+    }
+
+    /// Enqueues `item` for `identity`, returning `Err(item)` if `identity` is already at
+    /// `max_per_identity`.
+    #[cfg(test)]
+    pub fn try_push(&mut self, identity: impl Into<String>, item: R) -> Result<(), R> {
+        let id = identity.into();
+        if let Some(q) = self.queues.get_mut(&id) {
+            if q.len() >= self.max_per_identity {
+                return Err(item);
+            }
+            q.push_back(item);
+        } else {
+            let mut q = VecDeque::new();
+            q.push_back(item);
+            self.queues.insert(id.clone(), q);
+            self.order.push_back(id);
+        }
+        self.total_len += 1;
+        Ok(())
+    }
+
+    /// Enqueues `item` for `identity` unconditionally (FIFO within that identity).
+    pub fn push(&mut self, identity: impl Into<String>, item: R) {
+        let id = identity.into();
+        if let Some(q) = self.queues.get_mut(&id) {
+            q.push_back(item);
+        } else {
+            let mut q = VecDeque::new();
+            q.push_back(item);
+            self.queues.insert(id.clone(), q);
+            self.order.push_back(id);
+        }
+        self.total_len += 1;
+    }
+
+    /// Puts a call that did not fit the remaining serve window back at the very front so the
+    /// next window serves it first.
+    pub fn push_front(&mut self, item: R) {
+        if let Some(prev) = self.held_front.replace(item) {
+            self.push("", prev);
+        } else {
+            self.total_len += 1;
+        }
+    }
+
+    /// Pops the next call: any held front item first, otherwise round-robin across identities
+    /// with pending calls (FIFO within each identity).
+    pub fn pop(&mut self) -> Option<R> {
+        if let Some(item) = self.held_front.take() {
+            self.total_len = self.total_len.saturating_sub(1);
+            return Some(item);
+        }
+        while let Some(id) = self.order.pop_front() {
+            let Some(q) = self.queues.get_mut(&id) else {
+                continue;
+            };
+            let item = q.pop_front();
+            if q.is_empty() {
+                self.queues.remove(&id);
+            } else {
+                self.order.push_back(id);
+            }
+            if let Some(item) = item {
+                self.total_len = self.total_len.saturating_sub(1);
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    /// Drains ready messages from `inbox` into per-identity queues (up to `max_drain`).
+    /// Returns `false` if the inbox disconnected while empty.
+    pub fn drain_inbox<I: Inbox<R>>(
+        &mut self,
+        inbox: &mut I,
+        identity_of: impl for<'a> Fn(&'a R) -> &'a str,
+        max_drain: usize,
+    ) -> bool {
+        for _ in 0..max_drain {
+            match inbox.try_recv() {
+                Ok(r) => {
+                    let id = identity_of(&r).to_owned();
+                    self.push(id, r);
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => return !self.is_empty(),
+            }
+        }
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.total_len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total_len == 0
+    }
+
+    #[cfg(test)]
+    pub fn active_identities(&self) -> usize {
+        self.queues.len()
+    }
+
+    #[cfg(test)]
+    pub fn identity_len(&self, id: &str) -> usize {
+        self.queues.get(id).map_or(0, VecDeque::len)
     }
 }
 
@@ -629,6 +795,7 @@ impl Schedule {
 
     /// A window ended. Calls already queued are taken into `held` (in order) until it holds
     /// [`BACKLOG_CALLS`]; that many make a backlog.
+    #[cfg(test)]
     fn ended<R>(&mut self, inbox: &mut impl Inbox<R>, held: &mut VecDeque<R>) -> Served {
         while held.len() < BACKLOG_CALLS {
             match inbox.try_recv() {
@@ -685,9 +852,147 @@ impl Schedule {
         self.serve_with(inbox, held, deadline, &mut Calls(class, handle, stop))
     }
 
+    /// A window ended (fair queue variant): drains up to [`BACKLOG_CALLS`] ready calls into
+    /// `held` to measure backlog pressure.
+    fn ended_fair<R>(
+        &mut self,
+        inbox: &mut impl Inbox<R>,
+        held: &mut FairQueue<R>,
+        w: &impl Window<R>,
+    ) -> Served {
+        while held.len() < BACKLOG_CALLS {
+            match inbox.try_recv() {
+                Ok(r) => {
+                    let id = w.identity(&r).to_owned();
+                    held.push(id, r);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Served::Disconnected,
+            }
+        }
+        if self.busy() {
+            self.busy_windows += 1;
+        }
+        let backlog = held.len() >= BACKLOG_CALLS;
+        self.pressure = if backlog { (self.pressure + 1).min(2 * BUSY_AFTER) } else { self.pressure.saturating_sub(1) };
+        Served::Window
+    }
+
+    /// One frame's serve window with per-identity round-robin fairness ([`FairQueue`]).
+    pub fn serve_fair_frame<R>(
+        &mut self,
+        inbox: &mut impl Inbox<R>,
+        held: &mut FairQueue<R>,
+        minimized: bool,
+        w: &mut impl Window<R>,
+    ) -> (Served, Duration) {
+        let start = inbox.now();
+        let window = if minimized { MINIMIZED_SERVE } else { self.window() };
+        let ended = self.serve_fair_with(inbox, held, start + window, w);
+        (ended, inbox.now().saturating_duration_since(start))
+    }
+
+    /// [`Schedule::serve_with`] using per-identity round-robin fairness over [`FairQueue`].
+    pub fn serve_fair_with<R>(
+        &mut self,
+        inbox: &mut impl Inbox<R>,
+        held: &mut FairQueue<R>,
+        deadline: Instant,
+        w: &mut impl Window<R>,
+    ) -> Served {
+        self.windows += 1;
+        let mut first = true;
+        let mut next_pulse = self.pulses_wanted(w.gpu_waiting()).then(|| inbox.now());
+        loop {
+            if w.stop() {
+                return Served::Stopped;
+            }
+            let now = inbox.now();
+            if next_pulse.is_some_and(|at| now >= at) {
+                if self.pulse_charge(now).is_none_or(|charge| now + charge > deadline) {
+                    self.pulses_left_out += 1;
+                    next_pulse = None;
+                } else {
+                    let worked = w.pump(false);
+                    let waits = w.gpu_waiting();
+                    self.pulses += 1;
+                    self.pulsed = true;
+                    let done = inbox.now();
+                    let took = done.saturating_duration_since(now);
+                    if worked {
+                        self.landed(took);
+                    } else {
+                        self.looked(took, done);
+                    }
+                    next_pulse = self.pulses_wanted(waits).then_some(done + PULSE_EVERY);
+                    continue;
+                }
+            }
+            // Drain any ready arrivals into per-identity buckets before popping so one flooding
+            // identity cannot sit ahead of all other identities in the raw channel.
+            if !held.drain_inbox(inbox, |r| w.identity(r), MAX_FAIR_DRAIN) && held.is_empty() {
+                return Served::Disconnected;
+            }
+            let request = match held.pop() {
+                Some(r) => r,
+                None if now >= deadline => return self.ended_fair(inbox, held, w),
+                None => {
+                    let latest = deadline + self.base_margin() / 2;
+                    let mut wait = whole_ms((latest - now).saturating_sub(TIMER_SLOP));
+                    if let Some(at) = next_pulse.filter(|_| !wait.is_zero()) {
+                        wait = wait.min(whole_ms_up(at.saturating_duration_since(now)));
+                    }
+                    let received = if wait.is_zero() {
+                        inbox.try_recv().map_err(|e| match e {
+                            TryRecvError::Empty => RecvTimeoutError::Timeout,
+                            TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                        })
+                    } else {
+                        inbox.recv_timeout(wait)
+                    };
+                    match received {
+                        Ok(r) => {
+                            let id = w.identity(&r).to_owned();
+                            held.push(id, r);
+                            let _ = held.drain_inbox(inbox, |call| w.identity(call), MAX_FAIR_DRAIN);
+                            match held.pop() {
+                                Some(next) => next,
+                                None => continue,
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) if !wait.is_zero() => continue,
+                        Err(RecvTimeoutError::Timeout) => return self.ended_fair(inbox, held, w),
+                        Err(RecvTimeoutError::Disconnected) => return Served::Disconnected,
+                    }
+                }
+            };
+            let kind = w.class(&request);
+            let now = inbox.now();
+            if !first && now + self.cost(kind, now) > deadline {
+                held.push_front(request);
+                if now < deadline {
+                    self.held += 1;
+                }
+                return self.ended_fair(inbox, held, w);
+            }
+            first = false;
+            w.call(request);
+            let waits = self.pulses_wanted(w.gpu_waiting());
+            self.calls += 1;
+            let done = inbox.now();
+            self.costed(kind, done - now, done);
+            next_pulse = match (waits, next_pulse) {
+                (false, _) => None,
+                (true, Some(at)) => Some(at),
+                (true, None) => Some(done + PULSE_EVERY),
+            };
+        }
+    }
+
     /// One frame's serve window, as the windowed loop serves it: from now for the window the
     /// last present sized (or [`MINIMIZED_SERVE`] while the window is minimized). Returns why it
     /// ended and how long it lasted.
+    #[cfg(test)]
     pub fn serve_frame<R>(&mut self, inbox: &mut impl Inbox<R>, held: &mut VecDeque<R>, minimized: bool, w: &mut impl Window<R>) -> (Served, Duration) {
         let start = inbox.now();
         let window = if minimized { MINIMIZED_SERVE } else { self.window() };
@@ -723,6 +1028,7 @@ impl Schedule {
     /// landing costs fits before `deadline` (a pulse left out then is the last of the window,
     /// unless a later call starts them again), never before a landing of this run of jobs has
     /// been timed, and never when no job waits.
+    #[cfg(test)]
     pub fn serve_with<R>(&mut self, inbox: &mut impl Inbox<R>, held: &mut VecDeque<R>, deadline: Instant, w: &mut impl Window<R>) -> Served {
         self.windows += 1;
         let mut first = true;
@@ -1911,6 +2217,126 @@ mod tests {
                 table.push_str(&format!("render {gpu} ms, landing {land} ms, cap {cap:?}: pump alone {} of {} late, {} renders; with pulses {} of {} late, {} renders, {} pulses\n", alone.0, alone.1, alone.2, with.0, with.1, with.2, with.3));
                 assert!(with.0 <= alone.0 && with.2 >= alone.2, "render {gpu} ms, landing {land} ms, cap {cap:?}:\n{table}");
             }
+        }
+    }
+
+    #[test]
+    fn fair_queue_preserves_fifo_and_bounds_per_identity() {
+        let mut q: FairQueue<(String, usize)> = FairQueue::with_max_per_identity(2);
+        assert!(q.try_push("a", ("a".into(), 0)).is_ok());
+        assert!(q.try_push("a", ("a".into(), 1)).is_ok());
+        assert!(q.try_push("a", ("a".into(), 2)).is_err(), "bounded per identity");
+        assert!(q.try_push("b", ("b".into(), 0)).is_ok());
+        assert!(q.try_push("b", ("b".into(), 1)).is_ok());
+        assert_eq!(q.active_identities(), 2);
+        assert_eq!(q.identity_len("a"), 2);
+        assert_eq!(q.identity_len("b"), 2);
+        assert_eq!(q.len(), 4);
+
+        let mut served = Vec::new();
+        while let Some(item) = q.pop() {
+            served.push(item);
+        }
+        assert_eq!(
+            served,
+            vec![("a".into(), 0), ("b".into(), 0), ("a".into(), 1), ("b".into(), 1)]
+        );
+        assert!(q.is_empty());
+        assert_eq!(q.active_identities(), 0);
+    }
+
+    /// Cloud Swarms Step 3 (64-agent hostile saturation drill):
+    /// 1 hostile flooding agent enqueues 500 calls BEFORE 63 well-behaved agents each enqueue 2
+    /// calls. Under `Schedule::serve_fair_with` + `FairQueue`, every single one of the 63
+    /// well-behaved agents receives its first response within the very first round of 64 calls
+    /// (and its second response within the first 2 rounds = 128 calls) instead of starving behind
+    /// 500 flood calls, while FIFO order holds strictly within each identity.
+    #[test]
+    fn hostile_64_agent_saturation_round_robin_fairness() {
+        #[derive(Clone, Debug)]
+        struct Req {
+            agent: String,
+            seq: usize,
+        }
+        struct FairTestWindow {
+            served: Vec<(String, usize)>,
+        }
+        impl Window<Req> for FairTestWindow {
+            fn class(&self, _: &Req) -> Class {
+                Class::Read
+            }
+            fn identity<'a>(&self, call: &'a Req) -> &'a str {
+                &call.agent
+            }
+            fn call(&mut self, call: Req) {
+                self.served.push((call.agent, call.seq));
+            }
+            fn pump(&mut self, _: bool) -> bool {
+                false
+            }
+            fn gpu_waiting(&self) -> bool {
+                false
+            }
+            fn steps_queued(&self) -> bool {
+                false
+            }
+            fn stop(&mut self) -> bool {
+                false
+            }
+        }
+
+        let (tx, rx) = mpsc::channel::<Req>();
+        // Hostile flooder enqueues 500 calls first.
+        for seq in 0..500 {
+            tx.send(Req { agent: "flooder".into(), seq }).unwrap();
+        }
+        // 63 well-behaved agents each enqueue 2 calls after the flood.
+        for agent_idx in 1..64 {
+            let name = format!("agent-{agent_idx:02}");
+            for seq in 0..2 {
+                tx.send(Req { agent: name.clone(), seq }).unwrap();
+            }
+        }
+        drop(tx);
+
+        let mut s = Schedule::default();
+        let mut held = FairQueue::new();
+        let mut w = FairTestWindow { served: Vec::new() };
+        let mut inbox = &rx;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = s.serve_fair_with(&mut inbox, &mut held, deadline, &mut w);
+        assert_eq!(ended, Served::Disconnected);
+        assert_eq!(w.served.len(), 500 + 63 * 2);
+
+        // Within the very first round (first 64 calls), EVERY single one of the 63 well-behaved
+        // agents got served once (seq == 0) alongside 1 call from the flooder!
+        let round1 = &w.served[..64];
+        assert_eq!(round1.iter().filter(|(a, _)| a == "flooder").count(), 1);
+        for agent_idx in 1..64 {
+            let name = format!("agent-{agent_idx:02}");
+            assert!(
+                round1.iter().any(|(a, seq)| a == &name && *seq == 0),
+                "{name} was starved out of round 1"
+            );
+        }
+        // Within the first 2 rounds (128 calls), every well-behaved agent finished BOTH calls!
+        let round2 = &w.served[..128];
+        for agent_idx in 1..64 {
+            let name = format!("agent-{agent_idx:02}");
+            assert!(
+                round2.iter().any(|(a, seq)| a == &name && *seq == 1),
+                "{name} did not finish its second call within round 2"
+            );
+        }
+        // Strict FIFO order holds within every identity (including the flooder).
+        let mut last_seq: BTreeMap<&str, usize> = BTreeMap::new();
+        for (agent, seq) in &w.served {
+            if let Some(&prev) = last_seq.get(agent.as_str()) {
+                assert_eq!(*seq, prev + 1, "FIFO violated for {agent}");
+            } else {
+                assert_eq!(*seq, 0, "first call for {agent} should be 0");
+            }
+            last_seq.insert(agent.as_str(), *seq);
         }
     }
 }

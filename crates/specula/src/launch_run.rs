@@ -290,6 +290,38 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
             let abs = std::path::absolute(&folder).unwrap_or(folder);
             crate::export::run(&abs, &args)
         }
+        Cli::Token(cmd) => match cmd {
+            crate::launch_cli::TokenCmd::New { file, spec } => match crate::tokens::cli_token_new(&file, &spec) {
+                Ok(j) => (0, j),
+                Err(why) => refusal("token_error", why),
+            },
+            crate::launch_cli::TokenCmd::List { file } => match crate::tokens::cli_token_list(&file) {
+                Ok(j) => (0, j),
+                Err(why) => refusal("token_error", why),
+            },
+            crate::launch_cli::TokenCmd::Revoke { file, id } => match crate::tokens::cli_token_revoke(&file, &id) {
+                Ok(j) => (0, j),
+                Err(why) => refusal("token_error", why),
+            },
+        },
+        Cli::Mod(cmd) => match cmd {
+            crate::launch_cli::ModCmd::Pack { dir, out } => crate::mods::cli_mod_pack(&dir, &out),
+            crate::launch_cli::ModCmd::Check { spak } => crate::mods::cli_mod_check(&spak),
+            crate::launch_cli::ModCmd::List { dir, no_mods } => {
+                let root = match dir {
+                    Some(d) => d,
+                    None => match std::env::current_dir() {
+                        Ok(c) => c,
+                        Err(e) => return refusal("mod_list_failed", format!("cannot read current directory: {e}")),
+                    },
+                };
+                let policy = match crate::pack_source::read_release_mods_policy(&root) {
+                    Ok(p) => p,
+                    Err(why) => return refusal("mod_list_failed", why),
+                };
+                crate::mods::cli_mod_list(&root, &policy, no_mods)
+            }
+        },
         Cli::Open { which, front, engine_args } => {
             let (code, j) = open(ctx, &which, front, &engine_args);
             if code != 0 {

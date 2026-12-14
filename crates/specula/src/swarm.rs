@@ -160,8 +160,18 @@ const NOTICES_PER_CALL: usize = 16;
 /// The world's removed-entity versions are pruned once there are at least this many.
 pub const RETIRED_PRUNE_MIN: usize = 1024;
 
+/// Stable swarm identity key for a verified bearer token (`token:<id>`).
+/// Claims, journal attribution, undo ownership, and security freezes all hang off this key so a
+/// reconnecting or frozen token keeps one stable identity across sessions.
+pub fn token_identity_key(token_id: &str) -> String {
+    format!("token:{token_id}")
+}
+
 /// A session's name before (or without) agent_hello.
 pub fn default_name(s: &SessionInfo) -> String {
+    if let Some(bound) = s.auth.bound_name.as_deref().filter(|b| !b.is_empty()) {
+        return bound.to_owned();
+    }
     // At most 48 characters of the client's name, and only the characters an agent's own name
     // may have (`authority::name_char`: ASCII letters, digits, space, _ . -). Clients choose
     // their name freely, and this one is shown to the owner (the security toast, the window
@@ -188,9 +198,13 @@ impl Swarm {
         }
     }
 
-    /// The identity key `session` writes and claims under: its agent's key after agent_hello
-    /// (kept across resumes), else the session id itself.
+    /// The identity key `session` writes and claims under: its verified bearer token key
+    /// (`token:<id>`) when authenticated with a token, otherwise its agent's key after
+    /// `agent_hello` (kept across resumes), else the session id itself.
     pub fn key(&self, session: &SessionInfo) -> String {
+        if let Some(tid) = session.auth.token_id.as_deref() {
+            return token_identity_key(tid);
+        }
         match self.agents.get(&session.id) {
             Some(a) => a.key.clone(),
             None => session.id.clone(),
@@ -232,17 +246,21 @@ impl Swarm {
     /// token-authenticated session carries its verified authority even before `agent_hello`.
     /// Under `LoopbackOpen` (`granted_role: None`), this is a no-op.
     pub(crate) fn sync_session_auth(&mut self, session: &SessionInfo) {
+        let key = self.key(session);
         match crate::authority::auth_grant(&session.auth) {
             Some(a) => {
                 self.session_auth.insert(session.id.clone(), a);
+                self.session_auth.insert(key.clone(), a);
                 if !self.agents.contains_key(&session.id) {
-                    self.grants.set_token_grant(&session.id, Some(a));
+                    self.grants.set_token_grant(&key, Some(a));
                     crate::authority::publish_as(&session.id, a, Some(a));
                 }
             }
             None => {
-                if self.session_auth.remove(&session.id).is_some() && !self.agents.contains_key(&session.id) {
-                    self.grants.set_token_grant(&session.id, None);
+                let removed = self.session_auth.remove(&session.id).is_some()
+                    | self.session_auth.remove(&key).is_some();
+                if removed && !self.agents.contains_key(&session.id) {
+                    self.grants.set_token_grant(&key, None);
                     crate::authority::unpublish(&session.id);
                 }
             }
@@ -374,7 +392,11 @@ impl Swarm {
         let taken = |n: &str| {
             let sk = crate::authority::skeleton(n);
             self.reserved.contains(n)
-                || live.iter().any(|s| s.id != session.id && crate::authority::skeleton(&self.agent_name(s)) == sk)
+                || live.iter().any(|s| {
+                    s.id != session.id
+                        && (session.auth.token_id.is_none() || s.auth.token_id != session.auth.token_id)
+                        && crate::authority::skeleton(&self.agent_name(s)) == sk
+                })
                 || self.claims.held_by_name_elsewhere(n, &my_key, now)
         };
         if taken(&name) {
@@ -411,11 +433,21 @@ impl Swarm {
             });
         }
         // Saying hello again with the same name keeps the identity (and its token).
-        let (key, token) = match self.agents.get(&session.id) {
-            Some(a) if a.name == name => (a.key.clone(), a.token.clone()),
-            // A new identity is keyed by the session that introduced it (unique, and what an
-            // unnamed session was already keyed by); a resume carries the key to later sessions.
-            _ => (session.id.clone(), random_hex()),
+        // Under bearer token auth, the identity key is always `token:<id>` so claims, undo and
+        // freezes bind to the token across reconnects.
+        let (key, token) = if let Some(tid) = session.auth.token_id.as_deref() {
+            let tok_key = token_identity_key(tid);
+            let existing_resume = self
+                .agents
+                .get(&session.id)
+                .map(|a| a.token.clone())
+                .unwrap_or_else(random_hex);
+            (tok_key, existing_resume)
+        } else {
+            match self.agents.get(&session.id) {
+                Some(a) if a.name == name => (a.key.clone(), a.token.clone()),
+                _ => (session.id.clone(), random_hex()),
+            }
         };
         let authority = self.grants.admit_with_auth(&name, &key, &role, &session.auth)?;
         let reply = Json::obj([
@@ -1375,6 +1407,7 @@ mod tests {
             token_id: Some("tok-alice".into()),
             granted_role: Some(ROLE_LEAD.into()),
             bound_name: Some("alice".into()),
+            ..Default::default()
         };
         // Before `agent_hello`, sync_session_auth must publish verified token authority for caller threads.
         sw.sync_session_auth(&s_alice);
@@ -1395,6 +1428,7 @@ mod tests {
             token_id: Some("tok-bob".into()),
             granted_role: Some("agent".into()),
             bound_name: None,
+            ..Default::default()
         };
         let err = sw
             .hello(&s_bob, "alice".into(), "builder".into(), Some(tok.clone()), &[s_alice.clone(), s_bob.clone()])

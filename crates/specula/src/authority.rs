@@ -223,6 +223,12 @@ pub enum Site {
     /// logic_build, logic_reload, logic_unload: native module code runs with the owner's user
     /// rights, so only the owner or an operator-granted lead loads it (docs/design/MODULES.md).
     NativeCode,
+    /// security_kill_remote: cutting off all remote/token traffic at runtime (owner/window only).
+    SecurityKillRemote,
+    /// Per-token capability missing (`native`, `window`, `source`, `disk`).
+    Capability,
+    /// Path outside the token's `world_scopes` allow-list.
+    WorldScope,
 }
 
 impl Site {
@@ -240,7 +246,9 @@ impl Site {
             Site::HelloBadName => "name_invalid",
             Site::ForceOverride => "force_needs_lead",
             Site::ReviewDecide | Site::ReviewScreen | Site::L10nReview => "not_reviewer",
-            Site::EditorInput | Site::SecurityAllow | Site::ScreenAct => "owner_only",
+            Site::EditorInput | Site::SecurityAllow | Site::SecurityKillRemote | Site::ScreenAct => "owner_only",
+            Site::Capability => "capability_denied",
+            Site::WorldScope => "world_scope_denied",
             Site::CritiqueUpdate => "not_yours",
             Site::CritiqueSource => "source_reserved",
             Site::JobBusy => "job_busy",
@@ -284,6 +292,9 @@ impl Site {
             Site::HumanInput => "logic_input.override",
             Site::L10nReview => "l10n.review",
             Site::NativeCode => "logic.native_code",
+            Site::SecurityKillRemote => "security_kill_remote",
+            Site::Capability => "token.capability",
+            Site::WorldScope => "token.world_scope",
         }
     }
 }
@@ -303,6 +314,48 @@ pub fn require(have: Authority, need: Authority, site: Site, what: &str) -> Resu
     Err(refusal(site, format!("{what} needs {} (you have {} authority; see agent_hello's reply)", need.roles(), have.name()))
         .with("authority", have.name())
         .with("needs", need.name()))
+}
+
+/// Checks that the session's token carries capability `cap` (`native`, `window`, `source`, `disk`)
+/// for `tool`. Under [`specula_protocol::LoopbackOpen`] all capabilities are `true`.
+pub fn require_capability(allowed: bool, cap: &'static str, tool: &str) -> Result<(), WorldError> {
+    if allowed {
+        return Ok(());
+    }
+    Err(refusal(
+        Site::Capability,
+        format!("{tool} requires the '{cap}' token capability, which is not granted on this token (docs/design/CLOUD_SWARMS.md)"),
+    )
+    .with("capability", cap)
+    .with("tool", tool))
+}
+
+/// Whether `path` falls within at least one prefix in `scopes` (empty `scopes` = unrestricted).
+pub fn path_in_world_scopes(scopes: &[String], path: &str) -> bool {
+    if scopes.is_empty() {
+        return true;
+    }
+    let norm = path.trim_end_matches('/');
+    scopes.iter().any(|scope| {
+        let s = scope.trim_end_matches('/');
+        if s.is_empty() || s == "/" {
+            return true;
+        }
+        norm == s || norm.strip_prefix(s).is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Enforces `world_scopes` for `path` (empty = unrestricted).
+pub fn require_world_scope(scopes: &[String], path: &str, tool: &str) -> Result<(), WorldError> {
+    if path_in_world_scopes(scopes, path) {
+        return Ok(());
+    }
+    Err(refusal(
+        Site::WorldScope,
+        format!("{tool}: path '{}' is outside this token's world_scopes allow-list", crate::bounds::echo(path)),
+    )
+    .with("path", crate::bounds::echo(path))
+    .with("tool", tool))
 }
 
 /// `force` on another agent's object: the object's own owner may always force their own; anyone
@@ -569,7 +622,10 @@ impl Grants {
             .with("name", name));
         }
         let sk = skeleton(name);
-        let op_grant = self.operator.get(&sk).map(|g| g.1);
+        // In token mode (`token_id.is_some()`), authority comes strictly from the verified token
+        // (`tok_grant`) — never from local `--lead NAME` / `--owner NAME` CLI grants — preventing
+        // first-come name hijack by a remote token.
+        let op_grant = if auth.token_id.is_some() { None } else { self.operator.get(&sk).map(|g| g.1) };
         let tok_grant = auth_grant(auth);
         let granted = match (op_grant, tok_grant) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -930,9 +986,14 @@ pub fn access(tool: &str) -> Option<Access> {
         // only the owner may drive it (docs/design/EDITOR.md, "Agents driving the editor").
         "editor_input" => Owner,
         // The input monitor (docs/design/SECURITY.md): its log and clearing an incident are the
-        // lead's and the owner's; allowing a lead to point the keyboard is the owner's alone.
+        // lead's and the owner's; allowing a lead to point the keyboard and tripping the remote
+        // kill switch are the owner's alone.
         "security_incidents" | "security_clear" => Lead,
-        "security_allow_lead" => Owner,
+        "security_allow_lead" | "security_kill_remote" => Owner,
+        // Remote artifact reads (opaque handles produced for remote sessions).
+        "artifact_read" => ReadOnly,
+        // Opt-in mod diagnostics (active mods, quarantine, asset conflicts).
+        "mod_list" | "mod_conflicts" => ReadOnly,
         // Open, with the reason.
         "agent_hello" => Open("names the caller's own session; engine writer names, granted names and authority roles are refused"),
         "time_control" => Open("the clock is shared on purpose: any agent pauses or steps it for its checks (a playtest owns it while one runs); the answer's set_by names who moved it last"),
@@ -1145,6 +1206,7 @@ mod tests {
             token_id: Some("tok-1".into()),
             granted_role: Some(ROLE_LEAD.into()),
             bound_name: Some("lee".into()),
+            ..Default::default()
         };
         assert_eq!(auth_grant(&lead_auth), Some(Authority::Lead));
         // Wrong name refused with token_name_mismatch.

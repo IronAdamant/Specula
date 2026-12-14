@@ -706,7 +706,7 @@ fn wasm32_target_installed() -> bool {
 #[test]
 fn real_rustc_wasm_module_end_to_end() {
     if !wasm32_target_installed() {
-        eprintln!("skipping real_rustc_wasm_module_end_to_end: wasm32-unknown-unknown target not installed");
+        // Skip cleanly on machines without the wasm32-unknown-unknown target installed.
         return;
     }
 

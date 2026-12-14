@@ -1,6 +1,7 @@
-//! Specula agent protocol: MCP (Model Context Protocol) served over HTTP on localhost.
+//! Specula agent protocol: MCP (Model Context Protocol) served over HTTP/HTTPS.
 //!
-//! Implements the MCP **Streamable HTTP** transport subset agents need, on `std::net` only:
+//! Implements the MCP **Streamable HTTP** transport subset agents need, on `std::net` + OS TLS
+//! (`specula-sys::tls`) only:
 //!
 //! - `POST /mcp` with one JSON-RPC 2.0 message per request (`Content-Type: application/json`).
 //!   Requests get a single `application/json` response; notifications and responses get `202 Accepted`.
@@ -16,11 +17,13 @@
 //!   `tools/list`.
 //! - Methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
 //!   Unknown method → JSON-RPC `-32601`; bad params / unknown tool → `-32602`.
-//! - Security: binds loopback only; requests whose `Origin` header is present and not a localhost
-//!   origin are rejected with 403 (DNS-rebinding protection).
+//! - Security: loopback by default; non-loopback binding requires BOTH an [`Authenticator`] and
+//!   OS TLS ([`ServerConfig::tls`]). Rejects disallowed `Host` and `Origin` headers with `403`
+//!   (DNS-rebinding protection), supports pre-route bare `401` responses, per-IP and per-token
+//!   connection/session caps, live token revocation eviction, and an operator kill switch.
 //!
 //! Tool names must match `^[a-zA-Z0-9_-]{1,64}$` (Claude Code rejects others) — e.g. `world_spawn`.
-
+//!
 //! Revision targeted: **2025-11-25** (the latest session-based revision; `2025-06-18` and
 //! `2025-03-26` are also accepted). Revision 2026-07-28 drops `initialize` and sessions; per its
 //! backward-compatibility rules a dual-era client that probes with a modern request gets a plain
@@ -37,11 +40,15 @@ mod http;
 mod mcp;
 mod server;
 
-pub use auth::{AuthError, Authenticator, LoopbackOpen, SessionAuth};
+pub use auth::{
+    AuthError, Authenticator, Capabilities, DoorCheck, DoorEvent, DoorEventKind, DoorHook, LoopbackOpen, RateLimits,
+    SessionAuth,
+};
 
 use specula_core::Json;
 use std::fmt;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -50,6 +57,11 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "
 
 /// Answered in `initialize` when the client asks for a revision we do not support.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Default per-IP concurrent connection cap.
+pub const DEFAULT_MAX_CONNS_PER_IP: usize = 32;
+/// Default per-token concurrent connection cap.
+pub const DEFAULT_MAX_CONNS_PER_TOKEN: usize = 16;
 
 /// Whether `name` matches `^[a-zA-Z0-9_-]{1,64}$` (tools with other names are not listed).
 pub fn is_valid_tool_name(name: &str) -> bool {
@@ -66,6 +78,41 @@ pub struct ServerConfig {
     pub instructions: Option<String>,
     /// Optional HTTP request authenticator (`None` defaults to [`LoopbackOpen`]).
     pub authenticator: Option<Arc<dyn Authenticator>>,
+    /// Extra allowed `Host` header values (`localhost`, `127.0.0.1`, `[::1]`, and the bound IP
+    /// are always allowed; anything else is rejected with `403` + door callback).
+    pub allowed_hosts: Vec<String>,
+    /// Optional OS TLS server acceptor (Windows SChannel via `specula-sys::tls`).
+    pub tls: Option<specula_sys::tls::TlsServerAcceptor>,
+    /// Maximum concurrent TCP connections allowed from one peer IP (`0` = unlimited).
+    pub max_conns_per_ip: usize,
+    /// Maximum concurrent TCP connections allowed for one authenticated token (`0` = unlimited).
+    pub max_conns_per_token: usize,
+    /// When `true`, unauthenticated requests receive a bare `401 Unauthorized` +
+    /// `WWW-Authenticate: Bearer` BEFORE route/method/JSON-RPC parsing (leaking zero engine info).
+    pub require_auth_before_route: bool,
+    /// Optional callback receiving transport-door security events (`Channel::Door`).
+    pub door_hook: Option<DoorHook>,
+    /// Optional per-IP backoff check returning `Some(retry_after_s)` when an IP is backed off.
+    pub door_check: Option<DoorCheck>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> ServerConfig {
+        ServerConfig {
+            bind: "127.0.0.1:0".into(),
+            server_name: "specula".into(),
+            server_version: env!("CARGO_PKG_VERSION").into(),
+            instructions: None,
+            authenticator: None,
+            allowed_hosts: Vec::new(),
+            tls: None,
+            max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
+            max_conns_per_token: DEFAULT_MAX_CONNS_PER_TOKEN,
+            require_auth_before_route: false,
+            door_hook: None,
+            door_check: None,
+        }
+    }
 }
 
 impl fmt::Debug for ServerConfig {
@@ -76,6 +123,13 @@ impl fmt::Debug for ServerConfig {
             .field("server_version", &self.server_version)
             .field("instructions", &self.instructions)
             .field("authenticator", &self.authenticator.as_ref().map(|_| "<authenticator>"))
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field("tls", &self.tls.as_ref().map(|_| "<tls>"))
+            .field("max_conns_per_ip", &self.max_conns_per_ip)
+            .field("max_conns_per_token", &self.max_conns_per_token)
+            .field("require_auth_before_route", &self.require_auth_before_route)
+            .field("door_hook", &self.door_hook.as_ref().map(|_| "<door_hook>"))
+            .field("door_check", &self.door_check.as_ref().map(|_| "<door_check>"))
             .finish()
     }
 }
@@ -184,6 +238,37 @@ impl fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+/// Cloneable handle to the server's runtime remote kill switch.
+///
+/// Triggering [`KillSwitch::kill_remote_sessions`] immediately disables remote/token traffic
+/// (`503 Service Unavailable`), shuts down active remote sockets, and evicts remote sessions
+/// while leaving local loopback / window human sessions alive.
+#[derive(Clone)]
+pub struct KillSwitch {
+    shared: Arc<server::Shared>,
+}
+
+impl fmt::Debug for KillSwitch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KillSwitch")
+            .field("remote_killed", &self.is_remote_killed())
+            .finish()
+    }
+}
+
+impl KillSwitch {
+    /// Immediately kills all active remote sessions, closes remote sockets, and refuses further
+    /// remote requests with `503` while keeping local loopback/window traffic alive.
+    pub fn kill_remote_sessions(&self) -> usize {
+        self.shared.kill_remote_sessions()
+    }
+
+    /// Whether the remote kill switch has been tripped.
+    pub fn is_remote_killed(&self) -> bool {
+        self.shared.is_remote_killed()
+    }
+}
+
 /// Running server: an accept thread plus one thread per connection.
 ///
 /// Dropping a `Server` shuts it down like [`Server::shutdown`].
@@ -194,7 +279,10 @@ pub struct Server {
 }
 
 impl Server {
-    /// Binds `config.bind` (loopback addresses only — anything else is an error) and starts serving.
+    /// Binds `config.bind` and starts serving.
+    ///
+    /// Non-loopback addresses are refused unless BOTH [`ServerConfig::authenticator`] AND
+    /// [`ServerConfig::tls`] are provided.
     pub fn start(config: ServerConfig, handler: Arc<dyn ToolHandler>) -> Result<Server, ProtocolError> {
         let err = |message: String| ProtocolError { message };
         let addrs: Vec<SocketAddr> = config
@@ -206,14 +294,31 @@ impl Server {
             return Err(err(format!("bind address {:?} resolved to nothing", config.bind)));
         }
         if let Some(bad) = addrs.iter().find(|a| !a.ip().is_loopback()) {
-            return Err(err(format!(
-                "refusing to bind {bad} (from {:?}): the agent protocol serves loopback addresses only",
-                config.bind
-            )));
+            if config.authenticator.is_none() || config.tls.is_none() {
+                return Err(err(format!(
+                    "refusing to bind {bad} (from {:?}): binding a non-loopback address requires BOTH token authentication and OS TLS (no bypass exists). Prefer keeping Specula bound to loopback (127.0.0.1) behind a Tailscale, SSH, or WireGuard tunnel first.",
+                    config.bind
+                )));
+            }
         }
         let listener = TcpListener::bind(&addrs[..]).map_err(|e| err(format!("bind {:?} failed: {e}", config.bind)))?;
         let local_addr = listener.local_addr().map_err(|e| err(format!("local_addr failed: {e}")))?;
-        let shared = Arc::new(server::Shared::new(mcp::State::new(config, handler)));
+        let tls = config.tls.clone();
+        let max_conns_per_ip = config.max_conns_per_ip;
+        let enforce_loopback_ip_cap = config.authenticator.is_some()
+            || config.require_auth_before_route
+            || config.max_conns_per_ip != DEFAULT_MAX_CONNS_PER_IP;
+        let max_conns_per_token = config.max_conns_per_token;
+        let remote_killed = Arc::new(AtomicBool::new(false));
+        let state = mcp::State::new_with_transport(config, handler, Some(local_addr.ip()), Arc::clone(&remote_killed));
+        let shared = Arc::new(server::Shared::new_with_limits(
+            state,
+            tls,
+            max_conns_per_ip,
+            enforce_loopback_ip_cap,
+            max_conns_per_token,
+            remote_killed,
+        ));
         let accept = server::spawn_accept(listener, Arc::clone(&shared))
             .map_err(|e| err(format!("could not spawn the accept thread: {e}")))?;
         Ok(Server { local_addr, shared, accept: Some(accept) })
@@ -221,6 +326,18 @@ impl Server {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Returns a cloneable [`KillSwitch`] handle for cutting off remote sessions at runtime.
+    pub fn kill_switch(&self) -> KillSwitch {
+        KillSwitch { shared: Arc::clone(&self.shared) }
+    }
+
+    /// Immediately kills active remote/non-loopback sessions and blocks new remote traffic with
+    /// `503` while leaving local loopback / window sessions alive. Returns the number of evicted
+    /// sessions.
+    pub fn kill_remote_sessions(&self) -> usize {
+        self.shared.kill_remote_sessions()
     }
 
     /// Sessions used in the last 30 minutes, oldest first (idle ones stay valid but are not listed).

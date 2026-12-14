@@ -366,6 +366,12 @@ pub struct Tools {
     /// composed and checked for flashing on the caller's thread from them
     /// ([`crate::effectus_compose::on_caller`]), and `effectus_get` colours by them.
     pub(crate) effects: std::sync::Arc<crate::effectus::Published>,
+    /// Per-token rate limiter and quota tracker (no-op under `LoopbackOpen`).
+    ratelimit: crate::ratelimit::RateLimiter,
+    /// Bounded read-only artifact registry for remote capture/export opaque handles.
+    artifacts: crate::remote_hygiene::ArtifactRegistry,
+    /// Host filesystem root paths scrubbed from remote session answers and errors.
+    scrub_roots: Vec<std::path::PathBuf>,
 }
 
 impl Tools {
@@ -409,7 +415,21 @@ impl Tools {
             start: None,
             orient: Default::default(),
             effects: Default::default(),
+            ratelimit: crate::ratelimit::RateLimiter::new(),
+            artifacts: crate::remote_hygiene::ArtifactRegistry::new(),
+            scrub_roots: Vec::new(),
         }
+    }
+
+    /// Configures host filesystem roots scrubbed from answers returned to remote sessions.
+    pub fn with_scrub_roots(mut self, roots: Vec<std::path::PathBuf>) -> Tools {
+        self.scrub_roots = roots;
+        self
+    }
+
+    /// Opaque read-only artifact registry for remote sessions (`artifact_read`).
+    pub fn artifacts(&self) -> &crate::remote_hygiene::ArtifactRegistry {
+        &self.artifacts
     }
 
     /// The orientation's facts, shared with the engine thread (which sets them).
@@ -778,26 +798,119 @@ impl ToolHandler for Tools {
         // swarm (but the owner's and the lead's reads and security tools), is refused before
         // routing. In that order: the monitor's verdict is of the moment the call goes on, not
         // of up to two minutes before (review R1 of m5-perf).
-        let refused = self.await_start(crate::startgate::START_WAIT).or_else(|| crate::inputguard::gate(session, name, arguments).map(|e| ToolOutput::error(e.to_json().to_string())));
+        let refused = self
+            .await_start(crate::startgate::START_WAIT)
+            .or_else(|| crate::inputguard::gate(session, name, arguments).map(|e| ToolOutput::error(e.to_json().to_string())));
         if let Some(refused) = refused {
-            let out = crate::bounds::cap_answer(name, crate::response::tidy(refused));
+            let mut out = crate::bounds::cap_answer(name, crate::response::tidy(refused));
+            if session.auth.remote {
+                out = crate::response::scrub_remote(out, &self.scrub_roots);
+            }
             CALL.with(|c| c.set(outer));
             crate::trace_sink::end_call(call, &out);
             return out;
         }
-        // Every answer leaves as compact JSON, every error as {error: code, message} (tokens and
-        // machine-readable codes, whoever built the answer). A disk budget warning rides along once
-        // per session (in the answer to the write that crossed the line). Scopes first (the cap, the
-        // catalog tools, agent_hello {tools}).
-        // Bounded on the way out too: errors (and their echoes of input) cut, answers within
-        // their tool's ceiling (see `bounds`).
-        // tools_invoke answers with the invoked tool's answer: its ceiling applies (review of 998af3d).
-        let answered_by = if name == "tools_invoke" { arguments.get("tool").and_then(Json::as_str).unwrap_or(name) } else { name };
+        // tools_invoke answers with the invoked tool's answer: its ceiling, capability, scope,
+        // and rate-limit class apply.
+        let answered_by = if name == "tools_invoke" {
+            arguments.get("tool").and_then(Json::as_str).unwrap_or(name)
+        } else {
+            name
+        };
+        let effective_args = if name == "tools_invoke" {
+            arguments.get("arguments").unwrap_or(arguments)
+        } else {
+            arguments
+        };
+        // Enforce token hard tool cap, capabilities, world scopes, and per-token rate limits
+        // BEFORE dispatching to the engine thread.
+        let mut _in_flight_guard = None;
+        let rl_key = session.auth.token_id.as_deref().unwrap_or(&session.id);
+        let pre_error: Option<ToolOutput> = (|| {
+            if !self.scopes.allowed_with_auth(session, answered_by) {
+                return Some(ToolOutput::error(
+                    Json::obj([
+                        ("error", Json::from("not_in_scope")),
+                        ("message", Json::from(format!("token tool cap forbids calling '{}'", crate::bounds::echo(answered_by)))),
+                        ("tool", Json::from(crate::bounds::echo(answered_by))),
+                    ])
+                    .to_string(),
+                ));
+            }
+            if let Err(e) = check_token_capability(session, answered_by) {
+                return Some(ToolOutput::error(e.to_json().to_string()));
+            }
+            if let Err(e) = check_world_scope_args(session, answered_by, effective_args) {
+                return Some(ToolOutput::error(e.to_json().to_string()));
+            }
+            if !session.auth.rate.is_unlimited() {
+                let req_bytes = arguments.to_string().len() as u64;
+                let cost = crate::ratelimit::CallCost {
+                    request_bytes: req_bytes,
+                    is_capture: crate::ratelimit::is_capture_tool(answered_by),
+                    is_write: !crate::inputguard::is_read(answered_by),
+                };
+                match self.ratelimit.acquire(rl_key, &session.auth.rate, cost) {
+                    Ok(g) => _in_flight_guard = Some(g),
+                    Err(e) => {
+                        crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
+                            kind: specula_protocol::DoorEventKind::RateLimited,
+                            peer_ip: None,
+                            token_id: session.auth.token_id.clone(),
+                            detail: e.message.clone(),
+                        });
+                        return Some(ToolOutput::error(e.to_json().to_string()));
+                    }
+                }
+                if session.auth.rate.disk_quota_mb > 0
+                    && matches!(
+                        answered_by,
+                        "project_write" | "project_patch" | "project_upload" | "save_write" | "world_save"
+                    )
+                {
+                    if let Err(e) = self.ratelimit.charge_disk_bytes(rl_key, &session.auth.rate, req_bytes) {
+                        crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
+                            kind: specula_protocol::DoorEventKind::RateLimited,
+                            peer_ip: None,
+                            token_id: session.auth.token_id.clone(),
+                            detail: e.message.clone(),
+                        });
+                        return Some(ToolOutput::error(e.to_json().to_string()));
+                    }
+                }
+            }
+            None
+        })();
+        if let Some(err_out) = pre_error {
+            let mut out = crate::bounds::cap_answer(answered_by, crate::response::tidy(err_out));
+            if session.auth.remote {
+                out = crate::response::scrub_remote(out, &self.scrub_roots);
+            }
+            CALL.with(|c| c.set(outer));
+            crate::trace_sink::end_call(call, &out);
+            return out;
+        }
         // A session whose orientation moved since it was last told is told once, in this
         // answer, within its ceiling (docs/design/ORIENTATION.md).
         let capped = crate::bounds::cap_answer(answered_by, crate::response::tidy(crate::toolscope_tools::call(self, session, name, arguments)));
         let capped = self.orient.annotate(&session.id, capped, crate::bounds::answer_ceiling(answered_by));
-        let out = crate::disk::book().annotate(&session.id, capped);
+        let mut out = crate::disk::book().annotate(&session.id, capped);
+        if session.auth.remote {
+            out = self.attach_remote_artifacts(answered_by, out);
+            out = crate::response::scrub_remote(out, &self.scrub_roots);
+        }
+        if !session.auth.rate.is_unlimited() {
+            let resp_bytes: u64 = out
+                .content
+                .iter()
+                .map(|c| match c {
+                    specula_protocol::Content::Text(t) => t.len() as u64,
+                    specula_protocol::Content::Image { data_base64, .. } => data_base64.len() as u64,
+                })
+                .sum();
+            self.ratelimit.record_response_bytes(rl_key, &session.auth.rate, resp_bytes);
+        }
+        drop(_in_flight_guard);
         CALL.with(|c| c.set(outer));
         crate::trace_sink::end_call(call, &out);
         out
@@ -812,7 +925,10 @@ impl ToolHandler for Tools {
     }
 
     fn session_opened(&self, session: &SessionInfo, query: &str) -> Result<(), String> {
-        self.scopes.opened(&session.id, query)?;
+        self.scopes.opened_with_auth(&session.id, query, session.auth.allowed_tools.as_deref())?;
+        if let Some(tid) = session.auth.token_id.as_deref() {
+            let _ = crate::inputguard::hello(&session.id, &crate::swarm::token_identity_key(tid));
+        }
         if let Some(a) = crate::authority::auth_grant(&session.auth) {
             crate::authority::publish_as(&session.id, a, Some(a));
         }
@@ -882,6 +998,10 @@ pub enum CallerThread {
     /// `music_set_check`, `music_set_play`): project files snapshotted via `OfKind`, offline
     /// checks and live music control on the caller thread.
     Fabula,
+    /// `artifact_read`: reads an opaque remote capture/export handle from [`Tools::artifacts`].
+    Artifact,
+    /// `mod_list` and `mod_conflicts`: read-only opt-in mod diagnostics on the caller thread.
+    Mods,
 }
 
 impl CallerThread {
@@ -917,6 +1037,8 @@ impl CallerThread {
             n if n.starts_with("disk_") => CallerThread::Disk,
             n if n.starts_with("audio_") => CallerThread::Audio,
             "story_check" | "voice_status" | "music_set_check" | "music_set_play" => CallerThread::Fabula,
+            "artifact_read" => CallerThread::Artifact,
+            "mod_list" | "mod_conflicts" => CallerThread::Mods,
             n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
@@ -950,6 +1072,8 @@ impl CallerThread {
             CallerThread::Exemplar => "exemplar_* tools read the library of sample assets and write a copy into the project on your connection: take kinds before the playtest",
             CallerThread::Effectus => "effectus_* tools read the library of effects on your connection: look entries up before or after the playtest (a step may world_set a vfx component with its args)",
             CallerThread::Fabula => "story_check, voice_status, music_set_check and music_set_play run outside the engine thread: run narrative, voice and music-set checks before or after the playtest",
+            CallerThread::Artifact => "artifact_read reads an opaque remote artifact handle on your connection: read artifacts before or after the playtest",
+            CallerThread::Mods => "mod_list and mod_conflicts inspect opt-in mod packs on your connection: check mods before or after the playtest",
         }
     }
 }
@@ -1060,6 +1184,10 @@ impl Tools {
                 Some(CallerThread::Effectus) => return crate::effectus_tools::call(self, session, name, arguments),
                 // Narrative, speech-honesty and music-set tools run on the caller thread.
                 Some(CallerThread::Fabula) => return crate::fabula_tools::call(self, session, name, arguments),
+                // Opaque remote capture/export handles live on the protocol side.
+                Some(CallerThread::Artifact) => return self.artifact_read(arguments),
+                // Opt-in mod diagnostics run on the caller thread without blocking the engine loop.
+                Some(CallerThread::Mods) => return self.mods_tool(name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -2816,7 +2944,266 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::inputguard_tools::definitions())
     .chain(crate::sprite_bake::definitions())
     .chain(crate::elementa_tools::definitions())
+    .chain(std::iter::once(artifact_read_def()))
+    .chain(mod_tool_defs())
     .collect()
+}
+
+/// Checks per-token capabilities (`native`, `window`, `source`, `disk`) for gated tools.
+fn check_token_capability(session: &SessionInfo, tool: &str) -> Result<(), crate::world::WorldError> {
+    let caps = session.auth.capabilities;
+    match tool {
+        "logic_build" | "logic_reload" | "logic_unload" => {
+            crate::authority::require_capability(caps.native, "native", tool)
+        }
+        "window_view" | "editor_input" | "review_screen" => {
+            crate::authority::require_capability(caps.window, "window", tool)
+        }
+        "project_write" | "project_patch" | "project_upload" => {
+            crate::authority::require_capability(caps.source, "source", tool)
+        }
+        "disk_prune" | "world_save" | "save_write" => {
+            crate::authority::require_capability(caps.disk, "disk", tool)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Enforces `session.auth.world_scopes` on tool arguments carrying world entity paths.
+fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Result<(), crate::world::WorldError> {
+    let scopes = &session.auth.world_scopes;
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let check = |p: &str| crate::authority::require_world_scope(scopes, p, tool);
+    match tool {
+        "world_list" | "world_query" | "world_history" | "claim_list" => {
+            if let Some(prefix) = args.get("path_prefix").and_then(Json::as_str) {
+                check(prefix)?;
+            }
+        }
+        "world_spawn" => {
+            let parent = args.get("parent").and_then(Json::as_str).unwrap_or("");
+            let name = args.get("name").and_then(Json::as_str).unwrap_or("");
+            let path = if parent.is_empty() || parent == "/" {
+                format!("/{name}")
+            } else {
+                format!("{}/{}", parent.trim_end_matches('/'), name)
+            };
+            check(&path)?;
+        }
+        "world_set" | "world_delete" | "tilemap_set" | "tilemap_get" | "text_edit" | "claim_take" => {
+            if let Some(p) = args.get("path").and_then(Json::as_str) {
+                check(p)?;
+            }
+            if let Some(p) = args.get("parent").and_then(Json::as_str) {
+                check(p)?;
+            }
+        }
+        "world_batch" => {
+            if let Some(ops) = args.get("ops").and_then(Json::as_array) {
+                for op in ops {
+                    if let Some(p) = op.get("path").and_then(Json::as_str) {
+                        check(p)?;
+                    }
+                    if let Some(p) = op.get("parent").and_then(Json::as_str) {
+                        let name = op.get("name").and_then(Json::as_str).unwrap_or("");
+                        let full = if p.is_empty() || p == "/" {
+                            format!("/{name}")
+                        } else {
+                            format!("{}/{}", p.trim_end_matches('/'), name)
+                        };
+                        check(&full)?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+impl Tools {
+    /// Stores any image payloads produced for a remote session in [`Tools::artifacts`] and
+    /// attaches their opaque handles (`art_<16-hex>`) to the answer JSON.
+    fn attach_remote_artifacts(&self, label: &str, mut out: ToolOutput) -> ToolOutput {
+        if out.is_error || label == "artifact_read" {
+            return out;
+        }
+        let mut handles: Vec<String> = Vec::new();
+        for c in &out.content {
+            if let specula_protocol::Content::Image { mime_type, data_base64 } = c {
+                if let Ok(bytes) = base64::decode(data_base64) {
+                    if let Ok(handle) = self.artifacts.put(mime_type.clone(), label, bytes) {
+                        handles.push(handle);
+                    }
+                }
+            }
+        }
+        if handles.is_empty() {
+            return out;
+        }
+        for c in &mut out.content {
+            if let specula_protocol::Content::Text(t) = c {
+                if let Ok(mut v) = Json::parse(t) {
+                    if v.as_object().is_some() {
+                        if handles.len() == 1 {
+                            v.set("artifact_handle", Json::from(handles[0].as_str()));
+                        } else {
+                            v.set("artifact_handles", Json::arr(handles.iter().map(|h| Json::from(h.as_str()))));
+                        }
+                        *t = v.to_string();
+                    }
+                }
+                break;
+            }
+        }
+        out
+    }
+
+    /// `artifact_read { handle }`: returns a stored remote capture/export payload by opaque handle.
+    fn artifact_read(&self, arguments: &Json) -> ToolOutput {
+        let handle = match (|| -> Result<String, String> {
+            check_keys(arguments, "artifact_read", &[&["handle"]])?;
+            let h = arguments
+                .get("handle")
+                .and_then(Json::as_str)
+                .ok_or_else(|| "'handle' (string, e.g. art_0123456789abcdef) is required".to_owned())?;
+            if h.len() > 64 || !h.starts_with("art_") {
+                return Err("'handle' must be an opaque artifact handle starting with 'art_'".to_owned());
+            }
+            Ok(h.to_owned())
+        })() {
+            Ok(h) => h,
+            Err(m) => return ToolOutput::error(argument_error(&m).to_string()),
+        };
+        let Some(art) = self.artifacts.get(&handle) else {
+            return ToolOutput::error(
+                Json::obj([
+                    ("error", Json::from("not_found")),
+                    ("message", Json::from("unknown or evicted artifact handle")),
+                    ("handle", Json::from(crate::bounds::echo(&handle))),
+                ])
+                .to_string(),
+            );
+        };
+        let b64 = base64::encode(&art.data);
+        if art.mime_type.starts_with("image/") {
+            let meta = Json::obj([
+                ("handle", Json::from(art.handle.as_str())),
+                ("mime_type", Json::from(art.mime_type.as_str())),
+                ("label", Json::from(art.label.as_str())),
+                ("bytes", Json::from(art.data.len())),
+            ]);
+            ToolOutput {
+                content: vec![
+                    specula_protocol::Content::Image { mime_type: art.mime_type, data_base64: b64 },
+                    specula_protocol::Content::Text(meta.to_string()),
+                ],
+                is_error: false,
+            }
+        } else {
+            ToolOutput::text(
+                Json::obj([
+                    ("handle", Json::from(art.handle.as_str())),
+                    ("mime_type", Json::from(art.mime_type.as_str())),
+                    ("label", Json::from(art.label.as_str())),
+                    ("bytes", Json::from(art.data.len())),
+                    ("data_base64", Json::from(b64)),
+                ])
+                .to_string(),
+            )
+        }
+    }
+
+    /// `mod_list` and `mod_conflicts`: read-only opt-in mod inspection on the caller thread.
+    fn mods_tool(&self, name: &str, arguments: &Json) -> ToolOutput {
+        let no_mods = match (|| -> Result<bool, String> {
+            check_keys(arguments, name, &[&["no_mods"]])?;
+            Ok(bool_arg(arguments, "no_mods")?.unwrap_or(false))
+        })() {
+            Ok(v) => v,
+            Err(m) => return ToolOutput::error(argument_error(&m).to_string()),
+        };
+        let root = self
+            .scrub_roots
+            .first()
+            .cloned()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let policy = match crate::pack_source::read_release_mods_policy(&root) {
+            Ok(p) => p,
+            Err(why) => {
+                return ToolOutput::error(
+                    Json::obj([("error", Json::from("mod_policy_error")), ("message", Json::from(why))]).to_string(),
+                );
+            }
+        };
+        let mut stack = specula_pack::PackStack::new();
+        match crate::pack_source::mount_opt_in_mods(&mut stack, &root, &policy, no_mods) {
+            Ok(report) => {
+                let json = if name == "mod_conflicts" {
+                    crate::mods::mod_conflicts_json(&report)
+                } else {
+                    crate::mods::mod_list_json(&report)
+                };
+                ToolOutput::text(json.to_string())
+            }
+            Err(why) => ToolOutput::error(
+                Json::obj([("error", Json::from("mod_list_failed")), ("message", Json::from(why))]).to_string(),
+            ),
+        }
+    }
+}
+
+fn mod_tool_defs() -> Vec<ToolDef> {
+    let schema = Json::obj([
+        ("type", Json::from("object")),
+        (
+            "properties",
+            Json::obj([(
+                "no_mods",
+                Json::obj([
+                    ("type", Json::from("boolean")),
+                    ("description", Json::from("Preview safe mode with all mods disabled (default false)")),
+                ]),
+            )]),
+        ),
+    ]);
+    vec![
+        ToolDef {
+            name: "mod_list".into(),
+            description: "Lists opt-in mods, policy, active load order, quarantined packs, and code-mod entries.".into(),
+            input_schema: schema.clone(),
+        },
+        ToolDef {
+            name: "mod_conflicts".into(),
+            description: "Lists asset paths touched by two or more active opt-in mods and which mod wins.".into(),
+            input_schema: schema,
+        },
+    ]
+}
+
+fn artifact_read_def() -> ToolDef {
+    ToolDef {
+        name: "artifact_read".into(),
+        description: "Reads a capture or export stored for a remote session by its opaque artifact_handle (art_<16-hex>) without exposing host filesystem paths.".into(),
+        input_schema: Json::obj([
+            ("type", Json::from("object")),
+            (
+                "properties",
+                Json::obj([(
+                    "handle",
+                    Json::obj([
+                        ("type", Json::from("string")),
+                        ("maxLength", Json::from(64)),
+                        ("description", Json::from("Opaque artifact handle (art_<16-hex>) returned by a capture tool")),
+                    ]),
+                )]),
+            ),
+            ("required", Json::arr([Json::from("handle")])),
+        ]),
+    }
 }
 
 /// The engine's own tools (a playtest checks which take `response_format`).
@@ -3477,5 +3864,106 @@ mod tests {
         for t in definitions() {
             assert!(t.name.len() <= 64 && t.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
         }
+    }
+
+    #[test]
+    fn token_capabilities_rate_limits_remote_artifacts_and_scrubbing() {
+        use specula_protocol::{Capabilities, Content, RateLimits, SessionAuth};
+
+        let (tx, rx) = mpsc::channel::<Request>();
+        std::thread::spawn(move || {
+            for r in rx {
+                let out = match r.command {
+                    Command::Frame(_) => ToolOutput {
+                        content: vec![
+                            Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(b"FAKEPNG") },
+                            Content::Text(
+                                r#"{"image":{"path":"C:\\Users\\host\\captures\\frame.png"},"subjects":[{"path":"/slab/stones/ward_01"}]}"#
+                                    .into(),
+                            ),
+                        ],
+                        is_error: false,
+                    },
+                    _ => ToolOutput::text(r#"{"ok":true,"file":"/home/host/secret.txt","asset":"assets/models/wall.json"}"#),
+                };
+                let _ = r.reply.send(out);
+            }
+        });
+        let tools = Tools::new(tx, Vec::new()).with_scrub_roots(vec![std::path::PathBuf::from(r"C:\Users\host")]);
+        let mut remote_session = SessionInfo {
+            id: "rem001".into(),
+            client_name: "remote".into(),
+            client_version: "1".into(),
+            protocol_version: "2025-11-25".into(),
+            auth: SessionAuth {
+                token_id: Some("aabbccddeeff".into()),
+                granted_role: None,
+                bound_name: Some("scout".into()),
+                remote: true,
+                capabilities: Capabilities::none(),
+                allowed_tools: None,
+                world_scopes: vec!["/courtyard".into()],
+                max_sessions: Some(2),
+                rate: RateLimits { calls_per_sec: 100, ..Default::default() },
+            },
+        };
+        let text_of = |out: &ToolOutput| -> String {
+            out.content
+                .iter()
+                .find_map(|c| if let Content::Text(t) = c { Some(t.clone()) } else { None })
+                .unwrap_or_default()
+        };
+
+        // 1. Capabilities gate native, window, source, and disk tools when false.
+        for (tool, cap) in [
+            ("logic_unload", "native"),
+            ("window_view", "window"),
+            ("project_write", "source"),
+            ("world_save", "disk"),
+        ] {
+            let out = ToolHandler::call(&tools, &remote_session, tool, &Json::Obj(Vec::new()));
+            assert!(out.is_error, "{tool} must be refused without {cap}");
+            let j = Json::parse(&text_of(&out)).unwrap();
+            assert_eq!(j.get("error").and_then(Json::as_str), Some("capability_denied"), "{tool}: {j}");
+            assert_eq!(j.get("capability").and_then(Json::as_str), Some(cap));
+        }
+
+        // 2. World scopes refuse writes outside /courtyard.
+        let bad_spawn = ToolHandler::call(
+            &tools,
+            &remote_session,
+            "world_spawn",
+            &args(r#"{"name":"wall","parent":"/dungeon","shape":"cube"}"#),
+        );
+        assert!(bad_spawn.is_error);
+        assert_eq!(
+            Json::parse(&text_of(&bad_spawn)).unwrap().get("error").and_then(Json::as_str),
+            Some("world_scope_denied")
+        );
+
+        // 3. Remote sight_frame attaches an opaque artifact_handle AND scrubs host paths while
+        //    preserving world entity paths, and artifact_read fetches the payload by handle.
+        let shot = ToolHandler::call(&tools, &remote_session, "sight_frame", &Json::Obj(Vec::new()));
+        assert!(!shot.is_error, "{}", text_of(&shot));
+        let shot_text = text_of(&shot);
+        assert!(!shot_text.contains(r"C:\Users"), "host path leaked: {shot_text}");
+        assert!(shot_text.contains("<host-path>"), "{shot_text}");
+        assert!(shot_text.contains("/slab/stones/ward_01"), "world path lost: {shot_text}");
+        let shot_json = Json::parse(&shot_text).unwrap();
+        let handle = shot_json.get("artifact_handle").and_then(Json::as_str).expect("artifact_handle").to_owned();
+        assert!(handle.starts_with("art_"));
+
+        let read = ToolHandler::call(&tools, &remote_session, "artifact_read", &args(&format!(r#"{{"handle":"{handle}"}}"#)));
+        assert!(!read.is_error, "{}", text_of(&read));
+        assert!(read.content.iter().any(|c| matches!(c, Content::Image { mime_type, data_base64 } if mime_type == "image/png" && data_base64 == &base64::encode(b"FAKEPNG"))));
+
+        // 4. Per-token rate limiting returns structured rate_limited with retry: true.
+        remote_session.auth.rate = RateLimits { calls_per_sec: 1, ..Default::default() };
+        let _ = ToolHandler::call(&tools, &remote_session, "engine_info", &Json::Obj(Vec::new()));
+        let limited = ToolHandler::call(&tools, &remote_session, "engine_info", &Json::Obj(Vec::new()));
+        assert!(limited.is_error);
+        let lim_json = Json::parse(&text_of(&limited)).unwrap();
+        assert_eq!(lim_json.get("error").and_then(Json::as_str), Some("rate_limited"));
+        assert_eq!(lim_json.get("retry"), Some(&Json::Bool(true)));
     }
 }

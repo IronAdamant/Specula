@@ -264,6 +264,8 @@ mod windows {
     const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
     const DISABLE_MAX_PRIVILEGE: u32 = 0x0000_0001;
     const TOKEN_INTEGRITY_LEVEL: u32 = 25;
+    const TOKEN_MANDATORY_POLICY: u32 = 26;
+    const TOKEN_MANDATORY_POLICY_NO_WRITE_UP: u32 = 0x0000_0001;
     const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 
     const WAIT_OBJECT_0: u32 = 0;
@@ -821,6 +823,18 @@ mod windows {
                     TOKEN_INTEGRITY_LEVEL,
                     (&tml as *const TokenMandatoryLabel).cast(),
                     (size_of::<TokenMandatoryLabel>() as u32).saturating_add(sid_len),
+                )
+            };
+            // Explicitly enforce NO_WRITE_UP so a parent token with mandatory policy OFF cannot
+            // weaken Low Integrity enforcement on the child.
+            let no_write_up: u32 = TOKEN_MANDATORY_POLICY_NO_WRITE_UP;
+            // SAFETY: `TokenMandatoryPolicy` (26) takes a `TOKEN_MANDATORY_POLICY` (`u32` policy).
+            let _ = unsafe {
+                (a.set_token_info)(
+                    restricted.raw(),
+                    TOKEN_MANDATORY_POLICY,
+                    (&no_write_up as *const u32).cast(),
+                    size_of::<u32>() as u32,
                 )
             };
             // SAFETY: `low_sid` came from `ConvertStringSidToSidW` (allocated via LocalAlloc).

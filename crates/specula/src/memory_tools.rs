@@ -683,6 +683,7 @@ mod tests {
                 token_id: Some("tok-1".into()),
                 granted_role: Some(ROLE_LEAD.into()),
                 bound_name: Some("toklead".into()),
+                ..Default::default()
             },
         );
         let live = vec![s_plain.clone(), s_lead.clone(), s_owner.clone(), s_rev.clone(), s_win.clone(), s_tok.clone()];

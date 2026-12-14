@@ -1,13 +1,19 @@
-//! Read-only `.spak` virtual filesystem helpers for shipped games and standalone executables.
+//! Read-only `.spak` virtual filesystem helpers for shipped games, standalone executables, and
+//! opt-in mod mounting (M6 Parts 8 & 9).
 //!
 //! Discovers `base.spak` + lexicographically sorted `patch_*.spak` archives beside the running
 //! executable (or in a specified folder), optionally verifies their OS SHA-256 seals when listed
-//! in `release.json`, and mounts them into a layered [`PackStack`] implementing [`AssetSource`].
+//! in `release.json`, mounts them into a layered [`PackStack`] implementing [`AssetSource`], and
+//! (only when explicitly enabled by `release.json`'s `"mods"` policy and not suppressed by
+//! `--no-mods`) discovers, resolves, validates, quarantines, and mounts `.spak` mods from `mods/`.
 //! All disk reads here happen once at startup before the engine loop begins.
 
-pub use specula_pack::{AssetSource, PackOrigin, PackReader, PackSeal, PackStack, SealStatus};
+pub use specula_pack::{
+    AssetSource, ModConflict, ModKind, ModManifest, ModOrderConfig, ModPolicy, PackOrigin,
+    PackReader, PackSeal, PackStack, SealStatus,
+};
 use specula_core::Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,37 +31,126 @@ fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Validates a relative bundle file path (`rel`), walks every segment from `root` verifying no
-/// symlink or Windows NTFS reparse point exists along the path, and confirms the target is a
-/// regular file inside `root`.
-pub fn check_confined_regular_file(root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
+enum ConfineErr {
+    NotFound(String),
+    Invalid(String),
+}
+
+impl ConfineErr {
+    fn into_string(self) -> String {
+        match self {
+            ConfineErr::NotFound(m) | ConfineErr::Invalid(m) => m,
+        }
+    }
+}
+
+fn check_confined_entry(
+    root: &Path,
+    rel: &str,
+    label: &str,
+    expect_dir: bool,
+) -> Result<PathBuf, ConfineErr> {
     if rel.is_empty() || rel.len() > 260 {
-        return Err(format!("{label}: invalid relative path length"));
+        return Err(ConfineErr::Invalid(format!("{label}: invalid relative path length")));
     }
     if rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') || rel.contains('\0') {
-        return Err(format!("{label}: path {rel:?} must be relative without drive prefixes"));
+        return Err(ConfineErr::Invalid(format!(
+            "{label}: path {rel:?} must be relative without drive prefixes"
+        )));
     }
     let mut cur = root.to_path_buf();
     let segments: Vec<&str> = rel.split(['/', '\\']).collect();
     for (idx, seg) in segments.iter().enumerate() {
         if seg.is_empty() || *seg == "." || *seg == ".." {
-            return Err(format!("{label}: path {rel:?} contains invalid segment {seg:?}"));
+            return Err(ConfineErr::Invalid(format!(
+                "{label}: path {rel:?} contains invalid segment {seg:?}"
+            )));
         }
         cur.push(seg);
-        let meta = std::fs::symlink_metadata(&cur)
-            .map_err(|e| format!("{label}: cannot stat {}: {e}", cur.display()))?;
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ConfineErr::NotFound(format!(
+                    "{label}: cannot stat {}: {e}",
+                    cur.display()
+                )));
+            }
+            Err(e) => {
+                return Err(ConfineErr::Invalid(format!(
+                    "{label}: cannot stat {}: {e}",
+                    cur.display()
+                )));
+            }
+        };
         if is_reparse_or_symlink(&meta) {
-            return Err(format!("{label}: symlinks and reparse points are not permitted ({})", cur.display()));
+            return Err(ConfineErr::Invalid(format!(
+                "{label}: symlinks and reparse points are not permitted ({})",
+                cur.display()
+            )));
         }
-        if idx + 1 == segments.len() {
+        let is_last = idx + 1 == segments.len();
+        if is_last && !expect_dir {
             if !meta.is_file() {
-                return Err(format!("{label}: {} is not a regular file", cur.display()));
+                return Err(ConfineErr::Invalid(format!(
+                    "{label}: {} is not a regular file",
+                    cur.display()
+                )));
             }
         } else if !meta.is_dir() {
-            return Err(format!("{label}: {} is not a directory", cur.display()));
+            return Err(ConfineErr::Invalid(format!(
+                "{label}: {} is not a directory",
+                cur.display()
+            )));
         }
     }
     Ok(cur)
+}
+
+/// Validates a relative bundle file path (`rel`), walks every segment from `root` verifying no
+/// symlink or Windows NTFS reparse point exists along the path, and confirms the target is a
+/// regular file inside `root`.
+pub fn check_confined_regular_file(root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
+    check_confined_entry(root, rel, label, false).map_err(ConfineErr::into_string)
+}
+
+type ConfinedEntryList = (Vec<(String, PathBuf)>, Vec<(String, String)>);
+
+/// Lists sorted regular non-symlink entries in `dir` matching `predicate`, plus any matching
+/// filenames rejected because they are symlinks or Windows NTFS reparse points.
+fn list_confined_entries(
+    dir: &Path,
+    predicate: impl Fn(&str) -> bool,
+) -> ConfinedEntryList {
+    let mut regular = Vec::new();
+    let mut refused = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !predicate(name) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) {
+                refused.push((
+                    name.to_owned(),
+                    format!("{}: symlinks and reparse points are not permitted", path.display()),
+                ));
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            regular.push((name.to_owned(), path));
+        }
+    }
+    regular.sort_by(|a, b| a.0.cmp(&b.0));
+    refused.sort_by(|a, b| a.0.cmp(&b.0));
+    (regular, refused)
 }
 
 /// Discovers `base.spak` followed by lexicographically sorted `patch_*.spak` regular non-link
@@ -69,25 +164,9 @@ pub fn discover_pack_paths(dir: &Path) -> Vec<PathBuf> {
         return Vec::new();
     }
     let mut out = vec![base];
-    let mut patches: Vec<(String, PathBuf)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if is_reparse_or_symlink(&meta) || !meta.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with("patch_") && name.ends_with(".spak") {
-                patches.push((name.to_owned(), path));
-            }
-        }
-    }
-    patches.sort_by(|a, b| a.0.cmp(&b.0));
+    let (patches, _) = list_confined_entries(dir, |name| {
+        name.starts_with("patch_") && name.ends_with(".spak")
+    });
     out.extend(patches.into_iter().map(|(_, p)| p));
     out
 }
@@ -108,15 +187,13 @@ const MAX_RELEASE_PACKS: usize = 64;
 /// One `(relative_pack_file, optional_sha256_hex)` seal entry declared in `release.json`.
 pub type ReleaseSeal = (String, Option<String>);
 
-/// Reads expected `(pack_file, sha256)` seal entries from `dir/release.json` when present.
-///
-/// - Returns `Ok(None)` if no `release.json` sits in `dir`.
-/// - Returns `Ok(Some(seals))` when `release.json` is present and valid (the caller must mount
-///   **only** the declared packs so unlisted `patch_*.spak` files cannot bypass seal checks).
-/// - Returns `Err` if `release.json` is a symlink/reparse point, malformed, or declares invalid
-///   pack paths (failing closed instead of silently skipping seal verification).
-pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String> {
-    let path = dir.join("release.json");
+fn read_confined_text_if_present(
+    dir: &Path,
+    filename: &str,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Option<String>, String> {
+    let path = dir.join(filename);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -125,19 +202,53 @@ pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String
     if is_reparse_or_symlink(&meta) {
         return Err(format!("{}: symlinks and reparse points are not permitted", path.display()));
     }
-    if !meta.is_file() || meta.len() > MAX_RELEASE_JSON_BYTES {
-        return Err(format!("{} is not a valid release manifest file", path.display()));
+    if !meta.is_file() || meta.len() > max_bytes {
+        return Err(format!("{} is not a valid {label} file", path.display()));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn read_release_json_root(dir: &Path) -> Result<Option<(PathBuf, Json)>, String> {
+    let Some(text) = read_confined_text_if_present(
+        dir,
+        "release.json",
+        MAX_RELEASE_JSON_BYTES,
+        "release manifest",
+    )? else {
+        return Ok(None);
+    };
+    let path = dir.join("release.json");
     let root = Json::parse(&text).map_err(|e| format!("{}: invalid JSON: {e}", path.display()))?;
     if root.get("format").and_then(Json::as_str) != Some("specula.release.v1") {
         return Err(format!("{}: unsupported release manifest format", path.display()));
     }
+    Ok(Some((path, root)))
+}
+
+/// Reads expected `(pack_file, sha256)` seal entries from `dir/release.json` when present.
+///
+/// - Returns `Ok(None)` if no `release.json` sits in `dir`.
+/// - Returns `Ok(Some(seals))` when `release.json` is present and valid (the caller must mount
+///   **only** the declared packs so unlisted `patch_*.spak` files cannot bypass seal checks).
+/// - Returns `Err` if `release.json` is a symlink/reparse point, malformed, or declares invalid
+///   pack paths (failing closed instead of silently skipping seal verification).
+pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String> {
+    let Some((path, root)) = read_release_json_root(dir)? else {
+        return Ok(None);
+    };
     let mut seals = Vec::new();
     if let Some(arr) = root.get("packs") {
-        let items = arr.as_array().ok_or_else(|| format!("{}: \"packs\" must be an array", path.display()))?;
+        let items = arr
+            .as_array()
+            .ok_or_else(|| format!("{}: \"packs\" must be an array", path.display()))?;
         if items.len() > MAX_RELEASE_PACKS {
-            return Err(format!("{}: too many packs ({}, max {MAX_RELEASE_PACKS})", path.display(), items.len()));
+            return Err(format!(
+                "{}: too many packs ({}, max {MAX_RELEASE_PACKS})",
+                path.display(),
+                items.len()
+            ));
         }
         for (idx, item) in items.iter().enumerate() {
             let file = item
@@ -149,7 +260,9 @@ pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String
                 None | Some(Json::Null) => None,
                 Some(v) => Some(
                     v.as_str()
-                        .ok_or_else(|| format!("{}: packs[{idx}].sha256 must be a string or null", path.display()))?
+                        .ok_or_else(|| {
+                            format!("{}: packs[{idx}].sha256 must be a string or null", path.display())
+                        })?
                         .to_owned(),
                 ),
             };
@@ -157,6 +270,393 @@ pub fn read_release_seals(dir: &Path) -> Result<Option<Vec<ReleaseSeal>>, String
         }
     }
     Ok(Some(seals))
+}
+
+/// Reads the opt-in `"mods"` [`ModPolicy`] from `dir/release.json` when present.
+///
+/// - Returns `Ok(ModPolicy::default())` (`enabled: false`) when no `release.json` exists or when
+///   `"mods"` is absent / `null`.
+/// - Fails closed (`Err`) if `release.json` is a symlink/reparse point, malformed JSON, has an
+///   unsupported format, or declares an invalid `"mods"` policy.
+pub fn read_release_mods_policy(dir: &Path) -> Result<ModPolicy, String> {
+    let Some((path, root)) = read_release_json_root(dir)? else {
+        return Ok(ModPolicy::default());
+    };
+    let Some(mods_val) = root.get("mods") else {
+        return Ok(ModPolicy::default());
+    };
+    if matches!(mods_val, Json::Null) {
+        return Ok(ModPolicy::default());
+    }
+    let policy = ModPolicy::from_json(mods_val)
+        .map_err(|e| format!("{}: invalid \"mods\" policy: {e}", path.display()))?;
+    if policy.allow_native_code_mods && !policy.allow_code_mods {
+        return Err(format!(
+            "{}: \"mods.allow_native_code_mods\" cannot be true while \"mods.allow_code_mods\" is false",
+            path.display()
+        ));
+    }
+    Ok(policy)
+}
+
+/// Active validated mod mounted onto a [`PackStack`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountedMod {
+    pub manifest: ModManifest,
+    /// Filename inside `mods/` (e.g. `"frost_pack.spak"`).
+    pub file: String,
+    pub path: PathBuf,
+    pub asset_count: usize,
+}
+
+/// Quarantined / excluded mod recorded without mounting it onto the live [`PackStack`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuarantinedMod {
+    /// Declared mod id when parsed, or the `.spak` filename when the archive/manifest was invalid.
+    pub id: String,
+    pub file: String,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl QuarantinedMod {
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("id", Json::from(self.id.as_str())),
+            ("file", Json::from(self.file.as_str())),
+            ("code", Json::from(self.code)),
+            ("message", Json::from(self.message.as_str())),
+        ])
+    }
+}
+
+/// Verified code-mod payload ready to be instantiated inside [`specula_logic::sandbox::WasmSandboxHost`]
+/// or [`specula_logic::sandbox::OsProcessSandboxHost`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeModEntry {
+    pub id: String,
+    pub kind: ModKind,
+    pub file: String,
+    pub entry_path: String,
+    pub bytes: Vec<u8>,
+    pub crc32: u32,
+    pub sha256: Option<String>,
+}
+
+/// Complete deterministic report from [`mount_opt_in_mods`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MountedModsReport {
+    pub policy: ModPolicy,
+    pub safe_mode: bool,
+    pub active: Vec<MountedMod>,
+    pub quarantined: Vec<QuarantinedMod>,
+    pub conflicts: Vec<ModConflict>,
+    pub code_mods: Vec<CodeModEntry>,
+}
+
+impl MountedModsReport {
+    pub fn empty(policy: ModPolicy, safe_mode: bool) -> MountedModsReport {
+        MountedModsReport {
+            policy,
+            safe_mode,
+            active: Vec::new(),
+            quarantined: Vec::new(),
+            conflicts: Vec::new(),
+            code_mods: Vec::new(),
+        }
+    }
+}
+
+/// Validates data assets inside an already-opened mod [`PackReader`] against `manifest`.
+///
+/// Checks:
+/// - Every `Put` `.json` asset (outside `mod.json` and `manifest.entry`) decodes as valid UTF-8
+///   and parses as valid [`Json`] (covering `assets/lex/*.json`, `assets/recipes/*.json`, UI,
+///   strings, sounds, captions, etc.);
+/// - `assets/story/*.json` (or `story/*.json`) passes [`specula_fabula::Story::parse`];
+/// - `assets/reputation.json` (or `reputation.json`) passes [`specula_fabula::Reputation::parse`];
+/// - `assets/rpg.json` (or `rpg.json`) passes [`specula_fabula::Rpg::parse`].
+pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Result<(), String> {
+    for entry in reader.entries() {
+        if entry.op != specula_pack::EntryOp::Put {
+            continue;
+        }
+        if entry.path == specula_pack::MOD_MANIFEST_PATH {
+            continue;
+        }
+        if manifest.entry.as_deref() == Some(entry.path.as_str()) {
+            continue;
+        }
+        if !entry.path.ends_with(".json") {
+            continue;
+        }
+        let text = reader
+            .read_text(&entry.path)
+            .map_err(|e| format!("{}: {e}", entry.path))?;
+        Json::parse(&text).map_err(|e| format!("{}: invalid JSON: {e}", entry.path))?;
+
+        let norm = entry.path.strip_prefix("assets/").unwrap_or(&entry.path);
+        if norm.starts_with("story/") {
+            if let Err(problems) = specula_fabula::Story::parse(&entry.path, &text) {
+                let first = problems
+                    .first()
+                    .map(|p| format!("{}: {}", p.code, p.message))
+                    .unwrap_or_else(|| "invalid story file".to_owned());
+                return Err(format!("{}: {first}", entry.path));
+            }
+        } else if norm == "reputation.json" {
+            if let Err(problems) = specula_fabula::Reputation::parse(&entry.path, &text) {
+                let first = problems
+                    .first()
+                    .map(|p| format!("{}: {}", p.code, p.message))
+                    .unwrap_or_else(|| "invalid reputation file".to_owned());
+                return Err(format!("{}: {first}", entry.path));
+            }
+        } else if norm == "rpg.json" {
+            if let Err(problems) = specula_fabula::Rpg::parse(&entry.path, &text) {
+                let first = problems
+                    .first()
+                    .map(|p| format!("{}: {}", p.code, p.message))
+                    .unwrap_or_else(|| "invalid RPG file".to_owned());
+                return Err(format!("{}: {first}", entry.path));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Discovers, resolves, validates, quarantines, and mounts opt-in `.spak` mods from `dir/mods/`
+/// onto `stack`.
+///
+/// - When `no_mods || !policy.enabled`, mounts ZERO mods and returns an empty report without
+///   touching `dir/mods/`.
+/// - Invalid packs, policy-disallowed code mods, dependency/conflict rejections, and mods whose
+///   data assets fail validation are recorded in [`MountedModsReport::quarantined`] and never
+///   mounted, leaving the base game and all healthy mods intact.
+pub fn mount_opt_in_mods(
+    stack: &mut PackStack,
+    dir: &Path,
+    policy: &ModPolicy,
+    no_mods: bool,
+) -> Result<MountedModsReport, String> {
+    let mut report = MountedModsReport::empty(*policy, no_mods);
+    if no_mods || !policy.enabled {
+        return Ok(report);
+    }
+
+    let mods_dir = match check_confined_entry(dir, "mods", "mods", true) {
+        Ok(p) => p,
+        Err(ConfineErr::NotFound(_)) => return Ok(report),
+        Err(ConfineErr::Invalid(msg)) => return Err(msg),
+    };
+
+    let order_cfg = match read_confined_text_if_present(
+        &mods_dir,
+        specula_pack::MOD_ORDER_PATH,
+        specula_pack::MAX_MOD_MANIFEST_BYTES as u64,
+        "mods.json",
+    )? {
+        Some(text) => Some(
+            ModOrderConfig::parse(&text)
+                .map_err(|e| format!("{}: {e}", mods_dir.join(specula_pack::MOD_ORDER_PATH).display()))?,
+        ),
+        None => None,
+    };
+
+    let (spak_files, refused_links) = list_confined_entries(&mods_dir, |name| name.ends_with(".spak"));
+    for (file, reason) in refused_links {
+        report.quarantined.push(QuarantinedMod {
+            id: file.clone(),
+            file,
+            code: "symlink_refused",
+            message: reason,
+        });
+    }
+
+    struct DiscoveredMod {
+        file: String,
+        path: PathBuf,
+        reader: PackReader,
+    }
+
+    let mut manifests = Vec::new();
+    let mut by_id: BTreeMap<String, Vec<DiscoveredMod>> = BTreeMap::new();
+    for (file, spak_path) in spak_files {
+        let manifest = match specula_pack::inspect_mod_pack(&spak_path) {
+            Ok(m) => m,
+            Err(e) => {
+                report.quarantined.push(QuarantinedMod {
+                    id: file.clone(),
+                    file,
+                    code: "invalid_pack",
+                    message: e.to_string(),
+                });
+                continue;
+            }
+        };
+        let reader = match PackReader::open(&spak_path) {
+            Ok(r) => r,
+            Err(e) => {
+                report.quarantined.push(QuarantinedMod {
+                    id: manifest.id.clone(),
+                    file,
+                    code: "invalid_pack",
+                    message: e.to_string(),
+                });
+                continue;
+            }
+        };
+        by_id.entry(manifest.id.clone()).or_default().push(DiscoveredMod {
+            file,
+            path: spak_path,
+            reader,
+        });
+        manifests.push(manifest);
+    }
+
+    let plan = specula_pack::resolve_load_order(&manifests, order_cfg.as_ref(), policy);
+    for rej in plan.rejected {
+        let file = by_id
+            .get(&rej.id)
+            .and_then(|v| v.first())
+            .map(|d| d.file.clone())
+            .unwrap_or_default();
+        report.quarantined.push(QuarantinedMod {
+            id: rej.id,
+            file,
+            code: rej.code,
+            message: rej.message,
+        });
+    }
+
+    let mut quarantined_ids: BTreeSet<String> = BTreeSet::new();
+    for manifest in plan.active {
+        let Some(mut entries) = by_id.remove(&manifest.id) else {
+            continue;
+        };
+        let Some(discovered) = entries.pop() else {
+            continue;
+        };
+        if let Some(dep) = manifest.depends.iter().find(|d| quarantined_ids.contains(d.as_str())) {
+            quarantined_ids.insert(manifest.id.clone());
+            report.quarantined.push(QuarantinedMod {
+                id: manifest.id,
+                file: discovered.file,
+                code: specula_pack::REJ_MISSING_DEPENDENCY,
+                message: format!("dependency {dep:?} was quarantined during validation"),
+            });
+            continue;
+        }
+        if let Err(reason) = validate_mod_reader(&discovered.reader, &manifest) {
+            quarantined_ids.insert(manifest.id.clone());
+            report.quarantined.push(QuarantinedMod {
+                id: manifest.id,
+                file: discovered.file,
+                code: "asset_validation_failed",
+                message: reason,
+            });
+            continue;
+        }
+
+        let code_entry = if manifest.kind != ModKind::Data {
+            if !policy.permits(manifest.kind) {
+                quarantined_ids.insert(manifest.id.clone());
+                report.quarantined.push(QuarantinedMod {
+                    id: manifest.id,
+                    file: discovered.file,
+                    code: specula_pack::REJ_CODE_MODS_DISABLED,
+                    message: format!("policy does not permit {:?} code mod", manifest.kind),
+                });
+                continue;
+            }
+            let Some(entry_path) = manifest.entry.clone() else {
+                quarantined_ids.insert(manifest.id.clone());
+                report.quarantined.push(QuarantinedMod {
+                    id: manifest.id,
+                    file: discovered.file,
+                    code: specula_pack::REJ_INVALID_MANIFEST,
+                    message: "code mod is missing its entry path".to_owned(),
+                });
+                continue;
+            };
+            let bytes = match discovered.reader.read_bytes(&entry_path) {
+                Ok(b) => b,
+                Err(e) => {
+                    quarantined_ids.insert(manifest.id.clone());
+                    report.quarantined.push(QuarantinedMod {
+                        id: manifest.id,
+                        file: discovered.file,
+                        code: "read_failed",
+                        message: format!("cannot read code entry {entry_path:?}: {e}"),
+                    });
+                    continue;
+                }
+            };
+            let crc32 = specula_core::checksum::crc32(&bytes);
+            let sha256 = match specula_sys::digest::sha256(&bytes) {
+                Ok(raw) => {
+                    let hex = specula_sys::digest::hex(&raw);
+                    if let Some(want) = &manifest.sha256 {
+                        if !hex.eq_ignore_ascii_case(want) {
+                            quarantined_ids.insert(manifest.id.clone());
+                            report.quarantined.push(QuarantinedMod {
+                                id: manifest.id,
+                                file: discovered.file,
+                                code: "tampered",
+                                message: format!(
+                                    "code entry {entry_path:?} SHA-256 mismatch: expected {want}, got {hex}"
+                                ),
+                            });
+                            continue;
+                        }
+                    }
+                    Some(hex)
+                }
+                Err(e) if e.code == "unsupported" => manifest.sha256.clone(),
+                Err(e) => {
+                    quarantined_ids.insert(manifest.id.clone());
+                    report.quarantined.push(QuarantinedMod {
+                        id: manifest.id,
+                        file: discovered.file,
+                        code: "hash_failed",
+                        message: format!("cannot hash code entry {entry_path:?}: {}", e.message),
+                    });
+                    continue;
+                }
+            };
+            Some(CodeModEntry {
+                id: manifest.id.clone(),
+                kind: manifest.kind,
+                file: discovered.file.clone(),
+                entry_path,
+                bytes,
+                crc32,
+                sha256,
+            })
+        } else {
+            None
+        };
+
+        let asset_count = discovered.reader.entries().len();
+        stack.push(PackOrigin::Mod(manifest.id.clone()), discovered.reader);
+        report.active.push(MountedMod {
+            manifest,
+            file: discovered.file,
+            path: discovered.path,
+            asset_count,
+        });
+        if let Some(ce) = code_entry {
+            report.code_mods.push(ce);
+        }
+    }
+
+    report.quarantined.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then_with(|| a.code.cmp(b.code))
+            .then_with(|| a.file.cmp(&b.file))
+    });
+    report.conflicts = stack.mod_conflicts();
+    Ok(report)
 }
 
 /// Opens ordered `.spak` files into a [`PackStack`] (`paths[0]` as [`PackOrigin::Base`],
@@ -357,4 +857,296 @@ pub(crate) fn project_files_from_source(source: &dyn AssetSource) -> std::collec
         }
     }
     files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_pack::PackBuilder;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> TempDir {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("sp_mods_{tag}_{}_{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("mkdir temp");
+            TempDir(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_spak(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut pb = PackBuilder::new();
+        for (rel, bytes) in entries {
+            pb.add_bytes(*rel, bytes.to_vec()).expect("add entry");
+        }
+        pb.write_file(path).expect("write spak");
+    }
+
+    fn base_stack(dir: &Path) -> PackStack {
+        let base = dir.join("base.spak");
+        write_spak(
+            &base,
+            &[
+                ("assets/strings/en.json", br#"{"title":"Base Game"}"#),
+                ("assets/recipes/hero.json", br#"{"name":"base_hero"}"#),
+            ],
+        );
+        open_pack_stack(&[base]).expect("open base stack")
+    }
+
+    fn mod_manifest(id: &str, kind: &str, entry: Option<&str>) -> String {
+        let entry_line = entry
+            .map(|e| format!(",\n  \"entry\": \"{e}\""))
+            .unwrap_or_default();
+        format!(
+            r#"{{
+  "format": "specula.mod.v1",
+  "id": "{id}",
+  "name": "Mod {id}",
+  "version": "1.0.0",
+  "mod_api_version": 1,
+  "kind": "{kind}"{entry_line}
+}}"#
+        )
+    }
+
+    #[test]
+    fn read_release_mods_policy_defaults_disabled_and_fails_closed() {
+        let tmp = TempDir::new("policy");
+        // Missing release.json -> disabled default.
+        assert_eq!(
+            read_release_mods_policy(tmp.path()).expect("absent release.json"),
+            ModPolicy::default()
+        );
+
+        // release.json without "mods" -> disabled default.
+        std::fs::write(
+            tmp.path().join("release.json"),
+            r#"{"format":"specula.release.v1","packs":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_release_mods_policy(tmp.path()).expect("no mods key"),
+            ModPolicy::default()
+        );
+
+        // Valid opt-in policy.
+        std::fs::write(
+            tmp.path().join("release.json"),
+            r#"{"format":"specula.release.v1","mods":{"enabled":true,"allow_code_mods":true,"allow_native_code_mods":false,"mod_api_version":1}}"#,
+        )
+        .unwrap();
+        let p = read_release_mods_policy(tmp.path()).expect("valid policy");
+        assert!(p.enabled && p.allow_code_mods && !p.allow_native_code_mods);
+
+        // Invalid cross-field combination fails closed.
+        std::fs::write(
+            tmp.path().join("release.json"),
+            r#"{"format":"specula.release.v1","mods":{"enabled":true,"allow_code_mods":false,"allow_native_code_mods":true}}"#,
+        )
+        .unwrap();
+        assert!(read_release_mods_policy(tmp.path()).is_err());
+
+        // Malformed JSON fails closed.
+        std::fs::write(tmp.path().join("release.json"), "{broken").unwrap();
+        assert!(read_release_mods_policy(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn sealed_disabled_policy_and_no_mods_safe_mode_ignore_mods_folder() {
+        let tmp = TempDir::new("disabled");
+        let mods_dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        let m = mod_manifest("alpha", "data", None);
+        write_spak(
+            &mods_dir.join("alpha.spak"),
+            &[
+                ("mod.json", m.as_bytes()),
+                ("assets/strings/en.json", br#"{"title":"Modded"}"#),
+            ],
+        );
+
+        // Policy enabled: false -> 0 mods mounted, base asset untouched.
+        let mut stack = base_stack(tmp.path());
+        let report = mount_opt_in_mods(&mut stack, tmp.path(), &ModPolicy::default(), false)
+            .expect("disabled policy");
+        assert!(report.active.is_empty());
+        assert!(report.quarantined.is_empty());
+        assert_eq!(
+            stack.read_text("assets/strings/en.json").unwrap(),
+            r#"{"title":"Base Game"}"#
+        );
+
+        // Policy enabled: true, but --no-mods safe mode -> 0 mods mounted.
+        let enabled = ModPolicy {
+            enabled: true,
+            ..ModPolicy::default()
+        };
+        let mut stack2 = base_stack(tmp.path());
+        let report2 = mount_opt_in_mods(&mut stack2, tmp.path(), &enabled, true).expect("safe mode");
+        assert!(report2.safe_mode);
+        assert!(report2.active.is_empty());
+        assert_eq!(
+            stack2.read_text("assets/strings/en.json").unwrap(),
+            r#"{"title":"Base Game"}"#
+        );
+    }
+
+    #[test]
+    fn opt_in_data_override_conflicts_and_invalid_asset_quarantine() {
+        let tmp = TempDir::new("data_override");
+        let mods_dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+
+        let m_a = mod_manifest("mod_a", "data", None);
+        let m_b = mod_manifest("mod_b", "data", None);
+        let m_bad_json = mod_manifest("mod_bad_json", "data", None);
+        let m_bad_story = mod_manifest("mod_bad_story", "data", None);
+
+        write_spak(
+            &mods_dir.join("a.spak"),
+            &[
+                ("mod.json", m_a.as_bytes()),
+                ("assets/strings/en.json", br#"{"title":"From A"}"#),
+            ],
+        );
+        write_spak(
+            &mods_dir.join("b.spak"),
+            &[
+                ("mod.json", m_b.as_bytes()),
+                ("assets/strings/en.json", br#"{"title":"From B"}"#),
+                ("assets/recipes/hero.json", br#"{"name":"mod_b_hero"}"#),
+            ],
+        );
+        write_spak(
+            &mods_dir.join("bad_json.spak"),
+            &[
+                ("mod.json", m_bad_json.as_bytes()),
+                ("assets/lex/rules.json", b"NOT VALID JSON {{{"),
+            ],
+        );
+        write_spak(
+            &mods_dir.join("bad_story.spak"),
+            &[
+                ("mod.json", m_bad_story.as_bytes()),
+                ("assets/story/broken.json", br#"{"format":"wrong"}"#),
+            ],
+        );
+
+        let policy = ModPolicy {
+            enabled: true,
+            ..ModPolicy::default()
+        };
+        let mut stack = base_stack(tmp.path());
+        let report = mount_opt_in_mods(&mut stack, tmp.path(), &policy, false).expect("mount mods");
+
+        let active_ids: Vec<&str> = report.active.iter().map(|m| m.manifest.id.as_str()).collect();
+        assert_eq!(active_ids, vec!["mod_a", "mod_b"]);
+
+        let q_ids: Vec<(&str, &str)> = report
+            .quarantined
+            .iter()
+            .map(|q| (q.id.as_str(), q.code))
+            .collect();
+        assert_eq!(
+            q_ids,
+            vec![
+                ("mod_bad_json", "asset_validation_failed"),
+                ("mod_bad_story", "asset_validation_failed"),
+            ]
+        );
+
+        // mod_b mounted after mod_a wins assets/strings/en.json, and mod_conflicts records the overlap.
+        assert_eq!(
+            stack.read_text("assets/strings/en.json").unwrap(),
+            r#"{"title":"From B"}"#
+        );
+        assert_eq!(
+            stack.origin_of("assets/strings/en.json"),
+            Some(PackOrigin::Mod("mod_b".to_owned()))
+        );
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(report.conflicts[0].path, "assets/strings/en.json");
+        assert_eq!(report.conflicts[0].mods, vec!["mod_a", "mod_b"]);
+        assert!(!stack.exists("assets/lex/rules.json"));
+        assert!(!stack.exists("assets/story/broken.json"));
+    }
+
+    #[test]
+    fn code_mod_policy_permits_wasm_while_refusing_native_until_opted_in() {
+        let tmp = TempDir::new("code_policy");
+        let mods_dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+
+        let m_wasm = mod_manifest("wmod", "wasm", Some("code/mod.wasm"));
+        let m_native = mod_manifest("nmod", "native", Some("code/mod.dll"));
+        write_spak(
+            &mods_dir.join("wmod.spak"),
+            &[
+                ("mod.json", m_wasm.as_bytes()),
+                ("code/mod.wasm", b"\x00asm\x01\x00\x00\x00"),
+            ],
+        );
+        write_spak(
+            &mods_dir.join("nmod.spak"),
+            &[
+                ("mod.json", m_native.as_bytes()),
+                ("code/mod.dll", b"MZ_fake_native"),
+            ],
+        );
+
+        // allow_code_mods: true, allow_native_code_mods: false -> Wasm active, Native quarantined!
+        let wasm_only = ModPolicy {
+            enabled: true,
+            allow_code_mods: true,
+            allow_native_code_mods: false,
+            mod_api_version: 1,
+        };
+        let mut stack1 = base_stack(tmp.path());
+        let rep1 = mount_opt_in_mods(&mut stack1, tmp.path(), &wasm_only, false).expect("wasm only");
+        assert_eq!(rep1.code_mods.len(), 1);
+        assert_eq!(rep1.code_mods[0].id, "wmod");
+        assert_eq!(rep1.code_mods[0].kind, ModKind::Wasm);
+        assert_eq!(rep1.quarantined.len(), 1);
+        assert_eq!(rep1.quarantined[0].id, "nmod");
+        assert_eq!(
+            rep1.quarantined[0].code,
+            specula_pack::REJ_NATIVE_CODE_MODS_DISABLED
+        );
+
+        // allow_code_mods: true, allow_native_code_mods: true -> both Wasm and Native collected!
+        let allow_all = ModPolicy {
+            enabled: true,
+            allow_code_mods: true,
+            allow_native_code_mods: true,
+            mod_api_version: 1,
+        };
+        let mut stack2 = base_stack(tmp.path());
+        let rep2 = mount_opt_in_mods(&mut stack2, tmp.path(), &allow_all, false).expect("allow all");
+        let code_ids: Vec<(&str, ModKind)> = rep2
+            .code_mods
+            .iter()
+            .map(|c| (c.id.as_str(), c.kind))
+            .collect();
+        assert_eq!(
+            code_ids,
+            vec![("nmod", ModKind::Native), ("wmod", ModKind::Wasm)]
+        );
+        assert!(rep2.quarantined.is_empty());
+    }
 }

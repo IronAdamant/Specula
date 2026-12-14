@@ -64,7 +64,7 @@ pub const FAMILIES: &[Family] = &[
     fam("tools", "tool list: catalog, activate, invoke, request, tools_scope", &["tools_"], &["agent_hello"]),
     fam("world", "entities: spawn, set, delete, find, place, lighting, tilemaps, text", &["world_", "tilemap_"], &["text_edit"]),
     fam("journal", "history, undo, change feed, state hash, roll-ups, desync", &["desync_"], &["world_history", "world_undo", "world_changes", "world_hash", "world_rollup"]),
-    fam("sight", "frames with screen boxes, turntables, before/after, cameras, window", &["sight_", "camera_"], &["window_view"]),
+    fam("sight", "frames with screen boxes, turntables, before/after, cameras, window, artifacts", &["sight_", "camera_"], &["window_view", "artifact_read"]),
     fam("claim", "subtree and region leases", &["claim_"], &[]),
     fam("board", "task board: post, take, report, finish, plans", &["task_"], &[]),
     fam("swarm", "intents, handoff notes, leases, swarm settings", &["intent_", "note_", "lease_"], &["swarm_settings"]),
@@ -104,6 +104,7 @@ pub const FAMILIES: &[Family] = &[
     fam("elementa", "fire, cold, wetness sim: tracked, burning, limits, prediction", &["elementa_"], &[]),
     fam("effectus", "effect library: fire, smoke, blasts, sparks by name and cost", &["effectus_"], &[]),
     fam("story", "stories, reputation, RPG, honest voice coverage", &["story_", "voice_"], &[]),
+    fam("mods", "opt-in mods: active list, quarantine and asset conflicts", &["mod_"], &[]),
 ];
 
 /// The catalog line of the hosted game's family.
@@ -185,6 +186,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("camera_list", "named cameras"),
     ("camera_delete", "delete named cameras"),
     ("window_view", "point the human's window camera"),
+    ("artifact_read", "read a remote capture or export by opaque handle"),
     ("ui_tree", "the interface's widgets: rects, text, focus; paged"),
     ("ui_frame", "capture with every widget outlined and labelled"),
     ("ui_act", "drive the interface: gamepad, keys, mouse, touch"),
@@ -338,6 +340,9 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("security_incidents", "what the input monitor saw; waits for the next (lead)"),
     ("security_clear", "unfreeze sessions, lift a swarm pause (lead)"),
     ("security_allow_lead", "let a lead point the keyboard without alerts (owner)"),
+    ("security_kill_remote", "operator kill switch: evict remote sessions (owner)"),
+    ("mod_list", "list opt-in mods, policy, active and quarantined packs"),
+    ("mod_conflicts", "list asset paths touched by two or more active mods"),
     ("critique_add", "record review findings"),
     ("critique_list", "critiques"),
     ("critique_update", "work a critique through"),
@@ -853,12 +858,29 @@ impl Origin {
 struct Scope {
     active: ToolSet,
     cap: Option<ToolSet>,
+    /// Hard tool cap granted by the session's bearer token (cannot be widened by agent or lead).
+    token_cap: Option<ToolSet>,
     origin: Origin,
     /// How it was chosen, for the agent ("role builder", "url tools=world,sight", ...).
     label: String,
     /// Changes when its list does (from the store's clock, so never repeats).
     version: u64,
     used: u64,
+}
+
+impl Scope {
+    fn effective_cap(&self) -> Option<ToolSet> {
+        match (&self.cap, &self.token_cap) {
+            (Some(a), Some(b)) => {
+                let mut both = a.clone();
+                both.intersect(b);
+                Some(both)
+            }
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(b)) => Some(b.clone()),
+            (None, None) => None,
+        }
+    }
 }
 
 /// A lead's assignment, kept by agent name for sessions that say hello later.
@@ -939,14 +961,15 @@ impl Scopes {
 
     fn default_scope(&self) -> Scope {
         let (active, label) = if self.default_all { (self.catalog.full(), "default (all)") } else { (self.catalog.empty(), "default (core)") };
-        Scope { active, cap: None, origin: Origin::Default, label: label.into(), version: 0, used: 0 }
+        Scope { active, cap: None, token_cap: None, origin: Origin::Default, label: label.into(), version: 0, used: 0 }
     }
 
-    /// `scope`'s listed tools: the core, plus its active ones within its cap.
+    /// `scope`'s listed tools: the core, plus its active ones within its effective cap (lead cap
+    /// intersected with any token hard cap).
     fn listed_of(&self, scope: &Scope) -> ToolSet {
         let mut s = scope.active.clone();
-        if let Some(cap) = &scope.cap {
-            s.intersect(cap);
+        if let Some(cap) = scope.effective_cap() {
+            s.intersect(&cap);
         }
         s.union(self.catalog.core());
         s
@@ -977,13 +1000,32 @@ impl Scopes {
         added.minus(before);
         let mut removed = before.clone();
         removed.minus(&listed);
-        put(&mut g.sessions, session, scope, MAX_SCOPES, |s| (s.cap.is_some(), s.used));
+        put(&mut g.sessions, session, scope, MAX_SCOPES, |s| (s.cap.is_some() || s.token_cap.is_some(), s.used));
         Change { added: added.iter().collect(), removed: removed.iter().collect(), listed }
+    }
+
+    /// Resolves a token's `allowed_tools` entries into a [`ToolSet`] hard cap (unknown optional
+    /// families such as `game` when no hosted game runs are skipped cleanly, just like roles).
+    pub fn token_cap_set(&self, entries: &[String]) -> ToolSet {
+        let mut set = self.catalog.empty();
+        for e in entries {
+            if let Ok(s) = self.catalog.select_reach([e.as_str()]) {
+                set.union(&s);
+            }
+        }
+        set
     }
 
     /// A new session's connect-time options: `tools=<entries>` and/or `role=<template>` (the
     /// union of both). Anything else is refused, so a typo shows when the client connects.
+    #[cfg(test)]
     pub fn opened(&self, session: &str, query: &str) -> Result<(), String> {
+        self.opened_with_auth(session, query, None)
+    }
+
+    /// [`Scopes::opened`], enforcing an optional token-level hard cap (`allowed_tools`) that the
+    /// session can never widen past.
+    pub fn opened_with_auth(&self, session: &str, query: &str, allowed_tools: Option<&[String]>) -> Result<(), String> {
         let mut active: Option<ToolSet> = None;
         let mut label = Vec::new();
         for pair in query.split('&').filter(|p| !p.is_empty()) {
@@ -1003,14 +1045,26 @@ impl Scopes {
             label.push(format!("{k}={v}"));
             active.get_or_insert_with(|| self.catalog.empty()).union(&set);
         }
+        let token_cap = allowed_tools.map(|entries| self.token_cap_set(entries));
         let mut g = self.lock();
-        let scope = match active {
-            Some(active) => {
+        let mut scope = match active {
+            Some(mut active) => {
+                if let Some(tcap) = &token_cap {
+                    active.intersect(tcap);
+                }
                 let label: String = format!("url {}", label.join("&")).chars().take(MAX_LABEL).collect();
-                Scope { active, cap: None, origin: Origin::Connect, label, version: 0, used: 0 }
+                Scope { active, cap: None, token_cap, origin: Origin::Connect, label, version: 0, used: 0 }
             }
-            None => self.default_scope(),
+            None => {
+                let mut s = self.default_scope();
+                s.token_cap = token_cap;
+                s
+            }
         };
+        if scope.token_cap.is_some() && scope.origin == Origin::Default && !self.default_all {
+            // Keep core default until activated, bounded by token_cap.
+            scope.label = "token cap (core)".into();
+        }
         let before = self.listed_of(&scope);
         self.store(&mut g, session, scope, &before);
         Ok(())
@@ -1032,7 +1086,7 @@ impl Scopes {
         self.lock().sessions.get(session).map_or(0, |s| s.version)
     }
 
-    /// Whether `session` may call tool `i` (core, or within its cap).
+    /// Whether `session` may call tool `i` (core, or within its effective cap).
     pub fn allowed(&self, session: &str, i: usize) -> bool {
         if self.catalog.core().contains(i) {
             return true;
@@ -1043,7 +1097,7 @@ impl Scopes {
         match g.sessions.get_mut(session) {
             Some(s) => {
                 s.used = now;
-                s.cap.as_ref().is_none_or(|cap| cap.contains(i))
+                s.effective_cap().is_none_or(|cap| cap.contains(i))
             }
             None => true,
         }
@@ -1055,10 +1109,26 @@ impl Scopes {
         self.catalog.index(name).is_none_or(|i| self.allowed(session, i))
     }
 
-    /// The part of `set` outside `session`'s cap.
+    /// [`Scopes::allowed_name`], also checking `session.auth.allowed_tools` directly (even if the
+    /// session did not pass through `opened_with_auth`).
+    pub fn allowed_with_auth(&self, session: &specula_protocol::SessionInfo, name: &str) -> bool {
+        let Some(i) = self.catalog.index(name) else { return true };
+        if self.catalog.core().contains(i) {
+            return true;
+        }
+        if !self.allowed(&session.id, i) {
+            return false;
+        }
+        match session.auth.allowed_tools.as_deref() {
+            Some(entries) => self.token_cap_set(entries).contains(i),
+            None => true,
+        }
+    }
+
+    /// The part of `set` outside `session`'s effective cap.
     pub fn outside_cap(&self, session: &str, set: &ToolSet) -> ToolSet {
         let g = self.lock();
-        match g.sessions.get(session).and_then(|s| s.cap.clone()) {
+        match g.sessions.get(session).and_then(Scope::effective_cap) {
             Some(cap) => {
                 let mut out = set.clone();
                 out.minus(&cap);
@@ -1073,15 +1143,16 @@ impl Scopes {
     pub fn activate(&self, session: &str, set: &ToolSet) -> Result<Change, ScopeError> {
         let mut g = self.lock();
         let mut s = self.get(&mut g, session);
-        if let Some(cap) = &s.cap {
+        if let Some(cap) = s.effective_cap() {
             let mut beyond = set.clone();
-            beyond.minus(cap);
+            beyond.minus(&cap);
             beyond.minus(self.catalog.core());
             if beyond.count() > 0 {
+                let who = if s.token_cap.is_some() && s.cap.is_none() { "your token" } else { "the lead" };
                 return Err(ScopeError::new(
                     "not_in_scope",
                     format!(
-                        "the lead capped your tools ({}); {} outside it: ask for them with tools_request {{need, why}}",
+                        "{who} capped your tools ({}); {} outside it: ask for them with tools_request {{need, why}}",
                         s.label,
                         self.catalog.names(&beyond).join(", ")
                     ),
@@ -1127,9 +1198,7 @@ impl Scopes {
         });
         let mut refused = self.catalog.empty();
         if let Some(a) = &assigned {
-            // A hello never widens a session's cap: one capped as `will` that says hello as `bob`
-            // (assigned without a cap, or a wider one) keeps will's cap. Only the lead's own
-            // tools_scope / clear on the session's agent can widen it.
+            // A hello never widens a session's cap (nor its token hard cap).
             let cap = match (s.cap.take(), a.cap.clone()) {
                 (Some(mut mine), Some(theirs)) => {
                     mine.intersect(&theirs);
@@ -1137,15 +1206,15 @@ impl Scopes {
                 }
                 (mine, theirs) => mine.or(theirs),
             };
-            s = Scope { active: a.active.clone(), cap, origin: Origin::Lead, label: a.label.clone(), version: s.version, used: now };
+            s = Scope { active: a.active.clone(), cap, token_cap: s.token_cap.clone(), origin: Origin::Lead, label: a.label.clone(), version: s.version, used: now };
         }
         if let Some(t) = tools {
             let mut want = t.clone();
-            if let Some(cap) = &s.cap {
+            if let Some(cap) = s.effective_cap() {
                 refused = want.clone();
-                refused.minus(cap);
+                refused.minus(&cap);
                 refused.minus(self.catalog.core());
-                want.intersect(cap);
+                want.intersect(&cap);
             }
             if assigned.is_some() {
                 s.active.union(&want);
@@ -1162,7 +1231,7 @@ impl Scopes {
             }
         }
         let label = s.label.clone();
-        let capped = s.cap.is_some();
+        let capped = s.effective_cap().is_some();
         let change = self.store(&mut g, session, s, &before);
         let mut j = Json::obj([
             ("listed", Json::from(change.listed.count())),
@@ -1198,7 +1267,7 @@ impl Scopes {
             .map(|sid| {
                 let s = self.get(&mut g, sid);
                 let before = self.listed_of(&s);
-                let next = Scope { active: a.active.clone(), cap: a.cap.clone(), origin: Origin::Lead, label: a.label.clone(), version: s.version, used };
+                let next = Scope { active: a.active.clone(), cap: a.cap.clone(), token_cap: s.token_cap.clone(), origin: Origin::Lead, label: a.label.clone(), version: s.version, used };
                 self.store(&mut g, sid, next, &before)
             })
             .collect()
@@ -1212,7 +1281,7 @@ impl Scopes {
     }
 
     /// Removes the assignment for `name` (who made it, if any); its open `sessions` go back to the
-    /// default scope.
+    /// default scope (preserving any token hard cap).
     pub fn clear(&self, name: &str, sessions: &[String]) -> Option<String> {
         let mut g = self.lock();
         let by = g.named.remove(name).map(|a| a.by);
@@ -1221,6 +1290,7 @@ impl Scopes {
             if s.origin == Origin::Lead {
                 let before = self.listed_of(&s);
                 let mut next = self.default_scope();
+                next.token_cap = s.token_cap;
                 next.version = s.version;
                 self.store(&mut g, sid, next, &before);
             }
@@ -1240,8 +1310,7 @@ impl Scopes {
             ("from", Json::from(s.label.as_str())),
             ("origin", Json::from(s.origin.as_str())),
         ]);
-        if let Some(cap) = &s.cap {
-            let mut c = cap.clone();
+        if let Some(mut c) = s.effective_cap() {
             c.union(self.catalog.core());
             j.set("cap", Json::from(c.count()));
         }
@@ -1529,5 +1598,28 @@ mod tests {
         let set = c.select(["world", "core"]).unwrap();
         let json = Json::obj([("tools", Json::arr(c.listing(&set).iter().map(listed_json)))]).to_string();
         assert_eq!(c.list_bytes(&set), json.len());
+    }
+
+    #[test]
+    fn token_cap_cannot_be_widened_by_agent_or_lead() {
+        let sc = Scopes::new(catalog(), true);
+        let cap_entries = vec!["world".to_owned()];
+        // Even with `?tools=all`, the token cap limits listed and callable tools to `world` + CORE.
+        sc.opened_with_auth("s-tok", "tools=all", Some(&cap_entries)).unwrap();
+        assert!(sc.allowed_name("s-tok", "world_spawn"));
+        assert!(!sc.allowed_name("s-tok", "sight_frame"));
+        // Agent cannot widen with tools_activate.
+        let sight = sc.catalog.select(["sight"]).unwrap();
+        assert_eq!(sc.activate("s-tok", &sight).unwrap_err().code, "not_in_scope");
+        // Agent cannot widen with agent_hello {tools}.
+        let reply = sc.hello("s-tok", "bob", "builder", Some(&sight));
+        assert!(reply.get("outside_cap").is_some());
+        assert!(!sc.allowed_name("s-tok", "sight_frame"));
+        // Even a lead's tools_scope or clear cannot widen past the token's hard cap!
+        let all = sc.catalog.full();
+        sc.assign_capped("lee", "bob", &["s-tok".into()], all, None, "all".into());
+        assert!(!sc.allowed_name("s-tok", "sight_frame"));
+        sc.clear("bob", &["s-tok".into()]);
+        assert!(!sc.allowed_name("s-tok", "sight_frame"));
     }
 }

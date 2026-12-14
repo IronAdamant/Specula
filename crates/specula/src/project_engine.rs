@@ -3752,7 +3752,7 @@ mod mount_tests {
     }
 
     fn server() -> specula_protocol::Server {
-        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None, authenticator: None };
+        let config = specula_protocol::ServerConfig { bind: "127.0.0.1:0".into(), server_name: "mount-tests".into(), server_version: "0".into(), instructions: None, authenticator: None, ..Default::default() };
         specula_protocol::Server::start(config, std::sync::Arc::new(NoTools)).expect("a loopback server")
     }
 

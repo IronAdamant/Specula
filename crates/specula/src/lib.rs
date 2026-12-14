@@ -90,6 +90,7 @@ mod luts;
 pub mod merge;
 pub mod meshes;
 pub mod models;
+pub mod mods;
 pub mod orbit;
 pub mod outline;
 mod perf;
@@ -149,6 +150,12 @@ mod project_kinds;
 mod project_text;
 #[cfg(feature = "agent")]
 mod project_tools;
+#[cfg(feature = "agent")]
+pub mod ratelimit;
+#[cfg(feature = "agent")]
+pub mod remote_hygiene;
+#[cfg(feature = "agent")]
+pub mod tokens;
 #[cfg(feature = "agent")]
 mod response;
 #[cfg(feature = "agent")]
@@ -504,11 +511,12 @@ impl OwnedPage {
 const MAX_BATCH_RESULT_BYTES: usize = 32 * 1024;
 
 #[cfg(feature = "agent")]
-const USAGE: &str = "usage: specula [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
+const USAGE: &str = "usage: specula [--bind ADDR] [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
 [--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--style FILE] [--perf FILE] \
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
-[--owner NAME] [--lead NAME] [--reviewer NAME] [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
-commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR";
+[--owner NAME] [--lead NAME] [--reviewer NAME] [--tokens FILE] [--require-tokens] [--allow-remote-owner] [--tls-cert-thumbprint HEX] [--tls-store user|machine] [--allowed-host HOST] [--remote-pause-threshold N] \
+[--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
+commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke";
 
 /// How long a capture waits (parked, the engine serving others) for models still building.
 #[cfg(feature = "agent")]
@@ -540,7 +548,23 @@ const REFRESH_ASK_EVERY: Duration = Duration::from_secs(1);
 
 #[cfg(feature = "agent")]
 struct Args {
+    /// Interface/address to bind the MCP HTTP/HTTPS server to (`--bind`, default `127.0.0.1`).
+    bind: String,
     port: u16,
+    /// Per-agent bearer token JSON file (`--tokens FILE`).
+    tokens: Option<PathBuf>,
+    /// Require bearer token authentication on every request including loopback (`--require-tokens`).
+    require_tokens: bool,
+    /// Permit owner-role bearer tokens in remote mode (`--allow-remote-owner`).
+    allow_remote_owner: bool,
+    /// Windows certificate store SHA-1 thumbprint hex for OS SChannel TLS (`--tls-cert-thumbprint`).
+    tls_cert_thumbprint: Option<String>,
+    /// Windows certificate store (`--tls-store user|machine`, default `user`).
+    tls_store: specula_sys::tls::CertStore,
+    /// Extra allowed HTTP `Host` headers (`--allowed-host HOST`, repeatable).
+    allowed_hosts: Vec<String>,
+    /// Distinct offending identities required to pause a remote swarm (`--remote-pause-threshold N`).
+    remote_pause_threshold: Option<usize>,
     headless: bool,
     /// `--no-activate`: the window opens without taking the keyboard from the window the human
     /// is in (an engine started by an agent or a script while someone uses the machine).
@@ -624,7 +648,15 @@ fn parse_args() -> Result<Args, String> {
 #[cfg(feature = "agent")]
 fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
+        bind: "127.0.0.1".into(),
         port: DEFAULT_PORT,
+        tokens: None,
+        require_tokens: false,
+        allow_remote_owner: false,
+        tls_cert_thumbprint: None,
+        tls_store: specula_sys::tls::CertStore::CurrentUser,
+        allowed_hosts: Vec::new(),
+        remote_pause_threshold: None,
         headless: false,
         no_activate: false,
         run: false,
@@ -671,6 +703,24 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--pack" => args.packs.push(PathBuf::from(value()?)),
             "--style" => args.style = Some(PathBuf::from(value()?)),
             "--port" => args.port = value()?.parse().map_err(|_| format!("bad port\n{USAGE}"))?,
+            "--bind" => args.bind = value()?,
+            "--tokens" => args.tokens = Some(PathBuf::from(value()?)),
+            "--require-tokens" => args.require_tokens = true,
+            "--allow-remote-owner" => args.allow_remote_owner = true,
+            "--tls-cert-thumbprint" => args.tls_cert_thumbprint = Some(value()?),
+            "--tls-store" => {
+                let v = value()?;
+                args.tls_store = specula_sys::tls::CertStore::parse(&v)
+                    .ok_or_else(|| format!("--tls-store must be user or machine, not '{v}'\n{USAGE}"))?;
+            }
+            "--allowed-host" => args.allowed_hosts.push(value()?),
+            "--remote-pause-threshold" => {
+                let v = value()?;
+                args.remote_pause_threshold = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("--remote-pause-threshold must be a non-negative integer, not '{v}'\n{USAGE}"))?,
+                );
+            }
             "--headless" => args.headless = true,
             "--no-activate" => args.no_activate = true,
             "--run" => args.run = true,
@@ -782,7 +832,64 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             }
         }
     }
+    let _ = validate_bind_security(
+        &args.bind,
+        args.port,
+        args.tokens.is_some(),
+        args.require_tokens,
+        args.tls_cert_thumbprint.is_some(),
+    )?;
     Ok(args)
+}
+
+#[cfg(feature = "agent")]
+fn format_bind_addr(bind: &str, port: u16) -> String {
+    let b = bind.trim();
+    if b.starts_with('[') && b.ends_with(']') {
+        format!("{b}:{port}")
+    } else if b.contains(':') {
+        format!("[{b}]:{port}")
+    } else {
+        format!("{b}:{port}")
+    }
+}
+
+/// Hard non-loopback bind rule (docs/design/CLOUD_SWARMS.md):
+/// Binding a non-loopback address refuses startup UNLESS BOTH `--tokens` (implying
+/// `--require-tokens`) AND `--tls-cert-thumbprint` are supplied (zero bypass flag).
+/// Returns `Ok(is_non_loopback)`.
+#[cfg(feature = "agent")]
+fn validate_bind_security(
+    bind: &str,
+    port: u16,
+    has_tokens: bool,
+    require_tokens: bool,
+    has_tls: bool,
+) -> Result<bool, String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    if require_tokens && !has_tokens {
+        return Err("--require-tokens requires --tokens FILE".to_owned());
+    }
+    let bind_trimmed = bind.trim().trim_start_matches('[').trim_end_matches(']');
+    let is_non_loopback = if let Ok(ip) = bind_trimmed.parse::<IpAddr>() {
+        !ip.is_loopback()
+    } else {
+        let addr_str = format_bind_addr(bind, port);
+        let addrs: Vec<_> = addr_str
+            .to_socket_addrs()
+            .map_err(|e| format!("invalid --bind {bind:?}: {e}"))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("--bind {bind:?} resolved to no socket addresses"));
+        }
+        addrs.iter().any(|a| !a.ip().is_loopback())
+    };
+    if is_non_loopback && (!has_tokens || !has_tls) {
+        return Err(format!(
+            "refusing to bind non-loopback address {bind:?}: binding outside loopback requires BOTH --tokens FILE (enforcing bearer token authentication) AND --tls-cert-thumbprint HEX (OS TLS), with no bypass flag. Prefer keeping Specula bound to loopback (127.0.0.1) behind a Tailscale, SSH, or WireGuard tunnel first.",
+        ));
+    }
+    Ok(is_non_loopback)
 }
 
 /// Configuration for running a standalone (shipping, zero-MCP, zero-TCP) game executable.
@@ -1577,13 +1684,66 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             run_modules::start(to_engine.clone(), Arc::clone(&start_gate), modules, Arc::clone(&engine.run_reports), args.run_as_is);
         }
     }
+    let is_non_loopback = validate_bind_security(
+        &args.bind,
+        args.port,
+        args.tokens.is_some(),
+        args.require_tokens,
+        args.tls_cert_thumbprint.is_some(),
+    )?;
+    let remote_mode = is_non_loopback || args.require_tokens;
+    if let Some(threshold) = args.remote_pause_threshold {
+        inputguard::set_remote_pause_threshold(threshold);
+    }
+    let authenticator: Option<Arc<dyn specula_protocol::Authenticator>> = match &args.tokens {
+        Some(path) => {
+            let store = tokens::TokenStore::open(path.clone(), remote_mode, args.allow_remote_owner)
+                .map_err(|e| format!("--tokens: {e}"))?;
+            Some(Arc::new(store))
+        }
+        None => None,
+    };
+    let tls_acceptor = match &args.tls_cert_thumbprint {
+        Some(thumb) => {
+            let cfg = specula_sys::tls::ServerCertConfig::StoreThumbprint {
+                store: args.tls_store,
+                thumbprint_hex: thumb.clone(),
+            };
+            Some(
+                specula_sys::tls::TlsServerAcceptor::new(&cfg)
+                    .map_err(|e| format!("--tls-cert-thumbprint: {e}"))?,
+            )
+        }
+        None => None,
+    };
+    let mut scrub_roots: Vec<PathBuf> = vec![
+        assets.clone(),
+        captures_root.clone(),
+        engine.capture_dir.clone(),
+        engine.worlds_dir.clone(),
+        std::env::temp_dir(),
+    ];
+    if let Some(p) = project.as_ref() {
+        scrub_roots.push(p.path.clone());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        scrub_roots.push(cwd);
+    }
     let server = Server::start(
         ServerConfig {
-            bind: format!("127.0.0.1:{}", args.port),
+            bind: format_bind_addr(&args.bind, args.port),
             server_name: "specula".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             instructions: Some(tools::INSTRUCTIONS.into()),
-            authenticator: None,
+            authenticator,
+            allowed_hosts: args.allowed_hosts.clone(),
+            tls: tls_acceptor,
+            require_auth_before_route: is_non_loopback || args.require_tokens || args.tokens.is_some(),
+            door_hook: Some(Arc::new(|ev| {
+                inputguard::record_door_event(&ev);
+            })),
+            door_check: Some(Arc::new(inputguard::door_backoff_s)),
+            ..Default::default()
         },
         {
             let tools = tools::Tools::new(to_engine, game_tools)
@@ -1596,7 +1756,8 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_audio(Arc::clone(&audio))
                 .with_effects(Arc::clone(&engine.vfx.library.published))
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
-                .with_start_gate(Arc::clone(&start_gate));
+                .with_start_gate(Arc::clone(&start_gate))
+                .with_scrub_roots(scrub_roots);
             engine.scopes = Some(tools.shared_scopes());
             // Where everything is, made before the first handshake can ask for it.
             engine.orient = tools.shared_orient();
@@ -1609,6 +1770,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         },
     )
     .map_err(|e| format!("MCP server: {e}"))?;
+    engine.set_kill_switch(server.kill_switch());
     // A start that ends without its loop (an error below, a panic) fails the gate as
     // `_starting` is dropped: no call waits for a loop that will not come. (Named, never `let _
     // =`, which would drop it, and fail the gate, at once.) DECLARED AFTER
@@ -4287,9 +4449,9 @@ impl Engine {
         let mut schedule = Schedule::default();
         // The display's refresh rate, asked every second (the window may move to another display).
         let mut refresh_asked: Option<Instant> = None;
-        // The oldest calls queued when the last serve window ended (at most two): the next one
-        // starts with them.
-        let mut held: VecDeque<Request> = VecDeque::with_capacity(2);
+        // Per-identity round-robin fair queue: preserves FIFO per identity while preventing one
+        // flooding token from starving well-behaved agents or the window.
+        let mut held: schedule::FairQueue<Request> = schedule::FairQueue::new();
         let mut inbox = requests;
         let mut minimized = false;
         loop {
@@ -4316,7 +4478,7 @@ impl Engine {
             // While a step job's render is on the GPU, the window also looks at the step jobs
             // about every millisecond (`schedule`, "Step jobs waiting on the GPU"); what decides
             // when is the schedule's, and `WindowSide` only does what it is told.
-            let (ended, served) = schedule.serve_frame(&mut inbox, &mut held, minimized, &mut WindowSide { engine: self, server, ui });
+            let (ended, served) = schedule.serve_fair_frame(&mut inbox, &mut held, minimized, &mut WindowSide { engine: self, server, ui });
             if ended != Served::Window {
                 // Stopping (or the server is gone). Held calls' reply channels close as they
                 // drop, which answers them "shutting down".
@@ -4540,6 +4702,11 @@ impl Engine {
         // below end on time instead of the 15.6 ms default tick (a capture's view lands a pass
         // after it renders). Idle, the engine leaves the system's timer alone.
         let mut fine: Option<(specula_platform::timer::FineTimer, Instant)> = None;
+        let mut fair: schedule::FairQueue<Request> = schedule::FairQueue::new();
+        let mut inbox = requests;
+        fn req_id(r: &Request) -> &str {
+            r.session.auth.token_id.as_deref().unwrap_or(&r.session.id)
+        }
         // (A failed start mount ends a headless engine with no script: `start_stop`.)
         while !interrupt::requested() && !self.start_stop {
             if self.captures.busy() || !self.capture_waiters.is_empty() {
@@ -4578,19 +4745,31 @@ impl Engine {
                 // Flat out, unless it waits for a deferred answer.
                 wait = if self.playtests.waiting_on_call() { wait.min(Duration::from_millis(1)) } else { Duration::ZERO };
             }
-            let received = requests.recv_timeout(wait);
+            if !fair.drain_inbox(&mut inbox, req_id, schedule::MAX_FAIR_DRAIN) && fair.is_empty() {
+                return Ok(());
+            }
+            let next_req = if let Some(req) = fair.pop() {
+                Some(req)
+            } else {
+                match requests.recv_timeout(wait) {
+                    Ok(req) => {
+                        let id = req_id(&req).to_owned();
+                        fair.push(id, req);
+                        let _ = fair.drain_inbox(&mut inbox, req_id, schedule::MAX_FAIR_DRAIN);
+                        fair.pop()
+                    }
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            };
             self.profiler.end_frame(&self.gpu);
             // (A slow frame that waited for its zones is reported now, with them.)
             self.frame_stall_named();
             self.pump_perf_writes();
             let _frame = profile::zone("frame");
-            match received {
-                Ok(request) => {
-                    let _z = profile::zone("requests");
-                    self.handle_traced(request, server);
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            if let Some(request) = next_req {
+                let _z = profile::zone("requests");
+                self.handle_traced(request, server);
             }
             // The start's release, before the clock.
             self.start_pass();
@@ -4823,7 +5002,7 @@ impl Engine {
                 ),
                 Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::delete()))),
             },
-            Command::Query(spec) => self.query(&spec),
+            Command::Query(spec) => self.query(&spec, &request.session.auth.world_scopes),
             Command::TileGet { key, layer, region } => self.tile_get(&key, layer.as_deref(), region),
             Command::TextEdit(commit) => {
                 let actor = inputguard::Actor::of(&self.swarm, &request.session);
@@ -5321,28 +5500,34 @@ impl Engine {
 
     /// One page of world_list / world_query, cut short at [`MAX_LISTING_BYTES`].
     #[cfg(feature = "agent")]
-    fn query(&self, spec: &QuerySpec) -> ToolOutput {
-        match self.query_page(spec) {
+    fn query(&self, spec: &QuerySpec, scopes: &[String]) -> ToolOutput {
+        match self.query_page(spec, scopes) {
             Ok(page) => page.render(),
             Err(out) => out,
         }
     }
 
     /// A query's page as owned copies (what each listed field reads of the world included), to
-    /// list here or on a worker.
+    /// list here or on a worker. Enforces `scopes` (`SessionAuth::world_scopes`) on reads.
     #[cfg(feature = "agent")]
-    fn query_page(&self, spec: &QuerySpec) -> Result<OwnedPage, ToolOutput> {
-        let page = self.world.query(&spec.query).map_err(|e| world_error(&e))?;
+    fn query_page(&self, spec: &QuerySpec, scopes: &[String]) -> Result<OwnedPage, ToolOutput> {
+        let mut query = spec.query.clone();
+        if scopes.len() == 1 && query.path_prefix.is_none() {
+            query.path_prefix = Some(scopes[0].clone());
+        }
+        let page = self.world.query(&query).map_err(|e| world_error(&e))?;
         let world_fields = spec.fields.as_ref().is_some_and(|f| f.iter().any(|x| x == "parent" || x == "children"));
-        let items = page
+        let items: Vec<_> = page
             .items
             .into_iter()
+            .filter(|(_, path)| authority::path_in_world_scopes(scopes, path))
             .map(|(e, path)| {
                 let (parent, children) = if world_fields { (e.parent.map(|p| self.world.path_of(p)), self.world.children_of(Some(e.id)).count()) } else { (None, 0) };
                 (e.clone(), path, parent, children)
             })
             .collect();
-        Ok(OwnedPage { total: page.total, more: page.more, items, fields: spec.fields.clone(), key: spec.key })
+        let total = if scopes.is_empty() { page.total } else { items.len() };
+        Ok(OwnedPage { total, more: page.more, items, fields: spec.fields.clone(), key: spec.key })
     }
 
     /// world_query and world_list: a big page is listed (each item made and measured) on a
@@ -5351,7 +5536,7 @@ impl Engine {
     #[cfg(feature = "agent")]
     fn start_query(&mut self, request: Request) {
         let Request { command: Command::Query(spec), session, reply, call, .. } = request else { unreachable!("only queries come here") };
-        let page = match self.query_page(&spec) {
+        let page = match self.query_page(&spec, &session.auth.world_scopes) {
             Ok(p) => p,
             Err(out) => {
                 let _ = reply.send(out);
@@ -5665,6 +5850,10 @@ impl schedule::Window<Request> for WindowSide<'_> {
         call_class(&call.command)
     }
 
+    fn identity<'a>(&self, call: &'a Request) -> &'a str {
+        call.session.auth.token_id.as_deref().unwrap_or(&call.session.id)
+    }
+
     fn call(&mut self, call: Request) {
         let _z = profile::zone("requests");
         self.engine.handle_traced(call, self.server);
@@ -5961,6 +6150,40 @@ mod tests {
         assert!(a.paused && a.response_format == response::Format::Detailed);
         assert_eq!(parse("").unwrap().response_format, response::Format::Concise);
         assert!(parse("--response-format verbose").err().unwrap().contains("concise or detailed"));
+    }
+
+    #[test]
+    fn non_loopback_bind_requires_both_tokens_and_tls_with_tunnel_hint() {
+        let parse = |s: &str| parse_args_from(s.split_whitespace().map(String::from));
+        // Loopback binds work with zero flags.
+        assert_eq!(parse("").unwrap().bind, "127.0.0.1");
+        assert_eq!(parse("--bind 127.0.0.1").unwrap().bind, "127.0.0.1");
+        assert_eq!(parse("--bind ::1").unwrap().bind, "::1");
+        // Non-loopback without tokens/TLS is refused with a Tailscale/SSH/WireGuard tunnel hint!
+        for bad in [
+            "--bind 0.0.0.0",
+            "--bind 0.0.0.0 --tokens tokens.json",
+            "--bind 0.0.0.0 --tls-cert-thumbprint aabbccdd",
+            "--bind 192.168.1.10 --require-tokens --tokens tokens.json",
+        ] {
+            let err = parse(bad).err().expect("non-loopback without both tokens and TLS must fail");
+            assert!(
+                err.contains("Tailscale") && err.contains("SSH") && err.contains("WireGuard"),
+                "{bad}: missing tunnel hint: {err}"
+            );
+        }
+        // Non-loopback with BOTH --tokens AND --tls-cert-thumbprint succeeds.
+        let ok = parse(
+            "--bind 0.0.0.0 --tokens tokens.json --tls-cert-thumbprint aabbccdd --tls-store machine --allowed-host swarm.example.com --remote-pause-threshold 5 --allow-remote-owner",
+        )
+        .unwrap();
+        assert_eq!(ok.bind, "0.0.0.0");
+        assert_eq!(ok.tokens.as_deref(), Some(Path::new("tokens.json")));
+        assert_eq!(ok.tls_cert_thumbprint.as_deref(), Some("aabbccdd"));
+        assert_eq!(ok.tls_store, specula_sys::tls::CertStore::LocalMachine);
+        assert_eq!(ok.allowed_hosts, ["swarm.example.com"]);
+        assert_eq!(ok.remote_pause_threshold, Some(5));
+        assert!(ok.allow_remote_owner);
     }
 
     #[test]

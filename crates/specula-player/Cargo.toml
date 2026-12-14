@@ -20,6 +20,7 @@ steam = ["specula/steam", "dep:specula-steam"]
 [dependencies]
 specula = { workspace = true, default-features = false }
 specula-core = { workspace = true }
+specula-logic = { workspace = true }
 specula-pack = { workspace = true }
 specula-steam = { workspace = true, optional = true }
 specula-sys = { workspace = true }

@@ -80,6 +80,7 @@ fn main() {
         server_version: env!("CARGO_PKG_VERSION").into(),
         instructions: Some("Test server: `echo` returns text, `red_square` returns a small red PNG.".into()),
         authenticator: None,
+        ..Default::default()
     };
     let server = match Server::start(config, Arc::new(EchoTools)) {
         Ok(server) => server,

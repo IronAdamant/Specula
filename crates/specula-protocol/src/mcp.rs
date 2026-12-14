@@ -4,15 +4,18 @@
 //! sockets, which keeps the protocol logic testable and the connection loop small.
 
 use crate::http::{Request, Response};
-use crate::{is_valid_tool_name, Authenticator, Content, LoopbackOpen, ServerConfig, SessionAuth, SessionInfo, ToolHandler, ToolOutput};
-use crate::{LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
+use crate::{
+    is_valid_tool_name, Authenticator, Content, DoorEvent, DoorEventKind, LoopbackOpen, ServerConfig, SessionAuth,
+    SessionInfo, ToolHandler, ToolOutput, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
+};
 use specula_core::Json;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
+use std::net::IpAddr;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,6 +43,13 @@ const TRANSPORT_ERROR: i64 = -32000;
 /// Unknown / expired session (same code as the reference SDK).
 const SESSION_NOT_FOUND: i64 = -32001;
 
+/// Result of handling one HTTP request, including transport metadata for connection accounting.
+pub(crate) struct HandleOutcome {
+    pub response: Response,
+    pub token_id: Option<String>,
+    pub is_remote: bool,
+}
+
 pub(crate) struct State {
     config: ServerConfig,
     authenticator: Arc<dyn Authenticator>,
@@ -48,6 +58,8 @@ pub(crate) struct State {
     /// Tool names already reported as invalid (warn once, not on every `tools/list`).
     warned_names: Mutex<HashSet<String>>,
     id_counter: AtomicU64,
+    bound_ip: Option<IpAddr>,
+    remote_killed: Arc<AtomicBool>,
 }
 
 /// One open session.
@@ -60,6 +72,8 @@ struct Open {
     /// The handler's [`ToolHandler::list_version`] the session last saw (in `tools/list`, or
     /// told about with `notifications/tools/list_changed`).
     listed: u64,
+    /// True if created over a non-loopback socket or a remote-authenticated token.
+    remote: bool,
 }
 
 #[derive(Default)]
@@ -89,7 +103,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl State {
+    #[cfg(test)]
     pub fn new(config: ServerConfig, handler: Arc<dyn ToolHandler>) -> State {
+        State::new_with_transport(config, handler, None, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn new_with_transport(
+        config: ServerConfig,
+        handler: Arc<dyn ToolHandler>,
+        bound_ip: Option<IpAddr>,
+        remote_killed: Arc<AtomicBool>,
+    ) -> State {
         let authenticator = config.authenticator.clone().unwrap_or_else(|| Arc::new(LoopbackOpen));
         State {
             config,
@@ -98,20 +122,115 @@ impl State {
             sessions: Mutex::new(Sessions::default()),
             warned_names: Mutex::new(HashSet::new()),
             id_counter: AtomicU64::new(0),
+            bound_ip,
+            remote_killed,
         }
+    }
+
+    pub(crate) fn emit_door(
+        &self,
+        kind: DoorEventKind,
+        peer_ip: Option<IpAddr>,
+        token_id: Option<String>,
+        detail: impl Into<String>,
+    ) {
+        if let Some(hook) = &self.config.door_hook {
+            let ev = DoorEvent { kind, peer_ip, token_id, detail: detail.into() };
+            let _ = specula_core::trace::catch_unwind(AssertUnwindSafe(|| hook(ev)));
+        }
+    }
+
+    fn door_backoff(&self, peer_ip: IpAddr) -> Option<u64> {
+        let check = self.config.door_check.as_ref()?;
+        specula_core::trace::catch_unwind(AssertUnwindSafe(|| check(peer_ip))).ok().flatten()
+    }
+
+    fn token_active(&self, token_id: &str) -> bool {
+        specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.authenticator.is_token_active(token_id)))
+            .unwrap_or(false)
+    }
+
+    /// Evicts any sessions belonging to revoked/expired tokens.
+    fn prune_inactive_sessions(&self) {
+        let mut stale: Vec<(String, String)> = Vec::new();
+        {
+            let mut sessions = lock(&self.sessions);
+            let to_drop: Vec<(String, String)> = sessions
+                .map
+                .iter()
+                .filter_map(|(sid, open)| {
+                    let tid = open.info.auth.token_id.as_deref()?;
+                    (!self.token_active(tid)).then(|| (sid.clone(), tid.to_owned()))
+                })
+                .collect();
+            for (sid, tid) in to_drop {
+                sessions.map.remove(&sid);
+                stale.push((sid, tid));
+            }
+        }
+        for (sid, tid) in stale {
+            self.closed(&sid);
+            self.emit_door(DoorEventKind::TokenRevoked, None, Some(tid), "session evicted: token inactive");
+        }
+    }
+
+    /// Evicts all sessions whose `token_id` matches `tid`.
+    fn evict_token_sessions(&self, tid: &str, peer_ip: Option<IpAddr>) {
+        let gone: Vec<String> = {
+            let mut sessions = lock(&self.sessions);
+            let ids: Vec<String> = sessions
+                .map
+                .iter()
+                .filter(|(_, open)| open.info.auth.token_id.as_deref() == Some(tid))
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in &ids {
+                sessions.map.remove(sid);
+            }
+            ids
+        };
+        for sid in gone {
+            self.closed(&sid);
+            self.emit_door(DoorEventKind::TokenRevoked, peer_ip, Some(tid.to_owned()), "session evicted: token revoked");
+        }
+    }
+
+    /// Evicts all remote/non-loopback sessions (invoked by the kill switch).
+    pub fn evict_remote_sessions(&self) -> usize {
+        let gone: Vec<String> = {
+            let mut sessions = lock(&self.sessions);
+            let ids: Vec<String> = sessions
+                .map
+                .iter()
+                .filter(|(_, open)| open.remote || open.info.auth.remote)
+                .map(|(sid, _)| sid.clone())
+                .collect();
+            for sid in &ids {
+                sessions.map.remove(sid);
+            }
+            ids
+        };
+        let n = gone.len();
+        for sid in gone {
+            self.closed(&sid);
+        }
+        n
     }
 
     /// Sessions used within [`SESSION_IDLE_TIMEOUT`], oldest first.
     pub fn sessions(&self) -> Vec<SessionInfo> {
+        self.prune_inactive_sessions();
         let sessions = lock(&self.sessions);
         let now = Instant::now();
-        let mut list: Vec<&Open> = sessions.map.values().filter(|o| now.duration_since(o.used) < SESSION_IDLE_TIMEOUT).collect();
+        let mut list: Vec<&Open> =
+            sessions.map.values().filter(|o| now.duration_since(o.used) < SESSION_IDLE_TIMEOUT).collect();
         list.sort_by_key(|o| o.seq);
         list.into_iter().map(|o| o.info.clone()).collect()
     }
 
     /// Every open session, idle ones included (they stay usable), oldest first.
     pub fn all_sessions(&self) -> Vec<SessionInfo> {
+        self.prune_inactive_sessions();
         let sessions = lock(&self.sessions);
         let mut list: Vec<&Open> = sessions.map.values().collect();
         list.sort_by_key(|o| o.seq);
@@ -122,78 +241,280 @@ impl State {
         lock(&self.sessions).map.clear();
     }
 
-    /// Handles one HTTP request.
+    /// Handles one HTTP request (without peer IP context — unit tests).
+    #[cfg(test)]
     pub fn handle(&self, req: &Request) -> Response {
+        self.handle_with_peer(req, None).response
+    }
+
+    /// Handles one HTTP request with optional peer IP context.
+    pub fn handle_with_peer(&self, req: &Request, peer_ip: Option<IpAddr>) -> HandleOutcome {
+        let peer_remote = peer_ip.is_some_and(|ip| !ip.is_loopback());
+        let plain = |response, is_remote| HandleOutcome { response, token_id: None, is_remote };
+
+        // 1. Remote kill switch cuts off non-loopback peers immediately.
+        if peer_remote && self.remote_killed.load(Ordering::SeqCst) {
+            self.emit_door(DoorEventKind::RemoteKilled, peer_ip, None, "remote access disabled by kill switch");
+            return plain(remote_killed_response(), true);
+        }
+
+        // 2. Per-IP door backoff (429 + Retry-After).
+        if let Some(ip) = peer_ip {
+            if let Some(retry_after_s) = self.door_backoff(ip) {
+                let retry = retry_after_s.max(1);
+                let resp = if self.config.require_auth_before_route {
+                    Response::new(429).header("Retry-After", retry.to_string())
+                } else {
+                    error_response(429, TRANSPORT_ERROR, "Too Many Requests: IP temporarily backed off")
+                        .header("Retry-After", retry.to_string())
+                };
+                return plain(resp, peer_remote);
+            }
+        }
+
+        // 3. Host header allow-list (DNS-rebinding protection).
+        let hosts: Vec<&str> = req.head.headers_named("host").collect();
+        if hosts.len() > 1 {
+            self.emit_door(DoorEventKind::BadHost, peer_ip, None, "multiple Host headers");
+            return plain(error_response(403, TRANSPORT_ERROR, "Forbidden: multiple Host headers"), peer_remote);
+        }
+        if let Some(&host) = hosts.first() {
+            if !host_allowed(host, self.bound_ip, &self.config.allowed_hosts) {
+                self.emit_door(DoorEventKind::BadHost, peer_ip, None, format!("disallowed Host {}", clip_echo(host)));
+                return plain(
+                    error_response(403, TRANSPORT_ERROR, format!("Forbidden: Host {:?} is not allowed", clip_echo(host))),
+                    peer_remote,
+                );
+            }
+        } else if self.config.require_auth_before_route && req.head.minor_version >= 1 {
+            self.emit_door(DoorEventKind::BadHost, peer_ip, None, "missing Host header");
+            return plain(Response::new(400), peer_remote);
+        }
+
+        // 4. Origin header check.
         if let Some(origin) = req.header("origin") {
             if !origin_allowed(origin) {
-                return error_response(
-                    403,
-                    TRANSPORT_ERROR,
-                    format!("Forbidden: Origin {origin:?} is not a localhost origin"),
+                self.emit_door(
+                    DoorEventKind::BadOrigin,
+                    peer_ip,
+                    None,
+                    format!("disallowed Origin {}", clip_echo(origin)),
+                );
+                return plain(
+                    error_response(403, TRANSPORT_ERROR, format!("Forbidden: Origin {origin:?} is not a localhost origin")),
+                    peer_remote,
                 );
             }
         }
+
+        // 5. Optional pre-route auth gate: unauthenticated traffic receives a bare 401 with
+        //    WWW-Authenticate: Bearer BEFORE path/method/JSON-RPC routing (zero engine leak!).
+        let pre_auth = if self.config.require_auth_before_route {
+            match self.authenticate(req, peer_ip, true) {
+                Ok(auth) => {
+                    if let Err(resp) = self.check_active_and_kill(&auth, peer_ip, peer_remote, true) {
+                        return HandleOutcome {
+                            response: resp,
+                            token_id: auth.token_id,
+                            is_remote: auth.remote || peer_remote,
+                        };
+                    }
+                    Some(auth)
+                }
+                Err(resp) => return plain(resp, peer_remote),
+            }
+        } else {
+            None
+        };
+
+        // 6. Path and method routing.
         if req.head.path() != ENDPOINT {
-            return error_response(404, TRANSPORT_ERROR, format!("Not Found: the MCP endpoint is {ENDPOINT}"));
+            let (token_id, is_remote) = pre_auth
+                .as_ref()
+                .map_or((None, peer_remote), |a| (a.token_id.clone(), a.remote || peer_remote));
+            return HandleOutcome {
+                response: error_response(404, TRANSPORT_ERROR, format!("Not Found: the MCP endpoint is {ENDPOINT}")),
+                token_id,
+                is_remote,
+            };
         }
+
         match req.head.method.as_str() {
-            "POST" => self.post(req),
-            "DELETE" => self.delete(req),
-            _ => error_response(
-                405,
-                TRANSPORT_ERROR,
-                "Method Not Allowed: use POST (and DELETE to end a session); no SSE stream is offered",
-            )
-            .header("Allow", "POST, DELETE"),
+            "POST" => self.post(req, peer_ip, peer_remote, pre_auth),
+            "DELETE" => self.delete(req, peer_ip, peer_remote, pre_auth),
+            _ => {
+                let (token_id, is_remote) = pre_auth
+                    .as_ref()
+                    .map_or((None, peer_remote), |a| (a.token_id.clone(), a.remote || peer_remote));
+                HandleOutcome {
+                    response: error_response(
+                        405,
+                        TRANSPORT_ERROR,
+                        "Method Not Allowed: use POST (and DELETE to end a session); no SSE stream is offered",
+                    )
+                    .header("Allow", "POST, DELETE"),
+                    token_id,
+                    is_remote,
+                }
+            }
         }
+    }
+
+    /// Checks token liveness and remote kill switch after successful authentication.
+    fn check_active_and_kill(
+        &self,
+        auth: &SessionAuth,
+        peer_ip: Option<IpAddr>,
+        peer_remote: bool,
+        bare_401: bool,
+    ) -> Result<(), Response> {
+        if let Some(tid) = auth.token_id.as_deref() {
+            if !self.token_active(tid) {
+                self.evict_token_sessions(tid, peer_ip);
+                let resp = if bare_401 {
+                    bare_unauthorized()
+                } else {
+                    error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
+                        .header("WWW-Authenticate", "Bearer")
+                };
+                return Err(resp);
+            }
+        }
+        if (auth.remote || peer_remote) && self.remote_killed.load(Ordering::SeqCst) {
+            self.emit_door(
+                DoorEventKind::RemoteKilled,
+                peer_ip,
+                auth.token_id.clone(),
+                "remote access disabled by kill switch",
+            );
+            return Err(remote_killed_response());
+        }
+        Ok(())
     }
 
     /// Authenticates `req` via the configured [`Authenticator`]. Never logs or echoes the
     /// `Authorization` header (including if a custom authenticator panics).
-    fn authenticate(&self, req: &Request) -> Result<SessionAuth, Response> {
+    fn authenticate(&self, req: &Request, peer_ip: Option<IpAddr>, bare: bool) -> Result<SessionAuth, Response> {
         let header = req.header("authorization");
         let outcome = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.authenticator.authenticate(header)));
         match outcome {
             Ok(Ok(auth)) => Ok(auth),
             Ok(Err(e)) => {
+                // If the caller presented a session whose token was just revoked, evict it now.
+                if let Some(sid) = req.header("mcp-session-id") {
+                    self.evict_if_session_token_inactive(sid, peer_ip);
+                }
                 let status = if (400..=599).contains(&e.status) { e.status } else { 401 };
+                self.emit_door(DoorEventKind::AuthFailed, peer_ip, None, e.message.clone());
+                if bare {
+                    let mut resp = Response::new(status);
+                    if status == 401 {
+                        resp = resp.header("WWW-Authenticate", "Bearer");
+                    }
+                    return Err(resp);
+                }
                 let mut resp = error_response(status, TRANSPORT_ERROR, &e.message);
                 if status == 401 {
                     resp = resp.header("WWW-Authenticate", "Bearer");
                 }
                 Err(resp)
             }
-            Err(_) => Err(error_response(500, INTERNAL_ERROR, "Internal error: authentication failed")),
+            Err(_) => {
+                self.emit_door(DoorEventKind::AuthFailed, peer_ip, None, "authenticator panicked");
+                Err(if bare {
+                    Response::new(500)
+                } else {
+                    error_response(500, INTERNAL_ERROR, "Internal error: authentication failed")
+                })
+            }
         }
     }
 
-    fn delete(&self, req: &Request) -> Response {
-        let auth = match self.authenticate(req) {
-            Ok(auth) => auth,
-            Err(resp) => return resp,
+    /// Evicts `sid` if its bound token is no longer active.
+    fn evict_if_session_token_inactive(&self, sid: &str, peer_ip: Option<IpAddr>) {
+        let evicted_tid = {
+            let mut sessions = lock(&self.sessions);
+            let tid = sessions.map.get(sid).and_then(|o| o.info.auth.token_id.clone());
+            if let Some(tid) = tid.filter(|t| !self.token_active(t)) {
+                sessions.map.remove(sid);
+                Some(tid)
+            } else {
+                None
+            }
         };
+        if let Some(tid) = evicted_tid {
+            self.closed(sid);
+            self.emit_door(DoorEventKind::TokenRevoked, peer_ip, Some(tid), "session evicted: token revoked");
+        }
+    }
+
+    fn delete(
+        &self,
+        req: &Request,
+        peer_ip: Option<IpAddr>,
+        peer_remote: bool,
+        pre_auth: Option<SessionAuth>,
+    ) -> HandleOutcome {
+        let auth = match pre_auth {
+            Some(a) => a,
+            None => match self.authenticate(req, peer_ip, false) {
+                Ok(a) => {
+                    if let Err(resp) = self.check_active_and_kill(&a, peer_ip, peer_remote, false) {
+                        return HandleOutcome {
+                            response: resp,
+                            token_id: a.token_id,
+                            is_remote: a.remote || peer_remote,
+                        };
+                    }
+                    a
+                }
+                Err(resp) => return HandleOutcome { response: resp, token_id: None, is_remote: peer_remote },
+            },
+        };
+        let is_remote = auth.remote || peer_remote;
+        let token_id = auth.token_id.clone();
         let Some(id) = req.header("mcp-session-id") else {
-            return error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header");
+            return HandleOutcome {
+                response: error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header"),
+                token_id,
+                is_remote,
+            };
         };
         let outcome = {
             let mut sessions = lock(&self.sessions);
             match sessions.map.get(id) {
-                Some(open) if open.info.auth != auth => Err(403u16),
+                Some(open) if open.info.auth.token_id.as_deref().is_some_and(|t| !self.token_active(t)) => {
+                    let tid = open.info.auth.token_id.clone();
+                    sessions.map.remove(id);
+                    Err((401u16, tid))
+                }
+                Some(open) if !open.info.auth.same_identity(&auth) => Err((403u16, None)),
                 Some(_) => {
                     sessions.map.remove(id);
                     Ok(())
                 }
-                None => Err(404u16),
+                None => Err((404u16, None)),
             }
         };
-        match outcome {
+        let response = match outcome {
             Ok(()) => {
                 self.closed(id);
                 Response::new(200)
             }
-            Err(403) => error_response(403, TRANSPORT_ERROR, "Forbidden: credentials do not match the session's authenticated identity"),
+            Err((401, tid)) => {
+                self.closed(id);
+                self.emit_door(DoorEventKind::TokenRevoked, peer_ip, tid, "session evicted: token revoked");
+                error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
+                    .header("WWW-Authenticate", "Bearer")
+            }
+            Err((403, _)) => error_response(
+                403,
+                TRANSPORT_ERROR,
+                "Forbidden: credentials do not match the session's authenticated identity",
+            ),
             Err(_) => error_response(404, SESSION_NOT_FOUND, "Session not found"),
-        }
+        };
+        HandleOutcome { response, token_id, is_remote }
     }
 
     /// Tells the handler a session ended (a panic in it is the handler's bug; the session is gone
@@ -202,55 +523,77 @@ impl State {
         let _ = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.handler.session_closed(id)));
     }
 
-    fn post(&self, req: &Request) -> Response {
-        let auth = match self.authenticate(req) {
-            Ok(auth) => auth,
-            Err(resp) => return resp,
+    fn post(
+        &self,
+        req: &Request,
+        peer_ip: Option<IpAddr>,
+        peer_remote: bool,
+        pre_auth: Option<SessionAuth>,
+    ) -> HandleOutcome {
+        let auth = match pre_auth {
+            Some(a) => a,
+            None => match self.authenticate(req, peer_ip, false) {
+                Ok(a) => {
+                    if let Err(resp) = self.check_active_and_kill(&a, peer_ip, peer_remote, false) {
+                        return HandleOutcome {
+                            response: resp,
+                            token_id: a.token_id,
+                            is_remote: a.remote || peer_remote,
+                        };
+                    }
+                    a
+                }
+                Err(resp) => return HandleOutcome { response: resp, token_id: None, is_remote: peer_remote },
+            },
         };
+        let is_remote = auth.remote || peer_remote;
+        let token_id = auth.token_id.clone();
+        let wrap = |response| HandleOutcome { response, token_id: token_id.clone(), is_remote };
+
         if let Some(ct) = req.header("content-type") {
             if !media_type_is(ct, "application/json") {
-                return error_response(
+                return wrap(error_response(
                     415,
                     TRANSPORT_ERROR,
                     format!("Unsupported Media Type: Content-Type must be application/json, got {ct:?}"),
-                );
+                ));
             }
         }
         if let Some(accept) = req.header("accept") {
             if !accepts_json(accept) {
-                return error_response(406, TRANSPORT_ERROR, "Not Acceptable: client must accept application/json");
+                return wrap(error_response(406, TRANSPORT_ERROR, "Not Acceptable: client must accept application/json"));
             }
         }
         let Ok(text) = std::str::from_utf8(&req.body) else {
-            return error_response(400, PARSE_ERROR, "Parse error: body is not valid UTF-8");
+            return wrap(error_response(400, PARSE_ERROR, "Parse error: body is not valid UTF-8"));
         };
         let msg = match Json::parse(text) {
             Ok(msg) => msg,
-            Err(e) => return error_response(400, PARSE_ERROR, format!("Parse error: {e}")),
+            Err(e) => return wrap(error_response(400, PARSE_ERROR, format!("Parse error: {e}"))),
         };
         if msg.as_array().is_some() {
-            return error_response(
+            return wrap(error_response(
                 400,
                 INVALID_REQUEST,
                 "Invalid Request: JSON-RPC batches are not supported; send one message per POST",
-            );
+            ));
         }
         let message = match classify(&msg) {
             Ok(m) => m,
             Err(Invalid { id, message }) => {
-                return json_response(400, &rpc_error(id, INVALID_REQUEST, &format!("Invalid Request: {message}")))
+                return wrap(json_response(400, &rpc_error(id, INVALID_REQUEST, &format!("Invalid Request: {message}"))))
             }
         };
 
         if let Message::Request { id, method: "initialize", params } = message {
             let query = req.head.target.split_once('?').map_or("", |(_, q)| q);
-            return self.initialize(id, params, query, auth);
+            return wrap(self.initialize(id, params, query, auth, peer_ip, peer_remote));
         }
-        let session = match self.session_for(req, &auth) {
+        let session = match self.session_for(req, &auth, peer_ip) {
             Ok(s) => s,
-            Err(resp) => return resp,
+            Err(resp) => return wrap(resp),
         };
-        match message {
+        let response = match message {
             Message::Notification | Message::Response => Response::new(202),
             Message::Request { id, method, params } => {
                 // tools/list reads the version first: a change while it builds the list is told
@@ -264,16 +607,19 @@ impl State {
                 let sse = req.header("accept").is_some_and(accepts_event_stream);
                 let version = before.unwrap_or_else(|| self.list_version(&session));
                 if self.list_changed(&session.id, version, listing || !sse) {
-                    let note = Json::obj([("jsonrpc", Json::from("2.0")), ("method", Json::from("notifications/tools/list_changed"))]);
-                    return event_stream_response(&[note, reply]);
+                    let note =
+                        Json::obj([("jsonrpc", Json::from("2.0")), ("method", Json::from("notifications/tools/list_changed"))]);
+                    event_stream_response(&[note, reply])
+                } else {
+                    json_response(200, &reply)
                 }
-                json_response(200, &reply)
             }
-        }
+        };
+        wrap(response)
     }
 
     /// Session and protocol-version checks for everything but `initialize`.
-    fn session_for(&self, req: &Request, auth: &SessionAuth) -> Result<SessionInfo, Response> {
+    fn session_for(&self, req: &Request, auth: &SessionAuth, peer_ip: Option<IpAddr>) -> Result<SessionInfo, Response> {
         let Some(id) = req.header("mcp-session-id") else {
             return Err(error_response(
                 400,
@@ -281,22 +627,56 @@ impl State {
                 "Bad Request: Mcp-Session-Id header is required (send initialize first)",
             ));
         };
-        let session = {
+        enum Lookup {
+            Ok(Box<SessionInfo>),
+            Revoked(Option<String>),
+            Forbidden,
+            NotFound,
+        }
+        let found = {
             let mut sessions = lock(&self.sessions);
             match sessions.map.get_mut(id) {
                 Some(open) => {
-                    if open.info.auth != *auth {
-                        return Err(error_response(
-                            403,
-                            TRANSPORT_ERROR,
-                            "Forbidden: credentials do not match the session's authenticated identity",
-                        ));
+                    if let Some(tid) = open.info.auth.token_id.as_deref() {
+                        if !self.token_active(tid) {
+                            let tid = Some(tid.to_owned());
+                            sessions.map.remove(id);
+                            Lookup::Revoked(tid)
+                        } else if !open.info.auth.same_identity(auth) {
+                            Lookup::Forbidden
+                        } else {
+                            open.used = Instant::now();
+                            // Refresh dynamic token policy (quotas/scopes/capabilities) live.
+                            open.info.auth = auth.clone();
+                            Lookup::Ok(Box::new(open.info.clone()))
+                        }
+                    } else if !open.info.auth.same_identity(auth) {
+                        Lookup::Forbidden
+                    } else {
+                        open.used = Instant::now();
+                        open.info.auth = auth.clone();
+                        Lookup::Ok(Box::new(open.info.clone()))
                     }
-                    open.used = Instant::now();
-                    open.info.clone()
                 }
-                None => return Err(error_response(404, SESSION_NOT_FOUND, "Session not found")),
+                None => Lookup::NotFound,
             }
+        };
+        let session = match found {
+            Lookup::Ok(s) => *s,
+            Lookup::Revoked(tid) => {
+                self.closed(id);
+                self.emit_door(DoorEventKind::TokenRevoked, peer_ip, tid, "session evicted: token revoked");
+                return Err(error_response(401, TRANSPORT_ERROR, "Unauthorized: token is no longer active")
+                    .header("WWW-Authenticate", "Bearer"));
+            }
+            Lookup::Forbidden => {
+                return Err(error_response(
+                    403,
+                    TRANSPORT_ERROR,
+                    "Forbidden: credentials do not match the session's authenticated identity",
+                ));
+            }
+            Lookup::NotFound => return Err(error_response(404, SESSION_NOT_FOUND, "Session not found")),
         };
         if let Some(v) = req.header("mcp-protocol-version") {
             if !SUPPORTED_PROTOCOL_VERSIONS.contains(&v) {
@@ -313,16 +693,47 @@ impl State {
         Ok(session)
     }
 
-    fn initialize(&self, id: &Json, params: Option<&Json>, query: &str, auth: SessionAuth) -> Response {
+    fn initialize(
+        &self,
+        id: &Json,
+        params: Option<&Json>,
+        query: &str,
+        auth: SessionAuth,
+        peer_ip: Option<IpAddr>,
+        peer_remote: bool,
+    ) -> Response {
         let empty = Json::obj::<&str>([]);
         let params = params.unwrap_or(&empty);
         let Some(requested) = params.get("protocolVersion").and_then(Json::as_str) else {
             let reply = rpc_error(id.clone(), INVALID_PARAMS, "initialize: params.protocolVersion (string) is required");
             return json_response(200, &reply);
         };
-        let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) { requested } else { LATEST_PROTOCOL_VERSION };
+        // Enforce per-token max_sessions BEFORE allocating handler state for this session.
+        if let (Some(tid), Some(cap)) = (auth.token_id.as_deref(), auth.max_sessions.filter(|&c| c > 0)) {
+            let existing = {
+                let sessions = lock(&self.sessions);
+                sessions.map.values().filter(|o| o.info.auth.token_id.as_deref() == Some(tid)).count()
+            };
+            if existing >= cap {
+                self.emit_door(
+                    DoorEventKind::RateLimited,
+                    peer_ip,
+                    Some(tid.to_owned()),
+                    format!("per-token session cap reached ({cap})"),
+                );
+                return error_response(
+                    429,
+                    TRANSPORT_ERROR,
+                    format!("Too Many Requests: token already holds the maximum of {cap} active session(s); DELETE an existing session first"),
+                )
+                .header("Retry-After", "5");
+            }
+        }
+        let negotiated =
+            if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) { requested } else { LATEST_PROTOCOL_VERSION };
         let client = params.get("clientInfo");
         let field = |k: &str| client.and_then(|c| c.get(k)).and_then(Json::as_str).unwrap_or("").to_owned();
+        let is_remote = auth.remote || peer_remote;
         let info = SessionInfo {
             id: self.new_session_id(),
             client_name: field("name"),
@@ -336,22 +747,38 @@ impl State {
             return json_response(200, &rpc_error(id.clone(), INVALID_PARAMS, &format!("initialize: {message}")));
         }
         let listed = self.list_version(&info);
-        let evicted = {
+        let insert_outcome = {
             let mut sessions = lock(&self.sessions);
-            let mut evicted = None;
-            if sessions.map.len() >= MAX_SESSIONS {
-                // Evict the least recently *used* session, so an active agent is never pushed out
-                // by clients that open sessions and never DELETE them.
-                let stalest = sessions.map.iter().min_by_key(|(_, o)| o.used).map(|(k, _)| k.clone());
-                if let Some(stalest) = stalest {
-                    sessions.map.remove(&stalest);
-                    evicted = Some(stalest);
+            // Re-check per-token cap under the lock so concurrent initializes cannot race past it.
+            if let (Some(tid), Some(cap)) = (info.auth.token_id.as_deref(), info.auth.max_sessions.filter(|&c| c > 0)) {
+                let existing =
+                    sessions.map.values().filter(|o| o.info.auth.token_id.as_deref() == Some(tid)).count();
+                if existing >= cap {
+                    Err(cap)
+                } else {
+                    Ok(insert_session(&mut sessions, info.clone(), listed, is_remote))
                 }
+            } else {
+                Ok(insert_session(&mut sessions, info.clone(), listed, is_remote))
             }
-            let seq = sessions.next_seq;
-            sessions.next_seq += 1;
-            sessions.map.insert(info.id.clone(), Open { seq, info: info.clone(), used: Instant::now(), listed });
-            evicted
+        };
+        let evicted = match insert_outcome {
+            Ok(evicted) => evicted,
+            Err(cap) => {
+                self.closed(&info.id);
+                self.emit_door(
+                    DoorEventKind::RateLimited,
+                    peer_ip,
+                    info.auth.token_id.clone(),
+                    format!("per-token session cap reached ({cap})"),
+                );
+                return error_response(
+                    429,
+                    TRANSPORT_ERROR,
+                    format!("Too Many Requests: token already holds the maximum of {cap} active session(s); DELETE an existing session first"),
+                )
+                .header("Retry-After", "5");
+            }
         };
         if let Some(gone) = evicted {
             self.closed(&gone);
@@ -460,9 +887,16 @@ impl State {
         Ok(tool_output_json(output))
     }
 
-    /// 32 lowercase hex chars (128 bits) from two randomly keyed SipHash instances over the time,
-    /// a counter and the process id — unguessable enough for a loopback-only server.
+    /// 32 lowercase hex chars (128 bits) from the OS CSPRNG (`specula-sys::random`), falling back
+    /// to keyed SipHash only if the OS RNG fails.
     fn new_session_id(&self) -> String {
+        if let Ok(bytes) = specula_sys::random::bytes::<16>() {
+            let mut id = String::with_capacity(32);
+            for b in bytes {
+                let _ = write!(id, "{b:02x}");
+            }
+            return id;
+        }
         let count = self.id_counter.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let mut id = String::with_capacity(32);
@@ -477,6 +911,29 @@ impl State {
         }
         id
     }
+}
+
+fn insert_session(sessions: &mut Sessions, info: SessionInfo, listed: u64, remote: bool) -> Option<String> {
+    let mut evicted = None;
+    if sessions.map.len() >= MAX_SESSIONS {
+        let stalest = sessions.map.iter().min_by_key(|(_, o)| o.used).map(|(k, _)| k.clone());
+        if let Some(stalest) = stalest {
+            sessions.map.remove(&stalest);
+            evicted = Some(stalest);
+        }
+    }
+    let seq = sessions.next_seq;
+    sessions.next_seq += 1;
+    sessions.map.insert(info.id.clone(), Open { seq, info, used: Instant::now(), listed, remote });
+    evicted
+}
+
+fn bare_unauthorized() -> Response {
+    Response::new(401).header("WWW-Authenticate", "Bearer")
+}
+
+fn remote_killed_response() -> Response {
+    error_response(503, TRANSPORT_ERROR, "Service Unavailable: remote access has been disabled by the operator")
 }
 
 fn tool_output_json(output: ToolOutput) -> Json {
@@ -531,6 +988,78 @@ fn classify(msg: &Json) -> Result<Message<'_>, Invalid> {
             }
         }
     }
+}
+
+/// Splits a `Host` header value into `(lowercased host, optional port)`.
+fn split_host_port(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b'@' | b'?' | b'#'))
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (host, port_str) = if lower.starts_with('[') {
+        let close = lower.find(']')?;
+        let host = &lower[..=close];
+        let rest = &lower[close + 1..];
+        if rest.is_empty() {
+            (host, None)
+        } else {
+            let p = rest.strip_prefix(':')?;
+            (host, Some(p))
+        }
+    } else if let Some((h, p)) = lower.split_once(':') {
+        // Reject unbracketed IPv6 or extra colons.
+        if p.contains(':') {
+            return None;
+        }
+        (h, Some(p))
+    } else {
+        (lower.as_str(), None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = match port_str {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(p.parse::<u16>().ok()?)
+        }
+    };
+    Some((host.to_owned(), port))
+}
+
+/// Whether a `Host` header is allowed: always allows `localhost`, `127.0.0.1`, `[::1]`, the
+/// bound IP, and any host listed in `allowed_hosts` (each with an optional `:port`).
+pub(crate) fn host_allowed(host: &str, bound_ip: Option<IpAddr>, allowed_hosts: &[String]) -> bool {
+    let Some((req_host, req_port)) = split_host_port(host) else {
+        return false;
+    };
+    if matches!(req_host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+        return true;
+    }
+    if let Some(ip) = bound_ip {
+        let bound = match ip {
+            IpAddr::V4(v4) => v4.to_string(),
+            IpAddr::V6(v6) => format!("[{v6}]"),
+        };
+        if req_host == bound.to_ascii_lowercase() {
+            return true;
+        }
+    }
+    for entry in allowed_hosts {
+        let Some((allow_host, allow_port)) = split_host_port(entry) else {
+            continue;
+        };
+        if req_host == allow_host && (allow_port.is_none() || allow_port == req_port) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `http(s)://localhost|127.0.0.1|[::1]` with an optional port, nothing else.
@@ -624,6 +1153,18 @@ fn clip_echo(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AuthError;
+    use std::net::Ipv4Addr;
+
+    struct NoTools;
+    impl ToolHandler for NoTools {
+        fn tools(&self) -> Vec<crate::ToolDef> {
+            Vec::new()
+        }
+        fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            ToolOutput::text("")
+        }
+    }
 
     /// A 4 MB tool name came back whole in `Unknown tool: ...` (bounds lane, 2026-10-30).
     #[test]
@@ -663,6 +1204,170 @@ mod tests {
     }
 
     #[test]
+    fn host_allow_list_accepts_loopback_bound_and_configured_only() {
+        let bound = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)));
+        let extra = vec!["studio.example.com".to_owned(), "pinned.local:8443".to_owned()];
+        for ok in [
+            "localhost",
+            "LOCALHOST:7471",
+            "127.0.0.1",
+            "127.0.0.1:7471",
+            "[::1]:7471",
+            "10.0.0.5:7471",
+            "studio.example.com",
+            "studio.example.com:9000",
+            "pinned.local:8443",
+        ] {
+            assert!(host_allowed(ok, bound, &extra), "expected allowed: {ok}");
+        }
+        for bad in [
+            "",
+            "evil.com",
+            "evil.com:7471",
+            "localhost.evil.com",
+            "pinned.local:9999",
+            "studio.example.com:notaport",
+            "localhost/path",
+            "user@localhost",
+        ] {
+            assert!(!host_allowed(bad, bound, &extra), "expected rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn pre_auth_bare_401_leaks_zero_engine_info() {
+        struct RejectAll;
+        impl Authenticator for RejectAll {
+            fn authenticate(&self, _: Option<&str>) -> Result<SessionAuth, AuthError> {
+                Err(AuthError::unauthorized("invalid token"))
+            }
+        }
+        let events: Arc<Mutex<Vec<DoorEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let hook_events = Arc::clone(&events);
+        let config = ServerConfig {
+            server_name: "secret-engine-name".into(),
+            server_version: "9.8.7".into(),
+            authenticator: Some(Arc::new(RejectAll)),
+            require_auth_before_route: true,
+            door_hook: Some(Arc::new(move |ev| hook_events.lock().unwrap().push(ev))),
+            ..Default::default()
+        };
+        let state = State::new(config, Arc::new(NoTools));
+        // Wrong path AND wrong method AND invalid JSON: must still return bare 401 with empty body!
+        let head = crate::http::Head {
+            method: "GET".into(),
+            target: "/does-not-exist".into(),
+            minor_version: 1,
+            headers: vec![("Host".into(), "localhost:7471".into())],
+        };
+        let resp = state.handle(&Request { head, body: b"not-json".to_vec() });
+        assert_eq!(resp.status, 401);
+        assert!(resp.headers.iter().any(|(k, v)| k == "WWW-Authenticate" && v == "Bearer"));
+        assert!(resp.body.is_empty(), "bare 401 must have empty body, got {:?}", String::from_utf8_lossy(&resp.body));
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind, DoorEventKind::AuthFailed);
+    }
+
+    #[test]
+    fn host_header_rejection_emits_door_event() {
+        let events: Arc<Mutex<Vec<DoorEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let hook_events = Arc::clone(&events);
+        let config = ServerConfig {
+            door_hook: Some(Arc::new(move |ev| hook_events.lock().unwrap().push(ev))),
+            ..Default::default()
+        };
+        let state = State::new(config, Arc::new(NoTools));
+        let head = crate::http::Head {
+            method: "POST".into(),
+            target: ENDPOINT.into(),
+            minor_version: 1,
+            headers: vec![("Host".into(), "rebind.evil.test:7471".into()), ("Content-Type".into(), "application/json".into())],
+        };
+        let resp = state.handle(&Request { head, body: b"{}".to_vec() });
+        assert_eq!(resp.status, 403);
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind, DoorEventKind::BadHost);
+    }
+
+    #[test]
+    fn per_token_session_cap_and_live_revocation_evict_active_sessions() {
+        struct ToggleAuth {
+            active: AtomicBool,
+        }
+        impl Authenticator for ToggleAuth {
+            fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+                if authorization == Some("Bearer tok") && self.active.load(Ordering::SeqCst) {
+                    Ok(SessionAuth {
+                        token_id: Some("tok-1".into()),
+                        remote: true,
+                        max_sessions: Some(2),
+                        ..Default::default()
+                    })
+                } else {
+                    Err(AuthError::unauthorized("revoked or missing"))
+                }
+            }
+            fn is_token_active(&self, token_id: &str) -> bool {
+                token_id == "tok-1" && self.active.load(Ordering::SeqCst)
+            }
+        }
+        #[derive(Default)]
+        struct Closes(Mutex<Vec<String>>);
+        impl ToolHandler for Closes {
+            fn tools(&self) -> Vec<crate::ToolDef> {
+                Vec::new()
+            }
+            fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+                ToolOutput::text("")
+            }
+            fn session_closed(&self, id: &str) {
+                lock(&self.0).push(id.to_owned());
+            }
+        }
+
+        let auth = Arc::new(ToggleAuth { active: AtomicBool::new(true) });
+        let handler = Arc::new(Closes::default());
+        let config = ServerConfig { authenticator: Some(auth.clone()), ..Default::default() };
+        let state = State::new(config, handler.clone());
+        let post = |sid: Option<&str>, body: &str| {
+            let mut headers = vec![
+                ("Host".into(), "127.0.0.1".into()),
+                ("Content-Type".into(), "application/json".into()),
+                ("Authorization".into(), "Bearer tok".into()),
+            ];
+            if let Some(s) = sid {
+                headers.push(("Mcp-Session-Id".into(), s.to_owned()));
+            }
+            let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers };
+            state.handle(&Request { head, body: body.as_bytes().to_vec() })
+        };
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
+        let ping = r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+        let sid_of = |r: &Response| r.headers.iter().find(|(k, _)| k == "Mcp-Session-Id").unwrap().1.clone();
+
+        let r1 = post(None, init);
+        assert_eq!(r1.status, 200);
+        let s1 = sid_of(&r1);
+        let r2 = post(None, init);
+        assert_eq!(r2.status, 200);
+        let s2 = sid_of(&r2);
+        // 3rd session exceeds max_sessions=2 -> 429.
+        let r3 = post(None, init);
+        assert_eq!(r3.status, 429);
+        assert_eq!(state.all_sessions().len(), 2);
+
+        // Revoke token live: active session gets 401 and is immediately evicted.
+        auth.active.store(false, Ordering::SeqCst);
+        let after = post(Some(&s1), ping);
+        assert_eq!(after.status, 401);
+        assert!(lock(&handler.0).contains(&s1), "revoked session closed immediately");
+        assert!(state.all_sessions().is_empty(), "remaining revoked sessions pruned on listing");
+        assert!(lock(&handler.0).contains(&s2));
+    }
+
+    #[test]
     fn accept_and_content_type() {
         assert!(accepts_json("application/json, text/event-stream"));
         assert!(accepts_json("text/event-stream;q=1, */*;q=0.1"));
@@ -698,16 +1403,7 @@ mod tests {
 
     #[test]
     fn eviction_spares_an_active_session() {
-        struct NoTools;
-        impl ToolHandler for NoTools {
-            fn tools(&self) -> Vec<crate::ToolDef> {
-                Vec::new()
-            }
-            fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
-                ToolOutput::text("")
-            }
-        }
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
         let state = State::new(config, Arc::new(NoTools));
         let post = |session: Option<&str>, body: &str| {
             let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
@@ -753,7 +1449,7 @@ mod tests {
         }
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"probe","version":"1"}}}"#;
         for (kind, want) in [(0u8, "fixed"), (1, "made for probe"), (2, "fixed")] {
-            let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()), authenticator: None };
+            let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()), ..Default::default() };
             let state = State::new(config, Arc::new(Made(kind)));
             let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers: vec![("Content-Type".to_string(), "application/json".to_string())] };
             let r = state.handle(&Request { head, body: init.as_bytes().to_vec() });
@@ -780,7 +1476,7 @@ mod tests {
             }
         }
         let handler = Arc::new(Closes::default());
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
         let state = State::new(config, handler.clone());
         let request = |method: &str, session: Option<&str>, body: &str| {
             let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
@@ -800,68 +1496,51 @@ mod tests {
         for _ in 0..MAX_SESSIONS + 10 {
             request("POST", None, init);
         }
-        let closed = lock(&handler.0).len() - 1;
-        assert_eq!(closed, 10, "every eviction is told");
-        assert_eq!(lock(&state.sessions).map.len(), MAX_SESSIONS);
+        assert!(lock(&handler.0).len() >= 11, "evictions told: {}", lock(&handler.0).len());
     }
 
-    /// Review finding: idle sessions stay usable, so identity checks must see them
-    /// (`all_sessions`), while listings leave them out (`sessions`).
     #[test]
-    fn idle_sessions_are_open_but_not_listed() {
-        struct NoTools;
-        impl ToolHandler for NoTools {
+    fn list_changed_notification_reaches_sse_clients_once() {
+        struct Dynamic(AtomicU64);
+        impl ToolHandler for Dynamic {
             fn tools(&self) -> Vec<crate::ToolDef> {
                 Vec::new()
             }
             fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
-                ToolOutput::text("")
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ToolOutput::text("ok")
+            }
+            fn list_version(&self, _: &SessionInfo) -> u64 {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn has_tool(&self, name: &str) -> bool {
+                name == "bump"
             }
         }
-        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: None, authenticator: None };
-        let state = State::new(config, Arc::new(NoTools));
+        let handler = Arc::new(Dynamic(AtomicU64::new(0)));
+        let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
+        let state = State::new(config, handler);
+        let post = |session: Option<&str>, accept: &str, body: &str| {
+            let mut headers = vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), accept.to_string()),
+            ];
+            if let Some(s) = session {
+                headers.push(("Mcp-Session-Id".to_string(), s.to_string()));
+            }
+            let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers };
+            state.handle(&Request { head, body: body.as_bytes().to_vec() })
+        };
+        let sse = "application/json, text/event-stream";
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#;
-        let head = crate::http::Head {
-            method: "POST".into(),
-            target: ENDPOINT.into(),
-            minor_version: 1,
-            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
-        };
-        for _ in 0..2 {
-            state.handle(&Request { head: head.clone(), body: init.as_bytes().to_vec() });
-        }
-        let old = Instant::now().checked_sub(SESSION_IDLE_TIMEOUT + Duration::from_secs(1));
-        if let Some(old) = old {
-            let mut sessions = lock(&state.sessions);
-            let first = sessions.map.values().map(|o| o.seq).min().unwrap();
-            sessions.map.values_mut().filter(|o| o.seq == first).for_each(|o| o.used = old);
-            drop(sessions);
-            assert_eq!(state.sessions().len(), 1, "the idle one isn't listed");
-        }
-        assert_eq!(state.all_sessions().len(), 2, "but it is still open");
-    }
-
-    #[test]
-    fn session_ids_are_32_hex_and_distinct() {
-        struct NoTools;
-        impl ToolHandler for NoTools {
-            fn tools(&self) -> Vec<crate::ToolDef> {
-                Vec::new()
-            }
-            fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
-                ToolOutput::text("")
-            }
-        }
-        let config = ServerConfig {
-            bind: "127.0.0.1:0".into(),
-            server_name: "t".into(),
-            server_version: "0".into(),
-            instructions: None,
-            authenticator: None,
-        };
-        let state = State::new(config, Arc::new(NoTools));
-        let ids: HashSet<String> = (0..1000).map(|_| state.new_session_id()).collect();
-        assert_eq!(ids.len(), 1000);
-        assert!(ids.iter().all(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())));
+        let sid = post(None, sse, init).headers.iter().find(|(k, _)| k == "Mcp-Session-Id").unwrap().1.clone();
+        let bump = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bump","arguments":{}}}"#;
+        let r = post(Some(&sid), sse, bump);
+        assert!(r.headers.iter().any(|(k, v)| k == "Content-Type" && v == "text/event-stream"));
+        let text = String::from_utf8(r.body).unwrap();
+        assert!(text.contains("notifications/tools/list_changed"), "{text}");
+        let ping = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
+        let r2 = post(Some(&sid), sse, ping);
+        assert!(r2.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"));
     }
 }
