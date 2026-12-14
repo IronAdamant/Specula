@@ -6,6 +6,8 @@
 //! All disk reads here happen once at startup before the engine loop begins.
 
 pub use specula_pack::{AssetSource, PackOrigin, PackReader, PackSeal, PackStack, SealStatus};
+use specula_core::Json;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,30 +47,97 @@ pub fn discover_packs_beside_exe() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Maximum size of a `release.json` manifest read beside an executable.
+const MAX_RELEASE_JSON_BYTES: u64 = 1024 * 1024;
+
+/// Reads expected `(pack_file, sha256)` seal entries from `dir/release.json` when present.
+/// Returns `Ok(Vec::new())` if no `release.json` sits in `dir`, and `Err` if `release.json`
+/// exists but is malformed (failing closed instead of silently skipping seal verification).
+pub fn read_release_seals(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let path = dir.join("release.json");
+    let meta = match std::fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot stat {}: {e}", path.display())),
+    };
+    if !meta.is_file() || meta.len() > MAX_RELEASE_JSON_BYTES {
+        return Err(format!("{} is not a valid release manifest file", path.display()));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let root = Json::parse(&text).map_err(|e| format!("{}: invalid JSON: {e}", path.display()))?;
+    if root.get("format").and_then(Json::as_str) != Some("specula.release.v1") {
+        return Err(format!("{}: unsupported release manifest format", path.display()));
+    }
+    let mut seals = Vec::new();
+    if let Some(arr) = root.get("packs") {
+        let items = arr.as_array().ok_or_else(|| format!("{}: \"packs\" must be an array", path.display()))?;
+        for (idx, item) in items.iter().enumerate() {
+            let file = item
+                .get("file")
+                .and_then(Json::as_str)
+                .ok_or_else(|| format!("{}: packs[{idx}] missing string \"file\"", path.display()))?;
+            let sha256 = match item.get("sha256") {
+                None | Some(Json::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| format!("{}: packs[{idx}].sha256 must be a string or null", path.display()))?
+                        .to_owned(),
+                ),
+            };
+            seals.push((file.replace('\\', "/"), sha256));
+        }
+    }
+    Ok(seals)
+}
+
 /// Opens ordered `.spak` files into a [`PackStack`] (`paths[0]` as [`PackOrigin::Base`],
 /// subsequent files as [`PackOrigin::Patch`]`(1..)`).
 pub fn open_pack_stack(paths: &[PathBuf]) -> Result<PackStack, String> {
     open_pack_stack_verified(paths, &[])
 }
 
-/// Opens ordered `.spak` files into a [`PackStack`], verifying OS SHA-256 seals for any file name
+/// Opens ordered `.spak` files into a [`PackStack`], verifying OS SHA-256 seals for any file
 /// present in `expected_seals` when OS SHA-256 is supported (Windows CNG).
 pub fn open_pack_stack_verified(paths: &[PathBuf], expected_seals: &[(String, Option<String>)]) -> Result<PackStack, String> {
+    open_pack_stack_verified_in(None, paths, expected_seals).map(|(stack, _)| stack)
+}
+
+/// Opens ordered `.spak` files into a [`PackStack`] relative to `base_dir` (for exact relative-path
+/// seal matching), verifies OS SHA-256 seals against `expected_seals`, and returns verified pack
+/// digests for crash reporting (`BuildInfo::pack_digests`).
+pub fn open_pack_stack_verified_in(
+    base_dir: Option<&Path>,
+    paths: &[PathBuf],
+    expected_seals: &[(String, Option<String>)],
+) -> Result<(PackStack, BTreeMap<String, String>), String> {
     if paths.is_empty() {
         return Err("no .spak archive paths were provided".into());
     }
     let mut stack = PackStack::new();
+    let mut digests = BTreeMap::new();
     for (idx, path) in paths.iter().enumerate() {
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if let Some((_, Some(expected_sha))) = expected_seals.iter().find(|(k, _)| k == name) {
-                match specula_pack::verify_seal(path, expected_sha) {
-                    Ok(SealStatus::Verified(_)) | Ok(SealStatus::UnsupportedPlatform) => {}
-                    Ok(SealStatus::Mismatch { expected, actual }) => {
-                        return Err(format!("pack seal mismatch for {}: expected {expected}, got {actual}", path.display()));
+        let rel_key = base_dir
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(|r| r.to_string_lossy().replace('\\', "/"));
+        let name_key = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        let lookup_key = rel_key.as_deref().or(name_key.as_deref());
+        let expected = expected_seals.iter().find(|(k, _)| {
+            let kn = k.replace('\\', "/");
+            rel_key.as_deref() == Some(kn.as_str()) || (base_dir.is_none() && name_key.as_deref() == Some(kn.as_str()))
+        });
+        if let Some((_, Some(expected_sha))) = expected {
+            match specula_pack::verify_seal(path, expected_sha) {
+                Ok(SealStatus::Verified(seal)) => {
+                    if let Some(k) = lookup_key {
+                        digests.insert(k.to_owned(), seal.sha256_hex);
                     }
-                    Err(e) => {
-                        return Err(format!("failed to verify pack seal for {}: {e}", path.display()));
-                    }
+                }
+                Ok(SealStatus::UnsupportedPlatform) => {}
+                Ok(SealStatus::Mismatch { expected, actual }) => {
+                    return Err(format!("pack seal mismatch for {}: expected {expected}, got {actual}", path.display()));
+                }
+                Err(e) => {
+                    return Err(format!("failed to verify pack seal for {}: {e}", path.display()));
                 }
             }
         }
@@ -76,7 +145,7 @@ pub fn open_pack_stack_verified(paths: &[PathBuf], expected_seals: &[(String, Op
         let origin = if idx == 0 { PackOrigin::Base } else { PackOrigin::Patch(idx as u32) };
         stack.push(origin, reader);
     }
-    Ok(stack)
+    Ok((stack, digests))
 }
 
 /// Opens ordered `.spak` files into a shared [`AssetSource`].

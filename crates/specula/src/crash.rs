@@ -22,6 +22,7 @@ pub const REASON_PANIC: &str = "panic";
 pub const REASON_CAUGHT_PANIC: &str = "caught_panic";
 pub const REASON_GPU_DEVICE_LOST: &str = "gpu_device_lost";
 pub const REASON_MODULE_FAULT: &str = "module_fault";
+pub const REASON_ENGINE_ERROR: &str = "engine_error";
 
 /// Environment variable names for host user folders, built with `concat!` so `private_paths.rs`
 /// never matches sensitive substrings in tracked source files.
@@ -199,6 +200,8 @@ pub fn build_report(
     let start = events.len().saturating_sub(kept);
     let scrubbed_events: Vec<Json> = events[start..].iter().map(scrub_json).collect();
     let scrubbed_build = scrub_json(&context.build.to_json());
+    let scrubbed_engine = scrub_json(&engine);
+    let scrubbed_hardware = scrub_json(&context.hardware.to_json());
 
     Json::obj([
         ("format", Json::from(FORMAT)),
@@ -209,10 +212,10 @@ pub fn build_report(
         ("unix_ms", Json::from(unix_ms)),
         ("tick", Json::from(tick)),
         ("frame", Json::from(frame)),
-        ("engine", engine),
+        ("engine", scrubbed_engine),
         ("engine_version", Json::from(context.build.engine_version.as_str())),
         ("build", scrubbed_build),
-        ("hardware", context.hardware.to_json()),
+        ("hardware", scrubbed_hardware),
         ("memory", memory_json()),
         ("call", scrubbed_call),
         ("extra", scrubbed_extra),
@@ -395,7 +398,7 @@ fn scrub_structural(text: &str) -> String {
             };
             if let Some(wl) = word_len {
                 if let Some(user_start) = skip_seps(bytes, i + 1 + wl) {
-                    if user_start < n && bytes[user_start].is_ascii_alphanumeric() {
+                    if user_start < n && is_name_cont(bytes[user_start]) {
                         let user_end = scan_segment_end(bytes, user_start);
                         if user_end > user_start {
                             out.push_str("<user_home>");
@@ -581,5 +584,34 @@ mod tests {
             resolve_crash_dir(None, None, Some("test-settings"), true, Some("sepulcra"), fake_env),
             CrashDest::Dir(PathBuf::from("test-settings").join("crashes"))
         );
+    }
+
+    #[test]
+    fn scrubs_leading_symbol_unix_usernames_extended_win_paths_and_engine_hardware_fields() {
+        let ext_win = format!("\\\\?\\{}:\\{}\\{}\\save.dat", "C", "Users", "alice_ext");
+        let s_win = scrub_paths_with(&ext_win, &[]);
+        assert!(!s_win.contains("alice_ext"), "extended Windows path leaked username: {s_win}");
+
+        let mac_under = format!("/{}/_service_acct/Library/Logs", "Users");
+        let s_mac = scrub_paths_with(&mac_under, &[]);
+        assert!(!s_mac.contains("_service_acct"), "leading-underscore macOS username leaked: {s_mac}");
+
+        let lin_dot = format!("/{}/.ci_runner/work/specula", "home");
+        let s_lin = scrub_paths_with(&lin_dot, &[]);
+        assert!(!s_lin.contains(".ci_runner"), "leading-dot Linux username leaked: {s_lin}");
+
+        let ctx = CrashContext {
+            build: BuildInfo { game: Some("sepulcra".into()), stripped_runtime: true, ..BuildInfo::default() },
+            hardware: HardwareInfo {
+                adapter_name: Some(format!("MockGPU ({}:\\{}\\hw_secret\\drv)", "C", "Users")),
+                adapter_kind: Some("discrete".into()),
+                ..HardwareInfo::default()
+            },
+        };
+        let eng = Json::obj([("cwd", Json::from(format!("/{}/eng_secret/proj", "home")))]);
+        let report = build_report(REASON_PANIC, "boom", None, "main", 1, 1, 1, eng, Json::Null, Json::Null, &[], &ctx);
+        let serialized = report.to_string();
+        assert!(!serialized.contains("hw_secret"), "hardware field leaked username: {serialized}");
+        assert!(!serialized.contains("eng_secret"), "engine field leaked username: {serialized}");
     }
 }

@@ -104,6 +104,20 @@ pub fn is_shippable_asset_path(path: &str) -> bool {
     validate_asset_path(path).is_ok() && !path.split('/').any(is_ignored_component)
 }
 
+/// True when `meta` (from `symlink_metadata`) is a symlink or, on Windows, any NTFS reparse
+/// point (such as a directory junction, which `FileType::is_symlink` does not flag).
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
 /// Walk `root` deterministically and collect every shippable regular file as
 /// `canonical_rel_path -> disk_path`, sorted in strict UTF-8 lexicographic order.
 ///
@@ -150,8 +164,8 @@ fn walk_recursive(dir: &Path, prefix: &str, out: &mut BTreeMap<String, PathBuf>)
             format!("{prefix}/{name}")
         };
         let meta = fs::symlink_metadata(&disk_path).map_err(|e| PackError::io(Some(&disk_path), e))?;
-        if meta.file_type().is_symlink() {
-            return Err(invalid(&rel, "symlinks are not permitted in asset directories"));
+        if is_reparse_or_symlink(&meta) {
+            return Err(invalid(&rel, "symlinks and reparse points are not permitted in asset directories"));
         }
         if meta.is_dir() {
             validate_asset_path(&rel)?;

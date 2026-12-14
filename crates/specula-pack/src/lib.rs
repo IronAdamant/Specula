@@ -21,9 +21,9 @@ pub use format::{
     MAX_ENTRIES, MAX_ENTRY_RAW_LEN, MAX_TOC_LEN,
 };
 pub use license::{
-    audit_licenses, render_notices, verify_licenses, CoveredAsset, LicenseAudit, LicenseEntry,
-    LicenseInfo, LicenseIssue, LicenseIssueKind, LicenseManifest, LicenseMatcher,
-    LICENSE_MANIFEST_FORMAT,
+    audit_licenses, audit_manifest_rules, render_notices, verify_licenses, CoveredAsset,
+    LicenseAudit, LicenseEntry, LicenseInfo, LicenseIssue, LicenseIssueKind, LicenseManifest,
+    LicenseMatcher, LICENSE_MANIFEST_FORMAT,
 };
 pub use path::{
     is_ignored_component, is_shippable_asset_path, should_store_uncompressed, validate_asset_path,

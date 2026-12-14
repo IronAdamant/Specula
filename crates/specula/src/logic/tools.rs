@@ -214,6 +214,22 @@ pub fn module_target(dir: &Path) -> Option<(PathBuf, bool)> {
     Some(pick_target(root, short, &canon, &package_name(dir), cfg!(windows)))
 }
 
+/// Returns the per-user operator Cargo target folder for exporting `mod_dir` (always outside the
+/// project folder, per `ROADMAP.md` module build isolation) and updates `.specula-used` so
+/// `Category::Modules` age pruning tracks it cleanly.
+pub(crate) fn export_module_target(mod_dir: &Path) -> PathBuf {
+    let target = module_target(mod_dir)
+        .map(|(p, _)| p)
+        .unwrap_or_else(|| {
+            operator_targets_root()
+                .unwrap_or_else(|| std::env::temp_dir().join("specula-builds"))
+                .join("export")
+        });
+    let _ = crate::disk::book().make_dir(crate::disk::Category::Modules, &target, crate::disk::Need::Essential);
+    touch_module_used(&target);
+    target
+}
+
 /// Touches `.specula-used` inside a module target folder through the disk book so whole-folder
 /// age-pruning knows when the target was last built (including across engine processes).
 fn touch_module_used(target: &Path) {

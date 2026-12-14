@@ -273,7 +273,8 @@ fn run_player() -> Result<(), String> {
         ));
     }
 
-    let stack = pack_source::open_pack_stack_verified(&pack_paths, &expected_seals)?;
+    let (stack, pack_digests) =
+        pack_source::open_pack_stack_verified_in(Some(&bundle_dir), &pack_paths, &expected_seals)?;
     let source: Arc<dyn AssetSource> = Arc::new(stack);
 
     let (game_name, preloaded_modules, steam_app_id) = match &manifest {
@@ -290,6 +291,7 @@ fn run_player() -> Result<(), String> {
     opts.asset_source = Some(source);
     opts.preloaded_modules = preloaded_modules;
     opts.steam_app_id = steam_app_id;
+    opts.pack_digests = pack_digests;
 
     specula::run_standalone(Box::new(shell), opts)
 }

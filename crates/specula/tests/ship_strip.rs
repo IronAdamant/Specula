@@ -457,6 +457,29 @@ fn export_and_launch_sepulcra_standalone_zero_loose_assets_and_zero_tcp_ports() 
     // Launch the exported stripped Sepulcra binary from the isolated bundle folder (ZERO loose assets!).
     let staged_exe = out.join(sepulcra_exe.file_name().expect("exe name"));
     assert!(staged_exe.is_file(), "staged sepulcra binary missing");
+
+    // Adversarial R1-1 proof: replacing base.spak beside stripped sepulcra.exe with a brand-new
+    // forged valid-CRC-32 pack MUST be hard-refused via release.json OS SHA-256 seal verification.
+    if pack_json.get("sha256").and_then(Json::as_str).is_some() {
+        let pack_path = out.join("base.spak");
+        let orig_pack = std::fs::read(&pack_path).expect("read original base.spak");
+        let mut forged = specula_pack::PackBuilder::new();
+        forged.add_bytes("forged.txt", b"valid crc forged pack".to_vec()).expect("add forged");
+        let (forged_bytes, _) = forged.build_bytes().expect("build forged pack");
+        std::fs::write(&pack_path, &forged_bytes).expect("write forged base.spak");
+        let (bad_code, bad_stderr) = run_standalone_and_assert_zero_tcp(
+            &staged_exe,
+            &out,
+            &["--headless", "--ticks", "5", "--settings", "off"],
+        );
+        assert_ne!(bad_code, 0, "stripped sepulcra.exe MUST refuse forged valid-CRC base.spak");
+        assert!(
+            bad_stderr.contains("seal mismatch"),
+            "expected pack seal mismatch error on sepulcra.exe, got:\n{bad_stderr}"
+        );
+        std::fs::write(&pack_path, &orig_pack).expect("restore valid base.spak");
+    }
+
     let saves = tmp.path().join("saves");
     let cache = tmp.path().join("cache");
     let crash = tmp.path().join("crash");
@@ -545,6 +568,12 @@ fn export_and_launch_shell_project_with_module_and_refuse_tampered_module() {
         "shell export failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&exp_res.stdout),
         String::from_utf8_lossy(&exp_res.stderr)
+    );
+    // Adversarial R1-2 proof: module build during `specula export` MUST happen in the per-user
+    // operator build folder, NEVER inside `<project>/target` or `<project>/modules/.../target`.
+    assert!(
+        !proj_dir.join("target").exists() && !proj_dir.join("modules/probe/target").exists(),
+        "specula export must build modules outside the project folder"
     );
 
     assert_hygiene_clean(&out);

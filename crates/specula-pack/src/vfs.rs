@@ -8,7 +8,7 @@
 
 use crate::error::PackError;
 use crate::format::EntryOp;
-use crate::path::{validate_asset_path, validate_prefix, walk_shippable_files};
+use crate::path::{is_reparse_or_symlink, validate_asset_path, validate_prefix, walk_shippable_files};
 use crate::reader::PackReader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -91,22 +91,23 @@ impl LooseDir {
     fn resolve_file(&self, path: &str) -> Result<Option<PathBuf>, PackError> {
         validate_asset_path(path)?;
         let mut candidate = self.root.clone();
-        for seg in path.split('/') {
+        let segments: Vec<&str> = path.split('/').collect();
+        for (idx, seg) in segments.iter().enumerate() {
             candidate.push(seg);
-        }
-        let meta = match fs::symlink_metadata(&candidate) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(PackError::io(Some(&candidate), e)),
-        };
-        if meta.file_type().is_symlink() {
-            return Err(PackError::InvalidPath {
-                path: path.to_owned(),
-                reason: "symlinks are not permitted inside LooseDir".into(),
-            });
-        }
-        if !meta.is_file() {
-            return Ok(None);
+            let meta = match fs::symlink_metadata(&candidate) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(PackError::io(Some(&candidate), e)),
+            };
+            if is_reparse_or_symlink(&meta) {
+                return Err(PackError::InvalidPath {
+                    path: path.to_owned(),
+                    reason: "symlinks and reparse points are not permitted inside LooseDir".into(),
+                });
+            }
+            if idx + 1 == segments.len() && !meta.is_file() {
+                return Ok(None);
+            }
         }
         let canonical = fs::canonicalize(&candidate).map_err(|e| PackError::io(Some(&candidate), e))?;
         if !canonical.starts_with(&self.root) {

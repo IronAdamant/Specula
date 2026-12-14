@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const FORMAT: &str = "specula.crash.v1";
 
 /// Valid crash reasons emitted by the engine.
-const KNOWN_REASONS: [&str; 4] = ["panic", "caught_panic", "gpu_device_lost", "module_fault"];
+const KNOWN_REASONS: [&str; 5] = ["panic", "caught_panic", "gpu_device_lost", "module_fault", "engine_error"];
 
 /// Maximum recent trace events included in the triage summary.
 const SUMMARY_EVENTS: usize = 10;
@@ -417,7 +417,7 @@ fn classify_subsystem(report: &Json, reason: &str, message: &str, location: Opti
     if contains_any(&msg_lc, &["wasapi", "audio device", "audio_service", "mixer", "bus gain", "voice pack"]) {
         bump("audio", 4, "message mentions audio/mixer state".into());
     }
-    if contains_any(&msg_lc, &["specpak", ".pak", "pack digest", "pack manifest", "asset pack", "mount pack"]) {
+    if contains_any(&msg_lc, &[".spak", "pack seal", "specpak", ".pak", "pack digest", "pack manifest", "asset pack", "mount pack"]) {
         bump("pack", 4, "message mentions asset pack loading/verification".into());
     }
 
@@ -516,7 +516,7 @@ fn recommend_actions(subsystem: &str, reason: &str, heap: &Json, host_paths_clea
             actions.push("Inspect audio device/mixer events and reproduce with --audio null to isolate backend vs mixer issues.".into());
         }
         "pack" => {
-            actions.push("Verify build.pack_digests against exported .specpak files and re-run pack integrity verification.".into());
+            actions.push("Verify build.pack_digests against exported .spak files and re-run pack integrity verification.".into());
         }
         _ => {
             actions.push("Inspect location, thread, and the last 10 trace events to isolate the failing engine invariant.".into());
@@ -558,7 +558,7 @@ pub fn find_leaked_host_path(text: &str) -> Option<&'static str> {
         if is_sep(bytes[i]) && (word_at(bytes, i + 1, "home") || word_at(bytes, i + 1, "users")) {
             let word_len = if word_at(bytes, i + 1, "home") { 4 } else { 5 };
             if let Some(k) = skip_seps(bytes, i + 1 + word_len) {
-                if k < n && bytes[k].is_ascii_alphanumeric() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+                if k < n && (bytes[k].is_ascii_alphanumeric() || matches!(bytes[k], b'_' | b'-' | b'.')) && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
                     return Some("unix_user_path");
                 }
             }

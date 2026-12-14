@@ -810,6 +810,8 @@ pub struct StandaloneOptions {
     pub preloaded_modules: Vec<(logic::ModuleCode, PathBuf)>,
     /// Optional Steam AppID for `SteamAPI_RestartAppIfNecessary` when compiled with `steam`.
     pub steam_app_id: Option<u32>,
+    /// Verified pack digests (populated by `specula-player` or auto-discovery) for crash reports.
+    pub pack_digests: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for StandaloneOptions {
@@ -835,6 +837,7 @@ impl Default for StandaloneOptions {
             game_args: Vec::new(),
             preloaded_modules: Vec::new(),
             steam_app_id: None,
+            pack_digests: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -999,16 +1002,26 @@ pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Resul
     profile::set_enabled(perf_cfg.profiler);
     let cache_dir = opts.cache.clone().unwrap_or_else(|| cwd.join(".specula-cache"));
 
-    // Resolve read-only `.spak` AssetSource (explicit source -> explicit --pack -> auto-discover beside exe).
+    // Resolve read-only `.spak` AssetSource (explicit source -> explicit --pack -> auto-discover
+    // beside exe, enforcing `release.json` OS SHA-256 pack seals whenever `release.json` exists).
+    let mut pack_digests = opts.pack_digests;
     let asset_source: Option<Arc<dyn pack_source::AssetSource>> = match opts.asset_source {
         Some(src) => Some(src),
         None if !opts.packs.is_empty() => Some(pack_source::mount_packs(&opts.packs)?),
         None => {
-            let discovered = pack_source::discover_packs_beside_exe();
-            if discovered.is_empty() {
-                None
+            if let Some(dir) = &exe_dir {
+                let discovered = pack_source::discover_pack_paths(dir);
+                if discovered.is_empty() {
+                    None
+                } else {
+                    let seals = pack_source::read_release_seals(dir)?;
+                    let (stack, verified_digests) =
+                        pack_source::open_pack_stack_verified_in(Some(dir), &discovered, &seals)?;
+                    pack_digests.extend(verified_digests);
+                    Some(Arc::new(stack) as Arc<dyn pack_source::AssetSource>)
+                }
             } else {
-                Some(pack_source::mount_packs(&discovered)?)
+                None
             }
         }
     };
@@ -1049,6 +1062,7 @@ pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Resul
         build: crash::BuildInfo {
             game: Some(game.name().to_owned()),
             stripped_runtime: !cfg!(feature = "agent"),
+            pack_digests,
             ..crash::BuildInfo::default()
         },
         hardware: crash::HardwareInfo {
@@ -1134,7 +1148,7 @@ pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Resul
             trace_engine::device_lost("present", e);
             trace_sink::report_gpu_device_lost("present", e);
         } else {
-            trace_sink::write_crash("engine_error", e, None, Json::Null);
+            trace_sink::write_crash(crash::REASON_ENGINE_ERROR, e, None, Json::Null);
         }
     }
 
@@ -1716,7 +1730,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         if e.contains("DEVICE_LOST") {
             trace_engine::device_lost("present", e);
         } else {
-            trace_sink::write_crash("engine_error", e, None, Json::Null);
+            trace_sink::write_crash(crash::REASON_ENGINE_ERROR, e, None, Json::Null);
         }
     }
     // A mount in progress stops first: its worker stops reading, so the drain does not wait out

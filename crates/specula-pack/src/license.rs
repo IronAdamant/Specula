@@ -205,13 +205,12 @@ impl LicenseAudit {
     }
 }
 
-/// Audit every shippable file under `assets_root` against `manifest` without failing on issues.
-pub fn audit_licenses(assets_root: &Path, manifest: &LicenseManifest) -> Result<LicenseAudit, PackError> {
+/// Validate all manifest rules (SPDX, author/source, duplicate matchers) without walking a directory.
+pub fn audit_manifest_rules(manifest: &LicenseManifest) -> LicenseAudit {
     let mut invalid = Vec::new();
     if let Some(def) = &manifest.default {
         validate_info("default", def, &mut invalid);
     }
-
     let mut seen_matchers = BTreeSet::new();
     for entry in &manifest.entries {
         if !seen_matchers.insert(entry.matcher.clone()) {
@@ -223,6 +222,18 @@ pub fn audit_licenses(assets_root: &Path, manifest: &LicenseManifest) -> Result<
         }
         validate_info(entry.matcher.as_str(), &entry.info, &mut invalid);
     }
+    LicenseAudit {
+        total_files: 0,
+        covered: Vec::new(),
+        missing: Vec::new(),
+        invalid,
+    }
+}
+
+/// Audit every shippable file under `assets_root` against `manifest` without failing on issues.
+pub fn audit_licenses(assets_root: &Path, manifest: &LicenseManifest) -> Result<LicenseAudit, PackError> {
+    let base = audit_manifest_rules(manifest);
+    let invalid = base.invalid;
 
     let files = walk_shippable_files(assets_root)?;
     let total_files = files.len();

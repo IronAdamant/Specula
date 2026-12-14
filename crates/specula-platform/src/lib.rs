@@ -58,6 +58,7 @@ impl WindowMode {
 }
 
 /// Platform-independent outer window rectangle in desktop virtual pixels (origin top-left).
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WindowRect {
     pub x: i32,
@@ -66,6 +67,7 @@ pub(crate) struct WindowRect {
     pub height: i32,
 }
 
+#[cfg(any(windows, test))]
 impl WindowRect {
     /// Builds a positive-sized rectangle from `(left, top, right, bottom)` bounds.
     pub(crate) fn from_bounds(left: i32, top: i32, right: i32, bottom: i32) -> WindowRect {

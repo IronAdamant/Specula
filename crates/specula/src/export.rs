@@ -16,7 +16,7 @@ use specula_core::Json;
 use specula_logic::build::{BuildRequest, BuildService};
 use specula_ludus::GameFile;
 use specula_pack::{
-    audit_licenses, diff_to_delta_bytes, render_notices, seal_bytes, verify_licenses,
+    audit_manifest_rules, diff_to_delta_bytes, render_notices, seal_bytes, verify_licenses,
     walk_shippable_files, DeltaStats, EntryOp, LicenseAudit, LicenseManifest, PackBuilder,
     PackError, PackReader, PackStats, SealStatus,
 };
@@ -194,12 +194,8 @@ fn verify_project_licenses(plan: &ProjectPlan) -> Result<(LicenseManifest, Licen
             Err(e) => Err(refusal("license_error", e.to_string())),
         }
     } else {
-        // Shell project with game.json only (no assets/ folder): still validate every manifest rule.
-        let empty = std::env::temp_dir().join(format!("specula-export-empty-{}", std::process::id()));
-        let _ = disk::book().make_dir(Category::Cache, &empty, Need::Essential);
-        let audit = audit_licenses(&empty, &manifest)
-            .map_err(|e| refusal("license_error", e.to_string()))?;
-        let _ = disk::remove_empty_dir_inside(&std::env::temp_dir(), &empty);
+        // Shell project with game.json only (no assets/ folder): validate every manifest rule in memory.
+        let audit = audit_manifest_rules(&manifest);
         if audit.is_clean() {
             Ok((manifest, audit))
         } else {
@@ -525,6 +521,9 @@ fn stage_modules(plan: &ProjectPlan, args: &ExportArgs, out_dir: &Path) -> Resul
                     roots.push(ws);
                 }
             }
+            // Always build modules outside the project folder in the per-user operator build cache
+            // (ROADMAP: every module build outside the project's folder; ignores forged target/ artifacts).
+            let target_dir = crate::logic::tools::export_module_target(&mod_dir);
             let req = BuildRequest {
                 dir: mod_dir.clone(),
                 release: true,
@@ -532,7 +531,7 @@ fn stage_modules(plan: &ProjectPlan, args: &ExportArgs, out_dir: &Path) -> Resul
                 fix: false,
                 timeout: Duration::from_secs(600),
                 roots,
-                target_dir: None,
+                target_dir: Some(target_dir),
             };
             let report = build_svc.build(req);
             if !report.ok {
