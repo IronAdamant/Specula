@@ -829,6 +829,9 @@ pub fn build_expecting(to_engine: &Sender<Request>, session: &SessionInfo, args:
 }
 
 fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &SessionInfo, args: &Json, expect: Option<&crate::approved::Approved>) -> ToolOutput {
+    if let Err(e) = crate::authority::require_capability(session.auth.capabilities.native, "native", "logic_build") {
+        return ToolOutput::error(e.to_json().to_string());
+    }
     let t0 = Instant::now();
     let root_dir = specula_logic::fix::canonical(root_dir);
     // (request, reload, detailed, seed, approve, the build went to the engine's short folder)
@@ -1186,6 +1189,9 @@ fn load_library(to_engine: &Sender<Request>, session: &SessionInfo, library: Pat
 
 /// `logic_reload`, on the calling connection's thread (see the module docs).
 pub fn reload(to_engine: &Sender<Request>, session: &SessionInfo, args: &Json) -> ToolOutput {
+    if let Err(e) = crate::authority::require_capability(session.auth.capabilities.native, "native", "logic_reload") {
+        return ToolOutput::error(e.to_json().to_string());
+    }
     // (module, library, seed)
     type Parsed = (Option<String>, Option<PathBuf>, Option<u64>);
     let parsed = (|| -> Result<Parsed, String> {

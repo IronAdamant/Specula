@@ -259,6 +259,10 @@ pub const NOT_IN_A_KIT: &[(&str, &str)] = &[
     ("editor_state", "the human's editor at the window, not an agent's job"),
     ("editor_input", "the human's editor at the window: the owner's alone"),
     ("security_allow_lead", "the owner's alone"),
+    ("security_kill_remote", "operator remote kill switch: the owner's alone"),
+    ("artifact_read", "remote opaque capture/export handle reader, activated only by remote sessions"),
+    ("mod_list", "opt-in mod diagnostics, activated only on mod-enabled projects"),
+    ("mod_conflicts", "opt-in mod conflict diagnostics, activated only on mod-enabled projects"),
 ];
 
 /// The tags, with what each means. A tool has exactly one of the first seven (from the authority

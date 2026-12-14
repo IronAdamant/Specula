@@ -80,11 +80,18 @@ impl Bucket {
 
     fn check(&mut self, cost: f64, now_s: f64) -> Result<(), f64> {
         self.refill(now_s);
-        let needed = cost.min(self.capacity);
-        if self.tokens >= needed {
+        if cost > self.capacity {
+            let wait = if self.rate_per_sec > 0.0 {
+                ((cost - self.tokens.max(0.0)) / self.rate_per_sec).max(0.01)
+            } else {
+                60.0
+            };
+            return Err(wait);
+        }
+        if self.tokens >= cost {
             Ok(())
         } else if self.rate_per_sec > 0.0 {
-            Err(((needed - self.tokens) / self.rate_per_sec).max(0.01))
+            Err(((cost - self.tokens) / self.rate_per_sec).max(0.01))
         } else {
             Err(60.0)
         }
@@ -93,6 +100,11 @@ impl Bucket {
     fn take(&mut self, cost: f64, now_s: f64) {
         self.refill(now_s);
         self.tokens = (self.tokens - cost).max(0.0);
+    }
+
+    fn take_debt(&mut self, cost: f64, now_s: f64) {
+        self.refill(now_s);
+        self.tokens = (self.tokens - cost).max(-self.capacity);
     }
 }
 
@@ -356,8 +368,24 @@ impl RateLimiter {
         let mut inner = self.lock();
         if let Some(entry) = inner.identities.get_mut(identity) {
             entry.sync_limits(limits, now_s);
-            entry.bytes.take(bytes as f64, now_s);
+            entry.bytes.take_debt(bytes as f64, now_s);
         }
+    }
+
+    /// Records post-call disk/artifact bytes written by `identity` against `limits.disk_quota_mb`.
+    pub fn record_disk_bytes(&self, identity: &str, limits: &RateLimits, bytes: u64) {
+        if limits.disk_quota_mb == 0 || bytes == 0 {
+            return;
+        }
+        let now_s = self.now_s();
+        let mut inner = self.lock();
+        inner.evict_if_full(identity);
+        let entry = inner
+            .identities
+            .entry(identity.to_owned())
+            .or_insert_with(|| Entry::new(limits, now_s));
+        entry.last_seen_s = now_s;
+        entry.disk_bytes_used = entry.disk_bytes_used.saturating_add(bytes);
     }
 
     /// Checks and records cumulative disk/artifact bytes written by `identity` against
@@ -406,12 +434,49 @@ impl RateLimiter {
     }
 }
 
+/// Minimum bytes charged per disk-writing tool call so small commands (e.g. `world_save {}`)
+/// still count honestly against `disk_quota_mb`.
+pub const MIN_DISK_WRITE_CHARGE: u64 = 4096;
+
 /// Whether `tool` counts as a GPU/image capture for `captures_per_min`.
 pub fn is_capture_tool(tool: &str) -> bool {
     tool.starts_with("sight_")
         || matches!(
             tool,
-            "window_view" | "studio_sheet" | "studio_compare" | "review_capture" | "anim_filmstrip" | "vfx_preview"
+            "window_view"
+                | "studio_stage"
+                | "studio_sheet"
+                | "studio_lineup"
+                | "studio_compare"
+                | "studio_check"
+                | "review_capture"
+                | "anim_filmstrip"
+                | "vfx_preview"
+                | "ui_frame"
+                | "timeline_preview"
+                | "sprite_bake"
+                | "perf_light"
+                | "gallery_create"
+                | "gallery_round"
+                | "gi_bake"
+        )
+}
+
+/// Whether `tool` writes persistent/capture/export files on disk for `disk_quota_mb`.
+pub fn is_disk_write_tool(tool: &str) -> bool {
+    tool.starts_with("procgen_")
+        || matches!(
+            tool,
+            "world_save"
+                | "save_write"
+                | "project_write"
+                | "project_patch"
+                | "project_upload"
+                | "model_export"
+                | "perf_capture"
+                | "desync_trace"
+                | "lex_export"
+                | "sprite_bake"
         )
 }
 
@@ -496,5 +561,92 @@ mod tests {
             drop(g);
         }
         assert_eq!(rl.tracked_identities(), MAX_IDENTITIES);
+    }
+
+    #[test]
+    fn bytes_per_min_rejects_oversized_request_and_tracks_response_debt() {
+        let rl = RateLimiter::new();
+        let limits = RateLimits { bytes_per_min: 1000, ..Default::default() };
+
+        // A single request larger than the entire per-minute quota is immediately refused.
+        let err = rl
+            .acquire_at(
+                "tok-big",
+                &limits,
+                CallCost { request_bytes: 1500, is_capture: false, is_write: false },
+                0.0,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.limit, "bytes_per_min");
+
+        // An oversized response pushes the bucket into negative debt (capped at -capacity),
+        // pausing subsequent calls proportionally until the debt refills.
+        let g = rl
+            .acquire_at(
+                "tok-debt",
+                &limits,
+                CallCost { request_bytes: 100, is_capture: false, is_write: false },
+                0.0,
+            )
+            .unwrap();
+        drop(g);
+        // Remaining = 900; response of 1900 pushes tokens to -1000 (-capacity).
+        rl.record_response_bytes_at("tok-debt", &limits, 1900, 0.0);
+        // After 30 seconds (half a minute = 500 bytes refilled), tokens = -500 -> still refused!
+        let err = rl
+            .acquire_at(
+                "tok-debt",
+                &limits,
+                CallCost { request_bytes: 10, is_capture: false, is_write: false },
+                30.0,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(err.limit, "bytes_per_min");
+        assert!(err.retry_after_s >= 30.0, "retry_after_s={}", err.retry_after_s);
+        // After 61 seconds (1016.67 bytes refilled -> tokens = +16.67), a 10-byte call succeeds.
+        let g2 = rl
+            .acquire_at(
+                "tok-debt",
+                &limits,
+                CallCost { request_bytes: 10, is_capture: false, is_write: false },
+                61.0,
+            )
+            .unwrap();
+        drop(g2);
+    }
+
+    #[test]
+    fn expanded_capture_and_disk_write_tool_classification() {
+        for cap in [
+            "ui_frame",
+            "timeline_preview",
+            "sprite_bake",
+            "perf_light",
+            "studio_stage",
+            "studio_lineup",
+            "studio_check",
+            "gallery_create",
+            "gallery_round",
+            "gi_bake",
+        ] {
+            assert!(is_capture_tool(cap), "{cap} must count as a capture tool");
+        }
+        for dw in [
+            "world_save",
+            "save_write",
+            "project_write",
+            "project_upload",
+            "model_export",
+            "perf_capture",
+            "desync_trace",
+            "lex_export",
+            "sprite_bake",
+            "procgen_texture",
+            "procgen_terrain",
+        ] {
+            assert!(is_disk_write_tool(dw), "{dw} must count as a disk write tool");
+        }
     }
 }

@@ -597,6 +597,21 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
         Some(Json::Str(s)) if s == "check" => Some(true),
         Some(_) => return Err("'build' must be true (build and reload the module) or \"check\" (cargo check only)".into()),
     };
+    if build.is_some() {
+        if let Err(e) = crate::authority::require_capability(session.auth.capabilities.native, "native", "logic_build") {
+            return Ok(ToolOutput::error(e.to_json().to_string()));
+        }
+        if !tools.scopes().allowed_with_auth(session, "logic_build") {
+            return Ok(ToolOutput::error(
+                Json::obj([
+                    ("error", Json::from("not_in_scope")),
+                    ("message", Json::from("token tool cap forbids calling 'logic_build'")),
+                    ("tool", Json::from("logic_build")),
+                ])
+                .to_string(),
+            ));
+        }
+    }
     let new_text: Option<String> = match tool {
         "project_write" => Some(string_arg(args, "text")?.ok_or("'text' is required: the file's whole new text")?.to_owned()),
         _ => None,
@@ -747,7 +762,23 @@ fn edit_tool(tools: &Tools, session: &SessionInfo, args: &Json, tool: &'static s
                     if let Some(dir) = &snap.module_dir {
                         let rel = dir.strip_prefix(std::env::current_dir().map(|d| specula_logic::fix::canonical(&d)).unwrap_or_default()).unwrap_or(dir);
                         let a = Json::obj([("path", Json::from(rel.to_string_lossy().replace('\\', "/"))), ("check", Json::Bool(check)), ("reload", Json::Bool(!check))]);
-                        let report = crate::logic::tools::build(tools.engine(), session, &a);
+                        let report = if let Err(e) = crate::authority::require_capability(session.auth.capabilities.native, "native", "logic_build") {
+                            ToolOutput::error(e.to_json().to_string())
+                        } else if !tools.scopes().allowed_with_auth(session, "logic_build") {
+                            ToolOutput::error(
+                                Json::obj([
+                                    ("error", Json::from("not_in_scope")),
+                                    ("message", Json::from("token tool cap forbids calling 'logic_build'")),
+                                    ("tool", Json::from("logic_build")),
+                                ])
+                                .to_string(),
+                            )
+                        } else {
+                            match tools.acquire_subcall_rate_limit(session, "logic_build", &a) {
+                                Ok(_rl_guard) => crate::logic::tools::build(tools.engine(), session, &a),
+                                Err(rl_err) => rl_err,
+                            }
+                        };
                         let text = report.content.iter().find_map(|c| match c {
                             specula_protocol::Content::Text(t) => Some(t.clone()),
                             _ => None,

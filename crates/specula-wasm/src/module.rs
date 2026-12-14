@@ -232,6 +232,7 @@ pub struct DataSegment {
 pub enum ElemMode {
     Active { table_index: u32, offset: InitExpr },
     Passive,
+    Declarative,
 }
 
 /// Function table element segment.

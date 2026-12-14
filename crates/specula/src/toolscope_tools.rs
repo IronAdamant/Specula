@@ -177,6 +177,7 @@ fn selection_and_reach(scopes: &Scopes, args: &Json) -> Result<Option<(ToolSet, 
 /// Every tool call comes through here (see the module docs).
 pub(crate) fn call(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> ToolOutput {
     let scopes = tools.scopes();
+    scopes.sync_token_cap(&session.id, session.auth.allowed_tools.as_deref());
     // Every argument within its schema's limits before any parser sees it (tools_invoke's inner
     // call comes back through here; see `bounds`).
     if let Some(i) = scopes.catalog.index(name) {
@@ -451,6 +452,7 @@ fn change_json(scopes: &Scopes, ch: &Change) -> Json {
 }
 
 fn activate(scopes: &Scopes, session: &SessionInfo, args: &Json) -> ToolOutput {
+    scopes.sync_token_cap(&session.id, session.auth.allowed_tools.as_deref());
     if let Err(m) = check_keys(args, "tools_activate", &[&["tools", "role", "schemas"]]) {
         return bad(m);
     }
@@ -558,6 +560,15 @@ fn request(tools: &Tools, session: &SessionInfo, args: &Json) -> ToolOutput {
         (Err(m), _) | (_, Err(m)) => return bad(m),
     };
     let scopes = tools.scopes();
+    if session.auth.allowed_tools.is_some() && !scopes.allowed_with_auth(session, "task_post") {
+        return fail(
+            &ScopeError::new(
+                "not_in_scope",
+                "tools_request posts to the board (task_post), which is outside this token's allowed_tools cap",
+            )
+            .with("tool", "tools_request"),
+        );
+    }
     let c = &scopes.catalog;
     let full: Vec<usize> = c.search(&need, true).into_iter().take(MAX_CLOSEST).collect();
     let closest: Vec<usize> = if full.is_empty() { c.search(&need, false).into_iter().take(MAX_CLOSEST).collect() } else { Vec::new() };

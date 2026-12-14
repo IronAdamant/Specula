@@ -252,6 +252,7 @@ mod windows {
     const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
     const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 
@@ -264,9 +265,11 @@ mod windows {
     const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
     const DISABLE_MAX_PRIVILEGE: u32 = 0x0000_0001;
     const TOKEN_INTEGRITY_LEVEL: u32 = 25;
-    const TOKEN_MANDATORY_POLICY: u32 = 26;
+    const TOKEN_MANDATORY_POLICY: u32 = 27;
     const TOKEN_MANDATORY_POLICY_NO_WRITE_UP: u32 = 0x0000_0001;
     const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+    const SECURITY_MANDATORY_LOW_RID: u32 = 0x0000_1000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
 
     const WAIT_OBJECT_0: u32 = 0;
     const INFINITE: u32 = 0xFFFF_FFFF;
@@ -358,7 +361,10 @@ mod windows {
     ) -> i32;
     type ConvertStringSidToSidW = unsafe extern "system" fn(*const u16, *mut *mut c_void) -> i32;
     type GetLengthSid = unsafe extern "system" fn(*mut c_void) -> u32;
+    type GetSidSubAuthorityCount = unsafe extern "system" fn(*mut c_void) -> *mut u8;
+    type GetSidSubAuthority = unsafe extern "system" fn(*mut c_void, u32) -> *mut u32;
     type FreeSid = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
+    type GetTokenInformation = unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32, *mut u32) -> i32;
     type SetTokenInformation = unsafe extern "system" fn(*mut c_void, u32, *const c_void, u32) -> i32;
     type CreateProcessAsUserW = unsafe extern "system" fn(
         *mut c_void,
@@ -391,7 +397,10 @@ mod windows {
         create_restricted_token: CreateRestrictedToken,
         convert_string_sid: ConvertStringSidToSidW,
         get_length_sid: GetLengthSid,
+        get_sid_sub_authority_count: GetSidSubAuthorityCount,
+        get_sid_sub_authority: GetSidSubAuthority,
         free_sid: FreeSid,
+        get_token_info: GetTokenInformation,
         set_token_info: SetTokenInformation,
         create_process_as_user: CreateProcessAsUserW,
         create_ac_profile: Option<CreateAppContainerProfile>,
@@ -434,7 +443,10 @@ mod windows {
                 create_restricted_token: sym(&advapi32, "CreateRestrictedToken")?,
                 convert_string_sid: sym(&advapi32, "ConvertStringSidToSidW")?,
                 get_length_sid: sym(&advapi32, "GetLengthSid")?,
+                get_sid_sub_authority_count: sym(&advapi32, "GetSidSubAuthorityCount")?,
+                get_sid_sub_authority: sym(&advapi32, "GetSidSubAuthority")?,
                 free_sid: sym(&advapi32, "FreeSid")?,
+                get_token_info: sym(&advapi32, "GetTokenInformation")?,
                 set_token_info: sym(&advapi32, "SetTokenInformation")?,
                 create_process_as_user: sym(&advapi32, "CreateProcessAsUserW")?,
                 create_ac_profile,
@@ -556,6 +568,96 @@ mod windows {
         wide(&s)
     }
 
+    /// Builds a minimal UTF-16 double-NUL-terminated environment block containing only
+    /// `SystemRoot` and `WINDIR` so parent process secrets never leak into sandboxed children.
+    fn build_minimal_env_block() -> Vec<u16> {
+        let sys_root = std::env::var("SystemRoot")
+            .ok()
+            .filter(|v| !v.is_empty() && !v.contains('\0'))
+            .unwrap_or_else(|| "C:\\Windows".to_owned());
+        let mut block = Vec::new();
+        for key in ["SystemRoot", "WINDIR"] {
+            block.extend(format!("{key}={sys_root}").encode_utf16());
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    /// Queries the integrity RID of `token` (e.g. `0x1000` Low, `0x2000` Medium, `0x3000` High).
+    fn token_integrity_rid(a: &SandboxApi, token: *mut c_void) -> Result<u32, SandboxError> {
+        let mut needed: u32 = 0;
+        // SAFETY: two-pass `GetTokenInformation(TokenIntegrityLevel)` size query.
+        unsafe {
+            (a.get_token_info)(token, TOKEN_INTEGRITY_LEVEL, std::ptr::null_mut(), 0, &mut needed);
+        }
+        if (needed as usize) < size_of::<TokenMandatoryLabel>() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "GetTokenInformation(TokenIntegrityLevel) size query failed".into(),
+                os_code: Some(last_err()),
+            });
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+        let buf_len = (buf.len() * size_of::<u64>()) as u32;
+        let mut returned: u32 = 0;
+        // SAFETY: `buf` is 8-byte aligned and holds at least `needed` writable bytes.
+        let ok = unsafe {
+            (a.get_token_info)(
+                token,
+                TOKEN_INTEGRITY_LEVEL,
+                buf.as_mut_ptr().cast(),
+                buf_len,
+                &mut returned,
+            )
+        };
+        if ok == 0 || (returned as usize) < size_of::<TokenMandatoryLabel>() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "GetTokenInformation(TokenIntegrityLevel) failed".into(),
+                os_code: Some(last_err()),
+            });
+        }
+        // SAFETY: `buf` was populated with a valid `TOKEN_MANDATORY_LABEL` starting at offset 0.
+        let sid = unsafe { (*buf.as_ptr().cast::<TokenMandatoryLabel>()).label.sid };
+        if sid.is_null() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "TokenIntegrityLevel returned a null SID".into(),
+                os_code: None,
+            });
+        }
+        // SAFETY: `sid` points into `buf` and is a valid integrity SID returned by `GetTokenInformation`.
+        let count_ptr = unsafe { (a.get_sid_sub_authority_count)(sid) };
+        if count_ptr.is_null() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "GetSidSubAuthorityCount returned null".into(),
+                os_code: None,
+            });
+        }
+        // SAFETY: `count_ptr` is non-null and points to the SID's sub-authority count byte.
+        let count = unsafe { *count_ptr };
+        if count == 0 {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "integrity SID has zero sub-authorities".into(),
+                os_code: None,
+            });
+        }
+        // SAFETY: `count - 1` is a valid sub-authority index for `sid`.
+        let rid_ptr = unsafe { (a.get_sid_sub_authority)(sid, u32::from(count - 1)) };
+        if rid_ptr.is_null() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "GetSidSubAuthority returned null".into(),
+                os_code: None,
+            });
+        }
+        // SAFETY: `rid_ptr` is non-null and points to the integrity RID `DWORD`.
+        Ok(unsafe { *rid_ptr })
+    }
+
     struct AttrList {
         buf: Vec<u64>,
     }
@@ -673,6 +775,7 @@ mod windows {
         a: &'static SandboxApi,
         exe_w: &[u16],
         cmdline_base: &[u16],
+        env_block: &[u16],
         cwd_ptr: *const u16,
         child_handles: &mut [*mut c_void; 3],
         profile_name: &str,
@@ -723,10 +826,10 @@ mod windows {
         };
         let mut cmdline = cmdline_base.to_vec();
         let mut pi = ProcessInformation::default();
-        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+        let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
 
-        // SAFETY: all pointers (`exe_w`, `cmdline`, `cwd_ptr`, `si`, `attrs`, `sec_caps`,
-        // `child_handles`) stay valid across `CreateProcessW`.
+        // SAFETY: all pointers (`exe_w`, `cmdline`, `env_block`, `cwd_ptr`, `si`, `attrs`,
+        // `sec_caps`, `child_handles`) stay valid across `CreateProcessW`.
         let ok = unsafe {
             kernel32::CreateProcessW(
                 exe_w.as_ptr(),
@@ -735,7 +838,7 @@ mod windows {
                 std::ptr::null(),
                 1,
                 flags,
-                std::ptr::null(),
+                env_block.as_ptr().cast(),
                 cwd_ptr,
                 (&mut si as *mut StartupInfoExW).cast(),
                 &mut pi,
@@ -755,6 +858,7 @@ mod windows {
         a: &SandboxApi,
         exe_w: &[u16],
         cmdline_base: &[u16],
+        env_block: &[u16],
         cwd_ptr: *const u16,
         child_handles: &mut [*mut c_void; 3],
     ) -> Result<ProcessInformation, SandboxError> {
@@ -801,44 +905,130 @@ mod windows {
         }
         let restricted = OwnedHandle(restricted);
 
-        // Lower token integrity level to Low (`S-1-16-4096`). If the current process is already
-        // at or below Low Integrity (e.g., nested inside an AppContainer), lowering is a no-op or
-        // returns ERROR_INVALID_PARAMETER — we still apply it unconditionally first.
+        // Lower token integrity level to Low (`S-1-16-4096`) and fail closed on any error.
+        // The only tolerated failure is `ERROR_INVALID_PARAMETER` when the parent process token
+        // is ALREADY at or below Low Integrity (e.g. nested inside an existing sandbox).
         let low_sid_w = wide("S-1-16-4096");
         let mut low_sid: *mut c_void = std::ptr::null_mut();
         // SAFETY: `low_sid_w` is NUL-terminated UTF-16; returned SID is freed with `LocalFree`.
-        if unsafe { (a.convert_string_sid)(low_sid_w.as_ptr(), &mut low_sid) } != 0 && !low_sid.is_null() {
-            // SAFETY: `low_sid` is a valid SID allocated by `ConvertStringSidToSidW`.
-            let sid_len = unsafe { (a.get_length_sid)(low_sid) };
-            let tml = TokenMandatoryLabel {
-                label: SidAndAttributes {
-                    sid: low_sid,
-                    attributes: SE_GROUP_INTEGRITY,
+        if unsafe { (a.convert_string_sid)(low_sid_w.as_ptr(), &mut low_sid) } == 0 || low_sid.is_null() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "ConvertStringSidToSidW(S-1-16-4096) failed".into(),
+                os_code: Some(last_err()),
+            });
+        }
+        struct LocalMemGuard(*mut c_void);
+        impl Drop for LocalMemGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `self.0` was allocated by `ConvertStringSidToSidW` via `LocalAlloc`.
+                    unsafe { kernel32::LocalFree(self.0) };
+                }
+            }
+        }
+        let _low_sid_guard = LocalMemGuard(low_sid);
+
+        // SAFETY: `low_sid` is a valid SID allocated by `ConvertStringSidToSidW`.
+        let sid_len = unsafe { (a.get_length_sid)(low_sid) };
+        if sid_len == 0 {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: "GetLengthSid(S-1-16-4096) returned 0".into(),
+                os_code: Some(last_err()),
+            });
+        }
+        let hdr_len = size_of::<TokenMandatoryLabel>();
+        let total_len = hdr_len.checked_add(sid_len as usize).ok_or_else(|| SandboxError {
+            code: "token_failed",
+            message: "Low Integrity TOKEN_MANDATORY_LABEL buffer size overflow".into(),
+            os_code: None,
+        })?;
+        let total_len_u32 = u32::try_from(total_len).map_err(|_| SandboxError {
+            code: "token_failed",
+            message: "Low Integrity TOKEN_MANDATORY_LABEL exceeds u32 length".into(),
+            os_code: None,
+        })?;
+        // Single 8-byte-aligned contiguous buffer holding `TokenMandatoryLabel` followed
+        // immediately inline by the copied SID bytes (as required by `SetTokenInformation`).
+        let mut tml_buf = vec![0u64; total_len.div_ceil(size_of::<u64>())];
+        let base_ptr: *mut u8 = tml_buf.as_mut_ptr().cast();
+        // SAFETY: `tml_buf` is 8-byte aligned with at least `hdr_len + sid_len` writable bytes;
+        // `low_sid` has `sid_len` readable bytes; single-provenance `base_ptr` is used for both
+        // writing the inline SID + header and passing the contiguous buffer to `SetTokenInformation`.
+        let set_il_ok = unsafe {
+            let inline_sid = base_ptr.add(hdr_len);
+            std::ptr::copy_nonoverlapping(low_sid.cast::<u8>(), inline_sid, sid_len as usize);
+            std::ptr::write(
+                base_ptr.cast::<TokenMandatoryLabel>(),
+                TokenMandatoryLabel {
+                    label: SidAndAttributes {
+                        sid: inline_sid.cast(),
+                        attributes: SE_GROUP_INTEGRITY,
+                    },
                 },
-            };
-            // SAFETY: sets `TokenIntegrityLevel` to Low Integrity on our freshly created token.
-            let _ = unsafe {
-                (a.set_token_info)(
-                    restricted.raw(),
-                    TOKEN_INTEGRITY_LEVEL,
-                    (&tml as *const TokenMandatoryLabel).cast(),
-                    (size_of::<TokenMandatoryLabel>() as u32).saturating_add(sid_len),
-                )
-            };
-            // Explicitly enforce NO_WRITE_UP so a parent token with mandatory policy OFF cannot
-            // weaken Low Integrity enforcement on the child.
-            let no_write_up: u32 = TOKEN_MANDATORY_POLICY_NO_WRITE_UP;
-            // SAFETY: `TokenMandatoryPolicy` (26) takes a `TOKEN_MANDATORY_POLICY` (`u32` policy).
-            let _ = unsafe {
-                (a.set_token_info)(
+            );
+            (a.set_token_info)(
+                restricted.raw(),
+                TOKEN_INTEGRITY_LEVEL,
+                base_ptr.cast(),
+                total_len_u32,
+            )
+        };
+        if set_il_ok == 0 {
+            let err = last_err();
+            let parent_already_low = err == ERROR_INVALID_PARAMETER
+                && token_integrity_rid(a, cur_token.raw())
+                    .is_ok_and(|rid| rid <= SECURITY_MANDATORY_LOW_RID);
+            if !parent_already_low {
+                return Err(SandboxError {
+                    code: "token_failed",
+                    message: "SetTokenInformation(TokenIntegrityLevel=Low) failed".into(),
+                    os_code: Some(err),
+                });
+            }
+        }
+        // Explicitly enforce NO_WRITE_UP so a parent token with mandatory policy OFF cannot
+        // weaken Low Integrity enforcement on the child. Setting `TokenMandatoryPolicy` (27)
+        // requires `SeTcbPrivilege` on Windows, so when a non-elevated token returns
+        // `ERROR_PRIVILEGE_NOT_HELD`, query `GetTokenInformation(TokenMandatoryPolicy)` and
+        // fail closed unless `TOKEN_MANDATORY_POLICY_NO_WRITE_UP` is already active on the token.
+        const ERROR_PRIVILEGE_NOT_HELD: u32 = 1314;
+        let no_write_up: u32 = TOKEN_MANDATORY_POLICY_NO_WRITE_UP;
+        // SAFETY: `TokenMandatoryPolicy` (27) takes a `TOKEN_MANDATORY_POLICY` (`u32` policy).
+        let set_pol_ok = unsafe {
+            (a.set_token_info)(
+                restricted.raw(),
+                TOKEN_MANDATORY_POLICY,
+                (&no_write_up as *const u32).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        if set_pol_ok == 0 {
+            let err = last_err();
+            let mut active_policy: u32 = 0;
+            let mut ret_len: u32 = 0;
+            // SAFETY: queries the `TOKEN_MANDATORY_POLICY` (`u32`) enforced on `restricted`.
+            let get_pol_ok = unsafe {
+                (a.get_token_info)(
                     restricted.raw(),
                     TOKEN_MANDATORY_POLICY,
-                    (&no_write_up as *const u32).cast(),
+                    (&mut active_policy as *mut u32).cast(),
                     size_of::<u32>() as u32,
+                    &mut ret_len,
                 )
             };
-            // SAFETY: `low_sid` came from `ConvertStringSidToSidW` (allocated via LocalAlloc).
-            unsafe { kernel32::LocalFree(low_sid) };
+            let policy_already_enforced = err == ERROR_PRIVILEGE_NOT_HELD
+                && get_pol_ok != 0
+                && ret_len as usize >= size_of::<u32>()
+                && (active_policy & TOKEN_MANDATORY_POLICY_NO_WRITE_UP) != 0;
+            if !policy_already_enforced {
+                return Err(SandboxError {
+                    code: "token_failed",
+                    message: "SetTokenInformation(TokenMandatoryPolicy=NO_WRITE_UP) failed and NO_WRITE_UP is not active on token".into(),
+                    os_code: Some(err),
+                });
+            }
         }
 
         let mut attrs = AttrList::new(1)?;
@@ -864,9 +1054,10 @@ mod windows {
         };
         let mut cmdline = cmdline_base.to_vec();
         let mut pi = ProcessInformation::default();
-        let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+        let flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
 
-        // SAFETY: `restricted` is a live primary restricted token; all pointers outlive the call.
+        // SAFETY: `restricted` is a live primary restricted token; all pointers (`exe_w`,
+        // `cmdline`, `env_block`, `cwd_ptr`, `si`, `attrs`, `child_handles`) outlive the call.
         let ok = unsafe {
             (a.create_process_as_user)(
                 restricted.raw(),
@@ -876,7 +1067,7 @@ mod windows {
                 std::ptr::null(),
                 1,
                 flags,
-                std::ptr::null(),
+                env_block.as_ptr().cast(),
                 cwd_ptr,
                 (&mut si as *mut StartupInfoExW).cast(),
                 &mut pi,
@@ -973,18 +1164,28 @@ mod windows {
 
         let exe_w = wide(&exe.display().to_string());
         let cmdline_base = build_cmdline(exe, args);
+        let env_block = build_minimal_env_block();
         let cwd_w = cwd.map(|p| wide(&p.display().to_string()));
         let cwd_ptr = cwd_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
 
         let (pi, isolation) = if cfg.prefer_restricted_token {
-            let pi = spawn_restricted_low_il(a, &exe_w, &cmdline_base, cwd_ptr, &mut child_handles)?;
+            let pi = spawn_restricted_low_il(a, &exe_w, &cmdline_base, &env_block, cwd_ptr, &mut child_handles)?;
             (pi, IsolationLevel::RestrictedLowIl)
         } else {
-            match try_spawn_appcontainer(a, &exe_w, &cmdline_base, cwd_ptr, &mut child_handles, &cfg.profile_name) {
+            match try_spawn_appcontainer(
+                a,
+                &exe_w,
+                &cmdline_base,
+                &env_block,
+                cwd_ptr,
+                &mut child_handles,
+                &cfg.profile_name,
+            ) {
                 Ok(pi) => (pi, IsolationLevel::AppContainer),
                 Err(err) if cfg.require_appcontainer => return Err(err),
                 Err(_) => {
-                    let pi = spawn_restricted_low_il(a, &exe_w, &cmdline_base, cwd_ptr, &mut child_handles)?;
+                    let pi =
+                        spawn_restricted_low_il(a, &exe_w, &cmdline_base, &env_block, cwd_ptr, &mut child_handles)?;
                     (pi, IsolationLevel::RestrictedLowIl)
                 }
             }
@@ -1148,5 +1349,68 @@ mod tests {
         waiter.kill().expect("kill sandboxed job");
         let _ = waiter.wait();
         assert!(!crate::process_is_running(pid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parent_environment_secrets_do_not_leak_to_sandboxed_child() {
+        const SECRET_KEY: &str = "SPECULA_SANDBOX_SECRET_TEST";
+        const SECRET_VAL: &str = "should_not_leak_9f3c2a";
+        std::env::set_var(SECRET_KEY, SECRET_VAL);
+
+        for prefer_restricted_token in [false, true] {
+            let mut child = SandboxedChild::spawn(
+                &system_cmd(),
+                &["/C".into(), "echo".into(), format!("%{SECRET_KEY}%")],
+                None,
+                &SandboxConfig {
+                    memory_bytes: 64 * 1024 * 1024,
+                    max_processes: 1,
+                    ui_restrictions: true,
+                    require_appcontainer: false,
+                    prefer_restricted_token,
+                    profile_name: "Specula.ModHost.Test".into(),
+                },
+            )
+            .expect("spawn env isolation check");
+            let mut out = String::new();
+            child.take_stdout().unwrap().read_to_string(&mut out).unwrap();
+            let code = child.wait().expect("wait");
+            assert_eq!(code, 0);
+            assert!(
+                !out.contains(SECRET_VAL),
+                "parent env secret leaked into sandboxed child (prefer_restricted_token={prefer_restricted_token}): {out:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restricted_low_il_enforces_low_integrity_token() {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let whoami = std::path::PathBuf::from(root).join("System32").join("whoami.exe");
+        let mut child = SandboxedChild::spawn(
+            &whoami,
+            &["/groups".into()],
+            None,
+            &SandboxConfig {
+                memory_bytes: 64 * 1024 * 1024,
+                max_processes: 1,
+                ui_restrictions: true,
+                require_appcontainer: false,
+                prefer_restricted_token: true,
+                profile_name: "Specula.ModHost.Test".into(),
+            },
+        )
+        .expect("spawn whoami under RestrictedLowIl");
+        assert_eq!(child.isolation(), IsolationLevel::RestrictedLowIl);
+        let mut out = String::new();
+        child.take_stdout().unwrap().read_to_string(&mut out).unwrap();
+        let code = child.wait().expect("wait whoami");
+        assert_eq!(code, 0, "whoami /groups exited with {code}, stdout: {out:?}");
+        assert!(
+            out.contains("S-1-16-4096") || out.contains("S-1-16-0"),
+            "expected Low (S-1-16-4096) or Untrusted (S-1-16-0) mandatory integrity label, got:\n{out}"
+        );
     }
 }

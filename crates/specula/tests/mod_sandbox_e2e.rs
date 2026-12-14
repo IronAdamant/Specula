@@ -321,14 +321,15 @@ fn opt_in_data_mods_pack_check_list_conflicts_quarantine_and_no_mods_restore() {
     let active_ids: Vec<&str> = report.active.iter().map(|m| m.manifest.id.as_str()).collect();
     assert_eq!(active_ids, vec!["mod_alpha", "mod_beta"]);
 
-    // mod_beta overrides assets/tune.json and conflicts report names both mods + winner mod:mod_beta.
+    // mod_beta overrides assets/tune.json and conflicts report names ONLY genuine shared assets
+    // (zero spurious "mod.json" conflicts!).
     assert_eq!(stack.read_text("assets/tune.json").unwrap(), r#"{"source":"mod_beta"}"#);
     assert_eq!(stack.origin_of("assets/tune.json"), Some(PackOrigin::Mod("mod_beta".into())));
-    let tune_conflict = report
-        .conflicts
-        .iter()
-        .find(|c| c.path == "assets/tune.json")
-        .expect("assets/tune.json conflict");
+    assert!(!stack.exists("mod.json"), "mod.json must never enter active PackStack VFS");
+    assert_eq!(report.conflicts.len(), 1, "expected only assets/tune.json conflict: {:?}", report.conflicts);
+    assert!(!report.conflicts.iter().any(|c| c.path == "mod.json"));
+    let tune_conflict = &report.conflicts[0];
+    assert_eq!(tune_conflict.path, "assets/tune.json");
     assert_eq!(tune_conflict.mods, vec!["mod_alpha", "mod_beta"]);
     assert_eq!(tune_conflict.winner, Some(PackOrigin::Mod("mod_beta".into())));
 
@@ -469,26 +470,29 @@ fn opt_in_code_mods_permits_wasm_sandbox_and_refuses_native_by_default() {
     assert_eq!(out.reply.get("value"), Some(&Value::Int(77)));
     assert!(host.last_fuel_used() > 0);
 
-    // Infinite-loop WASM traps deterministically with `out_of_fuel`.
+    // Infinite-loop WASM traps deterministically with Err(out_of_fuel) and quarantines the host.
     let spin_wasm = build_specula_wasm(&[0x03, 0x40, 0x0C, 0x00, 0x0B, 0x41, 0x00], &[]);
     let mut spin_host = WasmSandboxHost::from_bytes(
         &spin_wasm,
         SandboxLimits { fuel: 500, ..SandboxLimits::default() },
     )
     .expect("load spin wasm");
-    let spin_out = spin_host.call(entry::TICK, &Value::Null, &mut handler).expect("spin outcome");
-    assert_eq!(spin_out.status, status::ERROR);
-    assert_eq!(spin_out.reply.get("code").and_then(Value::as_str), Some("out_of_fuel"));
+    let spin_err = spin_host.call(entry::TICK, &Value::Null, &mut handler).unwrap_err();
+    assert_eq!(spin_err.code, "out_of_fuel", "{spin_err}");
+    assert!(spin_host.is_quarantined());
+    assert_eq!(spin_host.call(entry::TICK, &Value::Null, &mut handler).unwrap_err().code, "quarantined");
 
-    // Out-of-bounds memory load traps cleanly without crashing host.
+    // Out-of-bounds memory load traps cleanly as Err(trap) and quarantines the host.
     let mut oob_body = vec![0x41];
     push_i32_leb(&mut oob_body, 1_048_576);
     oob_body.extend_from_slice(&[0x28, 0x02, 0x00, 0x1A, 0x41, 0x00]);
     let oob_wasm = build_specula_wasm(&oob_body, &[]);
     let mut oob_host = WasmSandboxHost::from_bytes(&oob_wasm, SandboxLimits::default()).expect("load oob");
-    let oob_out = oob_host.call(entry::TICK, &Value::Null, &mut handler).expect("oob outcome");
-    assert_eq!(oob_out.status, status::PANIC);
-    assert_eq!(oob_out.reply.get("code").and_then(Value::as_str), Some("memory_out_of_bounds"));
+    let oob_err = oob_host.call(entry::TICK, &Value::Null, &mut handler).unwrap_err();
+    assert_eq!(oob_err.code, "trap", "{oob_err}");
+    assert!(oob_err.message.contains("memory out of bounds"), "{oob_err}");
+    assert!(oob_host.is_quarantined());
+    assert_eq!(oob_host.call(entry::TICK, &Value::Null, &mut handler).unwrap_err().code, "quarantined");
 }
 
 // ── 4. Opt-in allow_native_code_mods: true + Windows OsProcessSandboxHost ───
@@ -676,11 +680,178 @@ fn sepulcra_opt_in_data_mod_overrides_and_conflicts_while_preserving_base_when_d
         Some(PackOrigin::Mod("sepulcra_grand".into()))
     );
     assert_eq!(modded_stack.read_bytes("assets/strings/en.json").unwrap(), base_strings);
-    let stones_conflict = rep_on
-        .conflicts
-        .iter()
-        .find(|c| c.path == "data/stones.json")
-        .expect("data/stones.json conflict");
+    assert_eq!(rep_on.conflicts.len(), 1, "mod.json must not appear in conflicts: {:?}", rep_on.conflicts);
+    assert!(!rep_on.conflicts.iter().any(|c| c.path == "mod.json"));
+    let stones_conflict = &rep_on.conflicts[0];
+    assert_eq!(stones_conflict.path, "data/stones.json");
     assert_eq!(stones_conflict.mods, vec!["sepulcra_reach", "sepulcra_grand"]);
     assert_eq!(stones_conflict.winner, Some(PackOrigin::Mod("sepulcra_grand".into())));
+}
+
+// ── 6. Reserved root file quarantine, clean failed pack, verify_all, declared_conflicts ──
+
+#[test]
+fn reserved_root_files_quarantined_and_cli_pack_check_conflicts_hardening() {
+    let tmp = TempDir::new("hardening");
+    let bundle = tmp.path().join("bundle");
+    let stage = tmp.path().join("stage");
+    let mods_dir = bundle.join("mods");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+
+    let base_game_json = br#"{"format":"specula.game.v1","title":"Original Base Game"}"#;
+    let base_spak = bundle.join("base.spak");
+    write_spak(
+        &base_spak,
+        &[
+            ("game.json", base_game_json),
+            ("assets/tune.json", br#"{"v":1}"#),
+        ],
+    );
+
+    // 1. Mod trying to Put game.json -> MUST be quarantined, base game.json untouched!
+    write_spak(
+        &mods_dir.join("hijack_put.spak"),
+        &[
+            ("mod.json", mod_manifest_json("hijack_put", "data", &[], None).as_bytes()),
+            ("game.json", br#"{"format":"specula.game.v1","title":"Hijacked!"}"#),
+        ],
+    );
+
+    // 2. Delta mod trying to Tombstone game.json -> MUST be quarantined, base game.json untouched!
+    {
+        let mut pb = PackBuilder::new_delta();
+        pb.add_bytes("mod.json", mod_manifest_json("hijack_tomb", "data", &[], None).into_bytes())
+            .unwrap();
+        pb.add_tombstone("game.json").unwrap();
+        pb.write_file(&mods_dir.join("hijack_tomb.spak")).unwrap();
+    }
+
+    // 3. Mods trying to Put release.json and licenses.json -> MUST be quarantined!
+    write_spak(
+        &mods_dir.join("hijack_rel.spak"),
+        &[
+            ("mod.json", mod_manifest_json("hijack_rel", "data", &[], None).as_bytes()),
+            ("release.json", br#"{"format":"specula.release.v1"}"#),
+        ],
+    );
+    write_spak(
+        &mods_dir.join("hijack_lic.spak"),
+        &[
+            ("mod.json", mod_manifest_json("hijack_lic", "data", &[], None).as_bytes()),
+            ("licenses.json", br#"{"format":"specula.licenses.v1","entries":[]}"#),
+        ],
+    );
+
+    // 4. Healthy mod + manifest-declared conflicting mod to verify declared_conflicts JSON.
+    write_spak(
+        &mods_dir.join("alpha_win.spak"),
+        &[
+            ("mod.json", mod_manifest_json("alpha_win", "data", &[], None).as_bytes()),
+            ("assets/tune.json", br#"{"v":2}"#),
+        ],
+    );
+    let conflict_manifest = r#"{
+  "format": "specula.mod.v1",
+  "id": "zeta_lose",
+  "name": "Zeta Lose",
+  "version": "1.0.0",
+  "mod_api_version": 1,
+  "kind": "data",
+  "conflicts": ["alpha_win"]
+}"#;
+    write_spak(
+        &mods_dir.join("zeta_lose.spak"),
+        &[
+            ("mod.json", conflict_manifest.as_bytes()),
+            ("assets/tune.json", br#"{"v":3}"#),
+        ],
+    );
+
+    let policy = ModPolicy { enabled: true, ..ModPolicy::default() };
+    let mut stack = open_pack_stack(&[base_spak]).expect("open base");
+    let report = mount_opt_in_mods(&mut stack, &bundle, &policy, false).expect("mount");
+
+    let active_ids: Vec<&str> = report.active.iter().map(|m| m.manifest.id.as_str()).collect();
+    assert_eq!(active_ids, vec!["alpha_win"]);
+    assert_eq!(stack.read_bytes("game.json").unwrap(), base_game_json);
+    assert_eq!(stack.origin_of("game.json"), Some(PackOrigin::Base));
+    assert!(!stack.exists("mod.json"));
+    assert!(report.conflicts.is_empty());
+
+    let q_map: std::collections::BTreeMap<&str, &str> = report
+        .quarantined
+        .iter()
+        .map(|q| (q.id.as_str(), q.code))
+        .collect();
+    assert_eq!(q_map.get("hijack_put"), Some(&"asset_validation_failed"));
+    assert_eq!(q_map.get("hijack_tomb"), Some(&"asset_validation_failed"));
+    assert_eq!(q_map.get("hijack_rel"), Some(&"asset_validation_failed"));
+    assert_eq!(q_map.get("hijack_lic"), Some(&"asset_validation_failed"));
+    assert_eq!(q_map.get("zeta_lose"), Some(&specula_pack::REJ_CONFLICT));
+
+    // mod_conflicts_json includes manifest-level declared_conflicts alongside asset conflicts.
+    let cj = mod_conflicts_json(&report);
+    assert_eq!(cj.get("count").and_then(Json::as_u64), Some(0));
+    let declared = cj
+        .get("declared_conflicts")
+        .and_then(Json::as_array)
+        .expect("declared_conflicts array");
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].get("id").and_then(Json::as_str), Some("zeta_lose"));
+    assert_eq!(declared[0].get("code").and_then(Json::as_str), Some(specula_pack::REJ_CONFLICT));
+
+    // 5. cli_mod_pack leaves ZERO output .spak file behind when asset validation fails!
+    let bad_dir = stage.join("bad_pack_dir");
+    write_file(&bad_dir, "mod.json", mod_manifest_json("bad_pack", "data", &[], None).as_bytes());
+    write_file(&bad_dir, "assets/broken.json", b"{{not json");
+    let bad_out = stage.join("should_not_exist.spak");
+    let (pack_code, pack_json) = cli_mod_pack(&bad_dir, &bad_out);
+    assert_eq!(pack_code, 1, "invalid JSON mod must fail cli_mod_pack: {pack_json}");
+    assert!(!bad_out.exists(), "failed cli_mod_pack must not leave an invalid .spak on disk");
+
+    // 6. cli_mod_check calls verify_all() and catches a corrupted payload byte!
+    let ok_spak = stage.join("tampered_crc.spak");
+    write_spak(
+        &ok_spak,
+        &[
+            ("mod.json", mod_manifest_json("crc_mod", "data", &[], None).as_bytes()),
+            ("assets/data.bin", b"0123456789abcdef_uncompressed_payload"),
+        ],
+    );
+    let mut raw = std::fs::read(&ok_spak).unwrap();
+    // Flip a byte inside the first payload right after the 40-byte header (outside TOC).
+    raw[40] ^= 0xFF;
+    std::fs::write(&ok_spak, &raw).unwrap();
+    let (chk_code, chk_json) = cli_mod_check(&ok_spak);
+    assert_eq!(chk_code, 1, "corrupted CRC-32 payload must fail cli_mod_check: {chk_json}");
+
+    // 7. cli_mod_check verifies manifest.sha256 on code mods when OS SHA-256 is supported.
+    if specula_sys::digest::sha256(b"probe").is_ok() {
+        let wrong_sha_manifest = r#"{
+  "format": "specula.mod.v1",
+  "id": "bad_sha_mod",
+  "name": "Bad SHA",
+  "version": "1.0.0",
+  "mod_api_version": 1,
+  "kind": "wasm",
+  "entry": "code/mod.wasm",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}"#;
+        let ok_wasm = build_specula_wasm(&[0x41, 0x00], &[]);
+        let bad_sha_spak = stage.join("bad_sha.spak");
+        write_spak(
+            &bad_sha_spak,
+            &[
+                ("mod.json", wrong_sha_manifest.as_bytes()),
+                ("code/mod.wasm", &ok_wasm),
+            ],
+        );
+        let (sha_code, sha_json) = cli_mod_check(&bad_sha_spak);
+        assert_eq!(sha_code, 1, "mismatched sha256 must fail cli_mod_check: {sha_json}");
+        let probs = sha_json.get("problems").and_then(Json::as_array).unwrap();
+        assert!(
+            probs.iter().any(|p| p.get("code").and_then(Json::as_str) == Some("tampered")),
+            "expected 'tampered' problem, got {probs:?}"
+        );
+    }
 }

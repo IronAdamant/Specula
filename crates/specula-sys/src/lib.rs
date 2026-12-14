@@ -109,6 +109,7 @@ pub mod kernel32 {
         ) -> i32;
         pub fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
         pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
+        pub fn SetErrorMode(mode: u32) -> u32;
     }
 
     /// `SECURITY_ATTRIBUTES`.
@@ -167,6 +168,24 @@ pub mod process {
     /// shell, a script) went on waiting for the engine to end. Found by the launcher's live
     /// check, which waited 40 minutes. Elsewhere a child's standard handles are replaced and
     /// the rest close when it starts: nothing to do.
+    /// Disables Windows Error Reporting / fault dialogs for the current process so an isolated
+    /// worker process exits immediately on fatal faults instead of holding pipes open while WER
+    /// collects a dump. No-op on non-Windows platforms.
+    pub fn suppress_crash_dialogs() {
+        #[cfg(windows)]
+        {
+            const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+            const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+            const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+            // SAFETY: `SetErrorMode` takes a plain bitmask with no pointer arguments or invariants.
+            unsafe {
+                super::kernel32::SetErrorMode(
+                    SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX,
+                );
+            }
+        }
+    }
+
     pub fn keep_std_handles() -> usize {
         #[cfg(windows)]
         {

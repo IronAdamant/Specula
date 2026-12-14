@@ -36,7 +36,7 @@ All compile-time extension traits below follow one shared stability policy withi
 | `AssetSource` | `specula_pack::AssetSource` (`crates/specula-pack/src/vfs.rs`) | `Send + Sync` | Infrastructure (deterministic reads) | `LooseDir`, `PackStack` |
 | `Authenticator` | `specula_protocol::Authenticator` (`crates/specula-protocol/src/auth.rs`) | `Send + Sync` | Infrastructure (security boundary) | `LoopbackOpen`, Part 9 token authenticator |
 | `Module` | `specula_sdk::Module` (`crates/specula-sdk/src/module.rs`) | `Default + 'static` | **Simulation** | `games/ambulo`, `inventarium`, `facultas`, `colloquium`, `quaestio`, `fama`, `gradus`, `fabula` |
-| `SandboxHost` | Part 9 code-mod host boundary (`specula-wasm`, `specula-mod-host`) | `Send` | **Simulation** (via `Cx` ABI) | `specula-wasm` interpreter (default), Windows `specula-mod-host` worker (opt-in) |
+| `SandboxHost` | `specula_logic::sandbox::SandboxHost` (`crates/specula-logic/src/sandbox.rs`) | `Send` | **Simulation** (via `Cx` ABI) | `InProcessSandbox`, `WasmSandboxHost` (default), `OsProcessSandboxHost` (opt-in) |
 
 ### 3.1 `specula_audio::AudioAssets`
 
@@ -145,29 +145,25 @@ pub trait Module: Default + 'static {
   - Bounded work: max 10,000 host requests/call, max 256 KiB reply, max 256 events/call; failed calls roll back `World`, state, RNG, and events atomically.
   - Floating-point rounding mode is guarded around every call (`DETERMINISM.md`).
 
-### 3.8 `SandboxHost` (Part 9 Code-Mod Execution Boundary)
+### 3.8 `specula_logic::sandbox::SandboxHost` (Part 9 Code-Mod Execution Boundary)
 
-Part 9 defines a uniform internal/extensible `SandboxHost` boundary separating the engine's mod host from the concrete sandbox backend executing untrusted `ModKind::Wasm` or `ModKind::Native` code mods ([MODS.md](MODS.md)):
+Part 9 defines a uniform `SandboxHost` boundary separating the engine's mod host from the concrete sandbox backend executing trusted modules (`InProcessSandbox`) or untrusted `ModKind::Wasm` / `ModKind::Native` code mods ([MODS.md](MODS.md)):
 
 ```rust
 pub trait SandboxHost: Send {
-    fn backend_name(&self) -> &'static str;
-    fn describe(&mut self) -> Result<Value, SandboxError>;
-    fn call(
-        &mut self,
-        entry: u32,
-        input: &[u8],
-        on_request: &mut dyn FnMut(&[u8]) -> Result<Vec<u8>, SandboxError>,
-    ) -> Result<Vec<u8>, SandboxError>;
-    fn shutdown(&mut self);
+    fn backend(&self) -> SandboxBackend;
+    fn isolation_label(&self) -> &'static str;
+    fn call(&mut self, entry: u32, input: &Value, handler: &mut dyn Handler) -> Result<CallOutcome, SandboxError>;
+    fn is_quarantined(&self) -> bool;
 }
 ```
 
 - **Contract:**
-  - Speaks the exact same canonical `specula-sdk` `Value` wire encoding as `ModuleApi::call` (`DESCRIBE 1`, `START 2`, `TICK 3`, `HOOK 4`, `STOP 5`).
-  - Enforces hard deterministic budgets per call: fuel/instruction ceiling (`specula-wasm`), memory limit, request count cap (`<= 10_000`), and message byte cap (`<= 256 KiB`).
-  - Converts every guest trap, fuel exhaustion, IPC timeout, or worker crash into a structured `SandboxError` so the host rolls back the transaction cleanly and quarantines the mod without crashing or corrupting engine state.
-  - Built-in Part 9 backends: `specula-wasm` (default for `allow_code_mods: true`) and Windows `specula-mod-host` AppContainer / Restricted Token + Low-IL + `JobObject` worker (opt-in for `allow_native_code_mods: true`). Downstream platforms or studios can supply alternative `SandboxHost` backends without changing `LogicHost`, `World`, or `ModPolicy`.
+  - Speaks the exact same canonical `specula-sdk` `Value` wire encoding and `Handler` callback interface as `ModuleCode::call` (`DESCRIBE 1`, `START 2`, `TICK 3`, `HOOK 4`, `STOP 5`), returning `CallOutcome { status, reply, requests, fp_changed, fp_before }`.
+  - `backend()` reports `SandboxBackend::{InProcess, Wasm, OsProcess}`; `isolation_label()` reports the concrete active isolation tier (`"in_process"`, `"wasm32"`, `"appcontainer"`, `"restricted_low_il"`, or `"unsupported"`).
+  - Enforces hard deterministic budgets per call: fuel/instruction ceiling (`WasmSandboxHost`, including host-import byte-metered fuel), memory limit, request count cap (`<= 10_000`), and message byte cap (`<= 256 KiB` value payload).
+  - Converts every guest VM trap (`OutOfFuel`, `MemoryOutOfBounds`, `Unreachable`, `too_many_requests`, `request_too_large`), IPC timeout, protocol error, or worker crash into `Err(SandboxError)` and marks `is_quarantined() == true` so subsequent calls are refused immediately without crashing or corrupting engine state.
+  - Built-in Part 9 backends: `InProcessSandbox` (trusted first-party/sealed modules), `WasmSandboxHost` (`specula-wasm`, default for `allow_code_mods: true`), and `OsProcessSandboxHost` (Windows `specula-mod-host` AppContainer or Restricted Token + Low-IL + `JobObject` worker, opt-in for `allow_native_code_mods: true`). Downstream platforms or studios can supply alternative `SandboxHost` backends behind `Box<dyn SandboxHost>` without changing `World` or `ModPolicy`.
 
 ## 4. Out-of-Process External Bridges
 

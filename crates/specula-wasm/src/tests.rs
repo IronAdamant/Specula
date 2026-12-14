@@ -880,3 +880,239 @@ specula_sdk::export_module!(WasmProbe);
     assert_eq!(desc, desc_b);
     assert_eq!(module.build_hash(), module_b.build_hash());
 }
+
+// ---------------------------------------------------------------------------
+// 5. Adversarial Hardening Regression Tests (C5, H1, H7, H8, L1)
+
+#[test]
+fn rem_s_min_minus_one_returns_zero_without_trapping() {
+    let i32_rem = run_single(
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+        vec![],
+        Code::new().op(0x20).u32(0).op(0x20).u32(1).op(0x6F).finish(),
+        &[Val::I32(i32::MIN), Val::I32(-1)],
+    )
+    .expect("i32.rem_s(MIN, -1) must not trap");
+    assert_eq!(i32_rem[0].as_i32(), Some(0));
+
+    let i64_rem = run_single(
+        &[ValType::I64, ValType::I64],
+        &[ValType::I64],
+        vec![],
+        Code::new().op(0x20).u32(0).op(0x20).u32(1).op(0x81).finish(),
+        &[Val::I64(i64::MIN), Val::I64(-1)],
+    )
+    .expect("i64.rem_s(MIN, -1) must not trap");
+    assert_eq!(i64_rem[0].as_i64(), Some(0));
+}
+
+#[test]
+fn declarative_elem_flag_3_traps_undefined_element_and_local_groups_capped() {
+    use crate::module::{ElemMode, MAX_LOCALS};
+
+    // Craft a module with an element segment carrying flag 3 (declarative) and two functions:
+    // - init1: table.init elem=0 table=0 dst=0 src=0 len=1 -> MUST trap UndefinedElement!
+    // - init0: table.init elem=0 table=0 dst=0 src=0 len=0 -> valid no-op per Bulk Memory spec!
+    let mut raw = b"\0asm\x01\x00\x00\x00".to_vec();
+    // Type section (id 1): 1 type () -> ()
+    push_section(&mut raw, 1, &[1, 0x60, 0, 0]);
+    // Function section (id 3): 2 funcs of type 0
+    push_section(&mut raw, 3, &[2, 0, 0]);
+    // Table section (id 4): 1 funcref table min=4 max=4
+    push_section(&mut raw, 4, &[1, 0x70, 0x01, 4, 4]);
+    // Export section (id 7)
+    let mut exps = Vec::new();
+    push_u32(&mut exps, 2);
+    push_u32(&mut exps, 5);
+    exps.extend_from_slice(b"init1");
+    exps.extend_from_slice(&[0x00, 0]);
+    push_u32(&mut exps, 5);
+    exps.extend_from_slice(b"init0");
+    exps.extend_from_slice(&[0x00, 1]);
+    push_section(&mut raw, 7, &exps);
+    // Element section (id 9): 1 declarative segment (flags = 3, elemkind = 0x00, funcs = [0])
+    push_section(&mut raw, 9, &[1, 3, 0x00, 1, 0]);
+    // Code section (id 10)
+    let body_init1 = Code::new()
+        .i32_const(0)
+        .i32_const(0)
+        .i32_const(1)
+        .fc(12)
+        .u32(0)
+        .u32(0)
+        .finish();
+    let body_init0 = Code::new()
+        .i32_const(0)
+        .i32_const(0)
+        .i32_const(0)
+        .fc(12)
+        .u32(0)
+        .u32(0)
+        .finish();
+    let mut code = Vec::new();
+    push_u32(&mut code, 2);
+    for b in [&body_init1, &body_init0] {
+        let mut fb = vec![0x00]; // 0 local groups
+        fb.extend_from_slice(b);
+        push_u32(&mut code, fb.len() as u32);
+        code.extend_from_slice(&fb);
+    }
+    push_section(&mut raw, 10, &code);
+
+    let module = Arc::new(Module::from_bytes(&raw).expect("valid declarative elem module"));
+    assert_eq!(module.elems.len(), 1);
+    assert_eq!(module.elems[0].mode, ElemMode::Declarative);
+
+    let mut inst = Instance::instantiate(module, ExecConfig::default(), &HostImports::default())
+        .expect("instantiate declarative elem module");
+    assert_eq!(
+        inst.call_export("init1", &[], 10_000, &mut NoHost).unwrap_err(),
+        Trap::UndefinedElement
+    );
+    inst.call_export("init0", &[], 10_000, &mut NoHost)
+        .expect("zero-length table.init on dropped declarative segment is a valid no-op");
+
+    // Crafted module claiming MAX_LOCALS + 1 zero-length local groups must be rejected immediately.
+    let mut bomb = b"\0asm\x01\x00\x00\x00".to_vec();
+    push_section(&mut bomb, 1, &[1, 0x60, 0, 0]);
+    push_section(&mut bomb, 3, &[1, 0]);
+    let mut fb = Vec::new();
+    push_u32(&mut fb, (MAX_LOCALS + 1) as u32);
+    fb.push(0x0B);
+    let mut csec = Vec::new();
+    push_u32(&mut csec, 1);
+    push_u32(&mut csec, fb.len() as u32);
+    csec.extend_from_slice(&fb);
+    push_section(&mut bomb, 10, &csec);
+    assert_eq!(Module::from_bytes(&bomb).unwrap_err().code, "limit_exceeded");
+}
+
+fn build_bridge_test_module(alloc_body: Vec<u8>, call_body: Vec<u8>, start_body: Option<Vec<u8>>) -> Vec<u8> {
+    let mut b = WasmBuilder::new();
+    let t_req = b.add_type(&[ValType::I32, ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let t_reply = b.add_type(&[ValType::I32, ValType::I32], &[]);
+    let t_ver = b.add_type(&[], &[ValType::I32]);
+    let t_alloc = b.add_type(&[ValType::I32], &[ValType::I32]);
+    let t_call = b.add_type(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let t_void = b.add_type(&[], &[]);
+
+    let _f_req = b.import_func("specula", "host_request", t_req); // func 0
+    let _f_reply = b.import_func("specula", "host_reply", t_reply); // func 1
+    b.add_memory(1, Some(2));
+    let f_ver = b.add_func(t_ver, vec![], Code::new().i32_const(specula_sdk::abi::ABI_VERSION as i32).finish()); // func 2
+    let f_alloc = b.add_func(t_alloc, vec![], alloc_body); // func 3
+    let f_dealloc = b.add_func(t_reply, vec![], Code::new().finish()); // func 4
+    let f_call = b.add_func(t_call, vec![], call_body); // func 5
+    if let Some(sb) = start_body {
+        let f_start = b.add_func(t_void, vec![], sb);
+        b.set_start(f_start);
+    }
+    b.export_memory("memory", 0);
+    b.export_func("specula_wasm_abi_version", f_ver);
+    b.export_func("specula_wasm_alloc", f_alloc);
+    b.export_func("specula_wasm_dealloc", f_dealloc);
+    b.export_func("specula_wasm_call", f_call);
+    b.finish()
+}
+
+#[test]
+fn reentrant_alloc_calling_host_request_traps_cleanly() {
+    // Malicious `specula_wasm_alloc` invokes `specula::host_request` (func 0) re-entrantly!
+    let evil_alloc = Code::new()
+        .i32_const(0)
+        .i32_const(0)
+        .i32_const(512)
+        .i32_const(516)
+        .op(0x10)
+        .u32(0) // call host_request
+        .op(0x1A) // drop
+        .i32_const(1024)
+        .finish();
+    // `specula_wasm_call` triggers one host_request whose non-empty error/answer invokes `alloc_fn`.
+    let call_body = Code::new()
+        .i32_const(0)
+        .i32_const(0)
+        .i32_const(512)
+        .i32_const(516)
+        .op(0x10)
+        .u32(0)
+        .op(0x1A)
+        .i32_const(0)
+        .finish();
+    let bytes = build_bridge_test_module(evil_alloc, call_body, None);
+    let mut wm = WasmModule::from_bytes(&bytes).expect("load reentrant alloc probe");
+    let mut engine = MockEngine::new();
+    let out = wm.call(entry::TICK, &SdkValue::Null, &mut engine, None);
+    assert_eq!(out.status, status::ERROR);
+    assert_eq!(out.requests, 1, "must trap on first re-entrant call without recursing");
+    assert!(
+        matches!(&out.trap, Some(Trap::HostError(m)) if m.contains("unexpected host import call")),
+        "expected NoHost trap from re-entrant alloc, got {out:?}"
+    );
+}
+
+#[test]
+fn oversized_host_request_max_requests_and_start_fuel_cap_are_enforced() {
+    let bump_alloc = Code::new().i32_const(1024).finish();
+
+    // 1. Oversized host_request (`req_len = 512 > max_reply_bytes = 256`) traps before copying.
+    let big_req_call = Code::new()
+        .i32_const(0)
+        .i32_const(512)
+        .i32_const(128)
+        .i32_const(132)
+        .op(0x10)
+        .u32(0)
+        .op(0x1A)
+        .i32_const(0)
+        .finish();
+    let cfg_small_reply = WasmConfig { max_reply_bytes: 256, ..WasmConfig::default() };
+    let mut wm_big = WasmModule::load(
+        &build_bridge_test_module(bump_alloc.clone(), big_req_call, None),
+        cfg_small_reply,
+    )
+    .expect("load big_req module");
+    let mut engine = MockEngine::new();
+    let big_out = wm_big.call(entry::TICK, &SdkValue::Null, &mut engine, None);
+    assert_eq!(big_out.status, status::ERROR);
+    assert_eq!(big_out.reply.get("code").and_then(SdkValue::as_str), Some("request_too_large"));
+    assert_eq!(big_out.trap, Some(Trap::HostError("request_too_large".to_owned())));
+
+    // 2. Guest ignoring host_request errors in an infinite loop traps cleanly at max_requests.
+    let spam_call = Code::new()
+        .op(0x03)
+        .op(0x40)
+        .i32_const(0)
+        .i32_const(0)
+        .i32_const(128)
+        .i32_const(132)
+        .op(0x10)
+        .u32(0)
+        .op(0x1A)
+        .op(0x0C)
+        .u32(0)
+        .end()
+        .i32_const(0)
+        .finish();
+    let cfg_small_reqs = WasmConfig { max_requests: 5, ..WasmConfig::default() };
+    let mut wm_spam = WasmModule::load(
+        &build_bridge_test_module(bump_alloc.clone(), spam_call, None),
+        cfg_small_reqs,
+    )
+    .expect("load spam module");
+    let spam_out = wm_spam.call(entry::TICK, &SdkValue::Null, &mut engine, None);
+    assert_eq!(spam_out.status, status::ERROR);
+    assert_eq!(spam_out.requests, 6);
+    assert_eq!(spam_out.reply.get("code").and_then(SdkValue::as_str), Some("too_many_requests"));
+    assert_eq!(spam_out.trap, Some(Trap::HostError("too_many_requests".to_owned())));
+
+    // 3. Heavy start function cannot bypass a caller's tighter `default_fuel` budget.
+    let spin_start = Code::new().op(0x03).op(0x40).op(0x0C).u32(0).end().finish();
+    let ok_call = Code::new().i32_const(0).finish();
+    let start_bytes = build_bridge_test_module(bump_alloc, ok_call, Some(spin_start));
+    let tight_cfg = WasmConfig { default_fuel: 50, ..WasmConfig::default() };
+    let start_err = WasmModule::load(&start_bytes, tight_cfg).err().expect("start must trap OOF");
+    assert_eq!(start_err.code, "start_trapped");
+    assert!(start_err.message.contains("out of fuel"), "unexpected message: {start_err}");
+}

@@ -255,6 +255,48 @@ fn serve_test_mode<R: Read, W: Write>(kind: &str, arg: Option<&str>, reader: &mu
             "hang" => loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             },
+            "flood_hang" => {
+                // Blast >= 16 IPC frames onto stdout without waiting for host responses so the
+                // parent's sync_channel(8) fills completely and blocks the reader thread before
+                // the call times out / kills the worker (regression test for C2 deadlock).
+                let req = Value::map().with("op", "echo_req").with("value", 1i64).encode();
+                for _ in 0..16 {
+                    if write_frame(writer, TAG_REQUEST, &req).is_err() {
+                        return ExitCode::from(3);
+                    }
+                }
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                }
+            }
+            "big_reply" => {
+                // Reply with a Value whose encoded byte length is EXACTLY loader::MAX_REPLY_BYTES
+                // (256 KiB) so TAG_OUTCOME payload is 256 KiB + 12 bytes (regression test for H5).
+                let overhead = Value::Str(String::new()).encode().len();
+                let payload = Value::Str("A".repeat(loader::MAX_REPLY_BYTES - overhead));
+                if !send_outcome(writer, status::OK, 0, &payload) {
+                    return ExitCode::from(3);
+                }
+            }
+            "spam_requests" => {
+                // Spam more than DEFAULT_MAX_REQUESTS host requests while swallowing errors, then
+                // try to return status::OK (regression test for H1 quarantine enforcement).
+                let mut h = IpcHandler {
+                    reader,
+                    writer,
+                    broken: false,
+                };
+                let req = Value::map().with("op", "echo_req").with("value", 1i64);
+                for _ in 0..=DEFAULT_MAX_REQUESTS.saturating_add(5) {
+                    let _ = h.request(&req);
+                    if h.broken {
+                        return ExitCode::from(3);
+                    }
+                }
+                if !send_outcome(writer, status::OK, DEFAULT_MAX_REQUESTS + 5, &Value::Null) {
+                    return ExitCode::from(3);
+                }
+            }
             "crash" => {
                 std::process::abort();
             }
@@ -347,6 +389,8 @@ fn serve_test_mode<R: Read, W: Write>(kind: &str, arg: Option<&str>, reader: &mu
 }
 
 fn main() -> ExitCode {
+    // Prevent Windows Error Reporting from holding stdout pipes open when a hostile mod faults.
+    specula_sys::process::suppress_crash_dialogs();
     let stdin_handle = stdin();
     let stdout_handle = stdout();
     let mut reader = BufReader::new(stdin_handle.lock());

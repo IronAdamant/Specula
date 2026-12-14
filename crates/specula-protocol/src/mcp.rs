@@ -3,7 +3,7 @@
 //! [`State::handle`] maps one complete HTTP request to one HTTP response; it knows nothing about
 //! sockets, which keeps the protocol logic testable and the connection loop small.
 
-use crate::http::{Request, Response};
+use crate::http::{Head, Request, Response};
 use crate::{
     is_valid_tool_name, Authenticator, Content, DoorEvent, DoorEventKind, LoopbackOpen, ServerConfig, SessionAuth,
     SessionInfo, ToolHandler, ToolOutput, LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
@@ -43,15 +43,16 @@ const TRANSPORT_ERROR: i64 = -32000;
 /// Unknown / expired session (same code as the reference SDK).
 const SESSION_NOT_FOUND: i64 = -32001;
 
-/// Result of handling one HTTP request, including transport metadata for connection accounting.
-pub(crate) struct HandleOutcome {
-    pub response: Response,
+/// Outcome of pre-body HTTP head validation (kill switch, door backoff, auth, Host/Origin).
+pub(crate) struct HeadCheck {
+    pub pre_auth: Option<SessionAuth>,
     pub token_id: Option<String>,
     pub is_remote: bool,
 }
 
 pub(crate) struct State {
     config: ServerConfig,
+    has_authenticator: bool,
     authenticator: Arc<dyn Authenticator>,
     handler: Arc<dyn ToolHandler>,
     sessions: Mutex<Sessions>,
@@ -114,9 +115,11 @@ impl State {
         bound_ip: Option<IpAddr>,
         remote_killed: Arc<AtomicBool>,
     ) -> State {
+        let has_authenticator = config.authenticator.is_some();
         let authenticator = config.authenticator.clone().unwrap_or_else(|| Arc::new(LoopbackOpen));
         State {
             config,
+            has_authenticator,
             authenticator,
             handler,
             sessions: Mutex::new(Sessions::default()),
@@ -125,6 +128,10 @@ impl State {
             bound_ip,
             remote_killed,
         }
+    }
+
+    pub(crate) fn require_auth_before_route(&self) -> bool {
+        self.config.require_auth_before_route
     }
 
     pub(crate) fn emit_door(
@@ -244,18 +251,25 @@ impl State {
     /// Handles one HTTP request (without peer IP context — unit tests).
     #[cfg(test)]
     pub fn handle(&self, req: &Request) -> Response {
-        self.handle_with_peer(req, None).response
+        match self.check_head(&req.head, None) {
+            Ok(check) => self.handle_checked(req, None, check),
+            Err(resp) => resp,
+        }
     }
 
-    /// Handles one HTTP request with optional peer IP context.
-    pub fn handle_with_peer(&self, req: &Request, peer_ip: Option<IpAddr>) -> HandleOutcome {
+    /// Validates an HTTP request head BEFORE body framing, `100 Continue`, or reading any body
+    /// bytes: kill switch, per-IP backoff, pre-body auth, and Host/Origin DNS-rebinding guards.
+    pub(crate) fn check_head(&self, head: &Head, peer_ip: Option<IpAddr>) -> Result<HeadCheck, Response> {
         let peer_remote = peer_ip.is_some_and(|ip| !ip.is_loopback());
-        let plain = |response, is_remote| HandleOutcome { response, token_id: None, is_remote };
 
         // 1. Remote kill switch cuts off non-loopback peers immediately.
         if peer_remote && self.remote_killed.load(Ordering::SeqCst) {
             self.emit_door(DoorEventKind::RemoteKilled, peer_ip, None, "remote access disabled by kill switch");
-            return plain(remote_killed_response(), true);
+            return Err(if self.config.require_auth_before_route {
+                Response::new(503)
+            } else {
+                remote_killed_response()
+            });
         }
 
         // 2. Per-IP door backoff (429 + Retry-After).
@@ -268,95 +282,115 @@ impl State {
                     error_response(429, TRANSPORT_ERROR, "Too Many Requests: IP temporarily backed off")
                         .header("Retry-After", retry.to_string())
                 };
-                return plain(resp, peer_remote);
+                return Err(resp);
             }
         }
 
-        // 3. Host header allow-list (DNS-rebinding protection).
-        let hosts: Vec<&str> = req.head.headers_named("host").collect();
-        if hosts.len() > 1 {
-            self.emit_door(DoorEventKind::BadHost, peer_ip, None, "multiple Host headers");
-            return plain(error_response(403, TRANSPORT_ERROR, "Forbidden: multiple Host headers"), peer_remote);
-        }
-        if let Some(&host) = hosts.first() {
-            if !host_allowed(host, self.bound_ip, &self.config.allowed_hosts) {
-                self.emit_door(DoorEventKind::BadHost, peer_ip, None, format!("disallowed Host {}", clip_echo(host)));
-                return plain(
-                    error_response(403, TRANSPORT_ERROR, format!("Forbidden: Host {:?} is not allowed", clip_echo(host))),
-                    peer_remote,
-                );
-            }
-        } else if self.config.require_auth_before_route && req.head.minor_version >= 1 {
-            self.emit_door(DoorEventKind::BadHost, peer_ip, None, "missing Host header");
-            return plain(Response::new(400), peer_remote);
-        }
-
-        // 4. Origin header check.
-        if let Some(origin) = req.header("origin") {
-            if !origin_allowed(origin) {
-                self.emit_door(
-                    DoorEventKind::BadOrigin,
-                    peer_ip,
-                    None,
-                    format!("disallowed Origin {}", clip_echo(origin)),
-                );
-                return plain(
-                    error_response(403, TRANSPORT_ERROR, format!("Forbidden: Origin {origin:?} is not a localhost origin")),
-                    peer_remote,
-                );
-            }
-        }
-
-        // 5. Optional pre-route auth gate: unauthenticated traffic receives a bare 401 with
-        //    WWW-Authenticate: Bearer BEFORE path/method/JSON-RPC routing (zero engine leak!).
-        let pre_auth = if self.config.require_auth_before_route {
-            match self.authenticate(req, peer_ip, true) {
-                Ok(auth) => {
-                    if let Err(resp) = self.check_active_and_kill(&auth, peer_ip, peer_remote, true) {
-                        return HandleOutcome {
-                            response: resp,
-                            token_id: auth.token_id,
-                            is_remote: auth.remote || peer_remote,
-                        };
-                    }
-                    Some(auth)
-                }
-                Err(resp) => return plain(resp, peer_remote),
-            }
+        // 3. Pre-body authentication:
+        //    - When `require_auth_before_route` is true, ALWAYS runs BEFORE Host/Origin, framing,
+        //      and body reading, returning bare HTTP 401/403 with zero engine info or Host oracle.
+        //    - When an authenticator is configured without `require_auth_before_route`, still runs
+        //      pre-body when `Authorization` is carried or the request targets `POST`/`DELETE /mcp`
+        //      so unauthenticated requests cannot trigger 100-Continue or 16 MiB body reads and so
+        //      `register_token_conn` can enforce `max_conns_per_token` before execution.
+        let should_pre_auth = self.config.require_auth_before_route
+            || (self.has_authenticator
+                && (head.header("authorization").is_some()
+                    || (head.path() == ENDPOINT && matches!(head.method.as_str(), "POST" | "DELETE"))));
+        let pre_auth = if should_pre_auth {
+            let bare = self.config.require_auth_before_route;
+            let auth = self.authenticate_head(head, peer_ip, bare)?;
+            self.check_active_and_kill(&auth, peer_ip, peer_remote, bare)?;
+            Some(auth)
         } else {
             None
         };
 
-        // 6. Path and method routing.
+        let token_id = pre_auth.as_ref().and_then(|a| a.token_id.clone());
+        let is_remote = peer_remote || pre_auth.as_ref().is_some_and(|a| a.remote);
+
+        // 4. Host and Origin validation (DNS-rebinding protection) BEFORE reading body, and strictly
+        //    AFTER auth when `require_auth_before_route` is enabled. Rejects with bare 400/403
+        //    (zero JSON-RPC envelope and never echoing raw Origin/Host).
+        self.check_host_and_origin(head, peer_ip, token_id.as_deref())?;
+
+        Ok(HeadCheck { pre_auth, token_id, is_remote })
+    }
+
+    fn check_host_and_origin(
+        &self,
+        head: &Head,
+        peer_ip: Option<IpAddr>,
+        token_id: Option<&str>,
+    ) -> Result<(), Response> {
+        let hosts: Vec<&str> = head.headers_named("host").collect();
+        let non_loopback_server = self.bound_ip.is_some_and(|ip| !ip.is_loopback());
+        let require_host = head.minor_version >= 1 || self.config.require_auth_before_route || non_loopback_server;
+        if hosts.len() > 1 {
+            self.emit_door(DoorEventKind::BadHost, peer_ip, token_id.map(str::to_owned), "multiple Host headers");
+            return Err(Response::new(403));
+        }
+        if let Some(&host) = hosts.first() {
+            if !host_allowed(host, self.bound_ip, &self.config.allowed_hosts) {
+                self.emit_door(
+                    DoorEventKind::BadHost,
+                    peer_ip,
+                    token_id.map(str::to_owned),
+                    format!("disallowed Host {}", clip_echo(host)),
+                );
+                return Err(Response::new(403));
+            }
+        } else if require_host {
+            self.emit_door(DoorEventKind::BadHost, peer_ip, token_id.map(str::to_owned), "missing Host header");
+            return Err(Response::new(400));
+        }
+
+        let origins: Vec<&str> = head.headers_named("origin").collect();
+        if origins.len() > 1 {
+            self.emit_door(DoorEventKind::BadOrigin, peer_ip, token_id.map(str::to_owned), "multiple Origin headers");
+            return Err(Response::new(403));
+        }
+        if let Some(&origin) = origins.first() {
+            if !origin_allowed(origin) {
+                self.emit_door(
+                    DoorEventKind::BadOrigin,
+                    peer_ip,
+                    token_id.map(str::to_owned),
+                    format!("disallowed Origin {}", clip_echo(origin)),
+                );
+                return Err(Response::new(403));
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes an HTTP request whose head already passed [`State::check_head`].
+    pub(crate) fn handle_checked(&self, req: &Request, peer_ip: Option<IpAddr>, check: HeadCheck) -> Response {
+        let peer_remote = peer_ip.is_some_and(|ip| !ip.is_loopback());
+        // Re-verify liveness and kill switch in case revocation or kill switch fired while the
+        // request body was in flight.
+        if let Some(auth) = check.pre_auth.as_ref() {
+            if let Err(resp) = self.check_active_and_kill(auth, peer_ip, peer_remote, self.config.require_auth_before_route) {
+                return resp;
+            }
+        } else if peer_remote && self.remote_killed.load(Ordering::SeqCst) {
+            self.emit_door(DoorEventKind::RemoteKilled, peer_ip, None, "remote access disabled by kill switch");
+            return remote_killed_response();
+        }
+
         if req.head.path() != ENDPOINT {
-            let (token_id, is_remote) = pre_auth
-                .as_ref()
-                .map_or((None, peer_remote), |a| (a.token_id.clone(), a.remote || peer_remote));
-            return HandleOutcome {
-                response: error_response(404, TRANSPORT_ERROR, format!("Not Found: the MCP endpoint is {ENDPOINT}")),
-                token_id,
-                is_remote,
-            };
+            return error_response(404, TRANSPORT_ERROR, format!("Not Found: the MCP endpoint is {ENDPOINT}"));
         }
 
         match req.head.method.as_str() {
-            "POST" => self.post(req, peer_ip, peer_remote, pre_auth),
-            "DELETE" => self.delete(req, peer_ip, peer_remote, pre_auth),
-            _ => {
-                let (token_id, is_remote) = pre_auth
-                    .as_ref()
-                    .map_or((None, peer_remote), |a| (a.token_id.clone(), a.remote || peer_remote));
-                HandleOutcome {
-                    response: error_response(
-                        405,
-                        TRANSPORT_ERROR,
-                        "Method Not Allowed: use POST (and DELETE to end a session); no SSE stream is offered",
-                    )
-                    .header("Allow", "POST, DELETE"),
-                    token_id,
-                    is_remote,
-                }
-            }
+            "POST" => self.post(req, peer_ip, peer_remote, check.pre_auth),
+            "DELETE" => self.delete(req, peer_ip, peer_remote, check.pre_auth),
+            _ => error_response(
+                405,
+                TRANSPORT_ERROR,
+                "Method Not Allowed: use POST (and DELETE to end a session); no SSE stream is offered",
+            )
+            .header("Allow", "POST, DELETE"),
         }
     }
 
@@ -392,16 +426,16 @@ impl State {
         Ok(())
     }
 
-    /// Authenticates `req` via the configured [`Authenticator`]. Never logs or echoes the
+    /// Authenticates `head` via the configured [`Authenticator`]. Never logs or echoes the
     /// `Authorization` header (including if a custom authenticator panics).
-    fn authenticate(&self, req: &Request, peer_ip: Option<IpAddr>, bare: bool) -> Result<SessionAuth, Response> {
-        let header = req.header("authorization");
+    fn authenticate_head(&self, head: &Head, peer_ip: Option<IpAddr>, bare: bool) -> Result<SessionAuth, Response> {
+        let header = head.header("authorization");
         let outcome = specula_core::trace::catch_unwind(AssertUnwindSafe(|| self.authenticator.authenticate(header)));
         match outcome {
             Ok(Ok(auth)) => Ok(auth),
             Ok(Err(e)) => {
                 // If the caller presented a session whose token was just revoked, evict it now.
-                if let Some(sid) = req.header("mcp-session-id") {
+                if let Some(sid) = head.header("mcp-session-id") {
                     self.evict_if_session_token_inactive(sid, peer_ip);
                 }
                 let status = if (400..=599).contains(&e.status) { e.status } else { 401 };
@@ -454,31 +488,21 @@ impl State {
         peer_ip: Option<IpAddr>,
         peer_remote: bool,
         pre_auth: Option<SessionAuth>,
-    ) -> HandleOutcome {
+    ) -> Response {
         let auth = match pre_auth {
             Some(a) => a,
-            None => match self.authenticate(req, peer_ip, false) {
+            None => match self.authenticate_head(&req.head, peer_ip, false) {
                 Ok(a) => {
                     if let Err(resp) = self.check_active_and_kill(&a, peer_ip, peer_remote, false) {
-                        return HandleOutcome {
-                            response: resp,
-                            token_id: a.token_id,
-                            is_remote: a.remote || peer_remote,
-                        };
+                        return resp;
                     }
                     a
                 }
-                Err(resp) => return HandleOutcome { response: resp, token_id: None, is_remote: peer_remote },
+                Err(resp) => return resp,
             },
         };
-        let is_remote = auth.remote || peer_remote;
-        let token_id = auth.token_id.clone();
         let Some(id) = req.header("mcp-session-id") else {
-            return HandleOutcome {
-                response: error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header"),
-                token_id,
-                is_remote,
-            };
+            return error_response(400, TRANSPORT_ERROR, "Bad Request: DELETE needs an Mcp-Session-Id header");
         };
         let outcome = {
             let mut sessions = lock(&self.sessions);
@@ -496,7 +520,7 @@ impl State {
                 None => Err((404u16, None)),
             }
         };
-        let response = match outcome {
+        match outcome {
             Ok(()) => {
                 self.closed(id);
                 Response::new(200)
@@ -513,8 +537,7 @@ impl State {
                 "Forbidden: credentials do not match the session's authenticated identity",
             ),
             Err(_) => error_response(404, SESSION_NOT_FOUND, "Session not found"),
-        };
-        HandleOutcome { response, token_id, is_remote }
+        }
     }
 
     /// Tells the handler a session ended (a panic in it is the handler's bug; the session is gone
@@ -529,71 +552,64 @@ impl State {
         peer_ip: Option<IpAddr>,
         peer_remote: bool,
         pre_auth: Option<SessionAuth>,
-    ) -> HandleOutcome {
+    ) -> Response {
         let auth = match pre_auth {
             Some(a) => a,
-            None => match self.authenticate(req, peer_ip, false) {
+            None => match self.authenticate_head(&req.head, peer_ip, false) {
                 Ok(a) => {
                     if let Err(resp) = self.check_active_and_kill(&a, peer_ip, peer_remote, false) {
-                        return HandleOutcome {
-                            response: resp,
-                            token_id: a.token_id,
-                            is_remote: a.remote || peer_remote,
-                        };
+                        return resp;
                     }
                     a
                 }
-                Err(resp) => return HandleOutcome { response: resp, token_id: None, is_remote: peer_remote },
+                Err(resp) => return resp,
             },
         };
-        let is_remote = auth.remote || peer_remote;
-        let token_id = auth.token_id.clone();
-        let wrap = |response| HandleOutcome { response, token_id: token_id.clone(), is_remote };
 
         if let Some(ct) = req.header("content-type") {
             if !media_type_is(ct, "application/json") {
-                return wrap(error_response(
+                return error_response(
                     415,
                     TRANSPORT_ERROR,
                     format!("Unsupported Media Type: Content-Type must be application/json, got {ct:?}"),
-                ));
+                );
             }
         }
         if let Some(accept) = req.header("accept") {
             if !accepts_json(accept) {
-                return wrap(error_response(406, TRANSPORT_ERROR, "Not Acceptable: client must accept application/json"));
+                return error_response(406, TRANSPORT_ERROR, "Not Acceptable: client must accept application/json");
             }
         }
         let Ok(text) = std::str::from_utf8(&req.body) else {
-            return wrap(error_response(400, PARSE_ERROR, "Parse error: body is not valid UTF-8"));
+            return error_response(400, PARSE_ERROR, "Parse error: body is not valid UTF-8");
         };
         let msg = match Json::parse(text) {
             Ok(msg) => msg,
-            Err(e) => return wrap(error_response(400, PARSE_ERROR, format!("Parse error: {e}"))),
+            Err(e) => return error_response(400, PARSE_ERROR, format!("Parse error: {e}")),
         };
         if msg.as_array().is_some() {
-            return wrap(error_response(
+            return error_response(
                 400,
                 INVALID_REQUEST,
                 "Invalid Request: JSON-RPC batches are not supported; send one message per POST",
-            ));
+            );
         }
         let message = match classify(&msg) {
             Ok(m) => m,
             Err(Invalid { id, message }) => {
-                return wrap(json_response(400, &rpc_error(id, INVALID_REQUEST, &format!("Invalid Request: {message}"))))
+                return json_response(400, &rpc_error(id, INVALID_REQUEST, &format!("Invalid Request: {message}")));
             }
         };
 
         if let Message::Request { id, method: "initialize", params } = message {
             let query = req.head.target.split_once('?').map_or("", |(_, q)| q);
-            return wrap(self.initialize(id, params, query, auth, peer_ip, peer_remote));
+            return self.initialize(id, params, query, auth, peer_ip, peer_remote);
         }
         let session = match self.session_for(req, &auth, peer_ip) {
             Ok(s) => s,
-            Err(resp) => return wrap(resp),
+            Err(resp) => return resp,
         };
-        let response = match message {
+        match message {
             Message::Notification | Message::Response => Response::new(202),
             Message::Request { id, method, params } => {
                 // tools/list reads the version first: a change while it builds the list is told
@@ -614,8 +630,7 @@ impl State {
                     json_response(200, &reply)
                 }
             }
-        };
-        wrap(response)
+        }
     }
 
     /// Session and protocol-version checks for everything but `initialize`.
@@ -1033,28 +1048,55 @@ fn split_host_port(raw: &str) -> Option<(String, Option<u16>)> {
     Some((host.to_owned(), port))
 }
 
-/// Whether a `Host` header is allowed: always allows `localhost`, `127.0.0.1`, `[::1]`, the
-/// bound IP, and any host listed in `allowed_hosts` (each with an optional `:port`).
+fn is_wildcard_host(host: &str) -> bool {
+    if matches!(host, "0.0.0.0" | "[::]") {
+        return true;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Ok(v6) = inner.parse::<std::net::Ipv6Addr>() {
+            return v6.is_unspecified();
+        }
+    } else if let Ok(v4) = host.parse::<std::net::Ipv4Addr>() {
+        return v4.is_unspecified();
+    }
+    false
+}
+
+/// Whether a `Host` header is allowed:
+/// - NEVER allows wildcard/unspecified addresses (`0.0.0.0`, `[::]`).
+/// - Auto-allows `localhost`, `127.0.0.1`, `[::1]` ONLY when the server is bound to a loopback
+///   address (`bound_ip` is `None` or loopback).
+/// - On non-loopback binds, allows ONLY the bound concrete IP (if non-unspecified) and explicit
+///   entries in `allowed_hosts` (each with an optional `:port`).
 pub(crate) fn host_allowed(host: &str, bound_ip: Option<IpAddr>, allowed_hosts: &[String]) -> bool {
     let Some((req_host, req_port)) = split_host_port(host) else {
         return false;
     };
-    if matches!(req_host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
+    if is_wildcard_host(&req_host) {
+        return false;
+    }
+    let loopback_bind = bound_ip.is_none_or(|ip| ip.is_loopback());
+    if loopback_bind && matches!(req_host.as_str(), "localhost" | "127.0.0.1" | "[::1]") {
         return true;
     }
     if let Some(ip) = bound_ip {
-        let bound = match ip {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => format!("[{v6}]"),
-        };
-        if req_host == bound.to_ascii_lowercase() {
-            return true;
+        if !ip.is_unspecified() {
+            let bound = match ip {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            if req_host == bound.to_ascii_lowercase() {
+                return true;
+            }
         }
     }
     for entry in allowed_hosts {
         let Some((allow_host, allow_port)) = split_host_port(entry) else {
             continue;
         };
+        if is_wildcard_host(&allow_host) {
+            continue;
+        }
         if req_host == allow_host && (allow_port.is_none() || allow_port == req_port) {
             return true;
         }
@@ -1205,23 +1247,46 @@ mod tests {
 
     #[test]
     fn host_allow_list_accepts_loopback_bound_and_configured_only() {
-        let bound = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)));
         let extra = vec!["studio.example.com".to_owned(), "pinned.local:8443".to_owned()];
+
+        // Loopback bind auto-allows localhost / 127.0.0.1 / [::1] plus configured hosts,
+        // and still rejects wildcard 0.0.0.0 / [::].
+        let loop_bound = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
         for ok in [
             "localhost",
             "LOCALHOST:7471",
             "127.0.0.1",
             "127.0.0.1:7471",
             "[::1]:7471",
+            "studio.example.com",
+            "pinned.local:8443",
+        ] {
+            assert!(host_allowed(ok, loop_bound, &extra), "loopback expected allowed: {ok}");
+        }
+        for bad in ["0.0.0.0", "0.0.0.0:7471", "[::]", "[::]:7471", "evil.com"] {
+            assert!(!host_allowed(bad, loop_bound, &extra), "loopback expected rejected: {bad}");
+        }
+
+        // Non-loopback concrete bind allows ONLY its bound IP and explicit `allowed_hosts`;
+        // localhost / 127.0.0.1 / [::1] and wildcards are NOT auto-allowed.
+        let remote_bound = Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)));
+        for ok in [
+            "10.0.0.5",
             "10.0.0.5:7471",
             "studio.example.com",
             "studio.example.com:9000",
             "pinned.local:8443",
         ] {
-            assert!(host_allowed(ok, bound, &extra), "expected allowed: {ok}");
+            assert!(host_allowed(ok, remote_bound, &extra), "remote expected allowed: {ok}");
         }
         for bad in [
             "",
+            "localhost",
+            "LOCALHOST:7471",
+            "127.0.0.1",
+            "[::1]:7471",
+            "0.0.0.0",
+            "[::]",
             "evil.com",
             "evil.com:7471",
             "localhost.evil.com",
@@ -1230,7 +1295,15 @@ mod tests {
             "localhost/path",
             "user@localhost",
         ] {
-            assert!(!host_allowed(bad, bound, &extra), "expected rejected: {bad}");
+            assert!(!host_allowed(bad, remote_bound, &extra), "remote expected rejected: {bad}");
+        }
+
+        // Wildcard bind (0.0.0.0 / [::]) NEVER allows 0.0.0.0 or [::] or localhost; only explicit hosts.
+        for wild in [IpAddr::V4(Ipv4Addr::UNSPECIFIED), IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)] {
+            assert!(host_allowed("studio.example.com:7471", Some(wild), &extra));
+            for bad in ["0.0.0.0", "0.0.0.0:7471", "[::]", "[::]:7471", "[0:0:0:0:0:0:0:0]", "localhost", "127.0.0.1"] {
+                assert!(!host_allowed(bad, Some(wild), &extra), "wildcard bind {wild} must reject {bad}");
+            }
         }
     }
 
@@ -1286,6 +1359,7 @@ mod tests {
         };
         let resp = state.handle(&Request { head, body: b"{}".to_vec() });
         assert_eq!(resp.status, 403);
+        assert!(resp.body.is_empty(), "bad Host rejection must be bare 403, got {:?}", String::from_utf8_lossy(&resp.body));
         let recorded = events.lock().unwrap();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].kind, DoorEventKind::BadHost);
@@ -1406,7 +1480,10 @@ mod tests {
         let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
         let state = State::new(config, Arc::new(NoTools));
         let post = |session: Option<&str>, body: &str| {
-            let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+            let mut headers = vec![
+                ("Host".to_string(), "localhost".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+            ];
             if let Some(s) = session {
                 headers.push(("Mcp-Session-Id".to_string(), s.to_string()));
             }
@@ -1451,7 +1528,15 @@ mod tests {
         for (kind, want) in [(0u8, "fixed"), (1, "made for probe"), (2, "fixed")] {
             let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), instructions: Some("fixed".into()), ..Default::default() };
             let state = State::new(config, Arc::new(Made(kind)));
-            let head = crate::http::Head { method: "POST".into(), target: ENDPOINT.into(), minor_version: 1, headers: vec![("Content-Type".to_string(), "application/json".to_string())] };
+            let head = crate::http::Head {
+                method: "POST".into(),
+                target: ENDPOINT.into(),
+                minor_version: 1,
+                headers: vec![
+                    ("Host".to_string(), "localhost".to_string()),
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                ],
+            };
             let r = state.handle(&Request { head, body: init.as_bytes().to_vec() });
             let body = Json::parse(std::str::from_utf8(&r.body).unwrap()).unwrap();
             assert_eq!(body.get("result").and_then(|r| r.get("instructions")).and_then(Json::as_str), Some(want), "{kind}");
@@ -1479,7 +1564,10 @@ mod tests {
         let config = ServerConfig { bind: String::new(), server_name: "t".into(), server_version: "0".into(), ..Default::default() };
         let state = State::new(config, handler.clone());
         let request = |method: &str, session: Option<&str>, body: &str| {
-            let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+            let mut headers = vec![
+                ("Host".to_string(), "localhost".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+            ];
             if let Some(s) = session {
                 headers.push(("Mcp-Session-Id".to_string(), s.to_string()));
             }
@@ -1522,6 +1610,7 @@ mod tests {
         let state = State::new(config, handler);
         let post = |session: Option<&str>, accept: &str, body: &str| {
             let mut headers = vec![
+                ("Host".to_string(), "localhost".to_string()),
                 ("Content-Type".to_string(), "application/json".to_string()),
                 ("Accept".to_string(), accept.to_string()),
             ];

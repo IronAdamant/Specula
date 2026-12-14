@@ -4,7 +4,8 @@
 //!   `System32` only ([`crate::dynlib::Library::open`]). Enforces TLS 1.2+ with strong crypto.
 //!   Production servers load a certificate + private key by SHA-1 or SHA-256 thumbprint from the
 //!   Windows `MY` certificate store (`CurrentUser` or `LocalMachine`); automated tests can create
-//!   an ephemeral in-memory self-signed certificate without writing anything to the user's store.
+//!   an ephemeral self-signed certificate backed by a temporary uniquely-named CNG key (deleted in
+//!   `Drop`, never written to the Windows `MY` cert store).
 //! - **macOS:** Part 13 carryover (`Network.framework`).
 //! - **Linux:** Tunnel-only (`SSH` / `WireGuard` / `Tailscale`), per `docs/design/CLOUD_SWARMS.md`.
 //!
@@ -24,7 +25,8 @@ pub const MAX_HANDSHAKE_STEPS: usize = 32;
 pub struct TlsError {
     /// Machine-readable cause: `unsupported`, `load_failed`, `no_symbol`, `invalid_thumbprint`,
     /// `cert_store_failed`, `cert_not_found`, `cert_create_failed`, `cred_failed`,
-    /// `handshake_failed`, `weak_protocol`, `handshake_too_large`, `io_error`, or `stream_error`.
+    /// `handshake_failed`, `handshake_timeout`, `weak_protocol`, `handshake_too_large`,
+    /// `io_error`, or `stream_error`.
     pub code: &'static str,
     pub message: String,
     /// Win32 / SECURITY_STATUS / OS error code when available.
@@ -69,8 +71,9 @@ pub enum ServerCertConfig {
         store: CertStore,
         thumbprint_hex: String,
     },
-    /// Create an ephemeral, in-memory self-signed RSA-2048 certificate (never persisted to any
-    /// user or machine certificate store). Intended for automated tests and loopback checks.
+    /// Create an ephemeral self-signed RSA-2048 certificate backed by a temporary uniquely-named
+    /// CNG key (deleted in `Drop`, never written to the Windows `MY` cert store). Intended for
+    /// automated tests and loopback checks.
     EphemeralSelfSigned {
         common_name: String,
     },
@@ -167,14 +170,24 @@ impl TlsServerAcceptor {
 
     /// Performs a blocking OS TLS server handshake over `stream` and returns an encrypted stream.
     pub fn accept<S: Read + Write>(&self, stream: S) -> Result<TlsStream<S>, TlsError> {
+        self.accept_with_deadline(stream, None)
+    }
+
+    /// Performs a blocking OS TLS server handshake over `stream`, aborting with
+    /// `TlsError { code: "handshake_timeout", .. }` if `deadline` is reached before completion.
+    pub fn accept_with_deadline<S: Read + Write>(
+        &self,
+        stream: S,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<TlsStream<S>, TlsError> {
         #[cfg(windows)]
         {
-            let inner = windows::SchannelStream::accept(std::sync::Arc::clone(&self.inner), stream)?;
+            let inner = windows::SchannelStream::accept(std::sync::Arc::clone(&self.inner), stream, deadline)?;
             Ok(TlsStream { inner })
         }
         #[cfg(not(windows))]
         {
-            let _ = stream;
+            let _ = (stream, deadline);
             Err(TlsError {
                 code: "unsupported",
                 message: "OS TLS is not implemented on this platform yet".into(),
@@ -195,14 +208,24 @@ pub struct TlsStream<S: Read + Write> {
 impl<S: Read + Write> TlsStream<S> {
     /// Performs a blocking OS TLS client handshake over `stream`.
     pub fn connect_client(stream: S, config: &TlsClientConfig) -> Result<TlsStream<S>, TlsError> {
+        Self::connect_client_with_deadline(stream, config, None)
+    }
+
+    /// Performs a blocking OS TLS client handshake over `stream`, aborting with
+    /// `TlsError { code: "handshake_timeout", .. }` if `deadline` is reached before completion.
+    pub fn connect_client_with_deadline(
+        stream: S,
+        config: &TlsClientConfig,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<TlsStream<S>, TlsError> {
         #[cfg(windows)]
         {
-            let inner = windows::SchannelStream::connect_client(stream, config)?;
+            let inner = windows::SchannelStream::connect_client(stream, config, deadline)?;
             Ok(TlsStream { inner })
         }
         #[cfg(not(windows))]
         {
-            let _ = (stream, config);
+            let _ = (stream, config, deadline);
             Err(TlsError {
                 code: "unsupported",
                 message: "OS TLS client is wired on Windows (SChannel) only so far".into(),
@@ -232,6 +255,18 @@ impl<S: Read + Write> TlsStream<S> {
         #[cfg(not(windows))]
         {
             &self.inner
+        }
+    }
+
+    /// Mutably borrows the underlying transport stream.
+    pub fn get_mut(&mut self) -> &mut S {
+        #[cfg(windows)]
+        {
+            self.inner.get_mut()
+        }
+        #[cfg(not(windows))]
+        {
+            &mut self.inner
         }
     }
 
@@ -297,6 +332,7 @@ mod windows {
     use std::io::{self, Read, Write};
     use std::mem::size_of;
     use std::sync::{Arc, OnceLock};
+    use std::time::Instant;
 
     // ── Win32 SChannel / SSPI constants ──────────────────────────────────────────────────────────
     const SEC_E_OK: i32 = 0;
@@ -623,14 +659,27 @@ mod windows {
         unsafe { crate::kernel32::GetLastError() }
     }
 
-    /// Holds an OS certificate context and any ephemeral CryptoAPI key provider backing it.
+    fn delete_or_free_cng_key(a: &SspiApi, hkey: usize) {
+        if hkey != 0 {
+            // SAFETY: `NCryptDeleteKey` deletes a finalized temporary CNG key and frees its handle
+            // on success; if it returns non-zero (e.g. an unfinalized key handle), fall back to
+            // `NCryptFreeObject` so the handle never leaks.
+            let status = unsafe { (a.ncrypt_delete_key)(hkey, 0) };
+            if status != 0 {
+                // SAFETY: `NCryptDeleteKey` failed and did not release `hkey`; free via `NCryptFreeObject`.
+                unsafe { (a.ncrypt_free)(hkey) };
+            }
+        }
+    }
+
+    /// Holds an OS certificate context and any temporary CNG key/provider backing it.
     struct OwnedCert {
         cert: *const CertContext,
         ephemeral_key: usize,
         ephemeral_prov: usize,
     }
 
-    // SAFETY: `CERT_CONTEXT` and CryptoAPI provider handles are process-global Win32 handles
+    // SAFETY: `CERT_CONTEXT` and CNG provider handles are process-global Win32 handles
     // freed strictly once in `Drop` after all credentials referencing them are released.
     unsafe impl Send for OwnedCert {}
     // SAFETY: Same as above; SChannel reads the certificate context concurrently during handshakes.
@@ -643,10 +692,7 @@ mod windows {
                     // SAFETY: `cert` is owned exclusively by this struct and freed once here.
                     unsafe { (a.cert_free)(self.cert) };
                 }
-                if self.ephemeral_key != 0 {
-                    // SAFETY: `NCryptDeleteKey` deletes the temporary CNG key AND frees the handle.
-                    unsafe { (a.ncrypt_delete_key)(self.ephemeral_key, 0) };
-                }
+                delete_or_free_cng_key(a, self.ephemeral_key);
                 if self.ephemeral_prov != 0 {
                     // SAFETY: `ephemeral_prov` came from `NCryptOpenStorageProvider`.
                     unsafe { (a.ncrypt_free)(self.ephemeral_prov) };
@@ -700,11 +746,17 @@ mod windows {
                 };
                 ok != 0 && len == 20 && constant_time_eq(&hash, &target)
             } else {
-                // SAFETY: `cur` is a valid `CERT_CONTEXT` whose `pb_cert_encoded` has `cb_cert_encoded` bytes.
-                let der = unsafe { std::slice::from_raw_parts((*cur).pb_cert_encoded, (*cur).cb_cert_encoded as usize) };
-                crate::digest::sha256(der)
-                    .map(|d| constant_time_eq(&d, &target))
-                    .unwrap_or(false)
+                // SAFETY: `cur` is a non-null `CERT_CONTEXT` returned by `CertEnumCertificatesInStore`.
+                let (pb, cb) = unsafe { ((*cur).pb_cert_encoded, (*cur).cb_cert_encoded) };
+                if pb.is_null() || cb == 0 {
+                    false
+                } else {
+                    // SAFETY: `pb` is verified non-null and `cb > 0` bytes of DER certificate owned by `cur`.
+                    let der = unsafe { std::slice::from_raw_parts(pb, cb as usize) };
+                    crate::digest::sha256(der)
+                        .map(|d| constant_time_eq(&d, &target))
+                        .unwrap_or(false)
+                }
             };
             if matched {
                 // SAFETY: duplicates `cur` so it outlives closing `hstore` and continuing cleanup.
@@ -779,11 +831,9 @@ mod windows {
             s2
         };
         if s3 != 0 {
-            // SAFETY: delete/free temporary key and provider on error.
-            unsafe {
-                (a.ncrypt_delete_key)(hkey, 0);
-                (a.ncrypt_free)(hprov);
-            }
+            delete_or_free_cng_key(a, hkey);
+            // SAFETY: free provider handle on error.
+            unsafe { (a.ncrypt_free)(hprov) };
             return Err(TlsError {
                 code: "cert_create_failed",
                 message: "NCryptFinalizeKey (temporary RSA-2048) failed".into(),
@@ -807,11 +857,9 @@ mod windows {
         };
         if ok == 0 || name_len == 0 {
             let err = last_err();
-            // SAFETY: delete temporary CNG key & free provider on error.
-            unsafe {
-                (a.ncrypt_delete_key)(hkey, 0);
-                (a.ncrypt_free)(hprov);
-            }
+            delete_or_free_cng_key(a, hkey);
+            // SAFETY: free provider handle on error.
+            unsafe { (a.ncrypt_free)(hprov) };
             return Err(TlsError {
                 code: "cert_create_failed",
                 message: format!("CertStrToNameW failed for CN={common_name:?}"),
@@ -833,11 +881,9 @@ mod windows {
         };
         if ok == 0 {
             let err = last_err();
-            // SAFETY: delete temporary CNG key & free provider on error.
-            unsafe {
-                (a.ncrypt_delete_key)(hkey, 0);
-                (a.ncrypt_free)(hprov);
-            }
+            delete_or_free_cng_key(a, hkey);
+            // SAFETY: free provider handle on error.
+            unsafe { (a.ncrypt_free)(hprov) };
             return Err(TlsError {
                 code: "cert_create_failed",
                 message: "CertStrToNameW encoding failed".into(),
@@ -873,11 +919,9 @@ mod windows {
         };
         if cert.is_null() {
             let err = last_err();
-            // SAFETY: delete temporary CNG key & free provider on error.
-            unsafe {
-                (a.ncrypt_delete_key)(hkey, 0);
-                (a.ncrypt_free)(hprov);
-            }
+            delete_or_free_cng_key(a, hkey);
+            // SAFETY: free provider handle on error.
+            unsafe { (a.ncrypt_free)(hprov) };
             return Err(TlsError {
                 code: "cert_create_failed",
                 message: "CertCreateSelfSignCertificate (CNG) failed".into(),
@@ -926,9 +970,9 @@ mod windows {
                 aph_mappers: std::ptr::null_mut(),
                 c_supported_algs: 0,
                 palg_supported_algs: std::ptr::null(),
-                // Let OS strong crypto negotiate TLS 1.2/1.3; verified post-handshake via
-                // `SECPKG_ATTR_CONNECTION_INFO` to reject SSL/TLS 1.0/1.1 downgrades.
-                grbit_enabled_protocols: SP_PROT_TLS1_2_SERVER,
+                // Let OS strong crypto negotiate TLS 1.3 or TLS 1.2 (OS default strong suite);
+                // verified post-handshake via `SECPKG_ATTR_CONNECTION_INFO` against `TLS12_PLUS_MASK`.
+                grbit_enabled_protocols: 0,
                 dw_minimum_cipher_strength: 0,
                 dw_maximum_cipher_strength: 0,
                 dw_session_lifespan: 0,
@@ -994,7 +1038,9 @@ mod windows {
                 aph_mappers: std::ptr::null_mut(),
                 c_supported_algs: 0,
                 palg_supported_algs: std::ptr::null(),
-                grbit_enabled_protocols: SP_PROT_TLS1_2_CLIENT,
+                // Let OS strong crypto negotiate TLS 1.3 or TLS 1.2; verified post-handshake
+                // against `TLS12_PLUS_MASK`.
+                grbit_enabled_protocols: 0,
                 dw_minimum_cipher_strength: 0,
                 dw_maximum_cipher_strength: 0,
                 dw_session_lifespan: 0,
@@ -1056,6 +1102,58 @@ mod windows {
         }
     }
 
+    /// RAII guard for an in-progress SChannel `CtxtHandle` so `DeleteSecurityContext` ALWAYS runs
+    /// on any error, timeout, EOF, or step-limit exit unless explicitly disarmed via [`CtxGuard::take`].
+    struct CtxGuard {
+        api: &'static SspiApi,
+        ctx: SecHandle,
+        active: bool,
+    }
+
+    impl CtxGuard {
+        fn new(api: &'static SspiApi) -> Self {
+            Self {
+                api,
+                ctx: SecHandle::default(),
+                active: false,
+            }
+        }
+
+        fn handle_ptrs(&mut self) -> (*mut SecHandle, *mut SecHandle) {
+            let out: *mut SecHandle = &mut self.ctx;
+            let prev = if self.active { out } else { std::ptr::null_mut() };
+            (prev, out)
+        }
+
+        fn is_active(&self) -> bool {
+            self.active
+        }
+
+        fn mark_active(&mut self) {
+            self.active = true;
+        }
+
+        fn ctx_mut(&mut self) -> &mut SecHandle {
+            &mut self.ctx
+        }
+
+        fn take(mut self) -> SecHandle {
+            self.active = false;
+            self.ctx
+        }
+    }
+
+    impl Drop for CtxGuard {
+        fn drop(&mut self) {
+            if self.active {
+                // SAFETY: `self.ctx` was created by `AcceptSecurityContext` or
+                // `InitializeSecurityContextW` and is deleted once on any early exit.
+                unsafe { (self.api.delete_ctx)(&mut self.ctx) };
+                self.active = false;
+            }
+        }
+    }
+
     pub(super) struct SchannelStream<S: Read + Write> {
         stream: S,
         ctx: SecHandle,
@@ -1063,6 +1161,9 @@ mod windows {
         sizes: SecPkgContextStreamSizes,
         /// Encrypted bytes read from `stream` awaiting decryption.
         enc_buf: Vec<u8>,
+        /// True after `SEC_E_INCOMPLETE_MESSAGE` until more encrypted bytes are appended so
+        /// retrying `read()` after a short socket timeout does not spin on `DecryptMessage`.
+        need_more_input: bool,
         /// Decrypted plaintext awaiting `Read::read`.
         dec_buf: Vec<u8>,
         dec_pos: usize,
@@ -1084,10 +1185,13 @@ mod windows {
     }
 
     impl<S: Read + Write> SchannelStream<S> {
-        pub(super) fn accept(creds: Arc<ServerCreds>, mut stream: S) -> Result<SchannelStream<S>, TlsError> {
+        pub(super) fn accept(
+            creds: Arc<ServerCreds>,
+            mut stream: S,
+            deadline: Option<Instant>,
+        ) -> Result<SchannelStream<S>, TlsError> {
             let a = api()?;
-            let mut ctx = SecHandle::default();
-            let mut has_ctx = false;
+            let mut ctx_guard = CtxGuard::new(a);
             let mut enc_buf: Vec<u8> = Vec::new();
             let mut temp = [0u8; 8192];
 
@@ -1098,10 +1202,10 @@ mod windows {
                 | ASC_REQ_STREAM;
 
             for _step in 0..MAX_HANDSHAKE_STEPS {
+                check_deadline(deadline)?;
                 if enc_buf.is_empty() {
-                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES)?;
+                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES, deadline)?;
                     if n == 0 {
-                        cleanup_ctx(a, &mut ctx, has_ctx);
                         return Err(TlsError {
                             code: "handshake_failed",
                             message: "peer closed connection during TLS handshake".into(),
@@ -1137,7 +1241,7 @@ mod windows {
                 };
                 let mut out_attrs = 0u32;
                 let mut expiry = 0i64;
-                let prev_ctx = if has_ctx { &mut ctx as *mut SecHandle } else { std::ptr::null_mut() };
+                let (prev_ctx, out_ctx) = ctx_guard.handle_ptrs();
 
                 // SAFETY: `creds.cred` is valid; `in_desc`/`out_desc` point to live `SecBuffer` arrays;
                 // `AcceptSecurityContext` allocates `out_bufs[0]` which we free below.
@@ -1148,7 +1252,7 @@ mod windows {
                         &mut in_desc,
                         flags,
                         SECURITY_NATIVE_DREP,
-                        &mut ctx,
+                        out_ctx,
                         &mut out_desc,
                         &mut out_attrs,
                         &mut expiry,
@@ -1157,9 +1261,8 @@ mod windows {
 
                 if status == SEC_E_INCOMPLETE_MESSAGE {
                     free_sec_buffers(a, &mut out_bufs);
-                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES)?;
+                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES, deadline)?;
                     if n == 0 {
-                        cleanup_ctx(a, &mut ctx, has_ctx);
                         return Err(TlsError {
                             code: "handshake_failed",
                             message: "unexpected EOF mid-TLS handshake record".into(),
@@ -1169,30 +1272,32 @@ mod windows {
                     continue;
                 }
 
-                if status == SEC_E_OK || status == SEC_I_CONTINUE_NEEDED || status == SEC_I_COMPLETE_NEEDED || status == SEC_I_COMPLETE_AND_CONTINUE {
-                    has_ctx = true;
+                if matches!(
+                    status,
+                    SEC_E_OK | SEC_I_CONTINUE_NEEDED | SEC_I_COMPLETE_NEEDED | SEC_I_COMPLETE_AND_CONTINUE
+                ) {
+                    ctx_guard.mark_active();
                 }
 
                 // Write any handshake response token SChannel produced before handling status.
                 let write_res = write_sec_token(a, &mut stream, &mut out_bufs);
                 free_sec_buffers(a, &mut out_bufs);
-                if let Err(e) = write_res {
-                    cleanup_ctx(a, &mut ctx, has_ctx);
-                    return Err(e);
-                }
+                write_res?;
 
                 // Preserve any `SECBUFFER_EXTRA` trailing bytes (e.g., pipelined application data).
                 consume_input_keeping_extra(&mut enc_buf, &in_bufs);
 
                 match status {
                     SEC_E_OK => {
-                        let sizes = finish_handshake(a, &mut ctx).inspect_err(|_| cleanup_ctx(a, &mut ctx, has_ctx))?;
+                        let sizes = finish_handshake(a, ctx_guard.ctx_mut())?;
+                        let ctx = ctx_guard.take();
                         return Ok(SchannelStream {
                             stream,
                             ctx,
                             has_ctx: true,
                             sizes,
                             enc_buf,
+                            need_more_input: false,
                             dec_buf: Vec::new(),
                             dec_pos: 0,
                             eof: false,
@@ -1201,7 +1306,6 @@ mod windows {
                     }
                     SEC_I_CONTINUE_NEEDED => continue,
                     other => {
-                        cleanup_ctx(a, &mut ctx, has_ctx);
                         return Err(TlsError {
                             code: "handshake_failed",
                             message: "AcceptSecurityContext failed".into(),
@@ -1211,7 +1315,6 @@ mod windows {
                 }
             }
 
-            cleanup_ctx(a, &mut ctx, has_ctx);
             Err(TlsError {
                 code: "handshake_failed",
                 message: "TLS server handshake exceeded maximum step limit".into(),
@@ -1219,11 +1322,14 @@ mod windows {
             })
         }
 
-        pub(super) fn connect_client(mut stream: S, config: &TlsClientConfig) -> Result<SchannelStream<S>, TlsError> {
+        pub(super) fn connect_client(
+            mut stream: S,
+            config: &TlsClientConfig,
+            deadline: Option<Instant>,
+        ) -> Result<SchannelStream<S>, TlsError> {
             let a = api()?;
             let creds = ClientCreds::new(config)?;
-            let mut ctx = SecHandle::default();
-            let mut has_ctx = false;
+            let mut ctx_guard = CtxGuard::new(a);
             let mut enc_buf: Vec<u8> = Vec::new();
             let mut temp = [0u8; 8192];
             let target_w = config.server_name.as_deref().map(wide);
@@ -1239,6 +1345,7 @@ mod windows {
             }
 
             for step in 0..MAX_HANDSHAKE_STEPS {
+                check_deadline(deadline)?;
                 let mut in_bufs = [
                     SecBuffer {
                         cb_buffer: enc_buf.len() as u32,
@@ -1267,11 +1374,12 @@ mod windows {
                 };
                 let mut out_attrs = 0u32;
                 let mut expiry = 0i64;
-                let (prev_ctx, in_ptr) = if has_ctx {
-                    (&mut ctx as *mut SecHandle, &mut in_desc as *mut SecBufferDesc)
+                let in_ptr = if ctx_guard.is_active() {
+                    &mut in_desc as *mut SecBufferDesc
                 } else {
-                    (std::ptr::null_mut(), std::ptr::null_mut())
+                    std::ptr::null_mut()
                 };
+                let (prev_ctx, out_ctx) = ctx_guard.handle_ptrs();
 
                 // SAFETY: `creds.cred` is valid; `target_ptr` is null or NUL-terminated UTF-16;
                 // input/output buffer descriptors are valid for the call.
@@ -1285,7 +1393,7 @@ mod windows {
                         SECURITY_NATIVE_DREP,
                         in_ptr,
                         0,
-                        &mut ctx,
+                        out_ctx,
                         &mut out_desc,
                         &mut out_attrs,
                         &mut expiry,
@@ -1294,9 +1402,8 @@ mod windows {
 
                 if status == SEC_E_INCOMPLETE_MESSAGE {
                     free_sec_buffers(a, &mut out_bufs);
-                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES)?;
+                    let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES, deadline)?;
                     if n == 0 {
-                        cleanup_ctx(a, &mut ctx, has_ctx);
                         return Err(TlsError {
                             code: "handshake_failed",
                             message: "server closed connection mid-TLS handshake".into(),
@@ -1306,16 +1413,16 @@ mod windows {
                     continue;
                 }
 
-                if status == SEC_E_OK || status == SEC_I_CONTINUE_NEEDED {
-                    has_ctx = true;
+                if matches!(
+                    status,
+                    SEC_E_OK | SEC_I_CONTINUE_NEEDED | SEC_I_COMPLETE_NEEDED | SEC_I_COMPLETE_AND_CONTINUE
+                ) {
+                    ctx_guard.mark_active();
                 }
 
                 let write_res = write_sec_token(a, &mut stream, &mut out_bufs);
                 free_sec_buffers(a, &mut out_bufs);
-                if let Err(e) = write_res {
-                    cleanup_ctx(a, &mut ctx, has_ctx);
-                    return Err(e);
-                }
+                write_res?;
 
                 if step > 0 {
                     consume_input_keeping_extra(&mut enc_buf, &in_bufs);
@@ -1323,13 +1430,15 @@ mod windows {
 
                 match status {
                     SEC_E_OK => {
-                        let sizes = finish_handshake(a, &mut ctx).inspect_err(|_| cleanup_ctx(a, &mut ctx, has_ctx))?;
+                        let sizes = finish_handshake(a, ctx_guard.ctx_mut())?;
+                        let ctx = ctx_guard.take();
                         return Ok(SchannelStream {
                             stream,
                             ctx,
                             has_ctx: true,
                             sizes,
                             enc_buf,
+                            need_more_input: false,
                             dec_buf: Vec::new(),
                             dec_pos: 0,
                             eof: false,
@@ -1338,9 +1447,8 @@ mod windows {
                     }
                     SEC_I_CONTINUE_NEEDED => {
                         if enc_buf.is_empty() {
-                            let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES)?;
+                            let n = read_more(&mut stream, &mut temp, &mut enc_buf, MAX_HANDSHAKE_BYTES, deadline)?;
                             if n == 0 {
-                                cleanup_ctx(a, &mut ctx, has_ctx);
                                 return Err(TlsError {
                                     code: "handshake_failed",
                                     message: "server closed connection awaiting next TLS handshake flight".into(),
@@ -1350,7 +1458,6 @@ mod windows {
                         }
                     }
                     other => {
-                        cleanup_ctx(a, &mut ctx, has_ctx);
                         return Err(TlsError {
                             code: "handshake_failed",
                             message: "InitializeSecurityContextW failed".into(),
@@ -1360,7 +1467,6 @@ mod windows {
                 }
             }
 
-            cleanup_ctx(a, &mut ctx, has_ctx);
             Err(TlsError {
                 code: "handshake_failed",
                 message: "TLS client handshake exceeded maximum step limit".into(),
@@ -1370,6 +1476,10 @@ mod windows {
 
         pub(super) fn get_ref(&self) -> &S {
             &self.stream
+        }
+
+        pub(super) fn get_mut(&mut self) -> &mut S {
+            &mut self.stream
         }
 
         pub(super) fn into_inner(mut self) -> S {
@@ -1491,14 +1601,28 @@ mod windows {
                 if self.eof {
                     return Ok(0);
                 }
-                if self.enc_buf.is_empty() {
+                if self.enc_buf.is_empty() || self.need_more_input {
+                    if self.enc_buf.len() >= MAX_ENCRYPTED_BUF {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "TLS record exceeds maximum encrypted buffer size",
+                        ));
+                    }
                     let mut tmp = [0u8; 8192];
-                    let n = self.stream.read(&mut tmp)?;
+                    let take = tmp.len().min(MAX_ENCRYPTED_BUF - self.enc_buf.len());
+                    let n = self.stream.read(&mut tmp[..take])?;
                     if n == 0 {
-                        self.eof = true;
-                        return Ok(0);
+                        if self.enc_buf.is_empty() {
+                            self.eof = true;
+                            return Ok(0);
+                        }
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "peer closed connection mid-TLS record",
+                        ));
                     }
                     self.enc_buf.extend_from_slice(&tmp[..n]);
+                    self.need_more_input = false;
                 }
 
                 let a = api().map_err(|e| io::Error::other(e.to_string()))?;
@@ -1554,15 +1678,7 @@ mod windows {
                                 "TLS record exceeds maximum encrypted buffer size",
                             ));
                         }
-                        let mut tmp = [0u8; 8192];
-                        let n = self.stream.read(&mut tmp)?;
-                        if n == 0 {
-                            return Err(io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                "peer closed connection mid-TLS record",
-                            ));
-                        }
-                        self.enc_buf.extend_from_slice(&tmp[..n]);
+                        self.need_more_input = true;
                     }
                     SEC_I_CONTEXT_EXPIRED => {
                         self.enc_buf.clear();
@@ -1629,8 +1745,17 @@ mod windows {
             if status != SEC_E_OK {
                 return Err(io::Error::other(format!("SChannel EncryptMessage failed ({status:#x})")));
             }
-            let total = bufs[0].cb_buffer as usize + bufs[1].cb_buffer as usize + bufs[2].cb_buffer as usize;
-            self.stream.write_all(&frame[..total])?;
+            let b0 = bufs[0].cb_buffer as usize;
+            let b1 = bufs[1].cb_buffer as usize;
+            let b2 = bufs[2].cb_buffer as usize;
+            if b0 > hdr || b1 > chunk.len() || b2 > trl {
+                return Err(io::Error::other(
+                    "SChannel EncryptMessage returned out-of-bounds buffer length",
+                ));
+            }
+            self.stream.write_all(&frame[..b0])?;
+            self.stream.write_all(&frame[hdr..hdr + b1])?;
+            self.stream.write_all(&frame[hdr + chunk.len()..hdr + chunk.len() + b2])?;
             Ok(chunk.len())
         }
 
@@ -1639,11 +1764,17 @@ mod windows {
         }
     }
 
-    fn cleanup_ctx(a: &SspiApi, ctx: &mut SecHandle, has_ctx: bool) {
-        if has_ctx {
-            // SAFETY: deletes an in-progress SChannel context on error cleanup.
-            unsafe { (a.delete_ctx)(ctx) };
+    fn check_deadline(deadline: Option<Instant>) -> Result<(), TlsError> {
+        if let Some(d) = deadline {
+            if Instant::now() >= d {
+                return Err(TlsError {
+                    code: "handshake_timeout",
+                    message: "TLS handshake exceeded cumulative deadline".into(),
+                    os_code: None,
+                });
+            }
         }
+        Ok(())
     }
 
     fn finish_handshake(a: &SspiApi, ctx: &mut SecHandle) -> Result<SecPkgContextStreamSizes, TlsError> {
@@ -1690,7 +1821,14 @@ mod windows {
         Ok(sizes)
     }
 
-    fn read_more<S: Read>(stream: &mut S, tmp: &mut [u8], buf: &mut Vec<u8>, max: usize) -> Result<usize, TlsError> {
+    fn read_more<S: Read>(
+        stream: &mut S,
+        tmp: &mut [u8],
+        buf: &mut Vec<u8>,
+        max: usize,
+        deadline: Option<Instant>,
+    ) -> Result<usize, TlsError> {
+        check_deadline(deadline)?;
         if buf.len() >= max {
             return Err(TlsError {
                 code: "handshake_too_large",
@@ -1700,12 +1838,27 @@ mod windows {
         }
         let take = tmp.len().min(max - buf.len());
         loop {
+            check_deadline(deadline)?;
             match stream.read(&mut tmp[..take]) {
                 Ok(n) => {
                     buf.extend_from_slice(&tmp[..n]);
                     return Ok(n);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        return Err(TlsError {
+                            code: "handshake_timeout",
+                            message: "TLS handshake exceeded cumulative deadline".into(),
+                            os_code: e.raw_os_error().map(|c| c as u32),
+                        });
+                    }
+                    return Err(TlsError {
+                        code: "io_error",
+                        message: format!("TLS handshake read failed: {e}"),
+                        os_code: e.raw_os_error().map(|c| c as u32),
+                    });
+                }
                 Err(e) => {
                     return Err(TlsError {
                         code: "io_error",
@@ -1860,5 +2013,51 @@ mod tests {
         .expect("untrusted self-signed cert must be rejected when validation is enabled");
         assert_eq!(err.code, "handshake_failed");
         let _ = server.join();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn schannel_accept_with_deadline_kills_slow_loris_handshake() {
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+            common_name: "localhost".into(),
+        })
+        .expect("ephemeral SChannel acceptor");
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_client = Arc::clone(&stop);
+
+        // Slow-loris peer trickles 1 byte of a partial TLS record header every 40ms.
+        let client = thread::spawn(move || {
+            let mut tcp = TcpStream::connect(addr).unwrap();
+            let header = [0x16u8, 0x03, 0x01, 0x00, 0x40];
+            for i in 0..50usize {
+                if stop_client.load(Ordering::SeqCst) {
+                    break;
+                }
+                let b = header.get(i).copied().unwrap_or(0x00);
+                if tcp.write_all(&[b]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(180);
+        let err = acceptor
+            .accept_with_deadline(tcp, Some(deadline))
+            .err()
+            .expect("slow-loris handshake must fail with handshake_timeout");
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(err.code, "handshake_timeout", "unexpected error: {err}");
+        let _ = client.join();
     }
 }

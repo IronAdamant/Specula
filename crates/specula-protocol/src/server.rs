@@ -49,10 +49,84 @@ const REJECT_QUEUE: usize = 64;
 /// How long a rejected connection's close lingers while the client finishes sending.
 const REJECT_LINGER: Duration = Duration::from_millis(500);
 
+/// `TcpStream` wrapper that enforces a cumulative deadline on reads/writes during a TLS
+/// handshake (updating socket timeouts to the remaining budget on every call), then switches to
+/// direct pass-through once `clear_deadline()` is called after handshake completion.
+struct DeadlineTcpStream {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+    stopping: Option<Arc<AtomicBool>>,
+}
+
+impl DeadlineTcpStream {
+    fn new_for_handshake(stream: TcpStream, deadline: Instant, stopping: Arc<AtomicBool>) -> Self {
+        Self { stream, deadline: Some(deadline), stopping: Some(stopping) }
+    }
+
+    fn clear_deadline(&mut self) {
+        self.deadline = None;
+        self.stopping = None;
+    }
+
+    fn get_ref(&self) -> &TcpStream {
+        &self.stream
+    }
+}
+
+impl Read for DeadlineTcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(deadline) = self.deadline else {
+            return self.stream.read(buf);
+        };
+        loop {
+            if self.stopping.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "server shutting down"));
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
+            };
+            let _ = self.stream.set_read_timeout(Some(rem.min(POLL_STEP)));
+            match self.stream.read(buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+impl Write for DeadlineTcpStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
+            };
+            let _ = self.stream.set_write_timeout(Some(rem));
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(deadline) = self.deadline {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake deadline exceeded"));
+            };
+            let _ = self.stream.set_write_timeout(Some(rem));
+        }
+        self.stream.flush()
+    }
+}
+
 /// Transport stream for one accepted connection (plaintext TCP or OS SChannel TLS).
 enum ConnStream {
     Plain(TcpStream),
-    Tls(TlsStream<TcpStream>),
+    Tls(TlsStream<DeadlineTcpStream>),
 }
 
 impl ConnStream {
@@ -62,7 +136,7 @@ impl ConnStream {
                 let _ = s.set_read_timeout(timeout);
             }
             ConnStream::Tls(t) => {
-                let _ = t.get_ref().set_read_timeout(timeout);
+                let _ = t.get_ref().get_ref().set_read_timeout(timeout);
             }
         }
     }
@@ -74,7 +148,7 @@ impl ConnStream {
             }
             ConnStream::Tls(t) => {
                 let _ = t.shutdown();
-                let _ = t.get_ref().shutdown(Shutdown::Write);
+                let _ = t.get_ref().get_ref().shutdown(Shutdown::Write);
             }
         }
     }
@@ -140,7 +214,7 @@ pub(crate) struct Shared {
     remote_killed: Arc<AtomicBool>,
     /// (Set with `running` held, so that a request either began before the stop and is
     /// counted, or does not begin.)
-    stopping: AtomicBool,
+    stopping: Arc<AtomicBool>,
     /// Requests being answered now: (with the handler, having their answer written).
     running: Mutex<(usize, usize)>,
     /// A request moved on (to its write, or out).
@@ -150,6 +224,14 @@ pub(crate) struct Shared {
     /// How long a request's head and its body may take ([`HEAD_DEADLINE`], [`BODY_DEADLINE`];
     /// tests set them short).
     deadlines: (Duration, Duration),
+    /// Cumulative deadline for a TLS handshake ([`TLS_HANDSHAKE_TIMEOUT`]; tests may shorten it).
+    tls_handshake_timeout: Duration,
+}
+
+enum TokenBindResult {
+    Ok,
+    Switched,
+    CapExceeded,
 }
 
 impl Shared {
@@ -180,11 +262,12 @@ impl Shared {
             enforce_loopback_ip_cap,
             max_conns_per_token,
             remote_killed,
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
             running: Mutex::new((0, 0)),
             moved: Condvar::new(),
             conns: Mutex::new(HashMap::new()),
             deadlines: (HEAD_DEADLINE, BODY_DEADLINE),
+            tls_handshake_timeout: TLS_HANDSHAKE_TIMEOUT,
         }
     }
 
@@ -217,26 +300,32 @@ impl Shared {
         evicted
     }
 
-    /// Binds `token_id` to connection `conn_id` and checks `max_conns_per_token`.
-    /// Returns `false` if binding would exceed the per-token concurrent connection cap.
-    fn register_token_conn(&self, conn_id: u64, entry: &Arc<ConnEntry>, token_id: &str) -> bool {
-        if self.max_conns_per_token == 0 {
-            *entry.token_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(token_id.to_owned());
-            return true;
-        }
+    /// Binds `token_id` to connection `conn_id` BEFORE reading body or executing any handler,
+    /// rejecting keep-alive token switches and enforcing `max_conns_per_token`.
+    fn register_token_conn(&self, conn_id: u64, entry: &Arc<ConnEntry>, token_id: Option<&str>) -> TokenBindResult {
         let conns = self.conns();
-        let others = conns
-            .iter()
-            .filter(|(&id, other)| {
-                id != conn_id
-                    && other.token_id.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(token_id)
-            })
-            .count();
-        if others >= self.max_conns_per_token {
-            return false;
+        let existing = entry.token_id.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match (existing.as_deref(), token_id) {
+            (Some(prev), Some(next)) if prev == next => TokenBindResult::Ok,
+            (Some(_), _) => TokenBindResult::Switched,
+            (None, None) => TokenBindResult::Ok,
+            (None, Some(tid)) => {
+                if self.max_conns_per_token > 0 {
+                    let others = conns
+                        .iter()
+                        .filter(|(&id, other)| {
+                            id != conn_id
+                                && other.token_id.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(tid)
+                        })
+                        .count();
+                    if others >= self.max_conns_per_token {
+                        return TokenBindResult::CapExceeded;
+                    }
+                }
+                *entry.token_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(tid.to_owned());
+                TokenBindResult::Ok
+            }
         }
-        *entry.token_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(token_id.to_owned());
-        true
     }
 
     fn running(&self) -> std::sync::MutexGuard<'_, (usize, usize)> {
@@ -540,12 +629,13 @@ fn deadline_error(part: Part, within: Duration) -> http::HttpError {
 fn serve_connection(shared: &Shared, stream: TcpStream, conn_id: u64, entry: Arc<ConnEntry>) {
     let _ = stream.set_nodelay(true);
     let conn_stream = if let Some(acceptor) = &shared.tls {
-        let _ = stream.set_read_timeout(Some(TLS_HANDSHAKE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(TLS_HANDSHAKE_TIMEOUT));
-        match acceptor.accept(stream) {
-            Ok(tls_stream) => {
-                let _ = tls_stream.get_ref().set_read_timeout(Some(POLL_STEP));
-                let _ = tls_stream.get_ref().set_write_timeout(Some(WRITE_TIMEOUT));
+        let deadline = Instant::now() + shared.tls_handshake_timeout;
+        let wrapped = DeadlineTcpStream::new_for_handshake(stream, deadline, Arc::clone(&shared.stopping));
+        match acceptor.accept_with_deadline(wrapped, Some(deadline)) {
+            Ok(mut tls_stream) => {
+                tls_stream.get_mut().clear_deadline();
+                let _ = tls_stream.get_ref().get_ref().set_read_timeout(Some(POLL_STEP));
+                let _ = tls_stream.get_ref().get_ref().set_write_timeout(Some(WRITE_TIMEOUT));
                 ConnStream::Tls(tls_stream)
             }
             Err(_) => return,
@@ -576,16 +666,71 @@ fn serve_connection(shared: &Shared, stream: TcpStream, conn_id: u64, entry: Arc
             Ok(None) => return,
             Err(ReadError::Closed) => {
                 if reader.get_ref().expired.is_some() && reader.get_ref().received > 0 {
-                    return send_http_error(&mut reader.get_mut().stream, deadline_error(Part::Head, head_within));
+                    return send_http_error(
+                        &mut reader.get_mut().stream,
+                        deadline_error(Part::Head, head_within),
+                        shared.state.require_auth_before_route(),
+                        &shared.stopping,
+                    );
                 }
                 return;
             }
-            Err(ReadError::Http(e)) => return send_http_error(&mut reader.get_mut().stream, e),
+            Err(ReadError::Http(e)) => {
+                return send_http_error(
+                    &mut reader.get_mut().stream,
+                    e,
+                    shared.state.require_auth_before_route(),
+                    &shared.stopping,
+                );
+            }
         };
+
+        // Validate kill switch, backoff, pre-body auth, Host/Origin, and per-token connection
+        // binding strictly BEFORE framing checks, 100-Continue, body reading, or handler dispatch.
+        let check = match shared.state.check_head(&head, Some(entry.peer_ip)) {
+            Ok(check) => check,
+            Err(resp) => {
+                return send_early_reject(&mut reader.get_mut().stream, &resp, &shared.stopping);
+            }
+        };
+        if check.is_remote {
+            entry.remote.store(true, Ordering::SeqCst);
+        }
+        match shared.register_token_conn(conn_id, &entry, check.token_id.as_deref()) {
+            TokenBindResult::Ok => {}
+            TokenBindResult::Switched => {
+                shared.state.emit_door(
+                    DoorEventKind::AuthFailed,
+                    Some(entry.peer_ip),
+                    check.token_id.clone(),
+                    "token switched on keep-alive connection",
+                );
+                return send_early_reject(&mut reader.get_mut().stream, &Response::new(403), &shared.stopping);
+            }
+            TokenBindResult::CapExceeded => {
+                shared.state.emit_door(
+                    DoorEventKind::ConnCap,
+                    Some(entry.peer_ip),
+                    check.token_id.clone(),
+                    format!("per-token connection cap reached ({})", shared.max_conns_per_token),
+                );
+                let resp = mcp::error_response(
+                    429,
+                    -32000,
+                    format!(
+                        "Too Many Requests: token already holds {} concurrent connection(s)",
+                        shared.max_conns_per_token
+                    ),
+                )
+                .header("Retry-After", "1");
+                return send_early_reject(&mut reader.get_mut().stream, &resp, &shared.stopping);
+            }
+        }
+
         reader.get_mut().expect(Part::Body, body_within);
         let framing = match http::framing(&head, MAX_BODY) {
             Ok(f) => f,
-            Err(e) => return send_http_error(&mut reader.get_mut().stream, e),
+            Err(e) => return send_http_error(&mut reader.get_mut().stream, e, false, &shared.stopping),
         };
         if head.expects_continue() && framing != http::Framing::Length(0) {
             if reader.get_mut().stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
@@ -596,49 +741,26 @@ fn serve_connection(shared: &Shared, stream: TcpStream, conn_id: u64, entry: Arc
         let body = match http::read_body(&mut reader, framing, MAX_BODY) {
             Ok(body) => body,
             Err(ReadError::Closed) if reader.get_ref().expired == Some(Part::Body) => {
-                return send_http_error(&mut reader.get_mut().stream, deadline_error(Part::Body, body_within));
+                return send_http_error(
+                    &mut reader.get_mut().stream,
+                    deadline_error(Part::Body, body_within),
+                    false,
+                    &shared.stopping,
+                );
             }
             Err(ReadError::Closed) => return,
-            Err(ReadError::Http(e)) => return send_http_error(&mut reader.get_mut().stream, e),
+            Err(ReadError::Http(e)) => {
+                return send_http_error(&mut reader.get_mut().stream, e, false, &shared.stopping);
+            }
         };
         let req = Request { head, body };
         let Some(mut running) = shared.begin() else {
             send(&mut reader.get_mut().stream, &stopping_response(), false);
             return;
         };
-        let outcome = shared.state.handle_with_peer(&req, Some(entry.peer_ip));
-        if outcome.is_remote {
-            entry.remote.store(true, Ordering::SeqCst);
-        }
-        let (response, force_close) = if let Some(tid) = outcome.token_id.as_deref() {
-            if !shared.register_token_conn(conn_id, &entry, tid) {
-                shared.state.emit_door(
-                    DoorEventKind::ConnCap,
-                    Some(entry.peer_ip),
-                    Some(tid.to_owned()),
-                    format!("per-token connection cap reached ({})", shared.max_conns_per_token),
-                );
-                (
-                    mcp::error_response(
-                        429,
-                        -32000,
-                        format!(
-                            "Too Many Requests: token already holds {} concurrent connection(s)",
-                            shared.max_conns_per_token
-                        ),
-                    )
-                    .header("Retry-After", "1"),
-                    true,
-                )
-            } else {
-                (outcome.response, false)
-            }
-        } else {
-            (outcome.response, false)
-        };
+        let response = shared.state.handle_checked(&req, Some(entry.peer_ip), check);
         running.answered();
-        let keep_alive = !force_close
-            && req.head.keep_alive()
+        let keep_alive = req.head.keep_alive()
             && !shared.stopping.load(Ordering::SeqCst)
             && !(entry.is_remote() && shared.is_remote_killed());
         let sent = send(&mut reader.get_mut().stream, &response, keep_alive);
@@ -653,13 +775,26 @@ fn send(stream: &mut ConnStream, response: &Response, keep_alive: bool) -> bool 
     stream.write_all(&response.to_bytes(keep_alive)).and_then(|_| stream.flush()).is_ok()
 }
 
+/// Answers a pre-body rejection (`401`/`403`/`429`/`503`) and closes cleanly without reading
+/// or buffering any request body.
+fn send_early_reject(stream: &mut ConnStream, resp: &Response, stopping: &AtomicBool) {
+    if !send(stream, resp, false) {
+        return;
+    }
+    linger(stream, REJECT_LINGER, Some(stopping));
+}
+
 /// Answers a framing-level error and closes: the rest of the stream cannot be trusted.
-fn send_http_error(stream: &mut ConnStream, e: http::HttpError) {
-    let resp = mcp::error_response(e.status, -32000, format!("{}: {}", http::reason(e.status), e.message));
+fn send_http_error(stream: &mut ConnStream, e: http::HttpError, bare: bool, stopping: &AtomicBool) {
+    let resp = if bare {
+        Response::new(e.status)
+    } else {
+        mcp::error_response(e.status, -32000, format!("{}: {}", http::reason(e.status), e.message))
+    };
     if !send(stream, &resp, false) {
         return;
     }
-    linger(stream, LINGER, None);
+    linger(stream, LINGER, Some(stopping));
 }
 
 /// Half-closes `stream` and discards what the client still sends for up to `how_long`, so the
@@ -779,5 +914,69 @@ mod tests {
             assert!(answer.contains(&format!("request deadline: the request's {part} was not whole")), "{part}: {answer}");
             server.join().unwrap();
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_loris_tls_handshake_is_closed_at_cumulative_deadline() {
+        use specula_sys::tls::{ServerCertConfig, TlsServerAcceptor};
+
+        let acceptor = TlsServerAcceptor::new(&ServerCertConfig::EphemeralSelfSigned {
+            common_name: "localhost".into(),
+        })
+        .expect("ephemeral SChannel acceptor");
+        let config = ServerConfig {
+            bind: "127.0.0.1:0".into(),
+            server_name: "t".into(),
+            server_version: "0".into(),
+            ..Default::default()
+        };
+        let mut s = Shared::new_with_limits(
+            State::new(config, Arc::new(NoTools)),
+            Some(acceptor),
+            crate::DEFAULT_MAX_CONNS_PER_IP,
+            false,
+            crate::DEFAULT_MAX_CONNS_PER_TOKEN,
+            Arc::new(AtomicBool::new(false)),
+        );
+        s.tls_handshake_timeout = Duration::from_millis(250);
+        let s = Arc::new(s);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, peer) = listener.accept().unwrap();
+        let entry = Arc::new(ConnEntry::new(conn.try_clone().unwrap(), peer.ip()));
+
+        let server = thread::spawn({
+            let s = Arc::clone(&s);
+            move || serve_connection(&s, conn, 0, entry)
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_trickle = Arc::clone(&stop);
+        let trickle = thread::spawn(move || {
+            let hdr = [0x16u8, 0x03, 0x01, 0x00, 0x40];
+            for i in 0..100usize {
+                if stop_trickle.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let b = hdr.get(i).copied().unwrap_or(0);
+                if client.write_all(&[b]).is_err() {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(60));
+            }
+            true
+        });
+
+        let start = Instant::now();
+        server.join().unwrap();
+        let elapsed = start.elapsed();
+        stop.store(true, Ordering::SeqCst);
+        let ran_out = trickle.join().unwrap();
+        assert!(!ran_out, "slow-loris TLS peer should be cut off before exhausting writes");
+        assert!(
+            elapsed < specula_core::speed_budget(Duration::from_secs(3)),
+            "TLS handshake took {elapsed:?} despite 250ms cumulative deadline"
+        );
     }
 }

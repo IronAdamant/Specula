@@ -124,6 +124,7 @@ impl TokenRecord {
             .to_ascii_lowercase();
         let sha256_bytes = decode_hex_32(&sha256).ok_or_else(|| format!("token '{id}' has invalid 64-hex 'sha256'"))?;
         let name = v.get("name").and_then(Json::as_str).unwrap_or("").to_owned();
+        validate_token_name(&name).map_err(|e| format!("token '{id}': {e}"))?;
         let raw_role = v.get("role").and_then(Json::as_str).unwrap_or(ROLE_AGENT);
         let role = normalize_role(raw_role)?;
         let tools = match v.get("tools") {
@@ -168,13 +169,23 @@ impl TokenRecord {
             .map_or(DEFAULT_MAX_SESSIONS, |n| (n as usize).max(1));
         let rate = match v.get("rate") {
             None | Some(Json::Null) => RateLimits::default(),
-            Some(obj) => rate_from_json(obj),
+            Some(obj) => rate_from_json(obj).map_err(|e| format!("token '{id}': {e}"))?,
         };
-        let created_at_s = v.get("created_at_s").and_then(Json::as_u64).unwrap_or(0);
+        let created_at_s = v
+            .get("created_at_s")
+            .and_then(Json::as_u64)
+            .filter(|&t| t > 0)
+            .ok_or_else(|| format!("token '{id}' missing valid positive 'created_at_s'"))?;
         let expires_at_s = v
             .get("expires_at_s")
             .and_then(Json::as_u64)
             .ok_or_else(|| format!("token '{id}' missing 'expires_at_s'"))?;
+        let max_lifetime = u64::from(MAX_EXPIRES_DAYS) * SECONDS_PER_DAY;
+        if expires_at_s <= created_at_s || expires_at_s - created_at_s > max_lifetime {
+            return Err(format!(
+                "token '{id}' lifetime must be between 1 second and {MAX_EXPIRES_DAYS} days"
+            ));
+        }
         let revoked = v.get("revoked").and_then(Json::as_bool).unwrap_or(false);
         Ok(TokenRecord {
             id,
@@ -232,8 +243,9 @@ pub struct IssuedToken {
 /// Generates a fresh token (`spc_<12-hex-id>_<43-char-base64url-256bit-secret>`) using OS CSPRNG
 /// and OS SHA-256 hashing. Enforces `1..=30` day expiry hard cap.
 pub fn issue_token(spec: &NewTokenSpec, now_s: u64) -> Result<IssuedToken, String> {
-    if spec.name.is_empty() || authority::name_problem(&spec.name).is_some() {
-        return Err(format!("invalid token agent name {:?}", crate::bounds::echo(&spec.name)));
+    validate_token_name(&spec.name)?;
+    if now_s == 0 {
+        return Err("invalid token creation timestamp (must be > 0)".to_owned());
     }
     let role = normalize_role(&spec.role)?;
     if spec.expires_days == 0 || spec.expires_days > MAX_EXPIRES_DAYS {
@@ -302,7 +314,7 @@ pub fn format_tokens_doc(records: &[TokenRecord]) -> String {
 
 struct StoreInner {
     path: Option<PathBuf>,
-    last_stamp: Option<(u64, Option<SystemTime>)>,
+    last_bytes: Option<Vec<u8>>,
     records: Vec<TokenRecord>,
 }
 
@@ -318,11 +330,11 @@ pub struct TokenStore {
 impl TokenStore {
     /// Opens and validates a `specula.tokens.v1` JSON file on disk.
     pub fn open(path: PathBuf, remote_mode: bool, allow_remote_owner: bool) -> Result<TokenStore, String> {
-        let (records, stamp) = read_tokens_file(&path)?;
+        let (records, bytes) = read_tokens_file(&path)?;
         Ok(TokenStore {
             inner: Mutex::new(StoreInner {
                 path: Some(path),
-                last_stamp: Some(stamp),
+                last_bytes: Some(bytes),
                 records,
             }),
             remote_mode,
@@ -333,7 +345,7 @@ impl TokenStore {
     /// In-memory store for deterministic tests.
     pub fn from_records(records: Vec<TokenRecord>, remote_mode: bool, allow_remote_owner: bool) -> TokenStore {
         TokenStore {
-            inner: Mutex::new(StoreInner { path: None, last_stamp: None, records }),
+            inner: Mutex::new(StoreInner { path: None, last_bytes: None, records }),
             remote_mode,
             allow_remote_owner,
         }
@@ -343,21 +355,63 @@ impl TokenStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Atomically reloads the token file if its `(len, mtime)` changed on disk.
+    /// Atomically reloads the token file when its content changes on disk.
+    ///
+    /// Fails closed (clears the active table and emits a trace warning) if the file disappears,
+    /// becomes unreadable, exceeds the size cap, or fails JSON/record validation so revoked tokens
+    /// can never survive a broken or deleted token file.
     fn reload_if_changed(&self, inner: &mut StoreInner) {
         let Some(path) = inner.path.as_deref() else { return };
-        let Ok(meta) = std::fs::metadata(path) else { return };
+        let fail_closed = |inner: &mut StoreInner, why: String| {
+            if !inner.records.is_empty() || inner.last_bytes.is_some() {
+                specula_core::trace_event!(
+                    &crate::trace_sink::ENGINE,
+                    Warn,
+                    "tokens.reload_failed_closed",
+                    why = why.as_str()
+                );
+            }
+            inner.records.clear();
+            inner.last_bytes = None;
+        };
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) => {
+                fail_closed(inner, format!("cannot stat token file: {e}"));
+                return;
+            }
+        };
         if !meta.is_file() || meta.len() > MAX_TOKENS_FILE_BYTES {
+            fail_closed(
+                inner,
+                format!("token file is not a regular file or exceeds {MAX_TOKENS_FILE_BYTES} bytes"),
+            );
             return;
         }
-        let stamp = (meta.len(), meta.modified().ok());
-        if inner.last_stamp == Some(stamp) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                fail_closed(inner, format!("cannot read token file: {e}"));
+                return;
+            }
+        };
+        if inner.last_bytes.as_deref() == Some(bytes.as_slice()) {
             return;
         }
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(records) = parse_tokens_doc(&text) {
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(t) => t,
+            Err(e) => {
+                fail_closed(inner, format!("token file is not valid UTF-8: {e}"));
+                return;
+            }
+        };
+        match parse_tokens_doc(text) {
+            Ok(records) => {
                 inner.records = records;
-                inner.last_stamp = Some(stamp);
+                inner.last_bytes = Some(bytes);
+            }
+            Err(e) => {
+                fail_closed(inner, format!("token file failed validation: {e}"));
             }
         }
     }
@@ -499,9 +553,20 @@ pub fn unix_now_s() -> u64 {
         .unwrap_or(0)
 }
 
-type FileStamp = (u64, Option<SystemTime>);
+fn validate_token_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || authority::name_problem(name).is_some() {
+        return Err(format!("invalid token agent name {:?}", crate::bounds::echo(name)));
+    }
+    if authority::reserved_writer(name) {
+        return Err(format!(
+            "token agent name {:?} is reserved for engine writers",
+            crate::bounds::echo(name)
+        ));
+    }
+    Ok(())
+}
 
-fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, FileStamp), String> {
+fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, Vec<u8>), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("token path {} is not a regular file", path.display()));
@@ -513,9 +578,11 @@ fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, FileStamp), String
             meta.len()
         ));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
-    let records = parse_tokens_doc(&text)?;
-    Ok((records, (meta.len(), meta.modified().ok())))
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("token file {} is not valid UTF-8: {e}", path.display()))?;
+    let records = parse_tokens_doc(text)?;
+    Ok((records, bytes))
 }
 
 fn read_tokens_file_optional(path: &Path) -> Result<Option<Vec<TokenRecord>>, String> {
@@ -642,15 +709,39 @@ fn rate_to_json(r: RateLimits) -> Json {
     ])
 }
 
-fn rate_from_json(v: &Json) -> RateLimits {
-    RateLimits {
-        calls_per_sec: v.get("calls_per_sec").and_then(Json::as_u64).unwrap_or(0) as u32,
-        max_in_flight: v.get("max_in_flight").and_then(Json::as_u64).unwrap_or(0) as u32,
-        bytes_per_min: v.get("bytes_per_min").and_then(Json::as_u64).unwrap_or(0),
-        captures_per_min: v.get("captures_per_min").and_then(Json::as_u64).unwrap_or(0) as u32,
-        write_ops_per_min: v.get("write_ops_per_min").and_then(Json::as_u64).unwrap_or(0) as u32,
-        disk_quota_mb: v.get("disk_quota_mb").and_then(Json::as_u64).unwrap_or(0),
+fn rate_u32(v: &Json, field: &str) -> Result<u32, String> {
+    match v.get(field) {
+        None | Some(Json::Null) => Ok(0),
+        Some(val) => {
+            let raw = val
+                .as_u64()
+                .ok_or_else(|| format!("rate.{field} must be a non-negative integer"))?;
+            u32::try_from(raw).map_err(|_| format!("rate.{field} ({raw}) exceeds u32::MAX"))
+        }
     }
+}
+
+fn rate_u64(v: &Json, field: &str) -> Result<u64, String> {
+    match v.get(field) {
+        None | Some(Json::Null) => Ok(0),
+        Some(val) => val
+            .as_u64()
+            .ok_or_else(|| format!("rate.{field} must be a non-negative integer")),
+    }
+}
+
+fn rate_from_json(v: &Json) -> Result<RateLimits, String> {
+    if v.as_object().is_none() {
+        return Err("'rate' must be a JSON object".to_owned());
+    }
+    Ok(RateLimits {
+        calls_per_sec: rate_u32(v, "calls_per_sec")?,
+        max_in_flight: rate_u32(v, "max_in_flight")?,
+        bytes_per_min: rate_u64(v, "bytes_per_min")?,
+        captures_per_min: rate_u32(v, "captures_per_min")?,
+        write_ops_per_min: rate_u32(v, "write_ops_per_min")?,
+        disk_quota_mb: rate_u64(v, "disk_quota_mb")?,
+    })
 }
 
 #[cfg(test)]
@@ -769,6 +860,108 @@ mod tests {
         let err = store.authenticate(Some(&format!("Bearer {raw}"))).unwrap_err();
         assert_eq!(err.status, 401);
         assert!(!err.message.contains(&raw), "secret leaked");
+
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn reserved_and_invalid_names_rejected_on_issue_and_load() {
+        let now = 1_700_000_000;
+        for bad in ["", "window:owner", "operator", "physics", "engine:stray", "module:foo", " leading"] {
+            let spec = NewTokenSpec {
+                name: bad.into(),
+                role: ROLE_AGENT.into(),
+                expires_days: 7,
+                ..Default::default()
+            };
+            assert!(issue_token(&spec, now).is_err(), "issue_token accepted {bad:?}");
+        }
+        // Forging a reserved or invalid name in tokens.json is also rejected on load.
+        let valid = issue_token(
+            &NewTokenSpec { name: "scout".into(), role: ROLE_AGENT.into(), expires_days: 7, ..Default::default() },
+            now,
+        )
+        .unwrap();
+        for bad in ["", "window:owner", "operator", "physics", "system"] {
+            let mut rec = valid.record.to_json();
+            rec.set("name", Json::from(bad));
+            let doc = Json::obj([("format", Json::from(TOKENS_FORMAT)), ("tokens", Json::arr([rec]))]).to_pretty();
+            assert!(parse_tokens_doc(&doc).is_err(), "parse_tokens_doc accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn from_json_enforces_30_day_cap_and_u32_rate_overflow() {
+        let now = 1_700_000_000u64;
+        let valid = issue_token(
+            &NewTokenSpec { name: "scout".into(), role: ROLE_AGENT.into(), expires_days: 7, ..Default::default() },
+            now,
+        )
+        .unwrap();
+        // 31 days in JSON is refused.
+        let mut over = valid.record.to_json();
+        over.set("expires_at_s", Json::from(now + 31 * SECONDS_PER_DAY));
+        let doc = Json::obj([("format", Json::from(TOKENS_FORMAT)), ("tokens", Json::arr([over]))]).to_pretty();
+        assert!(parse_tokens_doc(&doc).is_err(), "31-day lifetime must be refused");
+
+        // created_at_s == 0 is refused.
+        let mut zero_created = valid.record.to_json();
+        zero_created.set("created_at_s", Json::from(0u64));
+        let doc = Json::obj([("format", Json::from(TOKENS_FORMAT)), ("tokens", Json::arr([zero_created]))]).to_pretty();
+        assert!(parse_tokens_doc(&doc).is_err(), "created_at_s == 0 must be refused");
+
+        // expires_at_s <= created_at_s is refused.
+        let mut inverted = valid.record.to_json();
+        inverted.set("expires_at_s", Json::from(now));
+        let doc = Json::obj([("format", Json::from(TOKENS_FORMAT)), ("tokens", Json::arr([inverted]))]).to_pretty();
+        assert!(parse_tokens_doc(&doc).is_err(), "expires_at_s <= created_at_s must be refused");
+
+        // 2^32 rate limit must be refused rather than truncating to 0 (unlimited).
+        for field in ["calls_per_sec", "max_in_flight", "captures_per_min", "write_ops_per_min"] {
+            let mut bad_rate = valid.record.to_json();
+            bad_rate.set("rate", Json::obj([(field, Json::from(1u64 << 32))]));
+            let doc = Json::obj([("format", Json::from(TOKENS_FORMAT)), ("tokens", Json::arr([bad_rate]))]).to_pretty();
+            assert!(parse_tokens_doc(&doc).is_err(), "{field} = 2^32 must be refused");
+        }
+    }
+
+    #[test]
+    fn reload_detects_same_length_edit_and_fails_closed_on_delete_or_corruption() {
+        let file = scratch_file("failclosed");
+        let spec = NewTokenSpec {
+            name: "scout".into(),
+            role: ROLE_LEAD.into(),
+            expires_days: 7,
+            ..Default::default()
+        };
+        let created = cli_token_new(&file, &spec).unwrap();
+        let raw = created.get("token").and_then(Json::as_str).unwrap().to_owned();
+        let id = created.get("id").and_then(Json::as_str).unwrap().to_owned();
+        let store = TokenStore::open(file.clone(), true, false).unwrap();
+        assert!(store.authenticate(Some(&format!("Bearer {raw}"))).is_ok());
+
+        // Same-length in-place edit (e.g. changing role from "lead" to "agent" padded with space
+        // or changing one char in revoked) is picked up even without mtime advancing.
+        let original = std::fs::read_to_string(&file).unwrap();
+        let edited = original.replacen("\"role\": \"lead\"", "\"role\":\"agent\"", 1);
+        assert_eq!(original.len(), edited.len());
+        std::fs::write(&file, &edited).unwrap();
+        let auth = store.authenticate(Some(&format!("Bearer {raw}"))).unwrap();
+        assert_eq!(auth.granted_role, None, "same-length edit must reload");
+
+        // Corrupting the file fails closed (no stale cached tokens accepted).
+        std::fs::write(&file, "{corrupt json").unwrap();
+        assert!(store.authenticate(Some(&format!("Bearer {raw}"))).is_err());
+        assert!(!store.is_token_active(&id));
+
+        // Restoring valid file recovers cleanly.
+        std::fs::write(&file, &original).unwrap();
+        assert!(store.authenticate(Some(&format!("Bearer {raw}"))).is_ok());
+
+        // Deleting the file fails closed.
+        std::fs::remove_file(&file).unwrap();
+        assert!(store.authenticate(Some(&format!("Bearer {raw}"))).is_err());
+        assert!(!store.is_token_active(&id));
 
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }

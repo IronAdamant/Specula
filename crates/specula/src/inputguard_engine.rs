@@ -250,10 +250,14 @@ impl Engine {
         if !inputguard::active() || bookkeeping(&request.command) {
             return None;
         }
-        if self.swarm.agent_name(&request.session) == WINDOW_OWNER {
+        let key = self.swarm.key(&request.session);
+        if key == WINDOW_OWNER
+            && self.swarm.agent_name(&request.session) == WINDOW_OWNER
+            && !request.session.auth.remote
+            && request.session.auth.token_id.is_none()
+        {
             return None;
         }
-        let key = self.swarm.key(&request.session);
         let have = authority::trusted(&self.swarm, &request.session.id);
         let tool: Option<String> = if matches!(request.command, Command::Security(_)) {
             Some("security_clear".into())
@@ -356,16 +360,22 @@ impl Engine {
                     return fail(&e);
                 }
                 let killed_sessions = self.security.kill_switch.as_ref().map_or(0, |ks| ks.kill_remote_sessions());
-                // Release claims, leases, and input holds of remote sessions currently connected.
+                // Release claims, leases, and input holds of ALL remote identities: active, idle,
+                // AND already-disconnected remote sessions tracked by the swarm.
+                let mut targets: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+                for (key, name) in self.swarm.remote_identities() {
+                    targets.insert(key, name);
+                }
+                for s in live.iter().filter(|s| s.auth.remote) {
+                    targets.insert(self.swarm.key(s), self.swarm.agent_name(s));
+                }
                 let mut claims_released = 0usize;
                 let mut holds_released = 0usize;
-                for s in live.iter().filter(|s| s.auth.remote) {
-                    let key = self.swarm.key(s);
-                    let name = self.swarm.agent_name(s);
-                    let w = Writer::new(&name, Some(&key));
+                for (key, name) in &targets {
+                    let w = Writer::new(name, Some(key));
                     claims_released += self.swarm.claims.release_all(w).len();
                     let _ = self.swarm.leases.release_for_delete(w, None, Instant::now());
-                    holds_released += self.logic.release_holds_of(&key) + self.lex_live.release_holds_of(&key);
+                    holds_released += self.logic.release_holds_of(key) + self.lex_live.release_holds_of(key);
                 }
                 let event = inputguard::record_remote_killed(&actor, killed_sessions);
                 Json::obj([

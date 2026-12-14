@@ -728,7 +728,7 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
             ("ok", Json::from(true)),
             ("dry_run", Json::from(true)),
             ("game", Json::obj([("name", Json::from(plan.name.as_str())), ("kind", Json::from(plan.kind.as_str()))])),
-            ("mod_api_version", Json::from(MOD_API_VERSION)),
+            ("mod_api_version", Json::from(mods_policy.mod_api_version)),
             ("mods", mods_json),
             ("stripped_runtime", Json::from(true)),
             ("steam_optional", Json::from(true)),
@@ -856,7 +856,7 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
         ),
         ("engine_version", Json::from(env!("CARGO_PKG_VERSION"))),
         ("module_abi_version", Json::from(crate::logic::ABI_VERSION)),
-        ("mod_api_version", Json::from(MOD_API_VERSION)),
+        ("mod_api_version", Json::from(mods_policy.mod_api_version)),
         ("mods", mods_json),
         ("stripped_runtime", Json::from(true)),
         ("steam_optional", Json::from(true)),
@@ -1037,5 +1037,23 @@ mod tests {
         let (bad_code, bad_ans) = run(&bad_proj, &base_args(None, true));
         assert_eq!(bad_code, 1);
         assert_eq!(bad_ans.get("error").and_then(Json::as_str), Some("invalid_game_file"));
+
+        // Custom mod_api_version in game.json propagates to top-level release.json and --check.
+        let v2_proj = tmp.0.join("v2");
+        let v2_out = tmp.0.join("v2_out");
+        std::fs::create_dir_all(&v2_proj).unwrap();
+        write_minimal_licenses(&v2_proj);
+        std::fs::write(
+            v2_proj.join("game.json"),
+            r#"{"format": "specula.game.v1", "title": "V2", "mods": {"enabled": true, "mod_api_version": 2}}"#,
+        )
+        .unwrap();
+        let (chk_code, chk_ans) = run(&v2_proj, &base_args(None, true));
+        assert_eq!(chk_code, 0, "v2 check failed: {chk_ans}");
+        assert_eq!(chk_ans.get("mod_api_version").and_then(Json::as_u64), Some(2));
+        let (exp_code, exp_ans) = run(&v2_proj, &base_args(Some(v2_out.clone()), false));
+        assert_eq!(exp_code, 0, "v2 export failed: {exp_ans}");
+        let v2_rel = Json::parse(&std::fs::read_to_string(v2_out.join("release.json")).unwrap()).unwrap();
+        assert_eq!(v2_rel.get("mod_api_version").and_then(Json::as_u64), Some(2));
     }
 }

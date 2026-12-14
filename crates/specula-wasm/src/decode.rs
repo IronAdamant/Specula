@@ -609,12 +609,19 @@ fn decode_element_section(sec: &mut Reader<'_>, module: &mut Module) -> WasmResu
                 let offset = sec.read_init_expr()?;
                 ElemMode::Active { table_index: 0, offset }
             }
-            1 | 3 => {
+            1 => {
                 let elemkind = sec.read_u8()?;
                 if elemkind != 0x00 {
                     return Err(WasmError::at("invalid_elem", seg_at, format!("expected elemkind 0x00, got 0x{elemkind:02x}")));
                 }
                 ElemMode::Passive
+            }
+            3 => {
+                let elemkind = sec.read_u8()?;
+                if elemkind != 0x00 {
+                    return Err(WasmError::at("invalid_elem", seg_at, format!("expected elemkind 0x00, got 0x{elemkind:02x}")));
+                }
+                ElemMode::Declarative
             }
             2 => {
                 let table_index = sec.read_u32()?;
@@ -665,7 +672,9 @@ fn decode_code_section(
         let body_size = sec.read_u32()? as usize;
         let mut body = sec.sub_reader(body_size)?;
         let param_count = module.types.get(type_idx as usize).map_or(0, |t| t.params.len());
+        let group_at = body.pos();
         let group_count = body.read_u32()? as usize;
+        check_cap(group_count, MAX_LOCALS, "local groups", group_at)?;
         let mut locals = Vec::new();
         let mut local_total = param_count;
         for _ in 0..group_count {

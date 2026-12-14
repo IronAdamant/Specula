@@ -78,8 +78,10 @@ pub struct ServerConfig {
     pub instructions: Option<String>,
     /// Optional HTTP request authenticator (`None` defaults to [`LoopbackOpen`]).
     pub authenticator: Option<Arc<dyn Authenticator>>,
-    /// Extra allowed `Host` header values (`localhost`, `127.0.0.1`, `[::1]`, and the bound IP
-    /// are always allowed; anything else is rejected with `403` + door callback).
+    /// Extra allowed `Host` header values. Loopback binds auto-allow `localhost`, `127.0.0.1`,
+    /// and `[::1]`; non-loopback binds allow only their bound concrete IP (never `0.0.0.0` or
+    /// `[::]`) and explicit `allowed_hosts` entries. Anything else is rejected with bare `403` +
+    /// door callback.
     pub allowed_hosts: Vec<String>,
     /// Optional OS TLS server acceptor (Windows SChannel via `specula-sys::tls`).
     pub tls: Option<specula_sys::tls::TlsServerAcceptor>,

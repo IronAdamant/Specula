@@ -288,15 +288,8 @@ pub fn read_release_mods_policy(dir: &Path) -> Result<ModPolicy, String> {
     if matches!(mods_val, Json::Null) {
         return Ok(ModPolicy::default());
     }
-    let policy = ModPolicy::from_json(mods_val)
-        .map_err(|e| format!("{}: invalid \"mods\" policy: {e}", path.display()))?;
-    if policy.allow_native_code_mods && !policy.allow_code_mods {
-        return Err(format!(
-            "{}: \"mods.allow_native_code_mods\" cannot be true while \"mods.allow_code_mods\" is false",
-            path.display()
-        ));
-    }
-    Ok(policy)
+    ModPolicy::from_json(mods_val)
+        .map_err(|e| format!("{}: invalid \"mods\" policy: {e}", path.display()))
 }
 
 /// Active validated mod mounted onto a [`PackStack`].
@@ -367,9 +360,18 @@ impl MountedModsReport {
     }
 }
 
+/// Maximum uncompressed size of a single JSON asset validated inside an untrusted mod pack (4 MiB).
+const MAX_MOD_JSON_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum cumulative uncompressed bytes validated across all JSON assets in one mod pack (64 MiB).
+const MAX_MOD_VALIDATED_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Validates data assets inside an already-opened mod [`PackReader`] against `manifest`.
 ///
 /// Checks:
+/// - Rejects any `Put` or `Tombstone` targeting reserved engine/release files (`game.json`,
+///   `release.json`, `licenses.json`);
+/// - Enforces per-entry (`4 MiB`) and cumulative (`64 MiB`) uncompressed byte caps before
+///   inflating or parsing JSON assets;
 /// - Every `Put` `.json` asset (outside `mod.json` and `manifest.entry`) decodes as valid UTF-8
 ///   and parses as valid [`Json`] (covering `assets/lex/*.json`, `assets/recipes/*.json`, UI,
 ///   strings, sounds, captions, etc.);
@@ -377,7 +379,15 @@ impl MountedModsReport {
 /// - `assets/reputation.json` (or `reputation.json`) passes [`specula_fabula::Reputation::parse`];
 /// - `assets/rpg.json` (or `rpg.json`) passes [`specula_fabula::Rpg::parse`].
 pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Result<(), String> {
+    let mut validated_bytes: u64 = 0;
     for entry in reader.entries() {
+        let lower = entry.path.to_ascii_lowercase();
+        if matches!(lower.as_str(), "game.json" | "release.json" | "licenses.json") {
+            return Err(format!(
+                "{}: mods may not override or tombstone reserved engine file",
+                entry.path
+            ));
+        }
         if entry.op != specula_pack::EntryOp::Put {
             continue;
         }
@@ -389,6 +399,21 @@ pub fn validate_mod_reader(reader: &PackReader, manifest: &ModManifest) -> Resul
         }
         if !entry.path.ends_with(".json") {
             continue;
+        }
+        if entry.raw_len > MAX_MOD_JSON_ENTRY_BYTES {
+            return Err(format!(
+                "{}: JSON entry is {} bytes; maximum allowed in a mod is {} bytes",
+                entry.path, entry.raw_len, MAX_MOD_JSON_ENTRY_BYTES
+            ));
+        }
+        validated_bytes = validated_bytes
+            .checked_add(entry.raw_len)
+            .ok_or_else(|| format!("{}: cumulative validated mod JSON size overflow", entry.path))?;
+        if validated_bytes > MAX_MOD_VALIDATED_BYTES {
+            return Err(format!(
+                "{}: cumulative validated mod JSON size exceeds {} bytes",
+                entry.path, MAX_MOD_VALIDATED_BYTES
+            ));
         }
         let text = reader
             .read_text(&entry.path)
@@ -612,7 +637,7 @@ pub fn mount_opt_in_mods(
                     }
                     Some(hex)
                 }
-                Err(e) if e.code == "unsupported" => manifest.sha256.clone(),
+                Err(e) if e.code == "unsupported" => None,
                 Err(e) => {
                     quarantined_ids.insert(manifest.id.clone());
                     report.quarantined.push(QuarantinedMod {
@@ -954,10 +979,17 @@ mod tests {
         let p = read_release_mods_policy(tmp.path()).expect("valid policy");
         assert!(p.enabled && p.allow_code_mods && !p.allow_native_code_mods);
 
-        // Invalid cross-field combination fails closed.
+        // Invalid cross-field combinations fail closed.
         std::fs::write(
             tmp.path().join("release.json"),
             r#"{"format":"specula.release.v1","mods":{"enabled":true,"allow_code_mods":false,"allow_native_code_mods":true}}"#,
+        )
+        .unwrap();
+        assert!(read_release_mods_policy(tmp.path()).is_err());
+
+        std::fs::write(
+            tmp.path().join("release.json"),
+            r#"{"format":"specula.release.v1","mods":{"enabled":false,"allow_code_mods":true,"allow_native_code_mods":false}}"#,
         )
         .unwrap();
         assert!(read_release_mods_policy(tmp.path()).is_err());

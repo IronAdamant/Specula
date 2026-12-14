@@ -304,15 +304,23 @@ fn session_header_rules() {
 #[test]
 fn origin_checks() {
     let server = start();
-    let mut c = Client::connect(server.local_addr());
+    let addr = server.local_addr();
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
-    let evil = c.request("POST", &[("Origin", "http://evil.example")], init.as_bytes());
+    let mut c1 = Client::connect(addr);
+    let evil = c1.request("POST", &[("Origin", "http://evil.example")], init.as_bytes());
     assert_eq!(evil.status, 403);
+    assert!(evil.body.is_empty(), "bad Origin must be bare 403 without echoing Origin: {:?}", String::from_utf8_lossy(&evil.body));
     assert!(evil.header("Mcp-Session-Id").is_none());
-    let rebinding = c.request("POST", &[("Origin", "http://localhost.evil.example:7471")], init.as_bytes());
+    assert!(c1.is_closed(), "pre-body 403 closes connection");
+
+    let mut c2 = Client::connect(addr);
+    let rebinding = c2.request("POST", &[("Origin", "http://localhost.evil.example:7471")], init.as_bytes());
     assert_eq!(rebinding.status, 403);
+    assert!(rebinding.body.is_empty());
+    assert!(c2.is_closed());
     assert!(server.sessions().is_empty());
 
+    let mut c = Client::connect(addr);
     for origin in ["http://localhost:5173", "http://127.0.0.1", "https://[::1]:7471"] {
         let ok = c.request("POST", &[("Origin", origin)], init.as_bytes());
         assert_eq!(ok.status, 200, "{origin}");
@@ -406,7 +414,7 @@ fn http_level_routing() {
     assert_eq!(options.status, 405);
     assert_eq!(options.header("Allow"), Some("POST, DELETE"));
 
-    c.write(b"POST /other HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+    c.write(b"POST /other HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}");
     assert_eq!(c.read_response().status, 404);
 
     let wrong_type = c.request("POST", &[("Content-Type", "text/plain")], b"{}");
@@ -426,14 +434,14 @@ fn http_level_routing() {
 fn oversized_body_is_413() {
     let server = start();
     let mut c = Client::connect(server.local_addr());
-    c.write(b"POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 16777217\r\n\r\n");
+    c.write(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 16777217\r\n\r\n");
     let resp = c.read_response();
     assert_eq!(resp.status, 413);
     assert!(c.is_closed());
 
     // Chunked bodies are limited too, and the 413 survives a client that keeps sending.
     let mut c = Client::connect(server.local_addr());
-    c.write(b"POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
+    c.write(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n");
     let chunk = vec![b'x'; 1 << 20];
     let mut sent = 0;
     while sent <= 16 << 20 {
@@ -462,7 +470,7 @@ fn chunked_request_body() {
     let body = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"echo","arguments":{"text":"chunky"}}}"#;
     let (a, b) = body.split_at(20);
     let raw = format!(
-        "POST /mcp HTTP/1.1\r\nMcp-Session-Id: {sid}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x};ext=1\r\n{b}\r\n0\r\n\r\n",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x};ext=1\r\n{b}\r\n0\r\n\r\n",
         a.len(),
         b.len()
     );
@@ -479,7 +487,7 @@ fn expect_continue_and_pipelining() {
     let sid = session(&mut c);
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
     c.write(
-        format!("POST /mcp HTTP/1.1\r\nMcp-Session-Id: {sid}\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", body.len())
+        format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", body.len())
             .as_bytes(),
     );
     let interim = c.read_response_head_only();
@@ -488,7 +496,7 @@ fn expect_continue_and_pipelining() {
     assert_eq!(c.read_response().status, 200);
 
     // Two requests in one write: both answered in order.
-    let one = format!("POST /mcp HTTP/1.1\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let one = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     c.write(format!("{one}{}", one.replace("\"id\":1", "\"id\":2")).as_bytes());
     assert_eq!(c.read_response().json().get("id").and_then(Json::as_u64), Some(1));
     assert_eq!(c.read_response().json().get("id").and_then(Json::as_u64), Some(2));
@@ -573,7 +581,7 @@ fn shutdown_is_prompt_with_idle_connections() {
     session(&mut idle);
     let _silent = TcpStream::connect(addr).unwrap(); // never sends anything
     let mut half = TcpStream::connect(addr).unwrap();
-    half.write_all(b"POST /mcp HTTP/1.1\r\nContent-Length: 100\r\n\r\n{").unwrap(); // mid-body
+    half.write_all(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n{").unwrap(); // mid-body
 
     std::thread::sleep(Duration::from_millis(100));
     let t = Instant::now();
@@ -938,24 +946,27 @@ fn custom_authenticator_grants_and_rejects_over_http() {
         ..Default::default()
     };
     let server = Server::start(config, Arc::new(AuthEcho)).expect("auth server starts");
-    let mut c = Client::connect(server.local_addr());
+    let addr = server.local_addr();
     let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"c","version":"1"}}}"#;
     let base = [("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")];
 
     // 1. Missing Authorization header -> 401 with WWW-Authenticate: Bearer.
-    let no_auth = c.request("POST", &base, init);
+    let mut c_unauth = Client::connect(addr);
+    let no_auth = c_unauth.request("POST", &base, init);
     assert_eq!(no_auth.status, 401);
     assert_eq!(no_auth.header("WWW-Authenticate"), Some("Bearer"));
     assert!(no_auth.header("Mcp-Session-Id").is_none());
 
     // 2. Wrong secret -> 401 and raw secret is never echoed back.
     let bad_secret = "Bearer super-secret-wrong-token-999";
-    let bad = c.request("POST", &[base[0], base[1], ("Authorization", bad_secret)], init);
+    let mut c_bad = Client::connect(addr);
+    let bad = c_bad.request("POST", &[base[0], base[1], ("Authorization", bad_secret)], init);
     assert_eq!(bad.status, 401);
     let bad_body = String::from_utf8_lossy(&bad.body);
     assert!(!bad_body.contains("super-secret-wrong-token-999"), "secret must never be echoed: {bad_body}");
 
     // 3. Valid lead token -> initialize succeeds and propagates SessionAuth into tools/call.
+    let mut c = Client::connect(addr);
     let lead_hdr = ("Authorization", "Bearer secret-lead-token-xyz");
     let ok = c.request("POST", &[base[0], base[1], lead_hdr], init);
     assert_eq!(ok.status, 200);
@@ -970,11 +981,12 @@ fn custom_authenticator_grants_and_rejects_over_http() {
     assert_eq!(info.get("granted_role").and_then(Json::as_str), Some("lead"));
     assert_eq!(info.get("bound_name").and_then(Json::as_str), Some("lee"));
 
-    // 4. Different valid token cannot hijack the lead's session via POST or DELETE -> 403.
+    // 4. Different valid token (on its own connection) cannot hijack the lead's session via POST or DELETE -> 403.
+    let mut c_agent = Client::connect(addr);
     let agent_hdr = ("Authorization", "Bearer secret-agent-token-abc");
-    let hijack_post = c.request("POST", &[base[0], base[1], agent_hdr, ("Mcp-Session-Id", &sid)], call_body);
+    let hijack_post = c_agent.request("POST", &[base[0], base[1], agent_hdr, ("Mcp-Session-Id", &sid)], call_body);
     assert_eq!(hijack_post.status, 403);
-    let hijack_del = c.request("DELETE", &[agent_hdr, ("Mcp-Session-Id", &sid)], b"");
+    let hijack_del = c_agent.request("DELETE", &[agent_hdr, ("Mcp-Session-Id", &sid)], b"");
     assert_eq!(hijack_del.status, 403);
 
     // 5. Same lead token can DELETE its own session -> 200.
@@ -1019,11 +1031,20 @@ fn host_allow_list_and_bare_pre_auth_401_over_http() {
     let server = Server::start(config, Arc::new(TestTools)).expect("server starts");
     let addr = server.local_addr();
 
-    // 1. Disallowed Host header -> 403 + DoorEventKind::BadHost.
+    // 1a. Unauthenticated probe with disallowed Host -> bare 401 (NO Host oracle!).
     let mut c = Client::connect(addr);
     c.write(b"POST /mcp HTTP/1.1\r\nHost: evil.attacker.example:7471\r\nContent-Length: 2\r\n\r\n{}");
+    let unauth_bad_host = c.read_response();
+    assert_eq!(unauth_bad_host.status, 401);
+    assert_eq!(unauth_bad_host.header("WWW-Authenticate"), Some("Bearer"));
+    assert!(unauth_bad_host.body.is_empty());
+
+    // 1b. Authenticated request with disallowed Host -> bare 403 + DoorEventKind::BadHost.
+    let mut c = Client::connect(addr);
+    c.write(b"POST /mcp HTTP/1.1\r\nHost: evil.attacker.example:7471\r\nAuthorization: Bearer valid-token\r\nContent-Length: 2\r\n\r\n{}");
     let bad_host = c.read_response();
     assert_eq!(bad_host.status, 403);
+    assert!(bad_host.body.is_empty(), "disallowed Host must return bare 403, got {:?}", String::from_utf8_lossy(&bad_host.body));
 
     // 2. Unauthenticated request on unknown path & method -> bare 401 with zero body leak.
     let mut c = Client::connect(addr);
@@ -1124,8 +1145,9 @@ fn per_token_session_cap_live_revocation_and_kill_switch_over_http() {
     assert_eq!(revoked_resp.status, 401);
     assert!(server.all_sessions().is_empty());
 
-    // Open one remote session (remote-2) and one local session (local-human).
-    let rem = c.request("POST", &[base[0], base[1], r2], init);
+    // Open one remote session (remote-2) on a fresh connection and one local session (local-human).
+    let mut c_r2 = Client::connect(addr);
+    let rem = c_r2.request("POST", &[base[0], base[1], r2], init);
     assert_eq!(rem.status, 200);
     let rem_sid = rem.header("Mcp-Session-Id").unwrap().to_owned();
 
@@ -1243,6 +1265,321 @@ fn schannel_tls_mcp_initialize_and_tools_list_roundtrip() {
     let call_resp = send_tls_req(&mut reader, &[("Mcp-Session-Id", &sid)], call);
     assert_eq!(call_resp.status, 200);
     assert!(String::from_utf8_lossy(&call_resp.body).contains("over-schannel"));
+
+    server.shutdown();
+}
+
+// ── Adversarial Review Round #1 regression tests (C5, C6, C7, M5) ────────────
+
+/// C5: Unauthenticated POST with huge Content-Length, Expect: 100-continue, bad Host, or invalid
+/// framing on a `require_auth_before_route` server MUST receive bare `401` with empty body
+/// BEFORE reading body bytes, BEFORE sending `100 Continue`, and WITHOUT leaking Host or framing
+/// oracles.
+#[test]
+fn pre_auth_rejects_large_unauthenticated_post_and_bad_host_without_reading_body() {
+    use specula_protocol::{DoorEvent, DoorEventKind};
+    use std::sync::Mutex;
+
+    struct TokenAuth;
+    impl Authenticator for TokenAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            match authorization {
+                Some("Bearer good") => Ok(SessionAuth {
+                    token_id: Some("tok-good".into()),
+                    remote: true,
+                    ..Default::default()
+                }),
+                _ => Err(AuthError::unauthorized("unauthorized")),
+            }
+        }
+    }
+
+    let events: Arc<Mutex<Vec<DoorEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&events);
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "secret-box".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(TokenAuth)),
+        allowed_hosts: vec!["real-host.example".into()],
+        require_auth_before_route: true,
+        door_hook: Some(Arc::new(move |ev| hook.lock().unwrap().push(ev))),
+        ..Default::default()
+    };
+    let server = Server::start(config, Arc::new(TestTools)).expect("server starts");
+    let addr = server.local_addr();
+
+    // (a) Unauthenticated POST with Content-Length: 10000000 (body NEVER sent!), Expect: 100-continue,
+    //     and bad Host -> MUST answer bare 401 immediately without waiting for body or emitting BadHost!
+    let mut c = Client::connect(addr);
+    c.write(
+        b"POST /mcp HTTP/1.1\r\nHost: probe-invalid.example\r\nExpect: 100-continue\r\nContent-Length: 10000000\r\n\r\n",
+    );
+    let resp = c.read_response();
+    assert_eq!(resp.status, 401, "must return 401 (not 403/100/413): {:?}", String::from_utf8_lossy(&resp.body));
+    assert_eq!(resp.header("WWW-Authenticate"), Some("Bearer"));
+    assert!(resp.body.is_empty(), "bare 401 must have empty body");
+    assert!(c.is_closed());
+
+    // Framing errors (413/501/400) must also NOT leak before auth succeeds.
+    for raw in [
+        &b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\n\r\n"[..],
+        &b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip\r\n\r\n"[..],
+        &b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n"[..],
+    ] {
+        let mut c2 = Client::connect(addr);
+        c2.write(raw);
+        let r = c2.read_response();
+        assert_eq!(r.status, 401, "unauthenticated framing probe must return 401");
+        assert!(r.body.is_empty());
+    }
+
+    // Confirm ZERO BadHost door events were emitted for unauthenticated probes.
+    let recorded = events.lock().unwrap();
+    assert!(recorded.iter().all(|e| e.kind == DoorEventKind::AuthFailed), "unexpected events: {recorded:?}");
+    drop(recorded);
+
+    // Once authenticated, framing error (413) DOES fire normally.
+    let mut c3 = Client::connect(addr);
+    c3.write(
+        b"POST /mcp HTTP/1.1\r\nHost: real-host.example\r\nAuthorization: Bearer good\r\nContent-Length: 99999999\r\n\r\n",
+    );
+    assert_eq!(c3.read_response().status, 413);
+
+    server.shutdown();
+}
+
+/// C6 + M5: HTTP/1.1 without Host is rejected in loopback mode, HTTP/1.0 without Host is rejected
+/// in remote/auth-gated mode, duplicate Host is rejected with bare 403, and duplicate Origin is
+/// rejected with bare 403 without echoing raw Origin.
+#[test]
+fn host_and_origin_dns_rebinding_negative_checks() {
+    // 1. Loopback server: HTTP/1.1 missing Host -> 400; duplicate Host -> bare 403;
+    //    duplicate Origin (even when first Origin is localhost!) -> bare 403 without echoing Origin.
+    let loop_srv = start();
+    let loop_addr = loop_srv.local_addr();
+
+    let mut c = Client::connect(loop_addr);
+    c.write(b"POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}");
+    let no_host = c.read_response();
+    assert_eq!(no_host.status, 400);
+    assert!(no_host.body.is_empty());
+
+    let mut c = Client::connect(loop_addr);
+    c.write(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}");
+    let dup_host = c.read_response();
+    assert_eq!(dup_host.status, 403);
+    assert!(dup_host.body.is_empty());
+
+    let mut c = Client::connect(loop_addr);
+    c.write(
+        b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost\r\nOrigin: https://evil.example/marker\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    let dup_origin = c.read_response();
+    assert_eq!(dup_origin.status, 403);
+    assert!(dup_origin.body.is_empty(), "bare 403 must not echo Origin: {:?}", String::from_utf8_lossy(&dup_origin.body));
+
+    // Also verify two identical localhost Origins are rejected (count > 1).
+    let mut c = Client::connect(loop_addr);
+    c.write(
+        b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost\r\nOrigin: http://localhost\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    let dup_same_origin = c.read_response();
+    assert_eq!(dup_same_origin.status, 403);
+    assert!(dup_same_origin.body.is_empty());
+
+    loop_srv.shutdown();
+
+    // 2. Remote/auth-gated mode (`require_auth_before_route: true`): HTTP/1.0 without Host is rejected!
+    struct OkAuth;
+    impl Authenticator for OkAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            if authorization == Some("Bearer ok") {
+                Ok(SessionAuth { token_id: Some("t1".into()), remote: true, ..Default::default() })
+            } else {
+                Err(AuthError::unauthorized("unauthorized"))
+            }
+        }
+    }
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "remote-check".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(OkAuth)),
+        require_auth_before_route: true,
+        ..Default::default()
+    };
+    let remote_srv = Server::start(config, Arc::new(TestTools)).expect("remote server starts");
+    let mut c = Client::connect(remote_srv.local_addr());
+    c.write(b"POST /mcp HTTP/1.0\r\nAuthorization: Bearer ok\r\nContent-Length: 2\r\n\r\n{}");
+    let http10_no_host = c.read_response();
+    assert_eq!(http10_no_host.status, 400, "HTTP/1.0 without Host must be rejected in remote/auth-gated mode");
+    assert!(http10_no_host.body.is_empty());
+    remote_srv.shutdown();
+}
+
+/// C7: `max_conns_per_token` MUST refuse excess concurrent connections with `429 Too Many Requests`
+/// BEFORE reading body or executing any handler side effects.
+#[test]
+fn max_conns_per_token_refuses_before_handler_side_effects() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SideEffectTools {
+        calls: AtomicUsize,
+    }
+    impl ToolHandler for SideEffectTools {
+        fn tools(&self) -> Vec<ToolDef> {
+            vec![ToolDef {
+                name: "mutate".into(),
+                description: "Increments side-effect counter".into(),
+                input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj::<&str>([]))]),
+            }]
+        }
+        fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            ToolOutput::text(format!("called-{n}"))
+        }
+    }
+
+    struct SingleTokenAuth;
+    impl Authenticator for SingleTokenAuth {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            if authorization == Some("Bearer tok-cap") {
+                Ok(SessionAuth { token_id: Some("tok-cap-1".into()), remote: true, ..Default::default() })
+            } else {
+                Err(AuthError::unauthorized("bad token"))
+            }
+        }
+    }
+
+    let handler = Arc::new(SideEffectTools { calls: AtomicUsize::new(0) });
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "cap-test".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(SingleTokenAuth)),
+        max_conns_per_token: 1,
+        require_auth_before_route: true,
+        ..Default::default()
+    };
+    let server = Server::start(config, handler.clone()).expect("server starts");
+    let addr = server.local_addr();
+    let base = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+        ("Authorization", "Bearer tok-cap"),
+    ];
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"a","version":"1"}}}"#;
+
+    // Connection 1 binds tok-cap-1 (keep-alive open).
+    let mut c1 = Client::connect(addr);
+    let r1 = c1.request("POST", &base, init);
+    assert_eq!(r1.status, 200);
+    let sid = r1.header("Mcp-Session-Id").expect("session id").to_owned();
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+
+    // Connection 2 tries to invoke a mutating tool with the same token while c1 is still open.
+    // MUST get 429 BEFORE handler executes (side-effect counter stays 0!).
+    let mut c2 = Client::connect(addr);
+    let mutate = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mutate","arguments":{}}}"#;
+    let r2 = c2.request("POST", &[base[0], base[1], base[2], ("Mcp-Session-Id", &sid)], mutate);
+    assert_eq!(r2.status, 429, "2nd concurrent connection for token must return 429");
+    assert_eq!(r2.header("Retry-After"), Some("1"));
+    assert!(c2.is_closed());
+    assert_eq!(
+        handler.calls.load(Ordering::SeqCst),
+        0,
+        "handler side effects MUST NOT execute when max_conns_per_token refuses the connection"
+    );
+
+    // Connection 1 itself can still execute tools cleanly.
+    let ok = c1.request("POST", &[base[0], base[1], base[2], ("Mcp-Session-Id", &sid)], mutate);
+    assert_eq!(ok.status, 200);
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 1);
+
+    server.shutdown();
+}
+
+/// C7: Switching to a different Bearer token on an already-bound keep-alive socket MUST be
+/// rejected with bare `403 Forbidden` BEFORE executing handler side effects and MUST close the socket.
+#[test]
+fn token_switching_on_keep_alive_socket_is_rejected_before_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountTools(AtomicUsize);
+    impl ToolHandler for CountTools {
+        fn tools(&self) -> Vec<ToolDef> {
+            vec![ToolDef {
+                name: "mutate".into(),
+                description: "Side effect".into(),
+                input_schema: Json::obj([("type", Json::from("object")), ("properties", Json::obj::<&str>([]))]),
+            }]
+        }
+        fn call(&self, _: &SessionInfo, _: &str, _: &Json) -> ToolOutput {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ToolOutput::text("ok")
+        }
+    }
+
+    struct TwoTokens;
+    impl Authenticator for TwoTokens {
+        fn authenticate(&self, authorization: Option<&str>) -> Result<SessionAuth, AuthError> {
+            match authorization {
+                Some("Bearer tok-a") => Ok(SessionAuth { token_id: Some("id-a".into()), remote: true, ..Default::default() }),
+                Some("Bearer tok-b") => Ok(SessionAuth { token_id: Some("id-b".into()), remote: true, ..Default::default() }),
+                _ => Err(AuthError::unauthorized("unauthorized")),
+            }
+        }
+    }
+
+    let handler = Arc::new(CountTools(AtomicUsize::new(0)));
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".into(),
+        server_name: "switch-test".into(),
+        server_version: "1.0".into(),
+        authenticator: Some(Arc::new(TwoTokens)),
+        require_auth_before_route: true,
+        ..Default::default()
+    };
+    let server = Server::start(config, handler.clone()).expect("server starts");
+    let addr = server.local_addr();
+    let init = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"a","version":"1"}}}"#;
+
+    // Open a valid session for tok-b on a separate connection so tok-b has a real session id.
+    let mut c_b = Client::connect(addr);
+    let rb = c_b.request(
+        "POST",
+        &[("Content-Type", "application/json"), ("Accept", "application/json"), ("Authorization", "Bearer tok-b")],
+        init,
+    );
+    assert_eq!(rb.status, 200);
+    let sid_b = rb.header("Mcp-Session-Id").unwrap().to_owned();
+
+    // Open connection `c` and bind it to `tok-a`.
+    let mut c = Client::connect(addr);
+    let ra = c.request(
+        "POST",
+        &[("Content-Type", "application/json"), ("Accept", "application/json"), ("Authorization", "Bearer tok-a")],
+        init,
+    );
+    assert_eq!(ra.status, 200);
+
+    // Now attempt to switch to `tok-b` on the SAME keep-alive connection `c`!
+    let mutate = br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mutate","arguments":{}}}"#;
+    let switched = c.request(
+        "POST",
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Authorization", "Bearer tok-b"),
+            ("Mcp-Session-Id", &sid_b),
+        ],
+        mutate,
+    );
+    assert_eq!(switched.status, 403, "switching tokens on keep-alive connection must return 403");
+    assert!(switched.body.is_empty());
+    assert!(c.is_closed(), "connection must be closed after token-switch rejection");
+    assert_eq!(handler.0.load(Ordering::SeqCst), 0, "handler MUST NOT execute on token switch");
 
     server.shutdown();
 }

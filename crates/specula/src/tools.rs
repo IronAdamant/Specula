@@ -372,6 +372,10 @@ pub struct Tools {
     artifacts: crate::remote_hygiene::ArtifactRegistry,
     /// Host filesystem root paths scrubbed from remote session answers and errors.
     scrub_roots: Vec<std::path::PathBuf>,
+    /// Actual project root used by opt-in mod inspection (`mod_list`, `mod_conflicts`).
+    project_root: Option<std::path::PathBuf>,
+    /// Safe-mode flag (`--no-mods`): disables opt-in mod mounting in `mod_list` / `mod_conflicts`.
+    no_mods: bool,
 }
 
 impl Tools {
@@ -418,6 +422,8 @@ impl Tools {
             ratelimit: crate::ratelimit::RateLimiter::new(),
             artifacts: crate::remote_hygiene::ArtifactRegistry::new(),
             scrub_roots: Vec::new(),
+            project_root: None,
+            no_mods: false,
         }
     }
 
@@ -425,6 +431,50 @@ impl Tools {
     pub fn with_scrub_roots(mut self, roots: Vec<std::path::PathBuf>) -> Tools {
         self.scrub_roots = roots;
         self
+    }
+
+    /// Configures the actual project root used by opt-in mod inspection (`mod_list`, `mod_conflicts`).
+    pub fn with_project_root(mut self, root: std::path::PathBuf) -> Tools {
+        self.project_root = Some(root);
+        self
+    }
+
+    /// Disables opt-in mod mounting in `mod_list` / `mod_conflicts` when started with `--no-mods`.
+    pub fn with_no_mods(mut self, no_mods: bool) -> Tools {
+        self.no_mods = no_mods;
+        self
+    }
+
+    /// Enforces per-token rate limits for chained internal subcalls (e.g. `project_write {build: true}`
+    /// chaining into `logic_build`).
+    pub(crate) fn acquire_subcall_rate_limit(
+        &self,
+        session: &SessionInfo,
+        tool: &str,
+        args: &Json,
+    ) -> Result<Option<crate::ratelimit::InFlightGuard>, ToolOutput> {
+        if session.auth.rate.is_unlimited() {
+            return Ok(None);
+        }
+        let rl_key = session.auth.token_id.as_deref().unwrap_or(&session.id);
+        let req_bytes = args.to_string().len() as u64;
+        let cost = crate::ratelimit::CallCost {
+            request_bytes: req_bytes,
+            is_capture: crate::ratelimit::is_capture_tool(tool),
+            is_write: !crate::inputguard::is_read(tool),
+        };
+        match self.ratelimit.acquire(rl_key, &session.auth.rate, cost) {
+            Ok(g) => Ok(Some(g)),
+            Err(e) => {
+                crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
+                    kind: specula_protocol::DoorEventKind::RateLimited,
+                    peer_ip: None,
+                    token_id: session.auth.token_id.clone(),
+                    detail: e.message.clone(),
+                });
+                Err(ToolOutput::error(e.to_json().to_string()))
+            }
+        }
     }
 
     /// Opaque read-only artifact registry for remote sessions (`artifact_read`).
@@ -825,6 +875,7 @@ impl ToolHandler for Tools {
         // Enforce token hard tool cap, capabilities, world scopes, and per-token rate limits
         // BEFORE dispatching to the engine thread.
         let mut _in_flight_guard = None;
+        let mut pre_charged_disk_bytes = 0u64;
         let rl_key = session.auth.token_id.as_deref().unwrap_or(&session.id);
         let pre_error: Option<ToolOutput> = (|| {
             if !self.scopes.allowed_with_auth(session, answered_by) {
@@ -837,7 +888,7 @@ impl ToolHandler for Tools {
                     .to_string(),
                 ));
             }
-            if let Err(e) = check_token_capability(session, answered_by) {
+            if let Err(e) = check_token_capability(session, answered_by, effective_args) {
                 return Some(ToolOutput::error(e.to_json().to_string()));
             }
             if let Err(e) = check_world_scope_args(session, answered_by, effective_args) {
@@ -862,13 +913,9 @@ impl ToolHandler for Tools {
                         return Some(ToolOutput::error(e.to_json().to_string()));
                     }
                 }
-                if session.auth.rate.disk_quota_mb > 0
-                    && matches!(
-                        answered_by,
-                        "project_write" | "project_patch" | "project_upload" | "save_write" | "world_save"
-                    )
-                {
-                    if let Err(e) = self.ratelimit.charge_disk_bytes(rl_key, &session.auth.rate, req_bytes) {
+                if session.auth.rate.disk_quota_mb > 0 && crate::ratelimit::is_disk_write_tool(answered_by) {
+                    let charge = req_bytes.max(crate::ratelimit::MIN_DISK_WRITE_CHARGE);
+                    if let Err(e) = self.ratelimit.charge_disk_bytes(rl_key, &session.auth.rate, charge) {
                         crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
                             kind: specula_protocol::DoorEventKind::RateLimited,
                             peer_ip: None,
@@ -877,6 +924,7 @@ impl ToolHandler for Tools {
                         });
                         return Some(ToolOutput::error(e.to_json().to_string()));
                     }
+                    pre_charged_disk_bytes = charge;
                 }
             }
             None
@@ -895,9 +943,11 @@ impl ToolHandler for Tools {
         let capped = crate::bounds::cap_answer(answered_by, crate::response::tidy(crate::toolscope_tools::call(self, session, name, arguments)));
         let capped = self.orient.annotate(&session.id, capped, crate::bounds::answer_ceiling(answered_by));
         let mut out = crate::disk::book().annotate(&session.id, capped);
+        let mut artifact_bytes = 0u64;
         if session.auth.remote {
-            out = self.attach_remote_artifacts(answered_by, out);
-            out = crate::response::scrub_remote(out, &self.scrub_roots);
+            let (attached, stored_bytes) = self.attach_remote_artifacts(session, answered_by, out);
+            artifact_bytes = stored_bytes;
+            out = crate::response::scrub_remote(attached, &self.scrub_roots);
         }
         if !session.auth.rate.is_unlimited() {
             let resp_bytes: u64 = out
@@ -909,6 +959,14 @@ impl ToolHandler for Tools {
                 })
                 .sum();
             self.ratelimit.record_response_bytes(rl_key, &session.auth.rate, resp_bytes);
+            if session.auth.rate.disk_quota_mb > 0 && !out.is_error {
+                let extra = if crate::ratelimit::is_disk_write_tool(answered_by) {
+                    resp_bytes.saturating_sub(pre_charged_disk_bytes).saturating_add(artifact_bytes)
+                } else {
+                    artifact_bytes
+                };
+                self.ratelimit.record_disk_bytes(rl_key, &session.auth.rate, extra);
+            }
         }
         drop(_in_flight_guard);
         CALL.with(|c| c.set(outer));
@@ -917,6 +975,7 @@ impl ToolHandler for Tools {
     }
 
     fn tools_for(&self, session: &SessionInfo) -> Vec<ToolDef> {
+        self.scopes.sync_token_cap(&session.id, session.auth.allowed_tools.as_deref());
         self.scopes.tools_for(&session.id)
     }
 
@@ -1185,7 +1244,7 @@ impl Tools {
                 // Narrative, speech-honesty and music-set tools run on the caller thread.
                 Some(CallerThread::Fabula) => return crate::fabula_tools::call(self, session, name, arguments),
                 // Opaque remote capture/export handles live on the protocol side.
-                Some(CallerThread::Artifact) => return self.artifact_read(arguments),
+                Some(CallerThread::Artifact) => return self.artifact_read(session, arguments),
                 // Opt-in mod diagnostics run on the caller thread without blocking the engine loop.
                 Some(CallerThread::Mods) => return self.mods_tool(name, arguments),
                 // (Answered above.)
@@ -2949,27 +3008,96 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .collect()
 }
 
-/// Checks per-token capabilities (`native`, `window`, `source`, `disk`) for gated tools.
-fn check_token_capability(session: &SessionInfo, tool: &str) -> Result<(), crate::world::WorldError> {
+/// Checks per-token capabilities (`native`, `window`, `source`, `disk`) for every gated tool,
+/// derived from [`crate::authority::access`] plus explicit capability classes.
+pub(crate) fn check_token_capability(
+    session: &SessionInfo,
+    tool: &str,
+    arguments: &Json,
+) -> Result<(), crate::world::WorldError> {
     let caps = session.auth.capabilities;
-    match tool {
-        "logic_build" | "logic_reload" | "logic_unload" => {
-            crate::authority::require_capability(caps.native, "native", tool)
-        }
-        "window_view" | "editor_input" | "review_screen" => {
-            crate::authority::require_capability(caps.window, "window", tool)
-        }
-        "project_write" | "project_patch" | "project_upload" => {
-            crate::authority::require_capability(caps.source, "source", tool)
-        }
-        "disk_prune" | "world_save" | "save_write" => {
-            crate::authority::require_capability(caps.disk, "disk", tool)
-        }
-        _ => Ok(()),
+    // 1. Native code compilation / loading (`native`).
+    let asks_build = match arguments.get("build") {
+        Some(Json::Bool(true)) => true,
+        Some(Json::Str(s)) if s == "check" => true,
+        _ => false,
+    };
+    let needs_native = matches!(tool, "logic_build" | "logic_reload" | "logic_unload")
+        || (matches!(tool, "project_write" | "project_patch") && asks_build);
+    if needs_native {
+        crate::authority::require_capability(caps.native, "native", tool)?;
     }
+    // 2. Project source & file writers (`source`): all `Access::World("project")` and
+    //    `Access::World("taste_result")` tools in `authority::access`, plus indirect writers.
+    let access = crate::authority::access(tool);
+    let needs_source = matches!(
+        access,
+        Some(crate::authority::Access::World("project" | "taste_result"))
+    ) || matches!(
+        tool,
+        "project_write"
+            | "project_patch"
+            | "project_upload"
+            | "project_delete"
+            | "project_mount"
+            | "terrain_edit"
+            | "model_paint"
+            | "model_path"
+            | "model_export"
+            | "timeline_set"
+            | "l10n_set"
+            | "memory_note"
+            | "sprite_bake"
+            | "exemplar_take"
+            | "gallery_apply"
+            | "lex_edit"
+            | "lex_import"
+            | "style_onboard"
+            | "vfx_set"
+    );
+    if needs_source {
+        crate::authority::require_capability(caps.source, "source", tool)?;
+    }
+    // 3. Window / human-facing UI / input control (`window`).
+    let needs_window = matches!(
+        tool,
+        "window_view"
+            | "editor_input"
+            | "review_screen"
+            | "gallery_open"
+            | "gallery_close"
+            | "logic_input"
+            | "ui_act"
+            | "stream_fly"
+            | "timeline_play"
+            | "security_allow_lead"
+    ) || (tool == "text_edit" && arguments.get("window_focus") == Some(&Json::Bool(true)));
+    if needs_window {
+        crate::authority::require_capability(caps.window, "window", tool)?;
+    }
+    // 4. Direct disk / persistence / export / scratch-lease operations (`disk`).
+    let needs_disk = matches!(
+        tool,
+        "disk_prune"
+            | "world_save"
+            | "world_load"
+            | "save_write"
+            | "save_delete"
+            | "model_export"
+            | "desync_trace"
+            | "perf_capture"
+            | "lex_export"
+    ) || (tool == "lease_take"
+        && arguments.get("want").and_then(Json::as_str) == Some("scratch"));
+    if needs_disk {
+        crate::authority::require_capability(caps.disk, "disk", tool)?;
+    }
+    Ok(())
 }
 
-/// Enforces `session.auth.world_scopes` on tool arguments carrying world entity paths.
+/// Enforces `session.auth.world_scopes` on tool arguments carrying world entity paths
+/// (fast caller-thread pre-check; the engine thread structurally enforces resolved IDs/names
+/// and read filtering too).
 fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Result<(), crate::world::WorldError> {
     let scopes = &session.auth.world_scopes;
     if scopes.is_empty() {
@@ -2977,7 +3105,10 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
     }
     let check = |p: &str| crate::authority::require_world_scope(scopes, p, tool);
     match tool {
-        "world_list" | "world_query" | "world_history" | "claim_list" => {
+        "world_load" | "world_env" => {
+            check("/")?;
+        }
+        "world_list" | "world_query" | "world_history" | "world_changes" | "claim_list" => {
             if let Some(prefix) = args.get("path_prefix").and_then(Json::as_str) {
                 check(prefix)?;
             }
@@ -2992,7 +3123,7 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
             };
             check(&path)?;
         }
-        "world_set" | "world_delete" | "tilemap_set" | "tilemap_get" | "text_edit" | "claim_take" => {
+        "world_set" | "world_delete" | "tilemap_set" | "tilemap_get" | "text_edit" | "claim_take" | "sight_query" => {
             if let Some(p) = args.get("path").and_then(Json::as_str) {
                 check(p)?;
             }
@@ -3000,9 +3131,26 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
                 check(p)?;
             }
         }
+        "world_place" => {
+            if let Some(p) = args.get("path").and_then(Json::as_str) {
+                check(p)?;
+            }
+            if let Some(spawn) = args.get("spawn") {
+                let parent = spawn.get("parent").and_then(Json::as_str).unwrap_or("");
+                let name = spawn.get("name").and_then(Json::as_str).unwrap_or("");
+                let full = if parent.is_empty() || parent == "/" {
+                    format!("/{name}")
+                } else {
+                    format!("{}/{}", parent.trim_end_matches('/'), name)
+                };
+                check(&full)?;
+            }
+        }
         "world_batch" => {
             if let Some(ops) = args.get("ops").and_then(Json::as_array) {
                 for op in ops {
+                    let has_path = op.get("path").and_then(Json::as_str).is_some();
+                    let has_parent = op.get("parent").and_then(Json::as_str).is_some();
                     if let Some(p) = op.get("path").and_then(Json::as_str) {
                         check(p)?;
                     }
@@ -3014,6 +3162,9 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
                             format!("{}/{}", p.trim_end_matches('/'), name)
                         };
                         check(&full)?;
+                    } else if !has_path && !has_parent && op.get("op").and_then(Json::as_str) == Some("spawn") {
+                        let name = op.get("name").and_then(Json::as_str).unwrap_or("");
+                        check(&format!("/{name}"))?;
                     }
                 }
             }
@@ -3023,46 +3174,126 @@ fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) -> Res
     Ok(())
 }
 
-impl Tools {
-    /// Stores any image payloads produced for a remote session in [`Tools::artifacts`] and
-    /// attaches their opaque handles (`art_<16-hex>`) to the answer JSON.
-    fn attach_remote_artifacts(&self, label: &str, mut out: ToolOutput) -> ToolOutput {
-        if out.is_error || label == "artifact_read" {
-            return out;
+/// Stable tenant key owning opaque remote artifacts (`token:<id>` or `session:<id>`).
+pub(crate) fn artifact_owner_key(session: &SessionInfo) -> String {
+    match session.auth.token_id.as_deref() {
+        Some(tid) => crate::swarm::token_identity_key(tid),
+        None => format!("session:{}", session.id),
+    }
+}
+
+/// Reads the opt-in mod policy for a project or exported release root: honors `release.json`
+/// when present (failing closed on symlinks or invalid manifests), and falls back to `game.json`'s
+/// `GameFile::mods` policy when `release.json` is absent.
+pub(crate) fn read_project_mods_policy(root: &std::path::Path) -> Result<specula_pack::ModPolicy, String> {
+    let release_policy = crate::pack_source::read_release_mods_policy(root)?;
+    if crate::pack_source::check_confined_regular_file(root, "release.json", "release manifest").is_ok() {
+        return Ok(release_policy);
+    }
+    let game_path = match crate::pack_source::check_confined_regular_file(root, specula_ludus::game::FILE, "game.json") {
+        Ok(p) => p,
+        Err(why) => {
+            if why.contains("symlinks") || why.contains("reparse") || why.contains("outside") {
+                return Err(why);
+            }
+            return Ok(release_policy);
         }
+    };
+    let text = crate::safe_path::read_bounded(&game_path, specula_ludus::game::MAX_BYTES, "game.json")
+        .map_err(|e| e.message)?;
+    let game = specula_ludus::GameFile::parse(&text)
+        .map_err(|e| format!("{}: {e}", game_path.display()))?;
+    Ok(specula_pack::ModPolicy {
+        enabled: game.mods.enabled,
+        allow_code_mods: game.mods.allow_code_mods,
+        allow_native_code_mods: game.mods.allow_native_code_mods,
+        mod_api_version: game.mods.mod_api_version,
+    })
+}
+
+impl Tools {
+    /// Stores any image payloads and capture JSON packets produced for a remote session in
+    /// [`Tools::artifacts`] scoped to the caller's tenant key, attaching opaque handles
+    /// (`art_<16-hex>`) to the answer JSON before host-path scrubbing runs. Returns `(out, stored_bytes)`.
+    fn attach_remote_artifacts(&self, session: &SessionInfo, label: &str, mut out: ToolOutput) -> (ToolOutput, u64) {
+        if out.is_error || label == "artifact_read" {
+            return (out, 0);
+        }
+        let owner_key = artifact_owner_key(session);
         let mut handles: Vec<String> = Vec::new();
+        let mut stored_bytes = 0u64;
         for c in &out.content {
             if let specula_protocol::Content::Image { mime_type, data_base64 } = c {
                 if let Ok(bytes) = base64::decode(data_base64) {
-                    if let Ok(handle) = self.artifacts.put(mime_type.clone(), label, bytes) {
+                    let len = bytes.len() as u64;
+                    if let Ok(handle) = self.artifacts.put_for(&owner_key, mime_type.clone(), label, bytes) {
+                        stored_bytes = stored_bytes.saturating_add(len);
                         handles.push(handle);
                     }
                 }
             }
         }
-        if handles.is_empty() {
-            return out;
-        }
+        // Also capture any non-image JSON packet written on disk (`packet_path` or
+        // `image.packet_path`) before host paths are scrubbed so remote agents can read the
+        // full packet payload via `artifact_read`.
+        let mut packet_handle: Option<String> = None;
         for c in &mut out.content {
             if let specula_protocol::Content::Text(t) = c {
                 if let Ok(mut v) = Json::parse(t) {
                     if v.as_object().is_some() {
+                        let pkt_path = v
+                            .get("packet_path")
+                            .and_then(Json::as_str)
+                            .or_else(|| v.get("image").and_then(|img| img.get("packet_path")).and_then(Json::as_str))
+                            .map(str::to_owned);
+                        if let Some(p) = pkt_path.filter(|p| !p.is_empty() && p != crate::remote_hygiene::REDACTED_HOST_PATH) {
+                            if let Ok(raw) = crate::safe_path::read_bounded(
+                                std::path::Path::new(&p),
+                                crate::remote_hygiene::MAX_BYTES_PER_OWNER,
+                                "packet",
+                            ) {
+                                let scrubbed = match Json::parse(&raw) {
+                                    Ok(mut pj) => {
+                                        crate::remote_hygiene::scrub_json(&mut pj, &self.scrub_roots);
+                                        pj.to_string()
+                                    }
+                                    Err(_) => crate::remote_hygiene::scrub_host_paths(&raw, &self.scrub_roots),
+                                };
+                                let bytes = scrubbed.into_bytes();
+                                let len = bytes.len() as u64;
+                                if let Ok(h) = self.artifacts.put_for(
+                                    &owner_key,
+                                    "application/json",
+                                    format!("{label}.packet"),
+                                    bytes,
+                                ) {
+                                    stored_bytes = stored_bytes.saturating_add(len);
+                                    packet_handle = Some(h);
+                                }
+                            }
+                        }
                         if handles.len() == 1 {
                             v.set("artifact_handle", Json::from(handles[0].as_str()));
-                        } else {
+                        } else if handles.len() > 1 {
                             v.set("artifact_handles", Json::arr(handles.iter().map(|h| Json::from(h.as_str()))));
                         }
-                        *t = v.to_string();
+                        if let Some(ph) = &packet_handle {
+                            v.set("packet_artifact_handle", Json::from(ph.as_str()));
+                        }
+                        if !handles.is_empty() || packet_handle.is_some() {
+                            *t = v.to_string();
+                        }
                     }
                 }
                 break;
             }
         }
-        out
+        (out, stored_bytes)
     }
 
-    /// `artifact_read { handle }`: returns a stored remote capture/export payload by opaque handle.
-    fn artifact_read(&self, arguments: &Json) -> ToolOutput {
+    /// `artifact_read { handle }`: returns a stored remote capture/export payload by opaque handle
+    /// belonging to the calling tenant (handles owned by other tenants return `not_found`).
+    fn artifact_read(&self, session: &SessionInfo, arguments: &Json) -> ToolOutput {
         let handle = match (|| -> Result<String, String> {
             check_keys(arguments, "artifact_read", &[&["handle"]])?;
             let h = arguments
@@ -3077,7 +3308,8 @@ impl Tools {
             Ok(h) => h,
             Err(m) => return ToolOutput::error(argument_error(&m).to_string()),
         };
-        let Some(art) = self.artifacts.get(&handle) else {
+        let owner_key = artifact_owner_key(session);
+        let Some(art) = self.artifacts.get_for(&owner_key, &handle) else {
             return ToolOutput::error(
                 Json::obj([
                     ("error", Json::from("not_found")),
@@ -3118,20 +3350,20 @@ impl Tools {
 
     /// `mod_list` and `mod_conflicts`: read-only opt-in mod inspection on the caller thread.
     fn mods_tool(&self, name: &str, arguments: &Json) -> ToolOutput {
-        let no_mods = match (|| -> Result<bool, String> {
+        let no_mods_arg = match (|| -> Result<bool, String> {
             check_keys(arguments, name, &[&["no_mods"]])?;
             Ok(bool_arg(arguments, "no_mods")?.unwrap_or(false))
         })() {
             Ok(v) => v,
             Err(m) => return ToolOutput::error(argument_error(&m).to_string()),
         };
+        let no_mods = self.no_mods || no_mods_arg;
         let root = self
-            .scrub_roots
-            .first()
-            .cloned()
+            .project_root
+            .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let policy = match crate::pack_source::read_release_mods_policy(&root) {
+        let policy = match read_project_mods_policy(&root) {
             Ok(p) => p,
             Err(why) => {
                 return ToolOutput::error(
@@ -3869,6 +4101,7 @@ mod tests {
     #[test]
     fn token_capabilities_rate_limits_remote_artifacts_and_scrubbing() {
         use specula_protocol::{Capabilities, Content, RateLimits, SessionAuth};
+        let _ig_lock = crate::inputguard::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
         let (tx, rx) = mpsc::channel::<Request>();
         std::thread::spawn(move || {
@@ -3927,6 +4160,32 @@ mod tests {
             assert_eq!(j.get("error").and_then(Json::as_str), Some("capability_denied"), "{tool}: {j}");
             assert_eq!(j.get("capability").and_then(Json::as_str), Some(cap));
         }
+        // C1: project_write {build: true} is blocked when source=true, native=false.
+        let mut src_only = remote_session.clone();
+        src_only.auth.capabilities.source = true;
+        let pw_build = ToolHandler::call(
+            &tools,
+            &src_only,
+            "project_write",
+            &args(r#"{"path":"modules/m/src/lib.rs","text":"pub fn f(){}","build":true}"#),
+        );
+        assert!(pw_build.is_error, "project_write {{build: true}} must be blocked when native=false");
+        let pw_j = Json::parse(&text_of(&pw_build)).unwrap();
+        assert_eq!(pw_j.get("error").and_then(Json::as_str), Some("capability_denied"));
+        assert_eq!(pw_j.get("capability").and_then(Json::as_str), Some("native"));
+
+        // C3: world_env and unscoped world_batch spawn blocked outside world_scopes.
+        for (tool, body) in [
+            ("world_env", r#"{"exposure":1.2}"#),
+            ("world_batch", r#"{"ops":[{"op":"spawn","name":"root_escape","shape":"cube"}]}"#),
+        ] {
+            let out = ToolHandler::call(&tools, &remote_session, tool, &args(body));
+            assert!(out.is_error, "{tool} must be blocked outside world_scopes");
+            assert_eq!(
+                Json::parse(&text_of(&out)).unwrap().get("error").and_then(Json::as_str),
+                Some("world_scope_denied")
+            );
+        }
 
         // 2. World scopes refuse writes outside /courtyard.
         let bad_spawn = ToolHandler::call(
@@ -3965,5 +4224,175 @@ mod tests {
         let lim_json = Json::parse(&text_of(&limited)).unwrap();
         assert_eq!(lim_json.get("error").and_then(Json::as_str), Some("rate_limited"));
         assert_eq!(lim_json.get("retry"), Some(&Json::Bool(true)));
+    }
+
+    #[test]
+    fn every_project_world_tool_requires_source_capability_and_conditional_caps_enforced() {
+        use specula_protocol::{Capabilities, SessionAuth};
+
+        let no_source = SessionInfo {
+            id: "cap-src".into(),
+            auth: SessionAuth {
+                token_id: Some("111122223333".into()),
+                remote: true,
+                capabilities: Capabilities { native: true, window: true, source: false, disk: true },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let empty = Json::Obj(Vec::new());
+        let mut checked_project = 0usize;
+        for name in engine_tool_names() {
+            if matches!(
+                crate::authority::access(&name),
+                Some(crate::authority::Access::World("project" | "taste_result"))
+            ) {
+                checked_project += 1;
+                let err = check_token_capability(&no_source, &name, &empty)
+                    .expect_err(&format!("{name} has Access::World(\"project\"|\"taste_result\") and MUST require caps.source"));
+                assert_eq!(err.code, "capability_denied");
+                assert_eq!(err.detail("capability"), Some(&Json::from("source")), "{name}");
+            }
+        }
+        assert!(checked_project >= 10, "expected >= 10 project writers, checked {checked_project}");
+
+        // Conditional capability gates:
+        let no_native = SessionInfo {
+            id: "cap-nat".into(),
+            auth: SessionAuth {
+                token_id: Some("111122223334".into()),
+                remote: true,
+                capabilities: Capabilities { native: false, window: true, source: true, disk: true },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(check_token_capability(&no_native, "project_write", &args(r#"{"path":"a","text":"b"}"#)).is_ok());
+        assert_eq!(
+            check_token_capability(&no_native, "project_write", &args(r#"{"path":"a","text":"b","build":true}"#))
+                .unwrap_err()
+                .detail("capability"),
+            Some(&Json::from("native"))
+        );
+        assert_eq!(
+            check_token_capability(&no_native, "project_patch", &args(r#"{"path":"a","ops":[],"build":"check"}"#))
+                .unwrap_err()
+                .detail("capability"),
+            Some(&Json::from("native"))
+        );
+
+        let no_window = SessionInfo {
+            id: "cap-win".into(),
+            auth: SessionAuth {
+                token_id: Some("111122223335".into()),
+                remote: true,
+                capabilities: Capabilities { native: true, window: false, source: true, disk: true },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(check_token_capability(&no_window, "text_edit", &args(r#"{"path":"/t","ops":[]}"#)).is_ok());
+        assert_eq!(
+            check_token_capability(&no_window, "text_edit", &args(r#"{"path":"/t","window_focus":true}"#))
+                .unwrap_err()
+                .detail("capability"),
+            Some(&Json::from("window"))
+        );
+        for wtool in ["gallery_open", "gallery_close", "logic_input", "ui_act", "stream_fly", "timeline_play", "security_allow_lead"] {
+            assert_eq!(
+                check_token_capability(&no_window, wtool, &empty).unwrap_err().detail("capability"),
+                Some(&Json::from("window")),
+                "{wtool}"
+            );
+        }
+
+        let no_disk = SessionInfo {
+            id: "cap-dsk".into(),
+            auth: SessionAuth {
+                token_id: Some("111122223336".into()),
+                remote: true,
+                capabilities: Capabilities { native: true, window: true, source: true, disk: false },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(check_token_capability(&no_disk, "lease_take", &args(r#"{"want":"gpu"}"#)).is_ok());
+        assert_eq!(
+            check_token_capability(&no_disk, "lease_take", &args(r#"{"want":"scratch"}"#))
+                .unwrap_err()
+                .detail("capability"),
+            Some(&Json::from("disk"))
+        );
+        for dtool in ["world_load", "save_delete", "model_export", "desync_trace", "perf_capture", "lex_export"] {
+            assert_eq!(
+                check_token_capability(&no_disk, dtool, &empty).unwrap_err().detail("capability"),
+                Some(&Json::from("disk")),
+                "{dtool}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_tenant_artifact_read_returns_not_found() {
+        use specula_protocol::{Capabilities, Content, SessionAuth};
+        let _ig_lock = crate::inputguard::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+
+        let (tx, rx) = mpsc::channel::<Request>();
+        std::thread::spawn(move || {
+            for r in rx {
+                let out = ToolOutput {
+                    content: vec![
+                        Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(b"TENANT_A_PNG") },
+                        Content::Text(r#"{"ok":true}"#.into()),
+                    ],
+                    is_error: false,
+                };
+                let _ = r.reply.send(out);
+            }
+        });
+        let tools = Tools::new(tx, Vec::new());
+        let tenant_a = SessionInfo {
+            id: "sess-a".into(),
+            auth: SessionAuth {
+                token_id: Some("aaaaaaaaaaaa".into()),
+                bound_name: Some("alice".into()),
+                remote: true,
+                capabilities: Capabilities::none(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let tenant_b = SessionInfo {
+            id: "sess-b".into(),
+            auth: SessionAuth {
+                token_id: Some("bbbbbbbbbbbb".into()),
+                bound_name: Some("bob".into()),
+                remote: true,
+                capabilities: Capabilities::none(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shot = ToolHandler::call(&tools, &tenant_a, "sight_frame", &Json::Obj(Vec::new()));
+        let text = shot
+            .content
+            .iter()
+            .find_map(|c| if let Content::Text(t) = c { Some(t.clone()) } else { None })
+            .unwrap();
+        let handle = Json::parse(&text).unwrap().get("artifact_handle").and_then(Json::as_str).unwrap().to_owned();
+
+        // Tenant A can read its own handle.
+        let ok = ToolHandler::call(&tools, &tenant_a, "artifact_read", &args(&format!(r#"{{"handle":"{handle}"}}"#)));
+        assert!(!ok.is_error);
+
+        // Tenant B gets `not_found`.
+        let denied = ToolHandler::call(&tools, &tenant_b, "artifact_read", &args(&format!(r#"{{"handle":"{handle}"}}"#)));
+        assert!(denied.is_error);
+        let err_text = denied
+            .content
+            .iter()
+            .find_map(|c| if let Content::Text(t) = c { Some(t.clone()) } else { None })
+            .unwrap();
+        assert_eq!(Json::parse(&err_text).unwrap().get("error").and_then(Json::as_str), Some("not_found"));
     }
 }

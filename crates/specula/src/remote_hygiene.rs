@@ -24,14 +24,25 @@ pub const MAX_ARTIFACTS: usize = 64;
 /// Maximum total byte payload held across all artifacts (32 MiB).
 pub const MAX_ARTIFACT_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
+/// Maximum opaque artifacts held per tenant identity (`token:<id>` or `session:<id>`).
+pub const MAX_PER_OWNER: usize = 16;
+
+/// Maximum total byte payload held per tenant identity (8 MiB).
+pub const MAX_BYTES_PER_OWNER: usize = 8 * 1024 * 1024;
+
 /// Unix absolute root prefixes that unmistakably belong to a host filesystem (never world entity
-/// paths like `/slab/stones/ward_01` or `/world/door`).
+/// paths like `/slab/stones/ward_01` or `/world/door`). Matched ASCII case-insensitively.
 const UNIX_HOST_ROOTS: &[&str] = &[
+    "/users/",
     "/home/",
-    "/Users/",
     "/tmp/",
     "/var/",
     "/etc/",
+    "/library/",
+    "/applications/",
+    "/system/",
+    "/run/",
+    "/nix/",
     "/opt/",
     "/root/",
     "/usr/",
@@ -40,7 +51,7 @@ const UNIX_HOST_ROOTS: &[&str] = &[
     "/proc/",
     "/sys/",
     "/private/",
-    "/Volumes/",
+    "/volumes/",
 ];
 
 /// Scrubs configured host roots and any remaining absolute host filesystem paths from `text`,
@@ -91,17 +102,24 @@ pub fn scrub_host_paths(text: &str, roots: &[PathBuf]) -> String {
     scrub_generic_absolute_paths(&out)
 }
 
-/// Replaces occurrences of `prefix` together with any trailing path continuation characters up to
-/// whitespace or JSON/prose delimiters with `<host-path>`.
+/// Replaces occurrences of `prefix` (and an optional immediately-preceding `file:///` / `file://`
+/// scheme) together with any trailing path continuation characters — including spaces inside
+/// directory/file names — with `<host-path>`.
 fn replace_path_prefix_runs(input: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(idx) = find_ascii_ci(rest, prefix) {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + prefix.len()..];
-        let ext_len = after.bytes().take_while(|&b| is_path_cont(b)).count();
+        // Pull back across an immediately preceding `file:///` or `file://` URI scheme.
+        let mut match_start = idx;
+        if match_start >= 8 && rest[match_start - 8..match_start].eq_ignore_ascii_case("file:///") {
+            match_start -= 8;
+        } else if match_start >= 7 && rest[match_start - 7..match_start].eq_ignore_ascii_case("file://") {
+            match_start -= 7;
+        }
+        out.push_str(&rest[..match_start]);
+        let end = scan_path_end(rest.as_bytes(), idx + prefix.len(), match_start);
         out.push_str(REDACTED_HOST_PATH);
-        rest = &after[ext_len..];
+        rest = &rest[end..];
     }
     out.push_str(rest);
     out
@@ -121,6 +139,10 @@ fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn starts_with_ascii_ci(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
 fn is_path_cont(b: u8) -> bool {
     !b.is_ascii_whitespace()
         && !matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}' | b'<' | b'>' | b'`')
@@ -135,11 +157,136 @@ fn is_boundary_before(bytes: &[u8], i: usize) -> bool {
         || matches!(prev, b'"' | b'\'' | b'(' | b'[' | b'{' | b':' | b'=' | b',' | b';' | b'`')
 }
 
+/// Prose connector words that separate paths or start prose after a path (never treated as a
+/// space-containing path continuation unless quoted).
+fn is_prose_stopword(tok: &[u8]) -> bool {
+    const WORDS: &[&[u8]] = &[
+        b"and", b"or", b"to", b"from", b"with", b"for", b"in", b"at", b"on", b"of", b"by",
+        b"is", b"are", b"was", b"were", b"has", b"had", b"not", b"no", b"uses", b"using",
+        b"failed", b"cannot", b"could", b"did", b"does", b"will", b"would", b"while", b"when",
+        b"where", b"into", b"onto", b"as", b"than", b"that", b"this", b"the",
+    ];
+    WORDS.iter().any(|w| tok.eq_ignore_ascii_case(w))
+}
+
+fn starts_new_path_root(bytes: &[u8]) -> bool {
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+        return true;
+    }
+    if bytes.len() >= 2 && ((bytes[0] == b'\\' && bytes[1] == b'\\') || (bytes[0] == b'/' && bytes[1] == b'/')) {
+        return true;
+    }
+    if starts_with_ascii_ci(bytes, b"file://") {
+        return true;
+    }
+    bytes.first() == Some(&b'/') && UNIX_HOST_ROOTS.iter().any(|r| starts_with_ascii_ci(bytes, r.as_bytes()))
+}
+
+fn has_file_extension(tok: &[u8]) -> bool {
+    let Some(dot) = tok.iter().rposition(|&b| b == b'.') else {
+        return false;
+    };
+    let ext = &tok[dot + 1..];
+    dot > 0 && (1..=6).contains(&ext.len()) && ext.iter().all(u8::is_ascii_alphanumeric)
+}
+
+/// Advances from `start` to the end of the path beginning at `match_start`, continuing through
+/// spaces inside directory or file names (such as `D:\My Projects\My Docs\shot.png` or
+/// quoted paths) without swallowing adjacent prose (`... and D:\...`).
+fn scan_path_end(bytes: &[u8], start: usize, match_start: usize) -> usize {
+    let mut j = start;
+    while j < bytes.len() && is_path_cont(bytes[j]) {
+        j += 1;
+    }
+    // Quoted path (`"D:\My Projects\my file"`): continue through spaces until the matching
+    // closing quote (or newline/carriage-return), as long as no prose-connected second root appears.
+    if match_start > 0 && matches!(bytes[match_start - 1], b'"' | b'\'' | b'`') {
+        let quote = bytes[match_start - 1];
+        let mut k = j;
+        while k < bytes.len() && bytes[k] != quote && bytes[k] != b'\n' && bytes[k] != b'\r' {
+            if bytes[k] == b' ' {
+                let mut ns = k;
+                while ns < bytes.len() && bytes[ns] == b' ' {
+                    ns += 1;
+                }
+                let mut ne = ns;
+                while ne < bytes.len() && is_path_cont(bytes[ne]) && bytes[ne] != quote {
+                    ne += 1;
+                }
+                let next_tok = &bytes[ns..ne];
+                if next_tok.is_empty() || starts_new_path_root(next_tok) {
+                    break;
+                }
+                if is_prose_stopword(next_tok) {
+                    // Stop if the prose word is followed by another path root.
+                    let mut after = ne;
+                    while after < bytes.len() && bytes[after] == b' ' {
+                        after += 1;
+                    }
+                    if starts_new_path_root(&bytes[after..]) {
+                        break;
+                    }
+                }
+                k = ne;
+            } else {
+                k += 1;
+            }
+        }
+        return k;
+    }
+    // Unquoted path: consume space-separated continuations when lookahead reaches another path
+    // separator (`\` or `/`) or a final filename with extension (without crossing stop-words or
+    // another root).
+    loop {
+        if j >= bytes.len() || bytes[j] != b' ' {
+            break;
+        }
+        let mut probe = j;
+        let mut matched_end: Option<usize> = None;
+        for step in 0..4 {
+            while probe < bytes.len() && bytes[probe] == b' ' {
+                probe += 1;
+            }
+            if probe >= bytes.len() || !is_path_cont(bytes[probe]) {
+                break;
+            }
+            let tok_start = probe;
+            while probe < bytes.len() && is_path_cont(bytes[probe]) {
+                probe += 1;
+            }
+            let tok = &bytes[tok_start..probe];
+            if starts_new_path_root(tok) || is_prose_stopword(tok) {
+                break;
+            }
+            if tok.contains(&b'\\') || tok.contains(&b'/') {
+                matched_end = Some(probe);
+                break;
+            }
+            if step == 0 && has_file_extension(tok) {
+                matched_end = Some(probe);
+                break;
+            }
+        }
+        match matched_end {
+            Some(next_j) => j = next_j,
+            None => break,
+        }
+    }
+    j
+}
+
 fn scrub_generic_absolute_paths(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     while i < bytes.len() {
+        // file:// URI (e.g. file:///D:/work/..., file:///tmp/..., file://host/share/...)
+        if is_boundary_before(bytes, i) && starts_with_ascii_ci(&bytes[i..], b"file://") {
+            let j = scan_path_end(bytes, i + 7, i);
+            out.push_str(REDACTED_HOST_PATH);
+            i = j;
+            continue;
+        }
         // UNC or Windows verbatim prefix: \\host\share... or \\?\C:\...
         if i + 2 < bytes.len()
             && bytes[i] == b'\\'
@@ -147,10 +294,7 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
             && is_boundary_before(bytes, i)
             && (bytes[i + 2].is_ascii_alphanumeric() || matches!(bytes[i + 2], b'?' | b'.'))
         {
-            let mut j = i + 2;
-            while j < bytes.len() && is_path_cont(bytes[j]) {
-                j += 1;
-            }
+            let j = scan_path_end(bytes, i + 2, i);
             // Must contain another backslash to look like a UNC/verbatim path (not escaped JSON \\n).
             if bytes[i + 2..j].contains(&b'\\') {
                 out.push_str(REDACTED_HOST_PATH);
@@ -166,10 +310,7 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
             && is_boundary_before(bytes, i)
             && (bytes[i + 2].is_ascii_alphanumeric() || matches!(bytes[i + 2], b'?' | b'.'))
         {
-            let mut j = i + 2;
-            while j < bytes.len() && is_path_cont(bytes[j]) {
-                j += 1;
-            }
+            let j = scan_path_end(bytes, i + 2, i);
             if bytes[i + 2..j].contains(&b'/') {
                 out.push_str(REDACTED_HOST_PATH);
                 i = j;
@@ -183,22 +324,17 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
             && is_boundary_before(bytes, i)
         {
-            let mut j = i + 3;
-            while j < bytes.len() && is_path_cont(bytes[j]) {
-                j += 1;
-            }
+            let j = scan_path_end(bytes, i + 3, i);
             out.push_str(REDACTED_HOST_PATH);
             i = j;
             continue;
         }
-        // Known Unix host root prefixes (/home/..., /Users/..., /tmp/..., /var/..., /etc/...).
+        // Known Unix host root prefixes (/home/..., /Users/..., /tmp/..., /var/..., /etc/..., etc.),
+        // matched case-insensitively.
         if bytes[i] == b'/' && is_boundary_before(bytes, i) {
-            let tail = &input[i..];
-            if let Some(root) = UNIX_HOST_ROOTS.iter().find(|&&r| tail.starts_with(r)) {
-                let mut j = i + root.len();
-                while j < bytes.len() && is_path_cont(bytes[j]) {
-                    j += 1;
-                }
+            let tail = &bytes[i..];
+            if let Some(root) = UNIX_HOST_ROOTS.iter().find(|&&r| starts_with_ascii_ci(tail, r.as_bytes())) {
+                let j = scan_path_end(bytes, i + root.len(), i);
                 out.push_str(REDACTED_HOST_PATH);
                 i = j;
                 continue;
@@ -212,7 +348,7 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
     out
 }
 
-/// Recursively scrubs host filesystem paths from every string value inside `val`.
+/// Recursively scrubs host filesystem paths from every object key and string value inside `val`.
 pub fn scrub_json(val: &mut Json, roots: &[PathBuf]) {
     match val {
         Json::Str(s) => {
@@ -227,7 +363,11 @@ pub fn scrub_json(val: &mut Json, roots: &[PathBuf]) {
             }
         }
         Json::Obj(pairs) => {
-            for (_, v) in pairs {
+            for (k, v) in pairs {
+                let scrubbed_k = scrub_host_paths(k, roots);
+                if scrubbed_k != *k {
+                    *k = scrubbed_k;
+                }
                 scrub_json(v, roots);
             }
         }
@@ -239,6 +379,7 @@ pub fn scrub_json(val: &mut Json, roots: &[PathBuf]) {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Artifact {
     pub handle: String,
+    pub owner_key: String,
     pub mime_type: String,
     pub label: String,
     pub data: Vec<u8>,
@@ -249,28 +390,97 @@ struct RegistryInner {
     map: BTreeMap<String, Artifact>,
     order: VecDeque<String>,
     total_bytes: usize,
+    owner_counts: BTreeMap<String, usize>,
+    owner_bytes: BTreeMap<String, usize>,
     fallback_seq: u64,
 }
 
+impl RegistryInner {
+    fn remove_handle(&mut self, handle: &str) {
+        if let Some(removed) = self.map.remove(handle) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.data.len());
+            if let Some(cnt) = self.owner_counts.get_mut(&removed.owner_key) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    self.owner_counts.remove(&removed.owner_key);
+                }
+            }
+            if let Some(bytes) = self.owner_bytes.get_mut(&removed.owner_key) {
+                *bytes = bytes.saturating_sub(removed.data.len());
+                if *bytes == 0 {
+                    self.owner_bytes.remove(&removed.owner_key);
+                }
+            }
+        }
+        if let Some(pos) = self.order.iter().position(|h| h == handle) {
+            self.order.remove(pos);
+        }
+    }
+
+    fn evict_oldest_of(&mut self, owner_key: &str) -> bool {
+        let target = self
+            .order
+            .iter()
+            .find(|h| self.map.get(h.as_str()).is_some_and(|a| a.owner_key == owner_key))
+            .cloned();
+        if let Some(h) = target {
+            self.remove_handle(&h);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Bounded in-memory registry mapping opaque handles (`art_<16-hex>`) to read-only capture/export
-/// payloads so remote agents can fetch bytes via `artifact_read` without ever seeing host paths.
-#[derive(Clone, Default)]
+/// payloads scoped to the owning tenant (`token:<id>` or `session:<id>`) so remote agents can
+/// fetch their own bytes via `artifact_read` without seeing host paths or another tenant's data.
+#[derive(Clone)]
 pub struct ArtifactRegistry {
     inner: Arc<Mutex<RegistryInner>>,
     max_handles: usize,
     max_total_bytes: usize,
+    max_per_owner: usize,
+    max_bytes_per_owner: usize,
+}
+
+impl Default for ArtifactRegistry {
+    fn default() -> ArtifactRegistry {
+        ArtifactRegistry::new()
+    }
 }
 
 impl ArtifactRegistry {
     pub fn new() -> ArtifactRegistry {
-        ArtifactRegistry::with_limits(MAX_ARTIFACTS, MAX_ARTIFACT_TOTAL_BYTES)
+        ArtifactRegistry::with_owner_limits(
+            MAX_ARTIFACTS,
+            MAX_ARTIFACT_TOTAL_BYTES,
+            MAX_PER_OWNER,
+            MAX_BYTES_PER_OWNER,
+        )
     }
 
     pub fn with_limits(max_handles: usize, max_total_bytes: usize) -> ArtifactRegistry {
+        ArtifactRegistry::with_owner_limits(
+            max_handles,
+            max_total_bytes,
+            max_handles.clamp(1, MAX_PER_OWNER),
+            max_total_bytes.clamp(1, MAX_BYTES_PER_OWNER),
+        )
+    }
+
+    pub fn with_owner_limits(
+        max_handles: usize,
+        max_total_bytes: usize,
+        max_per_owner: usize,
+        max_bytes_per_owner: usize,
+    ) -> ArtifactRegistry {
         ArtifactRegistry {
             inner: Arc::new(Mutex::new(RegistryInner::default())),
             max_handles: max_handles.max(1),
             max_total_bytes: max_total_bytes.max(1),
+            max_per_owner: max_per_owner.max(1),
+            max_bytes_per_owner: max_bytes_per_owner.max(1),
         }
     }
 
@@ -278,38 +488,58 @@ impl ArtifactRegistry {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Stores `data` under a fresh opaque `art_<16-hex>` handle, evicting oldest entries if
-    /// needed to stay within handle and total-byte caps. Returns `Err` if a single artifact
-    /// exceeds the registry's total byte cap.
-    pub fn put(
+    /// Stores `data` bound to `owner_key` under a fresh opaque `art_<16-hex>` handle, enforcing
+    /// both per-owner (`MAX_PER_OWNER`, `MAX_BYTES_PER_OWNER`) and global (`MAX_ARTIFACTS`,
+    /// `MAX_ARTIFACT_TOTAL_BYTES`) LRU eviction caps.
+    pub fn put_for(
         &self,
+        owner_key: impl Into<String>,
         mime_type: impl Into<String>,
         label: impl Into<String>,
         data: Vec<u8>,
     ) -> Result<String, String> {
-        if data.len() > self.max_total_bytes {
+        let cap = self.max_bytes_per_owner.min(self.max_total_bytes);
+        if data.len() > cap {
             return Err(format!(
-                "artifact of {} bytes exceeds the {}-byte artifact store ceiling",
+                "artifact of {} bytes exceeds the {cap}-byte artifact store ceiling",
                 data.len(),
-                self.max_total_bytes
             ));
         }
+        let owner_key = owner_key.into();
         let mut inner = self.lock();
         let handle = next_handle(&mut inner);
+        // Evict oldest entries belonging to this owner first to enforce per-owner quotas without
+        // penalizing other tenants.
+        while inner.owner_counts.get(&owner_key).copied().unwrap_or(0) >= self.max_per_owner
+            || inner
+                .owner_bytes
+                .get(&owner_key)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(data.len())
+                > self.max_bytes_per_owner
+        {
+            if !inner.evict_oldest_of(&owner_key) {
+                break;
+            }
+        }
+        // Enforce global ceilings.
         while inner.map.len() >= self.max_handles
             || inner.total_bytes.saturating_add(data.len()) > self.max_total_bytes
         {
-            let Some(oldest) = inner.order.pop_front() else { break };
-            if let Some(removed) = inner.map.remove(&oldest) {
-                inner.total_bytes = inner.total_bytes.saturating_sub(removed.data.len());
-            }
+            let Some(oldest) = inner.order.front().cloned() else { break };
+            inner.remove_handle(&oldest);
         }
-        inner.total_bytes = inner.total_bytes.saturating_add(data.len());
+        let len = data.len();
+        inner.total_bytes = inner.total_bytes.saturating_add(len);
+        *inner.owner_counts.entry(owner_key.clone()).or_insert(0) += 1;
+        *inner.owner_bytes.entry(owner_key.clone()).or_insert(0) += len;
         inner.order.push_back(handle.clone());
         inner.map.insert(
             handle.clone(),
             Artifact {
                 handle: handle.clone(),
+                owner_key,
                 mime_type: mime_type.into(),
                 label: label.into(),
                 data,
@@ -318,15 +548,34 @@ impl ArtifactRegistry {
         Ok(handle)
     }
 
-    /// Reads an artifact by opaque handle, moving it to the back of the LRU order.
-    pub fn get(&self, handle: &str) -> Option<Artifact> {
+    /// Reads an artifact by opaque handle ONLY if it belongs to `owner_key`, updating LRU order.
+    pub fn get_for(&self, owner_key: &str, handle: &str) -> Option<Artifact> {
         let mut inner = self.lock();
-        let art = inner.map.get(handle)?.clone();
+        let art = inner.map.get(handle)?;
+        if art.owner_key != owner_key {
+            return None;
+        }
+        let art = art.clone();
         if let Some(pos) = inner.order.iter().position(|h| h == handle) {
             inner.order.remove(pos);
             inner.order.push_back(handle.to_owned());
         }
         Some(art)
+    }
+
+    /// Convenience wrapper storing under the default owner bucket (tests / single-tenant callers).
+    pub fn put(
+        &self,
+        mime_type: impl Into<String>,
+        label: impl Into<String>,
+        data: Vec<u8>,
+    ) -> Result<String, String> {
+        self.put_for("default", mime_type, label, data)
+    }
+
+    /// Convenience wrapper reading from the default owner bucket.
+    pub fn get(&self, handle: &str) -> Option<Artifact> {
+        self.get_for("default", handle)
     }
 
     pub fn len(&self) -> usize {
@@ -339,6 +588,14 @@ impl ArtifactRegistry {
 
     pub fn total_bytes(&self) -> usize {
         self.lock().total_bytes
+    }
+
+    pub fn owner_len(&self, owner_key: &str) -> usize {
+        self.lock().owner_counts.get(owner_key).copied().unwrap_or(0)
+    }
+
+    pub fn owner_bytes(&self, owner_key: &str) -> usize {
+        self.lock().owner_bytes.get(owner_key).copied().unwrap_or(0)
     }
 }
 
@@ -415,5 +672,49 @@ mod tests {
         assert!(reg.len() <= 3);
         // Oversized single artifact refused.
         assert!(reg.put("application/octet-stream", "huge", vec![0u8; 101]).is_err());
+    }
+
+    #[test]
+    fn scrubs_file_uris_spaces_case_insensitive_unix_roots_and_json_keys() {
+        let roots = vec![PathBuf::from(r"C:\Users\Alice Smith\My Project")]; // private-scan: allow
+        let input = r#"file:///C:/Users/Alice Smith/My Project/captures/shot.png and FILE:///home/alice/secret.txt and c:\users\alice smith\my project\a.json and /USERS/bob/key and /Library/Caches/x and /Applications/App/bin and /System/Library/Core and /run/user/1000/sock and /nix/store/abc-pkg; keep /slab/stones/ward_01"#; // private-scan: allow
+        let scrubbed = scrub_host_paths(input, &roots);
+        assert!(!scrubbed.contains("file://") && !scrubbed.contains("FILE://"), "{scrubbed}");
+        assert!(!scrubbed.contains("Alice") && !scrubbed.contains("Smith"), "{scrubbed}");
+        assert!(!scrubbed.contains("alice") && !scrubbed.contains("bob"), "{scrubbed}");
+        assert!(!scrubbed.contains("/Library/") && !scrubbed.contains("/Applications/") && !scrubbed.contains("/System/") && !scrubbed.contains("/run/") && !scrubbed.contains("/nix/"), "{scrubbed}");
+        assert!(scrubbed.contains("/slab/stones/ward_01"), "{scrubbed}");
+
+        let mut j = Json::obj([
+            (r"C:\Users\Alice Smith\My Project\file.png", Json::from("file:///home/alice/x.json")), // private-scan: allow
+            ("entity", Json::from("/courtyard/gate")),
+        ]);
+        scrub_json(&mut j, &roots);
+        let serialized = j.to_string();
+        assert!(!serialized.contains("Alice") && !serialized.contains("file://") && !serialized.contains("alice"), "{serialized}");
+        assert!(serialized.contains("/courtyard/gate"), "{serialized}");
+    }
+
+    #[test]
+    fn artifact_registry_isolates_tenants_and_enforces_per_owner_caps() {
+        let reg = ArtifactRegistry::with_owner_limits(6, 100, 2, 40);
+        let a1 = reg.put_for("token:aaa", "image/png", "a1", vec![1u8; 20]).unwrap();
+        let a2 = reg.put_for("token:aaa", "image/png", "a2", vec![2u8; 20]).unwrap();
+        let b1 = reg.put_for("token:bbb", "image/png", "b1", vec![3u8; 20]).unwrap();
+
+        // Cross-tenant access returns None.
+        assert!(reg.get_for("token:bbb", &a1).is_none());
+        assert!(reg.get_for("token:aaa", &b1).is_none());
+        assert_eq!(reg.get_for("token:aaa", &a1).unwrap().data, vec![1u8; 20]);
+
+        // Third artifact for token:aaa evicts token:aaa's oldest (a2, since a1 was touched),
+        // without touching token:bbb's artifact.
+        let a3 = reg.put_for("token:aaa", "image/png", "a3", vec![4u8; 20]).unwrap();
+        assert_eq!(reg.owner_len("token:aaa"), 2);
+        assert_eq!(reg.owner_bytes("token:aaa"), 40);
+        assert!(reg.get_for("token:aaa", &a2).is_none());
+        assert!(reg.get_for("token:aaa", &a1).is_some());
+        assert!(reg.get_for("token:aaa", &a3).is_some());
+        assert!(reg.get_for("token:bbb", &b1).is_some());
     }
 }

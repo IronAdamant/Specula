@@ -167,6 +167,18 @@ impl ModPolicy {
         if let Some(val) = v.get("mod_api_version") {
             policy.mod_api_version = parse_positive_u32(val, "mods.mod_api_version")?;
         }
+        if policy.allow_code_mods && !policy.enabled {
+            return Err(bad_entry(
+                "mods.allow_code_mods",
+                "\"allow_code_mods\" cannot be true while \"enabled\" is false",
+            ));
+        }
+        if policy.allow_native_code_mods && (!policy.enabled || !policy.allow_code_mods) {
+            return Err(bad_entry(
+                "mods.allow_native_code_mods",
+                "\"allow_native_code_mods\" requires both \"enabled\" and \"allow_code_mods\" to be true",
+            ));
+        }
         Ok(policy)
     }
 }
@@ -535,12 +547,17 @@ pub fn resolve_load_order(
     ModPlan { active, rejected }
 }
 
-/// Pack a mod directory (`dir/mod.json` + assets/code) into a deterministic `.spak` archive.
+/// Validate that `out_spak` is not a symlink/reparse point and does not sit inside `dir`.
+pub fn check_mod_output_path(dir: &Path, out_spak: &Path) -> Result<(), PackError> {
+    check_output_pack_path(dir, out_spak)
+}
+
+/// Build a deterministic `.spak` mod archive in memory from `dir` without writing anything to disk.
 ///
-/// Rejects symlinks and Windows NTFS reparse points on `dir`, `dir/mod.json`, every walked entry,
-/// and `out_spak`; validates `mod.json`; and verifies `entry` exists inside `dir` when
+/// Rejects symlinks and Windows NTFS reparse points on `dir`, `dir/mod.json`, and every walked
+/// entry; validates `mod.json`; and verifies `entry` exists inside `dir` when
 /// `kind != ModKind::Data`.
-pub fn pack_mod_dir(dir: &Path, out_spak: &Path) -> Result<(ModManifest, PackStats), PackError> {
+pub fn build_mod_pack_bytes(dir: &Path) -> Result<(ModManifest, Vec<u8>, PackStats), PackError> {
     let dir_meta = fs::symlink_metadata(dir).map_err(|e| PackError::io(Some(dir), e))?;
     if is_reparse_or_symlink(&dir_meta) {
         return Err(PackError::InvalidPath {
@@ -554,7 +571,6 @@ pub fn pack_mod_dir(dir: &Path, out_spak: &Path) -> Result<(ModManifest, PackSta
             message: "expected a mod directory".into(),
         });
     }
-    check_output_pack_path(dir, out_spak)?;
 
     let manifest_disk = dir.join(MOD_MANIFEST_PATH);
     let manifest_meta = match fs::symlink_metadata(&manifest_disk) {
@@ -612,7 +628,29 @@ pub fn pack_mod_dir(dir: &Path, out_spak: &Path) -> Result<(ModManifest, PackSta
         let data = fs::read(&disk_path).map_err(|e| PackError::io(Some(&disk_path), e))?;
         builder.add_bytes(rel, data)?;
     }
-    let stats = builder.write_file(out_spak)?;
+    let (bytes, stats) = builder.build_bytes()?;
+    Ok((manifest, bytes, stats))
+}
+
+/// Write pre-validated `.spak` bytes to `out_spak` after re-checking output confinement relative
+/// to `dir`.
+pub fn write_mod_pack_bytes(dir: &Path, out_spak: &Path, bytes: &[u8]) -> Result<(), PackError> {
+    check_output_pack_path(dir, out_spak)?;
+    if let Some(parent) = out_spak.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| PackError::io(Some(parent), e))?;
+    }
+    fs::write(out_spak, bytes).map_err(|e| PackError::io(Some(out_spak), e))
+}
+
+/// Pack a mod directory (`dir/mod.json` + assets/code) into a deterministic `.spak` archive.
+///
+/// Rejects symlinks and Windows NTFS reparse points on `dir`, `dir/mod.json`, every walked entry,
+/// and `out_spak`; validates `mod.json`; and verifies `entry` exists inside `dir` when
+/// `kind != ModKind::Data`.
+pub fn pack_mod_dir(dir: &Path, out_spak: &Path) -> Result<(ModManifest, PackStats), PackError> {
+    check_output_pack_path(dir, out_spak)?;
+    let (manifest, bytes, stats) = build_mod_pack_bytes(dir)?;
+    write_mod_pack_bytes(dir, out_spak, &bytes)?;
     Ok((manifest, stats))
 }
 
@@ -1298,6 +1336,12 @@ mod tests {
         assert_eq!(ModPolicy::from_json(&unknown).unwrap_err().code(), "invalid_entry");
         let zero_api = Json::parse(r#"{"mod_api_version": 0}"#).unwrap();
         assert_eq!(ModPolicy::from_json(&zero_api).unwrap_err().code(), "invalid_entry");
+        let code_without_enabled = Json::parse(r#"{"enabled": false, "allow_code_mods": true}"#).unwrap();
+        assert_eq!(ModPolicy::from_json(&code_without_enabled).unwrap_err().code(), "invalid_entry");
+        let native_without_code = Json::parse(r#"{"enabled": true, "allow_code_mods": false, "allow_native_code_mods": true}"#).unwrap();
+        assert_eq!(ModPolicy::from_json(&native_without_code).unwrap_err().code(), "invalid_entry");
+        let native_without_enabled = Json::parse(r#"{"enabled": false, "allow_code_mods": false, "allow_native_code_mods": true}"#).unwrap();
+        assert_eq!(ModPolicy::from_json(&native_without_enabled).unwrap_err().code(), "invalid_entry");
     }
 
     #[test]
@@ -1605,9 +1649,11 @@ mod tests {
         }
         assert_eq!(stack.read_text("strings/en.json").unwrap(), r#"{"title":"From B"}"#);
         assert_eq!(stack.origin_of("strings/en.json"), Some(PackOrigin::Mod("mod_b".to_owned())));
+        assert!(!stack.exists(MOD_MANIFEST_PATH), "mod.json must never enter active PackStack VFS");
         let conflicts = stack.mod_conflicts();
-        let en_conflict = conflicts.iter().find(|c| c.path == "strings/en.json").expect("soft asset conflict recorded");
-        assert_eq!(en_conflict.mods, vec!["mod_a", "mod_b"]);
-        assert_eq!(en_conflict.winner, Some(PackOrigin::Mod("mod_b".to_owned())));
+        assert_eq!(conflicts.len(), 1, "mod.json must not create spurious conflict: {conflicts:?}");
+        assert_eq!(conflicts[0].path, "strings/en.json");
+        assert_eq!(conflicts[0].mods, vec!["mod_a", "mod_b"]);
+        assert_eq!(conflicts[0].winner, Some(PackOrigin::Mod("mod_b".to_owned())));
     }
 }

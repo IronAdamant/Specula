@@ -11,10 +11,12 @@ use specula_sdk::abi::{status, ABI_VERSION};
 use specula_sdk::Value as SdkValue;
 use std::sync::Arc;
 
-/// Default maximum reply payload accepted from a WASM module (256 KiB).
+/// Default maximum reply/request payload accepted from a WASM module (256 KiB).
 pub const DEFAULT_MAX_REPLY_BYTES: usize = 256 << 10;
 /// Default fuel budget per module call.
 pub const DEFAULT_FUEL: u64 = 50_000_000;
+/// Default maximum `specula::host_request` calls allowed during one module invocation.
+pub const DEFAULT_MAX_REQUESTS: u64 = 10_000;
 const ABI_CHECK_FUEL: u64 = 10_000;
 const DEALLOC_MIN_FUEL: u64 = 50_000;
 
@@ -35,6 +37,8 @@ pub struct WasmCallOutcome {
     pub requests: u64,
     /// Total WebAssembly fuel consumed during this invocation.
     pub fuel_used: u64,
+    /// Runtime VM trap if execution aborted abnormally (`None` on normal return).
+    pub trap: Option<Trap>,
 }
 
 impl WasmCallOutcome {
@@ -51,6 +55,7 @@ pub struct WasmConfig {
     pub max_call_depth: usize,
     pub max_reply_bytes: usize,
     pub default_fuel: u64,
+    pub max_requests: u64,
 }
 
 impl Default for WasmConfig {
@@ -60,6 +65,7 @@ impl Default for WasmConfig {
             max_call_depth: 256,
             max_reply_bytes: DEFAULT_MAX_REPLY_BYTES,
             default_fuel: DEFAULT_FUEL,
+            max_requests: DEFAULT_MAX_REQUESTS,
         }
     }
 }
@@ -90,8 +96,9 @@ impl WasmModule {
         let (abi_version_fn, alloc_fn, dealloc_fn, call_fn) = verify_exports(&module)?;
 
         let mut instance = instantiate_clean(Arc::clone(&module), config)?;
+        let abi_fuel = config.default_fuel.min(ABI_CHECK_FUEL);
         let ver_vals = instance
-            .call_func_root(abi_version_fn, &[], ABI_CHECK_FUEL, &mut NoHost)
+            .call_func_root(abi_version_fn, &[], abi_fuel, &mut NoHost)
             .map_err(|t| WasmError::new("abi_check_failed", format!("specula_wasm_abi_version trapped: {t}")))?;
         let version = ver_vals.first().and_then(|v| v.as_i32()).unwrap_or(0) as u32;
         if version != ABI_VERSION {
@@ -164,6 +171,7 @@ impl WasmModule {
                         reply: err_value("reinstantiate_failed", &e.to_string()),
                         requests: 0,
                         fuel_used: 0,
+                        trap: None,
                     };
                 }
             }
@@ -176,6 +184,7 @@ impl WasmModule {
             handler,
             alloc_fn: self.alloc_fn,
             max_reply_bytes: self.config.max_reply_bytes,
+            max_requests: self.config.max_requests,
             reply: None,
             bad_reply: None,
             requests: 0,
@@ -191,6 +200,7 @@ impl WasmModule {
                     reply: err_value("input_too_large", "input exceeds 32-bit wasm address space"),
                     requests: 0,
                     fuel_used: 0,
+                    trap: None,
                 };
             };
             let alloc_res = inst.call_func_root(self.alloc_fn, &[Val::I32(len_u32 as i32)], budget, &mut NoHost);
@@ -204,6 +214,7 @@ impl WasmModule {
                             reply: err_value("alloc_failed", "wasm module failed to allocate input buffer"),
                             requests: 0,
                             fuel_used: total_fuel,
+                            trap: None,
                         };
                     }
                     if let Err(trap) = inst.write_memory(ptr, &input_bytes) {
@@ -236,19 +247,17 @@ impl WasmModule {
             }
         };
 
-        // Release the host-allocated input buffer inside the guest (best-effort; poison on trap).
+        // Release the host-allocated input buffer inside the guest (poison & report trap if it fails).
         if input_len > 0 {
             let free_budget = budget.saturating_sub(total_fuel).max(DEALLOC_MIN_FUEL);
-            if inst
-                .call_func_root(
-                    self.dealloc_fn,
-                    &[Val::I32(input_ptr as i32), Val::I32(input_len as i32)],
-                    free_budget,
-                    &mut NoHost,
-                )
-                .is_err()
-            {
+            if let Err(trap) = inst.call_func_root(
+                self.dealloc_fn,
+                &[Val::I32(input_ptr as i32), Val::I32(input_len as i32)],
+                free_budget,
+                &mut NoHost,
+            ) {
                 self.instance = None;
+                return trap_outcome(trap, bridge.requests, total_fuel);
             }
         }
 
@@ -258,6 +267,7 @@ impl WasmModule {
                 reply: err_val,
                 requests: bridge.requests,
                 fuel_used: total_fuel,
+                trap: None,
             };
         }
 
@@ -270,6 +280,7 @@ impl WasmModule {
                         reply: err_value("bad_reply", &format!("wasm module reply was not a valid value: {e}")),
                         requests: bridge.requests,
                         fuel_used: total_fuel,
+                        trap: None,
                     };
                 }
             },
@@ -281,6 +292,7 @@ impl WasmModule {
             reply,
             requests: bridge.requests,
             fuel_used: total_fuel,
+            trap: None,
         }
     }
 }
@@ -289,6 +301,7 @@ struct BridgeHost<'a> {
     handler: &'a mut dyn WasmHandler,
     alloc_fn: u32,
     max_reply_bytes: usize,
+    max_requests: u64,
     reply: Option<Vec<u8>>,
     bad_reply: Option<SdkValue>,
     requests: u64,
@@ -310,12 +323,15 @@ impl Host for BridgeHost<'_> {
                 let ptr = args[0].as_i32().unwrap_or(0) as u32;
                 let len = args[1].as_i32().unwrap_or(0) as u32;
                 if (len as usize) > self.max_reply_bytes {
+                    instance.consume_fuel(64)?;
                     self.bad_reply = Some(err_value(
                         "reply_too_large",
                         &format!("wasm module reply is {len} bytes; maximum is {}", self.max_reply_bytes),
                     ));
                     return Ok(Vec::new());
                 }
+                let cost = 64u64.saturating_add(u64::from(len).div_ceil(64));
+                instance.consume_fuel(cost)?;
                 let bytes = instance.read_memory(ptr, len)?.to_vec();
                 self.reply = Some(bytes);
                 Ok(Vec::new())
@@ -326,6 +342,14 @@ impl Host for BridgeHost<'_> {
                 let out_ptr = args[2].as_i32().unwrap_or(0) as u32;
                 let out_len = args[3].as_i32().unwrap_or(0) as u32;
                 self.requests = self.requests.saturating_add(1);
+                if self.requests > self.max_requests {
+                    return Err(Trap::HostError("too_many_requests".to_owned()));
+                }
+                if (req_len as usize) > self.max_reply_bytes {
+                    return Err(Trap::HostError("request_too_large".to_owned()));
+                }
+                let cost = 64u64.saturating_add(u64::from(req_len).div_ceil(64));
+                instance.consume_fuel(cost)?;
 
                 let req_bytes = instance.read_memory(req_ptr, req_len)?.to_vec();
                 let (ans_status, ans_bytes) = if req_bytes.is_empty() {
@@ -351,7 +375,7 @@ impl Host for BridgeHost<'_> {
                 } else {
                     let len_u32 = u32::try_from(ans_bytes.len())
                         .map_err(|_| Trap::HostError("host answer exceeds 32-bit wasm address space".to_owned()))?;
-                    let alloc_out = instance.call_reentrant(self.alloc_fn, &[Val::I32(len_u32 as i32)], self)?;
+                    let alloc_out = instance.call_reentrant(self.alloc_fn, &[Val::I32(len_u32 as i32)], &mut NoHost)?;
                     let ptr = alloc_out.first().and_then(|v| v.as_i32()).unwrap_or(0) as u32;
                     if ptr == 0 {
                         return Err(Trap::HostError("guest allocation failed for host_request answer".to_owned()));
@@ -386,7 +410,8 @@ fn instantiate_clean(module: Arc<Module>, config: WasmConfig) -> WasmResult<Inst
         max_call_depth: config.max_call_depth,
         max_value_stack: DEFAULT_MAX_VALUE_STACK,
     };
-    Instance::instantiate(module, exec_cfg, &allowed_imports())
+    let start_fuel = config.default_fuel.min(crate::exec::DEFAULT_START_FUEL);
+    Instance::instantiate_with_host(module, exec_cfg, &allowed_imports(), start_fuel, &mut NoHost)
 }
 
 fn verify_imports(module: &Module) -> WasmResult<()> {
@@ -478,7 +503,14 @@ fn trap_outcome(trap: Trap, requests: u64, fuel_used: u64) -> WasmCallOutcome {
     let (st, code, msg) = match &trap {
         Trap::Unreachable => (status::PANIC, "panic", trap.to_string()),
         Trap::OutOfFuel => (status::ERROR, "out_of_fuel", trap.to_string()),
-        Trap::HostError(m) => (status::ERROR, "host_error", m.clone()),
+        Trap::HostError(m) => {
+            let code = match m.as_str() {
+                "request_too_large" => "request_too_large",
+                "too_many_requests" => "too_many_requests",
+                _ => "host_error",
+            };
+            (status::ERROR, code, m.clone())
+        }
         other => (status::PANIC, other.code(), other.to_string()),
     };
     WasmCallOutcome {
@@ -486,5 +518,6 @@ fn trap_outcome(trap: Trap, requests: u64, fuel_used: u64) -> WasmCallOutcome {
         reply: err_value(code, &msg),
         requests,
         fuel_used,
+        trap: Some(trap),
     }
 }

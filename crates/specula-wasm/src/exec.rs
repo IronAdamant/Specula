@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_CALL_DEPTH: usize = 256;
 /// Default maximum operand value stack entries.
 pub const DEFAULT_MAX_VALUE_STACK: usize = 16_384;
 /// Default fuel budget used when running a module's `start` function during instantiation.
-const DEFAULT_START_FUEL: u64 = 1_000_000;
+pub const DEFAULT_START_FUEL: u64 = 1_000_000;
 
 /// Runtime resource caps for a WebAssembly [`Instance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +234,8 @@ impl Instance {
             Vec::new()
         };
 
-        // Initialize active element segments; keep passive ones for table.init.
+        // Initialize active element segments; keep passive ones for table.init;
+        // declarative segments start already dropped (empty) per WebAssembly Bulk Memory spec.
         let mut elem_segments = Vec::with_capacity(module.elems.len());
         for seg in &module.elems {
             match seg.mode {
@@ -255,6 +256,7 @@ impl Instance {
                     elem_segments.push(Vec::new());
                 }
                 ElemMode::Passive => elem_segments.push(seg.funcs.clone()),
+                ElemMode::Declarative => elem_segments.push(Vec::new()),
             }
         }
 
@@ -422,8 +424,9 @@ impl Instance {
         Ok(self.value_stack.split_off(split_at))
     }
 
+    /// Charges `cost` units of execution fuel, trapping [`Trap::OutOfFuel`] when insufficient.
     #[inline]
-    pub(crate) fn consume_fuel(&mut self, cost: u64) -> Result<(), Trap> {
+    pub fn consume_fuel(&mut self, cost: u64) -> Result<(), Trap> {
         if self.fuel < cost {
             self.fuel_used = self.fuel_used.saturating_add(self.fuel);
             self.fuel = 0;

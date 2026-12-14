@@ -12,7 +12,7 @@
 
 use specula::remote_hygiene::{
     scrub_host_paths, scrub_json, ArtifactRegistry, MAX_ARTIFACTS, MAX_ARTIFACT_TOTAL_BYTES,
-    REDACTED_HOST_PATH,
+    MAX_BYTES_PER_OWNER, MAX_PER_OWNER, REDACTED_HOST_PATH,
 };
 use specula_core::{base64, Json};
 use specula_protocol::{Content, Server, ServerConfig, SessionInfo, ToolDef, ToolHandler, ToolOutput};
@@ -201,38 +201,79 @@ fn artifact_registry_roundtrips_png_and_json_and_enforces_64_handle_and_32mib_ce
     assert_eq!(got_json.data, json_bytes);
     assert!(reg.get("art_0000000000000000").is_none());
 
-    // 2. Eviction past the 64-handle ceiling respects LRU order.
+    // 2. Per-owner 16-handle cap + global 64-handle LRU ceiling across 4 tenants.
+    assert_eq!(MAX_PER_OWNER, 16);
+    assert_eq!(MAX_BYTES_PER_OWNER, 8 * 1024 * 1024);
     let reg_count = ArtifactRegistry::new();
     let mut handles = Vec::with_capacity(MAX_ARTIFACTS);
     for i in 0..MAX_ARTIFACTS {
-        handles.push(reg_count.put("application/json", format!("item_{i}"), vec![i as u8; 16]).expect("put"));
+        let owner = format!("token:tenant_{}", i / MAX_PER_OWNER);
+        handles.push((
+            owner.clone(),
+            reg_count
+                .put_for(&owner, "application/json", format!("item_{i}"), vec![i as u8; 16])
+                .expect("put_for"),
+        ));
     }
     assert_eq!(reg_count.len(), MAX_ARTIFACTS);
-    // Touch handles[0] so handles[1] becomes the least recently used entry.
-    assert!(reg_count.get(&handles[0]).is_some());
-    let h_extra = reg_count.put("application/json", "overflow", vec![0xFF; 16]).expect("put 65th");
+    // Cross-tenant access returns None!
+    assert!(reg_count.get_for("token:tenant_1", &handles[0].1).is_none());
+    // Touch handles[0] so handles[1] becomes the least recently used entry globally.
+    assert!(reg_count.get_for(&handles[0].0, &handles[0].1).is_some());
+    // Putting under a 5th tenant pushes total past 64 -> evicts global LRU (handles[1]).
+    let h_extra = reg_count
+        .put_for("token:tenant_4", "application/json", "overflow", vec![0xFF; 16])
+        .expect("put 65th");
     assert_eq!(reg_count.len(), MAX_ARTIFACTS);
-    assert!(reg_count.get(&handles[1]).is_none(), "LRU entry must be evicted past 64 handles");
-    assert!(reg_count.get(&handles[0]).is_some(), "recently touched entry must survive");
-    assert!(reg_count.get(&h_extra).is_some());
+    assert!(reg_count.get_for(&handles[1].0, &handles[1].1).is_none(), "LRU entry must be evicted past 64 handles");
+    assert!(reg_count.get_for(&handles[0].0, &handles[0].1).is_some(), "recently touched entry must survive");
+    assert!(reg_count.get_for("token:tenant_4", &h_extra).is_some());
 
-    // 3. Eviction past the 32 MiB byte ceiling + refusal of a single artifact > 32 MiB.
+    // 3. Per-owner 8 MiB cap + global 32 MiB byte ceiling across 4 tenants + refusal of single > 8 MiB.
     let reg_bytes = ArtifactRegistry::new();
-    let chunk_8m = 8 * 1024 * 1024;
-    let b0 = reg_bytes.put("image/png", "big0", vec![0x11; chunk_8m]).expect("8 MiB #0");
-    let b1 = reg_bytes.put("image/png", "big1", vec![0x22; chunk_8m]).expect("8 MiB #1");
-    let b2 = reg_bytes.put("image/png", "big2", vec![0x33; chunk_8m]).expect("8 MiB #2");
-    let b3 = reg_bytes.put("image/png", "big3", vec![0x44; chunk_8m]).expect("8 MiB #3");
+    let chunk_8m = MAX_BYTES_PER_OWNER;
+    let b0 = reg_bytes.put_for("token:b0", "image/png", "big0", vec![0x11; chunk_8m]).expect("8 MiB #0");
+    let b1 = reg_bytes.put_for("token:b1", "image/png", "big1", vec![0x22; chunk_8m]).expect("8 MiB #1");
+    let b2 = reg_bytes.put_for("token:b2", "image/png", "big2", vec![0x33; chunk_8m]).expect("8 MiB #2");
+    let b3 = reg_bytes.put_for("token:b3", "image/png", "big3", vec![0x44; chunk_8m]).expect("8 MiB #3");
     assert_eq!(reg_bytes.total_bytes(), MAX_ARTIFACT_TOTAL_BYTES);
-    // Adding 1 MiB pushes past 32 MiB -> evicts oldest 8 MiB entry (b0).
-    let b4 = reg_bytes.put("image/png", "big4", vec![0x55; 1024 * 1024]).expect("1 MiB");
+    // Adding 1 MiB for a 5th tenant pushes past 32 MiB -> evicts oldest 8 MiB entry (b0).
+    let b4 = reg_bytes.put_for("token:b4", "image/png", "big4", vec![0x55; 1024 * 1024]).expect("1 MiB");
     assert!(reg_bytes.total_bytes() <= MAX_ARTIFACT_TOTAL_BYTES);
-    assert!(reg_bytes.get(&b0).is_none(), "oldest chunk must be evicted to stay <= 32 MiB");
-    assert!(reg_bytes.get(&b1).is_some() && reg_bytes.get(&b2).is_some() && reg_bytes.get(&b3).is_some() && reg_bytes.get(&b4).is_some());
+    assert!(reg_bytes.get_for("token:b0", &b0).is_none(), "oldest chunk must be evicted to stay <= 32 MiB");
+    assert!(reg_bytes.get_for("token:b1", &b1).is_some() && reg_bytes.get_for("token:b2", &b2).is_some() && reg_bytes.get_for("token:b3", &b3).is_some() && reg_bytes.get_for("token:b4", &b4).is_some());
 
-    // Single artifact exceeding 32 MiB is refused outright.
-    let oversized = reg_bytes.put("application/octet-stream", "too_big", vec![0u8; MAX_ARTIFACT_TOTAL_BYTES + 1]);
-    assert!(oversized.is_err(), "payload exceeding 32 MiB must be refused");
+    // Single artifact exceeding per-owner / global ceiling is refused outright.
+    let oversized = reg_bytes.put_for("token:b5", "application/octet-stream", "too_big", vec![0u8; MAX_BYTES_PER_OWNER + 1]);
+    assert!(oversized.is_err(), "payload exceeding 8 MiB per-owner cap must be refused");
+}
+
+#[test]
+fn scrubs_file_uris_spaces_in_paths_and_json_object_keys() {
+    let user_with_space = win_home("Alice Smith", r"My Project\captures\shot.png");
+    let roots = vec![PathBuf::from(win_home("Alice Smith", "My Project"))];
+    let file_uri_win = format!("file:///{}", user_with_space.replace('\\', "/"));
+    let file_uri_unix = format!("FILE://{}", unix_home("home", "alice", ".ssh/id_ed25519"));
+    let upper_users = unix_home("USERS", "bob", "key");
+    let mixed = format!(
+        "{file_uri_win} and {file_uri_unix} and {user_with_space} and {upper_users} and /Library/Caches/x and /nix/store/123-pkg; keep /slab/stones/ward_01"
+    );
+    let scrubbed = scrub_host_paths(&mixed, &roots);
+    assert!(!scrubbed.contains("file://") && !scrubbed.contains("FILE://"), "{scrubbed}");
+    assert!(!scrubbed.contains("Alice") && !scrubbed.contains("Smith"), "{scrubbed}");
+    assert!(!scrubbed.contains("alice") && !scrubbed.contains("bob"), "{scrubbed}");
+    assert!(!scrubbed.contains("/Library/") && !scrubbed.contains("/nix/"), "{scrubbed}");
+    assert!(scrubbed.contains("/slab/stones/ward_01"), "{scrubbed}");
+
+    // JSON object keys AND string values are both scrubbed.
+    let mut obj = Json::obj([
+        (user_with_space.as_str(), Json::from(file_uri_unix.as_str())),
+        ("/courtyard/gate", Json::from("assets/models/gate.json")),
+    ]);
+    scrub_json(&mut obj, &roots);
+    let s = obj.to_string();
+    assert!(!s.contains("Alice") && !s.contains("Smith") && !s.contains("file://") && !s.contains("FILE://"), "{s}");
+    assert!(s.contains("/courtyard/gate") && s.contains("assets/models/gate.json"), "{s}");
 }
 
 /// Minimal MCP `ToolHandler` exposing `artifact_read` over `ArtifactRegistry` + remote path scrubbing.

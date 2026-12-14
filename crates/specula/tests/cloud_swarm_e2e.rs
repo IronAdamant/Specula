@@ -290,15 +290,21 @@ fn shape1_loopback_tokens_door_revocation_caps_and_kill_switch() {
     assert!(!unauth.body_str().contains("specula-secret-engine-name"));
     assert!(!unauth.body_str().contains("9.8.7-internal"));
 
-    // 4. Bad Host header -> 403 + Channel::Door event recorded in inputguard.
-    let bad_host = post_plain(addr, "evil.rebind.invalid:7471", &[], INIT_BODY);
+    // 4. Unauthenticated bad Host -> bare 401 (no Host-allowlist enumeration oracle).
+    let unauth_bad_host = post_plain(addr, "evil.rebind.invalid:7471", &[], INIT_BODY);
+    assert_eq!(unauth_bad_host.status, 401);
+    assert!(unauth_bad_host.body.is_empty(), "bare 401 must have empty body: {:?}", unauth_bad_host.body_str());
+
+    // 4b. Authenticated bad Host header -> 403 + Channel::Door event recorded in inputguard.
+    let b_auth = format!("Bearer {b_raw}");
+    let bad_host = post_plain(addr, "evil.rebind.invalid:7471", &[("Authorization", &b_auth)], INIT_BODY);
     assert_eq!(bad_host.status, 403);
 
-    // 5. Bad Origin header -> 403 + Channel::Door event recorded in inputguard.
+    // 5. Authenticated bad Origin header -> 403 + Channel::Door event recorded in inputguard.
     let bad_origin = post_plain(
         addr,
         "127.0.0.1",
-        &[("Origin", "https://evil.example")],
+        &[("Authorization", &b_auth), ("Origin", "https://evil.example")],
         INIT_BODY,
     );
     assert_eq!(bad_origin.status, 403);
@@ -326,7 +332,6 @@ fn shape1_loopback_tokens_door_revocation_caps_and_kill_switch() {
     assert_eq!(owner_auth.granted_role.as_deref(), Some("owner"));
 
     // 7. Valid Bearer tokens authenticate initialize -> tools/list -> tools/call.
-    let b_auth = format!("Bearer {b_raw}");
     let r_auth = format!("Bearer {r_raw}");
     let l_auth = format!("Bearer {l_raw}");
 
@@ -623,4 +628,137 @@ fn hostile_64_agent_saturation_fair_queue_prevents_starvation() {
         }
         last_seq.insert(id.as_str(), *seq);
     }
+}
+
+/// Adversarial Review Round #1 Track A regressions:
+/// - C2: `window:owner` and reserved writer names rejected in `tokens.json` & never `Actor::Human`
+/// - C3: `world_scopes` path boundary checks (`require_world_scope`)
+/// - C8: `bytes_per_min` rejects single payload > capacity and tracks negative response debt
+/// - C10: live role downgrade in `tokens.json` hot-reloads immediately on live MCP sessions
+/// - H8: cross-tenant `ArtifactRegistry::get_for` isolation & per-owner caps
+/// - M3: `2^32` rate limits rejected on load instead of truncating to 0 (unlimited)
+#[test]
+fn adversarial_round1_regressions_c2_c3_c8_c10_h8_m3() {
+    use specula::authority::{require_world_scope, Authority, ROLE_LEAD, WINDOW_OWNER};
+    use specula::ratelimit::{CallCost, RateLimiter};
+    use specula::remote_hygiene::ArtifactRegistry;
+    use specula::tokens::{format_tokens_doc, issue_token, parse_tokens_doc};
+    use specula_protocol::Authenticator;
+
+    // C2: `window:owner` & reserved writer names rejected in issue_token and tokens.json;
+    // spoofed `name == window:owner` with a token key or non-owner authority never becomes `Actor::Human`.
+    let now = 1_700_000_000u64;
+    for bad in ["", WINDOW_OWNER, "operator", "physics", "engine:stray", "system"] {
+        assert!(
+            issue_token(&NewTokenSpec { name: bad.into(), expires_days: 7, ..Default::default() }, now).is_err(),
+            "issue_token must reject {bad:?}"
+        );
+    }
+    let valid = issue_token(&NewTokenSpec { name: "scout".into(), expires_days: 7, ..Default::default() }, now).unwrap();
+    let valid_doc = format_tokens_doc(std::slice::from_ref(&valid.record));
+    let forged_doc = valid_doc.replacen("\"name\": \"scout\"", &format!("\"name\": \"{WINDOW_OWNER}\""), 1);
+    assert!(parse_tokens_doc(&forged_doc).is_err(), "forged window:owner in tokens.json must fail validation");
+    assert!(matches!(
+        inputguard::Actor::keyed("sess-evil", "token:deadbeef0001", WINDOW_OWNER, Authority::Owner),
+        inputguard::Actor::Agent { .. }
+    ));
+    assert!(matches!(
+        inputguard::Actor::keyed("sess-evil", "sess-evil", WINDOW_OWNER, Authority::Agent),
+        inputguard::Actor::Agent { .. }
+    ));
+
+    // C3: `world_scopes` denies sibling prefixes and root paths while allowing subtree paths.
+    let scopes = vec!["/courtyard".to_owned()];
+    assert!(require_world_scope(&scopes, "/courtyard", "world_set").is_ok());
+    assert!(require_world_scope(&scopes, "/courtyard/pillar", "world_set").is_ok());
+    assert_eq!(require_world_scope(&scopes, "/courtyard_evil/x", "world_set").unwrap_err().code, "world_scope_denied");
+    assert_eq!(require_world_scope(&scopes, "/", "world_env").unwrap_err().code, "world_scope_denied");
+
+    // M3: `2^32` rate limits rejected in tokens.json instead of truncating to 0 (unlimited).
+    let overflow_doc = valid_doc.replacen(
+        "\"calls_per_sec\": 0",
+        &format!("\"calls_per_sec\": {}", 1u64 << 32),
+        1,
+    );
+    assert_ne!(overflow_doc, valid_doc);
+    assert!(parse_tokens_doc(&overflow_doc).is_err(), "2^32 rate limit must be rejected");
+
+    // C8: `bytes_per_min` rejects single request > capacity and enforces response debt.
+    let rl = RateLimiter::new();
+    let lim = RateLimits { bytes_per_min: 500, ..Default::default() };
+    let big_err = rl
+        .acquire_at("tok-c8", &lim, CallCost { request_bytes: 501, is_capture: false, is_write: false }, 0.0)
+        .err()
+        .expect("single request exceeding bytes_per_min capacity must be refused");
+    assert_eq!(big_err.limit, "bytes_per_min");
+    let g = rl
+        .acquire_at("tok-c8", &lim, CallCost { request_bytes: 100, is_capture: false, is_write: false }, 0.0)
+        .expect("small request fits");
+    drop(g);
+    rl.record_response_bytes_at("tok-c8", &lim, 900, 0.0);
+    // 30s later only 250 bytes refilled from -500 debt -> still in debt (-250), refused!
+    assert_eq!(
+        rl.acquire_at("tok-c8", &lim, CallCost { request_bytes: 10, is_capture: false, is_write: false }, 30.0)
+            .err()
+            .unwrap()
+            .limit,
+        "bytes_per_min"
+    );
+
+    // C10: Hot-reload downgrade in tokens.json immediately drops `lead` authority on `TokenStore::authenticate`
+    // AND over a live MCP session on `Server`.
+    let tmp = TempDir::new("r1-c10");
+    let tok_file = tmp.0.join("tokens.json");
+    let created = cli_token_new(
+        &tok_file,
+        &NewTokenSpec { name: "lee".into(), role: ROLE_LEAD.into(), expires_days: 7, ..Default::default() },
+    )
+    .unwrap();
+    let raw = created.get("token").and_then(Json::as_str).unwrap().to_owned();
+    let auth_hdr = format!("Bearer {raw}");
+    let store = TokenStore::open(tok_file.clone(), true, false).unwrap();
+    let before = store.authenticate(Some(&auth_hdr)).unwrap();
+    assert_eq!(before.granted_role.as_deref(), Some(ROLE_LEAD));
+    let server = Server::start(
+        ServerConfig {
+            bind: "127.0.0.1:0".into(),
+            authenticator: Some(Arc::new(store)),
+            require_auth_before_route: true,
+            ..Default::default()
+        },
+        Arc::new(SwarmTestTools),
+    )
+    .expect("start downgrade test server");
+    let addr = server.local_addr();
+    let init = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr)], INIT_BODY);
+    assert_eq!(init.status, 200);
+    let sid = init.header("Mcp-Session-Id").expect("sid").to_owned();
+    let call_before = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)], CALL_BODY);
+    assert_eq!(call_before.tool_json().get("granted_role").and_then(Json::as_str), Some(ROLE_LEAD));
+
+    // Downgrade role in tokens.json on disk while session `sid` stays open!
+    let txt = std::fs::read_to_string(&tok_file).unwrap();
+    let downgraded = txt.replacen(&format!("\"role\": \"{ROLE_LEAD}\""), "\"role\": \"agent\"", 1);
+    std::fs::write(&tok_file, downgraded).unwrap();
+    // Protocol layer immediately refuses the old lead-privileged session with 403 (role mismatch).
+    let call_old = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)], CALL_BODY);
+    assert_eq!(call_old.status, 403, "old lead session must be refused after role downgrade");
+    // Re-initializing with the same token gets the downgraded role (granted_role = null).
+    let init2 = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr)], INIT_BODY);
+    assert_eq!(init2.status, 200);
+    let sid2 = init2.header("Mcp-Session-Id").expect("sid2").to_owned();
+    let call_after = post_plain(addr, "127.0.0.1", &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid2)], CALL_BODY);
+    assert_eq!(call_after.status, 200);
+    assert_eq!(
+        call_after.tool_json().get("granted_role"),
+        Some(&Json::Null),
+        "re-authenticated session must see downgraded granted_role=null immediately after hot-reload"
+    );
+    server.shutdown();
+
+    // H8: Cross-tenant ArtifactRegistry isolation.
+    let reg = ArtifactRegistry::new();
+    let h_a = reg.put_for("token:c1c1c1c1c1c1", "application/json", "pkt", b"{\"ok\":true}".to_vec()).unwrap();
+    assert!(reg.get_for("token:c1c1c1c1c1c1", &h_a).is_some());
+    assert!(reg.get_for("token:d2d2d2d2d2d2", &h_a).is_none());
 }

@@ -512,11 +512,11 @@ const MAX_BATCH_RESULT_BYTES: usize = 32 * 1024;
 
 #[cfg(feature = "agent")]
 const USAGE: &str = "usage: specula [--bind ADDR] [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
-[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--style FILE] [--perf FILE] \
+[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--no-mods] [--style FILE] [--perf FILE] \
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--tokens FILE] [--require-tokens] [--allow-remote-owner] [--tls-cert-thumbprint HEX] [--tls-store user|machine] [--allowed-host HOST] [--remote-pause-threshold N] \
 [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
-commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke";
+commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke | mod pack|check|list";
 
 /// How long a capture waits (parked, the engine serving others) for models still building.
 #[cfg(feature = "agent")]
@@ -638,6 +638,8 @@ struct Args {
     audio: Option<audio_service::Mode>,
     /// Ordered `.spak` archives (`--pack PATH`, repeatable) to mount as a read-only VFS.
     packs: Vec<PathBuf>,
+    /// Safe mode (`--no-mods`): disables opt-in mod mounting for this run.
+    no_mods: bool,
 }
 
 #[cfg(feature = "agent")]
@@ -690,6 +692,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         strict_budget: false,
         audio: None,
         packs: Vec::new(),
+        no_mods: false,
     };
     let mut it = argv;
     while let Some(flag) = it.next() {
@@ -701,6 +704,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         match flag.as_str() {
             "--assets" => args.assets = Some(PathBuf::from(value()?)),
             "--pack" => args.packs.push(PathBuf::from(value()?)),
+            "--no-mods" => args.no_mods = true,
             "--style" => args.style = Some(PathBuf::from(value()?)),
             "--port" => args.port = value()?.parse().map_err(|_| format!("bad port\n{USAGE}"))?,
             "--bind" => args.bind = value()?,
@@ -857,7 +861,8 @@ fn format_bind_addr(bind: &str, port: u16) -> String {
 /// Hard non-loopback bind rule (docs/design/CLOUD_SWARMS.md):
 /// Binding a non-loopback address refuses startup UNLESS BOTH `--tokens` (implying
 /// `--require-tokens`) AND `--tls-cert-thumbprint` are supplied (zero bypass flag).
-/// Returns `Ok(is_non_loopback)`.
+/// Returns `Ok((resolved_addr, is_non_loopback))` so the caller binds the exact resolved
+/// [`std::net::SocketAddr`] without a second DNS lookup (no DNS TOCTOU).
 #[cfg(feature = "agent")]
 fn validate_bind_security(
     bind: &str,
@@ -865,31 +870,63 @@ fn validate_bind_security(
     has_tokens: bool,
     require_tokens: bool,
     has_tls: bool,
-) -> Result<bool, String> {
-    use std::net::{IpAddr, ToSocketAddrs};
+) -> Result<(std::net::SocketAddr, bool), String> {
+    use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
     if require_tokens && !has_tokens {
         return Err("--require-tokens requires --tokens FILE".to_owned());
     }
     let bind_trimmed = bind.trim().trim_start_matches('[').trim_end_matches(']');
-    let is_non_loopback = if let Ok(ip) = bind_trimmed.parse::<IpAddr>() {
-        !ip.is_loopback()
+    let (resolved, is_non_loopback) = if let Ok(ip) = bind_trimmed.parse::<IpAddr>() {
+        (SocketAddr::new(ip, port), !ip.is_loopback())
     } else {
         let addr_str = format_bind_addr(bind, port);
-        let addrs: Vec<_> = addr_str
+        let addrs: Vec<SocketAddr> = addr_str
             .to_socket_addrs()
             .map_err(|e| format!("invalid --bind {bind:?}: {e}"))?
             .collect();
         if addrs.is_empty() {
             return Err(format!("--bind {bind:?} resolved to no socket addresses"));
         }
-        addrs.iter().any(|a| !a.ip().is_loopback())
+        let any_non_loopback = addrs.iter().any(|a| !a.ip().is_loopback());
+        let chosen = if !any_non_loopback {
+            addrs.iter().copied().find(|a| a.is_ipv4()).unwrap_or(addrs[0])
+        } else {
+            addrs[0]
+        };
+        (chosen, any_non_loopback)
     };
     if is_non_loopback && (!has_tokens || !has_tls) {
         return Err(format!(
             "refusing to bind non-loopback address {bind:?}: binding outside loopback requires BOTH --tokens FILE (enforcing bearer token authentication) AND --tls-cert-thumbprint HEX (OS TLS), with no bypass flag. Prefer keeping Specula bound to loopback (127.0.0.1) behind a Tailscale, SSH, or WireGuard tunnel first.",
         ));
     }
-    Ok(is_non_loopback)
+    Ok((resolved, is_non_loopback))
+}
+
+/// Refuses placing `--tokens FILE` inside the project or assets folder where agent tools can read
+/// or mirror project files.
+#[cfg(feature = "agent")]
+fn check_tokens_outside_roots(tokens_path: &Path, project_root: Option<&Path>, assets_root: &Path) -> Result<(), String> {
+    let tok = disk::canonical(tokens_path);
+    if let Some(proj) = project_root {
+        let proj_c = disk::canonical(proj);
+        if tok.starts_with(&proj_c) {
+            return Err(format!(
+                "--tokens {} must not live inside the project folder {} (store tokens.json in an operator-only directory outside the project)",
+                tokens_path.display(),
+                proj.display()
+            ));
+        }
+    }
+    let assets_c = disk::canonical(assets_root);
+    if tok.starts_with(&assets_c) {
+        return Err(format!(
+            "--tokens {} must not live inside the assets folder {} (store tokens.json in an operator-only directory outside project and assets)",
+            tokens_path.display(),
+            assets_root.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Configuration for running a standalone (shipping, zero-MCP, zero-TCP) game executable.
@@ -1378,7 +1415,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         // line names was written against the one the engine was started in, and is read there:
         // above all `--settings`, the person's own folder, which a relative path would have put
         // inside the project (review R1-5).
-        for folder in [&mut args.assets, &mut args.style, &mut args.trace, &mut args.crash_dir, &mut args.captures, &mut args.cache, &mut args.perf, &mut args.worlds, &mut args.saves] {
+        for folder in [&mut args.assets, &mut args.style, &mut args.trace, &mut args.crash_dir, &mut args.captures, &mut args.cache, &mut args.perf, &mut args.worlds, &mut args.saves, &mut args.tokens] {
             if let Some(absolute) = folder.as_ref().and_then(|f| std::path::absolute(f).ok()) {
                 *folder = Some(absolute);
             }
@@ -1684,19 +1721,25 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             run_modules::start(to_engine.clone(), Arc::clone(&start_gate), modules, Arc::clone(&engine.run_reports), args.run_as_is);
         }
     }
-    let is_non_loopback = validate_bind_security(
+    let (resolved_bind, is_non_loopback) = validate_bind_security(
         &args.bind,
         args.port,
         args.tokens.is_some(),
         args.require_tokens,
         args.tls_cert_thumbprint.is_some(),
     )?;
-    let remote_mode = is_non_loopback || args.require_tokens;
+    let remote_mode = is_non_loopback || args.require_tokens || args.tokens.is_some();
     if let Some(threshold) = args.remote_pause_threshold {
         inputguard::set_remote_pause_threshold(threshold);
     }
+    let project_root = project
+        .as_ref()
+        .map(|p| p.path.clone())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
     let authenticator: Option<Arc<dyn specula_protocol::Authenticator>> = match &args.tokens {
         Some(path) => {
+            check_tokens_outside_roots(path, project.as_ref().map(|p| p.path.as_path()), &assets)?;
             let store = tokens::TokenStore::open(path.clone(), remote_mode, args.allow_remote_owner)
                 .map_err(|e| format!("--tokens: {e}"))?;
             Some(Arc::new(store))
@@ -1716,6 +1759,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
         None => None,
     };
+    let tls_active = tls_acceptor.is_some();
     let mut scrub_roots: Vec<PathBuf> = vec![
         assets.clone(),
         captures_root.clone(),
@@ -1731,7 +1775,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     }
     let server = Server::start(
         ServerConfig {
-            bind: format_bind_addr(&args.bind, args.port),
+            bind: resolved_bind.to_string(),
             server_name: "specula".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
             instructions: Some(tools::INSTRUCTIONS.into()),
@@ -1757,7 +1801,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_effects(Arc::clone(&engine.vfx.library.published))
                 .with_procgen(procgen_tools::Context { assets: assets.clone(), style: args.style.clone(), captures: engine.capture_dir.clone() })
                 .with_start_gate(Arc::clone(&start_gate))
-                .with_scrub_roots(scrub_roots);
+                .with_scrub_roots(scrub_roots)
+                .with_project_root(project_root)
+                .with_no_mods(args.no_mods);
             engine.scopes = Some(tools.shared_scopes());
             // Where everything is, made before the first handshake can ask for it.
             engine.orient = tools.shared_orient();
@@ -1822,7 +1868,11 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         }
         announced
     });
-    eprintln!("specula: MCP at http://{}/mcp — Ctrl+C to stop", server.local_addr());
+    eprintln!(
+        "specula: MCP at {}://{}/mcp — Ctrl+C to stop",
+        if tls_active { "https" } else { "http" },
+        server.local_addr()
+    );
     startup.mark("server");
     startup.listening();
     // Tests only (`SPECULA_TEST_FAIL_START`, tests/start_fail.rs): the start fails here, after
@@ -4888,6 +4938,12 @@ impl Engine {
             command => Request { command, ..request },
         };
         if matches!(request.command, Command::Frame(_) | Command::Sight(_)) {
+            if let Command::Sight(sight_tools::SightCall::Query(ref q)) = request.command {
+                if let Err(e) = self.check_entity_key_scope(&request.session.auth.world_scopes, &q.key, "sight_query") {
+                    let _ = request.reply.send(world_error(&e));
+                    return;
+                }
+            }
             self.handle_sight(request);
             return;
         }
@@ -4901,6 +4957,12 @@ impl Engine {
             return;
         }
         if matches!(request.command, Command::Load { .. }) {
+            if !request.session.auth.world_scopes.is_empty() {
+                if let Err(e) = authority::require_world_scope(&request.session.auth.world_scopes, "/", "world_load") {
+                    let _ = request.reply.send(world_error(&e));
+                    return;
+                }
+            }
             // Checked here, read on a worker, applied when read (see `world_load`).
             self.handle_world_load(request);
             return;
@@ -4977,82 +5039,104 @@ impl Engine {
         // A game tool (play_ui pressing a menu's Save) may queue requests for the engine.
         let game_call = matches!(request.command, Command::Game { .. } | Command::Ui(ui_tools::UiCall::Act(_)));
         let ui_act = matches!(request.command, Command::Ui(ui_tools::UiCall::Act(_)));
+        let world_scopes = request.session.auth.world_scopes.as_slice();
         let output = match request.command {
-            Command::Spawn(spec) => match self.world.commit(&mut self.swarm, tick, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(spec, &by).map(|e| e.id)) {
-                Ok((id, seq)) => self.entity_output(id, seq),
-                Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::spawn()))),
-            },
-            Command::Set(key, change) => {
-                // A refused write says what changed (conflict help): only these can be refused so.
-                let yours = (change.expect_version.is_some() || !self.swarm.claims.is_empty()).then(|| conflict::Yours::of_update(&change));
-                match self.world.commit(&mut self.swarm, tick, w, Kind::Set, crate::write_policy::Rule::World, |wd| wd.update(&key, change, &by).map(|e| e.id)) {
+            Command::Spawn(spec) => match self.check_spawn_scope(world_scopes, &spec, "world_spawn") {
+                Err(e) => world_error(&e),
+                Ok(()) => match self.world.commit(&mut self.swarm, tick, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(spec, &by).map(|e| e.id)) {
                     Ok((id, seq)) => self.entity_output(id, seq),
-                    Err(e) => world_error(&self.conflict_help(e, yours.as_ref())),
-                }
-            }
-            Command::Delete(key, expect) => match self.world.commit(&mut self.swarm, tick, w, Kind::Delete, crate::write_policy::Rule::World, |wd| wd.delete(&key, expect)) {
-                Ok((d, seq)) => ToolOutput::text(
-                    Json::obj([
-                        ("deleted", Json::from(d.removed.len())),
-                        ("id", Json::from(d.id)),
-                        ("path", Json::from(d.path)),
-                        ("journal", Json::from(seq)),
-                    ])
-                    .to_pretty(),
-                ),
-                Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::delete()))),
+                    Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::spawn()))),
+                },
             },
-            Command::Query(spec) => self.query(&spec, &request.session.auth.world_scopes),
-            Command::TileGet { key, layer, region } => self.tile_get(&key, layer.as_deref(), region),
-            Command::TextEdit(commit) => {
-                let actor = inputguard::Actor::of(&self.swarm, &request.session);
-                self.text_commit(*commit, w, tick, &by, actor)
-            }
-            Command::TextGet { key } => self.text_get(&key),
+            Command::Set(key, change) => match self.check_set_scope(world_scopes, &key, &change, "world_set") {
+                Err(e) => world_error(&e),
+                Ok(()) => {
+                    // A refused write says what changed (conflict help): only these can be refused so.
+                    let yours = (change.expect_version.is_some() || !self.swarm.claims.is_empty()).then(|| conflict::Yours::of_update(&change));
+                    match self.world.commit(&mut self.swarm, tick, w, Kind::Set, crate::write_policy::Rule::World, |wd| wd.update(&key, change, &by).map(|e| e.id)) {
+                        Ok((id, seq)) => self.entity_output(id, seq),
+                        Err(e) => world_error(&self.conflict_help(e, yours.as_ref())),
+                    }
+                }
+            },
+            Command::Delete(key, expect) => match self.check_entity_key_scope(world_scopes, &key, "world_delete") {
+                Err(e) => world_error(&e),
+                Ok(()) => match self.world.commit(&mut self.swarm, tick, w, Kind::Delete, crate::write_policy::Rule::World, |wd| wd.delete(&key, expect)) {
+                    Ok((d, seq)) => ToolOutput::text(
+                        Json::obj([
+                            ("deleted", Json::from(d.removed.len())),
+                            ("id", Json::from(d.id)),
+                            ("path", Json::from(d.path)),
+                            ("journal", Json::from(seq)),
+                        ])
+                        .to_pretty(),
+                    ),
+                    Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::delete()))),
+                },
+            },
+            Command::Query(spec) => self.query(&spec, world_scopes),
+            Command::TileGet { key, layer, region } => match self.check_entity_key_scope(world_scopes, &key, "tilemap_get") {
+                Err(e) => world_error(&e),
+                Ok(()) => self.tile_get(&key, layer.as_deref(), region),
+            },
+            Command::TextEdit(commit) => match self.check_entity_id_scope(world_scopes, commit.id, "text_edit") {
+                Err(e) => world_error(&e),
+                Ok(()) => {
+                    let actor = inputguard::Actor::of(&self.swarm, &request.session);
+                    self.text_commit(*commit, w, tick, &by, actor)
+                }
+            },
+            Command::TextGet { key } => match self.check_entity_key_scope(world_scopes, &key, "text_edit") {
+                Err(e) => world_error(&e),
+                Ok(()) => self.text_get(&key),
+            },
             Command::Lex(call) => {
                 let hooks: Vec<String> = self.logic.hooks().iter().map(logic::HookInfo::qualified).collect();
                 let in_process: Vec<String> = self.lex_natives.keys().cloned().collect();
                 sim_writes::lex_tools(&mut self.world, &mut self.swarm, tick, call, w, &by, &hooks, &in_process)
             }
             Command::LexLive(call) => self.lex_live_call(call, &by, w),
-            Command::Batch(ops) => {
-                let count = ops.len();
-                let yours = self.batch_yours(&ops);
-                let apply = |wd: &mut dyn write_policy::WorldWrite| wd.apply_batch(ops, &by).map_err(|(i, e)| e.with("op_index", i));
-                match self.world.commit(&mut self.swarm, tick, w, Kind::Batch, crate::write_policy::Rule::World, apply) {
-                    Ok((results, seq)) => {
-                        let mut summary = batch_summary(&results);
-                        summary.set("journal", Json::from(seq));
-                        ToolOutput::text(summary.to_string())
-                    }
-                    // A claim rejects the batch as a whole (no single op is at fault).
-                    Err(e) if e.detail("op_index").is_none() => {
-                        let all = conflict::Yours::named(vec!["(the batch's ops)".into()]);
-                        world_error(&self.conflict_help(e, Some(&all)))
-                    }
-                    Err(mut e) => {
-                        let index = e.detail("op_index").and_then(Json::as_u64).unwrap_or(0);
-                        e.details.retain(|(k, _)| *k != "op_index");
-                        let mine = yours.iter().find(|(i, _)| *i as u64 == index).map(|(_, y)| y);
-                        let e = conflict::in_batch(self.conflict_help(e, mine), index);
-                        ToolOutput::error(
-                            Json::obj([
-                                ("error", Json::from("batch_failed")),
-                                (
-                                    "message",
-                                    Json::from(format!(
-                                        "ops[{index}] failed, so none of the {count} ops were applied: {}",
-                                        e.message
-                                    )),
-                                ),
-                                ("op_index", Json::from(index)),
-                                ("cause", e.to_json()),
-                            ])
-                            .to_pretty(),
-                        )
+            Command::Batch(ops) => match self.check_batch_scope(world_scopes, &ops) {
+                Err(e) => world_error(&e),
+                Ok(()) => {
+                    let count = ops.len();
+                    let yours = self.batch_yours(&ops);
+                    let apply = |wd: &mut dyn write_policy::WorldWrite| wd.apply_batch(ops, &by).map_err(|(i, e)| e.with("op_index", i));
+                    match self.world.commit(&mut self.swarm, tick, w, Kind::Batch, crate::write_policy::Rule::World, apply) {
+                        Ok((results, seq)) => {
+                            let mut summary = batch_summary(&results);
+                            summary.set("journal", Json::from(seq));
+                            ToolOutput::text(summary.to_string())
+                        }
+                        // A claim rejects the batch as a whole (no single op is at fault).
+                        Err(e) if e.detail("op_index").is_none() => {
+                            let all = conflict::Yours::named(vec!["(the batch's ops)".into()]);
+                            world_error(&self.conflict_help(e, Some(&all)))
+                        }
+                        Err(mut e) => {
+                            let index = e.detail("op_index").and_then(Json::as_u64).unwrap_or(0);
+                            e.details.retain(|(k, _)| *k != "op_index");
+                            let mine = yours.iter().find(|(i, _)| *i as u64 == index).map(|(_, y)| y);
+                            let e = conflict::in_batch(self.conflict_help(e, mine), index);
+                            ToolOutput::error(
+                                Json::obj([
+                                    ("error", Json::from("batch_failed")),
+                                    (
+                                        "message",
+                                        Json::from(format!(
+                                            "ops[{index}] failed, so none of the {count} ops were applied: {}",
+                                            e.message
+                                        )),
+                                    ),
+                                    ("op_index", Json::from(index)),
+                                    ("cause", e.to_json()),
+                                ])
+                                .to_pretty(),
+                            )
+                        }
                     }
                 }
-            }
+            },
             Command::Save { .. } => unreachable!("answered by handle_world_save"),
             // A playtest owns the clock and the world until it ends (as for save_read): a load
             // would replace the world under it. Not even with force. Nor while others hold claims.
@@ -5073,11 +5157,18 @@ impl Engine {
                 }
             },
             Command::Frame(_) | Command::Sight(_) => unreachable!("answered by handle_sight"),
-            Command::Env(patch) => match patch
-                .grading
-                .and_then(|g| g.lut)
-                .map_or(Ok(()), |lut| self.luts.check(&lut))
-                .and_then(|()| self.world.commit(&mut self.swarm, tick, w, Kind::Env, crate::write_policy::Rule::World, |wd| wd.set_env(&patch)))
+            Command::Env(patch) => match if world_scopes.is_empty() {
+                Ok(())
+            } else {
+                authority::require_world_scope(world_scopes, "/", "world_env")
+            }
+            .and_then(|()| {
+                patch
+                    .grading
+                    .and_then(|g| g.lut)
+                    .map_or(Ok(()), |lut| self.luts.check(&lut))
+            })
+            .and_then(|()| self.world.commit(&mut self.swarm, tick, w, Kind::Env, crate::write_policy::Rule::World, |wd| wd.set_env(&patch)))
             {
                 Ok(((), seq)) => {
                     let mut env = self.world.env().to_json();
@@ -5264,50 +5355,57 @@ impl Engine {
                 }
                 None => ToolOutput::error(format!("no game is running, so '{name}' is unavailable")),
             },
-            Command::History(q) => ToolOutput::text(self.swarm.journal().history(&q).to_string()),
-            Command::Changes(q) => ToolOutput::text(self.swarm.journal().changes_text(&q)),
+            Command::History(q) => ToolOutput::text(self.scoped_history(&q, world_scopes).to_string()),
+            Command::Changes(q) => ToolOutput::text(self.scoped_changes(&q, world_scopes)),
             Command::Undo(mut req) => {
-                // Owner, 2026-10-29: force over other agents' entries or their later changes needs
-                // lead authority. Without it the undo runs unforced: the caller's own clean undo
-                // still works, and one that needed force is refused as such.
-                let have = authority::authority(&self.swarm, &request.session.id);
-                // The holder of a claim may undo fire's deletions and chars of what it holds, without
-                // force and without being a lead (the lead, 2026-11-25: elementa).
-                let fire_holder = self.fire_undo_by_holder(&req, w);
-                if fire_holder {
-                    req.force = true;
-                }
-                let unforced = req.force && have < authority::Authority::Lead && !fire_holder;
-                if unforced {
-                    req.force = false;
-                }
-                match self.world.undo(&mut self.swarm, tick, w, &req) {
-                Err(e) if unforced && matches!(e.code, "not_yours" | "undo_conflict") => {
-                    world_error(&authority::may_force(have, false, "world_undo").expect_err("not the lead").with("cause", e.code))
-                }
-                Ok(u) => {
-                    // Cameras an undo removed (or re-pointed) leave no stale follow state.
-                    self.cameras.prune(&self.world);
-                    ToolOutput::text(
-                    Json::obj([
-                        ("journal", Json::from(u.seq)),
-                        ("undone", Json::arr(u.undone.iter().map(|s| Json::from(*s)))),
-                        ("changes", Json::from(u.changes)),
-                    ])
-                    .to_string(),
-                    )
-                }
-                Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::named(vec!["(undo)".into()])))),
+                if let Err(e) = self.check_undo_scope(world_scopes, w, &req) {
+                    world_error(&e)
+                } else {
+                    // Owner, 2026-10-29: force over other agents' entries or their later changes needs
+                    // lead authority. Without it the undo runs unforced: the caller's own clean undo
+                    // still works, and one that needed force is refused as such.
+                    let have = authority::authority(&self.swarm, &request.session.id);
+                    // The holder of a claim may undo fire's deletions and chars of what it holds, without
+                    // force and without being a lead (the lead, 2026-11-25: elementa).
+                    let fire_holder = self.fire_undo_by_holder(&req, w);
+                    if fire_holder {
+                        req.force = true;
+                    }
+                    let unforced = req.force && have < authority::Authority::Lead && !fire_holder;
+                    if unforced {
+                        req.force = false;
+                    }
+                    match self.world.undo(&mut self.swarm, tick, w, &req) {
+                        Err(e) if unforced && matches!(e.code, "not_yours" | "undo_conflict") => {
+                            world_error(&authority::may_force(have, false, "world_undo").expect_err("not the lead").with("cause", e.code))
+                        }
+                        Ok(u) => {
+                            // Cameras an undo removed (or re-pointed) leave no stale follow state.
+                            self.cameras.prune(&self.world);
+                            ToolOutput::text(
+                                Json::obj([
+                                    ("journal", Json::from(u.seq)),
+                                    ("undone", Json::arr(u.undone.iter().map(|s| Json::from(*s)))),
+                                    ("changes", Json::from(u.changes)),
+                                ])
+                                .to_string(),
+                            )
+                        }
+                        Err(e) => world_error(&self.conflict_help(e, Some(&conflict::Yours::named(vec!["(undo)".into()])))),
+                    }
                 }
             }
             Command::Hash { recent, tick, .. } => self.hash_report(recent, tick),
-            Command::ClaimTake(spec) => {
-                let scope = spec.scope.clone();
-                match self.swarm.take_claim(&self.world, &request.session, spec) {
-                    Ok(c) => ToolOutput::text(self.claim_taken(w, &scope, c).to_string()),
-                    Err(e) => world_error(&e),
+            Command::ClaimTake(spec) => match self.check_claim_scope(world_scopes, &spec.scope) {
+                Err(e) => world_error(&e),
+                Ok(()) => {
+                    let scope = spec.scope.clone();
+                    match self.swarm.take_claim(&self.world, &request.session, spec) {
+                        Ok(c) => ToolOutput::text(self.claim_taken(w, &scope, c).to_string()),
+                        Err(e) => world_error(&e),
+                    }
                 }
-            }
+            },
             Command::Swarm(call) => self.handle_swarm(call, &request.session, server),
             Command::Review(call) => self.handle_review(call, &request.session, server),
             Command::ClaimRenew { id, lease } => match self.swarm.renew(w, id, lease) {
@@ -5324,15 +5422,29 @@ impl Engine {
             },
             Command::ClaimList { owner, mine, path_prefix, after, limit } => {
                 let owner = if mine { Some(by.clone()) } else { owner };
-                let mut list = self.swarm.claims.list(owner.as_deref(), path_prefix.as_deref(), after, limit, Instant::now());
+                let mut list = self.scoped_claim_list(owner.as_deref(), path_prefix.as_deref(), after, limit, world_scopes);
                 // Writes modules' and live Lex runs' own ticks made inside the caller's claims
                 // (exempt from claims, so never refused): told to the holder.
                 let notices = self.swarm.claim_notices(Some(&by), 20);
-                if notices.as_array().is_some_and(|a| !a.is_empty()) {
-                    list.set("notices", notices);
-                    let (dropped, unexamined) = self.swarm.claim_notices_dropped(&by);
-                    if dropped + unexamined > 0 {
-                        list.set("notices_dropped", Json::obj([("past_the_64_kept", Json::from(dropped)), ("changes_unexamined", Json::from(unexamined))]));
+                if let Json::Arr(items) = notices {
+                    let filtered: Vec<Json> = if world_scopes.is_empty() {
+                        items
+                    } else {
+                        items
+                            .into_iter()
+                            .filter(|n| {
+                                n.get("path")
+                                    .and_then(Json::as_str)
+                                    .is_some_and(|p| authority::path_in_world_scopes(world_scopes, p))
+                            })
+                            .collect()
+                    };
+                    if !filtered.is_empty() {
+                        list.set("notices", Json::Arr(filtered));
+                        let (dropped, unexamined) = self.swarm.claim_notices_dropped(&by);
+                        if dropped + unexamined > 0 {
+                            list.set("notices_dropped", Json::obj([("past_the_64_kept", Json::from(dropped)), ("changes_unexamined", Json::from(unexamined))]));
+                        }
                     }
                 }
                 ToolOutput::text(list.to_string())
@@ -5340,7 +5452,10 @@ impl Engine {
             Command::Physics(call) => self.physics_call(call, w, tick),
             Command::Elementa(call) => self.elementa_call(call, w, &request.session),
             Command::Nav(call) => self.nav_call(call, w, tick),
-            Command::Place(call) => self.place_call(call, w, tick),
+            Command::Place(call) => match self.check_place_scope(world_scopes, &call) {
+                Err(e) => world_error(&e),
+                Ok(()) => self.place_call(call, w, tick),
+            },
             Command::Stream(call) => self.stream_call(call, &request.session),
             Command::Terrain(call) => self.terrain_call(call),
             Command::Ui(call) => self.ui_call(call, w, tick, &request.session),
@@ -5371,7 +5486,7 @@ impl Engine {
             Command::DiskGate => self.disk_gate(&request.session),
             Command::ReviewRoots => self.review_roots_json(),
             Command::EvidenceRefused(made) => self.evidence_refused(made),
-            Command::Security(call) => self.security_call(call, &request.session, &server.sessions()),
+            Command::Security(call) => self.security_call(call, &request.session, &server.all_sessions()),
         };
         self.check_world_replaced();
         // Undo (or anything else) changed project files: the disk follows before the answer (the
@@ -5507,27 +5622,469 @@ impl Engine {
         }
     }
 
+    /// Structural `world_scopes` checks on the engine thread (resolving IDs/names to real paths
+    /// and reparent destinations BEFORE mutating).
+    #[cfg(feature = "agent")]
+    fn check_entity_id_scope(&self, scopes: &[String], id: u64, tool: &str) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        if self.world.get(id).is_some() {
+            let path = self.world.path_of(id);
+            authority::require_world_scope(scopes, &path, tool)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_entity_key_scope(&self, scopes: &[String], key: &world::EntityKey, tool: &str) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        if let world::EntityKey::Path(p) = key {
+            authority::require_world_scope(scopes, p, tool)?;
+        }
+        if let Ok(id) = self.world.resolve(key) {
+            let path = self.world.path_of(id);
+            authority::require_world_scope(scopes, &path, tool)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_spawn_scope(&self, scopes: &[String], spec: &world::SpawnSpec, tool: &str) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        let default_name = format!("{}_{}", spec.shape.name(), self.world.next_id());
+        let name = spec.name.as_deref().unwrap_or(&default_name);
+        let full = match &spec.parent {
+            None => format!("/{name}"),
+            Some(parent_key) => {
+                let parent_path = match parent_key {
+                    world::EntityKey::Path(p) => p.clone(),
+                    other => {
+                        let pid = self.world.resolve(other)?;
+                        self.world.path_of(pid)
+                    }
+                };
+                if parent_path == "/" || parent_path.is_empty() {
+                    format!("/{name}")
+                } else {
+                    format!("{}/{name}", parent_path.trim_end_matches('/'))
+                }
+            }
+        };
+        authority::require_world_scope(scopes, &full, tool)
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_set_scope(&self, scopes: &[String], key: &world::EntityKey, change: &world::UpdateSpec, tool: &str) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        if let world::EntityKey::Path(p) = key {
+            authority::require_world_scope(scopes, p, tool)?;
+        }
+        let Ok(id) = self.world.resolve(key) else {
+            return Ok(());
+        };
+        let old_path = self.world.path_of(id);
+        authority::require_world_scope(scopes, &old_path, tool)?;
+        if change.name.is_some() || change.parent.is_some() {
+            let e = self.world.get(id).expect("resolved");
+            let new_name = change.name.as_deref().unwrap_or(&e.name);
+            let new_parent_path: Option<String> = match &change.parent {
+                None => e.parent.map(|p| self.world.path_of(p)),
+                Some(None) => None,
+                Some(Some(pk)) => {
+                    let pp = match pk {
+                        world::EntityKey::Path(p) => p.clone(),
+                        other => {
+                            let pid = self.world.resolve(other)?;
+                            self.world.path_of(pid)
+                        }
+                    };
+                    Some(pp)
+                }
+            };
+            let new_path = match new_parent_path.as_deref() {
+                None | Some("") | Some("/") => format!("/{new_name}"),
+                Some(pp) => format!("{}/{new_name}", pp.trim_end_matches('/')),
+            };
+            authority::require_world_scope(scopes, &new_path, tool)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_batch_scope(&self, scopes: &[String], ops: &[world::Op]) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        // Track paths spawned earlier in the same batch so chained parent/name ops resolve cleanly.
+        let mut spawned_by_name: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        for op in ops {
+            match op {
+                world::Op::Spawn(spec) => {
+                    let default_name = format!("{}_{}", spec.shape.name(), self.world.next_id());
+                    let name = spec.name.as_deref().unwrap_or(&default_name);
+                    let parent_path = match &spec.parent {
+                        None => None,
+                        Some(world::EntityKey::Path(p)) => Some(p.clone()),
+                        Some(world::EntityKey::Name(n)) => self
+                            .world
+                            .resolve(&world::EntityKey::Name(n.clone()))
+                            .ok()
+                            .map(|pid| self.world.path_of(pid))
+                            .or_else(|| spawned_by_name.get(n).cloned()),
+                        Some(other) => self.world.resolve(other).ok().map(|pid| self.world.path_of(pid)),
+                    };
+                    let full = match parent_path.as_deref() {
+                        None | Some("") | Some("/") => format!("/{name}"),
+                        Some(pp) => format!("{}/{name}", pp.trim_end_matches('/')),
+                    };
+                    authority::require_world_scope(scopes, &full, "world_batch")?;
+                    spawned_by_name.insert(name.to_owned(), full);
+                }
+                world::Op::Set(key, change) => {
+                    if let world::EntityKey::Path(p) = key {
+                        authority::require_world_scope(scopes, p, "world_batch")?;
+                    }
+                    if self.world.resolve(key).is_ok() {
+                        self.check_set_scope(scopes, key, change, "world_batch")?;
+                    } else if let Some(Some(pk)) = &change.parent {
+                        let pp = match pk {
+                            world::EntityKey::Path(p) => Some(p.clone()),
+                            world::EntityKey::Name(n) => self
+                                .world
+                                .resolve(pk)
+                                .ok()
+                                .map(|pid| self.world.path_of(pid))
+                                .or_else(|| spawned_by_name.get(n).cloned()),
+                            other => self.world.resolve(other).ok().map(|pid| self.world.path_of(pid)),
+                        };
+                        if let Some(pp) = pp {
+                            let new_name = change.name.as_deref().unwrap_or("");
+                            let dest = if pp == "/" || pp.is_empty() {
+                                format!("/{new_name}")
+                            } else {
+                                format!("{}/{new_name}", pp.trim_end_matches('/'))
+                            };
+                            authority::require_world_scope(scopes, &dest, "world_batch")?;
+                        }
+                    } else if let Some(None) = &change.parent {
+                        let new_name = change.name.as_deref().unwrap_or("");
+                        authority::require_world_scope(scopes, &format!("/{new_name}"), "world_batch")?;
+                    }
+                }
+                world::Op::Delete(key, _) => {
+                    self.check_entity_key_scope(scopes, key, "world_batch")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_place_scope(&self, scopes: &[String], call: &locus::PlaceCall) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        if let Some(ref key) = call.entity {
+            self.check_entity_key_scope(scopes, key, "world_place")?;
+        }
+        if let Some(ref spawn_json) = call.spawn {
+            if let Ok(spec) = crate::tools::parse_spawn(spawn_json) {
+                self.check_spawn_scope(scopes, &spec, "world_place")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_claim_scope(&self, scopes: &[String], scope: &claims::Scope) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        match scope {
+            claims::Scope::Path(p) => authority::require_world_scope(scopes, p, "claim_take"),
+            claims::Scope::Region { .. } => authority::require_world_scope(scopes, "/", "claim_take"),
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_undo_scope(&self, scopes: &[String], w: Writer, req: &journal::UndoRequest) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        let j = self.swarm.journal();
+        let target_seqs: Vec<u64> = match &req.ids {
+            Some(ids) => ids.clone(),
+            None => {
+                let mut found = Vec::new();
+                let mut seq = j.last_seq();
+                while seq > 0 && found.len() < req.count {
+                    if let Some(e) = j.get(seq) {
+                        if e.is_by(w)
+                            && e.undone_by.is_none()
+                            && !matches!(e.kind, Kind::Undo | Kind::Camera)
+                            && e.undoable()
+                        {
+                            found.push(seq);
+                        }
+                    }
+                    seq -= 1;
+                }
+                found
+            }
+        };
+        for seq in target_seqs {
+            if let Some(entry) = j.get(seq) {
+                for change in &entry.changes {
+                    authority::require_world_scope(scopes, change.path(), "world_undo")?;
+                    if let world::Change::Set { prev_path: Some(prev), .. } = change {
+                        authority::require_world_scope(scopes, prev, "world_undo")?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "agent")]
+    fn scoped_changes(&self, q: &journal::ChangesQuery, scopes: &[String]) -> String {
+        if scopes.is_empty() {
+            return self.swarm.journal().changes_text(q);
+        }
+        let mut cur = q.clone();
+        let mut collected: Vec<Json> = Vec::new();
+        let mut next_token = q.since.token();
+        let mut gap = false;
+        let mut last_id = self.swarm.journal().last_seq();
+        let mut more = false;
+        let want = q.limit.max(1);
+        for _ in 0..64 {
+            let page = self.swarm.journal().changes(&cur);
+            if page.get("gap").and_then(Json::as_bool) == Some(true) {
+                gap = true;
+            }
+            if let Some(lid) = page.get("last_id").and_then(Json::as_u64) {
+                last_id = lid;
+            }
+            let page_next = page.get("next").and_then(Json::as_str).unwrap_or("").to_owned();
+            let page_more = page.get("more").and_then(Json::as_bool).unwrap_or(false);
+            if let Some(Json::Arr(items)) = page.get("changes") {
+                for item in items {
+                    let path_ok = item
+                        .get("path")
+                        .and_then(Json::as_str)
+                        .is_some_and(|p| authority::path_in_world_scopes(scopes, p));
+                    let prev_ok = item
+                        .get("prev_path")
+                        .and_then(Json::as_str)
+                        .is_none_or(|p| authority::path_in_world_scopes(scopes, p));
+                    if path_ok && prev_ok {
+                        if collected.len() == want {
+                            more = true;
+                            break;
+                        }
+                        collected.push(item.clone());
+                    }
+                }
+            }
+            next_token = page_next.clone();
+            if more || !page_more {
+                break;
+            }
+            match journal::Cursor::parse(&page_next) {
+                Some(c) if c != cur.since => cur.since = c,
+                _ => break,
+            }
+        }
+        Json::obj([
+            ("changes", Json::Arr(collected)),
+            ("next", Json::from(next_token)),
+            ("more", Json::Bool(more)),
+            ("gap", Json::Bool(gap)),
+            ("last_id", Json::from(last_id)),
+        ])
+        .to_string()
+    }
+
+    #[cfg(feature = "agent")]
+    fn scoped_history(&self, q: &journal::HistoryQuery, scopes: &[String]) -> Json {
+        if scopes.is_empty() {
+            return self.swarm.journal().history(q);
+        }
+        let mut cur = q.clone();
+        let mut collected: Vec<Json> = Vec::new();
+        let mut oldest_kept = 0u64;
+        let mut evicted = 0u64;
+        let mut next_cursor: Option<u64> = None;
+        let want = q.limit.max(1);
+        for _ in 0..64 {
+            let page = self.swarm.journal().history(&cur);
+            oldest_kept = page.get("oldest_kept").and_then(Json::as_u64).unwrap_or(oldest_kept);
+            evicted = page.get("evicted").and_then(Json::as_u64).unwrap_or(evicted);
+            let page_next = page.get("next_cursor").and_then(Json::as_u64);
+            if let Some(Json::Arr(entries)) = page.get("entries") {
+                for mut entry in entries.iter().cloned() {
+                    let keep = if q.detail {
+                        if let Some(Json::Arr(items)) = entry.get("items") {
+                            let kept: Vec<Json> = items
+                                .iter()
+                                .filter(|it| {
+                                    it.get("path")
+                                        .and_then(Json::as_str)
+                                        .is_some_and(|p| authority::path_in_world_scopes(scopes, p))
+                                        && it
+                                            .get("prev_path")
+                                            .and_then(Json::as_str)
+                                            .is_none_or(|p| authority::path_in_world_scopes(scopes, p))
+                                })
+                                .cloned()
+                                .collect();
+                            let any = !kept.is_empty();
+                            entry.set("items", Json::Arr(kept));
+                            any
+                        } else {
+                            false
+                        }
+                    } else if let Some(Json::Arr(paths)) = entry.get("paths") {
+                        let kept: Vec<Json> = paths
+                            .iter()
+                            .filter(|p| p.as_str().is_some_and(|s| authority::path_in_world_scopes(scopes, s)))
+                            .cloned()
+                            .collect();
+                        let any = !kept.is_empty();
+                        entry.set("paths", Json::Arr(kept));
+                        any
+                    } else {
+                        false
+                    };
+                    if keep {
+                        if collected.len() == want {
+                            next_cursor = collected.last().and_then(|e| e.get("id")).and_then(Json::as_u64);
+                            return Json::obj([
+                                ("entries", Json::Arr(collected)),
+                                ("next_cursor", Json::from(next_cursor)),
+                                ("oldest_kept", Json::from(oldest_kept)),
+                                ("evicted", Json::from(evicted)),
+                            ]);
+                        }
+                        collected.push(entry);
+                    }
+                }
+            }
+            match page_next {
+                Some(b) if cur.before != Some(b) => cur.before = Some(b),
+                _ => break,
+            }
+        }
+        Json::obj([
+            ("entries", Json::Arr(collected)),
+            ("next_cursor", Json::from(next_cursor)),
+            ("oldest_kept", Json::from(oldest_kept)),
+            ("evicted", Json::from(evicted)),
+        ])
+    }
+
+    #[cfg(feature = "agent")]
+    fn scoped_claim_list(
+        &self,
+        owner: Option<&str>,
+        path_prefix: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+        scopes: &[String],
+    ) -> Json {
+        let now = Instant::now();
+        if scopes.is_empty() {
+            return self.swarm.claims.list(owner, path_prefix, after, limit, now);
+        }
+        let matching: Vec<&claims::Claim> = self
+            .swarm
+            .claims
+            .live(now)
+            .filter(|c| {
+                owner.is_none_or(|o| c.owner == o)
+                    && match &c.scope {
+                        claims::Scope::Path(cp) => {
+                            authority::path_in_world_scopes(scopes, cp)
+                                && path_prefix.is_none_or(|p| journal::path_under(cp, p) || journal::path_under(p, cp))
+                        }
+                        claims::Scope::Region { .. } => false,
+                    }
+            })
+            .collect();
+        let total = matching.len();
+        let mut items = Vec::new();
+        let mut next = None;
+        for c in matching.into_iter().filter(|c| after.is_none_or(|a| c.id > a)) {
+            if items.len() == limit {
+                next = items.last().and_then(|i: &Json| i.get("id")).and_then(Json::as_u64);
+                break;
+            }
+            items.push(c.to_json(now));
+        }
+        Json::obj([("total", Json::from(total)), ("claims", Json::Arr(items)), ("next_cursor", Json::from(next))])
+    }
+
     /// A query's page as owned copies (what each listed field reads of the world included), to
-    /// list here or on a worker. Enforces `scopes` (`SessionAuth::world_scopes`) on reads.
+    /// list here or on a worker. Enforces `scopes` (`SessionAuth::world_scopes`) BEFORE pagination
+    /// so `total` and `more` never leak out-of-scope entities and in-scope entities are never
+    /// hidden behind out-of-scope pages.
     #[cfg(feature = "agent")]
     fn query_page(&self, spec: &QuerySpec, scopes: &[String]) -> Result<OwnedPage, ToolOutput> {
-        let mut query = spec.query.clone();
-        if scopes.len() == 1 && query.path_prefix.is_none() {
-            query.path_prefix = Some(scopes[0].clone());
-        }
-        let page = self.world.query(&query).map_err(|e| world_error(&e))?;
         let world_fields = spec.fields.as_ref().is_some_and(|f| f.iter().any(|x| x == "parent" || x == "children"));
-        let items: Vec<_> = page
+        if scopes.is_empty() {
+            let page = self.world.query(&spec.query).map_err(|e| world_error(&e))?;
+            let items: Vec<_> = page
+                .items
+                .into_iter()
+                .map(|(e, path)| {
+                    let (parent, children) = if world_fields { (e.parent.map(|p| self.world.path_of(p)), self.world.children_of(Some(e.id)).count()) } else { (None, 0) };
+                    (e.clone(), path, parent, children)
+                })
+                .collect();
+            return Ok(OwnedPage { total: page.total, more: page.more, items, fields: spec.fields.clone(), key: spec.key });
+        }
+        if let Some(ref prefix) = spec.query.path_prefix {
+            if let Err(e) = authority::require_world_scope(scopes, prefix, "world_query") {
+                return Err(world_error(&e));
+            }
+        }
+        let mut unpaged = spec.query.clone();
+        unpaged.after = None;
+        unpaged.limit = usize::MAX;
+        if scopes.len() == 1 && unpaged.path_prefix.is_none() {
+            // Only optimize via path_prefix when the scope root entity exists; if absent, return empty page.
+            if self.world.find_path(&scopes[0]).is_err() {
+                return Ok(OwnedPage { total: 0, more: false, items: Vec::new(), fields: spec.fields.clone(), key: spec.key });
+            }
+            unpaged.path_prefix = Some(scopes[0].clone());
+        }
+        let raw = self.world.query(&unpaged).map_err(|e| world_error(&e))?;
+        let mut scoped: Vec<(&world::Entity, String)> = raw
             .items
             .into_iter()
             .filter(|(_, path)| authority::path_in_world_scopes(scopes, path))
+            .collect();
+        let total = scoped.len();
+        if let Some(after) = &spec.query.after {
+            scoped.retain(|(_, p)| world::path_cmp(p, after) == std::cmp::Ordering::Greater);
+        }
+        let more = scoped.len() > spec.query.limit;
+        scoped.truncate(spec.query.limit);
+        let items: Vec<_> = scoped
+            .into_iter()
             .map(|(e, path)| {
                 let (parent, children) = if world_fields { (e.parent.map(|p| self.world.path_of(p)), self.world.children_of(Some(e.id)).count()) } else { (None, 0) };
                 (e.clone(), path, parent, children)
             })
             .collect();
-        let total = if scopes.is_empty() { page.total } else { items.len() };
-        Ok(OwnedPage { total, more: page.more, items, fields: spec.fields.clone(), key: spec.key })
+        Ok(OwnedPage { total, more, items, fields: spec.fields.clone(), key: spec.key })
     }
 
     /// world_query and world_list: a big page is listed (each item made and measured) on a
@@ -6184,6 +6741,179 @@ mod tests {
         assert_eq!(ok.allowed_hosts, ["swarm.example.com"]);
         assert_eq!(ok.remote_pause_threshold, Some(5));
         assert!(ok.allow_remote_owner);
+        // `--no-mods` flag parses cleanly.
+        assert!(parse("--no-mods").unwrap().no_mods);
+        // DNS TOCTOU: validate_bind_security returns the concrete resolved SocketAddr.
+        let (addr, non_lo) = validate_bind_security("127.0.0.1", 7470, false, false, false).unwrap();
+        assert_eq!(addr, "127.0.0.1:7470".parse::<std::net::SocketAddr>().unwrap());
+        assert!(!non_lo);
+        let (addr2, non_lo2) = validate_bind_security("0.0.0.0", 7470, true, true, true).unwrap();
+        assert_eq!(addr2, "0.0.0.0:7470".parse::<std::net::SocketAddr>().unwrap());
+        assert!(non_lo2);
+    }
+
+    #[test]
+    fn tokens_file_inside_project_or_assets_is_refused() {
+        let base = std::env::temp_dir().join(format!("specula-tok-root-{}", std::process::id()));
+        let proj = base.join("proj");
+        let assets = proj.join("assets");
+        let outside = base.join("operator-secrets");
+        assert!(check_tokens_outside_roots(&proj.join("tokens.json"), Some(&proj), &assets).is_err());
+        assert!(check_tokens_outside_roots(&assets.join("tokens.json"), Some(&proj), &assets).is_err());
+        assert!(check_tokens_outside_roots(&outside.join("tokens.json"), Some(&proj), &assets).is_ok());
+    }
+
+    #[test]
+    fn world_scopes_enforced_structurally_for_writes_and_reads_pre_pagination() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        let w = Writer::new("setup", Some("setup-sess"));
+        // Seed out-of-scope (/aaa_out/e0..e4) and in-scope (/courtyard, /courtyard/c0..c2) entities.
+        let mut out_ids = Vec::new();
+        let (out_root, _) = e
+            .world
+            .commit(&mut e.swarm, 0, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                let mut s = world::SpawnSpec::new(world::Shape::Group);
+                s.name = Some("aaa_out".into());
+                wd.spawn(s, "setup").map(|x| x.id)
+            })
+            .unwrap();
+        out_ids.push(out_root);
+        for i in 0..4 {
+            let (id, _) = e
+                .world
+                .commit(&mut e.swarm, 0, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                    let mut s = world::SpawnSpec::new(world::Shape::Cube);
+                    s.name = Some(format!("secret_{i}"));
+                    s.parent = Some(world::EntityKey::Id(out_root));
+                    wd.spawn(s, "setup").map(|x| x.id)
+                })
+                .unwrap();
+            out_ids.push(id);
+        }
+        let (cy_root, _) = e
+            .world
+            .commit(&mut e.swarm, 0, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                let mut s = world::SpawnSpec::new(world::Shape::Group);
+                s.name = Some("courtyard".into());
+                wd.spawn(s, "setup").map(|x| x.id)
+            })
+            .unwrap();
+        let mut cy_ids = vec![cy_root];
+        for i in 0..2 {
+            let (id, _) = e
+                .world
+                .commit(&mut e.swarm, 0, w, Kind::Spawn, crate::write_policy::Rule::World, |wd| {
+                    let mut s = world::SpawnSpec::new(world::Shape::Cube);
+                    s.name = Some(format!("pillar_{i}"));
+                    s.parent = Some(world::EntityKey::Id(cy_root));
+                    wd.spawn(s, "setup").map(|x| x.id)
+                })
+                .unwrap();
+            cy_ids.push(id);
+        }
+
+        let scopes = vec!["/courtyard".to_owned()];
+
+        // 1. Writes by ID or Name targeting out-of-scope entity MUST be refused.
+        let upd = world::UpdateSpec { color: Some([1.0, 0.0, 0.0]), ..Default::default() };
+        assert_eq!(
+            e.check_set_scope(&scopes, &world::EntityKey::Id(out_ids[1]), &upd, "world_set")
+                .unwrap_err()
+                .code,
+            "world_scope_denied"
+        );
+        assert_eq!(
+            e.check_set_scope(&scopes, &world::EntityKey::Name("secret_0".into()), &upd, "world_set")
+                .unwrap_err()
+                .code,
+            "world_scope_denied"
+        );
+        assert_eq!(
+            e.check_entity_key_scope(&scopes, &world::EntityKey::Id(out_ids[1]), "world_delete")
+                .unwrap_err()
+                .code,
+            "world_scope_denied"
+        );
+
+        // 2. Reparenting an in-scope entity OUT of scope (to root or to /aaa_out by ID) MUST be refused.
+        let reparent_root = world::UpdateSpec { parent: Some(None), ..Default::default() };
+        assert_eq!(
+            e.check_set_scope(&scopes, &world::EntityKey::Id(cy_ids[1]), &reparent_root, "world_set")
+                .unwrap_err()
+                .code,
+            "world_scope_denied"
+        );
+        let reparent_out = world::UpdateSpec { parent: Some(Some(world::EntityKey::Id(out_root))), ..Default::default() };
+        assert_eq!(
+            e.check_set_scope(&scopes, &world::EntityKey::Id(cy_ids[1]), &reparent_out, "world_set")
+                .unwrap_err()
+                .code,
+            "world_scope_denied"
+        );
+        // Editing an in-scope entity by ID without moving it out of scope succeeds.
+        assert!(e.check_set_scope(&scopes, &world::EntityKey::Id(cy_ids[1]), &upd, "world_set").is_ok());
+
+        // 3. world_batch spawn with neither path nor parent checks `/<name>` against scopes.
+        let mut root_spawn = world::SpawnSpec::new(world::Shape::Cube);
+        root_spawn.name = Some("escape_box".into());
+        assert_eq!(
+            e.check_batch_scope(&scopes, &[world::Op::Spawn(root_spawn)]).unwrap_err().code,
+            "world_scope_denied"
+        );
+
+        // 4. query_page filters BEFORE pagination: limit=2 with 5 out-of-scope entities sorting
+        //    BEFORE /courtyard still returns the in-scope entities, exact total=3, and accurate `more`.
+        let q1 = QuerySpec {
+            query: world::Query { limit: 2, ..Default::default() },
+            fields: None,
+            key: "entities",
+        };
+        let p1 = e.query_page(&q1, &scopes).expect("scoped query page 1");
+        assert_eq!(p1.total, 3);
+        assert_eq!(p1.items.len(), 2);
+        assert!(p1.more);
+        assert!(p1.items.iter().all(|(_, path, _, _)| path.starts_with("/courtyard")));
+
+        let q2 = QuerySpec {
+            query: world::Query {
+                after: Some(p1.items.last().unwrap().1.clone()),
+                limit: 2,
+                ..Default::default()
+            },
+            fields: None,
+            key: "entities",
+        };
+        let p2 = e.query_page(&q2, &scopes).expect("scoped query page 2");
+        assert_eq!(p2.total, 3);
+        assert_eq!(p2.items.len(), 1);
+        assert!(!p2.more);
+        assert!(p2.items[0].1.starts_with("/courtyard"));
+
+        // 5. world_changes and world_history filter out /aaa_out completely.
+        let ch_text = e.scoped_changes(
+            &journal::ChangesQuery { since: journal::Cursor { seq: 1, index: 0 }, path_prefix: None, game: false, limit: 50 },
+            &scopes,
+        );
+        assert!(!ch_text.contains("aaa_out") && !ch_text.contains("secret_"), "{ch_text}");
+        assert!(ch_text.contains("/courtyard"), "{ch_text}");
+
+        let hist = e.scoped_history(
+            &journal::HistoryQuery {
+                agent: None,
+                entity: None,
+                path_prefix: None,
+                kinds: Vec::new(),
+                tick_from: None,
+                tick_to: None,
+                before: None,
+                limit: 50,
+                detail: true,
+            },
+            &scopes,
+        );
+        let hist_str = hist.to_string();
+        assert!(!hist_str.contains("aaa_out") && !hist_str.contains("secret_"), "{hist_str}");
+        assert!(hist_str.contains("/courtyard"), "{hist_str}");
     }
 
     #[test]

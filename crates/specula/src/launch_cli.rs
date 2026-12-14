@@ -295,15 +295,23 @@ specula call TOOL ['{json}' | @FILE] [--port N | --project NAME] [--as NAME [--r
                                  started with --lead NAME)
 specula token new --tokens FILE --name NAME [--role agent|reviewer|lead|owner]
                   [--tools FAM,...] [--cap native|window|source|disk]...
-                  [--world-scope PREFIX]... [--expires-days N] [--rate-calls N] [--max-sessions N]
+                  [--world-scope PREFIX]... [--expires-days N] [--rate-calls N]
+                  [--max-in-flight N] [--rate-bytes N] [--rate-captures N]
+                  [--rate-writes N] [--disk-quota-mb N] [--max-sessions N]
                                  issue a new bearer token (prints raw secret once, stores SHA-256 hash only)
 specula token list --tokens FILE
                                  list tokens in FILE without exposing secrets or hashes
 specula token revoke --tokens FILE --id ID
                                  revoke token ID atomically in FILE
+specula mod pack DIR --out FILE.spak
+                                 package a validated specula.mod.v1 folder into a deterministic .spak archive
+specula mod check FILE.spak
+                                 validate a mod archive's manifest, data assets and WASM sandbox ABI
+specula mod list [DIR] [--no-mods]
+                                 list active, quarantined and conflicting opt-in mods under DIR/mods/
 specula --help                   the engine's own flags";
 
-const WORDS: [&str; 15] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "list", "stop", "tools", "call", "help"];
+const WORDS: [&str; 16] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "mod", "list", "stop", "tools", "call", "help"];
 
 /// The flags a command takes after its own words: `--port N`, `--project NAME`, `--as NAME`,
 /// `--in FOLDER`, `--last`. Returns what is left (the command's own words, in order).
@@ -788,6 +796,7 @@ fn parse_token_cmd(rest: &[String]) -> Result<TokenCmd, String> {
                     "--tools" => {
                         let list = spec.tools.get_or_insert_with(Vec::new);
                         for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            crate::toolscope::validate_token_tool_entry(part)?;
                             list.push(part.to_owned());
                         }
                     }
@@ -841,7 +850,7 @@ fn parse_token_cmd(rest: &[String]) -> Result<TokenCmd, String> {
                     }
                     other => {
                         return Err(format!(
-                            "'{other}' is not a flag of 'specula token new' (takes: --tokens FILE, --name NAME, --role ROLE, --tools FAM,..., --cap native|window|source|disk, --world-scope PREFIX, --expires-days N, --rate-calls N, --max-sessions N)"
+                            "'{other}' is not a flag of 'specula token new' (takes: --tokens FILE, --name NAME, --role ROLE, --tools FAM,..., --cap native|window|source|disk, --world-scope PREFIX, --expires-days N, --rate-calls N, --max-in-flight N, --rate-bytes N, --rate-captures N, --rate-writes N, --disk-quota-mb N, --max-sessions N)"
                         ));
                     }
                 }
@@ -1215,6 +1224,15 @@ mod tests {
 
         assert!(p("token new --tokens t.json --name a --expires-days 31").is_err());
         assert!(p("token new --tokens t.json --name a --expires-days 0").is_err());
+        // Unknown tool/family names in --tools are rejected.
+        assert!(p("token new --tokens t.json --name a --tools world,not_a_real_tool_or_family").is_err());
+        assert!(p("token new --tokens t.json --name a --tools kit:nonexistent_kit").is_err());
+        assert!(p("token new --tokens t.json --name a --tools world,sight_frame,core").is_ok());
+        // Unknown-flag usage error documents all rate/quota flags.
+        let bad_flag = p("token new --tokens t.json --name a --bogus 1").unwrap_err();
+        for flag in ["--max-in-flight", "--rate-bytes", "--rate-captures", "--rate-writes", "--disk-quota-mb"] {
+            assert!(bad_flag.contains(flag), "missing {flag} in error: {bad_flag}");
+        }
         assert_eq!(
             p("token list --tokens tokens.json"),
             Ok(Some(Cli::Token(TokenCmd::List { file: PathBuf::from("tokens.json") })))

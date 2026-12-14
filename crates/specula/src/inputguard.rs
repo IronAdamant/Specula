@@ -186,10 +186,12 @@ impl Actor {
         Actor::keyed(session, session, name, authority)
     }
 
-    /// An agent's session with its identity `key` (`name` as attributed): the window's own
-    /// operator session is the human.
+    /// An agent's session with its identity `key` (`name` as attributed): only the genuine
+    /// internal window operator session (`WINDOW_OWNER` with `Authority::Owner` and a non-token
+    /// key) is the human — an arbitrary or remote/token session claiming `WINDOW_OWNER` as its
+    /// name is never elevated to [`Actor::Human`].
     pub fn keyed(session: &str, key: &str, name: &str, authority: Authority) -> Actor {
-        if name == WINDOW_OWNER {
+        if name == WINDOW_OWNER && authority == Authority::Owner && !key.starts_with("token:") {
             return Actor::Human;
         }
         Actor::Agent { session: Some(session.to_owned()), key: key.to_owned(), name: name.to_owned(), authority, lead_grant: false }
@@ -198,7 +200,7 @@ impl Actor {
     /// An identity with no session at hand (a module lane's refusal names the key only): a
     /// freeze holds the identity, and with it whichever session carries it.
     pub fn identity(key: &str, name: &str, authority: Authority) -> Actor {
-        if name == WINDOW_OWNER {
+        if name == WINDOW_OWNER && authority == Authority::Owner && !key.starts_with("token:") {
             return Actor::Human;
         }
         Actor::Agent { session: None, key: key.to_owned(), name: name.to_owned(), authority, lead_grant: false }
@@ -218,14 +220,24 @@ impl Actor {
     pub fn caller(session: &specula_protocol::SessionInfo) -> Actor {
         let name = crate::trace_sink::name_of(&session.id).map_or_else(|| crate::swarm::default_name(session), |(n, _)| n);
         let key = key_of(&session.id).unwrap_or_else(|| session.id.clone());
-        Actor::keyed(&session.id, &key, &name, crate::authority::trusted_of_session(&session.id)).granted_lead(crate::authority::lead_grant_of_session(&session.id))
+        let auth = crate::authority::trusted_of_session(&session.id);
+        let lead_grant = crate::authority::lead_grant_of_session(&session.id);
+        if session.auth.remote || session.auth.token_id.is_some() || key != WINDOW_OWNER {
+            return Actor::Agent { session: Some(session.id.clone()), key, name, authority: auth, lead_grant };
+        }
+        Actor::keyed(&session.id, &key, &name, auth).granted_lead(lead_grant)
     }
 
     /// The caller of a request on the engine thread.
     pub fn of(swarm: &crate::swarm::Swarm, session: &specula_protocol::SessionInfo) -> Actor {
         let key = swarm.key(session);
+        let name = swarm.agent_name(session);
+        let auth = crate::authority::trusted(swarm, &session.id);
         let granted = swarm.holds_lead_grant(&key);
-        Actor::keyed(&session.id, &key, &swarm.agent_name(session), crate::authority::trusted(swarm, &session.id)).granted_lead(granted)
+        if session.auth.remote || session.auth.token_id.is_some() || key != WINDOW_OWNER {
+            return Actor::Agent { session: Some(session.id.clone()), key, name, authority: auth, lead_grant: granted };
+        }
+        Actor::keyed(&session.id, &key, &name, auth).granted_lead(granted)
     }
 
     pub fn name(&self) -> &str {
@@ -1471,5 +1483,20 @@ mod door_tests {
         assert!(frozen("s4", None).is_some() && frozen("s5", None).is_some());
         assert_eq!(paused(), None);
         reset_for_test();
+    }
+
+    #[test]
+    fn spoofed_window_owner_name_is_never_actor_human() {
+        // Genuine internal window session has key == WINDOW_OWNER, name == WINDOW_OWNER, Authority::Owner.
+        assert_eq!(Actor::keyed("win-internal", WINDOW_OWNER, WINDOW_OWNER, Authority::Owner), Actor::Human);
+        assert_eq!(Actor::identity(WINDOW_OWNER, WINDOW_OWNER, Authority::Owner), Actor::Human);
+
+        // Remote/token session carrying name == WINDOW_OWNER (even with Authority::Owner!) MUST remain Agent.
+        let spoofed_tok = Actor::keyed("sess-1", "token:deadbeef0001", WINDOW_OWNER, Authority::Owner);
+        assert!(matches!(spoofed_tok, Actor::Agent { .. }), "token key must not become Actor::Human: {spoofed_tok:?}");
+        let spoofed_agent = Actor::keyed("sess-2", "sess-2", WINDOW_OWNER, Authority::Agent);
+        assert!(matches!(spoofed_agent, Actor::Agent { .. }), "non-owner must not become Actor::Human: {spoofed_agent:?}");
+        let spoofed_id = Actor::identity("token:deadbeef0001", WINDOW_OWNER, Authority::Owner);
+        assert!(matches!(spoofed_id, Actor::Agent { .. }), "spoofed identity must not become Actor::Human: {spoofed_id:?}");
     }
 }

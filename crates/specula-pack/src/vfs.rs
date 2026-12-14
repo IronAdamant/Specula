@@ -223,9 +223,16 @@ impl PackStack {
     }
 
     /// Mount an additional layer on top (highest precedence).
+    ///
+    /// For `PackOrigin::Mod(_)` layers, the root mod manifest (`mod.json`) is skipped so mod
+    /// manifests never enter the game's visible asset table or shadow each other.
     pub fn push(&mut self, origin: PackOrigin, reader: PackReader) {
         let idx = self.layers.len();
+        let is_mod = matches!(origin, PackOrigin::Mod(_));
         for entry in reader.entries() {
+            if is_mod && entry.path == crate::mods::MOD_MANIFEST_PATH {
+                continue;
+            }
             match entry.op {
                 EntryOp::Put => {
                     self.active.insert(entry.path.clone(), idx);
@@ -260,6 +267,9 @@ impl PackStack {
         }
         let mut out = Vec::new();
         for layer in &self.layers {
+            if matches!(layer.origin, PackOrigin::Mod(_)) && path == crate::mods::MOD_MANIFEST_PATH {
+                continue;
+            }
             if let Some(entry) = layer.reader.entry(path) {
                 out.push((layer.origin.clone(), entry.op));
             }
@@ -274,6 +284,9 @@ impl PackStack {
         for path in all_paths {
             let mut prev: Option<(PackOrigin, EntryOp)> = None;
             for layer in &self.layers {
+                if matches!(layer.origin, PackOrigin::Mod(_)) && path == crate::mods::MOD_MANIFEST_PATH {
+                    continue;
+                }
                 let Some(entry) = layer.reader.entry(&path) else {
                     continue;
                 };
@@ -299,11 +312,15 @@ impl PackStack {
         out
     }
 
-    /// Deterministic report of every path touched by two or more `PackOrigin::Mod(_)` layers.
+    /// Deterministic report of every path touched by two or more `PackOrigin::Mod(_)` layers
+    /// (excluding per-mod `mod.json` manifests).
     pub fn mod_conflicts(&self) -> Vec<ModConflict> {
         let all_paths = self.all_touched_paths();
         let mut out = Vec::new();
         for path in all_paths {
+            if path == crate::mods::MOD_MANIFEST_PATH {
+                continue;
+            }
             let mut mods = Vec::new();
             for layer in &self.layers {
                 if let PackOrigin::Mod(name) = &layer.origin {
@@ -323,7 +340,11 @@ impl PackStack {
     fn all_touched_paths(&self) -> BTreeSet<String> {
         let mut paths = BTreeSet::new();
         for layer in &self.layers {
+            let is_mod = matches!(layer.origin, PackOrigin::Mod(_));
             for entry in layer.reader.entries() {
+                if is_mod && entry.path == crate::mods::MOD_MANIFEST_PATH {
+                    continue;
+                }
                 paths.insert(entry.path.clone());
             }
         }

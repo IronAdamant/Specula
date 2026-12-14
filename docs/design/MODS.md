@@ -1,6 +1,6 @@
 # Design: Mods (`specula.mod.v1`, Layered VFS, and Dual Code-Mod Sandboxes)
 
-Status: M6 Part 9 specification and Wave 1 manifest/policy/resolver implementation (`crates/specula-pack/src/mods.rs`, `crates/specula-ludus/src/game.rs`, `crates/specula/src/export.rs`).
+Status: M6 Part 9 specification and implementation (`crates/specula-pack/src/{mods.rs, vfs.rs}`, `crates/specula-wasm/`, `crates/specula-sys/src/sandbox.rs`, `crates/specula-logic/src/{sandbox.rs, bin/specula_mod_host.rs}`, `crates/specula-ludus/src/game.rs`, `crates/specula/src/{pack_source.rs, mods.rs, export.rs}`, `crates/specula-player/src/main.rs`).
 Related documents: [ROADMAP.md](../ROADMAP.md), [SHIP.md](SHIP.md), [MODULES.md](MODULES.md), [EXTENSIONS.md](EXTENSIONS.md), [SECURITY.md](SECURITY.md), [DETERMINISM.md](DETERMINISM.md), [AGENTS.md](../../AGENTS.md).
 
 ## 1. Core Principles
@@ -39,10 +39,10 @@ Every game declares its modding policy in `game.json` (`specula_ludus::ModsPolic
 
 ### Author-time validation (`specula-ludus`) and runtime enforcement (`specula-pack`)
 
-- `GameFile::from_json` rejects unknown keys inside `"mods"` and refuses inconsistent flag hierarchies at validation time with `code = "bad_mods_policy"`:
+- `GameFile::from_json` and `specula_pack::ModPolicy::from_json` both reject unknown keys inside `"mods"` and refuse inconsistent flag hierarchies at validation/load time (`specula-ludus`: `code = "bad_mods_policy"`; `specula-pack`: `PackError::InvalidEntry`):
   - `allow_code_mods: true` while `enabled: false` is refused (`at = "mods.allow_code_mods"`).
   - `allow_native_code_mods: true` while `enabled: false` or `allow_code_mods: false` is refused (`at = "mods.allow_native_code_mods"`).
-- `specula export` propagates `GameFile::mods` (or `ModsPolicy::default()` for hosted projects without `game.json`) into `release.json` as `"mods": { ... }` alongside the top-level `"mod_api_version": 1` field.
+- `specula export` propagates `GameFile::mods` (or `ModsPolicy::default()` for hosted projects without `game.json`) into `release.json` as `"mods": { ... }` alongside the top-level `"mod_api_version"` stamped from `mods.mod_api_version`.
 - At runtime, `specula_pack::ModPolicy::permits(ModKind)` enforces the full hierarchy defensively:
 
 | `enabled` | `allow_code_mods` | `allow_native_code_mods` | `Data` | `Wasm` | `Native` |
@@ -195,20 +195,21 @@ Base (base.spak)
 ```
 
 - Every dependency precedes its dependents in `active`, so a dependent mod naturally overrides assets provided by its base mod.
-- A mod pack may include SPAK `Tombstone` entries (`FLAG_DELTA`) to hide lower-layer assets cleanly, and a higher mod layer may restore a tombstoned path with a `Put`.
+- Root `mod.json` manifests inside `PackOrigin::Mod(_)` layers are skipped by `PackStack::push`, `overrides()`, and `mod_conflicts()`, so mod manifests never enter the game's visible VFS asset table, shadow each other, or emit spurious conflicts.
+- A mod pack may include SPAK `Tombstone` entries (`FLAG_DELTA`) to hide lower-layer assets cleanly, and a higher mod layer may restore a tombstoned path with a `Put`. Reserved engine/release files (`game.json`, `release.json`, `licenses.json`) may never be overridden or tombstoned by any mod (`validate_mod_reader` rejects both `Put` and `Tombstone` entries targeting them).
 - **Hard conflicts vs soft asset overlaps**:
   - `ModManifest::conflicts` declares hard mutual exclusion enforced before mounting (`resolve_load_order`, `code = "conflict"`).
-  - `PackStack::mod_conflicts()` reports soft asset-path overlaps across active `PackOrigin::Mod(_)` layers (every canonical asset path touched by 2+ active mods, listing participating mod IDs in ascending mount order and the final winning `PackOrigin`). `PackStack::overrides()` reports every cross-layer replacement, tombstone, and restoration across `Base`, `Patch`, and `Mod`.
+  - `PackStack::mod_conflicts()` reports soft asset-path overlaps across active `PackOrigin::Mod(_)` layers (every canonical asset path touched by 2+ active mods, excluding `mod.json`, listing participating mod IDs in ascending mount order and the final winning `PackOrigin`). `PackStack::overrides()` reports every cross-layer replacement, tombstone, and restoration across `Base`, `Patch`, and `Mod`.
 
 ## 7. Pre-Activation Validation, Quarantine, and `--no-mods` Safe Mode
 
 Before any mod archive is mounted or executed:
 
-1. **Filesystem confinement**: `pack_mod_dir` and `inspect_mod_pack` check `symlink_metadata` and reject symlinks and Windows NTFS reparse points / directory junctions on the source directory, `mod.json`, every walked file, and the `.spak` archive itself. `pack_mod_dir` also refuses to write the output `.spak` inside its own source directory.
-2. **Archive integrity**: `PackReader::open` validates the 40-byte SPAK v1 header, TOC bounds, TOC CRC-32, canonical paths, strict lexicographic order, entry count cap, and payload non-overlap.
-3. **Bounded manifest & entry verification**: `inspect_mod_pack` enforces `raw_len <= MAX_MOD_MANIFEST_BYTES` before inflating `mod.json`, validates the parsed `ModManifest`, and confirms `entry` exists as a `Put` entry inside the archive whenever `kind != ModKind::Data`.
-4. **Quarantine**: Any `.spak` that fails inspection, resolution, or runtime sandbox initialization is recorded in the rejected/quarantined list and never mounted into `PackStack` or ticked. Base-game launch proceeds cleanly without crashing.
-5. **`--no-mods` safe mode**: Passing `--no-mods` to `specula` or `specula-player` overrides the effective `ModPolicy` to `ModPolicy::default()` (`enabled: false`), bypassing all mod discovery, mounting, and code-mod hosts for deterministic troubleshooting and crash recovery.
+1. **Filesystem confinement**: `pack_mod_dir`, `inspect_mod_pack`, and `pack_source` check `symlink_metadata` and reject symlinks and Windows NTFS reparse points / directory junctions on the source directory, `mod.json`, every walked file, `mods/`, and every `.spak` archive. `pack_mod_dir` also refuses to write the output `.spak` inside its own source directory, and `specula mod pack` validates all mod assets in memory before writing the output file so failed builds leave no invalid `.spak` behind.
+2. **Archive integrity**: `PackReader::open` validates the 40-byte SPAK v1 header, TOC bounds, TOC CRC-32, canonical paths, strict lexicographic order, entry count cap, and payload non-overlap. `specula mod check` additionally runs `PackReader::verify_all()` (verifying every entry's inflate bounds and CRC-32) and verifies `manifest.sha256` on code mods when OS SHA-256 is supported.
+3. **Bounded manifest & asset validation**: `inspect_mod_pack` enforces `raw_len <= MAX_MOD_MANIFEST_BYTES` before inflating `mod.json`, validates the parsed `ModManifest`, and confirms `entry` exists as a `Put` entry inside the archive whenever `kind != ModKind::Data`. `validate_mod_reader` rejects any `Put` or `Tombstone` targeting reserved engine/release files (`game.json`, `release.json`, `licenses.json`) and enforces per-JSON-entry (`4 MiB`) and cumulative (`64 MiB`) uncompressed byte caps before inflating or parsing JSON/Fabula assets. On platforms where `specula_sys::digest::sha256` returns `unsupported` (non-Windows until Part 13), `CodeModEntry.sha256` is reported as `None` (never echoing an unverified `manifest.sha256` as verified; SPAK CRC-32 is still enforced).
+4. **Atomic pre-mount quarantine**: Any `.spak` that fails inspection, resolution, asset validation, or runtime code-mod activation (`DESCRIBE` / `START` in `specula-player`) is recorded in `quarantined` (cascading to its dependents) and **never** has its data layers mounted onto the live `PackStack` or ticked. Base-game launch proceeds cleanly without crashing.
+5. **`--no-mods` safe mode**: Passing `--no-mods` to `specula` or `specula-player` bypasses all mod discovery, mounting, and code-mod hosts for deterministic troubleshooting and crash recovery.
 
 ## 8. CLI and MCP Tool Surface
 
@@ -216,45 +217,58 @@ Before any mod archive is mounted or executed:
 
 | Command | Behavior |
 |---|---|
-| `specula mod pack <dir> --out <file.spak>` | Validates `dir/mod.json` (and `entry` when `kind != data`), rejects symlinks/reparse points, packs `dir` via `pack_mod_dir`, prints structured JSON with manifest + `PackStats` + optional OS SHA-256 seal. |
-| `specula mod check <file.spak \| dir>` | Runs `inspect_mod_pack` (or directory manifest + entry checks) and `PackReader::verify_all`, returning structured JSON diagnostics without activating anything. |
-| `specula mod list [--dir <mods_dir>] [--order <mods.json>]` | Inspects all `.spak` files in `<mods_dir>`, runs `resolve_load_order` against the project's `ModPolicy`, and reports `{ policy, active, rejected }`. |
+| `specula mod pack DIR --out FILE.spak` | Validates `DIR/mod.json` (and `entry` when `kind != data`), rejects symlinks/reparse points, builds and validates mod assets in memory (`validate_mod_reader`) before writing `FILE.spak`, and prints structured JSON with manifest + `PackStats` (leaving no output file on failure). |
+| `specula mod check FILE.spak` | Runs `inspect_mod_pack`, `PackReader::verify_all()` (CRC-32 on every entry), `validate_mod_reader`, `manifest.sha256` verification (when OS SHA-256 is supported), and `WasmSandboxHost` ABI/import validation for WASM mods, returning structured JSON diagnostics without activating anything. |
+| `specula mod list [DIR] [--no-mods]` (also `--dir DIR`) | Resolves and validates `DIR/mods/` against `release.json`'s `ModPolicy` (or `ModPolicy::default()` when absent) and `--no-mods`, returning structured JSON with `{ policy, safe_mode, active, quarantined, code_mods }` and counts. |
 
 ### MCP tools (dev/editor server)
 
 | Tool | Access | Behavior |
 |---|---|---|
-| `mod_list` | read-only | Returns the active `ModPolicy`, active mods in exact mount order (id, version, kind, origin, entry), and quarantined/rejected mods with machine-readable `code` and `message`. |
-| `mod_conflicts` | read-only | Returns both asset-level `PackStack::mod_conflicts()` (path, participating mods in mount order, winner) and manifest-level declared-conflict rejections (`code = "conflict"`). |
+| `mod_list` | read-only | Returns the active `ModPolicy`, `safe_mode`, active mods in exact mount order (`id`, `name`, `version`, `kind`, `file`, `asset_count`, `manifest`), `code_mods`, and `quarantined` mods with machine-readable `code` and `message`. |
+| `mod_conflicts` | read-only | Returns both asset-level `PackStack::mod_conflicts()` under `"conflicts"` (`path`, `mods` in mount order, `winner`, excluding `mod.json`) and manifest-level declared-conflict rejections (`code = "conflict"`) under `"declared_conflicts"`. |
 
 ## 9. Dual Code-Mod Sandboxes (`SandboxHost`)
 
-Untrusted code mods never execute in-process as raw `LoadLibrary` DLLs (trusted owner/lead game modules remain governed by [MODULES.md](MODULES.md) and [AUTHORITY.md](AUTHORITY.md)). Code mods run behind a unified `SandboxHost` execution boundary speaking the same canonical `specula-sdk` `Value` request/reply ABI (`describe`, `start`, `tick`, `hook`, `stop`):
+Untrusted code mods never execute in-process as raw `LoadLibrary` DLLs (trusted owner/lead game modules remain governed by [MODULES.md](MODULES.md) and [AUTHORITY.md](AUTHORITY.md)). Code mods run behind the unified `specula_logic::sandbox::SandboxHost` execution boundary ([EXTENSIONS.md](EXTENSIONS.md)) speaking the same canonical `specula-sdk` `Value` request/reply ABI (`describe`, `start`, `tick`, `hook`, `stop`):
 
 ### Tier 1 (Default): `specula-wasm` deterministic WASM interpreter (`allow_code_mods: true`)
 
 - **Target**: `wasm32` binaries stored at `manifest.entry` (`*.wasm`) inside the mod `.spak`.
-- **Isolation**: Zero-dependency Rust interpreter; linear memory is bounds-checked and capped; the only host imports exposed to the guest are the `specula-sdk` `Cx` request/reply functions — zero filesystem, zero sockets, zero threads, zero wall clock, zero host memory pointers.
-- **Determinism & metering**: Exact deterministic instruction semantics and deterministic fuel metering per call (replacing wall-clock preemption); exceeding the fuel cap or request cap rolls back the call's world/state changes and quarantines the mod cleanly.
+- **Isolation (`isolation_label() == "wasm32"`)**: Zero-dependency `#![forbid(unsafe_code)]` Rust interpreter; linear memory is bounds-checked and capped (`max_memory_pages`); the only host imports exposed to the guest are `specula::host_request` and `specula::host_reply` — zero filesystem, zero sockets, zero syscalls, zero threads, zero wall clock, zero host memory pointers. Re-entrant guest allocations (`specula_wasm_alloc`) run under `NoHost` so they cannot recurse into host imports.
+- **Determinism & metering**: Bit-exact canonical IEEE-754 floats, `fpenv::check_and_restore()` guard around every call, deterministic fuel metering per instruction and per host import (`64 + ceil(len / 64)`), `start` function fuel capped at `default_fuel.min(DEFAULT_START_FUEL)`, hard request count cap (`10_000`), and `256 KiB` request/reply byte cap. Any VM trap (`OutOfFuel`, `MemoryOutOfBounds`, `Unreachable`, `too_many_requests`, `request_too_large`, etc.) immediately returns `Err(SandboxError)` and permanently quarantines the `WasmSandboxHost`.
 - **Portability**: Runs identically across Windows, macOS, Linux, and future mobile targets (F6).
 
 ### Tier 2 (Explicit opt-in): `specula-mod-host` OS-sandboxed native worker (`allow_native_code_mods: true`)
 
-- **Target**: Pre-compiled native shared library stored at `manifest.entry` inside the mod `.spak`, extracted to an isolated per-session staging path and loaded only inside a dedicated child worker process (`specula-mod-host`).
+- **Target**: Pre-compiled native shared library stored at `manifest.entry` inside the mod `.spak`, verified by CRC-32 + OS SHA-256, staged into a unique per-process/per-call CSPRNG temp directory (`pid + seq + 128-bit OS random hex`, symlink/reparse refused), and loaded only inside a dedicated child worker process (`specula-mod-host`).
 - **Windows containment (Part 9)**:
-  - Launches the worker inside a Windows **AppContainer** (or Restricted Token + Low Integrity Level fallback when AppContainer profile creation is unavailable in a headless CI environment), removing write access to user/project folders and network capability.
-  - Assigns the worker to a `specula_sys::job::JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, active process limit = 1 to block child spawning, memory ceiling).
-  - Communicates strictly over an anonymous framed byte pipe carrying the `specula-sdk` `Value` protocol; host validates every request and enforces the 10,000-request cap and message size caps before touching `World`.
-- **Crash isolation**: A segfault, abort, or OOM inside a native code mod terminates only the worker process; the host rolls back the pending transaction, marks the mod quarantined, and keeps the game running.
+  - Launches `specula-mod-host` suspended inside a Windows **AppContainer** (`isolation_label() == "appcontainer"`) when supported and the release folder grants `ALL APPLICATION PACKAGES` read/execute ACLs, or falls back to **Restricted Token (`DISABLE_MAX_PRIVILEGE`) + Low Integrity Level (`S-1-16-4096`)** (`isolation_label() == "restricted_low_il"`) unless `SandboxLimits::require_appcontainer` is `true`.
+  - Attaches the suspended worker to a `specula_sys::job::JobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, active process limit = `1` to block child spawning, committed memory ceiling, `JobObjectBasicUIRestrictions`) before resuming the main thread.
+  - Communicates strictly over anonymous length-prefixed binary stdin/stdout pipes (`MAX_FRAME_BYTES = MAX_REPLY_BYTES + 64`, carrying full `256 KiB` `Value` payloads plus framing headers); host enforces call timeouts, `10_000`-request cap, and frame size caps, terminating the entire JobObject and quarantining the host on any violation, timeout, or crash.
+- **Honest `AppContainer` vs `RestrictedLowIl` security comparison**:
+
+| Isolation tier (`isolation_label()`) | Write-up / host file writes | Child process spawn (`max_processes = 1`) | Memory OOM & UI/clipboard hijack | Outbound network | Ambient reads of user/world-readable files |
+|---|---|---|---|---|---|
+| `wasm32` (`specula-wasm`, **default**) | **Blocked** (zero syscalls) | **Blocked** (zero syscalls) | **Blocked** (memory/fuel caps, no UI) | **Blocked** (zero sockets) | **Blocked** (zero filesystem) |
+| `appcontainer` (Windows zero-capability AppContainer + JobObject) | **Blocked** | **Blocked** | **Blocked** | **Blocked** (no network capabilities) | **Blocked** (except explicit `ALL APPLICATION PACKAGES` ACLs) |
+| `restricted_low_il` (Windows Restricted Token + Low-IL + JobObject fallback) | **Blocked** (MIC `NO_WRITE_UP` blocks Medium/High IL writes) | **Blocked** (JobObject limit = 1) | **Blocked** (JobObject memory + UI restrictions) | **NOT blocked** | **NOT blocked** |
+
+  Because `restricted_low_il` does **not** block outbound network connections or ambient reads, `specula-wasm` (`allow_native_code_mods: false`) is the default sandbox for all untrusted code mods. Operators who opt into native code mods and require network/read isolation must set `SandboxLimits::require_appcontainer = true` on a release folder with `ALL APPLICATION PACKAGES` read/execute permissions.
+- **Crash isolation**: A segfault, abort, hang, request-cap overflow, or OOM inside a native code mod terminates only the worker JobObject, marks the `OsProcessSandboxHost` permanently quarantined, and keeps the engine/player running.
+
+### `specula-player` startup lifecycle note
+
+In Part 9, `specula-player` discovers, resolves, validates, and activates permitted code mods (`DESCRIBE` + `START`) inside their sandboxes **before** mounting any mod `.spak` data layers onto the live `PackStack`, guaranteeing that a failing or trapping code mod (and any mod depending on it) is quarantined cleanly and leaves zero data overrides in the running game. Per-tick live world-host loop wiring of active sandboxed code mods into `specula::shell::Shell` is tracked as the next step.
 
 ### Trust boundary summary
 
 | Mechanism | Policy gate | Execution boundary | Ambient OS access |
 |---|---|---|---|
 | Trusted game module (`game.json` `modules`) | Operator `--owner`/`--lead` or signed release | In-process `cdylib` ([MODULES.md](MODULES.md)) | Full process rights (trusted code) |
-| Data mod (`kind: "data"`) | `mods.enabled: true` | Read-only `PackStack` VFS layer | None (data only) |
-| WASM code mod (`kind: "wasm"`) | `mods.enabled && allow_code_mods` | In-process `specula-wasm` interpreter | None (`Cx` imports only, fuel-metered) |
-| Native code mod (`kind: "native"`) | `mods.enabled && allow_code_mods && allow_native_code_mods` | Out-of-process `specula-mod-host` | OS sandbox (no network, no ambient writes, JobObject) |
+| Data mod (`kind: "data"`) | `mods.enabled: true` | Read-only `PackStack` VFS layer (reserved root files blocked) | None (data only) |
+| WASM code mod (`kind: "wasm"`) | `mods.enabled && allow_code_mods` | In-process `specula-wasm` interpreter (`wasm32`) | None (zero syscalls; `Cx` imports only, fuel-metered) |
+| Native code mod (`kind: "native"`) | `mods.enabled && allow_code_mods && allow_native_code_mods` | Out-of-process `specula-mod-host` (`appcontainer` or `restricted_low_il`) | `appcontainer`: zero-capability AppContainer + JobObject; `restricted_low_il`: blocks write-up/child-spawn/OOM/UI-hijack only (does NOT block network or ambient reads) |
 
 ## 10. Part 13 macOS / Linux Carryover Table
 
@@ -266,6 +280,6 @@ Every crate compiles cleanly on non-Windows (`#[cfg(windows)]` with structured `
 | `PackStack` `PackOrigin::Mod` + `mod_conflicts()` | Full (pure Rust) | Full (pure Rust, today) | Full (pure Rust, today) |
 | `pack_mod_dir` / `inspect_mod_pack` symlink & reparse guards | Symlink + NTFS reparse point | Symlink (POSIX `symlink_metadata`, today) | Symlink (POSIX `symlink_metadata`, today) |
 | `specula-wasm` code-mod sandbox | Full (zero-dep Rust interpreter) | Full (same pure Rust interpreter) | Full (same pure Rust interpreter) |
-| OS SHA-256 pack seals (`specula_sys::digest`) | Windows CNG `bcrypt.dll` | Carryover: CommonCrypto / Security.framework (`UnsupportedPlatform` today) | Carryover: OS/kernel crypto policy (`UnsupportedPlatform` today) |
+| OS SHA-256 pack seals & code-mod digests (`specula_sys::digest`) | Windows CNG `bcrypt.dll` | Carryover: CommonCrypto / Security.framework (`UnsupportedPlatform` / `CodeModEntry.sha256 = None` today) | Carryover: OS/kernel crypto policy (`UnsupportedPlatform` / `CodeModEntry.sha256 = None` today) |
 | `specula-mod-host` OS sandbox (`allow_native_code_mods`) | AppContainer / Restricted Token + Low-IL + `JobObject` | Carryover: macOS Seatbelt / App Sandbox profile + `setrlimit` (`unsupported` today) | Carryover: user/mount/net/PID namespaces + `seccomp-bpf` + `setrlimit` (`unsupported` today) |
 | Native dynamic loader (`specula_sys::dynlib`) | `LoadLibraryExW` (`LOAD_LIBRARY_SEARCH_SYSTEM32` / `open_path`) | Carryover: `dlopen` (`RTLD_LOCAL \| RTLD_NOW`) | Carryover: `dlopen` (`RTLD_LOCAL \| RTLD_NOW`) |

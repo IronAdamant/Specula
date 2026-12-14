@@ -930,6 +930,35 @@ pub struct Change {
     pub listed: ToolSet,
 }
 
+/// Validates one `--tools` entry for `specula token new`: must be `all`, `core`, `kit:<known>`,
+/// a known family in [`FAMILIES`], or a known tool name in [`BRIEFS`].
+pub fn validate_token_tool_entry(entry: &str) -> Result<(), String> {
+    let e = entry.trim();
+    if e.is_empty() {
+        return Err("empty entry in --tools".to_owned());
+    }
+    if e == "all" || e == "core" {
+        return Ok(());
+    }
+    if let Some(kit) = e.strip_prefix(crate::toolkits::KIT_PREFIX) {
+        if crate::toolkits::kit(kit).is_some() {
+            return Ok(());
+        }
+        return Err(format!(
+            "unknown kit {:?} in --tools (known kits: {})",
+            crate::bounds::echo(e),
+            crate::toolkits::kit_names()
+        ));
+    }
+    if FAMILIES.iter().any(|f| f.name == e) || BRIEFS.iter().any(|(t, _)| *t == e) {
+        return Ok(());
+    }
+    Err(format!(
+        "unknown tool or family {:?} in --tools (use 'all', 'core', a family like 'world'/'sight', a tool name, or 'kit:<name>')",
+        crate::bounds::echo(e)
+    ))
+}
+
 /// Every session's scope and the lead's assignments, shared by the protocol threads (and the
 /// engine thread, which checks playtests' calls against their starter's cap).
 pub struct Scopes {
@@ -1002,6 +1031,38 @@ impl Scopes {
         removed.minus(&listed);
         put(&mut g.sessions, session, scope, MAX_SCOPES, |s| (s.cap.is_some() || s.token_cap.is_some(), s.used));
         Change { added: added.iter().collect(), removed: removed.iter().collect(), listed }
+    }
+
+    /// Synchronizes `session`'s live `token_cap` from `SessionAuth::allowed_tools` so hot-reloaded
+    /// token tool restrictions tighten immediately on `tools/list`, `tools_activate`, and calls.
+    pub fn sync_token_cap(&self, session: &str, allowed_tools: Option<&[String]>) {
+        let desired = allowed_tools.map(|entries| self.token_cap_set(entries));
+        let mut g = self.lock();
+        match g.sessions.get_mut(session) {
+            Some(scope) => {
+                if scope.token_cap != desired {
+                    let before = self.listed_of(scope);
+                    let mut updated = scope.clone();
+                    updated.token_cap = desired;
+                    if let Some(tcap) = &updated.token_cap {
+                        updated.active.intersect(tcap);
+                    }
+                    self.store(&mut g, session, updated, &before);
+                }
+            }
+            None => {
+                if let Some(tcap) = desired {
+                    let mut scope = self.default_scope();
+                    scope.active.intersect(&tcap);
+                    scope.token_cap = Some(tcap);
+                    if !self.default_all {
+                        scope.label = "token cap (core)".into();
+                    }
+                    let before = self.listed_of(&scope);
+                    self.store(&mut g, session, scope, &before);
+                }
+            }
+        }
     }
 
     /// Resolves a token's `allowed_tools` entries into a [`ToolSet`] hard cap (unknown optional

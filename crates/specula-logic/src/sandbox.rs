@@ -30,8 +30,10 @@ use std::time::{Duration, Instant};
 /// Default maximum host requests accepted during a single sandboxed module call.
 pub const DEFAULT_MAX_REQUESTS: u64 = 10_000;
 
-/// Maximum binary IPC frame payload accepted between host and `specula-mod-host` (256 KiB).
-pub const MAX_FRAME_BYTES: usize = 256 << 10;
+/// Maximum binary IPC frame payload accepted between host and `specula-mod-host`
+/// (`loader::MAX_REPLY_BYTES` = 256 KiB value payload plus 64 bytes of framing headroom for
+/// `TAG_CALL` / `TAG_OUTCOME` headers).
+pub const MAX_FRAME_BYTES: usize = loader::MAX_REPLY_BYTES + 64;
 
 /// Minimum timeout applied to the one-time `specula-mod-host` startup handshake so heavy parallel
 /// test runs never spuriously time out process creation while per-call timeouts stay tight.
@@ -213,39 +215,34 @@ pub mod ipc {
         w.flush()
     }
 
+    fn read_exact_retry<R: Read>(r: &mut R, mut buf: &mut [u8]) -> Result<(), FrameError> {
+        while !buf.is_empty() {
+            match r.read(buf) {
+                Ok(0) => return Err(FrameError::Eof),
+                Ok(n) => buf = &mut buf[n..],
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::BrokenPipe => {
+                    return Err(FrameError::Eof);
+                }
+                Err(e) => return Err(FrameError::Io(e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Reads one length-prefixed binary frame, enforcing `max_len`.
     pub fn read_frame<R: Read>(r: &mut R, max_len: usize) -> Result<Frame, FrameError> {
         let mut first = [0u8; 1];
-        match r.read(&mut first) {
-            Ok(0) => return Err(FrameError::Eof),
-            Ok(1) => {}
-            Ok(_) => unreachable!(),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::BrokenPipe => {
-                return Err(FrameError::Eof);
-            }
-            Err(e) => return Err(FrameError::Io(e)),
-        }
+        read_exact_retry(r, &mut first)?;
         let mut len_buf = [0u8; 4];
-        r.read_exact(&mut len_buf).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::BrokenPipe {
-                FrameError::Eof
-            } else {
-                FrameError::Io(e)
-            }
-        })?;
+        read_exact_retry(r, &mut len_buf)?;
         let len = u32::from_le_bytes(len_buf) as usize;
         if len > max_len {
             return Err(FrameError::TooLarge { len, max: max_len });
         }
         let mut payload = vec![0u8; len];
         if len > 0 {
-            r.read_exact(&mut payload).map_err(|e| {
-                if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::BrokenPipe {
-                    FrameError::Eof
-                } else {
-                    FrameError::Io(e)
-                }
-            })?;
+            read_exact_retry(r, &mut payload)?;
         }
         Ok(Frame { tag: first[0], payload })
     }
@@ -427,8 +424,9 @@ impl WasmSandboxHost {
         let cfg = WasmConfig {
             max_memory_pages,
             max_call_depth: 256,
-            max_reply_bytes: limits.max_reply_bytes.min(MAX_FRAME_BYTES),
+            max_reply_bytes: limits.max_reply_bytes.min(loader::MAX_REPLY_BYTES),
             default_fuel: limits.fuel,
+            max_requests: DEFAULT_MAX_REQUESTS,
         };
         let module = WasmModule::load(bytes, cfg).map_err(|e| SandboxError::new(e.code, e.to_string()))?;
         Ok(WasmSandboxHost {
@@ -480,19 +478,37 @@ impl SandboxHost for WasmSandboxHost {
         if self.quarantined {
             return Err(SandboxError::new("quarantined", "wasm sandbox host is quarantined"));
         }
+        let fp_before = specula_sys::fpenv::check_and_restore();
         let mut bridge = WasmHandlerBridge {
             handler,
             requests: 0,
             max_requests: self.max_requests,
         };
         let out = self.module.call(entry, input, &mut bridge, Some(self.limits.fuel));
+        let fp_changed = specula_sys::fpenv::check_and_restore();
         self.last_fuel_used = out.fuel_used;
+        if let Some(trap) = out.trap {
+            self.quarantined = true;
+            let code = match &trap {
+                specula_wasm::Trap::OutOfFuel => "out_of_fuel",
+                specula_wasm::Trap::HostError(m) if m == "too_many_requests" => "too_many_requests",
+                specula_wasm::Trap::HostError(m) if m == "request_too_large" => "request_too_large",
+                _ => "trap",
+            };
+            let msg = out
+                .reply
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| trap.to_string());
+            return Err(SandboxError::new(code, msg));
+        }
         Ok(CallOutcome {
             status: out.status,
             reply: out.reply,
             requests: out.requests,
-            fp_changed: None,
-            fp_before: None,
+            fp_changed,
+            fp_before,
         })
     }
 
@@ -557,12 +573,52 @@ pub fn locate_mod_host_exe() -> Option<PathBuf> {
 pub struct OsProcessSandboxHost {
     child: SandboxedChild,
     stdin: Option<std::fs::File>,
-    rx: Receiver<Result<ipc::Frame, ipc::FrameError>>,
+    rx: Option<Receiver<Result<ipc::Frame, ipc::FrameError>>>,
     reader: Option<JoinHandle<()>>,
     limits: SandboxLimits,
     max_requests: u64,
     quarantined: bool,
     staged_file: Option<PathBuf>,
+}
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn random_hex_16() -> Result<String, SandboxError> {
+    let bytes = match specula_sys::random::bytes::<16>() {
+        Ok(b) => b,
+        Err(e) if e.code == "unsupported" => {
+            // Deterministic fallback only on platforms without an OS CSPRNG yet.
+            let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
+            let mut out = [0u8; 16];
+            out[..4].copy_from_slice(&std::process::id().to_le_bytes());
+            out[4..12].copy_from_slice(&seq.to_le_bytes());
+            out
+        }
+        Err(e) => {
+            return Err(SandboxError::with_os_code(
+                "stage_failed",
+                format!("OS CSPRNG unavailable for native mod staging: {}", e.message),
+                e.os_code,
+            ));
+        }
+    };
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(32);
+    for b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Ok(s)
 }
 
 impl fmt::Debug for OsProcessSandboxHost {
@@ -669,7 +725,7 @@ impl OsProcessSandboxHost {
                 }
                 Some(hex)
             }
-            Err(e) if e.code == "unsupported" => expected_sha256.map(str::to_owned),
+            Err(e) if e.code == "unsupported" => None,
             Err(e) => {
                 return Err(SandboxError::with_os_code(
                     "hash_failed",
@@ -686,6 +742,14 @@ impl OsProcessSandboxHost {
             )
         })?;
 
+        if let Ok(meta) = std::fs::symlink_metadata(staging_dir) {
+            if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+                return Err(SandboxError::new(
+                    "stage_failed",
+                    format!("staging root {} must be a real directory (not a symlink/reparse point)", staging_dir.display()),
+                ));
+            }
+        }
         disk::make_dir(DiskKind::Modules, staging_dir).map_err(|e| {
             SandboxError::new(
                 "stage_failed",
@@ -693,14 +757,67 @@ impl OsProcessSandboxHost {
             )
         })?;
         let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rand_hex = random_hex_16()?;
+        let unique_dir = staging_dir.join(format!("mod-{}-{seq}-{rand_hex}", std::process::id()));
+        match std::fs::symlink_metadata(&unique_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(SandboxError::new(
+                    "stage_failed",
+                    format!("unique staging folder {} already exists", unique_dir.display()),
+                ));
+            }
+        }
+        disk::make_dir(DiskKind::Modules, &unique_dir).map_err(|e| {
+            SandboxError::new(
+                "stage_failed",
+                format!("cannot create unique native mod folder {}: {e}", unique_dir.display()),
+            )
+        })?;
+        let dir_meta = std::fs::symlink_metadata(&unique_dir).map_err(|e| {
+            SandboxError::new(
+                "stage_failed",
+                format!("cannot verify unique staging folder {}: {e}", unique_dir.display()),
+            )
+        })?;
+        if is_reparse_or_symlink(&dir_meta) || !dir_meta.is_dir() {
+            return Err(SandboxError::new(
+                "stage_failed",
+                format!("unique staging folder {} is not a real directory", unique_dir.display()),
+            ));
+        }
+
         let ext = if cfg!(windows) { "dll" } else { "so" };
-        let staged = staging_dir.join(format!("{}-{}-{seq}.{ext}", sanitize_mod_stem(mod_id), std::process::id()));
+        let staged = unique_dir.join(format!("{}.{ext}", sanitize_mod_stem(mod_id)));
+        match std::fs::symlink_metadata(&staged) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(SandboxError::new(
+                    "stage_failed",
+                    format!("refusing to overwrite existing staged module {}", staged.display()),
+                ));
+            }
+        }
         disk::write(DiskKind::Modules, &staged, bytes, false).map_err(|e| {
             SandboxError::new(
                 "stage_failed",
                 format!("cannot stage native mod {}: {e}", staged.display()),
             )
         })?;
+        let staged_meta = std::fs::symlink_metadata(&staged).map_err(|e| {
+            let _ = disk::remove_file(DiskKind::Modules, &staged);
+            SandboxError::new(
+                "stage_failed",
+                format!("cannot verify staged native mod {}: {e}", staged.display()),
+            )
+        })?;
+        if is_reparse_or_symlink(&staged_meta) || !staged_meta.is_file() {
+            let _ = disk::remove_file(DiskKind::Modules, &staged);
+            return Err(SandboxError::new(
+                "stage_failed",
+                format!("staged native mod {} is not a regular file", staged.display()),
+            ));
+        }
 
         let mut args = vec![
             "--module".to_owned(),
@@ -802,7 +919,7 @@ impl OsProcessSandboxHost {
         let mut host = OsProcessSandboxHost {
             child,
             stdin: Some(stdin),
-            rx,
+            rx: Some(rx),
             reader: Some(reader),
             limits,
             max_requests: DEFAULT_MAX_REQUESTS,
@@ -811,7 +928,11 @@ impl OsProcessSandboxHost {
         };
 
         let handshake_timeout = limits.call_timeout.max(STARTUP_HANDSHAKE_FLOOR);
-        match host.rx.recv_timeout(handshake_timeout) {
+        let handshake = match host.rx.as_ref() {
+            Some(rx) => rx.recv_timeout(handshake_timeout),
+            None => Err(RecvTimeoutError::Disconnected),
+        };
+        match handshake {
             Ok(Ok(frame)) if frame.tag == ipc::TAG_READY => Ok(host),
             Ok(Ok(frame)) if frame.tag == ipc::TAG_INIT_ERR => {
                 host.kill_and_reap();
@@ -880,6 +1001,9 @@ impl OsProcessSandboxHost {
 
     fn kill_and_reap(&mut self) {
         self.stdin = None;
+        // Drop the receiver BEFORE joining the reader thread so a thread blocked in
+        // `sync_channel::SyncSender::send` from a stdout-flooding child unblocks immediately.
+        self.rx = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(handle) = self.reader.take() {
@@ -919,7 +1043,7 @@ impl SandboxHost for OsProcessSandboxHost {
 
         let input_bytes = if input.is_null() { Vec::new() } else { input.encode() };
         let call_payload = ipc::encode_call(entry, &input_bytes);
-        if call_payload.len() > MAX_FRAME_BYTES {
+        if input_bytes.len() > loader::MAX_REPLY_BYTES || call_payload.len() > MAX_FRAME_BYTES {
             return Err(SandboxError::new(
                 "input_too_large",
                 format!("call payload {} bytes exceeds IPC limit {MAX_FRAME_BYTES}", call_payload.len()),
@@ -931,8 +1055,23 @@ impl SandboxHost for OsProcessSandboxHost {
         let mut host_requests: u64 = 0;
 
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = match self.rx.recv_timeout(remaining) {
+            let now = Instant::now();
+            if now >= deadline {
+                self.quarantine();
+                return Err(SandboxError::new(
+                    "timeout",
+                    format!(
+                        "native mod exceeded call timeout ({} ms); worker job terminated and quarantined",
+                        self.limits.call_timeout.as_millis()
+                    ),
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let recv_res = match self.rx.as_ref() {
+                Some(rx) => rx.recv_timeout(remaining),
+                None => Err(RecvTimeoutError::Disconnected),
+            };
+            let frame = match recv_res {
                 Ok(Ok(f)) => f,
                 Err(RecvTimeoutError::Timeout) => {
                     self.quarantine();
@@ -965,39 +1104,50 @@ impl SandboxHost for OsProcessSandboxHost {
             match frame.tag {
                 ipc::TAG_REQUEST => {
                     host_requests = host_requests.saturating_add(1);
-                    let (tag, ans) = if host_requests > self.max_requests {
-                        (
-                            ipc::TAG_HOST_ERR,
-                            loader::error(
-                                "too_many_requests",
-                                &format!("native mod exceeded {} requests in one call", self.max_requests),
+                    if host_requests > self.max_requests {
+                        self.quarantine();
+                        return Err(SandboxError::new(
+                            "too_many_requests",
+                            format!(
+                                "native mod exceeded {} requests in one call; worker job terminated and quarantined",
+                                self.max_requests
                             ),
-                        )
+                        ));
+                    }
+                    if frame.payload.len() > loader::MAX_REPLY_BYTES {
+                        self.quarantine();
+                        return Err(SandboxError::new(
+                            "request_too_large",
+                            format!(
+                                "native mod request is {} bytes; maximum is {}",
+                                frame.payload.len(),
+                                loader::MAX_REPLY_BYTES
+                            ),
+                        ));
+                    }
+                    let decoded = if frame.payload.is_empty() {
+                        Ok(Value::Null)
                     } else {
-                        let decoded = if frame.payload.is_empty() {
-                            Ok(Value::Null)
-                        } else {
-                            Value::decode(&frame.payload)
-                        };
-                        match decoded {
-                            Err(e) => (ipc::TAG_HOST_ERR, loader::error("bad_request", &e.to_string())),
-                            Ok(req) => match specula_core::trace::catch_unwind(AssertUnwindSafe(|| {
-                                handler.request(&req)
-                            })) {
-                                Ok(Ok(v)) => (ipc::TAG_HOST_OK, v),
-                                Ok(Err(e)) => (ipc::TAG_HOST_ERR, e),
-                                Err(_) => (
-                                    ipc::TAG_HOST_ERR,
-                                    loader::error(
-                                        "engine_panic",
-                                        "the engine failed answering this request (an engine bug)",
-                                    ),
+                        Value::decode(&frame.payload)
+                    };
+                    let (tag, ans) = match decoded {
+                        Err(e) => (ipc::TAG_HOST_ERR, loader::error("bad_request", &e.to_string())),
+                        Ok(req) => match specula_core::trace::catch_unwind(AssertUnwindSafe(|| {
+                            handler.request(&req)
+                        })) {
+                            Ok(Ok(v)) => (ipc::TAG_HOST_OK, v),
+                            Ok(Err(e)) => (ipc::TAG_HOST_ERR, e),
+                            Err(_) => (
+                                ipc::TAG_HOST_ERR,
+                                loader::error(
+                                    "engine_panic",
+                                    "the engine failed answering this request (an engine bug)",
                                 ),
-                            },
-                        }
+                            ),
+                        },
                     };
                     let bytes = if ans.is_null() { Vec::new() } else { ans.encode() };
-                    if bytes.len() > MAX_FRAME_BYTES {
+                    if bytes.len() > loader::MAX_REPLY_BYTES {
                         let fallback = loader::error("answer_too_large", "host answer exceeded IPC frame limit").encode();
                         self.write_to_child(ipc::TAG_HOST_ERR, &fallback)?;
                     } else {
@@ -1012,7 +1162,7 @@ impl SandboxHost for OsProcessSandboxHost {
                             "malformed TAG_OUTCOME payload from worker",
                         ));
                     };
-                    let max_reply = self.limits.max_reply_bytes.min(MAX_FRAME_BYTES);
+                    let max_reply = self.limits.max_reply_bytes.min(loader::MAX_REPLY_BYTES);
                     if reply_bytes.len() > max_reply {
                         return Ok(CallOutcome {
                             status: status::ERROR,
@@ -1065,7 +1215,9 @@ impl Drop for OsProcessSandboxHost {
             }
             // Give a healthy worker a brief grace window to exit on TAG_SHUTDOWN/EOF before
             // forcefully terminating the JobObject.
-            let _ = self.rx.recv_timeout(Duration::from_millis(50));
+            if let Some(rx) = self.rx.as_ref() {
+                let _ = rx.recv_timeout(Duration::from_millis(50));
+            }
         }
         self.kill_and_reap();
         if let Some(staged) = self.staged_file.take() {
@@ -1353,7 +1505,7 @@ mod tests {
         assert_eq!(out.reply.get("value"), Some(&Value::Int(42)));
         assert!(host.last_fuel_used() > 0);
 
-        // 2. Fuel exhaustion trap (`loop { br 0 }`)
+        // 2. Fuel exhaustion trap (`loop { br 0 }`) -> Err(out_of_fuel) + permanent quarantine!
         let spin_body = vec![0x03, 0x40, 0x0C, 0x00, 0x0B, 0x41, 0x00];
         let spin_wasm = build_specula_test_wasm(spin_body, &[]);
         let mut spin_host = WasmSandboxHost::from_bytes(
@@ -1364,22 +1516,74 @@ mod tests {
             },
         )
         .expect("load spin wasm");
-        let spin_out = spin_host.call(entry::TICK, &Value::Null, &mut h).expect("fuel trap outcome");
-        assert_eq!(spin_out.status, status::ERROR);
-        assert_eq!(spin_out.reply.get("code").and_then(Value::as_str), Some("out_of_fuel"));
+        let spin_err = spin_host.call(entry::TICK, &Value::Null, &mut h).unwrap_err();
+        assert_eq!(spin_err.code, "out_of_fuel", "{spin_err}");
+        assert!(spin_host.is_quarantined());
+        assert_eq!(
+            spin_host.call(entry::TICK, &Value::Null, &mut h).unwrap_err().code,
+            "quarantined"
+        );
 
-        // 3. Out-of-bounds memory trap (`i32.const 1_048_576; i32.load; drop; i32.const 0`)
+        // 3. Out-of-bounds memory trap (`i32.const 1_048_576; i32.load; drop; i32.const 0`) -> Err(trap) + quarantine!
         let mut oob_body = vec![0x41];
         push_i32_leb(&mut oob_body, 1_048_576);
         oob_body.extend_from_slice(&[0x28, 0x02, 0x00, 0x1A, 0x41, 0x00]);
         let oob_wasm = build_specula_test_wasm(oob_body, &[]);
         let mut oob_host = WasmSandboxHost::from_bytes(&oob_wasm, SandboxLimits::default()).expect("load oob wasm");
-        let oob_out = oob_host.call(entry::TICK, &Value::Null, &mut h).expect("oob trap outcome");
-        assert_eq!(oob_out.status, status::PANIC);
+        let oob_err = oob_host.call(entry::TICK, &Value::Null, &mut h).unwrap_err();
+        assert_eq!(oob_err.code, "trap", "{oob_err}");
+        assert!(oob_err.message.contains("memory out of bounds"), "{oob_err}");
+        assert!(oob_host.is_quarantined());
         assert_eq!(
-            oob_out.reply.get("code").and_then(Value::as_str),
-            Some("memory_out_of_bounds")
+            oob_host.call(entry::TICK, &Value::Null, &mut h).unwrap_err().code,
+            "quarantined"
         );
+    }
+
+    #[test]
+    fn ipc_read_frame_retries_on_interrupted() {
+        struct FlakyReader {
+            data: Vec<u8>,
+            pos: usize,
+            interrupt_next: bool,
+        }
+        impl std::io::Read for FlakyReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "EINTR"));
+                }
+                self.interrupt_next = true;
+                if self.pos >= self.data.len() {
+                    return Ok(0);
+                }
+                let n = buf.len().min(self.data.len() - self.pos).min(2);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        let mut wire = Vec::new();
+        ipc::write_frame(&mut wire, ipc::TAG_READY, b"hello-eintr").unwrap();
+        let mut flaky = FlakyReader {
+            data: wire,
+            pos: 0,
+            interrupt_next: true,
+        };
+        let frame = ipc::read_frame(&mut flaky, MAX_FRAME_BYTES).expect("must recover from EINTR");
+        assert_eq!(frame.tag, ipc::TAG_READY);
+        assert_eq!(frame.payload, b"hello-eintr");
+    }
+
+    #[test]
+    fn wasm_sandbox_host_guards_fpenv_around_call() {
+        let wasm = build_specula_test_wasm(vec![0x41, 0x00], &[]);
+        let mut host = WasmSandboxHost::from_bytes(&wasm, SandboxLimits::default()).expect("load wasm");
+        let mut h = MockHandler::default();
+        let out = host.call(entry::TICK, &Value::Null, &mut h).expect("ok call");
+        assert!(out.ok());
+        assert!(out.fp_before.is_none());
+        assert!(out.fp_changed.is_none());
     }
 
     #[cfg(not(windows))]
@@ -1629,6 +1833,81 @@ mod tests {
             .unwrap_err();
             let _ = std::fs::remove_dir_all(&dir);
             assert_eq!(err.code, "tampered", "{err}");
+        }
+
+        #[test]
+        fn os_process_sandbox_stdout_flood_timeout_never_deadlocks() {
+            // Regression test for C2: child floods 16 frames (filling sync_channel(8) and blocking
+            // the reader thread inside tx.send), handler stalls past call_timeout, and kill_and_reap
+            // MUST drop rx before joining the reader thread so it completes with zero deadlock.
+            struct SlowFirstHandler {
+                slept: bool,
+            }
+            impl Handler for SlowFirstHandler {
+                fn request(&mut self, _req: &Value) -> Result<Value, Value> {
+                    if !self.slept {
+                        self.slept = true;
+                        std::thread::sleep(Duration::from_millis(180));
+                    }
+                    Ok(Value::Null)
+                }
+            }
+
+            let mut limits = test_limits();
+            limits.call_timeout = Duration::from_millis(120);
+            let mut host = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "flood_hang",
+                None,
+                limits,
+            )
+            .expect("spawn flood_hang worker");
+            let pid = host.pid();
+            let mut h = SlowFirstHandler { slept: false };
+
+            let err = host.call(entry::TICK, &Value::Null, &mut h).unwrap_err();
+            assert_eq!(err.code, "timeout", "{err}");
+            assert!(host.is_quarantined());
+            assert!(!specula_sys::process_is_running(pid));
+        }
+
+        #[test]
+        fn os_process_sandbox_256kib_boundary_reply_succeeds() {
+            // Regression test for H5: an exact 256 KiB (loader::MAX_REPLY_BYTES) encoded Value
+            // plus TAG_OUTCOME's 12-byte header must fit inside MAX_FRAME_BYTES and round-trip.
+            let mut host = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "big_reply",
+                None,
+                test_limits(),
+            )
+            .expect("spawn big_reply worker");
+            let mut h = MockHandler::default();
+
+            let out = host.call(entry::HOOK, &Value::Null, &mut h).expect("256 KiB reply must succeed");
+            assert!(out.ok(), "{out:?}");
+            assert_eq!(out.reply.encode().len(), loader::MAX_REPLY_BYTES);
+        }
+
+        #[test]
+        fn os_process_sandbox_quarantines_native_mod_exceeding_max_requests() {
+            // Regression test for H1: a native mod that spams past max_requests and ignores host
+            // errors must be immediately terminated & quarantined with `too_many_requests`.
+            let mut host = OsProcessSandboxHost::spawn_test_mode(
+                &mod_host_exe(),
+                "spam_requests",
+                None,
+                test_limits(),
+            )
+            .expect("spawn spam_requests worker");
+            host.max_requests = 16;
+            let pid = host.pid();
+            let mut h = MockHandler::default();
+
+            let err = host.call(entry::TICK, &Value::Null, &mut h).unwrap_err();
+            assert_eq!(err.code, "too_many_requests", "{err}");
+            assert!(host.is_quarantined());
+            assert!(!specula_sys::process_is_running(pid));
         }
     }
 }

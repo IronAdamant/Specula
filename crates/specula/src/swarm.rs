@@ -93,6 +93,10 @@ pub struct Swarm {
     pub grants: crate::authority::Grants,
     /// Verified protocol token authority per open session before `agent_hello` (`P9-B`).
     session_auth: BTreeMap<String, crate::authority::Authority>,
+    /// Remote identity keys (`token:<id>` or session id) ever seen with `session.auth.remote`,
+    /// mapped to their last known agent name (bounded by [`MAX_AGENTS`]): ensures
+    /// `security_kill_remote` releases claims, leases, and holds of idle or disconnected remotes.
+    remote_keys: BTreeMap<String, String>,
     /// Agent name → refused writes by error code, for roll-ups (at most [`MAX_AGENTS`] names).
     refused: BTreeMap<String, BTreeMap<&'static str, u64>>,
     /// Prune the world's removed-entity versions once there are more than this (twice what the
@@ -242,26 +246,84 @@ impl Swarm {
         self.dispatch = paused.0;
     }
 
+    fn record_remote_identity(&mut self, key: &str, name: &str) {
+        if self.remote_keys.len() >= MAX_AGENTS && !self.remote_keys.contains_key(key) {
+            self.remote_keys.pop_first();
+        }
+        self.remote_keys.insert(key.to_owned(), name.to_owned());
+    }
+
+    /// All remote `(key, name)` identities seen on this engine (active, idle, or disconnected).
+    pub(crate) fn remote_identities(&self) -> Vec<(String, String)> {
+        self.remote_keys.iter().map(|(k, n)| (k.clone(), n.clone())).collect()
+    }
+
     /// Synchronizes protocol-verified [`specula_protocol::SessionAuth`] for `session` so a
-    /// token-authenticated session carries its verified authority even before `agent_hello`.
-    /// Under `LoopbackOpen` (`granted_role: None`), this is a no-op.
+    /// token-authenticated session carries its verified authority both before AND after
+    /// `agent_hello`, and hot-reloaded role downgrades in `tokens.json` take effect immediately.
+    /// Under `LoopbackOpen` (`token_id: None`, `granted_role: None`), this is a no-op.
     pub(crate) fn sync_session_auth(&mut self, session: &SessionInfo) {
         let key = self.key(session);
-        match crate::authority::auth_grant(&session.auth) {
+        if session.auth.remote {
+            let name = self.agent_name(session);
+            self.record_remote_identity(&key, &name);
+        }
+        let new_grant = crate::authority::auth_grant(&session.auth);
+        let is_token = session.auth.token_id.is_some();
+        match new_grant {
             Some(a) => {
                 self.session_auth.insert(session.id.clone(), a);
                 self.session_auth.insert(key.clone(), a);
-                if !self.agents.contains_key(&session.id) {
-                    self.grants.set_token_grant(&key, Some(a));
+                self.grants.set_token_grant(&key, Some(a));
+                if let Some(agent) = self.agents.get_mut(&session.id) {
+                    let effective = match crate::authority::Authority::of_role(&agent.role) {
+                        Some(asked) => asked.min(a),
+                        None => a,
+                    };
+                    agent.authority = effective;
+                    crate::authority::publish_as(&session.id, effective, self.grants.grant_of_key(&key));
+                } else {
                     crate::authority::publish_as(&session.id, a, Some(a));
                 }
             }
             None => {
                 let removed = self.session_auth.remove(&session.id).is_some()
                     | self.session_auth.remove(&key).is_some();
-                if removed && !self.agents.contains_key(&session.id) {
+                if is_token || removed {
                     self.grants.set_token_grant(&key, None);
-                    crate::authority::unpublish(&session.id);
+                    if let Some(agent) = self.agents.get_mut(&session.id) {
+                        let new_auth = if is_token {
+                            crate::authority::Authority::Agent
+                        } else {
+                            self.grants
+                                .grant_of_key(&key)
+                                .map_or(crate::authority::Authority::Agent, |g| agent.authority.min(g))
+                        };
+                        agent.authority = new_auth;
+                        crate::authority::publish_as(&session.id, new_auth, self.grants.grant_of_key(&key));
+                    } else if removed {
+                        crate::authority::unpublish(&session.id);
+                    }
+                }
+            }
+        }
+        // Reconcile any other live session sharing the same verified token identity key.
+        if is_token {
+            let grant_of_key = self.grants.grant_of_key(&key);
+            for (sid, agent) in &mut self.agents {
+                if agent.key != key || sid == &session.id {
+                    continue;
+                }
+                let effective = match new_grant {
+                    Some(a) => match crate::authority::Authority::of_role(&agent.role) {
+                        Some(asked) => asked.min(a),
+                        None => a,
+                    },
+                    None => crate::authority::Authority::Agent,
+                };
+                if agent.authority != effective {
+                    agent.authority = effective;
+                    crate::authority::publish_as(sid, effective, grant_of_key);
                 }
             }
         }
@@ -332,6 +394,7 @@ impl Swarm {
         self.reserve(&name);
         let authority = crate::authority::Authority::Owner;
         crate::authority::publish_as(session_id, authority, Some(authority));
+        let _ = crate::inputguard::hello(session_id, &name);
         let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex(), auth_token_id: None };
         self.agents.insert(session_id.to_owned(), agent);
     }
@@ -347,6 +410,7 @@ impl Swarm {
         self.reserve(&name);
         let authority = crate::authority::Authority::Owner;
         crate::authority::publish_as(session_id, authority, Some(authority));
+        let _ = crate::inputguard::hello(session_id, &name);
         let agent = Agent { name: name.clone(), role: crate::authority::ROLE_OWNER.to_owned(), authority, key: name, token: random_hex(), auth_token_id: None };
         self.agents.insert(session_id.to_owned(), agent);
     }
@@ -458,6 +522,9 @@ impl Swarm {
             ("note", Json::from("keep resume_token private; a later session continues as this agent (claims and undo included) with agent_hello {name, resume_token}")),
         ]);
         crate::authority::publish_as(&session.id, authority, self.grants.grant_of_key(&key));
+        if session.auth.remote {
+            self.record_remote_identity(&key, &name);
+        }
         self.agents.insert(
             session.id.clone(),
             Agent { name, role, authority, key, token, auth_token_id: session.auth.token_id.clone() },
@@ -1448,5 +1515,52 @@ mod tests {
             .expect("same token_id resumes cleanly");
         assert_eq!(of_session("tok-s-alice-2"), Authority::Lead);
         assert_eq!(of_session("tok-s-alice-1"), Authority::Agent);
+    }
+
+    #[test]
+    fn hot_reload_token_role_downgrade_demotes_live_session_immediately() {
+        use crate::authority::{lead_grant_of_session, of_session, trusted_of_session, Authority, ROLE_LEAD, ROLE_REVIEWER};
+        use specula_protocol::SessionAuth;
+
+        let mut sw = Swarm::default();
+        let mut s = session("tok-downgrade-s1", "remote");
+        s.auth = SessionAuth {
+            token_id: Some("aabb11223344".into()),
+            granted_role: Some(ROLE_LEAD.into()),
+            bound_name: Some("lee".into()),
+            remote: true,
+            ..Default::default()
+        };
+        sw.sync_session_auth(&s);
+        sw.hello(&s, "lee".into(), ROLE_LEAD.into(), None, std::slice::from_ref(&s)).expect("lead hello");
+        let key = sw.key(&s);
+        assert_eq!(sw.authority_of(&s.id), Authority::Lead);
+        assert_eq!(sw.trusted_authority_of(&s.id), Authority::Lead);
+        assert_eq!(sw.grants.grant_of_key(&key), Some(Authority::Lead));
+        assert_eq!(of_session(&s.id), Authority::Lead);
+        assert!(lead_grant_of_session(&s.id));
+
+        // Hot-reload downgrades token from lead -> reviewer.
+        s.auth.granted_role = Some(ROLE_REVIEWER.into());
+        sw.sync_session_auth(&s);
+        assert_eq!(sw.authority_of(&s.id), Authority::Reviewer);
+        assert_eq!(sw.trusted_authority_of(&s.id), Authority::Reviewer);
+        assert_eq!(sw.grants.grant_of_key(&key), Some(Authority::Reviewer));
+        assert_eq!(of_session(&s.id), Authority::Reviewer);
+        assert_eq!(trusted_of_session(&s.id), Authority::Reviewer);
+        assert!(!lead_grant_of_session(&s.id));
+
+        // Hot-reload downgrades token from reviewer -> plain agent (`granted_role: None`).
+        s.auth.granted_role = None;
+        sw.sync_session_auth(&s);
+        assert_eq!(sw.authority_of(&s.id), Authority::Agent);
+        assert_eq!(sw.trusted_authority_of(&s.id), Authority::Agent);
+        assert_eq!(sw.grants.grant_of_key(&key), None);
+        assert_eq!(of_session(&s.id), Authority::Agent);
+        assert_eq!(trusted_of_session(&s.id), Authority::Agent);
+        assert!(!lead_grant_of_session(&s.id));
+
+        // Remote identity was also recorded for kill-switch cleanup.
+        assert!(sw.remote_identities().iter().any(|(k, n)| k == &key && n == "lee"));
     }
 }

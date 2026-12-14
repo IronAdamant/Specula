@@ -160,48 +160,55 @@ What a remote token gets **by default**, compared with a local grant:
 | Coordination (tool scopes, the frame floor, forcing over claims) | yes | yes | no |
 | Reviews: decide, open the review screen | yes | decide yes; the screen needs `window` | no |
 | The human's keyboard, galleries on the window, input holds | alert, then allowed | **no** unless `window` | no |
-| Building and loading native module code | yes | **no** unless `native` | proposes only |
-| Module source files (`.rs`, `Cargo.toml`) through project tools | yes | **no** unless `source` | no |
+| Building and loading native module code (`logic_build`, `logic_reload`, `logic_unload`, `project_write`/`project_patch {build: true\|"check"}`) | yes | **no** unless `native` (refused with `capability_denied`) | **no** unless `native` (refused with `capability_denied`; proposes only if `native` is granted) |
+| Project and module source files through project tools and indirect writers | yes | **no** unless `source` (refused with `capability_denied`) | **no** unless `source` (refused with `capability_denied`) |
 | `security_clear`, `security_incidents` | yes | yes | no |
 | Owner authority | by `--owner` | **never remotely** by default; an owner token needs `--allow-remote-owner` | no |
 
-The reasoning for the three "no unless" rows: each is a way from the world to the host or to the human. A remote
-agent that can load native code owns the machine; one that can point the keyboard reads what the human types.
-They stay closed until the operator names them on a token, and the monitor still alerts on every use.
+The reasoning for the "no unless" rows: each is a way from the world to the host or to the human. A remote
+agent that can load native code owns the machine; one that can point the keyboard reads what the human types;
+one that can write project source or consume host disk touches files outside the live world. They stay closed
+until the operator names them on a token (`--cap native|window|source|disk`), and the monitor still alerts on
+every monitored use.
 
 ### Rates and budgets
 
-Every limit is per token, refuses with data (`rate_limited`, `retry_after_s`), and is visible to the lead:
+Every per-token limit refuses with structured data (`error: "rate_limited"`, `limit`, `retry_after_s`, `retry: true`):
 
 | Limit | Enforced where |
 |---|---|
-| Calls per second (a token bucket with a small burst) | the connection thread, before routing |
-| Calls in flight | the connection thread |
-| Bytes in and out per minute | the HTTP layer |
-| Captures and other GPU work per minute | the capture queue (a GPU-time lease per token) |
-| Worker jobs waiting | `Engine::offload`'s byte and slot caps, split per identity |
-| Disk written (project files, saves, uploads) | the disk book, a quota per token |
-| Entities, claims, journal entries per hour | the write policy |
-| Sessions | the session table |
+| `calls_per_sec` (per-token token bucket) | `ratelimit.rs` on the connection thread, before routing |
+| `max_in_flight` (concurrent calls per token) | `ratelimit.rs` on the connection thread (`InFlightGuard`) |
+| `bytes_per_min` (request + response bytes; single requests > quota refused; response debt to `-capacity`) | `ratelimit.rs` on the connection thread |
+| `captures_per_min` (captures, studio stages/sheets, gallery rounds, filmstrips, previews, bakes) | `ratelimit.rs` on the connection thread |
+| `write_ops_per_min` (mutating tool calls per minute) | `ratelimit.rs` on the connection thread |
+| `disk_quota_mb` (cumulative disk/artifact bytes per token, min 4 KiB per disk write) | `ratelimit.rs` on the connection thread (host-wide disk budget remains in `disk.rs`) |
+| Worker jobs waiting | `workers.rs` (`Engine::offload`) splits offload slots per owner (`MAX_PER_OWNER = 4`, 64 global), while pending bytes (`1 GiB`) is a shared ceiling |
+| Sessions (`max_sessions` per token) | the protocol session table in `specula-protocol` |
 
-**Fairness.** `schedule.rs` serves agents' calls between presents. It needs per-identity round-robin, so one
-token's flood can't starve the others or the window. The 64-agent drill gets a hostile-agent variant.
+**Fairness.** `schedule.rs` serves agents' calls between presents with per-identity round-robin (`FairQueue`), so one
+token's flood can't starve the others or the window.
 
 **Cost.** Token use per agent is reported by each agent's harness, not known to the engine. The dashboard shows
 what the engine can measure (calls, commits, refusals, GPU and worker time per token) beside what harnesses report.
 
 ## 4. Seeing it and stopping it
 
-The input monitor ([SECURITY.md](SECURITY.md)) grows a channel for the door itself:
+The input monitor ([SECURITY.md](SECURITY.md)) includes a `Door` channel for the network boundary itself:
 
-- **Authentication events**: a bad, expired or revoked token; a `Host` or `Origin` refused; a rate limit hit hard.
-  Each with the token's id (when there is one) and the source address.
-- **Backoff per address** after repeated failures, in a bounded table, so guessing is slow and can't fill memory.
-- **Freezes hold tokens.** The swarm-pause rule (a second offender pauses everyone) becomes a policy the operator
-  sets for remote swarms: with strangers connected, one hostile pair shouldn't be able to stop the paying work.
-- **Issuing and revoking tokens is journaled** (`kind: security`), ids only.
-- **The kill switch.** The owner or a lead with `window`-level trust closes the door at runtime: remote sessions
-  end, their claims and leases release, and the engine goes back to loopback.
+- **Authentication events**: a bad, expired or revoked token; a `Host` or `Origin` refused; a rate limit hit.
+  Each records the token's id (when there is one) and the source address, never raw token secrets.
+- **Backoff per address** after repeated failures, in a bounded table (`MAX_DOOR_IPS`), so guessing is slow and can't fill memory.
+- **Freezes hold tokens.** The swarm-pause rule (a second offender pauses everyone) is configurable for remote
+  swarms via `--remote-pause-threshold N` (default 3 distinct offenders; 0 disables count-based swarm pause while
+  still freezing each offending identity).
+- **Offline token CLI & live security journal.** `specula token new|list|revoke` run offline as CLI commands editing
+  the token file on disk (which `TokenStore` hot-reloads on content change, failing closed if the file disappears or
+  corrupts). Live runtime Door events and kill-switch activations are journaled with `kind: security` and token ids
+  only.
+- **The kill switch.** `security_kill_remote` is owner/window-only (`Authority::Owner`): it disconnects all remote
+  sessions, rejects new remote authentications for the rest of the run, and releases claims, leases, and input holds
+  of all tracked remote identities (active, idle, or already disconnected).
 
 ## 5. What a remote agent can read
 
