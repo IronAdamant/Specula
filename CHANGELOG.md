@@ -784,6 +784,35 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed budgets
     `1.36×–1.56×`, `clippy` + `clippy-linux` `0` warnings, debug + release); `examen live` **74/74
     PASS** (`ca4ed071`/`bdb64a94`) + **14/14 PASS** affected live re-run on `737a1f45` (`0` failures).
+- **Part 7 complete — Sepulcra's 6-face Maps 2 & 3 (2026-12-14)**
+  ([docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md),
+  [docs/design/PART7_EXIT.md](docs/design/PART7_EXIT.md), local branch `m6-part7` through `f69cc432`):
+  - **6-face cube rules, elemental rulings & Map 1 parity (`games/sepulcra`, 177/177 tests):**
+    added `Face::Bottom`, 6-face rim links & shortest-path BFS/Dijkstra routing, data-driven
+    `BiomeTheme`/`MapCatalog`, and closed both 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast;
+    `roots_burn` + `Sylva` `ward_roots` & Save v4) while keeping Map 1 (`slab_01`) and `proving`
+    bit-identical (`STATE_VERSION_PLAIN = 1`, hashes, replays, Lex parity, 8 legacy effects).
+  - **1,000-seed headless release balance (9,000 runs total):** Map 2 Frozen Wasteland (`map_2`, 6
+    frost stones + 4 frost mobs) `91.2%` (`912/88`, `no_air`/`full_block`/`none` `0.0%`); Map 3
+    Volcanic Rift (`map_3`, 7 volcanic stones incl. `Sylva` + 5 volcanic mobs incl. `Tumidus`)
+    `92.6%` (`926/74`) vs `47.9%` (`479/521`) without `Sylva` (`-44.7 pp`, `5.1×` lower mean
+    tombstones, `6.6×` more root ignitions; `no_air`/`full_block`/`none` `0.0%`; `0/0` stranded/Furor).
+  - **Live Parts 4, 5 & 6 dogfooding (`games/sepulcra-app`, 134/134 tests):** 29 Frost/Volcanic
+    recipes & 9 rigged mobs with `graphs.creature` anim sets (`85` studio assets, `14` rigged GLB
+    round-trips), Effectus + active WCAG 2.3.1 Flash Governor, 8 elemental SFX + 3 calibrated BS.1770
+    `music_set` packs (`map1_set` `-29 LUFS`, Frost/Volcanic `-24 LUFS`), `campaign.story.json` babble
+    narrator (skippable via `Action::Cancel`), full 521-key `en`/`de` localisation (cached
+    `OnceLock` built-in keys avoiding engine-thread stalls), full `-84°..+86°` orbit + slab AABB
+    clamp, underside fill light & fog occlusion fix, dynamic build bar / radial menu (incl.
+    `Shape::Gust` for `Ventus`), 6-face `Faces` bar, and accurate occluded screen-edge threat arrows.
+  - **Verification:** 6 live RTX 4090 Vulkan captures (`validation_errors=0`) + cold `sight-skeptic`
+    audit (`S1`–`S8`) + 2 independent Adversarial Review rounds (15 Round 1 + 4 Round 2 findings
+    closed) + 4 `examen live` fixes (`f69cc432`); full `examen gate` coverage on `f69cc432`
+    (`5,427/5,427` tests, 5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`,
+    `clippy` + `clippy-linux` `0` warnings, debug + release, plus `44/44` speed budgets `1.33×–1.67×`
+    via `--only speed` after transient laptop throttle cleared; single-shot `gate --all` `exit 0` on
+    `a87ac860`); **26/26** Sepulcra/UI/core `examen live` checks PASS (`22/26` on `a87ac860` + `7/7`
+    affected re-run on `f69cc432`, `0` failures).
 
 ### M5, done (2026-11-06 to 2026-11-15)
 

@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-13**.
+next** only. Last updated **2026-12-14**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,9 +14,29 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-13: M6 Part 6 + Part 4/5 review hardening complete on local `m6-part6`)
+## Right now (2026-12-14: M6 Part 7 — Sepulcra Maps 2 & 3 complete on local `m6-part7`)
 
-### 2026-12-13 — M6 Part 6 & Part 4/5 review hardening handback (local branch `m6-part6`, unpushed)
+### 2026-12-14 — M6 Part 7 handback (local branch `m6-part7`, unpushed)
+
+**What changed & why (local branch `m6-part7` branched from `main` at `5534806e`, final code commit `f69cc432` + final reconciled docs):**
+All M6 Part 7 deliverables ([docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md), [docs/design/PART7_EXIT.md](docs/design/PART7_EXIT.md)) — 6-face cube maps, closed 2026-11-24 elemental rulings, 1,000-seed balance sweeps, live Parts 4–6 dogfooding, cold visual audit (`S1`–`S8`), Adversarial Review Rounds 1 & 2 (`15 + 4` findings), and 4 `examen live` fixes — are implemented, verified, and landed cleanly on local branch `m6-part7` (**not yet pushed**; `main` untouched at `5534806e`):
+- **6-face cube rules & Map 1 parity (`28d200a5`, `c7590e46` — `games/sepulcra`, 177/177 tests):** added `Face::Bottom`, 6-face rim links & shortest-path BFS/Dijkstra routing, data-driven `BiomeTheme`/`MapCatalog`, and closed both 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4) while keeping Map 1 (`slab_01`) and `data/proving/` bit-identical (`STATE_VERSION_PLAIN = 1`, hashes, replays, Lex parity, 8 legacy effects).
+- **1,000-seed release balance sweeps (`957f09ff`, `21f2d2c2` — 9,000 runs total):** Map 2 Frozen Wasteland (`map_2`, 6 frost stones + 4 frost mobs) **`91.2%`** (`912/88`; `no_air`/`full_block`/`none` `0.0%`); Map 3 Volcanic Rift (`map_3`, 7 volcanic stones incl. `Sylva` + 5 volcanic mobs incl. `Tumidus`) **`92.6%`** (`926/74`) vs **`47.9%`** (`479/521`, `-44.7 pp`, `5.1×` lower mean tombstones, `6.6×` more root ignitions) without `Sylva`, with `no_air`/`full_block`/`none` `0.0%` and `0/0` stranded/Furor.
+- **Live Parts 4, 5 & 6 dogfooding + app integration (`74265e52`, `7c05c16d`, `2bb6fe2b`, `85fa44d6`, `9bf6194a`, `a87ac860`, `f69cc432` — `games/sepulcra-app`, 134/134 tests):** 29 Frost/Volcanic recipes & 9 rigged mobs with `graphs.creature` anim sets (`85` studio assets, `14` rigged GLB round-trips); active Effectus WCAG 2.3.1 Flash Governor; 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS` headroom, Frost/Volcanic `-24 LUFS`); `campaign.story.json` babble narrator (skippable via `Action::Cancel`, Map 1 `intro.json` flyover subtitles preserved); 521-key `en`/`de` localisation (`OnceLock`-cached built-in keys avoiding engine-thread stalls, `MAX_KEYS = 8,192`, `MAX_STYLE_SUBJECTS = 256`); full `-84°..+86°` orbit + slab AABB clamp, underside fill light & lifted fog occlusion, dynamic build bar/radial menu (incl. `Shape::Gust` for `Ventus`), 6-face `Faces` bar, and accurate occluded screen-edge threat arrows.
+
+**What was verified & how:**
+- **Workspace gate (`rustc 1.100.0`, RTX 4090 Laptop GPU):**
+  - Single-shot `examen gate --all --jobs 6` **PASSED** on `a87ac860` (`exit 0`, 1h31m13s: `5,427/5,427`, 5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed `1.38×–1.87×`, `clippy` + `clippy-linux` `0` warnings, debug + release).
+  - Final code commit `f69cc432`: `examen gate --all --jobs 6` (`1h48m23s`) passed `tests` **5,427/5,427** (`drivers_not_loaded: 0`), `repeat-1..5` **5/5** (`1,586/1,586`, `0` flakes), `slow-workers` **1,586/1,586**, `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` (only `speed` aborted on transient ~16× laptop throttle); immediate `examen gate --only speed --jobs 6` on `f69cc432` **PASSED (`exit 0`, 1m15s)** across all **44/44** named speed tests (**12** crates, factor `1.33×–1.67×`).
+- **GPU/desktop live checks (`examen live`, 26/26 PASS, `0` failures, `0` Vulkan validation errors):** `22/26` PASS on `a87ac860` (`C:/lv/p7-live-final`) + **7/7 PASS (`15m38s`)** affected re-run on `f69cc432` (`C:/lv/p7-live-fix`: `a11y_check`, `audio_check`, `l10n_check`, `sepulcra_play`, `studio_check`, `timeline_check`, `ui_check`).
+- **6 live RTX 4090 captures (`9bf6194a`, `validation_errors=0`) & audits:** title map select, Map 1 top, Map 2 top/bottom, Map 3 top (`Sylva` cyan root vs burning roots) & bottom; cold `sight-skeptic` (`S1`–`S8`) + Adversarial Review Rounds 1 (`15`) & 2 (`4`) + 4 live-check defects all closed.
+
+**What was NOT verified, named limits & next step:**
+- **Local branch `m6-part7` is NOT pushed** (`main` remains untouched at `5534806e`; awaiting owner merge/push word).
+- **Single-GPU host limit:** Intel iGPU verification still pending a dual-GPU/Linux/macOS host.
+- **Next:** merge `m6-part7` into `main` & push on owner approval, then proceed to **M6 Part 8** (`Ship`: `specula export`, asset packs with licences, shipping basics, Steam extra, soak tests, M5 follow-ups).
+
+### 2026-12-13 — M6 Part 6 & Part 4/5 review hardening handback (merged into `main` at `5534806e`)
 
 **What changed & why (local branch `m6-part6` branched from `origin/main` at `841b5c05`, final code commit `737a1f45` + final reconciled docs):**
 Part 5 was merged and pushed to `origin/main` at `841b5c05` (resolving `N13`). On top of `841b5c05`, all M6 Part 6 optional game systems ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md), [docs/design/PART6_EXIT.md](docs/design/PART6_EXIT.md)), all Part 4/5 external review findings (`N1`–`N12`, `F8`, `F9`, `F11`–`F15`, Stage Q/P/F/H2 & `§11` closures), all 5 Bucket A Part 5 UX backlog items, and ALL findings from two independent Adversarial Review rounds (Round 1 `H1`–`H4`, `M1`–`M7`, `L1`–`L5` at `66c1ee94`/`2d253346`/`a7373e19`; Round 2 `R2-H1`–`R2-H4`, `R2-M1`–`R2-M4`, `R2-L1`–`R2-L2` at `737a1f45`) are implemented, verified through final `examen gate --all` (`5,387/5,387`) and `examen live` (`74/74` full + `14/14` final affected), and landed cleanly on local branch `m6-part6` (**not yet pushed**; ready for owner merge/push word):
@@ -38,26 +58,7 @@ Part 5 was merged and pushed to `origin/main` at `841b5c05` (resolving `N13`). O
 **Where things stand & next step:**
 Local branch `m6-part6` (final code `737a1f45` + final docs) holds complete, twice-adversarially-audited M6 Part 6 + Part 4/5 review hardening + 5/5 Bucket A UX closures with final `examen gate --all` (`5,387/5,387`, 0 flakes) and `examen live` (`74/74` full + `14/14` final affected) green. Next: merge `m6-part6` into `main` & push on owner approval, then proceed to **M6 Part 7** (*Sepulcra*'s maps 2 and 3).
 
-### 2026-12-13 — M6 Part 5 & Part 4/5 Adversarial Hardening handback (merged & pushed to `origin/main` at `841b5c05`)
-
-**What changed & why (originally local branch `m6-part5`, merged & pushed to `origin/main` at `841b5c05`):**
-All M6 Part 5 asset libraries, motion generators & checks, Part 11b research pack import, and the 4-track Part 4/5 adversarial hardening wave were implemented, independently code- and image-reviewed, verified through `examen gate --all` (`5,260/5,260`) and `examen live` (`74/74`), and pushed to `origin/main` at `841b5c05` (superseded by Part 6 review hardening on `m6-part6` above):
-- **Wave 0 & Part 11b research pack (`2a256a46`, `156f632f`, `8e5968c6`):** bridge & multi-segment IK gait foundation (`specula-anim` + `anim_tools.rs`), plus unpacked Part 11b reference supplements (`B6b-hair-fur-physics-supplement.md`, `B13-female-cross-sections.md`, `C11-quadruped-cross-sections.md` in [docs/research/library/](docs/research/library/README.md)).
-- **Part 5 libraries (`bf66549f`, `bcc4b5ca`, `823fcec7`, `50108151`, `94477bbc`, `c07f7792`, `76b6b074`):** **17 plans, 74 seeded kinds (67 new Part 5 + 7 Part 4/S0), 300 pinned hash rows** (`tests/library.rs` bit-for-bit) across machines (`arm`, `hover`, `tracked`, `walker`, `wheeled`), quadrupeds (`quadruped`, 14 kinds), chains & birds (`chain`, `bird`), arthropods (`arthropod`), winged creatures (`winged`: `bat`, `dragon`, `griffin`, `wyvern`), bipeds/undead/humanoids (`biped`, `skeleton`, 29-bone FACS expressions, H10 Nuckols `human_walk`/`human_run`/`stairs`/`turn`), and environments (`tree` 10 total, `plant` 5, `landform` 5 with terrain shapers, `water` 5 with JONSWAP/Beaufort/Manning physics). Full breakdown in [docs/design/PART5_EXIT.md](docs/design/PART5_EXIT.md).
-- **Part 4/5 adversarial hardening (`fad1c068`, `a2d9f5bd`, `9551acf1`, `8fd17b27`):** closed every finding from the independent Part 4 & Part 5 adversarial audits:
-  - *Body & head:* eliminated post-subdivision snapping via exact 1-ring Catmull-Clark pre-compensation (skin landmarks `<= 1.60 mm`, `homo_head` mean `0.069–0.300 mm`, cornea `1.696 mm`); proved all **23 corpus body measurements across all 4,476 bodies** (zero omissions; removed `0.94`/`1.07` overrides; NHANES relaxed arm ratios `0.938` M / `0.975` F); expanded full A5/A11 ROM bends (knee `135°`, elbow `142°`, hip `125°`, shoulder `170°`, jaw `35°`; `homo_forma` 11 poses `turned=0`, `bend.rs` 50-pose sweep `gvol >= 0.9795`). Updated [docs/design/PART4_EXIT.md](docs/design/PART4_EXIT.md).
-  - *Wolf, fauna & agent tools:* aligned `wolf.plan.json` to Samuels 2013 `C1 §1.13a` (`<= 0.17%` on all 6 limb bones); exposed `"op": "body_plan"` & `"rig": {"body_plan": ...}` to agents; added `check_homo_rig_consistency` (`ErrorCode::InvalidRig`, 13 mismatch cases) and `limits_note` / out-of-bounds `overrides` warnings on `homo_body`/`homo_head`; tightened fauna/env provenance and tests.
-- **Wave 4B cold-agent defect fix (`2975a423`):** added `Clip::off_ground: bool` (set by airborne `flap`/`glide` and aquatic `undulate`, propagated by `chain`; JSON round-trip emits only when `true`) so `check_clip` & `check_state` skip grounded `foot_sliding`/`floating` under `MotionRules::default()` while keeping `ground_penetration`, `joint_limits`, `loop_seam`, `root_drift`, and honoring explicit `[motion.hover]` bands; removed test-harness `rules.hover` masks from `chains_and_birds`, `winged` and `undulate_flap`; deduplicated `formae_list` and added `exemplar_list`/`sprite_bake` to `initialize.instructions`; tidied `water.rs` fact unit labels (`preset:lake`/`preset:murk`, `Bft`).
-
-**What was verified & how:**
-- **Full workspace gate (`examen gate --all` on `2975a423`, `rustc 1.100.0`, RTX 4090 Laptop GPU, exit `0`, 1h14m15s):** `tests` **5,260 passed / 0 failed** (`drivers_not_loaded: 0`); `repeat-1..5` (16 threads) **5/5 exit 0**, **1,557** tests each, **0 flakes**; `slow-workers` (30 ms delay) **1,557/1,557 exit 0**; `speed` **44/44** named speed tests across 12 packages **exit 0** (load factor `1.20×–1.43×`); `clippy` + `clippy-linux` (`-Dwarnings`) **exit 0**; `build-debug` + `build-release` **exit 0**.
-- **Full GPU/desktop live checks (`examen live` on `2975a423`): 74/74 PASS (`exit 0`), 0 failures** — 66/74 passed in Standard Sandbox Mode (`target/lv` + `target/lv-rest`, incl. `form_sheet_check`, `light_window_check`, `search_check`, `sprite_check`), and the remaining 8 sandbox-restricted checks (`anim_check` 53 s, `budget_check` 54 s, `disk_check` 201 s, `m2_exit` 74 s, `model_gallery` 12 s, `text_check` 23 s, `window_check` 25 s, `launcher_check` 85 s / 86 expectations) passed **8/8 exit 0** unsandboxed (`C:/lv/live` + `C:/lv/p5-launch`).
-- **Blind cold-agent proof (`0` source/doc files read; live MCP against `specula.exe`):** `exemplar_list {}` `2,864 B <= 3,072 B` exposing all 17 plans & 74 kinds; `exemplar_get` `1,388–2,519 B <= 3,072 B`; 8/8 families (`grey_wolf`, `dragon`, `spider`, `villager`, `excavator`, `date_palm`, `sand_dune`, `storm_ocean`) built & checked (`footfalls`/`stride` active on every gait clip; `dragon [fly, glide, walk]` 13/13 PASS on `2975a423` under default rules); 5/5 RGBA 8-dir `sprite_bake` sheets + sunlit 8-family Vulkan showcase independently approved cold by `sight-skeptic`.
-
-**What was NOT verified, named limits & non-blocking backlog (resolved on `m6-part6`):**
-- Merged and pushed to `origin/main` at `841b5c05`; all 5 Bucket A cold-agent UX backlog items and all external review findings (`N1`–`N13`, `F8`, `F9`, `F11`–`F15`, `§11` closures) were subsequently closed on `m6-part6` (see top section above).
-
-*(The superseded 2026-12-11 paused-lane state and 2026-12-12 Part 4 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-13.)*
+*(The superseded 2026-12-13 Part 5 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-14; the 2026-12-11 paused-lane state and 2026-12-12 Part 4 handback were rotated there on 2026-12-13.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -135,7 +136,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `Clip::off_ground`, C2 non-cursorial/elephant stride laws, Witton `223.7 N/m²` winged ceiling, derived
   Beaufort & `preset:open_sea`, `meadow_grass <= 6` tris + E3 blades, `§11.1`/`§11.2`/`§11.4`/`§11.6`
   closures, and all 5 Bucket A cold-agent UX upgrades closed.
-- **Part 6, game systems (the rest): done 2026-12-13 on local `m6-part6`**
+- **Part 6, game systems (the rest): merged into `main` at `5534806e`**
   ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md), [docs/design/PART6_EXIT.md](docs/design/PART6_EXIT.md)):
   `specula-fabula` (storyline trees + 4,096-state behavioral solver, 1-hop rational spillover reputation,
   overflow-checked RPG progression & derived-stat AST, BCP 47 voice packs, `StoryLookup`), `specula-audio`
@@ -145,6 +146,14 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   babble), `specula-ludus` + `shell.rs` Caption Bar/toggle & Voice/Music Directors, and optional
   `specula-sdk`-only modules `games/{fama,gradus,fabula}` + additive `colloquium`/`quaestio` seams +
   7-module multi-ending RPG proof (47 workspace crates total).
+- **Part 7, Sepulcra's maps 2 and 3: done 2026-12-14 on local `m6-part7`**
+  ([docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md), [docs/design/PART7_EXIT.md](docs/design/PART7_EXIT.md)):
+  6-face cube (`Face::Bottom`, rim links, `-84°..+86°` orbit + slab AABB clamp, 6-face `Faces` HUD &
+  occluded screen-edge threat arrows), `BiomeTheme`/`MapCatalog`, closed 2026-11-24 elemental rulings
+  (`3.0 m` `Tumidus`; `roots_burn` + `Sylva` `ward_roots` & Save v4), 1,000-seed sweeps (Map 2 `91.2%`;
+  Map 3 `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (`85` studio assets,
+  `14` rigged GLBs), active Effectus Flash Governor, 8 elemental SFX + 3 calibrated `music_set` packs,
+  `campaign.story.json` babble narrator, and full 521-key `en`/`de` localisation.
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its
@@ -187,7 +196,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   at named places, then one mesh; a resize is a change of numbers. The `body` stage is built with a
   person as its first test, and the figure's mends are made there. Noted and not designed: a plan as
   data ("procedurally generated generator"), drawn out of three plans written by hand first.
-- **For M6 (owner's 2026-11-16 direction; Part 6 implemented on `m6-part6`, Parts 7–14 still pending):** a storyline tree, reputation, an RPG set-up, captions,
+- **For M6 (owner's 2026-11-16 direction; Parts 6 & 7 implemented, Parts 8–14 still pending):** a storyline tree, reputation, an RPG set-up, captions,
   quests, music, all optional data; speech only as the project really has it; Sepulcra ships
   with its three maps, and its balance stays risky; remote agents get no native code, window
   input or module source unless a token names them; light is vendor-neutral, never dependent on
@@ -197,8 +206,8 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 
 ## On this machine
 
-- `D:/Coding Projects/Specula`: the main checkout (`origin/main` at `841b5c05`, active local
-  branch `m6-part6` unpushed; earlier Part 4 lanes used `m6-first-hour` / `m6-una`). Claude Code
+- `D:/Coding Projects/Specula`: the main checkout (`main` at `5534806e`, active local
+  branch `m6-part7` unpushed; earlier Part 4 lanes used `m6-first-hour` / `m6-una`). Claude Code
   is opened here, so the agents' definitions and the instruction files it loads are this checkout's.
 - `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
 - Since 2026-12-10: thirteen old `target` folders on C: were removed at the owner's word (C:
@@ -516,26 +525,10 @@ Not decisions of this kind, and also with the owner: the seven items of
 recordings of 2026-11-12 (kept, for the release discussion), an Apple Developer account (theirs to talk
 through with the instance on the Mac), and a Steamworks app ID (later).
 
-Open (2026-11-24), from the elemental stones of Sepulcra (lane `m6-turres`;
-[games/sepulcra/DESIGN.md](games/sepulcra/DESIGN.md), "Elemental stones"):
-
-- **The exploding dead's blast: how far?** 3 m as built (the wall it hits and any other within
-  3 m: in a lane two walls thick both go; a wall across the neighbouring lane does not), or wide
-  enough to reach the next lane's walls (about 4 to 5 m on map 1: the owner's first words were
-  "destroys the walls that's placed other lane"). One number in `enemies.json`; it stays 3 m
-  until answered.
-- **Fire on the roots of nature** (the player's own slow, from wave 5): do the dead catch fire from
-  rooted cells, and do the roots burn? As built: no (a fire there would burn the player's own
-  stone's work).
-
-Both decide numbers for the elemental stones' stage 2 (the stones on the shipped map), whose list
-of work is in DESIGN.md, "Elemental stones": the data and the economy; the balance swept before and
-after with `tests/balance.rs`, `tests/replay.rs` and "Balance so far" moved on purpose; players'
-old saves, recordings and pinned replays refused by content hash (planned: an old save refused by
-name, with a new run offered); `--rules lex` refused for elemental content until the elements are
-ported to Lex; the HUD's placeholder strings, charge meter and gamepad picks for nine stones; the
-flash governor before lightning is shown to a person; the engine's tests that read Sepulcra's
-assets; the grass budget.
+**None open right now.** The two 2026-11-24 elemental Sepulcra items (`Tumidus` blast radius locked
+at `3.0 m`; burning Wave-5 roots + `Sylva` `ward_roots`) were decided 2026-12-13 and recorded in
+[games/sepulcra/DESIGN.md](games/sepulcra/DESIGN.md) ("What the owner decided (2026-12-13, M6 Part 7)")
+and [docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md).
 
 ## Claude's opinions and thoughts
 
