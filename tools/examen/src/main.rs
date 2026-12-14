@@ -32,6 +32,8 @@ mod native;
 mod passed;
 mod pin;
 mod run;
+mod ship;
+mod soak;
 mod testlog;
 
 const HELP: &str = "\
@@ -82,6 +84,18 @@ examen: the repository's own tooling
       Reads a specula.crash.v1 crash report (or the newest crash in a directory), validates its
       schema, classifies the probable subsystem, summarizes heap pressure and the last 10 trace
       events, checks for leaked host paths, and prints structured triage JSON.
+
+  examen soak [--tier short|long] [--ticks 3000] [--minutes 60] [--out DIR] [--port 7780]
+              [--no-build] [--release]
+      Automated stability and leak soak: drives headless Sepulcra across all three campaign maps
+      (with build/upgrade/sell churn, waves, Save v4 deterministic reload checks, and restarts)
+      plus a module-backed project soak, measuring post-warmup heap slope and writing
+      soak-report.json.
+
+  examen release-check [--out DIR] [--port 7790] [--gpu] [--no-build] [--release]
+      Release pre-flight: runs Sepulcra controller-only and 800p Steam Deck checks; with --gpu,
+      also validates perf.example.toml budgets under live Map 2 combat, sustained >= 30 fps
+      pacing, 1280x800 captures, and explicit hardware-adapter honesty in release-check.json.
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -128,6 +142,8 @@ fn main() {
         "leverage" => leverage::main(args),
         "corpus" => corpus::main(args),
         "crash-triage" => crash::main(args),
+        "soak" => soak::main(args),
+        "release-check" => ship::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

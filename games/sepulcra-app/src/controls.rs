@@ -227,6 +227,9 @@ pub struct Controls {
     pub orbit: Orbit,
     input: Input,
     started: Instant,
+    /// Accumulated input time driven by [`Frame::dt_s`] so analog sticks (`orbit`, `cursor_move`)
+    /// advance identically in windowed play, `ui_act` synthetic frames, and deterministic tests.
+    input_now_s: f64,
     /// The gamepad's cursor, in window pixels.
     pad_cursor: Option<(f32, f32)>,
     /// The camera this module last wrote (to notice agents' changes).
@@ -248,6 +251,7 @@ impl Controls {
             orbit: Orbit::default(),
             input: Input::new(map),
             started: Instant::now(),
+            input_now_s: 0.0,
             pad_cursor: None,
             written: None,
             hover: None,
@@ -277,7 +281,20 @@ impl Controls {
         }
         // This clock only measures frame time for input (taps, holds), never the simulation.
         let now = self.started.elapsed().as_secs_f64();
+        self.input_now_s = now;
         self.input.update(now, events, &pads);
+    }
+
+    /// [`Controls::begin`] advancing the input clock by the frame's `dt_s` (bounded to 0.1 s), so
+    /// analog sticks (`orbit`, `cursor_move`) move smoothly in windowed play and deterministically
+    /// in synthetic frames and tests.
+    pub fn begin_dt(&mut self, dt_s: f32, events: &[Event], frame_pads: &[GamepadState]) {
+        let mut pads = [GamepadState::default(); MAX_GAMEPADS];
+        for (slot, p) in pads.iter_mut().zip(frame_pads) {
+            *slot = *p;
+        }
+        self.input_now_s += f64::from(dt_s.clamp(0.0, 0.1));
+        self.input.update(self.input_now_s, events, &pads);
     }
 
     /// [`Controls::begin`] for an agent's synthetic frame (`ui_act`): applied whatever the
@@ -289,7 +306,18 @@ impl Controls {
             *slot = *p;
         }
         let now = self.started.elapsed().as_secs_f64();
+        self.input_now_s = now;
         self.input.update_synthetic(now, events, &pads)
+    }
+
+    /// [`Controls::begin_synthetic`] advancing the input clock by `dt_s`.
+    pub fn begin_synthetic_dt(&mut self, dt_s: f32, events: &[Event], frame_pads: &[GamepadState]) -> bool {
+        let mut pads = [GamepadState::default(); MAX_GAMEPADS];
+        for (slot, p) in pads.iter_mut().zip(frame_pads) {
+            *slot = *p;
+        }
+        self.input_now_s += f64::from(dt_s.clamp(0.0, 0.1));
+        self.input.update_synthetic(self.input_now_s, events, &pads)
     }
 
     /// [`Controls::begin`] with an explicit input clock and pad states (tests, playtests).

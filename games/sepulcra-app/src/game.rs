@@ -1723,16 +1723,16 @@ impl Game for SepulcraGame {
         // state as of now (threat arrows from last frame's camera).
         // The input that skipped a cutscene goes nowhere else (a click doesn't also build).
         if self.cutscene.take_swallow() {
-            self.controls.begin(&[], &[]);
+            self.controls.begin_dt(frame.dt_s, &[], &[]);
         } else if frame.synthetic {
             // An agent's frame: applied whatever the window's focus, and dropped while the
             // player is choosing a key (it could otherwise answer for them, or cancel).
             let carried = !frame.input.is_empty() || frame.pads.iter().any(|p| p.connected && p.buttons != 0);
-            if !self.controls.begin_synthetic(frame.input, frame.pads) && carried {
+            if !self.controls.begin_synthetic_dt(frame.dt_s, frame.input, frame.pads) && carried {
                 self.shell.refused += 1;
             }
         } else {
-            self.controls.begin(frame.input, frame.pads);
+            self.controls.begin_dt(frame.dt_s, frame.input, frame.pads);
         }
         // Whose input this is (the player's, or an agent's synthetic frame), a pad lost, a rebind
         // that ended.
