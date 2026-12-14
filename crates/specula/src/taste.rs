@@ -2159,7 +2159,7 @@ mod tests {
         let evs = found.into_iter().map(|(path, kind, text, stamp)| crate::project::Event::Changed { path, kind, text, stamp }).collect();
         e.project_import_for_test(evs);
 
-        let owner_session = SessionInfo { id: "owner01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        let owner_session = SessionInfo { id: "owner01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into(), auth: Default::default() };
         e.swarm.grants.grant("owner_agent", crate::authority::Authority::Owner).unwrap();
         e.swarm.hello(&owner_session, "owner_agent".into(), "owner".into(), None, std::slice::from_ref(&owner_session)).unwrap();
         let w = Writer::new("owner_agent", Some("owner01"));

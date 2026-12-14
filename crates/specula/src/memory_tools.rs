@@ -756,6 +756,10 @@ mod tests {
                         let _ = reply.send(files);
                         ToolOutput::text("{}")
                     }
+                    Command::Project(ProjectCall::RefreshPlan { reply, .. }) => {
+                        let _ = reply.send(crate::project::RefreshPlan::default());
+                        ToolOutput::text("{}")
+                    }
                     Command::Project(ProjectCall::Snapshot { path, reply, .. }) => {
                         let current = world.files().get(&path).cloned();
                         let kind = path.starts_with("notes/").then_some(FileKind::Note);

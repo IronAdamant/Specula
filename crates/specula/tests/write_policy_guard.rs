@@ -174,6 +174,11 @@ const HATCHES: &[Rule] = &[
         why: "undo goes through the policy (claims and joint rules per step)",
     },
     Rule {
+        pattern: "journal.undo_with_authority(",
+        allowed: &["journal.rs", "write_policy.rs"],
+        why: "authority-stamped undo goes through the policy (claims and joint rules per step)",
+    },
+    Rule {
         pattern: ".rebase(",
         allowed: &["journal.rs", "write_policy.rs"],
         why: "the journal starts over only when Live::replace swaps the world",

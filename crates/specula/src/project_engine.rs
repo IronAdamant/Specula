@@ -4120,7 +4120,7 @@ mod mount_tests {
         let evs = found.into_iter().map(|(path, kind, text, stamp)| Event::Changed { path, kind, text, stamp }).collect();
         e.project_import_as(evs, false);
 
-        let session = specula_protocol::SessionInfo { id: "caller01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        let session = specula_protocol::SessionInfo { id: "caller01".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into(), auth: Default::default() };
         e.swarm.hello(&session, "caller".into(), "builder".into(), None, std::slice::from_ref(&session)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<crate::tools::Request>();
         let tools = std::sync::Arc::new(crate::tools::Tools::new(tx, Vec::new()));

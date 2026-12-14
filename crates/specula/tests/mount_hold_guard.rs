@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The store's accessors and its writers' entry points (matched with whitespace removed).
-const PATTERNS: &[&str] = &[".files()", ".files_revision()", ".put_file(", ".put_file_raw(", "::put_file_raw(", "take_files(", "lend_files(", "adopt_files(", "return_files(", "files_snapshot(", ".undo(", ".project_put(", ".project_put_all(", ".project_remove(", "project_call("];
+const PATTERNS: &[&str] = &[".files()", ".files_revision()", ".put_file(", ".put_file_raw(", "::put_file_raw(", "take_files(", "lend_files(", "adopt_files(", "return_files(", "files_snapshot(", ".undo(", ".undo_with_authority(", ".project_put(", ".project_put_all(", ".project_remove(", "project_call("];
 
 /// How a place meets the store while a mount reads and lands.
 #[allow(dead_code)]
@@ -63,7 +63,7 @@ const PLACES: &[Place] = &[
     Place { file: "effectus.rs", counts: &[(".files()", 3), (".files_revision()", 2)], class: AfterStart("Effects::current (vfx::Library::sync, write_policy::publish_effects) caches by files_revision and re-reads once a mount lands; effects_for (vfx::write_rules) runs only inside write_policy commits, which are held/refused while a mount lands") },
     Place { file: "elementa.rs", counts: &[(".files()", 4)], class: AfterStart("follow_file (2: 1243, 1247): inside a tick, and from the release's step 3, after the import; restore (1: 2010): from finish_load, which an agent's save_read reaches only after the release (it waits at the gate), and a hosted game's Load is finished by poll_saves when its read returns; info_json (1: 2056): elementa_info is a call, which waits at the gate and is held by store_use for later mounts; no module mount writes or displaces elements.json") },
     Place { file: "game.rs", counts: &[(".files()", 1)], class: NotLive("GameWorld::files (deprecated): the files are lent out while the game's calls run, so it is empty; a game reads its assets from disk") },
-    Place { file: "journal.rs", counts: &[(".files()", 1), (".put_file_raw(", 1)], class: Held("undo of a file entry: reached from world_undo and review_decide, both held") },
+    Place { file: "journal.rs", counts: &[(".files()", 1), (".put_file_raw(", 1), (".undo_with_authority(", 1)], class: Held("undo of a file entry: reached from world_undo and review_decide, both held") },
     Place { file: "lex_live.rs", counts: &[(".undo(", 1)], class: NotLive("a live Lex run's own simulation undo, not the journal") },
     Place { file: "lib.rs", counts: &[(".files()", 1), (".files_revision()", 3), (".undo(", 1), ("project_call(", 1)], class: Held("the dispatch: the revision around a call decides its sync; world_undo is held; Command::Project goes to project_call only after store_hold; sync_audio_project mirrors presentation-only audio/story/music-set files into AudioService keyed by files_revision (re-syncing automatically once a mount lands, never reaching world state or tool answers)") },
     Place { file: "logic/tools.rs", counts: &[("project_call(", 3)], class: Held("logic_build's fixes send Command::Project from the caller's thread: held as any project call") },
@@ -75,7 +75,7 @@ const PLACES: &[Place] = &[
     Place { file: "timeline.rs", counts: &[(".files()", 2)], class: Kept("timeline_load: an agent's timeline tools are calls and are held by store_use; a hosted game's requests made while the start reads are kept and served by the release, before tick 1") },
     Place { file: "timeline_tools.rs", counts: &[(".files()", 2)], class: Held("the timeline tools are held") },
     Place { file: "world.rs", counts: &[("adopt_files(", 1), ("files_snapshot(", 1), ("lend_files(", 1), (".put_file_raw(", 2), ("return_files(", 1), ("take_files(", 1)], class: Own("the world's own store: its accessors, apply and rollback of journal entries") },
-    Place { file: "write_policy.rs", counts: &[(".files_revision()", 4), (".undo(", 1), ("adopt_files(", 3), ("files_snapshot(", 1), ("lend_files(", 1), ("::put_file_raw(", 1), ("return_files(", 1), ("take_files(", 1)], class: Own("the write policy: every write to the store goes through it; a replacement hands the store to the next world (read again)") },
+    Place { file: "write_policy.rs", counts: &[(".files_revision()", 4), (".undo_with_authority(", 1), ("adopt_files(", 3), ("files_snapshot(", 1), ("lend_files(", 1), ("::put_file_raw(", 1), ("return_files(", 1), ("take_files(", 1)], class: Own("the write policy: every write to the store goes through it; a replacement hands the store to the next world (read again)") },
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

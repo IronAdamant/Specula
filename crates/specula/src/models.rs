@@ -7426,7 +7426,7 @@ mod tests {
                 cr.fetch_add(1, Ordering::Relaxed);
             }
         });
-        let session = specula_protocol::SessionInfo { id: "caller".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into() };
+        let session = specula_protocol::SessionInfo { id: "caller".into(), client_name: "test".into(), client_version: "1".into(), protocol_version: "1".into(), auth: Default::default() };
         let run_call = |world: &mut World, tool: &'static str, args: Json| -> specula_protocol::ToolOutput {
             let (t, s) = (Arc::clone(&tools), session.clone());
             let caller = std::thread::spawn(move || specula_protocol::ToolHandler::call(&*t, &s, tool, &args));
