@@ -815,7 +815,7 @@ The proto-1.0. Its scope was talked through with the owner on 2026-11-16 (the an
     affected re-run on `f69cc432`, `0` failures).
 - **Part 8 complete — Ship, M5 follow-ups, module build isolation & Part 9 seams (2026-12-14)**
   ([docs/design/SHIP.md](docs/design/SHIP.md),
-  [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md), local branch `m6-part8` through `d3874b3c`):
+  [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md), merged to `main`, code commit `d3874b3c`):
   - **Asset packs & zero-bypass licence gate (`crates/specula-pack`, 19/19 tests):** deterministic
     `.spak` v1 archives (DEFLATE/Stored auto-selection, IEEE CRC-32, Windows CNG SHA-256 seals,
     delta patches with tombstones, NTFS reparse-point refusal), `PackStack` (`Base`/`Patch`/`Mod`/`Loose`)

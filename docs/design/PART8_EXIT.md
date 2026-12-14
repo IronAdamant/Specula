@@ -2,9 +2,9 @@
 
 Verification record for ROADMAP M6 Part 8, "Ship" ([SHIP.md](SHIP.md)), plus the four M5
 performance follow-ups and the folded [ROADMAP.md](../ROADMAP.md) security/isolation items and
-Part 9 seams (`P9-A`..`P9-D`), on local branch `m6-part8` through final code commit `d3874b3c`
-(branched off `main` at `f7083dff`; **not yet merged or pushed**; two independent Adversarial Review
-rounds, full `examen gate` coverage, headless soak, GPU release-check, and live checks verified).
+Part 9 seams (`P9-A`..`P9-D`), developed on `m6-part8` through final code commit `d3874b3c`
+(off `f7083dff`, merged & pushed to `origin/main`; two independent Adversarial Review rounds, full
+`examen gate` coverage, headless soak, GPU release-check, and live checks verified).
 Every number below comes directly from checked builds, test output, and saved reports.
 
 ## A. Asset packs & zero-bypass licence enforcement (`specula-pack`, `64de5dc2`)
@@ -163,5 +163,3 @@ All four open follow-ups from [ROADMAP.md](../ROADMAP.md) are closed:
    `resolution_scale` (internal render-target scaling) are persisted, surfaced on `UserSettings`,
    and logged via trace events rather than dynamically reconfiguring swapchain present mode or
    render-target scale yet; all other 12 shipping settings apply live.
-4. **Branch status:** local branch `m6-part8` (`d3874b3c` + exit docs) is **not merged into `main`
-   and not pushed** pending owner confirmation.

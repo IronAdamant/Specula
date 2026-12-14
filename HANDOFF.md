@@ -14,12 +14,12 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-14: M6 Part 8 — Ship, M5 follow-ups & Part 9 seams complete on local `m6-part8`)
+## Right now (2026-12-14: M6 Part 8 — Ship, M5 follow-ups & Part 9 seams complete on `main`)
 
-### 2026-12-14 — M6 Part 8 handback (local branch `m6-part8`, unpushed)
+### 2026-12-14 — M6 Part 8 handback (merged & pushed to `origin/main`)
 
-**What changed & why (local branch `m6-part8` branched from `main` at `f7083dff`, final code commit `d3874b3c` + exit docs):**
-All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)), all four M5 performance follow-ups, the folded [docs/ROADMAP.md](docs/ROADMAP.md) module-build isolation + Job Objects + note `WriterAuthority` items, four Part-9-accelerating seams (`P9-A`..`P9-D`), and two independent Adversarial Review rounds (`7` Round 1 + `5` Round 2 findings + 1 gate-caught regression) are implemented and verified across **50 zero-dependency workspace crates** (**not yet merged or pushed**; `main` untouched at `f7083dff`):
+**What changed & why (developed on `m6-part8` off `f7083dff`, final code commit `d3874b3c` + exit docs, merged & pushed to `origin/main`):**
+All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)), all four M5 performance follow-ups, the folded [docs/ROADMAP.md](docs/ROADMAP.md) module-build isolation + Job Objects + note `WriterAuthority` items, four Part-9-accelerating seams (`P9-A`..`P9-D`), and two independent Adversarial Review rounds (`7` Round 1 + `5` Round 2 findings + 1 gate-caught regression) are implemented and verified across **50 zero-dependency workspace crates**:
 - **Asset packs & zero-bypass licence gate (`64de5dc2` — `crates/specula-pack`, 19/19 tests):** deterministic `.spak` v1 archives (DEFLATE/Stored, IEEE CRC-32, Windows CNG SHA-256 seals, delta patches + tombstones, NTFS reparse-point refusal), `PackStack` (`Base`/`Patch`/`Mod`/`Loose`) & `AssetSource` VFS (`P9-A`), `specula.licenses.v1` SPDX validator + `LICENSES.txt`, and `games/sepulcra/licenses.json` (181/181 assets, `787,614 B -> 227,186 B`, `-71.2%`).
 - **Stripped runtimes & `specula export` (`480702fb`, `90126d19`, `ea9c40e0`, `0e68df8b`, `d3874b3c`):** feature-gated `specula-logic` (`default = ["build"]`), `specula` (`default = ["agent", "editor"]`, `steam`), `sepulcra-app`, and new `#![forbid(unsafe_code)]` `crates/specula-player`. Release sizes: `sepulcra.exe` `47.27 -> 25.45 MiB` (**`-46.2%`**, `+34.7 KB` w/ Steam); `specula-player.exe` `22.99 MiB` vs `44.77 MiB` full `specula.exe` (**`-48.6%`**, `+34.2 KB` w/ Steam). `specula export` CLI enforces zero-bypass licences, `--check` zero-write dry runs, `--patch-against` delta packs, `--out` overlap refusal, output hygiene, per-user module builds, `release.json` (`specula.release.v1`, `mod_api_version: 1`, `P9-D`), non-link confinement, and strict `release.json` seal verification (unlisted `patch_*.spak` never auto-mounted); `ship_strip` 5/5 PASS unsandboxed with **0 listening TCP ports** verified via OS TCP table.
 - **Optional Steamworks (`9c9db818` — `crates/specula-steam`, 15/15 tests):** zero-dep runtime-loaded `steam_api64.dll` via `Library::open_beside_exe` (zero `raw-dylib`), offline-first `Achievements`, `CloudSaves`, and `SteamInput`, proved against a real compiled mock `cdylib` (`tests/mock_ffi.rs`).
@@ -31,9 +31,8 @@ All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/de
 - **Soak, release-check, guards & live checks:** `examen soak --tier short --ticks 3000 --release` **PASS** (`9,600` ticks in `40.7 s`, `0` leaks); `examen release-check --gpu --release` **PASS** (`0` budget/UI errors); `ship_strip` **5/5** unsandboxed (`0` TCP ports); all 12 guard suites **44/44**; `examen live --only new_project_check,launcher_check` **2/2 PASS**.
 
 **What was NOT verified, named limits & next step:**
-- **Local branch `m6-part8` is NOT merged or pushed** (`main` untouched at `f7083dff`; awaiting owner merge/push word).
 - **Honest limits:** Intel reference iGPU not present on this RTX 4090 laptop (`reference_igpu_verified: false`); `specula-steam` tested against mock `cdylib` rather than a live Steamworks App ID; `vsync` (FIFO) and `resolution_scale` are persisted/surfaced rather than dynamically reconfiguring swapchain/render-target scale yet.
-- **Next:** merge `m6-part8` into `main` & push on owner approval, then proceed to **M6 Part 9** (per-agent tokens & mods/outside extensions, directly on top of `P9-A`..`P9-D`).
+- **Next:** proceed to **M6 Part 9** (per-agent tokens & mods/outside extensions, directly on top of `P9-A`..`P9-D`).
 
 ### 2026-12-14 — M6 Part 7 handback (merged into `main` at `f7083dff`)
 
@@ -151,7 +150,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   Map 3 `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (`85` studio assets,
   `14` rigged GLBs), active Effectus Flash Governor, 8 elemental SFX + 3 calibrated `music_set` packs,
   `campaign.story.json` babble narrator, and full 521-key `en`/`de` localisation.
-- **Part 8, ship + M5 follow-ups + folded security & Part 9 seams: done 2026-12-14 on local `m6-part8`**
+- **Part 8, ship + M5 follow-ups + folded security & Part 9 seams: done 2026-12-14 on `main`**
   ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)):
   **50 zero-dep crates** (`specula-pack` `.spak` v1 + `PackStack`/`AssetSource` + zero-bypass `licenses.json`
   & Sepulcra 181/181 assets `-71.2%`; feature-gated stripped `specula` + `specula-player` `22.99 MiB` +
