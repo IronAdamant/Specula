@@ -73,7 +73,7 @@ const SIMULATION: [&str; 31] = [
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose
 /// simulated parts are checked by review and the replay tests rather than one crate-wide config).
-const NOT_SIMULATION: [&str; 16] = [
+const NOT_SIMULATION: [&str; 17] = [
     "crates/specula-sys",
     "crates/specula-core",
     "crates/specula-gltf",
@@ -93,6 +93,9 @@ const NOT_SIMULATION: [&str; 16] = [
     "tools/examen",
     // A project's notes: read by agents, never by the simulation.
     "crates/specula-memoria",
+    // Asset packs (SPAK v1), layered VFS, OS SHA-256 seals, and licence audits: I/O packaging
+    // outside the simulation tick (still bit-for-bit deterministic in its .spak output).
+    "crates/specula-pack",
 ];
 
 /// Crates with FFI (or other unsafe code, each block with a SAFETY comment): the rest forbid it.
