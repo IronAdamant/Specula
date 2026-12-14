@@ -98,10 +98,11 @@ pub fn evaluate_release(inp: &ReleaseInputs) -> ReleaseVerdict {
     };
     let deck_800p_ok = inp.controller_deck_ok && inp.ui_check_errors == 0 && inp.min_font_px >= MIN_DECK_FONT_PX && pacing_ok;
 
-    let reference_igpu_verified = inp.gpu_ran && inp.adapter_kind.as_deref() == Some("integrated") && perf_budgets_ok;
+    let is_integrated = inp.adapter_kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("integrated"));
+    let reference_igpu_verified = inp.gpu_ran && is_integrated && perf_budgets_ok;
     let hardware_caveat = if !inp.gpu_ran {
         Some("GPU/window checks were skipped (re-run with --gpu); neither discrete nor Intel reference iGPU timing was measured.".to_owned())
-    } else if inp.adapter_kind.as_deref() != Some("integrated") {
+    } else if !is_integrated {
         let name = inp.adapter_name.as_deref().unwrap_or("unknown");
         let kind = inp.adapter_kind.as_deref().unwrap_or("unknown");
         Some(format!("Measured on {kind} GPU ({name}); Intel reference iGPU was not present on this machine — iGPU timing remains unverified."))
@@ -304,7 +305,7 @@ fn run_gpu_preflight(cfg: &ShipConfig) -> Result<(ReleaseInputs, Vec<String>, Js
 
         let perf = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "perf_frame", "{}")?;
         let perf_budget_errors = at(&perf, "errors").and_then(Json::as_array).map_or(0, <[Json]>::len);
-        let pacing_p95_ms = at(&perf, "frame_pacing.p95").and_then(Json::as_f64);
+        let pacing_p95_ms = at(&perf, "frame_pacing.p95_ms").and_then(Json::as_f64);
 
         if let Ok(shot) = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "sight_frame", r#"{"width":1280,"height":800,"include_ui":true}"#) {
             if let Some(p) = save_capture(&shot, &cfg.out.join("sepulcra-800p-hud-map2.png")) {
@@ -320,7 +321,8 @@ fn run_gpu_preflight(cfg: &ShipConfig) -> Result<(ReleaseInputs, Vec<String>, Js
             ui_errors += at(&chk, "errors").and_then(Json::as_u64).unwrap_or(0) as usize;
         }
 
-        // Open pause menu for visual capture.
+        // Open pause menu via gamepad Start for visual capture.
+        let _ = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "ui_act", r#"{"actions":[{"kind":"press","button":"Start"}]}"#);
         let _ = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "play_ui", r#"{"press":"menu_button"}"#);
         if let Ok(shot) = specula_call(&specula_exe, &cfg.out, cfg.port, &settings, "sight_frame", r#"{"width":1280,"height":800,"include_ui":true}"#) {
             if let Some(p) = save_capture(&shot, &cfg.out.join("sepulcra-800p-pause.png")) {
@@ -513,7 +515,7 @@ mod tests {
     fn integrated_gpu_passing_all_checks_marks_igpu_verified() {
         let mut inp = good_discrete();
         inp.adapter_name = Some("Intel Iris Xe".into());
-        inp.adapter_kind = Some("integrated".into());
+        inp.adapter_kind = Some("Integrated".into());
         let v = evaluate_release(&inp);
         assert!(v.pass && v.reference_igpu_verified && v.hardware_caveat.is_none());
     }
