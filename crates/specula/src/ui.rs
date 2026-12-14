@@ -6,7 +6,7 @@
 //! its size with [`specula_platform::client_size_of`]; the window itself never leaves this thread.
 //! Input events are forwarded to the engine thread, which drains them once per frame.
 
-use specula_platform::{Event, RawWindow, Window, WindowDesc};
+use specula_platform::{Event, RawWindow, Window, WindowDesc, WindowMode};
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -17,6 +17,7 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(8);
 
 enum ToUi {
     SetTitle(String),
+    SetWindowMode(WindowMode),
     Close,
 }
 
@@ -80,6 +81,10 @@ impl UiThread {
         let _ = self.to_ui.send(ToUi::SetTitle(title.to_owned()));
     }
 
+    pub fn set_window_mode(&self, mode: WindowMode) {
+        let _ = self.to_ui.send(ToUi::SetWindowMode(mode));
+    }
+
     /// Destroy the window and join its thread. Call after the GPU surface is gone.
     pub fn close(mut self) {
         let _ = self.to_ui.send(ToUi::Close);
@@ -115,6 +120,11 @@ fn pump(window: &mut Window, close_tx: &Sender<()>, events_tx: &Sender<Event>, f
         loop {
             match from_engine.try_recv() {
                 Ok(ToUi::SetTitle(title)) => window.set_title(&title),
+                Ok(ToUi::SetWindowMode(mode)) => {
+                    if let Err(e) = window.set_window_mode(mode) {
+                        specula_core::trace_event!(&crate::trace_sink::ENGINE, Warn, "window.mode_failed", mode = mode.name(), error = e.to_string());
+                    }
+                }
                 Ok(ToUi::Close) | Err(mpsc::TryRecvError::Disconnected) => return,
                 Err(mpsc::TryRecvError::Empty) => break,
             }

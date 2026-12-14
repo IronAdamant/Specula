@@ -29,7 +29,31 @@ pub const MAX_EXTRA: usize = 32;
 /// file: a setting's name has no dot.
 pub const KEPT: &str = "kept.";
 /// What a setting may stand for in the engine (`"is"`).
-pub const MEANINGS: [&str; 4] = ["volume", "ui_scale", "text_size", "captions"];
+pub const MEANINGS: [&str; 13] = [
+    "volume",
+    "music_volume",
+    "sfx_volume",
+    "voice_volume",
+    "window_mode",
+    "resolution_scale",
+    "vsync",
+    "fps_cap",
+    "quality",
+    "ui_scale",
+    "text_size",
+    "captions",
+    "controller_sensitivity",
+];
+
+/// An option word in a `choice` setting: a lowercase letter or digit, then lowercase letters,
+/// digits and `_` (at most `max` characters), so numeric presets (`"75"`, `"100"`, `"60"`) and
+/// named choices (`"windowed"`, `"uncapped"`) both round-trip cleanly.
+fn option_ok(word: &str, max: usize) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && word.len() <= max
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
 
 /// What kind of thing a setting is.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +116,7 @@ impl Setting {
                 let list = json.get("options").and_then(Json::as_array).filter(|o| (2..=MAX_OPTIONS).contains(&o.len())).ok_or_else(|| Problem::new(&here, "bad_options", format!("\"options\" is a list of 2 to {MAX_OPTIONS} words")))?;
                 let mut options: Vec<String> = Vec::new();
                 for (i, o) in list.iter().enumerate() {
-                    let word = o.as_str().filter(|w| name_ok(w, 32)).ok_or_else(|| Problem::new(&format!("{here}[{i}]"), "bad_option", "an option is a word: a lowercase letter, then lowercase letters, digits and _ (its text for the player comes from the string tables)"))?;
+                    let word = o.as_str().filter(|w| option_ok(w, 32)).ok_or_else(|| Problem::new(&format!("{here}[{i}]"), "bad_option", "an option is a word: lowercase letters, digits and _ (its text for the player comes from the string tables)"))?;
                     if options.iter().any(|have| have == word) {
                         return Err(Problem::new(&format!("{here}[{i}]"), "bad_option", format!("\"{word}\" is there twice")));
                     }
@@ -122,12 +146,33 @@ impl Setting {
             None => None,
             Some(m) => {
                 let word = m.as_str().filter(|w| MEANINGS.contains(w)).ok_or_else(|| Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"is\" is one of: {}", MEANINGS.join(", "))))?;
-                if word == "captions" {
-                    if !matches!(kind, SettingKind::Toggle) {
-                        return Err(Problem::new(&format!("{at}.is"), "bad_meaning", "\"captions\" is a toggle: the setting's kind must be \"toggle\""));
+                match word {
+                    "captions" | "vsync" => {
+                        if !matches!(kind, SettingKind::Toggle) {
+                            return Err(Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"{word}\" is a toggle: the setting's kind must be \"toggle\"")));
+                        }
                     }
-                } else if !matches!(kind, SettingKind::Int { .. }) {
-                    return Err(Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"{word}\" is a number: the setting's kind must be \"int\"")));
+                    "window_mode" | "fps_cap" | "quality" => {
+                        if !matches!(kind, SettingKind::Choice { .. }) {
+                            return Err(Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"{word}\" is a choice: the setting's kind must be \"choice\"")));
+                        }
+                    }
+                    "resolution_scale" | "ui_scale" | "text_size" => match &kind {
+                        SettingKind::Int { .. } => {}
+                        SettingKind::Choice { options } if options.iter().all(|o| o.parse::<i64>().is_ok_and(|n| n > 0)) => {}
+                        _ => {
+                            return Err(Problem::new(
+                                &format!("{at}.is"),
+                                "bad_meaning",
+                                format!("\"{word}\" is a percentage: the setting's kind must be \"int\" or a \"choice\" of positive whole-number percentages"),
+                            ));
+                        }
+                    },
+                    _ => {
+                        if !matches!(kind, SettingKind::Int { .. }) {
+                            return Err(Problem::new(&format!("{at}.is"), "bad_meaning", format!("\"{word}\" is a number: the setting's kind must be \"int\"")));
+                        }
+                    }
                 }
                 Some(word.to_owned())
             }
@@ -148,10 +193,116 @@ impl Setting {
         Setting { name: "volume".to_owned(), kind: SettingKind::Int { min: 0, max: 10 }, default: Some(Val::Num(8.0)), is: Some("volume".to_owned()), sim: false }
     }
 
+    pub fn music_volume() -> Setting {
+        Setting { name: "music_volume".to_owned(), kind: SettingKind::Int { min: 0, max: 10 }, default: Some(Val::Num(8.0)), is: Some("music_volume".to_owned()), sim: false }
+    }
+
+    pub fn sfx_volume() -> Setting {
+        Setting { name: "sfx_volume".to_owned(), kind: SettingKind::Int { min: 0, max: 10 }, default: Some(Val::Num(8.0)), is: Some("sfx_volume".to_owned()), sim: false }
+    }
+
+    pub fn voice_volume() -> Setting {
+        Setting { name: "voice_volume".to_owned(), kind: SettingKind::Int { min: 0, max: 10 }, default: Some(Val::Num(8.0)), is: Some("voice_volume".to_owned()), sim: false }
+    }
+
+    pub fn window_mode() -> Setting {
+        Setting {
+            name: "window_mode".to_owned(),
+            kind: SettingKind::Choice { options: ["windowed", "borderless", "fullscreen"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("windowed".to_owned())),
+            is: Some("window_mode".to_owned()),
+            sim: false,
+        }
+    }
+
+    pub fn resolution_scale() -> Setting {
+        Setting {
+            name: "resolution_scale".to_owned(),
+            kind: SettingKind::Choice { options: ["75", "85", "100"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("100".to_owned())),
+            is: Some("resolution_scale".to_owned()),
+            sim: false,
+        }
+    }
+
+    pub fn vsync() -> Setting {
+        Setting { name: "vsync".to_owned(), kind: SettingKind::Toggle, default: Some(Val::Bool(true)), is: Some("vsync".to_owned()), sim: false }
+    }
+
+    pub fn fps_cap() -> Setting {
+        Setting {
+            name: "fps_cap".to_owned(),
+            kind: SettingKind::Choice { options: ["30", "60", "120", "uncapped"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("60".to_owned())),
+            is: Some("fps_cap".to_owned()),
+            sim: false,
+        }
+    }
+
+    pub fn quality() -> Setting {
+        Setting {
+            name: "quality".to_owned(),
+            kind: SettingKind::Choice { options: ["low", "medium", "high"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("medium".to_owned())),
+            is: Some("quality".to_owned()),
+            sim: false,
+        }
+    }
+
     /// Presentation-only captions toggle, defaulting to `default` (`true` unless `game.json` sets
     /// `"captions": false`). Never feeds back into simulation (`sim: false`).
     pub fn captions(default: bool) -> Setting {
         Setting { name: "captions".to_owned(), kind: SettingKind::Toggle, default: Some(Val::Bool(default)), is: Some("captions".to_owned()), sim: false }
+    }
+
+    pub fn ui_scale() -> Setting {
+        Setting {
+            name: "ui_scale".to_owned(),
+            kind: SettingKind::Choice { options: ["80", "90", "100", "115", "130", "150"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("100".to_owned())),
+            is: Some("ui_scale".to_owned()),
+            sim: false,
+        }
+    }
+
+    pub fn text_size() -> Setting {
+        Setting {
+            name: "text_size".to_owned(),
+            kind: SettingKind::Choice { options: ["90", "100", "115", "130", "150"].into_iter().map(str::to_owned).collect() },
+            default: Some(Val::Text("100".to_owned())),
+            is: Some("text_size".to_owned()),
+            sim: false,
+        }
+    }
+
+    pub fn controller_sensitivity() -> Setting {
+        Setting {
+            name: "controller_sensitivity".to_owned(),
+            kind: SettingKind::Int { min: 1, max: 10 },
+            default: Some(Val::Num(5.0)),
+            is: Some("controller_sensitivity".to_owned()),
+            sim: false,
+        }
+    }
+
+    /// All 14 built-in presentation-only shipping settings (zero simulation impact: `sim: false`).
+    pub fn shipping_defaults(captions_default: bool) -> Vec<Setting> {
+        vec![
+            Setting::language(),
+            Setting::volume(),
+            Setting::music_volume(),
+            Setting::sfx_volume(),
+            Setting::voice_volume(),
+            Setting::window_mode(),
+            Setting::resolution_scale(),
+            Setting::vsync(),
+            Setting::fps_cap(),
+            Setting::quality(),
+            Setting::captions(captions_default),
+            Setting::ui_scale(),
+            Setting::text_size(),
+            Setting::controller_sensitivity(),
+        ]
     }
 }
 
@@ -278,13 +429,20 @@ impl Settings {
         s
     }
 
-    /// Settings for a game file: everything [`Settings::new`] makes, plus the presentation-only
-    /// `captions` toggle (defaulting to [`crate::GameFile::captions`]) when the game file does not
-    /// declare its own setting with name `"captions"` or `"is": "captions"`.
+    /// Settings for a game file: every setting declared in `game.json`, plus any of the 14
+    /// presentation-only shipping defaults (`language`, `volume`, `music_volume`, `sfx_volume`,
+    /// `voice_volume`, `window_mode`, `resolution_scale`, `vsync`, `fps_cap`, `quality`,
+    /// `captions`, `ui_scale`, `text_size`, `controller_sensitivity`) not already declared by name
+    /// or `"is"` meaning. All built-in shipping settings have `sim: false`.
     pub fn for_game(game: &crate::game::GameFile, locales: &[String]) -> Settings {
         let mut declared = game.settings.clone();
-        if !declared.iter().any(|d| d.is.as_deref() == Some("captions")) && !declared.iter().any(|d| d.name == "captions") {
-            declared.push(Setting::captions(game.captions));
+        for setting in Setting::shipping_defaults(game.captions) {
+            let has_kind = setting.kind == SettingKind::Locale && declared.iter().any(|d| d.kind == SettingKind::Locale);
+            let has_meaning = setting.is.is_some() && declared.iter().any(|d| d.is == setting.is);
+            let has_name = declared.iter().any(|d| d.name == setting.name);
+            if !has_kind && !has_meaning && !has_name {
+                declared.push(setting);
+            }
         }
         Settings::new(&declared, locales)
     }
@@ -324,12 +482,42 @@ impl Settings {
         }
     }
 
-    /// The value of the setting that stands for `meaning` (`"volume"`), as a fraction of its
-    /// range, 0 to 1.
+    /// The value of the setting that stands for `meaning` (`"volume"`, `"music_volume"`, ...), as
+    /// a fraction of its range, 0 to 1.
     pub fn fraction(&self, meaning: &str) -> Option<f64> {
         let def = self.defs.iter().find(|d| d.is.as_deref() == Some(meaning))?;
         match (&def.kind, self.values.get(&def.name)) {
             (SettingKind::Int { min, max }, Some(Val::Num(n))) => Some((n - *min as f64) / (*max - *min) as f64),
+            _ => None,
+        }
+    }
+
+    /// The integer value of the setting that stands for `meaning` (e.g. `"controller_sensitivity"`).
+    pub fn int(&self, meaning: &str) -> Option<i64> {
+        let def = self.defs.iter().find(|d| d.is.as_deref() == Some(meaning))?;
+        match self.values.get(&def.name)? {
+            Val::Num(n) => Some(*n as i64),
+            _ => None,
+        }
+    }
+
+    /// The chosen word of the `choice` setting that stands for `meaning` (`"window_mode"`,
+    /// `"fps_cap"`, `"quality"`).
+    pub fn choice(&self, meaning: &str) -> Option<&str> {
+        let def = self.defs.iter().find(|d| d.is.as_deref() == Some(meaning))?;
+        match self.values.get(&def.name)? {
+            Val::Text(t) => Some(t.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The whole-number percentage of a percentage setting (`"resolution_scale"`, `"ui_scale"`,
+    /// `"text_size"`), whether declared as `int` or as a `choice` of percentage strings.
+    pub fn percent(&self, meaning: &str) -> Option<i64> {
+        let def = self.defs.iter().find(|d| d.is.as_deref() == Some(meaning))?;
+        match self.values.get(&def.name)? {
+            Val::Num(n) => Some(*n as i64),
+            Val::Text(t) => t.parse::<i64>().ok(),
             _ => None,
         }
     }
@@ -634,5 +822,98 @@ mod tests {
         let s_custom = Settings::for_game(&custom_game, &["en".to_owned()]);
         assert_eq!(s_custom.defs().iter().filter(|d| d.is.as_deref() == Some("captions")).count(), 1);
         assert_eq!(s_custom.flag("captions"), Some(false));
+    }
+
+    #[test]
+    fn all_fourteen_shipping_settings_default_cycle_step_and_round_trip() {
+        let game = crate::GameFile::parse(r#"{"format": "specula.game.v1"}"#).unwrap();
+        let mut s = Settings::for_game(&game, &["en".to_owned(), "fr".to_owned()]);
+        let expected = [
+            "language",
+            "volume",
+            "music_volume",
+            "sfx_volume",
+            "voice_volume",
+            "window_mode",
+            "resolution_scale",
+            "vsync",
+            "fps_cap",
+            "quality",
+            "captions",
+            "ui_scale",
+            "text_size",
+            "controller_sensitivity",
+        ];
+        assert_eq!(s.defs().len(), 14);
+        for name in expected {
+            let def = s.def(name).unwrap_or_else(|| panic!("missing built-in shipping setting '{name}'"));
+            assert!(!def.sim, "shipping setting '{name}' must never feed back into simulation");
+        }
+        assert!(s.sim_values().is_empty(), "none of the built-in shipping settings are sim");
+
+        // Verify defaults.
+        assert_eq!(s.locale(), "en");
+        assert_eq!(s.fraction("volume"), Some(0.8));
+        assert_eq!(s.fraction("music_volume"), Some(0.8));
+        assert_eq!(s.fraction("sfx_volume"), Some(0.8));
+        assert_eq!(s.fraction("voice_volume"), Some(0.8));
+        assert_eq!(s.choice("window_mode"), Some("windowed"));
+        assert_eq!(s.percent("resolution_scale"), Some(100));
+        assert_eq!(s.flag("vsync"), Some(true));
+        assert_eq!(s.choice("fps_cap"), Some("60"));
+        assert_eq!(s.choice("quality"), Some("medium"));
+        assert_eq!(s.flag("captions"), Some(true));
+        assert_eq!(s.percent("ui_scale"), Some(100));
+        assert_eq!(s.percent("text_size"), Some(100));
+        assert_eq!(s.int("controller_sensitivity"), Some(5));
+
+        // Step / cycle every setting and verify persistence round-trip.
+        let mut kept = Kept::default();
+        for name in expected {
+            assert_eq!(s.cycle(name), Ok(true), "cycling {name} should change its value");
+            let val = s.get(name).unwrap().clone();
+            kept.set(name, &val);
+        }
+        assert_eq!(s.locale(), "fr");
+        assert_eq!(s.fraction("volume"), Some(0.9));
+        assert_eq!(s.choice("window_mode"), Some("borderless"));
+        assert_eq!(s.percent("resolution_scale"), Some(75));
+        assert_eq!(s.flag("vsync"), Some(false));
+        assert_eq!(s.choice("fps_cap"), Some("120"));
+        assert_eq!(s.choice("quality"), Some("high"));
+        assert_eq!(s.flag("captions"), Some(false));
+        assert_eq!(s.percent("ui_scale"), Some(115));
+        assert_eq!(s.percent("text_size"), Some(115));
+        assert_eq!(s.int("controller_sensitivity"), Some(6));
+
+        // Step down works cleanly too.
+        assert_eq!(s.step("controller_sensitivity", false), Ok(true));
+        assert_eq!(s.int("controller_sensitivity"), Some(5));
+        kept.set("controller_sensitivity", s.get("controller_sensitivity").unwrap());
+
+        // Round-trip through both Settings::to_text and Kept::to_text.
+        let full_text = s.to_text();
+        let mut restored = Settings::for_game(&game, &["en".to_owned(), "fr".to_owned()]);
+        assert_eq!(restored.read_text(&full_text), Vec::<String>::new());
+        assert_eq!(restored, s);
+
+        let kept_text = kept.to_text();
+        let mut from_kept = Settings::for_game(&game, &["en".to_owned(), "fr".to_owned()]);
+        assert_eq!(from_kept.read_text(&kept_text), Vec::<String>::new());
+        assert_eq!(from_kept, s);
+    }
+
+    #[test]
+    fn new_meanings_validate_their_kinds_and_numeric_choices() {
+        assert!(def(r#"{"name": "wm", "kind": "choice", "options": ["windowed", "borderless"], "is": "window_mode"}"#).is_ok());
+        assert!(def(r#"{"name": "fps", "kind": "choice", "options": ["30", "60", "uncapped"], "default": "60", "is": "fps_cap"}"#).is_ok());
+        assert!(def(r#"{"name": "res", "kind": "choice", "options": ["75", "100"], "default": "100", "is": "resolution_scale"}"#).is_ok());
+        assert!(def(r#"{"name": "res_i", "kind": "int", "min": 50, "max": 100, "default": 100, "is": "resolution_scale"}"#).is_ok());
+        assert!(def(r#"{"name": "vs", "kind": "toggle", "default": true, "is": "vsync"}"#).is_ok());
+        assert!(def(r#"{"name": "sens", "kind": "int", "min": 1, "max": 10, "default": 5, "is": "controller_sensitivity"}"#).is_ok());
+        assert_eq!(def(r#"{"name": "wm", "kind": "toggle", "is": "window_mode"}"#).unwrap_err().code, "bad_meaning");
+        assert_eq!(def(r#"{"name": "vs", "kind": "int", "min": 0, "max": 1, "is": "vsync"}"#).unwrap_err().code, "bad_meaning");
+        assert_eq!(def(r#"{"name": "res", "kind": "choice", "options": ["low", "high"], "is": "resolution_scale"}"#).unwrap_err().code, "bad_meaning");
+        assert_eq!(def(r#"{"name": "mv", "kind": "toggle", "is": "music_volume"}"#).unwrap_err().code, "bad_meaning");
     }
 }

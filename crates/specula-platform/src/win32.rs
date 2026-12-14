@@ -18,7 +18,7 @@ use specula_sys::kernel32::{GetLastError, GetModuleHandleW};
 use specula_sys::wide;
 
 use crate::decode::{self, Utf16Assembler};
-use crate::{Event, MouseButton, PlatformError, PointerKind, RawWindow, WindowDesc};
+use crate::{Event, MouseButton, PlatformError, PointerKind, RawWindow, WindowDesc, WindowMode, WindowRect};
 
 type Hwnd = *mut c_void;
 type Handle = *mut c_void;
@@ -130,6 +130,7 @@ extern "system" {
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
@@ -225,9 +226,14 @@ const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
 const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 const CW_USEDEFAULT: i32 = 0x8000_0000_u32 as i32;
 
+const GWL_STYLE: i32 = -16;
+const GWL_EXSTYLE: i32 = -20;
 const GWLP_USERDATA: i32 = -21;
 const PM_REMOVE: u32 = 0x0001;
 const SW_HIDE: i32 = 0;
@@ -237,6 +243,10 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
+const HWND_TOPMOST: Hwnd = (-1isize) as Hwnd;
+const HWND_NOTOPMOST: Hwnd = (-2isize) as Hwnd;
 const SIZE_MINIMIZED: usize = 1;
 const SC_KEYMENU: usize = 0xF100;
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
@@ -371,6 +381,32 @@ fn styles(resizable: bool) -> (u32, u32) {
     (style, WS_EX_APPWINDOW)
 }
 
+/// Computes the Win32 `GWL_STYLE` for `mode`, preserving `WS_VISIBLE` from `current`.
+fn style_for_mode(current: u32, resizable: bool, saved_style: Option<u32>, mode: WindowMode) -> u32 {
+    let visible = current & WS_VISIBLE;
+    match mode {
+        WindowMode::Windowed => (saved_style.unwrap_or_else(|| styles(resizable).0) & !WS_VISIBLE) | visible,
+        WindowMode::Borderless | WindowMode::Fullscreen => WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | visible,
+    }
+}
+
+/// Computes the Win32 `GWL_EXSTYLE` for `mode`.
+fn ex_style_for_mode(current: u32, saved_ex: Option<u32>, mode: WindowMode) -> u32 {
+    match mode {
+        WindowMode::Windowed => (saved_ex.unwrap_or(current) & !WS_EX_TOPMOST) | WS_EX_APPWINDOW,
+        WindowMode::Borderless => (current & !WS_EX_TOPMOST) | WS_EX_APPWINDOW,
+        WindowMode::Fullscreen => current | WS_EX_APPWINDOW | WS_EX_TOPMOST,
+    }
+}
+
+/// Saved outer rectangle and styles from before leaving [`WindowMode::Windowed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavedWindowed {
+    rect: WindowRect,
+    style: u32,
+    ex_style: u32,
+}
+
 /// Outer window size whose client area is `width×height` at `dpi`.
 fn outer_size(width: u32, height: u32, style: u32, ex_style: u32, dpi: u32) -> Result<(i32, i32), PlatformError> {
     let mut rect = Rect { left: 0, top: 0, right: width as i32, bottom: height as i32 };
@@ -386,6 +422,9 @@ pub(crate) struct Window {
     hinstance: Handle,
     /// From `Box::into_raw`; freed in `Drop` after the HWND is destroyed.
     state: *mut State,
+    resizable: bool,
+    mode: WindowMode,
+    saved_windowed: Option<SavedWindowed>,
 }
 
 impl Window {
@@ -441,7 +480,14 @@ impl Window {
             drop(unsafe { Box::from_raw(state) });
             return Err(err);
         }
-        let mut window = Window { hwnd, hinstance, state };
+        let mut window = Window {
+            hwnd,
+            hinstance,
+            state,
+            resizable: desc.resizable,
+            mode: WindowMode::Windowed,
+            saved_windowed: None,
+        };
 
         // The window may have landed on a monitor whose DPI differs from the system DPI (or the
         // frame may differ from the estimate): fix the outer size so the client area is exact.
@@ -495,6 +541,94 @@ impl Window {
         let title = wide(title);
         // SAFETY: `hwnd` is live; `title` is NUL-terminated and outlives the call.
         unsafe { SetWindowTextW(self.hwnd, title.as_ptr()) };
+    }
+
+    pub(crate) fn window_mode(&self) -> WindowMode {
+        self.mode
+    }
+
+    pub(crate) fn set_window_mode(&mut self, mode: WindowMode) -> Result<(), PlatformError> {
+        if self.mode == mode {
+            return Ok(());
+        }
+        // SAFETY: `hwnd` is a live window owned by this thread (`Window` is !Send).
+        let current_style = unsafe { GetWindowLongPtrW(self.hwnd, GWL_STYLE) } as u32;
+        // SAFETY: as above.
+        let current_ex = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) } as u32;
+
+        if self.mode == WindowMode::Windowed {
+            let mut raw = Rect::default();
+            // SAFETY: `hwnd` is live and `raw` is a writable RECT.
+            if unsafe { GetWindowRect(self.hwnd, &mut raw) } != 0 {
+                self.saved_windowed = Some(SavedWindowed {
+                    rect: WindowRect::from_bounds(raw.left, raw.top, raw.right, raw.bottom),
+                    style: current_style,
+                    ex_style: current_ex,
+                });
+            }
+        }
+
+        // SAFETY: MonitorFromWindow accepts any handle with MONITOR_DEFAULTTONEAREST.
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MonitorInfoExW {
+            cb_size: std::mem::size_of::<MonitorInfoExW>() as u32,
+            rc_monitor: Rect::default(),
+            rc_work: Rect::default(),
+            flags: 0,
+            device: [0; 32],
+        };
+        // SAFETY: `info` is a writable MONITORINFOEXW with cbSize set.
+        if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return Err(last_error("GetMonitorInfoW"));
+        }
+
+        let (target, after, new_style, new_ex) = match mode {
+            WindowMode::Borderless | WindowMode::Fullscreen => {
+                let r = info.rc_monitor;
+                let rect = WindowRect::from_bounds(r.left, r.top, r.right, r.bottom);
+                let after = if mode == WindowMode::Fullscreen { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                (
+                    Some(rect),
+                    after,
+                    style_for_mode(current_style, self.resizable, None, mode),
+                    ex_style_for_mode(current_ex, None, mode),
+                )
+            }
+            WindowMode::Windowed => {
+                let saved = self.saved_windowed;
+                let w = info.rc_work;
+                let rect = saved.map(|s| s.rect.restore_to_work_area(w.left, w.top, w.right, w.bottom));
+                (
+                    rect,
+                    HWND_NOTOPMOST,
+                    style_for_mode(current_style, self.resizable, saved.map(|s| s.style), mode),
+                    ex_style_for_mode(current_ex, saved.map(|s| s.ex_style), mode),
+                )
+            }
+        };
+
+        // SAFETY: `hwnd` is live and owned by this thread; style flags are valid Win32 constants.
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, new_style as isize);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, new_ex as isize);
+        }
+        let mut flags = SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
+        let (x, y, w, h) = match target {
+            Some(r) => (r.x, r.y, r.width, r.height),
+            None => {
+                flags |= SWP_NOMOVE | SWP_NOSIZE;
+                (0, 0, 0, 0)
+            }
+        };
+        // SAFETY: `hwnd` is live and owned by this thread; `after` is a valid HWND pseudo-handle.
+        if unsafe { SetWindowPos(self.hwnd, after, x, y, w, h, flags) } == 0 {
+            return Err(last_error("SetWindowPos"));
+        }
+        if mode == WindowMode::Windowed {
+            self.saved_windowed = None;
+        }
+        self.mode = mode;
+        Ok(())
     }
 
     pub(crate) fn set_ime_position(&mut self, x: i32, y: i32, height: i32) {
@@ -1181,5 +1315,64 @@ mod tests {
         // Alt+Space and other system commands (SC_CLOSE from Alt+F4) go to DefWindowProc.
         assert_eq!(handle(state, hwnd, WM_SYSCOMMAND, SC_KEYMENU, isize::from(b' ')), None);
         assert_eq!(handle(state, hwnd, WM_SYSCOMMAND, 0xF060, 0), None);
+    }
+
+    #[test]
+    fn style_math_strips_frame_in_borderless_and_restores_it_windowed() {
+        let base = styles(true).0 | WS_VISIBLE;
+        let borderless = style_for_mode(base, true, None, WindowMode::Borderless);
+        assert_ne!(borderless & WS_POPUP, 0);
+        assert_ne!(borderless & WS_VISIBLE, 0);
+        assert_eq!(borderless & WS_CAPTION, 0);
+        assert_eq!(borderless & WS_THICKFRAME, 0);
+        let restored = style_for_mode(borderless & !WS_VISIBLE, true, Some(base), WindowMode::Windowed);
+        assert_eq!(restored & WS_VISIBLE, 0, "preserves current visibility");
+        assert_ne!(restored & WS_CAPTION, 0, "restores caption");
+        assert_ne!(restored & WS_THICKFRAME, 0, "restores resize border");
+        // Ex-style topmost bit is set only for Fullscreen and cleared on Borderless / Windowed.
+        let fs_ex = ex_style_for_mode(WS_EX_APPWINDOW, None, WindowMode::Fullscreen);
+        assert_ne!(fs_ex & WS_EX_TOPMOST, 0);
+        assert_eq!(ex_style_for_mode(fs_ex, None, WindowMode::Borderless) & WS_EX_TOPMOST, 0);
+        assert_eq!(ex_style_for_mode(fs_ex, Some(WS_EX_APPWINDOW), WindowMode::Windowed) & WS_EX_TOPMOST, 0);
+    }
+
+    #[test]
+    fn window_mode_switches_live_and_restores_windowed_rect() {
+        let Some(mut window) = try_window(&hidden(640, 360)) else { return };
+        let _ = window.poll_events();
+        assert_eq!(window.window_mode(), WindowMode::Windowed);
+        let before_client = window.client_size();
+        assert_eq!(before_client, (640, 360));
+
+        // Windowed -> Borderless: drops caption, grows to monitor bounds, saves windowed rect.
+        window.set_window_mode(WindowMode::Borderless).expect("borderless");
+        assert_eq!(window.window_mode(), WindowMode::Borderless);
+        // SAFETY: query style on live window handle.
+        let style_borderless = unsafe { GetWindowLongPtrW(window.raw().hwnd, GWL_STYLE) } as u32;
+        assert_eq!(style_borderless & WS_CAPTION, 0, "borderless has no caption");
+        assert_ne!(style_borderless & WS_POPUP, 0, "borderless uses WS_POPUP");
+        assert!(window.inner.saved_windowed.is_some(), "saved windowed rect");
+        let saved_before_fs = window.inner.saved_windowed;
+
+        // Borderless -> Fullscreen: keeps the original windowed rect saved, sets topmost.
+        window.set_window_mode(WindowMode::Fullscreen).expect("fullscreen");
+        assert_eq!(window.window_mode(), WindowMode::Fullscreen);
+        assert_eq!(window.inner.saved_windowed, saved_before_fs, "fullscreen does not overwrite saved windowed rect");
+        // SAFETY: query ex-style on live window handle.
+        let ex_fs = unsafe { GetWindowLongPtrW(window.raw().hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex_fs & WS_EX_TOPMOST, 0, "fullscreen sets WS_EX_TOPMOST");
+
+        // Fullscreen -> Windowed: restores frame, clears topmost, restores original client size.
+        window.set_window_mode(WindowMode::Windowed).expect("windowed");
+        assert_eq!(window.window_mode(), WindowMode::Windowed);
+        assert!(window.inner.saved_windowed.is_none());
+        // SAFETY: query style and ex-style on live window handle.
+        let (style_win, ex_win) = unsafe { (GetWindowLongPtrW(window.raw().hwnd, GWL_STYLE) as u32, GetWindowLongPtrW(window.raw().hwnd, GWL_EXSTYLE) as u32) };
+        assert_ne!(style_win & WS_CAPTION, 0, "caption restored");
+        assert_eq!(ex_win & WS_EX_TOPMOST, 0, "topmost cleared");
+        assert_eq!(window.client_size(), before_client, "windowed client size restored");
+        // Hidden window stays hidden throughout.
+        // SAFETY: query visibility on live window handle.
+        assert_eq!(unsafe { IsWindowVisible(window.raw().hwnd) }, 0);
     }
 }

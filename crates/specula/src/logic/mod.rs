@@ -413,6 +413,9 @@ pub struct LogicHost {
     /// Pads an agent's `ui_act` frames hold instead of the polled ones (see
     /// [`LogicHost::set_pad_override`]).
     pad_override: Option<Vec<specula_platform::gamepad::GamepadState>>,
+    /// Multiplier for live human gamepad analog sticks (presentation/accessibility setting;
+    /// never touches deterministic holds or replays).
+    controller_sensitivity: f32,
     /// Hook calls staged by a caller that may still refuse them (a live Lex command): what to
     /// undo if it does. See [`LogicHost::stage`].
     staged: Option<Staged>,
@@ -469,6 +472,7 @@ impl Default for LogicHost {
             mover: Box::new(Kinematic),
             pads: None,
             pad_override: None,
+            controller_sensitivity: 1.0,
             staged: None,
             params: BTreeMap::new(),
             hash_scratch: Vec::new(),
@@ -479,6 +483,31 @@ impl Default for LogicHost {
             acts: Vec::new(),
             elementa: None,
             proposals: proposals::Proposals::default(),
+        }
+    }
+}
+
+/// Scales live human gamepad analog sticks by `scale` (`0.2..=2.0`), clamping each stick
+/// vector to the unit circle. Used for live window input only; never affects deterministic holds.
+pub(crate) fn scale_gamepad_sticks(pads: &mut [specula_platform::gamepad::GamepadState], scale: f32) {
+    if !scale.is_finite() || (scale - 1.0).abs() <= 1e-4 {
+        return;
+    }
+    let scale = scale.clamp(0.2, 2.0);
+    let scale_stick = |s: [f32; 2]| -> [f32; 2] {
+        let x = s[0] * scale;
+        let y = s[1] * scale;
+        let mag = (x * x + y * y).sqrt();
+        if mag > 1.0 {
+            [x / mag, y / mag]
+        } else {
+            [x, y]
+        }
+    };
+    for pad in pads {
+        if pad.connected {
+            pad.left_stick = scale_stick(pad.left_stick);
+            pad.right_stick = scale_stick(pad.right_stick);
         }
     }
 }
@@ -1040,6 +1069,16 @@ impl LogicHost {
         .with("module", name)
     }
 
+    /// Scales live human gamepad analog sticks (`0.2..=2.0`, default `1.0`).
+    pub fn set_controller_sensitivity(&mut self, scale: f32) {
+        self.controller_sensitivity = if scale.is_finite() { scale.clamp(0.2, 2.0) } else { 1.0 };
+    }
+
+    /// Current live gamepad analog stick sensitivity multiplier.
+    pub fn controller_sensitivity(&self) -> f32 {
+        self.controller_sensitivity
+    }
+
     /// One window frame's input, for every module's actions (gamepads polled here). `held`: the
     /// game's clock is held (its title, a pause, a run that ended), and nothing pressed now acts
     /// in the game ([`ModuleInput::feed_held`]).
@@ -1048,12 +1087,21 @@ impl LogicHost {
             return;
         }
         let pads = self.pads.get_or_insert_with(|| specula_platform::gamepad::Gamepads::new().ok());
-        let states: &[specula_platform::gamepad::GamepadState] = match pads {
+        let raw_states: &[specula_platform::gamepad::GamepadState] = match pads {
             Some(p) => {
                 p.poll();
                 p.states()
             }
             None => &[],
+        };
+        let mut scaled = [specula_platform::gamepad::GamepadState::default(); specula_platform::MAX_GAMEPADS];
+        let states: &[specula_platform::gamepad::GamepadState] = if (self.controller_sensitivity - 1.0).abs() > 1e-4 && !raw_states.is_empty() {
+            let n = raw_states.len().min(scaled.len());
+            scaled[..n].copy_from_slice(&raw_states[..n]);
+            scale_gamepad_sticks(&mut scaled[..n], self.controller_sensitivity);
+            &scaled[..n]
+        } else {
+            raw_states
         };
         for slot in self.slots.values_mut() {
             if held {

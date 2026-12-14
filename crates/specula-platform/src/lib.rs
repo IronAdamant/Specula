@@ -24,6 +24,82 @@ pub use gamepad::{DeadZones, GamepadButton, GamepadEvent, GamepadState, Gamepads
 #[cfg(windows)]
 use win32 as imp;
 
+/// How a native window is presented on its display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowMode {
+    /// Standard captioned, framed desktop window.
+    #[default]
+    Windowed,
+    /// Borderless window covering the current monitor's full bounds without exclusive Z-order lock.
+    Borderless,
+    /// Full-monitor borderless presentation promoted to topmost (DirectFlip on Win10/11).
+    Fullscreen,
+}
+
+impl WindowMode {
+    pub const ALL: [WindowMode; 3] = [WindowMode::Windowed, WindowMode::Borderless, WindowMode::Fullscreen];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WindowMode::Windowed => "windowed",
+            WindowMode::Borderless => "borderless",
+            WindowMode::Fullscreen => "fullscreen",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<WindowMode> {
+        match s {
+            "windowed" => Some(WindowMode::Windowed),
+            "borderless" => Some(WindowMode::Borderless),
+            "fullscreen" => Some(WindowMode::Fullscreen),
+            _ => None,
+        }
+    }
+}
+
+/// Platform-independent outer window rectangle in desktop virtual pixels (origin top-left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl WindowRect {
+    /// Builds a positive-sized rectangle from `(left, top, right, bottom)` bounds.
+    pub(crate) fn from_bounds(left: i32, top: i32, right: i32, bottom: i32) -> WindowRect {
+        WindowRect {
+            x: left,
+            y: top,
+            width: (right.saturating_sub(left)).max(1),
+            height: (bottom.saturating_sub(top)).max(1),
+        }
+    }
+
+    /// Clamps a saved windowed rectangle into `work` (the monitor's work area) so restoring after
+    /// monitor or resolution changes never strands the window off-screen.
+    pub(crate) fn restore_to_work_area(self, work_left: i32, work_top: i32, work_right: i32, work_bottom: i32) -> WindowRect {
+        let mut width = self.width.max(1);
+        let mut height = self.height.max(1);
+        let work_w = work_right.saturating_sub(work_left);
+        let work_h = work_bottom.saturating_sub(work_top);
+        if work_w <= 0 || work_h <= 0 {
+            return WindowRect { x: self.x, y: self.y, width, height };
+        }
+        width = width.min(work_w);
+        height = height.min(work_h);
+        let max_x = work_right.saturating_sub(width).max(work_left);
+        let max_y = work_bottom.saturating_sub(height).max(work_top);
+        WindowRect {
+            x: self.x.clamp(work_left, max_x),
+            y: self.y.clamp(work_top, max_y),
+            width,
+            height,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowDesc {
     pub title: String,
@@ -300,6 +376,17 @@ impl Window {
         self.inner.set_visible(visible)
     }
 
+    /// Current presentation mode (`Windowed`, `Borderless`, or `Fullscreen`).
+    pub fn window_mode(&self) -> WindowMode {
+        self.inner.window_mode()
+    }
+
+    /// Switches between windowed, borderless, and fullscreen presentation live, saving and
+    /// restoring the windowed outer rectangle when leaving and returning to `Windowed`.
+    pub fn set_window_mode(&mut self, mode: WindowMode) -> Result<(), PlatformError> {
+        self.inner.set_window_mode(mode)
+    }
+
     /// Where the text caret is (client pixels, its top-left and height): the IME puts its
     /// composition and candidate windows there. A no-op where there is no IME.
     pub fn set_ime_position(&mut self, x: i32, y: i32, height: i32) {
@@ -310,7 +397,7 @@ impl Window {
 /// Backend for platforms without a native implementation yet: `Window` is uninhabited.
 #[cfg(not(windows))]
 mod imp {
-    use crate::{Event, PlatformError, RawWindow, WindowDesc};
+    use crate::{Event, PlatformError, RawWindow, WindowDesc, WindowMode};
 
     pub(crate) enum Window {}
 
@@ -345,6 +432,20 @@ mod imp {
             match *self {}
         }
 
+        pub(crate) fn window_mode(&self) -> WindowMode {
+            match *self {}
+        }
+
+        pub(crate) fn set_window_mode(&mut self, _mode: WindowMode) -> Result<(), PlatformError> {
+            Err(PlatformError {
+                message: format!(
+                    "specula-platform: window mode switching is unsupported on this platform ({}); only Windows (Win32) is implemented",
+                    std::env::consts::OS
+                ),
+                os_code: None,
+            })
+        }
+
         pub(crate) fn set_ime_position(&mut self, _x: i32, _y: i32, _height: i32) {
             match *self {}
         }
@@ -353,7 +454,7 @@ mod imp {
 
 #[cfg(test)]
 mod monitor_tests {
-    use super::Monitor;
+    use super::{Monitor, WindowMode, WindowRect};
 
     #[test]
     fn a_panels_diagonal_comes_from_its_density() {
@@ -364,5 +465,37 @@ mod monitor_tests {
         assert_eq!(Monitor { raw_dpi: None, ..deck }.diagonal_in(), None);
         assert_eq!(Monitor { raw_dpi: Some(f32::NAN), ..deck }.diagonal_in(), None);
         assert_eq!(Monitor { raw_dpi: Some(0.0), ..deck }.diagonal_in(), None);
+    }
+
+    #[test]
+    fn window_mode_names_round_trip() {
+        assert_eq!(WindowMode::default(), WindowMode::Windowed);
+        for mode in WindowMode::ALL {
+            assert_eq!(WindowMode::parse(mode.name()), Some(mode));
+        }
+        assert_eq!(WindowMode::parse("windowed"), Some(WindowMode::Windowed));
+        assert_eq!(WindowMode::parse("borderless"), Some(WindowMode::Borderless));
+        assert_eq!(WindowMode::parse("fullscreen"), Some(WindowMode::Fullscreen));
+        assert_eq!(WindowMode::parse("exclusive"), None);
+        assert_eq!(WindowMode::parse("Windowed"), None);
+        assert_eq!(WindowMode::parse(""), None);
+    }
+
+    #[test]
+    fn window_rect_bounds_and_restore_clamp_to_work_area() {
+        // Primary 1080p monitor and secondary negative-origin monitor.
+        assert_eq!(WindowRect::from_bounds(0, 0, 1920, 1080), WindowRect { x: 0, y: 0, width: 1920, height: 1080 });
+        assert_eq!(WindowRect::from_bounds(-1280, 0, 0, 800), WindowRect { x: -1280, y: 0, width: 1280, height: 800 });
+        // Degenerate / inverted bounds clamp to at least 1x1.
+        assert_eq!(WindowRect::from_bounds(100, 100, 100, 50), WindowRect { x: 100, y: 100, width: 1, height: 1 });
+        // Normal restore inside the work area preserves exact position and size.
+        let saved = WindowRect { x: 120, y: 80, width: 1280, height: 720 };
+        assert_eq!(saved.restore_to_work_area(0, 0, 1920, 1040), saved);
+        // Saved off-screen (disconnected second monitor) slides cleanly into the work area.
+        let off = WindowRect { x: 2500, y: -400, width: 1280, height: 720 };
+        assert_eq!(off.restore_to_work_area(0, 0, 1920, 1040), WindowRect { x: 640, y: 0, width: 1280, height: 720 });
+        // Saved larger than target display (moving from 4K to 800p handheld) clamps to fit.
+        let huge = WindowRect { x: 40, y: 40, width: 2560, height: 1440 };
+        assert_eq!(huge.restore_to_work_area(0, 0, 1280, 760), WindowRect { x: 0, y: 0, width: 1280, height: 760 });
     }
 }

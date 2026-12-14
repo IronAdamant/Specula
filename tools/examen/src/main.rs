@@ -15,6 +15,7 @@
 mod changed;
 mod cli;
 mod corpus;
+mod crash;
 mod gate;
 mod kept;
 mod leverage;
@@ -76,6 +77,11 @@ examen: the repository's own tooling
       Prints crates/specula-corpus/src/ansur_data.rs: how each of a body's dimensions is spread
       and follows stature and weight, computed from the two public data files of ANSUR II
       (tools/examen/src/corpus.rs says where they are; they are never in this repository).
+
+  examen crash-triage <file|dir>
+      Reads a specula.crash.v1 crash report (or the newest crash in a directory), validates its
+      schema, classifies the probable subsystem, summarizes heap pressure and the last 10 trace
+      events, checks for leaked host paths, and prints structured triage JSON.
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -121,6 +127,7 @@ fn main() {
         "kept" => kept::main(args),
         "leverage" => leverage::main(args),
         "corpus" => corpus::main(args),
+        "crash-triage" => crash::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

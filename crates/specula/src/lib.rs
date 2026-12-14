@@ -30,6 +30,7 @@ mod capture;
 pub mod claims;
 pub mod compare;
 pub mod conflict;
+pub mod crash;
 pub mod desync;
 pub mod disk;
 mod disk_tools;
@@ -258,7 +259,7 @@ const MAX_BATCH_RESULT_BYTES: usize = 32 * 1024;
 
 const USAGE: &str = "usage: specula [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
 [--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--style FILE] [--perf FILE] \
-[--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--strict-budget] \
+[--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
 commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}']";
 
@@ -347,6 +348,9 @@ struct Args {
     grants: authority::Grants,
     /// The trace folder: crash reports and the JSONL sink (`--trace`, default `./.specula-trace`).
     trace: Option<PathBuf>,
+    /// Standalone crash report folder (`--crash-dir`; default `<per_user_dir(game)>/crashes/`
+    /// when windowed without `--trace`, or disabled headless with `--settings off`).
+    crash_dir: Option<PathBuf>,
     /// The JSONL trace sink (`--trace-file on|off`, on by default).
     trace_file: bool,
     /// A call or frame step past its stall budget fails the run (`--strict-budget`): its
@@ -392,6 +396,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         max_fps: None,
         grants: authority::Grants::default(),
         trace: None,
+        crash_dir: None,
         trace_file: true,
         strict_budget: false,
         audio: None,
@@ -435,6 +440,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
                 args.audio = Some(audio_service::Mode::parse(&v).ok_or_else(|| format!("--audio must be device, null or off, not '{v}'\n{USAGE}"))?);
             }
             "--trace" => args.trace = Some(PathBuf::from(value()?)),
+            "--crash-dir" => args.crash_dir = Some(PathBuf::from(value()?)),
             "--trace-file" => {
                 args.trace_file = match value()?.as_str() {
                     "on" => true,
@@ -610,7 +616,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         // line names was written against the one the engine was started in, and is read there:
         // above all `--settings`, the person's own folder, which a relative path would have put
         // inside the project (review R1-5).
-        for folder in [&mut args.assets, &mut args.style, &mut args.trace, &mut args.captures, &mut args.cache, &mut args.perf, &mut args.worlds, &mut args.saves] {
+        for folder in [&mut args.assets, &mut args.style, &mut args.trace, &mut args.crash_dir, &mut args.captures, &mut args.cache, &mut args.perf, &mut args.worlds, &mut args.saves] {
             if let Some(absolute) = folder.as_ref().and_then(|f| std::path::absolute(f).ok()) {
                 *folder = Some(absolute);
             }
@@ -671,9 +677,17 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         eprintln!("specula: Ctrl+C will not shut down cleanly: {e}");
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    // Tracing first: a crash from here on leaves a report (docs/design/TRACE.md).
+    // Tracing first: a crash from here on leaves a scrubbed specula.crash.v1 report (docs/design/TRACE.md).
     let trace_dir = args.trace.clone().unwrap_or_else(|| cwd.join(".specula-trace"));
     trace_sink::start(&trace_dir, args.trace_file, args.port);
+    trace_sink::configure_crash(crash::resolve_crash_dir(
+        args.crash_dir.as_deref(),
+        args.trace.as_deref(),
+        args.settings.as_deref(),
+        !args.headless,
+        game.as_ref().map(|g| g.name()),
+        |k| std::env::var(k).ok(),
+    ));
     let perf_cfg = perf::PerfConfig::load(args.perf.as_deref(), &cwd).map_err(|e| format!("perf budgets: {e}"))?;
     profile::set_enabled(perf_cfg.profiler);
     // A cached pipeline blob skips shader compilation at start-up. The GPU crate rejects one made
@@ -707,6 +721,18 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     engine.physics.threads = args.physics_threads;
     engine.profiler = perf::Profiler::new(perf_cfg.history_frames);
     let kind = perf::adapter_kind(engine.gpu.adapter().kind);
+    trace_sink::set_crash_context(crash::CrashContext {
+        build: crash::BuildInfo {
+            game: game.as_ref().map(|g| g.name().to_owned()),
+            ..crash::BuildInfo::default()
+        },
+        hardware: crash::HardwareInfo {
+            adapter_name: Some(engine.gpu.adapter().name.clone()),
+            adapter_kind: Some(kind.to_owned()),
+            window_size: engine.windowed.then_some([args.window_size.0, args.window_size.1]),
+            ..crash::HardwareInfo::default()
+        },
+    });
     eprintln!(
         "specula: perf budgets from {} ({} adapter{})",
         perf_cfg.source.as_ref().map_or("built-in defaults".into(), |p| p.display().to_string()),
@@ -756,6 +782,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             .chain(run_builds.clone().map(|dir| (disk::Category::Modules, dir)))
             // (The start-up build's own short folder, when it is not its usual one already.)
             .chain(logic::tools::run_short_root(short_modules.as_deref()).filter(|dir| Some(dir) != run_builds.as_ref()).map(|dir| (disk::Category::Modules, dir)))
+            .chain(trace_sink::crash_dir().filter(|d| *d != trace_dir).map(|d| (disk::Category::Cache, d)))
             .chain([
             (disk::Category::Captures, captures_root.clone()),
             (disk::Category::Cache, cache_dir.clone()),
@@ -2409,6 +2436,7 @@ impl Engine {
         pads.clear();
         pads.extend_from_slice(self.logic.pad_states(poll));
         self.pad_gate.apply(gated || took, &mut pads);
+        logic::scale_gamepad_sticks(&mut pads, self.user_settings.controller_sensitivity());
         self.game_sees();
         let Some(game) = self.game.as_mut() else { return };
         let _z = profile::zone("game_frame");
@@ -2434,6 +2462,9 @@ impl Engine {
         self.check_world_replaced();
         // The game's menu may have asked for a save or a load.
         self.serve_game_requests();
+        if let Some(mode) = self.user_settings.take_window_mode() {
+            ui.set_window_mode(mode);
+        }
         self.serve_game_timelines();
     }
 
@@ -3131,6 +3162,9 @@ impl Engine {
         // so a serve window ends when the frame is due.
         let _timer = specula_platform::timer::FineTimer::request();
         let mut title = String::new();
+        if let Some(mode) = self.user_settings.take_window_mode() {
+            ui.set_window_mode(mode);
+        }
         let mut size = client_size_of(ui.raw);
         let mut last_frame = Instant::now();
         let mut schedule = Schedule::default();
@@ -3239,6 +3273,7 @@ impl Engine {
             let now = client_size_of(ui.raw);
             if now != size {
                 size = now;
+                trace_sink::set_crash_window_size(size.0, size.1);
                 // A new size is a new swapchain: the device waits for the frames in flight
                 // (a queued present among them) and the window system makes the images. That
                 // is 17 to 24 ms on a quiet machine and 100 to 140 ms beside 32 busy processes

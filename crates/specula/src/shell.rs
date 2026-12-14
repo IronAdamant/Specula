@@ -493,6 +493,9 @@ pub struct Shell {
     settings: Settings,
     store: SettingsStore,
     settings_dirty: bool,
+    /// Shipping settings (audio buses, window mode, FPS cap, quality, controller sensitivity)
+    /// changed since the engine last polled [`Game::take_shipping_settings`].
+    shipping_dirty: bool,
     /// What the player's own settings file holds: the choices the player made, and nothing
     /// else (`specula_ludus::Kept`). An agent's change is the session's (`settings`) and never
     /// reaches it; nor does a default: a game file an agent rewrote changes what the session
@@ -617,6 +620,7 @@ impl Shell {
             file_problems: Vec::new(),
             store: SettingsStore::default(),
             settings_dirty: false,
+            shipping_dirty: true,
             stale: true,
             face: None,
             state: StateMap::new(),
@@ -825,17 +829,27 @@ impl Shell {
         self.stale = true;
     }
 
-    /// What a setting stands for in the engine, done: the language, the volume.
+    /// What a setting stands for in the engine, done: language, audio buses, UI/text scale,
+    /// captions, and shipping display/quality/input settings.
     fn apply_setting(&mut self, name: &str) {
         let Some(def) = self.settings.def(name).cloned() else { return };
         if def.kind == specula_ludus::SettingKind::Locale {
             self.apply_language();
         }
         match def.is.as_deref() {
-            Some("volume") => self.apply_volume(),
+            Some("volume" | "music_volume" | "sfx_volume" | "voice_volume") => {
+                self.apply_audio_volumes();
+                self.shipping_dirty = true;
+            }
             Some("text_size") => self.apply_text_size(),
+            Some("ui_scale") => {
+                self.laid_out = None;
+                self.stale = true;
+            }
             Some("captions") => self.stale = true,
-            // (The interface's scale is read at every layout.)
+            Some("window_mode" | "resolution_scale" | "vsync" | "fps_cap" | "quality" | "controller_sensitivity") => {
+                self.shipping_dirty = true;
+            }
             _ => {}
         }
     }
@@ -865,7 +879,8 @@ impl Shell {
         let text_size = self.scale_of("text_size");
         self.load_tables();
         self.apply_language();
-        self.apply_volume();
+        self.apply_audio_volumes();
+        self.shipping_dirty = true;
         self.sync_music();
         if (self.scale_of("text_size") - text_size).abs() > 1e-4 {
             self.apply_text_size();
@@ -875,12 +890,42 @@ impl Shell {
         self.stale = true;
     }
 
-    fn apply_volume(&mut self) {
-        let (Some(audio), Some(volume)) = (&self.audio, self.settings.fraction("volume")) else { return };
-        if audio.enabled() {
-            if let Err(e) = audio.set_bus_gain(&self.name, specula_audio::Bus::Master, volume as f32, 0.05) {
-                note(&mut self.problems, format!("the volume: {e}"));
+    fn apply_audio_volumes(&mut self) {
+        let Some(audio) = &self.audio else { return };
+        if !audio.enabled() {
+            return;
+        }
+        for (meaning, bus) in [
+            ("volume", specula_audio::Bus::Master),
+            ("music_volume", specula_audio::Bus::Music),
+            ("sfx_volume", specula_audio::Bus::Sfx),
+            ("voice_volume", specula_audio::Bus::Voice),
+        ] {
+            if let Some(gain) = self.settings.fraction(meaning) {
+                if let Err(e) = audio.set_bus_gain(&self.name, bus, gain as f32, 0.05) {
+                    note(&mut self.problems, format!("the {meaning}: {e}"));
+                }
             }
+        }
+    }
+
+    fn shipping_settings_snapshot(&self) -> crate::game::ShippingSettings {
+        let fps_cap = self.settings.choice("fps_cap").and_then(|v| match v {
+            "uncapped" => Some(None),
+            other => other.parse::<u32>().ok().filter(|n| *n > 0).map(Some),
+        });
+        let controller_sensitivity = self.settings.int("controller_sensitivity").map(|v| (v as f32 / 5.0).clamp(0.2, 2.0));
+        crate::game::ShippingSettings {
+            master_volume: self.settings.fraction("volume").map(|v| v as f32),
+            music_volume: self.settings.fraction("music_volume").map(|v| v as f32),
+            sfx_volume: self.settings.fraction("sfx_volume").map(|v| v as f32),
+            voice_volume: self.settings.fraction("voice_volume").map(|v| v as f32),
+            window_mode: self.settings.choice("window_mode").and_then(specula_platform::WindowMode::parse),
+            resolution_scale: self.settings.percent("resolution_scale").and_then(|v| u32::try_from(v).ok()),
+            vsync: self.settings.flag("vsync"),
+            fps_cap,
+            quality: self.settings.choice("quality").and_then(crate::game::QualityPreset::parse),
+            controller_sensitivity,
         }
     }
 
@@ -1343,12 +1388,11 @@ impl Shell {
     }
 
     /// A setting that stands for a scale (`"is": "ui_scale"` or `"text_size"`) holds per cent:
-    /// 100 is as designed. No such setting: as designed.
+    /// 100 is as designed (integer or choice of integer percentages). No such setting: as designed.
     fn scale_of(&self, meaning: &str) -> f32 {
-        let value = self.settings.defs().iter().find(|d| d.is.as_deref() == Some(meaning)).and_then(|d| self.settings.get(&d.name));
-        match value {
-            Some(Val::Num(n)) => (*n as f32 / 100.0).clamp(0.5, 3.0),
-            _ => 1.0,
+        match self.settings.percent(meaning) {
+            Some(pct) => (pct as f32 / 100.0).clamp(0.5, 3.0),
+            None => 1.0,
         }
     }
 
@@ -1517,7 +1561,8 @@ impl Game for Shell {
 
     fn use_audio(&mut self, audio: Arc<crate::audio_service::AudioService>) {
         self.audio = Some(audio);
-        self.apply_volume();
+        self.apply_audio_volumes();
+        self.shipping_dirty = true;
         self.sync_music();
     }
 
@@ -1713,7 +1758,8 @@ impl Game for Shell {
             self.kept = Kept::read_text(text);
         }
         self.apply_language();
-        self.apply_volume();
+        self.apply_audio_volumes();
+        self.shipping_dirty = true;
         self.sync_music();
         if (self.scale_of("text_size") - text_size).abs() > 1e-4 {
             self.apply_text_size();
@@ -1723,6 +1769,10 @@ impl Game for Shell {
     fn take_settings(&mut self) -> Option<String> {
         let dirty = std::mem::take(&mut self.settings_dirty);
         (dirty && self.store.saving()).then(|| self.kept.to_text())
+    }
+
+    fn take_shipping_settings(&mut self) -> Option<crate::game::ShippingSettings> {
+        std::mem::take(&mut self.shipping_dirty).then(|| self.shipping_settings_snapshot())
     }
 
     fn take_requests(&mut self, out: &mut Vec<GameRequest>) {
@@ -3173,5 +3223,275 @@ mod tests {
         // Sim state and events are bit-for-bit identical whether audio is active or off.
         assert_eq!(events(&mut with_audio), events(&mut no_audio));
         assert_eq!(with_audio.save_state().unwrap().unwrap(), no_audio.save_state().unwrap().unwrap());
+    }
+
+    #[test]
+    fn shipping_settings_all_fourteen_default_cycle_step_and_round_trip_user_settings() {
+        let dir = std::env::temp_dir().join(format!("specula-shipping-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = crate::user_settings::UserSettings::resolve(Some(dir.to_str().unwrap()), true, "gate");
+        let mut s = Shell::build("gate", ShellFiles::builtin(GAME)).unwrap();
+        s.use_settings(None, &store.store);
+        s.press("start", true).unwrap();
+        events(&mut s);
+
+        let before_save = s.save_state().unwrap().unwrap();
+        let names = [
+            "volume",
+            "music_volume",
+            "sfx_volume",
+            "voice_volume",
+            "window_mode",
+            "resolution_scale",
+            "vsync",
+            "fps_cap",
+            "quality",
+            "language",
+            "captions",
+            "ui_scale",
+            "text_size",
+            "controller_sensitivity",
+        ];
+        for name in names {
+            assert!(s.settings.def(name).is_some(), "missing built-in shipping setting '{name}'");
+            assert!(!s.settings.def(name).unwrap().sim, "shipping setting '{name}' must be presentation-only (sim: false)");
+        }
+        // Mutate every shipping setting with cycle / step (player press -> kept + dirty).
+        s.press("step:volume:-1", true).unwrap();
+        s.press("step:volume:-1", true).unwrap();
+        s.press("step:music_volume:-1", true).unwrap();
+        s.press("step:music_volume:-1", true).unwrap();
+        s.press("step:music_volume:-1", true).unwrap();
+        s.press("step:sfx_volume:+1", true).unwrap();
+        s.press("step:voice_volume:-1", true).unwrap();
+        s.press("cycle:window_mode", true).unwrap();
+        s.press("cycle:resolution_scale", true).unwrap();
+        s.press("cycle:vsync", true).unwrap();
+        s.press("cycle:fps_cap", true).unwrap();
+        s.press("cycle:quality", true).unwrap();
+        s.press("cycle:captions", true).unwrap();
+        s.press("cycle:ui_scale", true).unwrap();
+        s.press("cycle:text_size", true).unwrap();
+        s.press("step:controller_sensitivity:+1", true).unwrap();
+        s.press("step:controller_sensitivity:+1", true).unwrap();
+        s.press("step:controller_sensitivity:+1", true).unwrap();
+
+        // Zero simulation impact (no sim events, unchanged save state).
+        assert!(events(&mut s).is_empty(), "shipping settings must emit zero sim events");
+        assert_eq!(s.save_state().unwrap().unwrap(), before_save);
+
+        let snap = s.take_shipping_settings().expect("dirty shipping settings snapshot");
+        assert_eq!(snap.master_volume, Some(0.6));
+        assert_eq!(snap.music_volume, Some(0.5));
+        assert_eq!(snap.sfx_volume, Some(0.9));
+        assert_eq!(snap.voice_volume, Some(0.7));
+        assert_eq!(snap.window_mode, Some(specula_platform::WindowMode::Borderless));
+        assert_eq!(snap.resolution_scale, Some(75));
+        assert_eq!(snap.vsync, Some(false));
+        assert_eq!(snap.fps_cap, Some(Some(120)));
+        assert_eq!(snap.quality, Some(crate::game::QualityPreset::High));
+        assert!((snap.controller_sensitivity.unwrap() - 1.6).abs() < 1e-5);
+        assert!(s.take_shipping_settings().is_none(), "snapshot clears dirty flag");
+
+        // Persist atomically through user_settings and reload into a fresh Shell.
+        let text = s.take_settings().expect("persisted settings text");
+        crate::user_settings::write_for_test(&dir, &text).unwrap();
+        let reloaded_text = store.read().expect("atomic settings file readable");
+        let mut fresh = Shell::build("gate", ShellFiles::builtin(GAME)).unwrap();
+        fresh.use_settings(Some(&reloaded_text), &store.store);
+        let snap2 = fresh.take_shipping_settings().expect("restored shipping settings");
+        assert_eq!(snap2, snap);
+        assert!(!fresh.captions_enabled());
+        assert!((fresh.scale_of("ui_scale") - 1.15).abs() < 1e-4);
+        assert!((fresh.scale_of("text_size") - 1.15).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipping_settings_menu_passes_ui_check_at_800p_deck_and_1080p_with_legible_fonts() {
+        let mut s = Shell::build("gate", ShellFiles::builtin(GAME)).unwrap();
+        s.press("open:settings", true).unwrap();
+        s.refresh();
+        let face = s.face.as_mut().expect("shell face");
+
+        // Verify handheld_ui_scale on a 7" 1280x800 Steam Deck display.
+        let deck_panel = specula_ui::Panel { size: [1280, 800], diagonal_in: 7.0, touch: true };
+        let deck_display = specula_ui::Display {
+            size: [1280, 800],
+            ppi: Some(deck_panel.ppi()),
+            panel: Some(deck_panel),
+            ..specula_ui::Display::new([1280, 800])
+        };
+        let scale_presets = [0.8, 0.9, 1.0, 1.15, 1.3, 1.5];
+        let handheld_scale = deck_display.handheld_ui_scale(face.ui.theme(), &scale_presets).expect("Steam Deck handheld scale");
+        assert!((handheld_scale - 1.15).abs() < 1e-4, "expected 1.15x handheld scale, got {handheld_scale}");
+
+        let deck_1x = specula_ui::Target::deck();
+        let deck_handheld = deck_1x.at_scale(handheld_scale);
+        let desktop_1080p = specula_ui::Target::desktop_1080p();
+        let targets = [deck_1x.clone(), deck_handheld.clone(), desktop_1080p];
+
+        let findings: Vec<_> = specula_ui::check(&mut face.ui, &["settings"], &s.state, Some(s.input.map()), &targets)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.screen == "settings")
+            .collect();
+        assert!(findings.is_empty(), "settings.json ui_check findings: {findings:#?}");
+
+        // Verify physical font height >= 12 px at 1280x800 (1.0x and handheld scale) across all
+        // button/heading/subtitle roles used on the settings screen.
+        let btn_idx = face.ui.theme().role_index("button").expect("button role");
+        let heading_idx = face.ui.theme().role_index("heading").expect("heading role");
+        let subtitle_idx = face.ui.theme().role_index("subtitle").expect("subtitle role");
+        let btn_logical = face.ui.theme().role(btn_idx).size;
+        let heading_logical = face.ui.theme().role(heading_idx).size;
+        let subtitle_logical = face.ui.theme().role(subtitle_idx).size;
+        let deck_1x_vp = deck_1x.viewport(&face.ui);
+        let deck_hh_vp = deck_handheld.viewport(&face.ui);
+        let btn_phys_1x = btn_logical * deck_1x_vp.scale;
+        let btn_phys_hh = btn_logical * deck_hh_vp.scale;
+        let heading_phys_1x = heading_logical * deck_1x_vp.scale;
+        let subtitle_phys_1x = subtitle_logical * deck_1x_vp.scale;
+        assert!(btn_phys_1x >= 12.0, "800p 1x button font {btn_phys_1x:.2} px < 12 px");
+        assert!(btn_phys_hh >= 12.0, "800p handheld button font {btn_phys_hh:.2} px < 12 px");
+        assert!(heading_phys_1x >= 12.0, "800p 1x heading font {heading_phys_1x:.2} px < 12 px");
+        assert!(subtitle_phys_1x >= 12.0, "800p 1x subtitle font {subtitle_phys_1x:.2} px < 12 px");
+
+        // Also check the scaffolded project variant (injects `difficulty` before `settings_back`).
+        let made = crate::scaffold::files("DeckTest", "deck_test");
+        let scaffold_game = made.iter().find(|(p, _)| p == "game.json").unwrap().1.clone();
+        let mut scaffold_files = ShellFiles::builtin(&scaffold_game);
+        scaffold_files.screens = made
+            .iter()
+            .filter_map(|(p, t)| p.strip_prefix("assets/ui/")?.strip_suffix(".json").map(|stem| (stem.to_owned(), t.clone())))
+            .filter(|(stem, _)| stem != "theme")
+            .collect();
+        scaffold_files.tables = made
+            .iter()
+            .filter_map(|(p, t)| p.strip_prefix("assets/strings/")?.strip_suffix(".json").map(|stem| (stem.to_owned(), t.clone())))
+            .collect();
+        let mut scaffold_shell = Shell::build("deck_test", scaffold_files).unwrap();
+        scaffold_shell.press("open:settings", true).unwrap();
+        scaffold_shell.refresh();
+        let scaffold_face = scaffold_shell.face.as_mut().expect("scaffold face");
+        let scaffold_findings: Vec<_> = specula_ui::check(&mut scaffold_face.ui, &["settings"], &scaffold_shell.state, Some(scaffold_shell.input.map()), &targets)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.screen == "settings")
+            .collect();
+        assert!(scaffold_findings.is_empty(), "scaffolded settings.json ui_check findings: {scaffold_findings:#?}");
+    }
+
+    #[test]
+    fn controller_navigates_and_mutates_every_shipping_setting_and_backs_out() {
+        use specula_platform::gamepad::{GamepadButton, GamepadState};
+
+        let mut s = Shell::build("gate", ShellFiles::builtin(GAME)).unwrap();
+        s.press("open:settings", true).unwrap();
+        s.refresh();
+        let mut world = crate::world::World::default();
+        let clock = crate::game::Clock::new(60);
+        let mut camera = None;
+        let mut title = None;
+
+        let mut step_pad = |shell: &mut Shell, btn: Option<GamepadButton>| {
+            let mut pad = GamepadState { connected: true, ..Default::default() };
+            if let Some(b) = btn {
+                pad.buttons = b.bit();
+            }
+            let mut ctx = crate::game::Ctx { world: crate::game::GameWorld::new(&mut world), clock: &clock, agent: "gate", windowed: true };
+            let mut frame = crate::game::Frame {
+                input: &[],
+                size: (1280, 800),
+                alpha: 0.0,
+                dt_s: 1.0 / 60.0,
+                camera: &mut camera,
+                agent_view: false,
+                title: &mut title,
+                pads: &[pad],
+                synthetic: false,
+            };
+            shell.frame(&mut ctx, &mut frame);
+            // Release frame so next press triggers edge detection cleanly.
+            if btn.is_some() {
+                let idle = GamepadState { connected: true, ..Default::default() };
+                let mut ctx = crate::game::Ctx { world: crate::game::GameWorld::new(&mut world), clock: &clock, agent: "gate", windowed: true };
+                let mut frame = crate::game::Frame {
+                    input: &[],
+                    size: (1280, 800),
+                    alpha: 0.0,
+                    dt_s: 1.0 / 60.0,
+                    camera: &mut camera,
+                    agent_view: false,
+                    title: &mut title,
+                    pads: &[idle],
+                    synthetic: false,
+                };
+                shell.frame(&mut ctx, &mut frame);
+            }
+        };
+
+        let focused_id = |shell: &Shell| -> String {
+            let f = shell.face.as_ref().unwrap();
+            f.ui.focused().and_then(|w| f.ui.widget_id(w)).unwrap_or("").to_owned()
+        };
+
+        // Initial layout focuses `volume`.
+        step_pad(&mut s, None);
+        assert_eq!(focused_id(&s), "volume");
+
+        // Left column (7 buttons): navigate down through every button and verify South cycles it.
+        let left_ids = ["volume", "music_volume", "sfx_volume", "voice_volume", "language", "captions", "text_size"];
+        for (idx, expected) in left_ids.iter().enumerate() {
+            if idx > 0 {
+                step_pad(&mut s, Some(GamepadButton::DpadDown));
+            }
+            assert_eq!(focused_id(&s), *expected, "left column step {idx}");
+            if *expected == "volume" {
+                // DpadLeft at the left edge steps volume down (8 -> 7) without moving focus.
+                step_pad(&mut s, Some(GamepadButton::DpadLeft));
+                assert_eq!(s.settings.int("volume"), Some(7));
+                assert_eq!(focused_id(&s), "volume");
+            } else if *expected != "language" {
+                let before = s.settings.get(expected).cloned();
+                step_pad(&mut s, Some(GamepadButton::South));
+                assert_ne!(s.settings.get(expected), before.as_ref(), "South should mutate {expected}");
+            }
+        }
+
+        // One more DpadDown reaches `settings_back`.
+        step_pad(&mut s, Some(GamepadButton::DpadDown));
+        assert_eq!(focused_id(&s), "settings_back");
+
+        // Return to top of left column and hop right to the right column.
+        for _ in 0..left_ids.len() {
+            step_pad(&mut s, Some(GamepadButton::DpadUp));
+        }
+        assert_eq!(focused_id(&s), "volume");
+        step_pad(&mut s, Some(GamepadButton::DpadRight));
+        assert_eq!(focused_id(&s), "window_mode");
+
+        // Right column (7 buttons): navigate down through every button and verify South cycles it.
+        let right_ids = ["window_mode", "resolution_scale", "vsync", "fps_cap", "quality", "ui_scale", "controller_sensitivity"];
+        for (idx, expected) in right_ids.iter().enumerate() {
+            if idx > 0 {
+                step_pad(&mut s, Some(GamepadButton::DpadDown));
+            }
+            assert_eq!(focused_id(&s), *expected, "right column step {idx}");
+            if *expected == "controller_sensitivity" {
+                // DpadRight at the right edge steps controller_sensitivity up (5 -> 6).
+                step_pad(&mut s, Some(GamepadButton::DpadRight));
+                assert_eq!(s.settings.int("controller_sensitivity"), Some(6));
+            } else {
+                let before = s.settings.get(expected).cloned();
+                step_pad(&mut s, Some(GamepadButton::South));
+                assert_ne!(s.settings.get(expected), before.as_ref(), "South should mutate {expected}");
+            }
+        }
+
+        // Pressing East (Back) closes settings cleanly back to title.
+        step_pad(&mut s, Some(GamepadButton::East));
+        assert_eq!(s.run.visible(), ["title"]);
     }
 }

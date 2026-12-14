@@ -14,9 +14,10 @@
 //!   problem). Writes run on a worker, one at a time, the newest text winning; each is written to
 //!   a temporary file beside it and renamed over it, so a crash never leaves half a file.
 
-use crate::game::SettingsStore;
+use crate::game::{QualityPreset, SettingsStore, ShippingSettings};
 use crate::workers::{JobKind, Offload};
 use crate::Engine;
+use specula_platform::WindowMode;
 use std::path::{Path, PathBuf};
 
 /// The settings file's name in its folder.
@@ -24,8 +25,8 @@ pub const FILE: &str = "settings.json";
 /// Largest settings file read or written.
 pub const MAX_BYTES: usize = 64 << 10;
 
-/// The engine's side of the game's settings: where they go, the latest text not yet written.
-#[derive(Default)]
+/// The engine's side of the game's settings: where they go, the latest text not yet written,
+/// and the live presentation-only shipping settings applied by the engine.
 pub struct UserSettings {
     dir: Option<PathBuf>,
     pub(crate) store: SettingsStore,
@@ -37,6 +38,39 @@ pub struct UserSettings {
     pub(crate) failed: Option<String>,
     /// The run is a search (`specula find`): nothing it changes reaches the player's file.
     searching: bool,
+    /// Live window presentation mode and pending Win32/platform switch.
+    window_mode: WindowMode,
+    pending_window_mode: Option<WindowMode>,
+    /// Render resolution scale percentage (`50..=100`, default `100`).
+    resolution_scale: u32,
+    /// VSync preference (`true` by default).
+    vsync: bool,
+    /// Applied graphics quality preset (and baseline VFX budget before preset scaling).
+    quality: Option<QualityPreset>,
+    base_vfx_budget: Option<crate::vfx::Budget>,
+    /// Live controller analog stick sensitivity multiplier (`0.2..=2.0`, default `1.0`).
+    controller_sensitivity: f32,
+}
+
+impl Default for UserSettings {
+    fn default() -> UserSettings {
+        UserSettings {
+            dir: None,
+            store: SettingsStore::default(),
+            pending: None,
+            writing: false,
+            written: 0,
+            failed: None,
+            searching: false,
+            window_mode: WindowMode::Windowed,
+            pending_window_mode: None,
+            resolution_scale: 100,
+            vsync: true,
+            quality: None,
+            base_vfx_budget: None,
+            controller_sensitivity: 1.0,
+        }
+    }
 }
 
 /// A game name as a folder name: ASCII letters, digits, '-' and '_' (anything else becomes '_'),
@@ -119,6 +153,36 @@ impl UserSettings {
     /// The folder, for the disk book's roots.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
+    }
+
+    /// Pending window presentation mode switch to deliver to the UI thread.
+    pub(crate) fn take_window_mode(&mut self) -> Option<WindowMode> {
+        self.pending_window_mode.take()
+    }
+
+    /// Current live window presentation mode.
+    pub fn window_mode(&self) -> WindowMode {
+        self.window_mode
+    }
+
+    /// Current render resolution scale percentage (`50..=100`).
+    pub fn resolution_scale(&self) -> u32 {
+        self.resolution_scale
+    }
+
+    /// Current VSync preference.
+    pub fn vsync(&self) -> bool {
+        self.vsync
+    }
+
+    /// Current graphics quality preset, if applied by the game.
+    pub fn quality(&self) -> Option<QualityPreset> {
+        self.quality
+    }
+
+    /// Current controller analog stick sensitivity multiplier (`0.2..=2.0`).
+    pub fn controller_sensitivity(&self) -> f32 {
+        self.controller_sensitivity
     }
 
     /// Reads the settings file at start-up (before the game starts; at most [`MAX_BYTES`],
@@ -208,11 +272,101 @@ impl Engine {
         if let Some(g) = self.game.as_mut() {
             g.use_settings(text.as_deref(), &store);
         }
+        self.apply_game_shipping_settings();
+    }
+
+    /// Applies any changed presentation-only shipping settings from the hosted game: audio bus
+    /// gains, window mode, resolution scale, VSync, FPS cap, graphics quality preset, and
+    /// controller sensitivity.
+    pub(crate) fn apply_game_shipping_settings(&mut self) {
+        let Some(s) = self.game.as_mut().and_then(|g| g.take_shipping_settings()) else {
+            return;
+        };
+        self.apply_shipping_settings(s);
+    }
+
+    pub(crate) fn apply_shipping_settings(&mut self, s: ShippingSettings) {
+        if let Some(audio) = &self.audio {
+            if audio.enabled() {
+                for (bus, gain) in [
+                    (specula_audio::Bus::Master, s.master_volume),
+                    (specula_audio::Bus::Music, s.music_volume),
+                    (specula_audio::Bus::Sfx, s.sfx_volume),
+                    (specula_audio::Bus::Voice, s.voice_volume),
+                ] {
+                    if let Some(gain) = gain {
+                        let _ = audio.set_bus_gain(&self.game_name, bus, gain.clamp(0.0, 1.0), 0.05);
+                    }
+                }
+            }
+        }
+        if let Some(mode) = s.window_mode {
+            if mode != self.user_settings.window_mode {
+                self.user_settings.window_mode = mode;
+                self.user_settings.pending_window_mode = Some(mode);
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.window_mode", mode = mode.name());
+            }
+        }
+        if let Some(scale) = s.resolution_scale {
+            let clamped = scale.clamp(50, 100);
+            if clamped != self.user_settings.resolution_scale {
+                self.user_settings.resolution_scale = clamped;
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.resolution_scale", percent = u64::from(clamped));
+            }
+        }
+        if let Some(vsync) = s.vsync {
+            if vsync != self.user_settings.vsync {
+                self.user_settings.vsync = vsync;
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.vsync", enabled = vsync);
+            }
+        }
+        if let Some(cap) = s.fps_cap {
+            let next = cap.map(|f| f.clamp(crate::schedule::MIN_MAX_FPS, crate::schedule::MAX_MAX_FPS));
+            if self.max_fps != next {
+                self.max_fps = next;
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.fps_cap", fps = u64::from(next.unwrap_or(0)));
+            }
+        }
+        if let Some(preset) = s.quality {
+            if self.user_settings.quality != Some(preset) {
+                self.user_settings.quality = Some(preset);
+                let base = *self.user_settings.base_vfx_budget.get_or_insert(self.vfx.budget);
+                let (gi_q, vfx_scale, lights) = match preset {
+                    QualityPreset::Low => (crate::gi::Quality::Off, 0.5_f32, if base.lights > 0 { (base.lights / 2).max(1) } else { 0 }),
+                    QualityPreset::Medium => (crate::gi::Quality::Low, 1.0_f32, base.lights),
+                    QualityPreset::High => (crate::gi::Quality::High, 1.5_f32, (base.lights + 2).min(specula_gpu::MAX_POINT_LIGHTS as u32)),
+                };
+                self.gi.quality = gi_q;
+                if self.gi.has_volumes(&self.world) && gi_q != crate::gi::Quality::Off {
+                    self.gpu.request_gi_variants(gi_q.gpu());
+                }
+                self.vfx.budget = crate::vfx::Budget {
+                    max_particles: ((base.max_particles as f32 * vfx_scale).round() as u32).min(specula_gpu::MAX_PARTICLES as u32),
+                    max_work: base.max_work * vfx_scale,
+                    max_emitters: ((base.max_emitters as f32 * vfx_scale).round() as u32).min(65_536),
+                    max_decals: ((base.max_decals as f32 * vfx_scale).round() as u32).min(specula_gpu::MAX_DECALS as u32),
+                    fill_cap: base.fill_cap * vfx_scale,
+                    decal_fill_cap: base.decal_fill_cap * vfx_scale,
+                    max_per_effect: base.max_per_effect * vfx_scale,
+                    lights,
+                };
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.quality", preset = preset.name(), gi = gi_q.name());
+            }
+        }
+        if let Some(sens) = s.controller_sensitivity {
+            let clamped = if sens.is_finite() { sens.clamp(0.2, 2.0) } else { 1.0 };
+            if (clamped - self.user_settings.controller_sensitivity).abs() > 1e-4 {
+                self.user_settings.controller_sensitivity = clamped;
+                self.logic.set_controller_sensitivity(clamped);
+                specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "settings.controller_sensitivity", scale = f64::from(clamped));
+            }
+        }
     }
 
     /// Takes the game's changed settings and writes them off the engine thread, one write at a
     /// time (the newest text waits for the one in flight).
     pub(crate) fn serve_game_settings(&mut self) {
+        self.apply_game_shipping_settings();
         let Some(game) = self.game.as_mut() else { return };
         if let Some(text) = game.take_settings() {
             self.user_settings.offer(text);
@@ -262,6 +416,12 @@ impl Engine {
             }
         }
     }
+}
+
+/// Test-only helper exposing the atomic settings write path.
+#[cfg(test)]
+pub(crate) fn write_for_test(dir: &Path, text: &str) -> Result<(), String> {
+    write(dir, text)
 }
 
 #[cfg(test)]
@@ -357,5 +517,73 @@ mod tests {
         assert_eq!(s.read(), None);
         assert!(s.store.problem.as_deref().unwrap().contains("UTF-8"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipping_settings_apply_to_engine_audio_window_fps_quality_and_sensitivity() {
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+        let audio = std::sync::Arc::new(crate::audio_service::AudioService::with(
+            Some(specula_audio::Audio::start(specula_audio::AudioConfig { backend: specula_audio::Backend::Manual, ..Default::default() }).unwrap()),
+            crate::audio_service::Mode::Null,
+            None,
+        ));
+        e.audio = Some(std::sync::Arc::clone(&audio));
+        e.game_name = "gate".into();
+        let base_particles = e.vfx.budget.max_particles;
+
+        e.apply_shipping_settings(ShippingSettings {
+            master_volume: Some(0.5),
+            music_volume: Some(0.4),
+            sfx_volume: Some(0.7),
+            voice_volume: Some(0.9),
+            window_mode: Some(WindowMode::Borderless),
+            resolution_scale: Some(85),
+            vsync: Some(false),
+            fps_cap: Some(Some(120)),
+            quality: Some(QualityPreset::Low),
+            controller_sensitivity: Some(1.6),
+        });
+        assert_eq!(e.user_settings.window_mode(), WindowMode::Borderless);
+        assert_eq!(e.user_settings.take_window_mode(), Some(WindowMode::Borderless));
+        assert_eq!(e.user_settings.take_window_mode(), None);
+        assert_eq!(e.user_settings.resolution_scale(), 85);
+        assert!(!e.user_settings.vsync());
+        assert_eq!(e.max_fps, Some(120));
+        assert_eq!(e.gi.quality, crate::gi::Quality::Off);
+        assert_eq!(e.vfx.budget.max_particles, (base_particles as f32 * 0.5).round() as u32);
+        assert!((e.user_settings.controller_sensitivity() - 1.6).abs() < 1e-5);
+        assert!((e.logic.controller_sensitivity() - 1.6).abs() < 1e-5);
+
+        // Switching to High + Uncapped updates GI, VFX budget, and clears max_fps.
+        e.apply_shipping_settings(ShippingSettings {
+            fps_cap: Some(None),
+            quality: Some(QualityPreset::High),
+            window_mode: Some(WindowMode::Fullscreen),
+            ..Default::default()
+        });
+        assert_eq!(e.max_fps, None);
+        assert_eq!(e.gi.quality, crate::gi::Quality::High);
+        assert!(e.vfx.budget.max_particles > base_particles);
+        assert_eq!(e.user_settings.take_window_mode(), Some(WindowMode::Fullscreen));
+
+        // Stick scaling rescales & clamps unit circle without touching disconnected pads.
+        let mut pads = [
+            specula_platform::gamepad::GamepadState {
+                connected: true,
+                left_stick: [0.5, 0.0],
+                right_stick: [0.8, 0.8],
+                ..Default::default()
+            },
+            specula_platform::gamepad::GamepadState {
+                connected: false,
+                left_stick: [0.5, 0.0],
+                ..Default::default()
+            },
+        ];
+        crate::logic::scale_gamepad_sticks(&mut pads, 1.6);
+        assert!((pads[0].left_stick[0] - 0.8).abs() < 1e-5);
+        let right_mag = (pads[0].right_stick[0].powi(2) + pads[0].right_stick[1].powi(2)).sqrt();
+        assert!((right_mag - 1.0).abs() < 1e-4, "scaled stick must stay within unit circle");
+        assert_eq!(pads[1].left_stick, [0.5, 0.0], "disconnected pad untouched");
     }
 }

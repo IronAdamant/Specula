@@ -933,7 +933,7 @@ pub(crate) fn module_disabled(name: &str, why: &Json, tick: u64) {
     let code = why.get("code").and_then(Json::as_str).unwrap_or("disabled");
     let message = why.get("message").and_then(Json::as_str).unwrap_or_default();
     let crash = (code == "panic")
-        .then(|| trace_sink::write_crash("module_panic", &format!("module '{name}': {message}"), why.get("location").and_then(Json::as_str), Json::obj([("module", Json::from(name)), ("tick", Json::from(tick)), ("why", why.clone())])))
+        .then(|| trace_sink::report_module_fault(name, tick, message, why.get("location").and_then(Json::as_str), why.clone()))
         .flatten()
         .map(|p| shown_path(&p, "trace"));
     incidents::raise(Raise {
@@ -954,7 +954,7 @@ pub(crate) fn module_disabled(name: &str, why: &Json, tick: u64) {
 pub(crate) fn device_lost(step: &str, message: &str) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let report = trace_sink::write_crash("device_lost", &format!("GPU device lost during {step}: {message}"), None, Json::obj([("step", Json::from(step))]));
+        let report = trace_sink::report_gpu_device_lost(step, message);
         incidents::raise(Raise {
             sub: &GPU,
             level: Level::Error,

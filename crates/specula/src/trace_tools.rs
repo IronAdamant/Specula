@@ -465,7 +465,7 @@ fn engine_label(report: &Json) -> Json {
 
 fn crash(args: &Json, detailed: bool) -> Result<ToolOutput, String> {
     check_keys(args, "trace_crash", &[&["index", "list", "events", "caught", "port", FORMAT_KEY]])?;
-    let Some(dir) = trace_sink::dir() else { return Ok(error("no_trace_dir", "this engine runs without a trace folder")) };
+    let Some(dir) = trace_sink::crash_dir().or_else(trace_sink::dir) else { return Ok(error("no_trace_dir", "this engine runs without a trace folder")) };
     let caught = args.get("caught").and_then(Json::as_bool) == Some(true);
     let prefix = if caught { trace_sink::CAUGHT_PREFIX } else { trace_sink::CRASH_PREFIX };
     let port = u64_arg(args, "port")?;

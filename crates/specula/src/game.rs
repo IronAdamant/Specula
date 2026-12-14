@@ -249,6 +249,14 @@ pub trait Game {
         None
     }
 
+    /// Presentation-only shipping settings (audio bus gains, window mode, FPS cap, graphics
+    /// quality preset, controller sensitivity) handed to the engine whenever player settings load
+    /// or change. Taken at start-up and after frames/calls alongside [`Game::take_settings`].
+    /// Default: `None`.
+    fn take_shipping_settings(&mut self) -> Option<ShippingSettings> {
+        None
+    }
+
     /// The player asked to quit (a title screen's Quit, pressed with the window's own input):
     /// the engine stops as when the window's close button is pressed. A game must not ask for
     /// an agent (agents don't close the human's window). Taken after every frame. Headless it
@@ -404,6 +412,55 @@ impl SettingsStore {
         }
         j
     }
+}
+
+/// Graphics quality preset selected from the shipping settings menu (presentation only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QualityPreset {
+    Low,
+    Medium,
+    High,
+}
+
+impl QualityPreset {
+    pub fn parse(s: &str) -> Option<QualityPreset> {
+        match s {
+            "low" => Some(QualityPreset::Low),
+            "medium" => Some(QualityPreset::Medium),
+            "high" => Some(QualityPreset::High),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            QualityPreset::Low => "low",
+            QualityPreset::Medium => "medium",
+            QualityPreset::High => "high",
+        }
+    }
+}
+
+/// Presentation-only shipping settings applied live by the engine ([`Game::take_shipping_settings`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShippingSettings {
+    /// Audio bus linear gains (`0.0..=1.0`).
+    pub master_volume: Option<f32>,
+    pub music_volume: Option<f32>,
+    pub sfx_volume: Option<f32>,
+    pub voice_volume: Option<f32>,
+    /// Native window presentation mode.
+    pub window_mode: Option<specula_platform::WindowMode>,
+    /// Render resolution scale percentage (`75`, `85`, `100`).
+    pub resolution_scale: Option<u32>,
+    /// VSync preference (`true` = vblank-paced FIFO).
+    pub vsync: Option<bool>,
+    /// Frame-rate cap: `Some(Some(fps))` sets a cap, `Some(None)` uncapped, `None` unchanged.
+    pub fps_cap: Option<Option<u32>>,
+    /// Graphics quality tier (GI + VFX budget preset).
+    pub quality: Option<QualityPreset>,
+    /// Controller analog stick sensitivity multiplier (`0.2..=2.0`, default `1.0`).
+    pub controller_sensitivity: Option<f32>,
 }
 
 /// Which of a game's interfaces [`Game::ui`] hands out.
