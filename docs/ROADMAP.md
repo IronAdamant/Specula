@@ -276,7 +276,10 @@ entities only; everything else is the gap.
   hardware can trade frames for agent throughput.
   *Why:* the right trade depends on how strong the human operator's machine is.
   *Done 2026-10-18:* `perf.toml [swarm] frame_floor_fps` and `swarm_settings` (lead or director only), 20-240 fps, with a hardware hint. iGPU, 64 agents: floor 30 gives 13% more agent ops, floor 20 30% more (`perf/drills/20261018-*`).
-- [ ] **Auth before any non-localhost bind** (before any remote agent): per-agent tokens, with claims tied to tokens.
+- [x] **Auth before any non-localhost bind** (before any remote agent): per-agent tokens, with claims tied to tokens.
+  *Done 2026-12-14 (M6 Part 9):* per-agent bearer tokens (`specula::tokens`, `specula token new|list|revoke`, OS CSPRNG
+  + OS SHA-256, hot-reload), token-ID identities/claims/authority/rate-limits, and non-loopback `--bind` hard-gated on
+  both `--tokens` and `--tls-cert-thumbprint` (Windows SChannel OS TLS, [design/CLOUD_SWARMS.md](design/CLOUD_SWARMS.md)).
 - [ ] **Scale drills** (every milestone from M1): 16, then 64 concurrent agents. Measure throughput, conflict rate,
   token cost and reject reasons.
   *M3 progress 2026-10-18:* 16- and 64-agent drills exercise the board, intents, leases and conflict help (`perf/drills/20261018-*`).
@@ -1016,12 +1019,12 @@ at once.
 | 6 | **Game systems, the rest** (**done 2026-12-13**, designed in [design/GAME_SYSTEMS.md](design/GAME_SYSTEMS.md), verified in [design/PART6_EXIT.md](design/PART6_EXIT.md)): `specula-fabula` (storyline tree + Tarjan/meaningless-choice + 4,096-state Story+Reputation+RPG behavioral solver, 1-hop rational spillover reputation, overflow-checked RPG progression & derived-stat AST, BCP 47 voice packs, `StoryLookup`), `specula-audio` zero-dep babble synth (`-20.00 LUFS`) + 29-bone lip-flap envelope + `VoiceProvider`/`MusicSetProvider` traits + BS.1770 `MusicSet` auditor + `fantasy_acoustic`/`synth_scifi` starter sets, engine MCP tools (`story_check`, honest `voice_status`, `music_set_check`, `music_set_play`, `audio_preview` babble), `specula-ludus` + `shell.rs` Caption Bar/toggle & Voice/Music Directors, and optional `specula-sdk`-only modules `games/{fama,gradus,fabula}` + additive `colloquium`/`quaestio` seams + 7-module multi-ending RPG proof | 12,000 | 3 |
 | 7 | **Sepulcra's maps 2 and 3** (**done 2026-12-14**, designed in [design/SEPULCRA_MAPS.md](design/SEPULCRA_MAPS.md), verified in [design/PART7_EXIT.md](design/PART7_EXIT.md)): 6-face cube geometry (`Face::Bottom`, rim links, `-84°..+86°` orbit, slab AABB clamp, 6-face `Faces` HUD & occluded screen-edge threat arrows), data-driven `BiomeTheme`/`MapCatalog`, closed 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4), 1,000-seed headless release sweeps (Map 2 Frozen Wasteland `91.2%`; Map 3 Volcanic Rift `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (85 studio assets, 14 rigged GLB round-trips), active Effectus WCAG 2.3.1 Flash Governor, 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS`, Frost/Volcanic `-24 LUFS`), `campaign.story.json` babble narrator & full 521-key `en`/`de` localisation | 4,000, and data | 4, 5, 6 (they use all three) |
 | 8 | **Ship** (**done 2026-12-14**, designed in [design/SHIP.md](design/SHIP.md), verified in [design/PART8_EXIT.md](design/PART8_EXIT.md)): `specula-pack` (`.spak` v1 DEFLATE/delta + CRC-32 + Windows CNG SHA-256 seal + `PackStack`/`AssetSource` + zero-bypass `licenses.json` & Sepulcra 181/181 assets `-71.2%`), feature-gated stripped `specula` + `specula-player` (`22.99 MiB`, `-48.6%`) + stripped `sepulcra` (`25.45 MiB`, `-46.2%`, `0` TCP ports) + `specula export` CLI, optional runtime-loaded `specula-steam` (`15/15` incl. mock `cdylib` FFI), 14 shipping settings + Win32 `WindowMode`, scrubbed `specula.crash.v1` + `examen crash-triage`, `examen soak` (`9,600` ticks / `0` leaks), `examen release-check` (controller-only + 800p Deck-Verified + `perf.toml` on RTX 4090; Intel iGPU still unrun), all 4 M5 perf follow-ups, plus folded module build isolation, Job Objects, note `WriterAuthority`, and Part 9 seams (`P9-A`..`P9-D`) | 12,000 | 3 |
-| 9 | **Per-agent tokens** (tried with Claude swarms), and **mods and outside extensions** | 6,000 | |
+| 9 | **Per-agent tokens, OS TLS, mods and outside extensions** (**done 2026-12-14 on Windows**, designed in [design/CLOUD_SWARMS.md](design/CLOUD_SWARMS.md), [design/MODS.md](design/MODS.md), [design/EXTENSIONS.md](design/EXTENSIONS.md)): OS CSPRNG (`specula-sys::random`) + Windows SChannel TLS 1.2+ (`specula-sys::tls` via `secur32`/`crypt32`/`ncrypt`), per-agent bearer tokens (`specula::tokens`, `specula token new|list|revoke`, `--tokens`/`--require-tokens`, hard non-loopback bind gate), per-token rate limits (`ratelimit`), fair scheduling (`schedule::FairQueue`), remote hygiene & `artifact_read` (`remote_hygiene`), `inputguard::Channel::Door` + `security_kill_remote`, dual code-mod sandboxes (`specula-wasm` zero-dep deterministic interpreter default + Windows `specula-mod-host` AppContainer / Restricted Token + Low-IL + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` opt-in), opt-in `specula.mod.v1` data/code mods (`specula-pack`, `specula mod pack|check|list`, `mod_list`/`mod_conflicts`, `--no-mods`, *Sepulcra* opt-in data-mod support), and formalized outside-extensions contract (macOS/Linux OS surfaces carried to Part 13) | 6,000 | |
 | 10 | **The shader language**: a compiler to SPIR-V; the 55 shader stages (5,300 lines of GLSL in 79 files) ported and drawing the same pictures on both adapters; then its MSL back end, and shader tools for agents. The GLSL and its build script go | 15,000 to 20,000 | |
 | 11 | **The renderer's inner interface**: the engine reaches the GPU through one type, but inside `specula-gpu` about 15,000 lines speak Vulkan directly, so Metal needs an interface inside the crate (or a second renderer; decided by a design note first) | touches 15,000 | 10 |
 | 11b | **Anatomical polish, base silhouettes, and hair** (added 2026-12-12 by the owner's word, near the end of M6 before launch): refine human and creature base meshes from Part 4/5's plain cages into clean, realistic anatomical silhouettes (smooth torso/limb cross-sections, muscle/joint flow, refined faces, jaws, separated creature lips/muzzles, normal/surface micro-detail, zero shading facets) on the same nodes, skeletons, plans-as-data and style morphs; plus parametric hair and fur (skull/body-anchored cards/volumes styled by numbers) and deterministic hair/fur secondary motion, wind and head/shoulder collision physics within low-end iGPU budgets (F2, F3) | 12,000 to 18,000 | 4, 5, 10 |
 | 12 | **Close on Windows**: the comparison run again; the adversarial review | | 1 to 11b |
-| 13 | **macOS** (the Mac's own instance): the workspace builds and its tests pass on Apple Silicon; window, input, gamepads, sound, module loading; determinism on ARM; the Metal renderer; every live check; an agent sets the variables there | 16,000 to 20,000 | 2, 10, 11 |
+| 13 | **macOS** (the Mac's own instance): the workspace builds and its tests pass on Apple Silicon; window, input, gamepads, sound, module loading; determinism on ARM; the Metal renderer; Part 9 OS carryover (`Network.framework` TLS, OS CSPRNG/SHA-256, Seatbelt native-mod sandbox, `specula-wasm` ARM64 parity); every live check; an agent sets the variables there | 16,000 to 20,000 | 2, 9, 10, 11 |
 | 14 | **The release** | | all |
 
 - **About 155,000 to 190,000 lines on the laptop and 16,000 to 20,000 on the Mac.** With one builder,
@@ -1609,12 +1612,20 @@ at once.
   record verified `WriterAuthority` (`by_authority`) across memory tools, undo, and disk reload; tooling and
   module builds run under OS `JobObject` process-tree limits (`specula_sys::job`); and the `Authenticator`
   protocol seam (`specula_protocol::auth`) is wired ahead of Part 9 tokens.
-- [ ] ➕ **Cloud swarms, tested** (owner, 2026-10-22): per-agent auth tokens, then thorough tests with real cloud
+- [x] ➕ **Cloud swarms, tested** (owner, 2026-10-22): per-agent auth tokens, then thorough tests with real cloud
   swarms from several vendors (Claude, Grok Build, OpenAI ...). Narrowed on 2026-11-16: "That's for the
   people outside of it to worry about. I can only provide what's present here. Grok and OpenAI swarms are
   for someone else to worry about. Right now, I'm focused on Claude Swar[m]." So the tokens are built and
   tried with Claude swarms; other vendors' swarms are their users' to test. Until the tokens exist the
   engine stays on loopback (AGENTS rule 12).
+  *Done 2026-12-14 (M6 Part 9, Windows; [design/CLOUD_SWARMS.md](design/CLOUD_SWARMS.md)):* OS CSPRNG
+  (`specula-sys::random`), Windows SChannel OS TLS 1.2+ (`specula-sys::tls` runtime-loading `secur32`/`crypt32`/
+  `ncrypt`), per-agent bearer tokens (`specula::tokens`, `specula token new|list|revoke`, OS SHA-256 + hot-reload),
+  capability/scope/rate limits (`ratelimit`, `schedule::FairQueue`, `remote_hygiene` + `artifact_read`),
+  `inputguard::Channel::Door` + `security_kill_remote`, and hardened `specula-protocol` (Host allow-list, deadlines,
+  per-IP/token caps, non-loopback `--bind` hard-gated on `--tokens` + `--tls-cert-thumbprint`), tried with Claude
+  swarm flows. macOS `Network.framework` TLS and Linux tunnel/CSPRNG verification carry over to Part 13; whole-engine
+  adversarial review remains in Part 12.
 - [ ] ➕ **Adversarial review before marketing**: of the whole engine, cloud access included.
 - [ ] ➕ **A private held-out eval set**, kept outside the public repo, before any benchmark claim. Claude reminds
   the owner at M6. Reminded on 2026-11-16; the answer: "Make M5 base numbers public." They are in this
@@ -1629,11 +1640,20 @@ at once.
   (owner, 2026-11-16: "Linux check can come later. Windows/Mac matter here. Linux will be the next
   target"): they go with the first release, which says plainly that Linux is not verified yet. The
   adversarial review still comes before any marketing.
-- [ ] ➕ **Mods and outside extensions** (owner, 2026-11-12): how games built on Specula are modded, and how people
+- [x] ➕ **Mods and outside extensions** (owner, 2026-11-12): how games built on Specula are modded, and how people
   plug in their own tooling or engine pieces. These live **on their side, never in this repository**: the engine
   stays zero-dependency and validates whatever plugs in, as it treats every agent as untrusted. Whether a game is
-  moddable is its developers' choice. Depends on the sandbox for untrusted modules (design/MODULES.md).
+  moddable is its developers' choice. Depends on the sandbox for untrusted modules ([design/MODULES.md](design/MODULES.md)).
   *Why:* the engine is leverage for building games, not a gate; nothing in the core may assume the only code is ours.
+  *Done 2026-12-14 (M6 Part 9, Windows; [design/MODS.md](design/MODS.md), [design/EXTENSIONS.md](design/EXTENSIONS.md)):*
+  opt-in per-game `specula.mod.v1` data and code mods (`ModsPolicy` in `game.json` / `release.json`, deterministic
+  `resolve_load_order`, `PackStack` `PackOrigin::Mod` layering + `mod_conflicts()`, quarantine + `--no-mods` safe mode,
+  `specula mod pack|check|list`, MCP `mod_list`/`mod_conflicts`, and *Sepulcra* opt-in data-mod support); dual code-mod
+  sandboxes behind `SandboxHost` (`specula-wasm` zero-dep `#![forbid(unsafe_code)]` deterministic WASM interpreter
+  default for `allow_code_mods`, plus Windows `specula-mod-host` AppContainer / Restricted Token + Low-IL +
+  `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` opt-in for `allow_native_code_mods`); and the formalized
+  compile-time trait and out-of-process MCP/CLI extension contract in [design/EXTENSIONS.md](design/EXTENSIONS.md).
+  macOS/Linux native OS sandbox and OS crypto parity carry over to Part 13.
 
 ---
 
@@ -1698,6 +1718,26 @@ source of shaders.
 - [ ] **Handheld-class targets** (for example Steam Deck, Linux + Vulkan) as part of F3's low-end story.
 - [ ] **Mobile (after v1.0)**: Android first (Vulkan already, so the render backend carries over), then iOS on the
   Metal backend. Prepared by F6; the zero-dep linking and signing story is researched first.
+
+### Part 9 OS Carryover Checklist (for Part 13 macOS & Linux)
+
+Every Part 9 crate compiles cleanly on non-Windows (`#[cfg(windows)]` with structured `unsupported` errors elsewhere,
+AGENTS.md rule 4; see [design/CLOUD_SWARMS.md](design/CLOUD_SWARMS.md), [design/MODS.md](design/MODS.md),
+[design/MACOS.md](design/MACOS.md), and [design/LINUX.md](design/LINUX.md)). When Part 13 lands on Apple Silicon and
+Linux, close each Windows-only Part 9 surface below:
+
+- [ ] **Transport TLS (`specula-sys::tls`)**: Windows SChannel (`secur32.dll`, `crypt32.dll`, `ncrypt.dll`) → **macOS**
+  `Network.framework` TLS (Keychain identity) + tunnels; **Linux** tunnel-only (`SSH` / `WireGuard` / `Tailscale`, no
+  OS TLS).
+- [ ] **OS CSPRNG (`specula-sys::random`)**: Windows `BCryptGenRandom` (`bcrypt.dll`) → **macOS** `SecRandomCopyBytes`
+  / `/dev/urandom`; **Linux** `/dev/urandom` (already wired in Part 9) / `getrandom`.
+- [ ] **OS SHA-256 (`specula-sys::digest`)**: Windows CNG `BCryptHash` (`bcrypt.dll`) → **macOS** `CommonCrypto`
+  `CC_SHA256`; **Linux** documented OS-less policy (consistent across token digests, review evidence, and `.spak` seals).
+- [ ] **Native OS code-mod sandbox (`specula-sys::sandbox` / `specula-mod-host`)**: Windows AppContainer / Restricted
+  Token + Low-IL (`S-1-16-4096`) + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` → **macOS** Seatbelt / App Sandbox
+  + `rlimit`; **Linux** user/mount/net namespaces + `seccomp-bpf` + `rlimit`.
+- [ ] **Portable code-mod sandbox (`specula-wasm`, already cross-platform from Part 9)**: verify bit-identical
+  execution, canonical IEEE-754 float results, and fuel/hash parity on **macOS ARM64/x64** and **Linux x64**.
 
 ## Fidelity track: from greybox to Unreal-class realism (grows with M2, M4 and beyond)
 

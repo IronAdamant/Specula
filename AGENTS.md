@@ -19,8 +19,10 @@ Read [HANDOFF.md](HANDOFF.md) first.
    `specula-platform`; `ole32` → `specula-audio` (`crates/specula/tests/dll_owners.rs` checks this list against the
    code). Runtime-loaded through `dynlib` (any crate may load them): `vulkan-1`,
    `xinput1_4`/`xinput9_1_0` and `shcore` (specula-platform: gamepads; a monitor's physical size), `avrt` (specula-audio),
-   `iphlpapi` (specula-sys: which ports have listeners), `bcrypt` (specula-sys `digest`: SHA-256 from the OS, for
-   what the engine vouches for, such as recorded review evidence; never hand-rolled, rule 12).
+   `iphlpapi` (specula-sys: which ports have listeners), `bcrypt` (specula-sys `digest` and `random`: OS SHA-256 and
+   `BCryptGenRandom` CSPRNG; never hand-rolled, rule 12), `secur32`, `crypt32` and `ncrypt` (specula-sys `tls`:
+   SChannel OS TLS 1.2+ transport and Windows certificate store; never hand-rolled, rule 12), `advapi32` and `userenv`
+   (specula-sys `sandbox`: Windows AppContainer / Restricted Token + Low-IL OS sandbox for opt-in native code mods).
    Tests/examples must not re-declare imports of a DLL their dependencies already declare.
 3. **Linker = the Rust toolchain's own** (`.cargo/config.toml`: `-C link-self-contained=yes` on windows-gnu).
    Do not set other linkers or add build scripts that call external tools.
@@ -121,14 +123,20 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-lux` | baked GI: a BVH ray caster and deterministic irradiance probe volumes (LUX1 files) |
 | `specula-gltf` | glTF 2.0 / GLB import and export |
 | `specula-sdk` | the one crate game-logic modules depend on: deterministic `Cx` API, versioned C ABI |
-| `specula-logic` | module host internals: library loading, the build service, diagnostics as data |
+| `specula-logic` | module host internals: library loading, the build service, diagnostics as data, and dual `SandboxHost` (`specula-wasm` + Windows `specula-mod-host` OS-sandboxed worker) |
+| `specula-wasm` | zero-dependency `#![forbid(unsafe_code)]` deterministic WebAssembly interpreter with fuel metering and canonical IEEE-754 floats: default code-mod sandbox ([docs/design/MODS.md](docs/design/MODS.md)) |
+| `specula-effectus` | the library of effects (Effectus): named effects composed into Scintilla particles, light, decal, sound and Elementa behaviour ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md)) |
 | `specula-elementa` | the elements as deterministic simulation: fire that spreads, cold that freezes, wet that resists, wind that leans the fire ([docs/design/EFFECTUS.md](docs/design/EFFECTUS.md)) |
+| `specula-fabula` | optional game systems as data: storyline trees and 4,096-state reachability solver, captions/voice-pack reporting, reputation and RPG progression ([docs/design/GAME_SYSTEMS.md](docs/design/GAME_SYSTEMS.md)) |
+| `specula-pack` | deterministic `.spak` v1 asset packs, delta patches, OS SHA-256 seals, `specula.licenses.v1` export gate, layered `PackStack`/`AssetSource` VFS, and `specula.mod.v1` manifest/load-order resolver ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/MODS.md](docs/design/MODS.md)) |
+| `specula-steam` | optional runtime-loaded Steamworks facade (`steam_api64.dll` via `open_beside_exe`): offline-first achievements, cloud saves and Steam Input |
+| `specula-player` (bin) | stripped standalone runtime executable for exported `.spak` releases (zero MCP/HTTP/editor/Cargo) with opt-in sandboxed mod mounting |
 | `specula-lingua` | localisation as data: string tables, locale chains, CLDR plural rules, number formats, a pseudo-locale, checks |
 | `specula-tempus` | timelines, sequencer tracks and camera rails as data |
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |
 | `games/ambulo` | example module: a walking, jumping character (the module host's proof) |
 | `tools/examen` (`specula-examen`) | the repository's own tooling, in Rust: the gate, the live checks' runner, what a change needs verified, the document guards, and the tables computed from public data (`examen corpus tables`: the body's) |
-| `games/inventarium`, `facultas`, `colloquium`, `quaestio`, `exemplum` | gameplay modules as SDK examples: inventory, abilities, dialogue, quests, and a playable demo of the four |
+| `games/inventarium`, `facultas`, `colloquium`, `quaestio`, `exemplum`, `fama`, `gradus`, `fabula` | gameplay modules as SDK examples: inventory, abilities, dialogue, quests, playable demo, reputation, RPG progression and storyline |
 
 ## Tooling on this machine
 

@@ -1,7 +1,9 @@
 # Cloud swarms: foundations
 
-Status: **design notes only** (the end of M5, 2026-11-12). Nothing here is built. M6 builds it, tests it with real
-swarms from several vendors, and puts it through an adversarial review before any marketing (ROADMAP, M6).
+Status: **implemented on Windows (M6 Part 9, Steps 1–8 shipped, 2026-12-14)**. Originally laid down as M5 design notes
+(2026-11-12). Step 9 (whole-engine external adversarial review before any marketing) remains in Part 12, and macOS /
+Linux OS transport and cryptography parity carries over to Part 13 (see [Build order for M6](#build-order-for-m6) and
+[ROADMAP.md](../ROADMAP.md)).
 
 The owner's direction (2026-10-22): agents stay local until M6; the foundation notes are laid at the end of M5;
 encryption always comes from the operating system, never from our own code (AGENTS.md rule 12). And from M5
@@ -120,9 +122,9 @@ Encryption comes from the operating system or from a tunnel, never from us:
 
 | Host | Encryption |
 |---|---|
-| Windows | SChannel (SSPI), declared through raw-dylib like every OS import, with the certificate taken from the Windows certificate store by thumbprint |
-| macOS | Network.framework, with an identity from the keychain |
-| Linux | **no OS TLS: a tunnel is required** (SSH port forwarding, WireGuard or Tailscale). The engine binds to loopback or to the tunnel's interface only |
+| Windows | SChannel (SSPI) via `specula-sys::tls` (`secur32.dll`, `crypt32.dll`, `ncrypt.dll` runtime-loaded strictly from `System32` via `specula_sys::dynlib::Library::open`), enforcing TLS 1.2+ with a certificate taken from the Windows `MY` store by SHA-1 or SHA-256 thumbprint (**shipped in M6 Part 9**) |
+| macOS | Network.framework, with an identity from the keychain (**Part 13 carryover**; returns structured `unsupported` today) |
+| Linux | **no OS TLS: a tunnel is required** (SSH port forwarding, WireGuard or Tailscale). The engine binds to loopback or to the tunnel's interface only (`specula-sys::tls` returns structured `unsupported`) |
 
 **A tunnel is the recommended first shape on every OS.** The engine stays on loopback, no new code path faces the
 network, and the tunnel does the encryption and the peer authentication. Tokens are still required: a tunnel says
@@ -132,7 +134,9 @@ Rules for the TLS path when it is built:
 - The OS's defaults decide protocol versions and ciphers (TLS 1.2 or newer). No option weakens them.
 - The operator supplies the certificate. The engine never makes one.
 - Client certificates (mutual TLS) are a later option, on top of tokens, never instead of them.
-- New DLL owners (`secur32`/`sspicli`, `crypt32`) follow rule 2: one crate each, listed in AGENTS.md.
+- System DLLs (`secur32.dll`, `crypt32.dll`, `ncrypt.dll` for SChannel; `bcrypt.dll` for OS CSPRNG and SHA-256) are
+  runtime-loaded strictly from `System32` via `specula_sys::dynlib::Library::open` and listed in
+  [AGENTS.md](../../AGENTS.md) rule 2.
 
 **The HTTP server before it faces a network** (it was written for loopback):
 - **Host allow-list.** Requests whose `Host` isn't one the operator named are refused (DNS rebinding). The
@@ -236,20 +240,29 @@ On one machine every agent could already read the disk, so answers were never sc
 
 ## Build order for M6
 
-Each step lands with drill rows and an adversarial probe, like every security change in M5.
+Each step lands with drill rows and an adversarial probe, like every security change in M5. Steps 1–8 shipped on
+Windows in **M6 Part 9 (2026-12-14)**:
 
-1. **Tokens**: the file format, `specula token` commands, hashing through the OS, bearer checks, `--require-tokens`.
-2. **Authority from tokens**: identity keys are token ids; no fallback lead in token mode; the capability table.
-3. **Rates and fairness**: per-token limits, per-identity scheduling, the hostile-agent drill.
-4. **The HTTP server hardened**: `Host` allow-list, timeouts, per-token and per-address caps.
-5. **The read side**: the answer-path guard, files by handle, read scopes.
-6. **The monitor's door channel**, backoff, the kill switch.
-7. **The bind rule**, then shape 1 and shape 2 tested with real swarms from several vendors.
-8. **SChannel on Windows**, then Network.framework; Linux stays on tunnels. Shape 3.
-9. **The adversarial review** of the whole engine, cloud access included, before any marketing.
+- [x] **1. Tokens** (`specula-sys::random`, `specula::tokens`, `specula-protocol`): OS CSPRNG token generation (`BCryptGenRandom` on Windows, `/dev/urandom` on Unix) and constant-time comparison, `specula.tokens.v1` store hashed with OS SHA-256 (`specula_sys::digest::sha256`) and hot-reloaded on protocol threads, `specula token new|list|revoke`, `Authorization: Bearer` checks, and `--tokens` / `--require-tokens`.
+- [x] **2. Authority from tokens** (`specula::authority`, `specula::swarm`, `specula::toolscope`): identity keys bound to token IDs, no fallback lead in token mode, remote capability gates (`native`, `window`, `source`, `disk`), and `--allow-remote-owner`.
+- [x] **3. Rates and fairness** (`specula::ratelimit`, `specula::schedule::FairQueue`): per-token token-bucket call/byte/capture/write quotas on connection threads, per-identity round-robin scheduling in `schedule::FairQueue`, and the 64-agent hostile-flood drill.
+- [x] **4. The HTTP server hardened** (`specula-protocol`): `Host` allow-list (`--allowed-host`), header/body/TLS-handshake deadlines, per-IP and per-token concurrent connection caps, and zero-leak `401` before session creation.
+- [x] **5. The read side** (`specula::remote_hygiene`): host-path scrubbing on remote answers and errors, opaque read-only capture handles (`art_...` via `artifact_read`), and token `world` read/write scope checks.
+- [x] **6. The monitor's door channel** (`specula::inputguard::Channel::Door`, `specula-protocol`): door-channel security events, bounded per-IP exponential backoff, `--remote-pause-threshold`, and the `security_kill_remote` operator kill switch.
+- [x] **7. The bind rule** (`specula`): non-loopback `--bind` refuses startup unless both `--tokens` and `--tls-cert-thumbprint` are present (no bypass flag); Shapes 1 and 2 verified with Claude swarm token flows (other vendors' swarms belong to outside operators per the 2026-11-16 scope decision).
+- [x] **8. SChannel OS TLS on Windows** (`specula-sys::tls`, `specula-protocol`): SChannel (`secur32.dll`, `crypt32.dll`, `ncrypt.dll` via `dynlib`) enforcing TLS 1.2+ with Windows `MY` certificate store thumbprint lookup (`--tls-cert-thumbprint`, `--tls-store user|machine`), enabling Shape 3 on Windows.
+- [ ] **9. The adversarial review** of the whole engine, cloud access included, before any marketing (**Part 12**).
 
 Steps 1 to 7 need no encryption code at all, and they are where the protection is. TLS (step 8) widens where the
 engine can run; it doesn't make an unauthenticated engine safe.
+
+### Part 13 macOS / Linux carryover
+
+Non-Windows targets compile cleanly with structured `unsupported` errors for Windows-only OS bindings ([AGENTS.md](../../AGENTS.md) rule 4; see [MACOS.md](MACOS.md), [LINUX.md](LINUX.md), and [MODS.md](MODS.md)):
+
+- **Transport TLS (`specula-sys::tls`)**: Windows SChannel is complete; **macOS** carries over to **Part 13** (`Network.framework` with a Keychain identity + tunnels); **Linux** remains **tunnel-only** (`SSH` / `WireGuard` / `Tailscale`).
+- **OS CSPRNG (`specula-sys::random`)**: Windows `BCryptGenRandom` (`bcrypt.dll`) and Unix `/dev/urandom` are wired in Part 9; **Part 13** verifies macOS (`SecRandomCopyBytes` / `/dev/urandom`) and Linux (`/dev/urandom` / `getrandom`) on native targets.
+- **OS SHA-256 (`specula-sys::digest`)**: Windows CNG `BCryptHash` (`bcrypt.dll`) is complete; **Part 13** wires macOS `CommonCrypto` (`CC_SHA256`) and documents Linux's OS-less policy for token digests and `.spak` seals.
 
 ## Decisions for the owner
 

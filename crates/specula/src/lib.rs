@@ -188,7 +188,7 @@ mod taste;
 mod taste_tools;
 #[cfg(feature = "editor")]
 mod review_tools;
-mod schedule;
+pub mod schedule;
 pub mod shell;
 pub mod sight;
 pub mod sight_overlay;

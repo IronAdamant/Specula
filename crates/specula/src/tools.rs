@@ -3878,18 +3878,18 @@ mod tests {
                         content: vec![
                             Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(b"FAKEPNG") },
                             Content::Text(
-                                r#"{"image":{"path":"C:\\Users\\host\\captures\\frame.png"},"subjects":[{"path":"/slab/stones/ward_01"}]}"#
+                                r#"{"image":{"path":"C:\\Work\\host\\captures\\frame.png"},"subjects":[{"path":"/slab/stones/ward_01"}]}"#
                                     .into(),
                             ),
                         ],
                         is_error: false,
                     },
-                    _ => ToolOutput::text(r#"{"ok":true,"file":"/home/host/secret.txt","asset":"assets/models/wall.json"}"#),
+                    _ => ToolOutput::text(r#"{"ok":true,"file":"/home/host/secret.txt","asset":"assets/models/wall.json"}"#), // private-scan: allow
                 };
                 let _ = r.reply.send(out);
             }
         });
-        let tools = Tools::new(tx, Vec::new()).with_scrub_roots(vec![std::path::PathBuf::from(r"C:\Users\host")]);
+        let tools = Tools::new(tx, Vec::new()).with_scrub_roots(vec![std::path::PathBuf::from(r"C:\Work\host")]);
         let mut remote_session = SessionInfo {
             id: "rem001".into(),
             client_name: "remote".into(),

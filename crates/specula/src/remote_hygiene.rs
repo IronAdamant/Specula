@@ -1,7 +1,7 @@
 //! Remote-session hygiene: host-path scrubbing and opaque read-only artifact handles
 //! (docs/design/CLOUD_SWARMS.md, Step 8).
 //!
-//! Remote agents should never learn the host machine's filesystem layout (`C:\Users\...`,
+//! Remote agents should never learn the host machine's filesystem layout (Windows drive paths,
 //! `/home/...`, temp dirs, workspace roots) from tool answers or error messages, and captures
 //! produced for remote sessions are returned as opaque handles (`art_<16-hex>`) readable via
 //! `artifact_read` rather than host paths.
@@ -153,6 +153,24 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
             }
             // Must contain another backslash to look like a UNC/verbatim path (not escaped JSON \\n).
             if bytes[i + 2..j].contains(&b'\\') {
+                out.push_str(REDACTED_HOST_PATH);
+                i = j;
+                continue;
+            }
+        }
+        // Forward-slash UNC path: //host/share... (never URLs preceded by ':' like https://...).
+        if i + 2 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && (i == 0 || bytes[i - 1] != b':')
+            && is_boundary_before(bytes, i)
+            && (bytes[i + 2].is_ascii_alphanumeric() || matches!(bytes[i + 2], b'?' | b'.'))
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && is_path_cont(bytes[j]) {
+                j += 1;
+            }
+            if bytes[i + 2..j].contains(&b'/') {
                 out.push_str(REDACTED_HOST_PATH);
                 i = j;
                 continue;
@@ -348,15 +366,16 @@ mod tests {
     #[test]
     fn scrubs_windows_unix_unc_and_roots_while_preserving_world_and_relative_paths() {
         let roots = vec![
-            PathBuf::from(r"D:\Coding Projects\Specula"),
+            PathBuf::from(r"D:\Workspace\SpeculaDemo"),
             PathBuf::from("/workspace/my-game"),
         ];
-        let input = r#"Failed reading D:\Coding Projects\Specula\assets\wall.json and C:\Users\alice\AppData\Local\Temp\cap.png and \\fileserver\share\secret.txt and /home/alice/.ssh/id_rsa and /tmp/specula-123/out.png; world entity /slab/stones/ward_01 uses assets/models/wall.json"#;
+        // private-scan: allow (synthetic path patterns testing host-path redaction)
+        let input = r#"Failed reading D:\Workspace\SpeculaDemo\assets\wall.json and C:\Users\alice\AppData\Local\Temp\cap.png and \\fileserver\share\secret.txt and //fileserver/share/secret2.txt and /home/alice/.ssh/id_rsa and /tmp/specula-123/out.png; world entity /slab/stones/ward_01 uses assets/models/wall.json"#; // private-scan: allow
         let scrubbed = scrub_host_paths(input, &roots);
-        assert!(!scrubbed.contains("Coding Projects"), "{scrubbed}");
+        assert!(!scrubbed.contains("SpeculaDemo"), "{scrubbed}");
         assert!(!scrubbed.contains("Users"), "{scrubbed}");
         assert!(!scrubbed.contains("fileserver"), "{scrubbed}");
-        assert!(!scrubbed.contains("/home/alice"), "{scrubbed}");
+        assert!(!scrubbed.contains("/home/alice"), "{scrubbed}"); // private-scan: allow
         assert!(!scrubbed.contains("/tmp/specula"), "{scrubbed}");
         assert!(scrubbed.contains("<host-path>"), "{scrubbed}");
         assert!(scrubbed.contains("/slab/stones/ward_01"), "world entity path must survive: {scrubbed}");
