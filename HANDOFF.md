@@ -14,11 +14,11 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-15: M6 Part 9 — Per-agent tokens, Windows SChannel OS TLS, dual code-mod sandboxes, opt-in mods & outside extensions complete on `m6-part9`)
+## Right now (2026-12-15: M6 Part 9 — Per-agent tokens, Windows SChannel OS TLS, dual code-mod sandboxes, opt-in mods & outside extensions complete on `main`)
 
-### 2026-12-15 — M6 Part 9 handback (ready on local branch `m6-part9`, awaiting merge/push approval)
+### 2026-12-15 — M6 Part 9 handback (merged & pushed to `origin/main`)
 
-**What changed & why (local branch `m6-part9` branched off `main` at `1465cba9`, final code commit `777a9470` + exit docs; unmerged & unpushed):**
+**What changed & why (developed on `m6-part9` off `1465cba9`, final code commit `777a9470` + exit docs, merged & pushed to `origin/main`):**
 All M6 Part 9 deliverables ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWARMS.md), [docs/design/MODS.md](docs/design/MODS.md), [docs/design/EXTENSIONS.md](docs/design/EXTENSIONS.md), [docs/design/PART9_EXIT.md](docs/design/PART9_EXIT.md)), two independent Adversarial Review rounds (**50** Round 1 + **28** Round 2 = **78** findings closed), and 2 gate-caught fixes are implemented and verified across **51 zero-dependency workspace crates** (`84` files, `+32,816 / -691` LOC):
 - **Track A — Per-agent tokens, remote hardening & Windows SChannel OS TLS (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** OS CSPRNG (`specula_sys::random`, `bcrypt.dll` / `/dev/urandom`), Windows SChannel TLS 1.2/1.3 (`specula_sys::tls` via `secur32`/`crypt32`/`ncrypt`, `33/33` `specula-sys` tests), protocol `SessionAuth` (`Capabilities`, `RateLimits`, `world_scopes`, strict `Host`/`Origin`, bare pre-auth `401`, live `token_id` role downgrade, `DeadlineTcpStream` post-handshake deadlines, `KillSwitch`; `66/66` `specula-protocol` tests), `specula token new|list|revoke` & non-loopback `--bind` hard-gated on both tokens + TLS (recommending Tailscale/SSH/WireGuard tunnels first), per-token quotas (`ratelimit`), 64-agent `FairQueue`, generic host-path scrubbing + `artifact_read` (`remote_hygiene`, `remote_path_guard` `8/8`), structural `world_scopes` rollback in `write_policy` + full `playtest_run` enforcement, and `Channel::Door` + `security_kill_remote` (`cloud_swarm_e2e` `6/6`).
 - **Track B — Dual code-mod sandboxes, opt-in mods & outside extensions (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** new 51st crate **`specula-wasm`** (`#![forbid(unsafe_code)]`, `SIMULATION` deterministic, zero-dep WASM 1.0 + sign-ext + trunc-sat + bulk-memory + canonical-NaN floats + proportional fuel + real `rustc --target wasm32-unknown-unknown` E2E test, `21/21`; `wasm32-unknown-unknown` pinned in `rust-toolchain.toml` + CI) as **default** code-mod sandbox (`allow_code_mods: true`); opt-in Windows OS sandbox (`allow_native_code_mods: true`) via `OsProcessSandboxHost` + `#![forbid(unsafe_code)]` `specula-mod-host` (AppContainer / Restricted Token + Low-IL `S-1-16-4096` + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` + WER crash-dialog suppression + deadline `stdin` writer thread + `TAG_BOOT` anti-downgrade; `66/66` `specula-logic` tests); `specula.mod.v1` manifests/resolver/packer (`specula-pack` `27/27`, `specula mod pack|check|list`, `mod_list`/`mod_conflicts`, `--no-mods`, cascading quarantine in `specula-player` `7/7`, *Sepulcra* opt-in data-mod support, `mod_sandbox_e2e` `6/6`); formalized outside-extensions contract (`external_consumer` `5/5`, zero `Cargo.lock` changes).
@@ -31,7 +31,7 @@ All M6 Part 9 deliverables ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWAR
 **What was NOT verified, Part 13 macOS/Linux carryover & next step:**
 - **Part 13 OS carryover** (tracked in [docs/ROADMAP.md](docs/ROADMAP.md#part-9-os-carryover-checklist-for-part-13-macos--linux)): macOS `Network.framework` TLS, `SecRandomCopyBytes`/`CommonCrypto` SHA-256, macOS Seatbelt & Linux namespaces/`seccomp-bpf` native-mod sandboxes, Linux tunnel-only enforcement, and native ARM64/Linux `specula-wasm` parity.
 - **Honest limits:** automated SChannel TLS tests use an ephemeral CNG self-signed cert on loopback rather than a live WAN multi-host Claude swarm; Intel reference iGPU still unrun on this RTX 4090 laptop.
-- **Branch status & next:** sitting clean on local branch `m6-part9` (unmerged, unpushed); await owner merge/push word, then proceed to **M6 Part 10** (the shader language).
+- **Next:** merged & pushed to `origin/main`; proceed to **M6 Part 10** (the shader language).
 
 ### 2026-12-14 — M6 Part 8 handback (merged & pushed to `origin/main` at `1465cba9`)
 
@@ -156,7 +156,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `specula.crash.v1` + `examen crash-triage`; `examen soak` `9,600` ticks / `0` leaks + `examen release-check`
   800p Deck pre-flight; all 4 M5 perf follow-ups; per-user module build isolation + `.specula-used` pruning +
   `JobObject` + note `WriterAuthority` + `Authenticator` seam `P9-A`..`P9-D`).
-- **Part 9, per-agent tokens, OS TLS, mods and outside extensions: done 2026-12-15 on Windows (`m6-part9`)**
+- **Part 9, per-agent tokens, OS TLS, mods and outside extensions: done 2026-12-15 on Windows (`main`)**
   ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWARMS.md), [docs/design/MODS.md](docs/design/MODS.md),
   [docs/design/EXTENSIONS.md](docs/design/EXTENSIONS.md), [docs/design/PART9_EXIT.md](docs/design/PART9_EXIT.md)):
   **51 zero-dep crates** (OS CSPRNG + Windows SChannel TLS 1.2/1.3, per-agent bearer tokens + hard

@@ -2,7 +2,7 @@
 
 Verification record for ROADMAP M6 Part 9, "Per-agent tokens, OS TLS, mods and outside extensions"
 ([CLOUD_SWARMS.md](CLOUD_SWARMS.md), [MODS.md](MODS.md), [EXTENSIONS.md](EXTENSIONS.md)),
-developed on `m6-part9` (branched off `main` at `1465cba9`) through final code commit `777a9470`
+developed on `m6-part9` (branched off `main` at `1465cba9`, merged & pushed to `origin/main`) through final code commit `777a9470`
 plus two independent Adversarial Review rounds (50 Round 1 + 28 Round 2 = **78** findings closed)
 and full `examen gate` verification on Windows (`rustc 1.100.0`, NVIDIA GeForce RTX 4090 Laptop GPU).
 Every number below comes directly from checked builds and recorded test output.
@@ -148,5 +148,4 @@ Every number below comes directly from checked builds and recorded test output.
    E2E drills (`cloud_swarm_e2e`, `mcp_http`), rather than a live multi-host WAN Claude Code swarm over
    an enterprise CA cert.
 3. **Single-GPU host limit:** Intel reference iGPU remains unverified on this single-GPU RTX 4090 laptop.
-4. **Branch status:** Sitting clean on local branch `m6-part9` (unmerged and unpushed; awaiting owner
-   merge/push word).
+4. **Branch status:** Merged into `main` and pushed to `origin/main`.
