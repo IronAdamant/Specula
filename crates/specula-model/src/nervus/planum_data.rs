@@ -2176,9 +2176,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                 // Separate front snout/beak cap for upper jaw (`100% head`) and lower jaw (`100% jaw`).
                 let re = split_end;
                 let mut ring_up = Vec::with_capacity(sc + 3);
-                for c in 0..sc {
-                    ring_up.push(gid[re][c]);
-                }
+                ring_up.extend_from_slice(&gid[re][..sc]);
                 ring_up.push(gid[re][sc]);
                 ring_up.push(u_in[re]);
                 ring_up.push(u_pal[re]);
@@ -2187,9 +2185,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                 ring_lo.push(l_flr[re]);
                 ring_lo.push(l_in[re]);
                 ring_lo.push(lower_lip[re]);
-                for c in (sc + 1)..TRUNK_COLS {
-                    ring_lo.push(gid[re][c]);
-                }
+                ring_lo.extend_from_slice(&gid[re][(sc + 1)..TRUNK_COLS]);
 
                 let front_bulge = (0.010 * ov).min(0.45 * (sec_meta[re].0[2] - sec_meta[re - 1].0[2]).abs().max(0.002 * ov));
                 push_split_front_cap(&mut mesh, &ring_up, front_bulge, true);
@@ -2619,6 +2615,8 @@ struct GenQuadMesh {
     quad_uvs: Vec<[[f64; 2]; 4]>,
 }
 
+type ShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
+
 impl GenQuadMesh {
     fn new(n_bones: usize) -> Self {
         Self { n_bones, verts: Vec::new(), quads: Vec::new(), quad_uvs: Vec::new() }
@@ -2833,7 +2831,7 @@ impl GenQuadMesh {
         cur
     }
 
-    fn to_shape_and_skin(&self) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>) {
+    fn to_shape_and_skin(&self) -> ShapeSkinUvs {
         let positions: Vec<V3> = self.verts.iter().map(|v| canon([v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32])).collect();
         let colors: Vec<Rgba> = self.verts.iter().map(|v| v.color).collect();
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
@@ -3255,7 +3253,8 @@ fn finalize_skinned(
     }
     let cos_t = dmath::cos((smooth_angle_deg.max(1.0) as f64 * dmath::PI / 180.0) as f32);
     let mut out = MeshData::default();
-    let mut ids: BTreeMap<(u32, [u32; 3], [u32; 2], [u8; 4]), u32> = BTreeMap::new();
+    type FinalizeVertKey = (u32, [u32; 3], [u32; 2], [u8; 4]);
+    let mut ids: BTreeMap<FinalizeVertKey, u32> = BTreeMap::new();
     let mut tan_acc: Vec<[f64; 3]> = Vec::new();
     let mut bitan_acc: Vec<[f64; 3]> = Vec::new();
     for (f, t) in shape.tris.iter().enumerate() {

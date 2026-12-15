@@ -3007,9 +3007,65 @@ fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, ta
     Ok(assemble_counted(parts, skin, tally, path, shade_field)?.0)
 }
 
+/// Generates deterministic orthonormal MikkTSpace-style tangents from `m.positions`, `m.normals`,
+/// `m.uvs`, and `m.indices` so merging a part without explicit tangents alongside a tangent-carrying
+/// part (such as `pilus` strand-flow hair/fur) never leaves zero vectors in `MeshData::tangents`.
+fn fill_uv_tangents(m: &mut MeshData) {
+    let n = m.positions.len();
+    let mut acc_t = vec![[0.0f32; 3]; n];
+    let mut acc_b = vec![[0.0f32; 3]; n];
+    if m.uvs.len() == n {
+        for tri in m.indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let e1 = math3::sub(m.positions[i1], m.positions[i0]);
+            let e2 = math3::sub(m.positions[i2], m.positions[i0]);
+            let du1 = m.uvs[i1][0] - m.uvs[i0][0];
+            let dv1 = m.uvs[i1][1] - m.uvs[i0][1];
+            let du2 = m.uvs[i2][0] - m.uvs[i0][0];
+            let dv2 = m.uvs[i2][1] - m.uvs[i0][1];
+            let det = du1 * dv2 - du2 * dv1;
+            if det.abs() <= 1e-10 {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let t = [
+                (e1[0] * dv2 - e2[0] * dv1) * inv,
+                (e1[1] * dv2 - e2[1] * dv1) * inv,
+                (e1[2] * dv2 - e2[2] * dv1) * inv,
+            ];
+            let b = [
+                (e2[0] * du1 - e1[0] * du2) * inv,
+                (e2[1] * du1 - e1[1] * du2) * inv,
+                (e2[2] * du1 - e1[2] * du2) * inv,
+            ];
+            for idx in [i0, i1, i2] {
+                for k in 0..3 {
+                    acc_t[idx][k] += t[k];
+                    acc_b[idx][k] += b[k];
+                }
+            }
+        }
+    }
+    m.tangents = Vec::with_capacity(n);
+    for i in 0..n {
+        let nrm = m.normals[i];
+        let t = acc_t[i];
+        let ortho = math3::sub(t, math3::scale(nrm, math3::dot(nrm, t)));
+        let dir = if math3::length(ortho) > 1e-6 {
+            math3::normalize(ortho)
+        } else {
+            let ref_axis = if nrm[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            math3::normalize(math3::cross(ref_axis, nrm))
+        };
+        let handed = if math3::dot(math3::cross(nrm, dir), acc_b[i]) < 0.0 { -1.0 } else { 1.0 };
+        m.tangents.push([dir[0], dir[1], dir[2], handed]);
+    }
+}
+
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
 fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
+    let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some());
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
@@ -3021,6 +3077,8 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
         }
         if let Some(attrs) = &info.analytic_attrs {
             attrs.apply(&mut m);
+        } else if any_tangents {
+            fill_uv_tangents(&mut m);
         }
         if let Some((rig, binds)) = skin {
             let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()

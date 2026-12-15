@@ -1159,6 +1159,8 @@ struct HairBuilder {
     tris: Vec<[u32; 3]>,
 }
 
+type HairShapeAttrs = (Shape, Vec<[f32; 2]>, Vec<[f32; 4]>, Vec<[u8; 4]>, Vec<[u8; 4]>);
+
 impl HairBuilder {
     fn new() -> Self {
         Self {
@@ -1473,7 +1475,7 @@ impl HairBuilder {
         }
     }
 
-    fn into_shape_and_attrs(self) -> (Shape, Vec<[f32; 2]>, Vec<[f32; 4]>, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    fn into_shape_and_attrs(self) -> HairShapeAttrs {
         let tags = vec![TAG_FACE; self.tris.len()];
         let shape = Shape {
             positions: self.positions,
@@ -2308,7 +2310,7 @@ fn build_creature_fur(
                 let tier = i % tiers;
                 let t_neck = if tiers == 1 { 0.55 } else { 0.24 + 0.34 * tier as f64 }; // 0.24 shoulder -> 0.92 occiput
                 let in_tier = i / tiers;
-                let tier_n = (count + tiers - 1) / tiers;
+                let tier_n = count.div_ceil(tiers);
                 let az = 360.0 * (in_tier as f64 + 0.5 * (tier as f64) + rng.range(-0.18, 0.18)) / tier_n.max(1) as f64;
                 let (sa, ca_a) = dmath::sin_cos_deg(az); // sa: +X/-X lateral, ca_a: +1 dorsal / -1 ventral
 
