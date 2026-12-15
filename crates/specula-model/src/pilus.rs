@@ -1194,7 +1194,21 @@ impl HairBuilder {
         self.tris.push([a, b, c]);
     }
 
-    /// Emits one **closed, watertight, outward-CCW 3D tapered lock volume** along `pts` (`pts.len() >= 3`).
+    fn transport_normal(old_t: D3, old_n: D3, new_t: D3) -> D3 {
+    let axis = cross(old_t, new_t);
+    let sin_a = norm(axis);
+    let cos_a = dot(old_t, new_t).clamp(-1.0, 1.0);
+    let moved = if sin_a < 1e-8 {
+        old_n
+    } else {
+        let k = scale(axis, 1.0 / sin_a);
+        add(add(scale(old_n, cos_a), scale(cross(k, old_n), sin_a)), scale(k, dot(k, old_n) * (1.0 - cos_a)))
+    };
+    let ortho = sub(moved, scale(new_t, dot(moved, new_t)));
+    if norm(ortho) > 1e-6 { unit(ortho) } else { perp(new_t) }
+}
+
+/// Emits one **closed, watertight, outward-CCW 3D tapered lock volume** along `pts` (`pts.len() >= 3`).
     ///
     /// Geometry: 4-sided diamond cross-section `[+B*w, +N*t, -B*w, -N*t*0.65]` around each interior
     /// station, capped cleanly with 2 triangles at root `pts[0]` and tapered to a closed 4-triangle
@@ -1233,21 +1247,18 @@ impl HairBuilder {
             let n0 = sub(normals[0], scale(tangs[0], dot(normals[0], tangs[0])));
             if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) }
         };
+        let mut prev_t = tangs[0];
 
         for k in 0..n_seg {
             let frac = k as f64 / n_seg as f64;
             let t_dir = tangs[k];
-            // Project desired outward normal orthogonal to tangent; stabilize against flip.
-            let n_hint = normals.get(k).copied().unwrap_or(prev_n);
-            let mut n_ortho = sub(n_hint, scale(t_dir, dot(n_hint, t_dir)));
-            if norm(n_ortho) < 1e-4 {
-                n_ortho = sub(prev_n, scale(t_dir, dot(prev_n, t_dir)));
-            }
-            let mut n_dir = if norm(n_ortho) > 1e-6 { unit(n_ortho) } else { perp(t_dir) };
-            if dot(n_dir, prev_n) < -0.5 {
-                n_dir = scale(n_dir, -1.0);
-            }
+            let n_dir = if k == 0 {
+                prev_n
+            } else {
+                Self::transport_normal(prev_t, prev_n, t_dir)
+            };
             prev_n = n_dir;
+            prev_t = t_dir;
             let b_dir = unit(cross(t_dir, n_dir));
 
             // Natural fuller body -> tapered tip width profile (guaranteed non-degenerate).
@@ -1856,7 +1867,7 @@ fn build_human_scalp(
         let th = 14.0 + (th_max - 14.0) * u_idx.sqrt();
         let (st, ct) = dmath::sin_cos_deg(th);
 
-        let r_clear = 0.0038 * s + 0.005 * s * (1.0 - u_idx) * vol;
+        let r_clear = cap_clear + 0.0022 * s + 0.005 * s * (1.0 - u_idx) * vol;
         let p0 = [
             ha.skull_center[0] + (ha.skull_radii[0] + r_clear) * st * sa,
             ha.skull_center[1] + (ha.skull_radii[1] + r_clear) * ct,
@@ -1925,13 +1936,12 @@ fn build_human_scalp(
                 nrms.push(unit(sub(p, ha.skull_center)));
             }
         } else {
-            // Gravity-draped flowing lock from scalp root, respecting whorl swirl, parting line,
-            // skull/ear/shoulder collision clearance, and Loussouarn curl helices.
             let swirl_dir = unit(cross([0.0, 1.0, 0.0], n0));
             let mut cur = p0;
             pts.push(cur);
             nrms.push(n0);
             let ds = lock_len / n_seg as f64;
+            let safe_curl = curl_amp.min(0.28 * ds);
             for k in 1..=n_seg {
                 let t = k as f64 / n_seg as f64;
                 let out_push = (1.0 - t) * (1.0 - t) * 0.42 * vol;
@@ -1953,9 +1963,10 @@ fn build_human_scalp(
                     step_dir = unit(step_dir);
                 }
                 let (sc, cc) = dmath::sin_cos_deg(phase + t * curl_freq * 360.0);
+                let lat_u = perp(step_dir);
+                let lat_v = unit(cross(step_dir, lat_u));
                 let mut nxt = add(cur, scale(step_dir, ds));
-                nxt[0] += curl_amp * t * sc;
-                nxt[2] += curl_amp * t * cc * 0.7;
+                nxt = add(nxt, add(scale(lat_u, safe_curl * t * sc), scale(lat_v, safe_curl * t * cc * 0.7)));
                 // Keep clear of cranium dome.
                 nxt = clear_skull(nxt, ha, 0.004 * s + 0.005 * s * vol * (1.0 - 0.5 * t));
                 // Gentle shoulder drape deflection for long hair.
@@ -1963,6 +1974,10 @@ fn build_human_scalp(
                     let over = ha.shoulder_y - nxt[1];
                     nxt[2] -= over * 0.18;
                     nxt[0] += nxt[0].signum() * over * 0.08;
+                }
+                // Guarantee positive forward advancement along the lock (zero self-folding!).
+                if norm(sub(nxt, cur)) < 0.35 * ds {
+                    nxt = add(cur, scale(step_dir, 0.55 * ds));
                 }
                 cur = nxt;
                 pts.push(cur);

@@ -1926,42 +1926,64 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                 let rs = m.row_start;
                 let re = m.row_end;
                 let sc = m.split_col;
-                if r + 1 == rs && c > sc {
-                    // Gentle cheek/throat blend just posterior to the commissure.
-                    blend_bone(&mut w, jbi, 0.25);
-                } else if r == rs {
+                let n_lo = (TRUNK_COLS - 1 - sc).max(1) as f64;
+                let use_rear_blend = split_end >= rs + 2;
+                if r + 1 == rs {
                     if c + 1 == sc {
-                        // Subtle masseter ramp keeps cheek edge stretch <= 1.25x at +35 deg open.
+                        blend_bone(&mut w, jbi, 0.08);
+                    } else if c == sc {
                         blend_bone(&mut w, jbi, 0.15);
+                    } else if c > sc {
+                        let frac = (c - sc) as f64 / n_lo;
+                        blend_bone(&mut w, jbi, 0.18 + 0.20 * frac);
+                    }
+                } else if r == rs {
+                    if c + 2 == sc {
+                        blend_bone(&mut w, jbi, 0.10);
+                    } else if c + 1 == sc {
+                        blend_bone(&mut w, jbi, 0.25);
                     } else if c == sc {
                         let z_prev = sec_meta[r - 1].0[2];
                         let jaw_z = rig.bones[jbi].head[2] as f64;
-                        let target_z = jaw_z.clamp(z_prev + 0.20 * (z - z_prev), z);
-                        z = z + (target_z - z) * 0.30;
+                        let target_z = jaw_z.clamp(z_prev + 0.15 * (z - z_prev), z);
+                        z = z + (target_z - z) * 0.40;
                         x *= (1.0 - 0.35 * m.crease_depth).clamp(0.65, 1.0);
                         col = lerp_rgba(col, m.oral_color, 0.55);
-                        blend_bone(&mut w, jbi, 0.45);
+                        blend_bone(&mut w, jbi, 0.43);
                     } else if c > sc {
-                        blend_bone(&mut w, jbi, 0.75);
+                        let frac = (c - sc) as f64 / n_lo;
+                        blend_bone(&mut w, jbi, 0.40 + 0.16 * frac);
                     }
                 } else if r > rs && r <= split_end {
+                    let rear_corner = use_rear_blend && r == rs + 1;
                     if c == sc {
                         let (_, y_up_prev) = eval_col(sc - 1);
                         let (_, y_dn_next) = eval_col(sc + 1);
                         let max_gap = 0.20 * (y_up_prev - y).abs().min((y - y_dn_next).abs());
                         let half_gap = (0.022 * h_row).min(max_gap).max(0.0005 * ov.max(0.25));
                         let lip_col = lerp_rgba(col, m.oral_color, 0.25);
-                        // Upper lip outer vertex (`100% head`).
+                        // Upper lip outer vertex (`100% head` everywhere so upper cheek/lip stays rigid).
                         gid[r][c] = mesh.push_vert(GVert::new([x, y + half_gap, z], lip_col, base_w.clone(), false));
-                        // Separated lower lip outer vertex (`100% jaw`, tucked cleanly under upper lip).
+                        // Separated lower lip outer vertex (`100% jaw` across all front snout/beak rows,
+                        // with uniform 86% follow on the single rear corner ring `rs + 1` so there is
+                        // zero vertical weight shear across the cheek-lip edge).
+                        let mut w_lo = jaw_only_w.clone();
+                        if rear_corner {
+                            w_lo = base_w.clone();
+                            blend_bone(&mut w_lo, jbi, 0.86);
+                        }
                         let x_lo = (x * 0.93).max(0.001 * ov);
-                        lower_lip[r] = mesh.push_vert(GVert::new([x_lo, y - half_gap, z], lip_col, jaw_only_w.clone(), false));
+                        lower_lip[r] = mesh.push_vert(GVert::new([x_lo, y - half_gap, z], lip_col, w_lo, false));
                         continue;
                     } else if c > sc {
                         if c == sc + 1 {
                             x *= 0.94;
                         }
-                        w = jaw_only_w.clone();
+                        if rear_corner {
+                            blend_bone(&mut w, jbi, 0.86);
+                        } else {
+                            w = jaw_only_w.clone();
+                        }
                     }
                 } else if !open_front && r == re {
                     if c == sc {
@@ -2030,6 +2052,13 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                 let upper_h = (y_roof_max - pu[1]).max(0.002 * ov);
                 let lower_h = (pl[1] - y_chin_min).max(0.002 * ov);
 
+                let rear_corner = split_end >= rs + 2 && r == rs + 1;
+                let mut w_lo_in = jaw_only_w.clone();
+                if rear_corner {
+                    w_lo_in = base_w.clone();
+                    blend_bone(&mut w_lo_in, jbi, 0.86);
+                }
+
                 let u_in_x = (pu[0] * 0.58).max(0.001 * ov);
                 let u_in_y = pu[1] + upper_h * 0.22;
                 let u_pal_y = pu[1] + upper_h * 0.34;
@@ -2039,32 +2068,48 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                 let l_in_x = (pl[0] * 0.58).max(0.001 * ov);
                 let l_in_y = pl[1] - lower_h * 0.22;
                 let l_flr_y = pl[1] - lower_h * 0.32;
-                l_in[r] = mesh.push_vert(GVert::new([l_in_x, l_in_y, pl[2]], m.oral_color, jaw_only_w.clone(), false));
-                l_flr[r] = mesh.push_vert(GVert::new([0.0, l_flr_y, pl[2]], m.oral_color, jaw_only_w.clone(), true));
+                l_in[r] = mesh.push_vert(GVert::new([l_in_x, l_in_y, pl[2]], m.oral_color, w_lo_in.clone(), false));
+                l_flr[r] = mesh.push_vert(GVert::new([0.0, l_flr_y, pl[2]], m.oral_color, w_lo_in, true));
             }
 
-            // Recessed posterior throat hinge vertices (`55% head / 45% jaw`), strictly inside head.
+            // Recessed posterior pharyngeal throat hinge (`57% head / 43% jaw`), scaled to snout
+            // row length so throat quads stay well-proportioned without shearing on short snouts.
             let comm = gid[rs][sc];
             let p_comm = mesh.verts[comm].pos;
+            let r_deep = rs.saturating_sub(2).max(1);
             let z_prev = sec_meta[rs - 1].0[2];
+            let z_deep = sec_meta[r_deep].0[2].min(z_prev);
+            let row_len = (sec_meta[rs + 1].0[2] - p_comm[2]).abs().max(0.008 * ov);
             let jaw_z = rig.bones[jbi].head[2] as f64;
-            let z_lo_clamp = z_prev + 0.22 * (p_comm[2] - z_prev);
-            let z_hi_clamp = p_comm[2] - (0.18 * (p_comm[2] - z_prev)).max(0.003 * ov);
+            let z_lo_clamp = (p_comm[2] - 0.65 * row_len).max(z_deep + 0.12 * (p_comm[2] - z_deep).max(0.0));
+            let z_hi_clamp = p_comm[2] - (0.22 * row_len).max(0.003 * ov);
             let z_throat = if z_lo_clamp < z_hi_clamp {
                 jaw_z.clamp(z_lo_clamp, z_hi_clamp)
             } else {
                 0.5 * (z_prev + p_comm[2])
             };
+            let r_ref = (r_deep..=rs)
+                .min_by(|&a, &b| (sec_meta[a].0[2] - z_throat).abs().total_cmp(&(sec_meta[b].0[2] - z_throat).abs()))
+                .unwrap_or(rs);
+            let (c_ref, rx_ref, ryu_ref, ryd_ref) = sec_meta[r_ref];
             let y_roof_rs = mesh.verts[gid[rs][0]].pos[1];
             let y_chin_rs = mesh.verts[gid[rs][TRUNK_COLS - 1]].pos[1];
             let y_mid_lips = 0.5 * (mesh.verts[u_in[rs + 1]].pos[1] + mesh.verts[l_in[rs + 1]].pos[1]);
-            let y_hinge = (0.55 * p_comm[1] + 0.45 * y_mid_lips).clamp(
-                y_chin_rs + 0.22 * (p_comm[1] - y_chin_rs).max(0.001 * ov),
-                y_roof_rs - 0.22 * (y_roof_rs - p_comm[1]).max(0.001 * ov),
-            );
-            let x_in_hinge = (p_comm[0] * 0.52).min(mesh.verts[u_in[rs + 1]].pos[0] * 0.95).max(0.001 * ov);
+            let y_lo_safe = (y_chin_rs + 0.22 * (p_comm[1] - y_chin_rs).max(0.001 * ov))
+                .max(c_ref[1] - 0.65 * ryd_ref);
+            let y_hi_safe = (y_roof_rs - 0.22 * (y_roof_rs - p_comm[1]).max(0.001 * ov))
+                .min(c_ref[1] + 0.65 * ryu_ref);
+            let y_hinge = if y_lo_safe <= y_hi_safe {
+                (0.55 * p_comm[1] + 0.45 * y_mid_lips).clamp(y_lo_safe, y_hi_safe)
+            } else {
+                0.5 * (y_lo_safe + y_hi_safe)
+            };
+            let x_in_hinge = (p_comm[0] * 0.52)
+                .min(mesh.verts[u_in[rs + 1]].pos[0] * 0.95)
+                .min(0.55 * rx_ref)
+                .max(0.001 * ov);
             let mut w_hinge = resolve_w(&data.trunk[rs].weights)?;
-            blend_bone(&mut w_hinge, jbi, 0.45);
+            blend_bone(&mut w_hinge, jbi, 0.43);
 
             let in_hinge = mesh.push_vert(GVert::new([x_in_hinge, y_hinge, z_throat], m.oral_color, w_hinge.clone(), false));
             let mid_hinge = mesh.push_vert(GVert::new([0.0, y_hinge, z_throat], m.oral_color, w_hinge, true));
