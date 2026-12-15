@@ -314,7 +314,7 @@ fn front_pixel(w: [f64; 3]) -> [f64; 2] {
 fn overlay(entity: &str, fault: Fault) -> NodesOverlay {
     let (_, nodes) = median_man();
     let ask = ask(&format!(r#"{{{FRONT}, "kinds": ["joint"], "max_nodes": 256, "max_links": 512}}"#));
-    NodesOverlay { entity: entity.into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask, fault }
+    NodesOverlay { entity: entity.into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: Some(nodes.clone()), modern: None, ask, fault }
 }
 
 fn paint_front(w: &crate::world::World, o: &NodesOverlay) -> (NodesDrawn, Painter) {
@@ -1513,7 +1513,7 @@ fn pictured(nodes: &Nodes, a: &Ask) -> Json {
     let mut w = built_world();
     spawn(&mut w, crate::world::ModelSpec::new(RECIPE), "man", None, [0.0; 3], 0.0, 1.0);
     let v = a.view.unwrap();
-    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: nodes.clone(), ask: a.clone(), fault: Fault::None };
+    let o = NodesOverlay { entity: "/man".into(), recipe: RECIPE.into(), params: vec![], seed: None, nodes: Some(nodes.clone()), modern: None, ask: a.clone(), fault: Fault::None };
     let mut p = Painter::new(v.camera.view_proj(v.width, v.height), v.width, v.height);
     let mut d = paint_on(&w, &o, v.camera, v.width, v.height, &mut p, &mut measure);
     assert!(d.refused.is_none(), "{:?}", d.refused);

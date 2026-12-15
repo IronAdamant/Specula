@@ -139,6 +139,14 @@ pub struct Ask {
     pub format: Format,
     pub view: Option<View>,
     pub picture: Option<Picture>,
+    /// Optional explicit bone pose overrides (`{bone: {rot?, move?}}`) for `homo_body`/`homo_head`/`body_plan`.
+    pub pose: Option<BTreeMap<String, inspect::PoseDelta>>,
+    /// Follow the live entity's animated/facial pose in `picture` (for `homo_body`/`homo_head`/`body_plan`).
+    pub live_pose: bool,
+    /// Emit and draw directed rig bone segments + joint pivot rings (`show_skeleton: true`).
+    pub show_skeleton: bool,
+    /// Draw visual anatomical measurement spans (`show_calipers: true`).
+    pub show_calipers: bool,
     /// Set by [`fit`] where the answer was cut to its ceiling: (the ceiling, bytes; the
     /// `max_nodes` and `max_links` asked).
     pub trimmed: Option<(usize, usize, usize)>,
@@ -167,8 +175,8 @@ pub enum LabelWords {
 /// The words [`LabelWords`] is asked by.
 pub const LABEL_WORDS: [&str; 3] = ["short", "full", "index"];
 
-/// The form views a picture may be drawn in (`sight_frame`'s `form`).
-pub const FORMS: [&str; 4] = ["clay", "normals", "curvature", "stripes"];
+/// The form views a picture may be drawn in (`sight_frame`'s `form`, plus `"world"` for normal lit render).
+pub const FORMS: [&str; 5] = ["clay", "normals", "curvature", "stripes", "world"];
 
 /// A camera and the image it is for. `model` takes the nodes' frame (the model's) to the world:
 /// the identity for numbers alone, the entity's world matrix for a picture.
@@ -181,7 +189,7 @@ pub struct View {
 }
 
 const KEYS: &[&str] = &[
-    "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture",
+    "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture", "pose", "live_pose", "show_skeleton", "show_calipers",
 ];
 
 /// Every kind of node, in the words [`kind_word`] gives and [`kind_of`] reads.
@@ -291,10 +299,46 @@ impl Ask {
             (None, None) if fov.is_none() && ortho.is_none() && args.get("width").is_none() && args.get("height").is_none() => None,
             _ => return Err("a camera needs both 'eye' and 'target' (with 'fov_y_deg' or 'ortho', 'width' and 'height' optional)".into()),
         };
+        let mut live_pose = crate::tools::bool_arg(args, "live_pose")?.unwrap_or(false);
+        let mut show_skeleton = crate::tools::bool_arg(args, "show_skeleton")?.unwrap_or(false);
+        let mut show_calipers = crate::tools::bool_arg(args, "show_calipers")?.unwrap_or(false);
+        let pose = match args.get("pose").filter(|v| !v.is_null()) {
+            None => None,
+            Some(pv) => {
+                let pairs = pv.as_object().ok_or("'pose' must be an object mapping bone names to {rot?, move?}")?;
+                if pairs.len() > 64 {
+                    return Err(format!("'pose' has {} bones; at most 64", pairs.len()));
+                }
+                let mut map = BTreeMap::new();
+                for (bname, bval) in pairs {
+                    if bname.is_empty() || bname.len() > MAX_WORD {
+                        return Err(format!("'pose' bone name is {} bytes: 1 to {MAX_WORD}", bname.len()));
+                    }
+                    check_keys(bval, &format!("pose.{bname}"), &[&["rot", "move"]])?;
+                    let mut delta = inspect::PoseDelta::default();
+                    if let Some(rv) = bval.get("rot").filter(|v| !v.is_null()) {
+                        let arr = rv.as_array().filter(|a| a.len() == 3).ok_or(format!("'pose.{bname}.rot' must be [rx, ry, rz] degrees"))?;
+                        for (k, x) in arr.iter().enumerate() {
+                            let n = x.as_f64().filter(|n| n.is_finite() && (-360.0..=360.0).contains(n)).ok_or(format!("'pose.{bname}.rot[{k}]' must be -360..360"))?;
+                            delta.rot_deg[k] = n as f32;
+                        }
+                    }
+                    if let Some(mv) = bval.get("move").filter(|v| !v.is_null()) {
+                        let arr = mv.as_array().filter(|a| a.len() == 3).ok_or(format!("'pose.{bname}.move' must be [tx, ty, tz] metres"))?;
+                        for (k, x) in arr.iter().enumerate() {
+                            let n = x.as_f64().filter(|n| n.is_finite() && (-2.0..=2.0).contains(n)).ok_or(format!("'pose.{bname}.move[{k}]' must be -2..2"))?;
+                            delta.mov_m[k] = n as f32;
+                        }
+                    }
+                    map.insert(bname.clone(), delta);
+                }
+                Some(map)
+            }
+        };
         let picture = match args.get("picture").filter(|v| !v.is_null()) {
             None => None,
             Some(p) => {
-                check_keys(p, "'picture'", &[&["entity", "form", "labels"]])?;
+                check_keys(p, "'picture'", &[&["entity", "form", "labels", "show_skeleton", "show_calipers", "live_pose"]])?;
                 let entity = word(p, "entity", MAX_PATH)?.ok_or("'picture' needs 'entity': the path of a model entity built from this recipe (e.g. /man)")?;
                 let form = word(p, "form", 16)?.unwrap_or_else(|| "clay".into());
                 if !FORMS.contains(&form.as_str()) {
@@ -306,13 +350,22 @@ impl Ask {
                     Some("index") => LabelWords::Index,
                     Some(_) => return Err(format!("'picture.labels' is one of {}", LABEL_WORDS.join(", "))),
                 };
+                if let Some(v) = crate::tools::bool_arg(p, "show_skeleton")? {
+                    show_skeleton |= v;
+                }
+                if let Some(v) = crate::tools::bool_arg(p, "show_calipers")? {
+                    show_calipers |= v;
+                }
+                if let Some(v) = crate::tools::bool_arg(p, "live_pose")? {
+                    live_pose |= v;
+                }
                 if view.is_none() {
                     return Err("'picture' needs a camera: 'eye' and 'target' (with 'fov_y_deg' or 'ortho')".into());
                 }
                 Some(Picture { entity, form, labels })
             }
         };
-        Ok(Ask { recipe, params, seed, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture, trimmed: None })
+        Ok(Ask { recipe, params, seed, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture, pose, live_pose, show_skeleton, show_calipers, trimmed: None })
     }
 
     fn passes(&self, p: &Placed) -> bool {
@@ -321,6 +374,35 @@ impl Ask {
 }
 
 pub(crate) type Refusal = (&'static str, String, Vec<(&'static str, Json)>);
+
+/// Unified `sight_nodes` dispatcher: supports modern `homo_body`, `homo_head`, and `body_plan`
+/// recipes (unrigged or rigged, rest or posed, with `show_skeleton` / `show_calipers` / `live_pose`)
+/// while preserving legacy unrigged `{"op": "homo"}` bit-identically.
+pub fn dispatch(
+    tools: &crate::tools::Tools,
+    session: &specula_protocol::SessionInfo,
+    ask: &Ask,
+    text: &str,
+    recipe: &specula_model::Recipe,
+    style: &specula_model::Style,
+) -> Result<ToolOutput, Refusal> {
+    if let Some(modern) = inspect::inspect_recipe(text, ask, style)? {
+        return if ask.picture.is_some() {
+            inspect::picture_modern(tools, session, ask, modern)
+        } else {
+            Ok(inspect::answer_modern(&modern, ask))
+        };
+    }
+    let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    match specula_model::recipe::persons(recipe, &refs, ask.seed, style) {
+        Ok(found) if ask.picture.is_some() => {
+            let (person, nodes) = person_nodes(ask, &found)?;
+            picture(tools, session, ask, person, nodes)
+        }
+        Ok(found) => answer_people(ask, &found),
+        Err(e) => Err(("recipe_error", format!("{}: {e}", ask.recipe), vec![])),
+    }
+}
 
 /// The person asked for among a recipe's, refused by name where it is none, several, moved or
 /// skinned; then its nodes placed and answered.
@@ -1664,14 +1746,17 @@ pub struct NodesOverlay {
     pub params: Vec<(String, f64)>,
     /// The seed the nodes were placed at (`None`: the recipe's own, as `sight_nodes` names none).
     pub seed: Option<u64>,
-    pub nodes: Nodes,
+    pub nodes: Option<Nodes>,
+    /// Present for modern `homo_body` / `homo_head` / `body_plan` overlays (`nodes` is `None`).
+    pub modern: Option<inspect::ModernData>,
     pub ask: Ask,
     pub fault: Fault,
 }
 
 impl std::fmt::Debug for NodesOverlay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodesOverlay").field("entity", &self.entity).field("recipe", &self.recipe).field("nodes", &self.nodes.nodes.len()).finish()
+        let count = self.nodes.as_ref().map_or_else(|| self.modern.as_ref().map_or(0, |m| m.nodes.len()), |n| n.nodes.len());
+        f.debug_struct("NodesOverlay").field("entity", &self.entity).field("recipe", &self.recipe).field("nodes", &count).finish()
     }
 }
 
@@ -1711,6 +1796,9 @@ pub struct NodesDrawn {
     /// means in the capture's draw list (submitted); its triangles are the submitted level's
     /// parts, before the GPU's own culling of parts.
     pub surface: Option<Option<Result<crate::models::LevelDrawn, &'static str>>>,
+    /// Extra record fields emitted by modern `homo_body` / `homo_head` / `body_plan` overlays
+    /// (`skeleton_drawn`, `calipers_drawn`, `live_pose_applied`, `posed_positions`).
+    pub modern_extra: Option<Json>,
 }
 
 /// The picture's `surface`: the level of detail drawn under the nodes, from the frame's draw list.
@@ -1866,6 +1954,11 @@ impl NodesDrawn {
                 ("label_order", Json::from(LABEL_ORDER)),
             ]),
         );
+        if let Some(Json::Obj(extra)) = &self.modern_extra {
+            for (k, v) in extra {
+                j.set(k.as_str(), v.clone());
+            }
+        }
         j
     }
 }
@@ -1909,6 +2002,27 @@ fn view_from(j: &Json) -> Option<View> {
     Some(View { camera, width: j.get("width")?.as_u64()? as u32, height: j.get("height")?.as_u64()? as u32, model })
 }
 
+/// Engine-thread painting entry point that handles both legacy `{"op": "homo"}` overlays and
+/// modern `homo_body` / `homo_head` / `body_plan` overlays (with `live_pose`, `show_skeleton`,
+/// and `show_calipers`).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_on_posed(
+    world: &crate::world::World,
+    models: &crate::models::GpuModels,
+    time_s: f64,
+    o: &NodesOverlay,
+    camera: Camera,
+    width: u32,
+    height: u32,
+    p: &mut Painter,
+    measure: &mut dyn FnMut(&str) -> [f32; 2],
+) -> NodesDrawn {
+    if let Some(modern) = &o.modern {
+        return inspect::paint_on(world, models, time_s, o, modern, camera, width, height, p, measure);
+    }
+    paint_on(world, o, camera, width, height, p, measure)
+}
+
 /// The engine thread's part: the entity checked (a model of this recipe and parameters, at
 /// rest), its world matrix taken, at most [`MAX_NODES`] points projected and painted.
 pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, width: u32, height: u32, p: &mut Painter, measure: &mut dyn FnMut(&str) -> [f32; 2]) -> NodesDrawn {
@@ -1940,7 +2054,8 @@ pub fn paint_on(world: &crate::world::World, o: &NodesOverlay, camera: Camera, w
             Some(_) => {
                 let model = if o.fault == Fault::ModelIdentity { Mat4::IDENTITY } else { e.model() };
                 let view = View { camera, width, height, model };
-                d.drawing = drawing(&o.nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
+                let nodes = o.nodes.as_ref().expect("legacy NodesOverlay carries nodes");
+                d.drawing = drawing(nodes, &Ask { view: Some(view), ..o.ask.clone() }, o.fault);
                 lay_out(&mut d.drawing, [width as f32, height as f32], measure);
                 let (styled, leaders, marks) = paint_all(&d.drawing, p);
                 d.leaders = leaders;
@@ -2233,14 +2348,16 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         ("target", nums(&[cam.target.x, cam.target.y, cam.target.z].map(f64::from))),
         ("width", Json::from(view.width)),
         ("height", Json::from(view.height)),
-        ("form", Json::from(pic.form.as_str())),
     ]);
+    if pic.form != "world" {
+        args.set("form", Json::from(pic.form.as_str()));
+    }
     match cam.projection {
         Projection::Ortho { height_m } => args.set("ortho", Json::obj([("height_m", Json::from(height_m))])),
         Projection::Perspective => args.set("fov_y_deg", Json::from(cam.fov_y_deg)),
     };
     let mut frame = crate::tools::parse_frame(&args).map_err(|m| ("invalid_argument", m, vec![]))?;
-    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params: ask.params.clone(), seed: ask.seed, nodes, ask: ask.clone(), fault: Fault::None });
+    let overlay = Arc::new(NodesOverlay { entity: pic.entity.clone(), recipe: ask.recipe.clone(), params: ask.params.clone(), seed: ask.seed, nodes: Some(nodes), modern: None, ask: ask.clone(), fault: Fault::None });
     frame.overlays.max_labels = MAX_LABELS;
     frame.overlays.nodes = Some(overlay.clone());
     let out = tools.send(session, crate::tools::Command::Frame(frame));
@@ -2248,7 +2365,7 @@ pub fn picture(tools: &crate::tools::Tools, session: &specula_protocol::SessionI
         return Ok(out);
     }
     let packet = out.content.iter().find_map(|c| if let specula_protocol::Content::Text(t) = c { Json::parse(t).ok() } else { None }).ok_or_else(|| picture_failed("a packet"))?;
-    let j = picture_answer(&overlay.nodes, ask, person, &packet)?;
+    let j = picture_answer(overlay.nodes.as_ref().expect("legacy nodes"), ask, person, &packet)?;
     let mut content = vec![specula_protocol::Content::Text(j.to_string())];
     content.extend(out.content.into_iter().filter(|c| matches!(c, specula_protocol::Content::Image { .. })));
     Ok(ToolOutput { content, is_error: false })
@@ -2353,17 +2470,41 @@ pub fn definitions() -> Vec<ToolDef> {
         ("properties", Json::obj([("height_m", num("Metres of the view's height", 0.01, 1.0e5))])),
         ("description", Json::from("{height_m}: an orthographic camera (with eye and target)")),
     ]);
+    let bool_prop = |d: &str| Json::obj([("type", Json::from("boolean")), ("description", Json::from(d))]);
+    let pose_schema = Json::obj([
+        ("type", Json::from("object")),
+        ("maxProperties", Json::from(64)),
+        ("propertyNames", Json::obj([("type", Json::from("string")), ("maxLength", Json::from(MAX_WORD))])),
+        (
+            "additionalProperties",
+            Json::obj([
+                ("type", Json::from("object")),
+                (
+                    "properties",
+                    Json::obj([
+                        ("rot", Json::obj([("type", Json::from("array")), ("minItems", Json::from(3)), ("maxItems", Json::from(3)), ("items", num("Angle (deg)", -360.0, 360.0))])),
+                        ("move", Json::obj([("type", Json::from("array")), ("minItems", Json::from(3)), ("maxItems", Json::from(3)), ("items", num("Offset (m)", -2.0, 2.0))])),
+                    ]),
+                ),
+            ]),
+        ),
+        ("description", Json::from("Optional explicit bone pose {bone: {rot?: [x,y,z] deg, move?: [x,y,z] m}} for homo_body/homo_head/body_plan")),
+    ]);
     let props = vec![
-        ("recipe", s("A recipe file under the assets root whose part is a person ({\"op\": \"homo\"})", MAX_PATH)),
+        ("recipe", s("A recipe file under the assets root with homo, homo_body, homo_head or body_plan", MAX_PATH)),
         ("params", params),
         ("seed", int("The seed, as model_build's (default: the recipe's own); a picture's entity must be built at the same", 0, crate::world::MAX_MODEL_SEED as usize)),
-        ("part", s("The person part, when the recipe has several", MAX_WORD)),
+        ("part", s("The person/body part, when the recipe has several", MAX_WORD)),
         ("kinds", kinds),
         ("bone", s("Only nodes on this bone (its name)", MAX_WORD)),
         ("prefix", s("Only nodes whose name starts with this", vinculum::MAX_NAME)),
         ("max_nodes", int("Nodes listed, 0..256 (default 48 concise, 256 detailed); the rest counted by bone", 0, MAX_NODES)),
         ("max_links", int("Links listed, 0..512 (default 72 concise, 512 detailed); the rest counted by bone", 0, MAX_LINKS)),
         ("response_format", Format::schema()),
+        ("pose", pose_schema),
+        ("live_pose", bool_prop("Follow the live animated/facial pose of picture.entity (homo_body/homo_head/body_plan)")),
+        ("show_skeleton", bool_prop("Emit and draw directed rig bone segments and joint pivot rings")),
+        ("show_calipers", bool_prop("Draw visual anatomical measurement spans with mm readings")),
         ("eye", vec3("Camera position (with target): in the model's frame without 'picture', in the world's with it (the entity's transform then applies to the nodes); the answer's view.frame says which. Each node gets its pixel")),
         ("target", vec3("Point the camera looks at (with eye; must differ from eye), in the same frame as eye")),
         ("fov_y_deg", num("Vertical field of view, 10..120 (default 50)", 10.0, 120.0)),
@@ -2377,8 +2518,11 @@ pub fn definitions() -> Vec<ToolDef> {
                 (
                     "properties",
                     Json::obj([
-                        ("entity", s("Path of a model entity built from this recipe and params, at rest (e.g. /man)", MAX_PATH)),
-                        ("form", Json::obj([("type", Json::from("string")), ("enum", Json::arr(FORMS.map(Json::from))), ("description", Json::from("The form view under the nodes (default clay)"))])),
+                        ("entity", s("Path of a model entity built from this recipe and params (e.g. /man)", MAX_PATH)),
+                        ("form", Json::obj([("type", Json::from("string")), ("enum", Json::arr(FORMS.map(Json::from))), ("description", Json::from("The view under the nodes: clay (default), normals, curvature, stripes or world"))])),
+                        ("show_skeleton", bool_prop("Draw directed rig bones and joint pivot rings on top of the view")),
+                        ("show_calipers", bool_prop("Draw anatomical caliper spans and mm readings on top of the view")),
+                        ("live_pose", bool_prop("Track the entity's live animated/facial pose on homo_body/homo_head/body_plan")),
                         (
                             "labels",
                             Json::obj([
@@ -2391,7 +2535,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     ]),
                 ),
                 ("required", Json::arr([Json::from("entity")])),
-                ("description", Json::from("With eye and target: also takes a sight_frame of the entity with the nodes drawn on it (dots, links, at most 64 labels, none covering a dot or another label, a leader line to any label not beside its dot); each node is then marked drawn, labelled or why not, from the frame record")),
+                ("description", Json::from("With eye and target: also takes a sight_frame of the entity with the nodes (and optional skeleton/calipers) drawn on it from one source")),
             ]),
         ),
     ];
@@ -2423,6 +2567,8 @@ pub fn definitions() -> Vec<ToolDef> {
     }]
 }
 
+pub mod inspect;
+mod inspect_geom;
 pub mod layout;
 
 #[cfg(test)]
