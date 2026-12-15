@@ -273,6 +273,95 @@ fn swing_z(q: f32, stance_len: f32, duty: f32, clear: f32) -> f32 {
     }
 }
 
+/// Computes the automatic frontal-plane adduction angle (deg) needed to bring an A-pose or
+/// T-pose abducted arm down to natural side-hanging clearance (~6.5–8° from vertical, scaled up
+/// automatically when hip/thigh width requires wider lateral clearance so hands never clip thighs).
+///
+/// - Honours explicit `"adduct"` in the arm spec verbatim (`a.adduct_explicit`).
+/// - Returns `0.0` for arms that already hang near vertical (`rest_abduct <= min_detect_deg`) or
+///   reach predominantly forward/backward (`|dz| >= 0.55 * len`), preserving legacy non-A-pose rigs.
+fn resolved_arm_adduct(skel: &Skeleton, body: &Body, a: &Arm, min_detect_deg: f32) -> f32 {
+    if a.adduct_explicit {
+        return a.adduct;
+    }
+    let sh = skel.heads[a.upper];
+    let el = a.fore.map_or(skel.tails[a.upper], |f| skel.heads[f]);
+    let u = math3::sub(el, sh);
+    let lu = math3::length(u);
+    if lu < 1e-4 {
+        return 0.0;
+    }
+    // Exclude forward- or backward-reaching arms (e.g. shambler reaching poses).
+    if u[2].abs() >= 0.55 * lu {
+        return 0.0;
+    }
+    let side = if sh[0] < 0.0 { -1.0_f32 } else { 1.0_f32 };
+    let out_x = u[0] * side;
+    let down_y = -u[1];
+    if out_x <= 0.0 || down_y <= 0.0 {
+        return 0.0;
+    }
+    let rest_abduct_deg = specula_core::dmath::atan2(out_x, down_y).to_degrees();
+    if rest_abduct_deg <= min_detect_deg {
+        return 0.0;
+    }
+    // Total arm reach from shoulder to wrist/hand tip (metres).
+    let fore_len = a.fore.map_or(0.0, |f| {
+        let fl = math3::length(math3::sub(skel.tails[f], skel.heads[f]));
+        // Include child hand length if present beneath the forearm.
+        let hand_len = (0..skel.len())
+            .find(|&b| skel.parents[b] == Some(f as u16))
+            .map_or(0.0, |h| math3::length(math3::sub(skel.tails[h], skel.heads[h])));
+        fl + hand_len
+    });
+    let arm_len = (lu + fore_len).max(lu);
+    // Estimate lateral clearance needed past the ipsilateral hip/upper-thigh flesh + hand half-width.
+    let hip_x = body
+        .legs
+        .iter()
+        .find(|l| skel.heads[l.thigh][0] * side > 0.0)
+        .or_else(|| body.legs.first())
+        .map_or(sh[0].abs() * 0.5, |l| skel.heads[l.thigh][0].abs());
+    let est_hip_outer_x = hip_x * 2.25;
+    let min_hand_x = est_hip_outer_x + 0.055 * arm_len;
+    let need_dx = (min_hand_x - sh[0].abs()).max(0.0);
+    let clearance_deg = specula_core::dmath::asin((need_dx / arm_len.max(0.05)).clamp(0.0, 0.45)).to_degrees();
+    let target_deg = clearance_deg.clamp(6.5, 16.0);
+    (rest_abduct_deg - target_deg).max(0.0)
+}
+
+/// Applies upper-arm adduction + sagittal swing + roll and forearm elbow flexion aligned to the
+/// adducted sagittal plane so elbows bend cleanly forward without flaring outward during walk/run.
+fn apply_arm_pose(
+    f: &mut Frame,
+    skel: &Skeleton,
+    a: &Arm,
+    arm_swing_deg: f32,
+    elbow_deg: f32,
+    roll_deg: f32,
+    eff_adduct_deg: f32,
+) {
+    let q_swing = qeuler([-arm_swing_deg, 0.0, roll_deg]);
+    let (q_upper, q_adduct) = if eff_adduct_deg.abs() > 1e-5 {
+        let side = if skel.heads[a.upper][0] < 0.0 { -1.0 } else { 1.0 };
+        let qa = qaxis([0.0, 0.0, 1.0], -eff_adduct_deg * side);
+        (qmul(q_swing, qa), qa)
+    } else {
+        (q_swing, QID)
+    };
+    f.rot(a.upper, q_upper);
+    if let Some(fo) = a.fore {
+        // Conjugate the +X elbow hinge axis into the rest-unadducted local frame so
+        // `q_adduct * q_fore = qaxis([1,0,0], -elbow_deg) * q_adduct`: pure sagittal bend.
+        let axis = if eff_adduct_deg.abs() > 1e-5 {
+            qrot(qconj(q_adduct), [1.0, 0.0, 0.0])
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        f.rot(fo, qaxis(axis, -elbow_deg));
+    }
+}
+
 pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duration: f32, idle: bool, looping: LoopMode) -> Result<Out, AnimError> {
     let style_str = o.str("style")?;
     let turn_deg_opt = match o.get("turn_deg") {
@@ -669,17 +758,8 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 }
                 _ => (a.swing, a.bend * (0.7 + 0.3 * c)),
             };
-            let q = qeuler([-arm_swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]);
-            let q = if a.adduct != 0.0 {
-                let side = if skel.heads[a.upper][0] < 0.0 { -1.0 } else { 1.0 };
-                qmul(q, qaxis([0.0, 0.0, 1.0], -a.adduct * side))
-            } else {
-                q
-            };
-            f.rot(a.upper, q);
-            if let Some(fo) = a.fore {
-                f.rot(fo, qaxis([1.0, 0.0, 0.0], -elbow_deg));
-            }
+            let eff_adduct = resolved_arm_adduct(skel, body, a, 12.0);
+            apply_arm_pose(&mut f, skel, a, arm_swing * c, elbow_deg, a.roll * cos_turns(m - a.lag) * side0, eff_adduct);
         }
         for (i, l) in body.legs.iter().enumerate() {
             let d_i = duties[i];
@@ -1029,10 +1109,8 @@ fn gait_turn(
             f.rot(h, qeuler([-0.5 * lean, head_lead, 0.0]));
         }
         for a in &body.arms {
-            f.rot(a.upper, qeuler([0.0, 0.0, 0.0]));
-            if let Some(fo) = a.fore {
-                f.rot(fo, qaxis([1.0, 0.0, 0.0], -12.0));
-            }
+            let eff_adduct = resolved_arm_adduct(skel, body, a, 12.0);
+            apply_arm_pose(&mut f, skel, a, 0.0, 12.0, 0.0, eff_adduct);
         }
         for (i, l) in body.legs.iter().enumerate() {
             let (ang, up) = leg_states[i];
@@ -1132,16 +1210,33 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
         }
         for a in &body.arms {
             let c = cos_turns(s - a.phase - a.lag);
-            let q = qeuler([-a.swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]);
-            let q = if a.adduct != 0.0 {
-                let side = if skel.heads[a.upper][0] < 0.0 { -1.0 } else { 1.0 };
-                qmul(q, qaxis([0.0, 0.0, 1.0], -a.adduct * side))
+            // Keep non-A-pose legacy creatures (e.g. Sepulcra, rest abduction <= 18°) bit-identical;
+            // auto-adduct only clearly A-posed rigs (>= 22° rest spread) without explicit `adduct`.
+            let eff_adduct = if a.adduct_explicit {
+                a.adduct
             } else {
-                q
+                resolved_arm_adduct(skel, body, a, 22.0)
             };
-            f.rot(a.upper, q);
-            if let Some(fo) = a.fore {
-                f.rot(fo, qaxis([1.0, 0.0, 0.0], -a.bend * (0.7 + 0.3 * c)));
+            if a.adduct_explicit {
+                let q = qeuler([-a.swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]);
+                let q = if eff_adduct != 0.0 {
+                    let side = if skel.heads[a.upper][0] < 0.0 { -1.0 } else { 1.0 };
+                    qmul(q, qaxis([0.0, 0.0, 1.0], -eff_adduct * side))
+                } else {
+                    q
+                };
+                f.rot(a.upper, q);
+                if let Some(fo) = a.fore {
+                    f.rot(fo, qaxis([1.0, 0.0, 0.0], -a.bend * (0.7 + 0.3 * c)));
+                }
+            } else if eff_adduct > 0.0 {
+                apply_arm_pose(&mut f, skel, a, a.swing * c, a.bend * (0.7 + 0.3 * c), a.roll * cos_turns(m - a.lag) * side0, eff_adduct);
+            } else {
+                let q = qeuler([-a.swing * c, 0.0, a.roll * cos_turns(m - a.lag) * side0]);
+                f.rot(a.upper, q);
+                if let Some(fo) = a.fore {
+                    f.rot(fo, qaxis([1.0, 0.0, 0.0], -a.bend * (0.7 + 0.3 * c)));
+                }
             }
         }
         for (i, l) in body.legs.iter().enumerate() {
