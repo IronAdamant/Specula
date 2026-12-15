@@ -896,6 +896,7 @@ pub fn access(tool: &str) -> Option<Access> {
         | "merge_suggest" | "vfx_get" | "vfx_check" | "vfx_info" | "logic_status" | "perf_frame" | "perf_memory" | "perf_light" | "engine_info" | "game_state" | "balance_targets"
         | "disk_status" | "tools_catalog" | "trace_query" | "trace_follow" | "trace_call" | "trace_crash" | "trace_incidents" | "terrain_info" | "gi_info"
         | "gi_check" | "editor_state" => ReadOnly,
+        "anim_expression" => Open("reads, sets or clears presentation-only facial expression state; never mutates the simulation World or world_hash"),
         // Elementa (docs/design/EFFECTUS.md): reads; a prediction runs on a copy, and its
         // cancel ends only the caller's own (a lead's `force` any agent's, as a job's cancel is).
         "elementa_info" | "elementa_check" => ReadOnly,

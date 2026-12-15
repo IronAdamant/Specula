@@ -309,6 +309,7 @@ pub(crate) const BRIEFS: &[(&str, &str)] = &[
     ("anim_get", "a model's skeleton, clips, graphs"),
     ("anim_set", "write a clip or graph live"),
     ("anim_state", "what an animated entity is doing"),
+    ("anim_expression", "live facial expression, veracity & lip-sync"),
     ("anim_check", "motion checks as data"),
     ("anim_filmstrip", "contact sheet of poses over time"),
     ("studio_stage", "subjects on the stage with scale refs"),

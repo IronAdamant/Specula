@@ -1427,7 +1427,15 @@ impl Engine {
         }
         if spec.has(Kind::Skeletons) {
             let lib = self.library.lock();
-            let (mut rigged, mut bones, mut rigless, mut posed_count) = (0, 0, 0, 0);
+            let (mut rigged, mut bones, mut rigless, mut posed_count, mut bone_labels) = (0, 0, 0, 0, 0usize);
+            let label_cap = spec.max_labels.min(ov::LABELS.1);
+            let draw_bone_labels = spec.has(Kind::Labels);
+            let key_bone = |name: &str| {
+                matches!(
+                    name,
+                    "hips" | "pelvis" | "chest" | "head" | "jaw" | "upperarm_l" | "upperarm_r" | "hand_l" | "hand_r" | "thigh_l" | "thigh_r" | "foot_l" | "foot_r" | "snout" | "tail_0"
+                )
+            };
             for (_, e, _) in shown.iter().filter(|(_, e, _)| e.model.is_some()) {
                 if rigged >= ov::MAX_SKELETONS {
                     break;
@@ -1446,21 +1454,39 @@ impl Engine {
                         [1.0, 0.9, 0.4, 1.0]
                     }
                 };
-                // Animated models: the joints as the frame poses them at its time_s (what the
-                // image shows); joints only, so each bone runs from its parent's joint to its own.
-                let posed: Option<std::collections::HashMap<String, Vec3>> =
-                    self.models.bone_positions(e, opts.time_s).map(|list| list.into_iter().collect());
                 let m = e.model();
                 let at = |v: [f32; 3]| m.transform_point(Vec3::new(v[0], v[1], v[2]));
-                if let Some(joints) = &posed {
+                let posed_xforms = self.models.bone_transforms(e, opts.time_s);
+                if let Some((ref names, ref model_xf, _)) = posed_xforms {
+                    let by_name: std::collections::BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
                     posed_count += 1;
                     for b in &rig.bones {
-                        let head = joints.get(&b.name).copied().unwrap_or_else(|| at(b.head));
+                        let color = color_of(&b.name);
+                        let (head, tail) = if let Some(&bi) = by_name.get(b.name.as_str()).filter(|&&bi| bi < model_xf.len()) {
+                            let rel = [b.tail[0] - b.head[0], b.tail[1] - b.head[1], b.tail[2] - b.head[2]];
+                            (at(model_xf[bi].t), at(model_xf[bi].apply_point(rel)))
+                        } else {
+                            (at(b.head), at(b.tail))
+                        };
                         if let Some(parent) = b.parent.and_then(|i| rig.bones.get(i)) {
-                            let from = joints.get(&parent.name).copied().unwrap_or_else(|| at(parent.head));
+                            let from = by_name
+                                .get(parent.name.as_str())
+                                .filter(|&&bi| bi < model_xf.len())
+                                .map_or_else(|| at(parent.head), |&bi| at(model_xf[bi].t));
                             p.line(from, head, color_of(&parent.name), 2.5);
                         }
-                        p.dot(head, 3.0, color_of(&b.name));
+                        if (tail - head).length() > 1e-4 {
+                            p.line(head, tail, color, 2.2);
+                        }
+                        // Crisp dark-rimmed joint pivot marker for unambiguous bone-to-mesh tracking.
+                        p.dot(head, 4.4, [0.05, 0.06, 0.08, 0.92]);
+                        p.dot(head, 2.8, color);
+                        if draw_bone_labels && bone_labels < label_cap && key_bone(&b.name) {
+                            if let Some(px) = p.project(head) {
+                                p.label(&b.name, px, color, 100u64.saturating_sub(bone_labels as u64));
+                                bone_labels += 1;
+                            }
+                        }
                         bones += 1;
                     }
                 } else {
@@ -1468,13 +1494,21 @@ impl Engine {
                         let color = color_of(&b.name);
                         if let Some(parent) = b.parent.and_then(|i| rig.bones.get(i)) {
                             if parent.tail != b.head {
-                                p.line(at(parent.head), at(b.head), [1.0, 1.0, 1.0, 0.45], 1.0);
+                                p.line(at(parent.head), at(b.head), [1.0, 1.0, 1.0, 0.45], 1.2);
                             }
                         }
                         if b.tail != b.head {
                             p.line(at(b.head), at(b.tail), color, 2.5);
                         }
-                        p.dot(at(b.head), 3.0, color);
+                        let head = at(b.head);
+                        p.dot(head, 4.4, [0.05, 0.06, 0.08, 0.92]);
+                        p.dot(head, 2.8, color);
+                        if draw_bone_labels && bone_labels < label_cap && key_bone(&b.name) {
+                            if let Some(px) = p.project(head) {
+                                p.label(&b.name, px, color, 100u64.saturating_sub(bone_labels as u64));
+                                bone_labels += 1;
+                            }
+                        }
                         bones += 1;
                     }
                 }
@@ -1487,6 +1521,7 @@ impl Engine {
                 Json::obj([
                     ("entities", Json::from(rigged)),
                     ("bones", Json::from(bones)),
+                    ("bone_labels", Json::from(bone_labels)),
                     ("models_without_rig", Json::from(rigless)),
                     // "posed": animated models drawn as the frame poses them; "rest": none were.
                     ("posed", Json::from(posed_count)),
@@ -1553,7 +1588,10 @@ impl Engine {
         // placed on the caller's thread; the frame record keeps what was drawn.
         // (Their labels are laid out here, at the sizes the text pass will draw them.)
         let labeler = &mut self.labeler;
-        let mut nodes_drawn = spec.nodes.as_ref().map(|o| crate::nodes_view::paint_on(&self.world, o, camera, w, h, &mut p, &mut |t| labeler.measure(t)));
+        let mut nodes_drawn = spec
+            .nodes
+            .as_ref()
+            .map(|o| crate::nodes_view::paint_on_posed(&self.world, &self.models, opts.time_s, o, camera, w, h, &mut p, &mut |t| labeler.measure(t)));
         if let Some(n) = &mut nodes_drawn {
             report.drawn.push("nodes");
             // What this capture's draw list recorded for the entity (closed after it ran).

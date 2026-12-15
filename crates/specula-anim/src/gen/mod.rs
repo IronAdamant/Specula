@@ -257,6 +257,8 @@ struct Arm {
     roll: f32,
     lag: f32,
     adduct: f32,
+    /// True when `adduct` was explicitly set in the arm spec (wins over automatic A-pose adduction).
+    adduct_explicit: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -740,6 +742,7 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
             if let Some(f) = fore {
                 child_of(skel, f, upper, &ao.at("fore"))?;
             }
+            let adduct_explicit = ao.get("adduct").is_some();
             let arm = Arm {
                 upper,
                 fore,
@@ -749,6 +752,7 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
                 roll: ao.num("roll", 0.0, -180.0, 180.0)?,
                 lag: ao.num("lag", 0.0, 0.0, 1.0)?,
                 adduct: ao.num("adduct", 0.0, -180.0, 180.0)?,
+                adduct_explicit,
             };
             ao.finish("upper, fore, phase, swing, bend, roll, lag, adduct")?;
             body.arms.push(arm);

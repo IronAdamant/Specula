@@ -67,6 +67,7 @@ pub enum AnimCall {
     Get { source: String, seed: Option<u64>, clip: Option<String>, graph: Option<String> },
     Set { source: String, seed: Option<u64>, name: String, what: SetWhat, expect_version: Option<u64> },
     State { key: EntityKey, time_s: Option<f64>, window_s: f64 },
+    Expression { key: EntityKey, clear: bool, set: Option<specula_anim::facial::FacialParams>, blend_s: f32 },
     Check { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize },
     Filmstrip { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, rows: Vec<Row>, frames: u32, tile: u32, window_s: f32, scale: Option<f32>, checks: bool },
 }
@@ -77,7 +78,7 @@ pub fn call_class(call: &AnimCall) -> schedule::Class {
         AnimCall::Filmstrip { .. } => schedule::Class::Render,
         AnimCall::Set { .. } => schedule::Class::Edit,
         AnimCall::Check { .. } => schedule::Class::Big,
-        AnimCall::Get { .. } | AnimCall::State { .. } => schedule::Class::Read,
+        AnimCall::Get { .. } | AnimCall::State { .. } | AnimCall::Expression { .. } => schedule::Class::Read,
     }
 }
 
@@ -198,6 +199,35 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
             let time_s = args.get("time_s").filter(|v| !v.is_null()).map(|v| v.as_f64().filter(|t| t.is_finite() && t.abs() <= 1e9).ok_or("'time_s' must be world seconds")).transpose()?;
             let window_s = args.get("window_s").filter(|v| !v.is_null()).map(|v| v.as_f64().filter(|t| (0.0..=MAX_WINDOW_S).contains(t)).ok_or(format!("'window_s' must be 0..{MAX_WINDOW_S} seconds"))).transpose()?.unwrap_or(2.0);
             Ok(AnimCall::State { key, time_s, window_s })
+        })(),
+        "anim_expression" => (|| {
+            const EXPR_KEYS: &[&str] = &[
+                "preset", "blend", "au_overrides", "intensity", "veracity", "concealed_emotion",
+                "tell_intensity", "temperament", "expressiveness", "asymmetry", "gaze", "jaw_deg",
+                "seed", "speaker_id", "micro_life",
+            ];
+            tools::check_keys(args, name, &[&["id", "path", "entity", "clear", "blend_s"], EXPR_KEYS])?;
+            let key = entity_arg(args, name)?.ok_or("anim_expression needs the entity: 'id', 'path' or 'entity'")?;
+            let clear = tools::bool_arg(args, "clear")?.unwrap_or(false);
+            let blend_s = tools::num_in(args, "blend_s", 0.0..=5.0)?.unwrap_or(0.35);
+            let has_expr_fields = EXPR_KEYS.iter().any(|k| args.get(k).is_some_and(|v| !v.is_null()));
+            if clear && has_expr_fields {
+                return Err("give either 'clear': true or expression parameters, not both".into());
+            }
+            let set = if has_expr_fields {
+                let mut pairs = Vec::new();
+                for &k in EXPR_KEYS {
+                    if let Some(v) = args.get(k).filter(|v| !v.is_null()) {
+                        pairs.push((k, v.clone()));
+                    }
+                }
+                let parsed = specula_anim::facial::FacialParams::from_json(&Json::obj(pairs), "anim_expression")
+                    .map_err(|e| e.to_string())?;
+                Some(parsed)
+            } else {
+                None
+            };
+            Ok(AnimCall::Expression { key, clear, set, blend_s })
         })(),
         "anim_check" => (|| {
             tools::check_keys(args, name, &[&["recipe", "seed", "id", "path", "entity", "graph", "clips", "states", "transitions", "scale", "max_checks"]])?;
@@ -376,10 +406,20 @@ fn clip_schema() -> Json {
                 ("tip_flex", nr(0.0, 25.0, "glide: wingtip flex amplitude (deg)")),
                 ("tuck_legs", b("flap/glide: streamline legs backward in flight")),
                 ("tail", s("flap/glide: tail bone for pitch/bank trim")),
-                // expression fields.
-                ("preset", en(&["neutral", "happy", "angry", "surprised", "sad", "blink", "talk"], "expression: FACS bone-driven facial preset")),
+                // expression fields (18 basic/social + 17 Du & Martinez compounds, veracity, temperament, AU overrides).
+                ("preset", en(specula_anim::facial::ALL_PRESETS, "expression: FACS facial preset (18 basic/social + 17 Du & Martinez compounds)")),
+                ("blend", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_anim::facial::MAX_BLEND_ENTRIES)), ("additionalProperties", nr(0.0, 1.5, "Preset weight")), ("description", Json::from("expression: weighted blend of named presets {preset: weight}"))])),
+                ("au_overrides", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_anim::facial::MAX_AU_OVERRIDES)), ("additionalProperties", nr(0.0, 1.5, "AU activation")), ("description", Json::from("expression: direct L/R FACS Action Unit overrides e.g. {\"au12_l\": 0.8, \"au6\": 0.5}"))])),
                 ("intensity", nr(0.0, 1.5, "expression: AU intensity multiplier (0..1.5, default 1.0)")),
-                ("onset", nmin(0.0, "expression: envelope onset duration (s)")),
+                ("veracity", en(&specula_anim::facial::Veracity::NAMES, "expression: truthfulness/deception delivery (sincere, guarded, deceptive)")),
+                ("concealed_emotion", en(specula_anim::facial::ALL_PRESETS, "expression(deceptive): leaked Yan 2013 <0.50 s micro-expression preset")),
+                ("tell_intensity", nr(0.0, 1.0, "expression(deceptive): deception tell strength (0..1, default 0.7)")),
+                ("temperament", en(&specula_anim::facial::Temperament::NAMES, "expression: expressiveness preset (static, stoic, reserved, natural, animated, theatrical)")),
+                ("expressiveness", nr(0.0, 1.5, "expression: continuous expressiveness scale (0..1.5, default 1.0)")),
+                ("asymmetry", nr(-1.0, 1.0, "expression: explicit L/R lateral asymmetry (-1..1; omitted = Kwon 2023 86.7% natural asymmetry)")),
+                ("seed", Json::obj([("type", Json::from("integer")), ("minimum", Json::from(0)), ("maximum", Json::from(crate::world::MAX_MODEL_SEED)), ("description", Json::from("expression: deterministic seed for asymmetry, micro-expression timing and micro-life"))])),
+                ("micro_life", b("expression: include deterministic blinks, micro-saccades and soft breathing inside the clip (default false)")),
+                ("onset", nmin(0.0, "expression: envelope onset duration (s; defaults to Schmidt 2009 timing)")),
                 ("release", nmin(0.0, "expression: envelope release duration (s)")),
                 ("gaze", arr_of(2, nr(-35.0, 35.0, "Angle (deg)"), "expression: eye gaze [yaw_deg, pitch_deg]")),
                 ("jaw_deg", nr(0.0, 35.0, "expression: explicit jaw opening angle (deg)")),
@@ -505,6 +545,47 @@ pub fn definitions() -> Vec<ToolDef> {
                     let mut p = entity();
                     p.push(("time_s", t("number", "World time in seconds (default: now)")));
                     p.push(("window_s", t("number", "Seconds of events and root motion to report from time_s, 0..30 (default 2)")));
+                    p
+                },
+                &[],
+            ),
+        },
+        ToolDef {
+            name: "anim_expression".into(),
+            description: "Presentation-only runtime facial expression controller for a rigged entity (automatic 41 -> 29 -> 19 \
+                          bone rig fallback, living Bentivoglio blinks/micro-saccades/breathing, truthfulness vs. deception \
+                          cues with Yan 2013 <0.50 s leaked micro-expressions, temperament spectrum, and real-time audio \
+                          lip_flap speech sync). Pass only the entity to read current state; pass expression fields to set \
+                          and smoothly blend; pass clear:true to remove. Never mutates the simulation World or world_hash."
+                .into(),
+            input_schema: schema(
+                {
+                    let en = |vals: &[&str], d: &str| {
+                        Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))])
+                    };
+                    let nr = |lo: f64, hi: f64, d: &str| {
+                        Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))])
+                    };
+                    let mut p = entity();
+                    p.extend([
+                        ("clear", t("boolean", "true: remove the entity's runtime facial controller")),
+                        ("blend_s", nr(0.0, 5.0, "Smooth transition duration in seconds (default 0.35)")),
+                        ("preset", en(specula_anim::facial::ALL_PRESETS, "Named FACS preset (18 basic/social + 17 Du & Martinez compounds)")),
+                        ("blend", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_anim::facial::MAX_BLEND_ENTRIES)), ("additionalProperties", nr(0.0, 1.5, "Weight")), ("description", Json::from("Optional weighted preset blend {preset: weight}"))])),
+                        ("au_overrides", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(specula_anim::facial::MAX_AU_OVERRIDES)), ("additionalProperties", nr(0.0, 1.5, "AU activation")), ("description", Json::from("Optional direct L/R FACS AU overrides e.g. {\"au12_l\": 0.8}"))])),
+                        ("intensity", nr(0.0, 1.5, "Macro facial AU intensity multiplier (0..1.5, default 1.0)")),
+                        ("veracity", en(&specula_anim::facial::Veracity::NAMES, "Truthfulness/deception delivery: sincere, guarded or deceptive")),
+                        ("concealed_emotion", en(specula_anim::facial::ALL_PRESETS, "Deceptive leaked micro-expression preset (<0.50 s Yan 2013 window)")),
+                        ("tell_intensity", nr(0.0, 1.0, "Deception tell intensity (0..1, default 0.7)")),
+                        ("temperament", en(&specula_anim::facial::Temperament::NAMES, "Expressiveness preset: static, stoic, reserved, natural, animated, theatrical")),
+                        ("expressiveness", nr(0.0, 1.5, "Continuous expressiveness scale (0..1.5, default 1.0)")),
+                        ("asymmetry", nr(-1.0, 1.0, "Explicit L/R asymmetry (-1..1; omitted = Kwon 2023 natural 86.7% asymmetry)")),
+                        ("gaze", Json::obj([("type", Json::from("array")), ("minItems", Json::from(2)), ("maxItems", Json::from(2)), ("items", nr(-35.0, 35.0, "Angle deg")), ("description", Json::from("Additive eye gaze [yaw_deg, pitch_deg]"))])),
+                        ("jaw_deg", nr(0.0, 35.0, "Explicit jaw opening angle in degrees")),
+                        ("seed", Json::obj([("type", Json::from("integer")), ("minimum", Json::from(0)), ("maximum", Json::from(crate::world::MAX_MODEL_SEED)), ("description", Json::from("Deterministic seed for asymmetry, micro-life and micro-expression timing"))])),
+                        ("speaker_id", Json::obj([("type", Json::from("string")), ("maxLength", Json::from(specula_anim::facial::MAX_SPEAKER_ID)), ("description", Json::from("Optional AudioService speaker id for live lip_flap speech sync (defaults to entity name)"))])),
+                        ("micro_life", t("boolean", "Enable living Bentivoglio blinks, Fang micro-saccades and breathing (default true)")),
+                    ]);
                     p
                 },
                 &[],
@@ -739,6 +820,7 @@ impl Engine {
             AnimCall::Get { source, seed, clip, graph } => self.anim_get(&source, seed, clip.as_deref(), graph.as_deref()),
             AnimCall::Set { source, seed, name, what, expect_version } => self.anim_set(&source, seed, &name, what, expect_version, w, tick),
             AnimCall::State { key, time_s, window_s } => self.anim_state(&key, time_s, window_s),
+            AnimCall::Expression { key, clear, set, blend_s } => self.anim_expression(&key, clear, set, blend_s),
             // Step jobs (see `anim_steps`), started by `Engine::handle`.
             AnimCall::Check { .. } | AnimCall::Filmstrip { .. } => error("internal", "anim_check and anim_filmstrip run as step jobs"),
         }
@@ -1206,6 +1288,87 @@ impl Engine {
         ToolOutput::text(out.to_string())
     }
 
+    /// Reads, sets, or clears the presentation-only [`specula_anim::facial::FacialController`] on
+    /// a rigged entity (zero World mutation, zero `world_hash` or replay drift).
+    fn anim_expression(
+        &mut self,
+        key: &EntityKey,
+        clear: bool,
+        set: Option<specula_anim::facial::FacialParams>,
+        blend_s: f32,
+    ) -> ToolOutput {
+        let id = match self.world.resolve(key) {
+            Ok(id) => id,
+            Err(e) => return world_error(&e),
+        };
+        let e = self.world.get(id).expect("resolved").clone();
+        let path = self.world.path_of(id);
+        let now_s = self.time_s();
+
+        // Discover rig skeleton (from anim set or directly from the built model's rig) so
+        // standalone rigged `homo_body` / `homo_head` entities work even without an `.anims.json`.
+        let mut rig_skel: Option<(u64, Arc<specula_anim::Skeleton>)> = None;
+        let mut tier_name = "unknown";
+        if let Some(rm) = e.resolved_model() {
+            let lib = self.library.lock();
+            if let Some(built) = lib.built(rm.handle) {
+                let skel_opt = built.anims.as_ref().map(|a| a.skeleton.clone()).or_else(|| {
+                    built.model.rig.as_ref().and_then(|r| specula_anim::Skeleton::from_rig(r).ok())
+                });
+                if let Some(sk) = skel_opt {
+                    let tier = specula_anim::facial::FaceBones::of(&sk).tier;
+                    tier_name = match tier {
+                        specula_anim::facial::RigTier::Full41 => "full_41",
+                        specula_anim::facial::RigTier::Standard29 => "standard_29",
+                        specula_anim::facial::RigTier::Jaw19 => "jaw_19",
+                        specula_anim::facial::RigTier::Minimal => "minimal",
+                    };
+                    if built.anims.is_none() {
+                        rig_skel = Some((built.id, Arc::new(sk)));
+                    }
+                }
+            }
+        }
+
+        if clear {
+            self.models.set_facial(id, None, None, now_s, 0.0);
+            specula_core::trace_event!(&crate::trace_sink::ENGINE, Info, "anim.expression.clear", entity = path.as_str());
+        } else if let Some(params) = set {
+            let preset = params.preset.clone();
+            let veracity = params.veracity.name();
+            self.models.set_facial(id, rig_skel, Some(params), now_s, blend_s);
+            specula_core::trace_event!(
+                &crate::trace_sink::ENGINE,
+                Info,
+                "anim.expression.set",
+                entity = path.as_str(),
+                preset = preset.as_str(),
+                veracity = veracity,
+                blend_s = f64::from(blend_s),
+                rig_tier = tier_name
+            );
+        }
+
+        let current = self.models.get_facial(id);
+        let live_lip_flap = if let Some(audio) = &self.audio {
+            let spk = current.as_ref().and_then(|c| c.speaker_id.as_deref()).unwrap_or(e.name.as_str());
+            audio.sample_lip_flap(spk).clamp(0.0, 1.0)
+        } else {
+            self.models.lip_flap_of(id)
+        };
+        let mut out = Json::obj([
+            ("entity", Json::from(path.as_str())),
+            ("presentation_only", Json::from(true)),
+            ("active", Json::from(current.is_some())),
+            ("rig_tier", Json::from(tier_name)),
+            ("lip_flap", round(f64::from(live_lip_flap), 4)),
+        ]);
+        if let Some(p) = current {
+            out.set("expression", p.to_json());
+        }
+        ToolOutput::text(out.to_string())
+    }
+
     /// Renders one stage tile: `draws` (with `bones`) through `eye` → `target`, into `sheet`.
     #[allow(clippy::too_many_arguments)]
     fn film_tile(&mut self, eye: Vec3, target: Vec3, fov: f32, draws: &[DrawItem], bones: &[[f32; 16]], tile: u32, sheet: &mut [u8], sw: u32, x0: u32, y0: u32) -> Result<(), String> {
@@ -1625,5 +1788,54 @@ mod tests {
         let _ = caller.join().unwrap();
         assert_eq!(engine_reads.load(std::sync::atomic::Ordering::Relaxed), 0, "engine thread read disk on missing anim_get");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anim_expression_parses_passes_bounds_and_preserves_world_hash() {
+        // 1. Parse get / set / clear and reject invalid combinations.
+        let get_call = parse("anim_expression", &Json::parse(r#"{"path":"/npc"}"#).unwrap()).unwrap().unwrap();
+        assert!(matches!(get_call, AnimCall::Expression { clear: false, set: None, .. }));
+
+        let set_args = Json::parse(
+            r#"{"path":"/npc","preset":"happy","veracity":"deceptive","concealed_emotion":"contempt","tell_intensity":0.85,"temperament":"animated","au_overrides":{"au14_l":0.6},"speaker_id":"warden","blend_s":0.4,"seed":7}"#,
+        )
+        .unwrap();
+        let set_call = parse("anim_expression", &set_args).unwrap().unwrap();
+        let AnimCall::Expression { clear: false, set: Some(params), blend_s, .. } = set_call else {
+            panic!("expected set expression");
+        };
+        assert_eq!(params.preset, "happy");
+        assert_eq!(params.veracity, specula_anim::facial::Veracity::Deceptive);
+        assert_eq!(params.concealed_emotion.as_deref(), Some("contempt"));
+        assert_eq!(params.speaker_id.as_deref(), Some("warden"));
+        assert!((blend_s - 0.4).abs() < 1e-4);
+
+        let clear_call = parse("anim_expression", &Json::parse(r#"{"path":"/npc","clear":true}"#).unwrap()).unwrap().unwrap();
+        assert!(matches!(clear_call, AnimCall::Expression { clear: true, set: None, .. }));
+
+        assert!(parse("anim_expression", &Json::parse(r#"{"path":"/npc","clear":true,"preset":"sad"}"#).unwrap()).unwrap().is_err());
+
+        // 2. Tool schema bounds check passes cleanly.
+        let def = definitions().into_iter().find(|d| d.name == "anim_expression").expect("anim_expression def");
+        assert!(crate::bounds::check_args(&def, &set_args).is_ok());
+
+        // 3. Presentation-only FacialController updates NEVER mutate World or world_hash!
+        let mut world = crate::world::World::default();
+        let mut spec = SpawnSpec::model(crate::world::ModelSpec::new("recipes/woman.json"));
+        spec.name = Some("npc".into());
+        let id = world.spawn(spec, "t").unwrap().id;
+        let hash_before = world.state_hash();
+        let models = crate::models::GpuModels::default();
+        models.set_facial(id, None, Some(params.clone()), 1.0, 0.4);
+        assert!(models.has_facial(id));
+        assert_eq!(models.get_facial(id).unwrap().preset, "happy");
+        assert_eq!(models.facial_speakers(), vec![(id, Some("warden".to_string()))]);
+        let mut flaps = std::collections::BTreeMap::new();
+        flaps.insert(id, 0.72);
+        models.set_lip_flaps(flaps);
+        assert!((models.lip_flap_of(id) - 0.72).abs() < 1e-5);
+        models.set_facial(id, None, None, 2.0, 0.0);
+        assert!(!models.has_facial(id));
+        assert_eq!(world.state_hash(), hash_before, "presentation facial controller must produce ZERO world_hash drift");
     }
 }

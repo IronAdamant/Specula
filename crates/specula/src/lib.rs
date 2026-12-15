@@ -4292,6 +4292,22 @@ impl Engine {
         self.models.upload_slice = None;
         self.models.begin_frame(time_s);
         self.models.set_externals(&self.world);
+        if let Some(audio) = &self.audio {
+            let speakers = self.models.facial_speakers();
+            if !speakers.is_empty() {
+                let mut flaps = std::collections::BTreeMap::new();
+                for (id, spk) in speakers {
+                    let name = spk.as_deref().or_else(|| self.world.get(id).map(|e| e.name.as_str()));
+                    if let Some(s) = name {
+                        let v = audio.sample_lip_flap(s).clamp(0.0, 1.0);
+                        if v > 0.0 {
+                            flaps.insert(id, v);
+                        }
+                    }
+                }
+                self.models.set_lip_flaps(flaps);
+            }
+        }
         // HLOD (see `hlod`): the view's proxies first (the window switches cells in and out),
         // then every entity except those a proxy draws (the view's cover bits), then the proxies.
         let mut proxies = std::mem::take(&mut self.stream.scratch);
@@ -5582,8 +5598,13 @@ impl Engine {
                 }
             }
             Command::Anim(call) => {
-                if let anim_tools::AnimCall::State { ref key, .. } = call {
-                    if let Err(e) = self.check_entity_key_scope(world_scopes, key, "anim_state") {
+                let scoped = match &call {
+                    anim_tools::AnimCall::State { key, .. } => Some((key, "anim_state")),
+                    anim_tools::AnimCall::Expression { key, .. } => Some((key, "anim_expression")),
+                    _ => None,
+                };
+                if let Some((key, tool)) = scoped {
+                    if let Err(e) = self.check_entity_key_scope(world_scopes, key, tool) {
                         world_error(&e)
                     } else {
                         self.anim_call(call, w, tick)

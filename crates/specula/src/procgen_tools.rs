@@ -286,14 +286,8 @@ fn sight_nodes(tools: &Tools, session: &SessionInfo, ctx: &Context, args: &Json)
         Err(e) => return recipe_err(&e, &format!("{rel}: ")),
     };
     // (The params were checked as model_build's, with the other arguments, before the read.)
-    let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    match specula_model::recipe::persons(&recipe, &refs, ask.seed, &style) {
-        Ok(found) if ask.picture.is_some() => crate::nodes_view::person_nodes(&ask, &found)
-            .and_then(|(person, nodes)| crate::nodes_view::picture(tools, session, &ask, person, nodes))
-            .unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
-        Ok(found) => crate::nodes_view::answer_people(&ask, &found).unwrap_or_else(|(code, message, extra)| err(code, message, extra)),
-        Err(e) => recipe_err(&e, &format!("{rel}: ")),
-    }
+    crate::nodes_view::dispatch(tools, session, &ask, &text, &recipe, &style)
+        .unwrap_or_else(|(code, message, extra)| err(code, message, extra))
 }
 
 // ---------------------------------------------------------------------------------------------

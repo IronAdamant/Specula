@@ -4248,6 +4248,16 @@ struct AnimFrame {
     own_pose: Pose,
     /// Ragdolls' poses this frame (the world's external poses).
     externals: BTreeMap<u64, crate::world::ExternalPose>,
+    /// Presentation-only runtime facial expression controllers per entity id (zero World state,
+    /// zero world_hash or replay drift).
+    facial: BTreeMap<u64, specula_anim::facial::FacialController>,
+    /// Presentation-only live mouth openness (`0..=1`) sampled from AudioService per entity id.
+    lip_flaps: BTreeMap<u64, f32>,
+    /// Scratch pose buffer when applying a facial controller over rest or a clip pose.
+    facial_pose: Pose,
+    /// Fallback skeletons for rigged builds without an `.anims.json` file (so facial
+    /// expressions and live pose inspection still work on standalone rigged bodies/heads).
+    rig_skels: BTreeMap<u64, Arc<specula_anim::Skeleton>>,
 }
 
 /// Model → world of an entity, as the animation library's affine.
@@ -4290,12 +4300,30 @@ impl AnimFrame {
         entry
     }
 
+    /// Layers an entity's presentation-only [`FacialController`] (plus real-time audio
+    /// `lip_flap`) over `base_pose` (or `skel.rest` when `None`) and updates `self.model`/`skin`.
+    fn apply_facial_if_present(&mut self, entity_id: u64, skel: &specula_anim::Skeleton, base_pose: Option<&Pose>) -> bool {
+        let Some(ctrl) = self.facial.get(&entity_id) else { return false };
+        let flap = self.lip_flaps.get(&entity_id).copied().unwrap_or(0.0);
+        match base_pose {
+            Some(p) => self.facial_pose.local.clone_from(&p.local),
+            None => {
+                self.facial_pose.local.clear();
+                self.facial_pose.local.extend_from_slice(&skel.rest);
+            }
+        }
+        ctrl.evaluate(skel, self.time, flap, &mut self.facial_pose);
+        skel.model_space(&self.facial_pose, &mut self.model);
+        skel.skin_matrices(&self.model, &mut self.skin);
+        true
+    }
+
     /// A graph-mode (or graph-involving) anim: the graph's pose with IK, crossfaded with `from`
     /// when it fades. Leaves the pose in `self.model` / `self.skin`. Reuses every buffer.
     fn evaluate_graph(&mut self, e: &Entity, build: u64, set: &AnimSet, a: &AnimSpec) -> bool {
         let t = self.time;
         self.entry(e, build, set);
-        let AnimFrame { entities, model, skin, ground, fade_player, fade_pose, own_pose, externals, .. } = self;
+        let AnimFrame { entities, model, skin, ground, fade_player, fade_pose, own_pose, externals, facial, lip_flaps, .. } = self;
         let entry = entities.get_mut(&e.id).expect("made by entry");
         let to_world = affine_of(&e.model());
         let scale = crate::anim::entity_scale(e);
@@ -4332,6 +4360,10 @@ impl AnimFrame {
                 std::mem::swap(own_pose, fade_pose);
             }
         }
+        if let Some(ctrl) = facial.get(&e.id) {
+            let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+            ctrl.evaluate(&set.skeleton, t, flap, own_pose);
+        }
         set.skeleton.model_space(own_pose, model);
         set.skeleton.skin_matrices(model, skin);
         true
@@ -4351,12 +4383,16 @@ impl AnimFrame {
                 return true;
             }
         }
-        let Some(a) = &e.anim else { return false };
+        let Some(a) = &e.anim else {
+            return self.apply_facial_if_present(e.id, &set.skeleton, None);
+        };
         if a.graph.is_some() || a.from.as_deref().is_some_and(|f| f.graph.is_some()) {
             return self.evaluate_graph(e, build, set, a);
         }
         let t = self.time;
-        let Some(base) = playback(set, a, t) else { return false };
+        let Some(base) = playback(set, a, t) else {
+            return self.apply_facial_if_present(e.id, &set.skeleton, None);
+        };
         let fade = a
             .from
             .as_deref()
@@ -4364,11 +4400,19 @@ impl AnimFrame {
             .and_then(|f| playback(set, f, t))
             .map(|p| (p, (t - a.start.unwrap_or(0.0)) as f32, a.crossfade));
         self.entry(e, build, set);
-        let AnimFrame { entities, model, skin, .. } = self;
+        let AnimFrame { entities, model, skin, facial, lip_flaps, facial_pose, .. } = self;
         let entry = entities.get_mut(&e.id).expect("made by entry");
         entry.animator.seek(base, fade);
-        entry.animator.evaluate(set);
-        entry.animator.skin(set, model, skin);
+        let evaluated = entry.animator.evaluate(set);
+        if let Some(ctrl) = facial.get(&e.id) {
+            let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+            facial_pose.local.clone_from(&evaluated.local);
+            ctrl.evaluate(&set.skeleton, t, flap, facial_pose);
+            set.skeleton.model_space(facial_pose, model);
+            set.skeleton.skin_matrices(model, skin);
+        } else {
+            entry.animator.skin(set, model, skin);
+        }
         true
     }
 }
@@ -4513,7 +4557,9 @@ impl GpuModels {
                     gpu.retire_texture(t);
                 }
             }
-            self.anim.get_mut().pool.remove(&id);
+            let a = self.anim.get_mut();
+            a.pool.remove(&id);
+            a.rig_skels.remove(&id);
         }
         if !released.is_empty() {
             // Their texture pixels are gone from the CPU too: the library forgets those builds.
@@ -4795,8 +4841,63 @@ impl GpuModels {
         ]))
     }
 
+    /// Whether `entity_id` currently has an active presentation-only facial controller.
+    pub fn has_facial(&self, entity_id: u64) -> bool {
+        self.anim.borrow().facial.contains_key(&entity_id)
+    }
+
+    /// Sets or clears (`params = None`) the presentation-only runtime facial controller for
+    /// `entity_id` (zero World state mutation, zero `world_hash` drift).
+    pub fn set_facial(
+        &self,
+        entity_id: u64,
+        rig_skel: Option<(u64, Arc<specula_anim::Skeleton>)>,
+        params: Option<specula_anim::facial::FacialParams>,
+        now_s: f64,
+        blend_s: f32,
+    ) {
+        let mut a = self.anim.borrow_mut();
+        if let Some((build_id, skel)) = rig_skel {
+            a.rig_skels.insert(build_id, skel);
+        }
+        match params {
+            None => {
+                a.facial.remove(&entity_id);
+                a.lip_flaps.remove(&entity_id);
+            }
+            Some(p) => match a.facial.get_mut(&entity_id) {
+                Some(ctrl) => ctrl.set_params(p, now_s, blend_s),
+                None => {
+                    a.facial.insert(entity_id, specula_anim::facial::FacialController::new(p, now_s));
+                }
+            },
+        }
+    }
+
+    /// Reads the active presentation-only facial parameters for `entity_id`, if any.
+    pub fn get_facial(&self, entity_id: u64) -> Option<specula_anim::facial::FacialParams> {
+        self.anim.borrow().facial.get(&entity_id).map(|c| c.params().clone())
+    }
+
+    /// Lists `(entity_id, optional_speaker_id)` for every entity with an active facial controller,
+    /// so `Engine::build_draws` can sample `AudioService::sample_lip_flap` without borrowing `anim`.
+    pub fn facial_speakers(&self) -> Vec<(u64, Option<String>)> {
+        let a = self.anim.borrow();
+        a.facial.iter().map(|(&id, c)| (id, c.speaker_id().map(str::to_owned))).collect()
+    }
+
+    /// Stores the current frame's presentation-only live mouth openness (`0..=1`) per entity id.
+    pub fn set_lip_flaps(&self, flaps: BTreeMap<u64, f32>) {
+        self.anim.borrow_mut().lip_flaps = flaps;
+    }
+
+    /// Returns the last sampled live mouth openness (`0..=1`) for `entity_id`.
+    pub fn lip_flap_of(&self, entity_id: u64) -> f32 {
+        self.anim.borrow().lip_flaps.get(&entity_id).copied().unwrap_or(0.0)
+    }
+
     fn held_back(&self, e: &Entity, m: &GpuModel) -> Option<Held<'_>> {
-        self.held_back_by(e.anim.is_some(), m)
+        self.held_back_by(e.anim.is_some() || self.has_facial(e.id), m)
     }
 
     fn held_back_by(&self, animated: bool, m: &GpuModel) -> Option<Held<'_>> {
@@ -4829,24 +4930,63 @@ impl GpuModels {
         self.uploaded.get(&id).map(|m| (id, m))
     }
 
+    /// Entity `e`'s posed bone transforms in model space (`(names, model_space, skin_matrices)`)
+    /// at render time `time_s`, if `e` has an uploaded rigged model with an anim set or cached
+    /// rig skeleton and is actively posed (animation, ragdoll, or facial controller).
+    pub fn bone_transforms(&self, e: &Entity, time_s: f64) -> Option<(Vec<String>, Vec<Affine>, Vec<Affine>)> {
+        let (id, model) = self.model_of(e)?;
+        let mut a = self.anim.borrow_mut();
+        let saved = a.time;
+        a.time = time_s;
+        let result = if let Some(set) = self.set_of(id, model) {
+            if a.evaluate(e, id, set) {
+                Some((set.skeleton.names.clone(), a.model.clone(), a.skin.clone()))
+            } else {
+                None
+            }
+        } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
+            if a.apply_facial_if_present(e.id, &skel, None) {
+                Some((skel.names.clone(), a.model.clone(), a.skin.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        a.time = saved;
+        result
+    }
+
     /// Entity `e`'s bones in world space at render time `time_s` (its animation's pose, or the
     /// bind pose), as (name, joint position), parents before children: for the sight skeleton
     /// overlay. `None` for entities without an uploaded rigged model with an anim set.
     pub fn bone_positions(&self, e: &Entity, time_s: f64) -> Option<Vec<(String, Vec3)>> {
         let (id, model) = self.model_of(e)?;
-        let set = self.set_of(id, model)?;
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
         a.time = time_s;
-        let posed = a.evaluate(e, id, set);
-        a.time = saved;
         let world = e.model();
-        let heads: Vec<Vec3> = if posed {
-            a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
+        let out = if let Some(set) = self.set_of(id, model) {
+            let posed = a.evaluate(e, id, set);
+            let heads: Vec<Vec3> = if posed {
+                a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
+            } else {
+                set.skeleton.heads.iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect()
+            };
+            Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
+        } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
+            let posed = a.apply_facial_if_present(e.id, &skel, None);
+            let heads: Vec<Vec3> = if posed {
+                a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
+            } else {
+                skel.heads.iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect()
+            };
+            Some(skel.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
         } else {
-            set.skeleton.heads.iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect()
+            None
         };
-        Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
+        a.time = saved;
+        out
     }
 
     /// Records how the watched entity was drawn ([`Watched`]), when `id` is it and the watch is open.
@@ -4884,7 +5024,7 @@ impl GpuModels {
         out: &mut Vec<DrawItem>,
     ) {
         let m = ModelDraw::of(e);
-        self.draw_model(&m, e.anim.is_some().then_some(e), eye, fov_y_deg, viewport_h, choice, stats, out);
+        self.draw_model(&m, (e.anim.is_some() || self.has_facial(e.id)).then_some(e), eye, fov_y_deg, viewport_h, choice, stats, out);
     }
 
     /// [`GpuModels::draw`] from a model entity's drawing state `m` (what the window's draw cache
@@ -4925,7 +5065,7 @@ impl GpuModels {
             }
             return;
         };
-        match self.held_back_by(animated.is_some(), model) {
+        match self.held_back_by(animated.is_some() || self.has_facial(m.id), model) {
             None => {}
             Some(Held::Waiting) => {
                 stats.missing += 1;
@@ -4988,7 +5128,35 @@ impl GpuModels {
                     None
                 }
             }
-            _ => None,
+            (Some(set), None) => {
+                let mut a = self.anim.borrow_mut();
+                if a.apply_facial_if_present(m.id, &set.skeleton, None) {
+                    let AnimFrame { bones, skin, .. } = &mut *a;
+                    let first = bones.len() as u32;
+                    bones.extend(skin.iter().map(Affine::to_cols_array));
+                    posed = Some(a);
+                    Some(first)
+                } else {
+                    None
+                }
+            }
+            (None, _) => {
+                let mut a = self.anim.borrow_mut();
+                let skel = a.rig_skels.get(&id).cloned();
+                if let Some(skel) = skel {
+                    if a.apply_facial_if_present(m.id, &skel, None) {
+                        let AnimFrame { bones, skin, .. } = &mut *a;
+                        let first = bones.len() as u32;
+                        bones.extend(skin.iter().map(Affine::to_cols_array));
+                        posed = Some(a);
+                        Some(first)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
         };
         let tint = m.color;
         for p in &model.lods[level] {
