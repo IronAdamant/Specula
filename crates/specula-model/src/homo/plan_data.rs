@@ -210,6 +210,9 @@ fn body_style_to_json(s: &BodyStyleOverrides) -> Json {
     if s.expressions {
         fields.push(("expressions", Json::Bool(true)));
     }
+    if s.expressions_full {
+        fields.push(("expressions_full", Json::Bool(true)));
+    }
     Json::obj(fields)
 }
 
@@ -232,6 +235,12 @@ fn body_style_from_json(j: &Json) -> Result<BodyStyleOverrides, PlanDataError> {
     }
     if let Some(v) = j.get("expressions").and_then(Json::as_bool) {
         s.expressions = v;
+    }
+    if let Some(v) = j.get("expressions_full").and_then(Json::as_bool) {
+        s.expressions_full = v;
+        if v {
+            s.expressions = true;
+        }
     }
     if let Some(Json::Arr(tw)) = j.get("torso_width") {
         if tw.len() == 3 {

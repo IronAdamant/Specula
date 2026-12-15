@@ -209,6 +209,15 @@ fn share_range((mean, sd): (f64, f64), over: f64) -> (f64, f64) {
 
 /// Each finger turned out from the middle, degrees (section 6, the engine's own), index first.
 const TURN: [f64; 4] = [6.0, 0.0, -6.0, -6.0];
+/// Relaxed neutral rest-hand volar/palmar opposition tilt of the thumb out of the palm plane
+/// (degrees, strictly within the anatomical 32–38° rest window; M6 Part 11b).
+pub const REST_THUMB_VOLAR_TILT_DEG: f64 = 33.0;
+/// Relaxed neutral rest-hand pronation of the thumb cross-section toward the opposing index and
+/// middle fingers (degrees, strictly within the anatomical 25–30° pronation window; M6 Part 11b).
+pub const REST_THUMB_PRONATION_DEG: f64 = 28.0;
+/// Gentle relaxed rest-hand flexion cascade (degrees, index -> little, 8–16°) used when
+/// sculpting neutral base hands in [`super::forma`].
+pub const REST_FINGER_CASCADE_DEG: [f64; 4] = [8.0, 10.0, 12.0, 14.0];
 /// The nail along the distal from the DIP, a share of it (section 6, the engine's own).
 const NAIL_AT: f64 = 0.6;
 /// The nail's width, a share of the DIP breadth, and its length, a share of the distal link
