@@ -1,0 +1,2515 @@
+//! Landmark-anchored deterministic parametric hair & fur generator (`pilus`, M6 Part 11b).
+//!
+//! Grounded in verified biometric and optical tables:
+//! - `docs/research/library/B6-hair.md` (scalp hairline trichion/temple/nape, crown whorl, eyebrow
+//!   flow per Rajput 2021, eyelash curvature, beard zones).
+//! - `docs/research/library/B6b-hair-fur-physics-supplement.md` (Loussouarn I–VIII curl curve
+//!   diameters, Marschner/Chiang optical parameters, LOD0..3 triangle budgets).
+//! - `docs/research/library/B7-skin-eye-hair-colour.md` (Chiang/pbrt eumelanin & pheomelanin
+//!   absorption coefficients `σ_a`).
+//!
+//! Every generated volume (scalp base cap, layered guide lock ribbons, facial hair, brows, lashes,
+//! lion mane collar, horse dorsal crest mane, cheek ruffs, dorsal tufts, and tail plumes) is a
+//! **closed, watertight, outward-CCW 3D mesh** (`0` open edges, `0` non-manifold edges, `0` turned
+//! faces under `Nested::Hollow`), carrying:
+//! - root-to-tip unit **strand-flow tangents** (`[tx, ty, tz, 1.0]`) for anisotropic Kajiya-Kay /
+//!   Marschner hair shaders;
+//! - strand-space **UVs** (`u`: across lock width `0..1`, `v`: root `0` -> tip `1`);
+//! - clean multi-bone **skinning weights** (brows -> brow bones, lashes -> eyelid bones, beards ->
+//!   jaw/mouth, long hair/manes/plumes -> host bones + optional `<= 24` additive chain bones);
+//! - explicit **LOD0..3 meshes** enforcing strict triangle ceilings (`<= 4,800 / 1,800 / 650 / 220`
+//!   human; `<= 2,800 / 1,200 / 500 / 200` creature).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use specula_core::hash::StableHasher;
+
+use crate::dmath;
+use crate::homo::caput::HeadLandmarks;
+use crate::math3::{self, V3};
+use crate::mesh::{MeshData, Part};
+use crate::nervus::planum_data::{self, BodyPlanData, BuiltPlanBody};
+use crate::rig::Bone as RigBone;
+use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
+
+/// Maximum additive secondary hair/mane/tail chain bones emitted by [`build_hair`].
+pub const MAX_HAIR_CHAIN_BONES: usize = 24;
+
+/// Strict per-LOD triangle ceilings for human scalp & facial hair styles (`LOD0..LOD3`).
+pub const HUMAN_LOD_TRIS: [usize; 4] = [4_800, 1_800, 650, 220];
+
+/// Strict per-LOD triangle ceilings for creature fur/mane/plume styles (`LOD0..LOD3`).
+pub const CREATURE_LOD_TRIS: [usize; 4] = [2_800, 1_200, 500, 200];
+
+/// Structured error returned by [`build_hair`] / [`build_fur_tuft`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum PilusError {
+    InvalidParam { field: &'static str, why: String },
+    MissingAnchor { why: String },
+}
+
+impl fmt::Display for PilusError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PilusError::InvalidParam { field, why } => write!(f, "pilus field '{field}': {why}"),
+            PilusError::MissingAnchor { why } => write!(f, "pilus anchor: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for PilusError {}
+
+/// Supported human scalp, facial, and creature hair/fur presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HairStyle {
+    // Human scalp styles (8)
+    ShortCrop,
+    Bob,
+    ShoulderLayered,
+    LongLayered,
+    Ponytail,
+    Bun,
+    CurlyAfro,
+    AnimeLayered,
+    // Human facial styles (6)
+    Stubble,
+    ShortBeard,
+    FullBeard,
+    Mustache,
+    Brows,
+    Lashes,
+    // Creature fur/mane/plume styles (5)
+    LionMane,
+    HorseMane,
+    CheekRuff,
+    DorsalTuft,
+    TailPlume,
+}
+
+impl HairStyle {
+    /// Complete table of all 19 styles in deterministic order.
+    pub const ALL: &'static [HairStyle] = &[
+        HairStyle::ShortCrop,
+        HairStyle::Bob,
+        HairStyle::ShoulderLayered,
+        HairStyle::LongLayered,
+        HairStyle::Ponytail,
+        HairStyle::Bun,
+        HairStyle::CurlyAfro,
+        HairStyle::AnimeLayered,
+        HairStyle::Stubble,
+        HairStyle::ShortBeard,
+        HairStyle::FullBeard,
+        HairStyle::Mustache,
+        HairStyle::Brows,
+        HairStyle::Lashes,
+        HairStyle::LionMane,
+        HairStyle::HorseMane,
+        HairStyle::CheekRuff,
+        HairStyle::DorsalTuft,
+        HairStyle::TailPlume,
+    ];
+
+    /// Parses a snake_case style identifier.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "short_crop" => Some(Self::ShortCrop),
+            "bob" => Some(Self::Bob),
+            "shoulder_layered" => Some(Self::ShoulderLayered),
+            "long_layered" => Some(Self::LongLayered),
+            "ponytail" => Some(Self::Ponytail),
+            "bun" => Some(Self::Bun),
+            "curly_afro" => Some(Self::CurlyAfro),
+            "anime_layered" => Some(Self::AnimeLayered),
+            "stubble" => Some(Self::Stubble),
+            "short_beard" => Some(Self::ShortBeard),
+            "full_beard" => Some(Self::FullBeard),
+            "mustache" => Some(Self::Mustache),
+            "brows" => Some(Self::Brows),
+            "lashes" => Some(Self::Lashes),
+            "lion_mane" => Some(Self::LionMane),
+            "horse_mane" => Some(Self::HorseMane),
+            "cheek_ruff" => Some(Self::CheekRuff),
+            "dorsal_tuft" => Some(Self::DorsalTuft),
+            "tail_plume" => Some(Self::TailPlume),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ShortCrop => "short_crop",
+            Self::Bob => "bob",
+            Self::ShoulderLayered => "shoulder_layered",
+            Self::LongLayered => "long_layered",
+            Self::Ponytail => "ponytail",
+            Self::Bun => "bun",
+            Self::CurlyAfro => "curly_afro",
+            Self::AnimeLayered => "anime_layered",
+            Self::Stubble => "stubble",
+            Self::ShortBeard => "short_beard",
+            Self::FullBeard => "full_beard",
+            Self::Mustache => "mustache",
+            Self::Brows => "brows",
+            Self::Lashes => "lashes",
+            Self::LionMane => "lion_mane",
+            Self::HorseMane => "horse_mane",
+            Self::CheekRuff => "cheek_ruff",
+            Self::DorsalTuft => "dorsal_tuft",
+            Self::TailPlume => "tail_plume",
+        }
+    }
+
+    pub const fn is_creature(self) -> bool {
+        matches!(self, Self::LionMane | Self::HorseMane | Self::CheekRuff | Self::DorsalTuft | Self::TailPlume)
+    }
+
+    pub const fn is_scalp(self) -> bool {
+        matches!(
+            self,
+            Self::ShortCrop
+                | Self::Bob
+                | Self::ShoulderLayered
+                | Self::LongLayered
+                | Self::Ponytail
+                | Self::Bun
+                | Self::CurlyAfro
+                | Self::AnimeLayered
+        )
+    }
+
+    pub const fn lod_budget(self, lod: usize) -> usize {
+        let idx = if lod < 4 { lod } else { 3 };
+        if self.is_creature() {
+            CREATURE_LOD_TRIS[idx]
+        } else {
+            HUMAN_LOD_TRIS[idx]
+        }
+    }
+}
+
+/// Loussouarn (2007) curl classification I–VIII (`docs/research/library/B6b-hair-fur-physics-supplement.md` §1.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CurlClass {
+    I,
+    II,
+    III,
+    IV,
+    V,
+    VI,
+    VII,
+    VIII,
+}
+
+impl CurlClass {
+    pub const ALL: &'static [CurlClass] = &[
+        CurlClass::I,
+        CurlClass::II,
+        CurlClass::III,
+        CurlClass::IV,
+        CurlClass::V,
+        CurlClass::VI,
+        CurlClass::VII,
+        CurlClass::VIII,
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "I" | "i" | "1" | "straight" => Some(Self::I),
+            "II" | "ii" | "2" | "wavy" => Some(Self::II),
+            "III" | "iii" | "3" | "loose_curl" => Some(Self::III),
+            "IV" | "iv" | "4" | "curly" => Some(Self::IV),
+            "V" | "v" | "5" | "tight_curl" => Some(Self::V),
+            "VI" | "vi" | "6" | "coily" => Some(Self::VI),
+            "VII" | "vii" | "7" | "tight_coil" => Some(Self::VII),
+            "VIII" | "viii" | "8" | "z_coil" => Some(Self::VIII),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::I => "I",
+            Self::II => "II",
+            Self::III => "III",
+            Self::IV => "IV",
+            Self::V => "V",
+            Self::VI => "VI",
+            Self::VII => "VII",
+            Self::VIII => "VIII",
+        }
+    }
+
+    /// Measured Loussouarn (2007) curve diameter (metres).
+    pub const fn curve_diameter_m(self) -> f64 {
+        match self {
+            Self::I => 0.140,
+            Self::II => 0.055,
+            Self::III => 0.030,
+            Self::IV => 0.018,
+            Self::V => 0.011,
+            Self::VI => 0.0070,
+            Self::VII => 0.0045,
+            Self::VIII => 0.0028,
+        }
+    }
+
+    /// Normalized curl amplitude weight (`0.0` straight -> `1.0` coily) for lock ribbon modulation.
+    pub const fn curl_strength(self) -> f64 {
+        match self {
+            Self::I => 0.0,
+            Self::II => 0.20,
+            Self::III => 0.42,
+            Self::IV => 0.62,
+            Self::V => 0.78,
+            Self::VI => 0.90,
+            Self::VII => 0.96,
+            Self::VIII => 1.00,
+        }
+    }
+}
+
+/// Scalp parting style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HairPart {
+    Center,
+    Left,
+    Right,
+    None,
+}
+
+impl HairPart {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "center" | "centre" => Some(Self::Center),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Crown whorl spin direction (`B6`: ~84% clockwise on human scalps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhorlDir {
+    Cw,
+    Ccw,
+}
+
+impl WhorlDir {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "cw" | "clockwise" => Some(Self::Cw),
+            "ccw" | "counterclockwise" => Some(Self::Ccw),
+            _ => None,
+        }
+    }
+
+    pub const fn sign(self) -> f64 {
+        match self {
+            Self::Cw => 1.0,
+            Self::Ccw => -1.0,
+        }
+    }
+}
+
+/// Visual styling / silhouette chunking family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HairMorph {
+    Realistic,
+    Anime,
+    Stylised,
+}
+
+impl HairMorph {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "realistic" => Some(Self::Realistic),
+            "anime" => Some(Self::Anime),
+            "stylised" | "stylized" => Some(Self::Stylised),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Realistic => "realistic",
+            Self::Anime => "anime",
+            Self::Stylised => "stylised",
+        }
+    }
+}
+
+/// Full pure-number parametric specification for human hair or creature fur/manes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HairParams {
+    pub style: HairStyle,
+    pub length_m: f64,
+    pub curl_class: CurlClass,
+    pub part: HairPart,
+    pub whorl: WhorlDir,
+    pub density: f64,
+    pub volume: f64,
+    /// Chiang / pbrt-v4 eumelanin concentration (`0.0..=8.0`, dark brown ~1.5, black ~5.5).
+    pub eumelanin: f64,
+    /// Chiang / pbrt-v4 pheomelanin concentration (`0.0..=4.0`, auburn/red ~1.2..2.4).
+    pub pheomelanin: f64,
+    /// Optional sRGB dye tint (`[0..1; 3]`) blended cleanly onto melanin colour.
+    pub dye_tint: Option<[f32; 3]>,
+    pub morph: HairMorph,
+    pub seed: u64,
+}
+
+impl HairParams {
+    /// Anatomically grounded default parameters for `style`.
+    pub fn for_style(style: HairStyle) -> Self {
+        let (length_m, curl_class, part, volume, morph, eu, ph) = match style {
+            HairStyle::ShortCrop => (0.045, CurlClass::I, HairPart::Left, 1.0, HairMorph::Realistic, 1.6, 0.25),
+            HairStyle::Bob => (0.18, CurlClass::I, HairPart::Center, 1.05, HairMorph::Realistic, 1.8, 0.20),
+            HairStyle::ShoulderLayered => (0.28, CurlClass::II, HairPart::Left, 1.05, HairMorph::Realistic, 1.2, 0.45),
+            HairStyle::LongLayered => (0.46, CurlClass::II, HairPart::Center, 1.05, HairMorph::Realistic, 1.4, 0.35),
+            HairStyle::Ponytail => (0.34, CurlClass::II, HairPart::None, 1.0, HairMorph::Realistic, 1.5, 0.30),
+            HairStyle::Bun => (0.14, CurlClass::I, HairPart::None, 1.05, HairMorph::Realistic, 1.8, 0.20),
+            HairStyle::CurlyAfro => (0.10, CurlClass::VI, HairPart::None, 1.25, HairMorph::Realistic, 4.8, 0.15),
+            HairStyle::AnimeLayered => (0.26, CurlClass::I, HairPart::Center, 1.15, HairMorph::Anime, 1.2, 0.30),
+            HairStyle::Stubble => (0.007, CurlClass::I, HairPart::None, 0.9, HairMorph::Realistic, 2.0, 0.25),
+            HairStyle::ShortBeard => (0.026, CurlClass::II, HairPart::None, 1.0, HairMorph::Realistic, 1.8, 0.30),
+            HairStyle::FullBeard => (0.085, CurlClass::III, HairPart::None, 1.1, HairMorph::Realistic, 1.6, 0.35),
+            HairStyle::Mustache => (0.024, CurlClass::I, HairPart::Center, 1.0, HairMorph::Realistic, 1.8, 0.25),
+            HairStyle::Brows => (0.010, CurlClass::I, HairPart::None, 1.0, HairMorph::Realistic, 2.2, 0.20),
+            HairStyle::Lashes => (0.009, CurlClass::II, HairPart::None, 1.0, HairMorph::Realistic, 5.2, 0.10),
+            HairStyle::LionMane => (0.22, CurlClass::II, HairPart::None, 1.15, HairMorph::Realistic, 1.3, 0.75),
+            HairStyle::HorseMane => (0.17, CurlClass::I, HairPart::Right, 1.0, HairMorph::Realistic, 3.2, 0.25),
+            HairStyle::CheekRuff => (0.075, CurlClass::II, HairPart::None, 1.05, HairMorph::Realistic, 0.9, 0.45),
+            HairStyle::DorsalTuft => (0.065, CurlClass::I, HairPart::None, 1.0, HairMorph::Realistic, 1.8, 0.30),
+            HairStyle::TailPlume => (0.16, CurlClass::II, HairPart::None, 1.05, HairMorph::Realistic, 2.4, 0.35),
+        };
+        Self {
+            style,
+            length_m,
+            curl_class,
+            part,
+            whorl: WhorlDir::Cw,
+            density: 1.0,
+            volume,
+            eumelanin: eu,
+            pheomelanin: ph,
+            dye_tint: None,
+            morph,
+            seed: 0,
+        }
+    }
+
+    /// Validates parameter ranges before allocating geometry.
+    pub fn validate(&self) -> Result<(), PilusError> {
+        let check = |field: &'static str, v: f64, lo: f64, hi: f64| -> Result<(), PilusError> {
+            if !v.is_finite() || !(lo..=hi).contains(&v) {
+                return Err(PilusError::InvalidParam { field, why: format!("{v} outside {lo}..={hi}") });
+            }
+            Ok(())
+        };
+        check("length_m", self.length_m, 0.002, 1.50)?;
+        check("density", self.density, 0.2, 2.0)?;
+        check("volume", self.volume, 0.3, 2.0)?;
+        check("eumelanin", self.eumelanin, 0.0, 8.0)?;
+        check("pheomelanin", self.pheomelanin, 0.0, 4.0)?;
+        if let Some(d) = self.dye_tint {
+            for c in d {
+                if !c.is_finite() || !(0.0..=1.0).contains(&c) {
+                    return Err(PilusError::InvalidParam { field: "dye_tint", why: format!("channel {c} outside 0..=1") });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Creature fur/mane/plume shorthand parameters convertible cleanly into [`HairParams`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FurTuftParams {
+    pub style: HairStyle,
+    pub length_m: f64,
+    pub density: f64,
+    pub volume: f64,
+    pub base_color: [f32; 3],
+    pub tip_color: Option<[f32; 3]>,
+    pub morph: HairMorph,
+    pub seed: u64,
+}
+
+impl FurTuftParams {
+    pub fn for_style(style: HairStyle) -> Self {
+        let base = HairParams::for_style(style);
+        let col = melanin_srgb(base.eumelanin, base.pheomelanin, None);
+        Self {
+            style,
+            length_m: base.length_m,
+            density: base.density,
+            volume: base.volume,
+            base_color: col,
+            tip_color: None,
+            morph: base.morph,
+            seed: base.seed,
+        }
+    }
+
+    pub fn to_hair_params(&self) -> HairParams {
+        let mut p = HairParams::for_style(self.style);
+        p.length_m = self.length_m;
+        p.density = self.density;
+        p.volume = self.volume;
+        p.dye_tint = Some(self.base_color);
+        p.morph = self.morph;
+        p.seed = self.seed;
+        p
+    }
+}
+
+/// Computes deterministic sRGB albedo `[r, g, b]` from Chiang (2016) / pbrt-v4 melanin absorption
+/// coefficients `σ_a = c_e * (0.419, 0.697, 1.37) + c_p * (0.187, 0.4, 1.05)`, optionally blended
+/// with `dye_tint`.
+pub fn melanin_srgb(eumelanin: f64, pheomelanin: f64, dye_tint: Option<[f32; 3]>) -> [f32; 3] {
+    let ce = eumelanin.clamp(0.0, 8.0);
+    let cp = pheomelanin.clamp(0.0, 4.0);
+    let sigma = [
+        ce * 0.419 + cp * 0.187,
+        ce * 0.697 + cp * 0.400,
+        ce * 1.370 + cp * 1.050,
+    ];
+    let lin_to_srgb = |x: f64| -> f32 {
+        let c = x.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * dmath::exp_f64(dmath::ln_f64(c) / 2.4) - 0.055
+        };
+        s.clamp(0.0, 1.0) as f32
+    };
+    let mut srgb = [
+        lin_to_srgb(dmath::exp_f64(-sigma[0].sqrt() * 1.48) * 0.88),
+        lin_to_srgb(dmath::exp_f64(-sigma[1].sqrt() * 1.48) * 0.88),
+        lin_to_srgb(dmath::exp_f64(-sigma[2].sqrt() * 1.48) * 0.88),
+    ];
+    if let Some(dye) = dye_tint {
+        for k in 0..3 {
+            srgb[k] = (0.15 * srgb[k] + 0.85 * dye[k].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        }
+    }
+    srgb
+}
+
+/// Human landmark anchor bundle extracted directly from [`HeadLandmarks`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct HumanAnchors {
+    pub skull_center: [f64; 3],
+    pub skull_radii: [f64; 3],
+    pub vertex: [f64; 3],
+    pub trichion: [f64; 3],
+    pub crown_whorl: [f64; 3],
+    pub temple_l: [f64; 3],
+    pub nape: [f64; 3],
+    pub head_origin: [f64; 3],
+    pub neck_origin: [f64; 3],
+    pub shoulder_y: f64,
+    pub brow_in_l: [f64; 3],
+    pub brow_peak_l: [f64; 3],
+    pub brow_out_l: [f64; 3],
+    pub eye_in_l: [f64; 3],
+    pub eye_out_l: [f64; 3],
+    pub eye_upper_l: [f64; 3],
+    pub eye_lower_l: [f64; 3],
+    pub subnasale: [f64; 3],
+    pub stomion: [f64; 3],
+    pub upper_lip: [f64; 3],
+    pub lower_lip: [f64; 3],
+    pub mouth_corner_l: [f64; 3],
+    pub sublabiale: [f64; 3],
+    pub pogonion: [f64; 3],
+    pub menton: [f64; 3],
+    pub gonion_l: [f64; 3],
+    pub cheek_l: [f64; 3],
+    pub face_scale: f64,
+}
+
+/// Creature anchor bundle extracted directly from a [`BodyPlanData`] + [`BuiltPlanBody`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CreatureAnchors {
+    /// Neck collar path `[base (chest/neck), mid, head_occiput]`.
+    pub neck_base: [f64; 3],
+    pub neck_mid: [f64; 3],
+    pub neck_top: [f64; 3],
+    pub head_tail: [f64; 3],
+    /// Cross-section half-width and half-height of the neck at mid-neck.
+    pub neck_rx: f64,
+    pub neck_ry: f64,
+    /// Dorsal neck crest stations from head occiput back to front of withers.
+    pub crest_points: Vec<[f64; 3]>,
+    /// Minimum Z where dorsal midline hair may sit without disturbing the withers measurement plane.
+    pub withers_guard_z: f64,
+    /// Left lateral cheek anchor (`+X`) + outward normal.
+    pub cheek_l: [f64; 3],
+    pub cheek_normal_l: [f64; 3],
+    /// Dorsal spine ridge stations (front -> back) for dorsal tuft.
+    pub dorsal_start: [f64; 3],
+    pub dorsal_end: [f64; 3],
+    /// Distal tail segment `(base, tip, radius)` for tail plumes.
+    pub tail_start: [f64; 3],
+    pub tail_tip: [f64; 3],
+    pub tail_radius: f64,
+    /// Overall creature scale factor (metres reference).
+    pub scale_m: f64,
+}
+
+/// Landmark anchor frame driving [`build_hair`] / [`build_fur_tuft`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum HairAnchorSet {
+    Human(Box<HumanAnchors>),
+    Creature(Box<CreatureAnchors>),
+}
+
+impl HairAnchorSet {
+    /// Builds exact human scalp, brow, lash, mustache, and beard anchors from [`HeadLandmarks`].
+    pub fn from_head_landmarks(lm: &HeadLandmarks) -> Self {
+        let pt = |name: &str, fb: [f64; 3]| lm.pt(name).unwrap_or(fb);
+        let head_rx = lm.head_half[0].max(0.055);
+        let head_rz = lm.head_half[1].max(0.068);
+        let glabella = pt("head.face.glabella", [0.0, lm.head_origin[1] + 0.03, lm.head_origin[2] + head_rz]);
+        let menton = pt("head.face.menton", [0.0, lm.head_origin[1] - 0.11, lm.head_origin[2] + head_rz * 0.72]);
+        let head_h = (lm.vertex[1] - menton[1]).max(0.14 * lm.face_scale);
+        let z_occ = glabella[2] - 2.0 * head_rz;
+        let z_mid = 0.5 * (glabella[2] + z_occ);
+        let skull_cy = 0.5 * (glabella[1] + lm.vertex[1]) - 0.04 * head_h;
+        let skull_ry = (lm.vertex[1] - skull_cy).max(0.06 * lm.face_scale);
+
+        let trichion = [0.0, glabella[1] + 0.44 * (lm.vertex[1] - glabella[1]), glabella[2] - 0.10 * head_rz];
+        let crown_whorl = [0.014 * lm.face_scale, lm.vertex[1] - 0.016 * head_h, z_mid - 0.44 * head_rz];
+        let temple_l = [head_rx * 0.92, glabella[1] + 0.18 * (lm.vertex[1] - glabella[1]), z_mid + 0.42 * head_rz];
+        let nape = [0.0, lm.neck_mid_y() + 0.018 * head_h, z_occ + 0.14 * head_rz];
+
+        let eye_in_l = pt("head.eye_l.inner", [0.016 * lm.face_scale, glabella[1] - 0.014, glabella[2] - 0.012]);
+        let eye_out_l = pt("head.eye_l.outer", [0.048 * lm.face_scale, glabella[1] - 0.013, glabella[2] - 0.020]);
+        let eye_upper_l = pt("head.eye_l.upper", [0.032 * lm.face_scale, glabella[1] - 0.008, glabella[2] - 0.006]);
+        let eye_lower_l = pt("head.eye_l.lower", [0.032 * lm.face_scale, glabella[1] - 0.019, glabella[2] - 0.007]);
+
+        let brow_in_l = pt("head.brow_l.inner", [0.014 * lm.face_scale, glabella[1] + 0.002, glabella[2] - 0.004]);
+        let brow_peak_l = pt("head.brow_l.peak", [0.036 * lm.face_scale, glabella[1] + 0.009, glabella[2] - 0.008]);
+        let brow_out_l = pt("head.brow_l.outer", [0.054 * lm.face_scale, glabella[1] + 0.003, glabella[2] - 0.022]);
+
+        let subnasale = pt("head.face.subnasale", [0.0, glabella[1] - 0.064, glabella[2] + 0.004]);
+        let stomion = pt("head.mouth.stomion", [0.0, subnasale[1] - 0.022, subnasale[2] + 0.002]);
+        let upper_lip = pt("head.mouth.upper_mid", [0.0, stomion[1] + 0.006, stomion[2] + 0.004]);
+        let lower_lip = pt("head.mouth.lower_mid", [0.0, stomion[1] - 0.007, stomion[2] + 0.003]);
+        let mouth_corner_l = pt("head.mouth.corner_l", [0.026 * lm.face_scale, stomion[1], stomion[2] - 0.010]);
+        let sublabiale = pt("head.mouth.sublabiale", [0.0, lower_lip[1] - 0.012, lower_lip[2] - 0.005]);
+        let pogonion = pt("head.chin.pogonion", [0.0, menton[1] + 0.012, sublabiale[2] + 0.004]);
+        let gonion_l = pt("head.jaw.gonion_l", [head_rx * 0.72, menton[1] + 0.034, z_mid + 0.14 * head_rz]);
+        let cheek_l = pt("head.cheek_l.apex", [head_rx * 0.78, subnasale[1] + 0.018, subnasale[2] - 0.018]);
+
+        HairAnchorSet::Human(Box::new(HumanAnchors {
+            skull_center: [0.0, skull_cy, z_mid],
+            skull_radii: [head_rx, skull_ry, head_rz],
+            vertex: lm.vertex,
+            trichion,
+            crown_whorl,
+            temple_l,
+            nape,
+            head_origin: lm.head_origin,
+            neck_origin: lm.neck_head,
+            shoulder_y: lm.neck_bottom_y - 0.04 * head_h,
+            brow_in_l,
+            brow_peak_l,
+            brow_out_l,
+            eye_in_l,
+            eye_out_l,
+            eye_upper_l,
+            eye_lower_l,
+            subnasale,
+            stomion,
+            upper_lip,
+            lower_lip,
+            mouth_corner_l,
+            sublabiale,
+            pogonion,
+            menton,
+            gonion_l,
+            cheek_l,
+            face_scale: lm.face_scale.max(0.25),
+        }))
+    }
+
+    /// Builds exact creature mane, cheek ruff, dorsal tuft, and tail plume anchors from a
+    /// [`BodyPlanData`] and its [`BuiltPlanBody`].
+    pub fn from_body_plan(data: &BodyPlanData, built: &BuiltPlanBody) -> Self {
+        let inspect = planum_data::plan_inspect_data(data, built, None);
+        let bone_of = |name: &str| built.rig.bones.iter().find(|b| b.name == name);
+
+        let chest_b = bone_of("chest").or_else(|| built.rig.bones.get(1));
+        let neck_b = bone_of("neck").or(chest_b);
+        let head_b = bone_of("head").or(neck_b);
+        let tail_b = bone_of("tail_tip").or_else(|| bone_of("tail_base"));
+
+        let neck_base = neck_b.map_or([0.0, 0.55, 0.25], |b| b.head.map(f64::from));
+        let neck_top = neck_b.map_or([0.0, 0.72, 0.42], |b| b.tail.map(f64::from));
+        let neck_mid = lerp3(neck_base, neck_top, 0.50);
+        let head_tail = head_b.map_or([0.0, 0.72, 0.65], |b| b.tail.map(f64::from));
+
+        let ov = data.scales.get("overall").copied().unwrap_or(1.0);
+        let sx = ov * data.scales.get("width").copied().unwrap_or(1.0);
+        let sy = ov * data.scales.get("height").copied().unwrap_or(1.0);
+
+        // Compute grounded Y shift directly from `neck_base` vs trunk section closest to neck.
+        let mut neck_rx = 0.085 * sx;
+        let mut neck_ry = 0.095 * sy;
+        let withers_pos = inspect.node("trunk.withers").map_or([0.0, neck_base[1] + 0.12 * sy, neck_base[2] - 0.10], |n| n.pos);
+        let withers_guard_z = withers_pos[2] + 0.045 * inspect.calipers.trunk_length_m.max(0.25);
+
+        // Collect dorsal neck crest stations from trunk sections spanning neck -> head occiput.
+        let mut crest_points: Vec<[f64; 3]> = Vec::new();
+        let z_lo = neck_base[2].min(neck_top[2]) - 0.03 * ov;
+        let z_hi = neck_top[2].max(neck_base[2]) + 0.06 * ov;
+        let ground_shift = if data.bones.len() > 1 && built.rig.bones.len() > 1 {
+            data.bones[1].head[1] * sy - f64::from(built.rig.bones[1].head[1])
+        } else {
+            0.0
+        };
+        let mut mid_best = f64::INFINITY;
+        for sec in &data.trunk {
+            let z = sec.center[2] * ov * data.scales.get("length").copied().unwrap_or(1.0);
+            let gs = if sec.scale_group == "head" || sec.scale_group == "snout" {
+                data.scales.get("head_scale").copied().unwrap_or(1.0)
+            } else {
+                1.0
+            };
+            let cy = sec.center[1] * sy - ground_shift;
+            let ry_u = sec.ry_up * sy * gs * (1.0 + sec.dorsal_crest.clamp(-0.5, 0.8));
+            let rx_s = sec.rx * sx * gs;
+            let dz = (z - neck_mid[2]).abs();
+            if dz < mid_best {
+                mid_best = dz;
+                neck_rx = rx_s.max(0.025 * ov);
+                neck_ry = (0.5 * (sec.ry_up + sec.ry_dn) * sy * gs).max(0.025 * ov);
+            }
+            if z >= z_lo && z <= z_hi {
+                crest_points.push([0.0, cy + ry_u, z]);
+            }
+        }
+        if crest_points.len() < 2 {
+            crest_points = vec![
+                [0.0, neck_base[1] + neck_ry, neck_base[2]],
+                [0.0, neck_mid[1] + neck_ry, neck_mid[2]],
+                [0.0, neck_top[1] + neck_ry * 0.9, neck_top[2]],
+            ];
+        } else {
+            // Order front (head occiput) -> back (withers front).
+            crest_points.sort_by(|a, b| b[2].total_cmp(&a[2]));
+        }
+
+        let cheek_l = inspect.node("anchor.cheek_ruff_l").map_or(
+            [neck_rx * 0.9, neck_top[1], neck_top[2] + 0.04 * ov],
+            |n| n.pos,
+        );
+        let cheek_normal_l = inspect.node("anchor.cheek_ruff_l").map_or([0.92, -0.15, -0.35], |n| unit(n.normal));
+        let croup_pos = inspect.node("trunk.croup").map_or([0.0, withers_pos[1], withers_pos[2] - 0.35 * ov], |n| n.pos);
+        let dorsal_start = withers_pos;
+        let dorsal_end = lerp3(withers_pos, croup_pos, 0.65);
+
+        let (tail_start, tail_tip) = tail_b.map_or(
+            ([0.0, croup_pos[1] - 0.15 * ov, croup_pos[2] - 0.25 * ov], [0.0, croup_pos[1] - 0.28 * ov, croup_pos[2] - 0.45 * ov]),
+            |b| (b.head.map(f64::from), b.tail.map(f64::from)),
+        );
+        let tail_radius = data
+            .branches
+            .iter()
+            .find(|br| br.scale_group == "tail" || br.name == "tail")
+            .and_then(|br| br.stations.last())
+            .map_or(0.018 * ov, |st| (st.ru.max(st.rv) * ov).max(0.008 * ov));
+
+        let scale_m = inspect.calipers.trunk_length_m.max(0.20);
+        HairAnchorSet::Creature(Box::new(CreatureAnchors {
+            neck_base,
+            neck_mid,
+            neck_top,
+            head_tail,
+            neck_rx,
+            neck_ry,
+            crest_points,
+            withers_guard_z,
+            cheek_l,
+            cheek_normal_l,
+            dorsal_start,
+            dorsal_end,
+            tail_start,
+            tail_tip,
+            tail_radius,
+            scale_m,
+        }))
+    }
+
+    /// Standalone fallback anchor centered at `origin` with approximate skull/collar radius `radius`.
+    pub fn from_bounds(origin: [f64; 3], radius: f64, is_creature: bool) -> Self {
+        let r = radius.clamp(0.03, 2.0);
+        if is_creature {
+            HairAnchorSet::Creature(Box::new(CreatureAnchors {
+                neck_base: [origin[0], origin[1] - r * 0.4, origin[2] - r * 0.7],
+                neck_mid: origin,
+                neck_top: [origin[0], origin[1] + r * 0.5, origin[2] + r * 0.55],
+                head_tail: [origin[0], origin[1] + r * 0.45, origin[2] + r * 1.4],
+                neck_rx: r * 0.65,
+                neck_ry: r * 0.72,
+                crest_points: vec![
+                    [origin[0], origin[1] + r * 1.15, origin[2] + r * 0.55],
+                    [origin[0], origin[1] + r * 0.75, origin[2]],
+                    [origin[0], origin[1] + r * 0.35, origin[2] - r * 0.65],
+                ],
+                withers_guard_z: origin[2] - r * 0.9,
+                cheek_l: [origin[0] + r * 0.6, origin[1] + r * 0.35, origin[2] + r * 0.65],
+                cheek_normal_l: unit([0.9, -0.15, -0.35]),
+                dorsal_start: [origin[0], origin[1] + r * 0.4, origin[2]],
+                dorsal_end: [origin[0], origin[1] + r * 0.35, origin[2] - r * 1.8],
+                tail_start: [origin[0], origin[1], origin[2] - r * 0.4],
+                tail_tip: [origin[0], origin[1] - r * 0.6, origin[2] - r * 1.2],
+                tail_radius: r * 0.16,
+                scale_m: r * 4.0,
+            }))
+        } else {
+            let s = r / 0.085;
+            HairAnchorSet::Human(Box::new(HumanAnchors {
+                skull_center: origin,
+                skull_radii: [r * 0.88, r * 1.08, r * 1.12],
+                vertex: [origin[0], origin[1] + r * 1.10, origin[2]],
+                trichion: [origin[0], origin[1] + r * 0.52, origin[2] + r * 0.96],
+                crown_whorl: [origin[0] + r * 0.15, origin[1] + r * 0.92, origin[2] - r * 0.46],
+                temple_l: [origin[0] + r * 0.82, origin[1] + r * 0.20, origin[2] + r * 0.46],
+                nape: [origin[0], origin[1] - r * 0.72, origin[2] - r * 0.86],
+                head_origin: [origin[0], origin[1] - r * 0.25, origin[2]],
+                neck_origin: [origin[0], origin[1] - r * 1.05, origin[2] - r * 0.10],
+                shoulder_y: origin[1] - r * 1.75,
+                brow_in_l: [origin[0] + r * 0.16, origin[1] + r * 0.06, origin[2] + r * 1.06],
+                brow_peak_l: [origin[0] + r * 0.42, origin[1] + r * 0.14, origin[2] + r * 0.98],
+                brow_out_l: [origin[0] + r * 0.62, origin[1] + r * 0.06, origin[2] + r * 0.82],
+                eye_in_l: [origin[0] + r * 0.18, origin[1] - r * 0.10, origin[2] + r * 0.96],
+                eye_out_l: [origin[0] + r * 0.55, origin[1] - r * 0.09, origin[2] + r * 0.86],
+                eye_upper_l: [origin[0] + r * 0.36, origin[1] - r * 0.03, origin[2] + r * 1.00],
+                eye_lower_l: [origin[0] + r * 0.36, origin[1] - r * 0.16, origin[2] + r * 0.98],
+                subnasale: [origin[0], origin[1] - r * 0.54, origin[2] + r * 1.06],
+                stomion: [origin[0], origin[1] - r * 0.76, origin[2] + r * 1.04],
+                upper_lip: [origin[0], origin[1] - r * 0.70, origin[2] + r * 1.07],
+                lower_lip: [origin[0], origin[1] - r * 0.83, origin[2] + r * 1.05],
+                mouth_corner_l: [origin[0] + r * 0.30, origin[1] - r * 0.76, origin[2] + r * 0.92],
+                sublabiale: [origin[0], origin[1] - r * 0.96, origin[2] + r * 0.98],
+                pogonion: [origin[0], origin[1] - r * 1.12, origin[2] + r * 1.00],
+                menton: [origin[0], origin[1] - r * 1.24, origin[2] + r * 0.86],
+                gonion_l: [origin[0] + r * 0.64, origin[1] - r * 0.88, origin[2] + r * 0.16],
+                cheek_l: [origin[0] + r * 0.68, origin[1] - r * 0.36, origin[2] + r * 0.86],
+                face_scale: s,
+            }))
+        }
+    }
+}
+
+/// Complete built parametric hair or fur asset across LOD0..3 with strand-flow tangents, UVs,
+/// skinning weights, and optional additive secondary chain bones.
+#[derive(Clone, Debug)]
+pub struct BuiltHair {
+    pub style: HairStyle,
+    /// LOD0 watertight [`Shape`].
+    pub shape: Shape,
+    /// Per-vertex strand-space UVs `(u: across ribbon, v: root 0 -> tip 1)`, aligned 1:1 with `shape.positions`.
+    pub uvs: Vec<[f32; 2]>,
+    /// Per-vertex root-to-tip unit strand-flow tangents `[tx, ty, tz, 1.0]`, aligned 1:1 with `shape.positions`.
+    pub tangents: Vec<[f32; 4]>,
+    /// Source bone names & parent indices for `joints`/`weights`.
+    pub bone_names: Vec<String>,
+    pub bone_parents: Vec<Option<usize>>,
+    pub joints: Vec<[u8; 4]>,
+    pub weights: Vec<[u8; 4]>,
+    /// Optional additive secondary animation chain bones (`<= MAX_HAIR_CHAIN_BONES`).
+    pub chain_bones: Vec<RigBone>,
+    /// Host parent bone name for each root bone in `chain_bones` (`parent == None` in `chain_bones`).
+    pub chain_host_parents: Vec<String>,
+    /// Explicit pre-built watertight meshes for LOD0..LOD3 obeying strict triangle budgets.
+    pub lod_meshes: [MeshData; 4],
+}
+
+impl BuiltHair {
+    /// Returns LOD `level` (`0..=3`, clamped to `3`).
+    pub fn lod(&self, level: usize) -> &MeshData {
+        &self.lod_meshes[level.min(3)]
+    }
+
+    /// Returns LOD0 [`MeshData`] tagged with `material`.
+    pub fn finalize(&self, material: &str) -> MeshData {
+        let mut m = self.lod_meshes[0].clone();
+        for p in &mut m.parts {
+            p.material = material.to_owned();
+        }
+        m
+    }
+
+    /// Deterministic content hash across LOD0..3 geometry, UVs, tangents, skinning, and chain bones.
+    pub fn content_hash(&self) -> u64 {
+        let mut h = StableHasher::new();
+        h.write_str(self.style.as_str());
+        for m in &self.lod_meshes {
+            h.write_u64(m.content_hash());
+        }
+        h.write_u64(self.chain_bones.len() as u64);
+        for b in &self.chain_bones {
+            h.write_str(&b.name);
+            for v in b.head {
+                h.write_f32(v + 0.0);
+            }
+            for v in b.tail {
+                h.write_f32(v + 0.0);
+            }
+        }
+        h.finish()
+    }
+}
+
+/// Conservative upper bound on triangles for `params` at `lod` (`0..=3`) before allocating geometry.
+pub fn predict_triangles(params: &HairParams, lod: usize) -> usize {
+    params.style.lod_budget(lod.min(3))
+}
+
+/// Builds a deterministic, landmark-anchored, watertight hair/fur asset across LOD0..3.
+pub fn build_hair(params: &HairParams, anchors: &HairAnchorSet) -> Result<BuiltHair, PilusError> {
+    params.validate()?;
+    let (bone_names, bone_parents, chain_bones, chain_host_parents) = build_bone_table(params, anchors);
+
+    let mut lod_built = Vec::with_capacity(4);
+    for lod in 0..4usize {
+        let b = build_lod_level(params, anchors, lod, &bone_names, &chain_bones)?;
+        lod_built.push(b);
+    }
+
+    let lod0_raw = lod_built[0].clone();
+    let lod_meshes = [
+        lod_built[0].to_mesh_data("hair"),
+        lod_built[1].to_mesh_data("hair"),
+        lod_built[2].to_mesh_data("hair"),
+        lod_built[3].to_mesh_data("hair"),
+    ];
+    let (shape, uvs, tangents, joints, weights) = lod0_raw.into_shape_and_attrs();
+
+    Ok(BuiltHair {
+        style: params.style,
+        shape,
+        uvs,
+        tangents,
+        bone_names,
+        bone_parents,
+        joints,
+        weights,
+        chain_bones,
+        chain_host_parents,
+        lod_meshes,
+    })
+}
+
+/// Builds a deterministic creature fur tuft / mane / plume from [`FurTuftParams`].
+pub fn build_fur_tuft(params: &FurTuftParams, anchors: &HairAnchorSet) -> Result<BuiltHair, PilusError> {
+    let hp = params.to_hair_params();
+    build_hair(&hp, anchors)
+}
+
+// =================================================================================================
+// Deterministic math & PRNG helpers (zero libm, zero HashMap, F2-clean)
+
+type D3 = [f64; 3];
+
+#[inline]
+fn add(a: D3, b: D3) -> D3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[inline]
+fn sub(a: D3, b: D3) -> D3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn scale(a: D3, s: f64) -> D3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn dot(a: D3, b: D3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn cross(a: D3, b: D3) -> D3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+#[inline]
+fn norm(a: D3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+#[inline]
+fn unit(a: D3) -> D3 {
+    let l = norm(a);
+    if l > 1e-12 { scale(a, 1.0 / l) } else { [0.0, 1.0, 0.0] }
+}
+
+#[inline]
+fn lerp3(a: D3, b: D3, t: f64) -> D3 {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn perp(v: D3) -> D3 {
+    let r = if v[1].abs() < 0.85 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    unit(cross(v, r))
+}
+
+#[derive(Clone)]
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn new(seed: u64) -> Self {
+        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Deterministic uniform `f64` in `[0.0, 1.0)`.
+    fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) * (1.0 / 9_007_199_254_740_992.0)
+    }
+
+    /// Deterministic uniform `f64` in `[lo, hi]`.
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.next_f64()
+    }
+}
+
+// =================================================================================================
+// Bone table & additive secondary hair chain bones (<= MAX_HAIR_CHAIN_BONES)
+
+fn build_bone_table(params: &HairParams, anchors: &HairAnchorSet) -> (Vec<String>, Vec<Option<usize>>, Vec<RigBone>, Vec<String>) {
+    let mut names: Vec<String> = Vec::new();
+    let mut parents: Vec<Option<usize>> = Vec::new();
+    let mut add_bone = |name: &str, parent: Option<usize>| -> usize {
+        let idx = names.len();
+        names.push(name.to_owned());
+        parents.push(parent);
+        idx
+    };
+
+    let root = add_bone("root", None);
+    let chest = add_bone("chest", Some(root));
+    let neck = add_bone("neck", Some(chest));
+    let head = add_bone("head", Some(neck));
+    let mut tail_tip = chest;
+    if params.style.is_creature() {
+        let _jaw = add_bone("jaw", Some(head));
+        let tail_base = add_bone("tail_base", Some(root));
+        tail_tip = add_bone("tail_tip", Some(tail_base));
+    } else {
+        match params.style {
+            HairStyle::Brows => {
+                let _brow_l = add_bone("brow_out_l", Some(head));
+                let _brow_r = add_bone("brow_out_r", Some(head));
+            }
+            HairStyle::Lashes => {
+                let _eyelid_l = add_bone("eyelid_l", Some(head));
+                let _eyelid_r = add_bone("eyelid_r", Some(head));
+            }
+            HairStyle::Mustache => {
+                let _mouth_l = add_bone("mouth_l", Some(head));
+                let _mouth_r = add_bone("mouth_r", Some(head));
+            }
+            HairStyle::Stubble | HairStyle::ShortBeard | HairStyle::FullBeard => {
+                let _jaw = add_bone("jaw", Some(head));
+                let _mouth_l = add_bone("mouth_l", Some(head));
+                let _mouth_r = add_bone("mouth_r", Some(head));
+            }
+            _ => {}
+        }
+    }
+
+    let mut chain_bones: Vec<RigBone> = Vec::new();
+    let mut chain_host_parents: Vec<String> = Vec::new();
+
+    let mut push_chain = |prefix: &str, host_parent_name: &str, host_parent_idx: usize, pts: &[D3]| {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut prev_table_idx = host_parent_idx;
+        let mut prev_chain_idx: Option<usize> = None;
+        for seg in 0..(pts.len() - 1) {
+            if chain_bones.len() >= MAX_HAIR_CHAIN_BONES {
+                break;
+            }
+            let bname = format!("{prefix}_{seg}");
+            let h = canon([pts[seg][0] as f32, pts[seg][1] as f32, pts[seg][2] as f32]);
+            let t = canon([pts[seg + 1][0] as f32, pts[seg + 1][1] as f32, pts[seg + 1][2] as f32]);
+            let ci = chain_bones.len();
+            chain_bones.push(RigBone { name: bname.clone(), parent: prev_chain_idx, head: h, tail: t });
+            if prev_chain_idx.is_none() {
+                chain_host_parents.push(host_parent_name.to_owned());
+            }
+            prev_table_idx = add_bone(&bname, Some(prev_table_idx));
+            prev_chain_idx = Some(ci);
+        }
+    };
+
+    match anchors {
+        HairAnchorSet::Human(ha) => match params.style {
+            HairStyle::ShoulderLayered | HairStyle::LongLayered | HairStyle::AnimeLayered => {
+                let len = params.length_m.max(0.18);
+                let r = ha.skull_radii;
+                let c = ha.skull_center;
+                // 4 chains (back_l, back_r, side_l, side_r) × 3 bones = 12 chain bones (<= 24).
+                let roots = [
+                    ("hair_back_l", [r[0] * 0.45, c[1] - r[1] * 0.15, c[2] - r[2] * 0.95]),
+                    ("hair_back_r", [-r[0] * 0.45, c[1] - r[1] * 0.15, c[2] - r[2] * 0.95]),
+                    ("hair_side_l", [r[0] * 1.02, c[1] - r[1] * 0.10, c[2] + r[2] * 0.10]),
+                    ("hair_side_r", [-r[0] * 1.02, c[1] - r[1] * 0.10, c[2] + r[2] * 0.10]),
+                ];
+                for (lbl, p0) in roots {
+                    let p1 = [p0[0] * 1.05, p0[1] - len * 0.33, p0[2] - 0.01];
+                    let p2 = [p0[0] * 1.08, p0[1] - len * 0.66, p0[2] - 0.02];
+                    let p3 = [p0[0] * 1.06, p0[1] - len, p0[2] - 0.02];
+                    push_chain(lbl, "head", head, &[p0, p1, p2, p3]);
+                }
+            }
+            HairStyle::Ponytail => {
+                let len = params.length_m.max(0.15);
+                let tie = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.15, ha.skull_center[2] - ha.skull_radii[2] * 1.05];
+                let pts = [
+                    tie,
+                    [0.0, tie[1] - len * 0.25, tie[2] - 0.055],
+                    [0.0, tie[1] - len * 0.62, tie[2] - 0.070],
+                    [0.0, tie[1] - len, tie[2] - 0.060],
+                ];
+                push_chain("hair_ponytail", "head", head, &pts);
+            }
+            _ => {}
+        },
+        HairAnchorSet::Creature(ca) => match params.style {
+            HairStyle::LionMane => {
+                let len = params.length_m.min(ca.scale_m * 0.35).max(0.06);
+                let c = ca.neck_mid;
+                // 4 collar chains (left, right, chest_bib, dorsal_crest) × 2 bones = 8 chain bones.
+                let specs = [
+                    ("mane_l", [ca.neck_rx * 1.05, c[1], c[2]], [ca.neck_rx * 1.35, c[1] - len * 0.45, c[2] - len * 0.55]),
+                    ("mane_r", [-ca.neck_rx * 1.05, c[1], c[2]], [-ca.neck_rx * 1.35, c[1] - len * 0.45, c[2] - len * 0.55]),
+                    ("mane_chest", [0.0, c[1] - ca.neck_ry * 0.9, c[2] + 0.02], [0.0, c[1] - ca.neck_ry - len * 0.85, c[2] - len * 0.15]),
+                    ("mane_top", [0.0, ca.neck_top[1] + ca.neck_ry * 0.75, ca.neck_top[2]], [0.0, ca.neck_top[1] + ca.neck_ry * 0.85, ca.neck_top[2] - len * 0.75]),
+                ];
+                for (lbl, p0, p2) in specs {
+                    let p1 = lerp3(p0, p2, 0.5);
+                    push_chain(lbl, "neck", neck, &[p0, p1, p2]);
+                }
+            }
+            HairStyle::HorseMane => {
+                let len = params.length_m.min(ca.scale_m * 0.28).max(0.05);
+                for (i, &cp) in ca.crest_points.iter().take(4).enumerate() {
+                    let p1 = [cp[0] - len * 0.28, cp[1] - len * 0.42, cp[2] - len * 0.10];
+                    let p2 = [cp[0] - len * 0.40, cp[1] - len * 0.90, cp[2] - len * 0.16];
+                    push_chain(&format!("mane_crest_{i}"), "neck", neck, &[cp, p1, p2]);
+                }
+            }
+            HairStyle::TailPlume => {
+                let dir = unit(sub(ca.tail_tip, ca.tail_start));
+                let len = params.length_m.min(ca.scale_m * 0.35).max(0.05);
+                let p0 = ca.tail_tip;
+                let p1 = add(p0, scale(dir, len * 0.5));
+                let p2 = add(p0, scale(dir, len));
+                push_chain("tail_plume", "tail_tip", tail_tip, &[p0, p1, p2]);
+            }
+            _ => {}
+        },
+    }
+
+    (names, parents, chain_bones, chain_host_parents)
+}
+
+// =================================================================================================
+// Watertight Hair Builder Buffer (closed 3D ribbons + closed dome caps)
+
+#[derive(Clone, Debug)]
+struct HairBuilder {
+    positions: Vec<V3>,
+    colors: Vec<Rgba>,
+    uvs: Vec<[f32; 2]>,
+    tangents: Vec<[f32; 4]>,
+    joints: Vec<[u8; 4]>,
+    weights: Vec<[u8; 4]>,
+    tris: Vec<[u32; 3]>,
+}
+
+impl HairBuilder {
+    fn new() -> Self {
+        Self {
+            positions: Vec::new(),
+            colors: Vec::new(),
+            uvs: Vec::new(),
+            tangents: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            tris: Vec::new(),
+        }
+    }
+
+    fn tri_count(&self) -> usize {
+        self.tris.len()
+    }
+
+    fn push_vert(&mut self, pos: D3, col: Rgba, uv: [f32; 2], tangent: D3, j: [u8; 4], w: [u8; 4]) -> u32 {
+        let id = self.positions.len() as u32;
+        let p = canon([pos[0] as f32, pos[1] as f32, pos[2] as f32]);
+        let t = unit(tangent);
+        let tf = canon([t[0] as f32, t[1] as f32, t[2] as f32]);
+        self.positions.push(p);
+        self.colors.push(col);
+        self.uvs.push([uv[0] + 0.0, uv[1] + 0.0]);
+        self.tangents.push([tf[0], tf[1], tf[2], 1.0]);
+        self.joints.push(j);
+        self.weights.push(w);
+        id
+    }
+
+    fn push_tri(&mut self, a: u32, b: u32, c: u32) {
+        self.tris.push([a, b, c]);
+    }
+
+    /// Emits one **closed, watertight, outward-CCW 3D tapered lock volume** along `pts` (`pts.len() >= 3`).
+    ///
+    /// Geometry: 4-sided diamond cross-section `[+B*w, +N*t, -B*w, -N*t*0.65]` around each interior
+    /// station, capped cleanly with 2 triangles at root `pts[0]` and tapered to a closed 4-triangle
+    /// apex at tip `pts[last]`. Every vertex carries the exact unit root-to-tip strand-flow tangent.
+    #[allow(clippy::too_many_arguments)]
+    fn push_closed_lock(
+        &mut self,
+        pts: &[D3],
+        normals: &[D3],
+        base_width: f64,
+        base_thick: f64,
+        base_col: [f32; 3],
+        tip_col: [f32; 3],
+        skin: &[([u8; 4], [u8; 4])],
+    ) {
+        let n = pts.len();
+        if n < 3 {
+            return;
+        }
+        let n_seg = n - 1;
+        // Precompute root-to-tip tangents and orthonormal `(B, N)` frames with parallel transport.
+        let mut tangs: Vec<D3> = Vec::with_capacity(n);
+        for k in 0..n {
+            let t = if k == 0 {
+                unit(sub(pts[1], pts[0]))
+            } else if k + 1 == n {
+                unit(sub(pts[k], pts[k - 1]))
+            } else {
+                unit(add(unit(sub(pts[k], pts[k - 1])), unit(sub(pts[k + 1], pts[k]))))
+            };
+            tangs.push(t);
+        }
+
+        let mut rings: Vec<[u32; 4]> = Vec::with_capacity(n_seg);
+        let mut prev_n = {
+            let n0 = sub(normals[0], scale(tangs[0], dot(normals[0], tangs[0])));
+            if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) }
+        };
+
+        for k in 0..n_seg {
+            let frac = k as f64 / n_seg as f64;
+            let t_dir = tangs[k];
+            // Project desired outward normal orthogonal to tangent; stabilize against flip.
+            let n_hint = normals.get(k).copied().unwrap_or(prev_n);
+            let mut n_ortho = sub(n_hint, scale(t_dir, dot(n_hint, t_dir)));
+            if norm(n_ortho) < 1e-4 {
+                n_ortho = sub(prev_n, scale(t_dir, dot(prev_n, t_dir)));
+            }
+            let mut n_dir = if norm(n_ortho) > 1e-6 { unit(n_ortho) } else { perp(t_dir) };
+            if dot(n_dir, prev_n) < -0.5 {
+                n_dir = scale(n_dir, -1.0);
+            }
+            prev_n = n_dir;
+            let b_dir = unit(cross(t_dir, n_dir));
+
+            // Natural fuller body -> tapered tip width profile (guaranteed non-degenerate).
+            let taper = if frac < 0.25 {
+                0.88 + 0.48 * frac
+            } else {
+                (1.0 - ((frac - 0.25) / 0.75) * 0.72).max(0.22)
+            };
+            let w_k = (base_width * taper).max(0.0007);
+            let th_k = (base_thick * taper).max(0.0005);
+
+            // Root-to-tip shading variation (natural ambient root darkening + clean tip sheen).
+            let v_uv = frac as f32;
+            let shade = 0.85 + 0.20 * v_uv;
+            let c = [
+                ((base_col[0] * (1.0 - v_uv) + tip_col[0] * v_uv) * shade).clamp(0.0, 1.0),
+                ((base_col[1] * (1.0 - v_uv) + tip_col[1] * v_uv) * shade).clamp(0.0, 1.0),
+                ((base_col[2] * (1.0 - v_uv) + tip_col[2] * v_uv) * shade).clamp(0.0, 1.0),
+                1.0,
+            ];
+            let (j, w) = skin[k.min(skin.len() - 1)];
+
+            let p = pts[k];
+            let v0 = self.push_vert(add(p, scale(b_dir, w_k)), c, [0.0, v_uv], t_dir, j, w);
+            let v1 = self.push_vert(add(p, scale(n_dir, th_k)), c, [0.5, v_uv], t_dir, j, w);
+            let v2 = self.push_vert(sub(p, scale(b_dir, w_k)), c, [1.0, v_uv], t_dir, j, w);
+            let v3 = self.push_vert(sub(p, scale(n_dir, th_k * 0.65)), c, [0.5, v_uv], t_dir, j, w);
+            rings.push([v0, v1, v2, v3]);
+        }
+
+        // Root cap (2 outward triangles facing `-T`).
+        let r0 = rings[0];
+        self.push_tri(r0[0], r0[1], r0[2]);
+        self.push_tri(r0[0], r0[2], r0[3]);
+
+        // Side tube quads (each split into 2 outward CCW triangles).
+        for k in 0..(n_seg - 1) {
+            let cur = rings[k];
+            let nxt = rings[k + 1];
+            for i in 0..4 {
+                let inxt = (i + 1) % 4;
+                self.push_tri(cur[i], nxt[i], nxt[inxt]);
+                self.push_tri(cur[i], nxt[inxt], cur[inxt]);
+            }
+        }
+
+        // Closed tapered apex tip (4 outward triangles meeting cleanly at `pts[last]`).
+        let tip_c = [(tip_col[0] * 1.04).clamp(0.0, 1.0), (tip_col[1] * 1.04).clamp(0.0, 1.0), (tip_col[2] * 1.04).clamp(0.0, 1.0), 1.0];
+        let (jt, wt) = skin[n.saturating_sub(1).min(skin.len() - 1)];
+        let tip_id = self.push_vert(pts[n - 1], tip_c, [0.5, 1.0], tangs[n - 1], jt, wt);
+        let last = rings[n_seg - 1];
+        for i in 0..4 {
+            let inxt = (i + 1) % 4;
+            self.push_tri(last[i], tip_id, last[inxt]);
+        }
+    }
+
+    /// Emits a **closed watertight dome shell** (`outer` + `inner` offset shells stitched at bottom rim)
+    /// over a human skull ellipsoid, providing scalp base coverage with `+2..4 mm` clearance and
+    /// `0` open edges / `0` turned faces.
+    #[allow(clippy::too_many_arguments)]
+    fn push_closed_scalp_cap(
+        &mut self,
+        ha: &HumanAnchors,
+        clearance_m: f64,
+        thickness_m: f64,
+        n_rings: usize,
+        n_seg: usize,
+        base_col: [f32; 3],
+        j: [u8; 4],
+        w: [u8; 4],
+        volume_scale: f64,
+        drop_back: f64,
+    ) {
+        let nr = n_rings.max(2);
+        let ns = n_seg.max(8);
+        let c = ha.skull_center;
+        let rx = ha.skull_radii[0] * volume_scale;
+        let ry = ha.skull_radii[1] * volume_scale;
+        let rz = ha.skull_radii[2] * volume_scale;
+        let col = [base_col[0] * 0.86, base_col[1] * 0.86, base_col[2] * 0.86, 1.0];
+
+        // Hairline polar cutoff angle (degrees from +Y vertex) as a smooth function of azimuth:
+        // front forehead stops higher (~64 deg -> trichion), sides pass above ears (~88 deg),
+        // back extends down to nape (~118 deg + drop_back).
+        let max_theta = |az_deg: f64| -> f64 {
+            let (_, ca) = dmath::sin_cos_deg(az_deg); // +1 front (+Z), -1 back (-Z)
+            let t_back = 0.5 * (1.0 - ca); // 0 front .. 1 back
+            (64.0 + (54.0 + drop_back * 20.0) * t_back).clamp(58.0, 140.0)
+        };
+
+        let sample_shell = |ring_frac: f64, az_deg: f64, offset: f64| -> (D3, D3) {
+            let th = max_theta(az_deg) * ring_frac;
+            let (st, ct) = dmath::sin_cos_deg(th);
+            let (sa, ca) = dmath::sin_cos_deg(az_deg);
+            let p = [
+                c[0] + (rx + offset) * st * sa,
+                c[1] + (ry + offset) * ct,
+                c[2] + (rz + offset) * st * ca,
+            ];
+            // Tangent points root-to-tip along the meridian (increasing theta -> downward flow!).
+            let tang = unit([rx * ct * sa, -ry * st, rz * ct * ca]);
+            (p, tang)
+        };
+
+        let r_out = clearance_m.max(0.0022);
+        let r_in = (r_out - thickness_m.max(0.0018)).max(0.0005);
+
+        let top_out = self.push_vert([c[0], c[1] + ry + r_out, c[2]], col, [0.5, 0.0], [0.0, 0.0, -1.0], j, w);
+        let top_in = self.push_vert([c[0], c[1] + ry + r_in, c[2]], col, [0.5, 0.0], [0.0, 0.0, -1.0], j, w);
+
+        let mut out_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
+        let mut in_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
+        for ri in 1..=nr {
+            let rf = ri as f64 / nr as f64;
+            let mut ro = Vec::with_capacity(ns);
+            let mut rin = Vec::with_capacity(ns);
+            for si in 0..ns {
+                let az = 360.0 * si as f64 / ns as f64;
+                let u = si as f32 / ns as f32;
+                let v = rf as f32 * 0.5;
+                let (po, to) = sample_shell(rf, az, r_out);
+                let (pi, ti) = sample_shell(rf, az, r_in);
+                ro.push(self.push_vert(po, col, [u, v], to, j, w));
+                rin.push(self.push_vert(pi, col, [u, v], ti, j, w));
+            }
+            out_rings.push(ro);
+            in_rings.push(rin);
+        }
+
+        // Check outer winding at top pole: as `az` increases (0 -> +Z, 90 -> +X), `ring[s]` moves
+        // from `+Z` toward `+X`, so `(ring[s] - top) × (ring[s+1] - top)` points `+Y` (OUTWARD!).
+        for si in 0..ns {
+            let sn = (si + 1) % ns;
+            // Outer top fan (+Y outward)
+            self.push_tri(top_out, out_rings[0][si], out_rings[0][sn]);
+            // Inner top fan (-Y inward into shell)
+            self.push_tri(top_in, in_rings[0][sn], in_rings[0][si]);
+        }
+        for ri in 0..(nr - 1) {
+            for si in 0..ns {
+                let sn = (si + 1) % ns;
+                // Outer shell strip (outward CCW)
+                let (a, b, c_i, d) = (out_rings[ri][si], out_rings[ri + 1][si], out_rings[ri + 1][sn], out_rings[ri][sn]);
+                self.push_tri(a, b, c_i);
+                self.push_tri(a, c_i, d);
+                // Inner shell strip (reversed winding -> faces toward skull)
+                let (ia, ib, ic, id) = (in_rings[ri][si], in_rings[ri + 1][si], in_rings[ri + 1][sn], in_rings[ri][sn]);
+                self.push_tri(ia, ic, ib);
+                self.push_tri(ia, id, ic);
+            }
+        }
+        // Stitch bottom rim between outer and inner shells (`out_last[si] -> out_last[sn]` on outer
+        // matches `out_last[sn] -> out_last[si]` on rim!).
+        let ol = &out_rings[nr - 1];
+        let il = &in_rings[nr - 1];
+        for si in 0..ns {
+            let sn = (si + 1) % ns;
+            self.push_tri(ol[si], il[si], il[sn]);
+            self.push_tri(ol[si], il[sn], ol[sn]);
+        }
+    }
+
+    /// Emits a **closed watertight ellipsoidal volume** (used for hair buns, afro LOD3 crown, or
+    /// compact closed LOD3 silhouettes).
+    #[allow(clippy::too_many_arguments)]
+    fn push_closed_ellipsoid(
+        &mut self,
+        center: D3,
+        radii: D3,
+        n_lat: usize,
+        n_lon: usize,
+        col: Rgba,
+        flow_axis: D3,
+        j: [u8; 4],
+        w: [u8; 4],
+    ) {
+        let nl = n_lat.max(3);
+        let ns = n_lon.max(6);
+        let top = self.push_vert([center[0], center[1] + radii[1], center[2]], col, [0.5, 0.0], flow_axis, j, w);
+        let mut rings: Vec<Vec<u32>> = Vec::with_capacity(nl - 1);
+        for li in 1..nl {
+            let theta = 180.0 * li as f64 / nl as f64;
+            let (st, ct) = dmath::sin_cos_deg(theta);
+            let mut ring = Vec::with_capacity(ns);
+            for si in 0..ns {
+                let az = 360.0 * si as f64 / ns as f64;
+                let (sa, ca) = dmath::sin_cos_deg(az);
+                let p = [center[0] + radii[0] * st * sa, center[1] + radii[1] * ct, center[2] + radii[2] * st * ca];
+                let tang = unit([radii[0] * ct * sa, -radii[1] * st, radii[2] * ct * ca]);
+                ring.push(self.push_vert(p, col, [si as f32 / ns as f32, li as f32 / nl as f32], tang, j, w));
+            }
+            rings.push(ring);
+        }
+        let bot = self.push_vert([center[0], center[1] - radii[1], center[2]], col, [0.5, 1.0], flow_axis, j, w);
+        for si in 0..ns {
+            let sn = (si + 1) % ns;
+            self.push_tri(top, rings[0][si], rings[0][sn]);
+        }
+        for li in 0..(rings.len() - 1) {
+            for si in 0..ns {
+                let sn = (si + 1) % ns;
+                let (a, b, c_i, d) = (rings[li][si], rings[li + 1][si], rings[li + 1][sn], rings[li][sn]);
+                self.push_tri(a, b, c_i);
+                self.push_tri(a, c_i, d);
+            }
+        }
+        let last = rings.last().expect("ellipsoid rings");
+        for si in 0..ns {
+            let sn = (si + 1) % ns;
+            self.push_tri(last[si], bot, last[sn]);
+        }
+    }
+
+    fn into_shape_and_attrs(self) -> (Shape, Vec<[f32; 2]>, Vec<[f32; 4]>, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+        let tags = vec![TAG_FACE; self.tris.len()];
+        let shape = Shape {
+            positions: self.positions,
+            colors: self.colors,
+            tris: self.tris,
+            tags,
+            bevel_tint: None,
+            owners: Vec::new(),
+        };
+        (shape, self.uvs, self.tangents, self.joints, self.weights)
+    }
+
+    fn to_mesh_data(&self, material: &str) -> MeshData {
+        let nv = self.positions.len();
+        let mut norm_acc = vec![[0.0f32; 3]; nv];
+        for &[ia, ib, ic] in &self.tris {
+            let fnrm = math3::tri_normal(self.positions[ia as usize], self.positions[ib as usize], self.positions[ic as usize]);
+            for &vi in &[ia, ib, ic] {
+                norm_acc[vi as usize] = math3::add(norm_acc[vi as usize], fnrm);
+            }
+        }
+        let normals: Vec<V3> = norm_acc
+            .into_iter()
+            .map(|n| {
+                let u = math3::normalize(n);
+                if math3::length(u) > 0.5 { canon(u) } else { [0.0, 1.0, 0.0] }
+            })
+            .collect();
+        let colors: Vec<[u8; 4]> = self.colors.iter().map(|&c| quantize(c)).collect();
+        let mut indices = Vec::with_capacity(self.tris.len() * 3);
+        for &[a, b, c] in &self.tris {
+            indices.push(a);
+            indices.push(b);
+            indices.push(c);
+        }
+        let parts = if indices.is_empty() {
+            Vec::new()
+        } else {
+            vec![Part { material: material.to_owned(), first_index: 0, index_count: indices.len() as u32 }]
+        };
+        MeshData {
+            positions: self.positions.clone(),
+            normals,
+            colors,
+            indices,
+            parts,
+            joints: self.joints.clone(),
+            weights: self.weights.clone(),
+            uvs: self.uvs.clone(),
+            tangents: self.tangents.clone(),
+        }
+    }
+}
+
+// =================================================================================================
+// Skinning helper
+
+fn bone_id(bone_names: &[String], name: &str, fallback: u8) -> u8 {
+    bone_names.iter().position(|n| n == name).map_or(fallback, |i| i as u8)
+}
+
+fn single_skin(b: u8) -> ([u8; 4], [u8; 4]) {
+    ([b, 0, 0, 0], [255, 0, 0, 0])
+}
+
+fn blend_skin(a: u8, b: u8, t_b: f64) -> ([u8; 4], [u8; 4]) {
+    if a == b {
+        return single_skin(a);
+    }
+    let wb = (t_b.clamp(0.0, 1.0) * 255.0) as u8;
+    let wa = 255u8.saturating_sub(wb);
+    if wb == 0 {
+        single_skin(a)
+    } else if wa == 0 {
+        single_skin(b)
+    } else if wa >= wb {
+        ([a, b, 0, 0], [wa, wb, 0, 0])
+    } else {
+        ([b, a, 0, 0], [wb, wa, 0, 0])
+    }
+}
+
+/// Finds the nearest secondary chain bone for a lock point `p` (blended smoothly from `host_b` at
+/// root toward `chain_b` along `frac` so root stays locked to scalp/neck while tips flow freely).
+fn skin_lock_with_chains(
+    pts: &[D3],
+    host_b: u8,
+    bone_names: &[String],
+    chain_bones: &[RigBone],
+) -> Vec<([u8; 4], [u8; 4])> {
+    let n = pts.len();
+    if chain_bones.is_empty() {
+        return vec![single_skin(host_b); n];
+    }
+    let mut out = Vec::with_capacity(n);
+    for (k, &p) in pts.iter().enumerate() {
+        let frac = k as f64 / n.saturating_sub(1).max(1) as f64;
+        if frac < 0.20 {
+            out.push(single_skin(host_b));
+            continue;
+        }
+        let mut best_name: Option<&str> = None;
+        let mut best_d2 = f64::INFINITY;
+        for cb in chain_bones {
+            let mid = lerp3(cb.head.map(f64::from), cb.tail.map(f64::from), 0.5);
+            let d = sub(p, mid);
+            let d2 = dot(d, d);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_name = Some(cb.name.as_str());
+            }
+        }
+        let cb_idx = best_name.map_or(host_b, |bn| bone_id(bone_names, bn, host_b));
+        let alpha = ((frac - 0.20) / 0.55).clamp(0.0, 1.0);
+        out.push(blend_skin(host_b, cb_idx, alpha));
+    }
+    out
+}
+
+// =================================================================================================
+// Per-style deterministic LOD0..3 generators
+
+fn jitter_color(base: [f32; 3], rng: &mut SplitMix) -> ([f32; 3], [f32; 3]) {
+    let dj = rng.range(-0.045, 0.045) as f32;
+    let c0 = [
+        (base[0] * (1.0 + dj)).clamp(0.0, 1.0),
+        (base[1] * (1.0 + dj)).clamp(0.0, 1.0),
+        (base[2] * (1.0 + dj)).clamp(0.0, 1.0),
+    ];
+    let c1 = [
+        (c0[0] * 1.07).clamp(0.0, 1.0),
+        (c0[1] * 1.06).clamp(0.0, 1.0),
+        (c0[2] * 1.04).clamp(0.0, 1.0),
+    ];
+    (c0, c1)
+}
+
+/// Pushes a lock point outside the human skull ellipsoid by at least `clearance` metres so locks
+/// drape cleanly over the cranium and never clip inside the head.
+fn clear_skull(p: D3, ha: &HumanAnchors, clearance: f64) -> D3 {
+    let c = ha.skull_center;
+    let rx = ha.skull_radii[0] + clearance;
+    let ry = ha.skull_radii[1] + clearance;
+    let rz = ha.skull_radii[2] + clearance;
+    let d = [(p[0] - c[0]) / rx, (p[1] - c[1]) / ry, (p[2] - c[2]) / rz];
+    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if r < 1.0 && r > 1e-6 {
+        let inv = 1.0 / r;
+        [c[0] + d[0] * inv * rx, c[1] + d[1] * inv * ry, c[2] + d[2] * inv * rz]
+    } else {
+        p
+    }
+}
+
+fn build_lod_level(
+    params: &HairParams,
+    anchors: &HairAnchorSet,
+    lod: usize,
+    bone_names: &[String],
+    chain_bones: &[RigBone],
+) -> Result<HairBuilder, PilusError> {
+    let mut b = HairBuilder::new();
+    let base_col = melanin_srgb(params.eumelanin, params.pheomelanin, params.dye_tint);
+    let mut rng = SplitMix::new(params.seed ^ ((params.style as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95)) ^ (lod as u64 * 0x1000_0000_01B3));
+    let budget = params.style.lod_budget(lod);
+
+    if params.style.is_creature() {
+        match anchors {
+            HairAnchorSet::Creature(ca) => {
+                build_creature_fur(&mut b, params, ca, lod, budget, base_col, bone_names, chain_bones, &mut rng);
+            }
+            HairAnchorSet::Human(ha) => {
+                let ca = match HairAnchorSet::from_bounds(ha.skull_center, ha.skull_radii[0], true) {
+                    HairAnchorSet::Creature(c) => c,
+                    HairAnchorSet::Human(_) => unreachable!(),
+                };
+                build_creature_fur(&mut b, params, &ca, lod, budget, base_col, bone_names, chain_bones, &mut rng);
+            }
+        }
+    } else {
+        let fallback_ha;
+        let ha: &HumanAnchors = match anchors {
+            HairAnchorSet::Human(h) => h,
+            HairAnchorSet::Creature(ca) => {
+                fallback_ha = match HairAnchorSet::from_bounds(ca.neck_top, ca.neck_rx.max(0.08), false) {
+                    HairAnchorSet::Human(h) => h,
+                    HairAnchorSet::Creature(_) => unreachable!(),
+                };
+                &fallback_ha
+            }
+        };
+        if params.style.is_scalp() {
+            build_human_scalp(&mut b, params, ha, lod, budget, base_col, bone_names, chain_bones, &mut rng);
+        } else if params.style == HairStyle::Brows {
+            build_human_brows(&mut b, params, ha, lod, budget, base_col, bone_names, &mut rng);
+        } else if params.style == HairStyle::Lashes {
+            build_human_lashes(&mut b, params, ha, lod, budget, base_col, bone_names, &mut rng);
+        } else {
+            build_human_facial(&mut b, params, ha, lod, budget, base_col, bone_names, &mut rng);
+        }
+    }
+
+    if b.tri_count() == 0 {
+        return Err(PilusError::MissingAnchor { why: format!("style '{}' generated 0 triangles", params.style.as_str()) });
+    }
+    Ok(b)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_human_scalp(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ha: &HumanAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    bone_names: &[String],
+    chain_bones: &[RigBone],
+    rng: &mut SplitMix,
+) {
+    let head_b = bone_id(bone_names, "head", 1);
+    let (hj, hw) = single_skin(head_b);
+    let s = ha.face_scale;
+    let vol = params.volume.clamp(0.4, 1.8);
+    let morph_w: f64 = match params.morph {
+        HairMorph::Anime => 1.48,
+        HairMorph::Stylised => 1.28,
+        HairMorph::Realistic => 1.0,
+    };
+
+    // LOD3: compact watertight sculpted helmet/silhouette volume (<= 220 tris).
+    if lod >= 3 {
+        let cap_vol = match params.style {
+            HairStyle::CurlyAfro => (1.18 + 0.35 * (params.length_m / 0.12).min(1.5)) * vol,
+            HairStyle::ShortCrop => 1.03,
+            _ => 1.05 + 0.04 * vol,
+        };
+        let drop = match params.style {
+            HairStyle::LongLayered | HairStyle::ShoulderLayered | HairStyle::Bob | HairStyle::AnimeLayered => 0.75,
+            HairStyle::ShortCrop | HairStyle::Ponytail | HairStyle::Bun => 0.10,
+            _ => 0.35,
+        };
+        if params.style == HairStyle::CurlyAfro {
+            let r = [ha.skull_radii[0] * cap_vol, ha.skull_radii[1] * cap_vol, ha.skull_radii[2] * cap_vol];
+            let c = [ha.skull_center[0], ha.skull_center[1] + 0.025 * s, ha.skull_center[2] - 0.015 * s];
+            b.push_closed_ellipsoid(c, r, 6, 12, [base_col[0], base_col[1], base_col[2], 1.0], [0.0, 1.0, 0.0], hj, hw);
+            return;
+        }
+        // Closed scalp dome shell: 3 rings × 10 segs = 120 tris (leaving room for bun/ponytail!).
+        b.push_closed_scalp_cap(ha, 0.0035 * s, 0.004 * s, 3, 10, base_col, hj, hw, cap_vol, drop);
+        if params.style == HairStyle::Bun {
+            let bun_r = (0.044 * s * vol).clamp(0.025, 0.09);
+            let bun_c = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.45, ha.skull_center[2] - ha.skull_radii[2] - bun_r * 0.55];
+            b.push_closed_ellipsoid(bun_c, [bun_r * 1.1, bun_r * 0.95, bun_r], 4, 8, [base_col[0], base_col[1], base_col[2], 1.0], [0.0, -1.0, 0.0], hj, hw);
+        } else if params.style == HairStyle::Ponytail {
+            let tie = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.18, ha.skull_center[2] - ha.skull_radii[2] - 0.012 * s];
+            let len = params.length_m.clamp(0.10, 0.70);
+            let pts = [
+                tie,
+                [0.0, tie[1] - len * 0.28, tie[2] - 0.048 * s],
+                [0.0, tie[1] - len * 0.65, tie[2] - 0.062 * s],
+                [0.0, tie[1] - len, tie[2] - 0.052 * s],
+            ];
+            let nrms = [[0.0, 0.4, -0.9], [0.0, 0.1, -1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0]];
+            let sk = skin_lock_with_chains(&pts, head_b, bone_names, chain_bones);
+            b.push_closed_lock(&pts, &nrms, 0.036 * s * vol, 0.028 * s * vol, base_col, base_col, &sk);
+        }
+        return;
+    }
+
+    // LOD0..LOD2: watertight scalp base cap (+2.5..4 mm clearance) + layered guide ribbons.
+    let (cap_rings, cap_segs) = match lod {
+        0 => (4, 16), // 256 tris
+        1 => (3, 12), // 144 tris
+        _ => (2, 10), // 80 tris
+    };
+    let cap_clear = 0.0030 * s;
+    b.push_closed_scalp_cap(ha, cap_clear, 0.0022 * s, cap_rings, cap_segs, base_col, hj, hw, 1.0, 0.05);
+
+    let (base_locks, n_seg, lod_w_mult) = match (params.style, lod) {
+        (HairStyle::CurlyAfro, 0) => (48usize, 4usize, 1.0),
+        (HairStyle::CurlyAfro, 1) => (26, 3, 1.35),
+        (HairStyle::CurlyAfro, _) => (12, 2, 1.75),
+        (HairStyle::Bun, 0) => (24, 4, 1.0),
+        (HairStyle::Bun, 1) => (14, 3, 1.3),
+        (HairStyle::Bun, _) => (6, 2, 1.6),
+        (HairStyle::Ponytail, 0) => (36, 5, 1.0),
+        (HairStyle::Ponytail, 1) => (20, 4, 1.35),
+        (HairStyle::Ponytail, _) => (10, 3, 1.75),
+        (HairStyle::AnimeLayered, 0) => (38, 5, 1.0),
+        (HairStyle::AnimeLayered, 1) => (22, 4, 1.35),
+        (HairStyle::AnimeLayered, _) => (10, 3, 1.75),
+        (_, 0) => (54, 5, 1.0),
+        (_, 1) => (28, 4, 1.35),
+        (_, _) => (13, 3, 1.75),
+    };
+
+    // Bun adds an explicit closed sculptural chignon core behind the crown.
+    if params.style == HairStyle::Bun {
+        let bun_r = (0.042 * s * vol * (0.75 + 0.25 * (params.length_m / 0.14).clamp(0.5, 2.0))).clamp(0.022, 0.095);
+        let bun_c = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.42, ha.skull_center[2] - ha.skull_radii[2] - bun_r * 0.55];
+        let (nl, ns) = match lod {
+            0 => (6, 12),
+            1 => (5, 10),
+            _ => (4, 8),
+        };
+        b.push_closed_ellipsoid(bun_c, [bun_r * 1.12, bun_r * 0.94, bun_r], nl, ns, [base_col[0], base_col[1], base_col[2], 1.0], [0.0, -1.0, 0.0], hj, hw);
+    }
+
+    let tris_per_lock = 8 * n_seg - 2;
+    let avail = budget.saturating_sub(b.tri_count());
+    let max_locks = avail / tris_per_lock.max(1);
+    let mut n_locks = ((base_locks as f64) * params.density.clamp(0.4, 1.6) / morph_w.sqrt()) as usize;
+    n_locks = n_locks.clamp(4, max_locks.max(1));
+    if max_locks == 0 {
+        return;
+    }
+
+    let curl_amp = params.curl_class.curl_strength() * 0.016 * s * vol;
+    let curl_freq = (params.length_m / params.curl_class.curve_diameter_m().max(0.008)).clamp(0.5, 5.0);
+    let whorl_sgn = params.whorl.sign();
+    let part_x = match params.part {
+        HairPart::Center => 0.0,
+        HairPart::Left => 0.026 * s,
+        HairPart::Right => -0.026 * s,
+        HairPart::None => 0.0,
+    };
+
+    // Ponytail: gather crown locks to tie point + emit flowing ponytail cluster locks.
+    if params.style == HairStyle::Ponytail {
+        let tie = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.22, ha.skull_center[2] - ha.skull_radii[2] - 0.014 * s];
+        let n_crown = (n_locks * 2 / 5).max(3).min(n_locks.saturating_sub(2));
+        let n_tail = n_locks.saturating_sub(n_crown);
+        for i in 0..n_crown {
+            let az = 360.0 * (i as f64 + rng.range(-0.2, 0.2)) / n_crown as f64;
+            let (sa, ca) = dmath::sin_cos_deg(az);
+            let th = 52.0 + 18.0 * (0.5 * (1.0 - ca));
+            let (st, ct) = dmath::sin_cos_deg(th);
+            let p0 = [
+                ha.skull_center[0] + (ha.skull_radii[0] + 0.004 * s) * st * sa,
+                ha.skull_center[1] + (ha.skull_radii[1] + 0.004 * s) * ct,
+                ha.skull_center[2] + (ha.skull_radii[2] + 0.004 * s) * st * ca,
+            ];
+            let mut pts = Vec::with_capacity(n_seg + 1);
+            let mut nrms = Vec::with_capacity(n_seg + 1);
+            for k in 0..=n_seg {
+                let t = k as f64 / n_seg as f64;
+                let raw = lerp3(p0, tie, t);
+                let p = clear_skull(raw, ha, 0.0045 * s + 0.004 * s * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)));
+                pts.push(p);
+                nrms.push(unit(sub(p, ha.skull_center)));
+            }
+            let (c0, c1) = jitter_color(base_col, rng);
+            let sk = vec![single_skin(head_b); n_seg + 1];
+            b.push_closed_lock(&pts, &nrms, 0.017 * s * morph_w * lod_w_mult, 0.0045 * s * vol, c0, c1, &sk);
+        }
+        let len = params.length_m.clamp(0.08, 0.90);
+        for i in 0..n_tail {
+            let ang = 360.0 * (i as f64 + 0.35 * rng.next_f64()) / n_tail.max(1) as f64;
+            let (sa, ca) = dmath::sin_cos_deg(ang);
+            let ring_r = (0.008 + 0.014 * rng.next_f64()) * s * vol;
+            let lock_len = len * rng.range(0.84, 1.06);
+            let phase = rng.range(0.0, 360.0);
+            let mut pts = Vec::with_capacity(n_seg + 1);
+            let mut nrms = Vec::with_capacity(n_seg + 1);
+            for k in 0..=n_seg {
+                let t = k as f64 / n_seg as f64;
+                let flare = ring_r * (0.45 + 1.15 * dmath::sin_cos_deg(t * 140.0).0);
+                let (sc, cc) = dmath::sin_cos_deg(phase + t * curl_freq * 360.0);
+                let arch_z = -0.055 * s * dmath::sin_cos_deg(t * 115.0).0;
+                let px = tie[0] + flare * sa + curl_amp * t * sc;
+                let py = tie[1] - lock_len * t + 0.018 * s * (1.0 - t) * t;
+                let pz = tie[2] + arch_z + flare * ca * 0.75 + curl_amp * t * cc * 0.6;
+                pts.push([px, py, pz]);
+                nrms.push(unit([sa, 0.15, ca - 0.5]));
+            }
+            let (c0, c1) = jitter_color(base_col, rng);
+            let sk = skin_lock_with_chains(&pts, head_b, bone_names, chain_bones);
+            b.push_closed_lock(&pts, &nrms, 0.014 * s * morph_w * lod_w_mult * vol, 0.006 * s * vol, c0, c1, &sk);
+        }
+        return;
+    }
+
+    // General scalp lock placement using golden-angle spherical phyllotaxis around the scalp dome.
+    for i in 0..n_locks {
+        let u_idx = (i as f64 + 0.5) / n_locks as f64;
+        let az = (i as f64 * 137.507_764 * whorl_sgn + rng.range(-7.0, 7.0)) % 360.0;
+        let (sa, ca) = dmath::sin_cos_deg(az);
+        let t_back = 0.5 * (1.0 - ca);
+        let th_max = 58.0 + 42.0 * t_back;
+        let th = 14.0 + (th_max - 14.0) * u_idx.sqrt();
+        let (st, ct) = dmath::sin_cos_deg(th);
+
+        let r_clear = 0.0038 * s + 0.005 * s * (1.0 - u_idx) * vol;
+        let p0 = [
+            ha.skull_center[0] + (ha.skull_radii[0] + r_clear) * st * sa,
+            ha.skull_center[1] + (ha.skull_radii[1] + r_clear) * ct,
+            ha.skull_center[2] + (ha.skull_radii[2] + r_clear) * st * ca,
+        ];
+        let n0 = unit(sub(p0, ha.skull_center));
+
+        let is_fringe = ca > 0.45 && th > 28.0;
+        let lock_len = match params.style {
+            HairStyle::ShortCrop => params.length_m * rng.range(0.75, 1.15) * if is_fringe { 0.85 } else { 1.0 },
+            HairStyle::Bob => params.length_m * rng.range(0.88, 1.08) * if is_fringe { 0.58 } else { 1.0 },
+            HairStyle::CurlyAfro => params.length_m * rng.range(0.82, 1.18),
+            HairStyle::Bun => (0.11 * s) * rng.range(0.85, 1.10),
+            HairStyle::AnimeLayered => {
+                if is_fringe {
+                    (params.length_m * 0.44).clamp(0.06, 0.13) * rng.range(0.82, 1.15)
+                } else if ca.abs() <= 0.45 {
+                    params.length_m * 0.78 * rng.range(0.88, 1.10)
+                } else {
+                    params.length_m * rng.range(0.92, 1.12)
+                }
+            }
+            _ => {
+                if is_fringe && params.part == HairPart::None {
+                    params.length_m * 0.48 * rng.range(0.85, 1.12)
+                } else {
+                    params.length_m * rng.range(0.84, 1.12)
+                }
+            }
+        };
+
+        // Parting push keeps front/top locks parted cleanly away from `part_x`.
+        let part_dir = if params.part == HairPart::None {
+            0.0
+        } else if p0[0] >= part_x {
+            1.0
+        } else {
+            -1.0
+        };
+
+        let mut pts = Vec::with_capacity(n_seg + 1);
+        let mut nrms = Vec::with_capacity(n_seg + 1);
+        let phase = rng.range(0.0, 360.0);
+
+        if params.style == HairStyle::CurlyAfro {
+            // Radial volumetric afro lock growing outward from skull normal with tight Loussouarn V–VIII coil!
+            let tang_u = perp(n0);
+            let tang_v = unit(cross(n0, tang_u));
+            for k in 0..=n_seg {
+                let t = k as f64 / n_seg as f64;
+                let (sc, cc) = dmath::sin_cos_deg(phase + t * curl_freq * 360.0);
+                let amp = (0.012 + 0.010 * params.curl_class.curl_strength()) * s * vol * t;
+                let mut p = add(p0, scale(n0, lock_len * t));
+                p = add(p, add(scale(tang_u, amp * sc), scale(tang_v, amp * cc)));
+                p[1] -= 0.012 * s * t * t;
+                pts.push(p);
+                nrms.push(n0);
+            }
+        } else if params.style == HairStyle::Bun {
+            // Sweep cleanly back around the cranium into the rear bun tie point.
+            let tie = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.42, ha.skull_center[2] - ha.skull_radii[2] - 0.012 * s];
+            for k in 0..=n_seg {
+                let t = k as f64 / n_seg as f64;
+                let p = clear_skull(lerp3(p0, tie, t), ha, 0.0045 * s + 0.004 * s * vol * (1.0 - t));
+                pts.push(p);
+                nrms.push(unit(sub(p, ha.skull_center)));
+            }
+        } else {
+            // Gravity-draped flowing lock from scalp root, respecting whorl swirl, parting line,
+            // skull/ear/shoulder collision clearance, and Loussouarn curl helices.
+            let swirl_dir = unit(cross([0.0, 1.0, 0.0], n0));
+            let mut cur = p0;
+            pts.push(cur);
+            nrms.push(n0);
+            let ds = lock_len / n_seg as f64;
+            for k in 1..=n_seg {
+                let t = k as f64 / n_seg as f64;
+                let out_push = (1.0 - t) * (1.0 - t) * 0.42 * vol;
+                let part_push = if params.part != HairPart::None && ca > -0.15 {
+                    part_dir * (1.0 - t) * 0.48
+                } else {
+                    0.0
+                };
+                let swirl_push = whorl_sgn * (1.0 - t) * 0.16;
+                let mut step_dir = unit([
+                    n0[0] * out_push + part_push + swirl_dir[0] * swirl_push,
+                    -0.88 - 0.18 * t + n0[1] * out_push * 0.65,
+                    n0[2] * out_push - 0.08 * t + swirl_dir[2] * swirl_push,
+                ]);
+                // Keep long locks gently clear of the face in front (part around cheeks).
+                if cur[2] > ha.skull_center[2] + ha.skull_radii[2] * 0.45 && cur[1] < ha.brow_peak_l[1] && !is_fringe {
+                    step_dir[0] += if cur[0] >= 0.0 { 0.45 } else { -0.45 };
+                    step_dir[2] -= 0.22;
+                    step_dir = unit(step_dir);
+                }
+                let (sc, cc) = dmath::sin_cos_deg(phase + t * curl_freq * 360.0);
+                let mut nxt = add(cur, scale(step_dir, ds));
+                nxt[0] += curl_amp * t * sc;
+                nxt[2] += curl_amp * t * cc * 0.7;
+                // Keep clear of cranium dome.
+                nxt = clear_skull(nxt, ha, 0.004 * s + 0.005 * s * vol * (1.0 - 0.5 * t));
+                // Gentle shoulder drape deflection for long hair.
+                if nxt[1] < ha.shoulder_y {
+                    let over = ha.shoulder_y - nxt[1];
+                    nxt[2] -= over * 0.18;
+                    nxt[0] += nxt[0].signum() * over * 0.08;
+                }
+                cur = nxt;
+                pts.push(cur);
+                nrms.push(unit([cur[0] - ha.skull_center[0], 0.12, cur[2] - ha.skull_center[2]]));
+            }
+        }
+
+        let (c0, c1) = jitter_color(base_col, rng);
+        let sk = skin_lock_with_chains(&pts, head_b, bone_names, chain_bones);
+        let base_w = match params.style {
+            HairStyle::CurlyAfro => 0.024 * s * vol * lod_w_mult,
+            HairStyle::ShortCrop => 0.014 * s * morph_w * lod_w_mult,
+            HairStyle::AnimeLayered => 0.022 * s * morph_w * lod_w_mult,
+            _ => 0.017 * s * morph_w * lod_w_mult * (0.85 + 0.15 * vol),
+        };
+        let base_th = match params.style {
+            HairStyle::CurlyAfro => 0.014 * s * vol,
+            HairStyle::AnimeLayered => 0.0075 * s * vol,
+            _ => 0.0055 * s * vol,
+        };
+        b.push_closed_lock(&pts, &nrms, base_w, base_th, c0, c1, &sk);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_human_brows(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ha: &HumanAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    bone_names: &[String],
+    rng: &mut SplitMix,
+) {
+    // Rajput (2021) eyebrow flow: medial hairs sweep up/out, body hairs arch laterally, tail tapers down/out.
+    let head_b = bone_id(bone_names, "head", 1);
+    let brow_l_b = bone_id(bone_names, "brow_out_l", head_b);
+    let brow_r_b = bone_id(bone_names, "brow_out_r", head_b);
+    let s = ha.face_scale;
+    let vol = params.volume.clamp(0.5, 1.8);
+
+    let (per_side, n_seg, w_mult) = match lod {
+        0 => (7usize, 3usize, 1.0),
+        1 => (5, 2, 1.3),
+        2 => (3, 2, 1.7),
+        _ => (1, 2, 2.6),
+    };
+    let max_per_side = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+    let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per_side);
+
+    for side in [1.0f64, -1.0f64] {
+        let b_idx = if side > 0.0 { brow_l_b } else { brow_r_b };
+        let sk = vec![single_skin(b_idx); n_seg + 1];
+        let p_in = [ha.brow_in_l[0] * side, ha.brow_in_l[1], ha.brow_in_l[2] + 0.0020 * s];
+        let p_pk = [ha.brow_peak_l[0] * side, ha.brow_peak_l[1], ha.brow_peak_l[2] + 0.0022 * s];
+        let p_out = [ha.brow_out_l[0] * side, ha.brow_out_l[1], ha.brow_out_l[2] + 0.0018 * s];
+
+        let eval_brow = |t: f64| -> D3 {
+            // Quadratic Bezier through inner -> peak -> outer brow landmarks.
+            let u = 1.0 - t;
+            let ctrl = [p_pk[0], 2.0 * p_pk[1] - 0.5 * (p_in[1] + p_out[1]), 2.0 * p_pk[2] - 0.5 * (p_in[2] + p_out[2])];
+            [
+                u * u * p_in[0] + 2.0 * u * t * ctrl[0] + t * t * p_out[0],
+                u * u * p_in[1] + 2.0 * u * t * ctrl[1] + t * t * p_out[1],
+                u * u * p_in[2] + 2.0 * u * t * ctrl[2] + t * t * p_out[2],
+            ]
+        };
+
+        if count == 1 {
+            let mut pts = Vec::with_capacity(n_seg + 1);
+            let mut nrms = Vec::with_capacity(n_seg + 1);
+            for k in 0..=n_seg {
+                pts.push(eval_brow(k as f64 / n_seg as f64));
+                nrms.push([side * 0.2, 0.1, 0.96]);
+            }
+            b.push_closed_lock(&pts, &nrms, 0.0045 * s * vol, 0.0022 * s * vol, base_col, base_col, &sk);
+            continue;
+        }
+
+        let seg_len = params.length_m.clamp(0.006, 0.022) * s;
+        for i in 0..count {
+            let t0 = (i as f64) / (count as f64) * 0.82;
+            let t1 = (t0 + 0.28).min(1.0);
+            let mut pts = Vec::with_capacity(n_seg + 1);
+            let mut nrms = Vec::with_capacity(n_seg + 1);
+            let medial_lift = (1.0 - t0) * 0.0025 * s;
+            for k in 0..=n_seg {
+                let f = k as f64 / n_seg as f64;
+                let mut p = eval_brow(t0 + (t1 - t0) * f);
+                p[1] += medial_lift * f;
+                p[2] += 0.0012 * s * (1.0 - 0.4 * f);
+                if k == n_seg {
+                    let prev = pts[k - 1];
+                    let d = sub(p, prev);
+                    if norm(d) < seg_len * 0.35 {
+                        p = add(prev, scale(unit(d), seg_len * 0.35));
+                    }
+                }
+                pts.push(p);
+                nrms.push(unit([side * 0.25, 0.15, 0.95]));
+            }
+            let (c0, c1) = jitter_color(base_col, rng);
+            let taper = 1.0 - 0.45 * t0;
+            b.push_closed_lock(&pts, &nrms, 0.0034 * s * vol * w_mult * taper, 0.0018 * s * vol * taper, c0, c1, &sk);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_human_lashes(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ha: &HumanAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    bone_names: &[String],
+    rng: &mut SplitMix,
+) {
+    let head_b = bone_id(bone_names, "head", 1);
+    let lid_l_b = bone_id(bone_names, "eyelid_l", head_b);
+    let lid_r_b = bone_id(bone_names, "eyelid_r", head_b);
+    let s = ha.face_scale;
+    let len = params.length_m.clamp(0.004, 0.018) * s;
+
+    let (per_side, n_seg, w_mult) = match lod {
+        0 => (8usize, 2usize, 1.0),
+        1 => (5, 2, 1.4),
+        2 => (3, 2, 1.9),
+        _ => (1, 2, 3.0),
+    };
+    let max_per_side = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+    let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per_side);
+
+    for side in [1.0f64, -1.0f64] {
+        let b_idx = if side > 0.0 { lid_l_b } else { lid_r_b };
+        let sk = vec![single_skin(b_idx); n_seg + 1];
+        let p_in = [ha.eye_in_l[0] * side, ha.eye_in_l[1], ha.eye_in_l[2] + 0.0012 * s];
+        let p_up = [ha.eye_upper_l[0] * side, ha.eye_upper_l[1], ha.eye_upper_l[2] + 0.0018 * s];
+        let p_out = [ha.eye_out_l[0] * side, ha.eye_out_l[1], ha.eye_out_l[2] + 0.0012 * s];
+
+        let eval_lid = |t: f64| -> D3 {
+            let u = 1.0 - t;
+            let ctrl = [p_up[0], 2.0 * p_up[1] - 0.5 * (p_in[1] + p_out[1]), 2.0 * p_up[2] - 0.5 * (p_in[2] + p_out[2])];
+            [
+                u * u * p_in[0] + 2.0 * u * t * ctrl[0] + t * t * p_out[0],
+                u * u * p_in[1] + 2.0 * u * t * ctrl[1] + t * t * p_out[1],
+                u * u * p_in[2] + 2.0 * u * t * ctrl[2] + t * t * p_out[2],
+            ]
+        };
+
+        if count == 1 {
+            // LOD3 lash line strip along upper lid margin.
+            let pts = [eval_lid(0.1), eval_lid(0.5), eval_lid(0.9)];
+            let nrms = [[0.0, 0.2, 0.98]; 3];
+            b.push_closed_lock(&pts, &nrms, 0.0022 * s, 0.0014 * s, base_col, base_col, &sk);
+            continue;
+        }
+
+        for i in 0..count {
+            let t = 0.12 + 0.80 * (i as f64 / (count - 1).max(1) as f64);
+            let root = eval_lid(t);
+            let l_i = len * (0.68 + 0.45 * t); // Lateral lashes naturally longer (B6 §4).
+            let lat = side * (0.18 + 0.35 * t);
+            let p1 = [root[0] + lat * l_i * 0.45, root[1] + l_i * 0.15, root[2] + l_i * 0.52];
+            let p2 = [root[0] + lat * l_i * 0.85, root[1] + l_i * 0.58, root[2] + l_i * 0.82];
+            let (c0, c1) = jitter_color(base_col, rng);
+            b.push_closed_lock(&[root, p1, p2], &[[0.0, 0.8, 0.6]; 3], 0.0014 * s * w_mult, 0.0008 * s, c0, c1, &sk);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_human_facial(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ha: &HumanAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    bone_names: &[String],
+    rng: &mut SplitMix,
+) {
+    let head_b = bone_id(bone_names, "head", 1);
+    let jaw_b = bone_id(bone_names, "jaw", head_b);
+    let mouth_l_b = bone_id(bone_names, "mouth_l", head_b);
+    let mouth_r_b = bone_id(bone_names, "mouth_r", head_b);
+    let s = ha.face_scale;
+    let vol = params.volume.clamp(0.5, 1.8);
+
+    if params.style == HairStyle::Mustache {
+        let (per_side, n_seg, w_mult) = match lod {
+            0 => (8usize, 3usize, 1.0),
+            1 => (5, 2, 1.35),
+            2 => (3, 2, 1.75),
+            _ => (1, 2, 2.6),
+        };
+        let max_per = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+        let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per);
+        let len = params.length_m.clamp(0.010, 0.065) * s;
+        for side in [1.0f64, -1.0f64] {
+            let mb = if side > 0.0 { mouth_l_b } else { mouth_r_b };
+            for i in 0..count {
+                let t = (i as f64 + 0.35) / count as f64;
+                let root = [
+                    side * (0.003 * s + t * ha.mouth_corner_l[0] * 0.92),
+                    ha.subnasale[1] - 0.006 * s - t * 0.006 * s,
+                    ha.upper_lip[2] + 0.0028 * s - t * 0.010 * s,
+                ];
+                let dir = unit([side * (0.55 + 0.45 * t), -0.68, -0.18 * t]);
+                let mut pts = Vec::with_capacity(n_seg + 1);
+                let mut nrms = Vec::with_capacity(n_seg + 1);
+                let mut sk = Vec::with_capacity(n_seg + 1);
+                for k in 0..=n_seg {
+                    let f = k as f64 / n_seg as f64;
+                    pts.push(add(root, scale(dir, len * (0.55 + 0.45 * t) * f)));
+                    nrms.push(unit([side * 0.3, 0.15, 0.94]));
+                    sk.push(blend_skin(head_b, mb, 0.35 + 0.45 * t));
+                }
+                let (c0, c1) = jitter_color(base_col, rng);
+                b.push_closed_lock(&pts, &nrms, 0.0042 * s * vol * w_mult, 0.0022 * s * vol, c0, c1, &sk);
+            }
+        }
+        return;
+    }
+
+    // Stubble / ShortBeard / FullBeard: jawline & chin locks anchored from gonion -> chin -> menton.
+    let (base_count, n_seg, w_mult) = match (params.style, lod) {
+        (HairStyle::FullBeard, 0) => (38usize, 4usize, 1.0),
+        (HairStyle::FullBeard, 1) => (22, 3, 1.35),
+        (HairStyle::FullBeard, 2) => (10, 2, 1.85),
+        (HairStyle::FullBeard, _) => (5, 2, 2.5),
+        (_, 0) => (28, 3, 1.0),
+        (_, 1) => (16, 2, 1.35),
+        (_, 2) => (8, 2, 1.85),
+        (_, _) => (4, 2, 2.4),
+    };
+    let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+    let count = ((base_count as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+    let len = params.length_m.clamp(0.005, 0.22) * s;
+    let curl_amp = params.curl_class.curl_strength() * 0.008 * s * vol;
+
+    for i in 0..count {
+        // u_jaw in [-1.0 (right gonion) .. 0.0 (chin center) .. +1.0 (left gonion)].
+        let u_jaw = -1.0 + 2.0 * (i as f64 + 0.5) / count as f64;
+        let abs_u = u_jaw.abs();
+        let side = if u_jaw >= 0.0 { 1.0 } else { -1.0 };
+        let tier = if i % 2 == 0 { 0.0 } else { 1.0 }; // Two overlapping tiers: upper cheek/chin + lower jawline.
+
+        let x = u_jaw * ha.gonion_l[0] * (0.94 - 0.14 * tier);
+        let y = ha.menton[1] + (ha.gonion_l[1] - ha.menton[1]) * abs_u * 0.92 + (1.0 - tier) * 0.018 * s * (1.0 - 0.4 * abs_u);
+        let z = ha.pogonion[2] * (1.0 - abs_u * abs_u) + ha.gonion_l[2] * (abs_u * abs_u) + 0.0032 * s * (1.0 - 0.3 * abs_u);
+        let root = [x, y, z];
+
+        let lock_len = len * (1.05 - 0.48 * abs_u) * rng.range(0.84, 1.14);
+        let out_n = unit([side * abs_u * 0.85, -0.22, (1.0 - abs_u * 0.75).max(0.15)]);
+        let phase = rng.range(0.0, 360.0);
+        let mut pts = Vec::with_capacity(n_seg + 1);
+        let mut nrms = Vec::with_capacity(n_seg + 1);
+        let mut sk = Vec::with_capacity(n_seg + 1);
+        let jaw_w = (1.0 - 0.45 * abs_u * (1.0 - tier)).clamp(0.45, 1.0);
+        for k in 0..=n_seg {
+            let f = k as f64 / n_seg as f64;
+            let (sc, cc) = dmath::sin_cos_deg(phase + f * 320.0);
+            let p = [
+                root[0] + out_n[0] * lock_len * 0.20 * f + curl_amp * f * sc,
+                root[1] - lock_len * f,
+                root[2] + out_n[2] * lock_len * 0.24 * f + curl_amp * f * cc * 0.5,
+            ];
+            pts.push(p);
+            nrms.push(out_n);
+            sk.push(blend_skin(head_b, jaw_b, jaw_w));
+        }
+        let (c0, c1) = jitter_color(base_col, rng);
+        let bw = match params.style {
+            HairStyle::Stubble => 0.0085 * s * w_mult,
+            HairStyle::ShortBeard => 0.0105 * s * vol * w_mult,
+            _ => 0.014 * s * vol * w_mult,
+        };
+        let bt = match params.style {
+            HairStyle::Stubble => 0.0025 * s,
+            HairStyle::ShortBeard => 0.0045 * s * vol,
+            _ => 0.0075 * s * vol,
+        };
+        b.push_closed_lock(&pts, &nrms, bw, bt, c0, c1, &sk);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_creature_fur(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ca: &CreatureAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    bone_names: &[String],
+    chain_bones: &[RigBone],
+    rng: &mut SplitMix,
+) {
+    let chest_b = bone_id(bone_names, "chest", 1);
+    let neck_b = bone_id(bone_names, "neck", chest_b);
+    let head_b = bone_id(bone_names, "head", neck_b);
+    let jaw_b = bone_id(bone_names, "jaw", head_b);
+    let tail_b = bone_id(bone_names, "tail_tip", bone_id(bone_names, "tail_base", chest_b));
+    let vol = params.volume.clamp(0.4, 1.8);
+    let s = ca.scale_m.max(0.20);
+
+    match params.style {
+        HairStyle::LionMane => {
+            // Multi-tier sculpted collar ruff around neck & occiput + hanging chest bib.
+            // Keeps dorsal midline locks strictly forward of `ca.withers_guard_z` so the withers
+            // shoulder height gauge reads the true anatomical withers ridge cleanly.
+            let (n_locks_base, n_seg, w_mult) = match lod {
+                0 => (46usize, 4usize, 1.0),
+                1 => (26, 3, 1.38),
+                2 => (14, 3, 1.78),
+                _ => (7, 2, 2.35),
+            };
+            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(4, max_locks);
+            let len = params.length_m.clamp(0.06, s * 0.42);
+            let neck_axis = unit(sub(ca.neck_top, ca.neck_base));
+            let tiers = if lod >= 3 { 1usize } else { 3usize };
+
+            for i in 0..count {
+                let tier = i % tiers;
+                let t_neck = if tiers == 1 { 0.55 } else { 0.24 + 0.34 * tier as f64 }; // 0.24 shoulder -> 0.92 occiput
+                let in_tier = i / tiers;
+                let tier_n = (count + tiers - 1) / tiers;
+                let az = 360.0 * (in_tier as f64 + 0.5 * (tier as f64) + rng.range(-0.18, 0.18)) / tier_n.max(1) as f64;
+                let (sa, ca_a) = dmath::sin_cos_deg(az); // sa: +X/-X lateral, ca_a: +1 dorsal / -1 ventral
+
+                let c_ring = lerp3(ca.neck_base, ca.neck_top, t_neck);
+                let rx_t = ca.neck_rx * (1.06 - 0.14 * t_neck);
+                let ry_t = ca.neck_ry * (1.04 - 0.12 * t_neck);
+                let out_n = unit([sa * 1.0, ca_a * 0.92, -0.22]);
+                let mut root = [
+                    c_ring[0] + sa * rx_t * 0.96,
+                    c_ring[1] + ca_a * ry_t * 0.96,
+                    c_ring[2] + (if ca_a > 0.3 { 0.025 * s } else { 0.0 }),
+                ];
+                // Keep midline dorsal locks strictly cranial to the withers probe plane.
+                if root[0].abs() < 0.025 * s && ca_a > 0.2 && root[2] < ca.withers_guard_z + 0.015 * s {
+                    root[2] = ca.withers_guard_z + 0.015 * s;
+                }
+
+                // Ventral chest bib & lateral cheek-collar locks are fuller and longer; dorsal crown sweeps back.
+                let bib_boost = if ca_a < -0.25 { 1.24 } else if ca_a > 0.45 { 0.78 } else { 1.04 };
+                let sweep = unit([
+                    sa * (0.48 + 0.22 * vol),
+                    -0.38 + ca_a * 0.44 - (if ca_a < -0.2 { 0.36 } else { 0.0 }),
+                    -0.84 - 0.12 * neck_axis[2],
+                ]);
+                let mut lock_len = len * bib_boost * (0.82 + 0.25 * (1.0 - t_neck)) * rng.range(0.86, 1.14);
+                // Keep dorsal midline tips cleanly cranial to the withers probe without collapsing segments.
+                if root[0].abs() < 0.032 * s && ca_a > 0.22 && sweep[2] < -1e-4 {
+                    let max_back = ((root[2] - ca.withers_guard_z) / (-sweep[2])).max(0.04 * s);
+                    lock_len = lock_len.min(max_back);
+                }
+                let mut pts = Vec::with_capacity(n_seg + 1);
+                let mut nrms = Vec::with_capacity(n_seg + 1);
+                for k in 0..=n_seg {
+                    let f = k as f64 / n_seg as f64;
+                    let arch = 0.032 * s * vol * dmath::sin_cos_deg(f * 160.0).0;
+                    let p = add(root, add(scale(sweep, lock_len * f), scale(out_n, arch)));
+                    pts.push(p);
+                    nrms.push(out_n);
+                }
+                let host = if t_neck > 0.72 { head_b } else if t_neck < 0.35 { chest_b } else { neck_b };
+                let sk = skin_lock_with_chains(&pts, host, bone_names, chain_bones);
+                let (c0, c1) = jitter_color(base_col, rng);
+                // Slightly darker outer mane fringe reads like authentic adult Panthera leo pelage.
+                let tip_dark = [c1[0] * 0.78, c1[1] * 0.74, c1[2] * 0.70];
+                let bw = 0.036 * s * 0.85 * vol * w_mult;
+                let bt = 0.017 * s * 0.85 * vol;
+                b.push_closed_lock(&pts, &nrms, bw, bt, c0, tip_dark, &sk);
+            }
+        }
+        HairStyle::HorseMane => {
+            // Arched equine dorsal crest mane draping gracefully down one side + forelock tuft!
+            let (n_locks_base, n_seg, w_mult) = match lod {
+                0 => (30usize, 4usize, 1.0),
+                1 => (18, 3, 1.4),
+                2 => (10, 3, 1.85),
+                _ => (5, 2, 2.5),
+            };
+            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+            let len = params.length_m.clamp(0.05, s * 0.35);
+            let drape_side = match params.part {
+                HairPart::Left => 1.0,
+                HairPart::Center => 0.0,
+                _ => -1.0,
+            };
+            let n_cp = ca.crest_points.len().max(2);
+            let sample_crest = |t: f64| -> D3 {
+                let u = t.clamp(0.0, 1.0) * (n_cp - 1) as f64;
+                let idx = (dmath::floor_f64(u) as usize).min(n_cp - 2);
+                lerp3(ca.crest_points[idx], ca.crest_points[idx + 1], u - idx as f64)
+            };
+
+            for i in 0..count {
+                let t = i as f64 / (count - 1).max(1) as f64;
+                let is_forelock = i == 0 && lod < 3;
+                let mut root = sample_crest(t);
+                // Keep mane crest cleanly forward of withers probe.
+                if root[2] < ca.withers_guard_z {
+                    root[2] = ca.withers_guard_z;
+                }
+                let side = if drape_side == 0.0 { if i % 2 == 0 { 1.0 } else { -1.0 } } else { drape_side };
+                let l_i = len * (if is_forelock { 0.65 } else { 0.85 + 0.25 * dmath::sin_cos_deg(t * 180.0).0 }) * rng.range(0.90, 1.10);
+                let forelock_dx = rng.range(-0.006, 0.006) * s;
+                let mut pts = Vec::with_capacity(n_seg + 1);
+                let mut nrms = Vec::with_capacity(n_seg + 1);
+                for k in 0..=n_seg {
+                    let f = k as f64 / n_seg as f64;
+                    let p = if is_forelock {
+                        // Forelock drapes forward down the forehead between the ears!
+                        [
+                            root[0] + forelock_dx * f,
+                            root[1] + 0.015 * s * (1.0 - f) - l_i * 0.72 * f,
+                            root[2] + l_i * 0.68 * f,
+                        ]
+                    } else {
+                        let out_x = side * (ca.neck_rx * 0.35 + l_i * 0.36) * dmath::sin_cos_deg(f * 110.0).0;
+                        let lift = 0.024 * s * vol * (1.0 - f) * (1.0 - f);
+                        [root[0] + out_x, root[1] + lift - l_i * 0.92 * f, root[2] - l_i * 0.14 * f]
+                    };
+                    pts.push(p);
+                    nrms.push(unit([side * 0.85, 0.45, if is_forelock { 0.7 } else { -0.1 }]));
+                }
+                let host = if t < 0.22 { head_b } else { neck_b };
+                let sk = skin_lock_with_chains(&pts, host, bone_names, chain_bones);
+                let (c0, c1) = jitter_color(base_col, rng);
+                b.push_closed_lock(&pts, &nrms, 0.022 * s * 0.75 * vol * w_mult, 0.008 * s * 0.75 * vol, c0, c1, &sk);
+            }
+        }
+        HairStyle::CheekRuff => {
+            let (per_side, n_seg, w_mult) = match lod {
+                0 => (7usize, 3usize, 1.0),
+                1 => (4, 3, 1.4),
+                2 => (3, 2, 1.85),
+                _ => (2, 2, 2.2),
+            };
+            let max_per = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+            let count = ((per_side as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(1, max_per);
+            let len = params.length_m.clamp(0.02, s * 0.22);
+            for side in [1.0f64, -1.0f64] {
+                for i in 0..count {
+                    let frac = i as f64 / (count - 1).max(1) as f64;
+                    let root = [
+                        ca.cheek_l[0] * side * (0.94 + 0.08 * frac),
+                        ca.cheek_l[1] + (0.5 - frac) * 0.045 * s,
+                        ca.cheek_l[2] + (0.3 - frac) * 0.035 * s,
+                    ];
+                    let dir = unit([side * (0.68 + 0.15 * vol), -0.35 - 0.25 * frac, -0.78]);
+                    let mut pts = Vec::with_capacity(n_seg + 1);
+                    let mut nrms = Vec::with_capacity(n_seg + 1);
+                    let mut sk = Vec::with_capacity(n_seg + 1);
+                    for k in 0..=n_seg {
+                        let f = k as f64 / n_seg as f64;
+                        pts.push(add(root, scale(dir, len * rng.range(0.92, 1.08) * f)));
+                        nrms.push([ca.cheek_normal_l[0] * side, ca.cheek_normal_l[1], ca.cheek_normal_l[2]]);
+                        sk.push(blend_skin(head_b, jaw_b, 0.35 * frac));
+                    }
+                    let (c0, c1) = jitter_color(base_col, rng);
+                    b.push_closed_lock(&pts, &nrms, 0.016 * s * vol * w_mult, 0.007 * s * vol, c0, c1, &sk);
+                }
+            }
+        }
+        HairStyle::DorsalTuft => {
+            let (n_locks_base, n_seg, w_mult) = match lod {
+                0 => (16usize, 3usize, 1.0),
+                1 => (10, 3, 1.4),
+                2 => (6, 2, 1.8),
+                _ => (3, 2, 2.4),
+            };
+            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(2, max_locks);
+            let len = params.length_m.clamp(0.02, s * 0.25);
+            for i in 0..count {
+                let t = i as f64 / (count - 1).max(1) as f64;
+                let root = lerp3(ca.dorsal_start, ca.dorsal_end, t);
+                let l_i = len * (1.10 - 0.45 * t) * rng.range(0.90, 1.10);
+                let dir = unit([rng.range(-0.08, 0.08), 0.55, -0.82]);
+                let mut pts = Vec::with_capacity(n_seg + 1);
+                let mut nrms = Vec::with_capacity(n_seg + 1);
+                for k in 0..=n_seg {
+                    let f = k as f64 / n_seg as f64;
+                    pts.push(add(root, scale(dir, l_i * f)));
+                    nrms.push([0.0, 0.85, 0.52]);
+                }
+                let sk = vec![single_skin(chest_b); n_seg + 1];
+                let (c0, c1) = jitter_color(base_col, rng);
+                b.push_closed_lock(&pts, &nrms, 0.018 * s * vol * w_mult, 0.009 * s * vol, c0, c1, &sk);
+            }
+        }
+        HairStyle::TailPlume => {
+            // Layered radial brush/plume anchored to the distal tail tip (lion tail tuft, horse tail switch).
+            let (n_locks_base, n_seg, w_mult) = match lod {
+                0 => (16usize, 4usize, 1.0),
+                1 => (10, 3, 1.4),
+                2 => (6, 2, 1.85),
+                _ => (4, 2, 2.3),
+            };
+            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+            let tail_dir = unit(sub(ca.tail_tip, ca.tail_start));
+            let u_ax = perp(tail_dir);
+            let v_ax = unit(cross(tail_dir, u_ax));
+            let len = params.length_m.clamp(0.04, s * 0.48);
+
+            for i in 0..count {
+                let az = 360.0 * (i as f64 + rng.range(-0.2, 0.2)) / count as f64;
+                let (sa, ca_a) = dmath::sin_cos_deg(az);
+                let radial = add(scale(u_ax, ca_a), scale(v_ax, sa));
+                let root_t = 0.72 + 0.28 * (i % 2) as f64;
+                let root = add(lerp3(ca.tail_start, ca.tail_tip, root_t), scale(radial, ca.tail_radius * 0.72));
+                let l_i = len * rng.range(0.84, 1.14);
+                let mut pts = Vec::with_capacity(n_seg + 1);
+                let mut nrms = Vec::with_capacity(n_seg + 1);
+                for k in 0..=n_seg {
+                    let f = k as f64 / n_seg as f64;
+                    let puff = (ca.tail_radius * 1.4 + l_i * 0.22 * vol) * dmath::sin_cos_deg(f * 155.0).0;
+                    let mut p = add(root, add(scale(tail_dir, l_i * f), scale(radial, puff)));
+                    p[1] -= l_i * 0.22 * f * f;
+                    pts.push(p);
+                    nrms.push(radial);
+                }
+                let sk = skin_lock_with_chains(&pts, tail_b, bone_names, chain_bones);
+                let (c0, c1) = jitter_color(base_col, rng);
+                b.push_closed_lock(&pts, &nrms, (ca.tail_radius * 0.95).max(0.012) * vol * w_mult, (ca.tail_radius * 0.45).max(0.006) * vol, c0, c1, &sk);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Optional deterministic map helper for diagnostics & recipe stats.
+pub fn style_summary(built: &BuiltHair) -> BTreeMap<&'static str, usize> {
+    let mut m = BTreeMap::new();
+    m.insert("lod0_tris", built.lod_meshes[0].triangle_count());
+    m.insert("lod1_tris", built.lod_meshes[1].triangle_count());
+    m.insert("lod2_tris", built.lod_meshes[2].triangle_count());
+    m.insert("lod3_tris", built.lod_meshes[3].triangle_count());
+    m.insert("chain_bones", built.chain_bones.len());
+    m
+}
