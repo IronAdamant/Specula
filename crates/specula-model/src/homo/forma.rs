@@ -376,8 +376,8 @@ impl BuiltBody {
     }
 }
 
-/// Number of quads on the full mirrored base-style human body control cage (871 per half × 2).
-const FULL_BODY_CAGE_QUADS: usize = 1742;
+/// Number of quads on the full mirrored base-style human body control cage (879 per half × 2).
+const FULL_BODY_CAGE_QUADS: usize = 1758;
 
 /// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
 /// the cage, so callers can enforce triangle and build-work budgets upfront.
@@ -1350,14 +1350,23 @@ fn apply_expression_weights(
             let ec = side_p(eyec_l);
             let el1 = closest_on_seg(p, ein, eup);
             let el2 = closest_on_seg(p, eup, eout);
-            let d_lid = ellip_dist(p, el1, 0.014 * s, 0.0115 * s, 0.018 * s)
-                .min(ellip_dist(p, el2, 0.014 * s, 0.0115 * s, 0.018 * s));
+            let d_lid = ellip_dist(p, el1, 0.016 * s, 0.013 * s, 0.020 * s)
+                .min(ellip_dist(p, el2, 0.016 * s, 0.013 * s, 0.020 * s));
             let lid_y_mask = smoothstep_f64(ec[1] + 0.0002 * s, eup[1] - 0.0018 * s, p[1])
                 * (1.0 - smoothstep_f64(brow_orb_l[1] - 0.001 * s, brow_pk_l[1], p[1]));
             let dx_eye = ((p[0] - ec[0]) / eye_half_open).abs();
-            let lid_canthus = quartic_falloff(dx_eye * 0.86);
+            let lid_canthus = quartic_falloff(dx_eye * 0.70);
             let lid_z_mask = smoothstep_f64(ec[2] - 0.002 * s, ec[2] + 0.003 * s, p[2]);
-            let f_lid = 0.92 * quartic_falloff(d_lid) * lid_y_mask * lid_canthus * lid_z_mask;
+            let f_lid_front = 0.96 * quartic_falloff(d_lid) * lid_y_mask * lid_canthus * lid_z_mask;
+            // Smooth internal conjunctival-fornix follow weight (`z` between eyeball equator and
+            // inner lid) so 40° AU45 blinks carry the superior fornix along the eyeball arc with
+            // zero chord penetration, without affecting external brow/forehead skin.
+            let fornix_z = smoothstep_f64(ec[2] - 0.001 * s, ec[2] + 0.25 * lm.eye_radius, p[2])
+                * (1.0 - smoothstep_f64(ec[2] + 0.55 * lm.eye_radius, ec[2] + 0.90 * lm.eye_radius, p[2]));
+            let fornix_y = smoothstep_f64(ec[1] + 0.15 * lm.eye_radius, ec[1] + 0.75 * lm.eye_radius, p[1])
+                * (1.0 - smoothstep_f64(ec[1] + 1.45 * lm.eye_radius, ec[1] + 1.85 * lm.eye_radius, p[1]));
+            let fornix_x = quartic_falloff(((p[0] - ec[0]) / (1.42 * lm.eye_radius)).abs());
+            let f_lid = f_lid_front.max(0.54 * fornix_z * fornix_y * fornix_x);
 
             // 3. Infraorbital / zygomatic cheek pad (AU6 Duchenne smile).
             let ch = side_p(cheek_l);

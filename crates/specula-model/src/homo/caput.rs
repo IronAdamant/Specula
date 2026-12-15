@@ -338,8 +338,8 @@ impl HeadLandmarks {
     }
 }
 
-/// Number of quads on the full mirrored closed head control cage (270 per half × 2).
-const FULL_HEAD_CAGE_QUADS: usize = 540;
+/// Number of quads on the full mirrored closed head control cage (278 per half × 2).
+const FULL_HEAD_CAGE_QUADS: usize = 556;
 /// Number of triangles on the two polar eyeball spheres (2 × 256).
 pub(crate) const EYEBALL_TRIANGLES: usize = 512;
 
@@ -1487,8 +1487,8 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         }
         let v = sub(p, eyec);
         let l = norm(v).max(1e-6);
-        let want = (lm.eye_radius * if upper { 1.19 } else { 1.16 })
-            .max(lm.eye_radius + (if upper { 0.0021 } else { 0.0018 }) * lm.face_scale);
+        let want = (lm.eye_radius * if upper { 1.35 } else { 1.29 })
+            .max(lm.eye_radius + (if upper { 0.0042 } else { 0.0035 }) * lm.face_scale);
         if l < want { add(eyec, scale(v, want / l)) } else { p }
     };
     let y_r14 = (brow_pk[1] + 0.014 * s_h).max(ear_top[1] + 0.028 * s_h);
@@ -1756,6 +1756,7 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     let mut eye_ring_lid = [0usize; 8];
     let mut eye_ring_inner = [0usize; 8];
     let mut eye_ring2 = [0usize; 8];
+    let mut eye_ring3 = [0usize; 8];
     let clamp_eye_sphere = |p: D3, r_min: f64| -> D3 {
         let v = sub(p, eyec);
         let l = norm(v).max(1e-6);
@@ -1767,36 +1768,67 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         let is_upper = (4..=6).contains(&k);
         let is_canthus = k == 3 || k == 7;
         // Ring 1a: outer rolled eyelid margin crest (~1.8 mm thick lid lip), guaranteed radial
-        // clearance `>= R + 2.2 mm` so even 40° LBS blink chord shortening keeps `>= 0.8 mm`
-        // clearance over the eyeball with zero poke-through. Keep the medial/lateral canthus
-        // corners (`k = 7, 3`) cleanly spaced along the commissure so `eye_l.inner` / `eye_l.outer`
-        // stay sub-millimetre accurate under Catmull-Clark subdivision.
-        let mut p_lid = lerp3(p0, eyec, if is_canthus { 0.14 } else { 0.16 });
+        // clearance `>= R + 2.5 mm` upper / `>= R + 2.1 mm` lower so even 40° LBS blink chord
+        // shortening keeps `>= 0.8 mm` clearance over the eyeball with zero poke-through.
+        let mut p_lid = lerp3(p0, eyec, if is_canthus { 0.12 } else { 0.14 });
         let z_lip = if is_canthus {
-            0.0044
+            0.0028
         } else if is_upper {
-            0.0008
+            0.0007
         } else {
-            0.0010
+            0.0009
         } * lm.face_scale;
         p_lid[2] = p0[2] - z_lip;
-        let r_lid_min = (lm.eye_radius * if is_upper { 1.19 } else { 1.16 })
-            .max(lm.eye_radius + (if is_upper { 0.0022 } else { 0.0019 }) * lm.face_scale);
-        p_lid = clamp_eye_sphere(p_lid, r_lid_min);
+        let r_lid_min = if is_canthus {
+            (lm.eye_radius * 1.46).max(lm.eye_radius + 0.0055 * lm.face_scale)
+        } else if is_upper {
+            (lm.eye_radius * 1.40).max(lm.eye_radius + 0.0048 * lm.face_scale)
+        } else {
+            (lm.eye_radius * 1.32).max(lm.eye_radius + 0.0039 * lm.face_scale)
+        };
         if is_canthus {
-            // Keep the canthus lid edge length >= 4 mm even when large anime eyes push `p_lid` radially.
-            p_lid[2] = p_lid[2].min(p0[2] - 0.0040 * lm.face_scale);
+            // Step radially & posteriorly behind `p0` so `dist(p0, p_lid) >= 4.0 mm` (clean CC pin
+            // room on canthi) while the diagonal chord to lid corners clears the eyeball by `>= +1.2 mm`.
+            p_lid[2] = p_lid[2].min(p0[2] - 0.0026 * lm.face_scale);
+            let dz = p_lid[2] - eyec[2];
+            let req_xy = (r_lid_min * r_lid_min - dz * dz).max(0.0).sqrt();
+            let dx = p_lid[0] - eyec[0];
+            let dy = p_lid[1] - eyec[1];
+            let cur_xy = (dx * dx + dy * dy).sqrt().max(1e-6);
+            if cur_xy < req_xy {
+                p_lid[0] = eyec[0] + dx * (req_xy / cur_xy);
+                p_lid[1] = eyec[1] + dy * (req_xy / cur_xy);
+            }
+        } else {
+            p_lid = clamp_eye_sphere(p_lid, r_lid_min);
         }
         let c_lid = if k == 7 { lerp_c(skin_c, lip_c, 0.22) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.18) };
         eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
 
         // Ring 1b: posterior rolled eyelid margin (~1.8 mm behind outer crest; lacrimal caruncle recess at k=7).
-        let mut p_in = lerp3(p_lid, eyec, 0.14);
+        let mut p_in = lerp3(p_lid, eyec, 0.06);
         let z_thick = if k == 7 { 0.0020 } else { 0.0018 } * lm.face_scale;
         p_in[2] = p_lid[2] - z_thick;
-        let r_in_min = (lm.eye_radius * if is_upper { 1.17 } else { 1.15 })
-            .max(lm.eye_radius + (if is_upper { 0.0021 } else { 0.0018 }) * lm.face_scale);
-        p_in = clamp_eye_sphere(p_in, r_in_min);
+        let r_in_min = if is_canthus {
+            (lm.eye_radius * 1.48).max(lm.eye_radius + 0.0058 * lm.face_scale)
+        } else if is_upper {
+            (lm.eye_radius * 1.41).max(lm.eye_radius + 0.0049 * lm.face_scale)
+        } else {
+            (lm.eye_radius * 1.33).max(lm.eye_radius + 0.0040 * lm.face_scale)
+        };
+        if is_canthus {
+            let dz = p_in[2] - eyec[2];
+            let req_xy = (r_in_min * r_in_min - dz * dz).max(0.0).sqrt();
+            let dx = p_in[0] - eyec[0];
+            let dy = p_in[1] - eyec[1];
+            let cur_xy = (dx * dx + dy * dy).sqrt().max(1e-6);
+            if cur_xy < req_xy {
+                p_in[0] = eyec[0] + dx * (req_xy / cur_xy);
+                p_in[1] = eyec[1] + dy * (req_xy / cur_xy);
+            }
+        } else {
+            p_in = clamp_eye_sphere(p_in, r_in_min);
+        }
         eye_ring_inner[k] = mesh.push_vert(QVert::with_uv(
             p_in,
             lerp_c(skin_c, DEFAULT_SOCKET, 0.52),
@@ -1804,14 +1836,26 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
             lerp2(uv0, eye_uv_c, 0.50),
         ));
 
-        // Ring 2: deep socket wall behind eyeball equator.
+        // Ring 2: equatorial conjunctival fornix ring strictly behind `eye_ring_inner` at every
+        // azimuth (zero foldover at canthi) and clearing the eyeball equator cleanly.
         let (s, c) = dmath::sin_cos_deg((k as f64) * 45.0 - 135.0);
-        let sr = (lm.eye_radius * 1.14).max(lm.eye_radius + 0.0018 * lm.face_scale);
-        let p2 = [eyec[0] + sr * c, eyec[1] + sr * s, eyec[2] - lm.eye_radius * 0.55];
-        eye_ring2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.78)));
+        let sr_x = (lm.eye_radius * 1.44).max(lm.eye_radius + 0.0053 * lm.face_scale);
+        let sr_y = (lm.eye_radius * 1.54).max(lm.eye_radius + 0.0065 * lm.face_scale);
+        let z2 = (eyec[2] + lm.eye_radius * 0.18).min(p_in[2] - 0.0020 * lm.face_scale);
+        let p2 = clamp_eye_sphere(
+            [eyec[0] + sr_x * c, eyec[1] + sr_y * s, z2],
+            (lm.eye_radius * 1.42).max(lm.eye_radius + 0.0050 * lm.face_scale),
+        );
+        eye_ring2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.68)));
+
+        // Ring 3: posterior hemispherical socket ring keeping Catmull-Clark socket walls strictly
+        // outside the back of the eyeball (`>= R + 3.0 mm`).
+        let sr3 = (lm.eye_radius * 1.24).max(lm.eye_radius + 0.0029 * lm.face_scale);
+        let p3 = [eyec[0] + sr3 * c, eyec[1] + sr3 * s, eyec[2] - lm.eye_radius * 1.05];
+        eye_ring3[k] = mesh.push_vert(QVert::with_uv(p3, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.84)));
     }
     let eye_back = mesh.push_vert(QVert::with_uv(
-        [eyec[0], eyec[1], eyec[2] - lm.eye_radius * 1.30],
+        [eyec[0], eyec[1], eyec[2] - lm.eye_radius * 1.55],
         DEFAULT_SOCKET,
         [0.0, 1.0, 0.0],
         eye_uv_c,
@@ -1821,11 +1865,12 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]]);
         mesh.push_quad([eye_ring_lid[k], eye_ring_lid[kn], eye_ring_inner[kn], eye_ring_inner[k]]);
         mesh.push_quad([eye_ring_inner[k], eye_ring_inner[kn], eye_ring2[kn], eye_ring2[k]]);
+        mesh.push_quad([eye_ring2[k], eye_ring2[kn], eye_ring3[kn], eye_ring3[k]]);
     }
-    mesh.push_quad([eye_ring2[0], eye_ring2[1], eye_ring2[2], eye_back]);
-    mesh.push_quad([eye_ring2[2], eye_ring2[3], eye_ring2[4], eye_back]);
-    mesh.push_quad([eye_ring2[4], eye_ring2[5], eye_ring2[6], eye_back]);
-    mesh.push_quad([eye_ring2[6], eye_ring2[7], eye_ring2[0], eye_back]);
+    mesh.push_quad([eye_ring3[0], eye_ring3[1], eye_ring3[2], eye_back]);
+    mesh.push_quad([eye_ring3[2], eye_ring3[3], eye_ring3[4], eye_back]);
+    mesh.push_quad([eye_ring3[4], eye_ring3[5], eye_ring3[6], eye_back]);
+    mesh.push_quad([eye_ring3[6], eye_ring3[7], eye_ring3[0], eye_back]);
 
     // --- Feature 2: Openable Rolled Lips & Closed Inner Oral Pocket (l0 -> l1 -> corner -> u1 -> u0) ---
     let m_open = [gid[7][0], gid[7][1], gid[7][2], u1, u0];

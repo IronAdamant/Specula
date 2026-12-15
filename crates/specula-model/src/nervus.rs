@@ -37,6 +37,8 @@ pub mod caput;
 pub mod proximus;
 /// The cover of a field's surface by cubes, and the sampler: the converse bound `D′` (NERVUS.md 8a.3).
 pub mod tegmen;
+/// Unified pure-CPU proportion, landmark node, and skeleton-alignment inspection (ANATOMY_HAIR_EXPRESSIONS.md §2.2).
+pub mod inspect;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).
