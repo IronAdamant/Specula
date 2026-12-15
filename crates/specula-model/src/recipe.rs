@@ -196,6 +196,7 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("homo_head", procgen::HOMO_HEAD_FIELDS),
     ("homo_body", procgen::HOMO_BODY_FIELDS),
     ("body_plan", procgen::BODY_PLAN_FIELDS),
+    ("pilus", procgen::PILUS_FIELDS),
     ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
@@ -723,6 +724,9 @@ impl Parser<'_> {
         if op == "body_plan" {
             self.check_body_plan(&node)?;
         }
+        if op == "pilus" {
+            self.check_pilus(&node)?;
+        }
         Ok(node)
     }
 
@@ -942,7 +946,7 @@ impl Recipe {
     /// part's `when` switches them on: what its build may read from the library.
     pub fn includes(&self) -> Vec<String> {
         fn collect_plan_files(node: &Node, out: &mut Vec<String>) {
-            if node.op == "body_plan" {
+            if node.op == "body_plan" || node.op == "pilus" {
                 if let Some(Val::Str(stem)) = node.get("file") {
                     out.push(format!("{stem}.plan"));
                 }
@@ -2597,9 +2601,12 @@ struct BuiltPart {
     /// vertices bind via [`crate::cutis::bind_positions`].
     homo_skin: Option<HomoSkin>,
     /// Analytical skin weights from [`crate::homo::caput`] (`homo_head`), [`crate::homo::forma`]
-    /// (`homo_body`), or [`crate::nervus::planum_data`] (`body_plan`), transferred by exact
-    /// position on LOD0 and an adaptive nearest-vertex spatial grid on simplified LODs.
+    /// (`homo_body`), [`crate::nervus::planum_data`] (`body_plan`), or [`crate::pilus`] (`pilus`),
+    /// transferred by exact position on LOD0 and an adaptive nearest-vertex spatial grid on simplified LODs.
     analytic_skin: Option<AnalyticSkin>,
+    /// Analytical per-vertex UVs & strand-flow tangents (used by `pilus`), transferred identically
+    /// to [`AnalyticSkin`] and transformed across rigid part/finish ops.
+    analytic_attrs: Option<AnalyticAttrs>,
 }
 
 /// Inverse cofactor matrix + determinant of an [`Affine`] in `f64`, or `None` if singular.
@@ -2667,6 +2674,109 @@ struct AnalyticSkin {
     joints: std::sync::Arc<Vec<[u8; 4]>>,
     weights: std::sync::Arc<Vec<[u8; 4]>>,
     to_part: Affine,
+    /// When `true` (e.g. `pilus` hair/fur), omitted leaf bones always fold onto their nearest
+    /// surviving host ancestor even if fewer than half the leaf bones exist in `rig`.
+    always_fold: bool,
+}
+
+/// Analytical per-vertex UVs and root-to-tip strand-flow tangents carried alongside a part.
+#[derive(Clone, Debug)]
+struct AnalyticAttrs {
+    positions: std::sync::Arc<Vec<V3>>,
+    uvs: std::sync::Arc<Vec<[f32; 2]>>,
+    tangents: std::sync::Arc<Vec<[f32; 4]>>,
+    to_part: Affine,
+}
+
+impl AnalyticAttrs {
+    fn apply(&self, mesh: &mut MeshData) {
+        if self.positions.is_empty() || self.positions.len() != self.uvs.len() || self.positions.len() != self.tangents.len() {
+            return;
+        }
+        let mirror = self.to_part.determinant() < 0.0;
+        let mut world_pos: Vec<V3> = Vec::with_capacity(self.positions.len());
+        let mut exact: BTreeMap<[u32; 3], usize> = BTreeMap::new();
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
+        for (i, &p) in self.positions.iter().enumerate() {
+            let wp = crate::shape::canon(if self.to_part == Affine::IDENTITY { p } else { self.to_part.apply_point(p) });
+            for k in 0..3 {
+                bmin[k] = bmin[k].min(wp[k]);
+                bmax[k] = bmax[k].max(wp[k]);
+            }
+            world_pos.push(wp);
+            exact.entry([wp[0].to_bits(), wp[1].to_bits(), wp[2].to_bits()]).or_insert(i);
+        }
+        let extent = (bmax[0] - bmin[0]).max(bmax[1] - bmin[1]).max(bmax[2] - bmin[2]);
+        let cell = if extent.is_finite() && extent > 0.0 { (extent / 32.0).max(0.005) } else { 0.05 };
+        let inv_cell = 1.0 / cell;
+        let cell_of = |p: V3| -> (i32, i32, i32) {
+            (dmath::floor(p[0] * inv_cell) as i32, dmath::floor(p[1] * inv_cell) as i32, dmath::floor(p[2] * inv_cell) as i32)
+        };
+        let mut grid: Option<BTreeMap<(i32, i32, i32), Vec<usize>>> = None;
+        let mut out_uv = Vec::with_capacity(mesh.positions.len());
+        let mut out_tan = Vec::with_capacity(mesh.positions.len());
+        for &p in &mesh.positions {
+            let cp = crate::shape::canon(p);
+            let idx = if let Some(&i) = exact.get(&[cp[0].to_bits(), cp[1].to_bits(), cp[2].to_bits()]) {
+                i
+            } else {
+                let g = grid.get_or_insert_with(|| {
+                    let mut m: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+                    for (i, &wp) in world_pos.iter().enumerate() {
+                        m.entry(cell_of(wp)).or_default().push(i);
+                    }
+                    m
+                });
+                let (cx, cy, cz) = cell_of(cp);
+                let mut best: Option<(usize, f32)> = None;
+                for radius in [1i32, 2i32] {
+                    for dx in -radius..=radius {
+                        for dy in -radius..=radius {
+                            for dz in -radius..=radius {
+                                if let Some(bucket) = g.get(&(cx + dx, cy + dy, cz + dz)) {
+                                    for &i in bucket {
+                                        let wp = world_pos[i];
+                                        let d2 = (cp[0] - wp[0]) * (cp[0] - wp[0]) + (cp[1] - wp[1]) * (cp[1] - wp[1]) + (cp[2] - wp[2]) * (cp[2] - wp[2]);
+                                        if best.is_none_or(|(_, bd2)| d2 < bd2) {
+                                            best = Some((i, d2));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if best.is_some() {
+                        break;
+                    }
+                }
+                match best {
+                    Some((i, _)) => i,
+                    None => {
+                        let mut bi = 0usize;
+                        let mut bd2 = f32::INFINITY;
+                        for (i, &wp) in world_pos.iter().enumerate() {
+                            let d2 = (cp[0] - wp[0]) * (cp[0] - wp[0]) + (cp[1] - wp[1]) * (cp[1] - wp[1]) + (cp[2] - wp[2]) * (cp[2] - wp[2]);
+                            if d2 < bd2 {
+                                bd2 = d2;
+                                bi = i;
+                            }
+                        }
+                        bi
+                    }
+                }
+            };
+            out_uv.push(self.uvs[idx]);
+            let tg = if self.to_part == Affine::IDENTITY {
+                self.tangents[idx]
+            } else {
+                crate::mesh::transform_tangent(&self.to_part, self.tangents[idx], mirror)
+            };
+            out_tan.push(tg);
+        }
+        mesh.uvs = out_uv;
+        mesh.tangents = out_tan;
+    }
 }
 
 impl AnalyticSkin {
@@ -2694,7 +2804,8 @@ impl AnalyticSkin {
             direct.push(found);
         }
         let mut bone_map: Vec<u8> = Vec::with_capacity(self.source_bones.len());
-        let allow_ancestor_fold = total_non_root > 0 && matched_non_root * 2 >= total_non_root;
+        let allow_ancestor_fold =
+            total_non_root > 0 && (self.always_fold || matched_non_root * 2 >= total_non_root);
         for (i, name) in self.source_bones.iter().enumerate() {
             let idx = if let Some(b) = direct[i] {
                 b
@@ -2908,6 +3019,9 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                 field.shade(&mut m, tally, path)?;
             }
         }
+        if let Some(attrs) = &info.analytic_attrs {
+            attrs.apply(&mut m);
+        }
         if let Some((rig, binds)) = skin {
             let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()
                 && rig.bones.iter().zip(crate::homo::junctura::RIG.iter()).all(|(b, (n, _))| b.name == *n);
@@ -2979,6 +3093,7 @@ fn build_parts(
                 };
                 ctx.paint.set(col);
                 let mut analytic_skin: Option<AnalyticSkin> = None;
+                let mut analytic_attrs: Option<AnalyticAttrs> = None;
                 let mut shape = if node.op == "homo_head" {
                     let (built_head, piece) = ctx.homo_head_built(node)?;
                     let (s, joints, weights) = match piece {
@@ -3004,6 +3119,7 @@ fn build_parts(
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
                             to_part: Affine::IDENTITY,
+                            always_fold: false,
                         });
                     }
                     s
@@ -3034,6 +3150,7 @@ fn build_parts(
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
                             to_part: Affine::IDENTITY,
+                            always_fold: false,
                         });
                     }
                     s
@@ -3064,15 +3181,47 @@ fn build_parts(
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
                             to_part: Affine::IDENTITY,
+                            always_fold: false,
                         });
+                    }
+                    s
+                } else if node.op == "pilus" {
+                    let (built_hair, lod) = ctx.pilus_built(node)?;
+                    let (s, uvs, tangents, joints, weights) = if lod == 0 {
+                        (built_hair.shape, built_hair.uvs, built_hair.tangents, built_hair.joints, built_hair.weights)
+                    } else {
+                        let m = built_hair.lod(lod);
+                        (procgen::mesh_to_shape(m), m.uvs.clone(), m.tangents.clone(), m.joints.clone(), m.weights.clone())
+                    };
+                    tally.grow(&node.path, 0, s.triangle_count())?;
+                    check_extent(&s, &node.path)?;
+                    let pos_arc = std::sync::Arc::new(s.positions.clone());
+                    if !coarse {
+                        analytic_attrs = Some(AnalyticAttrs {
+                            positions: std::sync::Arc::clone(&pos_arc),
+                            uvs: std::sync::Arc::new(uvs),
+                            tangents: std::sync::Arc::new(tangents),
+                            to_part: Affine::IDENTITY,
+                        });
+                        if recipe.rig.is_some() {
+                            analytic_skin = Some(AnalyticSkin {
+                                source_bones: std::sync::Arc::new(built_hair.bone_names),
+                                source_parents: std::sync::Arc::new(built_hair.bone_parents),
+                                positions: pos_arc,
+                                joints: std::sync::Arc::new(joints),
+                                weights: std::sync::Arc::new(weights),
+                                to_part: Affine::IDENTITY,
+                                always_fold: true,
+                            });
+                        }
                     }
                     s
                 } else {
                     ctx.shape(node)?
                 };
-                // Booleans, sculpts, `homo_head`, `homo_body` and `body_plan` were painted as they
+                // Booleans, sculpts, `homo_head`, `homo_body`, `body_plan` and `pilus` were painted as they
                 // were built (their own colours kept); everything else takes the part's colour.
-                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan") {
+                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan" | "pilus") {
                     shape.set_color(col);
                 }
                 let smooth = match &part.smooth_angle {
@@ -3102,7 +3251,7 @@ fn build_parts(
                 } else {
                     (None, None)
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin, analytic_skin }]
+                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }]
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);
@@ -3260,6 +3409,9 @@ fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     }
     if let Some(s) = piece.analytic_skin.take() {
         piece.analytic_skin = ctx.terrain_transform(ops, Some(s.to_part)).map(|to_part| AnalyticSkin { to_part, ..s });
+    }
+    if let Some(a) = piece.analytic_attrs.take() {
+        piece.analytic_attrs = ctx.terrain_transform(ops, Some(a.to_part)).map(|to_part| AnalyticAttrs { to_part, ..a });
     }
 }
 
@@ -3789,6 +3941,7 @@ impl Ctx<'_> {
             "homo_head" => return self.homo_head_shape(n),
             "homo_body" => return self.homo_body_shape(n),
             "body_plan" => return self.body_plan_shape(n),
+            "pilus" => return self.pilus_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };
@@ -4192,7 +4345,7 @@ mod caro;
 mod form;
 mod procgen;
 mod schema;
-pub use schema::{schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE};
+pub use schema::{schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE, SCHEMA_PILUS_EXAMPLE};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
 #[cfg(test)]
