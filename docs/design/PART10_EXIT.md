@@ -1,7 +1,7 @@
 # Part 10's exit verification (2026-12-15)
 
 Verification record for ROADMAP M6 Part 10, "The shader language"
-([SHADER_LANGUAGE.md](SHADER_LANGUAGE.md)), developed on `m6-part10` (not yet merged or pushed to `main`),
+([SHADER_LANGUAGE.md](SHADER_LANGUAGE.md)), developed on `m6-part10` (`cacba1ed`) and merged into `main` alongside `m6-fast-gate` (`779e89c9`),
 hardened through two independent Adversarial Review rounds (Round 1: 11 compiler/MSL/validator + 6 runtime/MCP + 7 Challenger findings closed; Round 2: 2 Reviewer Medium + 2 Challenger Critical/Medium findings closed, including `nvoglv64.dll` unreachable `BLENDED+TEXTURED` custom surface variant and background pipeline build settlement) on Windows (`rustc 1.100.0`, NVIDIA GeForce RTX 4090 Laptop GPU).
 
 ## A. Zero-dependency compiler (`crates/specula-shader`, 52nd workspace crate)
@@ -41,4 +41,5 @@ hardened through two independent Adversarial Review rounds (Round 1: 11 compiler
 - **Honest limits & carryovers:**
   - `intel_igpu_verified: false`: Intel RaptorLake iGPU visual parity has not yet run on real Intel iGPU hardware (`check_raptorlake_guards` / `check_custom_surface_guards` hold structurally).
   - MSL emission (`58/58`) is verified cleanly by the compiler and tests; native Metal execution & live rendering remain scoped to Part 11 (renderer inner interface) and Part 13 (macOS).
-- **Branch status:** Completed on `m6-part10` (not yet merged or pushed to `main`).
+- **Full merged workspace gate (`779e89c9`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** single-shot `examen gate --all` **PASSED (`exit 0`, `70.9 min` cold rebuild)**: `tests` **5,819/5,819** (`19.9 min` parallel exec), `repeat-1..5` **5/5** (**0 flakes**), `slow-workers` **PASS**, `speed` **47/47** (`63 s`, zero relink), `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` **PASS**.
+- **Branch status:** Merged & full-gated on local `main` (`779e89c9`), ready to push to `origin/main`.
