@@ -580,7 +580,7 @@ fn prune(n: &Prepared, c: V3, reach: f32) -> Prepared {
 /// the tree that [`valued`] makes).
 fn prune_asking(n: &Prepared, c: V3, reach: f32, spent: &mut Spent) -> Prepared {
     #[cfg(test)]
-    if NO_PRUNE.with(|f| f.get()) {
+    if hooks_active() && NO_PRUNE.with(|f| f.get()) {
         return n.clone();
     }
     pruned(n, c, reach, &valued(n, c), spent, &mut Noted::new())
@@ -623,7 +623,7 @@ fn pruned(n: &Prepared, c: V3, reach: f32, at: &Valued, spent: &mut Spent, seen:
     }
     // Each child's least and greatest distance anywhere in the ball.
     #[cfg(test)]
-    let old = OLD_FACTORS.with(|f| f.get());
+    let old = hooks_active() && OLD_FACTORS.with(|f| f.get());
     #[cfg(not(test))]
     let old = false;
     let span: Vec<(f32, f32)> = kids
@@ -640,7 +640,7 @@ fn pruned(n: &Prepared, c: V3, reach: f32, at: &Valued, spent: &mut Spent, seen:
                 // it, and its range is found where that walk noted it.)
                 if let Some(got) = seen.get(&(std::ptr::from_ref(k) as usize)) {
                     #[cfg(test)]
-                    if NOTED_AGAINST_FRESH.with(|n| n.borrow().is_some()) {
+                    if hooks_active() && NOTED_AGAINST_FRESH.with(|n| n.borrow().is_some()) {
                         let counted = DID.with(|d| *d.borrow());
                         let fresh = field_range_as(k, q, r, &mut 1, &mut Spent::default(), true);
                         DID.with(|d| *d.borrow_mut() = counted);
@@ -652,7 +652,7 @@ fn pruned(n: &Prepared, c: V3, reach: f32, at: &Valued, spent: &mut Spent, seen:
                 // the middle alone, a few operations where its walk took a frame and two
                 // bounds: [`ellipsoid_span`].)
                 #[cfg(test)]
-                let quick = !NO_QUICK_SPAN.with(|f| f.get());
+                let quick = !(hooks_active() && NO_QUICK_SPAN.with(|f| f.get()));
                 #[cfg(not(test))]
                 let quick = true;
                 if let Some(got) = ellipsoid_span(k, q, d, r).filter(|_| quick) {
@@ -727,6 +727,27 @@ fn len2(x: f32, y: f32) -> f32 {
 }
 
 #[cfg(test)]
+static PRIM_WATCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+struct PrimWatch;
+
+#[cfg(test)]
+impl PrimWatch {
+    fn new() -> Self {
+        PRIM_WATCHERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for PrimWatch {
+    fn drop(&mut self) {
+        PRIM_WATCHERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
 thread_local! {
     /// (Tests only) the weights of every primitive evaluated on this thread: what the work
     /// charged has to cover.
@@ -735,7 +756,9 @@ thread_local! {
 
 fn prim_distance(p: &Prim, q: V3) -> f32 {
     #[cfg(test)]
-    PRIM_WEIGHED.with(|w| w.set(w.get() + prim_cost(p)));
+    if PRIM_WATCHERS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        PRIM_WEIGHED.with(|w| w.set(w.get() + prim_cost(p)));
+    }
     match *p {
         Prim::Sphere { radius } => math3::length(q) - radius,
         Prim::Rounded { half, power, disc } => rounded(q, half, power, disc),
@@ -4187,7 +4210,7 @@ pub fn mesh(tree: &SdfNode, opt: &MeshOptions) -> Result<(Shape, SdfStats), SdfE
     // it. Then a block the factor shows clear is shown clear again by [`field_range_as`].
     let factor_holds = !prepared.loose && prepared.wander == 0.0 && !has_repeat(tree);
     #[cfg(test)]
-    let factor_holds = factor_holds || OLD_FACTORS.with(|f| f.get());
+    let factor_holds = factor_holds || (hooks_active() && OLD_FACTORS.with(|f| f.get()));
     // Only then are ranges asked (of a block, and of a loose child when a block is pruned), and
     // then every column of the tree is walked once first, charged before it is walked
     // ([`outline_columns`]), so that each range asks its outline and is charged what a range
@@ -4213,7 +4236,7 @@ pub fn mesh(tree: &SdfNode, opt: &MeshOptions) -> Result<(Shape, SdfStats), SdfE
     // that the work is that much less.)
     let sheets_part = |n: u64| -> u64 {
         #[cfg(test)]
-        if FREE_SHEETS.with(|f| f.get()) {
+        if hooks_active() && FREE_SHEETS.with(|f| f.get()) {
             return 0;
         }
         n
@@ -4249,7 +4272,7 @@ pub fn mesh(tree: &SdfNode, opt: &MeshOptions) -> Result<(Shape, SdfStats), SdfE
                 charge(&mut work, cost)?;
                 let dc = eval(&prepared, c);
                 #[cfg(test)]
-                let dc = if NO_SKIP.with(|f| f.get()) { 0.0 } else { dc };
+                let dc = if hooks_active() && NO_SKIP.with(|f| f.get()) { 0.0 } else { dc };
                 // Clear by the tree's factor; and where that factor is no bound of its field
                 // across the block (a flat ellipsoid, a column of changing proportions, a
                 // repetition: `factor_holds`), shown clear by the range its field takes there,
@@ -4973,10 +4996,40 @@ thread_local! {
     static NOTED_AGAINST_FRESH: std::cell::RefCell<Option<Vec<NotedAndFresh>>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+static HOOKS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+#[inline(always)]
+fn hooks_active() -> bool {
+    HOOKS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0
+}
+
+#[cfg(test)]
+struct HookWatch;
+
+#[cfg(test)]
+impl HookWatch {
+    fn new() -> Self {
+        HOOKS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for HookWatch {
+    fn drop(&mut self) {
+        HOOKS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// (Tests only) at a build's charge, before it looks for a cancel (`before`) or after: counts
 /// [`CANCEL_AT`] down and raises the thread's cancel flag at its charge, in its phase.
 #[cfg(test)]
 fn cancel_hook(before: bool) {
+    if !hooks_active() {
+        return;
+    }
     let Some((left, at_before)) = CANCEL_AT.with(|c| c.get()) else { return };
     let left = if before { left.saturating_sub(1) } else { left };
     CANCEL_AT.with(|c| c.set(Some((left, at_before))));
@@ -5054,7 +5107,7 @@ fn closes_to_a_surface(shape: &Shape, p: V3, q: V3) -> bool {
 /// diagonal ([`OLD_TURNS`]). Always `false` outside tests.
 #[cfg(test)]
 fn old_turns(bit: u32) -> bool {
-    OLD_TURNS.with(|v| v.get() & bit != 0)
+    hooks_active() && OLD_TURNS.with(|v| v.get() & bit != 0)
 }
 
 #[cfg(not(test))]
@@ -6079,6 +6132,7 @@ mod tests {
         // box lane, 2026-11-24: with the mesher's range charges set to nothing this still
         // passed).
         let take = |tree: &SdfNode| -> (f64, f64) {
+            let _pw = PrimWatch::new();
             PRIM_WEIGHED.with(|w| w.set(0));
             Did::taken();
             let (_, s) = mesh(tree, &MeshOptions { max_work: u64::MAX, ..opts(32) }).unwrap();
@@ -8451,6 +8505,7 @@ mod tests {
         let p = prepare(&t, 1, &mut 0);
         let (lo, hi, _, _) = bounds(&t).unwrap();
         let mut r = Review(0x0a07_ed0f_f5e7_7e55);
+        let _hw = HookWatch::new();
         NOTED_AGAINST_FRESH.with(|n| n.replace(Some(Vec::new())));
         for _ in 0..300 {
             let c = [0, 1, 2].map(|k| r.range(lo[k], hi[k]));
@@ -8540,9 +8595,11 @@ mod tests {
             Did::taken();
             let (quick, qs) = mesh(tree, o).unwrap();
             let asked = Did::taken();
+            let _hw = HookWatch::new();
             NO_QUICK_SPAN.with(|f| f.set(true));
             let walked = mesh(tree, o);
             NO_QUICK_SPAN.with(|f| f.set(false));
+            drop(_hw);
             let (walked, ws) = walked.unwrap();
             assert_eq!((mesh_hash(&quick), quick.tris.len()), (mesh_hash(&walked), walked.tris.len()), "tree {i}");
             assert!(qs.work <= ws.work + asked.quick_spans * QUICK_SPAN, "tree {i}: {} with it, {} without", qs.work, ws.work);
@@ -8717,9 +8774,11 @@ mod tests {
         let charges = |at: Option<(u64, bool)>| -> (Result<(), SdfError>, u64) {
             let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let _guard = crate::work::cancel_on(flag);
+            let _hw = HookWatch::new();
             CANCEL_AT.with(|c| c.set(Some(at.unwrap_or((u64::MAX, true)))));
             let got = mesh(&tree, &o).map(|_| ());
             let left = CANCEL_AT.with(|c| c.replace(None)).unwrap().0;
+            drop(_hw);
             (got, u64::MAX - left)
         };
         let (whole, n) = charges(None);
@@ -9091,7 +9150,7 @@ mod tests {
     /// its own, a face of four crossings is paired by the face alone, and a thread through a
     /// face has vertices on it; take any of the three away and this fails.
     #[test]
-    fn every_sculpt_is_a_closed_surface() {
+    fn every_sculpt_is_a_closed_surface_repository() {
         let mut checked = 0;
         for (name, meshes) in repository_sculpts() {
             for (i, (s, st)) in meshes.iter().enumerate() {
@@ -9101,8 +9160,14 @@ mod tests {
             }
         }
         assert!(checked >= 40, "{checked} repository meshes");
+    }
+
+    fn check_thin_cases_part(part: usize, parts: usize) {
         let (mut thin, mut threads) = (0, 0);
-        for (name, tree, res) in thin_cases() {
+        for (idx, (name, tree, res)) in thin_cases().into_iter().enumerate() {
+            if idx % parts != part {
+                continue;
+            }
             // (A part thinner than a cell can fall between the samples: nothing to mesh.)
             let (s, st) = match mesh(&tree, &MeshOptions { max_triangles: 4_000_000, ..opts(res) }) {
                 Err(e) if !e.limit && e.message.contains("no surface") => continue,
@@ -9114,22 +9179,49 @@ mod tests {
             threads += usize::from(st.threads > 0);
         }
         // (The cases are thin where they mean to be, and threads are met.)
-        assert!(thin > 35 && threads > 15, "{thin} cases with thin cells, {threads} with threads");
+        assert!(thin > 35 / parts && threads > 15 / parts, "shard {part}/{parts}: {thin} thin, {threads} threads");
+    }
+
+    #[test] fn every_sculpt_is_a_closed_surface_thin_cases_0() { check_thin_cases_part(0, 2); }
+    #[test] fn every_sculpt_is_a_closed_surface_thin_cases_1() { check_thin_cases_part(1, 2); }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test harness checks independent drawn SDF trees in parallel and sums counts deterministically")]
+    fn every_sculpt_is_a_closed_surface_drawn() {
         let mut d = Draw(0x51ed_270b_27d1_9a3f);
-        let (mut meshed, mut drawn_thin) = (0, 0);
         const RES: [u32; 10] = [8, 11, 16, 24, 33, 48, 64, 90, 120, 160];
+        let mut jobs: Vec<(usize, SdfNode, u32)> = Vec::new();
         for t in 0..100 {
             let tree = drawn_tree(&mut d, 0);
             if count_nodes(&tree) > MAX_NODES || bounds(&tree).is_none() {
                 continue;
             }
             for res in [RES[t % 10], RES[(t + 3) % 5]] {
-                let Ok((s, st)) = mesh(&tree, &MeshOptions { max_triangles: 4_000_000, ..opts(res) }) else { continue };
-                assert_eq!(not_a_surface(&s), None, "drawn tree {t} at resolution {res}\n{tree:?}");
-                meshed += 1;
-                drawn_thin += usize::from(st.thin_cells > 0);
+                jobs.push((t, tree.clone(), res));
             }
         }
+        let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+        let chunk = jobs.len().div_ceil(n_threads).max(1);
+        let counts: Vec<(usize, usize)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs
+                .chunks(chunk)
+                .map(|slice| {
+                    scope.spawn(move || {
+                        let (mut meshed, mut drawn_thin) = (0usize, 0usize);
+                        for (t, tree, res) in slice {
+                            let Ok((s, st)) = mesh(tree, &MeshOptions { max_triangles: 4_000_000, ..opts(*res) }) else { continue };
+                            assert_eq!(not_a_surface(&s), None, "drawn tree {t} at resolution {res}\n{tree:?}");
+                            meshed += 1;
+                            drawn_thin += usize::from(st.thin_cells > 0);
+                        }
+                        (meshed, drawn_thin)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("worker")).collect()
+        });
+        let meshed: usize = counts.iter().map(|c| c.0).sum();
+        let drawn_thin: usize = counts.iter().map(|c| c.1).sum();
         assert!(meshed > 100 && drawn_thin > 30, "{meshed} drawn meshes, {drawn_thin} thin");
         // (Two trees a wider run found: the 999th of another sequence at resolution 11, two
         // cells' vertices held at one corner by their cells' bounds and joined by the weld,
@@ -9183,19 +9275,34 @@ mod tests {
     }
 
     /// Trees drawn from a fixed sequence, each at five resolutions from 8 to 90.
+    /// Meshes are computed across worker threads and merged in exact original index order so the
+    /// combined hash (`ONE_SHEET_DRAWN`) is bit-identical to single-threaded execution.
+    #[allow(clippy::disallowed_methods, reason = "test harness splits independent drawn SDF meshes by index and merges in exact index order")]
     fn drawn_meshes() -> Vec<(Shape, SdfStats)> {
         let mut d = Draw(0x51ed_270b_27d1_9a3f);
-        let mut out = Vec::new();
+        let mut jobs: Vec<(SdfNode, u32)> = Vec::new();
         for _ in 0..60 {
             let tree = drawn_tree(&mut d, 0);
             if count_nodes(&tree) > MAX_NODES || bounds(&tree).is_none() {
                 continue;
             }
             for res in [8, 13, 24, 48, 90] {
-                out.extend(mesh(&tree, &MeshOptions { max_triangles: 2_000_000, ..opts(res) }));
+                jobs.push((tree.clone(), res));
             }
         }
-        out
+        let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+        let mut results: Vec<Option<(Shape, SdfStats)>> = vec![None; jobs.len()];
+        let chunk = jobs.len().div_ceil(n_threads).max(1);
+        std::thread::scope(|scope| {
+            for (job_chunk, out_chunk) in jobs.chunks(chunk).zip(results.chunks_mut(chunk)) {
+                scope.spawn(move || {
+                    for ((tree, res), slot) in job_chunk.iter().zip(out_chunk.iter_mut()) {
+                        *slot = mesh(tree, &MeshOptions { max_triangles: 2_000_000, ..opts(*res) }).ok();
+                    }
+                });
+            }
+        });
+        results.into_iter().flatten().collect()
     }
 
     /// The meshes with one sheet a cell, as one hash, and how many.
@@ -9220,7 +9327,7 @@ mod tests {
     /// and splits of meshes with one sheet a cell too; with it switched off ([`OLD_TURNS`] 3)
     /// the test passes on the hashes before it.
     #[test]
-    fn a_mesh_with_one_sheet_a_cell_is_as_it_was() {
+    fn a_mesh_with_one_sheet_a_cell_is_as_it_was_recipes() {
         let mut thin = Vec::new();
         let mut same = 0;
         for (name, meshes) in repository_sculpts() {
@@ -9238,10 +9345,13 @@ mod tests {
         // (Each of these had edges that four triangles shared: a detail and, where a build
         // needs one, its coarse mesh.)
         assert_eq!(thin.join(", "), "grave_rock 0, statue_angel 0, statue_mourner 0, runestone_t3 3, runestone_t3 5, skeleton_warrior_t3 0, skeleton_warrior_t3 3, skeleton_warrior_t3 11, skeleton_warrior_t3 14, tree_t3 0, tree_t3 2, tree_t3 3");
+    }
+
+    #[test]
+    fn a_mesh_with_one_sheet_a_cell_is_as_it_was_figures_and_hands() {
         use specula_corpus::Sex;
         let figures = figure_meshes(&[(Sex::Female, 1), (Sex::Male, 1)], &[(35.0, 7.0, 0.025)]);
         assert_eq!(one_sheet(&figures), (ONE_SHEET_FIGURES.into(), 7));
-        assert_eq!(one_sheet(&drawn_meshes()), (ONE_SHEET_DRAWN.into(), 72));
         // Hands whose meshes close slivers (the closing tried in the order it always was,
         // shortest edge first), as they were.
         for (sex, res, before) in [(Sex::Female, 44, "1afb00738dad5d1a"), (Sex::Male, 108, "30f07b776d50a2c1"), (Sex::Male, 152, "e56b0904d61f4412")] {
@@ -9252,6 +9362,11 @@ mod tests {
             assert!(st.closings_tested > 0 && st.thin_cells == 0, "{sex:?} hand at {res}: {st:?}");
             assert_eq!(format!("{:016x}", mesh_hash(&s)), before, "{sex:?} hand at {res}");
         }
+    }
+
+    #[test]
+    fn a_mesh_with_one_sheet_a_cell_is_as_it_was_drawn() {
+        assert_eq!(one_sheet(&drawn_meshes()), (ONE_SHEET_DRAWN.into(), 72));
     }
 
     // (Taken from the mesher before each sheet had a vertex of its own: the hashes of the
@@ -9302,9 +9417,11 @@ mod tests {
         let shared = (0..999).map(|_| drawn_tree(&mut d, 0)).last().unwrap();
         for (tree, res) in [(&crescent, 48), (&tip, 24), (&shell, 48), (&shared, 11)] {
             let (s, st) = mesh(tree, &opts(res)).unwrap();
+            let _hw = HookWatch::new();
             FREE_SHEETS.with(|f| f.set(true));
             let free = mesh(tree, &opts(res));
             FREE_SHEETS.with(|f| f.set(false));
+            drop(_hw);
             let (_, free) = free.unwrap();
             assert_eq!(st.work, free.work + st.sheets_work, "{st:?}");
             let least = st.sheet_cells * SHEETS_WORK + st.faces_asked + st.closings_tested * s.tris.len() as u64 + s.positions.len() as u64 / 8;
@@ -9465,11 +9582,13 @@ mod tests {
     /// and gives the mesh, its turned faces against the field, and how its triangles were made
     /// before any weld with that record's own turned faces.
     fn turned_at(tree: &SdfNode, res: u32, old: u32) -> (Shape, crate::inversa::Turned, QuadRec, crate::inversa::Turned) {
+        let _hw = HookWatch::new();
         OLD_TURNS.with(|x| x.set(old));
         QUADS.with(|m| *m.borrow_mut() = Some(Vec::new()));
         let got = mesh(tree, &opts(res));
         let rec = QUADS.with(|m| m.borrow_mut().take().unwrap_or_default()).pop().unwrap();
         OLD_TURNS.with(|x| x.set(0));
+        drop(_hw);
         let (s, _) = got.unwrap();
         let t = turned_faces(tree, 1, &s.positions, s.tris.as_flattened());
         let made = turned_faces(tree, 1, &rec.positions, rec.tris.as_flattened());
@@ -9829,9 +9948,11 @@ mod tests {
     /// can fail.
     #[test]
     fn before_the_mend_the_bodies_had_turned_faces_at_full_detail() {
+        let _hw = HookWatch::new();
         OLD_TURNS.with(|x| x.set(3));
         let all = pinned_sculpts_with_trees();
         OLD_TURNS.with(|x| x.set(0));
+        drop(_hw);
         let full = |name: &str| {
             let (_, meshes) = all.iter().find(|(n, _)| n == name).unwrap();
             let (s, _, tree, seed) = &meshes[0];
@@ -10040,6 +10161,7 @@ mod tests {
     #[test]
     fn a_skipped_block_or_a_pruned_child_loses_no_surface() {
         let whole = |tree: &SdfNode, o: &MeshOptions| {
+            let _hw = HookWatch::new();
             NO_SKIP.with(|f| f.set(true));
             NO_PRUNE.with(|f| f.set(true));
             let m = mesh(tree, o);
@@ -10052,10 +10174,13 @@ mod tests {
         let (now, st) = mesh(&flat, &o).unwrap();
         let all = whole(&flat, &o);
         assert_eq!((now.tris.len(), mesh_hash(&now)), (all.0.tris.len(), mesh_hash(&all.0)), "{st:?}");
-        OLD_FACTORS.with(|f| f.set(true));
-        let (old, _) = mesh(&flat, &o).unwrap();
-        OLD_FACTORS.with(|f| f.set(false));
-        assert_eq!((old.tris.len(), all.0.tris.len()), (9012, 8292), "the case no longer shows what the factors alone lost");
+        {
+            let _hw = HookWatch::new();
+            OLD_FACTORS.with(|f| f.set(true));
+            let (old, _) = mesh(&flat, &o).unwrap();
+            OLD_FACTORS.with(|f| f.set(false));
+            assert_eq!((old.tris.len(), all.0.tris.len()), (9012, 8292), "the case no longer shows what the factors alone lost");
+        }
         let mut r = Review(0x1234_5678_9abc_def1);
         let mut old_wrong = 0;
         for case in 0..36 {
@@ -10089,9 +10214,11 @@ mod tests {
             let (now, _) = mesh(&tree, &o).unwrap();
             let all = whole(&tree, &o);
             assert_eq!(mesh_hash(&now), mesh_hash(&all.0), "case {case}: {} triangles, {} sampled whole\n{tree:?}", now.tris.len(), all.0.tris.len());
+            let _hw = HookWatch::new();
             OLD_FACTORS.with(|f| f.set(true));
             let (old, _) = mesh(&tree, &o).unwrap();
             OLD_FACTORS.with(|f| f.set(false));
+            drop(_hw);
             old_wrong += usize::from(mesh_hash(&old) != mesh_hash(&all.0));
         }
         // Bodies: each block's list of parts and seams, and the blocks skipped by its value at
@@ -10133,6 +10260,7 @@ mod tests {
     fn a_bodys_mesh_is_charged_for_every_evaluation() {
         for name in ["biped", "quadruped", "serpent", "forked"] {
             let tree = prim(Prim::Body(crate::caro::Carnis::new(crate::caro::tests::test_flesh(name))));
+            let _pw = PrimWatch::new();
             PRIM_WEIGHED.with(|w| w.set(0));
             Did::taken();
             let (_, s) = mesh(&tree, &MeshOptions { max_work: u64::MAX, ..opts(64) }).unwrap();

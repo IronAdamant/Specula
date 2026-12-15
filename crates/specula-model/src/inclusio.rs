@@ -121,13 +121,35 @@ struct Faults {
 }
 
 #[cfg(test)]
+static FAULTS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
 thread_local! {
     static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { k_swapped: false, d_at_hi: false, shares_unnormalised: false, no_fallbacks: false }) };
 }
 
+#[cfg(test)]
+fn with_faults<R>(f: Faults, run: impl FnOnce() -> R) -> R {
+    FAULTS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let old = FAULTS.with(|c| c.replace(f));
+    struct Restore(Faults);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAULTS.with(|c| c.set(self.0));
+            FAULTS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _r = Restore(old);
+    run()
+}
+
+#[inline]
 fn faults() -> Faults {
     #[cfg(test)]
     {
+        if FAULTS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return Faults::default();
+        }
         FAULTS.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]

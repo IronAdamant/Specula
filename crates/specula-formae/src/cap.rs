@@ -71,6 +71,27 @@ fn left(a: Pt, b: Pt, c: Pt, bd: Bound) -> bool {
 }
 
 #[cfg(test)]
+static LOOKS_WATCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) struct LooksWatch;
+
+#[cfg(test)]
+impl LooksWatch {
+    pub(crate) fn new() -> Self {
+        LOOKS_WATCHERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for LooksWatch {
+    fn drop(&mut self) {
+        LOOKS_WATCHERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
 thread_local! {
     /// How many reflex corners the ear tests have looked at, on this thread (the tests hold the
     /// cut's cost by it: a count, never a time).
@@ -382,7 +403,9 @@ fn ears(pts: &[Pt], poly: Vec<u32>, bd: Bound) -> Result<Vec<[u32; 3]>, CapFault
             for gy in y0..=y1 {
                 for &j in &grid[gx * side + gy] {
                     #[cfg(test)]
-                    LOOKS.with(|l| l.set(l.get() + 1));
+                    if LOOKS_WATCHERS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+                        LOOKS.with(|l| l.set(l.get() + 1));
+                    }
                     if !alive[j] || ids.contains(&poly[j]) {
                         continue;
                     }

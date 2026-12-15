@@ -12,7 +12,7 @@ const EPS: f64 = f64::EPSILON;
 
 /// The default runs of the heaviest tests are cut into this many parts, each a test of its own, so
 /// that they run side by side on the test threads (every word is still in one of them).
-pub(crate) const PARTS: usize = 4;
+pub(crate) const PARTS: usize = 12;
 
 /// The `i`-th of `n` parts of `v` (every `n`-th item from the `i`-th): the parts together are `v`.
 pub(crate) fn part<T>(v: Vec<T>, (i, n): (usize, usize)) -> Vec<T> {
@@ -85,6 +85,23 @@ fn t1_every_form_builds_at_its_extremes_3() {
 fn t1_every_form_builds_at_its_extremes_4() {
     t1(false, (3, PARTS));
 }
+
+#[test]
+fn t1_every_form_builds_at_its_extremes_5() { t1(false, (4, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_6() { t1(false, (5, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_7() { t1(false, (6, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_8() { t1(false, (7, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_9() { t1(false, (8, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_10() { t1(false, (9, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_11() { t1(false, (10, PARTS)); }
+#[test]
+fn t1_every_form_builds_at_its_extremes_12() { t1(false, (11, PARTS)); }
 
 /// Test 1 in full (see [`t1_every_form_builds_at_its_extremes`]).
 #[test]

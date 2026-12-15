@@ -261,6 +261,8 @@ impl Mesh {
     /// documentation for the test and why its answer can be trusted. For a closed mesh wound one
     /// way ([`Mesh::validate`]); on another the answer means little.
     pub fn turned_in(&self) -> Option<TurnedIn> {
+        #[cfg(test)]
+        let _scope = crate::ultra::ops::Scope::enter();
         self.turned_in_paced(&mut |_| true).flatten()
     }
 

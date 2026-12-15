@@ -13,7 +13,7 @@
 //! Cancelling only discards work: it never changes what a finished build makes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Most work units one model build may spend (≈ 1.5 s of one reference core), over all its
@@ -54,6 +54,8 @@ pub const PAINT_VERTEX: u64 = 12;
 pub const SIMPLIFY_TRIANGLE: u64 = 3000;
 pub const HULL_POINT: u64 = 600;
 
+static ACTIVE_CANCELS: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
@@ -67,22 +69,31 @@ impl Drop for CancelGuard {
     fn drop(&mut self) {
         let prev = self.previous.take();
         CANCEL.with(|c| *c.borrow_mut() = prev);
+        ACTIVE_CANCELS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
 /// Makes `flag` this thread's cancel flag until the guard is dropped.
 pub fn cancel_on(flag: Arc<AtomicBool>) -> CancelGuard {
+    ACTIVE_CANCELS.fetch_add(1, Ordering::Relaxed);
     let previous = CANCEL.with(|c| c.borrow_mut().replace(flag));
     CancelGuard { previous }
 }
 
 /// The current thread's flag (to hand to worker threads a build spawns).
 pub fn current_flag() -> Option<Arc<AtomicBool>> {
+    if ACTIVE_CANCELS.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
     CANCEL.with(|c| c.borrow().clone())
 }
 
 /// Whether this thread's build was cancelled.
+#[inline]
 pub fn cancelled() -> bool {
+    if ACTIVE_CANCELS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
     CANCEL.with(|c| c.borrow().as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
 }
 

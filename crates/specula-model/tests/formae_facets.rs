@@ -153,10 +153,12 @@ fn every_form_not_faceted_is_shaded_as_before_the_tag() {
 /// raises of 33 plane figures; the ellipsoid, the bicone and the spindle at some arguments), the
 /// same 173 at 939185c7; and in 52 of stage 4's own raises (FORMAE.md, "Facets"). The facet tag
 /// adds none; mending the smoothing would change older bytes, and is not done.
-#[test]
-fn no_two_faces_within_a_degree_crease() {
+fn check_no_two_faces_within_a_degree_crease_part(part: usize, parts: usize) {
     let mut models = 0;
-    for f in forms() {
+    for (idx, f) in forms().iter().enumerate() {
+        if idx % parts != part {
+            continue;
+        }
         for set in 0..2 {
             let found = Found { form: f, alias: None };
             let args = drawn(found, set);
@@ -172,8 +174,25 @@ fn no_two_faces_within_a_degree_crease() {
             }
         }
     }
-    assert!(models > 500, "{models} models");
+    assert!(models > 500 / parts, "{models} models in shard {part}/{parts}");
 }
+
+#[test]
+fn no_two_faces_within_a_degree_crease_0() { check_no_two_faces_within_a_degree_crease_part(0, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_1() { check_no_two_faces_within_a_degree_crease_part(1, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_2() { check_no_two_faces_within_a_degree_crease_part(2, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_3() { check_no_two_faces_within_a_degree_crease_part(3, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_4() { check_no_two_faces_within_a_degree_crease_part(4, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_5() { check_no_two_faces_within_a_degree_crease_part(5, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_6() { check_no_two_faces_within_a_degree_crease_part(6, 8); }
+#[test]
+fn no_two_faces_within_a_degree_crease_7() { check_no_two_faces_within_a_degree_crease_part(7, 8); }
 
 /// A faceted mesh's vertices in the modeller: each point once for each plane its faces lie in
 /// (faces in one plane, as the stella octangula's pairs of triangles, share their corners; planes

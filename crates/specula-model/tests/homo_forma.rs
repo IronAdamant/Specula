@@ -353,7 +353,7 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
     }
     assert_eq!(bodies.len(), 4476, "expected full 4,476-body corpus grid");
 
-    let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 24));
     let chunk_size = bodies.len().div_ceil(n_threads);
     let partials: Vec<std::collections::BTreeMap<&'static str, (f32, f32, String)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = bodies

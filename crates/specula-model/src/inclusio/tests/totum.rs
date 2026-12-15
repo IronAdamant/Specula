@@ -8,7 +8,7 @@
 //! median man and woman among the bodies; and the four seeded faults, each seen failing (a).
 //! No test asks an enclosure to hold caro's `f32` value.
 
-use super::super::totum::{Faults, FAULTS};
+use super::super::totum::{with_faults, Faults};
 use super::pars::{all_bodies, at, body, d3, dot, near, oracle, site, sub, unit, Body as Pieces, D3, U64};
 use super::{blend64, bodies, Rng};
 use crate::caro::{joints_of, Bone, Flesh, Swell};
@@ -217,18 +217,62 @@ fn look(m: &mut Measured, w: &Whole, x32: [f32; 3], kind: &str) {
 }
 
 /// (a), (c), (d) at `count` random points near the bodies' parts and every constructed point.
+/// Generates points deterministically in exact sequence order, evaluates across worker threads
+/// when large, and merges statistics in exact index order.
+#[allow(clippy::disallowed_methods, reason = "test harness evaluates independent points by index and merges in exact index order")]
 fn points(all: &[Whole], count: usize, seed: u64) -> Measured {
     let mut r = Rng(seed);
-    let mut m = Measured::default();
+    let mut items: Vec<(usize, [f32; 3], &'static str)> = Vec::with_capacity(count + 256);
     for q in 0..count {
-        let w = &all[q % all.len()];
+        let wi = q % all.len();
+        let w = &all[wi];
         let i = r.pick(flesh(w).parts());
         let x = near(&mut r, &w.pieces, i).map(|c| c as f32);
-        look(&mut m, w, x, "near");
+        items.push((wi, x, "near"));
     }
-    for w in all {
+    for (wi, w) in all.iter().enumerate() {
         for (x, kind) in constructed(&mut r, w) {
-            look(&mut m, w, x.map(|c| c as f32), kind);
+            items.push((wi, x.map(|c| c as f32), kind));
+        }
+    }
+    if items.len() < 16_000 {
+        let mut m = Measured::default();
+        for &(wi, x, kind) in &items {
+            look(&mut m, &all[wi], x, kind);
+        }
+        return m;
+    }
+    let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let chunk = items.len().div_ceil(n_threads).max(1);
+    let partials: Vec<(Measured, u64)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|slice| {
+                scope.spawn(move || {
+                    let crossed_before = crossed_joins();
+                    let mut local = Measured::default();
+                    for &(wi, x, kind) in slice {
+                        look(&mut local, &all[wi], x, kind);
+                    }
+                    (local, crossed_joins() - crossed_before)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("worker")).collect()
+    });
+    let mut m = Measured::default();
+    for (p, dc) in partials {
+        assert_eq!(dc, 0, "a join's ends crossed on unfaulted input");
+        m.points += p.points;
+        m.apart += p.apart;
+        m.unproved += p.unproved;
+        m.oracle_off += p.oracle_off;
+        m.widest = m.widest.max(p.widest);
+        m.widest_share = m.widest_share.max(p.widest_share);
+        m.worst_value = m.worst_value.max(p.worst_value);
+        m.worst_whole = m.worst_whole.max(p.worst_whole);
+        if m.first.is_none() {
+            m.first = p.first;
         }
     }
     m
@@ -329,10 +373,7 @@ fn every_seeded_fault_of_item_5_fails() {
     let all = the_bodies();
     let none = Faults::default();
     let apart = |f: Faults| -> u64 {
-        FAULTS.with(|c| c.set(f));
-        let m = points(&all, 10_000, 11);
-        FAULTS.with(|c| c.set(Faults::default()));
-        m.apart
+        with_faults(f, || points(&all, 10_000, 11).apart)
     };
     for (name, f) in [
         ("the cull at T", Faults { cull_at_keep: true, ..none }),
@@ -392,9 +433,7 @@ fn a_long_box_across_the_cull_meets_the_f64_instance() {
     let n = long_cull_boxes(&all, 0xC0_11).unwrap_or_else(|e| panic!("{e}"));
     assert!(n > 0, "no long box across the cull");
     assert_eq!(crossed_joins(), crossed, "a join's ends crossed on unfaulted input");
-    FAULTS.with(|c| c.set(Faults { cull_at_high_end: true, ..Faults::default() }));
-    let seen = long_cull_boxes(&all, 0xC0_11).is_err();
-    FAULTS.with(|c| c.set(Faults::default()));
+    let seen = with_faults(Faults { cull_at_high_end: true, ..Faults::default() }, || long_cull_boxes(&all, 0xC0_11).is_err());
     assert!(seen, "the cull at the capsule term's high end: not seen failing a long box");
 }
 

@@ -39,13 +39,35 @@ pub(crate) struct Faults {
 }
 
 #[cfg(test)]
+static FAULTS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
 thread_local! {
     pub(crate) static FAULTS: std::cell::Cell<Faults> = const { std::cell::Cell::new(Faults { cull_at_keep: false, seam_left_out: false, divisor_dropped: false, widths_exchanged: false, cull_at_high_end: false }) };
 }
 
+#[cfg(test)]
+pub(crate) fn with_faults<R>(f: Faults, run: impl FnOnce() -> R) -> R {
+    FAULTS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let old = FAULTS.with(|c| c.replace(f));
+    struct Restore(Faults);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAULTS.with(|c| c.set(self.0));
+            FAULTS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _r = Restore(old);
+    run()
+}
+
+#[inline]
 fn faults() -> Faults {
     #[cfg(test)]
     {
+        if FAULTS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return Faults::default();
+        }
         FAULTS.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]

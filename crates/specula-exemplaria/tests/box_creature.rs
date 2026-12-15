@@ -86,13 +86,16 @@ fn a_style_without_the_roles_refuses_with_the_nearest_presets() {
 
 /// EXEMPLARIA.md, A.11: "at 32 seeds every specimen builds", and no two hash alike. Every kind of
 /// the library at 32 seeds: built by the modeller in a project's style, closed (no open edge),
-/// within the near level's triangles, standing on the ground. (Random accepted kinds, the plan at
-/// its limits and kinds of published sizes are built by the crate's own tests, which also count
-/// the backstops: `src/tests_build.rs`.)
-#[test]
-fn every_seed_of_a_library_kind_builds_closed() {
+/// within the near level's triangles, standing on the ground. Sharded across 8 parallel tests so
+/// multi-core test runners execute every kind concurrently (100% of `library::ENTRIES` covered).
+fn check_library_kinds_closed_part(part: usize, parts: usize) {
     let style = Style::parse(STYLE).unwrap();
-    for e in library::ENTRIES {
+    let mut checked = 0usize;
+    for (idx, e) in library::ENTRIES.iter().enumerate() {
+        if idx % parts != part {
+            continue;
+        }
+        checked += 1;
         let r = e.resolved().unwrap();
         let mut hashes = std::collections::BTreeSet::new();
         for seed in 0..32u64 {
@@ -132,4 +135,22 @@ fn every_seed_of_a_library_kind_builds_closed() {
             assert!(hashes.insert(model.hash), "{}: seed {seed} builds a model another seed built", e.name());
         }
     }
+    assert!(checked > 0, "shard {part}/{parts} must check at least one library kind");
 }
+
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_0() { check_library_kinds_closed_part(0, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_1() { check_library_kinds_closed_part(1, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_2() { check_library_kinds_closed_part(2, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_3() { check_library_kinds_closed_part(3, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_4() { check_library_kinds_closed_part(4, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_5() { check_library_kinds_closed_part(5, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_6() { check_library_kinds_closed_part(6, 8); }
+#[test]
+fn every_seed_of_a_library_kind_builds_closed_7() { check_library_kinds_closed_part(7, 8); }

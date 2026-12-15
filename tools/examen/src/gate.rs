@@ -52,6 +52,7 @@ use specula_core::Json;
 use crate::changed::{self, Change, Tier};
 use crate::cli::Args;
 use crate::mensura;
+use crate::parallel::{self, TestBinary};
 use crate::passed;
 use crate::pin;
 use crate::run::{root, run, target_dir, Ran};
@@ -225,6 +226,9 @@ struct Gate {
     said: Vec<(String, String, String)>,
     /// The machine's speed reference, first measured at the gate's start (`mensura.rs`).
     reference: Option<mensura::Reference>,
+    /// Compiled test binaries discovered during `tests` (reused directly by `repeat`, `slow`, and
+    /// `speed` so Cargo never triggers redundant feature-unification relinks).
+    binaries: Option<Vec<TestBinary>>,
 }
 
 impl Gate {
@@ -318,9 +322,47 @@ impl Gate {
         }
     }
 
+    fn parse_ran(&mut self, label: &str, name: &str, ran: Ran) -> (Parsed, Ran, Vec<String>) {
+        println!("  {name}: {} in {:.0} s", ran.exit.said(), ran.seconds);
+        let parsed = parse(&ran.log);
+        self.heard(label, &ran.log);
+        let why = verdict(&parsed, ran.exit);
+        (parsed, ran, why)
+    }
+
     fn step_tests(&mut self) {
-        println!("tests (the whole workspace, once)");
-        let (parsed, ran, why) = self.tests("tests", "tests", &self.cargo(&["test", "--no-fail-fast", "--workspace"]), &[], 150);
+        println!("tests (the whole workspace, built once and run in parallel across crates)");
+        let build_cmd = self.cargo(&["test", "--workspace", "--no-run", "--message-format=json-render-diagnostics"]);
+        let built = parallel::build_and_discover(&build_cmd, &self.root, &self.opts.out, "tests", &[], Duration::from_secs(90 * 60));
+        println!("  tests-build: {} ({} binaries) in {:.0} s", built.exit.said(), built.binaries.len(), built.seconds);
+        if !built.exit.ok() {
+            let _ = std::fs::write(self.opts.out.join("tests.log"), &built.build_log);
+            let ran = Ran { exit: built.exit, log: built.build_log, seconds: built.seconds };
+            let (parsed, ran, why) = self.parse_ran("tests", "tests", ran);
+            println!("  {} passed, {} failed", parsed.passed, parsed.failed);
+            self.record("tests", parsed_json(&parsed, &ran));
+            for w in why {
+                self.fail(format!("tests: {w}"));
+            }
+            return;
+        }
+        let doc_ran = self.run("doctests", &self.cargo(&["test", "--workspace", "--doc", "--no-fail-fast"]), &[], 30, true);
+        let ran = parallel::run_binaries_parallel(
+            &built.binaries,
+            parallel::ParallelRun {
+                build_log: &built.build_log,
+                extra_tail_log: Some((&doc_ran.log, doc_ran.exit)),
+                log_path: &self.opts.out.join("tests.log"),
+                timings_path: &self.opts.out.join("timings.json"),
+                out_dir: &self.opts.out,
+                env: &[],
+                step_limit: Duration::from_secs(120 * 60),
+            },
+        );
+        self.binaries = Some(built.binaries);
+        let total_secs = built.seconds + doc_ran.seconds + ran.seconds;
+        let ran = Ran { seconds: total_secs, ..ran };
+        let (parsed, ran, why) = self.parse_ran("tests", "tests", ran);
         println!("  {} passed, {} failed", parsed.passed, parsed.failed);
         if parsed.drivers_not_loaded > 0 {
             println!("  NOTE: a GPU driver failed to load {} time(s) in this run: those tests ran without that adapter", parsed.drivers_not_loaded);
@@ -331,17 +373,46 @@ impl Gate {
         }
     }
 
-    /// The engine's library tests, as the repeat and the slow-worker runs start them.
-    fn lib(&self) -> Vec<String> {
-        let threads = self.opts.threads.to_string();
-        self.cargo(&["test", "-p", &self.opts.package, "--lib", "--", "--test-threads", &threads])
+    /// Finds the compiled library test binary for `self.opts.package` (reusing the binary built in
+    /// `step_tests`, or compiling it once via `--no-run` when running `--only repeat`/`slow`).
+    fn lib_binary(&mut self) -> Result<TestBinary, (Exit, String, f64)> {
+        if let Some(b) = self.binaries.as_ref().and_then(|bs| bs.iter().find(|b| b.package == self.opts.package && b.is_lib()).cloned()) {
+            return Ok(b);
+        }
+        let cmd = self.cargo(&["test", "-p", &self.opts.package, "--lib", "--no-run", "--message-format=json-render-diagnostics"]);
+        let built = parallel::build_and_discover(&cmd, &self.root, &self.opts.out, "lib", &[], Duration::from_secs(45 * 60));
+        if !built.exit.ok() {
+            return Err((built.exit, built.build_log, built.seconds));
+        }
+        let Some(found) = built.binaries.into_iter().find(|b| b.package == self.opts.package && b.is_lib()) else {
+            return Err((Exit::Code(1), format!("could not find compiled lib test binary for {}", self.opts.package), built.seconds));
+        };
+        Ok(found)
+    }
+
+    fn run_lib_once(&mut self, label: &str, name: &str, bin: &TestBinary, env: &[(&str, String)], minutes: u64) -> (Parsed, Ran, Vec<String>) {
+        let args = vec!["--test-threads".to_owned(), self.opts.threads.to_string()];
+        let ran = parallel::run_binaries_sequential(&[bin], &args, env, &self.opts.out.join(format!("{name}.log")), &self.opts.out, Duration::from_secs(minutes * 60));
+        self.parse_ran(label, name, ran)
     }
 
     fn step_repeat(&mut self, runs: &mut Vec<Parsed>) {
         println!("repeat ({}'s library tests, {} more runs at {} test threads)", self.opts.package, self.opts.repeat, self.opts.threads);
+        let bin = match self.lib_binary() {
+            Ok(b) => b,
+            Err((exit, log, secs)) => {
+                let ran = Ran { exit, log, seconds: secs };
+                let (_, _, why) = self.parse_ran("repeat", "repeat-build", ran);
+                self.record("repeat", vec![("runs", Json::Num(self.opts.repeat as f64)), ("failed_runs", Json::Num(self.opts.repeat as f64)), ("tests_each", Json::arr([]))]);
+                for w in why {
+                    self.fail(format!("repeat: {w}"));
+                }
+                return;
+            }
+        };
         let (mut failed_runs, mut counts) = (0, BTreeSet::new());
         for i in 1..=self.opts.repeat {
-            let (parsed, _, why) = self.tests(&format!("repeat run {i}"), &format!("repeat-{i}"), &self.lib(), &[], 45);
+            let (parsed, _, why) = self.run_lib_once(&format!("repeat run {i}"), &format!("repeat-{i}"), &bin, &[], 45);
             failed_runs += usize::from(!why.is_empty());
             counts.insert(parsed.passed + parsed.failed);
             for w in why {
@@ -360,8 +431,20 @@ impl Gate {
 
     fn step_slow(&mut self, runs: &mut Vec<Parsed>) {
         println!("slow workers (every worker starts its job {} ms late)", self.opts.slow_workers_ms);
+        let bin = match self.lib_binary() {
+            Ok(b) => b,
+            Err((exit, log, secs)) => {
+                let ran = Ran { exit, log, seconds: secs };
+                let (parsed, ran, why) = self.parse_ran("slow workers", "slow-workers", ran);
+                self.record("slow", parsed_json(&parsed, &ran));
+                for w in why {
+                    self.fail(format!("slow workers: {w}"));
+                }
+                return;
+            }
+        };
         let env = [("SPECULA_TEST_WORKER_DELAY_MS", self.opts.slow_workers_ms.to_string())];
-        let (parsed, ran, why) = self.tests("slow workers", "slow-workers", &self.lib(), &env, 60);
+        let (parsed, ran, why) = self.run_lib_once("slow workers", "slow-workers", &bin, &env, 60);
         self.record("slow", parsed_json(&parsed, &ran));
         for w in why {
             self.fail(format!("slow workers: {w}: these depend on when a worker runs"));
@@ -376,6 +459,26 @@ impl Gate {
         if total == 0 {
             self.fail("speed: found no test that holds a speed budget (has `speed_budget(` been renamed?)".to_owned());
         }
+        // Build once BEFORE taking any `mensura` sample (or reuse the binaries already built by
+        // `step_tests`) so Cargo never relinks or triggers AV scans mid-measurement.
+        let bins = if let Some(existing) = self.binaries.clone() {
+            existing
+        } else {
+            let mut build_args: Vec<&str> = vec!["test", "--no-run", "--message-format=json-render-diagnostics"];
+            for pkg in budgets.keys() {
+                build_args.push("-p");
+                build_args.push(pkg.as_str());
+            }
+            let built = parallel::build_and_discover(&self.cargo(&build_args), &self.root, &self.opts.out, "speed", &[], Duration::from_secs(60 * 60));
+            println!("  speed-build: {} ({} binaries) in {:.0} s", built.exit.said(), built.binaries.len(), built.seconds);
+            if !built.exit.ok() {
+                self.fail(format!("speed: build failed ({})", built.exit.said()));
+                self.record("speed", vec![("tests", Json::Num(total as f64)), ("packages", Json::Obj(Vec::new()))]);
+                return;
+            }
+            self.binaries = Some(built.binaries.clone());
+            built.binaries
+        };
         // How slow the machine is now against its best (`mensura.rs`): the budgets are scaled by
         // it. The best is the least sample this checkout ever took, the gate's start included.
         let mut reference = self.reference.take().unwrap_or_else(|| mensura::Reference::open(mensura::kept_at(&target_dir())));
@@ -398,10 +501,12 @@ impl Gate {
                 ));
                 continue;
             }
-            let mut args = vec!["test", "-p", package.as_str(), "--", "--test-threads", "1"];
-            args.extend(names.iter().map(String::as_str));
+            let pkg_bins: Vec<&TestBinary> = bins.iter().filter(|b| b.package == *package).collect();
+            let mut args = vec!["--test-threads".to_owned(), "1".to_owned()];
+            args.extend(names.iter().cloned());
             let env = [("SPECULA_SPEED_TESTS", format!("{factor:.2}"))];
-            let (parsed, ran, why) = self.tests(&format!("speed ({package})"), &format!("speed-{package}"), &self.cargo(&args), &env, 45);
+            let ran = parallel::run_binaries_sequential(&pkg_bins, &args, &env, &self.opts.out.join(format!("speed-{package}.log")), &self.opts.out, Duration::from_secs(45 * 60));
+            let (parsed, ran, why) = self.parse_ran(&format!("speed ({package})"), &format!("speed-{package}"), ran);
             let mut fields = parsed_json(&parsed, &ran);
             fields.extend(measured);
             fields.push(("named", Json::Num(names.len() as f64)));
@@ -463,9 +568,10 @@ fn adapters_in(line: &str) -> Option<u64> {
 
 /// The gate. Returns the process's exit code: 0 passed, 1 failed, 2 asked wrongly.
 pub fn main(mut args: Args) -> i32 {
+    let default_jobs = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).clamp(4, 16)) as u64;
     let parsed = (|| -> Result<_, String> {
         let opts = Options {
-            jobs: args.number("--jobs", 8)?,
+            jobs: args.number("--jobs", default_jobs)?,
             repeat: args.number("--repeat", 5)?,
             threads: args.number("--threads", 16)?,
             slow_workers_ms: args.number("--slow-workers-ms", 30)?,
@@ -525,7 +631,7 @@ pub fn main(mut args: Args) -> i32 {
         println!("speed reference: {now:.0} ms now, best {:.0} ms{since}", r.best());
         r
     });
-    let mut gate = Gate { opts, root, steps: Vec::new(), failures: Vec::new(), said: Vec::new(), reference };
+    let mut gate = Gate { opts, root, steps: Vec::new(), failures: Vec::new(), said: Vec::new(), reference, binaries: None };
 
     gate.step_rust();
     if TEST_STEPS.iter().any(|s| has(s)) {
