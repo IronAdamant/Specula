@@ -225,9 +225,19 @@ fn parse_homo_from_shape(shape: &Json, params: &BTreeMap<String, f64>, style: &S
 }
 
 fn parse_body_style(shape: &Json, params: &BTreeMap<String, f64>) -> BodyStyleOverrides {
-    let mut ov = BodyStyleOverrides::default();
+    let mut ov = if shape.get("style").and_then(Json::as_str) == Some("anime") {
+        BodyStyleOverrides::anime()
+    } else {
+        BodyStyleOverrides::default()
+    };
     if let Some(expr) = shape.get("expressions").and_then(Json::as_bool) {
         ov.expressions = expr;
+    }
+    if let Some(full) = shape.get("expressions_full").and_then(Json::as_bool) {
+        ov.expressions_full = full;
+        if full {
+            ov.expressions = true;
+        }
     }
     let Some(o) = shape.get("overrides").filter(|v| v.as_object().is_some()) else {
         return ov;
@@ -239,7 +249,7 @@ fn parse_body_style(shape: &Json, params: &BTreeMap<String, f64>) -> BodyStyleOv
     if let Some(v) = shape_f64(o, "limb_slender", params) { ov.limb_slender = v; }
     if let Some(v) = shape_f64(o, "torso_chest", params) { ov.torso_width[0] = v; }
     if let Some(v) = shape_f64(o, "torso_waist", params) { ov.torso_width[1] = v; }
-    if let Some(v) = shape_f64(o, "torso_hip", params) { ov.torso_width[2] = v; }
+    if let Some(v) = shape_f64(o, "torso_hips", params).or_else(|| shape_f64(o, "torso_hip", params)) { ov.torso_width[2] = v; }
     if let Some(v) = shape_f64(o, "iris_ratio", params) { ov.head_style.iris_ratio = Some(v); }
     ov
 }
@@ -317,9 +327,9 @@ fn add_face_calipers(
 
     let trichion = find_landmark(pts, &["head.face.trichion", "trichion", "hairline"]);
     let glabella = find_landmark(pts, &["head.face.glabella", "glabella"]);
-    let sellion = find_landmark(pts, &["head.nose.sellion", "sellion"]);
-    let subnasale = find_landmark(pts, &["head.nose.subnasale", "subnasale"]);
-    let menton = find_landmark(pts, &["head.chin.menton", "menton"]);
+    let sellion = find_landmark(pts, &["head.face.sellion", "head.nose.sellion", "sellion"]);
+    let subnasale = find_landmark(pts, &["head.face.subnasale", "head.nose.subnasale", "subnasale"]);
+    let menton = find_landmark(pts, &["head.face.menton", "head.chin.menton", "menton"]);
 
     if let (Some(tr), Some(gl), Some(sn), Some(me)) = (trichion, glabella, subnasale, menton) {
         let total_third = ((tr[1] - me[1]).abs() * 1000.0) / 3.0;
@@ -334,14 +344,14 @@ fn add_face_calipers(
     }
 
     if let (Some(cl), Some(cr)) = (
-        find_landmark(pts, &["head.cheek_l.apex", "cheek_l", "zygion_l"]),
-        find_landmark(pts, &["head.cheek_r.apex", "cheek_r", "zygion_r"]),
+        find_landmark(pts, &["head.face.zygion_l", "zygion_l", "head.cheek_l.apex", "cheek_l"]),
+        find_landmark(pts, &["head.face.zygion_r", "zygion_r", "head.cheek_r.apex", "cheek_r"]),
     ) {
         add_caliper(calipers, "bizygomatic_breadth", cl, cr, head_b, head_b, man.body().dimension("bizygomatic_breadth"));
     }
     if let (Some(jl), Some(jr)) = (
-        find_landmark(pts, &["head.jaw_l.angle", "jaw_l", "gonion_l"]),
-        find_landmark(pts, &["head.jaw_r.angle", "jaw_r", "gonion_r"]),
+        find_landmark(pts, &["head.jaw.gonion_l", "gonion_l", "head.jaw_l.angle", "jaw_l"]),
+        find_landmark(pts, &["head.jaw.gonion_r", "gonion_r", "head.jaw_r.angle", "jaw_r"]),
     ) {
         add_caliper(calipers, "bigonial_jaw_breadth", jl, jr, jaw_b, jaw_b, face.map(|f| f.jaw_breadth * 1000.0));
     }

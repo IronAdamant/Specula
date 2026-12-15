@@ -110,11 +110,41 @@ pub struct HairStyleMeta {
     pub tip_color: Option<Rgba>,
     /// Optional micro-detail surface preset (typically `fur` or `feathers`).
     pub micro_detail: Option<MicroDetailPreset>,
+    /// Optional built-in optical preset (`black`, `brown`, `auburn`, `blonde`, `silver`, `fur`, `anime`).
+    pub preset: Option<String>,
+    /// Optional Chiang 2016 / pbrt-v4 eumelanin concentration (`0.0..=10.0`).
+    pub eumelanin: Option<f32>,
+    /// Optional Chiang 2016 / pbrt-v4 pheomelanin concentration (`0.0..=10.0`).
+    pub pheomelanin: Option<f32>,
+    /// Optional Marschner primary cuticle tilt `α_R` in degrees (`-15.0..=15.0`).
+    pub cuticle_tilt_deg: Option<f32>,
+    /// Optional longitudinal roughness shift (`-0.5..=0.5`).
+    pub roughness_shift: Option<f32>,
+    /// Optional Yan 2015 animal-fur medulla scatter strength (`0.0..=1.0`).
+    pub medulla_scatter: Option<f32>,
+    /// Optional anime/stylised cel halo band strength (`0.0..=1.0`).
+    pub stylised_band: Option<f32>,
+    /// Optional alpha cutoff (`0.0..=1.0`) for textured strand cards.
+    pub alpha_cutoff: Option<f32>,
 }
 
 impl Default for HairStyleMeta {
     fn default() -> Self {
-        Self { sheen: 0.35, anisotropy: 0.65, root_color: None, tip_color: None, micro_detail: None }
+        Self {
+            sheen: 0.35,
+            anisotropy: 0.65,
+            root_color: None,
+            tip_color: None,
+            micro_detail: None,
+            preset: None,
+            eumelanin: None,
+            pheomelanin: None,
+            cuticle_tilt_deg: None,
+            roughness_shift: None,
+            medulla_scatter: None,
+            stylised_band: None,
+            alpha_cutoff: None,
+        }
     }
 }
 
@@ -416,11 +446,25 @@ fn parse_hair_meta(path: &str, v: &Json) -> Result<HairStyleMeta, RecipeError> {
                         .ok_or_else(|| style_err(&fpath, "must be one of: skin, fur, scales, feathers, chitin, horn_claw"))?,
                 );
             }
+            "preset" => {
+                let name = val.as_str().ok_or_else(|| style_err(&fpath, "must be a hair preset name string"))?;
+                if !matches!(name, "black" | "brown" | "auburn" | "blonde" | "silver" | "fur" | "anime") {
+                    return Err(style_err(&fpath, "must be one of: black, brown, auburn, blonde, silver, fur, anime"));
+                }
+                h.preset = Some(name.to_string());
+            }
+            "eumelanin" => h.eumelanin = Some(ranged(0.0, 10.0)?),
+            "pheomelanin" => h.pheomelanin = Some(ranged(0.0, 10.0)?),
+            "cuticle_tilt_deg" => h.cuticle_tilt_deg = Some(ranged(-15.0, 15.0)?),
+            "roughness_shift" => h.roughness_shift = Some(ranged(-0.5, 0.5)?),
+            "medulla_scatter" => h.medulla_scatter = Some(ranged(0.0, 1.0)?),
+            "stylised_band" => h.stylised_band = Some(ranged(0.0, 1.0)?),
+            "alpha_cutoff" => h.alpha_cutoff = Some(ranged(0.0, 1.0)?),
             _ => {
                 return Err(RecipeError::new(
                     fpath,
                     ErrorCode::UnknownField,
-                    "hair fields: sheen, anisotropy, root_color, tip_color, micro_detail",
+                    "hair fields: preset, sheen, anisotropy, root_color, tip_color, micro_detail, eumelanin, pheomelanin, cuticle_tilt_deg, roughness_shift, medulla_scatter, stylised_band, alpha_cutoff",
                 ));
             }
         }

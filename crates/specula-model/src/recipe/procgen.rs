@@ -240,6 +240,7 @@ pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     o("resolution", Int),
     o("jaw", Bool),
     o("expressions", Bool),
+    o("expressions_full", Bool),
     o("style", Choice(&["realistic", "anime"])),
     o("overrides", NumMap),
 ];
@@ -269,6 +270,7 @@ pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     o("subdiv", Int),
     o("part", Choice(&["whole", "body", "eyes"])),
     o("expressions", Bool),
+    o("expressions_full", Bool),
     o("overrides", NumMap),
     o("colors", ColorMap),
 ];
@@ -1260,6 +1262,7 @@ impl Ctx<'_> {
             crate::homo::forma::BodyStyleOverrides::default()
         };
         style.expressions = self.bool(n, "expressions", false);
+        style.expressions_full = self.bool(n, "expressions_full", false);
 
         if let Some(Val::Obj(ov)) = n.get("overrides") {
             let mut eye_scale: Option<f64> = None;
@@ -2742,15 +2745,15 @@ pub(super) fn bake_textures(recipe: &Recipe, params: &BuildParams, lod0: &MeshDa
     let mut gpu = 0u64;
     // The parts' material keys, then `extra` keys (the terrain renderer's layers: `terrain+<graph>`).
     for key in lod0.parts.iter().map(|p| &p.material).chain(extra) {
-        let Some((_, tex)) = key.split_once('+') else { continue };
         if out.iter().any(|(k, _): &(String, Arc<TextureSet>)| k == key) {
             continue;
         }
-        let set = match baked.get(tex) {
-            Some(s) => Arc::clone(s),
-            None => {
+        let (cache_key, path_graph): (String, Option<(String, TexGraph)>) = if let Some((_, tex)) = key.split_once('+') {
+            if baked.contains_key(tex) {
+                (tex.to_string(), None)
+            } else {
                 // `lib:<file>`: a library graph; `<recipe>/<name>`: an inline graph of that recipe.
-                let (path, graph): (String, TexGraph) = if let Some(lib) = tex.strip_prefix("lib:") {
+                let pg = if let Some(lib) = tex.strip_prefix("lib:") {
                     let path = recipe.textures.iter().find(|(_, s)| matches!(s, TexSource::Library(l) if l == lib)).map_or_else(|| format!("textures({lib})"), |(n, _)| format!("textures.{n}"));
                     let text = params.library.and_then(|l| l.get(lib)).ok_or_else(|| e(&path, ErrorCode::UnknownAsset, format!("texture graph '{lib}' is not in the recipe library")))?;
                     let json = Json::parse(text).map_err(|er| e(&path, ErrorCode::Json, format!("{lib}: {}", er.message)).with_offset(er.offset))?;
@@ -2764,6 +2767,21 @@ pub(super) fn bake_textures(recipe: &Recipe, params: &BuildParams, lod0: &MeshDa
                         _ => return Err(e(&path, ErrorCode::UnknownName, format!("texture '{name}' is inline in the included recipe '{owner}': included recipes' inline graphs aren't baked; make it a library texture graph file"))),
                     }
                 };
+                (tex.to_string(), Some(pg))
+            }
+        } else if let Some(g) = params.style.micro_detail_graph(key) {
+            let ck = format!("micro:{key}");
+            if baked.contains_key(&ck) {
+                (ck, None)
+            } else {
+                (ck, Some((format!("style.materials.{key}.micro_detail"), g)))
+            }
+        } else {
+            continue;
+        };
+        let set = match (baked.get(&cache_key), path_graph) {
+            (Some(s), _) => Arc::clone(s),
+            (None, Some((path, graph))) => {
                 gpu += graph.gpu_bytes();
                 if gpu > texgraph::MAX_MODEL_GPU_BYTES {
                     return Err(e(&path, ErrorCode::Limit, format!("the model's texture sets would take {gpu} GPU bytes; at most {} per model (fewer or smaller textures)", texgraph::MAX_MODEL_GPU_BYTES)).with_numbers(gpu as f64, texgraph::MAX_MODEL_GPU_BYTES as f64));
@@ -2773,9 +2791,10 @@ pub(super) fn bake_textures(recipe: &Recipe, params: &BuildParams, lod0: &MeshDa
                     return Err(e(&path, ErrorCode::Limit, format!("with its textures the model needs {work} work units; at most {MAX_BUILD_WORK} (lower texture sizes, octaves, blur or ao radius)")).with_numbers(work as f64, MAX_BUILD_WORK as f64));
                 }
                 let s = Arc::new(texgraph::bake(&graph, threads).map_err(|er| RecipeError { path: format!("{path}.{}", er.path), ..er })?);
-                baked.insert(tex.to_string(), Arc::clone(&s));
+                baked.insert(cache_key, Arc::clone(&s));
                 s
             }
+            (None, None) => continue,
         };
         out.push((key.clone(), set));
     }

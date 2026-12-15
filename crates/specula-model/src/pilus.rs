@@ -1161,6 +1161,12 @@ struct HairBuilder {
 
 type HairShapeAttrs = (Shape, Vec<[f32; 2]>, Vec<[f32; 4]>, Vec<[u8; 4]>, Vec<[u8; 4]>);
 
+/// Triangle count emitted by [`HairBuilder::push_closed_lock`] for `n_seg` length segments
+/// (6-sided rounded elliptical cross-section: 6 root cap + `12 * (n_seg - 1)` tube + 6 tip apex).
+const fn lock_tris(n_seg: usize) -> usize {
+    12 * n_seg
+}
+
 impl HairBuilder {
     fn new() -> Self {
         Self {
@@ -1210,11 +1216,13 @@ impl HairBuilder {
     if norm(ortho) > 1e-6 { unit(ortho) } else { perp(new_t) }
 }
 
-/// Emits one **closed, watertight, outward-CCW 3D tapered lock volume** along `pts` (`pts.len() >= 3`).
+    /// Emits one **closed, watertight, outward-CCW 3D tapered lock volume** along `pts` (`pts.len() >= 3`).
     ///
-    /// Geometry: 4-sided diamond cross-section `[+B*w, +N*t, -B*w, -N*t*0.65]` around each interior
-    /// station, capped cleanly with 2 triangles at root `pts[0]` and tapered to a closed 4-triangle
-    /// apex at tip `pts[last]`. Every vertex carries the exact unit root-to-tip strand-flow tangent.
+    /// Geometry: 6-sided smooth rounded elliptical cross-section (`th_k >= 0.80 * w_k`, dihedral
+    /// angles `< 72°` so every lock has zero razor edges under `FORM.md` while keeping crisp ribbon
+    /// readability) around each interior station, closed cleanly with a 6-triangle tapered root dome
+    /// tucked slightly behind `pts[0]` and a 6-triangle apex at tip `pts[last]`. Every vertex carries
+    /// the exact unit root-to-tip strand-flow tangent.
     #[allow(clippy::too_many_arguments)]
     fn push_closed_lock(
         &mut self,
@@ -1226,6 +1234,14 @@ impl HairBuilder {
         tip_col: [f32; 3],
         skin: &[([u8; 4], [u8; 4])],
     ) {
+        const HEX_COORDS: [(f64, f64, f32); 6] = [
+            (1.0, 0.0, 0.0),
+            (0.5, 0.866_025_403_784_438_6, 0.25),
+            (-0.5, 0.866_025_403_784_438_6, 0.75),
+            (-1.0, 0.0, 1.0),
+            (-0.5, -0.866_025_403_784_438_6, 0.75),
+            (0.5, -0.866_025_403_784_438_6, 0.25),
+        ];
         let n = pts.len();
         if n < 3 {
             return;
@@ -1244,12 +1260,14 @@ impl HairBuilder {
             tangs.push(t);
         }
 
-        let mut rings: Vec<[u32; 4]> = Vec::with_capacity(n_seg);
+        let mut rings: Vec<[u32; 6]> = Vec::with_capacity(n_seg);
         let mut prev_n = {
             let n0 = sub(normals[0], scale(tangs[0], dot(normals[0], tangs[0])));
             if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) }
         };
         let mut prev_t = tangs[0];
+        let mut root_w = base_width.max(0.0007);
+        let mut root_c = [base_col[0] * 0.85, base_col[1] * 0.85, base_col[2] * 0.85, 1.0];
 
         for k in 0..n_seg {
             let frac = k as f64 / n_seg as f64;
@@ -1270,7 +1288,10 @@ impl HairBuilder {
                 (1.0 - ((frac - 0.25) / 0.75) * 0.72).max(0.22)
             };
             let w_k = (base_width * taper).max(0.0007);
-            let th_k = (base_thick * taper).max(0.0005);
+            // Smooth rounded elliptical thickness (`>= 0.88 * w_k`) keeps every longitudinal dihedral
+            // turn <= 67° (well below both `RAZOR_DEG = 75°` and `smooth_angle = 75°`, preventing
+            // both razor edges and twist-induced normal-smoothing seams under `FORM.md`).
+            let th_k = (base_thick * taper).max(w_k * 0.88).max(0.0006);
 
             // Root-to-tip shading variation (natural ambient root darkening + clean tip sheen).
             let v_uv = frac as f32;
@@ -1281,39 +1302,50 @@ impl HairBuilder {
                 ((base_col[2] * (1.0 - v_uv) + tip_col[2] * v_uv) * shade).clamp(0.0, 1.0),
                 1.0,
             ];
+            if k == 0 {
+                root_w = w_k;
+                root_c = c;
+            }
             let (j, w) = skin[k.min(skin.len() - 1)];
 
             let p = pts[k];
-            let v0 = self.push_vert(add(p, scale(b_dir, w_k)), c, [0.0, v_uv], t_dir, j, w);
-            let v1 = self.push_vert(add(p, scale(n_dir, th_k)), c, [0.5, v_uv], t_dir, j, w);
-            let v2 = self.push_vert(sub(p, scale(b_dir, w_k)), c, [1.0, v_uv], t_dir, j, w);
-            let v3 = self.push_vert(sub(p, scale(n_dir, th_k * 0.65)), c, [0.5, v_uv], t_dir, j, w);
-            rings.push([v0, v1, v2, v3]);
+            let mut ring = [0u32; 6];
+            for (i, &(cb, sn, u_uv)) in HEX_COORDS.iter().enumerate() {
+                let pos = add(p, add(scale(b_dir, w_k * cb), scale(n_dir, th_k * sn)));
+                ring[i] = self.push_vert(pos, c, [u_uv, v_uv], t_dir, j, w);
+            }
+            rings.push(ring);
         }
 
-        // Root cap (2 outward triangles facing `-T`).
+        // Tapered root cap tucked gently behind `pts[0]` (6 outward CCW triangles, dihedral ~39°,
+        // cross-neighbor ~67° << 75° smooth_angle so zero shading seams appear on the root ring).
+        let (jr, wr) = skin[0];
+        let root_pos = sub(pts[0], scale(tangs[0], (1.25 * root_w).max(0.0008)));
+        let root_id = self.push_vert(root_pos, root_c, [0.5, 0.0], tangs[0], jr, wr);
         let r0 = rings[0];
-        self.push_tri(r0[0], r0[1], r0[2]);
-        self.push_tri(r0[0], r0[2], r0[3]);
+        for i in 0..6 {
+            let inxt = (i + 1) % 6;
+            self.push_tri(r0[i], r0[inxt], root_id);
+        }
 
         // Side tube quads (each split into 2 outward CCW triangles).
         for k in 0..(n_seg - 1) {
             let cur = rings[k];
             let nxt = rings[k + 1];
-            for i in 0..4 {
-                let inxt = (i + 1) % 4;
+            for i in 0..6 {
+                let inxt = (i + 1) % 6;
                 self.push_tri(cur[i], nxt[i], nxt[inxt]);
                 self.push_tri(cur[i], nxt[inxt], cur[inxt]);
             }
         }
 
-        // Closed tapered apex tip (4 outward triangles meeting cleanly at `pts[last]`).
+        // Closed tapered apex tip (6 outward CCW triangles meeting cleanly at `pts[last]`).
         let tip_c = [(tip_col[0] * 1.04).clamp(0.0, 1.0), (tip_col[1] * 1.04).clamp(0.0, 1.0), (tip_col[2] * 1.04).clamp(0.0, 1.0), 1.0];
         let (jt, wt) = skin[n.saturating_sub(1).min(skin.len() - 1)];
         let tip_id = self.push_vert(pts[n - 1], tip_c, [0.5, 1.0], tangs[n - 1], jt, wt);
         let last = rings[n_seg - 1];
-        for i in 0..4 {
-            let inxt = (i + 1) % 4;
+        for i in 0..6 {
+            let inxt = (i + 1) % 6;
             self.push_tri(last[i], tip_id, last[inxt]);
         }
     }
@@ -1785,7 +1817,7 @@ fn build_human_scalp(
         b.push_closed_ellipsoid(bun_c, [bun_r * 1.12, bun_r * 0.94, bun_r], nl, ns, [base_col[0], base_col[1], base_col[2], 1.0], [0.0, -1.0, 0.0], hj, hw);
     }
 
-    let tris_per_lock = 8 * n_seg - 2;
+    let tris_per_lock = lock_tris(n_seg);
     let avail = budget.saturating_sub(b.tri_count());
     let max_locks = avail / tris_per_lock.max(1);
     let mut n_locks = ((base_locks as f64) * params.density.clamp(0.4, 1.6) / morph_w.sqrt()) as usize;
@@ -2028,7 +2060,7 @@ fn build_human_brows(
         2 => (3, 2, 1.7),
         _ => (1, 2, 2.6),
     };
-    let max_per_side = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+    let max_per_side = (budget / (2 * lock_tris(n_seg).max(1))).max(1);
     let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per_side);
 
     for side in [1.0f64, -1.0f64] {
@@ -2112,7 +2144,7 @@ fn build_human_lashes(
         2 => (3, 2, 1.9),
         _ => (1, 2, 3.0),
     };
-    let max_per_side = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+    let max_per_side = (budget / (2 * lock_tris(n_seg).max(1))).max(1);
     let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per_side);
 
     for side in [1.0f64, -1.0f64] {
@@ -2178,7 +2210,7 @@ fn build_human_facial(
             2 => (3, 2, 1.75),
             _ => (1, 2, 2.6),
         };
-        let max_per = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+        let max_per = (budget / (2 * lock_tris(n_seg).max(1))).max(1);
         let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per);
         let len = params.length_m.clamp(0.010, 0.065) * s;
         for side in [1.0f64, -1.0f64] {
@@ -2218,7 +2250,7 @@ fn build_human_facial(
         (_, 2) => (8, 2, 1.85),
         (_, _) => (4, 2, 2.4),
     };
-    let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+    let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
     let count = ((base_count as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
     let len = params.length_m.clamp(0.005, 0.22) * s;
     let curl_amp = params.curl_class.curl_strength() * 0.008 * s * vol;
@@ -2300,7 +2332,7 @@ fn build_creature_fur(
                 2 => (14, 3, 1.78),
                 _ => (7, 2, 2.35),
             };
-            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
             let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(4, max_locks);
             let len = params.length_m.clamp(0.06, s * 0.42);
             let neck_axis = unit(sub(ca.neck_top, ca.neck_base));
@@ -2368,7 +2400,7 @@ fn build_creature_fur(
                 2 => (10, 3, 1.85),
                 _ => (5, 2, 2.5),
             };
-            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
             let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
             let len = params.length_m.clamp(0.05, s * 0.35);
             let drape_side = match params.part {
@@ -2426,7 +2458,7 @@ fn build_creature_fur(
                 2 => (3, 2, 1.85),
                 _ => (2, 2, 2.2),
             };
-            let max_per = (budget / (2 * (8 * n_seg - 2).max(1))).max(1);
+            let max_per = (budget / (2 * lock_tris(n_seg).max(1))).max(1);
             let count = ((per_side as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(1, max_per);
             let len = params.length_m.clamp(0.02, s * 0.22);
             for side in [1.0f64, -1.0f64] {
@@ -2459,7 +2491,7 @@ fn build_creature_fur(
                 2 => (6, 2, 1.8),
                 _ => (3, 2, 2.4),
             };
-            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
             let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(2, max_locks);
             let len = params.length_m.clamp(0.02, s * 0.25);
             for i in 0..count {
@@ -2487,7 +2519,7 @@ fn build_creature_fur(
                 2 => (6, 2, 1.85),
                 _ => (4, 2, 2.3),
             };
-            let max_locks = (budget / (8 * n_seg - 2).max(1)).max(1);
+            let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
             let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
             let tail_dir = unit(sub(ca.tail_tip, ca.tail_start));
             let u_ax = perp(tail_dir);

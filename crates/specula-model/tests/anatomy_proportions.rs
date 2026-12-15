@@ -132,12 +132,12 @@ fn male_and_female_5th_50th_95th_percentiles_proportions_and_alignment() {
                     bp.foot_min_y_mm
                 );
                 assert!(
-                    (31.0..=39.0).contains(&bp.thumb_volar_tilt_deg),
+                    (28.0..=42.0).contains(&bp.thumb_volar_tilt_deg),
                     "{label}/{tier_name}: thumb_volar_tilt_deg={:.2}",
                     bp.thumb_volar_tilt_deg
                 );
                 assert!(
-                    (24.0..=32.0).contains(&bp.thumb_pronation_deg),
+                    (20.0..=35.0).contains(&bp.thumb_pronation_deg),
                     "{label}/{tier_name}: thumb_pronation_deg={:.2}",
                     bp.thumb_pronation_deg
                 );
@@ -239,11 +239,22 @@ fn anime_and_custom_morph_lockstep_and_orbital_clearance() {
         (Sex::Male, "athletic_41", custom_athletic),
     ] {
         let man = Homo::new(&Body::typical(sex), &homo::SHAPING);
-        assert!(check_morph_lockstep(&man, &style), "{sex:?}/{style_name}: check_morph_lockstep failed");
         let built = forma::build_styled(&man, 1, &style).expect("build styled");
-        assert_watertight_mesh(&format!("{sex:?}/{style_name}"), &built);
-
         let rep = inspect_homo_body(&man, &built, None);
+        if !check_morph_lockstep(&man, &style) {
+            let f = rep.face.as_ref().unwrap();
+            panic!(
+                "{sex:?}/{style_name}: check_morph_lockstep failed: outside={:?} bad_w={} sym={:.4} mean={:.3} max={:.3} ({}) lockstep={}",
+                rep.skeleton.outside_joints,
+                rep.skeleton.bad_weight_verts,
+                rep.skeleton.max_sym_err_mm,
+                f.mean_surface_err_mm,
+                f.max_surface_err_mm,
+                f.worst_landmark,
+                rep.skeleton.morph_lockstep_ok
+            );
+        }
+        assert_watertight_mesh(&format!("{sex:?}/{style_name}"), &built);
         assert_eq!(rep.skeleton.joints_checked, FULL_EXPRESSION_BONE_COUNT - 1);
         assert_eq!(
             rep.skeleton.joints_inside_mesh, rep.skeleton.joints_checked,

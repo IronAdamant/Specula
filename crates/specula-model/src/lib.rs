@@ -133,4 +133,4 @@ pub use recipe::{schema as recipe_schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMP
 pub use recipe::{build, build_recipe, shape_fields, BuildParams, Model, Specimens, ModelExtras, PaintEdit, Recipe, Round, Wind, WindDef, MAX_ABOUT_CHARS, MAX_BUILD_WORK, MAX_PAINT_EDITS, MAX_PERSON_SEARCH_WORK, MAX_ROUND, PAINT_RADIUS, PAINT_REACH};
 pub use rig::{Bone, Rig, RigError};
 pub use shape::Shape;
-pub use style::{MaterialKind, MaterialPreset, Style};
+pub use style::{HairStyleMeta, MaterialKind, MaterialPreset, MicroDetailConfig, Style};

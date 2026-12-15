@@ -810,14 +810,25 @@ impl Parser<'_> {
                 return Err(e("rig.body_plan", ErrorCode::InvalidRig, "a rig has \"homo\" or \"body_plan\", not both"));
             }
             let mut bones = body_bones("rig.homo");
-            let has_expr = matches!(homo.get("expressions"), Some(Val::Bool(true)));
+            let has_expr_full = matches!(homo.get("expressions_full"), Some(Val::Bool(true)));
+            let has_expr = matches!(homo.get("expressions"), Some(Val::Bool(true))) || has_expr_full;
             let head_idx = bones.iter().position(|b| b.name == "head");
-            if matches!(homo.get("jaw"), Some(Val::Bool(true))) || has_expr {
+            let jaw_idx = if matches!(homo.get("jaw"), Some(Val::Bool(true))) || has_expr {
+                let idx = bones.len();
                 bones.push(BoneDef { path: "rig.homo".to_string(), name: "jaw".to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
-            }
+                Some(idx)
+            } else {
+                None
+            };
             if has_expr {
                 for name in crate::homo::forma::EXPRESSION_BONE_NAMES {
                     bones.push(BoneDef { path: "rig.homo".to_string(), name: name.to_string(), parent: head_idx, head: Val::List(Vec::new()), tail: None, mirror_x: false });
+                }
+            }
+            if has_expr_full {
+                for (i, &name) in crate::homo::forma::FULL_EXPRESSION_BONE_NAMES.iter().enumerate() {
+                    let parent = if 29 + i >= crate::homo::forma::BONE_LIP_LO as usize { jaw_idx } else { head_idx };
+                    bones.push(BoneDef { path: "rig.homo".to_string(), name: name.to_string(), parent, head: Val::List(Vec::new()), tail: None, mirror_x: false });
                 }
             }
             return Ok(RigDef { blend, bones, figure: None, homo: Some(homo), body_plan: None });
@@ -1374,8 +1385,11 @@ pub struct Model {
 /// What procedural tiers 2-4 add to a [`Model`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelExtras {
-    /// Baked texture sets by part material key (`preset+texture`, the name in `MeshData` parts).
+    /// Baked texture sets by part material key (`preset+texture`, or `preset` for auto-baked organic micro-detail).
     pub textures: Vec<(String, std::sync::Arc<crate::texgraph::TextureSet>)>,
+    /// Optional anisotropic hair/fur shading metadata keyed by base material name (only populated
+    /// for materials referenced by this model's parts that declare `"hair"` in the project style).
+    pub hair_styles: std::collections::BTreeMap<String, crate::style::HairStyleMeta>,
     /// The first terrain a `terrain` generator made (heights for physics, navigation and a terrain
     /// renderer), in the part's space before its ops.
     pub terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
@@ -1788,6 +1802,13 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     let terrain_keys: Vec<String> =
         tally.terrain.borrow().as_ref().and_then(|t| t.render.as_ref()).map(|r| r.layers.iter().filter_map(|l| l.texture.clone()).collect()).unwrap_or_default();
     let (textures, all_work) = procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, tally.work.get())?;
+    let mut hair_styles = BTreeMap::new();
+    for p in &lods[0].parts {
+        let base = p.material.split_once('+').map_or(p.material.as_str(), |(b, _)| b);
+        if let Some(meta) = params.style.hair_meta(base) {
+            hair_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
+        }
+    }
     let mut h = StableHasher::new();
     for m in &lods {
         h.write_u64(m.content_hash());
@@ -1797,6 +1818,26 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     for (k, t) in &textures {
         h.write_str(k);
         h.write_u64(t.hash);
+    }
+    // Models without hair metadata hash exactly as they did before hair metadata existed.
+    if !hair_styles.is_empty() {
+        h.write_u8(3);
+        for (k, m) in &hair_styles {
+            h.write_str(k);
+            h.write_u32(m.sheen.to_bits());
+            h.write_u32(m.anisotropy.to_bits());
+            if let Some(p) = &m.preset {
+                h.write_str(p);
+            }
+            for opt in [m.eumelanin, m.pheomelanin, m.cuticle_tilt_deg, m.roughness_shift, m.medulla_scatter, m.stylised_band, m.alpha_cutoff] {
+                if let Some(v) = opt {
+                    h.write_u8(1);
+                    h.write_u32(v.to_bits());
+                } else {
+                    h.write_u8(0);
+                }
+            }
+        }
     }
     // Unrigged models hash exactly as they did before rigs existed.
     if let Some((r, _)) = &rig {
@@ -1869,7 +1910,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         budget: (min_t, max_t),
         notes,
         rig: rig.map(|(r, _)| r),
-        extras: ModelExtras { textures, terrain, terrain_transform, stats, round, round_total, round_not_measured, round_not_recorded, made, made_rest_m2, work: all_work },
+        extras: ModelExtras { textures, hair_styles, terrain, terrain_transform, stats, round, round_total, round_not_measured, round_not_recorded, made, made_rest_m2, work: all_work },
         wind,
     })
 }
@@ -1919,7 +1960,7 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         // stylized proportions like `"anime"`) with zero SDF or mesh work.
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
         let include_jaw = ctx.bool(homo, "jaw", false);
-        let has_expr = ctx.bool(homo, "expressions", false);
+        let has_expr = ctx.bool(homo, "expressions", false) || ctx.bool(homo, "expressions_full", false);
         let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || homo.get("overrides").is_some();
         if styled {
             let man = crate::homo::Homo::new(&body, &shaping);
@@ -2071,7 +2112,7 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             if rig_style_name != "realistic" {
                 return Err(mismatch(part_node, "style", rig_style_name.into(), "realistic".into()));
             }
-            if rig_style.expressions {
+            if rig_style.expressions || rig_style.expressions_full {
                 return Err(mismatch(part_node, "expressions", "true".into(), "false".into()));
             }
             if rig_homo.get("overrides").is_some() {
@@ -2089,6 +2130,9 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             let part_style = ctx.homo_body_style(part_node, &part_man)?;
             if rig_style.expressions != part_style.expressions {
                 return Err(mismatch(part_node, "expressions", rig_style.expressions.to_string(), part_style.expressions.to_string()));
+            }
+            if rig_style.expressions_full != part_style.expressions_full {
+                return Err(mismatch(part_node, "expressions_full", rig_style.expressions_full.to_string(), part_style.expressions_full.to_string()));
             }
             for (field, rv, pv) in [
                 ("overrides.head_scale", rig_style.head_scale, part_style.head_scale),

@@ -411,7 +411,7 @@ pub fn rig_styled(man: &Homo, style: &BodyStyleOverrides, include_jaw: bool) -> 
     style.check()?;
     let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
     let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
-    let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+    let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
     let expr = style.expressions || style.expressions_full;
     Ok(sk.build_rig_opts(&lm, include_jaw || expr, expr, style.expressions_full))
 }
@@ -455,7 +455,7 @@ pub fn build_with_landmarks(
     let foot = pes::Foot::of(man).map_err(FormaError::Foot)?;
 
     let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
-    let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+    let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
 
     // 1. Build open-bottom +X half-head from caput, then build +X half-body welded 1-to-1 to collar.
     let open_head = caput::build_half_head_open(&lm, &style.head_style, subdiv > 0);
@@ -704,6 +704,9 @@ struct BodyQuadMesh {
     quads: Vec<[usize; 4]>,
     quad_uvs: Vec<[[f64; 2]; 4]>,
 }
+
+type BodyShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
+type BodyVertKey = (u32, [u32; 3], [u8; 4], [u32; 2]);
 
 impl BodyQuadMesh {
     fn push_vert(&mut self, v: BVert) -> usize {
@@ -1124,7 +1127,7 @@ impl BodyQuadMesh {
         (inc_q, inc_n)
     }
 
-    fn to_shape_and_skin(&self) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>) {
+    fn to_shape_and_skin(&self) -> BodyShapeSkinUvs {
         let positions: Vec<V3> = self.verts.iter().map(|v| canon([v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32])).collect();
         let colors: Vec<Rgba> = self.verts.iter().map(|v| v.color).collect();
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
@@ -1291,7 +1294,7 @@ fn apply_expression_weights(
     let m_lower = pt("head.mouth.lower_mid");
     let sublab = pt("head.mouth.sublabiale");
     let pogonion = pt("head.chin.pogonion");
-    let seat_back = (0.0016 * s).min(0.0018);
+    let seat_back = caput::eye_seat_back(s);
     let eyec_l = [pupil_l[0], pupil_l[1], pupil_l[2] - lm.eye_radius - seat_back];
 
     let face_z_min = tragion[2] + 0.004 * s;
@@ -1671,7 +1674,7 @@ impl MorphedSkeleton {
         }
         if any_expr {
             let s = lm.face_scale.max(0.25);
-            let seat_back = (0.0016 * s).min(0.0018);
+            let seat_back = caput::eye_seat_back(s);
             let pupil_l = pt("head.eye_l.pupil");
             let eye_up_l = pt("head.eye_l.upper");
             let eye_lo_l = pt("head.eye_l.lower");
@@ -1738,8 +1741,17 @@ impl MorphedSkeleton {
 }
 
 /// Scales and translates a [`HeadLandmarks`] set around its `head_origin` so it sits on
-/// `new_origin` with uniform scale `scale_h`.
-fn transform_landmarks(lm: &HeadLandmarks, new_origin: D3, scale_h: f64) -> HeadLandmarks {
+/// `new_origin` with uniform scale `scale_h`, while keeping the trunk-collar weld (`neck_head`,
+/// `neck_bottom_y`) anchored to the morphed trunk (`new_neck`, `trunk_scale`) so shortened-trunk /
+/// large-head stylisations (e.g. anime) never collapse the shoulder/acromion loop below the
+/// shoulder joint.
+fn transform_landmarks(
+    lm: &HeadLandmarks,
+    new_origin: D3,
+    new_neck: D3,
+    scale_h: f64,
+    trunk_scale: f64,
+) -> HeadLandmarks {
     let xform = |p: D3| add(new_origin, scale(sub(p, lm.head_origin), scale_h));
     let mut out = lm.clone();
     for p in out.points.values_mut() {
@@ -1747,10 +1759,13 @@ fn transform_landmarks(lm: &HeadLandmarks, new_origin: D3, scale_h: f64) -> Head
     }
     out.head_origin = new_origin;
     out.vertex = xform(lm.vertex);
-    out.neck_head = xform(lm.neck_head);
+    out.neck_head = new_neck;
     out.neck_base_half = [lm.neck_base_half[0] * scale_h, lm.neck_base_half[1] * scale_h];
     out.neck_mid_radius = lm.neck_mid_radius * scale_h;
-    out.neck_bottom_y = new_origin[1] + (lm.neck_bottom_y - lm.head_origin[1]) * scale_h;
+    let raw_collar = new_neck[1] + (lm.neck_bottom_y - lm.neck_head[1]) * trunk_scale;
+    let menton_y = out.points.get("head.face.menton").map_or(new_origin[1] - 0.06 * scale_h, |p| p[1]);
+    // Keep collar strictly below menton (clean neck cylinder) without collapsing into the chest.
+    out.neck_bottom_y = raw_collar.min(menton_y - 0.024 * scale_h);
     out.head_half = [lm.head_half[0] * scale_h, lm.head_half[1] * scale_h];
     out.eye_radius *= scale_h;
     out.eye_opening *= scale_h;
@@ -2172,7 +2187,10 @@ fn build_half_body(
         .clamp(y_chest + 0.025 * s_h * style.trunk_scale, y_shoulder - 0.025 * s_h * style.trunk_scale);
     let y_acromion = sk.trunk_y(posed_y("acromial_height")?).max(y_shoulder + 0.030 * s_h * style.trunk_scale);
     let collar_y = lm.neck_bottom_y;
-    let y_acro_safe = y_acromion.min(collar_y - 0.042 * s_h);
+    let y_acro_safe = y_acromion
+        .min(collar_y - 0.042 * s_h * style.trunk_scale)
+        .max(y_shoulder + 0.014 * s_h * style.trunk_scale)
+        .min(collar_y - 0.016 * s_h * style.trunk_scale);
     let y_r11 = y_acro_safe + 0.48 * (collar_y - y_acro_safe);
     let y_r12 = y_acro_safe + 0.80 * (collar_y - y_acro_safe);
 
@@ -2708,6 +2726,7 @@ fn build_half_body(
 
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
 /// placed strictly at vertex index `seam_k` (`u ∈ [u0, u1]`, `v` from `v_prev` to `v_cur`).
+#[allow(clippy::too_many_arguments)]
 fn push_limb_strip<const N: usize>(
     mesh: &mut BodyQuadMesh,
     prev: [usize; N],
@@ -2881,7 +2900,7 @@ fn build_leg_and_foot(
     let t1_rz = super::other_half(t1_rx, 2.0 * dmath::PI * mid_r).clamp(mid_r * 0.88, mid_r * 1.24);
 
     // Pre-compensate measured leg stations (`lower_thigh`, `calf`, `ankle`) for vertical CC taper.
-    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.072 } else { 1.0 };
+    let lt_c = cc_vert_comp(mid_r, lower_thigh_r, knee_r, subdiv) * if subdiv > 0 { 1.112 } else { 1.0 };
     let calf_c = cc_vert_comp(knee_r, calf_r, calf_r * 0.75, subdiv);
     let ankle_c = cc_vert_comp(calf_r * 0.75, ankle_r, 0.5 * (malleoli_rx + ankle_r), subdiv);
 
@@ -3503,7 +3522,7 @@ fn finalize_skinned(
     }
     let cos_t = dmath::cos((smooth_angle_deg.max(1.0) as f64 * dmath::PI / 180.0) as f32);
     let mut out = MeshData::default();
-    let mut ids: BTreeMap<(u32, [u32; 3], [u8; 4], [u32; 2]), u32> = BTreeMap::new();
+    let mut ids: BTreeMap<BodyVertKey, u32> = BTreeMap::new();
     for (f, t) in shape.tris.iter().enumerate() {
         let f_uvs = tri_uvs.get(f).copied().unwrap_or([[0.5, 0.5]; 3]);
         let mut tri = [0u32; 3];
@@ -3560,7 +3579,7 @@ mod tests {
         let hand = manus::Hand::of(&man).unwrap();
         let foot = pes::Foot::of(&man).unwrap();
         let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
-        let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+        let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
         let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
         let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 1, &style).unwrap();
         let (full, _) = half.mesh.mirror_x();
@@ -3584,7 +3603,7 @@ mod tests {
         let hand = manus::Hand::of(&man).unwrap();
         let foot = pes::Foot::of(&man).unwrap();
         let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
-        let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
+        let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
         let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
         let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 2, &style).unwrap();
         let (full, _) = half.mesh.mirror_x();

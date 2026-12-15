@@ -120,8 +120,8 @@ use specula_core::hash::StableHasher;
 use specula_core::math::{Mat4, Vec3};
 use specula_core::Json;
 use specula_gpu::{
-    DrawItem, Gpu, Material, MaterialTextures, MeshId, MeshStreams, PipelineVariants, SkinVertex, Surface, TextureFilter, TextureFormat,
-    TextureId, TextureSampler, TextureWrap, VariantFailure, Vertex,
+    DrawItem, Gpu, HairStyle, Material, MaterialExt, MaterialTextures, MeshId, MeshStreams, PipelineVariants, SkinVertex, Surface,
+    TextureFilter, TextureFormat, TextureId, TextureSampler, TextureWrap, VariantFailure, Vertex,
 };
 
 /// "skinned", "textured" or "skinned and textured".
@@ -132,7 +132,7 @@ fn variant_names(f: &VariantFailure) -> &'static str {
         _ => "textured",
     }
 }
-use specula_model::{build, BuildParams, ErrorCode, MaterialKind, MaterialPreset, MeshData, Model, Recipe, RecipeError, Style};
+use specula_model::{build, BuildParams, ErrorCode, HairStyleMeta, MaterialKind, MaterialPreset, MeshData, Model, Recipe, RecipeError, Style};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -5280,10 +5280,20 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
                 }
             };
             meshes.push(mesh);
-            let (material, surface, color) = match textured {
+            let (mut material, mut surface, color) = match textured {
                 Some(m) => textured_look(m, &textures),
                 None => part_look(preset, p.mean),
             };
+            let base_mat = part.material.split_once('+').map_or(part.material.as_str(), |(b, _)| b);
+            if let Some(hm) = model.extras.hair_styles.get(base_mat) {
+                if preset.kind == MaterialKind::Standard {
+                    material = Material::Hair;
+                    surface.ext = MaterialExt::Hair(hair_style_from_meta(hm));
+                    // Let `sheen` drive the hair cuticle highlight strength (`spec_scale` in `hair_frag.spesh`)
+                    // unless the preset already set a stronger specular highlight.
+                    surface.specular = surface.specular.max((0.4 + hm.sheen * 1.4).clamp(0.1, 2.0));
+                }
+            }
             let surface = with_wind(surface, model.wind);
             let influence = match (&built.anims, &p.skin) {
                 (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
@@ -5388,6 +5398,58 @@ pub(crate) fn with_wind(mut surface: Surface, wind: Option<specula_model::Wind>)
         surface.wind = specula_gpu::Wind { amount: w.amount, height: w.height, painted: w.painted };
     }
     surface
+}
+
+/// Converts recipe/style [`HairStyleMeta`] into GPU [`HairStyle`] parameters without
+/// double-darkening pigment already baked into vertex colors or base textures.
+pub fn hair_style_from_meta(meta: &HairStyleMeta) -> HairStyle {
+    let mut h = if let Some(name) = meta.preset.as_deref() {
+        HairStyle::preset(name).unwrap_or_default()
+    } else if matches!(meta.micro_detail, Some(specula_model::texgraph::MicroDetailPreset::Fur)) {
+        HairStyle {
+            eumelanin: 0.0,
+            pheomelanin: 0.0,
+            cuticle_tilt_deg: -3.5,
+            roughness_shift: 0.12,
+            medulla_scatter: 0.65,
+            stylised_band: 0.0,
+            alpha_cutoff: 0.0,
+        }
+    } else {
+        // Default zero extra melanin absorption so `pilus` / vertex-colored strands keep their
+        // authored melanin hue while receiving full Marschner dual-lobe cuticle highlights.
+        HairStyle {
+            eumelanin: 0.0,
+            pheomelanin: 0.0,
+            cuticle_tilt_deg: -6.0,
+            roughness_shift: ((1.0 - meta.anisotropy) * 0.25 - 0.08).clamp(-0.5, 0.5),
+            medulla_scatter: 0.12,
+            stylised_band: 0.0,
+            alpha_cutoff: 0.0,
+        }
+    };
+    if let Some(v) = meta.eumelanin {
+        h.eumelanin = v;
+    }
+    if let Some(v) = meta.pheomelanin {
+        h.pheomelanin = v;
+    }
+    if let Some(v) = meta.cuticle_tilt_deg {
+        h.cuticle_tilt_deg = v;
+    }
+    if let Some(v) = meta.roughness_shift {
+        h.roughness_shift = v;
+    }
+    if let Some(v) = meta.medulla_scatter {
+        h.medulla_scatter = v;
+    }
+    if let Some(v) = meta.stylised_band {
+        h.stylised_band = v;
+    }
+    if let Some(v) = meta.alpha_cutoff {
+        h.alpha_cutoff = v;
+    }
+    h.clamped()
 }
 
 /// A style preset as the engine's material (see the module docs).
@@ -7855,5 +7917,73 @@ mod tests {
         assert_eq!(shared.lock().gltfs["assets/prop.glb"].mtime, Some(fixed_mtime));
         assert_eq!(shared.lock().gltfs["assets/prop.glb"].content, before_id);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hair_style_meta_and_expressions_full_and_micro_detail_wire_end_to_end() {
+        let style = Style::parse(
+            r##"{
+              "style": "part11_11b_integration",
+              "materials": {
+                "skin": { "color": "#d6a488", "roughness": 0.65, "micro_detail": { "preset": "skin", "size": 32, "seed": 7 } },
+                "hair_brown": { "color": "#4b3222", "roughness": 0.45, "hair": { "sheen": 0.5, "anisotropy": 0.8 } },
+                "hair_anime": { "color": "#2850a8", "roughness": 0.35, "hair": { "preset": "anime", "sheen": 0.8 } }
+              }
+            }"##,
+        )
+        .expect("parse style");
+
+        // 1. HairStyleMeta -> HairStyle conversion avoids double-darkening when no preset/melanin given,
+        //    and honors explicit presets (`anime`).
+        let hm_brown = style.hair_meta("hair_brown").unwrap();
+        let hs_brown = hair_style_from_meta(hm_brown);
+        assert_eq!(hs_brown.eumelanin, 0.0);
+        assert_eq!(hs_brown.pheomelanin, 0.0);
+        assert_eq!(hs_brown.cuticle_tilt_deg, -6.0);
+        let hs_anime = hair_style_from_meta(style.hair_meta("hair_anime").unwrap());
+        assert!(hs_anime.stylised_band >= 0.8);
+
+        // 2. 41-bone `expressions_full` + `pilus` + auto-baked `micro_detail` recipe builds & uploads cleanly on NullBackend.
+        let recipe = r##"{
+          "recipe": 1,
+          "name": "hero_full_hair",
+          "lods": [],
+          "rig": { "homo": { "sex": "female", "expressions_full": true } },
+          "parts": [
+            { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "subdiv": 1, "expressions_full": true } },
+            { "name": "hair", "material": "hair_brown", "shape": { "op": "pilus", "style": "bob", "sex": "female", "lod": 1, "seed": 42 } }
+          ]
+        }"##;
+        let model = build(recipe, &BuildParams::new(&style)).expect("build 41-bone hero with hair and micro_detail");
+        assert_eq!(model.rig.as_ref().expect("rig").bones.len(), 41, "expressions_full builds 41 bones");
+        assert!(model.extras.hair_styles.contains_key("hair_brown"), "hair metadata carried on ModelExtras");
+        assert!(model.extras.textures.iter().any(|(k, _)| k == "skin"), "micro_detail auto-baked for skin");
+
+        let mut x = Extras::default();
+        procgen_textures(&model, &mut x);
+        let built = Built {
+            id: 1,
+            model,
+            content: 1,
+            build_ms: 0.0,
+            style: PathBuf::new(),
+            anims: None,
+            anim_note: None,
+            textures: x.textures,
+            materials: x.materials,
+            warnings: Vec::new(),
+        };
+
+        let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
+        let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
+        assert_eq!(uploaded.lods[0].len(), 2);
+        assert!(
+            uploaded.lods[0].iter().any(|p| p.material == Material::Hair && matches!(p.surface.ext, MaterialExt::Hair(_))),
+            "hair part routes onto Material::Hair + MaterialExt::Hair"
+        );
+        assert!(
+            uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_some()),
+            "skin part routes onto textured Material::Lit with auto-baked micro-detail normal map"
+        );
     }
 }

@@ -453,10 +453,8 @@ pub fn check_skeleton_alignment(
         let sum: u32 = w.iter().map(|&x| u32::from(x)).sum();
         let mut ok = sum == 255;
         for (&b, &wt) in j.iter().zip(w.iter()) {
-            if wt > 0 {
-                if (b as usize) >= n_bones || (has_root_zero && b == 0) {
-                    ok = false;
-                }
+            if wt > 0 && ((b as usize) >= n_bones || (has_root_zero && b == 0)) {
+                ok = false;
             }
         }
         if !ok {
@@ -556,6 +554,9 @@ fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
     if best.is_finite() { best } else { -999.0 }
 }
 
+/// Local bone pose override `(bone_idx, translation_m, euler_xyz_deg)`.
+pub type BonePoseDelta = (u8, [f64; 3], [f64; 3]);
+
 fn orbital_clearance_suite_body(built: &BuiltBody) -> (BTreeMap<String, f64>, f64) {
     let mut map = BTreeMap::new();
     map.insert("rest".to_string(), measure_eye_clearance_mm(&built.body, &built.eyes));
@@ -563,7 +564,7 @@ fn orbital_clearance_suite_body(built: &BuiltBody) -> (BTreeMap<String, f64>, f6
     let n = built.rig.bones.len();
     if n >= forma::EXPRESSION_BONE_COUNT {
         let has_full = n >= forma::FULL_EXPRESSION_BONE_COUNT;
-        let poses: Vec<(&str, Vec<(u8, [f64; 3], [f64; 3])>)> = vec![
+        let poses: Vec<(&str, Vec<BonePoseDelta>)> = vec![
             (
                 "blink_au45",
                 vec![(BONE_EYELID_L, [0.0; 3], [40.0, 0.0, 0.0]), (BONE_EYELID_R, [0.0; 3], [40.0, 0.0, 0.0])],
@@ -667,6 +668,7 @@ fn is_jaw_landmark(name: &str) -> bool {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_face_proportions(
     man: &Homo,
     skin: &Shape,
@@ -739,7 +741,7 @@ fn build_face_proportions(
     let mut p_eu_l = [0.0, ear_top[1], tragion_l[2]];
     let mut p_eu_r = [0.0, ear_top[1], tragion_l[2]];
     let y_g_band = (glabella[1] - 0.025 * lm.face_scale, glabella[1] + 0.025 * lm.face_scale);
-    let y_eu_min = ear_top[1] - 0.005 * lm.face_scale;
+    let y_eu_min = ear_top[1] + 0.010 * lm.face_scale;
     for v in &skin.positions {
         let p = v.map(f64::from);
         if p[1] >= y_g_band.0 && p[1] <= y_g_band.1 && p[0].abs() < 0.025 * lm.face_scale {
@@ -1315,7 +1317,7 @@ fn add_hair_anchors(nodes: &mut Vec<InspectNode>, lm: &HeadLandmarks, pts: &BTre
 pub fn inspect_homo_body(
     man: &Homo,
     built: &BuiltBody,
-    posed_transforms: Option<&[(u8, [f64; 3], [f64; 3])]>,
+    posed_transforms: Option<&[BonePoseDelta]>,
 ) -> InspectReport {
     let is_posed = posed_transforms.is_some_and(|t| !t.is_empty());
     let (active_body, posed_rig, world_xfs) = if let Some(xforms) = posed_transforms.filter(|t| !t.is_empty()) {
@@ -1449,7 +1451,24 @@ pub fn inspect_homo_body(
     let waist_to_hip_ratio = if hip_girth > 1e-6 { waist_girth / hip_girth } else { 0.0 };
     let shoulder_to_hip_ratio = if hip_brd > 1e-6 { shoulder_brd / hip_brd } else { 0.0 };
 
-    let (thumb_volar_tilt_deg, thumb_pronation_deg, thumb_tip_l, mid_tip_l) = measure_left_hand_geometry(&active_body);
+    let (thumb_volar_tilt_deg, thumb_pronation_deg, thumb_tip_rest_l, mid_tip_rest_l) = measure_left_hand_geometry(built);
+    let (thumb_tip_l, mid_tip_l, thumb_tip_r, mid_tip_r) = if let Some(ref w) = world_xfs {
+        let mir_thumb = [-thumb_tip_rest_l[0], thumb_tip_rest_l[1], thumb_tip_rest_l[2]];
+        let mir_mid = [-mid_tip_rest_l[0], mid_tip_rest_l[1], mid_tip_rest_l[2]];
+        (
+            xform_d3(&w[BONE_HAND_L as usize], thumb_tip_rest_l),
+            xform_d3(&w[BONE_HAND_L as usize], mid_tip_rest_l),
+            xform_d3(&w[forma::BONE_HAND_R as usize], mir_thumb),
+            xform_d3(&w[forma::BONE_HAND_R as usize], mir_mid),
+        )
+    } else {
+        (
+            thumb_tip_rest_l,
+            mid_tip_rest_l,
+            [-thumb_tip_rest_l[0], thumb_tip_rest_l[1], thumb_tip_rest_l[2]],
+            [-mid_tip_rest_l[0], mid_tip_rest_l[1], mid_tip_rest_l[2]],
+        )
+    };
     let (female_bust_metrics_mm, sn_station, bust_l, imf_l) = if man.body().sex() == Sex::Female {
         let (m, sn, bl, imf) = measure_female_bust_metrics(man, &active_body);
         (Some(m), Some(sn), Some(bl), Some(imf))
@@ -1519,9 +1538,9 @@ pub fn inspect_homo_body(
     };
     push_station("body.vertex", head_tail_expected, BONE_HEAD);
     push_station("hand_l.thumb_tip", thumb_tip_l, BONE_HAND_L);
-    push_station("hand_r.thumb_tip", [-thumb_tip_l[0], thumb_tip_l[1], thumb_tip_l[2]], forma::BONE_HAND_R);
+    push_station("hand_r.thumb_tip", thumb_tip_r, forma::BONE_HAND_R);
     push_station("hand_l.middle_tip", mid_tip_l, BONE_HAND_L);
-    push_station("hand_r.middle_tip", [-mid_tip_l[0], mid_tip_l[1], mid_tip_l[2]], forma::BONE_HAND_R);
+    push_station("hand_r.middle_tip", mid_tip_r, forma::BONE_HAND_R);
     let foot_l = posed_rig.bones[forma::BONE_FOOT_L as usize].tail.map(f64::from);
     let foot_r = posed_rig.bones[forma::BONE_FOOT_R as usize].tail.map(f64::from);
     push_station("foot_l.sole", [foot_l[0], min_y, foot_l[2]], forma::BONE_FOOT_L);
@@ -1549,7 +1568,7 @@ pub fn inspect_homo_body(
         push_link(&mut links, "head.face.sellion", "head.face.menton", LinkKind::Caliper, s, m);
     }
 
-    let skel_ok = skeleton.outside_joints.is_empty() && skeleton.bad_weight_verts == 0 && skeleton.max_sym_err_mm <= 0.15;
+    let skel_ok = skeleton.outside_joints.is_empty() && skeleton.bad_weight_verts == 0 && (is_posed || skeleton.max_sym_err_mm <= 0.15);
     let pass = skel_ok && face.pass && body.pass;
     let sex_str = if man.body().sex() == Sex::Male { "male" } else { "female" };
     InspectReport {
@@ -1675,7 +1694,7 @@ pub fn inspect_homo_head(
     add_hair_anchors(&mut nodes, &lm, &lm_pts, None);
     add_face_feature_links(&mut links, &lm_pts);
 
-    let skel_ok = skeleton.outside_joints.is_empty() && skeleton.bad_weight_verts == 0 && skeleton.max_sym_err_mm <= 0.15;
+    let skel_ok = skeleton.outside_joints.is_empty() && skeleton.bad_weight_verts == 0 && (is_posed || skeleton.max_sym_err_mm <= 0.15);
     let pass = skel_ok && face.pass;
     let sex_str = if man.body().sex() == Sex::Male { "male" } else { "female" };
     InspectReport {
