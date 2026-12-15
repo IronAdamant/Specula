@@ -244,11 +244,11 @@ fn all_19_pilus_presets_are_watertight_within_lod_budgets_and_landmark_anchored(
 
         let budgets = if style.is_creature() { CREATURE_LOD_TRIS } else { HUMAN_LOD_TRIS };
         let mut prev_tris = usize::MAX;
-        for lod in 0..4usize {
+        for (lod, &budget) in budgets.iter().enumerate() {
             let m = built.lod(lod);
             m.validate().unwrap_or_else(|e| panic!("style '{}' LOD{lod} invalid: {e}", style.as_str()));
             let tc = m.triangle_count();
-            assert!(tc > 0 && tc <= budgets[lod], "style '{}' LOD{lod}: {tc} tris outside 1..={}", style.as_str(), budgets[lod]);
+            assert!(tc > 0 && tc <= budget, "style '{}' LOD{lod}: {tc} tris outside 1..={budget}", style.as_str());
             assert!(tc <= prev_tris, "style '{}' LOD{lod}: tris {tc} > previous LOD {prev_tris}", style.as_str());
             prev_tris = tc;
 
