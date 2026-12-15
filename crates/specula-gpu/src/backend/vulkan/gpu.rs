@@ -1,21 +1,31 @@
 //! `Gpu` internals: adapter selection, meshes, offscreen targets, readback, window plumbing.
 
+use super::descriptors::Descriptors;
+use super::device::{buffer_barrier, image_barrier, Buffer, Device, Image, PendingBuffer};
+use super::gi_vk::GiBuffer;
+use super::glyphs_vk::GlyphBuffer;
+use super::graph_vk::{TransientPool, VkFrameGraph};
+use super::idbuffer_vk::IdResources;
+use super::instance::Instance;
+use super::overlay_vk::{vk_format, Texture, Textures};
+use super::pipelines::{CacheIdentity, Pipelines};
+use super::record::{prepare_graph, prepare_vulkan_frame, record_frame, FrameContext, FrameUpload, Mesh};
+use super::stream::{self, Uploads};
+use super::swapchain::{Window, WINDOW_OWNER};
+use super::timing::PassTimer;
+use super::vk::*;
+use super::{vk_extent_of, vk_format_of};
 use crate::batch::mesh_bounds;
-use crate::device::{buffer_barrier, image_barrier, Buffer, Device, Image};
-use crate::instance::Instance;
-use crate::descriptors::Descriptors;
-use crate::graph::{Final, GraphInfo, Prior, TransientPool};
-use crate::idbuffer::{IdCounts, IdImage, IdResources};
-use crate::render::{
-    check_frame, declare_frame, frame_features, prepare_frame, prepare_graph, record_frame, CacheIdentity, ContentHint, FrameContext,
-    FrameGraph, FrameScratch, FrameShape, FrameUpload, Mesh, Pipelines, SurfaceVertex, Variants,
+use crate::format::{Extent2D, Final, Prior, SyncStage};
+use crate::frame_plan::{
+    check_frame, check_ids, declare_frame, frame_features, ColourRecord, ContentHint, FramePass, FrameScratch, FrameShape, Readbacks,
+    SurfaceVertex, Variants,
 };
-use crate::overlay::{check_pixels, vk_format, Texture, Textures};
+use crate::graph::GraphInfo;
+use crate::idbuffer::{IdCounts, IdImage};
+use crate::overlay::check_pixels;
 use crate::post::PostMode;
 use crate::shadow::shadow_desc;
-use crate::swapchain::{Window, WINDOW_OWNER};
-use crate::timing::PassTimer;
-use crate::vk::*;
 use crate::{
     AdapterInfo, AdapterKind, AdapterPreference, CpuTiming, ErrorReason, FrameDesc, FramePath, FrameStats, GpuError, GpuOptions,
     MemoryKind, MeshId, MeshStream, MeshStreams, SkinVertex, TargetId, TextureFormat, TextureId, TextureSampler, ValidationMessage,
@@ -28,7 +38,7 @@ use std::ptr;
 use std::time::{Duration, Instant};
 
 /// Offscreen colour format (readback bytes are sRGB RGBA8).
-pub const TARGET_FORMAT: VkFormat = crate::render::LDR_FORMAT;
+pub const TARGET_FORMAT: VkFormat = VK_FORMAT_R8G8B8A8_SRGB;
 
 /// The meshes every `Gpu` holds for its whole life (the sprite quad, the terrain patch grids):
 /// never destroyed through the API.
@@ -49,10 +59,10 @@ struct Target {
     /// Its memory is allocated on the image heap's worker ([`Target::readback_ahead`] until it
     /// is back: a null buffer here meanwhile; `GpuInner::target_readback` finishes it).
     readback: Buffer,
-    readback_ahead: Option<crate::device::PendingBuffer>,
-    extent: VkExtent2D,
+    readback_ahead: Option<PendingBuffer>,
+    extent: Extent2D,
     /// Its frame graph; the depth buffer and post-chain images are the graph's transients.
-    graph: FrameGraph,
+    graph: VkFrameGraph<FramePass>,
     /// False until the first `render`; the colour image then sits in TRANSFER_SRC_OPTIMAL.
     rendered: bool,
     /// The readback buffer holds the last render's pixels (an asynchronous render copies them in
@@ -72,16 +82,6 @@ struct Pending {
     times: SyncTimes,
     /// The colour image is copied into the target's readback buffer in its submission.
     copied: bool,
-}
-
-/// Offscreen colour images copied into their target's readback buffer on the GPU (in a
-/// render's own submission, or by `read_rgba8` when the render left it out), and copied out of
-/// that buffer by the host (`read_rgba8`), since start-up: what tests hold a timings-only render
-/// to (`GpuInner::render_async_timings`: neither).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Readbacks {
-    pub gpu_copies: u64,
-    pub host_reads: u64,
 }
 
 /// Whose graph rendered the latest frame.
@@ -138,13 +138,13 @@ pub struct GpuInner {
     last_window: FrameStats,
     /// What the last ID render's colour passes recorded (`last_colour_draws`); the skip list a
     /// test injected (`debug_skip_colour_draws`).
-    colour_record: std::cell::RefCell<crate::render::ColourRecord>,
+    colour_record: std::cell::RefCell<ColourRecord>,
     /// Queued uploads and deferred frees (`stream.rs`): submitted before each frame.
-    uploads: crate::stream::Uploads,
-    /// The resident baked GI volumes (`gi.rs`).
-    gi: crate::gi::GiBuffer,
-    /// The resident glyph store of in-world text (`glyphs.rs`).
-    glyphs: crate::glyphs::GlyphBuffer,
+    uploads: Uploads,
+    /// The resident baked GI volumes (`gi_vk.rs`).
+    gi: GiBuffer,
+    /// The resident glyph store of in-world text (`glyphs_vk.rs`).
+    glyphs: GlyphBuffer,
     /// The latest sight capture's and window frame's content ([`ContentHint`]): a new target's
     /// graph is prepared ahead in their shape ([`GpuInner::prewarm_target`]).
     hint_offscreen: Option<ContentHint>,
@@ -252,21 +252,6 @@ fn record_readback(dev: &Device, cmd: VkCommandBuffer, image: VkImage, buffer: V
     dev.barrier(cmd, &[buffer_barrier(buffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT)], &[]);
 }
 
-/// `render_with_ids`' argument checks.
-fn check_ids(frame: &FrameDesc, ids: &[u32], occluders: &[[u32; 4]]) -> Result<(), GpuError> {
-    if occluders.len() > crate::MAX_ID_OCCLUDERS {
-        return Err(GpuError::limit(crate::Limit::IdOccluders, occluders.len() as u64, crate::MAX_ID_OCCLUDERS as u64));
-    }
-    let expected = frame.draws.len() + frame.draws_2d.len();
-    if ids.len() != expected {
-        return Err(GpuError::rejected(
-            ErrorReason::DataLength { given: ids.len() as u64, expected: expected as u64 },
-            format!("render_with_ids: {} ids for {} draws and {} 2D draws (one per draw, the 2D ones after)", ids.len(), frame.draws.len(), frame.draws_2d.len()),
-        ));
-    }
-    Ok(())
-}
-
 impl GpuInner {
     pub fn new(options: &GpuOptions) -> Result<GpuInner, GpuError> {
         let instance = Instance::new(options.validation, true)?;
@@ -277,7 +262,7 @@ impl GpuInner {
         let device = Device::new(&instance, physical, family)?;
         let id = CacheIdentity { vendor_id: props.vendor_id, device_id: props.device_id, uuid: props.pipeline_cache_uuid };
         // Linear depth-compare filtering is optional for D16; without it shadows filter nearest.
-        let shadow_linear = instance.format_features(physical, crate::shadow::SHADOW_FORMAT).optimal_tiling_features
+        let shadow_linear = instance.format_features(physical, vk_format_of(crate::shadow::SHADOW_FORMAT)).optimal_tiling_features
             & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
             != 0;
         let mut descriptors = Descriptors::new(&device, shadow_linear)?;
@@ -326,9 +311,9 @@ impl GpuInner {
             last_offscreen: FrameStats::default(),
             last_window: FrameStats::default(),
             colour_record: Default::default(),
-            uploads: crate::stream::Uploads::default(),
-            gi: crate::gi::GiBuffer::default(),
-            glyphs: crate::glyphs::GlyphBuffer::default(),
+            uploads: Uploads::default(),
+            gi: GiBuffer::default(),
+            glyphs: GlyphBuffer::default(),
             hint_offscreen: None,
             hint_window: None,
             device,
@@ -461,7 +446,7 @@ impl GpuInner {
             match self.uploads.stage(&self.device, total) {
                 Ok(s) => s,
                 Err(e) => {
-                    self.uploads.retire(crate::stream::Retired::Range(block, at, size));
+                    self.uploads.retire(stream::Retired::Range(block, at, size));
                     return Err(e);
                 }
             }
@@ -473,7 +458,7 @@ impl GpuInner {
         drop(zw);
         let zc = specula_core::profile::zone("gpu.record");
         let cmd = self.uploads.recording_cmd(&self.device)?;
-        crate::stream::record_buffer_copy(&self.device, cmd, &staged, handle, at, total);
+        stream::record_buffer_copy(&self.device, cmd, &staged, handle, at, total);
         drop(zc);
         // The block's buffer, borrowed: never destroyed through the mesh (`Mesh::pooled`).
         let buffer = Buffer { handle, memory: VK_NULL_HANDLE, mapped: ptr::null_mut(), bytes: size, kind: MemoryKind::Meshes };
@@ -520,8 +505,8 @@ impl GpuInner {
         }
         if let Some(m) = self.meshes.remove(&mesh.0) {
             self.uploads.retire(match m.pooled {
-                Some((block, at, size)) => crate::stream::Retired::Range(block, at, size),
-                None => crate::stream::Retired::Buffer(m.buffer),
+                Some((block, at, size)) => stream::Retired::Range(block, at, size),
+                None => stream::Retired::Buffer(m.buffer),
             });
         }
     }
@@ -529,7 +514,7 @@ impl GpuInner {
     /// Frees a texture once no submitted frame can read it, without waiting.
     pub fn retire_texture(&mut self, texture: TextureId) {
         if let Some(t) = self.textures.map.remove(&texture.0) {
-            self.uploads.retire(crate::stream::Retired::Image(t.image, t.slot));
+            self.uploads.retire(stream::Retired::Image(t.image, t.slot));
         }
     }
 
@@ -658,7 +643,7 @@ impl GpuInner {
         if self.gi.stale(&frame.gi) {
             let words = crate::gi::words(&frame.gi)?;
             let (cmd, fence) = (self.sync_cmd, self.sync_fence);
-            let buffer = crate::gi::upload(&self.device, &words, |dev, record| run_sync(dev, cmd, fence, |d, c| record(d, c)).map(|_| ()))?;
+            let buffer = super::gi_vk::upload(&self.device, &words, |dev, record| run_sync(dev, cmd, fence, |d, c| record(d, c)).map(|_| ()))?;
             self.gi.install(&mut self.uploads, &self.device, buffer, &frame.gi);
         }
         self.scratch.gi = self.gi.bind(&mut self.uploads, &frame.gi, ready, offscreen);
@@ -785,7 +770,7 @@ impl GpuInner {
 
     /// Colour formats scene pipelines are built for: offscreen, HDR, and the window's.
     fn formats(&self) -> Vec<VkFormat> {
-        let mut f = vec![TARGET_FORMAT, crate::render::HDR_FORMAT];
+        let mut f = vec![TARGET_FORMAT, vk_format_of(crate::frame_plan::HDR_FORMAT)];
         if let Some(w) = &self.window {
             if !f.contains(&w.format()) {
                 f.push(w.format());
@@ -1117,7 +1102,7 @@ impl GpuInner {
         }
         let mut regions = level_regions(width, height, &offsets);
         let cmd = self.uploads.recording_cmd(&self.device)?;
-        crate::stream::record_image_copy(&self.device, cmd, &staged, image.handle, &mut regions);
+        stream::record_image_copy(&self.device, cmd, &staged, image.handle, &mut regions);
         // A fresh slot: no pending frame reads it.
         match vk_sampler {
             Some(s) => self.descriptors.write_texture_with(&self.device, slot, image.view, s),
@@ -1194,7 +1179,7 @@ impl GpuInner {
         // SAFETY: `staged.dst` holds at least `bytes` bytes that no submitted batch uses.
         unsafe { ptr::copy_nonoverlapping(pixels.as_ptr(), staged.dst, pixels.len()) };
         let cmd = self.uploads.recording_cmd(&self.device)?;
-        crate::stream::record_image_update(&self.device, cmd, &staged, image, (x, y, width, height));
+        stream::record_image_update(&self.device, cmd, &staged, image, (x, y, width, height));
         // Pending until its batch finishes: destroying the texture first settles it.
         self.uploads.queued(texture.0, bytes);
         Ok(())
@@ -1251,11 +1236,11 @@ impl GpuInner {
             }
         };
         let id = self.next_id();
-        let graph = FrameGraph::new(id);
+        let graph = VkFrameGraph::new(id);
         let none = Buffer { handle: VK_NULL_HANDLE, memory: VK_NULL_HANDLE, mapped: ptr::null_mut(), bytes: 0, kind: MemoryKind::Readback };
         self.targets.insert(
             id,
-            Target { color, readback: none, readback_ahead: Some(readback), extent: VkExtent2D { width, height }, graph, rendered: false, copied: false },
+            Target { color, readback: none, readback_ahead: Some(readback), extent: Extent2D { width, height }, graph, rendered: false, copied: false },
         );
         Ok(TargetId(id))
     }
@@ -1322,9 +1307,9 @@ impl GpuInner {
         let extent = t.extent;
         let shape = FrameShape {
             out_name: "target",
-            format: TARGET_FORMAT,
+            format: crate::frame_plan::LDR_FORMAT,
             extent,
-            prior: Prior::Discard { after: VK_PIPELINE_STAGE_2_COPY_BIT },
+            prior: Prior::Discard { after: SyncStage::Transfer },
             fin: Final::TransferSrc,
             mode: PostMode::of(env).fit(extent),
             shadow: (env.shadow.enabled && hint.shadow_casters).then(|| shadow_desc(&env.shadow)),
@@ -1339,14 +1324,14 @@ impl GpuInner {
             flash_reset: false,
             custom_post: self.pipelines.has_active_custom_post(),
         };
-        declare_frame(&mut t.graph, &shape);
+        declare_frame(t.graph.graph_mut(), &shape);
         if ids {
-            crate::idbuffer::declare(&mut t.graph, extent, crate::idbuffer::bucket_for(extent, self.ids.bucket));
+            crate::idbuffer::declare(t.graph.graph_mut(), extent, crate::idbuffer::bucket_for(extent, self.ids.bucket));
         }
         let images = t.graph.prewarm(&self.device, &mut self.descriptors, &mut self.pool, until)?;
         let id_buffers = {
             let _z = specula_core::profile::zone("gpu.prewarm_ids");
-            !ids || self.ids.prewarm(&self.device, extent, hint.blended || hint.two_d)?
+            !ids || self.ids.prewarm(&self.device, vk_extent_of(extent), hint.blended || hint.two_d)?
         };
         Ok(images && readback && id_buffers)
     }
@@ -1544,7 +1529,7 @@ impl GpuInner {
         let upload = self.upload.as_mut().expect("created in new");
         // Offscreen work is synchronous: no earlier frame still reads this buffer.
         let zf = specula_core::profile::zone("gpu.prepare_frame");
-        prepare_frame(&self.device, &self.meshes, &self.textures, frame, extent, upload, &mut self.scratch)?;
+        prepare_vulkan_frame(&self.device, &self.meshes, &self.textures, frame, extent, upload, &mut self.scratch)?;
         drop(zf);
         let env = &frame.environment;
         // Sight's renders (with ids) predict the next capture's shape; other offscreen renders
@@ -1562,10 +1547,10 @@ impl GpuInner {
         self.pool.collect(&self.device, &mut self.descriptors, self.completed);
         let shape = FrameShape {
             out_name: "target",
-            format: TARGET_FORMAT,
+            format: crate::frame_plan::LDR_FORMAT,
             extent,
             // Its contents are rendered anew; wait for the last readback's copy.
-            prior: Prior::Discard { after: VK_PIPELINE_STAGE_2_COPY_BIT },
+            prior: Prior::Discard { after: SyncStage::Transfer },
             fin: Final::TransferSrc,
             mode,
             shadow,
@@ -1580,11 +1565,11 @@ impl GpuInner {
             flash_reset: false,
             custom_post: self.pipelines.has_active_custom_post(),
         };
-        let res = declare_frame(&mut t.graph, &shape);
+        let res = declare_frame(t.graph.graph_mut(), &shape);
         // Sight's ID passes come after the frame's own, so the image is the same with or without.
         let id_res = ids.map(|_| {
             self.ids.bucket = crate::idbuffer::bucket_for(extent, self.ids.bucket);
-            crate::idbuffer::declare(&mut t.graph, extent, self.ids.bucket)
+            crate::idbuffer::declare(t.graph.graph_mut(), extent, self.ids.bucket)
         });
         {
             let _z = specula_core::profile::zone("gpu.prepare_graph");
@@ -1595,8 +1580,8 @@ impl GpuInner {
             (Some((ids, occluders)), Some(id_res)) => {
                 let _z = specula_core::profile::zone("gpu.ids_frame");
                 let plans = (&self.scratch.plan, &self.scratch.two_d);
-                self.ids.set_occluders(occluders, extent);
-                Some(self.ids.frame(&self.device, &mut self.pipelines, plans, frame, ids, id_res, target.0, extent, &mut t.graph)?)
+                self.ids.set_occluders(occluders, vk_extent_of(extent));
+                Some(self.ids.frame(&self.device, &mut self.pipelines, plans, frame, ids, id_res, target.0, vk_extent_of(extent), &mut t.graph)?)
             }
             _ => None,
         };
@@ -1634,7 +1619,7 @@ impl GpuInner {
             *draws = record_frame(&ctx, cmd, graph, &res, timer);
             if copy {
                 // The readback rides in the same submission (see `render_async`).
-                record_readback(dev, cmd, color, readback, extent);
+                record_readback(dev, cmd, color, readback, vk_extent_of(extent));
             }
         };
         let ran = if wait {
@@ -1720,7 +1705,7 @@ impl GpuInner {
         }
         let (image, buffer, extent, copied) = (t.color.handle, t.readback.handle, t.extent, t.copied);
         if !copied {
-            self.run_sync(|dev, cmd| record_readback(dev, cmd, image, buffer, extent))?;
+            self.run_sync(|dev, cmd| record_readback(dev, cmd, image, buffer, vk_extent_of(extent)))?;
             self.readbacks.gpu_copies += 1;
         }
         self.readbacks.host_reads += 1;
@@ -2156,7 +2141,8 @@ mod tests {
     /// reuse the compiled graph and its images; a new size replaces them.
     #[test]
     fn graph_runs_an_id_buffer_pass() {
-        use crate::graph::{Final, ImageDesc, Load, Prior, RenderGraph};
+        use crate::format::{Final, ImageDesc, PixelFormat, Prior, SyncStage};
+        use crate::graph::Load;
         if !crate::is_available() {
             eprintln!("graph_runs_an_id_buffer_pass: SKIPPED — Vulkan is not available");
             return;
@@ -2180,7 +2166,7 @@ mod tests {
             let host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             let readback =
                 gpu.device.create_buffer(64 * 64 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, 0, MemoryKind::Readback, "ids").unwrap();
-            let mut g = RenderGraph::<P>::new(4242);
+            let mut g = VkFrameGraph::<P>::new(4242);
             let mut first_ids = VK_NULL_HANDLE;
             // Round 4 goes back to the first size before anything was collected: the replaced
             // images are taken back, not recreated.
@@ -2189,14 +2175,14 @@ mod tests {
                 if round != 4 {
                     gpu.pool.collect(&gpu.device, &mut gpu.descriptors, gpu.completed);
                 }
-                g.begin();
-                let depth = g.transient("depth", ImageDesc::depth(crate::render::DEPTH_FORMAT, w, h, MemoryKind::RenderTargets));
-                g.pass("scene", P::Scene).depth(depth, Load::Clear);
-                let ids = g.transient("ids", ImageDesc::color(VK_FORMAT_R32_UINT, w, h, MemoryKind::RenderTargets));
-                g.pass("id_buffer", P::Ids).color(ids, Load::Clear).depth_read(depth);
+                g.graph_mut().begin();
+                let depth = g.graph_mut().transient("depth", ImageDesc::depth(crate::frame_plan::DEPTH_FORMAT, w, h, MemoryKind::RenderTargets));
+                g.graph_mut().pass("scene", P::Scene).depth(depth, Load::Clear);
+                let ids = g.graph_mut().transient("ids", ImageDesc::color(PixelFormat::R32Uint, w, h, MemoryKind::RenderTargets));
+                g.graph_mut().pass("id_buffer", P::Ids).color(ids, Load::Clear).depth_read(depth);
                 let bytes = w as u64 * h as u64 * 4;
-                let buf = g.import_buffer("id_readback", bytes, Prior::Discard { after: VK_PIPELINE_STAGE_2_HOST_BIT }, Final::HostRead);
-                g.pass("id_copy", P::Copy).transfer_src(ids).transfer_dst(buf);
+                let buf = g.graph_mut().import_buffer("id_readback", bytes, Prior::Discard { after: SyncStage::Host }, Final::HostRead);
+                g.graph_mut().pass("id_copy", P::Copy).transfer_src(ids).transfer_dst(buf);
                 g.prepare(&gpu.device, &mut gpu.descriptors, &mut gpu.pool).unwrap();
                 g.bind_buffer(buf, readback.handle);
                 match round {
@@ -2288,7 +2274,6 @@ mod tests {
     #[test]
     fn shadow_map_swap_survives_a_failed_frame() {
         use crate::graph::SHARED_OWNER;
-        use crate::render::{declare_frame, prepare_graph, FrameShape};
         use crate::ShadowSettings;
         let test = "shadow_map_swap_survives_a_failed_frame";
         if !crate::is_available() {
@@ -2303,12 +2288,12 @@ mod tests {
                 return;
             }
         };
-        let extent = VkExtent2D { width: 64, height: 32 };
+        let extent = Extent2D { width: 64, height: 32 };
         let shape = |resolution: u32, bloom: bool| FrameShape {
             out_name: "target",
-            format: TARGET_FORMAT,
+            format: crate::frame_plan::LDR_FORMAT,
             extent,
-            prior: Prior::Discard { after: VK_PIPELINE_STAGE_2_COPY_BIT },
+            prior: Prior::Discard { after: SyncStage::Transfer },
             fin: Final::TransferSrc,
             mode: PostMode { bloom_levels: if bloom { 2 } else { 0 }, fxaa: false, ..Default::default() },
             shadow: Some(shadow_desc(&ShadowSettings { enabled: true, resolution, ..Default::default() })),
@@ -2323,16 +2308,16 @@ mod tests {
             flash_reset: false,
             custom_post: false,
         };
-        let mut g = FrameGraph::new(77);
+        let mut g = VkFrameGraph::new(77);
         let shadow_view = |gpu: &GpuInner| gpu.descriptors.shadow_view;
         // Frame 1: a 256² map, bound in binding 0.
-        let res = declare_frame(&mut g, &shape(256, false));
+        let res = declare_frame(g.graph_mut(), &shape(256, false));
         prepare_graph(&gpu.device, &mut gpu.descriptors, &mut gpu.pool, &mut g, &res).unwrap();
         let old = g.image(res.shadow.unwrap()).array_view;
         assert_eq!(shadow_view(&gpu), old);
         // Frame 2: a 512² map is created, then a later image (the HDR target) fails.
         gpu.pool.fail_creates = Some(1);
-        let res = declare_frame(&mut g, &shape(512, true));
+        let res = declare_frame(g.graph_mut(), &shape(512, true));
         let err = prepare_graph(&gpu.device, &mut gpu.descriptors, &mut gpu.pool, &mut g, &res).unwrap_err();
         assert!(err.message.contains("injected"), "{err}");
         gpu.pool.fail_creates = None;
@@ -2341,7 +2326,7 @@ mod tests {
         assert_eq!(shadow_view(&gpu), old, "binding 0 still points at the old map");
         assert!(gpu.pool.has_view(old), "the old map is still alive");
         // Frame 3: the swap completes; the old map is freed.
-        let res = declare_frame(&mut g, &shape(512, true));
+        let res = declare_frame(g.graph_mut(), &shape(512, true));
         prepare_graph(&gpu.device, &mut gpu.descriptors, &mut gpu.pool, &mut g, &res).unwrap();
         let new = g.image(res.shadow.unwrap()).array_view;
         assert_eq!(shadow_view(&gpu), new);
@@ -2351,7 +2336,7 @@ mod tests {
         // Freeing the bound map forgets it, so the next frame rewrites binding 0.
         gpu.pool.release_owner(&gpu.device, &mut gpu.descriptors, SHARED_OWNER);
         assert_eq!(shadow_view(&gpu), VK_NULL_HANDLE);
-        let res = declare_frame(&mut g, &shape(512, true));
+        let res = declare_frame(g.graph_mut(), &shape(512, true));
         prepare_graph(&gpu.device, &mut gpu.descriptors, &mut gpu.pool, &mut g, &res).unwrap();
         assert_eq!(shadow_view(&gpu), g.image(res.shadow.unwrap()).array_view);
         gpu.pool.release_owner(&gpu.device, &mut gpu.descriptors, 77);

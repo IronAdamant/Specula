@@ -109,56 +109,49 @@ use std::ffi::c_void;
 use std::fmt;
 
 mod atlas;
+mod backend;
 mod batch;
-mod descriptors;
-mod device;
 mod effects;
+pub mod format;
+mod frame_plan;
 mod gi;
-mod gpu;
-mod heap;
-mod graph;
-mod idbuffer;
 mod glyphs;
-mod instance;
-mod loader;
+mod graph;
+mod hair;
+mod idbuffer;
 mod material;
 mod overlay;
 mod post;
-mod render;
 mod shadow;
 mod sprite;
 mod ssao;
 mod stats;
-mod stream;
-mod swapchain;
 pub mod terrain;
 mod tilemap;
-mod timing;
 pub mod vector;
-mod vk;
 mod water;
 
 #[cfg(test)]
 mod shader_abi_tests;
 
-pub use graph::{Access, GraphBarrier, GraphError, GraphInfo, GraphPass, GraphResource, GraphUse, Load};
-pub use effects::{f16_bits, Decal, DecalMode, Effects, Particle, ParticleMaterial, MAX_DECALS, MAX_PARTICLES, MAX_PARTICLE_MATERIALS};
-pub use gi::{check as gi_check, GiFrame, GiQuality, GiView, GiVolume, GI_PROBE_BYTES, IRRADIANCE_VIEW_MIN_SPREAD, MAX_GI_PROBES, MAX_GI_VOLUMES};
-pub use idbuffer::{IdCounts, IdCoverage, IdImage};
-pub use gpu::Readbacks;
 pub use atlas::{pack_atlas, Atlas, AtlasError, AtlasImage, AtlasOptions, AtlasRect, Flipbook, Playback};
-pub use sprite::{sprite_sphere, text_sphere, tiles_sphere, view_2d, Billboard, Draw2d, GlyphInstance, ShapeDraw, Sprite, SpriteBlend, TextFrame, TextRun, TileChunk, View2d};
-pub use tilemap::{TileCell, TileGrid, CHUNK as TILE_CHUNK, MAX_TILE_FRAMES, ORIENT_FLIP_X, ORIENT_FLIP_Y, ORIENT_SWAP_XY};
-pub use material::{generate_mips, generate_mips_owned, generate_tangents, mip_count, preserve_alpha_coverage};
-pub use render::{BackgroundFault, ContentHint, PipelineVariants, VariantFailure};
-pub use heap::{ImageHeapStats, BLOCK_BYTES as IMAGE_BLOCK_BYTES};
-pub use stats::*;
+pub use backend::null::NullFrameTrace;
+pub use effects::{f16_bits, Decal, DecalMode, Effects, Particle, ParticleMaterial, MAX_DECALS, MAX_PARTICLES, MAX_PARTICLE_MATERIALS};
+pub use format::{BackendKind, Extent2D, Final, ImageDesc, ImageUsageFlags, PixelFormat, Prior, ShaderTarget, SyncStage};
+pub use frame_plan::{BackgroundFault, ContentHint, PipelineVariants, Readbacks, VariantFailure};
+pub use gi::{check as gi_check, GiFrame, GiQuality, GiView, GiVolume, GI_PROBE_BYTES, IRRADIANCE_VIEW_MIN_SPREAD, MAX_GI_PROBES, MAX_GI_VOLUMES};
 pub use glyphs::MAX_GLYPH_WORDS;
-pub use stream::{UploadStats, ARENA_BYTES as UPLOAD_ARENA_BYTES};
-pub use terrain::{TerrainLayer, TerrainMaterial, TerrainPatch};
-pub use water::{WaterPattern, WaterStyle, WATER_PRESETS};
+pub use graph::{Access, GraphBarrier, GraphError, GraphInfo, GraphPass, GraphResource, GraphUse, Load};
+pub use hair::{HairStyle, HAIR_PRESETS};
+pub use idbuffer::{IdCounts, IdCoverage, IdImage};
+pub use material::{generate_mips, generate_mips_owned, generate_tangents, mip_count, preserve_alpha_coverage};
 pub use specula_shader::ast::CustomShaderKind;
 pub use specula_shader::ir::Reflection;
+pub use sprite::{sprite_sphere, text_sphere, tiles_sphere, view_2d, Billboard, Draw2d, GlyphInstance, ShapeDraw, Sprite, SpriteBlend, TextFrame, TextRun, TileChunk, View2d};
+pub use stats::*;
+pub use terrain::{TerrainLayer, TerrainMaterial, TerrainPatch};
+pub use tilemap::{TileCell, TileGrid, CHUNK as TILE_CHUNK, MAX_TILE_FRAMES, ORIENT_FLIP_X, ORIENT_FLIP_Y, ORIENT_SWAP_XY};
+pub use water::{WaterPattern, WaterStyle, WATER_PRESETS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Validation {
@@ -427,15 +420,15 @@ impl GpuError {
         GpuError::rejected(ErrorReason::UnknownId { kind, id }, format!("unknown {name} id {id}{context}"))
     }
 
-    /// The device was lost (`VK_ERROR_DEVICE_LOST`): a hung or faulting submission. Nothing on
-    /// this `Gpu` works afterwards (Vulkan has no way back short of a new device).
+    /// The device was lost (`DEVICE_LOST_CODE`): a hung or faulting submission. Nothing on
+    /// this `Gpu` works afterwards (a fresh device is required).
     pub fn device_lost(&self) -> bool {
-        self.vk_result == Some(vk::VK_ERROR_DEVICE_LOST)
+        self.vk_result == Some(format::DEVICE_LOST_CODE)
     }
 
-    /// `what` failed with `result`.
-    pub(crate) fn vk(what: &str, result: i32) -> GpuError {
-        GpuError { message: format!("{what} failed: {}", vk::result_name(result)), vk_result: Some(result), limit: None, reason: None }
+    /// Construct a backend error carrying a machine-readable status code.
+    pub(crate) fn from_code(message: impl Into<String>, code: i32) -> GpuError {
+        GpuError { message: message.into(), vk_result: Some(code), limit: None, reason: None }
     }
 
     /// `requested` exceeds the limit `what` (at most `max`).
@@ -764,12 +757,17 @@ pub enum Material {
     /// opaque scene and decals (it reads their depth); [`Surface::ext`] holds its [`WaterStyle`].
     /// Animated by [`FrameDesc::time_s`].
     Water,
+    /// Opaque: anisotropic hair and fur shading (Marschner/Chiang shifted dual-lobe specular,
+    /// melanin absorption, Yan medulla scatter, optional alpha-tested strand cards and stylised
+    /// anime highlight band). Depth-writing, shadow-casting and ID-buffer compatible;
+    /// [`Surface::ext`] holds its optional [`HairStyle`] (defaults to [`HairStyle::default`]).
+    Hair,
 }
 
 impl Material {
     /// Drawn after the opaque part of the scene (blended, never writing depth).
     pub fn blended(self) -> bool {
-        !matches!(self, Material::Lit | Material::Terrain)
+        !matches!(self, Material::Lit | Material::Terrain | Material::Hair)
     }
 }
 
@@ -782,6 +780,8 @@ pub enum MaterialExt {
     Terrain(TerrainPatch),
     /// [`Material::Water`]'s look.
     Water(WaterStyle),
+    /// [`Material::Hair`]'s optical properties.
+    Hair(HairStyle),
 }
 
 /// Per-draw material parameters. The default gives M0's matte look.
@@ -1387,14 +1387,12 @@ impl Default for FrameDesc<'_> {
 
 /// True if the Vulkan loader can be loaded and an instance created.
 pub fn is_available() -> bool {
-    instance::Instance::new(Validation::Off, false).is_ok()
+    backend::is_vulkan_available()
 }
 
 /// All physical devices, in Vulkan enumeration order (`index` matches [`AdapterPreference::Index`]).
 pub fn enumerate_adapters() -> Result<Vec<AdapterInfo>, GpuError> {
-    let instance = instance::Instance::new(Validation::Off, false)?;
-    let devices = instance.physical_devices()?;
-    Ok(devices.iter().enumerate().map(|(i, &pd)| instance.adapter_info(i, pd)).collect())
+    backend::enumerate_vulkan_adapters()
 }
 
 /// The overlay-texture part of [`Gpu`]: what a HUD needs to keep its glyph atlas and images on
@@ -1429,7 +1427,7 @@ impl OverlayTextures for Gpu {
 /// Dropping it waits for the GPU to go idle, then releases every resource, the window swapchain
 /// and surface, the device and the instance, in that order.
 pub struct Gpu {
-    inner: gpu::GpuInner,
+    inner: Box<dyn backend::RenderBackend>,
     _not_send: std::marker::PhantomData<*mut c_void>,
 }
 
@@ -1441,7 +1439,32 @@ impl Gpu {
     /// missing; `Validation::Auto` silently runs without it. Enabled validation includes
     /// synchronization validation.
     pub fn new(options: &GpuOptions) -> Result<Gpu, GpuError> {
-        Ok(Gpu { inner: gpu::GpuInner::new(options)?, _not_send: std::marker::PhantomData })
+        Ok(Gpu { inner: backend::new_vulkan(options)?, _not_send: std::marker::PhantomData })
+    }
+
+    /// Create a cross-OS pure-CPU null render backend with zero OS or graphics-driver FFI.
+    ///
+    /// Runs the full CPU validation, culling/instancing, frame planning and render-graph hazard
+    /// validator on every call so downstream tests can verify the backend contract on headless
+    /// machines without a GPU driver.
+    pub fn new_null(options: &GpuOptions) -> Result<Gpu, GpuError> {
+        Ok(Gpu { inner: backend::new_null(options)?, _not_send: std::marker::PhantomData })
+    }
+
+    /// The active GPU backend kind (`Vulkan`, `Metal`, or `Null`).
+    pub fn backend_kind(&self) -> BackendKind {
+        self.inner.backend_kind()
+    }
+
+    /// The active shader target (`Spirv16`, `Msl30`, or `Null`).
+    pub fn shader_target(&self) -> ShaderTarget {
+        self.inner.shader_target()
+    }
+
+    /// Structured trace of the most recent frame executed by the null backend (`None` on real
+    /// GPU backends or before any frame is rendered).
+    pub fn last_null_trace(&self) -> Option<NullFrameTrace> {
+        self.inner.last_null_trace()
     }
 
     pub fn adapter(&self) -> &AdapterInfo {
@@ -1453,8 +1476,8 @@ impl Gpu {
         SystemInfo {
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
-            gpu_backend: "vulkan",
-            shader_target: "spirv-1.6",
+            gpu_backend: self.inner.backend_kind().as_str(),
+            shader_target: self.inner.shader_target().as_str(),
             adapter_name: a.name.clone(),
             vendor_id: a.vendor_id,
             vendor_name: a.vendor_name(),
@@ -2006,9 +2029,9 @@ impl Gpu {
         self.inner.pipeline_cache_data()
     }
 
-    /// Names of all 58 built-in SPIR-V shader stages.
+    /// Names of all 60 built-in SPIR-V shader stages.
     pub fn builtin_shader_names() -> &'static [&'static str] {
-        render::builtin_shader_names()
+        frame_plan::builtin_shader_names()
     }
 
     /// Active dev overrides of built-in shaders (`name` -> SPIR-V byte length).
@@ -2072,5 +2095,193 @@ impl Gpu {
     /// Activate or clear the custom fullscreen post-processing shader pass.
     pub fn set_active_custom_post(&mut self, name: Option<&str>) -> Result<(), GpuError> {
         self.inner.set_active_custom_post(name)
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()))
+            .map(|e| e.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Strip comments, string literals, raw string literals, and char literals from Rust source
+    /// so only code tokens remain.
+    fn strip_non_code(src: &str) -> String {
+        let b = src.as_bytes();
+        let n = b.len();
+        let mut i = 0;
+        let mut out = String::with_capacity(n);
+        while i < n {
+            // Line comment
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+                i += 2;
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            // Nested block comment
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+                i += 2;
+                let mut depth = 1usize;
+                while i < n && depth > 0 {
+                    if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if i + 1 < n && b[i] == b'*' && b[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            // Raw string literal: r"...", r#"..."#, br#"..."#
+            if (b[i] == b'r' || (b[i] == b'b' && i + 1 < n && b[i + 1] == b'r'))
+                && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+            {
+                let mut j = if b[i] == b'b' { i + 2 } else { i + 1 };
+                let mut hashes = 0usize;
+                while j < n && b[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < n && b[j] == b'"' {
+                    j += 1;
+                    while j < n {
+                        if b[j] == b'"' {
+                            let mut h = 0usize;
+                            while h < hashes && j + 1 + h < n && b[j + 1 + h] == b'#' {
+                                h += 1;
+                            }
+                            if h == hashes {
+                                j += 1 + hashes;
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    i = j;
+                    out.push(' ');
+                    continue;
+                }
+            }
+            // Normal or byte string literal
+            if b[i] == b'"' {
+                i += 1;
+                while i < n {
+                    if b[i] == b'\\' {
+                        i += 2;
+                    } else if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(' ');
+                continue;
+            }
+            // Char literal (not lifetime like `'a`)
+            if b[i] == b'\'' {
+                if i + 1 < n && b[i + 1] == b'\\' {
+                    let mut j = i + 2;
+                    while j < n && b[j] != b'\'' && b[j] != b'\n' {
+                        j += 1;
+                    }
+                    if j < n && b[j] == b'\'' {
+                        i = j + 1;
+                        out.push(' ');
+                        continue;
+                    }
+                } else if i + 2 < n && b[i + 2] == b'\'' {
+                    i += 3;
+                    out.push(' ');
+                    continue;
+                }
+            }
+            out.push(b[i] as char);
+            i += 1;
+        }
+        out
+    }
+
+    fn is_vk_ident(ident: &str) -> bool {
+        if ident.starts_with("VK_") {
+            return true;
+        }
+        let bytes = ident.as_bytes();
+        bytes.len() >= 3 && bytes[0] == b'V' && bytes[1] == b'k' && bytes[2].is_ascii_uppercase()
+    }
+
+    /// Structural boundary invariant (RENDER_BACKEND.md): zero Vulkan FFI identifiers (`Vk*`,
+    /// `VK_*`) may appear anywhere in `crates/specula-gpu/src/` outside `backend/vulkan/`, and
+    /// no non-Vulkan module other than `backend/mod.rs` may reference the `vulkan` submodule.
+    #[test]
+    fn no_vulkan_identifiers_outside_vulkan_backend() {
+        let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        assert!(!files.is_empty(), "expected source files under {}", src_dir.display());
+
+        let mut violations = Vec::new();
+        let mut checked = 0usize;
+        for path in files {
+            let rel = path.strip_prefix(&src_dir).expect("under src").to_string_lossy().replace('\\', "/");
+            if rel.starts_with("backend/vulkan/") {
+                continue;
+            }
+            checked += 1;
+            let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let code = strip_non_code(&raw);
+            let mut prev_was_colon_colon = false;
+            let mut cur = String::new();
+            let bytes = code.as_bytes();
+            let mut i = 0;
+            while i <= bytes.len() {
+                let ch = bytes.get(i).copied().map(|c| c as char);
+                if ch.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    cur.push(ch.unwrap());
+                } else {
+                    if !cur.is_empty() {
+                        if is_vk_ident(&cur) {
+                            violations.push(format!("{rel}: forbidden Vulkan identifier `{cur}`"));
+                        }
+                        if rel != "backend/mod.rs" && cur == "vulkan" && prev_was_colon_colon {
+                            violations.push(format!("{rel}: forbidden `::vulkan` path reference"));
+                        }
+                        cur.clear();
+                    }
+                    prev_was_colon_colon = i >= 1 && bytes.get(i) == Some(&b':') && bytes.get(i + 1) == Some(&b':');
+                    if prev_was_colon_colon {
+                        i += 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
+        assert!(checked >= 15, "expected at least 15 backend-neutral source files, checked {checked}");
+        assert!(
+            violations.is_empty(),
+            "Vulkan symbols leaked outside backend/vulkan/:\n{}",
+            violations.join("\n")
+        );
     }
 }

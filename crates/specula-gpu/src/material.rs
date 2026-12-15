@@ -13,7 +13,7 @@ pub fn mip_count(width: u32, height: u32) -> u32 {
 /// 8-bit sRGB → linear, exactly as the GPU decodes it.
 fn srgb_lut() -> &'static [f32; 256] {
     static LUT: OnceLock<[f32; 256]> = OnceLock::new();
-    LUT.get_or_init(|| std::array::from_fn(|i| crate::render::srgb_to_linear(i as f32 / 255.0)))
+    LUT.get_or_init(|| std::array::from_fn(|i| crate::frame_plan::srgb_to_linear(i as f32 / 255.0)))
 }
 
 /// Linear (quantised to 1/16384) → 8-bit sRGB, rounded.

@@ -4,7 +4,7 @@
 //! which order, and how consecutive entries merge into instanced draw calls. Per-draw records are
 //! written to the GPU in `entries` order, so a batch is a contiguous range of records.
 
-use crate::render::camera_position;
+use crate::frame_plan::camera_position;
 use crate::{FrameDesc, Material, MeshId, Vertex};
 
 /// A bounding sphere in a mesh's object space, and its box's half extents (around `center`).
@@ -122,16 +122,16 @@ pub struct Batch {
     pub pass: u32,
     /// Its draws name bone palettes ([`crate::DrawItem::skin`]).
     pub skinned: bool,
-    /// Its draws are `Lit` with material textures ([`textured`]).
+    /// Its draws are `Lit` or `Hair` with material textures ([`textured`]).
     pub textured: bool,
     pub first: u32,
     pub count: u32,
 }
 
-/// A draw that uses the textured pipeline (on a mesh with UVs): `Lit` with any material texture
-/// set. Other draws of the same mesh keep the plain pipeline (and their vertex colours).
+/// A draw that uses the textured pipeline (on a mesh with UVs): `Lit` or `Hair` with any material
+/// texture set. Other draws of the same mesh keep the plain pipeline (and their vertex colours).
 pub fn textured(d: &crate::DrawItem) -> bool {
-    d.material == Material::Lit && d.surface.textures != crate::MaterialTextures::NONE
+    matches!(d.material, Material::Lit | Material::Hair) && d.surface.textures != crate::MaterialTextures::NONE
 }
 
 /// What to draw this frame. Reuse one `Plan` across frames ([`plan_into`]): its vectors keep

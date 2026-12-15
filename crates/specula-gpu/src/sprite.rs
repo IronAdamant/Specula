@@ -28,14 +28,9 @@
 //! costs only the chunks in view.
 
 use crate::batch::{world_sphere, Bounds, Frustum};
-use crate::device::Device;
-use crate::overlay::Textures;
-use crate::render::{camera_position, LinearCache, Mesh, PUSH_STAGES};
+use crate::frame_plan::{camera_position, LinearCache, MeshLookup, TextureLookup};
 use crate::shadow::invert;
-use crate::vk::*;
-use crate::{DrawStats, FrameDesc, GpuError, IdKind, MeshId, TextureFilter, TextureId};
-use std::collections::HashMap;
-use std::ffi::c_void;
+use crate::{FrameDesc, GpuError, IdKind, MeshId, TextureFilter, TextureId};
 use std::mem::size_of;
 
 /// How a sprite turns towards the camera.
@@ -592,12 +587,12 @@ pub fn shape_record(s: &ShapeDraw, cache: &mut LinearCache) -> ItemRecord {
 /// Fail early: a 2D item names a texture or mesh that does not exist.
 /// Texture slots with the last lookup remembered: runs of one texture (the usual case) skip the
 /// hash map.
-struct Slots<'a> {
-    textures: &'a Textures,
+struct Slots<'a, T: TextureLookup> {
+    textures: &'a T,
     last: Option<(TextureId, Option<u32>)>,
 }
 
-impl Slots<'_> {
+impl<T: TextureLookup> Slots<'_, T> {
     fn get(&mut self, t: TextureId) -> Option<u32> {
         match self.last {
             Some((id, slot)) if id == t => slot,
@@ -610,7 +605,7 @@ impl Slots<'_> {
     }
 }
 
-pub fn check_2d(draws: &[Draw2d], text: &TextFrame, meshes: &HashMap<u32, Mesh>, textures: &Textures) -> Result<(), GpuError> {
+pub fn check_2d(draws: &[Draw2d], text: &TextFrame, meshes: &impl MeshLookup, textures: &impl TextureLookup) -> Result<(), GpuError> {
     let mut glyphs = 0u64;
     let mut slots = Slots { textures, last: None };
     let mut texture =
@@ -623,7 +618,7 @@ pub fn check_2d(draws: &[Draw2d], text: &TextFrame, meshes: &HashMap<u32, Mesh>,
                 texture(t.cells)?;
             }
             Draw2d::Shape(s) => {
-                if !meshes.contains_key(&s.mesh.0) {
+                if meshes.mesh_meta(s.mesh).is_none() {
                     return Err(GpuError::unknown(IdKind::Mesh, s.mesh.0, " in draws_2d"));
                 }
             }
@@ -652,7 +647,7 @@ pub fn check_2d(draws: &[Draw2d], text: &TextFrame, meshes: &HashMap<u32, Mesh>,
 pub fn plan_2d(
     frame: &FrameDesc,
     bounds: impl Fn(MeshId) -> Option<Bounds>,
-    textures: &Textures,
+    textures: &impl TextureLookup,
     cache: &mut LinearCache,
     shadows: bool,
     glyph_store: (u64, u32),
@@ -784,96 +779,11 @@ impl Plan2d {
     }
 }
 
-/// The pipelines and data the 2D draws of a frame need.
-#[derive(Clone, Copy)]
-pub struct Draw2dContext<'a> {
-    pub layout: VkPipelineLayout,
-    pub cutout: VkPipeline,
-    pub blended: VkPipeline,
-    pub shape: VkPipeline,
-    /// Glyphs (`VK_NULL_HANDLE`: not drawn).
-    pub glyph: VkPipeline,
-    pub meshes: &'a HashMap<u32, Mesh>,
-    pub push: SpritePush,
-    pub reverse_z: bool,
-    /// What the colour pass recorded (ID renders only).
-    pub recorded: Option<&'a std::cell::RefCell<crate::render::ColourRecord>>,
-}
-
-fn push(dev: &Device, cmd: VkCommandBuffer, layout: VkPipelineLayout, push: &SpritePush) {
-    // SAFETY: `cmd` is recording; the layout's push range covers both stages and 128 bytes.
-    unsafe {
-        (dev.fns.cmd_push_constants)(cmd, layout, PUSH_STAGES, 0, size_of::<SpritePush>() as u32, push as *const SpritePush as *const c_void)
-    };
-}
-
-/// Record the plan's batches inside the scene's rendering instance (the global descriptor set
-/// bound). Leaves the depth compare op at "or equal" and a 2D pipeline bound: the caller rebinds
-/// and resets both before drawing meshes again.
-pub fn record_2d(dev: &Device, cmd: VkCommandBuffer, ctx: &Draw2dContext, plan: &Plan2d, stats: &mut DrawStats) {
-    if plan.batches.is_empty() {
-        return;
-    }
-    let mut bound = VK_NULL_HANDLE;
-    let mut bound_mesh = None;
-    // SAFETY: `cmd` is recording inside the scene's rendering instance; the pipelines match its
-    // attachments and the layout; every record index is within the plan's records in the upload
-    // buffer at `ctx.push.items`; shape meshes are live (`check_2d`).
-    unsafe {
-        let compare = if ctx.reverse_z { VK_COMPARE_OP_GREATER_OR_EQUAL } else { VK_COMPARE_OP_LESS_OR_EQUAL };
-        for b in &plan.batches {
-            let pipeline = match b.kind {
-                BatchKind::Cutout => ctx.cutout,
-                BatchKind::Blended => ctx.blended,
-                BatchKind::Shape(_) => ctx.shape,
-                BatchKind::Glyph => ctx.glyph,
-            };
-            if pipeline == VK_NULL_HANDLE {
-                continue;
-            }
-            if pipeline != bound {
-                (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                if bound == VK_NULL_HANDLE {
-                    push(dev, cmd, ctx.layout, &ctx.push);
-                }
-                (dev.fns.cmd_set_depth_compare_op)(cmd, compare);
-                bound = pipeline;
-                stats.pipeline_binds += 1;
-            }
-            match b.kind {
-                BatchKind::Shape(mesh) => {
-                    let Some(m) = ctx.meshes.get(&mesh.0) else { continue };
-                    if bound_mesh != Some(mesh) {
-                        let offset: VkDeviceSize = m.base;
-                        (dev.fns.cmd_bind_vertex_buffers)(cmd, 0, 1, &m.buffer.handle, &offset);
-                        (dev.fns.cmd_bind_index_buffer)(cmd, m.buffer.handle, m.index_offset, VK_INDEX_TYPE_UINT32);
-                        bound_mesh = Some(mesh);
-                    }
-                    (dev.fns.cmd_draw_indexed)(cmd, m.index_count, b.count, 0, 0, b.first);
-                    stats.triangles_2d += (m.index_count / 3) as u64 * b.count as u64;
-                }
-                _ => {
-                    let Some(q) = ctx.meshes.get(&QUAD_MESH) else { continue };
-                    if bound_mesh != Some(MeshId(QUAD_MESH)) {
-                        (dev.fns.cmd_bind_index_buffer)(cmd, q.buffer.handle, q.index_offset, VK_INDEX_TYPE_UINT32);
-                        bound_mesh = Some(MeshId(QUAD_MESH));
-                    }
-                    (dev.fns.cmd_draw_indexed)(cmd, 6, b.count, 0, 0, b.first);
-                    stats.triangles_2d += 2 * b.count as u64;
-                }
-            }
-            stats.draw_calls_2d += 1;
-            if let Some(rc) = ctx.recorded {
-                let order = plan.order.get(b.first as usize..(b.first + b.count) as usize).unwrap_or_default();
-                rc.borrow_mut().draws_2d.extend_from_slice(order);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_plan::{MeshMeta, TextureMeta};
+    use std::collections::HashMap;
     use std::mem::offset_of;
 
     const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
@@ -968,7 +878,8 @@ mod tests {
         ];
         let frame = FrameDesc { view_proj: ortho_2d(1.0), reverse_z: true, draws_2d: &draws, ..Default::default() };
         let mut plan = Plan2d::default();
-        plan_2d(&frame, |_| None, &Textures::default(), &mut LinearCache::default(), false, (0, 0), &mut plan);
+        let no_tex = HashMap::<u32, TextureMeta>::new();
+        plan_2d(&frame, |_| None, &no_tex, &mut LinearCache::default(), false, (0, 0), &mut plan);
         let xs: Vec<f32> = plan.records.iter().map(|r| r.v1[0]).collect();
         assert_eq!(xs, [0.5, 1.0, 2.0, 0.0, -1.0]);
         assert_eq!((plan.culled, plan.sprites, plan.drawn), (1, 5, 5));
@@ -976,7 +887,7 @@ mod tests {
         assert_eq!(kinds, [(BatchKind::Cutout, 0, 1), (BatchKind::Blended, 1, 2), (BatchKind::Cutout, 3, 2)]);
         // Reused: no growth, same answer.
         let cap = plan.records.capacity();
-        plan_2d(&frame, |_| None, &Textures::default(), &mut LinearCache::default(), false, (0, 0), &mut plan);
+        plan_2d(&frame, |_| None, &no_tex, &mut LinearCache::default(), false, (0, 0), &mut plan);
         assert_eq!((plan.records.len(), plan.records.capacity()), (5, cap));
     }
 
@@ -988,7 +899,8 @@ mod tests {
         let draws = [Draw2d::Sprite(caster), Draw2d::Sprite(blended)];
         let frame = FrameDesc { view_proj: ortho_2d(1.0), reverse_z: true, draws_2d: &draws, ..Default::default() };
         let mut plan = Plan2d::default();
-        plan_2d(&frame, |_| None, &Textures::default(), &mut LinearCache::default(), true, (0, 0), &mut plan);
+        let no_tex = HashMap::<u32, TextureMeta>::new();
+        plan_2d(&frame, |_| None, &no_tex, &mut LinearCache::default(), true, (0, 0), &mut plan);
         assert_eq!((plan.drawn, plan.casters), (1, 1), "only the cutout casts, even though it is off screen");
         assert_eq!(plan.records[1].v1[0], 500.0);
         assert_eq!(plan.records[1].v5[3], 0.3, "cutoff");
@@ -1023,11 +935,13 @@ mod tests {
 
     #[test]
     fn unknown_ids_are_structured_errors() {
+        let no_meshes = HashMap::<u32, MeshMeta>::new();
+        let no_tex = HashMap::<u32, TextureMeta>::new();
         let draws = [Draw2d::Sprite(Sprite { texture: Some(TextureId(42)), ..Default::default() })];
-        let err = check_2d(&draws, &TextFrame::default(), &HashMap::new(), &Textures::default()).unwrap_err();
+        let err = check_2d(&draws, &TextFrame::default(), &no_meshes, &no_tex).unwrap_err();
         assert_eq!(err.reason, Some(crate::ErrorReason::UnknownId { kind: IdKind::Texture, id: 42 }));
         let draws = [Draw2d::Shape(ShapeDraw { mesh: MeshId(5), model: IDENTITY, color: [1.0; 4], layer: 0 })];
-        let err = check_2d(&draws, &TextFrame::default(), &HashMap::new(), &Textures::default()).unwrap_err();
+        let err = check_2d(&draws, &TextFrame::default(), &no_meshes, &no_tex).unwrap_err();
         assert_eq!(err.reason, Some(crate::ErrorReason::UnknownId { kind: IdKind::Mesh, id: 5 }));
     }
 
@@ -1053,12 +967,13 @@ mod tests {
             .collect();
         let frame = FrameDesc { view_proj: ortho_2d(1.6), reverse_z: true, draws_2d: &draws, ..Default::default() };
         let (mut plan, mut cache) = (Plan2d::default(), LinearCache::default());
+        let no_tex = HashMap::<u32, TextureMeta>::new();
         for _ in 0..3 {
-            plan_2d(&frame, |_| None, &Textures::default(), &mut cache, false, (0, 0), &mut plan);
+            plan_2d(&frame, |_| None, &no_tex, &mut cache, false, (0, 0), &mut plan);
         }
         let t = std::time::Instant::now();
         for _ in 0..20 {
-            plan_2d(&frame, |_| None, &Textures::default(), &mut cache, false, (0, 0), &mut plan);
+            plan_2d(&frame, |_| None, &no_tex, &mut cache, false, (0, 0), &mut plan);
         }
         eprintln!("plan_2d, 50k sprites: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / 20.0);
     }

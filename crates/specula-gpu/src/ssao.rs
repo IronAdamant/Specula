@@ -35,14 +35,13 @@
 //! depth is stored (a tile GPU writes it out once), and with blended layers over a crease the
 //! split is approximate (a layer's own light is never occluded; what it covers is, in proportion).
 
-use crate::graph::{ImageDesc, Load};
-use crate::post::{fullscreen, PostPush};
-use crate::render::{FrameContext, FrameGraph, FramePass, FrameRes};
-use crate::vk::*;
-use crate::{Environment, MemoryKind, MAX_SSAO_SAMPLES};
+use crate::format::{Extent2D, ImageDesc, PixelFormat};
+use crate::frame_plan::{FrameGraph, FramePass, FrameRes};
+use crate::graph::Load;
+use crate::{Environment, MemoryKind};
 
 /// Visibility (r) and view depth in metres (g).
-pub const AO_FORMAT: VkFormat = VK_FORMAT_R16G16_SFLOAT;
+pub const AO_FORMAT: PixelFormat = PixelFormat::Rg16Float;
 
 /// The occlusion's resolution as a fraction of the frame's.
 fn scale_of(env: &Environment) -> f32 {
@@ -54,17 +53,17 @@ fn scale_of(env: &Environment) -> f32 {
 }
 
 /// The size of the occlusion images for a frame of `extent`, when SSAO is on.
-pub fn ssao_extent(env: &Environment, extent: VkExtent2D) -> Option<VkExtent2D> {
+pub fn ssao_extent(env: &Environment, extent: Extent2D) -> Option<Extent2D> {
     if !env.ssao.enabled {
         return None;
     }
     let k = scale_of(env);
     let scale = |n: u32| ((n as f32 * k).round() as u32).max(1);
-    Some(VkExtent2D { width: scale(extent.width), height: scale(extent.height) })
+    Some(Extent2D { width: scale(extent.width), height: scale(extent.height) })
 }
 
 /// Declare the three passes (after the scene, which wrote `r.depth`) and their images into `r`.
-pub fn declare(g: &mut FrameGraph, r: &mut FrameRes, size: VkExtent2D) {
+pub fn declare(g: &mut FrameGraph, r: &mut FrameRes, size: Extent2D) {
     let (w, h) = (size.width, size.height);
     r.ao_raw = g.transient("ao_raw", ImageDesc::color(AO_FORMAT, w, h, MemoryKind::PostTargets));
     r.ao_across = g.transient("ao_across", ImageDesc::color(AO_FORMAT, w, h, MemoryKind::PostTargets));
@@ -93,45 +92,6 @@ pub fn orthographic_depth_scale(view_proj: &[f32; 16]) -> Option<f32> {
     (scale > 0.0 && w <= 1e-6 * scale && depth > 0.0 && depth.is_finite()).then_some(depth)
 }
 
-/// Record the occlusion pass or its blur (`p`).
-pub fn record_pass(ctx: &FrameContext, cmd: VkCommandBuffer, g: &FrameGraph, p: usize, res: &FrameRes) {
-    let Some(size) = res.ssao else { return };
-    let s = &ctx.frame.environment.ssao;
-    let ortho = orthographic_depth_scale(&ctx.frame.view_proj);
-    let radius = if s.radius.is_finite() { s.radius.clamp(0.01, 100.0) } else { 0.75 };
-    let none = &mut |_: VkCommandBuffer| {};
-    let (pipeline, src, out, texel, mode, pad, params) = match g.tag(p) {
-        FramePass::Ssao => {
-            // Works in the scene depth's (full resolution) pixels.
-            let intensity = if s.intensity.is_finite() { s.intensity.clamp(0.0, 10.0) } else { 1.0 };
-            let samples = s.samples.clamp(1, MAX_SSAO_SAMPLES);
-            let mode = samples | (ctx.frame.reverse_z as u32) << 8;
-            let full = res.extent;
-            let scale = projection_scale(&ctx.frame.view_proj, full.height);
-            let k = full.width as f32 / size.width as f32;
-            let texel = [1.0 / full.width as f32, 1.0 / full.height as f32];
-            let pad = ortho.map_or(0, f32::to_bits);
-            (ctx.pipelines.ssao, res.depth, res.ao_raw, texel, mode, pad, [radius, intensity, scale, k])
-        }
-        FramePass::SsaoBlur(axis) => {
-            let (src, out) = if axis == 0 { (res.ao_raw, res.ao_across) } else { (res.ao_across, res.ao) };
-            // Orthographic depth counts from the near plane: an absolute tolerance (a quarter of
-            // the radius) instead of the relative one.
-            let tolerance = if ortho.is_some() { 0.25 * radius } else { 0.0 };
-            let texel = [1.0 / size.width as f32, 1.0 / size.height as f32];
-            (ctx.pipelines.ssao_blur, src, out, texel, axis as u32, 0, [tolerance, 0.0, 0.0, 0.0])
-        }
-        other => {
-            debug_assert!(false, "not an SSAO pass: {other:?}");
-            return;
-        }
-    };
-    let push =
-        PostPush { frame: ctx.upload.frame_address(), src: g.image(src).slot, src2: u32::MAX, texel, mode, pad, params };
-    let color = g.color_attachment(p, out, [0.0; 4]);
-    fullscreen(ctx.dev, cmd, pipeline, ctx.pipelines.layout, &color, size, &push, none);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,14 +99,14 @@ mod tests {
     #[test]
     fn extent_scales_and_is_off_by_default() {
         let mut env = Environment::default();
-        let e = VkExtent2D { width: 1600, height: 900 };
+        let e = Extent2D { width: 1600, height: 900 };
         assert_eq!(ssao_extent(&env, e), None);
         env.ssao.enabled = true;
-        assert_eq!(ssao_extent(&env, e), Some(VkExtent2D { width: 800, height: 450 }));
+        assert_eq!(ssao_extent(&env, e), Some(Extent2D { width: 800, height: 450 }));
         env.ssao.resolution = 0.01; // clamped to a quarter
-        assert_eq!(ssao_extent(&env, e), Some(VkExtent2D { width: 400, height: 225 }));
+        assert_eq!(ssao_extent(&env, e), Some(Extent2D { width: 400, height: 225 }));
         env.ssao.resolution = f32::NAN;
-        assert_eq!(ssao_extent(&env, VkExtent2D { width: 1, height: 1 }), Some(VkExtent2D { width: 1, height: 1 }));
+        assert_eq!(ssao_extent(&env, Extent2D { width: 1, height: 1 }), Some(Extent2D { width: 1, height: 1 }));
     }
 
     #[test]

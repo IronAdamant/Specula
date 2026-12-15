@@ -5,7 +5,7 @@ use crate::effects::{DecalPush, DecalRecord, MaterialRecord, ParticlePush, Parti
 use crate::idbuffer::{IdParams2d, IdPush};
 use crate::overlay::OverlayRecord;
 use crate::post::{PostPush, TonemapPush};
-use crate::render::{DrawRecord, FrameData, GpuPointLight, PushConstants};
+use crate::frame_plan::{DrawRecord, FrameData, GpuPointLight, PushConstants};
 use crate::sprite::{ItemRecord, SpritePush};
 use crate::terrain::{LayerRecord, TerrainRecord};
 use specula_shader::ir::{IrBuffer, IrStruct, Reflection};
@@ -482,4 +482,55 @@ fn terrain_structs_match_spesh_std430_abi() {
             ("layers", offset_of!(TerrainRecord, layers)),
         ],
     );
+}
+
+#[test]
+fn hair_shaders_match_spesh_std430_abi() {
+    for stage in ["hair.frag.spesh", "hair_tex.frag.spesh"] {
+        let frag = compile_stage(stage);
+        assert_push_fields(
+            &frag.reflection,
+            size_of::<PushConstants>(),
+            &[
+                ("frame", offset_of!(PushConstants, frame)),
+                ("draws", offset_of!(PushConstants, draws)),
+                ("material", offset_of!(PushConstants, material)),
+                ("pass", offset_of!(PushConstants, pass)),
+                ("bones", offset_of!(PushConstants, bones)),
+            ],
+        );
+        let draw_s = find_struct(&frag, "Draw");
+        assert_struct_fields(
+            draw_s,
+            size_of::<DrawRecord>(),
+            &[
+                ("model", offset_of!(DrawRecord, model)),
+                ("color", offset_of!(DrawRecord, color)),
+                ("color2", offset_of!(DrawRecord, color2)),
+                ("params", offset_of!(DrawRecord, params)),
+                ("ext", offset_of!(DrawRecord, ext)),
+            ],
+        );
+        let frame_b = find_buffer(&frag, "Frame");
+        assert_buffer_fields(
+            frame_b,
+            size_of::<FrameData>(),
+            &[
+                ("view_proj", offset_of!(FrameData, view_proj)),
+                ("camera_time", offset_of!(FrameData, camera_time)),
+                ("sun_dir", offset_of!(FrameData, sun_dir)),
+                ("sun_color", offset_of!(FrameData, sun_color)),
+                ("ambient", offset_of!(FrameData, ambient)),
+                ("lights", offset_of!(FrameData, lights)),
+                ("gi_data", offset_of!(FrameData, gi_address)),
+                ("gi_draws", offset_of!(FrameData, gi_draws)),
+            ],
+        );
+        if stage == "hair_tex.frag.spesh" {
+            assert!(
+                !frag.spirv_summary.interface_locations.contains(&4),
+                "hair_tex.frag must never declare Location 4 (v_tint)"
+            );
+        }
+    }
 }

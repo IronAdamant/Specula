@@ -29,13 +29,12 @@
 //! ([`ImageHeapStats::grown_ahead`], [`ImageHeapStats::freed_ahead`]); the ones on the caller's thread too
 //! ([`ImageHeapStats::sync_blocks`]), so a check can require none in a run.
 
-use crate::device::RawAllocator;
-use crate::vk::*;
+use super::device::RawAllocator;
+use super::vk::*;
+pub use crate::stats::{ImageHeapStats, IMAGE_BLOCK_BYTES as BLOCK_BYTES};
 use std::sync::mpsc::{channel, Receiver, SendError, Sender};
 use std::time::{Duration, Instant};
 
-/// Size of an ordinary block.
-pub const BLOCK_BYTES: u64 = 64 << 20;
 /// The free room (one range) the heap keeps ahead per memory type: a 2048 x 2048 RGBA16F image
 /// (32 MB) and its alignment fit. Bigger images are rare (a 4K window's HDR image); they wait for
 /// a growth sized for them, or defer. The memory held for it is at most a block plus this.
@@ -52,35 +51,6 @@ pub struct HeapRange {
     pub(crate) block: u32,
     pub(crate) offset: u64,
     pub(crate) size: u64,
-}
-
-/// What the image heap holds and did (perf_memory `image_heap`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ImageHeapStats {
-    /// Blocks now, the bytes they hold, the bytes images use in them, and those images.
-    pub blocks: u32,
-    pub block_bytes: u64,
-    pub used_bytes: u64,
-    pub images: u32,
-    /// Blocks allocated ahead on the worker thread (and adopted), and growths that failed.
-    pub grown_ahead: u64,
-    pub grow_failures: u64,
-    /// Blocks allocated on the caller's thread: an image had to be placed now and no block or
-    /// growth in flight held it.
-    pub sync_blocks: u64,
-    /// Placements that waited for a growth already in flight (the caller's thread blocked).
-    pub growth_waits: u64,
-    /// Deferred placements ("not yet": a growth started for them).
-    pub deferred: u64,
-    /// Images that required their own allocation (made on the caller's thread).
-    pub dedicated: u64,
-    /// Empty blocks freed on the worker.
-    pub freed_ahead: u64,
-    /// Buffers whose memory was allocated ahead on the worker (offscreen readbacks, sight's ID
-    /// buffers: `Device::create_buffer_ahead`).
-    pub buffers_ahead: u64,
-    /// A growth is in flight now.
-    pub growing: bool,
 }
 
 /// The size of a block made to hold `bytes`.
