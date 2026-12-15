@@ -735,6 +735,16 @@ pub struct SectionDef {
     pub role_bottom: Option<String>,
     pub weights: Vec<(String, f64)>,
     pub scale_group: String,
+    /// Optional C11 dorsal spine / withers / neck crest ridge lift (`-0.5..=0.8`, default `0.0`).
+    pub dorsal_crest: f64,
+    /// Optional C11 ventral sternum / thoracic keel depth (`-0.5..=0.8`, default `0.0`).
+    pub ventral_keel: f64,
+    /// Optional C11 abdominal / flank tuck (`-0.5..=0.8`, default `0.0`).
+    pub flank_tuck: f64,
+    /// Optional C11 upper-lateral scapula / deltoid flare (`-0.5..=0.8`, default `0.0`).
+    pub shoulder_flare: f64,
+    /// Optional C11 upper-lateral gluteus / biceps femoris haunch fullness (`-0.5..=0.8`, default `0.0`).
+    pub haunch_swell: f64,
 }
 
 /// Optional openable mouth crease on the front of a trunk (splits lower columns onto `jaw_bone`).
@@ -768,6 +778,12 @@ pub struct BranchStation {
     pub color: Option<Rgba>,
     pub role: Option<String>,
     pub weights: Vec<(String, f64)>,
+    /// Optional asymmetric `+u` (cranial/anterior) half-radius override (defaults to `ru`).
+    pub ru_front: Option<f64>,
+    /// Optional asymmetric `-u` (caudal/posterior) half-radius override (defaults to `ru`).
+    pub ru_back: Option<f64>,
+    /// Optional local `[du, dv]` muscle-belly center offset in the station's `(cur_u, cur_v)` plane.
+    pub muscle_offset: [f64; 2],
 }
 
 /// Optional distal digit extrusions (e.g. 4 toes on a `2x3` paw patch).
@@ -920,8 +936,11 @@ impl BodyPlanRigData {
                     let sp = format!("trunk[{i}]");
                     let center = req_vec3(sec, "center", &sp)?;
                     let ry_dn = req_f64(sec, "ry_dn", &sp)?;
+                    let ventral_keel = opt_f64(sec, "ventral_keel", 0.0, &sp)?.clamp(-0.5, 0.8);
+                    let flank_tuck = opt_f64(sec, "flank_tuck", 0.0, &sp)?.clamp(-0.5, 0.8);
+                    let eff_ry_dn = section_eff_ry_dn(ry_dn, ventral_keel, flank_tuck);
                     let group = sec.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned();
-                    trunk_probes.push((center, ry_dn, group));
+                    trunk_probes.push((center, eff_ry_dn, group));
                 }
             }
             if let Some(Json::Arr(branches)) = j.get("branches") {
@@ -949,7 +968,15 @@ impl BodyPlanRigData {
                         }
                     }
                     let stations = arr_of(st_val, &format!("{bp}.stations"), |sv, sp| {
-                        Ok((req_vec3(sv, "center", sp)?, req_f64(sv, "ru", sp)?, req_f64(sv, "rv", sp)?))
+                        let ru = req_f64(sv, "ru", sp)?;
+                        let rv = req_f64(sv, "rv", sp)?;
+                        let ru_f = opt_some_f64(sv, "ru_front", sp)?;
+                        let ru_b = opt_some_f64(sv, "ru_back", sp)?;
+                        let mo = opt_vec2(sv, "muscle_offset", [0.0, 0.0], sp)?;
+                        let mo_r = (mo[0] * mo[0] + mo[1] * mo[1]).sqrt();
+                        let eff_ru = ru.max(ru_f.unwrap_or(ru)).max(ru_b.unwrap_or(ru)) + mo_r;
+                        let eff_rv = rv + mo_r;
+                        Ok((req_vec3(sv, "center", sp)?, eff_ru, eff_rv))
                     })?;
                     let digits = match br.get("digits") {
                         None | Some(Json::Null) => None,
@@ -1056,7 +1083,14 @@ impl BodyPlanData {
         if self.ground_y.is_some() {
             return GroundProfile { trunk: Vec::new(), branches: Vec::new(), explicit_y: self.ground_y, base_sy: self.base_sy };
         }
-        let trunk = self.trunk.iter().map(|s| (s.center, s.ry_dn, s.scale_group.clone())).collect();
+        let trunk = self
+            .trunk
+            .iter()
+            .map(|s| {
+                let eff = section_eff_ry_dn(s.ry_dn, s.ventral_keel.clamp(-0.5, 0.8), s.flank_tuck.clamp(-0.5, 0.8));
+                (s.center, eff, s.scale_group.clone())
+            })
+            .collect();
         let branches = self
             .branches
             .iter()
@@ -1065,7 +1099,16 @@ impl BodyPlanData {
                     Attach::End { .. } => (true, None),
                     Attach::Patch { row_start, row_span, .. } => (false, Some(row_start + row_span / 2)),
                 };
-                let stations = br.stations.iter().map(|s| (s.center, s.ru, s.rv)).collect();
+                let stations = br
+                    .stations
+                    .iter()
+                    .map(|s| {
+                        let mo_r = (s.muscle_offset[0] * s.muscle_offset[0] + s.muscle_offset[1] * s.muscle_offset[1]).sqrt();
+                        let eff_ru = s.ru.max(s.ru_front.unwrap_or(s.ru)).max(s.ru_back.unwrap_or(s.ru)) + mo_r;
+                        let eff_rv = s.rv + mo_r;
+                        (s.center, eff_ru, eff_rv)
+                    })
+                    .collect();
                 let digits = br.digits.as_ref().map(|d| (d.length, d.radius, d.direction));
                 (is_end, br.scale_group.clone(), attach_row, stations, digits)
             })
@@ -1119,6 +1162,9 @@ impl BodyPlanData {
             0
         } else {
             let mut half_quads = self.trunk.len().saturating_sub(1).saturating_mul(TRUNK_COLS - 1).saturating_add(12);
+            if let Some(m) = &self.mouth {
+                half_quads = half_quads.saturating_add(4 * m.row_end.saturating_sub(m.row_start) + 10);
+            }
             for br in &self.branches {
                 let perim = match br.attach {
                     Attach::End { .. } => TRUNK_COLS - 1,
@@ -1501,15 +1547,33 @@ pub struct BuiltPlanBody {
     pub body_weights: Vec<[u8; 4]>,
     pub extra_joints: Vec<[u8; 4]>,
     pub extra_weights: Vec<[u8; 4]>,
+    /// Per-triangle corner UVs `[uv0, uv1, uv2]` aligned 1:1 with `body.tris`.
+    pub body_tri_uvs: Vec<[[f32; 2]; 3]>,
+    /// Per-triangle corner UVs `[uv0, uv1, uv2]` aligned 1:1 with `extras.tris`.
+    pub extra_tri_uvs: Vec<[[f32; 2]; 3]>,
     poses: BTreeMap<String, Vec<(String, [f64; 3])>>,
 }
 
 impl BuiltPlanBody {
     /// Finalizes `body` (`"skin"`) and `extras` (`"eyes"`) into a single render-ready, skinned
-    /// [`MeshData`].
+    /// [`MeshData`] with deterministic UVs and analytic tangents.
     pub fn finalize(&self, smooth_angle_deg: f32) -> MeshData {
-        let mut mesh = finalize_skinned(&self.body, &self.body_joints, &self.body_weights, smooth_angle_deg, "skin");
-        let extras = finalize_skinned(&self.extras, &self.extra_joints, &self.extra_weights, smooth_angle_deg, "eyes");
+        let mut mesh = finalize_skinned(
+            &self.body,
+            &self.body_joints,
+            &self.body_weights,
+            &self.body_tri_uvs,
+            smooth_angle_deg,
+            "skin",
+        );
+        let extras = finalize_skinned(
+            &self.extras,
+            &self.extra_joints,
+            &self.extra_weights,
+            &self.extra_tri_uvs,
+            smooth_angle_deg,
+            "eyes",
+        );
         let base_v = mesh.positions.len() as u32;
         let first_i = mesh.indices.len() as u32;
         mesh.positions.extend_from_slice(&extras.positions);
@@ -1517,6 +1581,8 @@ impl BuiltPlanBody {
         mesh.colors.extend_from_slice(&extras.colors);
         mesh.joints.extend_from_slice(&extras.joints);
         mesh.weights.extend_from_slice(&extras.weights);
+        mesh.uvs.extend_from_slice(&extras.uvs);
+        mesh.tangents.extend_from_slice(&extras.tangents);
         mesh.indices.extend(extras.indices.iter().map(|&i| i + base_v));
         if !extras.indices.is_empty() {
             mesh.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: extras.indices.len() as u32 });
@@ -1605,6 +1671,18 @@ impl BuiltPlanBody {
         for (j, w) in self.body_joints.iter().zip(&self.body_weights) {
             h.write_bytes(j);
             h.write_bytes(w);
+        }
+        for tri_uv in &self.body_tri_uvs {
+            for uv in tri_uv {
+                h.write_f32(uv[0] + 0.0);
+                h.write_f32(uv[1] + 0.0);
+            }
+        }
+        for tri_uv in &self.extra_tri_uvs {
+            for uv in tri_uv {
+                h.write_f32(uv[0] + 0.0);
+                h.write_f32(uv[1] + 0.0);
+            }
         }
         self.rig.hash_into(&mut h);
         h.write_u64(hash_nodes(&self.nodes));
@@ -1745,6 +1823,32 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         None => None,
     };
 
+    // Validated active separated-mouth configuration (species-agnostic: snouts, muzzles, beaks).
+    let active_mouth = match (&data.mouth, jaw_bone_idx) {
+        (Some(m), Some(jbi))
+            if m.row_start >= 1
+                && m.row_end > m.row_start
+                && m.row_end < n_rows
+                && m.split_col >= 2
+                && m.split_col <= TRUNK_COLS - 3 =>
+        {
+            let open_front = !has_front_end && m.row_end == n_rows - 1;
+            let split_end = if open_front { m.row_end } else { m.row_end.saturating_sub(1) };
+            Some((m, jbi, open_front, split_end))
+        }
+        _ => None,
+    };
+
+    let mut jaw_only_w = vec![0.0f64; n_bones];
+    if let Some((_, jbi, _, _)) = active_mouth {
+        jaw_only_w[jbi] = 1.0;
+    }
+
+    // Separate lower-lip chain for split rows `(rs+1)..=split_end` (`gid[r][sc]` stores upper lip).
+    let mut lower_lip = vec![usize::MAX; n_rows];
+
+    // Precompute section radii and centers so mouth geometry has exact upper/lower clearance.
+    let mut sec_meta: Vec<(D3, f64, f64, f64)> = Vec::with_capacity(n_rows);
     for (r, sec) in data.trunk.iter().enumerate() {
         let center = data.map_point(sec.center, &sec.scale_group);
         let group_s = if sec.scale_group == "head" || sec.scale_group == "snout" {
@@ -1755,12 +1859,19 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         let rx = sec.rx * sx_w * group_s;
         let ry_u = sec.ry_up * sy_h * group_s;
         let ry_d = sec.ry_dn * sy_h * group_s;
+        sec_meta.push((center, rx, ry_u, ry_d));
         let base_w = resolve_w(&sec.weights)?;
 
-        for (c, &az) in TRUNK_AZ.iter().enumerate() {
-            if skip_vert[r][c] {
-                continue;
-            }
+        let d_crest = sec.dorsal_crest.clamp(-0.5, 0.8);
+        let v_keel = sec.ventral_keel.clamp(-0.5, 0.8);
+        let f_tuck = sec.flank_tuck.clamp(-0.5, 0.8);
+        let sh_flare = sec.shoulder_flare.clamp(-0.5, 0.8);
+        let h_swell = sec.haunch_swell.clamp(-0.5, 0.8);
+        let has_contours =
+            d_crest != 0.0 || v_keel != 0.0 || f_tuck != 0.0 || sh_flare != 0.0 || h_swell != 0.0;
+
+        let eval_col = |c: usize| -> (f64, f64) {
+            let az = TRUNK_AZ[c];
             let (s, co) = dmath::sin_cos_deg(az);
             let p_pow = |v: f64| {
                 let a = v.abs();
@@ -1768,22 +1879,119 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             };
             let mut x = if c == 0 || c == TRUNK_COLS - 1 { 0.0 } else { rx * p_pow(s) };
             let ry = if co >= 0.0 { ry_u } else { ry_d };
-            let y = center[1] + ry * p_pow(co);
-            let z = center[2];
+            let mut y = center[1] + ry * p_pow(co);
+            if has_contours {
+                let co_pos = co.max(0.0);
+                let co_neg = (-co).max(0.0);
+                if co >= 0.0 {
+                    y += ry_u * d_crest * (co_pos * co_pos * co_pos);
+                    y += ry_u * h_swell.max(0.0) * 0.12 * (co_pos * co_pos);
+                } else {
+                    let k_bump = co_neg * co_neg * co_neg.sqrt();
+                    let t_bump = co_neg * co_neg.sqrt();
+                    let dn_scale = (1.0 + v_keel * k_bump - 0.55 * f_tuck * t_bump).max(0.15);
+                    y = center[1] + ry_d * p_pow(co) * dn_scale;
+                }
+                if c > 0 && c < TRUNK_COLS - 1 {
+                    let sf_w = s * s * (0.45 + 0.55 * co.max(-0.2));
+                    let hs_w = s * (0.55 + 0.45 * co.max(-0.25));
+                    let x_mod = (1.0
+                        + sh_flare * sf_w
+                        + h_swell * hs_w
+                        - 0.12 * d_crest.max(0.0) * (co_pos * co_pos)
+                        - 0.18 * v_keel.max(0.0) * co_neg
+                        - 0.22 * f_tuck * co_neg)
+                        .clamp(0.35, 1.85);
+                    x *= x_mod;
+                }
+            }
+            (x, y)
+        };
+
+        let (_, y_top_row) = eval_col(0);
+        let (_, y_bot_row) = eval_col(TRUNK_COLS - 1);
+        let h_row = (y_top_row - y_bot_row).abs().max(0.004 * ov);
+
+        for c in 0..TRUNK_COLS {
+            if skip_vert[r][c] {
+                continue;
+            }
+            let (mut x, y) = eval_col(c);
+            let mut z = center[2];
             let t_col = (c as f64 / (TRUNK_COLS - 1) as f64) as f32;
             let mut col = lerp_rgba(sec.color_top, sec.color_bottom, t_col);
             let mut w = base_w.clone();
 
-            // Optional mouth crease + jaw bone weighting on lower snout columns.
-            if let (Some(m), Some(jbi)) = (&data.mouth, jaw_bone_idx) {
-                if (m.row_start..=m.row_end).contains(&r) {
-                    if c == m.split_col {
-                        x *= (1.0 - m.crease_depth).clamp(0.5, 1.0);
-                        col = lerp_rgba(col, m.oral_color, 0.75);
+            if let Some((m, jbi, open_front, split_end)) = active_mouth {
+                let rs = m.row_start;
+                let re = m.row_end;
+                let sc = m.split_col;
+                let n_lo = (TRUNK_COLS - 1 - sc).max(1) as f64;
+                let use_rear_blend = split_end >= rs + 2;
+                if r + 1 == rs {
+                    if c + 1 == sc {
+                        blend_bone(&mut w, jbi, 0.08);
+                    } else if c == sc {
+                        blend_bone(&mut w, jbi, 0.15);
+                    } else if c > sc {
+                        let frac = (c - sc) as f64 / n_lo;
+                        blend_bone(&mut w, jbi, 0.18 + 0.20 * frac);
+                    }
+                } else if r == rs {
+                    if c + 2 == sc {
+                        blend_bone(&mut w, jbi, 0.10);
+                    } else if c + 1 == sc {
+                        blend_bone(&mut w, jbi, 0.25);
+                    } else if c == sc {
+                        let z_prev = sec_meta[r - 1].0[2];
+                        let jaw_z = rig.bones[jbi].head[2] as f64;
+                        let target_z = jaw_z.clamp(z_prev + 0.15 * (z - z_prev), z);
+                        z = z + (target_z - z) * 0.40;
+                        x *= (1.0 - 0.35 * m.crease_depth).clamp(0.65, 1.0);
+                        col = lerp_rgba(col, m.oral_color, 0.55);
+                        blend_bone(&mut w, jbi, 0.43);
+                    } else if c > sc {
+                        let frac = (c - sc) as f64 / n_lo;
+                        blend_bone(&mut w, jbi, 0.40 + 0.16 * frac);
+                    }
+                } else if r > rs && r <= split_end {
+                    let rear_corner = use_rear_blend && r == rs + 1;
+                    if c == sc {
+                        let (_, y_up_prev) = eval_col(sc - 1);
+                        let (_, y_dn_next) = eval_col(sc + 1);
+                        let max_gap = 0.20 * (y_up_prev - y).abs().min((y - y_dn_next).abs());
+                        let half_gap = (0.022 * h_row).min(max_gap).max(0.0005 * ov.max(0.25));
+                        let lip_col = lerp_rgba(col, m.oral_color, 0.25);
+                        // Upper lip outer vertex (`100% head` everywhere so upper cheek/lip stays rigid).
+                        gid[r][c] = mesh.push_vert(GVert::new([x, y + half_gap, z], lip_col, base_w.clone(), false));
+                        // Separated lower lip outer vertex (`100% jaw` across all front snout/beak rows,
+                        // with uniform 86% follow on the single rear corner ring `rs + 1` so there is
+                        // zero vertical weight shear across the cheek-lip edge).
+                        let mut w_lo = jaw_only_w.clone();
+                        if rear_corner {
+                            w_lo = base_w.clone();
+                            blend_bone(&mut w_lo, jbi, 0.86);
+                        }
+                        let x_lo = (x * 0.93).max(0.001 * ov);
+                        lower_lip[r] = mesh.push_vert(GVert::new([x_lo, y - half_gap, z], lip_col, w_lo, false));
+                        continue;
+                    } else if c > sc {
+                        if c == sc + 1 {
+                            x *= 0.94;
+                        }
+                        if rear_corner {
+                            blend_bone(&mut w, jbi, 0.86);
+                        } else {
+                            w = jaw_only_w.clone();
+                        }
+                    }
+                } else if !open_front && r == re {
+                    if c == sc {
+                        x *= (1.0 - 0.35 * m.crease_depth).clamp(0.65, 1.0);
+                        col = lerp_rgba(col, m.oral_color, 0.55);
                         blend_bone(&mut w, jbi, 0.45);
-                    } else if c > m.split_col {
-                        let ramp = if r == m.row_start { 0.55 } else { 1.0 };
-                        blend_bone(&mut w, jbi, ramp);
+                    } else if c > sc {
+                        blend_bone(&mut w, jbi, 0.75);
                     }
                 }
             }
@@ -1791,26 +1999,244 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         }
     }
 
+    // Trunk UV coordinate helper (`+X` half: dorsal midline u=0.31 -> ventral midline u=0.62).
+    let trunk_uv = |r: usize, c: usize| -> [f64; 2] {
+        let u = 0.31 + 0.31 * (c as f64 / (TRUNK_COLS - 1) as f64);
+        let v = r as f64 / (n_rows - 1).max(1) as f64;
+        [u, v]
+    };
+
     for r in 0..(n_rows - 1) {
         for c in 0..(TRUNK_COLS - 1) {
             if skip_cell[r][c] {
                 continue;
             }
-            mesh.push_quad([gid[r][c], gid[r + 1][c], gid[r + 1][c + 1], gid[r][c + 1]]);
+            let uv = [trunk_uv(r, c), trunk_uv(r + 1, c), trunk_uv(r + 1, c + 1), trunk_uv(r, c + 1)];
+            if let Some((m, _, _, split_end)) = active_mouth {
+                let rs = m.row_start;
+                let sc = m.split_col;
+                if r >= rs && r < split_end {
+                    if c == sc {
+                        let a = if r == rs { gid[r][sc] } else { lower_lip[r] };
+                        let b = lower_lip[r + 1];
+                        mesh.push_quad_uv([a, b, gid[r + 1][c + 1], gid[r][c + 1]], uv);
+                        continue;
+                    }
+                } else if r == split_end && split_end < m.row_end && c == sc {
+                    let a = lower_lip[r];
+                    mesh.push_quad_uv([a, gid[r + 1][sc], gid[r + 1][c + 1], gid[r][c + 1]], uv);
+                    continue;
+                }
+            }
+            mesh.push_quad_uv([gid[r][c], gid[r + 1][c], gid[r + 1][c + 1], gid[r][c + 1]], uv);
         }
     }
 
-    // End caps (back and front, unless an `Attach::End` branch continues that end).
+    // Build watertight closed inner oral pocket & split front snout/beak caps when `mouth` is active.
+    let mut front_capped_by_mouth = false;
+    if let Some((m, jbi, open_front, split_end)) = active_mouth {
+        let rs = m.row_start;
+        let sc = m.split_col;
+        if split_end > rs {
+            let mut u_in = vec![usize::MAX; n_rows];
+            let mut u_pal = vec![usize::MAX; n_rows];
+            let mut l_in = vec![usize::MAX; n_rows];
+            let mut l_flr = vec![usize::MAX; n_rows];
+
+            for r in (rs + 1)..=split_end {
+                let base_w = resolve_w(&data.trunk[r].weights)?;
+                let pu = mesh.verts[gid[r][sc]].pos;
+                let pl = mesh.verts[lower_lip[r]].pos;
+                let y_roof_max = mesh.verts[gid[r][0]].pos[1];
+                let y_chin_min = mesh.verts[gid[r][TRUNK_COLS - 1]].pos[1];
+                let upper_h = (y_roof_max - pu[1]).max(0.002 * ov);
+                let lower_h = (pl[1] - y_chin_min).max(0.002 * ov);
+
+                let rear_corner = split_end >= rs + 2 && r == rs + 1;
+                let mut w_lo_in = jaw_only_w.clone();
+                if rear_corner {
+                    w_lo_in = base_w.clone();
+                    blend_bone(&mut w_lo_in, jbi, 0.86);
+                }
+
+                let u_in_x = (pu[0] * 0.58).max(0.001 * ov);
+                let u_in_y = pu[1] + upper_h * 0.22;
+                let u_pal_y = pu[1] + upper_h * 0.34;
+                u_in[r] = mesh.push_vert(GVert::new([u_in_x, u_in_y, pu[2]], m.oral_color, base_w.clone(), false));
+                u_pal[r] = mesh.push_vert(GVert::new([0.0, u_pal_y, pu[2]], m.oral_color, base_w, true));
+
+                let l_in_x = (pl[0] * 0.58).max(0.001 * ov);
+                let l_in_y = pl[1] - lower_h * 0.22;
+                let l_flr_y = pl[1] - lower_h * 0.32;
+                l_in[r] = mesh.push_vert(GVert::new([l_in_x, l_in_y, pl[2]], m.oral_color, w_lo_in.clone(), false));
+                l_flr[r] = mesh.push_vert(GVert::new([0.0, l_flr_y, pl[2]], m.oral_color, w_lo_in, true));
+            }
+
+            // Recessed posterior pharyngeal throat hinge (`57% head / 43% jaw`), scaled to snout
+            // row length so throat quads stay well-proportioned without shearing on short snouts.
+            let comm = gid[rs][sc];
+            let p_comm = mesh.verts[comm].pos;
+            let r_deep = rs.saturating_sub(2).max(1);
+            let z_prev = sec_meta[rs - 1].0[2];
+            let z_deep = sec_meta[r_deep].0[2].min(z_prev);
+            let row_len = (sec_meta[rs + 1].0[2] - p_comm[2]).abs().max(0.008 * ov);
+            let jaw_z = rig.bones[jbi].head[2] as f64;
+            let z_lo_clamp = (p_comm[2] - 0.65 * row_len).max(z_deep + 0.12 * (p_comm[2] - z_deep).max(0.0));
+            let z_hi_clamp = p_comm[2] - (0.22 * row_len).max(0.003 * ov);
+            let z_throat = if z_lo_clamp < z_hi_clamp {
+                jaw_z.clamp(z_lo_clamp, z_hi_clamp)
+            } else {
+                0.5 * (z_prev + p_comm[2])
+            };
+            let r_ref = (r_deep..=rs)
+                .min_by(|&a, &b| (sec_meta[a].0[2] - z_throat).abs().total_cmp(&(sec_meta[b].0[2] - z_throat).abs()))
+                .unwrap_or(rs);
+            let (c_ref, rx_ref, ryu_ref, ryd_ref) = sec_meta[r_ref];
+            let y_roof_rs = mesh.verts[gid[rs][0]].pos[1];
+            let y_chin_rs = mesh.verts[gid[rs][TRUNK_COLS - 1]].pos[1];
+            let y_mid_lips = 0.5 * (mesh.verts[u_in[rs + 1]].pos[1] + mesh.verts[l_in[rs + 1]].pos[1]);
+            let y_lo_safe = (y_chin_rs + 0.22 * (p_comm[1] - y_chin_rs).max(0.001 * ov))
+                .max(c_ref[1] - 0.65 * ryd_ref);
+            let y_hi_safe = (y_roof_rs - 0.22 * (y_roof_rs - p_comm[1]).max(0.001 * ov))
+                .min(c_ref[1] + 0.65 * ryu_ref);
+            let y_hinge = if y_lo_safe <= y_hi_safe {
+                (0.55 * p_comm[1] + 0.45 * y_mid_lips).clamp(y_lo_safe, y_hi_safe)
+            } else {
+                0.5 * (y_lo_safe + y_hi_safe)
+            };
+            let x_in_hinge = (p_comm[0] * 0.52)
+                .min(mesh.verts[u_in[rs + 1]].pos[0] * 0.95)
+                .min(0.55 * rx_ref)
+                .max(0.001 * ov);
+            let mut w_hinge = resolve_w(&data.trunk[rs].weights)?;
+            blend_bone(&mut w_hinge, jbi, 0.43);
+
+            let in_hinge = mesh.push_vert(GVert::new([x_in_hinge, y_hinge, z_throat], m.oral_color, w_hinge.clone(), false));
+            let mid_hinge = mesh.push_vert(GVert::new([0.0, y_hinge, z_throat], m.oral_color, w_hinge, true));
+
+            let span = (split_end - rs).max(1) as f64;
+            let uv_up = |step: usize, col: usize| -> [f64; 2] {
+                let u = match col {
+                    0 => 0.65,
+                    1 => 0.68,
+                    _ => 0.71,
+                };
+                [u, 0.02 + 0.12 * (step as f64 / span)]
+            };
+            let uv_lo = |step: usize, col: usize| -> [f64; 2] {
+                let u = match col {
+                    0 => 0.65,
+                    1 => 0.68,
+                    _ => 0.71,
+                };
+                [u, 0.16 + 0.12 * (step as f64 / span)]
+            };
+
+            // Back throat closing quads (`r == rs`).
+            mesh.push_quad_uv(
+                [comm, gid[rs + 1][sc], u_in[rs + 1], in_hinge],
+                [uv_up(0, 0), uv_up(1, 0), uv_up(1, 1), uv_up(0, 1)],
+            );
+            mesh.push_quad_uv(
+                [in_hinge, u_in[rs + 1], u_pal[rs + 1], mid_hinge],
+                [uv_up(0, 1), uv_up(1, 1), uv_up(1, 2), uv_up(0, 2)],
+            );
+            mesh.push_quad_uv(
+                [lower_lip[rs + 1], comm, in_hinge, l_in[rs + 1]],
+                [uv_lo(1, 0), uv_lo(0, 0), uv_lo(0, 1), uv_lo(1, 1)],
+            );
+            mesh.push_quad_uv(
+                [l_in[rs + 1], in_hinge, mid_hinge, l_flr[rs + 1]],
+                [uv_lo(1, 1), uv_lo(0, 1), uv_lo(0, 2), uv_lo(1, 2)],
+            );
+
+            // Running inner oral pocket quads along `(rs + 1)..split_end`.
+            for r in (rs + 1)..split_end {
+                let s0 = r - rs;
+                let s1 = r + 1 - rs;
+                mesh.push_quad_uv(
+                    [gid[r][sc], gid[r + 1][sc], u_in[r + 1], u_in[r]],
+                    [uv_up(s0, 0), uv_up(s1, 0), uv_up(s1, 1), uv_up(s0, 1)],
+                );
+                mesh.push_quad_uv(
+                    [u_in[r], u_in[r + 1], u_pal[r + 1], u_pal[r]],
+                    [uv_up(s0, 1), uv_up(s1, 1), uv_up(s1, 2), uv_up(s0, 2)],
+                );
+                mesh.push_quad_uv(
+                    [lower_lip[r + 1], lower_lip[r], l_in[r], l_in[r + 1]],
+                    [uv_lo(s1, 0), uv_lo(s0, 0), uv_lo(s0, 1), uv_lo(s1, 1)],
+                );
+                mesh.push_quad_uv(
+                    [l_in[r + 1], l_in[r], l_flr[r], l_flr[r + 1]],
+                    [uv_lo(s1, 1), uv_lo(s0, 1), uv_lo(s0, 2), uv_lo(s1, 2)],
+                );
+            }
+
+            if open_front {
+                // Separate front snout/beak cap for upper jaw (`100% head`) and lower jaw (`100% jaw`).
+                let re = split_end;
+                let mut ring_up = Vec::with_capacity(sc + 3);
+                ring_up.extend_from_slice(&gid[re][..sc]);
+                ring_up.push(gid[re][sc]);
+                ring_up.push(u_in[re]);
+                ring_up.push(u_pal[re]);
+
+                let mut ring_lo = Vec::with_capacity(TRUNK_COLS - sc + 2);
+                ring_lo.push(l_flr[re]);
+                ring_lo.push(l_in[re]);
+                ring_lo.push(lower_lip[re]);
+                ring_lo.extend_from_slice(&gid[re][(sc + 1)..TRUNK_COLS]);
+
+                let front_bulge = (0.010 * ov).min(0.45 * (sec_meta[re].0[2] - sec_meta[re - 1].0[2]).abs().max(0.002 * ov));
+                push_split_front_cap(&mut mesh, &ring_up, front_bulge, true);
+                push_split_front_cap(&mut mesh, &ring_lo, front_bulge * 0.85, false);
+                front_capped_by_mouth = true;
+            } else {
+                // Interior mouth slit (`row_end < n_rows - 1`): close anterior end onto `gid[re][sc]`.
+                let re = m.row_end;
+                let front_comm = gid[re][sc];
+                let p_fc = mesh.verts[front_comm].pos;
+                let mut w_fc = resolve_w(&data.trunk[re].weights)?;
+                blend_bone(&mut w_fc, jbi, 0.45);
+                let in_fc = mesh.push_vert(GVert::new([p_fc[0] * 0.55, p_fc[1], p_fc[2]], m.oral_color, w_fc.clone(), false));
+                let mid_fc = mesh.push_vert(GVert::new([0.0, p_fc[1], p_fc[2]], m.oral_color, w_fc, true));
+                let s0 = split_end - rs;
+                mesh.push_quad_uv(
+                    [gid[split_end][sc], front_comm, in_fc, u_in[split_end]],
+                    [uv_up(s0, 0), uv_up(s0, 0), uv_up(s0, 1), uv_up(s0, 1)],
+                );
+                mesh.push_quad_uv(
+                    [u_in[split_end], in_fc, mid_fc, u_pal[split_end]],
+                    [uv_up(s0, 1), uv_up(s0, 1), uv_up(s0, 2), uv_up(s0, 2)],
+                );
+                mesh.push_quad_uv(
+                    [front_comm, lower_lip[split_end], l_in[split_end], in_fc],
+                    [uv_lo(s0, 0), uv_lo(s0, 0), uv_lo(s0, 1), uv_lo(s0, 1)],
+                );
+                mesh.push_quad_uv(
+                    [in_fc, l_in[split_end], l_flr[split_end], mid_fc],
+                    [uv_lo(s0, 1), uv_lo(s0, 1), uv_lo(s0, 2), uv_lo(s0, 2)],
+                );
+            }
+        }
+    }
+
+    // End caps (back and front, unless an `Attach::End` branch or split mouth cap closes that end).
     if !has_back_end {
         push_half_ring_cap(&mut mesh, &gid[0], -0.012 * ov, ov, false, None);
     }
-    if !has_front_end {
+    if !has_front_end && !front_capped_by_mouth {
         let mouth_cap = data.mouth.as_ref().map(|m| (m.split_col, m.oral_color));
         push_half_ring_cap(&mut mesh, &gid[n_rows - 1], 0.010 * ov, ov, true, mouth_cap);
     }
 
     // --- 4. Graft all data-declared branches (legs, tail, ears, wings, etc.) ---
-    for br in &data.branches {
+    let n_branches = data.branches.len().max(1);
+    let br_v_span = 0.66 / n_branches as f64;
+    for (bi, br) in data.branches.iter().enumerate() {
+        let br_v0 = 0.32 + br_v_span * bi as f64;
+        let br_v1 = br_v0 + br_v_span * 0.90;
+        let n_st = br.stations.len().max(1);
         let limb_s = if br.scale_group == "leg" {
             data.scale_val("limb_slender")
         } else if br.scale_group == "ear" {
@@ -1821,24 +2247,29 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         match br.attach {
             Attach::End { front } => {
                 let mut prev = if front { gid[n_rows - 1] } else { gid[0] };
-                for st in &br.stations {
+                for (si, st) in br.stations.iter().enumerate() {
                     let c_pos = data.map_point(st.center, &br.scale_group);
                     let w = resolve_w(&st.weights)?;
                     let col = st.color.unwrap_or(br.default_color);
                     let ru = st.ru * sx_w * limb_s;
                     let rv = st.rv * sy_h * limb_s;
+                    let dy_off = st.muscle_offset[1] * sy_h * limb_s;
                     let mut cur = [0usize; TRUNK_COLS];
                     for (ci, &az) in TRUNK_AZ.iter().enumerate() {
                         let (s, co) = dmath::sin_cos_deg(az);
                         let x = if ci == 0 || ci == TRUNK_COLS - 1 { 0.0 } else { ru * s };
-                        let y = c_pos[1] + rv * co;
+                        let y = c_pos[1] + dy_off + rv * co;
                         cur[ci] = mesh.push_vert(GVert::new([x, y, c_pos[2]], col, w.clone(), ci == 0 || ci == TRUNK_COLS - 1));
                     }
+                    let v0 = br_v0 + (br_v1 - br_v0) * (si as f64 / n_st as f64);
+                    let v1 = br_v0 + (br_v1 - br_v0) * ((si + 1) as f64 / n_st as f64);
                     for ci in 0..(TRUNK_COLS - 1) {
+                        let u0 = 0.64 + 0.34 * (ci as f64 / (TRUNK_COLS - 1) as f64);
+                        let u1 = 0.64 + 0.34 * ((ci + 1) as f64 / (TRUNK_COLS - 1) as f64);
                         if front {
-                            mesh.push_quad([prev[ci], cur[ci], cur[ci + 1], prev[ci + 1]]);
+                            mesh.push_quad_uv([prev[ci], cur[ci], cur[ci + 1], prev[ci + 1]], [[u0, v0], [u0, v1], [u1, v1], [u1, v0]]);
                         } else {
-                            mesh.push_quad([cur[ci], prev[ci], prev[ci + 1], cur[ci + 1]]);
+                            mesh.push_quad_uv([cur[ci], prev[ci], prev[ci + 1], cur[ci + 1]], [[u0, v1], [u0, v0], [u1, v0], [u1, v1]]);
                         }
                     }
                     prev = cur;
@@ -1918,20 +2349,30 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
 
                     let w = resolve_w(&st.weights)?;
                     let col = st.color.unwrap_or(br.default_color);
-                    let ru = st.ru * ov * limb_s;
+                    let ru_pos = st.ru_front.unwrap_or(st.ru) * ov * limb_s;
+                    let ru_neg = st.ru_back.unwrap_or(st.ru) * ov * limb_s;
                     let rv = st.rv * ov * limb_s;
+                    let c_shifted = add(
+                        c_pos,
+                        add(scale(cur_u, st.muscle_offset[0] * ov * limb_s), scale(cur_v, st.muscle_offset[1] * ov * limb_s)),
+                    );
                     let mut cur = Vec::with_capacity(p_len);
                     for &ang in &angs {
                         let (sa, ca) = (dmath::sin_f64(ang), dmath::cos_f64(ang));
-                        let mut p = add(c_pos, add(scale(cur_u, ru * ca), scale(cur_v, rv * sa)));
+                        let ru_eff = if ca >= 0.0 { ru_pos } else { ru_neg };
+                        let mut p = add(c_shifted, add(scale(cur_u, ru_eff * ca), scale(cur_v, rv * sa)));
                         if p[0] < 0.004 * ov {
                             p[0] = 0.004 * ov;
                         }
                         cur.push(mesh.push_vert(GVert::new(p, col, w.clone(), false)));
                     }
+                    let v0 = br_v0 + (br_v1 - br_v0) * (si as f64 / n_st as f64);
+                    let v1 = br_v0 + (br_v1 - br_v0) * ((si + 1) as f64 / n_st as f64);
                     for k in 0..p_len {
                         let kn = (k + 1) % p_len;
-                        mesh.push_quad([prev[k], prev[kn], cur[kn], cur[k]]);
+                        let u0 = 0.64 + 0.34 * (k as f64 / p_len as f64);
+                        let u1 = 0.64 + 0.34 * ((k + 1) as f64 / p_len as f64);
+                        mesh.push_quad_uv([prev[k], prev[kn], cur[kn], cur[k]], [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
                     }
                     prev = cur;
                     prev_c = c_pos;
@@ -1998,7 +2439,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             v.pos[1] -= ground_shift;
         }
     }
-    let (body, body_joints, body_weights) = final_mesh.to_shape_and_skin();
+    let (body, body_joints, body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
 
     // --- 6. Build separate closed spheres (e.g. eyeballs) ---
     let mut extras = Shape {
@@ -2011,6 +2452,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
     };
     let mut extra_joints = Vec::new();
     let mut extra_weights = Vec::new();
+    let mut extra_tri_uvs = Vec::new();
     for sp in &data.spheres {
         let Some(&bi) = bone_idx.get(&sp.bone) else {
             return Err(PlanDataError::UnknownBone { name: sp.bone.clone() });
@@ -2019,11 +2461,11 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         let c_l_ground = [c_l[0], c_l[1] - ground_shift, c_l[2]];
         let rad = sp.radius * ov * if sp.scale_group == "head" { data.scale_val("head_scale") } else { 1.0 };
         let fwd = unit(sp.forward);
-        append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, c_l_ground, rad, fwd, bi as u8, sp);
+        append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, &mut extra_tri_uvs, c_l_ground, rad, fwd, bi as u8, sp);
         if sp.mirror && c_l[0].abs() > 1e-5 {
             let c_r = [-c_l_ground[0], c_l_ground[1], c_l_ground[2]];
             let fwd_r = unit([-fwd[0], fwd[1], fwd[2]]);
-            append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, c_r, rad, fwd_r, mirror_bone[bi] as u8, sp);
+            append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, &mut extra_tri_uvs, c_r, rad, fwd_r, mirror_bone[bi] as u8, sp);
         }
     }
 
@@ -2037,6 +2479,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         body_weights,
         extra_joints,
         extra_weights,
+        body_tri_uvs,
+        extra_tri_uvs,
         poses: data.poses.clone(),
     })
 }
@@ -2168,11 +2612,14 @@ struct GenQuadMesh {
     n_bones: usize,
     verts: Vec<GVert>,
     quads: Vec<[usize; 4]>,
+    quad_uvs: Vec<[[f64; 2]; 4]>,
 }
+
+type ShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
 
 impl GenQuadMesh {
     fn new(n_bones: usize) -> Self {
-        Self { n_bones, verts: Vec::new(), quads: Vec::new() }
+        Self { n_bones, verts: Vec::new(), quads: Vec::new(), quad_uvs: Vec::new() }
     }
 
     fn push_vert(&mut self, v: GVert) -> usize {
@@ -2183,6 +2630,12 @@ impl GenQuadMesh {
 
     fn push_quad(&mut self, q: [usize; 4]) {
         self.quads.push(q);
+        self.quad_uvs.push([[0.70, 0.70], [0.75, 0.70], [0.75, 0.75], [0.70, 0.75]]);
+    }
+
+    fn push_quad_uv(&mut self, q: [usize; 4], uv: [[f64; 2]; 4]) {
+        self.quads.push(q);
+        self.quad_uvs.push(uv);
     }
 
     fn mirror_x(&self, mirror_bone: &[usize]) -> GenQuadMesh {
@@ -2215,8 +2668,24 @@ impl GenQuadMesh {
                 });
             }
         }
-        for &[a, b, c, d] in &self.quads {
-            out.push_quad([mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]]);
+        let mirror_uv = |uv: [f64; 2]| -> [f64; 2] {
+            // Trunk island `[0.0, 0.62]` reflects across dorsal midline `u = 0.31` so left & right
+            // halves meet seamlessly down the spine/face with zero dorsal UV seam.
+            // Oral islands `[0.64, 0.78]` (v < 0.30) reflect across palate midline `u = 0.71`.
+            let u = if uv[0] <= 0.625 {
+                (0.62 - uv[0]).clamp(0.0, 0.62)
+            } else if uv[1] < 0.30 && uv[0] <= 0.79 {
+                (1.42 - uv[0]).clamp(0.64, 0.78)
+            } else {
+                uv[0]
+            };
+            [u, uv[1]]
+        };
+        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
+            out.push_quad_uv(
+                [mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]],
+                [mirror_uv(ua), mirror_uv(ud), mirror_uv(uc), mirror_uv(ub)],
+            );
         }
         out
     }
@@ -2329,18 +2798,29 @@ impl GenQuadMesh {
         verts.extend(face_pts);
         verts.extend(edge_pts);
         let mut quads = Vec::with_capacity(nf * 4);
-        for (fi, &[a, b, c, d]) in self.quads.iter().enumerate() {
+        let mut quad_uvs = Vec::with_capacity(nf * 4);
+        let mid2 = |p: [f64; 2], q: [f64; 2]| [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+        for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let f = nv + fi;
             let eab = edge_idx[&(a.min(b), a.max(b))];
             let ebc = edge_idx[&(b.min(c), b.max(c))];
             let ecd = edge_idx[&(c.min(d), c.max(d))];
             let eda = edge_idx[&(d.min(a), d.max(a))];
+            let uf = [0.25 * (ua[0] + ub[0] + uc[0] + ud[0]), 0.25 * (ua[1] + ub[1] + uc[1] + ud[1])];
+            let uab = mid2(ua, ub);
+            let ubc = mid2(ub, uc);
+            let ucd = mid2(uc, ud);
+            let uda = mid2(ud, ua);
             quads.push([a, eab, f, eda]);
+            quad_uvs.push([ua, uab, uf, uda]);
             quads.push([eab, b, ebc, f]);
+            quad_uvs.push([uab, ub, ubc, uf]);
             quads.push([f, ebc, c, ecd]);
+            quad_uvs.push([uf, ubc, uc, ucd]);
             quads.push([eda, f, ecd, d]);
+            quad_uvs.push([uda, uf, ucd, ud]);
         }
-        GenQuadMesh { n_bones: nb, verts, quads }
+        GenQuadMesh { n_bones: nb, verts, quads, quad_uvs }
     }
 
     fn subdivide(&self, levels: u32) -> GenQuadMesh {
@@ -2351,11 +2831,13 @@ impl GenQuadMesh {
         cur
     }
 
-    fn to_shape_and_skin(&self) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    fn to_shape_and_skin(&self) -> ShapeSkinUvs {
         let positions: Vec<V3> = self.verts.iter().map(|v| canon([v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32])).collect();
         let colors: Vec<Rgba> = self.verts.iter().map(|v| v.color).collect();
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
-        for &[a, b, c, d] in &self.quads {
+        let mut tri_uvs = Vec::with_capacity(self.quads.len() * 2);
+        let uv32 = |u: [f64; 2]| [u[0] as f32, u[1] as f32];
+        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
             let (pa, pb, pc, pd) = (self.verts[a].pos, self.verts[b].pos, self.verts[c].pos, self.verts[d].pos);
             let dac = dot(sub(pa, pc), sub(pa, pc));
             let dbd = dot(sub(pb, pd), sub(pb, pd));
@@ -2368,10 +2850,14 @@ impl GenQuadMesh {
             };
             if split_ac {
                 tris.push([a as u32, b as u32, c as u32]);
+                tri_uvs.push([uv32(ua), uv32(ub), uv32(uc)]);
                 tris.push([a as u32, c as u32, d as u32]);
+                tri_uvs.push([uv32(ua), uv32(uc), uv32(ud)]);
             } else {
                 tris.push([a as u32, b as u32, d as u32]);
+                tri_uvs.push([uv32(ua), uv32(ub), uv32(ud)]);
                 tris.push([b as u32, c as u32, d as u32]);
+                tri_uvs.push([uv32(ub), uv32(uc), uv32(ud)]);
             }
         }
         let tags = vec![TAG_FACE; tris.len()];
@@ -2382,13 +2868,93 @@ impl GenQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights, tri_uvs)
     }
 }
 
+/// Closes one half of a split mouth front ring (`ring_up` for upper snout/beak, `ring_lo` for
+/// lower mandible/beak) with pure quads and zero poles.
+///
+/// `ring` runs from midline `ring[0]` down/around to midline `ring[len - 1]` with `len >= 4`.
+/// For `is_upper == true`, `ring = [dorsal..outer_upper, u_lip, u_in, u_pal]` and the last
+/// midline vertex sits on the anterior upper-lip edge (`u_lip.y`, `z + 0.55 * bulge`) so the
+/// underside wraps cleanly into the palate. For `is_upper == false`,
+/// `ring = [l_flr, l_in, l_lip, outer_lower..chin]` and the first midline vertex sits on the
+/// anterior lower-lip edge (`l_lip.y`, `z + 0.45 * bulge`) so the top lip wraps cleanly into the
+/// mouth floor.
+fn push_split_front_cap(mesh: &mut GenQuadMesh, ring: &[usize], z_bulge: f64, is_upper: bool) {
+    let n = ring.len();
+    if n < 4 {
+        return;
+    }
+    let v_edge = if is_upper { 1.0 } else { 0.99 };
+    let u_of = |idx: usize| -> f64 { 0.31 + 0.30 * (idx as f64 / (n - 1) as f64) };
+    if n == 4 {
+        mesh.push_quad_uv(
+            [ring[0], ring[3], ring[2], ring[1]],
+            [[0.31, v_edge], [0.31, v_edge], [u_of(2), v_edge], [u_of(1), v_edge]],
+        );
+        return;
+    }
+    let nm = n - 4;
+    let mut mid = Vec::with_capacity(nm);
+    if is_upper {
+        let top = mesh.verts[ring[0]].clone();
+        let lip = mesh.verts[ring[n - 3]].clone();
+        for i in 0..nm {
+            let t = (i + 1) as f64 / nm as f64;
+            let (p, col, w) = if i + 1 == nm {
+                let p = [0.0, lip.pos[1], lip.pos[2] + z_bulge * 0.55];
+                (p, lip.color, lip.weights.clone())
+            } else {
+                let bulge = z_bulge * dmath::sin_cos_deg(t * 150.0).0;
+                let y = top.pos[1] * (1.0 - t) + lip.pos[1] * t;
+                let z = top.pos[2] * (1.0 - t) + lip.pos[2] * t + bulge;
+                let col = lerp_rgba(top.color, lip.color, t as f32);
+                let w: Vec<f64> = top.weights.iter().zip(&lip.weights).map(|(&a, &b)| a * (1.0 - t) + b * t).collect();
+                ([0.0, y, z], col, w)
+            };
+            mid.push(mesh.push_vert(GVert::new(p, col, w, true)));
+        }
+    } else {
+        let lip = mesh.verts[ring[2]].clone();
+        let bot = mesh.verts[ring[n - 1]].clone();
+        for i in 0..nm {
+            let (p, col, w) = if i == 0 {
+                let p = [0.0, lip.pos[1], lip.pos[2] + z_bulge * 0.45];
+                (p, lip.color, lip.weights.clone())
+            } else {
+                let t = i as f64 / nm as f64;
+                let bulge = z_bulge * 0.75 * dmath::sin_cos_deg((1.0 - t) * 150.0).0;
+                let y = lip.pos[1] * (1.0 - t) + bot.pos[1] * t;
+                let z = lip.pos[2] * (1.0 - t) + bot.pos[2] * t + bulge;
+                let col = lerp_rgba(lip.color, bot.color, t as f32);
+                let w: Vec<f64> = lip.weights.iter().zip(&bot.weights).map(|(&a, &b)| a * (1.0 - t) + b * t).collect();
+                ([0.0, y, z], col, w)
+            };
+            mid.push(mesh.push_vert(GVert::new(p, col, w, true)));
+        }
+    }
+
+    // Emit front-facing (`+Z`) quads with edges opposite to `ring[k] -> ring[k+1]`.
+    mesh.push_quad_uv(
+        [ring[0], mid[0], ring[2], ring[1]],
+        [[0.31, v_edge], [0.31, v_edge], [u_of(2), v_edge], [u_of(1), v_edge]],
+    );
+    for i in 0..(nm - 1) {
+        mesh.push_quad_uv(
+            [mid[i], mid[i + 1], ring[i + 3], ring[i + 2]],
+            [[0.31, v_edge], [0.31, v_edge], [u_of(i + 3), v_edge], [u_of(i + 2), v_edge]],
+        );
+    }
+    mesh.push_quad_uv(
+        [mid[nm - 1], ring[n - 1], ring[n - 2], ring[n - 3]],
+        [[0.31, v_edge], [0.31, v_edge], [u_of(n - 2), v_edge], [u_of(n - 3), v_edge]],
+    );
+}
+
 /// Closes a `TRUNK_COLS = 9` `+X` half-ring (`0` top midline .. `8` bottom midline) with 6 pure
-/// quads and 5 midline vertices (zero poles, outward CCW). When `mouth_cap` is set on a front cap,
-/// the lower-midline vertices recess inward to form a real oral cavity behind the parted lips.
+/// quads and 5 midline vertices (zero poles, outward CCW).
 fn push_half_ring_cap(
     mesh: &mut GenQuadMesh,
     ring: &[usize; TRUNK_COLS],
@@ -2416,19 +2982,21 @@ fn push_half_ring_cap(
         let p = [0.0, top.pos[1] * (1.0 - t) + bot.pos[1] * t, z];
         *slot = mesh.push_vert(GVert::new(p, col, w, true));
     }
+    let v_end = if front { 1.0 } else { 0.0 };
+    let u_c = |c: usize| 0.31 + 0.31 * (c as f64 / (TRUNK_COLS - 1) as f64);
     let back_quads = [
-        [ring[0], ring[1], ring[2], mid[0]],
-        [mid[0], ring[2], ring[3], mid[1]],
-        [mid[1], ring[3], ring[4], mid[2]],
-        [mid[2], ring[4], ring[5], mid[3]],
-        [mid[3], ring[5], ring[6], mid[4]],
-        [mid[4], ring[6], ring[7], ring[8]],
+        ([ring[0], ring[1], ring[2], mid[0]], [[u_c(0), v_end], [u_c(1), v_end], [u_c(2), v_end], [0.31, v_end]]),
+        ([mid[0], ring[2], ring[3], mid[1]], [[0.31, v_end], [u_c(2), v_end], [u_c(3), v_end], [0.31, v_end]]),
+        ([mid[1], ring[3], ring[4], mid[2]], [[0.31, v_end], [u_c(3), v_end], [u_c(4), v_end], [0.31, v_end]]),
+        ([mid[2], ring[4], ring[5], mid[3]], [[0.31, v_end], [u_c(4), v_end], [u_c(5), v_end], [0.31, v_end]]),
+        ([mid[3], ring[5], ring[6], mid[4]], [[0.31, v_end], [u_c(5), v_end], [u_c(6), v_end], [0.31, v_end]]),
+        ([mid[4], ring[6], ring[7], ring[8]], [[0.31, v_end], [u_c(6), v_end], [u_c(7), v_end], [u_c(8), v_end]]),
     ];
-    for q in back_quads {
+    for (q, uv) in back_quads {
         if front {
-            mesh.push_quad([q[0], q[3], q[2], q[1]]);
+            mesh.push_quad_uv([q[0], q[3], q[2], q[1]], [uv[0], uv[3], uv[2], uv[1]]);
         } else {
-            mesh.push_quad(q);
+            mesh.push_quad_uv(q, uv);
         }
     }
 }
@@ -2536,6 +3104,7 @@ fn append_sphere_part(
     shape: &mut Shape,
     joints: &mut Vec<[u8; 4]>,
     weights: &mut Vec<[u8; 4]>,
+    tri_uvs: &mut Vec<[[f32; 2]; 3]>,
     center: D3,
     radius: f64,
     fwd: D3,
@@ -2581,25 +3150,39 @@ fn append_sphere_part(
         rings.push(ring);
     }
     let back_pole = push_v(add(center, scale(fwd, -radius)), sp.base_color, shape, joints, weights);
+    let v_of = |lat_idx: usize| (lats_deg[lat_idx] / 180.0) as f32;
     for j in 0..n_lon {
         let jn = (j + 1) % n_lon;
+        let u0 = j as f32 / n_lon as f32;
+        let u1 = (j + 1) as f32 / n_lon as f32;
         shape.tris.push([front_pole, rings[0][j], rings[0][jn]]);
+        tri_uvs.push([[0.5 * (u0 + u1), 0.0], [u0, v_of(1)], [u1, v_of(1)]]);
         shape.tags.push(TAG_FACE);
     }
     for r in 0..(rings.len() - 1) {
+        let vr0 = v_of(r + 1);
+        let vr1 = v_of(r + 2);
         for j in 0..n_lon {
             let jn = (j + 1) % n_lon;
+            let u0 = j as f32 / n_lon as f32;
+            let u1 = (j + 1) as f32 / n_lon as f32;
             let (a, b, c, d) = (rings[r][j], rings[r + 1][j], rings[r + 1][jn], rings[r][jn]);
             shape.tris.push([a, b, c]);
+            tri_uvs.push([[u0, vr0], [u0, vr1], [u1, vr1]]);
             shape.tris.push([a, c, d]);
+            tri_uvs.push([[u0, vr0], [u1, vr1], [u1, vr0]]);
             shape.tags.push(TAG_FACE);
             shape.tags.push(TAG_FACE);
         }
     }
     let last = rings.last().expect("sphere rings");
+    let v_last = v_of(lats_deg.len() - 2);
     for j in 0..n_lon {
         let jn = (j + 1) % n_lon;
+        let u0 = j as f32 / n_lon as f32;
+        let u1 = (j + 1) as f32 / n_lon as f32;
         shape.tris.push([last[j], back_pole, last[jn]]);
+        tri_uvs.push([[u0, v_last], [0.5 * (u0 + u1), 1.0], [u1, v_last]]);
         shape.tags.push(TAG_FACE);
     }
 }
@@ -2647,7 +3230,14 @@ fn quantize_weights(raw: &[f64]) -> ([u8; 4], [u8; 4]) {
     (j, u)
 }
 
-fn finalize_skinned(shape: &Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], smooth_angle_deg: f32, material: &str) -> MeshData {
+fn finalize_skinned(
+    shape: &Shape,
+    joints: &[[u8; 4]],
+    weights: &[[u8; 4]],
+    tri_uvs: &[[[f32; 2]; 3]],
+    smooth_angle_deg: f32,
+    material: &str,
+) -> MeshData {
     let nv = shape.positions.len();
     let face_n: Vec<V3> = shape
         .tris
@@ -2663,10 +3253,14 @@ fn finalize_skinned(shape: &Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], smoo
     }
     let cos_t = dmath::cos((smooth_angle_deg.max(1.0) as f64 * dmath::PI / 180.0) as f32);
     let mut out = MeshData::default();
-    let mut ids: BTreeMap<(u32, [u32; 3], [u8; 4]), u32> = BTreeMap::new();
+    type FinalizeVertKey = (u32, [u32; 3], [u32; 2], [u8; 4]);
+    let mut ids: BTreeMap<FinalizeVertKey, u32> = BTreeMap::new();
+    let mut tan_acc: Vec<[f64; 3]> = Vec::new();
+    let mut bitan_acc: Vec<[f64; 3]> = Vec::new();
     for (f, t) in shape.tris.iter().enumerate() {
+        let uvs_f = tri_uvs.get(f).copied().unwrap_or([[0.0, 0.0]; 3]);
         let mut tri = [0u32; 3];
-        for (dst, &tv) in tri.iter_mut().zip(t) {
+        for (ci, (dst, &tv)) in tri.iter_mut().zip(t).enumerate() {
             let v = tv as usize;
             let mut n = [0.0f32; 3];
             for &g in &inc[v] {
@@ -2678,18 +3272,60 @@ fn finalize_skinned(shape: &Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], smoo
             if math3::length(n) < 0.5 {
                 n = face_u[f];
             }
+            let uv = [uvs_f[ci][0] + 0.0, uvs_f[ci][1] + 0.0];
             let c8 = quantize(shape.colors[v]);
-            let key = (v as u32, [n[0].to_bits(), n[1].to_bits(), n[2].to_bits()], c8);
+            let key = (v as u32, [n[0].to_bits(), n[1].to_bits(), n[2].to_bits()], [uv[0].to_bits(), uv[1].to_bits()], c8);
             *dst = *ids.entry(key).or_insert_with(|| {
                 out.positions.push(shape.positions[v]);
                 out.normals.push(n);
                 out.colors.push(c8);
                 out.joints.push(joints[v]);
                 out.weights.push(weights[v]);
+                out.uvs.push(uv);
+                tan_acc.push([0.0; 3]);
+                bitan_acc.push([0.0; 3]);
                 out.positions.len() as u32 - 1
             });
         }
+        // Accumulate area-weighted deterministic analytic tangent/bitangent frame per emitted vertex.
+        let p0 = out.positions[tri[0] as usize].map(f64::from);
+        let p1 = out.positions[tri[1] as usize].map(f64::from);
+        let p2 = out.positions[tri[2] as usize].map(f64::from);
+        let dp1 = sub(p1, p0);
+        let dp2 = sub(p2, p0);
+        let du1 = f64::from(uvs_f[1][0] - uvs_f[0][0]);
+        let dv1 = f64::from(uvs_f[1][1] - uvs_f[0][1]);
+        let du2 = f64::from(uvs_f[2][0] - uvs_f[0][0]);
+        let dv2 = f64::from(uvs_f[2][1] - uvs_f[0][1]);
+        let det = du1 * dv2 - du2 * dv1;
+        if det.abs() > 1e-12 {
+            let sgn = if det >= 0.0 { 1.0 } else { -1.0 };
+            let t_dir = scale(sub(scale(dp1, dv2), scale(dp2, dv1)), sgn);
+            let b_dir = scale(sub(scale(dp2, du1), scale(dp1, du2)), sgn);
+            for &vi in &tri {
+                let idx = vi as usize;
+                tan_acc[idx] = add(tan_acc[idx], t_dir);
+                bitan_acc[idx] = add(bitan_acc[idx], b_dir);
+            }
+        }
         out.indices.extend_from_slice(&tri);
+    }
+    out.tangents.reserve(out.positions.len());
+    for i in 0..out.positions.len() {
+        let n = out.normals[i].map(f64::from);
+        let t = tan_acc[i];
+        let ortho = sub(t, scale(n, dot(n, t)));
+        let ol = norm(ortho);
+        let (tx, w) = if ol > 1e-10 {
+            let tu = scale(ortho, 1.0 / ol);
+            let handed = if dot(cross(n, tu), bitan_acc[i]) < 0.0 { -1.0f32 } else { 1.0f32 };
+            ([tu[0] as f32, tu[1] as f32, tu[2] as f32], handed)
+        } else {
+            let fb = math3::perpendicular(out.normals[i]);
+            (fb, 1.0f32)
+        };
+        let tx = canon(tx);
+        out.tangents.push([tx[0], tx[1], tx[2], w]);
     }
     if !out.indices.is_empty() {
         out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32 });
@@ -2731,6 +3367,11 @@ fn section_def_from_json(j: &Json, path: &str) -> Result<SectionDef, PlanDataErr
         role_bottom,
         weights: weights_from_json(req_val(j, "weights", path)?, &format!("{path}.weights"))?,
         scale_group: j.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned(),
+        dorsal_crest: opt_f64(j, "dorsal_crest", 0.0, path)?,
+        ventral_keel: opt_f64(j, "ventral_keel", 0.0, path)?,
+        flank_tuck: opt_f64(j, "flank_tuck", 0.0, path)?,
+        shoulder_flare: opt_f64(j, "shoulder_flare", 0.0, path)?,
+        haunch_swell: opt_f64(j, "haunch_swell", 0.0, path)?,
     })
 }
 
@@ -2775,6 +3416,9 @@ fn branch_def_from_json(j: &Json, path: &str) -> Result<BranchDef, PlanDataError
             color,
             role: st_role,
             weights: weights_from_json(req_val(sv, "weights", sp)?, &format!("{sp}.weights"))?,
+            ru_front: opt_some_f64(sv, "ru_front", sp)?,
+            ru_back: opt_some_f64(sv, "ru_back", sp)?,
+            muscle_offset: opt_vec2(sv, "muscle_offset", [0.0, 0.0], sp)?,
         })
     })?;
     let digits = match j.get("digits") {
@@ -2982,5 +3626,669 @@ where
     match j {
         None | Some(Json::Null) => Ok(Vec::new()),
         Some(v) => arr_of(v, path, f),
+    }
+}
+
+fn section_eff_ry_dn(ry_dn: f64, ventral_keel: f64, flank_tuck: f64) -> f64 {
+    let k = ventral_keel.clamp(-0.5, 0.8);
+    let t = flank_tuck.clamp(-0.5, 0.8);
+    (ry_dn * (1.0 + k - 0.55 * t)).max(0.15 * ry_dn)
+}
+
+fn opt_f64(j: &Json, key: &str, default: f64, path: &str) -> Result<f64, PlanDataError> {
+    match j.get(key) {
+        None | Some(Json::Null) => Ok(default),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| err(&format!("{path}.{key}"), "expected finite number")),
+    }
+}
+
+fn opt_some_f64(j: &Json, key: &str, path: &str) -> Result<Option<f64>, PlanDataError> {
+    match j.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .map(Some)
+            .ok_or_else(|| err(&format!("{path}.{key}"), "expected finite number")),
+    }
+}
+
+fn opt_vec2(j: &Json, key: &str, default: [f64; 2], path: &str) -> Result<[f64; 2], PlanDataError> {
+    match j.get(key) {
+        None | Some(Json::Null) => Ok(default),
+        Some(_) => req_vec2(j, key, path),
+    }
+}
+
+// =================================================================================================
+// Part 3: Visible Creature Nodes, Proportion Calipers & Bone-Inside-Mesh Containment
+
+/// One named, measurable 3D anatomical or anchor node on a built creature [`BodyPlanData`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanInspectNode {
+    pub name: String,
+    pub kind: String,
+    pub pos: [f64; 3],
+    pub normal: [f64; 3],
+    pub bone: Option<String>,
+}
+
+/// One bone segment in the expanded creature skeleton.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanBoneLink {
+    pub bone: String,
+    pub parent: Option<String>,
+    pub head: [f64; 3],
+    pub tail: [f64; 3],
+    pub length_m: f64,
+}
+
+/// Deterministic 3-ray parity bone-inside-mesh containment report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoneContainmentReport {
+    pub bones_checked: usize,
+    pub bones_inside: usize,
+    pub outside_bones: Vec<String>,
+}
+
+/// Species-agnostic proportion, grounding, and jaw-deformation calipers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanCalipers {
+    pub withers_height_m: f64,
+    pub rump_height_m: f64,
+    pub trunk_length_m: f64,
+    pub chest_depth_m: f64,
+    pub chest_width_m: f64,
+    pub waist_depth_m: f64,
+    pub waist_tuck_ratio: f64,
+    pub haunch_vs_fore_ratio: f64,
+    pub ground_min_y_m: f64,
+    pub jaw_open_deg: Option<f64>,
+    pub jaw_max_edge_stretch: Option<f64>,
+    pub jaw_aperture_m: Option<f64>,
+}
+
+/// Complete machine-readable inspection readout for a built creature body plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanInspectData {
+    pub name: String,
+    pub nodes: Vec<PlanInspectNode>,
+    pub skeleton_links: Vec<PlanBoneLink>,
+    pub calipers: PlanCalipers,
+    pub containment: BoneContainmentReport,
+}
+
+impl PlanInspectData {
+    /// Looks up a named node (`"trunk.withers"`, `"mouth.upper_lip"`, `"anchor.mane_collar"`, etc.).
+    pub fn node(&self, name: &str) -> Option<&PlanInspectNode> {
+        self.nodes.iter().find(|n| n.name == name)
+    }
+
+    /// Serializes the inspection readout to deterministic JSON.
+    pub fn to_json(&self) -> Json {
+        let nodes = Json::arr(self.nodes.iter().map(|n| {
+            let mut pairs = vec![
+                ("name", Json::Str(n.name.clone())),
+                ("kind", Json::Str(n.kind.clone())),
+                ("pos", vec3_to_json(n.pos)),
+                ("normal", vec3_to_json(n.normal)),
+            ];
+            if let Some(b) = &n.bone {
+                pairs.push(("bone", Json::Str(b.clone())));
+            }
+            Json::obj(pairs)
+        }));
+        let links = Json::arr(self.skeleton_links.iter().map(|l| {
+            let mut pairs = vec![
+                ("bone", Json::Str(l.bone.clone())),
+                ("head", vec3_to_json(l.head)),
+                ("tail", vec3_to_json(l.tail)),
+                ("length_m", Json::Num(l.length_m)),
+            ];
+            if let Some(p) = &l.parent {
+                pairs.push(("parent", Json::Str(p.clone())));
+            }
+            Json::obj(pairs)
+        }));
+        let mut cal = vec![
+            ("withers_height_m", Json::Num(self.calipers.withers_height_m)),
+            ("rump_height_m", Json::Num(self.calipers.rump_height_m)),
+            ("trunk_length_m", Json::Num(self.calipers.trunk_length_m)),
+            ("chest_depth_m", Json::Num(self.calipers.chest_depth_m)),
+            ("chest_width_m", Json::Num(self.calipers.chest_width_m)),
+            ("waist_depth_m", Json::Num(self.calipers.waist_depth_m)),
+            ("waist_tuck_ratio", Json::Num(self.calipers.waist_tuck_ratio)),
+            ("haunch_vs_fore_ratio", Json::Num(self.calipers.haunch_vs_fore_ratio)),
+            ("ground_min_y_m", Json::Num(self.calipers.ground_min_y_m)),
+        ];
+        if let Some(d) = self.calipers.jaw_open_deg {
+            cal.push(("jaw_open_deg", Json::Num(d)));
+        }
+        if let Some(s) = self.calipers.jaw_max_edge_stretch {
+            cal.push(("jaw_max_edge_stretch", Json::Num(s)));
+        }
+        if let Some(a) = self.calipers.jaw_aperture_m {
+            cal.push(("jaw_aperture_m", Json::Num(a)));
+        }
+        let containment = Json::obj([
+            ("bones_checked", Json::Num(self.containment.bones_checked as f64)),
+            ("bones_inside", Json::Num(self.containment.bones_inside as f64)),
+            ("outside_bones", Json::arr(self.containment.outside_bones.iter().cloned().map(Json::Str))),
+        ]);
+        Json::obj([
+            ("name", Json::Str(self.name.clone())),
+            ("nodes", nodes),
+            ("skeleton_links", links),
+            ("calipers", Json::obj(cal)),
+            ("containment", containment),
+        ])
+    }
+}
+
+/// Deterministic 3-ray parity test: returns `true` when `point` lies strictly inside the closed
+/// triangle mesh `shape` (majority vote across three non-axis-aligned unit rays).
+pub fn point_inside_shape(shape: &Shape, point: [f64; 3]) -> bool {
+    let rays = [
+        unit([0.9713, 0.1931, 0.1387]),
+        unit([0.1711, 0.9621, 0.2123]),
+        unit([0.1429, 0.2197, 0.9650]),
+    ];
+    let mut inside_votes = 0usize;
+    for dir in rays {
+        let mut hits = 0usize;
+        for &[ia, ib, ic] in &shape.tris {
+            let v0 = shape.positions[ia as usize].map(f64::from);
+            let v1 = shape.positions[ib as usize].map(f64::from);
+            let v2 = shape.positions[ic as usize].map(f64::from);
+            let e1 = sub(v1, v0);
+            let e2 = sub(v2, v0);
+            let h = cross(dir, e2);
+            let a = dot(e1, h);
+            if a.abs() < 1e-12 {
+                continue;
+            }
+            let f = 1.0 / a;
+            let s = sub(point, v0);
+            let u = f * dot(s, h);
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = cross(s, e1);
+            let v = f * dot(dir, q);
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = f * dot(e2, q);
+            if t > 1e-7 {
+                hits += 1;
+            }
+        }
+        if hits % 2 == 1 {
+            inside_votes += 1;
+        }
+    }
+    inside_votes >= 2
+}
+
+/// Builds a complete inspection readout of a creature [`BodyPlanData`] and its [`BuiltPlanBody`]:
+/// named visible nodes (`bone:*`, `trunk.*`, `mouth.*`, `branch:*`, `anchor.*`), skeleton links,
+/// proportion & grounding calipers, optional posed jaw edge-stretch + oral aperture metrics, and
+/// deterministic ray-parity bone-inside-mesh containment verification.
+pub fn plan_inspect_data(data: &BodyPlanData, built: &BuiltPlanBody, posed_jaw_deg: Option<f64>) -> PlanInspectData {
+    let tail_anchor = data.trunk.first().map(|s| s.center);
+    let ground_shift = analytical_ground_shift(&data.scales, &data.bones, tail_anchor, &data.ground_profile());
+    let ov = data.scale_val("overall");
+    let sx_w = ov * data.scale_val("width");
+    let sy_h = ov * data.scale_val("height");
+
+    let mut nodes: Vec<PlanInspectNode> = Vec::new();
+    let mut skeleton_links: Vec<PlanBoneLink> = Vec::with_capacity(built.rig.bones.len());
+
+    // 1. Skeleton links & bone nodes (`bone:<name>.head`, `bone:<name>.tail`).
+    for b in &built.rig.bones {
+        let head = b.head.map(f64::from);
+        let tail = b.tail.map(f64::from);
+        let d = sub(tail, head);
+        let len = norm(d);
+        let dir = if len > 1e-9 { scale(d, 1.0 / len) } else { [0.0, 1.0, 0.0] };
+        let parent = b.parent.map(|pi| built.rig.bones[pi].name.clone());
+        skeleton_links.push(PlanBoneLink { bone: b.name.clone(), parent, head, tail, length_m: len });
+        nodes.push(PlanInspectNode {
+            name: format!("bone:{}.head", b.name),
+            kind: "bone".into(),
+            pos: head,
+            normal: dir,
+            bone: Some(b.name.clone()),
+        });
+        nodes.push(PlanInspectNode {
+            name: format!("bone:{}.tail", b.name),
+            kind: "bone".into(),
+            pos: tail,
+            normal: dir,
+            bone: Some(b.name.clone()),
+        });
+    }
+
+    // 2. Trunk profile stations (`trunk.withers`, `trunk.croup`, `trunk.chest_keel`, `trunk.waist`, `trunk.front_tip`).
+    struct TrunkProbe {
+        center: D3,
+        rx: f64,
+        y_top: f64,
+        y_bot: f64,
+        depth: f64,
+        group: String,
+    }
+    let probes: Vec<TrunkProbe> = data
+        .trunk
+        .iter()
+        .map(|s| {
+            let mut c = data.map_point(s.center, &s.scale_group);
+            c[1] -= ground_shift;
+            let gs = if s.scale_group == "head" || s.scale_group == "snout" { data.scale_val("head_scale") } else { 1.0 };
+            let rx = s.rx * sx_w * gs * (1.0 + 0.5 * s.shoulder_flare.max(0.0) + 0.5 * s.haunch_swell.max(0.0));
+            let ry_u = s.ry_up * sy_h * gs * (1.0 + s.dorsal_crest.clamp(-0.5, 0.8) + 0.12 * s.haunch_swell.clamp(0.0, 0.8));
+            let ry_d = section_eff_ry_dn(s.ry_dn, s.ventral_keel, s.flank_tuck) * sy_h * gs;
+            TrunkProbe { center: c, rx, y_top: c[1] + ry_u, y_bot: c[1] - ry_d, depth: ry_u + ry_d, group: s.scale_group.clone() }
+        })
+        .collect();
+
+    let body_indices: Vec<usize> = probes
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.group == "body")
+        .map(|(i, _)| i)
+        .collect();
+    let body_span: Vec<usize> = if body_indices.len() >= 3 { body_indices } else { (0..probes.len()).collect() };
+    let z_body_min = body_span.iter().map(|&i| probes[i].center[2]).fold(f64::INFINITY, f64::min);
+    let z_body_max = body_span.iter().map(|&i| probes[i].center[2]).fold(f64::NEG_INFINITY, f64::max);
+    let trunk_length_m = (z_body_max - z_body_min).max(1e-6);
+    let z_mid_cut = z_body_min + 0.45 * trunk_length_m;
+    let z_neck_cut = z_body_min + 0.86 * trunk_length_m;
+
+    let front_body: Vec<usize> = body_span
+        .iter()
+        .copied()
+        .filter(|&i| probes[i].center[2] >= z_mid_cut && probes[i].center[2] <= z_neck_cut)
+        .collect();
+    let back_body: Vec<usize> = body_span.iter().copied().filter(|&i| probes[i].center[2] <= z_mid_cut).collect();
+
+    let withers_i = front_body
+        .iter()
+        .copied()
+        .max_by(|&a, &b| probes[a].y_top.total_cmp(&probes[b].y_top))
+        .unwrap_or(body_span[body_span.len() / 2]);
+    let croup_i = back_body
+        .iter()
+        .copied()
+        .max_by(|&a, &b| probes[a].y_top.total_cmp(&probes[b].y_top))
+        .unwrap_or(body_span[0]);
+    let chest_i = front_body
+        .iter()
+        .copied()
+        .max_by(|&a, &b| probes[a].depth.total_cmp(&probes[b].depth))
+        .unwrap_or(withers_i);
+    let waist_candidates: Vec<usize> = body_span
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let f = (probes[i].center[2] - z_body_min) / trunk_length_m;
+            (0.22..=0.65).contains(&f)
+        })
+        .collect();
+    let waist_i = waist_candidates
+        .iter()
+        .copied()
+        .min_by(|&a, &b| probes[a].depth.total_cmp(&probes[b].depth))
+        .unwrap_or(body_span[body_span.len() / 2]);
+
+    let withers_p = &probes[withers_i];
+    let croup_p = &probes[croup_i];
+    let chest_p = &probes[chest_i];
+    let waist_p = &probes[waist_i];
+
+    nodes.push(PlanInspectNode {
+        name: "trunk.withers".into(),
+        kind: "trunk".into(),
+        pos: [0.0, withers_p.y_top, withers_p.center[2]],
+        normal: [0.0, 1.0, 0.0],
+        bone: Some("chest".into()),
+    });
+    nodes.push(PlanInspectNode {
+        name: "trunk.croup".into(),
+        kind: "trunk".into(),
+        pos: [0.0, croup_p.y_top, croup_p.center[2]],
+        normal: [0.0, 1.0, 0.0],
+        bone: Some("pelvis".into()),
+    });
+    nodes.push(PlanInspectNode {
+        name: "trunk.chest_keel".into(),
+        kind: "trunk".into(),
+        pos: [0.0, chest_p.y_bot, chest_p.center[2]],
+        normal: [0.0, -1.0, 0.0],
+        bone: Some("chest".into()),
+    });
+    nodes.push(PlanInspectNode {
+        name: "trunk.waist".into(),
+        kind: "trunk".into(),
+        pos: [0.0, waist_p.y_bot, waist_p.center[2]],
+        normal: [0.0, -1.0, 0.0],
+        bone: Some("spine".into()),
+    });
+    if let Some(front_p) = probes.last() {
+        nodes.push(PlanInspectNode {
+            name: "trunk.front_tip".into(),
+            kind: "trunk".into(),
+            pos: front_p.center,
+            normal: [0.0, 0.0, 1.0],
+            bone: Some("head".into()),
+        });
+    }
+
+    // 3. Branch tips (ears, paws, hooves, talons, wings, tails, horns, etc.).
+    for br in &data.branches {
+        if let Some(last) = br.stations.last() {
+            let mut tip = data.map_point(last.center, &br.scale_group);
+            tip[1] -= ground_shift;
+            let prev_c = br
+                .stations
+                .len()
+                .checked_sub(2)
+                .map(|idx| {
+                    let mut p = data.map_point(br.stations[idx].center, &br.scale_group);
+                    p[1] -= ground_shift;
+                    p
+                })
+                .unwrap_or([tip[0], tip[1] + 0.01, tip[2]]);
+            let nrm = unit(sub(tip, prev_c));
+            let bname = last.weights.first().map(|(n, _)| n.clone());
+            nodes.push(PlanInspectNode {
+                name: format!("branch:{}.tip", br.name),
+                kind: "branch".into(),
+                pos: tip,
+                normal: nrm,
+                bone: bname.clone(),
+            });
+            if br.mirror && tip[0].abs() > 1e-5 {
+                let r_name = br.name.strip_suffix("_l").map(|s| format!("{s}_r")).unwrap_or_else(|| format!("{}_r", br.name));
+                let r_bone = bname.map(|bn| bn.strip_suffix("_l").map(|s| format!("{s}_r")).unwrap_or(bn));
+                nodes.push(PlanInspectNode {
+                    name: format!("branch:{r_name}.tip"),
+                    kind: "branch".into(),
+                    pos: [-tip[0], tip[1], tip[2]],
+                    normal: [-nrm[0], nrm[1], nrm[2]],
+                    bone: r_bone,
+                });
+            }
+        }
+    }
+
+    // 4. Fur / mane attachment anchors derived directly from skeleton & trunk geometry (used by `pilus`).
+    let find_bone = |name: &str| built.rig.bones.iter().find(|b| b.name == name);
+    let neck_bone = find_bone("neck").or_else(|| find_bone("chest"));
+    let head_bone = find_bone("head").or(neck_bone);
+    let tail_bone = find_bone("tail_tip").or_else(|| find_bone("tail_base"));
+    if let Some(nb) = neck_bone {
+        let nh = nb.head.map(f64::from);
+        let nt = nb.tail.map(f64::from);
+        let mid_neck = lerp3(nh, nt, 0.50);
+        let neck_dir = unit(sub(nt, nh));
+        nodes.push(PlanInspectNode {
+            name: "anchor.mane_collar".into(),
+            kind: "anchor".into(),
+            pos: mid_neck,
+            normal: neck_dir,
+            bone: Some(nb.name.clone()),
+        });
+        let crest_p = probes
+            .iter()
+            .filter(|p| p.center[2] >= nh[2].min(nt[2]) && p.center[2] <= nh[2].max(nt[2]))
+            .max_by(|a, b| a.y_top.total_cmp(&b.y_top));
+        let crest_pos = crest_p.map_or([0.0, mid_neck[1] + 0.06 * ov, mid_neck[2]], |p| [0.0, p.y_top, p.center[2]]);
+        nodes.push(PlanInspectNode {
+            name: "anchor.neck_crest".into(),
+            kind: "anchor".into(),
+            pos: crest_pos,
+            normal: [0.0, 1.0, 0.0],
+            bone: Some(nb.name.clone()),
+        });
+    }
+    if let Some(hb) = head_bone {
+        let hh = hb.head.map(f64::from);
+        let ht = hb.tail.map(f64::from);
+        let cheek_z = hh[2] + 0.35 * (ht[2] - hh[2]);
+        let cheek_probe = probes
+            .iter()
+            .min_by(|a, b| (a.center[2] - cheek_z).abs().total_cmp(&(b.center[2] - cheek_z).abs()));
+        let rx_c = cheek_probe.map_or(0.06 * ov, |p| p.rx);
+        let cy = cheek_probe.map_or(hh[1], |p| p.center[1]);
+        nodes.push(PlanInspectNode {
+            name: "anchor.cheek_ruff_l".into(),
+            kind: "anchor".into(),
+            pos: [rx_c, cy, cheek_z],
+            normal: [1.0, -0.15, -0.35],
+            bone: Some(hb.name.clone()),
+        });
+        nodes.push(PlanInspectNode {
+            name: "anchor.cheek_ruff_r".into(),
+            kind: "anchor".into(),
+            pos: [-rx_c, cy, cheek_z],
+            normal: [-1.0, -0.15, -0.35],
+            bone: Some(hb.name.clone()),
+        });
+    }
+    nodes.push(PlanInspectNode {
+        name: "anchor.dorsal_ridge".into(),
+        kind: "anchor".into(),
+        pos: [0.0, withers_p.y_top, withers_p.center[2]],
+        normal: [0.0, 1.0, -0.2],
+        bone: Some("chest".into()),
+    });
+    if let Some(tb) = tail_bone {
+        let th = tb.head.map(f64::from);
+        let tt = tb.tail.map(f64::from);
+        nodes.push(PlanInspectNode {
+            name: "anchor.tail_plume".into(),
+            kind: "anchor".into(),
+            pos: tt,
+            normal: unit(sub(tt, th)),
+            bone: Some(tb.name.clone()),
+        });
+    }
+
+    // 5. Mouth nodes + optional jaw-open edge-stretch & oral aperture caliper.
+    let mut jaw_max_edge_stretch = None;
+    let mut jaw_aperture_m = None;
+    if let Some(m) = &data.mouth {
+        if let Some(jbi) = built.rig.bones.iter().position(|b| b.name == m.jaw_bone) {
+            let jbone = &built.rig.bones[jbi];
+            let hinge_p = jbone.head.map(f64::from);
+            nodes.push(PlanInspectNode {
+                name: "mouth.hinge".into(),
+                kind: "mouth".into(),
+                pos: hinge_p,
+                normal: [0.0, 0.0, 1.0],
+                bone: Some(m.jaw_bone.clone()),
+            });
+
+            let re = m.row_end.min(probes.len().saturating_sub(1));
+            let rs = m.row_start.min(re);
+            let p_re = &probes[re];
+            let p_rs = &probes[rs];
+            let (s_sc, co_sc) = dmath::sin_cos_deg(TRUNK_AZ[m.split_col.min(TRUNK_COLS - 1)]);
+            let sec_re = &data.trunk[re];
+            let gs_re = if sec_re.scale_group == "head" || sec_re.scale_group == "snout" { data.scale_val("head_scale") } else { 1.0 };
+            let ry_re = if co_sc >= 0.0 { sec_re.ry_up } else { sec_re.ry_dn } * sy_h * gs_re;
+            let split_y_re = p_re.center[1] + ry_re * co_sc;
+            let gap = (0.022 * p_re.depth).max(0.0005 * ov.max(0.25));
+            let front_u = [0.0, split_y_re + gap, p_re.center[2] + 0.005 * ov];
+            let front_l_rest = [0.0, split_y_re - gap, p_re.center[2] + 0.004 * ov];
+            let comm_pos = [p_rs.rx * s_sc * (1.0 - 0.35 * m.crease_depth).clamp(0.65, 1.0), p_rs.center[1], p_rs.center[2]];
+            let oral_back = [0.0, p_rs.center[1], hinge_p[2].max(p_rs.center[2] - 0.04 * ov)];
+
+            nodes.push(PlanInspectNode {
+                name: "mouth.commissure_l".into(),
+                kind: "mouth".into(),
+                pos: comm_pos,
+                normal: [1.0, 0.0, 0.0],
+                bone: Some(m.jaw_bone.clone()),
+            });
+            nodes.push(PlanInspectNode {
+                name: "mouth.commissure_r".into(),
+                kind: "mouth".into(),
+                pos: [-comm_pos[0], comm_pos[1], comm_pos[2]],
+                normal: [-1.0, 0.0, 0.0],
+                bone: Some(m.jaw_bone.clone()),
+            });
+            nodes.push(PlanInspectNode {
+                name: "mouth.oral_back".into(),
+                kind: "mouth".into(),
+                pos: oral_back,
+                normal: [0.0, 0.0, 1.0],
+                bone: Some(m.jaw_bone.clone()),
+            });
+
+            let front_l = if let Some(deg) = posed_jaw_deg {
+                let head_f = jbone.head;
+                let rot = math3::Affine::translate(head_f)
+                    .then_after(&math3::Affine::rotate_euler_deg([deg, 0.0, 0.0]))
+                    .then_after(&math3::Affine::translate([-head_f[0], -head_f[1], -head_f[2]]));
+                let q = rot.apply_point([front_l_rest[0] as f32, front_l_rest[1] as f32, front_l_rest[2] as f32]);
+                q.map(f64::from)
+            } else {
+                front_l_rest
+            };
+            nodes.push(PlanInspectNode {
+                name: "mouth.upper_lip".into(),
+                kind: "mouth".into(),
+                pos: front_u,
+                normal: [0.0, -1.0, 0.0],
+                bone: Some("head".into()),
+            });
+            nodes.push(PlanInspectNode {
+                name: "mouth.lower_lip".into(),
+                kind: "mouth".into(),
+                pos: front_l,
+                normal: [0.0, 1.0, 0.0],
+                bone: Some(m.jaw_bone.clone()),
+            });
+
+            if let Some(deg) = posed_jaw_deg {
+                jaw_aperture_m = Some(norm(sub(front_u, front_l)));
+                if let Ok(posed) = built.pose(&[(m.jaw_bone.as_str(), [deg, 0.0, 0.0])]) {
+                    let jbi_u8 = jbi as u8;
+                    let has_jaw_w = |vi: usize| -> bool {
+                        built.body_joints[vi]
+                            .iter()
+                            .zip(&built.body_weights[vi])
+                            .any(|(&b, &w)| b == jbi_u8 && w > 0)
+                    };
+                    let mut max_stretch = 1.0f64;
+                    for &[ia, ib, ic] in &built.body.tris {
+                        let vs = [ia as usize, ib as usize, ic as usize];
+                        for k in 0..3 {
+                            let u = vs[k];
+                            let v = vs[(k + 1) % 3];
+                            if !has_jaw_w(u) && !has_jaw_w(v) {
+                                continue;
+                            }
+                            let rest_len = norm(sub(
+                                built.body.positions[u].map(f64::from),
+                                built.body.positions[v].map(f64::from),
+                            ));
+                            if rest_len < 1e-6 {
+                                continue;
+                            }
+                            let posed_len = norm(sub(
+                                posed.body.positions[u].map(f64::from),
+                                posed.body.positions[v].map(f64::from),
+                            ));
+                            let r = posed_len / rest_len;
+                            if r > max_stretch {
+                                max_stretch = r;
+                            }
+                        }
+                    }
+                    jaw_max_edge_stretch = Some(max_stretch);
+                }
+            }
+        }
+    }
+
+    // 6. Include emitted `planum::Plan` landmarks that aren't duplicate bone endpoints.
+    for n in &built.nodes {
+        if n.name.ends_with(".head") || n.name.ends_with(".tail") {
+            continue;
+        }
+        if let Asked::Point(p) = n.asked {
+            nodes.push(PlanInspectNode {
+                name: n.name.clone(),
+                kind: "emitted".into(),
+                pos: p,
+                normal: unit(n.direction),
+                bone: Some(n.bone.clone()),
+            });
+        }
+    }
+
+    // 7. Proportion calipers & actual mesh grounding `min_y`.
+    let ground_min_y_m = built
+        .body
+        .positions
+        .iter()
+        .map(|p| f64::from(p[1]))
+        .fold(f64::INFINITY, f64::min);
+    let chest_depth_m = chest_p.depth;
+    let chest_width_m = 2.0 * chest_p.rx;
+    let waist_depth_m = waist_p.depth;
+    let waist_tuck_ratio = if chest_depth_m > 1e-9 { waist_depth_m / chest_depth_m } else { 1.0 };
+    let fore_area = chest_p.rx * chest_p.depth;
+    let haunch_area = croup_p.rx * croup_p.depth;
+    let haunch_vs_fore_ratio = if fore_area > 1e-9 { haunch_area / fore_area } else { 1.0 };
+
+    // 8. Ray-parity bone-inside-mesh containment on every non-root bone (midpoint + interior stations).
+    let mut bones_checked = 0usize;
+    let mut bones_inside = 0usize;
+    let mut outside_bones = Vec::new();
+    for (bi, b) in built.rig.bones.iter().enumerate() {
+        if bi == 0 {
+            continue;
+        }
+        bones_checked += 1;
+        let h = b.head.map(f64::from);
+        let t = b.tail.map(f64::from);
+        let mid = lerp3(h, t, 0.50);
+        let p25 = lerp3(h, t, 0.25);
+        let p75 = lerp3(h, t, 0.75);
+        if point_inside_shape(&built.body, mid)
+            && (point_inside_shape(&built.body, p25) || point_inside_shape(&built.body, p75))
+        {
+            bones_inside += 1;
+        } else {
+            outside_bones.push(b.name.clone());
+        }
+    }
+
+    PlanInspectData {
+        name: data.name.clone(),
+        nodes,
+        skeleton_links,
+        calipers: PlanCalipers {
+            withers_height_m: withers_p.y_top,
+            rump_height_m: croup_p.y_top,
+            trunk_length_m,
+            chest_depth_m,
+            chest_width_m,
+            waist_depth_m,
+            waist_tuck_ratio,
+            haunch_vs_fore_ratio,
+            ground_min_y_m,
+            jaw_open_deg: posed_jaw_deg,
+            jaw_max_edge_stretch,
+            jaw_aperture_m,
+        },
+        containment: BoneContainmentReport { bones_checked, bones_inside, outside_bones },
     }
 }

@@ -18,7 +18,7 @@ use specula_core::{dmath, Json};
 use crate::draw::{round, Specimen};
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, BodyPlanBuilder, BranchBuilder, Writing};
+use crate::write::{m, ratio, BodyPlanBuilder, BranchBuilder, SectionContour, Writing};
 
 pub struct Bird;
 
@@ -243,7 +243,7 @@ impl Plan for Bird {
 
         // S-curved avian neck rising gracefully from chest to cranium base.
         let (n1_dz, n1_dy, n2_dz, n2_dy, n3_dz, n3_dy) = match wing_form {
-            WingForm::Ratite => (0.12, 0.34, -0.05, 0.36, 0.08, 0.30),
+            WingForm::Ratite => (0.14, 0.34, 0.10, 0.36, 0.14, 0.30),
             WingForm::Waterfowl => (0.28, 0.34, -0.04, 0.38, 0.20, 0.28),
             WingForm::Soaring => (0.22, 0.36, 0.08, 0.36, 0.24, 0.28),
             WingForm::Passerine => (0.20, 0.38, 0.10, 0.35, 0.22, 0.27),
@@ -303,8 +303,13 @@ impl Plan for Bird {
 
         // --- 4. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        // Set explicit ground_y matching the subdivided flat sole within 1 mm across all seeds.
-        let bird_ground_y = round((foot_j[1] - 0.580 * foot_rad).max(0.0005), Unit::Metre);
+        // Set explicit ground_y matching the subdivided flat sole within 0.5 mm across all seeds.
+        let sole_k = match wing_form {
+            WingForm::Ratite => 0.602,
+            WingForm::Waterfowl => 0.625,
+            _ => 0.595,
+        };
+        let bird_ground_y = round((foot_j[1] - sole_k * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(bird_ground_y);
 
         // Bones (parents before children).
@@ -316,6 +321,26 @@ impl Plan for Bird {
         b.bone("neck_1", Some("neck_0"), neck_1_h, neck_2_h, false, "body");
         b.bone("neck_2", Some("neck_1"), neck_2_h, head_h, false, "body");
         b.bone("head", Some("neck_2"), head_h, head_front, false, "head");
+        let head_r_bone = (0.44 * head_l).max(0.008);
+        let (jaw_h, jaw_t) = match beak_form {
+            BeakForm::Conical => (
+                [0.0, head_front[1] - 0.20 * head_r_bone, head_front[2] - 0.16 * head_l],
+                [0.0, head_front[1] - 0.06 * beak_l - 0.105 * head_r_bone, head_front[2] + 0.72 * beak_l],
+            ),
+            BeakForm::Hooked => (
+                [0.0, head_front[1] - 0.24 * head_r_bone, head_front[2] - 0.16 * head_l],
+                [0.0, head_front[1] - 0.08 * beak_l - 0.133 * head_r_bone, head_front[2] + 0.72 * beak_l],
+            ),
+            BeakForm::Flat => (
+                [0.0, head_front[1] - 0.24 * head_r_bone, head_front[2] - 0.16 * head_l],
+                [0.0, head_front[1] - 0.217 * head_r_bone, head_front[2] + 0.72 * beak_l],
+            ),
+            BeakForm::Broad => (
+                [0.0, head_front[1] - 0.20 * head_r_bone, head_front[2] - 0.16 * head_l],
+                [0.0, head_front[1] - 0.167 * head_r_bone, head_front[2] + 0.70 * beak_l],
+            ),
+        };
+        b.bone("jaw", Some("head"), jaw_h, jaw_t, false, "head");
         let tail_end = [0.0, rump[1] - 0.10 * tail_l, rump[2] - tail_l];
         b.bone("tail", Some("pelvis"), rump, tail_end, false, "tail");
 
@@ -333,6 +358,7 @@ impl Plan for Bird {
         // --- 5. Trunk stations (16 rows: back rump -> keel torso -> S-neck -> cranium front) ---
         // Torso rows 0..=8 (leg patch at rows 2..4, wing patch at rows 5..7).
         const TORSO_ROWS: usize = 9;
+        let mut leg_belly_y = pelvis_c[1] - half_d;
         for r in 0..TORSO_ROWS {
             let t = r as f64 / (TORSO_ROWS - 1) as f64;
             let c = lerp3(rump, chest, t);
@@ -358,23 +384,40 @@ impl Plan for Bird {
                 let f = (t - 0.65) / 0.35;
                 vec![("spine_0", 1.0 - f), ("spine_1", f)]
             };
-            b.trunk(c, rx, ry_up, ry_dn, sq, "coat", "underside", &weights, "body");
+            let mut contour = SectionContour::default();
+            if (4..=7).contains(&r) {
+                // Prominent avian pectoral sternum keel & muscular flight-muscle shoulder flare.
+                contour.ventral_keel = match wing_form {
+                    WingForm::Soaring => 0.26,
+                    WingForm::Passerine => 0.24,
+                    WingForm::Waterfowl => 0.18,
+                    WingForm::Ratite => 0.14,
+                };
+                contour.shoulder_flare = if flightless { 0.08 } else { 0.14 };
+                contour.dorsal_crest = 0.06;
+            } else if (1..=2).contains(&r) {
+                contour.haunch_swell = if flightless { 0.22 } else { 0.12 };
+            }
+            if r == 3 {
+                leg_belly_y = c[1] - ry_dn * (1.0 + contour.ventral_keel - 0.55 * contour.flank_tuck).max(0.15);
+            }
+            b.trunk_contoured(c, rx, ry_up, ry_dn, sq, "coat", "underside", &weights, "body", contour);
         }
 
-        // S-curved neck rows 9..=12 (4 rows).
+        // S-curved neck rows 9..=12 (4 rows centered cleanly along the neck bone chain).
         let neck_r_base = match wing_form {
-            WingForm::Ratite => (0.14 * body_w).max(0.018),
+            WingForm::Ratite => (0.17 * body_w).max(0.022),
             WingForm::Waterfowl => (0.24 * body_w).max(0.012),
             WingForm::Soaring => (0.34 * body_w).max(0.014),
             WingForm::Passerine => (0.32 * body_w).max(0.010),
         };
         let neck_pts = [
-            lerp3(neck_0_h, neck_1_h, 0.35),
+            lerp3(neck_0_h, neck_1_h, 0.45),
             neck_1_h,
-            lerp3(neck_1_h, neck_2_h, 0.70),
-            lerp3(neck_2_h, head_h, 0.85),
+            neck_2_h,
+            lerp3(neck_2_h, head_h, 0.72),
         ];
-        let neck_scales = [1.22, 0.92, 0.82, 0.86];
+        let neck_scales = [1.22, 0.96, 0.88, 0.90];
         let neck_bones: [&[(&str, f64)]; 4] = [
             &[("spine_1", 0.35), ("neck_0", 0.65)],
             &[("neck_0", 0.45), ("neck_1", 0.55)],
@@ -402,38 +445,36 @@ impl Plan for Bird {
         b.trunk(h_mid, head_w_r, 1.05 * head_r, 0.86 * head_r, 2.10, "coat", "underside", &[("head", 1.0)], "head");
         b.trunk(h_fore, 0.52 * head_w_r, 0.58 * head_r, 0.48 * head_r, 2.20, "coat", "claw", &[("head", 1.0)], "head");
 
-        // --- 6. Species-varied beak (`Attach::End { front: true }`) ---
-        let mut beak = BranchBuilder::end("beak", true, "head", "claw");
+        // --- 6. Species-varied openable beak folded into trunk rows 16..=18 (`b.mouth("jaw", ...)`) ---
+        // Separated upper/lower beak halves + watertight closed oral cavity!
+        let min_r = (0.003 * (body_l / 0.30).clamp(0.6, 4.0)).max(0.0022);
         match beak_form {
             BeakForm::Conical => {
-                // Sturdy corvid bill with slight dorsal decurve.
-                let br = (0.34 * head_r).max(0.004);
-                beak.station([0.0, h_fore[1] - 0.02 * beak_l, h_fore[2] + 0.38 * beak_l], 0.72 * br, 0.82 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.06 * beak_l, h_fore[2] + 0.74 * beak_l], 0.40 * br, 0.48 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.12 * beak_l, h_fore[2] + beak_l], 0.12 * br, 0.14 * br, None, &[("head", 1.0)]);
+                let br = (0.38 * head_r).max(0.005);
+                b.trunk([0.0, h_fore[1] - 0.02 * beak_l, h_fore[2] + 0.36 * beak_l], (0.74 * br).max(min_r), (0.82 * br).max(min_r), (0.70 * br).max(min_r), 2.15, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.06 * beak_l, h_fore[2] + 0.72 * beak_l], (0.44 * br).max(min_r), (0.50 * br).max(min_r), (0.42 * br).max(min_r), 2.10, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.11 * beak_l, h_fore[2] + beak_l], (0.20 * br).max(min_r), (0.22 * br).max(min_r), (0.18 * br).max(min_r), 2.00, "claw", "claw", &[("head", 1.0)], "snout");
             }
             BeakForm::Hooked => {
-                // Deep strong raptor beak hooking sharply downward at the tip.
-                let br = (0.42 * head_r).max(0.005);
-                beak.station([0.0, h_fore[1] + 0.02 * beak_l, h_fore[2] + 0.36 * beak_l], 0.68 * br, 0.98 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.10 * beak_l, h_fore[2] + 0.72 * beak_l], 0.44 * br, 0.68 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.36 * beak_l, h_fore[2] + 0.96 * beak_l], 0.12 * br, 0.18 * br, None, &[("head", 1.0)]);
+                let br = (0.44 * head_r).max(0.006);
+                b.trunk([0.0, h_fore[1] + 0.02 * beak_l, h_fore[2] + 0.36 * beak_l], (0.70 * br).max(min_r), (0.98 * br).max(min_r), (0.72 * br).max(min_r), 2.15, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.08 * beak_l, h_fore[2] + 0.72 * beak_l], (0.46 * br).max(min_r), (0.68 * br).max(min_r), (0.46 * br).max(min_r), 2.10, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.28 * beak_l, h_fore[2] + 0.96 * beak_l], (0.20 * br).max(min_r), (0.26 * br).max(min_r), (0.18 * br).max(min_r), 2.00, "claw", "claw", &[("head", 1.0)], "snout");
             }
             BeakForm::Flat => {
-                // Broad flattened spatulate waterfowl bill.
-                let br = (0.46 * head_r).max(0.005);
-                beak.station([0.0, h_fore[1] - 0.08 * head_r, h_fore[2] + 0.35 * beak_l], 0.92 * br, 0.48 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.14 * head_r, h_fore[2] + 0.72 * beak_l], 0.96 * br, 0.36 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.16 * head_r, h_fore[2] + beak_l], 0.64 * br, 0.22 * br, None, &[("head", 1.0)]);
+                let br = (0.46 * head_r).max(0.006);
+                b.trunk([0.0, h_fore[1] - 0.07 * head_r, h_fore[2] + 0.35 * beak_l], (0.92 * br).max(min_r), (0.48 * br).max(min_r), (0.42 * br).max(min_r), 2.40, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.12 * head_r, h_fore[2] + 0.72 * beak_l], (0.96 * br).max(min_r), (0.36 * br).max(min_r), (0.32 * br).max(min_r), 2.45, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.14 * head_r, h_fore[2] + beak_l], (0.64 * br).max(min_r), (0.24 * br).max(min_r), (0.22 * br).max(min_r), 2.35, "claw", "claw", &[("head", 1.0)], "snout");
             }
             BeakForm::Broad => {
-                // Short broad flattened ratite bill.
-                let br = (0.44 * head_r).max(0.006);
-                beak.station([0.0, h_fore[1] - 0.06 * head_r, h_fore[2] + 0.45 * beak_l], 0.88 * br, 0.46 * br, None, &[("head", 1.0)])
-                    .station([0.0, h_fore[1] - 0.10 * head_r, h_fore[2] + beak_l], 0.44 * br, 0.22 * br, None, &[("head", 1.0)]);
+                let br = (0.44 * head_r).max(0.007);
+                b.trunk([0.0, h_fore[1] - 0.05 * head_r, h_fore[2] + 0.35 * beak_l], (0.88 * br).max(min_r), (0.48 * br).max(min_r), (0.42 * br).max(min_r), 2.30, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.08 * head_r, h_fore[2] + 0.70 * beak_l], (0.66 * br).max(min_r), (0.34 * br).max(min_r), (0.30 * br).max(min_r), 2.25, "claw", "claw", &[("head", 1.0)], "snout");
+                b.trunk([0.0, h_fore[1] - 0.10 * head_r, h_fore[2] + beak_l], (0.44 * br).max(min_r), (0.24 * br).max(min_r), (0.22 * br).max(min_r), 2.15, "claw", "claw", &[("head", 1.0)], "snout");
             }
         }
-        b.branch(beak);
+        b.mouth("jaw", 15, 18, 4, 0.22, "claw");
 
         // --- 7. Horizontal feathered tail fan (`Attach::End { front: false }`) ---
         let mut tail = BranchBuilder::end("tail", false, "tail", if flightless { "underside" } else { "coat" });
@@ -470,9 +511,9 @@ impl Plan for Bird {
             };
             let t_base = (0.14 * chord).max(0.004);
             let w_mid_tip = lerp3(w_wr, w_ti, 0.52);
-            wing.station(lerp3(w_sh, w_el, 0.55), 0.62 * chord, t_base, None, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
-                .station(w_el, mid_c * chord, 0.78 * t_base, None, &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
-                .station(w_wr, (0.86 * mid_c) * chord, 0.56 * t_base, None, &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
+            wing.station_shaped(lerp3(w_sh, w_el, 0.55), 0.62 * chord, t_base, Some(0.48 * chord), Some(0.76 * chord), [0.0, 0.0], None, &[("spine_1", 0.25), ("wing_upper_l", 0.75)])
+                .station_shaped(w_el, mid_c * chord, 0.78 * t_base, Some(0.52 * mid_c * chord), Some(1.18 * mid_c * chord), [0.0, 0.0], None, &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
+                .station_shaped(w_wr, (0.86 * mid_c) * chord, 0.56 * t_base, Some(0.48 * mid_c * chord), Some(1.06 * mid_c * chord), [0.0, 0.0], None, &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
                 .station(w_mid_tip, hand_c * chord, 0.36 * t_base, None, &[("wing_tip_l", 1.0)])
                 .station(w_ti, tip_c * chord, 0.20 * t_base, None, &[("wing_tip_l", 1.0)]);
         }
@@ -483,9 +524,27 @@ impl Plan for Bird {
         let shin_r = (0.14 * body_w).max(0.005);
         let tarsus_r = (0.068 * body_w).max(0.0035);
         let mut leg = BranchBuilder::patch("leg", true, 2, 5, 2, 2, "leg", "claw");
-        leg.station(lerp3(hip, knee, 0.55), 1.05 * thigh_r, 0.90 * thigh_r, Some("coat"), &[("pelvis", 0.25), ("thigh_l", 0.75)])
-            .station(knee, 0.85 * shin_r, 0.85 * shin_r, Some("coat"), &[("thigh_l", 0.45), ("shin_l", 0.55)])
-            .station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, None, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
+        let y_leg_exit = leg_belly_y - 0.01 * body_d;
+        let thigh_mid = lerp3(hip, knee, 0.55);
+        if knee[1] < y_leg_exit {
+            let s0 = if thigh_mid[1] > y_leg_exit {
+                let dy = (hip[1] - knee[1]).max(1e-6);
+                let t = ((hip[1] - y_leg_exit) / dy).clamp(0.55, 0.90);
+                lerp3(hip, knee, t)
+            } else {
+                thigh_mid
+            };
+            leg.station(s0, 1.05 * thigh_r, 0.90 * thigh_r, Some("coat"), &[("pelvis", 0.25), ("thigh_l", 0.75)])
+                .station(knee, 0.85 * shin_r, 0.85 * shin_r, Some("coat"), &[("thigh_l", 0.45), ("shin_l", 0.55)]);
+        } else {
+            // Avian femur & knee tucked inside deep feathered pelvis (waterfowl/ratites):
+            // emerge monotonically downward along `knee -> ankle` below `y_leg_exit`.
+            let dy = (knee[1] - ankle[1]).max(1e-6);
+            let t = ((knee[1] - y_leg_exit) / dy).clamp(0.15, 0.75);
+            let s0 = lerp3(knee, ankle, t);
+            leg.station(s0, 0.95 * thigh_r, 0.85 * thigh_r, Some("coat"), &[("pelvis", 0.20), ("thigh_l", 0.40), ("shin_l", 0.40)]);
+        }
+        leg.station(ankle, 1.05 * tarsus_r, 1.05 * tarsus_r, None, &[("shin_l", 0.45), ("tarsus_l", 0.55)])
             .station(lerp3(ankle, foot_j, 0.55), 0.90 * tarsus_r, 0.90 * tarsus_r, None, &[("tarsus_l", 1.0)])
             .station(foot_j, 1.15 * foot_rad, 0.90 * foot_rad, None, &[("foot_l", 1.0)])
             .digits(foot_l, toe_rad, 0.32, [0.0, 0.0, 1.0], Some("claw"), &[("foot_l", 1.0)]);

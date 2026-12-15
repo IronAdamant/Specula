@@ -170,16 +170,48 @@ impl BranchBuilder {
         role: Option<&str>,
         weights: &[(&str, f64)],
     ) -> &mut Self {
+        self.station_shaped(center, ru, rv, None, None, [0.0, 0.0], role, weights)
+    }
+
+    /// Appends one cross-section station ring with optional asymmetric cranial/caudal half-radii
+    /// (`ru_front`, `ru_back`) and local `[du, dv]` muscle-belly offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn station_shaped(
+        &mut self,
+        center: [f64; 3],
+        ru: f64,
+        rv: f64,
+        ru_front: Option<f64>,
+        ru_back: Option<f64>,
+        muscle_offset: [f64; 2],
+        role: Option<&str>,
+        weights: &[(&str, f64)],
+    ) -> &mut Self {
         let c = center.map(|x| round(x, Unit::Metre));
         let r_u = round(ru, Unit::Metre);
         let r_v = round(rv, Unit::Metre);
-        self.station_probes.push((c, r_u, r_v));
+        let mo_r = (muscle_offset[0] * muscle_offset[0] + muscle_offset[1] * muscle_offset[1]).sqrt();
+        let eff_ru = r_u
+            .max(ru_front.map_or(r_u, |x| round(x, Unit::Metre)))
+            .max(ru_back.map_or(r_u, |x| round(x, Unit::Metre)))
+            + round(mo_r, Unit::Metre);
+        let eff_rv = r_v + round(mo_r, Unit::Metre);
+        self.station_probes.push((c, eff_ru, eff_rv));
         let mut o = vec![
             ("center", v3(center)),
             ("ru", m(ru)),
             ("rv", m(rv)),
             ("weights", weights_json(weights)),
         ];
+        if let Some(rf) = ru_front {
+            o.push(("ru_front", m(rf)));
+        }
+        if let Some(rb) = ru_back {
+            o.push(("ru_back", m(rb)));
+        }
+        if muscle_offset[0].abs() > 1e-6 || muscle_offset[1].abs() > 1e-6 {
+            o.push(("muscle_offset", Json::arr([m(muscle_offset[0]), m(muscle_offset[1])])));
+        }
         if let Some(r) = role {
             o.push(("role", Json::from(r)));
         }
@@ -231,6 +263,16 @@ impl BranchBuilder {
         }
         Json::obj(o)
     }
+}
+
+/// Optional C11 musculature contour offsets for one [`BodyPlanBuilder`] trunk cross-section.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SectionContour {
+    pub dorsal_crest: f64,
+    pub ventral_keel: f64,
+    pub flank_tuck: f64,
+    pub shoulder_flare: f64,
+    pub haunch_swell: f64,
 }
 
 type BranchProbe = (bool, String, Option<usize>, Vec<([f64; 3], f64, f64)>, Option<(f64, f64, [f64; 3])>);
@@ -337,12 +379,34 @@ impl BodyPlanBuilder {
         weights: &[(&str, f64)],
         scale_group: &str,
     ) -> &mut Self {
+        self.trunk_contoured(center, rx, ry_up, ry_dn, square, role_top, role_bottom, weights, scale_group, SectionContour::default())
+    }
+
+    /// Appends one cross-section station along the trunk with optional C11 musculature contours
+    /// (`dorsal_crest`, `ventral_keel`, `flank_tuck`, `shoulder_flare`, `haunch_swell`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn trunk_contoured(
+        &mut self,
+        center: [f64; 3],
+        rx: f64,
+        ry_up: f64,
+        ry_dn: f64,
+        square: f64,
+        role_top: &str,
+        role_bottom: &str,
+        weights: &[(&str, f64)],
+        scale_group: &str,
+        contour: SectionContour,
+    ) -> &mut Self {
         let c = center.map(|x| round(x, Unit::Metre));
         if self.tail_anchor.is_none() {
             self.tail_anchor = Some(c);
         }
-        self.trunk_probes.push((c, round(ry_dn, Unit::Metre), scale_group.to_owned()));
-        self.trunk.push(Json::obj([
+        let vk = contour.ventral_keel.clamp(-0.5, 0.8);
+        let ft = contour.flank_tuck.clamp(-0.5, 0.8);
+        let eff_ry_dn = (round(ry_dn, Unit::Metre) * (1.0 + vk - 0.55 * ft)).max(0.15 * round(ry_dn, Unit::Metre));
+        self.trunk_probes.push((c, eff_ry_dn, scale_group.to_owned()));
+        let mut o = vec![
             ("center", v3(center)),
             ("rx", m(rx)),
             ("ry_up", m(ry_up)),
@@ -352,7 +416,23 @@ impl BodyPlanBuilder {
             ("role_bottom", Json::from(role_bottom)),
             ("weights", weights_json(weights)),
             ("scale_group", Json::from(scale_group)),
-        ]));
+        ];
+        if contour.dorsal_crest.abs() > 1e-6 {
+            o.push(("dorsal_crest", ratio(contour.dorsal_crest)));
+        }
+        if contour.ventral_keel.abs() > 1e-6 {
+            o.push(("ventral_keel", ratio(contour.ventral_keel)));
+        }
+        if contour.flank_tuck.abs() > 1e-6 {
+            o.push(("flank_tuck", ratio(contour.flank_tuck)));
+        }
+        if contour.shoulder_flare.abs() > 1e-6 {
+            o.push(("shoulder_flare", ratio(contour.shoulder_flare)));
+        }
+        if contour.haunch_swell.abs() > 1e-6 {
+            o.push(("haunch_swell", ratio(contour.haunch_swell)));
+        }
+        self.trunk.push(Json::obj(o));
         self
     }
 
@@ -994,6 +1074,42 @@ impl Writing<'_> {
         }
         self.body_plan_rig(Json::obj([("plan", builder.rig_json())]), builder.bone_count());
         self.body_plan_part("body", base_role, builder.to_json(), None, None, role_names, Vec::new())
+    }
+
+    /// Writes one landmark-anchored parametric hair/mane/fur part (`"op": "pilus"`) anchored to
+    /// `builder` (a creature [`BodyPlanBuilder`]) with deterministic melanin/role dyeing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pilus_creature_part(
+        &mut self,
+        name: &str,
+        role: &str,
+        style: &str,
+        builder: &BodyPlanBuilder,
+        length_m: f64,
+        density: f64,
+        volume: f64,
+        part_side: Option<&str>,
+    ) -> Result<(), Error> {
+        let material = self.material(role)?;
+        let dye = self.color_override(role).unwrap_or(&material).to_owned();
+        let mut shape = vec![
+            ("op", Json::from("pilus")),
+            ("style", Json::from(style)),
+            ("length", m(length_m)),
+            ("density", ratio(density)),
+            ("volume", ratio(volume)),
+            ("dye", Json::from(dye)),
+            ("plan", builder.to_json()),
+        ];
+        if let Some(p) = part_side {
+            shape.push(("part", Json::from(p)));
+        }
+        self.parts.push(Json::obj([
+            ("name", Json::from(name)),
+            ("material", Json::from(material)),
+            ("shape", Json::obj(shape)),
+        ]));
+        Ok(())
     }
 
     /// One-call helper for plans driven by a built-in/library `.plan.json` file with scale and role

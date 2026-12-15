@@ -118,6 +118,21 @@ pub const SCHEMA_BODY_PLAN_EXAMPLE: &str = r#"{
   ]
 }"#;
 
+/// A landmark-anchored parametric hair part (`"op": "pilus"`) that builds under any style with a
+/// material called `painted`: watertight layered locks with melanin pigment and strand-flow tangents.
+pub const SCHEMA_PILUS_EXAMPLE: &str = r#"{
+  "name": "hair_bob",
+  "smooth_angle": 65,
+  "lods": [0.5, 0.25],
+  "parts": [
+    {
+      "name": "hair",
+      "material": "painted",
+      "shape": { "op": "pilus", "style": "bob", "sex": "female", "stature": 1.66, "eumelanin": 1.8, "pheomelanin": 0.25 }
+    }
+  ]
+}"#;
+
 /// What each of a recipe's own fields is (every name of [`TOP_FIELDS`], held by a test).
 const TOP_ABOUT: &[(&str, &str)] = &[
     ("recipe", "format version, 1 (optional)"),
@@ -317,6 +332,17 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                     Json::arr(crate::nervus::planum_data::BUILTIN_PLANS.iter().map(|(n, _)| Json::from(*n))),
                 );
                 out.set("example", Json::parse(SCHEMA_BODY_PLAN_EXAMPLE).map_err(|e| format!("the body_plan example is not JSON: {e:?}"))?);
+            }
+            if name == "pilus" {
+                out.set(
+                    "styles",
+                    Json::arr(crate::pilus::HairStyle::ALL.iter().map(|s| Json::from(s.as_str()))),
+                );
+                out.set(
+                    "anchors",
+                    Json::from("anchor to a human head with sex (+stature/weight), a creature body_plan with file/plan (+scale/scales), or standalone origin+radius"),
+                );
+                out.set("example", Json::parse(SCHEMA_PILUS_EXAMPLE).map_err(|e| format!("the pilus example is not JSON: {e:?}"))?);
             }
             if name == "body" {
                 out.set(

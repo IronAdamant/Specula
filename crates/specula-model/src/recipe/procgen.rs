@@ -293,6 +293,32 @@ pub(super) const BODY_PLAN_RIG_FIELDS: &[Field] = &[
     o("scale", Num),
     o("scales", NumMap),
 ];
+/// Landmark-anchored parametric hair & fur (`"op": "pilus"`, [`crate::pilus`]): watertight closed
+/// lock ribbons + scalp cap with root-to-tip strand-flow tangents, melanin colour, and LOD0..3.
+pub(super) const PILUS_FIELDS: &[Field] = &[
+    r("style", Name),
+    o("length", Num),
+    o("curl", Choice(&["I", "II", "III", "IV", "V", "VI", "VII", "VIII"])),
+    o("part", Choice(&["center", "left", "right", "none"])),
+    o("whorl", Choice(&["cw", "ccw"])),
+    o("density", Num),
+    o("volume", Num),
+    o("eumelanin", Num),
+    o("pheomelanin", Num),
+    o("dye", Color),
+    o("morph", Choice(&["realistic", "anime", "stylised"])),
+    o("lod", Int),
+    o("seed", Int),
+    o("sex", Choice(&["female", "male"])),
+    o("stature", Num),
+    o("weight", Num),
+    o("plan", BodyPlan),
+    o("file", PlanFile),
+    o("scale", Num),
+    o("scales", NumMap),
+    o("origin", Vec3),
+    o("radius", Num),
+];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
 const DISPLACE: &[Field] = &[r("amount", Num), o("scale", Num), o("octaves", Int)];
@@ -623,6 +649,24 @@ impl Parser<'_> {
             (true, true) => Err(e(&node.at("file"), ErrorCode::WrongType, "body_plan takes either \"plan\" or \"file\", not both")),
         }
     }
+
+    pub(super) fn check_pilus(&self, node: &Node) -> Result<(), RecipeError> {
+        let Some(Val::Str(style_name)) = node.get("style") else {
+            return Err(e(&node.at("style"), ErrorCode::MissingField, "pilus needs a \"style\" name"));
+        };
+        if crate::pilus::HairStyle::parse(style_name).is_none() {
+            let known: Vec<&str> = crate::pilus::HairStyle::ALL.iter().map(|s| s.as_str()).collect();
+            return Err(e(
+                &node.at("style"),
+                ErrorCode::UnknownName,
+                format!("unknown pilus style '{style_name}' (known: {})", known.join(", ")),
+            ));
+        }
+        if node.get("plan").is_some() && node.get("file").is_some() {
+            return Err(e(&node.at("file"), ErrorCode::WrongType, "pilus takes either \"plan\" or \"file\", not both"));
+        }
+        Ok(())
+    }
 }
 
 /// Resolves `#rrggbb[aa]`, a palette name, a material preset name, or a style role name (`style.roles`).
@@ -630,6 +674,18 @@ pub(super) fn resolve_style_color(style: &Style, s: &str) -> Option<Rgba> {
     style.color(s).or_else(|| {
         style.roles.get(s).and_then(|preset| style.materials.get(preset).map(|m| m.color))
     })
+}
+
+/// Converts a finalized [`MeshData`] back into a [`Shape`] preserving positions, sRGB colors, and triangles.
+pub(super) fn mesh_to_shape(m: &MeshData) -> Shape {
+    let colors = m
+        .colors
+        .iter()
+        .map(|&c| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, f32::from(c[3]) / 255.0])
+        .collect();
+    let tris: Vec<[u32; 3]> = m.indices.as_chunks::<3>().0.to_vec();
+    let tags = vec![crate::shape::TAG_FACE; tris.len()];
+    Shape { positions: m.positions.clone(), colors, tris, tags, bevel_tint: None, owners: Vec::new() }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1543,6 +1599,133 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
+    /// Builds a landmark-anchored parametric hair or fur asset (`"op": "pilus"`) via
+    /// [`crate::pilus`], enforcing triangle and build-work budgets before allocation.
+    pub(super) fn pilus_built(&self, n: &Node) -> Result<(crate::pilus::BuiltHair, usize), RecipeError> {
+        use crate::pilus::{self, CurlClass, HairAnchorSet, HairMorph, HairParams, HairPart, HairStyle, WhorlDir};
+
+        let style_str = self.str(n, "style", "");
+        let style = HairStyle::parse(style_str).ok_or_else(|| {
+            let known: Vec<&str> = HairStyle::ALL.iter().map(|s| s.as_str()).collect();
+            e(&n.at("style"), ErrorCode::UnknownName, format!("unknown pilus style '{style_str}' (known: {})", known.join(", ")))
+        })?;
+
+        let mut params = HairParams::for_style(style);
+        if n.get("length").is_some() {
+            params.length_m = f64::from(self.ranged(n, "length", params.length_m, 0.002, 1.50)?);
+        }
+        if let Some(Val::Str(c)) = n.get("curl") {
+            if let Some(cc) = CurlClass::parse(c) {
+                params.curl_class = cc;
+            }
+        }
+        if let Some(Val::Str(p)) = n.get("part") {
+            if let Some(hp) = HairPart::parse(p) {
+                params.part = hp;
+            }
+        }
+        if let Some(Val::Str(w)) = n.get("whorl") {
+            if let Some(wd) = WhorlDir::parse(w) {
+                params.whorl = wd;
+            }
+        }
+        if n.get("density").is_some() {
+            params.density = f64::from(self.ranged(n, "density", params.density, 0.2, 2.0)?);
+        }
+        if n.get("volume").is_some() {
+            params.volume = f64::from(self.ranged(n, "volume", params.volume, 0.3, 2.0)?);
+        }
+        if n.get("eumelanin").is_some() {
+            params.eumelanin = f64::from(self.ranged(n, "eumelanin", params.eumelanin, 0.0, 8.0)?);
+        }
+        if n.get("pheomelanin").is_some() {
+            params.pheomelanin = f64::from(self.ranged(n, "pheomelanin", params.pheomelanin, 0.0, 4.0)?);
+        }
+        if let Some(Val::Str(c)) = n.get("dye") {
+            if let Some(rgba) = resolve_style_color(self.style, c) {
+                params.dye_tint = Some([rgba[0], rgba[1], rgba[2]]);
+            }
+        }
+        if let Some(Val::Str(m)) = n.get("morph") {
+            if let Some(hm) = HairMorph::parse(m) {
+                params.morph = hm;
+            }
+        }
+        params.seed = if n.get("seed").is_some() {
+            u64::from(self.int(n, "seed", 0, 0, i64::from(u32::MAX))?)
+        } else {
+            self.seed
+        };
+
+        let mut lod = self.int(n, "lod", 0, 0, 3)? as usize;
+        if self.coarse {
+            lod = (lod + 1).min(3);
+        }
+
+        // Charge conservative triangle + work budget upfront before constructing geometry.
+        let predicted = pilus::predict_triangles(&params, lod);
+        self.tally.would_grow(&n.path, 0, predicted)?;
+        let work_tris = pilus::predict_triangles(&params, 0) as u64;
+        charge(self.tally, &n.path, work_tris.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+
+        // Resolve landmark anchors: explicit creature plan/file, human corpus, or standalone bounds.
+        let anchors = if n.get("plan").is_some() || n.get("file").is_some() {
+            let mut data = match (n.get("plan"), n.get("file")) {
+                (Some(Val::BodyPlan(d)), _) => (**d).clone(),
+                (_, Some(Val::Str(stem))) => {
+                    let text = self.load_plan_text(stem, &n.at("file"))?;
+                    crate::nervus::planum_data::BodyPlanData::from_json_str(text)
+                        .map_err(|er| e(&n.at("file"), ErrorCode::WrongType, er.to_string()))?
+                }
+                _ => unreachable!(),
+            };
+            data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
+            self.apply_plan_scales(n, &mut data.scales)?;
+            let plan_work = data.predict_triangles(Some(0), "whole") as u64;
+            charge(self.tally, &n.path, plan_work.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+            let built_plan = crate::nervus::planum_data::build_body(&data, Some(0))
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+            HairAnchorSet::from_body_plan(&data, &built_plan)
+        } else if n.get("sex").is_some() {
+            let (body, _) = self.figure_body_as(n, crate::homo::SHAPING)?;
+            let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+            let lm = crate::homo::caput::HeadLandmarks::of_default(&man)
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+            HairAnchorSet::from_head_landmarks(&lm)
+        } else {
+            let origin = self.vec3(n, "origin", [0.0, 1.62, 0.0])?;
+            let radius = f64::from(self.ranged(n, "radius", if style.is_creature() { 0.14 } else { 0.088 }, 0.03, 2.0)?);
+            HairAnchorSet::from_bounds(origin.map(f64::from), radius, style.is_creature())
+        };
+
+        let built = pilus::build_hair(&params, &anchors).map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        let lod_tris = built.lod(lod).triangle_count();
+        self.stat(
+            &n.path,
+            Json::obj([
+                ("op", Json::from("pilus")),
+                ("style", Json::from(style.as_str())),
+                ("lod", Json::from(lod as u64)),
+                ("triangles", Json::from(lod_tris)),
+                ("chain_bones", Json::from(built.chain_bones.len())),
+            ]),
+        );
+        Ok((built, lod))
+    }
+
+    /// Assembles a `"pilus"` node into a [`Shape`] and accounts for its triangles and extent.
+    pub(super) fn pilus_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
+        let (built, lod) = self.pilus_built(n)?;
+        let shape = if lod == 0 {
+            built.shape
+        } else {
+            mesh_to_shape(built.lod(lod))
+        };
+        self.tally.grow(&n.path, 0, shape.triangle_count())?;
+        check_extent(&shape, &n.path)?;
+        Ok(shape)
+    }
+
     pub(super) fn sdf_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
         let figure = n.op == "figure";
         let mut body = None;
@@ -1991,7 +2174,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -2481,7 +2664,7 @@ impl Gen<'_, '_> {
                 s.transform(&t);
                 match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
-                    None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, analytic_skin: None, ..q.clone() }),
+                    None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
                 }
             }
         }

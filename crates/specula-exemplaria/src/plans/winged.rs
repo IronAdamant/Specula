@@ -22,7 +22,7 @@ use specula_core::{dmath, Json};
 use crate::draw::{pow, round, Specimen};
 use crate::error::Error;
 use crate::plan::{MotionDef, NumberDef, OptionDef, Plan, RoleDef, SizeDef, TraitDef, Unit};
-use crate::write::{m, ratio, BodyPlanBuilder, BranchBuilder, Writing};
+use crate::write::{m, ratio, BodyPlanBuilder, BranchBuilder, SectionContour, Writing};
 
 pub struct Winged;
 
@@ -141,7 +141,8 @@ fn build_leg_branch(
         .station(ankle, 1.04 * r_me, 1.04 * r_me, Some(lower_role), &[(b_lo, 0.45), (b_me, 0.55)])
         .station(lerp3(ankle, paw, 0.55), 0.92 * r_me, 0.92 * r_me, Some(lower_role), &[(b_me, 1.0)])
         .station(paw, 1.18 * r_ft, 0.90 * r_ft, Some(lower_role), &[(b_ft, 1.0)])
-        .digits(foot_l, toe_rad, 0.24, [0.0, 0.0, 1.0], Some(claw_role), &[(b_ft, 1.0)]);
+        .station([paw[0], paw[1], paw[2] + 0.58 * foot_l], 1.12 * r_ft, 0.82 * r_ft, Some(lower_role), &[(b_ft, 1.0)])
+        .digits(0.55 * foot_l, toe_rad, 0.24, [0.0, 0.0, 1.0], Some(claw_role), &[(b_ft, 1.0)]);
     leg
 }
 
@@ -376,7 +377,7 @@ impl Plan for Winged {
 
         // --- 6. Build BodyPlanBuilder (mirrored across X = 0, subdiv = 1) ---
         let mut b = BodyPlanBuilder::new(&spec.kind).subdiv(1);
-        let sole_factor = if six_limb { 0.673 } else { 0.59 };
+        let sole_factor = if six_limb { 0.929 } else if head_style == HeadStyle::Chiropteran { 0.855 } else { 0.895 };
         let winged_ground_y = round((foot_y - sole_factor * foot_rad).max(0.0005), Unit::Metre);
         b.ground_y(winged_ground_y);
 
@@ -388,9 +389,25 @@ impl Plan for Winged {
         b.bone("neck_0", Some("chest"), neck_0_h, neck_1_h, false, "body");
         b.bone("neck_1", Some("neck_0"), neck_1_h, head_h, false, "body");
         b.bone("head", Some("neck_1"), head_h, [0.0, snout_tip[1], snout_tip[2] + beak_l], false, "head");
-        if head_style != HeadStyle::Raptor {
-            let jaw_h = [0.0, head_mid[1] - 0.08 * head_l, head_mid[2] - 0.05 * head_l];
-            let jaw_t = [0.0, snout_tip[1] - 0.05 * head_l, snout_tip[2]];
+        let head_r_bone = if head_style == HeadStyle::Raptor {
+            (0.29 * head_l).max(0.008)
+        } else {
+            (0.36 * head_l).max(0.008)
+        };
+        if head_style == HeadStyle::Raptor {
+            let jaw_h = [0.0, snout_tip[1] - 0.24 * head_r_bone, snout_tip[2] - 0.14 * head_l];
+            let jaw_t = [0.0, snout_tip[1] - 0.08 * beak_l - 0.135 * head_r_bone, snout_tip[2] + 0.72 * beak_l];
+            b.bone("jaw", Some("head"), jaw_h, jaw_t, false, "head");
+        } else if head_style == HeadStyle::Chiropteran {
+            let jh_b = lerp3(head_mid, snout_tip, 0.22);
+            let jt_b = lerp3(head_mid, snout_tip, 0.78);
+            let jaw_h = [0.0, jh_b[1] - 0.42 * head_r_bone, jh_b[2]];
+            let jaw_t = [0.0, jt_b[1] - 0.30 * head_r_bone, jt_b[2]];
+            b.bone("jaw", Some("head"), jaw_h, jaw_t, false, "head");
+        } else {
+            let jt_b = lerp3(head_mid, snout_tip, 0.78);
+            let jaw_h = [0.0, head_mid[1] - 0.48 * head_r_bone, head_mid[2] - 0.04 * head_l];
+            let jaw_t = [0.0, jt_b[1] - 0.35 * head_r_bone, jt_b[2]];
             b.bone("jaw", Some("head"), jaw_h, jaw_t, false, "head");
         }
         b.bone("tail_0", Some("pelvis"), rump, t1, false, "tail");
@@ -449,7 +466,28 @@ impl Plan for Winged {
                 _ => vec![("chest", 0.70), ("neck_0", 0.30)],
             };
             let top_role = if griffin_split && r >= 6 { "underside" } else { "coat" };
-            b.trunk(c, rx, ry_u, ry_d, sq, top_role, "underside", &weights, "body");
+            let mut contour = SectionContour::default();
+            match r {
+                1..=2 => {
+                    contour.haunch_swell = if griffin_split { 0.24 } else if head_style == HeadStyle::Draconic { 0.16 } else { 0.10 };
+                    if head_style == HeadStyle::Draconic {
+                        contour.dorsal_crest = 0.16;
+                    }
+                }
+                4 => {
+                    contour.flank_tuck = if head_style == HeadStyle::Chiropteran { 0.08 } else { 0.22 };
+                    if head_style == HeadStyle::Draconic {
+                        contour.dorsal_crest = 0.18;
+                    }
+                }
+                5..=7 => {
+                    contour.ventral_keel = if griffin_split { 0.24 } else if head_style == HeadStyle::Draconic { 0.22 } else { 0.18 };
+                    contour.shoulder_flare = if head_style == HeadStyle::Chiropteran { 0.12 } else { 0.18 };
+                    contour.dorsal_crest = if head_style == HeadStyle::Draconic { 0.20 } else if griffin_split { 0.10 } else { 0.06 };
+                }
+                _ => {}
+            }
+            b.trunk_contoured(c, rx, ry_u, ry_d, sq, top_role, "underside", &weights, "body", contour);
         }
 
         // Neck rows 9..=11.
@@ -509,14 +547,14 @@ impl Plan for Winged {
             b.mouth("jaw", 15, 17, 5, 0.26, "claw");
         }
 
-        // --- 8. Raptor hooked beak (`Attach::End { front: true }`, griffin) ---
+        // --- 8. Raptor hooked beak folded into trunk rows 18..=20 with separated jaw/beak & oral cavity ---
         if head_style == HeadStyle::Raptor {
-            let br = (0.44 * head_r).max(0.005);
-            let mut beak = BranchBuilder::end("beak", true, "head", "claw");
-            beak.station([0.0, snout_tip[1] + 0.02 * beak_l, snout_tip[2] + 0.36 * beak_l], 0.68 * br, 0.98 * br, None, &[("head", 1.0)])
-                .station([0.0, snout_tip[1] - 0.10 * beak_l, snout_tip[2] + 0.72 * beak_l], 0.44 * br, 0.68 * br, None, &[("head", 1.0)])
-                .station([0.0, snout_tip[1] - 0.38 * beak_l, snout_tip[2] + 0.98 * beak_l], 0.12 * br, 0.18 * br, None, &[("head", 1.0)]);
-            b.branch(beak);
+            let br = (0.44 * head_r).max(0.006);
+            let min_r = (0.003 * (body_l / 0.80).clamp(0.5, 4.0)).max(0.0025);
+            b.trunk([0.0, snout_tip[1] + 0.02 * beak_l, snout_tip[2] + 0.36 * beak_l], (0.70 * br).max(min_r), (0.98 * br).max(min_r), (0.72 * br).max(min_r), 2.15, "claw", "claw", &[("head", 1.0)], "snout");
+            b.trunk([0.0, snout_tip[1] - 0.08 * beak_l, snout_tip[2] + 0.72 * beak_l], (0.46 * br).max(min_r), (0.68 * br).max(min_r), (0.46 * br).max(min_r), 2.10, "claw", "claw", &[("head", 1.0)], "snout");
+            b.trunk([0.0, snout_tip[1] - 0.28 * beak_l, snout_tip[2] + 0.96 * beak_l], (0.20 * br).max(min_r), (0.26 * br).max(min_r), (0.18 * br).max(min_r), 2.00, "claw", "claw", &[("head", 1.0)], "snout");
+            b.mouth("jaw", 17, 20, 4, 0.22, "claw");
         }
 
         // --- 9. Tail / uropatagium (`Attach::End { front: false }`) ---
@@ -575,9 +613,9 @@ impl Plan for Winged {
                 let thick = (0.11 * mean_chord).max(0.004);
                 let w_hand_mid = lerp3(w_wr, w_ti, 0.40);
                 let w_hand_out = lerp3(w_wr, w_ti, 0.76);
-                wing.station(lerp3(w_sh, w_el, 0.55), 0.52 * c_arm, thick, Some("coat"), &[("chest", 0.25), ("wing_upper_l", 0.75)])
-                    .station(w_el, c_arm, 0.78 * thick, Some("coat"), &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
-                    .station(w_wr, c_wrist, 0.56 * thick, Some("underside"), &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
+                wing.station_shaped(lerp3(w_sh, w_el, 0.55), 0.52 * c_arm, thick, Some(0.40 * c_arm), Some(0.66 * c_arm), [0.0, 0.0], Some("coat"), &[("chest", 0.25), ("wing_upper_l", 0.75)])
+                    .station_shaped(w_el, c_arm, 0.78 * thick, Some(0.55 * c_arm), Some(1.22 * c_arm), [0.0, 0.0], Some("coat"), &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
+                    .station_shaped(w_wr, c_wrist, 0.56 * thick, Some(0.50 * c_wrist), Some(1.18 * c_wrist), [0.0, 0.0], Some("underside"), &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
                     .station(w_hand_mid, c_d4, 0.34 * thick, Some("underside"), &[("wing_tip_l", 1.0)])
                     .station(w_hand_out, c_d3, 0.22 * thick, Some("underside"), &[("wing_tip_l", 1.0)])
                     .station(w_ti, 0.08 * mean_chord, 0.14 * thick, Some("coat"), &[("wing_tip_l", 1.0)]);
@@ -585,9 +623,9 @@ impl Plan for Winged {
             WingStyle::Feathered => {
                 let thick = (0.14 * mean_chord).max(0.005);
                 let w_mid_tip = lerp3(w_wr, w_ti, 0.52);
-                wing.station(lerp3(w_sh, w_el, 0.55), 0.62 * mean_chord, thick, Some("coat"), &[("chest", 0.25), ("wing_upper_l", 0.75)])
-                    .station(w_el, 0.70 * mean_chord, 0.78 * thick, Some("coat"), &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
-                    .station(w_wr, 0.62 * mean_chord, 0.56 * thick, Some("underside"), &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
+                wing.station_shaped(lerp3(w_sh, w_el, 0.55), 0.62 * mean_chord, thick, Some(0.46 * mean_chord), Some(0.78 * mean_chord), [0.0, 0.0], Some("coat"), &[("chest", 0.25), ("wing_upper_l", 0.75)])
+                    .station_shaped(w_el, 0.70 * mean_chord, 0.78 * thick, Some(0.52 * mean_chord), Some(0.88 * mean_chord), [0.0, 0.0], Some("coat"), &[("wing_upper_l", 0.45), ("wing_lower_l", 0.55)])
+                    .station_shaped(w_wr, 0.62 * mean_chord, 0.56 * thick, Some(0.46 * mean_chord), Some(0.76 * mean_chord), [0.0, 0.0], Some("underside"), &[("wing_lower_l", 0.45), ("wing_tip_l", 0.55)])
                     .station(w_mid_tip, 0.50 * mean_chord, 0.36 * thick, Some("underside"), &[("wing_tip_l", 1.0)])
                     .station(w_ti, 0.24 * mean_chord, 0.20 * thick, Some("underside"), &[("wing_tip_l", 1.0)]);
             }
