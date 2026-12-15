@@ -1,0 +1,128 @@
+// Shared by the 2D stages (sprites, tile chunks, vector shapes, sprite shadows).
+use frame::*;
+
+// One 2D item; must match `ItemRecord` in src/sprite.rs (std430, 112 bytes).
+struct Item {
+    tint: vec4, // linear RGB, straight alpha
+    v1: vec4,
+    v2: vec4,
+    v3: vec4,
+    v4: vec4,
+    v5: vec4,
+    info: uvec4,
+}
+
+#[buffer(readonly, align = 16)]
+struct Items {
+    items: [Item],
+}
+
+const KIND_SPRITE: u32 = 0u;
+const KIND_TILES: u32 = 1u;
+const KIND_SHAPE: u32 = 2u;
+const KIND_GLYPH: u32 = 3u;
+
+const FLAG_BILLBOARD_MASK: u32 = 3u; // 0 none, 1 spherical, 2 cylindrical
+const FLAG_FLIP_X: u32 = 4u;
+const FLAG_FLIP_Y: u32 = 8u;
+const FLAG_NEAREST: u32 = 16u;
+const FLAG_SNAP: u32 = 32u;
+const FLAG_LIT: u32 = 64u;
+const FLAG_CUTOUT: u32 = 128u;
+
+#[cfg(IDS)]
+use ids_core::*;
+
+#[cfg(IDS)]
+#[buffer(readonly, align = 8)]
+struct IdParams {
+    ids: Ids,
+    stats: Stats,
+    seen: Seen,
+    width: u32,
+    epoch: u32,
+    height: u32,
+    seq_at: u32,
+    cover: u32,
+    pad: u32,
+}
+
+// Must match `SpritePush` in src/sprite.rs.
+#[push]
+struct Push {
+    frame: Frame,
+    items: Items,
+    pass: u32, // shadow cascade (sprite shadows)
+    mode: u32, // bit 0: orthographic view
+    #[cfg(IDS)]
+    idp: IdParams, // (padding otherwise)
+    cam_pos: vec4,
+    cam_right: vec4,
+    cam_up: vec4,
+    cam_forward: vec4,
+}
+
+fn ortho_view() -> bool {
+    return (pc.mode & 1u) != 0u;
+}
+
+struct Corner {
+    world: vec3,
+    uv: vec2,
+    snap_anchor: vec3,
+    normal: vec3,
+}
+
+// Corner `q` (0..1 each way, (0, 0) = bottom left of a sprite, top left of a tile chunk).
+fn item_corner(it: Item, q: vec2) -> Corner {
+    if it.info.w == KIND_TILES {
+        let ax: vec3 = it.v4.xyz;
+        let ay: vec3 = it.v5.xyz;
+        let cell: vec2 = it.v3.xy + q * it.v3.zw;
+        let world: vec3 = it.v1.xyz + ax * (cell.x * it.v2.x) + ay * (cell.y * it.v2.y);
+        let snap_anchor: vec3 = it.v1.xyz + ax * (it.v3.x * it.v2.x) + ay * (it.v3.y * it.v2.y);
+        let uv: vec2 = cell;
+        let normal: vec3 = cross(ay, ax);
+        return Corner { world, uv, snap_anchor, normal };
+    }
+    let flags: u32 = it.info.y;
+    let billboard: u32 = flags & FLAG_BILLBOARD_MASK;
+    let pos: vec3 = it.v1.xyz;
+    let mut right: vec3 = it.v4.xyz;
+    let mut up: vec3 = it.v5.xyz;
+    if billboard == 1u {
+        right = pc.cam_right.xyz;
+        up = pc.cam_up.xyz;
+    } else if billboard == 2u {
+        let to_cam: vec3 = if ortho_view() { -pc.cam_forward.xyz } else { pc.cam_pos.xyz - pos };
+        let r: vec3 = cross(up, to_cam);
+        right = if dot(r, r) > 1e-12 { normalize(r) } else { pc.cam_right.xyz };
+    }
+    let size: vec2 = it.v2.xy;
+    let pivot: vec2 = it.v2.zw;
+    let s: f32 = sin(it.v1.w);
+    let k: f32 = cos(it.v1.w);
+    let mut o: vec2 = (q - pivot) * size;
+    o = vec2(k * o.x - s * o.y, s * o.x + k * o.y);
+    let mut o0: vec2 = -pivot * size;
+    o0 = vec2(k * o0.x - s * o0.y, s * o0.x + k * o0.y);
+    let world: vec3 = pos + right * o.x + up * o.y;
+    let snap_anchor: vec3 = pos + right * o0.x + up * o0.y;
+    let u: f32 = if (flags & FLAG_FLIP_X) != 0u { 1.0 - q.x } else { q.x };
+    let v: f32 = if (flags & FLAG_FLIP_Y) != 0u { 1.0 - q.y } else { q.y };
+    let uv: vec2 = vec2(mix(it.v3.x, it.v3.z, u), mix(it.v3.w, it.v3.y, v));
+    let normal: vec3 = cross(right, up);
+    return Corner { world, uv, snap_anchor, normal };
+}
+
+// Moves a clip position so that `anchor` lands on a whole pixel (orthographic views only).
+fn snap_to_pixels(clip_in: vec4, anchor: vec3) -> vec4 {
+    let mut clip: vec4 = clip_in;
+    let a: vec4 = pc.frame.view_proj * vec4(anchor, 1.0);
+    let px: vec2 = (a.xy / a.w * 0.5 + 0.5) * pc.frame.viewport.xy;
+    let d: vec2 = round(px) - px;
+    clip.xy += d * 2.0 / pc.frame.viewport.xy * clip.w;
+    return clip;
+}
+
+const QUAD: [vec2; 4] = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)];

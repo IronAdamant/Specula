@@ -1,0 +1,184 @@
+// FXAA 3.11 (Timothy Lottes), the PC "quality" algorithm (preset 25: an 8-step edge search).
+use post::*;
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const LUMA_ALPHA: bool = (FEATURES & 1u) != 0u;
+
+const EDGE_THRESHOLD: f32 = 0.125;
+const EDGE_THRESHOLD_MIN: f32 = 0.0312;
+const SUBPIX: f32 = 0.75;
+
+fn rgba_at(uv: vec2) -> vec4 {
+    return sample_lod(textures[pc.src], uv, 0.0);
+}
+
+fn rgb_at(uv: vec2) -> vec3 {
+    return rgba_at(uv).rgb;
+}
+
+fn luma(c: vec3) -> f32 {
+    return sqrt(dot(c, vec3(0.299, 0.587, 0.114)));
+}
+
+fn luma_of(t: vec4) -> f32 {
+    return if LUMA_ALPHA { t.a } else { luma(t.rgb) };
+}
+
+fn luma_at(uv: vec2) -> f32 {
+    return luma_of(rgba_at(uv));
+}
+
+fn luma_off(uv: vec2, o: vec2) -> f32 {
+    return luma_at(uv + o * pc.texel);
+}
+
+#[stage(fragment)]
+fn main() {
+    let uv: vec2 = v_uv;
+    let rcp: vec2 = pc.texel;
+    let rgba_m: vec4 = rgba_at(uv);
+    let rgb_m: vec3 = rgba_m.rgb;
+    let luma_m: f32 = luma_of(rgba_m);
+    let mut luma_s: f32;
+    let mut luma_e: f32;
+    let mut luma_n: f32;
+    let mut luma_w: f32;
+    let mut luma_nw: f32;
+    let mut luma_se: f32;
+    if LUMA_ALPHA {
+        let g: vec2 = uv + 0.25 * rcp;
+        let a: vec4 = gather(textures[pc.src], g, 3);
+        let b: vec4 = gather_offset(textures[pc.src], g, ivec2(-1, -1), 3);
+        luma_s = a.x;
+        luma_se = a.y;
+        luma_e = a.z;
+        luma_w = b.x;
+        luma_n = b.z;
+        luma_nw = b.w;
+    } else {
+        luma_s = luma_off(uv, vec2(0.0, 1.0));
+        luma_e = luma_off(uv, vec2(1.0, 0.0));
+        luma_n = luma_off(uv, vec2(0.0, -1.0));
+        luma_w = luma_off(uv, vec2(-1.0, 0.0));
+    }
+    let range_max: f32 = max(max(max(luma_n, luma_w), max(luma_e, luma_s)), luma_m);
+    let range_min: f32 = min(min(min(luma_n, luma_w), min(luma_e, luma_s)), luma_m);
+    let range: f32 = range_max - range_min;
+    if range < max(EDGE_THRESHOLD_MIN, range_max * EDGE_THRESHOLD) {
+        out_color = vec4(rgb_m, 1.0);
+        return;
+    }
+    if !LUMA_ALPHA {
+        luma_nw = luma_off(uv, vec2(-1.0, -1.0));
+        luma_se = luma_off(uv, vec2(1.0, 1.0));
+    }
+    let luma_ne: f32 = luma_off(uv, vec2(1.0, -1.0));
+    let luma_sw: f32 = luma_off(uv, vec2(-1.0, 1.0));
+
+    let luma_ns: f32 = luma_n + luma_s;
+    let luma_we: f32 = luma_w + luma_e;
+    let subpix_nswe: f32 = luma_ns + luma_we;
+    let edge_horz1: f32 = -2.0 * luma_m + luma_ns;
+    let edge_vert1: f32 = -2.0 * luma_m + luma_we;
+    let luma_nese: f32 = luma_ne + luma_se;
+    let luma_nwne: f32 = luma_nw + luma_ne;
+    let edge_horz2: f32 = -2.0 * luma_e + luma_nese;
+    let edge_vert2: f32 = -2.0 * luma_n + luma_nwne;
+    let luma_nwsw: f32 = luma_nw + luma_sw;
+    let luma_swse: f32 = luma_sw + luma_se;
+    let edge_horz4: f32 = abs(edge_horz1) * 2.0 + abs(edge_horz2);
+    let edge_vert4: f32 = abs(edge_vert1) * 2.0 + abs(edge_vert2);
+    let edge_horz3: f32 = -2.0 * luma_w + luma_nwsw;
+    let edge_vert3: f32 = -2.0 * luma_s + luma_swse;
+    let edge_horz: f32 = abs(edge_horz3) + edge_horz4;
+    let edge_vert: f32 = abs(edge_vert3) + edge_vert4;
+    let subpix_nwswnese: f32 = luma_nwsw + luma_nese;
+    let horz_span: bool = edge_horz >= edge_vert;
+    let mut length_sign: f32 = if horz_span { rcp.y } else { rcp.x };
+    if !horz_span {
+        luma_n = luma_w;
+        luma_s = luma_e;
+    }
+    let subpix_a: f32 = subpix_nswe * 2.0 + subpix_nwswnese;
+    let subpix_b: f32 = subpix_a * (1.0 / 12.0) - luma_m;
+    let gradient_n: f32 = luma_n - luma_m;
+    let gradient_s: f32 = luma_s - luma_m;
+    let mut luma_nn: f32 = luma_n + luma_m;
+    let luma_ss: f32 = luma_s + luma_m;
+    let pair_n: bool = abs(gradient_n) >= abs(gradient_s);
+    let gradient: f32 = max(abs(gradient_n), abs(gradient_s));
+    if pair_n {
+        length_sign = -length_sign;
+    }
+    let subpix_c: f32 = clamp(abs(subpix_b) / range, 0.0, 1.0);
+
+    let mut pos_b: vec2 = uv;
+    let off_np: vec2 = if horz_span { vec2(rcp.x, 0.0) } else { vec2(0.0, rcp.y) };
+    if horz_span {
+        pos_b.y += length_sign * 0.5;
+    } else {
+        pos_b.x += length_sign * 0.5;
+    }
+    let mut pos_n: vec2 = pos_b - off_np;
+    let mut pos_p: vec2 = pos_b + off_np;
+    let subpix_d: f32 = -2.0 * subpix_c + 3.0;
+    let subpix_e: f32 = subpix_c * subpix_c;
+    if !pair_n {
+        luma_nn = luma_ss;
+    }
+    let gradient_scaled: f32 = gradient * 0.25;
+    let luma_mm: f32 = luma_m - luma_nn * 0.5;
+    let subpix_f: f32 = subpix_d * subpix_e;
+    let luma_m_lt_zero: bool = luma_mm < 0.0;
+    let mut luma_end_n: f32 = luma_at(pos_n) - luma_nn * 0.5;
+    let mut luma_end_p: f32 = luma_at(pos_p) - luma_nn * 0.5;
+    let mut done_n: bool = abs(luma_end_n) >= gradient_scaled;
+    let mut done_p: bool = abs(luma_end_p) >= gradient_scaled;
+    if !done_n {
+        pos_n -= off_np * 1.5;
+    }
+    if !done_p {
+        pos_p += off_np * 1.5;
+    }
+    const STEPS: [f32; 6] = [2.0, 2.0, 2.0, 2.0, 4.0, 8.0];
+    for i in 0..6 {
+        if done_n && done_p {
+            break;
+        }
+        if !done_n {
+            luma_end_n = luma_at(pos_n) - luma_nn * 0.5;
+        }
+        if !done_p {
+            luma_end_p = luma_at(pos_p) - luma_nn * 0.5;
+        }
+        done_n = done_n || abs(luma_end_n) >= gradient_scaled;
+        done_p = done_p || abs(luma_end_p) >= gradient_scaled;
+        if !done_n {
+            pos_n -= off_np * STEPS[i];
+        }
+        if !done_p {
+            pos_p += off_np * STEPS[i];
+        }
+    }
+    let dst_n: f32 = if horz_span { uv.x - pos_n.x } else { uv.y - pos_n.y };
+    let dst_p: f32 = if horz_span { pos_p.x - uv.x } else { pos_p.y - uv.y };
+    let good_span_n: bool = (luma_end_n < 0.0) != luma_m_lt_zero;
+    let good_span_p: bool = (luma_end_p < 0.0) != luma_m_lt_zero;
+    let span_length: f32 = dst_p + dst_n;
+    let direction_n: bool = dst_n < dst_p;
+    let dst: f32 = min(dst_n, dst_p);
+    let good_span: bool = if direction_n { good_span_n } else { good_span_p };
+    let subpix_g: f32 = subpix_f * subpix_f;
+    let pixel_offset: f32 = -dst / span_length + 0.5;
+    let subpix_h: f32 = subpix_g * SUBPIX;
+    let pixel_offset_good: f32 = if good_span { pixel_offset } else { 0.0 };
+    let pixel_offset_subpix: f32 = max(pixel_offset_good, subpix_h);
+    let mut p: vec2 = uv;
+    if horz_span {
+        p.y += pixel_offset_subpix * length_sign;
+    } else {
+        p.x += pixel_offset_subpix * length_sign;
+    }
+    out_color = vec4(rgb_at(p), 1.0);
+}

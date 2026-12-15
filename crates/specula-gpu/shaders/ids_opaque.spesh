@@ -1,0 +1,32 @@
+// Specula ID buffer, opaque draws: the draw's id into the R32_UINT target.
+feature IDS_FRAG;
+use ids::*;
+
+#[in(0)]
+#[flat]
+v_ids: uvec2;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+v_normal: vec3;
+#[cfg(TEXTURED)]
+#[in(3)]
+v_uv: vec2;
+
+#[out(0)]
+out_id: u32;
+
+#[stage(fragment)]
+fn main() {
+    #[cfg(TEXTURED)]
+    {
+        let fc: vec4 = frag_coord();
+        if (pc.faces & FACES_FOLIAGE) != 0u && foliage_faded(pc.frame, pc.draws.items[v_ids.y].ext.w, v_world, fc.xy) {
+            discard;
+        }
+        if cut_out(v_ids.y, v_uv, v_normal, v_world) {
+            discard;
+        }
+    }
+    out_id = v_ids.x;
+}

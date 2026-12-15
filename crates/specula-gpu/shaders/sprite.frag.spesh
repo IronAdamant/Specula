@@ -1,0 +1,171 @@
+// Sprites and tile chunks, fragment stage.
+use sprite::*;
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const SHADOWS: bool = (FEATURES & 1u) != 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+const SSAO: bool = (FEATURES & 32u) != 0u;
+const CUTOUT: bool = (FEATURES & 128u) != 0u;
+const GLYPH: bool = (FEATURES & 2048u) != 0u;
+
+#[binding(0, 0)]
+uniform shadow_map: sampler2d_array_shadow;
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_uv: vec2;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+#[flat]
+v_tint: vec4;
+#[in(3)]
+#[flat]
+v_info: uvec4;
+#[in(4)]
+#[flat]
+v_rect: vec4;
+#[in(5)]
+#[flat]
+v_params: vec4;
+#[in(6)]
+#[flat]
+v_tile: vec4;
+#[in(7)]
+#[flat]
+v_normal: vec3;
+#[in(9)]
+#[flat]
+v_glyph: uvec4;
+
+#[out(0)]
+out_color: vec4;
+
+use glyph::*;
+
+fn pcg(v: u32) -> u32 {
+    let state: u32 = v * 747796405u + 2891336453u;
+    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn hash_u(a: u32, b: u32) -> f32 {
+    return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
+}
+
+fn aces(x: vec3) -> vec3 {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+fn display(c_in: vec3) -> vec3 {
+    let mut c: vec3 = c_in * pc.frame.ambient.w;
+    if HDR {
+        return clamp(c, vec3(0.0), vec3(60000.0));
+    }
+    if pc.frame.sky.w > 0.5 {
+        c = aces(c);
+        let fc: vec4 = frag_coord();
+        let n: f32 = hash_u(u32(fc.x), u32(fc.y)) - 0.5;
+        c += n * 2.2 * pow(max(c, vec3(1e-4)), vec3(0.545)) / 255.0;
+    }
+    return max(c, vec3(0.0));
+}
+
+const POISSON: [vec2; 12] = [
+    vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
+    vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
+    vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598),
+];
+
+fn sun_shadow(p: vec3, n: vec3) -> f32 {
+    let depth: f32 = dot(pc.frame.shadow_axis.xyz, p) + pc.frame.shadow_axis.w;
+    let fade: f32 = smoothstep(pc.frame.shadow_fade.x, pc.frame.shadow_fade.y, depth);
+    if fade >= 1.0 {
+        return 1.0;
+    }
+    let size: f32 = f32(texture_size(shadow_map, 0).x);
+    let count: i32 = i32(pc.frame.shadow_params.x);
+    for k in 0..count {
+        let texel: f32 = pc.frame.shadow_texel[k];
+        let radius: f32 = max(pc.frame.shadow_params.y * pc.frame.shadow_texel.x / texel, 1.0);
+        let s: vec4 = pc.frame.shadow_mats[k] * vec4(p + n * (texel * pc.frame.shadow_params.z), 1.0);
+        let uv: vec2 = s.xy * 0.5 + 0.5;
+        let margin: f32 = (radius + 1.5) / size;
+        if all(greater_than(uv, vec2(margin))) && all(less_than(uv, vec2(1.0 - margin))) && s.z <= 1.0 {
+            let mut lit: f32 = 0.0;
+            for i in 0..12 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            return mix(lit / 12.0, 1.0, fade);
+        }
+    }
+    return 1.0;
+}
+
+fn card_light(p: vec3) -> vec3 {
+    let mut n: vec3 = normalize(v_normal);
+    let v: vec3 = if ortho_view() { -pc.cam_forward.xyz } else { normalize(pc.cam_pos.xyz - p) };
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    let mut diffuse: vec3 = pc.frame.ambient.rgb;
+    let mut ndl: f32 = max(dot(n, pc.frame.sun_dir.xyz), 0.0);
+    if SHADOWS && ndl > 0.0 {
+        ndl *= sun_shadow(p, n);
+    }
+    diffuse += pc.frame.sun_color.rgb * ndl;
+    let count: i32 = i32(pc.frame.viewport.z);
+    for i in 0..count {
+        let to_light: vec3 = pc.frame.lights[i].pos_range.xyz - p;
+        let d2: f32 = dot(to_light, to_light);
+        let d: f32 = sqrt(d2);
+        let x: f32 = d / pc.frame.lights[i].pos_range.w;
+        let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+        let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
+        diffuse += radiance * max(dot(n, to_light / max(d, 1e-5)), 0.0);
+    }
+    return diffuse;
+}
+
+use sprite_texel::*;
+
+#[stage(fragment)]
+fn main() {
+    let mut texel: vec4 = vec4(0.0);
+    if GLYPH {
+        let ppe: vec2 = glyph_pixels_per_em(v_uv);
+        texel = vec4(1.0, 1.0, 1.0, glyph_coverage(v_glyph.xy, v_glyph.z, v_info.x, v_glyph.w, v_rect, v_uv, ppe));
+    } else {
+        texel = if v_info.w == KIND_TILES { tile_texel() } else { sprite_texel() };
+    }
+    let albedo: vec3 = texel.rgb * v_tint.rgb;
+    let mut a: f32 = clamp(texel.a * v_tint.a, 0.0, 1.0);
+    if CUTOUT {
+        if a < v_params.x {
+            discard;
+        }
+        a = 1.0;
+    } else if a <= 0.0 {
+        discard;
+    }
+    let lit: bool = (v_info.y & FLAG_LIT) != 0u;
+    let mut c: vec3 = if lit { albedo * card_light(v_world) } else { albedo };
+    let mut ambient: vec3 = if SSAO && lit { albedo * pc.frame.ambient.rgb } else { vec3(0.0) };
+    if FOG {
+        let d: vec3 = v_world - pc.frame.camera_time.xyz;
+        let dist: f32 = length(d);
+        let dir: vec3 = d / max(dist, 1e-6);
+        let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+        c = c * t + fog_radiance(pc.frame, dir) * (1.0 - t);
+        ambient *= t;
+    }
+    if SSAO && HDR && CUTOUT {
+        const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+        out_color = vec4(display(c), clamp(dot(ambient, LUMA) * pc.frame.ambient.w, 0.0, 60000.0));
+        return;
+    }
+    out_color = vec4(display(c) * a, a);
+}

@@ -1,0 +1,82 @@
+// Specula mesh pipeline, vertex stage (shared by every material).
+
+#[in(0)]
+in_position: vec3;
+#[in(1)]
+in_normal: vec3;
+#[in(2)]
+in_color: vec4; // sRGB-encoded RGBA (unorm8)
+#[cfg(SKINNED)]
+#[in(3)]
+in_joints: uvec4;
+#[cfg(SKINNED)]
+#[in(4)]
+in_weights: vec4;
+#[cfg(TEXTURED)]
+#[in(5)]
+in_uv: vec2;
+#[cfg(TEXTURED)]
+#[in(6)]
+in_tangent: vec4;
+
+use frame::*;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    bones: Bones,
+}
+
+#[out(0)]
+v_world: vec3;
+#[out(1)]
+v_normal: vec3;
+#[out(2)]
+v_local: vec3;
+#[out(3)]
+#[flat]
+v_draw: u32;
+#[out(4)]
+v_tint: vec4;
+#[cfg(TEXTURED)]
+#[out(5)]
+v_uv: vec2;
+#[cfg(TEXTURED)]
+#[out(6)]
+v_tangent: vec4;
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let mut model: mat4 = pc.draws.items[inst].model;
+    #[cfg(SKINNED)]
+    {
+        model = model * skin_matrix(pc.bones, pc.draws.items[inst].ext.z, in_joints, in_weights);
+    }
+    let mut world: vec4 = model * vec4(in_position, 1.0);
+    #[cfg(not(SKINNED))]
+    {
+        if pc.material == 0u {
+            world.xyz += wind_offset(pc.frame, pc.draws.items[inst].ext.w, in_position, world.xyz, in_color.a, wind_scale(model));
+        }
+    }
+    set_position(pc.frame.view_proj * world);
+    let m: mat3 = mat3(model);
+    let cof: mat3 = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+    let det: f32 = dot(m[0], cof[0]);
+    v_normal = cof * in_normal / (if abs(det) > 1e-20 { det } else { 1.0 });
+    v_world = world.xyz;
+    v_local = in_position;
+    v_draw = inst;
+    let c: vec3 = in_color.rgb;
+    let lin: vec3 = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greater_than(c, vec3(0.04045)));
+    v_tint = vec4(mix(lin, vec3(1.0), greater_than_equal(c, vec3(1.0))), in_color.a);
+    #[cfg(TEXTURED)]
+    {
+        v_uv = in_uv;
+        v_tangent = vec4(m * in_tangent.xyz, if det < 0.0 { -in_tangent.w } else { in_tangent.w });
+    }
+}

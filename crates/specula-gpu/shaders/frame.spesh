@@ -1,0 +1,201 @@
+// Shared declarations: per-frame data, per-draw records and the global descriptor set.
+// Imported by the stage sources; not compiled on its own.
+
+#[cfg(GI_FIELDS)]
+#[buffer(readonly, align = 16)]
+struct GiData {
+    words: [uvec4],
+}
+
+#[cfg(GI_FIELDS)]
+#[buffer(readonly, align = 16)]
+struct GiDraws {
+    d: [uvec4],
+}
+
+// Per-frame data; must match `FrameData` in src/render.rs.
+struct PointLight {
+    pos_range: vec4, // xyz world position, w range (m)
+    color: vec4,     // linear RGB x intensity
+}
+
+#[buffer(readonly, align = 16)]
+struct Frame {
+    view_proj: mat4,
+    camera_time: vec4,   // xyz camera, w time (s)
+    sun_dir: vec4,       // xyz towards the sun
+    sun_color: vec4,     // linear RGB x intensity
+    ambient: vec4,       // linear RGB x intensity, w exposure
+    sky: vec4,           // linear clear colour, w tone mapping on
+    viewport: vec4,      // width, height, light count
+    lights: [PointLight; 16],
+    inv_view_proj: mat4,
+    shadow_mats: [mat4; 4], // world -> shadow clip per cascade
+    shadow_params: vec4,    // cascades, filter radius (texels of cascade 0), normal offset (texels)
+    shadow_texel: vec4,     // world size of a texel per cascade
+    shadow_axis: vec4,      // view depth = dot(xyz, p) + w
+    shadow_fade: vec4,      // view depths where shadows start / finish fading out
+    fog_color: vec4,        // linear RGB, w density (per m at the reference height)
+    fog_params: vec4,       // falloff (per m), reference height, start distance, sun scatter
+    sky_zenith: vec4,       // linear RGB x intensity, w cos(disc radius)
+    sky_horizon: vec4,      // linear RGB x intensity, w disc intensity
+    sky_ground: vec4,       // linear RGB x intensity, w glow strength
+    sky_params: vec4,       // horizon sharpness, y: the sky is drawn (1), z: the form view (0 the world), w: its scale
+    wind: vec4,             // xy: horizontal direction x strength (world x, z), z: frequency (Hz), w: gust
+    foliage: vec4,          // swaying draws fade out from x to y metres from the camera (y = 0: never)
+    #[cfg(GI_FIELDS)]
+    gi_params: vec4,        // GI volumes, visibility on, irradiance view, unused
+    #[cfg(GI_FIELDS)]
+    gi_data: GiData,        // the GI buffer (unused without GI)
+    #[cfg(GI_FIELDS)]
+    gi_draws: GiDraws,      // per-draw GI (gi_params.w = 1), else unused
+}
+
+// Fraction of light that crosses the height fog from `dist` metres along `dir` to the camera
+// (`to_infinity` for the sky: then the ray must climb out of the fog or it is fully fogged).
+fn fog_transmittance(f: Frame, dir: vec3, dist: f32, to_infinity: bool) -> f32 {
+    let start: f32 = f.fog_params.z;
+    if !to_infinity && dist <= start {
+        return 1.0;
+    }
+    let o: vec3 = f.camera_time.xyz + dir * start;
+    let density: f32 = f.fog_color.w;
+    let falloff: f32 = f.fog_params.x;
+    let k: f32 = density * exp(clamp(-falloff * (o.y - f.fog_params.y), -80.0, 80.0));
+    let mut optical: f32 = 0.0;
+    if to_infinity {
+        if falloff * dir.y <= 1e-5 {
+            return 0.0;
+        }
+        optical = k / (falloff * dir.y);
+    } else {
+        let len: f32 = dist - start;
+        let x: f32 = falloff * dir.y * len;
+        optical = if abs(x) > 1e-4 {
+            k * len * (1.0 - exp(clamp(-x, -80.0, 80.0))) / x
+        } else {
+            k * len
+        };
+    }
+    return exp(-optical);
+}
+
+// The fog's colour seen along `dir`: brighter towards the sun.
+fn fog_radiance(f: Frame, dir: vec3) -> vec3 {
+    let mut s: f32 = max(dot(dir, f.sun_dir.xyz), 0.0);
+    s *= s;
+    s *= s;
+    s *= s; // the 8th power, by multiplication
+    return f.fog_color.rgb + f.sun_color.rgb * (f.fog_params.w * s);
+}
+
+// Per-draw records; must match `DrawRecord` in src/render.rs.
+struct Draw {
+    model: mat4,  // object -> world
+    color: vec4,  // linear RGB, a opacity
+    color2: vec4, // linear RGB, a seed (textured Lit: emissive colour x strength, a normal scale)
+    params: vec4, // emissive, metallic, roughness, specular
+    ext: uvec4,   // texture slots + 1 (x: base | normal << 16, y: metal-rough | emissive << 16),
+                  // z: first bone matrix, w: flags (EXT_*) | alpha cutoff (unorm8) << 8
+}
+
+#[buffer(readonly, align = 16)]
+struct Draws {
+    items: [Draw],
+}
+
+// `Draw.ext.w` flags.
+const EXT_ALPHA_MASK: u32 = 1u;
+const EXT_EMISSIVE_COLOR: u32 = 2u;
+// A wind term (`wind_bits` in src/render.rs): amount (m, unorm8) << 16, full-weight height
+// (1/32 m) << 24; EXT_WIND_PAINTED: the vertex colour's alpha is the weight instead.
+const EXT_WIND: u32 = 4u;
+const EXT_WIND_PAINTED: u32 = 8u;
+
+// Skinning matrices of the frame's skinned draws, palettes one after another.
+#[buffer(readonly, align = 16)]
+struct Bones {
+    m: [mat4],
+}
+
+// Skinning matrix of a vertex: its (up to) four bones' matrices by weight.
+fn skin_matrix(bones: Bones, first: u32, joints: uvec4, weights: vec4) -> mat4 {
+    return bones.m[first + joints.x] * weights.x + bones.m[first + joints.y] * weights.y +
+           bones.m[first + joints.z] * weights.z + bones.m[first + joints.w] * weights.w;
+}
+
+// The scale a draw sways in: its model's smaller horizontal scale.
+fn wind_scale(m: mat4) -> vec2 {
+    return vec2(min(length(m[0].xyz), length(m[2].xyz)), length(m[1].xyz));
+}
+
+// The world offset the wind sways a vertex by.
+fn wind_offset(f: Frame, flags: u32, local: vec3, world: vec3, paint: f32, scales: vec2) -> vec3 {
+    let scale: f32 = scales.x;
+    if (flags & EXT_WIND) == 0u {
+        return vec3(0.0);
+    }
+    let strength: f32 = length(f.wind.xy);
+    if strength < 1e-5 {
+        return vec3(0.0);
+    }
+    let dir: vec2 = f.wind.xy / strength;
+    let amount: f32 = f32((flags >> 16u) & 255u) / 255.0;
+    let height: f32 = max(f32(flags >> 24u) / 32.0, 0.03);
+    let painted: bool = (flags & EXT_WIND_PAINTED) != 0u;
+    let mut k: f32 = if painted { clamp(paint, 0.0, 1.0) } else { clamp(local.y / height, 0.0, 1.0) };
+    k *= k; // bases stay planted, tips bend the most
+    let t: f32 = f.camera_time.w;
+    let along: f32 = dot(world.xz, dir);
+    let across: f32 = dot(world.xz, vec2(-dir.y, dir.x));
+    const TAU: f32 = 6.2831853;
+    let phase: f32 = TAU * fract(t * f.wind.z) - along * 0.45;
+    let wave: f32 = 0.6 * sin(phase) + 0.25 * sin(phase * 2.31 + across * 0.9 + 1.7);
+    let gust: f32 = 1.0 + 0.4 * f.wind.w * sin(TAU * fract(t * 0.07) - along * 0.06);
+    let sway: f32 = (0.35 + 0.5 * wave) * gust * strength * amount * k * scale;
+    let side: f32 = 0.12 * sin(phase * 1.63 + across * 1.3) * strength * amount * k * scale;
+    let mut o: vec2 = dir * sway + vec2(-dir.y, dir.x) * side;
+    let h: f32 = max(height * min(scale, scales.y), 0.03);
+    let len: f32 = length(o);
+    o *= if len > 0.8 * h { 0.8 * h / len } else { 1.0 };
+    let drop: f32 = if painted { 0.0 } else { 0.5 * dot(o, o) / h };
+    return vec3(o.x, -drop, o.y);
+}
+
+// How much of a foliage card's coverage is kept as it turns edge-on to the camera.
+fn foliage_edge(flags: u32, normal: vec3, world: vec3, camera: vec3) -> f32 {
+    if (flags & (EXT_WIND | EXT_ALPHA_MASK)) != (EXT_WIND | EXT_ALPHA_MASK) {
+        return 1.0;
+    }
+    let f: f32 = abs(dot(normalize(normal), normalize(camera - world)));
+    return smoothstep(0.08, 0.3, f);
+}
+
+// Whether a fragment of a swaying draw (foliage) is faded out at its distance.
+fn foliage_faded(f: Frame, flags: u32, world: vec3, frag: vec2) -> bool {
+    if (flags & EXT_WIND) == 0u || f.foliage.y <= 0.0 {
+        return false;
+    }
+    let t: f32 = clamp((distance(world, f.camera_time.xyz) - f.foliage.x) / max(f.foliage.y - f.foliage.x, 1e-3), 0.0, 1.0);
+    if t <= 0.0 {
+        return false;
+    }
+    const BAYER: [u32; 16] = [0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u];
+    let p: uvec2 = uvec2(frag) & 3u;
+    return t > (f32(BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+}
+
+// Whether a fragment of a swaying shadow caster is cut from the sun's shadow map near shadow_end.
+fn sway_shadow_faded(f: Frame, flags: u32, world: vec3, frag: vec2) -> bool {
+    if (flags & EXT_WIND) == 0u || f.foliage.w <= 0.0 {
+        return false;
+    }
+    let depth: f32 = dot(f.shadow_axis.xyz, world) + f.shadow_axis.w;
+    let t: f32 = clamp((depth - f.foliage.z) / max(f.foliage.w - f.foliage.z, 1e-3), 0.0, 1.0);
+    if t <= 0.0 {
+        return false;
+    }
+    const BAYER: [u32; 16] = [0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u];
+    let p: uvec2 = uvec2(frag) & 3u;
+    return t > (f32(BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+}

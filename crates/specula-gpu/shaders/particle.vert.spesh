@@ -1,0 +1,99 @@
+// Particles, vertex stage (src/effects.rs).
+feature GI_FIELDS;
+feature NO_DISPLAY;
+use particle::*;
+use effects_light::*;
+use gi::*;
+
+#[out(0)]
+v_uv: vec2;
+#[out(1)]
+v_world: vec3;
+#[out(2)]
+#[flat]
+v_color: vec4;
+#[out(3)]
+#[flat]
+v_slot: u32;
+#[out(4)]
+#[flat]
+v_params: vec2;
+#[out(5)]
+#[flat]
+v_beam: vec3;
+
+const QUAD: [vec2; 6] = [
+    vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5),
+    vec2(-0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5),
+];
+
+#[stage(vertex)]
+fn main() {
+    let r: ParticleRec = pc.particles.items[u32(instance_index())];
+    let m: MaterialRec = pc.materials.items[r.b.z & 0xffffu];
+    let frame: u32 = r.b.z >> 16u;
+    let pos: vec3 = r.a.xyz;
+    let size: f32 = r.a.w;
+    let color: vec4 = vec4(unpack_half2x16(r.b.x), unpack_half2x16(r.b.y));
+    let rot: f32 = bitcast_f32(r.b.w);
+    let q: vec2 = QUAD[vertex_index()];
+    let capsule: bool = r.c.w >= 3.5;
+    let flat_quad: bool = r.c.w >= 1.5 && !capsule;
+    let fwd: vec3 = if ortho_view() { pc.cam_forward.xyz } else { normalize(pos - pc.cam_pos.xyz) };
+    let s: vec3 = r.c.xyz - fwd * dot(r.c.xyz, fwd);
+    let sl: f32 = length(s);
+    let mut right: vec3 = vec3(0.0);
+    let mut up: vec3 = vec3(0.0);
+    let mut w: f32 = size;
+    if flat_quad {
+        let n: vec3 = r.c.xyz;
+        let helper: vec3 = if abs(n.y) < 0.99 { vec3(0.0, 1.0, 0.0) } else { vec3(1.0, 0.0, 0.0) };
+        let t: vec3 = normalize(cross(helper, n));
+        let b: vec3 = cross(n, t);
+        let c: f32 = cos(rot);
+        let sn: f32 = sin(rot);
+        right = t * c + b * sn;
+        up = b * c - t * sn;
+    } else if sl > 1e-4 {
+        right = s / sl;
+        up = normalize(cross(fwd, right));
+        w = size + sl;
+    } else {
+        let c: f32 = cos(rot);
+        let sn: f32 = sin(rot);
+        right = pc.cam_right.xyz * c + pc.cam_up.xyz * sn;
+        up = pc.cam_up.xyz * c - pc.cam_right.xyz * sn;
+    }
+    let world: vec3 = pos + right * (q.x * w) + up * (q.y * size);
+    set_position(pc.frame.view_proj * vec4(world, 1.0));
+    v_world = world;
+    let cols: u32 = max(m.info.y, 1u);
+    let rows: u32 = max(m.info.z, 1u);
+    let f: u32 = frame % (cols * rows);
+    let cell: vec2 = vec2(f32(f % cols), f32(f / cols));
+    v_uv = (cell + vec2(q.x + 0.5, 0.5 - q.y)) / vec2(f32(cols), f32(rows));
+    v_beam = vec3(-1.0, 0.0, 0.0);
+    if capsule && !flat_quad && sl > 1e-4 && size > 0.0 {
+        v_uv.x = q.x * w / size;
+        v_beam = vec3(0.5 * sl / size, cell.x / f32(cols), 1.0 / f32(cols));
+    }
+    let mut c: vec3 = color.rgb;
+    if (m.info.w & MAT_LIT) != 0u {
+        c *= gi_ambient(pos, vec3(0.0), vec3(0.0)) + pc.frame.sun_color.rgb * 0.55 + point_lights(pos, vec3(0.0));
+    }
+    let additive: f32 = clamp(
+        if capsule { r.c.w - 4.0 } else if flat_quad { r.c.w - 2.0 } else { r.c.w },
+        0.0,
+        1.0,
+    );
+    if FOG {
+        let d: vec3 = pos - pc.frame.camera_time.xyz;
+        let dist: f32 = length(d);
+        let dir: vec3 = d / max(dist, 1e-6);
+        let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+        c = c * t + fog_radiance(pc.frame, dir) * ((1.0 - t) * (1.0 - additive));
+    }
+    v_color = vec4(c, clamp(color.a, 0.0, 1.0));
+    v_slot = m.info.x;
+    v_params = vec2(m.params.x, additive);
+}

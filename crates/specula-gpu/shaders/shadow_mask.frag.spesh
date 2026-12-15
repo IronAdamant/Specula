@@ -1,0 +1,44 @@
+// Specula shadow pipeline, fragment stage of alpha-masked casters.
+use frame::*;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    bones: Bones,
+}
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_uv: vec2;
+#[in(1)]
+#[flat]
+v_draw: u32;
+#[in(2)]
+v_world: vec3;
+#[in(3)]
+v_normal: vec3;
+
+#[stage(fragment)]
+fn main() {
+    let ext: uvec4 = pc.draws.items[v_draw].ext;
+    let fc: vec4 = frag_coord();
+    if foliage_faded(pc.frame, ext.w, v_world, fc.xy) {
+        discard;
+    }
+    if sway_shadow_faded(pc.frame, ext.w, v_world, fc.xy) {
+        discard;
+    }
+    let base_slot: u32 = ext.x & 0xffffu;
+    if base_slot != 0u && (ext.w & EXT_ALPHA_MASK) != 0u {
+        let a: f32 = sample(textures[nonuniform(base_slot - 1u)], v_uv).a
+            * foliage_edge(ext.w, v_normal, v_world, v_world + pc.frame.sun_dir.xyz);
+        if a < f32((ext.w >> 8u) & 255u) / 255.0 {
+            discard;
+        }
+    }
+}

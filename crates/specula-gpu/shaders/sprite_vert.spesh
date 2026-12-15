@@ -1,0 +1,143 @@
+// Included by sprite.vert and ids_sprite.vert (IDS: sight's ID buffer).
+feature GLYPH_VERTEX;
+use sprite::*;
+use glyph::*;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[out(0)]
+v_uv: vec2;
+#[out(1)]
+v_world: vec3;
+#[out(2)]
+#[flat]
+v_tint: vec4;
+#[out(3)]
+#[flat]
+v_info: uvec4;
+#[out(4)]
+#[flat]
+v_rect: vec4;
+#[out(5)]
+#[flat]
+v_params: vec4;
+#[out(6)]
+#[flat]
+v_tile: vec4;
+#[out(7)]
+#[flat]
+v_normal: vec3;
+#[cfg(IDS)]
+#[out(8)]
+#[flat]
+v_id: u32;
+#[cfg(IDS)]
+#[out(10)]
+#[flat]
+v_seq: u32;
+#[out(9)]
+#[flat]
+v_glyph: uvec4;
+
+#[buffer(readonly, align = 16)]
+struct ItemRows {
+    rows: [uvec4],
+}
+
+fn glyph_vertex(it: Item) {
+    let inst: u32 = u32(instance_index());
+    let o: vec3 = it.v1.xyz;
+    let ax: vec3 = it.v2.xyz;
+    let ay: vec3 = it.v3.xyz;
+    let box_rect: vec4 = vec4(it.v2.w, it.v3.w, it.v4.x, it.v4.y);
+    let c0: vec4 = pc.frame.view_proj * vec4(o, 1.0);
+    let cx: vec4 = pc.frame.view_proj * vec4(o + ax, 1.0);
+    let cy: vec4 = pc.frame.view_proj * vec4(o + ay, 1.0);
+    let mut dilate: vec2 = vec2(0.05);
+    if c0.w > 1e-6 && cx.w > 1e-6 && cy.w > 1e-6 {
+        let half_vp: vec2 = 0.5 * pc.frame.viewport.xy;
+        let s0: vec2 = c0.xy / c0.w * half_vp;
+        let px: f32 = length(cx.xy / cx.w * half_vp - s0);
+        let py: f32 = length(cy.xy / cy.w * half_vp - s0);
+        dilate = min(vec2(1.0 / max(px, 1e-3), 1.0 / max(py, 1e-3)), vec2(0.5));
+    }
+    let q: vec2 = QUAD[vertex_index()];
+    let em: vec2 = mix(box_rect.xy - dilate, box_rect.zw + dilate, q);
+    let world: vec3 = o + ax * em.x + ay * em.y;
+    set_position(pc.frame.view_proj * vec4(world, 1.0));
+    #[cfg(IDS)]
+    {
+        v_id = pc.idp.ids.items[inst];
+        v_seq = pc.idp.ids.items[pc.idp.seq_at + inst];
+    }
+    let address: uvec2 = ItemRows::from_uvec2(ptr_to_uvec2(pc.items)).rows[inst * 7u + 5u].zw;
+    let len: u32 = it.info.z;
+    let word: u32 = it.info.x;
+    let g: GlyphWords = GlyphWords::from_uvec2(address);
+    let counts: u32 = if len > 0u { glyph_word(g, len, word + 4u) } else { 0u };
+    let band_at: u32 = if len > 0u { glyph_word(g, len, word + 5u) } else { 0u };
+    v_uv = em;
+    v_world = world;
+    v_tint = it.tint;
+    v_info = uvec4(band_at, it.info.y, len, KIND_GLYPH);
+    v_rect = box_rect;
+    v_params = vec4(0.0);
+    v_tile = vec4(0.0);
+    v_normal = cross(ax, ay);
+    v_glyph = uvec4(address, len, counts);
+}
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let it: Item = pc.items.items[inst];
+    v_glyph = uvec4(0u);
+    if it.info.w == KIND_GLYPH {
+        glyph_vertex(it);
+        return;
+    }
+    let c: Corner = item_corner(it, QUAD[vertex_index()]);
+    let mut clip: vec4 = pc.frame.view_proj * vec4(c.world, 1.0);
+    if (it.info.y & FLAG_SNAP) != 0u && ortho_view() {
+        clip = snap_to_pixels(clip, c.snap_anchor);
+    }
+    set_position(clip);
+    #[cfg(IDS)]
+    {
+        v_id = pc.idp.ids.items[inst];
+        v_seq = pc.idp.ids.items[pc.idp.seq_at + inst];
+    }
+    v_world = c.world;
+    v_tint = it.tint;
+    v_info = it.info;
+    v_normal = c.normal;
+    let mut size: vec2 = vec2(1.0);
+    if it.info.x != 0u {
+        size = vec2(texture_size(textures[nonuniform(it.info.x - 1u)], 0));
+    }
+    let nearest: bool = (it.info.y & FLAG_NEAREST) != 0u;
+    if it.info.w == KIND_TILES {
+        v_uv = c.uv;
+        v_rect = vec4(it.v3.xy, it.v3.xy + it.v3.zw);
+        let tpx: vec2 = max(it.v2.zw, vec2(1.0));
+        let margin: f32 = it.v4.w;
+        let spacing: f32 = it.v1.w;
+        let cols: f32 = max(floor((size.x - 2.0 * margin + spacing) / (tpx.x + spacing)), 1.0);
+        v_params = vec4(it.v5.w, margin, spacing, cols);
+        v_tile = vec4(tpx, 1.0 / size);
+    } else {
+        v_uv = c.uv * size;
+        let lo: vec2 = min(it.v3.xy, it.v3.zw) * size;
+        let hi: vec2 = max(it.v3.xy, it.v3.zw) * size;
+        if nearest {
+            let first: vec2 = floor(lo + 1e-3);
+            v_rect = vec4(first, max(ceil(hi - 1e-3) - 1.0, first));
+        } else {
+            let a: vec2 = lo + 0.5;
+            v_rect = vec4(a, max(hi - 0.5, a));
+        }
+        v_params = vec4(it.v5.w, 0.0, 0.0, 0.0);
+        v_tile = vec4(0.0, 0.0, 1.0 / size);
+    }
+}

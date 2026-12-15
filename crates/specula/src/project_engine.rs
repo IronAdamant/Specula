@@ -110,6 +110,11 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         C::Review(crate::review_tools::ReviewCall::Decide { .. } | crate::review_tools::ReviewCall::DecidePrep { .. }) => Held,
         // elementa_info names the store's elements.json (`Elementa::info_json`).
         C::Elementa(crate::elementa_tools::ElementaCall::Info { .. }) => Held,
+        // Shader listing, shader check (snapshots `World::files` for `use` imports), and non-reset reload read project `assets/shaders/*.spesh`.
+        C::Shader(crate::shader_tools::ShaderCall::List { .. })
+        | C::Shader(crate::shader_tools::ShaderCall::Check { .. }) => Held,
+        C::Shader(crate::shader_tools::ShaderCall::Reload { reset: false, .. }) => Held,
+        C::Shader(_) => None,
         C::Load { .. } | C::SaveGame(crate::save_tools::SaveCall::Read { .. }) => ReadAgain,
         C::Swarm(_)
         | C::Review(_)
@@ -691,14 +696,7 @@ impl Engine {
             ProjectCall::OfKind { kind, max, reply } => {
                 // The store, as it is now (the watcher imports outside edits within a second):
                 // a filter over at most MAX_FILES entries, sharing the texts.
-                let files: Vec<crate::project_tools::KindFile> = self
-                    .world
-                    .files()
-                    .iter()
-                    .filter(|(_, f)| f.kind == kind)
-                    .take(max)
-                    .map(|(p, f)| (p.clone(), f.version, Arc::clone(&f.text), Arc::clone(&f.modified_by), f.modified_authority))
-                    .collect();
+                let files = self.project_files_of_kind(kind, max);
                 let _ = reply.send(files);
                 ToolOutput::text("{}")
             }
@@ -766,6 +764,17 @@ impl Engine {
                 ToolOutput::text("{}")
             }
         }
+    }
+
+    /// Snapshots up to `max` project files of `kind` from `World::files` without extra `.files()` sites.
+    pub(crate) fn project_files_of_kind(&self, kind: FileKind, max: usize) -> Vec<crate::project_tools::KindFile> {
+        self.world
+            .files()
+            .iter()
+            .filter(|(_, f)| f.kind == kind)
+            .take(max)
+            .map(|(p, f)| (p.clone(), f.version, Arc::clone(&f.text), Arc::clone(&f.modified_by), f.modified_authority))
+            .collect()
     }
 
     /// Applies disk checks completed on the caller's thread ([`project::RefreshPlan::execute`])

@@ -1,0 +1,32 @@
+// Shared by the overlay stages.
+use frame::*;
+
+// One quad or triangle; must match `OverlayRecord` in src/overlay.rs.
+struct Quad {
+    rect: vec4,    // quad: x, y, width, height (pixels, origin top-left) | triangle: p0.xy, p1.xy
+    uv: vec4,      // quad: u0, v0, u1, v1                                 | triangle: p2.xy
+    color: vec4,   // quad: fill at the top                                | triangle: colour of p0
+    color2: vec4,  // quad: fill at the bottom                             | triangle: colour of p1
+    border0: vec4, // quad: border at the top                              | triangle: colour of p2
+    border1: vec4, // quad: border at the bottom
+    params: vec4,  // corner radius, border width, feather (>= 1), unused
+    clip: vec4,    // x0, y0, x1, y1 (whole pixels)
+    info: uvec4,   // texture slot + 1 (0 = none), kind (0 rgba, 1 alpha mask, 2 triangle)
+}
+
+#[buffer(readonly, align = 16)]
+struct Quads {
+    items: [Quad],
+}
+
+const KIND_ALPHA_MASK: u32 = 1u;
+const KIND_TRIANGLE: u32 = 2u;
+
+// Must match `PushConstants` in src/render.rs (the quads take the draw records' place).
+#[push]
+struct Push {
+    frame: Frame,
+    quads: Quads,
+    material: u32,
+    pass: u32,
+}

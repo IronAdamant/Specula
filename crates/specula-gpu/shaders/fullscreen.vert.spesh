@@ -1,0 +1,12 @@
+// One triangle covering the viewport; v_uv is 0..1 across it (origin top-left).
+
+#[out(0)]
+v_uv: vec2;
+
+#[stage(vertex)]
+fn main() {
+    let vi: i32 = vertex_index();
+    let p: vec2 = vec2(f32((vi << 1) & 2), f32(vi & 2));
+    v_uv = p;
+    set_position(vec4(p * 2.0 - 1.0, 0.0, 1.0));
+}

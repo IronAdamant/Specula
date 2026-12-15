@@ -1,0 +1,639 @@
+// Specula mesh pipeline, fragment stage: every material, chosen by `pc.material`.
+
+feature GI_FIELDS;
+use frame::*;
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const SHADOWS: bool = (FEATURES & 1u) != 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+const OPAQUE: bool = (FEATURES & 8u) != 0u;
+const BLENDED: bool = (FEATURES & 16u) != 0u;
+const SSAO: bool = (FEATURES & 32u) != 0u;
+const SKINNED: bool = (FEATURES & 64u) != 0u;
+
+#[binding(0, 0)]
+uniform shadow_map: sampler2d_array_shadow;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    bones: Bones,
+}
+
+#[in(0)]
+v_world: vec3;
+#[in(1)]
+v_normal: vec3;
+#[in(2)]
+v_local: vec3;
+#[in(3)]
+#[flat]
+v_draw: u32;
+#[in(4)]
+v_tint: vec4;
+#[cfg(TEXTURED)]
+#[in(5)]
+v_uv: vec2;
+#[cfg(TEXTURED)]
+#[in(6)]
+v_tangent: vec4;
+
+#[cfg(TEXTURED)]
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[cfg(TEXTURED)]
+fn material_texture(slot: u32) -> vec4 {
+    return sample(textures[nonuniform(slot - 1u)], v_uv);
+}
+
+#[out(0)]
+out_color: vec4;
+
+use gi::*;
+
+const MAT_LIT: u32 = 0u;
+const MAT_GLASS: u32 = 1u;
+const MAT_BLOB_SHADOW: u32 = 2u;
+const MAT_LAVA_LAMP: u32 = 3u;
+const PI: f32 = 3.14159265;
+
+fn camera_pos() -> vec3 {
+    return pc.frame.camera_time.xyz;
+}
+
+fn fogged(c: vec3, alpha: f32) -> vec3 {
+    let d: vec3 = v_world - camera_pos();
+    let dist: f32 = length(d);
+    let dir: vec3 = d / max(dist, 1e-6);
+    let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+    return c * t + fog_radiance(pc.frame, dir) * ((1.0 - t) * alpha);
+}
+
+fn fog_keep() -> f32 {
+    let d: vec3 = v_world - camera_pos();
+    let dist: f32 = length(d);
+    return fog_transmittance(pc.frame, d / max(dist, 1e-6), dist, false);
+}
+
+// Read by the Lit path only (never in TEXTURED, shade_glass, shade_blob_shadow, shade_lava_lamp).
+#[cfg(not(TEXTURED))]
+fn tint() -> vec4 {
+    return mix(v_tint, vec4(1.0), greater_than(v_tint, vec4(0.99999)));
+}
+
+fn pcg(v: u32) -> u32 {
+    let state: u32 = v * 747796405u + 2891336453u;
+    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn hash_u(a: u32, b: u32) -> f32 {
+    return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
+}
+
+fn hash_i3(c: ivec3) -> f32 {
+    return f32(pcg(u32(c.x) + pcg(u32(c.y) + pcg(u32(c.z)))) >> 8u) / 16777216.0;
+}
+
+fn value_noise(x: vec3) -> f32 {
+    let i: ivec3 = ivec3(floor(x));
+    let mut f: vec3 = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    const O: ivec2 = ivec2(0, 1);
+    return mix(
+        mix(
+            mix(hash_i3(i + O.xxx), hash_i3(i + O.yxx), f.x),
+            mix(hash_i3(i + O.xyx), hash_i3(i + O.yyx), f.x),
+            f.y,
+        ),
+        mix(
+            mix(hash_i3(i + O.xxy), hash_i3(i + O.yxy), f.x),
+            mix(hash_i3(i + O.xyy), hash_i3(i + O.yyy), f.x),
+            f.y,
+        ),
+        f.z,
+    );
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h: f32 = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+fn aces(x: vec3) -> vec3 {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+fn display(c_in: vec3) -> vec3 {
+    let mut c: vec3 = c_in * pc.frame.ambient.w;
+    if HDR {
+        return clamp(c, vec3(0.0), vec3(60000.0));
+    }
+    if pc.frame.sky.w > 0.5 {
+        c = aces(c);
+        let fc: vec4 = frag_coord();
+        let n: f32 = hash_u(u32(fc.x), u32(fc.y)) - 0.5;
+        c += n * 2.2 * pow(max(c, vec3(1e-4)), vec3(0.545)) / 255.0;
+    }
+    return max(c, vec3(0.0));
+}
+
+fn env_radiance(dir: vec3) -> vec3 {
+    let up: f32 = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    let mut sun: f32 = max(dot(dir, pc.frame.sun_dir.xyz), 0.0);
+    sun *= sun;
+    sun *= sun;
+    sun *= sun * sun;
+    return pc.frame.ambient.rgb * mix(0.35, 1.25, up) + pc.frame.sky.rgb * 0.25 * up + pc.frame.sun_color.rgb * 4.0 * sun;
+}
+
+fn ggx(n: vec3, v: vec3, l: vec3, rough: f32) -> f32 {
+    let h: vec3 = normalize(v + l);
+    let a: f32 = max(rough * rough, 0.002);
+    let a2: f32 = a * a;
+    let ndh: f32 = max(dot(n, h), 0.0);
+    let ndv: f32 = max(dot(n, v), 1e-4);
+    let ndl: f32 = max(dot(n, l), 1e-4);
+    let den: f32 = ndh * ndh * (a2 - 1.0) + 1.0;
+    let k: f32 = a * 0.5;
+    return a2 / (PI * den * den) * 0.25 / ((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k));
+}
+
+const POISSON: [vec2; 12] = [
+    vec2(-0.840, -0.074), vec2(0.962, -0.195), vec2(0.519, 0.767), vec2(0.185, -0.893),
+    vec2(-0.326, -0.406), vec2(-0.696, 0.457), vec2(-0.203, 0.621), vec2(0.473, -0.480),
+    vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598),
+];
+
+fn sun_shadow(p: vec3, n: vec3) -> f32 {
+    let depth: f32 = dot(pc.frame.shadow_axis.xyz, p) + pc.frame.shadow_axis.w;
+    let fade: f32 = smoothstep(pc.frame.shadow_fade.x, pc.frame.shadow_fade.y, depth);
+    if fade >= 1.0 {
+        return 1.0;
+    }
+    let size: f32 = f32(texture_size(shadow_map, 0).x);
+    let count: i32 = i32(pc.frame.shadow_params.x);
+    for k in 0..count {
+        let texel: f32 = pc.frame.shadow_texel[k];
+        let radius: f32 = max(pc.frame.shadow_params.y * pc.frame.shadow_texel.x / texel, 1.0);
+        let s: vec4 = pc.frame.shadow_mats[k] * vec4(p + n * (texel * pc.frame.shadow_params.z), 1.0);
+        let uv: vec2 = s.xy * 0.5 + 0.5;
+        let margin: f32 = (radius + 1.5) / size;
+        if all(greater_than(uv, vec2(margin))) && all(less_than(uv, vec2(1.0 - margin))) && s.z <= 1.0 {
+            let mut lit: f32 = 0.0;
+            for i in 0..4 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            if lit == 0.0 || lit == 4.0 {
+                return mix(lit * 0.25, 1.0, fade);
+            }
+            for i in 4..12 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            return mix(lit / 12.0, 1.0, fade);
+        }
+    }
+    return 1.0;
+}
+
+fn gather_light(
+    p: vec3,
+    n: vec3,
+    v: vec3,
+    rough: f32,
+    ambient: vec3,
+    diffuse: &mut vec3,
+    specular: &mut vec3,
+) {
+    diffuse = ambient;
+    specular = vec3(0.0);
+    let l: vec3 = pc.frame.sun_dir.xyz;
+    let mut ndl: f32 = max(dot(n, l), 0.0);
+    if SHADOWS && ndl > 0.0 {
+        ndl *= sun_shadow(p, n);
+    }
+    diffuse += pc.frame.sun_color.rgb * ndl;
+    specular += pc.frame.sun_color.rgb * ndl * ggx(n, v, l, rough);
+    let count: i32 = i32(pc.frame.viewport.z);
+    for i in 0..count {
+        let to_light: vec3 = pc.frame.lights[i].pos_range.xyz - p;
+        let d2: f32 = dot(to_light, to_light);
+        let range: f32 = pc.frame.lights[i].pos_range.w;
+        if d2 >= range * range {
+            continue;
+        }
+        let d: f32 = sqrt(d2);
+        let x: f32 = d / range;
+        let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+        let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
+        let ld: vec3 = to_light / max(d, 1e-5);
+        let nl: f32 = max(dot(n, ld), 0.0);
+        diffuse += radiance * nl;
+        specular += radiance * nl * ggx(n, v, ld, rough);
+    }
+}
+
+#[cfg(FORM)]
+use form::*;
+
+fn shade_lit() -> vec4 {
+    let draw: Draw = pc.draws.items[v_draw];
+    #[cfg(TEXTURED)]
+    let mut albedo: vec3 = draw.color.rgb;
+    #[cfg(not(TEXTURED))]
+    let mut albedo: vec3 = draw.color.rgb * tint().rgb;
+    let emissive: f32 = draw.params.x;
+    let mut metallic: f32 = draw.params.y;
+    #[cfg(TEXTURED)]
+    let mut rough: f32 = draw.params.z;
+    #[cfg(not(TEXTURED))]
+    let rough: f32 = clamp(draw.params.z, 0.02, 1.0);
+    let spec_weight: f32 = draw.params.w;
+    let mut n: vec3 = normalize(v_normal);
+    let v: vec3 = normalize(camera_pos() - v_world);
+    #[cfg(TEXTURED)]
+    let ext: uvec4 = draw.ext;
+    #[cfg(TEXTURED)]
+    let base_slot: u32 = ext.x & 0xffffu;
+    #[cfg(TEXTURED)]
+    let normal_slot: u32 = ext.x >> 16u;
+    #[cfg(TEXTURED)]
+    let mr_slot: u32 = ext.y & 0xffffu;
+    #[cfg(TEXTURED)]
+    let emissive_slot: u32 = ext.y >> 16u;
+    #[cfg(TEXTURED)]
+    {
+        if base_slot != 0u {
+            let t: vec4 = material_texture(base_slot);
+            albedo *= t.rgb;
+            if (ext.w & EXT_ALPHA_MASK) != 0u && t.a * foliage_edge(ext.w, v_normal, v_world, camera_pos()) < f32((ext.w >> 8u) & 255u) / 255.0 {
+                discard;
+            }
+        }
+        if mr_slot != 0u {
+            let t: vec4 = material_texture(mr_slot);
+            rough *= t.g;
+            metallic *= t.b;
+        }
+        rough = clamp(rough, 0.02, 1.0);
+        if normal_slot != 0u {
+            let mut tn: vec3 = material_texture(normal_slot).xyz * 2.0 - 1.0;
+            tn.xy *= draw.color2.a;
+            let mut t: vec3 = v_tangent.xyz - n * dot(n, v_tangent.xyz);
+            let tl: f32 = dot(t, t);
+            if tl > 1e-12 {
+                t *= inversesqrt(tl);
+                let b: vec3 = cross(n, t) * (if v_tangent.w < 0.0 { -1.0 } else { 1.0 });
+                let mapped: vec3 = t * tn.x + b * tn.y + n * tn.z;
+                let ml: f32 = dot(mapped, mapped);
+                if ml > 1e-12 {
+                    n = mapped * inversesqrt(ml);
+                }
+            }
+        }
+    }
+    #[cfg(FORM)]
+    {
+        return form_view(pc.frame.sky_params.z, n, v, v_world);
+    }
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    #[cfg(TEXTURED)]
+    {
+        if (ext.w & (EXT_WIND | EXT_ALPHA_MASK)) == (EXT_WIND | EXT_ALPHA_MASK) {
+            n = normalize(n + vec3(0.0, 2.0, 0.0));
+        }
+    }
+    let amb: vec3 = gi_ambient_draw(v_draw, v_world, n, v);
+    if gi_irradiance_view() {
+        const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+        let shown: vec3 = gi_irradiance_shown(amb);
+        return vec4(display(shown), if SSAO && HDR { clamp(dot(shown, LUMA) * pc.frame.ambient.w, 0.0, 60000.0) } else { 1.0 });
+    }
+    let mut diffuse: vec3 = vec3(0.0);
+    let mut specular: vec3 = vec3(0.0);
+    gather_light(v_world, n, v, rough, amb, &mut diffuse, &mut specular);
+    let mut c: vec3 = albedo * (1.0 - metallic) * diffuse;
+    let mut ambient: vec3 = if SSAO { albedo * (1.0 - metallic) * amb } else { vec3(0.0) };
+    if spec_weight > 0.0 {
+        let f0: vec3 = mix(vec3(0.04), albedo, metallic);
+        let m: f32 = 1.0 - max(dot(n, v), 0.0);
+        let m2: f32 = m * m;
+        let fresnel: vec3 = f0 + (1.0 - f0) * (m2 * m2 * m);
+        let reflected: vec3 = mix(env_radiance(reflect(-v, n)) * gi_occlusion(amb), amb, rough);
+        c += spec_weight * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+        if SSAO {
+            ambient += spec_weight * fresnel * reflected * (1.0 - 0.7 * rough);
+        }
+    }
+    #[cfg(TEXTURED)]
+    {
+        if (ext.w & EXT_EMISSIVE_COLOR) != 0u {
+            let mut e: vec3 = draw.color2.rgb;
+            if emissive_slot != 0u {
+                e *= material_texture(emissive_slot).rgb;
+            }
+            c += e;
+        } else {
+            c += albedo * emissive;
+        }
+    }
+    #[cfg(not(TEXTURED))]
+    {
+        c += albedo * emissive;
+    }
+    if FOG {
+        if SSAO {
+            let d: vec3 = v_world - camera_pos();
+            let dist: f32 = length(d);
+            let dir: vec3 = d / max(dist, 1e-6);
+            let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+            ambient *= t;
+            c = c * t + fog_radiance(pc.frame, dir) * (1.0 - t);
+        } else {
+            c = fogged(c, 1.0);
+        }
+    }
+    if SSAO && HDR {
+        const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+        return vec4(display(c), clamp(dot(ambient, LUMA) * pc.frame.ambient.w, 0.0, 60000.0));
+    }
+    return vec4(display(c), 1.0);
+}
+
+fn shade_glass() -> vec4 {
+    let draw: Draw = pc.draws.items[v_draw];
+    let mut n: vec3 = normalize(v_normal);
+    let v: vec3 = normalize(camera_pos() - v_world);
+    let facing: f32 = dot(n, v);
+    if (pc.pass == 1u) != (facing > 0.0) {
+        discard;
+    }
+    if facing < 0.0 {
+        n = -n;
+    }
+    let ndv: f32 = clamp(dot(n, v), 0.0, 1.0);
+    let fresnel: f32 = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    let mut diffuse: vec3 = vec3(0.0);
+    let mut specular: vec3 = vec3(0.0);
+    let amb: vec3 = gi_ambient_draw(v_draw, v_world, n, v);
+    gather_light(v_world, n, v, 0.05, amb, &mut diffuse, &mut specular);
+    let reflected: vec3 = env_radiance(reflect(-v, n)) * gi_occlusion(amb) + specular;
+    let body: f32 = clamp(draw.color.a, 0.0, 1.0);
+    let path: f32 = 1.0 - pow(1.0 - body, 1.0 / max(ndv, 0.2));
+    let body_light: vec3 = draw.color.rgb * (0.5 * diffuse + draw.params.x);
+    let alpha: f32 = path + fresnel * (1.0 - path);
+    let mut c: vec3 = body_light * path * (1.0 - fresnel) + reflected * fresnel;
+    if FOG {
+        c = fogged(c, alpha);
+    }
+    return vec4(display(c), alpha);
+}
+
+fn shade_blob_shadow() -> vec4 {
+    let draw: Draw = pc.draws.items[v_draw];
+    let r: f32 = length(v_local.xz) * 2.0;
+    let mut a: f32 = clamp(draw.color.a, 0.0, 1.0) * pow(1.0 - smoothstep(0.0, 1.0, r), 1.5);
+    if FOG {
+        a *= fog_keep();
+    }
+    return vec4(0.0, 0.0, 0.0, a);
+}
+
+struct LampParams {
+    h: f32,
+    rmax: f32,
+    time: f32,
+    seed: u32,
+}
+
+fn vessel_radius(lp: LampParams, y: f32) -> f32 {
+    let t: f32 = clamp(y / lp.h + 0.5, 0.0, 1.0);
+    let lower: f32 = mix(0.62, 1.0, t / 0.3);
+    let upper: f32 = mix(1.0, 0.42, (t - 0.3) / 0.7);
+    return lp.rmax * smin(lower, upper, 0.06);
+}
+
+fn vessel(lp: LampParams, p: vec3) -> f32 {
+    let side: f32 = (length(p.xz) - vessel_radius(lp, p.y)) * 0.95;
+    return max(side, abs(p.y) - 0.5 * lp.h);
+}
+
+fn vessel_normal(lp: LampParams, p: vec3) -> vec3 {
+    let e: vec2 = vec2(1e-3 * lp.h, 0.0);
+    return normalize(vec3(
+        vessel(lp, p + e.xyy) - vessel(lp, p - e.xyy),
+        vessel(lp, p + e.yxy) - vessel(lp, p - e.yxy),
+        vessel(lp, p + e.yyx) - vessel(lp, p - e.yyx),
+    ));
+}
+
+fn wax(lp: LampParams, p: vec3) -> f32 {
+    let yb: f32 = -0.5 * lp.h;
+    let yt: f32 = 0.5 * lp.h;
+    let t: f32 = lp.time;
+    let heave: f32 = 0.012 * lp.h * sin(3.0 * p.x / lp.rmax + 0.7 * t) * sin(2.0 * p.z / lp.rmax - 0.5 * t);
+    let mut d: f32 = p.y - (yb + 0.07 * lp.h + heave);
+    d = min(d, (yt - 0.035 * lp.h) - p.y);
+    for i in 0..6 {
+        let k: u32 = lp.seed ^ (u32(i) * 16u);
+        let h1: f32 = hash_u(k, 1u);
+        let h2: f32 = hash_u(k, 2u);
+        let h3: f32 = hash_u(k, 3u);
+        let h4: f32 = hash_u(k, 4u);
+        let period: f32 = 22.0 + 16.0 * h1;
+        let phase: f32 = t / period + h2;
+        let s: f32 = 0.5 - 0.5 * cos(2.0 * PI * phase);
+        let rising: f32 = sin(2.0 * PI * phase);
+        let y: f32 = mix(yb + 0.10 * lp.h, yt - 0.12 * lp.h, s);
+        let room: f32 = vessel_radius(lp, y);
+        let drift: vec2 = vec2(
+            sin(t * 0.21 * (0.6 + h3) + 6.28 * h4),
+            cos(t * 0.17 * (0.6 + h4) + 6.28 * h3),
+        ) * 0.45 * room;
+        let radius: f32 = lp.rmax * (0.16 + 0.20 * h3);
+        let stretch: f32 = 1.0 + 0.55 * abs(rising);
+        let radii: vec3 = vec3(radius / sqrt(stretch), radius * stretch, radius / sqrt(stretch));
+        let q: vec3 = p - vec3(drift.x, y, drift.y);
+        let blob: f32 = (length(q / radii) - 1.0) * min(radii.x, radii.y);
+        d = smin(d, blob, 0.22 * lp.rmax);
+    }
+    d += 0.008 * lp.h * (value_noise(p * (5.0 / lp.rmax) + vec3(0.0, 0.2 * t, 0.0)) - 0.5);
+    return d;
+}
+
+fn wax_normal(lp: LampParams, p: vec3) -> vec3 {
+    let k: vec2 = vec2(1.0, -1.0);
+    let e: f32 = 2e-3 * lp.h;
+    return normalize(
+        k.xyy * wax(lp, p + k.xyy * e)
+            + k.yyx * wax(lp, p + k.yyx * e)
+            + k.yxy * wax(lp, p + k.yxy * e)
+            + k.xxx * wax(lp, p + k.xxx * e),
+    );
+}
+
+fn shade_lava_lamp() -> vec4 {
+    let draw: Draw = pc.draws.items[v_draw];
+    let m: mat4 = draw.model;
+    let scale: vec3 = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+    let rot: mat3 = mat3(m[0].xyz / scale.x, m[1].xyz / scale.y, m[2].xyz / scale.z);
+    let origin: vec3 = m[3].xyz;
+    let lp: LampParams = LampParams {
+        h: scale.y,
+        rmax: 0.5 * min(scale.x, scale.z) / 1.6,
+        time: pc.frame.camera_time.w,
+        seed: bitcast_u32(draw.color2.a),
+    };
+
+    let ro: vec3 = transpose(rot) * (camera_pos() - origin);
+    let half_size: vec3 = 0.5 * scale;
+    let inside_box: bool = all(less_than(abs(ro), half_size));
+    let near_face: bool = dot(normalize(v_normal), camera_pos() - v_world) > 0.0;
+    if near_face == inside_box {
+        discard;
+    }
+    let rd: vec3 = normalize(v_local * scale - ro);
+    let inv: vec3 = 1.0 / rd;
+    let t0: vec3 = (-half_size - ro) * inv;
+    let t1: vec3 = (half_size - ro) * inv;
+    let tmin: vec3 = min(t0, t1);
+    let tmax: vec3 = max(t0, t1);
+    let t_near: f32 = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
+    let t_far: f32 = min(min(tmax.x, tmax.y), tmax.z);
+
+    let wax_color: vec3 = draw.color.rgb;
+    let liquid: vec3 = draw.color2.rgb;
+    let glow: f32 = draw.params.x;
+
+    let o2: vec2 = ro.xz;
+    let d2: vec2 = rd.xz;
+    let dd: f32 = dot(d2, d2);
+    let th: f32 = if dd > 1e-8 { max(-dot(o2, d2) / dd, 0.0) } else { 0.0 };
+    let closest: vec3 = ro + rd * th;
+    let over: f32 = max(abs(closest.y + 0.1 * lp.h) - 0.35 * lp.h, 0.0);
+    let axis_dist: f32 = sqrt(dot(closest.xz, closest.xz) + over * over);
+    let fade: f32 = clamp(1.0 - axis_dist / (0.5 * min(scale.x, scale.z)), 0.0, 1.0);
+    let mut halo: vec3 = mix(wax_color, liquid, 0.4) * glow * fade * fade
+        * (0.05 * exp(-pow(axis_dist / (1.2 * lp.rmax), 2.0)) + 0.03 * exp(-axis_dist / (0.9 * lp.rmax)));
+
+    let mut t: f32 = t_near;
+    let mut hit: bool = false;
+    for i in 0..48 {
+        let d: f32 = vessel(lp, ro + rd * t);
+        if d < 1e-4 * lp.h {
+            hit = true;
+            break;
+        }
+        t += d;
+        if t > t_far {
+            break;
+        }
+    }
+    if !hit {
+        if FOG {
+            halo = fogged(halo, 0.0);
+        }
+        return vec4(display(halo), 0.0);
+    }
+
+    let p: vec3 = ro + rd * t;
+    let n: vec3 = vessel_normal(lp, p);
+    let cos_i: f32 = clamp(dot(-rd, n), 0.0, 1.0);
+    let fresnel: f32 = 0.04 + 0.96 * pow(1.0 - cos_i, 5.0);
+
+    let pw: vec3 = origin + rot * p;
+    let nw: vec3 = normalize(rot * n);
+    let vw: vec3 = normalize(camera_pos() - pw);
+    let mut diffuse: vec3 = vec3(0.0);
+    let mut specular: vec3 = vec3(0.0);
+    gather_light(pw, nw, vw, 0.04, gi_ambient_draw(v_draw, pw, nw, vw), &mut diffuse, &mut specular);
+    let reflected: vec3 = env_radiance(reflect(-vw, nw)) + specular;
+
+    let mut rd2: vec3 = refract(rd, n, 1.0 / 1.33);
+    if dot(rd2, rd2) < 1e-6 {
+        rd2 = reflect(rd, n);
+    }
+    let bulb: vec3 = vec3(0.0, -0.53 * lp.h, 0.0);
+    let sigma: vec3 = (vec3(1.0) - 0.9 * liquid) * (1.4 / lp.rmax) + 0.06 / lp.rmax;
+    let mut transmit: vec3 = vec3(1.0);
+    let mut inside: vec3 = vec3(0.0);
+    let mut s: f32 = 0.004 * lp.h;
+    for i in 0..96 {
+        let q: vec3 = p + rd2 * s;
+        if vessel(lp, q) > 0.0 {
+            break;
+        }
+        let dw: f32 = wax(lp, q);
+        if dw < 6e-4 * lp.h {
+            let nx: vec3 = wax_normal(lp, q);
+            let height: f32 = clamp(q.y / lp.h + 0.5, 0.0, 1.0);
+            let heat: f32 = exp(-3.0 * height);
+            let to_bulb: vec3 = normalize(bulb - q);
+            let wrap: f32 = max((dot(nx, to_bulb) + 0.5) / 1.5, 0.0);
+            let thick: f32 = clamp(-wax(lp, q - nx * 0.12 * lp.rmax) / (0.12 * lp.rmax), 0.0, 1.0);
+            let rim: f32 = pow(1.0 - clamp(dot(nx, -rd2), 0.0, 1.0), 2.5);
+            let body: vec3 = mix(wax_color, wax_color * wax_color * 1.4, 0.7 * thick);
+            let mut c: vec3 = body * glow * (0.22 + 1.3 * heat) * (0.45 + 0.55 * wrap);
+            c += wax_color * glow * (0.9 * (1.0 - thick) + 1.1 * rim) * (0.3 + heat);
+            c += wax_color * pc.frame.ambient.rgb * 0.3;
+            let h: vec3 = normalize(to_bulb - rd2);
+            c += vec3(1.0, 0.9, 0.8) * pow(max(dot(nx, h), 0.0), 16.0) * 0.12 * glow * (0.3 + heat);
+            c *= mix(vec3(1.0), vec3(1.2, 1.08, 0.8), heat);
+            inside += transmit * c;
+            transmit = vec3(0.0);
+            break;
+        }
+        let step_len: f32 = clamp(dw * 0.85, 0.003 * lp.h, 0.035 * lp.h);
+        let height: f32 = q.y / lp.h + 0.5;
+        let mut scatter: vec3 = liquid * glow * (0.04 + 0.7 * exp(-4.5 * height)) * (0.4 / lp.rmax);
+        scatter += wax_color * glow * 0.6 * exp(-max(dw, 0.0) / (0.12 * lp.rmax)) * (0.35 / lp.rmax);
+        let tr: vec3 = exp(-sigma * step_len);
+        inside += transmit * scatter * (1.0 - tr) / sigma;
+        transmit *= tr;
+        s += step_len;
+    }
+
+    inside *= mix(0.55, 1.0, smoothstep(0.0, 0.35, cos_i));
+    let mut c: vec3 = reflected * fresnel + inside * (1.0 - fresnel) + halo;
+    let alpha: f32 = fresnel + (1.0 - fresnel) * (1.0 - (transmit.r + transmit.g + transmit.b) / 3.0);
+    if FOG {
+        c = fogged(c, alpha);
+    }
+    return vec4(display(c), alpha);
+}
+
+#[stage(fragment)]
+fn main() {
+    if OPAQUE {
+        #[cfg(TEXTURED)]
+        {
+            let fc: vec4 = frag_coord();
+            if pc.material == MAT_LIT && foliage_faded(pc.frame, pc.draws.items[v_draw].ext.w, v_world, fc.xy) {
+                discard;
+            }
+        }
+        out_color = shade_lit();
+    } else if pc.material == MAT_GLASS {
+        out_color = shade_glass();
+    } else if pc.material == MAT_BLOB_SHADOW {
+        #[cfg(FORM)]
+        {
+            discard;
+        }
+        out_color = shade_blob_shadow();
+    } else if SKINNED {
+        out_color = vec4(0.0);
+    } else if BLENDED || pc.material == MAT_LAVA_LAMP {
+        out_color = shade_lava_lamp();
+    } else {
+        out_color = shade_lit();
+    }
+}

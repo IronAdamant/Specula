@@ -133,6 +133,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `specula-player` (bin) | stripped standalone runtime executable for exported `.spak` releases (zero MCP/HTTP/editor/Cargo) with opt-in sandboxed mod mounting |
 | `specula-lingua` | localisation as data: string tables, locale chains, CLDR plural rules, number formats, a pseudo-locale, checks |
 | `specula-tempus` | timelines, sequencer tracks and camera rails as data |
+| `specula-shader` | zero-dep `#![forbid(unsafe_code)]` `.spesh` shader compiler (lexer, parser, type checker, custom surface/post expander, SPIR-V 1.6 (Vulkan 1.3) + MSL 3.x emitters, structural validator & RaptorLake/custom-surface guards) |
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |
 | `games/ambulo` | example module: a walking, jumping character (the module host's proof) |
 | `tools/examen` (`specula-examen`) | the repository's own tooling, in Rust: the gate, the live checks' runner, what a change needs verified, the document guards, and the tables computed from public data (`examen corpus tables`: the body's) |
@@ -140,11 +141,8 @@ Read [HANDOFF.md](HANDOFF.md) first.
 
 ## Tooling on this machine
 
-- Toolchain `stable-x86_64-pc-windows-gnu`. Vulkan SDK: `C:\VulkanSDK\1.4.363.0` (`Bin\glslc.exe`,
-  `Bin\spirv-val.exe`; validation layer registered system-wide). `VULKAN_SDK` may not be in the shell environment —
-  use the full path.
-- Shaders: GLSL sources in `crates/specula-gpu/shaders/`, compiled to `.spv` with `glslc` **by hand** and committed;
-  the crate embeds the `.spv` with `include_bytes!` (no build scripts).
+- Toolchain `stable-x86_64-pc-windows-gnu`. Vulkan SDK: `C:\VulkanSDK\1.4.363.0` (`Bin\spirv-val.exe` for optional external SPIR-V validation; validation layer registered system-wide). `VULKAN_SDK` may not be in the shell environment — use the full path.
+- Shaders: `.spesh` sources in `crates/specula-gpu/shaders/`, compiled to committed `.spv` and checked against `crates/specula-gpu/shaders/*.spv` via `cargo run -p specula-examen -- shaders` / `cargo run -p specula-examen -- shaders --check --external-val` (pure Rust via `specula-shader`; `specula-gpu` embeds the `.spv` with `include_bytes!`, no build scripts).
 
 ## Agent tools (the owner's MCP servers)
 

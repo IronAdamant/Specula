@@ -98,6 +98,10 @@ pub enum JobKind {
     SpriteBake,
     /// An Elementa prediction run on a copy of its state (`elementa_check`).
     ElementaCheck,
+    /// Off-thread `.spesh` shader compilation and validation (`shader_check`).
+    ShaderCheck,
+    /// Off-thread `.spesh` shader compilation for live hot-reload (`shader_reload`).
+    ShaderReload,
 }
 
 impl JobKind {
@@ -131,6 +135,8 @@ impl JobKind {
             JobKind::ProjectMount => "project_mount",
             JobKind::SpriteBake => "sprite_bake",
             JobKind::ElementaCheck => "elementa_check",
+            JobKind::ShaderCheck => "shader_check",
+            JobKind::ShaderReload => "shader_reload",
         }
     }
 }

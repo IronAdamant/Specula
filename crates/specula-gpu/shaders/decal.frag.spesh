@@ -1,0 +1,162 @@
+// Decals, fragment stage (src/effects.rs, docs/design/VFX.md).
+feature GI_FIELDS;
+feature SUN_SHADOW;
+use decal::*;
+
+#[binding(0, 0)]
+uniform shadow_map: sampler2d_array_shadow;
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+use effects_light::*;
+use gi::*;
+
+#[in(0)]
+#[flat]
+v_inv0: vec4;
+#[in(1)]
+#[flat]
+v_inv1: vec4;
+#[in(2)]
+#[flat]
+v_inv2: vec4;
+#[in(3)]
+#[flat]
+v_inv3: vec4;
+#[in(4)]
+#[flat]
+v_up: vec4;
+#[in(5)]
+#[flat]
+v_color: vec4;
+#[in(6)]
+#[flat]
+v_uv: vec4;
+#[in(7)]
+#[flat]
+v_params: vec4;
+#[in(8)]
+#[flat]
+v_info: uvec4;
+#[in(9)]
+#[flat]
+v_axis_x: vec3;
+
+#[out(0)]
+out_color: vec4;
+
+fn depth_at(size: ivec2, p: ivec2) -> f32 {
+    return texel_fetch(textures[pc.depth], clamp(p, ivec2(0), size - 1), 0).r;
+}
+
+fn is_sky(d: f32) -> bool {
+    return if (pc.mode & 1u) != 0u { d <= 0.0 } else { d >= 1.0 };
+}
+
+fn world_at(size: ivec2, p: ivec2, d: f32) -> vec3 {
+    let ndc: vec2 = (vec2(p) + 0.5) / vec2(size) * 2.0 - 1.0;
+    let w: vec4 = pc.frame.inv_view_proj * vec4(ndc, d, 1.0);
+    return w.xyz / w.w;
+}
+
+fn depth_normal(size: ivec2, p: ivec2, d: f32, here: vec3) -> vec3 {
+    let l: f32 = depth_at(size, p - ivec2(1, 0));
+    let r: f32 = depth_at(size, p + ivec2(1, 0));
+    let u: f32 = depth_at(size, p - ivec2(0, 1));
+    let dn: f32 = depth_at(size, p + ivec2(0, 1));
+    let dx: vec3 = if abs(r - d) < abs(d - l) {
+        world_at(size, p + ivec2(1, 0), r) - here
+    } else {
+        here - world_at(size, p - ivec2(1, 0), l)
+    };
+    let dy: vec3 = if abs(dn - d) < abs(d - u) {
+        world_at(size, p + ivec2(0, 1), dn) - here
+    } else {
+        here - world_at(size, p - ivec2(0, 1), u)
+    };
+    let mut n: vec3 = cross(dx, dy);
+    let len: f32 = length(n);
+    n = if len > 1e-12 { n / len } else { v_up.xyz };
+    return if dot(n, pc.cam_pos.xyz - here) < 0.0 { -n } else { n };
+}
+
+#[stage(fragment)]
+fn main() {
+    let size: ivec2 = texture_size(textures[pc.depth], 0);
+    let px: ivec2 = ivec2(frag_coord().xy);
+    let d: f32 = depth_at(size, px);
+    let p: vec3 = world_at(size, px, d);
+    let inv: mat4 = mat4(v_inv0, v_inv1, v_inv2, v_inv3);
+    let local: vec3 = (inv * vec4(p, 1.0)).xyz;
+    let uv01: vec2 = local.xz + 0.5;
+    let uv: vec2 = mix(v_uv.xy, v_uv.zw, uv01);
+    let gx: vec2 = clamp(dfdx(uv), vec2(-0.02), vec2(0.02));
+    let gy: vec2 = clamp(dfdy(uv), vec2(-0.02), vec2(0.02));
+    let tex: vec4 = if v_info.x != 0u {
+        sample_grad(textures[nonuniform(v_info.x - 1u)], uv, gx, gy)
+    } else {
+        vec4(1.0)
+    };
+    let nmap: vec3 = if v_info.y != 0u {
+        sample_grad(textures[nonuniform(v_info.y - 1u)], uv, gx, gy).xyz * 2.0 - 1.0
+    } else {
+        vec3(0.0, 0.0, 1.0)
+    };
+    let inside: bool = all(less_than_equal(abs(local), vec3(0.5)));
+    if is_sky(d) || !inside {
+        discard;
+    }
+    let n: vec3 = depth_normal(size, px, d, p);
+    let facing: f32 = smoothstep(v_up.w, v_up.w + 0.2, dot(n, v_up.xyz));
+    let ends: f32 = 1.0 - smoothstep(0.35, 0.5, abs(local.y));
+    let a: f32 = clamp(tex.a * v_color.a * facing * ends, 0.0, 1.0);
+    if a < 1.0 / 512.0 {
+        discard;
+    }
+    let mut fog_t: f32 = 1.0;
+    let mut fog_c: vec3 = vec3(0.0);
+    if FOG {
+        let dv: vec3 = p - pc.frame.camera_time.xyz;
+        let dist: f32 = length(dv);
+        let dir: vec3 = dv / max(dist, 1e-6);
+        fog_t = fog_transmittance(pc.frame, dir, dist, false);
+        fog_c = fog_radiance(pc.frame, dir);
+    }
+    let tint: vec3 = tex.rgb * v_color.rgb;
+    if MULTIPLY {
+        let mut m: vec3 = mix(vec3(1.0), tint, a);
+        m = mix(vec3(1.0), m, fog_t);
+        const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+        out_color = vec4(m, if SSAO { dot(m, LUMA) } else { 1.0 });
+        return;
+    }
+    let mut t: vec3 = v_axis_x - n * dot(v_axis_x, n);
+    t = if dot(t, t) > 1e-8 {
+        normalize(t)
+    } else {
+        normalize(cross(n, if abs(n.y) < 0.99 { vec3(0.0, 1.0, 0.0) } else { vec3(1.0, 0.0, 0.0) }))
+    };
+    let b: vec3 = cross(n, t);
+    let k: f32 = v_params.w;
+    let sn: vec3 = normalize(t * (nmap.x * k) - b * (nmap.y * k) + n * max(nmap.z, 1e-3));
+    let view: vec3 = normalize(pc.cam_pos.xyz - p);
+    let mut diffuse: vec3 = gi_ambient(p, n, view);
+    let ndl: f32 = max(dot(sn, pc.frame.sun_dir.xyz), 0.0);
+    let mut shadow: f32 = 1.0;
+    if SHADOWS && ndl > 0.0 {
+        shadow = sun_shadow(p, n);
+    }
+    diffuse += pc.frame.sun_color.rgb * ndl * shadow;
+    diffuse += point_lights(p, sn);
+    let mut c: vec3 = tint * diffuse;
+    let spec: f32 = v_params.y;
+    if spec > 0.0 {
+        let rough: f32 = clamp(v_params.x, 0.03, 1.0);
+        let power: f32 = 2.0 / (rough * rough * rough * rough) - 2.0;
+        let h: vec3 = normalize(view + pc.frame.sun_dir.xyz);
+        c += pc.frame.sun_color.rgb * (spec * shadow * pow(max(dot(sn, h), 0.0), max(power, 1.0)) * (power + 8.0) / 25.0) * ndl;
+    }
+    c += tint * v_params.z;
+    c = c * fog_t + fog_c * (1.0 - fog_t);
+    out_color = vec4(display(c) * a, a);
+}

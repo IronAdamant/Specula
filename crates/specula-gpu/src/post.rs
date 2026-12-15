@@ -269,14 +269,26 @@ pub fn record_post_pass(
                     g
                 },
             };
-            let target = if res.fxaa { res.ldr } else { res.out };
+            let target = if res.fxaa {
+                res.ldr
+            } else if res.custom_post {
+                res.post_in
+            } else {
+                res.out
+            };
             let out = g.color_attachment(p, target, [0.0; 4]);
             fullscreen(dev, cmd, pipelines.composite, layout, &out, extent, &pc, extra);
         }
         FramePass::Fxaa => {
             let pc = push(slot(res.ldr), NO_TEXTURE, extent, 0, [0.0; 4]);
-            let out = g.color_attachment(p, res.out, [0.0; 4]);
+            let target = if res.custom_post { res.post_in } else { res.out };
+            let out = g.color_attachment(p, target, [0.0; 4]);
             fullscreen(dev, cmd, pipelines.fxaa, layout, &out, extent, &pc, extra);
+        }
+        FramePass::CustomPost => {
+            let pc = push(slot(res.post_in), NO_TEXTURE, extent, 0, [0.0; 4]);
+            let out = g.color_attachment(p, res.out, [0.0; 4]);
+            fullscreen(dev, cmd, pipelines.custom_post, layout, &out, extent, &pc, extra);
         }
         other => debug_assert!(false, "not a post pass: {other:?}"),
     }

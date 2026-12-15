@@ -1,0 +1,101 @@
+// Sight's ID buffer, sprites and tile chunks (see src/idbuffer.rs).
+feature IDS;
+use sprite::*;
+
+#[spec(0)]
+const MODE: u32 = 0u;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_uv: vec2;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+#[flat]
+v_tint: vec4;
+#[in(3)]
+#[flat]
+v_info: uvec4;
+#[in(4)]
+#[flat]
+v_rect: vec4;
+#[in(5)]
+#[flat]
+v_params: vec4;
+#[in(6)]
+#[flat]
+v_tile: vec4;
+#[in(7)]
+#[flat]
+v_normal: vec3;
+#[in(8)]
+#[flat]
+v_id: u32;
+#[in(9)]
+#[flat]
+v_glyph: uvec4;
+#[in(10)]
+#[flat]
+v_seq: u32;
+
+#[out(0)]
+out_id: u32;
+
+use sprite_texel::*;
+use glyph::*;
+
+fn run_ids_sprite() {
+    if v_world.x != v_world.x || v_normal.x != v_normal.x {
+        return;
+    }
+    let ppe: vec2 = glyph_pixels_per_em(v_uv);
+    let mut texel: vec4 = vec4(0.0);
+    if v_info.w == KIND_GLYPH {
+        texel = vec4(1.0, 1.0, 1.0, glyph_coverage(v_glyph.xy, v_glyph.z, v_info.x, v_glyph.w, v_rect, v_uv, ppe));
+    } else {
+        texel = if v_info.w == KIND_TILES { tile_texel() } else { sprite_texel() };
+    }
+    let a: f32 = clamp(texel.a * v_tint.a, 0.0, 1.0);
+    let cutout: bool = (v_info.y & FLAG_CUTOUT) != 0u;
+    if if cutout { a < v_params.x } else { a <= 0.0 } {
+        discard;
+    }
+    if v_id == 0u {
+        discard;
+    }
+    let t: IdTarget = IdTarget {
+        stats: pc.idp.stats,
+        seen: pc.idp.seen,
+        width: pc.idp.width,
+        epoch: pc.idp.epoch,
+        height: pc.idp.height,
+        cover: pc.idp.cover,
+    };
+    let fc: vec4 = frag_coord();
+    if MODE == 0u {
+        out_id = v_id;
+    } else if MODE == 1u {
+        if t.cover != 0u && (cutout || a >= COVER_ALPHA) {
+            id_cover(t, uvec2(fc.xy), v_seq);
+        }
+        if !cutout {
+            id_insert(t, v_id, uvec2(fc.xy));
+        }
+    } else {
+        id_rasterized(t, v_id);
+    }
+}
+
+#[cfg(COUNTING)]
+#[stage(fragment, early_depth)]
+fn main() {
+    run_ids_sprite();
+}
+
+#[cfg(not(COUNTING))]
+#[stage(fragment)]
+fn main() {
+    run_ids_sprite();
+}

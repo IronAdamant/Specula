@@ -1,0 +1,91 @@
+// Specula terrain (src/terrain.rs, docs/design/TERRAIN.md).
+// Imported after frame.spesh; not compiled on its own.
+
+struct TerrainLayer {
+    tint_rough: vec4, // linear tint, roughness
+    params: vec4,     // specular, 1 / uv scale, cos(triplanar slope) (-1: never), normal strength
+    tex: uvec4,       // albedo slot + 1, normal slot + 1 (0 = none)
+}
+
+struct Terrain {
+    grid: vec4,  // x0, z0 (local position of sample 0), cell x, cell z
+    size: uvec4, // columns, rows, heights slot + 1, normals slot + 1
+    more: uvec4, // splat slot + 1, layer count
+    look: vec4,  // grain
+    layers: [TerrainLayer; 4],
+}
+
+#[buffer(readonly, align = 16)]
+struct Terrains {
+    items: [Terrain],
+}
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+// A sample's height: the f32's four bytes in an RGBA8 texel, reassembled bit for bit.
+fn terrain_height(slot: u32, p: ivec2) -> f32 {
+    let t: vec4 = texel_fetch(textures[nonuniform(slot - 1u)], p, 0);
+    let b: uvec4 = uvec4(round(t * 255.0));
+    return bitcast_f32(b.r | (b.g << 8u) | (b.b << 16u) | (b.a << 24u));
+}
+
+struct TerrainVertex {
+    world: vec3,
+    cell: vec2,
+}
+
+fn terrain_vertex(f: Frame, d: Draw, ts: Terrains, in_pos: vec3) -> TerrainVertex {
+    let t: Terrain = ts.items[d.ext.x];
+    let grid: vec2 = in_pos.xz;
+    let ring: bool = in_pos.y > 0.5;
+    let step_sz: f32 = d.color.z;
+    let n: f32 = if d.color.w > 0.5 { 8.0 } else { 16.0 };
+    let size: vec2 = vec2(t.size.xy) - 1.0;
+    let base: vec2 = d.color.xy + grid * step_sz;
+    let hs: u32 = t.size.z;
+    let r0: f32 = d.color2.x;
+    let offset: f32 = d.color2.y;
+    let mut q: vec2 = base;
+    for k in d.ext.z..min(d.ext.w, 12u) {
+        let c: vec2 = min(q, size);
+        let h: f32 = terrain_height(hs, ivec2(c));
+        let w: vec4 = d.model * vec4(t.grid.x + c.x * t.grid.z, h, t.grid.y + c.y * t.grid.w, 1.0);
+        let dist: f32 = length(w.xyz - f.camera_time.xyz);
+        let full: f32 = f32(k) + offset;
+        let end: f32 = r0 * exp2(full);
+        let start: f32 = if full == 0.0 { 0.7 * end } else { 0.85 * end };
+        let m: f32 = clamp((dist - start) / max(end - start, 1e-6), 0.0, 1.0);
+        if m <= 0.0 {
+            break;
+        }
+        let span: f32 = exp2(f32(k + 1u));
+        q = mix(q, q - mod(q, vec2(span)), m);
+        if m < 1.0 {
+            break;
+        }
+    }
+    let mp: vec2 = min(q, size);
+    let fl: vec2 = floor(mp);
+    let fr: vec2 = mp - fl;
+    let mut hm: f32 = terrain_height(hs, ivec2(fl));
+    if fr.x != 0.0 || fr.y != 0.0 {
+        let f1: vec2 = min(fl + 1.0, size);
+        let h10: f32 = terrain_height(hs, ivec2(i32(f1.x), i32(fl.y)));
+        let h01: f32 = terrain_height(hs, ivec2(i32(fl.x), i32(f1.y)));
+        let h11: f32 = terrain_height(hs, ivec2(f1));
+        hm = mix(mix(hm, h10, fr.x), mix(h01, h11, fr.x), fr.y);
+    }
+    if ring {
+        let sides: u32 = d.ext.y;
+        let drop: bool = (grid.x == 0.0 && base.x <= 0.0 && (sides & 1u) != 0u)
+            || (grid.x == n && base.x >= size.x && (sides & 2u) != 0u)
+            || (grid.y == 0.0 && base.y <= 0.0 && (sides & 4u) != 0u)
+            || (grid.y == n && base.y >= size.y && (sides & 8u) != 0u);
+        if drop {
+            hm -= d.color2.z;
+        }
+    }
+    let world: vec3 = (d.model * vec4(t.grid.x + mp.x * t.grid.z, hm, t.grid.y + mp.y * t.grid.w, 1.0)).xyz;
+    return TerrainVertex { world, cell: mp };
+}

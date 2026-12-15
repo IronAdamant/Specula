@@ -1,0 +1,62 @@
+// Specula ID buffer, blended draws (no colour output; needs fragmentStoresAndAtomics).
+feature IDS_FRAG;
+use ids::*;
+
+#[spec(0)]
+const MODE: u32 = 0u;
+
+#[in(0)]
+#[flat]
+v_ids: uvec2;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+v_normal: vec3;
+#[cfg(TEXTURED)]
+#[in(3)]
+v_uv: vec2;
+
+fn shown() -> bool {
+    #[cfg(TEXTURED)]
+    {
+        let fc: vec4 = frag_coord();
+        if (pc.faces & FACES_FOLIAGE) != 0u && foliage_faded(pc.frame, pc.draws.items[v_ids.y].ext.w, v_world, fc.xy) {
+            return false;
+        }
+        if cut_out(v_ids.y, v_uv, v_normal, v_world) {
+            return false;
+        }
+    }
+    if (pc.faces & 3u) == FACES_LAVA {
+        let cam: vec3 = pc.frame.camera_time.xyz;
+        let near_face: bool = dot(v_normal, cam - v_world) > 0.0;
+        let m: mat4 = pc.draws.items[v_ids.y].model;
+        let scale: vec3 = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
+        let rot: mat3 = mat3(m[0].xyz / scale.x, m[1].xyz / scale.y, m[2].xyz / scale.z);
+        let ro: vec3 = transpose(rot) * (cam - m[3].xyz);
+        let inside_box: bool = all(less_than(abs(ro), 0.5 * scale));
+        return near_face != inside_box;
+    }
+    return true;
+}
+
+fn glass_alpha() -> f32 {
+    return clamp(pc.draws.items[v_ids.y].color.a, 0.0, 1.0);
+}
+
+#[stage(fragment, early_depth)]
+fn main() {
+    let id: u32 = v_ids.x;
+    if id == 0u || !shown() {
+        return;
+    }
+    let fc: vec4 = frag_coord();
+    if MODE == 1u {
+        id_rasterized(id_target(), id);
+    } else {
+        if pc.cover != 0u && (pc.faces & FACES_COVER_GLASS) != 0u && glass_alpha() >= COVER_ALPHA {
+            id_cover(id_target(), uvec2(fc.xy), record_seq(v_ids.y));
+        }
+        id_insert(id_target(), id, uvec2(fc.xy));
+    }
+}

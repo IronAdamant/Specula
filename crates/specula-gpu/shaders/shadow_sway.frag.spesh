@@ -1,0 +1,25 @@
+// Specula shadow pipeline, fragment stage of unmasked swaying casters.
+use frame::*;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    bones: Bones,
+}
+
+#[in(0)]
+v_world: vec3;
+#[in(1)]
+#[flat]
+v_draw: u32;
+
+#[stage(fragment)]
+fn main() {
+    let fc: vec4 = frag_coord();
+    if sway_shadow_faded(pc.frame, pc.draws.items[v_draw].ext.w, v_world, fc.xy) {
+        discard;
+    }
+}

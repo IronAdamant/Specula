@@ -1,0 +1,60 @@
+// Decals, vertex stage (src/effects.rs).
+use decal::*;
+
+#[out(0)]
+#[flat]
+v_inv0: vec4;
+#[out(1)]
+#[flat]
+v_inv1: vec4;
+#[out(2)]
+#[flat]
+v_inv2: vec4;
+#[out(3)]
+#[flat]
+v_inv3: vec4;
+#[out(4)]
+#[flat]
+v_up: vec4;
+#[out(5)]
+#[flat]
+v_color: vec4;
+#[out(6)]
+#[flat]
+v_uv: vec4;
+#[out(7)]
+#[flat]
+v_params: vec4;
+#[out(8)]
+#[flat]
+v_info: uvec4;
+#[out(9)]
+#[flat]
+v_axis_x: vec3;
+
+const CUBE: [u32; 36] = [
+    0u, 2u, 3u, 0u, 3u, 1u,
+    4u, 5u, 7u, 4u, 7u, 6u,
+    0u, 4u, 6u, 0u, 6u, 2u,
+    1u, 3u, 7u, 1u, 7u, 5u,
+    0u, 1u, 5u, 0u, 5u, 4u,
+    2u, 6u, 7u, 2u, 7u, 3u,
+];
+
+#[stage(vertex)]
+fn main() {
+    let d: DecalRec = pc.decals.items[u32(instance_index())];
+    let c: u32 = CUBE[vertex_index()];
+    let corner: vec3 = vec3(f32(c & 1u), f32((c >> 1u) & 1u), f32((c >> 2u) & 1u)) - 0.5;
+    set_position(pc.frame.view_proj * (d.model * vec4(corner, 1.0)));
+    v_inv0 = d.inv[0];
+    v_inv1 = d.inv[1];
+    v_inv2 = d.inv[2];
+    v_inv3 = d.inv[3];
+    v_up = d.up;
+    v_color = d.color;
+    v_uv = d.uv;
+    v_params = d.params;
+    v_info = d.info;
+    v_axis_x = normalize(d.model[0].xyz);
+}

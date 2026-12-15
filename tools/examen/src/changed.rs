@@ -207,7 +207,7 @@ mod tests {
             ".gitattributes",
             ".mcp.json",
             "crates/specula/src/lib.rs",
-            "crates/specula-gpu/shaders/mesh.frag",
+            "crates/specula-gpu/shaders/mesh.frag.spesh",
             "crates/specula-gpu/shaders/mesh.frag.spv",
             "crates/specula-physics/clippy.toml",
             "new-folder/file",

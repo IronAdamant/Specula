@@ -244,6 +244,14 @@ pub const KITS: &[Kit] = &[
         steps: "taste_query for what they chose before; gallery_create a few real options; gallery_wait for their pick (they may be away: do other work); gallery_apply it",
         done: "gallery_get shows the owner's pick applied, and taste_query returns it next time",
     },
+    Kit {
+        name: "write_shaders",
+        about: "author, check, and hot-reload .spesh shaders",
+        tools: &["shader_schema", "shader_list", "shader_check", "shader_reload"],
+        more: &["project_read", "project_write", "sight_frame"],
+        steps: "shader_schema for grammar and ABI; shader_list to inspect stages and project shaders; write assets/shaders/<name>.spesh with project_write and verify with shader_check; shader_reload to hot-swap it live",
+        done: "shader_check returns ok and shader_list or shader_reload confirms the active shader",
+    },
 ];
 
 /// Engine tools that belong to no job's kit, and why. Everything else is in a kit

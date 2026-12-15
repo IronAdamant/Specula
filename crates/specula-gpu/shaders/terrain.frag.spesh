@@ -1,0 +1,3 @@
+// Entry point: terrain patches as the world shows them (see terrain_frag.spesh).
+feature GI_FIELDS;
+use terrain_frag::*;

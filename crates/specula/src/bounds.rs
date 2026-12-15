@@ -335,6 +335,9 @@ pub const OVERRIDES: &[Override] = &[
     o("audio_preview", "path", 512, false, "a project path"),
     o("audio_played", "by", 64, false, "an agent or game name"),
     o("audio_played", "name_prefix", 64, false, "the start of a sound name"),
+    o("shader_check", "source", 256 * 1024, false, "shader source is at most 256 KiB (shader_tools::MAX_SOURCE_BYTES)"),
+    o("shader_check", "features", 16, true, "feature flags per shader compile (shader_tools::MAX_FEATURES)"),
+    o("shader_reload", "features", 16, true, "feature flags per shader compile (shader_tools::MAX_FEATURES)"),
 ];
 
 /// A refused argument: what an agent changes, as data.

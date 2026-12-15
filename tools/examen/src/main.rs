@@ -32,6 +32,7 @@ mod native;
 mod passed;
 mod pin;
 mod run;
+mod shaders;
 mod ship;
 mod soak;
 mod testlog;
@@ -96,6 +97,12 @@ examen: the repository's own tooling
       Release pre-flight: runs Sepulcra controller-only and 800p Steam Deck checks; with --gpu,
       also validates perf.example.toml budgets under live Map 2 combat, sustained >= 30 fps
       pacing, 1280x800 captures, and explicit hardware-adapter honesty in release-check.json.
+
+  examen shaders [--check] [--dry-run] [--msl-check] [--external-val] [--out DIR]
+      Compiles all 58 .vert.spesh/.frag.spesh stages under crates/specula-gpu/shaders/ to SPIR-V
+      1.6 + MSL 3.x, runs structural SPIR-V and Intel RaptorLake guards, and writes .spv outputs
+      when changed. --check verifies bit-for-bit .spv sync and no legacy GLSL/.sh files remain;
+      --dry-run validates without modifying committed .spv files; --external-val runs spirv-val.
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -144,6 +151,7 @@ fn main() {
         "crash-triage" => crash::main(args),
         "soak" => soak::main(args),
         "release-check" => ship::main(args),
+        "shaders" => shaders::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

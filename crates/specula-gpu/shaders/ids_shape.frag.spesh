@@ -1,0 +1,49 @@
+// Sight's ID buffer, vector shapes (see src/idbuffer.rs).
+feature IDS;
+use sprite::*;
+
+#[spec(0)]
+const MODE: u32 = 1u;
+
+#[in(0)]
+v_color: vec4;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+#[flat]
+v_id: u32;
+#[in(3)]
+#[flat]
+v_seq: u32;
+
+#[out(0)]
+out_id: u32;
+
+#[stage(fragment, early_depth)]
+fn main() {
+    if v_world.x != v_world.x {
+        return;
+    }
+    if clamp(v_color.a, 0.0, 1.0) <= 0.0 || v_id == 0u {
+        discard;
+    }
+    let t: IdTarget = IdTarget {
+        stats: pc.idp.stats,
+        seen: pc.idp.seen,
+        width: pc.idp.width,
+        epoch: pc.idp.epoch,
+        height: pc.idp.height,
+        cover: pc.idp.cover,
+    };
+    let fc: vec4 = frag_coord();
+    if MODE == 1u {
+        if t.cover != 0u && clamp(v_color.a, 0.0, 1.0) >= COVER_ALPHA {
+            id_cover(t, uvec2(fc.xy), v_seq);
+        }
+        id_insert(t, v_id, uvec2(fc.xy));
+    } else if MODE == 2u {
+        id_rasterized(t, v_id);
+    } else {
+        out_id = v_id;
+    }
+}

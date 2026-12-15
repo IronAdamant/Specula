@@ -1,0 +1,188 @@
+// Terrain patches, fragment stage (src/terrain.rs, docs/design/TERRAIN.md).
+feature GI_FIELDS;
+use frame::*;
+use terrain::*;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    terrains: Terrains,
+}
+
+use lit_common::*;
+
+#[cfg(FORM)]
+use form::*;
+
+#[in(0)]
+v_world: vec3;
+#[in(1)]
+v_cell: vec2;
+#[in(2)]
+#[flat]
+v_terrain: u32;
+#[in(3)]
+#[flat]
+v_cof0: vec3;
+#[in(4)]
+#[flat]
+v_cof1: vec3;
+#[in(5)]
+#[flat]
+v_cof2: vec3;
+#[in(6)]
+v_gi: vec3;
+
+#[out(0)]
+out_color: vec4;
+
+fn grain_hash(p: vec2) -> f32 {
+    let mut p3: vec3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn grain_noise(x: vec2) -> f32 {
+    let i: vec2 = floor(x);
+    let mut f: vec2 = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(grain_hash(i), grain_hash(i + vec2(1.0, 0.0)), f.x),
+        mix(grain_hash(i + vec2(0.0, 1.0)), grain_hash(i + vec2(1.0)), f.x),
+        f.y,
+    );
+}
+
+fn project(slot: u32, uv: vec2, dx: vec2, dy: vec2) -> vec4 {
+    return sample_grad(textures[nonuniform(slot - 1u)], uv, dx, dy);
+}
+
+fn layer_texture(slot: u32, p: vec3, n: vec3, inv_scale: f32, cos_thr: f32, dpx: vec3, dpy: vec3) -> vec4 {
+    let top: vec4 = project(slot, p.xz * inv_scale, dpx.xz * inv_scale, dpy.xz * inv_scale);
+    if cos_thr < 0.0 {
+        return top;
+    }
+    let an: vec3 = abs(n);
+    let s: f32 = smoothstep(cos_thr, cos_thr - 0.15, an.y);
+    if s <= 0.0 {
+        return top;
+    }
+    let mut wgt: vec3 = an * an;
+    wgt *= wgt;
+    wgt /= max(wgt.x + wgt.y + wgt.z, 1e-6);
+    let mut tri: vec4 = top * wgt.y;
+    let mut used: f32 = wgt.y;
+    if wgt.x > 0.02 {
+        tri += project(slot, p.zy * inv_scale, dpx.zy * inv_scale, dpy.zy * inv_scale) * wgt.x;
+        used += wgt.x;
+    }
+    if wgt.z > 0.02 {
+        tri += project(slot, p.xy * inv_scale, dpx.xy * inv_scale, dpy.xy * inv_scale) * wgt.z;
+        used += wgt.z;
+    }
+    return mix(top, tri / max(used, 1e-6), s);
+}
+
+#[stage(fragment)]
+fn main() {
+    let size: uvec4 = pc.terrains.items[v_terrain].size;
+    let more: uvec4 = pc.terrains.items[v_terrain].more;
+    let grain: f32 = pc.terrains.items[v_terrain].look.x;
+    let uv: vec2 = (v_cell + 0.5) / vec2(size.xy);
+    let nl: vec3 = sample(textures[nonuniform(size.w - 1u)], uv).xyz * 2.0 - 1.0;
+    let mut n: vec3 = normalize(mat3(v_cof0, v_cof1, v_cof2) * nl);
+    let splat: vec4 = sample(textures[nonuniform(more.x - 1u)], uv);
+    let dpx: vec3 = dfdx(v_world);
+    let dpy: vec3 = dfdy(v_world);
+    let mut weights: [f32; 4] = [splat.r, splat.g, splat.b, splat.a];
+    let count: u32 = min(more.y, 4u);
+    let mut albedo: vec3 = vec3(0.0);
+    let mut rough: f32 = 0.0;
+    let mut spec: f32 = 0.0;
+    let mut total: f32 = 0.0;
+    let mut bend: vec2 = vec2(0.0);
+    let g: f32 = if grain > 0.0 { grain_noise(v_world.xz * 1.3) } else { 0.5 };
+    let grain_k: f32 = 1.0 + grain * (g - 0.5) * 0.6;
+    let mut detail_k: f32 = 1.0;
+    let fp: f32 = max(length(dpx), length(dpy));
+    let detail: f32 = if grain > 0.0 { 1.0 - smoothstep(0.04, 0.2, fp) } else { 0.0 };
+    if detail > 0.0 {
+        let g2: f32 = grain_noise(v_world.xz * 11.3 + 17.0) * 0.6 + grain_noise(v_world.zx * 3.7 + 5.0) * 0.4;
+        detail_k = 1.0 + detail * max(grain, 0.5) * (g2 - 0.5) * 1.3;
+        let h: f32 = (g2 - 0.5) * 2.2 * detail;
+        weights[0] *= 1.0 + h;
+        weights[1] *= 1.0 - h;
+        weights[2] *= 1.0 + h;
+        weights[3] *= 1.0 - h;
+    }
+    #[unroll]
+    for k in 0u..4u {
+        let w: f32 = if k < count { weights[k] } else { 0.0 };
+        if w < 1.0 / 256.0 {
+            continue;
+        }
+        let tint_rough: vec4 = pc.terrains.items[v_terrain].layers[k].tint_rough;
+        let params: vec4 = pc.terrains.items[v_terrain].layers[k].params;
+        let tex: uvec2 = pc.terrains.items[v_terrain].layers[k].tex.xy;
+        let mut c: vec3 = tint_rough.rgb;
+        if tex.x != 0u {
+            c *= layer_texture(tex.x, v_world, n, params.y, params.z, dpx, dpy).rgb;
+        } else {
+            c *= grain_k;
+        }
+        if tex.y != 0u {
+            let is_val: f32 = params.y;
+            let tn: vec3 = project(tex.y, v_world.xz * is_val, dpx.xz * is_val, dpy.xz * is_val).xyz * 2.0 - 1.0;
+            bend += tn.xy * params.w * w;
+        }
+        albedo += c * (w * detail_k);
+        rough += tint_rough.a * w;
+        spec += params.x * w;
+        total += w;
+    }
+    let inv: f32 = 1.0 / max(total, 1e-4);
+    albedo *= inv;
+    rough = clamp(rough * inv, 0.02, 1.0);
+    spec *= inv;
+    if bend != vec2(0.0) {
+        n = normalize(n + vec3(bend.x, 0.0, bend.y) * inv);
+    }
+    let v: vec3 = normalize(camera_pos() - v_world);
+    #[cfg(FORM)]
+    {
+        out_color = form_view(pc.frame.sky_params.z, n, v, v_world);
+        return;
+    }
+    let mut diffuse: vec3 = vec3(0.0);
+    let mut specular: vec3 = vec3(0.0);
+    let mut sun: f32 = 0.0;
+    let amb: vec3 = if GI && !GI_PIXEL { v_gi } else { lit_ambient(v_world, n, v) };
+    if gi_irradiance_view() {
+        let shown: vec3 = gi_irradiance_shown(amb);
+        out_color = vec4(display(shown), if SSAO && HDR { clamp(dot(shown, LUMA) * pc.frame.ambient.w, 0.0, 60000.0) } else { 1.0 });
+        return;
+    }
+    gather_light(v_world, n, v, rough, amb, &mut diffuse, &mut specular, &mut sun);
+    let mut c: vec3 = albedo * diffuse;
+    let mut ambient: vec3 = if SSAO { albedo * amb } else { vec3(0.0) };
+    if spec > 0.0 {
+        let mm: f32 = 1.0 - max(dot(n, v), 0.0);
+        let m2: f32 = mm * mm;
+        let fresnel: f32 = 0.04 + 0.96 * (m2 * m2 * mm);
+        let reflected: vec3 = mix(env_radiance(reflect(-v, n)) * gi_occlusion(amb), amb, rough);
+        c += spec * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+    }
+    if FOG {
+        let mut tr: f32 = 1.0;
+        c = fogged_at(v_world, c, 1.0, &mut tr);
+        ambient *= tr;
+    }
+    if SSAO && HDR {
+        out_color = vec4(display(c), clamp(dot(ambient, LUMA) * pc.frame.ambient.w, 0.0, 60000.0));
+    } else {
+        out_color = vec4(display(c), 1.0);
+    }
+}

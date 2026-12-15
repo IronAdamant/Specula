@@ -1,0 +1,4 @@
+// Entry point: every material, untextured, in a form view (see mesh_frag.spesh, form.spesh).
+feature GI_FIELDS;
+feature FORM;
+use mesh_frag::*;

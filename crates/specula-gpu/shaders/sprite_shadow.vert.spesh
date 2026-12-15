@@ -1,0 +1,29 @@
+// Sprite shadow casters, vertex stage.
+use sprite::*;
+
+#[out(0)]
+v_uv: vec2;
+#[out(1)]
+#[flat]
+v_info: uvec4;
+#[out(2)]
+#[flat]
+v_rect: vec4;
+#[out(3)]
+#[flat]
+v_cutoff: f32;
+#[out(4)]
+#[flat]
+v_alpha: f32;
+
+#[stage(vertex)]
+fn main() {
+    let it: Item = pc.items.items[u32(instance_index())];
+    let c: Corner = item_corner(it, QUAD[vertex_index()]);
+    set_position(pc.frame.shadow_mats[pc.pass] * vec4(c.world, 1.0));
+    v_uv = c.uv;
+    v_info = it.info;
+    v_rect = it.v3;
+    v_cutoff = it.v5.w;
+    v_alpha = it.tint.a;
+}

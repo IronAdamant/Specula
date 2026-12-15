@@ -1,0 +1,2 @@
+// Entry point: opaque ID draws (see ids_opaque.spesh).
+use ids_opaque::*;

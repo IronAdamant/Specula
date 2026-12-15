@@ -19,7 +19,9 @@ use crate::{
     PipelineStats, SkinVertex, TextureId, Vertex, MAX_BONE_MATRICES, MAX_POINT_LIGHTS, MAX_SHADOW_CASCADES, PASS_BLOOM, PASS_FXAA,
     PASS_OVERLAY, PASS_SCENE, PASS_SHADOW, PASS_SPRITES, PASS_TONEMAP,
 };
-use std::collections::HashMap;
+use specula_shader::ast::{CustomShaderKind, StageKind};
+use specula_shader::ir::Reflection;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::ptr;
@@ -147,6 +149,22 @@ enum Shader {
     MeshFormFrag = 55,
     MeshTexFormFrag = 56,
     TerrainFormFrag = 57,
+}
+
+const fn build_shader_names() -> [&'static str; SHADERS.len()] {
+    let mut names = [""; SHADERS.len()];
+    let mut i = 0;
+    while i < SHADERS.len() {
+        names[i] = SHADERS[i].0;
+        i += 1;
+    }
+    names
+}
+
+static BUILTIN_SHADER_NAMES: [&str; SHADERS.len()] = build_shader_names();
+
+pub fn builtin_shader_names() -> &'static [&'static str] {
+    &BUILTIN_SHADER_NAMES
 }
 
 /// Offscreen targets and the tone mapped image FXAA reads (readback bytes are sRGB RGBA8).
@@ -1661,6 +1679,43 @@ pub struct Pipelines {
     ids_counting: bool,
     /// Variants being built on a worker thread, and what that has built so far.
     background: Background,
+    /// Active dev overrides of built-in shader stages (`name` -> SPIR-V byte length).
+    builtin_overrides: BTreeMap<String, usize>,
+    /// Registered custom surface and post fragment shaders.
+    custom_shaders: BTreeMap<String, CustomShaderEntry>,
+    active_custom_surface: Option<String>,
+    active_custom_post: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CustomSurfaceKey {
+    format: VkFormat,
+    blended: bool,
+    features: u32,
+    skinned: bool,
+    textured: bool,
+}
+
+enum CustomPipelines {
+    Surface {
+        untextured_module: Option<VkShaderModule>,
+        textured_module: Option<VkShaderModule>,
+        variants: BTreeMap<CustomSurfaceKey, VkPipeline>,
+    },
+    Post {
+        module: VkShaderModule,
+        formats: BTreeMap<VkFormat, VkPipeline>,
+    },
+}
+
+struct CustomShaderEntry {
+    kind: CustomShaderKind,
+    pipelines: CustomPipelines,
+}
+
+enum CustomShaderRebuild {
+    Surface(Vec<(CustomSurfaceKey, VkPipeline)>),
+    Post(Vec<(VkFormat, VkPipeline)>),
 }
 
 /// What `vkCreateGraphicsPipelines` needs, detached from [`Pipelines`] so a worker thread can
@@ -1796,6 +1851,10 @@ pub struct FramePipelines {
     /// The overlay without a depth attachment, for a direct frame whose last pass (particles or
     /// decals) renders without one.
     pub overlay_flat: VkPipeline,
+    /// Active custom fullscreen post-processing pipeline (`VK_NULL_HANDLE` when inactive).
+    pub custom_post: VkPipeline,
+    /// Active custom surface blended pipelines by `skinned | (textured << 1)`.
+    pub custom_blended: [VkPipeline; 4],
 }
 
 fn spirv_words(bytes: &[u8]) -> Vec<u32> {
@@ -1860,6 +1919,10 @@ impl Pipelines {
             variants: Variants::default(),
             ids_counting: false,
             background: Background::default(),
+            builtin_overrides: BTreeMap::new(),
+            custom_shaders: BTreeMap::new(),
+            active_custom_surface: None,
+            active_custom_post: None,
         };
         let result = (|| {
             for (name, spv) in SHADERS {
@@ -2005,19 +2068,52 @@ impl Pipelines {
         effects: (bool, bool),
         flash: bool,
     ) -> Result<FramePipelines, GpuError> {
-        let scene_format = if mode.hdr() {
-            HDR_FORMAT
-        } else if mode.fxaa {
-            LDR_FORMAT
-        } else {
-            final_format
-        };
+        let custom_post_pipe = self
+            .active_custom_post
+            .as_ref()
+            .and_then(|n| self.custom_shaders.get(n))
+            .and_then(|e| match &e.pipelines {
+                CustomPipelines::Post { formats, .. } => formats.get(&final_format).copied(),
+                CustomPipelines::Surface { .. } => None,
+            })
+            .unwrap_or(VK_NULL_HANDLE);
+        let custom_post_on = custom_post_pipe != VK_NULL_HANDLE;
+        let (scene_format, composite_format, fxaa_format) = frame_pass_formats(final_format, mode, custom_post_on);
         let layout = self.layout;
         let built = self.variants;
         // A form view's own pipelines are looked up, never asked for by `get`, which makes what
         // is missing: whatever the set's bookkeeping says, a form view's frame cannot compile
         // its pipelines.
         let form_frame = features & FEAT_FORM != 0;
+        let mut custom_opaque = [None; 4];
+        let mut custom_blended_map = [None; 4];
+        if !form_frame {
+            if let Some(CustomShaderEntry { pipelines: CustomPipelines::Surface { variants, .. }, .. }) =
+                self.active_custom_surface.as_ref().and_then(|n| self.custom_shaders.get(n))
+            {
+                for (a, b) in OPAQUE_VARIANTS {
+                    let idx = a as usize | (b as usize) << 1;
+                    custom_opaque[idx] = variants
+                        .get(&CustomSurfaceKey {
+                            format: scene_format,
+                            blended: false,
+                            features,
+                            skinned: a,
+                            textured: b,
+                        })
+                        .copied();
+                    custom_blended_map[idx] = variants
+                        .get(&CustomSurfaceKey {
+                            format: scene_format,
+                            blended: true,
+                            features,
+                            skinned: a,
+                            textured: b,
+                        })
+                        .copied();
+                }
+            }
+        }
         let looked: Vec<(PipelineKey, VkPipeline)> = if form_frame { self.by_key.iter().filter(|(k, _)| k.of_form()).copied().collect() } else { Vec::new() };
         let mut get = |want: bool, key: PipelineKey| {
             if !want {
@@ -2028,7 +2124,6 @@ impl Pipelines {
                 self.get(dev, key)
             }
         };
-        let composite_format = if mode.fxaa { LDR_FORMAT } else { final_format };
         let shadows = features & FEAT_SHADOWS != 0;
         // Only the variants built: a frame never compiles one (meshes needing the others don't
         // exist yet).
@@ -2042,13 +2137,36 @@ impl Pipelines {
         for (a, b) in OPAQUE_VARIANTS {
             let have = built.has(a, b) && formed;
             let key = PipelineKey::Mesh { format: scene_format, blended: false, features, skinned: a, textured: b };
-            opaque[a as usize | (b as usize) << 1] = get(have, key)?;
-            shadow[a as usize | (b as usize) << 1] = get(have && shadows, PipelineKey::Shadow { skinned: a, masked: b })?;
+            let idx = a as usize | (b as usize) << 1;
+            let mut pipe = get(have, key)?;
+            if have {
+                if let Some(cp) = custom_opaque[idx] {
+                    pipe = cp;
+                }
+            }
+            opaque[idx] = pipe;
+            shadow[idx] = get(have && shadows, PipelineKey::Shadow { skinned: a, masked: b })?;
         }
         let mut blended = [VK_NULL_HANDLE; 2];
         for (skinned, _) in BLENDED_VARIANTS {
+            let have = built.has(skinned, false) && formed;
             let key = PipelineKey::Mesh { format: scene_format, blended: true, features, skinned, textured: false };
-            blended[skinned as usize] = get(built.has(skinned, false) && formed, key)?;
+            let mut pipe = get(have, key)?;
+            if have {
+                if let Some(cp) = custom_blended_map[skinned as usize] {
+                    pipe = cp;
+                }
+            }
+            blended[skinned as usize] = pipe;
+        }
+        let mut custom_blended = [VK_NULL_HANDLE; 4];
+        for (a, b) in OPAQUE_VARIANTS {
+            let idx = a as usize | (b as usize) << 1;
+            if built.has(a, b) && formed {
+                if let Some(cp) = custom_blended_map[idx] {
+                    custom_blended[idx] = cp;
+                }
+            }
         }
         Ok(FramePipelines {
             layout,
@@ -2059,10 +2177,10 @@ impl Pipelines {
             bloom_down: get(mode.bloom(), PipelineKey::BloomDown)?,
             bloom_up: get(mode.bloom(), PipelineKey::BloomUp)?,
             composite: get(mode.hdr(), PipelineKey::Composite { format: composite_format, features: composite_features(mode) })?,
-            fxaa: get(mode.fxaa, PipelineKey::Fxaa { format: final_format, luma_alpha: mode.hdr() })?,
+            fxaa: get(mode.fxaa, PipelineKey::Fxaa { format: fxaa_format, luma_alpha: mode.hdr() })?,
             flash_state: get(flash, PipelineKey::FlashState)?,
             flash_cells: get(flash, PipelineKey::FlashCells)?,
-            overlay: get(overlay, PipelineKey::Overlay { format: final_format, depth: mode.direct() })?,
+            overlay: get(overlay, PipelineKey::Overlay { format: final_format, depth: mode.direct() && !custom_post_on })?,
             // Prebuilt with the scene's: a lookup, never a creation.
             sprite_cutout: get(true, PipelineKey::Sprite { format: scene_format, cutout: true, features: features & !(FEAT_GI | FEAT_GI_PIXEL | FEAT_FORM) })?,
             sprite_blended: get(true, PipelineKey::Sprite { format: scene_format, cutout: false, features: features & !(FEAT_GI | FEAT_GI_PIXEL | FEAT_FORM) })?,
@@ -2076,11 +2194,13 @@ impl Pipelines {
             decal_lit: get(effects.1, decal_key(scene_format, features, false))?,
             decal_multiply: get(effects.1, decal_key(scene_format, features, true))?,
             // Water's pass has no depth attachment either.
-            overlay_flat: get(overlay && mode.direct() && (effects.0 || effects.1 || built.terrain), PipelineKey::Overlay { format: final_format, depth: false })?,
+            overlay_flat: get(overlay && mode.direct() && !custom_post_on && (effects.0 || effects.1 || built.terrain), PipelineKey::Overlay { format: final_format, depth: false })?,
             // Built with the terrain variant (in the background): lookups.
             terrain: get(built.terrain && formed, PipelineKey::Terrain { format: scene_format, features })?,
             terrain_shadow: get(built.terrain && shadows, PipelineKey::TerrainShadow)?,
             water: get(built.terrain, PipelineKey::Water { format: scene_format, features: features & !FEAT_FORM })?,
+            custom_post: custom_post_pipe,
+            custom_blended,
         })
     }
 
@@ -2421,6 +2541,696 @@ impl Pipelines {
 
     fn create_with(ctx: &CreateCtx, key: PipelineKey) -> Result<VkPipeline, GpuError> {
         let d = key.desc();
+        let vert_mod = ctx.modules[d.vert as usize];
+        let frag_mod = d.frag.map(|f| ctx.modules[f as usize]);
+        create_pipeline_with_modules(
+            ctx.device,
+            ctx.create,
+            ctx.layout,
+            ctx.cache,
+            vert_mod,
+            frag_mod,
+            &d,
+            &format!("{key:?}"),
+        )
+    }
+
+    pub fn builtin_shader_overrides(&self) -> BTreeMap<String, usize> {
+        self.builtin_overrides.clone()
+    }
+
+    fn resolve_builtin_index(name: &str) -> Result<usize, GpuError> {
+        SHADERS
+            .iter()
+            .position(|&(n, _)| n == name)
+            .ok_or_else(|| GpuError::new(format!("unknown built-in shader: {name}")))
+    }
+
+    fn settle_background_for_swap(&mut self, dev: &Device, formats: &[VkFormat]) {
+        loop {
+            self.poll_background(true);
+            if let Some((want, req_formats)) = self.take_requeue() {
+                let target_formats = if req_formats.is_empty() { formats } else { &req_formats };
+                self.request_variants(dev, want, target_formats);
+            } else if !self.building() {
+                break;
+            }
+        }
+    }
+
+    fn destroy_custom_rebuild(dev: &Device, rebuilt: Vec<(String, CustomShaderRebuild)>) {
+        // SAFETY: newly created pipelines were never submitted.
+        unsafe {
+            for (_, item) in rebuilt {
+                match item {
+                    CustomShaderRebuild::Surface(list) => {
+                        for (_, p) in list {
+                            (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                        }
+                    }
+                    CustomShaderRebuild::Post(list) => {
+                        for (_, p) in list {
+                            (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn swap_builtin_module(&mut self, dev: &Device, formats: &[VkFormat], idx: usize, spv: &[u8], label: &str) -> Result<(), GpuError> {
+        self.settle_background_for_swap(dev, formats);
+        dev.wait_idle();
+        let new_module = create_shader(dev, spv, label)?;
+        let mut rebuilt: Vec<(usize, VkPipeline)> = Vec::new();
+        for (i, (key, _)) in self.by_key.iter().enumerate() {
+            let d = key.desc();
+            if d.vert as usize != idx && d.frag.is_none_or(|f| f as usize != idx) {
+                continue;
+            }
+            let vert_mod = if d.vert as usize == idx { new_module } else { self.modules[d.vert as usize] };
+            let frag_mod = d.frag.map(|f| if f as usize == idx { new_module } else { self.modules[f as usize] });
+            match create_pipeline_with_modules(
+                dev.handle,
+                dev.fns.create_graphics_pipelines,
+                self.layout,
+                self.cache,
+                vert_mod,
+                frag_mod,
+                &d,
+                &format!("reload({label}): {key:?}"),
+            ) {
+                Ok(p) => rebuilt.push((i, p)),
+                Err(e) => {
+                    // SAFETY: all newly built pipelines and `new_module` were never submitted.
+                    unsafe {
+                        for (_, p) in rebuilt {
+                            (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                        }
+                        (dev.fns.destroy_shader_module)(dev.handle, new_module, ptr::null());
+                    }
+                    return Err(e);
+                }
+            }
+        }
+
+        let mut rebuilt_custom: Vec<(String, CustomShaderRebuild)> = Vec::new();
+        let custom_err: Option<GpuError> = 'custom: {
+            for (cname, entry) in &self.custom_shaders {
+                match &entry.pipelines {
+                    CustomPipelines::Surface { untextured_module, textured_module, variants } => {
+                        let mut list = Vec::new();
+                        for &k in variants.keys() {
+                            let d = PipelineKey::Mesh {
+                                format: k.format,
+                                blended: k.blended,
+                                features: k.features,
+                                skinned: k.skinned,
+                                textured: k.textured,
+                            }
+                            .desc();
+                            if d.vert as usize != idx {
+                                continue;
+                            }
+                            let Some(frag_mod) = (if k.textured {
+                                textured_module.or(*untextured_module)
+                            } else {
+                                *untextured_module
+                            }) else {
+                                continue;
+                            };
+                            match create_pipeline_with_modules(
+                                dev.handle,
+                                dev.fns.create_graphics_pipelines,
+                                self.layout,
+                                self.cache,
+                                new_module,
+                                Some(frag_mod),
+                                &d,
+                                &format!("reload_custom_surface({label}, {cname}, {k:?})"),
+                            ) {
+                                Ok(p) => list.push((k, p)),
+                                Err(e) => {
+                                    // SAFETY: partial pipelines never submitted.
+                                    unsafe {
+                                        for (_, p) in list {
+                                            (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                                        }
+                                    }
+                                    break 'custom Some(e);
+                                }
+                            }
+                        }
+                        if !list.is_empty() {
+                            rebuilt_custom.push((cname.clone(), CustomShaderRebuild::Surface(list)));
+                        }
+                    }
+                    CustomPipelines::Post { module, formats } => {
+                        if Shader::FullscreenVert as usize != idx {
+                            continue;
+                        }
+                        let d_base = fullscreen(Shader::FxaaFrag, LDR_FORMAT, Blend::Off);
+                        let mut list = Vec::new();
+                        for &fmt in formats.keys() {
+                            let d = PipelineDesc { color: Some(fmt), ..d_base };
+                            match create_pipeline_with_modules(
+                                dev.handle,
+                                dev.fns.create_graphics_pipelines,
+                                self.layout,
+                                self.cache,
+                                new_module,
+                                Some(*module),
+                                &d,
+                                &format!("reload_custom_post({label}, {cname}, {fmt})"),
+                            ) {
+                                Ok(p) => list.push((fmt, p)),
+                                Err(e) => {
+                                    // SAFETY: partial pipelines never submitted.
+                                    unsafe {
+                                        for (_, p) in list {
+                                            (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                                        }
+                                    }
+                                    break 'custom Some(e);
+                                }
+                            }
+                        }
+                        if !list.is_empty() {
+                            rebuilt_custom.push((cname.clone(), CustomShaderRebuild::Post(list)));
+                        }
+                    }
+                }
+            }
+            None
+        };
+        if let Some(e) = custom_err {
+            Self::destroy_custom_rebuild(dev, rebuilt_custom);
+            // SAFETY: all newly built pipelines and `new_module` were never submitted.
+            unsafe {
+                for (_, p) in rebuilt {
+                    (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                }
+                (dev.fns.destroy_shader_module)(dev.handle, new_module, ptr::null());
+            }
+            return Err(e);
+        }
+
+        let old_module = std::mem::replace(&mut self.modules[idx], new_module);
+        // SAFETY: `wait_idle` finished; every old pipeline and `old_module` is owned here and no longer used.
+        unsafe {
+            for (i, new_p) in rebuilt {
+                let old_p = std::mem::replace(&mut self.by_key[i].1, new_p);
+                (dev.fns.destroy_pipeline)(dev.handle, old_p, ptr::null());
+            }
+            for (cname, item) in rebuilt_custom {
+                let Some(entry) = self.custom_shaders.get_mut(&cname) else { continue };
+                match (&mut entry.pipelines, item) {
+                    (CustomPipelines::Surface { variants, .. }, CustomShaderRebuild::Surface(list)) => {
+                        for (k, new_p) in list {
+                            if let Some(old_p) = variants.insert(k, new_p) {
+                                (dev.fns.destroy_pipeline)(dev.handle, old_p, ptr::null());
+                            }
+                        }
+                    }
+                    (CustomPipelines::Post { formats, .. }, CustomShaderRebuild::Post(list)) => {
+                        for (fmt, new_p) in list {
+                            if let Some(old_p) = formats.insert(fmt, new_p) {
+                                (dev.fns.destroy_pipeline)(dev.handle, old_p, ptr::null());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (dev.fns.destroy_shader_module)(dev.handle, old_module, ptr::null());
+        }
+        Ok(())
+    }
+
+    pub fn reload_builtin_shader(&mut self, dev: &Device, formats: &[VkFormat], name: &str, spv: &[u8]) -> Result<(), GpuError> {
+        let idx = Self::resolve_builtin_index(name)?;
+        let summary = specula_shader::spirv_validate(spv).map_err(|e| GpuError::new(format!("spirv_validate ({name}): {e}")))?;
+        let expected_model = if name.ends_with(".vert") {
+            0u32
+        } else if name.ends_with(".frag") {
+            4u32
+        } else {
+            return Err(GpuError::new(format!("unknown shader stage suffix for '{name}'")));
+        };
+        if !summary.execution_models.contains(&expected_model) {
+            return Err(GpuError::new(format!(
+                "stage mismatch for '{name}': expected execution model {expected_model}, got {:?}",
+                summary.execution_models
+            )));
+        }
+        specula_shader::check_raptorlake_guards(name, spv).map_err(|e| GpuError::new(format!("raptorlake_guards ({name}): {e}")))?;
+        self.swap_builtin_module(dev, formats, idx, spv, name)?;
+        self.builtin_overrides.insert(name.to_string(), spv.len());
+        Ok(())
+    }
+
+    pub fn reset_builtin_shader(&mut self, dev: &Device, formats: &[VkFormat], name: &str) -> Result<(), GpuError> {
+        let idx = Self::resolve_builtin_index(name)?;
+        self.swap_builtin_module(dev, formats, idx, SHADERS[idx].1, name)?;
+        self.builtin_overrides.remove(name);
+        Ok(())
+    }
+
+    fn destroy_custom_entry(dev: &Device, entry: CustomShaderEntry) {
+        // SAFETY: caller ensured the device is idle; handles belong to `dev` and are destroyed once.
+        unsafe {
+            match entry.pipelines {
+                CustomPipelines::Surface { untextured_module, textured_module, variants } => {
+                    for (_, p) in variants {
+                        (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                    }
+                    if let Some(m) = untextured_module {
+                        (dev.fns.destroy_shader_module)(dev.handle, m, ptr::null());
+                    }
+                    if let Some(m) = textured_module {
+                        (dev.fns.destroy_shader_module)(dev.handle, m, ptr::null());
+                    }
+                }
+                CustomPipelines::Post { module, formats } => {
+                    for (_, p) in formats {
+                        (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                    }
+                    (dev.fns.destroy_shader_module)(dev.handle, module, ptr::null());
+                }
+            }
+        }
+    }
+
+    fn validate_custom_reflection(kind: CustomShaderKind, name: &str, spv: &[u8], reflection: &Reflection) -> Result<bool, GpuError> {
+        if name.is_empty() {
+            return Err(GpuError::new("custom shader name must not be empty"));
+        }
+        let summary = specula_shader::spirv_validate(spv).map_err(|e| GpuError::new(format!("spirv_validate ({name}): {e}")))?;
+        if !summary.execution_models.contains(&4u32) {
+            return Err(GpuError::new(format!(
+                "custom shader '{name}' SPIR-V must have Fragment execution model (4), got {:?}",
+                summary.execution_models
+            )));
+        }
+        if reflection.stage != StageKind::Fragment {
+            return Err(GpuError::new(format!("custom shader '{name}' must be a Fragment stage, got {:?}", reflection.stage)));
+        }
+        if reflection.push_size > PUSH_BYTES {
+            return Err(GpuError::new(format!("custom shader '{name}' push constant size {} exceeds {PUSH_BYTES} bytes", reflection.push_size)));
+        }
+        for b in &reflection.bindings {
+            if b.set != 0 || (b.binding != 0 && b.binding != 1) {
+                return Err(GpuError::new(format!("custom shader '{name}' binding ({}, {}) is incompatible with global descriptor set 0", b.set, b.binding)));
+            }
+        }
+        if reflection.outputs.is_empty() || !reflection.outputs.iter().all(|o| o.location == 0 && o.ty == "vec4") {
+            return Err(GpuError::new(format!("custom shader '{name}' must declare location 0 vec4 output only")));
+        }
+        match kind {
+            CustomShaderKind::Surface => {
+                specula_shader::check_custom_surface_guards(spv)
+                    .map_err(|e| GpuError::new(format!("custom_surface_guards ({name}): {e}")))?;
+                for i in &reflection.inputs {
+                    if !matches!(i.location, 0 | 1 | 2 | 3 | 5 | 6) {
+                        return Err(GpuError::new(format!("custom surface shader '{name}' uses unsupported input location {}", i.location)));
+                    }
+                }
+                Ok(reflection.inputs.iter().any(|i| i.location == 5 || i.location == 6))
+            }
+            CustomShaderKind::Post => {
+                for i in &reflection.inputs {
+                    if i.location != 0 || i.ty != "vec2" {
+                        return Err(GpuError::new(format!("custom post shader '{name}' uses unsupported input location {} ({})", i.location, i.ty)));
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_surface_variants_for_formats(
+        &self,
+        dev: &Device,
+        formats: &[VkFormat],
+        name: &str,
+        untextured_mod: Option<VkShaderModule>,
+        textured_mod: Option<VkShaderModule>,
+        skip: Option<&BTreeMap<CustomSurfaceKey, VkPipeline>>,
+    ) -> Result<BTreeMap<CustomSurfaceKey, VkPipeline>, GpuError> {
+        let mut built = BTreeMap::new();
+        let mut err = None;
+        let all_features: Vec<u32> = feature_sets(Variants { gi: true, gi_pixel: true, ..self.variants }).collect();
+        'outer: for &format in formats {
+            let ssao_bits: &[u32] = if format == HDR_FORMAT { &[0, FEAT_SSAO] } else { &[0] };
+            for blended in [false, true] {
+                let stream_variants: &[(bool, bool)] = if blended { &BLENDED_VARIANTS } else { &OPAQUE_VARIANTS };
+                for &base_feat in &all_features {
+                    for &ssao in ssao_bits {
+                        let features = base_feat | ssao;
+                        for &(skinned, textured) in stream_variants {
+                            let key = CustomSurfaceKey { format, blended, features, skinned, textured };
+                            if built.contains_key(&key) || skip.is_some_and(|m| m.contains_key(&key)) {
+                                continue;
+                            }
+                            let Some(frag_mod) = (if textured {
+                                textured_mod.or(untextured_mod)
+                            } else {
+                                untextured_mod
+                            }) else {
+                                continue;
+                            };
+                            let d = PipelineKey::Mesh { format, blended, features, skinned, textured }.desc();
+                            let vert_mod = self.modules[d.vert as usize];
+                            match create_pipeline_with_modules(
+                                dev.handle,
+                                dev.fns.create_graphics_pipelines,
+                                self.layout,
+                                self.cache,
+                                vert_mod,
+                                Some(frag_mod),
+                                &d,
+                                &format!("custom_surface({name}, {format}, {blended}, {features}, {skinned}, {textured})"),
+                            ) {
+                                Ok(p) => {
+                                    built.insert(key, p);
+                                }
+                                Err(e) => {
+                                    err = Some(e);
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(e) = err {
+            // SAFETY: newly created pipelines were never submitted.
+            unsafe {
+                for (_, p) in built {
+                    (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                }
+            }
+            return Err(e);
+        }
+        Ok(built)
+    }
+
+    fn build_post_formats(
+        &self,
+        dev: &Device,
+        formats: &[VkFormat],
+        name: &str,
+        frag_mod: VkShaderModule,
+        skip: Option<&BTreeMap<VkFormat, VkPipeline>>,
+    ) -> Result<BTreeMap<VkFormat, VkPipeline>, GpuError> {
+        let mut built = BTreeMap::new();
+        let mut err = None;
+        let d_base = fullscreen(Shader::FxaaFrag, LDR_FORMAT, Blend::Off);
+        let vert_mod = self.modules[d_base.vert as usize];
+        for &format in formats {
+            if built.contains_key(&format) || skip.is_some_and(|m| m.contains_key(&format)) {
+                continue;
+            }
+            let d = PipelineDesc { color: Some(format), ..d_base };
+            match create_pipeline_with_modules(
+                dev.handle,
+                dev.fns.create_graphics_pipelines,
+                self.layout,
+                self.cache,
+                vert_mod,
+                Some(frag_mod),
+                &d,
+                &format!("custom_post({name}, {format})"),
+            ) {
+                Ok(p) => {
+                    built.insert(format, p);
+                }
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = err {
+            // SAFETY: newly created pipelines were never submitted.
+            unsafe {
+                for (_, p) in built {
+                    (dev.fns.destroy_pipeline)(dev.handle, p, ptr::null());
+                }
+            }
+            return Err(e);
+        }
+        Ok(built)
+    }
+
+    fn install_custom_entry(&mut self, dev: &Device, name: &str, new_entry: CustomShaderEntry) {
+        let kind = new_entry.kind;
+        if let Some(old_entry) = self.custom_shaders.insert(name.to_string(), new_entry) {
+            dev.wait_idle();
+            Self::destroy_custom_entry(dev, old_entry);
+            if self.active_custom_surface.as_deref() == Some(name) && kind != CustomShaderKind::Surface {
+                self.active_custom_surface = None;
+            }
+            if self.active_custom_post.as_deref() == Some(name) && kind != CustomShaderKind::Post {
+                self.active_custom_post = None;
+            }
+        }
+    }
+
+    pub fn register_custom_shader(
+        &mut self,
+        dev: &Device,
+        formats: &[VkFormat],
+        name: &str,
+        kind: CustomShaderKind,
+        spv: &[u8],
+        reflection: &Reflection,
+    ) -> Result<(), GpuError> {
+        let requires_uvs = Self::validate_custom_reflection(kind, name, spv, reflection)?;
+        self.settle_background_for_swap(dev, formats);
+        dev.wait_idle();
+        let new_module = create_shader(dev, spv, name)?;
+        let built_pipelines = match kind {
+            CustomShaderKind::Surface => {
+                let (untextured_module, textured_module) = if requires_uvs {
+                    (None, Some(new_module))
+                } else {
+                    (Some(new_module), None)
+                };
+                match self.build_surface_variants_for_formats(dev, formats, name, untextured_module, textured_module, None) {
+                    Ok(variants) => CustomPipelines::Surface {
+                        untextured_module,
+                        textured_module,
+                        variants,
+                    },
+                    Err(e) => {
+                        // SAFETY: `new_module` was never submitted.
+                        unsafe { (dev.fns.destroy_shader_module)(dev.handle, new_module, ptr::null()) };
+                        return Err(e);
+                    }
+                }
+            }
+            CustomShaderKind::Post => match self.build_post_formats(dev, formats, name, new_module, None) {
+                Ok(post_formats) => CustomPipelines::Post {
+                    module: new_module,
+                    formats: post_formats,
+                },
+                Err(e) => {
+                    // SAFETY: `new_module` was never submitted.
+                    unsafe { (dev.fns.destroy_shader_module)(dev.handle, new_module, ptr::null()) };
+                    return Err(e);
+                }
+            },
+        };
+        self.install_custom_entry(dev, name, CustomShaderEntry { kind, pipelines: built_pipelines });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_custom_surface(
+        &mut self,
+        dev: &Device,
+        formats: &[VkFormat],
+        name: &str,
+        untextured_spv: &[u8],
+        untextured_refl: &Reflection,
+        textured_spv: &[u8],
+        textured_refl: &Reflection,
+    ) -> Result<(), GpuError> {
+        let untextured_needs_uvs = Self::validate_custom_reflection(CustomShaderKind::Surface, name, untextured_spv, untextured_refl)?;
+        if untextured_needs_uvs {
+            return Err(GpuError::new(format!("custom surface '{name}' untextured variant must not require UV/tangent inputs (loc 5/6)")));
+        }
+        let _ = Self::validate_custom_reflection(CustomShaderKind::Surface, name, textured_spv, textured_refl)?;
+        self.settle_background_for_swap(dev, formats);
+        dev.wait_idle();
+        let untextured_module = create_shader(dev, untextured_spv, &format!("{name}[untextured]"))?;
+        let textured_module = match create_shader(dev, textured_spv, &format!("{name}[textured]")) {
+            Ok(m) => m,
+            Err(e) => {
+                // SAFETY: `untextured_module` was never submitted.
+                unsafe { (dev.fns.destroy_shader_module)(dev.handle, untextured_module, ptr::null()) };
+                return Err(e);
+            }
+        };
+        let variants = match self.build_surface_variants_for_formats(
+            dev,
+            formats,
+            name,
+            Some(untextured_module),
+            Some(textured_module),
+            None,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                // SAFETY: newly created modules were never submitted.
+                unsafe {
+                    (dev.fns.destroy_shader_module)(dev.handle, untextured_module, ptr::null());
+                    (dev.fns.destroy_shader_module)(dev.handle, textured_module, ptr::null());
+                }
+                return Err(e);
+            }
+        };
+        self.install_custom_entry(
+            dev,
+            name,
+            CustomShaderEntry {
+                kind: CustomShaderKind::Surface,
+                pipelines: CustomPipelines::Surface {
+                    untextured_module: Some(untextured_module),
+                    textured_module: Some(textured_module),
+                    variants,
+                },
+            },
+        );
+        Ok(())
+    }
+
+    pub fn prebuild_custom_for_format(&mut self, dev: &Device, format: VkFormat) -> Result<(), GpuError> {
+        let mut pending: Vec<(String, CustomShaderRebuild)> = Vec::new();
+        for (name, entry) in &self.custom_shaders {
+            match &entry.pipelines {
+                CustomPipelines::Surface { untextured_module, textured_module, variants } => {
+                    match self.build_surface_variants_for_formats(
+                        dev,
+                        &[format],
+                        name,
+                        *untextured_module,
+                        *textured_module,
+                        Some(variants),
+                    ) {
+                        Ok(new_vars) if !new_vars.is_empty() => {
+                            pending.push((name.clone(), CustomShaderRebuild::Surface(new_vars.into_iter().collect())));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            Self::destroy_custom_rebuild(dev, pending);
+                            return Err(e);
+                        }
+                    }
+                }
+                CustomPipelines::Post { module, formats } => {
+                    match self.build_post_formats(dev, &[format], name, *module, Some(formats)) {
+                        Ok(new_fmts) if !new_fmts.is_empty() => {
+                            pending.push((name.clone(), CustomShaderRebuild::Post(new_fmts.into_iter().collect())));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            Self::destroy_custom_rebuild(dev, pending);
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        for (name, item) in pending {
+            let Some(entry) = self.custom_shaders.get_mut(&name) else { continue };
+            match (&mut entry.pipelines, item) {
+                (CustomPipelines::Surface { variants, .. }, CustomShaderRebuild::Surface(list)) => {
+                    for (k, p) in list {
+                        variants.insert(k, p);
+                    }
+                }
+                (CustomPipelines::Post { formats, .. }, CustomShaderRebuild::Post(list)) => {
+                    for (fmt, p) in list {
+                        formats.insert(fmt, p);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unregister_custom_shader(&mut self, dev: &Device, name: &str) {
+        if self.active_custom_surface.as_deref() == Some(name) {
+            self.active_custom_surface = None;
+        }
+        if self.active_custom_post.as_deref() == Some(name) {
+            self.active_custom_post = None;
+        }
+        if let Some(entry) = self.custom_shaders.remove(name) {
+            dev.wait_idle();
+            Self::destroy_custom_entry(dev, entry);
+        }
+    }
+
+    pub fn custom_shaders(&self) -> Vec<(String, CustomShaderKind)> {
+        self.custom_shaders.iter().map(|(n, e)| (n.clone(), e.kind)).collect()
+    }
+
+    pub fn set_active_custom_surface(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        match name {
+            None => {
+                self.active_custom_surface = None;
+                Ok(())
+            }
+            Some(n) => match self.custom_shaders.get(n) {
+                Some(e) if e.kind == CustomShaderKind::Surface => {
+                    self.active_custom_surface = Some(n.to_string());
+                    Ok(())
+                }
+                Some(_) => Err(GpuError::new(format!("custom shader '{n}' is not a surface shader"))),
+                None => Err(GpuError::new(format!("unknown custom shader '{n}'"))),
+            },
+        }
+    }
+
+    pub fn set_active_custom_post(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        match name {
+            None => {
+                self.active_custom_post = None;
+                Ok(())
+            }
+            Some(n) => match self.custom_shaders.get(n) {
+                Some(e) if e.kind == CustomShaderKind::Post => {
+                    self.active_custom_post = Some(n.to_string());
+                    Ok(())
+                }
+                Some(_) => Err(GpuError::new(format!("custom shader '{n}' is not a post shader"))),
+                None => Err(GpuError::new(format!("unknown custom shader '{n}'"))),
+            },
+        }
+    }
+
+    pub fn has_active_custom_post(&self) -> bool {
+        self.active_custom_post.is_some()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pipeline_with_modules(
+    device: VkDevice,
+    create: unsafe extern "system" fn(VkDevice, u64, u32, *const VkGraphicsPipelineCreateInfo, *const c_void, *mut VkPipeline) -> VkResult,
+    layout: VkPipelineLayout,
+    cache: VkPipelineCache,
+    vert_mod: VkShaderModule,
+    frag_mod: Option<VkShaderModule>,
+    d: &PipelineDesc,
+    label: &str,
+) -> Result<VkPipeline, GpuError> {
         let entry = c"main";
         let spec_entry = VkSpecializationMapEntry { constant_id: 0, offset: 0, size: size_of::<u32>() };
         let spec = VkSpecializationInfo {
@@ -2429,17 +3239,17 @@ impl Pipelines {
             data_size: size_of::<u32>(),
             p_data: &d.spec as *const u32 as *const c_void,
         };
-        let stage = |stage: VkFlags, shader: Shader| VkPipelineShaderStageCreateInfo {
+        let stage = |stage: VkFlags, module: VkShaderModule| VkPipelineShaderStageCreateInfo {
             s_type: ST_PIPELINE_SHADER_STAGE_CREATE_INFO,
             p_next: ptr::null(),
             flags: 0,
             stage,
-            module: ctx.modules[shader as usize],
+            module,
             p_name: entry.as_ptr(),
             p_specialization_info: &spec as *const VkSpecializationInfo as *const c_void,
         };
-        let mut stages = vec![stage(VK_SHADER_STAGE_VERTEX_BIT, d.vert)];
-        if let Some(frag) = d.frag {
+        let mut stages = vec![stage(VK_SHADER_STAGE_VERTEX_BIT, vert_mod)];
+        if let Some(frag) = frag_mod {
             stages.push(stage(VK_SHADER_STAGE_FRAGMENT_BIT, frag));
         }
         let binding = |binding: u32, stride: usize| VkVertexInputBindingDescription {
@@ -2638,7 +3448,7 @@ impl Pipelines {
             p_depth_stencil_state: if d.depth.is_some() { &depth_stencil } else { ptr::null() },
             p_color_blend_state: if d.color.is_some() { &blend } else { ptr::null() },
             p_dynamic_state: &dynamic,
-            layout: ctx.layout,
+            layout,
             render_pass: VK_NULL_HANDLE,
             subpass: 0,
             base_pipeline_handle: VK_NULL_HANDLE,
@@ -2649,13 +3459,14 @@ impl Pipelines {
         // is this device's pipeline cache, created with flags 0 (not externally synchronized),
         // so the driver synchronizes it internally and the engine thread and a background
         // worker may create pipelines with it at the same time.
-        let r = unsafe { (ctx.create)(ctx.device, ctx.cache, 1, &info, ptr::null(), &mut pipeline) };
+        let r = unsafe { (create)(device, cache, 1, &info, ptr::null(), &mut pipeline) };
         if r != VK_SUCCESS {
-            return Err(GpuError::vk(&format!("vkCreateGraphicsPipelines ({key:?})"), r));
+            return Err(GpuError::vk(&format!("vkCreateGraphicsPipelines ({label})"), r));
         }
         Ok(pipeline)
-    }
+}
 
+impl Pipelines {
     pub fn destroy(&mut self, dev: &Device) {
         // A background build still running uses the modules, layout and cache: finish it first.
         self.poll_background(true);
@@ -2670,6 +3481,11 @@ impl Pipelines {
                 (dev.fns.destroy_shader_module)(dev.handle, m, ptr::null());
             }
         }
+        for (_, entry) in std::mem::take(&mut self.custom_shaders) {
+            Self::destroy_custom_entry(dev, entry);
+        }
+        self.active_custom_surface = None;
+        self.active_custom_post = None;
         self.cache = VK_NULL_HANDLE;
         self.layout = VK_NULL_HANDLE;
     }
@@ -2921,6 +3737,7 @@ pub enum FramePass {
     BloomUp(u8),
     Tonemap,
     Fxaa,
+    CustomPost,
     /// The overlay quads, inline in the pass that writes the final image.
     Overlay,
     /// Sprites, tile chunks and vector shapes: inline in the scene pass (recorded between the sky
@@ -2966,6 +3783,7 @@ impl FramePass {
             FramePass::BloomDown(_) | FramePass::BloomUp(_) => PASS_BLOOM,
             FramePass::Tonemap => PASS_TONEMAP,
             FramePass::Fxaa => PASS_FXAA,
+            FramePass::CustomPost => "post_custom",
             FramePass::Overlay => PASS_OVERLAY,
             FramePass::IdBuffer | FramePass::IdCopy | FramePass::IdResolve => crate::PASS_ID_BUFFER,
             FramePass::Sprites => PASS_SPRITES,
@@ -2994,6 +3812,8 @@ pub struct FrameRes {
     pub scene: Res,
     pub hdr: Res,
     pub ldr: Res,
+    pub post_in: Res,
+    pub custom_post: bool,
     pub levels: [Res; MAX_BLOOM_LEVELS as usize],
     pub blurs: [Res; MAX_BLOOM_LEVELS as usize - 1],
     pub bloom_levels: u32,
@@ -3052,6 +3872,8 @@ pub struct FrameShape {
     /// swapchain can be sampled); `flash_reset`: its state starts again.
     pub flash: bool,
     pub flash_reset: bool,
+    /// Active custom fullscreen post-processing pass after tonemap/FXAA.
+    pub custom_post: bool,
 }
 
 /// What a frame's content asked of its shape, apart from its size and the environment: a new
@@ -3094,6 +3916,7 @@ pub fn declare_frame(g: &mut FrameGraph, s: &FrameShape) -> FrameRes {
         bloom_levels: mode.bloom_levels,
         fxaa: mode.fxaa,
         post_hdr: mode.hdr(),
+        custom_post: s.custom_post,
         ssao: s.ssao,
         ..Default::default()
     };
@@ -3113,10 +3936,15 @@ pub fn declare_frame(g: &mut FrameGraph, s: &FrameShape) -> FrameRes {
     if mode.fxaa {
         r.ldr = g.transient("ldr", ImageDesc::color(LDR_FORMAT, w, h, MemoryKind::PostTargets));
     }
+    if s.custom_post {
+        r.post_in = g.transient("post_in", ImageDesc::color(LDR_FORMAT, w, h, MemoryKind::PostTargets));
+    }
     r.scene = if mode.hdr() {
         r.hdr
     } else if mode.fxaa {
         r.ldr
+    } else if s.custom_post {
+        r.post_in
     } else {
         r.out
     };
@@ -3164,7 +3992,7 @@ pub fn declare_frame(g: &mut FrameGraph, s: &FrameShape) -> FrameRes {
             g.pass("overlay", FramePass::Overlay).inline().color(out, Load::Keep);
         }
     };
-    if mode.direct() {
+    if mode.direct() && !s.custom_post {
         overlay(g, r.out);
     }
     if mode.bloom() {
@@ -3189,7 +4017,13 @@ pub fn declare_frame(g: &mut FrameGraph, s: &FrameShape) -> FrameRes {
         }
     }
     if mode.hdr() {
-        let dst = if mode.fxaa { r.ldr } else { r.out };
+        let dst = if mode.fxaa {
+            r.ldr
+        } else if s.custom_post {
+            r.post_in
+        } else {
+            r.out
+        };
         let mut tonemap = g.pass("post_tonemap", FramePass::Tonemap).sampled(r.hdr);
         if mode.bloom() {
             let n = mode.bloom_levels as usize;
@@ -3199,12 +4033,19 @@ pub fn declare_frame(g: &mut FrameGraph, s: &FrameShape) -> FrameRes {
             tonemap = tonemap.sampled(r.ao);
         }
         tonemap.color(dst, Load::DontCare);
-        if !mode.fxaa {
+        if !mode.fxaa && !s.custom_post {
             overlay(g, r.out);
         }
     }
     if mode.fxaa {
-        g.pass("post_fxaa", FramePass::Fxaa).sampled(r.ldr).color(r.out, Load::DontCare);
+        let dst = if s.custom_post { r.post_in } else { r.out };
+        g.pass("post_fxaa", FramePass::Fxaa).sampled(r.ldr).color(dst, Load::DontCare);
+        if !s.custom_post {
+            overlay(g, r.out);
+        }
+    }
+    if s.custom_post {
+        g.pass("post_custom", FramePass::CustomPost).sampled(r.post_in).color(r.out, Load::DontCare);
         overlay(g, r.out);
     }
     if s.flash {
@@ -3683,7 +4524,8 @@ pub fn record_scene(
             let pipeline = if terrain {
                 pipelines.terrain
             } else if batch.material.blended() {
-                pipelines.blended[skinned as usize]
+                let cp = pipelines.custom_blended[skinned as usize | (textured as usize) << 1];
+                if cp != VK_NULL_HANDLE { cp } else { pipelines.blended[skinned as usize] }
             } else {
                 pipelines.opaque[skinned as usize | (textured as usize) << 1]
             };
@@ -3763,6 +4605,19 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 /// RGB converted to linear; alpha passed through.
 pub fn srgb_to_linear_rgba(c: [f32; 4]) -> [f32; 4] {
     [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]
+}
+
+fn frame_pass_formats(final_format: VkFormat, mode: PostMode, custom_post_on: bool) -> (VkFormat, VkFormat, VkFormat) {
+    let scene_format = if mode.hdr() {
+        HDR_FORMAT
+    } else if mode.fxaa || custom_post_on {
+        LDR_FORMAT
+    } else {
+        final_format
+    };
+    let composite_format = if mode.fxaa || custom_post_on { LDR_FORMAT } else { final_format };
+    let fxaa_format = if custom_post_on { LDR_FORMAT } else { final_format };
+    (scene_format, composite_format, fxaa_format)
 }
 
 #[cfg(test)]
@@ -4059,5 +4914,57 @@ mod tests {
         assert!((srgb_to_linear(1.0) - 1.0).abs() < 1e-6);
         assert!((srgb_to_linear(0.5) - 0.214_041).abs() < 1e-5);
         assert_eq!(srgb_to_linear(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn custom_post_pass_formats_match_declare_frame_on_bgra_window() {
+        let win_fmt = VK_FORMAT_B8G8R8A8_SRGB;
+        let extent = VkExtent2D { width: 64, height: 64 };
+        let modes = [
+            PostMode::default(),
+            PostMode { fxaa: true, ..Default::default() },
+            PostMode { grading: true, ..Default::default() },
+            PostMode { bloom_levels: 2, fxaa: true, grading: true, ssao: false },
+        ];
+        for mode in modes {
+            let (scene_fmt, comp_fmt, fxaa_fmt) = frame_pass_formats(win_fmt, mode, true);
+            let mut g = FrameGraph::new(1);
+            let res = declare_frame(
+                &mut g,
+                &FrameShape {
+                    out_name: "swapchain",
+                    format: win_fmt,
+                    extent,
+                    prior: Prior::Discard { after: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT },
+                    fin: Final::Present,
+                    mode,
+                    shadow: None,
+                    overlay: false,
+                    two_d: false,
+                    ssao: None,
+                    decals: false,
+                    particles: false,
+                    water: false,
+                    blended: false,
+                    flash: false,
+                    flash_reset: false,
+                    custom_post: true,
+                },
+            );
+            assert_eq!(scene_fmt, if mode.hdr() { HDR_FORMAT } else { LDR_FORMAT });
+            if mode.hdr() && !mode.fxaa {
+                assert_eq!(comp_fmt, LDR_FORMAT);
+            }
+            if mode.fxaa {
+                assert_eq!(fxaa_fmt, LDR_FORMAT);
+            }
+            assert!(res.custom_post);
+            assert_ne!(res.post_in, Res::default());
+        }
+        // Inactive custom_post preserves direct/composite window format.
+        let direct = PostMode::default();
+        assert_eq!(frame_pass_formats(win_fmt, direct, false), (win_fmt, win_fmt, win_fmt));
+        let hdr_no_fxaa = PostMode { grading: true, ..Default::default() };
+        assert_eq!(frame_pass_formats(win_fmt, hdr_no_fxaa, false), (HDR_FORMAT, win_fmt, win_fmt));
     }
 }

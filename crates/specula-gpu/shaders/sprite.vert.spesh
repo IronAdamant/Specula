@@ -1,0 +1,2 @@
+// Entry point: sprites and tile chunks (see sprite_vert.spesh).
+use sprite_vert::*;

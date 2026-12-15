@@ -1,0 +1,50 @@
+// The form views (sight_frame form; frame.sky_params.z): 1 clay, 2 normals, 3 curvature, 4 stripes.
+// Imported under `#[cfg(FORM)]` by lit surfaces after `pc.frame` and `display` are declared.
+
+fn form_linear(srgb_in: vec3) -> vec3 {
+    let srgb: vec3 = clamp(srgb_in, 0.0, 1.0);
+    return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+}
+
+fn form_view(form: f32, n: vec3, v_in: vec3, world: vec3) -> vec4 {
+    let mut v: vec3 = v_in;
+    let mut c: vec3 = vec3(0.0);
+    if pc.frame.view_proj[0][3] == 0.0 && pc.frame.view_proj[1][3] == 0.0 && pc.frame.view_proj[2][3] == 0.0 {
+        let r: vec3 = (pc.frame.inv_view_proj * vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+        let u: vec3 = -(pc.frame.inv_view_proj * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+        v = normalize(cross(r, u));
+    }
+    if form < 1.5 {
+        let right: vec3 = normalize((pc.frame.inv_view_proj * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
+        let up: vec3 = -normalize((pc.frame.inv_view_proj * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+        let back: vec3 = cross(right, up);
+        let key: vec3 = normalize(back * 0.38 - right * 0.68 + up * 0.62);
+        let fill: vec3 = normalize(back * 0.45 + right * 0.85 - up * 0.25);
+        let mut seen: vec3 = cross(dfdx(world), dfdy(world));
+        let seen2: f32 = dot(seen, seen);
+        seen = if seen2 > 0.0 { seen * inversesqrt(seen2) } else { v };
+        seen = if dot(seen, v) < 0.0 { -seen } else { seen };
+        let away: bool = dot(n, seen) < 0.0;
+        let m: vec3 = if away { -n } else { n };
+        let light: f32 = mix(0.05, 0.20, dot(m, up) * 0.5 + 0.5)
+            + 0.95 * max(dot(m, key), 0.0)
+            + 0.10 * max(dot(m, fill), 0.0);
+        let shine: f32 = pow(max(dot(m, normalize(key + v)), 0.0), 24.0) * 0.10;
+        c = (if away { vec3(0.62, 0.16, 0.12) } else { vec3(0.52, 0.46, 0.39) }) * light + shine;
+    } else if form < 2.5 {
+        c = form_linear(n * 0.5 + 0.5);
+    } else if form < 3.5 {
+        let px: vec3 = dfdx(world);
+        let py: vec3 = dfdy(world);
+        let turn: f32 = (dot(dfdx(n), px) + dot(dfdy(n), py)) / max(dot(px, px) + dot(py, py), 1e-12) * pc.frame.sky_params.w;
+        c = form_linear(vec3(0.5 + 0.5 * turn / (1.0 + abs(turn))));
+    } else {
+        let at: f32 = reflect(-v, n).y * 6.0;
+        let band: f32 = abs(fract(at) - 0.5) * 2.0;
+        let fine: f32 = fwidth(at);
+        let edge: f32 = clamp(fine * 2.0, 1e-3, 0.5);
+        let stripe: f32 = mix(0.08, 0.92, smoothstep(0.5 - edge, 0.5 + edge, band));
+        c = form_linear(vec3(mix(stripe, 0.5, smoothstep(0.2, 0.5, fine))));
+    }
+    return vec4(display(c / max(pc.frame.ambient.w, 1e-6)), 1.0);
+}

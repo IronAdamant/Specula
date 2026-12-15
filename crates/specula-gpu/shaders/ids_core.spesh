@@ -1,0 +1,119 @@
+// Sight's ID buffer: the buffers and the per-pixel set insert.
+
+#[buffer(readonly, align = 4)]
+struct Ids {
+    items: [u32],
+}
+
+#[buffer(align = 4)]
+struct Stats {
+    v: [u32],
+}
+
+const STATS_STRIDE: u32 = 7u;
+
+fn stats_base(id: u32) -> u32 {
+    return (id - 1u) * STATS_STRIDE;
+}
+
+// Non-coherent PhysicalStorageBuffer loads and atomic writes.
+#[buffer(align = 4)]
+struct Seen {
+    slot: [u32],
+}
+
+const SEEN_SLOTS: u32 = 4u;
+const SEEN_ID_BITS: u32 = 20u;
+
+struct IdTarget {
+    stats: Stats,
+    seen: Seen,
+    width: u32,
+    epoch: u32,
+    height: u32,
+    cover: u32,
+}
+
+const COVER_ALPHA: f32 = 0.9;
+const SEQ_MASK: u32 = (1u << SEEN_ID_BITS) - 1u;
+
+fn id_cover_at(t: IdTarget, p: uvec2) -> u32 {
+    return t.width * t.height * SEEN_SLOTS + p.y * t.width + p.x;
+}
+
+fn id_cover(t: IdTarget, p: uvec2, seq: u32) {
+    let v: u32 = (t.epoch << SEEN_ID_BITS) | min(seq, SEQ_MASK);
+    let at: u32 = id_cover_at(t, p);
+    if t.seen.slot[at] < v {
+        atomic_max(&mut t.seen.slot[at], v);
+    }
+}
+
+fn id_cover_seq(t: IdTarget, p: uvec2) -> u32 {
+    let v: u32 = t.seen.slot[id_cover_at(t, p)];
+    return if (v >> SEEN_ID_BITS) == t.epoch { v & SEQ_MASK } else { 0u };
+}
+
+fn id_seen_at(t: IdTarget, p: uvec2) -> u32 {
+    return (p.y * t.width + p.x) * SEEN_SLOTS;
+}
+
+fn id_seen_current(t: IdTarget, v: u32) -> bool {
+    return (v >> SEEN_ID_BITS) == t.epoch;
+}
+
+fn id_set_flag(t: IdTarget, i: u32) {
+    if t.stats.v[i] == 0u {
+        t.stats.v[i] = 1u;
+    }
+}
+
+fn id_incomplete(t: IdTarget, id: u32) {
+    id_set_flag(t, stats_base(id) + 6u);
+}
+
+fn id_rasterized(t: IdTarget, id: u32) {
+    id_set_flag(t, stats_base(id) + 5u);
+}
+
+fn id_insert(t: IdTarget, id: u32, p: uvec2) {
+    if id >= (1u << SEEN_ID_BITS) {
+        id_incomplete(t, id);
+        return;
+    }
+    const MASK: u32 = (1u << SEEN_ID_BITS) - 1u;
+    let v: u32 = (t.epoch << SEEN_ID_BITS) | id;
+    let at: u32 = id_seen_at(t, p);
+    let mut s: [u32; 4] = [0u; 4];
+    for k in 0u..SEEN_SLOTS {
+        s[k] = t.seen.slot[at + k];
+    }
+    for tries in 0u..1024u {
+        let mut free_at: u32 = SEEN_SLOTS;
+        let mut max_at: u32 = 0u;
+        for k in 0u..SEEN_SLOTS {
+            if s[k] == v {
+                return;
+            }
+            if !id_seen_current(t, s[k]) {
+                free_at = min(free_at, k);
+            } else if s[k] > s[max_at] {
+                max_at = k;
+            }
+        }
+        let j: u32 = if free_at < SEEN_SLOTS { free_at } else { max_at };
+        if free_at == SEEN_SLOTS && v > s[max_at] {
+            id_incomplete(t, id);
+            return;
+        }
+        let prev: u32 = atomic_cas(&mut t.seen.slot[at + j], s[j], v);
+        if prev == s[j] {
+            if free_at == SEEN_SLOTS {
+                id_incomplete(t, prev & MASK);
+            }
+            return;
+        }
+        s[j] = prev;
+    }
+    id_incomplete(t, id);
+}

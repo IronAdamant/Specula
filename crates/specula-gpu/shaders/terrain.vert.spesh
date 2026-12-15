@@ -1,0 +1,69 @@
+// Terrain patches, vertex stage (src/terrain.rs).
+feature GI_FIELDS;
+use frame::*;
+use terrain::*;
+
+#[in(0)]
+in_position: vec3;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    terrains: Terrains,
+}
+
+const FEATURES: u32 = 512u;
+use gi::*;
+
+#[out(0)]
+v_world: vec3;
+#[out(1)]
+v_cell: vec2;
+#[out(2)]
+#[flat]
+v_terrain: u32;
+#[out(3)]
+#[flat]
+v_cof0: vec3;
+#[out(4)]
+#[flat]
+v_cof1: vec3;
+#[out(5)]
+#[flat]
+v_cof2: vec3;
+#[out(6)]
+v_gi: vec3;
+
+#[stage(vertex)]
+fn main() {
+    let d: Draw = pc.draws.items[u32(instance_index())];
+    let v: TerrainVertex = terrain_vertex(pc.frame, d, pc.terrains, in_position);
+    set_position(pc.frame.view_proj * vec4(v.world, 1.0));
+    v_world = v.world;
+    v_cell = v.cell;
+    v_terrain = d.ext.x;
+    let m: mat3 = mat3(d.model);
+    let cof0: vec3 = cross(m[1], m[2]);
+    let cof1: vec3 = cross(m[2], m[0]);
+    let cof2: vec3 = cross(m[0], m[1]);
+    v_cof0 = cof0;
+    v_cof1 = cof1;
+    v_cof2 = cof2;
+    let mut gi_val: vec3 = pc.frame.ambient.rgb;
+    if pc.frame.gi_params.x > 0.5 && pc.frame.gi_params.w > 0.5 {
+        let t: Terrain = pc.terrains.items[d.ext.x];
+        let size: vec2 = vec2(t.size.xy) - 1.0;
+        let c: ivec2 = ivec2(clamp(v.cell, vec2(0.0), size));
+        let hi: ivec2 = ivec2(size);
+        let dx: f32 = terrain_height(t.size.z, min(c + ivec2(1, 0), hi)) - terrain_height(t.size.z, max(c - ivec2(1, 0), ivec2(0)));
+        let dz: f32 = terrain_height(t.size.z, min(c + ivec2(0, 1), hi)) - terrain_height(t.size.z, max(c - ivec2(0, 1), ivec2(0)));
+        let nl: vec3 = vec3(-dx / (2.0 * t.grid.z), 1.0, -dz / (2.0 * t.grid.w));
+        let n: vec3 = normalize(mat3(cof0, cof1, cof2) * nl);
+        let view: vec3 = normalize(pc.frame.camera_time.xyz - v.world);
+        gi_val = gi_ambient_lean(v.world, n, view);
+    }
+    v_gi = gi_val;
+}

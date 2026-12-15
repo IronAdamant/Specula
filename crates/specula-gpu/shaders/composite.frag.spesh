@@ -1,0 +1,175 @@
+// Tone mapping: exposed HDR scene plus bloom -> display values, with colour grading and SSAO.
+feature CUSTOM_PUSH;
+use post::*;
+
+// Must match `TonemapPush` in src/post.rs.
+#[push]
+struct Push {
+    frame: Frame,
+    src: u32,
+    src2: u32,
+    texel: vec2,
+    steps: u32,
+    lut: u32,
+    ao: u32,
+    bloom: f32,
+    pad0: u32,
+    pad1: u32,
+    balance: vec4,
+    lift: vec4,
+    gamma: vec4,
+    gain: vec4,
+    fx: vec4,
+}
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const GRADING: bool = (FEATURES & 1u) != 0u;
+const SSAO: bool = (FEATURES & 2u) != 0u;
+const LUMA: bool = (FEATURES & 4u) != 0u;
+
+const GRADE_BALANCE: u32 = 1u;
+const GRADE_CONTRAST: u32 = 2u;
+const GRADE_SATURATION: u32 = 4u;
+const GRADE_LGG: u32 = 8u;
+const GRADE_LUT: u32 = 16u;
+const GRADE_VIGNETTE: u32 = 32u;
+const GRADE_GRAIN: u32 = 64u;
+const GRADE_LUT_SRGB: u32 = 128u;
+const GRADE_GAMMA: u32 = 256u;
+const GRADE_DISPLAY: u32 = GRADE_SATURATION | GRADE_LGG | GRADE_LUT | GRADE_VIGNETTE | GRADE_GRAIN;
+
+fn pcg(v: u32) -> u32 {
+    let state: u32 = v * 747796405u + 2891336453u;
+    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn hash_u(a: u32, b: u32) -> f32 {
+    return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
+}
+
+fn aces(x: vec3) -> vec3 {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+fn luma(c: vec3) -> f32 {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+fn srgb_encode(c_in: vec3) -> vec3 {
+    let c: vec3 = clamp(c_in, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greater_than(c, vec3(0.0031308)));
+}
+
+fn srgb_decode(e_in: vec3) -> vec3 {
+    let e: vec3 = clamp(e_in, 0.0, 1.0);
+    return mix(e / 12.92, pow((e + 0.055) / 1.055, vec3(2.4)), greater_than(e, vec3(0.04045)));
+}
+
+fn white_balance(c: vec3, gains: vec3) -> vec3 {
+    let lms: vec3 = vec3(
+        dot(vec3(3.90405e-1, 5.49941e-1, 8.92632e-3), c),
+        dot(vec3(7.08416e-2, 9.63172e-1, 1.35775e-3), c),
+        dot(vec3(2.31082e-2, 1.28021e-1, 9.36245e-1), c),
+    ) * gains;
+    return vec3(
+        dot(vec3(2.85847e+0, -1.62879e+0, -2.48910e-2), lms),
+        dot(vec3(-2.10182e-1, 1.15820e+0, 3.24281e-4), lms),
+        dot(vec3(-4.18120e-2, -1.18169e-1, 1.06867e+0), lms),
+    );
+}
+
+fn lut(e_in: vec3, slot: u32, n: f32, srgb: bool) -> vec3 {
+    let e: vec3 = clamp(e_in, 0.0, 1.0);
+    let b: f32 = e.b * (n - 1.0);
+    let b0: f32 = floor(b);
+    let b1: f32 = min(b0 + 1.0, n - 1.0);
+    let rg: vec2 = (e.rg * (n - 1.0) + 0.5) / vec2(n * n, n);
+    let lo: vec3 = sample_lod(textures[slot], vec2(rg.x + b0 / n, rg.y), 0.0).rgb;
+    let hi: vec3 = sample_lod(textures[slot], vec2(rg.x + b1 / n, rg.y), 0.0).rgb;
+    let c: vec3 = mix(lo, hi, b - b0);
+    return if srgb { srgb_encode(c) } else { c };
+}
+
+#[stage(fragment)]
+fn main() {
+    let steps: u32 = if GRADING { pc.steps & 0xffffu } else { 0u };
+    let scene: vec4 = sample(textures[pc.src], v_uv);
+    let mut c: vec3 = scene.rgb;
+    if SSAO && pc.ao != 0xffffffffu {
+        let visibility: f32 = sample_lod(textures[pc.ao], v_uv, 0.0).r;
+        let y: f32 = luma(c);
+        let ambient: f32 = if y > 1e-6 { clamp(scene.a / y, 0.0, 1.0) } else { 0.0 };
+        c *= 1.0 - (1.0 - visibility) * ambient;
+    }
+    if pc.src2 != 0xffffffffu {
+        c += sample(textures[pc.src2], v_uv).rgb * pc.bloom;
+    }
+    if (steps & GRADE_BALANCE) != 0u {
+        c = max(white_balance(c, pc.balance.xyz), vec3(0.0));
+    }
+    if (steps & GRADE_CONTRAST) != 0u {
+        let y: f32 = max(luma(c), 1e-10);
+        c *= exp2(pc.balance.w * log2(y / 0.18)) * 0.18 / y;
+    }
+    let mut amount: f32 = 1.0;
+    if (steps & GRADE_SATURATION) != 0u {
+        let p: vec3 = sqrt(max(c, vec3(0.0)));
+        let hi: f32 = max(p.r, max(p.g, p.b));
+        let sat: f32 = (hi - min(p.r, min(p.g, p.b))) / max(hi, 1e-6);
+        let muted: f32 = (1.0 - sat) * (1.0 - sat) * (1.0 - sat);
+        amount = pc.lift.w * max(1.0 + pc.gamma.w * muted, 0.0);
+    }
+    let tonemap: bool = pc.frame.sky.w > 0.5;
+    if tonemap {
+        c = aces(c);
+    }
+    if (steps & GRADE_DISPLAY) != 0u {
+        c = clamp(c, 0.0, 1.0);
+        if (steps & (GRADE_SATURATION | GRADE_LGG)) != 0u {
+            let mut e: vec3 = sqrt(c);
+            if (steps & GRADE_SATURATION) != 0u {
+                let y: f32 = luma(e);
+                e = max(vec3(y) + (e - vec3(y)) * amount, vec3(0.0));
+            }
+            if (steps & GRADE_LGG) != 0u {
+                e = max(pc.gain.xyz * (e + pc.lift.xyz * (1.0 - e)), vec3(0.0));
+                if (steps & GRADE_GAMMA) != 0u {
+                    e = pow(e, pc.gamma.xyz);
+                }
+            }
+            c = e * e;
+        }
+        if (steps & GRADE_LUT) != 0u {
+            let e: vec3 = srgb_encode(c);
+            let l: vec3 = lut(e, pc.lut, f32(pc.steps >> 16u), (steps & GRADE_LUT_SRGB) != 0u);
+            c = srgb_decode(mix(e, l, pc.gain.w));
+        }
+        if (steps & GRADE_VIGNETTE) != 0u {
+            let aspect: f32 = pc.texel.y / pc.texel.x;
+            let d: vec2 = (v_uv - 0.5) * vec2(aspect, 1.0);
+            let r: f32 = length(d) * pc.fx.w;
+            let start: f32 = pc.fx.y;
+            let t: f32 = clamp((r - start) / (1.0 - start), 0.0, 1.0);
+            let v: f32 = 1.0 - pc.fx.x * t * t * (3.0 - 2.0 * t);
+            c *= v * v;
+        }
+        if (steps & GRADE_GRAIN) != 0u {
+            let seed: u32 = pcg(bitcast_u32(pc.frame.camera_time.w));
+            let fc: vec4 = frag_coord();
+            let n: f32 = hash_u(u32(fc.x) ^ seed, u32(fc.y) + seed) - 0.5;
+            let mut e: vec3 = sqrt(c);
+            let y: f32 = clamp(luma(e), 0.0, 1.0);
+            e = max(e + n * pc.fx.z * 0.1 * (0.3 + 2.8 * y * (1.0 - y)), vec3(0.0));
+            c = e * e;
+        }
+    }
+    if tonemap {
+        let fc: vec4 = frag_coord();
+        let n: f32 = hash_u(u32(fc.x), u32(fc.y)) - 0.5;
+        c += n * 2.2 * pow(max(c, vec3(1e-4)), vec3(0.545)) / 255.0;
+    }
+    c = max(c, vec3(0.0));
+    out_color = vec4(c, if LUMA { sqrt(dot(min(c, vec3(1.0)), vec3(0.299, 0.587, 0.114))) } else { 1.0 });
+}

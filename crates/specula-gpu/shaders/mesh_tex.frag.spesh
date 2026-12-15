@@ -1,0 +1,4 @@
+// Entry point: the Lit path with material textures (see mesh_frag.spesh).
+feature GI_FIELDS;
+feature TEXTURED;
+use mesh_frag::*;

@@ -866,7 +866,7 @@ pub fn definitions() -> Vec<ToolDef> {
             input_schema: obj(
                 vec![
                     ("prefix", t("string", "Only paths starting with this, e.g. \"assets/ui/\".")),
-                    ("kind", t("string", "Only this kind: recipe, style, style_rules, ui_screen, ui_theme, sound, anim_set, rust, cargo, json; binary: png, glb, gltf, wav.")),
+                    ("kind", t("string", "Only this kind: recipe, style, style_rules, ui_screen, ui_theme, sound, anim_set, shader, rust, cargo, json; binary: png, glb, gltf, wav.")),
                     ("cursor", t("string", "next_cursor from the previous page.")),
                     ("limit", t("integer", "Files per page, 1..500 (default 200).")),
                 ],

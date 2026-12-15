@@ -1,0 +1,3 @@
+// Entry point: unmasked swaying shadow casters (see shadow_vert.spesh).
+feature SWAY;
+use shadow_vert::*;

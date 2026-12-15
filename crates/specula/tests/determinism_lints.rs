@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Crates whose code runs in (or decides) the simulation: they carry the determinism clippy.toml.
-const SIMULATION: [&str; 32] = [
+const SIMULATION: [&str; 33] = [
     "crates/specula-physics",
     // Cosmetic, but reproducible: captures repeat bit for bit on every platform (docs/design/VFX.md).
     "crates/specula-scintilla",
@@ -72,6 +72,9 @@ const SIMULATION: [&str; 32] = [
     // Sandboxed WebAssembly interpreter for game modules: bit-exact deterministic execution
     // (canonical NaNs, software IEEE-754 rounding/sqrt, fuel metering) across every platform.
     "crates/specula-wasm",
+    // Zero-dep Specula Shader Language (.spesh) compiler: deterministic SPIR-V 1.6 and MSL 3.x
+    // output across every platform (docs/design/SHADER_LANGUAGE.md).
+    "crates/specula-shader",
 ];
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose

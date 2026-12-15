@@ -1,0 +1,44 @@
+// Bloom downsample: a 13-tap filter (Jimenez 2014) from the level above into this one.
+use post::*;
+
+fn tap(offset: vec2) -> vec3 {
+    return sample(textures[pc.src], v_uv + offset * pc.texel).rgb;
+}
+
+fn luma(c: vec3) -> f32 {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+fn group(a: vec3, b: vec3, c: vec3, d: vec3) -> vec3 {
+    let avg: vec3 = 0.25 * (a + b + c + d);
+    return if pc.mode == 1u { avg / (1.0 + luma(avg)) } else { avg };
+}
+
+#[stage(fragment)]
+fn main() {
+    let a: vec3 = tap(vec2(-2.0, -2.0));
+    let b: vec3 = tap(vec2(0.0, -2.0));
+    let c: vec3 = tap(vec2(2.0, -2.0));
+    let d: vec3 = tap(vec2(-2.0, 0.0));
+    let e: vec3 = tap(vec2(0.0, 0.0));
+    let f: vec3 = tap(vec2(2.0, 0.0));
+    let g: vec3 = tap(vec2(-2.0, 2.0));
+    let h: vec3 = tap(vec2(0.0, 2.0));
+    let i: vec3 = tap(vec2(2.0, 2.0));
+    let j: vec3 = tap(vec2(-1.0, -1.0));
+    let k: vec3 = tap(vec2(1.0, -1.0));
+    let l: vec3 = tap(vec2(-1.0, 1.0));
+    let m: vec3 = tap(vec2(1.0, 1.0));
+    let mut sum: vec3 = 0.5 * group(j, k, l, m)
+        + 0.125 * (group(a, b, d, e) + group(b, c, e, f) + group(d, e, g, h) + group(e, f, h, i));
+    if pc.mode == 1u {
+        sum = min(sum / max(1.0 - luma(sum), 1e-3), vec3(60000.0));
+        let threshold: f32 = pc.params.x;
+        let knee: f32 = max(pc.params.y, 1e-4);
+        let bright: f32 = max(sum.r, max(sum.g, sum.b));
+        let mut soft: f32 = clamp(bright - threshold + knee, 0.0, 2.0 * knee);
+        soft = soft * soft / (4.0 * knee);
+        sum *= max(soft, bright - threshold) / max(bright, 1e-5);
+    }
+    out_color = vec4(max(sum, vec3(0.0)), 1.0);
+}

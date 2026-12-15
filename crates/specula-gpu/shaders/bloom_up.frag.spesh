@@ -1,0 +1,14 @@
+// Bloom upsample: a 3x3 tent over the blur of the smaller level (src) plus this level's downsample (src2).
+use post::*;
+
+fn tap(offset: vec2) -> vec3 {
+    return sample(textures[pc.src], v_uv + offset * pc.texel * pc.params.x).rgb;
+}
+
+#[stage(fragment)]
+fn main() {
+    let mut c: vec3 = 4.0 * tap(vec2(0.0));
+    c += 2.0 * (tap(vec2(-1.0, 0.0)) + tap(vec2(1.0, 0.0)) + tap(vec2(0.0, -1.0)) + tap(vec2(0.0, 1.0)));
+    c += tap(vec2(-1.0, -1.0)) + tap(vec2(1.0, -1.0)) + tap(vec2(-1.0, 1.0)) + tap(vec2(1.0, 1.0));
+    out_color = vec4(c / 16.0 + sample(textures[pc.src2], v_uv).rgb, 1.0);
+}

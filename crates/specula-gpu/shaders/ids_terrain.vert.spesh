@@ -1,0 +1,25 @@
+// Sight's ID buffer, terrain patches (src/idbuffer.rs).
+use ids::*;
+use terrain::*;
+
+#[in(0)]
+in_position: vec3;
+
+#[out(0)]
+#[flat]
+v_ids: uvec2;
+#[out(1)]
+v_world: vec3;
+#[out(2)]
+v_normal: vec3;
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let ts: Terrains = Terrains::from_uvec2(ptr_to_uvec2(pc.bones));
+    let v: TerrainVertex = terrain_vertex(pc.frame, pc.draws.items[inst], ts, in_position);
+    set_position(pc.frame.view_proj * vec4(v.world, 1.0));
+    v_ids = uvec2(pc.ids.items[inst], inst);
+    v_world = v.world;
+    v_normal = vec3(0.0, 1.0, 0.0);
+}

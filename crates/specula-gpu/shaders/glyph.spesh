@@ -1,0 +1,125 @@
+// Slug glyph coverage: a glyph's quadratic curves evaluated per pixel.
+
+#[buffer(readonly, align = 4)]
+struct GlyphWords {
+    w: [u32],
+}
+
+const GLYPH_MAX_CURVES: u32 = 512u;
+
+fn glyph_word(g: GlyphWords, len: u32, i: u32) -> u32 {
+    return g.w[min(i, len - 1u)];
+}
+
+fn glyph_float(g: GlyphWords, len: u32, i: u32) -> f32 {
+    return bitcast_f32(glyph_word(g, len, i));
+}
+
+// Which roots a ray crosses (bit 0: root 1, downward; bit 1: root 2, upward).
+fn glyph_eligible(y1: f32, y2: f32, y3: f32) -> u32 {
+    let shift: u32 = (if y1 > 0.0 { 2u } else { 0u })
+        + (if y2 > 0.0 { 4u } else { 0u })
+        + (if y3 > 0.0 { 8u } else { 0u });
+    return (0x2E74u >> shift) & 3u;
+}
+
+// The curve's crossings of the ray along +x at y = 0.
+fn glyph_roots(p1: vec2, p2: vec2, p3: vec2) -> vec2 {
+    let a: vec2 = p1 - 2.0 * p2 + p3;
+    let b: vec2 = p1 - p2;
+    let mut t1: f32 = 0.0;
+    let mut t2: f32 = 0.0;
+    if abs(a.y) < 1.0 / 65536.0 {
+        let t: f32 = if b.y != 0.0 { p1.y * 0.5 / b.y } else { 0.0 };
+        t1 = t;
+        t2 = t;
+    } else {
+        let ra: f32 = 1.0 / a.y;
+        let d: f32 = sqrt(max(b.y * b.y - a.y * p1.y, 0.0));
+        t1 = (b.y - d) * ra;
+        t2 = (b.y + d) * ra;
+    }
+    return vec2((a.x * t1 - 2.0 * b.x) * t1 + p1.x, (a.x * t2 - 2.0 * b.x) * t2 + p1.x);
+}
+
+fn glyph_band(v: f32, lo: f32, hi: f32, n: u32) -> u32 {
+    let span: f32 = hi - lo;
+    if n <= 1u || span <= 0.0 {
+        return 0u;
+    }
+    let b: f32 = floor((v - lo) * f32(n) / span);
+    if !(b >= 0.0) {
+        return 0u;
+    }
+    return min(u32(b), n - 1u);
+}
+
+// Coverage (0..1) at em position `p` of the glyph.
+fn glyph_coverage(
+    address: uvec2,
+    len: u32,
+    band_at: u32,
+    counts: u32,
+    box_rect: vec4,
+    p: vec2,
+    ppe: vec2,
+) -> f32 {
+    if len == 0u {
+        return 0.0;
+    }
+    let g: GlyphWords = GlyphWords::from_uvec2(address);
+    let nh: u32 = counts & 0xFFFFu;
+    let nv: u32 = counts >> 16u;
+    if nh == 0u || nv == 0u {
+        return 0.0;
+    }
+    let mut cov: [f32; 2] = [0.0, 0.0];
+    let mut wgt: [f32; 2] = [0.0, 0.0];
+    for axis in 0u..2u {
+        let band: u32 = if axis == 0u {
+            glyph_band(p.y, box_rect.y, box_rect.w, nh)
+        } else {
+            nh + glyph_band(p.x, box_rect.x, box_rect.z, nv)
+        };
+        let scale: f32 = if axis == 0u { ppe.x } else { ppe.y };
+        let sign: f32 = if axis == 0u { 1.0 } else { -1.0 };
+        let first: u32 = glyph_word(g, len, band_at + 2u * band);
+        let count: u32 = min(glyph_word(g, len, band_at + 2u * band + 1u), GLYPH_MAX_CURVES);
+        for k in 0u..count {
+            let at: u32 = glyph_word(g, len, first + k);
+            let mut p1: vec2 = vec2(glyph_float(g, len, at), glyph_float(g, len, at + 1u)) - p;
+            let mut p2: vec2 = vec2(glyph_float(g, len, at + 2u), glyph_float(g, len, at + 3u)) - p;
+            let mut p3: vec2 = vec2(glyph_float(g, len, at + 4u), glyph_float(g, len, at + 5u)) - p;
+            if axis == 1u {
+                p1 = p1.yx;
+                p2 = p2.yx;
+                p3 = p3.yx;
+            }
+            if max(max(p1.x, p2.x), p3.x) * scale < -0.5 {
+                break;
+            }
+            let code: u32 = glyph_eligible(p1.y, p2.y, p3.y);
+            if code != 0u {
+                let r: vec2 = glyph_roots(p1, p2, p3) * scale;
+                if (code & 1u) != 0u {
+                    cov[axis] += sign * clamp(r.x + 0.5, 0.0, 1.0);
+                    wgt[axis] = max(wgt[axis], clamp(1.0 - abs(r.x) * 2.0, 0.0, 1.0));
+                }
+                if code > 1u {
+                    cov[axis] -= sign * clamp(r.y + 0.5, 0.0, 1.0);
+                    wgt[axis] = max(wgt[axis], clamp(1.0 - abs(r.y) * 2.0, 0.0, 1.0));
+                }
+            }
+        }
+    }
+    let blended: f32 = abs(cov[0] * wgt[0] + cov[1] * wgt[1]) / max(wgt[0] + wgt[1], 1.0 / 65536.0);
+    return clamp(max(blended, min(abs(cov[0]), abs(cov[1]))), 0.0, 1.0);
+}
+
+#[cfg(not(GLYPH_VERTEX))]
+fn glyph_pixels_per_em(em: vec2) -> vec2 {
+    let dx: vec2 = dfdx(em);
+    let dy: vec2 = dfdy(em);
+    let epp: vec2 = sqrt(dx * dx + dy * dy);
+    return 1.0 / max(epp, vec2(1.0 / 65536.0));
+}

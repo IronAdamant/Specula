@@ -1,0 +1,5 @@
+// Entry point: textured meshes in a form view (see mesh_frag.spesh, form.spesh).
+feature GI_FIELDS;
+feature TEXTURED;
+feature FORM;
+use mesh_frag::*;

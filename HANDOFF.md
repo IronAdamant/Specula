@@ -14,7 +14,20 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-15: M6 Part 9 — Per-agent tokens, Windows SChannel OS TLS, dual code-mod sandboxes, opt-in mods & outside extensions complete on `main`)
+## Right now (2026-12-15: M6 Part 10 — `.spesh` shader compiler, 84-file GLSL retirement, `examen shaders`, RTX 4090 parity & MCP hot-reload complete on `m6-part10`)
+
+### 2026-12-15 — M6 Part 10 handback (on `m6-part10`, not yet merged or pushed to `main`)
+
+**What changed & why (developed on `m6-part10`, not merged or pushed to `main`; [docs/design/SHADER_LANGUAGE.md](docs/design/SHADER_LANGUAGE.md), [docs/design/PART10_EXIT.md](docs/design/PART10_EXIT.md)):**
+All M6 Part 10 deliverables and two independent Adversarial Review rounds (Round 1: 11 compiler/MSL/validator + 6 runtime/MCP + 7 Challenger findings closed; Round 2: 2 Reviewer Medium + 2 Challenger Critical/Medium findings closed, including `nvoglv64.dll` unreachable `BLENDED+TEXTURED` custom surface variant and background pipeline build settlement) are implemented across **52 zero-dependency workspace crates**:
+- **`crates/specula-shader` (Crate #52):** `#![forbid(unsafe_code)]`, zero third-party deps, `SIMULATION` deterministic with identical `clippy.toml` (`specula_core::dmath` for folded float math), **22/22** unit tests PASS. Full compiler pipeline: lexer, parser, `#[cfg(...)]`/`use` module resolver, order-independent `std430` type-checker/IR lowering (`#[flat]`, non-void `discard;`, `i32::MIN`, dead-input elimination), `#[shader(surface)]` / `#[shader(post)]` expander (omitting `v_tint` location 4), pure-Rust SPIR-V 1.6 (Vulkan 1.3) + MSL 3.x emitters, and built-in validator (`SpirvSummary::execution_models`, `check_raptorlake_guards`, `check_custom_surface_guards`).
+- **84-file GLSL -> `.spesh` port & `examen shaders`:** ported all **84** GLSL files (**26** shared modules + **58** entry stages) to `.spesh`, retired all 84 GLSL files and `crates/specula-gpu/shaders/build.sh`, and implemented pure-Rust `examen shaders` (`58/58` `spirv-val.exe --target-env vulkan1.3`, `58/58` MSL 3.x emission, `58/58` bit-for-bit `.spesh` -> `.spv` sync in `shader_sync.rs`, `7/7` `std430` ABI checks in `shader_abi_tests.rs`).
+- **`specula-gpu` runtime & `crates/specula` MCP integration:** `AdapterInfo::vendor_name()`, `Gpu::system_info()`, atomic `reload_builtin_shader` / `reset_builtin_shader` / `register_custom_shader` / `register_custom_surface` / `unregister_custom_shader` / `set_active_custom_surface` / `set_active_custom_post` (**9/9** `shader_runtime` tests PASS), plus MCP tools (`shader_schema`, `shader_list`, `shader_check`, `shader_reload` under `Site::ShaderReloadBuiltin`), enriched `engine_info`, `FileKind::Shader` (`assets/shaders/*.spesh`), `.spak`/`specula.licenses.v1` export checks, `write_shaders` toolkit, and `MemoryLoader` + `Engine::offload`.
+
+**What was verified & honest limits:**
+- **RTX 4090 Laptop GPU parity (`shader_parity.rs`):** **12/12** scenes covering all **58** shader stages passed vs pre-port `glslc` baseline with `diff_pixels=0`, `worst_ch_diff=0`, exact ID-buffer CRCs (`p10`, `p11`, `p12`), and **0** Vulkan validation errors.
+- **`intel_igpu_verified: false`:** no Intel RaptorLake iGPU hardware was present on this machine; `check_raptorlake_guards` / `check_custom_surface_guards` enforce structural `v_tint` and GI `DontUnroll` invariants pending real Intel iGPU run.
+- **Next:** review/merge `m6-part10` to `main`, then proceed to **M6 Part 11** (`specula-gpu` inner interface) and **Part 13** (Metal renderer).
 
 ### 2026-12-15 — M6 Part 9 handback (merged & pushed to `origin/main`)
 
@@ -165,6 +178,15 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   default code-mod sandbox + opt-in Windows AppContainer/Restricted-Low-IL `specula-mod-host` OS sandbox,
   `specula.mod.v1` opt-in mods + `--no-mods` + *Sepulcra* opt-in data-mod support, formalized outside-extensions
   contract + `external_consumer` proof; macOS/Linux OS surfaces carried to Part 13).
+- **Part 10, the shader language: done 2026-12-15 on `m6-part10` (not merged/pushed to `main`)**
+  ([docs/design/SHADER_LANGUAGE.md](docs/design/SHADER_LANGUAGE.md), [docs/design/PART10_EXIT.md](docs/design/PART10_EXIT.md)):
+  **52 zero-dep crates** (`crates/specula-shader`, `#![forbid(unsafe_code)]`, `SIMULATION`, 22/22 unit tests), all
+  **84** GLSL files (**26** shared + **58** entry stages) ported to `.spesh` with GLSL + `build.sh` retired,
+  `examen shaders` (`58/58` `spirv-val.exe --target-env vulkan1.3`, `58/58` MSL 3.x, `58/58` `.spv` sync, `7/7`
+  `std430` ABI), RTX 4090 render parity **12/12** scenes (`diff_pixels=0`, `worst_ch_diff=0`, exact `p10`/`p11`/`p12`
+  CRCs, 0 Vulkan validation errors), `9/9` `shader_runtime` hot-reload/custom-shader API, `crates/specula` MCP tools
+  + `.spak` export, and 2 Adversarial Review rounds closed; **`intel_igpu_verified: false`** (guards hold
+  structurally; Metal execution waits for Parts 11 & 13).
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its

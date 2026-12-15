@@ -1,0 +1,3 @@
+// Entry point: sprites and tile chunks into sight's ID buffer (see sprite_vert.spesh).
+feature IDS;
+use sprite_vert::*;

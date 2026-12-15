@@ -68,6 +68,7 @@ specula-ludus = { workspace = true }
 specula-memoria = { workspace = true, optional = true }
 specula-elementa = { workspace = true }
 specula-fabula = { workspace = true }
+specula-shader = { workspace = true }
 
 [lints]
 workspace = true

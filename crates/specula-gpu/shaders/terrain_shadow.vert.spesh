@@ -1,0 +1,21 @@
+// Terrain patches into cascade `pc.pass` of the sun's shadow map.
+use frame::*;
+use terrain::*;
+
+#[in(0)]
+in_position: vec3;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    terrains: Terrains,
+}
+
+#[stage(vertex)]
+fn main() {
+    let v: TerrainVertex = terrain_vertex(pc.frame, pc.draws.items[u32(instance_index())], pc.terrains, in_position);
+    set_position(pc.frame.shadow_mats[pc.pass] * vec4(v.world, 1.0));
+}

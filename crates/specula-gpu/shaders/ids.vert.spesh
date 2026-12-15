@@ -1,0 +1,2 @@
+// Entry point: plain meshes (see ids_vert.spesh).
+use ids_vert::*;

@@ -141,10 +141,13 @@ pub enum FileKind {
     /// `voices/<pack>/pack.json` under the assets root: voice-pack manifest mapping line keys
     /// to `.ogg`/`.wav` audio files (`specula_fabula::VoicePack`; docs/design/GAME_SYSTEMS.md).
     VoicePack,
+    /// `shaders/<name>.spesh` under the assets root: custom `.spesh` shader source
+    /// (`specula_shader`; `shader_check` / `shader_reload`).
+    Shader,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 31] = [
+    pub const ALL: [FileKind; 32] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -176,6 +179,7 @@ impl FileKind {
         FileKind::Rpg,
         FileKind::MusicSet,
         FileKind::VoicePack,
+        FileKind::Shader,
     ];
 
     pub fn name(self) -> &'static str {
@@ -211,6 +215,7 @@ impl FileKind {
             FileKind::Rpg => "rpg",
             FileKind::MusicSet => "music_set",
             FileKind::VoicePack => "voice_pack",
+            FileKind::Shader => "shader",
         }
     }
 
@@ -220,7 +225,7 @@ impl FileKind {
 
     /// JSON text: patched by JSON path, diffed by path.
     pub fn is_json(self) -> bool {
-        !matches!(self, FileKind::StyleRules | FileKind::Rust | FileKind::Cargo | FileKind::StyleNotes | FileKind::Note) && !self.is_binary()
+        !matches!(self, FileKind::StyleRules | FileKind::Rust | FileKind::Cargo | FileKind::StyleNotes | FileKind::Note | FileKind::Shader) && !self.is_binary()
     }
 
     /// Bytes, not text: the store holds a pointer into the content store ([`crate::blobs`]);
@@ -731,6 +736,13 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                     Some("md") => Some(FileKind::StyleNotes),
                     _ => None,
                 };
+            }
+            if segments.len() == 2 && segments[0] == "shaders" && ext.as_deref() == Some("spesh") {
+                let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or("");
+                let ok = !stem.is_empty()
+                    && name.len() <= 64
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+                return ok.then_some(FileKind::Shader);
             }
             if let Some(k) = binary_kind(&segments[..segments.len() - 1], ext.as_deref()) {
                 return Some(k);

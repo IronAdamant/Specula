@@ -1,0 +1,2 @@
+// Entry point: ID insert/raster for untextured draws (see ids_count.spesh).
+use ids_count::*;

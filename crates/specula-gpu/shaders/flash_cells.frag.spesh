@@ -1,0 +1,37 @@
+// The flash watch's blocks: one texel per 8x8 block of the final image.
+use post::*;
+use flash::*;
+
+#[stage(fragment)]
+fn main() {
+    let b: ivec2 = ivec2(frag_coord().xy);
+    let size: ivec2 = ivec2(pc.params.xy);
+    let state: vec2 = vec2(texture_size(textures[pc.src], 0));
+    const ORDER: [ivec2; 4] = [ivec2(0, 1), ivec2(1, 1), ivec2(1, 0), ivec2(0, 0)];
+    let mut acc: vec4 = vec4(0.0);
+    let mut w: f32 = 0.0;
+    for qy in 0..2 {
+        for qx in 0..2 {
+            let h0: ivec2 = b * 4 + ivec2(qx, qy) * 2;
+            let uv: vec2 = vec2(h0 + 1) / state;
+            let g: vec4 = gather(textures[pc.src], uv, 1);
+            let a: vec4 = gather(textures[pc.src], uv, 3);
+            for k in 0..4 {
+                let px: ivec2 = (h0 + ORDER[k]) * 2;
+                if px.x < size.x && px.y < size.y {
+                    let count: f32 = f32(min(2, size.x - px.x) * min(2, size.y - px.y));
+                    let l: ivec2 = unpack_state(g[k]);
+                    let r: ivec2 = unpack_state(a[k]);
+                    acc += count * vec4(
+                        f32(l.y) / 255.0,
+                        f32(r.y) / 255.0,
+                        if lum_moved(l.x) { 1.0 } else { 0.0 },
+                        if red_moved(r.x) { 1.0 } else { 0.0 },
+                    );
+                    w += count;
+                }
+            }
+        }
+    }
+    out_color = acc / max(w, 1.0);
+}

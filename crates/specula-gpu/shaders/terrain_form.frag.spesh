@@ -1,0 +1,4 @@
+// Entry point: terrain patches in a form view, shape alone (see terrain_frag.spesh, form.spesh).
+feature GI_FIELDS;
+feature FORM;
+use terrain_frag::*;

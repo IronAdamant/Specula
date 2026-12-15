@@ -1,0 +1,74 @@
+// Overlay, vertex stage: instance i is record i, six vertices each.
+use overlay::*;
+
+#[out(0)]
+#[flat]
+v_info: uvec2;
+#[out(1)]
+v_uv: vec2;
+#[out(2)]
+v_vcolor: vec4;
+#[out(3)]
+#[flat]
+v_rect: vec4;
+#[out(4)]
+#[flat]
+v_color: vec4;
+#[out(5)]
+#[flat]
+v_color2: vec4;
+#[out(6)]
+#[flat]
+v_border0: vec4;
+#[out(7)]
+#[flat]
+v_border1: vec4;
+#[out(8)]
+#[flat]
+v_params: vec4;
+#[out(9)]
+#[flat]
+v_clip: vec4;
+#[out(10)]
+#[flat]
+v_uv_rect: vec4;
+
+fn to_clip(px: vec2) -> vec4 {
+    return vec4(px / pc.frame.viewport.xy * 2.0 - 1.0, 0.0, 1.0);
+}
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let vi: i32 = vertex_index();
+    let q: Quad = pc.quads.items[inst];
+    v_info = q.info.xy;
+    v_clip = q.clip;
+    v_rect = q.rect;
+    v_color = q.color;
+    v_color2 = q.color2;
+    v_border0 = q.border0;
+    v_border1 = q.border1;
+    v_params = q.params;
+    v_uv_rect = q.uv;
+    if q.info.y == KIND_TRIANGLE {
+        let k: u32 = if vi < 3 { u32(vi) } else { 0u };
+        let p: vec2 = if k == 0u { q.rect.xy } else if k == 1u { q.rect.zw } else { q.uv.xy };
+        v_vcolor = if k == 0u { q.color } else if k == 1u { q.color2 } else { q.border0 };
+        v_uv = vec2(0.0);
+        set_position(to_clip(p));
+        return;
+    }
+    const CORNERS: [vec2; 6] = [
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+        vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
+    ];
+    let size: vec2 = max(q.rect.zw, vec2(0.0));
+    let grow: f32 = 0.5 * max(q.params.z, 1.0) + 0.0625;
+    let lo: vec2 = max(q.rect.xy - grow, q.clip.xy);
+    let hi: vec2 = max(min(q.rect.xy + size + grow, q.clip.zw), lo);
+    let px: vec2 = mix(lo, hi, CORNERS[vi]);
+    v_uv = mix(q.uv.xy, q.uv.zw, (px - q.rect.xy) / max(size, vec2(1e-6)));
+    v_vcolor = vec4(0.0);
+    set_position(to_clip(px));
+}

@@ -243,6 +243,8 @@ pub enum Command {
     Security(crate::inputguard_tools::SecurityCall),
     /// `elementa_info` and `elementa_check` (see [`crate::elementa_tools`]).
     Elementa(crate::elementa_tools::ElementaCall),
+    /// `shader_schema`, `shader_list`, `shader_check` and `shader_reload` (see [`crate::shader_tools`]).
+    Shader(crate::shader_tools::ShaderCall),
 }
 
 /// time_control's actions on the simulation clock.
@@ -1572,7 +1574,10 @@ pub(crate) fn parse(name: &str, args: &Json) -> Result<Command, String> {
                                                         .or_else(|| crate::inputguard_tools::parse(other, args).map(|c| c.map(Command::Security)))
                                                     {
                                                         Some(call) => call,
-                                                        None => crate::logic::tools::parse(other, args).or_else(|| crate::elementa_tools::parse(other, args).map(|c| c.map(Command::Elementa))).unwrap_or_else(|| Err(format!("unknown tool '{}'", crate::bounds::echo(other)))),
+                                                        None => crate::logic::tools::parse(other, args)
+                                                            .or_else(|| crate::elementa_tools::parse(other, args).map(|c| c.map(Command::Elementa)))
+                                                            .or_else(|| crate::shader_tools::parse(other, args).map(|c| c.map(Command::Shader)))
+                                                            .unwrap_or_else(|| Err(format!("unknown tool '{}'", crate::bounds::echo(other)))),
                                                     },
                                                 },
                                             },
@@ -3053,6 +3058,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::inputguard_tools::definitions())
     .chain(crate::sprite_bake::definitions())
     .chain(crate::elementa_tools::definitions())
+    .chain(crate::shader_tools::definitions())
     .chain(std::iter::once(artifact_read_def()))
     .chain(mod_tool_defs())
     .collect()

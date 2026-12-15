@@ -1,0 +1,4 @@
+// Entry point: skinned meshes with UVs and tangents (see mesh_vert.spesh).
+feature SKINNED;
+feature TEXTURED;
+use mesh_vert::*;

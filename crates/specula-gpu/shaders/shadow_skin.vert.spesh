@@ -1,0 +1,3 @@
+// Entry point: skinned shadow casters (see shadow_vert.spesh).
+feature SKINNED;
+use shadow_vert::*;

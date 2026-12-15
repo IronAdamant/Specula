@@ -1,0 +1,118 @@
+// Screen-space ambient occlusion (src/ssao.rs): McGuire's Scalable Ambient Obscurance estimator.
+use post::*;
+
+const FAR: f32 = 65000.0;
+const TAU: f32 = 6.2831853;
+const TURNS: f32 = 7.0;
+
+fn ign(p: vec2) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+struct SsaoCtx {
+    size: ivec2,
+    reverse: bool,
+    ortho: f32,
+    inv: mat4,
+}
+
+fn depth_at(ctx: SsaoCtx, p: ivec2) -> f32 {
+    return texel_fetch(textures[pc.src], clamp(p, ivec2(0), ctx.size - 1), 0).r;
+}
+
+fn view_depth_at(ctx: SsaoCtx, ndc: vec2, d: f32) -> f32 {
+    if ctx.ortho > 0.0 {
+        return abs(d - (if ctx.reverse { 1.0 } else { 0.0 })) / ctx.ortho;
+    }
+    let m: mat4 = ctx.inv;
+    return 1.0 / (m[0][3] * ndc.x + m[1][3] * ndc.y + m[2][3] * d + m[3][3]);
+}
+
+fn is_sky(ctx: SsaoCtx, d: f32) -> bool {
+    return if ctx.reverse { d <= 0.0 } else { d >= 1.0 };
+}
+
+fn world_at(ctx: SsaoCtx, p: ivec2, d: f32) -> vec3 {
+    let ndc: vec2 = (vec2(p) + 0.5) * pc.texel * 2.0 - 1.0;
+    let w: vec4 = ctx.inv * vec4(ndc, d, 1.0);
+    return w.xyz / w.w;
+}
+
+#[stage(fragment)]
+fn main() {
+    let ctx: SsaoCtx = SsaoCtx {
+        size: texture_size(textures[pc.src], 0),
+        reverse: (pc.mode & 256u) != 0u,
+        ortho: bitcast_f32(pc.pad),
+        inv: pc.frame.inv_view_proj,
+    };
+    let fc: vec4 = frag_coord();
+    let own: ivec2 = ivec2(fc.xy);
+    let c: ivec2 = ivec2(fc.xy * pc.params.w);
+    let d: f32 = depth_at(ctx, c);
+    if is_sky(ctx, d) {
+        out_color = vec4(1.0, FAR, 0.0, 1.0);
+        return;
+    }
+    let p: vec3 = world_at(ctx, c, d);
+    let z: f32 = view_depth_at(ctx, (vec2(c) + 0.5) * pc.texel * 2.0 - 1.0, d);
+
+    let dl: f32 = depth_at(ctx, c - ivec2(1, 0));
+    let dr: f32 = depth_at(ctx, c + ivec2(1, 0));
+    let du: f32 = depth_at(ctx, c - ivec2(0, 1));
+    let dd: f32 = depth_at(ctx, c + ivec2(0, 1));
+    let dx: vec3 = if abs(dr - d) < abs(d - dl) {
+        world_at(ctx, c + ivec2(1, 0), dr) - p
+    } else {
+        p - world_at(ctx, c - ivec2(1, 0), dl)
+    };
+    let dy: vec3 = if abs(dd - d) < abs(d - du) {
+        world_at(ctx, c + ivec2(0, 1), dd) - p
+    } else {
+        p - world_at(ctx, c - ivec2(0, 1), du)
+    };
+    let mut n: vec3 = cross(dy, dx);
+    let len: f32 = length(n);
+    if len < 1e-12 {
+        out_color = vec4(1.0, z, 0.0, 1.0);
+        return;
+    }
+    n /= len;
+    if dot(n, world_at(ctx, c, if ctx.reverse { 1.0 } else { 0.0 }) - p) < 0.0 {
+        n = -n;
+    }
+
+    let radius: f32 = pc.params.x;
+    let r2: f32 = radius * radius;
+    let screen: f32 = min(radius * pc.params.z / (if ctx.ortho > 0.0 { 1.0 } else { max(z, 1e-4) }), 128.0);
+    if screen < 1.0 {
+        out_color = vec4(1.0, z, 0.0, 1.0);
+        return;
+    }
+    let samples: u32 = pc.mode & 255u;
+    let o: vec2 = vec2(own);
+    let rot: f32 = ign(o) * TAU;
+    let jitter: f32 = ign(o + vec2(5.588238, 5.588238));
+    let bias: f32 = 0.02 * radius;
+    let eps: f32 = 0.01 * r2;
+    let mut sum: f32 = 0.0;
+    let angle: f32 = jitter / f32(samples) * TURNS * TAU + rot;
+    let mut dir: vec2 = vec2(cos(angle), sin(angle));
+    let turn: f32 = TURNS * TAU / f32(samples);
+    let step_rot: vec2 = vec2(cos(turn), sin(turn));
+    for i in 0u..samples {
+        let alpha: f32 = (f32(i) + jitter) / f32(samples);
+        let q: ivec2 = c + ivec2(round(dir * (alpha * screen)));
+        dir = vec2(dir.x * step_rot.x - dir.y * step_rot.y, dir.x * step_rot.y + dir.y * step_rot.x);
+        let dq: f32 = depth_at(ctx, q);
+        if is_sky(ctx, dq) {
+            continue;
+        }
+        let v: vec3 = world_at(ctx, clamp(q, ivec2(0), ctx.size - 1), dq) - p;
+        let vv: f32 = dot(v, v);
+        let f: f32 = max(r2 - vv, 0.0);
+        sum += f * f * f * max((dot(v, n) - bias) / (eps + vv), 0.0);
+    }
+    let visibility: f32 = max(0.0, 1.0 - sum * pc.params.y * 5.0 / (r2 * r2 * r2 * f32(samples)));
+    out_color = vec4(visibility, z, 0.0, 1.0);
+}

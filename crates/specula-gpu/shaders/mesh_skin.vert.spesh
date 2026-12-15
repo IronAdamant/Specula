@@ -1,0 +1,3 @@
+// Entry point: skinned meshes (see mesh_vert.spesh).
+feature SKINNED;
+use mesh_vert::*;

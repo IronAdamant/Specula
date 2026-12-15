@@ -1,0 +1,91 @@
+// Sight's ID buffer: what every ID stage shares (see src/idbuffer.rs).
+use frame::*;
+use ids_core::*;
+
+// Must match `IdPush` in src/idbuffer.rs.
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    ids: Ids,
+    stats: Stats,
+    seen: Seen,
+    faces: u32,
+    width: u32,
+    epoch: u32,
+    height: u32,
+    bones: Bones,
+    seq_at: u32,
+    cover: u32,
+}
+
+const FACES_ALL: u32 = 0u;
+const FACES_LAVA: u32 = 2u;
+const FACES_FOLIAGE: u32 = 4u;
+const FACES_COVER_GLASS: u32 = 8u;
+
+fn id_target() -> IdTarget {
+    return IdTarget {
+        stats: pc.stats,
+        seen: pc.seen,
+        width: pc.width,
+        epoch: pc.epoch,
+        height: pc.height,
+        cover: pc.cover,
+    };
+}
+
+fn record_seq(record: u32) -> u32 {
+    return pc.ids.items[pc.seq_at + record];
+}
+
+fn id_last_seq(id: u32) -> u32 {
+    return pc.ids.items[2u * pc.seq_at + id - 1u];
+}
+
+fn id_hidden(id: u32, p: uvec2) -> bool {
+    return pc.cover != 0u && id_cover_seq(id_target(), p) > id_last_seq(id);
+}
+
+fn seen_at(p: uvec2) -> u32 {
+    return id_seen_at(id_target(), p);
+}
+
+fn seen_current(v: u32) -> bool {
+    return id_seen_current(id_target(), v);
+}
+
+fn count_box(id: u32, p: uvec2, edges: bvec4) {
+    let base: u32 = stats_base(id);
+    if edges.x {
+        atomic_max(&mut pc.stats.v[base + 1u], ~p.x);
+    }
+    if edges.y {
+        atomic_max(&mut pc.stats.v[base + 2u], ~p.y);
+    }
+    if edges.z {
+        atomic_max(&mut pc.stats.v[base + 3u], p.x);
+    }
+    if edges.w {
+        atomic_max(&mut pc.stats.v[base + 4u], p.y);
+    }
+}
+
+#[cfg(all(TEXTURED, IDS_FRAG))]
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[cfg(all(TEXTURED, IDS_FRAG))]
+fn cut_out(record: u32, uv: vec2, normal: vec3, world: vec3) -> bool {
+    let ext: uvec4 = pc.draws.items[record].ext;
+    let base_slot: u32 = ext.x & 0xffffu;
+    if base_slot == 0u || (ext.w & EXT_ALPHA_MASK) == 0u {
+        return false;
+    }
+    let edge: f32 = if (pc.faces & FACES_FOLIAGE) != 0u {
+        foliage_edge(ext.w, normal, world, pc.frame.camera_time.xyz)
+    } else {
+        1.0
+    };
+    return sample(textures[nonuniform(base_slot - 1u)], uv).a * edge < f32((ext.w >> 8u) & 255u) / 255.0;
+}

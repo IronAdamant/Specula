@@ -426,6 +426,7 @@ impl Window {
             blended: scratch.plan.batches.iter().any(|b| b.material.blended() && b.material != crate::Material::Water),
             flash: self.flash_unsupported.is_none() && fits,
             flash_reset: self.flash_extent != Some(self.extent) || self.flash_slots_for != self.swapchain,
+            custom_post: pipelines.custom_post != VK_NULL_HANDLE,
         };
         let res = declare_frame(&mut self.graph, &shape);
         prepare_graph(dev, descriptors, pool, &mut self.graph, &res)?;

@@ -163,6 +163,11 @@ pub fn context(path: &str, kind: FileKind, files: &BTreeMap<String, ProjectFile>
             let dir = folder(path);
             files.iter().filter(|(p, f)| f.kind == FileKind::UiScreen && folder(p) == dir).map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text))).collect()
         }
+        FileKind::Shader => files
+            .iter()
+            .filter(|(p, f)| f.kind == FileKind::Shader && *p != path)
+            .map(|(p, f)| (p.clone(), f.kind, Arc::clone(&f.text)))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -529,6 +534,50 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 message: p.message,
                 offset: None,
             }));
+        }
+        FileKind::Shader => {
+            let mut loader = specula_shader::resolve::MemoryLoader::default();
+            for (ctx_path, ctx_kind, ctx_text) in context {
+                if *ctx_kind == FileKind::Shader {
+                    if let Some(stem) = ctx_path.strip_prefix("assets/shaders/").and_then(|s| s.strip_suffix(".spesh")) {
+                        loader.insert(stem, ctx_text.as_ref());
+                    }
+                }
+            }
+            let opts = specula_shader::CompileOptions::default();
+            let file_name = path.rsplit('/').next().unwrap_or(path);
+            match specula_shader::compile_source(file_name, text, &opts, &loader) {
+                Ok(compiled) => {
+                    if let Err(err) = specula_shader::check_raptorlake_guards(file_name, &compiled.spirv) {
+                        for d in err.diagnostics {
+                            out.push(Problem {
+                                file: path.to_owned(),
+                                severity: "error",
+                                code: d.code.as_str().to_owned(),
+                                at: format!("line {}:{}", d.span.line, d.span.col),
+                                message: d.message,
+                                offset: Some(d.span.offset),
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    for d in err.diagnostics {
+                        let msg = match &d.hint {
+                            Some(h) => format!("{} ({h})", d.message),
+                            None => d.message,
+                        };
+                        out.push(Problem {
+                            file: path.to_owned(),
+                            severity: "error",
+                            code: d.code.as_str().to_owned(),
+                            at: format!("line {}:{}", d.span.line, d.span.col),
+                            message: msg,
+                            offset: Some(d.span.offset),
+                        });
+                    }
+                }
+            }
         }
     }
     out

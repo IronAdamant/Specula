@@ -1,0 +1,45 @@
+// Specula ID buffer, resolve: counts each id in the pixel's final set once.
+use ids::*;
+
+#[in(0)]
+v_uv: vec2;
+
+fn has(v: u32, q: uvec2) -> bool {
+    let at: u32 = seen_at(q);
+    for k in 0u..SEEN_SLOTS {
+        if pc.seen.slot[at + k] == v {
+            return !id_hidden(v & ((1u << SEEN_ID_BITS) - 1u), q);
+        }
+    }
+    return false;
+}
+
+#[stage(fragment)]
+fn main() {
+    if v_uv.x < -1.0 {
+        return;
+    }
+    let p: uvec2 = uvec2(frag_coord().xy);
+    let at: u32 = seen_at(p);
+    for k in 0u..SEEN_SLOTS {
+        let v: u32 = pc.seen.slot[at + k];
+        if !seen_current(v) {
+            return;
+        }
+        let id: u32 = v & ((1u << SEEN_ID_BITS) - 1u);
+        if id_hidden(id, p) {
+            continue;
+        }
+        let edges: bvec4 = bvec4(
+            p.x == 0u || !has(v, p - uvec2(1u, 0u)),
+            p.y == 0u || !has(v, p - uvec2(0u, 1u)),
+            p.x + 1u >= pc.width || !has(v, p + uvec2(1u, 0u)),
+            p.y + 1u >= pc.height || !has(v, p + uvec2(0u, 1u)),
+        );
+        let run: u32 = (if edges.z { p.x + 1u } else { 0u }) - (if edges.x { p.x } else { 0u });
+        if run != 0u {
+            atomic_add(&mut pc.stats.v[stats_base(id)], run);
+        }
+        count_box(id, p, edges);
+    }
+}

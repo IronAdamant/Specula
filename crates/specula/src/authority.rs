@@ -229,6 +229,8 @@ pub enum Site {
     Capability,
     /// Path outside the token's `world_scopes` allow-list.
     WorldScope,
+    /// shader_reload targeting a built-in engine shader stage (lead only).
+    ShaderReloadBuiltin,
 }
 
 impl Site {
@@ -239,7 +241,7 @@ impl Site {
             Site::HelloGrantBound => "grant_bound",
             Site::HelloReservedName => "name_reserved",
             Site::HelloTokenName => "token_name_mismatch",
-            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode => "lead_only",
+            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode | Site::ShaderReloadBuiltin => "lead_only",
             Site::SecurityKept => "owner_kept",
             Site::WindowScreen => "not_allowed",
             Site::HumanInput => "human_input",
@@ -295,6 +297,7 @@ impl Site {
             Site::SecurityKillRemote => "security_kill_remote",
             Site::Capability => "token.capability",
             Site::WorldScope => "token.world_scope",
+            Site::ShaderReloadBuiltin => "shader_reload.builtin",
         }
     }
 }
@@ -392,6 +395,13 @@ pub fn may_load_native(have: Authority, grant: Option<Authority>, what: &str) ->
         .with("authority", have.name())
         .with("needs", Authority::Lead.name())
         .with("granted", granted))
+}
+
+/// Built-in engine shader stages are shared renderer state, so overriding or resetting them with
+/// `shader_reload` requires Lead authority (or higher); project custom shaders under
+/// `assets/shaders/*.spesh` use normal `World("project")` write/claim rules.
+pub fn may_reload_builtin_shader(have: Authority) -> Result<(), WorldError> {
+    require(have, Authority::Lead, Site::ShaderReloadBuiltin, "reloading a built-in engine shader")
 }
 
 /// Characters that show nothing (Unicode format characters and the like): dropped from
@@ -1013,6 +1023,8 @@ pub fn access(tool: &str) -> Option<Access> {
         "sprite_bake" => World("project"),
         "exemplar_list" | "exemplar_get" => ReadOnly,
         "exemplar_take" => World("project"),
+        "shader_schema" | "shader_list" | "shader_check" => ReadOnly,
+        "shader_reload" => World("project"),
         _ => return None,
     })
 }

@@ -116,6 +116,8 @@ pub mod elementa;
 #[cfg(feature = "agent")]
 mod elementa_tools;
 #[cfg(feature = "agent")]
+mod shader_tools;
+#[cfg(feature = "agent")]
 mod physics_tools;
 #[cfg(feature = "agent")]
 mod joint_tools;
@@ -5096,6 +5098,14 @@ impl Engine {
             self.start_elementa_check(request);
             return;
         }
+        if matches!(request.command, Command::Shader(shader_tools::ShaderCall::Check { .. })) {
+            self.start_shader_check(request);
+            return;
+        }
+        if matches!(request.command, Command::Shader(shader_tools::ShaderCall::Reload { .. })) {
+            self.start_shader_reload(request);
+            return;
+        }
         let by = self.swarm.agent_name(&request.session);
         // Project files this call changes (an undo, a load) are on disk before it answers.
         let files_before = self.world.files_revision();
@@ -5525,6 +5535,7 @@ impl Engine {
             }
             Command::Physics(call) => self.scoped_physics_call(call, w, tick, world_scopes),
             Command::Elementa(call) => self.scoped_elementa_call(call, w, &request.session, world_scopes),
+            Command::Shader(call) => self.shader_call(call),
             Command::Nav(call) => self.scoped_nav_call(call, w, tick, world_scopes),
             Command::Place(call) => match self.check_place_scope(world_scopes, &call) {
                 Err(e) => world_error(&e),
@@ -6861,10 +6872,19 @@ impl Engine {
     #[cfg(feature = "agent")]
     fn info(&mut self, sessions: &[SessionInfo]) -> ToolOutput {
         let a = self.gpu.adapter();
+        let sys = self.gpu.system_info();
         let gpu = Json::obj([
             ("name", Json::from(a.name.as_str())),
             ("kind", Json::from(format!("{:?}", a.kind))),
             ("vulkan", Json::from(format!("{}.{}.{}", a.api_version.0, a.api_version.1, a.api_version.2))),
+            ("os", Json::from(sys.os)),
+            ("arch", Json::from(sys.arch)),
+            ("gpu_backend", Json::from(sys.gpu_backend)),
+            ("shader_target", Json::from(sys.shader_target)),
+            ("vendor_id", Json::from(sys.vendor_id)),
+            ("vendor_name", Json::from(sys.vendor_name)),
+            ("device_id", Json::from(sys.device_id)),
+            ("driver_version", Json::from(sys.driver_version)),
         ]);
         let agents = sessions.iter().map(|s| {
             let role = self.swarm.role(&s.id);
@@ -7039,6 +7059,7 @@ fn call_class(command: &Command) -> Class {
         Command::Logic(_) => Class::Disk,
         Command::Physics(call) => call.class(),
         Command::Elementa(call) => call.class(),
+        Command::Shader(call) => call.class(),
         Command::Nav(call) => call.class(),
         Command::Place(call) => call.class(),
         Command::Stream(call) => call.class(),

@@ -1,0 +1,3 @@
+// Entry point: textured meshes (see ids_vert.spesh).
+feature TEXTURED;
+use ids_vert::*;

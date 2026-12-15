@@ -1,0 +1,2 @@
+// Entry point: vector shapes (see shape_vert.spesh).
+use shape_vert::*;

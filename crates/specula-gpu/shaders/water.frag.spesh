@@ -1,0 +1,284 @@
+// Stylised water, fragment stage (src/water.rs, docs/design/TERRAIN.md).
+feature GI_FIELDS;
+use frame::*;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32, // bit 0: reversed Z
+    pass: u32,     // bindless slot of the scene's depth
+    bones: Bones,
+}
+
+use lit_common::*;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_world: vec3;
+#[in(1)]
+v_normal: vec3;
+#[in(2)]
+v_local: vec3;
+#[in(3)]
+#[flat]
+v_draw: u32;
+
+#[out(0)]
+out_color: vec4;
+
+const PATTERN_WAVES: u32 = 0u;
+const PATTERN_ICE: u32 = 1u;
+const PATTERN_LAVA: u32 = 2u;
+
+fn water_reflection(p: vec3, dir: vec3) -> vec3 {
+    if pc.frame.sky_params.y > 0.5 {
+        let t: f32 = clamp(dir.y, 0.0, 1.0);
+        let sky_c: vec3 = mix(pc.frame.sky_horizon.rgb, pc.frame.sky_zenith.rgb, 1.0 - pow(1.0 - t, max(pc.frame.sky_params.x, 0.1)));
+        let mut sun: f32 = max(dot(dir, pc.frame.sun_dir.xyz), 0.0);
+        sun *= sun;
+        sun *= sun;
+        sun *= sun * sun;
+        return min(sky_c, env_radiance(dir)) + pc.frame.sun_color.rgb * 4.0 * sun;
+    }
+    return env_radiance(dir);
+}
+
+fn worley(x: vec2) -> vec2 {
+    let i: ivec2 = ivec2(floor(x));
+    let f: vec2 = fract(x);
+    let mut d1: f32 = 8.0;
+    let mut d2: f32 = 8.0;
+    for y in -1..=1 {
+        for k in -1..=1 {
+            let c: ivec2 = i + ivec2(k, y);
+            let o: vec2 = vec2(hash_i2(c), hash_i2(c + ivec2(57, 113)));
+            let r: vec2 = vec2(f32(k), f32(y)) + o - f;
+            let d: f32 = dot(r, r);
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+    return sqrt(vec2(d1, d2));
+}
+
+fn whash(p: vec2) -> f32 {
+    let mut p3: vec3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn vnoise_d(p: vec2) -> vec3 {
+    let i: vec2 = floor(p);
+    let f: vec2 = p - i;
+    let u: vec2 = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du: vec2 = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let a: f32 = whash(i);
+    let b: f32 = whash(i + vec2(1.0, 0.0));
+    let c: f32 = whash(i + vec2(0.0, 1.0));
+    let d: f32 = whash(i + vec2(1.0, 1.0));
+    let k1: f32 = b - a;
+    let k2: f32 = c - a;
+    let k4: f32 = a - b - c + d;
+    return vec3(a + k1 * u.x + k2 * u.y + k4 * u.x * u.y, du * vec2(k1 + k4 * u.y, k2 + k4 * u.x));
+}
+
+fn wave_slope(q: vec2, t: f32, scale: f32, speed: f32, strength: f32, fp: f32) -> vec2 {
+    const ROT: [mat2; 4] = [
+        mat2(0.966, 0.259, -0.259, 0.966),
+        mat2(0.423, -0.906, 0.906, 0.423),
+        mat2(-0.616, 0.788, -0.788, -0.616),
+        mat2(0.139, 0.990, -0.990, 0.139),
+    ];
+    const DRIFT: [vec2; 4] = [
+        vec2(0.71, 0.70),
+        vec2(-0.83, 0.55),
+        vec2(0.30, -0.95),
+        vec2(-0.6, -0.8),
+    ];
+    let mut s: vec2 = vec2(0.0);
+    let mut f: f32 = 1.0 / scale;
+    let mut amp: f32 = 0.16 * strength;
+    for i in 0..4 {
+        let aa: f32 = clamp((1.0 / (f * max(fp, 1e-6)) - 4.0) / 8.0, 0.0, 1.0);
+        if aa > 0.0 {
+            let p: vec2 = ROT[i] * (q * f) + DRIFT[i] * (t * speed * f * 0.6) + f32(i) * 17.3;
+            let nd: vec3 = vnoise_d(p);
+            s += (transpose(ROT[i]) * nd.yz) * (amp * aa);
+        }
+        f *= 2.13;
+        amp *= 0.72;
+    }
+    return s;
+}
+
+#[stage(fragment)]
+fn main() {
+    let draw: Draw = pc.draws.items[v_draw];
+    let model: mat4 = draw.model;
+    let up: vec3 = normalize(cross(model[2].xyz, model[0].xyz));
+    let tx: vec3 = normalize(model[0].xyz);
+    let tz: vec3 = normalize(cross(tx, up));
+    let q: vec2 = vec2(dot(v_world, tx), dot(v_world, tz));
+    let dq: vec2 = fwidth(q);
+    let fp: f32 = max(dq.x, dq.y);
+    let fc: vec4 = frag_coord();
+    let zs: f32 = texel_fetch(textures[nonuniform(pc.pass)], ivec2(fc.xy), 0).r;
+    let reverse_z: bool = (pc.material & 1u) != 0u;
+    let sky: bool = if reverse_z { zs <= 0.0 } else { zs >= 1.0 };
+    let ndc: vec2 = fc.xy / pc.frame.viewport.xy * 2.0 - 1.0;
+    let hp: vec4 = pc.frame.inv_view_proj * vec4(ndc, if sky { 0.5 } else { zs }, 1.0);
+    let floor_p: vec3 = hp.xyz / hp.w;
+    let floor_depth: f32 = dot(v_world - floor_p, up);
+    let depth_px: f32 = min(fwidth(floor_depth), 2.0);
+    let fade_px: f32 = if depth_px < 0.5 { depth_px } else { 0.0 };
+    const RISE: f32 = 0.12;
+    if (if reverse_z { zs > fc.z } else { zs < fc.z }) && floor_depth < -RISE {
+        discard;
+    }
+    let cam: vec3 = camera_pos();
+    let to_eye: vec3 = cam - v_world;
+    let eye_dist: f32 = length(to_eye);
+    let v: vec3 = to_eye / max(eye_dist, 1e-6);
+    let below: bool = dot(to_eye, up) < 0.0;
+    let thickness: f32 = if sky { 1e4 } else { length(floor_p - v_world) };
+    let depth: f32 = if sky { 1e4 } else { max(floor_depth, 0.0) };
+
+    let c0: vec4 = draw.color;
+    let c2: vec4 = draw.color2;
+    let pr: vec4 = draw.params;
+    let ext: uvec4 = draw.ext;
+    let scale: f32 = bitcast_f32(ext.x);
+    let speed: f32 = bitcast_f32(ext.y);
+    let pattern: u32 = ext.z >> 24u;
+    let foam_col: vec3 = vec3(f32(ext.z & 255u), f32((ext.z >> 8u) & 255u), f32((ext.z >> 16u) & 255u)) / 255.0;
+    let strength: f32 = f32(ext.w & 65535u) / 65535.0;
+    let clarity: f32 = max(c2.a, 0.01);
+    let t: f32 = pc.frame.camera_time.w;
+    let mut slope: vec2 = vec2(0.0);
+    let mut crack: f32 = 0.0;
+    let mut crust: f32 = 0.0;
+    if pattern == PATTERN_ICE {
+        let cell: f32 = max(scale * 0.35, 0.05);
+        let qw: vec2 = q + (vec2(value_noise2(q / cell * 0.21), value_noise2(q / cell * 0.21 + 17.0)) - 0.5) * cell * 1.4;
+        let w: vec2 = worley(qw / cell);
+        let width: f32 = 0.035 * (0.45 + 1.1 * value_noise2(q / cell * 0.9 + 5.0));
+        crack = 1.0 - smoothstep(0.0, width, w.y - w.x);
+        crack *= clamp((cell / max(fp, 1e-6) - 6.0) / 10.0, 0.0, 1.0);
+        let fine_cell: f32 = cell * 0.37;
+        let fine_k: f32 = clamp((fine_cell / max(fp, 1e-6) - 6.0) / 10.0, 0.0, 1.0) * smoothstep(0.45, 0.7, value_noise2(q / cell * 0.5 + 9.0));
+        if fine_k > 0.0 {
+            let w2: vec2 = worley(qw / fine_cell + 11.0);
+            crack = max(crack, (1.0 - smoothstep(0.0, width * 0.7, w2.y - w2.x)) * 0.55 * fine_k);
+        }
+        slope = vec2(value_noise2(q * 0.7) - 0.5, value_noise2(q * 0.7 + 31.0) - 0.5) * 0.06 * strength;
+    } else if pattern == PATTERN_LAVA {
+        let flow: vec2 = q / scale + vec2(t * speed * 0.13, t * speed * 0.07);
+        let g: f32 = value_noise2(flow) * 0.6 + value_noise2(flow * 2.3 + 5.0) * 0.3 + value_noise2(flow * 5.1 + 9.0) * 0.1;
+        let vein: f32 = abs(g - 0.5);
+        crust = smoothstep(0.02, 0.07, vein);
+        slope = (vec2(value_noise2(flow * 3.0 + 1.0), value_noise2(flow * 3.0 + 7.0)) - 0.5) * 0.3 * strength * crust;
+    } else {
+        slope = wave_slope(q, t, max(scale, 0.05), speed, strength, fp);
+    }
+    let mut n: vec3 = normalize(up - tx * slope.x - tz * slope.y);
+    if below {
+        n = -n;
+    }
+
+    let rough: f32 = clamp(pr.z, 0.02, 1.0);
+    let reflect_k: f32 = clamp(pr.w, 0.0, 1.0);
+    let deep: vec3 = c0.rgb;
+    let shallow: vec3 = c2.rgb;
+    let ndv: f32 = clamp(dot(n, v), 0.0, 1.0);
+    let mm: f32 = 1.0 - ndv;
+    let m2: f32 = mm * mm;
+    let fresnel: f32 = (0.02 + 0.98 * (m2 * m2 * mm)) * reflect_k;
+    let mut diffuse: vec3 = vec3(0.0);
+    let mut specular: vec3 = vec3(0.0);
+    let mut sun: f32 = 0.0;
+    let amb: vec3 = if GI_PIXEL { gi_ambient(v_world, n, v) } else { gi_cube_draw(v_draw, n) };
+    gather_light(v_world, n, v, rough, amb, &mut diffuse, &mut specular, &mut sun);
+
+    let mix_k: f32 = 1.0 - exp(-depth / clarity);
+    let mut body: vec3 = mix(shallow, deep, mix_k);
+    body = mix(body, shallow, (1.0 - ndv) * 0.8);
+    let mut body_a: f32 = clamp(c0.a * (1.0 - exp(-thickness / clarity)), 0.0, 1.0);
+    body_a = max(body_a, c0.a * 0.45 * smoothstep(0.0, 0.5, depth));
+    let far: f32 = smoothstep(40.0, 140.0, eye_dist);
+    body_a = max(body_a, c0.a * mix(0.45, 0.88, far) * smoothstep(0.0, 0.5 + 1.5 * far, depth) * step(0.001, far));
+    let mut body_light: vec3 = body * (0.35 * diffuse + 0.15 * amb);
+
+    let foam_w: f32 = pr.y;
+    let mut foam: f32 = 0.0;
+    let near: f32 = 1.0 - smoothstep(15.0, 40.0, eye_dist);
+    if foam_w > 0.0 && !sky && near > 0.0 {
+        let edge: f32 = 1.0 - smoothstep(0.0, foam_w, depth);
+        if edge > 0.0 {
+            let breakup: f32 = value_noise2(q * 1.7 + vec2(t * speed * 0.2, 0.0)) * 0.65 + value_noise2(q * 4.3 - vec2(0.0, t * speed * 0.3)) * 0.35;
+            let clump: f32 = value_noise2(q * 0.7 + vec2(3.1, t * speed * 0.05));
+            foam = smoothstep(0.5, 0.85, edge * breakup * 1.5) * smoothstep(0.55, 0.72, clump) * 0.65 * near;
+            foam *= smoothstep(0.03, 0.15, depth) * smoothstep(4.0, 10.0, foam_w / max(depth_px, 1e-4));
+        }
+    }
+    let mut c: vec3 = vec3(0.0);
+    let mut alpha: f32 = 0.0;
+    if pattern == PATTERN_LAVA {
+        let glow: f32 = pr.x;
+        let hot: vec3 = shallow * glow * (0.6 + 0.4 * value_noise2(q * 0.5 + t * 0.05));
+        let crust_c: vec3 = deep * diffuse;
+        let band: f32 = if sky { 0.0 } else { 1.0 - smoothstep(0.0, max(foam_w, 0.3) * 2.5, depth + (value_noise2(q * 0.4) - 0.5) * foam_w) };
+        crust = max(crust, band);
+        c = mix(hot, crust_c, crust);
+        c = mix(c, foam_col * diffuse, max(foam, band * 0.6));
+        c += specular * 0.15 * crust;
+        alpha = if sky { 1.0 } else { smoothstep(-RISE, 0.3, floor_depth) };
+        c *= alpha;
+    } else {
+        let tint: vec3 = (deep + shallow) / max(max(deep.r + shallow.r, max(deep.g + shallow.g, deep.b + shallow.b)), 1e-3);
+        let refl: vec3 = water_reflection(v_world, reflect(-v, n)) * gi_occlusion(amb) * mix(vec3(1.0), tint, 0.6) + specular * (1.0 - rough);
+        if pattern == PATTERN_ICE {
+            let thick: f32 = if sky { 1.0 } else { smoothstep(0.0, 1.2, depth) };
+            body_a = max(body_a, mix(0.25, 0.92, thick) * smoothstep(0.0, 0.15, depth));
+            body_light = mix(body_light, foam_col * (0.5 * diffuse + 0.3 * amb), crack * 0.22 * thick);
+            body_light *= mix(0.9, 1.08, value_noise2(q * 0.12 + 3.0));
+        }
+        c = body_light * body_a * (1.0 - fresnel) + refl * fresnel;
+        alpha = body_a + fresnel * (1.0 - body_a);
+        if foam > 0.0 {
+            let f: vec3 = foam_col * (0.5 * diffuse + 0.5 * amb);
+            c = mix(c, f, foam);
+            alpha = mix(alpha, 1.0, foam);
+        }
+        let soft: f32 = if sky { 1.0 } else { smoothstep(-RISE, max(fade_px * 2.0, 0.05), floor_depth) };
+        c *= soft;
+        alpha *= soft;
+        if below {
+            c = deep * amb * c0.a;
+            alpha = c0.a;
+        }
+    }
+    if FOG {
+        if pattern == PATTERN_LAVA {
+            let mut tr: f32 = 1.0;
+            c = fogged_at(v_world, c, alpha, &mut tr);
+        } else {
+            let d: vec3 = v_world - camera_pos();
+            let dist: f32 = length(d);
+            let dir: vec3 = d / max(dist, 1e-6);
+            let tr: f32 = fog_transmittance(pc.frame, dir, dist, false);
+            let mut fr: vec3 = fog_radiance(pc.frame, dir);
+            const LUM: vec3 = vec3(0.2126, 0.7152, 0.0722);
+            let hue: vec3 = shallow * (dot(fr, LUM) / max(dot(shallow, LUM), 1e-4));
+            fr = mix(fr, hue, 0.35);
+            c = c * tr + fr * ((1.0 - tr) * alpha);
+        }
+    }
+    out_color = vec4(display(c), alpha);
+}

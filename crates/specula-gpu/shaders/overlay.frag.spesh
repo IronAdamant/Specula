@@ -1,0 +1,82 @@
+// Overlay, fragment stage.
+use overlay::*;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+#[flat]
+v_info: uvec2;
+#[in(1)]
+v_uv: vec2;
+#[in(2)]
+v_vcolor: vec4;
+#[in(3)]
+#[flat]
+v_rect: vec4;
+#[in(4)]
+#[flat]
+v_color: vec4;
+#[in(5)]
+#[flat]
+v_color2: vec4;
+#[in(6)]
+#[flat]
+v_border0: vec4;
+#[in(7)]
+#[flat]
+v_border1: vec4;
+#[in(8)]
+#[flat]
+v_params: vec4;
+#[in(9)]
+#[flat]
+v_clip: vec4;
+#[in(10)]
+#[flat]
+v_uv_rect: vec4;
+
+#[out(0)]
+out_color: vec4;
+
+#[stage(fragment)]
+fn main() {
+    let frag: vec2 = frag_coord().xy;
+    if any(less_than(frag, v_clip.xy)) || any(greater_than_equal(frag, v_clip.zw)) {
+        discard;
+    }
+    if v_info.y == KIND_TRIANGLE {
+        let a: f32 = clamp(v_vcolor.a, 0.0, 1.0);
+        out_color = vec4(v_vcolor.rgb * a, a);
+        return;
+    }
+    let size: vec2 = max(v_rect.zw, vec2(0.0));
+    let local: vec2 = frag - v_rect.xy;
+    let half_size: vec2 = 0.5 * size;
+    let r: f32 = clamp(v_params.x, 0.0, min(half_size.x, half_size.y));
+    let p: vec2 = abs(local - half_size) - (half_size - r);
+    let sd: f32 = length(max(p, vec2(0.0))) + min(max(p.x, p.y), 0.0) - r;
+    let outer: f32 = clamp(0.5 - sd / max(v_params.z, 1.0), 0.0, 1.0);
+    let t: f32 = clamp(local.y / max(size.y, 1e-6), 0.0, 1.0);
+    let mut fill: vec4 = mix(v_color, v_color2, t);
+    if v_info.x != 0u {
+        let uv: vec2 = clamp(v_uv, min(v_uv_rect.xy, v_uv_rect.zw), max(v_uv_rect.xy, v_uv_rect.zw));
+        let tex: vec4 = sample(textures[nonuniform(v_info.x - 1u)], uv);
+        if v_info.y == KIND_ALPHA_MASK {
+            fill.a *= tex.r;
+        } else {
+            fill *= tex;
+        }
+    }
+    let border: f32 = v_params.y;
+    if border > 0.0 {
+        let inner: f32 = min(clamp(0.5 - (sd + border), 0.0, 1.0), outer);
+        let b: vec4 = mix(v_border0, v_border1, t);
+        let af: f32 = clamp(fill.a, 0.0, 1.0) * inner;
+        let ab: f32 = clamp(b.a, 0.0, 1.0) * (outer - inner);
+        out_color = vec4(fill.rgb * af + b.rgb * ab, af + ab);
+    } else {
+        let a: f32 = clamp(fill.a, 0.0, 1.0) * outer;
+        out_color = vec4(fill.rgb * a, a);
+    }
+}

@@ -1,0 +1,351 @@
+// Baked GI (docs/design/GI.md; src/gi.rs): irradiance from the resident probe volumes, the
+// GPU twin of `specula_lux::Field::sample`. Imported after the stage's push block (`pc.frame`)
+// and its `FEATURES` constant; not compiled on its own.
+
+const GI: bool = (FEATURES & 512u) != 0u;
+const GI_PIXEL: bool = (FEATURES & 1024u) != 0u;
+
+// The volume `p` (biased off its surface along `n`, towards `v`) samples: the first holding it,
+// else the nearest within a spacing (it fades out). -1: none. `q` is the biased point.
+fn gi_volume(p: vec3, n: vec3, v: vec3, q: &mut vec3, out_by: &mut f32) -> i32 {
+    let g: GiData = pc.frame.gi_data;
+    let count: u32 = u32(pc.frame.gi_params.x);
+    let mut best: i32 = -1;
+    out_by = 1.0;
+    q = p;
+    #[dont_unroll]
+    for i in 0u..count {
+        let os: vec4 = bitcast_vec4(g.words[1u + i * 3u]);
+        let dims: uvec3 = g.words[2u + i * 3u].xyz;
+        let qi: vec3 = p + n * (0.25 * os.w) + v * (0.05 * os.w);
+        let local: vec3 = (qi - os.xyz) / os.w;
+        let o3: vec3 = max(-local, local - vec3(dims - 1u));
+        let o: f32 = max(max(o3.x, o3.y), max(o3.z, 0.0));
+        if o < out_by {
+            best = i32(i);
+            out_by = o;
+            q = qi;
+            if o <= 0.0 {
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+// Where `q` falls in a volume: its cell's lowest corner (probe index), the fraction across the
+// cell, the cell's visibility bits for `q`'s octant, and the volume's frame.
+struct GiCell {
+    cell: u32,
+    layer: u32,
+    row: u32,
+    probes: u32,
+    f: vec3,
+    base: vec3, // the cell's lowest probe minus q
+    s: f32,
+    bits: u32,
+    intensity: f32,
+}
+
+fn gi_cell(vi: u32, q: vec3) -> GiCell {
+    let g: GiData = pc.frame.gi_data;
+    let count: u32 = u32(pc.frame.gi_params.x);
+    let os: vec4 = bitcast_vec4(g.words[1u + vi * 3u]);
+    let df: uvec4 = g.words[2u + vi * 3u];
+    let intensity: f32 = bitcast_f32(g.words[3u + vi * 3u].x);
+    let s: f32 = os.w;
+    let m: vec3 = vec3(df.xyz - 1u);
+    let lc: vec3 = clamp((q - os.xyz) / s, vec3(0.0), m);
+    let b: vec3 = min(floor(lc), max(m - 1.0, vec3(0.0)));
+    let f: vec3 = lc - b;
+    let bi: uvec3 = uvec3(b);
+    let layer: u32 = df.x * df.z;
+    let row: u32 = df.x;
+    let cell: u32 = df.w + bi.y * layer + bi.z * df.x + bi.x;
+    let probes: u32 = 1u + count * 3u;
+    let base: vec3 = os.xyz + b * s - q;
+    let octant: u32 = u32(f.x >= 0.5) | (u32(f.y >= 0.5) << 1u) | (u32(f.z >= 0.5) << 2u);
+    let mut bits: u32 = 0xffu;
+    if pc.frame.gi_params.y > 0.5 {
+        let mask: uvec2 = g.words[probes + cell * 3u + 2u].xy;
+        bits = ((if octant < 4u { mask.x } else { mask.y }) >> ((octant & 3u) * 8u)) & 0xffu;
+    }
+    return GiCell { cell, layer, row, probes, f, base, s, bits, intensity };
+}
+
+// Whether reach nibble `k` of `r` covers `along` (spacing `s`).
+fn gi_reach(r: uvec2, k: u32, along: f32, s: f32) -> bool {
+    let v: u32 = ((if k < 8u { r.x } else { r.y }) >> ((k & 7u) * 4u)) & 15u;
+    return v >= 15u || along <= (f32(v) + 1.0) * s * 0.125;
+}
+
+// Whether a probe sees `d` (the point minus the probe) by its reaches.
+fn gi_reaches(r: uvec2, d: vec3, s: f32) -> bool {
+    let a: vec3 = abs(d);
+    let face: f32 = max(a.x, max(a.y, a.z));
+    let diag: f32 = (a.x + a.y + a.z) * 0.57735026;
+    let mut kf: u32 = 0u;
+    if a.x >= a.y && a.x >= a.z {
+        kf = if d.x < 0.0 { 1u } else { 0u };
+    } else if a.y >= a.z {
+        kf = if d.y < 0.0 { 3u } else { 2u };
+    } else {
+        kf = if d.z < 0.0 { 5u } else { 4u };
+    }
+    let kd: u32 = 6u
+        + (if d.x < 0.0 { 1u } else { 0u })
+        + (if d.y < 0.0 { 2u } else { 0u })
+        + (if d.z < 0.0 { 4u } else { 0u });
+    let f: bool = gi_reach(r, kf, face, s);
+    let g: bool = gi_reach(r, kd, diag, s);
+    return if face >= diag {
+        f && (diag < face * 0.95 || g)
+    } else {
+        g && (face < diag * 0.95 || f)
+    };
+}
+
+// Corner `corner`'s share (trilinear x backface for normal `n` x validity).
+fn gi_corner(
+    c: GiCell,
+    corner: u32,
+    n: vec3,
+    c0: &mut vec3,
+    cx: &mut vec3,
+    cy: &mut vec3,
+    cz: &mut vec3,
+    w: &mut f32,
+    tw_valid: &mut f32,
+    tw_seen: &mut f32,
+) {
+    let g: GiData = pc.frame.gi_data;
+    let o: uvec3 = uvec3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+    let at: u32 = c.probes + (c.cell + o.y * c.layer + o.z * c.row + o.x) * 3u;
+    let wb: uvec4 = g.words[at + 1u];
+    let ow: vec2 = unpack_half2x16(wb.w);
+    if ow.y <= 0.0 {
+        return; // left inside geometry
+    }
+    let t3: vec3 = mix(1.0 - c.f, c.f, vec3(o));
+    let tw: f32 = t3.x * t3.y * t3.z;
+    tw_valid += tw;
+    if ((c.bits >> corner) & 1u) == 0u || tw <= 0.0 {
+        return; // hidden from the point's octant, or on the cell's far face
+    }
+    let to: vec3 = c.base + vec3(o) * c.s + vec3(unpack_half2x16(wb.z), ow.x);
+    if pc.frame.gi_params.y > 0.5 && !gi_reaches(g.words[at + 2u].zw, -to, c.s) {
+        return; // behind the first surface the probe sees that way
+    }
+    tw_seen += tw;
+    let wa: uvec4 = g.words[at];
+    let d2: f32 = dot(to, to);
+    let k: f32 = if d2 > 1e-12 { (dot(to, n) * inversesqrt(d2) + 1.0) * 0.5 } else { 1.0 };
+    let wt: f32 = max(tw * (k * k + 0.2), tw * 1e-4) * ow.y;
+    let h0: vec2 = unpack_half2x16(wa.x);
+    let h1: vec2 = unpack_half2x16(wa.y);
+    let h2: vec2 = unpack_half2x16(wa.z);
+    let h3: vec2 = unpack_half2x16(wa.w);
+    let h4: vec2 = unpack_half2x16(wb.x);
+    let h5: vec2 = unpack_half2x16(wb.y);
+    c0 += wt * vec3(h0.x, h0.y, h1.x);
+    cx += wt * vec3(h1.y, h2.x, h2.y);
+    cy += wt * vec3(h3.x, h3.y, h4.x);
+    cz += wt * vec3(h4.y, h5.x, h5.y);
+    w += wt;
+}
+
+const GI_HIDDEN_FLOOR: f32 = 1.0 / 24.0;
+
+// The valid probes' mean irradiance (c0, trilinear x validity) around cell `c`.
+fn gi_hidden_mean(c: GiCell) -> vec3 {
+    let g: GiData = pc.frame.gi_data;
+    let mut acc: vec4 = vec4(0.0);
+    #[dont_unroll]
+    for corner in 0u..8u {
+        let o: uvec3 = uvec3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+        let at: u32 = c.probes + (c.cell + o.y * c.layer + o.z * c.row + o.x) * 3u;
+        let weight: f32 = unpack_half2x16(g.words[at + 1u].w).y;
+        let t3: vec3 = mix(1.0 - c.f, c.f, vec3(o));
+        let tw: f32 = t3.x * t3.y * t3.z * max(weight, 0.0);
+        let wa: uvec4 = g.words[at];
+        acc += vec4(vec3(unpack_half2x16(wa.x), unpack_half2x16(wa.y).x), 1.0) * tw;
+    }
+    return if acc.w > 0.0 { max(acc.rgb / acc.w, vec3(0.0)) * GI_HIDDEN_FLOOR } else { vec3(0.0) };
+}
+
+fn gi_resolve(
+    c: GiCell,
+    c0: vec3,
+    cx: vec3,
+    cy: vec3,
+    cz: vec3,
+    w: f32,
+    tw_valid: f32,
+    tw_seen: f32,
+    n: vec3,
+    intensity: f32,
+    out_by: f32,
+) -> vec3 {
+    let mut fade: f32 = clamp(1.0 - out_by, 0.0, 1.0);
+    let mut e: vec3 = vec3(0.0);
+    if w > 0.0 {
+        let dim: f32 = min(tw_seen / (tw_valid * 0.25), 1.0);
+        e = max((c0 + cx * n.x + cy * n.y + cz * n.z) / w, vec3(0.0)) * (intensity * dim);
+    } else if tw_valid <= 0.0 {
+        fade = 0.0; // every probe around is inside geometry: nothing known
+    } else {
+        e = gi_hidden_mean(c) * intensity;
+    }
+    return mix(pc.frame.ambient.rgb, e, fade);
+}
+
+// The surface's ambient irradiance at `p` facing `n`, seen from unit `v` towards the camera.
+fn gi_ambient(p: vec3, n: vec3, v: vec3) -> vec3 {
+    if !GI {
+        return pc.frame.ambient.rgb;
+    }
+    let mut q: vec3 = vec3(0.0);
+    let mut out_by: f32 = 0.0;
+    let vi: i32 = gi_volume(p, n, v, &mut q, &mut out_by);
+    if vi < 0 {
+        return pc.frame.ambient.rgb;
+    }
+    let c: GiCell = gi_cell(u32(vi), q);
+    let mut c0: vec3 = vec3(0.0);
+    let mut cx: vec3 = vec3(0.0);
+    let mut cy: vec3 = vec3(0.0);
+    let mut cz: vec3 = vec3(0.0);
+    let mut w: f32 = 0.0;
+    let mut tw_valid: f32 = 0.0;
+    let mut tw_seen: f32 = 0.0;
+    #[dont_unroll]
+    for corner in 0u..8u {
+        gi_corner(c, corner, n, &mut c0, &mut cx, &mut cy, &mut cz, &mut w, &mut tw_valid, &mut tw_seen);
+    }
+    return gi_resolve(c, c0, cx, cy, cz, w, tw_valid, tw_seen, n, c.intensity, out_by);
+}
+
+// The lean probes' irradiance at `p` facing `n` (tier low's wide draws and terrain).
+fn gi_ambient_lean(p: vec3, n: vec3, v: vec3) -> vec3 {
+    if !GI {
+        return pc.frame.ambient.rgb;
+    }
+    let mut q: vec3 = vec3(0.0);
+    let mut out_by: f32 = 0.0;
+    let vi: i32 = gi_volume(p, n, v, &mut q, &mut out_by);
+    if vi < 0 {
+        return pc.frame.ambient.rgb;
+    }
+    let c: GiCell = gi_cell(u32(vi), q);
+    let g: GiData = pc.frame.gi_data;
+    let lean: u32 = g.words[0].y;
+    let mut acc: vec4 = vec4(0.0);
+    let mut dir: vec3 = vec3(0.0);
+    let mut tw_valid: f32 = 0.0;
+    let mut tw_seen: f32 = 0.0;
+    #[unroll]
+    for corner in 0u..8u {
+        let o: uvec3 = uvec3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
+        let s: uvec4 = g.words[lean + c.cell + o.y * c.layer + o.z * c.row + o.x];
+        let valid: f32 = bitcast_f32(s.w);
+        let t3: vec3 = mix(1.0 - c.f, c.f, vec3(o));
+        let tw: f32 = t3.x * t3.y * t3.z * (if valid > 0.0 { 1.0 } else { 0.0 });
+        let seen: f32 = tw * f32((c.bits >> corner) & 1u);
+        tw_valid += tw;
+        tw_seen += seen;
+        let wt: f32 = seen * valid;
+        let a0: vec2 = unpack_half2x16(s.x);
+        let a1: vec2 = unpack_half2x16(s.y);
+        let a2: vec2 = unpack_half2x16(s.z);
+        acc += vec4(vec3(a0, a1.x) * wt, wt);
+        dir += vec3(a1.y, a2) * wt;
+    }
+    let mut fade: f32 = clamp(1.0 - out_by, 0.0, 1.0);
+    let mut e: vec3 = vec3(0.0);
+    if acc.w > 0.0 {
+        let mean: vec3 = acc.rgb / acc.w;
+        const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+        let dim: f32 = min(tw_seen / (tw_valid * 0.25), 1.0);
+        e = max(mean * (1.0 + dot(dir / acc.w, n) / max(dot(mean, LUMA), 1e-4)), vec3(0.0)) * (c.intensity * dim);
+    } else if tw_valid <= 0.0 {
+        fade = 0.0; // every probe around is inside geometry: nothing known
+    } else {
+        e = gi_hidden_mean(c) * c.intensity;
+    }
+    return mix(pc.frame.ambient.rgb, e, fade);
+}
+
+// A draw's ambient cube for normal `n`.
+fn gi_cube(h: uvec4, h1: uvec4, m: u32, n: vec3) -> vec3 {
+    let a0: vec2 = unpack_half2x16(h.x);
+    let a1: vec2 = unpack_half2x16(h.y);
+    let a2: vec2 = unpack_half2x16(h.z);
+    let a3: vec2 = unpack_half2x16(h.w);
+    let a4: vec2 = unpack_half2x16(h1.x);
+    let a5: vec2 = unpack_half2x16(h1.y);
+    let a6: vec2 = unpack_half2x16(h1.z);
+    let a7: vec2 = unpack_half2x16(h1.w);
+    let a8: vec2 = unpack_half2x16(m);
+    let n2: vec3 = n * n;
+    let x: vec3 = if n.x >= 0.0 { vec3(a0, a1.x) } else { vec3(a1.y, a2) };
+    let y: vec3 = if n.y >= 0.0 { vec3(a3, a4.x) } else { vec3(a4.y, a5) };
+    let z: vec3 = if n.z >= 0.0 { vec3(a6, a7.x) } else { vec3(a7.y, a8) };
+    return x * n2.x + y * n2.y + z * n2.z;
+}
+
+// The ambient cube of draw record `rec` for normal `n`.
+fn gi_cube_draw(rec: u32, n: vec3) -> vec3 {
+    if GI && pc.frame.gi_params.w > 0.5 {
+        let d: GiDraws = pc.frame.gi_draws;
+        let m: uvec4 = d.d[rec * 3u + 2u];
+        if m.w == 1u {
+            return gi_cube(d.d[rec * 3u], d.d[rec * 3u + 1u], m.x, n);
+        }
+    }
+    return pc.frame.ambient.rgb;
+}
+
+// The ambient for draw record `rec` at `p` facing `n`.
+fn gi_ambient_draw(rec: u32, p: vec3, n: vec3, v: vec3) -> vec3 {
+    if !GI {
+        return pc.frame.ambient.rgb;
+    }
+    if pc.frame.gi_params.w > 0.5 {
+        let d: GiDraws = pc.frame.gi_draws;
+        let h: uvec4 = d.d[rec * 3u];
+        let h1: uvec4 = d.d[rec * 3u + 1u];
+        let m: uvec4 = d.d[rec * 3u + 2u];
+        if m.w == 1u {
+            return gi_cube(h, h1, m.x, n);
+        }
+        if !GI_PIXEL && m.w == 3u {
+            return gi_ambient_lean(p, n, v);
+        }
+    }
+    if GI_PIXEL {
+        return gi_ambient(p, n, v);
+    }
+    return pc.frame.ambient.rgb;
+}
+
+// How much of the surroundings' reflection a surface keeps.
+fn gi_occlusion(ambient: vec3) -> f32 {
+    if !GI {
+        return 1.0;
+    }
+    const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+    return clamp(dot(ambient, LUMA) / max(dot(pc.frame.ambient.rgb, LUMA), 1e-4), 0.0, 1.0);
+}
+
+// The irradiance debug view.
+fn gi_irradiance_view() -> bool {
+    return GI && pc.frame.gi_params.z > 0.0;
+}
+
+// What the irradiance view shows for ambient `amb`.
+fn gi_irradiance_shown(amb: vec3) -> vec3 {
+    const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+    let lum: f32 = dot(amb, LUMA);
+    let shown: f32 = 0.03 + max(lum - (pc.frame.gi_params.y - 1.0), 0.0) * pc.frame.gi_params.z;
+    return amb * (shown / max(lum, 1e-6) / max(pc.frame.ambient.w, 1e-6));
+}

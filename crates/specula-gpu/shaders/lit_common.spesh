@@ -1,0 +1,188 @@
+// Lighting shared by the terrain and water fragment stages (terrain.frag, water.frag).
+// Imported after the stage's push block (`pc.frame`); declares FEATURES and shadow_map.
+
+use gi::*;
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const SHADOWS: bool = (FEATURES & 1u) != 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+const SSAO: bool = (FEATURES & 32u) != 0u;
+
+#[binding(0, 0)]
+uniform shadow_map: sampler2d_array_shadow;
+
+const PI: f32 = 3.14159265;
+const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+
+fn camera_pos() -> vec3 {
+    return pc.frame.camera_time.xyz;
+}
+
+// Integer hashes (PCG): bit-exact on every GPU.
+fn pcg(v: u32) -> u32 {
+    let state: u32 = v * 747796405u + 2891336453u;
+    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn hash_u(a: u32, b: u32) -> f32 {
+    return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
+}
+
+fn hash_i2(c: ivec2) -> f32 {
+    return f32(pcg(u32(c.x) + pcg(u32(c.y))) >> 8u) / 16777216.0;
+}
+
+// Smooth value noise in 2D, 0..1.
+fn value_noise2(x: vec2) -> f32 {
+    let i: ivec2 = ivec2(floor(x));
+    let mut f: vec2 = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash_i2(i), hash_i2(i + ivec2(1, 0)), f.x),
+        mix(hash_i2(i + ivec2(0, 1)), hash_i2(i + ivec2(1, 1)), f.x),
+        f.y,
+    );
+}
+
+// ACES filmic curve (Narkowicz fit).
+fn aces(x: vec3) -> vec3 {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+// Linear scene light -> the value written.
+fn display(c_in: vec3) -> vec3 {
+    let mut c: vec3 = c_in * pc.frame.ambient.w;
+    if HDR {
+        return clamp(c, vec3(0.0), vec3(60000.0));
+    }
+    if pc.frame.sky.w > 0.5 {
+        c = aces(c);
+        let fc: vec4 = frag_coord();
+        let n: f32 = hash_u(u32(fc.x), u32(fc.y)) - 0.5;
+        c += n * 2.2 * pow(max(c, vec3(1e-4)), vec3(0.545)) / 255.0;
+    }
+    return max(c, vec3(0.0));
+}
+
+// Ambient light reaching `p` with normal `n`, seen from unit `v`.
+fn lit_ambient(p: vec3, n: vec3, v: vec3) -> vec3 {
+    if GI_PIXEL {
+        return gi_ambient(p, n, v);
+    }
+    return gi_ambient_lean(p, n, v);
+}
+
+// What the surroundings reflect.
+fn env_radiance(dir: vec3) -> vec3 {
+    let up: f32 = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    let mut sun: f32 = max(dot(dir, pc.frame.sun_dir.xyz), 0.0);
+    sun *= sun;
+    sun *= sun;
+    sun *= sun * sun;
+    return pc.frame.ambient.rgb * mix(0.35, 1.25, up) + pc.frame.sky.rgb * 0.25 * up + pc.frame.sun_color.rgb * 4.0 * sun;
+}
+
+// GGX distribution x Smith visibility (without Fresnel).
+fn ggx(n: vec3, v: vec3, l: vec3, rough: f32) -> f32 {
+    let h: vec3 = normalize(v + l);
+    let a: f32 = max(rough * rough, 0.002);
+    let a2: f32 = a * a;
+    let ndh: f32 = max(dot(n, h), 0.0);
+    let ndv: f32 = max(dot(n, v), 1e-4);
+    let ndl: f32 = max(dot(n, l), 1e-4);
+    let den: f32 = ndh * ndh * (a2 - 1.0) + 1.0;
+    let k: f32 = a * 0.5;
+    return a2 / (PI * den * den) * 0.25 / ((ndv * (1.0 - k) + k) * (ndl * (1.0 - k) + k));
+}
+
+const POISSON: [vec2; 12] = [
+    vec2(-0.840, -0.074), vec2(0.962, -0.195), vec2(0.519, 0.767), vec2(0.185, -0.893),
+    vec2(-0.326, -0.406), vec2(-0.696, 0.457), vec2(-0.203, 0.621), vec2(0.473, -0.480),
+    vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598),
+];
+
+// How much sun reaches p.
+fn sun_shadow(p: vec3, n: vec3) -> f32 {
+    let depth: f32 = dot(pc.frame.shadow_axis.xyz, p) + pc.frame.shadow_axis.w;
+    let fade: f32 = smoothstep(pc.frame.shadow_fade.x, pc.frame.shadow_fade.y, depth);
+    if fade >= 1.0 {
+        return 1.0;
+    }
+    let size: f32 = f32(texture_size(shadow_map, 0).x);
+    let count: i32 = i32(pc.frame.shadow_params.x);
+    for k in 0..count {
+        let texel: f32 = pc.frame.shadow_texel[k];
+        let radius: f32 = max(pc.frame.shadow_params.y * pc.frame.shadow_texel.x / texel, 1.0);
+        let s: vec4 = pc.frame.shadow_mats[k] * vec4(p + n * (texel * pc.frame.shadow_params.z), 1.0);
+        let uv: vec2 = s.xy * 0.5 + 0.5;
+        let margin: f32 = (radius + 1.5) / size;
+        if all(greater_than(uv, vec2(margin))) && all(less_than(uv, vec2(1.0 - margin))) && s.z <= 1.0 {
+            let mut lit: f32 = 0.0;
+            for i in 0..4 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            if lit == 0.0 || lit == 4.0 {
+                return mix(lit * 0.25, 1.0, fade);
+            }
+            for i in 4..12 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            return mix(lit / 12.0, 1.0, fade);
+        }
+    }
+    return 1.0;
+}
+
+// Diffuse irradiance and specular radiance at a surface.
+fn gather_light(
+    p: vec3,
+    n: vec3,
+    v: vec3,
+    rough: f32,
+    ambient: vec3,
+    diffuse: &mut vec3,
+    specular: &mut vec3,
+    sun: &mut f32,
+) {
+    diffuse = ambient;
+    specular = vec3(0.0);
+    let l: vec3 = pc.frame.sun_dir.xyz;
+    let mut ndl: f32 = max(dot(n, l), 0.0);
+    sun = 1.0;
+    if SHADOWS && ndl > 0.0 {
+        sun = sun_shadow(p, n);
+        ndl *= sun;
+    }
+    diffuse += pc.frame.sun_color.rgb * ndl;
+    specular += pc.frame.sun_color.rgb * ndl * ggx(n, v, l, rough);
+    let count: i32 = i32(pc.frame.viewport.z);
+    for i in 0..count {
+        let to_light: vec3 = pc.frame.lights[i].pos_range.xyz - p;
+        let d2: f32 = dot(to_light, to_light);
+        let range: f32 = pc.frame.lights[i].pos_range.w;
+        if d2 >= range * range {
+            continue;
+        }
+        let d: f32 = sqrt(d2);
+        let x: f32 = d / range;
+        let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+        let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
+        let ld: vec3 = to_light / max(d, 1e-5);
+        let nl: f32 = max(dot(n, ld), 0.0);
+        diffuse += radiance * nl;
+        specular += radiance * nl * ggx(n, v, ld, rough);
+    }
+}
+
+// Height fog between `p` and the camera over premultiplied light `c` of opacity `alpha`.
+fn fogged_at(p: vec3, c: vec3, alpha: f32, transmittance: &mut f32) -> vec3 {
+    let d: vec3 = p - camera_pos();
+    let dist: f32 = length(d);
+    let dir: vec3 = d / max(dist, 1e-6);
+    let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+    transmittance = t;
+    return c * t + fog_radiance(pc.frame, dir) * ((1.0 - t) * alpha);
+}

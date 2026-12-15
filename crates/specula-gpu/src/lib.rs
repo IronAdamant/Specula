@@ -138,6 +138,9 @@ pub mod vector;
 mod vk;
 mod water;
 
+#[cfg(test)]
+mod shader_abi_tests;
+
 pub use graph::{Access, GraphBarrier, GraphError, GraphInfo, GraphPass, GraphResource, GraphUse, Load};
 pub use effects::{f16_bits, Decal, DecalMode, Effects, Particle, ParticleMaterial, MAX_DECALS, MAX_PARTICLES, MAX_PARTICLE_MATERIALS};
 pub use gi::{check as gi_check, GiFrame, GiQuality, GiView, GiVolume, GI_PROBE_BYTES, IRRADIANCE_VIEW_MIN_SPREAD, MAX_GI_PROBES, MAX_GI_VOLUMES};
@@ -154,6 +157,8 @@ pub use glyphs::MAX_GLYPH_WORDS;
 pub use stream::{UploadStats, ARENA_BYTES as UPLOAD_ARENA_BYTES};
 pub use terrain::{TerrainLayer, TerrainMaterial, TerrainPatch};
 pub use water::{WaterPattern, WaterStyle, WATER_PRESETS};
+pub use specula_shader::ast::CustomShaderKind;
+pub use specula_shader::ir::Reflection;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Validation {
@@ -222,6 +227,59 @@ pub struct AdapterInfo {
     pub api_version: (u32, u32, u32),
     /// Raw vendor-specific driver version.
     pub driver_version: u32,
+}
+
+impl AdapterInfo {
+    /// Human-readable GPU vendor name from PCI vendor ID.
+    pub fn vendor_name(&self) -> &'static str {
+        match self.vendor_id {
+            0x10DE => "NVIDIA",
+            0x8086 => "Intel",
+            0x1002 => "AMD",
+            0x106B => "Apple",
+            0x5143 => "Qualcomm",
+            0x13B5 => "ARM",
+            0x1010 => "ImgTec",
+            0x1414 => "Microsoft",
+            _ => "Unknown",
+        }
+    }
+}
+
+/// Host, backend, shader target and GPU adapter identification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemInfo {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub gpu_backend: &'static str,
+    pub shader_target: &'static str,
+    pub adapter_name: String,
+    pub vendor_id: u32,
+    pub vendor_name: &'static str,
+    pub device_id: u32,
+    pub adapter_kind: AdapterKind,
+    pub api_version: (u32, u32, u32),
+    pub driver_version: u32,
+}
+
+impl SystemInfo {
+    /// Serialize system and adapter metadata to JSON.
+    pub fn to_json(&self) -> specula_core::Json {
+        use specula_core::Json;
+        Json::obj([
+            ("os", Json::from(self.os)),
+            ("arch", Json::from(self.arch)),
+            ("gpu_backend", Json::from(self.gpu_backend)),
+            ("shader_target", Json::from(self.shader_target)),
+            ("adapter_name", Json::from(self.adapter_name.as_str())),
+            ("vendor_id", Json::from(self.vendor_id as u64)),
+            ("vendor_name", Json::from(self.vendor_name)),
+            ("device_id", Json::from(self.device_id as u64)),
+            ("adapter_kind", Json::from(format!("{:?}", self.adapter_kind))),
+            ("api_version", Json::from(format!("{}.{}.{}", self.api_version.0, self.api_version.1, self.api_version.2))),
+            ("driver_version", Json::from(self.driver_version as u64)),
+        ])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1390,6 +1448,23 @@ impl Gpu {
         self.inner.adapter()
     }
 
+    pub fn system_info(&self) -> SystemInfo {
+        let a = self.adapter();
+        SystemInfo {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            gpu_backend: "vulkan",
+            shader_target: "spirv-1.6",
+            adapter_name: a.name.clone(),
+            vendor_id: a.vendor_id,
+            vendor_name: a.vendor_name(),
+            device_id: a.device_id,
+            adapter_kind: a.kind,
+            api_version: a.api_version,
+            driver_version: a.driver_version,
+        }
+    }
+
     /// GPU memory now: what Specula's allocator holds, and the device's heaps (sizes, and with
     /// `VK_EXT_memory_budget` the budget and usage). Needs no frame.
     pub fn memory_stats(&self) -> MemoryStats {
@@ -1929,5 +2004,73 @@ impl Gpu {
     /// [`GpuOptions::pipeline_cache`] next time.
     pub fn pipeline_cache_data(&self) -> Result<Vec<u8>, GpuError> {
         self.inner.pipeline_cache_data()
+    }
+
+    /// Names of all 58 built-in SPIR-V shader stages.
+    pub fn builtin_shader_names() -> &'static [&'static str] {
+        render::builtin_shader_names()
+    }
+
+    /// Active dev overrides of built-in shaders (`name` -> SPIR-V byte length).
+    pub fn builtin_shader_overrides(&self) -> std::collections::BTreeMap<String, usize> {
+        self.inner.builtin_shader_overrides()
+    }
+
+    /// Hot-reload a built-in shader stage from SPIR-V bytes, atomically rebuilding affected
+    /// pipelines with rollback on error and without incrementing `created_after_warm`.
+    pub fn reload_builtin_shader(&mut self, name: &str, spv: &[u8]) -> Result<(), GpuError> {
+        self.inner.reload_builtin_shader(name, spv)
+    }
+
+    /// Restore a built-in shader stage to its compiled-in SPIR-V bytes.
+    pub fn reset_builtin_shader(&mut self, name: &str) -> Result<(), GpuError> {
+        self.inner.reset_builtin_shader(name)
+    }
+
+    /// Register (or replace) a validated custom surface or post fragment shader, building its
+    /// pipelines atomically without affecting `created_after_warm`.
+    pub fn register_custom_shader(
+        &mut self,
+        name: &str,
+        kind: CustomShaderKind,
+        spv: &[u8],
+        reflection: &Reflection,
+    ) -> Result<(), GpuError> {
+        self.inner.register_custom_shader(name, kind, spv, reflection)
+    }
+
+    /// Register (or replace) a validated custom surface shader pair (untextured + textured SPIR-V
+    /// modules), building opaque and blended variants atomically without affecting
+    /// `created_after_warm`.
+    pub fn register_custom_surface(
+        &mut self,
+        name: &str,
+        untextured_spv: &[u8],
+        untextured_refl: &Reflection,
+        textured_spv: &[u8],
+        textured_refl: &Reflection,
+    ) -> Result<(), GpuError> {
+        self.inner
+            .register_custom_surface(name, untextured_spv, untextured_refl, textured_spv, textured_refl)
+    }
+
+    /// Remove a registered custom shader and destroy its Vulkan module and pipelines.
+    pub fn unregister_custom_shader(&mut self, name: &str) {
+        self.inner.unregister_custom_shader(name);
+    }
+
+    /// Names and kinds of all registered custom shaders.
+    pub fn custom_shaders(&self) -> Vec<(String, CustomShaderKind)> {
+        self.inner.custom_shaders()
+    }
+
+    /// Activate or clear the custom surface shader used for `Material::Lit` draws.
+    pub fn set_active_custom_surface(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        self.inner.set_active_custom_surface(name)
+    }
+
+    /// Activate or clear the custom fullscreen post-processing shader pass.
+    pub fn set_active_custom_post(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        self.inner.set_active_custom_post(name)
     }
 }

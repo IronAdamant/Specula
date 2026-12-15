@@ -1,0 +1,69 @@
+// Particles, fragment stage (src/effects.rs).
+use particle::*;
+use effects_light::*;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_uv: vec2;
+#[in(1)]
+v_world: vec3;
+#[in(2)]
+#[flat]
+v_color: vec4;
+#[in(3)]
+#[flat]
+v_slot: u32;
+#[in(4)]
+#[flat]
+v_params: vec2;
+#[in(5)]
+#[flat]
+v_beam: vec3;
+
+#[out(0)]
+out_color: vec4;
+
+fn scene_distance(px: ivec2) -> f32 {
+    let d: f32 = texel_fetch(textures[pc.depth], px, 0).r;
+    let reversed: bool = (pc.mode & 1u) != 0u;
+    if if reversed { d <= 0.0 } else { d >= 1.0 } {
+        return 1e30;
+    }
+    let ndc: vec2 = (vec2(px) + 0.5) / pc.frame.viewport.xy * 2.0 - 1.0;
+    let w: vec4 = pc.frame.inv_view_proj * vec4(ndc, d, 1.0);
+    return dot(w.xyz / w.w - pc.cam_pos.xyz, pc.cam_forward.xyz);
+}
+
+#[stage(fragment)]
+fn main() {
+    let mut uv: vec2 = v_uv;
+    let lin: vec2 = vec2(v_uv.x * v_beam.z, v_uv.y);
+    let gx: vec2 = dfdx(lin);
+    let gy: vec2 = dfdy(lin);
+    if v_beam.x >= 0.0 {
+        let x: f32 = v_uv.x;
+        let u: f32 = 0.5 + sign(x) * max(abs(x) - v_beam.x, 0.0);
+        uv = vec2(v_beam.y + clamp(u, 0.0, 1.0) * v_beam.z, v_uv.y);
+    }
+    let tex: vec4 = if v_slot == 0u {
+        vec4(1.0)
+    } else if v_beam.x >= 0.0 {
+        sample_grad(textures[nonuniform(v_slot - 1u)], uv, gx, gy)
+    } else {
+        sample(textures[nonuniform(v_slot - 1u)], v_uv)
+    };
+    let mine: f32 = dot(v_world - pc.cam_pos.xyz, pc.cam_forward.xyz);
+    let scene: f32 = scene_distance(ivec2(frag_coord().xy));
+    if scene < mine {
+        discard;
+    }
+    let fade: f32 = if v_params.x > 0.0 { clamp((scene - mine) / v_params.x, 0.0, 1.0) } else { 1.0 };
+    let a: f32 = clamp(tex.a * v_color.a * fade, 0.0, 1.0);
+    if a < 1.0 / 512.0 {
+        discard;
+    }
+    let c: vec3 = display(v_color.rgb * tex.rgb);
+    out_color = vec4(c * a, a * (1.0 - v_params.y));
+}

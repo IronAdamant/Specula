@@ -1,0 +1,4 @@
+// Entry point: 2D items into the id sets / rasterized flags (see ids_sprite.spesh).
+feature IDS;
+feature COUNTING;
+use ids_sprite::*;

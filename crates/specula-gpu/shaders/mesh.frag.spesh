@@ -1,0 +1,3 @@
+// Entry point: every material, untextured (see mesh_frag.spesh).
+feature GI_FIELDS;
+use mesh_frag::*;

@@ -1,0 +1,4 @@
+// Entry point: skinned, alpha-masked shadow casters (see shadow_vert.spesh).
+feature SKINNED;
+feature MASKED;
+use shadow_vert::*;

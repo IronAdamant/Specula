@@ -1,0 +1,37 @@
+// The flash watch's state at half resolution.
+use post::*;
+use flash::*;
+
+#[stage(fragment)]
+fn main() {
+    let t: ivec2 = ivec2(frag_coord().xy);
+    let size: vec2 = pc.params.xy;
+    let c: vec3 = sample_lod(textures[pc.src], (vec2(t * 2) + 1.0) / size, 0.0).rgb;
+    let m: vec2 = measure(c);
+    let fresh: vec4 = vec4(m.x, pack_state(0, m.x), m.y, pack_state(1, m.y));
+    if pc.params.z > 0.5 {
+        out_color = fresh;
+        return;
+    }
+    let prev: vec4 = texel_fetch(textures[pc.src2], t, 0);
+    let lc: i32 = unpack_state(prev.g).x;
+    let rc: i32 = unpack_state(prev.a).x;
+    if !red_started(rc) {
+        out_color = fresh;
+        return;
+    }
+    let mut le: f32 = prev.r;
+    let mut ld: f32 = lum_dir(lc);
+    let mut re: f32 = prev.b;
+    let mut rd: f32 = red_dir(rc);
+    let ld0: f32 = ld;
+    let rd0: f32 = rd;
+    step_lum(&mut le, &mut ld, m.x);
+    step_red(&mut re, &mut rd, m.y);
+    out_color = vec4(
+        le,
+        pack_state(lum_code(ld, ld != ld0), m.x),
+        re,
+        pack_state(red_code(rd, rd != rd0), m.y),
+    );
+}

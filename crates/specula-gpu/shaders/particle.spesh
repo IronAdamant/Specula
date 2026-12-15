@@ -1,0 +1,50 @@
+// Shared by particle.vert and particle.frag (src/effects.rs).
+use frame::*;
+
+// One particle; must match `ParticleRecord` in src/effects.rs (std430, 48 bytes).
+struct ParticleRec {
+    a: vec4,
+    b: uvec4,
+    c: vec4,
+}
+
+#[buffer(readonly, align = 16)]
+struct Particles {
+    items: [ParticleRec],
+}
+
+// One material; must match `MaterialRecord` (32 bytes).
+struct MaterialRec {
+    info: uvec4,
+    params: vec4,
+}
+
+#[buffer(readonly, align = 16)]
+struct Materials {
+    items: [MaterialRec],
+}
+
+// Must match `ParticlePush` in src/effects.rs.
+#[push]
+struct Push {
+    frame: Frame,
+    particles: Particles,
+    materials: Materials,
+    depth: u32, // bindless slot of the scene's depth
+    mode: u32,  // bit 0: reversed Z, bit 1: orthographic
+    cam_pos: vec4,
+    cam_right: vec4,
+    cam_up: vec4,
+    cam_forward: vec4,
+}
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+
+const MAT_LIT: u32 = 1u;
+
+fn ortho_view() -> bool {
+    return (pc.mode & 2u) != 0u;
+}

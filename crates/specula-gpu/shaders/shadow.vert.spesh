@@ -1,0 +1,2 @@
+// Entry point: shadow casters (see shadow_vert.spesh).
+use shadow_vert::*;

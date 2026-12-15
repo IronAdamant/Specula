@@ -20,6 +20,8 @@ specula-core = { workspace = true }
 specula-sys = { workspace = true }
 # (For the launcher's check: another process's window found, pictured and sent keys.)
 specula-platform = { workspace = true }
+# (For `examen shaders`: compiles `.spesh` sources to SPIR-V 1.6 & MSL 3.x and runs guards.)
+specula-shader = { workspace = true }
 
 [lints]
 workspace = true

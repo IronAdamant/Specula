@@ -1337,6 +1337,7 @@ impl GpuInner {
             blended: hint.blended,
             flash: false,
             flash_reset: false,
+            custom_post: self.pipelines.has_active_custom_post(),
         };
         declare_frame(&mut t.graph, &shape);
         if ids {
@@ -1577,6 +1578,7 @@ impl GpuInner {
             blended: self.scratch.plan.batches.iter().any(|b| b.material.blended() && b.material != crate::Material::Water),
             flash: false,
             flash_reset: false,
+            custom_post: self.pipelines.has_active_custom_post(),
         };
         let res = declare_frame(&mut t.graph, &shape);
         // Sight's ID passes come after the frame's own, so the image is the same with or without.
@@ -1746,7 +1748,11 @@ impl GpuInner {
         // A background build in flight doesn't know this format: finish it first.
         self.pipelines.poll_background(true);
         // Every variant for the window's format now, so presenting never waits for a pipeline.
-        if let Err(e) = self.pipelines.prebuild(&self.device, window.format()) {
+        if let Err(e) = self
+            .pipelines
+            .prebuild(&self.device, window.format())
+            .and_then(|()| self.pipelines.prebuild_custom_for_format(&self.device, window.format()))
+        {
             let mut window = window;
             window.destroy(&self.instance, &self.device, self.cmd_pool);
             return Err(e);
@@ -1831,6 +1837,81 @@ impl GpuInner {
 
     pub fn pipeline_cache_data(&self) -> Result<Vec<u8>, GpuError> {
         self.pipelines.cache_data(&self.device)
+    }
+
+    pub fn builtin_shader_overrides(&self) -> std::collections::BTreeMap<String, usize> {
+        self.pipelines.builtin_shader_overrides()
+    }
+
+    pub fn reload_builtin_shader(&mut self, name: &str, spv: &[u8]) -> Result<(), GpuError> {
+        self.settle_offscreen(true)?;
+        self.wait_window_frames();
+        let formats = self.formats();
+        self.pipelines.reload_builtin_shader(&self.device, &formats, name, spv)
+    }
+
+    pub fn reset_builtin_shader(&mut self, name: &str) -> Result<(), GpuError> {
+        self.settle_offscreen(true)?;
+        self.wait_window_frames();
+        let formats = self.formats();
+        self.pipelines.reset_builtin_shader(&self.device, &formats, name)
+    }
+
+    pub fn register_custom_shader(
+        &mut self,
+        name: &str,
+        kind: specula_shader::ast::CustomShaderKind,
+        spv: &[u8],
+        reflection: &specula_shader::ir::Reflection,
+    ) -> Result<(), GpuError> {
+        self.settle_offscreen(true)?;
+        self.wait_window_frames();
+        let formats = self.formats();
+        self.pipelines.register_custom_shader(&self.device, &formats, name, kind, spv, reflection)
+    }
+
+    pub fn register_custom_surface(
+        &mut self,
+        name: &str,
+        untextured_spv: &[u8],
+        untextured_refl: &specula_shader::ir::Reflection,
+        textured_spv: &[u8],
+        textured_refl: &specula_shader::ir::Reflection,
+    ) -> Result<(), GpuError> {
+        self.settle_offscreen(true)?;
+        self.wait_window_frames();
+        let formats = self.formats();
+        self.pipelines.register_custom_surface(
+            &self.device,
+            &formats,
+            name,
+            untextured_spv,
+            untextured_refl,
+            textured_spv,
+            textured_refl,
+        )
+    }
+
+    pub fn unregister_custom_shader(&mut self, name: &str) {
+        let _ = self.settle_offscreen(true);
+        if self.pending.is_some() {
+            self.device.wait_idle();
+        } else {
+            self.wait_window_frames();
+        }
+        self.pipelines.unregister_custom_shader(&self.device, name);
+    }
+
+    pub fn custom_shaders(&self) -> Vec<(String, specula_shader::ast::CustomShaderKind)> {
+        self.pipelines.custom_shaders()
+    }
+
+    pub fn set_active_custom_surface(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        self.pipelines.set_active_custom_surface(name)
+    }
+
+    pub fn set_active_custom_post(&mut self, name: Option<&str>) -> Result<(), GpuError> {
+        self.pipelines.set_active_custom_post(name)
     }
 }
 
@@ -2240,6 +2321,7 @@ mod tests {
             blended: false,
             flash: false,
             flash_reset: false,
+            custom_post: false,
         };
         let mut g = FrameGraph::new(77);
         let shadow_view = |gpu: &GpuInner| gpu.descriptors.shadow_view;

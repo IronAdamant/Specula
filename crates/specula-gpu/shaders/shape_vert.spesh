@@ -1,0 +1,53 @@
+// Included by shape.vert and ids_shape.vert (IDS: sight's ID buffer).
+use sprite::*;
+
+#[in(0)]
+in_position: vec3;
+#[in(1)]
+in_extrude: vec3; // shape-local direction, length = pixels
+#[in(2)]
+in_color: vec4;   // sRGB colour (unorm8), straight alpha
+
+#[out(0)]
+v_color: vec4; // linear, straight alpha
+#[out(1)]
+v_world: vec3;
+#[cfg(IDS)]
+#[out(2)]
+#[flat]
+v_id: u32;
+#[cfg(IDS)]
+#[out(3)]
+#[flat]
+v_seq: u32;
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let it: Item = pc.items.items[inst];
+    let model: mat4 = mat4(it.v1, it.v2, it.v3, it.v4);
+    let mut p: vec3 = (model * vec4(in_position, 1.0)).xyz;
+    let px: f32 = length(in_extrude);
+    if px > 0.0 {
+        let mut dir: vec3 = mat3(model) * (in_extrude / px);
+        let len: f32 = length(dir);
+        if len > 1e-12 {
+            dir /= len;
+            let c: vec4 = pc.frame.view_proj * vec4(p, 1.0);
+            let dc: vec4 = pc.frame.view_proj * vec4(dir, 0.0);
+            let dndc: vec2 = (dc.xy * c.w - c.xy * dc.w) / (c.w * c.w);
+            let ppm: f32 = length(dndc * 0.5 * pc.frame.viewport.xy);
+            p += dir * (px / max(ppm, 1e-4));
+        }
+    }
+    set_position(pc.frame.view_proj * vec4(p, 1.0));
+    let s: vec3 = in_color.rgb;
+    let lin: vec3 = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), greater_than(s, vec3(0.04045)));
+    v_color = vec4(lin * it.tint.rgb, in_color.a * it.tint.a);
+    v_world = p;
+    #[cfg(IDS)]
+    {
+        v_id = pc.idp.ids.items[inst];
+        v_seq = pc.idp.ids.items[pc.idp.seq_at + inst];
+    }
+}

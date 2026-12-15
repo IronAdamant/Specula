@@ -1,0 +1,3 @@
+// Entry point: ID raster for textured draws, with the alpha-mask cut (see ids_count.spesh).
+feature TEXTURED;
+use ids_count::*;

@@ -1,0 +1,2 @@
+// Entry point: the plain mesh vertex stage (see mesh_vert.spesh).
+use mesh_vert::*;

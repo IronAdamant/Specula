@@ -1,0 +1,36 @@
+// Shared by decal.vert and decal.frag (src/effects.rs).
+use frame::*;
+
+// One decal; must match `DecalRecord` in src/effects.rs (std430, 208 bytes).
+struct DecalRec {
+    model: mat4,
+    inv: mat4,
+    up: vec4,
+    color: vec4,
+    uv: vec4,
+    params: vec4,
+    info: uvec4,
+}
+
+#[buffer(readonly, align = 16)]
+struct Decals {
+    items: [DecalRec],
+}
+
+// Must match `DecalPush` in src/effects.rs.
+#[push]
+struct Push {
+    frame: Frame,
+    decals: Decals,
+    depth: u32, // bindless slot of the scene's depth
+    mode: u32,  // bit 0: reversed Z
+    cam_pos: vec4,
+}
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const SHADOWS: bool = (FEATURES & 1u) != 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+const SSAO: bool = (FEATURES & 32u) != 0u;
+const MULTIPLY: bool = (FEATURES & 256u) != 0u;

@@ -1020,7 +1020,7 @@ at once.
 | 7 | **Sepulcra's maps 2 and 3** (**done 2026-12-14**, designed in [design/SEPULCRA_MAPS.md](design/SEPULCRA_MAPS.md), verified in [design/PART7_EXIT.md](design/PART7_EXIT.md)): 6-face cube geometry (`Face::Bottom`, rim links, `-84°..+86°` orbit, slab AABB clamp, 6-face `Faces` HUD & occluded screen-edge threat arrows), data-driven `BiomeTheme`/`MapCatalog`, closed 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4), 1,000-seed headless release sweeps (Map 2 Frozen Wasteland `91.2%`; Map 3 Volcanic Rift `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (85 studio assets, 14 rigged GLB round-trips), active Effectus WCAG 2.3.1 Flash Governor, 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS`, Frost/Volcanic `-24 LUFS`), `campaign.story.json` babble narrator & full 521-key `en`/`de` localisation | 4,000, and data | 4, 5, 6 (they use all three) |
 | 8 | **Ship** (**done 2026-12-14**, designed in [design/SHIP.md](design/SHIP.md), verified in [design/PART8_EXIT.md](design/PART8_EXIT.md)): `specula-pack` (`.spak` v1 DEFLATE/delta + CRC-32 + Windows CNG SHA-256 seal + `PackStack`/`AssetSource` + zero-bypass `licenses.json` & Sepulcra 181/181 assets `-71.2%`), feature-gated stripped `specula` + `specula-player` (`22.99 MiB`, `-48.6%`) + stripped `sepulcra` (`25.45 MiB`, `-46.2%`, `0` TCP ports) + `specula export` CLI, optional runtime-loaded `specula-steam` (`15/15` incl. mock `cdylib` FFI), 14 shipping settings + Win32 `WindowMode`, scrubbed `specula.crash.v1` + `examen crash-triage`, `examen soak` (`9,600` ticks / `0` leaks), `examen release-check` (controller-only + 800p Deck-Verified + `perf.toml` on RTX 4090; Intel iGPU still unrun), all 4 M5 perf follow-ups, plus folded module build isolation, Job Objects, note `WriterAuthority`, and Part 9 seams (`P9-A`..`P9-D`) | 12,000 | 3 |
 | 9 | **Per-agent tokens, OS TLS, mods and outside extensions** (**done 2026-12-15 on Windows**, designed in [design/CLOUD_SWARMS.md](design/CLOUD_SWARMS.md), [design/MODS.md](design/MODS.md), [design/EXTENSIONS.md](design/EXTENSIONS.md), verified in [design/PART9_EXIT.md](design/PART9_EXIT.md)): OS CSPRNG (`specula-sys::random`) + Windows SChannel TLS 1.2+ (`specula-sys::tls` via `secur32`/`crypt32`/`ncrypt`), per-agent bearer tokens (`specula::tokens`, `specula token new|list|revoke`, `--tokens`/`--require-tokens`, hard non-loopback bind gate), per-token rate limits (`ratelimit`), fair scheduling (`schedule::FairQueue`), remote hygiene & `artifact_read` (`remote_hygiene`), `inputguard::Channel::Door` + `security_kill_remote`, dual code-mod sandboxes (`specula-wasm` zero-dep deterministic interpreter default + Windows `specula-mod-host` AppContainer / Restricted Token + Low-IL + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` opt-in), opt-in `specula.mod.v1` data/code mods (`specula-pack`, `specula mod pack|check|list`, `mod_list`/`mod_conflicts`, `--no-mods`, *Sepulcra* opt-in data-mod support), and formalized outside-extensions contract (macOS/Linux OS surfaces carried to Part 13) | 6,000 | |
-| 10 | **The shader language**: a compiler to SPIR-V; the 55 shader stages (5,300 lines of GLSL in 79 files) ported and drawing the same pictures on both adapters; then its MSL back end, and shader tools for agents. The GLSL and its build script go | 15,000 to 20,000 | |
+| 10 | **The shader language** (**done 2026-12-15 on `m6-part10`**, designed in [design/SHADER_LANGUAGE.md](design/SHADER_LANGUAGE.md), verified in [design/PART10_EXIT.md](design/PART10_EXIT.md)): `specula-shader` (52nd crate, `#![forbid(unsafe_code)]`, zero deps, `SIMULATION`, 22/22 unit tests) compiling `.spesh` -> SPIR-V 1.6 (Vulkan 1.3) + MSL 3.x + RaptorLake/custom-surface structural guards; all **84** GLSL files (**26** shared modules + **58** entry stages) ported to `.spesh` with GLSL + `build.sh` retired; `examen shaders` (`58/58` `spirv-val.exe`, `58/58` MSL 3.x, `58/58` `.spv` sync, `7/7` `std430` ABI); RTX 4090 render parity **12/12** scenes (`diff_pixels=0`, `worst_ch_diff=0`, exact `p10`/`p11`/`p12` CRCs, 0 Vulkan validation errors); `specula-gpu` runtime hot-reload/custom-shader API (`9/9` `shader_runtime`), `crates/specula` MCP tools (`shader_schema`/`shader_list`/`shader_check`/`shader_reload`) + `.spak` export, and 2 Adversarial Review rounds closed (`intel_igpu_verified: false`; Metal runtime waits for Parts 11 & 13) | 15,000 to 20,000 | |
 | 11 | **The renderer's inner interface**: the engine reaches the GPU through one type, but inside `specula-gpu` about 15,000 lines speak Vulkan directly, so Metal needs an interface inside the crate (or a second renderer; decided by a design note first) | touches 15,000 | 10 |
 | 11b | **Anatomical polish, base silhouettes, and hair** (added 2026-12-12 by the owner's word, near the end of M6 before launch): refine human and creature base meshes from Part 4/5's plain cages into clean, realistic anatomical silhouettes (smooth torso/limb cross-sections, muscle/joint flow, refined faces, jaws, separated creature lips/muzzles, normal/surface micro-detail, zero shading facets) on the same nodes, skeletons, plans-as-data and style morphs; plus parametric hair and fur (skull/body-anchored cards/volumes styled by numbers) and deterministic hair/fur secondary motion, wind and head/shoulder collision physics within low-end iGPU budgets (F2, F3) | 12,000 to 18,000 | 4, 5, 10 |
 | 12 | **Close on Windows**: the comparison run again; the adversarial review | | 1 to 11b |
@@ -1665,18 +1665,20 @@ at once.
 add overhead and dependencies we don't control. The shader language below comes first, so every backend shares one
 source of shaders.
 
-- [ ] ➕ **Our own shader language, compiled to every backend** (owner, 2026-10-18: "I want this to be done at the
+- [x] ➕ **Our own shader language, compiled to every backend** (done 2026-12-15 on `m6-part10`, [design/SHADER_LANGUAGE.md](design/SHADER_LANGUAGE.md), [design/PART10_EXIT.md](design/PART10_EXIT.md); owner, 2026-10-18: "I want this to be done at the
   start, so that in the future, you and other AI agents can easily write shaders in any system no matter which,
   especially for cross compatibility for consoles"; the owner accepts the time and token cost). Comes **first** on
   this track, before the Metal backend and before the shader set grows further.
-  - One shader source in a small, typed language of Specula's own, with structured compile errors agents debug from
-    data (rule 5).
-  - Specula's own compiler, in Rust with zero dependencies: front end, a shared intermediate form, and back ends:
-    SPIR-V (Vulkan, replacing hand-run `glslc`), MSL (Metal for macOS and iOS), and later the console APIs' shading
-    languages once their SDKs are available.
-  - The engine's existing GLSL shaders are ported to it, and the generated SPIR-V must render identically on both
-    adapters (`window_check.py`, sight captures) before the GLSL is retired.
-  - Tools for agents to write, validate and hot-reload shaders through the protocol, like recipes and Lex rules.
+  - One shader source (`.spesh`) in a small, typed language of Specula's own, with structured compile errors agents
+    debug from data (rule 5).
+  - Specula's own compiler (`specula-shader`, 52nd zero-dep `#![forbid(unsafe_code)]` crate): front end, shared IR,
+    SPIR-V 1.6 (Vulkan 1.3, replacing `glslc` across all 84 GLSL files / 58 entry stages), and MSL 3.x emission; console
+    backends wait on their SDKs.
+  - Pre-port `glslc` render parity verified **12/12** scenes on RTX 4090 (`diff_pixels=0`, `worst_ch_diff=0`, exact
+    `p10`/`p11`/`p12` CRCs, 0 validation errors) before retiring GLSL + `build.sh`. **`intel_igpu_verified: false`**
+    (no Intel iGPU on this test host; `check_raptorlake_guards` / `check_custom_surface_guards` hold structurally);
+    live Metal rendering arrives in Part 11 (`specula-gpu` inner interface) and Part 13 (macOS Metal renderer).
+  - MCP tools (`shader_schema`, `shader_list`, `shader_check`, `shader_reload`) + `specula-gpu` hot-reload API (`9/9`).
 
   *Why first:* one source for every platform keeps shaders from forking per backend, lets agents write a shader once,
   and keeps consoles reachable later.
@@ -1841,7 +1843,7 @@ The aim is to make Rust's costs non-issues and then strengths. Research and meas
 ## Long-term
 
 - [ ] Own linker (parked by agreement; the toolchain linker already removes third parties).
-- [ ] Own shading language compiled to SPIR-V (removes the dev-time `glslc`).
+- [x] Own shading language compiled to SPIR-V (removes the dev-time `glslc`; done 2026-12-15 on `m6-part10` in `specula-shader` + `examen shaders`, `intel_igpu_verified: false`).
 - [ ] Networking and multiplayer: lockstep or rollback, which F2 makes possible.
 - [ ] Animation retargeting and parametric character generation.
 - [ ] Publish crates to crates.io: with the first release, for Windows and macOS, not waiting for Linux

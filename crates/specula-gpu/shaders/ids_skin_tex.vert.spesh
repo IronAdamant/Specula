@@ -1,0 +1,4 @@
+// Entry point: skinned, textured meshes (see ids_vert.spesh).
+feature SKINNED;
+feature TEXTURED;
+use ids_vert::*;

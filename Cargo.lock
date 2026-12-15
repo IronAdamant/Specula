@@ -171,6 +171,7 @@ dependencies = [
  "specula-protocol",
  "specula-scintilla",
  "specula-sdk",
+ "specula-shader",
  "specula-steam",
  "specula-studio",
  "specula-sys",
@@ -239,6 +240,7 @@ version = "0.3.0"
 dependencies = [
  "specula-core",
  "specula-platform",
+ "specula-shader",
  "specula-sys",
 ]
 
@@ -281,6 +283,7 @@ version = "0.3.0"
 dependencies = [
  "specula-core",
  "specula-lux",
+ "specula-shader",
  "specula-sys",
  "specula-text",
 ]
@@ -417,6 +420,13 @@ dependencies = [
 
 [[package]]
 name = "specula-sdk"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
+]
+
+[[package]]
+name = "specula-shader"
 version = "0.3.0"
 dependencies = [
  "specula-core",

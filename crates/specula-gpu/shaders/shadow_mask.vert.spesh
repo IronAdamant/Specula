@@ -1,0 +1,3 @@
+// Entry point: alpha-masked shadow casters (see shadow_vert.spesh).
+feature MASKED;
+use shadow_vert::*;

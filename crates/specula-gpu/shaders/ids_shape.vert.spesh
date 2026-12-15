@@ -1,0 +1,3 @@
+// Entry point: vector shapes into sight's ID buffer (see shape_vert.spesh).
+feature IDS;
+use shape_vert::*;

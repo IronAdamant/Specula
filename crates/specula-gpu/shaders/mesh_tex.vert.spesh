@@ -1,0 +1,3 @@
+// Entry point: meshes with UVs and tangents (see mesh_vert.spesh).
+feature TEXTURED;
+use mesh_vert::*;

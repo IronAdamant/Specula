@@ -1,0 +1,64 @@
+// Specula ID buffer, vertex stage (every ID pipeline that draws meshes).
+use ids::*;
+
+#[in(0)]
+in_position: vec3;
+#[in(1)]
+in_normal: vec3;
+#[cfg(not(SKINNED))]
+#[in(2)]
+in_color: vec4;
+#[cfg(SKINNED)]
+#[in(3)]
+in_joints: uvec4;
+#[cfg(SKINNED)]
+#[in(4)]
+in_weights: vec4;
+#[cfg(TEXTURED)]
+#[in(5)]
+in_uv: vec2;
+
+#[out(0)]
+#[flat]
+v_ids: uvec2;
+#[out(1)]
+v_world: vec3;
+#[out(2)]
+v_normal: vec3;
+#[cfg(TEXTURED)]
+#[out(3)]
+v_uv: vec2;
+
+fn id_model() -> mat4 {
+    let inst: u32 = u32(instance_index());
+    let mut model: mat4 = pc.draws.items[inst].model;
+    #[cfg(SKINNED)]
+    {
+        model = model * skin_matrix(pc.bones, pc.draws.items[inst].ext.z, in_joints, in_weights);
+    }
+    return model;
+}
+
+#[stage(vertex)]
+fn main() {
+    let inst: u32 = u32(instance_index());
+    let model: mat4 = id_model();
+    let mut world: vec4 = model * vec4(in_position, 1.0);
+    #[cfg(not(SKINNED))]
+    {
+        if (pc.faces & FACES_FOLIAGE) != 0u {
+            world.xyz += wind_offset(pc.frame, pc.draws.items[inst].ext.w, in_position, world.xyz, in_color.a, wind_scale(model));
+        }
+    }
+    set_position(pc.frame.view_proj * world);
+    v_ids = uvec2(pc.ids.items[inst], inst);
+    v_world = world.xyz;
+    let m: mat3 = mat3(model);
+    let cof: mat3 = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+    let det: f32 = dot(m[0], cof[0]);
+    v_normal = cof * in_normal * (if det < 0.0 { -1.0 } else { 1.0 });
+    #[cfg(TEXTURED)]
+    {
+        v_uv = in_uv;
+    }
+}

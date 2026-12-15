@@ -1,0 +1,42 @@
+// Sprite shadow casters, fragment stage: the alpha test of the cutout sprite (depth only).
+use sprite::*;
+
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[in(0)]
+v_uv: vec2;
+#[in(1)]
+#[flat]
+v_info: uvec4;
+#[in(2)]
+#[flat]
+v_rect: vec4;
+#[in(3)]
+#[flat]
+v_cutoff: f32;
+#[in(4)]
+#[flat]
+v_alpha: f32;
+
+#[stage(fragment)]
+fn main() {
+    let mut a: f32 = v_alpha;
+    if v_info.x != 0u {
+        let slot: u32 = v_info.x - 1u;
+        let size: vec2 = vec2(texture_size(textures[nonuniform(slot)], 0));
+        let lo: vec2 = min(v_rect.xy, v_rect.zw) * size;
+        let hi: vec2 = max(v_rect.xy, v_rect.zw) * size;
+        let mut t: vec2 = v_uv * size;
+        if (v_info.y & FLAG_NEAREST) != 0u {
+            let first: vec2 = floor(lo + 1e-3);
+            t = clamp(floor(t), first, max(ceil(hi - 1e-3) - 1.0, first)) + 0.5;
+        } else {
+            t = clamp(t, lo + 0.5, max(hi - 0.5, lo + 0.5));
+        }
+        a *= sample_lod(textures[nonuniform(slot)], t / size, 0.0).a;
+    }
+    if a < v_cutoff {
+        discard;
+    }
+}
