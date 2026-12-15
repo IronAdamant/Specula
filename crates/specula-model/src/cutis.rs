@@ -300,9 +300,16 @@ thread_local! {
     };
 }
 
+#[cfg(test)]
+static FAULTS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
 fn faults() -> Faults {
     #[cfg(test)]
     {
+        if FAULTS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return Faults::default();
+        }
         FAULTS.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]
@@ -314,10 +321,17 @@ fn faults() -> Faults {
 /// Runs `f` with the rule's faults set to `faults` (the seeds' tests).
 #[cfg(test)]
 pub(crate) fn with_faults<R>(faults: Faults, f: impl FnOnce() -> R) -> R {
+    FAULTS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let old = FAULTS.with(|c| c.replace(faults));
-    let r = f();
-    FAULTS.with(|c| c.set(old));
-    r
+    struct Restore(Faults);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAULTS.with(|c| c.set(self.0));
+            FAULTS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore(old);
+    f()
 }
 
 /// The rule at one point (FABRICA section 2). `values` is caro's one interface's vector

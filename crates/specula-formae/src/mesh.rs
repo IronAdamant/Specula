@@ -969,6 +969,97 @@ impl Mesh {
         for (i, (fi, _)) in cut.iter().enumerate() {
             own[*fi as usize].push(i);
         }
+        // Conservative AABB tree over `tris`: each ray segment tests only triangles whose padded
+        // box it meets (margin `1e-7 * scale + 1e-12` >> `ROUND`), giving the exact same verdict
+        // and diagnostic as a full scan at O(log n) per ray.
+        struct RayNode {
+            lo: P3,
+            hi: P3,
+            kids: Option<(usize, usize)>,
+            tris: std::ops::Range<usize>,
+        }
+        let bb: Vec<(P3, P3)> = tris
+            .iter()
+            .map(|t| {
+                let mut lo = t.p[0];
+                let mut hi = t.p[0];
+                for p in &t.p[1..] {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                (lo, hi)
+            })
+            .collect();
+        let mut order: Vec<usize> = (0..tris.len()).collect();
+        let mut nodes: Vec<RayNode> = Vec::new();
+        if !tris.is_empty() {
+            let mut build_stack = vec![(0usize, tris.len(), usize::MAX, false)];
+            while let Some((s, e, parent, right)) = build_stack.pop() {
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                let mut clo = [f64::INFINITY; 3];
+                let mut chi = [f64::NEG_INFINITY; 3];
+                for &t in &order[s..e] {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(bb[t].0[k]);
+                        hi[k] = hi[k].max(bb[t].1[k]);
+                        let c = bb[t].0[k] + bb[t].1[k];
+                        clo[k] = clo[k].min(c);
+                        chi[k] = chi[k].max(c);
+                    }
+                }
+                let id = nodes.len();
+                nodes.push(RayNode { lo, hi, kids: None, tris: s..e });
+                if parent != usize::MAX {
+                    let kids = nodes[parent].kids.get_or_insert((usize::MAX, usize::MAX));
+                    if right {
+                        kids.1 = id;
+                    } else {
+                        kids.0 = id;
+                    }
+                }
+                if e - s > 8 {
+                    let ax = (0..3).max_by(|&x, &y| (chi[x] - clo[x]).total_cmp(&(chi[y] - clo[y]))).unwrap_or(0);
+                    let mid = (s + e) / 2;
+                    let centre = |t: usize| bb[t].0[ax] + bb[t].1[ax];
+                    order[s..e].select_nth_unstable_by(mid - s, |&x, &y| centre(x).total_cmp(&centre(y)));
+                    build_stack.push((mid, e, id, true));
+                    build_stack.push((s, mid, id, false));
+                }
+            }
+        }
+        let seg_hits_box = |o: P3, f: P3, d: P3, lo: P3, hi: P3| -> bool {
+            let (mut t0, mut t1) = (0.0f64, 1.0f64);
+            for k in 0..3 {
+                let mag = lo[k].abs().max(hi[k].abs()).max(o[k].abs()).max(f[k].abs());
+                let pad = 1e-7 * mag + 1e-12;
+                let (b0, b1) = (lo[k] - pad, hi[k] + pad);
+                if d[k].abs() <= 1e-30 * pad.max(1.0) {
+                    if o[k] < b0 || o[k] > b1 {
+                        return false;
+                    }
+                } else {
+                    let inv = 1.0 / d[k];
+                    let mut a = (b0 - o[k]) * inv;
+                    let mut b = (b1 - o[k]) * inv;
+                    if !a.is_finite() || !b.is_finite() {
+                        continue;
+                    }
+                    if a > b {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    t0 = t0.max(a);
+                    t1 = t1.min(b);
+                    if t0 > t1 {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let mut ray_stack: Vec<usize> = Vec::with_capacity(64);
         let span = self.size();
         let step = self.faces.len().div_ceil(TURNED_IN_FACES).max(1);
         for fi in (0..self.faces.len()).step_by(step) {
@@ -986,11 +1077,27 @@ impl Mesh {
             // The nearest other surface ahead (a triangle the ray may meet, as near as it may be).
             let reach = 2.0 * span + 1.0;
             let ahead = add3(g, scale3(n, reach));
+            let ahead_d = sub3(ahead, g);
             let mut d = f64::INFINITY;
-            for (j, (cf, _)) in cut.iter().enumerate() {
-                if *cf as usize != fi {
-                    if let Some(x) = tris[j].meets_at(g, ahead, n) {
-                        d = d.min(x);
+            if !nodes.is_empty() {
+                ray_stack.clear();
+                ray_stack.push(0);
+                while let Some(nid) = ray_stack.pop() {
+                    let node = &nodes[nid];
+                    if !seg_hits_box(g, ahead, ahead_d, node.lo, node.hi) {
+                        continue;
+                    }
+                    if let Some((a, b)) = node.kids {
+                        ray_stack.push(a);
+                        ray_stack.push(b);
+                    } else {
+                        for &j in &order[node.tris.clone()] {
+                            if cut[j].0 as usize != fi && seg_hits_box(g, ahead, ahead_d, bb[j].0, bb[j].1) {
+                                if let Some(x) = tris[j].meets_at(g, ahead, n) {
+                                    d = d.min(x);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1005,7 +1112,29 @@ impl Mesh {
             let far = 2.0 * (span + h) + 1.0;
             let w = RAYS.iter().find_map(|dir| {
                 let f = add3(q, scale3(norm3(*dir), far));
-                tris.iter().try_fold(0i32, |w, t| t.crossing(q, f).map(|x| w + x))
+                let fd = sub3(f, q);
+                let mut sum = 0i32;
+                if !nodes.is_empty() {
+                    ray_stack.clear();
+                    ray_stack.push(0);
+                    while let Some(nid) = ray_stack.pop() {
+                        let node = &nodes[nid];
+                        if !seg_hits_box(q, f, fd, node.lo, node.hi) {
+                            continue;
+                        }
+                        if let Some((a, b)) = node.kids {
+                            ray_stack.push(a);
+                            ray_stack.push(b);
+                        } else {
+                            for &j in &order[node.tris.clone()] {
+                                if seg_hits_box(q, f, fd, bb[j].0, bb[j].1) {
+                                    sum += tris[j].crossing(q, f)?;
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(sum)
             });
             match w {
                 None => {

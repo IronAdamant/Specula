@@ -463,12 +463,10 @@ fn every_seeded_fault_fails_the_join() {
         ("shares not divided by their sum", Faults { shares_unnormalised: true, ..none }, None),
         ("the fallbacks removed", Faults { no_fallbacks: true, ..none }, Some("k0:")),
     ] {
-        FAULTS.with(|c| c.set(f));
-        let failed = match edge {
+        let failed = with_faults(f, || match edge {
             None => corners(3, (10_486, 20_972), 5_000, true, 1_000).err(),
             Some(case) => edges().err().filter(|e| e.contains(case)),
-        };
-        FAULTS.with(|c| c.set(Faults::default()));
+        });
         assert!(failed.is_some(), "{name}: not seen failing");
     }
 }

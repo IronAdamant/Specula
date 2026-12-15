@@ -29,6 +29,7 @@ mod leverage_tests;
 mod live;
 mod mensura;
 mod native;
+mod parallel;
 mod passed;
 mod pin;
 mod run;

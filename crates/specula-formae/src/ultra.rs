@@ -232,50 +232,111 @@ pub(crate) fn op(n: u64) {
 #[cfg(test)]
 pub(crate) mod ops {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+    static GATE: RwLock<()> = RwLock::new(());
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    static ON: AtomicU32 = AtomicU32::new(0);
+    static OPS: AtomicU64 = AtomicU64::new(0);
+    static CHARGED: AtomicU64 = AtomicU64::new(0);
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+    static LATE: AtomicU64 = AtomicU64::new(0);
+
     thread_local! {
-        static ON: Cell<u32> = const { Cell::new(0) };
-        static OPS: Cell<u64> = const { Cell::new(0) };
-        static CHARGED: Cell<u64> = const { Cell::new(0) };
-        static STOPPED: Cell<bool> = const { Cell::new(false) };
-        static LATE: Cell<u64> = const { Cell::new(0) };
+        static IS_WATCHER: Cell<bool> = const { Cell::new(false) };
     }
+
+    /// Exclusively enables operation counting on the calling thread while pausing other
+    /// op-producing entry points (`Scope::enter`), eliminating per-op `thread_local!` (`emutls`
+    /// spinlock on windows-gnu) overhead across all threads.
+    pub(crate) struct Watch {
+        _guard: RwLockWriteGuard<'static, ()>,
+    }
+    impl Watch {
+        pub(crate) fn new() -> Watch {
+            let guard = GATE.write().unwrap_or_else(|p| p.into_inner());
+            IS_WATCHER.with(|b| b.set(true));
+            WATCHING.store(true, Ordering::Release);
+            Watch { _guard: guard }
+        }
+    }
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            WATCHING.store(false, Ordering::Release);
+            IS_WATCHER.with(|b| b.set(false));
+        }
+    }
+
+    /// Held by top-level non-nested op-producing entry points so [`Watch::new`] waits for
+    /// in-flight work before enabling global atomic counting, without deadlocking the watcher.
+    pub(crate) struct Scope(#[allow(dead_code)] Option<RwLockReadGuard<'static, ()>>);
+    impl Scope {
+        #[inline]
+        pub(crate) fn enter() -> Scope {
+            if WATCHING.load(Ordering::Acquire) && IS_WATCHER.with(Cell::get) {
+                return Scope(None);
+            }
+            Scope(Some(GATE.read().unwrap_or_else(|p| p.into_inner())))
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn op(n: u64) {
-        if ON.with(Cell::get) > 0 {
-            OPS.with(|o| o.set(o.get().saturating_add(n)));
-            if STOPPED.with(Cell::get) {
-                LATE.with(|o| o.set(o.get().saturating_add(n)));
+        if !WATCHING.load(Ordering::Relaxed) {
+            return;
+        }
+        if ON.load(Ordering::Relaxed) > 0 {
+            OPS.fetch_add(n, Ordering::Relaxed);
+            if STOPPED.load(Ordering::Relaxed) {
+                LATE.fetch_add(n, Ordering::Relaxed);
             }
         }
     }
+    #[inline(always)]
     pub(crate) fn charged(n: u64) {
-        CHARGED.with(|o| o.set(o.get().saturating_add(n)));
+        if !WATCHING.load(Ordering::Relaxed) {
+            return;
+        }
+        CHARGED.fetch_add(n, Ordering::Relaxed);
     }
+    #[inline(always)]
     pub(crate) fn stopped() {
-        STOPPED.with(|s| s.set(true));
+        if !WATCHING.load(Ordering::Relaxed) {
+            return;
+        }
+        STOPPED.store(true, Ordering::Relaxed);
     }
     /// While a plan runs (operations outside one are not a plan's).
-    pub(crate) struct On;
+    pub(crate) struct On(bool);
     impl On {
+        #[inline(always)]
         pub(crate) fn new() -> On {
-            ON.with(|o| o.set(o.get() + 1));
-            On
+            if !WATCHING.load(Ordering::Relaxed) {
+                return On(false);
+            }
+            ON.fetch_add(1, Ordering::Relaxed);
+            On(true)
         }
     }
     impl Drop for On {
+        #[inline(always)]
         fn drop(&mut self) {
-            ON.with(|o| o.set(o.get() - 1));
+            if self.0 {
+                ON.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
     /// Starts a count afresh.
     pub(crate) fn reset() {
-        OPS.with(|o| o.set(0));
-        CHARGED.with(|o| o.set(0));
-        STOPPED.with(|o| o.set(false));
-        LATE.with(|o| o.set(0));
+        OPS.store(0, Ordering::Relaxed);
+        CHARGED.store(0, Ordering::Relaxed);
+        STOPPED.store(false, Ordering::Relaxed);
+        LATE.store(0, Ordering::Relaxed);
     }
     /// (operations, steps charged, operations after a refusal).
     pub(crate) fn read() -> (u64, u64, u64) {
-        (OPS.with(Cell::get), CHARGED.with(Cell::get), LATE.with(Cell::get))
+        (OPS.load(Ordering::Relaxed), CHARGED.load(Ordering::Relaxed), LATE.load(Ordering::Relaxed))
     }
 }
 
@@ -1425,6 +1486,8 @@ impl Terrace {
     /// The raise past its events at `detail` from the sampled figure: a well-made mesh, or why
     /// not (the module's documentation). Every step of it is charged to the solid's [`Meter`].
     pub(crate) fn raise_past(&self, sm: &Sampled, detail: u32) -> Result<Mesh, Why> {
+        #[cfg(test)]
+        let _scope = ops::Scope::enter();
         #[cfg(test)]
         let _on = ops::On::new();
         let meter = &*self.meter;

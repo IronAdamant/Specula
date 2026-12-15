@@ -485,11 +485,13 @@ fn stage_of(a: &Json) -> usize {
 /// last three prints longest), at the default detail and the greatest, answers at most
 /// `MAX_SHORT_BYTES` at the first stage of shortening that fits, and the longest of those answers
 /// holds the snippets and `not_used` whole, as the full answer has them.
-#[test]
-fn every_word_with_every_number_given_is_answered_short() {
+fn check_every_word_short_part(part: usize, parts: usize) -> usize {
     let view = draw::view("isometric").unwrap();
     let mut top = 0;
-    for w in every_found() {
+    for (idx, w) in every_found().into_iter().enumerate() {
+        if idx % parts != part {
+            continue;
+        }
         let ps: Vec<formae::Param> = formae::params_of(&w).into_iter().take(MAX_ARGS).collect();
         for detail in [formae::DETAIL_DEFAULT, formae::DETAIL_MAX] {
             let longest = |p: &formae::Param| long_values(p).into_iter().max_by_key(|v| format!("{v}").len()).unwrap();
@@ -546,9 +548,25 @@ fn every_word_with_every_number_given_is_answered_short() {
             assert_eq!(unused, want_unused, "{} at {detail}: not_used", w.name());
         }
     }
-    // (The greatest stage any word reaches is reported by the round that wrote this test.)
-    assert!(top >= 1, "no word was shortened: the test does not reach the shortening");
+    top
 }
+
+#[test]
+fn every_word_with_every_number_given_is_answered_short_0() { assert!(check_every_word_short_part(0, 8) >= 1); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_1() { check_every_word_short_part(1, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_2() { check_every_word_short_part(2, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_3() { check_every_word_short_part(3, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_4() { check_every_word_short_part(4, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_5() { check_every_word_short_part(5, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_6() { check_every_word_short_part(6, 8); }
+#[test]
+fn every_word_with_every_number_given_is_answered_short_7() { check_every_word_short_part(7, 8); }
 
 /// With no number given every word's short answer is the answer as it was before the shortening:
 /// nothing left out, no `args_shortened`, each line whole. The three longest are pinned at their
@@ -734,65 +752,80 @@ fn value_of_width(p: &formae::Param, width: usize, down: bool) -> f64 {
 /// `view = "game_isometric"`; 3,036 bytes at default detail and view).
 #[test]
 fn every_word_fits_short_answer_up_to_max_arg_width() {
-    let mut worst_s3 = (0usize, String::new());
-    for view_name in ["isometric", "game_isometric"] {
-        for detail in [formae::DETAIL_DEFAULT, formae::DETAIL_MAX] {
-            for w in every_found() {
-                let ps: Vec<formae::Param> = formae::params_of(&w).into_iter().take(MAX_ARGS).collect();
-                let mut combos: Vec<Vec<(&'static str, f64)>> = vec![Vec::new()];
-                for cn in ["profile", "handles", "part"] {
-                    if let Some(p) = ps.iter().find(|p| p.name == cn) {
-                        combos = combos
-                            .into_iter()
-                            .flat_map(|c| {
-                                (p.min as i64..=p.max as i64).map(move |v| {
-                                    let mut c2 = c.clone();
-                                    c2.push((p.name, v as f64));
-                                    c2
-                                })
-                            })
-                            .collect();
-                    }
-                }
-                let mut any_ok = false;
-                for combo in combos {
-                    for down in [false, true] {
-                        let given: Vec<(&'static str, f64)> = ps
-                            .iter()
-                            .map(|p| {
-                                let v = if let Some(c) = combo.iter().find(|c| c.0 == p.name) {
-                                    c.1
-                                } else if p.integer {
-                                    p.default
-                                } else {
-                                    value_of_width(p, MAX_SHORT_ARG_WIDTH, down)
-                                };
-                                (p.name, v)
-                            })
-                            .collect();
-                        let args: Vec<String> = given.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
-                        let call = format!(r#"{{"name": "{}", "kind": "{}", "args": {{{}}}, "detail": {detail}, "view": "{view_name}"}}"#, w.name(), w.form.kind.name(), args.join(", "));
-                        match get_tool(&j(&call)) {
-                            Ok(a) => {
-                                let n = a.to_string().len();
-                                assert!(n <= MAX_SHORT_BYTES, "{} ({view_name}, detail {detail}, {combo:?}): {n} bytes > {MAX_SHORT_BYTES}", w.name());
-                                if stage_of(&a) == 3 && n > worst_s3.0 {
-                                    worst_s3 = (n, format!("{} ({view_name}, detail {detail}, {combo:?})", w.name()));
+    let words = every_found();
+    let n_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let chunk = words.len().div_ceil(n_threads);
+    let partials: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = words
+            .chunks(chunk)
+            .map(|slice| {
+                scope.spawn(move || {
+                    let mut worst_s3 = (0usize, String::new());
+                    for view_name in ["isometric", "game_isometric"] {
+                        for detail in [formae::DETAIL_DEFAULT, formae::DETAIL_MAX] {
+                            for &w in slice {
+                                let ps: Vec<formae::Param> = formae::params_of(&w).into_iter().take(MAX_ARGS).collect();
+                                let mut combos: Vec<Vec<(&'static str, f64)>> = vec![Vec::new()];
+                                for cn in ["profile", "handles", "part"] {
+                                    if let Some(p) = ps.iter().find(|p| p.name == cn) {
+                                        combos = combos
+                                            .into_iter()
+                                            .flat_map(|c| {
+                                                (p.min as i64..=p.max as i64).map(move |v| {
+                                                    let mut c2 = c.clone();
+                                                    c2.push((p.name, v as f64));
+                                                    c2
+                                                })
+                                            })
+                                            .collect();
+                                    }
                                 }
-                                any_ok = true;
-                            }
-                            Err(e) => {
-                                assert!(!e.contains("would pass"), "{} ({view_name}, detail {detail}, {combo:?}): refused for size at {MAX_SHORT_ARG_WIDTH} chars: {e}", w.name());
+                                let mut any_ok = false;
+                                for combo in combos {
+                                    for down in [false, true] {
+                                        let given: Vec<(&'static str, f64)> = ps
+                                            .iter()
+                                            .map(|p| {
+                                                let v = if let Some(c) = combo.iter().find(|c| c.0 == p.name) {
+                                                    c.1
+                                                } else if p.integer {
+                                                    p.default
+                                                } else {
+                                                    value_of_width(p, MAX_SHORT_ARG_WIDTH, down)
+                                                };
+                                                (p.name, v)
+                                            })
+                                            .collect();
+                                        let args: Vec<String> = given.iter().map(|(n, v)| format!("\"{n}\": {v}")).collect();
+                                        let call = format!(r#"{{"name": "{}", "kind": "{}", "args": {{{}}}, "detail": {detail}, "view": "{view_name}"}}"#, w.name(), w.form.kind.name(), args.join(", "));
+                                        match get_tool(&j(&call)) {
+                                            Ok(a) => {
+                                                let n = a.to_string().len();
+                                                assert!(n <= MAX_SHORT_BYTES, "{} ({view_name}, detail {detail}, {combo:?}): {n} bytes > {MAX_SHORT_BYTES}", w.name());
+                                                if stage_of(&a) == 3 && n > worst_s3.0 {
+                                                    worst_s3 = (n, format!("{} ({view_name}, detail {detail}, {combo:?})", w.name()));
+                                                }
+                                                any_ok = true;
+                                            }
+                                            Err(e) => {
+                                                assert!(!e.contains("would pass"), "{} ({view_name}, detail {detail}, {combo:?}): refused for size at {MAX_SHORT_ARG_WIDTH} chars: {e}", w.name());
+                                            }
+                                        }
+                                    }
+                                }
+                                if detail == formae::DETAIL_DEFAULT {
+                                    assert!(any_ok, "{} ({view_name}): no valid combo answered", w.name());
+                                }
                             }
                         }
                     }
-                }
-                if detail == formae::DETAIL_DEFAULT {
-                    assert!(any_ok, "{} ({view_name}): no valid combo answered", w.name());
-                }
-            }
-        }
-    }
+                    worst_s3
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let worst_s3 = partials.into_iter().max_by_key(|p| p.0).unwrap_or((0, String::new()));
     assert_eq!(worst_s3.0, 3053, "tightest stage-3 11-char short answer changed: {worst_s3:?}");
 }
 

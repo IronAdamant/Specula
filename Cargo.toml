@@ -118,6 +118,10 @@ specula-shader = { path = "crates/specula-shader" }
 
 [profile.dev]
 opt-level = 1
+# Full DWARF debug info on windows-gnu inflated test binaries to ~900-1,060 MB each (~219 GB in
+# target/debug) and stalled GNU ld for tens of minutes. Matches CI (`CARGO_PROFILE_DEV_DEBUG=0`);
+# Rust panic file:line locations still work. Set `CARGO_PROFILE_DEV_DEBUG=2` when attaching a debugger.
+debug = 0
 
 # Engine crates at opt-level 2 in dev: they run hot and change less often than game code.
 # Measured 2026-10-18 (this machine, shared): clean `cargo build -p specula` 58.5 s -> 61.3 s,
@@ -178,6 +182,22 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.specula-steam]
 opt-level = 2
+[profile.dev.package.specula-corpus]
+opt-level = 2
+[profile.dev.package.specula-physics]
+opt-level = 2
+[profile.dev.package.specula-elementa]
+opt-level = 2
+[profile.dev.package.specula-lex]
+opt-level = 2
+[profile.dev.package.specula-balance]
+opt-level = 2
+[profile.dev.package.specula-ludus]
+opt-level = 2
+[profile.dev.package.sepulcra]
+opt-level = 2
+[profile.dev.package.sepulcra-app]
+opt-level = 2
 [profile.dev.package.specula]
 opt-level = 2
 [profile.dev.package.specula-player]
@@ -221,5 +241,13 @@ debug = 0
 strip = "debuginfo"
 
 [profile.release]
+lto = "thin"
+# Parallel LLVM codegen (16 units with thin LTO): ~4x faster release builds on multi-core hosts
+# than single-CGU builds while keeping thin LTO cross-crate inlining.
+codegen-units = 16
+
+# Maximum single-CGU optimization for final shipping exports (`cargo build --profile dist`).
+[profile.dist]
+inherits = "release"
 lto = "thin"
 codegen-units = 1

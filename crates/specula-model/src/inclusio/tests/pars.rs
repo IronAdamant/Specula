@@ -6,7 +6,7 @@
 //! fault for each branch a selector can drop, each seen failing there.
 //! No test asks an enclosure to hold caro's `f32` value.
 
-use super::super::pars::{Faults, Num, FAULTS};
+use super::super::pars::{with_faults, Faults, Num};
 use super::{bodies, Rng};
 use crate::caro::{Bone, Facts, Flesh, PartNumbers};
 use crate::inclusio::{proved, Derived, Parts};
@@ -494,17 +494,16 @@ fn every_seeded_fault_of_item_4_fails() {
     let flesh = all_bodies();
     let none = Faults::default();
     let failed = |f: Faults, which: &str| -> bool {
-        FAULTS.with(|c| c.set(f));
-        let few = made(&flesh[..40].iter().chain(&flesh[flesh.len() - MADE_HERE - 2..]).cloned().collect::<Vec<_>>());
-        let seen = match which {
-            "d" => points(&few, 4_000, 7).oracle_off > 0,
-            "c" => points(&few, 4_000, 7).worst_caro > SAME_AS_CARO,
-            "b" => boxes(&few, 2, 9).is_err(),
-            "tie" => the_tie().is_err(),
-            _ => unreachable!(),
-        };
-        FAULTS.with(|c| c.set(Faults::default()));
-        seen
+        with_faults(f, || {
+            let few = made(&flesh[..40].iter().chain(&flesh[flesh.len() - MADE_HERE - 2..]).cloned().collect::<Vec<_>>());
+            match which {
+                "d" => points(&few, 4_000, 7).oracle_off > 0,
+                "c" => points(&few, 4_000, 7).worst_caro > SAME_AS_CARO,
+                "b" => boxes(&few, 2, 9).is_err(),
+                "tie" => the_tie().is_err(),
+                _ => unreachable!(),
+            }
+        })
     };
     for (name, f, which) in [
         ("the f32 span", Faults { span_f32: true, ..none }, "d"),
@@ -640,10 +639,7 @@ fn a_long_thin_box_across_each_selector_holds_the_f64_instance() {
 fn every_dropped_branch_fails_a_long_box() {
     let none = Faults::default();
     let failed = |f: Faults| -> bool {
-        FAULTS.with(|c| c.set(f));
-        let seen = long_boxes(&long_box_bodies(), 0x10_96).is_err();
-        FAULTS.with(|c| c.set(Faults::default()));
-        seen
+        with_faults(f, || long_boxes(&long_box_bodies(), 0x10_96).is_err())
     };
     for (name, f) in [
         ("R3's first piece dropped", Faults { first_piece_dropped: true, ..none }),
@@ -678,8 +674,6 @@ fn the_upper_end() -> Result<(), String> {
 #[test]
 fn the_segment_selector_holds_its_upper_end() {
     the_upper_end().unwrap_or_else(|e| panic!("{e}"));
-    FAULTS.with(|c| c.set(Faults { segment_last_dropped: true, ..Faults::default() }));
-    let got = the_upper_end();
-    FAULTS.with(|c| c.set(Faults::default()));
+    let got = with_faults(Faults { segment_last_dropped: true, ..Faults::default() }, the_upper_end);
     assert!(got.is_err(), "the last segment dropped: not seen");
 }

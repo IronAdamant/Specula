@@ -184,11 +184,9 @@ fn check_built(what: &str, s: &Spec, d: u32, b: &Built) {
     if let Err(f) = m.validate(genus) {
         panic!("{what}: built and not well made: {f:?}");
     }
-    if m.faces.len() <= 10_000 {
-        assert_eq!(m.self_crossing(), None, "{what}: two faces cross");
-    }
     // (Every face asks the whole surface: held where that stays cheap, at every detail a test
-    // builds most of its cases at.)
+    // builds most of its cases at. `face_turned_in` already runs `self_crossing()` and records it
+    // in `folds.crossing`, checked by `folds.holds()`, so no duplicate BVH walk is needed.)
     if m.faces.len() <= 20_000 {
         let folds = m.face_turned_in();
         assert!(folds.holds() && folds.diagnostic_clean(), "{what}: the fold check: {folds:?}");
@@ -640,8 +638,7 @@ fn operators_raise_and_turn_every_one_ring_figure() {
 /// every corner the surface's own normal (the gradient of `|x/rx|^n + |y/ry|^n + |z/rz|^n`), on
 /// its face's outer side. (Before, the superellipsoid sent a cube's directions to the surface and
 /// a long one was built 8.5 m long of 20 km, and long ellipsoids gave normals behind their faces.)
-#[test]
-fn stretched_forms_reach_their_bounds_and_keep_their_normals() {
+fn check_stretched_forms_part(part: usize, parts: usize) {
     let review: &[(&str, &[(&str, f64)])] = &[
         ("superellipsoid", &[("rx", 1.1371588282277725), ("ry", 4.399442507768615), ("rz", 10000.0), ("exponent", 3.467246616652003)]),
         ("superellipsoid", &[("rx", 9990.00999000999), ("ry", 0.00035081709165283757), ("rz", 0.049869934383160036), ("exponent", 4.0)]),
@@ -667,7 +664,10 @@ fn stretched_forms_reach_their_bounds_and_keep_their_normals() {
         }
     }
     let mut built = 0;
-    for (name, given) in sets {
+    for (idx, (name, given)) in sets.into_iter().enumerate() {
+        if idx % parts != part {
+            continue;
+        }
         let s = Spec::new(name, Some(Kind::Solid), &given).unwrap();
         for d in [8u32, 9, 30, 101] {
             let what = format!("{name} {given:?} at detail {d}");
@@ -734,8 +734,13 @@ fn stretched_forms_reach_their_bounds_and_keep_their_normals() {
             }
         }
     }
-    assert!(built > 300, "{built} built");
+    assert!(built > 300 / parts, "shard {part}/{parts}: {built} built");
 }
+
+#[test] fn stretched_forms_reach_their_bounds_and_keep_their_normals_0() { check_stretched_forms_part(0, 4); }
+#[test] fn stretched_forms_reach_their_bounds_and_keep_their_normals_1() { check_stretched_forms_part(1, 4); }
+#[test] fn stretched_forms_reach_their_bounds_and_keep_their_normals_2() { check_stretched_forms_part(2, 4); }
+#[test] fn stretched_forms_reach_their_bounds_and_keep_their_normals_3() { check_stretched_forms_part(3, 4); }
 
 /// The review of stage 1b's second finding: a turned figure's volume, and the table's tubes', tori's
 /// and shells' closed forms, keep their digits when the section is thin and far out. Each against
@@ -888,6 +893,23 @@ fn t3_every_solid_is_well_made_4() {
     t3(false, (3, PARTS));
 }
 
+#[test]
+fn t3_every_solid_is_well_made_5() { t3(false, (4, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_6() { t3(false, (5, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_7() { t3(false, (6, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_8() { t3(false, (7, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_9() { t3(false, (8, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_10() { t3(false, (9, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_11() { t3(false, (10, PARTS)); }
+#[test]
+fn t3_every_solid_is_well_made_12() { t3(false, (11, PARTS)); }
+
 /// Test 4's default run for solids, its second part (see
 /// [`t4_solids_closed_forms_hold_against_the_build`]).
 #[test]
@@ -906,6 +928,23 @@ fn t4_solids_closed_forms_hold_against_the_build_3() {
 fn t4_solids_closed_forms_hold_against_the_build_4() {
     t4(false, (3, PARTS));
 }
+
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_5() { t4(false, (4, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_6() { t4(false, (5, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_7() { t4(false, (6, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_8() { t4(false, (7, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_9() { t4(false, (8, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_10() { t4(false, (9, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_11() { t4(false, (10, PARTS)); }
+#[test]
+fn t4_solids_closed_forms_hold_against_the_build_12() { t4(false, (11, PARTS)); }
 
 /// **The bell's true convergence** (review 1 of stage 4, finding 5). The defaults' check above
 /// asks a curved solid's error to fall three to five times when the detail doubles. That is not a

@@ -83,6 +83,7 @@ fn a_needles_corners_keep_the_closed_forms_digits() {
 fn a_raised_builds_cuts_look_at_a_few_corners_an_ear() {
     let band = Spec::new("sine_band", Some(Kind::Plane), &[("length", 0.0001001), ("amplitude", 0.2), ("cycles", 69.51661131181342), ("phase", 40.87970191516081), ("thickness", 7.213465925256866)]).unwrap();
     let speck = relief(&band, 0.004212653259110444, 9990.00999000999, 0.06268813941829753).unwrap();
+    let _looks_watch = crate::cap::LooksWatch::new();
     crate::cap::LOOKS.with(|l| l.set(0));
     // (Refused for a sliver past the floor at this detail, after the cut: its cost is the cut's.)
     let n = speck.count(30).unwrap().points;

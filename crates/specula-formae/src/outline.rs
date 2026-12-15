@@ -193,6 +193,8 @@ impl Outline {
     /// rounding; with every edge over the floor but two edges of a chevron 1e4 long 9e-13 apart,
     /// they were not, and it passed a figure it could not tell from a crossing one.)
     pub fn validate(&self) -> Result<(), Fault> {
+        #[cfg(test)]
+        let _scope = crate::ultra::ops::Scope::enter();
         self.validate_paced(&mut |_| true).unwrap_or(Ok(()))
     }
 

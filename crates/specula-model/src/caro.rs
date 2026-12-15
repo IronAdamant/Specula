@@ -1794,10 +1794,16 @@ thread_local! {
     };
 }
 
+#[cfg(test)]
+static GROUP_FAULTS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[inline]
 fn group_faults() -> GroupFaults {
     #[cfg(test)]
     {
+        if GROUP_FAULTS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return GroupFaults::default();
+        }
         GROUP_FAULTS.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]
@@ -1809,10 +1815,17 @@ fn group_faults() -> GroupFaults {
 /// Runs `f` with 7.16's faults set to `faults` (the seeds' tests).
 #[cfg(test)]
 pub(crate) fn with_group_faults<R>(faults: GroupFaults, f: impl FnOnce() -> R) -> R {
+    GROUP_FAULTS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let old = GROUP_FAULTS.with(|c| c.replace(faults));
-    let r = f();
-    GROUP_FAULTS.with(|c| c.set(old));
-    r
+    struct Restore(GroupFaults);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GROUP_FAULTS.with(|c| c.set(self.0));
+            GROUP_FAULTS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore(old);
+    f()
 }
 
 /// 7.8's groups: the parts joined through seams, starting from `seed` (7.16: each part of a
@@ -2686,9 +2699,16 @@ thread_local! {
     };
 }
 
+#[cfg(test)]
+static SHARE_FAULTS_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[inline]
 fn share_faults() -> ShareFaults {
     #[cfg(test)]
     {
+        if SHARE_FAULTS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return ShareFaults::default();
+        }
         SHARE_FAULTS.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]
@@ -2700,10 +2720,17 @@ fn share_faults() -> ShareFaults {
 /// Runs `f` with the one interface's faults set to `faults` (the seeds' tests).
 #[cfg(test)]
 pub(crate) fn with_share_faults<R>(faults: ShareFaults, f: impl FnOnce() -> R) -> R {
+    SHARE_FAULTS_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let old = SHARE_FAULTS.with(|c| c.replace(faults));
-    let r = f();
-    SHARE_FAULTS.with(|c| c.set(old));
-    r
+    struct Restore(ShareFaults);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SHARE_FAULTS.with(|c| c.set(self.0));
+            SHARE_FAULTS_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _restore = Restore(old);
+    f()
 }
 
 /// 7.9 (7) in `f64`: the join of `values` (at most [`MAX_PARTS`]) at width `k`, and each
