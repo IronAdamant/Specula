@@ -28,8 +28,9 @@
 //! Engine code bounds what it queues per frame (bytes and time, perf.toml `[streaming]`), so a
 //! batch is a few MB at most; an item larger than the arena gets its own staging buffer.
 
-use crate::device::{image_barrier, Buffer, Device, Image};
-use crate::vk::*;
+use super::device::{image_barrier, Buffer, Device, Image};
+use super::vk::*;
+pub use crate::stats::{UploadStats, UPLOAD_ARENA_BYTES as ARENA_BYTES};
 use crate::{GpuError, MemoryKind};
 use std::collections::VecDeque;
 use std::ptr;
@@ -40,39 +41,9 @@ use std::time::{Duration, Instant};
 /// flight and the next upload waited for the oldest (`gpu.slot_wait`, up to 47 ms); callers that
 /// can wait a frame check [`Uploads::slot_free`] first and defer instead.
 pub const MAX_SLOTS: usize = 6;
-/// Staging bytes each slot keeps mapped (items that don't fit get a buffer of their own).
-pub const ARENA_BYTES: u64 = 8 << 20;
 /// Time one poll spends freeing retired resources at most (freeing memory can take a driver a
 /// while; what's left goes at the next poll). At least one is freed per poll.
 pub const FREE_BUDGET: Duration = Duration::from_micros(250);
-
-/// What the queued path did, for statistics (perf_frame `streaming.gpu`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UploadStats {
-    /// Batches submitted so far (empty retire-only batches included).
-    pub batches: u64,
-    /// Meshes and textures queued so far.
-    pub items: u64,
-    /// Bytes copied through staging so far.
-    pub bytes: u64,
-    /// Batches recorded or in flight now.
-    pub in_flight: u32,
-    /// Times queuing had to wait for a slot (every slot in flight).
-    pub slot_waits: u64,
-    /// Retired resources not yet freed (a frame or batch in flight may still read them).
-    pub retired_pending: u32,
-    /// Resources freed after retirement so far.
-    pub freed: u64,
-    /// Items that did not fit a slot's arena and got their own staging buffer.
-    pub dedicated_staging: u64,
-    /// Mesh blocks allocated ahead on the worker thread, and such allocations that failed.
-    pub mesh_blocks_grown: u64,
-    pub mesh_block_grow_failures: u64,
-    /// Device-local mesh blocks, the bytes they hold and the bytes meshes use in them.
-    pub mesh_blocks: u32,
-    pub mesh_block_bytes: u64,
-    pub mesh_block_used: u64,
-}
 
 /// A resource to free once the GPU is past it.
 pub(crate) enum Retired {
@@ -153,7 +124,7 @@ struct Grower {
 }
 
 impl Grower {
-    fn start(alloc: crate::device::RawAllocator) -> Option<Grower> {
+    fn start(alloc: super::device::RawAllocator) -> Option<Grower> {
         let (tx, jobs) = std::sync::mpsc::channel::<(u64, u32)>();
         let (done, rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -213,7 +184,7 @@ impl Blocks {
     /// A new empty block of `bytes` (a `vkAllocateMemory`); its index.
     fn add(&mut self, dev: &Device, bytes: u64) -> Result<usize, GpuError> {
         let _z = specula_core::profile::zone("gpu.block_new");
-        let buffer = crate::gpu::create_mesh_buffer(dev, bytes)?;
+        let buffer = super::gpu::create_mesh_buffer(dev, bytes)?;
         Ok(self.insert(Block { buffer, free: vec![(0, bytes)], used: 0 }))
     }
 

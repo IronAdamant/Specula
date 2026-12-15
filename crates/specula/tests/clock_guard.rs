@@ -449,7 +449,7 @@ const SLEEPS_NOT_SYNC: &[(&str, &str, usize, &str)] = &[
     ("crates/specula/src/workers.rs", "from_millis(30)", 1, "a slow task; the order asserted is the serial lane's, which the design guarantees however long it sleeps"),
     ("crates/specula/tests/streaming_review.rs", "from_millis(1100)", 1, "past UPDATE_IDLE (1 s), so that a pass due by time runs first: a lower bound, which load only lengthens"),
     ("crates/specula-core/src/profile.rs", "from_millis(2)", 1, "a zone's cost: a lower bound"),
-    ("crates/specula-gpu/src/heap.rs", "from_millis(400)", 1, "a driver's slow allocation simulated, inside the code under test"),
+    ("crates/specula-gpu/src/backend/vulkan/heap.rs", "from_millis(400)", 1, "a driver's slow allocation simulated, inside the code under test"),
     ("crates/specula-sys/src/lib.rs", "from_millis(40)", 1, "the subject: time asleep must not read as a thread's running time"),
     // File times: two writes kept apart so the second has a later time (the other way round:
     // a file system that keeps times by the second needs more; this guard's header).

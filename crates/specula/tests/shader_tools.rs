@@ -526,7 +526,7 @@ fn shader_tools_mcp_gpu_integration() {
     assert!(sys.get("vendor_name").and_then(Json::as_str).is_some_and(|s| !s.is_empty()), "{sys}");
 
     let builtins = list.get("builtins").and_then(Json::as_array).expect("builtins array");
-    assert_eq!(builtins.len(), 58, "expected all 58 built-in stages: {}", builtins.len());
+    assert_eq!(builtins.len(), 60, "expected all 60 built-in stages: {}", builtins.len());
     assert!(builtins.iter().all(|b| b.get("overridden").and_then(Json::as_bool) == Some(false)));
     let proj_shaders = list.get("project_shaders").and_then(Json::as_array).expect("project_shaders");
     assert!(

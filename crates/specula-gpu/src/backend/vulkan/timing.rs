@@ -1,8 +1,8 @@
 //! GPU pass timings from timestamp queries: one query pool per frame slot, read only after the
 //! slot's fence signalled (never stalls).
 
-use crate::device::Device;
-use crate::vk::*;
+use super::device::Device;
+use super::vk::*;
 use crate::{GpuError, GpuTiming, PassTiming};
 use std::ffi::c_void;
 use std::ptr;

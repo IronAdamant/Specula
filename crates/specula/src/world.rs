@@ -866,6 +866,7 @@ pub fn material_name(m: Material) -> &'static str {
         // (parse_material refuses them).
         Material::Terrain => "terrain",
         Material::Water => "water",
+        Material::Hair => "hair",
     }
 }
 

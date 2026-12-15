@@ -1,18 +1,21 @@
 //! Window surface + swapchain (FIFO), frames in flight, present.
 
-use crate::device::{Buffer, Device, FENCE_TIMEOUT_NS};
-use crate::instance::{enumerate, Instance};
-use crate::descriptors::Descriptors;
-use crate::graph::{Final, Prior, TransientPool};
-use crate::render::{
-    check_frame, declare_frame, frame_features, prepare_frame, prepare_graph, record_frame, FrameContext, FrameGraph, FrameScratch,
-    FrameShape, FrameUpload, Mesh, Pipelines,
+use super::descriptors::Descriptors;
+use super::device::{Buffer, Device, FENCE_TIMEOUT_NS};
+use super::graph_vk::{TransientPool, VkFrameGraph};
+use super::instance::{enumerate, Instance};
+use super::overlay_vk::Textures;
+use super::pipelines::Pipelines;
+use super::record::{prepare_graph, prepare_vulkan_frame, record_frame, FrameContext, FrameUpload, Mesh};
+use super::timing::PassTimer;
+use super::vk::*;
+use super::{extent_of, pixel_format_of, vk_format_of};
+use crate::format::{Final, Prior, SyncStage};
+use crate::frame_plan::{
+    check_frame, declare_frame, flash_sizes, frame_features, FramePass, FrameScratch, FrameShape, FLASH_STATE_FORMAT,
 };
-use crate::overlay::Textures;
 use crate::post::PostMode;
 use crate::shadow::shadow_desc;
-use crate::timing::PassTimer;
-use crate::vk::*;
 use crate::{CpuTiming, FrameDesc, FramePath, FrameStats, GpuError, MemoryKind};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -73,12 +76,12 @@ pub struct Window {
     flash_slots_for: VkSwapchainKHR,
     /// The watch's two state images (half resolution) and their bindless slots: each frame
     /// reads one (the previous frame's) and writes the other; `flash_parity` is the one read.
-    flash_state: Vec<(crate::device::Image, u32)>,
+    flash_state: Vec<(super::device::Image, u32)>,
     flash_parity: usize,
     flash_extent: Option<VkExtent2D>,
     /// The window's frame graph; its depth buffer and post-chain images are the graph's
     /// transients (owner [`WINDOW_OWNER`]; the owner of the pool frees them before `destroy`).
-    pub graph: FrameGraph,
+    pub graph: VkFrameGraph<FramePass>,
 }
 
 fn surface_fns(inst: &Instance) -> Result<&SurfaceFns, GpuError> {
@@ -137,7 +140,7 @@ impl Window {
             flash_state: Vec::new(),
             flash_parity: 0,
             flash_extent: None,
-            graph: FrameGraph::new(WINDOW_OWNER),
+            graph: VkFrameGraph::new(WINDOW_OWNER),
         };
         match window.init(inst, dev, pool) {
             Ok(()) => Ok(window),
@@ -398,28 +401,29 @@ impl Window {
         }
         let t1 = Instant::now();
         let upload = f.upload.as_mut().expect("created in init");
-        prepare_frame(dev, meshes, textures, frame, self.extent, upload, scratch)?;
+        let ext = extent_of(self.extent);
+        prepare_vulkan_frame(dev, meshes, textures, frame, ext, upload, scratch)?;
         let env = &frame.environment;
         let shadow = (env.shadow.enabled && scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
         let features = frame_features(frame, scratch, shadow.is_some());
-        let mode = PostMode::of(env).fit(self.extent);
+        let mode = PostMode::of(env).fit(ext);
         let pipelines = pipelines.frame(dev, self.format.format, features, mode, env.sky.enabled, !frame.overlay.is_empty(), (!frame.effects.particles.is_empty(), !frame.effects.decals.is_empty()), self.flash_unsupported.is_none() && fits)?;
         // Graph images replaced (resized, re-configured) or long unused are freed once no frame in
         // flight can use them.
         pool.collect(dev, descriptors, *completed);
         let shape = FrameShape {
             out_name: "swapchain",
-            format: self.format.format,
-            extent: self.extent,
+            format: pixel_format_of(self.format.format),
+            extent: ext,
             // The acquire semaphore is waited at COLOR_ATTACHMENT_OUTPUT, so the first transition is
             // ordered after the presentation engine released the image.
-            prior: Prior::Discard { after: VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT },
+            prior: Prior::Discard { after: SyncStage::ColorAttachment },
             fin: Final::Present,
             mode,
             shadow,
             overlay: !frame.overlay.is_empty(),
             two_d: !frame.draws_2d.is_empty(),
-            ssao: crate::ssao::ssao_extent(env, self.extent),
+            ssao: crate::ssao::ssao_extent(env, ext),
             particles: !frame.effects.particles.is_empty(),
             decals: !scratch.effects.decals.is_empty(),
             water: scratch.plan.batches.iter().any(|b| b.material == crate::Material::Water),
@@ -428,7 +432,7 @@ impl Window {
             flash_reset: self.flash_extent != Some(self.extent) || self.flash_slots_for != self.swapchain,
             custom_post: pipelines.custom_post != VK_NULL_HANDLE,
         };
-        let res = declare_frame(&mut self.graph, &shape);
+        let res = declare_frame(self.graph.graph_mut(), &shape);
         prepare_graph(dev, descriptors, pool, &mut self.graph, &res)?;
         if shape.flash && self.flash_slots_for != self.swapchain {
             // New swapchain images: their slots point at the new views (nothing in flight uses
@@ -447,10 +451,10 @@ impl Window {
                 descriptors.free_slot(s);
                 dev.destroy_image(&img);
             }
-            let (half, _) = crate::render::flash_sizes(self.extent);
+            let (half, _) = flash_sizes(ext);
             for _ in 0..2 {
                 let img = dev.create_image_with(
-                    crate::render::FLASH_STATE_FORMAT,
+                    vk_format_of(FLASH_STATE_FORMAT),
                     half.0,
                     half.1,
                     1,
@@ -635,7 +639,7 @@ impl Window {
 
 /// Bytes of the flash watch's blocks of a final image of `extent`.
 fn flash_bytes(extent: VkExtent2D) -> u64 {
-    let (_, (w, h)) = crate::render::flash_sizes(extent);
+    let (_, (w, h)) = flash_sizes(extent_of(extent));
     u64::from(w) * u64::from(h) * 8
 }
 

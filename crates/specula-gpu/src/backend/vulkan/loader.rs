@@ -3,7 +3,7 @@
 //! The library is opened once per process and kept loaded for the process lifetime: every Vulkan
 //! function pointer handed out anywhere in this crate stays valid.
 
-use crate::vk::{self, EntryFns, PfnGetInstanceProcAddr, VkInstance};
+use super::vk::{self, EntryFns, PfnGetInstanceProcAddr, VkInstance};
 use crate::GpuError;
 use specula_sys::dynlib::Library;
 use std::ffi::CStr;

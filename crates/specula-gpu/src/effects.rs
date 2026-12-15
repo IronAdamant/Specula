@@ -20,16 +20,10 @@
 //!
 //! Neither writes the ID buffer (sight's per-entity facts stay about geometry).
 
-use crate::device::Device;
-use crate::overlay::Textures;
-use crate::render::{LinearCache, PUSH_STAGES};
+use crate::frame_plan::{LinearCache, TextureLookup};
 use crate::shadow::invert;
-use crate::sprite::View2d;
-use crate::vk::*;
-use crate::{DrawStats, ErrorReason, GpuError, IdKind, Limit, TextureId};
-use std::ffi::c_void;
+use crate::{ErrorReason, GpuError, IdKind, Limit, TextureId};
 use std::mem::size_of;
-use std::ptr;
 
 /// At most this many particles per frame.
 pub const MAX_PARTICLES: usize = 262_144;
@@ -271,7 +265,7 @@ fn finite(v: f32, or: f32) -> f32 {
 
 /// Fail early: too many particles, materials or decals; a particle naming a material that isn't
 /// there; a texture that doesn't exist.
-pub fn check_effects(fx: &crate::Effects, textures: &Textures) -> Result<(), GpuError> {
+pub fn check_effects(fx: &crate::Effects, textures: &impl TextureLookup) -> Result<(), GpuError> {
     if fx.particles.len() > MAX_PARTICLES {
         return Err(GpuError::limit(Limit::Particles, fx.particles.len() as u64, MAX_PARTICLES as u64));
     }
@@ -329,7 +323,7 @@ fn flat_normal(f: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 /// Pack the frame's effects into `out` (reused: no allocation once warm).
-pub fn plan_effects(fx: &crate::Effects, textures: &Textures, cache: &mut LinearCache, out: &mut EffectsPlan) {
+pub fn plan_effects(fx: &crate::Effects, textures: &impl TextureLookup, cache: &mut LinearCache, out: &mut EffectsPlan) {
     out.particles.clear();
     out.materials.clear();
     out.decals.clear();
@@ -404,120 +398,11 @@ pub fn plan_effects(fx: &crate::Effects, textures: &Textures, cache: &mut Linear
     }
 }
 
-/// What recording the effect passes needs.
-pub struct EffectsDraw<'a> {
-    pub layout: VkPipelineLayout,
-    pub particle: VkPipeline,
-    pub decal_lit: VkPipeline,
-    pub decal_multiply: VkPipeline,
-    pub plan: &'a EffectsPlan,
-    pub frame: u64,
-    /// Device addresses of the particle, material and decal records.
-    pub particles: u64,
-    pub materials: u64,
-    pub decals: u64,
-    /// Bindless slot of the scene's depth.
-    pub depth: u32,
-    pub reverse_z: bool,
-    pub view: View2d,
-}
-
-fn begin(dev: &Device, cmd: VkCommandBuffer, color: &VkRenderingAttachmentInfo, extent: VkExtent2D) {
-    let area = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent };
-    let rendering = VkRenderingInfo {
-        s_type: ST_RENDERING_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        render_area: area,
-        layer_count: 1,
-        view_mask: 0,
-        color_attachment_count: 1,
-        p_color_attachments: color,
-        p_depth_attachment: ptr::null(),
-        p_stencil_attachment: ptr::null(),
-    };
-    let viewport = VkViewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
-    // SAFETY: `cmd` is recording outside any rendering instance; `color` is an attachment of an
-    // image the graph transitioned to COLOR_ATTACHMENT_OPTIMAL for this pass; the structs live
-    // through the calls.
-    unsafe {
-        (dev.fns.cmd_begin_rendering)(cmd, &rendering);
-        (dev.fns.cmd_set_viewport)(cmd, 0, 1, &viewport);
-        (dev.fns.cmd_set_scissor)(cmd, 0, 1, &area);
-    }
-}
-
-fn push<T>(dev: &Device, cmd: VkCommandBuffer, layout: VkPipelineLayout, value: &T) {
-    // SAFETY: `cmd` is recording; the layout's push range covers both stages and 128 bytes, and
-    // every push struct here is at most that (asserted above).
-    unsafe { (dev.fns.cmd_push_constants)(cmd, layout, PUSH_STAGES, 0, size_of::<T>() as u32, value as *const T as *const c_void) };
-}
-
-/// Records the particle pass into `color` (`end` runs inside the rendering instance before it
-/// ends: the overlay, when it joins this pass).
-pub fn record_particles(dev: &Device, cmd: VkCommandBuffer, d: &EffectsDraw, color: &VkRenderingAttachmentInfo, extent: VkExtent2D, stats: &mut DrawStats, end: &mut dyn FnMut(VkCommandBuffer)) {
-    begin(dev, cmd, color, extent);
-    let count = d.plan.particles.len() as u32;
-    if count > 0 && d.particle != VK_NULL_HANDLE {
-        let v = &d.view;
-        let w = |a: [f32; 3]| [a[0], a[1], a[2], 0.0];
-        let pc = ParticlePush {
-            frame: d.frame,
-            particles: d.particles,
-            materials: d.materials,
-            depth: d.depth,
-            mode: d.reverse_z as u32 | (v.ortho as u32) << 1,
-            cam_pos: w(v.position),
-            cam_right: w(v.right),
-            cam_up: w(v.up),
-            cam_forward: w(v.forward),
-        };
-        // SAFETY: recording inside the rendering instance begun above; the pipeline matches its
-        // single colour attachment and the layout; the records hold `count` particles and every
-        // material index is in range (`check_effects`).
-        unsafe { (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.particle) };
-        push(dev, cmd, d.layout, &pc);
-        // SAFETY: as above.
-        unsafe { (dev.fns.cmd_draw)(cmd, 6, count, 0, 0) };
-        stats.particles = count;
-        stats.particle_draw_calls = 1;
-        stats.pipeline_binds += 1;
-    }
-    end(cmd);
-    // SAFETY: ends the rendering instance begun above.
-    unsafe { (dev.fns.cmd_end_rendering)(cmd) };
-}
-
-/// Records the decal pass into `color`.
-pub fn record_decals(dev: &Device, cmd: VkCommandBuffer, d: &EffectsDraw, color: &VkRenderingAttachmentInfo, extent: VkExtent2D, stats: &mut DrawStats, end: &mut dyn FnMut(VkCommandBuffer)) {
-    begin(dev, cmd, color, extent);
-    let pc = DecalPush { frame: d.frame, decals: d.decals, depth: d.depth, mode: d.reverse_z as u32, pad: [0; 2], cam_pos: [d.view.position[0], d.view.position[1], d.view.position[2], 0.0] };
-    let mut bound = VK_NULL_HANDLE;
-    for &(multiply, first, count) in &d.plan.decal_batches {
-        let pipeline = if multiply { d.decal_multiply } else { d.decal_lit };
-        if pipeline == VK_NULL_HANDLE {
-            continue;
-        }
-        if pipeline != bound {
-            // SAFETY: recording inside the rendering instance begun above; the pipeline matches it.
-            unsafe { (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline) };
-            push(dev, cmd, d.layout, &pc);
-            bound = pipeline;
-            stats.pipeline_binds += 1;
-        }
-        // SAFETY: the decal records `first .. first + count` are in the upload buffer.
-        unsafe { (dev.fns.cmd_draw)(cmd, 36, count, 0, first) };
-        stats.decal_draw_calls += 1;
-        stats.decals += count;
-    }
-    end(cmd);
-    // SAFETY: ends the rendering instance begun above.
-    unsafe { (dev.fns.cmd_end_rendering)(cmd) };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_plan::TextureMeta;
+    use std::collections::HashMap;
     use std::mem::offset_of;
 
     #[test]
@@ -559,7 +444,8 @@ mod tests {
             ],
         };
         let mut plan = EffectsPlan::default();
-        plan_effects(&fx, &Textures::default(), &mut LinearCache::default(), &mut plan);
+        let no_textures = HashMap::<u32, TextureMeta>::new();
+        plan_effects(&fx, &no_textures, &mut LinearCache::default(), &mut plan);
         assert_eq!(plan.particles[0].a, [1.0, 2.0, 3.0, 0.5]);
         assert_eq!(plan.particles[0].b[2], 3 << 16);
         assert_eq!(plan.particles[0].b[0], 0x3c00_4000, "r = 2, g = 1");
@@ -570,7 +456,7 @@ mod tests {
         let seg = Particle { stretch: [1.0, 0.0, 0.0], additive: 0.25, ..Default::default() };
         let parts = [seg, Particle { capsule: true, ..seg }, Particle { facing: [0.0, 2.0, 0.0], capsule: true, ..seg }];
         let fx = crate::Effects { particles: &parts, materials: &[ParticleMaterial::default()], decals: &[] };
-        plan_effects(&fx, &Textures::default(), &mut LinearCache::default(), &mut plan);
+        plan_effects(&fx, &no_textures, &mut LinearCache::default(), &mut plan);
         assert_eq!(plan.particles[0].c, [1.0, 0.0, 0.0, 0.25], "as before");
         assert_eq!(plan.particles[1].c, [1.0, 0.0, 0.0, 4.25]);
         assert_eq!(plan.particles[2].c, [0.0, 1.0, 0.0, 2.25], "flat wins: a flat quad is never a capsule");
@@ -578,11 +464,12 @@ mod tests {
 
     #[test]
     fn bad_effects_are_structured_errors() {
+        let no_textures = HashMap::<u32, TextureMeta>::new();
         let fx = crate::Effects { particles: &[Particle { material: 2, ..Default::default() }], materials: &[ParticleMaterial::default()], decals: &[] };
-        let e = check_effects(&fx, &Textures::default()).unwrap_err();
+        let e = check_effects(&fx, &no_textures).unwrap_err();
         assert_eq!(e.reason, Some(ErrorReason::MaterialOutside { particle: 0, material: 2, materials: 1 }));
         let m = [ParticleMaterial { texture: Some(TextureId(9)), ..Default::default() }];
         let fx = crate::Effects { particles: &[], materials: &m, decals: &[] };
-        assert_eq!(check_effects(&fx, &Textures::default()).unwrap_err().reason, Some(ErrorReason::UnknownId { kind: IdKind::Texture, id: 9 }));
+        assert_eq!(check_effects(&fx, &no_textures).unwrap_err().reason, Some(ErrorReason::UnknownId { kind: IdKind::Texture, id: 9 }));
     }
 }

@@ -47,8 +47,10 @@ fn adapter_vendor_name_mapping() {
 #[test]
 fn system_info_and_builtin_names() {
     let names = Gpu::builtin_shader_names();
-    assert_eq!(names.len(), 58);
+    assert_eq!(names.len(), 60);
     assert!(names.contains(&"mesh.frag"));
+    assert!(names.contains(&"hair.frag"));
+    assert!(names.contains(&"hair_tex.frag"));
     assert!(names.contains(&"fxaa.frag"));
 
     let Some(gpu) = gpu_or_skip("system_info_and_builtin_names", AdapterPreference::HighPerformance) else {

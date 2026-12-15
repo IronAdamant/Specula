@@ -1,0 +1,3 @@
+// Entry point: anisotropic hair/fur material, untextured (see hair_frag.spesh).
+feature GI_FIELDS;
+use hair_frag::*;

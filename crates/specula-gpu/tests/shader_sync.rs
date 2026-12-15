@@ -1,4 +1,4 @@
-//! Workspace sync guard: verifies all 58 `.vert.spesh` / `.frag.spesh` stages compile cleanly
+//! Workspace sync guard: verifies all 60 `.vert.spesh` / `.frag.spesh` stages compile cleanly
 //! to SPIR-V 1.6 and MSL 3.x, pass Intel RaptorLake structural guards, and match the committed
 //! `.spv` binaries bit-for-bit.
 
@@ -7,7 +7,7 @@ use specula_shader::{check_raptorlake_guards, compile_source, CompileOptions};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-const EXPECTED_STAGE_COUNT: usize = 58;
+const EXPECTED_STAGE_COUNT: usize = 60;
 
 fn discover_entry_stages(shaders_dir: &Path) -> Vec<(String, PathBuf)> {
     let mut names = Vec::new();
@@ -31,7 +31,7 @@ fn discover_entry_stages(shaders_dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 #[test]
-fn all_58_spesh_stages_compile_validate_and_emit_msl() {
+fn all_60_spesh_stages_compile_validate_and_emit_msl() {
     let shaders_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
     let stages = discover_entry_stages(&shaders_dir);
     assert_eq!(

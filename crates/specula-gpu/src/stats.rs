@@ -231,16 +231,79 @@ impl MemoryKind {
     }
 }
 
-/// One Vulkan memory heap.
+/// Size of an ordinary image-heap block (64 MiB).
+pub const IMAGE_BLOCK_BYTES: u64 = 64 << 20;
+
+/// Staging bytes each streaming upload slot keeps mapped (8 MiB).
+pub const UPLOAD_ARENA_BYTES: u64 = 8 << 20;
+
+/// What the image heap holds and did (perf_memory `image_heap`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageHeapStats {
+    /// Blocks now, the bytes they hold, the bytes images use in them, and those images.
+    pub blocks: u32,
+    pub block_bytes: u64,
+    pub used_bytes: u64,
+    pub images: u32,
+    /// Blocks allocated ahead on the worker thread (and adopted), and growths that failed.
+    pub grown_ahead: u64,
+    pub grow_failures: u64,
+    /// Blocks allocated on the caller's thread: an image had to be placed now and no block or
+    /// growth in flight held it.
+    pub sync_blocks: u64,
+    /// Placements that waited for a growth already in flight (the caller's thread blocked).
+    pub growth_waits: u64,
+    /// Deferred placements ("not yet": a growth started for them).
+    pub deferred: u64,
+    /// Images that required their own allocation (made on the caller's thread).
+    pub dedicated: u64,
+    /// Empty blocks freed on the worker.
+    pub freed_ahead: u64,
+    /// Buffers whose memory was allocated ahead on the worker (offscreen readbacks, sight's ID
+    /// buffers: `Device::create_buffer_ahead`).
+    pub buffers_ahead: u64,
+    /// A growth is in flight now.
+    pub growing: bool,
+}
+
+/// What the queued streaming upload path did, for statistics (perf_frame `streaming.gpu`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadStats {
+    /// Batches submitted so far (empty retire-only batches included).
+    pub batches: u64,
+    /// Meshes and textures queued so far.
+    pub items: u64,
+    /// Bytes copied through staging so far.
+    pub bytes: u64,
+    /// Batches recorded or in flight now.
+    pub in_flight: u32,
+    /// Times queuing had to wait for a slot (every slot in flight).
+    pub slot_waits: u64,
+    /// Retired resources not yet freed (a frame or batch in flight may still read them).
+    pub retired_pending: u32,
+    /// Resources freed after retirement so far.
+    pub freed: u64,
+    /// Items that did not fit a slot's arena and got their own staging buffer.
+    pub dedicated_staging: u64,
+    /// Mesh blocks allocated ahead on the worker thread, and such allocations that failed.
+    pub mesh_blocks_grown: u64,
+    pub mesh_block_grow_failures: u64,
+    /// Device-local mesh blocks, the bytes they hold and the bytes meshes use in them.
+    pub mesh_blocks: u32,
+    pub mesh_block_bytes: u64,
+    pub mesh_block_used: u64,
+}
+
+/// One memory heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeapStats {
     pub index: u32,
     pub size: u64,
     pub device_local: bool,
-    /// How much this process may use before the driver starts paging (`VK_EXT_memory_budget`;
-    /// `None` when the device lacks the extension).
+    /// How much this process may use before the driver starts paging (`None` when the backend
+    /// does not report a live budget).
     pub budget: Option<u64>,
-    /// How much this process uses now (`VK_EXT_memory_budget`).
+    /// How much this process uses now.
     pub usage: Option<u64>,
 }
 
@@ -251,11 +314,11 @@ pub struct MemoryStats {
     pub by_kind: Vec<(MemoryKind, u64)>,
     /// Sum of `by_kind`.
     pub total_bytes: u64,
-    /// Live `vkAllocateMemory` allocations (the image heap's blocks included).
+    /// Live memory allocations (the image heap's blocks included).
     pub allocations: u32,
     pub heaps: Vec<HeapStats>,
     /// The image heap: its blocks, and the allocations it made ahead or had to make at once.
-    pub image_heap: crate::ImageHeapStats,
+    pub image_heap: ImageHeapStats,
 }
 
 impl MemoryStats {

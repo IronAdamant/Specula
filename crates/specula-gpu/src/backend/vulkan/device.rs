@@ -1,9 +1,9 @@
 //! Logical device, queue, memory allocation and simple resource helpers.
 
-use crate::instance::Instance;
-use crate::vk::*;
+use super::heap::{HeapRange, ImageHeap};
+use super::instance::Instance;
+use super::vk::*;
 use crate::{GpuError, HeapStats, MemoryKind, MemoryStats};
-use crate::heap::{HeapRange, ImageHeap};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;

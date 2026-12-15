@@ -7,17 +7,10 @@
 //! moving camera slides the texel grid by whole texels only (no shimmer).
 
 use crate::batch::{draw_sphere, Bounds, Plan};
-use crate::device::Device;
-use crate::graph::{ImageDesc, Res};
-use crate::render::{FrameGraph, FrameUpload, Mesh, PushConstants, PUSH_STAGES};
-use crate::vk::*;
-use crate::{DrawStats, FrameDesc, Material, MemoryKind, MeshId, ShadowSettings, MAX_SHADOW_CASCADES};
-use std::collections::HashMap;
-use std::ffi::c_void;
-use std::mem::size_of;
-use std::ptr;
+use crate::format::{Extent2D, ImageDesc, ImageUsageFlags, PixelFormat};
+use crate::{FrameDesc, Material, MemoryKind, MeshId, ShadowSettings, MAX_SHADOW_CASCADES};
 
-pub const SHADOW_FORMAT: VkFormat = VK_FORMAT_D16_UNORM;
+pub const SHADOW_FORMAT: PixelFormat = PixelFormat::D16Unorm;
 const CASCADES: usize = MAX_SHADOW_CASCADES as usize;
 /// Casters this far (m) towards the light from a cascade's box are still included; beyond, they
 /// are clipped (this bounds the depth range, so the 16-bit depth keeps its precision).
@@ -290,7 +283,7 @@ pub struct ShadowBatch {
     /// Its draws are terrain patches (the terrain caster pipeline, see `terrain.rs`).
     pub terrain: bool,
     /// Its draws sway and are neither masked nor skinned, and the wind has a `shadow_end`: they
-    /// thin out near it ([`PipelineKey::ShadowSway`](crate::render::PipelineKey)).
+    /// thin out near it (`PipelineKey::ShadowSway`).
     pub sway: bool,
     pub first: u32,
     pub count: u32,
@@ -326,10 +319,17 @@ pub struct ShadowPlan {
     keys: Vec<(u32, bool, bool, bool, bool, u32, usize)>,
 }
 
-/// A shadow caster cut by its base colour's alpha (an alpha-masked textured `Lit` draw).
+/// A shadow caster cut by its base colour's alpha (an alpha-masked textured `Lit` or `Hair` draw).
 pub fn masked(d: &crate::DrawItem) -> bool {
     let t = &d.surface.textures;
-    d.material == Material::Lit && t.alpha_cutoff > 0.0 && t.base_color.is_some()
+    match d.material {
+        Material::Lit => t.alpha_cutoff > 0.0 && t.base_color.is_some(),
+        Material::Hair => {
+            t.base_color.is_some()
+                && crate::hair::effective_alpha_cutoff(&crate::hair::style_of(&d.surface.ext), t) > 0.0
+        }
+        _ => false,
+    }
 }
 
 /// Plan the shadow pass for `frame` after its camera `plan`: fit the cascades to what the camera
@@ -378,7 +378,7 @@ pub fn plan_shadows(frame: &FrameDesc, plan: &Plan, bounds: impl Fn(MeshId) -> O
     let sway_end = (sway_end.is_finite() && sway_end > 0.0).then_some(sway_end);
     out.spheres.clear();
     out.spheres.extend(frame.draws.iter().map(|d| {
-        if !matches!(d.material, Material::Lit | Material::Terrain) {
+        if !matches!(d.material, Material::Lit | Material::Terrain | Material::Hair) {
             return None;
         }
         let (c, r) = match bounds(d.mesh) {
@@ -457,12 +457,12 @@ pub fn shadow_desc(s: &ShadowSettings) -> ImageDesc {
     let resolution = clamp_resolution(s.resolution);
     ImageDesc {
         format: SHADOW_FORMAT,
-        width: resolution,
-        height: resolution,
+        extent: Extent2D::new(resolution, resolution),
         layers: s.cascades.clamp(1, MAX_SHADOW_CASCADES),
         array_view: true,
         bindless: false,
         memory: MemoryKind::ShadowMaps,
+        usage: ImageUsageFlags::EMPTY,
     }
 }
 
@@ -470,141 +470,6 @@ pub fn shadow_desc(s: &ShadowSettings) -> ImageDesc {
 pub fn depth_bias(bias: f32) -> (f32, f32) {
     let b = bias.clamp(0.0, 16.0);
     (1.25 * b, 1.75 * b)
-}
-
-/// Cutout sprites that cast shadows: `count` records at `push.items` (see `sprite.rs`).
-#[derive(Clone, Copy)]
-pub struct SpriteCasters {
-    pub pipeline: VkPipeline,
-    /// The shared quad's index buffer and offset (see `sprite::QUAD_MESH`).
-    pub quad: (VkBuffer, VkDeviceSize),
-    pub push: crate::sprite::SpritePush,
-    pub count: u32,
-}
-
-/// Record the shadow pass `p` of `g` into `map`: every cascade's layer cleared and drawn
-/// depth-only (the graph owns the barriers around it), meshes then shadow-casting sprites.
-/// Updates `stats`' shadow counters.
-#[allow(clippy::too_many_arguments)]
-pub fn record_shadow_pass(
-    dev: &Device,
-    cmd: VkCommandBuffer,
-    pipeline: [VkPipeline; 5],
-    layout: VkPipelineLayout,
-    meshes: &HashMap<u32, Mesh>,
-    g: &FrameGraph,
-    p: usize,
-    map: Res,
-    plan: &ShadowPlan,
-    first_record: u32,
-    upload: &FrameUpload,
-    bones: u64,
-    bias: f32,
-    sprites: Option<SpriteCasters>,
-    terrain: (VkPipeline, u64),
-    stats: &mut DrawStats,
-) {
-    let img = g.image(map);
-    let size = img.width;
-    let area = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: size, height: size } };
-    let viewport = VkViewport { x: 0.0, y: 0.0, width: size as f32, height: size as f32, min_depth: 0.0, max_depth: 1.0 };
-    let (constant, slope) = depth_bias(bias);
-    let count = plan.data.count.min(img.layers);
-    stats.shadow_cascades = count;
-    for k in 0..count {
-        let depth = g.depth_attachment(p, map, 1.0, Some(k));
-        let rendering = VkRenderingInfo {
-            s_type: ST_RENDERING_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            render_area: area,
-            layer_count: 1,
-            view_mask: 0,
-            color_attachment_count: 0,
-            p_color_attachments: ptr::null(),
-            p_depth_attachment: &depth,
-            p_stencil_attachment: ptr::null(),
-        };
-        // SAFETY: `cmd` is recording; the pipelines are depth-only for SHADOW_FORMAT and share
-        // one layout (push constants stay valid across them); every mesh in a batch is live
-        // (`check_frame`); records `first_record + first ..` exist in `upload`, and every skinned
-        // draw's palette lies in its bone matrices (`check_frame`).
-        unsafe {
-            (dev.fns.cmd_begin_rendering)(cmd, &rendering);
-            (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline[0]);
-            let mut bound_pipeline = pipeline[0];
-            (dev.fns.cmd_set_viewport)(cmd, 0, 1, &viewport);
-            (dev.fns.cmd_set_scissor)(cmd, 0, 1, &area);
-            (dev.fns.cmd_set_depth_bias)(cmd, constant, 0.0, slope);
-            let pc = PushConstants { frame: upload.frame_address(), draws: upload.records_address(), material: 0, pass: k, bones };
-            (dev.fns.cmd_push_constants)(
-                cmd,
-                layout,
-                PUSH_STAGES,
-                0,
-                size_of::<PushConstants>() as u32,
-                &pc as *const PushConstants as *const c_void,
-            );
-            let mut bound = None;
-            // Terrain casters read their terrain's material record through the bones address.
-            let mut pushed_terrain = false;
-            for b in plan.batches.iter().filter(|b| b.cascade == k) {
-                let Some(mesh) = meshes.get(&b.mesh.0) else { continue };
-                let skinned = b.skinned && mesh.skin_offset.is_some();
-                let masked = b.masked && mesh.surface_offset.is_some();
-                let mut want = if b.terrain {
-                    terrain.0
-                } else if b.sway && !skinned && !masked && pipeline[4] != VK_NULL_HANDLE {
-                    pipeline[4]
-                } else {
-                    pipeline[skinned as usize | (masked as usize) << 1]
-                };
-                if want == VK_NULL_HANDLE && !b.terrain {
-                    want = pipeline[skinned as usize]; // masking not built yet: cast solid
-                }
-                if want == VK_NULL_HANDLE {
-                    continue; // skinning (terrain) not built yet: the draw is skipped in the scene too
-                }
-                if want != bound_pipeline {
-                    (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
-                    bound_pipeline = want;
-                }
-                if b.terrain != pushed_terrain {
-                    let pc = PushConstants { bones: if b.terrain { terrain.1 } else { bones }, ..pc };
-                    (dev.fns.cmd_push_constants)(cmd, layout, PUSH_STAGES, 0, size_of::<PushConstants>() as u32, &pc as *const PushConstants as *const c_void);
-                    pushed_terrain = b.terrain;
-                }
-                if bound != Some(b.mesh) {
-                    mesh.bind(dev, cmd);
-                    bound = Some(b.mesh);
-                }
-                (dev.fns.cmd_draw_indexed)(cmd, mesh.index_count, b.count, 0, 0, first_record + b.first);
-                stats.shadow_draw_calls += 1;
-                stats.shadow_instances += b.count;
-                stats.shadow_triangles += (mesh.index_count / 3) as u64 * b.count as u64;
-            }
-            if let Some(s) = sprites.filter(|s| s.count > 0) {
-                // Every caster into every cascade: cards are cheap, and their shadows may reach
-                // into view from anywhere.
-                (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipeline);
-                let push = crate::sprite::SpritePush { pass: k, ..s.push };
-                (dev.fns.cmd_push_constants)(
-                    cmd,
-                    layout,
-                    PUSH_STAGES,
-                    0,
-                    size_of::<crate::sprite::SpritePush>() as u32,
-                    &push as *const crate::sprite::SpritePush as *const c_void,
-                );
-                (dev.fns.cmd_bind_index_buffer)(cmd, s.quad.0, s.quad.1, VK_INDEX_TYPE_UINT32);
-                (dev.fns.cmd_draw_indexed)(cmd, 6, s.count, 0, 0, 0);
-                stats.shadow_draw_calls += 1;
-                stats.shadow_instances += s.count;
-                stats.shadow_triangles += 2 * s.count as u64;
-            }
-            (dev.fns.cmd_end_rendering)(cmd);
-        }
-    }
 }
 
 #[cfg(test)]

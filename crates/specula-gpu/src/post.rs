@@ -13,18 +13,15 @@
 //! constants ([`TonemapPush`]; each neutral step is skipped, so neutral grading changes nothing,
 //! bit for bit).
 
-use crate::device::Device;
-use crate::render::{FrameGraph, FramePass, FramePipelines, FrameRes, PUSH_BYTES, PUSH_STAGES};
-use crate::vk::*;
+use crate::format::Extent2D;
+use crate::frame_plan::TextureLookup;
 use crate::{Environment, GradingSettings};
-use std::ffi::c_void;
 use std::mem::size_of;
-use std::ptr;
 
 /// Most bloom levels.
 pub const MAX_BLOOM_LEVELS: u32 = 8;
 /// `PostPush::src2` when there is no second input.
-const NO_TEXTURE: u32 = u32::MAX;
+pub(crate) const NO_TEXTURE: u32 = u32::MAX;
 
 /// Push constants of the post passes; must match `Push` in `shaders/post.glsl`.
 #[repr(C)]
@@ -93,7 +90,7 @@ impl PostMode {
     }
 
     /// The mode as it applies to a target of `extent` (bloom needs at least one level to fit).
-    pub fn fit(self, extent: VkExtent2D) -> PostMode {
+    pub fn fit(self, extent: Extent2D) -> PostMode {
         PostMode { bloom_levels: bloom_level_count(extent, self.bloom_levels), ..self }
     }
 
@@ -121,7 +118,7 @@ pub const BLOOM_UP_PASSES: [&str; MAX_BLOOM_LEVELS as usize - 1] =
     ["bloom_up_0", "bloom_up_1", "bloom_up_2", "bloom_up_3", "bloom_up_4", "bloom_up_5", "bloom_up_6"];
 
 /// Levels that fit `extent` (each at least 1×1), up to `wanted`.
-pub fn bloom_level_count(extent: VkExtent2D, wanted: u32) -> u32 {
+pub fn bloom_level_count(extent: Extent2D, wanted: u32) -> u32 {
     let mut n = 0;
     while n < wanted && (extent.width.min(extent.height) >> (n + 1)) >= 1 {
         n += 1;
@@ -130,8 +127,8 @@ pub fn bloom_level_count(extent: VkExtent2D, wanted: u32) -> u32 {
 }
 
 /// Size of bloom level `i` of a target of `extent`.
-pub fn bloom_level_size(extent: VkExtent2D, i: u32) -> VkExtent2D {
-    VkExtent2D { width: (extent.width >> (i + 1)).max(1), height: (extent.height >> (i + 1)).max(1) }
+pub fn bloom_level_size(extent: Extent2D, i: u32) -> Extent2D {
+    Extent2D { width: (extent.width >> (i + 1)).max(1), height: (extent.height >> (i + 1)).max(1) }
 }
 
 /// The clear value of an HDR scene target such that, after the tonemap pass, the background shows
@@ -148,150 +145,6 @@ pub fn hdr_clear(clear_linear: [f32; 4], tonemap: bool) -> [f32; 4] {
         ((-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)) as f32
     };
     [inv(clear_linear[0]), inv(clear_linear[1]), inv(clear_linear[2]), clear_linear[3]]
-}
-
-/// One full-screen pass into `color` (from the graph: view, layout, load/store ops): begin
-/// rendering, draw the triangle, run `extra` (e.g. the overlay) in the same rendering instance, end.
-#[allow(clippy::too_many_arguments)]
-pub fn fullscreen<P>(
-    dev: &Device,
-    cmd: VkCommandBuffer,
-    pipeline: VkPipeline,
-    layout: VkPipelineLayout,
-    color: &VkRenderingAttachmentInfo,
-    extent: VkExtent2D,
-    push: &P,
-    extra: &mut dyn FnMut(VkCommandBuffer),
-) {
-    const { assert!(size_of::<P>() <= PUSH_BYTES as usize, "push constants beyond the guaranteed 128 bytes") };
-    let area = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent };
-    let rendering = VkRenderingInfo {
-        s_type: ST_RENDERING_INFO,
-        p_next: ptr::null(),
-        flags: 0,
-        render_area: area,
-        layer_count: 1,
-        view_mask: 0,
-        color_attachment_count: 1,
-        p_color_attachments: color,
-        p_depth_attachment: ptr::null(),
-        p_stencil_attachment: ptr::null(),
-    };
-    let viewport = VkViewport { x: 0.0, y: 0.0, width: extent.width as f32, height: extent.height as f32, min_depth: 0.0, max_depth: 1.0 };
-    // SAFETY: `cmd` is recording outside a rendering instance; the pipeline renders one colour
-    // attachment of `color`'s format with no depth; the global set is bound with `layout`; the
-    // push range covers `P` (at most 128 bytes: `PostPush` or `TonemapPush`).
-    unsafe {
-        (dev.fns.cmd_begin_rendering)(cmd, &rendering);
-        (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        (dev.fns.cmd_set_viewport)(cmd, 0, 1, &viewport);
-        (dev.fns.cmd_set_scissor)(cmd, 0, 1, &area);
-        (dev.fns.cmd_push_constants)(cmd, layout, PUSH_STAGES, 0, size_of::<P>() as u32, push as *const P as *const c_void);
-        (dev.fns.cmd_draw)(cmd, 3, 1, 0, 0);
-    }
-    extra(cmd);
-    // SAFETY: ends the rendering instance begun above.
-    unsafe { (dev.fns.cmd_end_rendering)(cmd) };
-}
-
-/// Record post pass `p` of `g` (a bloom level, the tonemap or FXAA). The graph recorded its
-/// barriers already. `extra` runs inside the pass's rendering instance (the inline overlay).
-#[allow(clippy::too_many_arguments)]
-pub fn record_post_pass(
-    dev: &Device,
-    cmd: VkCommandBuffer,
-    g: &FrameGraph,
-    p: usize,
-    res: &FrameRes,
-    pipelines: &FramePipelines,
-    env: &Environment,
-    textures: &crate::overlay::Textures,
-    frame_address: u64,
-    extra: &mut dyn FnMut(VkCommandBuffer),
-) {
-    let layout = pipelines.layout;
-    let push = |src: u32, src2: u32, size: VkExtent2D, mode: u32, params: [f32; 4]| PostPush {
-        frame: frame_address,
-        src,
-        src2,
-        texel: [1.0 / size.width as f32, 1.0 / size.height as f32],
-        mode,
-        pad: 0,
-        params,
-    };
-    let extent = res.extent;
-    let n = res.bloom_levels as usize;
-    let slot = |r| g.image(r).slot;
-    let b = &env.bloom;
-    let none = &mut |_: VkCommandBuffer| {};
-    match g.tag(p) {
-        FramePass::BloomDown(i) => {
-            let i = i as usize;
-            let (threshold, knee) = (b.threshold.max(0.0), b.knee.max(0.0));
-            let (src, size, first) =
-                if i == 0 { (slot(res.hdr), extent, 1) } else { (slot(res.levels[i - 1]), bloom_level_size(extent, i as u32 - 1), 0) };
-            let pc = push(src, NO_TEXTURE, size, first, [threshold, knee, 0.0, 0.0]);
-            let out = g.color_attachment(p, res.levels[i], [0.0; 4]);
-            fullscreen(dev, cmd, pipelines.bloom_down, layout, &out, bloom_level_size(extent, i as u32), &pc, none);
-        }
-        FramePass::BloomUp(i) => {
-            // blur[i - 1] = tent(blur[i], or the smallest level) + level i - 1.
-            let i = i as usize;
-            let smaller = if i == n - 1 { res.levels[i] } else { res.blurs[i] };
-            let pc = push(slot(smaller), slot(res.levels[i - 1]), bloom_level_size(extent, i as u32), 0, [1.0, 0.0, 0.0, 0.0]);
-            let out = g.color_attachment(p, res.blurs[i - 1], [0.0; 4]);
-            fullscreen(dev, cmd, pipelines.bloom_up, layout, &out, bloom_level_size(extent, i as u32 - 1), &pc, none);
-        }
-        FramePass::Tonemap => {
-            let (src2, bloom_intensity) = if n > 0 {
-                let blur = if n > 1 { res.blurs[0] } else { res.levels[0] };
-                (slot(blur), b.intensity.max(0.0) / n as f32)
-            } else {
-                (NO_TEXTURE, 0.0) // grading or SSAO without bloom
-            };
-            let mode = PostMode { bloom_levels: res.bloom_levels, fxaa: res.fxaa, grading: env.grading.active(), ssao: res.ssao.is_some() };
-            let (steps, lut) = grading_steps(env, textures, mode);
-            let pc = TonemapPush {
-                frame: frame_address,
-                src: slot(res.hdr),
-                src2,
-                texel: [1.0 / extent.width as f32, 1.0 / extent.height as f32],
-                steps,
-                lut,
-                ao: if res.ssao.is_some() { slot(res.ao) } else { NO_TEXTURE },
-                bloom_intensity,
-                pad: [0; 2],
-                grade: {
-                    // The vignette's 1 / centre-to-corner distance (in heights), once per frame.
-                    let mut g = grading_data(&env.grading);
-                    let aspect = extent.width as f32 / extent.height.max(1) as f32;
-                    g[4][3] = 2.0 / (aspect * aspect + 1.0).sqrt();
-                    g
-                },
-            };
-            let target = if res.fxaa {
-                res.ldr
-            } else if res.custom_post {
-                res.post_in
-            } else {
-                res.out
-            };
-            let out = g.color_attachment(p, target, [0.0; 4]);
-            fullscreen(dev, cmd, pipelines.composite, layout, &out, extent, &pc, extra);
-        }
-        FramePass::Fxaa => {
-            let pc = push(slot(res.ldr), NO_TEXTURE, extent, 0, [0.0; 4]);
-            let target = if res.custom_post { res.post_in } else { res.out };
-            let out = g.color_attachment(p, target, [0.0; 4]);
-            fullscreen(dev, cmd, pipelines.fxaa, layout, &out, extent, &pc, extra);
-        }
-        FramePass::CustomPost => {
-            let pc = push(slot(res.post_in), NO_TEXTURE, extent, 0, [0.0; 4]);
-            let out = g.color_attachment(p, res.out, [0.0; 4]);
-            fullscreen(dev, cmd, pipelines.custom_post, layout, &out, extent, &pc, extra);
-        }
-        other => debug_assert!(false, "not a post pass: {other:?}"),
-    }
 }
 
 /// Grading step bits (`TonemapPush::steps`, `GRADE_*` in `shaders/composite.frag`; the others
@@ -339,16 +192,16 @@ pub fn grading_data(g: &GradingSettings) -> [[f32; 4]; 5] {
 
 /// The grading steps a frame runs (none unless it grades) with the LUT's size in bits 16..24,
 /// and the LUT's slot.
-pub fn grading_steps(env: &Environment, textures: &crate::overlay::Textures, mode: PostMode) -> (u32, u32) {
+pub fn grading_steps(env: &Environment, textures: &impl TextureLookup, mode: PostMode) -> (u32, u32) {
     let mut lut = crate::graph::NO_SLOT;
     if !mode.grading {
         return (0, lut);
     }
     let mut steps = env.grading.steps();
-    match env.grading.lut.and_then(|id| textures.map.get(&id.0)) {
+    match env.grading.lut.and_then(|id| textures.texture_meta(id)) {
         Some(t) if steps & GRADE_LUT != 0 => {
             lut = t.slot;
-            steps |= t.height << 16;
+            steps |= t.extent.height << 16;
             if t.format == crate::TextureFormat::Rgba8Srgb {
                 steps |= GRADE_LUT_SRGB;
             }
@@ -359,22 +212,22 @@ pub fn grading_steps(env: &Environment, textures: &crate::overlay::Textures, mod
 }
 
 /// Check the grading LUT, if one is set: a live `N² × N` RGBA8 texture.
-pub fn check_lut(env: &Environment, textures: &crate::overlay::Textures) -> Result<(), crate::GpuError> {
+pub fn check_lut(env: &Environment, textures: &impl TextureLookup) -> Result<(), crate::GpuError> {
     let g = &env.grading;
     let Some(id) = g.lut.filter(|_| g.enabled) else { return Ok(()) };
-    let Some(t) = textures.map.get(&id.0) else {
+    let Some(t) = textures.texture_meta(id) else {
         return Err(crate::GpuError::unknown(crate::IdKind::Texture, id.0, " (grading LUT)"));
     };
-    let n = t.height;
+    let n = t.extent.height;
     let rgba = matches!(t.format, crate::TextureFormat::Rgba8Unorm | crate::TextureFormat::Rgba8Srgb);
-    if !rgba || !(2..=crate::MAX_LUT_SIZE).contains(&n) || t.width != n * n {
+    if !rgba || !(2..=crate::MAX_LUT_SIZE).contains(&n) || t.extent.width != n * n {
         return Err(crate::GpuError::rejected(
-            crate::ErrorReason::BadLut { width: t.width, height: t.height },
+            crate::ErrorReason::BadLut { width: t.extent.width, height: t.extent.height },
             format!(
                 "grading LUT texture {} is {}x{} {:?}; a 3D LUT is an RGBA8 strip N*N x N with N 2..={}",
                 id.0,
-                t.width,
-                t.height,
+                t.extent.width,
+                t.extent.height,
                 t.format,
                 crate::MAX_LUT_SIZE
             ),
@@ -402,9 +255,9 @@ mod tests {
 
     #[test]
     fn bloom_levels_fit_the_target() {
-        assert_eq!(bloom_level_count(VkExtent2D { width: 1600, height: 900 }, 5), 5);
-        assert_eq!(bloom_level_count(VkExtent2D { width: 8, height: 4 }, 5), 2);
-        assert_eq!(bloom_level_count(VkExtent2D { width: 1, height: 1 }, 5), 0);
+        assert_eq!(bloom_level_count(Extent2D { width: 1600, height: 900 }, 5), 5);
+        assert_eq!(bloom_level_count(Extent2D { width: 8, height: 4 }, 5), 2);
+        assert_eq!(bloom_level_count(Extent2D { width: 1, height: 1 }, 5), 0);
     }
 
     #[test]

@@ -452,7 +452,7 @@ fn compiled_elsewhere(path: &str, toks: &[(Tok, usize)], scanned: bool, nervus: 
             // Exactly `#[$meta]` or `#[$meta:meta]`.
             let e = open + 3;
             let meta_only = e == end || (is_punct(toks.get(e), ':') && is_ident(toks.get(e + 1), "meta") && e + 2 == end);
-            let allowed = path == "crates/specula-gpu/src/vk.rs" && is_punct(toks.get(open + 1), '$') && is_ident(toks.get(open + 2), "meta") && meta_only;
+            let allowed = path == "crates/specula-gpu/src/backend/vulkan/vk.rs" && is_punct(toks.get(open + 1), '$') && is_ident(toks.get(open + 2), "meta") && meta_only;
             if !allowed {
                 out.push(format!("{path}:{line}: an attribute built from a macro fragment (`#[$x`: it may be #[path], which the scan cannot see)"));
             }

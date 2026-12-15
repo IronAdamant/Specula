@@ -1,47 +1,10 @@
-//! Textures (uploaded images in the bindless array) and overlay quads (HUD, text, panels) drawn
-//! over the finished frame.
+//! Overlay quads (HUD, text, panels) drawn over the finished frame, and texture pixel validation.
 
-use crate::device::{Device, Image};
-use crate::render::{FrameUpload, LinearCache, PushConstants, PUSH_STAGES};
-use crate::timing::PassTimer;
-use crate::vk::*;
+use crate::frame_plan::{LinearCache, TextureLookup};
 use crate::{
-    ErrorReason, GpuError, IdKind, Limit, OverlayKind, OverlayQuad, TextureFormat, TextureId, MAX_OVERLAY_FEATHER, MAX_OVERLAY_QUADS,
-    PASS_OVERLAY,
+    ErrorReason, GpuError, IdKind, Limit, OverlayKind, OverlayQuad, TextureFormat, MAX_OVERLAY_FEATHER, MAX_OVERLAY_QUADS,
 };
-use std::collections::HashMap;
-use std::ffi::c_void;
 use std::mem::size_of;
-
-pub fn vk_format(f: TextureFormat) -> VkFormat {
-    match f {
-        TextureFormat::R8 => VK_FORMAT_R8_UNORM,
-        TextureFormat::Rgba8Srgb => VK_FORMAT_R8G8B8A8_SRGB,
-        TextureFormat::Rgba8Unorm => VK_FORMAT_R8G8B8A8_UNORM,
-    }
-}
-
-pub struct Texture {
-    pub image: Image,
-    pub slot: u32,
-    pub format: TextureFormat,
-    pub width: u32,
-    pub height: u32,
-    /// Mip levels (1 for overlay textures).
-    pub levels: u32,
-}
-
-/// Live textures by id.
-#[derive(Default)]
-pub struct Textures {
-    pub map: HashMap<u32, Texture>,
-}
-
-impl Textures {
-    pub fn slot(&self, id: TextureId) -> Option<u32> {
-        self.map.get(&id.0).map(|t| t.slot)
-    }
-}
 
 /// Check pixel data for a `width × height` region of `format`.
 pub fn check_pixels(what: &str, width: u32, height: u32, format: TextureFormat, pixels: &[u8]) -> Result<(), GpuError> {
@@ -94,7 +57,7 @@ pub const KIND_TRIANGLE: u32 = 2;
 const NO_CLIP: [f32; 4] = [-1.0e9, -1.0e9, 1.0e9, 1.0e9];
 
 /// Fail early: too many quads, or a quad names a texture that does not exist.
-pub fn check_overlay(overlay: &[OverlayQuad], textures: &Textures) -> Result<(), GpuError> {
+pub fn check_overlay(overlay: &[OverlayQuad], textures: &impl TextureLookup) -> Result<(), GpuError> {
     if overlay.len() > MAX_OVERLAY_QUADS {
         return Err(GpuError::limit(Limit::OverlayQuads, overlay.len() as u64, MAX_OVERLAY_QUADS as u64));
     }
@@ -105,7 +68,7 @@ pub fn check_overlay(overlay: &[OverlayQuad], textures: &Textures) -> Result<(),
 }
 
 /// The shader-side records of `overlay` (colours to linear, textures to slots) into `out`.
-pub fn build_overlay(overlay: &[OverlayQuad], textures: &Textures, cache: &mut LinearCache, out: &mut Vec<OverlayRecord>) {
+pub fn build_overlay(overlay: &[OverlayQuad], textures: &impl TextureLookup, cache: &mut LinearCache, out: &mut Vec<OverlayRecord>) {
     out.clear();
     out.extend(overlay.iter().map(|q| {
         let finite = |v: [f32; 4]| v.map(|x| if x.is_finite() { x } else { 0.0 });
@@ -160,54 +123,12 @@ pub fn overlay_units(quads: usize, record_size: usize) -> usize {
     (quads * OVERLAY_RECORD_SIZE).div_ceil(record_size)
 }
 
-/// What the last pass needs to draw the overlay inside its rendering instance.
-#[derive(Clone, Copy)]
-pub struct OverlayDraw {
-    pub pipeline: VkPipeline,
-    pub layout: VkPipelineLayout,
-    pub frame: u64,
-    pub quads: u64,
-    pub count: u32,
-}
-
-/// Draw the overlay (inside a rendering instance whose viewport covers the target), timed as its
-/// own pass.
-pub fn record_overlay(dev: &Device, cmd: VkCommandBuffer, draw: &OverlayDraw, timer: Option<&mut PassTimer>) {
-    if draw.count == 0 || draw.pipeline == VK_NULL_HANDLE {
-        return;
-    }
-    let mut timer = timer;
-    let pass = timer.as_mut().and_then(|t| t.begin_pass(dev, cmd, PASS_OVERLAY));
-    let pc = PushConstants { frame: draw.frame, draws: draw.quads, material: 0, pass: 0, bones: 0 };
-    // SAFETY: `cmd` is recording inside a rendering instance compatible with the pipeline; the
-    // global set is bound with `layout`; `quads` holds `count` records in the frame's upload buffer.
-    unsafe {
-        (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipeline);
-        (dev.fns.cmd_push_constants)(
-            cmd,
-            draw.layout,
-            PUSH_STAGES,
-            0,
-            size_of::<PushConstants>() as u32,
-            &pc as *const PushConstants as *const c_void,
-        );
-        (dev.fns.cmd_draw)(cmd, 6, draw.count, 0, 0);
-    }
-    if let Some(t) = timer {
-        t.end_pass(dev, cmd, pass);
-    }
-}
-
-impl FrameUpload {
-    /// Device address of the overlay records that follow `records` draw records.
-    pub fn overlay_address(&self, records: usize) -> u64 {
-        self.records_address() + (records * size_of::<crate::render::DrawRecord>()) as u64
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame_plan::TextureMeta;
+    use crate::TextureId;
+    use std::collections::HashMap;
     use std::mem::offset_of;
 
     #[test]
@@ -223,7 +144,7 @@ mod tests {
 
     #[test]
     fn records_convert_colours_and_slots() {
-        let textures = Textures::default();
+        let textures = HashMap::<u32, TextureMeta>::new();
         let quads = [OverlayQuad { radius: -3.0, color: [1.0, 0.5, 0.0, 2.0], ..OverlayQuad::solid([1.0, 2.0, 3.0, f32::NAN], [0.0; 4]) }];
         let mut out = Vec::new();
         build_overlay(&quads, &textures, &mut LinearCache::default(), &mut out);

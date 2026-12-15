@@ -189,6 +189,7 @@ pub const VK_FORMAT_R8G8B8A8_UNORM: VkFormat = 37;
 /// Skin joints (vertex attribute).
 pub const VK_FORMAT_R8G8B8A8_UINT: VkFormat = 41;
 pub const VK_FORMAT_R8G8B8A8_SRGB: VkFormat = 43;
+pub const VK_FORMAT_B8G8R8A8_UNORM: VkFormat = 44;
 pub const VK_FORMAT_B8G8R8A8_SRGB: VkFormat = 50;
 pub const VK_FORMAT_R32G32B32_SFLOAT: VkFormat = 106;
 /// Texture coordinates (vertex attribute).
@@ -196,12 +197,12 @@ pub const VK_FORMAT_R32G32_SFLOAT: VkFormat = 103;
 /// Tangents (vertex attribute).
 pub const VK_FORMAT_R16G16B16A16_SNORM: VkFormat = 92;
 pub const VK_FORMAT_R16G16B16A16_SFLOAT: VkFormat = 97;
+pub const VK_FORMAT_R16_SFLOAT: VkFormat = 76;
 pub const VK_FORMAT_R16G16_SFLOAT: VkFormat = 83;
 pub const VK_FORMAT_D16_UNORM: VkFormat = 124;
 pub const VK_FORMAT_D32_SFLOAT: VkFormat = 126;
 #[cfg_attr(not(test), allow(dead_code))] // the ID buffer (tests today)
 pub const VK_FORMAT_R32_UINT: VkFormat = 98;
-pub const VK_FORMAT_D32_SFLOAT_S8_UINT: VkFormat = 130;
 
 // VkImageLayout
 pub const VK_IMAGE_LAYOUT_UNDEFINED: VkImageLayout = 0;
@@ -330,6 +331,7 @@ pub const VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT: VkFlags64 = 0x100;
 pub const VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT: VkFlags64 = 0x200;
 pub const VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT: VkFlags64 = 0x400;
 pub const VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT: VkFlags64 = 0x800;
+pub const VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT: VkFlags64 = 0x2000;
 pub const VK_PIPELINE_STAGE_2_HOST_BIT: VkFlags64 = 0x4000;
 pub const VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT: VkFlags64 = 0x10000;
 pub const VK_PIPELINE_STAGE_2_COPY_BIT: VkFlags64 = 0x1_0000_0000;

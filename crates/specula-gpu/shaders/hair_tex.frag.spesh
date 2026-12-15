@@ -1,0 +1,4 @@
+// Entry point: anisotropic hair/fur material with material textures & strand cards (see hair_frag.spesh).
+feature GI_FIELDS;
+feature TEXTURED;
+use hair_frag::*;

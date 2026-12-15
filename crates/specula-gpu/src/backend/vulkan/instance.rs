@@ -1,7 +1,7 @@
 //! Vulkan instance, validation/debug messenger, and physical-device queries.
 
-use crate::loader::{self, Entry};
-use crate::vk::*;
+use super::loader::{self, Entry};
+use super::vk::*;
 use crate::{AdapterInfo, AdapterKind, GpuError, Severity, Validation, ValidationMessage};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr};

@@ -613,7 +613,7 @@ mod tests {
         assert!(!d.material.blended(), "terrain is drawn with the opaque meshes");
         assert!(crate::Material::Water.blended());
         assert_eq!((d.mesh, d.bounds), (QUARTER_MESH, Some([1.0, 2.0, 3.0, 4.0])));
-        let r = crate::render::draw_record(&d);
+        let r = crate::frame_plan::draw_record(&d);
         assert_eq!(r.color, [32.0, 16.0, 2.0, 1.0]);
         assert_eq!(r.color2, [56.5, 3.0, 0.5, 0.0]);
         assert_eq!(r.ext, [2, 15, 1, 4]);

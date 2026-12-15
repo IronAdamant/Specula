@@ -7,8 +7,8 @@
 //! Both bindings are update-after-bind and partially bound, so a slot can be written while frames
 //! that don't use it are in flight, and unwritten slots are fine as long as no shader reads them.
 
-use crate::device::Device;
-use crate::vk::*;
+use super::device::Device;
+use super::vk::*;
 use crate::{GpuError, Limit, TextureFilter, TextureSampler, TextureWrap};
 use std::ptr;
 

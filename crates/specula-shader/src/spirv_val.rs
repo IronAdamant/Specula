@@ -889,8 +889,8 @@ pub fn check_raptorlake_guards(name: &str, bytes: &[u8]) -> Result<(), ShaderErr
     let (_, parsed) = validate_and_parse(bytes)?;
     let stem = stage_stem(name);
 
-    // 1. Textured mesh / custom surface shaders must NEVER declare or reference Location 4 (v_tint).
-    let forbid_loc4 = matches!(stem, "mesh_tex.frag" | "mesh_tex_form.frag")
+    // 1. Textured mesh / hair / custom surface shaders must NEVER declare or reference Location 4 (v_tint).
+    let forbid_loc4 = matches!(stem, "mesh_tex.frag" | "mesh_tex_form.frag" | "hair_tex.frag")
         || stem == "surface"
         || stem.contains("custom_surface");
     if forbid_loc4 {
@@ -1107,6 +1107,8 @@ mod tests {
         "#;
         let bad_bin = compile_source("mesh_tex.frag.spesh", tex_bad, &CompileOptions::default(), &EmptyLoader).unwrap();
         assert!(check_raptorlake_guards("mesh_tex.frag", &bad_bin.spirv).is_err());
+        assert!(check_raptorlake_guards("hair_tex.frag", &bad_bin.spirv).is_err());
+        check_raptorlake_guards("hair_tex.frag", &ok_bin.spirv).unwrap();
 
         // 2. mesh.frag: v_tint allowed in tint()/shade_lit(), forbidden in shade_glass().
         let mesh_ok = r#"
