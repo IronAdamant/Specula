@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-15**.
+next** only. Last updated **2026-12-16**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,9 +14,19 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-15: M6 Part 10 + Fast Gate merged and full-gated on `main` at `779e89c9`)
+## Right now (2026-12-16: M6 Part 10 + Fast Gate pushed to `origin/main`; ready for M6 Part 11 + Part 11b)
 
-### 2026-12-15 — M6 Part 10 & Fast Gate handback (merged on `main`, awaiting push to `origin/main`)
+### 2026-12-16 — Ready for M6 Part 11 + Part 11b (combined session handoff)
+
+- **Full execution brief & locked owner decisions:** read **[docs/design/PART11_11B_HANDOFF.md](docs/design/PART11_11B_HANDOFF.md)** first.
+- **Baseline:** `main` == `origin/main` (`1861220a` + this handoff commit), 52 zero-dependency crates, Rust `1.100.0`, full `examen gate --all` green (`5,819/5,819`, `0` flakes, `~41–44 min` warm), merged Part 10 / fast-gate branches cleaned up.
+- **Owner-approved combined scope for the next session (all recommendations accepted, plus emotional/deception/temperament expressions):**
+  1. **Part 11 (`specula-gpu` inner renderer interface):** `RenderBackend` trait + `backend/vulkan/` split + shared pure-CPU `RenderGraph` IR & frame planner + cross-OS `backend/null` contract test suite + `docs/design/RENDER_BACKEND.md` (Metal/MSL 3.x ready for Part 13).
+  2. **Part 11b (bodies fixed directly, creatures, micro-detail, hair/fur & mechanics):** upgrade default `homo_body`/`homo_head`/`manus` (`B13` female/male torso & musculature, relaxed opposed rest-thumb, close-up head/face/ear/eyelid polish, 4,476-body corpus & 0-ix bends preserved); fix `BodyPlanData`'s single-wall creature mouth stretch (`planum_data.rs:1778–1789`) into true separated upper/lower lip rings + closed oral pocket + `C11` musculature across quadrupeds (`18`), bipeds (`6`), winged (`4`), and birds (`4`) (re-pin affected `library.rs` hashes honestly); deterministic UVs/tangents + `texgraph` organic micro-detail; landmark-anchored parametric hair/beard/brow/lash/mane/tuft generator (`B6`/`B6b`) + dedicated built-in `.spesh` anisotropic Marschner/Chiang hair/fur shader (SPIR-V 1.6 + MSL 3.x); deterministic Verlet/spring hair/fur mechanics (`effects_wind` + head/neck/shoulder capsule collision) driving existing skinning bones; biped walk arm-carry fix.
+  3. **Part 11b Dynamic Expressions (non-static emotions, truth/deception tells & temperament spectrum):** expand `specula-anim` + optional human facial rig/weights grounded in `B3`/`B4`/`B5` — full symmetric/asymmetric emotional & compound FACS presets (`happy` Duchenne vs `polite_smile`, `skeptical`, `contempt`, `smirk`, `angry`, `disgust`, `fear`, `sad`, `surprised`, `suspicious`, `nervous`, `amused`, `talk`), truthful vs. deceptive delivery tells (non-Duchenne timing, `< 0.5 s` Yan 2013 leaked micro-expressions, gaze aversion/over-fixation, blink suppression/flurry, lip-press/jaw tension), and an expressiveness spectrum from near-static `stoic`/`deadpan` through `reserved` and `natural` up to richly `animated`/`theatrical` human expression & living micro-life.
+  4. **Verification bar:** cold `sight-skeptic` visual review of real Vulkan close-ups/filmstrips + **2 independent Adversarial Review rounds** + single-shot `examen gate --all` + relevant `examen live` checks.
+
+### 2026-12-15 — M6 Part 10 & Fast Gate handback (merged & pushed to `origin/main` at `1861220a`)
 
 **What changed & why (`m6-part10` `cacba1ed` + `m6-fast-gate` `962ae2da` + thermal cap `779e89c9`; [docs/design/SHADER_LANGUAGE.md](docs/design/SHADER_LANGUAGE.md), [docs/design/PART10_EXIT.md](docs/design/PART10_EXIT.md)):**
 All M6 Part 10 deliverables, two independent Adversarial Review rounds (Round 1: 11 compiler/MSL/validator + 6 runtime/MCP + 7 Challenger findings closed; Round 2: 2 Reviewer Medium + 2 Challenger Critical/Medium findings closed, including `nvoglv64.dll` unreachable `BLENDED+TEXTURED` custom surface variant and background pipeline build settlement), and the fast-gate build/test optimizations are merged and full-gated across **52 zero-dependency workspace crates**:
@@ -29,7 +39,7 @@ All M6 Part 10 deliverables, two independent Adversarial Review rounds (Round 1:
 - **Full workspace gate on merged `main` (`779e89c9`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** single-shot `examen gate --all` **PASSED (`exit 0`, `70.9 min` cold rebuild vs `139 min` cold / `96 min` warm before; `~41–44 min` projected warm):** `tests` **5,819/5,819** (`19.9 min` parallel exec vs `49.3 min` serial before), `repeat-1..5` **5/5** (`11.6 min`, **0 flakes**), `slow-workers` **PASS** (`257 s`), `speed` **47/47** across all **12** crates in **`63 s`** (zero relink, vs `5.2 min` before), `clippy` + `clippy-linux` (`0` warnings, plus stripped `--no-default-features` clean), `build-debug` (`197 s`) + `build-release` (`399 s` vs `10.7 min` before).
 - **RTX 4090 Laptop GPU parity (`shader_parity.rs`):** **12/12** scenes covering all **58** shader stages passed vs pre-port `glslc` baseline with `diff_pixels=0`, `worst_ch_diff=0`, exact ID-buffer CRCs (`p10`, `p11`, `p12`), and **0** Vulkan validation errors.
 - **`intel_igpu_verified: false`:** no Intel RaptorLake iGPU hardware was present on this machine; `check_raptorlake_guards` / `check_custom_surface_guards` enforce structural `v_tint` and GI `DontUnroll` invariants pending real Intel iGPU run.
-- **Next:** push `main` to `origin/main` at owner's go-ahead, then proceed to **M6 Part 11** (`specula-gpu` inner interface) and **Part 11b** / **Part 13** (Metal renderer).
+- **Next:** merged & pushed to `origin/main` at `1861220a` (branches cleaned up); see **2026-12-16** above and [docs/design/PART11_11B_HANDOFF.md](docs/design/PART11_11B_HANDOFF.md) for **M6 Part 11 + Part 11b**.
 
 ### 2026-12-15 — M6 Part 9 handback (merged & pushed to `origin/main`)
 
@@ -48,25 +58,7 @@ All M6 Part 9 deliverables ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWAR
 - **Honest limits:** automated SChannel TLS tests use an ephemeral CNG self-signed cert on loopback rather than a live WAN multi-host Claude swarm; Intel reference iGPU still unrun on this RTX 4090 laptop.
 - **Next:** merged & pushed to `origin/main`; proceed to **M6 Part 10** (the shader language).
 
-### 2026-12-14 — M6 Part 8 handback (merged & pushed to `origin/main` at `1465cba9`)
-
-**What changed & why (developed on `m6-part8` off `f7083dff`, final code commit `d3874b3c` + exit docs, merged & pushed to `origin/main`):**
-All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)), all four M5 performance follow-ups, the folded [docs/ROADMAP.md](docs/ROADMAP.md) module-build isolation + Job Objects + note `WriterAuthority` items, four Part-9-accelerating seams (`P9-A`..`P9-D`), and two independent Adversarial Review rounds (`7` Round 1 + `5` Round 2 findings + 1 gate-caught regression) are implemented and verified across **50 zero-dependency workspace crates**:
-- **Asset packs & zero-bypass licence gate (`64de5dc2` — `crates/specula-pack`, 19/19 tests):** deterministic `.spak` v1 archives (DEFLATE/Stored, IEEE CRC-32, Windows CNG SHA-256 seals, delta patches + tombstones, NTFS reparse-point refusal), `PackStack` (`Base`/`Patch`/`Mod`/`Loose`) & `AssetSource` VFS (`P9-A`), `specula.licenses.v1` SPDX validator + `LICENSES.txt`, and `games/sepulcra/licenses.json` (181/181 assets, `787,614 B -> 227,186 B`, `-71.2%`).
-- **Stripped runtimes & `specula export` (`480702fb`, `90126d19`, `ea9c40e0`, `0e68df8b`, `d3874b3c`):** feature-gated `specula-logic` (`default = ["build"]`), `specula` (`default = ["agent", "editor"]`, `steam`), `sepulcra-app`, and new `#![forbid(unsafe_code)]` `crates/specula-player`. Release sizes: `sepulcra.exe` `47.27 -> 25.45 MiB` (**`-46.2%`**, `+34.7 KB` w/ Steam); `specula-player.exe` `22.99 MiB` vs `44.77 MiB` full `specula.exe` (**`-48.6%`**, `+34.2 KB` w/ Steam). `specula export` CLI enforces zero-bypass licences, `--check` zero-write dry runs, `--patch-against` delta packs, `--out` overlap refusal, output hygiene, per-user module builds, `release.json` (`specula.release.v1`, `mod_api_version: 1`, `P9-D`), non-link confinement, and strict `release.json` seal verification (unlisted `patch_*.spak` never auto-mounted); `ship_strip` 5/5 PASS unsandboxed with **0 listening TCP ports** verified via OS TCP table.
-- **Optional Steamworks (`9c9db818` — `crates/specula-steam`, 15/15 tests):** zero-dep runtime-loaded `steam_api64.dll` via `Library::open_beside_exe` (zero `raw-dylib`), offline-first `Achievements`, `CloudSaves`, and `SteamInput`, proved against a real compiled mock `cdylib` (`tests/mock_ffi.rs`).
-- **Shipping basics, soak & Deck pre-flight (`ae47e7dc`, `de64297a`, `4ab8bb9d`, `a14c1bd3`, `0e68df8b`):** Win32 `WindowMode::{Windowed, Borderless, Fullscreen}`, 14 shipping settings in `specula-ludus`/`shell.rs`/`user_settings.rs` (`0` `ui_check` errors at 800p/1080p; 12 live + `vsync`/`resolution_scale` persisted), scrubbed `specula.crash.v1` + `examen crash-triage`, 100% gamepad `controller_deck` (2/2), `examen soak` (`9,600` ticks across Maps 1–3 + `soakmod`, `save_roundtrip_exact: true`, `0` leaks), and `examen release-check --gpu --release` (`0` perf budget errors, `0` UI errors, `16.67 px` min font at 800p, `0.397 ms` window GPU, `10.64 ms` p95 pacing, 3 visually verified 800p PNG captures in `gallery-full/2026-12-14-m6-part8-exit/`).
-- **M5 four perf follow-ups & folded security items (`605fc878`, `db56ee7f`, `472fc6f1`, `0e68df8b`):** closed all 4 M5 perf items (`Library::prepare_specs`, off-thread `project_put_all`, fresh `< 2 s` content hashes, split `ProjectDisk::refresh`); moved every module build outside the project folder into the per-user operator folder with `.specula-used` whole-folder `Category::Modules` age-pruning; wired `specula_sys::job::JobObject` (`P9-C`), note `WriterAuthority` (`by_authority`), and `specula_protocol::auth::Authenticator` (`P9-B`, with cross-token `resume_token` hijack block).
-
-**What was verified & how:**
-- **Full workspace gate (`d3874b3c`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** `examen gate --all --jobs 6` passed `tests` **5,518/5,518** (`exit 0`), `repeat-1..5` **5/5** (`1,611/1,611`, **0 flakes**), `slow-workers` **1,611/1,611**, `clippy` + `clippy-linux` (`0` warnings, plus all 6 stripped/Steam clippy permutations `0` warnings), `build-debug` + `build-release`; immediate `examen gate --only speed --jobs 6` **PASSED (`exit 0`, 1m 12s)** across **44/44** speed tests (`1.16×–1.24×`, clearing 1 transient cold tick-0 blip on untouched `elementa`).
-- **Soak, release-check, guards & live checks:** `examen soak --tier short --ticks 3000 --release` **PASS** (`9,600` ticks in `40.7 s`, `0` leaks); `examen release-check --gpu --release` **PASS** (`0` budget/UI errors); `ship_strip` **5/5** unsandboxed (`0` TCP ports); all 12 guard suites **44/44**; `examen live --only new_project_check,launcher_check` **2/2 PASS**.
-
-**What was NOT verified, named limits & next step:**
-- **Honest limits:** Intel reference iGPU not present on this RTX 4090 laptop (`reference_igpu_verified: false`); `specula-steam` tested against mock `cdylib` rather than a live Steamworks App ID; `vsync` (FIFO) and `resolution_scale` are persisted/surfaced rather than dynamically reconfiguring swapchain/render-target scale yet.
-- **Next:** proceed to **M6 Part 9** (per-agent tokens & mods/outside extensions, directly on top of `P9-A`..`P9-D`).
-
-*(The superseded 2026-12-14 Part 7 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-15; the 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
+*(The superseded 2026-12-14 Part 8 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
