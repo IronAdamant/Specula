@@ -34,6 +34,8 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 pub const BONE_COUNT: usize = 19;
 /// Total bones when optional facial expression bones (`expressions: true`) are enabled (19 + 10).
 pub const EXPRESSION_BONE_COUNT: usize = 29;
+/// Total bones when the full additive facial rig (`expressions_full: true`) is enabled (29 + 12 = 41).
+pub const FULL_EXPRESSION_BONE_COUNT: usize = 41;
 pub const BONE_HIPS: u8 = 1;
 pub const BONE_SPINE: u8 = 2;
 pub const BONE_CHEST: u8 = 3;
@@ -63,9 +65,29 @@ pub const BONE_MOUTH_L: u8 = 25;
 pub const BONE_MOUTH_R: u8 = 26;
 pub const BONE_EYE_L: u8 = 27;
 pub const BONE_EYE_R: u8 = 28;
+/// Additive full facial expression bones (present when `expressions_full: true`, indices `29..41`).
+/// `brow_in_l/r`, `brow_out_l/r`, `eyelid_lo_l/r`, `nose_l/r`, and `lip_up` parent to `head` (5);
+/// `lip_lo`, `chin`, and `tongue` parent to `jaw` (18).
+pub const BONE_BROW_IN_L: u8 = 29;
+pub const BONE_BROW_IN_R: u8 = 30;
+pub const BONE_BROW_OUT_L: u8 = 31;
+pub const BONE_BROW_OUT_R: u8 = 32;
+pub const BONE_EYELID_LO_L: u8 = 33;
+pub const BONE_EYELID_LO_R: u8 = 34;
+pub const BONE_NOSE_L: u8 = 35;
+pub const BONE_NOSE_R: u8 = 36;
+pub const BONE_LIP_UP: u8 = 37;
+pub const BONE_LIP_LO: u8 = 38;
+pub const BONE_CHIN: u8 = 39;
+pub const BONE_TONGUE: u8 = 40;
 /// Names of the 10 optional facial expression bones beneath `head`, in bone-index order (`19..29`).
 pub const EXPRESSION_BONE_NAMES: [&str; 10] = [
     "brow_l", "brow_r", "eyelid_l", "eyelid_r", "cheek_l", "cheek_r", "mouth_l", "mouth_r", "eye_l", "eye_r",
+];
+/// Names of the 12 additive full facial expression bones in bone-index order (`29..41`).
+pub const FULL_EXPRESSION_BONE_NAMES: [&str; 12] = [
+    "brow_in_l", "brow_in_r", "brow_out_l", "brow_out_r", "eyelid_lo_l", "eyelid_lo_r", "nose_l", "nose_r", "lip_up",
+    "lip_lo", "chin", "tongue",
 ];
 
 const COLS: usize = HEAD_COLLAR_COLS; // 11 columns on +X half (0 = front, 10 = back)
@@ -117,6 +139,10 @@ pub struct BodyStyleOverrides {
     /// `mouth_l/r`, `eye_l/r`) beneath `head` with smooth analytical falloff skin weights (29 bones
     /// total). Default `false` keeps the exact 19-bone rig and bit-identical skinning.
     pub expressions: bool,
+    /// When true, appends all 10 base expression bones (`19..29`) PLUS the 12 additive full facial
+    /// bones (`29..41`: `brow_in_l/r`, `brow_out_l/r`, `eyelid_lo_l/r`, `nose_l/r`, `lip_up`,
+    /// `lip_lo`, `chin`, `tongue` — 41 bones total) with smooth C2 quartic skin weights.
+    pub expressions_full: bool,
 }
 
 impl Default for BodyStyleOverrides {
@@ -130,6 +156,7 @@ impl Default for BodyStyleOverrides {
             torso_width: [1.0, 1.0, 1.0],
             head_style: StyleOverrides::default(),
             expressions: false,
+            expressions_full: false,
         }
     }
 }
@@ -147,12 +174,22 @@ impl BodyStyleOverrides {
             torso_width: [0.90, 0.86, 0.94],
             head_style: StyleOverrides::anime(),
             expressions: false,
+            expressions_full: false,
         }
     }
 
-    /// Enables or disables the 10-bone facial expression layer beneath `head`.
+    /// Enables or disables the 10-bone facial expression layer beneath `head` (29 bones total).
     pub fn with_expressions(mut self, enabled: bool) -> Self {
         self.expressions = enabled;
+        self
+    }
+
+    /// Enables or disables the full 41-bone expressive facial rig (`19 + 10 + 12` bones).
+    pub fn with_expressions_full(mut self, enabled: bool) -> Self {
+        self.expressions_full = enabled;
+        if enabled {
+            self.expressions = true;
+        }
         self
     }
 
@@ -366,15 +403,17 @@ pub fn build(man: &Homo, subdiv: u32) -> Result<BuiltBody, FormaError> {
     build_styled(man, subdiv, &BodyStyleOverrides::default())
 }
 
-/// Builds only the skeleton for `man` under `style` (18 base bones, +`jaw` when `include_jaw` or
-/// `style.expressions` is true, +10 facial expression bones when `style.expressions` is true),
-/// doing zero mesh or subdivision work. Used by `"rig": {"homo": {...}}`.
+/// Builds only the skeleton for `man` under `style` (18 base bones, +`jaw` when `include_jaw`,
+/// `style.expressions`, or `style.expressions_full` is true, +10 base facial bones when
+/// `style.expressions || style.expressions_full`, +12 additive full facial bones when
+/// `style.expressions_full`), doing zero mesh or subdivision work. Used by `"rig": {"homo": {...}}`.
 pub fn rig_styled(man: &Homo, style: &BodyStyleOverrides, include_jaw: bool) -> Result<Rig, FormaError> {
     style.check()?;
     let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
     let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
     let lm = transform_landmarks(&raw_lm, sk.head, style.head_scale);
-    Ok(sk.build_rig_opts(&lm, include_jaw || style.expressions, style.expressions))
+    let expr = style.expressions || style.expressions_full;
+    Ok(sk.build_rig_opts(&lm, include_jaw || expr, expr, style.expressions_full))
 }
 
 /// [`build`] with full-body proportion and style overrides (`style`).
@@ -494,15 +533,16 @@ pub fn build_with_landmarks(
 
     let (body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
     let (eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
-    let (eye_joints, eye_weights, rig) = if style.expressions {
-        apply_expression_weights(&body.positions, &lm, &mut body_joints, &mut body_weights);
+    let expr = style.expressions || style.expressions_full;
+    let (eye_joints, eye_weights, rig) = if expr {
+        apply_expression_weights(&body.positions, &lm, &mut body_joints, &mut body_weights, style.expressions_full);
         let ej: Vec<[u8; 4]> = eyes
             .positions
             .iter()
             .map(|p| [if p[0] >= 0.0 { BONE_EYE_L } else { BONE_EYE_R }, 0, 0, 0])
             .collect();
         let ew = vec![[255, 0, 0, 0]; eyes.positions.len()];
-        (ej, ew, sk.build_rig_opts(&lm, true, true))
+        (ej, ew, sk.build_rig_opts(&lm, true, true, style.expressions_full))
     } else {
         (vec![[BONE_HEAD, 0, 0, 0]; eyes.positions.len()], vec![[255, 0, 0, 0]; eyes.positions.len()], sk.build_rig(&lm))
     };
@@ -1215,10 +1255,18 @@ fn ellip_dist(p: D3, c: D3, rx: f64, ry: f64, rz: f64) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// Refines head-region skinning weights with smooth C2 analytical falloffs over the 8 facial skin
-/// expression bones (`brow_l/r`, `eyelid_l/r`, `cheek_l/r`, `mouth_l/r`), keeping every vertex's
-/// top-4 weights strictly summing to 255 and zero morph targets required.
-fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [[u8; 4]], weights: &mut [[u8; 4]]) {
+/// Refines head-region skinning weights with smooth C2 quartic analytical falloffs over the 8 base
+/// facial skin bones (`brow_l/r`, `eyelid_l/r`, `cheek_l/r`, `mouth_l/r`) and, when `full` is
+/// true, the 12 additive full-rig facial bones (`brow_in_l/r`, `brow_out_l/r`, `eyelid_lo_l/r`,
+/// `nose_l/r`, `lip_up`, `lip_lo`, `chin`, `tongue`), keeping every vertex's top-4 weights
+/// strictly summing to 255 with exact L/R symmetry.
+fn apply_expression_weights(
+    positions: &[V3],
+    lm: &HeadLandmarks,
+    joints: &mut [[u8; 4]],
+    weights: &mut [[u8; 4]],
+    full: bool,
+) {
     let s = lm.face_scale.max(0.25);
     let mir = |p: D3| [-p[0], p[1], p[2]];
     let pt = |n: &str| lm.pt(n).unwrap_or(lm.head_origin);
@@ -1234,7 +1282,15 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
     let brow_out_l = pt("head.brow_l.outer");
     let brow_orb_l = pt("head.brow_l.orbit");
     let cheek_l = pt("head.cheek_l.apex");
+    let nose_ala_l = pt("head.nose.ala_l");
+    let nose_tip = pt("head.nose.tip");
+    let subnasale = pt("head.face.subnasale");
     let m_corner_l = pt("head.mouth.corner_l");
+    let stomion = pt("head.mouth.stomion");
+    let m_upper = pt("head.mouth.upper_mid");
+    let m_lower = pt("head.mouth.lower_mid");
+    let sublab = pt("head.mouth.sublabiale");
+    let pogonion = pt("head.chin.pogonion");
     let seat_back = (0.0016 * s).min(0.0018);
     let eyec_l = [pupil_l[0], pupil_l[1], pupil_l[2] - lm.eye_radius - seat_back];
 
@@ -1242,15 +1298,16 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
     let face_y_min = menton[1] - 0.015 * s;
     let eye_half_open = (0.52 * lm.eye_opening).max(0.008 * s);
     let m_corner_x = m_corner_l[0].abs().max(0.015 * s);
+    let bone_limit = if full { FULL_EXPRESSION_BONE_COUNT } else { EXPRESSION_BONE_COUNT };
 
     for (vi, &pos) in positions.iter().enumerate() {
         let p = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
         if p[2] <= face_z_min || p[1] <= face_y_min {
             continue;
         }
-        let mut raw = [0.0f64; EXPRESSION_BONE_COUNT];
+        let mut raw = [0.0f64; FULL_EXPRESSION_BONE_COUNT];
         for (&b, &w) in joints[vi].iter().zip(&weights[vi]) {
-            if w > 0 && (b as usize) < EXPRESSION_BONE_COUNT {
+            if w > 0 && (b as usize) < bone_limit {
                 raw[b as usize] += f64::from(w) / 255.0;
             }
         }
@@ -1281,16 +1338,14 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
             let c2 = closest_on_seg(p, bp, bo);
             let d_brow = ellip_dist(p, c1, 0.017 * s, 0.016 * s, 0.024 * s)
                 .min(ellip_dist(p, c2, 0.017 * s, 0.016 * s, 0.024 * s));
-            // Allow symmetric 50/50 split on midline glabella for AU4 furrowing.
             let brow_side = smoothstep_f64(-0.008 * s, 0.008 * s, x_s);
             let brow_y_guard = smoothstep_f64(eye_up_l[1] + 0.0025 * s, brow_orb_l[1] + 0.001 * s, p[1]);
-            let f_brow = 0.85 * quartic_falloff(d_brow) * brow_side * brow_y_guard;
+            let f_brow_base = 0.85 * quartic_falloff(d_brow) * brow_side * brow_y_guard;
 
             // 2. Upper eyelid ONLY (rotates cleanly around eyeball centre on blink / wide-eye).
-            // Cover both outer rolled eyelid margin and inner conjunctival lip cleanly so upper
-            // lid thickness rotates coherently with >= 0.8 mm orbital clearance during AU45 blink.
             let ein = side_p(eye_in_l);
             let eup = side_p(eye_up_l);
+            let elo = side_p(eye_lo_l);
             let eout = side_p(eye_out_l);
             let ec = side_p(eyec_l);
             let el1 = closest_on_seg(p, ein, eup);
@@ -1311,14 +1366,64 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
             let cheek_y_guard = 1.0 - smoothstep_f64(eye_lo_l[1] - 0.002 * s, ec[1], p[1]);
             let f_cheek = 0.68 * quartic_falloff(d_cheek) * cheek_side * cheek_y_guard;
 
+            // Additive full-rig head-parented regions (brow_in, brow_out, eyelid_lo, nose).
+            let mut f_brow = f_brow_base;
+            let mut f_brow_in = 0.0;
+            let mut f_brow_out = 0.0;
+            let mut f_lid_lo = 0.0;
+            let mut f_nose = 0.0;
+            if full {
+                // Smoothly partition medial (`brow_in`) and lateral (`brow_out`) brow while keeping
+                // central arch (`brow`) responsive to 29-bone brow clips.
+                let span_bx = (brow_out_l[0] - brow_in_l[0]).abs().max(0.020 * s);
+                let t_bx = ((x_s - brow_in_l[0].abs()) / span_bx).clamp(0.0, 1.0);
+                let s_in = 1.0 - smoothstep_f64(0.18, 0.54, t_bx);
+                let s_out = smoothstep_f64(0.48, 0.84, t_bx);
+                let d_bi = ellip_dist(p, bi, 0.018 * s, 0.016 * s, 0.024 * s);
+                let d_bo = ellip_dist(p, bo, 0.018 * s, 0.016 * s, 0.024 * s);
+                f_brow_in = 0.82 * quartic_falloff(d_bi) * brow_side * brow_y_guard * s_in;
+                f_brow_out = 0.82 * quartic_falloff(d_bo) * smoothstep_f64(0.006 * s, 0.018 * s, x_s) * brow_y_guard * s_out;
+                // Keep midline glabella strictly <= 3 influences (head + brow_in_l + brow_in_r) so
+                // top-4 truncation never breaks L/R weight symmetry on midline vertices.
+                f_brow = f_brow_base * (1.0 - (s_in + s_out).min(1.0));
+
+                // Lower eyelid ONLY (AU7 squint / lid tightener, rotating concentrically around `eyec`).
+                let ll1 = closest_on_seg(p, ein, elo);
+                let ll2 = closest_on_seg(p, elo, eout);
+                let d_lid_lo = ellip_dist(p, ll1, 0.0135 * s, 0.0105 * s, 0.017 * s)
+                    .min(ellip_dist(p, ll2, 0.0135 * s, 0.0105 * s, 0.017 * s));
+                let lid_lo_y = (1.0 - smoothstep_f64(elo[1] + 0.0012 * s, ec[1] - 0.0002 * s, p[1]))
+                    * smoothstep_f64(cheek_l[1] + 0.002 * s, elo[1] - 0.003 * s, p[1]);
+                f_lid_lo = 0.88 * quartic_falloff(d_lid_lo) * lid_lo_y * lid_canthus * lid_z_mask;
+
+                // Nasal wing / alar flare (AU9 nose wrinkler).
+                let na = side_p(nose_ala_l);
+                let d_nose = ellip_dist(p, na, 0.015 * s, 0.014 * s, 0.018 * s);
+                let nose_side = smoothstep_f64(0.002 * s, 0.010 * s, x_s);
+                let nose_y = smoothstep_f64(m_upper[1] + 0.002 * s, subnasale[1], p[1])
+                    * (1.0 - smoothstep_f64(nose_tip[1] + 0.008 * s, eye_in_l[1], p[1]));
+                f_nose = 0.78 * quartic_falloff(d_nose) * nose_side * nose_y;
+            }
+
             if w_head > 1e-6 {
-                let sum_h = f_brow + f_lid + f_cheek;
+                let sum_h = f_brow + f_lid + f_cheek + f_brow_in + f_brow_out + f_lid_lo + f_nose;
                 if sum_h > 1e-6 {
                     let cap = sum_h.min(0.92);
                     let k = cap / sum_h;
                     raw[b_brow] += w_head * f_brow * k;
                     raw[b_lid] += w_head * f_lid * k;
                     raw[b_cheek] += w_head * f_cheek * k;
+                    if full {
+                        let (b_bi, b_bo, b_llo, b_no) = if is_left {
+                            (BONE_BROW_IN_L as usize, BONE_BROW_OUT_L as usize, BONE_EYELID_LO_L as usize, BONE_NOSE_L as usize)
+                        } else {
+                            (BONE_BROW_IN_R as usize, BONE_BROW_OUT_R as usize, BONE_EYELID_LO_R as usize, BONE_NOSE_R as usize)
+                        };
+                        raw[b_bi] += w_head * f_brow_in * k;
+                        raw[b_bo] += w_head * f_brow_out * k;
+                        raw[b_llo] += w_head * f_lid_lo * k;
+                        raw[b_no] += w_head * f_nose * k;
+                    }
                     head_taken += cap;
                 }
             }
@@ -1335,22 +1440,69 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
             }
         }
 
-        // Deduct brow/lid/cheek shares from `head` first (keeping total unchanged).
+        // Additive full-rig midline head-parented bone: central upper lip (`lip_up`).
+        if full && w_head > 1e-6 {
+            let d_lu = ellip_dist(p, m_upper, 0.020 * s, 0.012 * s, 0.018 * s);
+            let lu_y = smoothstep_f64(stomion[1] + 0.0001 * s, m_upper[1] - 0.001 * s, p[1])
+                * (1.0 - smoothstep_f64(subnasale[1] - 0.001 * s, nose_tip[1], p[1]));
+            let lu_x = 1.0 - smoothstep_f64(0.55 * m_corner_x, 0.96 * m_corner_x, p[0].abs());
+            let f_lu = 0.82 * quartic_falloff(d_lu) * lu_y * lu_x;
+            if f_lu > 1e-6 {
+                raw[BONE_LIP_UP as usize] += w_head * f_lu;
+                head_taken += f_lu;
+            }
+        }
+
+        // Deduct brow/lid/cheek/nose/lip_up shares from `head` first (keeping total unchanged).
         let head_scale = (1.0 - head_taken.min(0.92)).max(0.0);
         if head_taken > 1e-6 {
-            let total_added = raw[BONE_BROW_L as usize]
-                + raw[BONE_BROW_R as usize]
-                + raw[BONE_EYELID_L as usize]
-                + raw[BONE_EYELID_R as usize]
-                + raw[BONE_CHEEK_L as usize]
-                + raw[BONE_CHEEK_R as usize];
+            let head_children: &[u8] = if full {
+                &[
+                    BONE_BROW_L, BONE_BROW_R, BONE_EYELID_L, BONE_EYELID_R, BONE_CHEEK_L, BONE_CHEEK_R,
+                    BONE_BROW_IN_L, BONE_BROW_IN_R, BONE_BROW_OUT_L, BONE_BROW_OUT_R,
+                    BONE_EYELID_LO_L, BONE_EYELID_LO_R, BONE_NOSE_L, BONE_NOSE_R, BONE_LIP_UP,
+                ]
+            } else {
+                &[BONE_BROW_L, BONE_BROW_R, BONE_EYELID_L, BONE_EYELID_R, BONE_CHEEK_L, BONE_CHEEK_R]
+            };
+            let total_added: f64 = head_children.iter().map(|&b| raw[b as usize]).sum();
             if total_added > w_head * 0.92 {
                 let shrink = (w_head * 0.92) / total_added;
-                for b in [BONE_BROW_L, BONE_BROW_R, BONE_EYELID_L, BONE_EYELID_R, BONE_CHEEK_L, BONE_CHEEK_R] {
+                for &b in head_children {
                     raw[b as usize] *= shrink;
                 }
             }
             raw[BONE_HEAD as usize] = w_head * head_scale;
+        }
+
+        // Additive full-rig jaw-parented bones: `lip_lo`, `chin`, and `tongue` (inner lower oral floor).
+        if full && w_jaw > 1e-6 {
+            let d_ll = ellip_dist(p, m_lower, 0.020 * s, 0.012 * s, 0.018 * s);
+            let ll_y = (1.0 - smoothstep_f64(m_lower[1] + 0.001 * s, stomion[1] - 0.0001 * s, p[1]))
+                * smoothstep_f64(sublab[1] - 0.002 * s, m_lower[1] - 0.002 * s, p[1]);
+            let ll_x = 1.0 - smoothstep_f64(0.55 * m_corner_x, 0.96 * m_corner_x, p[0].abs());
+            let ll_z = smoothstep_f64(stomion[2] - 0.010 * s, stomion[2] - 0.002 * s, p[2]);
+            let f_ll = 0.82 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z;
+
+            let d_ch = ellip_dist(p, pogonion, 0.024 * s, 0.018 * s, 0.024 * s);
+            let ch_y = 1.0 - smoothstep_f64(sublab[1] - 0.001 * s, m_lower[1], p[1]);
+            let f_ch = 0.78 * quartic_falloff(d_ch) * ch_y;
+
+            let tongue_c = [0.0, stomion[1] - 0.005 * s, stomion[2] - 0.018 * s];
+            let d_tg = ellip_dist(p, tongue_c, 0.024 * s, 0.014 * s, 0.018 * s);
+            let tg_z = 1.0 - smoothstep_f64(stomion[2] - 0.012 * s, stomion[2] - 0.005 * s, p[2]);
+            let tg_y = 1.0 - smoothstep_f64(stomion[1] - 0.002 * s, stomion[1] + 0.001 * s, p[1]);
+            let f_tg = 0.86 * quartic_falloff(d_tg) * tg_z * tg_y;
+
+            let sum_j = f_ll + f_ch + f_tg;
+            if sum_j > 1e-6 {
+                let cap = sum_j.min(0.90);
+                let k = cap / sum_j;
+                raw[BONE_LIP_LO as usize] += w_jaw * f_ll * k;
+                raw[BONE_CHIN as usize] += w_jaw * f_ch * k;
+                raw[BONE_TONGUE as usize] += w_jaw * f_tg * k;
+                raw[BONE_JAW as usize] = w_jaw * (1.0 - cap);
+            }
         }
 
         // Apply mouth corner weight proportionally across `head` and `jaw` so upper & lower lips
@@ -1369,7 +1521,7 @@ fn apply_expression_weights(positions: &[V3], lm: &HeadLandmarks, joints: &mut [
             }
         }
 
-        let (j, u) = quantize_weights_slice(&raw);
+        let (j, u) = quantize_weights_slice(&raw[..bone_limit]);
         joints[vi] = j;
         weights[vi] = u;
     }
@@ -1458,12 +1610,13 @@ impl MorphedSkeleton {
 
     /// Builds the default 19-bone rig (`figure::BONES` + bone 18 `"jaw"`).
     fn build_rig(&self, lm: &HeadLandmarks) -> Rig {
-        self.build_rig_opts(lm, true, false)
+        self.build_rig_opts(lm, true, false, false)
     }
 
-    /// Builds the rig with optional `jaw` (19 bones) and optional 10 facial expression bones
-    /// beneath `head` (29 bones total when `expressions == true`).
-    fn build_rig_opts(&self, lm: &HeadLandmarks, include_jaw: bool, expressions: bool) -> Rig {
+    /// Builds the rig with optional `jaw` (19 bones), optional 10 base facial expression bones
+    /// beneath `head` (29 bones when `expressions == true`), and optional 12 additive full facial
+    /// bones (41 bones total when `expressions_full == true`).
+    fn build_rig_opts(&self, lm: &HeadLandmarks, include_jaw: bool, expressions: bool, expressions_full: bool) -> Rig {
         let f3 = |p: D3| [p[0] as f32, p[1] as f32, p[2] as f32];
         let mir = |p: D3| [-p[0], p[1], p[2]];
         let pt = |n: &str| lm.pt(n).unwrap_or(lm.head_origin);
@@ -1503,14 +1656,16 @@ impl MorphedSkeleton {
                 }
             })
             .collect();
-        if include_jaw || expressions {
+        let any_expr = expressions || expressions_full;
+        if include_jaw || any_expr {
             bones.push(RigBone { name: "jaw".into(), parent: Some(BONE_HEAD as usize), head: f3(jaw_pivot), tail: f3(menton) });
         }
-        if expressions {
+        if any_expr {
             let s = lm.face_scale.max(0.25);
             let seat_back = (0.0016 * s).min(0.0018);
             let pupil_l = pt("head.eye_l.pupil");
             let eye_up_l = pt("head.eye_l.upper");
+            let eye_lo_l = pt("head.eye_l.lower");
             let eyec_l = [pupil_l[0], pupil_l[1], pupil_l[2] - lm.eye_radius - seat_back];
             let brow_in_l = pt("head.brow_l.inner");
             let brow_pk_l = pt("head.brow_l.peak");
@@ -1529,6 +1684,45 @@ impl MorphedSkeleton {
             push_pair(&mut bones, "cheek_l", "cheek_r", cheek_h_l, cheek_l);
             push_pair(&mut bones, "mouth_l", "mouth_r", mouth_h_l, mouth_l);
             push_pair(&mut bones, "eye_l", "eye_r", eyec_l, pupil_l);
+            if expressions_full {
+                let brow_in_h = [brow_in_l[0], brow_in_l[1], brow_in_l[2] - 0.012 * s];
+                let brow_out_h = [brow_out_l[0], brow_out_l[1], brow_out_l[2] - 0.014 * s];
+                let nose_ala_l = pt("head.nose.ala_l");
+                let nose_h_l = [nose_ala_l[0] * 0.82, nose_ala_l[1], nose_ala_l[2] - 0.015 * s];
+                let m_upper = pt("head.mouth.upper_mid");
+                let m_lower = pt("head.mouth.lower_mid");
+                let stomion = pt("head.mouth.stomion");
+                let pogonion = pt("head.chin.pogonion");
+                push_pair(&mut bones, "brow_in_l", "brow_in_r", brow_in_h, brow_in_l);
+                push_pair(&mut bones, "brow_out_l", "brow_out_r", brow_out_h, brow_out_l);
+                push_pair(&mut bones, "eyelid_lo_l", "eyelid_lo_r", eyec_l, eye_lo_l);
+                push_pair(&mut bones, "nose_l", "nose_r", nose_h_l, nose_ala_l);
+                bones.push(RigBone {
+                    name: "lip_up".into(),
+                    parent: Some(BONE_HEAD as usize),
+                    head: f3([0.0, m_upper[1], m_upper[2] - 0.015 * s]),
+                    tail: f3(m_upper),
+                });
+                bones.push(RigBone {
+                    name: "lip_lo".into(),
+                    parent: Some(BONE_JAW as usize),
+                    head: f3([0.0, m_lower[1], m_lower[2] - 0.015 * s]),
+                    tail: f3(m_lower),
+                });
+                bones.push(RigBone {
+                    name: "chin".into(),
+                    parent: Some(BONE_JAW as usize),
+                    head: f3([0.0, pogonion[1], pogonion[2] - 0.016 * s]),
+                    tail: f3(pogonion),
+                });
+                // Tongue root sits strictly inside solid jaw tissue behind `throat_back` (`stomion.z - 0.030*s`).
+                bones.push(RigBone {
+                    name: "tongue".into(),
+                    parent: Some(BONE_JAW as usize),
+                    head: f3([0.0, stomion[1] - 0.010 * s, stomion[2] - 0.042 * s]),
+                    tail: f3([0.0, stomion[1] - 0.005 * s, stomion[2] - 0.018 * s]),
+                });
+            }
         }
         Rig { bones }
     }
@@ -3405,6 +3599,64 @@ mod tests {
             assert_eq!(predict_triangles(subdiv, "body"), built.body.triangle_count(), "subdiv={subdiv} body");
             assert_eq!(predict_triangles(subdiv, "eyes"), built.eyes.triangle_count(), "subdiv={subdiv} eyes");
             assert_eq!(predict_triangles(subdiv, "whole"), built.body.triangle_count() + built.eyes.triangle_count(), "subdiv={subdiv} whole");
+        }
+    }
+
+    #[test]
+    fn full_41_bone_facial_rig_preserves_19_and_29_and_weights_all_12_additive_bones() {
+        let body = Body::typical(Sex::Female);
+        let man = Homo::new(&body, &super::super::SHAPING);
+
+        let b19 = build_styled(&man, 1, &BodyStyleOverrides::default()).unwrap();
+        let b29 = build_styled(&man, 1, &BodyStyleOverrides::default().with_expressions(true)).unwrap();
+        let b41 = build_styled(&man, 1, &BodyStyleOverrides::default().with_expressions_full(true)).unwrap();
+
+        assert_eq!(b19.rig.bones.len(), BONE_COUNT);
+        assert_eq!(b29.rig.bones.len(), EXPRESSION_BONE_COUNT);
+        assert_eq!(b41.rig.bones.len(), FULL_EXPRESSION_BONE_COUNT);
+        assert_eq!(rig_styled(&man, &BodyStyleOverrides::default().with_expressions_full(true), true).unwrap().bones.len(), 41);
+
+        // Verify exact bone names and parenting on 19..41.
+        for (i, &name) in EXPRESSION_BONE_NAMES.iter().enumerate() {
+            assert_eq!(b29.rig.bones[19 + i].name, name);
+            assert_eq!(b41.rig.bones[19 + i].name, name);
+            assert_eq!(b41.rig.bones[19 + i].parent, Some(BONE_HEAD as usize));
+        }
+        for (i, &name) in FULL_EXPRESSION_BONE_NAMES.iter().enumerate() {
+            let idx = 29 + i;
+            assert_eq!(b41.rig.bones[idx].name, name);
+            let want_parent = if idx >= BONE_LIP_LO as usize { BONE_JAW as usize } else { BONE_HEAD as usize };
+            assert_eq!(b41.rig.bones[idx].parent, Some(want_parent), "parent of {name}");
+        }
+
+        // Verify all vertex weights sum to 255, zero root weight, and all 12 additive bones bind cleanly.
+        let mut counts = [0usize; FULL_EXPRESSION_BONE_COUNT];
+        for (j, w) in b41.body_joints.iter().zip(&b41.body_weights) {
+            let sum: u32 = w.iter().map(|&x| u32::from(x)).sum();
+            assert_eq!(sum, 255, "weights must sum to 255: {w:?}");
+            for (&bi, &wi) in j.iter().zip(w) {
+                if wi > 0 {
+                    assert_ne!(bi, 0, "root bone 0 must never receive skin weight");
+                    assert!((bi as usize) < FULL_EXPRESSION_BONE_COUNT);
+                    counts[bi as usize] += 1;
+                }
+            }
+        }
+        for idx in 29..FULL_EXPRESSION_BONE_COUNT {
+            assert!(counts[idx] > 0, "additive facial bone {} ({}) received 0 bound verts", idx, b41.rig.bones[idx].name);
+        }
+        // Symmetric L/R binding counts on every paired facial bone.
+        for &(l, r) in &[
+            (BONE_BROW_L, BONE_BROW_R),
+            (BONE_EYELID_L, BONE_EYELID_R),
+            (BONE_CHEEK_L, BONE_CHEEK_R),
+            (BONE_MOUTH_L, BONE_MOUTH_R),
+            (BONE_BROW_IN_L, BONE_BROW_IN_R),
+            (BONE_BROW_OUT_L, BONE_BROW_OUT_R),
+            (BONE_EYELID_LO_L, BONE_EYELID_LO_R),
+            (BONE_NOSE_L, BONE_NOSE_R),
+        ] {
+            assert_eq!(counts[l as usize], counts[r as usize], "asymmetric facial skin binding for bone {l}/{r}");
         }
     }
 }
