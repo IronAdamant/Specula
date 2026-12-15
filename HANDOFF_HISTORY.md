@@ -4846,3 +4846,27 @@ Part 5 was merged and pushed to `origin/main` at `841b5c05` (resolving `N13`). O
 
 **Where things stand & next step:**
 Local branch `m6-part6` (final code `737a1f45` + final docs) holds complete, twice-adversarially-audited M6 Part 6 + Part 4/5 review hardening + 5/5 Bucket A UX closures with final `examen gate --all` (`5,387/5,387`, 0 flakes) and `examen live` (`74/74` full + `14/14` final affected) green. Next: merge `m6-part6` into `main` & push on owner approval, then proceed to **M6 Part 7** (*Sepulcra*'s maps 2 and 3).
+
+---
+
+## Rotated from HANDOFF.md on 2026-12-15 (2026-12-14 Part 7 handback, word for word)
+
+### 2026-12-14 — M6 Part 7 handback (merged into `main` at `f7083dff`)
+
+**What changed & why (local branch `m6-part7` branched from `main` at `5534806e`, final code commit `f69cc432` + final reconciled docs):**
+All M6 Part 7 deliverables ([docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md), [docs/design/PART7_EXIT.md](docs/design/PART7_EXIT.md)) — 6-face cube maps, closed 2026-11-24 elemental rulings, 1,000-seed balance sweeps, live Parts 4–6 dogfooding, cold visual audit (`S1`–`S8`), Adversarial Review Rounds 1 & 2 (`15 + 4` findings), and 4 `examen live` fixes — are implemented, verified, and landed cleanly on local branch `m6-part7` (**not yet pushed**; `main` untouched at `5534806e`):
+- **6-face cube rules & Map 1 parity (`28d200a5`, `c7590e46` — `games/sepulcra`, 177/177 tests):** added `Face::Bottom`, 6-face rim links & shortest-path BFS/Dijkstra routing, data-driven `BiomeTheme`/`MapCatalog`, and closed both 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4) while keeping Map 1 (`slab_01`) and `data/proving/` bit-identical (`STATE_VERSION_PLAIN = 1`, hashes, replays, Lex parity, 8 legacy effects).
+- **1,000-seed release balance sweeps (`957f09ff`, `21f2d2c2` — 9,000 runs total):** Map 2 Frozen Wasteland (`map_2`, 6 frost stones + 4 frost mobs) **`91.2%`** (`912/88`; `no_air`/`full_block`/`none` `0.0%`); Map 3 Volcanic Rift (`map_3`, 7 volcanic stones incl. `Sylva` + 5 volcanic mobs incl. `Tumidus`) **`92.6%`** (`926/74`) vs **`47.9%`** (`479/521`, `-44.7 pp`, `5.1×` lower mean tombstones, `6.6×` more root ignitions) without `Sylva`, with `no_air`/`full_block`/`none` `0.0%` and `0/0` stranded/Furor.
+- **Live Parts 4, 5 & 6 dogfooding + app integration (`74265e52`, `7c05c16d`, `2bb6fe2b`, `85fa44d6`, `9bf6194a`, `a87ac860`, `f69cc432` — `games/sepulcra-app`, 134/134 tests):** 29 Frost/Volcanic recipes & 9 rigged mobs with `graphs.creature` anim sets (`85` studio assets, `14` rigged GLB round-trips); active Effectus WCAG 2.3.1 Flash Governor; 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS` headroom, Frost/Volcanic `-24 LUFS`); `campaign.story.json` babble narrator (skippable via `Action::Cancel`, Map 1 `intro.json` flyover subtitles preserved); 521-key `en`/`de` localisation (`OnceLock`-cached built-in keys avoiding engine-thread stalls, `MAX_KEYS = 8,192`, `MAX_STYLE_SUBJECTS = 256`); full `-84°..+86°` orbit + slab AABB clamp, underside fill light & lifted fog occlusion, dynamic build bar/radial menu (incl. `Shape::Gust` for `Ventus`), 6-face `Faces` bar, and accurate occluded screen-edge threat arrows.
+
+**What was verified & how:**
+- **Workspace gate (`rustc 1.100.0`, RTX 4090 Laptop GPU):**
+  - Single-shot `examen gate --all --jobs 6` **PASSED** on `a87ac860` (`exit 0`, 1h31m13s: `5,427/5,427`, 5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed `1.38×–1.87×`, `clippy` + `clippy-linux` `0` warnings, debug + release).
+  - Final code commit `f69cc432`: `examen gate --all --jobs 6` (`1h48m23s`) passed `tests` **5,427/5,427** (`drivers_not_loaded: 0`), `repeat-1..5` **5/5** (`1,586/1,586`, `0` flakes), `slow-workers` **1,586/1,586**, `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` (only `speed` aborted on transient ~16× laptop throttle); immediate `examen gate --only speed --jobs 6` on `f69cc432` **PASSED (`exit 0`, 1m15s)** across all **44/44** named speed tests (**12** crates, factor `1.33×–1.67×`).
+- **GPU/desktop live checks (`examen live`, 26/26 PASS, `0` failures, `0` Vulkan validation errors):** `22/26` PASS on `a87ac860` (`C:/lv/p7-live-final`) + **7/7 PASS (`15m38s`)** affected re-run on `f69cc432` (`C:/lv/p7-live-fix`: `a11y_check`, `audio_check`, `l10n_check`, `sepulcra_play`, `studio_check`, `timeline_check`, `ui_check`).
+- **6 live RTX 4090 captures (`9bf6194a`, `validation_errors=0`) & audits:** title map select, Map 1 top, Map 2 top/bottom, Map 3 top (`Sylva` cyan root vs burning roots) & bottom; cold `sight-skeptic` (`S1`–`S8`) + Adversarial Review Rounds 1 (`15`) & 2 (`4`) + 4 live-check defects all closed.
+
+**What was NOT verified, named limits & next step:**
+- **Local branch `m6-part7` is NOT pushed** (`main` remains untouched at `5534806e`; awaiting owner merge/push word).
+- **Single-GPU host limit:** Intel iGPU verification still pending a dual-GPU/Linux/macOS host.
+- **Next:** merged into `main` at `f7083dff`; M6 Part 8 is now complete above on `m6-part8`.

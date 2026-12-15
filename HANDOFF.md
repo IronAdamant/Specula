@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-14**.
+next** only. Last updated **2026-12-15**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,9 +14,26 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-14: M6 Part 8 — Ship, M5 follow-ups & Part 9 seams complete on `main`)
+## Right now (2026-12-15: M6 Part 9 — Per-agent tokens, Windows SChannel OS TLS, dual code-mod sandboxes, opt-in mods & outside extensions complete on `m6-part9`)
 
-### 2026-12-14 — M6 Part 8 handback (merged & pushed to `origin/main`)
+### 2026-12-15 — M6 Part 9 handback (ready on local branch `m6-part9`, awaiting merge/push approval)
+
+**What changed & why (local branch `m6-part9` branched off `main` at `1465cba9`, final code commit `777a9470` + exit docs; unmerged & unpushed):**
+All M6 Part 9 deliverables ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWARMS.md), [docs/design/MODS.md](docs/design/MODS.md), [docs/design/EXTENSIONS.md](docs/design/EXTENSIONS.md), [docs/design/PART9_EXIT.md](docs/design/PART9_EXIT.md)), two independent Adversarial Review rounds (**50** Round 1 + **28** Round 2 = **78** findings closed), and 2 gate-caught fixes are implemented and verified across **51 zero-dependency workspace crates** (`84` files, `+32,816 / -691` LOC):
+- **Track A — Per-agent tokens, remote hardening & Windows SChannel OS TLS (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** OS CSPRNG (`specula_sys::random`, `bcrypt.dll` / `/dev/urandom`), Windows SChannel TLS 1.2/1.3 (`specula_sys::tls` via `secur32`/`crypt32`/`ncrypt`, `33/33` `specula-sys` tests), protocol `SessionAuth` (`Capabilities`, `RateLimits`, `world_scopes`, strict `Host`/`Origin`, bare pre-auth `401`, live `token_id` role downgrade, `DeadlineTcpStream` post-handshake deadlines, `KillSwitch`; `66/66` `specula-protocol` tests), `specula token new|list|revoke` & non-loopback `--bind` hard-gated on both tokens + TLS (recommending Tailscale/SSH/WireGuard tunnels first), per-token quotas (`ratelimit`), 64-agent `FairQueue`, generic host-path scrubbing + `artifact_read` (`remote_hygiene`, `remote_path_guard` `8/8`), structural `world_scopes` rollback in `write_policy` + full `playtest_run` enforcement, and `Channel::Door` + `security_kill_remote` (`cloud_swarm_e2e` `6/6`).
+- **Track B — Dual code-mod sandboxes, opt-in mods & outside extensions (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** new 51st crate **`specula-wasm`** (`#![forbid(unsafe_code)]`, `SIMULATION` deterministic, zero-dep WASM 1.0 + sign-ext + trunc-sat + bulk-memory + canonical-NaN floats + proportional fuel + real `rustc --target wasm32-unknown-unknown` E2E test, `21/21`; `wasm32-unknown-unknown` pinned in `rust-toolchain.toml` + CI) as **default** code-mod sandbox (`allow_code_mods: true`); opt-in Windows OS sandbox (`allow_native_code_mods: true`) via `OsProcessSandboxHost` + `#![forbid(unsafe_code)]` `specula-mod-host` (AppContainer / Restricted Token + Low-IL `S-1-16-4096` + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` + WER crash-dialog suppression + deadline `stdin` writer thread + `TAG_BOOT` anti-downgrade; `66/66` `specula-logic` tests); `specula.mod.v1` manifests/resolver/packer (`specula-pack` `27/27`, `specula mod pack|check|list`, `mod_list`/`mod_conflicts`, `--no-mods`, cascading quarantine in `specula-player` `7/7`, *Sepulcra* opt-in data-mod support, `mod_sandbox_e2e` `6/6`); formalized outside-extensions contract (`external_consumer` `5/5`, zero `Cargo.lock` changes).
+- **Gate-caught fixes (`777a9470`):** fixed an async-sync race in `project_engine.rs` (`project_put`/`project_remove` skipping `refresh` while `ProjectSync` is in flight + no double refresh) and scoped `status` import in `mod_sandbox_e2e.rs` for Linux `clippy`.
+
+**What was verified & how:**
+- **Full workspace gate (`777a9470`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** `examen gate --all --jobs 6` passed `tests` **5,672/5,672** (`exit 0`, `+154` tests vs Part 8), `repeat-1..5` **5/5** (`1,654/1,654`, **0 flakes**), `slow-workers` **1,654/1,654**, `clippy` + `clippy-linux` (`0` warnings, plus stripped `--no-default-features` & `wasm32-unknown-unknown` clean), `build-debug` + `build-release`; immediate `examen gate --only speed --jobs 6` **PASSED (`exit 0`, 1m 28s)** across **47/47** named speed tests across all **12** crates (`1.34×–1.58×`, clearing 1 transient post-relink tick-0 blip on untouched `elementa`).
+- **Guards:** all 13 workspace guard suites **58/58 PASS** (including `ship_strip` `5/5` with `0` TCP ports, `remote_path_guard` `8/8`, `clock_guard` `10/10`, `zero_dep` `1/1`, `dll_owners` `1/1`, `determinism_lints` `4/4`) plus `specula-examen` doc guards **7/7** & unit tests **87/87**.
+
+**What was NOT verified, Part 13 macOS/Linux carryover & next step:**
+- **Part 13 OS carryover** (tracked in [docs/ROADMAP.md](docs/ROADMAP.md#part-9-os-carryover-checklist-for-part-13-macos--linux)): macOS `Network.framework` TLS, `SecRandomCopyBytes`/`CommonCrypto` SHA-256, macOS Seatbelt & Linux namespaces/`seccomp-bpf` native-mod sandboxes, Linux tunnel-only enforcement, and native ARM64/Linux `specula-wasm` parity.
+- **Honest limits:** automated SChannel TLS tests use an ephemeral CNG self-signed cert on loopback rather than a live WAN multi-host Claude swarm; Intel reference iGPU still unrun on this RTX 4090 laptop.
+- **Branch status & next:** sitting clean on local branch `m6-part9` (unmerged, unpushed); await owner merge/push word, then proceed to **M6 Part 10** (the shader language).
+
+### 2026-12-14 — M6 Part 8 handback (merged & pushed to `origin/main` at `1465cba9`)
 
 **What changed & why (developed on `m6-part8` off `f7083dff`, final code commit `d3874b3c` + exit docs, merged & pushed to `origin/main`):**
 All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)), all four M5 performance follow-ups, the folded [docs/ROADMAP.md](docs/ROADMAP.md) module-build isolation + Job Objects + note `WriterAuthority` items, four Part-9-accelerating seams (`P9-A`..`P9-D`), and two independent Adversarial Review rounds (`7` Round 1 + `5` Round 2 findings + 1 gate-caught regression) are implemented and verified across **50 zero-dependency workspace crates**:
@@ -34,27 +51,7 @@ All M6 Part 8 deliverables ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/de
 - **Honest limits:** Intel reference iGPU not present on this RTX 4090 laptop (`reference_igpu_verified: false`); `specula-steam` tested against mock `cdylib` rather than a live Steamworks App ID; `vsync` (FIFO) and `resolution_scale` are persisted/surfaced rather than dynamically reconfiguring swapchain/render-target scale yet.
 - **Next:** proceed to **M6 Part 9** (per-agent tokens & mods/outside extensions, directly on top of `P9-A`..`P9-D`).
 
-### 2026-12-14 — M6 Part 7 handback (merged into `main` at `f7083dff`)
-
-**What changed & why (local branch `m6-part7` branched from `main` at `5534806e`, final code commit `f69cc432` + final reconciled docs):**
-All M6 Part 7 deliverables ([docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md), [docs/design/PART7_EXIT.md](docs/design/PART7_EXIT.md)) — 6-face cube maps, closed 2026-11-24 elemental rulings, 1,000-seed balance sweeps, live Parts 4–6 dogfooding, cold visual audit (`S1`–`S8`), Adversarial Review Rounds 1 & 2 (`15 + 4` findings), and 4 `examen live` fixes — are implemented, verified, and landed cleanly on local branch `m6-part7` (**not yet pushed**; `main` untouched at `5534806e`):
-- **6-face cube rules & Map 1 parity (`28d200a5`, `c7590e46` — `games/sepulcra`, 177/177 tests):** added `Face::Bottom`, 6-face rim links & shortest-path BFS/Dijkstra routing, data-driven `BiomeTheme`/`MapCatalog`, and closed both 2026-11-24 elemental rulings (`3.0 m` `Tumidus` blast; `roots_burn` + `Sylva` `ward_roots` & Save v4) while keeping Map 1 (`slab_01`) and `data/proving/` bit-identical (`STATE_VERSION_PLAIN = 1`, hashes, replays, Lex parity, 8 legacy effects).
-- **1,000-seed release balance sweeps (`957f09ff`, `21f2d2c2` — 9,000 runs total):** Map 2 Frozen Wasteland (`map_2`, 6 frost stones + 4 frost mobs) **`91.2%`** (`912/88`; `no_air`/`full_block`/`none` `0.0%`); Map 3 Volcanic Rift (`map_3`, 7 volcanic stones incl. `Sylva` + 5 volcanic mobs incl. `Tumidus`) **`92.6%`** (`926/74`) vs **`47.9%`** (`479/521`, `-44.7 pp`, `5.1×` lower mean tombstones, `6.6×` more root ignitions) without `Sylva`, with `no_air`/`full_block`/`none` `0.0%` and `0/0` stranded/Furor.
-- **Live Parts 4, 5 & 6 dogfooding + app integration (`74265e52`, `7c05c16d`, `2bb6fe2b`, `85fa44d6`, `9bf6194a`, `a87ac860`, `f69cc432` — `games/sepulcra-app`, 134/134 tests):** 29 Frost/Volcanic recipes & 9 rigged mobs with `graphs.creature` anim sets (`85` studio assets, `14` rigged GLB round-trips); active Effectus WCAG 2.3.1 Flash Governor; 8 elemental SFX + 3 BS.1770 `music_set` packs (`map1_set` `-29 LUFS` headroom, Frost/Volcanic `-24 LUFS`); `campaign.story.json` babble narrator (skippable via `Action::Cancel`, Map 1 `intro.json` flyover subtitles preserved); 521-key `en`/`de` localisation (`OnceLock`-cached built-in keys avoiding engine-thread stalls, `MAX_KEYS = 8,192`, `MAX_STYLE_SUBJECTS = 256`); full `-84°..+86°` orbit + slab AABB clamp, underside fill light & lifted fog occlusion, dynamic build bar/radial menu (incl. `Shape::Gust` for `Ventus`), 6-face `Faces` bar, and accurate occluded screen-edge threat arrows.
-
-**What was verified & how:**
-- **Workspace gate (`rustc 1.100.0`, RTX 4090 Laptop GPU):**
-  - Single-shot `examen gate --all --jobs 6` **PASSED** on `a87ac860` (`exit 0`, 1h31m13s: `5,427/5,427`, 5/5 repeats `1,586/1,586` `0` flakes, `slow-workers` `1,586/1,586`, `44/44` speed `1.38×–1.87×`, `clippy` + `clippy-linux` `0` warnings, debug + release).
-  - Final code commit `f69cc432`: `examen gate --all --jobs 6` (`1h48m23s`) passed `tests` **5,427/5,427** (`drivers_not_loaded: 0`), `repeat-1..5` **5/5** (`1,586/1,586`, `0` flakes), `slow-workers` **1,586/1,586**, `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` (only `speed` aborted on transient ~16× laptop throttle); immediate `examen gate --only speed --jobs 6` on `f69cc432` **PASSED (`exit 0`, 1m15s)** across all **44/44** named speed tests (**12** crates, factor `1.33×–1.67×`).
-- **GPU/desktop live checks (`examen live`, 26/26 PASS, `0` failures, `0` Vulkan validation errors):** `22/26` PASS on `a87ac860` (`C:/lv/p7-live-final`) + **7/7 PASS (`15m38s`)** affected re-run on `f69cc432` (`C:/lv/p7-live-fix`: `a11y_check`, `audio_check`, `l10n_check`, `sepulcra_play`, `studio_check`, `timeline_check`, `ui_check`).
-- **6 live RTX 4090 captures (`9bf6194a`, `validation_errors=0`) & audits:** title map select, Map 1 top, Map 2 top/bottom, Map 3 top (`Sylva` cyan root vs burning roots) & bottom; cold `sight-skeptic` (`S1`–`S8`) + Adversarial Review Rounds 1 (`15`) & 2 (`4`) + 4 live-check defects all closed.
-
-**What was NOT verified, named limits & next step:**
-- **Local branch `m6-part7` is NOT pushed** (`main` remains untouched at `5534806e`; awaiting owner merge/push word).
-- **Single-GPU host limit:** Intel iGPU verification still pending a dual-GPU/Linux/macOS host.
-- **Next:** merged into `main` at `f7083dff`; M6 Part 8 is now complete above on `m6-part8`.
-
-*(The superseded 2026-12-13 Part 6 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-14; the 2026-12-13 Part 5 handback, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
+*(The superseded 2026-12-14 Part 7 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-15; the 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -150,7 +147,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   Map 3 `92.6%` vs `47.9%` `no_sylva`), 29 Frost/Volcanic recipes & 9 rigged mobs (`85` studio assets,
   `14` rigged GLBs), active Effectus Flash Governor, 8 elemental SFX + 3 calibrated `music_set` packs,
   `campaign.story.json` babble narrator, and full 521-key `en`/`de` localisation.
-- **Part 8, ship + M5 follow-ups + folded security & Part 9 seams: done 2026-12-14 on `main`**
+- **Part 8, ship + M5 follow-ups + folded security & Part 9 seams: done 2026-12-14 on `main` (`1465cba9`)**
   ([docs/design/SHIP.md](docs/design/SHIP.md), [docs/design/PART8_EXIT.md](docs/design/PART8_EXIT.md)):
   **50 zero-dep crates** (`specula-pack` `.spak` v1 + `PackStack`/`AssetSource` + zero-bypass `licenses.json`
   & Sepulcra 181/181 assets `-71.2%`; feature-gated stripped `specula` + `specula-player` `22.99 MiB` +
@@ -159,6 +156,15 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `specula.crash.v1` + `examen crash-triage`; `examen soak` `9,600` ticks / `0` leaks + `examen release-check`
   800p Deck pre-flight; all 4 M5 perf follow-ups; per-user module build isolation + `.specula-used` pruning +
   `JobObject` + note `WriterAuthority` + `Authenticator` seam `P9-A`..`P9-D`).
+- **Part 9, per-agent tokens, OS TLS, mods and outside extensions: done 2026-12-15 on Windows (`m6-part9`)**
+  ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWARMS.md), [docs/design/MODS.md](docs/design/MODS.md),
+  [docs/design/EXTENSIONS.md](docs/design/EXTENSIONS.md), [docs/design/PART9_EXIT.md](docs/design/PART9_EXIT.md)):
+  **51 zero-dep crates** (OS CSPRNG + Windows SChannel TLS 1.2/1.3, per-agent bearer tokens + hard
+  non-loopback bind gate, `Capabilities`/`RateLimits`/`world_scopes`/`FairQueue`/remote path scrubbing/`artifact_read`,
+  `Channel::Door` + `security_kill_remote`, zero-dep `#![forbid(unsafe_code)]` deterministic `specula-wasm`
+  default code-mod sandbox + opt-in Windows AppContainer/Restricted-Low-IL `specula-mod-host` OS sandbox,
+  `specula.mod.v1` opt-in mods + `--no-mods` + *Sepulcra* opt-in data-mod support, formalized outside-extensions
+  contract + `external_consumer` proof; macOS/Linux OS surfaces carried to Part 13).
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its
@@ -201,7 +207,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   at named places, then one mesh; a resize is a change of numbers. The `body` stage is built with a
   person as its first test, and the figure's mends are made there. Noted and not designed: a plan as
   data ("procedurally generated generator"), drawn out of three plans written by hand first.
-- **For M6 (owner's 2026-11-16 direction; Parts 6 & 7 implemented, Parts 8–14 still pending):** a storyline tree, reputation, an RPG set-up, captions,
+- **For M6 (owner's 2026-11-16 direction; Parts 6–9 implemented on Windows, Parts 10–14 still pending):** a storyline tree, reputation, an RPG set-up, captions,
   quests, music, all optional data; speech only as the project really has it; Sepulcra ships
   with its three maps, and its balance stays risky; remote agents get no native code, window
   input or module source unless a token names them; light is vendor-neutral, never dependent on
