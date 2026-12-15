@@ -568,12 +568,12 @@ fn adapters_in(line: &str) -> Option<u64> {
 
 /// The gate. Returns the process's exit code: 0 passed, 1 failed, 2 asked wrongly.
 pub fn main(mut args: Args) -> i32 {
-    let default_jobs = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).clamp(4, 16)) as u64;
+    let default_jobs = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).clamp(4, 12)) as u64;
     let parsed = (|| -> Result<_, String> {
         let opts = Options {
             jobs: args.number("--jobs", default_jobs)?,
             repeat: args.number("--repeat", 5)?,
-            threads: args.number("--threads", 16)?,
+            threads: args.number("--threads", 12)?,
             slow_workers_ms: args.number("--slow-workers-ms", 30)?,
             package: args.value("--package")?.unwrap_or_else(|| "specula".to_owned()),
             no_gpu: args.flag("--no-gpu"),

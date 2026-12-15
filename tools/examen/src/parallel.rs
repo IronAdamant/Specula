@@ -228,26 +228,38 @@ fn estimate_seconds(b: &TestBinary, timings: &BTreeMap<String, f64>) -> f64 {
     }
 }
 
-/// Per-binary `--test-threads` budget chosen from total available hardware threads and binary type.
-pub fn threads_for(b: &TestBinary, total_cpus: usize, est_secs: f64) -> usize {
-    let cpus = total_cpus.max(1);
+/// Total concurrent test-thread budget for the host: uses all cores on small CI runners (<= 8
+/// threads), and caps large multi-core hosts/laptops at half of logical threads (max 16) so
+/// parallel test binaries hold full turbo boost without tripping thermal latches or RAM swapping.
+pub fn pool_budget(hw_cpus: usize) -> usize {
+    let hw = hw_cpus.max(1);
+    if hw <= 8 {
+        hw
+    } else {
+        (hw / 2).clamp(8, 16)
+    }
+}
+
+/// Per-binary `--test-threads` budget chosen from the concurrent `pool` budget and binary type.
+pub fn threads_for(b: &TestBinary, pool: usize, est_secs: f64) -> usize {
+    let pool = pool.max(1);
     if b.package == "specula" && b.is_lib() {
-        // Empirical optimum on multi-core hosts: 32 concurrent Engine/Vulkan threads thrash 2x slower than 12-16.
-        return cpus.clamp(1, 12);
+        // 6 threads at pool=16: pairs cleanly with `specula-formae::lib` (10 threads) at t = 0
+        // without exceeding the 16-thread thermal/RAM ceiling.
+        return (pool * 3 / 8).clamp(1, 8);
     }
     if b.is_gpu() {
-        return (cpus / 4).clamp(1, 6);
+        return (pool / 4).clamp(1, 4);
     }
     if b.package == "specula-formae" && b.is_lib() {
-        // Largest pure-CPU suite: give it 20 threads on a 32-thread host so it pairs cleanly with
-        // `specula::lib` (12 threads) at t = 0 without idling cores.
-        return (cpus * 3 / 4).clamp(1, 20);
+        // Largest pure-CPU suite: 10 threads at pool=16 so `specula::lib` (6) runs alongside it.
+        return (pool * 5 / 8).clamp(1, 10);
     }
     if HEAVY_CPU_PACKAGES.contains(&b.package.as_str()) || est_secs >= 10.0 {
-        let cap = if b.is_lib() { 12 } else { 8 };
-        return (cpus / 2).clamp(1, cap);
+        let cap = if b.is_lib() { 8 } else { 6 };
+        return (pool / 2).clamp(1, cap);
     }
-    (cpus / 8).clamp(1, 4)
+    (pool / 4).clamp(1, 4)
 }
 
 /// Runs a single compiled test binary directly with `CARGO_MANIFEST_DIR` / `CARGO_PKG_NAME` set
@@ -325,7 +337,8 @@ pub struct ParallelRun<'a> {
 pub fn run_binaries_parallel(binaries: &[TestBinary], opts: ParallelRun<'_>) -> Ran {
     let ParallelRun { build_log, extra_tail_log, log_path, timings_path, out_dir, env, step_limit } = opts;
     let started = Instant::now();
-    let total_cpus = std::thread::available_parallelism().map_or(8, |n| n.get()).clamp(1, 32);
+    let hw_cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    let total_cpus = pool_budget(hw_cpus);
     let mut timings = load_timings(timings_path);
     let mut jobs: Vec<QueueJob> = binaries
         .iter()
@@ -338,7 +351,7 @@ pub fn run_binaries_parallel(binaries: &[TestBinary], opts: ParallelRun<'_>) -> 
     // Longest-job-first so stragglers start at t = 0 and never dangle at the tail.
     jobs.sort_by(|a, b| b.est_secs.total_cmp(&a.est_secs).then_with(|| a.binary.key.cmp(&b.binary.key)));
     let total = jobs.len();
-    let workers = total_cpus.min(total.max(1)).min(16);
+    let workers = total_cpus.min(total.max(1)).min(8);
 
     let state = Arc::new((
         Mutex::new(PoolState { pending: jobs, avail_threads: total_cpus, gpu_busy: false, finished: 0, aborted: false, results: Vec::with_capacity(total) }),
@@ -553,9 +566,12 @@ mod tests {
             executable: PathBuf::from("formae.exe"),
         };
         assert!(specula_lib.is_gpu() && !formae_lib.is_gpu());
-        assert_eq!(threads_for(&specula_lib, 32, 100.0), 12);
+        assert_eq!(pool_budget(4), 4);
+        assert_eq!(pool_budget(8), 8);
+        assert_eq!(pool_budget(32), 16);
+        assert_eq!(threads_for(&specula_lib, 16, 100.0), 6);
         assert_eq!(threads_for(&specula_lib, 1, 100.0), 1);
-        assert_eq!(threads_for(&formae_lib, 32, 100.0), 20);
+        assert_eq!(threads_for(&formae_lib, 16, 100.0), 10);
         assert_eq!(threads_for(&formae_lib, 1, 100.0), 1);
 
         let dir = std::env::temp_dir().join(format!("examen-par-time-{}", std::process::id()));
