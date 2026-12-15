@@ -23,6 +23,7 @@ use specula_core::Json;
 
 use crate::error::{ErrorCode, RecipeError};
 use crate::shape::Rgba;
+use crate::texgraph::{self, MicroDetailParams, MicroDetailPreset, TexGraph};
 
 /// How a preset is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,74 @@ pub struct MaterialPreset {
     pub opacity: f32,
 }
 
+/// Optional procedural organic surface micro-detail attached to a material preset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicroDetailConfig {
+    pub preset: MicroDetailPreset,
+    pub size: u32,
+    pub seed: u64,
+    pub normal_strength: Option<f32>,
+    pub roughness_base: Option<f32>,
+    pub color_variation: Option<f32>,
+    pub ao_strength: Option<f32>,
+}
+
+impl MicroDetailConfig {
+    pub fn from_preset(preset: MicroDetailPreset) -> Self {
+        Self {
+            preset,
+            size: texgraph::DEFAULT_SIZE,
+            seed: 1,
+            normal_strength: None,
+            roughness_base: None,
+            color_variation: None,
+            ao_strength: None,
+        }
+    }
+
+    /// Build a [`TexGraph`] tinted by `base_color` using this config's overrides over preset defaults.
+    pub fn to_graph(&self, base_color: Rgba) -> TexGraph {
+        let mut p = MicroDetailParams::for_preset(self.preset, base_color);
+        p.size = self.size;
+        p.seed = self.seed;
+        if let Some(v) = self.normal_strength {
+            p.normal_strength = v;
+        }
+        if let Some(v) = self.roughness_base {
+            p.roughness_base = v;
+        }
+        if let Some(v) = self.color_variation {
+            p.color_variation = v;
+        }
+        if let Some(v) = self.ao_strength {
+            p.ao_strength = v;
+        }
+        TexGraph::organic_preset(&p)
+    }
+}
+
+/// Optional anisotropic hair/fur shading metadata attached to a material preset (kept separate from
+/// [`MaterialKind`] so existing material consumers stay backward-compatible).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HairStyleMeta {
+    /// Kajiya-Kay / Marschner-style secondary sheen strength (`0.0..=1.0`).
+    pub sheen: f32,
+    /// Strand tangent anisotropy (`0.0..=1.0`).
+    pub anisotropy: f32,
+    /// Optional darker root tint (`#rrggbb`).
+    pub root_color: Option<Rgba>,
+    /// Optional lighter tip tint (`#rrggbb`).
+    pub tip_color: Option<Rgba>,
+    /// Optional micro-detail surface preset (typically `fur` or `feathers`).
+    pub micro_detail: Option<MicroDetailPreset>,
+}
+
+impl Default for HairStyleMeta {
+    fn default() -> Self {
+        Self { sheen: 0.35, anisotropy: 0.65, root_color: None, tip_color: None, micro_detail: None }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub name: String,
@@ -56,6 +125,10 @@ pub struct Style {
     pub materials: BTreeMap<String, MaterialPreset>,
     /// A role (what a library entry's part is for) to one of `materials` by name.
     pub roles: BTreeMap<String, String>,
+    /// Optional organic surface micro-detail preset configuration keyed by material name.
+    pub micro_details: BTreeMap<String, MicroDetailConfig>,
+    /// Optional hair shading metadata keyed by material name.
+    pub hair_styles: BTreeMap<String, HairStyleMeta>,
 }
 
 /// Presets [`RoleMissing`] names: the nearest in colour to the role's hint.
@@ -114,7 +187,14 @@ impl Style {
                 "materials" => {
                     for (name, m) in v.as_object().ok_or_else(|| style_err("materials", "must be an object"))? {
                         let path = format!("materials.{name}");
-                        style.materials.insert(name.clone(), parse_material(&path, m)?);
+                        let (preset, micro, hair) = parse_material(&path, m)?;
+                        style.materials.insert(name.clone(), preset);
+                        if let Some(mc) = micro {
+                            style.micro_details.insert(name.clone(), mc);
+                        }
+                        if let Some(hm) = hair {
+                            style.hair_styles.insert(name.clone(), hm);
+                        }
                     }
                 }
                 "roles" => {
@@ -230,9 +310,125 @@ impl Style {
             .or_else(|| self.color(name))
             .or_else(|| self.roles.get(name).and_then(|to| self.materials.get(to).map(|m| m.color)))
     }
+
+    /// Optional organic micro-detail configuration attached to `material`.
+    pub fn micro_detail(&self, material: &str) -> Option<&MicroDetailConfig> {
+        self.micro_details.get(material)
+    }
+
+    /// Build the procedural [`TexGraph`] for `material`'s organic micro-detail preset, if configured.
+    pub fn micro_detail_graph(&self, material: &str) -> Option<TexGraph> {
+        let cfg = self.micro_details.get(material)?;
+        let mat = self.materials.get(material)?;
+        Some(cfg.to_graph(mat.color))
+    }
+
+    /// Optional anisotropic hair/fur shading metadata attached to `material`.
+    pub fn hair_meta(&self, material: &str) -> Option<&HairStyleMeta> {
+        self.hair_styles.get(material)
+    }
 }
 
-fn parse_material(path: &str, m: &Json) -> Result<MaterialPreset, RecipeError> {
+fn parse_micro_detail(path: &str, v: &Json) -> Result<MicroDetailConfig, RecipeError> {
+    if let Some(name) = v.as_str() {
+        let preset = MicroDetailPreset::parse(name)
+            .ok_or_else(|| style_err(path, "micro_detail preset must be one of: skin, fur, scales, feathers, chitin, horn_claw"))?;
+        return Ok(MicroDetailConfig::from_preset(preset));
+    }
+    let obj = v.as_object().ok_or_else(|| style_err(path, "micro_detail must be a preset name or object"))?;
+    let mut preset: Option<MicroDetailPreset> = None;
+    let mut cfg = MicroDetailConfig::from_preset(MicroDetailPreset::Skin);
+    for (k, val) in obj {
+        let fpath = format!("{path}.{k}");
+        let ranged = |lo: f32, hi: f32| {
+            val.as_f64()
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite() && *x >= lo && *x <= hi)
+                .ok_or_else(|| RecipeError::new(fpath.as_str(), ErrorCode::OutOfRange, format!("must be a number in {lo}..={hi}")))
+        };
+        match k.as_str() {
+            "preset" => {
+                let name = val.as_str().ok_or_else(|| style_err(&fpath, "must be a string"))?;
+                preset = Some(
+                    MicroDetailPreset::parse(name)
+                        .ok_or_else(|| style_err(&fpath, "must be one of: skin, fur, scales, feathers, chitin, horn_claw"))?,
+                );
+            }
+            "size" => {
+                let s = ranged(texgraph::MIN_SIZE as f32, texgraph::MAX_SIZE as f32)?;
+                if crate::dmath::fract(s) != 0.0 || !(s as u32).is_power_of_two() {
+                    return Err(RecipeError::new(
+                        &fpath,
+                        ErrorCode::OutOfRange,
+                        format!("size must be a power of two in {}..={}", texgraph::MIN_SIZE, texgraph::MAX_SIZE),
+                    ));
+                }
+                cfg.size = s as u32;
+            }
+            "seed" => {
+                let n = val
+                    .as_f64()
+                    .filter(|x| x.is_finite() && *x >= 0.0 && *x <= (u32::MAX as f64) && crate::dmath::fract(*x as f32) == 0.0)
+                    .ok_or_else(|| RecipeError::new(&fpath, ErrorCode::OutOfRange, "seed must be a non-negative integer"))?;
+                cfg.seed = n as u64;
+            }
+            "normal_strength" => cfg.normal_strength = Some(ranged(0.0, 16.0)?),
+            "roughness_base" => cfg.roughness_base = Some(ranged(0.05, 0.95)?),
+            "color_variation" => cfg.color_variation = Some(ranged(0.0, 0.5)?),
+            "ao_strength" => cfg.ao_strength = Some(ranged(0.0, 1.0)?),
+            _ => {
+                return Err(RecipeError::new(
+                    fpath,
+                    ErrorCode::UnknownField,
+                    "micro_detail fields: preset, size, seed, normal_strength, roughness_base, color_variation, ao_strength",
+                ));
+            }
+        }
+    }
+    cfg.preset = preset.ok_or_else(|| RecipeError::new(format!("{path}.preset"), ErrorCode::MissingField, "micro_detail object requires preset"))?;
+    Ok(cfg)
+}
+
+fn parse_hair_meta(path: &str, v: &Json) -> Result<HairStyleMeta, RecipeError> {
+    let obj = v.as_object().ok_or_else(|| style_err(path, "hair metadata must be an object"))?;
+    let mut h = HairStyleMeta::default();
+    for (k, val) in obj {
+        let fpath = format!("{path}.{k}");
+        let ranged = |lo: f32, hi: f32| {
+            val.as_f64()
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite() && *x >= lo && *x <= hi)
+                .ok_or_else(|| RecipeError::new(fpath.as_str(), ErrorCode::OutOfRange, format!("must be a number in {lo}..={hi}")))
+        };
+        match k.as_str() {
+            "sheen" => h.sheen = ranged(0.0, 1.0)?,
+            "anisotropy" => h.anisotropy = ranged(0.0, 1.0)?,
+            "root_color" => {
+                h.root_color = Some(val.as_str().and_then(parse_hex).ok_or_else(|| style_err(&fpath, "must be \"#rrggbb\""))?);
+            }
+            "tip_color" => {
+                h.tip_color = Some(val.as_str().and_then(parse_hex).ok_or_else(|| style_err(&fpath, "must be \"#rrggbb\""))?);
+            }
+            "micro_detail" => {
+                let name = val.as_str().ok_or_else(|| style_err(&fpath, "must be a preset name string"))?;
+                h.micro_detail = Some(
+                    MicroDetailPreset::parse(name)
+                        .ok_or_else(|| style_err(&fpath, "must be one of: skin, fur, scales, feathers, chitin, horn_claw"))?,
+                );
+            }
+            _ => {
+                return Err(RecipeError::new(
+                    fpath,
+                    ErrorCode::UnknownField,
+                    "hair fields: sheen, anisotropy, root_color, tip_color, micro_detail",
+                ));
+            }
+        }
+    }
+    Ok(h)
+}
+
+fn parse_material(path: &str, m: &Json) -> Result<(MaterialPreset, Option<MicroDetailConfig>, Option<HairStyleMeta>), RecipeError> {
     let obj = m.as_object().ok_or_else(|| style_err(path, "material must be an object"))?;
     let mut p = MaterialPreset {
         kind: MaterialKind::Standard,
@@ -243,6 +439,8 @@ fn parse_material(path: &str, m: &Json) -> Result<MaterialPreset, RecipeError> {
         specular: 0.25,
         opacity: 1.0,
     };
+    let mut micro: Option<MicroDetailConfig> = None;
+    let mut hair: Option<HairStyleMeta> = None;
     for (k, v) in obj {
         let fpath = format!("{path}.{k}");
         let num = |lo: f32, hi: f32| {
@@ -265,11 +463,13 @@ fn parse_material(path: &str, m: &Json) -> Result<MaterialPreset, RecipeError> {
             "emissive" => p.emissive = num(0.0, 100.0)?,
             "specular" => p.specular = num(0.0, 1.0)?,
             "opacity" => p.opacity = num(0.0, 1.0)?,
+            "micro_detail" => micro = Some(parse_micro_detail(&fpath, v)?),
+            "hair" => hair = Some(parse_hair_meta(&fpath, v)?),
             "notes" => {}
-            _ => return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "material fields: kind, color, roughness, metallic, emissive, specular, opacity, notes")),
+            _ => return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "material fields: kind, color, roughness, metallic, emissive, specular, opacity, micro_detail, hair, notes")),
         }
     }
-    Ok(p)
+    Ok((p, micro, hair))
 }
 
 #[cfg(test)]
@@ -349,5 +549,69 @@ mod tests {
         assert_eq!(s.color_for("fox", "coat"), Some(s.materials["fur"].color));
         assert_eq!(s.color_for("arctic_wolf", "eye"), s.palette.get("arctic_wolf.eye").copied());
         assert_eq!(s.scoped_role("fox", "coat"), None);
+    }
+
+    #[test]
+    fn parses_organic_micro_detail_and_hair_metadata_and_bakes() {
+        let s = Style::parse(
+            r##"{
+              "style": "organic_test",
+              "materials": {
+                "human_skin": { "color": "#d6a488", "roughness": 0.48, "micro_detail": "skin" },
+                "dragon_hide": {
+                  "color": "#3d5c3a",
+                  "micro_detail": {
+                    "preset": "scales",
+                    "size": 64,
+                    "seed": 9,
+                    "normal_strength": 4.0,
+                    "roughness_base": 0.36,
+                    "color_variation": 0.15,
+                    "ao_strength": 0.7
+                  }
+                },
+                "head_hair": {
+                  "color": "#3a281c",
+                  "roughness": 0.62,
+                  "hair": {
+                    "sheen": 0.45,
+                    "anisotropy": 0.75,
+                    "root_color": "#211610",
+                    "tip_color": "#583d2b",
+                    "micro_detail": "fur"
+                  }
+                }
+              }
+            }"##,
+        )
+        .unwrap();
+
+        assert_eq!(s.micro_detail("human_skin").unwrap().preset, MicroDetailPreset::Skin);
+        let dragon = s.micro_detail("dragon_hide").unwrap();
+        assert_eq!((dragon.preset, dragon.size, dragon.seed), (MicroDetailPreset::Scales, 64, 9));
+        let graph = s.micro_detail_graph("dragon_hide").unwrap();
+        let set = texgraph::bake(&graph, 2).unwrap();
+        assert_eq!(set.size, 64);
+        assert!(set.normal.is_some());
+
+        let hair = s.hair_meta("head_hair").unwrap();
+        assert!((hair.sheen - 0.45).abs() < 1e-6);
+        assert!((hair.anisotropy - 0.75).abs() < 1e-6);
+        assert!(hair.root_color.is_some() && hair.tip_color.is_some());
+        assert_eq!(hair.micro_detail, Some(MicroDetailPreset::Fur));
+
+        // Validation errors.
+        assert_eq!(
+            Style::parse(r##"{"materials":{"a":{"color":"#ffffff","micro_detail":"marble"}}}"##).unwrap_err().path,
+            "materials.a.micro_detail"
+        );
+        assert_eq!(
+            Style::parse(r##"{"materials":{"a":{"color":"#ffffff","micro_detail":{"preset":"skin","size":100}}}}"##).unwrap_err().code,
+            ErrorCode::OutOfRange
+        );
+        assert_eq!(
+            Style::parse(r##"{"materials":{"a":{"color":"#ffffff","hair":{"sheen":1.5}}}}"##).unwrap_err().code,
+            ErrorCode::OutOfRange
+        );
     }
 }

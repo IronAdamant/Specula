@@ -550,6 +550,292 @@ impl TexGraph {
         let maps = 2 + self.derives_normal() as u64 + self.outputs.emissive.is_some() as u64;
         self.size as u64 * self.size as u64 * 4 * maps * 4 / 3
     }
+
+    /// Build a deterministic, seamless-tiling organic surface micro-detail graph.
+    ///
+    /// Every preset stays within [`MAX_WORK`] and [`MAX_MODEL_GPU_BYTES`] up to 512×512
+    /// and generates normal, roughness, subtle melanin/mottling albedo, and crease AO maps.
+    pub fn organic_preset(params: &MicroDetailParams) -> TexGraph {
+        build_organic_preset(params)
+    }
+}
+
+/// Six procedural organic surface micro-detail families for humans and creatures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MicroDetailPreset {
+    Skin,
+    Fur,
+    Scales,
+    Feathers,
+    Chitin,
+    HornClaw,
+}
+
+impl MicroDetailPreset {
+    pub const ALL: [MicroDetailPreset; 6] = [
+        Self::Skin,
+        Self::Fur,
+        Self::Scales,
+        Self::Feathers,
+        Self::Chitin,
+        Self::HornClaw,
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "skin" => Some(Self::Skin),
+            "fur" => Some(Self::Fur),
+            "scales" => Some(Self::Scales),
+            "feathers" => Some(Self::Feathers),
+            "chitin" => Some(Self::Chitin),
+            "horn_claw" => Some(Self::HornClaw),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skin => "skin",
+            Self::Fur => "fur",
+            Self::Scales => "scales",
+            Self::Feathers => "feathers",
+            Self::Chitin => "chitin",
+            Self::HornClaw => "horn_claw",
+        }
+    }
+}
+
+/// Parameters controlling an organic [`TexGraph::organic_preset`] bake.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicroDetailParams {
+    pub preset: MicroDetailPreset,
+    pub base_color: Rgba,
+    pub size: u32,
+    pub seed: u64,
+    pub normal_strength: f32,
+    pub roughness_base: f32,
+    pub color_variation: f32,
+    pub ao_strength: f32,
+}
+
+impl MicroDetailParams {
+    /// Physically grounded default parameters for `preset` tinted around `base_color`.
+    pub fn for_preset(preset: MicroDetailPreset, base_color: Rgba) -> Self {
+        let (normal_strength, roughness_base, color_variation, ao_strength) = match preset {
+            MicroDetailPreset::Skin => (1.6, 0.48, 0.08, 0.30),
+            MicroDetailPreset::Fur => (2.6, 0.72, 0.14, 0.55),
+            MicroDetailPreset::Scales => (3.4, 0.40, 0.14, 0.65),
+            MicroDetailPreset::Feathers => (2.4, 0.58, 0.12, 0.45),
+            MicroDetailPreset::Chitin => (2.0, 0.26, 0.10, 0.45),
+            MicroDetailPreset::HornClaw => (3.2, 0.44, 0.16, 0.60),
+        };
+        Self {
+            preset,
+            base_color,
+            size: DEFAULT_SIZE,
+            seed: 1,
+            normal_strength,
+            roughness_base,
+            color_variation,
+            ao_strength,
+        }
+    }
+}
+
+fn clamp_pow2_size(size: u32) -> u32 {
+    let s = size.clamp(MIN_SIZE, MAX_SIZE);
+    if s.is_power_of_two() {
+        s
+    } else {
+        s.next_power_of_two().min(MAX_SIZE)
+    }
+}
+
+fn shift_color(base: Rgba, factor: f32, bias: [f32; 3]) -> Rgba {
+    [
+        (base[0] * factor + bias[0]).clamp(0.0, 1.0),
+        (base[1] * factor + bias[1]).clamp(0.0, 1.0),
+        (base[2] * factor + bias[2]).clamp(0.0, 1.0),
+        base[3],
+    ]
+}
+
+fn build_organic_preset(params: &MicroDetailParams) -> TexGraph {
+    let size = clamp_pow2_size(params.size);
+    let seed = params.seed;
+    let base = params.base_color;
+    let var = if params.color_variation.is_finite() { params.color_variation.clamp(0.0, 0.5) } else { 0.08 };
+    let normal_strength = if params.normal_strength.is_finite() { params.normal_strength.clamp(0.0, 16.0) } else { 2.0 };
+    let rough_base = if params.roughness_base.is_finite() { params.roughness_base.clamp(0.05, 0.95) } else { 0.5 };
+    let ao_scale = if params.ao_strength.is_finite() { params.ao_strength.clamp(0.0, 1.0) } else { 0.45 };
+
+    let s0 = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(11);
+    let s1 = seed.wrapping_mul(0xbf58_476d_1ce4_e5b9).wrapping_add(37);
+    let s2 = seed.wrapping_mul(0x94d0_49bb_1331_11eb).wrapping_add(73);
+
+    let mut names = Vec::with_capacity(10);
+    let mut ops = Vec::with_capacity(10);
+    let mut push = |name: &str, op: Op| -> Input {
+        let idx = ops.len();
+        names.push(name.to_string());
+        ops.push(op);
+        Input::Node(idx)
+    };
+
+    let (albedo, height, rough, ao_strength) = match params.preset {
+        MicroDetailPreset::Skin => {
+            let dark_mottle = shift_color(base, 1.0 - 0.95 * var, [0.32 * var, -0.10 * var, -0.12 * var]);
+            let pore_dark = shift_color(base, 1.0 - 1.25 * var, [0.18 * var, -0.06 * var, -0.08 * var]);
+            let light_skin = shift_color(base, 1.0 + 0.70 * var, [0.06 * var, 0.05 * var, 0.03 * var]);
+
+            let pores = push("pores", Op::Noise { kind: NoiseKind::Worley, scale: 36, octaves: 1, gain: 0.5, seed: s0 });
+            let grain = push("grain", Op::Noise { kind: NoiseKind::Fbm, scale: 18, octaves: 3, gain: 0.52, seed: s1 });
+            let height = push("height", Op::Blend { a: pores, b: grain, mode: BlendMode::Mix, amount: 0.45, mask: None });
+            let mottle = push("mottle", Op::Noise { kind: NoiseKind::Fbm, scale: 5, octaves: 3, gain: 0.5, seed: s2 });
+            let base_tone = push("base_tone", Op::GradientMap { input: mottle, stops: vec![(0.2, dark_mottle), (0.52, base), (0.85, light_skin)] });
+            let pore_tone = push("pore_tone", Op::GradientMap { input: height.clone(), stops: vec![(0.0, pore_dark), (0.65, base), (1.0, light_skin)] });
+            let albedo = push("albedo", Op::Blend { a: base_tone, b: pore_tone, mode: BlendMode::Mix, amount: 0.35, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.15, 0.85],
+                    out_range: [(rough_base + 0.10).min(0.96), (rough_base - 0.08).max(0.12)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+        MicroDetailPreset::Fur => {
+            let undercoat = shift_color(base, 1.0 - 1.40 * var, [-0.04 * var, -0.05 * var, -0.06 * var]);
+            let guard_tip = shift_color(base, 1.0 + 0.90 * var, [0.08 * var, 0.07 * var, 0.05 * var]);
+
+            let strands = push("strands", Op::Bricks { rows: 8, cols: 24, mortar: 0.04, bevel: 0.32, offset: 0.5, jitter: 0.45, seed: s0 });
+            let flow = push("flow", Op::Noise { kind: NoiseKind::Fbm, scale: 6, octaves: 3, gain: 0.5, seed: s1 });
+            let warped = push("warped_strands", Op::Warp { input: strands, by: flow.clone(), amount: 0.06 });
+            let fine = push("fine_hairs", Op::Noise { kind: NoiseKind::Ridged, scale: 24, octaves: 2, gain: 0.55, seed: s2 });
+            let height = push("height", Op::Blend { a: warped, b: fine, mode: BlendMode::Mix, amount: 0.45, mask: None });
+            let coat_tone = push("coat_tone", Op::GradientMap { input: flow, stops: vec![(0.15, undercoat), (0.55, base), (0.90, guard_tip)] });
+            let strand_tone = push("strand_tone", Op::GradientMap { input: height.clone(), stops: vec![(0.0, undercoat), (0.60, base), (1.0, guard_tip)] });
+            let albedo = push("albedo", Op::Blend { a: coat_tone, b: strand_tone, mode: BlendMode::Mix, amount: 0.55, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.10, 0.90],
+                    out_range: [(rough_base + 0.14).min(0.98), (rough_base - 0.12).max(0.25)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+        MicroDetailPreset::Scales => {
+            let seam_dark = shift_color(base, 1.0 - 1.55 * var, [-0.06 * var, -0.04 * var, -0.04 * var]);
+            let dome_hi = shift_color(base, 1.0 + 0.85 * var, [0.06 * var, 0.08 * var, 0.04 * var]);
+
+            let imbricate = push("imbricate", Op::Bricks { rows: 16, cols: 16, mortar: 0.06, bevel: 0.32, offset: 0.5, jitter: 0.22, seed: s0 });
+            let organic = push("organic", Op::Noise { kind: NoiseKind::Fbm, scale: 6, octaves: 3, gain: 0.5, seed: s1 });
+            let scales_w = push("scales_warped", Op::Warp { input: imbricate, by: organic.clone(), amount: 0.045 });
+            let cells = push("cells", Op::Noise { kind: NoiseKind::WorleyEdge, scale: 16, octaves: 1, gain: 0.5, seed: s2 });
+            let height = push("height", Op::Blend { a: scales_w, b: cells, mode: BlendMode::Multiply, amount: 0.35, mask: None });
+            let tone_scale = push("tone_scale", Op::GradientMap { input: height.clone(), stops: vec![(0.0, seam_dark), (0.55, base), (0.95, dome_hi)] });
+            let tone_mottle = push("tone_mottle", Op::GradientMap { input: organic, stops: vec![(0.20, seam_dark), (0.55, base), (0.85, dome_hi)] });
+            let albedo = push("albedo", Op::Blend { a: tone_scale, b: tone_mottle, mode: BlendMode::Mix, amount: 0.35, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.05, 0.90],
+                    out_range: [(rough_base + 0.24).min(0.95), (rough_base - 0.14).max(0.12)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+        MicroDetailPreset::Feathers => {
+            let barb_shadow = shift_color(base, 1.0 - 1.35 * var, [-0.04 * var, -0.02 * var, 0.04 * var]);
+            let sheen_tip = shift_color(base, 1.0 + 0.80 * var, [0.04 * var, 0.06 * var, 0.08 * var]);
+
+            let vanes = push("vanes", Op::Bricks { rows: 8, cols: 16, mortar: 0.04, bevel: 0.30, offset: 0.5, jitter: 0.25, seed: s0 });
+            let barbules = push("barbules", Op::Bricks { rows: 16, cols: 32, mortar: 0.04, bevel: 0.35, offset: 0.25, jitter: 0.20, seed: s1 });
+            let flow = push("flow", Op::Noise { kind: NoiseKind::Fbm, scale: 5, octaves: 3, gain: 0.5, seed: s2 });
+            let warped = push("warped_barbules", Op::Warp { input: barbules, by: flow.clone(), amount: 0.04 });
+            let height = push("height", Op::Blend { a: vanes, b: warped, mode: BlendMode::Mix, amount: 0.50, mask: None });
+            let tone_vane = push("tone_vane", Op::GradientMap { input: height.clone(), stops: vec![(0.0, barb_shadow), (0.55, base), (0.95, sheen_tip)] });
+            let tone_mottle = push("tone_mottle", Op::GradientMap { input: flow, stops: vec![(0.20, barb_shadow), (0.50, base), (0.85, sheen_tip)] });
+            let albedo = push("albedo", Op::Blend { a: tone_vane, b: tone_mottle, mode: BlendMode::Mix, amount: 0.40, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.10, 0.90],
+                    out_range: [(rough_base + 0.14).min(0.95), (rough_base - 0.10).max(0.22)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+        MicroDetailPreset::Chitin => {
+            let pit_dark = shift_color(base, 1.0 - 1.45 * var, [-0.03 * var, -0.02 * var, 0.04 * var]);
+            let sheen_hi = shift_color(base, 1.0 + 0.75 * var, [0.02 * var, 0.06 * var, 0.08 * var]);
+
+            let pits = push("pits", Op::Noise { kind: NoiseKind::Worley, scale: 28, octaves: 1, gain: 0.5, seed: s0 });
+            let plateau = push("plateau", Op::Levels { input: pits, in_range: [0.0, 0.45], out_range: [0.25, 1.0] });
+            let wear = push("micro_wear", Op::Noise { kind: NoiseKind::Fbm, scale: 12, octaves: 3, gain: 0.5, seed: s1 });
+            let height = push("height", Op::Blend { a: plateau, b: wear.clone(), mode: BlendMode::Multiply, amount: 0.28, mask: None });
+            let tone_shell = push("tone_shell", Op::GradientMap { input: height.clone(), stops: vec![(0.15, pit_dark), (0.70, base), (1.0, sheen_hi)] });
+            let tone_mottle = push("tone_mottle", Op::GradientMap { input: wear, stops: vec![(0.15, pit_dark), (0.55, base), (0.90, sheen_hi)] });
+            let albedo = push("albedo", Op::Blend { a: tone_shell, b: tone_mottle, mode: BlendMode::Mix, amount: 0.45, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.20, 0.95],
+                    out_range: [(rough_base + 0.22).min(0.85), (rough_base - 0.08).max(0.10)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+        MicroDetailPreset::HornClaw => {
+            let groove_dark = shift_color(base, 1.0 - 1.50 * var, [-0.04 * var, -0.06 * var, -0.08 * var]);
+            let ridge_hi = shift_color(base, 1.0 + 0.85 * var, [0.08 * var, 0.06 * var, 0.02 * var]);
+
+            let rings = push("growth_rings", Op::Bricks { rows: 14, cols: 6, mortar: 0.03, bevel: 0.22, offset: 0.0, jitter: 0.30, seed: s0 });
+            let fibers = push("keratin_fibers", Op::Bricks { rows: 6, cols: 24, mortar: 0.04, bevel: 0.36, offset: 0.25, jitter: 0.35, seed: s1 });
+            let grain = push("grain", Op::Noise { kind: NoiseKind::Fbm, scale: 6, octaves: 3, gain: 0.5, seed: s2 });
+            let rings_w = push("rings_warped", Op::Warp { input: rings, by: grain.clone(), amount: 0.05 });
+            let height = push("height", Op::Blend { a: rings_w, b: fibers, mode: BlendMode::Mix, amount: 0.48, mask: None });
+            let tone_ridge = push("tone_ridge", Op::GradientMap { input: height.clone(), stops: vec![(0.0, groove_dark), (0.55, base), (0.95, ridge_hi)] });
+            let tone_band = push("tone_band", Op::GradientMap { input: grain, stops: vec![(0.15, groove_dark), (0.55, base), (0.90, ridge_hi)] });
+            let albedo = push("albedo", Op::Blend { a: tone_ridge, b: tone_band, mode: BlendMode::Mix, amount: 0.40, mask: None });
+            let rough = push(
+                "rough",
+                Op::Levels {
+                    input: height.clone(),
+                    in_range: [0.10, 0.90],
+                    out_range: [(rough_base + 0.18).min(0.92), (rough_base - 0.12).max(0.16)],
+                },
+            );
+            (albedo, height, rough, ao_scale)
+        }
+    };
+
+    TexGraph {
+        name: format!("organic_{}", params.preset.as_str()),
+        size,
+        seed,
+        names,
+        ops,
+        outputs: Outputs {
+            base_color: albedo,
+            normal: None,
+            height: Some(height),
+            normal_strength,
+            roughness: rough,
+            metallic: Input::Value(0.0),
+            ao: None,
+            ao_from_height: if ao_strength > 0.0 { Some((2, ao_strength)) } else { None },
+            emissive: None,
+            opacity: None,
+            alpha_cutoff: 0.5,
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1183,5 +1469,44 @@ mod tests {
         assert_eq!((e.path.as_str(), e.code), ("outputs.alpha_cutoff", ErrorCode::MissingField));
         let e = TexGraph::parse(&card.replace(r#""opacity": "blade""#, r#""opacity": "blade", "alpha_cutoff": 1"#), &s).unwrap_err();
         assert_eq!((e.path.as_str(), e.code), ("outputs.alpha_cutoff", ErrorCode::OutOfRange));
+    }
+
+    #[test]
+    fn all_six_organic_micro_detail_presets_bake_deterministically_within_budget() {
+        let base = [0.76, 0.58, 0.48, 1.0];
+        let mut hashes = BTreeMap::new();
+        for preset in MicroDetailPreset::ALL {
+            assert_eq!(MicroDetailPreset::parse(preset.as_str()), Some(preset));
+            let mut params = MicroDetailParams::for_preset(preset, base);
+            params.size = 64;
+            params.seed = 17;
+            let g64 = TexGraph::organic_preset(&params);
+            assert!(g64.cost() <= MAX_WORK, "{} 64 cost {}", preset.as_str(), g64.cost());
+            assert!(g64.gpu_bytes() <= MAX_MODEL_GPU_BYTES);
+
+            // Check budgets at standard 256 and high-res 512 without needing to bake 512 in unit test.
+            for sz in [256, 512] {
+                let mut p_hi = params.clone();
+                p_hi.size = sz;
+                let g_hi = TexGraph::organic_preset(&p_hi);
+                assert!(g_hi.cost() <= MAX_WORK, "{} {sz} cost {} > {MAX_WORK}", preset.as_str(), g_hi.cost());
+                assert!(g_hi.gpu_bytes() <= MAX_MODEL_GPU_BYTES, "{} {sz} gpu_bytes {}", preset.as_str(), g_hi.gpu_bytes());
+            }
+
+            let t1 = bake(&g64, 1).unwrap();
+            let t4 = bake(&g64, 4).unwrap();
+            assert_eq!(t1, t4, "{} must be bit-identical across thread counts", preset.as_str());
+            assert!(t1.normal.is_some(), "{} must generate a normal map", preset.as_str());
+            // Verify non-flat albedo, normal, and roughness variation.
+            assert!(t1.base_color.chunks(4).any(|p| p != &t1.base_color[0..4]), "{} flat albedo", preset.as_str());
+            assert!(t1.normal.as_ref().unwrap().chunks(4).any(|p| p[0] != 128 || p[1] != 128), "{} flat normal", preset.as_str());
+            assert!(t1.metallic_roughness.chunks(4).any(|p| p[1] != t1.metallic_roughness[1]), "{} flat roughness", preset.as_str());
+            // Organic surfaces stay dielectric (metallic = 0).
+            assert!(t1.metallic_roughness.chunks(4).all(|p| p[2] == 0), "{} non-zero metallic", preset.as_str());
+            hashes.insert(preset, t1.hash);
+        }
+        // Every preset produces a distinct texture hash.
+        let unique: std::collections::BTreeSet<u64> = hashes.values().copied().collect();
+        assert_eq!(unique.len(), MicroDetailPreset::ALL.len());
     }
 }
