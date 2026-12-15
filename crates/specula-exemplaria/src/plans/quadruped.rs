@@ -13,7 +13,7 @@ use crate::gaits;
 use crate::plan::{
     MotionDef, NumberDef, OptionDef, Plan, RelationDef, RoleDef, SizeDef, TraitDef, Unit,
 };
-use crate::write::{BodyPlanBuilder, BranchBuilder, Writing};
+use crate::write::{BodyPlanBuilder, BranchBuilder, SectionContour, Writing};
 use specula_core::{dmath, Json};
 
 /// The quadruped plan.
@@ -612,9 +612,10 @@ fn compute_landmarks(d: &Dim) -> Landmarks {
         (ys, yh)
     };
 
-    // Lateral leg centres cleanly outside midline and inside chest/rump breadth.
-    let fore_x = (0.36 * d.cw).max(0.55 * d.lg + 0.008 * d.ov);
-    let hind_x = (0.37 * d.rw).max(0.55 * d.lg + 0.008 * d.ov);
+    // Lateral leg centres cleanly outside midline and strictly inside chest/rump breadth so
+    // shoulder/hip joints never poke outside narrow cursorial torsos.
+    let fore_x = (0.36 * d.cw).max(0.42 * d.lg + 0.005 * d.ov).min(0.43 * d.cw);
+    let hind_x = (0.37 * d.rw).max(0.42 * d.lg + 0.005 * d.ov).min(0.43 * d.rw);
 
     let (fore_joints, hind_joints, y_sh, y_hip, leg_x_max) = if sprawling {
         let (fj, ys) = solve_sprawl_leg(fore_x, z_sh, d.y0, y_sh_want, d.fll, d.fore_shares, true);
@@ -783,13 +784,57 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
     bp.ground_y(d.y0);
 
     add_bones(&mut bp, &d, &lm);
-    let withers_built = add_trunk(&mut bp, &d, &lm);
-    add_legs(&mut bp, &d, &lm);
+    let (withers_built, hind_belly_y, fore_belly_y) = add_trunk(&mut bp, &d, &lm);
+    add_legs(&mut bp, &d, &lm, hind_belly_y, fore_belly_y);
     add_tail(&mut bp, &d, &lm);
     add_ears_and_headgear(&mut bp, &d, &lm);
     add_eyes(&mut bp, &d, &lm);
 
     w.body_plan(&bp, "coat", &["coat", "underside", "eye", "claw"])?;
+    // Landmark-anchored parametric `pilus` manes & tail plumes (replaces inflated neck-tube blobs).
+    if d.mane == "full" {
+        w.pilus_creature_part(
+            "mane",
+            "claw",
+            "lion_mane",
+            &bp,
+            (0.22 * d.h).clamp(0.08, 0.34),
+            0.90,
+            1.12,
+            None,
+        )?;
+        w.pilus_creature_part(
+            "tail_tuft",
+            "claw",
+            "tail_plume",
+            &bp,
+            (0.075 * d.h).clamp(0.04, 0.12),
+            0.78,
+            1.04,
+            None,
+        )?;
+    } else if d.mane == "ridge" && d.posture == "unguligrade" {
+        w.pilus_creature_part(
+            "mane",
+            "claw",
+            "horse_mane",
+            &bp,
+            (0.14 * d.h).clamp(0.06, 0.26),
+            0.86,
+            1.00,
+            Some("right"),
+        )?;
+        w.pilus_creature_part(
+            "tail_plume",
+            "claw",
+            "tail_plume",
+            &bp,
+            (0.11 * d.h).clamp(0.06, 0.18),
+            0.80,
+            1.04,
+            None,
+        )?;
+    }
     write_clips(w, &d, &lm)?;
 
     w.fact("withers_built", withers_built, "m");
@@ -834,9 +879,27 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let chest_t = lm.neck_start;
     let head_h = lm.head_base;
     let head_t = lm.nose_tip;
-    let jaw_h = lerp3(head_h, head_t, 0.32);
-    let jaw_h = [0.0, jaw_h[1] - 0.14 * d.hw, jaw_h[2]];
-    let jaw_t = [0.0, head_t[1] - 0.10 * d.hw, head_t[2] - 0.04 * d.hl];
+    let ch = cranium_height(d, lm);
+    let skull_end = 1.0 - d.snout;
+    let is_felid = d.posture == "digitigrade" && d.ear_style == "rounded" && d.snout <= 0.35;
+    let jaw_mid_ryd_k = if lm.has_trunk {
+        0.50
+    } else if d.posture == "sprawling" {
+        0.32
+    } else if d.posture == "unguligrade" {
+        0.54
+    } else if is_felid {
+        0.44
+    } else {
+        0.40
+    };
+    let jaw_h_t = (skull_end - 0.14).clamp(0.30, 0.68);
+    let jaw_h_base = lerp3(head_h, head_t, jaw_h_t);
+    let jaw_h_drop = if d.posture == "unguligrade" { 0.54 } else { 0.44 };
+    let jaw_h = [0.0, jaw_h_base[1] - jaw_h_drop * ch, jaw_h_base[2]];
+    let jaw_t_base = lerp3(head_h, head_t, skull_end + 0.74 * d.snout);
+    let jaw_t_k = if d.posture == "unguligrade" { 0.82 } else { 0.76 };
+    let jaw_t = [0.0, jaw_t_base[1] - jaw_t_k * jaw_mid_ryd_k * ch, jaw_t_base[2]];
 
     bp.bone("root", None, pt(d, [0.0, 0.0, 0.0]), pt(d, [0.0, 0.12 * d.h, 0.0]), false, "overall");
     bp.bone("pelvis", Some("root"), pt(d, pelvis_h), pt(d, pelvis_t), false, "overall");
@@ -878,7 +941,14 @@ fn tail_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3]) {
     let z_start = lm.z_rump;
     // Keep resting tail comfortably above ground while preserving exact `0.5 * d.tl` per segment
     // (`dist3(root, mid) + dist3(mid, tip) == d.tl` even when clamped to `floor_y`).
-    let floor_y = d.y0 + if d.posture == "sprawling" { 0.14 * d.h } else { 0.34 * d.h } + d.tg * 0.55;
+    let tail_floor_k = if d.posture == "sprawling" {
+        0.14
+    } else if d.mane == "full" || (d.mane == "ridge" && d.posture == "unguligrade") {
+        0.44
+    } else {
+        0.34
+    };
+    let floor_y = d.y0 + tail_floor_k * d.h + d.tg * 0.55;
     let hang_low = d.posture == "unguligrade" || lm.has_trunk;
     let (dy1_dir, dy2_dir) = match d.tail_carriage {
         "high" => (0.46, 0.60),
@@ -918,7 +988,7 @@ fn trunk_bone_endpoints(d: &Dim, lm: &Landmarks) -> ([f64; 3], [f64; 3], [f64; 3
 /// snout 14..17), leaving non-overlapping interior patches for legs, ears, horns/antlers, and tusks.
 /// Returns the built shoulder-withers height above ground (`y = 0`) evaluated directly on the
 /// Catmull-Clark subdivided dorsal midline over the shoulder stations (rows 6..=8).
-fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
+fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> (f64, f64, f64) {
     let sprawling = d.posture == "sprawling";
     let full_mane = d.mane == "full";
     let ridge_mane = d.mane == "ridge";
@@ -927,12 +997,21 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
     let belly_floor = d.y0 + if sprawling { 0.16 * d.h } else { 0.20 * d.h };
     let clamp_ry_dn = |cy: f64, ry_dn: f64| ry_dn.min((cy - belly_floor).max(0.015 * d.h));
 
+    // Species musculature profile per C11 (Hudson 2011 felids, Payne 2005 equids, Williams 2008 canids).
+    let is_felid = d.posture == "digitigrade" && d.snout <= 0.34 && d.ear_style != "long";
+    let is_canid = d.posture == "digitigrade" && d.snout > 0.34 && d.ear_style != "long";
+    let is_equid = d.posture == "unguligrade" && ridge_mane;
+    let is_cervid = d.posture == "unguligrade" && d.headgear == "antlers";
+    let is_bovid = d.posture == "unguligrade" && d.headgear == "horns";
+    let is_bear = d.posture == "plantigrade" && !lm.has_trunk && d.h >= 0.55;
+    let is_rabbit = d.ear_style == "long";
+
     // Waist tuck: athletic cursorial tuck for wolf/fox/cat/deer/horse, full barrel for cattle/bear/elephant/boar.
     let deep_barrel = d.cd / d.h >= 0.47 || lm.has_trunk;
     let waist_rx = if deep_barrel { 0.92 } else { 0.78 };
     let waist_ry = if deep_barrel { 0.90 } else { 0.74 };
-    let sq_body = if sprawling { 2.5 } else if deep_barrel { 2.3 } else { 2.1 };
-    let dorsal_ridge = if ridge_mane && sprawling { 1.18 } else { 1.0 };
+    let sq_body = if sprawling { 2.60 } else if deep_barrel { 2.3 } else { 2.1 };
+    let dorsal_ridge = if ridge_mane && sprawling { 1.16 } else { 1.0 };
 
     // Rows 0..8: trunk from rump (`z_rump`) to chest front (`z_chest`).
     let trunk_z_fracs = [0.0, 0.10, 0.20, 0.32, 0.45, 0.58, 0.72, 0.86, 1.00];
@@ -944,6 +1023,8 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
     let cos_22_5_pow = dmath::exp_f64(dmath::ln_f64(0.923_879_532_511_286_7) * 2.0 / sq_body);
     let mut sh_top = [0.0; 3];
     let mut sh_side = [0.0; 3];
+    let mut hind_belly_y = lm.y_back_hip - d.cd;
+    let mut fore_belly_y = lm.y_back_sh - d.cd;
     for r in 0..9 {
         let u = trunk_z_fracs[r];
         let z = lm.z_rump + u * d.bl;
@@ -951,47 +1032,153 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         let rx_base = d.rw * (1.0 - u) + d.cw * u;
         let rx = rx_base * trunk_rx_k[r];
         let ry_up = d.cd * trunk_ryu_k[r] * dorsal_ridge;
-        let cy = back_y - ry_up;
-        let ry_dn = clamp_ry_dn(cy, d.cd * trunk_ryd_k[r]);
+
+        let mut contour = SectionContour::default();
+        match r {
+            1..=2 => {
+                contour.haunch_swell = if is_equid {
+                    0.28
+                } else if is_rabbit {
+                    0.26
+                } else if is_felid {
+                    0.24
+                } else if is_bear {
+                    0.20
+                } else if is_bovid || lm.has_trunk {
+                    0.18
+                } else if is_canid || is_cervid {
+                    0.15
+                } else if sprawling {
+                    0.12
+                } else {
+                    0.14
+                };
+                if sprawling && ridge_mane {
+                    contour.dorsal_crest = 0.20;
+                }
+            }
+            3..=5 => {
+                let mid_k = if r == 4 { 1.0 } else { 0.65 };
+                contour.flank_tuck = if is_canid {
+                    0.28 * mid_k
+                } else if is_felid || is_cervid {
+                    0.24 * mid_k
+                } else if is_rabbit {
+                    0.18 * mid_k
+                } else if is_equid {
+                    0.14 * mid_k
+                } else {
+                    0.0
+                };
+                if r == 5 && (is_canid || is_equid || is_cervid) {
+                    contour.ventral_keel = 0.12;
+                }
+                if sprawling && ridge_mane {
+                    contour.dorsal_crest = 0.22;
+                }
+            }
+            6..=7 => {
+                contour.dorsal_crest = if is_bear || is_boar {
+                    0.20
+                } else if is_equid {
+                    0.16
+                } else if is_bovid || (sprawling && ridge_mane) {
+                    0.14
+                } else if is_canid || is_cervid || lm.has_trunk {
+                    0.10
+                } else if is_felid {
+                    0.08
+                } else {
+                    0.06
+                };
+                contour.ventral_keel = if is_canid {
+                    0.20
+                } else if is_bovid || is_equid || is_cervid {
+                    0.16
+                } else if is_felid || is_bear || is_boar {
+                    0.10
+                } else {
+                    0.0
+                };
+                contour.shoulder_flare = if is_bear || is_boar || is_bovid {
+                    0.22
+                } else if lm.has_trunk {
+                    0.18
+                } else if is_felid || is_canid || is_equid {
+                    0.13
+                } else {
+                    0.08
+                };
+            }
+            8 => {
+                contour.dorsal_crest = if is_equid || is_bear || is_boar { 0.12 } else { 0.05 };
+                contour.ventral_keel = if is_canid || is_bovid || is_equid { 0.10 } else { 0.0 };
+            }
+            _ => {}
+        }
+
+        // Shift `cy` so dorsal ridge crest (`cy + ry_up * (1 + dorsal_crest + 0.12 * haunch_swell)`)
+        // lands right on `back_y` (exact anatomical withers height!).
+        let top_mult = 1.0 + contour.dorsal_crest + 0.12 * contour.haunch_swell.max(0.0);
+        let cy = back_y - ry_up * top_mult;
+        let ry_dn_base = d.cd * trunk_ryd_k[r];
+        let eff_dn_scale = (1.0 + contour.ventral_keel - 0.55 * contour.flank_tuck).max(0.15);
+        let ry_dn = (clamp_ry_dn(cy, ry_dn_base * eff_dn_scale) / eff_dn_scale).max(0.015 * d.h);
+        if r == 2 {
+            hind_belly_y = cy - ry_dn * eff_dn_scale;
+        }
+        if r == 7 {
+            fore_belly_y = cy - ry_dn * eff_dn_scale;
+        }
         if (6..=8).contains(&r) {
-            sh_top[r - 6] = cy + ry_up;
-            sh_side[r - 6] = cy + ry_up * cos_22_5_pow;
+            sh_top[r - 6] = cy + ry_up * top_mult;
+            sh_side[r - 6] = cy
+                + ry_up * (cos_22_5_pow + contour.dorsal_crest * 0.788_580_5 + contour.haunch_swell.max(0.0) * 0.12 * 0.853_553_4);
         }
         let (w_arr, top_role): (&[(&str, f64)], &str) = match r {
             0..=2 => (&[("pelvis", 1.0)], "coat"),
             3 => (&[("pelvis", 0.55), ("spine", 0.45)], "coat"),
             4 => (&[("spine", 1.0)], "coat"),
             5 => (&[("spine", 0.55), ("chest", 0.45)], "coat"),
-            6..=7 => (&[("chest", 1.0)], if full_mane && r == 7 { "claw" } else { "coat" }),
-            _ => (&[("chest", 0.65), ("neck", 0.35)], if full_mane { "claw" } else { "coat" }),
+            6..=7 => (&[("chest", 1.0)], "coat"),
+            _ => (&[("chest", 0.65), ("neck", 0.35)], "coat"),
         };
-        let bot_role = if full_mane && r >= 7 { "claw" } else { "underside" };
-        bp.trunk(pt(d, [0.0, cy, z]), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), sq_body, top_role, bot_role, w_arr, "overall");
+        bp.trunk_contoured(
+            pt(d, [0.0, cy, z]),
+            sc(d, rx),
+            sc(d, ry_up),
+            sc(d, ry_dn),
+            sq_body,
+            top_role,
+            "underside",
+            w_arr,
+            "overall",
+            contour,
+        );
     }
     let y_mid_z = (sh_top[0] + 6.0 * sh_top[1] + sh_top[2]) / 8.0;
     let y_side_z = (sh_side[0] + 6.0 * sh_side[1] + sh_side[2]) / 8.0;
     let withers_built = round(0.75 * y_mid_z + 0.25 * y_side_z - d.y0, Unit::Metre);
 
-    // Rows 9..10: sculpted neck rising toward skull base.
-    let mane_rx = if full_mane { 1.72 } else { 1.0 };
-    let mane_ryu = if full_mane { 1.82 } else if ridge_mane && !sprawling { 1.28 } else { 1.0 };
-    let mane_ryd = if full_mane { 1.65 } else { 1.0 };
-    // Dark mane contrast for lion and horse; keep boar's bristly ridge in `coat` so its ivory tusks
-    // (`claw`) don't bleach the boar's neck.
-    let neck_top_role = if full_mane || (ridge_mane && !sprawling && !is_boar) { "claw" } else { "coat" };
-    let neck_bot_role = if full_mane { "claw" } else { "underside" };
+    // Rows 9..10: sculpted anatomical neck rising toward skull base (lion & horse manes now come
+    // from landmark-anchored `pilus` parts instead of an inflated `"claw"` neck tube!).
+    let neck_rx_k = if full_mane { 1.08 } else if is_bear || is_bovid || is_boar { 1.12 } else { 1.0 };
+    let neck_ryu_k = if full_mane { 1.08 } else if is_equid { 1.16 } else { 1.0 };
+    let neck_ryd_k = if full_mane { 1.04 } else if is_bovid { 1.14 } else { 1.0 };
+    let neck_crest = if is_equid { 0.22 } else if full_mane { 0.10 } else if is_boar { 0.16 } else { 0.0 };
     for (idx, t) in [(0, 0.38), (1, 0.78)] {
         let p = lerp3(lm.neck_start, lm.head_base, t);
         let k = if idx == 0 { 1.0 } else { 0.88 };
-        let rx = (0.34 * d.cw * k).max(0.48 * d.hw * k) * mane_rx;
-        let ry_up = (0.35 * d.cd * k).max(0.40 * d.hw * k) * mane_ryu;
-        let ry_dn = clamp_ry_dn(p[1], (0.32 * d.cd * k).max(0.36 * d.hw * k) * mane_ryd);
+        let rx = (0.34 * d.cw * k).max(0.48 * d.hw * k) * neck_rx_k;
+        let ry_up = (0.35 * d.cd * k).max(0.40 * d.hw * k) * neck_ryu_k;
+        let ry_dn = clamp_ry_dn(p[1], (0.32 * d.cd * k).max(0.36 * d.hw * k) * neck_ryd_k);
         let w_arr: &[(&str, f64)] = if idx == 0 {
             &[("chest", 0.25), ("neck", 0.75)]
         } else {
             &[("neck", 0.65), ("head", 0.35)]
         };
-        bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.1, neck_top_role, neck_bot_role, w_arr, "overall");
+        let nc = SectionContour { dorsal_crest: neck_crest, ..SectionContour::default() };
+        bp.trunk_contoured(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.1, "coat", "underside", w_arr, "overall", nc);
     }
 
     // Rows 11..13: cranium (occiput -> crown/ears -> brow/eyes).
@@ -1012,11 +1199,10 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         } else {
             &[("head", 1.0)]
         };
-        let top_r = if full_mane && i == 0 { "claw" } else { "coat" };
-        bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.15, top_r, "underside", w_arr, "head");
+        bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.15, "coat", "underside", w_arr, "head");
     }
 
-    // Rows 14..17: tapered muzzle / snout ending at nose tip.
+    // Rows 14..17: tapered muzzle / snout ending at nose tip (blunt square muzzle on felids).
     let muzzle_t = [
         skull_end + 0.16 * d.snout,
         skull_end + 0.44 * d.snout,
@@ -1031,8 +1217,8 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         [0.45, 0.40, 0.35, 0.27]
     } else if d.posture == "unguligrade" {
         [0.40, 0.36, 0.33, 0.30]
-    } else if short_face {
-        [0.36, 0.30, 0.24, 0.18]
+    } else if is_felid || short_face {
+        [0.40, 0.35, 0.29, 0.22]
     } else {
         [0.36, 0.29, 0.24, 0.18]
     };
@@ -1044,6 +1230,8 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         [0.68, 0.58, 0.52, 0.48]
     } else if d.posture == "unguligrade" {
         [0.72, 0.64, 0.58, 0.48]
+    } else if is_felid {
+        [0.68, 0.58, 0.48, 0.36]
     } else {
         [0.62, 0.50, 0.42, 0.32]
     };
@@ -1053,9 +1241,12 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         [0.46, 0.38, 0.32, 0.24]
     } else if d.posture == "unguligrade" {
         [0.68, 0.60, 0.54, 0.44]
+    } else if is_felid {
+        [0.62, 0.54, 0.44, 0.34]
     } else {
         [0.56, 0.48, 0.40, 0.30]
     };
+    let muzzle_sq = if is_felid { 2.35 } else { 2.2 };
     for i in 0..4 {
         let p = lerp3(lm.head_base, lm.nose_tip, muzzle_t[i]);
         let rx = d.hw * muzzle_rx_k[i];
@@ -1064,21 +1255,31 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> f64 {
         let nose_dark = i == 3 && !lm.has_trunk && !is_boar;
         let top_r = if nose_dark { "claw" } else { "coat" };
         let bot_r = if nose_dark { "claw" } else { "underside" };
-        bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), 2.2, top_r, bot_r, &[("head", 1.0)], "snout");
+        bp.trunk(pt(d, p), sc(d, rx), sc(d, ry_up), sc(d, ry_dn), muzzle_sq, top_r, bot_r, &[("head", 1.0)], "snout");
     }
 
     // Openable mouth crease on snout rows 14..17 (omitted when elephant trunk continues row 17).
     if !lm.has_trunk {
         bp.mouth("jaw", 14, 17, 5, 0.24, "claw");
     }
-    withers_built
+    (withers_built, hind_belly_y, fore_belly_y)
 }
 
 /// Builds mirrored fore and hind legs with exact ground contact (`y = y0` → `0.000 m`).
-fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
+fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks, hind_belly_y: f64, fore_belly_y: f64) {
     let unguli = d.posture == "unguligrade";
     let sprawling = d.posture == "sprawling";
     let is_elephant = d.posture == "plantigrade" && lm.has_trunk;
+
+    let sample_at_y = |a: [f64; 3], b: [f64; 3], y: f64| -> [f64; 3] {
+        let dy = a[1] - b[1];
+        if dy.abs() < 1e-6 {
+            lerp3(a, b, 0.5)
+        } else {
+            let t = ((a[1] - y) / dy).clamp(0.0, 1.0);
+            lerp3(a, b, t)
+        }
+    };
 
     let build_leg = |name: &str,
                      row_start: usize,
@@ -1087,21 +1288,41 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
                      b_lo: &str,
                      b_paw: &str,
                      j: [[f64; 3]; 4],
-                     paw_r: f64| {
+                     paw_r: f64,
+                     belly_y: f64| {
         let col_start = if sprawling { 3 } else { 4 };
         let mut br = BranchBuilder::patch(name, true, row_start, col_start, 2, 3, "leg", "coat");
         let r0 = if is_elephant { 0.62 * d.lg } else if unguli { 0.58 * d.lg } else { 0.64 * d.lg };
         let r1 = if is_elephant { 0.56 * d.lg } else if unguli { 0.39 * d.lg } else { 0.46 * d.lg };
         let r2 = if is_elephant { 0.52 * d.lg } else if unguli { 0.26 * d.lg } else { 0.35 * d.lg };
 
-        // Upper limb station (shoulder/hip transition into elbow/knee).
-        let s0 = lerp3(j[0], j[1], 0.32);
-        br.station(pt(d, s0), sc(d, r0), sc(d, r0 * 0.92), Some("coat"), &[(trunk_bone, 0.25), (b_up, 0.75)]);
-        // Mid joint (elbow / stifle).
-        br.station(pt(d, j[1]), sc(d, r1), sc(d, r1 * 0.94), Some("coat"), &[(b_up, 0.50), (b_lo, 0.50)]);
-        // Lower shaft midpoint.
-        let s2 = lerp3(j[1], j[2], 0.55);
-        br.station(pt(d, s2), sc(d, r2 * 1.06), sc(d, r2), Some("coat"), &[(b_lo, 1.0)]);
+        // Start the extruded leg sleeve cleanly at or below the trunk patch's lower belly rim so
+        // it never folds upward inside the chest/pelvis (eliminating concave inverted-sock pockets
+        // around `front_upper` / `hind_upper` when shoulder/elbow sits inside the ribcage).
+        let y_exit = belly_y - 0.012 * d.h;
+        if sprawling || j[1][1] < y_exit {
+            let s0_raw = lerp3(j[0], j[1], 0.32);
+            let s0 = if !sprawling && s0_raw[1] > y_exit {
+                let y_t = y_exit.max(j[1][1] + 0.15 * (j[0][1] - j[1][1]).max(0.01 * d.h));
+                sample_at_y(j[0], j[1], y_t)
+            } else {
+                s0_raw
+            };
+            br.station(pt(d, s0), sc(d, r0), sc(d, r0 * 0.92), Some("coat"), &[(trunk_bone, 0.25), (b_up, 0.75)]);
+            // Mid joint (elbow / stifle).
+            br.station(pt(d, j[1]), sc(d, r1), sc(d, r1 * 0.94), Some("coat"), &[(b_up, 0.50), (b_lo, 0.50)]);
+            // Lower shaft midpoint.
+            let s2 = lerp3(j[1], j[2], 0.55);
+            br.station(pt(d, s2), sc(d, r2 * 1.06), sc(d, r2), Some("coat"), &[(b_lo, 1.0)]);
+        } else {
+            // Elbow/stifle sits inside the deep chest/haunch mass (e.g. cursorial ungulates):
+            // emerge monotonically downward along `j[1] -> j[2]` below `y_exit`.
+            let y_top = y_exit.max(j[2][1] + 0.35 * (j[1][1] - j[2][1]).max(0.01 * d.h));
+            let s0 = sample_at_y(j[1], j[2], y_top);
+            let s2 = lerp3(s0, j[2], 0.52);
+            br.station(pt(d, s0), sc(d, r0 * 0.92), sc(d, r0 * 0.88), Some("coat"), &[(trunk_bone, 0.20), (b_up, 0.45), (b_lo, 0.35)]);
+            br.station(pt(d, s2), sc(d, r2 * 1.12), sc(d, r2 * 1.06), Some("coat"), &[(b_lo, 1.0)]);
+        }
         // Carpus / hock / ankle: bound vertical radius by ankle ground clearance so low plantigrade
         // ankles (e.g. bear with short C1 metatarsal) never dip below the flat paw sole at `y = y0`.
         let ankle_clear = (j[2][1] - d.y0).max(paw_r);
@@ -1138,8 +1359,8 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
             // lowest point and stays within `< 0.8 mm` of `y = 0` across every species and seed.
             let k_pad = match d.posture {
                 "sprawling" => 0.945,
-                "plantigrade" => 0.910,
-                _ => 0.892,
+                "plantigrade" => 0.930,
+                _ => 0.924,
             };
             let y_pad = d.y0 + k_pad * paw_r;
             let heel_z = (j[3][2] - 1.35 * paw_r).max(j[2][2] + 0.05 * paw_r);
@@ -1173,8 +1394,8 @@ fn add_legs(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         br
     };
 
-    let hind = build_leg("hind_leg_l", 1, "pelvis", "hind_upper_l", "hind_lower_l", "hind_paw_l", lm.hind_joints, lm.paw_r_hind);
-    let fore = build_leg("front_leg_l", 6, "chest", "front_upper_l", "front_lower_l", "front_paw_l", lm.fore_joints, lm.paw_r_fore);
+    let hind = build_leg("hind_leg_l", 1, "pelvis", "hind_upper_l", "hind_lower_l", "hind_paw_l", lm.hind_joints, lm.paw_r_hind, hind_belly_y);
+    let fore = build_leg("front_leg_l", 6, "chest", "front_upper_l", "front_lower_l", "front_paw_l", lm.fore_joints, lm.paw_r_fore, fore_belly_y);
     bp.branch(hind);
     bp.branch(fore);
 }
@@ -1564,7 +1785,8 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
         let y_body_g = (lm.y_back_sh - d.y0 - 0.50 * d.cd - drop).max(0.05 * d.h);
         let foot_margin = if lm.has_trunk { 0.72 * lm.paw_r_fore } else if d.posture == "sprawling" { 0.0 } else { 0.45 * lm.paw_r_fore };
         let dip_foot = (lm.leg_x_max + foot_margin) * sin_f;
-        let dip_body = (0.50 * d.cw.max(d.rw)) * sin_f - y_body_g * cos_f;
+        let mane_pad = if d.mane == "full" { 0.125 * d.h } else if d.mane == "ridge" && d.posture == "unguligrade" { 0.04 * d.h } else { 0.0 };
+        let dip_body = (0.50 * d.cw.max(d.rw) + mane_pad) * sin_f - y_body_g * cos_f;
         let dip_ear = ear_x * sin_f - y_head_g * cos_f;
         let dip_gear = gear_x * sin_f - (y_head_g + 0.35 * d.fl) * cos_f;
         let lie = round(dip_foot.max(dip_body).max(dip_ear).max(dip_gear).max(0.0), Unit::Metre);

@@ -462,7 +462,8 @@ fn write_robot(s: &Specimen, w: &mut Writing) -> Result<f64, Error> {
     box_bevel(w, "helmet_crest", "panel", "head", [0.22 * head_w, 0.10 * head_h, 0.78 * head_l], 0.02 * head_h, [0.0, head_y + 0.68 * head_h, -0.02 * head_l])?;
     box_bevel(w, "visor_bezel", "panel", "head", [0.88 * head_w, 0.22 * head_h, 0.18 * head_l], 0.02 * head_h, [0.0, head_y + 0.26 * head_h, 0.44 * head_l])?;
     box_bevel(w, "optic_visor", "eye", "head", [0.76 * head_w, 0.11 * head_h, 0.10 * head_l], 0.015 * head_h, [0.0, head_y + 0.31 * head_h, 0.50 * head_l])?;
-    box_bevel(w, "chin_guard", "hull", "jaw", [0.56 * head_w, 0.16 * head_h, 0.34 * head_l], 0.03 * head_h, [0.0, head_y - 0.18 * head_h, 0.28 * head_l])?;
+    // Overlap cleanly into the lower helmet shell (zero floating jaw gap).
+    box_bevel(w, "chin_guard", "hull", "jaw", [0.56 * head_w, 0.20 * head_h, 0.36 * head_l], 0.03 * head_h, [0.0, head_y - 0.16 * head_h, 0.26 * head_l])?;
 
     // 5. Articulated legs with actuator joints and flat grounded feet (`y = 0.0`).
     let heel_z = -ANKLE_ALONG_FOOT * foot_l;
@@ -504,6 +505,8 @@ fn write_robot(s: &Specimen, w: &mut Writing) -> Result<f64, Error> {
         w.bone(&fa, Some(&ua), p_el, Some(p_wr));
         w.bone(&ha, Some(&fa), p_wr, Some(p_hand));
 
+        // Articulated clavicle strut connects shoulder joint solidly into the chest cuirass.
+        cyl_between(w, &format!("clavicle_strut_{side}"), "panel", "chest", [sx * 0.34 * sh_w, sh_y, 0.0], p_sh, 0.90 * jr, 0.90 * jr, 10)?;
         sphere_at(w, &format!("shoulder_joint_{side}"), "panel", &ua, p_sh, 1.25 * jr, 1)?;
         box_bevel(w, &format!("shoulder_cap_{side}"), "hull", &ua, [2.7 * jr, 2.4 * jr, 3.0 * jr], 0.45 * jr, [p_sh[0] + sx * 0.4 * jr, p_sh[1] - 0.9 * jr, 0.0])?;
         cyl_between(w, &format!("upperarm_frame_{side}"), "panel", &ua, p_sh, p_el, 0.88 * jr, 0.78 * jr, 10)?;
