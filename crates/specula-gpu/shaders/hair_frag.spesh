@@ -1,0 +1,452 @@
+// Specula anisotropic hair and fur pipeline, fragment stage (`Material::Hair`).
+//
+// Physics (docs/research/library/B6b-hair-fur-physics-supplement.md §3):
+// - Marschner et al. 2003: shifted dual-lobe longitudinal reflection (R toward root by α_R,
+//   TRT toward tip by α_TRT = -1.5 * α_R, backlit TT at α_TT = -0.5 * α_R), η = 1.55.
+// - Chiang et al. 2016 / pbrt-v4: eumelanin (0.419, 0.697, 1.37) and pheomelanin
+//   (0.187, 0.400, 1.05) cortex absorption.
+// - Yan et al. 2015: medulla multiple-scattering wrap for animal fur and pale fibres.
+// - Optional stylised cel/anime highlight band (`stylised_band`) and alpha-tested strand cards.
+//
+// Intel RaptorLake guard: `#[cfg(TEXTURED)]` (`hair_tex.frag`) NEVER declares or reads
+// Location 4 (`v_tint`).
+
+feature GI_FIELDS;
+use frame::*;
+
+#[spec(0)]
+const FEATURES: u32 = 0u;
+const SHADOWS: bool = (FEATURES & 1u) != 0u;
+const FOG: bool = (FEATURES & 2u) != 0u;
+const HDR: bool = (FEATURES & 4u) != 0u;
+const SSAO: bool = (FEATURES & 32u) != 0u;
+
+#[binding(0, 0)]
+uniform shadow_map: sampler2d_array_shadow;
+
+#[push]
+struct Push {
+    frame: Frame,
+    draws: Draws,
+    material: u32,
+    pass: u32,
+    bones: Bones,
+}
+
+#[in(0)]
+v_world: vec3;
+#[in(1)]
+v_normal: vec3;
+#[in(2)]
+v_local: vec3;
+#[in(3)]
+#[flat]
+v_draw: u32;
+#[cfg(not(TEXTURED))]
+#[in(4)]
+v_tint: vec4;
+#[cfg(TEXTURED)]
+#[in(5)]
+v_uv: vec2;
+#[cfg(TEXTURED)]
+#[in(6)]
+v_tangent: vec4;
+
+#[cfg(TEXTURED)]
+#[binding(0, 1)]
+uniform textures: [sampler2d];
+
+#[cfg(TEXTURED)]
+fn material_texture(slot: u32) -> vec4 {
+    return sample(textures[nonuniform(slot - 1u)], v_uv);
+}
+
+#[out(0)]
+out_color: vec4;
+
+use gi::*;
+
+const PI: f32 = 3.14159265;
+const LUMA: vec3 = vec3(0.2126, 0.7152, 0.0722);
+// Hair cuticle dielectric Fresnel at normal incidence for η = 1.55: ((1.55-1)/(1.55+1))^2.
+const HAIR_F0: f32 = 0.04652058;
+// Chiang et al. 2016 / pbrt-v4 melanin absorption spectra (per unit concentration).
+const SIGMA_EU: vec3 = vec3(0.419, 0.697, 1.37);
+const SIGMA_PHEO: vec3 = vec3(0.187, 0.400, 1.05);
+
+fn camera_pos() -> vec3 {
+    return pc.frame.camera_time.xyz;
+}
+
+fn fogged(c: vec3, alpha: f32) -> vec3 {
+    let d: vec3 = v_world - camera_pos();
+    let dist: f32 = length(d);
+    let dir: vec3 = d / max(dist, 1e-6);
+    let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+    return c * t + fog_radiance(pc.frame, dir) * ((1.0 - t) * alpha);
+}
+
+#[cfg(not(TEXTURED))]
+fn tint() -> vec4 {
+    return mix(v_tint, vec4(1.0), greater_than(v_tint, vec4(0.99999)));
+}
+
+fn pcg(v: u32) -> u32 {
+    let state: u32 = v * 747796405u + 2891336453u;
+    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn hash_u(a: u32, b: u32) -> f32 {
+    return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
+}
+
+#[cfg(TEXTURED)]
+fn ign(p: vec2) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+fn aces(x: vec3) -> vec3 {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+fn display(c_in: vec3) -> vec3 {
+    let mut c: vec3 = c_in * pc.frame.ambient.w;
+    if HDR {
+        return clamp(c, vec3(0.0), vec3(60000.0));
+    }
+    if pc.frame.sky.w > 0.5 {
+        c = aces(c);
+        let fc: vec4 = frag_coord();
+        let n: f32 = hash_u(u32(fc.x), u32(fc.y)) - 0.5;
+        c += n * 2.2 * pow(max(c, vec3(1e-4)), vec3(0.545)) / 255.0;
+    }
+    return max(c, vec3(0.0));
+}
+
+fn env_radiance(dir: vec3) -> vec3 {
+    let up: f32 = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+    let mut sun: f32 = max(dot(dir, pc.frame.sun_dir.xyz), 0.0);
+    sun *= sun;
+    sun *= sun;
+    sun *= sun * sun;
+    return pc.frame.ambient.rgb * mix(0.35, 1.25, up) + pc.frame.sky.rgb * 0.25 * up + pc.frame.sun_color.rgb * 4.0 * sun;
+}
+
+const POISSON: [vec2; 12] = [
+    vec2(-0.840, -0.074), vec2(0.962, -0.195), vec2(0.519, 0.767), vec2(0.185, -0.893),
+    vec2(-0.326, -0.406), vec2(-0.696, 0.457), vec2(-0.203, 0.621), vec2(0.473, -0.480),
+    vec2(0.507, 0.064), vec2(0.896, 0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598),
+];
+
+fn sun_shadow(p: vec3, n: vec3) -> f32 {
+    let depth: f32 = dot(pc.frame.shadow_axis.xyz, p) + pc.frame.shadow_axis.w;
+    let fade: f32 = smoothstep(pc.frame.shadow_fade.x, pc.frame.shadow_fade.y, depth);
+    if fade >= 1.0 {
+        return 1.0;
+    }
+    let size: f32 = f32(texture_size(shadow_map, 0).x);
+    let count: i32 = i32(pc.frame.shadow_params.x);
+    for k in 0..count {
+        let texel: f32 = pc.frame.shadow_texel[k];
+        let radius: f32 = max(pc.frame.shadow_params.y * pc.frame.shadow_texel.x / texel, 1.0);
+        let s: vec4 = pc.frame.shadow_mats[k] * vec4(p + n * (texel * pc.frame.shadow_params.z), 1.0);
+        let uv: vec2 = s.xy * 0.5 + 0.5;
+        let margin: f32 = (radius + 1.5) / size;
+        if all(greater_than(uv, vec2(margin))) && all(less_than(uv, vec2(1.0 - margin))) && s.z <= 1.0 {
+            let mut lit: f32 = 0.0;
+            for i in 0..4 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            if lit == 0.0 || lit == 4.0 {
+                return mix(lit * 0.25, 1.0, fade);
+            }
+            for i in 4..12 {
+                lit += sample_shadow(shadow_map, vec4(uv + POISSON[i] * (radius / size), f32(k), s.z));
+            }
+            return mix(lit / 12.0, 1.0, fade);
+        }
+    }
+    return 1.0;
+}
+
+// Project a fallback downward strand direction (-Y, root to tip) orthogonal to normal `n`.
+fn fallback_strand_tangent(n: vec3) -> vec3 {
+    let axis: vec3 = if abs(n.y) < 0.96 { vec3(0.0, -1.0, 0.0) } else { vec3(0.0, 0.0, 1.0) };
+    let t: vec3 = axis - n * dot(n, axis);
+    return normalize(t);
+}
+
+// Evaluate Marschner R / TRT / TT lobes + Kajiya-Kay diffuse + Yan medulla scatter for one light.
+fn hair_light(
+    n: vec3,
+    t: vec3,
+    v: vec3,
+    l: vec3,
+    light_col: vec3,
+    albedo: vec3,
+    sigma_a: vec3,
+    alpha_r: f32,
+    beta_r: f32,
+    medulla: f32,
+    stylised: f32,
+    spec_scale: f32,
+) -> vec3 {
+    let sin_i: f32 = clamp(dot(t, l), -0.9999, 0.9999);
+    let sin_o: f32 = clamp(dot(t, v), -0.9999, 0.9999);
+    let th_i: f32 = asin(sin_i);
+    let th_o: f32 = asin(sin_o);
+    let th_h: f32 = 0.5 * (th_i + th_o);
+    let th_d: f32 = 0.5 * (th_o - th_i);
+    let cos_d: f32 = cos(th_d);
+
+    let l_perp: vec3 = l - t * sin_i;
+    let v_perp: vec3 = v - t * sin_o;
+    let cos_phi: f32 = clamp(dot(l_perp, v_perp) / max(length(l_perp) * length(v_perp), 1e-5), -1.0, 1.0);
+    let cos_h_phi: f32 = sqrt(max(0.5 + 0.5 * cos_phi, 0.0));
+
+    // Dielectric Schlick Fresnel with hair cuticle IOR η = 1.55.
+    let cos_g: f32 = clamp(cos_d * cos_h_phi, 0.0, 1.0);
+    let om: f32 = 1.0 - cos_g;
+    let om2: f32 = om * om;
+    let fresnel: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (om2 * om2 * om);
+    let trans: f32 = 1.0 - fresnel;
+
+    // Marschner Table 1 shifted longitudinal widths and offsets.
+    let alpha_tt: f32 = -0.5 * alpha_r;
+    let alpha_trt: f32 = -1.5 * alpha_r;
+    let beta_tt: f32 = max(0.5 * beta_r, 0.04);
+    let beta_trt: f32 = 2.0 * beta_r;
+
+    let dr: f32 = (th_h - alpha_r) / beta_r;
+    let dtrt: f32 = (th_h - alpha_trt) / beta_trt;
+    let dtt: f32 = (th_h - alpha_tt) / beta_tt;
+    let m_r: f32 = exp(-0.5 * dr * dr);
+    let m_trt: f32 = exp(-0.5 * dtrt * dtrt);
+    let m_tt: f32 = exp(-0.5 * dtt * dtt);
+    let inv_w: f32 = 1.0 / (1.0 + 3.5 * beta_r);
+
+    // Cortex absorption for internal TRT and backlit TT paths.
+    let att_trt: vec3 = albedo * exp(-sigma_a * 0.75);
+    let att_tt: vec3 = albedo * exp(-sigma_a * 0.35);
+
+    // Wrapped cylinder diffuse + Yan medulla multiple scattering.
+    let ndl: f32 = max(dot(n, l), 0.0);
+    let n_wrap: f32 = clamp((dot(n, l) + 0.35) / 1.35, 0.0, 1.0);
+    let sin_tl: f32 = sqrt(max(1.0 - sin_i * sin_i, 0.0));
+    let diff_k: f32 = mix(sin_tl, ndl, 0.45) * (0.25 + 0.75 * n_wrap);
+    let diffuse: vec3 = albedo * diff_k;
+
+    let medulla_col: vec3 = albedo * (0.25 + 0.75 * exp(-sigma_a * 0.25));
+    let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
+
+    // Primary uncoloured R highlight (shifted toward root) & secondary melanin-tinted TRT (toward tip).
+    let front_gate: f32 = 0.2 + 0.8 * n_wrap;
+    let r_phys: vec3 = vec3(fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * 2.4 * spec_scale * front_gate);
+    let az_trt: f32 = 0.45 + 0.55 * pow(max(cos_phi, 0.0), 3.0);
+    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.75 * spec_scale * front_gate);
+    let az_tt: f32 = pow(max(-cos_phi, 0.0), 4.0);
+    let tt_lobe: vec3 = att_tt * (trans * trans * az_tt * m_tt * 0.55 * spec_scale);
+
+    // Optional stylised cel/anime halo ribbon blended smoothly by `stylised`.
+    let band_gate: f32 = smoothstep(0.05, 0.30, n_wrap);
+    let band_r: f32 = smoothstep(0.45, 0.58, m_r) * band_gate;
+    let band_trt: f32 = smoothstep(0.35, 0.52, m_trt) * band_gate;
+    let r_lobe: vec3 = mix(r_phys, vec3(band_r * 0.90 * spec_scale), stylised);
+    let trt_lobe: vec3 = mix(trt_phys, att_trt * (band_trt * 0.55 * spec_scale), stylised);
+
+    return light_col * (diffuse + medulla_term + r_lobe + trt_lobe + tt_lobe);
+}
+
+fn shade_hair() -> vec4 {
+    let draw: Draw = pc.draws.items[v_draw];
+    #[cfg(TEXTURED)]
+    let mut base_tint: vec3 = draw.color.rgb;
+    #[cfg(not(TEXTURED))]
+    let base_tint: vec3 = draw.color.rgb * tint().rgb;
+
+    let emissive: f32 = draw.color.a;
+    let eumelanin: f32 = max(draw.color2.x, 0.0);
+    let pheomelanin: f32 = max(draw.color2.y, 0.0);
+    let alpha_r: f32 = draw.color2.z;
+    let mut rough: f32 = draw.params.x;
+    let medulla: f32 = clamp(draw.params.y, 0.0, 1.0);
+    let stylised: f32 = clamp(draw.params.z, 0.0, 1.0);
+    let spec_scale: f32 = max(draw.params.w, 0.0);
+
+    let mut n: vec3 = normalize(v_normal);
+    let v: vec3 = normalize(camera_pos() - v_world);
+    let mut strand_t: vec3 = fallback_strand_tangent(n);
+
+    #[cfg(TEXTURED)]
+    let ext: uvec4 = draw.ext;
+    #[cfg(TEXTURED)]
+    let base_slot: u32 = ext.x & 0xffffu;
+    #[cfg(TEXTURED)]
+    let normal_slot: u32 = ext.x >> 16u;
+    #[cfg(TEXTURED)]
+    let mr_slot: u32 = ext.y & 0xffffu;
+    #[cfg(TEXTURED)]
+    let emissive_slot: u32 = ext.y >> 16u;
+
+    #[cfg(TEXTURED)]
+    {
+        if base_slot != 0u {
+            let tex: vec4 = material_texture(base_slot);
+            base_tint *= tex.rgb;
+            if (ext.w & EXT_ALPHA_MASK) != 0u {
+                let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
+                let fc: vec4 = frag_coord();
+                let dither: f32 = (ign(fc.xy) - 0.5) * 0.06;
+                if tex.a <= 0.0 || tex.a + dither < cutoff {
+                    discard;
+                }
+            }
+        }
+        if mr_slot != 0u {
+            let mr: vec4 = material_texture(mr_slot);
+            rough *= mr.g;
+        }
+        // Derive strand tangent along +V (root -> tip) from the mesh tangent frame.
+        let mut tu: vec3 = v_tangent.xyz - n * dot(n, v_tangent.xyz);
+        let tl: f32 = dot(tu, tu);
+        if tl > 1e-12 {
+            tu *= inversesqrt(tl);
+            let sign: f32 = if v_tangent.w < 0.0 { -1.0 } else { 1.0 };
+            let b_neg_v: vec3 = cross(n, tu) * sign;
+            if normal_slot != 0u {
+                let mut tn: vec3 = material_texture(normal_slot).xyz * 2.0 - 1.0;
+                tn.xy *= draw.color2.w;
+                let mapped: vec3 = tu * tn.x + b_neg_v * tn.y + n * tn.z;
+                let ml: f32 = dot(mapped, mapped);
+                if ml > 1e-12 {
+                    n = mapped * inversesqrt(ml);
+                }
+            }
+            // -b_neg_v follows +V (root -> tip on standard strand cards / cylinders).
+            let mut st: vec3 = -b_neg_v - n * dot(n, -b_neg_v);
+            let stl: f32 = dot(st, st);
+            if stl > 1e-12 {
+                strand_t = st * inversesqrt(stl);
+            } else {
+                strand_t = fallback_strand_tangent(n);
+            }
+        }
+    }
+
+    if dot(n, v) < 0.0 {
+        n = -n;
+    }
+    rough = clamp(rough, 0.05, 0.95);
+    // Longitudinal standard deviation β_R in radians: 5°..15° (Marschner Table 1).
+    let beta_r: f32 = mix(0.087266, 0.261799, rough);
+
+    // Chiang/pbrt-v4 melanin absorption spectrum (c_e, c_p in concentration units 0..10).
+    let sigma_a: vec3 = SIGMA_EU * eumelanin + SIGMA_PHEO * pheomelanin;
+    let albedo: vec3 = base_tint * exp(-sigma_a);
+
+    let amb: vec3 = gi_ambient_draw(v_draw, v_world, n, v);
+    if gi_irradiance_view() {
+        let shown: vec3 = gi_irradiance_shown(amb);
+        return vec4(display(shown), if SSAO && HDR { clamp(dot(shown, LUMA) * pc.frame.ambient.w, 0.0, 60000.0) } else { 1.0 });
+    }
+
+    // Ambient diffuse + medulla wrap + anisotropic environment sheen.
+    let env_dir: vec3 = reflect(-v, normalize(n + strand_t * sin(alpha_r)));
+    let env_col: vec3 = mix(env_radiance(env_dir) * gi_occlusion(amb), amb, rough);
+    let amb_ndv: f32 = clamp(dot(n, v), 0.0, 1.0);
+    let amb_om: f32 = 1.0 - amb_ndv;
+    let amb_om2: f32 = amb_om * amb_om;
+    let amb_f: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (amb_om2 * amb_om2 * amb_om);
+    let ambient_term: vec3 = albedo * amb * (1.0 + 0.35 * medulla) + env_col * (amb_f * spec_scale * (1.0 - 0.65 * rough));
+
+    let mut c: vec3 = ambient_term;
+    let mut ambient_ssao: vec3 = if SSAO { ambient_term } else { vec3(0.0) };
+
+    // Sun contribution with shadows.
+    let l_sun: vec3 = pc.frame.sun_dir.xyz;
+    let mut sun_vis: f32 = 1.0;
+    if SHADOWS && dot(n, l_sun) > -0.25 {
+        sun_vis = sun_shadow(v_world, n);
+    }
+    c += hair_light(
+        n,
+        strand_t,
+        v,
+        l_sun,
+        pc.frame.sun_color.rgb * sun_vis,
+        albedo,
+        sigma_a,
+        alpha_r,
+        beta_r,
+        medulla,
+        stylised,
+        spec_scale,
+    );
+
+    // Point lights.
+    let count: i32 = i32(pc.frame.viewport.z);
+    for i in 0..count {
+        let to_light: vec3 = pc.frame.lights[i].pos_range.xyz - v_world;
+        let d2: f32 = dot(to_light, to_light);
+        let range: f32 = pc.frame.lights[i].pos_range.w;
+        if d2 >= range * range {
+            continue;
+        }
+        let d: f32 = sqrt(d2);
+        let x: f32 = d / range;
+        let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+        let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
+        let ld: vec3 = to_light / max(d, 1e-5);
+        c += hair_light(
+            n,
+            strand_t,
+            v,
+            ld,
+            radiance,
+            albedo,
+            sigma_a,
+            alpha_r,
+            beta_r,
+            medulla,
+            stylised,
+            spec_scale,
+        );
+    }
+
+    // Emissive contribution.
+    #[cfg(TEXTURED)]
+    {
+        if emissive_slot != 0u {
+            c += material_texture(emissive_slot).rgb * emissive;
+        } else {
+            c += albedo * emissive;
+        }
+    }
+    #[cfg(not(TEXTURED))]
+    {
+        c += albedo * emissive;
+    }
+
+    if FOG {
+        if SSAO {
+            let d: vec3 = v_world - camera_pos();
+            let dist: f32 = length(d);
+            let dir: vec3 = d / max(dist, 1e-6);
+            let t: f32 = fog_transmittance(pc.frame, dir, dist, false);
+            ambient_ssao *= t;
+            c = c * t + fog_radiance(pc.frame, dir) * (1.0 - t);
+        } else {
+            c = fogged(c, 1.0);
+        }
+    }
+    if SSAO && HDR {
+        return vec4(display(c), clamp(dot(ambient_ssao, LUMA) * pc.frame.ambient.w, 0.0, 60000.0));
+    }
+    return vec4(display(c), 1.0);
+}
+
+#[stage(fragment)]
+fn main() {
+    out_color = shade_hair();
+}

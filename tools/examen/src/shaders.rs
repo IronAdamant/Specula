@@ -1,4 +1,4 @@
-//! Shader compiler driver (`examen shaders`): compiles all 58 `.spesh` entry stages under
+//! Shader compiler driver (`examen shaders`): compiles all 60 `.spesh` entry stages under
 //! `crates/specula-gpu/shaders/` to SPIR-V 1.6 + MSL 3.x, validates structure and Intel
 //! RaptorLake guards, and optionally verifies bit-for-bit `.spv` sync or runs `spirv-val`.
 
@@ -11,14 +11,14 @@ use crate::run::root;
 use specula_shader::resolve::DirLoader;
 use specula_shader::{check_raptorlake_guards, compile_source, CompileOptions};
 
-pub const EXPECTED_STAGE_COUNT: usize = 58;
+pub const EXPECTED_STAGE_COUNT: usize = 60;
 
 const FALLBACK_SPIRV_VAL_WINDOWS: &str = r"C:\VulkanSDK\1.4.363.0\Bin\spirv-val.exe";
 
 const USAGE: &str = "\
 usage: examen shaders [--check] [--dry-run] [--msl-check] [--external-val] [--out DIR]
 
-Compiles all 58 *.vert.spesh / *.frag.spesh stages under crates/specula-gpu/shaders/
+Compiles all 60 *.vert.spesh / *.frag.spesh stages under crates/specula-gpu/shaders/
 to SPIR-V 1.6 + MSL 3.x, runs structural SPIR-V validation and Intel RaptorLake guards,
 and writes <stage>.spv files only when bytes change.
 
@@ -480,7 +480,7 @@ mod tests {
         )
         .unwrap();
 
-        // Wrong expected count (58) fails clearly.
+        // Wrong expected count (60) fails clearly.
         let dry_args = ShaderArgs {
             check: false,
             dry_run: true,
@@ -489,7 +489,7 @@ mod tests {
             out: None,
         };
         let err = run_with_dir(&dir, &dry_args).unwrap_err();
-        assert!(err.contains("expected 58 entry .spesh stages"), "{err}");
+        assert!(err.contains("expected 60 entry .spesh stages"), "{err}");
 
         // Dry-run does not create .spv files.
         let r = run_with_expected(&dir, &dry_args, 2).unwrap();
