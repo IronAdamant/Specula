@@ -14,7 +14,7 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-16: M6 Part 11 & Part 11b complete on `m6-part11-11b`; 9 baseline showcase sheets archived in `docs/gallery/`; ready for `examen gate --all` & owner merge sign-off before M6 Part 11c)
+## Right now (2026-12-16: M6 Part 11 & Part 11b full-gated on `m6-part11-11b`; 9 baseline showcase sheets archived in `docs/gallery/`; awaiting owner merge/push sign-off before M6 Part 11c)
 
 ### 2026-12-16 — M6 Part 11 & Part 11b handback (branch `m6-part11-11b`, awaiting merge/push approval)
 
@@ -26,9 +26,10 @@ All M6 Part 11 and Part 11b deliverables, 3 cold `sight-skeptic` visual inspecti
 - **Part 11b 41-bone dynamic FACS expressions & walk:** backward-compatible 19/29/41-bone rigs, symmetric/asymmetric emotional & compound FACS presets, Duchenne vs. polite smiles, `sincere`/`guarded`/`deceptive` delivery with `< 0.5 s` Yan 2013 leaked micro-expressions, `stoic`..`theatrical` expressiveness spectrum (`0` `world_hash` drift), and hip-clear biped walk.
 - **Historical public showcase archive:** all **9** validated Pass-7 RTX 4090 showcase sheets are archived in [docs/gallery/README.md](docs/gallery/README.md) (`2026-12-16-m6-part11b-human-anatomy-nodes-hair-baseline` + `2026-12-16-m6-part11b-creatures-jaws-expressions-baseline`, full-size originals in `gallery-full/`) and displayed directly in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md).
 
-**What was NOT verified & next step (`M6 Part 11c` ahead of Part 12):**
+**What was verified & honest limits (`M6 Part 11c` ahead of Part 12):**
+- **Full workspace gate (`26368226`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** single-shot `examen gate --all` **PASSED (`exit 0`, `1h 5m 36s`)**: `tests` **5,874/5,874** (`271` binaries, `0` failed), `repeat-1..5` **5/5** (`0` flakes), `slow-workers` **PASS**, `speed` **48/48** across all 12 crates (`58 s`), `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` **PASS**; `examen shaders --check --external-val` **60/60 PASS**; `examen live` (`anim_check`, `model_gallery`, `sprite_check`, `toolscope_check`, `form_sheet_check`) **5/5 PASS**.
 - **Honest limits:** `intel_igpu_verified: false` (no Intel iGPU on this RTX 4090 laptop; structural RaptorLake guards pass across 60/60 shaders); Part 11b visual skin/hair/fur is an honest mathematical baseline, not yet photorealistic.
-- **Next (owner-approved 2026-12-16):** after `examen gate --all` and merge/push sign-off, build **M6 Part 11c** (realism pass + 7 long-term foundations recorded in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md#f-honest-limits--owner-approved-m6-part-11c-long-term-foundation-pillars-ahead-of-part-12) and [docs/ROADMAP.md](docs/ROADMAP.md): Semantic Map Zoom + anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof auto-saved Look Ledger with slot mixing, math-driven parametric clothing/gear with skin masking, Character DNA + World Style Envelope, and landmark-to-landmark IK interaction contracts) before moving to Part 12.
+- **Next (owner-approved 2026-12-16):** after owner merge/push sign-off on `m6-part11-11b`, build **M6 Part 11c** (realism pass + 7 long-term foundations recorded in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md#f-honest-limits--owner-approved-m6-part-11c-long-term-foundation-pillars-ahead-of-part-12) and [docs/ROADMAP.md](docs/ROADMAP.md): Semantic Map Zoom + anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof auto-saved Look Ledger with slot mixing, math-driven parametric clothing/gear with skin masking, Character DNA + World Style Envelope, and landmark-to-landmark IK interaction contracts) before moving to Part 12.
 
 ### 2026-12-15 — M6 Part 10 & Fast Gate handback (merged & pushed to `origin/main` at `1861220a`)
 
