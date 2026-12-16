@@ -384,12 +384,13 @@ impl Form {
         ]);
         // The face's smooth plane on the midline, through few points far apart so that it bends
         // only slowly (ESTIMATE: at the eyes 45 % of the way from the cheek's apex to the sellion;
-        // the nose is a feature on it). The lips and the fold under them are the midline's own
+        // at the sellion the brow's plane, 0.8 mm behind it, so the root of the nose is a shallow
+        // saddle; the nose is a feature on it). The lips and the fold under them are the midline's own
         // profile (`zf_mid`), a feature that fades out toward the mouth's corners.
         let z_eye_base = cheek[2] + 0.45 * (sellion[2] - cheek[2]);
         let pog = pt("head.chin.pogonion");
         let stom = pt("head.mouth.stomion");
-        let zf = Curve::new(vec![(menton[1], menton[2]), (pog[1], pog[2]), (stom[1], stom[2]), (subnas[1], subnas[2]), (pupil[1], z_eye_base), (glab[1], glab[2])]);
+        let zf = Curve::new(vec![(menton[1], menton[2]), (pog[1], pog[2]), (stom[1], stom[2]), (subnas[1], subnas[2]), (pupil[1], z_eye_base), (sellion[1], sellion[2] - 0.0008 * s), (glab[1], glab[2])]);
         let zf_mid = Curve::new(vec![
             (menton[1], menton[2]),
             (pog[1], pog[2]),
@@ -652,17 +653,15 @@ impl Form {
         self.fit = Some(Fit::solve(centres, &res, 0.040 * self.s));
     }
 
-    /// Row 14 runs through the cheek's apex (kept between the nose's tip and the lower lid).
+    /// Rows 14 and 15 divide the cheek between the nose's tip and the lower lid evenly (a third
+    /// and two thirds of the way: rows spaced unevenly ripple under subdivision); the cheek's
+    /// apex and the zygion lie between rows, on the form's fitted surface.
     fn row_cheek_y(&self) -> f64 {
-        let (lo, hi) = (self.tip[1], self.eye_lo[1]);
-        self.cheek[1].clamp(lerp(lo, hi, 0.2), lerp(lo, hi, 0.55))
+        lerp(self.tip[1], self.eye_lo[1], 0.34)
     }
 
-    /// Row 15 runs through the zygion (kept between row 14 and the lower lid).
     fn row_zygion_y(&self) -> f64 {
-        let lo = self.row_cheek_y();
-        let hi = self.eye_lo[1];
-        self.zygion[1].clamp(lerp(lo, hi, 0.3), lerp(lo, hi, 0.7))
+        lerp(self.tip[1], self.eye_lo[1], 0.67)
     }
 
     /// Each face column's half-breadth as one smooth function of height, through the anchored
