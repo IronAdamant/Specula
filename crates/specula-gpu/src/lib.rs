@@ -123,6 +123,7 @@ mod material;
 mod overlay;
 mod post;
 mod shadow;
+mod skin;
 mod sprite;
 mod ssao;
 mod stats;
@@ -144,6 +145,7 @@ pub use glyphs::MAX_GLYPH_WORDS;
 pub use graph::{Access, GraphBarrier, GraphError, GraphInfo, GraphPass, GraphResource, GraphUse, Load};
 pub use hair::{HairStyle, HAIR_PRESETS};
 pub use idbuffer::{IdCounts, IdCoverage, IdImage};
+pub use skin::{SkinStyle, SKIN_PRESETS};
 pub use material::{generate_mips, generate_mips_owned, generate_tangents, mip_count, preserve_alpha_coverage};
 pub use specula_shader::ast::CustomShaderKind;
 pub use specula_shader::ir::Reflection;
@@ -782,6 +784,12 @@ pub enum MaterialExt {
     Water(WaterStyle),
     /// [`Material::Hair`]'s optical properties.
     Hair(HairStyle),
+    /// [`Material::Lit`] skin: subsurface scattering, the dual-lobe skin specular and (with
+    /// `orm_ao` on a metallic-roughness texture) baked cavity occlusion in its red channel.
+    Skin(SkinStyle),
+    /// [`Material::Lit`]: the metallic-roughness texture's red channel is baked cavity /
+    /// ambient occlusion (glTF ORM packing; procedural creature and prop atlases).
+    OrmAo,
 }
 
 /// Per-draw material parameters. The default gives M0's matte look.

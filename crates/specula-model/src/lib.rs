@@ -91,6 +91,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod atlas_bake;
 pub mod building;
 pub mod caro;
 pub mod certa;

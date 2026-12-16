@@ -534,3 +534,30 @@ fn hair_shaders_match_spesh_std430_abi() {
         }
     }
 }
+
+/// Skin (Part 11c): the `ext.w` flags the mesh stages read match the CPU packer's, and the
+/// textured mesh stages (which now read the ORM AO red channel) still never touch `v_tint`.
+#[test]
+fn skin_flags_match_and_textured_mesh_stages_skip_v_tint() {
+    use crate::frame_plan::{EXT_ALPHA_MASK, EXT_EMISSIVE_COLOR, EXT_ORM_AO, EXT_SKIN_SSS, EXT_WIND, EXT_WIND_PAINTED};
+    let frame = std::fs::read_to_string(shaders_dir().join("frame.spesh")).unwrap();
+    for (name, value) in [
+        ("EXT_ALPHA_MASK", EXT_ALPHA_MASK),
+        ("EXT_EMISSIVE_COLOR", EXT_EMISSIVE_COLOR),
+        ("EXT_WIND", EXT_WIND),
+        ("EXT_WIND_PAINTED", EXT_WIND_PAINTED),
+        ("EXT_SKIN_SSS", EXT_SKIN_SSS),
+        ("EXT_ORM_AO", EXT_ORM_AO),
+    ] {
+        let line = format!("const {name}: u32 = {value}u;");
+        assert!(frame.contains(&line), "frame.spesh must declare `{line}`");
+    }
+    assert_eq!(EXT_SKIN_SSS & (EXT_ALPHA_MASK | EXT_EMISSIVE_COLOR | EXT_WIND | EXT_WIND_PAINTED | crate::frame_plan::EXT_HAIR), 0);
+    assert_eq!(EXT_ORM_AO & (EXT_SKIN_SSS | 0xff00), 0, "flags stay below the alpha cutoff byte");
+    for stage in ["mesh_tex.frag.spesh", "mesh_tex_form.frag.spesh"] {
+        let frag = compile_stage(stage);
+        assert!(!frag.spirv_summary.interface_locations.contains(&4), "{stage} must never declare Location 4 (v_tint)");
+    }
+    let untextured = compile_stage("mesh.frag.spesh");
+    assert!(untextured.spirv_summary.interface_locations.contains(&4), "the untextured stage still reads v_tint");
+}

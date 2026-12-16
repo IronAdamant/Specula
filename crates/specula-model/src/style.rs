@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 
+use specula_core::hash::StableHasher;
 use specula_core::Json;
 
 use crate::error::{ErrorCode, RecipeError};
@@ -148,6 +149,39 @@ impl Default for HairStyleMeta {
     }
 }
 
+/// Optional skin subsurface-scattering metadata attached to a material preset (`"skin"`: a preset
+/// name or an object). The engine turns it into `specula_gpu::SkinStyle` (scatter tint, wrap
+/// strength, sebum lobe, baked cavity AO); every field left `None` takes the preset's value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinStyleMeta {
+    /// Built-in preset (`realistic`, `fitzpatrick_1`..`fitzpatrick_6`, `anime`); `None` = realistic.
+    pub preset: Option<String>,
+    /// sRGB tint of light scattered under the skin.
+    pub scatter_color: Option<Rgba>,
+    /// Wrap width and translucency (`0.0..=1.0`).
+    pub scatter_strength: Option<f32>,
+    /// Weight of the tight oily (sebum) specular lobe (`0.0..=1.0`).
+    pub dual_spec_lobe: Option<f32>,
+    /// The atlas's metallic-roughness red channel is baked cavity occlusion.
+    pub orm_ao: Option<bool>,
+}
+
+/// Skin preset names a style may name (the engine's `specula_gpu::SKIN_PRESETS`).
+pub const SKIN_PRESET_NAMES: [&str; 8] =
+    ["realistic", "fitzpatrick_1", "fitzpatrick_2", "fitzpatrick_3", "fitzpatrick_4", "fitzpatrick_5", "fitzpatrick_6", "anime"];
+
+impl SkinStyleMeta {
+    /// Feeds every field into `h` (a model's content hash).
+    pub fn hash_into(&self, h: &mut StableHasher) {
+        h.write_str(self.preset.as_deref().unwrap_or(""));
+        for v in self.scatter_color.iter().flatten().chain(&self.scatter_strength).chain(&self.dual_spec_lobe) {
+            h.write_u32(v.to_bits());
+        }
+        h.write_u8(self.scatter_color.is_some() as u8 | (self.scatter_strength.is_some() as u8) << 1 | (self.dual_spec_lobe.is_some() as u8) << 2);
+        h.write_u8(self.orm_ao.map_or(2, u8::from));
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub name: String,
@@ -159,6 +193,12 @@ pub struct Style {
     pub micro_details: BTreeMap<String, MicroDetailConfig>,
     /// Optional hair shading metadata keyed by material name.
     pub hair_styles: BTreeMap<String, HairStyleMeta>,
+    /// Optional skin subsurface-scattering metadata keyed by material name (`"skin"` field).
+    pub skin_styles: BTreeMap<String, SkinStyleMeta>,
+    /// The project's character surface tier (`"surface_tier"`: `auto | parts | atlas`; `None` = auto).
+    pub surface_tier: Option<crate::atlas_bake::SurfaceTier>,
+    /// The project's procedural atlas size (`"atlas_size"`: 256, 512 or 1024; `None` = by tier).
+    pub atlas_size: Option<u32>,
 }
 
 /// Presets [`RoleMissing`] names: the nearest in colour to the role's hint.
@@ -217,7 +257,7 @@ impl Style {
                 "materials" => {
                     for (name, m) in v.as_object().ok_or_else(|| style_err("materials", "must be an object"))? {
                         let path = format!("materials.{name}");
-                        let (preset, micro, hair) = parse_material(&path, m)?;
+                        let (preset, micro, hair, skin) = parse_material(&path, m)?;
                         style.materials.insert(name.clone(), preset);
                         if let Some(mc) = micro {
                             style.micro_details.insert(name.clone(), mc);
@@ -225,7 +265,18 @@ impl Style {
                         if let Some(hm) = hair {
                             style.hair_styles.insert(name.clone(), hm);
                         }
+                        if let Some(sk) = skin {
+                            style.skin_styles.insert(name.clone(), sk);
+                        }
                     }
+                }
+                "surface_tier" => {
+                    let t = v.as_str().and_then(crate::atlas_bake::SurfaceTier::parse);
+                    style.surface_tier = Some(t.ok_or_else(|| style_err("surface_tier", "must be \"auto\", \"parts\" or \"atlas\""))?);
+                }
+                "atlas_size" => {
+                    let n = v.as_f64().filter(|n| crate::atlas_bake::ATLAS_SIZES.iter().any(|s| f64::from(*s) == *n));
+                    style.atlas_size = Some(n.ok_or_else(|| RecipeError::new("atlas_size", ErrorCode::OutOfRange, "must be 256, 512 or 1024"))? as u32);
                 }
                 "roles" => {
                     for (role, to) in v.as_object().ok_or_else(|| style_err("roles", "must be an object: {\"coat\": PRESET}"))? {
@@ -247,7 +298,7 @@ impl Style {
                         }
                     }
                 }
-                other => return Err(RecipeError::new(other, ErrorCode::UnknownField, "style accepts style, description, proposals, palette, materials, roles, effects")),
+                other => return Err(RecipeError::new(other, ErrorCode::UnknownField, "style accepts style, description, proposals, palette, materials, roles, effects, surface_tier, atlas_size")),
             }
         }
         // (Checked once every preset is read: `roles` may come before `materials`.)
@@ -357,6 +408,51 @@ impl Style {
     pub fn hair_meta(&self, material: &str) -> Option<&HairStyleMeta> {
         self.hair_styles.get(material)
     }
+
+    /// Optional skin subsurface-scattering metadata attached to `material`.
+    pub fn skin_meta(&self, material: &str) -> Option<&SkinStyleMeta> {
+        self.skin_styles.get(material)
+    }
+}
+
+fn parse_skin_meta(path: &str, v: &Json) -> Result<Option<SkinStyleMeta>, RecipeError> {
+    if let Some(enabled) = v.as_bool() {
+        return Ok(enabled.then(SkinStyleMeta::default));
+    }
+    let preset = |fpath: &str, name: &str| {
+        if SKIN_PRESET_NAMES.contains(&name) {
+            Ok(name.to_string())
+        } else {
+            Err(style_err(fpath, format!("must be one of: {}", SKIN_PRESET_NAMES.join(", "))))
+        }
+    };
+    if let Some(name) = v.as_str() {
+        return Ok(Some(SkinStyleMeta { preset: Some(preset(path, name)?), ..Default::default() }));
+    }
+    let obj = v.as_object().ok_or_else(|| style_err(path, "skin must be a boolean, preset name or object"))?;
+    let mut s = SkinStyleMeta::default();
+    for (k, val) in obj {
+        let fpath = format!("{path}.{k}");
+        let unit = || {
+            val.as_f64()
+                .map(|x| x as f32)
+                .filter(|x| x.is_finite() && (0.0..=1.0).contains(x))
+                .ok_or_else(|| RecipeError::new(fpath.as_str(), ErrorCode::OutOfRange, "must be a number in 0..=1"))
+        };
+        match k.as_str() {
+            "preset" => s.preset = Some(preset(&fpath, val.as_str().ok_or_else(|| style_err(&fpath, "must be a skin preset name string"))?)?),
+            "scatter_color" => {
+                s.scatter_color = Some(val.as_str().and_then(parse_hex).ok_or_else(|| style_err(&fpath, "must be \"#rrggbb\""))?);
+            }
+            "scatter_strength" => s.scatter_strength = Some(unit()?),
+            "dual_spec_lobe" => s.dual_spec_lobe = Some(unit()?),
+            "orm_ao" => s.orm_ao = Some(val.as_bool().ok_or_else(|| style_err(&fpath, "must be true or false"))?),
+            _ => {
+                return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "skin fields: preset, scatter_color, scatter_strength, dual_spec_lobe, orm_ao"));
+            }
+        }
+    }
+    Ok(Some(s))
 }
 
 fn parse_micro_detail(path: &str, v: &Json) -> Result<MicroDetailConfig, RecipeError> {
@@ -472,7 +568,10 @@ fn parse_hair_meta(path: &str, v: &Json) -> Result<HairStyleMeta, RecipeError> {
     Ok(h)
 }
 
-fn parse_material(path: &str, m: &Json) -> Result<(MaterialPreset, Option<MicroDetailConfig>, Option<HairStyleMeta>), RecipeError> {
+/// A material's preset and its optional micro-detail, hair and skin metadata.
+type ParsedMaterial = (MaterialPreset, Option<MicroDetailConfig>, Option<HairStyleMeta>, Option<SkinStyleMeta>);
+
+fn parse_material(path: &str, m: &Json) -> Result<ParsedMaterial, RecipeError> {
     let obj = m.as_object().ok_or_else(|| style_err(path, "material must be an object"))?;
     let mut p = MaterialPreset {
         kind: MaterialKind::Standard,
@@ -485,6 +584,7 @@ fn parse_material(path: &str, m: &Json) -> Result<(MaterialPreset, Option<MicroD
     };
     let mut micro: Option<MicroDetailConfig> = None;
     let mut hair: Option<HairStyleMeta> = None;
+    let mut skin: Option<SkinStyleMeta> = None;
     for (k, v) in obj {
         let fpath = format!("{path}.{k}");
         let num = |lo: f32, hi: f32| {
@@ -509,11 +609,17 @@ fn parse_material(path: &str, m: &Json) -> Result<(MaterialPreset, Option<MicroD
             "opacity" => p.opacity = num(0.0, 1.0)?,
             "micro_detail" => micro = Some(parse_micro_detail(&fpath, v)?),
             "hair" => hair = Some(parse_hair_meta(&fpath, v)?),
+            "skin" | "skin_sss" => {
+                if skin.is_some() {
+                    return Err(style_err(&fpath, "material already specifies skin / skin_sss"));
+                }
+                skin = parse_skin_meta(&fpath, v)?;
+            }
             "notes" => {}
-            _ => return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "material fields: kind, color, roughness, metallic, emissive, specular, opacity, micro_detail, hair, notes")),
+            _ => return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "material fields: kind, color, roughness, metallic, emissive, specular, opacity, micro_detail, hair, skin, skin_sss, notes")),
         }
     }
-    Ok((p, micro, hair))
+    Ok((p, micro, hair, skin))
 }
 
 #[cfg(test)]
@@ -593,6 +699,48 @@ mod tests {
         assert_eq!(s.color_for("fox", "coat"), Some(s.materials["fur"].color));
         assert_eq!(s.color_for("arctic_wolf", "eye"), s.palette.get("arctic_wolf.eye").copied());
         assert_eq!(s.scoped_role("fox", "coat"), None);
+    }
+
+    #[test]
+    fn parses_skin_metadata_surface_tier_and_atlas_size() {
+        let s = Style::parse(
+            r##"{ "surface_tier": "atlas", "atlas_size": 1024,
+                  "materials": { "skin": { "color": "#8d5a3c", "skin": { "preset": "fitzpatrick_5", "scatter_color": "#e04020", "scatter_strength": 0.3, "dual_spec_lobe": 0.6, "orm_ao": false } },
+                                 "sss_on": { "color": "#d6a488", "skin_sss": true },
+                                 "sss_off": { "color": "#d6a488", "skin_sss": false },
+                                 "toon": { "color": "#ffd8c0", "skin": "anime" }, "stone": { "color": "#808080" } } }"##,
+        )
+        .unwrap();
+        assert_eq!((s.surface_tier, s.atlas_size), (Some(crate::atlas_bake::SurfaceTier::Atlas), Some(1024)));
+        assert_eq!(s.skin_meta("sss_on"), Some(&SkinStyleMeta::default()));
+        assert!(s.skin_meta("sss_off").is_none());
+        let k = s.skin_meta("skin").unwrap();
+        assert_eq!(k.preset.as_deref(), Some("fitzpatrick_5"));
+        assert_eq!((k.scatter_strength, k.dual_spec_lobe, k.orm_ao), (Some(0.3), Some(0.6), Some(false)));
+        assert_eq!(k.scatter_color.unwrap()[0], 0xe0 as f32 / 255.0);
+        assert_eq!(s.skin_meta("toon").unwrap(), &SkinStyleMeta { preset: Some("anime".into()), ..Default::default() });
+        assert!(s.skin_meta("stone").is_none());
+        let defaults = Style::parse(r#"{"materials":{}}"#).unwrap();
+        assert_eq!((defaults.surface_tier, defaults.atlas_size), (None, None));
+        // Hashes differ by every field.
+        let hash = |m: &SkinStyleMeta| {
+            let mut h = StableHasher::new();
+            m.hash_into(&mut h);
+            h.finish()
+        };
+        assert_ne!(hash(k), hash(&SkinStyleMeta { orm_ao: Some(true), ..k.clone() }));
+        assert_ne!(hash(&SkinStyleMeta::default()), hash(&SkinStyleMeta { orm_ao: Some(true), ..Default::default() }));
+        // Validation errors.
+        for (bad, path) in [
+            (r##"{"materials":{"a":{"skin":"plastic"}}}"##, "materials.a.skin"),
+            (r##"{"materials":{"a":{"skin":{"scatter_strength":1.5}}}}"##, "materials.a.skin.scatter_strength"),
+            (r##"{"materials":{"a":{"skin":{"glow":1}}}}"##, "materials.a.skin.glow"),
+            (r##"{"materials":{"a":{"skin":{"orm_ao":1}}}}"##, "materials.a.skin.orm_ao"),
+            (r#"{"surface_tier":"ultra"}"#, "surface_tier"),
+            (r#"{"atlas_size":300}"#, "atlas_size"),
+        ] {
+            assert_eq!(Style::parse(bad).unwrap_err().path, path, "{bad}");
+        }
     }
 
     #[test]

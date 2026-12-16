@@ -183,6 +183,12 @@ pub const EXT_WIND: u32 = 4;
 pub const EXT_WIND_PAINTED: u32 = 8;
 /// `ext.w`: anisotropic hair/fur draw ([`Material::Hair`]).
 pub const EXT_HAIR: u32 = 16;
+/// `ext.w`: skin subsurface scattering ([`crate::MaterialExt::Skin`]): `color2.rgb` the linear
+/// scatter tint (unless [`EXT_EMISSIVE_COLOR`]), scatter strength unorm8 << 16, sebum lobe
+/// unorm8 << 24 (the wind term's bits: a skin draw never sways).
+pub const EXT_SKIN_SSS: u32 = 32;
+/// `ext.w`: the metallic-roughness texture's red channel is baked cavity occlusion (glTF ORM).
+pub const EXT_ORM_AO: u32 = 64;
 
 /// One vertex of a mesh's surface stream (binding 2): UV and tangent (snorm16 xyz + sign).
 #[repr(C)]
@@ -961,6 +967,24 @@ pub fn draw_record_with(
             ext[3] |= EXT_ALPHA_MASK | ((t.alpha_cutoff.min(1.0) * 255.0).round() as u32) << 8;
         }
     }
+    if draw.material == Material::Lit {
+        let mr = t.metallic_roughness.and_then(slot).is_some();
+        match s.ext {
+            crate::MaterialExt::Skin(k) => {
+                let k = k.clamped();
+                // Strength and lobe take the wind term's bits (skin never sways).
+                ext[3] = (ext[3] & !(EXT_WIND | EXT_WIND_PAINTED | 0xffff_0000)) | EXT_SKIN_SSS | k.packed_bits();
+                if ext[3] & EXT_EMISSIVE_COLOR == 0 {
+                    c2 = linear(k.scatter_color);
+                }
+                if k.orm_ao && mr {
+                    ext[3] |= EXT_ORM_AO;
+                }
+            }
+            crate::MaterialExt::OrmAo if mr => ext[3] |= EXT_ORM_AO,
+            _ => {}
+        }
+    }
     DrawRecord {
         model: draw.model,
         color: [c[0], c[1], c[2], draw.color[3]],
@@ -1703,6 +1727,53 @@ mod tests {
         assert_eq!(r.ext[0] & 0xffff, 5, "slot + 1");
         assert_eq!(r.ext[3] & 0xff, EXT_HAIR | EXT_ALPHA_MASK);
         assert_eq!((r.ext[3] >> 8) & 0xff, 128);
+    }
+
+    #[test]
+    fn skin_draw_record_packs_scatter_lobe_and_orm_ao() {
+        const ID: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let slot = |id: TextureId| (id.0 < 10).then_some(id.0);
+        let mut plain = DrawItem::new(MeshId(1), ID, [0.8, 0.6, 0.5, 1.0]);
+        plain.skin = Some(3);
+        let before = draw_record_with(&plain, &mut |c| c, &slot);
+        // A swaying untextured skin draw: the wind bits are replaced, the scatter tint is color2.
+        let mut d = plain;
+        d.surface.wind = crate::Wind { amount: 0.5, height: 1.0, painted: true };
+        d.skin = None;
+        d.surface.ext = MaterialExt::Skin(crate::SkinStyle::default());
+        let r = draw_record_with(&d, &mut |c| c, &slot);
+        assert_eq!(r.ext[3] & 0xff, EXT_SKIN_SSS, "no wind, no ORM AO without a texture");
+        assert_eq!((r.ext[3] >> 16) & 255, 115);
+        assert_eq!(r.ext[3] >> 24, 89);
+        assert_eq!(&r.color2[..3], &[0.92, 0.30, 0.16]);
+        // Textured: ORM AO only with a metallic-roughness texture; emissive keeps its colour.
+        d.surface.textures.metallic_roughness = Some(TextureId(2));
+        let r = draw_record_with(&d, &mut |c| c, &slot);
+        assert_eq!(r.ext[3] & 0xff, EXT_SKIN_SSS | EXT_ORM_AO);
+        assert_eq!(r.ext[1] & 0xffff, 3);
+        d.surface.textures.emissive_color = Some([0.0, 1.0, 0.0]);
+        d.surface.emissive = 2.0;
+        let r = draw_record_with(&d, &mut |c| c, &slot);
+        assert_eq!(r.ext[3] & 0xff, EXT_SKIN_SSS | EXT_ORM_AO | EXT_EMISSIVE_COLOR);
+        assert_eq!(&r.color2[..3], &[0.0, 2.0, 0.0]);
+        d.surface.ext = MaterialExt::Skin(crate::SkinStyle { orm_ao: false, ..Default::default() });
+        assert_eq!(draw_record_with(&d, &mut |c| c, &slot).ext[3] & EXT_ORM_AO, 0);
+        // OrmAo alone: just the flag, the wind term is kept.
+        let mut leaf = plain;
+        leaf.skin = None;
+        leaf.surface.wind = crate::Wind { amount: 0.5, height: 1.0, painted: false };
+        leaf.surface.textures.metallic_roughness = Some(TextureId(2));
+        let without = draw_record_with(&leaf, &mut |c| c, &slot);
+        leaf.surface.ext = MaterialExt::OrmAo;
+        let with = draw_record_with(&leaf, &mut |c| c, &slot);
+        assert_eq!(with.ext[3], without.ext[3] | EXT_ORM_AO);
+        // Non-skin draws are untouched.
+        assert_eq!(before, draw_record_with(&plain, &mut |c| c, &slot));
+        assert_eq!(before.ext[3], 0);
+        let mut hair = plain;
+        hair.material = Material::Glass;
+        hair.surface.ext = MaterialExt::Skin(crate::SkinStyle::default());
+        assert_eq!(draw_record_with(&hair, &mut |c| c, &slot).ext[3] & EXT_SKIN_SSS, 0, "only Lit draws are skin");
     }
 
     #[test]
