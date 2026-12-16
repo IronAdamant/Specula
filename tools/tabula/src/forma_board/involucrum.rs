@@ -395,7 +395,7 @@ mod tests {
             boxed(&mut f, [-0.1, 0.0, -0.1], [0.1, 0.5, 0.1]);
             rows(&f, 1.0)
         };
-        let env = envelope(&block(0.25, 0.25), &[short.clone()]);
+        let env = envelope(&block(0.25, 0.25), std::slice::from_ref(&short));
         assert_eq!((env[10][0].n, env[10][0].outside), (1, Some(0.25 - 0.2)));
         assert_eq!((env[90][0].n, env[90][0].outside), (0, None));
         let env = envelope(&short, &refs);
