@@ -1,0 +1,27 @@
+[package]
+name = "specula-tabula"
+description = "The looking board: our body or a reference model in clay at one scale, and exact level cuts of both"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Apart from `specula-examen` on purpose: this tool compiles the model crates it looks at, and the
+# gate's own program must not depend on the crates it judges (a body that does not compile would
+# stop the gate from running at all).
+[[bin]]
+name = "tabula"
+path = "src/main.rs"
+
+[dependencies]
+specula-core = { workspace = true }
+# (Our body built from the measured tables, a reference GLB read.)
+specula-corpus = { workspace = true }
+specula-model = { workspace = true }
+specula-gltf = { workspace = true }
+
+[lints]
+workspace = true

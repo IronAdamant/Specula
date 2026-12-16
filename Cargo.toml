@@ -45,6 +45,7 @@ members = [
     "games/gradus",
     "games/fabula",
     "tools/examen",
+    "tools/tabula",
     "crates/specula-effectus",
     "crates/specula-elementa",
     "crates/specula-fabula",

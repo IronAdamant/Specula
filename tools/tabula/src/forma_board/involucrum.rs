@@ -1,0 +1,463 @@
+//! The envelope (FORM_MEND 1, "The envelope"): at each hundredth of stature and for each column
+//! of the cuts, the least and the greatest of several reference bodies, ours, and how far ours
+//! lies outside; counted by region of the body.
+//!
+//! Every number is a fraction of the figure's own stature, as the cuts are. The range is a
+//! plausibility band, not a template: a row outside is looked at and either mended or explained
+//! by a measured size.
+
+use super::sectio::{self, Figure};
+
+/// How many columns the envelope has.
+pub const N: usize = 16;
+
+/// The envelope's columns: the cuts' twelve (after `h`), then where each leg's front and back
+/// lie from the ankles' vertical (the side outline needs them; the cuts' table has only each
+/// leg's depth).
+pub const COLUMNS: [&str; N] = [
+    "whole_w",
+    "trunk_w",
+    "trunk_d",
+    "trunk_front",
+    "trunk_back",
+    "leg_r_w",
+    "leg_r_d",
+    "leg_l_w",
+    "leg_l_d",
+    "leg_gap",
+    "leg_r_mid_x",
+    "leg_l_mid_x",
+    "leg_r_front",
+    "leg_r_back",
+    "leg_l_front",
+    "leg_l_back",
+];
+
+/// What depends on where the arms hang, for each column: `""` for nothing.
+pub const ARMS: [&str; N] = [
+    "ARMS: where the arms and hands hang (the whole width takes them in)",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+];
+
+/// One height's values, each a fraction of stature, `None` where the cut has no such run.
+pub type Row = [Option<f64>; N];
+
+/// The envelope's rows of a figure in our convention: one at the middle of each hundredth of
+/// stature, as the cuts' table.
+pub fn rows(fig: &Figure, stature: f64) -> Vec<Row> {
+    sectio::fractions()
+        .map(|h| {
+            let l = sectio::level(fig, h * stature);
+            let c = sectio::row(&l, stature);
+            let s = |v: f64| Some(v / stature);
+            let mut r = [None; N];
+            r[..12].copy_from_slice(&c);
+            r[12] = l.leg_r.and_then(|r| s(r.z1));
+            r[13] = l.leg_r.and_then(|r| s(r.z0));
+            r[14] = l.leg_l.and_then(|r| s(r.z1));
+            r[15] = l.leg_l.and_then(|r| s(r.z0));
+            r
+        })
+        .collect()
+}
+
+/// One cell of the envelope.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    /// How many references have this run at this height.
+    pub n: usize,
+    /// The least and the greatest of those references.
+    pub least: Option<f64>,
+    pub greatest: Option<f64>,
+    pub ours: Option<f64>,
+    /// How far ours lies past the greatest (+) or the least (-); 0 inside; `None` where ours or
+    /// every reference has no such run.
+    pub outside: Option<f64>,
+}
+
+/// How far `v` lies past `[lo, hi]`: + above, - below, 0 inside.
+pub fn outside(v: f64, lo: f64, hi: f64) -> f64 {
+    if v > hi {
+        v - hi
+    } else if v < lo {
+        v - lo
+    } else {
+        0.0
+    }
+}
+
+/// The least and the greatest of the values given, `None` when there are none.
+pub fn band(values: impl Iterator<Item = Option<f64>>) -> (usize, Option<f64>, Option<f64>) {
+    let mut n = 0;
+    let (mut lo, mut hi) = (None::<f64>, None::<f64>);
+    for v in values.flatten() {
+        n += 1;
+        lo = Some(lo.map_or(v, |l| l.min(v)));
+        hi = Some(hi.map_or(v, |h| h.max(v)));
+    }
+    (n, lo, hi)
+}
+
+/// The envelope of `refs` round `ours`, row for row.
+pub fn envelope(ours: &[Row], refs: &[Vec<Row>]) -> Vec<[Cell; N]> {
+    ours.iter()
+        .enumerate()
+        .map(|(i, o)| {
+            std::array::from_fn(|k| {
+                let (n, least, greatest) = band(refs.iter().map(|r| r.get(i).and_then(|row| row[k])));
+                let out = match (o[k], least, greatest) {
+                    (Some(v), Some(lo), Some(hi)) => Some(outside(v, lo, hi)),
+                    _ => None,
+                };
+                Cell { n, least, greatest, ours: o[k], outside: out }
+            })
+        })
+        .collect()
+}
+
+/// Where our body's joints are, as fractions of its stature (from the floor): what the regions
+/// are cut at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joints {
+    pub knee: f64,
+    /// Where the legs part (the measured crotch height).
+    pub crotch: f64,
+    /// The hip joints' middle.
+    pub pelvis: f64,
+    /// The navel's height on the spine.
+    pub waist: f64,
+    /// The bottom of the rib cage.
+    pub ribs: f64,
+    /// The nipples' height.
+    pub chest: f64,
+    /// The shoulder joints' centres.
+    pub shoulder: f64,
+    /// The cervicale.
+    pub neck: f64,
+    /// The tragion.
+    pub head: f64,
+}
+
+/// Half the knee's band, fraction of stature: the knee's region is the joint's height and this
+/// much each way.
+pub const KNEE_HALF: f64 = 0.03;
+
+/// A region of the body by height: `[from, to)`, fractions of stature.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Region {
+    pub name: &'static str,
+    pub from: f64,
+    pub to: f64,
+    /// How its limits were taken.
+    pub rule: &'static str,
+}
+
+/// The nine regions, from the floor to the crown, cut at our body's joints. A limit lower than
+/// the one before it is raised to it (the region is then empty, and the summary says so).
+pub fn regions(j: &Joints) -> Vec<Region> {
+    let cuts = [
+        (0.0, "lower leg", "floor to the knee joint less 0.03"),
+        (j.knee - KNEE_HALF, "knee", "the knee joint's height, 0.03 each way"),
+        (j.knee + KNEE_HALF, "thigh", "to the crotch (where the legs part, measured)"),
+        (j.crotch, "pelvis", "crotch to halfway between the hip joints and the navel"),
+        ((j.pelvis + j.waist) * 0.5, "waist", "to the bottom of the rib cage"),
+        (j.ribs, "chest", "to halfway between the nipples and the shoulder joints"),
+        ((j.chest + j.shoulder) * 0.5, "shoulder", "to the cervicale"),
+        (j.neck, "neck", "cervicale to halfway up to the tragion"),
+        ((j.neck + j.head) * 0.5, "head", "to the crown"),
+    ];
+    let mut out: Vec<Region> = Vec::with_capacity(cuts.len());
+    for (i, &(from, name, rule)) in cuts.iter().enumerate() {
+        let from = out.last().map_or(from, |r| from.max(r.from));
+        if let Some(prev) = out.last_mut() {
+            prev.to = from;
+        }
+        out.push(Region { name, from, to: if i + 1 == cuts.len() { 1.0 } else { from }, rule });
+    }
+    out
+}
+
+/// The region a height lies in.
+pub fn region_of(regions: &[Region], h: f64) -> &'static str {
+    regions.iter().rev().find(|r| h >= r.from).map_or(regions.first().map_or("", |r| r.name), |r| r.name)
+}
+
+/// What one column says in one region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tally {
+    pub column: usize,
+    pub region: usize,
+    /// Rows where both ours and at least one reference have the run.
+    pub compared: usize,
+    pub outside: usize,
+    /// Rows where ours has the run and no reference does, or the reverse.
+    pub unmatched: usize,
+    /// The largest excursion (signed) and its height.
+    pub largest: Option<(f64, f64)>,
+}
+
+/// Every column in every region.
+pub fn tally(env: &[[Cell; N]], regions: &[Region]) -> Vec<Tally> {
+    let hs: Vec<f64> = sectio::fractions().collect();
+    let mut out = Vec::with_capacity(N * regions.len());
+    for k in 0..N {
+        for (ri, reg) in regions.iter().enumerate() {
+            let mut t = Tally { column: k, region: ri, compared: 0, outside: 0, unmatched: 0, largest: None };
+            for (row, &h) in env.iter().zip(&hs) {
+                if region_of(regions, h) != reg.name {
+                    continue;
+                }
+                let c = row[k];
+                match c.outside {
+                    Some(d) => {
+                        t.compared += 1;
+                        if d != 0.0 {
+                            t.outside += 1;
+                            if t.largest.is_none_or(|(l, _)| d.abs() > l.abs()) {
+                                t.largest = Some((d, h));
+                            }
+                        }
+                    }
+                    None => {
+                        if c.ours.is_some() != (c.n > 0) {
+                            t.unmatched += 1;
+                        }
+                    }
+                }
+            }
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// The heading lines both text files carry.
+pub fn about(ours: &str, refs: &[String], regions: &[Region]) -> Vec<String> {
+    let mut v = vec![format!("ENVELOPE of {} reference(s) round {ours}", refs.len())];
+    for (i, r) in refs.iter().enumerate() {
+        v.push(format!("reference {}: {r}", i + 1));
+    }
+    if refs.len() == 1 {
+        v.push("ONE REFERENCE: the band is that one reference's line, so every difference from it counts as outside".to_owned());
+    }
+    v.push("Every number is a fraction of the figure's own stature, cut exactly from the triangles at h (also a fraction).".to_owned());
+    v.push("outside: how far ours lies past the references' greatest (+) or least (-); 0 inside the band; '-' where ours or every reference has no such run.".to_owned());
+    v.push("The band is a plausibility range, not a template: a row outside is looked at, and mended or explained by a measured size.".to_owned());
+    v.push("Regions by height, fractions of stature, taken from OUR body's joints (the references have none):".to_owned());
+    for r in regions {
+        v.push(format!("  {:<9} {:.3} to {:.3}{}  ({})", r.name, r.from, r.to, if r.to <= r.from { " EMPTY" } else { "" }, r.rule));
+    }
+    v.push("Columns (as cuts.tsv; leg_*_front and leg_*_back are each leg's run's front and back from the ankles' vertical):".to_owned());
+    for (k, c) in COLUMNS.iter().enumerate() {
+        if !ARMS[k].is_empty() {
+            v.push(format!("  {c}: depends on {}", ARMS[k].strip_prefix("ARMS: ").unwrap_or(ARMS[k])));
+        }
+    }
+    v
+}
+
+fn cell(v: Option<f64>) -> String {
+    v.map_or_else(|| "-".to_owned(), |v| format!("{v:.4}"))
+}
+
+/// `cuts-envelope.tsv`: one line for each height and column.
+pub fn tsv(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> String {
+    let mut s = String::new();
+    for line in about {
+        s.push_str("# ");
+        s.push_str(line);
+        s.push('\n');
+    }
+    s.push_str("h\tcolumn\tregion\tn\tleast\tgreatest\tours\toutside\n");
+    for (row, h) in env.iter().zip(sectio::fractions()) {
+        for (k, c) in row.iter().enumerate() {
+            s.push_str(&format!(
+                "{h:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                COLUMNS[k],
+                region_of(regions, h),
+                c.n,
+                cell(c.least),
+                cell(c.greatest),
+                cell(c.ours),
+                cell(c.outside)
+            ));
+        }
+    }
+    s
+}
+
+/// The largest excursions, one for each column and region, largest first, at most `n`; the whole
+/// width is left out (it says where the arms hang, not the body's form).
+pub fn largest(tallies: &[Tally], n: usize) -> Vec<Tally> {
+    let mut v: Vec<Tally> = tallies.iter().copied().filter(|t| t.largest.is_some() && !ARMS[t.column].starts_with("ARMS")).collect();
+    v.sort_by(|a, b| {
+        let (x, y) = (a.largest.map_or(0.0, |l| l.0.abs()), b.largest.map_or(0.0, |l| l.0.abs()));
+        y.total_cmp(&x).then(a.column.cmp(&b.column)).then(a.region.cmp(&b.region))
+    });
+    v.truncate(n);
+    v
+}
+
+fn said(t: &Tally, regions: &[Region]) -> String {
+    match t.largest {
+        Some((d, h)) => format!(
+            "{:<12} {:<9} at h {h:.3}: {d:+.4} ({} the references' {}){}",
+            COLUMNS[t.column],
+            regions[t.region].name,
+            if d > 0.0 { "above" } else { "below" },
+            if d > 0.0 { "greatest" } else { "least" },
+            if ARMS[t.column].starts_with("ARMS") { " [arms]" } else { "" }
+        ),
+        None => String::new(),
+    }
+}
+
+/// `envelope-summary.txt`.
+pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> String {
+    let tallies = tally(env, regions);
+    let mut s = String::new();
+    for line in about {
+        s.push_str(line);
+        s.push('\n');
+    }
+    let total: usize = tallies.iter().map(|t| t.outside).sum();
+    let compared: usize = tallies.iter().map(|t| t.compared).sum();
+    s.push_str(&format!("\nRows outside, all columns and regions: {total} of {compared} compared.\n"));
+    s.push_str("\nLARGEST EXCURSIONS (the largest of each column and region, largest first; whole_w left out, as it says where the arms hang):\n");
+    for t in largest(&tallies, 12) {
+        s.push_str(&format!("  {}\n", said(&t, regions)));
+    }
+    s.push_str("\nBY COLUMN AND REGION: rows outside of rows compared; unmatched (ours has the run and no reference does, or the reverse); the largest excursion and its height\n");
+    for k in 0..N {
+        s.push_str(&format!("{}{}\n", COLUMNS[k], if ARMS[k].starts_with("ARMS") { "  [depends on where the arms hang]" } else { "" }));
+        for t in tallies.iter().filter(|t| t.column == k) {
+            s.push_str(&format!(
+                "  {:<9} {:>3} of {:>3} outside{}{}\n",
+                regions[t.region].name,
+                t.outside,
+                t.compared,
+                if t.unmatched > 0 { format!(", {} unmatched", t.unmatched) } else { String::new() },
+                t.largest.map_or_else(String::new, |(d, h)| format!("; largest {d:+.4} at h {h:.3}"))
+            ));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sectio::tests::boxed;
+    use super::*;
+
+    /// A box 1 m tall, `w` wide and `d` deep, standing on the floor, centred.
+    fn block(w: f64, d: f64) -> Vec<Row> {
+        let mut f = Figure::default();
+        boxed(&mut f, [-w / 2.0, 0.0, -d / 2.0], [w / 2.0, 1.0, d / 2.0]);
+        rows(&f, 1.0)
+    }
+
+    #[test]
+    fn the_envelope_of_three_boxes_is_their_least_and_greatest_and_how_far_ours_lies_past_them() {
+        // Widths and depths in halves, quarters and eighths: every number is exact.
+        let refs = vec![block(0.25, 0.25), block(0.5, 0.125), block(0.375, 0.5)];
+        for (ours, want) in [(0.625, 0.125), (0.125, -0.125), (0.375, 0.0), (0.5, 0.0), (0.25, 0.0)] {
+            let env = envelope(&block(ours, 0.25), &refs);
+            assert_eq!(env.len(), sectio::LEVELS);
+            for row in &env {
+                let w = row[0];
+                assert_eq!((w.n, w.least, w.greatest, w.ours, w.outside), (3, Some(0.25), Some(0.5), Some(ours), Some(want)), "ours {ours}");
+                assert_eq!(row[1], w, "the box holds the midline: its trunk is the whole");
+                let d = row[2];
+                assert_eq!((d.least, d.greatest, d.outside), (Some(0.125), Some(0.5), Some(0.0)));
+                assert_eq!((row[3].least, row[3].greatest), (Some(0.0625), Some(0.25)), "trunk_front");
+                assert_eq!((row[4].least, row[4].greatest), (Some(-0.25), Some(-0.0625)), "trunk_back");
+                // No legs in any of them: nothing compared.
+                assert_eq!((row[5].n, row[5].outside), (0, None));
+            }
+        }
+        // Where no reference has the run, nothing is said; where ours has none, likewise.
+        let short = {
+            let mut f = Figure::default();
+            boxed(&mut f, [-0.1, 0.0, -0.1], [0.1, 0.5, 0.1]);
+            rows(&f, 1.0)
+        };
+        let env = envelope(&block(0.25, 0.25), &[short.clone()]);
+        assert_eq!((env[10][0].n, env[10][0].outside), (1, Some(0.25 - 0.2)));
+        assert_eq!((env[90][0].n, env[90][0].outside), (0, None));
+        let env = envelope(&short, &refs);
+        assert_eq!((env[90][0].n, env[90][0].ours, env[90][0].outside), (3, None, None));
+    }
+
+    fn joints() -> Joints {
+        Joints { knee: 0.28, crotch: 0.47, pelvis: 0.52, waist: 0.60, ribs: 0.66, chest: 0.72, shoulder: 0.81, neck: 0.82, head: 0.93 }
+    }
+
+    #[test]
+    fn regions_are_cut_at_the_joints_and_told_apart() {
+        let r = regions(&joints());
+        let names: Vec<&str> = r.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["lower leg", "knee", "thigh", "pelvis", "waist", "chest", "shoulder", "neck", "head"]);
+        assert_eq!((r[0].from, r[8].to), (0.0, 1.0));
+        for w in r.windows(2) {
+            assert_eq!(w[0].to, w[1].from, "{w:?}");
+        }
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(near(r[1].from, 0.25) && near(r[1].to, 0.31));
+        assert!(near(r[4].from, 0.56) && near(r[6].from, 0.765) && near(r[8].from, 0.875));
+        for (h, want) in [(0.005, "lower leg"), (0.255, "knee"), (0.305, "knee"), (0.315, "thigh"), (0.465, "thigh"), (0.475, "pelvis"), (0.555, "pelvis"), (0.565, "waist"), (0.665, "chest"), (0.775, "shoulder"), (0.825, "neck"), (0.885, "head"), (0.995, "head")] {
+            assert_eq!(region_of(&r, h), want, "h {h}");
+        }
+        // A limit below the one before is raised to it: that region is empty, the rest in order.
+        let odd = regions(&Joints { shoulder: 0.60, ..joints() });
+        assert_eq!((odd[6].from, odd[6].to), (odd[5].from, odd[7].from));
+        assert!(odd.iter().all(|r| r.to >= r.from));
+        // An excursion is counted in the region its height lies in.
+        let mut ours = block(0.25, 0.25);
+        for (i, row) in ours.iter_mut().enumerate() {
+            let h = (i as f64 + 0.5) / 100.0;
+            if (0.60..0.65).contains(&h) {
+                row[3] = Some(0.5); // the trunk's front, ahead of every reference
+            }
+        }
+        let env = envelope(&ours, &[block(0.25, 0.25), block(0.5, 0.5)]);
+        let t = tally(&env, &r);
+        let front: Vec<(&str, usize)> = t.iter().filter(|t| t.column == 3 && t.outside > 0).map(|t| (r[t.region].name, t.outside)).collect();
+        assert_eq!(front, [("waist", 5)]);
+        let w = t.iter().find(|t| t.column == 3 && r[t.region].name == "waist").unwrap();
+        assert_eq!(w.largest, Some((0.25, 0.605)));
+        assert_eq!(w.compared, 10);
+    }
+
+    #[test]
+    fn the_texts_say_one_reference_and_the_arms() {
+        let r = regions(&joints());
+        let one = about("ours male", &["ref a".to_owned()], &r);
+        assert!(one.iter().any(|l| l.starts_with("ONE REFERENCE")));
+        let two = about("ours male", &["ref a".to_owned(), "ref b".to_owned()], &r);
+        assert!(!two.iter().any(|l| l.starts_with("ONE REFERENCE")));
+        assert!(two.iter().any(|l| l.contains("knee") && l.contains("0.250 to 0.310")), "{two:?}");
+        let env = envelope(&block(0.625, 0.25), &[block(0.25, 0.25), block(0.5, 0.25)]);
+        let text = summary(&env, &r, &two);
+        assert!(text.contains("\n  trunk_w      lower leg at h 0.005: +0.1250 (above the references' greatest)\n"), "{text}");
+        let top = text.split("BY COLUMN AND REGION").next().unwrap();
+        assert!(!top.contains("whole_w      ") && text.contains("whole_w  [depends on where the arms hang]"), "the whole width is left out of the largest: {top}");
+        assert!(two.iter().any(|l| l == "  whole_w: depends on where the arms and hands hang (the whole width takes them in)"), "{two:?}");
+        let t = tsv(&env, &r, &two);
+        assert!(t.contains("\n0.605\ttrunk_w\twaist\t2\t0.2500\t0.5000\t0.6250\t0.1250\n"), "{t}");
+        assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 1 + sectio::LEVELS * N);
+    }
+}
