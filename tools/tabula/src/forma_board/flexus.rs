@@ -456,6 +456,94 @@ pub struct Place {
     /// Its size, what it is ranked by: the sum over its pixels of the degrees past the
     /// references' band, times the pixel's area on the picture, in degree square centimetres.
     pub size: f64,
+    /// Its middle, the pixels weighted by their degrees past: height and `u` (how two sides'
+    /// places are matched).
+    pub mid_h: f64,
+    pub mid_u: f64,
+    /// Which side of the figure it lies on (front and back views).
+    pub side: Side,
+    /// Folded with the same place on the other side ([`fold`]): that place's worst pixel and
+    /// size. The place's own fields are then of the larger, its size and pixels of both.
+    pub twin: Option<Twin>,
+}
+
+/// Which side of the figure a place lies on, by the `x` of its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Every pixel at `x > 0`.
+    Left,
+    /// Every pixel at `x < 0`.
+    Right,
+    /// Across the midline.
+    Middle,
+    /// Folded: one place on each side ([`fold`]).
+    Both,
+    /// In the side view, where the figure's sides are not told apart.
+    Profile,
+}
+
+/// The other side's place folded into one ([`fold`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Twin {
+    pub h: f64,
+    pub at: V,
+    pub size: f64,
+}
+
+impl Place {
+    /// The sizes on the figure's left and right, for a folded place.
+    pub fn sides(&self) -> Option<[f64; 2]> {
+        let t = self.twin?;
+        let own = self.size - t.size;
+        Some(if self.at[0] > 0.0 { [own, t.size] } else { [t.size, own] })
+    }
+
+    fn side_said(&self) -> String {
+        match self.side {
+            Side::Both => self.sides().map_or_else(String::new, |[l, r]| format!(" both sides (left {l:.2}, right {r:.2})")),
+            Side::Left => " the figure's left only".to_owned(),
+            Side::Right => " the figure's right only".to_owned(),
+            Side::Middle => " across the midline".to_owned(),
+            Side::Profile => String::new(),
+        }
+    }
+}
+
+/// Front and back views' places folded two sides into one line (the lead's ruling 4): each place
+/// on one side, largest first, takes the largest place not yet taken on the other side of the same
+/// view and kind whose middle lies within the slack of its own (in height and in `u`). A place
+/// with none stays, said to be on one side only (on a figure built as a mirror, itself a fault).
+pub fn fold(mut v: Vec<Place>, slack: Slack) -> Vec<Place> {
+    rank(&mut v);
+    let mut taken = vec![false; v.len()];
+    let mut out = Vec::with_capacity(v.len());
+    for i in 0..v.len() {
+        if taken[i] {
+            continue;
+        }
+        taken[i] = true;
+        let mut p = v[i];
+        let other = match p.side {
+            Side::Left => Some(Side::Right),
+            Side::Right => Some(Side::Left),
+            _ => None,
+        };
+        if let Some(other) = other {
+            let near = |q: &Place| q.view == p.view && q.kind == p.kind && q.side == other && (q.mid_h - p.mid_h).abs() <= slack.h + involucrum::ROUNDING && (q.mid_u - p.mid_u).abs() <= slack.u + involucrum::ROUNDING;
+            if let Some(j) = (i + 1..v.len()).find(|&j| !taken[j] && near(&v[j])) {
+                taken[j] = true;
+                let q = v[j];
+                p.twin = Some(Twin { h: q.h, at: q.at, size: q.size });
+                p.side = Side::Both;
+                p.size += q.size;
+                p.pixels += q.pixels;
+                p.length = p.length.max(q.length);
+            }
+        }
+        out.push(p);
+    }
+    rank(&mut out);
+    out
 }
 
 /// A place of fewer pixels than this is a speck: counted, not listed (the lead's ruling 2).
@@ -482,9 +570,14 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
             let mut stack = vec![start];
             let (mut worst, mut n, mut sum) = (start, 0usize, 0.0);
             let (mut c0, mut c1, mut r0, mut r1) = (usize::MAX, 0, usize::MAX, 0);
+            let (mut x0, mut x1, mut sh, mut su) = (f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0);
             while let Some(i) = stack.pop() {
                 n += 1;
-                sum += ex[i][k].map_or(0.0, over);
+                let past = ex[i][k].map_or(0.0, over);
+                sum += past;
+                let q = m.px[i].expect("a hot pixel has a surface");
+                (x0, x1) = (x0.min(q.at[0]), x1.max(q.at[0]));
+                (sh, su) = (sh + past * q.h, su + past * q.u);
                 let (j, c) = (i / m.w, i % m.w);
                 (c0, c1, r0, r1) = (c0.min(c), c1.max(c), r0.min(j), r1.max(j));
                 let (a, b) = (ex[i][k].map_or(f64::NEG_INFINITY, over), ex[worst][k].map_or(f64::NEG_INFINITY, over));
@@ -518,6 +611,18 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
                 length: ((c1 - c0 + 1).max(r1 - r0 + 1)) as f64 * m.pixel_m(),
                 pixels: n,
                 size: sum * pixel_cm2(m),
+                mid_h: if sum > 0.0 { sh / sum } else { p.h },
+                mid_u: if sum > 0.0 { su / sum } else { p.u },
+                side: if m.view == View::Side {
+                    Side::Profile
+                } else if x0 > 0.0 {
+                    Side::Left
+                } else if x1 < 0.0 {
+                    Side::Right
+                } else {
+                    Side::Middle
+                },
+                twin: None,
             });
         }
     }
@@ -644,6 +749,7 @@ pub struct Measured {
     pub specks: Specks,
     pub ours_over: Vec<usize>,
     pub refs_over: Vec<Vec<usize>>,
+    pub slack: Slack,
 }
 
 /// Measures one view: ours and the references, their rows, the envelope, the excess and the
@@ -654,7 +760,7 @@ pub fn measure(ours: Map, refs: Vec<Map>, slack: Slack, within: f64) -> Measured
     let rows: Vec<Vec<[Option<f64>; 4]>> = refs.iter().map(row_values).collect();
     let env = envelope(&row_values(&ours), &rows, slack_rows(slack, ours.step));
     let (places, specks) = without_specks(places(&ours, &ex, within));
-    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks }
+    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks, slack }
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -683,13 +789,15 @@ pub fn tsv(views: &[Measured], about: &[String], span: Span) -> String {
 /// The place's line in the summary.
 pub fn place_line(i: usize, p: &Place, bands: &[Band]) -> String {
     format!(
-        "{:>2}. {:<5} h {:.4} u {:.2} {:<13} size {:7.2}; worst pixel: ours {:5.1} deg, references' greatest {} deg, past by {:.1}; at x {:+.0} y {:.0} z {:+.0} mm; length {:.0} mm ({} px) [{}]",
+        "{:>2}. {:<5} h {:.4} u {:.2} {:<13} size {:7.2}{}; worst pixel{}: ours {:5.1} deg, references' greatest {} deg, past by {:.1}; at x {:+.0} y {:.0} z {:+.0} mm; length {:.0} mm ({} px) [{}]",
         i + 1,
         p.view.name(),
         p.h,
         p.u,
         KINDS[p.kind],
         p.size,
+        p.side_said(),
+        if p.twin.is_some() { " of the larger side" } else { "" },
         p.ours,
         p.refs.map_or_else(|| "-".to_owned(), |g| format!("{g:.1}")),
         p.over,
@@ -702,10 +810,11 @@ pub fn place_line(i: usize, p: &Place, bands: &[Band]) -> String {
     )
 }
 
-/// The twenty worst places of every view, worst first.
+/// The twenty largest places of every view, the two sides of the front and back folded into one
+/// line ([`fold`]), largest first.
 pub fn worst(views: &[Measured]) -> Vec<Place> {
-    let mut all: Vec<Place> = views.iter().flat_map(|m| m.places.iter().copied()).collect();
-    rank(&mut all);
+    let all: Vec<Place> = views.iter().flat_map(|m| m.places.iter().copied()).collect();
+    let mut all = fold(all, views.first().map_or(Slack::DEFAULT, |m| m.slack));
     all.truncate(WORST);
     all
 }
@@ -836,10 +945,11 @@ fn tile_of(m: &Map, caption: String, colour: impl Fn(usize) -> [u8; 3], marks: &
             }
         }
     }
-    for (rank, p) in marks {
-        // A square round the worst pixel, and the place's number beside it.
-        let j = ((p.h - m.from) / m.step).floor().max(0.0) as usize;
-        let Some(c) = (0..m.w).find(|&c| m.get(j.min(m.rows - 1), c).is_some_and(|q| q.at == p.at)) else { continue };
+    let points = marks.iter().flat_map(|(rank, p)| std::iter::once((*rank, p.h, p.at)).chain(p.twin.map(|t| (*rank, t.h, t.at))));
+    for (rank, ph, pat) in points {
+        // A square round the worst pixel (of each side, folded), and the place's number beside it.
+        let j = ((ph - m.from) / m.step).floor().max(0.0) as usize;
+        let Some(c) = (0..m.w).find(|&c| m.get(j.min(m.rows - 1), c).is_some_and(|q| q.at == pat)) else { continue };
         let (cx, cy) = (c * f + f / 2, (m.rows - 1 - j.min(m.rows - 1)) * f + f / 2);
         let r = 4 + f;
         for d in 0..=2 * r {
@@ -1387,6 +1497,43 @@ pub mod tests {
         assert_eq!(listed.iter().map(|p| p.pixels).collect::<Vec<_>>(), [36, 4]);
         assert_eq!(specks.count, 1);
         assert!((specks.size - 2.0 * 80.0 * cm2).abs() < 1e-9, "{specks:?}");
+    }
+
+    #[test]
+    fn the_front_folds_a_place_and_its_mirror_into_one_line_and_says_when_one_side_has_it_alone() {
+        // Columns 0 to 19 lie at x < 0 (the figure's right), 20 to 39 at x > 0 (its left).
+        let mut rows = vec![vec![Some(0.0); 40]; 10];
+        for c in 5..11 {
+            rows[2][c] = Some(10.0);
+            rows[2][39 - c] = Some(10.0);
+        }
+        for c in 25..31 {
+            rows[6][c] = Some(6.0);
+        }
+        for c in 18..22 {
+            rows[8][c] = Some(20.0);
+        }
+        let m = grid(&rows);
+        let found = places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0);
+        assert_eq!(found.len(), 4, "{found:?}");
+        let folded = fold(found, Slack::DEFAULT);
+        let said: Vec<(Side, usize)> = folded.iter().map(|p| (p.side, p.pixels)).collect();
+        assert_eq!(said, [(Side::Both, 12), (Side::Middle, 4), (Side::Left, 6)], "{folded:?}");
+        let cm2 = pixel_cm2(&m);
+        assert!((folded[0].size - 12.0 * 10.0 * cm2).abs() < 1e-9);
+        let [l, r] = folded[0].sides().unwrap();
+        assert!((l - 6.0 * 10.0 * cm2).abs() < 1e-9 && (r - l).abs() < 1e-9, "{l} {r}");
+        assert!(place_line(0, &folded[0], &tenths(Span::WHOLE)).contains("both sides (left 2.40, right 2.40)"));
+        assert!(place_line(2, &folded[2], &tenths(Span::WHOLE)).contains("the figure's left only"));
+        // The same place moved past the slack in height on one side is two places, one side each.
+        let mut apart = vec![vec![Some(0.0); 40]; 10];
+        for c in 5..11 {
+            apart[1][c] = Some(10.0);
+            apart[9][39 - c] = Some(10.0);
+        }
+        let m = grid(&apart);
+        let two = fold(places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0), Slack { h: 0.005, u: 0.1 });
+        assert_eq!(two.iter().map(|p| p.side).collect::<Vec<_>>(), [Side::Right, Side::Left], "{two:?}");
     }
 
     #[test]
