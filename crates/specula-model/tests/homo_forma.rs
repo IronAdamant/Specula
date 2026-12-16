@@ -886,9 +886,7 @@ fn forma_render_visual_captures() {
 /// A copy of `mesh` in one clay colour (no paint), for judging form.
 fn clay_copy(mesh: &MeshData) -> MeshData {
     let mut m = mesh.clone();
-    for c in &mut m.colors {
-        *c = [196, 172, 156, 255];
-    }
+    m.colors.fill([196, 172, 156, 255]);
     m
 }
 
@@ -947,13 +945,13 @@ fn section_table(mesh: &MeshData, floor: f32, stature: f32) -> String {
             parent[ra] = rb;
         }
         let mut loops: std::collections::BTreeMap<usize, [f32; 4]> = std::collections::BTreeMap::new();
-        for k in 0..pts.len() {
+        for (k, q) in pts.iter().enumerate() {
             let r = find(&mut parent, k);
             let e = loops.entry(r).or_insert([f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY]);
-            e[0] = e[0].min(pts[k][0]);
-            e[1] = e[1].max(pts[k][0]);
-            e[2] = e[2].min(pts[k][1]);
-            e[3] = e[3].max(pts[k][1]);
+            e[0] = e[0].min(q[0]);
+            e[1] = e[1].max(q[0]);
+            e[2] = e[2].min(q[1]);
+            e[3] = e[3].max(q[1]);
         }
         let mut list: Vec<[f32; 4]> = loops.into_values().collect();
         list.sort_by(|a, b| a[0].total_cmp(&b[0]));

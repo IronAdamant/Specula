@@ -3234,8 +3234,8 @@ fn build_half_body(
         let (front, back) = torso_ring_front_back(&tpos[0], &tpos[1], &tpos[2], subdiv);
         let want_back = front - 2.0 * seat_rz;
         let shift = (want_back - back) / 0.75;
-        for c in 7..COLS {
-            tpos[1][c][2] += shift * if c == 7 { 0.5 } else { 1.0 };
+        for (c, p) in tpos[1].iter_mut().enumerate().skip(7) {
+            p[2] += shift * if c == 7 { 0.5 } else { 1.0 };
         }
         for &(r, target, lo_k, hi_k) in &[
             (1usize, target_hip_girth, 0.96f64, 1.12f64),
