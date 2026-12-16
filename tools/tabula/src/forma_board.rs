@@ -8,6 +8,8 @@
 //! tabula form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
 //! tabula form-board --ours male --ref A.glb --ref B.glb --ref C.glb [...] --out DIR  (and the envelope)
 //! tabula form-board ... --turning [--turn-scale L] [--turn-within 3] [--slack-h 0.005] [--slack-u 0.1] [--turn-arms]
+//! tabula form-board ... --profile                                  (the face's profile board, FORM_MEND 3.4)
+//! tabula form-board --ours male --ref A.glb [--ref B.glb ...] --trace [--credit TEXT ...]  (the trace, FORM_MEND T.1)
 //! ```
 //!
 //! A reference model is looked at and compared with; nothing is copied from it. Its path comes
@@ -20,7 +22,9 @@ mod involucrum;
 mod lectio;
 mod littera;
 mod pictura;
+mod profilum;
 mod sectio;
+mod vestigium;
 
 use std::path::{Path, PathBuf};
 
@@ -84,6 +88,25 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
   --slack-h/--slack-u  how near a reference's place counts as the same place: in height, a
              fraction of stature, 0.0005 to 0.05 (default 0.005); across the outline, 0.01 to 0.5
              (default 0.1)
+  --profile  the face's profile board: the midline's outline (within 2 mm of the midplane) and
+             the side curves 10, 20 and 30 mm out, cut from the surface; the profile's points found
+             on them by rule (glabella, nasion, the tip, subnasale, the lips, stomion, the groove,
+             pogonion, menton, the throat); the measures a face is described by, beside the
+             references' and the published norms (for ours, by its sex); sections across the
+             nose's ridge, its base, the lips and the chin. For ours alone, a reference alone, ours
+             against references, or (with several --ref and no --ours) the first reference against
+             the others. The head: 0.84 to 1 of stature unless --from/--to are given. Writes
+             profile.png, profile-sections.png, profile.tsv, profile-measures.tsv and
+             profile-summary.txt (its first line in INDEX.txt)
+  --trace    the trace (FORM_MEND T.1): our body and each reference cut at the same stations (a
+             fraction inside a region between anchors found by rule on every mesh: the crotch,
+             the trunk's least breadth, the armpit), each member's loop normalised by its own box,
+             rho at 72 angles, its harmonics to order 8 and the remainder; needs --ours and at
+             least one --ref. Writes trace-ours.tsv, trace-NAME.tsv and trace-rho-NAME.tsv for each
+             figure, trace-mean.tsv, trace-miss.tsv, trace-MEMBER.png and trace.txt (its first line,
+             the mean miss, in INDEX.txt). The files name each reference by its file name only
+  --credit   with --trace: the source and licence of a reference, in the order of --ref (one a
+             reference at most, each at most 300 characters on one line), written beside its name
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -566,6 +589,8 @@ struct Model {
     meshes: Vec<String>,
     /// Our body's joints (a reference has none).
     joints: Option<involucrum::Joints>,
+    /// Our body's sex, for the profile's norms (a reference's is not known: no norm is printed).
+    sex: Option<Sex>,
     /// A name fit for a file's: the reference's file stem.
     name: String,
 }
@@ -922,6 +947,84 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
     Ok(flexus::total_lines(&views, &ref_labels).into_iter().map(|l| format!("turning: {l}")).collect())
 }
 
+/// The face's profile board (FORM_MEND 3.4, the lead's ruling of 2026-12-17) of `measured`, against
+/// `refs` where there are any, read between the heights `span` (fractions of each figure's own
+/// stature): `profile.png`, `profile-sections.png`, `profile.tsv`, `profile-measures.tsv` and
+/// `profile-summary.txt`. Returns the summary's first line for INDEX.txt.
+fn write_profile(measured: &Model, refs: &[Model], span: sectio::Span, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    let read = |m: &Model| profilum::read(&m.brought.fig, span.from * m.brought.stature, span.to * m.brought.stature);
+    let face = read(measured);
+    let faces: Vec<profilum::Face> = refs.iter().map(read).collect();
+    let rows = profilum::table(&face, &faces.iter().collect::<Vec<_>>(), measured.sex);
+    let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    let named: Vec<(&str, &profilum::Face)> = refs.iter().map(|r| r.label.as_str()).zip(&faces).collect();
+    let mut about = vec![format!("PROFILE of {}: {}", measured.label, measured.about)];
+    for (i, r) in refs.iter().enumerate() {
+        about.push(format!("reference {}: {}: {}", i + 1, r.label, r.about));
+    }
+    if refs.is_empty() {
+        about.push("NO REFERENCE: the measures are this face's alone (out_by is not read)".to_owned());
+    } else if refs.len() == 1 {
+        about.push("ONE REFERENCE: its range is that one face's value".to_owned());
+    }
+    about.push(format!("Heights {:.3} to {:.3} of each figure's own stature (--from/--to; the head unless told).", span.from, span.to));
+    about.push(match measured.sex {
+        Some(s) => format!("Norms: the published means and standard deviations for {} adults, each with its source (only comparison where its licence says so).", s.name()),
+        None => "Norms: none printed: the measured figure's sex is not known (a reference).".to_owned(),
+    });
+    about.push("out_by: how far the measured value lies outside the references' least and greatest (0 within). The first line ranks by out_by over the references' own range (at least 1 mm or deg, or 0.05 of a ratio).".to_owned());
+    write_text(dir.join("profile-measures.tsv"), &profilum::measures_tsv(&rows, &measured.label, &ref_labels, &about), written)?;
+    let summary = profilum::summary(&rows, (&measured.label, &face), &named, &about);
+    write_text(dir.join("profile-summary.txt"), &summary, written)?;
+    let all: Vec<(&str, &profilum::Face)> = std::iter::once((measured.label.as_str(), &face)).chain(named.iter().copied()).collect();
+    write_text(dir.join("profile.tsv"), &profilum::curves_tsv(&all, &about), written)?;
+    write_sheet(dir, "profile.png", &[profilum::picture((&measured.label, &face), &named)], written)?;
+    write_sheet(dir, "profile-sections.png", &[profilum::sections_picture((&measured.label, &face), &named)], written)?;
+    Ok(vec![format!("profile: {}", profilum::first_line(&rows, &measured.label, refs.len()))])
+}
+
+/// The trace (FORM_MEND T.1) of ours against `refs`: `trace-ours.tsv`, `trace-NAME.tsv` and
+/// `trace-rho-NAME.tsv` (ours: `trace-rho-ours.tsv`), `trace-mean.tsv`, `trace-miss.tsv`,
+/// `trace-MEMBER.png` and `trace.txt`. Returns the page's first line for INDEX.txt.
+fn write_trace(ours: &Model, refs: &[Model], ask: &TraceAsk, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    if refs.is_empty() {
+        return Err("the trace reads our body against references: give at least one --ref".to_owned());
+    }
+    let tr = |m: &Model, share: Option<f64>| vestigium::trace(&m.brought.fig, m.brought.stature, &m.brought.axis, share).map_err(|e| format!("the trace of {}: {e}", m.label));
+    let rts = refs.iter().map(|r| tr(r, None)).collect::<Result<Vec<_>, String>>()?;
+    // Ours, where it has no waist by the rule, takes the references' mean share (of those with one).
+    let shares: Vec<f64> = rts.iter().filter(|t| !t.anchors.edge).map(|t| t.anchors.waist_share()).collect();
+    let ot = tr(ours, (!shares.is_empty()).then(|| shares.iter().sum::<f64>() / shares.len() as f64))?;
+    let figures: Vec<(&str, &vestigium::Trace)> = std::iter::once((ours.label.as_str(), &ot)).chain(refs.iter().map(|r| r.label.as_str()).zip(&rts)).collect();
+    let about = vestigium::about(&ask.command, &figures, &ask.refs);
+    let with = |m: &Model| {
+        let mut h = about.clone();
+        h.push(format!("this file: {}: {}", m.label, m.about));
+        h
+    };
+    write_text(dir.join("trace-ours.tsv"), &vestigium::rows_tsv(&ot, &with(ours)), written)?;
+    write_text(dir.join("trace-rho-ours.tsv"), &vestigium::rho_tsv(&ot, &with(ours)), written)?;
+    for (r, t) in refs.iter().zip(&rts) {
+        write_text(dir.join(format!("trace-{}.tsv", r.name)), &vestigium::rows_tsv(t, &with(r)), written)?;
+        write_text(dir.join(format!("trace-rho-{}.tsv", r.name)), &vestigium::rho_tsv(t, &with(r)), written)?;
+    }
+    let rr: Vec<&vestigium::Trace> = rts.iter().collect();
+    let cs = vestigium::compare(&ot, &rr);
+    let mut head = about.clone();
+    head.push(format!("ours: {}: {}", ours.label, ours.about));
+    write_text(dir.join("trace-mean.tsv"), &vestigium::mean_tsv(&cs, &head), written)?;
+    write_text(dir.join("trace-miss.tsv"), &vestigium::miss_tsv(&cs, &head), written)?;
+    let page = vestigium::page(&cs, &ours.label, refs.len(), &head);
+    write_text(dir.join("trace.txt"), &page, written)?;
+    let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    let mut members: Vec<vestigium::Member> = cs.iter().map(|c| c.station.member).collect();
+    members.dedup();
+    for m in members {
+        write_sheet(dir, &format!("trace-{}.png", m.name()), &vestigium::sheet(m, &cs, &ot, &rr, &ours.label, &ref_labels), written)?;
+    }
+    Ok(vec![format!("trace: {}", page.lines().next().unwrap_or_default())])
+}
+
 /// Each row's spans of `x` (metres) that are the body ([`body_spans`]).
 type Spans = Vec<Vec<[f64; 2]>>;
 
@@ -973,11 +1076,32 @@ struct How {
     within: involucrum::Within,
     /// The turning map, when asked for (`--turning`).
     turning: Option<Turning>,
+    /// The face's profile board, when asked for (`--profile`), and the heights it reads: the head
+    /// (0.84 to 1 of stature) unless `--from`/`--to` are given.
+    profile: Option<sectio::Span>,
+    /// The trace, when asked for (`--trace`).
+    trace: Option<TraceAsk>,
+}
+
+/// What the trace's files say of the call: the command, and each reference by its file name only
+/// (never a folder: the tables may be committed), with its credit where given.
+#[derive(Clone, Debug, PartialEq)]
+struct TraceAsk {
+    command: String,
+    refs: Vec<String>,
+}
+
+/// The longest `--credit`.
+const MAX_CREDIT: usize = 300;
+
+/// Names a reference may not have with `--trace`: its files would be another file of the trace.
+fn trace_name_taken(name: &str) -> bool {
+    matches!(name, "ours" | "mean" | "miss") || name.starts_with("rho-")
 }
 
 impl Default for How {
     fn default() -> How {
-        How { from_ankles: false, span: sectio::Span::WHOLE, within: involucrum::Within::DEFAULT, turning: None }
+        How { from_ankles: false, span: sectio::Span::WHOLE, within: involucrum::Within::DEFAULT, turning: None, profile: None, trace: None }
     }
 }
 
@@ -1087,9 +1211,60 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
         slack: flexus::Slack { h: slack_h.unwrap_or(flexus::Slack::DEFAULT.h), u: slack_u.unwrap_or(flexus::Slack::DEFAULT.u) },
         arms: turn_arms,
     });
-    let how = How { from_ankles, span, within, turning };
+    let head = sectio::Span { from: profilum::HEAD_FROM, to: 1.0 };
+    let profile = args.flag("--profile").then_some(if from.is_some() || to.is_some() { span } else { head });
+    let trace_on = args.flag("--trace");
+    let credits = args.values("--credit")?;
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
+    if !trace_on && !credits.is_empty() {
+        return Err("--credit is for the trace: give --trace".to_owned());
+    }
+    if trace_on && (which.is_none() || refs.is_empty()) {
+        return Err("--trace reads our body against references: give --ours and at least one --ref".to_owned());
+    }
+    if credits.len() > refs.len() {
+        return Err(format!("--credit is given {} times for {} references: one a reference at most, in their order", credits.len(), refs.len()));
+    }
+    if let Some(c) = credits.iter().find(|c| c.chars().count() > MAX_CREDIT || c.contains(['\n', '\r'])) {
+        return Err(format!("--credit takes one line of at most {MAX_CREDIT} characters, not {} characters", c.chars().count()));
+    }
+    if trace_on {
+        if let Some(p) = refs.iter().find(|p| trace_name_taken(&file_name_of(p))) {
+            return Err(format!("with --trace a reference may not be named {:?} (its tables would be another file of the trace): rename it", file_name_of(p)));
+        }
+    }
+    let trace = trace_on.then(|| {
+        let file = |p: &PathBuf| p.file_name().map_or_else(|| "reference".to_owned(), |s| s.to_string_lossy().into_owned());
+        let mut cmd = vec!["tabula form-board --trace".to_owned()];
+        if let Some(w) = &which {
+            cmd.push(format!("--ours {w}"));
+        }
+        if let Some(p) = pct {
+            cmd.push(format!("--pct {p}"));
+        }
+        if let Some(b) = build {
+            cmd.push(format!("--build {b}"));
+        }
+        cmd.push(format!("--subdiv {subdiv}"));
+        cmd.extend(refs.iter().map(|p| format!("--ref {}", file(p))));
+        if !mesh.is_empty() {
+            cmd.push(format!("--mesh {}", mesh.join(",")));
+        }
+        if up.is_some() || turn.is_some() || accept_lean {
+            cmd.push("(with --up, --turn or --accept-lean as given)".to_owned());
+        }
+        cmd.push("--out DIR".to_owned());
+        TraceAsk {
+            command: cmd.join(" "),
+            refs: refs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("reference {}: {}; {}", i + 1, file(p), credits.get(i).map_or_else(|| "credit: not given (--credit)".to_owned(), |c| format!("credit: {c}"))))
+                .collect(),
+        }
+    });
+    let how = How { from_ankles, span, within, turning, profile, trace };
     if which.is_none() && refs.is_empty() {
         return Err("give --ours, --ref or both".to_owned());
     }
@@ -1099,8 +1274,8 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    if which.is_none() && refs.len() > 1 && how.turning.is_none() {
-        return Err("several --ref are an envelope round our body: give --ours too (or --turning, to read the first reference against the others)".to_owned());
+    if which.is_none() && refs.len() > 1 && how.turning.is_none() && how.profile.is_none() {
+        return Err("several --ref are an envelope round our body: give --ours too (or --turning or --profile, to read the first reference against the others)".to_owned());
     }
     if how.from_ankles && (which.is_none() || refs.is_empty()) {
         return Err("--from-ankles is for the envelope: give --ours and --ref".to_owned());
@@ -1115,7 +1290,9 @@ fn model_of_ours(o: &Ours) -> Result<Model, String> {
     let (fig, about, joints) = build_ours(o)?;
     let brought = bring(fig, None, None, false)?;
     let clay = pictura::clay(&brought.fig);
-    Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new(), joints: Some(joints), name: format!("ours-{}", o.which) })
+    // build_ours has refused any other word.
+    let sex = Some(if o.which == "male" { Sex::Male } else { Sex::Female });
+    Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new(), joints: Some(joints), sex, name: format!("ours-{}", o.which) })
 }
 
 fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Model, String> {
@@ -1132,7 +1309,7 @@ fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32
     if !notes.is_empty() {
         about.push_str(&format!("; {}", notes.join("; ")));
     }
-    Ok(Model { label: format!("ref {name}"), about, brought, clay, meshes, joints: None, name: file_name_of(path) })
+    Ok(Model { label: format!("ref {name}"), about, brought, clay, meshes, joints: None, sex: None, name: file_name_of(path) })
 }
 
 pub fn main(args: cli::Args) -> i32 {
@@ -1181,11 +1358,18 @@ fn write_all(ours: Option<&Model>, refs: &[Model], how: &How, out: &Path) -> Res
             (notes, o, rs)
         }
         (None, [r]) => (one(r, how, out, &mut written)?, r, &refs[1..]),
-        (None, [r, rest @ ..]) if how.turning.is_some() => (one(r, how, out, &mut written)?, r, rest),
+        (None, [r, rest @ ..]) if how.turning.is_some() || how.profile.is_some() => (one(r, how, out, &mut written)?, r, rest),
         (None, _) => return Err("give --ours with several references, and one of the two".to_owned()),
     };
     if let Some(t) = how.turning {
         notes.extend(write_turning(measured, against, how, t, out, &mut written)?);
+    }
+    if let Some(span) = how.profile {
+        notes.extend(write_profile(measured, against, span, out, &mut written)?);
+    }
+    if let Some(ask) = &how.trace {
+        let o = ours.ok_or("the trace reads our body against references: give --ours")?;
+        notes.extend(write_trace(o, refs, ask, out, &mut written)?);
     }
     let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\nA run of a cut is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is counted into that run (its width and its depth); arms are left out only where held apart.\n\n");
     if !how.span.is_whole() {
@@ -1428,7 +1612,7 @@ mod tests {
         let model = |f: Figure| {
             let brought = bring(f, None, None, false).unwrap();
             let clay = pictura::clay(&brought.fig);
-            Model { label: "t".to_owned(), about: String::new(), brought, clay, meshes: Vec::new(), joints: None, name: "t".to_owned() }
+            Model { label: "t".to_owned(), about: String::new(), brought, clay, meshes: Vec::new(), joints: None, sex: None, name: "t".to_owned() }
         };
         let back = [54u8, 58, 66];
         let floor = [96u8, 100, 110];
@@ -1498,6 +1682,68 @@ mod tests {
     }
 
     /// Joints for [`standing`], as fractions of its stature (made up, in order).
+    #[test]
+    fn the_trace_names_its_references_by_file_name_only_and_is_written() {
+        let a = |v: &[&str]| parse(cli::Args::new(v.iter().map(|s| (*s).to_owned()).collect()));
+        let r = a(&["--ours", "male", "--ref", "C:/private/folder/m01.glb", "--ref", "D:/other/f02.glb", "--trace", "--credit", "MakeHuman (CC0)", "--out", "x"]).unwrap();
+        let ask = r.how.trace.clone().unwrap();
+        assert!(ask.command.contains("--ref m01.glb --ref f02.glb") && ask.command.ends_with("--out DIR"), "{}", ask.command);
+        assert!(!format!("{ask:?}").contains("private") && !format!("{ask:?}").contains("other"), "{ask:?}");
+        assert_eq!(ask.refs, ["reference 1: m01.glb; credit: MakeHuman (CC0)", "reference 2: f02.glb; credit: not given (--credit)"]);
+        assert_eq!(a(&["--ours", "male", "--ref", "a.glb", "--out", "x"]).unwrap().how.trace, None, "off unless asked");
+        let long = "c".repeat(MAX_CREDIT + 1);
+        for bad in [
+            &["--ours", "male", "--ref", "a.glb", "--credit", "x", "--out", "x"][..],
+            &["--ours", "male", "--trace", "--out", "x"],
+            &["--ref", "a.glb", "--trace", "--out", "x"],
+            &["--ours", "male", "--ref", "a.glb", "--trace", "--credit", "x", "--credit", "y", "--out", "x"],
+            &["--ours", "male", "--ref", "a.glb", "--trace", "--credit", &long, "--out", "x"],
+            &["--ours", "male", "--ref", "a.glb", "--trace", "--credit", "two\nlines", "--out", "x"],
+            &["--ours", "male", "--ref", "d/mean.glb", "--trace", "--out", "x"],
+            &["--ours", "male", "--ref", "d/rho-a.glb", "--trace", "--out", "x"],
+        ] {
+            assert!(a(bad).is_err(), "{bad:?}");
+        }
+        assert!(a(&["--ours", "male", "--ref", "a.glb", "--trace", "--credit", &"c".repeat(MAX_CREDIT), "--out", "x"]).is_ok());
+        assert!(a(&["--ours", "male", "--ref", "d/mean.glb", "--out", "x"]).is_ok(), "the name is free without --trace");
+        // Written: our boxier trunk against two elliptical ones (the trace's own test figures).
+        use vestigium::tests::{body, breadth, super_rho};
+        let model = |fig: Figure, name: &str| {
+            let axis = sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
+            let clay = pictura::clay(&fig);
+            let brought = Brought { fig, stature: 1.0, notes: Vec::new(), axis };
+            Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints: None, sex: None, name: name.to_owned() }
+        };
+        // Ours boxy and with no waist (narrowing all the way up): its waist is placed at the
+        // references' share.
+        let ours = model(body(&|y, t| { let r = super_rho(4.0, t); [(0.25 - 0.15 * y) * r * t.sin(), 0.10 * r * t.cos()] }), "ours male");
+        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), 0.11 * t.cos()]), "f02")];
+        let dir = std::env::temp_dir().join(format!("tabula-trace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut written = Vec::new();
+        let lines = write_trace(&ours, &refs, &ask, &dir, &mut written).unwrap();
+        let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let want = ["trace-ours.tsv", "trace-rho-ours.tsv", "trace-m01.tsv", "trace-rho-m01.tsv", "trace-f02.tsv", "trace-rho-f02.tsv", "trace-mean.tsv", "trace-miss.tsv", "trace.txt", "trace-trunk.png"];
+        assert_eq!(names, want);
+        for f in &want[..9] {
+            let text = std::fs::read_to_string(dir.join(f)).unwrap();
+            let head: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
+            assert!(head.iter().any(|l| l.contains("command: tabula form-board --trace --ours male")), "{f}");
+            assert!(head.iter().any(|l| l.contains("reference 1: m01.glb; credit: MakeHuman (CC0)")), "{f}");
+            assert!(!text.contains("private") && !text.contains(":/"), "{f}: no folder");
+        }
+        assert!(lines[0].starts_with("trace: TRACE MISS 0."), "{lines:?}");
+        let page = std::fs::read_to_string(dir.join("trace.txt")).unwrap();
+        assert!(page.contains("ours is boxier (fuller at the four corners)"), "{page}");
+        // The references' waist lies at 0.62, (0.62 - 0.46) / (0.75 - 0.46) of the way; ours is placed there.
+        let share = (0.62 - 0.46) / (0.75 - 0.46);
+        let line = page.lines().find(|l| l.starts_with("# ours male: ")).unwrap();
+        assert!(line.contains(&format!("PLACED at the references' mean share {share:.3}")), "{line}");
+        let waist: f64 = line.split("waist ").nth(1).unwrap()[..6].parse().unwrap();
+        assert!((waist - (0.46 + share * 0.29)).abs() < 0.002, "{line}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn standing_joints() -> involucrum::Joints {
         involucrum::Joints { knee: 0.25, crotch: 0.486, pelvis: 0.5, waist: 0.6, ribs: 0.66, chest: 0.72, shoulder: 0.8, neck: 0.85, head: 0.93, face: None }
     }
@@ -1505,7 +1751,7 @@ mod tests {
     fn model_of(f: Figure, name: &str, joints: Option<involucrum::Joints>) -> Model {
         let brought = bring(f, None, None, false).unwrap();
         let clay = pictura::clay(&brought.fig);
-        Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints, name: name.to_owned() }
+        Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints, sex: None, name: name.to_owned() }
     }
 
     /// `standing()` made `k` times as wide.
@@ -1778,6 +2024,22 @@ mod tests {
         // Several references with no --ours: only for the turning map, the first against the rest.
         assert_eq!(with(&["--turning"], 3).unwrap().refs.len(), 3);
         assert!(with(&["--within", "0.004", "--turning"], 3).is_err(), "the envelope still needs --ours");
+        // The profile board: off unless asked; the head (0.84 to 1) unless a range is given, and
+        // then that range; several references with no --ours, the first against the rest.
+        let profile = |v: &[&str]| {
+            let mut w = vec!["--ours", "male", "--out", "x"];
+            w.extend_from_slice(v);
+            a(&w).map(|r| (r.how.profile, r.how.span))
+        };
+        assert_eq!(profile(&[]).unwrap().0, None);
+        assert_eq!(profile(&["--profile"]).unwrap(), (Some(sectio::Span { from: 0.84, to: 1.0 }), sectio::Span::WHOLE), "the head; the board keeps the whole");
+        assert_eq!(profile(&["--profile", "--from", "0.8"]).unwrap().0, Some(sectio::Span { from: 0.8, to: 1.0 }));
+        assert_eq!(profile(&["--profile", "--to", "0.95"]).unwrap().0, Some(sectio::Span { from: 0.0, to: 0.95 }));
+        assert_eq!(profile(&["--profile", "--from", "0", "--to", "1"]).unwrap().0, Some(sectio::Span::WHOLE), "a range given is kept, even the whole");
+        assert!(profile(&["--profile", "--from", "0.9", "--to", "0.9"]).is_err(), "an empty range is refused with it too");
+        assert_eq!(with(&["--profile"], 3).unwrap().refs.len(), 3);
+        assert!(with(&["--profile"], 7).is_err(), "at most six references");
+        assert!(with(&["--within", "0.004", "--profile"], 3).is_err(), "the envelope still needs --ours");
     }
 
     /// The figures of [`standing`] in the turning map's tests: ours, and references a little
@@ -1840,6 +2102,85 @@ mod tests {
         let tsv = std::fs::read_to_string(d.join("turn-envelope.tsv")).unwrap();
         assert!(tsv.contains("L = 0.002 of stature (the default for this range)"), "{}", &tsv[..400]);
         assert_eq!(tsv.lines().filter(|l| !l.starts_with('#')).count() - 1, 160 * 3 * 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_profile_board_is_written_for_ours_alone_a_reference_alone_ours_against_references_and_a_reference_against_others() {
+        let dir = std::env::temp_dir().join(format!("tabula-profile-{}", std::process::id()));
+        let (ours, refs) = turning_models();
+        let how = How { profile: Some(sectio::Span { from: 0.84, to: 1.0 }), ..How::default() };
+        let files = ["profile.png", "profile-sections.png", "profile.tsv", "profile-measures.tsv", "profile-summary.txt"];
+        let run = |name: &str, o: Option<&Model>, rs: &[Model], how: &How| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let (index, written) = write_all(o, rs, how, &d).unwrap();
+            let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            (index, names, d)
+        };
+        let mut bytes = Vec::new();
+        for (name, o, rs) in [("ours", Some(&ours), &refs[..0]), ("ref", None, &refs[..1]), ("against", Some(&ours), &refs[..]), ("ref-against", None, &refs[..])] {
+            let (index, names, d) = run(name, o, rs, &how);
+            for f in files {
+                assert!(names.iter().any(|n| n == f), "{name}: {f} in {names:?}");
+            }
+            let summary = std::fs::read_to_string(d.join("profile-summary.txt")).unwrap();
+            let first = summary.lines().next().unwrap();
+            assert!(index.contains(&format!("profile: {first}")), "{name}: the summary's first line is in the index: {index}");
+            let alone = rs.is_empty() || (o.is_none() && rs.len() == 1);
+            assert_eq!(first.contains("NO REFERENCE"), alone, "{name}: {first}");
+            // A box has no nose: the board says so, and reads no measure that needs it.
+            assert!(summary.contains("NOT FOUND: the nose's tip"), "{name}: {summary}");
+            bytes.push(files.map(|f| std::fs::read(d.join(f)).unwrap()));
+        }
+        // The same call, the same bytes; without --profile nothing of it is written.
+        let (_, _, d) = run("again", Some(&ours), &refs, &how);
+        assert!(files.iter().enumerate().all(|(i, f)| std::fs::read(d.join(f)).unwrap() == bytes[2][i]));
+        let (index, names, _) = run("off", Some(&ours), &refs, &How::default());
+        assert!(!names.iter().any(|n| n.starts_with("profile")) && !index.contains("profile:"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The profile of faces with a nose (the profile board's own test figure, 0.24 m tall, read
+    /// whole): ours read against two references, the norms by our sex, and none for a reference.
+    #[test]
+    fn the_profile_board_reads_a_face_against_references_with_norms_by_sex() {
+        use profilum::tests::{extruded, face_profile};
+        let dir = std::env::temp_dir().join(format!("tabula-profile-face-{}", std::process::id()));
+        let face = |name: &str, pull: f64, sex: Option<Sex>| {
+            let mut m = model_of(standing(), name, None);
+            let fig = extruded(&face_profile(true), 45.0, 0.5, &|x: f64| pull * x * x);
+            m.brought.stature = fig.bounds().map(|(lo, hi)| hi[1] - lo[1]).unwrap();
+            m.brought.fig = fig;
+            m.sex = sex;
+            m
+        };
+        let whole = sectio::Span::WHOLE;
+        let read = |name: &str, measured: &Model, refs: &[Model]| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let mut written = Vec::new();
+            let lines = write_profile(measured, refs, whole, &d, &mut written).unwrap();
+            assert_eq!(written.len(), 5, "{written:?}");
+            (lines, std::fs::read_to_string(d.join("profile-measures.tsv")).unwrap())
+        };
+        let row = |tsv: &str, name: &str| -> Vec<String> { tsv.lines().find(|l| l.starts_with(name)).unwrap_or_else(|| panic!("no row {name}")).split('\t').map(str::to_owned).collect() };
+        let refs = vec![face("ref a", 0.004, None), face("ref b", 0.012, None)];
+        // Ours, a man: the nose's length read on all three, its norm the men's, Kesterke's.
+        let (lines, tsv) = read("male", &face("ours", 0.008, Some(Sex::Male)), &refs);
+        let r = row(&tsv, "nose's length, nasion to tip");
+        assert_eq!(r.len(), 11, "{r:?}");
+        let (o, a, b) = (r[2].parse::<f64>().unwrap(), r[3].parse::<f64>().unwrap(), r[4].parse::<f64>().unwrap());
+        assert!((o - a).abs() < 0.5 && (o - b).abs() < 0.5, "the same profile: {r:?}");
+        assert_eq!((r[7].as_str(), r[8].as_str()), ("49.76", "3.68"), "{r:?}");
+        assert!(r[9].starts_with("B1 Kesterke 2016"), "{r:?}");
+        assert!(lines[0].starts_with("profile: PROFILE OF OURS: ") && lines[0].contains("MEASURES OUTSIDE THE REFERENCES' RANGE"), "{lines:?}");
+        // A woman's norm is the women's.
+        let (_, tsv) = read("female", &face("ours", 0.008, Some(Sex::Female)), &refs);
+        assert_eq!(row(&tsv, "nose's length, nasion to tip")[7], "47.30");
+        // A reference measured: no sex, no norm.
+        let (_, tsv) = read("ref", &refs[0], &refs[1..]);
+        assert_eq!(row(&tsv, "nose's length, nasion to tip")[7], "-");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
