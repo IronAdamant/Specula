@@ -1127,6 +1127,9 @@ pub(crate) struct OpenHalfHead {
     pub collar: [usize; HEAD_COLLAR_COLS],
     /// Landmark pins `(local_vid, target_pos)` on the `+X` half.
     pub pins: Vec<(usize, [f64; 3])>,
+    /// Each vertex's zone ([`cage_zone`] for the grid's, `"off-grid"` for the rest): what a
+    /// midline pin's correction may be shared with ([`midline_pin_shares`]).
+    pub zones: Vec<Option<&'static str>>,
     /// Non-crossing Y-bounds `(local_vid, min_y, max_y)` preventing upper/lower inner-lip control
     /// vertices from crossing over the mouth seam during Catmull-Clark pre-compensation.
     pub seam_y_bounds: Vec<(usize, f64, f64)>,
@@ -1172,6 +1175,7 @@ pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, c
         quad_tags: built.mesh.quad_tags,
         collar: built.collar,
         pins: built.pins,
+        zones: built.zones,
         seam_y_bounds: built.seam_y_bounds,
     }
 }
@@ -1196,7 +1200,7 @@ pub(crate) fn build_eyeballs_styled(lm: &HeadLandmarks, style: &StyleOverrides) 
 const PIN_SHARE_1: f64 = 0.5;
 const PIN_SHARE_2: f64 = 1.0 / 7.0;
 /// Rounds of the pins' pre-compensation.
-const PIN_ROUNDS: usize = 12;
+pub(crate) const PIN_ROUNDS: usize = 12;
 
 /// The two rings of cage vertices round `vid` (every corner of its quads, then every corner of
 /// theirs), each with its share of the pin's correction, in ascending vertex order a ring.
@@ -1222,6 +1226,46 @@ fn pin_rings(quads: &[[usize; 4]], inc_q: &[Vec<usize>], vid: usize) -> Vec<(usi
     ring1.sort_unstable();
     ring2.sort_unstable();
     ring1.iter().map(|&v| (v, PIN_SHARE_1)).chain(ring2.iter().map(|&v| (v, PIN_SHARE_2))).collect()
+}
+
+/// Each vertex's zone on the whole cage, from the `+X` half's zones and the mirror's map
+/// (`"off-grid"` for vertices past the half's, e.g. a body's own).
+pub(crate) fn mirrored_zones(half_zones: &[Option<&'static str>], mirror_of: &[usize], n_full: usize) -> Vec<Option<&'static str>> {
+    let mut zones: Vec<Option<&'static str>> = vec![Some("off-grid"); n_full];
+    for (v, &z) in half_zones.iter().enumerate() {
+        zones[v] = z;
+        zones[mirror_of[v]] = z;
+    }
+    zones
+}
+
+/// The shares of each pin's correction (FORM_MEND 3.4), aligned with `pins`: a midline pin's two
+/// rings ([`pin_rings`]), leaving out a ring vertex pinned itself (its own pin moves it), off the
+/// grid, or of another feature than the pin's (a zone of [`cage_zone`] other than the pin's own;
+/// plain skin shares). A pin off the midline moves alone, as before.
+pub(crate) fn midline_pin_shares(
+    quads: &[[usize; 4]],
+    inc_q: &[Vec<usize>],
+    pins: &[(usize, D3)],
+    on_midline: &[bool],
+    zones: &[Option<&'static str>],
+) -> Vec<Vec<(usize, f64)>> {
+    let mut pinned = vec![false; on_midline.len()];
+    for &(vid, _) in pins {
+        pinned[vid] = true;
+    }
+    pins.iter()
+        .map(|&(vid, _)| {
+            if !on_midline[vid] {
+                return Vec::new();
+            }
+            let own = zones[vid];
+            pin_rings(quads, inc_q, vid)
+                .into_iter()
+                .filter(|&(v, _)| !pinned[v] && zones[v] != Some("off-grid") && (zones[v].is_none() || zones[v] == own))
+                .collect()
+        })
+        .collect()
 }
 
 /// The whole cage (the half and its mirror image) with its pins pre-compensated for `subdiv`
@@ -1259,31 +1303,9 @@ fn pinned_cage(lm: &HeadLandmarks, half: &HalfHeadCage, subdiv: u32) -> QuadMesh
         // middle of a convex chin. A ring vertex takes no share where it is pinned itself (its own
         // pin moves it), lies off the grid, or belongs to another feature than the pin's (a zone
         // of [`cage_zone`] other than the pin's own; plain skin shares).
-        let mut zone_full: Vec<Option<&'static str>> = vec![Some("off-grid"); full_cage.verts.len()];
-        for (v, &z) in half.zones.iter().enumerate() {
-            zone_full[v] = z;
-            zone_full[mirror_of[v]] = z;
-        }
-        let pinned: Vec<bool> = {
-            let mut p = vec![false; full_cage.verts.len()];
-            for &(vid, _) in &pins {
-                p[vid] = true;
-            }
-            p
-        };
-        let shares: Vec<Vec<(usize, f64)>> = pins
-            .iter()
-            .map(|&(vid, _)| {
-                if !full_cage.verts[vid].on_midline {
-                    return Vec::new();
-                }
-                let own = zone_full[vid];
-                pin_rings(&full_cage.quads, &inc_q, vid)
-                    .into_iter()
-                    .filter(|&(v, _)| !pinned[v] && zone_full[v] != Some("off-grid") && (zone_full[v].is_none() || zone_full[v] == own))
-                    .collect()
-            })
-            .collect();
+        let zone_full = mirrored_zones(&half.zones, &mirror_of, full_cage.verts.len());
+        let on_midline: Vec<bool> = full_cage.verts.iter().map(|v| v.on_midline).collect();
+        let shares = midline_pin_shares(&full_cage.quads, &inc_q, &pins, &on_midline, &zone_full);
         for _ in 0..PIN_ROUNDS {
             let trial_multi = if subdiv > 2 { Some(full_cage.subdivide(subdiv)) } else { None };
             for (pi, &(vid, target)) in pins.iter().enumerate() {
