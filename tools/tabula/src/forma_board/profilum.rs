@@ -55,6 +55,8 @@ const H_STEP: f64 = 0.001;
 pub const HEAD_FROM: f64 = 0.84;
 /// A point on a flat stretch (within this, metres) is the stretch's middle.
 const FLAT: f64 = 0.000_05;
+/// The mouth's level is the frontmost of the cuts within this (metres) above and below stomion.
+const MOUTH_BAND: f64 = 0.002;
 /// The stations across the nose's ridge, as fractions of the way from the nasion to the tip.
 pub const STATIONS: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
 /// The depths below the ridge its half-breadth is read at, millimetres.
@@ -94,13 +96,13 @@ pub const RULES: [&str; 14] = [
     "G glabella: of the points above the tip, the one that stands furthest before the deepest point between it and the tip.",
     "N nasion (sellion): the deepest (least forward) point between the glabella and the tip; the hollow must be 0.5 mm or more.",
     "the underside of the chin: the first stretch of 12 mm or more, 25 mm or more below the tip, along which the outline runs back within 45 deg of level (chords 2 mm each way).",
-    "LS, LI, PG: the forward points between the tip and the underside's end (depth maxima that stand 0.5 mm or more before the hollows on both sides): exactly three, in order the upper lip's front, the lower lip's front and pogonion; or exactly two with a closed slit (the mouth) between them: the two lips' fronts, then pogonion the point standing furthest (2 mm or more) before the line from the lower lip's front to the underside's start, and the groove the point furthest (0.5 mm or more) behind the line from the lower lip's front to pogonion; any other count names none of them.",
+    "LS, LI, PG: the forward points between the tip and the underside's end (depth maxima that stand 0.5 mm or more before the hollows on both sides): exactly three, in order the upper lip's front, the lower lip's front and pogonion; or exactly two with a closed slit (the mouth) between them: the two lips' fronts, then pogonion the point standing furthest (1 mm or more) before the line from the lower lip's front to the underside's start, and the groove the point furthest (0.5 mm or more) behind the line from the lower lip's front to pogonion; any other count names none of them.",
     "SN subnasale: the point of greatest concave turn (chords 2 mm each way) between the tip and the upper lip's front (or the first forward point below the tip, or the underside's start); 15 deg or more.",
     "STO stomion: the deepest point between the two lips' fronts. SI the groove above the chin: the deepest point between the lower lip's front and pogonion (with three forward points).",
     "C the throat: the deepest point after pogonion (or the underside's start), if the neck then comes forward again by 1 mm or more; else the point of greatest concave turn (chords 5 mm each way) after the underside's start, 15 deg or more.",
     "ME menton: the chin's first low point after pogonion (or the underside's start): the least height reached before the outline rises 0.5 mm above it, short of the throat; where it falls all the way to the throat, the chin's bottom: the point standing furthest outside the chord from pogonion to the throat, 1 mm or more.",
     "the columella's direction (for the angle under the nose): the line fitted through the outline from 2 to 6 mm (along it) from subnasale toward the tip.",
-    "sections across: the nose's ridge cut square to the line nasion-tip at 0.1, 0.3, 0.5, 0.7 and 0.9 of the way; the mouth, the lips and the chin cut level through stomion, each lip's front and pogonion; the nose's base cut level 3 mm above subnasale, its breadth between the grooves beside the wings (the greatest concave turn, chords 1.5 mm, 6 to 30 mm out each side, 10 deg or more). Each is the frontmost surface across x.",
+    "sections across: the nose's ridge cut square to the line nasion-tip at 0.1, 0.3, 0.5, 0.7 and 0.9 of the way; the mouth, the lips and the chin cut level through each lip's front and pogonion, and the mouth at stomion as the frontmost of the level cuts 0, 1 and 2 mm above and below it (a cut at its own height reads the inside wherever the lips part); the nose's base cut level 3 mm above subnasale, its breadth between the grooves beside the wings (the greatest concave turn, chords 1.5 mm, 6 to 30 mm out each side, 10 deg or more). Each is the frontmost surface across x.",
     "the angle at which the halves meet on the midplane: each side's slope at the midline from a quadratic fitted through the section from 0 to 4 mm out, 180 + atan(left slope) + atan(right slope): 180 a smooth surface, less a roof with a crease down the middle, more a groove.",
 ];
 
@@ -636,7 +638,7 @@ fn find(p: &[P2], slits: &[P2]) -> Points {
         pts.at[STO] = ext.iter().find(|e| !e.1 && e.0 > a && e.0 < b).map(|e| settle(zf, e.0, a, b));
         let off = |i: usize, from: usize, to: usize| before_line(p[i], p[from], p[to]);
         let ipg = arg(&|i: usize| off(i, b, us), b, us, true);
-        if off(ipg, b, us) >= 2.0 {
+        if off(ipg, b, us) >= 1.0 {
             pts.at[PG] = Some(ipg);
             let isi = arg(&|i: usize| -off(i, b, ipg), b, ipg, true);
             if -off(isi, b, ipg) >= 0.5 {
@@ -646,7 +648,7 @@ fn find(p: &[P2], slits: &[P2]) -> Points {
             }
         } else {
             pts.missing.push(format!(
-                "pogonion and the groove: the two forward points below the tip are the lips (the mouth's slit lies between them), and nothing between the lower lip and the chin's underside stands 2 mm or more before the line joining them (the most is {:.1} mm)",
+                "pogonion and the groove: the two forward points below the tip are the lips (the mouth's slit lies between them), and nothing between the lower lip and the chin's underside stands 1 mm or more before the line joining them (the most is {:.1} mm)",
                 off(ipg, b, us)
             ));
         }
@@ -980,7 +982,27 @@ pub fn read(fig: &Figure, y0: f64, y1: f64) -> Face {
     }
     across.push(pt(SN).map(|sn| level(&h, "the nose's base, 3 mm above subnasale".to_owned(), sn[1] + 0.003, 0.035, 0.00025)));
     for (k, name) in [(LS, "the upper lip's front"), (STO, "stomion"), (LI, "the lower lip's front"), (PG, "pogonion")] {
-        across.push(pt(k).map(|p| level(&h, format!("level through {name}"), p[1], 0.040, 0.00025)));
+        across.push(pt(k).map(|p| {
+            let cut = |dy: f64, name: String| level(&h, name, p[1] + dy, 0.040, 0.00025);
+            if k != STO {
+                return cut(0.0, format!("level through {name}"));
+            }
+            // A cut at stomion's own height runs through the mouth's slit wherever the lips part
+            // and reads the mouth's inside: the lips' front at the mouth's line is the frontmost
+            // of the cuts within MOUTH_BAND above and below it.
+            let mut a = cut(0.0, format!("level through {name} (the frontmost of the cuts within {:.0} mm above and below)", mm(MOUTH_BAND)));
+            for dy in [-MOUTH_BAND, -MOUTH_BAND * 0.5, MOUTH_BAND * 0.5, MOUTH_BAND] {
+                let b = cut(dy, String::new());
+                for (v, w) in a.v.iter_mut().zip(b.v) {
+                    *v = match (*v, w) {
+                        (Some(x), Some(y)) => Some(x.max(y)),
+                        (x, y) => x.or(y),
+                    };
+                }
+            }
+            a.top = a.v[a.mid()];
+            a
+        }));
     }
     let face = Face { outline, points, fronts, across, measures: Vec::new(), notes };
     let measures = measures(&face);
@@ -1694,6 +1716,15 @@ pub(super) mod tests {
         assert!(off < 1.0, "stomion at {:?}, {off:.2} mm from the slit's mouth", [mm(sto[0]), mm(sto[1])]);
         assert_eq!(face.notes.len(), 1, "{:?}", face.notes);
         assert!(face.notes[0].starts_with("a slit closed") && face.notes[0].contains("h 75.0 mm"), "{:?}", face.notes);
+        // The mouth's level reads the lips' front, not the pocket's back (-30 mm) a cut at
+        // stomion's own height would meet: the frontmost within 2 mm, the upper lip's 2 mm above
+        // stomion (h), on the edge (48, 75.6)-(54, 82), or the lower lip's 2 mm below it, on the
+        // edge (48, 74.4)-(55, 65); about 49.3 mm for stomion at 75.
+        let h = mm(sto[1]);
+        let want = (48.0 + 6.0 * (h + 2.0 - 75.6) / 6.4).max(48.0 + 7.0 * (74.4 - (h - 2.0)) / 9.4);
+        let mouth = face.across[STATIONS.len() + 2].as_ref().unwrap();
+        assert!(mouth.name.starts_with("level through stomion"), "{}", mouth.name);
+        assert!((mm(mouth.top.unwrap()) - want).abs() < 0.05, "the mouth's level at the midline: {:?}, want {want:.2}", mouth.top.map(mm));
         // Every other point where it was put.
         for (k, want) in PUT {
             let got = face.point(k).unwrap();
