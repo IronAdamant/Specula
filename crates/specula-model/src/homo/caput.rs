@@ -1242,7 +1242,11 @@ pub(crate) fn mirrored_zones(half_zones: &[Option<&'static str>], mirror_of: &[u
 /// The shares of each pin's correction (FORM_MEND 3.4), aligned with `pins`: a midline pin's two
 /// rings ([`pin_rings`]), leaving out a ring vertex pinned itself (its own pin moves it), off the
 /// grid, or of another feature than the pin's (a zone of [`cage_zone`] other than the pin's own;
-/// plain skin shares). A pin off the midline moves alone, as before.
+/// plain skin shares). The chin's side pins share as well (the chin across, FORM_MEND 3.4: alone,
+/// the column between the side and the pogonion sagged under subdivision and the chin drew to a
+/// point: the typical man's drawn chin lost 3.74 mm 10 mm out, 3.29 with its side pin shared,
+/// where its cage's row, a parabola through the side point, loses 3.2); every other pin off the
+/// midline moves alone, as before.
 pub(crate) fn midline_pin_shares(
     quads: &[[usize; 4]],
     inc_q: &[Vec<usize>],
@@ -1256,7 +1260,7 @@ pub(crate) fn midline_pin_shares(
     }
     pins.iter()
         .map(|&(vid, _)| {
-            if !on_midline[vid] {
+            if !on_midline[vid] && zones[vid] != Some("chin") {
                 return Vec::new();
             }
             let own = zones[vid];
@@ -1754,9 +1758,9 @@ mod tests {
     }
 
     /// FORM_MEND 3.4: a midline pin's correction is shared with the rings round it, and each
-    /// midline pin's limit point (the drawn head's vertex at subdivision 1) still meets its
-    /// landmark within 0.05 mm, the mouth's seam aside; the pogonion's and the menton's first
-    /// rings moved with them (no vertex moved alone).
+    /// midline pin's limit point (the drawn head's vertex at subdivision 1), and the chin's side's,
+    /// still meets its landmark within 0.05 mm, the mouth's seam aside; the pogonion's, the
+    /// menton's and the chin's side's first rings moved with them (no vertex moved alone).
     #[test]
     fn midline_pins_meet_their_landmarks_with_their_rings_moved_along() {
         for sex in [Sex::Male, Sex::Female] {
@@ -1769,7 +1773,7 @@ mod tests {
             for &(vid, target) in &half.pins {
                 // The mouth's two seam pins are held in height by the seam's bounds (they miss by
                 // 0.15 and 0.39 mm on the man, 0.26 and 0.48 moved alone): not asked here.
-                if !half.mesh.verts[vid].on_midline || half.seam_y_bounds.iter().any(|&(v, _, _)| v == vid) {
+                if (!half.mesh.verts[vid].on_midline && half.zones[vid] != Some("chin")) || half.seam_y_bounds.iter().any(|&(v, _, _)| v == vid) {
                     continue;
                 }
                 let miss = norm(sub(cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]), target));
@@ -1777,9 +1781,9 @@ mod tests {
                 n += 1;
             }
             assert!(n >= 9, "{sex:?}: only {n} midline pins");
-            // The pogonion's and the menton's first rings moved with them: each unpinned vertex of
-            // the chin round the pin by at least three tenths of the pin's own move.
-            for name in ["head.chin.pogonion", "head.face.menton"] {
+            // The chin's pins' first rings moved with them: each unpinned vertex of the chin
+            // round the pin by at least three tenths of the pin's own move.
+            for name in ["head.chin.pogonion", "head.face.menton", "head.chin.side_l"] {
                 let pin = half.pins.iter().find(|&&(_, t)| t == lm.req_pt(name)).map(|&(v, _)| v).expect("pinned");
                 let pin_move = norm(sub(cage.verts[pin].pos, half.mesh.verts[pin].pos));
                 assert!(pin_move > 0.000_05, "{sex:?}: {name}'s pin did not move ({:.4} mm)", pin_move * 1e3);
