@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-16",
+  "time": "",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "daa62ee4",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "M6 Part 11c Wave A: UV-atlas skin SSS, hair cards, 71-bone hands, creature coats, semantic zoom",
+  "note": "M6 Part 11c Wave A checkpoint captured on RTX 4090 with Vulkan validation enabled (0 errors, 31 frames, cold sight-skeptic Pass 3 GO with 0 P0s). Compared to the Part 11b baseline: adds procedural UV-atlas baking (skin/subsurface/pores/freckles/blush/iris-sclera/ORM AO + disjoint creature coats), alpha-tested layered pilus hair/fur cards with hair_frag.spesh AO & anime angel-ring highlights, adapter-tier SurfaceTier dispatch (auto -> 512x512 atlas on discrete GPUs), 71-bone articulated hands (15 bones/hand), all 36 fine facial knobs via single-source specula_model::knobs, anatomical clothing zones, Semantic Map Zoom (L0..L3), Proximus pure-CPU anomaly auto-closeups, and round-trip-tested driven_by handle hints. Paused cleanly ahead of Wave B.",
+  "source": "crates/specula/tests/part11c_wave_a_captures",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-wave-a-01-before-vs-after-human-realism.jpg",
+      "caption": "Part 11b baseline vs Part 11c Wave A UV-atlas skin SSS, iris/sclera, and alpha hair cards",
+      "original": "wave_a_01_before_vs_after_human_realism.png",
+      "width": 640,
+      "height": 441,
+      "bytes": 44783
+    },
+    {
+      "file": "02-wave-a-02-faces-eyes-hair-cards-closeup.jpg",
+      "caption": "Close-up faces (female, male, Afro curly, anime), iris/sclera, 36 fine knobs, and strand hair cards",
+      "original": "wave_a_02_faces_eyes_hair_cards_closeup.png",
+      "width": 640,
+      "height": 461,
+      "bytes": 54716
+    },
+    {
+      "file": "03-wave-a-03-71bone-articulated-hands.jpg",
+      "caption": "71-bone articulated hands (15 bones/hand): rest, fist, spread, point, and pinch/grip poses",
+      "original": "wave_a_03_71bone_articulated_hands.png",
+      "width": 640,
+      "height": 180,
+      "bytes": 21937
+    },
+    {
+      "file": "04-wave-a-04-creatures-coat-atlas-and-fur-cards.jpg",
+      "caption": "Creatures (wolf, tiger, horse, eagle) with disjoint-UV baked coat atlases and fur fringe cards",
+      "original": "wave_a_04_creatures_coat_atlas_and_fur_cards.png",
+      "width": 640,
+      "height": 399,
+      "bytes": 25181
+    },
+    {
+      "file": "05-wave-a-05-semantic-zoom-and-auto-closeups.jpg",
+      "caption": "Semantic map zoom levels (L0..L3) and Proximus anomaly-triggered auto-closeups with driven_by breadcrumbs",
+      "original": "wave_a_05_semantic_zoom_and_auto_closeups.png",
+      "width": 640,
+      "height": 688,
+      "bytes": 92070
+    }
+  ]
+}

@@ -120,7 +120,7 @@ Add two bounded, deterministic metadata fields to `ModelExtras` (`crates/specula
 - Extend `Shape` with an optional parallel `pub zones: Vec<u16>` (empty on regular props; 1:1 with `tris` on `homo_body` and `body_plan`) encoding stable anatomical zone bits (`AnatomicalZone`: `Head = 0`, `Neck = 1`, `Chest = 2`, `Abdomen = 3`, `Pelvis = 4`, `UpperArmL = 5`, `UpperArmR = 6`, `ForearmL = 7`, `ForearmR = 8`, `HandL = 9`, `HandR = 10`, `ThighL = 11`, `ThighR = 12`, `ShinL = 13`, `ShinR = 14`, `FootL = 15`, `FootR = 16`, `Oral = 17`, `Eyes = 18`, plus creature trunk/neck/limb/tail zones).
 - Propagated cleanly through Catmull-Clark subdivision and post-LOD simplification so both Wave A anomaly clustering and Wave B post-LOD zone-partitioned under-garment skin masking (`hidden_zones: u32`) share one exact zone map!
 
-### 3.3 Full 15-Bone/Hand Articulated Human Rig (`+30` Bones -> `71` Total, Owner Decision 1A)
+### 3.3 Full 15-Bone/Hand Articulated Human Rig (`+30` Bones -> `71` Total, Locked Ruling 1A)
 
 - Add opt-in **`hands: bool`** field on `homo_body` and `rig.homo`:
   - Defaults to `false` when `expressions_full == false` (preserving existing `19` and `29`-bone rigs bit-for-bit).
@@ -131,7 +131,7 @@ Add two bounded, deterministic metadata fields to `ModelExtras` (`crates/specula
   - Exact bone head/tail positions come directly from `manus::Hand` Greiner (1991) phalanx joints computed in `forma.rs::build_arm_and_hand` (already sculpted as distinct 4-ring quad tubes per digit!).
   - Smooth C2 phalanx LBS weights assigned per ring along each digit (`mcp`, `pip`, `dip`, `tip`) with zero hard kinks and `0` rest-pose self-intersections (`bend` test extended to verify full power-fist & opposed-thumb pinch flexion!).
 
-### 3.4 All 36 Fine Facial Knobs + `homo_head` Overrides + `pilus` Host & Chain Fixes (Owner Decision 3A)
+### 3.4 All 36 Fine Facial Knobs + `homo_head` Overrides + `pilus` Host & Chain Fixes (Locked Ruling 3A)
 
 1. **All 36 `facies::Face::table()` knobs in `recipe/procgen.rs`:**
    - Accept all 36 dotted facial override keys (`eye.spacing`, `eye.drop`, `eye.radius`, `eye.set`, `eye.opening`, `eye.height`, `eye.tilt`, `nose.length`, `nose.projection`, `nose.breadth`, `nose.root`, `mouth.drop`, `mouth.breadth`, `mouth.red_upper`, `mouth.red_lower`, `mouth.project`, `mouth.corner_back`, `ear.length`, `ear.breadth`, `ear.protrusion`, `ear.tilt`, `ear.thickness`, `jaw.breadth`, `brow.ridge`, `brow.drop`, `brow.length`, `brow.orbit_height`, `brow.rim_back`, `cheek.prominence`, `cheek.drop`, `chin.breadth`, plus macro shorthands `eye_scale`, `jaw_narrow`, `nose_scale`, `ear_scale`, `brow_ridge`, `iris_ratio`) in `overrides` on **BOTH** `homo_body` and `homo_head` (and `rig.homo`), validated by one shared `KnobSpec` table and `Face::check()`.

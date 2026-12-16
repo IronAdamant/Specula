@@ -71,7 +71,7 @@ New recipe op `"op": "garment"` (internal module `crates/specula-model/src/vesti
   - Every garment shell is thickened into a **closed watertight mesh** (outer shell + rolled hem/collar rim + recessed inner cuff; `open_edge_count() == 0`).
   - Surface-wrapped vertices inherit exact host `[u8; 4]` joints + weights via direct correspondence (bridged skirt/cloak vertices blend smoothly across `hips`/`thigh_l`/`thigh_r`/`shin_l`/`shin_r`; rigid armor/saddle plates lock to their anchor bone) and pass through `AnalyticSkin { always_fold: true }` so QEM LOD1–LOD3 keep clean weights.
 
-### 2.2 Post-LOD Zone-Partitioned Under-Garment Skin Masking & Dynamic Outfit Swapping (Owner Decision 4A)
+### 2.2 Post-LOD Zone-Partitioned Under-Garment Skin Masking & Dynamic Outfit Swapping (Locked Ruling 4A)
 
 - **Zero-hole skin masking (`open_edge_count() == 0` preserved!):**
   - During `recipe.rs::assemble_counted`, **AFTER** QEM LOD simplification (following the exact proven pattern of `TAG_ORAL` partitioning!), `homo_body` (and optionally `body_plan`) partitions its `MeshData` into anatomical zone `Part`s (`zone_bit: Option<u8>` on `mesh::Part` and `GpuPart`), keeping **100% of body triangles intact in `MeshData`** so:
@@ -105,7 +105,7 @@ New recipe op `"op": "garment"` (internal module `crates/specula-model/src/vesti
   - `records::CheckInputs` hashes referenced `dna_json` in `inputs_digest` so changing a `.dna.json` invalidates stale `studio_check` receipts before `review_submit`.
   - New `specula-studio` findings (`dna_identity_hash`, `dna_body_proportions`, `dna_face_proportions`, `dna_pigment`) registered in `critique::PASSES` under `"dna"`.
 
-### 3.2 World Style Envelope (`[envelope]` in `assets/style.toml`, Owner Decision 6A)
+### 3.2 World Style Envelope (`[envelope]` in `assets/style.toml`, Locked Ruling 6A)
 
 - **Optional `[envelope]` (plus `[[envelope.override]]` selector by `category`/`name`/`when`) in `specula-studio/src/rules.rs`:**
   - `heads_in_stature = [lo, hi]` (evaluated on `AssetFacts::anatomy`; skipped cleanly on non-character props),

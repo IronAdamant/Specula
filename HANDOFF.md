@@ -14,9 +14,23 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-16: M6 Part 11 & Part 11b full-gated on `m6-part11-11b`; 9 baseline showcase sheets archived in `docs/gallery/`; awaiting owner merge/push sign-off before M6 Part 11c)
+## Right now (2026-12-16: M6 Part 11c Wave A verified & archived on `m6-part11c` at `daa62ee4`; paused cleanly ahead of Wave B — read `docs/design/PART11C_WAVE_B_HANDOFF.md`)
 
-### 2026-12-16 — M6 Part 11 & Part 11b handback (branch `m6-part11-11b`, awaiting merge/push approval)
+### 2026-12-16 — M6 Part 11c Wave A checkpoint (branch `m6-part11c`, paused cleanly ahead of Wave B)
+
+**What changed & why (`m6-part11c` off `main` `0bb22c37`, Wave A code finalized at `daa62ee4`; [docs/design/REALISM_SIGHT_HANDLES.md](docs/design/REALISM_SIGHT_HANDLES.md), [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md), [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md)):**
+All 7 owner rulings for M6 Part 11c were locked as **Option A** (2026-12-16), and **Wave A** (Visual Realism + Pillars 1–3 + shared Wave B anatomy/landmark/zone/71-bone foundations) is implemented, adversarially reviewed (4 P0 / 11 P1 / 6 P2 fixed), and visually cleared by cold `sight-skeptic` Pass 3 (`GO`, `0` P0s) on RTX 4090:
+- **Realism, Hybrid Surface Tier & Hair/Fur Cards (`specula-gpu`, `specula-shader`, `specula-model`, `crates/specula/src/models.rs`):** zero-extra-sampler Skin SSS wrap + NaN-guarded `skin_light` + ORM AO (`mr.r`) in `mesh_frag.spesh`; alpha-tested layered strand hair/fur cards (`pilus.rs`, `texgraph.rs`, `hair_frag.spesh` with `card_ao`, roughness scaling, smooth crown-meridian anime angel-ring band, `ClampToEdge`); deferred post-ops/post-paint procedural UV-atlas baking (`atlas_bake.rs` human skin/pores/blush/iris-sclera + disjoint-UV creature coats, V-flipped `map_head_uv`, `MAX_MODEL_GPU_BYTES` budgets); adapter-tier `SurfaceTier` dispatch (`auto` -> `512²` `atlas` on discrete GPUs, `256²` `parts` on iGPU/virtual).
+- **71-Bone Hands, 36 Fine Facial Knobs & Wave B Anatomy Foundations (`specula-model`, `specula-anim`):** opt-in `hands: true` 15-bone/hand rig (`71` bones total, preserving 19/29/41 bit-for-bit); single-source `specula_model::knobs` exposing all 36 `facies::Face::table()` knobs + 14 macro shorthands on `homo_body`/`homo_head`; persisted `ModelLandmark` table & `AnatomyFacts` on `ModelExtras`; anatomical zone tags on `homo/forma.rs` and `nervus/planum_data.rs`.
+- **Semantic Map Zoom, Proximus Anomalies & Schema-Derived `driven_by` (`specula-model::nervus`, `crates/specula/src/nodes_view/`):** unified `sight_nodes` on `nervus::inspect`, zoom levels `L0..L3`, pure-CPU anomaly triggers + `auto_closeups`, and round-trip-tested `driven_by` knob breadcrumbs.
+- **Archived Wave A showcase:** all **5** Pass-3 RTX 4090 sheets are archived in [docs/gallery/README.md](docs/gallery/README.md) (`2026-12-16-m6-part-11c-wave-a-uv-atlas-skin-sss-hair-cards`, full-resolution PNGs + `WAVE_A_SUMMARY.json` in gitignored `gallery-full/`).
+
+**What was verified, honest limits & exact next step (Wave B):**
+- **Verified on `daa62ee4` (`rustc 1.100.0`, RTX 4090 Laptop GPU):** `examen shaders --check --external-val` **60/60 PASS**; `cargo clippy -p specula-model -p specula-gpu -p specula-exemplaria -p specula --all-targets -- -Dwarnings` **0 warnings**; `cargo test -p specula-model -p specula-gpu -p specula-exemplaria --lib` **765/765 PASS** (+ `nodes_view` 53/53); `part11c_wave_a_captures` **2/2 PASS** (`validation: true`, `vulkan_validation_errors: 0`, `31` frames); cold `sight-skeptic` Pass 3 **`GO` (`0` P0s)**.
+- **Honest limits:** full workspace `examen gate --all` runs at Wave B exit (not yet run on `daa62ee4`); `intel_igpu_verified: false`; non-blocking visual P1/P2 polish notes are listed in [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md).
+- **Next:** start **M6 Part 11c Wave B** directly on top of `m6-part11c` (do **not** reset/squash Wave A commits) following [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md) and [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md): 4 disjoint lanes (Pillar 5 `vestis` garments/skin-masking/live secondary motion, Pillar 4 Look Ledger + Oklab slot mixing, Pillar 6 Character DNA + `[envelope]`, Pillar 7 multi-actor Gaze/Grip/Mount IK + `anim_check`) -> RTX 4090 Wave B showcase -> cold `sight-skeptic` -> 2 Adversarial Review rounds -> `examen gate --all` -> owner merge/push approval.
+
+### 2026-12-16 — M6 Part 11 & Part 11b handback (merged & pushed to `origin/main` at `0bb22c37`)
 
 **What changed & why (`m6-part11-11b` off `main` `a4afbd47`, code finalized at `854f52d1` + historical gallery & exit docs; [docs/design/RENDER_BACKEND.md](docs/design/RENDER_BACKEND.md), [docs/design/ANATOMY_HAIR_EXPRESSIONS.md](docs/design/ANATOMY_HAIR_EXPRESSIONS.md), [docs/design/PART11_EXIT.md](docs/design/PART11_EXIT.md), [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md)):**
 All M6 Part 11 and Part 11b deliverables, 3 cold `sight-skeptic` visual inspection passes (`PASS WITH MINOR NOTES`, `0` P0s), and 2 independent Adversarial Review rounds (Round 1 committed `2b239a90`; Round 2 committed `854f52d1`) are implemented and verified across **52 zero-dependency crates** (`rustc 1.100.0`, RTX 4090 Laptop GPU, Vulkan validation enabled with `0` errors):
@@ -31,22 +45,7 @@ All M6 Part 11 and Part 11b deliverables, 3 cold `sight-skeptic` visual inspecti
 - **Honest limits:** `intel_igpu_verified: false` (no Intel iGPU on this RTX 4090 laptop; structural RaptorLake guards pass across 60/60 shaders); Part 11b visual skin/hair/fur is an honest mathematical baseline, not yet photorealistic.
 - **Next (owner-approved 2026-12-16):** after owner merge/push sign-off on `m6-part11-11b`, build **M6 Part 11c** (realism pass + 7 long-term foundations recorded in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md#f-honest-limits--owner-approved-m6-part-11c-long-term-foundation-pillars-ahead-of-part-12) and [docs/ROADMAP.md](docs/ROADMAP.md): Semantic Map Zoom + anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof auto-saved Look Ledger with slot mixing, math-driven parametric clothing/gear with skin masking, Character DNA + World Style Envelope, and landmark-to-landmark IK interaction contracts) before moving to Part 12.
 
-### 2026-12-15 — M6 Part 10 & Fast Gate handback (merged & pushed to `origin/main` at `1861220a`)
-
-**What changed & why (`m6-part10` `cacba1ed` + `m6-fast-gate` `962ae2da` + thermal cap `779e89c9`; [docs/design/SHADER_LANGUAGE.md](docs/design/SHADER_LANGUAGE.md), [docs/design/PART10_EXIT.md](docs/design/PART10_EXIT.md)):**
-All M6 Part 10 deliverables, two independent Adversarial Review rounds (Round 1: 11 compiler/MSL/validator + 6 runtime/MCP + 7 Challenger findings closed; Round 2: 2 Reviewer Medium + 2 Challenger Critical/Medium findings closed, including `nvoglv64.dll` unreachable `BLENDED+TEXTURED` custom surface variant and background pipeline build settlement), and the fast-gate build/test optimizations are merged and full-gated across **52 zero-dependency workspace crates**:
-- **`crates/specula-shader` (Crate #52):** `#![forbid(unsafe_code)]`, zero third-party deps, `SIMULATION` deterministic with identical `clippy.toml` (`specula_core::dmath` for folded float math), **22/22** unit tests PASS. Full compiler pipeline: lexer, parser, `#[cfg(...)]`/`use` module resolver, order-independent `std430` type-checker/IR lowering (`#[flat]`, non-void `discard;`, `i32::MIN`, dead-input elimination), `#[shader(surface)]` / `#[shader(post)]` expander (omitting `v_tint` location 4), pure-Rust SPIR-V 1.6 (Vulkan 1.3) + MSL 3.x emitters, and built-in validator (`SpirvSummary::execution_models`, `check_raptorlake_guards`, `check_custom_surface_guards`).
-- **84-file GLSL -> `.spesh` port & `examen shaders`:** ported all **84** GLSL files (**26** shared modules + **58** entry stages) to `.spesh`, retired all 84 GLSL files and `crates/specula-gpu/shaders/build.sh`, and implemented pure-Rust `examen shaders` (`58/58` `spirv-val.exe --target-env vulkan1.3`, `58/58` MSL 3.x emission, `58/58` bit-for-bit `.spesh` -> `.spv` sync in `shader_sync.rs`, `7/7` `std430` ABI checks in `shader_abi_tests.rs`).
-- **`specula-gpu` runtime & `crates/specula` MCP integration:** `AdapterInfo::vendor_name()`, `Gpu::system_info()`, atomic `reload_builtin_shader` / `reset_builtin_shader` / `register_custom_shader` / `register_custom_surface` / `unregister_custom_shader` / `set_active_custom_surface` / `set_active_custom_post` (**9/9** `shader_runtime` tests PASS), plus MCP tools (`shader_schema`, `shader_list`, `shader_check`, `shader_reload` under `Site::ShaderReloadBuiltin`), enriched `engine_info`, `FileKind::Shader` (`assets/shaders/*.spesh`), `.spak`/`specula.licenses.v1` export checks, `write_shaders` toolkit, and `MemoryLoader` + `Engine::offload`.
-- **Fast gate (`m6-fast-gate` `962ae2da` + `779e89c9`):** `[profile.dev] debug = 0` (`target/debug` `219.1 GB -> 43.5 GB`, **`-80.1%`**), `opt-level = 2` for 8 hot crates, `[profile.release] codegen-units = 16` + `[profile.dist]` (`codegen-units = 1`), zero-dep parallel binary scheduler in `tools/examen/src/parallel.rs` (compile once, longest-job-first via `timings.json`, 16-thread thermal/RAM pool cap, single GPU slot, zero-relink binary reuse across `repeat`/`slow`/`speed`), MinGW `emutls` spinlock guards & BVH `Mesh::face_turned_in()` in `specula-formae` (`946 s -> 160 s`), and sharded sweeps in `specula-formae`, `specula-model`, `specula-exemplaria`, and `specula`.
-
-**What was verified & honest limits:**
-- **Full workspace gate on merged `main` (`779e89c9`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** single-shot `examen gate --all` **PASSED (`exit 0`, `70.9 min` cold rebuild vs `139 min` cold / `96 min` warm before; `~41–44 min` projected warm):** `tests` **5,819/5,819** (`19.9 min` parallel exec vs `49.3 min` serial before), `repeat-1..5` **5/5** (`11.6 min`, **0 flakes**), `slow-workers` **PASS** (`257 s`), `speed` **47/47** across all **12** crates in **`63 s`** (zero relink, vs `5.2 min` before), `clippy` + `clippy-linux` (`0` warnings, plus stripped `--no-default-features` clean), `build-debug` (`197 s`) + `build-release` (`399 s` vs `10.7 min` before).
-- **RTX 4090 Laptop GPU parity (`shader_parity.rs`):** **12/12** scenes covering all **58** shader stages passed vs pre-port `glslc` baseline with `diff_pixels=0`, `worst_ch_diff=0`, exact ID-buffer CRCs (`p10`, `p11`, `p12`), and **0** Vulkan validation errors.
-- **`intel_igpu_verified: false`:** no Intel RaptorLake iGPU hardware was present on this machine; `check_raptorlake_guards` / `check_custom_surface_guards` enforce structural `v_tint` and GI `DontUnroll` invariants pending real Intel iGPU run.
-- **Next:** merged & pushed to `origin/main` at `1861220a` (branches cleaned up); see **2026-12-16** above and [docs/design/PART11_11B_HANDOFF.md](docs/design/PART11_11B_HANDOFF.md) for **M6 Part 11 + Part 11b**.
-
-*(The superseded 2026-12-15 Part 9 handback and 2026-12-14 Part 8 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
+*(The superseded 2026-12-15 Part 10 & Fast Gate handback, 2026-12-15 Part 9 handback, and 2026-12-14 Part 8 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -169,7 +168,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   CRCs, 0 Vulkan validation errors), `9/9` `shader_runtime` hot-reload/custom-shader API, `crates/specula` MCP tools
   + `.spak` export, and 2 Adversarial Review rounds closed; **`intel_igpu_verified: false`** (guards hold
   structurally; Metal execution waits for Part 13).
-- **Part 11 & Part 11b, `RenderBackend`, anatomy/creatures/hair & dynamic expressions: done 2026-12-16 on `m6-part11-11b` (`854f52d1`)**
+- **Part 11 & Part 11b, `RenderBackend`, anatomy/creatures/hair & dynamic expressions: done 2026-12-16 on `main` (`0bb22c37`)**
   ([docs/design/RENDER_BACKEND.md](docs/design/RENDER_BACKEND.md), [docs/design/PART11_EXIT.md](docs/design/PART11_EXIT.md),
   [docs/design/ANATOMY_HAIR_EXPRESSIONS.md](docs/design/ANATOMY_HAIR_EXPRESSIONS.md), [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md),
   [docs/gallery/README.md](docs/gallery/README.md)):
@@ -179,10 +178,12 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   creature jaws across 32+ kinds, `pilus` 19 hair/mane presets + `.spesh` Marschner hair shader + `SecondaryChainSolver`,
   41-bone FACS truth/deception/temperament expressions (`0` `world_hash` drift), visible `sight_nodes` (`9/9` `one_source`),
   all 9 baseline showcase sheets archived in `docs/gallery/`, 3 `sight-skeptic` passes, and 2 Adversarial Review rounds closed.
-- **Part 11c (next, ahead of Part 12):** visual realism pass + 7 owner-approved long-term foundations (Semantic Map Zoom +
-  anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof
-  Look Ledger with slot mixing, math-driven parametric clothing/gear, Character DNA + World Style Envelope, landmark-to-landmark
-  IK interaction contracts).
+- **Part 11c (in progress on `m6-part11c`, ahead of Part 12):** **Wave A done (`daa62ee4`)** — visual realism (Skin SSS,
+  ORM AO, UV-atlas baker, alpha hair/fur cards, adapter-tier `SurfaceTier`), 71-bone articulated hands, 36 fine facial knobs,
+  Semantic Map Zoom + Proximus anomalies + `driven_by` handles, archived in `docs/gallery/`; **Wave B paused cleanly**
+  ([docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md),
+  [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md): parametric clothing/gear
+  + skin masking, compaction-proof Look Ledger, Character DNA + World Style Envelope, landmark-to-landmark IK contracts).
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its
