@@ -404,13 +404,13 @@ fn views(m: &Model) -> (ViewSet, ViewSet, ViewSet, Vec<String>) {
     };
     let close = |dir, at: [f64; 3], half: f64| Camera::looking(dir, at, CLOSE as f64 * 0.5 / (half * s), CLOSE, CLOSE);
     let mid_z = |h: f64| sectio::level(fig, h * s).trunk.map_or(0.0, |r| r.mid()[1]);
-    let head_c = [0.0, 0.935 * s, mid_z(0.935)];
+    let head_c = [0.0, 0.92 * s, mid_z(0.935)];
     let head = ViewSet {
         name: "head",
         cams: vec![
-            ("head, front".to_owned(), close(FRONT, head_c, 0.075)),
-            ("head, three quarters".to_owned(), close(THREE_QUARTER, head_c, 0.075)),
-            ("head, profile from its right".to_owned(), close(RIGHT_SIDE, head_c, 0.075)),
+            ("head, front".to_owned(), close(FRONT, head_c, 0.09)),
+            ("head, three quarters".to_owned(), close(THREE_QUARTER, head_c, 0.09)),
+            ("head, profile from its right".to_owned(), close(RIGHT_SIDE, head_c, 0.09)),
         ],
     };
     let trunk_c = [0.0, 0.635 * s, mid_z(0.70)];
