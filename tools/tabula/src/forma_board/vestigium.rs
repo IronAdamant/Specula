@@ -1055,9 +1055,16 @@ pub(super) mod tests {
     /// 0.88 whose section at `y` is `trunk(y, t)`, a head above it, and two arms held apart from
     /// 0.40 to 0.75.
     pub fn body(trunk: &dyn Fn(f64, f64) -> P2) -> Figure {
+        body_arms(&[-1.0, 1.0], trunk)
+    }
+
+    /// [`body`] with arms on the sides given (-1 the right, 1 the left).
+    pub fn body_arms(arms: &[f64], trunk: &dyn Fn(f64, f64) -> P2) -> Figure {
         let mut f = Figure::default();
         for side in [-1.0, 1.0] {
             tube(&mut f, 0.0, 0.50, 51, 48, &|_, t| [side * 0.08 + 0.06 * t.sin(), 0.06 * t.cos()]);
+        }
+        for &side in arms {
             tube(&mut f, 0.40, 0.75, 36, 24, &|_, t| [side * 0.30 + 0.04 * t.sin(), 0.04 * t.cos()]);
         }
         tube(&mut f, 0.46, 0.88, 85, 144, trunk);
@@ -1089,6 +1096,11 @@ pub(super) mod tests {
         let placed = trace(&cone, 1.0, &axis(), Some(0.4)).unwrap().anchors;
         assert!(placed.edge && placed.placed == Some(0.4) && (placed.waist_share() - 0.4).abs() < 1e-12 && placed.edge_waist == kept.waist, "{placed:?}");
         assert!(trace(&fig, 1.0, &axis(), Some(0.4)).unwrap().anchors.placed.is_none(), "a waist by the rule is kept");
+        // The armpit needs both arms apart: with one arm, none is found.
+        for arms in [&[1.0][..], &[-1.0]] {
+            let one = body_arms(arms, &|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]);
+            assert!(anchors(&one, 1.0).unwrap_err().starts_with("no armpit"), "{arms:?}");
+        }
         assert_eq!(t.rows.len(), 2 * PER_REGION);
         for r in &t.rows {
             let c = r.section.as_ref().unwrap();

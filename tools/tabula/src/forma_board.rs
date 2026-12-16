@@ -1714,7 +1714,9 @@ mod tests {
             let brought = Brought { fig, stature: 1.0, notes: Vec::new(), axis };
             Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints: None, sex: None, name: name.to_owned() }
         };
-        let ours = model(body(&|y, t| { let r = super_rho(4.0, t); [breadth(y) * r * t.sin(), 0.10 * r * t.cos()] }), "ours male");
+        // Ours boxy and with no waist (narrowing all the way up): its waist is placed at the
+        // references' share.
+        let ours = model(body(&|y, t| { let r = super_rho(4.0, t); [(0.25 - 0.15 * y) * r * t.sin(), 0.10 * r * t.cos()] }), "ours male");
         let refs = [model(body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), 0.11 * t.cos()]), "f02")];
         let dir = std::env::temp_dir().join(format!("tabula-trace-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1731,7 +1733,14 @@ mod tests {
             assert!(!text.contains("private") && !text.contains(":/"), "{f}: no folder");
         }
         assert!(lines[0].starts_with("trace: TRACE MISS 0."), "{lines:?}");
-        assert!(std::fs::read_to_string(dir.join("trace.txt")).unwrap().contains("ours is boxier (fuller at the four corners)"));
+        let page = std::fs::read_to_string(dir.join("trace.txt")).unwrap();
+        assert!(page.contains("ours is boxier (fuller at the four corners)"), "{page}");
+        // The references' waist lies at 0.62, (0.62 - 0.46) / (0.75 - 0.46) of the way; ours is placed there.
+        let share = (0.62 - 0.46) / (0.75 - 0.46);
+        let line = page.lines().find(|l| l.starts_with("# ours male: ")).unwrap();
+        assert!(line.contains(&format!("PLACED at the references' mean share {share:.3}")), "{line}");
+        let waist: f64 = line.split("waist ").nth(1).unwrap()[..6].parse().unwrap();
+        assert!((waist - (0.46 + share * 0.29)).abs() < 0.002, "{line}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
