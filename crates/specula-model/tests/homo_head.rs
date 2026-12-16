@@ -82,19 +82,23 @@ fn check_head_invariants(label: &str, lm: &HeadLandmarks, built: &BuiltHead) {
     let mut worst_name = String::new();
     let mut worst_d = 0.0f64;
     let mut sum_d = 0.0f64;
+    let mut out = Vec::new();
     for (name, d) in &dists {
         sum_d += *d;
         if *d > worst_d {
             worst_d = *d;
             worst_name = name.clone();
         }
-        assert!(
-            *d <= MAX_LANDMARK_ERR_M,
-            "{label}: un-snapped landmark '{name}' is {:.3} mm from surface (limit {:.1} mm)",
-            d * 1000.0,
-            MAX_LANDMARK_ERR_M * 1000.0
-        );
+        if *d > MAX_LANDMARK_ERR_M {
+            out.push(format!("'{name}' {:.3} mm", d * 1000.0));
+        }
     }
+    assert!(
+        out.is_empty(),
+        "{label}: un-snapped landmarks past {:.1} mm from the surface: {}",
+        MAX_LANDMARK_ERR_M * 1000.0,
+        out.join(", ")
+    );
     let mean_mm = (sum_d / dists.len() as f64) * 1000.0;
     eprintln!(
         "{label}: head_tris={} eye_tris={} open_edges=0 turned=0 un-snapped mean={mean_mm:.3} mm worst={} ({:.3} mm)",
@@ -224,6 +228,282 @@ fn render_multi_angle_head_captures() {
         std::fs::write(&path, bytes).expect("write PNG");
         assert!(path.exists());
         eprintln!("Screenshot: {} | {desc}", path.display());
+    }
+
+    // Clay sheets (FORM_MEND 0: one skin colour, smooth normals, no atlas, no hair), orthographic,
+    // lit from the camera's upper left front with a weak fill: front, three quarters, profile, back,
+    // from below the chin and from above, for the male, the female and the anime head.
+    let wide = HeadLandmarks::of_overrides(&male, &FaceOverrides::new().set("jaw.breadth", 0.128)).expect("wide-jaw landmarks");
+    let head_wide = caput::build(&wide, 1);
+    let big_eyes = HeadLandmarks::of_overrides(&female, &FaceOverrides::new().set("eye.radius", 0.0130).set("eye.opening", 0.033)).expect("large-eye landmarks");
+    let head_big_eyes = caput::build(&big_eyes, 1);
+    for (file, head) in [
+        ("clay_male.png", &head_m),
+        ("clay_female.png", &head_f),
+        ("clay_anime.png", &head_a),
+        ("clay_male_jaw_open.png", &head_m.pose_jaw(20.0)),
+        ("clay_knob_wide_jaw.png", &head_wide),
+        ("clay_knob_large_eyes.png", &head_big_eyes),
+    ] {
+        let sheet = clay::sheet(head, &clay::SIX_VIEWS, 400, None);
+        let path = out_dir.join(file);
+        std::fs::write(&path, png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write clay sheet");
+        eprintln!("Clay sheet: {}", path.display());
+    }
+    // One raking light from above and to the side, fixed in the world, to show ripples.
+    for (file, head) in [("rake_male.png", &head_m), ("rake_female.png", &head_f)] {
+        let sheet = clay::sheet_lit(head, &[(0.0, 0.0), (40.0, 8.0), (90.0, 0.0), (140.0, 0.0), (180.0, 0.0), (60.0, -30.0)], 400, None, Some([0.80, 0.55, 0.15]));
+        let path = out_dir.join(file);
+        std::fs::write(&path, png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write raking sheet");
+        eprintln!("Raking sheet: {}", path.display());
+    }
+    // The numbers beside the pictures: each landmark and its distance from the surface, and the
+    // cage's counts.
+    let mut table = String::from("head\tlandmark\tx_mm\ty_mm\tz_mm\tdist_mm\n");
+    for (label, lm, head) in [("male", &lm_m, &head_m), ("female", &lm_f, &head_f), ("anime", &lm_a, &head_a)] {
+        let dists = head.landmark_distances(lm);
+        for (name, p) in &lm.points {
+            let d = dists.get(name).copied().unwrap_or(f64::NAN);
+            table.push_str(&format!("{label}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.3}\n", p[0] * 1e3, p[1] * 1e3, p[2] * 1e3, d * 1e3));
+        }
+        table.push_str(&format!(
+            "{label}\t#counts\thead_tris={}\tsubdiv0_tris={}\tvertex_y={:.1}\tneck_bottom_y={:.1}\thead_origin={:?}\tneck_head={:?}\thead_half={:?}\tneck_base_half={:?}\tneck_mid_r={:.4}\tsquare={:.3}\n",
+            head.head.tris.len(),
+            caput::build(lm, 0).head.tris.len(),
+            lm.vertex[1] * 1e3,
+            lm.neck_bottom_y * 1e3,
+            lm.head_origin,
+            lm.neck_head,
+            lm.head_half,
+            lm.neck_base_half,
+            lm.neck_mid_radius,
+            lm.head_square
+        ));
+    }
+    // The head's sizes beside the corpus' means (ANSUR II): breadth above the ears, length above
+    // the sellion, menton to vertex, menton to sellion.
+    for (label, sex, lm, head) in [("male", Sex::Male, &lm_m, &head_m), ("female", Sex::Female, &lm_f, &head_f)] {
+        let sellion_y = lm.points["head.face.sellion"][1];
+        let ear_top_y = lm.points["head.ear_l.top"][1];
+        let menton_y = lm.points["head.face.menton"][1];
+        let (mut breadth, mut zmin, mut zmax) = (0.0f64, f64::INFINITY, f64::NEG_INFINITY);
+        for p in &head.head.positions {
+            let p = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+            if p[1] > ear_top_y + 0.012 {
+                breadth = breadth.max(2.0 * p[0].abs());
+            }
+            if p[1] > sellion_y {
+                zmin = zmin.min(p[2]);
+                zmax = zmax.max(p[2]);
+            }
+        }
+        let mean = |n: &str| specula_corpus::ansur::row(sex, n).map_or(f64::NAN, |r| r.mean);
+        table.push_str(&format!(
+            "{label}\t#sizes\tbreadth={:.1} (corpus head_breadth {:.1})\tlength={:.1} (head_length {:.1})\tmenton_vertex={:.1}\tmenton_sellion={:.1} (menton_sellion_length {:.1})\ttragion_vertex={:.1} (tragion_top_of_head {:.1})\n",
+            breadth * 1e3,
+            mean("head_breadth"),
+            (zmax - zmin) * 1e3,
+            mean("head_length"),
+            (lm.vertex[1] - menton_y) * 1e3,
+            (sellion_y - menton_y) * 1e3,
+            mean("menton_sellion_length"),
+            (lm.vertex[1] - lm.points["head.face.tragion_l"][1]) * 1e3,
+            mean("tragion_top_of_head"),
+        ));
+    }
+    std::fs::write(out_dir.join("landmarks.tsv"), table).expect("write landmark table");
+    // The cage's wireframe over the smooth clay (front and profile), so the grid can be read.
+    let cage_m = caput::build(&lm_m, 0);
+    let sheet = clay::sheet(&head_m, &[(0.0, 0.0), (90.0, 0.0), (35.0, -40.0)], 640, Some(&cage_m));
+    let path = out_dir.join("wire_male.png");
+    std::fs::write(&path, png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write wire sheet");
+    eprintln!("Wire sheet: {}", path.display());
+}
+
+/// A CPU clay rasteriser for judging form (FORM_MEND 0): orthographic, one colour, smooth normals.
+mod clay {
+    use specula_model::homo::caput::BuiltHead;
+    use specula_model::math3::{self, V3};
+
+    /// `(azimuth, elevation)` in degrees: azimuth 0 looks at the face, 90 at the left (`+X`) side.
+    pub const SIX_VIEWS: [(f32, f32); 6] = [(0.0, 0.0), (40.0, 8.0), (90.0, 0.0), (180.0, 0.0), (20.0, -55.0), (25.0, 60.0)];
+
+    const CLAY: [f32; 3] = [0.80, 0.70, 0.62];
+    const BG: [u8; 3] = [38, 44, 56];
+
+    struct Cam {
+        c: V3,
+        right: V3,
+        up: V3,
+        dir: V3,
+        scale: f32,
+        half: f32,
+    }
+
+    impl Cam {
+        fn new(c: V3, az: f32, el: f32, extent: f32, size: u32) -> Cam {
+            let (sa, ca) = az.to_radians().sin_cos();
+            let (se, ce) = el.to_radians().sin_cos();
+            let dir = [sa * ce, se, ca * ce];
+            let world_up = if el.abs() > 80.0 { [0.0, 0.0, -1.0] } else { [0.0, 1.0, 0.0] };
+            let right = math3::normalize(math3::cross(world_up, dir));
+            let up = math3::cross(dir, right);
+            Cam { c, right, up, dir, scale: size as f32 / (2.0 * extent), half: size as f32 * 0.5 }
+        }
+
+        /// Screen x, screen y (down), depth (larger is nearer the eye).
+        fn project(&self, p: V3) -> [f32; 3] {
+            let d = math3::sub(p, self.c);
+            [self.half + math3::dot(d, self.right) * self.scale, self.half - math3::dot(d, self.up) * self.scale, math3::dot(d, self.dir)]
+        }
+    }
+
+    fn smooth_normals(pos: &[V3], tris: &[[u32; 3]]) -> Vec<V3> {
+        let mut n = vec![[0.0f32; 3]; pos.len()];
+        for t in tris {
+            let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+            let f = math3::cross(math3::sub(b, a), math3::sub(c, a));
+            for &i in t {
+                for k in 0..3 {
+                    n[i as usize][k] += f[k];
+                }
+            }
+        }
+        n.into_iter().map(|v| if math3::dot(v, v) > 0.0 { math3::normalize(v) } else { [0.0, 0.0, 1.0] }).collect()
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "a test renderer's one inner loop")]
+    fn raster(cam: &Cam, size: u32, pos: &[V3], tris: &[[u32; 3]], cols: &[[f32; 3]], fb: &mut [u8], zb: &mut [f32], rake: Option<V3>) {
+        let nrm = smooth_normals(pos, tris);
+        let w = size as usize;
+        let key = rake.map_or_else(|| math3::normalize(math3::add(math3::add(math3::scale(cam.right, -0.55), math3::scale(cam.up, 0.62)), math3::scale(cam.dir, 0.56))), math3::normalize);
+        let fill_k = if rake.is_some() { 0.04 } else { 0.16 };
+        let fill = math3::normalize(math3::add(math3::add(math3::scale(cam.right, 0.7), math3::scale(cam.up, -0.1)), math3::scale(cam.dir, 0.7)));
+        let sp: Vec<[f32; 3]> = pos.iter().map(|&p| cam.project(p)).collect();
+        for t in tris {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            let (s0, s1, s2) = (sp[i0], sp[i1], sp[i2]);
+            let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let x0 = s0[0].min(s1[0]).min(s2[0]).floor().max(0.0) as usize;
+            let x1 = (s0[0].max(s1[0]).max(s2[0]).ceil() as usize).min(w - 1);
+            let y0 = s0[1].min(s1[1]).min(s2[1]).floor().max(0.0) as usize;
+            let y1 = (s0[1].max(s1[1]).max(s2[1]).ceil() as usize).min(w - 1);
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let w0 = ((s1[0] - x) * (s2[1] - y) - (s1[1] - y) * (s2[0] - x)) / area;
+                    let w1 = ((s2[0] - x) * (s0[1] - y) - (s2[1] - y) * (s0[0] - x)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let z = w0 * s0[2] + w1 * s1[2] + w2 * s2[2];
+                    let idx = py * w + px;
+                    if z <= zb[idx] {
+                        continue;
+                    }
+                    zb[idx] = z;
+                    let mut n = [0.0f32; 3];
+                    for k in 0..3 {
+                        n[k] = w0 * nrm[i0][k] + w1 * nrm[i1][k] + w2 * nrm[i2][k];
+                    }
+                    let n = math3::normalize(n);
+                    let facing = math3::dot(n, cam.dir);
+                    let shade = if facing < 0.0 {
+                        0.12
+                    } else {
+                        0.10 + 0.80 * math3::dot(n, key).max(0.0) + fill_k * math3::dot(n, fill).max(0.0)
+                    };
+                    for ch in 0..3 {
+                        let base = w0 * cols[i0][ch] + w1 * cols[i1][ch] + w2 * cols[i2][ch];
+                        fb[idx * 4 + ch] = (255.0 * (base * shade).powf(1.0 / 1.25)).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    fn line(cam: &Cam, size: u32, a: V3, b: V3, fb: &mut [u8], zb: &[f32]) {
+        let (sa, sb) = (cam.project(a), cam.project(b));
+        let steps = ((sb[0] - sa[0]).abs().max((sb[1] - sa[1]).abs()).ceil() as usize).max(1);
+        let w = size as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let x = sa[0] + (sb[0] - sa[0]) * t;
+            let y = sa[1] + (sb[1] - sa[1]) * t;
+            let z = sa[2] + (sb[2] - sa[2]) * t;
+            if x < 0.0 || y < 0.0 || x >= size as f32 || y >= size as f32 {
+                continue;
+            }
+            let idx = y as usize * w + x as usize;
+            if z + 0.0025 >= zb[idx] {
+                fb[idx * 4] = 20;
+                fb[idx * 4 + 1] = 30;
+                fb[idx * 4 + 2] = 120;
+            }
+        }
+    }
+
+    /// Renders `head` (skin in clay, eyes in their own colours) in each view into one sheet of
+    /// three tiles a row; `cage`, when given, draws its quads' edges over the clay.
+    pub fn sheet(head: &BuiltHead, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>) -> (u32, u32, Vec<u8>) {
+        sheet_lit(head, views, tile, cage, None)
+    }
+
+    /// [`sheet`] lit by one raking light fixed in the world (`rake`, toward the light), to show ripples.
+    pub fn sheet_lit(head: &BuiltHead, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>) -> (u32, u32, Vec<u8>) {
+        let b = head.head.bounds();
+        let c = b.center();
+        let ext = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
+        let extent = 0.54 * ext[0].max(ext[1]).max(ext[2]);
+        let per_row = views.len().min(3) as u32;
+        let rows = (views.len() as u32).div_ceil(per_row);
+        let (sw, sh) = (tile * per_row, tile * rows);
+        let mut out = vec![0u8; (sw * sh * 4) as usize];
+        let skin_cols = vec![CLAY; head.head.positions.len()];
+        let eye_cols: Vec<[f32; 3]> = head.eyes.colors.iter().map(|c| [c[0] * 0.9, c[1] * 0.9, c[2] * 0.9]).collect();
+        for (vi, &(az, el)) in views.iter().enumerate() {
+            let cam = Cam::new(c, az, el, extent, tile);
+            let n = (tile * tile) as usize;
+            let mut fb = vec![0u8; n * 4];
+            for p in fb.chunks_exact_mut(4) {
+                p.copy_from_slice(&[BG[0], BG[1], BG[2], 255]);
+            }
+            let mut zb = vec![f32::NEG_INFINITY; n];
+            raster(&cam, tile, &head.head.positions, &head.head.tris, &skin_cols, &mut fb, &mut zb, rake);
+            raster(&cam, tile, &head.eyes.positions, &head.eyes.tris, &eye_cols, &mut fb, &mut zb, rake);
+            if let Some(cg) = cage {
+                // A quad was split into triangles `2i` and `2i + 1`: its four edges are the two
+                // triangles' edges less the shared diagonal.
+                for pair in cg.head.tris.chunks_exact(2) {
+                    let mut edges: Vec<(u32, u32)> = Vec::new();
+                    for t in pair {
+                        for k in 0..3 {
+                            let (a, b) = (t[k], t[(k + 1) % 3]);
+                            let e = (a.min(b), a.max(b));
+                            if let Some(i) = edges.iter().position(|&x| x == e) {
+                                edges.remove(i);
+                            } else {
+                                edges.push(e);
+                            }
+                        }
+                    }
+                    for (a, b) in edges {
+                        line(&cam, tile, cg.head.positions[a as usize], cg.head.positions[b as usize], &mut fb, &zb);
+                    }
+                }
+            }
+            let (tx, ty) = ((vi as u32 % per_row) * tile, (vi as u32 / per_row) * tile);
+            for y in 0..tile {
+                let src = (y * tile * 4) as usize;
+                let dst = (((ty + y) * sw + tx) * 4) as usize;
+                out[dst..dst + (tile * 4) as usize].copy_from_slice(&fb[src..src + (tile * 4) as usize]);
+            }
+        }
+        (sw, sh, out)
     }
 }
 

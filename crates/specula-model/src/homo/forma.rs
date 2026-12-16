@@ -464,8 +464,11 @@ impl BuiltBody {
     }
 }
 
-/// Number of quads on the full mirrored base-style human body control cage (879 per half × 2).
-const FULL_BODY_CAGE_QUADS: usize = 1758;
+/// Quads of the body's own `+X` half cage (torso, arms, legs, hands, feet), without the head.
+const HALF_BODY_OWN_QUADS: usize = 609;
+/// Number of quads on the full mirrored base-style human body control cage: the body's own half
+/// and the open half-head it welds on, both halves.
+const FULL_BODY_CAGE_QUADS: usize = 2 * (HALF_BODY_OWN_QUADS + caput::OPEN_HALF_HEAD_QUADS);
 
 /// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
 /// the cage, so callers can enforce triangle and build-work budgets upfront.
