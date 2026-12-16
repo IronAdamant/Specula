@@ -247,11 +247,11 @@ pub fn regions(j: &Joints, span: Span) -> Vec<Region> {
         Some(f) => cuts.extend([
             (j.neck, "neck", "cervicale to the mid-neck (HeadLandmarks::neck_mid_y, below the menton)"),
             (f.neck_mid, "under jaw", "the mid-neck to the menton (head.face.menton)"),
-            (f.menton, "chin", "the menton to the sublabiale (head.mouth.sublabiale)"),
-            (f.sublabiale, "mouth", "the sublabiale to the subnasale (head.face.subnasale)"),
-            (f.subnasale, "nose", "the subnasale to the sellion, the nose's root (head.face.sellion)"),
-            (f.sellion, "brow", "the sellion to the glabella (head.face.glabella)"),
-            (f.glabella, "crown", "the glabella to the crown"),
+            (f.menton, "chin", "the menton (head.face.menton) to the sublabiale (head.mouth.sublabiale)"),
+            (f.sublabiale, "mouth", "the sublabiale (head.mouth.sublabiale) to the subnasale (head.face.subnasale)"),
+            (f.subnasale, "nose", "the subnasale (head.face.subnasale) to the sellion, the nose's root (head.face.sellion)"),
+            (f.sellion, "brow", "the sellion (head.face.sellion) to the glabella (head.face.glabella)"),
+            (f.glabella, "crown", "the glabella (head.face.glabella) to the crown"),
         ]),
     }
     let mut out: Vec<Region> = Vec::with_capacity(cuts.len());

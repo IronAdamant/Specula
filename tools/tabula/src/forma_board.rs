@@ -897,7 +897,8 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let from = parse_f64(args.value("--from")?, "--from", 0.0, 1.0)?;
     let to = parse_f64(args.value("--to")?, "--to", 0.0, 1.0)?;
     let span = sectio::Span { from: from.unwrap_or(0.0), to: to.unwrap_or(1.0) };
-    if span.to - span.from < sectio::Span::LEAST {
+    // To a rounding: 0.21 - 0.2 is a hundredth less a few units of the last place.
+    if span.to - span.from < sectio::Span::LEAST - involucrum::ROUNDING {
         return Err(format!(
             "--from {} --to {}: the range must run upward by at least {} of stature (an empty or reversed range has no levels to cut)",
             span.from,
@@ -1331,12 +1332,12 @@ mod tests {
         };
         let refs = vec![rows_of(widened(0.75)), rows_of(widened(1.25))];
         let regions = involucrum::regions(&standing_joints(), sectio::Span::WHOLE);
-        let inside = involucrum::tally(&involucrum::envelope(&rows_of(standing()), &refs), &regions);
+        let inside = involucrum::tally(&involucrum::envelope(&rows_of(standing()), &refs), &regions, sectio::Span::WHOLE);
         assert_eq!(inside.iter().map(|t| t.outside).sum::<usize>(), 0, "{inside:?}");
         assert!(inside.iter().map(|t| t.compared).sum::<usize>() > 800);
         assert_eq!(inside.iter().map(|t| t.unmatched).sum::<usize>(), 0);
         // Half again as wide: every width is past the greatest, every depth still inside.
-        let wide = involucrum::tally(&involucrum::envelope(&rows_of(widened(1.5)), &refs), &regions);
+        let wide = involucrum::tally(&involucrum::envelope(&rows_of(widened(1.5)), &refs), &regions, sectio::Span::WHOLE);
         let col = |name: &str| involucrum::COLUMNS.iter().position(|c| *c == name).unwrap();
         let count = |k: usize| wide.iter().filter(|t| t.column == k).map(|t| (t.outside, t.compared)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         let (out, of) = count(col("trunk_w"));
@@ -1486,5 +1487,49 @@ mod tests {
         assert_eq!(with(&[], 1).unwrap().refs.len(), 1);
         assert!(a(&["--ours", "male", "--ref", "a/x.glb", "--ref", "b/x.glb", "--out", "x"]).is_err(), "two named x");
         assert_eq!(file_name_of(Path::new("d/m01 (copy).glb")), "m01__copy_");
+        // A range runs upward by at least a hundredth of stature, inside 0 to 1.
+        let span = |v: &[&str]| {
+            let mut w = vec!["--ours", "male", "--out", "x"];
+            w.extend_from_slice(v);
+            a(&w).map(|r| r.how.span)
+        };
+        assert_eq!(span(&[]).unwrap(), sectio::Span::WHOLE);
+        assert_eq!(span(&["--from", "0.84"]).unwrap(), sectio::Span { from: 0.84, to: 1.0 });
+        assert_eq!(span(&["--to", "0.5"]).unwrap(), sectio::Span { from: 0.0, to: 0.5 });
+        assert_eq!(span(&["--from", "0.2", "--to", "0.21"]).unwrap(), sectio::Span { from: 0.2, to: 0.21 });
+        assert!(span(&["--from", "0.5", "--to", "0.5"]).is_err(), "empty");
+        assert!(span(&["--from", "0.6", "--to", "0.4"]).is_err(), "reversed");
+        assert!(span(&["--from", "0.5", "--to", "0.505"]).is_err(), "under a hundredth");
+        assert!(span(&["--from", "1"]).is_err(), "nothing above the top");
+        assert!(span(&["--from", "-0.1"]).is_err() && span(&["--to", "1.1"]).is_err() && span(&["--from", "nan"]).is_err());
+    }
+
+    #[test]
+    fn from_0_to_1_writes_what_no_flags_write_byte_for_byte() {
+        let dir = std::env::temp_dir().join(format!("tabula-range-{}", std::process::id()));
+        let ours = model_of(standing(), "ours", Some(standing_joints()));
+        let refs = vec![model_of(widened(0.75), "narrow", None), model_of(widened(1.25), "wide", None)];
+        let a = |v: &[&str]| parse(cli::Args::new(v.iter().map(|s| (*s).to_owned()).collect())).unwrap().how;
+        let plain = a(&["--ours", "male", "--ref", "a.glb", "--ref", "b.glb", "--out", "x"]);
+        let whole = a(&["--ours", "male", "--ref", "a.glb", "--ref", "b.glb", "--from", "0", "--to", "1", "--out", "x"]);
+        let half = a(&["--ours", "male", "--ref", "a.glb", "--ref", "b.glb", "--from", "0.5", "--out", "x"]);
+        let files = |how: &How, name: &str| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let (_, written) = write_all(Some(&ours), &refs, how, &d).unwrap();
+            written.iter().map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(p).unwrap())).collect::<Vec<_>>()
+        };
+        let (p, w, h) = (files(&plain, "plain"), files(&whole, "whole"), files(&half, "half"));
+        assert!(p.len() >= 10, "{:?}", p.iter().map(|f| &f.0).collect::<Vec<_>>());
+        assert_eq!(p.iter().map(|f| &f.0).collect::<Vec<_>>(), w.iter().map(|f| &f.0).collect::<Vec<_>>());
+        for (x, y) in p.iter().zip(&w) {
+            assert!(x.1 == y.1, "{} differs between no flags and --from 0 --to 1", x.0);
+        }
+        // A range is said in its files and changes them.
+        let text = |f: &[(String, Vec<u8>)], n: &str| String::from_utf8(f.iter().find(|x| x.0 == n).unwrap().1.clone()).unwrap();
+        for n in ["cuts-ours.tsv", "cuts-envelope.tsv", "envelope-summary.txt", "INDEX.txt"] {
+            assert!(!text(&p, n).contains("HEIGHTS 0.") && text(&h, n).contains("HEIGHTS 0.5000 TO 1.0000"), "{n}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
