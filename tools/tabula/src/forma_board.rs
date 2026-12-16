@@ -6,12 +6,15 @@
 //! tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
 //! tabula form-board --ref PATH.glb [--mesh NAME,#K] [--up +y] [--turn 0] --out DIR
 //! tabula form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
+//! tabula form-board --ours male --ref A.glb --ref B.glb --ref C.glb [...] --out DIR  (and the envelope)
 //! ```
 //!
 //! A reference model is looked at and compared with; nothing is copied from it. Its path comes
 //! from the command line, and its pictures and tables go where `--out` says, never into this
 //! repository.
 
+mod delineatio;
+mod involucrum;
 mod lectio;
 mod littera;
 mod pictura;
@@ -35,14 +38,16 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
   tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
   tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] [--accept-lean] --out DIR
   tabula form-board --ours male --ref PATH.glb [...] --out DIR
+  tabula form-board --ours male --ref A.glb --ref B.glb --ref C.glb [--mesh ...] --out DIR
 
   --ours     our body, built through specula_model::homo::forma (anime: the female body, anime style)
   --pct      its stature's percentile among the survey's people of its sex, 1 to 99 (default: the
              mean body); --build: its weight in standard errors from the usual for that stature, -3 to 3
   --subdiv   subdivision, 0 to 2 (default 1)
-  --ref      a GLB or glTF file, read as stored (no skinning); its meshes are listed
+  --ref      a GLB or glTF file, read as stored (no skinning); its meshes are listed. Up to 6, each
+             with a file name of its own; more than one needs --ours
   --mesh     which of its meshes (numbers from the list, or names), at most 16 (default: the one
-             with the most triangles)
+             with the most triangles); one --mesh, --up, --turn and --accept-lean apply to every --ref
   --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is
              wrong; a figure whose toes are more than 2 deg from a quarter turn is refused unless --turn
              is given (then cut as it stands, the angle said)
@@ -51,8 +56,13 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              waive this, nor --accept-lean the toes' angle)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
-close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side,
-cuts-ours.tsv, cuts-ref.tsv and cuts-diff.tsv (ours minus the reference).
+close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
+(a row a model), cuts-ours.tsv, cuts-ref.tsv and cuts-diff.tsv (ours minus the reference; with
+several, cuts-ref-NAME.tsv and cuts-diff-NAME.tsv), and the envelope of the references round ours:
+cuts-envelope.tsv (each hundredth and column: the references' least and greatest, ours, how far
+outside), envelope-summary.txt (rows outside by column and region) and envelope.png (the front and
+side outlines, height upward, one scale; the references' band, ours, the rows outside marked).
+With one reference the band is that one line, and the files say so.
 ";
 
 /// One of the six axes a file's up may be.
@@ -431,8 +441,31 @@ struct Ours {
     subdiv: u32,
 }
 
-/// Our body, built through `homo::forma`, with eyes, and what it is.
-fn build_ours(o: &Ours) -> Result<(Figure, String), String> {
+/// Where our body's joints are, as fractions of the stature of its mesh (from its lowest point
+/// to its highest, as [`bring`] takes it): what the envelope's regions are cut at.
+fn joints_of(man: &Homo, fig: &Figure) -> Result<involucrum::Joints, String> {
+    use specula_corpus::frame::{Joint, Side};
+    let (lo, hi) = fig.bounds().ok_or("our body has no vertices")?;
+    let s = hi[1] - lo[1];
+    let f = |y: f64| (y - lo[1]) / s;
+    let at = |j: Joint| f(man.frame.at(j)[1]);
+    let both = |j: fn(Side) -> Joint| (at(j(Side::Left)) + at(j(Side::Right))) * 0.5;
+    let crotch = man.body().dimension("crotch_height").ok_or("our body has no crotch height")? / 1000.0 - man.drop;
+    Ok(involucrum::Joints {
+        knee: both(Joint::Knee),
+        crotch: f(crotch),
+        pelvis: at(Joint::Pelvis),
+        waist: at(Joint::Waist),
+        ribs: at(Joint::Ribs),
+        chest: at(Joint::Chest),
+        shoulder: both(Joint::Shoulder),
+        neck: at(Joint::Neck),
+        head: at(Joint::Head),
+    })
+}
+
+/// Our body, built through `homo::forma`, with eyes, what it is, and where its joints are.
+fn build_ours(o: &Ours) -> Result<(Figure, String, involucrum::Joints), String> {
     let (sex, anime) = match o.which.as_str() {
         "male" => (Sex::Male, false),
         "female" => (Sex::Female, false),
@@ -472,7 +505,8 @@ fn build_ours(o: &Ours) -> Result<(Figure, String), String> {
         o.subdiv,
         fig.tris.len()
     );
-    Ok((fig, about))
+    let joints = joints_of(&man, &fig)?;
+    Ok((fig, about, joints))
 }
 
 /// A model ready to look at: brought to the convention, its clay and what it is.
@@ -482,6 +516,10 @@ struct Model {
     brought: Brought,
     clay: Clay,
     meshes: Vec<String>,
+    /// Our body's joints (a reference has none).
+    joints: Option<involucrum::Joints>,
+    /// A name fit for a file's: the reference's file stem.
+    name: String,
 }
 
 /// The views of a sheet.
@@ -641,23 +679,78 @@ fn one(m: &Model, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>,
     Ok(notes)
 }
 
-/// Ours and the reference side by side, view for view, and the difference table.
-fn board(ours: &Model, refr: &Model, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+/// Ours and the references side by side (a row each), view for view, and the difference tables:
+/// `cuts-ref.tsv` and `cuts-diff.tsv` with one reference, `cuts-ref-NAME.tsv` and
+/// `cuts-diff-NAME.tsv` with several.
+fn board(ours: &Model, refs: &[Model], dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
     let (of, oh, oc, mut notes) = views(ours);
-    let (rf, rh, rc, rnotes) = views(refr);
-    notes.extend(rnotes);
-    for ((a, b), name) in [(&of, &rf), (&oh, &rh), (&oc, &rc)].into_iter().zip(["figure", "head", "close"]) {
-        let rows = [Row { header: header(ours), tiles: tiles(ours, a) }, Row { header: header(refr), tiles: tiles(refr, b) }];
+    let rviews: Vec<(ViewSet, ViewSet, ViewSet, Vec<String>)> = refs.iter().map(views).collect();
+    for (i, name) in ["figure", "head", "close"].into_iter().enumerate() {
+        let mut rows = vec![Row { header: header(ours), tiles: tiles(ours, [&of, &oh, &oc][i]) }];
+        for (r, v) in refs.iter().zip(&rviews) {
+            rows.push(Row { header: header(r), tiles: tiles(r, [&v.0, &v.1, &v.2][i]) });
+        }
         write_sheet(dir, &format!("board-{name}.png"), &rows, written)?;
     }
+    for v in &rviews {
+        notes.extend(v.3.iter().cloned());
+    }
     let ot = sectio::table(&ours.brought.fig, ours.brought.stature);
-    let rt = sectio::table(&refr.brought.fig, refr.brought.stature);
     write_text(dir.join("cuts-ours.tsv"), &sectio::tsv(&ot, &table_about(ours)), written)?;
-    write_text(dir.join("cuts-ref.tsv"), &sectio::tsv(&rt, &table_about(refr)), written)?;
-    let mut about = vec![format!("OURS MINUS THE REFERENCE, as fractions of each one's own stature: {} minus {}", ours.label, refr.label)];
-    about.extend(table_about(ours));
-    about.extend(table_about(refr));
-    write_text(dir.join("cuts-diff.tsv"), &sectio::tsv(&sectio::difference(&ot, &rt), &about), written)?;
+    for r in refs {
+        let suffix = if refs.len() == 1 { String::new() } else { format!("-{}", r.name) };
+        let rt = sectio::table(&r.brought.fig, r.brought.stature);
+        write_text(dir.join(format!("cuts-ref{suffix}.tsv")), &sectio::tsv(&rt, &table_about(r)), written)?;
+        let mut about = vec![format!("OURS MINUS THE REFERENCE, as fractions of each one's own stature: {} minus {}", ours.label, r.label)];
+        about.extend(table_about(ours));
+        about.extend(table_about(r));
+        write_text(dir.join(format!("cuts-diff{suffix}.tsv")), &sectio::tsv(&sectio::difference(&ot, &rt), &about), written)?;
+    }
+    Ok(notes)
+}
+
+/// The envelope of the references round ours (FORM_MEND 1, "The envelope"): `cuts-envelope.tsv`,
+/// `envelope-summary.txt` and `envelope.png`. With no reference, nothing is written.
+fn write_envelope(ours: &Model, refs: &[Model], dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let joints = ours.joints.ok_or("the envelope's regions are cut at our body's joints, and this model has none")?;
+    let regions = involucrum::regions(&joints);
+    let orows = involucrum::rows(&ours.brought.fig, ours.brought.stature);
+    let rrows: Vec<(String, Vec<involucrum::Row>)> = refs.iter().map(|r| (r.name.clone(), involucrum::rows(&r.brought.fig, r.brought.stature))).collect();
+    let env = involucrum::envelope(&orows, &rrows.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>());
+    let named: Vec<String> = refs.iter().map(|r| format!("{}: {}", r.label, r.about)).collect();
+    let about = involucrum::about(&format!("{}: {}", ours.label, ours.about), &named, &regions);
+    write_text(dir.join("cuts-envelope.tsv"), &involucrum::tsv(&env, &regions, &about), written)?;
+    write_text(dir.join("envelope-summary.txt"), &involucrum::summary(&env, &regions, &about), written)?;
+    let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    let plot = delineatio::Plot {
+        title: format!(
+            "ENVELOPE: {} AGAINST {} {}: {}",
+            ours.label,
+            refs.len(),
+            if refs.len() == 1 { "REFERENCE" } else { "REFERENCES" },
+            names.join(", ")
+        ),
+        ours_label: ours.about.clone(),
+        ours: &orows,
+        refs: &rrows,
+        regions: &regions,
+    };
+    let (img, w, h, outside) = delineatio::draw(&plot);
+    let path = dir.join("envelope.png");
+    pictura::write_png(&path, &img, w, h)?;
+    written.push(path);
+    let mut notes = vec![format!(
+        "envelope: {} reference(s); ours outside the band at {} points of the front graph and {} of the side graph (the rows by column and region are in envelope-summary.txt)",
+        refs.len(),
+        outside[0],
+        outside[1]
+    )];
+    if refs.len() == 1 {
+        notes.push("envelope: ONE REFERENCE, so the band is that one line and every difference from it counts as outside".to_owned());
+    }
     Ok(notes)
 }
 
@@ -674,9 +767,18 @@ fn parse_f64(v: Option<String>, name: &str, lo: f64, hi: f64) -> Result<Option<f
 /// The most meshes `--mesh` may name.
 const MAX_MESH_NAMES: usize = 16;
 
+/// The most references one call may name (each its own colour on the envelope).
+const MAX_REFS: usize = delineatio::MAX_REFS;
+
+/// A file stem fit for a file's name: letters, figures, `-` and `_`, others as `_`.
+fn file_name_of(path: &Path) -> String {
+    let stem = path.file_stem().map_or_else(|| "reference".to_owned(), |s| s.to_string_lossy().into_owned());
+    stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
 struct Request {
     ours: Option<Ours>,
-    refr: Option<PathBuf>,
+    refs: Vec<PathBuf>,
     mesh: Vec<String>,
     up: Option<Axis>,
     turn: Option<i32>,
@@ -692,7 +794,15 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if subdiv > 2 {
         return Err(format!("--subdiv takes 0, 1 or 2, not {subdiv}"));
     }
-    let refr = args.value("--ref")?.map(PathBuf::from);
+    let refs: Vec<PathBuf> = args.values("--ref")?.into_iter().map(PathBuf::from).collect();
+    if refs.len() > MAX_REFS {
+        return Err(format!("--ref is given {} times; at most {MAX_REFS}", refs.len()));
+    }
+    for (i, p) in refs.iter().enumerate() {
+        if refs[..i].iter().any(|q| file_name_of(q) == file_name_of(p)) {
+            return Err(format!("two references are named {:?}: each needs a name of its own", file_name_of(p)));
+        }
+    }
     let mesh = args.list("--mesh")?;
     if mesh.len() > MAX_MESH_NAMES {
         return Err(format!("--mesh names {} meshes; at most {MAX_MESH_NAMES}", mesh.len()));
@@ -714,23 +824,26 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let accept_lean = args.flag("--accept-lean");
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
-    if which.is_none() && refr.is_none() {
+    if which.is_none() && refs.is_empty() {
         return Err("give --ours, --ref or both".to_owned());
     }
-    if refr.is_none() && (!mesh.is_empty() || up.is_some() || turn.is_some() || accept_lean) {
+    if refs.is_empty() && (!mesh.is_empty() || up.is_some() || turn.is_some() || accept_lean) {
         return Err("--mesh, --up, --turn and --accept-lean are for --ref".to_owned());
     }
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refr, mesh, up, turn, accept_lean, out })
+    if which.is_none() && refs.len() > 1 {
+        return Err("several --ref are an envelope round our body: give --ours too".to_owned());
+    }
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, out })
 }
 
 fn model_of_ours(o: &Ours) -> Result<Model, String> {
-    let (fig, about) = build_ours(o)?;
+    let (fig, about, joints) = build_ours(o)?;
     let brought = bring(fig, None, None, false)?;
     let clay = pictura::clay(&brought.fig);
-    Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new() })
+    Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new(), joints: Some(joints), name: format!("ours-{}", o.which) })
 }
 
 fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Model, String> {
@@ -747,7 +860,7 @@ fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32
     if !notes.is_empty() {
         about.push_str(&format!("; {}", notes.join("; ")));
     }
-    Ok(Model { label: format!("ref {name}"), about, brought, clay, meshes })
+    Ok(Model { label: format!("ref {name}"), about, brought, clay, meshes, joints: None, name: file_name_of(path) })
 }
 
 pub fn main(args: cli::Args) -> i32 {
@@ -770,15 +883,24 @@ pub fn main(args: cli::Args) -> i32 {
 fn run(req: &Request) -> Result<(), String> {
     std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
     let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
-    let refr = req.refr.as_ref().map(|p| model_of_ref(p, &req.mesh, req.up, req.turn, req.accept_lean)).transpose()?;
+    let refs = req
+        .refs
+        .iter()
+        .map(|p| model_of_ref(p, &req.mesh, req.up, req.turn, req.accept_lean).map_err(|e| format!("{}: {e}", p.display())))
+        .collect::<Result<Vec<Model>, String>>()?;
     let mut written = Vec::new();
-    let notes = match (&ours, &refr) {
-        (Some(o), Some(r)) => board(o, r, &req.out, &mut written)?,
-        (Some(m), None) | (None, Some(m)) => one(m, &req.out, &mut written)?,
-        (None, None) => unreachable!("parse asks for one"),
+    let notes = match (&ours, refs.as_slice()) {
+        (Some(o), []) => one(o, &req.out, &mut written)?,
+        (Some(o), rs) => {
+            let mut notes = board(o, rs, &req.out, &mut written)?;
+            notes.extend(write_envelope(o, rs, &req.out, &mut written)?);
+            notes
+        }
+        (None, [r]) => one(r, &req.out, &mut written)?,
+        (None, _) => unreachable!("parse asks for --ours with several references, and for one of the two"),
     };
     let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\nA run of a cut is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is counted into that run (its width and its depth); arms are left out only where held apart.\n\n");
-    for m in ours.iter().chain(refr.iter()) {
+    for m in ours.iter().chain(refs.iter()) {
         index.push_str(&format!("{}\n  {}\n", m.label, m.about));
         for n in &m.brought.notes {
             index.push_str(&format!("  convention: {n}\n"));
@@ -1019,7 +1141,7 @@ mod tests {
         let model = |f: Figure| {
             let brought = bring(f, None, None, false).unwrap();
             let clay = pictura::clay(&brought.fig);
-            Model { label: "t".to_owned(), about: String::new(), brought, clay, meshes: Vec::new() }
+            Model { label: "t".to_owned(), about: String::new(), brought, clay, meshes: Vec::new(), joints: None, name: "t".to_owned() }
         };
         let back = [54u8, 58, 66];
         let floor = [96u8, 100, 110];
@@ -1074,9 +1196,95 @@ mod tests {
         let feet = sectio::level(&m.brought.fig, 0.01 * s);
         assert!(feet.leg_l.is_some() && feet.leg_r.is_some(), "{feet:?}");
         // The arms hang apart from the trunk at the chest: the whole cut is wider than the trunk.
+        // Its joints, as fractions of stature, cut the regions in order: each joint in the region
+        // named for it.
+        let j = m.joints.unwrap();
+        let r = involucrum::regions(&j);
+        assert!(r.iter().all(|r| r.to > r.from), "{r:?}");
+        for (h, name) in [(j.knee, "knee"), (j.crotch + 0.005, "pelvis"), (j.chest, "chest"), (j.head + 0.01, "head"), (0.1, "lower leg"), (0.4, "thigh")] {
+            assert_eq!(involucrum::region_of(&r, h), name, "{h} in {r:?}");
+        }
+        assert!((0.25..0.32).contains(&j.knee) && (0.44..0.5).contains(&j.crotch) && (0.9..0.96).contains(&j.head), "{j:?}");
         let chest = sectio::level(&m.brought.fig, 0.72 * s);
         assert!(chest.runs >= 3, "{chest:?}");
         assert!(chest.whole.map(|w| w[1] - w[0]).unwrap() > chest.trunk.unwrap().width() * 1.2);
+    }
+
+    /// Joints for [`standing`], as fractions of its stature (made up, in order).
+    fn standing_joints() -> involucrum::Joints {
+        involucrum::Joints { knee: 0.25, crotch: 0.486, pelvis: 0.5, waist: 0.6, ribs: 0.66, chest: 0.72, shoulder: 0.8, neck: 0.85, head: 0.93 }
+    }
+
+    fn model_of(f: Figure, name: &str, joints: Option<involucrum::Joints>) -> Model {
+        let brought = bring(f, None, None, false).unwrap();
+        let clay = pictura::clay(&brought.fig);
+        Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints, name: name.to_owned() }
+    }
+
+    /// `standing()` made `k` times as wide.
+    fn widened(k: f64) -> Figure {
+        moved(&standing(), move |[x, y, z]| [x * k, y, z])
+    }
+
+    #[test]
+    fn a_body_inside_the_band_has_no_row_outside_and_one_past_it_has() {
+        let rows_of = |f: Figure| {
+            let b = bring(f, None, None, false).unwrap();
+            involucrum::rows(&b.fig, b.stature)
+        };
+        let refs = vec![rows_of(widened(0.75)), rows_of(widened(1.25))];
+        let regions = involucrum::regions(&standing_joints());
+        let inside = involucrum::tally(&involucrum::envelope(&rows_of(standing()), &refs), &regions);
+        assert_eq!(inside.iter().map(|t| t.outside).sum::<usize>(), 0, "{inside:?}");
+        assert!(inside.iter().map(|t| t.compared).sum::<usize>() > 800);
+        assert_eq!(inside.iter().map(|t| t.unmatched).sum::<usize>(), 0);
+        // Half again as wide: every width is past the greatest, every depth still inside.
+        let wide = involucrum::tally(&involucrum::envelope(&rows_of(widened(1.5)), &refs), &regions);
+        let col = |name: &str| involucrum::COLUMNS.iter().position(|c| *c == name).unwrap();
+        let count = |k: usize| wide.iter().filter(|t| t.column == k).map(|t| (t.outside, t.compared)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let (out, of) = count(col("trunk_w"));
+        assert!(out == of && of > 0, "{out} of {of}");
+        assert_eq!(count(col("trunk_d")).0, 0);
+        assert_eq!(count(col("leg_r_front")).0, 0);
+        let (out, of) = count(col("leg_gap"));
+        assert!(out == of && of > 0, "{out} of {of}");
+    }
+
+    #[test]
+    fn the_envelope_is_written_only_with_references_and_the_same_bytes_each_time() {
+        let dir = std::env::temp_dir().join(format!("tabula-envelope-{}", std::process::id()));
+        let ours = model_of(standing(), "ours", Some(standing_joints()));
+        let refs = vec![model_of(widened(0.75), "narrow", None), model_of(widened(1.25), "wide", None), model_of(widened(1.5), "wider", None)];
+        let mut bytes = Vec::new();
+        for run in 0..2 {
+            let d = dir.join(format!("{run}"));
+            std::fs::create_dir_all(&d).unwrap();
+            let mut written = Vec::new();
+            write_envelope(&ours, &refs, &d, &mut written).unwrap();
+            let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            assert_eq!(names, ["cuts-envelope.tsv", "envelope-summary.txt", "envelope.png"]);
+            bytes.push(written.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>());
+        }
+        assert_eq!(bytes[0], bytes[1], "two runs, the same bytes");
+        let summary = String::from_utf8(bytes[0][1].clone()).unwrap();
+        assert!(summary.starts_with("ENVELOPE of 3 reference(s) round ours"), "{summary}");
+        assert!(!summary.contains("ONE REFERENCE"));
+        // With one reference the band is that one line, and the files say so.
+        let d = dir.join("one");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut written = Vec::new();
+        let notes = write_envelope(&ours, &refs[..1], &d, &mut written).unwrap();
+        assert!(notes.iter().any(|n| n.contains("ONE REFERENCE")), "{notes:?}");
+        assert!(std::fs::read_to_string(d.join("envelope-summary.txt")).unwrap().contains("ONE REFERENCE"));
+        // With none, nothing is written.
+        let d = dir.join("none");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut written = Vec::new();
+        assert!(write_envelope(&ours, &[], &d, &mut written).unwrap().is_empty());
+        assert!(written.is_empty() && std::fs::read_dir(&d).unwrap().next().is_none());
+        // A model with no joints (a reference in ours' place) has no regions: refused.
+        assert!(write_envelope(&refs[0], &refs[1..], &d, &mut written).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

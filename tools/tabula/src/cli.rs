@@ -30,6 +30,15 @@ impl Args {
         Ok(Some(self.0.remove(i)))
     }
 
+    /// Every value given after `--name`, in order (all are taken out).
+    pub fn values(&mut self, name: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        while let Some(v) = self.value(name)? {
+            out.push(v);
+        }
+        Ok(out)
+    }
+
     /// `value`, as a whole number, or `default`.
     pub fn number(&mut self, name: &str, default: u64) -> Result<u64, String> {
         match self.value(name)? {
@@ -72,5 +81,10 @@ mod tests {
         assert!(args(&["--out"]).value("--out").is_err());
         assert!(args(&["--subdiv", "many"]).number("--subdiv", 0).is_err());
         assert!(args(&[]).done().is_ok());
+        let mut r = args(&["--ref", "a", "--out", "o", "--ref", "b"]);
+        assert_eq!(r.values("--ref").unwrap(), ["a", "b"]);
+        assert_eq!(r.values("--ref").unwrap(), Vec::<String>::new());
+        assert_eq!(r.value("--out"), Ok(Some("o".to_owned())));
+        assert!(args(&["--ref", "a", "--ref"]).values("--ref").is_err());
     }
 }
