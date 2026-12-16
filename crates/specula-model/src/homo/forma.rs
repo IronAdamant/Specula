@@ -3334,8 +3334,8 @@ fn build_half_body(
     // is the chest wall (a superellipse of the body's own waist exponent, as deep in front as
     // behind) with its relief (`chest_relief`: the breasts, the chest muscles, the spine's furrow).
     // Each column's control point is set so that its own point of the subdivided ring (between
-    // rows 6 and 8 and, at the armhole, the arm's root) lies on that section, so the finished
-    // section is the wall and not a rounder one inside it. Then, with the wall's shape fixed: its
+    // rows 6 and 8 and, at the armhole, the arm's root) lies on the wall, so the finished section
+    // is the wall and not a rounder one inside it; the relief is added over that, unsolved. Then, with the wall's shape fixed: its
     // breadth by halving until the convex tape of the finished ring (`chest_ring_metrics`, the
     // audit's tape: breasts in it, arms not) reads the MEASURED girth, and its half depth until the
     // ring is as deep as the MEASURED depth. Never under the caliper's breadth: there the breadth
@@ -3348,11 +3348,15 @@ fn build_half_body(
         let (_, r8_rzf, _, _, _) = row_spec(8);
         tpos[8][0][2] = tpos[8][0][2].min(row_z_off[8] + 0.78 * r8_rzf);
     }
+    // Only the wall is pre-compensated; the relief is added to the control points after, so the
+    // subdivision softens it as it softens any cage offset (pre-compensated with the relief in it,
+    // the subdivided apex was held on its target and the breasts came out as cones). The halving
+    // below reads the finished ring, so the girth and the depth are still the measured ones.
     let place_chest = |tpos: &mut [[D3; COLS]; TORSO_ROWS], rx: f64, rz: f64, n: f64| -> (f64, f64, f64) {
+        let out: [f64; COLS] = std::array::from_fn(|c| relief[c] * rz * if AZ[c] <= 90.0 { 1.0 } else { -1.0 });
         let target: [[f64; 2]; COLS] = std::array::from_fn(|c| {
             let (x, z) = superellipse_pt(rx, rz, n, AZ[c]);
-            let out = relief[c] * rz * if AZ[c] <= 90.0 { 1.0 } else { -1.0 };
-            [if c == 0 || c == COLS - 1 { 0.0 } else { x }, row_z_off[7] + z + out]
+            [if c == 0 || c == COLS - 1 { 0.0 } else { x }, row_z_off[7] + z]
         });
         for c in 0..COLS {
             tpos[7][c][0] = target[c][0];
@@ -3370,6 +3374,9 @@ fn build_half_body(
                     tpos[7][c][2] += target[c][1] - got[1];
                 }
             }
+        }
+        for (p, o) in tpos[7].iter_mut().zip(out) {
+            p[2] += o;
         }
         chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv)
     };
