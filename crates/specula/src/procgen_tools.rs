@@ -221,7 +221,7 @@ fn build_recipe_file(ctx: &Context, spec: &Json, field: &str) -> Result<Model, T
 }
 
 /// A small PNG as MCP image content (at most `max_w` wide, nearest sampling).
-fn image(w: u32, h: u32, rgba: &[u8], max_w: u32) -> Content {
+pub(crate) fn image(w: u32, h: u32, rgba: &[u8], max_w: u32) -> Content {
     let k = w.div_ceil(max_w).max(1);
     let (ow, oh) = (w / k, h / k);
     let mut out = Vec::with_capacity((ow * oh * 4) as usize);

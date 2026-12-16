@@ -17,6 +17,7 @@ use specula_model::homo::caput::HeadLandmarks;
 use specula_model::homo::facies::Face;
 use specula_model::homo::forma::{self, BodyStyleOverrides};
 use specula_model::homo::Homo;
+use specula_model::nervus::anomalies::{self, Anomaly};
 use specula_model::nervus::planum_data::{self, BodyPlanData};
 use specula_model::nervus::vinculum::Kind;
 use specula_model::{BuildParams, MeshData, Rig, Style};
@@ -114,6 +115,16 @@ pub struct ModernData {
     pub bones: Vec<RigBoneSeg>,
     pub calipers: Vec<Caliper>,
     pub rig_names: Vec<String>,
+    /// The parsed recipe (`Json::Null` when not read), the inspected part's index in its
+    /// `parts`, and the resolved `$param` values: what `driven_by` knob paths are read from.
+    pub recipe: Json,
+    pub part_index: usize,
+    pub params: BTreeMap<String, f64>,
+    /// Numeric anomalies, worst first (at most `nervus::anomalies::MAX_ANOMALIES`).
+    pub anomalies: Vec<Anomaly>,
+    /// `nervus::inspect` metrics (orbital clearance across poses, face thirds/fifths, bust,
+    /// hand opposition, bad weights; creature jaw-open stretch), rounded; `Null` when not read.
+    pub metrics: Json,
 }
 
 const CALIPER_COLOR: [f32; 4] = [1.0, 0.78, 0.22, 0.95];
@@ -124,18 +135,22 @@ const MAX_CALIPERS: usize = 24;
 // Detection & Building (Caller Thread)
 
 struct FoundPart {
+    index: usize,
     name: String,
     material: Option<String>,
     kind: ModernKind,
     shape: Json,
 }
 
-/// Scans recipe JSON text for parts whose `shape.op` is `homo_body`, `homo_head`, or `body_plan`.
-pub(crate) fn detect_modern_parts(text: &str) -> Vec<(String, Option<String>, ModernKind, Json)> {
+type Detected = (usize, String, Option<String>, ModernKind, Json);
+
+/// Scans recipe JSON text for parts whose `shape.op` is `homo_body`, `homo_head`, or `body_plan`
+/// (with each part's index in `parts`).
+pub(crate) fn detect_modern_parts(text: &str) -> Vec<Detected> {
     let Ok(root) = Json::parse(text) else { return Vec::new() };
     let Some(parts) = root.get("parts").and_then(Json::as_array) else { return Vec::new() };
     let mut out = Vec::new();
-    for p in parts {
+    for (index, p) in parts.iter().enumerate() {
         let Some(name) = p.get("name").and_then(Json::as_str) else { continue };
         let Some(shape) = p.get("shape") else { continue };
         let material = p.get("material").and_then(Json::as_str).map(str::to_owned);
@@ -145,25 +160,35 @@ pub(crate) fn detect_modern_parts(text: &str) -> Vec<(String, Option<String>, Mo
             Some("body_plan") => ModernKind::BodyPlan,
             _ => continue,
         };
-        out.push((name.to_owned(), material, kind, shape.clone()));
+        out.push((index, name.to_owned(), material, kind, shape.clone()));
     }
     out
 }
 
-fn select_part(found: Vec<(String, Option<String>, ModernKind, Json)>, wanted: Option<&str>) -> Result<Option<FoundPart>, Refusal> {
+/// The sibling `pilus` parts of a recipe: `(index, name, material)`. Kept visible to
+/// `sight_nodes` for `hair_scalp_gap` and the `pilus` knob handles (REALISM §4.1).
+pub(crate) fn detect_pilus_parts(root: &Json) -> Vec<(usize, String, Option<String>)> {
+    let Some(parts) = root.get("parts").and_then(Json::as_array) else { return Vec::new() };
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.get("shape").and_then(|s| s.get("op")).and_then(Json::as_str) == Some("pilus"))
+        .filter_map(|(i, p)| Some((i, p.get("name")?.as_str()?.to_owned(), p.get("material").and_then(Json::as_str).map(str::to_owned))))
+        .collect()
+}
+
+fn select_part(found: Vec<Detected>, wanted: Option<&str>) -> Result<Option<FoundPart>, Refusal> {
     if found.is_empty() {
         return Ok(None);
     }
-    let part_names = Json::arr(found.iter().map(|(n, _, _, _)| Json::from(n.as_str())));
+    let part_names = Json::arr(found.iter().map(|(_, n, _, _, _)| Json::from(n.as_str())));
+    let take = |(index, name, material, kind, shape): Detected| FoundPart { index, name, material, kind, shape };
     match wanted {
-        Some(w) => match found.into_iter().find(|(n, _, _, _)| n == w) {
-            Some((name, material, kind, shape)) => Ok(Some(FoundPart { name, material, kind, shape })),
+        Some(w) => match found.into_iter().find(|(_, n, _, _, _)| n == w) {
+            Some(d) => Ok(Some(take(d))),
             None => Err(("part_not_found", format!("no anatomy part named '{}'", crate::bounds::echo(w)), vec![("parts", part_names)])),
         },
-        None if found.len() == 1 => {
-            let (name, material, kind, shape) = found.into_iter().next().expect("one");
-            Ok(Some(FoundPart { name, material, kind, shape }))
-        }
+        None if found.len() == 1 => Ok(found.into_iter().next().map(take)),
         None => Err(("several_people", format!("{} parts are inspectable bodies/heads/plans: name one with 'part'", found.len()), vec![("parts", part_names)])),
     }
 }
@@ -243,8 +268,9 @@ fn shape_f64(shape: &Json, key: &str, params: &BTreeMap<String, f64>) -> Option<
     if let Some(n) = v.as_f64() {
         return Some(n);
     }
-    if let Some(s) = v.as_str().and_then(|s| s.strip_prefix('$')) {
-        return params.get(s).copied();
+    if let Some(s) = v.as_str() {
+        let pname = s.strip_prefix('$').unwrap_or(s);
+        return params.get(pname).copied();
     }
     None
 }
@@ -296,34 +322,28 @@ fn parse_homo_from_shape(shape: &Json, params: &BTreeMap<String, f64>, style: &S
         .ok_or_else(|| ("nodes_refused", "failed to resolve corpus body for homo shape".into(), vec![]))
 }
 
-fn parse_body_style(shape: &Json, params: &BTreeMap<String, f64>) -> BodyStyleOverrides {
-    let mut ov = if shape.get("style").and_then(Json::as_str) == Some("anime") {
-        BodyStyleOverrides::anime()
-    } else {
-        BodyStyleOverrides::default()
+/// The shape's style and **every** override (14 macros + 36 dotted facial keys), read by the one
+/// shared reader in `specula_model::nervus::inspect` (the old local parser dropped `eye_scale`,
+/// `jaw_narrow`, `nose_scale`, `ear_scale` and `brow_ridge`).
+fn parse_body_style(shape: &Json, params: &BTreeMap<String, f64>, man: &Homo) -> Result<BodyStyleOverrides, Refusal> {
+    let num = |v: &Json| {
+        v.as_f64().or_else(|| {
+            v.as_str()
+                .and_then(|s| params.get(s.strip_prefix('$').unwrap_or(s)).copied())
+        })
     };
-    if let Some(expr) = shape.get("expressions").and_then(Json::as_bool) {
-        ov.expressions = expr;
-    }
-    if let Some(full) = shape.get("expressions_full").and_then(Json::as_bool) {
-        ov.expressions_full = full;
-        if full {
-            ov.expressions = true;
-        }
-    }
-    let Some(o) = shape.get("overrides").filter(|v| v.as_object().is_some()) else {
-        return ov;
-    };
-    if let Some(v) = shape_f64(o, "head_scale", params) { ov.head_scale = v; }
-    if let Some(v) = shape_f64(o, "trunk_scale", params) { ov.trunk_scale = v; }
-    if let Some(v) = shape_f64(o, "leg_scale", params) { ov.leg_scale = v; }
-    if let Some(v) = shape_f64(o, "arm_scale", params) { ov.arm_scale = v; }
-    if let Some(v) = shape_f64(o, "limb_slender", params) { ov.limb_slender = v; }
-    if let Some(v) = shape_f64(o, "torso_chest", params) { ov.torso_width[0] = v; }
-    if let Some(v) = shape_f64(o, "torso_waist", params) { ov.torso_width[1] = v; }
-    if let Some(v) = shape_f64(o, "torso_hips", params).or_else(|| shape_f64(o, "torso_hip", params)) { ov.torso_width[2] = v; }
-    if let Some(v) = shape_f64(o, "iris_ratio", params) { ov.head_style.iris_ratio = Some(v); }
-    ov
+    specula_model::nervus::inspect::body_style_from_json(shape, man, &num).map_err(|e| ("nodes_refused", format!("overrides: {e}"), vec![]))
+}
+
+/// A `homo_head`'s face overrides: its style's (`anime`) and any `overrides` it carries, read as
+/// a body's are (the head keeps only the face's part of them).
+fn parse_head_style(shape: &Json, params: &BTreeMap<String, f64>, man: &Homo) -> Result<specula_model::homo::caput::StyleOverrides, Refusal> {
+    Ok(parse_body_style(shape, params, man)?.head_style)
+}
+
+/// The shape's `subdiv` (as the recipe parser reads it: default `dflt`, `0..=2`).
+fn shape_subdiv(shape: &Json, params: &BTreeMap<String, f64>, dflt: u32) -> u32 {
+    shape_f64(shape, "subdiv", params).map_or(dflt, |s| s.clamp(0.0, 2.0) as u32)
 }
 
 fn bone_index(rig: Option<&Rig>, name: &str) -> Option<usize> {
@@ -445,8 +465,8 @@ fn add_face_calipers(
         add_caliper(calipers, "nose_length", se, sn, head_b, head_b, face.map(|f| f.nose_length * 1000.0));
     }
     if let (Some(al), Some(ar)) = (
-        find_landmark(pts, &["head.nose.wing_l", "alar_l", "wing_l"]),
-        find_landmark(pts, &["head.nose.wing_r", "alar_r", "wing_r"]),
+        find_landmark(pts, &["head.nose.ala_l", "head.nose.wing_l", "alar_l", "wing_l"]),
+        find_landmark(pts, &["head.nose.ala_r", "head.nose.wing_r", "alar_r", "wing_r"]),
     ) {
         add_caliper(calipers, "nose_breadth", al, ar, head_b, head_b, face.map(|f| f.nose_breadth * 1000.0));
     }
@@ -522,8 +542,9 @@ fn build_homo_body_data(
     model_rig: Option<&Rig>,
 ) -> Result<(ModernData, Option<Rig>), Refusal> {
     let man = parse_homo_from_shape(&part.shape, params, style)?;
-    let body_style = parse_body_style(&part.shape, params);
-    let built_body = forma::build_styled(&man, 0, &body_style)
+    let body_style = parse_body_style(&part.shape, params, &man)?;
+    let subdiv = shape_subdiv(&part.shape, params, 1);
+    let built_body = forma::build_styled(&man, subdiv, &body_style)
         .map_err(|e| ("nodes_refused", format!("homo_body inspection failed: {e}"), vec![]))?;
     let face = Face::of(&man).ok();
     let rig = model_rig.cloned().unwrap_or_else(|| built_body.rig.clone());
@@ -704,6 +725,9 @@ fn build_homo_body_data(
         }
     }
 
+    let report = specula_model::nervus::inspect::inspect_homo_body(&man, &built_body, None);
+    let anomalies = anomalies::detect_homo_body(&built_body, &report);
+    let metrics = report_metrics(&report);
     let data = ModernData {
         kind: ModernKind::HomoBody,
         part: part.name.clone(),
@@ -714,6 +738,11 @@ fn build_homo_body_data(
         bones,
         calipers,
         rig_names,
+        recipe: Json::Null,
+        part_index: part.index,
+        params: params.clone(),
+        anomalies,
+        metrics,
     };
     Ok((data, Some(rig)))
 }
@@ -726,9 +755,12 @@ fn build_homo_head_data(
     model_rig: Option<&Rig>,
 ) -> Result<(ModernData, Option<Rig>), Refusal> {
     let man = parse_homo_from_shape(&part.shape, params, style)?;
-    let face = Face::of(&man).map_err(|e| ("nodes_refused", format!("homo_head face refused: {e}"), vec![]))?;
+    let head_style = parse_head_style(&part.shape, params, &man)?;
+    let face0 = Face::of(&man).map_err(|e| ("nodes_refused", format!("homo_head face refused: {e}"), vec![]))?;
+    let face = head_style.face.apply(&face0).map_err(|e| ("nodes_refused", format!("homo_head face refused: {e}"), vec![]))?;
     let lm = HeadLandmarks::of(&man, &face)
         .map_err(|e| ("nodes_refused", format!("homo_head landmarks failed: {e}"), vec![]))?;
+    let built_head = specula_model::homo::caput::build_styled(&lm, shape_subdiv(&part.shape, params, 1), &head_style);
 
     // Align landmark Y frame to the built mesh (standalone homo_head recipes may centre around y=0 or stature).
     let (_, mesh_hi) = mesh_aabb(mesh);
@@ -777,6 +809,17 @@ fn build_homo_head_data(
     let mut calipers = Vec::new();
     add_face_calipers(&mut calipers, &shifted_pts, &man, Some(&face), Some(&rig));
 
+    let report = specula_model::nervus::inspect::inspect_homo_head(&man, &built_head, None);
+    let mut anomalies = anomalies::detect_homo_head(&built_head, &report);
+    for a in &mut anomalies {
+        // The same frame shift as the landmarks (the built head's frame to the mesh's).
+        a.at = shift(a.at);
+        a.bounds[0] = shift(a.bounds[0]);
+        a.bounds[1] = shift(a.bounds[1]);
+        a.camera.eye = shift(a.camera.eye);
+        a.camera.target = shift(a.camera.target);
+    }
+    let metrics = report_metrics(&report);
     let data = ModernData {
         kind: ModernKind::HomoHead,
         part: part.name.clone(),
@@ -787,11 +830,16 @@ fn build_homo_head_data(
         bones,
         calipers,
         rig_names,
+        recipe: Json::Null,
+        part_index: part.index,
+        params: params.clone(),
+        anomalies,
+        metrics,
     };
     Ok((data, Some(rig)))
 }
 
-fn load_body_plan_data(shape: &Json) -> Result<BodyPlanData, Refusal> {
+fn load_body_plan_data(shape: &Json, params: &BTreeMap<String, f64>) -> Result<BodyPlanData, Refusal> {
     let plan_val = shape
         .get("plan")
         .or_else(|| shape.get("file"))
@@ -810,21 +858,27 @@ fn load_body_plan_data(shape: &Json) -> Result<BodyPlanData, Refusal> {
     };
     if let Some(sc) = shape.get("scales").and_then(Json::as_object) {
         for (k, v) in sc {
-            if let Some(x) = v.as_f64().filter(|x| x.is_finite()) {
+            if let Some(x) = shape_f64(&Json::obj([("v", v.clone())]), "v", params).filter(|x| x.is_finite()) {
                 data.scales.insert(k.clone(), x);
             }
         }
+    }
+    // `scale` multiplies `overall`, as the recipe parser applies it.
+    if let Some(s) = shape_f64(shape, "scale", params).filter(|x| x.is_finite() && *x > 0.0) {
+        *data.scales.entry("overall".to_owned()).or_insert(1.0) *= s;
     }
     Ok(data)
 }
 
 fn build_body_plan_data(
     part: &FoundPart,
+    params: &BTreeMap<String, f64>,
     mesh: &MeshData,
     model_rig: Option<&Rig>,
 ) -> Result<(ModernData, Option<Rig>), Refusal> {
-    let plan_data = load_body_plan_data(&part.shape)?;
-    let built = planum_data::build_body(&plan_data, Some(0))
+    let plan_data = load_body_plan_data(&part.shape, params)?;
+    let subdiv = shape_f64(&part.shape, "subdiv", params).map(|s| s.clamp(0.0, 2.0) as u32);
+    let built = planum_data::build_body(&plan_data, subdiv)
         .map_err(|e| ("nodes_refused", format!("body_plan build failed: {e}"), vec![]))?;
     let insp = planum_data::plan_inspect_data(&plan_data, &built, None);
     let rig = match model_rig {
@@ -915,6 +969,8 @@ fn build_body_plan_data(
     }
     add_caliper(&mut calipers, "ground_contact_y", [0.0, 0.0, 0.0], [0.0, lo[1], 0.0], root_b, root_b, Some(0.0));
 
+    let anomalies = anomalies::detect_body_plan(&plan_data, &built, &insp);
+    let metrics = plan_metrics(&insp);
     let data = ModernData {
         kind: ModernKind::BodyPlan,
         part: part.name.clone(),
@@ -925,6 +981,11 @@ fn build_body_plan_data(
         bones,
         calipers,
         rig_names,
+        recipe: Json::Null,
+        part_index: part.index,
+        params: params.clone(),
+        anomalies,
+        metrics,
     };
     Ok((data, Some(rig)))
 }
@@ -1003,11 +1064,18 @@ fn apply_pose_to_data(
 
 /// Inspects a modern recipe (`homo_body`, `homo_head`, or `body_plan`), returning `Ok(None)` if
 /// the recipe contains none of those ops (so legacy `{"op": "homo"}` handles it bit-identically).
+/// Sibling `pilus` parts stay visible: their meshes are measured against the host's skin
+/// (`hair_scalp_gap`) and get their own calipers (`pilus.<part>.drop`, `pilus.<part>.breadth`).
 pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<ModernData>, Refusal> {
     let found = detect_modern_parts(text);
     let Some(part) = select_part(found, ask.part.as_deref())? else {
         return Ok(None);
     };
+    if let Some(ref reg) = ask.region {
+        if !super::zoom::is_valid_region_for(part.kind, reg) {
+            return Err(("invalid_argument", format!("region '{}' is not valid for {}", crate::bounds::echo(reg), part.kind.name()), vec![]));
+        }
+    }
     let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     let bp = BuildParams { style, values: &refs, seed: ask.seed, library: None, specimens: None };
     let model = specula_model::build(text, &bp)
@@ -1020,8 +1088,10 @@ pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<Mod
     let (mut data, rig_opt) = match part.kind {
         ModernKind::HomoBody => build_homo_body_data(&part, &param_map, style, mesh, model.rig.as_ref())?,
         ModernKind::HomoHead => build_homo_head_data(&part, &param_map, style, mesh, model.rig.as_ref())?,
-        ModernKind::BodyPlan => build_body_plan_data(&part, mesh, model.rig.as_ref())?,
+        ModernKind::BodyPlan => build_body_plan_data(&part, &param_map, mesh, model.rig.as_ref())?,
     };
+    data.recipe = Json::parse(text).unwrap_or(Json::Null);
+    add_pilus(&mut data, raw_mesh, mesh, part.material.as_deref(), rig_opt.as_ref());
 
     if let Some(pose_map) = &ask.pose {
         let rig = rig_opt.as_ref().ok_or_else(|| ("not_rigged", "recipe has no rig to pose".into(), vec![]))?;
@@ -1031,11 +1101,122 @@ pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<Mod
     Ok(Some(data))
 }
 
+/// Exactly the triangles of `mesh` whose part's material is `material` (compacted).
+fn material_mesh(mesh: &MeshData, material: &str) -> MeshData {
+    let mut out = MeshData::default();
+    let mut remap = vec![u32::MAX; mesh.positions.len()];
+    let has_uv = mesh.uvs.len() == mesh.positions.len();
+    for p in mesh.parts.iter().filter(|p| p.material.split('+').next() == Some(material)) {
+        let start = (p.first_index as usize).min(mesh.indices.len());
+        let end = start.saturating_add(p.index_count as usize).min(mesh.indices.len());
+        for &oi in &mesh.indices[start..end] {
+            let oi = oi as usize;
+            if oi >= mesh.positions.len() {
+                continue;
+            }
+            if remap[oi] == u32::MAX {
+                remap[oi] = out.positions.len() as u32;
+                out.positions.push(mesh.positions[oi]);
+                if has_uv {
+                    out.uvs.push(mesh.uvs[oi]);
+                }
+            }
+            out.indices.push(remap[oi]);
+        }
+    }
+    out
+}
+
+/// The sibling `pilus` parts: `hair_scalp_gap` against the host's skin, and two calipers each.
+fn add_pilus(data: &mut ModernData, raw: &MeshData, host: &MeshData, host_material: Option<&str>, rig: Option<&Rig>) {
+    let region = if data.kind == ModernKind::BodyPlan { "mane" } else { "hair" };
+    let head_b = rig.and_then(|r| bone_index(Some(r), "head"));
+    let mut found = Vec::new();
+    for (_, name, material) in detect_pilus_parts(&data.recipe) {
+        let Some(mat) = material.filter(|m| Some(m.as_str()) != host_material) else { continue };
+        let hair = material_mesh(raw, &mat);
+        if hair.positions.is_empty() {
+            continue;
+        }
+        found.extend(anomalies::hair_scalp_gap(&hair, host, region));
+        let (lo, hi) = mesh_aabb(&hair);
+        let (cx, cz) = (0.5 * (lo[0] + hi[0]), 0.5 * (lo[2] + hi[2]));
+        let mid_y = 0.5 * (lo[1] + hi[1]);
+        add_caliper(&mut data.calipers, format!("pilus.{name}.drop"), [cx, hi[1], cz], [cx, lo[1], cz], head_b, head_b, None);
+        add_caliper(&mut data.calipers, format!("pilus.{name}.breadth"), [lo[0], mid_y, cz], [hi[0], mid_y, cz], head_b, head_b, None);
+    }
+    if !found.is_empty() {
+        found.extend(std::mem::take(&mut data.anomalies));
+        data.anomalies = anomalies::finish(found);
+    }
+}
+
+fn r2(x: f64) -> Json {
+    Json::from((x * 100.0).round() / 100.0)
+}
+
+fn r2_map(m: &BTreeMap<String, f64>) -> Json {
+    Json::obj(m.iter().map(|(k, &v)| (k.as_str(), r2(v))))
+}
+
+/// The `nervus::inspect` report's numbers `sight_nodes` carries (`metrics`): orbital clearance
+/// across the poses, face thirds and eye fifths, landmark error, the body's ratios and hands,
+/// bust metrics, and the skeleton's weights and symmetry.
+fn report_metrics(r: &specula_model::nervus::inspect::InspectReport) -> Json {
+    let mut out = Json::obj([
+        ("pass", Json::from(r.pass)),
+        ("bad_weight_verts", Json::from(r.skeleton.bad_weight_verts)),
+        ("max_sym_err_mm", r2(r.skeleton.max_sym_err_mm)),
+        ("morph_lockstep_ok", Json::from(r.skeleton.morph_lockstep_ok)),
+    ]);
+    if let Some(f) = &r.face {
+        out.set("orbital_clearance_mm", r2_map(&f.orbital_clearance_mm));
+        out.set("min_orbital_clearance_mm", r2(f.min_orbital_clearance_mm));
+        out.set("face_thirds_mm", Json::arr(f.face_thirds.map(r2)));
+        out.set("eye_fifths_mm", Json::arr(f.eye_fifths.map(r2)));
+        out.set("landmark_mean_err_mm", r2(f.mean_surface_err_mm));
+        out.set("landmark_max_err_mm", r2(f.max_surface_err_mm));
+        out.set("worst_landmark", Json::from(f.worst_landmark.as_str()));
+        out.set("face_pass", Json::from(f.pass));
+    }
+    if let Some(b) = &r.body {
+        out.set("heads_in_stature", r2(b.heads_in_stature));
+        out.set("waist_to_hip_ratio", r2(b.waist_to_hip_ratio));
+        out.set("shoulder_to_hip_ratio", r2(b.shoulder_to_hip_ratio));
+        out.set("thumb_volar_tilt_deg", r2(b.thumb_volar_tilt_deg));
+        out.set("thumb_pronation_deg", r2(b.thumb_pronation_deg));
+        out.set("foot_min_y_mm", r2(b.foot_min_y_mm));
+        out.set("female_bust_metrics_mm", b.female_bust_metrics_mm.as_ref().map_or(Json::Null, r2_map));
+        out.set("body_marks_failed", Json::from(b.calipers.iter().filter(|c| !c.pass).count()));
+        out.set("body_pass", Json::from(b.pass));
+    }
+    out
+}
+
+/// A creature's `plan_inspect_data` numbers `sight_nodes` carries (`metrics`).
+fn plan_metrics(insp: &planum_data::PlanInspectData) -> Json {
+    let c = &insp.calipers;
+    let opt = |v: Option<f64>| v.map_or(Json::Null, r2);
+    Json::obj([
+        ("withers_height_mm", r2(c.withers_height_m * 1000.0)),
+        ("rump_height_mm", r2(c.rump_height_m * 1000.0)),
+        ("trunk_length_mm", r2(c.trunk_length_m * 1000.0)),
+        ("waist_tuck_ratio", r2(c.waist_tuck_ratio)),
+        ("haunch_vs_fore_ratio", r2(c.haunch_vs_fore_ratio)),
+        ("ground_min_y_mm", r2(c.ground_min_y_m * 1000.0)),
+        ("jaw_open_deg", opt(c.jaw_open_deg)),
+        ("jaw_max_edge_stretch", opt(c.jaw_max_edge_stretch)),
+        ("bones_outside", Json::from(insp.containment.outside_bones.len())),
+    ])
+}
+
 // ---------------------------------------------------------------------------------------------
 // Selection, Drawing & Engine-Thread Painting (One Source!)
 
-fn passes_modern(ask: &Ask, n: &ModernNode) -> bool {
-    ask.kinds.as_ref().is_none_or(|k| k.contains(&n.kind))
+fn passes_modern(data: &ModernData, ask: &Ask, n: &ModernNode) -> bool {
+    let (eff_z, eff_r) = super::zoom::effective_scope(data, ask.zoom, ask.region.as_deref(), ask.focus_anomaly);
+    super::zoom::node_in_scope(n, data.kind, eff_z, eff_r)
+        && ask.kinds.as_ref().is_none_or(|k| k.contains(&n.kind))
         && ask.bone.as_ref().is_none_or(|b| *b == n.bone)
         && ask.prefix.as_ref().is_none_or(|p| n.name.starts_with(p.as_str()))
 }
@@ -1048,7 +1229,7 @@ struct ChosenModern {
 }
 
 fn choose_modern(data: &ModernData, ask: &Ask) -> ChosenModern {
-    let passing: Vec<usize> = data.nodes.iter().filter(|n| passes_modern(ask, n)).map(|n| n.i).collect();
+    let passing: Vec<usize> = data.nodes.iter().filter(|n| passes_modern(data, ask, n)).map(|n| n.i).collect();
     let shown: Vec<usize> = passing.iter().copied().take(ask.max_nodes.min(MAX_NODES)).collect();
     let mut in_shown = vec![false; data.nodes.len()];
     for &i in &shown {
@@ -1204,17 +1385,24 @@ pub fn paint_on(
                     }
                 }
 
-                // 1. Optional directed rig skeleton sticks + dark-rimmed joint pivot rings.
+                let (eff_z, eff_r) = super::zoom::effective_scope(data, o.ask.zoom, o.ask.region.as_deref(), o.ask.focus_anomaly);
+
+                // 1. Optional directed rig skeleton sticks + dark-rimmed joint pivot rings (scoped by zoom/region).
                 let mut skel_bones_drawn = 0usize;
                 if o.ask.show_skeleton {
                     let to_world = |pt: [f64; 3]| model.transform_point(Vec3::new(pt[0] as f32, pt[1] as f32, pt[2] as f32));
                     for b in &bones {
+                        if !super::zoom::bone_in_scope(b, data.kind, eff_z, eff_r) {
+                            continue;
+                        }
                         let hw = to_world(b.head);
                         let tw = to_world(b.tail);
                         let col = skel_color(&b.name);
                         if let Some(pi) = b.parent.and_then(|k| bones.get(k)) {
-                            let pw = to_world(pi.head);
-                            p.line(pw, hw, [1.0, 1.0, 1.0, 0.45], 1.2);
+                            if super::zoom::bone_in_scope(pi, data.kind, eff_z, eff_r) {
+                                let pw = to_world(pi.head);
+                                p.line(pw, hw, [1.0, 1.0, 1.0, 0.45], 1.2);
+                            }
                         }
                         if (tw - hw).length() > 1e-4 {
                             p.line(hw, tw, col, 2.5);
@@ -1226,10 +1414,7 @@ pub fn paint_on(
                     }
                 }
 
-                // 2. Optional anatomical measurement calipers (line + perpendicular ticks + mm label).
-                // Skip off-screen calipers (so face close-ups show B1 facial calipers rather than
-                // clamped full-body bars) and skip foreshortened calipers whose 3D axis points
-                // nearly along the camera ray (e.g. transverse breadths in pure side profile).
+                // 2. Optional anatomical measurement calipers (line + perpendicular ticks + mm label, scoped by zoom/region).
                 let mut calipers_drawn = 0usize;
                 if o.ask.show_calipers {
                     let (wf, hf) = (width as f32, height as f32);
@@ -1237,6 +1422,9 @@ pub fn paint_on(
                     let to_world = |pt: [f64; 3]| model.transform_point(Vec3::new(pt[0] as f32, pt[1] as f32, pt[2] as f32));
                     let cam_dir = (camera.target - camera.eye).normalize();
                     for c in &calipers {
+                        if !super::zoom::caliper_in_scope(c, data.kind, eff_z, eff_r) {
+                            continue;
+                        }
                         let wa = to_world(c.a);
                         let wb = to_world(c.b);
                         let axis = wb - wa;
@@ -1270,6 +1458,28 @@ pub fn paint_on(
                             p.label(&tag, [pill_x, pill_y], CALIPER_COLOR, 200u64.saturating_sub(calipers_drawn as u64));
                         }
                         calipers_drawn += 1;
+                    }
+                }
+
+                // 2b. Micro anomaly crosshair when `focus_anomaly` or `zoom: "micro"` is active.
+                if eff_z == Some(super::zoom::ZoomLevel::Micro) {
+                    let anom_col = [1.0, 0.22, 0.18, 0.96];
+                    let focused: Vec<&Anomaly> = match o.ask.focus_anomaly {
+                        Some(idx) => data.anomalies.get(idx).into_iter().collect(),
+                        None => data
+                            .anomalies
+                            .iter()
+                            .filter(|a| eff_r.is_none_or(|r| a.region == r))
+                            .take(3)
+                            .collect(),
+                    };
+                    for a in focused {
+                        if let Some([cx, cy]) = project(&view, a.at).0 {
+                            p.line2d([cx - 12.0, cy], [cx + 12.0, cy], anom_col, 2.0);
+                            p.line2d([cx, cy - 12.0], [cx, cy + 12.0], anom_col, 2.0);
+                            let tag = format!("{} {:.1}{}", a.code, a.value, a.unit);
+                            p.label(&tag, [cx + 14.0, (cy - 10.0).max(12.0)], anom_col, 250);
+                        }
                     }
                 }
 
@@ -1326,7 +1536,12 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
+fn nums5(v: &[f64]) -> Json {
+    Json::arr(v.iter().map(|&x| Json::from((x * 100000.0).round() / 100000.0)))
+}
+
 fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBoneSeg], calipers: &[Caliper], ask: &Ask) -> Json {
+    let (eff_z, eff_r) = super::zoom::effective_scope(data, ask.zoom, ask.region.as_deref(), ask.focus_anomaly);
     let c = choose_modern(data, ask);
     let mut node_list = Vec::with_capacity(c.shown.len());
     for &i in &c.shown {
@@ -1337,7 +1552,7 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
             ("name", Json::from(n.name.as_str())),
             ("kind", Json::from(kind_word(n.kind))),
             ("bone", Json::from(n.bone.as_str())),
-            ("point", nums(&pos)),
+            ("point", nums5(&pos)),
         ]);
         if let Some(dmm) = n.surface_dist_mm {
             obj.set("mesh_surface_dist_mm", Json::from(round2(dmm)));
@@ -1366,13 +1581,17 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
         ]));
     }
 
-    let caliper_list: Vec<Json> = calipers
+    let scoped_calipers: Vec<&Caliper> = calipers
+        .iter()
+        .filter(|cal| super::zoom::caliper_in_scope(cal, data.kind, eff_z, eff_r))
+        .collect();
+    let caliper_list: Vec<Json> = scoped_calipers
         .iter()
         .map(|cal| {
             let mut cj = Json::obj([
                 ("name", Json::from(cal.name.as_str())),
-                ("a", nums(&cal.a)),
-                ("b", nums(&cal.b)),
+                ("a", nums5(&cal.a)),
+                ("b", nums5(&cal.b)),
                 ("actual_mm", Json::from(round2(cal.actual_mm))),
             ]);
             if let Some(t) = cal.target_mm {
@@ -1401,6 +1620,11 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
     let mean_lm_mm = if lm_dists.is_empty() { 0.0 } else { lm_dists.iter().sum::<f64>() / lm_dists.len() as f64 };
     let max_lm_mm = lm_dists.iter().copied().fold(0.0_f64, f64::max);
 
+    let scoped_bones: Vec<&RigBoneSeg> = bones
+        .iter()
+        .filter(|b| super::zoom::bone_in_scope(b, data.kind, eff_z, eff_r))
+        .collect();
+
     let mut out = Json::obj([
         ("recipe", Json::from(ask.recipe.as_str())),
         ("part", Json::from(data.part.as_str())),
@@ -1415,8 +1639,9 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
                 ("shown", Json::from(c.shown.len())),
                 ("links_total", Json::from(data.links.len())),
                 ("links_shown", Json::from(c.links_shown.len())),
-                ("bones", Json::from(data.bones.len())),
-                ("calipers", Json::from(calipers.len())),
+                ("bones", Json::from(scoped_bones.len())),
+                ("calipers", Json::from(scoped_calipers.len())),
+                ("anomalies", Json::from(data.anomalies.len())),
             ]),
         ),
         (
@@ -1430,11 +1655,21 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
                 ("max_surface_dist_mm", Json::from(round2(max_lm_mm))),
             ]),
         ),
+        ("anomalies", Json::arr(data.anomalies.iter().map(Anomaly::to_json))),
         ("calipers", Json::Arr(caliper_list)),
         ("nodes", Json::Arr(node_list)),
         ("links", Json::Arr(link_list)),
     ]);
 
+    if !data.metrics.is_null() {
+        out.set("metrics", data.metrics.clone());
+    }
+    if let Some(z) = eff_z {
+        out.set("zoom", Json::from(z.as_str()));
+    }
+    if let Some(r) = eff_r {
+        out.set("region", Json::from(r));
+    }
     if let Some(view) = &ask.view {
         let mut vj = view_json(view);
         vj.set("frame", Json::from(if ask.picture.is_some() { "world" } else { "model" }));
@@ -1443,17 +1678,20 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
     if ask.show_skeleton {
         out.set(
             "skeleton",
-            Json::arr(bones.iter().map(|b| {
+            Json::arr(scoped_bones.iter().map(|b| {
                 Json::obj([
                     ("name", Json::from(b.name.as_str())),
                     ("parent", b.parent.and_then(|k| bones.get(k)).map_or(Json::Null, |p| Json::from(p.name.as_str()))),
-                    ("head", nums(&b.head)),
-                    ("tail", nums(&b.tail)),
+                    ("head", nums5(&b.head)),
+                    ("tail", nums5(&b.tail)),
                     ("bone_inside_mesh", Json::from(b.inside_mesh)),
                 ])
             })),
         );
     }
+    let nodes_too = ask.format == crate::response::Format::Detailed
+        || matches!(eff_z, Some(super::zoom::ZoomLevel::Region | super::zoom::ZoomLevel::Micro));
+    super::driven_by::decorate(&mut out, data, nodes_too);
     if let Some((cap, asked_n, asked_l)) = ask.trimmed {
         out.set(
             "cut",
@@ -1498,59 +1736,174 @@ pub fn answer_modern(data: &ModernData, ask: &Ask) -> ToolOutput {
     ToolOutput::text(j.to_string())
 }
 
-/// Picture `sight_nodes` call for `homo_body` / `homo_head` / `body_plan`, with pixel-exact
-/// `one_source` verification (including `live_pose`, `show_skeleton`, and `show_calipers`).
-pub fn picture_modern(
+/// Sends one `sight_nodes` modern frame (explicit camera or zoom/region/anomaly auto-framing).
+fn send_one_modern_frame(
     tools: &crate::tools::Tools,
     session: &specula_protocol::SessionInfo,
     ask: &Ask,
     data: ModernData,
-) -> Result<ToolOutput, Refusal> {
-    let fitted = fit_modern(&data, ask);
-    let (Some(pic), Some(view)) = (&fitted.picture, &fitted.view) else {
-        return Err(("invalid_argument", "'picture' needs a camera: 'eye' and 'target'".into(), vec![]));
+) -> Result<(Json, Vec<specula_protocol::Content>), Refusal> {
+    let pic = ask
+        .picture
+        .as_ref()
+        .ok_or_else(|| ("invalid_argument", "no 'picture' asked".into(), vec![]))?;
+    let mut args = match &ask.view {
+        Some(view) => {
+            let cam = view.camera;
+            let mut a = Json::obj([
+                ("eye", nums(&[cam.eye.x, cam.eye.y, cam.eye.z].map(f64::from))),
+                ("target", nums(&[cam.target.x, cam.target.y, cam.target.z].map(f64::from))),
+                ("width", Json::from(view.width)),
+                ("height", Json::from(view.height)),
+            ]);
+            match cam.projection {
+                Projection::Ortho { height_m } => a.set("ortho", Json::obj([("height_m", Json::from(height_m))])),
+                Projection::Perspective => a.set("fov_y_deg", Json::from(cam.fov_y_deg)),
+            };
+            a
+        }
+        None => {
+            let mut a = Json::obj([
+                ("width", Json::from(ask.auto_width)),
+                ("height", Json::from(ask.auto_height)),
+            ]);
+            if let Some(fov) = ask.auto_fov_y_deg {
+                a.set("fov_y_deg", Json::from(fov));
+            }
+            a
+        }
     };
-    let cam = view.camera;
-    let mut args = Json::obj([
-        ("eye", nums(&[cam.eye.x, cam.eye.y, cam.eye.z].map(f64::from))),
-        ("target", nums(&[cam.target.x, cam.target.y, cam.target.z].map(f64::from))),
-        ("width", Json::from(view.width)),
-        ("height", Json::from(view.height)),
-    ]);
-    // `"world"` renders the normal lit scene with materials/textures; form views pass `form`.
     if pic.form != "world" {
         args.set("form", Json::from(pic.form.as_str()));
     }
-    match cam.projection {
-        Projection::Ortho { height_m } => args.set("ortho", Json::obj([("height_m", Json::from(height_m))])),
-        Projection::Perspective => args.set("fov_y_deg", Json::from(cam.fov_y_deg)),
-    };
     let mut frame = crate::tools::parse_frame(&args).map_err(|m| ("invalid_argument", m, vec![]))?;
     let overlay = Arc::new(NodesOverlay {
         entity: pic.entity.clone(),
-        recipe: fitted.recipe.clone(),
-        params: fitted.params.clone(),
-        seed: fitted.seed,
+        recipe: ask.recipe.clone(),
+        params: ask.params.clone(),
+        seed: ask.seed,
         nodes: None,
         modern: Some(data),
-        ask: fitted.clone(),
+        ask: ask.clone(),
         fault: Fault::None,
     });
     frame.overlays.max_labels = MAX_LABELS + 8;
     frame.overlays.nodes = Some(Arc::clone(&overlay));
     let out = tools.send(session, crate::tools::Command::Frame(frame));
     if out.is_error {
-        return Ok(out);
+        let msg = out
+            .content
+            .iter()
+            .find_map(|c| if let specula_protocol::Content::Text(t) = c { Some(t.clone()) } else { None })
+            .unwrap_or_else(|| "frame capture failed".into());
+        return Err(("picture_failed", msg, vec![]));
     }
     let packet = out
         .content
         .iter()
         .find_map(|c| if let specula_protocol::Content::Text(t) = c { Json::parse(t).ok() } else { None })
         .ok_or_else(|| ("picture_failed", "the frame came back without a packet".into(), vec![]))?;
-    let j = picture_answer_modern(overlay.modern.as_ref().expect("modern data"), &fitted, &packet)?;
-    let mut content = vec![specula_protocol::Content::Text(j.to_string())];
-    content.extend(out.content.into_iter().filter(|c| matches!(c, specula_protocol::Content::Image { .. })));
-    Ok(ToolOutput { content, is_error: false })
+    let j = picture_answer_modern(overlay.modern.as_ref().expect("modern data"), ask, &packet)?;
+    let images: Vec<specula_protocol::Content> = out
+        .content
+        .into_iter()
+        .filter(|c| matches!(c, specula_protocol::Content::Image { .. }))
+        .collect();
+    Ok((j, images))
+}
+
+fn decode_tile_rgba(images: &[specula_protocol::Content]) -> Option<(u32, u32, Vec<u8>)> {
+    for c in images {
+        if let specula_protocol::Content::Image { data_base64, .. } = c {
+            if let Ok(bytes) = specula_core::base64::decode(data_base64) {
+                if let Ok(img) = specula_core::png::decode(&bytes) {
+                    return Some((img.width, img.height, img.rgba));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Picture `sight_nodes` call for `homo_body` / `homo_head` / `body_plan`, with pixel-exact
+/// `one_source` verification, semantic map zoom auto-framing, and `auto_closeups` contact sheet.
+pub fn picture_modern(
+    tools: &crate::tools::Tools,
+    session: &specula_protocol::SessionInfo,
+    ask: &Ask,
+    data: ModernData,
+) -> Result<ToolOutput, Refusal> {
+    let mut fitted = fit_modern(&data, ask);
+    let Some(pic) = fitted.picture.clone() else {
+        return Err(("invalid_argument", "'picture' is required".into(), vec![]));
+    };
+    if pic.auto_closeups > 0 && fitted.zoom.is_none() && fitted.region.is_none() && fitted.focus_anomaly.is_none() {
+        fitted.zoom = Some(super::zoom::ZoomLevel::Macro);
+    }
+
+    let extra_k = (pic.auto_closeups as usize).min(data.anomalies.len());
+    if extra_k == 0 {
+        let (j, images) = send_one_modern_frame(tools, session, &fitted, data)?;
+        let mut content = vec![specula_protocol::Content::Text(j.to_string())];
+        content.extend(images);
+        return Ok(ToolOutput { content, is_error: false });
+    }
+
+    // Multi-tile contact sheet: primary frame + up to K triggered anomaly micro close-ups.
+    let (mut primary_json, primary_imgs) = send_one_modern_frame(tools, session, &fitted, data.clone())?;
+    let mut raw_tiles: Vec<(u32, u32, Vec<u8>)> = Vec::with_capacity(1 + extra_k);
+    let mut tile_meta: Vec<Json> = Vec::with_capacity(1 + extra_k);
+    if let Some(rgba) = decode_tile_rgba(&primary_imgs) {
+        raw_tiles.push(rgba);
+    }
+    tile_meta.push(Json::obj([
+        ("tile", Json::from(0)),
+        ("kind", Json::from("primary")),
+        ("zoom", Json::from(fitted.zoom.map_or("macro", super::zoom::ZoomLevel::as_str))),
+        ("one_source", primary_json.get("one_source").cloned().unwrap_or(Json::Null)),
+    ]));
+
+    for ai in 0..extra_k {
+        let mut sub_ask = fitted.clone();
+        sub_ask.view = None;
+        sub_ask.zoom = Some(super::zoom::ZoomLevel::Micro);
+        sub_ask.region = None;
+        sub_ask.focus_anomaly = Some(ai);
+        if let Some(ref mut sp) = sub_ask.picture {
+            sp.auto_closeups = 0;
+        }
+        let (tj, tims) = send_one_modern_frame(tools, session, &sub_ask, data.clone())?;
+        if let Some(rgba) = decode_tile_rgba(&tims) {
+            raw_tiles.push(rgba);
+        }
+        let a = &data.anomalies[ai];
+        tile_meta.push(Json::obj([
+            ("tile", Json::from(ai + 1)),
+            ("kind", Json::from("anomaly_closeup")),
+            ("anomaly_index", Json::from(ai)),
+            ("code", Json::from(a.code)),
+            ("region", Json::from(a.region.as_str())),
+            ("one_source", tj.get("one_source").cloned().unwrap_or(Json::Null)),
+        ]));
+    }
+
+    let (sw, sh, sheet_rgba, rects) = super::zoom::pack_contact_sheet(&raw_tiles);
+    for (tm, rect) in tile_meta.iter_mut().zip(rects.iter()) {
+        tm.set("rect", Json::arr(rect.map(Json::from)));
+    }
+    primary_json.set(
+        "contact_sheet",
+        Json::obj([
+            ("width", Json::from(sw)),
+            ("height", Json::from(sh)),
+            ("tiles", Json::Arr(tile_meta)),
+        ]),
+    );
+    let sheet_img = crate::procgen_tools::image(sw, sh, &sheet_rgba, crate::orbit::MAX_SHEET);
+    Ok(ToolOutput {
+        content: vec![specula_protocol::Content::Text(primary_json.to_string()), sheet_img],
+        is_error: false,
+    })
 }
 
 fn picture_answer_modern(data: &ModernData, ask: &Ask, packet: &Json) -> Result<Json, Refusal> {
@@ -1892,5 +2245,65 @@ mod tests {
         assert_eq!(lines_differ, 0);
         assert_eq!(skel_drawn, 29, "all 29 skeleton bones must be painted");
         assert!(cal_drawn >= 8, "expected >= 8 calipers painted, got {cal_drawn}");
+    }
+
+    #[test]
+    fn semantic_zoom_scopes_all_three_layers_and_auto_frames_and_packs_contact_sheet() {
+        let style = skin_style();
+        let text = homo_body_recipe(true, true);
+
+        // 1. Macro zoom: 19 core bones only (suppresses 10 expression bones), 0 face landmarks, macro calipers only.
+        let ask_macro = Ask::parse(&Json::parse(r#"{"recipe":"recipes/woman.json","zoom":"macro","show_skeleton":true,"show_calipers":true}"#).unwrap()).unwrap();
+        let data = inspect_recipe(&text, &ask_macro, &style).unwrap().unwrap();
+        let out_macro = answer_modern(&data, &ask_macro);
+        let specula_protocol::Content::Text(s_macro) = &out_macro.content[0] else { panic!("text") };
+        assert!(s_macro.len() <= super::super::CONCISE_BYTES, "concise macro answer {} > CONCISE_BYTES", s_macro.len());
+        let jm = Json::parse(s_macro).unwrap();
+        assert_eq!(jm.get("zoom").and_then(Json::as_str), Some("macro"));
+        let skel_m = jm.get("skeleton").and_then(Json::as_array).unwrap();
+        assert_eq!(skel_m.len(), 19, "macro zoom must show 19 core bones, got {}", skel_m.len());
+        let nodes_m = jm.get("nodes").and_then(Json::as_array).unwrap();
+        assert!(!nodes_m.iter().any(|n| n.get("kind").and_then(Json::as_str) == Some("landmark")), "macro zoom must suppress facial landmarks");
+        assert!(jm.get("metrics").and_then(|m| m.get("min_orbital_clearance_mm")).is_some(), "metrics must include orbital clearance");
+        assert!(jm.get("knobs").and_then(Json::as_object).is_some_and(|k| !k.is_empty()), "top-level knobs must be emitted");
+
+        // 2. Region zoom (`face`): strictly face bones, landmarks, and face calipers.
+        let ask_face = Ask::parse(&Json::parse(r#"{"recipe":"recipes/woman.json","zoom":"region","region":"face","show_skeleton":true,"show_calipers":true}"#).unwrap()).unwrap();
+        let out_face = answer_modern(&data, &ask_face);
+        let specula_protocol::Content::Text(s_face) = &out_face.content[0] else { panic!("text") };
+        let jf = Json::parse(s_face).unwrap();
+        assert_eq!(jf.get("region").and_then(Json::as_str), Some("face"));
+        let cal_f: Vec<&str> = jf.get("calipers").and_then(Json::as_array).unwrap().iter().filter_map(|c| c.get("name").and_then(Json::as_str)).collect();
+        assert!(!cal_f.contains(&"stature"), "face region must exclude full-body stature caliper");
+        assert!(cal_f.iter().any(|&c| c.contains("mouth") || c.contains("nose") || c.contains("zygomatic")), "face region must include face calipers: {cal_f:?}");
+
+        // 3. Auto-framing: macro vs face camera target/distance differ cleanly.
+        let cam_m = super::super::zoom::solve_auto_camera(&data, Some(super::super::zoom::ZoomLevel::Macro), None, None, specula_core::math::Mat4::IDENTITY, None);
+        let cam_f = super::super::zoom::solve_auto_camera(&data, Some(super::super::zoom::ZoomLevel::Region), Some("face"), None, specula_core::math::Mat4::IDENTITY, None);
+        assert!(cam_f.target.y > cam_m.target.y + 0.3, "face camera target must be higher than full-body center");
+        assert!((cam_f.eye - cam_f.target).length() < (cam_m.eye - cam_m.target).length() * 0.5, "face camera must be much closer than macro");
+
+        // 4. Contact sheet packing <= 2048x2048.
+        let tile = (320u32, 240u32, vec![128u8; 320 * 240 * 4]);
+        let (sw, sh, rgba, rects) = super::super::zoom::pack_contact_sheet(&[tile.clone(), tile.clone(), tile]);
+        assert!(sw <= crate::orbit::MAX_SHEET && sh <= crate::orbit::MAX_SHEET);
+        assert_eq!(rgba.len(), (sw * sh * 4) as usize);
+        assert_eq!(rects.len(), 3);
+    }
+
+    #[test]
+    fn parse_body_style_keeps_all_five_previously_dropped_face_overrides() {
+        let style = skin_style();
+        let base_recipe = r#"{"recipe":1,"name":"base","parts":[{"name":"body","material":"skin","shape":{"op":"homo_body","sex":"female","subdiv":0}}]}"#;
+        let mod_recipe = r#"{"recipe":1,"name":"mod","parts":[{"name":"body","material":"skin","shape":{"op":"homo_body","sex":"female","subdiv":0,"overrides":{"eye_scale":1.35,"jaw_narrow":0.82,"nose_scale":1.25,"ear_scale":1.25,"brow_ridge":1.5}}}]}"#;
+        let ask = Ask::parse(&Json::parse(r#"{"recipe":"recipes/w.json","max_nodes":256}"#).unwrap()).unwrap();
+        let d_base = inspect_recipe(base_recipe, &ask, &style).unwrap().unwrap();
+        let d_mod = inspect_recipe(mod_recipe, &ask, &style).unwrap().unwrap();
+
+        let cal = |d: &ModernData, name: &str| d.calipers.iter().find(|c| c.name == name).unwrap().actual_mm;
+        assert!(cal(&d_mod, "interpupillary_breadth") > cal(&d_base, "interpupillary_breadth") + 1.0, "eye_scale must widen IPD");
+        assert!(cal(&d_mod, "bigonial_jaw_breadth") < cal(&d_base, "bigonial_jaw_breadth") - 5.0, "jaw_narrow must narrow jaw");
+        assert!(cal(&d_mod, "nose_breadth") > cal(&d_base, "nose_breadth") + 1.0, "nose_scale must widen nose");
+        assert!(cal(&d_mod, "ear_length_l") > cal(&d_base, "ear_length_l") + 3.0, "ear_scale must lengthen ear");
     }
 }

@@ -519,7 +519,7 @@ fn a_moved_entity_moves_its_dots_by_its_world_matrix() {
 #[test]
 fn a_picture_is_asked_with_a_camera_and_a_form_view() {
     let ok = ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man"}}}}"#));
-    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into(), labels: LabelWords::Short }));
+    assert_eq!(ok.picture, Some(Picture { entity: "/man".into(), form: "clay".into(), labels: LabelWords::Short, auto_closeups: 0 }));
     let words = |w: &str| ask(&format!(r#"{{{FRONT}, "picture": {{"entity": "/man", "labels": "{w}"}}}}"#)).picture.unwrap().labels;
     assert_eq!([words("short"), words("full"), words("index")], [LabelWords::Short, LabelWords::Full, LabelWords::Index]);
     let bad = |args: &str| {

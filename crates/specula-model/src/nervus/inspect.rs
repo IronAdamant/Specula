@@ -526,7 +526,10 @@ pub fn check_morph_lockstep(man: &Homo, style: &BodyStyleOverrides) -> bool {
 // =================================================================================================
 // Orbital clearance (eyelids vs eyeball cornea/sclera)
 
-fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
+/// Minimum signed eyelid-to-eyeball clearance, mm, of the two polar eyeballs `eyes` (left half,
+/// right half, as `caput::build_eyeballs` lays them out) against the skin `skin`; `-999.0` when
+/// it cannot be read.
+pub fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
     let Ok(prox) = Proximus::new(&skin.positions, skin.tris.as_flattened()) else {
         return -999.0;
     };
@@ -557,7 +560,9 @@ fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
 /// Local bone pose override `(bone_idx, translation_m, euler_xyz_deg)`.
 pub type BonePoseDelta = (u8, [f64; 3], [f64; 3]);
 
-fn orbital_clearance_suite_body(built: &BuiltBody) -> (BTreeMap<String, f64>, f64) {
+/// Eyelid-to-eyeball clearance across rest + the 7 FACS/gaze poses (on rigs with expression
+/// bones), and their minimum, mm.
+pub fn orbital_clearance_suite_body(built: &BuiltBody) -> (BTreeMap<String, f64>, f64) {
     let mut map = BTreeMap::new();
     map.insert("rest".to_string(), measure_eye_clearance_mm(&built.body, &built.eyes));
 
@@ -1742,10 +1747,273 @@ pub fn inspect_homo_head(
     }
 }
 
+// =================================================================================================
+// One shared `overrides` reader for `homo_body` / `homo_head` / `rig.homo` (REALISM §3.4, §4.1)
+
+/// The 14 macro overrides a `homo_body` accepts, with their accepted ranges `(key, least, most)`
+/// (the recipe parser's own: `recipe/procgen.rs` `homo_body_style`).
+pub const HOMO_MACRO_OVERRIDES: [(&str, f64, f64); 14] = [
+    ("head_scale", 0.4, 2.0),
+    ("trunk_scale", 0.4, 2.0),
+    ("leg_scale", 0.4, 2.0),
+    ("arm_scale", 0.4, 2.0),
+    ("limb_slender", 0.4, 2.0),
+    ("torso_chest", 0.4, 2.0),
+    ("torso_waist", 0.4, 2.0),
+    ("torso_hips", 0.4, 2.0),
+    ("eye_scale", 0.5, 2.0),
+    ("jaw_narrow", 0.5, 1.5),
+    ("nose_scale", 0.4, 1.8),
+    ("ear_scale", 0.4, 1.8),
+    ("brow_ridge", 0.0, 2.0),
+    ("iris_ratio", 0.25, 0.65),
+];
+
+/// Every dotted fine facial key [`caput::FaceOverrides::apply`] accepts, in its order.
+pub const FACE_DOTTED_KEYS: [&str; 36] = [
+    "face.scale",
+    "face.join",
+    "eye.spacing",
+    "eye.drop",
+    "eye.radius",
+    "eye.set",
+    "eye.opening",
+    "eye.height",
+    "eye.tilt",
+    "nose.length",
+    "nose.projection",
+    "nose.breadth",
+    "nose.root",
+    "mouth.breadth",
+    "mouth.upper",
+    "mouth.lower",
+    "mouth.red_upper",
+    "mouth.red_lower",
+    "mouth.upper_protrusion",
+    "mouth.lower_protrusion",
+    "mouth.sulcus_depth",
+    "mouth.cleft_depth",
+    "ear.length",
+    "ear.breadth",
+    "ear.protrusion",
+    "ear.tilt",
+    "ear.thickness",
+    "jaw.breadth",
+    "brow.ridge",
+    "brow.drop",
+    "brow.length",
+    "brow.orbit_height",
+    "brow.rim_back",
+    "cheek.prominence",
+    "cheek.drop",
+    "chin.breadth",
+];
+
+/// The accepted range `[least, most]` of a dotted facial key, read from `facies::Face::check`
+/// itself (an out-of-range probe's refusal names the range): never a second copy of the table.
+pub fn face_key_range(base: &crate::homo::facies::Face, key: &str) -> Option<(f64, f64)> {
+    use crate::homo::facies::Refused;
+    let probe = |v: f64| caput::FaceOverrides::new().set(key, v).apply(base);
+    let lo = match probe(-1.0e9) {
+        Err(caput::CaputError::Face(Refused::Range { least, .. })) => least,
+        _ => return None,
+    };
+    let hi = match probe(1.0e9) {
+        Err(caput::CaputError::Face(Refused::Range { most, .. })) => most,
+        _ => return None,
+    };
+    Some((lo, hi))
+}
+
+/// Applies the macro shorthands (`eye_scale`, `jaw_narrow`, `nose_scale`, `ear_scale`,
+/// `brow_ridge`) onto `face` as dotted numbers, relative to `base` (the face the style already
+/// gives): the recipe parser's own formulas, so `sight_nodes` and the build agree to the bit.
+pub fn apply_face_macros(base: &crate::homo::facies::Face, macros: &BTreeMap<&str, f64>, face: &mut BTreeMap<String, f64>) {
+    if let Some(&es) = macros.get("eye_scale") {
+        let r = (base.eye_radius * es).clamp(0.0085, 0.026);
+        let spacing = (base.eye_spacing * (1.0 + 0.35 * (es - 1.0))).clamp(0.048, 0.088);
+        let max_open = (spacing - 0.014).min(2.45 * r).min(0.056);
+        let opening = (base.eye_opening * (0.55 + 0.45 * es)).clamp(0.016, max_open);
+        let height = (base.eye_height * (0.35 + 0.65 * es)).clamp(0.004, (1.75 * r).min(0.036));
+        face.insert("eye.radius".into(), r);
+        face.insert("eye.spacing".into(), spacing);
+        face.insert("eye.opening".into(), opening);
+        face.insert("eye.height".into(), height);
+    }
+    if let Some(&jn) = macros.get("jaw_narrow") {
+        face.insert("jaw.breadth".into(), (base.jaw_breadth * jn).clamp(0.081, 0.158));
+        face.insert("chin.breadth".into(), (base.chin_breadth * jn).clamp(0.012, 0.058));
+    }
+    if let Some(&ns) = macros.get("nose_scale") {
+        face.insert("nose.projection".into(), (base.nose_projection * ns).clamp(0.004, 0.038));
+        face.insert("nose.breadth".into(), (base.nose_breadth * ns).clamp(0.012, 0.058));
+    }
+    if let Some(&ea) = macros.get("ear_scale") {
+        face.insert("ear.length".into(), (base.ear_length * ea).clamp(0.032, 0.088));
+        face.insert("ear.protrusion".into(), (base.ear_protrusion * ea).clamp(0.006, 0.038));
+    }
+    if let Some(&br) = macros.get("brow_ridge") {
+        face.insert("brow.ridge".into(), (base.brow_ridge * br).clamp(0.0, 0.024));
+    }
+}
+
+/// Reads one `homo_body` / `homo_head` / `rig.homo` shape object's `style`, `expressions`,
+/// `expressions_full` and **all** `overrides` (the 14 macros of [`HOMO_MACRO_OVERRIDES`] and the
+/// 36 dotted keys of [`FACE_DOTTED_KEYS`]) into [`BodyStyleOverrides`]. `num` resolves a number
+/// field (a literal or a recipe `"$param"`). A key out of range or unknown is refused by name, as
+/// the recipe parser refuses it; colours do not move geometry and are not read here.
+pub fn body_style_from_json(shape: &Json, man: &Homo, num: &dyn Fn(&Json) -> Option<f64>) -> Result<BodyStyleOverrides, String> {
+    let anime = shape.get("style").and_then(Json::as_str) == Some("anime");
+    let mut style = if anime { BodyStyleOverrides::anime() } else { BodyStyleOverrides::default() };
+    style.expressions_full = shape.get("expressions_full").and_then(Json::as_bool).unwrap_or(false);
+    style.expressions = shape.get("expressions").and_then(Json::as_bool).unwrap_or(false) || style.expressions_full;
+    let Some(ov) = shape.get("overrides").and_then(Json::as_object) else {
+        return Ok(style);
+    };
+    let mut macros: BTreeMap<&str, f64> = BTreeMap::new();
+    let mut dotted: BTreeMap<String, f64> = BTreeMap::new();
+    for (k, v) in ov {
+        let x = num(v).filter(|x| x.is_finite()).ok_or_else(|| format!("override '{k}' must be a number"))?;
+        if let Some(&(name, lo, hi)) = HOMO_MACRO_OVERRIDES.iter().find(|(n, _, _)| *n == k.as_str()) {
+            if !(lo..=hi).contains(&x) {
+                return Err(format!("override '{name}' is {x}, outside {lo} to {hi}"));
+            }
+            match name {
+                "head_scale" => style.head_scale = x,
+                "trunk_scale" => style.trunk_scale = x,
+                "leg_scale" => style.leg_scale = x,
+                "arm_scale" => style.arm_scale = x,
+                "limb_slender" => style.limb_slender = x,
+                "torso_chest" => style.torso_width[0] = x,
+                "torso_waist" => style.torso_width[1] = x,
+                "torso_hips" => style.torso_width[2] = x,
+                "iris_ratio" => style.head_style.iris_ratio = Some(x),
+                _ => {
+                    macros.insert(name, x);
+                }
+            }
+        } else if k == "torso_hip" {
+            style.torso_width[2] = x;
+        } else if FACE_DOTTED_KEYS.contains(&k.as_str()) {
+            dotted.insert(k.clone(), x);
+        } else {
+            return Err(format!("unknown homo override '{k}'"));
+        }
+    }
+    if !macros.is_empty() || !dotted.is_empty() {
+        let base0 = crate::homo::facies::Face::of(man).map_err(|e| e.to_string())?;
+        let base = style.head_style.face.apply(&base0).map_err(|e| e.to_string())?;
+        apply_face_macros(&base, &macros, &mut style.head_style.face.numbers);
+        for (k, x) in dotted {
+            style.head_style.face.numbers.insert(k, x);
+        }
+        style.head_style.face.apply(&base0).map_err(|e| e.to_string())?;
+    }
+    Ok(style)
+}
+
+/// Mechanically derived corpus + facial knob bounds for one `(sex, stature, weight)` configuration
+/// (`specula_corpus::ansur::{statures, mass_indices, traits}` + `facies::Face::of` / `check`).
+/// Consumed by `sight_nodes::driven_by` without requiring `specula` to depend directly on `specula-corpus`.
+#[derive(Clone, Debug)]
+pub struct CorpusKnobBounds {
+    pub stature_min_m: f64,
+    pub stature_max_m: f64,
+    pub stature_cur_m: f64,
+    pub weight_min_kg: f64,
+    pub weight_max_kg: f64,
+    pub weight_cur_kg: f64,
+    pub trait_names: Vec<&'static str>,
+    /// `(dotted_key, min_m, max_m, default_m)` derived from `facies::Face::of` + `Face::check`.
+    pub face_keys: Vec<(&'static str, f64, f64, f64)>,
+}
+
+/// Derives corpus stature/BMI-weight ranges, all 14 trait names, and fine facial key bounds from
+/// `specula_corpus::ansur` and `facies::Face` for `driven_by` handle emission.
+pub fn corpus_knob_bounds(female: bool, stature_override: Option<f64>, weight_override: Option<f64>) -> CorpusKnobBounds {
+    use specula_corpus::{ansur, Body};
+    let sex = if female { Sex::Female } else { Sex::Male };
+    let typical = Body::typical(sex);
+    let [s_min_mm, s_max_mm] = ansur::statures(sex);
+    let (s_min, s_max) = (s_min_mm / 1000.0, s_max_mm / 1000.0);
+    let stature = stature_override.unwrap_or_else(|| typical.stature()).clamp(s_min, s_max);
+    let [bmi_min, bmi_max] = ansur::mass_indices(sex);
+    let (w_min, w_max) = (bmi_min * stature * stature, bmi_max * stature * stature);
+    let weight = weight_override.unwrap_or_else(|| typical.weight()).clamp(w_min, w_max);
+    let trait_names: Vec<&'static str> = ansur::traits().iter().map(|&(n, _)| n).collect();
+
+    let mut face_keys = Vec::new();
+    if let Ok(body) = Body::new(sex, stature, weight) {
+        let man = Homo::new(&body, &homo::SHAPING);
+        if let Ok(face) = crate::homo::facies::Face::of(&man) {
+            let entries: [(&'static str, f64); 16] = [
+                ("eye.spacing", face.eye_spacing),
+                ("eye.radius", face.eye_radius),
+                ("eye.opening", face.eye_opening),
+                ("eye.height", face.eye_height),
+                ("nose.length", face.nose_length),
+                ("nose.projection", face.nose_projection),
+                ("nose.breadth", face.nose_breadth),
+                ("mouth.breadth", face.mouth_breadth),
+                ("mouth.red_upper", face.mouth_red_upper),
+                ("mouth.red_lower", face.mouth_red_lower),
+                ("ear.length", face.ear_length),
+                ("ear.protrusion", face.ear_protrusion),
+                ("jaw.breadth", face.jaw_breadth),
+                ("brow.ridge", face.brow_ridge),
+                ("cheek.prominence", face.cheek_prominence),
+                ("chin.breadth", face.chin_breadth),
+            ];
+            for (k, cur) in entries {
+                if let Some((lo, hi)) = face_key_range(&face, k) {
+                    face_keys.push((k, lo, hi, cur));
+                }
+            }
+        }
+    }
+
+    CorpusKnobBounds {
+        stature_min_m: s_min,
+        stature_max_m: s_max,
+        stature_cur_m: stature,
+        weight_min_kg: w_min,
+        weight_max_kg: w_max,
+        weight_cur_kg: weight,
+        trait_names,
+        face_keys,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use specula_corpus::Body;
+
+    #[test]
+    fn the_shared_overrides_reader_keeps_every_macro_and_dotted_key() {
+        let man = Homo::new(&Body::typical(Sex::Female), &homo::SHAPING);
+        let shape = Json::parse(
+            r#"{"op":"homo_body","sex":"female","overrides":{"eye_scale":1.2,"jaw_narrow":0.9,"nose_scale":1.1,"ear_scale":1.1,"brow_ridge":1.3,"head_scale":1.05,"iris_ratio":0.45,"mouth.breadth":0.052,"ear.tilt":12.0}}"#,
+        )
+        .unwrap();
+        let num = |v: &Json| v.as_f64();
+        let st = body_style_from_json(&shape, &man, &num).expect("valid overrides");
+        let f = &st.head_style.face.numbers;
+        for k in ["eye.radius", "eye.spacing", "jaw.breadth", "chin.breadth", "nose.breadth", "ear.length", "brow.ridge", "mouth.breadth", "ear.tilt"] {
+            assert!(f.contains_key(k), "missing {k} in {f:?}");
+        }
+        assert_eq!(st.head_style.iris_ratio, Some(0.45));
+        assert!((st.head_scale - 1.05).abs() < 1e-12);
+        let bad = Json::parse(r#"{"overrides":{"eye_scale":5.0}}"#).unwrap();
+        assert!(body_style_from_json(&bad, &man, &num).is_err());
+        let unknown = Json::parse(r#"{"overrides":{"eye.wobble":1.0}}"#).unwrap();
+        assert!(body_style_from_json(&unknown, &man, &num).is_err());
+        let base = crate::homo::facies::Face::of(&man).unwrap();
+        for k in FACE_DOTTED_KEYS {
+            let (lo, hi) = face_key_range(&base, k).unwrap_or_else(|| panic!("{k} has a range"));
+            assert!(lo <= hi, "{k}: {lo}..{hi}");
+        }
+    }
 
     #[test]
     fn inspect_homo_body_and_head_pass_and_serialize_deterministically() {
