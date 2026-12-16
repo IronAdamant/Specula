@@ -420,3 +420,107 @@ fn pilus_recipe_op_builds_watertight_skinned_with_tangents_and_schema() {
     let err2 = build(bad_len, &BuildParams::new(&s)).expect_err("length out of range must fail");
     assert_eq!(err2.code, ErrorCode::OutOfRange);
 }
+
+#[test]
+fn pilus_layered_strand_cards_uvs_tangents_anime_and_coat_fringe() {
+    use specula_model::pilus::{PART_CAP, PART_CARDS};
+    use specula_model::texgraph::{CardKind, CARD_ALPHA_CUTOFF};
+
+    let body = Body::typical(Sex::Female);
+    let man = Homo::new(&body, &homo::SHAPING);
+    let lm = HeadLandmarks::of_default(&man).expect("human landmarks");
+    let human_anchors = HairAnchorSet::from_head_landmarks(&lm);
+
+    let wolf_data = BodyPlanData::from_json_str(&wolf_plan_text()).expect("wolf");
+    let wolf_built = planum_data::build_body(&wolf_data, Some(0)).expect("wolf built");
+    let creature_anchors = HairAnchorSet::from_body_plan(&wolf_data, &wolf_built);
+
+    // 1. Every realistic human scalp style has cap + cards, valid UVs in [0, 1], unit tangents
+    //    with |w| == 1, LOD0..3 budgets, and deterministic card_texture metadata.
+    let realistic_scalp = [
+        HairStyle::ShortCrop,
+        HairStyle::Bob,
+        HairStyle::ShoulderLayered,
+        HairStyle::LongLayered,
+        HairStyle::Ponytail,
+        HairStyle::Bun,
+        HairStyle::CurlyAfro,
+    ];
+    for style in realistic_scalp {
+        let p = HairParams::for_style(style);
+        let built = pilus::build_hair(&p, &human_anchors).expect("build realistic scalp");
+        let built2 = pilus::build_hair(&p, &human_anchors).expect("repeat build");
+        assert_eq!(built.content_hash(), built2.content_hash(), "{} hash not deterministic", style.as_str());
+        let spec = built.card_texture.expect("realistic scalp must carry CardTextureSpec");
+        assert_eq!(spec.alpha_cutoff, CARD_ALPHA_CUTOFF);
+
+        for (lod, &budget) in HUMAN_LOD_TRIS.iter().enumerate() {
+            let m = built.lod(lod);
+            assert!(m.triangle_count() <= budget, "{} LOD{lod} exceeded budget", style.as_str());
+            let has_cap = m.parts.iter().any(|pt| pt.material == PART_CAP && pt.index_count > 0);
+            let has_cards = m.parts.iter().any(|pt| pt.material == PART_CARDS && pt.index_count > 0);
+            assert!(has_cap, "{} LOD{lod} missing opaque scalp cap part '{PART_CAP}'", style.as_str());
+            assert!(has_cards, "{} LOD{lod} missing strand card part '{PART_CARDS}'", style.as_str());
+            for (vi, uv) in m.uvs.iter().enumerate() {
+                assert!(
+                    (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]),
+                    "{} LOD{lod} v{vi}: UV {uv:?} outside [0,1]",
+                    style.as_str()
+                );
+            }
+            for (vi, t) in m.tangents.iter().enumerate() {
+                let len = math3::length([t[0], t[1], t[2]]);
+                assert!(
+                    (len - 1.0).abs() < 1e-3 && (t[3].abs() - 1.0).abs() < 1e-6,
+                    "{} LOD{lod} v{vi}: bad tangent {t:?}",
+                    style.as_str()
+                );
+            }
+        }
+    }
+
+    // 2. Realistic facial styles (beard, brows, lashes, mustache, stubble) emit cards + metadata.
+    for style in [
+        HairStyle::Stubble,
+        HairStyle::ShortBeard,
+        HairStyle::FullBeard,
+        HairStyle::Mustache,
+        HairStyle::Brows,
+        HairStyle::Lashes,
+    ] {
+        let built = pilus::build_hair(&HairParams::for_style(style), &human_anchors).expect("facial");
+        assert!(built.card_texture.is_some(), "{} must carry card_texture", style.as_str());
+        assert!(
+            built.lod(0).parts.iter().any(|pt| pt.material == PART_CARDS && pt.index_count > 0),
+            "{} LOD0 missing '{PART_CARDS}'",
+            style.as_str()
+        );
+    }
+
+    // 3. Anime style stays cleanly stylised (NO cards, card_texture == None).
+    let anime = pilus::build_hair(&HairParams::for_style(HairStyle::AnimeLayered), &human_anchors).expect("anime");
+    assert!(anime.card_texture.is_none(), "anime_layered must have no card_texture");
+    for lod in 0..4 {
+        assert!(
+            !anime.lod(lod).parts.iter().any(|pt| pt.material == PART_CARDS),
+            "anime_layered LOD{lod} must not emit '{PART_CARDS}'"
+        );
+    }
+
+    // 4. Creature CoatFringe builds on wolf body plan with FurTuft cards, LOD0..3 budgets, and determinism.
+    assert_eq!(HairStyle::parse("coat_fringe"), Some(HairStyle::CoatFringe));
+    let fringe_p = HairParams::for_style(HairStyle::CoatFringe);
+    let fringe_a = pilus::build_hair(&fringe_p, &creature_anchors).expect("wolf coat_fringe");
+    let fringe_b = pilus::build_hair(&fringe_p, &creature_anchors).expect("wolf coat_fringe repeat");
+    assert_eq!(fringe_a.content_hash(), fringe_b.content_hash(), "coat_fringe not deterministic");
+    let fringe_spec = fringe_a.card_texture.expect("coat_fringe must carry card_texture");
+    assert_eq!(fringe_spec.kind, CardKind::FurTuft);
+    let baked = fringe_spec.bake();
+    assert_eq!(baked.alpha_cutoff, CARD_ALPHA_CUTOFF);
+    assert_eq!(baked.size, fringe_spec.size);
+    for (lod, &budget) in CREATURE_LOD_TRIS.iter().enumerate() {
+        let m = fringe_a.lod(lod);
+        assert!(m.triangle_count() > 0 && m.triangle_count() <= budget);
+        assert!(m.parts.iter().any(|pt| pt.material == PART_CARDS && pt.index_count > 0));
+    }
+}

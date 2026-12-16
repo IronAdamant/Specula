@@ -111,6 +111,13 @@ const EXT_EMISSIVE_COLOR: u32 = 2u;
 // (1/32 m) << 24; EXT_WIND_PAINTED: the vertex colour's alpha is the weight instead.
 const EXT_WIND: u32 = 4u;
 const EXT_WIND_PAINTED: u32 = 8u;
+// 16u is EXT_HAIR (`Material::Hair`; read by the hair stages through their own pipeline).
+// Skin subsurface scattering (`MaterialExt::Skin`): color2.rgb the linear scatter tint (unless
+// EXT_EMISSIVE_COLOR), scatter strength (unorm8) << 16, sebum lobe (unorm8) << 24 (the wind
+// term's bits: a skin draw never sways).
+const EXT_SKIN_SSS: u32 = 32u;
+// The metallic-roughness texture's red channel is baked cavity occlusion (glTF ORM).
+const EXT_ORM_AO: u32 = 64u;
 
 // Skinning matrices of the frame's skinned draws, palettes one after another.
 #[buffer(readonly, align = 16)]

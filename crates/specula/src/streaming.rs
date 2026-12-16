@@ -2453,6 +2453,7 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
             None => part_look(preset, p.mean),
         };
         crate::models::apply_hair_material(model, &part.material, preset.kind, &mut material, &mut surface);
+        crate::models::apply_skin_material(model, &part.material, &material, &mut surface);
         let surface = crate::models::with_wind(surface, built.model.wind);
         let influence = match (&built.anims, &p.skin) {
             (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),

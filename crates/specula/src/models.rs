@@ -120,8 +120,8 @@ use specula_core::hash::StableHasher;
 use specula_core::math::{Mat4, Vec3};
 use specula_core::Json;
 use specula_gpu::{
-    DrawItem, Gpu, HairStyle, Material, MaterialExt, MaterialTextures, MeshId, MeshStreams, PipelineVariants, SkinVertex, Surface,
-    TextureFilter, TextureFormat, TextureId, TextureSampler, TextureWrap, VariantFailure, Vertex,
+    DrawItem, Gpu, HairStyle, Material, MaterialExt, MaterialTextures, MeshId, MeshStreams, PipelineVariants, SkinStyle, SkinVertex, Surface,
+    TextureFilter, TextureFormat, TextureId, TextureSampler, TextureWrap, VariantFailure, Vertex, AdapterKind,
 };
 
 /// "skinned", "textured" or "skinned and textured".
@@ -132,6 +132,7 @@ fn variant_names(f: &VariantFailure) -> &'static str {
         _ => "textured",
     }
 }
+use specula_model::style::SkinStyleMeta;
 use specula_model::{build, BuildParams, ErrorCode, HairStyleMeta, MaterialKind, MaterialPreset, MeshData, Model, Recipe, RecipeError, Style};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -240,6 +241,9 @@ pub struct PartMaterial {
     pub emissive_strength: f32,
     /// Alpha masking cutoff (0 = opaque).
     pub alpha_cutoff: f32,
+    /// The metallic-roughness texture's red channel is baked cavity occlusion (glTF ORM; a
+    /// procedural atlas or strand-card bake), drawn with `MaterialExt::OrmAo`.
+    pub orm_ao: bool,
 }
 
 impl PartMaterial {
@@ -764,9 +768,18 @@ fn procgen_textures(model: &Model, x: &mut Extras) {
                 emissive_color,
                 emissive_strength,
                 alpha_cutoff: set.alpha_cutoff,
+                orm_ao: carries_orm_ao(&set.metallic_roughness),
             },
         );
     }
+}
+
+/// Whether a baked RGBA8 metallic-roughness image carries occlusion in its red channel (glTF
+/// ORM). Texture graphs leave red at 255 (unused); atlas and strand-card bakes write cavity
+/// occlusion there, so any texel below 255 marks a real AO channel. Sets without one keep
+/// drawing bit-identically (no `EXT_ORM_AO`).
+pub(crate) fn carries_orm_ao(mr: &[u8]) -> bool {
+    mr.as_chunks::<4>().0.iter().any(|t| t[0] != 255)
 }
 
 /// The cutoff texture `t` is alpha-tested at, when every material that uses it as its base
@@ -904,6 +917,7 @@ fn import_gltf(path: &Path, recipe: &str, source: Option<&dyn crate::pack_source
             emissive_color: m.emissive.map(linear_to_srgb),
             emissive_strength: if m.emissive.iter().any(|v| *v > 0.0) { m.emissive_strength.max(0.0) } else { 0.0 },
             alpha_cutoff,
+            orm_ao: false,
         };
         x.materials.insert(m.name.clone(), pm);
     }
@@ -929,9 +943,10 @@ pub fn asset_streams(root: &Path) -> (bool, bool) {
             } else if kind.is_file() && is_gltf_path(&path.to_string_lossy()) {
                 *found = (true, true);
             } else if kind.is_file() && path.extension().is_some_and(|x| x == "json") && e.metadata().is_ok_and(|m| m.len() < 1 << 20) {
-                // A recipe with procedural textures draws textured.
-                if read_text_file(&path).is_ok_and(|t| t.contains("\"textures\"")) {
-                    found.1 = true;
+                if let Ok(t) = read_text_file(&path) {
+                    let (skinned, textured) = recipe_streams(&t);
+                    found.0 |= skinned;
+                    found.1 |= textured;
                 }
             }
             if *found == (true, true) {
@@ -942,6 +957,18 @@ pub fn asset_streams(root: &Path) -> (bool, bool) {
     let mut found = (false, false);
     walk(root, 2, &mut found);
     found
+}
+
+/// What a recipe's text asks of the GPU's pipelines, `(skinned, textured)`: procedural
+/// `textures` draw textured; characters (`homo_body`, `homo_head`, `body_plan`, `pilus`) and
+/// any recipe choosing a `surface_tier` bake procedural atlases and strand cards onto rigged
+/// meshes, so they need both.
+fn recipe_streams(text: &str) -> (bool, bool) {
+    const CHARACTER: [&str; 5] = ["\"homo_body\"", "\"homo_head\"", "\"body_plan\"", "\"pilus\"", "\"surface_tier\""];
+    if CHARACTER.iter().any(|k| text.contains(k)) {
+        return (true, true);
+    }
+    (false, text.contains("\"textures\""))
 }
 
 /// [`asset_streams`] over a mounted read-only `.spak` [`crate::pack_source::AssetSource`].
@@ -959,10 +986,12 @@ pub fn asset_streams_from_source(source: &dyn crate::pack_source::AssetSource) -
         if is_gltf_path(rel) {
             return (true, true);
         }
-        if !found.1 && rel.ends_with(".json") {
+        if found != (true, true) && rel.ends_with(".json") {
             if let Ok(text) = source.read_text(&norm) {
-                if text.len() < (1 << 20) && text.contains("\"textures\"") {
-                    found.1 = true;
+                if text.len() < (1 << 20) {
+                    let (skinned, textured) = recipe_streams(&text);
+                    found.0 |= skinned;
+                    found.1 |= textured;
                 }
             }
         }
@@ -5312,6 +5341,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
                 None => part_look(preset, p.mean),
             };
             apply_hair_material(model, &part.material, preset.kind, &mut material, &mut surface);
+            apply_skin_material(model, &part.material, &material, &mut surface);
             let surface = with_wind(surface, model.wind);
             let influence = match (&built.anims, &p.skin) {
                 (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
@@ -5362,6 +5392,53 @@ pub(crate) fn apply_hair_material(
         // unless the preset already set a stronger specular highlight.
         surface.specular = surface.specular.max((0.4 + hm.sheen * 1.4).clamp(0.1, 2.0));
     }
+}
+
+/// Upgrades a `Lit` part to skin (`MaterialExt::Skin`: subsurface scattering, dual-lobe
+/// specular) when its base material has `skin` metadata in `model.extras.skin_styles` (shared
+/// by synchronous `models::upload` and live `streaming::upload_next_level`, after
+/// [`apply_hair_material`]). Baked cavity AO stays on only when the part's texture really
+/// carries it (`MaterialExt::OrmAo` from [`textured_look`]).
+pub(crate) fn apply_skin_material(model: &specula_model::Model, part_material: &str, material: &Material, surface: &mut Surface) {
+    if *material != Material::Lit {
+        return;
+    }
+    let base_mat = part_material.split_once('+').map_or(part_material, |(b, _)| b);
+    if let Some(meta) = model.extras.skin_styles.get(base_mat) {
+        let mut skin = skin_style_from_meta(meta);
+        skin.orm_ao &= matches!(surface.ext, MaterialExt::OrmAo);
+        surface.ext = MaterialExt::Skin(skin);
+    }
+}
+
+/// Resolves a character recipe/style `surface_tier` and optional `atlas_size` against the active
+/// GPU adapter (`AdapterKind::Discrete -> Atlas(512)`, iGPU/virtual/CPU -> `Parts(256)` when
+/// `Auto`; explicit `Atlas`/`Parts` always wins).
+pub fn resolve_surface_tier_for_adapter(
+    tier: specula_model::atlas_bake::SurfaceTier,
+    atlas_size: Option<u32>,
+    adapter_kind: AdapterKind,
+) -> (specula_model::atlas_bake::SurfaceTier, u32) {
+    specula_model::atlas_bake::resolve_tier(tier, adapter_kind == AdapterKind::Discrete, atlas_size)
+}
+
+/// Converts recipe/style [`SkinStyleMeta`] into GPU [`SkinStyle`] parameters (preset, then
+/// each set field over it).
+pub fn skin_style_from_meta(meta: &SkinStyleMeta) -> SkinStyle {
+    let mut s = meta.preset.as_deref().and_then(SkinStyle::preset).unwrap_or_default();
+    if let Some(c) = meta.scatter_color {
+        s.scatter_color = [c[0], c[1], c[2]];
+    }
+    if let Some(v) = meta.scatter_strength {
+        s.scatter_strength = v;
+    }
+    if let Some(v) = meta.dual_spec_lobe {
+        s.dual_spec_lobe = v;
+    }
+    if let Some(v) = meta.orm_ao {
+        s.orm_ao = v;
+    }
+    s.clamped()
 }
 
 /// Returns `true` when `lod.parts[part_index]` carries actual non-zero UVs of its own
@@ -5542,6 +5619,10 @@ pub(crate) fn textured_look(m: &PartMaterial, textures: &[TextureId]) -> (Materi
         },
         ..Surface::default()
     };
+    let mut surface = surface;
+    if m.orm_ao && surface.textures.metallic_roughness.is_some() {
+        surface.ext = MaterialExt::OrmAo;
+    }
     (Material::Lit, surface, [m.color[0], m.color[1], m.color[2], 1.0])
 }
 
@@ -8093,5 +8174,72 @@ mod tests {
         let skin_tris: u32 = lod0.parts.iter().filter(|p| p.material.starts_with("skin")).map(|p| p.index_count / 3).sum();
         let oral_tris: u32 = lod0.parts.iter().filter(|p| p.material == "__specula_oral").map(|p| p.index_count / 3).sum();
         assert!(oral_tris > 0 && oral_tris * 10 < skin_tris, "only oral pocket splits to __specula_oral on dark skin: skin={skin_tris} oral={oral_tris}");
+    }
+
+    /// Part 11c skin: a style's `"skin"` metadata reaches `ModelExtras`, the upload turns the
+    /// skin part into `MaterialExt::Skin` (eyes, oral pocket and hair untouched), streaming's
+    /// path agrees, ORM AO stays off for a texture graph whose red channel is unused, and
+    /// character recipes warm the skinned + textured pipelines.
+    #[test]
+    fn skin_style_meta_wires_sss_onto_lit_skin_parts() {
+        let style = Style::parse(
+            r##"{
+              "materials": {
+                "skin": { "color": "#8d5a3c", "roughness": 0.55, "micro_detail": { "preset": "skin", "size": 32, "seed": 3 },
+                          "skin": { "preset": "fitzpatrick_5", "dual_spec_lobe": 0.5 } },
+                "plain_skin": { "color": "#d6a488", "skin": "anime" },
+                "hair_brown": { "color": "#4b3222", "hair": { "sheen": 0.5 } }
+              }
+            }"##,
+        )
+        .expect("parse style");
+        let s = skin_style_from_meta(style.skin_meta("skin").unwrap());
+        let f5 = SkinStyle::preset("fitzpatrick_5").unwrap();
+        assert_eq!((s.scatter_color, s.scatter_strength, s.dual_spec_lobe), (f5.scatter_color, f5.scatter_strength, 0.5));
+        assert_eq!(skin_style_from_meta(style.skin_meta("plain_skin").unwrap()), SkinStyle::preset("anime").unwrap());
+        assert_eq!(specula_model::style::SKIN_PRESET_NAMES, specula_gpu::SKIN_PRESETS, "the style's preset names are the engine's");
+
+        let recipe = r##"{
+          "recipe": 1, "name": "skin_hero", "lods": [],
+          "parts": [
+            { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
+            { "name": "hair", "material": "hair_brown", "shape": { "op": "pilus", "style": "short_crop", "sex": "male", "lod": 1, "seed": 4 } }
+          ]
+        }"##;
+        let model = build(recipe, &BuildParams::new(&style)).expect("build skin hero");
+        assert!(model.extras.skin_styles.contains_key("skin") && !model.extras.skin_styles.contains_key("hair_brown"));
+        let plain = build(recipe, &BuildParams::new(&Style::parse(r##"{"materials":{"skin":{"color":"#8d5a3c","roughness":0.55,"micro_detail":{"preset":"skin","size":32,"seed":3}},"hair_brown":{"color":"#4b3222","hair":{"sheen":0.5}}}}"##).unwrap())).unwrap();
+        assert!(plain.extras.skin_styles.is_empty());
+        assert_ne!(plain.hash, model.hash, "skin metadata is part of the content hash when present");
+
+        let mut x = Extras::default();
+        procgen_textures(&model, &mut x);
+        assert!(x.materials.values().all(|m| !m.orm_ao), "texture graphs leave red unused: no ORM AO");
+        let built = Built { id: 1, model, content: 1, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: x.textures, materials: x.materials, warnings: Vec::new() };
+        let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
+        let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
+        let skins: Vec<&PartDraw> = uploaded.lods[0].iter().filter(|p| matches!(p.surface.ext, MaterialExt::Skin(_))).collect();
+        assert_eq!(skins.len(), 1, "only the skin part (not eyes, oral pocket or hair) is skin");
+        assert_eq!(skins[0].material, Material::Lit);
+        assert!(matches!(skins[0].surface.ext, MaterialExt::Skin(k) if !k.orm_ao && k.dual_spec_lobe == 0.5));
+        assert!(uploaded.lods[0].iter().any(|p| p.material == Material::Hair));
+        // Streaming's path: same upgrade, never on hair or glass.
+        let mut surf = Surface { ext: MaterialExt::OrmAo, ..Surface::default() };
+        apply_skin_material(&built.model, "skin+micro", &Material::Lit, &mut surf);
+        assert!(matches!(surf.ext, MaterialExt::Skin(k) if k.orm_ao), "ORM AO kept when the texture carries it");
+        let mut hair = Surface::default();
+        apply_skin_material(&built.model, "skin", &Material::Hair, &mut hair);
+        assert_eq!(hair.ext, MaterialExt::None);
+
+        assert!(carries_orm_ao(&[255, 128, 0, 255, 200, 90, 0, 255]) && !carries_orm_ao(&[255, 128, 0, 255]));
+        assert_eq!(recipe_streams(recipe), (true, true));
+        assert_eq!(recipe_streams(r#"{"parts":[{"shape":{"op":"body_plan","plan":"wolf"}}]}"#), (true, true));
+        assert_eq!(recipe_streams(r#"{"textures":{}}"#), (false, true));
+        assert_eq!(recipe_streams(r#"{"parts":[]}"#), (false, false));
+        use specula_model::atlas_bake::SurfaceTier;
+        assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Auto, None, AdapterKind::Discrete), (SurfaceTier::Atlas, 512));
+        assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Auto, None, AdapterKind::Integrated), (SurfaceTier::Parts, 256));
+        assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Atlas, Some(1024), AdapterKind::Integrated), (SurfaceTier::Atlas, 1024));
+        assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Parts, None, AdapterKind::Discrete), (SurfaceTier::Parts, 256));
     }
 }

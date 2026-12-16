@@ -839,6 +839,244 @@ fn build_organic_preset(params: &MicroDetailParams) -> TexGraph {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Alpha-tested hair and fur strand cards (`pilus`, REALISM_SIGHT_HANDLES.md §2.4)
+//
+// A strand card is a narrow quad strip: `u` runs across it (0..1), `v` runs from the root (0, the
+// image's top row) to the tip (1). Its texture draws 18–36 individual tapered fibres: they overlap
+// densely near the root, so the scalp never shows through, then thin out and separate into
+// irregular wisps, so the card's silhouette breaks up instead of ending in a hard edge. Every
+// fibre is a tiny cylinder seen side-on, which is what the normal map records; the alpha is the
+// coverage the engine tests at [`CARD_ALPHA_CUTOFF`] (and keeps through the mips).
+
+/// The cutoff every strand-card set is alpha-tested at.
+pub const CARD_ALPHA_CUTOFF: f32 = 0.35;
+/// Smallest strand-card texture edge (texels).
+pub const CARD_MIN_SIZE: u32 = 64;
+/// Largest strand-card texture edge (texels).
+pub const CARD_MAX_SIZE: u32 = 512;
+
+/// The five strand-card texture families (`human_straight` … `mane_lock`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CardKind {
+    HumanStraight,
+    HumanWavy,
+    HumanCurly,
+    FurTuft,
+    ManeLock,
+}
+
+/// How a [`CardKind`]'s fibres are laid out (all in texture units).
+struct CardShape {
+    strands: u32,
+    wave_amp: f32,
+    wave_cycles: f32,
+    /// How far fibres converge into one point at the tip (0 = parallel, 1 = one point).
+    clump: f32,
+    /// How far fibres fan apart towards the tip.
+    spread: f32,
+    /// Shortest fibre (as a fraction of the card) — the irregular, wispy tips.
+    min_len: f32,
+}
+
+impl CardKind {
+    pub const ALL: [CardKind; 5] = [Self::HumanStraight, Self::HumanWavy, Self::HumanCurly, Self::FurTuft, Self::ManeLock];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "human_straight" => Some(Self::HumanStraight),
+            "human_wavy" => Some(Self::HumanWavy),
+            "human_curly" => Some(Self::HumanCurly),
+            "fur_tuft" => Some(Self::FurTuft),
+            "mane_lock" => Some(Self::ManeLock),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HumanStraight => "human_straight",
+            Self::HumanWavy => "human_wavy",
+            Self::HumanCurly => "human_curly",
+            Self::FurTuft => "fur_tuft",
+            Self::ManeLock => "mane_lock",
+        }
+    }
+
+    const fn shape(self) -> CardShape {
+        match self {
+            Self::HumanStraight => CardShape { strands: 32, wave_amp: 0.004, wave_cycles: 0.8, clump: 0.0, spread: 0.10, min_len: 0.70 },
+            Self::HumanWavy => CardShape { strands: 28, wave_amp: 0.020, wave_cycles: 2.2, clump: 0.05, spread: 0.14, min_len: 0.66 },
+            Self::HumanCurly => CardShape { strands: 22, wave_amp: 0.034, wave_cycles: 4.5, clump: 0.10, spread: 0.20, min_len: 0.62 },
+            Self::FurTuft => CardShape { strands: 26, wave_amp: 0.010, wave_cycles: 1.2, clump: 0.55, spread: 0.0, min_len: 0.62 },
+            Self::ManeLock => CardShape { strands: 20, wave_amp: 0.014, wave_cycles: 1.6, clump: 0.30, spread: 0.06, min_len: 0.70 },
+        }
+    }
+}
+
+/// PCG RXS-M-XS integer hash (O'Neill 2014): the strand cards' only randomness.
+#[inline]
+fn pcg(v: u32) -> u32 {
+    let state = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    (word >> 22) ^ word
+}
+
+/// Deterministic uniform `[0, 1)` for fibre `strand`, draw `k`, from `seed`.
+fn card_rand(seed: u64, strand: u32, k: u32) -> f32 {
+    let s = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(16);
+    let h = pcg(s ^ pcg(strand.wrapping_mul(0x9E37_79B9) ^ pcg(k.wrapping_add(0x68E3_1DA4))));
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One fibre of a card.
+struct Fibre {
+    root_u: f32,
+    half_w: f32,
+    len: f32,
+    phase: f32,
+    wave_amp: f32,
+    drift: f32,
+    melanin: f32,
+    rough: f32,
+    depth: f32,
+}
+
+/// A fibre's centre `u` at height `v`.
+fn fibre_center(f: &Fibre, s: &CardShape, v: f32) -> f32 {
+    let fan = f.root_u + (f.root_u - 0.5) * s.spread * v * v + f.drift * v;
+    let target = 0.5 + (f.root_u - 0.5) * 0.3;
+    let c = fan + (target - fan) * s.clump * smoothstep(0.0, 1.0, v);
+    let wave = f.wave_amp * crate::dmath::sin(std::f32::consts::TAU * s.wave_cycles * v + f.phase) * (v * 4.0).min(1.0);
+    c + wave
+}
+
+/// Bakes the strand-card texture set for `kind`: alpha coverage of tapered fibres in the base
+/// colour's alpha (tested at [`CARD_ALPHA_CUTOFF`]), an sRGB albedo running from `base_color` at
+/// the root (darkened 0.68×) to `tip_color` at the tip (1.12×) with ±12% melanin per fibre, a
+/// tangent-space normal map (cylindrical across each fibre plus fine longitudinal grooves; x along
+/// +u, y towards the root, the frame `hair_frag.spesh` builds from the mesh tangent) and glTF ORM
+/// (R = inter-fibre and root occlusion, G = roughness 0.28..0.46 per fibre, B = metallic 0).
+/// `size` is clamped to a power of two in [`CARD_MIN_SIZE`]..=[`CARD_MAX_SIZE`]. Deterministic:
+/// integer PCG hashes, IEEE basic operations, `sqrt` and `dmath::sin`.
+pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, size: u32, seed: u64) -> TextureSet {
+    let size_u = size.clamp(CARD_MIN_SIZE, CARD_MAX_SIZE).next_power_of_two().min(CARD_MAX_SIZE);
+    let n = size_u as usize;
+    let shape = kind.shape();
+    let seed = seed ^ (kind as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let count = (shape.strands as i32 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 5) as i32 - 2).clamp(18, 36) as u32;
+    let fibres: Vec<Fibre> = (0..count)
+        .map(|i| {
+            let r = |k: u32| card_rand(seed, i, k);
+            let slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.7) / count as f32;
+            Fibre {
+                root_u: 0.07 + 0.86 * slot,
+                half_w: 0.43 / count as f32 * (1.15 + 0.5 * r(1)),
+                len: shape.min_len + (0.95 - shape.min_len) * r(2),
+                phase: std::f32::consts::TAU * r(3),
+                wave_amp: shape.wave_amp * (0.6 + 0.8 * r(4)),
+                drift: (r(5) - 0.5) * 0.03,
+                melanin: 0.88 + 0.24 * r(6),
+                rough: 0.28 + 0.18 * r(7),
+                depth: r(8),
+            }
+        })
+        .collect();
+    let px = 1.0 / n as f32;
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut base = Vec::with_capacity(n * n * 4);
+    let mut normal = Vec::with_capacity(n * n * 4);
+    let mut mr = Vec::with_capacity(n * n * 4);
+    // Per row: each fibre's centre, half-width across `u` and slope (du/dv), or none past its tip.
+    let mut row: Vec<Option<(f32, f32, f32, f32)>> = Vec::with_capacity(fibres.len());
+    for y in 0..n {
+        let v = (y as f32 + 0.5) * px;
+        row.clear();
+        for f in &fibres {
+            let tl = v / f.len;
+            if tl >= 1.0 {
+                row.push(None);
+                continue;
+            }
+            let c = fibre_center(f, &shape, v);
+            let slope = (fibre_center(f, &shape, v + px) - fibre_center(f, &shape, v - px)) / (2.0 * px);
+            let taper = (1.0 - tl).sqrt() * (1.0 - 0.25 * tl);
+            let across = f.half_w * taper.max(0.08) * (1.0 + slope * slope).sqrt();
+            let fade = 1.0 - 0.85 * smoothstep(0.7, 1.0, tl);
+            row.push(Some((c, across, slope, fade)));
+        }
+        let grad = 0.68 + 0.44 * smoothstep(0.0, 1.0, v);
+        let mix = smoothstep(0.15, 1.0, v);
+        let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
+        let root_fill = 0.92 * (1.0 - smoothstep(0.08, 0.25, v));
+        let root_ao = 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.3, v));
+        let tip_cut = 1.0 - smoothstep(0.96, 1.0, v);
+        for x in 0..n {
+            let u = (x as f32 + 0.5) * px;
+            let mut clear = 1.0f32;
+            let mut best: Option<(f32, usize, f32, f32)> = None; // (score, fibre, signed d, slope)
+            for (i, fr) in row.iter().enumerate() {
+                let Some((c, across, slope, fade)) = *fr else { continue };
+                let du = u - c;
+                if du.abs() > across + px {
+                    continue;
+                }
+                let cov = ((across - du.abs()) / px + 0.5).clamp(0.0, 1.0) * fade;
+                clear *= 1.0 - cov;
+                let d = (du / across).clamp(-1.0, 1.0);
+                let score = fibres[i].depth + 0.35 * (1.0 - d * d);
+                if cov > 0.0 && best.is_none_or(|b| score > b.0) {
+                    best = Some((score, i, d, slope));
+                }
+            }
+            let margin = smoothstep(0.0, 0.05, u) * smoothstep(0.0, 0.05, 1.0 - u);
+            let alpha = (1.0 - clear).max(root_fill) * margin * tip_cut;
+            let (col_k, nrm, ao, rough) = match best {
+                Some((_, i, d, slope)) => {
+                    let f = &fibres[i];
+                    let dome = (1.0 - d * d).max(0.0).sqrt();
+                    let k = grad * f.melanin * (0.86 + 0.14 * dome);
+                    // Cylinder across the fibre plus three fine grooves along it, turned with the
+                    // fibre's slope so the across axis stays perpendicular to the strand.
+                    let nx = 0.8 * d + 0.08 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
+                    let l = (1.0 + slope * slope).sqrt();
+                    let (x_, y_) = (nx / l, nx * slope / l);
+                    let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.0).sqrt();
+                    (k, [x_, y_, z_], root_ao * (0.82 + 0.18 * dome), f.rough)
+                }
+                None => (grad * 0.92, [0.0, 0.0, 1.0], root_ao * 0.75, 0.46),
+            };
+            base.extend_from_slice(&[to8(tint[0] * col_k), to8(tint[1] * col_k), to8(tint[2] * col_k), to8(alpha)]);
+            normal.extend_from_slice(&[to8(nrm[0] * 0.5 + 0.5), to8(nrm[1] * 0.5 + 0.5), to8(nrm[2] * 0.5 + 0.5), 255]);
+            mr.extend_from_slice(&[to8(ao), to8(rough), 0, 255]);
+        }
+    }
+    let mut h = StableHasher::with_seed(0x7069_6c75);
+    h.write_str(kind.as_str());
+    h.write_u32(size_u);
+    h.write_bytes(&base);
+    h.write_bytes(&normal);
+    h.write_bytes(&mr);
+    h.write_u32(CARD_ALPHA_CUTOFF.to_bits());
+    TextureSet {
+        name: format!("pilus_card_{}", kind.as_str()),
+        size: size_u,
+        base_color: base,
+        normal: Some(normal),
+        metallic_roughness: mr,
+        emissive: None,
+        alpha_cutoff: CARD_ALPHA_CUTOFF,
+        hash: h.finish(),
+        work: n as u64 * n as u64 * count as u64,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Noise that tiles
 
 #[inline]
@@ -1508,5 +1746,72 @@ mod tests {
         // Every preset produces a distinct texture hash.
         let unique: std::collections::BTreeSet<u64> = hashes.values().copied().collect();
         assert_eq!(unique.len(), MicroDetailPreset::ALL.len());
+    }
+
+    const HAIR_BASE: Rgba = [0.36, 0.22, 0.13, 1.0];
+    const HAIR_TIP: Rgba = [0.52, 0.36, 0.22, 1.0];
+
+    /// Strand cards: deterministic, sized to a power of two in 64..=512, and distinct per kind
+    /// and seed.
+    #[test]
+    fn strand_cards_bake_deterministically_and_clamp_their_size() {
+        let mut hashes = std::collections::BTreeSet::new();
+        for kind in CardKind::ALL {
+            assert_eq!(CardKind::parse(kind.as_str()), Some(kind));
+            let a = pilus_card_texture(kind, HAIR_BASE, HAIR_TIP, 64, 7);
+            let b = pilus_card_texture(kind, HAIR_BASE, HAIR_TIP, 64, 7);
+            assert_eq!(a, b, "{} must bake bit-identically", kind.as_str());
+            assert_eq!(a.base_color.len(), 64 * 64 * 4);
+            assert_eq!(a.alpha_cutoff, CARD_ALPHA_CUTOFF);
+            assert!(hashes.insert(a.hash), "{} hash collides", kind.as_str());
+            assert_ne!(a.hash, pilus_card_texture(kind, HAIR_BASE, HAIR_TIP, 64, 8).hash, "seed is part of the identity");
+        }
+        assert_eq!(CardKind::parse("mohawk"), None);
+        for (asked, got) in [(8, 64), (100, 128), (256, 256), (300, 512), (4096, 512)] {
+            assert_eq!(pilus_card_texture(CardKind::FurTuft, HAIR_BASE, HAIR_TIP, asked, 1).size, got, "size {asked}");
+        }
+    }
+
+    /// Dense roots, wispy tips, clean side margins, and every channel in its documented range.
+    #[test]
+    fn strand_cards_are_dense_at_the_root_and_wispy_at_the_tip() {
+        let cut = (CARD_ALPHA_CUTOFF * 255.0) as u8;
+        for kind in CardKind::ALL {
+            let set = pilus_card_texture(kind, HAIR_BASE, HAIR_TIP, 128, 3);
+            let n = set.size as usize;
+            let solid = |y0: usize, y1: usize| -> f32 {
+                let mut k = 0usize;
+                for y in y0..y1 {
+                    for x in 0..n {
+                        k += usize::from(set.base_color[(y * n + x) * 4 + 3] > cut);
+                    }
+                }
+                k as f32 / ((y1 - y0) * n) as f32
+            };
+            let root = solid(0, n / 4);
+            let tip = solid(n * 65 / 100, n);
+            assert!(root > 0.75, "{}: root coverage {root}", kind.as_str());
+            assert!(tip > 0.01 && tip < root * 0.75, "{}: tip coverage {tip} vs root {root}", kind.as_str());
+            for y in 0..n {
+                // The card's long edges (and so the slab's side walls) are cut.
+                assert!(set.base_color[(y * n) * 4 + 3] <= cut && set.base_color[(y * n + n - 1) * 4 + 3] <= cut, "{} row {y}: edge not cut", kind.as_str());
+            }
+            let nrm = set.normal.as_ref().expect("card normal map");
+            let lum = |y: usize| -> f32 { (0..n).map(|x| set.base_color[(y * n + x) * 4 + 1] as f32).sum::<f32>() / n as f32 };
+            assert!(lum(n / 10) < lum(n * 85 / 100), "{}: roots must be darker than tips", kind.as_str());
+            let (lo, hi) = ((0.28f32 * 255.0) as u8, (0.46f32 * 255.0 + 1.0) as u8);
+            let mut bent = false;
+            for p in 0..n * n {
+                assert!(nrm[p * 4 + 2] >= 127, "{}: normal faces away", kind.as_str());
+                bent |= nrm[p * 4].abs_diff(128) > 40;
+                let (ao, g, b) = (set.metallic_roughness[p * 4], set.metallic_roughness[p * 4 + 1], set.metallic_roughness[p * 4 + 2]);
+                assert!((lo..=hi).contains(&g), "{}: roughness {g}", kind.as_str());
+                assert_eq!(b, 0, "{}: hair is dielectric", kind.as_str());
+                assert!(ao > 0);
+            }
+            assert!(bent, "{}: fibres must bend the normal across u", kind.as_str());
+            // The root is more occluded than the tip.
+            assert!(set.metallic_roughness[(n / 2) * 4] < set.metallic_roughness[((n - 2) * n + n / 2) * 4], "{}: root AO", kind.as_str());
+        }
     }
 }

@@ -1396,6 +1396,9 @@ pub struct ModelExtras {
     /// Optional anisotropic hair/fur shading metadata keyed by base material name (only populated
     /// for materials referenced by this model's parts that declare `"hair"` in the project style).
     pub hair_styles: std::collections::BTreeMap<String, crate::style::HairStyleMeta>,
+    /// Optional skin subsurface-scattering metadata keyed by base material name (only populated
+    /// for materials referenced by this model's parts that declare `"skin"` in the project style).
+    pub skin_styles: std::collections::BTreeMap<String, crate::style::SkinStyleMeta>,
     /// The first terrain a `terrain` generator made (heights for physics, navigation and a terrain
     /// renderer), in the part's space before its ops.
     pub terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
@@ -1850,10 +1853,14 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         tally.terrain.borrow().as_ref().and_then(|t| t.render.as_ref()).map(|r| r.layers.iter().filter_map(|l| l.texture.clone()).collect()).unwrap_or_default();
     let (textures, all_work) = procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, tally.work.get())?;
     let mut hair_styles = BTreeMap::new();
+    let mut skin_styles = BTreeMap::new();
     for p in &lods[0].parts {
         let base = p.material.split_once('+').map_or(p.material.as_str(), |(b, _)| b);
         if let Some(meta) = params.style.hair_meta(base) {
             hair_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
+        }
+        if let Some(meta) = params.style.skin_meta(base) {
+            skin_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
         }
     }
     let mut h = StableHasher::new();
@@ -1884,6 +1891,14 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     h.write_u8(0);
                 }
             }
+        }
+    }
+    // Models without skin metadata hash exactly as they did before skin metadata existed.
+    if !skin_styles.is_empty() {
+        h.write_u8(6);
+        for (k, m) in &skin_styles {
+            h.write_str(k);
+            m.hash_into(&mut h);
         }
     }
     // Unrigged models hash exactly as they did before rigs existed.
@@ -1965,6 +1980,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         extras: ModelExtras {
             textures,
             hair_styles,
+            skin_styles,
             terrain,
             terrain_transform,
             stats,
