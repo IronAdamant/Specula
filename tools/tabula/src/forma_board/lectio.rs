@@ -396,11 +396,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(g.figure(&[0, 1]).is_ok());
         g.max_vertices = 10;
-        let e = g.figure(&[0, 1]).err().expect("refused");
+        let e = g.figure(&[0, 1]).expect_err("refused");
         assert!(e.contains("\"code\":\"too_much_geometry\"") && e.contains("\"vertices\":11"), "{e}");
         g.max_vertices = 11;
         g.max_triangles = 12;
-        assert!(g.figure(&[0, 1]).err().expect("refused").contains("\"triangles\":13"));
+        assert!(g.figure(&[0, 1]).expect_err("refused").contains("\"triangles\":13"));
         assert!(g.figure(&[0]).is_ok());
     }
 
