@@ -1246,6 +1246,13 @@ mod tests {
         assert!(out == of && of > 0, "{out} of {of}");
         assert_eq!(count(col("trunk_d")).0, 0);
         assert_eq!(count(col("leg_r_front")).0, 0);
+        // Each leg's front and back: its run's, from the ankles' vertical (the legs are 0.08 deep,
+        // centred on it).
+        let plain = rows_of(standing());
+        let at = |k: &str| plain[30][col(k)].unwrap() * 1.75;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(near(at("leg_r_front"), 0.04) && near(at("leg_r_back"), -0.04) && near(at("leg_l_front"), 0.04) && near(at("leg_l_back"), -0.04));
+        assert!(plain[80][col("leg_l_front")].is_none() && near(plain[80][col("trunk_front")].unwrap() * 1.75, 0.10));
         let (out, of) = count(col("leg_gap"));
         assert!(out == of && of > 0, "{out} of {of}");
     }
@@ -1316,5 +1323,19 @@ mod tests {
         assert!(!r.accept_lean);
         assert!(a(&["--ref", "a.glb", "--accept-lean", "--out", "x"]).unwrap().accept_lean);
         assert!(a(&["--ours", "male", "--accept-lean", "--out", "x"]).is_err());
+        // Several references: each with a name of its own, at most six, and only round ours.
+        let refs = |n: usize| (0..n).flat_map(|i| ["--ref".to_owned(), format!("r{i}.glb")]).collect::<Vec<String>>();
+        let with = |extra: &[&str], n: usize| {
+            let mut v: Vec<String> = extra.iter().map(|s| (*s).to_owned()).collect();
+            v.extend(refs(n));
+            v.extend(["--out".to_owned(), "x".to_owned()]);
+            parse(cli::Args::new(v))
+        };
+        assert_eq!(with(&["--ours", "male"], 6).unwrap().refs.len(), 6);
+        assert!(with(&["--ours", "male"], 7).is_err());
+        assert!(with(&[], 2).is_err(), "several references need --ours");
+        assert_eq!(with(&[], 1).unwrap().refs.len(), 1);
+        assert!(a(&["--ours", "male", "--ref", "a/x.glb", "--ref", "b/x.glb", "--out", "x"]).is_err(), "two named x");
+        assert_eq!(file_name_of(Path::new("d/m01 (copy).glb")), "m01__copy_");
     }
 }
