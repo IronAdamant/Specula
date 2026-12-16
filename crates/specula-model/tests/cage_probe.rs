@@ -396,7 +396,7 @@ const LEFT_BESIDE_A_FEATURE: [Alternation; 3] = [("column", 22, 14), ("row", 6, 
 /// Plain skin carries no form narrower than six rings (FORM_MEND 3.4): over plain skin, along
 /// columns and along rows, no vertex's curvature (of at least [`FLAT_K`]) has a sign other than
 /// both its neighbours', on the man and the woman, but those listed with their cause. Before the
-/// fairing the man had 10 and the woman 13.
+/// fairing (switched off, 2026-12-17) the man had 9 along rows and none along columns.
 #[test]
 fn plain_skin_alternates_only_beside_a_feature() {
     for sex in [Sex::Male, Sex::Female] {
