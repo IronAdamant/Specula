@@ -416,15 +416,15 @@ fn views(m: &Model) -> (ViewSet, ViewSet, ViewSet, Vec<String>) {
     let trunk_c = [0.0, 0.635 * s, mid_z(0.70)];
     // The body's own run at each height: the trunk's, or below it from the right leg's outside to
     // the left leg's; a hand or an arm held away is outside it.
-    let step = 0.0025 * s;
-    let spans: Vec<Option<[f64; 2]>> = (0..=400)
+    let step = 0.001 * s;
+    let spans: Vec<Option<[f64; 2]>> = (0..=1000)
         .map(|i| {
             let l = sectio::level(fig, i as f64 * step);
             l.trunk.map(|r| [r.x0, r.x1]).or_else(|| Some([l.leg_r?.x0, l.leg_l?.x1]))
         })
         .collect();
     let mut trunk_side = close(RIGHT_SIDE, trunk_c, 0.21);
-    trunk_side.keep = Some(pictura::Band { y0: 0.0, step, spans, margin: 0.004 * s });
+    trunk_side.keep = Some(pictura::Band { y0: 0.0, step, spans, margin: 0.008 * s });
     let (hand_c, hand_note) = left_hand(fig, s);
     notes.push(hand_note);
     let leg_at = |h: f64| -> [f64; 3] {
@@ -441,8 +441,8 @@ fn views(m: &Model) -> (ViewSet, ViewSet, ViewSet, Vec<String>) {
             ("trunk, front".to_owned(), close(FRONT, trunk_c, 0.21)),
             ("trunk, side from its right, arms cut away where apart from the body".to_owned(), trunk_side),
             ("trunk, back".to_owned(), close(BACK, trunk_c, 0.21)),
-            ("left hand, front".to_owned(), close(FRONT, hand_c, 0.065)),
-            ("left hand, outside".to_owned(), close(LEFT_SIDE, hand_c, 0.065)),
+            ("left hand, front".to_owned(), close(FRONT, hand_c, 0.085)),
+            ("left hand, outside".to_owned(), close(LEFT_SIDE, hand_c, 0.085)),
             ("left knee, front".to_owned(), close(FRONT, knee_c, 0.07)),
             ("left knee, outside".to_owned(), close(LEFT_SIDE, knee_c, 0.07)),
             ("left foot, outside".to_owned(), close(LEFT_SIDE, foot_c, 0.085)),
