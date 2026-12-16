@@ -14,7 +14,7 @@ use super::sectio::Span;
 /// Pixels for the whole stature, on both axes.
 pub const PX_PER_STATURE: f64 = 900.0;
 /// Each pixel is drawn as `SS × SS` samples.
-const SS: usize = 2;
+pub(super) const SS: usize = 2;
 /// The widest a graph reaches each way from its zero, fraction of stature (the picture's
 /// ceiling: anything past it is clipped at the edge).
 const REACH: f64 = 0.6;
@@ -85,7 +85,7 @@ const SHAPE_PX: f64 = 260.0;
 const SHAPE_JUMP: f64 = 0.25;
 
 /// A picture being drawn at `SS` samples a pixel.
-struct Canvas {
+pub(super) struct Canvas {
     w: usize,
     h: usize,
     rgb: Vec<[f64; 3]>,
@@ -96,7 +96,7 @@ fn f3(c: [u8; 3]) -> [f64; 3] {
 }
 
 impl Canvas {
-    fn new(w: usize, h: usize) -> Canvas {
+    pub(super) fn new(w: usize, h: usize) -> Canvas {
         Canvas { w, h, rgb: vec![f3(WHITE); w * h] }
     }
     fn blend(&mut self, x: i64, y: i64, c: [u8; 3], a: f64) {
@@ -117,7 +117,7 @@ impl Canvas {
         }
     }
     /// A round dab of radius `r` at `(x, y)`, opaque (so dabs that overlap make no darker spot).
-    fn dab(&mut self, x: f64, y: f64, r: f64, c: [u8; 3]) {
+    pub(super) fn dab(&mut self, x: f64, y: f64, r: f64, c: [u8; 3]) {
         let (x0, x1, y0, y1) = ((x - r).floor() as i64, (x + r).ceil() as i64, (y - r).floor() as i64, (y + r).ceil() as i64);
         for py in y0..=y1 {
             for px in x0..=x1 {
@@ -129,7 +129,7 @@ impl Canvas {
         }
     }
     /// A polyline `width` samples wide; dashed (`dash` samples on, as many off) when asked.
-    fn line(&mut self, pts: &[[f64; 2]], width: f64, c: [u8; 3], dash: Option<f64>) {
+    pub(super) fn line(&mut self, pts: &[[f64; 2]], width: f64, c: [u8; 3], dash: Option<f64>) {
         let mut run = 0.0;
         for w in pts.windows(2) {
             let (a, b) = (w[0], w[1]);
@@ -149,7 +149,7 @@ impl Canvas {
         }
     }
     /// The picture at one sample a pixel.
-    fn down(&self) -> (Vec<u8>, usize, usize) {
+    pub(super) fn down(&self) -> (Vec<u8>, usize, usize) {
         let (w, h) = (self.w / SS, self.h / SS);
         let mut out = vec![0u8; w * h * 4];
         for y in 0..h {
