@@ -22,7 +22,7 @@ use specula_model::nervus::vinculum::Kind;
 use specula_model::{BuildParams, MeshData, Rig, Style};
 use specula_protocol::ToolOutput;
 
-use super::inspect_geom::{band_x_span, band_z_span, dist_mm, mesh_aabb, point_inside_mesh, point_to_mesh_dist_mm};
+use super::inspect_geom::{band_x_span_bones, band_z_span, dist_mm, mesh_aabb, point_inside_mesh, point_to_mesh_dist_mm};
 use super::{
     group, kind_word, lay_out, nums, paint_all, project, same_recipe, view_from, view_json, Ask,
     Dot, Drawing, Fault, Line, NodesDrawn, NodesOverlay, Refusal, View, ANSWER_BYTES,
@@ -496,13 +496,46 @@ fn build_homo_body_data(
     let spine_y = bone_index(Some(&rig), "spine").map_or(hi[1] * 0.60, |b| f64::from(rig.bones[b].head[1]));
     let hip_y = bone_index(Some(&rig), "hips").map_or(hi[1] * 0.52, |b| f64::from(rig.bones[b].head[1]));
 
+    let root_b = bone_index(Some(&rig), "root");
+    let head_b = bone_index(Some(&rig), "head");
+    let chest_b = bone_index(Some(&rig), "chest");
+    let spine_b = bone_index(Some(&rig), "spine");
+    let hips_b = bone_index(Some(&rig), "hips");
+    let torso_bones: Vec<u8> = [hips_b, spine_b, chest_b]
+        .into_iter()
+        .flatten()
+        .map(|b| b as u8)
+        .collect();
+    let hip_bones: Vec<u8> = [
+        hips_b,
+        spine_b,
+        bone_index(Some(&rig), "thigh_l"),
+        bone_index(Some(&rig), "thigh_r"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|b| b as u8)
+    .collect();
+    let shoulder_bones: Vec<u8> = [
+        chest_b,
+        bone_index(Some(&rig), "upperarm_l"),
+        bone_index(Some(&rig), "upperarm_r"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|b| b as u8)
+    .collect();
+
     push_station("body.vertex", "head", [0.0, hi[1], 0.0]);
     push_station("body.cervicale", "neck", [0.0, head_y, -0.04]);
-    let shoulder_x = man.body().dimension("biacromial_breadth").map_or(0.20, |mm| mm / 2000.0);
     let sh_y = bone_index(Some(&rig), "upperarm_l").map_or(hi[1] * 0.81, |b| f64::from(rig.bones[b].head[1]));
+    let shoulder_x = bone_index(Some(&rig), "upperarm_l")
+        .map(|b| f64::from(rig.bones[b].head[0]).abs())
+        .or_else(|| man.body().dimension("biacromial_breadth").map(|mm| mm / 2000.0))
+        .unwrap_or(0.18);
     push_station("body.acromion_l", "chest", [shoulder_x, sh_y, 0.0]);
     push_station("body.acromion_r", "chest", [-shoulder_x, sh_y, 0.0]);
-    if let Some((cl, cr)) = band_x_span(mesh, chest_y, 0.03, 0.28) {
+    if let Some((cl, cr)) = band_x_span_bones(mesh, chest_y, 0.03, 0.28, &torso_bones) {
         push_station("body.chest_l", "chest", cl);
         push_station("body.chest_r", "chest", cr);
     }
@@ -510,11 +543,11 @@ fn build_homo_body_data(
         push_station("body.chest_front", "chest", cf);
         push_station("body.chest_back", "chest", cb);
     }
-    if let Some((wl, wr)) = band_x_span(mesh, spine_y, 0.03, 0.26) {
+    if let Some((wl, wr)) = band_x_span_bones(mesh, spine_y, 0.03, 0.26, &torso_bones) {
         push_station("body.waist_l", "spine", wl);
         push_station("body.waist_r", "spine", wr);
     }
-    if let Some((hl, hr)) = band_x_span(mesh, hip_y, 0.035, 0.28) {
+    if let Some((hl, hr)) = band_x_span_bones(mesh, hip_y, 0.035, 0.28, &hip_bones) {
         push_station("body.hip_l", "hips", hl);
         push_station("body.hip_r", "hips", hr);
     }
@@ -532,11 +565,6 @@ fn build_homo_body_data(
 
     // Anatomical Calipers (body ANSUR II + face B1 targets).
     let mut calipers = Vec::new();
-    let root_b = bone_index(Some(&rig), "root");
-    let head_b = bone_index(Some(&rig), "head");
-    let chest_b = bone_index(Some(&rig), "chest");
-    let spine_b = bone_index(Some(&rig), "spine");
-    let hips_b = bone_index(Some(&rig), "hips");
 
     add_caliper(
         &mut calipers,
@@ -547,16 +575,16 @@ fn build_homo_body_data(
         head_b,
         Some(man.body().stature() * 1000.0),
     );
-    if let (Some(al), Some(ar)) = (band_x_span(mesh, sh_y, 0.03, 0.30).map(|s| s.0), band_x_span(mesh, sh_y, 0.03, 0.30).map(|s| s.1)) {
+    if let Some((al, ar)) = band_x_span_bones(mesh, sh_y + 0.015, 0.025, 0.30, &shoulder_bones) {
         add_caliper(&mut calipers, "shoulder_breadth", al, ar, chest_b, chest_b, man.body().dimension("bideltoid_breadth").or_else(|| man.body().dimension("biacromial_breadth")));
     }
-    if let Some((cl, cr)) = band_x_span(mesh, chest_y, 0.03, 0.26) {
+    if let Some((cl, cr)) = band_x_span_bones(mesh, chest_y, 0.03, 0.26, &torso_bones) {
         add_caliper(&mut calipers, "chest_breadth", cl, cr, chest_b, chest_b, man.body().dimension("chest_breadth"));
     }
-    if let Some((wl, wr)) = band_x_span(mesh, spine_y, 0.03, 0.25) {
+    if let Some((wl, wr)) = band_x_span_bones(mesh, spine_y, 0.03, 0.25, &torso_bones) {
         add_caliper(&mut calipers, "waist_breadth", wl, wr, spine_b, spine_b, man.body().dimension("waist_breadth"));
     }
-    if let Some((hl, hr)) = band_x_span(mesh, hip_y, 0.035, 0.28) {
+    if let Some((hl, hr)) = band_x_span_bones(mesh, hip_y, 0.035, 0.28, &hip_bones) {
         add_caliper(&mut calipers, "hip_breadth", hl, hr, hips_b, hips_b, man.body().dimension("hip_breadth"));
     }
     if let (Some(sh), Some(wr)) = (bone_index(Some(&rig), "upperarm_l"), bone_index(Some(&rig), "hand_l")) {
@@ -691,23 +719,18 @@ fn load_body_plan_data(shape: &Json) -> Result<BodyPlanData, Refusal> {
     Ok(data)
 }
 
-fn primary_bone(weights: &[(String, f64)]) -> String {
-    weights
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or_else(|| "root".to_owned(), |(b, _)| b.clone())
-}
-
 fn build_body_plan_data(
     part: &FoundPart,
     mesh: &MeshData,
     model_rig: Option<&Rig>,
 ) -> Result<(ModernData, Option<Rig>), Refusal> {
     let plan_data = load_body_plan_data(&part.shape)?;
+    let built = planum_data::build_body(&plan_data, Some(0))
+        .map_err(|e| ("nodes_refused", format!("body_plan build failed: {e}"), vec![]))?;
+    let insp = planum_data::plan_inspect_data(&plan_data, &built, None);
     let rig = match model_rig {
         Some(r) => r.clone(),
-        None => planum_data::build_rig_only(&plan_data)
-            .map_err(|e| ("nodes_refused", format!("body_plan rig failed: {e}"), vec![]))?,
+        None => built.rig.clone(),
     };
     let rig_names: Vec<String> = rig.bones.iter().map(|b| b.name.clone()).collect();
     let (lo, hi) = mesh_aabb(mesh);
@@ -717,74 +740,15 @@ fn build_body_plan_data(
     let mut bones = Vec::new();
     add_rig_nodes_and_links(&rig, mesh, &mut nodes, &mut links, &mut bones);
 
-    // Trunk anatomical stations (withers, croup, chest keel, waist, dorsal crest).
-    let mut withers_pt: Option<([f64; 3], String)> = None;
-    let mut croup_pt: Option<([f64; 3], String)> = None;
-    struct TrunkMeasure {
-        top: [f64; 3],
-        bot: [f64; 3],
-        depth: f64,
-        width: f64,
-        bone: String,
-    }
-    let mut deepest_chest: Option<TrunkMeasure> = None;
-    let mut narrow_waist: Option<TrunkMeasure> = None;
-
-    let n_trunk = plan_data.trunk.len();
-    for (si, sec) in plan_data.trunk.iter().enumerate() {
-        let top = [sec.center[0], sec.center[1] + sec.ry_up, sec.center[2]];
-        let bot = [sec.center[0], sec.center[1] - sec.ry_dn, sec.center[2]];
-        let depth = sec.ry_up + sec.ry_dn;
-        let width = sec.rx * 2.0;
-        let bname = primary_bone(&sec.weights);
-        let bidx = bone_index(Some(&rig), &bname);
-
-        let idx = nodes.len();
-        nodes.push(ModernNode {
-            i: idx,
-            name: format!("trunk.s{si}.dorsal"),
-            kind: Kind::Station,
-            bone: bname.clone(),
-            bone_idx: bidx,
-            pos: top,
-            surface_dist_mm: Some(point_to_mesh_dist_mm(top, mesh)),
-            bone_inside_mesh: None,
-        });
-        let idx_v = nodes.len();
-        nodes.push(ModernNode {
-            i: idx_v,
-            name: format!("trunk.s{si}.ventral"),
-            kind: Kind::Station,
-            bone: bname.clone(),
-            bone_idx: bidx,
-            pos: bot,
-            surface_dist_mm: Some(point_to_mesh_dist_mm(bot, mesh)),
-            bone_inside_mesh: None,
-        });
-
-        let frac = si as f64 / (n_trunk.saturating_sub(1).max(1) as f64);
-        if (0.20..=0.70).contains(&frac) && withers_pt.as_ref().is_none_or(|(p, _)| top[1] > p[1]) {
-            withers_pt = Some((top, bname.clone()));
-        }
-        if frac <= 0.35 && croup_pt.as_ref().is_none_or(|(p, _)| top[1] > p[1]) {
-            croup_pt = Some((top, bname.clone()));
-        }
-        if (0.30..=0.75).contains(&frac) && deepest_chest.as_ref().is_none_or(|d| depth > d.depth) {
-            deepest_chest = Some(TrunkMeasure { top, bot, depth, width, bone: bname.clone() });
-        }
-        if (0.15..=0.50).contains(&frac) && narrow_waist.as_ref().is_none_or(|w| depth < w.depth) {
-            narrow_waist = Some(TrunkMeasure { top, bot, depth, width, bone: bname.clone() });
-        }
-    }
-
-    // Named creature landmarks: withers, croup, mouth/lips/jaw, and branch tips.
-    let mut push_lm = |name: String, bone: String, pos: [f64; 3]| {
+    // Emit all scaled, ground-aligned anatomical landmarks directly from the single authoritative
+    // `planum_data::plan_inspect_data` source of truth (exact match with `SUMMARY.json` calipers).
+    let mut push_lm = |name: String, bone: String, pos: [f64; 3], kind: Kind| {
         let idx = nodes.len();
         let bidx = bone_index(Some(&rig), &bone);
         nodes.push(ModernNode {
             i: idx,
             name,
-            kind: Kind::Landmark,
+            kind,
             bone,
             bone_idx: bidx,
             pos,
@@ -792,68 +756,63 @@ fn build_body_plan_data(
             bone_inside_mesh: None,
         });
     };
-    if let Some((pt, b)) = &withers_pt {
-        push_lm("trunk.withers".into(), b.clone(), *pt);
-    }
-    if let Some((pt, b)) = &croup_pt {
-        push_lm("trunk.croup".into(), b.clone(), *pt);
+
+    let find_insp = |needle: &str| insp.nodes.iter().find(|n| n.name == needle);
+    for n in &insp.nodes {
+        if n.kind == "bone" {
+            continue;
+        }
+        let norm_name = if let Some(rest) = n.name.strip_prefix("branch:") {
+            format!("branch.{rest}")
+        } else {
+            n.name.clone()
+        };
+        let bname = n.bone.clone().unwrap_or_else(|| "root".to_owned());
+        let kind = if n.kind == "trunk" || n.kind == "anchor" { Kind::Station } else { Kind::Landmark };
+        push_lm(norm_name, bname, n.pos, kind);
     }
 
     let mut calipers = Vec::new();
     let root_b = bone_index(Some(&rig), "root");
 
-    if let Some(m) = &plan_data.mouth {
-        let r0 = m.row_start.min(plan_data.trunk.len().saturating_sub(1));
-        let r1 = m.row_end.min(plan_data.trunk.len().saturating_sub(1));
-        let s0 = &plan_data.trunk[r0];
-        let s1 = &plan_data.trunk[r1];
-        let hinge = [s0.center[0], s0.center[1] - s0.ry_dn * 0.2, s0.center[2]];
-        let upper_lip = [s1.center[0], s1.center[1] + s1.ry_up * 0.15, s1.center[2]];
-        let lower_lip = [s1.center[0], s1.center[1] - s1.ry_dn * 0.65, s1.center[2]];
-        let head_name = primary_bone(&s1.weights);
-        let jaw_name = m.jaw_bone.clone();
-        push_lm("mouth.hinge".into(), head_name.clone(), hinge);
-        push_lm("mouth.upper_lip".into(), head_name.clone(), upper_lip);
-        push_lm("mouth.lower_lip".into(), jaw_name.clone(), lower_lip);
+    if let (Some(ul), Some(ll)) = (find_insp("mouth.upper_lip"), find_insp("mouth.lower_lip")) {
+        let head_name = ul.bone.as_deref().unwrap_or("head");
+        let jaw_name = ll.bone.as_deref().unwrap_or("jaw");
         add_caliper(
             &mut calipers,
             "jaw_aperture",
-            upper_lip,
-            lower_lip,
-            bone_index(Some(&rig), &head_name),
-            bone_index(Some(&rig), &jaw_name),
+            ul.pos,
+            ll.pos,
+            bone_index(Some(&rig), head_name),
+            bone_index(Some(&rig), jaw_name),
             None,
         );
     }
 
-    for br in &plan_data.branches {
-        if let Some(last) = br.stations.last() {
-            let bname = primary_bone(&last.weights);
-            push_lm(format!("branch.{}.tip", br.name), bname.clone(), last.center);
-            if br.mirror {
-                let mb = bname.replace("_l", "_r");
-                push_lm(format!("branch.{}_r.tip", br.name), mb, [-last.center[0], last.center[1], last.center[2]]);
-            }
-        }
-    }
-
-    // Creature proportion calipers.
+    // Creature proportion calipers (exact match with `PlanCalipers` from `plan_inspect_data`).
     add_caliper(&mut calipers, "body_length", [0.0, (lo[1] + hi[1]) * 0.5, lo[2]], [0.0, (lo[1] + hi[1]) * 0.5, hi[2]], root_b, root_b, None);
-    if let Some((w, b)) = &withers_pt {
-        add_caliper(&mut calipers, "withers_height", [w[0], 0.0, w[2]], *w, root_b, bone_index(Some(&rig), b), None);
+    if let Some(w) = find_insp("trunk.withers") {
+        let wb = w.bone.as_deref().unwrap_or("chest");
+        add_caliper(&mut calipers, "withers_height", [w.pos[0], 0.0, w.pos[2]], w.pos, root_b, bone_index(Some(&rig), wb), None);
     }
-    if let Some((c, b)) = &croup_pt {
-        add_caliper(&mut calipers, "rump_height", [c[0], 0.0, c[2]], *c, root_b, bone_index(Some(&rig), b), None);
+    if let Some(c) = find_insp("trunk.croup") {
+        let cb = c.bone.as_deref().unwrap_or("pelvis");
+        add_caliper(&mut calipers, "rump_height", [c.pos[0], 0.0, c.pos[2]], c.pos, root_b, bone_index(Some(&rig), cb), None);
     }
-    if let Some(ch) = &deepest_chest {
-        let bi = bone_index(Some(&rig), &ch.bone);
-        add_caliper(&mut calipers, "chest_depth", ch.bot, ch.top, bi, bi, None);
-        let mid_y = 0.5 * (ch.top[1] + ch.bot[1]);
-        add_caliper(&mut calipers, "chest_width", [ch.width * 0.5, mid_y, ch.top[2]], [-ch.width * 0.5, mid_y, ch.top[2]], bi, bi, None);
+    if let Some(ch) = find_insp("trunk.chest_keel") {
+        let bi = bone_index(Some(&rig), ch.bone.as_deref().unwrap_or("chest"));
+        let bot = ch.pos;
+        let top = [bot[0], bot[1] + insp.calipers.chest_depth_m, bot[2]];
+        add_caliper(&mut calipers, "chest_depth", bot, top, bi, bi, None);
+        let mid_y = 0.5 * (top[1] + bot[1]);
+        let hw = 0.5 * insp.calipers.chest_width_m;
+        add_caliper(&mut calipers, "chest_width", [hw, mid_y, bot[2]], [-hw, mid_y, bot[2]], bi, bi, None);
     }
-    if let Some(wa) = &narrow_waist {
-        let bi = bone_index(Some(&rig), &wa.bone);
-        add_caliper(&mut calipers, "waist_depth", wa.bot, wa.top, bi, bi, None);
+    if let Some(wa) = find_insp("trunk.waist") {
+        let bi = bone_index(Some(&rig), wa.bone.as_deref().unwrap_or("spine"));
+        let bot = wa.pos;
+        let top = [bot[0], bot[1] + insp.calipers.waist_depth_m, bot[2]];
+        add_caliper(&mut calipers, "waist_depth", bot, top, bi, bi, None);
     }
     add_caliper(&mut calipers, "ground_contact_y", [0.0, 0.0, 0.0], [0.0, lo[1], 0.0], root_b, root_b, Some(0.0));
 
@@ -1165,22 +1124,48 @@ pub fn paint_on(
                 }
 
                 // 2. Optional anatomical measurement calipers (line + perpendicular ticks + mm label).
+                // Skip off-screen calipers (so face close-ups show B1 facial calipers rather than
+                // clamped full-body bars) and skip foreshortened calipers whose 3D axis points
+                // nearly along the camera ray (e.g. transverse breadths in pure side profile).
                 let mut calipers_drawn = 0usize;
                 if o.ask.show_calipers {
+                    let (wf, hf) = (width as f32, height as f32);
+                    let in_vp = |pt: [f32; 2]| pt[0] >= -8.0 && pt[0] <= wf + 8.0 && pt[1] >= -8.0 && pt[1] <= hf + 8.0;
+                    let to_world = |pt: [f64; 3]| model.transform_point(Vec3::new(pt[0] as f32, pt[1] as f32, pt[2] as f32));
+                    let cam_dir = (camera.target - camera.eye).normalize();
                     for c in &calipers {
+                        let wa = to_world(c.a);
+                        let wb = to_world(c.b);
+                        let axis = wb - wa;
+                        let alen = axis.length();
+                        if alen <= 1e-5 || (axis.dot(cam_dir) / alen).abs() > 0.80 {
+                            continue;
+                        }
                         let (Some(pa), Some(pb)) = (project(&view, c.a).0, project(&view, c.b).0) else { continue };
-                        p.line2d(pa, pb, CALIPER_COLOR, 1.8);
+                        if !(in_vp(pa) && in_vp(pb)) {
+                            continue;
+                        }
                         let (dx, dy) = (pb[0] - pa[0], pb[1] - pa[1]);
-                        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+                        let len = (dx * dx + dy * dy).sqrt();
+                        if len < 10.0 {
+                            continue;
+                        }
+                        p.line2d(pa, pb, CALIPER_COLOR, 1.8);
                         let (nx, ny) = (-dy / len * 5.0, dx / len * 5.0);
                         p.line2d([pa[0] - nx, pa[1] - ny], [pa[0] + nx, pa[1] + ny], CALIPER_COLOR, 1.6);
                         p.line2d([pb[0] - nx, pb[1] - ny], [pb[0] + nx, pb[1] + ny], CALIPER_COLOR, 1.6);
-                        let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5];
                         let tag = match c.delta_mm {
                             Some(d) => format!("{} {:.0}mm ({:+.0})", c.name, c.actual_mm, d),
                             None => format!("{} {:.0}mm", c.name, c.actual_mm),
                         };
-                        p.label(&tag, mid, CALIPER_COLOR, 200u64.saturating_sub(calipers_drawn as u64));
+                        // Place up to 5 golden caliper readout pills in a clear top-left legend
+                        // strip so dense center-of-frame node labels (41-bone face / creatures)
+                        // never crowd out or drop the quantitative mm readouts.
+                        if calipers_drawn < 5 {
+                            let pill_x = (8.0 + tag.len() as f32 * 3.4).min(wf * 0.45);
+                            let pill_y = 14.0 + calipers_drawn as f32 * 20.0;
+                            p.label(&tag, [pill_x, pill_y], CALIPER_COLOR, 200u64.saturating_sub(calipers_drawn as u64));
+                        }
                         calipers_drawn += 1;
                     }
                 }
@@ -1436,7 +1421,7 @@ pub fn picture_modern(
         ask: fitted.clone(),
         fault: Fault::None,
     });
-    frame.overlays.max_labels = MAX_LABELS;
+    frame.overlays.max_labels = MAX_LABELS + 8;
     frame.overlays.nodes = Some(Arc::clone(&overlay));
     let out = tools.send(session, crate::tools::Command::Frame(frame));
     if out.is_error {

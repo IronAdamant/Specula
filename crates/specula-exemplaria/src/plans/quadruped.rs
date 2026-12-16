@@ -819,19 +819,19 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
             "claw",
             "horse_mane",
             &bp,
-            (0.14 * d.h).clamp(0.06, 0.26),
-            0.86,
-            1.00,
-            Some("right"),
+            (0.16 * d.h).clamp(0.08, 0.28),
+            0.94,
+            1.05,
+            Some("center"),
         )?;
         w.pilus_creature_part(
             "tail_plume",
             "claw",
             "tail_plume",
             &bp,
-            (0.11 * d.h).clamp(0.06, 0.18),
-            0.80,
-            1.04,
+            (0.28 * d.h).clamp(0.12, 0.48),
+            0.95,
+            1.15,
             None,
         )?;
     }
@@ -1014,10 +1014,12 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> (f64, f64, f6
     let dorsal_ridge = if ridge_mane && sprawling { 1.16 } else { 1.0 };
 
     // Rows 0..8: trunk from rump (`z_rump`) to chest front (`z_chest`).
+    // Taper row 0 smoothly so short-tailed plantigrade mammals (bears) have rounded hindquarters
+    // rather than a flat vertical rear wall.
     let trunk_z_fracs = [0.0, 0.10, 0.20, 0.32, 0.45, 0.58, 0.72, 0.86, 1.00];
-    let trunk_rx_k = [0.34, 0.46, 0.50, 0.47, waist_rx * 0.48, waist_rx * 0.49, 0.50, 0.51, 0.40];
-    let trunk_ryu_k = [0.30, 0.44, 0.48, 0.46, 0.43, 0.44, 0.50, 0.52, 0.42];
-    let trunk_ryd_k = [0.24, 0.40, 0.46, 0.44, waist_ry * 0.44, waist_ry * 0.46, 0.50, 0.48, 0.38];
+    let trunk_rx_k = [if is_bear { 0.24 } else { 0.34 }, 0.46, 0.50, 0.47, waist_rx * 0.48, waist_rx * 0.49, 0.50, 0.51, 0.40];
+    let trunk_ryu_k = [if is_bear { 0.22 } else { 0.30 }, 0.44, 0.48, 0.46, 0.43, 0.44, 0.50, 0.52, 0.42];
+    let trunk_ryd_k = [if is_bear { 0.18 } else { 0.24 }, 0.40, 0.46, 0.44, waist_ry * 0.44, waist_ry * 0.46, 0.50, 0.48, 0.38];
 
     // Record placed dorsal midline and adjacent `az = 22.5 deg` heights for shoulder rows 6..=8.
     let cos_22_5_pow = dmath::exp_f64(dmath::ln_f64(0.923_879_532_511_286_7) * 2.0 / sq_body);
@@ -1028,7 +1030,7 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> (f64, f64, f6
     for r in 0..9 {
         let u = trunk_z_fracs[r];
         let z = lm.z_rump + u * d.bl;
-        let back_y = lm.y_back_hip * (1.0 - u) + lm.y_back_sh * u;
+        let back_y = lm.y_back_hip * (1.0 - u) + lm.y_back_sh * u - if r == 0 && is_bear { 0.08 * d.cd } else { 0.0 };
         let rx_base = d.rw * (1.0 - u) + d.cw * u;
         let rx = rx_base * trunk_rx_k[r];
         let ry_up = d.cd * trunk_ryu_k[r] * dorsal_ridge;
@@ -1188,7 +1190,7 @@ fn add_trunk(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) -> (f64, f64, f6
     let head_t_vals = [0.05 * skull_end, 0.45 * skull_end, 0.92 * skull_end];
     let head_rx_k = [0.48, 0.56, 0.49];
     let head_ryu_k = [0.94, 1.10, 0.90];
-    let head_ryd_k = [0.80, 0.88, 0.76];
+    let head_ryd_k = if is_equid { [0.96, 1.12, 0.86] } else { [0.80, 0.88, 0.76] };
     for i in 0..3 {
         let p = lerp3(lm.head_base, lm.nose_tip, head_t_vals[i]);
         let rx = d.hw * head_rx_k[i];
@@ -1557,7 +1559,10 @@ fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     } else if d.posture == "unguligrade" || lm.has_trunk {
         (0.45 * d.hw, brow[1] + 0.28 * cranium_h, brow[2], (0.095 * d.hw).max(0.008 * d.ov), [0.70, 0.05, 0.71])
     } else {
-        (0.37 * d.hw, brow[1] + 0.26 * cranium_h, brow[2] + 0.03 * d.hl, (0.105 * d.hw).max(0.008 * d.ov), [0.32, 0.04, 0.94])
+        // Place eyes cleanly at the lateral orbital margin (`0.42 * hw`) so broad-skulled felids
+        // (`lion`, `tiger`) never bury their eyeballs inside cranial skin, and angle gaze outward
+        // enough to show rich irises from 3/4 views.
+        (0.42 * d.hw, brow[1] + 0.24 * cranium_h, brow[2] + 0.04 * d.hl, (0.090 * d.hw).max(0.008 * d.ov), [0.54, 0.05, 0.84])
     };
     bp.sphere("eye_l", "head", pt(d, [ex, ey, ez]), sc(d, er), fwd, true, "head", "eye");
 }
@@ -1785,7 +1790,7 @@ fn write_clips(w: &mut Writing, d: &Dim, lm: &Landmarks) -> Result<(), Error> {
         let y_body_g = (lm.y_back_sh - d.y0 - 0.50 * d.cd - drop).max(0.05 * d.h);
         let foot_margin = if lm.has_trunk { 0.72 * lm.paw_r_fore } else if d.posture == "sprawling" { 0.0 } else { 0.45 * lm.paw_r_fore };
         let dip_foot = (lm.leg_x_max + foot_margin) * sin_f;
-        let mane_pad = if d.mane == "full" { 0.125 * d.h } else if d.mane == "ridge" && d.posture == "unguligrade" { 0.04 * d.h } else { 0.0 };
+        let mane_pad = if d.mane == "full" { 0.128 * d.h } else if d.mane == "ridge" && d.posture == "unguligrade" { 0.04 * d.h } else { 0.0 };
         let dip_body = (0.50 * d.cw.max(d.rw) + mane_pad) * sin_f - y_body_g * cos_f;
         let dip_ear = ear_x * sin_f - y_head_g * cos_f;
         let dip_gear = gear_x * sin_f - (y_head_g + 0.35 * d.fl) * cos_f;

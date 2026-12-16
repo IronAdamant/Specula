@@ -446,9 +446,23 @@ impl Engine {
         building
             .iter()
             .filter(|e| {
+                let pos = e.world_position();
+                let sy = e.scale.y.abs().max(1.0);
+                // Probe origin plus tall-character vertical envelope so close-up head/face/hand
+                // captures wait cleanly even when the entity's feet at `y = 0` sit below the frame.
+                let probes = [pos, pos + Vec3::new(0.0, 0.85 * sy, 0.0), pos + Vec3::new(0.0, 1.65 * sy, 0.0)];
                 views.iter().any(|v| {
-                    let p = v.camera.view_proj(v.width, v.height).mul_vec4(e.world_position().extend(1.0));
-                    sight::in_frame(e, v.include_ui) && p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
+                    if !sight::in_frame(e, v.include_ui) {
+                        return false;
+                    }
+                    if (pos - v.camera.target).length() <= 6.0 * sy {
+                        return true;
+                    }
+                    let vp = v.camera.view_proj(v.width, v.height);
+                    probes.iter().any(|&pt| {
+                        let p = vp.mul_vec4(pt.extend(1.0));
+                        p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
+                    })
                 })
             })
             .count()

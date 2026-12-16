@@ -622,7 +622,7 @@ impl MicroDetailParams {
     /// Physically grounded default parameters for `preset` tinted around `base_color`.
     pub fn for_preset(preset: MicroDetailPreset, base_color: Rgba) -> Self {
         let (normal_strength, roughness_base, color_variation, ao_strength) = match preset {
-            MicroDetailPreset::Skin => (1.6, 0.48, 0.08, 0.30),
+            MicroDetailPreset::Skin => (0.22, 0.56, 0.012, 0.14),
             MicroDetailPreset::Fur => (2.6, 0.72, 0.14, 0.55),
             MicroDetailPreset::Scales => (3.4, 0.40, 0.14, 0.65),
             MicroDetailPreset::Feathers => (2.4, 0.58, 0.12, 0.45),

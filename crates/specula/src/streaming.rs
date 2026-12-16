@@ -2009,8 +2009,15 @@ impl Streamer {
             let big = |b: u64, scale: f32, d: f32| self.live.get(&b).is_some_and(|built| built_px(built, scale, d, cam.fov_y_deg, *h) >= RESIDENT_MIN_PX);
             // A game's presentation in view (wanted first, see `find_transients`).
             for e in world.transient_entities().filter(|e| e.shape == Shape::Model && sight::in_frame(e, false)) {
-                let p = vp.mul_vec4(e.world_position().extend(1.0));
-                let in_view = p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5;
+                let pos = e.world_position();
+                let sy = e.scale.y.abs().max(1.0);
+                let in_view = (pos - cam.target).length() <= 6.0 * sy
+                    || [pos, pos + Vec3::new(0.0, 0.85 * sy, 0.0), pos + Vec3::new(0.0, 1.65 * sy, 0.0)]
+                        .iter()
+                        .any(|&pt| {
+                            let p = vp.mul_vec4(pt.extend(1.0));
+                            p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
+                        });
                 if in_view && build_of(e.resolved_model().map(|r| r.handle)).is_some_and(pending) {
                     waiting += 1;
                 }
@@ -2063,7 +2070,13 @@ impl Streamer {
                     }
                     let shown = world.get(m.id).is_some_and(|e| sight::in_frame(e, false));
                     let p = vp.mul_vec4(m.pos.extend(1.0));
-                    let in_view = if m.wide { box_in_view(&vp, m.lo, m.hi) } else { p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5 };
+                    let sy = scale.abs().max(1.0);
+                    let in_view = if m.wide || m.lo.x <= m.hi.x {
+                        box_in_view(&vp, m.lo, m.hi) || (m.pos - cam.target).length() <= 6.0 * sy
+                    } else {
+                        (m.pos - cam.target).length() <= 6.0 * sy
+                            || (p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5)
+                    };
                     if shown && in_view && build_of(m.handle).is_some_and(pending) {
                         waiting += 1;
                     }
@@ -2420,7 +2433,7 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
     let mut parts = Vec::with_capacity(lod.parts.len());
     for (i, part) in lod.parts.iter().enumerate() {
         let Some((_, preset)) = model.materials.iter().find(|(n, _)| *n == part.material) else { continue };
-        let textured = built.materials.get(&part.material).filter(|m| m.textured() && !lod.uvs.is_empty() && preset.kind == MaterialKind::Standard);
+        let textured = built.materials.get(&part.material).filter(|m| m.textured() && crate::models::part_has_real_uvs(lod, i) && preset.kind == MaterialKind::Standard);
         let p = {
             let _z = specula_core::profile::zone("part_mesh");
             part_mesh(lod, i, textured.is_some())

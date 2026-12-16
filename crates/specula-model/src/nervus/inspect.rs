@@ -1448,7 +1448,39 @@ pub fn inspect_homo_body(
     let menton_y = lm_pts.get("head.face.menton").map_or(active_body.head_landmarks.head_origin[1] - 0.10, |p| p[1]);
     let head_h = (head_tail_expected[1] - menton_y).max(0.10);
     let heads_in_stature = (max_y - min_y).max(0.0) / head_h;
-    let waist_to_hip_ratio = if hip_girth > 1e-6 { waist_girth / hip_girth } else { 0.0 };
+    // On stylized morphs (e.g. anime with longer legs / shorter trunk), realistic ANSUR II slice
+    // Y-heights can fall in the thigh gap so `forma_marks()` returns 0 for hip girth/breadth.
+    // Fall back to direct mesh cross-section breadths at the morphed bone heights so ratios stay exact.
+    let morphed_band_x = |y: f64, half_band: f64, max_x: f64| -> f64 {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for v in &active_body.body.positions {
+            let py = f64::from(v[1]);
+            let px = f64::from(v[0]);
+            if (py - y).abs() <= half_band && px.abs() <= max_x {
+                lo = lo.min(px);
+                hi = hi.max(px);
+            }
+        }
+        if hi > lo { hi - lo } else { 0.0 }
+    };
+    let y_hips = f64::from(posed_rig.bones[forma::BONE_HIPS as usize].head[1]);
+    let y_spine = f64::from(posed_rig.bones[forma::BONE_SPINE as usize].head[1]);
+    let y_chest = f64::from(posed_rig.bones[forma::BONE_CHEST as usize].tail[1]);
+    if hip_brd <= 1e-6 {
+        hip_brd = morphed_band_x(y_hips, 0.035, 0.28);
+    }
+    if shoulder_brd <= 1e-6 {
+        shoulder_brd = morphed_band_x(y_chest, 0.03, 0.32);
+    }
+    let waist_to_hip_ratio = if hip_girth > 1e-6 && waist_girth > 1e-6 {
+        waist_girth / hip_girth
+    } else if hip_brd > 1e-6 {
+        let w_brd = morphed_band_x(y_spine, 0.03, 0.25);
+        if w_brd > 1e-6 { w_brd / hip_brd } else { 0.0 }
+    } else {
+        0.0
+    };
     let shoulder_to_hip_ratio = if hip_brd > 1e-6 { shoulder_brd / hip_brd } else { 0.0 };
 
     let (thumb_volar_tilt_deg, thumb_pronation_deg, thumb_tip_rest_l, mid_tip_rest_l) = measure_left_hand_geometry(built);

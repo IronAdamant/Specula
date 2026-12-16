@@ -2217,16 +2217,16 @@ fn build_half_body(
 
     // ESTIMATE: proportional anatomical bust drape & gluteal relief amplitudes scaled to local
     // measured trunk depth so anterior/posterior extremes stay grounded to ANSUR II calipers.
-    let bust_amp = if is_female { 0.115 * chest_rz } else { 0.036 * chest_rz };
-    let glute_amp = if is_female { 0.095 * seat_rz } else { 0.068 * seat_rz };
+    let bust_amp = if is_female { 0.145 * chest_rz } else { 0.048 * chest_rz };
+    let glute_amp = if is_female { 0.115 * seat_rz } else { 0.078 * seat_rz };
 
     let row_spec = |r: usize| -> (f64, f64, f64, f64, f64) {
         // (rx, rz_front, rz_back, squareness, z_shift)
         // MEASURED radii/squareness on rows 1, 4, 7; ESTIMATE proportional sagittal S-curve offsets
         // and anatomical transitions (costal arch, IMF / lower pec border, clavicular shelf).
         match r {
-            0 => (hip_rx * 0.98, seat_rz * 0.94, seat_rz * 1.03, p_hip, -0.045 * seat_rz),
-            1 => (hip_rx * 1.00, seat_rz * 0.97, seat_rz * 1.03 - 0.45 * glute_amp, p_hip, -0.062 * seat_rz),
+            0 => (hip_rx * 0.96, seat_rz * 0.92, seat_rz * 0.99, (p_hip * 0.92).max(2.0), -0.035 * seat_rz),
+            1 => (hip_rx * 1.00, seat_rz * 0.98, seat_rz * 1.04 - 0.35 * glute_amp, p_hip, -0.058 * seat_rz),
             2 => (hip_rx * 1.00, seat_rz * 0.97, seat_rz * 1.04, p_hip, -0.028 * seat_rz),
             3 => (
                 0.52 * hip_rx + 0.48 * waist_rx,
@@ -2381,13 +2381,26 @@ fn build_half_body(
             z += z_off;
             let mut y_adj = y;
             // ESTIMATE: subtle oblique inguinal/subgluteal lift on row 0 without crowding row 1.
-            if r == 0 && (1..=9).contains(&c) {
-                let lat = dmath::sin_cos_deg(az).0.max(0.0);
-                let max_lift = (0.45 * (y_seat - y_rows[0])).clamp(0.0, 0.012 * s_h);
-                y_adj += max_lift * lat * lat;
-                if (7..=9).contains(&c) {
-                    // Subtle subgluteal fold recess under the gluteal apex.
-                    z += 0.18 * glute_amp * if c == 8 { 1.0 } else { 0.60 };
+            if r == 0 {
+                // Anatomical inguinal V-arch anteriorly (rising smoothly from pubis to lateral hip)
+                // and rounded subgluteal fold posteriorly (tucking cleanly under the buttocks).
+                if (1..=9).contains(&c) {
+                    let lat = dmath::sin_cos_deg(az).0.max(0.0);
+                    let max_lift = (0.55 * (y_seat - y_rows[0])).clamp(0.0, 0.022 * s_h);
+                    let ant_arch = if c <= 5 { 1.0 } else { 0.55 };
+                    y_adj += max_lift * lat * lat * ant_arch;
+                }
+                if c == 0 {
+                    // Pubic symphysis gentle taper into perineal saddle.
+                    z -= 0.08 * seat_rz;
+                } else if c == 1 {
+                    z -= 0.025 * seat_rz;
+                } else if (7..=9).contains(&c) {
+                    // Rounded subgluteal fold recess beneath the gluteal cheek.
+                    z += 0.22 * glute_amp * if c == 8 { 1.0 } else { 0.60 };
+                } else if c == 10 {
+                    // Deepened posterior natal cleft transition at base of glutes.
+                    z += 0.72 * glute_amp;
                 }
             }
             // ESTIMATE: rounded shoulder/deltoid top + defined clavicular shelf & suprasternal notch at row 10.
@@ -2447,12 +2460,12 @@ fn build_half_body(
                 // Upper gluteal fullness & iliac shelf.
                 z -= 0.42 * glute_amp * if c == 8 { 1.0 } else { 0.62 };
             } else if r == 2 && c == 10 {
-                z += 0.40 * glute_amp;
+                z += 0.52 * glute_amp;
             } else if r == 1 && (7..=9).contains(&c) {
                 // Rounded gluteal apex on back of seat, crisp natal cleft at c=10.
                 z -= glute_amp * if c == 8 { 1.0 } else { 0.68 };
             } else if r == 1 && c == 10 {
-                z += 0.62 * glute_amp;
+                z += 0.92 * glute_amp;
             }
             tpos[r][c] = [x, y_adj, z];
         }
@@ -2648,17 +2661,17 @@ fn build_half_body(
         mesh.push_quad([tgid[TORSO_ROWS - 1][c], tgid[TORSO_ROWS - 1][c + 1], collar[c + 1], collar[c]]);
     }
 
-    // --- 3. Crotch / Perineum 4-Quad Bridge -> 12-Vertex Left Thigh Loop ---
-    // ESTIMATE: medial thigh clearance and lifted inguinal/gluteal bridge scaled proportionally
-    // to `hip_rx` and `s_h` so clean mid-ROM hip flexion bends smoothly without overtaking or flips.
-    let inner_x = (0.105 * hip_rx).clamp(0.012 * s_h, 0.025 * s_h);
+    // --- 3. Crotch / Perineum Curved Anatomical Saddle -> 12-Vertex Left Thigh Loop ---
+    // ESTIMATE: curved pubic-to-perineal-to-natal saddle (eliminating horizontal shelf crease)
+    // scaled proportionally to `hip_rx` and `s_h` so mid-ROM hip flexion bends without folds.
+    let inner_x = (0.108 * hip_rx).clamp(0.012 * s_h, 0.025 * s_h);
     let c_wgt = &[(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)];
-    let c_f = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.003 * s_h, seat_rz * 0.34], skin_c, c_wgt, [0.50, 0.32]));
+    let c_f = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.008 * s_h, seat_rz * 0.38], skin_c, c_wgt, [0.50, 0.32]));
     let c_m = mesh.push_vert(BVert::new_uv([0.0, y_crotch, 0.0], skin_c, c_wgt, [0.50, 0.31]));
-    let c_b = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.003 * s_h, -seat_rz * 0.36], skin_c, c_wgt, [0.99, 0.32]));
-    let t_f = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.008 * s_h, seat_rz * 0.42], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.54, 0.32]));
-    let t_m = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.003 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)], [0.54, 0.31]));
-    let t_b = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.008 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.95, 0.32]));
+    let c_b = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.008 * s_h, -seat_rz * 0.38], skin_c, c_wgt, [0.99, 0.32]));
+    let t_f = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.011 * s_h, seat_rz * 0.44], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.54, 0.32]));
+    let t_m = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.002 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)], [0.54, 0.31]));
+    let t_b = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.010 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.95, 0.32]));
 
     mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f]);
     mesh.push_quad([t_f, c_f, c_m, t_m]);

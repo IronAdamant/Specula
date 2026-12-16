@@ -317,14 +317,13 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             s.head_deg = [-2.5, -4.0, -2.0];
         }
         "angry" => {
-            // B3 Table 2 (Clark + CK+): AU4 furrow + AU5/7 stare/tighten + AU23+24 + AU17 chin.
+            // B3 Table 2 (Clark + CK+): AU4 furrow + AU5/7 stare/tighten + AU23+24 lip press + AU17 chin.
             s.set(Au::Au4, 0.96);
             s.set(Au::Au5, 0.20);
             s.set(Au::Au7, 0.78);
-            s.set(Au::Au17, 0.42);
-            s.set(Au::Au23, 0.74);
-            s.set(Au::Au24, 0.65);
-            s.set(Au::Au26, 0.14);
+            s.set(Au::Au17, 0.48);
+            s.set(Au::Au23, 0.78);
+            s.set(Au::Au24, 0.72);
             s.head_deg = [4.0, 0.0, 0.0];
         }
         "disgust" => {
@@ -636,7 +635,13 @@ pub fn apply_veracity_modifiers(
                 };
                 let leak_name = concealed.unwrap_or_else(|| default_concealed_emotion(mask_preset));
                 if let Some(leak_au) = preset_au(leak_name) {
-                    st.add_scaled(&leak_au, env * tell * 0.85);
+                    // Briefly attenuate the deceptive mask smile/expression during the `< 0.50 s`
+                    // leaked micro-expression so the concealed AU (e.g. AU4 angry furrow) reads
+                    // unmistakably against the mask rather than widening the fake smile.
+                    let damp = (1.0 - 0.55 * env * tell).clamp(0.30, 1.0);
+                    st.l[Au::Au12 as usize] *= damp;
+                    st.r[Au::Au12 as usize] *= damp;
+                    st.add_scaled(&leak_au, env * tell * 0.92);
                 }
             }
 

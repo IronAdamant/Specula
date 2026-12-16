@@ -185,19 +185,41 @@ pub(crate) fn mesh_aabb(mesh: &MeshData) -> ([f64; 3], [f64; 3]) {
 }
 
 /// Measures the lateral (`X`) span `[min_x, max_x]` of mesh vertices within a vertical band
-/// `[y - half_band, y + half_band]` (filtering `|x| <= max_abs_x` to exclude outstretched arms).
-pub(crate) fn band_x_span(mesh: &MeshData, y: f64, half_band: f64, max_abs_x: f64) -> Option<([f64; 3], [f64; 3])> {
+/// `[y - half_band, y + half_band]`, optionally restricting to vertices whose dominant skin bone
+/// is in `allowed_bones` (excluding hanging arms when measuring torso breadths).
+pub(crate) fn band_x_span_bones(
+    mesh: &MeshData,
+    y: f64,
+    half_band: f64,
+    max_abs_x: f64,
+    allowed_bones: &[u8],
+) -> Option<([f64; 3], [f64; 3])> {
+    let has_skin = !allowed_bones.is_empty()
+        && mesh.joints.len() == mesh.positions.len()
+        && mesh.weights.len() == mesh.positions.len();
     let mut min_p: Option<[f64; 3]> = None;
     let mut max_p: Option<[f64; 3]> = None;
-    for p in &mesh.positions {
+    for (vi, p) in mesh.positions.iter().enumerate() {
         let [x, py, z] = p.map(f64::from);
-        if (py - y).abs() <= half_band && x.abs() <= max_abs_x {
-            if min_p.is_none_or(|m| x < m[0]) {
-                min_p = Some([x, y, z]);
+        if (py - y).abs() > half_band || x.abs() > max_abs_x {
+            continue;
+        }
+        if has_skin {
+            let mut best_k = 0usize;
+            for k in 1..4 {
+                if mesh.weights[vi][k] > mesh.weights[vi][best_k] {
+                    best_k = k;
+                }
             }
-            if max_p.is_none_or(|m| x > m[0]) {
-                max_p = Some([x, y, z]);
+            if !allowed_bones.contains(&mesh.joints[vi][best_k]) {
+                continue;
             }
+        }
+        if min_p.is_none_or(|m| x < m[0]) {
+            min_p = Some([x, y, z]);
+        }
+        if max_p.is_none_or(|m| x > m[0]) {
+            max_p = Some([x, y, z]);
         }
     }
     Some((max_p?, min_p?))

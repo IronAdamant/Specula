@@ -2059,17 +2059,19 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     blend_bone(&mut w_lo_in, jbi, 0.86);
                 }
 
+                let deep_oral = lerp_rgba(m.oral_color, [0.12, 0.045, 0.05, 1.0], 0.65);
+                let tongue_oral = lerp_rgba(m.oral_color, [0.30, 0.11, 0.12, 1.0], 0.50);
                 let u_in_x = (pu[0] * 0.58).max(0.001 * ov);
                 let u_in_y = pu[1] + upper_h * 0.22;
                 let u_pal_y = pu[1] + upper_h * 0.34;
-                u_in[r] = mesh.push_vert(GVert::new([u_in_x, u_in_y, pu[2]], m.oral_color, base_w.clone(), false));
-                u_pal[r] = mesh.push_vert(GVert::new([0.0, u_pal_y, pu[2]], m.oral_color, base_w, true));
+                u_in[r] = mesh.push_vert(GVert::new([u_in_x, u_in_y, pu[2]], deep_oral, base_w.clone(), false));
+                u_pal[r] = mesh.push_vert(GVert::new([0.0, u_pal_y, pu[2]], deep_oral, base_w, true));
 
                 let l_in_x = (pl[0] * 0.58).max(0.001 * ov);
                 let l_in_y = pl[1] - lower_h * 0.22;
                 let l_flr_y = pl[1] - lower_h * 0.32;
-                l_in[r] = mesh.push_vert(GVert::new([l_in_x, l_in_y, pl[2]], m.oral_color, w_lo_in.clone(), false));
-                l_flr[r] = mesh.push_vert(GVert::new([0.0, l_flr_y, pl[2]], m.oral_color, w_lo_in, true));
+                l_in[r] = mesh.push_vert(GVert::new([l_in_x, l_in_y, pl[2]], deep_oral, w_lo_in.clone(), false));
+                l_flr[r] = mesh.push_vert(GVert::new([0.0, l_flr_y, pl[2]], tongue_oral, w_lo_in, true));
             }
 
             // Recessed posterior pharyngeal throat hinge (`57% head / 43% jaw`), scaled to snout
@@ -3116,15 +3118,32 @@ fn append_sphere_part(
     let up = unit(cross(fwd, right));
     let n_lon = 16usize;
     let lats_deg: [f64; 9] = [0.0, 14.0, 26.0, 38.0, 56.0, 82.0, 112.0, 146.0, 180.0];
-    let iris_deg = 28.0 * (sp.iris_ratio / 0.42).clamp(0.5, 1.8);
-    let pupil_deg = iris_deg * 0.48;
+    // Real non-human vertebrates have large pigmented irises (minimal visible white sclera) framed
+    // by a dark limbal ring rather than bright white cartoon eyes.
+    let iris_deg = (56.0 * (sp.iris_ratio / 0.42).clamp(0.65, 1.35)).min(74.0);
+    let pupil_deg = iris_deg * 0.44;
+    let limbal_deg = (iris_deg + 14.0).min(96.0);
+    let limbal_col = [
+        sp.iris_color[0] * 0.32,
+        sp.iris_color[1] * 0.30,
+        sp.iris_color[2] * 0.28,
+        1.0,
+    ];
+    let outer_sclera = if sp.base_color[0] > 0.78 && sp.base_color[1] > 0.78 && sp.base_color[2] > 0.72 {
+        // Softly shadowed warm peri-orbital rim instead of stark bright-white googly sclera.
+        [0.24, 0.20, 0.18, 1.0]
+    } else {
+        sp.base_color
+    };
     let color_for = |theta: f64| -> Rgba {
         if theta <= pupil_deg {
             sp.pupil_color
         } else if theta <= iris_deg {
             sp.iris_color
+        } else if theta <= limbal_deg {
+            limbal_col
         } else {
-            sp.base_color
+            outer_sclera
         }
     };
     let push_v = |p: D3, col: Rgba, shape: &mut Shape, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[u8; 4]>| -> u32 {
@@ -3898,7 +3917,13 @@ pub fn plan_inspect_data(data: &BodyPlanData, built: &BuiltPlanBody, posed_jaw_d
     let body_indices: Vec<usize> = probes
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.group == "body")
+        .filter(|(i, p)| {
+            matches!(p.group.as_str(), "body" | "overall")
+                && !data.trunk[*i]
+                    .weights
+                    .iter()
+                    .any(|(bn, w)| matches!(bn.as_str(), "neck" | "head" | "jaw") && *w >= 0.30)
+        })
         .map(|(i, _)| i)
         .collect();
     let body_span: Vec<usize> = if body_indices.len() >= 3 { body_indices } else { (0..probes.len()).collect() };

@@ -1795,7 +1795,20 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         if !materials.iter().any(|(n, _): &(String, MaterialPreset)| n == &p.material) {
             // A textured part's key is `preset+texture`.
             let preset = p.material.split('+').next().unwrap_or(&p.material);
-            materials.push((p.material.clone(), params.style.materials[preset].clone()));
+            let mat = if preset == "__specula_eyes" {
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.14,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.88,
+                    opacity: 1.0,
+                }
+            } else {
+                params.style.materials[preset].clone()
+            };
+            materials.push((p.material.clone(), mat));
         }
     }
     // The terrain renderer's layer textures bake with the parts' (keys `terrain+<graph>`).
@@ -3196,11 +3209,49 @@ fn build_parts(
                 ctx.paint.set(col);
                 let mut analytic_skin: Option<AnalyticSkin> = None;
                 let mut analytic_attrs: Option<AnalyticAttrs> = None;
+                let mut extra_eye_part: Option<BuiltPart> = None;
+                let mut default_uv_scale: Option<f32> = None;
+                let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
                 let mut shape = if node.op == "homo_head" {
                     let (built_head, piece) = ctx.homo_head_built(node)?;
                     let (s, joints, weights) = match piece {
                         "head" => (built_head.head, built_head.head_joints, built_head.head_weights),
                         "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
+                        _ if skin_is_textured => {
+                            let eye_shape = built_head.eyes;
+                            tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                            let eye_skin = if !coarse && recipe.rig.is_some() {
+                                Some(AnalyticSkin {
+                                    source_bones: std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]),
+                                    source_parents: std::sync::Arc::new(vec![None, Some(0), Some(1)]),
+                                    positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                    joints: std::sync::Arc::new(built_head.eye_joints),
+                                    weights: std::sync::Arc::new(built_head.eye_weights),
+                                    to_part: Affine::IDENTITY,
+                                    always_fold: false,
+                                })
+                            } else {
+                                None
+                            };
+                            extra_eye_part = Some(BuiltPart {
+                                shape: eye_shape,
+                                material: "__specula_eyes".into(),
+                                smooth_angle: 75.0,
+                                lod_detail: 1.0,
+                                bones: Vec::new(),
+                                blend: None,
+                                uv_scale: None,
+                                weld: Default::default(),
+                                field: None,
+                                homo_skin: None,
+                                analytic_skin: eye_skin,
+                                analytic_attrs: None,
+                            });
+                            if part.texture.is_none() {
+                                default_uv_scale = Some(0.12);
+                            }
+                            (built_head.head, built_head.head_joints, built_head.head_weights)
+                        }
                         _ => {
                             let mut s = built_head.head;
                             s.merge(&built_head.eyes);
@@ -3230,8 +3281,50 @@ fn build_parts(
                     let bone_names: Vec<String> = built_body.rig.bones.iter().map(|b| b.name.clone()).collect();
                     let bone_parents: Vec<Option<usize>> = built_body.rig.bones.iter().map(|b| b.parent).collect();
                     let (s, joints, weights) = match piece {
-                        "body" => (built_body.body, built_body.body_joints, built_body.body_weights),
+                        "body" => {
+                            if skin_is_textured && part.texture.is_none() {
+                                default_uv_scale = Some(0.12);
+                            }
+                            (built_body.body, built_body.body_joints, built_body.body_weights)
+                        }
                         "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
+                        _ if skin_is_textured => {
+                            // Keep vertex-colored eyeballs on a separate untextured glossy part so
+                            // skin `micro_detail` / PBR textures never paint skin over the eyes.
+                            let eye_shape = built_body.eyes;
+                            tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                            let eye_skin = if !coarse && recipe.rig.is_some() {
+                                Some(AnalyticSkin {
+                                    source_bones: std::sync::Arc::new(bone_names.clone()),
+                                    source_parents: std::sync::Arc::new(bone_parents.clone()),
+                                    positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                    joints: std::sync::Arc::new(built_body.eye_joints),
+                                    weights: std::sync::Arc::new(built_body.eye_weights),
+                                    to_part: Affine::IDENTITY,
+                                    always_fold: false,
+                                })
+                            } else {
+                                None
+                            };
+                            extra_eye_part = Some(BuiltPart {
+                                shape: eye_shape,
+                                material: "__specula_eyes".into(),
+                                smooth_angle: 75.0,
+                                lod_detail: 1.0,
+                                bones: Vec::new(),
+                                blend: None,
+                                uv_scale: None,
+                                weld: Default::default(),
+                                field: None,
+                                homo_skin: None,
+                                analytic_skin: eye_skin,
+                                analytic_attrs: None,
+                            });
+                            if part.texture.is_none() {
+                                default_uv_scale = Some(0.12);
+                            }
+                            (built_body.body, built_body.body_joints, built_body.body_weights)
+                        }
                         _ => {
                             let mut s = built_body.body;
                             s.merge(&built_body.eyes);
@@ -3328,6 +3421,12 @@ fn build_parts(
                 }
                 let smooth = match &part.smooth_angle {
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
+                    None if recipe.smooth_angle.is_none()
+                        && matches!(node.op.as_str(), "homo_body" | "homo_head" | "pilus") =>
+                    {
+                        75.0
+                    }
+                    None if recipe.smooth_angle.is_none() && node.op == "body_plan" => 45.0,
                     None => default_smooth,
                 };
                 // A body's or person's field goes with its mesh, for its normals (7.10) and, on a
@@ -3353,7 +3452,11 @@ fn build_parts(
                 } else {
                     (None, None)
                 };
-                vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }]
+                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
+                if let Some(eye_part) = extra_eye_part {
+                    out.push(eye_part);
+                }
+                out
             }
             Source::Include { asset, params: inc_params } => {
                 let path = format!("{}.include", part.path);

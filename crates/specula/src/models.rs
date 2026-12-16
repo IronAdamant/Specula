@@ -4710,6 +4710,16 @@ impl GpuModels {
             }
             if let Some(set) = lib.anim_set(h) {
                 self.anim_sets.insert(id, set);
+            } else if let std::collections::btree_map::Entry::Vacant(e) = self.anim.get_mut().rig_skels.entry(id) {
+                if let Some(skel) = lib
+                    .built(h)
+                    .and_then(|b| b.model.rig.as_ref())
+                    .and_then(|r| specula_anim::Skeleton::from_rig(r).ok())
+                {
+                    // Populate the standalone rig skeleton on sync so `anim_expression` works even if
+                    // called immediately after `world_spawn` while the recipe was still building.
+                    e.insert(Arc::new(skel));
+                }
             }
         }
     }
@@ -5265,7 +5275,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
             let textured = built
                 .materials
                 .get(&part.material)
-                .filter(|m| m.textured() && !lod.uvs.is_empty() && preset.kind == MaterialKind::Standard);
+                .filter(|m| m.textured() && part_has_real_uvs(lod, i) && preset.kind == MaterialKind::Standard);
             let p = part_mesh(lod, i, textured.is_some());
             if p.indices.is_empty() {
                 continue;
@@ -5321,6 +5331,29 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
         resident_from: 0,
         bytes,
     })
+}
+
+/// Returns `true` when `lod.parts[part_index]` carries actual non-degenerate UVs of its own
+/// (distinct from `[0.0, 0.0]` padding added when a sibling part such as `pilus` supplies UVs).
+pub(crate) fn part_has_real_uvs(lod: &MeshData, part_index: usize) -> bool {
+    if lod.uvs.len() != lod.positions.len() || lod.uvs.is_empty() {
+        return false;
+    }
+    let Some(part) = lod.parts.get(part_index) else {
+        return false;
+    };
+    let start = part.first_index as usize;
+    let end = start.saturating_add(part.index_count as usize).min(lod.indices.len());
+    let mut first: Option<[f32; 2]> = None;
+    for &idx in &lod.indices[start..end] {
+        let Some(&uv) = lod.uvs.get(idx as usize) else { continue };
+        match first {
+            None => first = Some(uv),
+            Some(f) if (uv[0] - f[0]).abs() > 1e-5 || (uv[1] - f[1]).abs() > 1e-5 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// One part of a mesh alone (re-indexed): vertices, indices, mean vertex colour (sRGB), and its
@@ -7976,7 +8009,7 @@ mod tests {
 
         let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
         let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
-        assert_eq!(uploaded.lods[0].len(), 2);
+        assert_eq!(uploaded.lods[0].len(), 3, "body (textured micro-detail) + untextured eyes + anisotropic hair");
         assert!(
             uploaded.lods[0].iter().any(|p| p.material == Material::Hair && matches!(p.surface.ext, MaterialExt::Hair(_))),
             "hair part routes onto Material::Hair + MaterialExt::Hair"
@@ -7984,6 +8017,10 @@ mod tests {
         assert!(
             uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_some()),
             "skin part routes onto textured Material::Lit with auto-baked micro-detail normal map"
+        );
+        assert!(
+            uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_none()),
+            "eyeballs split into separate untextured Material::Lit so skin micro-detail never paints over eyes"
         );
     }
 }

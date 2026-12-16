@@ -674,10 +674,11 @@ impl HairAnchorSet {
         let withers_pos = inspect.node("trunk.withers").map_or([0.0, neck_base[1] + 0.12 * sy, neck_base[2] - 0.10], |n| n.pos);
         let withers_guard_z = withers_pos[2] + 0.045 * inspect.calipers.trunk_length_m.max(0.25);
 
-        // Collect dorsal neck crest stations from trunk sections spanning neck -> head occiput.
+        // Collect dorsal neck crest stations from trunk sections bound primarily to `neck`
+        // (handles steep arched equine necks accurately without clipping mid-neck to a Z box).
         let mut crest_points: Vec<[f64; 3]> = Vec::new();
-        let z_lo = neck_base[2].min(neck_top[2]) - 0.03 * ov;
-        let z_hi = neck_top[2].max(neck_base[2]) + 0.06 * ov;
+        let z_lo = neck_base[2].min(neck_top[2]) - 0.04 * ov;
+        let z_hi = neck_top[2].max(neck_base[2]) + 0.08 * ov;
         let ground_shift = if data.bones.len() > 1 && built.rig.bones.len() > 1 {
             data.bones[1].head[1] * sy - f64::from(built.rig.bones[1].head[1])
         } else {
@@ -700,20 +701,25 @@ impl HairAnchorSet {
                 neck_rx = rx_s.max(0.025 * ov);
                 neck_ry = (0.5 * (sec.ry_up + sec.ry_dn) * sy * gs).max(0.025 * ov);
             }
-            if z >= z_lo && z <= z_hi {
+            let is_neck_sec = sec.weights.iter().any(|(bn, w)| bn == "neck" && *w >= 0.30);
+            if is_neck_sec || (z >= z_lo && z <= z_hi && cy >= neck_base[1] - 0.04 * ov) {
                 crest_points.push([0.0, cy + ry_u, z]);
             }
         }
-        if crest_points.len() < 2 {
-            crest_points = vec![
-                [0.0, neck_base[1] + neck_ry, neck_base[2]],
-                [0.0, neck_mid[1] + neck_ry, neck_mid[2]],
-                [0.0, neck_top[1] + neck_ry * 0.9, neck_top[2]],
-            ];
-        } else {
-            // Order front (head occiput) -> back (withers front).
-            crest_points.sort_by(|a, b| b[2].total_cmp(&a[2]));
-        }
+        // Always include the upper poll (occiput) and lower neck-base crest endpoints so the mane
+        // spans the full arched neck from between the ears all the way down to just ahead of withers.
+        let poll_crest = [0.0, neck_top[1] + neck_ry * 0.96, neck_top[2] + 0.02 * ov];
+        let base_crest = [
+            0.0,
+            neck_base[1] + neck_ry * 1.05,
+            neck_base[2].max(withers_guard_z),
+        ];
+        crest_points.push(poll_crest);
+        crest_points.push(base_crest);
+        // Order from poll (highest/front) -> withers base (lowest/rear) along neck axis.
+        let neck_vec = sub(neck_top, neck_base);
+        let proj_neck = |p: &[f64; 3]| dot(sub(*p, neck_base), neck_vec);
+        crest_points.sort_by(|a, b| proj_neck(b).total_cmp(&proj_neck(a)));
 
         let cheek_l = inspect.node("anchor.cheek_ruff_l").map_or(
             [neck_rx * 0.9, neck_top[1], neck_top[2] + 0.04 * ov],
@@ -1381,7 +1387,7 @@ impl HairBuilder {
         let max_theta = |az_deg: f64| -> f64 {
             let (_, ca) = dmath::sin_cos_deg(az_deg); // +1 front (+Z), -1 back (-Z)
             let t_back = 0.5 * (1.0 - ca); // 0 front .. 1 back
-            (64.0 + (54.0 + drop_back * 20.0) * t_back).clamp(58.0, 140.0)
+            (68.0 + (58.0 + drop_back * 24.0) * t_back).clamp(64.0, 144.0)
         };
 
         let sample_shell = |ring_frac: f64, az_deg: f64, offset: f64| -> (D3, D3) {
@@ -1784,8 +1790,15 @@ fn build_human_scalp(
         1 => (3, 12), // 144 tris
         _ => (2, 10), // 80 tris
     };
-    let cap_clear = 0.0030 * s;
-    b.push_closed_scalp_cap(ha, cap_clear, 0.0022 * s, cap_rings, cap_segs, base_col, hj, hw, 1.0, 0.05);
+    let cap_clear = match params.style {
+        HairStyle::Ponytail | HairStyle::Bun | HairStyle::ShortCrop => 0.0055 * s,
+        _ => 0.0035 * s,
+    };
+    let cap_drop = match params.style {
+        HairStyle::Ponytail | HairStyle::Bun | HairStyle::ShortCrop | HairStyle::CurlyAfro => 0.72,
+        _ => 0.45,
+    };
+    b.push_closed_scalp_cap(ha, cap_clear, 0.0022 * s, cap_rings, cap_segs, base_col, hj, hw, 1.0, cap_drop);
 
     let (base_locks, n_seg, lod_w_mult) = match (params.style, lod) {
         (HairStyle::CurlyAfro, 0) => (48usize, 4usize, 1.0),
@@ -1836,33 +1849,33 @@ fn build_human_scalp(
         HairPart::None => 0.0,
     };
 
-    // Ponytail: gather crown locks to tie point + emit flowing ponytail cluster locks.
+    // Ponytail: gather crown/temple/nape locks to tie point + emit flowing ponytail cluster locks.
     if params.style == HairStyle::Ponytail {
         let tie = [0.0, ha.skull_center[1] + ha.skull_radii[1] * 0.22, ha.skull_center[2] - ha.skull_radii[2] - 0.014 * s];
-        let n_crown = (n_locks * 2 / 5).max(3).min(n_locks.saturating_sub(2));
+        let n_crown = (n_locks / 2).max(4).min(n_locks.saturating_sub(4));
         let n_tail = n_locks.saturating_sub(n_crown);
         for i in 0..n_crown {
-            let az = 360.0 * (i as f64 + rng.range(-0.2, 0.2)) / n_crown as f64;
+            let az = 360.0 * (i as f64 + rng.range(-0.18, 0.18)) / n_crown as f64;
             let (sa, ca) = dmath::sin_cos_deg(az);
-            let th = 52.0 + 18.0 * (0.5 * (1.0 - ca));
+            let th = 68.0 + 52.0 * (0.5 * (1.0 - ca));
             let (st, ct) = dmath::sin_cos_deg(th);
             let p0 = [
-                ha.skull_center[0] + (ha.skull_radii[0] + 0.004 * s) * st * sa,
-                ha.skull_center[1] + (ha.skull_radii[1] + 0.004 * s) * ct,
-                ha.skull_center[2] + (ha.skull_radii[2] + 0.004 * s) * st * ca,
+                ha.skull_center[0] + (ha.skull_radii[0] + 0.006 * s) * st * sa,
+                ha.skull_center[1] + (ha.skull_radii[1] + 0.006 * s) * ct,
+                ha.skull_center[2] + (ha.skull_radii[2] + 0.006 * s) * st * ca,
             ];
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
             for k in 0..=n_seg {
                 let t = k as f64 / n_seg as f64;
                 let raw = lerp3(p0, tie, t);
-                let p = clear_skull(raw, ha, 0.0045 * s + 0.004 * s * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)));
+                let p = clear_skull(raw, ha, 0.0065 * s + 0.004 * s * (1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)));
                 pts.push(p);
                 nrms.push(unit(sub(p, ha.skull_center)));
             }
             let (c0, c1) = jitter_color(base_col, rng);
             let sk = vec![single_skin(head_b); n_seg + 1];
-            b.push_closed_lock(&pts, &nrms, 0.017 * s * morph_w * lod_w_mult, 0.0045 * s * vol, c0, c1, &sk);
+            b.push_closed_lock(&pts, &nrms, 0.021 * s * morph_w * lod_w_mult, 0.0055 * s * vol, c0, c1, &sk);
         }
         let len = params.length_m.clamp(0.08, 0.90);
         for i in 0..n_tail {
@@ -1897,8 +1910,12 @@ fn build_human_scalp(
         let az = (i as f64 * 137.507_764 * whorl_sgn + rng.range(-7.0, 7.0)) % 360.0;
         let (sa, ca) = dmath::sin_cos_deg(az);
         let t_back = 0.5 * (1.0 - ca);
-        let th_max = 58.0 + 42.0 * t_back;
-        let th = 14.0 + (th_max - 14.0) * u_idx.sqrt();
+        let th_max = match params.style {
+            HairStyle::ShortCrop => 76.0 + 44.0 * t_back,
+            HairStyle::CurlyAfro => 80.0 + 42.0 * t_back,
+            _ => 62.0 + 44.0 * t_back,
+        };
+        let th = 12.0 + (th_max - 12.0) * u_idx.sqrt();
         let (st, ct) = dmath::sin_cos_deg(th);
 
         let r_clear = cap_clear + 0.0022 * s + 0.005 * s * (1.0 - u_idx) * vol;
@@ -1911,9 +1928,9 @@ fn build_human_scalp(
 
         let is_fringe = ca > 0.45 && th > 28.0;
         let lock_len = match params.style {
-            HairStyle::ShortCrop => params.length_m * rng.range(0.75, 1.15) * if is_fringe { 0.85 } else { 1.0 },
+            HairStyle::ShortCrop => params.length_m * rng.range(0.85, 1.20) * if is_fringe { 0.88 } else { 1.05 },
             HairStyle::Bob => params.length_m * rng.range(0.88, 1.08) * if is_fringe { 0.58 } else { 1.0 },
-            HairStyle::CurlyAfro => params.length_m * rng.range(0.82, 1.18),
+            HairStyle::CurlyAfro => params.length_m * 0.58 * rng.range(0.85, 1.12),
             HairStyle::Bun => (0.11 * s) * rng.range(0.85, 1.10),
             HairStyle::AnimeLayered => {
                 if is_fringe {
@@ -1947,18 +1964,19 @@ fn build_human_scalp(
         let phase = rng.range(0.0, 360.0);
 
         if params.style == HairStyle::CurlyAfro {
-            // Radial volumetric afro lock growing outward from skull normal with tight Loussouarn V–VIII coil!
+            // Soft rounded coily cluster hugging the spherical afro silhouette (avoiding spiky radial cones).
             let tang_u = perp(n0);
             let tang_v = unit(cross(n0, tang_u));
             for k in 0..=n_seg {
                 let t = k as f64 / n_seg as f64;
-                let (sc, cc) = dmath::sin_cos_deg(phase + t * curl_freq * 360.0);
-                let amp = (0.012 + 0.010 * params.curl_class.curl_strength()) * s * vol * t;
-                let mut p = add(p0, scale(n0, lock_len * t));
+                let (sc, cc) = dmath::sin_cos_deg(phase + t * 240.0);
+                let arch_out = dmath::sin_cos_deg(t * 105.0).0;
+                let amp = (0.008 + 0.006 * params.curl_class.curl_strength()) * s * vol * arch_out;
+                let mut p = add(p0, scale(n0, lock_len * (0.25 * t + 0.75 * arch_out)));
                 p = add(p, add(scale(tang_u, amp * sc), scale(tang_v, amp * cc)));
-                p[1] -= 0.012 * s * t * t;
+                p[1] -= 0.016 * s * t * t;
                 pts.push(p);
-                nrms.push(n0);
+                nrms.push(unit(add(scale(n0, 0.75), scale(tang_u, 0.25 * sc))));
             }
         } else if params.style == HairStyle::Bun {
             // Sweep cleanly back around the cranium into the rear bun tie point.
@@ -2022,13 +2040,13 @@ fn build_human_scalp(
         let (c0, c1) = jitter_color(base_col, rng);
         let sk = skin_lock_with_chains(&pts, head_b, bone_names, chain_bones);
         let base_w = match params.style {
-            HairStyle::CurlyAfro => 0.024 * s * vol * lod_w_mult,
-            HairStyle::ShortCrop => 0.014 * s * morph_w * lod_w_mult,
+            HairStyle::CurlyAfro => 0.032 * s * vol * lod_w_mult,
+            HairStyle::ShortCrop => 0.017 * s * morph_w * lod_w_mult,
             HairStyle::AnimeLayered => 0.022 * s * morph_w * lod_w_mult,
             _ => 0.017 * s * morph_w * lod_w_mult * (0.85 + 0.15 * vol),
         };
         let base_th = match params.style {
-            HairStyle::CurlyAfro => 0.014 * s * vol,
+            HairStyle::CurlyAfro => 0.022 * s * vol,
             HairStyle::AnimeLayered => 0.0075 * s * vol,
             _ => 0.0055 * s * vol,
         };
@@ -2262,12 +2280,17 @@ fn build_human_facial(
         let side = if u_jaw >= 0.0 { 1.0 } else { -1.0 };
         let tier = if i % 2 == 0 { 0.0 } else { 1.0 }; // Two overlapping tiers: upper cheek/chin + lower jawline.
 
-        let x = u_jaw * ha.gonion_l[0] * (0.94 - 0.14 * tier);
-        let y = ha.menton[1] + (ha.gonion_l[1] - ha.menton[1]) * abs_u * 0.92 + (1.0 - tier) * 0.018 * s * (1.0 - 0.4 * abs_u);
-        let z = ha.pogonion[2] * (1.0 - abs_u * abs_u) + ha.gonion_l[2] * (abs_u * abs_u) + 0.0032 * s * (1.0 - 0.3 * abs_u);
+        let x = u_jaw * ha.gonion_l[0] * (0.98 - 0.10 * tier);
+        let y_cheek = ha.mouth_corner_l[1] + 0.012 * s * abs_u;
+        let y = if tier < 0.5 {
+            ha.menton[1] + (y_cheek - ha.menton[1]) * (0.30 + 0.70 * abs_u)
+        } else {
+            ha.menton[1] + (ha.gonion_l[1] - ha.menton[1]) * abs_u * 0.92
+        };
+        let z = ha.pogonion[2] * (1.0 - abs_u * abs_u) + ha.gonion_l[2] * (abs_u * abs_u) + 0.0025 * s * (1.0 - 0.3 * abs_u);
         let root = [x, y, z];
 
-        let lock_len = len * (1.05 - 0.48 * abs_u) * rng.range(0.84, 1.14);
+        let lock_len = len * (0.82 - 0.34 * abs_u) * rng.range(0.86, 1.12);
         let out_n = unit([side * abs_u * 0.85, -0.22, (1.0 - abs_u * 0.75).max(0.15)]);
         let phase = rng.range(0.0, 360.0);
         let mut pts = Vec::with_capacity(n_seg + 1);
@@ -2298,6 +2321,39 @@ fn build_human_facial(
             _ => 0.0075 * s * vol,
         };
         b.push_closed_lock(&pts, &nrms, bw, bt, c0, c1, &sk);
+    }
+    // Add connected upper-lip mustache arch on FullBeard / ShortBeard (LOD0..1) so it reads as a
+    // cohesive natural full beard rather than a detached chin goatee, strictly within budget.
+    if matches!(params.style, HairStyle::FullBeard | HairStyle::ShortBeard) && lod <= 1 {
+        let m_seg = 2usize;
+        let avail_m = budget.saturating_sub(b.tri_count()) / lock_tris(m_seg).max(1);
+        let m_count = (if lod == 0 { 8usize } else { 4usize }).min(avail_m);
+        for i in 0..m_count {
+            let u = -1.0 + 2.0 * (i as f64 + 0.5) / m_count as f64;
+            let abs_u = u.abs();
+            let side = if u >= 0.0 { 1.0 } else { -1.0 };
+            let root = [
+                u * ha.mouth_corner_l[0] * 1.10,
+                ha.subnasale[1] - 0.003 * s - 0.006 * s * abs_u,
+                ha.subnasale[2] + 0.003 * s * (1.0 - 0.6 * abs_u) - (ha.subnasale[2] - ha.mouth_corner_l[2]) * abs_u * abs_u,
+            ];
+            let mlen = (0.018 + 0.010 * abs_u) * s;
+            let mut pts = Vec::with_capacity(m_seg + 1);
+            let mut nrms = Vec::with_capacity(m_seg + 1);
+            let mut sk = Vec::with_capacity(m_seg + 1);
+            for k in 0..=m_seg {
+                let f = k as f64 / m_seg as f64;
+                pts.push([
+                    root[0] + side * mlen * 0.45 * f,
+                    root[1] - mlen * (0.45 + 0.45 * abs_u) * f,
+                    root[2] + 0.002 * s * (1.0 - f) - 0.004 * s * abs_u * f,
+                ]);
+                nrms.push(unit([side * abs_u * 0.4, 0.1, 0.92]));
+                sk.push(single_skin(head_b));
+            }
+            let (c0, c1) = jitter_color(base_col, rng);
+            b.push_closed_lock(&pts, &nrms, 0.007 * s * vol * w_mult, 0.0038 * s * vol, c0, c1, &sk);
+        }
     }
 }
 
@@ -2384,12 +2440,17 @@ fn build_creature_fur(
                 }
                 let host = if t_neck > 0.72 { head_b } else if t_neck < 0.35 { chest_b } else { neck_b };
                 let sk = skin_lock_with_chains(&pts, host, bone_names, chain_bones);
-                let (c0, c1) = jitter_color(base_col, rng);
-                // Slightly darker outer mane fringe reads like authentic adult Panthera leo pelage.
-                let tip_dark = [c1[0] * 0.78, c1[1] * 0.74, c1[2] * 0.70];
-                let bw = 0.036 * s * 0.85 * vol * w_mult;
-                let bt = 0.017 * s * 0.85 * vol;
-                b.push_closed_lock(&pts, &nrms, bw, bt, c0, tip_dark, &sk);
+                let (c0, _c1) = jitter_color(base_col, rng);
+                // Warm tawny-chestnut root blending into deeper umber tips (authentic Panthera leo pelage).
+                let warm_root = [
+                    (c0[0] * 1.45 + 0.16).min(0.68),
+                    (c0[1] * 1.32 + 0.10).min(0.46),
+                    (c0[2] * 1.15 + 0.04).min(0.24),
+                ];
+                let tip_dark = [warm_root[0] * 0.56, warm_root[1] * 0.50, warm_root[2] * 0.44];
+                let bw = 0.032 * s * 0.82 * vol * w_mult;
+                let bt = 0.015 * s * 0.82 * vol;
+                b.push_closed_lock(&pts, &nrms, bw, bt, warm_root, tip_dark, &sk);
             }
         }
         HairStyle::HorseMane => {
@@ -2419,12 +2480,12 @@ fn build_creature_fur(
                 let t = i as f64 / (count - 1).max(1) as f64;
                 let is_forelock = i == 0 && lod < 3;
                 let mut root = sample_crest(t);
-                // Keep mane crest cleanly forward of withers probe.
+                // Keep mane crest cleanly forward of withers probe without collapsing all locks to one Z.
                 if root[2] < ca.withers_guard_z {
-                    root[2] = ca.withers_guard_z;
+                    root[2] = ca.withers_guard_z + (1.0 - t) * 0.04 * s;
                 }
                 let side = if drape_side == 0.0 { if i % 2 == 0 { 1.0 } else { -1.0 } } else { drape_side };
-                let l_i = len * (if is_forelock { 0.65 } else { 0.85 + 0.25 * dmath::sin_cos_deg(t * 180.0).0 }) * rng.range(0.90, 1.10);
+                let l_i = len * (if is_forelock { 0.55 } else { 0.85 + 0.25 * dmath::sin_cos_deg(t * 180.0).0 }) * rng.range(0.90, 1.10);
                 let forelock_dx = rng.range(-0.006, 0.006) * s;
                 let mut pts = Vec::with_capacity(n_seg + 1);
                 let mut nrms = Vec::with_capacity(n_seg + 1);
@@ -2434,13 +2495,14 @@ fn build_creature_fur(
                         // Forelock drapes forward down the forehead between the ears!
                         [
                             root[0] + forelock_dx * f,
-                            root[1] + 0.015 * s * (1.0 - f) - l_i * 0.72 * f,
-                            root[2] + l_i * 0.68 * f,
+                            root[1] + 0.018 * s * (1.0 - f) - l_i * 0.55 * f,
+                            root[2] + l_i * 0.58 * f,
                         ]
                     } else {
-                        let out_x = side * (ca.neck_rx * 0.35 + l_i * 0.36) * dmath::sin_cos_deg(f * 110.0).0;
-                        let lift = 0.024 * s * vol * (1.0 - f) * (1.0 - f);
-                        [root[0] + out_x, root[1] + lift - l_i * 0.92 * f, root[2] - l_i * 0.14 * f]
+                        // Proud dorsal crest rise at root, then cascading cleanly down the lateral neck flank.
+                        let out_x = side * (ca.neck_rx * 0.62 + l_i * 0.34) * dmath::sin_cos_deg(f * 105.0).0;
+                        let lift = 0.042 * s * vol * (1.0 - f) * (1.0 - f);
+                        [root[0] + out_x, root[1] + lift - l_i * 0.86 * f, root[2] - l_i * 0.22 * f]
                     };
                     pts.push(p);
                     nrms.push(unit([side * 0.85, 0.45, if is_forelock { 0.7 } else { -0.1 }]));
@@ -2448,7 +2510,7 @@ fn build_creature_fur(
                 let host = if t < 0.22 { head_b } else { neck_b };
                 let sk = skin_lock_with_chains(&pts, host, bone_names, chain_bones);
                 let (c0, c1) = jitter_color(base_col, rng);
-                b.push_closed_lock(&pts, &nrms, 0.022 * s * 0.75 * vol * w_mult, 0.008 * s * 0.75 * vol, c0, c1, &sk);
+                b.push_closed_lock(&pts, &nrms, 0.025 * s * 0.82 * vol * w_mult, 0.011 * s * 0.82 * vol, c0, c1, &sk);
             }
         }
         HairStyle::CheekRuff => {
@@ -2526,26 +2588,48 @@ fn build_creature_fur(
             let v_ax = unit(cross(tail_dir, u_ax));
             let len = params.length_m.clamp(0.04, s * 0.48);
 
+            let is_long_horsetail = len > 0.20 * s;
             for i in 0..count {
+                let frac = i as f64 / count.max(1) as f64;
                 let az = 360.0 * (i as f64 + rng.range(-0.2, 0.2)) / count as f64;
                 let (sa, ca_a) = dmath::sin_cos_deg(az);
                 let radial = add(scale(u_ax, ca_a), scale(v_ax, sa));
-                let root_t = 0.72 + 0.28 * (i % 2) as f64;
+                let root_t = if is_long_horsetail {
+                    0.12 + 0.72 * frac
+                } else {
+                    0.72 + 0.28 * (i % 2) as f64
+                };
                 let root = add(lerp3(ca.tail_start, ca.tail_tip, root_t), scale(radial, ca.tail_radius * 0.72));
                 let l_i = len * rng.range(0.84, 1.14);
                 let mut pts = Vec::with_capacity(n_seg + 1);
                 let mut nrms = Vec::with_capacity(n_seg + 1);
                 for k in 0..=n_seg {
                     let f = k as f64 / n_seg as f64;
-                    let puff = (ca.tail_radius * 1.4 + l_i * 0.22 * vol) * dmath::sin_cos_deg(f * 155.0).0;
-                    let mut p = add(root, add(scale(tail_dir, l_i * f), scale(radial, puff)));
-                    p[1] -= l_i * 0.22 * f * f;
+                    let puff = (ca.tail_radius * 1.4 + l_i * 0.18 * vol) * dmath::sin_cos_deg(f * 155.0).0;
+                    let mut p = if is_long_horsetail {
+                        // Flowing equine horsetail skirt cascading cleanly down from the dock.
+                        let arch_back = -l_i * 0.26 * dmath::sin_cos_deg(f * 115.0).0;
+                        [
+                            root[0] + radial[0] * puff * 0.65,
+                            root[1] - l_i * 0.92 * f,
+                            root[2] + arch_back + radial[2] * puff * 0.45,
+                        ]
+                    } else {
+                        let mut q = add(root, add(scale(tail_dir, l_i * f), scale(radial, puff)));
+                        q[1] -= l_i * 0.22 * f * f;
+                        q
+                    };
+                    if is_long_horsetail && p[1] < 0.08 * s {
+                        p[1] = 0.08 * s;
+                    }
                     pts.push(p);
                     nrms.push(radial);
                 }
                 let sk = skin_lock_with_chains(&pts, tail_b, bone_names, chain_bones);
                 let (c0, c1) = jitter_color(base_col, rng);
-                b.push_closed_lock(&pts, &nrms, (ca.tail_radius * 0.95).max(0.012) * vol * w_mult, (ca.tail_radius * 0.45).max(0.006) * vol, c0, c1, &sk);
+                let bw_t = if is_long_horsetail { (ca.tail_radius * 1.15).max(0.022) } else { (ca.tail_radius * 0.95).max(0.012) };
+                let bt_t = if is_long_horsetail { (ca.tail_radius * 0.55).max(0.010) } else { (ca.tail_radius * 0.45).max(0.006) };
+                b.push_closed_lock(&pts, &nrms, bw_t * vol * w_mult, bt_t * vol, c0, c1, &sk);
             }
         }
         _ => {}

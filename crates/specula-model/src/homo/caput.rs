@@ -1918,63 +1918,64 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
 
         // Ring 1: posterior auricular wall & soft earlobe base.
         let p1 = [tragion[0] + prot * flare[k] * 0.78, ear_c[1] + rad[1] * 1.03, ear_c[2] + rad[2] * 1.03];
-        // Ring 2: rolled outer helix rim crest (widest posterior rim framing the antihelix cleanly from front & profile).
-        let r2_x = if is_lobe { prot * flare[k] * 0.96 } else { prot * flare[k] * 1.15 };
-        let p2 = [tragion[0] + r2_x, ear_c[1] + rad[1] * 0.96, ear_c[2] + rad[2] * 0.96];
-        // Ring 3: recessed scapha valley (k=3..=8) + protruding anterior tragus tab (k=9,10) + lobe.
+        // Ring 2: proud rolled outer helix rim crest (widest posterior rim framing scapha & antihelix).
+        let r2_x = if is_lobe { prot * flare[k] * 0.94 } else { prot * flare[k] * 1.24 };
+        let p2 = [tragion[0] + r2_x, ear_c[1] + rad[1] * 0.98, ear_c[2] + rad[2] * 0.98];
+        // Ring 3: clearly recessed scapha valley (k=3..=8) + prominent anterior tragus tab (k=9,10) + lobe.
         let r3_x = if is_tragus {
-            prot * 0.48
+            prot * 0.68
         } else if is_lobe {
-            prot * flare[k] * 0.84
+            prot * flare[k] * 0.78
         } else if k == 11 {
-            prot * 0.30
+            prot * 0.22
         } else {
-            prot * flare[k] * 0.86
+            prot * flare[k] * 0.56
         };
         let p3 = [tragion[0] + r3_x, ear_c[1] + rad[1] * 0.76, ear_c[2] + rad[2] * 0.76];
-        // Ring 4: smooth raised posterior antihelix ridge (k=2..=7) + recessed anterior concha bowl (k=8..=11,0,1).
+        // Ring 4: crisp raised posterior antihelix ridge (k=3..=7) + deeply recessed anterior concha bowl (k=8..=11,0,1).
         let r4_x = if (3..=7).contains(&k) {
-            prot * flare[k] * 0.96
+            prot * flare[k] * 0.92
         } else if k == 2 {
-            prot * 0.78
+            prot * 0.62
         } else if is_anterior {
-            prot * 0.40
+            prot * 0.14
         } else {
-            prot * 0.56
+            prot * 0.34
         };
-        let p4 = [tragion[0] + r4_x, ear_c[1] + rad[1] * 0.50, ear_c[2] + rad[2] * 0.50];
+        let p4 = [tragion[0] + r4_x, ear_c[1] + rad[1] * 0.48, ear_c[2] + rad[2] * 0.48];
 
         ear_r1[k] = mesh.push_vert(QVert::with_uv(p1, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.14)));
         ear_r2[k] = mesh.push_vert(QVert::with_uv(p2, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.30)));
         let c3 = if is_tragus {
             skin_c
         } else if is_anterior {
-            lerp_c(skin_c, DEFAULT_SOCKET, 0.22)
+            lerp_c(skin_c, DEFAULT_SOCKET, 0.32)
         } else {
-            lerp_c(skin_c, DEFAULT_SOCKET, 0.14)
+            lerp_c(skin_c, DEFAULT_SOCKET, 0.24)
         };
         ear_r3[k] = mesh.push_vert(QVert::with_uv(p3, c3, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.52)));
         let c4 = if is_anterior {
-            lerp_c(skin_c, DEFAULT_SOCKET, 0.34)
+            lerp_c(skin_c, DEFAULT_SOCKET, 0.46)
         } else if (3..=7).contains(&k) {
             lerp_c(skin_c, DEFAULT_SOCKET, 0.06)
         } else {
-            lerp_c(skin_c, DEFAULT_SOCKET, 0.18)
+            lerp_c(skin_c, DEFAULT_SOCKET, 0.26)
         };
         ear_r4[k] = mesh.push_vert(QVert::with_uv(p4, c4, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.74)));
     }
     // 3 interior vertices closing the 12-gon ear rim with 8 pure quads (`i_mid` sits smoothly along
-    // the central antihelix crest pinned to `ear_rim`, framed posteriorly by the wider outer helix).
+    // the central antihelix crest pinned to `ear_rim`, while `i_lo` and `i_hi` carve the upper/lower
+    // concha bowl & triangular fossa cleanly).
     let i_lo = mesh.push_vert(QVert::with_uv(
-        [tragion[0] + prot * 0.88, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
-        lerp_c(skin_c, DEFAULT_SOCKET, 0.14),
+        [tragion[0] + prot * 0.34, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
+        lerp_c(skin_c, DEFAULT_SOCKET, 0.36),
         [0.0, 1.0, 0.0],
         [ear_uv_c[0], ear_uv_c[1] + 0.02],
     ));
-    let i_mid = mesh.push_vert(QVert::with_uv(ear_rim, lerp_c(skin_c, DEFAULT_SOCKET, 0.06), [0.0, 1.0, 0.0], ear_uv_c));
+    let i_mid = mesh.push_vert(QVert::with_uv(ear_rim, lerp_c(skin_c, DEFAULT_SOCKET, 0.08), [0.0, 1.0, 0.0], ear_uv_c));
     let i_hi = mesh.push_vert(QVert::with_uv(
-        [tragion[0] + prot * 0.94, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
-        lerp_c(skin_c, DEFAULT_SOCKET, 0.12),
+        [tragion[0] + prot * 0.42, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
+        lerp_c(skin_c, DEFAULT_SOCKET, 0.30),
         [0.0, 1.0, 0.0],
         [ear_uv_c[0], ear_uv_c[1] - 0.02],
     ));

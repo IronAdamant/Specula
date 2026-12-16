@@ -322,11 +322,11 @@ fn resolved_arm_adduct(skel: &Skeleton, body: &Body, a: &Arm, min_detect_deg: f3
         .find(|l| skel.heads[l.thigh][0] * side > 0.0)
         .or_else(|| body.legs.first())
         .map_or(sh[0].abs() * 0.5, |l| skel.heads[l.thigh][0].abs());
-    let est_hip_outer_x = hip_x * 2.25;
-    let min_hand_x = est_hip_outer_x + 0.055 * arm_len;
+    let est_hip_outer_x = hip_x * 2.55;
+    let min_hand_x = est_hip_outer_x + 0.090 * arm_len;
     let need_dx = (min_hand_x - sh[0].abs()).max(0.0);
     let clearance_deg = specula_core::dmath::asin((need_dx / arm_len.max(0.05)).clamp(0.0, 0.45)).to_degrees();
-    let target_deg = clearance_deg.clamp(6.5, 16.0);
+    let target_deg = clearance_deg.clamp(10.0, 17.5);
     (rest_abduct_deg - target_deg).max(0.0)
 }
 
