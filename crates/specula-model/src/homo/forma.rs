@@ -464,9 +464,10 @@ impl BuiltBody {
     }
 }
 
-/// Number of quads on the full mirrored base-style human body control cage (891 per half × 2;
-/// 879 before the leg took a ring at the lower calf, FORM_MEND 2.4).
-const FULL_BODY_CAGE_QUADS: usize = 1782;
+/// Number of quads on the full mirrored base-style human body control cage (921 per half × 2;
+/// 879 before the leg took a ring at the lower calf, FORM_MEND 2.4, and 891 before the girdle
+/// and the arm took 30 more, FORM_MEND 2.6).
+const FULL_BODY_CAGE_QUADS: usize = 1842;
 
 /// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
 /// the cage, so callers can enforce triangle and build-work budgets upfront.
