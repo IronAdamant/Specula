@@ -138,6 +138,12 @@ const GONION_RISE: f64 = 0.5;
 const TIP_RISE_BEFORE: f64 = 0.15;
 /// The mouth's corners behind the stomion's depth (the engine's own).
 const CORNER_BACK: f64 = 0.010;
+/// The nose's wing at its widest point (`nose.ala`) behind the subnasale's depth, a share of the
+/// nose's projection (the form mend, FORM_MEND 3.2; ESTIMATE of ours, 7 mm on the typical man). The
+/// library gives the nose's breadth and protrusion and the 3D Facial Norms' nasal ala length
+/// (35.15 mm on men, B1 Table 3) but not that length's landmarks, so no depth for the wing; at the
+/// subnasale's own depth the wing's widest point forced its base forward of the cheek.
+const ALA_BACK: f64 = 0.33;
 /// M3 (FABRICA section 11, "The lips in depth"): the mouth's `cleft_depth` by default, the stomion
 /// behind the rearmost of the two lips' middles, metres (the engine's own figure: Celebi's means
 /// rounded leave 1.29; 1.09 mm). The stomion stands exactly `cleft_depth` behind the rearmost lip,
@@ -1264,7 +1270,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // A number made from the man's rows and given to the woman says so (section 11, "Women").
     let hers = |n: Number| Number { extension: mans_rows(sex, MANS_RATIO), ..n };
     let eye_corner_own = || vec![hers(own("back", EYE_CORNER_BACK, r).with_range(p5.clone()))];
-    let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
+    let ala_own = || vec![own("rise", 0.0, m), own("back", ALA_BACK, r)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
     // P12's default (the person's own sex's specification: no extension) and P13's estimate.
     let table_a = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_TABLE_A.to_owned())).with_sample(robbins_table_a_sample());
@@ -1436,8 +1442,8 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             point("root", pl, sellion, sellion, fwd),
             with(point("tip", pl, [0.0, y_sn + tip * face.nose_length, f_sn + face.nose_projection], sellion, fwd), tip_own()),
             point("base", pl, subnasale, sellion, fwd),
-            with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn], sellion, side), ala_own()),
-            with(point("ala_r", ex, [ala_x, y_sn, f_sn], sellion, left), ala_own()),
+            with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn - ALA_BACK * face.nose_projection], sellion, side), ala_own()),
+            with(point("ala_r", ex, [ala_x, y_sn, f_sn - ALA_BACK * face.nose_projection], sellion, left), ala_own()),
         ], nose_numbers, false),
         feature("mouth", "head.face.subnasale", vec![
             point("stomion", pl, stomion, subnasale, fwd),
