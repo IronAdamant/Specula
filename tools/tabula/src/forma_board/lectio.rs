@@ -7,6 +7,7 @@ use specula_gltf::doc::{self, Local, Loaded};
 use specula_gltf::{accessor, Limits};
 
 use super::sectio::Figure;
+use super::Refused;
 
 /// One mesh as the scene places it.
 #[derive(Clone, Debug)]
@@ -43,6 +44,9 @@ pub struct Glb {
     loaded: Loaded,
     pub instances: Vec<Instance>,
     pub notes: Vec<String>,
+    /// The most vertices and triangles gathered into one figure (the reader's limits).
+    pub max_vertices: usize,
+    pub max_triangles: usize,
 }
 
 const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
@@ -98,8 +102,16 @@ pub fn open(path: &Path) -> Result<Glb, String> {
         return Err(format!("{}: {} bytes; the reader's limit is {}", path.display(), meta.len(), limits.max_file_bytes));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read(&bytes, path.parent(), &limits).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads a GLB or glTF file's bytes (`base`: where its outside buffers are) and lists the meshes
+/// its scene places. Each node is walked once: a node reached a second time (one with two
+/// parents, or listed twice) is refused, so a file shaped to be walked many times over cannot
+/// hang the tool or grow its list without bound.
+pub fn read(bytes: &[u8], base: Option<&Path>, limits: &Limits) -> Result<Glb, String> {
     let mut warnings = Vec::new();
-    let loaded = doc::load(&bytes, path.parent(), &limits, &mut warnings).map_err(|e| format!("{}: {}", path.display(), e.to_json()))?;
+    let loaded = doc::load(bytes, base, limits, &mut warnings).map_err(|e| e.to_json().to_string())?;
     let mut notes: Vec<String> = warnings.iter().map(|w| w.to_json().to_string()).collect();
     let d = &loaded.doc;
     let roots: Vec<usize> = match d.scene.or(if d.scenes.is_empty() { None } else { Some(0) }) {
@@ -116,10 +128,19 @@ pub fn open(path: &Path) -> Result<Glb, String> {
         }
     };
     let mut instances = Vec::new();
+    let mut seen = vec![false; d.nodes.len()];
     let mut stack: Vec<(usize, [f64; 16], usize)> = roots.iter().rev().map(|&n| (n, IDENTITY, 0)).collect();
     while let Some((n, parent, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
-            return Err(format!("node {n} lies deeper than {MAX_DEPTH}"));
+            return Err(Refused::new("node_too_deep", format!("node {n} lies deeper than {MAX_DEPTH}"), &[("node", n as f64), ("limit", MAX_DEPTH as f64)]).into());
+        }
+        if std::mem::replace(&mut seen[n], true) {
+            return Err(Refused::new(
+                "node_reached_twice",
+                format!("node {n} is reached a second time (a node has one parent and is placed once)"),
+                &[("node", n as f64)],
+            )
+            .into());
         }
         let node = &d.nodes[n];
         let world = mul(&parent, &local(&node.local));
@@ -151,7 +172,7 @@ pub fn open(path: &Path) -> Result<Glb, String> {
             stack.push((c, world, depth + 1));
         }
     }
-    Ok(Glb { loaded, instances, notes })
+    Ok(Glb { loaded, instances, notes, max_vertices: limits.max_vertices, max_triangles: limits.max_triangles })
 }
 
 impl Glb {
@@ -216,6 +237,16 @@ impl Glb {
                 };
                 if let Some(bad) = idx.iter().find(|&&i| i as usize >= n) {
                     return Err(format!("{path}: index {bad} past its {n} vertices"));
+                }
+                let new_tris = if p.mode == 4 { idx.len() / 3 } else { idx.len().saturating_sub(2) };
+                let (verts, tris) = (fig.positions.len() + n, fig.tris.len() + new_tris);
+                if verts > self.max_vertices || tris > self.max_triangles {
+                    return Err(Refused::new(
+                        "too_much_geometry",
+                        format!("{path}: the meshes picked gather {verts} vertices and {tris} triangles; the limits are {} and {}", self.max_vertices, self.max_triangles),
+                        &[("vertices", verts as f64), ("triangles", tris as f64), ("max_vertices", self.max_vertices as f64), ("max_triangles", self.max_triangles as f64)],
+                    )
+                    .into());
                 }
                 let base = fig.positions.len() as u32;
                 for v in pos.as_chunks::<3>().0 {
@@ -295,6 +326,51 @@ mod tests {
         out.extend_from_slice(b"BIN\0");
         out.extend_from_slice(&bin);
         out
+    }
+
+    fn nodes(json_nodes: &str, scene: &str) -> Result<Glb, String> {
+        let json = format!(r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":{scene}}}],"nodes":{json_nodes}}}"#);
+        read(json.as_bytes(), None, &Limits::default())
+    }
+
+    #[test]
+    fn a_node_reached_twice_is_refused_and_a_deep_shared_tree_ends_at_once() {
+        // A tree: fine.
+        assert!(nodes(r#"[{"children":[1,2]},{},{}]"#, "[0]").is_ok());
+        // Two nodes share a child: refused, naming it.
+        let e = nodes(r#"[{"children":[2]},{"children":[2]},{}]"#, "[0,1]").err().expect("refused");
+        assert!(e.contains("\"code\":\"node_reached_twice\"") && e.contains("\"node\":2"), "{e}");
+        // A root listed twice.
+        let e = nodes(r#"[{}]"#, "[0,0]").err().expect("refused");
+        assert!(e.contains("node_reached_twice"), "{e}");
+        // Thirty levels in which each pair of nodes shares the next pair (2^31 paths when every
+        // path is walked): refused at the second visit.
+        let mut list = Vec::new();
+        for i in 0..30 {
+            let next = if i < 29 { format!(r#"{{"children":[{},{}]}}"#, 2 * i + 2, 2 * i + 3) } else { "{}".to_owned() };
+            list.push(next.clone());
+            list.push(next);
+        }
+        let e = nodes(&format!("[{}]", list.join(",")), "[0,1]").err().expect("refused");
+        assert!(e.contains("node_reached_twice"), "{e}");
+    }
+
+    #[test]
+    fn the_geometry_gathered_has_a_ceiling() {
+        let dir = std::env::temp_dir().join(format!("tabula-form-board-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.glb");
+        std::fs::write(&path, glb()).unwrap();
+        let mut g = open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(g.figure(&[0, 1]).is_ok());
+        g.max_vertices = 10;
+        let e = g.figure(&[0, 1]).err().expect("refused");
+        assert!(e.contains("\"code\":\"too_much_geometry\"") && e.contains("\"vertices\":11"), "{e}");
+        g.max_vertices = 11;
+        g.max_triangles = 12;
+        assert!(g.figure(&[0, 1]).err().expect("refused").contains("\"triangles\":13"));
+        assert!(g.figure(&[0]).is_ok());
     }
 
     #[test]
