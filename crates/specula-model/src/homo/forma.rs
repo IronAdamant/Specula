@@ -2523,6 +2523,14 @@ const T_DELTOID: f64 = 0.06;
 const DELT_FRONT: f64 = 1.24;
 const DELT_BACK: f64 = 1.34;
 const DELT_INN: f64 = 1.05;
+/// The deltoid's ring's profile round the arm's ring angles (`build_arm_and_hand`'s `ARM_ANG`):
+/// indices 0 (-45 degrees, front and inside), 1 (-90, inside), 2 (-135, back and inside), 3
+/// (-162), 4 (162), 5 (135, back and outside), 6 (90, outside), 7 (45), 8 (18), 9 (-18). ESTIMATE
+/// (FORM_MEND 2.1, 2.7 line 10, run 2): the ring fuller at its back and inside (2, 3) and a little
+/// at its front and inside (0), where the folds of the back muscle and of the chest muscle run up
+/// into the arm, so they meet the arm's surface without the pinched hollow that showed between
+/// them from three quarters behind (it was 1.00 there).
+const PROF_DELTOID: [f64; 10] = [1.08, 1.00, 1.20, 1.10, 1.01, 1.02, 1.00, 1.00, 1.00, 1.00];
 
 /// Azimuths of the torso's columns on rows 9 and 10 (FORM_MEND 2.1): as [`build_half_body`]'s
 /// `AZ` in front and behind, but with the armhole's three columns (4..=6, not used here) centred
@@ -2596,7 +2604,7 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     // back of the arm's root and the back muscle's fold stand as far back as the shoulder blade, so
     // no hollow is left between the arm and the back), and the back of the root and of the
     // shoulder's top as deep behind the joint as the deltoid's back head.
-    let (top_rx, corner_rx) = (0.98 * g.biacromial_rx, 0.93 * g.biacromial_rx);
+    let (top_rx, corner_rx) = (1.03 * g.biacromial_rx, 0.97 * g.biacromial_rx);
     let (corner_dzf, corner_dzb) = (0.40 * g.chest_rz, 0.50 * g.chest_rz);
     let y_corner = g.y_acromion - 0.008 * g.s_h;
     tpos[10][5] = [top_rx, g.y_acromion, j[2]];
@@ -2606,9 +2614,9 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     let root_x = j[0] - 0.012 * g.s_h;
     tpos[9][4] = [root_x, g.y_rows[9], j[2] + root_dzf];
     tpos[9][6] = [root_x, g.y_rows[9], j[2] - root_dzb];
-    let fold_x = 1.22 * g.chest_rx;
+    let fold_x = 1.18 * g.chest_rx;
     tpos[8][4] = [fold_x, g.y_rows[8], j[2] + 0.66 * g.chest_rz];
-    tpos[8][6] = [1.02 * fold_x, g.y_rows[8] - 0.010 * g.s_h, j[2] - 0.62 * g.chest_rz];
+    tpos[8][6] = [1.05 * fold_x, g.y_rows[8] - 0.010 * g.s_h, j[2] - 0.74 * g.chest_rz];
     // The armhole's floor (row 7, the chest's row) slid along the side wall to under the arm: its
     // middle 1 % of the chest's half depth in front of the joint, its front and back corners
     // halfway to the columns beside them (they were 4 cm in front of it, so the back of the
@@ -2616,7 +2624,7 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     // breadth and depth are measured again by the tests.
     tpos[7][5][2] = j[2] + 0.01 * g.chest_rz;
     tpos[7][4][2] = 0.5 * (tpos[7][3][2] + tpos[7][5][2]);
-    tpos[7][6][2] = 0.5 * (tpos[7][5][2] + tpos[7][7][2]);
+    tpos[7][6][2] = 0.3 * tpos[7][5][2] + 0.7 * tpos[7][7][2];
     // ESTIMATE: the floor rises toward the MEASURED axilla height (its middle 0.6 of the way from
     // the chest's row, its corners 0.35), so the armpit is a hollow under the arm and not a 5 cm
     // wall of skin facing down that shows from behind; the chest's level cut runs under it, along
@@ -3115,7 +3123,8 @@ fn build_half_body(
     for (k, &deg) in ARM0_BOT_ANG.iter().enumerate() {
         let (s, c) = dmath::sin_cos_deg(deg);
         let r_fb = biceps_r_arm * if c >= 0.0 { DELT_FRONT } else { DELT_BACK };
-        arm0_bot[k] = add(arm0_center, add(scale(u_fwd_ref, r_fb * c), scale(u_out_ref, biceps_r_arm * DELT_INN * s)));
+        let pk = PROF_DELTOID[k];
+        arm0_bot[k] = add(arm0_center, add(scale(u_fwd_ref, r_fb * c * pk), scale(u_out_ref, biceps_r_arm * DELT_INN * s * pk)));
     }
 
     // Vertical Catmull-Clark sag compensation on chest row 7 when `subdiv > 0` so the subdivided
@@ -3848,10 +3857,6 @@ fn build_arm_and_hand(
     const ARM_ANG: [f64; 10] = [
         -45.0, -90.0, -135.0, -162.0, 162.0, 135.0, 90.0, 45.0, 18.0, -18.0,
     ];
-    // The deltoid's ring's profile around `ARM_ANG` (A14 / R9-A2): indices 0(-45° ant-med),
-    // 1(-90° med), 2(-135° post-med), 3(-162° post-med-back), 4(162° post-lat-back),
-    // 5(135° post-lat), 6(90° lat), 7(45° ant-lat), 8(18° ant-lat), 9(-18° ant-med).
-    const PROF_DELTOID: [f64; 10] = [1.00, 1.00, 1.00, 1.00, 1.01, 1.02, 1.00, 1.00, 1.00, 1.00];
 
     // Exact 10-gon Catmull-Clark horizontal radial pre-boost computed directly from `ARM_ANG`
     // (the deltoid's ring and the hand; the rings below the deltoid are fitted to their tapes).
@@ -3986,9 +3991,9 @@ fn build_arm_and_hand(
     // at 0.45; the deltoid's lower belly (0.28) full in front and behind; the forearm's mass
     // broad (out and in, where its two muscle groups are) a quarter of the way down.
     let stations: [ArmStation<'_>; 10] = [
-        ArmStation { at: ua_at(0.28), fwd: u_fwd, out: u_out, sec: sec(0.94, 0.80, 1.22, 1.24, 2.0), d_out: -0.05, d_fwd: 0.0, girth: 1.10 * g_biceps, wgt: &[(BONE_CHEST, 0.12), (BONE_UPPERARM_L, 0.88)], v: 0.252 },
-        ArmStation { at: ua_at(0.45), fwd: u_fwd, out: u_out, sec: sec(0.76, 0.88, 1.20, 1.06, 2.0), d_out: -0.12, d_fwd: 0.0, girth: g_biceps, wgt: &[(BONE_CHEST, 0.04), (BONE_UPPERARM_L, 0.96)], v: 0.236 },
-        ArmStation { at: ua_at(0.66), fwd: u_fwd, out: u_out, sec: sec(0.78, 0.90, 1.02, 1.24, 2.0), d_out: -0.12, d_fwd: 0.0, girth: 0.95 * g_biceps, wgt: &[(BONE_UPPERARM_L, 1.0)], v: 0.220 },
+        ArmStation { at: ua_at(0.28), fwd: u_fwd, out: u_out, sec: sec(0.72, 0.90, 1.24, 1.26, 2.0), d_out: -0.12, d_fwd: 0.0, girth: 1.10 * g_biceps, wgt: &[(BONE_CHEST, 0.12), (BONE_UPPERARM_L, 0.88)], v: 0.252 },
+        ArmStation { at: ua_at(0.45), fwd: u_fwd, out: u_out, sec: sec(0.66, 1.06, 1.12, 1.00, 2.0), d_out: -0.16, d_fwd: 0.0, girth: g_biceps, wgt: &[(BONE_CHEST, 0.04), (BONE_UPPERARM_L, 0.96)], v: 0.236 },
+        ArmStation { at: ua_at(0.66), fwd: u_fwd, out: u_out, sec: sec(0.84, 0.96, 0.98, 1.14, 2.0), d_out: -0.12, d_fwd: 0.0, girth: 0.95 * g_biceps, wgt: &[(BONE_UPPERARM_L, 1.0)], v: 0.220 },
         ArmStation { at: ua_at(0.86), fwd: u_fwd, out: u_out, sec: sec(0.92, 1.00, 0.74, 1.08, 2.1), d_out: -0.06, d_fwd: 0.0, girth: 0.30 * g_biceps + 0.70 * g_elbow, wgt: &[(BONE_UPPERARM_L, 0.84), (BONE_FOREARM_L, 0.16)], v: 0.204 },
         ArmStation { at: sk.elbow, fwd: f_fwd0, out: f_out0, sec: sec(1.02, 1.10, 0.76, 0.98, 2.3), d_out: 0.0, d_fwd: -0.06, girth: g_elbow, wgt: &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)], v: 0.188 },
         ArmStation { at: fa_at(0.25), fwd: f1_fwd, out: f1_out, sec: sec(1.26, 1.12, 0.94, 0.78, 2.0), d_out: 0.0, d_fwd: 0.0, girth: g_fore, wgt: &[(BONE_UPPERARM_L, 0.14), (BONE_FOREARM_L, 0.86)], v: 0.170 },
@@ -4061,6 +4066,18 @@ fn build_arm_and_hand(
     let mut v_prev = 0.295;
     {
         let cur = arm_ring(ua_at(T_DELTOID), u_fwd, u_out, (biceps_r * DELT_FRONT, biceps_r * DELT_BACK), biceps_r * DELT_INN, deltoid_lat, &PROF_DELTOID, false, &[(BONE_CHEST, 0.34), (BONE_UPPERARM_L, 0.66)], 0.268, mesh);
+        // ESTIMATE (FORM_MEND 2.1, run 2): the ring's outer half tilted up the arm toward the
+        // acromion (0.30 of the arm's radius at its outermost point), so the cap of the shoulder
+        // is round over its top and not one slope from the acromion down the arm. Only heights
+        // along the arm move: the reach that the MEASURED bideltoid breadth sets is kept.
+        let ax = unit(sub(sk.elbow, sk.shoulder));
+        for (k, &deg) in ARM_ANG.iter().enumerate() {
+            let s = dmath::sin_cos_deg(deg).0;
+            if s > 0.0 {
+                let p = &mut mesh.verts[cur[k]].pos;
+                *p = sub(*p, scale(ax, 0.30 * biceps_r * s));
+            }
+        }
         push_limb_strip(mesh, prev, cur, ARM_SEAM_K, ARM_U0, ARM_U1, v_prev, 0.268);
         prev = cur;
         v_prev = 0.268;
