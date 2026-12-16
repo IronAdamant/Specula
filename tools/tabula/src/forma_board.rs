@@ -43,10 +43,12 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
   --ref      a GLB or glTF file, read as stored (no skinning); its meshes are listed
   --mesh     which of its meshes (numbers from the list, or names), at most 16 (default: the one
              with the most triangles)
-  --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is wrong
-  --accept-lean  cut a figure whose toes are more than 2 deg from a quarter turn, or whose axis
-             (ankles to head) is more than 4 deg from the vertical, as it stands, the angle said;
-             without it (or --turn) such a figure is refused
+  --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is
+             wrong; a figure whose toes are more than 2 deg from a quarter turn is refused unless --turn
+             is given (then cut as it stands, the angle said)
+  --accept-lean  cut a figure whose axis (ankles to head) is more than 4 deg from the vertical
+             as it stands, the angle said; without it such a figure is refused (--turn does not
+             waive this, nor --accept-lean the toes' angle)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side,
@@ -185,9 +187,10 @@ fn runs_both_ways(fig: &Figure, y: f64) -> usize {
 ///
 /// Turns are whole quarter turns only, so a figure whose toes point more than
 /// [`TURN_LIMIT_DEG`] from a quarter turn, or whose axis (the ankles' middle at 0.08 of stature
-/// to the head's at 0.93) leans more than [`LEAN_LIMIT_DEG`] from the vertical, is refused, unless `turn` is
-/// told or `accept_lean` is given: then the angle is left in and said in the notes (which the
-/// caption, the INDEX and the table's header carry).
+/// to the head's at 0.93) leans more than [`LEAN_LIMIT_DEG`] from the vertical, is refused. Each
+/// check has its own waiver: a told `turn` waives the toes' check, `accept_lean` the axis's. A
+/// waived angle is left in and said in the notes (which the caption, the INDEX and the table's
+/// header carry).
 pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Brought, Refused> {
     let empty = || Refused::new("no_vertices", "the figure has no vertices".to_owned(), &[]);
     let mut notes = Vec::new();
@@ -344,17 +347,11 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
         let (dx, dz) = (h[0] - a[0], h[1] - a[1]);
         (dx.hypot(dz).atan2(rise).to_degrees(), dx.atan2(rise).to_degrees(), dz.atan2(rise).to_degrees())
     });
-    let waived = if turn.is_some() {
-        Some("--turn told")
-    } else if accept_lean {
-        Some("--accept-lean")
-    } else {
-        None
-    };
+    // Each check is waived by its own flag only: `--accept-lean` the lean, `--turn` the facing.
     if let Some((off, side, fwd)) = lean {
         let said = format!("axis ankles to head {off:.1} deg from vertical ({side:+.1} toward +x, {fwd:+.1} toward +z)");
         if off > LEAN_LIMIT_DEG {
-            let Some(why) = waived else {
+            let Some(why) = accept_lean.then_some("--accept-lean") else {
                 return Err(Refused::new(
                     "off_vertical",
                     format!("{said}: more than {LEAN_LIMIT_DEG} deg; the tables would cut it slanted (give --accept-lean to cut it as it stands)"),
@@ -369,10 +366,10 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
     if let Some(off) = toe_off {
         let said = format!("toes {off:+.1} deg from +Z (toward +x) after the quarter turn");
         if off.abs() > TURN_LIMIT_DEG {
-            let Some(why) = waived else {
+            let Some(why) = turn.is_some().then_some("--turn told") else {
                 return Err(Refused::new(
                     "off_quarter_turn",
-                    format!("{said}: more than {TURN_LIMIT_DEG} deg; turns are whole quarter turns (give --turn or --accept-lean to cut it as it stands)"),
+                    format!("{said}: more than {TURN_LIMIT_DEG} deg; turns are whole quarter turns (give --turn to cut it as it stands)"),
                     &[("toe_angle_deg", off), ("limit_deg", TURN_LIMIT_DEG)],
                 ));
             };
@@ -880,15 +877,15 @@ mod tests {
         let a = r.number("toe_angle_deg").unwrap();
         assert!((20.0..40.0).contains(&a.abs()), "{r}");
         assert!(r.to_string().starts_with("{\"code\":\"off_quarter_turn\""), "{r}");
-        // Accepted, it is cut as it stands and the angle is said (caption, INDEX and table header
-        // all carry the notes).
-        let b = bring(turned(&standing(), 1, 30.0), None, None, true).unwrap();
-        assert!(b.notes.iter().any(|n| n.starts_with("toes ") && n.contains("LEFT IN") && n.contains("--accept-lean")), "{:?}", b.notes);
-        let about = sectio::tsv(&[], &b.notes);
-        assert!(about.contains(&format!("toes {a:+.1} deg from +Z")), "{about}");
-        // A told turn is taken as the person's word, and the angle still said.
+        // `--accept-lean` waives the lean only, never the facing: still refused.
+        let lean_only = bring(turned(&standing(), 1, 30.0), None, None, true).err().expect("refused");
+        assert_eq!(lean_only.code, "off_quarter_turn", "{lean_only}");
+        // A told turn is taken as the person's word: cut as it stands, and the angle is said
+        // (caption, INDEX and table header all carry the notes).
         let t = bring(turned(&standing(), 1, 30.0), None, Some(0), false).unwrap();
-        assert!(t.notes.iter().any(|n| n.contains("LEFT IN") && n.contains("--turn told")), "{:?}", t.notes);
+        assert!(t.notes.iter().any(|n| n.starts_with("toes ") && n.contains("LEFT IN") && n.contains("--turn told")), "{:?}", t.notes);
+        let about = sectio::tsv(&[], &t.notes);
+        assert!(about.contains(&format!("toes {a:+.1} deg from +Z")), "{about}");
         // Within the limit it is said, not refused.
         let small = bring(turned(&standing(), 1, 1.0), None, None, false).unwrap();
         assert!(small.notes.iter().any(|n| n.starts_with("toes ") && !n.contains("LEFT IN")), "{:?}", small.notes);
@@ -905,9 +902,13 @@ mod tests {
         assert_eq!(r.code, "off_vertical", "{r}");
         let a = r.number("lean_deg").unwrap();
         assert!((6.0..10.0).contains(&a), "{r}");
-        // Accepted, a sideways lean this far puts both of this figure's legs on one side of the
-        // head's midline: no two legs are found and it is refused for that instead.
+        // Accepted, a sideways lean this far also misreads the toes (one sole alone reaches the
+        // lowest cut), and `--accept-lean` does not waive the facing: refused for that.
         let b = bring(turned(&standing(), 2, 8.0), None, None, true).err().expect("refused");
+        assert_eq!(b.code, "off_quarter_turn", "{b}");
+        // With both waived, the lean puts both of this figure's legs on one side of the head's
+        // midline: no two legs are found and it is refused for that instead.
+        let b = bring(turned(&standing(), 2, 8.0), None, Some(0), true).err().expect("refused");
         assert_eq!(b.code, "no_feet", "{b}");
         // 8 deg about X: leaning forward.
         let f = bring(turned(&standing(), 0, 8.0), None, None, false).err().expect("refused");
@@ -916,6 +917,9 @@ mod tests {
         // Accepted, it is cut as it stands and the angle said.
         let b = bring(turned(&standing(), 0, 8.0), None, None, true).unwrap();
         assert!(b.notes.iter().any(|n| n.starts_with("axis ankles to head") && n.contains("LEFT IN")), "{:?}", b.notes);
+        // A told turn waives the facing only, never the lean: still refused.
+        let turn_only = bring(turned(&standing(), 0, 8.0), None, Some(0), false).err().expect("refused");
+        assert_eq!(turn_only.code, "off_vertical", "{turn_only}");
         // The limit is 4 deg (a real upright body measures 2.0 by this axis): 3 deg forward is
         // said, not refused; 5 deg is refused.
         let three = bring(turned(&standing(), 0, 3.0), None, None, false).unwrap();
