@@ -1392,8 +1392,12 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         let fall = (1.0 - t * t).max(0.0).sqrt();
         let (x0, x1, x2) = if mid { (0.0, 0.0, 0.0) } else if at_corner { (p[0] * 0.96, p[0] * 0.90, p[0] * 0.78) } else { (p[0] * 0.98, p[0] * 0.94, p[0] * 0.84) };
         let y_base = lerp(stom[1], corner[1], t * t);
-        let p_roll = [x0, y_base + sign * 0.0022 * fall * fs, p[2] - 0.0032 * fs];
-        let p1 = [x1, y_base + sign * 0.0044 * fall * fs, p_roll[2] - 0.0054 * fs];
+        // The lower lip turns back level under the upper lip's edge (its roll 0.3 mm above its edge,
+        // still below the upper lip's), so the closed mouth reads as one line and not a lit slit;
+        // the upper lip rolls up and back as before.
+        let (k_roll, k1) = if lower { (-0.0003, 0.0015) } else { (0.0022, 0.0044) };
+        let p_roll = [x0, y_base + sign * k_roll * fall * fs, p[2] - 0.0032 * fs];
+        let p1 = [x1, y_base + sign * k1 * fall * fs, p_roll[2] - 0.0054 * fs];
         let p2_z = (stom[2] - 0.024 * fs).min(p1[2] - 0.006 * fs);
         min_p2_z = min_p2_z.min(p2_z);
         let p2 = [x2, y_base + sign * 0.0076 * fall * fs, p2_z];
@@ -1416,20 +1420,23 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     }
 
     // --- Feature 3: the ear, its plane lying back along the head. Its front edge stays on the
-    // skull at the tragion; the plane turns out about the ear's long axis by ESTIMATE 25 degrees
-    // (FORM_MEND 3.2: 25 to 30), so its back rim stands out from the head behind it by the ear's
-    // breadth times sin 25 (about 15 mm on a 36 mm ear). Its folds keep today's rings: the wall
+    // skull at the tragion; the plane turns out about the ear's long axis so that the crest of its back rim stands the
+    // measured protrusion out from the skull behind it (`facies::ear_lie`: about 35 degrees on the
+    // typical man; FORM_MEND 3.2 asks 25 to 30, and the measured size holds, FORM_MEND 6). Its folds keep today's rings: the wall
     // behind, the helix's crest, the scapha, the antihelix and the concha's floor.
     let e_up = {
         let v = [0.0, ear_up_v[1], ear_up_v[2]];
         scale(v, 1.0 / norm(v).max(1e-9))
     };
     let e_back0 = [0.0, e_up[2], -e_up[1]];
-    let (sa, ca) = dmath::sin_cos_deg(25.0);
-    let e_b = add(scale(e_back0, ca), [sa, 0.0, 0.0]);
-    let e_n = add(scale(e_back0, -sa), [ca, 0.0, 0.0]);
     let hinge = [tragion[0], ear_c[1], ear_front[2]];
     let thk = lm.ear_thickness.max(0.002 * fs);
+    // The lead's ruling (2026-12-17): the crest of the back rim stands the measured protrusion out
+    // from the skull, the angle shared with `facies` (where the rim's landmark is placed).
+    let lie = facies::ear_lie(dot(sub(ear_back, hinge), e_back0), facies::EAR_CREST * thk, lm.ear_protrusion);
+    let (sa, ca) = dmath::sin_cos_f64(lie);
+    let e_b = add(scale(e_back0, ca), [sa, 0.0, 0.0]);
+    let e_n = add(scale(e_back0, -sa), [ca, 0.0, 0.0]);
     let b_mid = dot(sub(ear_c, hinge), e_back0);
     let ear_q = |b: f64, u: f64, h: f64| add(hinge, add(add(scale(e_b, b), scale(e_up, u)), scale(e_n, h)));
     let ear_uv_c = lerp2(grid_uv(EAR_R0, EAR_C0), grid_uv(EAR_R1, EAR_C1), 0.5);
@@ -1446,7 +1453,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         let u0 = dot(d0, e_up);
         let behind = smooth(b_mid * 0.6, b_mid * 1.4, b0);
         // The crest stands a little off the plane; at the front edge it is the tragus' lip.
-        let p2 = ear_q(b0, u0, (0.45 + 0.35 * (1.0 - behind)) * thk);
+        let p2 = ear_q(b0, u0, (facies::EAR_CREST + 0.35 * (1.0 - behind)) * thk);
         let mut p1 = lerp3(p0, p2, 0.5);
         p1[0] = p0[0] + 0.40 * (p2[0] - p0[0]);
         let p3 = ear_q(b_mid + 0.80 * (b0 - b_mid), 0.80 * u0, -0.10 * thk);
@@ -1514,6 +1521,8 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         (gid[ear_mid_r][EAR_C0], ear_front),
         (gid[EAR_R1][(EAR_C0 + EAR_C1) / 2], ear_top),
         (gid[ear_mid_r][EAR_C1], ear_back),
+        // The crest of the back rim at the rim's landmark (subdivision rounds a thin crest in).
+        (ear_r2[ear_ring0.iter().position(|&rc| rc == (ear_mid_r, EAR_C1)).unwrap_or(0)], pt("head.ear_l.rim")),
         (gid[EAR_R0][(EAR_C0 + EAR_C1) / 2], ear_bot),
         (gid[R_STOM][0], [stom[0], stom[1] - gap, stom[2]]),
         (upper_seam[0], [stom[0], stom[1] + gap, stom[2]]),

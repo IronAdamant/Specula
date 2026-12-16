@@ -156,6 +156,21 @@ const EYE_CORNER_BACK: f64 = 1.0;
 /// (Kennedy 1986), so the skin beside the inner corner stands about 10 mm in front of the outer;
 /// the corner itself lies in the recess behind that skin, ESTIMATE 0.4 radii (4.8 mm on a man).
 const EYE_INNER_FORWARD: f64 = 0.4;
+/// The ear's crest stands off its plane by this share of its thickness at the back (the grid's
+/// fold, `caput::rete`).
+pub(crate) const EAR_CREST: f64 = 0.45;
+
+/// How far the ear lies back from the skull (radians), turning out about its front edge: so far
+/// that the crest of its back rim stands the measured protrusion out from the skull behind it
+/// (the lead's ruling of 2026-12-17, FORM_MEND 3.2): `back` is the rim's reach behind the front
+/// edge in the ear's plane, `crest` the crest's height off the plane;
+/// `back sin t + crest cos t = protrusion`. Held between 15 and 60 degrees.
+pub(crate) fn ear_lie(back: f64, crest: f64, protrusion: f64) -> f64 {
+    let r = (back * back + crest * crest).sqrt().max(1e-9);
+    let t = dmath::asin_f64((protrusion / r).clamp(-1.0, 0.95)) - dmath::atan2_f64(crest, back);
+    t.clamp(15f64.to_radians(), 60f64.to_radians())
+}
+
 /// The fissure's middle below the pupil, a share of the fissure's height (the form mend; the
 /// engine's own estimate): the upper lid covers the top of the iris and the lower touches its
 /// bottom, so the pupil sits above the fissure's middle.
@@ -1144,6 +1159,15 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let ear_rise = if before { EAR_RISE_BEFORE } else { ear_centre_rise() };
     let ear_c = [w_t, ear_rise * face.ear_length, -EAR_CENTRE_BACK * face.ear_breadth];
     let ear_up = [0.0, face.ear_length / 2.0 * cos_a, -face.ear_length / 2.0 * sin_a];
+    // The rim's outermost point: the crest of the back rim, on the ear as it lies back about its
+    // front edge, the measured protrusion out from the skull (the lead's ruling of 2026-12-17).
+    let ear_rim = {
+        let (back, crest) = (face.ear_breadth * cos_a, EAR_CREST * face.ear_thickness);
+        let (st, ct) = dmath::sin_cos_f64(ear_lie(back, crest, face.ear_protrusion));
+        // The back rim lies level with the ear's centre, so up the ear's tilted axis by `up`.
+        let (along, up) = (back * ct - crest * st, face.ear_breadth * sin_a);
+        [w_t + back * st + crest * ct, ear_c[1] - along * sin_a + up * cos_a, -along * cos_a - up * sin_a]
+    };
 
     // A point (x, y, f) above T in the body's frame, the head's scale about T.
     let at = |p: [f64; 3]| [0, 1, 2].map(|k| o[k] + face.scale * p[k]);
@@ -1428,7 +1452,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             with(point("bottom", ex, [ear_c[0], ear_c[1] - ear_up[1], ear_c[2] - ear_up[2]], tragion, down), ear_own()),
             with(point("front", ex, [ear_c[0], ear_c[1], 0.0], tragion, fwd), vec![ear_rise_own()]),
             with(point("back", ex, [ear_c[0], ear_c[1], -face.ear_breadth], tragion, back), ear_own()),
-            with(point("rim", ex, [w_t + face.ear_protrusion, ear_c[1], ear_c[2]], tragion, side), ear_own()),
+            with(point("rim", ex, ear_rim, tragion, side), ear_own()),
         ], ear_numbers, true),
         feature("jaw", "head.face.menton", vec![
             with(point("gonion_l", ex, gonion, menton, [1.0, -1.0, 0.0]), gonion_own()),
