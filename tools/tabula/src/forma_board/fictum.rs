@@ -39,13 +39,13 @@ impl Ask {
 }
 
 /// Takes `--ref-mh` and `--sliders` out of the arguments: `None` when neither is given.
-pub fn parse(args: &mut crate::cli::Args, max: usize) -> Result<Option<Ask>, String> {
+pub fn parse(args: &mut crate::cli::Args, max: usize, sliders_optional: bool) -> Result<Option<Ask>, String> {
     let dir = args.value("--ref-mh")?;
     let sliders = args.values("--sliders")?;
     let Some(dir) = dir else {
         return if sliders.is_empty() { Ok(None) } else { Err("--sliders is for --ref-mh FOLDER".to_owned()) };
     };
-    if sliders.is_empty() {
+    if sliders.is_empty() && !sliders_optional {
         return Err("--ref-mh FOLDER needs at least one --sliders (a JSON file, or gender=..,age=..,muscle=..,weight=..)".to_owned());
     }
     if sliders.len() > max {
@@ -218,11 +218,11 @@ pub const UNPAIRED: [(&str, &str); 11] = [
 ];
 
 /// One of the engine's measures: its name, what the mesh gives and what the survey wants, metres.
-type OursMark = (&'static str, f32, f32);
+pub(super) type OursMark = (&'static str, f32, f32);
 
 /// The engine's measures on its typical body of `sex` (subdivision 1, the body without eyes): each
 /// mark's name, what was measured and what the survey wants, metres.
-fn ours_measured(sex: specula_corpus::Sex) -> Result<Vec<OursMark>, String> {
+pub(super) fn ours_measured(sex: specula_corpus::Sex) -> Result<Vec<OursMark>, String> {
     use specula_model::homo::{self, forma, Homo};
     let man = Homo::new(&specula_corpus::Body::typical(sex), &homo::SHAPING);
     let built = forma::build(&man, 1).map_err(|e| format!("our body: {e}"))?;
@@ -290,7 +290,7 @@ mod tests {
 
     fn ask(v: &[&str]) -> Result<Option<Ask>, String> {
         let mut a = Args::new(v.iter().map(|s| (*s).to_owned()).collect());
-        parse(&mut a, 6)
+        parse(&mut a, 6, false)
     }
 
     #[test]

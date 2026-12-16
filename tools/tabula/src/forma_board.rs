@@ -16,6 +16,7 @@
 //! from the command line, and its pictures and tables go where `--out` says, never into this
 //! repository.
 
+mod adaequatio;
 mod delineatio;
 mod fictum;
 mod flexus;
@@ -117,6 +118,13 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              african, asian, caucasian); 0 to 1 each; an age under 0.5 (25 years) is refused
   --tapes    with --ref-mh: MakeHuman's twenty tapes on each body made, and beside each the
              engine's measure of the same name on a body of ours, where one exists (tapes.tsv)
+  --fit-survey  male, female or both, with --ref-mh and --out only: the sliders (muscle, weight,
+             proportions; a woman's cupsize and firmness) whose body reads the survey's mean hip,
+             waist and chest at the survey's mean heights (shares of stature), by a deterministic
+             search; writes fit-SEX-RUN.tsv (the measures, the fullness of each level against the
+             survey's and the default body's, the heights, MakeHuman's tapes) and
+             fit-SEX-RUN.sliders.json (for --sliders)
+  --fit-run  a (default; age 0.5, height 0.5), b (age free from 0.5 to 0.75) or c (height free)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -1153,10 +1161,13 @@ struct Request {
     mh: Option<fictum::Ask>,
     /// `--tapes`: MakeHuman's twenty tapes on each of them.
     tapes: bool,
+    /// `--fit-survey`: a MakeHuman body fitted to the survey's means (nothing else is asked).
+    fit: Option<adaequatio::Ask>,
 }
 
 fn parse(mut args: cli::Args) -> Result<Request, String> {
-    let mh = fictum::parse(&mut args, MAX_REFS)?;
+    let fit = adaequatio::parse(&mut args)?;
+    let mh = fictum::parse(&mut args, MAX_REFS, fit.is_some())?;
     let tapes = args.flag("--tapes");
     if tapes && mh.is_none() {
         return Err("--tapes reads MakeHuman's tapes on a body made from sliders: give --ref-mh FOLDER --sliders ...".to_owned());
@@ -1239,6 +1250,14 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let credits = args.values("--credit")?;
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
+    if let Some(f) = fit {
+        let alone = which.is_none() && pct.is_none() && build.is_none() && refs.is_empty() && mesh.is_empty() && up.is_none() && turn.is_none() && !accept_lean && mh_names.is_empty() && !tapes && !trace_on && credits.is_empty() && turning.is_none() && profile.is_none();
+        if mh.is_none() || !alone {
+            return Err("--fit-survey takes --ref-mh FOLDER and --out DIR (and --fit-run), and nothing of the board's: no --ours, --ref, --sliders, --tapes, --trace, --turning or --profile".to_owned());
+        }
+        let how = How::default();
+        return Ok(Request { ours: None, refs, mesh, up, turn, accept_lean, how, out, mh, tapes, fit: Some(f) });
+    }
     if !trace_on && !credits.is_empty() {
         return Err("--credit is for the trace: give --trace".to_owned());
     }
@@ -1310,7 +1329,7 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || n_refs == 0) {
         return Err("--within and --within-shape are for the envelope: give --ours and --ref".to_owned());
     }
-    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out, mh, tapes })
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out, mh, tapes, fit: None })
 }
 
 fn model_of_ours(o: &Ours) -> Result<Model, String> {
@@ -1358,7 +1377,10 @@ pub fn main(args: cli::Args) -> i32 {
 
 fn run(req: &Request) -> Result<(), String> {
     std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
-    let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
+    if let (Some(f), Some(mh)) = (&req.fit, &req.mh) {
+        return adaequatio::run(f, &mh.dir, &req.out);
+    }
+    let ours =req.ours.as_ref().map(model_of_ours).transpose()?;
     let refs = req
         .refs
         .iter()

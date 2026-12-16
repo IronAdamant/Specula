@@ -336,7 +336,7 @@ impl Anchors {
 
 /// The largest loop (by area) of the cut at `y` whose `x` spans the midline: the trunk's,
 /// without arms held apart from it.
-fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
+pub(super) fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
     sectio::loops(&sectio::cut(fig, y))
         .into_iter()
         .filter(|l| {
