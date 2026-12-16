@@ -628,9 +628,15 @@ impl Section {
     }
 }
 
+/// A named point within this of the midplane (m) is taken to lie on it: the fit gives it no
+/// mirror image (a point and its image a hair apart would make the fit's matrix singular).
+/// The points off the midline lie 17 mm or more from it.
+const MIDLINE_EPS: f64 = 1e-4;
+
 /// The fit: a compactly supported radial field (Wendland's C2 function) through the residuals
 /// between the form and the named points, exact at each point and nothing past `radius`.
-struct Fit {
+#[derive(Clone)]
+pub(super) struct Fit {
     centres: Vec<D3>,
     coef: Vec<D3>,
     radius: f64,
@@ -1331,14 +1337,29 @@ impl Form {
 
     /// Fits the form through the named points of the face: each point's residual from the form
     /// at its own `(x, y)` is carried by [`Fit`].
+    ///
+    /// The fit is even across the midline (FORM_MEND 3.4, "the seam down the chin"): a point off
+    /// the midline acts with its mirror image, so that what the fit adds to height and depth is
+    /// even in `x` and what it adds to `x` is odd, nothing on the midplane. A point given on one
+    /// side only left a field whose slope across `x = 0` was not zero, and the half mirrored met
+    /// its image there at a roof (17.9 mm from the chin's side point, 25.4 mm from the mouth's
+    /// corner). The points on the midline act once, as before.
     fn fit_to(&mut self, points: &[D3]) {
-        let mut centres = Vec::with_capacity(points.len());
-        let mut res = Vec::with_capacity(points.len());
+        let mut centres = Vec::with_capacity(points.len() * 2);
+        let mut res = Vec::with_capacity(points.len() * 2);
         for &l in points {
             let b = self.base_x(l[0], l[1]);
             let p = add(b, self.features(b));
-            centres.push(b);
-            res.push([0.0, 0.0, l[2] - p[2]]);
+            let r = [0.0, 0.0, l[2] - p[2]];
+            if b[0].abs() <= MIDLINE_EPS {
+                centres.push([0.0, b[1], b[2]]);
+                res.push(r);
+            } else {
+                centres.push(b);
+                res.push(r);
+                centres.push([-b[0], b[1], b[2]]);
+                res.push([-r[0], r[1], r[2]]);
+            }
         }
         // ESTIMATE: 40 mm of reach (scaled), wide enough that what it carries is a broad swell and
         // never a ripple between rows.
@@ -2345,6 +2366,8 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         fair_steps,
         #[cfg(test)]
         grid: gpos,
+        #[cfg(test)]
+        fit: form.fit.clone(),
     }
 }
 
@@ -2400,6 +2423,45 @@ mod tests {
             }
             let moved = (0..ROWS).flat_map(|r| (0..raw[r].len()).map(move |c| (r, c))).filter(|&(r, c)| raw[r][c] != faired[r][c]).count();
             assert!(moved > 100, "{sex:?}: the fairing moved only {moved} grid vertices");
+        }
+    }
+
+    /// FORM_MEND 3.4, the seam down the chin: the landmark fit is even across the midline. At
+    /// twenty places along the midline (the cage's column 0 from the menton up), what the fit adds
+    /// to height and depth has no slope across `x = 0`: its values at `+e` and `-e` agree, and
+    /// their difference from the value at 0 is of second order (at half the step no more than
+    /// three tenths of it, where a slope would give a half); what it adds to `x` is 0 there. Man,
+    /// woman and the anime head.
+    #[test]
+    fn the_landmark_fit_is_even_across_the_midline() {
+        let homo_m = Homo::new(&Body::typical(Sex::Male), &crate::homo::SHAPING);
+        let homo_f = Homo::new(&Body::typical(Sex::Female), &crate::homo::SHAPING);
+        let heads = [
+            ("male", HeadLandmarks::of_default(&homo_m).expect("landmarks")),
+            ("female", HeadLandmarks::of_default(&homo_f).expect("landmarks")),
+            ("anime", HeadLandmarks::of_overrides(&homo_f, &crate::homo::caput::FaceOverrides::anime()).expect("landmarks")),
+        ];
+        for (name, lm) in heads {
+            let built = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+            let fit = built.fit.expect("the form is fitted");
+            let e = 0.002 * lm.face_scale;
+            let mut checked = 0;
+            for r in R_MENTON..R_MENTON + 20 {
+                let p = built.grid[r][0];
+                let at = |dx: f64| fit.at([p[0] + dx, p[1], p[2]]);
+                let (f0, fp, fm, fh) = (at(0.0), at(e), at(-e), at(0.5 * e));
+                assert!(f0[0].abs() < 1e-12, "{name}: row {r}: the fit adds {:.3e} m to x on the midline", f0[0]);
+                for k in 1..3 {
+                    assert!((fp[k] - fm[k]).abs() < 1e-12, "{name}: row {r}, axis {k}: the fit adds {:.6} mm at +e and {:.6} mm at -e", fp[k] * 1e3, fm[k] * 1e3);
+                    let (d, dh) = (fp[k] - f0[k], fh[k] - f0[k]);
+                    // Even, so of second order or higher: at half the step a quarter of the change
+                    // (less where the fourth order counts), where a slope would give a half.
+                    assert!(dh.abs() <= 0.3 * d.abs() + 1e-12, "{name}: row {r}, axis {k}: the fit's change at half the step is {:.3} of its change at the step (a slope gives 0.5, second order 0.25)", dh / d);
+                }
+                assert!((fp[0] + fm[0]).abs() < 1e-12, "{name}: row {r}: what the fit adds to x is not odd");
+                checked += 1;
+            }
+            assert_eq!(checked, 20);
         }
     }
 }

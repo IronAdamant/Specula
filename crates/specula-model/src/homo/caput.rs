@@ -1143,6 +1143,9 @@ struct HalfHeadCage {
     /// The grid's places after the fairing (`[row][column]`).
     #[cfg(test)]
     grid: Vec<Vec<D3>>,
+    /// The landmark fit the form was built with.
+    #[cfg(test)]
+    fit: Option<rete::Fit>,
 }
 
 /// The cage's fairing's steps for `lm`'s head (FORM_MEND 3.4): each grid vertex of plain skin that
