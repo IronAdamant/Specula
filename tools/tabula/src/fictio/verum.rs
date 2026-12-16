@@ -196,3 +196,38 @@ fn the_rig_s_joints_land_where_mpfb_put_them() {
     }
     println!("joints: {matched} of 4 check bodies held against JOINTS.csv");
 }
+
+/// The tapes (lectio step 6): MakeHuman's twenty tapes measured on the base mesh and on each
+/// rebuilt check body agree with the delivery's `MEASUREMENTS.csv` to 0.1 mm (its numbers are
+/// given to the hundredth of a centimetre).
+#[test]
+fn the_tapes_give_the_delivered_measurements() {
+    let Some(dir) = raw_dir("the_tapes_give_the_delivered_measurements") else { return };
+    let raw = Raw::open(&dir).expect("the raw folder");
+    let tapes = super::taeniae::open(&dir, raw.base.positions.len()).expect("the tapes");
+    assert_eq!(tapes.len(), 20);
+    let text = super::read_text_capped(&dir.join("measure").join("MEASUREMENTS.csv"), 1 << 20).expect("MEASUREMENTS.csv");
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+    let col = |name: &str| header.iter().position(|h| *h == format!("length_cm_{name}")).unwrap_or_else(|| panic!("no column for {name}"));
+    let mut bodies: Vec<(String, Vec<[f64; 3]>)> = vec![("base".to_owned(), raw.base.positions.clone())];
+    for (name, j) in check_bodies(&dir) {
+        bodies.push((name, raw.build(&Sliders::from_json(&j).expect("sliders")).expect("body").positions));
+    }
+    let rows: Vec<Vec<&str>> = lines.filter(|l| !l.is_empty()).map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows.len(), 20);
+    let mut worst = (0.0f64, String::new());
+    for row in &rows {
+        let tape = tapes.iter().find(|t| t.key == row[0]).unwrap_or_else(|| panic!("{} is not in modelling.json", row[0]));
+        for (name, pos) in &bodies {
+            let want: f64 = row[col(name)].parse().expect("a length");
+            let got = tape.length(pos) * 10.0;
+            let d = (got - want).abs() * 10.0; // millimetres
+            if d > worst.0 {
+                worst = (d, format!("{} on {name}: {got:.4} cm against {want:.2}", tape.key));
+            }
+            assert!(d <= 0.1, "{} on {name}: {got:.4} cm against {want:.2} cm", tape.key);
+        }
+    }
+    println!("tapes: 20 tapes on {} bodies agree with MEASUREMENTS.csv; the greatest difference {:.4} mm ({})", bodies.len(), worst.0, worst.1);
+}
