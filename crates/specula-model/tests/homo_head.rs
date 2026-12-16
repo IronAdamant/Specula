@@ -121,8 +121,10 @@ fn male_female_and_anime_heads_meet_all_geometric_invariants() {
     // Taken again for the form mend's grid (FORM_MEND 3.1; the lead raised the ceiling to 1,400 quads
     // for the nose and the lips on 2026-12-17): the closed cage at most 1,400 quads
     // (2,800 triangles; 2,364 before the nose's two rows, 1,112 before the mend), each subdivision
-    // four times as many.
-    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 2800, "LOD0 tris: {}", head_m0.head.tris.len());
+    // four times as many. The side's two columns between the face and the ear (FORM_MEND 3.4, the
+    // lead's ruling of 2026-12-17) add 118 quads (2 x 27 rows, 2 at the crown, 3 for the neck's
+    // fourth reduction, both halves): 1,428 quads, 2,856 triangles; the ceiling is 1,450 quads.
+    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 2900, "LOD0 tris: {}", head_m0.head.tris.len());
     assert_eq!(head_m1.head.tris.len(), 4 * head_m0.head.tris.len(), "LOD1 tris");
 
     // Deterministic across 2 runs.

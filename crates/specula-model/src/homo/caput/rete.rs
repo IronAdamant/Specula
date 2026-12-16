@@ -29,8 +29,21 @@
 
 use super::*;
 
-/// Columns a half on the head (`0` front midline .. `COLS - 1` back midline).
-pub(super) const COLS: usize = 17;
+/// Columns a half on the head (`0` front midline .. `COLS - 1` back midline): the face's columns
+/// `0..SIDE_C0`, the side's [`SIDE_N`] columns, the ring column [`RING_C`] where the face turns to
+/// the side, then the cranium's by azimuth.
+pub(super) const COLS: usize = 19;
+/// The side's columns (FORM_MEND 3.4, the lead's ruling of 2026-12-17): between the face's last
+/// column (9, through the zygion) and the ring column the side was one quad 35 to 55 mm wide on rows
+/// 4 to 8 mm apart, and each row brought its own feature's depth across it to the ear as a level
+/// band. Two columns stand there, placed by arc length, on one smooth surface of the side of their
+/// own ([`SideSurface`]) that carries no feature. Two and not one: the neck's reductions take the
+/// head's columns three into one, so a half has an even number of the head's intervals over the
+/// neck's ten (`16` or `18`, never `17`).
+const SIDE_C0: usize = 10;
+const SIDE_N: usize = 2;
+/// The ring column: the side at 99.5 % of the section's half-breadth, the ear's ring's front.
+const RING_C: usize = SIDE_C0 + SIDE_N;
 /// Rows from the collar (`0`) to the crown ring (`ROWS - 1`).
 pub(super) const ROWS: usize = 31;
 /// Rows that keep the collar's columns: the collar, the middle of the neck, the throat.
@@ -41,12 +54,15 @@ const NECK_COLS: usize = HEAD_COLLAR_COLS;
 const NECK_AZ: [f64; NECK_COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.0, 126.0, 152.0, 180.0];
 /// For each of the neck's ten intervals, how many of the head's sixteen end in it: `1` is a plain
 /// quad, `3` a reduction (three quads into one: a top edge of four vertices, a bottom edge of two,
-/// two new vertices, four quads). Two under the jaw, one on the nape; `16 - 10 = 6` is even.
-const REDUCE: [usize; NECK_COLS - 1] = [1, 3, 1, 3, 1, 1, 1, 3, 1, 1];
-/// Columns placed by `x` across the face (`0..FRONT_COLS`); the rest by azimuth.
+/// two new vertices, four quads). Two under the jaw, one under the side's columns (the face's last
+/// column, the side's two and the ring over the neck's 77 to 92 degrees), one on the nape;
+/// `18 - 10 = 8` is even.
+const REDUCE: [usize; NECK_COLS - 1] = [1, 3, 1, 3, 1, 3, 1, 3, 1, 1];
+/// Columns placed by `x` across the face: the face's own `0..SIDE_C0` and the ring column, the
+/// eleven of [`Form::front_xs`] (its index `FRONT_COLS - 1` is the ring's).
 const FRONT_COLS: usize = 11;
-/// Azimuths of columns `FRONT_COLS..COLS` round the cranium (degrees from the front).
-const BACK_AZ: [f64; COLS - FRONT_COLS] = [100.0, 116.0, 131.0, 146.0, 162.0, 180.0];
+/// Azimuths of columns `RING_C + 1..COLS` round the cranium (degrees from the front).
+const BACK_AZ: [f64; COLS - RING_C - 1] = [100.0, 116.0, 131.0, 146.0, 162.0, 180.0];
 
 // Named rows (front heights in [`Form::row_front_y`]).
 const R_THROAT: usize = 2;
@@ -105,8 +121,8 @@ const DOME_AT: f64 = 0.25;
 const EYE_C0: usize = 3;
 const EYE_C1: usize = 7;
 /// The ear's patch: columns `EAR_C0..=EAR_C1`, rows `EAR_R0..=EAR_R1` (a ring of 20).
-const EAR_C0: usize = 10;
-const EAR_C1: usize = 12;
+const EAR_C0: usize = RING_C;
+const EAR_C1: usize = RING_C + 2;
 const EAR_R0: usize = R_PHIL;
 const EAR_R1: usize = R_EYE;
 /// The mouth's corner column on the stomion row.
@@ -229,6 +245,27 @@ fn gauss(t: f64) -> f64 {
 #[inline]
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
+}
+
+/// The parameter `u` in `0..1` at which the path `at(u)` has gone the share `t` of its length,
+/// measured over `steps` chords.
+fn arc_share(at: &impl Fn(f64) -> D3, t: f64, steps: usize) -> f64 {
+    let mut lens = Vec::with_capacity(steps + 1);
+    lens.push(0.0);
+    let mut prev = at(0.0);
+    for i in 1..=steps {
+        let p = at(i as f64 / steps as f64);
+        lens.push(lens[i - 1] + norm(sub(p, prev)));
+        prev = p;
+    }
+    let goal = t.clamp(0.0, 1.0) * lens[steps];
+    for i in 1..=steps {
+        if lens[i] >= goal {
+            let span = (lens[i] - lens[i - 1]).max(1e-12);
+            return ((i - 1) as f64 + ((goal - lens[i - 1]) / span).clamp(0.0, 1.0)) / steps as f64;
+        }
+    }
+    1.0
 }
 
 /// A soft maximum of `a` and `b`, rounded over a width `k` (`max` when they are far apart).
@@ -403,6 +440,97 @@ impl Fit {
             }
         }
         out
+    }
+}
+
+/// The side of the face's own surface (FORM_MEND 3.4), on which the side's columns lie: the
+/// half-breadth `x` as one polynomial of height and depth, cubic in height and quadratic in depth
+/// (twelve numbers), fitted by weighted least squares through the zygion, the gonion and the ear's
+/// front edge (the tragion), each held at [`SIDE_PIN_W`] times a grid vertex's weight, and through
+/// the face's last column and the ring column of every row from the jaw's angle up past the temple
+/// (the temple has no named point: its rows lay it). A polynomial this low cannot carry one row's
+/// depth (a socket's, a cheekbone's, a brow's, a mouth's): what the fit takes of a row's feature it
+/// spreads over the whole side, and no row's own section curve enters it.
+struct SideSurface {
+    c: [f64; 12],
+    y0: f64,
+    ys: f64,
+    z0: f64,
+    zs: f64,
+}
+
+/// A named point's weight in the side's fit, against a grid vertex's 1 (ESTIMATE of ours).
+const SIDE_PIN_W: f64 = 8.0;
+/// Above the temple's recess (the brow's outer end's height and [`TEMPLE_FADE`]) the side's columns
+/// hand over to the form, placed by arc between their neighbours on the dome, which carries no
+/// feature there, over this height (m at a 230 mm head; ESTIMATE of ours): the dome narrows to the
+/// crown faster than a cubic in height follows.
+const SIDE_TOP_FADE: f64 = 0.015;
+
+impl SideSurface {
+    fn basis(&self, y: f64, z: f64) -> [f64; 12] {
+        let (u, v) = ((y - self.y0) / self.ys, (z - self.z0) / self.zs);
+        let us = [1.0, u, u * u, u * u * u];
+        let vs = [1.0, v, v * v];
+        let mut b = [0.0; 12];
+        for (i, &ui) in us.iter().enumerate() {
+            for (j, &vj) in vs.iter().enumerate() {
+                b[3 * i + j] = ui * vj;
+            }
+        }
+        b
+    }
+
+    fn x(&self, y: f64, z: f64) -> f64 {
+        self.basis(y, z).iter().zip(&self.c).map(|(b, c)| b * c).sum()
+    }
+
+    /// Fits the surface to `(y, z, x, weight)` samples over heights `y0 +- ys`, depths from `z0` in
+    /// units of `zs`.
+    fn fit(samples: &[(f64, f64, f64, f64)], y0: f64, ys: f64, z0: f64, zs: f64) -> SideSurface {
+        let mut s = SideSurface { c: [0.0; 12], y0, ys: ys.max(1e-3), z0, zs: zs.max(1e-3) };
+        // The normal equations, solved by Gauss-Jordan elimination with partial pivoting.
+        let mut a = [[0.0f64; 13]; 12];
+        for &(y, z, x, w) in samples {
+            let b = s.basis(y, z);
+            for i in 0..12 {
+                for j in 0..12 {
+                    a[i][j] += w * b[i] * b[j];
+                }
+                a[i][12] += w * b[i] * x;
+            }
+        }
+        for col in 0..12 {
+            let mut piv = col;
+            for r in col + 1..12 {
+                if a[r][col].abs() > a[piv][col].abs() {
+                    piv = r;
+                }
+            }
+            a.swap(col, piv);
+            let d = a[col][col];
+            if d.abs() < 1e-15 {
+                continue;
+            }
+            for v in a[col].iter_mut() {
+                *v /= d;
+            }
+            let row = a[col];
+            for (r, line) in a.iter_mut().enumerate() {
+                if r != col {
+                    let f = line[col];
+                    if f != 0.0 {
+                        for (v, &rv) in line.iter_mut().zip(&row) {
+                            *v -= f * rv;
+                        }
+                    }
+                }
+            }
+        }
+        for (k, line) in a.iter().enumerate() {
+            s.c[k] = line[12];
+        }
+        s
     }
 }
 
@@ -1222,7 +1350,10 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
                 return match c {
                     0..EYE_C0 => lerp(yf[r], e_in, c as f64 / EYE_C0 as f64),
                     EYE_C0..=EYE_C1 => lerp(e_in, e_out, (c - EYE_C0) as f64 / (EYE_C1 - EYE_C0) as f64),
-                    _ => lerp(e_out, yf[r], (c - EYE_C1) as f64 / (EAR_C0 - EYE_C1) as f64),
+                    // Columns 8 and 9 a third and two thirds of the way from the eye's outer corner
+                    // to the ring column's place on the face (the side's columns take the side's
+                    // rows below).
+                    _ => lerp(e_out, yf[r], ((c - EYE_C1) as f64 / (FRONT_COLS - 1 - EYE_C1) as f64).min(1.0)),
                 };
             }
             if r == R_SELLION && c > 0 {
@@ -1257,24 +1388,29 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
 
     for r in R_MENTON..ROWS {
         for c in 0..COLS {
+            if (SIDE_C0..RING_C).contains(&c) {
+                // The side's columns, placed below once the ear's ring is seated.
+                continue;
+            }
             let y = row_y(r, c);
-            let mut p = if c < FRONT_COLS {
+            let mut p = if c <= RING_C {
                 // The turn from the face to the side is shared by three columns placed by the
-                // section's half-breadth `w` at their own height: column 10 at its side (99.5 %),
-                // column 9 at 94 % (through the zygion on the cheekbone's side), column 8 halfway
-                // from column 7. No column reaches past the side.
+                // section's half-breadth `w` at their own height: the ring column at its side
+                // (99.5 %), column 9 at 94 % (through the zygion on the cheekbone's side), column 8
+                // halfway from column 7. No column reaches past the side.
+                let fc = if c == RING_C { FRONT_COLS - 1 } else { c };
                 let w = form.section(y).w;
                 let x_at = |k: usize| if r <= R_BROW { col_x[k].at(yf[r]) } else { form.front_xs(r, y)[k] };
-                let x = match c {
+                let x = match fc {
                     10 => 0.995 * w,
                     9 => 0.94 * w,
                     8 => 0.5 * (x_at(7) + 0.94 * w),
-                    _ => x_at(c),
+                    _ => x_at(fc),
                 };
-                let cap = w * (0.995 - 0.025 * (FRONT_COLS - 1 - c) as f64);
+                let cap = w * (0.995 - 0.025 * (FRONT_COLS - 1 - fc) as f64);
                 form.at_x(x.min(cap), y)
             } else {
-                form.at(BACK_AZ[c - FRONT_COLS], y)
+                form.at(BACK_AZ[c - RING_C - 1], y)
             };
             if c == 0 || c == COLS - 1 {
                 p[0] = 0.0;
@@ -1294,13 +1430,106 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
             gpos[r][c] = p;
         }
     }
+    // --- The ear's attachment (ring 0): the tilted oval through the ear's four named points on
+    // the skull's plane at the tragion, round the patch's boundary.
+    let tragion = form.tragion;
+    let ear_front = pt("head.ear_l.front");
+    let ear_back = pt("head.ear_l.back");
+    let ear_c = [tragion[0], ear_front[1], 0.5 * (ear_front[2] + ear_back[2])];
+    let ear_up_v = sub(ear_top, ear_c);
+    let ear_fwd_v = sub(ear_front, ear_c);
+    let ear_seat = tragion[0] - form.side_x(tragion[1], tragion[2]);
+    let ear_oval = |ang_deg: f64| -> D3 {
+        let (sn, cs) = dmath::sin_cos_deg(ang_deg);
+        let p = add(ear_c, add(scale(ear_fwd_v, cs), scale(ear_up_v, sn)));
+        // Seated on the skull's side (offset so that the tragion is on it).
+        [form.side_x(p[1], p[2]) + ear_seat, p[1], p[2]]
+    };
+    let mut ear_ring0: Vec<(usize, usize)> = Vec::new();
+    for c in EAR_C0..=EAR_C1 {
+        ear_ring0.push((EAR_R0, c));
+    }
+    for r in EAR_R0 + 1..EAR_R1 {
+        ear_ring0.push((r, EAR_C1));
+    }
+    for c in (EAR_C0..=EAR_C1).rev() {
+        ear_ring0.push((EAR_R1, c));
+    }
+    for r in (EAR_R0 + 1..EAR_R1).rev() {
+        ear_ring0.push((r, EAR_C0));
+    }
+    let n_ear = ear_ring0.len();
+    let ear_step = 360.0 / n_ear as f64;
+    let ear_bottom_at = (EAR_C1 - EAR_C0) / 2;
+    for (k, &(r, c)) in ear_ring0.iter().enumerate() {
+        // Angles run from the bottom (270) backward round the ear: back 180, top 90, front 0.
+        let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
+        gpos[r][c] = ear_oval(ang);
+    }
+    let ear_mid_r = (EAR_R0 + EAR_R1) / 2;
+    gpos[ear_mid_r + 1][EAR_C0] = tragion;
+
+    // --- The side's columns (FORM_MEND 3.4): on every row from the jaw's angle up, between the
+    // face's last column and the ring column, at equal shares of the arc between them, on the
+    // side's own surface ([`SideSurface`]); above the temple they hand over to the form, placed by
+    // arc on the dome.
+    {
+        let y_top = form.brow_out[1] + TEMPLE_FADE * s;
+        let y_end = y_top + SIDE_TOP_FADE * s;
+        let mut samples: Vec<(f64, f64, f64, f64)> = Vec::new();
+        for row in gpos.iter().take(ROWS).skip(R_MENTON) {
+            for p in [row[SIDE_C0 - 1], row[RING_C]] {
+                if p[1] <= y_end {
+                    samples.push((p[1], p[2], p[0], 1.0));
+                }
+            }
+        }
+        for p in [form.zygion, form.gonion, tragion, pt("head.ear_l.front")] {
+            samples.push((p[1], p[2], p[0], SIDE_PIN_W));
+        }
+        let y_lo = gpos[R_MENTON][SIDE_C0 - 1][1].min(form.gonion[1]);
+        let side = SideSurface::fit(&samples, 0.5 * (y_lo + y_end), 0.5 * (y_end - y_lo), tragion[2], 0.05 * s);
+        // The arc from `a` to `b`: on the side's surface (its ends eased onto `a` and `b` for the
+        // measuring only), or on the form between their half-breadths.
+        const STEPS: usize = 48;
+        let on_side = |a: D3, b: D3, t: f64| -> D3 {
+            let (ea, eb) = (a[0] - side.x(a[1], a[2]), b[0] - side.x(b[1], b[2]));
+            let at = |u: f64| -> D3 {
+                let (y, z) = (lerp(a[1], b[1], u), lerp(a[2], b[2], u));
+                [side.x(y, z) + lerp(ea, eb, u), y, z]
+            };
+            let u = arc_share(&at, t, STEPS);
+            let (y, z) = (lerp(a[1], b[1], u), lerp(a[2], b[2], u));
+            [side.x(y, z), y, z]
+        };
+        let on_form = |a: D3, b: D3, t: f64| -> D3 {
+            let at = |u: f64| form.at_x(lerp(a[0], b[0], u), lerp(a[1], b[1], u));
+            at(arc_share(&at, t, STEPS))
+        };
+        for row in gpos.iter_mut().take(ROWS).skip(R_MENTON) {
+            let (a, b) = (row[SIDE_C0 - 1], row[RING_C]);
+            let top = smooth(y_top, y_end, a[1]);
+            for k in 0..SIDE_N {
+                let t = (k + 1) as f64 / (SIDE_N + 1) as f64;
+                let p = if top <= 0.0 {
+                    on_side(a, b, t)
+                } else if top >= 1.0 {
+                    on_form(a, b, t)
+                } else {
+                    lerp3(on_side(a, b, t), on_form(a, b, t), top)
+                };
+                row[SIDE_C0 + k] = p;
+            }
+        }
+    }
+
     // The submental row: under the jaw's border, tucked back toward the throat so that the jaw
     // overhangs the neck (ESTIMATE: 42 % of the way to the throat's ring, nearly level).
     let az_about_neck = |p: D3| dmath::atan2_f64(p[0], p[2] - z2).to_degrees().clamp(0.0, 180.0);
     for c in 0..COLS {
         let j = gpos[R_MENTON][c];
         let t = throat_pt(az_about_neck(j));
-        let mut p = if c < FRONT_COLS {
+        let mut p = if c <= RING_C {
             // ESTIMATE: 55 % of the way in and nearly level, so the jaw's lower border is a clear
             // turn from its side to its underside.
             let mut q = lerp3(j, t, 0.55);
@@ -1340,10 +1569,11 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         gwgt[R_THROAT][j] = [0.38, 1.0 - 0.38 - jw, jw];
     }
 
-    // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle.
-    const JAW_ACROSS: [f64; COLS] = [1.0, 1.0, 1.0, 0.97, 0.94, 0.90, 0.84, 0.76, 0.66, 0.56, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_STOM: [f64; COLS] = [0.5, 0.5, 0.5, 0.5, 0.38, 0.22, 0.10, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_UPPER: [f64; COLS] = [0.0, 0.0, 0.0, 0.06, 0.14, 0.07, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle (the
+    // side's two columns at their shares of the step from column 9 to the ring).
+    const JAW_ACROSS: [f64; COLS] = [1.0, 1.0, 1.0, 0.97, 0.94, 0.90, 0.84, 0.76, 0.66, 0.56, 0.43, 0.31, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_STOM: [f64; COLS] = [0.5, 0.5, 0.5, 0.5, 0.38, 0.22, 0.10, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_UPPER: [f64; COLS] = [0.0, 0.0, 0.0, 0.06, 0.14, 0.07, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     for (r, row) in gwgt.iter_mut().enumerate().skip(R_SUB) {
         for (c, w) in row.iter_mut().enumerate().take(COLS) {
             let jw = match r {
@@ -1404,48 +1634,21 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     gpos[R_EYE][EYE_C0] = eye_in;
     gpos[R_EYE][EYE_C1] = eye_out;
 
-    // --- The ear's attachment (ring 0): the tilted oval through the ear's four named points on
-    // the skull's plane at the tragion, round the patch's boundary.
-    let tragion = form.tragion;
-    let ear_front = pt("head.ear_l.front");
-    let ear_back = pt("head.ear_l.back");
-    let ear_c = [tragion[0], ear_front[1], 0.5 * (ear_front[2] + ear_back[2])];
-    let ear_up_v = sub(ear_top, ear_c);
-    let ear_fwd_v = sub(ear_front, ear_c);
-    let ear_seat = tragion[0] - form.side_x(tragion[1], tragion[2]);
-    let ear_oval = |ang_deg: f64| -> D3 {
-        let (sn, cs) = dmath::sin_cos_deg(ang_deg);
-        let p = add(ear_c, add(scale(ear_fwd_v, cs), scale(ear_up_v, sn)));
-        // Seated on the skull's side (offset so that the tragion is on it).
-        [form.side_x(p[1], p[2]) + ear_seat, p[1], p[2]]
-    };
-    let mut ear_ring0: Vec<(usize, usize)> = Vec::new();
-    for c in EAR_C0..=EAR_C1 {
-        ear_ring0.push((EAR_R0, c));
-    }
-    for r in EAR_R0 + 1..EAR_R1 {
-        ear_ring0.push((r, EAR_C1));
-    }
-    for c in (EAR_C0..=EAR_C1).rev() {
-        ear_ring0.push((EAR_R1, c));
-    }
-    for r in (EAR_R0 + 1..EAR_R1).rev() {
-        ear_ring0.push((r, EAR_C0));
-    }
-    let n_ear = ear_ring0.len();
-    let ear_step = 360.0 / n_ear as f64;
-    let ear_bottom_at = (EAR_C1 - EAR_C0) / 2;
-    for (k, &(r, c)) in ear_ring0.iter().enumerate() {
-        // Angles run from the bottom (270) backward round the ear: back 180, top 90, front 0.
-        let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
-        gpos[r][c] = ear_oval(ang);
-    }
-    let ear_mid_r = (EAR_R0 + EAR_R1) / 2;
-    gpos[ear_mid_r + 1][EAR_C0] = tragion;
-
-    // --- Emit the grid's vertices with seam-clean UVs (u = 0.5 front midline .. 1.0 back).
+    // --- Emit the grid's vertices with seam-clean UVs (u = 0.5 front midline .. 1.0 back). The
+    // texture keeps the places the face's, the ring's and the cranium's columns had before the
+    // side's columns came (sixteen equal steps); the side's columns divide the step from column 9
+    // to the ring evenly.
     let row_v = |r: usize| 0.96 - 0.88 * (r as f64 / (ROWS - 1) as f64);
-    let head_u = |c: usize| 0.50 + 0.50 * (c as f64 / (COLS - 1) as f64);
+    let head_u = |c: usize| {
+        let k = if c < SIDE_C0 {
+            c as f64
+        } else if c < RING_C {
+            (SIDE_C0 - 1) as f64 + (c + 1 - SIDE_C0) as f64 / (SIDE_N + 1) as f64
+        } else {
+            (c - SIDE_N) as f64
+        };
+        0.50 + 0.50 * k / (COLS - 1 - SIDE_N) as f64
+    };
     let grid_uv = |r: usize, c: usize| -> [f64; 2] {
         let hc = if r < NECK_ROWS { head_of_neck[c] } else { c };
         [head_u(hc), row_v(r)]
@@ -1818,7 +2021,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         (gid[R_SUBNAS][3], form.ala),
         (gid[R_STOM][CORNER_C], corner),
         (gid[R_POG][3], form.chin_side),
-        (gid[R_MENTON][10], form.gonion),
+        (gid[R_MENTON][RING_C], form.gonion),
         (gid[ear_mid_r + 1][EAR_C0], tragion),
         (gid[ear_mid_r][EAR_C0], ear_front),
         (gid[EAR_R1][(EAR_C0 + EAR_C1) / 2], ear_top),
