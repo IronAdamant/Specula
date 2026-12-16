@@ -239,9 +239,6 @@ name = "specula-examen"
 version = "0.3.0"
 dependencies = [
  "specula-core",
- "specula-corpus",
- "specula-gltf",
- "specula-model",
  "specula-platform",
  "specula-shader",
  "specula-sys",
@@ -456,6 +453,16 @@ dependencies = [
 [[package]]
 name = "specula-sys"
 version = "0.3.0"
+
+[[package]]
+name = "specula-tabula"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
+ "specula-corpus",
+ "specula-gltf",
+ "specula-model",
+]
 
 [[package]]
 name = "specula-tempus"

@@ -16,7 +16,6 @@ mod changed;
 mod cli;
 mod corpus;
 mod crash;
-mod forma_board;
 mod gate;
 mod kept;
 mod leverage;
@@ -105,13 +104,6 @@ examen: the repository's own tooling
       1.6 + MSL 3.x, runs structural SPIR-V and Intel RaptorLake guards, and writes .spv outputs
       when changed. --check verifies bit-for-bit .spv sync and no legacy GLSL/.sh files remain;
       --dry-run validates without modifying committed .spv files; --external-val runs spirv-val.
-
-  examen form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-  examen form-board --ref PATH.glb [--mesh NAME|#K,...] [--up AXIS] [--turn DEG] --out DIR
-  examen form-board --ours male --ref PATH.glb --out DIR
-      The form mend's looking rig: the same clay pictures (front, three quarters, side, back;
-      head, trunk, hand, knee, foot) and exact level-cut numbers for a body of ours and for a
-      reference model read from a GLB, and with both, a board side by side and the difference.
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -161,7 +153,6 @@ fn main() {
         "soak" => soak::main(args),
         "release-check" => ship::main(args),
         "shaders" => shaders::main(args),
-        "form-board" => forma_board::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

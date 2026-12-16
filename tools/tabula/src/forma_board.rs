@@ -1,11 +1,11 @@
-//! `examen form-board`: the looking rig of the form mend (FORM_MEND 1). For a body of ours, or
+//! `tabula form-board`: the looking rig of the form mend (FORM_MEND 1). For a body of ours, or
 //! for a reference model read from a GLB, the same clay pictures and the same numbers, so that
 //! ours beside a real one is something every lane can look at.
 //!
 //! ```text
-//! examen form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-//! examen form-board --ref PATH.glb [--mesh NAME,#K] [--up +y] [--turn 0] --out DIR
-//! examen form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
+//! tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
+//! tabula form-board --ref PATH.glb [--mesh NAME,#K] [--up +y] [--turn 0] --out DIR
+//! tabula form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
 //! ```
 //!
 //! A reference model is looked at and compared with; nothing is copied from it. Its path comes
@@ -28,11 +28,11 @@ use pictura::{Camera, Clay, Row, Tile};
 use sectio::Figure;
 
 const HELP: &str = "\
-examen form-board: the same clay pictures and cut numbers for a body of ours and a reference
+tabula form-board: the same clay pictures and cut numbers for a body of ours and a reference
 
-  examen form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-  examen form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] --out DIR
-  examen form-board --ours male --ref PATH.glb [...] --out DIR
+  tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
+  tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] --out DIR
+  tabula form-board --ours male --ref PATH.glb [...] --out DIR
 
   --ours     our body, built through specula_model::homo::forma (anime: the female body, anime style)
   --pct      its stature's percentile among the survey's people of its sex, 1 to 99 (default: the
@@ -629,7 +629,7 @@ fn run(req: &Request) -> Result<(), String> {
         (Some(m), None) | (None, Some(m)) => one(m, &req.out, &mut written)?,
         (None, None) => unreachable!("parse asks for one"),
     };
-    let mut index = String::from("examen form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\n\n");
+    let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\n\n");
     for m in ours.iter().chain(refr.iter()) {
         index.push_str(&format!("{}\n  {}\n", m.label, m.about));
         for n in &m.brought.notes {

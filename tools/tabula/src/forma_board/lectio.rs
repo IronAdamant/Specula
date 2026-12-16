@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn a_glb_lists_its_meshes_and_gives_the_one_asked_for_in_its_place() {
-        let dir = std::env::temp_dir().join(format!("examen-form-board-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tabula-form-board-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("two.glb");
         std::fs::write(&path, glb()).unwrap();

@@ -250,6 +250,9 @@ mod tests {
             "docs/some/new/data.json",
             "scripts/window_check.py",
             "tools/examen/src/gate.rs",
+            // The looking board: tooling, apart from the gate because it compiles the model crates.
+            "tools/tabula/src/main.rs",
+            "tools/tabula/Cargo.toml",
             "evals/leverage/settings.json",
             // (The same finding: a test reads the Markdown under evals/ and perf/.)
             "evals/public/README.md",
