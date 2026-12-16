@@ -455,6 +455,16 @@ name = "specula-sys"
 version = "0.3.0"
 
 [[package]]
+name = "specula-tabula"
+version = "0.3.0"
+dependencies = [
+ "specula-core",
+ "specula-corpus",
+ "specula-gltf",
+ "specula-model",
+]
+
+[[package]]
 name = "specula-tempus"
 version = "0.3.0"
 dependencies = [
