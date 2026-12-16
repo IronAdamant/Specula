@@ -96,7 +96,7 @@ pub const RULES: [&str; 14] = [
     "G glabella: of the points above the tip, the one that stands furthest before the deepest point between it and the tip.",
     "N nasion (sellion): the deepest (least forward) point between the glabella and the tip; the hollow must be 0.5 mm or more.",
     "the underside of the chin: the first stretch of 12 mm or more, 25 mm or more below the tip, along which the outline runs back within 45 deg of level (chords 2 mm each way).",
-    "LS, LI, PG: the forward points between the tip and the underside's end (depth maxima that stand 0.5 mm or more before the hollows on both sides): exactly three, in order the upper lip's front, the lower lip's front and pogonion; or exactly two with a closed slit (the mouth) between them: the two lips' fronts, then pogonion the point standing furthest (1 mm or more) before the line from the lower lip's front to the underside's start, and the groove the point furthest (0.5 mm or more) behind the line from the lower lip's front to pogonion; any other count names none of them.",
+    "LS, LI, PG: the forward points between the tip and the underside's end (depth maxima that stand 0.5 mm or more before the hollows on both sides): exactly three, in order the upper lip's front, the lower lip's front and pogonion; or exactly two with a closed slit (the mouth) between them: the two lips' fronts, then the groove the lip's junction with the chin (the greatest concave turn, chords 2 mm, 15 deg or more, between the lower lip's front and the underside's start) and pogonion the point standing furthest (1 mm or more) before the line from the groove to the underside's start; with no such turn, pogonion against the line from the lower lip's front and the groove the point furthest (0.5 mm or more) behind the line from the lower lip's front to pogonion; any other count names none of them.",
     "SN subnasale: the point of greatest concave turn (chords 2 mm each way) between the tip and the upper lip's front (or the first forward point below the tip, or the underside's start); 15 deg or more.",
     "STO stomion: the deepest point between the two lips' fronts. SI the groove above the chin: the deepest point between the lower lip's front and pogonion (with three forward points).",
     "C the throat: the deepest point after pogonion (or the underside's start), if the neck then comes forward again by 1 mm or more; else the point of greatest concave turn (chords 5 mm each way) after the underside's start, 15 deg or more.",
@@ -629,27 +629,37 @@ fn find(p: &[P2], slits: &[P2]) -> Points {
         pts.at[SI] = min_between(maxima[1], maxima[2]).map(|k| settle(zf, k, maxima[1], maxima[2]));
     } else if maxima.len() == 2 && slits.iter().any(|s| s[1] < y(maxima[0]) && s[1] > y(maxima[1])) {
         // The two lips, the mouth's slit between them, and a chin that does not come forward of
-        // the groove: pogonion is the chin's most prominent point against the chord from the
-        // lower lip's front to the underside's start, and the groove the deepest behind the
-        // chord from the lower lip's front to pogonion.
+        // the groove. The groove is the lip's and the chin's junction, the greatest concave turn
+        // between the lower lip's front and the underside's start; pogonion the chin's most
+        // prominent point against the chord from the groove (with none, from the lower lip's
+        // front: the lip's own roundness would otherwise outstand the chin) to the underside's
+        // start; with no junction, the groove is the deepest behind the chord from the lower
+        // lip's front to pogonion.
         let (a, b) = (maxima[0], maxima[1]);
         pts.at[LS] = Some(settle(zf, a, it, b));
         pts.at[LI] = Some(settle(zf, b, a, us));
         pts.at[STO] = ext.iter().find(|e| !e.1 && e.0 > a && e.0 < b).map(|e| settle(zf, e.0, a, b));
         let off = |i: usize, from: usize, to: usize| before_line(p[i], p[from], p[to]);
-        let ipg = arg(&|i: usize| off(i, b, us), b, us, true);
-        if off(ipg, b, us) >= 1.0 {
+        let junction = greatest_turn(p, b, us, along(2.0)).filter(|j| j.1 >= 15.0).map(|j| j.0);
+        let from = junction.unwrap_or(b);
+        let ipg = arg(&|i: usize| off(i, from, us), from, us, true);
+        if off(ipg, from, us) >= 1.0 {
             pts.at[PG] = Some(ipg);
-            let isi = arg(&|i: usize| -off(i, b, ipg), b, ipg, true);
-            if -off(isi, b, ipg) >= 0.5 {
-                pts.at[SI] = Some(isi);
+            if junction.is_some() {
+                pts.at[SI] = junction;
             } else {
-                pts.missing.push(format!("the groove above the chin: nothing stands 0.5 mm or more behind the line from the lower lip's front to pogonion (the most is {:.2} mm)", -off(isi, b, ipg)));
+                let isi = arg(&|i: usize| -off(i, b, ipg), b, ipg, true);
+                if -off(isi, b, ipg) >= 0.5 {
+                    pts.at[SI] = Some(isi);
+                } else {
+                    pts.missing.push(format!("the groove above the chin: no concave turn of 15 deg or more below the lower lip, and nothing stands 0.5 mm or more behind the line from the lower lip's front to pogonion (the most is {:.2} mm)", -off(isi, b, ipg)));
+                }
             }
         } else {
             pts.missing.push(format!(
-                "pogonion and the groove: the two forward points below the tip are the lips (the mouth's slit lies between them), and nothing between the lower lip and the chin's underside stands 1 mm or more before the line joining them (the most is {:.1} mm)",
-                off(ipg, b, us)
+                "pogonion and the groove: the two forward points below the tip are the lips (the mouth's slit lies between them), and nothing between {} and the chin's underside stands 1 mm or more before the line joining them (the most is {:.1} mm)",
+                if junction.is_some() { "the lip's junction with the chin" } else { "the lower lip" },
+                off(ipg, from, us)
             ));
         }
     } else {
@@ -1752,13 +1762,33 @@ pub(super) mod tests {
             assert!((got[0] - want[0]).hypot(got[1] - want[1]) < 1.0, "{} at {got:?}", POINTS[k].1);
         }
         assert!(at(SI).is_none());
-        assert!(face.points.missing.iter().any(|m| m.starts_with("the groove above the chin: nothing stands")), "{:?}", face.points.missing);
+        assert!(face.points.missing.iter().any(|m| m.starts_with("the groove above the chin: no concave turn")), "{:?}", face.points.missing);
         // Without the slit the two forward points are not taken for the lips.
         let mut q = face_profile(true);
         let si = q.iter().position(|v| *v == [45.0, 52.0]).unwrap();
         q.splice(si..=si + 1, [[50.0, 48.0], [45.0, 36.0]]);
         let closed = read_of(&extruded(&q, 45.0, 0.5, &round));
         assert!(closed.point(LS).is_none() && closed.point(PG).is_none(), "{:?}", closed.points.at);
+    }
+
+    #[test]
+    fn a_lower_lip_that_falls_back_to_a_straight_chin_has_the_groove_at_their_junction() {
+        // The mouth's slit; below the lower lip's front (55, 65) the lip falls back to its
+        // junction with the chin (47, 57), a concave turn of 40.6 deg, and the chin's front runs
+        // down to (46.8, 42) before it turns under to menton: no depth comes forward again.
+        // Against the chord from the lower lip's front to menton the lip's own roundness at
+        // (47, 57) stands forward of the chin's; against the chord from the junction to menton,
+        // (46.8, 42) stands 5.7 mm forward: pogonion.
+        let slit = [[48.0, 75.6], [10.0, 75.6], [10.0, 90.0], [-30.0, 90.0], [-30.0, 60.0], [10.0, 60.0], [10.0, 74.4], [48.0, 74.4]];
+        let mut p = replaced(STO, &slit);
+        let si = p.iter().position(|q| *q == [45.0, 52.0]).unwrap();
+        p.splice(si..=si + 1, [[47.0, 57.0], [46.8, 42.0]]);
+        let face = read_of(&extruded(&p, 45.0, 0.5, &round));
+        let at = |k: usize| face.point(k).map(|q| [mm(q[0]), mm(q[1])]).unwrap_or_else(|| panic!("{}: {:?}", POINTS[k].1, face.points.missing));
+        for (k, want) in [(LS, [54.0, 82.0]), (STO, [48.0, 75.0]), (LI, [55.0, 65.0]), (SI, [47.0, 57.0]), (PG, [46.8, 42.0]), (ME, [32.0, 22.0])] {
+            let got = at(k);
+            assert!((got[0] - want[0]).hypot(got[1] - want[1]) < 1.0, "{} at {got:?}, put at {want:?}", POINTS[k].1);
+        }
     }
 
     #[test]
