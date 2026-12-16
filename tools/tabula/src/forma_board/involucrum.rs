@@ -9,11 +9,19 @@
 use super::sectio::{self, Figure};
 
 /// How many columns the envelope has.
-pub const N: usize = 16;
+pub const N: usize = 22;
 
-/// The envelope's columns: the cuts' twelve (after `h`), then where each leg's front and back
-/// lie from the ankles' vertical (the side outline needs them; the cuts' table has only each
-/// leg's depth).
+/// The first of the shape columns (`*_full`, `*_widest_at`): they are not fractions of stature.
+pub const SHAPES: usize = 16;
+
+/// Whether column `k` is one of the shape columns.
+pub fn is_shape(k: usize) -> bool {
+    k >= SHAPES
+}
+
+/// The envelope's columns: the cuts' first twelve (after `h`), then where each leg's front and
+/// back lie (the side outline needs them; the cuts' table has only each leg's depth), then how
+/// full the trunk's and each leg's section is and where it is widest (as the cuts' table).
 pub const COLUMNS: [&str; N] = [
     "whole_w",
     "trunk_w",
@@ -31,6 +39,12 @@ pub const COLUMNS: [&str; N] = [
     "leg_r_back",
     "leg_l_front",
     "leg_l_back",
+    "trunk_full",
+    "trunk_widest_at",
+    "leg_r_full",
+    "leg_r_widest_at",
+    "leg_l_full",
+    "leg_l_widest_at",
 ];
 
 /// What depends on where the arms hang, for each column: `""` for nothing.
@@ -51,9 +65,16 @@ pub const ARMS: [&str; N] = [
     "the hands, where one overlaps the leg in x",
     "the hands, where one overlaps the leg in x",
     "the hands, where one overlaps the leg in x",
+    "the arms, where one's loop joins the trunk's",
+    "the arms, where one's loop joins the trunk's",
+    "the hands, where one's loop joins the leg's",
+    "the hands, where one's loop joins the leg's",
+    "the hands, where one's loop joins the leg's",
+    "the hands, where one's loop joins the leg's",
 ];
 
-/// One height's values, each a fraction of stature, `None` where the cut has no such run.
+/// One height's values, each a fraction of stature but for the shape columns (from
+/// [`SHAPES`] on), `None` where the cut has no such run.
 pub type Row = [Option<f64>; N];
 
 /// The columns that say where something lies front to back: measured from the figure's own axis
@@ -67,8 +88,8 @@ pub const POSITIONS: [usize; 6] = [3, 4, 12, 13, 14, 15];
 pub fn rows(fig: &Figure, stature: f64, axis: Option<&sectio::BodyAxis>) -> Vec<Row> {
     sectio::fractions()
         .map(|h| {
-            let l = sectio::level(fig, h * stature);
-            let c = sectio::row(&l, None, stature);
+            let (l, shapes) = sectio::measure(fig, h * stature);
+            let c = sectio::row(&l, &shapes, None, stature);
             let s = |v: f64| Some(v / stature);
             let mut r = [None; N];
             r[..12].copy_from_slice(&c[..12]);
@@ -76,6 +97,8 @@ pub fn rows(fig: &Figure, stature: f64, axis: Option<&sectio::BodyAxis>) -> Vec<
             r[13] = l.leg_r.and_then(|r| s(r.z0));
             r[14] = l.leg_l.and_then(|r| s(r.z1));
             r[15] = l.leg_l.and_then(|r| s(r.z0));
+            // The shape columns: after the cuts' twelve and their axis_z.
+            r[SHAPES..].copy_from_slice(&c[13..]);
             if let Some(a) = axis {
                 let z = a.z_at(h * stature) / stature;
                 for k in POSITIONS {
@@ -101,11 +124,15 @@ pub struct Cell {
     pub outside: Option<f64>,
 }
 
-/// How far `v` lies past `[lo, hi]`: + above, - below, 0 inside.
+/// What lies within this of the band is inside it: rounding, not form (the same figure's area
+/// over its ellipse's, cut from two copies scaled apart, differs in its last bits).
+pub const ROUNDING: f64 = 1e-9;
+
+/// How far `v` lies past `[lo, hi]`: + above, - below, 0 inside (to [`ROUNDING`]).
 pub fn outside(v: f64, lo: f64, hi: f64) -> f64 {
-    if v > hi {
+    if v > hi + ROUNDING {
         v - hi
-    } else if v < lo {
+    } else if v < lo - ROUNDING {
         v - lo
     } else {
         0.0
@@ -282,9 +309,10 @@ pub fn about(ours: &str, refs: &[String], regions: &[Region], positions: &[Strin
     if refs.len() == 1 {
         v.push("ONE REFERENCE: the band is that one reference's line, so every difference from it counts as outside".to_owned());
     }
-    v.push("Every number is a fraction of the figure's own stature, cut exactly from the triangles at h (also a fraction).".to_owned());
+    v.push("Every number is a fraction of the figure's own stature, cut exactly from the triangles at h (also a fraction), but for the shape columns:".to_owned());
+    v.push("  *_full: the area inside the largest loop of the trunk's or the leg's run over the area of the ellipse of that loop's own width and depth (1 an ellipse, 4/pi = 1.273 a rectangle, 2/pi = 0.637 a diamond); *_widest_at: where front to back that loop is widest, a fraction of its depth from its back (0) to its front (1), the middle of the stretch where it is equally widest over one (a box: 0.5).".to_owned());
     v.extend(positions.iter().cloned());
-    v.push("outside: how far ours lies past the references' greatest (+) or least (-); 0 inside the band; '-' where ours or every reference has no such run.".to_owned());
+    v.push("outside: how far ours lies past the references' greatest (+) or least (-); 0 inside the band (to 1e-9, rounding); '-' where ours or every reference has no such run.".to_owned());
     v.push("The band is a plausibility range, not a template: a row outside is looked at, and mended or explained by a measured size.".to_owned());
     v.push("Regions by height, fractions of stature, taken from OUR body's joints (the references have none):".to_owned());
     for r in regions {
@@ -330,9 +358,15 @@ pub fn tsv(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> String {
 }
 
 /// The largest excursions, one for each column and region, largest first, at most `n`; the whole
-/// width is left out (it says where the arms hang, not the body's form).
-pub fn largest(tallies: &[Tally], n: usize) -> Vec<Tally> {
-    let mut v: Vec<Tally> = tallies.iter().copied().filter(|t| t.largest.is_some() && !ARMS[t.column].starts_with("ARMS")).collect();
+/// width is left out (it says where the arms hang, not the body's form). Of the shape columns
+/// alone when `shapes`, else of the columns in fractions of stature alone (the two are not on
+/// one scale).
+pub fn largest(tallies: &[Tally], n: usize, shapes: bool) -> Vec<Tally> {
+    let mut v: Vec<Tally> = tallies
+        .iter()
+        .copied()
+        .filter(|t| t.largest.is_some() && !ARMS[t.column].starts_with("ARMS") && is_shape(t.column) == shapes)
+        .collect();
     v.sort_by(|a, b| {
         let (x, y) = (a.largest.map_or(0.0, |l| l.0.abs()), b.largest.map_or(0.0, |l| l.0.abs()));
         y.total_cmp(&x).then(a.column.cmp(&b.column)).then(a.region.cmp(&b.region))
@@ -363,11 +397,23 @@ pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> Strin
         s.push_str(line);
         s.push('\n');
     }
-    let total: usize = tallies.iter().map(|t| t.outside).sum();
-    let compared: usize = tallies.iter().map(|t| t.compared).sum();
-    s.push_str(&format!("\nRows outside, all columns and regions: {total} of {compared} compared.\n"));
+    let sum = |shapes: bool, f: fn(&Tally) -> usize| tallies.iter().filter(|t| is_shape(t.column) == shapes).map(f).sum::<usize>();
+    s.push_str(&format!(
+        "\nRows outside, every column in fractions of stature and every region: {} of {} compared.\n",
+        sum(false, |t| t.outside),
+        sum(false, |t| t.compared)
+    ));
+    s.push_str(&format!(
+        "Rows outside, the shape columns (full, widest_at; counted apart, not fractions of stature): {} of {} compared.\n",
+        sum(true, |t| t.outside),
+        sum(true, |t| t.compared)
+    ));
     s.push_str("\nLARGEST EXCURSIONS (the largest of each column and region, largest first; whole_w left out, as it says where the arms hang):\n");
-    for t in largest(&tallies, 12) {
+    for t in largest(&tallies, 12, false) {
+        s.push_str(&format!("  {}\n", said(&t, regions)));
+    }
+    s.push_str("\nLARGEST IN SHAPE (full: area over its ellipse's, 1 an ellipse, 1.273 a box; widest_at: 0 the back, 1 the front):\n");
+    for t in largest(&tallies, 8, true) {
         s.push_str(&format!("  {}\n", said(&t, regions)));
     }
     s.push_str("\nBY COLUMN AND REGION: rows outside of rows compared; unmatched (ours has the run and no reference does, or the reverse); the largest excursion and its height\n");

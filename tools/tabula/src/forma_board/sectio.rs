@@ -118,6 +118,174 @@ pub fn runs(segs: &[Segment]) -> Vec<Run> {
     out
 }
 
+/// How near (metres) two ends of segments must be to be joined into one loop: well under any
+/// feature of a body, well over the last bits of two crossings of one edge.
+const LINK: f64 = 1e-6;
+
+/// A loop of a cut: the points in order (a closed loop's last point is its first again).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loop {
+    pub pts: Vec<[f64; 2]>,
+    /// Whether its ends met (a mesh with a hole gives an open chain, closed straight across).
+    pub closed: bool,
+}
+
+impl Loop {
+    /// The area inside it (a chain left open is closed straight across), m².
+    pub fn area(&self) -> f64 {
+        let n = self.pts.len();
+        let twice: f64 = (0..n)
+            .map(|i| {
+                let (a, b) = (self.pts[i], self.pts[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        twice.abs() * 0.5
+    }
+    /// Its least and greatest `x` and `z`: `[x0, x1, z0, z1]`.
+    pub fn extent(&self) -> [f64; 4] {
+        self.pts.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |e, p| [e[0].min(p[0]), e[1].max(p[0]), e[2].min(p[1]), e[3].max(p[1])])
+    }
+}
+
+/// The cut's segments joined end to end into loops. Two ends within [`LINK`] are one point;
+/// where more than two ends meet at a point (a surface touching itself), the nearest, then the
+/// first, is taken.
+pub fn loops(segs: &[Segment]) -> Vec<Loop> {
+    use std::collections::BTreeMap;
+    let key = |p: [f64; 2]| ((p[0] / LINK).floor() as i64, (p[1] / LINK).floor() as i64);
+    let mut at: BTreeMap<(i64, i64), Vec<(usize, usize)>> = BTreeMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        for (e, &p) in s.iter().enumerate() {
+            at.entry(key(p)).or_default().push((i, e));
+        }
+    }
+    let mut used = vec![false; segs.len()];
+    // An unused segment with an end at `p`, and that end.
+    let next = |p: [f64; 2], used: &[bool]| -> Option<(usize, usize)> {
+        let (kx, kz) = key(p);
+        let mut best: Option<(f64, usize, usize)> = None;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                for &(i, e) in at.get(&(kx + dx, kz + dz)).into_iter().flatten() {
+                    let q = segs[i][e];
+                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    if !used[i] && d <= LINK && best.is_none_or(|(bd, bi, be)| (d, i, e) < (bd, bi, be)) {
+                        best = Some((d, i, e));
+                    }
+                }
+            }
+        }
+        best.map(|(_, i, e)| (i, e))
+    };
+    let mut out = Vec::new();
+    for start in 0..segs.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut pts = vec![segs[start][0], segs[start][1]];
+        while let Some((i, e)) = next(pts[pts.len() - 1], &used) {
+            used[i] = true;
+            pts.push(segs[i][1 - e]);
+        }
+        let (a, b) = (pts[0], pts[pts.len() - 1]);
+        let mut closed = (a[0] - b[0]).hypot(a[1] - b[1]) <= LINK;
+        if !closed {
+            // Open: go on from the start the other way, then the chain is one piece.
+            let mut back = Vec::new();
+            while let Some((i, e)) = next(*back.last().unwrap_or(&pts[0]), &used) {
+                used[i] = true;
+                back.push(segs[i][1 - e]);
+            }
+            back.reverse();
+            back.extend(pts);
+            pts = back;
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            closed = (a[0] - b[0]).hypot(a[1] - b[1]) <= LINK;
+        }
+        out.push(Loop { pts, closed });
+    }
+    out
+}
+
+/// How full a section is and where it is widest: of the largest loop of a run (the trunk's own
+/// loop, not an arm's that lies in the same span of x).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// The area inside the loop over the area of the ellipse of the loop's own width and depth:
+    /// 1 an ellipse, 4/pi (1.273) a rectangle, 2/pi (0.637) a diamond.
+    pub full: f64,
+    /// Where, front to back, the loop is widest (its extent in `x` at that `z`): a fraction of
+    /// its depth from its back (0) to its front (1). Where it is equally widest over a stretch
+    /// (a box: all of it), the middle of that stretch, from the first to the last `z` where it
+    /// is widest (to 1e-9 of the width).
+    pub widest_at: f64,
+    /// The loop's own width and depth, metres, and whether its ends met.
+    pub width: f64,
+    pub depth: f64,
+    pub closed: bool,
+}
+
+/// The [`Shape`] of a loop, `None` for a loop of no width or depth.
+pub fn shape(l: &Loop) -> Option<Shape> {
+    let [x0, x1, z0, z1] = l.extent();
+    let (width, depth) = (x1 - x0, z1 - z0);
+    if width <= 0.0 || depth <= 0.0 || l.pts.len() < 3 {
+        return None;
+    }
+    let full = l.area() / (std::f64::consts::FRAC_PI_4 * width * depth);
+    // The loop's extent in x at each corner's z: between two corners' z every edge's x is linear
+    // in z and (for a loop that does not cross itself) the edges keep their order, so the extent
+    // is linear there too and greatest at a corner.
+    let mut zs: Vec<f64> = l.pts.iter().map(|p| p[1]).collect();
+    zs.sort_by(f64::total_cmp);
+    zs.dedup();
+    let (mut lo, mut hi) = (vec![f64::MAX; zs.len()], vec![f64::MIN; zs.len()]);
+    let n = l.pts.len();
+    for k in 0..n {
+        let (a, b) = (l.pts[k], l.pts[(k + 1) % n]);
+        let (za, zb) = (a[1].min(b[1]), a[1].max(b[1]));
+        let from = zs.partition_point(|&z| z < za);
+        for (j, &z) in zs.iter().enumerate().skip(from) {
+            if z > zb {
+                break;
+            }
+            let xs = if a[1] == b[1] {
+                [a[0], b[0]]
+            } else {
+                let t = (z - a[1]) / (b[1] - a[1]);
+                let x = a[0] + t * (b[0] - a[0]);
+                [x, x]
+            };
+            for x in xs {
+                lo[j] = lo[j].min(x);
+                hi[j] = hi[j].max(x);
+            }
+        }
+    }
+    let w: Vec<f64> = lo.iter().zip(&hi).map(|(l, h)| h - l).collect();
+    let most = w.iter().copied().fold(0.0, f64::max);
+    let near = |v: f64| v >= most - 1e-9 * most;
+    let first = w.iter().position(|&v| near(v))?;
+    let last = w.iter().rposition(|&v| near(v))?;
+    let widest_at = ((zs[first] + zs[last]) * 0.5 - z0) / depth;
+    Some(Shape { full, widest_at, width, depth, closed: l.closed })
+}
+
+/// The shape of the largest loop (by area) that lies in the run `r`, `None` where none does.
+pub fn shape_in(loops: &[Loop], r: &Run) -> Option<Shape> {
+    loops
+        .iter()
+        .filter(|l| {
+            let e = l.extent();
+            e[0] >= r.x0 - LINK && e[1] <= r.x1 + LINK
+        })
+        .map(|l| (l.area(), l))
+        .fold(None::<(f64, &Loop)>, |best, (a, l)| if best.is_none_or(|(b, _)| a > b) { Some((a, l)) } else { best })
+        .and_then(|(_, l)| shape(l))
+}
+
 /// What one height's cut says (metres; the figure in our convention).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
@@ -145,8 +313,21 @@ impl Level {
 
 /// The cut at height `y`, read as [`Level`].
 pub fn level(fig: &Figure, y: f64) -> Level {
+    level_of(&cut(fig, y), y)
+}
+
+/// The cut at height `y`, read as [`Level`], and the [`Shape`] of the trunk's run and of each
+/// leg's (its largest loop's).
+pub fn measure(fig: &Figure, y: f64) -> (Level, [Option<Shape>; 3]) {
     let segs = cut(fig, y);
-    let rs = runs(&segs);
+    let l = level_of(&segs, y);
+    let ls = loops(&segs);
+    let shapes = [l.trunk, l.leg_r, l.leg_l].map(|r| r.and_then(|r| shape_in(&ls, &r)));
+    (l, shapes)
+}
+
+fn level_of(segs: &[Segment], y: f64) -> Level {
+    let rs = runs(segs);
     let whole = (!rs.is_empty()).then(|| [rs[0].x0, rs.iter().map(|r| r.x1).fold(f64::MIN, f64::max)]);
     let trunk = rs.iter().copied().find(|r| r.x0 <= 0.0 && 0.0 <= r.x1);
     let (leg_r, leg_l) = if trunk.is_some() {
@@ -191,7 +372,7 @@ pub fn fractions() -> impl Iterator<Item = f64> {
 
 /// The table's columns, in order; each a fraction of stature. The columns before `axis_z` keep
 /// the meaning they had when the table was first written; new ones are added at the end.
-pub const COLUMNS: [&str; 14] = [
+pub const COLUMNS: [&str; 20] = [
     "h",
     "whole_w",
     "trunk_w",
@@ -206,6 +387,12 @@ pub const COLUMNS: [&str; 14] = [
     "leg_r_mid_x",
     "leg_l_mid_x",
     "axis_z",
+    "trunk_full",
+    "trunk_widest_at",
+    "leg_r_full",
+    "leg_r_widest_at",
+    "leg_l_full",
+    "leg_l_widest_at",
 ];
 
 /// How many values a row has: every column after `h`.
@@ -217,9 +404,10 @@ pub type Values = [Option<f64>; VALUES];
 /// One row of the table: every column of [`COLUMNS`] after `h`, as a fraction of `stature`,
 /// `None` where the cut has no such run. `axis_z`: where the figure's axis lies at this height
 /// (metres, from the ankles' vertical), when it is known.
-pub fn row(l: &Level, axis_z: Option<f64>, stature: f64) -> Values {
+pub fn row(l: &Level, shapes: &[Option<Shape>; 3], axis_z: Option<f64>, stature: f64) -> Values {
     let s = |v: f64| Some(v / stature);
     let w = l.whole.map(|[a, b]| (b - a) / stature);
+    let [t, r, lf] = shapes.map(|s| s.map(|s| (s.full, s.widest_at)));
     [
         w,
         l.trunk.and_then(|r| s(r.width())),
@@ -234,12 +422,23 @@ pub fn row(l: &Level, axis_z: Option<f64>, stature: f64) -> Values {
         l.leg_r.and_then(|r| s(r.mid()[0])),
         l.leg_l.and_then(|r| s(r.mid()[0])),
         axis_z.and_then(s),
+        t.map(|v| v.0),
+        t.map(|v| v.1),
+        r.map(|v| v.0),
+        r.map(|v| v.1),
+        lf.map(|v| v.0),
+        lf.map(|v| v.1),
     ]
 }
 
 /// The whole table of a figure of this stature: `(fraction, row)` for each of [`LEVELS`].
 pub fn table(fig: &Figure, stature: f64, axis: Option<&BodyAxis>) -> Vec<(f64, Values)> {
-    fractions().map(|h| (h, row(&level(fig, h * stature), axis.map(|a| a.z_at(h * stature)), stature))).collect()
+    fractions()
+        .map(|h| {
+            let (l, shapes) = measure(fig, h * stature);
+            (h, row(&l, &shapes, axis.map(|a| a.z_at(h * stature)), stature))
+        })
+        .collect()
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -265,7 +464,13 @@ pub fn tsv(rows: &[(f64, Values)], about: &[String]) -> String {
          # counted into that run (its width and its depth); arms are left out only where held apart.\n\
          # axis_z: where the figure's own axis (the line from the ankles' middle at 0.08 of stature to\n\
          # the head's at 0.93, extended) lies from the ankles' vertical at h: trunk_front - axis_z is\n\
-         # the trunk's front from the axis, with the figure's lean left out.\n",
+         # the trunk's front from the axis, with the figure's lean left out.\n\
+         # *_full and *_widest_at (NOT fractions of stature) are of the largest loop in the trunk's run\n\
+         # and in each leg's (an arm's or a hand's own loop in the same span of x is left out): full, the\n\
+         # area inside the loop over the area of the ellipse of the loop's width and depth (1 an\n\
+         # ellipse, 4/pi = 1.273 a rectangle, 2/pi = 0.637 a diamond); widest_at, where front to back\n\
+         # the loop is widest, as a fraction of its depth from its back (0) to its front (1), the\n\
+         # middle of the stretch where it is equally widest over one (a box: 0.5).\n",
     );
     s.push_str(&COLUMNS.join("\t"));
     s.push('\n');
@@ -342,6 +547,103 @@ pub(crate) mod tests {
             fig.tris.push([c0, a0, a1]);
             fig.tris.push([c1, t1, t0]);
         }
+    }
+
+    /// A closed upright column over the polygon `pts` (`(x, z)`, in order), from `y0` to `y1`.
+    pub(crate) fn column(fig: &mut Figure, pts: &[[f64; 2]], y0: f64, y1: f64) {
+        let b = fig.positions.len() as u32;
+        let n = pts.len() as u32;
+        for y in [y0, y1] {
+            for p in pts {
+                fig.positions.push([p[0], y, p[1]]);
+            }
+        }
+        let c = pts.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]).map(|v| v / pts.len() as f64);
+        fig.positions.push([c[0], y0, c[1]]);
+        fig.positions.push([c[0], y1, c[1]]);
+        let (c0, c1) = (b + 2 * n, b + 2 * n + 1);
+        for k in 0..n {
+            let k1 = (k + 1) % n;
+            let (a0, a1, t0, t1) = (b + k, b + k1, b + n + k, b + n + k1);
+            fig.tris.extend([[a0, t0, t1], [a0, t1, a1], [c0, a0, a1], [c1, t1, t0]]);
+        }
+    }
+
+    /// A kite: its back at `z0`, widest (`w`) at a third of its depth `d`, its front at `z0 + d`.
+    pub(crate) fn kite(cx: f64, z0: f64, w: f64, d: f64) -> Vec<[f64; 2]> {
+        vec![[cx, z0], [cx + w / 2.0, z0 + d / 3.0], [cx, z0 + d], [cx - w / 2.0, z0 + d / 3.0]]
+    }
+
+    #[test]
+    fn how_full_a_section_is_and_where_it_is_widest_are_known_in_closed_form() {
+        let shapes = |fig: &Figure, y: f64| measure(fig, y).1;
+        // An elliptic cylinder of 64 sides, half-axes 0.15 (x) and 0.10 (z), centred off the
+        // midline's zero in z: its section's area over its ellipse's is n sin(2 pi / n) / (2 pi)
+        // (0.99839), which is 1 as the sides grow; widest at its middle.
+        let n = 64;
+        let ell: Vec<[f64; 2]> = (0..n)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                [0.15 * a.cos(), 0.03 + 0.10 * a.sin()]
+            })
+            .collect();
+        let mut fig = Figure::default();
+        column(&mut fig, &ell, 0.0, 1.0);
+        let s = shapes(&fig, 0.5)[0].expect("the trunk's run");
+        let want = n as f64 * (std::f64::consts::TAU / n as f64).sin() / std::f64::consts::TAU;
+        assert!((s.full - want).abs() < 1e-12 && (s.full - 1.0).abs() < 0.002, "{s:?} {want}");
+        assert!((s.widest_at - 0.5).abs() < 1e-9 && s.closed, "{s:?}");
+        assert!((s.width - 0.30).abs() < 1e-12 && (s.depth - 0.20).abs() < 1e-12, "{s:?}");
+        // A box: 4/pi, and widest over all its depth, so the middle of that: 0.5.
+        let mut fig = Figure::default();
+        boxed(&mut fig, [-0.2, 0.0, -0.1], [0.3, 1.0, 0.15]);
+        let s = shapes(&fig, 0.37)[0].unwrap();
+        assert!((s.full - 4.0 / std::f64::consts::PI).abs() < 1e-12, "{s:?}");
+        assert!((s.widest_at - 0.5).abs() < 1e-12, "{s:?}");
+        // A kite widest at a third of its depth from its back: 2/pi, and 1/3.
+        let mut fig = Figure::default();
+        column(&mut fig, &kite(0.02, -0.12, 0.3, 0.24), 0.0, 1.0);
+        let s = shapes(&fig, 0.5)[0].unwrap();
+        assert!((s.full - 2.0 / std::f64::consts::PI).abs() < 1e-12, "{s:?}");
+        assert!((s.widest_at - 1.0 / 3.0).abs() < 1e-12, "{s:?}");
+        // The same kite turned front to back: widest at two thirds.
+        let back: Vec<[f64; 2]> = kite(0.02, -0.12, 0.3, 0.24).iter().map(|p| [p[0], -p[1]]).collect();
+        let mut fig = Figure::default();
+        column(&mut fig, &back, 0.0, 1.0);
+        let s = shapes(&fig, 0.5)[0].unwrap();
+        assert!((s.widest_at - 2.0 / 3.0).abs() < 1e-12, "{s:?}");
+        // An arm lying behind the box in the same span of x is in the trunk's run (its depth
+        // grows) but not in its shape: the box's own loop is the largest.
+        let mut fig = Figure::default();
+        boxed(&mut fig, [-0.2, 0.0, -0.1], [0.3, 1.0, 0.15]);
+        boxed(&mut fig, [0.2, 0.0, -0.3], [0.35, 1.0, -0.2]);
+        let (l, s) = measure(&fig, 0.5);
+        assert_eq!((l.runs, l.trunk.unwrap().z0), (1, -0.3));
+        let s = s[0].unwrap();
+        assert!((s.full - 4.0 / std::f64::consts::PI).abs() < 1e-12 && (s.depth - 0.25).abs() < 1e-12, "{s:?}");
+        // The table's columns carry them, not as fractions of stature.
+        let k = |name: &str| COLUMNS.iter().position(|c| *c == name).unwrap() - 1;
+        let t = table(&fig, 2.0, None);
+        assert!((t[25].1[k("trunk_full")].unwrap() - 4.0 / std::f64::consts::PI).abs() < 1e-12);
+        assert!((t[25].1[k("trunk_widest_at")].unwrap() - 0.5).abs() < 1e-12);
+        assert_eq!(t[25].1[k("leg_r_full")], None);
+        assert_eq!(t[75].1[k("trunk_full")], None, "above the figure, nothing");
+    }
+
+    #[test]
+    fn segments_in_any_order_and_either_way_round_join_into_one_closed_loop() {
+        let sq = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut segs: Vec<Segment> = (0..4).map(|i| [sq[i], sq[(i + 1) % 4]]).collect();
+        segs.swap(0, 2);
+        segs[1] = [segs[1][1], segs[1][0]];
+        let ls = loops(&segs);
+        assert_eq!(ls.len(), 1);
+        assert!(ls[0].closed && (ls[0].area() - 1.0).abs() < 1e-15, "{ls:?}");
+        // A gap: one open chain, closed straight across for its area, and said to be open.
+        segs.remove(3);
+        let ls = loops(&segs);
+        assert_eq!(ls.len(), 1);
+        assert!(!ls[0].closed && (ls[0].area() - 1.0).abs() < 1e-15, "{ls:?}");
     }
 
     #[test]
@@ -452,7 +754,7 @@ pub(crate) mod tests {
         assert_eq!((t.x0, t.x1), (-0.22, 0.22));
         assert_eq!(chest.whole, Some([-0.40, 0.41]));
         assert_eq!((chest.leg_l, chest.leg_r), (None, None));
-        let row = row(&chest, None, 2.0);
+        let row = row(&chest, &[None; 3], None, 2.0);
         assert!(near(row[0], 0.405));
         assert_eq!(row[1], Some(0.22));
         assert_eq!(row[3], Some(0.07));

@@ -759,10 +759,12 @@ fn write_envelope(ours: &Model, refs: &[Model], how: &How, dir: &Path, written: 
     pictura::write_png(&path, &img, w, h)?;
     written.push(path);
     let mut notes = vec![format!(
-        "envelope: {} reference(s); ours outside the band at {} points of the front graph and {} of the side graph (the rows by column and region are in envelope-summary.txt)",
+        "envelope: {} reference(s); ours outside the band at {} points of the front graph, {} of the side graph, {} of how full and {} of where widest (the rows by column and region are in envelope-summary.txt)",
         refs.len(),
         outside[0],
-        outside[1]
+        outside[1],
+        outside[2],
+        outside[3]
     )];
     if refs.len() == 1 {
         notes.push("envelope: ONE REFERENCE, so the band is that one line and every difference from it counts as outside".to_owned());
