@@ -185,6 +185,21 @@ fn runs_both_ways(fig: &Figure, y: f64) -> usize {
 pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Brought, Refused> {
     let empty = || Refused::new("no_vertices", "the figure has no vertices".to_owned(), &[]);
     let mut notes = Vec::new();
+    // A triangle of no area (its corners on one line, to rounding) bounds nothing: its cut would
+    // be a run of no width, so it is left out.
+    let before = fig.tris.len();
+    let p = &fig.positions;
+    fig.tris.retain(|t| {
+        let [a, b, c] = t.map(|i| p[i as usize]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let w = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+        let longest = [u, v, w].iter().map(|e| e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).fold(0.0, f64::max);
+        (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() > f64::EPSILON * longest
+    });
+    if fig.tris.len() < before {
+        notes.push(format!("{} triangles of no area left out", before - fig.tris.len()));
+    }
     let (lo, hi) = fig.bounds().ok_or_else(empty)?;
     // Up: as told, or the longest axis.
     let axis = match up {
@@ -229,15 +244,22 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
         notes.push(format!("{tall:.1} tall: read as centimetres"));
         0.01
     } else {
-        if !(0.3..=3.0).contains(&tall) {
-            notes.push(format!("{tall:.3} m tall: not a person's size; left as is"));
-        }
         1.0
     };
     for p in &mut fig.positions {
         *p = [p[0] * unit, (p[1] - lo[1]) * unit, p[2] * unit];
     }
     let stature = tall * unit;
+    if !(0.3..=3.0).contains(&stature) {
+        return Err(Refused::new(
+            "not_a_person_size",
+            format!("{stature:.3} m tall after the unit's guess ({tall} as stored, read as {unit} m): a person is 0.3 to 3 m"),
+            &[("stature_m", stature), ("as_stored", tall), ("unit_m", unit), ("least_m", 0.3), ("most_m", 3.0)],
+        ));
+    }
+    if middle_of_cut(&fig, 0.01 * stature).is_none() || middle_of_cut(&fig, AXIS_ANKLES * stature).is_none() {
+        return Err(Refused::new("no_feet", "no feet: the cut at 0.01 or 0.08 of stature is empty".to_owned(), &[("stature_m", stature)]));
+    }
     // Facing: as told, or where the toes point from the ankles. The middle of a cut's extent:
     // through the soles it lies ahead of the ankles, since a foot reaches further forward of the
     // ankle than its heel does behind.
@@ -288,21 +310,34 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
         let t = turn_y([d[0], 0.0, d[1]], quarters);
         t[0].atan2(t[2]).to_degrees()
     });
-    // Midline: the middle of the head's cut.
-    let head = sectio::level(&fig, 0.93 * stature);
-    let dx = head.whole.map_or(0.0, |[a, b]| (a + b) * 0.5);
+    // Midline: the middle of the head's run, the run of the cut at 0.93 of stature nearest the
+    // middle of the figure's bounds (so that something apart from the head at its height, a
+    // raised hand or a stray piece, is not taken for it).
+    let (blo, bhi) = fig.bounds().ok_or_else(empty)?;
+    let centre = (blo[0] + bhi[0]) * 0.5;
+    let gap = |r: &sectio::Run| ((r.x0 - centre).max(centre - r.x1).max(0.0), (r.mid()[0] - centre).abs());
+    let head = sectio::runs(&sectio::cut(&fig, AXIS_HEAD * stature))
+        .into_iter()
+        .min_by(|a, b| gap(a).partial_cmp(&gap(b)).unwrap_or(std::cmp::Ordering::Equal))
+        .ok_or_else(|| Refused::new("no_head", "no head: the cut at 0.93 of stature is empty".to_owned(), &[("stature_m", stature)]))?;
+    let dx = head.mid()[0];
+    if (dx - centre).abs() > 0.05 * stature {
+        notes.push(format!(
+            "the head's middle lies {:.3} m ({:.3} of stature) from the middle of the figure's bounds: something lies apart from the body",
+            (dx - centre).abs(),
+            (dx - centre).abs() / stature
+        ));
+    }
     for p in &mut fig.positions {
         p[0] -= dx;
     }
     // The body's axis: from the ankles' middle to the head's; how far it leans from the vertical.
-    let lean = match (middle_of_cut(&fig, AXIS_ANKLES * stature), middle_of_cut(&fig, AXIS_HEAD * stature)) {
-        (Some(a), Some(h)) => {
-            let rise = (AXIS_HEAD - AXIS_ANKLES) * stature;
-            let (dx, dz) = (h[0] - a[0], h[1] - a[1]);
-            Some((dx.hypot(dz).atan2(rise).to_degrees(), dx.atan2(rise).to_degrees(), dz.atan2(rise).to_degrees()))
-        }
-        _ => None,
-    };
+    let h = [0.0, head.mid()[1]];
+    let lean = middle_of_cut(&fig, AXIS_ANKLES * stature).map(|a| {
+        let rise = (AXIS_HEAD - AXIS_ANKLES) * stature;
+        let (dx, dz) = (h[0] - a[0], h[1] - a[1]);
+        (dx.hypot(dz).atan2(rise).to_degrees(), dx.atan2(rise).to_degrees(), dz.atan2(rise).to_degrees())
+    });
     let waived = if turn.is_some() {
         Some("--turn told")
     } else if accept_lean {
@@ -352,14 +387,12 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
             }
         }
     }
-    let dz = match best {
-        Some((_, z)) => z,
-        None => {
-            notes.push("ankles not found as two legs: the vertical is the middle of the cut at 0.08 of stature".to_owned());
-            let segs = sectio::cut(&fig, 0.08 * stature);
-            let zs: Vec<f64> = segs.iter().flat_map(|s| [s[0][1], s[1][1]]).collect();
-            if zs.is_empty() { 0.0 } else { (zs.iter().copied().fold(f64::MAX, f64::min) + zs.iter().copied().fold(f64::MIN, f64::max)) * 0.5 }
-        }
+    let Some((_, dz)) = best else {
+        return Err(Refused::new(
+            "no_feet",
+            "no feet: no two legs, one each side of the midline, between 0.05 and 0.12 of stature".to_owned(),
+            &[("stature_m", stature)],
+        ));
     };
     for p in &mut fig.positions {
         p[2] -= dz;
@@ -866,12 +899,17 @@ mod tests {
         assert_eq!(r.code, "off_vertical", "{r}");
         let a = r.number("lean_deg").unwrap();
         assert!((6.0..10.0).contains(&a), "{r}");
-        let b = bring(turned(&standing(), 2, 8.0), None, None, true).unwrap();
-        assert!(b.notes.iter().any(|n| n.starts_with("axis ankles to head") && n.contains("LEFT IN")), "{:?}", b.notes);
+        // Accepted, a sideways lean this far puts both of this figure's legs on one side of the
+        // head's midline: no two legs are found and it is refused for that instead.
+        let b = bring(turned(&standing(), 2, 8.0), None, None, true).err().expect("refused");
+        assert_eq!(b.code, "no_feet", "{b}");
         // 8 deg about X: leaning forward.
         let f = bring(turned(&standing(), 0, 8.0), None, None, false).err().expect("refused");
         assert_eq!(f.code, "off_vertical", "{f}");
         assert!(f.number("toward_z_deg").unwrap().abs() > 6.0, "{f}");
+        // Accepted, it is cut as it stands and the angle said.
+        let b = bring(turned(&standing(), 0, 8.0), None, None, true).unwrap();
+        assert!(b.notes.iter().any(|n| n.starts_with("axis ankles to head") && n.contains("LEFT IN")), "{:?}", b.notes);
     }
 
     #[test]
@@ -910,6 +948,54 @@ mod tests {
         assert!((head[0] + 0.08).abs() < 1e-12 && (head[1] - 0.08).abs() < 1e-12, "{head:?}");
         let trunk = sectio::level(&b.fig, 1.0).trunk.unwrap();
         assert!((trunk.x0 + 0.21).abs() < 1e-12 && (trunk.x1 - 0.15).abs() < 1e-12, "{trunk:?}");
+    }
+
+    #[test]
+    fn a_triangle_of_no_area_is_left_out_and_the_midline_is_the_heads_run() {
+        let plain = bring(standing(), None, None, false).unwrap();
+        let want = sectio::table(&plain.fig, plain.stature);
+        // A sliver of no area 0.6 m to the side, from the floor to the crown.
+        let mut f = standing();
+        let b = f.positions.len() as u32;
+        f.positions.extend([[0.6, 0.0, 0.0], [0.6, 1.75, 0.0], [0.6, 0.9, 0.0]]);
+        f.tris.push([b, b + 1, b + 2]);
+        let s = bring(f, None, None, false).unwrap();
+        assert!(s.notes.iter().any(|n| n == "1 triangles of no area left out"), "{:?}", s.notes);
+        assert_eq!(sectio::table(&s.fig, s.stature), want);
+        // A box apart from the head at its height (a raised hand): the head's run is still the
+        // midline, and the distance from the bounds' middle is said.
+        let mut f = standing();
+        boxed(&mut f, [0.6, 1.55, -0.03], [0.7, 1.70, 0.03]);
+        let r = bring(f, None, None, false).unwrap();
+        let head = sectio::level(&r.fig, 0.93 * r.stature);
+        assert_eq!(head.runs, 2);
+        let t = head.trunk.unwrap();
+        assert!((t.x0 + 0.08).abs() < 1e-12 && (t.x1 - 0.08).abs() < 1e-12, "{head:?}");
+        assert!(r.notes.iter().any(|n| n.contains("from the middle of the figure's bounds")), "{:?}", r.notes);
+        assert!(!plain.notes.iter().any(|n| n.contains("bounds")), "{:?}", plain.notes);
+    }
+
+    #[test]
+    fn what_is_not_a_standing_person_is_refused() {
+        let code = |f: Figure| bring(f, None, None, false).err().map(|r| r.code);
+        // Too small, too large, and of no size at all, after the unit's guess.
+        assert_eq!(code(moved(&standing(), |p| p.map(|v| v * 0.1))), Some("not_a_person_size"));
+        assert_eq!(code(moved(&standing(), |p| p.map(|v| v * 2.0))), Some("not_a_person_size"));
+        assert_eq!(code(moved(&standing(), |p| p.map(|v| v * 0.0))), Some("not_a_person_size"));
+        let r = bring(moved(&standing(), |p| p.map(|v| v * 0.1)), None, None, false).err().unwrap();
+        assert!((r.number("stature_m").unwrap() - 0.175).abs() < 1e-12, "{r}");
+        // A pillar: no two legs.
+        let mut pillar = Figure::default();
+        boxed(&mut pillar, [-0.15, 0.0, -0.1], [0.15, 1.7, 0.1]);
+        assert_eq!(code(pillar), Some("no_feet"));
+        // A lone triangle.
+        let tri = Figure { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], tris: vec![[0, 1, 2]] };
+        assert!(code(tri).is_some());
+        // Nothing at the head's height.
+        let mut gap = Figure::default();
+        boxed(&mut gap, [-0.15, 0.0, -0.1], [0.15, 0.8, 0.1]);
+        boxed(&mut gap, [-0.1, 1.6, -0.1], [0.1, 1.7, 0.1]);
+        assert_eq!(code(gap), Some("no_head"));
     }
 
     #[test]
