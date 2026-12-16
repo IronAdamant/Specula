@@ -905,10 +905,10 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
     });
     about.push("What it does not say: whether a form is the right form (a smooth wrong nose passes), nor anything of a view it does not draw (under the chin, the top of the head). The references have creases where people have them (lids, lips, nostrils, ears, the buttock's fold): ours is read against theirs, place by place.".to_owned());
     write_text(dir.join("turn-envelope.tsv"), &flexus::tsv(&views, &about, how.span), written)?;
-    let summary = flexus::summary(&views, &about, regions.as_deref(), how.span, t.within);
+    let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    let summary = flexus::summary(&views, &about, regions.as_deref(), how.span, t.within, &ref_labels);
     write_text(dir.join("turn-summary.txt"), &summary, written)?;
     let worst = flexus::worst(&views);
-    let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
     for m in &views {
         let header = format!(
             "TURNING MAP, {} VIEW: {} (red ridges, blue grooves, full at {} deg; dull yellow an overhang; grey where it turns little){}",
@@ -919,7 +919,7 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
         );
         write_sheet(dir, &format!("turn-{}.png", m.view.name()), &[Row { header, tiles: flexus::tiles(m, &measured.label, &ref_labels, &worst) }], written)?;
     }
-    Ok(vec![format!("turning: {}", summary.lines().next().unwrap_or_default())])
+    Ok(flexus::total_lines(&views, &ref_labels).into_iter().map(|l| format!("turning: {l}")).collect())
 }
 
 /// The spans of `x` (metres) that are the body at each of the turning map's rows: the cut's run
@@ -1803,11 +1803,17 @@ mod tests {
             for f in turn_files {
                 assert!(names.iter().any(|n| n == f), "{name}: {f} in {names:?}");
             }
-            assert!(index.contains("turning: TURNING ROWS"), "{index}");
+            assert!(index.contains("turning: TURNING TOTAL, OURS: "), "{index}");
             let summary = std::fs::read_to_string(d.join("turn-summary.txt")).unwrap();
             let first = summary.lines().next().unwrap();
             let alone = rs.is_empty() || (o.is_none() && rs.len() == 1);
+            assert!(first.starts_with("TURNING TOTAL, OURS: "), "{name}: {first}");
             assert_eq!(first.contains("NO REFERENCE"), alone, "{name}: {first}");
+            // The floor, beside our total, where two references or more are read against.
+            let against = if o.is_some() { rs.len() } else { rs.len().saturating_sub(1) };
+            let second = summary.lines().nth(1).unwrap();
+            assert_eq!(second.starts_with("FLOOR (each reference's total against the other 1, as ours is against all 2): "), against >= 2, "{name}: {second}");
+            assert_eq!(index.contains("turning: FLOOR"), against >= 2, "{index}");
             assert!(summary.contains("THE 20 LARGEST PLACES") &&summary.contains("BY TENTH OF THE RANGE AND VIEW"), "{summary}");
             // Regions are our body's; a reference measured has none.
             assert_eq!(summary.contains("BY REGION AND VIEW"), o.is_some(), "{name}");

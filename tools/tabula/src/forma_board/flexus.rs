@@ -671,7 +671,7 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
 /// The places of [`SPECK`] pixels or more, and the specks' count and size.
 pub fn without_specks(v: Vec<Place>) -> (Vec<Place>, Specks) {
     let (keep, specks): (Vec<Place>, Vec<Place>) = v.into_iter().partition(|p| p.pixels >= SPECK);
-    (keep, Specks { count: specks.len(), size: specks.iter().map(|p| p.size).sum() })
+    (keep, Specks { count: specks.len(), size: add(specks.iter().map(|p| p.size)) })
 }
 
 /// Places under [`SPECK`] pixels: how many, and their sizes summed.
@@ -788,8 +788,39 @@ pub struct Measured {
     pub ours_over: Vec<usize>,
     pub refs_over: Vec<Vec<usize>>,
     pub slack: Slack,
+    pub within: f64,
     /// The arms and hands, measured apart ([`split`]), where they are left out of the rest.
     pub arms: Option<Box<Measured>>,
+}
+
+/// A sum from +0 (std's `sum` of no `f64` is -0, which would print as "-0.00").
+fn add(v: impl Iterator<Item = f64>) -> f64 {
+    v.fold(0.0, |a, b| a + b)
+}
+
+impl Measured {
+    /// The sum of the sizes of its places (specks not counted), deg cm2.
+    pub fn total(&self) -> f64 {
+        add(self.places.iter().map(|p| p.size))
+    }
+}
+
+/// The floor (the lead's ruling 6): each reference's total, summed over the views, read against
+/// the other references as ours is read against them all. Empty with fewer than two.
+pub fn floors(views: &[Measured]) -> Vec<f64> {
+    let n = views.first().map_or(0, |m| m.refs.len());
+    if n < 2 {
+        return Vec::new();
+    }
+    (0..n)
+        .map(|i| {
+            add(views.iter().map(|m| {
+                let others: Vec<&Map> = m.refs.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, r)| r).collect();
+                let (places, _) = without_specks(places(&m.refs[i], &excess(&m.refs[i], &others, m.slack), m.within));
+                add(places.iter().map(|p| p.size))
+            }))
+        })
+        .collect()
 }
 
 /// Measures one view: ours and the references, their rows, the envelope, the excess and the
@@ -800,7 +831,7 @@ pub fn measure(ours: Map, refs: Vec<Map>, slack: Slack, within: f64) -> Measured
     let rows: Vec<Vec<[Option<f64>; 4]>> = refs.iter().map(row_values).collect();
     let env = envelope(&row_values(&ours), &rows, slack_rows(slack, ours.step));
     let (places, specks) = without_specks(places(&ours, &ex, within));
-    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks, slack, arms: None }
+    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks, slack, within, arms: None }
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -891,17 +922,42 @@ fn tally_lines(s: &mut String, views: &[Measured], bands: &[Band], within: f64, 
 
 /// `turn-summary.txt`: the totals on its first line, the heading, the rows outside by band and
 /// view, and the twenty worst places.
-pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, span: Span, within: f64) -> String {
+/// The summary's first line: our total (the lead's ruling 6), with the floor's line after it
+/// where there are two references or more.
+pub fn total_lines(views: &[Measured], ref_labels: &[String]) -> Vec<String> {
+    let refs = views.first().is_some_and(|m| !m.refs.is_empty());
+    let total: f64 = add(views.iter().map(Measured::total));
+    let n: usize = views.iter().map(|m| m.places.len()).sum();
+    let arms = views.iter().any(|m| m.arms.is_some());
+    let mut v = vec![format!(
+        "TURNING TOTAL, OURS: {total:.2} deg cm2 {} in {n} places of {SPECK} pixels or more (the sum of the places' sizes, every view{})",
+        if refs { "past the references' greatest" } else { "over the limit, NO REFERENCE," },
+        if arms { "; arms and hands apart" } else { "" }
+    )];
+    let floors = floors(views);
+    if !floors.is_empty() {
+        let each: Vec<String> = floors.iter().zip(ref_labels).map(|(f, l)| format!("{l} {f:.2}")).collect();
+        v.push(format!("FLOOR (each reference's total against the other {}, as ours is against all {}): {}", floors.len() - 1, floors.len(), each.join("; ")));
+    }
+    v
+}
+
+pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, span: Span, within: f64, ref_labels: &[String]) -> String {
     let refs = views.first().is_some_and(|m| !m.refs.is_empty());
     let tenth = tenths(span);
     let totals: Vec<Tally> = views.iter().map(|m| tally(&m.env, |j| m.ours.h(j), &[Band { name: String::new(), from: f64::NEG_INFINITY, to: f64::INFINITY }], within, &m.ours_over, &m.refs_over)[0]).collect();
     let (rows, above, below) = totals.iter().fold((0, 0, 0), |a, t| (a.0 + t.rows, a.1 + t.above, a.2 + t.below));
     let n_places: usize = views.iter().map(|m| m.places.len()).sum();
-    let mut s = if refs {
+    let mut s = String::new();
+    for line in total_lines(views, ref_labels) {
+        s.push_str(&line);
+        s.push('\n');
+    }
+    s.push_str(&if refs {
         format!("TURNING ROWS OUTSIDE BY MORE THAN {within} DEG (--turn-within): {above} above the references' greatest, {below} below their least, of {rows} rows (every view); {n_places} places past the references' greatest by more than {within} deg\n")
     } else {
         format!("TURNING ROWS OVER {within} DEG (--turn-within), NO REFERENCE: {above} of {rows} rows (every view); {n_places} places over {within} deg\n")
-    };
+    });
     for line in about {
         s.push_str(line);
         s.push('\n');
@@ -944,7 +1000,7 @@ pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, s
     let arms: Vec<&Measured> = views.iter().filter_map(|m| m.arms.as_deref()).collect();
     if !arms.is_empty() {
         let pixels: Vec<String> = arms.iter().map(|a| format!("{} {}", a.view.name(), a.ours.px.iter().flatten().count())).collect();
-        let total: f64 = arms.iter().flat_map(|a| &a.places).map(|p| p.size).sum();
+        let total: f64 = add(arms.iter().flat_map(|a| &a.places).map(|p| p.size));
         let n: usize = arms.iter().map(|a| a.places.len()).sum();
         s.push_str(&format!(
             "\nTHE ARMS AND HANDS, LEFT OUT OF ALL THE ABOVE AND MEASURED APART (--turn-arms takes them in; their pose, not only their form, differs from the references'): pixels of ours by view: {}; total {total:.2} deg cm2 in {n} places; the {ARM_LIST} largest:\n",
@@ -1600,6 +1656,26 @@ pub mod tests {
         let m = grid(&apart);
         let two = fold(places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0), Slack { h: 0.005, u: 0.1 });
         assert_eq!(two.iter().map(|p| p.side).collect::<Vec<_>>(), [Side::Right, Side::Left], "{two:?}");
+    }
+
+    #[test]
+    fn the_total_is_the_sum_of_the_places_and_the_floor_reads_each_reference_against_the_others() {
+        let notch = |deg: f64| mapped(&notched(deg, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
+        let refs = vec![notch(30.0), notch(15.0), notch(5.0)];
+        let views = vec![measure(notch(40.0), refs.clone(), Slack::DEFAULT, 3.0)];
+        let total = views[0].total();
+        assert!(total > 0.0 && (total - views[0].places.iter().map(|p| p.size).sum::<f64>()).abs() < 1e-9);
+        let labels = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let lines = total_lines(&views, &labels);
+        assert!(lines[0].starts_with(&format!("TURNING TOTAL, OURS: {total:.2} deg cm2 past")), "{lines:?}");
+        // The deepest reference is past the other two; the others are within the deepest.
+        let floors = floors(&views);
+        let alone = measure(notch(30.0), vec![notch(15.0), notch(5.0)], Slack::DEFAULT, 3.0).total();
+        assert!(alone > 0.0);
+        assert_eq!(floors, [alone, 0.0, 0.0]);
+        assert_eq!(lines[1], format!("FLOOR (each reference's total against the other 2, as ours is against all 3): a {alone:.2}; b 0.00; c 0.00"));
+        // One reference: no floor.
+        assert_eq!(total_lines(&[measure(notch(40.0), vec![notch(30.0)], Slack::DEFAULT, 3.0)], &labels[..1]).len(), 1);
     }
 
     #[test]
