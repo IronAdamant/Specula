@@ -740,16 +740,16 @@ pub fn miss_tsv(cs: &[Compared], head: &[String]) -> String {
 fn said(member: Member, k: usize, cosine: bool, more: bool) -> String {
     let _ = member;
     match (k, cosine, more) {
-        (1, true, true) => "the fullness sits further forward".to_owned(),
-        (1, true, false) => "the fullness sits further back".to_owned(),
+        (1, true, true) => "fuller toward the front (its fullness sits further forward)".to_owned(),
+        (1, true, false) => "fuller toward the back (its fullness sits further back)".to_owned(),
         (2, true, true) => "fuller front and back than at the sides".to_owned(),
         (2, true, false) => "fuller at the sides than front and back".to_owned(),
         (3, true, true) => "more a triangle pointing forward, broad behind".to_owned(),
         (3, true, false) => "more a triangle pointing back, broad in front".to_owned(),
         (4, true, true) => "rounder at the four corners (less boxy)".to_owned(),
         (4, true, false) => "boxier (fuller at the four corners)".to_owned(),
-        (1, false, true) => "the fullness sits further to the outer side".to_owned(),
-        (1, false, false) => "the fullness sits further to the inner side".to_owned(),
+        (1, false, true) => "fuller toward the outer side".to_owned(),
+        (1, false, false) => "fuller toward the inner side".to_owned(),
         (k, c, m) => format!("{} in the smaller forms of order {k} ({})", if m { "more" } else { "less" }, if c { "cosine" } else { "sine" }),
     }
 }
