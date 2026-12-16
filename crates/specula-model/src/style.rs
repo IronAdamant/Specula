@@ -195,6 +195,9 @@ pub struct Style {
     pub hair_styles: BTreeMap<String, HairStyleMeta>,
     /// Optional skin subsurface-scattering metadata keyed by material name (`"skin"` field).
     pub skin_styles: BTreeMap<String, SkinStyleMeta>,
+    /// Materials that explicitly opted out of skin SSS (`"skin": false` / `"skin_sss": false`),
+    /// preventing automatic atlas-tier SSS injection.
+    pub skin_opt_out: std::collections::BTreeSet<String>,
     /// The project's character surface tier (`"surface_tier"`: `auto | parts | atlas`; `None` = auto).
     pub surface_tier: Option<crate::atlas_bake::SurfaceTier>,
     /// The project's procedural atlas size (`"atlas_size"`: 256, 512 or 1024; `None` = by tier).
@@ -257,7 +260,7 @@ impl Style {
                 "materials" => {
                     for (name, m) in v.as_object().ok_or_else(|| style_err("materials", "must be an object"))? {
                         let path = format!("materials.{name}");
-                        let (preset, micro, hair, skin) = parse_material(&path, m)?;
+                        let (preset, micro, hair, skin, skin_off) = parse_material(&path, m)?;
                         style.materials.insert(name.clone(), preset);
                         if let Some(mc) = micro {
                             style.micro_details.insert(name.clone(), mc);
@@ -267,6 +270,8 @@ impl Style {
                         }
                         if let Some(sk) = skin {
                             style.skin_styles.insert(name.clone(), sk);
+                        } else if skin_off {
+                            style.skin_opt_out.insert(name.clone());
                         }
                     }
                 }
@@ -412,6 +417,11 @@ impl Style {
     /// Optional skin subsurface-scattering metadata attached to `material`.
     pub fn skin_meta(&self, material: &str) -> Option<&SkinStyleMeta> {
         self.skin_styles.get(material)
+    }
+
+    /// Whether `material` explicitly opted out of skin SSS (`"skin": false` / `"skin_sss": false`).
+    pub fn skin_opted_out(&self, material: &str) -> bool {
+        self.skin_opt_out.contains(material)
     }
 }
 
@@ -568,8 +578,8 @@ fn parse_hair_meta(path: &str, v: &Json) -> Result<HairStyleMeta, RecipeError> {
     Ok(h)
 }
 
-/// A material's preset and its optional micro-detail, hair and skin metadata.
-type ParsedMaterial = (MaterialPreset, Option<MicroDetailConfig>, Option<HairStyleMeta>, Option<SkinStyleMeta>);
+/// A material's preset and its optional micro-detail, hair, skin metadata, and explicit skin opt-out.
+type ParsedMaterial = (MaterialPreset, Option<MicroDetailConfig>, Option<HairStyleMeta>, Option<SkinStyleMeta>, bool);
 
 fn parse_material(path: &str, m: &Json) -> Result<ParsedMaterial, RecipeError> {
     let obj = m.as_object().ok_or_else(|| style_err(path, "material must be an object"))?;
@@ -585,6 +595,8 @@ fn parse_material(path: &str, m: &Json) -> Result<ParsedMaterial, RecipeError> {
     let mut micro: Option<MicroDetailConfig> = None;
     let mut hair: Option<HairStyleMeta> = None;
     let mut skin: Option<SkinStyleMeta> = None;
+    let mut skin_seen = false;
+    let mut skin_off = false;
     for (k, v) in obj {
         let fpath = format!("{path}.{k}");
         let num = |lo: f32, hi: f32| {
@@ -610,16 +622,20 @@ fn parse_material(path: &str, m: &Json) -> Result<ParsedMaterial, RecipeError> {
             "micro_detail" => micro = Some(parse_micro_detail(&fpath, v)?),
             "hair" => hair = Some(parse_hair_meta(&fpath, v)?),
             "skin" | "skin_sss" => {
-                if skin.is_some() {
+                if skin_seen {
                     return Err(style_err(&fpath, "material already specifies skin / skin_sss"));
                 }
+                skin_seen = true;
                 skin = parse_skin_meta(&fpath, v)?;
+                if skin.is_none() {
+                    skin_off = true;
+                }
             }
             "notes" => {}
             _ => return Err(RecipeError::new(fpath, ErrorCode::UnknownField, "material fields: kind, color, roughness, metallic, emissive, specular, opacity, micro_detail, hair, skin, skin_sss, notes")),
         }
     }
-    Ok((p, micro, hair, skin))
+    Ok((p, micro, hair, skin, skin_off))
 }
 
 #[cfg(test)]

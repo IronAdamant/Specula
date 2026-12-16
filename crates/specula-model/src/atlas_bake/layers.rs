@@ -92,7 +92,13 @@ pub(super) struct Skin {
 impl Skin {
     pub(super) fn new(look: &SkinLook, cfg: &AtlasConfig) -> Skin {
         let find = |name: &str| -> Option<(V3, f32)> {
-            let alt = name.replace("_l.", "_r.");
+            let alt = if name.contains("_l.") {
+                name.replace("_l.", "_r.")
+            } else if let Some(stem) = name.strip_suffix("_l") {
+                format!("{stem}_r")
+            } else {
+                name.to_owned()
+            };
             let hit = look.landmarks.iter().find(|m| m.name == name).or_else(|| look.landmarks.iter().find(|m| m.name == alt));
             hit.map(|m| (ab(m.pos), m.radius_m))
         };
@@ -111,20 +117,29 @@ impl Skin {
             flush.extend(at(name, frac).map(|(p, r)| (p, r, k)));
         }
         flush.extend(ear.map(|p| (p, 1.2 * ear_half, 0.7)));
-        for m in look.landmarks.iter().filter(|m| ["knuckle", "elbow", "knee", "_1_l", "_1_r"].iter().any(|k| m.name.contains(k))) {
+        // Mirror-folded landmarks: keep only one side (`_l` or non-`_r`) so bilateral `_l` + `_r`
+        // joints never double-stack after `ab(m.pos)` mirroring.
+        let is_primary_side = |name: &str| !name.ends_with("_r") && !name.contains("_r.");
+        for m in look.landmarks.iter().filter(|m| {
+            is_primary_side(&m.name)
+                && ["knuckle", "elbow", "knee", "_1_l"].iter().any(|k| m.name.contains(k))
+        }) {
             flush.push((ab(m.pos), if m.radius_m > 0.0 { m.radius_m } else { 0.025 }, 0.5));
         }
         let mut cavity: Vec<(V3, f32, f32, bool)> = Vec::new();
         let mut cav = |c: Option<(V3, f32)>, depth: f32, under: bool| cavity.extend(c.map(|(p, r)| (p, r, depth, under)));
-        cav(at("head.eye_l.upper", 0.06), 0.35, false);
-        cav(at("head.eye_l.lower", 0.05), 0.25, false);
-        cav(off("head.eye_l.upper", [0.0, 0.05, -0.02], 0.07), 0.2, false);
-        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.12, true);
+        cav(at("head.eye_l.upper", 0.065), 0.42, false);
+        cav(at("head.eye_l.lower", 0.052), 0.28, false);
+        cav(off("head.eye_l.upper", [0.0, 0.055, -0.02], 0.075), 0.28, false);
+        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.16, true);
         let nostril = pt("head.nose.ala_l").zip(pt("head.face.subnasale")).map(|(a, s)| ([a[0] * 0.55, 0.5 * (a[1] + s[1]), 0.5 * (a[2] + s[2])], 0.05 * h));
         cav(nostril, 0.55, true);
         cav(ear.map(|p| (p, 0.35 * ear_half)), 0.45, false);
-        cav(off("head.face.menton", [0.0, -0.06, -0.15], 0.25), 0.3, true);
-        for m in look.landmarks.iter().filter(|m| ["index_1_", "middle_1_", "ring_1_", "pinky_1_"].iter().any(|k| m.name.contains(k))) {
+        cav(off("head.face.menton", [0.0, -0.06, -0.15], 0.25), 0.32, true);
+        for m in look.landmarks.iter().filter(|m| {
+            is_primary_side(&m.name)
+                && ["index_1_", "middle_1_", "ring_1_", "pinky_1_"].iter().any(|k| m.name.contains(k))
+        }) {
             cav(Some((ab(m.pos), if m.radius_m > 0.0 { m.radius_m } else { 0.014 })), 0.22, false);
         }
         let tzone = [("head.face.glabella", 0.3), ("head.face.sellion", 0.15), ("head.nose.tip", 0.18)].iter().filter_map(|&(n, f)| at(n, f)).chain(off("head.face.glabella", [0.0, 0.35, -0.05], 0.4)).collect();
@@ -208,17 +223,19 @@ impl Skin {
         }
         ao -= (t.cav * 1.5).clamp(0.0, 0.45);
         let (lip, crease, roll) = self.lips(q);
-        a = mix(a, self.lip, 0.85 * lip);
-        a = mix(a, [a[0] * 0.55, a[1] * 0.5, a[2] * 0.52, 1.0], 0.45 * crease * lip.max(0.5));
-        a = mix(a, [a[0] * 1.05, a[1] * 1.05, a[2] * 1.04, 1.0], roll);
-        ao = (ao - 0.3 * crease * lip).clamp(0.15, 1.0);
+        a = mix(a, self.lip, 0.90 * lip);
+        a = mix(a, [a[0] * 0.50, a[1] * 0.44, a[2] * 0.46, 1.0], 0.52 * crease * lip.max(0.5));
+        a = mix(a, [a[0] * 1.04, a[1] * 1.04, a[2] * 1.03, 1.0], roll);
+        ao = (ao - 0.34 * crease * lip).clamp(0.15, 1.0);
         let dark = 0.65 + 0.35 * ao;
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
         let tz = Self::zone(&self.tzone, q);
-        let mut rough = 0.53 + 0.045 * nlo;
-        rough += (0.38 + 0.035 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.31 + 0.02 * nlo - rough) * lip;
+        // Melanin-rich skin keeps slightly higher diffuse roughness so dielectric Fresnel highlights
+        // look softly satin rather than oily/plastic on dark complexions.
+        let mut rough = 0.55 + 0.14 * self.melanin + 0.045 * nlo;
+        rough += (0.45 + 0.12 * self.melanin + 0.035 * nlo - rough) * tz * (1.0 - lip);
+        rough += (0.28 + 0.02 * nlo - rough) * lip;
         let mut height = 0.0;
         if !self.anime {
             let face = Self::zone(&self.face, q);
@@ -227,15 +244,15 @@ impl Skin {
             let aa_fine = ss(0.45, 1.8, fine / fp);
             if aa_fine > 0.0 {
                 let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(t.p, 1.0 / fine));
-                height -= 0.00012 * (1.0 - ss(0.0, 0.42, f1)) * (0.45 + 0.55 * face) * aa_fine * (1.0 - lip);
+                height -= 0.000064 * (1.0 - ss(0.0, 0.42, f1)) * (0.45 + 0.55 * face) * aa_fine * (1.0 - lip);
             }
-            let grain = (0.0032 * self.pore_scale).max(1.8 * fp);
+            let grain = (0.0030 * self.pore_scale).max(1.8 * fp);
             let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(t.p, 1.0 / grain));
-            height -= 0.00009 * (1.0 - ss(0.0, 0.45, g1)) * (0.35 + 0.45 * face) * (1.0 - lip);
+            height -= 0.000046 * (1.0 - ss(0.0, 0.45, g1)) * (0.35 + 0.45 * face) * (1.0 - lip);
             let line_scale = (0.0045 * self.pore_scale).max(2.0 * fp);
-            height += 0.00008 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
+            height += 0.000032 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
             let lip_wave = 0.0022f32.max(2.2 * fp);
-            height += 0.00012 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
+            height += 0.000045 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
         }
         if !self.anime && self.freckles > 0.0 {
             let zone = 0.25 + 0.75 * Self::zone(&self.freckle_zone, q);
@@ -257,14 +274,14 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
     let (u, v) = (t.uv[0] * 256.0, t.uv[1] * 256.0);
     let nlo = value3(seed ^ 0x77, [u * 0.05, v * 0.05, 0.0]) * 2.0 - 1.0;
     let (h, rough) = match coat {
-        CoatKind::Fur => (0.7 * value3(seed, [u * 0.9, v * 0.12, 0.0]) + 0.3 * value3(seed ^ 7, [u * 1.9, v * 0.25, 3.0]), 0.76 + 0.075 * nlo),
-        CoatKind::Feathers => (0.7 * dmath::fract(v / 6.0 + 0.15 * dmath::sin(u * 0.5)) + 0.15 * (1.0 + dmath::sin(u * 2.2 + v * 0.9)), 0.62 + 0.06 * nlo),
+        CoatKind::Fur => (0.65 * value3(seed, [u * 1.4, v * 0.22, 0.0]) + 0.35 * value3(seed ^ 7, [u * 2.8, v * 0.45, 3.0]), 0.80 + 0.06 * nlo),
+        CoatKind::Feathers => (0.60 * dmath::fract(v / 5.5 + 0.14 * dmath::sin(u * 0.6)) + 0.20 * (1.0 + dmath::sin(u * 2.4 + v * 1.1)), 0.64 + 0.06 * nlo),
         CoatKind::Scales => {
-            let (f1, f2, _) = worley3(seed, [u / 5.0, v / 7.0, 0.5]);
-            (ss(0.0, 0.3, f2 - f1), 0.38 + 0.075 * nlo)
+            let (f1, f2, _) = worley3(seed, [u / 4.2, v / 5.8, 0.5]);
+            (ss(0.0, 0.32, f2 - f1), 0.36 + 0.075 * nlo)
         }
-        CoatKind::Chitin => (0.8 * ss(0.0, 0.15, dmath::fract(v / 24.0)) + 0.2 * value3(seed, [u * 0.2, v * 0.2, 1.0]), 0.28 + 0.06 * nlo),
-        CoatKind::Hide => (0.6 * value3(seed, [u / 3.0, v / 3.0, 2.0]) + 0.4 * value3(seed ^ 3, [u / 1.5, v / 1.5, 4.0]), 0.62 + 0.06 * nlo),
+        CoatKind::Chitin => (0.75 * ss(0.0, 0.16, dmath::fract(v / 22.0)) + 0.25 * value3(seed, [u * 0.25, v * 0.25, 1.0]), 0.28 + 0.06 * nlo),
+        CoatKind::Hide => (0.6 * value3(seed, [u / 3.0, v / 3.0, 2.0]) + 0.4 * value3(seed ^ 3, [u / 1.5, v / 1.5, 4.0]), 0.64 + 0.06 * nlo),
     };
     let lum = 0.2126 * t.c[0] + 0.7152 * t.c[1] + 0.0722 * t.c[2];
     let (h, rough) = if lum < 0.09 { (h * 0.2, 0.26 + 0.05 * nlo) } else { (h, rough) };

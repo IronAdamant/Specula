@@ -1673,10 +1673,11 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         .count() as u32;
     tally.people_auto.set(auto_people);
     tally.people_auto_done.set(0);
-    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, prebaked) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
+    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, mut prebaked) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
+    bake_pending_atlases(&mut built, &mut prebaked, tally)?;
     let mut notes = Vec::new();
     let mut rig = match &recipe.rig {
         Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?),
@@ -1874,7 +1875,9 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         if let Some(meta) = params.style.hair_meta(base) {
             hair_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
         }
-        if let Some(meta) = params.style.skin_meta(base).or_else(|| prebaked.auto_skin_styles.get(base)) {
+        if let Some(meta) = params.style.skin_meta(base).or_else(|| {
+            (!params.style.skin_opted_out(base)).then(|| prebaked.auto_skin_styles.get(base)).flatten()
+        }) {
             skin_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
         }
     }
@@ -2748,6 +2751,50 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
     Ok(Some(mesh))
 }
 
+/// Deferred procedural UV-atlas or `pilus` strand-card bake attached to a [`BuiltPart`].
+///
+/// Executed once in [`bake_pending_atlases`] AFTER all `part.ops`, `recipe.finish`, and
+/// `apply_paint` edits have finished — so paint edits and tints are baked cleanly into the atlas,
+/// topology-changing ops automatically invalidate stale `tri_uvs`, and `MAX_BUILD_WORK` /
+/// `MAX_MODEL_GPU_BYTES` are enforced BEFORE any texel work runs.
+#[derive(Clone, Debug)]
+enum PendingAtlas {
+    HumanSkin {
+        path: String,
+        part_name: String,
+        base_material: String,
+        skin_base: Rgba,
+        lip_color: Rgba,
+        style_anime: bool,
+        landmarks: Vec<crate::atlas_bake::AtlasLandmark>,
+        size: u32,
+        seed: u64,
+    },
+    HumanEyes {
+        path: String,
+        part_name: String,
+        iris_color: Rgba,
+        sclera_color: Rgba,
+        iris_ratio: f32,
+        size: u32,
+        seed: u64,
+    },
+    CreatureCoat {
+        path: String,
+        part_name: String,
+        base_material: String,
+        coat_kind: crate::atlas_bake::CoatKind,
+        size: u32,
+        seed: u64,
+    },
+    PilusCards {
+        path: String,
+        part_name: String,
+        base_material: String,
+        spec: crate::pilus::CardTextureSpec,
+    },
+}
+
 /// One built part, before meshing.
 #[derive(Clone, Debug)]
 struct BuiltPart {
@@ -2762,6 +2809,8 @@ struct BuiltPart {
     uv_scale: Option<f32>,
     /// Face-varying seam-clean corner UVs aligned 1:1 with `shape.tris` (anatomical UV atlases).
     tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>>,
+    /// Optional deferred atlas / strand-card bake resolved after `part.ops`, `finish`, and `apply_paint`.
+    pending_atlas: Option<PendingAtlas>,
     /// How its points are joined when it is meshed (a tree's wood asks for the exact weld only).
     weld: crate::shape::Weld,
     /// A body's field, where this part is one: its mesh's vertex normals are the field's.
@@ -3214,16 +3263,19 @@ fn fill_uv_tangents(m: &mut MeshData) {
             if det.abs() <= 1e-10 {
                 continue;
             }
-            let inv = 1.0 / det;
+            // Match `specula-gpu/src/material.rs::generate_tangents`: sign-only area weighting so
+            // tiny triangles (nostrils, eyelid rims) never dominate neighbouring vertices, and
+            // `+1` / `-1` bitangent handedness matching `b_neg_v = cross(n, t) * sign` in `mesh_frag.spesh`.
+            let s = det.signum();
             let t = [
-                (e1[0] * dv2 - e2[0] * dv1) * inv,
-                (e1[1] * dv2 - e2[1] * dv1) * inv,
-                (e1[2] * dv2 - e2[2] * dv1) * inv,
+                (e1[0] * dv2 - e2[0] * dv1) * s,
+                (e1[1] * dv2 - e2[1] * dv1) * s,
+                (e1[2] * dv2 - e2[2] * dv1) * s,
             ];
             let b = [
-                (e2[0] * du1 - e1[0] * du2) * inv,
-                (e2[1] * du1 - e1[1] * du2) * inv,
-                (e2[2] * du1 - e1[2] * du2) * inv,
+                (e2[0] * du1 - e1[0] * du2) * s,
+                (e2[1] * du1 - e1[1] * du2) * s,
+                (e2[2] * du1 - e1[2] * du2) * s,
             ];
             for idx in [i0, i1, i2] {
                 for k in 0..3 {
@@ -3244,7 +3296,7 @@ fn fill_uv_tangents(m: &mut MeshData) {
             let ref_axis = if nrm[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
             math3::normalize(math3::cross(ref_axis, nrm))
         };
-        let handed = if math3::dot(math3::cross(nrm, dir), acc_b[i]) < 0.0 { -1.0 } else { 1.0 };
+        let handed = if math3::dot(math3::cross(nrm, dir), acc_b[i]) > 0.0 { -1.0 } else { 1.0 };
         m.tangents.push([dir[0], dir[1], dir[2], handed]);
     }
 }
@@ -3583,6 +3635,151 @@ fn card_spec_cache_key(spec: &crate::pilus::CardTextureSpec) -> u64 {
     h.finish()
 }
 
+/// Estimates mipmapped GPU bytes for a 3-map (base + normal + ORM) RGBA8 texture set of edge `size`.
+fn est_prebaked_gpu_bytes(size: u32) -> u64 {
+    let base = u64::from(size).saturating_mul(u64::from(size)).saturating_mul(12);
+    base.saturating_add(base / 3)
+}
+
+/// Executes every deferred [`PendingAtlas`] bake AFTER `part.ops`, `recipe.finish`, and
+/// `apply_paint`, charging work against `tally` and enforcing `MAX_MODEL_GPU_BYTES` BEFORE baking,
+/// and stamping unique content-hashed material keys so included recipes never collide.
+fn bake_pending_atlases(
+    built: &mut [BuiltPart],
+    prebaked: &mut PrebakedExtras,
+    tally: &Tally,
+) -> Result<(), RecipeError> {
+    let bake_threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
+    let mut seen_keys: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    let mut gpu_est = 0u64;
+    let check_budget = |path: &str, cache_key: u64, size: u32, raw_work: u64, seen: &mut std::collections::BTreeSet<u64>, gpu: &mut u64| -> Result<(), RecipeError> {
+        if seen.insert(cache_key) {
+            *gpu = gpu.saturating_add(est_prebaked_gpu_bytes(size));
+            if *gpu > crate::texgraph::MAX_MODEL_GPU_BYTES {
+                return Err(e(
+                    path,
+                    ErrorCode::Limit,
+                    format!(
+                        "the model's texture sets would take {} GPU bytes; at most {} per model (fewer or smaller atlases)",
+                        *gpu,
+                        crate::texgraph::MAX_MODEL_GPU_BYTES
+                    ),
+                )
+                .with_numbers(*gpu as f64, crate::texgraph::MAX_MODEL_GPU_BYTES as f64));
+            }
+            charge(tally, path, raw_work.saturating_mul(5))?;
+        }
+        Ok(())
+    };
+
+    for piece in built.iter_mut() {
+        let Some(pending) = piece.pending_atlas.take() else {
+            continue;
+        };
+        match pending {
+            PendingAtlas::HumanSkin {
+                path,
+                part_name,
+                base_material,
+                skin_base,
+                lip_color,
+                style_anime,
+                landmarks,
+                size,
+                seed,
+            } => {
+                let Some(uvs) = piece.tri_uvs.as_ref().filter(|u| u.len() == piece.shape.tris.len()) else {
+                    continue;
+                };
+                let look = crate::atlas_bake::SkinLook { landmarks: &landmarks, skin_base, lip_color, style_anime };
+                let cfg = crate::atlas_bake::AtlasConfig {
+                    tier: crate::knobs::SurfaceTier::Atlas,
+                    size,
+                    seed,
+                    freckles: if style_anime { 0.0 } else { 0.14 },
+                    blush: if style_anime { 0.35 } else { 0.50 },
+                    pore_scale: 1.0,
+                    coat_kind: crate::atlas_bake::CoatKind::Fur,
+                    threads: bake_threads,
+                };
+                let am = crate::atlas_bake::AtlasMesh::of_shape(&piece.shape, uvs);
+                let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
+                let raw_work = u64::from(size) * u64::from(size) * 60 + piece.shape.tris.len() as u64 * 8;
+                check_budget(&path, key, size, raw_work, &mut seen_keys, &mut gpu_est)?;
+                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                    crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
+                })
+                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let mat_key = format!("{base_material}+__atlas_skin_{part_name}_{:016x}", tex.hash);
+                prebaked.textures.insert(mat_key.clone(), tex);
+                prebaked
+                    .auto_skin_styles
+                    .entry(base_material)
+                    .or_insert_with(|| infer_skin_style_meta(skin_base, style_anime));
+                piece.material = mat_key;
+            }
+            PendingAtlas::HumanEyes { path, part_name, iris_color, sclera_color, iris_ratio, size, seed } => {
+                let Some(_) = piece.tri_uvs.as_ref().filter(|u| u.len() == piece.shape.tris.len()) else {
+                    continue;
+                };
+                let eye_sz = size.min(512);
+                let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, seed);
+                let raw_work = u64::from(eye_sz) * u64::from(eye_sz) * 30;
+                check_budget(&path, key, eye_sz, raw_work, &mut seen_keys, &mut gpu_est)?;
+                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                    crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, seed)
+                })
+                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let mat_key = format!("__specula_eyes+__atlas_eyes_{part_name}_{:016x}", tex.hash);
+                prebaked.textures.insert(mat_key.clone(), tex);
+                piece.material = mat_key;
+            }
+            PendingAtlas::CreatureCoat { path, part_name, base_material, coat_kind, size, seed } => {
+                let Some(uvs) = piece.tri_uvs.as_ref().filter(|u| u.len() == piece.shape.tris.len()) else {
+                    continue;
+                };
+                let cfg = crate::atlas_bake::AtlasConfig {
+                    tier: crate::knobs::SurfaceTier::Atlas,
+                    size,
+                    seed,
+                    freckles: 0.0,
+                    blush: 0.0,
+                    pore_scale: 1.0,
+                    coat_kind,
+                    threads: bake_threads,
+                };
+                let am = crate::atlas_bake::AtlasMesh::of_shape(&piece.shape, uvs);
+                let key = crate::atlas_bake::atlas_key("creature", &am, None, &cfg);
+                let raw_work = u64::from(size) * u64::from(size) * 60 + piece.shape.tris.len() as u64 * 8;
+                check_budget(&path, key, size, raw_work, &mut seen_keys, &mut gpu_est)?;
+                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                    crate::atlas_bake::bake_creature_atlas(&am, &cfg)
+                })
+                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let mat_key = format!("{base_material}+__atlas_coat_{part_name}_{:016x}", tex.hash);
+                prebaked.textures.insert(mat_key.clone(), tex);
+                piece.material = mat_key;
+            }
+            PendingAtlas::PilusCards { path, part_name, base_material, spec } => {
+                let key = card_spec_cache_key(&spec);
+                let sz = spec
+                    .size
+                    .clamp(crate::texgraph::CARD_MIN_SIZE, crate::texgraph::CARD_MAX_SIZE)
+                    .next_power_of_two()
+                    .min(crate::texgraph::CARD_MAX_SIZE);
+                let raw_work = u64::from(sz) * u64::from(sz) * 32;
+                check_budget(&path, key, sz, raw_work, &mut seen_keys, &mut gpu_est)?;
+                let card_tex = crate::atlas_bake::get_or_bake_shared(key, || Ok::<_, ()>(spec.bake()))
+                    .expect("pilus card bake is infallible");
+                let mat_key = format!("{base_material}+__pilus_cards_{part_name}_{:016x}", card_tex.hash);
+                prebaked.textures.insert(mat_key.clone(), card_tex);
+                piece.material = mat_key;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
 fn build_parts(
@@ -3628,6 +3825,7 @@ fn resolve_pilus_host(
     if !ctx.part_on(target)? {
         return Err(e(&at, ErrorCode::UnknownName, format!("pilus host part '{host_name}' is switched off by \"when\"")));
     }
+    let host_xf = landmarks::rigid_ops_affine(ctx, &target.ops)?;
     match &target.source {
         Source::Shape(hn) if hn.op == "homo_head" => {
             let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
@@ -3636,8 +3834,10 @@ fn resolve_pilus_host(
             let head_style = ctx.homo_head_style(hn, &man)?;
             let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
                 .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&lm);
+            anchors.transform(&host_xf);
             Ok(Some(landmarks::PilusHost {
-                anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm),
+                anchors,
                 is_creature: false,
                 is_anime: style_name == "anime",
             }))
@@ -3649,8 +3849,10 @@ fn resolve_pilus_host(
             let style = ctx.homo_body_style(hn, &man)?;
             let built = crate::homo::forma::build_styled(&man, 0, &style)
                 .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&built.head_landmarks);
+            anchors.transform(&host_xf);
             Ok(Some(landmarks::PilusHost {
-                anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&built.head_landmarks),
+                anchors,
                 is_creature: false,
                 is_anime: style_name == "anime",
             }))
@@ -3659,8 +3861,10 @@ fn resolve_pilus_host(
             let plan_data = ctx.body_plan_data_resolved(hn)?;
             let built = crate::nervus::planum_data::build_body(&plan_data, Some(0))
                 .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            let mut anchors = crate::pilus::HairAnchorSet::from_body_plan(&plan_data, &built);
+            anchors.transform(&host_xf);
             Ok(Some(landmarks::PilusHost {
-                anchors: crate::pilus::HairAnchorSet::from_body_plan(&plan_data, &built),
+                anchors,
                 is_creature: true,
                 is_anime: false,
             }))
@@ -3716,7 +3920,6 @@ fn build_parts_full(
     let mut anatomy: Option<AnatomyFacts> = None;
     let mut pilus_chains: Vec<landmarks::PilusChains> = Vec::new();
     let mut prebaked = PrebakedExtras::default();
-    let bake_threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
     // The model's terrain is the first one made, here or in an include; its transform gathers
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
@@ -3743,6 +3946,7 @@ fn build_parts_full(
                 let mut extra_sub_part: Option<BuiltPart> = None;
                 let mut default_uv_scale: Option<f32> = None;
                 let mut part_tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>> = None;
+                let mut part_pending_atlas: Option<PendingAtlas> = None;
                 let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
                 let smooth = match &part.smooth_angle {
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
@@ -3790,57 +3994,42 @@ fn build_parts_full(
                         crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
                     }) as f32;
                     let (s, joints, weights) = if use_atlas {
-                        let bake_skin = |head_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
-                            let atlas_lms: Vec<crate::atlas_bake::AtlasLandmark> = part_landmarks
+                        let make_skin_pending = || PendingAtlas::HumanSkin {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            base_material: material.clone(),
+                            skin_base,
+                            lip_color,
+                            style_anime,
+                            landmarks: part_landmarks
                                 .iter()
                                 .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
-                                .collect();
-                            let look = crate::atlas_bake::SkinLook { landmarks: &atlas_lms, skin_base, lip_color, style_anime };
-                            let cfg = crate::atlas_bake::AtlasConfig {
-                                tier: crate::knobs::SurfaceTier::Atlas,
-                                size: atlas_size,
-                                seed: pseed,
-                                freckles: if style_anime { 0.0 } else { 0.14 },
-                                blush: if style_anime { 0.35 } else { 0.50 },
-                                pore_scale: 1.0,
-                                coat_kind: crate::atlas_bake::CoatKind::Fur,
-                                threads: bake_threads,
-                            };
-                            let am = crate::atlas_bake::AtlasMesh::of_shape(head_s, uvs);
-                            let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
-                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                                crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
-                            })
-                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
-                            let mat_key = format!("{material}+__atlas_skin_{}", part.name);
-                            pre.textures.insert(mat_key.clone(), tex);
-                            pre.auto_skin_styles.entry(material.clone()).or_insert_with(|| infer_skin_style_meta(skin_base, style_anime));
-                            Ok(mat_key)
+                                .collect(),
+                            size: atlas_size,
+                            seed: pseed,
                         };
-                        let bake_eyes = |pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
-                            let eye_sz = atlas_size.min(512);
-                            let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, pseed);
-                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                                crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, pseed)
-                            })
-                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
-                            let mat_key = format!("__specula_eyes+__atlas_eyes_{}", part.name);
-                            pre.textures.insert(mat_key.clone(), tex);
-                            Ok(mat_key)
+                        let make_eye_pending = || PendingAtlas::HumanEyes {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            iris_color,
+                            sclera_color,
+                            iris_ratio,
+                            size: atlas_size.min(512),
+                            seed: pseed,
                         };
                         match piece {
                             "head" => {
-                                material = bake_skin(&built_head.head, &built_head.head_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
                             "eyes" => {
-                                material = bake_eyes(&mut prebaked)?;
+                                material = "__specula_eyes".into();
+                                part_pending_atlas = Some(make_eye_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.eye_tri_uvs));
                                 (built_head.eyes, built_head.eye_joints, built_head.eye_weights)
                             }
                             _ => {
-                                let eye_mat = bake_eyes(&mut prebaked)?;
                                 let eye_shape = built_head.eyes;
                                 tally.grow(&node.path, 0, eye_shape.triangle_count())?;
                                 let eye_skin = if recipe.rig.is_some() {
@@ -3858,20 +4047,21 @@ fn build_parts_full(
                                 };
                                 extra_sub_part = Some(BuiltPart {
                                     shape: eye_shape,
-                                    material: eye_mat,
+                                    material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
                                     lod_detail: 1.0,
                                     bones: Vec::new(),
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: Some(std::sync::Arc::new(built_head.eye_tri_uvs)),
+                                    pending_atlas: Some(make_eye_pending()),
                                     weld: Default::default(),
                                     field: None,
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
                                 });
-                                material = bake_skin(&built_head.head, &built_head.head_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
@@ -3910,6 +4100,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: None,
+                                    pending_atlas: None,
                                     weld: Default::default(),
                                     field: None,
                                     homo_skin: None,
@@ -3987,57 +4178,42 @@ fn build_parts_full(
                         } else {
                             crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
                         }) as f32;
-                        let bake_skin = |body_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
-                            let atlas_lms: Vec<crate::atlas_bake::AtlasLandmark> = part_landmarks
+                        let make_skin_pending = || PendingAtlas::HumanSkin {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            base_material: material.clone(),
+                            skin_base,
+                            lip_color,
+                            style_anime,
+                            landmarks: part_landmarks
                                 .iter()
                                 .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
-                                .collect();
-                            let look = crate::atlas_bake::SkinLook { landmarks: &atlas_lms, skin_base, lip_color, style_anime };
-                            let cfg = crate::atlas_bake::AtlasConfig {
-                                tier: crate::knobs::SurfaceTier::Atlas,
-                                size: atlas_size,
-                                seed: pseed,
-                                freckles: if style_anime { 0.0 } else { 0.14 },
-                                blush: if style_anime { 0.35 } else { 0.50 },
-                                pore_scale: 1.0,
-                                coat_kind: crate::atlas_bake::CoatKind::Fur,
-                                threads: bake_threads,
-                            };
-                            let am = crate::atlas_bake::AtlasMesh::of_shape(body_s, uvs);
-                            let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
-                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                                crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
-                            })
-                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
-                            let mat_key = format!("{material}+__atlas_skin_{}", part.name);
-                            pre.textures.insert(mat_key.clone(), tex);
-                            pre.auto_skin_styles.entry(material.clone()).or_insert_with(|| infer_skin_style_meta(skin_base, style_anime));
-                            Ok(mat_key)
+                                .collect(),
+                            size: atlas_size,
+                            seed: pseed,
                         };
-                        let bake_eyes = |pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
-                            let eye_sz = atlas_size.min(512);
-                            let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, pseed);
-                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                                crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, pseed)
-                            })
-                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
-                            let mat_key = format!("__specula_eyes+__atlas_eyes_{}", part.name);
-                            pre.textures.insert(mat_key.clone(), tex);
-                            Ok(mat_key)
+                        let make_eye_pending = || PendingAtlas::HumanEyes {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            iris_color,
+                            sclera_color,
+                            iris_ratio,
+                            size: atlas_size.min(512),
+                            seed: pseed,
                         };
                         match piece {
                             "body" => {
-                                material = bake_skin(&built_body.body, &built_body.body_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
                             "eyes" => {
-                                material = bake_eyes(&mut prebaked)?;
+                                material = "__specula_eyes".into();
+                                part_pending_atlas = Some(make_eye_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.eye_tri_uvs));
                                 (built_body.eyes, built_body.eye_joints, built_body.eye_weights)
                             }
                             _ => {
-                                let eye_mat = bake_eyes(&mut prebaked)?;
                                 let eye_shape = built_body.eyes;
                                 tally.grow(&node.path, 0, eye_shape.triangle_count())?;
                                 let eye_skin = if recipe.rig.is_some() {
@@ -4055,20 +4231,21 @@ fn build_parts_full(
                                 };
                                 extra_sub_part = Some(BuiltPart {
                                     shape: eye_shape,
-                                    material: eye_mat,
+                                    material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
                                     lod_detail: 1.0,
                                     bones: Vec::new(),
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: Some(std::sync::Arc::new(built_body.eye_tri_uvs)),
+                                    pending_atlas: Some(make_eye_pending()),
                                     weld: Default::default(),
                                     field: None,
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
                                 });
-                                material = bake_skin(&built_body.body, &built_body.body_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
@@ -4111,6 +4288,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: None,
+                                    pending_atlas: None,
                                     weld: Default::default(),
                                     field: None,
                                     homo_skin: None,
@@ -4169,30 +4347,17 @@ fn build_parts_full(
                     let bone_names = std::sync::Arc::new(built_plan.rig.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
                     let bone_parents = std::sync::Arc::new(built_plan.rig.bones.iter().map(|b| b.parent).collect::<Vec<_>>());
                     let (s, joints, weights) = if use_atlas {
-                        let bake_coat = |body_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
-                            let cfg = crate::atlas_bake::AtlasConfig {
-                                tier: crate::knobs::SurfaceTier::Atlas,
-                                size: atlas_size,
-                                seed: pseed,
-                                freckles: 0.0,
-                                blush: 0.0,
-                                pore_scale: 1.0,
-                                coat_kind: infer_coat_kind(&plan_data.name),
-                                threads: bake_threads,
-                            };
-                            let am = crate::atlas_bake::AtlasMesh::of_shape(body_s, uvs);
-                            let key = crate::atlas_bake::atlas_key("creature", &am, None, &cfg);
-                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                                crate::atlas_bake::bake_creature_atlas(&am, &cfg)
-                            })
-                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
-                            let mat_key = format!("{material}+__atlas_coat_{}", part.name);
-                            pre.textures.insert(mat_key.clone(), tex);
-                            Ok(mat_key)
+                        let make_coat_pending = || PendingAtlas::CreatureCoat {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            base_material: material.clone(),
+                            coat_kind: infer_coat_kind(&plan_data.name),
+                            size: atlas_size,
+                            seed: pseed,
                         };
                         match piece {
                             "body" => {
-                                material = bake_coat(&built_plan.body, &built_plan.body_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_coat_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_plan.body_tri_uvs));
                                 (built_plan.body, built_plan.body_joints, built_plan.body_weights)
                             }
@@ -4223,6 +4388,7 @@ fn build_parts_full(
                                         blend: None,
                                         uv_scale: None,
                                         tri_uvs: None,
+                                        pending_atlas: None,
                                         weld: Default::default(),
                                         field: None,
                                         homo_skin: None,
@@ -4230,7 +4396,7 @@ fn build_parts_full(
                                         analytic_attrs: None,
                                     });
                                 }
-                                material = bake_coat(&built_plan.body, &built_plan.body_tri_uvs, &mut prebaked)?;
+                                part_pending_atlas = Some(make_coat_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_plan.body_tri_uvs));
                                 (built_plan.body, built_plan.body_joints, built_plan.body_weights)
                             }
@@ -4280,14 +4446,12 @@ fn build_parts_full(
 
                     let mut chain_piece_indices = vec![out.len()];
                     let (s, uvs, tangents, joints, weights) = if let (true, Some(card_spec), Some(cp)) = (use_cards, built_hair.card_texture, cards_part) {
-                        let card_tex = crate::atlas_bake::get_or_bake_shared(
-                            card_spec_cache_key(&card_spec),
-                            || Ok::<_, ()>(card_spec.bake()),
-                        )
-                        .expect("pilus card bake is infallible");
-                        let card_mat_key = format!("{material}+__pilus_cards_{}", part.name);
-                        prebaked.textures.insert(card_mat_key.clone(), card_tex);
-
+                        let card_pending = PendingAtlas::PilusCards {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            base_material: material.clone(),
+                            spec: card_spec,
+                        };
                         let (cards_s, cards_uvs, cards_tans, cards_j, cards_w) = procgen::extract_mesh_part_as_shape(m_lod, cp);
                         if let Some(cap_p) = cap_part {
                             let (cap_s, cap_uvs, cap_tans, cap_j, cap_w) = procgen::extract_mesh_part_as_shape(m_lod, cap_p);
@@ -4315,13 +4479,14 @@ fn build_parts_full(
                             };
                             extra_sub_part = Some(BuiltPart {
                                 shape: cards_s,
-                                material: card_mat_key,
+                                material: material.clone(),
                                 smooth_angle: smooth,
                                 lod_detail: 1.0,
                                 bones: Vec::new(),
                                 blend: None,
                                 uv_scale: None,
                                 tri_uvs: None,
+                                pending_atlas: Some(card_pending),
                                 weld: Default::default(),
                                 field: None,
                                 homo_skin: None,
@@ -4331,7 +4496,7 @@ fn build_parts_full(
                             chain_piece_indices.push(out.len() + 1);
                             (cap_s, cap_uvs, cap_tans, cap_j, cap_w)
                         } else {
-                            material = card_mat_key;
+                            part_pending_atlas = Some(card_pending);
                             (cards_s, cards_uvs, cards_tans, cards_j, cards_w)
                         }
                     } else if lod == 0 {
@@ -4403,7 +4568,7 @@ fn build_parts_full(
                 } else {
                     (None, None)
                 };
-                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
+                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
                 if let Some(sub_part) = extra_sub_part {
                     out.push(sub_part);
                 }
@@ -4431,8 +4596,15 @@ fn build_parts_full(
                 stack.push(asset.clone());
                 let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse);
                 stack.pop();
-                let (built, _, child_lms, child_anat, _, child_prebaked) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
+                let (built, _, child_lms, child_anat, mut child_pilus_chains, child_prebaked) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
                 if !coarse {
+                    let piece_base = out.len();
+                    for c in &mut child_pilus_chains {
+                        for idx in &mut c.piece_indices {
+                            *idx += piece_base;
+                        }
+                    }
+                    pilus_chains.extend(child_pilus_chains);
                     part_landmarks.extend(child_lms);
                     if part_anatomy.is_none() {
                         part_anatomy = child_anat;
@@ -4495,6 +4667,8 @@ fn build_parts_full(
             for p in pieces.iter_mut().filter(|p| dressed.as_ref() == Some(&p.material)) {
                 p.material = format!("{}+{key}", p.material);
                 p.uv_scale = Some(scale);
+                p.tri_uvs = None;
+                p.pending_atlas = None;
             }
         }
         if let Some(d) = &part.lod_detail {
@@ -4517,6 +4691,13 @@ fn build_parts_full(
                 ctx.apply(&mut piece.shape, op, stream_seed(pseed, &format!("op{i}")))?;
             }
             follow_field(&ctx, piece, &part.ops);
+        }
+        if !part.ops.is_empty() {
+            let part_xf = landmarks::rigid_ops_affine(&ctx, &part.ops)?;
+            if let Some(host) = hosts.get_mut(&part.name) {
+                host.anchors.transform(&part_xf);
+            }
+            transform_pending_atlas_landmarks(&mut pieces, &part_xf);
         }
         for c in &mut pilus_chains[chain_start..] {
             c.to_part = ctx.terrain_transform(&part.ops, c.to_part);
@@ -4578,6 +4759,10 @@ fn build_parts_full(
     for piece in &mut out {
         follow_field(&ctx, piece, &recipe.finish);
     }
+    if !recipe.finish.is_empty() {
+        let finish_xf = landmarks::rigid_ops_affine(&ctx, &recipe.finish)?;
+        transform_pending_atlas_landmarks(&mut out, &finish_xf);
+    }
     for c in &mut pilus_chains {
         c.to_part = ctx.terrain_transform(&recipe.finish, c.to_part);
     }
@@ -4598,9 +4783,30 @@ fn build_parts_full(
     Ok((out, vars, all_landmarks, anatomy, pilus_chains, prebaked))
 }
 
-/// A body/person part's field and skin binding follow the rigid operations `ops` made on its mesh,
-/// or are let go where an op cannot be followed (normals fall back to face normals, skinning falls
-/// back to segment binding).
+/// Transforms landmark coordinates stored on any pending human-skin atlas bake by a rigid
+/// `part.ops` or `recipe.finish` affine so blush/lips/eyelids follow moved/rotated/scaled parts.
+fn transform_pending_atlas_landmarks(pieces: &mut [BuiltPart], xf: &Affine) {
+    if *xf == Affine::IDENTITY {
+        return;
+    }
+    let sx = math3::length(xf.cols[0]);
+    let sy = math3::length(xf.cols[1]);
+    let sz = math3::length(xf.cols[2]);
+    let s_avg = ((sx + sy + sz) / 3.0).max(1e-6);
+    for p in pieces {
+        if let Some(PendingAtlas::HumanSkin { landmarks, .. }) = p.pending_atlas.as_mut() {
+            for lm in landmarks {
+                lm.pos = xf.apply_point(lm.pos);
+                lm.radius_m *= s_avg;
+            }
+        }
+    }
+}
+
+/// A body/person part's field, skin binding, and face-varying atlas UVs follow the rigid
+/// operations `ops` made on its mesh, or are let go where an op cannot be followed (normals fall
+/// back to face normals, skinning falls back to segment binding, topology-changing ops clear stale
+/// `tri_uvs` & deferred atlas bakes).
 fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     if let Some(f) = piece.field.take() {
         piece.field = ctx.terrain_transform(ops, Some(f.to_part)).map(|to_part| FieldNormals { to_part, ..f });
@@ -4613,6 +4819,12 @@ fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     }
     if let Some(a) = piece.analytic_attrs.take() {
         piece.analytic_attrs = ctx.terrain_transform(ops, Some(a.to_part)).map(|to_part| AnalyticAttrs { to_part, ..a });
+    }
+    if piece.tri_uvs.as_ref().is_some_and(|u| u.len() != piece.shape.tris.len()) {
+        piece.tri_uvs = None;
+        if !matches!(piece.pending_atlas, Some(PendingAtlas::PilusCards { .. })) {
+            piece.pending_atlas = None;
+        }
     }
 }
 

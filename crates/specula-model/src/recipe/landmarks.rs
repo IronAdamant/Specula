@@ -988,9 +988,6 @@ pub(super) fn extend_rig_with_chains(
     let mut total_secondary: usize = 0;
 
     for chains in pending {
-        let Some(to_part) = chains.to_part else {
-            continue;
-        };
         if chains.chain_bones.is_empty() {
             continue;
         }
@@ -1008,16 +1005,36 @@ pub(super) fn extend_rig_with_chains(
         }
 
         let mut renamed: Vec<(String, String)> = Vec::new();
+        let mut budget_full = false;
         for (host_name, idxs) in groups {
             if idxs.is_empty() {
                 continue;
             }
-            let Some(host_idx) = rig.find(&host_name) else {
-                // Host parent bone absent from this recipe's rig: skip appending; AnalyticSkin folds safely.
+            let fold_to_host = |renamed: &mut Vec<(String, String)>| {
+                // Rewrite every skipped chain bone directly onto its own host bone (or a unique
+                // sentinel falling back to its host via `source_parents`) so it can never silently
+                // collide with an earlier `pilus` part's chain bone of the same name.
+                let fallback = if rig.find(&host_name).is_some() {
+                    host_name.clone()
+                } else {
+                    rig.bones.first().map_or_else(|| host_name.clone(), |b| b.name.clone())
+                };
+                for &ci in &idxs {
+                    renamed.push((chains.chain_bones[ci].name.clone(), fallback.clone()));
+                }
+            };
+            let Some(to_part) = chains.to_part else {
+                fold_to_host(&mut renamed);
                 continue;
             };
-            if total_secondary + idxs.len() > MAX_MODEL_SECONDARY_BONES || rig.bones.len() + idxs.len() > MAX_BONES {
-                break;
+            let Some(host_idx) = rig.find(&host_name) else {
+                fold_to_host(&mut renamed);
+                continue;
+            };
+            if budget_full || total_secondary + idxs.len() > MAX_MODEL_SECONDARY_BONES || rig.bones.len() + idxs.len() > MAX_BONES {
+                budget_full = true;
+                fold_to_host(&mut renamed);
+                continue;
             }
             let mut appended: Vec<u16> = Vec::with_capacity(idxs.len());
             let mut prev_rig_idx = host_idx;

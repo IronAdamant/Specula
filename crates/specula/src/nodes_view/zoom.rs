@@ -121,10 +121,10 @@ fn human_bone_matches(bone: &str, region: &str) -> bool {
         "full_body" => true,
         "head" => b == "neck" || b == "head" || b == "jaw" || b.contains("brow") || b.contains("eye") || b.contains("cheek") || b.contains("mouth") || b.contains("lip") || b.contains("nose") || b.contains("chin") || b.contains("tongue"),
         "face" => b == "head" || b == "jaw" || b.contains("brow") || b.contains("eye") || b.contains("cheek") || b.contains("mouth") || b.contains("lip") || b.contains("nose") || b.contains("chin") || b.contains("tongue"),
-        "eyes" => b == "head" || b.contains("eye") || b.contains("brow"),
+        "eyes" => b.contains("eye") || b.contains("brow"),
         "mouth" => b == "jaw" || b.contains("mouth") || b.contains("lip") || b.contains("chin") || b.contains("tongue"),
-        "nose" => b == "head" || b.contains("nose"),
-        "ears" => b == "head",
+        "nose" => b.contains("nose"),
+        "ears" => b.contains("ear"),
         "torso" => matches!(b.as_str(), "hips" | "spine" | "chest" | "neck" | "upperarm_l" | "upperarm_r"),
         "pelvis_hips" => matches!(b.as_str(), "root" | "hips" | "spine" | "thigh_l" | "thigh_r"),
         "arms" => b.contains("arm") || b.contains("hand"),
@@ -244,7 +244,7 @@ pub fn caliper_in_scope(c: &Caliper, kind: ModernKind, zoom: Option<ZoomLevel>, 
         ModernKind::HomoBody | ModernKind::HomoHead => match reg {
             "full_body" => true,
             "head" | "face" => n.starts_with("face_") || n.contains("zygomatic") || n.contains("bigonial") || n.contains("pupillary") || n.contains("mouth") || n.contains("nose") || n.contains("ear"),
-            "eyes" => n.contains("pupillary") || n.contains("eye") || n == "face_upper_third" || n == "face_middle_third",
+            "eyes" => n.contains("pupillary") || n.contains("eye"),
             "mouth" => n.contains("mouth") || n.contains("bigonial") || n == "face_lower_third",
             "nose" => n.contains("nose") || n == "face_middle_third",
             "ears" => n.contains("ear"),
@@ -328,16 +328,20 @@ pub fn solve_auto_camera(
             include_pt(&mut lo, &mut hi, n.pos);
         }
     }
-    for b in &data.bones {
-        if bone_in_scope(b, data.kind, eff_z, eff_r) {
-            include_pt(&mut lo, &mut hi, b.head);
-            include_pt(&mut lo, &mut hi, b.tail);
+    // At Micro zoom, frame tightly on the in-scope landmarks when present (so parent bones or
+    // spanning calipers never drag the feature off-centre).
+    if eff_z != Some(ZoomLevel::Micro) || !lo.x.is_finite() {
+        for b in &data.bones {
+            if bone_in_scope(b, data.kind, eff_z, eff_r) {
+                include_pt(&mut lo, &mut hi, b.head);
+                include_pt(&mut lo, &mut hi, b.tail);
+            }
         }
-    }
-    for c in &data.calipers {
-        if caliper_in_scope(c, data.kind, eff_z, eff_r) {
-            include_pt(&mut lo, &mut hi, c.a);
-            include_pt(&mut lo, &mut hi, c.b);
+        for c in &data.calipers {
+            if caliper_in_scope(c, data.kind, eff_z, eff_r) {
+                include_pt(&mut lo, &mut hi, c.a);
+                include_pt(&mut lo, &mut hi, c.b);
+            }
         }
     }
     if !lo.x.is_finite() {

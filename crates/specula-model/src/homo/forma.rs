@@ -2527,9 +2527,12 @@ fn build_half_body(
     // --- 1. Append open-bottom +X half-head from caput (remapping [neck, head, jaw] -> [4, 5, 18]) ---
     // Map caput's [0.50..1.00] × [0.0..1.0] UVs cleanly into the body atlas's upper head band
     // u ∈ [0.50, 0.99] (front midline u = 0.50 seamless, posterior seam u = 0.99), v ∈ [0.68, 0.98].
+    // Flip caput's V (`1.0 - uv[1]`) because caput runs V downward (crown 0.08 -> collar 0.96)
+    // whereas forma's torso runs V upward (pelvis 0.34 -> neck base 0.66): flipping places the
+    // neck collar at v ≈ 0.692 right next to torso row 12 (v = 0.66) with zero overlap over the face!
     let map_head_uv = |uv: [f64; 2]| -> [f64; 2] {
         let u_local = ((uv[0] - 0.50) * 2.0).clamp(0.0, 1.0);
-        [0.50 + 0.49 * u_local, 0.68 + 0.30 * uv[1].clamp(0.0, 1.0)]
+        [0.50 + 0.49 * u_local, 0.68 + 0.30 * (1.0 - uv[1].clamp(0.0, 1.0))]
     };
     let mut head_vmap = Vec::with_capacity(open_head.verts.len());
     for &(pos, col, [wn, wh, wj], huv, on_mid) in &open_head.verts {

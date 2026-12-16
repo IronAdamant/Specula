@@ -40,7 +40,7 @@ fn r4(x: f64) -> f64 {
 }
 
 impl KnobDesc {
-    fn to_json(&self) -> Json {
+    fn to_json_filtered(&self, present: &BTreeSet<String>) -> Json {
         let mut obj = Json::obj([
             ("path", Json::from(self.path.as_str())),
             ("unit", Json::from(self.unit)),
@@ -54,8 +54,14 @@ impl KnobDesc {
         if let Some(p) = &self.param {
             obj.set("param", Json::from(p.as_str()));
         }
-        if !self.coupled_with.is_empty() {
-            obj.set("coupled_with", Json::arr(self.coupled_with.iter().map(|s| Json::from(*s))));
+        let live_coupled: Vec<&str> = self
+            .coupled_with
+            .iter()
+            .copied()
+            .filter(|c| present.contains(*c))
+            .collect();
+        if !live_coupled.is_empty() {
+            obj.set("coupled_with", Json::arr(live_coupled.into_iter().map(Json::from)));
         }
         obj
     }
@@ -115,6 +121,7 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
             let anime = shape.get("style").and_then(Json::as_str) == Some("anime");
             let rig_p = |suffix: &str| has_rig_homo.then(|| format!("rig.homo.{suffix}"));
 
+            let anime_style = anime.then(specula_model::homo::forma::BodyStyleOverrides::anime);
             for spec in knobs_for_homo(op, sex, cur_s) {
                 if spec.kind == KnobKind::Color {
                     continue;
@@ -124,8 +131,22 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
                     None => (None, spec.path.as_str()),
                 };
                 let (cur_v, param) = read_field(&shape, sub, key, &data.params);
-                let dflt = if anime && spec.path == "overrides.iris_ratio" {
-                    DEFAULT_IRIS_RATIO_ANIME
+                let dflt = if let Some(ref ast) = anime_style {
+                    match spec.path.as_str() {
+                        "overrides.head_scale" => ast.head_scale,
+                        "overrides.trunk_scale" => ast.trunk_scale,
+                        "overrides.leg_scale" => ast.leg_scale,
+                        "overrides.arm_scale" => ast.arm_scale,
+                        "overrides.limb_slender" => ast.limb_slender,
+                        "overrides.torso_chest" => ast.torso_width[0],
+                        "overrides.torso_waist" => ast.torso_width[1],
+                        "overrides.torso_hips" => ast.torso_width[2],
+                        "overrides.iris_ratio" => DEFAULT_IRIS_RATIO_ANIME,
+                        _ => key
+                            .strip_prefix("")
+                            .and_then(|k| (sub == Some("overrides")).then(|| ast.head_style.face.numbers.get(k).copied()).flatten())
+                            .unwrap_or(spec.default),
+                    }
                 } else {
                     spec.default
                 };
@@ -151,9 +172,15 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
         }
         ModernKind::BodyPlan => {
             let rig_p = |suffix: &str| has_rig_plan.then(|| format!("rig.body_plan.{suffix}"));
+            let (top_scale, _) = read_field(&shape, None, "scale", &data.params);
             for spec in PLAN_SCALE_SPECS {
                 let Some(key) = spec.path.strip_prefix("scales.") else { continue };
                 let (cur_v, p_v) = read_field(&shape, Some("scales"), key, &data.params);
+                let dflt = if key == "overall" {
+                    top_scale.unwrap_or(spec.default)
+                } else {
+                    spec.default
+                };
                 cat.insert(
                     spec.path.to_owned(),
                     KnobDesc {
@@ -163,7 +190,7 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
                         unit: spec.unit,
                         min: spec.min,
                         max: spec.max,
-                        current: cur_v.unwrap_or(spec.default),
+                        current: cur_v.unwrap_or(dflt),
                         coupled_with: Vec::new(),
                     },
                 );
@@ -435,7 +462,7 @@ pub fn decorate(out: &mut Json, data: &ModernData, nodes_too: bool) {
         used.extend(extra);
         let knobs = Json::obj(
             used.iter()
-                .filter_map(|id| cat.get(id).map(|k| (id.as_str(), k.to_json()))),
+                .filter_map(|id| cat.get(id).map(|k| (id.as_str(), k.to_json_filtered(&used)))),
         );
         out.set("knobs", knobs);
     }

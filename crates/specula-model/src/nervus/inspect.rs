@@ -1867,6 +1867,7 @@ pub fn body_style_from_json(shape: &Json, man: &Homo, num: &dyn Fn(&Json) -> Opt
     let mut style = if anime { BodyStyleOverrides::anime() } else { BodyStyleOverrides::default() };
     style.expressions_full = shape.get("expressions_full").and_then(Json::as_bool).unwrap_or(false);
     style.expressions = shape.get("expressions").and_then(Json::as_bool).unwrap_or(false) || style.expressions_full;
+    style.hands = shape.get("hands").and_then(Json::as_bool).unwrap_or(false);
     let Some(ov) = shape.get("overrides").and_then(Json::as_object) else {
         return Ok(style);
     };
@@ -1892,8 +1893,6 @@ pub fn body_style_from_json(shape: &Json, man: &Homo, num: &dyn Fn(&Json) -> Opt
                     macros.insert(name, x);
                 }
             }
-        } else if k == "torso_hip" {
-            style.torso_width[2] = x;
         } else if FACE_DOTTED_KEYS.contains(&k.as_str()) {
             dotted.insert(k.clone(), x);
         } else {

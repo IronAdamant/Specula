@@ -17,7 +17,7 @@ use specula_core::Json;
 use crate::dmath;
 use crate::homo::caput::BuiltHead;
 use crate::homo::forma::{
-    BuiltBody, BONE_CHEST, BONE_FOREARM_L, BONE_FOREARM_R, BONE_HAND_L, BONE_HAND_R, BONE_HEAD,
+    BuiltBody, BONE_CHEST, BONE_FOREARM_L, BONE_FOREARM_R, BONE_HAND_L, BONE_HAND_R,
     BONE_HIPS, BONE_JAW, BONE_SPINE, BONE_THIGH_L, BONE_THIGH_R, BONE_UPPERARM_L, BONE_UPPERARM_R,
 };
 use crate::mesh::MeshData;
@@ -616,8 +616,13 @@ fn check_arm_hip_clearance(built: &BuiltBody, out: &mut Vec<Anomaly>) {
     let cut_y_r = sh_y_r - 0.14;
 
     let is_torso_bone = |b: u8| matches!(b, BONE_HIPS | BONE_SPINE | BONE_CHEST | BONE_THIGH_L | BONE_THIGH_R);
-    let is_arm_l = |b: u8| matches!(b, BONE_UPPERARM_L | BONE_FOREARM_L | BONE_HAND_L);
-    let is_arm_r = |b: u8| matches!(b, BONE_UPPERARM_R | BONE_FOREARM_R | BONE_HAND_R);
+    let is_finger = |b: u8, suffix: &str| -> bool {
+        built.rig.bones.get(b as usize).is_some_and(|bn| {
+            bn.name.ends_with(suffix) && crate::homo::forma::DIGIT_NAMES.iter().any(|d| bn.name.starts_with(d))
+        })
+    };
+    let is_arm_l = |b: u8| matches!(b, BONE_UPPERARM_L | BONE_FOREARM_L | BONE_HAND_L) || is_finger(b, "_l");
+    let is_arm_r = |b: u8| matches!(b, BONE_UPPERARM_R | BONE_FOREARM_R | BONE_HAND_R) || is_finger(b, "_r");
 
     let dominant = |vi: usize| -> u8 {
         let j = built.body_joints[vi];
@@ -648,14 +653,12 @@ fn check_arm_hip_clearance(built: &BuiltBody, out: &mut Vec<Anomaly>) {
     }
     let Ok(prox) = Proximus::new(&built.body.positions, &torso_tris) else { return };
 
-    for (side, is_arm, cut_y) in [
-        ("l", is_arm_l as fn(u8) -> bool, cut_y_l),
-        ("r", is_arm_r as fn(u8) -> bool, cut_y_r),
-    ] {
+    for (side, is_l, cut_y) in [("l", true, cut_y_l), ("r", false, cut_y_r)] {
         let mut min_signed_mm = f64::INFINITY;
         let mut worst_pt = [0.0; 3];
         for vi in 0..n {
-            if !is_arm(dominant(vi)) {
+            let dom = dominant(vi);
+            if if is_l { !is_arm_l(dom) } else { !is_arm_r(dom) } {
                 continue;
             }
             let p = built.body.positions[vi].map(f64::from);
@@ -1095,7 +1098,7 @@ pub fn detect_homo_head(built: &BuiltHead, report: &InspectReport) -> Vec<Anomal
         .iter()
         .find(|n| n.name == "head.eye_l.pupil" || n.name == "head.face.sellion")
         .map_or_else(
-            || built.rig.bones.get(BONE_HEAD as usize).map_or([0.0, 1.6, 0.08], |b| b.head.map(f64::from)),
+            || built.rig.bones.get(crate::homo::caput::BONE_HEAD as usize).map_or([0.0, 1.6, 0.08], |b| b.head.map(f64::from)),
             |n| n.pos,
         );
     let min_orb = report
@@ -1112,8 +1115,14 @@ pub fn detect_homo_head(built: &BuiltHead, report: &InspectReport) -> Vec<Anomal
             nostrils.push(n.pos);
         }
     }
+    let expected_eye_height = lm_pts
+        .get("head.eye_l.upper")
+        .zip(lm_pts.get("head.eye_l.lower"))
+        .map(|(u, l)| (u[1] - l[1]).abs())
+        .filter(|h| *h > 0.002)
+        .unwrap_or(0.010);
     check_organic_sharp_crease(&built.head, &built.head_joints, &built.head_weights, &built.rig, &nostrils, false, &mut out);
-    check_lip_eyelid_gap(&lm_pts, 0.010, &mut out);
+    check_lip_eyelid_gap(&lm_pts, expected_eye_height, &mut out);
 
     let posed = built.pose_jaw(25.0);
     let (ratio, at) = max_edge_stretch(&built.head, &posed.head);

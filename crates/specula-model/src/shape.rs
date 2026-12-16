@@ -1116,7 +1116,7 @@ impl Shape {
         gid.iter().map(|&g| math3::normalize(acc[g])).collect()
     }
 
-    /// Moves vertices along their normals by `amount` Ã— fractal noise in [-1, 1) sampled at
+    /// Moves vertices along their normals by `amount` × fractal noise in [-1, 1) sampled at
     /// `position / scale`. Coincident vertices move together, so closed shells stay closed.
     pub fn displace(&mut self, amount: f32, scale: f32, octaves: u32, seed: u64, axis_weight: V3) {
         let normals = self.smooth_normals();

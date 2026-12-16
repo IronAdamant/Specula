@@ -284,6 +284,14 @@ impl AtlasCache {
         self.map.get(&key).map(|e| e.1.clone())
     }
 
+    /// Returns the cached bake for `key` and marks it most-recently used.
+    pub fn touch(&mut self, key: u64) -> Option<Arc<TextureSet>> {
+        self.tick += 1;
+        let e = self.map.get_mut(&key)?;
+        e.0 = self.tick;
+        Some(e.1.clone())
+    }
+
     /// The cached bake for `key`, or runs `bake` and keeps its result (evicting the least
     /// recently used entry when full; ties never happen, every touch takes a new tick).
     pub fn get_or_bake<E>(&mut self, key: u64, bake: impl FnOnce() -> Result<TextureSet, E>) -> Result<Arc<TextureSet>, E> {
@@ -324,12 +332,13 @@ pub fn shared_atlas_cache() -> &'static std::sync::Mutex<AtlasCache> {
     CACHE.get_or_init(|| std::sync::Mutex::new(AtlasCache::default()))
 }
 
-/// Looks up `key` in [`shared_atlas_cache`]; on a miss, runs `bake` *without* holding the cache
-/// lock so concurrent model builds never serialize on one another, then inserts the result.
+/// Looks up `key` in [`shared_atlas_cache`] (updating LRU recency on hit); on a miss, runs `bake`
+/// *without* holding the cache lock so concurrent model builds never serialize on one another,
+/// then inserts the result.
 pub fn get_or_bake_shared<E>(key: u64, bake: impl FnOnce() -> Result<TextureSet, E>) -> Result<Arc<TextureSet>, E> {
     {
-        let cache = shared_atlas_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = cache.get(key) {
+        let mut cache = shared_atlas_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.touch(key) {
             return Ok(hit);
         }
     }
@@ -370,14 +379,14 @@ pub fn bake_human_skin_atlas(mesh: &AtlasMesh, look: &SkinLook, cfg: &AtlasConfi
         return Err(AtlasError::Limit { field: "landmarks", limit: MAX_ATLAS_LANDMARKS, got: look.landmarks.len() });
     }
     let skin = layers::Skin::new(look, cfg);
-    bake_mesh("atlas_skin", mesh, cfg, look.skin_base, 2.5, &|t| skin.shade(t))
+    bake_mesh("atlas_skin", mesh, cfg, look.skin_base, 0.85, &|t| skin.shade(t))
 }
 
 /// Creature coat atlas over `mesh` (`body_plan`), coat from `cfg.coat_kind`.
 pub fn bake_creature_atlas(mesh: &AtlasMesh, cfg: &AtlasConfig) -> Result<TextureSet, AtlasError> {
     cfg.validate()?;
     let mean = mean_color(mesh.colors);
-    bake_mesh("atlas_creature", mesh, cfg, mean, 1.0, &|t| layers::creature(t, cfg.coat_kind, cfg.seed))
+    bake_mesh("atlas_creature", mesh, cfg, mean, 0.45, &|t| layers::creature(t, cfg.coat_kind, cfg.seed))
 }
 
 /// Eye atlas in `homo::caput`'s polar UVs (u azimuth, v = polar angle / 180°, v = 0 the pupil

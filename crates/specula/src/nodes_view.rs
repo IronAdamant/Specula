@@ -99,7 +99,6 @@ pub const MAX_LABELS: usize = 64;
 /// Nodes and links shown by default, concise.
 pub const CONCISE_DEFAULT: (usize, usize) = (48, 72);
 /// What the concise answer at its defaults stays under, bytes (section 3: "under 16 KB"; held by a test).
-#[cfg(test)]
 pub const CONCISE_BYTES: usize = 16 * 1024;
 /// The stated ceiling of one answer's text, bytes (review 5's M3), under the engine's own
 /// (262,144: TOOLS.md) with a quarter to spare. An answer that would pass it is cut from the end

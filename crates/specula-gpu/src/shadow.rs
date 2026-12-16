@@ -385,7 +385,7 @@ pub fn plan_shadows(frame: &FrameDesc, plan: &Plan, bounds: impl Fn(MeshId) -> O
             Some(b) => draw_sphere(d, b),
             None => ([d.model[12], d.model[13], d.model[14]], f32::INFINITY),
         };
-        if let Some(end) = sway_end.filter(|_| !d.surface.wind.is_none()) {
+        if let Some(end) = sway_end.filter(|_| !d.surface.wind.is_none() && !matches!(d.surface.ext, crate::MaterialExt::Skin(_))) {
             // NaN depths (a broken model) cast no shadow either.
             let nearest = rays.axis.depth(c) - r;
             if nearest.is_nan() || nearest > end {
@@ -406,7 +406,11 @@ pub fn plan_shadows(frame: &FrameDesc, plan: &Plan, bounds: impl Fn(MeshId) -> O
                 // Near the light first (early depth rejection), batched by mesh.
                 let depth = (l[2] - r - cascade.z_near + MAX_CASTER_REACH).max(0.0);
                 let d = &frame.draws[i];
-                let sway = sway_end.is_some() && !d.surface.wind.is_none() && d.skin.is_none() && !masked(d);
+                let sway = sway_end.is_some()
+                    && !d.surface.wind.is_none()
+                    && !matches!(d.surface.ext, crate::MaterialExt::Skin(_))
+                    && d.skin.is_none()
+                    && !masked(d);
                 out.keys.push((d.mesh.0, d.skin.is_some(), masked(d), d.material == Material::Terrain, sway, depth.to_bits(), i));
             }
         }

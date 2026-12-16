@@ -265,8 +265,12 @@ fn skin_light(l: vec3, n: vec3, v: vec3, rough: f32, rough_tight: f32, sk: SkinT
     back = back * back * back;
     let rim: f32 = 1.0 - max(dot(n, v), 0.0);
     back *= sk.strength * 0.35 * sk.thickness * (0.3 + 0.7 * rim * rim);
-    let diffuse: vec3 = vec3(ndl * shadow) + sk.scatter * (band * soft * sk.thickness + shadow_edge + back);
-    let spec: f32 = ndl * shadow * (ggx(n, v, l, rough) * (1.0 - 0.5 * sk.lobe) + ggx(n, v, l, rough_tight) * sk.lobe * 0.7);
+    let diff_scale: f32 = 1.0 - 0.14 * sk.strength;
+    let diffuse: vec3 = vec3(ndl * shadow * diff_scale) + sk.scatter * (band * soft * sk.thickness * 0.85 + shadow_edge + back);
+    let mut spec: f32 = 0.0;
+    if ndl > 0.0 && shadow > 0.0 {
+        spec = ndl * shadow * (ggx(n, v, l, rough) * (1.0 - 0.35 * sk.lobe) + ggx(n, v, l, rough_tight) * sk.lobe * 0.42);
+    }
     // Packed: rgb the diffuse factor, w the specular factor (both times the light's colour).
     return vec4(diffuse.x, diffuse.y, diffuse.z, spec);
 }

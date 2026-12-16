@@ -203,9 +203,31 @@ impl Client {
 
     /// Calls a tool. A tool's own refusal is an answer (`is_error`), not a [`ClientError`].
     pub fn call(&mut self, tool: &str, arguments: Json) -> Result<ToolAnswer, ClientError> {
+        Ok(self.call_with_images(tool, arguments)?.0)
+    }
+
+    /// Calls a tool and also returns any decoded inline `type == "image"` PNG payloads returned in
+    /// `result.content` (e.g., `sight_nodes` `auto_closeups` contact sheets).
+    pub fn call_with_images(&mut self, tool: &str, arguments: Json) -> Result<(ToolAnswer, Vec<Vec<u8>>), ClientError> {
         let result = self.request("tools/call", Json::obj([("name", Json::from(tool)), ("arguments", arguments)]))?;
-        let text = result.get("content").and_then(Json::as_array).and_then(|c| c.iter().find(|c| c.get("type").and_then(Json::as_str) == Some("text"))).and_then(|c| c.get("text")).and_then(Json::as_str);
-        Ok(ToolAnswer { text: text.unwrap_or("").to_owned(), is_error: result.get("isError").and_then(Json::as_bool).unwrap_or(false) })
+        let items = result.get("content").and_then(Json::as_array).map(<[Json]>::as_ref).unwrap_or(&[]);
+        let text = items
+            .iter()
+            .find(|c| c.get("type").and_then(Json::as_str) == Some("text"))
+            .and_then(|c| c.get("text"))
+            .and_then(Json::as_str);
+        let mut images = Vec::new();
+        for c in items {
+            if c.get("type").and_then(Json::as_str) == Some("image") {
+                if let Some(b64) = c.get("data").and_then(Json::as_str) {
+                    if let Ok(bytes) = specula_core::base64::decode(b64) {
+                        images.push(bytes);
+                    }
+                }
+            }
+        }
+        let ans = ToolAnswer { text: text.unwrap_or("").to_owned(), is_error: result.get("isError").and_then(Json::as_bool).unwrap_or(false) };
+        Ok((ans, images))
     }
 
     /// The tools this session lists (`tools/list`): their definitions.

@@ -2247,7 +2247,9 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
     let br_v_span = 0.66 / n_branches as f64;
     for (bi, br) in data.branches.iter().enumerate() {
         let br_v0 = 0.32 + br_v_span * bi as f64;
-        let br_v1 = br_v0 + br_v_span * 0.90;
+        let br_v1 = br_v0 + br_v_span * 0.78;
+        let br_cap_v0 = br_v0 + br_v_span * 0.81;
+        let br_cap_v1 = br_v0 + br_v_span * 0.96;
         let n_st = br.stations.len().max(1);
         let limb_s = if br.scale_group == "leg" {
             data.scale_val("limb_slender")
@@ -2413,11 +2415,12 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                         _ => Vec::new(),
                     };
                     if toe_quads.is_empty() {
-                        cap_branch_loop(&mut mesh, &prev, cur_out, 0.005 * ov);
+                        cap_branch_loop(&mut mesh, &prev, cur_out, 0.005 * ov, [0.65, 0.97, br_cap_v0, br_cap_v1]);
                     } else {
                         let nt = toe_quads.len();
                         let lat = unit(cross([0.0, 1.0, 0.0], ddir));
                         let up = unit(cross(ddir, lat));
+                        let u_step = 0.32 / nt.max(1) as f64;
                         for (ti, q) in toe_quads.into_iter().enumerate() {
                             let s_frac = if nt > 1 { 1.0 - 2.0 * (ti as f64 / (nt - 1) as f64) } else { 0.0 };
                             let tdir = unit(add(ddir, scale(lat, s_frac * dig.spread)));
@@ -2433,11 +2436,13 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                                 (add(qc, scale(tdir, dlen * 0.85 * mid_boost)), tu, tv, drad * 0.86, drad * 0.72),
                                 (add(qc, scale(tdir, dlen * mid_boost)), tu, tv, drad * 0.45, drad * 0.42),
                             ];
-                            extrude_gen_quad_tube(&mut mesh, q, &rings, dcol, &dw);
+                            let du0 = 0.65 + ti as f64 * u_step;
+                            let du1 = du0 + u_step * 0.88;
+                            extrude_gen_quad_tube(&mut mesh, q, &rings, dcol, &dw, [du0, du1, br_cap_v0, br_cap_v1]);
                         }
                     }
                 } else {
-                    cap_branch_loop(&mut mesh, &prev, cur_out, 0.006 * ov);
+                    cap_branch_loop(&mut mesh, &prev, cur_out, 0.006 * ov, [0.65, 0.97, br_cap_v0, br_cap_v1]);
                 }
             }
         }
@@ -2692,11 +2697,6 @@ impl GenQuadMesh {
         let id = self.verts.len();
         self.verts.push(v);
         id
-    }
-
-    fn push_quad(&mut self, q: [usize; 4]) {
-        self.quads.push(q);
-        self.quad_uvs.push([[0.70, 0.70], [0.75, 0.70], [0.75, 0.75], [0.70, 0.75]]);
     }
 
     fn push_quad_uv(&mut self, q: [usize; 4], uv: [[f64; 2]; 4]) {
@@ -3067,13 +3067,18 @@ fn push_half_ring_cap(
     }
 }
 
-/// Closes a branch distal loop of length 4, 6, 8, or 10 with pure quads (outward CCW).
-fn cap_branch_loop(mesh: &mut GenQuadMesh, loop_v: &[usize], out_dir: D3, bulge: f64) {
+/// Closes a branch distal loop of length 4, 6, 8, or 10 with pure quads (outward CCW),
+/// placing its UVs strictly inside its own branch's disjoint `[u0..u1] x [v0..v1]` atlas strip.
+fn cap_branch_loop(mesh: &mut GenQuadMesh, loop_v: &[usize], out_dir: D3, bulge: f64, uv_rect: [f64; 4]) {
+    let [u0, u1, v0, v1] = uv_rect;
+    let um = 0.5 * (u0 + u1);
+    let vm = 0.5 * (v0 + v1);
+    let quad_uv = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
     match loop_v.len() {
-        4 => mesh.push_quad([loop_v[0], loop_v[1], loop_v[2], loop_v[3]]),
+        4 => mesh.push_quad_uv([loop_v[0], loop_v[1], loop_v[2], loop_v[3]], quad_uv),
         6 => {
-            mesh.push_quad([loop_v[0], loop_v[1], loop_v[2], loop_v[3]]);
-            mesh.push_quad([loop_v[3], loop_v[4], loop_v[5], loop_v[0]]);
+            mesh.push_quad_uv([loop_v[0], loop_v[1], loop_v[2], loop_v[3]], [[u0, v0], [um, v0], [um, v1], [u0, v1]]);
+            mesh.push_quad_uv([loop_v[3], loop_v[4], loop_v[5], loop_v[0]], [[um, v0], [u1, v0], [u1, v1], [um, v1]]);
         }
         8 => {
             let refs: Vec<&GVert> = loop_v.iter().map(|&id| &mesh.verts[id]).collect();
@@ -3081,16 +3086,17 @@ fn cap_branch_loop(mesh: &mut GenQuadMesh, loop_v: &[usize], out_dir: D3, bulge:
             center.pos = add(center.pos, scale(out_dir, bulge));
             center.on_midline = false;
             let cid = mesh.push_vert(center);
-            mesh.push_quad([loop_v[0], loop_v[1], loop_v[2], cid]);
-            mesh.push_quad([loop_v[2], loop_v[3], loop_v[4], cid]);
-            mesh.push_quad([loop_v[4], loop_v[5], loop_v[6], cid]);
-            mesh.push_quad([loop_v[6], loop_v[7], loop_v[0], cid]);
+            mesh.push_quad_uv([loop_v[0], loop_v[1], loop_v[2], cid], [[u0, v0], [um, v0], [um, vm], [u0, vm]]);
+            mesh.push_quad_uv([loop_v[2], loop_v[3], loop_v[4], cid], [[um, v0], [u1, v0], [u1, vm], [um, vm]]);
+            mesh.push_quad_uv([loop_v[4], loop_v[5], loop_v[6], cid], [[um, vm], [u1, vm], [u1, v1], [um, v1]]);
+            mesh.push_quad_uv([loop_v[6], loop_v[7], loop_v[0], cid], [[u0, vm], [um, vm], [um, v1], [u0, v1]]);
         }
         10 => {
-            mesh.push_quad([loop_v[9], loop_v[0], loop_v[1], loop_v[2]]);
-            mesh.push_quad([loop_v[8], loop_v[9], loop_v[2], loop_v[3]]);
-            mesh.push_quad([loop_v[7], loop_v[8], loop_v[3], loop_v[4]]);
-            mesh.push_quad([loop_v[6], loop_v[7], loop_v[4], loop_v[5]]);
+            let du = (u1 - u0) * 0.25;
+            mesh.push_quad_uv([loop_v[9], loop_v[0], loop_v[1], loop_v[2]], [[u0, v0], [u0 + du, v0], [u0 + du, v1], [u0, v1]]);
+            mesh.push_quad_uv([loop_v[8], loop_v[9], loop_v[2], loop_v[3]], [[u0 + du, v0], [u0 + 2.0 * du, v0], [u0 + 2.0 * du, v1], [u0 + du, v1]]);
+            mesh.push_quad_uv([loop_v[7], loop_v[8], loop_v[3], loop_v[4]], [[u0 + 2.0 * du, v0], [u0 + 3.0 * du, v0], [u0 + 3.0 * du, v1], [u0 + 2.0 * du, v1]]);
+            mesh.push_quad_uv([loop_v[6], loop_v[7], loop_v[4], loop_v[5]], [[u0 + 3.0 * du, v0], [u1, v0], [u1, v1], [u0 + 3.0 * du, v1]]);
         }
         n if n >= 12 && n.is_multiple_of(2) => {
             let refs: Vec<&GVert> = loop_v.iter().map(|&id| &mesh.verts[id]).collect();
@@ -3098,8 +3104,12 @@ fn cap_branch_loop(mesh: &mut GenQuadMesh, loop_v: &[usize], out_dir: D3, bulge:
             center.pos = add(center.pos, scale(out_dir, bulge));
             center.on_midline = false;
             let cid = mesh.push_vert(center);
-            for k in (0..n).step_by(2) {
-                mesh.push_quad([loop_v[k], loop_v[(k + 1) % n], loop_v[(k + 2) % n], cid]);
+            let slices = n / 2;
+            let du = (u1 - u0) / slices as f64;
+            for (si, k) in (0..n).step_by(2).enumerate() {
+                let su0 = u0 + si as f64 * du;
+                let su1 = su0 + du;
+                mesh.push_quad_uv([loop_v[k], loop_v[(k + 1) % n], loop_v[(k + 2) % n], cid], [[su0, v0], [su1, v0], [su1, v1], [su0, v1]]);
             }
         }
         _ => {}
@@ -3112,7 +3122,12 @@ fn extrude_gen_quad_tube(
     rings: &[(D3, D3, D3, f64, f64)],
     color: Rgba,
     wgt: &[f64],
+    uv_rect: [f64; 4],
 ) {
+    let [u0, u1, v0, v1] = uv_rect;
+    let total_steps = rings.len() + 2;
+    let v_at = |step: usize| v0 + (v1 - v0) * (step as f64 / total_steps as f64);
+    let u_at = |k: usize| u0 + (u1 - u0) * (k as f64 / 4.0);
     let qpos = base_q.map(|id| mesh.verts[id].pos);
     let q_center = scale(add(add(qpos[0], qpos[1]), add(qpos[2], qpos[3])), 0.25);
     let e01 = sub(qpos[1], qpos[0]);
@@ -3124,13 +3139,14 @@ fn extrude_gen_quad_tube(
         let p = add(lerp3(q_center, qp, 0.78), scale(q_out, 0.002));
         *slot = mesh.push_vert(GVert::new(p, color, wgt.to_vec(), false));
     }
+    let (va, vb) = (v_at(0), v_at(1));
     for k in 0..4 {
         let kn = (k + 1) % 4;
-        mesh.push_quad([base_q[k], base_q[kn], prev[kn], prev[k]]);
+        mesh.push_quad_uv([base_q[k], base_q[kn], prev[kn], prev[k]], [[u_at(k), va], [u_at(k + 1), va], [u_at(k + 1), vb], [u_at(k), vb]]);
     }
     // Measure each base corner's exact angle in a twist-free `(u0, v0)` basis perpendicular to
     // `q_out` so even curved outer/inner paw quads extrude with guaranteed 0-degree twist!
-    let (u0, v0) = if let Some(&(_, u_in, _, _, _)) = rings.first() {
+    let (u0_ax, v0_ax) = if let Some(&(_, u_in, _, _, _)) = rings.first() {
         let proj = sub(u_in, scale(q_out, dot(u_in, q_out)));
         let u = if norm(proj) > 1e-6 { unit(proj) } else { unit(e01) };
         let v = unit(cross(q_out, u));
@@ -3141,12 +3157,12 @@ fn extrude_gen_quad_tube(
     };
     let angs: [f64; 4] = qpos.map(|qp| {
         let d = sub(qp, q_center);
-        dmath::atan2_f64(dot(d, v0), dot(d, u0))
+        dmath::atan2_f64(dot(d, v0_ax), dot(d, u0_ax))
     });
 
-    for &(center, u_in, v_in, hu, hv) in rings {
-        let u = if dot(u_in, u0) >= 0.0 { u_in } else { scale(u_in, -1.0) };
-        let mut v = if dot(v_in, v0) >= 0.0 { v_in } else { scale(v_in, -1.0) };
+    for (ri, &(center, u_in, v_in, hu, hv)) in rings.iter().enumerate() {
+        let u = if dot(u_in, u0_ax) >= 0.0 { u_in } else { scale(u_in, -1.0) };
+        let mut v = if dot(v_in, v0_ax) >= 0.0 { v_in } else { scale(v_in, -1.0) };
         if dot(cross(u, v), q_out) < 0.0 {
             v = scale(v, -1.0);
         }
@@ -3156,13 +3172,15 @@ fn extrude_gen_quad_tube(
             let c = add(center, add(scale(u, hu * 1.32 * ca), scale(v, hv * 1.32 * sa)));
             *slot = mesh.push_vert(GVert::new(c, color, wgt.to_vec(), false));
         }
+        let (sv0, sv1) = (v_at(ri + 1), v_at(ri + 2));
         for k in 0..4 {
             let kn = (k + 1) % 4;
-            mesh.push_quad([prev[k], prev[kn], cur[kn], cur[k]]);
+            mesh.push_quad_uv([prev[k], prev[kn], cur[kn], cur[k]], [[u_at(k), sv0], [u_at(k + 1), sv0], [u_at(k + 1), sv1], [u_at(k), sv1]]);
         }
         prev = cur;
     }
-    mesh.push_quad(prev);
+    let (vc0, vc1) = (v_at(rings.len() + 1), v_at(total_steps));
+    mesh.push_quad_uv(prev, [[u0, vc0], [u1, vc0], [u1, vc1], [u0, vc1]]);
 }
 
 #[allow(clippy::too_many_arguments)]

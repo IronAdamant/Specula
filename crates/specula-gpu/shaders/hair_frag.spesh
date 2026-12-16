@@ -244,23 +244,41 @@ fn hair_light(
     let medulla_col: vec3 = albedo * (0.25 + 0.75 * exp(-sigma_a * 0.25));
     let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
 
-    // Primary uncoloured R highlight (shifted toward root) & secondary melanin-tinted TRT (toward tip).
+    // Primary R highlight (shifted toward root, attenuated on rough/coarse coils so black afro hair
+    // stays rich jet-black instead of turning dusty grey) & secondary melanin-tinted TRT (toward tip).
     let front_gate: f32 = 0.2 + 0.8 * n_wrap;
-    let r_phys: vec3 = vec3(fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * 2.4 * spec_scale * front_gate);
+    let rough_k: f32 = clamp((beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
+    let r_rough_damp: f32 = max(1.0 - 0.78 * rough_k, 0.14);
+    let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.5 + vec3(0.24), vec3(0.0), vec3(1.0)), 0.48);
+    let r_phys: vec3 = r_tint * (fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * 0.76 * r_rough_damp * spec_scale * front_gate);
     let cp: f32 = max(cos_phi, 0.0);
     let az_trt: f32 = 0.45 + 0.55 * (cp * cp * cp);
-    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.75 * spec_scale * front_gate);
+    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.68 * spec_scale * front_gate);
     let cn: f32 = max(-cos_phi, 0.0);
     let cn2: f32 = cn * cn;
     let az_tt: f32 = cn2 * cn2;
-    let tt_lobe: vec3 = att_tt * (trans * trans * az_tt * m_tt * 0.55 * spec_scale);
+    let tt_lobe: vec3 = att_tt * (trans * trans * az_tt * m_tt * 0.48 * spec_scale);
 
-    // Optional stylised cel/anime halo ribbon blended smoothly by `stylised`.
-    let band_gate: f32 = smoothstep(0.05, 0.30, n_wrap);
-    let band_r: f32 = smoothstep(0.45, 0.58, m_r) * band_gate;
-    let band_trt: f32 = smoothstep(0.35, 0.52, m_trt) * band_gate;
-    let r_lobe: vec3 = mix(r_phys, vec3(band_r * 0.90 * spec_scale), stylised);
-    let trt_lobe: vec3 = mix(trt_phys, att_trt * (band_trt * 0.55 * spec_scale), stylised);
+    // Stylised cel/anime angel-ring halo: compute elevation against a smooth vertical crown
+    // meridian (`t_crown`) rather than noisy per-tube facets so the halo forms one clean curved
+    // anime ribbon across the crown instead of broken blotches.
+    let mut t_crown: vec3 = vec3(0.0, -1.0, 0.0) - n * (-n.y);
+    let tcl: f32 = dot(t_crown, t_crown);
+    if tcl > 1e-6 {
+        t_crown *= inversesqrt(tcl);
+    } else {
+        t_crown = t;
+    }
+    let h_vec: vec3 = normalize(l + v);
+    let ring_th: f32 = dot(h_vec, t_crown);
+    // Clean angel-ring band sits near `ring_th ≈ -0.18` on the upper crown (facing up/forward).
+    let d_ring: f32 = (ring_th + 0.18) / 0.14;
+    let ring_m: f32 = exp(-0.5 * d_ring * d_ring);
+    let band_gate: f32 = smoothstep(0.12, 0.42, n_wrap) * smoothstep(-0.05, 0.35, n.y);
+    let band_r: f32 = smoothstep(0.42, 0.72, ring_m) * band_gate;
+    let band_col: vec3 = mix(clamp(albedo * 1.9 + vec3(0.28), vec3(0.0), vec3(1.0)), vec3(0.95), 0.30);
+    let r_lobe: vec3 = mix(r_phys, band_col * (band_r * 0.36 * min(spec_scale, 1.2)), stylised);
+    let trt_lobe: vec3 = mix(trt_phys, att_trt * (band_r * 0.16 * min(spec_scale, 1.2)), stylised);
 
     return light_col * (diffuse + medulla_term + r_lobe + trt_lobe + tt_lobe);
 }
@@ -287,6 +305,7 @@ fn shade_hair() -> vec4 {
     let vl: f32 = dot(v_raw, v_raw);
     let v: vec3 = if vl > 1e-10 { v_raw * inversesqrt(vl) } else { vec3(0.0, 0.0, 1.0) };
     let mut strand_t: vec3 = fallback_strand_tangent(n);
+    let mut card_ao: f32 = 1.0;
 
     #[cfg(TEXTURED)]
     let ext: uvec4 = draw.ext;
@@ -315,6 +334,7 @@ fn shade_hair() -> vec4 {
         }
         if mr_slot != 0u {
             let mr: vec4 = material_texture(mr_slot);
+            card_ao = mr.r;
             rough *= mr.g;
         }
         // Derive strand tangent along +V (root -> tip) from the mesh tangent frame.
@@ -361,14 +381,17 @@ fn shade_hair() -> vec4 {
         return vec4(display(shown), if SSAO && HDR { clamp(dot(shown, LUMA) * pc.frame.ambient.w, 0.0, 60000.0) } else { 1.0 });
     }
 
-    // Ambient diffuse + medulla wrap + anisotropic environment sheen.
+    // Ambient diffuse + medulla wrap + anisotropic environment sheen (modulated by baked root/fibre
+    // occlusion `card_ao` and hair tint so dark hair keeps velvety depth without greying out).
     let env_dir: vec3 = reflect(-v, normalize(n + strand_t * sin(alpha_r)));
     let env_col: vec3 = mix(env_radiance(env_dir) * gi_occlusion(amb), amb, rough);
     let amb_ndv: f32 = clamp(dot(n, v), 0.0, 1.0);
     let amb_om: f32 = 1.0 - amb_ndv;
     let amb_om2: f32 = amb_om * amb_om;
     let amb_f: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (amb_om2 * amb_om2 * amb_om);
-    let ambient_term: vec3 = albedo * amb * (1.0 + 0.35 * medulla) + env_col * (amb_f * spec_scale * (1.0 - 0.65 * rough));
+    let env_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.8 + vec3(0.18), vec3(0.0), vec3(1.0)), 0.58);
+    let env_scale: f32 = amb_f * spec_scale * max(1.0 - 0.88 * rough, 0.05) * (1.0 - 0.85 * stylised) * 0.20 * card_ao;
+    let ambient_term: vec3 = albedo * amb * (1.0 + 0.35 * medulla) * card_ao + env_col * env_tint * env_scale;
 
     let mut c: vec3 = ambient_term;
     let mut ambient_ssao: vec3 = if SSAO { ambient_term } else { vec3(0.0) };
@@ -384,7 +407,7 @@ fn shade_hair() -> vec4 {
         strand_t,
         v,
         l_sun,
-        pc.frame.sun_color.rgb * sun_vis,
+        pc.frame.sun_color.rgb * sun_vis * (0.45 + 0.55 * card_ao),
         albedo,
         sigma_a,
         alpha_r,

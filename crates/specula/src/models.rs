@@ -231,6 +231,7 @@ pub struct PartMaterial {
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
+    pub specular: f32,
     pub base: Option<usize>,
     pub normal: Option<usize>,
     pub normal_scale: f32,
@@ -724,7 +725,7 @@ fn recipe_extras(model: &Model, anims: Option<&str>) -> Extras {
 /// textures (mip chains made here, on the worker) and textured part materials: the texture holds
 /// the absolute colour, roughness and metalness (factors 1), the preset its emission.
 fn procgen_textures(model: &Model, x: &mut Extras) {
-    let sampler = TextureSampler {
+    let repeat_sampler = TextureSampler {
         mag: TextureFilter::Linear,
         min: TextureFilter::Linear,
         mipmap: TextureFilter::Linear,
@@ -732,10 +733,19 @@ fn procgen_textures(model: &Model, x: &mut Extras) {
         wrap_v: TextureWrap::Repeat,
         anisotropy: true,
     };
-    // Texture sets shared by several presets upload once (by content hash).
-    let mut by_hash: BTreeMap<u64, [Option<usize>; 4]> = BTreeMap::new();
+    let clamp_sampler = TextureSampler {
+        wrap_u: TextureWrap::ClampToEdge,
+        wrap_v: TextureWrap::ClampToEdge,
+        ..repeat_sampler
+    };
+    // Texture sets shared by several presets upload once (by content hash + wrap mode).
+    let mut by_hash: BTreeMap<(u64, bool), [Option<usize>; 4]> = BTreeMap::new();
     for (key, set) in &model.extras.textures {
-        let slots = *by_hash.entry(set.hash).or_insert_with(|| {
+        // Non-tiling UV atlases and alpha-tested strand cards MUST clamp at edges so `v = 1.0`
+        // (hair tips) never wraps into `v = 0.0` (solid hair roots) under bilinear filtering!
+        let clamp = set.alpha_cutoff > 0.0 || key.contains("+__atlas_") || key.contains("+__pilus_cards_");
+        let sampler = if clamp { clamp_sampler } else { repeat_sampler };
+        let slots = *by_hash.entry((set.hash, clamp)).or_insert_with(|| {
             let n = set.size;
             let mut push = |rgba: &[u8], format: TextureFormat, cutoff: f32| -> Option<usize> {
                 let mut levels = specula_gpu::generate_mips_owned(n, n, format, rgba.to_vec()).ok()?;
@@ -756,12 +766,20 @@ fn procgen_textures(model: &Model, x: &mut Extras) {
             Some(p) if p.emissive > 0.0 => ([p.color[0], p.color[1], p.color[2]], p.emissive),
             _ => ([0.0; 3], 0.0),
         };
+        let card_rough = if key.contains("+__pilus_cards_") {
+            // `pilus_card_texture` encodes per-fibre roughness centered around ~0.37 in `mr.g`;
+            // scale so `style.json`'s `roughness` actually controls glossy vs coarse matte coils.
+            preset.map_or(1.0, |p| (p.roughness / 0.37).clamp(0.45, 2.55))
+        } else {
+            1.0
+        };
         x.materials.insert(
             key.clone(),
             PartMaterial {
                 color: [1.0; 4],
                 metallic: 1.0,
-                roughness: 1.0,
+                roughness: card_rough,
+                specular: preset.map_or(1.0, |p| p.specular),
                 base: slots[0],
                 normal: slots[1],
                 normal_scale: 1.0,
@@ -911,6 +929,7 @@ fn import_gltf(path: &Path, recipe: &str, source: Option<&dyn crate::pack_source
             color: [linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2]), c[3]],
             metallic: m.metallic,
             roughness: m.roughness,
+            specular: 1.0,
             base: tex(m.base_color_texture, true),
             normal: tex(m.normal_texture, false),
             normal_scale: m.normal_texture.map_or(1.0, |t| t.scale),
@@ -5625,7 +5644,7 @@ pub(crate) fn textured_look(m: &PartMaterial, textures: &[TextureId]) -> (Materi
         emissive: m.emissive_strength,
         metallic: m.metallic.clamp(0.0, 1.0),
         roughness: m.roughness.clamp(0.0, 1.0),
-        specular: 1.0,
+        specular: m.specular.clamp(0.0, 4.0),
         textures: MaterialTextures {
             base_color: tex(m.base),
             normal: tex(m.normal),

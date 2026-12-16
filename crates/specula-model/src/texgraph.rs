@@ -969,18 +969,22 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
     let n = size_u as usize;
     let shape = kind.shape();
     let seed = seed ^ (kind as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let count = (shape.strands as i32 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 5) as i32 - 2).clamp(18, 36) as u32;
+    let count = (shape.strands as i32 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 5) as i32 - 2).clamp(20, 38) as u32;
     let fibres: Vec<Fibre> = (0..count)
         .map(|i| {
             let r = |k: u32| card_rand(seed, i, k);
-            let slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.7) / count as f32;
+            let slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.55) / count as f32;
+            // Cluster strands more tightly in the center of the lock so the tip tapers into
+            // cohesive overlapping wisps rather than isolated floating dots/splinters.
+            let dist_from_center = (slot - 0.5).abs() * 2.0; // 0 at centre, 1 at edge
+            let len_cap = (0.96 - 0.24 * dist_from_center * dist_from_center).max(shape.min_len + 0.05);
             Fibre {
-                root_u: 0.07 + 0.86 * slot,
-                half_w: 0.43 / count as f32 * (1.15 + 0.5 * r(1)),
-                len: shape.min_len + (0.95 - shape.min_len) * r(2),
+                root_u: 0.09 + 0.82 * slot,
+                half_w: 0.68 / count as f32 * (1.12 + 0.45 * r(1)),
+                len: shape.min_len + (len_cap - shape.min_len) * (0.25 + 0.75 * r(2)),
                 phase: std::f32::consts::TAU * r(3),
-                wave_amp: shape.wave_amp * (0.6 + 0.8 * r(4)),
-                drift: (r(5) - 0.5) * 0.03,
+                wave_amp: shape.wave_amp * (0.55 + 0.65 * r(4)),
+                drift: (r(5) - 0.5) * 0.022,
                 melanin: 0.88 + 0.24 * r(6),
                 rough: 0.28 + 0.18 * r(7),
                 depth: r(8),
@@ -996,6 +1000,9 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
     let mut row: Vec<Option<(f32, f32, f32, f32)>> = Vec::with_capacity(fibres.len());
     for y in 0..n {
         let v = (y as f32 + 0.5) * px;
+        // Gently converge outer fibres inward toward the lock centerline along the tip half
+        // so wisps stay connected in cohesive tapered clumps.
+        let converge = 0.28 * smoothstep(0.35, 0.96, v);
         row.clear();
         for f in &fibres {
             let tl = v / f.len;
@@ -1003,19 +1010,25 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                 row.push(None);
                 continue;
             }
-            let c = fibre_center(f, &shape, v);
-            let slope = (fibre_center(f, &shape, v + px) - fibre_center(f, &shape, v - px)) / (2.0 * px);
-            let taper = (1.0 - tl).sqrt() * (1.0 - 0.25 * tl);
-            let across = f.half_w * taper.max(0.08) * (1.0 + slope * slope).sqrt();
-            let fade = 1.0 - 0.85 * smoothstep(0.7, 1.0, tl);
+            let c_raw = fibre_center(f, &shape, v);
+            let c = c_raw + (0.5 - c_raw) * converge;
+            let c_p = fibre_center(f, &shape, v + px);
+            let c_m = fibre_center(f, &shape, v - px);
+            let slope = ((c_p + (0.5 - c_p) * converge) - (c_m + (0.5 - c_m) * converge)) / (2.0 * px);
+            let taper = (1.0 - tl * 0.88).max(0.0).sqrt() * (1.0 - 0.18 * tl);
+            let across = f.half_w * taper.max(0.24) * (1.0 + slope * slope).sqrt();
+            let fade = 1.0 - 0.72 * smoothstep(0.74, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
         let grad = 0.68 + 0.44 * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
-        let root_fill = 0.92 * (1.0 - smoothstep(0.08, 0.25, v));
-        let root_ao = 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.3, v));
-        let tip_cut = 1.0 - smoothstep(0.96, 1.0, v);
+        // Solid cohesive core through the upper lock body (v = 0..0.52) smoothly yielding to
+        // overlapping tapered tip clumps (v = 0.52..0.96) — eliminates mid-air splintering!
+        let root_fill = 0.96 * (1.0 - smoothstep(0.18, 0.56, v));
+        let core_half_w = 0.44 * (1.0 - 0.48 * smoothstep(0.20, 0.76, v));
+        let root_ao = 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.34, v));
+        let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.92, 0.985, v) };
         for x in 0..n {
             let u = (x as f32 + 0.5) * px;
             let mut clear = 1.0f32;
@@ -1034,8 +1047,10 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                     best = Some((score, i, d, slope));
                 }
             }
-            let margin = smoothstep(0.0, 0.05, u) * smoothstep(0.0, 0.05, 1.0 - u);
-            let alpha = (1.0 - clear).max(root_fill) * margin * tip_cut;
+            let margin = smoothstep(0.0, 0.06, u) * smoothstep(0.0, 0.06, 1.0 - u);
+            let core_u = 1.0 - smoothstep(core_half_w - 0.06, core_half_w + 0.02, (u - 0.5).abs());
+            let core_alpha = root_fill * core_u;
+            let alpha = (1.0 - clear).max(core_alpha) * margin * tip_cut;
             let (col_k, nrm, ao, rough) = match best {
                 Some((_, i, d, slope)) => {
                     let f = &fibres[i];

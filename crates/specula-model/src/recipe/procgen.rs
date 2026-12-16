@@ -332,6 +332,7 @@ pub(super) const PILUS_FIELDS: &[Field] = &[
     o("radius", Num),
     o("host", Name),
     o("chains", Bool),
+    o("cards", Bool),
 ];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
@@ -1970,6 +1971,9 @@ impl Ctx<'_> {
                 params.morph = hm;
             }
         }
+        if n.get("cards").is_some() {
+            params.cards = Some(self.bool(n, "cards", true));
+        }
         params.seed = if n.get("seed").is_some() {
             u64::from(self.int(n, "seed", 0, 0, i64::from(u32::MAX))?)
         } else {
@@ -2530,7 +2534,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, pending_atlas: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -3020,7 +3024,7 @@ impl Gen<'_, '_> {
                 s.transform(&t);
                 match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
-                    None => by_mat.push(BuiltPart { shape: s, tri_uvs: None, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
+                    None => by_mat.push(BuiltPart { shape: s, tri_uvs: None, pending_atlas: None, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
                 }
             }
         }
@@ -3114,6 +3118,9 @@ pub(super) fn bake_textures(
                 gpu += set.gpu_bytes();
                 if gpu > texgraph::MAX_MODEL_GPU_BYTES {
                     return Err(e("parts", ErrorCode::Limit, format!("the model's texture sets would take {gpu} GPU bytes; at most {} per model (fewer or smaller textures)", texgraph::MAX_MODEL_GPU_BYTES)).with_numbers(gpu as f64, texgraph::MAX_MODEL_GPU_BYTES as f64));
+                }
+                if work > MAX_BUILD_WORK {
+                    return Err(e("parts", ErrorCode::Limit, format!("with its textures the model needs {work} work units; at most {MAX_BUILD_WORK} (lower atlas/texture sizes)")).with_numbers(work as f64, MAX_BUILD_WORK as f64));
                 }
             }
             out.push((key.clone(), Arc::clone(set)));

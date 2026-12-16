@@ -750,7 +750,7 @@ impl LinearCache {
 /// A draw's wind term in its record's `ext.w`: only non-skinned `Lit` draws sway; 0 for the rest.
 pub fn wind_bits(d: &DrawItem) -> u32 {
     let w = &d.surface.wind;
-    if w.is_none() || d.material != Material::Lit || d.skin.is_some() {
+    if w.is_none() || d.material != Material::Lit || d.skin.is_some() || matches!(d.surface.ext, crate::MaterialExt::Skin(_)) {
         return 0;
     }
     let amount = ((w.amount.min(1.0) * 255.0).round() as u32).clamp(1, 255);

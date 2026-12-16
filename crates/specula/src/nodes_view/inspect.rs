@@ -1104,12 +1104,12 @@ pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<Mod
     Ok(Some(data))
 }
 
-/// Exactly the triangles of `mesh` whose part's material is `material` (compacted).
-fn material_mesh(mesh: &MeshData, material: &str) -> MeshData {
+/// Exactly the triangles of `mesh` matching `pred` on `Part::material` (compacted).
+fn filtered_parts_mesh(mesh: &MeshData, pred: impl Fn(&str) -> bool) -> MeshData {
     let mut out = MeshData::default();
     let mut remap = vec![u32::MAX; mesh.positions.len()];
     let has_uv = mesh.uvs.len() == mesh.positions.len();
-    for p in mesh.parts.iter().filter(|p| p.material.split('+').next() == Some(material)) {
+    for p in mesh.parts.iter().filter(|p| pred(&p.material)) {
         let start = (p.first_index as usize).min(mesh.indices.len());
         let end = start.saturating_add(p.index_count as usize).min(mesh.indices.len());
         for &oi in &mesh.indices[start..end] {
@@ -1136,8 +1136,13 @@ fn add_pilus(data: &mut ModernData, raw: &MeshData, host: &MeshData, host_materi
     let head_b = rig.and_then(|r| bone_index(Some(r), "head"));
     let mut found = Vec::new();
     for (_, name, material) in detect_pilus_parts(&data.recipe) {
-        let Some(mat) = material.filter(|m| Some(m.as_str()) != host_material) else { continue };
-        let hair = material_mesh(raw, &mat);
+        let Some(mat) = material else { continue };
+        let card_tag = format!("+__pilus_cards_{name}_");
+        let hair = if Some(mat.as_str()) == host_material {
+            filtered_parts_mesh(raw, |m| m.contains(&card_tag))
+        } else {
+            filtered_parts_mesh(raw, |m| m.split('+').next() == Some(mat.as_str()))
+        };
         if hair.positions.is_empty() {
             continue;
         }
@@ -1711,7 +1716,12 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBone
 fn fit_modern(data: &ModernData, ask: &Ask) -> Ask {
     let positions: Vec<[f64; 3]> = data.nodes.iter().map(|n| n.pos).collect();
     let reserve = if ask.picture.is_some() { 24 * 1024 } else { 0 };
-    let budget = ANSWER_BYTES.saturating_sub(reserve);
+    let ceiling = if ask.picture.is_none() && ask.format == crate::response::Format::Concise {
+        super::CONCISE_BYTES
+    } else {
+        ANSWER_BYTES
+    };
+    let budget = ceiling.saturating_sub(reserve);
     let mut cur = ask.clone();
     for _ in 0..6 {
         let bytes = build_modern_json(data, &positions, &data.bones, &data.calipers, &cur).to_string().len();
@@ -1721,7 +1731,7 @@ fn fit_modern(data: &ModernData, ask: &Ask) -> Ask {
         let ratio = (budget as f64 / bytes as f64) * 0.85;
         let next_n = ((cur.max_nodes as f64 * ratio) as usize).min(cur.max_nodes.saturating_sub(1));
         let next_l = ((cur.max_links as f64 * ratio) as usize).min(cur.max_links.saturating_sub(1));
-        cur.trimmed = Some((ANSWER_BYTES, ask.max_nodes, ask.max_links));
+        cur.trimmed = Some((ceiling, ask.max_nodes, ask.max_links));
         cur.max_nodes = next_n;
         cur.max_links = next_l;
         if next_n == 0 && next_l == 0 {
@@ -1836,13 +1846,14 @@ pub fn picture_modern(
     ask: &Ask,
     data: ModernData,
 ) -> Result<ToolOutput, Refusal> {
-    let mut fitted = fit_modern(&data, ask);
-    let Some(pic) = fitted.picture.clone() else {
+    let Some(pic) = ask.picture.clone() else {
         return Err(("invalid_argument", "'picture' is required".into(), vec![]));
     };
-    if pic.auto_closeups > 0 && fitted.zoom.is_none() && fitted.region.is_none() && fitted.focus_anomaly.is_none() {
-        fitted.zoom = Some(super::zoom::ZoomLevel::Macro);
+    let mut primary_ask = ask.clone();
+    if pic.auto_closeups > 0 && primary_ask.zoom.is_none() && primary_ask.region.is_none() && primary_ask.focus_anomaly.is_none() {
+        primary_ask.zoom = Some(super::zoom::ZoomLevel::Macro);
     }
+    let fitted = fit_modern(&data, &primary_ask);
 
     let extra_k = (pic.auto_closeups as usize).min(data.anomalies.len());
     if extra_k == 0 {
@@ -1858,13 +1869,13 @@ pub fn picture_modern(
     let mut tile_meta: Vec<Json> = Vec::with_capacity(1 + extra_k);
     if let Some(rgba) = decode_tile_rgba(&primary_imgs) {
         raw_tiles.push(rgba);
+        tile_meta.push(Json::obj([
+            ("tile", Json::from(0)),
+            ("kind", Json::from("primary")),
+            ("zoom", Json::from(fitted.zoom.map_or("macro", super::zoom::ZoomLevel::as_str))),
+            ("one_source", primary_json.get("one_source").cloned().unwrap_or(Json::Null)),
+        ]));
     }
-    tile_meta.push(Json::obj([
-        ("tile", Json::from(0)),
-        ("kind", Json::from("primary")),
-        ("zoom", Json::from(fitted.zoom.map_or("macro", super::zoom::ZoomLevel::as_str))),
-        ("one_source", primary_json.get("one_source").cloned().unwrap_or(Json::Null)),
-    ]));
 
     for ai in 0..extra_k {
         let mut sub_ask = fitted.clone();
@@ -1875,19 +1886,21 @@ pub fn picture_modern(
         if let Some(ref mut sp) = sub_ask.picture {
             sp.auto_closeups = 0;
         }
-        let (tj, tims) = send_one_modern_frame(tools, session, &sub_ask, data.clone())?;
+        let sub_fitted = fit_modern(&data, &sub_ask);
+        let (tj, tims) = send_one_modern_frame(tools, session, &sub_fitted, data.clone())?;
         if let Some(rgba) = decode_tile_rgba(&tims) {
+            let tile_idx = raw_tiles.len();
             raw_tiles.push(rgba);
+            let a = &data.anomalies[ai];
+            tile_meta.push(Json::obj([
+                ("tile", Json::from(tile_idx)),
+                ("kind", Json::from("anomaly_closeup")),
+                ("anomaly_index", Json::from(ai)),
+                ("code", Json::from(a.code)),
+                ("region", Json::from(a.region.as_str())),
+                ("one_source", tj.get("one_source").cloned().unwrap_or(Json::Null)),
+            ]));
         }
-        let a = &data.anomalies[ai];
-        tile_meta.push(Json::obj([
-            ("tile", Json::from(ai + 1)),
-            ("kind", Json::from("anomaly_closeup")),
-            ("anomaly_index", Json::from(ai)),
-            ("code", Json::from(a.code)),
-            ("region", Json::from(a.region.as_str())),
-            ("one_source", tj.get("one_source").cloned().unwrap_or(Json::Null)),
-        ]));
     }
 
     let (sw, sh, sheet_rgba, rects) = super::zoom::pack_contact_sheet(&raw_tiles);
