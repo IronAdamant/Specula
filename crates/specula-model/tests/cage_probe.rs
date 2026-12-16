@@ -288,9 +288,9 @@ pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2], Vec<Alternation>
         let (mut raw, mut banded) = (0, 0);
         let (mut dmax, mut dat) = (0.0f64, (0, 0));
         let mut listed = String::new();
-        for r in 3..ROWS {
-            for c in 0..cols {
-                if !plain(r, c) || g[r][c].is_none() {
+        for (r, row) in g.iter().enumerate().skip(3) {
+            for (c, cell) in row.iter().enumerate().take(cols) {
+                if !plain(r, c) || cell.is_none() {
                     continue;
                 }
                 if let Some(d) = departure(r, c, v) {

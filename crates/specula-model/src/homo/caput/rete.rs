@@ -330,12 +330,15 @@ fn on_line(r: usize, c: usize) -> bool {
     grid_has(r, c) && !matches!(cage_zone(r, c), Some("eye" | "nose" | "lips" | "chin" | "jaw" | "ear"))
 }
 
+/// The point of a head column on a neck row, given the grid as it stands, the row and the column.
+type NeckLine<'a> = &'a dyn Fn(&[Vec<D3>], usize, usize) -> D3;
+
 /// The grid's lines for the fairing: the neck's columns under the head's ([`REDUCE`]) and the
 /// places a head column's line passes on the neck's rows where it has no vertex there.
 struct FairLines<'a> {
     head_of_neck: [usize; NECK_COLS],
     /// The point of the head's column `c` on the neck's row `r` (the grid as it stands).
-    neck_line: &'a dyn Fn(&[Vec<D3>], usize, usize) -> D3,
+    neck_line: NeckLine<'a>,
 }
 
 impl FairLines<'_> {
