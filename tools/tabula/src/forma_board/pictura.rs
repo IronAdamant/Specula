@@ -42,6 +42,13 @@ pub struct Clay {
     faces: Vec<V>,
 }
 
+impl Clay {
+    /// The figure's vertices, metres.
+    pub fn positions(&self) -> &[V] {
+        &self.positions
+    }
+}
+
 /// Smooth normals, area-weighted, over vertices welded by their exact place. A figure whose
 /// triangles wind inward as a whole (negative volume) is turned outward first.
 pub fn clay(fig: &Figure) -> Clay {
@@ -137,17 +144,23 @@ const FLOOR: [u8; 3] = [96, 100, 110];
 /// Each pixel is the mean of `SS × SS` samples.
 const SS: usize = 2;
 
-/// Draws the clay as the camera sees it: RGBA, `w × h`.
-pub fn render(c: &Clay, cam: &Camera) -> Vec<u8> {
-    let (w, h) = (cam.w * SS, cam.h * SS);
+/// The normal a fragment is shaded with: the smooth normals at its triangle's corners, mixed by
+/// its weights and made unit; turned toward the eye where the triangle faces away (the inside,
+/// seen through an opening).
+fn shading_normal(c: &Clay, ti: usize, wts: [f64; 3], back: bool) -> V {
+    let t = c.tris[ti];
+    let n = unit(add(add(scale(c.normals[t[0] as usize], wts[0]), scale(c.normals[t[1] as usize], wts[1])), scale(c.normals[t[2] as usize], wts[2])));
+    if back { scale(n, -1.0) } else { n }
+}
+
+/// Every triangle the camera sees, rasterised at `ss × ss` samples a pixel, nearest first: `hit`
+/// is called with the sample's index, the triangle, its weights at the sample and whether the
+/// triangle faces away, each time a sample is nearer than any before it. Returns the depth of
+/// each sample (infinite where nothing is drawn).
+fn raster(c: &Clay, cam: &Camera, ss: usize, mut hit: impl FnMut(usize, usize, [f64; 3], bool)) -> Vec<f64> {
+    let (w, h) = (cam.w * ss, cam.h * ss);
     let mut depth = vec![f64::INFINITY; w * h];
-    let mut col = vec![[0.0f64; 3]; w * h];
-    // Lights, in the camera's frame: the key from the upper left and in front, a weak fill from
-    // the right, and a little light from above everywhere.
-    let toward_eye = scale(cam.forward, -1.0);
-    let key = unit(add(add(scale(cam.right, -0.50), scale(cam.up, 0.62)), scale(toward_eye, 0.60)));
-    let fill = unit(add(add(scale(cam.right, 0.75), scale(cam.up, -0.05)), scale(toward_eye, 0.65)));
-    let screens: Vec<[f64; 3]> = c.positions.iter().map(|&p| cam.screen(p, SS as f64)).collect();
+    let screens: Vec<[f64; 3]> = c.positions.iter().map(|&p| cam.screen(p, ss as f64)).collect();
     for (ti, t) in c.tris.iter().enumerate() {
         let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
         if let Some(band) = &cam.keep {
@@ -185,18 +198,47 @@ pub fn render(c: &Clay, cam: &Camera) -> Vec<u8> {
                     continue;
                 }
                 depth[idx] = z;
-                let mut n = unit(add(add(scale(c.normals[i0], w0), scale(c.normals[i1], w1)), scale(c.normals[i2], w2)));
-                // The inside of the figure, seen through an opening: darker, never coloured.
-                let mut dim = 1.0;
-                if back {
-                    n = scale(n, -1.0);
-                    dim = 0.45;
-                }
-                let lit = 0.17 + 0.72 * dot(n, key).max(0.0) + 0.17 * dot(n, fill).max(0.0) + 0.07 * (0.5 + 0.5 * n[1]);
-                col[idx] = scale(CLAY, lit * dim);
+                hit(idx, ti, [w0, w1, w2], back);
             }
         }
     }
+    depth
+}
+
+/// What the camera sees at the middle of each pixel, one sample a pixel: the nearest surface's
+/// place (metres, the figure's own frame) and the normal the pictures shade it with ([`render`]);
+/// `None` where nothing is drawn. Row-major, the picture's top row first.
+pub struct Surface {
+    pub at: Vec<Option<(V, V)>>,
+}
+
+/// The buffer of places and shading normals a camera sees (FORM_MEND 1, "The turning map").
+pub fn surface(c: &Clay, cam: &Camera) -> Surface {
+    let mut at: Vec<Option<(V, V)>> = vec![None; cam.w * cam.h];
+    raster(c, cam, 1, |idx, ti, wts, back| {
+        let t = c.tris[ti];
+        let p = add(add(scale(c.positions[t[0] as usize], wts[0]), scale(c.positions[t[1] as usize], wts[1])), scale(c.positions[t[2] as usize], wts[2]));
+        at[idx] = Some((p, shading_normal(c, ti, wts, back)));
+    });
+    Surface { at }
+}
+
+/// Draws the clay as the camera sees it: RGBA, `w × h`.
+pub fn render(c: &Clay, cam: &Camera) -> Vec<u8> {
+    let w = cam.w * SS;
+    let mut col = vec![[0.0f64; 3]; w * cam.h * SS];
+    // Lights, in the camera's frame: the key from the upper left and in front, a weak fill from
+    // the right, and a little light from above everywhere.
+    let toward_eye = scale(cam.forward, -1.0);
+    let key = unit(add(add(scale(cam.right, -0.50), scale(cam.up, 0.62)), scale(toward_eye, 0.60)));
+    let fill = unit(add(add(scale(cam.right, 0.75), scale(cam.up, -0.05)), scale(toward_eye, 0.65)));
+    let depth = raster(c, cam, SS, |idx, ti, wts, back| {
+        let n = shading_normal(c, ti, wts, back);
+        // The inside of the figure, seen through an opening: darker, never coloured.
+        let dim = if back { 0.45 } else { 1.0 };
+        let lit = 0.17 + 0.72 * dot(n, key).max(0.0) + 0.17 * dot(n, fill).max(0.0) + 0.07 * (0.5 + 0.5 * n[1]);
+        col[idx] = scale(CLAY, lit * dim);
+    });
     let floor_row = cam.floor.then(|| cam.screen([cam.centre[0], 0.0, cam.centre[2]], SS as f64)[1]);
     let mut out = vec![0u8; cam.w * cam.h * 4];
     for y in 0..cam.h {

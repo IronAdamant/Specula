@@ -1,0 +1,1241 @@
+//! The turning map (FORM_MEND 1, "The turning map"): a crease, a ledge and a ridge as numbers.
+//!
+//! A view is drawn as the pictures are (orthographic, the nearest surface, the normal the clay is
+//! shaded with) into a buffer of places and normals whose pixel is half the scale `L`, a length
+//! in fractions of the figure's own stature. At each pixel and in each of the picture's two
+//! directions the turning is the angle between the normals of the two pixels half an `L` to either
+//! side: degrees turned in `L`. It is *along* when the pair lies one above the other (a level
+//! crease or ledge) and *across* when side by side (a vertical ridge or groove); a *ridge* where
+//! the normals fan out, `(n2 - n1) . (p2 - p1) > 0`, a *groove* where they close. A pair more than
+//! [`OVERHANG`] `L` apart in space is the edge of something in front of something else: not a
+//! turning, and counted apart.
+
+use super::involucrum::{self, Cell};
+use super::littera;
+use super::pictura::{self, Camera, Clay, Tile};
+use super::sectio::Span;
+
+type V = [f64; 3];
+
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V, b: V) -> V {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The views the map is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Front,
+    /// From the figure's left (+x).
+    Side,
+    Back,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::Front, View::Side, View::Back];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Front => "front",
+            View::Side => "side",
+            View::Back => "back",
+        }
+    }
+
+    /// From the figure toward the camera.
+    pub fn toward(self) -> V {
+        match self {
+            View::Front => [0.0, 0.0, 1.0],
+            View::Side => [1.0, 0.0, 0.0],
+            View::Back => [0.0, 0.0, -1.0],
+        }
+    }
+
+    /// Whether `u` runs from the midline outward (front, back) or from the back edge to the
+    /// front edge (the side).
+    fn u_from_midline(self) -> bool {
+        self != View::Side
+    }
+}
+
+/// The four kinds of turning, in the order the files give them. Kind `k` is *along* when `k` is
+/// even and a *ridge* when `k >= 2`.
+pub const KINDS: [&str; 4] = ["groove_along", "groove_across", "ridge_along", "ridge_across"];
+
+fn is_along(k: usize) -> bool {
+    k.is_multiple_of(2)
+}
+fn is_ridge(k: usize) -> bool {
+    k >= 2
+}
+
+/// `L` unless told, fractions of stature: 0.004 (7 mm on a 1.75 m man).
+pub const SCALE_WHOLE: f64 = 0.004;
+/// `L` unless told when the range cut spans less than [`CLOSE_SPAN`] (the head): 0.002.
+pub const SCALE_CLOSE: f64 = 0.002;
+pub const CLOSE_SPAN: f64 = 0.25;
+/// The limits of `--turn-scale`: from a thousandth of stature (1.75 mm) to a fiftieth (35 mm).
+pub const SCALE_MIN: f64 = 0.001;
+pub const SCALE_MAX: f64 = 0.02;
+
+/// The scale `L` when none is told (the text's).
+pub fn default_scale(span: Span) -> f64 {
+    if span.to - span.from < CLOSE_SPAN { SCALE_CLOSE } else { SCALE_WHOLE }
+}
+
+/// A pair of pixels farther apart in space than this many `L` is an overhang.
+pub const OVERHANG: f64 = 2.5;
+
+/// The share of a row's pixels at or under a row's value: its 99th percentile.
+pub const PERCENTILE: f64 = 0.99;
+
+/// The most pixels one view's buffer may have: past it the scale is refused for that figure.
+pub const MAX_PIXELS: usize = 4_000_000;
+
+/// What a pair of pixels says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// The angle between the two normals, degrees, and whether they fan out.
+    Turned { deg: f64, ridge: bool },
+    /// The two lie more than [`OVERHANG`] `L` apart in space.
+    Overhang,
+}
+
+/// The turning between two points of a surface, each `(place, unit normal)`, `l` metres apart on
+/// the picture.
+pub fn turning(a: (V, V), b: (V, V), l: f64) -> Turn {
+    let d = sub(b.0, a.0);
+    if dot(d, d).sqrt() > OVERHANG * l {
+        return Turn::Overhang;
+    }
+    let (n1, n2) = (a.1, b.1);
+    let c = cross(n1, n2);
+    let deg = dot(c, c).sqrt().atan2(dot(n1, n2)).to_degrees();
+    Turn::Turned { deg, ridge: dot(sub(n2, n1), d) > 0.0 }
+}
+
+/// One pixel of a map: where it is and what its two pairs say (`None` where a pixel of the pair
+/// shows nothing: the figure's outline).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Px {
+    /// The place on the figure, metres, in its own frame.
+    pub at: V,
+    /// Height, a fraction of stature (the middle of the pixel's row).
+    pub h: f64,
+    /// Across the row's outline in this view: 0 at the midline (front, back) or the back edge
+    /// (side), 1 at the outer or the front edge.
+    pub u: f64,
+    pub along: Option<Turn>,
+    pub across: Option<Turn>,
+}
+
+impl Px {
+    /// The turning of kind `k` here, degrees: the pair's angle where it is of that kind, 0 where
+    /// it is of the other kind of its direction, `None` where the pair is an overhang or not whole.
+    pub fn value(&self, k: usize) -> Option<f64> {
+        match if is_along(k) { self.along } else { self.across } {
+            Some(Turn::Turned { deg, ridge }) => Some(if ridge == is_ridge(k) { deg } else { 0.0 }),
+            _ => None,
+        }
+    }
+}
+
+/// One view of one figure, measured.
+#[derive(Clone, Debug)]
+pub struct Map {
+    pub view: View,
+    /// Columns and rows (the range's rows only).
+    pub w: usize,
+    pub rows: usize,
+    /// The lowest row's lower edge and a pixel's height, fractions of stature (`step` is `L / 2`).
+    pub from: f64,
+    pub step: f64,
+    /// `L`, fraction of stature, and the stature, metres.
+    pub l: f64,
+    pub stature: f64,
+    /// Row by row from the lowest, column by column from the picture's left.
+    pub px: Vec<Option<Px>>,
+}
+
+impl Map {
+    /// The height of row `j`, fraction of stature.
+    pub fn h(&self, j: usize) -> f64 {
+        self.from + (j as f64 + 0.5) * self.step
+    }
+    pub fn get(&self, j: usize, c: usize) -> Option<&Px> {
+        self.px[j * self.w + c].as_ref()
+    }
+    /// A pixel's side, metres.
+    pub fn pixel_m(&self) -> f64 {
+        self.step * self.stature
+    }
+}
+
+/// How many rows a range has at the scale `l`: whole pixels of `l / 2` inside it.
+pub fn rows_of(span: Span, l: f64) -> usize {
+    (((span.to - span.from) / (l * 0.5)) + 1e-6).floor().max(1.0) as usize
+}
+
+/// The map of one figure in one view: `clay` drawn from `view`, its rows the range `span` at the
+/// scale `l` (fractions of `stature`, metres).
+pub fn map(clay: &Clay, view: View, stature: f64, span: Span, l: f64) -> Result<Map, String> {
+    let step = l * 0.5;
+    let pm = step * stature;
+    let rows = rows_of(span, l);
+    // The rows of the range, and one more below and above, so that its first and last rows have
+    // both pixels of their along pairs.
+    let tall = rows + 2;
+    let (y0, y1) = ((span.from - 2.0 * step) * stature, (span.to + 2.0 * step) * stature);
+    let cam_of = |w: usize, cx: V| {
+        let centre = [cx[0], span.from * stature + (tall as f64 * 0.5 - 1.0) * pm, cx[2]];
+        Camera::looking(view.toward(), centre, 1.0 / pm, w, tall)
+    };
+    let probe = cam_of(1, [0.0; 3]);
+    let across: Vec<f64> = clay.positions().iter().filter(|p| (y0..=y1).contains(&p[1])).map(|&p| dot(p, probe.right)).collect();
+    let (lo, hi) = across.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+    // Front and back are centred on the midline (x = 0); the side on the figure's own extent.
+    let (centre_x, half) = if !lo.is_finite() {
+        ([0.0; 3], 0.0)
+    } else if view.u_from_midline() {
+        ([0.0; 3], lo.abs().max(hi.abs()))
+    } else {
+        let mid = 0.5 * (lo + hi);
+        ([probe.right[0] * mid, 0.0, probe.right[2] * mid], 0.5 * (hi - lo))
+    };
+    let w = 2 * ((half / pm).ceil() as usize + 2);
+    if w * tall > MAX_PIXELS {
+        return Err(format!(
+            "the turning map's {} view at --turn-scale {l} would be {w} by {tall} pixels, past the ceiling of {MAX_PIXELS}: give a larger --turn-scale or a shorter --from/--to",
+            view.name()
+        ));
+    }
+    let cam = cam_of(w, centre_x);
+    let s = pictura::surface(clay, &cam);
+    let at = |j: isize, c: isize| -> Option<(V, V)> {
+        if c < 0 || c >= w as isize {
+            return None;
+        }
+        // Row j of the range (from the lowest) is the picture's row tall - 2 - j.
+        s.at[(tall as isize - 2 - j) as usize * w + c as usize]
+    };
+    let l_m = l * stature;
+    let front_left = cam.right[2] < 0.0;
+    let mut px = vec![None; rows * w];
+    for j in 0..rows {
+        let ji = j as isize;
+        let filled: Vec<usize> = (0..w).filter(|&c| at(ji, c as isize).is_some()).collect();
+        let (Some(&left), Some(&right)) = (filled.first(), filled.last()) else { continue };
+        let (le, re) = (left as f64 + 0.5, right as f64 + 0.5);
+        let mid = w as f64 * 0.5;
+        for &c in &filled {
+            let ci = c as isize;
+            let sx = c as f64 + 0.5;
+            let ratio = |a: f64, b: f64| if b > 0.0 { (a / b).clamp(0.0, 1.0) } else { 0.0 };
+            let u = if view.u_from_midline() {
+                if sx < mid { ratio(mid - sx, mid - le) } else { ratio(sx - mid, re - mid) }
+            } else if front_left {
+                ratio(re - sx, re - le)
+            } else {
+                ratio(sx - le, re - le)
+            };
+            let pair = |a: Option<(V, V)>, b: Option<(V, V)>| Some(turning(a?, b?, l_m));
+            let (place, _) = at(ji, ci).unwrap_or_default();
+            px[j * w + c] = Some(Px {
+                at: place,
+                h: span.from + (j as f64 + 0.5) * step,
+                u,
+                along: pair(at(ji - 1, ci), at(ji + 1, ci)),
+                across: pair(at(ji, ci - 1), at(ji, ci + 1)),
+            });
+        }
+    }
+    Ok(Map { view, w, rows, from: span.from, step, l, stature, px })
+}
+
+/// The nearest-rank `q` quantile of `v` (sorted in place), `None` when it is empty.
+pub fn percentile(v: &mut [f64], q: f64) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let rank = (q * v.len() as f64).ceil() as usize;
+    Some(v[rank.clamp(1, v.len()) - 1])
+}
+
+/// Each row's value of each kind: the [`PERCENTILE`] of that turning over the row's pixels that
+/// have a whole pair in its direction (0 where the pair is of the other kind); `None` where none.
+pub fn row_values(m: &Map) -> Vec<[Option<f64>; 4]> {
+    (0..m.rows)
+        .map(|j| {
+            std::array::from_fn(|k| {
+                let mut v: Vec<f64> = (0..m.w).filter_map(|c| m.get(j, c).and_then(|p| p.value(k))).collect();
+                percentile(&mut v, PERCENTILE)
+            })
+        })
+        .collect()
+}
+
+/// How many pairs of each row are overhangs (along and across together).
+pub fn overhangs(m: &Map) -> Vec<usize> {
+    (0..m.rows)
+        .map(|j| {
+            (0..m.w)
+                .filter_map(|c| m.get(j, c))
+                .map(|p| usize::from(p.along == Some(Turn::Overhang)) + usize::from(p.across == Some(Turn::Overhang)))
+                .sum()
+        })
+        .collect()
+}
+
+/// How near a reference's place must be to ours to count as the same place: in height (fraction
+/// of stature) and in `u`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slack {
+    pub h: f64,
+    pub u: f64,
+}
+
+impl Slack {
+    /// The text's: 0.005 of stature in height, 0.10 in `u`.
+    pub const DEFAULT: Slack = Slack { h: 0.005, u: 0.10 };
+    pub const H_MIN: f64 = 0.0005;
+    pub const H_MAX: f64 = 0.05;
+    pub const U_MIN: f64 = 0.01;
+    pub const U_MAX: f64 = 0.5;
+}
+
+/// The references' pixels of one kind, filed by place so that the greatest near a place is found
+/// without a walk of them all.
+pub struct Near {
+    slack: Slack,
+    nh: usize,
+    nu: usize,
+    cells: Vec<Vec<[f64; 3]>>,
+}
+
+impl Near {
+    /// Every pixel of kind `k` with a value in `maps` (one view of each reference).
+    pub fn new(maps: &[&Map], k: usize, slack: Slack) -> Near {
+        let nh = (1.0 / slack.h).ceil() as usize + 1;
+        let nu = (1.0 / slack.u).ceil() as usize + 1;
+        let mut cells = vec![Vec::new(); nh * nu];
+        for m in maps {
+            for p in m.px.iter().flatten() {
+                if let Some(v) = p.value(k) {
+                    let (ih, iu) = Near::cell(slack, nh, nu, p.h, p.u);
+                    cells[ih * nu + iu].push([p.h, p.u, v]);
+                }
+            }
+        }
+        Near { slack, nh, nu, cells }
+    }
+
+    fn cell(slack: Slack, nh: usize, nu: usize, h: f64, u: f64) -> (usize, usize) {
+        (((h / slack.h).floor().max(0.0) as usize).min(nh - 1), ((u / slack.u).floor().max(0.0) as usize).min(nu - 1))
+    }
+
+    /// The greatest value within the slack of `(h, u)`, `None` where no reference has one.
+    pub fn greatest(&self, h: f64, u: f64) -> Option<f64> {
+        let (ih, iu) = Near::cell(self.slack, self.nh, self.nu, h, u);
+        let mut best: Option<f64> = None;
+        for a in ih.saturating_sub(1)..=(ih + 1).min(self.nh - 1) {
+            for b in iu.saturating_sub(1)..=(iu + 1).min(self.nu - 1) {
+                for &[ph, pu, v] in &self.cells[a * self.nu + b] {
+                    if (ph - h).abs() <= self.slack.h + involucrum::ROUNDING && (pu - u).abs() <= self.slack.u + involucrum::ROUNDING {
+                        best = Some(best.map_or(v, |x| x.max(v)));
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// At each of our pixels and for each kind: ours and the greatest any reference shows within the
+/// slack of the same place (`None` with no reference, or none near).
+pub type Excess = Vec<[Option<(f64, Option<f64>)>; 4]>;
+
+/// Ours against the references, pixel by pixel ([`Excess`]).
+pub fn excess(ours: &Map, refs: &[&Map], slack: Slack) -> Excess {
+    let near: Vec<Near> = (0..4).map(|k| Near::new(refs, k, slack)).collect();
+    ours.px
+        .iter()
+        .map(|p| {
+            std::array::from_fn(|k| {
+                let p = p.as_ref()?;
+                let v = p.value(k)?;
+                Some((v, if refs.is_empty() { None } else { near[k].greatest(p.h, p.u) }))
+            })
+        })
+        .collect()
+}
+
+/// How far ours lies past the references at a pixel: ours less their greatest (less nothing where
+/// no reference has a value there).
+pub fn over(e: (f64, Option<f64>)) -> f64 {
+    e.0 - e.1.unwrap_or(0.0)
+}
+
+/// The envelope of the references' rows round ours, row by row and kind by kind: the least and
+/// the greatest of every reference's rows within `slack_rows` rows of ours.
+pub fn envelope(ours: &[[Option<f64>; 4]], refs: &[Vec<[Option<f64>; 4]>], slack_rows: usize) -> Vec<[Cell; 4]> {
+    ours.iter()
+        .enumerate()
+        .map(|(i, o)| {
+            std::array::from_fn(|k| {
+                let lo = i.saturating_sub(slack_rows);
+                let near = |r: &Vec<[Option<f64>; 4]>| -> Vec<Option<f64>> { (lo..=i + slack_rows).map(|j| r.get(j).and_then(|row| row[k])).collect() };
+                let (_, least, greatest) = involucrum::band(refs.iter().flat_map(near));
+                let n = refs.iter().filter(|r| near(r).iter().any(Option::is_some)).count();
+                let out = match (o[k], least, greatest) {
+                    (Some(v), Some(lo), Some(hi)) => Some(involucrum::outside(v, lo, hi)),
+                    _ => None,
+                };
+                Cell { n, least, greatest, ours: o[k], outside: out }
+            })
+        })
+        .collect()
+}
+
+/// The rows the slack in height spans, each way.
+pub fn slack_rows(slack: Slack, step: f64) -> usize {
+    (slack.h / step + 1e-9).floor() as usize
+}
+
+/// A place over the limit: neighbouring pixels of one kind, joined.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub view: View,
+    pub kind: usize,
+    /// At its worst pixel: height, `u`, ours in degrees, the references' greatest there, how far
+    /// ours is past them, and the place on ours (metres).
+    pub h: f64,
+    pub u: f64,
+    pub ours: f64,
+    pub refs: Option<f64>,
+    pub over: f64,
+    pub at: V,
+    /// Its longer extent on the picture, metres, and its pixels.
+    pub length: f64,
+    pub pixels: usize,
+}
+
+/// Every place of `m` over `within` degrees: the pixels of one kind whose [`over`] is past it,
+/// joined where they touch (sides or corners), each at its worst pixel; worst first.
+pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
+    let mut out = Vec::new();
+    for k in 0..4 {
+        let hot = |i: usize| ex[i][k].is_some_and(|e| over(e) > within);
+        let mut seen = vec![false; m.px.len()];
+        for start in 0..m.px.len() {
+            if seen[start] || !hot(start) {
+                continue;
+            }
+            seen[start] = true;
+            let mut stack = vec![start];
+            let (mut worst, mut n) = (start, 0usize);
+            let (mut c0, mut c1, mut r0, mut r1) = (usize::MAX, 0, usize::MAX, 0);
+            while let Some(i) = stack.pop() {
+                n += 1;
+                let (j, c) = (i / m.w, i % m.w);
+                (c0, c1, r0, r1) = (c0.min(c), c1.max(c), r0.min(j), r1.max(j));
+                let (a, b) = (ex[i][k].map_or(f64::NEG_INFINITY, over), ex[worst][k].map_or(f64::NEG_INFINITY, over));
+                if a > b || (a == b && i < worst) {
+                    worst = i;
+                }
+                for dj in -1isize..=1 {
+                    for dc in -1isize..=1 {
+                        let (jj, cc) = (j as isize + dj, c as isize + dc);
+                        if jj < 0 || cc < 0 || jj >= m.rows as isize || cc >= m.w as isize {
+                            continue;
+                        }
+                        let q = jj as usize * m.w + cc as usize;
+                        if !seen[q] && hot(q) {
+                            seen[q] = true;
+                            stack.push(q);
+                        }
+                    }
+                }
+            }
+            let (p, e) = (m.px[worst].expect("a hot pixel has a surface"), ex[worst][k].expect("a hot pixel has a value"));
+            out.push(Place {
+                view: m.view,
+                kind: k,
+                h: p.h,
+                u: p.u,
+                ours: e.0,
+                refs: e.1,
+                over: over(e),
+                at: p.at,
+                length: ((c1 - c0 + 1).max(r1 - r0 + 1)) as f64 * m.pixel_m(),
+                pixels: n,
+            });
+        }
+    }
+    rank(&mut out);
+    out
+}
+
+/// Worst first; then by view, height and `u`, so that the order does not depend on the walk.
+pub fn rank(v: &mut [Place]) {
+    let vi = |v: View| View::ALL.iter().position(|&x| x == v).unwrap_or(0);
+    v.sort_by(|a, b| b.over.total_cmp(&a.over).then(vi(a.view).cmp(&vi(b.view))).then(a.h.total_cmp(&b.h)).then(a.u.total_cmp(&b.u)).then(a.kind.cmp(&b.kind)));
+}
+
+/// How many places the summary lists.
+pub const WORST: usize = 20;
+
+/// A band of heights the summary counts in: a region of the body, or a tenth of the range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Band {
+    pub name: String,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// The range's tenths, named by their heights.
+pub fn tenths(span: Span) -> Vec<Band> {
+    (0..10)
+        .map(|i| {
+            let (a, b) = (span.from + (span.to - span.from) * i as f64 / 10.0, span.from + (span.to - span.from) * (i + 1) as f64 / 10.0);
+            Band { name: format!("{a:.3}-{b:.3}"), from: a, to: b }
+        })
+        .collect()
+}
+
+/// The regions of the cuts' envelope as bands.
+pub fn of_regions(r: &[involucrum::Region]) -> Vec<Band> {
+    r.iter().map(|r| Band { name: r.name.to_owned(), from: r.from, to: r.to }).collect()
+}
+
+fn band_of(bands: &[Band], h: f64) -> usize {
+    bands.iter().rposition(|b| h >= b.from).unwrap_or(0)
+}
+
+/// What one band says in one view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tally {
+    /// Rows with a value of ours.
+    pub rows: usize,
+    /// Rows past the references' greatest (or, with none, over the limit) by more than the limit,
+    /// in any kind; and by kind.
+    pub above: usize,
+    pub above_by: [usize; 4],
+    /// Rows under the references' least by more than the limit, in any kind; and by kind.
+    pub below: usize,
+    pub below_by: [usize; 4],
+    /// Overhangs of ours, and the references' least and greatest.
+    pub overhangs: usize,
+    pub refs_overhangs: Option<(usize, usize)>,
+}
+
+/// One view's rows counted in each band. With references, a row is outside by more than `within`
+/// where ours lies past the band by more; with none, where ours is over `within`.
+pub fn tally(env: &[[Cell; 4]], h: impl Fn(usize) -> f64, bands: &[Band], within: f64, ours_over: &[usize], refs_over: &[Vec<usize>]) -> Vec<Tally> {
+    let mut out = vec![Tally::default(); bands.len()];
+    for (j, row) in env.iter().enumerate() {
+        let t = &mut out[band_of(bands, h(j))];
+        if row.iter().all(|c| c.ours.is_none()) {
+            continue;
+        }
+        t.rows += 1;
+        let (mut up, mut down) = (false, false);
+        for (k, c) in row.iter().enumerate() {
+            let past = match (c.outside, c.ours, c.n) {
+                (Some(d), _, _) => d,
+                // No reference: ours against the limit alone.
+                (None, Some(v), 0) => v,
+                _ => 0.0,
+            };
+            if past > within {
+                t.above_by[k] += 1;
+                up = true;
+            } else if past < -within {
+                t.below_by[k] += 1;
+                down = true;
+            }
+        }
+        t.above += usize::from(up);
+        t.below += usize::from(down);
+    }
+    for (j, &n) in ours_over.iter().enumerate() {
+        out[band_of(bands, h(j))].overhangs += n;
+    }
+    if !refs_over.is_empty() {
+        for (bi, t) in out.iter_mut().enumerate() {
+            let counts = refs_over.iter().map(|r| r.iter().enumerate().filter(|(j, _)| band_of(bands, h(*j)) == bi).map(|(_, &n)| n).sum::<usize>());
+            t.refs_overhangs = counts.fold(None, |acc: Option<(usize, usize)>, n| Some(acc.map_or((n, n), |(a, b)| (a.min(n), b.max(n)))));
+        }
+    }
+    out
+}
+
+/// One view of the measured figure and of each reference, and what follows from them.
+pub struct Measured {
+    pub view: View,
+    pub ours: Map,
+    pub refs: Vec<Map>,
+    pub env: Vec<[Cell; 4]>,
+    pub excess: Excess,
+    pub places: Vec<Place>,
+    pub ours_over: Vec<usize>,
+    pub refs_over: Vec<Vec<usize>>,
+}
+
+/// Measures one view: ours and the references, their rows, the envelope, the excess and the
+/// places over `within`.
+pub fn measure(ours: Map, refs: Vec<Map>, slack: Slack, within: f64) -> Measured {
+    let rr: Vec<&Map> = refs.iter().collect();
+    let ex = excess(&ours, &rr, slack);
+    let rows: Vec<Vec<[Option<f64>; 4]>> = refs.iter().map(row_values).collect();
+    let env = envelope(&row_values(&ours), &rows, slack_rows(slack, ours.step));
+    let places = places(&ours, &ex, within);
+    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places }
+}
+
+fn cell(v: Option<f64>) -> String {
+    v.map_or_else(|| "-".to_owned(), |v| format!("{v:.2}"))
+}
+
+/// `turn-envelope.tsv`: a line for each row, view and kind.
+pub fn tsv(views: &[Measured], about: &[String], span: Span) -> String {
+    let mut s = String::new();
+    for line in about {
+        s.push_str("# ");
+        s.push_str(line);
+        s.push('\n');
+    }
+    s.push_str("h\tview\tkind\tleast\tgreatest\tours\toutside\n");
+    for m in views {
+        for (j, row) in m.env.iter().enumerate() {
+            for (k, c) in row.iter().enumerate() {
+                s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", span.h(m.ours.h(j)), m.view.name(), KINDS[k], cell(c.least), cell(c.greatest), cell(c.ours), cell(c.outside)));
+            }
+        }
+    }
+    s
+}
+
+/// The place's line in the summary.
+pub fn place_line(i: usize, p: &Place, bands: &[Band]) -> String {
+    format!(
+        "{:>2}. {:<5} h {:.4} u {:.2} {:<13} ours {:5.1} deg, references' greatest {} deg, past by {:.1}; at x {:+.0} y {:.0} z {:+.0} mm; length {:.0} mm ({} px) [{}]",
+        i + 1,
+        p.view.name(),
+        p.h,
+        p.u,
+        KINDS[p.kind],
+        p.ours,
+        p.refs.map_or_else(|| "-".to_owned(), |g| format!("{g:.1}")),
+        p.over,
+        p.at[0] * 1000.0,
+        p.at[1] * 1000.0,
+        p.at[2] * 1000.0,
+        p.length * 1000.0,
+        p.pixels,
+        bands[band_of(bands, p.h)].name
+    )
+}
+
+/// The twenty worst places of every view, worst first.
+pub fn worst(views: &[Measured]) -> Vec<Place> {
+    let mut all: Vec<Place> = views.iter().flat_map(|m| m.places.iter().copied()).collect();
+    rank(&mut all);
+    all.truncate(WORST);
+    all
+}
+
+fn tally_lines(s: &mut String, views: &[Measured], bands: &[Band], within: f64, refs: bool) {
+    s.push_str(&format!(
+        "  {:<11} {:<5} {:>5}  {:>6} (ga gx ra rx)  {:>6} (ga gx ra rx)  overhangs{}\n",
+        "band",
+        "view",
+        "rows",
+        if refs { "above" } else { "over" },
+        "below",
+        if refs { " ours (references' least..greatest)" } else { " ours" }
+    ));
+    for (bi, b) in bands.iter().enumerate() {
+        for m in views {
+            let t = tally(&m.env, |j| m.ours.h(j), bands, within, &m.ours_over, &m.refs_over)[bi];
+            let by = |v: [usize; 4]| v.iter().map(|n| format!("{n}")).collect::<Vec<_>>().join(" ");
+            s.push_str(&format!(
+                "  {:<11} {:<5} {:>5}  {:>6} ({})  {:>6} ({})  {}{}\n",
+                b.name,
+                m.view.name(),
+                t.rows,
+                t.above,
+                by(t.above_by),
+                t.below,
+                by(t.below_by),
+                t.overhangs,
+                t.refs_overhangs.map_or_else(String::new, |(a, z)| format!(" ({a}..{z})"))
+            ));
+        }
+    }
+}
+
+/// `turn-summary.txt`: the totals on its first line, the heading, the rows outside by band and
+/// view, and the twenty worst places.
+pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, span: Span, within: f64) -> String {
+    let refs = views.first().is_some_and(|m| !m.refs.is_empty());
+    let tenth = tenths(span);
+    let totals: Vec<Tally> = views.iter().map(|m| tally(&m.env, |j| m.ours.h(j), &[Band { name: String::new(), from: f64::NEG_INFINITY, to: f64::INFINITY }], within, &m.ours_over, &m.refs_over)[0]).collect();
+    let (rows, above, below) = totals.iter().fold((0, 0, 0), |a, t| (a.0 + t.rows, a.1 + t.above, a.2 + t.below));
+    let n_places: usize = views.iter().map(|m| m.places.len()).sum();
+    let mut s = if refs {
+        format!("TURNING ROWS OUTSIDE BY MORE THAN {within} DEG (--turn-within): {above} above the references' greatest, {below} below their least, of {rows} rows (every view); {n_places} places past the references' greatest by more than {within} deg\n")
+    } else {
+        format!("TURNING ROWS OVER {within} DEG (--turn-within), NO REFERENCE: {above} of {rows} rows (every view); {n_places} places over {within} deg\n")
+    };
+    for line in about {
+        s.push_str(line);
+        s.push('\n');
+    }
+    s.push_str("\nBY VIEW: rows, rows outside (above / below)\n");
+    for (m, t) in views.iter().zip(&totals) {
+        s.push_str(&format!("  {:<5} {} rows, {} above, {} below; overhangs ours {}\n", m.view.name(), t.rows, t.above, t.below, t.overhangs));
+    }
+    if let Some(r) = regions {
+        s.push_str("\nBY REGION AND VIEW (rows outside by more than the limit: any kind, then by kind; ga groove_along, gx groove_across, ra ridge_along, rx ridge_across)\n");
+        tally_lines(&mut s, views, r, within, refs);
+    }
+    s.push_str("\nBY TENTH OF THE RANGE AND VIEW (the same counts, by height alone: comparable between any two figures)\n");
+    tally_lines(&mut s, views, &tenth, within, refs);
+    let bands = regions.map_or(tenth, <[Band]>::to_vec);
+    s.push_str(&format!(
+        "\nTHE {WORST} WORST PLACES ({}): view, height (fraction of stature), u, kind, ours, the references' greatest within the slack, how far past, the worst pixel on ours (mm), the place's longer extent on the picture (mm), its pixels, its band\n",
+        if refs { "neighbouring pixels of one kind past the references' greatest by more than the limit, joined; ranked by how far past" } else { "neighbouring pixels of one kind over the limit, joined; ranked by degrees" }
+    ));
+    let w = worst(views);
+    if w.is_empty() {
+        s.push_str("  none\n");
+    }
+    for (i, p) in w.iter().enumerate() {
+        s.push_str(&format!("  {}\n", place_line(i, p, &bands)));
+    }
+    s
+}
+
+/// Degrees at which a picture's colour is full.
+pub const FULL_DEG: f64 = 30.0;
+const GREY: [f64; 3] = [92.0, 94.0, 100.0];
+const RIDGE: [f64; 3] = [236.0, 52.0, 40.0];
+const GROOVE: [f64; 3] = [52.0, 108.0, 250.0];
+const OVER_COL: [u8; 3] = [120, 104, 40];
+const BACKGROUND: [u8; 3] = [30, 32, 38];
+const MARK: [u8; 3] = [250, 250, 250];
+/// A tile is drawn about this tall (whole pixels of the map, enlarged).
+const TILE_H: usize = 640;
+const TILE_W_MAX: usize = 1000;
+
+fn mix(t: f64, to: [f64; 3]) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| (GREY[i] + (to[i] - GREY[i]) * t).round() as u8)
+}
+
+/// How much a map's pixels are enlarged on its tile.
+fn enlarge(m: &Map) -> usize {
+    (TILE_H / m.rows.max(1)).clamp(1, (TILE_W_MAX / m.w.max(1)).max(1))
+}
+
+fn tile_of(m: &Map, caption: String, colour: impl Fn(usize) -> [u8; 3], marks: &[(usize, Place)]) -> Tile {
+    let f = enlarge(m);
+    let (w, h) = (m.w * f, m.rows * f);
+    let mut rgba = vec![0u8; w * h * 4];
+    for j in 0..m.rows {
+        for c in 0..m.w {
+            let rgb = colour(j * m.w + c);
+            for dy in 0..f {
+                // Row 0 of the map is the lowest: the picture's last.
+                let y = (m.rows - 1 - j) * f + dy;
+                for dx in 0..f {
+                    let o = (y * w + c * f + dx) * 4;
+                    rgba[o..o + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+        }
+    }
+    for (rank, p) in marks {
+        // A square round the worst pixel, and the place's number beside it.
+        let j = ((p.h - m.from) / m.step).floor().max(0.0) as usize;
+        let Some(c) = (0..m.w).find(|&c| m.get(j.min(m.rows - 1), c).is_some_and(|q| q.at == p.at)) else { continue };
+        let (cx, cy) = (c * f + f / 2, (m.rows - 1 - j.min(m.rows - 1)) * f + f / 2);
+        let r = 4 + f;
+        for d in 0..=2 * r {
+            for (x, y) in [(cx + d, cy), (cx + d, cy + 2 * r), (cx, cy + d), (cx + 2 * r, cy + d)] {
+                let (x, y) = (x.wrapping_sub(r), y.wrapping_sub(r));
+                if x < w && y < h {
+                    rgba[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&MARK);
+                }
+            }
+        }
+        littera::draw(&mut rgba, w, h, (cx + r + 2).min(w.saturating_sub(1)), cy.saturating_sub(r), &format!("{rank}"), 1, MARK);
+    }
+    Tile { rgba, w, h, caption }
+}
+
+fn pixel_colour(p: Option<&Px>) -> [u8; 3] {
+    let Some(p) = p else { return BACKGROUND };
+    let turned = [p.along, p.across].into_iter().flatten().filter_map(|t| match t {
+        Turn::Turned { deg, ridge } => Some((deg, ridge)),
+        Turn::Overhang => None,
+    });
+    match turned.max_by(|a, b| a.0.total_cmp(&b.0)) {
+        Some((deg, ridge)) => mix(deg / FULL_DEG, if ridge { RIDGE } else { GROOVE }),
+        None if p.along == Some(Turn::Overhang) || p.across == Some(Turn::Overhang) => OVER_COL,
+        None => mix(0.0, GREY),
+    }
+}
+
+/// The tiles of one view: ours, each reference, and (with references) the excess, grooves blue and
+/// ridges red, deeper with the degrees; overhangs dull yellow. The worst places in this view are
+/// marked by their numbers on the last tile.
+pub fn tiles(m: &Measured, ours_label: &str, ref_labels: &[String], worst: &[Place]) -> Vec<Tile> {
+    let marks: Vec<(usize, Place)> = worst.iter().enumerate().filter(|(_, p)| p.view == m.view).map(|(i, p)| (i + 1, *p)).collect();
+    let refs = !m.refs.is_empty();
+    let say = |label: &str| format!("{label}: {} view, turning in L = {} of stature", m.view.name(), m.ours.l);
+    let mut v = vec![tile_of(&m.ours, say(ours_label), |i| pixel_colour(m.ours.px[i].as_ref()), if refs { &[][..] } else { &marks[..] })];
+    for (r, label) in m.refs.iter().zip(ref_labels) {
+        v.push(tile_of(r, say(label), |i| pixel_colour(r.px[i].as_ref()), &[]));
+    }
+    if refs {
+        let colour = |i: usize| -> [u8; 3] {
+            if m.ours.px[i].is_none() {
+                return BACKGROUND;
+            }
+            let best = (0..4).filter_map(|k| m.excess[i][k].map(|e| (over(e), k))).max_by(|a, b| a.0.total_cmp(&b.0));
+            match best {
+                Some((d, k)) if d > 0.0 => mix(d / FULL_DEG, if is_ridge(k) { RIDGE } else { GROOVE }),
+                _ => mix(0.0, GREY),
+            }
+        };
+        v.push(tile_of(&m.ours, format!("{}: ours past the references' greatest within the slack (numbers: the worst places)", m.view.name()), colour, &marks));
+    }
+    v
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::super::sectio::Figure;
+    use super::*;
+
+    /// A sphere of radius `r` at `c`, `n` segments round and `n / 2` from pole to pole.
+    pub fn sphere(fig: &mut Figure, c: V, r: f64, n: usize) {
+        let base = fig.positions.len() as u32;
+        let m = n / 2;
+        for i in 0..=m {
+            let th = std::f64::consts::PI * i as f64 / m as f64;
+            for j in 0..n {
+                let ph = std::f64::consts::TAU * j as f64 / n as f64;
+                fig.positions.push([c[0] + r * th.sin() * ph.cos(), c[1] + r * th.cos(), c[2] + r * th.sin() * ph.sin()]);
+            }
+        }
+        let id = |i: usize, j: usize| base + (i * n + j % n) as u32;
+        for i in 0..m {
+            for j in 0..n {
+                fig.tris.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                fig.tris.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            }
+        }
+    }
+
+    /// An open sheet: the profile `pts` swept from `s0` to `s1`, `place(point, s)` its place. Each
+    /// quad is four triangles round its middle, so that a vertex on a crease takes the same share
+    /// of each side (two triangles to a quad would lean its area-weighted normal to one side, and
+    /// the other way at the sheet's other end).
+    fn sheet(fig: &mut Figure, pts: &[[f64; 2]], s0: f64, s1: f64, place: impl Fn([f64; 2], f64) -> V) {
+        let base = fig.positions.len() as u32;
+        for &s in &[s0, s1] {
+            for &p in pts {
+                fig.positions.push(place(p, s));
+            }
+        }
+        let n = pts.len() as u32;
+        for i in 0..n - 1 {
+            let mid = [(pts[i as usize][0] + pts[i as usize + 1][0]) * 0.5, (pts[i as usize][1] + pts[i as usize + 1][1]) * 0.5];
+            let c = fig.positions.len() as u32;
+            fig.positions.push(place(mid, (s0 + s1) * 0.5));
+            let (a, b, d, e) = (base + i, base + i + 1, base + n + i + 1, base + n + i);
+            fig.tris.extend([[a, b, c], [b, d, c], [d, e, c], [e, a, c]]);
+        }
+    }
+
+    /// The profile `pts` (`(x, z)`) drawn upward from `y0` to `y1`.
+    fn strip(fig: &mut Figure, pts: &[[f64; 2]], y0: f64, y1: f64) {
+        sheet(fig, pts, y0, y1, |p, y| [p[0], y, p[1]]);
+    }
+
+    /// Points from `a` to `b`: one a tenth of `first` from `a`, then steps of `step` (so that a
+    /// corner's averaged normal reaches only a hair into the face).
+    fn line(a: [f64; 2], b: [f64; 2], first: f64, step: f64) -> Vec<[f64; 2]> {
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let at = |t: f64| [a[0] + (b[0] - a[0]) * t / len, a[1] + (b[1] - a[1]) * t / len];
+        let mut v = vec![a, at(first * 0.1)];
+        let mut t = first;
+        while t < len - first * 0.1 {
+            v.push(at(t));
+            t += step;
+        }
+        v.push(at(len - first * 0.1));
+        v.push(b);
+        v
+    }
+
+    fn joined(parts: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
+        let mut v: Vec<[f64; 2]> = Vec::new();
+        for p in parts {
+            for &q in p {
+                if v.last().is_none_or(|l| (l[0] - q[0]).abs() + (l[1] - q[1]).abs() > 1e-12) {
+                    v.push(q);
+                }
+            }
+        }
+        v
+    }
+
+    fn mapped(fig: &Figure, view: View, stature: f64, l: f64) -> Map {
+        map(&pictura::clay(fig), view, stature, Span::WHOLE, l).unwrap()
+    }
+
+    #[test]
+    fn a_sphere_turns_l_over_r_away_from_its_outline_as_a_ridge() {
+        // Stature 2 m and L 0.004 of it: 8 mm. A sphere of 0.2 m turns 0.04 rad, 2.29 deg.
+        let (r, stature, l) = (0.2, 2.0, 0.004);
+        let mut fig = Figure::default();
+        sphere(&mut fig, [0.0, 1.0, 0.0], r, 192);
+        let want = (l * stature / r).to_degrees();
+        for view in View::ALL {
+            let m = mapped(&fig, view, stature, l);
+            let mut n = 0;
+            for p in m.px.iter().flatten() {
+                // Away from the outline: within 0.4 of the radius of the middle, on the picture.
+                let off = [p.at[0], p.at[1] - 1.0, p.at[2]];
+                let across_picture = (dot(off, off) - dot(off, view.toward()).powi(2)).sqrt();
+                if across_picture > 0.4 * r {
+                    continue;
+                }
+                for t in [p.along, p.across] {
+                    let Some(Turn::Turned { deg, ridge }) = t else { panic!("{p:?}") };
+                    assert!(ridge, "a sphere fans out: {p:?}");
+                    assert!((deg - want).abs() < 0.1 * want, "{deg} against {want} at {p:?}");
+                }
+                n += 1;
+            }
+            assert!(n > 1000, "{n} pixels");
+            // A pair seen near the rim spans more than 2.5 L in depth (where the surface is more
+            // than 66 deg from facing the eye: L / cos > 2.5 L), so the overhang rule reads the rim
+            // of any round form as an overhang; nowhere else on a sphere.
+            for p in m.px.iter().flatten() {
+                if p.along == Some(Turn::Overhang) || p.across == Some(Turn::Overhang) {
+                    let off = [p.at[0], p.at[1] - 1.0, p.at[2]];
+                    let across_picture = (dot(off, off) - dot(off, view.toward()).powi(2)).sqrt();
+                    assert!(across_picture > 0.88 * r, "an overhang at {across_picture} of a radius {r}: {p:?}");
+                }
+            }
+        }
+    }
+
+    /// A box's corner seen on its edge (turned 45 deg about up): two faces of width `w` that meet at
+    /// a rounded edge of radius `rho`, the edge at `x = dx` in the picture, from `y0` to `y1`.
+    fn rounded_corner(rho: f64, w: f64, dx: f64, step: f64) -> Figure {
+        let arc: Vec<[f64; 2]> = (0..=8)
+            .map(|i| {
+                let a = std::f64::consts::FRAC_PI_2 * (1.0 - i as f64 / 8.0);
+                [-rho + rho * a.cos(), -rho + rho * a.sin()]
+            })
+            .collect();
+        let pts = joined(&[line([-w, 0.0], [-rho, 0.0], step, step), arc, line([0.0, -rho], [0.0, -w], step, step)]);
+        // Turned so that the corner's bisector faces +z.
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let turned: Vec<[f64; 2]> = pts.iter().map(|&[x, z]| [s * x - s * z + dx, s * x + s * z]).collect();
+        let mut fig = Figure::default();
+        strip(&mut fig, &turned, 0.2, 0.8);
+        fig
+    }
+
+    #[test]
+    fn a_box_with_one_rounded_edge_reads_a_ridge_of_90_degrees_across_there_and_nothing_elsewhere() {
+        // Stature 1, L 4 mm, a pixel 2 mm; the rounded edge of 0.4 mm lies on a pixel's boundary.
+        let fig = rounded_corner(0.0004, 0.05, 0.0, 0.001);
+        let m = mapped(&fig, View::Front, 1.0, 0.004);
+        let mid = m.w / 2;
+        let mut rows = 0;
+        for j in 0..m.rows {
+            let h = m.h(j);
+            if !(0.21..0.79).contains(&h) {
+                continue;
+            }
+            rows += 1;
+            for c in 0..m.w {
+                let Some(p) = m.get(j, c) else { continue };
+                if let Some(Turn::Turned { deg, ridge }) = p.across {
+                    if c + 1 == mid || c == mid {
+                        assert!((deg - 90.0).abs() < 1e-6 && ridge, "{deg} {ridge} at column {c} of {}", m.w);
+                    } else {
+                        assert!(deg < 1e-6, "{deg} at column {c}, the edge at {mid}");
+                    }
+                }
+                assert!(matches!(p.along, Some(Turn::Turned { deg, .. }) if deg < 1e-6), "{p:?}");
+            }
+            assert!(m.get(j, mid).and_then(|p| p.across).is_some() && m.get(j, mid - 1).and_then(|p| p.across).is_some());
+        }
+        assert!(rows > 250, "{rows}");
+    }
+
+    /// The profile of a plate with a V-notch of faces at `deg` from the plate, its bottom at `dx`.
+    fn notch_profile(deg: f64, half: f64, dx: f64, w: f64, step: f64) -> Vec<[f64; 2]> {
+        let depth = half * deg.to_radians().tan();
+        joined(&[
+            line([dx - w, 0.0], [dx - half, 0.0], step, step),
+            line([dx - half, 0.0], [dx, -depth], step, step),
+            line([dx, -depth], [dx + half, 0.0], step, step),
+            line([dx + half, 0.0], [dx + w, 0.0], step, step),
+        ])
+    }
+
+    /// A plate with a vertical V-notch of faces at `deg` from the plate, its bottom at `x = dx`.
+    fn notched(deg: f64, half: f64, dx: f64, w: f64, step: f64) -> Figure {
+        let mut fig = Figure::default();
+        strip(&mut fig, &notch_profile(deg, half, dx, w, step), 0.2, 0.8);
+        fig
+    }
+
+    #[test]
+    fn measure_reads_the_references_rows_within_the_slack_in_height() {
+        // A level groove of 60 deg at the middle of row 250 (h 0.501) on ours, two rows higher
+        // (h 0.505) on the reference: within the slack of 0.005 (two rows of 0.002), so not outside.
+        let level = |ys: f64| {
+            let mut fig = Figure::default();
+            sheet(&mut fig, &notch_profile(30.0, 0.08, ys, 0.3, 0.001), -0.15, 0.15, |p, x| [x, p[0], p[1]]);
+            fig
+        };
+        let (ours, reference) = (mapped(&level(0.501), View::Front, 1.0, 0.004), mapped(&level(0.505), View::Front, 1.0, 0.004));
+        assert!((ours.h(250) - 0.501).abs() < 1e-12);
+        let m = measure(ours, vec![reference], Slack::DEFAULT, 8.0);
+        let c = m.env[250][0];
+        assert!((c.ours.unwrap() - 60.0).abs() < 1e-6, "{c:?}");
+        assert!((c.greatest.unwrap() - 60.0).abs() < 1e-6 && c.outside == Some(0.0), "{c:?}");
+        // With a slack under a row the reference's groove is not near: ours is outside by 60.
+        let (ours, reference) = (mapped(&level(0.501), View::Front, 1.0, 0.004), mapped(&level(0.505), View::Front, 1.0, 0.004));
+        let tight = measure(ours, vec![reference], Slack { h: Slack::H_MIN, u: 0.1 }, 8.0);
+        assert!((tight.env[250][0].outside.unwrap() - 60.0).abs() < 1e-6, "{:?}", tight.env[250][0]);
+    }
+
+    #[test]
+    fn a_v_notch_reads_a_groove_and_its_lips_ridges() {
+        // L 4 mm, a pixel 2 mm; the notch's bottom at the middle of a pixel, its lips 80 mm away.
+        let fig = notched(30.0, 0.08, 0.001, 0.15, 0.001);
+        let m = mapped(&fig, View::Front, 1.0, 0.004);
+        let rows = row_values(&m);
+        let mut seen = 0;
+        for (j, row) in rows.iter().enumerate() {
+            if !(0.21..0.79).contains(&m.h(j)) {
+                continue;
+            }
+            seen += 1;
+            let mut groove = Vec::new();
+            let mut ridge = Vec::new();
+            for p in (0..m.w).filter_map(|c| m.get(j, c)) {
+                if let Some(Turn::Turned { deg, ridge: r }) = p.across {
+                    if deg > 1e-6 {
+                        if r { ridge.push((p.at[0], deg)) } else { groove.push((p.at[0], deg)) }
+                    }
+                }
+            }
+            let most = groove.iter().fold(0.0f64, |a, g| a.max(g.1));
+            assert!((most - 60.0).abs() < 1e-6, "the bottom turns twice 30 deg: {groove:?}");
+            assert!(groove.iter().all(|g| (g.0 - 0.001).abs() < 0.0035), "{groove:?}");
+            let lips = ridge.iter().fold(0.0f64, |a, g| a.max(g.1));
+            assert!((lips - 30.0).abs() < 1e-6, "{ridge:?}");
+            assert!(ridge.iter().all(|g| (g.0.abs() - 0.08).abs() < 0.0045), "{ridge:?}");
+            // The row's 99th percentile of grooves across is the second greatest of 150 and more
+            // pixels: one of the two at 30 deg beside the bottom, not the bottom's 60.
+            assert!(m.w >= 150);
+            assert!((row[1].unwrap() - 30.0).abs() < 1e-6, "{row:?}");
+        }
+        assert!(seen > 250);
+        // The places: one groove down the notch, one ridge down each lip, the groove worst.
+        let ex = excess(&m, &[], Slack::DEFAULT);
+        let p = places(&m, &ex, 8.0);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert_eq!((KINDS[p[0].kind], p[0].ours, p[0].refs), ("groove_across", p[0].over, None));
+        assert!((p[0].over - 60.0).abs() < 1e-6 && (p[0].at[0] - 0.001).abs() < 1e-9, "{:?}", p[0]);
+        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - 30.0).abs() < 1e-6), "{p:?}");
+        // Down the whole strip: 0.6 m, to a pixel or two.
+        assert!((p[0].length - 0.6).abs() < 0.0045, "{}", p[0].length);
+    }
+
+    #[test]
+    fn a_step_seen_from_the_front_is_an_overhang_and_not_a_turning() {
+        // A wall that steps back 40 mm (10 L) at half the height, the ledge between edge on.
+        let (d, ys) = (0.04, 0.5);
+        let profile = joined(&[line([0.2, d], [ys, d], 0.001, 0.001), line([ys, d], [ys, 0.0], 0.001, 0.001), line([ys, 0.0], [0.8, 0.0], 0.001, 0.001)]);
+        // The profile is (y, z): drawn across x from -0.15 to 0.15.
+        let mut fig = Figure::default();
+        sheet(&mut fig, &profile, -0.15, 0.15, |p, x| [x, p[0], p[1]]);
+        let m = mapped(&fig, View::Front, 1.0, 0.004);
+        let over = overhangs(&m);
+        for (j, &n_over) in over.iter().enumerate() {
+            let h = m.h(j);
+            if !(0.21..0.79).contains(&h) {
+                continue;
+            }
+            let straddles = (h - ys).abs() < m.step;
+            for p in (0..m.w).filter_map(|c| m.get(j, c)) {
+                if straddles {
+                    assert_eq!(p.along, Some(Turn::Overhang), "row {j} at {h}");
+                } else {
+                    assert!(matches!(p.along, Some(Turn::Turned { deg, .. }) if deg < 1e-6), "row {j} at {h}: {p:?}");
+                }
+                assert!(!matches!(p.across, Some(Turn::Turned { deg, .. }) if deg > 1e-6), "{p:?}");
+            }
+            assert_eq!(n_over > 0, straddles, "row {j}");
+        }
+        assert_eq!(over.iter().filter(|&&n| n > 0).count(), 2, "the two rows whose pairs straddle the step");
+    }
+
+    /// An ellipsoid with a bump on its front left: not the same from the front and the back, nor
+    /// from left and right.
+    fn lumpy(n: usize) -> Figure {
+        let mut fig = Figure::default();
+        sphere(&mut fig, [0.0, 0.5, 0.0], 1.0, n);
+        for p in &mut fig.positions {
+            *p = [p[0] * 0.15, 0.5 + (p[1] - 0.5) * 0.4, p[2] * 0.1];
+        }
+        sphere(&mut fig, [0.06, 0.55, 0.07], 0.04, n / 2);
+        fig
+    }
+
+    /// One figure at two densities reads the same within a degree, pixel by pixel, where its
+    /// surface faces the eye within 60 deg. Not at the rim: there a pair one L apart on the
+    /// picture spans up to 2.5 L of surface, and a coarse rim's polygon reads differently from a
+    /// fine one's (this figure's rows' 99th percentiles, which the rim sets, differ by up to 5 deg:
+    /// said in the lane's report, not mended here).
+    #[test]
+    fn one_figure_at_two_densities_reads_the_same_within_a_degree_where_it_faces_the_eye() {
+        let ellipsoid = |n: usize| {
+            let mut fig = Figure::default();
+            sphere(&mut fig, [0.0, 0.0, 0.0], 1.0, n);
+            for p in &mut fig.positions {
+                *p = [p[0] * 0.15, 0.5 + p[1] * 0.4, p[2] * 0.1];
+            }
+            fig
+        };
+        for view in View::ALL {
+            let (coarse, fine) = (mapped(&ellipsoid(96), view, 1.0, 0.004), mapped(&ellipsoid(288), view, 1.0, 0.004));
+            assert_eq!((coarse.w, coarse.rows), (fine.w, fine.rows));
+            let (mut compared, mut worst) = (0, 0.0f64);
+            for (p, q) in coarse.px.iter().zip(&fine.px) {
+                let (Some(p), Some(q)) = (p, q) else { continue };
+                let n = [p.at[0] / 0.0225, (p.at[1] - 0.5) / 0.16, p.at[2] / 0.01];
+                if dot(n, view.toward()) < 0.5 * dot(n, n).sqrt() {
+                    continue;
+                }
+                for k in 0..4 {
+                    if let (Some(x), Some(y)) = (p.value(k), q.value(k)) {
+                        worst = worst.max((x - y).abs());
+                        compared += 1;
+                    }
+                }
+            }
+            assert!(worst < 1.0 && compared > 20_000, "{}: {worst} over {compared}", view.name());
+        }
+    }
+
+    #[test]
+    fn a_figure_turned_to_face_the_other_way_reads_front_as_back() {
+        let fig = lumpy(96);
+        let turned = Figure { positions: fig.positions.iter().map(|&[x, y, z]| [-x, y, -z]).collect(), tris: fig.tris.clone() };
+        for (a, b) in [(View::Front, View::Back), (View::Back, View::Front)] {
+            let (m, t) = (mapped(&fig, a, 1.0, 0.004), mapped(&turned, b, 1.0, 0.004));
+            assert_eq!((m.w, m.rows), (t.w, t.rows));
+            let (rm, rt) = (row_values(&m), row_values(&t));
+            let mut differ = 0;
+            for (x, y) in rm.iter().zip(&rt) {
+                for k in 0..4 {
+                    match (x[k], y[k]) {
+                        (Some(x), Some(y)) => assert!((x - y).abs() < 1e-6, "{x} {y}"),
+                        (x, y) => assert_eq!(x.is_some(), y.is_some()),
+                    }
+                }
+            }
+            // And it is not the same as the figure's own other side: the bump is on one side only.
+            let other = row_values(&mapped(&fig, b, 1.0, 0.004));
+            for (x, y) in rm.iter().zip(&other) {
+                differ += (0..4).filter(|&k| matches!((x[k], y[k]), (Some(x), Some(y)) if (x - y).abs() > 0.5)).count();
+            }
+            assert!(differ > 5, "front and back of a lumpy figure differ: {differ}");
+        }
+    }
+
+    #[test]
+    fn the_scale_is_a_fraction_of_stature_and_finer_for_a_short_range() {
+        assert_eq!(default_scale(Span::WHOLE), 0.004);
+        assert_eq!(default_scale(Span { from: 0.84, to: 1.0 }), 0.002);
+        assert_eq!(default_scale(Span { from: 0.5, to: 0.75 }), 0.004, "a quarter is not less than a quarter");
+        assert_eq!(rows_of(Span::WHOLE, 0.004), 500);
+        assert_eq!(rows_of(Span { from: 0.84, to: 1.0 }, 0.002), 160);
+        // The same sphere on a figure twice as tall turns twice as far in L.
+        let mut fig = Figure::default();
+        sphere(&mut fig, [0.0, 1.0, 0.0], 0.2, 96);
+        let middle = |stature: f64| {
+            let m = mapped(&fig, View::Front, stature, 0.004);
+            let j = (0..m.rows).min_by(|&a, &b| (m.h(a) * stature - 1.0).abs().total_cmp(&(m.h(b) * stature - 1.0).abs())).unwrap();
+            m.get(j, m.w / 2).and_then(|p| p.value(3)).unwrap()
+        };
+        let (one, two) = (middle(2.0), middle(4.0));
+        assert!((two / one - 2.0).abs() < 0.05, "{one} {two}");
+    }
+
+    #[test]
+    fn the_percentile_is_the_nearest_rank() {
+        let mut v: Vec<f64> = (1..=200).map(f64::from).collect();
+        v[199] = 1000.0;
+        assert_eq!(percentile(&mut v, 0.99), Some(198.0));
+        assert_eq!(percentile(&mut [5.0], 0.99), Some(5.0));
+        assert_eq!(percentile(&mut [], 0.99), None);
+        let mut few = [3.0, 1.0, 2.0];
+        assert_eq!(percentile(&mut few, 0.5), Some(2.0));
+    }
+
+    #[test]
+    fn the_envelope_takes_the_references_rows_within_the_slack_in_height() {
+        let row = |v: f64| [Some(v), Some(0.0), None, Some(v)];
+        let ours: Vec<[Option<f64>; 4]> = (0..10).map(|i| row(if i == 5 { 20.0 } else { 1.0 })).collect();
+        // The reference has its crease two rows higher, and is smoother elsewhere.
+        let r: Vec<[Option<f64>; 4]> = (0..10).map(|i| row(if i == 7 { 20.0 } else { 0.5 })).collect();
+        let env = envelope(&ours, std::slice::from_ref(&r), 2);
+        assert_eq!(env[5][0].outside, Some(0.0), "{:?}", env[5][0]);
+        assert_eq!((env[5][0].least, env[5][0].greatest, env[5][0].n), (Some(0.5), Some(20.0), 1));
+        assert_eq!(env[2][0].outside, Some(0.5), "{:?}", env[2][0]);
+        assert_eq!(env[5][2].outside, None);
+        let tight = envelope(&ours, &[r], 1);
+        assert_eq!(tight[5][0].outside, Some(19.5));
+        assert_eq!(slack_rows(Slack::DEFAULT, 0.002), 2);
+        assert_eq!(slack_rows(Slack::DEFAULT, 0.001), 5);
+    }
+
+    #[test]
+    fn a_reference_with_the_same_crease_within_the_slack_takes_it_away() {
+        let ours = mapped(&notched(30.0, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
+        let same = mapped(&notched(30.0, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
+        let shallow = mapped(&notched(15.0, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
+        assert!(places(&ours, &excess(&ours, &[&same], Slack::DEFAULT), 8.0).is_empty());
+        // The shallow notch's bottom turns 30 deg and its lips 15: ours is past it by 30 at the
+        // bottom and by 15 at each lip.
+        let p = places(&ours, &excess(&ours, &[&shallow], Slack::DEFAULT), 8.0);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert!(KINDS[p[0].kind] == "groove_across" && (p[0].over - 30.0).abs() < 1e-6 && (p[0].refs.unwrap() - 30.0).abs() < 1e-6, "{:?}", p[0]);
+        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - 15.0).abs() < 1e-6), "{p:?}");
+        // A crease of the reference's 0.03 of u away is the same place; a slack in u of 0.01 is not.
+        let moved = mapped(&notched(30.0, 0.08, 0.001 + 0.0045, 0.15, 0.001), View::Front, 1.0, 0.004);
+        assert!(places(&ours, &excess(&ours, &[&moved], Slack::DEFAULT), 8.0).is_empty());
+        assert!(!places(&ours, &excess(&ours, &[&moved], Slack { h: 0.005, u: 0.01 }), 8.0).is_empty());
+    }
+}
