@@ -1345,6 +1345,46 @@ mod tests {
     }
 
     #[test]
+    fn each_legs_columns_are_its_own_side() {
+        // `standing()` with unlike legs: the right (-x) the box 0.08 by 0.08 centred on z 0, the
+        // left (+x) a kite 0.12 wide and 0.09 deep from z -0.02, widest a third of the way forward.
+        let mut f = Figure::default();
+        boxed(&mut f, [-0.16, 0.0, -0.05], [-0.06, 0.05, 0.20]);
+        boxed(&mut f, [0.06, 0.0, -0.05], [0.16, 0.05, 0.20]);
+        boxed(&mut f, [-0.15, 0.05, -0.04], [-0.07, 0.85, 0.04]);
+        sectio::tests::column(&mut f, &sectio::tests::kite(0.11, -0.02, 0.12, 0.09), 0.05, 0.85);
+        boxed(&mut f, [-0.18, 0.85, -0.10], [0.18, 1.50, 0.10]);
+        boxed(&mut f, [-0.08, 1.50, -0.09], [0.08, 1.75, 0.09]);
+        // The unlike legs move the toes' reckoning off +Z: cut as it stands (--turn 0), as given.
+        let b = bring(f, None, Some(0), false).unwrap();
+        let s = b.stature;
+        assert!((s - 1.75).abs() < 1e-12);
+        let env = involucrum::rows(&b.fig, s, sectio::Span::WHOLE, None);
+        let table = sectio::table(&b.fig, s, sectio::Span::WHOLE, None);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let (box_full, kite_full) = (4.0 / std::f64::consts::PI, 2.0 / std::f64::consts::PI);
+        for i in 5..45 {
+            let e = |c: &str| env[i][involucrum::COLUMNS.iter().position(|k| *k == c).unwrap()].unwrap();
+            let t = |c: &str| table[i].1[sectio::COLUMNS.iter().position(|k| *k == c).unwrap() - 1].unwrap();
+            // Measured in metres, but the shapes.
+            let em = |c: &str| e(c) * s;
+            let tm = |c: &str| t(c) * s;
+            for (c, want) in [("leg_r_w", 0.08), ("leg_r_d", 0.08), ("leg_l_w", 0.12), ("leg_l_d", 0.09), ("leg_gap", 0.12), ("leg_r_mid_x", -0.11), ("leg_l_mid_x", 0.11)] {
+                assert!(near(em(c), want) && near(tm(c), want), "row {i} {c}: {} {} want {want}", em(c), tm(c));
+            }
+            for (c, want) in [("leg_r_full", box_full), ("leg_r_widest_at", 0.5), ("leg_l_full", kite_full), ("leg_l_widest_at", 1.0 / 3.0)] {
+                assert!(near(e(c), want) && near(t(c), want), "row {i} {c}: {} {} want {want}", e(c), t(c));
+            }
+            // Fronts and backs as the figure was brought (whatever zero bring chose): the right's
+            // 0.04 and -0.04, the left's 0.07 and -0.02.
+            let zero = em("leg_r_front") - 0.04;
+            for (c, want) in [("leg_r_back", -0.04), ("leg_l_front", 0.07), ("leg_l_back", -0.02)] {
+                assert!(near(em(c) - zero, want), "row {i} {c}: {} want {want}", em(c) - zero);
+            }
+        }
+    }
+
+    #[test]
     fn a_body_inside_the_band_has_no_row_outside_and_one_past_it_has() {
         let rows_of = |f: Figure| {
             let b = bring(f, None, None, false).unwrap();
