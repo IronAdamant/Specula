@@ -27,7 +27,7 @@ use crate::nervus::planum;
 use crate::nervus::sectio::Skeleton;
 use crate::nervus::vinculum;
 use crate::rig::{Bone as RigBone, Rig};
-use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
+use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE, TAG_ORAL};
 
 /// Half-grid dimensions on the `+X` side: 11 columns (`0..=10`), 17 rows (`0..=16`).
 const COLS: usize = 11;
@@ -595,6 +595,8 @@ struct QuadMesh {
     quads: Vec<[usize; 4]>,
     /// Face-varying UVs per quad corner (aligned 1-to-1 with `quads`), preserving posterior seam cleanly.
     quad_uvs: Vec<[[f64; 2]; 4]>,
+    /// Per-quad surface tag (`TAG_FACE` or `TAG_ORAL`), preserved across mirroring and subdivision.
+    quad_tags: Vec<u8>,
 }
 
 type ShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
@@ -609,9 +611,14 @@ impl QuadMesh {
     }
 
     fn push_quad(&mut self, q: [usize; 4]) {
+        self.push_quad_tag(q, TAG_FACE);
+    }
+
+    fn push_quad_tag(&mut self, q: [usize; 4], tag: u8) {
         let uvs = [self.verts[q[0]].uv, self.verts[q[1]].uv, self.verts[q[2]].uv, self.verts[q[3]].uv];
         self.quads.push(q);
         self.quad_uvs.push(uvs);
+        self.quad_tags.push(tag);
     }
 
     /// Mirrors a `+X` half-mesh across `X = 0`, sharing every midline vertex (`on_midline == true`),
@@ -631,9 +638,11 @@ impl QuadMesh {
             }
         }
         let mir_uv = |uv: [f64; 2]| [1.0 - uv[0], uv[1]];
-        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
+        for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
             out.quads.push([mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]]);
             out.quad_uvs.push([mir_uv(ua), mir_uv(ud), mir_uv(uc), mir_uv(ub)]);
+            out.quad_tags.push(tag);
         }
         (out, mirror_of)
     }
@@ -744,8 +753,10 @@ impl QuadMesh {
         // 4. Four child quads per parent quad with bilinear face-varying UV subdivision.
         let mut quads = Vec::with_capacity(nf * 4);
         let mut quad_uvs = Vec::with_capacity(nf * 4);
+        let mut quad_tags = Vec::with_capacity(nf * 4);
         let mid2 = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
             let f = nv + fi;
             let eab = edge_idx[&(a.min(b), a.max(b))];
             let ebc = edge_idx[&(b.min(c), b.max(c))];
@@ -764,8 +775,9 @@ impl QuadMesh {
             quad_uvs.push([uf, ubc, uc, ucd]);
             quads.push([eda, f, ecd, d]);
             quad_uvs.push([uda, uf, ucd, ud]);
+            quad_tags.extend_from_slice(&[tag; 4]);
         }
-        QuadMesh { verts, quads, quad_uvs }
+        QuadMesh { verts, quads, quad_uvs, quad_tags }
     }
 
     fn subdivide(&self, levels: u32) -> QuadMesh {
@@ -1006,8 +1018,10 @@ impl QuadMesh {
         let colors: Vec<Rgba> = self.verts.iter().map(|v| v.color).collect();
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
         let mut tri_uvs = Vec::with_capacity(self.quads.len() * 2);
+        let mut tags = Vec::with_capacity(self.quads.len() * 2);
         let uv32 = |uv: [f64; 2]| [(uv[0] as f32) + 0.0, (uv[1] as f32) + 0.0];
-        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
+        for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
             let (pa, pb, pc, pd) = (self.verts[a].pos, self.verts[b].pos, self.verts[c].pos, self.verts[d].pos);
             let dac = dot(sub(pa, pc), sub(pa, pc));
             let dbd = dot(sub(pb, pd), sub(pb, pd));
@@ -1031,8 +1045,9 @@ impl QuadMesh {
                 tris.push([b as u32, c as u32, d as u32]);
                 tri_uvs.push([fb, fc, fd]);
             }
+            tags.push(tag);
+            tags.push(tag);
         }
-        let tags = vec![TAG_FACE; tris.len()];
         let mut joints = Vec::with_capacity(self.verts.len());
         let mut weights = Vec::with_capacity(self.verts.len());
         for v in &self.verts {
@@ -1094,6 +1109,8 @@ pub(crate) struct OpenHalfHead {
     pub quads: Vec<[usize; 4]>,
     /// Face-varying corner UVs per quad (aligned 1-to-1 with `quads`).
     pub quad_uvs: Vec<[[f64; 2]; 4]>,
+    /// Per-quad surface tags (`TAG_FACE` or `TAG_ORAL`, aligned 1-to-1 with `quads`).
+    pub quad_tags: Vec<u8>,
     /// The 11 bottom neck-ring vertices (`c = 0` front midline .. `c = 10` back midline).
     pub collar: [usize; HEAD_COLLAR_COLS],
     /// Landmark pins `(local_vid, target_pos)` on the `+X` half.
@@ -1123,6 +1140,7 @@ pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, c
         verts,
         quads: built.mesh.quads,
         quad_uvs: built.mesh.quad_uvs,
+        quad_tags: built.mesh.quad_tags,
         collar: built.collar,
         pins: built.pins,
         seam_y_bounds: built.seam_y_bounds,
@@ -1133,7 +1151,7 @@ pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, c
 /// (`head.eye_*.pupil`), accounting for rolled eyelid thickness and LBS blink chord clearance
 /// while keeping the pupil landmark well within surface tolerance.
 pub(crate) fn eye_seat_back(face_scale: f64) -> f64 {
-    (0.0024 * face_scale).min(0.0026)
+    (0.00192 * face_scale).min(0.00196)
 }
 
 /// Builds the two styled closed eyeballs and their face-varying triangle UVs for `lm`, shared with `homo::forma`.
@@ -1787,10 +1805,10 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         // Ring 1a: outer rolled eyelid margin crest, strictly inward in XY and strictly behind `p0`
         // in Z (never pushed in front of `p0`, so zero fold-back).
         let xy_lid = xy0 * 0.96;
-        let z_step_lid = if is_canthus { 0.0014 } else if is_upper { 0.00048 } else { 0.00055 } * lm.face_scale;
+        let z_step_lid = if is_canthus { 0.0014 } else if is_upper { 0.00042 } else { 0.00048 } * lm.face_scale;
         let mut z_lid = v0[2] - z_step_lid;
-        let r_lid_min = (lm.eye_radius * if is_upper { 1.27 } else { 1.22 })
-            .max(lm.eye_radius + (if is_upper { 0.0033 } else { 0.0026 }) * lm.face_scale);
+        let r_lid_min = (lm.eye_radius * if is_upper { 1.29 } else { 1.24 })
+            .max(lm.eye_radius + (if is_upper { 0.0035 } else { 0.0028 }) * lm.face_scale);
         let r_lid_cur = (xy_lid * xy_lid + z_lid * z_lid).sqrt();
         if r_lid_cur < r_lid_min && z_lid > 0.0 {
             let need_z = (r_lid_min * r_lid_min - xy_lid * xy_lid).max(0.0).sqrt();
@@ -1887,11 +1905,11 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     let throat_back = mesh.push_vert(QVert::with_uv([0.0, stomion[1], throat_z], DEFAULT_ORAL, [0.0, 0.55, 0.45], mouth_uv_c));
     for k in 0..4 {
         mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]]);
-        mesh.push_quad([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]]);
-        mesh.push_quad([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]]);
+        mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]], TAG_ORAL);
+        mesh.push_quad_tag([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]], TAG_ORAL);
     }
-    mesh.push_quad([m_r2[0], m_r2[1], m_r2[2], throat_back]);
-    mesh.push_quad([m_r2[2], m_r2[3], m_r2[4], throat_back]);
+    mesh.push_quad_tag([m_r2[0], m_r2[1], m_r2[2], throat_back], TAG_ORAL);
+    mesh.push_quad_tag([m_r2[2], m_r2[3], m_r2[4], throat_back], TAG_ORAL);
 
     // --- Feature 3: Sculpted R9-B3 Manifold Ear (helix, scapha, antihelix, concha, tragus, lobe) ---
     // Replaces 2x4 patch c=6..8, r=6..10. Proportions from R9-B3 S3 (Kent 2021): concha ~42% length
@@ -1916,31 +1934,33 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
         let is_tragus = k == 9 || k == 10;
         let is_anterior = (8..=11).contains(&k);
 
-        // Ring 1: posterior auricular wall & soft earlobe base.
-        let p1 = [tragion[0] + prot * flare[k] * 0.78, ear_c[1] + rad[1] * 1.03, ear_c[2] + rad[2] * 1.03];
+        // Ring 1: posterior auricular wall & soft earlobe base (kept cleanly medial to the
+        // anterior concha floor so the recessed bowl never self-intersects the back of the ear).
+        let p1 = [tragion[0] + prot * flare[k] * 0.45, ear_c[1] + rad[1] * 1.03, ear_c[2] + rad[2] * 1.03];
         // Ring 2: proud rolled outer helix rim crest (widest posterior rim framing scapha & antihelix).
-        let r2_x = if is_lobe { prot * flare[k] * 0.94 } else { prot * flare[k] * 1.24 };
+        let r2_x = if is_lobe { prot * flare[k] * 0.94 } else { prot * flare[k] * 1.22 };
         let p2 = [tragion[0] + r2_x, ear_c[1] + rad[1] * 0.98, ear_c[2] + rad[2] * 0.98];
-        // Ring 3: clearly recessed scapha valley (k=3..=8) + prominent anterior tragus tab (k=9,10) + lobe.
+        // Ring 3: recessed scapha valley (k=3..=8) + prominent anterior tragus tab (k=9,10) + lobe.
         let r3_x = if is_tragus {
             prot * 0.68
         } else if is_lobe {
             prot * flare[k] * 0.78
         } else if k == 11 {
-            prot * 0.22
+            prot * 0.30
         } else {
-            prot * flare[k] * 0.56
+            prot * flare[k] * 0.68
         };
         let p3 = [tragion[0] + r3_x, ear_c[1] + rad[1] * 0.76, ear_c[2] + rad[2] * 0.76];
-        // Ring 4: crisp raised posterior antihelix ridge (k=3..=7) + deeply recessed anterior concha bowl (k=8..=11,0,1).
+        // Ring 4: crisp raised posterior antihelix ridge (k=3..=7) + recessed anterior concha bowl
+        // (k=8..=11,0,1), strictly lateral to posterior auricular wall `p1`.
         let r4_x = if (3..=7).contains(&k) {
-            prot * flare[k] * 0.92
+            prot * flare[k] * 0.94
         } else if k == 2 {
-            prot * 0.62
+            prot * 0.68
         } else if is_anterior {
-            prot * 0.14
+            prot * 0.36
         } else {
-            prot * 0.34
+            prot * 0.46
         };
         let p4 = [tragion[0] + r4_x, ear_c[1] + rad[1] * 0.48, ear_c[2] + rad[2] * 0.48];
 
@@ -1965,16 +1985,16 @@ fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_botto
     }
     // 3 interior vertices closing the 12-gon ear rim with 8 pure quads (`i_mid` sits smoothly along
     // the central antihelix crest pinned to `ear_rim`, while `i_lo` and `i_hi` carve the upper/lower
-    // concha bowl & triangular fossa cleanly).
+    // concha bowl & triangular fossa strictly lateral to `ear_r1`).
     let i_lo = mesh.push_vert(QVert::with_uv(
-        [tragion[0] + prot * 0.34, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
+        [tragion[0] + prot * 0.60, ear_c[1] - 0.22 * ear_up_v[1], ear_c[2] - 0.22 * ear_up_v[2]],
         lerp_c(skin_c, DEFAULT_SOCKET, 0.36),
         [0.0, 1.0, 0.0],
         [ear_uv_c[0], ear_uv_c[1] + 0.02],
     ));
     let i_mid = mesh.push_vert(QVert::with_uv(ear_rim, lerp_c(skin_c, DEFAULT_SOCKET, 0.08), [0.0, 1.0, 0.0], ear_uv_c));
     let i_hi = mesh.push_vert(QVert::with_uv(
-        [tragion[0] + prot * 0.42, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
+        [tragion[0] + prot * 0.64, ear_c[1] + 0.22 * ear_up_v[1], ear_c[2] + 0.22 * ear_up_v[2]],
         lerp_c(skin_c, DEFAULT_SOCKET, 0.30),
         [0.0, 1.0, 0.0],
         [ear_uv_c[0], ear_uv_c[1] - 0.02],

@@ -348,14 +348,30 @@ impl RunningEngine {
     /// so Vulkan validation error checking is never vacuous (since `MessageSink` routes validation
     /// messages through capture `warnings` and `trace_incidents`, not only shutdown `stderr`).
     pub fn audit_validation(&mut self) -> (usize, Vec<String>, Json) {
+        let gpu_incidents = self.ok(
+            "trace_incidents",
+            Json::obj([
+                ("code", Json::from("gpu.validation")),
+                ("status", Json::from("all")),
+                ("limit", Json::from(100)),
+            ]),
+        );
         let incidents = self.ok("trace_incidents", Json::obj::<&str>([]));
         let mut msgs = self.capture_validation_warnings.clone();
-        if let Some(arr) = incidents.get("incidents").and_then(Json::as_array) {
-            for inc in arr {
-                let text = inc.to_string();
-                let low = text.to_ascii_lowercase();
-                if text.contains("VUID-") || low.contains("gpu.message") || low.contains("vulkan") || low.contains("validation") {
-                    msgs.push(text);
+        for src in [&gpu_incidents, &incidents] {
+            if let Some(arr) = src.get("incidents").and_then(Json::as_array) {
+                for inc in arr {
+                    let text = inc.to_string();
+                    let low = text.to_ascii_lowercase();
+                    if (text.contains("VUID-")
+                        || low.contains("gpu.validation")
+                        || low.contains("gpu.message")
+                        || low.contains("vulkan")
+                        || low.contains("validation"))
+                        && !msgs.contains(&text)
+                    {
+                        msgs.push(text);
+                    }
                 }
             }
         }
@@ -537,6 +553,11 @@ fn part11_11b_end_to_end_gpu_smoke() {
     ]));
     assert_one_source_ok(&wolf_nodes, "wolf sight_nodes");
 
+    let info = eng.ok("engine_info", Json::obj::<&str>([]));
+    let validation_enabled = info.get("validation").and_then(Json::as_bool).unwrap_or(false);
+    if Path::new(r"C:\VulkanSDK\1.4.363.0\Bin\VkLayer_khronos_validation.json").is_file() {
+        assert!(validation_enabled, "Khronos validation layer JSON is readable, so engine_info.validation must be true");
+    }
     let (val_errors, val_msgs, _incidents) = eng.audit_validation();
     assert_eq!(val_errors, 0, "expected 0 Vulkan validation errors, got: {val_msgs:?}");
 }

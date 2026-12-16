@@ -334,7 +334,7 @@ struct ChainState {
 pub struct SecondaryChainSolver {
     chains: Vec<ChainState>,
     colliders: Vec<CapsuleCollider>,
-    time_s: f32,
+    time_s: f64,
     /// Reusable FK model-space buffer (`skel.len()`).
     model_buf: Vec<Affine>,
     /// Reusable FK world-space buffer (`skel.len()`).
@@ -494,7 +494,8 @@ impl SecondaryChainSolver {
         }
         let dt = finite_or(dt, 1.0 / 60.0).clamp(1.0e-4, 0.05);
         let world_xform = finite_affine(world_xform);
-        self.time_s += dt;
+        self.time_s += f64::from(dt);
+        let wind_time_s = (self.time_s - dmath::floor_f64(self.time_s / 1024.0) * 1024.0) as f32;
         // 1. Evaluate base pose FK in model and world space.
         skel.model_space(pose, &mut self.model_buf);
         self.world_buf.clear();
@@ -539,7 +540,7 @@ impl SecondaryChainSolver {
             let eff_friction = finite_or(chain.cfg.effective_friction(), 0.15).clamp(0.0, 1.0);
             let eff_mass = finite_or(chain.cfg.effective_mass(), 1.0).clamp(0.05, 100.0);
             let damp = finite_or(chain.cfg.damping + 0.45 * eff_friction, 0.1).clamp(0.0, 0.96);
-            let inertia = finite_or(chain.cfg.parent_inertia, 1.0).clamp(0.0, 2.0);
+            let inertia = finite_or(chain.cfg.parent_inertia, 1.0).clamp(0.0, 1.0);
             let cos_max_bend = dmath::cos(finite_or(chain.cfg.max_bend_deg, 75.0).clamp(5.0, 179.0).to_radians());
             let margin_w = finite_or(chain.cfg.margin_m, 0.005).clamp(0.0, 0.5) * entity_scale;
             let grav = finite_v3(chain.cfg.gravity, [0.0, -9.81, 0.0]);
@@ -561,7 +562,7 @@ impl SecondaryChainSolver {
                 let carried_v = math3::add(math3::scale(raw_v, inertia), math3::scale(target_delta, 1.0 - inertia));
                 let v = math3::scale(carried_v, 1.0 - damp);
                 let vel_ms = math3::scale(v, 1.0 / dt);
-                let w_vel = wind.sample(chain.pos[j], self.time_s);
+                let w_vel = wind.sample(chain.pos[j], wind_time_s);
                 let vel_after_drag = math3::add(vel_ms, math3::scale(math3::sub(w_vel, vel_ms), drag_blend));
                 chain.prev[j] = chain.pos[j];
                 let next = math3::add(
@@ -695,7 +696,8 @@ fn finite_v3(v: V3, fallback: V3) -> V3 {
 }
 
 fn finite_affine(a: Affine) -> Affine {
-    let ok = a.cols.iter().flatten().all(|v| v.is_finite()) && a.t.iter().all(|v| v.is_finite());
+    let ok = a.cols.iter().flatten().all(|v| v.is_finite() && v.abs() <= 1e6)
+        && a.t.iter().all(|v| v.is_finite() && v.abs() <= 1e6);
     if ok { a } else { Affine::IDENTITY }
 }
 

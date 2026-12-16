@@ -447,20 +447,26 @@ impl Engine {
             .iter()
             .filter(|e| {
                 let pos = e.world_position();
-                let sx = e.scale.x.abs().clamp(0.5, 4.0);
-                let sy = e.scale.y.abs().clamp(0.5, 4.0);
-                let sz = e.scale.z.abs().clamp(0.5, 4.0);
-                // Conservative character/prop vertical bounding box tested strictly against the
-                // camera frustum (handles head/hand close-ups when feet at `y = 0` sit below the
-                // frame, without stalling on off-screen or behind-camera entities).
-                let lo = pos - Vec3::new(sx, 0.25 * sy, sz);
-                let hi = pos + Vec3::new(sx, 2.0 * sy, sz);
+                let m = e.model();
+                let s = Vec3::new(m.cols[0][0], m.cols[0][1], m.cols[0][2])
+                    .length()
+                    .max(Vec3::new(m.cols[1][0], m.cols[1][1], m.cols[1][2]).length())
+                    .max(Vec3::new(m.cols[2][0], m.cols[2][1], m.cols[2][2]).length())
+                    .clamp(1.0, 25.0);
+                // Conservative world-scaled vertical envelope tested strictly against the frustum
+                // (handles head/hand close-ups and large/rotated entities without behind-camera stalls).
+                let lo = pos - Vec3::new(s, 0.25 * s, s);
+                let hi = pos + Vec3::new(s, 2.0 * s, s);
                 views.iter().any(|v| {
                     if !sight::in_frame(e, v.include_ui) {
                         return false;
                     }
                     let vp = v.camera.view_proj(v.width, v.height);
-                    crate::streaming::box_in_view(&vp, lo, hi)
+                    if crate::streaming::box_in_view(&vp, lo, hi) {
+                        return true;
+                    }
+                    let p = vp.mul_vec4(pos.extend(1.0));
+                    p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
                 })
             })
             .count()
@@ -1469,14 +1475,13 @@ impl Engine {
                 let m = e.model();
                 let at = |v: [f32; 3]| m.transform_point(Vec3::new(v[0], v[1], v[2]));
                 let posed_xforms = self.models.bone_transforms(e, opts.time_s);
-                if let Some((ref names, ref model_xf, _)) = posed_xforms {
+                if let Some((ref names, ref model_xf, ref skin_xf)) = posed_xforms {
                     let by_name: std::collections::BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
                     posed_count += 1;
                     for b in &rig.bones {
                         let color = color_of(&b.name);
-                        let (head, tail) = if let Some(&bi) = by_name.get(b.name.as_str()).filter(|&&bi| bi < model_xf.len()) {
-                            let rel = [b.tail[0] - b.head[0], b.tail[1] - b.head[1], b.tail[2] - b.head[2]];
-                            (at(model_xf[bi].t), at(model_xf[bi].apply_point(rel)))
+                        let (head, tail) = if let Some(&bi) = by_name.get(b.name.as_str()).filter(|&&bi| bi < model_xf.len() && bi < skin_xf.len()) {
+                            (at(model_xf[bi].t), at(skin_xf[bi].apply_point(b.tail)))
                         } else {
                             (at(b.head), at(b.tail))
                         };

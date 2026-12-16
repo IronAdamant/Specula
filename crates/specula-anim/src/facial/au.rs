@@ -191,7 +191,7 @@ impl AuState {
 
     /// Accumulates `w * other` into `self` across all AUs, gaze, and posture channels.
     pub fn add_scaled(&mut self, other: &AuState, w: f32) {
-        if w.abs() < 1e-6 {
+        if !w.is_finite() || w.abs() < 1e-6 {
             return;
         }
         for i in 0..Au::COUNT {
@@ -239,6 +239,9 @@ impl AuState {
     /// Applies lateral asymmetry in `[-1.0, 1.0]` (positive favours left `+X`, negative right `-X`)
     /// on expressive bilateral AUs, modelling Kwon 2023 natural 86.7% human facial asymmetry.
     pub fn apply_asymmetry(&mut self, asym: f32) {
+        if !asym.is_finite() {
+            return;
+        }
         let a = asym.clamp(-1.0, 1.0);
         if a.abs() < 1e-5 {
             return;
@@ -362,7 +365,9 @@ impl FaceBones {
             || lip_up.is_some()
             || lip_lo.is_some()
             || nose_l.is_some()
-            || nose_r.is_some();
+            || nose_r.is_some()
+            || chin.is_some()
+            || tongue.is_some();
         let has_29 = brow_l.is_some()
             || brow_r.is_some()
             || eyelid_l.is_some()
@@ -429,8 +434,6 @@ impl FaceBones {
             }
         };
 
-        let has_split_brow = (self.brow_in_l.is_some() && self.brow_out_l.is_some())
-            || (self.brow_in_r.is_some() && self.brow_out_r.is_some());
         let has_lo_lid = self.eyelid_lo_l.is_some() || self.eyelid_lo_r.is_some();
         let has_nose = self.nose_l.is_some() || self.nose_r.is_some();
         let has_lips = self.lip_up.is_some() || self.lip_lo.is_some();
@@ -460,7 +463,7 @@ impl FaceBones {
             let eye = if side == 0 { self.eye_l } else { self.eye_r };
 
             // 1. Brows (da Cruz 2004: 7.57–9.20 mm maximal brow raise; 8.6 mm nominal).
-            if has_split_brow {
+            if brow_in.is_some() && brow_out.is_some() {
                 push(
                     out,
                     brow_in,

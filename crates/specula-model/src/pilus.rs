@@ -680,11 +680,18 @@ impl HairAnchorSet {
         let mut crest_points: Vec<[f64; 3]> = Vec::new();
         let z_lo = neck_base[2].min(neck_top[2]) - 0.04 * ov;
         let z_hi = neck_top[2].max(neck_base[2]) + 0.08 * ov;
-        let ground_shift = if data.bones.len() > 1 && built.rig.bones.len() > 1 {
-            data.map_point(data.bones[1].head, &data.bones[1].scale_group)[1] - f64::from(built.rig.bones[1].head[1])
-        } else {
-            0.0
-        };
+        let ground_shift = data
+            .bones
+            .get(1)
+            .and_then(|db| {
+                built
+                    .rig
+                    .bones
+                    .iter()
+                    .find(|rb| rb.name == db.name)
+                    .map(|rb| data.map_point(db.head, &db.scale_group)[1] - f64::from(rb.head[1]))
+            })
+            .unwrap_or(0.0);
         let mut mid_best = f64::INFINITY;
         for sec in &data.trunk {
             let mut mc = data.map_point(sec.center, &sec.scale_group);
@@ -1278,6 +1285,7 @@ impl HairBuilder {
             let n0 = sub(normals[0], scale(tangs[0], dot(normals[0], tangs[0])));
             if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) }
         };
+        let root_n = prev_n;
         let mut prev_t = tangs[0];
         let mut root_w = base_width.max(0.0007);
         let mut root_c = [base_col[0] * 0.85, base_col[1] * 0.85, base_col[2] * 0.85, 1.0];
@@ -1337,7 +1345,7 @@ impl HairBuilder {
         // cross-neighbor ~67° << 75° smooth_angle so zero shading seams appear on the root ring).
         let (jr, wr) = skin[0];
         let root_pos = sub(pts[0], scale(tangs[0], (1.25 * root_w).max(0.0008)));
-        let root_tu = unit(cross(prev_n, tangs[0]));
+        let root_tu = unit(cross(root_n, tangs[0]));
         let root_id = self.push_vert(root_pos, root_c, [0.5, 0.0], root_tu, jr, wr);
         let r0 = rings[0];
         for i in 0..6 {
@@ -1359,7 +1367,8 @@ impl HairBuilder {
         // Closed tapered apex tip (6 outward CCW triangles meeting cleanly at `pts[last]`).
         let tip_c = [(tip_col[0] * 1.04).clamp(0.0, 1.0), (tip_col[1] * 1.04).clamp(0.0, 1.0), (tip_col[2] * 1.04).clamp(0.0, 1.0), 1.0];
         let (jt, wt) = skin[n.saturating_sub(1).min(skin.len() - 1)];
-        let tip_tu = unit(cross(prev_n, tangs[n - 1]));
+        let tip_n = Self::transport_normal(prev_t, prev_n, tangs[n - 1]);
+        let tip_tu = unit(cross(tip_n, tangs[n - 1]));
         let tip_id = self.push_vert(pts[n - 1], tip_c, [0.5, 1.0], tip_tu, jt, wt);
         let last = rings[n_seg - 1];
         for i in 0..6 {
@@ -1492,7 +1501,8 @@ impl HairBuilder {
     ) {
         let nl = n_lat.max(3);
         let ns = n_lon.max(6);
-        let top_tu = unit(cross([0.0, 1.0, 0.0], flow_axis));
+        let raw_top = cross([0.0, 1.0, 0.0], flow_axis);
+        let top_tu = if norm(raw_top) > 1e-6 { unit(raw_top) } else { [-1.0, 0.0, 0.0] };
         let top = self.push_vert([center[0], center[1] + radii[1], center[2]], col, [0.5, 0.0], top_tu, j, w);
         let mut rings: Vec<Vec<u32>> = Vec::with_capacity(nl - 1);
         for li in 1..nl {
@@ -2298,7 +2308,7 @@ fn build_human_facial(
         (_, _) => (4, 2, 2.4),
     };
     let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
-    let count = ((base_count as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+    let count = ((base_count as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3usize.min(max_locks), max_locks);
     let len = params.length_m.clamp(0.005, 0.22) * s;
     let curl_amp = params.curl_class.curl_strength() * 0.008 * s * vol;
 
@@ -2418,7 +2428,7 @@ fn build_creature_fur(
                 _ => (7, 2, 2.35),
             };
             let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
-            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(4, max_locks);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(4usize.min(max_locks), max_locks);
             let len = params.length_m.clamp(0.06, s * 0.42);
             let neck_axis = unit(sub(ca.neck_top, ca.neck_base));
             let tiers = if lod >= 3 { 1usize } else { 3usize };
@@ -2585,7 +2595,7 @@ fn build_creature_fur(
                 _ => (3, 2, 2.4),
             };
             let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
-            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(2, max_locks);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(2usize.min(max_locks), max_locks);
             let len = params.length_m.clamp(0.02, s * 0.25);
             for i in 0..count {
                 let t = i as f64 / (count - 1).max(1) as f64;
@@ -2613,7 +2623,7 @@ fn build_creature_fur(
                 _ => (4, 2, 2.3),
             };
             let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
-            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3usize.min(max_locks), max_locks);
             let tail_dir = unit(sub(ca.tail_tip, ca.tail_start));
             let u_ax = perp(tail_dir);
             let v_ax = unit(cross(tail_dir, u_ax));

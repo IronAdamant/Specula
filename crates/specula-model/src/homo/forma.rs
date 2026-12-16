@@ -703,6 +703,7 @@ struct BodyQuadMesh {
     verts: Vec<BVert>,
     quads: Vec<[usize; 4]>,
     quad_uvs: Vec<[[f64; 2]; 4]>,
+    quad_tags: Vec<u8>,
 }
 
 type BodyShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
@@ -717,13 +718,17 @@ impl BodyQuadMesh {
 
     fn push_quad(&mut self, q: [usize; 4]) {
         let uvs = [self.verts[q[0]].uv, self.verts[q[1]].uv, self.verts[q[2]].uv, self.verts[q[3]].uv];
-        self.quads.push(q);
-        self.quad_uvs.push(uvs);
+        self.push_quad_uv_tag(q, uvs, TAG_FACE);
     }
 
     fn push_quad_uv(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4]) {
+        self.push_quad_uv_tag(q, uvs, TAG_FACE);
+    }
+
+    fn push_quad_uv_tag(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4], tag: u8) {
         self.quads.push(q);
         self.quad_uvs.push(uvs);
+        self.quad_tags.push(tag);
     }
 
     /// Mirrors the `+X` half-body across `X = 0`, sharing midline vertices, reversing `-X` quad
@@ -764,10 +769,12 @@ impl BodyQuadMesh {
             }
         }
         let mir_uv = |uv: [f64; 2]| [1.0 - uv[0], uv[1]];
-        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
-            out.push_quad_uv(
+        for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            out.push_quad_uv_tag(
                 [mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]],
                 [mir_uv(ua), mir_uv(ud), mir_uv(uc), mir_uv(ub)],
+                tag,
             );
         }
         (out, mirror_of)
@@ -881,8 +888,10 @@ impl BodyQuadMesh {
         verts.extend(edge_pts);
         let mut quads = Vec::with_capacity(nf * 4);
         let mut quad_uvs = Vec::with_capacity(nf * 4);
+        let mut quad_tags = Vec::with_capacity(nf * 4);
         let mid2 = |x: [f64; 2], y: [f64; 2]| [0.5 * (x[0] + y[0]), 0.5 * (x[1] + y[1])];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
             let f = nv + fi;
             let eab = edge_idx[&(a.min(b), a.max(b))];
             let ebc = edge_idx[&(b.min(c), b.max(c))];
@@ -901,8 +910,9 @@ impl BodyQuadMesh {
             quad_uvs.push([uf, ubc, uc, ucd]);
             quads.push([eda, f, ecd, d]);
             quad_uvs.push([uda, uf, ucd, ud]);
+            quad_tags.extend_from_slice(&[tag; 4]);
         }
-        BodyQuadMesh { verts, quads, quad_uvs }
+        BodyQuadMesh { verts, quads, quad_uvs, quad_tags }
     }
 
     fn subdivide(&self, levels: u32) -> BodyQuadMesh {
@@ -1132,8 +1142,10 @@ impl BodyQuadMesh {
         let colors: Vec<Rgba> = self.verts.iter().map(|v| v.color).collect();
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
         let mut tri_uvs = Vec::with_capacity(self.quads.len() * 2);
+        let mut tags = Vec::with_capacity(self.quads.len() * 2);
         let f2 = |u: [f64; 2]| [u[0] as f32, u[1] as f32];
-        for (&[a, b, c, d], &[ua, ub, uc, ud]) in self.quads.iter().zip(&self.quad_uvs) {
+        for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
             let (pa, pb, pc, pd) = (self.verts[a].pos, self.verts[b].pos, self.verts[c].pos, self.verts[d].pos);
             let dac = dot(sub(pa, pc), sub(pa, pc));
             let dbd = dot(sub(pb, pd), sub(pb, pd));
@@ -1155,8 +1167,9 @@ impl BodyQuadMesh {
                 tris.push([b as u32, c as u32, d as u32]);
                 tri_uvs.push([f2(ub), f2(uc), f2(ud)]);
             }
+            tags.push(tag);
+            tags.push(tag);
         }
-        let tags = vec![TAG_FACE; tris.len()];
         let mut joints = Vec::with_capacity(self.verts.len());
         let mut weights = Vec::with_capacity(self.verts.len());
         for v in &self.verts {
@@ -2114,8 +2127,9 @@ fn build_half_body(
         v.on_midline = on_mid;
         head_vmap.push(mesh.push_vert(v));
     }
-    for (&q, &quv) in open_head.quads.iter().zip(&open_head.quad_uvs) {
-        mesh.push_quad_uv(q.map(|id| head_vmap[id]), quv.map(map_head_uv));
+    for (fi, (&q, &quv)) in open_head.quads.iter().zip(&open_head.quad_uvs).enumerate() {
+        let tag = open_head.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+        mesh.push_quad_uv_tag(q.map(|id| head_vmap[id]), quv.map(map_head_uv), tag);
     }
     let collar: [usize; COLS] = open_head.collar.map(|id| head_vmap[id]);
     // Smooth collar seam weight: blend neck (4) with chest (3) slightly at the lower collar.
@@ -2225,9 +2239,9 @@ fn build_half_body(
         // MEASURED radii/squareness on rows 1, 4, 7; ESTIMATE proportional sagittal S-curve offsets
         // and anatomical transitions (costal arch, IMF / lower pec border, clavicular shelf).
         match r {
-            0 => (hip_rx * 0.96, seat_rz * 0.92, seat_rz * 0.99, (p_hip * 0.92).max(2.0), -0.035 * seat_rz),
-            1 => (hip_rx * 1.00, seat_rz * 0.98, seat_rz * 1.04 - 0.35 * glute_amp, p_hip, -0.058 * seat_rz),
-            2 => (hip_rx * 1.00, seat_rz * 0.97, seat_rz * 1.04, p_hip, -0.028 * seat_rz),
+            0 => (hip_rx * 0.96, seat_rz * 0.91, seat_rz * 1.06, p_hip, -0.042 * seat_rz),
+            1 => (hip_rx * 1.00, seat_rz * 0.98, seat_rz * 1.10 - 0.35 * glute_amp, p_hip, -0.058 * seat_rz),
+            2 => (hip_rx * 1.00, seat_rz * 0.97, seat_rz * 1.06, p_hip, -0.028 * seat_rz),
             3 => (
                 0.52 * hip_rx + 0.48 * waist_rx,
                 0.46 * seat_rz + 0.54 * waist_rz,
@@ -2386,21 +2400,16 @@ fn build_half_body(
                 // and rounded subgluteal fold posteriorly (tucking cleanly under the buttocks).
                 if (1..=9).contains(&c) {
                     let lat = dmath::sin_cos_deg(az).0.max(0.0);
-                    let max_lift = (0.55 * (y_seat - y_rows[0])).clamp(0.0, 0.022 * s_h);
+                    let max_lift = (0.48 * (y_seat - y_rows[0])).clamp(0.0, 0.015 * s_h);
                     let ant_arch = if c <= 5 { 1.0 } else { 0.55 };
                     y_adj += max_lift * lat * lat * ant_arch;
                 }
-                if c == 0 {
-                    // Pubic symphysis gentle taper into perineal saddle.
-                    z -= 0.08 * seat_rz;
-                } else if c == 1 {
-                    z -= 0.025 * seat_rz;
-                } else if (7..=9).contains(&c) {
+                if (7..=9).contains(&c) {
                     // Rounded subgluteal fold recess beneath the gluteal cheek.
-                    z += 0.22 * glute_amp * if c == 8 { 1.0 } else { 0.60 };
+                    z += 0.15 * glute_amp * if c == 8 { 1.0 } else { 0.60 };
                 } else if c == 10 {
-                    // Deepened posterior natal cleft transition at base of glutes.
-                    z += 0.72 * glute_amp;
+                    // Posterior natal cleft transition at base of glutes.
+                    z += 0.35 * glute_amp;
                 }
             }
             // ESTIMATE: rounded shoulder/deltoid top + defined clavicular shelf & suprasternal notch at row 10.
@@ -2460,12 +2469,12 @@ fn build_half_body(
                 // Upper gluteal fullness & iliac shelf.
                 z -= 0.42 * glute_amp * if c == 8 { 1.0 } else { 0.62 };
             } else if r == 2 && c == 10 {
-                z += 0.52 * glute_amp;
+                z += 0.38 * glute_amp;
             } else if r == 1 && (7..=9).contains(&c) {
                 // Rounded gluteal apex on back of seat, crisp natal cleft at c=10.
                 z -= glute_amp * if c == 8 { 1.0 } else { 0.68 };
             } else if r == 1 && c == 10 {
-                z += 0.92 * glute_amp;
+                z += 0.55 * glute_amp;
             }
             tpos[r][c] = [x, y_adj, z];
         }

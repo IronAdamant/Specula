@@ -4601,14 +4601,15 @@ impl GpuModels {
         let live: BTreeSet<u64> = self.by_handle.iter().flatten().copied().collect();
         let uploaded = &self.uploaded;
         self.anim_sets.retain(|id, _| live.contains(id) && (!uploaded_only || uploaded.contains_key(id)));
+        self.anim.get_mut().rig_skels.retain(|id, _| live.contains(id));
         self.refresh_anim_sets(lib, world, uploaded_only);
     }
 
-    /// Forgets the spare animators and fallback rig skeleton of build `id` (its upload is gone: see `streaming`).
+    /// Forgets the spare animators of build `id` (its upload is gone under streaming eviction;
+    /// `rig_skels` is pruned only when `id` leaves `live` in `sync_anim_sets` so a VRAM-evicted
+    /// build keeps its facial skeleton when streamed back in).
     pub(crate) fn forget_animators(&mut self, id: u64) {
-        let a = self.anim.get_mut();
-        a.pool.remove(&id);
-        a.rig_skels.remove(&id);
+        self.anim.get_mut().pool.remove(&id);
     }
 
     /// Clears presentation-only per-entity facial controllers and lip-flap state after a world replacement
@@ -8062,5 +8063,35 @@ mod tests {
         apply_hair_material(&built.model, "hair_brown", MaterialKind::Standard, &mut streamed_mat, &mut streamed_surf);
         assert_eq!(streamed_mat, Material::Hair);
         assert!(matches!(streamed_surf.ext, MaterialExt::Hair(_)));
+
+        // Verify Fitzpatrick VI dark skin tone (`#3c2016`) + `micro_detail: "skin"` splits ONLY
+        // explicit `TAG_ORAL` mouth-interior triangles onto `__specula_oral` and stays watertight
+        // (`open_edge_count() == 0`) across ALL LODs (LOD0..LOD3).
+        let dark_style = Style::parse(
+            r##"{
+              "style": "dark_skin_oral_tag_check",
+              "materials": {
+                "skin": { "color": "#3c2016", "roughness": 0.62, "micro_detail": { "preset": "skin", "size": 32, "seed": 7 } }
+              }
+            }"##,
+        )
+        .expect("parse dark style");
+        let dark_recipe = r##"{
+          "recipe": 1,
+          "name": "dark_skin_hero",
+          "rig": { "homo": { "sex": "female", "expressions_full": true } },
+          "parts": [
+            { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "subdiv": 1, "expressions_full": true, "colors": { "skin": "#3c2016", "lip": "#4d231b" } } }
+          ]
+        }"##;
+        let dark_model = build(dark_recipe, &BuildParams::new(&dark_style)).expect("build dark-skinned hero");
+        assert!(dark_model.lods.len() >= 2, "expected multiple LODs");
+        for (li, lod) in dark_model.lods.iter().enumerate() {
+            assert_eq!(lod.open_edge_count(), 0, "LOD{li} must stay 100% watertight after post-LOD TAG_ORAL split");
+        }
+        let lod0 = &dark_model.lods[0];
+        let skin_tris: u32 = lod0.parts.iter().filter(|p| p.material.starts_with("skin")).map(|p| p.index_count / 3).sum();
+        let oral_tris: u32 = lod0.parts.iter().filter(|p| p.material == "__specula_oral").map(|p| p.index_count / 3).sum();
+        assert!(oral_tris > 0 && oral_tris * 10 < skin_tris, "only oral pocket splits to __specula_oral on dark skin: skin={skin_tris} oral={oral_tris}");
     }
 }

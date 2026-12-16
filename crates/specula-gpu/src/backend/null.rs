@@ -528,9 +528,6 @@ impl NullBackend {
             if batch.material == Material::Terrain && !self.variants.terrain {
                 continue;
             }
-            if batch.material == Material::Water && !self.variants.terrain {
-                continue;
-            }
             if batch.skinned && !self.variants.skinned {
                 continue;
             }
@@ -538,11 +535,10 @@ impl NullBackend {
                 continue;
             }
             if let Some(meta) = self.meshes.get(&batch.mesh.0) {
-                let mult = if batch.material == Material::Glass { 2 } else { 1 };
-                let tris = (meta.index_count as u64 / 3) * (batch.count as u64) * (mult as u64);
-                draw_calls += mult;
-                instances += batch.count * mult;
-                unbatched_draw_calls += batch.count * mult;
+                let tris = (meta.index_count as u64 / 3) * (batch.count as u64);
+                draw_calls += 1;
+                instances += batch.count;
+                unbatched_draw_calls += batch.count;
                 triangles += tris;
                 match batch.material {
                     Material::Hair => hair_draws += batch.count,

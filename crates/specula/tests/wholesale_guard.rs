@@ -31,7 +31,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("meshes", NoIds("shape meshes, by shape")),
     ("lathes", NoIds("meshes by lathe profile")),
     ("library", NoIds("recipes and builds")),
-    ("models", Keyed("its sync key and the anim env include world_generation; per-entity frames are re-checked by build")),
+    ("models", Reset("self.models.world_replaced()")),
     ("lod_window", NoIds("counts")),
     ("lod_capture", NoIds("counts")),
     ("draws", NoIds("the frame's draw list, rebuilt each frame")),

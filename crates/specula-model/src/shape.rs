@@ -34,6 +34,9 @@ pub const TAG_BEVEL: u8 = 1;
 /// degrees and were shaded as one curve (the picture check of stage 4). A part's own
 /// `smooth_angle` takes the tag off (the recipe's `build_parts`).
 pub const TAG_FACET: u8 = 2;
+/// Inner oral-cavity triangle (tagged explicitly by `homo::caput` so post-LOD material splitting
+/// can route mouth-interior geometry to untextured `"__specula_oral"` without RGB heuristics).
+pub const TAG_ORAL: u8 = 3;
 /// Two faces whose unit normals are within a degree of each other (their dot product at least
 /// cos 1°) are one surface at a shared corner, tagged or not: a facet never creases against a
 /// face within a degree of its plane. (Untagged faces already share within a degree: the smooth

@@ -38,7 +38,7 @@ pub const MAX_SPEAKER_ID: usize = 128;
 /// asymmetry (86.7% of seeds asymmetric with slight left-side dominance; 13.3% symmetric).
 pub fn natural_asymmetry(seed: u64, expressiveness: f32, explicit: Option<f32>) -> f32 {
     if let Some(a) = explicit {
-        return a.clamp(-1.0, 1.0);
+        return if a.is_finite() { a.clamp(-1.0, 1.0) } else { 0.0 };
     }
     if expressiveness <= 0.25 {
         return 0.0;
@@ -324,8 +324,10 @@ impl FacialParams {
             }
         }
         for (key, &val) in &self.au_overrides {
-            if let Some((au, mask)) = Au::parse_key(key) {
-                st.set_masked(au, mask, val);
+            if val.is_finite() {
+                if let Some((au, mask)) = Au::parse_key(key) {
+                    st.set_masked(au, mask, val);
+                }
             }
         }
         st
@@ -334,7 +336,7 @@ impl FacialParams {
 
 /// Evaluates [`FacialParams`] at runtime timestamp `time_s` with real-time speech `lip_flap` in `[0, 1]`.
 pub fn evaluate_params_at(params: &FacialParams, time_s: f64, lip_flap: f32) -> AuState {
-    let time_s = if time_s.is_finite() { time_s } else { 0.0 };
+    let time_s = if time_s.is_finite() && time_s.abs() <= 1e12 { time_s } else { 0.0 };
     let lip_flap = if lip_flap.is_finite() { lip_flap.clamp(0.0, 1.0) } else { 0.0 };
     let intensity = if params.intensity.is_finite() { params.intensity.clamp(0.0, 2.0) } else { 1.0 };
     let expr = if params.expressiveness.is_finite() { params.expressiveness.clamp(0.0, 1.5) } else { 1.0 };

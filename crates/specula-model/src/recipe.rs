@@ -2870,12 +2870,24 @@ impl AnalyticSkin {
             }
             direct.push(found);
         }
+        let mut used = vec![false; self.source_bones.len()];
+        for (js, ws) in self.joints.iter().zip(self.weights.iter()) {
+            for (&b, &w) in js.iter().zip(ws) {
+                if w > 0 && (b as usize) < used.len() {
+                    used[b as usize] = true;
+                }
+            }
+        }
         let mut bone_map: Vec<u8> = Vec::with_capacity(self.source_bones.len());
         let allow_ancestor_fold =
             total_non_root > 0 && (self.always_fold || matched_non_root * 2 >= total_non_root);
         for (i, name) in self.source_bones.iter().enumerate() {
             let idx = if let Some(b) = direct[i] {
                 b
+            } else if !used[i] {
+                // Unused source bones (e.g. `chest` on a 3-bone `homo_head` rig or `tail_base` on
+                // a bird/tailless rig) carry zero vertex weights and must not reject analytic skinning.
+                0
             } else if i == 0 && name == "root" && allow_ancestor_fold {
                 0
             } else if name == "jaw" {
@@ -2885,11 +2897,17 @@ impl AnalyticSkin {
                 let mut hit = None;
                 let mut hops = 0usize;
                 while let Some(p) = cur {
-                    if p == 0 || hops >= self.source_bones.len() {
+                    if hops >= self.source_bones.len() {
                         break;
                     }
                     if let Some(b) = direct.get(p).copied().flatten() {
                         hit = Some(b);
+                        break;
+                    }
+                    if p == 0 {
+                        if self.always_fold {
+                            hit = Some(0);
+                        }
                         break;
                     }
                     cur = self.source_parents.get(p).copied().flatten();
@@ -3129,107 +3147,41 @@ fn fill_uv_tangents(m: &mut MeshData) {
     }
 }
 
-/// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
-/// smooth angle and at its texture's seams).
-fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
-    let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some());
-    let mut mesh = MeshData::default();
-    let mut counts = Vec::with_capacity(parts.len());
-    for (k, (shape, info)) in parts.iter().enumerate() {
-        let mut m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-        if let Some(field) = &info.field {
-            if shade_field || field.all_lods {
-                field.shade(&mut m, tally, path)?;
-            }
-        }
-        if let Some(attrs) = &info.analytic_attrs {
-            attrs.apply(&mut m);
-        } else if any_tangents {
-            fill_uv_tangents(&mut m);
-        }
-        if let Some((rig, binds)) = skin {
-            let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()
-                && rig.bones.iter().zip(crate::homo::junctura::RIG.iter()).all(|(b, (n, _))| b.name == *n);
-            let (j, w) = if let Some(hs) = info.homo_skin.as_ref().filter(|_| is_human_rig) {
-                hs.bind(&m.positions, tally, path)?
-            } else if let Some(pair) = info.analytic_skin.as_ref().and_then(|s| s.bind(&m.positions, rig)) {
-                pair
-            } else if binds[k].radii.is_empty() {
-                rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
-            } else {
-                rig.bind_fleshed(&m.positions, &binds[k].bones, binds[k].blend, &binds[k].radii)
-            };
-            m.joints = j;
-            m.weights = w;
-        }
-        counts.push(m.positions.len());
-        mesh.merge(&m);
+/// Partitions a post-LOD closed `Shape` strictly by explicit `TAG_ORAL` (set by `homo::caput`),
+/// returning `(outer_shape, oral_shape)` while preserving shared boundary vertex positions verbatim
+/// so `MeshData::open_edge_count() == 0` across every LOD and dark skin tones are never misclassified.
+fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
+    if !shape.tags.contains(&crate::shape::TAG_ORAL) {
+        return None;
     }
-    mesh.group_by_material();
-    Ok((mesh, counts))
-}
-
-// (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
-pub(crate) use specula_core::hash::stream_seed;
-
-/// Splits dark-burgundy inner oral-cavity triangles (`m_r1..m_r2..throat_back` painted by
-/// `caput.rs`) out of a textured `homo_body` / `homo_head` mesh into a separate untextured
-/// `"__specula_oral"` sub-shape so `micro_detail` skin textures (which cannot read `v_tint` on
-/// Intel RaptorLake iGPUs) never wash out the dark recessed mouth interior when the jaw opens.
-/// Shared boundary vertex positions are preserved identically so `MeshData::open_edge_count() == 0`.
-#[allow(clippy::type_complexity)]
-fn split_oral_cavity(
-    shape: Shape,
-    joints: Vec<[u8; 4]>,
-    weights: Vec<[u8; 4]>,
-) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Option<(Shape, Vec<[u8; 4]>, Vec<[u8; 4]>)>) {
-    let is_oral_vert = |vi: usize| -> bool {
-        let c = shape.colors.get(vi).copied().unwrap_or([1.0; 4]);
-        c[0] < 0.50 && c[1] < 0.30 && c[2] < 0.32
-    };
-    let is_deep_oral_vert = |vi: usize| -> bool {
-        let c = shape.colors.get(vi).copied().unwrap_or([1.0; 4]);
-        c[0] < 0.36 && c[1] < 0.18 && c[2] < 0.20
-    };
     let mut oral_tris = Vec::new();
     let mut outer_tris = Vec::new();
     for (ti, &t) in shape.tris.iter().enumerate() {
-        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
-        if is_oral_vert(a)
-            && is_oral_vert(b)
-            && is_oral_vert(c)
-            && (is_deep_oral_vert(a) || is_deep_oral_vert(b) || is_deep_oral_vert(c))
-        {
-            oral_tris.push((t, shape.tags.get(ti).copied().unwrap_or(0)));
+        let tag = shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE);
+        if tag == crate::shape::TAG_ORAL {
+            oral_tris.push((t, tag));
         } else {
-            outer_tris.push((t, shape.tags.get(ti).copied().unwrap_or(0)));
+            outer_tris.push((t, tag));
         }
     }
     if oral_tris.is_empty() || outer_tris.is_empty() {
-        return (shape, joints, weights, None);
+        return None;
     }
-    let build_sub = |tris: &[([u32; 3], u8)]| -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    let build_sub = |tris: &[([u32; 3], u8)]| -> Shape {
         let mut remap = vec![u32::MAX; shape.positions.len()];
-        let mut pos = Vec::new();
-        let mut col = Vec::new();
-        let mut j = Vec::new();
-        let mut w = Vec::new();
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
         let mut out_t = Vec::with_capacity(tris.len());
         let mut out_tags = Vec::with_capacity(tris.len());
-        let has_skin = joints.len() == shape.positions.len() && weights.len() == shape.positions.len();
         for &(t, tag) in tris {
             let mut nt = [0u32; 3];
             for k in 0..3 {
                 let oi = t[k] as usize;
                 let ni = if remap[oi] == u32::MAX {
-                    let idx = pos.len() as u32;
+                    let idx = positions.len() as u32;
                     remap[oi] = idx;
-                    pos.push(shape.positions[oi]);
-                    col.push(shape.colors[oi]);
-                    if has_skin {
-                        j.push(joints[oi]);
-                        w.push(weights[oi]);
-                    }
+                    positions.push(shape.positions[oi]);
+                    colors.push(shape.colors[oi]);
                     idx
                 } else {
                     remap[oi]
@@ -3239,16 +3191,73 @@ fn split_oral_cavity(
             out_t.push(nt);
             out_tags.push(tag);
         }
-        (
-            Shape { positions: pos, colors: col, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new() },
-            j,
-            w,
-        )
+        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new() }
     };
-    let (outer_s, outer_j, outer_w) = build_sub(&outer_tris);
-    let (oral_s, oral_j, oral_w) = build_sub(&oral_tris);
-    (outer_s, outer_j, outer_w, Some((oral_s, oral_j, oral_w)))
+    Some((build_sub(&outer_tris), build_sub(&oral_tris)))
 }
+
+/// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
+/// smooth angle and at its texture's seams).
+fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
+    let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some());
+    let mut mesh = MeshData::default();
+    let mut counts = Vec::with_capacity(parts.len());
+    for (k, (shape, info)) in parts.iter().enumerate() {
+        let mut sub_entries: Vec<(MeshData, bool)> = Vec::new();
+        if info.uv_scale.is_some() {
+            if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
+                let m_outer = outer_s.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+                let m_oral = oral_s.finalize_welded(info.smooth_angle, "__specula_oral", None, info.weld);
+                sub_entries.push((m_outer, true));
+                sub_entries.push((m_oral, false));
+            }
+        }
+        if sub_entries.is_empty() {
+            let m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+            sub_entries.push((m, true));
+        }
+        let mut part_verts = 0usize;
+        for (mut m, allow_attrs) in sub_entries {
+            if let Some(field) = &info.field {
+                if shade_field || field.all_lods {
+                    field.shade(&mut m, tally, path)?;
+                }
+            }
+            if allow_attrs {
+                if let Some(attrs) = &info.analytic_attrs {
+                    attrs.apply(&mut m);
+                } else if any_tangents {
+                    fill_uv_tangents(&mut m);
+                }
+            } else if any_tangents {
+                fill_uv_tangents(&mut m);
+            }
+            if let Some((rig, binds)) = skin {
+                let is_human_rig = rig.bones.len() >= crate::homo::junctura::RIG.len()
+                    && rig.bones.iter().zip(crate::homo::junctura::RIG.iter()).all(|(b, (n, _))| b.name == *n);
+                let (j, w) = if let Some(hs) = info.homo_skin.as_ref().filter(|_| is_human_rig) {
+                    hs.bind(&m.positions, tally, path)?
+                } else if let Some(pair) = info.analytic_skin.as_ref().and_then(|s| s.bind(&m.positions, rig)) {
+                    pair
+                } else if binds[k].radii.is_empty() {
+                    rig.bind(&m.positions, &binds[k].bones, binds[k].blend)
+                } else {
+                    rig.bind_fleshed(&m.positions, &binds[k].bones, binds[k].blend, &binds[k].radii)
+                };
+                m.joints = j;
+                m.weights = w;
+            }
+            part_verts += m.positions.len();
+            mesh.merge(&m);
+        }
+        counts.push(part_verts);
+    }
+    mesh.group_by_material();
+    Ok((mesh, counts))
+}
+
+// (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
+pub(crate) use specula_core::hash::stream_seed;
 
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
@@ -3298,15 +3307,29 @@ fn build_parts(
                 let mut analytic_skin: Option<AnalyticSkin> = None;
                 let mut analytic_attrs: Option<AnalyticAttrs> = None;
                 let mut extra_eye_part: Option<BuiltPart> = None;
-                let mut extra_oral_part: Option<BuiltPart> = None;
                 let mut default_uv_scale: Option<f32> = None;
                 let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
+                let smooth = match &part.smooth_angle {
+                    Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
+                    None if recipe.smooth_angle.is_none()
+                        && matches!(node.op.as_str(), "homo_body" | "homo_head" | "pilus") =>
+                    {
+                        75.0
+                    }
+                    None if recipe.smooth_angle.is_none() && node.op == "body_plan" => 45.0,
+                    None => default_smooth,
+                };
                 let mut shape = if node.op == "homo_head" {
                     let (built_head, piece) = ctx.homo_head_built(node)?;
                     let head_bones = std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]);
                     let head_parents = std::sync::Arc::new(vec![None, Some(0), Some(1)]);
                     let (s, joints, weights) = match piece {
-                        "head" => (built_head.head, built_head.head_joints, built_head.head_weights),
+                        "head" => {
+                            if skin_is_textured && part.texture.is_none() {
+                                default_uv_scale = Some(0.12);
+                            }
+                            (built_head.head, built_head.head_joints, built_head.head_weights)
+                        }
                         "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
                         _ if skin_is_textured => {
                             let eye_shape = built_head.eyes;
@@ -3327,7 +3350,7 @@ fn build_parts(
                             extra_eye_part = Some(BuiltPart {
                                 shape: eye_shape,
                                 material: "__specula_eyes".into(),
-                                smooth_angle: 75.0,
+                                smooth_angle: smooth,
                                 lod_detail: 1.0,
                                 bones: Vec::new(),
                                 blend: None,
@@ -3341,38 +3364,7 @@ fn build_parts(
                             if part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            let (outer_s, outer_j, outer_w, oral_opt) =
-                                split_oral_cavity(built_head.head, built_head.head_joints, built_head.head_weights);
-                            if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
-                                let oral_skin = if !coarse && recipe.rig.is_some() {
-                                    Some(AnalyticSkin {
-                                        source_bones: std::sync::Arc::clone(&head_bones),
-                                        source_parents: std::sync::Arc::clone(&head_parents),
-                                        positions: std::sync::Arc::new(oral_shape.positions.clone()),
-                                        joints: std::sync::Arc::new(oral_j),
-                                        weights: std::sync::Arc::new(oral_w),
-                                        to_part: Affine::IDENTITY,
-                                        always_fold: false,
-                                    })
-                                } else {
-                                    None
-                                };
-                                extra_oral_part = Some(BuiltPart {
-                                    shape: oral_shape,
-                                    material: "__specula_oral".into(),
-                                    smooth_angle: 75.0,
-                                    lod_detail: 1.0,
-                                    bones: Vec::new(),
-                                    blend: None,
-                                    uv_scale: None,
-                                    weld: Default::default(),
-                                    field: None,
-                                    homo_skin: None,
-                                    analytic_skin: oral_skin,
-                                    analytic_attrs: None,
-                                });
-                            }
-                            (outer_s, outer_j, outer_w)
+                            (built_head.head, built_head.head_joints, built_head.head_weights)
                         }
                         _ => {
                             let mut s = built_head.head;
@@ -3407,47 +3399,14 @@ fn build_parts(
                             if skin_is_textured && part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            if skin_is_textured {
-                                let (outer_s, outer_j, outer_w, oral_opt) =
-                                    split_oral_cavity(built_body.body, built_body.body_joints, built_body.body_weights);
-                                if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
-                                    let oral_skin = if !coarse && recipe.rig.is_some() {
-                                        Some(AnalyticSkin {
-                                            source_bones: std::sync::Arc::clone(&bone_names),
-                                            source_parents: std::sync::Arc::clone(&bone_parents),
-                                            positions: std::sync::Arc::new(oral_shape.positions.clone()),
-                                            joints: std::sync::Arc::new(oral_j),
-                                            weights: std::sync::Arc::new(oral_w),
-                                            to_part: Affine::IDENTITY,
-                                            always_fold: false,
-                                        })
-                                    } else {
-                                        None
-                                    };
-                                    extra_oral_part = Some(BuiltPart {
-                                        shape: oral_shape,
-                                        material: "__specula_oral".into(),
-                                        smooth_angle: 75.0,
-                                        lod_detail: 1.0,
-                                        bones: Vec::new(),
-                                        blend: None,
-                                        uv_scale: None,
-                                        weld: Default::default(),
-                                        field: None,
-                                        homo_skin: None,
-                                        analytic_skin: oral_skin,
-                                        analytic_attrs: None,
-                                    });
-                                }
-                                (outer_s, outer_j, outer_w)
-                            } else {
-                                (built_body.body, built_body.body_joints, built_body.body_weights)
-                            }
+                            (built_body.body, built_body.body_joints, built_body.body_weights)
                         }
                         "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
                         _ if skin_is_textured => {
-                            // Keep vertex-colored eyeballs and inner oral pocket on separate untextured
-                            // parts so skin `micro_detail` / PBR textures never paint skin over eyes or mouth interior.
+                            // Keep closed eyeballs on a separate untextured glossy part so skin
+                            // `micro_detail` / PBR textures never paint skin over eyes; the body
+                            // stays one closed shell through LOD simplification and splits `TAG_ORAL`
+                            // post-LOD inside `assemble_counted` (0 open edges across all LODs).
                             let eye_shape = built_body.eyes;
                             tally.grow(&node.path, 0, eye_shape.triangle_count())?;
                             let eye_skin = if !coarse && recipe.rig.is_some() {
@@ -3466,7 +3425,7 @@ fn build_parts(
                             extra_eye_part = Some(BuiltPart {
                                 shape: eye_shape,
                                 material: "__specula_eyes".into(),
-                                smooth_angle: 75.0,
+                                smooth_angle: smooth,
                                 lod_detail: 1.0,
                                 bones: Vec::new(),
                                 blend: None,
@@ -3480,38 +3439,7 @@ fn build_parts(
                             if part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            let (outer_s, outer_j, outer_w, oral_opt) =
-                                split_oral_cavity(built_body.body, built_body.body_joints, built_body.body_weights);
-                            if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
-                                let oral_skin = if !coarse && recipe.rig.is_some() {
-                                    Some(AnalyticSkin {
-                                        source_bones: std::sync::Arc::clone(&bone_names),
-                                        source_parents: std::sync::Arc::clone(&bone_parents),
-                                        positions: std::sync::Arc::new(oral_shape.positions.clone()),
-                                        joints: std::sync::Arc::new(oral_j),
-                                        weights: std::sync::Arc::new(oral_w),
-                                        to_part: Affine::IDENTITY,
-                                        always_fold: false,
-                                    })
-                                } else {
-                                    None
-                                };
-                                extra_oral_part = Some(BuiltPart {
-                                    shape: oral_shape,
-                                    material: "__specula_oral".into(),
-                                    smooth_angle: 75.0,
-                                    lod_detail: 1.0,
-                                    bones: Vec::new(),
-                                    blend: None,
-                                    uv_scale: None,
-                                    weld: Default::default(),
-                                    field: None,
-                                    homo_skin: None,
-                                    analytic_skin: oral_skin,
-                                    analytic_attrs: None,
-                                });
-                            }
-                            (outer_s, outer_j, outer_w)
+                            (built_body.body, built_body.body_joints, built_body.body_weights)
                         }
                         _ => {
                             let mut s = built_body.body;
@@ -3607,16 +3535,6 @@ fn build_parts(
                 if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan" | "pilus") {
                     shape.set_color(col);
                 }
-                let smooth = match &part.smooth_angle {
-                    Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
-                    None if recipe.smooth_angle.is_none()
-                        && matches!(node.op.as_str(), "homo_body" | "homo_head" | "pilus") =>
-                    {
-                        75.0
-                    }
-                    None if recipe.smooth_angle.is_none() && node.op == "body_plan" => 45.0,
-                    None => default_smooth,
-                };
                 // A body's or person's field goes with its mesh, for its normals (7.10) and, on a
                 // rigged person, its `cutis` skin binding (all LODs share the LOD0 `BuiltPart`).
                 let (field, homo_skin) = if coarse {
@@ -3643,9 +3561,6 @@ fn build_parts(
                 let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
                 if let Some(eye_part) = extra_eye_part {
                     out.push(eye_part);
-                }
-                if let Some(oral_part) = extra_oral_part {
-                    out.push(oral_part);
                 }
                 out
             }

@@ -2010,10 +2010,10 @@ impl Streamer {
             // A game's presentation in view (wanted first, see `find_transients`).
             for e in world.transient_entities().filter(|e| e.shape == Shape::Model && sight::in_frame(e, false)) {
                 let pos = e.world_position();
-                let sx = e.scale.x.abs().clamp(0.5, 4.0);
-                let sy = e.scale.y.abs().clamp(0.5, 4.0);
-                let sz = e.scale.z.abs().clamp(0.5, 4.0);
-                let in_view = box_in_view(&vp, pos - Vec3::new(sx, 0.25 * sy, sz), pos + Vec3::new(sx, 2.0 * sy, sz));
+                let s = max_scale(&e.model()).clamp(1.0, 25.0);
+                let p = vp.mul_vec4(pos.extend(1.0));
+                let in_view = box_in_view(&vp, pos - Vec3::new(s, 0.25 * s, s), pos + Vec3::new(s, 2.0 * s, s))
+                    || (p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5);
                 if in_view && build_of(e.resolved_model().map(|r| r.handle)).is_some_and(pending) {
                     waiting += 1;
                 }
@@ -2065,11 +2065,14 @@ impl Streamer {
                         continue;
                     }
                     let shown = world.get(m.id).is_some_and(|e| sight::in_frame(e, false));
-                    let in_view = if m.wide || m.lo.x <= m.hi.x {
+                    let has_bounds = m.lo.x < m.hi.x || m.lo.y < m.hi.y || m.lo.z < m.hi.z;
+                    let in_view = if m.wide || has_bounds {
                         box_in_view(&vp, m.lo, m.hi)
                     } else {
-                        let s = scale.abs().clamp(0.5, 4.0);
+                        let s = scale.abs().clamp(1.0, 25.0);
+                        let p = vp.mul_vec4(m.pos.extend(1.0));
                         box_in_view(&vp, m.pos - Vec3::new(s, 0.25 * s, s), m.pos + Vec3::new(s, 2.0 * s, s))
+                            || (p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5)
                     };
                     if shown && in_view && build_of(m.handle).is_some_and(pending) {
                         waiting += 1;

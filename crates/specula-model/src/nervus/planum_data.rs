@@ -1834,7 +1834,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         {
             let open_front = !has_front_end && m.row_end == n_rows - 1;
             let split_end = if open_front { m.row_end } else { m.row_end.saturating_sub(1) };
-            let any_lip_skipped = ((m.row_start + 1)..=split_end).any(|rr| skip_vert[rr][m.split_col]);
+            let any_lip_skipped = (m.row_start..=m.row_end).any(|rr| skip_vert[rr][m.split_col])
+                || (m.row_start..m.row_end).any(|rr| skip_cell[rr][m.split_col] || skip_cell[rr][m.split_col - 1]);
             if split_end > m.row_start && !any_lip_skipped {
                 Some((m, jbi, open_front, split_end))
             } else {
