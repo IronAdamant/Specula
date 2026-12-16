@@ -988,18 +988,43 @@ pub mod tests {
         assert!(rows > 250, "{rows}");
     }
 
-    /// A plate with a vertical V-notch of faces at `deg` from the plate, its bottom at `x = dx`.
-    fn notched(deg: f64, half: f64, dx: f64, w: f64, step: f64) -> Figure {
+    /// The profile of a plate with a V-notch of faces at `deg` from the plate, its bottom at `dx`.
+    fn notch_profile(deg: f64, half: f64, dx: f64, w: f64, step: f64) -> Vec<[f64; 2]> {
         let depth = half * deg.to_radians().tan();
-        let pts = joined(&[
+        joined(&[
             line([dx - w, 0.0], [dx - half, 0.0], step, step),
             line([dx - half, 0.0], [dx, -depth], step, step),
             line([dx, -depth], [dx + half, 0.0], step, step),
             line([dx + half, 0.0], [dx + w, 0.0], step, step),
-        ]);
+        ])
+    }
+
+    /// A plate with a vertical V-notch of faces at `deg` from the plate, its bottom at `x = dx`.
+    fn notched(deg: f64, half: f64, dx: f64, w: f64, step: f64) -> Figure {
         let mut fig = Figure::default();
-        strip(&mut fig, &pts, 0.2, 0.8);
+        strip(&mut fig, &notch_profile(deg, half, dx, w, step), 0.2, 0.8);
         fig
+    }
+
+    #[test]
+    fn measure_reads_the_references_rows_within_the_slack_in_height() {
+        // A level groove of 60 deg at the middle of row 250 (h 0.501) on ours, two rows higher
+        // (h 0.505) on the reference: within the slack of 0.005 (two rows of 0.002), so not outside.
+        let level = |ys: f64| {
+            let mut fig = Figure::default();
+            sheet(&mut fig, &notch_profile(30.0, 0.08, ys, 0.3, 0.001), -0.15, 0.15, |p, x| [x, p[0], p[1]]);
+            fig
+        };
+        let (ours, reference) = (mapped(&level(0.501), View::Front, 1.0, 0.004), mapped(&level(0.505), View::Front, 1.0, 0.004));
+        assert!((ours.h(250) - 0.501).abs() < 1e-12);
+        let m = measure(ours, vec![reference], Slack::DEFAULT, 8.0);
+        let c = m.env[250][0];
+        assert!((c.ours.unwrap() - 60.0).abs() < 1e-6, "{c:?}");
+        assert!((c.greatest.unwrap() - 60.0).abs() < 1e-6 && c.outside == Some(0.0), "{c:?}");
+        // With a slack under a row the reference's groove is not near: ours is outside by 60.
+        let (ours, reference) = (mapped(&level(0.501), View::Front, 1.0, 0.004), mapped(&level(0.505), View::Front, 1.0, 0.004));
+        let tight = measure(ours, vec![reference], Slack { h: Slack::H_MIN, u: 0.1 }, 8.0);
+        assert!((tight.env[250][0].outside.unwrap() - 60.0).abs() < 1e-6, "{:?}", tight.env[250][0]);
     }
 
     #[test]
