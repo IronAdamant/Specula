@@ -176,7 +176,9 @@ fn t3_the_relief_is_mirror_symmetric() {
 /// A tube of `n` vertices round and `m` rings along, radius `rho`, ring `ledge` pushed out by
 /// `e`; its band weight 1 on rings 2 to m-3 and 0 on the rest. Positions, ascending neighbours,
 /// radial normals and band weights (radius 1).
-fn tube(n: usize, m: usize, rho: f64, h: f64, ledge: usize, e: f64) -> (Vec<D3>, Vec<Vec<usize>>, Vec<D3>, Vec<(f64, f64)>) {
+type Tube = (Vec<D3>, Vec<Vec<usize>>, Vec<D3>, Vec<(f64, f64)>);
+
+fn tube(n: usize, m: usize, rho: f64, h: f64, ledge: usize, e: f64) -> Tube {
     let id = |r: usize, k: usize| r * n + (k % n);
     let mut p = Vec::new();
     let mut nrm = Vec::new();
