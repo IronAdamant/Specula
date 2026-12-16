@@ -15,6 +15,10 @@
 //! full at the four corners") have the sign the other way; the formula is kept and the words
 //! are the ones that are wrong.
 
+use super::delineatio::{Canvas, SS};
+use super::pictura::{Row, Tile};
+use super::sectio::{self, Figure};
+
 /// A point of a section, `(x, z)`.
 pub type P2 = [f64; 2];
 
@@ -278,6 +282,580 @@ pub fn section(pts: &[P2], closed: bool, two_halves: bool) -> Option<Section> {
     })
 }
 
+/// How many stations a region has (ESTIMATE, the lead's brief): at the middles of its eighths.
+pub const PER_REGION: usize = 8;
+
+/// The step of the scans that find the anchors, a fraction of stature (1.7 mm on a 1.75 m man);
+/// the crotch and the armpit are then bisected to a millionth of stature.
+const SCAN: f64 = 0.001;
+
+/// The waist is the middle of the levels whose trunk is within this of its least breadth
+/// (metres; ESTIMATE): a trunk that is a box has no one level of least breadth.
+const WAIST_TIE: f64 = 0.001;
+
+/// Where the scan for the crotch starts and ends, and where the scan for the armpit starts
+/// (fractions of stature): below every crotch and above every armpit of an adult standing.
+const CROTCH_FROM: f64 = 0.30;
+const CROTCH_TO: f64 = 0.65;
+const ARMPIT_FROM: f64 = 0.86;
+
+/// The rules the anchors are found by, on every mesh alike (said in every file).
+pub const RULES: [&str; 3] = [
+    "crotch: the lowest level (scanning up from 0.30 of stature) whose largest loop holds the midline (x = 0), bisected to 1e-6 of stature",
+    "armpit: the highest level (scanning down from 0.86 of stature) whose cut has a run wholly to each side of the run that holds the midline (both arms apart from the trunk), bisected to 1e-6 of stature",
+    "waist: the level of least breadth of the trunk's loop between the crotch and the armpit (their outer tenths left out), the middle of the levels within 1 mm of the least",
+];
+
+/// The anchors of a figure, heights from the floor in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchors {
+    pub crotch: f64,
+    pub waist: f64,
+    pub armpit: f64,
+}
+
+/// The largest loop (by area) of the cut at `y` whose `x` spans the midline: the trunk's,
+/// without arms held apart from it.
+fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
+    sectio::loops(&sectio::cut(fig, y))
+        .into_iter()
+        .filter(|l| {
+            let e = l.extent();
+            e[0] < 0.0 && 0.0 < e[1]
+        })
+        .map(|l| (l.area(), l))
+        .fold(None::<(f64, sectio::Loop)>, |best, (a, l)| if best.as_ref().is_none_or(|(b, _)| a > *b) { Some((a, l)) } else { best })
+        .map(|(_, l)| l)
+}
+
+/// Whether both arms are apart from the trunk at `y`: a run wholly to each side of the run that
+/// holds the midline.
+fn arms_apart(fig: &Figure, y: f64) -> bool {
+    let rs = sectio::runs(&sectio::cut(fig, y));
+    let Some(t) = rs.iter().find(|r| r.x0 <= 0.0 && 0.0 <= r.x1) else { return false };
+    rs.iter().any(|r| r.x1 < t.x0) && rs.iter().any(|r| r.x0 > t.x1)
+}
+
+/// Bisects between `no` (where `holds` is false) and `yes` (where it is true) to `tol`.
+fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f64 {
+    while (yes - no).abs() > tol {
+        let mid = (no + yes) * 0.5;
+        if holds(mid) {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    yes
+}
+
+/// The anchors by [`RULES`], for a figure of stature `s` in our convention.
+pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
+    let step = SCAN * s;
+    let tol = 1e-6 * s;
+    let spans = |y: f64| trunk_loop(fig, y).is_some();
+    let steps = ((CROTCH_TO - CROTCH_FROM) / SCAN).round() as usize;
+    let first = (0..=steps).map(|i| (CROTCH_FROM + SCAN * i as f64) * s).find(|&y| spans(y)).ok_or_else(|| {
+        format!("no crotch: no level from {CROTCH_FROM} to {CROTCH_TO} of stature has a loop across the midline")
+    })?;
+    let crotch = if first <= CROTCH_FROM * s { first } else { bisect(first - step, first, tol, &spans) };
+    let apart = |y: f64| arms_apart(fig, y);
+    let down = ((ARMPIT_FROM * s - crotch) / step).floor() as usize;
+    let hit = (0..=down).map(|i| ARMPIT_FROM * s - step * i as f64).find(|&y| apart(y)).ok_or("no armpit: the arms are nowhere apart from the trunk above the crotch")?;
+    if hit >= ARMPIT_FROM * s {
+        return Err(format!("no armpit: the arms are apart from the trunk already at {ARMPIT_FROM} of stature, where the scan starts"));
+    }
+    let armpit = bisect(hit + step, hit, tol, &apart);
+    if armpit <= crotch {
+        return Err(format!("the armpit ({:.4}) is not above the crotch ({:.4})", armpit / s, crotch / s));
+    }
+    let (lo, hi) = (crotch + 0.1 * (armpit - crotch), armpit - 0.1 * (armpit - crotch));
+    let n = ((hi - lo) / step).floor() as usize;
+    let widths: Vec<(f64, f64)> = (0..=n)
+        .filter_map(|i| {
+            let y = lo + step * i as f64;
+            trunk_loop(fig, y).map(|l| {
+                let e = l.extent();
+                (y, e[1] - e[0])
+            })
+        })
+        .collect();
+    let least = widths.iter().map(|w| w.1).fold(f64::MAX, f64::min);
+    let tied: Vec<f64> = widths.iter().filter(|w| w.1 <= least + WAIST_TIE).map(|w| w.0).collect();
+    let (Some(a), Some(b)) = (tied.first(), tied.last()) else { return Err("no waist: the trunk has no loop between the crotch and the armpit".to_owned()) };
+    Ok(Anchors { crotch, waist: (a + b) * 0.5, armpit })
+}
+
+/// A member traced, and how its loop is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Member {
+    Trunk,
+}
+
+impl Member {
+    pub fn name(self) -> &'static str {
+        match self {
+            Member::Trunk => "trunk",
+        }
+    }
+    /// How it is cut, in the files' words.
+    pub fn how(self) -> &'static str {
+        match self {
+            Member::Trunk => "the trunk from the crotch to the armpit, cut level; its loop the largest across the midline (the arms apart from it); its two halves averaged, cosines only",
+        }
+    }
+    fn two_halves(self) -> bool {
+        matches!(self, Member::Trunk)
+    }
+}
+
+/// A station: a fraction inside a region between two anchors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Station {
+    pub member: Member,
+    /// The region, and which of its eighths (1 to 8).
+    pub region: &'static str,
+    pub k: usize,
+    /// The fraction inside the region, from its lower anchor.
+    pub frac: f64,
+    /// Height from the floor, metres.
+    pub y: f64,
+}
+
+impl Station {
+    pub fn name(&self) -> String {
+        format!("{}.{}.{}", self.member.name(), self.region, self.k)
+    }
+}
+
+/// The stations of a figure with these anchors: the trunk's lower region (crotch to waist), then
+/// its upper (waist to armpit), eight each.
+pub fn stations(a: &Anchors) -> Vec<Station> {
+    let mut out = Vec::new();
+    for (region, from, to) in [("lower", a.crotch, a.waist), ("upper", a.waist, a.armpit)] {
+        for k in 1..=PER_REGION {
+            let frac = (k as f64 - 0.5) / PER_REGION as f64;
+            out.push(Station { member: Member::Trunk, region, k, frac, y: from + frac * (to - from) });
+        }
+    }
+    out
+}
+
+/// One station of a figure, traced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Traced {
+    pub station: Station,
+    /// The body's axis (`z`, metres) at the station's height.
+    pub axis_z: f64,
+    pub section: Option<Section>,
+}
+
+/// A figure traced at every station.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace {
+    pub stature: f64,
+    pub anchors: Anchors,
+    pub rows: Vec<Traced>,
+}
+
+/// The loop of `member` at the station's height (its points `(x, z)`, metres) and whether it closed.
+fn loop_at(fig: &Figure, st: &Station) -> Option<(Vec<P2>, bool)> {
+    match st.member {
+        Member::Trunk => trunk_loop(fig, st.y).map(|l| (l.pts, l.closed)),
+    }
+}
+
+/// A figure in our convention (stature `s`, its axis) traced at every station of its anchors.
+pub fn trace(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Trace, String> {
+    let anchors = anchors(fig, s)?;
+    let rows = stations(&anchors)
+        .into_iter()
+        .map(|st| {
+            let section = loop_at(fig, &st).and_then(|(pts, closed)| section(&pts, closed, st.member.two_halves()));
+            Traced { axis_z: axis.z_at(st.y), station: st, section }
+        })
+        .collect();
+    Ok(Trace { stature: s, anchors, rows })
+}
+
+/// The harmonics' names in the tables: `a0` to `a8`, then `b1` to `b8`.
+fn harmonic_names() -> Vec<String> {
+    (0..=ORDER).map(|k| format!("a{k}")).chain((1..=ORDER).map(|k| format!("b{k}"))).collect()
+}
+
+/// The harmonics in the order of [`harmonic_names`].
+fn harmonic_values(h: &Harmonics) -> Vec<f64> {
+    h.a.iter().copied().chain(h.b[1..].iter().copied()).collect()
+}
+
+/// `#` lines from `head`, one a line.
+fn hashed(head: &[String]) -> String {
+    head.iter().map(|l| format!("# {l}\n")).collect()
+}
+
+fn num(v: f64) -> String {
+    if v.is_finite() { format!("{v:.5}") } else { "-".to_owned() }
+}
+
+/// The lines every file of a trace begins with: the command, the references (file names only),
+/// the rules, and each figure's anchors.
+pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<String> {
+    let mut v = vec![format!("command: {command}"), "FORM_MEND T.1: rho at 72 angles from the front turning toward the body's left (a limb's outer side), the outermost crossing, of the loop normalised by its own box; harmonics a_k cos k theta + b_k sin k theta to order 8 (a box's corners give a_4 < 0); the remainder rho - rho_8".to_owned()];
+    v.extend(refs.iter().cloned());
+    v.extend(RULES.iter().map(|r| format!("anchor rule: {r}")));
+    for (label, t) in figures {
+        let s = t.stature;
+        v.push(format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}, armpit {:.4} of stature", s, t.anchors.crotch / s, t.anchors.waist / s, t.anchors.armpit / s));
+    }
+    v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
+    v
+}
+
+/// `trace-<name>.tsv`: a row a station.
+pub fn rows_tsv(t: &Trace, head: &[String]) -> String {
+    let mut out = hashed(head);
+    out.push_str("# b, d: the box's half-breadth and half-depth; zc_axis: the box's middle front to back less the body's axis (ankles to head) there; girth, hull_girth: the loop's length round and its convex hull's; all four as shares of stature. h: height, share of stature. widest_at: where the loop is widest, 0 its back, 1 its front. fullness: hull_girth over the perimeter of the ellipse of half-axes b and d. many: rays crossing the loop more than once (not star-shaped); none: rays meeting it nowhere. halves: the greatest |rho(t) - rho(-t)| (the trunk). rem, rem_at: the remainder rho - rho_8 where greatest, and its angle (deg)\n");
+    let mut cols: Vec<String> = ["station", "member", "region", "frac", "h", "b", "d", "zc_axis", "widest_at", "girth", "hull_girth", "fullness", "closed", "many", "none", "halves"].map(str::to_owned).to_vec();
+    cols.extend(harmonic_names());
+    cols.extend(["rem", "rem_at"].map(str::to_owned));
+    out.push_str(&cols.join("\t"));
+    out.push('\n');
+    let s = t.stature;
+    for r in &t.rows {
+        let st = &r.station;
+        let mut v = vec![st.name(), st.member.name().to_owned(), st.region.to_owned(), num(st.frac), num(st.y / s)];
+        match &r.section {
+            Some(c) => {
+                v.extend([c.b / s, c.d / s, (c.zc - r.axis_z) / s, c.widest_at, c.girth / s, c.hull / s, c.fullness].map(num));
+                v.extend([c.closed.to_string(), c.many.to_string(), c.none.to_string(), c.halves.map_or_else(|| "-".to_owned(), num)]);
+                v.extend(harmonic_values(&c.h).into_iter().map(num));
+                v.extend([num(c.rem.0), format!("{:.0}", c.rem.1)]);
+            }
+            None => v.extend(std::iter::repeat_n("-".to_owned(), cols.len() - v.len())),
+        }
+        out.push_str(&v.join("\t"));
+        out.push('\n');
+    }
+    out
+}
+
+/// `trace-rho-<name>.tsv`: the 72 samples a station.
+pub fn rho_tsv(t: &Trace, head: &[String]) -> String {
+    let mut out = hashed(head);
+    out.push_str("station");
+    for j in 0..ANGLES {
+        out.push_str(&format!("\tdeg{}", j * 360 / ANGLES));
+    }
+    out.push('\n');
+    for r in &t.rows {
+        out.push_str(&r.station.name());
+        for j in 0..ANGLES {
+            out.push('\t');
+            out.push_str(&r.section.as_ref().map_or_else(|| "-".to_owned(), |c| num(c.rho[j])));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// What the references say at one station, and ours against it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compared {
+    pub station: Station,
+    /// How many references have a section there.
+    pub n: usize,
+    pub mean: Harmonics,
+    /// Each harmonic's least and greatest over the references.
+    pub least: Harmonics,
+    pub most: Harmonics,
+    /// The references' mean `rho`, and the mean over the angles of their spread (greatest less
+    /// least).
+    pub rho: [f64; ANGLES],
+    pub spread: f64,
+    /// The references' fullness and `widest_at`: mean, least, greatest.
+    pub fullness: [f64; 3],
+    pub widest_at: [f64; 3],
+    /// Ours, where it has a section: the section, and `rho_ours - rho_mean` at the angles.
+    pub ours: Option<Section>,
+    pub miss: Option<[f64; ANGLES]>,
+}
+
+fn three(v: &[f64]) -> [f64; 3] {
+    if v.is_empty() {
+        return [f64::NAN; 3];
+    }
+    [v.iter().sum::<f64>() / v.len() as f64, v.iter().copied().fold(f64::MAX, f64::min), v.iter().copied().fold(f64::MIN, f64::max)]
+}
+
+/// Ours against the references, station by station (the traces have the same stations).
+pub fn compare(ours: &Trace, refs: &[&Trace]) -> Vec<Compared> {
+    ours.rows
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let secs: Vec<&Section> = refs.iter().filter_map(|t| t.rows.get(i)?.section.as_ref()).collect();
+            let hs: Vec<Harmonics> = secs.iter().map(|c| c.h).collect();
+            let mut least = Harmonics { a: [f64::NAN; ORDER + 1], b: [f64::NAN; ORDER + 1] };
+            let mut most = least;
+            for k in 0..=ORDER {
+                least.a[k] = hs.iter().map(|h| h.a[k]).fold(f64::NAN, f64::min);
+                most.a[k] = hs.iter().map(|h| h.a[k]).fold(f64::NAN, f64::max);
+                least.b[k] = hs.iter().map(|h| h.b[k]).fold(f64::NAN, f64::min);
+                most.b[k] = hs.iter().map(|h| h.b[k]).fold(f64::NAN, f64::max);
+            }
+            let mut rho = [f64::NAN; ANGLES];
+            let mut spread = 0.0;
+            if !secs.is_empty() {
+                for (j, r) in rho.iter_mut().enumerate() {
+                    let v: Vec<f64> = secs.iter().map(|c| c.rho[j]).collect();
+                    let t = three(&v);
+                    *r = t[0];
+                    spread += (t[2] - t[1]) / ANGLES as f64;
+                }
+            } else {
+                spread = f64::NAN;
+            }
+            let ours = o.section.clone();
+            let miss = ours.as_ref().filter(|_| !secs.is_empty()).map(|c| std::array::from_fn(|j| c.rho[j] - rho[j]));
+            Compared {
+                station: o.station.clone(),
+                n: secs.len(),
+                mean: Harmonics::mean(&hs),
+                least,
+                most,
+                rho,
+                spread,
+                fullness: three(&secs.iter().map(|c| c.fullness).collect::<Vec<_>>()),
+                widest_at: three(&secs.iter().map(|c| c.widest_at).collect::<Vec<_>>()),
+                ours,
+                miss,
+            }
+        })
+        .collect()
+}
+
+/// `trace-mean.tsv`: the references' mean harmonics a station, and the spread of each.
+pub fn mean_tsv(cs: &[Compared], head: &[String]) -> String {
+    let mut out = hashed(head);
+    out.push_str("# for each harmonic its mean over the references and its spread (greatest less least); fullness and widest_at the same; n: the references with a section there\n");
+    let mut cols = vec!["station".to_owned(), "n".to_owned()];
+    for h in harmonic_names().into_iter().chain(["fullness".to_owned(), "widest_at".to_owned()]) {
+        cols.push(h.clone());
+        cols.push(format!("{h}_spread"));
+    }
+    out.push_str(&cols.join("\t"));
+    out.push('\n');
+    for c in cs {
+        let mut v = vec![c.station.name(), c.n.to_string()];
+        let (m, lo, hi) = (harmonic_values(&c.mean), harmonic_values(&c.least), harmonic_values(&c.most));
+        for k in 0..m.len() {
+            v.push(num(if c.n == 0 { f64::NAN } else { m[k] }));
+            v.push(num(hi[k] - lo[k]));
+        }
+        for t in [c.fullness, c.widest_at] {
+            v.push(num(t[0]));
+            v.push(num(t[2] - t[1]));
+        }
+        out.push_str(&v.join("\t"));
+        out.push('\n');
+    }
+    out
+}
+
+/// The mean over the angles of `|miss|`, the greatest `|miss|` (with its sign) and its angle.
+fn miss_of(m: &[f64; ANGLES]) -> (f64, f64, f64) {
+    let mean = m.iter().map(|v| v.abs()).sum::<f64>() / ANGLES as f64;
+    let (j, v) = m.iter().enumerate().fold((0, 0.0f64), |b, (j, &v)| if v.abs() > b.1.abs() { (j, v) } else { b });
+    (mean, v, (j * 360 / ANGLES) as f64)
+}
+
+/// `trace-miss.tsv`: ours less the references' mean `rho`, a station a row.
+pub fn miss_tsv(cs: &[Compared], head: &[String]) -> String {
+    let mut out = hashed(head);
+    out.push_str("# miss: rho_ours - rho_mean (the references' mean rho at each angle); mean_abs: its mean |.| over the 72 angles; greatest, at: the greatest |.| with its sign and angle (deg); spread: the mean over the angles of the references' own spread (greatest less least), the size below which a miss says little\n");
+    out.push_str("station\tmean_abs\tgreatest\tat\tspread");
+    for j in 0..ANGLES {
+        out.push_str(&format!("\tdeg{}", j * 360 / ANGLES));
+    }
+    out.push('\n');
+    for c in cs {
+        out.push_str(&c.station.name());
+        match &c.miss {
+            Some(m) => {
+                let (mean, g, at) = miss_of(m);
+                out.push_str(&format!("\t{}\t{}\t{at:.0}\t{}", num(mean), num(g), num(c.spread)));
+                for v in m {
+                    out.push('\t');
+                    out.push_str(&num(*v));
+                }
+            }
+            None => out.push_str(&"\t-".repeat(4 + ANGLES)),
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// What a harmonic's difference means, in words, for `member`: (`k`, cosine?) and the sign of
+/// ours less the mean.
+fn said(member: Member, k: usize, cosine: bool, more: bool) -> String {
+    let _ = member;
+    match (k, cosine, more) {
+        (1, true, true) => "the fullness sits further forward".to_owned(),
+        (1, true, false) => "the fullness sits further back".to_owned(),
+        (2, true, true) => "fuller front and back than at the sides".to_owned(),
+        (2, true, false) => "fuller at the sides than front and back".to_owned(),
+        (3, true, true) => "more a triangle pointing forward, broad behind".to_owned(),
+        (3, true, false) => "more a triangle pointing back, broad in front".to_owned(),
+        (4, true, true) => "rounder at the four corners (less boxy)".to_owned(),
+        (4, true, false) => "boxier (fuller at the four corners)".to_owned(),
+        (1, false, true) => "the fullness sits further to the outer side".to_owned(),
+        (1, false, false) => "the fullness sits further to the inner side".to_owned(),
+        (k, c, m) => format!("{} in the smaller forms of order {k} ({})", if m { "more" } else { "less" }, if c { "cosine" } else { "sine" }),
+    }
+}
+
+/// The differences of a station's harmonics from the references' mean, largest first: (words,
+/// name, ours, mean, least, greatest), those past the references' own range first.
+fn differences(c: &Compared, member: Member) -> Vec<(String, String, f64, f64, f64, f64, f64)> {
+    let Some(o) = &c.ours else { return Vec::new() };
+    let mut v = Vec::new();
+    for k in 1..=ORDER {
+        for cosine in [true, false] {
+            if !cosine && member.two_halves() {
+                continue;
+            }
+            let (ours, mean, lo, hi) = if cosine { (o.h.a[k], c.mean.a[k], c.least.a[k], c.most.a[k]) } else { (o.h.b[k], c.mean.b[k], c.least.b[k], c.most.b[k]) };
+            let d = ours - mean;
+            // Past the references' own range, by how far; within it, a tenth of its size.
+            let out = (lo - ours).max(ours - hi).max(0.0);
+            let weight = if out > 0.0 { out + d.abs() } else { 0.1 * d.abs() };
+            v.push((said(member, k, cosine, d > 0.0), format!("{}_{k}", if cosine { "a" } else { "b" }), ours, mean, lo, hi, weight));
+        }
+    }
+    v.sort_by(|a, b| b.6.total_cmp(&a.6));
+    v
+}
+
+/// `trace.txt`: the page a person reads. Its first line is one number: the mean over every
+/// station and angle of `|rho_ours - rho_mean|`.
+pub fn page(cs: &[Compared], ours_label: &str, nrefs: usize, head: &[String]) -> String {
+    let all: Vec<f64> = cs.iter().filter_map(|c| c.miss.as_ref()).flat_map(|m| m.iter().map(|v| v.abs())).collect();
+    let mean = if all.is_empty() { f64::NAN } else { all.iter().sum::<f64>() / all.len() as f64 };
+    let n = cs.iter().filter(|c| c.miss.is_some()).count();
+    let mut out = format!("TRACE MISS {}: the mean over {n} stations and {ANGLES} angles of |rho_ours - rho_mean|, {ours_label} against {nrefs} reference(s)\n\n", num(mean));
+    let mut members: Vec<Member> = cs.iter().map(|c| c.station.member).collect();
+    members.dedup();
+    for m in members {
+        let of: Vec<&Compared> = cs.iter().filter(|c| c.station.member == m).collect();
+        let miss: Vec<f64> = of.iter().filter_map(|c| c.miss.as_ref().map(|x| miss_of(x).0)).collect();
+        let spread: Vec<f64> = of.iter().map(|c| c.spread).filter(|v| v.is_finite()).collect();
+        out.push_str(&format!(
+            "{} ({}):\n  mean miss {} over {} stations; the references' own spread, mean {} (a miss under it says little)\n",
+            m.name().to_uppercase(),
+            m.how(),
+            num(three(&miss)[0]),
+            miss.len(),
+            num(three(&spread)[0])
+        ));
+        let mut ranked: Vec<&&Compared> = of.iter().filter(|c| c.miss.is_some()).collect();
+        ranked.sort_by(|a, b| miss_of(b.miss.as_ref().unwrap_or(&[0.0; ANGLES])).0.total_cmp(&miss_of(a.miss.as_ref().unwrap_or(&[0.0; ANGLES])).0));
+        out.push_str("  furthest off:\n");
+        for c in ranked.iter().take(5) {
+            let (Some(o), Some(mi)) = (&c.ours, &c.miss) else { continue };
+            let (mm, g, at) = miss_of(mi);
+            out.push_str(&format!("  {} (fraction {:.3} of its region): miss {} mean, {} at {at:.0} deg; references' spread {}\n", c.station.name(), c.station.frac, num(mm), num(g), num(c.spread)));
+            for (words, name, ov, mv, lo, hi, _) in differences(c, m).into_iter().take(3) {
+                out.push_str(&format!("    ours is {words}: {name} {ov:.3} against {mv:.3} (references {lo:.3} to {hi:.3})\n"));
+            }
+            let (f, w) = (c.fullness, c.widest_at);
+            out.push_str(&format!("    the tape's fullness {:.3} against {:.3} ({:.3} to {:.3})", o.fullness, f[0], f[1], f[2]));
+            out.push_str(&format!("; widest at {:.2} of the depth from the back against {:.2} ({:.2} to {:.2}){}\n", o.widest_at, w[0], w[1], w[2], if o.widest_at < w[1] { ": the fullness sits further back" } else if o.widest_at > w[2] { ": the fullness sits further forward" } else { "" }));
+        }
+        let odd: Vec<String> = of
+            .iter()
+            .filter_map(|c| {
+                let o = c.ours.as_ref()?;
+                (o.many > 0 || o.rem.0.abs() > 0.02).then(|| format!("{} (rays crossing more than once {}, remainder {:.3} at {:.0} deg)", c.station.name(), o.many, o.rem.0, o.rem.1))
+            })
+            .collect();
+        out.push_str(&format!("  ours not star-shaped or with a remainder over 0.02: {}\n\n", if odd.is_empty() { "none".to_owned() } else { odd.join("; ") }));
+    }
+    out.push_str("References' own stations not star-shaped or with a remainder over 0.02 are in their trace-<name>.tsv (many, rem).\n\n");
+    out.push_str(&hashed(head));
+    out
+}
+
+/// A tile's size in pixels, and how many pixels the box's unit is.
+const TILE: usize = 240;
+const UNIT: f64 = 78.0;
+const GUIDE: [u8; 3] = [215, 215, 215];
+const REF_GREY: [u8; 3] = [150, 150, 150];
+const MEAN_INK: [u8; 3] = [15, 15, 15];
+const OURS_INK: [u8; 3] = [210, 30, 30];
+
+/// One station's tile: the normalised loops from their `rho`, front up and the body's left (a
+/// limb's outer side) to the right.
+fn tile(c: &Compared, refs: &[&[f64; ANGLES]], h: f64) -> Tile {
+    let s = SS as f64;
+    let mut cv = Canvas::new(TILE * SS, TILE * SS);
+    let mid = TILE as f64 * 0.5;
+    let at = |p: P2| [(mid + p[0] * UNIT) * s, (mid - p[1] * UNIT) * s];
+    let ring = |rho: &[f64; ANGLES]| -> Vec<[f64; 2]> { (0..=ANGLES).map(|j| { let t = angle(j % ANGLES); at([rho[j % ANGLES] * t.sin(), rho[j % ANGLES] * t.cos()]) }).collect() };
+    cv.line(&ring(&[1.0; ANGLES]), 1.0 * s, GUIDE, None);
+    cv.line(&[at([-1.0, -1.0]), at([1.0, -1.0]), at([1.0, 1.0]), at([-1.0, 1.0]), at([-1.0, -1.0])], 1.0 * s, GUIDE, Some(6.0 * s));
+    cv.line(&[at([0.0, 1.0]), at([0.0, 1.25])], 1.0 * s, GUIDE, None);
+    for r in refs {
+        cv.line(&ring(r), 1.0 * s, REF_GREY, None);
+    }
+    if c.n > 0 {
+        cv.line(&ring(&c.rho), 1.6 * s, MEAN_INK, None);
+    }
+    if let Some(o) = &c.ours {
+        cv.line(&ring(&o.rho), 1.6 * s, OURS_INK, None);
+    }
+    let (rgba, w, hh) = cv.down();
+    let a4 = |v: f64| if v.is_finite() { format!("{v:+.3}") } else { "-".to_owned() };
+    Tile {
+        rgba,
+        w,
+        h: hh,
+        caption: format!(
+            "{} H {:.3}: A4 OURS {} MEAN {} ({} TO {})",
+            c.station.name().to_uppercase(),
+            h,
+            a4(c.ours.as_ref().map_or(f64::NAN, |o| o.h.a[4])),
+            a4(if c.n > 0 { c.mean.a[4] } else { f64::NAN }),
+            a4(c.least.a[4]),
+            a4(c.most.a[4])
+        ),
+    }
+}
+
+/// `trace-<member>.png`'s rows: a row a region, a tile a station.
+pub fn sheet(member: Member, cs: &[Compared], ours: &Trace, refs: &[&Trace], ours_label: &str, ref_labels: &[String]) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    for (i, c) in cs.iter().enumerate().filter(|(_, c)| c.station.member == member) {
+        let rr: Vec<&[f64; ANGLES]> = refs.iter().filter_map(|t| t.rows.get(i)?.section.as_ref().map(|s| &s.rho)).collect();
+        let h = ours.rows.get(i).map_or(f64::NAN, |r| r.station.y / ours.stature);
+        let t = tile(c, &rr, h);
+        match rows.last_mut() {
+            Some(r) if r.header.starts_with(&format!("{} {}", member.name().to_uppercase(), c.station.region.to_uppercase())) => r.tiles.push(t),
+            _ => rows.push(Row {
+                header: format!(
+                    "{} {}: NORMALISED LOOPS (EACH BY ITS OWN BOX), FRONT UP, THE BODY'S LEFT TO THE RIGHT; GREY THE REFERENCES ({}), BLACK THEIR MEAN, RED {}; DASHED THE BOX, GREY CIRCLE AN ELLIPSE",
+                    member.name().to_uppercase(),
+                    c.station.region.to_uppercase(),
+                    ref_labels.join(", ").to_uppercase(),
+                    ours_label.to_uppercase()
+                ),
+                tiles: vec![t],
+            }),
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -294,7 +872,7 @@ pub(super) mod tests {
     }
 
     /// The superellipse `|x|^p + |z|^p = 1`, its `rho` at `t` in closed form.
-    fn super_rho(p: f64, t: f64) -> f64 {
+    pub fn super_rho(p: f64, t: f64) -> f64 {
         (t.sin().abs().powf(p) + t.cos().abs().powf(p)).powf(-1.0 / p)
     }
 
@@ -408,6 +986,105 @@ pub(super) mod tests {
         assert!((h0.a[3] - e).abs() < 2e-3 && h0.b[3].abs() < 2e-3, "{:?}", h0);
         // 3 x 30 deg: the cosine goes to the sine.
         assert!(h30.a[3].abs() < 2e-3 && (h30.b[3] - e).abs() < 2e-3, "{:?}", h30);
+    }
+
+    /// A tube along `y` from `y0` to `y1`: `rings` rings of `cols` points, the ring at `y` the
+    /// closed curve `f(y, t)`, `(x, z)` from the front turning toward the left. Open at its ends.
+    pub fn tube(fig: &mut Figure, y0: f64, y1: f64, rings: usize, cols: usize, f: &dyn Fn(f64, f64) -> P2) {
+        let base = fig.positions.len() as u32;
+        for i in 0..rings {
+            let y = y0 + (y1 - y0) * i as f64 / (rings - 1) as f64;
+            for c in 0..cols {
+                let p = f(y, TAU * c as f64 / cols as f64);
+                fig.positions.push([p[0], y, p[1]]);
+            }
+        }
+        let at = |i: usize, c: usize| base + (i * cols + c % cols) as u32;
+        for i in 0..rings - 1 {
+            for c in 0..cols {
+                fig.tris.push([at(i, c), at(i + 1, c), at(i, c + 1)]);
+                fig.tris.push([at(i, c + 1), at(i + 1, c), at(i + 1, c + 1)]);
+            }
+        }
+    }
+
+    /// A body of stature 1 standing in our convention: two legs to 0.50, a trunk from 0.46 to
+    /// 0.88 whose section at `y` is `trunk(y, t)`, a head above it, and two arms held apart from
+    /// 0.40 to 0.75.
+    pub fn body(trunk: &dyn Fn(f64, f64) -> P2) -> Figure {
+        let mut f = Figure::default();
+        for side in [-1.0, 1.0] {
+            tube(&mut f, 0.0, 0.50, 51, 48, &|_, t| [side * 0.08 + 0.06 * t.sin(), 0.06 * t.cos()]);
+            tube(&mut f, 0.40, 0.75, 36, 24, &|_, t| [side * 0.30 + 0.04 * t.sin(), 0.04 * t.cos()]);
+        }
+        tube(&mut f, 0.46, 0.88, 85, 144, trunk);
+        tube(&mut f, 0.88, 1.0, 13, 48, &|_, t| [0.07 * t.sin(), 0.08 * t.cos()]);
+        f
+    }
+
+    /// The trunk's breadth at `y`: least at 0.62.
+    pub fn breadth(y: f64) -> f64 {
+        0.15 + 0.4 * (y - 0.62) * (y - 0.62)
+    }
+
+    fn axis() -> sectio::BodyAxis {
+        sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 }
+    }
+
+    #[test]
+    fn the_anchors_are_found_by_rule_and_an_elliptical_trunk_gives_the_ellipse_s_table_at_every_station() {
+        let fig = body(&|y, t| [breadth(y) * t.sin(), 0.02 + 0.10 * t.cos()]);
+        let t = trace(&fig, 1.0, &axis()).unwrap();
+        let a = t.anchors;
+        assert!((a.crotch - 0.46).abs() < 1e-5, "the trunk's loop starts at 0.46: {a:?}");
+        assert!((a.armpit - 0.75).abs() < 1e-5, "the arms end at 0.75: {a:?}");
+        assert!((a.waist - 0.62).abs() < 0.002, "least breadth at 0.62: {a:?}");
+        assert_eq!(t.rows.len(), 2 * PER_REGION);
+        for r in &t.rows {
+            let c = r.section.as_ref().unwrap();
+            let st = &r.station;
+            let (lo, hi) = if st.region == "lower" { (a.crotch, a.waist) } else { (a.waist, a.armpit) };
+            assert!((st.y - (lo + st.frac * (hi - lo))).abs() < 1e-12 && st.frac > 0.0 && st.frac < 1.0);
+            // The arms (0.30 out) are not in it: the breadth is the trunk's own.
+            assert!((c.b - breadth(st.y)).abs() < 1e-3 && (c.d - 0.10).abs() < 1e-4, "{}: {} {}", st.name(), c.b, c.d);
+            assert!((c.zc - 0.02).abs() < 1e-4 && (c.zc - r.axis_z - 0.02).abs() < 1e-4);
+            assert!((c.h.a[0] - 1.0).abs() < 1e-3, "{}: {:?}", st.name(), c.h);
+            for k in 1..=ORDER {
+                assert!(c.h.a[k].abs() < 1e-3 && c.h.b[k] == 0.0, "{} k {k}: {:?}", st.name(), c.h);
+            }
+            assert!(c.many == 0 && c.none == 0 && c.rem.0.abs() < 1e-3 && (c.fullness - 1.0).abs() < 2e-3, "{}: {c:?}", st.name());
+        }
+    }
+
+    #[test]
+    fn ours_against_references_is_compared_station_by_station() {
+        let ell = body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]);
+        // A boxier trunk: a superellipse of exponent 4.
+        let boxy = body(&|y, t| { let r = super_rho(4.0, t); [breadth(y) * r * t.sin(), 0.10 * r * t.cos()] });
+        let (o, r1, r2) = (trace(&boxy, 1.0, &axis()).unwrap(), trace(&ell, 1.0, &axis()).unwrap(), trace(&ell, 1.0, &axis()).unwrap());
+        let cs = compare(&o, &[&r1, &r2]);
+        assert_eq!(cs.len(), 2 * PER_REGION);
+        for c in &cs {
+            let m = c.miss.unwrap();
+            assert!(c.n == 2 && c.spread < 1e-9, "two equal references: no spread");
+            // At 45 deg the superellipse reaches 2^(1/4) of the ellipse's 1.
+            assert!((m[9] - (2f64.powf(0.25) - 1.0)).abs() < 2e-3 && m[0].abs() < 1e-3, "{:?}", &m[..10]);
+            assert!(c.ours.as_ref().unwrap().h.a[4] < c.mean.a[4] - 0.05);
+        }
+        let page = page(&cs, "ours", 2, &["head".to_owned()]);
+        let first = page.lines().next().unwrap();
+        assert!(first.starts_with("TRACE MISS 0.") && first.contains("16 stations and 72 angles"), "{first}");
+        assert!(page.contains("ours is boxier (fuller at the four corners): a_4 -0.09"), "{page}");
+        let mean = mean_tsv(&cs, &["head".to_owned()]);
+        let rows: Vec<&str> = mean.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(rows.len(), 1 + 2 * PER_REGION);
+        assert_eq!(rows[0].split('\t').count(), 2 + 2 * (2 * ORDER + 1 + 2));
+        let miss = miss_tsv(&cs, &[]);
+        assert_eq!(miss.lines().nth(2).unwrap().split('\t').count(), 5 + ANGLES);
+        let sheet = sheet(Member::Trunk, &cs, &o, &[&r1, &r2], "ours", &["a".to_owned(), "b".to_owned()]);
+        assert_eq!(sheet.len(), 2, "a row a region");
+        assert!(sheet.iter().all(|r| r.tiles.len() == PER_REGION));
+        assert!(sheet[0].tiles[0].caption.starts_with("TRUNK.LOWER.1 H 0.") && sheet[0].tiles[0].caption.contains("A4 OURS -0.09"), "{}", sheet[0].tiles[0].caption);
     }
 
     #[test]
