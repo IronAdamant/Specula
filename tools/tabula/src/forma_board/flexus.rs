@@ -58,7 +58,7 @@ impl View {
 
     /// Whether `u` runs from the midline outward (front, back) or from the back edge to the
     /// front edge (the side).
-    fn from_midline(self) -> bool {
+    fn u_from_midline(self) -> bool {
         self != View::Side
     }
 }
@@ -68,7 +68,7 @@ impl View {
 pub const KINDS: [&str; 4] = ["groove_along", "groove_across", "ridge_along", "ridge_across"];
 
 fn is_along(k: usize) -> bool {
-    k % 2 == 0
+    k.is_multiple_of(2)
 }
 fn is_ridge(k: usize) -> bool {
     k >= 2
@@ -201,7 +201,7 @@ pub fn map(clay: &Clay, view: View, stature: f64, span: Span, l: f64) -> Result<
     // Front and back are centred on the midline (x = 0); the side on the figure's own extent.
     let (centre_x, half) = if !lo.is_finite() {
         ([0.0; 3], 0.0)
-    } else if view.from_midline() {
+    } else if view.u_from_midline() {
         ([0.0; 3], lo.abs().max(hi.abs()))
     } else {
         let mid = 0.5 * (lo + hi);
@@ -236,7 +236,7 @@ pub fn map(clay: &Clay, view: View, stature: f64, span: Span, l: f64) -> Result<
             let ci = c as isize;
             let sx = c as f64 + 0.5;
             let ratio = |a: f64, b: f64| if b > 0.0 { (a / b).clamp(0.0, 1.0) } else { 0.0 };
-            let u = if view.from_midline() {
+            let u = if view.u_from_midline() {
                 if sx < mid { ratio(mid - sx, mid - le) } else { ratio(sx - mid, re - mid) }
             } else if front_left {
                 ratio(re - sx, re - le)
@@ -1034,7 +1034,7 @@ pub mod tests {
         let m = mapped(&fig, View::Front, 1.0, 0.004);
         let rows = row_values(&m);
         let mut seen = 0;
-        for j in 0..m.rows {
+        for (j, row) in rows.iter().enumerate() {
             if !(0.21..0.79).contains(&m.h(j)) {
                 continue;
             }
@@ -1057,7 +1057,7 @@ pub mod tests {
             // The row's 99th percentile of grooves across is the second greatest of 150 and more
             // pixels: one of the two at 30 deg beside the bottom, not the bottom's 60.
             assert!(m.w >= 150);
-            assert!((rows[j][1].unwrap() - 30.0).abs() < 1e-6, "{:?}", rows[j]);
+            assert!((row[1].unwrap() - 30.0).abs() < 1e-6, "{row:?}");
         }
         assert!(seen > 250);
         // The places: one groove down the notch, one ridge down each lip, the groove worst.
@@ -1081,7 +1081,7 @@ pub mod tests {
         sheet(&mut fig, &profile, -0.15, 0.15, |p, x| [x, p[0], p[1]]);
         let m = mapped(&fig, View::Front, 1.0, 0.004);
         let over = overhangs(&m);
-        for j in 0..m.rows {
+        for (j, &n_over) in over.iter().enumerate() {
             let h = m.h(j);
             if !(0.21..0.79).contains(&h) {
                 continue;
@@ -1095,7 +1095,7 @@ pub mod tests {
                 }
                 assert!(!matches!(p.across, Some(Turn::Turned { deg, .. }) if deg > 1e-6), "{p:?}");
             }
-            assert_eq!(over[j] > 0, straddles, "row {j}");
+            assert_eq!(n_over > 0, straddles, "row {j}");
         }
         assert_eq!(over.iter().filter(|&&n| n > 0).count(), 2, "the two rows whose pairs straddle the step");
     }
