@@ -453,10 +453,22 @@ pub struct Place {
     /// Its longer extent on the picture, metres, and its pixels.
     pub length: f64,
     pub pixels: usize,
+    /// Its size, what it is ranked by: the sum over its pixels of the degrees past the
+    /// references' band, times the pixel's area on the picture, in degree square centimetres.
+    pub size: f64,
+}
+
+/// A place of fewer pixels than this is a speck: counted, not listed (the lead's ruling 2).
+pub const SPECK: usize = 4;
+
+/// A pixel's area on the picture of `m`, square centimetres.
+pub fn pixel_cm2(m: &Map) -> f64 {
+    (m.pixel_m() * 100.0).powi(2)
 }
 
 /// Every place of `m` over `within` degrees: the pixels of one kind whose [`over`] is past it,
-/// joined where they touch (sides or corners), each at its worst pixel; worst first.
+/// joined where they touch (sides or corners), each at its worst pixel; the largest first
+/// ([`Place::size`]), specks included.
 pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
     let mut out = Vec::new();
     for k in 0..4 {
@@ -468,10 +480,11 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
             }
             seen[start] = true;
             let mut stack = vec![start];
-            let (mut worst, mut n) = (start, 0usize);
+            let (mut worst, mut n, mut sum) = (start, 0usize, 0.0);
             let (mut c0, mut c1, mut r0, mut r1) = (usize::MAX, 0, usize::MAX, 0);
             while let Some(i) = stack.pop() {
                 n += 1;
+                sum += ex[i][k].map_or(0.0, over);
                 let (j, c) = (i / m.w, i % m.w);
                 (c0, c1, r0, r1) = (c0.min(c), c1.max(c), r0.min(j), r1.max(j));
                 let (a, b) = (ex[i][k].map_or(f64::NEG_INFINITY, over), ex[worst][k].map_or(f64::NEG_INFINITY, over));
@@ -504,6 +517,7 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
                 at: p.at,
                 length: ((c1 - c0 + 1).max(r1 - r0 + 1)) as f64 * m.pixel_m(),
                 pixels: n,
+                size: sum * pixel_cm2(m),
             });
         }
     }
@@ -511,10 +525,23 @@ pub fn places(m: &Map, ex: &Excess, within: f64) -> Vec<Place> {
     out
 }
 
-/// Worst first; then by view, height and `u`, so that the order does not depend on the walk.
+/// The places of [`SPECK`] pixels or more, and the specks' count and size.
+pub fn without_specks(v: Vec<Place>) -> (Vec<Place>, Specks) {
+    let (keep, specks): (Vec<Place>, Vec<Place>) = v.into_iter().partition(|p| p.pixels >= SPECK);
+    (keep, Specks { count: specks.len(), size: specks.iter().map(|p| p.size).sum() })
+}
+
+/// Places under [`SPECK`] pixels: how many, and their sizes summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Specks {
+    pub count: usize,
+    pub size: f64,
+}
+
+/// Largest first; then by view, height and `u`, so that the order does not depend on the walk.
 pub fn rank(v: &mut [Place]) {
     let vi = |v: View| View::ALL.iter().position(|&x| x == v).unwrap_or(0);
-    v.sort_by(|a, b| b.over.total_cmp(&a.over).then(vi(a.view).cmp(&vi(b.view))).then(a.h.total_cmp(&b.h)).then(a.u.total_cmp(&b.u)).then(a.kind.cmp(&b.kind)));
+    v.sort_by(|a, b| b.size.total_cmp(&a.size).then(vi(a.view).cmp(&vi(b.view))).then(a.h.total_cmp(&b.h)).then(a.u.total_cmp(&b.u)).then(a.kind.cmp(&b.kind)));
 }
 
 /// How many places the summary lists.
@@ -612,7 +639,9 @@ pub struct Measured {
     pub refs: Vec<Map>,
     pub env: Vec<[Cell; 4]>,
     pub excess: Excess,
+    /// The places of [`SPECK`] pixels or more, largest first, and the specks.
     pub places: Vec<Place>,
+    pub specks: Specks,
     pub ours_over: Vec<usize>,
     pub refs_over: Vec<Vec<usize>>,
 }
@@ -624,8 +653,8 @@ pub fn measure(ours: Map, refs: Vec<Map>, slack: Slack, within: f64) -> Measured
     let ex = excess(&ours, &rr, slack);
     let rows: Vec<Vec<[Option<f64>; 4]>> = refs.iter().map(row_values).collect();
     let env = envelope(&row_values(&ours), &rows, slack_rows(slack, ours.step));
-    let places = places(&ours, &ex, within);
-    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places }
+    let (places, specks) = without_specks(places(&ours, &ex, within));
+    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks }
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -654,12 +683,13 @@ pub fn tsv(views: &[Measured], about: &[String], span: Span) -> String {
 /// The place's line in the summary.
 pub fn place_line(i: usize, p: &Place, bands: &[Band]) -> String {
     format!(
-        "{:>2}. {:<5} h {:.4} u {:.2} {:<13} ours {:5.1} deg, references' greatest {} deg, past by {:.1}; at x {:+.0} y {:.0} z {:+.0} mm; length {:.0} mm ({} px) [{}]",
+        "{:>2}. {:<5} h {:.4} u {:.2} {:<13} size {:7.2}; worst pixel: ours {:5.1} deg, references' greatest {} deg, past by {:.1}; at x {:+.0} y {:.0} z {:+.0} mm; length {:.0} mm ({} px) [{}]",
         i + 1,
         p.view.name(),
         p.h,
         p.u,
         KINDS[p.kind],
+        p.size,
         p.ours,
         p.refs.map_or_else(|| "-".to_owned(), |g| format!("{g:.1}")),
         p.over,
@@ -747,9 +777,13 @@ pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, s
     s.push_str("\nBY TENTH OF THE RANGE AND VIEW (the same counts, by height alone: comparable between any two figures)\n");
     tally_lines(&mut s, views, &tenth, within, refs);
     let bands = regions.map_or(tenth, <[Band]>::to_vec);
+    let specks = views.iter().fold(Specks::default(), |a, m| Specks { count: a.count + m.specks.count, size: a.size + m.specks.size });
     s.push_str(&format!(
-        "\nTHE {WORST} WORST PLACES ({}): view, height (fraction of stature), u, kind, ours, the references' greatest within the slack, how far past, the worst pixel on ours (mm), the place's longer extent on the picture (mm), its pixels, its band\n",
-        if refs { "neighbouring pixels of one kind past the references' greatest by more than the limit, joined; ranked by how far past" } else { "neighbouring pixels of one kind over the limit, joined; ranked by degrees" }
+        "\nTHE {WORST} LARGEST PLACES ({}; ranked by size: the sum over the place's pixels of the degrees past {}, times the pixel's area on the picture, in deg cm2; places under {SPECK} pixels are specks, not listed: {} specks of size {:.2} in all): view, height (fraction of stature), u, kind, size, at its worst pixel ours, the references' greatest within the slack and how far past, where it is on ours (mm), the place's longer extent on the picture (mm), its pixels, its band\n",
+        if refs { "neighbouring pixels of one kind past the references' greatest by more than the limit, joined" } else { "neighbouring pixels of one kind over the limit, joined" },
+        if refs { "the references' greatest" } else { "nothing" },
+        specks.count,
+        specks.size
     ));
     let w = worst(views);
     if w.is_empty() {
@@ -1301,6 +1335,58 @@ pub mod tests {
         assert_eq!(tight[5][0].outside, Some(19.5));
         assert_eq!(slack_rows(Slack::DEFAULT, 0.002), 2);
         assert_eq!(slack_rows(Slack::DEFAULT, 0.001), 5);
+    }
+
+    /// A map of the front view drawn by hand: row by row from the lowest, each pixel a groove
+    /// across of the degrees given (`None`: nothing there), at `x` from the midline by its column.
+    pub fn grid(rows: &[Vec<Option<f64>>]) -> Map {
+        let w = rows[0].len();
+        let (step, stature) = (0.002, 1.0);
+        let mut px = Vec::new();
+        for (j, row) in rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                let x = (c as f64 + 0.5 - w as f64 * 0.5) * step;
+                let u = (x.abs() / (w as f64 * 0.5 * step)).clamp(0.0, 1.0);
+                px.push(v.map(|deg| Px {
+                    at: [x, 0.5 + j as f64 * step, 0.0],
+                    h: 0.5 + (j as f64 + 0.5) * step,
+                    u,
+                    along: Some(Turn::Turned { deg: 0.0, ridge: true }),
+                    across: Some(Turn::Turned { deg, ridge: false }),
+                    seen: true,
+                }));
+            }
+        }
+        Map { view: View::Front, w, rows: rows.len(), from: 0.5, step, l: 2.0 * step, stature, px }
+    }
+
+    #[test]
+    fn a_place_is_ranked_by_its_size_and_one_under_four_pixels_is_a_speck() {
+        // A long weak band (36 pixels 5 deg past), a short strong spike (2 pixels at 80 deg,
+        // a speck), and a small strong place (4 pixels at 30 deg) that is listed.
+        let mut rows = vec![vec![Some(0.0); 40]; 9];
+        for c in 2..38 {
+            rows[1][c] = Some(5.0);
+        }
+        rows[4][30] = Some(80.0);
+        rows[4][31] = Some(80.0);
+        for (j, c) in [(7, 5), (7, 6), (8, 5), (8, 6)] {
+            rows[j][c] = Some(30.0);
+        }
+        let m = grid(&rows);
+        let all = places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0);
+        assert_eq!(all.len(), 3, "{all:?}");
+        // A pixel 2 mm square: 0.04 cm2.
+        let cm2 = 0.04;
+        assert!((pixel_cm2(&m) - cm2).abs() < 1e-12);
+        // Sizes 7.2 (the band), 6.4 (the spike) and 4.8: ranked by the worst pixel the order would
+        // be the spike, the small place and the band.
+        assert_eq!((all[0].pixels, all[1].pixels, all[2].pixels), (36, 2, 4), "the largest first: {all:?}");
+        assert!((all[0].size - 36.0 * 5.0 * cm2).abs() < 1e-9 && (all[2].size - 4.0 * 30.0 * cm2).abs() < 1e-9, "{all:?}");
+        let (listed, specks) = without_specks(all);
+        assert_eq!(listed.iter().map(|p| p.pixels).collect::<Vec<_>>(), [36, 4]);
+        assert_eq!(specks.count, 1);
+        assert!((specks.size - 2.0 * 80.0 * cm2).abs() < 1e-9, "{specks:?}");
     }
 
     #[test]

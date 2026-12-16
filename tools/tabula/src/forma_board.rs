@@ -1761,7 +1761,7 @@ mod tests {
             let first = summary.lines().next().unwrap();
             let alone = rs.is_empty() || (o.is_none() && rs.len() == 1);
             assert_eq!(first.contains("NO REFERENCE"), alone, "{name}: {first}");
-            assert!(summary.contains("THE 20 WORST PLACES") && summary.contains("BY TENTH OF THE RANGE AND VIEW"), "{summary}");
+            assert!(summary.contains("THE 20 LARGEST PLACES") &&summary.contains("BY TENTH OF THE RANGE AND VIEW"), "{summary}");
             // Regions are our body's; a reference measured has none.
             assert_eq!(summary.contains("BY REGION AND VIEW"), o.is_some(), "{name}");
             let tsv = std::fs::read_to_string(d.join("turn-envelope.tsv")).unwrap();
