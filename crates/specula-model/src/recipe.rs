@@ -3378,8 +3378,8 @@ fn resolve_pilus_host(
             let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
             let man = crate::homo::Homo::new(&body, &shaping);
             let style_name = ctx.str(hn, "style", "realistic");
-            let bstyle = ctx.homo_body_style(hn, &man)?;
-            let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &bstyle.head_style.face)
+            let head_style = ctx.homo_head_style(hn, &man)?;
+            let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
                 .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
             Ok(Some(landmarks::PilusHost {
                 anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm),
@@ -3500,8 +3500,8 @@ fn build_parts_full(
                     let (body, shaping) = ctx.figure_body_as(node, crate::homo::SHAPING)?;
                     let man = crate::homo::Homo::new(&body, &shaping);
                     let style_name = ctx.str(node, "style", "realistic");
-                    let bstyle = ctx.homo_body_style(node, &man)?;
-                    let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &bstyle.head_style.face)
+                    let head_style = ctx.homo_head_style(node, &man)?;
+                    let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
                         .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
                     hosts.insert(
                         part.name.clone(),
@@ -3512,7 +3512,7 @@ fn build_parts_full(
                         },
                     );
                     if !coarse {
-                        let (lms, facts) = landmarks::emit_homo_head(&ctx, node, &body, &lm, &built_head.rig, style_name, &bstyle.head_style);
+                        let (lms, facts) = landmarks::emit_homo_head(&ctx, node, &body, &lm, &built_head.rig, style_name, &head_style);
                         part_landmarks.extend(lms);
                         part_anatomy = Some(facts);
                     }
