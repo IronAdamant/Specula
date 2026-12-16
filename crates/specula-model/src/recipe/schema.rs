@@ -264,11 +264,9 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             (
                 "recipe",
                 Json::from(
-                    "A model recipe is one JSON file under the project's assets (assets/models/NAME.json); model_build {\"recipe\": \"models/NAME.json\"} builds it and says its \
-                     triangles, its bounds and whether it is closed; studio_sheet pictures it. Metres, +Y up. A mesh shape stands on y = 0, centred on the Y axis; a named form \
-                     (shape `form`, outline `form`: formae_list names them) lies flat in the ground plane, so a raised figure is stood up with \
-                     {\"op\": \"rotate\", \"deg\": [90, 0, 0]} and moved up by half its height. A form's `detail` is its segments in a full turn: 64 unless given, which is \
-                     thousands of triangles for a round solid, so give a small prop 12 to 24. Any number may be an expression in a string (\"2 * k\").",
+                    "One JSON file under assets/models/NAME.json; model_build builds it and reports triangles, bounds and closure; studio_sheet pictures it. Metres, +Y up. \
+                     Mesh shapes stand on y = 0 on the Y axis; a named form (formae_list) lies flat on y = 0 (stand with {\"op\": \"rotate\", \"deg\": [90, 0, 0]} and move up half height). \
+                     A form's `detail` defaults to 64 segments per turn — give a small prop 12 to 24. Numbers accept expression strings (\"2 * k\").",
                 ),
             ),
             ("fields", about(TOP_ABOUT)),
@@ -277,7 +275,7 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             ("ops", Json::arr(OPS.iter().map(|(n, f)| Json::from(format!("{}. It {}", line(n, f), OPS_ABOUT.iter().find(|(a, _)| a == n).map_or("", |(_, what)| *what)))))),
             ("generators", about(GENERATORS_ABOUT)),
             ("example", example),
-            ("more", Json::from("model_schema {\"of\": NAME} says every field of one shape, operation or generator (a generator's fields are said only there; or of: outline, part, recipe) with what each takes. A refusal from model_build names the field and what the shape accepts.")),
+            ("more", Json::from("model_schema {\"of\": NAME} lists every field of one shape, op or generator (a generator's fields are said only there; also of: outline, part, recipe). Refusals from model_build name the field.")),
         ]));
     };
     let fields_about = |table: &[(&str, &str)], kind: &str| Json::obj([("kind", Json::from(kind)), ("name", Json::from(kind)), ("fields", about(table))]);
@@ -312,16 +310,24 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
             }
             if name == "homo_body" {
-                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"expressions\": true for 10 facial bones, \"style\": \"anime\" or \"overrides\" for proportions)"));
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"expressions\": true / \"expressions_full\": true for facial bones, \"hands\": true for 15-bone/hand fingers, matching \"style\" and \"overrides\")"));
+                out.set("overrides", Json::from("14 macro shorthands (head_scale, trunk_scale, leg_scale, arm_scale, limb_slender, torso_chest, torso_waist, torso_hips, eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio) plus all 36 dotted facies keys (e.g. eye.spacing, nose.projection, mouth.breadth, jaw.breadth)"));
+                out.set("surface", Json::from("surface_tier: auto | parts | atlas (default auto); atlas_size: 256 | 512 | 1024"));
                 out.set("example", Json::parse(SCHEMA_PERSON_EXAMPLE).map_err(|e| format!("the person example is not JSON: {e:?}"))?);
             }
             if name == "homo_head" {
-                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"jaw\": true}} for neck/head/jaw skinning"));
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"jaw\": true}} for neck/head/jaw skinning (keep style and overrides identical)"));
+                out.set("overrides", Json::from("6 head macro shorthands (eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio) plus all 36 dotted facies keys; colors: skin, lip, iris, sclera"));
+                out.set("surface", Json::from("surface_tier: auto | parts | atlas (default auto); atlas_size: 256 | 512 | 1024"));
             }
             if name == "body_plan" {
                 out.set(
                     "rig",
                     Json::from("pair with \"rig\": {\"body_plan\": {\"file\": \"plans/<name>.plan.json\"}} (or inline \"plan\", plus matching \"scale\"/\"scales\") for zero-mesh rig extraction and analytic N-bone skinning"),
+                );
+                out.set(
+                    "scales",
+                    Json::from("overall, width, height, length, head_scale, snout_length, ear_scale, tail_length, limb_slender (0.05..=20.0); surface_tier: auto | parts | atlas; atlas_size: 256 | 512 | 1024"),
                 );
                 out.set(
                     "roles",

@@ -241,6 +241,7 @@ pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     o("jaw", Bool),
     o("expressions", Bool),
     o("expressions_full", Bool),
+    o("hands", Bool),
     o("style", Choice(&["realistic", "anime"])),
     o("overrides", NumMap),
 ];
@@ -256,6 +257,10 @@ pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
     o("style", Choice(&["realistic", "anime"])),
     o("subdiv", Int),
     o("part", Choice(&["whole", "head", "eyes"])),
+    o("overrides", NumMap),
+    o("colors", ColorMap),
+    o("surface_tier", Choice(&["auto", "parts", "atlas"])),
+    o("atlas_size", Int),
 ];
 /// Complete watertight parametric human body (`"op": "homo_body"`, [`crate::homo::forma`]):
 /// welded bald head, 5-finger hands, 5-toe feet, and eyeballs with analytic 19- or 29-bone skinning.
@@ -271,8 +276,11 @@ pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     o("part", Choice(&["whole", "body", "eyes"])),
     o("expressions", Bool),
     o("expressions_full", Bool),
+    o("hands", Bool),
     o("overrides", NumMap),
     o("colors", ColorMap),
+    o("surface_tier", Choice(&["auto", "parts", "atlas"])),
+    o("atlas_size", Int),
 ];
 /// Species-agnostic data-driven body (`"op": "body_plan"`, [`crate::nervus::planum_data`]):
 /// watertight Catmull-Clark quad mesh with preserved vertex colours and analytic N-bone skinning,
@@ -286,6 +294,8 @@ pub(super) const BODY_PLAN_FIELDS: &[Field] = &[
     o("scales", NumMap),
     o("palette", ColorMap),
     o("roles", ColorMap),
+    o("surface_tier", Choice(&["auto", "parts", "atlas"])),
+    o("atlas_size", Int),
 ];
 /// Data-driven body rig (`"rig": { "body_plan": { ... } }`): extracts the skeleton with zero
 /// mesh or subdivision work.
@@ -609,10 +619,17 @@ impl Parser<'_> {
                     return Err(e(path, ErrorCode::Limit, format!("{} entries; at most 64", o.len())).with_numbers(o.len() as f64, 64.0));
                 }
                 let mut node = Node { path: path.to_string(), op: "scales".into(), when: None, fields: Vec::new() };
+                let allow_dotted = last == "overrides";
                 for (k, x) in o {
                     let fp = format!("{path}.{k}");
-                    if !is_ident(k) {
-                        return Err(type_err(&fp, "an identifier (letters, digits, _)"));
+                    let ok_key = if allow_dotted { is_dotted_ident(k) } else { is_ident(k) };
+                    if !ok_key {
+                        let expect = if allow_dotted {
+                            "an identifier or dotted knob name (e.g. eye.spacing)"
+                        } else {
+                            "an identifier (letters, digits, _)"
+                        };
+                        return Err(type_err(&fp, expect));
                     }
                     node.fields.push((k.clone(), Val::Num(self.expr(&fp, x)?)));
                 }
@@ -646,10 +663,17 @@ impl Parser<'_> {
 
     pub(super) fn check_body_plan(&self, node: &Node) -> Result<(), RecipeError> {
         match (node.get("plan").is_some(), node.get("file").is_some()) {
-            (true, false) | (false, true) => Ok(()),
-            (false, false) => Err(e(&node.path, ErrorCode::MissingField, "body_plan needs either \"plan\" (inline BodyPlanData) or \"file\" (\"plans/<name>.plan.json\")")),
-            (true, true) => Err(e(&node.at("file"), ErrorCode::WrongType, "body_plan takes either \"plan\" or \"file\", not both")),
+            (true, false) | (false, true) => {}
+            (false, false) => {
+                return Err(e(&node.path, ErrorCode::MissingField, "body_plan needs either \"plan\" (inline BodyPlanData) or \"file\" (\"plans/<name>.plan.json\")"));
+            }
+            (true, true) => {
+                return Err(e(&node.at("file"), ErrorCode::WrongType, "body_plan takes either \"plan\" or \"file\", not both"));
+            }
         }
+        check_plan_scales_static(node)?;
+        check_surface_static(node)?;
+        Ok(())
     }
 
     pub(super) fn check_pilus(&self, node: &Node) -> Result<(), RecipeError> {
@@ -667,8 +691,90 @@ impl Parser<'_> {
         if node.get("plan").is_some() && node.get("file").is_some() {
             return Err(e(&node.at("file"), ErrorCode::WrongType, "pilus takes either \"plan\" or \"file\", not both"));
         }
+        for spec in crate::knobs::PILUS_KNOB_SPECS {
+            if spec.kind == crate::knobs::KnobKind::Color {
+                continue;
+            }
+            if let Some(val) = node.get(spec.path).and_then(const_num) {
+                crate::knobs::check("pilus", spec.path, val).map_err(|er| knob_err(&node.at(spec.path), er))?;
+            }
+        }
+        check_plan_scales_static(node)?;
         Ok(())
     }
+}
+
+fn is_dotted_ident(s: &str) -> bool {
+    !s.is_empty() && s.split('.').all(is_ident)
+}
+
+fn const_num(v: &Val) -> Option<f64> {
+    let Val::Num(expr) = v else { return None };
+    let mut vars = Vec::new();
+    expr.vars(&mut vars);
+    if !vars.is_empty() {
+        return None;
+    }
+    Some(expr.eval(&|_| None))
+}
+
+fn knob_err(path: &str, er: crate::knobs::KnobError) -> RecipeError {
+    use crate::knobs::KnobErrorCode as C;
+    match er.code {
+        C::UnknownKnob => e(path, ErrorCode::UnknownField, er.message),
+        C::InvalidChoice => e(path, ErrorCode::WrongType, er.message),
+        C::OutOfRange => {
+            let limit = if er.value > er.max { er.max } else { er.min };
+            e(path, ErrorCode::OutOfRange, er.message).with_numbers(er.value, limit)
+        }
+        C::NotFinite => e(path, ErrorCode::OutOfRange, er.message),
+        C::UnknownOp => e(path, ErrorCode::UnknownName, er.message),
+    }
+}
+
+fn check_plan_scales_static(node: &Node) -> Result<(), RecipeError> {
+    if let Some(Val::Obj(sc)) = node.get("scales") {
+        for (k, v) in &sc.fields {
+            let kp = format!("scales.{k}");
+            if crate::knobs::find("body_plan", &kp).is_none() {
+                let known: Vec<&str> = crate::knobs::PLAN_SCALE_SPECS
+                    .iter()
+                    .filter_map(|s| s.path.strip_prefix("scales."))
+                    .collect();
+                return Err(e(&sc.at(k), ErrorCode::UnknownField, format!("unknown body_plan scale '{k}' ({})", known.join(", "))));
+            }
+            if let Some(val) = const_num(v) {
+                crate::knobs::check("body_plan", &kp, val).map_err(|er| knob_err(&sc.at(k), er))?;
+            }
+        }
+    }
+    if let Some(val) = node.get("scale").and_then(const_num) {
+        crate::knobs::check("body_plan", "scale", val).map_err(|er| knob_err(&node.at("scale"), er))?;
+    }
+    Ok(())
+}
+
+fn check_surface_static(node: &Node) -> Result<(), RecipeError> {
+    let tier = match node.get("surface_tier") {
+        Some(Val::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let size = match node.get("atlas_size").and_then(const_num) {
+        Some(v) => Some(exact_atlas_size(&node.at("atlas_size"), v)?),
+        None => None,
+    };
+    crate::knobs::surface_spec_from(tier, size).map_err(|er| knob_err(&node.at(&er.path), er))?;
+    Ok(())
+}
+
+fn exact_atlas_size(path: &str, v: f64) -> Result<i64, RecipeError> {
+    let min = f64::from(crate::knobs::ATLAS_SIZES[0]);
+    let max = f64::from(crate::knobs::ATLAS_SIZES[crate::knobs::ATLAS_SIZES.len() - 1]);
+    if !v.is_finite() || dmath::trunc_f64(v) != v || v < f64::from(i32::MIN) || v > f64::from(i32::MAX) {
+        let limit = if v > max { max } else { min };
+        return Err(e(path, ErrorCode::OutOfRange, format!("atlas_size {v} must be a whole number in 256, 512, 1024")).with_numbers(v, limit));
+    }
+    Ok(v as i64)
 }
 
 /// Resolves `#rrggbb[aa]`, a palette name, a material preset name, or a style role name (`style.roles`).
@@ -1199,17 +1305,20 @@ impl Ctx<'_> {
         }
         let man = crate::homo::Homo::new(&body, &shaping);
         let style_name = self.str(n, "style", "realistic");
-        if !self.coarse && style_name != "realistic" {
-            self.tally.note(format!(
-                "{}: homo_head style '{style_name}' pushes facial proportions outside measured ANSUR II human bounds",
-                n.path
-            ));
+        let style = self.homo_head_style(n, &man)?;
+        if !self.coarse {
+            let mut out_ov = self.homo_head_out_of_bounds_notes(n, style_name);
+            if style_name != "realistic" && !out_ov.iter().any(|s| s.starts_with("style=")) {
+                out_ov.insert(0, format!("style={style_name}"));
+            }
+            if !out_ov.is_empty() {
+                self.tally.note(format!(
+                    "{}: homo_head overrides ({}) push facial proportions outside measured ANSUR II human bounds",
+                    n.path,
+                    out_ov.join(", ")
+                ));
+            }
         }
-        let style = if style_name == "anime" {
-            crate::homo::caput::StyleOverrides::anime()
-        } else {
-            crate::homo::caput::StyleOverrides::default()
-        };
         let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
         if self.coarse {
             subdiv = subdiv.saturating_sub(1);
@@ -1248,13 +1357,194 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
-    /// Resolves `style`, `expressions`, `overrides` and optional `colors` for both
+    fn parse_surface_spec(&self, n: &Node) -> Result<crate::knobs::SurfaceSpec, RecipeError> {
+        let tier = match n.get("surface_tier") {
+            Some(Val::Str(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        let size = if n.get("atlas_size").is_some() {
+            let v = self.num(n, "atlas_size", 0.0)?;
+            Some(exact_atlas_size(&n.at("atlas_size"), v)?)
+        } else {
+            None
+        };
+        crate::knobs::surface_spec_from(tier, size).map_err(|er| knob_err(&n.at(&er.path), er))
+    }
+
+    fn parse_homo_colors(
+        &self,
+        op: &str,
+        n: &Node,
+        head_style: &mut crate::homo::caput::StyleOverrides,
+    ) -> Result<(), RecipeError> {
+        if let Some(Val::Obj(cmap)) = n.get("colors") {
+            for (k, v) in &cmap.fields {
+                if let Val::Str(c) = v {
+                    let Some(rgba) = resolve_style_color(self.style, c) else {
+                        return Err(e(&cmap.at(k), ErrorCode::UnknownColor, format!("unknown color '{c}' for {op} colors.{k}")));
+                    };
+                    if crate::knobs::find(op, &format!("colors.{k}")).is_none() {
+                        return Err(e(&cmap.at(k), ErrorCode::UnknownField, format!("unknown {op} color '{k}' (skin, lip, iris, sclera)")));
+                    }
+                    match k.as_str() {
+                        "skin" => head_style.skin_color = Some(rgba),
+                        "lip" => head_style.lip_color = Some(rgba),
+                        "iris" => head_style.iris_color = Some(rgba),
+                        "sclera" => head_style.sclera_color = Some(rgba),
+                        _ => unreachable!("HOMO_COLOR_SPECS only defines skin, lip, iris, sclera"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_face_overrides(
+        &self,
+        n: &Node,
+        man: &crate::homo::Homo,
+        head_style: &mut crate::homo::caput::StyleOverrides,
+        macros: [Option<f64>; 5],
+        explicit: &BTreeMap<String, f64>,
+    ) -> Result<(), RecipeError> {
+        let [eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge] = macros;
+        let has_macros = eye_scale.is_some() || jaw_narrow.is_some() || nose_scale.is_some() || ear_scale.is_some() || brow_ridge.is_some();
+        if !has_macros && explicit.is_empty() {
+            return Ok(());
+        }
+        let base0 = crate::homo::facies::Face::of(man)
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        if has_macros {
+            let base = head_style
+                .face
+                .apply(&base0)
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+            let face = &mut head_style.face.numbers;
+            if let Some(es) = eye_scale {
+                let r = (base.eye_radius * es).clamp(0.0085, 0.026);
+                let spacing = (base.eye_spacing * (1.0 + 0.35 * (es - 1.0))).clamp(0.048, 0.088);
+                let max_open = (spacing - 0.014).min(2.45 * r).min(0.056);
+                let opening = (base.eye_opening * (0.55 + 0.45 * es)).clamp(0.016, max_open);
+                let height = (base.eye_height * (0.35 + 0.65 * es)).clamp(0.004, (1.75 * r).min(0.036));
+                face.insert("eye.radius".into(), r);
+                face.insert("eye.spacing".into(), spacing);
+                face.insert("eye.opening".into(), opening);
+                face.insert("eye.height".into(), height);
+            }
+            if let Some(jn) = jaw_narrow {
+                face.insert("jaw.breadth".into(), (base.jaw_breadth * jn).clamp(0.081, 0.158));
+                face.insert("chin.breadth".into(), (base.chin_breadth * jn).clamp(0.012, 0.058));
+            }
+            if let Some(ns) = nose_scale {
+                face.insert("nose.projection".into(), (base.nose_projection * ns).clamp(0.004, 0.038));
+                face.insert("nose.breadth".into(), (base.nose_breadth * ns).clamp(0.012, 0.058));
+            }
+            if let Some(ea) = ear_scale {
+                face.insert("ear.length".into(), (base.ear_length * ea).clamp(0.032, 0.088));
+                face.insert("ear.protrusion".into(), (base.ear_protrusion * ea).clamp(0.006, 0.038));
+            }
+            if let Some(br) = brow_ridge {
+                face.insert("brow.ridge".into(), (base.brow_ridge * br).clamp(0.0, 0.024));
+            }
+        }
+        for (k, &v) in explicit {
+            head_style.face.numbers.insert(k.clone(), v);
+        }
+        head_style
+            .face
+            .apply(&base0)
+            .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+        Ok(())
+    }
+
+    fn homo_head_out_of_bounds_notes(&self, n: &Node, style_name: &str) -> Vec<String> {
+        let mut out_ov = Vec::new();
+        if style_name != "realistic" {
+            out_ov.push(format!("style={style_name}"));
+        }
+        let iris_default = if style_name == "anime" {
+            crate::knobs::DEFAULT_IRIS_RATIO_ANIME
+        } else {
+            crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
+        };
+        if let Some(Val::Obj(ov)) = n.get("overrides") {
+            for &(k, lo, hi) in &[
+                ("eye_scale", 0.85f64, 1.15f64),
+                ("jaw_narrow", 0.85, 1.15),
+                ("nose_scale", 0.85, 1.15),
+                ("ear_scale", 0.85, 1.15),
+                ("brow_ridge", 0.70, 1.30),
+                ("iris_ratio", 0.35, 0.55),
+            ] {
+                if ov.get(k).is_some() {
+                    let def = if k == "iris_ratio" { iris_default } else { 1.0 };
+                    if let Ok(vf) = self.num(ov, k, def) {
+                        if !(lo..=hi).contains(&vf) {
+                            out_ov.push(format!("{k}={vf:.2}"));
+                        }
+                    }
+                }
+            }
+        }
+        out_ov
+    }
+
+    /// Resolves `style`, `overrides` (6 head macro shorthands + all 36 `facies` dotted facial
+    /// keys), `colors` (`skin`, `lip`, `iris`, `sclera`), and `surface_tier`/`atlas_size` for
+    /// `"op": "homo_head"`.
+    pub(super) fn homo_head_style(
+        &self,
+        n: &Node,
+        man: &crate::homo::Homo,
+    ) -> Result<crate::homo::caput::StyleOverrides, RecipeError> {
+        let style_name = self.str(n, "style", "realistic");
+        let mut head_style = if style_name == "anime" {
+            crate::homo::caput::StyleOverrides::anime()
+        } else {
+            crate::homo::caput::StyleOverrides::default()
+        };
+        let iris_default = if style_name == "anime" {
+            crate::knobs::DEFAULT_IRIS_RATIO_ANIME
+        } else {
+            crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
+        };
+
+        if let Some(Val::Obj(ov)) = n.get("overrides") {
+            let mut macros: [Option<f64>; 5] = [None; 5];
+            let mut explicit: BTreeMap<String, f64> = BTreeMap::new();
+            for (k, _) in &ov.fields {
+                let kp = format!("overrides.{k}");
+                let val = self.num(ov, k, if k == "iris_ratio" { iris_default } else { 1.0 })?;
+                let v = crate::knobs::check("homo_head", &kp, val).map_err(|er| knob_err(&ov.at(k), er))?;
+                match k.as_str() {
+                    "eye_scale" => macros[0] = Some(v),
+                    "jaw_narrow" => macros[1] = Some(v),
+                    "nose_scale" => macros[2] = Some(v),
+                    "ear_scale" => macros[3] = Some(v),
+                    "brow_ridge" => macros[4] = Some(v),
+                    "iris_ratio" => head_style.iris_ratio = Some(v),
+                    _ => {
+                        explicit.insert(k.clone(), v);
+                    }
+                }
+            }
+            self.apply_face_overrides(n, man, &mut head_style, macros, &explicit)?;
+        }
+
+        self.parse_homo_colors("homo_head", n, &mut head_style)?;
+        head_style.surface = self.parse_surface_spec(n)?;
+        Ok(head_style)
+    }
+
+    /// Resolves `style`, `expressions`, `hands`, `overrides` (14 macro shorthands + all 36
+    /// `facies` dotted facial keys), optional `colors`, and `surface_tier`/`atlas_size` for both
     /// `"op": "homo_body"` and `"rig": { "homo": ... }` so rig and mesh stay bit-aligned.
     pub(super) fn homo_body_style(
         &self,
         n: &Node,
         man: &crate::homo::Homo,
     ) -> Result<crate::homo::forma::BodyStyleOverrides, RecipeError> {
+        let op = if n.op == "homo_body" { "homo_body" } else { "rig.homo" };
         let style_name = self.str(n, "style", "realistic");
         let mut style = if style_name == "anime" {
             crate::homo::forma::BodyStyleOverrides::anime()
@@ -1263,92 +1553,45 @@ impl Ctx<'_> {
         };
         style.expressions_full = self.bool(n, "expressions_full", false);
         style.expressions = self.bool(n, "expressions", false) || style.expressions_full;
+        style.hands = self.bool(n, "hands", false);
+        let iris_default = if style_name == "anime" {
+            crate::knobs::DEFAULT_IRIS_RATIO_ANIME
+        } else {
+            crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
+        };
 
         if let Some(Val::Obj(ov)) = n.get("overrides") {
-            let mut eye_scale: Option<f64> = None;
-            let mut jaw_narrow: Option<f64> = None;
-            let mut nose_scale: Option<f64> = None;
-            let mut ear_scale: Option<f64> = None;
-            let mut brow_ridge: Option<f64> = None;
+            let mut macros: [Option<f64>; 5] = [None; 5];
+            let mut explicit: BTreeMap<String, f64> = BTreeMap::new();
             for (k, _) in &ov.fields {
+                let kp = format!("overrides.{k}");
+                let val = self.num(ov, k, if k == "iris_ratio" { iris_default } else { 1.0 })?;
+                let v = crate::knobs::check(op, &kp, val).map_err(|er| knob_err(&ov.at(k), er))?;
                 match k.as_str() {
-                    "head_scale" => style.head_scale = f64::from(self.ranged(ov, k, style.head_scale, 0.4, 2.0)?),
-                    "trunk_scale" => style.trunk_scale = f64::from(self.ranged(ov, k, style.trunk_scale, 0.4, 2.0)?),
-                    "leg_scale" => style.leg_scale = f64::from(self.ranged(ov, k, style.leg_scale, 0.4, 2.0)?),
-                    "arm_scale" => style.arm_scale = f64::from(self.ranged(ov, k, style.arm_scale, 0.4, 2.0)?),
-                    "limb_slender" => style.limb_slender = f64::from(self.ranged(ov, k, style.limb_slender, 0.4, 2.0)?),
-                    "torso_chest" => style.torso_width[0] = f64::from(self.ranged(ov, k, style.torso_width[0], 0.4, 2.0)?),
-                    "torso_waist" => style.torso_width[1] = f64::from(self.ranged(ov, k, style.torso_width[1], 0.4, 2.0)?),
-                    "torso_hips" => style.torso_width[2] = f64::from(self.ranged(ov, k, style.torso_width[2], 0.4, 2.0)?),
-                    "eye_scale" => eye_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.5, 2.0)?)),
-                    "jaw_narrow" => jaw_narrow = Some(f64::from(self.ranged(ov, k, 1.0, 0.5, 1.5)?)),
-                    "nose_scale" => nose_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.4, 1.8)?)),
-                    "ear_scale" => ear_scale = Some(f64::from(self.ranged(ov, k, 1.0, 0.4, 1.8)?)),
-                    "brow_ridge" => brow_ridge = Some(f64::from(self.ranged(ov, k, 1.0, 0.0, 2.0)?)),
-                    "iris_ratio" => style.head_style.iris_ratio = Some(f64::from(self.ranged(ov, k, 0.44, 0.25, 0.65)?)),
-                    other => {
-                        return Err(e(
-                            &ov.at(k),
-                            ErrorCode::UnknownField,
-                            format!("unknown homo override '{other}' (head_scale, trunk_scale, leg_scale, arm_scale, limb_slender, torso_chest, torso_waist, torso_hips, eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio)"),
-                        ));
+                    "head_scale" => style.head_scale = v,
+                    "trunk_scale" => style.trunk_scale = v,
+                    "leg_scale" => style.leg_scale = v,
+                    "arm_scale" => style.arm_scale = v,
+                    "limb_slender" => style.limb_slender = v,
+                    "torso_chest" => style.torso_width[0] = v,
+                    "torso_waist" => style.torso_width[1] = v,
+                    "torso_hips" => style.torso_width[2] = v,
+                    "eye_scale" => macros[0] = Some(v),
+                    "jaw_narrow" => macros[1] = Some(v),
+                    "nose_scale" => macros[2] = Some(v),
+                    "ear_scale" => macros[3] = Some(v),
+                    "brow_ridge" => macros[4] = Some(v),
+                    "iris_ratio" => style.head_style.iris_ratio = Some(v),
+                    _ => {
+                        explicit.insert(k.clone(), v);
                     }
                 }
             }
-            if eye_scale.is_some() || jaw_narrow.is_some() || nose_scale.is_some() || ear_scale.is_some() || brow_ridge.is_some() {
-                let base0 = crate::homo::facies::Face::of(man)
-                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
-                let base = style
-                    .head_style
-                    .face
-                    .apply(&base0)
-                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
-                let face = &mut style.head_style.face.numbers;
-                if let Some(es) = eye_scale {
-                    let r = (base.eye_radius * es).clamp(0.0085, 0.026);
-                    let spacing = (base.eye_spacing * (1.0 + 0.35 * (es - 1.0))).clamp(0.048, 0.088);
-                    let max_open = (spacing - 0.014).min(2.45 * r).min(0.056);
-                    let opening = (base.eye_opening * (0.55 + 0.45 * es)).clamp(0.016, max_open);
-                    let height = (base.eye_height * (0.35 + 0.65 * es)).clamp(0.004, (1.75 * r).min(0.036));
-                    face.insert("eye.radius".into(), r);
-                    face.insert("eye.spacing".into(), spacing);
-                    face.insert("eye.opening".into(), opening);
-                    face.insert("eye.height".into(), height);
-                }
-                if let Some(jn) = jaw_narrow {
-                    face.insert("jaw.breadth".into(), (base.jaw_breadth * jn).clamp(0.081, 0.158));
-                    face.insert("chin.breadth".into(), (base.chin_breadth * jn).clamp(0.012, 0.058));
-                }
-                if let Some(ns) = nose_scale {
-                    face.insert("nose.projection".into(), (base.nose_projection * ns).clamp(0.004, 0.038));
-                    face.insert("nose.breadth".into(), (base.nose_breadth * ns).clamp(0.012, 0.058));
-                }
-                if let Some(ea) = ear_scale {
-                    face.insert("ear.length".into(), (base.ear_length * ea).clamp(0.032, 0.088));
-                    face.insert("ear.protrusion".into(), (base.ear_protrusion * ea).clamp(0.006, 0.038));
-                }
-                if let Some(br) = brow_ridge {
-                    face.insert("brow.ridge".into(), (base.brow_ridge * br).clamp(0.0, 0.024));
-                }
-            }
+            self.apply_face_overrides(n, man, &mut style.head_style, macros, &explicit)?;
         }
 
-        if let Some(Val::Obj(cmap)) = n.get("colors") {
-            for (k, v) in &cmap.fields {
-                if let Val::Str(c) = v {
-                    let Some(rgba) = resolve_style_color(self.style, c) else {
-                        return Err(e(&cmap.at(k), ErrorCode::UnknownColor, format!("unknown color '{c}' for homo_body colors.{k}")));
-                    };
-                    match k.as_str() {
-                        "skin" => style.head_style.skin_color = Some(rgba),
-                        "lip" => style.head_style.lip_color = Some(rgba),
-                        "iris" => style.head_style.iris_color = Some(rgba),
-                        "sclera" => style.head_style.sclera_color = Some(rgba),
-                        other => return Err(e(&cmap.at(k), ErrorCode::UnknownField, format!("unknown homo_body color '{other}' (skin, lip, iris, sclera)"))),
-                    }
-                }
-            }
-        }
+        self.parse_homo_colors(op, n, &mut style.head_style)?;
+        style.head_style.surface = self.parse_surface_spec(n)?;
         Ok(style)
     }
 
@@ -1384,23 +1627,9 @@ impl Ctx<'_> {
                     out_ov.push(format!("{label}={val:.2}"));
                 }
             }
-            if let Some(Val::Obj(ov)) = n.get("overrides") {
-                for &(k, lo, hi) in &[
-                    ("eye_scale", 0.85f64, 1.15f64),
-                    ("jaw_narrow", 0.85, 1.15),
-                    ("nose_scale", 0.85, 1.15),
-                    ("ear_scale", 0.85, 1.15),
-                    ("brow_ridge", 0.70, 1.30),
-                    ("iris_ratio", 0.35, 0.55),
-                ] {
-                    if ov.get(k).is_some() {
-                        if let Ok(v) = self.ranged(ov, k, 1.0, 0.0, 2.0) {
-                            let vf = f64::from(v);
-                            if !(lo..=hi).contains(&vf) {
-                                out_ov.push(format!("{k}={vf:.2}"));
-                            }
-                        }
-                    }
+            for note in self.homo_head_out_of_bounds_notes(n, style_name) {
+                if !note.starts_with("style=") {
+                    out_ov.push(note);
                 }
             }
             if !out_ov.is_empty() {
@@ -1482,12 +1711,16 @@ impl Ctx<'_> {
     fn apply_plan_scales(&self, n: &Node, scales: &mut BTreeMap<String, f64>) -> Result<(), RecipeError> {
         if let Some(Val::Obj(sc)) = n.get("scales") {
             for (k, _) in &sc.fields {
-                let v = f64::from(self.ranged(sc, k, 1.0, 0.05, 20.0)?);
+                let val = self.num(sc, k, 1.0)?;
+                let v = crate::knobs::check("body_plan", &format!("scales.{k}"), val)
+                    .map_err(|er| knob_err(&sc.at(k), er))?;
                 scales.insert(k.clone(), v);
             }
         }
         if n.get("scale").is_some() {
-            let s = f64::from(self.ranged(n, "scale", 1.0, 0.01, 100.0)?);
+            let val = self.num(n, "scale", 1.0)?;
+            let s = crate::knobs::check("body_plan", "scale", val)
+                .map_err(|er| knob_err(&n.at("scale"), er))?;
             let entry = scales.entry("overall".to_owned()).or_insert(1.0);
             let combined = *entry * s;
             let lo = crate::nervus::planum_data::MIN_PLAN_SCALE;
@@ -1530,6 +1763,7 @@ impl Ctx<'_> {
         };
         data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
         self.apply_plan_scales(n, &mut data.scales)?;
+        data.surface = self.parse_surface_spec(n)?;
         let mut overrides: BTreeMap<String, Rgba> = BTreeMap::new();
         for key in ["roles", "palette"] {
             if let Some(Val::Obj(cmap)) = n.get(key) {
