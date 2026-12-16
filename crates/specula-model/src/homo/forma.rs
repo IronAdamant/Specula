@@ -1812,8 +1812,7 @@ fn apply_hand_weights(
         let mut best_d_norm = f64::INFINITY;
         let mut best_seg = 0usize;
         let mut best_u = 0.0f64;
-        for di in 0..5 {
-            let dc = &hf.digits[di];
+        for (di, dc) in hf.digits.iter().enumerate() {
             let rad = dc.radius_m.max(0.005);
             for s in 0..3 {
                 let a = dc.joints[s];
