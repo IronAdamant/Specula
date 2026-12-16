@@ -777,9 +777,10 @@ fn forma_render_visual_captures() {
 
     let male = typical_homo(Sex::Male);
     let female = typical_homo(Sex::Female);
-    let m1 = forma::build(&male, 1).expect("male");
-    let f1 = forma::build(&female, 1).expect("female");
-    let a1 = forma::build_styled(&female, 1, &BodyStyleOverrides::anime()).expect("anime");
+    let level = capture_level();
+    let m1 = forma::build(&male, level).expect("male");
+    let f1 = forma::build(&female, level).expect("female");
+    let a1 = forma::build_styled(&female, level, &BodyStyleOverrides::anime()).expect("anime");
 
     let bent = m1.pose(&[
         (BONE_THIGH_L, [-90.0, 0.0, 0.0]),
@@ -1007,7 +1008,7 @@ fn forma_arm_visual_captures() {
     for sex in [Sex::Male, Sex::Female] {
         let label = if sex == Sex::Male { "male" } else { "female" };
         let man = typical_homo(sex);
-        let built = forma::build(&man, 1).expect("body");
+        let built = forma::build(&man, capture_level()).expect("body");
         let clay = clay_copy(&built.finalize(75.0));
         let b = clay.bounds();
         let stature = b.max[1] - b.min[1];
@@ -1258,6 +1259,15 @@ fn hull_tape(pts: &[[f32; 2]]) -> f32 {
         let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
         (b[0] - a[0]).hypot(b[1] - a[1])
     }).sum()
+}
+
+/// The level of subdivision the capture tests draw the figure at: 1, or 2 when the variable
+/// `SPECULA_BODY_CAPTURE_LEVEL` says `2` (for pictures of the level-2 surface beside level 1).
+fn capture_level() -> u32 {
+    match std::env::var("SPECULA_BODY_CAPTURE_LEVEL").as_deref() {
+        Ok("2") => 2,
+        _ => 1,
+    }
 }
 
 fn capture_dir() -> PathBuf {
