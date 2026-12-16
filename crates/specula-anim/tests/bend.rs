@@ -298,6 +298,44 @@ fn row5_bend_sweeps_on_bound_person() {
     assert!((report.worst.global_volume_ratio - 1.0).abs() < 0.15, "global volume diverged: {:?}", report.worst);
 }
 
+/// FORM_MEND_RELIEF T6 (build 1, the seam-fairing bands): the six percentile bodies of
+/// `specula-model/tests/anatomy_proportions.rs`, built with the relief, have no self-intersection
+/// and no turned triangle at rest (the typical two are also held by the row-5 tests below).
+#[test]
+fn relief_percentile_bodies_rest_with_no_self_intersection_or_flip() {
+    let s = skin_style();
+    let bodies: [(&str, Option<(f64, f64)>); 6] = [
+        ("male", Some((1.647, 63.0))),
+        ("male", None),
+        ("male", Some((1.867, 111.0))),
+        ("female", Some((1.531, 50.8))),
+        ("female", None),
+        ("female", Some((1.737, 88.0))),
+    ];
+    for (sex, size) in bodies {
+        let size_json = size.map_or(String::new(), |(st, w)| format!(r#", "stature": {st}, "weight": {w}"#));
+        let recipe_json = format!(
+            r##"{{
+              "recipe": 1,
+              "name": "forma_relief_rest_{sex}",
+              "lods": [],
+              "rig": {{ "homo": {{ "sex": "{sex}", "jaw": true{size_json} }} }},
+              "parts": [
+                {{ "name": "body", "material": "skin", "shape": {{ "op": "homo_body", "sex": "{sex}", "part": "body", "subdiv": 1{size_json} }} }}
+              ]
+            }}"##
+        );
+        let model = build(&recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("forma {sex} {size:?} builds: {e}"));
+        let rig = model.rig.as_ref().expect("19-bone rig");
+        let skel = Skeleton::from_rig(rig).expect("valid skeleton");
+        let mesh = &model.lods[0];
+        let rest = measure_pose(mesh, &skel, &skel.rest_pose(), None);
+        println!("relief rest {sex} {size:?}: self_ix={} flip={}", rest.self_intersections, rest.flipped_tris);
+        assert_eq!(rest.self_intersections, 0, "{sex} {size:?}: rest self-intersections {rest:?}");
+        assert_eq!(rest.flipped_tris, 0, "{sex} {size:?}: rest flipped triangles {rest:?}");
+    }
+}
+
 /// Clean functional / mid-ROM bilateral bend sweeps on `homo::forma` for BOTH `Sex::Male` and
 /// `Sex::Female`, asserting strict `BendLimits::default()` (`report.passed &&
 /// report.violations.is_empty()` — 0 flips, 0 self-intersections, stretch <= 2.5, local volume in

@@ -30,6 +30,9 @@ use crate::mesh::{MeshData, Part};
 use crate::rig::{Bone as RigBone, Rig};
 use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 
+/// The relief: the body's second stage, after subdivision (FORM_MEND_RELIEF).
+mod caelatura;
+
 /// 19-bone rig indices (`figure::BONES` 0..18 + jaw 18).
 pub const BONE_COUNT: usize = 19;
 /// Total bones when optional facial expression bones (`expressions: true`) are enabled (19 + 10).
@@ -547,6 +550,32 @@ pub fn build_with_landmarks(
     subdiv: u32,
     style: &BodyStyleOverrides,
 ) -> Result<BuiltBody, FormaError> {
+    build_staged(man, raw_lm, subdiv, style, Relief::On)
+}
+
+/// Whether a build runs the relief. `Skipped` is for the relief's own tests only (the body
+/// without its second stage, to compare with); nothing outside this module can ask for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relief {
+    On,
+    #[cfg_attr(not(test), allow(dead_code, reason = "only the relief's tests build a body without it"))]
+    Skipped,
+}
+
+/// The subdivided body before the relief, and what the relief and the rest of the build read.
+struct Subdivided {
+    mesh: BodyQuadMesh,
+    places: caelatura::ReliefPlaces,
+    /// The pinned cage vertices of both halves (their ids are kept at every level).
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the relief's pin test"))]
+    pins: Vec<usize>,
+    sk: MorphedSkeleton,
+    lm: HeadLandmarks,
+    hand_l: HandFrame,
+}
+
+/// Everything of [`build_with_landmarks`] up to and including the subdivision.
+fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyleOverrides) -> Result<Subdivided, FormaError> {
     style.check()?;
     let hand = manus::Hand::of(man).map_err(FormaError::Hand)?;
     let foot = pes::Foot::of(man).map_err(FormaError::Foot)?;
@@ -620,7 +649,24 @@ pub fn build_with_landmarks(
     }
 
     // Pure Catmull-Clark subdivided output — zero post-subdivision landmark vertex snapping!
-    let mut final_mesh = full_cage.subdivide(subdiv);
+    let mesh = full_cage.subdivide(subdiv);
+    Ok(Subdivided {
+        mesh,
+        places: half.places,
+        pins: pins.iter().map(|&(vid, _)| vid).collect(),
+        sk,
+        lm,
+        hand_l: half.hand_l,
+    })
+}
+
+fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyleOverrides, relief: Relief) -> Result<BuiltBody, FormaError> {
+    let Subdivided { mesh: mut final_mesh, places, sk, lm, hand_l, .. } = subdivided_body(man, raw_lm, subdiv, style)?;
+    // The relief (FORM_MEND_RELIEF 1.1): after the subdivision, before the sole's clamp, which
+    // stays the last word on the soles.
+    if relief == Relief::On {
+        caelatura::apply(&mut final_mesh, &places, subdiv);
+    }
     // Keep foot sole vertices strictly >= 0.0 (no ground penetration under Catmull-Clark).
     for v in &mut final_mesh.verts {
         if v.pos[1] < 0.0 {
@@ -631,7 +677,6 @@ pub fn build_with_landmarks(
     let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
     let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
     eyes.zones = vec![crate::shape::AnatomicalZone::Eyes.id(); eyes.tris.len()];
-    let hand_l = half.hand_l;
     let expr = style.expressions || style.expressions_full;
     let hand_arg = if style.hands { Some(&hand_l) } else { None };
     let (eye_joints, eye_weights, rig) = if expr {
@@ -2562,6 +2607,8 @@ struct HalfBodyCage {
     pins: Vec<(usize, D3)>,
     seam_y_bounds: Vec<(usize, f64, f64)>,
     hand_l: HandFrame,
+    /// The seams' rings and radii the relief reads (left half's cage ids).
+    places: caelatura::ReliefPlaces,
 }
 
 /// What [`shape_shoulder_girdle`] reads: the arm's joint, the MEASURED half breadths and
@@ -3569,7 +3616,9 @@ fn build_half_body(
         .and_then(|b| b.stations.iter().find(|s| s.what == "knee (lower thigh)").map(|s| s.t))
         .unwrap_or(0.76)
         .clamp(0.62, 0.86);
-    build_leg_and_foot(
+    let thigh_r_raw = round("thigh_circumference")? * style.limb_slender;
+    let lower_thigh_r_raw = round("lower_thigh_circumference")? * style.limb_slender;
+    let knee_ring = build_leg_and_foot(
         &mut mesh,
         leg_r0,
         sk,
@@ -3580,8 +3629,8 @@ fn build_half_body(
         t_furrow,
         t_lower,
         subdiv,
-        round("thigh_circumference")? * style.limb_slender,
-        round("lower_thigh_circumference")? * style.limb_slender,
+        thigh_r_raw,
+        lower_thigh_r_raw,
         round("calf_circumference")? * style.limb_slender,
         round("ankle_circumference")? * style.limb_slender,
         dim("bimalleolar_breadth")? * 0.5 * style.limb_slender,
@@ -3610,7 +3659,27 @@ fn build_half_body(
         skin_c,
     );
 
-    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l })
+    // FORM_MEND_RELIEF 1.1, 2.4 and 4.1: the four seams' rings and the local radii their bands'
+    // widths and the fairing's clamp are shares of, from the measured girths as the cage takes
+    // them (limb girths times `limb_slender`).
+    let places = caelatura::ReliefPlaces {
+        leg_r0,
+        arm_r0,
+        knee: knee_ring,
+        row12: tgid[TORSO_ROWS - 1],
+        // R_Th(t_furrow): the thigh's girth, at the furrow's station.
+        r_thigh_top: thigh_r_raw,
+        // R_Th(1.0): 0.93 of the lower thigh's girth, the knee station's (`build_leg_and_foot`).
+        r_knee: 0.93 * lower_thigh_r_raw,
+        // R_Ua(0): 1.10 of the relaxed biceps girth.
+        r_arm_root: 1.10 * biceps_r_raw,
+        // R_Tr: between the neck's base and the shoulder's top half depths (ESTIMATE, 2.4).
+        r_neck: 0.5 * (nb_rz + 0.6 * chest_rz),
+        y_r11,
+        y_r12,
+    };
+
+    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l, places })
 }
 
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
@@ -3685,7 +3754,7 @@ fn build_leg_and_foot(
     malleoli_rx_raw: f64,
     inner_x: f64,
     skin_c: Rgba,
-) {
+) -> [usize; 12] {
     // Ring angles matching `r0[0..12]` order (inner-front -> inner -> inner-back -> back -> outer -> front):
     // (dx_coeff along +X lateral, dz_coeff along +Z forward).
     const LEG_ANG: [f64; 12] = [
@@ -3984,11 +4053,17 @@ fn build_leg_and_foot(
         v_prev = v_cur;
     }
 
+    // The ring at the knee's own station (`sk.knee`, stations[3]), the relief's knee seam.
+    const KNEE_STATION: usize = 3;
+    let mut knee_ring = [usize::MAX; 12];
     for (i, st) in stations.iter().enumerate() {
         let unit = sec_pts(st.sec, st.prof);
         let r = ctrl[i + 1] / ring_tape_after(&unit, subdiv).max(1e-9);
         let pts = unit.map(|p| [p[0] * r, p[1] * r]);
         let cur = push_ring(mesh, [st.at[0] + st.dx * r, st.at[2] + st.dz * r], st.at[1], &pts, false, st.wgt, st.v);
+        if i == KNEE_STATION {
+            knee_ring = cur;
+        }
         push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, st.v);
         prev = cur;
         v_prev = st.v;
@@ -4136,6 +4211,7 @@ fn build_leg_and_foot(
         let tu1 = LEG_U0 + (LEG_U1 - LEG_U0) * ((k + 1) as f64 / 5.0);
         extrude_quad_tube(mesh, base_q, &rings, skin_c, fw, [tu0, tu1], [0.042, 0.020]);
     }
+    knee_ring
 }
 
 // =================================================================================================
