@@ -9,7 +9,7 @@
 
 use super::involucrum::{self, Region, Row};
 use super::littera;
-use super::sectio;
+use super::sectio::Span;
 
 /// Pixels for the whole stature, on both axes.
 pub const PX_PER_STATURE: f64 = 900.0;
@@ -70,6 +70,19 @@ const SIDE: [Trace; 6] = [
     Trace { f: |r| r[14], arms: false },
     Trace { f: |r| r[15], arms: false },
 ];
+
+/// How full the trunk's and each leg's section is.
+const FULL: [Trace; 3] = [Trace { f: |r| r[16], arms: false }, Trace { f: |r| r[18], arms: false }, Trace { f: |r| r[20], arms: false }];
+
+/// Where the trunk's and each leg's section is widest, back (0) to front (1).
+const WIDEST: [Trace; 3] = [Trace { f: |r| r[17], arms: false }, Trace { f: |r| r[19], arms: false }, Trace { f: |r| r[21], arms: false }];
+
+/// The shape panels' ranges and pixels for one unit: how full, 0.4 to 1.4; where widest, 0 to 1.
+const FULL_RANGE: (f64, f64) = (0.4, 1.4);
+const WIDEST_RANGE: (f64, f64) = (0.0, 1.0);
+const SHAPE_PX: f64 = 260.0;
+/// How far a shape line may move from one hundredth to the next and still be one line.
+const SHAPE_JUMP: f64 = 0.25;
 
 /// A picture being drawn at `SS` samples a pixel.
 struct Canvas {
@@ -168,21 +181,46 @@ pub struct Plot<'a> {
     pub ours: &'a [Row],
     pub refs: &'a [(String, Vec<Row>)],
     pub regions: &'a [Region],
+    /// What the side graph's zero is: each figure's own axis, or the ankles' vertical.
+    pub side_zero: &'static str,
+    /// Each figure's forward lean, said under the side graph.
+    pub leans: String,
+    /// The heights the rows are at (the graph's height axis runs over it).
+    pub span: Span,
 }
 
-/// One graph's place on the picture (final pixels) and its range of values.
+/// The most the two outline graphs together may be wide, pixels: a range drawn at one scale both
+/// ways whose outlines would be wider than this is drawn smaller, still at one scale.
+const OUTLINES_MAX_W: f64 = 1800.0;
+
+/// One graph's place on the picture (final pixels), its range of values and its scale.
 struct Frame {
     x0: f64,
     lo: f64,
     hi: f64,
+    /// Pixels for one unit of its values.
+    scale: f64,
+    /// The value its darker line marks (0 for the outlines; 1, an ellipse, for how full; 0.5,
+    /// the middle, for where widest).
+    zero: f64,
+    /// A faint line every `grid`, a darker one and a label every `label`.
+    grid: f64,
+    label: f64,
+    /// How far a line may move from one hundredth to the next and still be one line.
+    jump: f64,
+    traces: &'static [Trace],
+    heads: [&'static str; 3],
 }
 
 impl Frame {
     fn width(&self) -> f64 {
-        (self.hi - self.lo) * PX_PER_STATURE
+        (self.hi - self.lo) * self.scale
     }
     fn px(&self, v: f64) -> f64 {
-        self.x0 + (v.clamp(self.lo, self.hi) - self.lo) * PX_PER_STATURE
+        self.x0 + (v.clamp(self.lo, self.hi) - self.lo) * self.scale
+    }
+    fn end(&self) -> f64 {
+        self.x0 + self.width()
     }
 }
 
@@ -207,56 +245,117 @@ fn range(traces: &[Trace], models: &[&[Row]], symmetric: bool) -> (f64, f64) {
 }
 
 /// The envelope's picture: RGBA, width, height, and how many of ours' rows lie outside on each
-/// graph.
-pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
+/// graph (front, side, how full, where widest).
+pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
     let models: Vec<&[Row]> = std::iter::once(p.ours).chain(p.refs.iter().map(|(_, r)| r.as_slice())).collect();
-    let (flo, fhi) = range(&FRONT, &models, true);
+    // For a range, the whole width (the arms) does not size the front graph: it is drawn where it
+    // falls inside it.
+    let (flo, fhi) = range(if p.span.is_whole() { &FRONT[..] } else { &FRONT[..6] }, &models, true);
     let (slo, shi) = range(&SIDE, &models, false);
+    let (h0, h1) = (p.span.from, p.span.to);
+    // One scale both ways on the outlines: the heights shown fill the graph's height.
+    let k = if p.span.is_whole() { PX_PER_STATURE } else { (PX_PER_STATURE / (h1 - h0)).min(OUTLINES_MAX_W / ((fhi - flo) + (shi - slo))) };
+    let pxh = k * (h1 - h0);
     let lh = littera::line_height(TEXT) as f64;
-    let front = Frame { x0: MARGIN + AXIS, lo: flo, hi: fhi };
-    let side = Frame { x0: front.x0 + front.width() + GAP + AXIS, lo: slo, hi: shi };
-    let width = (side.x0 + side.width() + REGION_COL + MARGIN).ceil() as usize;
+    let front = Frame {
+        x0: MARGIN + AXIS,
+        lo: flo,
+        hi: fhi,
+        scale: k,
+        zero: 0.0,
+        grid: if p.span.is_whole() { 0.05 } else { 0.01 },
+        label: if p.span.is_whole() { 0.1 } else { 0.05 },
+        jump: JUMP,
+        traces: &FRONT,
+        heads: ["FRONT, AS SEEN FROM THE FRONT", "HALF THE TRUNK EITHER SIDE; LEGS'", "INNER AND OUTER EDGES; WHOLE WIDTH"],
+    };
+    let side = Frame {
+        x0: front.end() + GAP + AXIS,
+        lo: slo,
+        hi: shi,
+        scale: k,
+        zero: 0.0,
+        grid: if p.span.is_whole() { 0.05 } else { 0.01 },
+        label: if p.span.is_whole() { 0.1 } else { 0.05 },
+        jump: JUMP,
+        traces: &SIDE,
+        heads: ["SIDE, AS SEEN FROM ITS RIGHT", "TRUNK'S FRONT AND BACK;", "EACH LEG'S FRONT AND BACK"],
+    };
+    let full = Frame {
+        x0: side.end() + REGION_COL + AXIS,
+        lo: FULL_RANGE.0,
+        hi: FULL_RANGE.1,
+        scale: SHAPE_PX,
+        zero: 1.0,
+        grid: 0.1,
+        label: 0.2,
+        jump: SHAPE_JUMP,
+        traces: &FULL,
+        heads: ["HOW FULL", "AREA / ITS ELLIPSE'S", "1 ELLIPSE, 1.27 BOX"],
+    };
+    let widest = Frame {
+        x0: full.end() + GAP + AXIS,
+        lo: WIDEST_RANGE.0,
+        hi: WIDEST_RANGE.1,
+        scale: SHAPE_PX,
+        zero: 0.5,
+        grid: 0.1,
+        label: 0.2,
+        jump: SHAPE_JUMP,
+        traces: &WIDEST,
+        heads: ["WHERE WIDEST", "0 BACK, 1 FRONT", "TRUNK AND EACH LEG"],
+    };
+    let frames = [&front, &side, &full, &widest];
+    let width = (widest.end() + MARGIN + 10.0).ceil() as usize;
     let cols = ((width as f64 - 2.0 * MARGIN) as usize) / CH;
     let title = littera::wrap(&p.title, cols);
     let heads_y = MARGIN + title.len() as f64 * lh + 10.0;
     let top = heads_y + 3.0 * lh + 14.0;
-    let bottom = top + PX_PER_STATURE;
-    let legend = legend(p);
+    let bottom = top + pxh;
+    let legend = legend(p, k);
     let legend_lines: usize = legend.iter().map(|(_, t)| littera::wrap(t, cols.saturating_sub(5)).len()).sum();
     let height = (bottom + 30.0 + lh + 16.0 + legend_lines as f64 * lh + MARGIN).ceil() as usize;
 
     let s = SS as f64;
     let mut cv = Canvas::new(width * SS, height * SS);
-    let y_of = |h: f64| (top + (1.0 - h) * PX_PER_STATURE) * s;
-    // The grid: every twentieth faint, every tenth darker, the zero line darker still.
-    for g in [&front, &side] {
-        let (gx0, gx1) = (g.x0 * s, (g.x0 + g.width()) * s);
+    let y_at = |h: f64| top + (h1 - h) / (h1 - h0) * pxh;
+    let y_of = |h: f64| y_at(h) * s;
+    // The heights' grid: every twentieth of the range shown faint, every tenth darker.
+    let tick = |i: usize| h0 + i as f64 * (h1 - h0) / 20.0;
+    for g in frames {
+        let (gx0, gx1) = (g.x0 * s, g.end() * s);
         for i in 0..=20 {
-            let y = y_of(i as f64 * 0.05);
+            let y = y_of(tick(i));
             cv.rect(gx0, y - 1.0, gx1, y + 1.0, if i % 2 == 0 { GRID_TENTH } else { GRID }, 1.0);
         }
-        let mut v = (g.lo / 0.05).round() as i64;
-        while v as f64 * 0.05 <= g.hi + 1e-9 {
-            let x = g.px(v as f64 * 0.05) * s;
-            let c = if v == 0 { ZERO } else if v % 2 == 0 { GRID_TENTH } else { GRID };
-            cv.rect(x - if v == 0 { 2.0 } else { 1.0 }, y_of(1.0), x + if v == 0 { 2.0 } else { 1.0 }, y_of(0.0), c, 1.0);
+        // Across: a faint line every `grid`, darker every `label`, the zero line darker still.
+        let per = (g.label / g.grid).round() as i64;
+        let mut v = (g.lo / g.grid).round() as i64;
+        while v as f64 * g.grid <= g.hi + 1e-9 {
+            let at = v as f64 * g.grid;
+            let x = g.px(at) * s;
+            let zero = (at - g.zero).abs() < 1e-9;
+            let c = if zero { ZERO } else if v % per == 0 { GRID_TENTH } else { GRID };
+            cv.rect(x - if zero { 2.0 } else { 1.0 }, y_of(h1), x + if zero { 2.0 } else { 1.0 }, y_of(h0), c, 1.0);
             v += 1;
         }
     }
-    // The regions' limits, dotted across both graphs.
+    // The regions' limits, dotted across every graph (and into the side graph's labels).
     for r in p.regions.iter().skip(1) {
         let y = y_of(r.from);
-        let mut x = front.x0 * s;
-        while x < (side.x0 + side.width() + REGION_COL * 0.3) * s {
-            if !(x > (front.x0 + front.width()) * s && x < side.x0 * s) {
+        for g in frames {
+            let mut x = g.x0 * s;
+            let end = if std::ptr::eq(g, &side) { g.end() + REGION_COL * 0.3 } else { g.end() };
+            while x < end * s {
                 cv.rect(x, y - 1.0, x + 6.0, y + 1.0, INK_2, 0.55);
+                x += 14.0;
             }
-            x += 14.0;
         }
     }
-    let hs: Vec<f64> = sectio::fractions().collect();
-    let mut outside = [0usize; 2];
-    for (gi, (g, traces)) in [(&front, &FRONT[..]), (&side, &SIDE[..])].into_iter().enumerate() {
+    let hs: Vec<f64> = p.span.fractions().collect();
+    let mut outside = [0usize; 4];
+    for (gi, g) in frames.into_iter().enumerate() {
+        let traces = g.traces;
         // The references' band, each trace's on its own.
         for t in traces {
             let band: Vec<Option<(f64, f64)>> = (0..hs.len())
@@ -267,7 +366,11 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
                 .collect();
             for i in 0..hs.len().saturating_sub(1) {
                 let (Some(a), Some(b)) = (band[i], band[i + 1]) else { continue };
-                if (b.0 - a.0).abs() > JUMP || (b.1 - a.1).abs() > JUMP {
+                if (b.0 - a.0).abs() > g.jump || (b.1 - a.1).abs() > g.jump {
+                    continue;
+                }
+                // A stretch past the graph's edge is not drawn (it would lie along the edge).
+                if [a.0, a.1, b.0, b.1].iter().any(|&v| v < g.lo || v > g.hi) {
                     continue;
                 }
                 let (ya, yb) = (y_of(hs[i + 1]), y_of(hs[i]));
@@ -282,7 +385,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
             }
             // Each reference's own line, thin.
             for (ri, (_, rows)) in p.refs.iter().enumerate() {
-                for run in runs(rows, t, &hs) {
+                for run in runs(rows, t, &hs, g) {
                     let pts: Vec<[f64; 2]> = run.iter().map(|&(_, h, v)| [g.px(v) * s, y_of(h)]).collect();
                     cv.line(&pts, 1.6 * s, REF_INK[ri % MAX_REFS], t.arms.then_some(5.0 * s));
                 }
@@ -300,7 +403,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
                     }
                 })
                 .collect();
-            for run in runs(p.ours, t, &hs) {
+            for run in runs(p.ours, t, &hs, g) {
                 let pts: Vec<[f64; 2]> = run.iter().map(|&(_, h, v)| [g.px(v) * s, y_of(h)]).collect();
                 if t.arms {
                     cv.line(&pts, 2.2 * s, ARMS_INK, Some(7.0 * s));
@@ -344,34 +447,31 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
         text(MARGIN, y, line, INK);
         y += lh;
     }
-    for (g, head) in [
-        (&front, ["FRONT, AS SEEN FROM THE FRONT", "HALF THE TRUNK EITHER SIDE; LEGS'", "INNER AND OUTER EDGES; WHOLE WIDTH"]),
-        (&side, ["SIDE, AS SEEN FROM ITS RIGHT", "TRUNK'S FRONT AND BACK;", "EACH LEG'S FRONT AND BACK"]),
-    ] {
-        for (i, l) in head.iter().enumerate() {
+    for g in frames {
+        for (i, l) in g.heads.iter().enumerate() {
             text(g.x0, heads_y + i as f64 * lh, l, if i == 0 { INK } else { INK_2 });
         }
-    }
-    for g in [&front, &side] {
-        // Heights: a labelled tick every tenth of stature.
-        for i in 0..=10 {
-            let v = i as f64 / 10.0;
-            let l = format!("{v:.1}");
-            text(g.x0 - 8.0 - (l.len() * CH) as f64, top + (1.0 - v) * PX_PER_STATURE - 7.0, &l, INK_2);
+        // Heights: a labelled tick every tenth of the range shown.
+        for i in (0..=20).step_by(2) {
+            let v = tick(i);
+            let l = if p.span.is_whole() { format!("{v:.1}") } else { format!("{v:.3}") };
+            text(g.x0 - 8.0 - (l.len() * CH) as f64, y_at(v) - 7.0, &l, INK_2);
         }
-        let mut v = (g.lo / 0.1).ceil() as i64;
-        while v as f64 * 0.1 <= g.hi + 1e-9 {
-            let l = format!("{:.1}", v as f64 * 0.1);
+        let mut v = (g.lo / g.label).ceil() as i64;
+        while v as f64 * g.label <= g.hi + 1e-9 {
+            let l = if g.label < 0.1 { format!("{:.2}", v as f64 * g.label) } else { format!("{:.1}", v as f64 * g.label) };
             let l = if v == 0 { "0".to_owned() } else { l };
-            text(g.px(v as f64 * 0.1) - (l.len() * CH) as f64 * 0.5, bottom + 12.0, &l, INK_2);
+            text(g.px(v as f64 * g.label) - (l.len() * CH) as f64 * 0.5, bottom + 12.0, &l, INK_2);
             v += 1;
         }
     }
     text(front.x0, bottom + 34.0, "X: + IS THE FIGURE'S LEFT", INK_2);
-    text(side.x0, bottom + 34.0, "Z: + IS FORWARD; 0 THE ANKLES", INK_2);
+    text(side.x0, bottom + 34.0, &format!("Z: + FORWARD; {}", p.side_zero), INK_2);
+    text(full.x0, bottom + 34.0, "TRUNK, LEGS", INK_2);
+    text(widest.x0, bottom + 34.0, "TRUNK, LEGS", INK_2);
     for r in p.regions {
         if r.to > r.from {
-            text(side.x0 + side.width() + 10.0, top + (1.0 - (r.from + r.to) * 0.5) * PX_PER_STATURE - 7.0, &r.name.to_uppercase(), INK_2);
+            text(side.end() + 10.0, y_at((r.from + r.to) * 0.5) - 7.0, &r.name.to_uppercase(), INK_2);
         }
     }
     for ((_, t), &ly) in legend.iter().zip(&swatch_rows) {
@@ -388,14 +488,14 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
 const JUMP: f64 = 0.04;
 
 /// The rows where a trace has a value, in unbroken runs: `(row, h, value)`, broken also where it
-/// jumps more than [`JUMP`].
-fn runs(rows: &[Row], t: &Trace, hs: &[f64]) -> Vec<Vec<(usize, f64, f64)>> {
+/// jumps more than the frame's `jump`, and where it lies past the frame's edge (not drawn).
+fn runs(rows: &[Row], t: &Trace, hs: &[f64], g: &Frame) -> Vec<Vec<(usize, f64, f64)>> {
     let mut out: Vec<Vec<(usize, f64, f64)>> = Vec::new();
     let mut cur: Vec<(usize, f64, f64)> = Vec::new();
     for (i, (row, &h)) in rows.iter().zip(hs).enumerate() {
-        match (t.f)(row) {
+        match (t.f)(row).filter(|v| (g.lo..=g.hi).contains(v)) {
             Some(v) => {
-                if cur.last().is_some_and(|&(_, _, u)| (v - u).abs() > JUMP) {
+                if cur.last().is_some_and(|&(_, _, u)| (v - u).abs() > g.jump) {
                     out.push(std::mem::take(&mut cur));
                 }
                 cur.push((i, h, v));
@@ -423,7 +523,7 @@ enum Swatch {
     None,
 }
 
-fn legend(p: &Plot) -> Vec<(Swatch, String)> {
+fn legend(p: &Plot, k: f64) -> Vec<(Swatch, String)> {
     let mut v = vec![(Swatch::Ours, format!("OURS: {}", p.ours_label))];
     for (i, (name, _)) in p.refs.iter().enumerate() {
         v.push((Swatch::Ref(i), format!("REFERENCE {}: {name}", i + 1)));
@@ -440,8 +540,21 @@ fn legend(p: &Plot) -> Vec<(Swatch, String)> {
     v.push((Swatch::Arms, "HALF THE WHOLE WIDTH: IT TAKES IN THE ARMS AND HANDS, WHEREVER THEY HANG".to_owned()));
     v.push((
         Swatch::None,
+        "HOW FULL AND WHERE WIDEST (NOT FRACTIONS OF STATURE): OF THE LARGEST LOOP IN THE TRUNK'S RUN AND IN EACH LEG'S. HOW FULL: ITS AREA OVER THE ELLIPSE OF ITS WIDTH AND DEPTH (1 AN ELLIPSE, 1.27 A BOX, 0.64 A DIAMOND). WHERE WIDEST: 0 ITS BACK, 1 ITS FRONT. THE TWO LEGS' LINES LIE ON EACH OTHER WHERE THE LEGS ARE ALIKE.".to_owned(),
+    ));
+    v.push((
+        Swatch::None,
         format!(
-            "ONE SCALE BOTH WAYS: THE WHOLE STATURE IS {PX_PER_STATURE:.0} PX; EVERY NUMBER IS A FRACTION OF THAT FIGURE'S OWN STATURE. DOTTED: THE REGIONS' LIMITS, FROM OUR BODY'S JOINTS."
+            "ONE SCALE BOTH WAYS: {}; EVERY NUMBER IS A FRACTION OF THAT FIGURE'S OWN STATURE. DOTTED: THE REGIONS' LIMITS, FROM OUR BODY'S JOINTS{}.",
+            if p.span.is_whole() { format!("THE WHOLE STATURE IS {PX_PER_STATURE:.0} PX") } else { format!("HEIGHTS {:.3} TO {:.3} OF STATURE, A TENTH OF STATURE IS {:.0} PX", p.span.from, p.span.to, k * 0.1) },
+            if p.span.is_whole() { "" } else { " AND FACE" }
+        ),
+    ));
+    v.push((
+        Swatch::None,
+        format!(
+            "SIDE: {}. THE AXIS IS EACH FIGURE'S OWN LINE FROM ITS ANKLES' MIDDLE TO ITS HEAD'S, SO ITS LEAN IS LEFT OUT; WITH --FROM-ANKLES, THE VERTICAL THROUGH THE ANKLES. EACH FIGURE'S LEAN FORWARD: {}",
+            p.side_zero, p.leans
         ),
     ));
     v
@@ -453,22 +566,43 @@ mod tests {
 
     #[test]
     fn a_trace_breaks_where_its_run_is_missing() {
-        let hs: Vec<f64> = sectio::fractions().collect();
-        let mut rows = vec![[None; involucrum::N]; sectio::LEVELS];
+        let hs: Vec<f64> = Span::WHOLE.fractions().collect();
+        let mut rows = vec![[None; involucrum::N]; super::super::sectio::LEVELS];
         for (i, r) in rows.iter_mut().enumerate() {
             if !(40..50).contains(&i) {
                 r[3] = Some(0.1);
             }
         }
-        let r = runs(&rows, &SIDE[0], &hs);
+        let r = runs(&rows, &SIDE[0], &hs, &side_frame());
         assert_eq!(r.iter().map(Vec::len).collect::<Vec<_>>(), [40, 50]);
         assert_eq!((r[1][0].0, r[1][0].1), (50, hs[50]));
         // A move across of more than JUMP between two hundredths is a change of run: broken.
         rows[70][3] = Some(0.1 + JUMP * 1.5);
-        let r = runs(&rows, &SIDE[0], &hs);
+        let r = runs(&rows, &SIDE[0], &hs, &side_frame());
         assert_eq!(r.iter().map(Vec::len).collect::<Vec<_>>(), [40, 20, 1, 29]);
         rows[70][3] = Some(0.1 + JUMP * 0.5);
-        assert_eq!(runs(&rows, &SIDE[0], &hs).len(), 2);
+        assert_eq!(runs(&rows, &SIDE[0], &hs, &side_frame()).len(), 2);
+        // A point past the graph's edge is not drawn: the line breaks there.
+        let narrow = Frame { hi: 0.11, ..side_frame() };
+        assert_eq!(runs(&rows, &SIDE[0], &hs, &narrow).iter().map(Vec::len).collect::<Vec<_>>(), [40, 20, 29]);
+    }
+
+    fn side_frame() -> Frame {
+        Frame { x0: 0.0, lo: -0.6, hi: 0.6, scale: 900.0, zero: 0.0, grid: 0.05, label: 0.1, jump: JUMP, traces: &SIDE, heads: ["", "", ""] }
+    }
+
+    #[test]
+    fn the_shape_panels_read_the_shape_columns() {
+        let mut r = [None; involucrum::N];
+        for (k, v) in r.iter_mut().enumerate() {
+            *v = Some(k as f64);
+        }
+        let got: Vec<Option<f64>> = FULL.iter().chain(&WIDEST).map(|t| (t.f)(&r)).collect();
+        let want: Vec<Option<f64>> = ["trunk_full", "leg_r_full", "leg_l_full", "trunk_widest_at", "leg_r_widest_at", "leg_l_widest_at"]
+            .iter()
+            .map(|n| involucrum::COLUMNS.iter().position(|c| c == n).map(|k| k as f64))
+            .collect();
+        assert_eq!(got, want);
     }
 
     #[test]
