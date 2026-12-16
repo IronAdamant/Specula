@@ -257,6 +257,17 @@ fn render_multi_angle_head_captures() {
         std::fs::write(&path, png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write raking sheet");
         eprintln!("Raking sheet: {}", path.display());
     }
+    // Close-ups of the face (FORM_MEND 3.4: eyes, nose, mouth): front, three quarters and profile,
+    // 75 mm either side of the point halfway from the pupils to the stomion, and the cage's
+    // wireframe over the front.
+    for (file, lm, head, cage) in [("face_male.png", &lm_m, &head_m, caput::build(&lm_m, 0)), ("face_female.png", &lm_f, &head_f, caput::build(&lm_f, 0))] {
+        let (pu, st) = (lm.points["head.eye_l.pupil"], lm.points["head.mouth.stomion"]);
+        let c = [0.0, (0.5 * (pu[1] + st[1])) as f32, (0.5 * (pu[2] + st[2])) as f32];
+        let sheet = clay::sheet_at(head, &[(0.0, 0.0), (35.0, 5.0), (90.0, 0.0)], 600, None, None, c, 0.075);
+        std::fs::write(out_dir.join(file), png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write face sheet");
+        let wire = clay::sheet_at(head, &[(0.0, 0.0), (35.0, 5.0)], 600, Some(&cage), None, c, 0.075);
+        std::fs::write(out_dir.join(format!("wire_{file}")), png::encode_rgba8(wire.0, wire.1, &wire.2, Level::Fast)).expect("write face wire sheet");
+    }
     // The numbers beside the pictures: each landmark and its distance from the surface, and the
     // cage's counts.
     let mut table = String::from("head\tlandmark\tx_mm\ty_mm\tz_mm\tdist_mm\n");
@@ -456,9 +467,12 @@ mod clay {
     /// [`sheet`] lit by one raking light fixed in the world (`rake`, toward the light), to show ripples.
     pub fn sheet_lit(head: &BuiltHead, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>) -> (u32, u32, Vec<u8>) {
         let b = head.head.bounds();
-        let c = b.center();
         let ext = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
-        let extent = 0.54 * ext[0].max(ext[1]).max(ext[2]);
+        sheet_at(head, views, tile, cage, rake, b.center(), 0.54 * ext[0].max(ext[1]).max(ext[2]))
+    }
+
+    /// [`sheet_lit`] looking at `c` with half the tile's width covering `extent` metres (a close-up).
+    pub fn sheet_at(head: &BuiltHead, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>, c: V3, extent: f32) -> (u32, u32, Vec<u8>) {
         let per_row = views.len().min(3) as u32;
         let rows = (views.len() as u32).div_ceil(per_row);
         let (sw, sh) = (tile * per_row, tile * rows);

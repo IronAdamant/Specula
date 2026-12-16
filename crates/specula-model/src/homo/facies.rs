@@ -150,6 +150,16 @@ const CHEEK_BACK: f64 = 0.020;
 const CHEEK_OUT: f64 = 0.5;
 /// The fissure's corners behind the pupil, in eyeball radii (at the ball's centre depth).
 const EYE_CORNER_BACK: f64 = 1.0;
+/// The inner corner in front of the outer, in eyeball radii (the form mend, FORM_MEND 3.2; the
+/// engine's own estimate): B11 puts the sellion 12.87 mm in front of a line just medial of the
+/// inner corners (Young 1993, Table 22, men) and 21.9 to 23.8 mm in front of the outer corner
+/// (Kennedy 1986), so the skin beside the inner corner stands about 10 mm in front of the outer;
+/// the corner itself lies in the recess behind that skin, ESTIMATE 0.4 radii (4.8 mm on a man).
+const EYE_INNER_FORWARD: f64 = 0.4;
+/// The fissure's middle below the pupil, a share of the fissure's height (the form mend; the
+/// engine's own estimate): the upper lid covers the top of the iris and the lower touches its
+/// bottom, so the pupil sits above the fissure's middle.
+const FISSURE_DROP: f64 = 0.10;
 /// The ear's centre behind the tragion, a share of the ear's breadth (the engine's own).
 const EAR_CENTRE_BACK: f64 = 0.5;
 /// The ear's centre's rise above the tragion before build item (c) of FABRICA section 11 (the
@@ -1393,10 +1403,10 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         ], face_numbers, false),
         feature("eye_l", "head.face.sellion", vec![
             point("pupil", ex, pupil, sellion, fwd),
-            with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, left), eye_corner_own()),
+            with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - (EYE_CORNER_BACK - EYE_INNER_FORWARD) * face.eye_radius], sellion, left), eye_corner_own()),
             with(point("outer", ex, [x_p + half_open * cos_e, y_p + half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, side), eye_corner_own()),
-            point("upper", pl, [x_p, y_p + face.eye_height / 2.0, f_p], sellion, fwd),
-            point("lower", pl, [x_p, y_p - face.eye_height / 2.0, f_p], sellion, fwd),
+            point("upper", pl, [x_p, y_p + (0.5 - FISSURE_DROP) * face.eye_height, f_p], sellion, fwd),
+            point("lower", pl, [x_p, y_p - (0.5 + FISSURE_DROP) * face.eye_height, f_p], sellion, fwd),
         ], eye_numbers, true),
         feature("nose", "head.face.sellion", vec![
             point("root", pl, sellion, sellion, fwd),

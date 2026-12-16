@@ -420,15 +420,17 @@ impl Form {
         // brow's outer end, the zygion, the cheek, the chin's side) lie within a few mm of it.
         // At the chin the front plane is the chin's breadth (its sides at a third of the section's
         // half-breadth) and the jaw's body runs back from it nearly straight to the angle
-        // (squareness 1.35).
-        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
-        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
+        // (squareness 1.35). Across the nose and the mouth the face curves back from the midline
+        // (`c` up to 0.30 at the nose's base), so that the cheek beside the nose's wing lies well
+        // behind the subnasale and the nose stands out of the face.
+        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.24), (subnas[1], 0.15), (pupil[1], 0.22), (glab[1], 0.35)]);
+        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.20), (subnas[1], 0.30), (pupil[1], 0.20), (glab[1], 0.08)]);
         let pf = Curve::new(vec![(menton[1], 1.35), (stom[1], 1.60), (subnas[1], 2.10), (pupil[1], 2.20), (glab[1], 1.60)]);
         let nose_z = Curve::new(vec![(subnas[1], subnas[2]), (tip[1], tip[2]), (sellion[1], sellion[2]), (glab[1], glab[2])]);
         let nose_w = Curve::new(vec![
             (subnas[1], ala[0] * 1.08),
             (tip[1], ala[0] * 0.82),
-            (sellion[1], (lm.nose_root * 0.62).min(eye_in[0] * 0.62)),
+            (sellion[1], (lm.nose_root * 0.50).min(eye_in[0] * 0.50)),
             (glab[1], eye_in[0] * 0.75),
         ]);
         let mut f = Form {
@@ -571,15 +573,25 @@ impl Form {
         let front = smooth(0.0, 0.25 * self.head_rx, p[2] - self.zs.at(y.min(self.glab[1])));
         let mut d = [0.0; 3];
         // Nose: a wedge from the sellion to the tip, widening to the wings; its height is the
-        // midline profile above the base, its section (1 - u^2)^2 across its half-width.
+        // midline profile above the base, its section (1 - u^2)^1.3 across its half-width (a rounded ridge).
         if y > self.subnas[1] && y < self.glab[1] {
             let a = self.nose_z.at(y) - self.zf.at(y);
             let wn = self.nose_w.at(y).max(0.004 * s);
             let u = x / wn;
             if a > 0.0 && u < 1.0 {
-                let b = (1.0 - u * u) * (1.0 - u * u);
+                let b = pw(1.0 - u * u, 1.3);
                 d[2] += a * b * front;
             }
+        }
+        // The nose's wings: two rounded lobes beside the tip, low on the nose, standing out of the
+        // cheek (ESTIMATE: 5.5 mm high, 5 mm across and 6 mm up and down, centred three quarters
+        // of the way out to the wing's landmark, a third of the way up from the subnasale to the tip);
+        // the fit carries the wing's outer edge to its landmark.
+        {
+            let (xw, yw) = (0.75 * self.ala[0], lerp(self.subnas[1], self.tip[1], 0.33));
+            let (qx, qy) = ((x - xw) / (0.005 * s), (y - yw) / (0.006 * s));
+            let t2 = qx * qx + qy * qy;
+            d[2] += 0.0055 * s * dmath::exp_f64(-t2) * front;
         }
         // Brow ridge: a soft, level bar over each eye, from beside the root of the nose (which
         // stays a shallow saddle) to past the pupil, fading toward the brow's outer end
@@ -591,10 +603,15 @@ impl Form {
             d[2] += self.brow_h * across * up * front;
         }
         // The midline's own profile (the lips, the fold under them) over the face's smooth plane,
-        // fading out by the mouth's corners.
+        // keeping its volume across half the mouth and tucking into the corners.
         if y < self.subnas[1] {
-            let fade = 1.0 - smooth(0.0, 1.15 * self.corner[0].max(0.008 * s), x);
+            let mc = self.corner[0].max(0.008 * s);
+            let fade = 1.0 - smooth(0.50 * mc, 1.10 * mc, x);
             d[2] += (self.zf_mid.at(y) - self.zf.at(y)) * fade * front;
+            // The upper lip's border: a shallow groove halfway from the lip's middle to the nose's
+            // base, so the lip stands as a roll under it (ESTIMATE 2.5 mm deep, 3 mm wide).
+            let yg = lerp(self.m_up[1], self.subnas[1], 0.5);
+            d[2] -= 0.0025 * s * gauss((y - yg) / (0.003 * s)) * fade * front;
         }
         // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion.
         {
@@ -608,7 +625,7 @@ impl Form {
         {
             let half_w = 0.5 * (self.eye_out[0] - self.eye_in[0]).max(0.01 * s);
             let ex = 0.5 * (self.eye_in[0] + self.eye_out[0]);
-            let (ax, ay) = ((x - ex) / (1.15 * half_w), (y - self.pupil[1]) / (0.0125 * s));
+            let (ax, ay) = ((x - ex) / (1.0 * half_w), (y - self.pupil[1]) / (0.0125 * s));
             let t2 = ax * ax + ay * ay;
             d[2] -= self.socket_d * dmath::exp_f64(-t2) * front;
         }
@@ -769,7 +786,12 @@ impl Form {
             R_LOWER..=R_UPPER => mouth,
             11 => mix(&mouth, &nose(a), 0.5),
             R_SUBNAS => nose(a),
-            R_TIP => nose(0.60 * a),
+            R_TIP => {
+                // The tip's side (column 1) on the lobule's dome, the wing beside it (column 2).
+                let mut xs = [0.0, 0.45 * a, 0.95 * a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                settle(&mut xs, 3, gap);
+                xs
+            }
             R_CHEEK => {
                 let mut xs = eye;
                 xs[R_CHEEK_C] = self.cheek[0];
@@ -962,6 +984,18 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
             };
             if c == 0 || c == COLS - 1 {
                 p[0] = 0.0;
+            }
+            // The upper lid between its margin and the fold under the brow lies on the ball at its
+            // radius plus the lid's thickness (ESTIMATE 6 mm, so the skin rises forward to the brow and does not tuck under it), so the lid reads as a shell over
+            // the ball, never behind the form there (the canthi's columns lie beside the ball and keep the form).
+            if r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c) {
+                let rl = lm.eye_radius + 0.0060 * fs;
+                let (dx, dy) = (p[0] - form.eyec[0], p[1] - form.eyec[1]);
+                let under = rl * rl - dx * dx - dy * dy;
+                if under > 0.0 {
+                    let z_lid = form.eyec[2] + under.sqrt();
+                    p[2] = p[2].max(z_lid);
+                }
             }
             gpos[r][c] = p;
         }
@@ -1231,7 +1265,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
             let mut pd = bilerp_p(ud, vd);
             pd[0] = pd[0].max(0.24 * w_ala);
             pd[1] += 0.16 * h_ala;
-            pd[2] -= 0.24 * d_ala;
+            pd[2] -= 0.12 * d_ala;
             n_deep[k] = mesh.push_vert(QVert::with_uv(pd, deep_col, [0.0, 1.0, 0.0], bilerp_uv(ud, vd)));
         }
         for k in 0..4 {
@@ -1291,43 +1325,37 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     let mut eye_ring_inner = vec![0usize; n_eye];
     let mut eye_ring2 = vec![0usize; n_eye];
     let mut eye_ring3 = vec![0usize; n_eye];
-    let r_sock_x = (lm.eye_radius * 1.33).max(lm.eye_radius + 0.0040 * fs);
-    let r_sock_y = (lm.eye_radius * 1.45).max(lm.eye_radius + 0.0054 * fs);
+    // The lids hug the ball (FORM_MEND 3.2): the margin is a strip from the lid's skin (ring 0)
+    // straight in toward the ball's centre to the lid's inner edge, which stands off the ball by
+    // its clearance (ESTIMATE 1.6 mm: subdivision draws a ring in toward its axis, and the
+    // clearance read on the smooth skin must stay at least 0.8 mm); behind the lids the sac goes
+    // round the ball at 2.0 mm to the back pole, hidden by the ball. So the opening you see is the
+    // lids' own outline, and the iris does not stare out of a hole.
+    let r_lid = lm.eye_radius + 0.0016 * fs;
+    let r_sac = lm.eye_radius + 0.0020 * fs;
+    let on_ball = |r: f64, theta: f64, cs: f64, sn: f64| -> D3 {
+        let (st, ct) = dmath::sin_cos_f64(theta);
+        [eyec[0] + r * st * cs, eyec[1] + r * st * sn, eyec[2] + r * ct]
+    };
     for k in 0..n_eye {
         let p0 = mesh.verts[eye_ring0[k]].pos;
         let uv0 = mesh.verts[eye_ring0[k]].uv;
-        let is_canthus = k == canthus_out || k == canthus_in;
-        let is_upper = k > canthus_out && k < canthus_in;
         let v0 = sub(p0, eyec);
         let xy0 = (v0[0] * v0[0] + v0[1] * v0[1]).sqrt().max(1e-6);
-        let (ux, uy) = (v0[0] / xy0, v0[1] / xy0);
-        let xy_lid = xy0 * 0.96;
-        let z_step_lid = if is_canthus { 0.0014 } else if is_upper { 0.00042 } else { 0.00048 } * fs;
-        let mut z_lid = v0[2] - z_step_lid;
-        let r_lid_min = (lm.eye_radius * if is_upper { 1.29 } else { 1.24 }).max(lm.eye_radius + (if is_upper { 0.0035 } else { 0.0028 }) * fs);
-        let r_lid_cur = (xy_lid * xy_lid + z_lid * z_lid).sqrt();
-        if r_lid_cur < r_lid_min && z_lid > 0.0 {
-            let need_z = (r_lid_min * r_lid_min - xy_lid * xy_lid).max(0.0).sqrt();
-            z_lid = need_z.min(v0[2] - 0.00035 * fs);
-        }
-        let p_lid = [eyec[0] + ux * xy_lid, eyec[1] + uy * xy_lid, eyec[2] + z_lid];
+        let (cs, sn) = (v0[0] / xy0, v0[1] / xy0);
+        // The angle of the ring's own direction from the ball's axis.
+        let theta0 = dmath::atan2_f64(xy0, v0[2]);
+        let p_lid = on_ball(r_lid, theta0, cs, sn);
         let c_lid = if k == canthus_in { lerp_c(skin_c, lip_c, 0.22) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.18) };
         eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
-        // The direction round the ball is the ring vertex's own (the 8-ring's k * 45 - 135).
-        let (sn, cs) = (uy, ux);
-        let theta_lid = dmath::atan2_f64(xy_lid, z_lid.max(1e-5));
-        let theta_in = if is_canthus { (theta_lid + 0.32).min(1.50) } else { (0.50 * theta_lid + 0.50 * (dmath::PI * 0.49)).clamp(0.90, 1.27) };
-        let (si, ci) = dmath::sin_cos_f64(theta_in);
-        let p_in = [eyec[0] + r_sock_x * si * cs, eyec[1] + r_sock_y * si * sn, (eyec[2] + r_sock_y * ci).min(p_lid[2] - 0.0022 * fs)];
+        let p_in = on_ball(r_sac, (theta0 + 0.45).min(1.95), cs, sn);
         eye_ring_inner[k] = mesh.push_vert(QVert::with_uv(p_in, lerp_c(skin_c, DEFAULT_SOCKET, 0.52), [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.50)));
-        let z2e = (eyec[2] - lm.eye_radius * 0.34).min(p_in[2] - 0.0022 * fs);
-        let p2 = [eyec[0] + r_sock_x * 0.98 * cs, eyec[1] + r_sock_y * 0.98 * sn, z2e];
+        let p2 = on_ball(r_sac, 2.25, cs, sn);
         eye_ring2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.68)));
-        let sr3 = lm.eye_radius * 1.05;
-        let p3 = [eyec[0] + sr3 * cs, eyec[1] + sr3 * sn, eyec[2] - lm.eye_radius * 1.05];
+        let p3 = on_ball(r_sac, 2.70, cs, sn);
         eye_ring3[k] = mesh.push_vert(QVert::with_uv(p3, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.84)));
     }
-    let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - lm.eye_radius * 1.55], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
+    let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - r_sac], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
     for k in 0..n_eye {
         let kn = (k + 1) % n_eye;
         mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]]);
