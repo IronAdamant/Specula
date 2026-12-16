@@ -227,7 +227,9 @@ pub fn tsv(rows: &[(f64, [Option<f64>; 12])], about: &[String]) -> String {
          # vertical through the ankles 0. trunk: the run of the cut that holds the midline (arms held\n\
          # away are left out); leg_r / leg_l: with no run on the midline, the runs nearest it on the\n\
          # figure's right (-x) and left (+x). _w width, _d depth (front to back), trunk_front and\n\
-         # trunk_back: where the trunk run's front and back lie from the ankles' vertical. '-': no such run.\n",
+         # trunk_back: where the trunk run's front and back lie from the ankles' vertical. '-': no such run.\n\
+         # A run is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is\n\
+         # counted into that run (its width and its depth); arms are left out only where held apart.\n",
     );
     s.push_str(&COLUMNS.join("\t"));
     s.push('\n');

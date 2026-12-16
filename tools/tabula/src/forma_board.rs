@@ -774,7 +774,7 @@ fn run(req: &Request) -> Result<(), String> {
         (Some(m), None) | (None, Some(m)) => one(m, &req.out, &mut written)?,
         (None, None) => unreachable!("parse asks for one"),
     };
-    let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\n\n");
+    let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\nA run of a cut is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is counted into that run (its width and its depth); arms are left out only where held apart.\n\n");
     for m in ours.iter().chain(refr.iter()) {
         index.push_str(&format!("{}\n  {}\n", m.label, m.about));
         for n in &m.brought.notes {
