@@ -45,7 +45,7 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              with the most triangles)
   --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is wrong
   --accept-lean  cut a figure whose toes are more than 2 deg from a quarter turn, or whose axis
-             (ankles to head) is more than 2 deg from the vertical, as it stands, the angle said;
+             (ankles to head) is more than 4 deg from the vertical, as it stands, the angle said;
              without it (or --turn) such a figure is refused
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
@@ -122,9 +122,15 @@ impl From<Refused> for String {
     }
 }
 
-/// How far (degrees) the toes may point from a quarter turn, and the body's axis from the
-/// vertical, before a figure is refused (unless `--turn` or `--accept-lean` is given).
-pub const LEAN_LIMIT_DEG: f64 = 2.0;
+/// How far (degrees) the body's axis may lean from the vertical before a figure is refused
+/// (unless `--accept-lean` is given). A real upright body measures up to 2.0 by this axis (the
+/// head's middle sits naturally ahead of the ankles': MPFB m04-slim-tall), so the limit is twice
+/// that.
+pub const LEAN_LIMIT_DEG: f64 = 4.0;
+
+/// How far (degrees) the toes may point from a quarter turn before a figure is refused (unless
+/// `--turn` is given).
+pub const TURN_LIMIT_DEG: f64 = 2.0;
 
 /// The heights (fractions of stature) of the body's axis: the ankles' middle and the head's.
 const AXIS_ANKLES: f64 = 0.08;
@@ -178,8 +184,8 @@ fn runs_both_ways(fig: &Figure, y: f64) -> usize {
 /// what it did. `up` and `turn` (quarter turns about up) replace the guesses when given.
 ///
 /// Turns are whole quarter turns only, so a figure whose toes point more than
-/// [`LEAN_LIMIT_DEG`] from a quarter turn, or whose axis (the ankles' middle at 0.08 of stature
-/// to the head's at 0.93) leans more than that from the vertical, is refused, unless `turn` is
+/// [`TURN_LIMIT_DEG`] from a quarter turn, or whose axis (the ankles' middle at 0.08 of stature
+/// to the head's at 0.93) leans more than [`LEAN_LIMIT_DEG`] from the vertical, is refused, unless `turn` is
 /// told or `accept_lean` is given: then the angle is left in and said in the notes (which the
 /// caption, the INDEX and the table's header carry).
 pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Brought, Refused> {
@@ -362,12 +368,12 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: 
     }
     if let Some(off) = toe_off {
         let said = format!("toes {off:+.1} deg from +Z (toward +x) after the quarter turn");
-        if off.abs() > LEAN_LIMIT_DEG {
+        if off.abs() > TURN_LIMIT_DEG {
             let Some(why) = waived else {
                 return Err(Refused::new(
                     "off_quarter_turn",
-                    format!("{said}: more than {LEAN_LIMIT_DEG} deg; turns are whole quarter turns (give --turn or --accept-lean to cut it as it stands)"),
-                    &[("toe_angle_deg", off), ("limit_deg", LEAN_LIMIT_DEG)],
+                    format!("{said}: more than {TURN_LIMIT_DEG} deg; turns are whole quarter turns (give --turn or --accept-lean to cut it as it stands)"),
+                    &[("toe_angle_deg", off), ("limit_deg", TURN_LIMIT_DEG)],
                 ));
             };
             notes.push(format!("{said}: LEFT IN, not corrected ({why})"));
@@ -910,6 +916,12 @@ mod tests {
         // Accepted, it is cut as it stands and the angle said.
         let b = bring(turned(&standing(), 0, 8.0), None, None, true).unwrap();
         assert!(b.notes.iter().any(|n| n.starts_with("axis ankles to head") && n.contains("LEFT IN")), "{:?}", b.notes);
+        // The limit is 4 deg (a real upright body measures 2.0 by this axis): 3 deg forward is
+        // said, not refused; 5 deg is refused.
+        let three = bring(turned(&standing(), 0, 3.0), None, None, false).unwrap();
+        assert!(three.notes.iter().any(|n| n.starts_with("axis ankles to head 3.0 deg") && !n.contains("LEFT IN")), "{:?}", three.notes);
+        let five = bring(turned(&standing(), 0, 5.0), None, None, false).err().expect("refused");
+        assert_eq!((five.code, five.number("limit_deg")), ("off_vertical", Some(4.0)), "{five}");
     }
 
     #[test]
