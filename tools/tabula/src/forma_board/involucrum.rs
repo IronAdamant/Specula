@@ -56,20 +56,32 @@ pub const ARMS: [&str; N] = [
 /// One height's values, each a fraction of stature, `None` where the cut has no such run.
 pub type Row = [Option<f64>; N];
 
+/// The columns that say where something lies front to back: measured from the figure's own axis
+/// (or, with `--from-ankles`, from the ankles' vertical).
+pub const POSITIONS: [usize; 6] = [3, 4, 12, 13, 14, 15];
+
 /// The envelope's rows of a figure in our convention: one at the middle of each hundredth of
-/// stature, as the cuts' table.
-pub fn rows(fig: &Figure, stature: f64) -> Vec<Row> {
+/// stature, as the cuts' table. With `axis`, the front-to-back positions ([`POSITIONS`]) are
+/// measured from the figure's own axis at each height, so that its lean is left out of them;
+/// without, from the ankles' vertical, as the cuts' table has them.
+pub fn rows(fig: &Figure, stature: f64, axis: Option<&sectio::BodyAxis>) -> Vec<Row> {
     sectio::fractions()
         .map(|h| {
             let l = sectio::level(fig, h * stature);
-            let c = sectio::row(&l, stature);
+            let c = sectio::row(&l, None, stature);
             let s = |v: f64| Some(v / stature);
             let mut r = [None; N];
-            r[..12].copy_from_slice(&c);
+            r[..12].copy_from_slice(&c[..12]);
             r[12] = l.leg_r.and_then(|r| s(r.z1));
             r[13] = l.leg_r.and_then(|r| s(r.z0));
             r[14] = l.leg_l.and_then(|r| s(r.z1));
             r[15] = l.leg_l.and_then(|r| s(r.z0));
+            if let Some(a) = axis {
+                let z = a.z_at(h * stature) / stature;
+                for k in POSITIONS {
+                    r[k] = r[k].map(|v| v - z);
+                }
+            }
             r
         })
         .collect()
@@ -245,8 +257,24 @@ pub fn tally(env: &[[Cell; N]], regions: &[Region]) -> Vec<Tally> {
     out
 }
 
-/// The heading lines both text files carry.
-pub fn about(ours: &str, refs: &[String], regions: &[Region]) -> Vec<String> {
+/// What the front-to-back positions are measured from, as the heading says it: `leans` is each
+/// figure's name and its axis (from [`sectio::BodyAxis`]), ours first; `from_axis` whether the
+/// positions are measured from each one's axis (the default) or from the ankles' vertical.
+pub fn positions_said(leans: &[(String, sectio::BodyAxis)], from_axis: bool) -> Vec<String> {
+    let mut v = vec![if from_axis {
+        "POSITIONS FROM THE AXIS: trunk_front, trunk_back and each leg's front and back are measured from each figure's own axis at that height (the line from the ankles' middle at 0.08 of stature to the head's at 0.93, extended: the line the lean check measures), so that a figure's lean is left out of them. Widths and depths do not depend on it.".to_owned()
+    } else {
+        "POSITIONS FROM THE ANKLES (--from-ankles): trunk_front, trunk_back and each leg's front and back are measured from the vertical through the ankles, so each figure's lean is in them (up to 0.03 of stature at the head for a lean of 2 deg).".to_owned()
+    }];
+    v.push("Each figure's axis from the vertical (all told, and forward alone; forward +):".to_owned());
+    for (name, a) in leans {
+        v.push(format!("  {name}: {:.2} deg ({:+.2} deg forward)", a.lean_deg, a.forward_deg()));
+    }
+    v
+}
+
+/// The heading lines both text files carry; `positions` from [`positions_said`].
+pub fn about(ours: &str, refs: &[String], regions: &[Region], positions: &[String]) -> Vec<String> {
     let mut v = vec![format!("ENVELOPE of {} reference(s) round {ours}", refs.len())];
     for (i, r) in refs.iter().enumerate() {
         v.push(format!("reference {}: {r}", i + 1));
@@ -255,13 +283,14 @@ pub fn about(ours: &str, refs: &[String], regions: &[Region]) -> Vec<String> {
         v.push("ONE REFERENCE: the band is that one reference's line, so every difference from it counts as outside".to_owned());
     }
     v.push("Every number is a fraction of the figure's own stature, cut exactly from the triangles at h (also a fraction).".to_owned());
+    v.extend(positions.iter().cloned());
     v.push("outside: how far ours lies past the references' greatest (+) or least (-); 0 inside the band; '-' where ours or every reference has no such run.".to_owned());
     v.push("The band is a plausibility range, not a template: a row outside is looked at, and mended or explained by a measured size.".to_owned());
     v.push("Regions by height, fractions of stature, taken from OUR body's joints (the references have none):".to_owned());
     for r in regions {
         v.push(format!("  {:<9} {:.3} to {:.3}{}  ({})", r.name, r.from, r.to, if r.to <= r.from { " EMPTY" } else { "" }, r.rule));
     }
-    v.push("Columns (as cuts.tsv; leg_*_front and leg_*_back are each leg's run's front and back from the ankles' vertical):".to_owned());
+    v.push("Columns (as cuts.tsv, but for the positions, measured as said above; leg_*_front and leg_*_back are each leg's run's front and back):".to_owned());
     for (k, c) in COLUMNS.iter().enumerate() {
         if !ARMS[k].is_empty() {
             v.push(format!("  {c}: depends on {}", ARMS[k].strip_prefix("ARMS: ").unwrap_or(ARMS[k])));
@@ -367,7 +396,7 @@ mod tests {
     fn block(w: f64, d: f64) -> Vec<Row> {
         let mut f = Figure::default();
         boxed(&mut f, [-w / 2.0, 0.0, -d / 2.0], [w / 2.0, 1.0, d / 2.0]);
-        rows(&f, 1.0)
+        rows(&f, 1.0, None)
     }
 
     #[test]
@@ -393,7 +422,7 @@ mod tests {
         let short = {
             let mut f = Figure::default();
             boxed(&mut f, [-0.1, 0.0, -0.1], [0.1, 0.5, 0.1]);
-            rows(&f, 1.0)
+            rows(&f, 1.0, None)
         };
         let env = envelope(&block(0.25, 0.25), std::slice::from_ref(&short));
         assert_eq!((env[10][0].n, env[10][0].outside), (1, Some(0.25 - 0.2)));
@@ -445,9 +474,9 @@ mod tests {
     #[test]
     fn the_texts_say_one_reference_and_the_arms() {
         let r = regions(&joints());
-        let one = about("ours male", &["ref a".to_owned()], &r);
+        let one = about("ours male", &["ref a".to_owned()], &r, &[]);
         assert!(one.iter().any(|l| l.starts_with("ONE REFERENCE")));
-        let two = about("ours male", &["ref a".to_owned(), "ref b".to_owned()], &r);
+        let two = about("ours male", &["ref a".to_owned(), "ref b".to_owned()], &r, &[]);
         assert!(!two.iter().any(|l| l.starts_with("ONE REFERENCE")));
         assert!(two.iter().any(|l| l.contains("knee") && l.contains("0.250 to 0.310")), "{two:?}");
         let env = envelope(&block(0.625, 0.25), &[block(0.25, 0.25), block(0.5, 0.25)]);

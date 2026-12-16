@@ -157,6 +157,29 @@ pub fn level(fig: &Figure, y: f64) -> Level {
     Level { y, runs: rs.len(), whole, trunk, leg_r, leg_l }
 }
 
+/// The figure's own axis, in our convention: the line from the ankles' middle to the head's
+/// middle that the lean check measures, extended above and below them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyAxis {
+    /// Two points of it, `(y, z)`, metres: the middle of the cut at the ankles (0.08 of stature)
+    /// and the middle of the head's run (0.93 of stature).
+    pub ankles: [f64; 2],
+    pub head: [f64; 2],
+    /// How far it leans from the vertical, degrees, all told (forward and sideways).
+    pub lean_deg: f64,
+}
+
+impl BodyAxis {
+    /// Where the axis lies front to back (`z`, metres) at the height `y`.
+    pub fn z_at(&self, y: f64) -> f64 {
+        self.ankles[1] + (y - self.ankles[0]) * (self.head[1] - self.ankles[1]) / (self.head[0] - self.ankles[0])
+    }
+    /// How far it leans forward (+z), degrees.
+    pub fn forward_deg(&self) -> f64 {
+        (self.head[1] - self.ankles[1]).atan2(self.head[0] - self.ankles[0]).to_degrees()
+    }
+}
+
 /// How many heights a table has: one in the middle of each hundredth of the stature.
 pub const LEVELS: usize = 100;
 
@@ -166,8 +189,9 @@ pub fn fractions() -> impl Iterator<Item = f64> {
     (0..LEVELS).map(|i| (i as f64 + 0.5) / LEVELS as f64)
 }
 
-/// The table's columns, in order; each a fraction of stature.
-pub const COLUMNS: [&str; 13] = [
+/// The table's columns, in order; each a fraction of stature. The columns before `axis_z` keep
+/// the meaning they had when the table was first written; new ones are added at the end.
+pub const COLUMNS: [&str; 14] = [
     "h",
     "whole_w",
     "trunk_w",
@@ -181,11 +205,19 @@ pub const COLUMNS: [&str; 13] = [
     "leg_gap",
     "leg_r_mid_x",
     "leg_l_mid_x",
+    "axis_z",
 ];
 
+/// How many values a row has: every column after `h`.
+pub const VALUES: usize = COLUMNS.len() - 1;
+
+/// One row's values, `None` where the cut has no such run.
+pub type Values = [Option<f64>; VALUES];
+
 /// One row of the table: every column of [`COLUMNS`] after `h`, as a fraction of `stature`,
-/// `None` where the cut has no such run.
-pub fn row(l: &Level, stature: f64) -> [Option<f64>; 12] {
+/// `None` where the cut has no such run. `axis_z`: where the figure's axis lies at this height
+/// (metres, from the ankles' vertical), when it is known.
+pub fn row(l: &Level, axis_z: Option<f64>, stature: f64) -> Values {
     let s = |v: f64| Some(v / stature);
     let w = l.whole.map(|[a, b]| (b - a) / stature);
     [
@@ -201,12 +233,13 @@ pub fn row(l: &Level, stature: f64) -> [Option<f64>; 12] {
         l.gap().and_then(s),
         l.leg_r.and_then(|r| s(r.mid()[0])),
         l.leg_l.and_then(|r| s(r.mid()[0])),
+        axis_z.and_then(s),
     ]
 }
 
 /// The whole table of a figure of this stature: `(fraction, row)` for each of [`LEVELS`].
-pub fn table(fig: &Figure, stature: f64) -> Vec<(f64, [Option<f64>; 12])> {
-    fractions().map(|h| (h, row(&level(fig, h * stature), stature))).collect()
+pub fn table(fig: &Figure, stature: f64, axis: Option<&BodyAxis>) -> Vec<(f64, Values)> {
+    fractions().map(|h| (h, row(&level(fig, h * stature), axis.map(|a| a.z_at(h * stature)), stature))).collect()
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -214,7 +247,7 @@ fn cell(v: Option<f64>) -> String {
 }
 
 /// The table as TSV: comment lines (`#`) saying what it is, a header, a row for each height.
-pub fn tsv(rows: &[(f64, [Option<f64>; 12])], about: &[String]) -> String {
+pub fn tsv(rows: &[(f64, Values)], about: &[String]) -> String {
     let mut s = String::new();
     for line in about {
         s.push_str("# ");
@@ -229,7 +262,10 @@ pub fn tsv(rows: &[(f64, [Option<f64>; 12])], about: &[String]) -> String {
          # figure's right (-x) and left (+x). _w width, _d depth (front to back), trunk_front and\n\
          # trunk_back: where the trunk run's front and back lie from the ankles' vertical. '-': no such run.\n\
          # A run is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is\n\
-         # counted into that run (its width and its depth); arms are left out only where held apart.\n",
+         # counted into that run (its width and its depth); arms are left out only where held apart.\n\
+         # axis_z: where the figure's own axis (the line from the ankles' middle at 0.08 of stature to\n\
+         # the head's at 0.93, extended) lies from the ankles' vertical at h: trunk_front - axis_z is\n\
+         # the trunk's front from the axis, with the figure's lean left out.\n",
     );
     s.push_str(&COLUMNS.join("\t"));
     s.push('\n');
@@ -245,12 +281,12 @@ pub fn tsv(rows: &[(f64, [Option<f64>; 12])], about: &[String]) -> String {
 }
 
 /// Ours minus the reference, row for row; `None` where either has no such run.
-pub fn difference(ours: &[(f64, [Option<f64>; 12])], refr: &[(f64, [Option<f64>; 12])]) -> Vec<(f64, [Option<f64>; 12])> {
+pub fn difference(ours: &[(f64, Values)], refr: &[(f64, Values)]) -> Vec<(f64, Values)> {
     ours.iter()
         .zip(refr)
         .map(|((h, a), (_, b))| {
-            let mut d = [None; 12];
-            for k in 0..12 {
+            let mut d = [None; VALUES];
+            for k in 0..VALUES {
                 d[k] = match (a[k], b[k]) {
                     (Some(x), Some(y)) => Some(x - y),
                     _ => None,
@@ -322,7 +358,7 @@ pub(crate) mod tests {
         // Above and below it, nothing.
         assert_eq!(level(&fig, 1.5).runs, 0);
         assert_eq!(level(&fig, -0.5).whole, None);
-        let rows = table(&fig, 1.0);
+        let rows = table(&fig, 1.0, None);
         assert_eq!(rows.len(), LEVELS);
         assert!(near(rows[37].1[0], 0.5));
         assert!(near(rows[37].1[2], 0.25));
@@ -416,7 +452,7 @@ pub(crate) mod tests {
         assert_eq!((t.x0, t.x1), (-0.22, 0.22));
         assert_eq!(chest.whole, Some([-0.40, 0.41]));
         assert_eq!((chest.leg_l, chest.leg_r), (None, None));
-        let row = row(&chest, 2.0);
+        let row = row(&chest, None, 2.0);
         assert!(near(row[0], 0.405));
         assert_eq!(row[1], Some(0.22));
         assert_eq!(row[3], Some(0.07));
@@ -447,8 +483,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_difference_is_ours_minus_the_reference_and_blank_where_either_is() {
-        let a = vec![(0.5, [Some(0.3), None, Some(0.1), None, None, None, None, None, None, None, None, None])];
-        let b = vec![(0.5, [Some(0.25), Some(0.2), None, None, None, None, None, None, None, None, None, None])];
+        let mut a = vec![(0.5, [None; VALUES])];
+        let mut b = vec![(0.5, [None; VALUES])];
+        (a[0].1[0], a[0].1[2]) = (Some(0.3), Some(0.1));
+        (b[0].1[0], b[0].1[1]) = (Some(0.25), Some(0.2));
         let d = difference(&a, &b);
         assert!((d[0].1[0].unwrap() - 0.05).abs() < 1e-15);
         assert_eq!(d[0].1[1], None);

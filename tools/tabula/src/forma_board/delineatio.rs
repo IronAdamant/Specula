@@ -168,6 +168,10 @@ pub struct Plot<'a> {
     pub ours: &'a [Row],
     pub refs: &'a [(String, Vec<Row>)],
     pub regions: &'a [Region],
+    /// What the side graph's zero is: each figure's own axis, or the ankles' vertical.
+    pub side_zero: &'static str,
+    /// Each figure's forward lean, said under the side graph.
+    pub leans: String,
 }
 
 /// One graph's place on the picture (final pixels) and its range of values.
@@ -368,7 +372,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
         }
     }
     text(front.x0, bottom + 34.0, "X: + IS THE FIGURE'S LEFT", INK_2);
-    text(side.x0, bottom + 34.0, "Z: + IS FORWARD; 0 THE ANKLES", INK_2);
+    text(side.x0, bottom + 34.0, &format!("Z: + FORWARD; {}", p.side_zero), INK_2);
     for r in p.regions {
         if r.to > r.from {
             text(side.x0 + side.width() + 10.0, top + (1.0 - (r.from + r.to) * 0.5) * PX_PER_STATURE - 7.0, &r.name.to_uppercase(), INK_2);
@@ -442,6 +446,13 @@ fn legend(p: &Plot) -> Vec<(Swatch, String)> {
         Swatch::None,
         format!(
             "ONE SCALE BOTH WAYS: THE WHOLE STATURE IS {PX_PER_STATURE:.0} PX; EVERY NUMBER IS A FRACTION OF THAT FIGURE'S OWN STATURE. DOTTED: THE REGIONS' LIMITS, FROM OUR BODY'S JOINTS."
+        ),
+    ));
+    v.push((
+        Swatch::None,
+        format!(
+            "SIDE: {}. THE AXIS IS EACH FIGURE'S OWN LINE FROM ITS ANKLES' MIDDLE TO ITS HEAD'S, SO ITS LEAN IS LEFT OUT; WITH --FROM-ANKLES, THE VERTICAL THROUGH THE ANKLES. EACH FIGURE'S LEAN FORWARD: {}",
+            p.side_zero, p.leans
         ),
     ));
     v
