@@ -32,7 +32,7 @@ use super::*;
 /// Columns a half on the head (`0` front midline .. `COLS - 1` back midline).
 pub(super) const COLS: usize = 17;
 /// Rows from the collar (`0`) to the crown ring (`ROWS - 1`).
-pub(super) const ROWS: usize = 29;
+pub(super) const ROWS: usize = 31;
 /// Rows that keep the collar's columns: the collar, the middle of the neck, the throat.
 const NECK_ROWS: usize = 3;
 const NECK_COLS: usize = HEAD_COLLAR_COLS;
@@ -55,24 +55,30 @@ const R_MENTON: usize = 4;
 const R_POG: usize = 5;
 const R_SUBLAB: usize = 7;
 const R_LOWER: usize = 8;
-const R_STOM: usize = 9;
-const R_UPPER: usize = 10;
-const R_SUBNAS: usize = 12;
+/// The rows through the middles of the lower and the upper lip's red (between their borders and
+/// the stomion): each lip a roll with a row along its fullest line.
+const R_LOWER_V: usize = 9;
+const R_STOM: usize = 10;
+const R_UPPER_V: usize = 11;
+const R_UPPER: usize = 12;
+/// The row halfway from the upper lip's border to the nose's base (the philtrum).
+const R_PHIL: usize = 13;
+const R_SUBNAS: usize = 14;
 /// Two rows under the nose's tip: the columella's front and the nostrils (a third of the way up
 /// to the tip), the lobule's underside and the wings' middle (two thirds).
-const R_NOS_LO: usize = 13;
-const R_NOS_HI: usize = 14;
-const R_TIP: usize = 15;
+const R_NOS_LO: usize = 15;
+const R_NOS_HI: usize = 16;
+const R_TIP: usize = 17;
 /// The row through the cheek's apex and the column there; the row level with the zygion.
-const R_CHEEK: usize = 16;
+const R_CHEEK: usize = 18;
 const R_CHEEK_C: usize = 7;
-const R_ZYG: usize = 17;
-const R_EYE_LO: usize = 18;
-const R_EYE: usize = 19;
-const R_EYE_UP: usize = 20;
-const R_SELLION: usize = 21;
-const R_ORBIT: usize = 22;
-const R_BROW: usize = 23;
+const R_ZYG: usize = 19;
+const R_EYE_LO: usize = 20;
+const R_EYE: usize = 21;
+const R_EYE_UP: usize = 22;
+const R_SELLION: usize = 23;
+const R_ORBIT: usize = 24;
+const R_BROW: usize = 25;
 /// The forehead's first row.
 const R_FORE: usize = R_BROW + 1;
 /// The eye's patch: columns `EYE_C0..=EYE_C1`, rows `R_EYE_LO..=R_EYE_UP` (a ring of 12).
@@ -81,10 +87,39 @@ const EYE_C1: usize = 7;
 /// The ear's patch: columns `EAR_C0..=EAR_C1`, rows `EAR_R0..=EAR_R1` (a ring of 20).
 const EAR_C0: usize = 10;
 const EAR_C1: usize = 12;
-const EAR_R0: usize = 11;
-const EAR_R1: usize = 19;
+const EAR_R0: usize = R_PHIL;
+const EAR_R1: usize = R_EYE;
 /// The mouth's corner column on the stomion row.
 const CORNER_C: usize = 4;
+
+/// The lips' middle rows, a share of the way from the seam to each lip's border; each lip row's
+/// height above or below the seam at columns `0..=CORNER_C`, a share of its height on the midline
+/// (the upper border's second column the bow's peak); and each lip's roll, its height in front of
+/// the midline's profile (m at a 230 mm head) and its reach (of the lip's height). ESTIMATES of
+/// ours, set by looking at the clay pictures beside the reference heads.
+const LIP_V_AT: f64 = 0.5;
+/// The section's planes at the menton and the pogonion (see `Form::new`; ESTIMATES of ours).
+const CHIN_A: f64 = 0.05;
+const CHIN_C: f64 = 0.80;
+const CHIN_PF: f64 = 3.0;
+/// The side's rows between the jaw's angle and the ear's lobe, spaced as the power `SIDE_ROWS_P`
+/// of their share of that span: closer at the jaw, wider toward the ear, so the spacing meets the
+/// ear's own rows with no jump (a jump drew a streak along the cheek in raking light).
+const SIDE_ROWS_P: f64 = 1.25;
+/// The masseter's swell: its height (a share of the way from the stomion up to the ear's lobe),
+/// its place in depth (a share from the gonion forward to the zygion), how far it stands out and
+/// its reach in depth and in height (m at a 230 mm head). ESTIMATES of ours.
+const MASS_Y: f64 = 0.45;
+const MASS_Z: f64 = 0.35;
+const MASS_X: f64 = 0.0030;
+const MASS_RZ: f64 = 0.024;
+const MASS_RY: f64 = 0.030;
+const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.0, 1.12, 0.92, 0.62, 0.18];
+const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.0, 1.0, 0.88, 0.60, 0.18];
+const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.0, 0.98, 0.88, 0.62, 0.18];
+const LIP_UP_ROLL: f64 = 0.0025;
+const LIP_LO_ROLL: f64 = 0.0022;
+const LIP_ROLL_W: f64 = 0.45;
 
 /// The nose's shares (FORM_MEND 3.2; every one an ESTIMATE of ours, set by looking at the clay
 /// pictures beside the reference heads): the two rows under the tip, a share of the tip's rise
@@ -118,11 +153,11 @@ const COL_REACH: f64 = 0.85;
 const WING_XC: f64 = 0.40;
 const WING_RX: f64 = 0.63;
 const WING_Y: f64 = 0.15;
-const WING_RY_DOWN: f64 = 0.45;
-const WING_RY_UP: f64 = 0.65;
+const WING_RY_DOWN: f64 = 0.30;
+const WING_RY_UP: f64 = 0.75;
 const WING_ZC: f64 = 0.14;
 const WING_ZC_RISE: f64 = 0.20;
-const WING_RZ: f64 = 0.45;
+const WING_RZ: f64 = 0.55;
 const WING_RZ_RISE: f64 = 0.55;
 /// The groove where the wing meets the cheek (the alar crease): the face's column there at the
 /// nose's rows (of `A`), the ring it follows round the wing ([`Form::wing_ring`], 1 on the
@@ -130,7 +165,7 @@ const WING_RZ_RISE: f64 = 0.55;
 const CREASE_X: f64 = 1.20;
 const CREASE_AT: f64 = 1.15;
 const CREASE_W: f64 = 0.25;
-const CREASE_D: f64 = 0.15;
+const CREASE_D: f64 = 0.20;
 
 /// The number of quads of the open `+X` half (no neck cap), counted from the grid's data.
 pub(super) const fn open_half_quads() -> usize {
@@ -373,6 +408,7 @@ struct Form {
     pupil: D3,
     eyec: D3,
     ear_top: D3,
+    ear_bot_y: f64,
     // Sections below the brow (above it the dome scales the brow's section).
     w: Curve,
     zs: Curve,
@@ -476,12 +512,13 @@ impl Form {
         // and the brow; it turns to the side sharply at the cheekbones (squareness 2.2) and
         // roundly at the forehead and the chin (1.6). Each set so that the side points (the
         // brow's outer end, the zygion, the cheek, the chin's side) lie within a few mm of it.
-        // At the chin the front plane is the chin's breadth (its sides at a third of the section's
-        // half-breadth) and the jaw's body runs back from it nearly straight to the angle
-        // (squareness 1.35).
-        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
-        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
-        let pf = Curve::new(vec![(menton[1], 1.35), (stom[1], 2.00), (subnas[1], 2.50), (pupil[1], 2.20), (glab[1], 1.60)]);
+        // At the chin and the menton the section is a U (the mandible's arch seen from below): no
+        // flat front plane, falling back as the square of the way out (`CHIN_C`) and turning to the
+        // jaw's angle squarely (`CHIN_PF`), so that the chin is one broad mound through the chin's
+        // sides and the pogonion with no ridge down its middle.
+        let a = Curve::new(vec![(menton[1], CHIN_A), (pog[1], CHIN_A), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
+        let c = Curve::new(vec![(menton[1], CHIN_C), (pog[1], CHIN_C), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
+        let pf = Curve::new(vec![(menton[1], CHIN_PF), (pog[1], CHIN_PF), (stom[1], 2.00), (subnas[1], 2.50), (pupil[1], 2.20), (glab[1], 1.60)]);
         // The bridge's midline profile from the tip to the glabella (ESTIMATE: it leaves the tip's
         // dome 6 % of the protrusion behind its front, with a supratip break 4 % of it under the
         // straight line three tenths of the way up to the sellion) and its half-width (ESTIMATE:
@@ -531,6 +568,7 @@ impl Form {
             pupil,
             eyec,
             ear_top: pt("head.ear_l.top"),
+            ear_bot_y: ear_bot[1],
             w,
             zs,
             zf,
@@ -673,10 +711,26 @@ impl Form {
             let mc = self.corner[0].max(0.008 * s);
             let fade = 1.0 - smooth(0.50 * mc, 1.10 * mc, x);
             d[2] += (self.zf_mid.at(y) - self.zf.at(y)) * fade * front;
-            // The upper lip's border: a shallow groove halfway from the lip's middle to the nose's
-            // base, so the lip stands as a roll under it (ESTIMATE 2.5 mm deep, 3 mm wide).
-            let yg = lerp(self.m_up[1], self.subnas[1], 0.5);
-            d[2] -= 0.0025 * s * gauss((y - yg) / (0.003 * s)) * fade * front;
+            // Each lip a roll in front of the profile along the middle of its red, full across the
+            // middle of the mouth and thinning into the corner (the upper lip's skin runs straight
+            // down from the nose's base to its border: no groove there, which drew a shelf).
+            let lens = 1.0 - smooth(0.35 * mc, 1.05 * mc, x);
+            let (h_up, h_lo) = ((self.m_up[1] - self.stom[1]).max(0.003 * s), (self.stom[1] - self.m_lo[1]).max(0.003 * s));
+            let (y_up, y_lo) = (lerp(self.stom[1], self.m_up[1], LIP_V_AT), lerp(self.stom[1], self.m_lo[1], LIP_V_AT));
+            d[2] += LIP_UP_ROLL * s * gauss((y - y_up) / (LIP_ROLL_W * h_up)) * lens * front;
+            d[2] += LIP_LO_ROLL * s * gauss((y - y_lo) / (LIP_ROLL_W * h_lo)) * lens * front;
+        }
+        // The masseter: a swell outward on the side of the face over the jaw's branch, fullest
+        // between the mouth's and the ear's lobe's heights and a third of the way from the jaw's
+        // angle forward to the zygion, so that the section there is widest in front of the angle
+        // (as the reference heads' are) and the face does not fall back from the mouth like a
+        // wedge (ESTIMATE of ours, by looking and by the head envelope's `widest_at`).
+        {
+            let ym = lerp(self.stom[1], self.ear_bot_y, MASS_Y);
+            let zm = lerp(self.gonion[2], self.zygion[2], MASS_Z);
+            let w = self.w.at(y);
+            let side = smooth(0.70 * w, 0.90 * w, x);
+            d[0] += MASS_X * s * side * gauss((p[2] - zm) / (MASS_RZ * s)) * gauss((y - ym) / (MASS_RY * s));
         }
         // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion.
         {
@@ -867,7 +921,9 @@ impl Form {
             lerp(self.pog[1], self.sublab[1], 0.5),
             self.sublab[1],
             self.m_lo[1],
+            lerp(self.m_lo[1], self.stom[1], LIP_V_AT),
             self.stom[1],
+            lerp(self.stom[1], self.m_up[1], LIP_V_AT),
             self.m_up[1],
             lerp(self.m_up[1], self.subnas[1], 0.5),
             self.subnas[1],
@@ -947,7 +1003,7 @@ impl Form {
         match r {
             0..=R_SUBLAB => chin,
             R_LOWER..=R_UPPER => mouth,
-            11 => mix(&mouth, &nose, 0.5),
+            R_PHIL => mix(&mouth, &nose, 0.5),
             R_SUBNAS..=R_TIP => nose,
             R_CHEEK => {
                 let mut xs = eye;
@@ -1064,7 +1120,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     };
     let y_side = |r: usize| -> f64 {
         if r < EAR_R0 {
-            lerp(gonion[1] - 0.004 * s, ear_bot[1], (r as f64 - R_MENTON as f64) / (EAR_R0 - R_MENTON) as f64)
+            lerp(gonion[1] - 0.004 * s, ear_bot[1], pw((r as f64 - R_MENTON as f64) / (EAR_R0 - R_MENTON) as f64, SIDE_ROWS_P))
         } else if r <= EAR_R1 {
             lerp(ear_bot[1], ear_top[1], (r - EAR_R0) as f64 / (EAR_R1 - EAR_R0) as f64)
         } else {
@@ -1072,6 +1128,20 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         }
     };
     let row_y_face = |r: usize, c: usize| -> f64 {
+        if c <= CORNER_C && (R_LOWER..=R_UPPER).contains(&r) && r != R_STOM {
+            // The lips' rows close in on the corner (the red is tallest in the middle and ends at
+            // the corner), the upper border rising to the bow's peaks over the philtrum's ridges:
+            // each a share of the row's height above or below the seam (ESTIMATE of ours, by
+            // looking; the heights in the middle are the landmarks').
+            let t = c as f64 / CORNER_C as f64;
+            let y_seam = lerp(form.stom[1], form.corner[1], t * t);
+            let k = match r {
+                R_UPPER => LIP_UP_TAPER[c],
+                R_UPPER_V => LIP_UPV_TAPER[c],
+                _ => LIP_LO_TAPER[c],
+            };
+            return y_seam + (yf[r] - form.stom[1]) * k;
+        }
         if c < EAR_C0 {
             if (R_MENTON..EAR_R0).contains(&r) {
                 // Rows below the nose fan up toward the jaw's angle (the gonion on the jaw's row).
@@ -1210,9 +1280,10 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     for r in R_SUB..ROWS {
         for c in 0..COLS {
             let jw = match r {
-                R_SUB..=R_LOWER => JAW_ACROSS[c],
+                R_SUB..=R_LOWER_V => JAW_ACROSS[c],
                 R_STOM => JAW_STOM[c],
-                R_UPPER => JAW_UPPER[c],
+                R_UPPER_V => JAW_UPPER[c],
+                R_UPPER => 0.4 * JAW_UPPER[c],
                 _ => 0.0,
             };
             let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
@@ -1224,7 +1295,9 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     for c in 0..=CORNER_C {
         let t = c as f64 / CORNER_C as f64;
         gcol[R_LOWER][c] = lerp_c(skin_c, lip_c, (0.62 * (1.0 - 0.7 * t)) as f32);
+        gcol[R_LOWER_V][c] = lerp_c(skin_c, lip_c, (0.95 * (1.0 - 0.5 * t)) as f32);
         gcol[R_STOM][c] = lerp_c(skin_c, lip_c, (1.0 - 0.8 * t * t) as f32);
+        gcol[R_UPPER_V][c] = lerp_c(skin_c, lip_c, (0.90 * (1.0 - 0.5 * t)) as f32);
         gcol[R_UPPER][c] = lerp_c(skin_c, lip_c, (0.46 * (1.0 - 0.6 * t)) as f32);
     }
     gcol[R_SUBNAS][0] = lerp_c(skin_c, DEFAULT_SOCKET, 0.10);
